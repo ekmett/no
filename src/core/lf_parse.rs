@@ -43,7 +43,38 @@ pub enum Request {
     Find { body: Id, bound: usize },
 }
 
-type Producer = fn(&mut Kernel, &[Id], Request) -> Result<String, String>;
+// Opening a module contributes candidates. Direct imports separately
+// determine which dictionaries those candidates may use.
+#[derive(Clone, Copy)]
+pub struct Candidates<'a> {
+    pub objects: &'a [Id],
+    pub scope: &'a Scope,
+}
+
+impl Candidates<'_> {
+    // A fixed operand or an abstracted motive may have been exposed by
+    // unfolding a public definition. Inspect only its written syntax.
+    pub fn visible(self, k: &mut Kernel, term: Id) -> Result<bool, String> {
+        let mut pending = vec![term];
+        while let Some(id) = pending.pop() {
+            k.tick()?;
+            let mut node = k.node(id);
+            if matches!(node, Node::Const)
+                && !k.spelling(id).is_some_and(|name| visible(self.scope, name))
+            {
+                return Ok(false);
+            }
+            let mut i = 0;
+            while let Some((child, _)) = node.child(i) {
+                pending.push(*child);
+                i += 1;
+            }
+        }
+        Ok(true)
+    }
+}
+
+type Producer = fn(&mut Kernel, Candidates<'_>, Request) -> Result<String, String>;
 type Lower = fn(&mut Program, &Kernel, &str, &[Option<Id>], Id, usize);
 
 #[derive(Clone, Copy)]
@@ -60,7 +91,7 @@ pub struct Incomplete<'a> {
     pub markers: Vec<(usize, Id)>,
     pub written: &'a HashSet<Id>,
     pub bindings: &'a crate::elab::Locals,
-    pub objects: &'a [Id],
+    pub candidates: Candidates<'a>,
     pub end: usize,
 }
 
@@ -1596,6 +1627,13 @@ impl Parser {
         }
         crate::elab::in_bindings(k, &self.written, t, expected, &self.scope, &self.bindings)
     }
+    pub fn candidates(&self) -> Candidates<'_> {
+        Candidates {
+            objects: &self.objects,
+            scope: &self.scope,
+        }
+    }
+
     pub fn objects(&self) -> &[Id] {
         &self.objects
     }
@@ -1655,7 +1693,7 @@ impl Parser {
             end,
             written: &self.written,
             bindings: &self.bindings,
-            objects: &self.objects,
+            candidates: self.candidates(),
         }))
     }
 
@@ -1750,7 +1788,7 @@ impl Parser {
     }
     fn discover(&mut self, k: &mut Kernel, b: &Binding) -> Result<(Id, String), String> {
         let driver = self.discovery.ok_or("expected supplied LF evidence")?;
-        let text = k.propose(|worker| (driver.produce)(worker, &self.objects, b.request))?;
+        let text = k.propose(|worker| (driver.produce)(worker, self.candidates(), b.request))?;
         let assignment = format!("{} = {}\n", b.name, text);
         let term = self.witness(k, &b.name, b.ty, &assignment)?;
         self.certificates.push_str(&assignment);

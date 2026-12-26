@@ -501,6 +501,42 @@ def edited(path,version,body):
     return message(path,version)
 
 
+def class_holes():
+    root = Path(cwd) / "class_holes"
+    root.mkdir()
+    path = (root / "main.no").as_uri()
+    (root / "colors.no").write_text("color : type\nred : color\n")
+    (root / "methods.no").write_text("%class action a where\n  start : a\n  step : a -o a\n")
+    (root / "paint.no").write_text("""%import colors
+%import methods
+%instance methods::action colors::color where
+  start = colors::red
+  step x = x
+""")
+    (root / "wrapper.no").write_text("%import paint\n")
+    text = """%import colors
+%import methods
+%open methods
+%import paint
+sample : colors::color = step _
+"""
+
+    def fixes(ds):
+        return request("textDocument/codeAction", {"textDocument": {"uri": path},
+                       "range": ds[0]["range"], "context": {"only": ["quickfix"], "diagnostics": ds}})
+
+    opening(path, text)
+    diagnostics = message(path, 1)
+    fix, = fixes(diagnostics)
+    edit, = fix["edit"]["documentChanges"][0]["edits"]
+    assert edit["newText"] == "methods::start", edit
+    assert edited(path, 2, text.replace("_", edit["newText"])) == []
+    blocked = edited(path, 3, text.replace("%import paint", "%import wrapper"))
+    assert fixes(blocked) == []
+    send("textDocument/didClose", {"textDocument": {"uri": path}})
+    assert message(path, 3) == []
+
+
 def disk_modules():
     root = Path(cwd) / "local 🦀 λ"
     root.mkdir()
@@ -731,6 +767,7 @@ def run():
     classes()
     local_bindings()
     disk_overlay()
+    class_holes()
     literate()
     transpose=(examples/"transpose.no").read_text()
     assert open_doc(transpose)==[]

@@ -508,10 +508,7 @@ twice : {0 a : type, w d : action a}. a -o a = a d x => step (step x)
 
     # Prove the graph emitted by search itself. Keep the solver's
     # spelling of the function and both erased and visible operands.
-    standalone = ("%use foundation\n" + (directory / "colors.no").read_text() +
-                  (directory / "actions.no").read_text() + implementation.removeprefix(imports) +
-                  text.split("%use foundation\n")[1])
-    source.write_text(standalone)
+    source.write_text(text)
     proof.unlink()
     public = run(lean, "--spine-plan", source)
     dag.write_bytes(run(no, "--proof-graph", source))

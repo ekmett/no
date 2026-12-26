@@ -4,9 +4,9 @@
 use crate::decoder::{Decoder, Walk};
 use crate::elab::{Argument, Premise};
 use crate::lf::{Binder, Id, Kernel, Node::*, Residual, TYPE};
+use crate::lf_parse::Candidates;
 use crate::number::Pool;
 use crate::usage::Qty;
-use std::collections::HashSet;
 use std::rc::Rc;
 mod witness;
 
@@ -188,14 +188,16 @@ impl Target<'_> {
     }
 
     fn probe(self, s: &mut Search<'_>, term: Id) -> Result<Option<Residual>, String> {
-        let (ty, grades, request) = match self {
-            Self::Proof(ty) => (ty, &s.grades, &s.request),
-            Self::Witness(w) => (w.ty, &w.grades, &w.request),
+        let (ty, grades) = match self {
+            Self::Proof(ty) => (ty, None),
+            Self::Witness(w) => (w.ty, Some(w.grades.as_slice())),
         };
-        let Some((_, rest)) =
-            s.k.probe_at(term, Some(ty), &s.domains, grades, self.live())?
-        else {
+        let Some((_, rest)) = s.probe(term, Some(ty), grades, self.live())? else {
             return Ok(None);
+        };
+        let request = match self {
+            Self::Proof(_) => &s.request,
+            Self::Witness(w) => &w.request,
         };
         Ok(request.accepts(&rest).then_some(rest))
     }
@@ -205,32 +207,34 @@ struct Search<'a> {
     address: Option<(&'a mut Decoder, &'a mut Pool)>,
     request: Request,
     k: &'a mut Kernel,
-    objects: &'a [Id],
+    source: Candidates<'a>,
     domains: Vec<Id>,
     grades: Vec<Qty>,
     names: Vec<String>,
     trace: Option<String>,
+    blocked: bool,
 }
 
-pub fn search(k: &mut Kernel, objects: &[Id], ty: Id) -> Result<Suggestion, String> {
+pub fn search(k: &mut Kernel, source: Candidates<'_>, ty: Id) -> Result<Suggestion, String> {
     let mut s = Search {
         address: None,
         request: Request::default(),
         k,
-        objects,
+        source,
+        blocked: false,
         trace: None,
         domains: Vec::new(),
         grades: Vec::new(),
         names: Vec::new(),
     };
-    if let Some(answer) = crate::relational::closed(s.k, objects, ty)? {
+    if let Some(answer) = crate::relational::closed(s.k, source, ty)? {
         return Ok(answer);
     }
     let Some(raw) = s.solve(ty, true, true, 4)? else {
         return Err("unresolved: no inhabitant found within the synthesis bound".to_string());
     };
     let text = s.display(raw)?;
-    let term = crate::elab::elaborate(s.k, &HashSet::new(), raw, Some(ty))?;
+    let term = s.elaborate(raw, ty)?;
     s.k.check_closed(term, ty, true)?;
     Ok(Suggestion { term, text })
 }
@@ -240,7 +244,7 @@ pub fn search(k: &mut Kernel, objects: &[Id], ty: Id) -> Result<Suggestion, Stri
 // by supplying a different prefix, never by restoring a spent hypothesis.
 pub fn walk(
     k: &mut Kernel,
-    objects: &[Id],
+    source: Candidates<'_>,
     ty: Id,
     name: &str,
     mode: &Walk,
@@ -261,16 +265,22 @@ pub fn walk(
                     address: Some((d, p)),
                     request: Request::default(),
                     k,
-                    objects,
+                    source,
                     domains: Vec::new(),
                     grades: Vec::new(),
                     names: Vec::new(),
+                    blocked: false,
                     trace: None,
                 };
                 let Some(raw) = s.solve(ty, true, true, 4)? else {
-                    return Ok("no_answer\n".to_string());
+                    return Ok(if s.blocked {
+                        "unresolved\n"
+                    } else {
+                        "no_answer\n"
+                    }
+                    .to_string());
                 };
-                let term = crate::elab::elaborate(s.k, &HashSet::new(), raw, Some(ty))?;
+                let term = s.elaborate(raw, ty)?;
                 s.k.check_closed(term, ty, true)?;
                 Ok(format!("{}{}\n", header, s.display(raw)?))
             })
@@ -282,21 +292,22 @@ pub fn walk(
     Ok(result)
 }
 
-pub fn short_trace(k: &mut Kernel, objects: &[Id], ty: Id) -> Result<String, String> {
+pub fn short_trace(k: &mut Kernel, source: Candidates<'_>, ty: Id) -> Result<String, String> {
     let mut s = Search {
         address: None,
         request: Request::default(),
         k,
-        objects,
+        source,
         domains: Vec::new(),
         grades: Vec::new(),
         names: Vec::new(),
+        blocked: false,
         trace: Some(String::new()),
     };
     let raw = s
         .solve(ty, true, false, 0)?
         .ok_or("no winner in short synthesis".to_string())?;
-    let term = crate::elab::elaborate(s.k, &HashSet::new(), raw, Some(ty))?;
+    let term = s.elaborate(raw, ty)?;
     s.k.check_closed(term, ty, true)?;
     Ok(s.trace.unwrap())
 }
@@ -306,7 +317,11 @@ pub fn display(k: &mut Kernel, t: Id) -> Result<String, String> {
         address: None,
         request: Request::default(),
         k,
-        objects: &[],
+        source: Candidates {
+            objects: &[],
+            scope: &Default::default(),
+        },
+        blocked: false,
         trace: None,
         names: Vec::new(),
         domains: Vec::new(),
@@ -316,6 +331,33 @@ pub fn display(k: &mut Kernel, t: Id) -> Result<String, String> {
 }
 
 impl Search<'_> {
+    fn probe(
+        &mut self,
+        raw: Id,
+        expected: Option<Id>,
+        grades: Option<&[Qty]>,
+        live: bool,
+    ) -> Result<Option<(Id, Residual)>, String> {
+        self.k.probe_in(
+            raw,
+            expected,
+            &self.domains,
+            grades.unwrap_or(&self.grades),
+            live,
+            Some(self.source.scope),
+        )
+    }
+
+    fn elaborate(&mut self, raw: Id, expected: Id) -> Result<Id, String> {
+        crate::elab::candidate(
+            self.k,
+            raw,
+            Some(expected),
+            &self.domains,
+            Some(self.source.scope),
+        )
+    }
+
     fn display(&mut self, t: Id) -> Result<String, String> {
         Ok(match self.k.node(t) {
             Lam(..) => {
@@ -552,7 +594,7 @@ impl Search<'_> {
         } else {
             self.k.whnf(ty)?
         };
-        let mut atoms = Self::values(self.k, &self.grades, self.objects);
+        let mut atoms = Self::values(self.k, &self.grades, self.source.objects);
         if self.trace.is_none() && (!intro || !matches!(self.k.node(goal), Pi(..))) {
             self.projections(&mut atoms)?;
         }
@@ -598,8 +640,7 @@ impl Search<'_> {
                 let Some(left) = self.solve(a, true, elim, depth)? else {
                     break;
                 };
-                let Some((_, rest)) = self.k.probe(left, Some(a), &self.domains, &self.grades)?
-                else {
+                let Some((_, rest)) = self.probe(left, Some(a), None, true)? else {
                     break;
                 };
                 self.request.exact = Some(rest.clone());
@@ -681,10 +722,15 @@ impl Search<'_> {
         }) = plan.current()
         {
             self.k.tick()?;
+            // A fixed value can still lack a visible spelling. Leave it
+            // to witness enumeration. The complete application must check
+            // against the original goal, including any fixed arguments.
+            if !self.source.visible(self.k, arg)? {
+                self.blocked = true;
+                break;
+            }
             if live && grade == Qty::One {
-                let Some((_, rest)) =
-                    self.k
-                        .probe(arg, Some(domain), &self.domains, &plan.available)?
+                let Some((_, rest)) = self.probe(arg, Some(domain), Some(&plan.available), true)?
                 else {
                     return Ok(false);
                 };
@@ -705,13 +751,7 @@ impl Search<'_> {
         }
         plan.next += 1;
         if let Argument::Choose(marker) = need.argument {
-            let witness = crate::elab::in_context(
-                self.k,
-                &HashSet::new(),
-                arg,
-                Some(need.domain),
-                &self.domains,
-            )?;
+            let witness = self.elaborate(arg, need.domain)?;
             let tail = crate::elab::instantiate(
                 self.k,
                 &self.domains,
@@ -798,13 +838,7 @@ impl Search<'_> {
                 return self.witnesses(
                     WitnessGoal::new(q, dom, &original, depth - 1),
                     |s, arg, rest| {
-                        let v = crate::elab::in_context(
-                            s.k,
-                            &HashSet::new(),
-                            arg,
-                            Some(dom),
-                            &s.domains,
-                        )?;
+                        let v = s.elaborate(arg, dom)?;
                         let instance = s.k.subst(cod, v)?;
                         let target = s.k.push(Not(instance));
                         if q == Qty::One {
@@ -891,9 +925,7 @@ impl Search<'_> {
             }
             Const => self.k.constant_type(head),
             Proj(..) => {
-                let Some((ty, rest)) =
-                    self.k
-                        .probe_at(head, None, &self.domains, &available, target.live())?
+                let Some((ty, rest)) = self.probe(head, None, Some(&available), target.live())?
                 else {
                     return Ok(None);
                 };
@@ -925,7 +957,7 @@ impl Search<'_> {
                     .map(|_| plan.head));
             };
             let depth = plan.depth;
-            if let Argument::Choose(_) = need.argument {
+            if matches!(need.argument, Argument::Choose(_) | Argument::Fixed(_)) {
                 let witness =
                     WitnessGoal::new(need.grade, need.domain, &plan.available, depth.unwrap_or(0));
                 return self.witnesses(witness, |s, arg, rest| {
@@ -951,9 +983,7 @@ impl Search<'_> {
                 self.grades = saved;
                 request = std::mem::replace(&mut self.request, outer);
                 let Some(arg) = found? else { return Ok(None) };
-                let Some((_, rest)) =
-                    self.k
-                        .probe(arg, Some(need.domain), &self.domains, &local)?
+                let Some((_, rest)) = self.probe(arg, Some(need.domain), Some(&local), true)?
                 else {
                     return Ok(None);
                 };
@@ -992,9 +1022,9 @@ impl Search<'_> {
                 continue;
             }
             let x = self.k.push(Var(i));
-            for &f in self.objects {
+            for &f in self.source.objects {
                 let fx = self.k.push(App(f, x));
-                let Some((ty, _)) = self.k.probe(fx, None, &self.domains, &self.grades)? else {
+                let Some((ty, _)) = self.probe(fx, None, None, true)? else {
                     continue;
                 };
                 let wh = self.k.whnf(ty)?;
@@ -1013,12 +1043,14 @@ impl Search<'_> {
                     let Some(body) = self.abstract_index(goal, j) else {
                         continue;
                     };
+                    if !self.source.visible(self.k, body)? {
+                        self.blocked = true;
+                        continue;
+                    }
                     let hint = self.fresh("i");
                     let motive = self.k.lambda(hint, body);
                     let call = self.k.push(App(fx, motive));
-                    let Some((rest, residual)) =
-                        self.k.probe(call, None, &self.domains, &self.grades)?
-                    else {
+                    let Some((rest, residual)) = self.probe(call, None, None, true)? else {
                         continue;
                     };
                     let mut available = self.grades.clone();
@@ -1213,7 +1245,7 @@ pub fn instructions(
 // replacements may leave assumptions for the rest of the declaration.
 pub fn fill(
     k: &mut Kernel,
-    objects: &[Id],
+    source: Candidates<'_>,
     goal: crate::elab::Goal,
     address: Option<(&mut Decoder, &mut Pool)>,
     partial: bool,
@@ -1225,7 +1257,8 @@ pub fn fill(
             ..Request::default()
         },
         k,
-        objects,
+        source,
+        blocked: false,
         trace: None,
         domains: goal.domains,
         grades: goal.grades,

@@ -4,6 +4,7 @@
 use crate::elab::{elaborate, matching, Matcher};
 use crate::frontend::{Program, Query, Term};
 use crate::lf::{Binder, Id, Kernel, Node::*, TYPE};
+use crate::lf_parse::Candidates;
 use crate::synth::Suggestion;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -364,6 +365,7 @@ struct Goal {
 // Index the visible declaration prefix once per search, in source order.
 // These IDs belong to the checked signature, never a mutable trial.
 struct Heads<'a> {
+    source: Candidates<'a>,
     uncertain: bool,
     rest: std::slice::Iter<'a, Id>,
     families: HashMap<Id, Vec<Head>>,
@@ -630,7 +632,7 @@ fn resolve<T>(
                 let [raw] = stack.as_slice() else {
                     return Err("missing LF search result".into());
                 };
-                match complete(m, original, *raw) {
+                match complete(m, heads.source, original, *raw) {
                     Ok(Some((claim, term))) => {
                         // A finished proof still has to replay against the source.
                         // Propagate checker errors, including its independent limit.
@@ -657,12 +659,13 @@ fn resolve<T>(
 
 fn complete(
     m: &mut Matcher<'_>,
+    source: Candidates<'_>,
     original: Id,
     raw: Id,
 ) -> Result<Option<(Id, Suggestion)>, String> {
     let claim = m.finish(original)?;
     m.kernel().check_closed(claim, TYPE, false)?;
-    let term = elaborate(m.kernel(), &HashSet::new(), raw, Some(claim))?;
+    let term = crate::elab::candidate(m.kernel(), raw, Some(claim), &[], Some(source.scope))?;
     if m.kernel().check_derivation(term, claim).is_err() {
         m.kernel().check_budget()?;
         return Ok(None);
@@ -673,14 +676,15 @@ fn complete(
 
 fn solve_family<T>(
     m: &mut Matcher<'_>,
-    objects: &[Id],
+    source: Candidates<'_>,
     goal: Id,
     unresolved: &mut bool,
     mut accept: impl FnMut(&mut Kernel, Id, Suggestion) -> Result<Option<T>, String>,
 ) -> Result<Option<T>, String> {
     let mut heads = Heads {
         uncertain: false,
-        rest: objects.iter(),
+        source,
+        rest: source.objects.iter(),
         families: HashMap::new(),
     };
     // A head has depth one. Each lambda and each binary application
@@ -745,14 +749,18 @@ fn pattern_goal(
     }
 }
 
-pub fn closed(k: &mut Kernel, objects: &[Id], goal: Id) -> Result<Option<Suggestion>, String> {
+pub fn closed(
+    k: &mut Kernel,
+    source: Candidates<'_>,
+    goal: Id,
+) -> Result<Option<Suggestion>, String> {
     let Some(family) = k.rigid_head(goal) else {
         return Ok(None);
     };
-    for &id in objects {
+    for &id in source.objects {
         if matches!(role(k, id, family)?, Role::Higher | Role::Reduced) {
             return matching(k, |m| {
-                solve_family(m, objects, goal, &mut false, |_, _, proof| Ok(Some(proof)))
+                solve_family(m, source, goal, &mut false, |_, _, proof| Ok(Some(proof)))
             });
         }
     }
@@ -1031,7 +1039,10 @@ pub fn answer(
                 };
                 solve_family(
                     m,
-                    objects,
+                    Candidates {
+                        objects,
+                        scope: &program.scope,
+                    },
                     goal,
                     &mut incomplete,
                     |k, original, proposal| {

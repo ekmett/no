@@ -1,7 +1,7 @@
 //! Search and editor commands of the full frontend. This module is
 //! absent from the standalone LF verifier.
-use crate::lf::{Id, Kernel, Node};
-use crate::lf_parse::{Discovery, Incomplete, Modules, Parser, Request, Signature};
+use crate::lf::{Kernel, Node};
+use crate::lf_parse::{Candidates, Discovery, Modules, Parser, Request, Signature};
 use crate::number::Word;
 
 pub enum Export {
@@ -17,10 +17,10 @@ pub struct HoleEdits {
     pub end: usize,
 }
 
-fn produce(k: &mut Kernel, objects: &[Id], request: Request) -> Result<String, String> {
+fn produce(k: &mut Kernel, source: Candidates<'_>, request: Request) -> Result<String, String> {
     match request {
         Request::Synthesize(ty) => {
-            let result = crate::synth::search(k, objects, ty)?;
+            let result = crate::synth::search(k, source, ty)?;
             Ok(result.text)
         }
         Request::Contrapose(f) => {
@@ -81,35 +81,31 @@ fn suggest(
     first: usize,
     hole: usize,
 ) -> Result<Option<HoleEdits>, String> {
-    let Some(Incomplete {
-        raw,
-        ty,
-        markers,
-        bindings,
-        written,
-        objects,
-        end,
-    }) = parser.incomplete(first, hole, k)?
-    else {
+    let Some(input) = parser.incomplete(first, hole, k)? else {
         return Ok(None);
     };
+    let markers = &input.markers;
     let path = |k: &mut Kernel,
                 mut address: Option<(&mut crate::decoder::Decoder, &mut crate::number::Pool)>|
      -> Result<Option<HoleEdits>, String> {
         let mut slots: Vec<_> = markers.iter().map(|&(_, m)| (m, None)).collect();
         let mut terms = Vec::new();
         for (i, &(token, m)) in markers.iter().enumerate() {
-            let goal = crate::elab::inspect(k, written, raw, ty, m, &slots, bindings)?;
+            let goal = crate::elab::inspect(k, &input, m, &slots)?;
             let draw = address.as_mut().map(|(d, p)| (&mut **d, &mut **p));
-            let Some(solution) = crate::synth::fill(k, objects, goal, draw, i + 1 < markers.len())?
+            let Some(solution) =
+                crate::synth::fill(k, input.candidates, goal, draw, i + 1 < markers.len())?
             else {
                 return Ok(None);
             };
             slots[i].1 = Some(solution.term);
             terms.push((token, solution.text));
         }
-        crate::elab::filled(k, written, raw, ty, &slots, bindings)?;
-        Ok(Some(HoleEdits { terms, end }))
+        crate::elab::filled(k, &input, &slots)?;
+        Ok(Some(HoleEdits {
+            terms,
+            end: input.end,
+        }))
     };
     if markers.len() == 1 {
         return path(k, None);
@@ -154,7 +150,7 @@ pub fn bit_synthesis(
     proof: bool,
 ) -> Result<String, String> {
     let (name, a) = input.synthesis_goal(k, Signature::General)?;
-    crate::synth::walk(k, input.objects(), a, &name, mode, budget, proof)
+    crate::synth::walk(k, input.candidates(), a, &name, mode, budget, proof)
 }
 
 pub fn short_problem(input: &mut Parser, k: &mut Kernel, mode: Export) -> Result<String, String> {
@@ -187,7 +183,7 @@ pub fn short_problem(input: &mut Parser, k: &mut Kernel, mode: Export) -> Result
     let public = crate::synth::statement(k, input.objects(), &name, a, term)?;
     match mode {
         Export::Linear(_) => unreachable!(),
-        Export::Trace => crate::synth::short_trace(k, input.objects(), a),
+        Export::Trace => crate::synth::short_trace(k, input.candidates(), a),
         Export::Search => Ok(public),
         Export::Term => Ok(public.replacen("NO-SEARCH-1", "NO-TERM-1", 1)),
         Export::Witness(path) => {

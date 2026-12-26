@@ -94,6 +94,9 @@ asks bounded term search to fill the entire body. The generated edit
 replaces just the underscore with `x => x`. The checker requires a term
 before it can accept the definition. An unresolved goal has no quick fix.
 
+A quick fix can insert a qualified method such as `methods::start`.
+It follows the same [import and opening rules](LF.md#type-classes) as `%synth`.
+
 A hole may also sit under binders or in an application. For example,
 
 ```

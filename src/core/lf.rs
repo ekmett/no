@@ -1912,9 +1912,20 @@ impl Kernel {
         grades: &[Qty],
         live: bool,
     ) -> Result<Option<(Id, Residual)>, String> {
+        self.probe_in(raw, expected, domains, grades, live, None)
+    }
+    pub fn probe_in(
+        &mut self,
+        raw: Id,
+        expected: Option<Id>,
+        domains: &[Id],
+        grades: &[Qty],
+        live: bool,
+        scope: Option<&crate::scope::Scope>,
+    ) -> Result<Option<(Id, Residual)>, String> {
         let start = self.nodes.len();
         let names = self.names.len();
-        let result = self.try_open(raw, expected, domains, grades, live);
+        let result = self.try_open(raw, expected, domains, grades, live, scope);
         self.context.clear();
         if result.is_err() || expected.is_some() {
             self.truncate(start);
@@ -1930,8 +1941,9 @@ impl Kernel {
         domains: &[Id],
         grades: &[Qty],
         live: bool,
+        scope: Option<&crate::scope::Scope>,
     ) -> Result<(Id, Residual), String> {
-        let term = crate::elab::in_context(self, &HashSet::new(), raw, expected, domains)?;
+        let term = crate::elab::candidate(self, raw, expected, domains, scope)?;
         let mut env = Residual::new(live);
         for (i, (&ty, &grade)) in domains.iter().zip(grades).enumerate() {
             self.context.push(Local {

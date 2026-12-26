@@ -243,6 +243,67 @@ color : type = shades::hue
 red : color = shades::red
 """)
     imports = "%import contracts\n%import palette\n%import paint\n"
+    # Opening a declaration admits it to search. The provider need only
+    # be imported directly, including through a visible carrier alias.
+    synth = imports + "%open contracts\n%synth swatch : palette::color\n"
+    suggestion = "swatch = contracts::start"
+    swatch = compile_proof(synth, suggestion)
+    for flags in [(), ("--bits", "0")]:
+        assert run(synth, *flags, "--proof").strip() == suggestion
+        assert run(synth, *flags, "--proof-graph") == swatch
+    unopened = synth.replace("%open contracts\n", "")
+    run(unopened, "--proof", reject=True)
+    assert compile_proof(unopened, suggestion) == swatch
+    hidden = synth.replace("%import paint\n", "")
+    run(hidden, "--proof", reject=True)
+    reject_proof(hidden, swatch)
+
+    # The chosen argument enters the equality premise under new binders.
+    (root / "steps.no").write_text("""%class action a where
+  step : a -o a
+twice : {0 a : type, w d : action a}. a -o a = a d x => step (step x)
+""")
+    (root / "signal.no").write_text("""%data state : type where
+  red : state
+  green : state
+  amber : state
+""")
+    header = "%import signal\n%open signal\n%import steps\n%open steps\n"
+    (root / "provider.no").write_text(header + """%instance action state where
+  step x = case x of
+    red => green
+    green => amber
+    amber => red
+""")
+    refine = header + """%import provider
+%use foundation
+%synth route : refine (state -o state) (f => eq state (f red) amber)
+"""
+    text = run(refine, "--proof")
+    assert "steps::" in text and "@" not in text
+    assert run(refine, "--proof-graph") == compile_proof(refine, text)
+
+    # A matching index exposed by reduction may lack a source spelling.
+    # The paid path must not print it. A visible alias still works.
+    (root / "private.no").write_text("key : type\nsecret : key\n")
+    keys = root / "keys.no"
+    expose = """%import private
+mark : private::key -> type
+make : (0 x : private::key) -> mark x
+target : type = mark private::secret
+"""
+    keys.write_text(expose)
+    request = "%import keys\n%open keys\n%synth claim : target\n"
+    run(request, "--proof", reject=True)
+    assert run(request, "--bits", "0").strip().endswith(" unresolved")
+    direct = "%import private\n" + request
+    term = "claim = keys::make private::secret"
+    assert run(direct, "--bits", "0", "--proof").strip() == term
+    reject_proof(request, compile_proof(direct, term))
+    keys.write_text(expose + "alias : private::key = private::secret\n")
+    alias = compile_proof(request, "claim = keys::make keys::alias")
+    assert run(request, "--proof-graph") == run(request, "--bits", "0", "--proof-graph") == alias
+
     request = "p : palette::color -> type\nok : p palette::red\n%query p contracts::start\n"
 
     def discovered(text, witness="ok", goal="p contracts::start"):

@@ -451,6 +451,21 @@ pub fn in_context(
         .map(|(v, _)| v)
 }
 
+// Synthesis proposes ordinary unbraced syntax at the current lexical
+// depth. Dictionary resolution must use the same imports as the parser.
+pub fn candidate(
+    k: &mut Kernel,
+    term: Id,
+    expected: Option<Id>,
+    locals: &[Id],
+    names: Option<&Scope>,
+) -> Result<Id, String> {
+    let written = HashSet::new();
+    let mut e = Elab::new(k, &written, locals, None);
+    e.names = names;
+    e.elaborate(term, expected).map(|(v, _)| v)
+}
+
 pub(crate) fn in_source(
     k: &mut Kernel,
     written: &HashSet<Id>,
@@ -497,37 +512,33 @@ impl Elab<'_> {
 
 pub fn filled(
     k: &mut Kernel,
-    written: &HashSet<Id>,
-    t: Id,
-    ty: Id,
+    input: &crate::lf_parse::Incomplete<'_>,
     slots: &[(Id, Option<Id>)],
-    bindings: &Locals,
 ) -> Result<(), String> {
-    let mut e = Elab::new(k, written, &[], None);
+    let mut e = Elab::new(k, input.written, &[], None);
+    e.names = Some(input.candidates.scope);
     e.slots = slots;
-    e.use_bindings(bindings);
-    let (v, _) = e.term(t, Some(ty))?;
+    e.use_bindings(input.bindings);
+    let (v, _) = e.term(input.raw, Some(input.ty))?;
     e.resolve_dictionaries(0, true)?;
     e.validate_locals(&[])?;
     let term = e.copy(v, 0, 0, None, true)?;
-    e.k.check_closed(term, ty, true)
+    e.k.check_closed(term, input.ty, true)
 }
 
 // Obtain a local expected type without giving the trusted checker
 // a rule for holes. Solved implicit arguments may come from later siblings.
 pub fn inspect(
     k: &mut Kernel,
-    written: &HashSet<Id>,
-    t: Id,
-    ty: Id,
+    input: &crate::lf_parse::Incomplete<'_>,
     marker: Id,
     slots: &[(Id, Option<Id>)],
-    bindings: &Locals,
 ) -> Result<Goal, String> {
-    let mut e = Elab::new(k, written, &[], Some(marker));
+    let mut e = Elab::new(k, input.written, &[], Some(marker));
+    e.names = Some(input.candidates.scope);
     e.slots = slots;
-    e.use_bindings(bindings);
-    let (term, _) = e.term(t, Some(ty))?;
+    e.use_bindings(input.bindings);
+    let (term, _) = e.term(input.raw, Some(input.ty))?;
     e.resolve_dictionaries(0, true)?;
     let mut g = e
         .goal

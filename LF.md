@@ -992,8 +992,24 @@ like other LF declarations. An instance supplies exactly one equation
 per method, in any order. Give the class and a closed, named type in
 the instance head. Instances themselves have no names.
 
-Import the module defining an instance directly to use it. Each class
-has at most one instance per type across the entire import graph.
+Suppose `methods.no` declares the two methods of `action`, `colors.no` declares
+`color : type` and `red : color`, and `paint.no` supplies the instance
+with `start = colors::red` and `step x = x`. In `main.no`, write
+
+```no
+%import colors
+%import methods
+%open methods
+%import paint
+%synth swatch : colors::color
+```
+
+`no --proof main.no` returns `swatch = methods::start`. Opening `methods`
+makes `start` a search candidate. With just the import you can still
+write `methods::start` explicitly. Both uses require a direct import
+of `paint` for its instance. You can leave `paint` unopened.
+
+Each class has at most one instance per type across the entire import graph.
 Two definitions conflict even if both arrive through indirect imports.
 
 A type alias shares the original instance. To give the same data a
@@ -1236,6 +1252,10 @@ build : 1 n : nat. P n -o Q n -o R n
 Given the goal `R n`, search supplies the explicit argument `n` and
 consumes it. The remaining goals are `P n` and `Q n`. Both types still
 refer to the same level. The resulting term is `build n p q`.
+
+Unfolding an imported goal can reveal an index from a private dependency.
+If the answer must name that index, search needs a visible spelling
+such as a public alias or a name from a direct import.
 
 When a named parameter affects only later domains, search keeps distinct
 witnesses even when they leave the same residual.

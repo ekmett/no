@@ -183,7 +183,7 @@ impl Search<'_> {
     }
 
     fn expand(&mut self, goal: WitnessGoal) -> Result<Step, String> {
-        let mut atoms = Self::values(self.k, &goal.grades, self.objects);
+        let mut atoms = Self::values(self.k, &goal.grades, self.source.objects);
         self.projections(&mut atoms)?;
         let mut plans = self.plans(Target::Witness(&goal), &atoms, goal.depth)?;
         let shape = self.k.whnf(goal.ty)?;
