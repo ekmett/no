@@ -994,6 +994,17 @@ combined terminal scalar. It excludes commitments, authentication paths
 and the proof of the terminal evaluation. These results give no privacy
 guarantee for the current verifier.
 
+[FrameView.selected](formal/FrameView.lean) considers one honest
+[byte matrix](formal/PublicMatrix.lean) fixed before selection. For
+`h` reserve rows and block length `L`, it uses `K = 3h + 4L` independent
+512-bit coins. Under [LateMask.Joint](formal/LateMask.lean), fix a
+selector outcome of positive probability, including its counter and
+witness. Draw the polynomial mask independently in that field. With
+the public challenges fixed as above, every event in the encoded joint
+view differs from its simulated probability by at most `K*q/2^512`.
+This excludes adaptive searches over commitments and gives no joint
+privacy bound when the same coins are reused across multiple primes.
+
 ## From a linked formula to explicit evidence
 
 [`No.ArithmeticLink.frequent_link`](formal/ArithmeticLink.lean) instantiates

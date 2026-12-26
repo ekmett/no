@@ -7599,6 +7599,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.MaskedView.uniform and paired](MaskedView.lean) | Joint simulation of the full mixed vector, adaptive rows, masked tape replies and requested mask values at fixed public challenges. | Prospective [masked batch](MaskedMix.lean) |
 | [No.MaskSampler.exact_space, certified and uniform](MaskSampler.lean) | Sampling 2n independent field coefficients gives every allowed mask vector exactly once across all coefficient strings. The in-place FFT agrees with direct evaluation. | [Joint simulation](MaskedView.lean) |
 | [No.LateMask.realization, factor and selected](LateMask.lean) | For a single honest commitment, bound the statistical error of reducing prior 512-bit coins in the selected field. | [Native selector](NativeProjection.lean) |
+| [No.FrameView.ideal_order, transmitted_eq and selected](FrameView.lean) | Transfer the single-field event bound from one honest preselection frame to the joint masked FRI and sumcheck observation. | [Byte matrix](PublicMatrix.lean) and [encoded view](JointOpening.lean) |
 | [No.mask_translation](Mask.lean) | If a fixed linear observation map on masks is onto and all observed vanishing factors are nonzero, a bijection of mask choices makes any two data vectors agree on those observations. | Conditional hiding lemma |
 | [No.Composition.honest_mix, extract and trace_degree](Composition.lean) | Degree below n implies both terms fit below 2n. Two successful weights isolate their varying summand. Fitting both the plain and shifted column on enough nonzero points implies degree below n. | [Row composition](../proof/src/field/composition.rs) |
 | [No.Wiring.layout_agrees, transpose and pull_opening](Wiring.lean) | Scattering the Lagrange weights to shared wires and evaluating the resulting linear form gives the same opening as gathering the column and interpolating. | [Verifier wiring](../proof/src/field/deep.rs) |
@@ -7895,6 +7896,24 @@ processing of the reduced coins differs from its ideal probability by at
 most `K*q/2^512`, with `q < 2^254`. Adaptive searches over commitments,
 adversarial fixation, raw integer disclosures and concrete hash security
 are outside this comparison.
+
+[FrameView.selected](FrameView.lean) transfers this bound to the
+[encoded joint observation](JointOpening.lean) for one honest framed
+input and one specified selector outcome, including counter and witness.
+For reserve count `h` and public block length `L`, put `K = 3h + 4L`.
+The first three groups of 512-bit coins populate X, Y and Z in reserve
+order. The remaining coins fill every odd slot. `ideal_order` proves
+that this indexing gives the independent uniform reserve and lane
+functions after ideal sampling. `transmitted_eq` identifies the combined
+terminal scalar with the scaled evaluation of the prior byte matrix.
+
+Under the single-input selector law, every event on a nonempty branch
+differs from its simulated probability by at most `K*q/2^512`. The
+polynomial mask uses independent coefficients drawn after selection.
+The outside point, sixteen weights and sumcheck path are fixed, with a
+nonzero lane challenge. The observation excludes frame and commitment
+bytes, authentication evidence and selector replies. This result gives
+no joint guarantee for coins reused across several characteristics.
 
 A protocol still needs to bind the record and reserve to the same
 commitment and authenticate the combined replies. These simulations

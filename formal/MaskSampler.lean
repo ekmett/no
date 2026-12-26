@@ -79,14 +79,14 @@ private theorem distinct_letters : (alphabet p).Nodup := by
   rw [List.getElem_finRange,List.getElem_finRange] at eq
   exact (Nat.ne_of_lt lt) (congrArg Fin.val eq)
 
-private theorem mem_draws (m : Nat) (cs : List (Residue p)) :
+theorem mem_draws (m : Nat) (cs : List (Residue p)) :
     cs ∈ Sampling.draws (alphabet p) m ↔ cs.length = m := by
   induction m generalizing cs with
   | zero => simp [Sampling.draws]
   | succ m ih =>
     cases cs <;> simp [Sampling.draws,List.mem_flatMap,List.mem_map,letters,ih]
 
-private theorem distinct_draws (m : Nat) : (Sampling.draws (alphabet p) m).Nodup := by
+theorem distinct_draws (m : Nat) : (Sampling.draws (alphabet p) m).Nodup := by
   induction m with
   | zero => simp [Sampling.draws]
   | succ m ih =>

@@ -764,6 +764,7 @@ roots = [
   "MaskSampler",
   "LateMask",
   "JointOpening",
+  "FrameView",
   "Sudoku",
   "Board",
   "Perm9",

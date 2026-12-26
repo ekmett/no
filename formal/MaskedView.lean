@@ -201,7 +201,7 @@ private theorem groups {A B : Type} (all : List A) (f g : A → List B)
   | cons x xs ih => exact (same x).append ih
 
 -- Exchange the independent finite draws, preserving multiplicities.
-private theorem swap {A B C : Type} (as : List A) (bs : List B) (f : A → B → C) :
+theorem swap {A B C : Type} (as : List A) (bs : List B) (f : A → B → C) :
     (as.flatMap fun a => bs.map (f a)).Perm
       (bs.flatMap fun b => as.map (fun a => f a b)) := by
   induction as with
