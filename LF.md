@@ -2819,8 +2819,16 @@ This claim follows references in the term and helper bodies. To check
 a computed result as well, use a [refinement](#refinement-and-behavioral-quotients)
 on a linear function.
 
-For a class goal without a refinement, `--spine-plan` first tries calls
-whose carrier is visible and fixed by their final result. If this
+For [the ticket dispenser](examples/dispenser.lno), both
+`inspect = x => readLamp x` and `inspect = x => afterFeed x`
+fit the same plan. The second caller supplies the feeder and panel
+dictionaries in that order. The [writer](proof/lean/README.md#checked-class-dispatch)
+needs the chosen graph. Verification establishes that a permitted
+caller exists. It leaves open whether the panel measures the supply
+before or after feeding a ticket.
+
+For a source handled by the single-class reader, `--spine-plan` first
+tries calls whose carrier is visible and fixed by their final result. If this
 produces a plan, every caller uses it. A graph can pass
 `--verify-closed` and still fall outside that plan.
 
@@ -2844,9 +2852,20 @@ caller has no `%import shades`. Use `--spine-values GRAPH SOURCE` to
 project a particular caller.
 
 A call that needs this permission cannot itself grant it to another
-operand. Each call's final result must still determine its own carrier.
-The earlier `relay high red` needs information from the operands and
-remains outside this search. Every instance still needs a checked body.
+operand. Both searches require the final result of each call to
+determine its carrier.
+
+If neither search builds a candidate, the planner can also try visible
+carriers with directly available instances. This works with one class.
+For example, given `display : a ⊸ text` in `show a`, an instance
+for `color`, and `red : color`, the goal `text` can use `display red`.
+At `color ⊸ text`, the bare method and `x => display x` are distinct
+callers. The dispenser plan likewise distinguishes the two bare
+methods or helpers from their explicit lambdas.
+
+The extra search has its own 16,384 work units. A bad declaration,
+failure to publish a candidate plan, or a rejected caller cannot
+trigger it. A refusal leaves inhabitation open.
 
 ## Producing certificates
 

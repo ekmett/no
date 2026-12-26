@@ -275,6 +275,7 @@ private def spineClaim : GoldModules.Claim → String
   | .relative => "proof of inhabitation relative to the declared globals"
   | .derived => "proof of inhabitation from checked data and definitions"
   | .classes => "proof of inhabitation from checked class instances with coherent dispatch"
+  | .grouped => "proof of inhabitation from checked class instances with ordered dictionary dispatch"
   | .refined => "proof of an LF function satisfying the checked input/output constraint"
 
 private def checkSpine (profile source proof : String) : IO UInt32 :=

@@ -359,7 +359,8 @@ theorem empty_equivalent (name : String) (tokens : List String) (valid : LFSynta
   cases built : assemble (isolated tokens) with
   | none => rfl
   | some a =>
-    simp only [Option.map_some,Option.bind_some,verify,local_visible (isolated_local built).2]
+    simp only [Option.map_some,Option.bind_some,verify,ModuleClassClosed.Grouped.inspect,
+      local_visible (isolated_local built).2]
 
 #print axioms isolated_local
 #print axioms empty_equivalent

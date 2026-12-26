@@ -77,20 +77,30 @@ theorem visible_iff : visible a g sites body = true ↔ Scoped a g sites body :=
     cases hit : position a.bundle key <;>
       simp [Allowed,hit,names,Option.any_eq_true,Std.HashSet.contains_ofList,direct_iff]
 
-def verify (a : Assembly) (dag : String) : Option Index.Ty := do
+def inspect (a : Assembly) (dag : String) : Option (Graph × Index.Ty) := do
   let (g,sites) ← Classes.Grouped.readGraph a.bundle dag
   let body ← g.expand 256 g.root
   guard (visible a g sites body)
-  return (← view a.bundle g sites).state.goal
+  return (g,(← view a.bundle g sites).state.goal)
+
+def verify (a : Assembly) (dag : String) : Option Index.Ty :=
+  (inspect a dag).map Prod.snd
+
+theorem inspected (ok : inspect a dag = some (g,t)) :
+    ∃ sites body, Classes.Grouped.readGraph a.bundle dag = some (g,sites) ∧
+      g.expand 256 g.root = some body ∧ Scoped a g sites body ∧
+      ∃ v : View a.bundle g sites, view a.bundle g sites = some v ∧ v.state.goal = t := by
+  simp only [inspect,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
+  obtain ⟨⟨_,sites⟩,read,body,expanded,_,yes,v,found,done⟩ := ok
+  cases done
+  exact ⟨sites,body,read,expanded,visible_iff.mp (by simpa [guard] using yes),v,found,rfl⟩
 
 theorem checked (ok : verify a dag = some t) :
     ∃ g sites body, Classes.Grouped.readGraph a.bundle dag = some (g,sites) ∧
       g.expand 256 g.root = some body ∧ Scoped a g sites body ∧
       ∃ v : View a.bundle g sites, view a.bundle g sites = some v ∧ v.state.goal = t := by
-  simp only [verify,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
-  obtain ⟨⟨g,sites⟩,read,body,expanded,_,yes,v,found,done⟩ := ok
-  exact ⟨g,sites,body,read,expanded,visible_iff.mp (by simpa [guard] using yes),v,found,
-    Option.some.inj done⟩
+  obtain ⟨⟨g,_⟩,hit,rfl⟩ := Option.map_eq_some_iff.mp ok
+  exact ⟨g,inspected hit⟩
 
 theorem verified (ok : verify a dag = some t) :
     ∃ g sites body, Classes.Grouped.readGraph a.bundle dag = some (g,sites) ∧
@@ -100,6 +110,7 @@ theorem verified (ok : verify a dag = some t) :
   exact ⟨g,sites,body,read,expanded,scope,⟨v⟩⟩
 
 #print axioms visible_iff
+#print axioms inspected
 #print axioms checked
 #print axioms verified
 end No.EventText.ModuleClassClosed.Grouped

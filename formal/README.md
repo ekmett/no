@@ -2283,9 +2283,9 @@ row to its source prefix, including definitions absent from the graph.
 `provide_ok` locates each dictionary in the helper’s binder list.
 `View.coherent` checks the caller against the [dispatch table](ClassDispatch.lean)
 and `View.judgment` gives the same closed judgment through
-[ClosedDispatch.sound](ClosedDispatchSound.lean). This extension is
-limited to ordinary `--verify-closed` goals. Foundation equalities
-and proof plans retain their single-class scope.
+[ClosedDispatch.sound](ClosedDispatchSound.lean). Ordinary class goals
+also support [public planning](#class-dispatch-from-public-sources).
+Foundation equalities and class refinements retain their single-class scope.
 
 [unary_prior](ClosedDispatchSound.lean) and
 [checkClasses_prior](ClosedDispatch.lean) preserve the original
@@ -2371,8 +2371,26 @@ the graph reader. `Certificate.closed` applies this context to indexed
 evidence and yields empty final usage, validity in every permitted
 interpretation and an unblocked goal.
 
-[ModuleClassHeads](ModuleClassHeads.lean) specializes visible methods
-and forwarding helpers at a carrier fixed by their final result.
+[Grouped.prepare](ModuleClassDeclarations.lean) checks the complete
+declaration table and every unpacker without a caller graph.
+[Eligible](ModuleApplications.lean) permits this when the single-class
+assembly does not apply or when its declarations check and neither
+single-class search builds a candidate. Each search uses at most
+16,384 work units, including the additional ordered search when needed.
+A candidate that fails tagging, rendering or decoding cannot authorize
+the additional search. `class_preserved` retains the exact original
+target on every prior success. In the extended single-class case
+`GroupedProgram.direct` requires an additional replay of the same
+input graph by the original closed checker. It shares [Bundle.valid](ClassBundleSound.lean) with
+the direct checker. [Grouped calls](ModuleGroupedPlan.lean) specialize
+one visible carrier with every requested dictionary in source order.
+[Certificate.demand](ModuleClassValidity.lean) traces each position
+to a checked instance from the entry or a direct import. The goal
+can have a different result type, as in [the dispenser](../examples/dispenser.lno).
+
+For the single-class assembly, [ModuleClassHeads](ModuleClassHeads.lean)
+specializes visible methods and forwarding helpers at a carrier fixed
+by their final result.
 The dictionary must come from the entry or a direct import.
 For ordinary class goals, [the selector](ModuleApplications.lean) keeps
 any plan published using visible carriers alone. Only if publication

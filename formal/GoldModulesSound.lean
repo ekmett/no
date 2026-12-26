@@ -2,6 +2,7 @@ import GoldModules
 import GoldSpineSound
 import ModuleDefinitionValidity
 import ModuleClassValidity
+import ModuleGroupedEvidence
 import ModuleClassContextSound
 import FoundationSamplesSound
 
@@ -114,6 +115,44 @@ private theorem class_admissible {src : ModuleSource.Source}
     ModuleClassAssembly.assembled c.assembled,ModuleClassAssembly.imports c.assembled,
     ModuleClassAssembly.instances c.assembled,ModuleClassAssembly.declared c.assembled⟩
 
+-- Grouped classes have one ordered provider table across all classes.
+-- A prepared unary assembly is eligible only if neither mode built a program.
+structure GroupedAdmissible (snap : Snapshot) (src : ModuleSource.Source)
+    (a : ModuleClassAssembly.Grouped.Assembly)
+    (c : ModuleClassDeclarations.Grouped.Certificate a) : Prop where
+  resolved : ModuleSnapshot.resolve snap = some src
+  ordered : ModuleSnapshot.Resolved snap src
+  selected : ModuleApplications.usesClasses src = true
+  plain : ModuleApplications.usesRefinement src = false
+  ordinary : ModuleAssembly.assemble src = none
+  route : ModuleApplications.ClassRoute snap src
+  prior : ∃ old, ModuleApplications.Eligible src old
+  assembled : ModuleClassAssembly.Grouped.assemble src = some a
+  prepared : ModuleClassDeclarations.Grouped.prepare a = some c
+  visible : ∀ x ∈ a.visible, ModuleClassAssembly.Grouped.Visible src x
+  imports : a.imports = src.entry.imports
+  origin : ∃ (rows : List (Option String × Classes.Grouped.Decl)) (budget : Nat), (∀ row ∈ rows, ModuleClassAssembly.Grouped.Written src row) ∧
+    a.providers = rows.filterMap ModuleClassAssembly.Grouped.provider ∧
+    Classes.Grouped.register a.header budget (rows.map Prod.snd) = some a.bundle
+
+private theorem grouped_admissible {src : ModuleSource.Source}
+    (resolved : ModuleSnapshot.resolve snap = some src) (g : ModuleApplications.GroupedProgram snap src) :
+    GroupedAdmissible snap src g.assembly g.certificate := by
+  obtain ⟨imports,names,rows⟩ := ModuleClassAssembly.Grouped.assembled g.assembled
+  exact ⟨resolved,ModuleSnapshot.resolved resolved,g.selected,g.plain,g.ordinary,g.route,
+    ⟨_,g.prior⟩,g.assembled,g.prepared,names,imports,rows⟩
+
+theorem GroupedAdmissible.dispatch {src a c e}
+    (source : GroupedAdmissible snap src a c)
+    (witness : ModuleGroupedEvidence.Evidence a c e) :
+    ∃ n t f k ds, ModuleGroupedPlan.Occurs 0 e n t ∧ ModuleGroupedPlan.Call a c n f k ds t ∧
+      Nonempty (Classes.RegisteredEntry a.bundle.header c.declarations (f.slot,f.body)) ∧
+      ds.length = f.keys.length ∧ ∀ i cls : Nat, f.keys[i]? = some cls →
+        ∃ slot, ds[i]? = some (n+slot) ∧ c.Supplied src cls k slot := by
+  obtain ⟨n,t,f,k,ds,occ,call⟩ := witness.dispatch
+  obtain ⟨_,_,typed,size,each⟩ := call.source source.assembled
+  exact ⟨n,t,f,k,ds,occ,call,typed,size,each⟩
+
 open ModuleApplications (RefinedProgram)
 open RefineSource (Request)
 open ModuleClassTransitions (Inventory)
@@ -216,6 +255,7 @@ def Admitted (t : Target snap) : Prop :=
   match t.front with
   | .ordinary o => Admissible snap t.src o.assembly
   | .classes c => ClassAdmissible snap t.src c.assembly c.certificate
+  | .grouped g => GroupedAdmissible snap t.src g.assembly g.certificate
   | .refined r => RefinedAdmissible snap t.src r.request r.certificate r.inventory
 
 theorem admissible (t : Target snap) : Admitted t := by
@@ -223,6 +263,7 @@ theorem admissible (t : Target snap) : Admitted t := by
   cases t.front with
   | ordinary o => exact ordinary_admissible t.resolved o
   | classes c => exact class_admissible t.resolved c
+  | grouped g => exact grouped_admissible t.resolved g
   | refined r => exact refined_admissible t.resolved r
 
 -- Replay the bounded public reader on the canonical plan. These source
@@ -248,6 +289,7 @@ theorem verified {hash fuel proof} (pass : verify hash fuel mode snap proof = tr
 -- every proof independently of its label.
 def Supported (snap : Snapshot) : Prop :=
   (∃ src a, Admissible snap src a) ∨ (∃ src a c, ClassAdmissible snap src a c) ∨
+  (∃ src a c, GroupedAdmissible snap src a c) ∨
   (∃ src q c inv, RefinedAdmissible snap src q c inv)
 
 theorem unsupported (no : ¬Supported snap) (hash : Suite) (fuel : Nat) (mode : Mode) :
@@ -262,7 +304,8 @@ theorem unsupported (no : ¬Supported snap) (hash : Suite) (fuel : Nat) (mode : 
       cases t.front with
       | ordinary o => exact .inl ⟨_,_,ordinary_admissible t.resolved o⟩
       | classes c => exact .inr (.inl ⟨_,_,_,class_admissible t.resolved c⟩)
-      | refined r => exact .inr (.inr ⟨_,_,_,_,refined_admissible t.resolved r⟩)
+      | grouped g => exact .inr (.inr (.inl ⟨_,_,_,grouped_admissible t.resolved g⟩))
+      | refined r => exact .inr (.inr (.inr ⟨_,_,_,_,refined_admissible t.resolved r⟩))
   exact ⟨by simp [prepare,plan,ModuleApplications.planText,absent,Except.toOption],fun _ => invalid absent⟩
 
 -- A failed definition cannot be treated as an assumption by selecting
@@ -281,7 +324,7 @@ theorem invalid_definitions {src a} (resolved : ModuleSnapshot.resolve snap = so
       cases Option.some.inj (assembled.symm.trans o.assembled)
       obtain ⟨_,_,_,_,_,_,required⟩ := ordinary_admissible t.resolved o
       exact False.elim (bad (required nonempty))
-    | classes c => rw [c.ordinary] at assembled; contradiction
+    | classes c | grouped c => rw [c.ordinary] at assembled; contradiction
     | refined r => rw [r.ordinary] at assembled; contradiction
 
 -- The ordinary claims are distinguished by the definition list.
@@ -294,7 +337,7 @@ def Evidence (a : ModuleAssembly.Assembly) : Claim → Prop
       ∃ e, Index.verify Γ ty e ∧ Usage.run (e.flow (Index.signature Γ)) [] = some [] ∧
         (∀ v R ρ δ μ, IndexPositive.Meaning a.header v R ρ ty δ μ) ∧
         IndexPositive.blocked a.header ty = false
-  | .classes | .refined => False
+  | .classes | .grouped | .refined => False
 
 -- At least one visible call dispatches on a visible carrier. Other
 -- carriers may be forced by that call's declared argument types.
@@ -466,6 +509,7 @@ theorem RefinedEvidence.bare {src : ModuleSource.Source} {q : Request src}
 
 def Holds (snap : Snapshot) : Claim → Prop
   | .classes => ∃ src a c e contextual, ClassAdmissible snap src a c ∧ ClassEvidence a c e contextual
+  | .grouped => ∃ src a c e, GroupedAdmissible snap src a c ∧ ModuleGroupedEvidence.Evidence a c e
   | .refined => ∃ src q c inv e f, RefinedAdmissible snap src q c inv ∧ RefinedEvidence q c inv e f
   | claim => ∃ src a, Admissible snap src a ∧ Evidence a claim
 
@@ -495,6 +539,11 @@ theorem Established.claim (ok : Established snap) (built : target snap = some t)
     rw [front] at ready checked
     exact ⟨_,_,_,_,c.contextual,class_admissible t.resolved c,
       class_evidence (frame := ModuleFrame.frame snap) c.typed ready checked⟩
+  | grouped =>
+    obtain ⟨g,front⟩ := (classify_grouped t).mp label
+    rw [front] at ready checked
+    exact ⟨_,_,_,_,grouped_admissible t.resolved g,
+      ModuleGroupedEvidence.evidence (frame := ModuleFrame.frame snap) g.typed ready checked⟩
   | refined =>
     obtain ⟨r,front⟩ := (classify_refined t).mp label
     rw [front] at ready checked
@@ -569,6 +618,7 @@ theorem wire {s : NativeRaw.Support} {h Q G : Nat}
 #print axioms RefinedAdmissible.action
 #print axioms ClassEvidence.authorized
 #print axioms class_evidence
+#print axioms GroupedAdmissible.dispatch
 #print axioms ClassAdmissible.dispatch
 #print axioms verified
 #print axioms unsupported

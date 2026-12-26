@@ -1,6 +1,7 @@
 import Applications
 import ClosedDispatch
 import ModuleClassPlan
+import ModuleGroupedPlan
 import RefineSource
 import ModuleDeclarations
 import ModuleFrameRound
@@ -90,6 +91,38 @@ structure ClassProgram (snap : Snapshot) (src : EventText.ModuleSource.Source)
   built : ModuleClassPlan.compileWith assembly certificate contextual = some typed
 
 abbrev ClassProgram.program {snap src} (c : ClassProgram snap src) := c.typed.q
+
+-- A new search may fill an assembly gap or a missing caller. A failed
+-- declaration check or failed publication does not authorize a new pass.
+inductive Eligible (src : EventText.ModuleSource.Source) :
+    Option EventText.ModuleClassAssembly.Assembly → Prop where
+  | ordered (absent : EventText.ModuleClassAssembly.assemble src = none) :
+      Eligible src none
+  | wider {a : EventText.ModuleClassAssembly.Assembly}
+      (read : EventText.ModuleClassAssembly.assemble src = some a)
+      (c : ModuleClassDeclarations.Certificate a.probe)
+      (checked : ModuleClassDeclarations.prepare a.probe = some c)
+      (direct : ModuleClassPlan.compileWith a c false = none)
+      (contextual : ModuleClassPlan.compileWith a c true = none) :
+      Eligible src (some a)
+
+theorem Eligible.original {src old} (eligible : Eligible src old) :
+    EventText.ModuleClassAssembly.assemble src = old := by
+  cases eligible <;> assumption
+
+structure GroupedProgram (snap : Snapshot) (src : EventText.ModuleSource.Source)
+    extends ClassScope snap src where
+  plain : usesRefinement src = false
+  original : Option EventText.ModuleClassAssembly.Assembly
+  prior : Eligible src original
+  assembly : EventText.ModuleClassAssembly.Grouped.Assembly
+  assembled : EventText.ModuleClassAssembly.Grouped.assemble src = some assembly
+  certificate : ModuleClassDeclarations.Grouped.Certificate assembly
+  prepared : ModuleClassDeclarations.Grouped.prepare assembly = some certificate
+  typed : ModuleGroupedPlan.Program assembly certificate
+  built : ModuleGroupedPlan.compile assembly certificate = some typed
+
+abbrev GroupedProgram.program {snap src} (c : GroupedProgram snap src) := c.typed.q
 
 -- Admission includes the two public literals and a complete round trip
 -- through the text decoder. Keep the successful tape and its exact bytes.
@@ -232,6 +265,7 @@ inductive Front (snap : Snapshot) (src : EventText.ModuleSource.Source) where
   | ordinary (o : Ordinary snap src)
   | classes (c : ClassProgram snap src)
   | refined (r : RefinedProgram snap src)
+  | grouped (r : GroupedProgram snap src)
 
 variable {snap : Snapshot}
 
@@ -239,12 +273,14 @@ def Front.header : Front snap src → EventText.Header
   | .ordinary o => o.assembly.header
   | .classes c => c.certificate.registration.header
   | .refined r => r.certificate.registration.header
+  | .grouped c => c.assembly.bundle.header
 
 def Front.program (f : Front snap src) : Applications.Program (ModuleFrame.frame snap) f.header :=
   match f with
   | .ordinary o => o.program
   | .classes c => .mixed c.program
   | .refined r => .mixed r.program
+  | .grouped c => .mixed c.program
 
 structure Target (snap : Snapshot) where
   src : EventText.ModuleSource.Source
@@ -280,6 +316,30 @@ def classAttempt (resolved : EventText.ModuleSnapshot.resolve snap = some src)
   let ⟨p,built⟩ ← (ModuleClassPlan.compileWith input.assembly input.certificate contextual).attach
   publish resolved (.classes ⟨input,contextual,p,built⟩)
 
+private def grouped (scope : ClassScope snap src)
+    (resolved : EventText.ModuleSnapshot.resolve snap = some src)
+    (plain : usesRefinement src = false) (old : Option EventText.ModuleClassAssembly.Assembly)
+    (prior : Eligible src old) : Option (Target snap) := do
+  let ⟨a,assembled⟩ ← (EventText.ModuleClassAssembly.Grouped.assemble src).attach
+  let ⟨c,prepared⟩ ← (ModuleClassDeclarations.Grouped.prepare a).attach
+  let ⟨p,built⟩ ← (ModuleGroupedPlan.compile a c).attach
+  publish resolved (.grouped ⟨scope,plain,old,prior,a,assembled,c,prepared,p,built⟩)
+
+-- Retain the old pair of publication attempts as soon as either unary
+-- search returns a program. Evaluate each search at most once.
+private def chooseClass (resolved : EventText.ModuleSnapshot.resolve snap = some src)
+    (input : ClassInput snap src) : Option (Target snap) := do
+  match first : (ModuleClassPlan.compileWith input.assembly input.certificate false).attach with
+  | some ⟨p,built⟩ =>
+    publish resolved (.classes ⟨input,false,p,built⟩) <|> classAttempt resolved input true
+  | none =>
+    match second : (ModuleClassPlan.compileWith input.assembly input.certificate true).attach with
+    | some ⟨p,built⟩ => publish resolved (.classes ⟨input,true,p,built⟩)
+    | none =>
+      grouped input.toClassScope resolved input.plain (some input.assembly)
+        (.wider input.assembled input.certificate input.prepared
+          (Option.attach_eq_none_iff.mp first) (Option.attach_eq_none_iff.mp second))
+
 private def classes (scope : ClassScope snap src)
     (resolved : EventText.ModuleSnapshot.resolve snap = some src) : Option (Target snap) := do
   if marked : usesRefinement src then
@@ -292,11 +352,13 @@ private def classes (scope : ClassScope snap src)
       v.inventory,(selected picked).1,picked,v.typed,v.built⟩
     return finish resolved (.refined r) v.output
   else
-    let ⟨a,assembled⟩ ← (EventText.ModuleClassAssembly.assemble src).attach
-    let ⟨c,prepared⟩ ← (ModuleClassDeclarations.prepare a.probe).attach
-    let input : ClassInput snap src :=
-      ⟨scope,Bool.eq_false_iff.mpr marked,a,assembled,c,prepared⟩
-    classAttempt resolved input false <|> classAttempt resolved input true
+    match prior : EventText.ModuleClassAssembly.assemble src with
+    | some a =>
+      let ⟨c,prepared⟩ ← (ModuleClassDeclarations.prepare a.probe).attach
+      let input : ClassInput snap src :=
+        ⟨scope,Bool.eq_false_iff.mpr marked,a,prior,c,prepared⟩
+      chooseClass resolved input
+    | none => grouped scope resolved (Bool.eq_false_iff.mpr marked) none (.ordered prior)
 
 -- All decisions, including the choice of horizon, are fixed before
 -- accepting a graph, an assignment or a proof.
@@ -329,22 +391,59 @@ private theorem target_scope (resolved : EventText.ModuleSnapshot.resolve snap =
   rw [dif_pos route]
 
 theorem target_classes (resolved : EventText.ModuleSnapshot.resolve snap = some src)
-    (input : ClassInput snap src) :
+    (input : ClassInput snap src)
+    (candidate : ∃ mode p, ModuleClassPlan.compileWith input.assembly input.certificate mode = some p) :
     target snap = (classAttempt resolved input false <|> classAttempt resolved input true) := by
   rw [target_scope resolved input.toClassScope]
   unfold classes
-  rw [dif_neg (Bool.eq_false_iff.mp input.plain),
-    Option.attach_eq_some _ ⟨input.assembly,input.assembled⟩]
-  simp only [Option.bind_eq_bind,Option.bind_some]
-  rw [Option.attach_eq_some _ ⟨input.certificate,input.prepared⟩]
-  rfl
+  rw [dif_neg (Bool.eq_false_iff.mp input.plain)]
+  split <;> rename_i prior <;> rw [input.assembled] at prior
+  · cases prior
+    rw [Option.attach_eq_some _ ⟨input.certificate,input.prepared⟩]
+    change chooseClass resolved input = _
+    unfold chooseClass
+    split
+    · rename_i p built direct
+      unfold classAttempt
+      rw [direct]
+      rfl
+    · rename_i direct
+      split
+      · rename_i p built contextual
+        unfold classAttempt
+        rw [direct,contextual]
+        rfl
+      · rename_i contextual
+        obtain ⟨mode,p,hit⟩ := candidate
+        cases mode
+        · rw [Option.attach_eq_none_iff.mp direct] at hit; contradiction
+        · rw [Option.attach_eq_none_iff.mp contextual] at hit; contradiction
+  · contradiction
 
 -- Preserve the whole original target, including its graph inverse.
 theorem class_original (resolved : EventText.ModuleSnapshot.resolve snap = some src)
     {input : ClassInput snap src} {t : Target snap}
     (hit : classAttempt resolved input false = some t) : target snap = some t := by
-  rw [target_classes resolved input,hit]
+  obtain ⟨⟨p,yes⟩,_,_⟩ := Option.bind_eq_some_iff.mp hit
+  rw [target_classes resolved input ⟨false,p,yes⟩,hit]
   rfl
+
+theorem class_preserved (resolved : EventText.ModuleSnapshot.resolve snap = some src)
+    {input : ClassInput snap src} {t : Target snap}
+    (hit : (classAttempt resolved input false <|> classAttempt resolved input true) = some t) :
+    target snap = some t := by
+  cases first : classAttempt resolved input false with
+  | some old =>
+    rw [first] at hit
+    exact (class_original resolved first).trans hit
+  | none =>
+    rw [first] at hit
+    have next : classAttempt resolved input true = some t := hit
+    obtain ⟨⟨p,yes⟩,_,_⟩ := Option.bind_eq_some_iff.mp next
+    rw [target_classes resolved input ⟨true,p,yes⟩,first]
+    exact next
+
+#print axioms class_preserved
 
 private theorem attempt_mode {resolved : EventText.ModuleSnapshot.resolve snap = some src}
     {input : ClassInput snap src} {mode : Bool} {t : Target snap}
@@ -358,7 +457,7 @@ private theorem attempt_mode {resolved : EventText.ModuleSnapshot.resolve snap =
 theorem class_contextual_iff {t : Target snap} (hit : target snap = some t)
     {c : ClassProgram snap t.src} (front : t.front = .classes c) :
     c.contextual = true ↔ classAttempt t.resolved c.toClassInput false = none := by
-  rw [target_classes t.resolved c.toClassInput] at hit
+  rw [target_classes t.resolved c.toClassInput ⟨c.contextual,c.typed,c.built⟩] at hit
   cases old : classAttempt t.resolved c.toClassInput false with
   | none =>
     rw [old] at hit
@@ -430,7 +529,7 @@ theorem Target.single (t : Target snap) (single : t.src.entry.imports = []) :
   | ordinary o =>
     obtain ⟨empty,_,no⟩ := o.single single
     exact ⟨empty,no⟩
-  | classes c | refined c =>
+  | classes c | refined c | grouped c =>
     obtain ⟨empty,header⟩ := c.route.resolve_left (fun ne => ne single)
     exact ⟨empty,no_plan header⟩
 
@@ -549,6 +648,52 @@ theorem ClassProgram.graph_size (c : ClassProgram snap src) {dag g} (hit : c.rea
 #print axioms ClassProgram.readGraph_iff
 #print axioms ClassProgram.graph_size
 
+-- Project through exactly the same lexical visibility and graph
+-- checks as closed verification, retaining the graph's original root.
+open EventText in
+def GroupedProgram.readGraph (c : GroupedProgram snap src) (dag : String) : Option Graph := do
+  let (g,_) ← ModuleClassClosed.Grouped.inspect c.assembly dag
+  guard (c.original.all fun a => (ModuleClassClosed.verify a dag).isSome)
+  return g
+
+open EventText in
+theorem GroupedProgram.checked (c : GroupedProgram snap src) {dag g}
+    (hit : c.readGraph dag = some g) :
+    ∃ sites body, Classes.Grouped.readGraph c.assembly.bundle dag = some (g,sites) ∧
+      g.expand 256 g.root = some body ∧ ModuleClassClosed.Grouped.Scoped c.assembly g sites body ∧
+      ∃ v : Classes.Grouped.View c.assembly.bundle g sites,
+        Classes.Grouped.view c.assembly.bundle g sites = some v ∧
+        ModuleClassClosed.Grouped.verify c.assembly dag = some v.state.goal := by
+  obtain ⟨⟨_,t⟩,inspected,rest⟩ := Option.bind_eq_some_iff.mp hit
+  obtain ⟨_,_,eq⟩ := Option.bind_eq_some_iff.mp rest
+  cases eq
+  obtain ⟨sites,body,graph,expanded,scope,v,read,eq⟩ := ModuleClassClosed.Grouped.inspected inspected
+  exact ⟨sites,body,graph,expanded,scope,v,read,by rw [ModuleClassClosed.Grouped.verify,inspected,eq]; rfl⟩
+
+theorem GroupedProgram.graph_size (c : GroupedProgram snap src) {dag g}
+    (hit : c.readGraph dag = some g) : dag.utf8ByteSize ≤ 262144 := by
+  obtain ⟨_,_,read,_⟩ := c.checked hit
+  exact EventText.Classes.Grouped.graph_size read
+
+open EventText in
+theorem GroupedProgram.direct (c : GroupedProgram snap src) {dag g}
+    (hit : c.readGraph dag = some g) :
+    ClosedDispatch.check (.inr src) dag = true := by
+  simp only [ClosedDispatch.check,ClosedDispatch.select,c.plain,c.selected,
+    Bool.false_eq_true,if_false,if_true,ClosedDispatch.checkClasses,c.prior.original]
+  cases old : c.original with
+  | none =>
+    obtain ⟨_,_,_,_,_,_,_,ready⟩ := c.checked hit
+    simp [c.assembled,ready]
+  | some a =>
+    simp [GroupedProgram.readGraph,old,guard,Option.bind_eq_some_iff] at hit
+    exact Option.isSome_iff_ne_none.mpr hit.2
+
+#print axioms Eligible.original
+#print axioms GroupedProgram.direct
+#print axioms GroupedProgram.checked
+#print axioms GroupedProgram.graph_size
+
 -- Read the entire package and retain the selected occurrence of the
 -- caller. Its ordinary class view and the path tape use the same graph.
 open EventText in
@@ -580,6 +725,7 @@ def Front.readGraph : Front snap src → String → Option EventText.Graph
   | .ordinary o => o.readGraph
   | .classes c => c.readGraph
   | .refined r => r.readGraph
+  | .grouped c => c.readGraph
 
 abbrev Target.readGraph (t : Target snap) := t.front.readGraph
 
@@ -588,7 +734,7 @@ theorem Target.graph_size (t : Target snap) {dag g} (hit : t.readGraph dag = som
   unfold Target.readGraph at hit
   cases eq : t.front with
   | ordinary o => rw [eq] at hit; exact o.graph_size hit
-  | classes c | refined c => rw [eq] at hit; exact c.graph_size hit
+  | classes c | refined c | grouped c => rw [eq] at hit; exact c.graph_size hit
 
 def Target.record (t : Target snap) (dag : String) : Option String := do
   let g ← t.readGraph dag

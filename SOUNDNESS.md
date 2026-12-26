@@ -1377,6 +1377,19 @@ reader requests proof bytes.
   Each [specialized call](formal/ModuleClassHeads.lean) uses a visible
   name and carrier and the unique registered dictionary for that
   carrier. Its provider must be the entry or a direct import.
+* **Ordered dictionary dispatch.** [Eligibility](formal/ModuleApplications.lean)
+  requires that the single-class assembly does not apply or that its
+  declarations check and neither search builds a candidate. In the
+  latter case an input graph must pass both the original closed checker
+  and ordered dispatch. [The grouped certificate](formal/ModuleClassValidity.lean)
+  checks every body and unpacker, including unused providers. The
+  [caller](formal/ModuleGroupedEvidence.lean) passes indexed checking
+  with empty final usage. Its goal holds in every permitted interpretation
+  and is unblocked. At least one visible method or forwarding helper
+  occurs. Each specialization uses a visible carrier and the exact
+  ordered evidence for that carrier. [GroupedAdmissible.dispatch](formal/GoldModulesSound.lean)
+  ties each dictionary to the entry or a direct import. This is an
+  existence claim. It specifies no computed output.
 * **Class function on the listed inputs.** For the supported
   [refinement](formal/RefineSource.lean),
   [refined_evidence](formal/GoldModulesSound.lean) gives the same class
@@ -1401,7 +1414,8 @@ ties a successful source-only proposal to checked words for that
 same program. The verifier keeps its original Core or mixed claim.
 The [source writer's `origin`](formal/GoldLFSearchSound.lean) relates
 those words to the actual encoding selected by Gold admission.
-[Projection.classes](formal/GoldModulesProducer.lean) identifies the
+[Projection.classes](formal/GoldModulesProducer.lean) and
+[Projection.grouped](formal/GoldModulesProducer.lean) identify the
 term recovered from the assignment with the checked caller in the
 supplied graph. For a refinement, [Projection.introduction](formal/GoldModulesProducer.lean)
 ties the assignment for this snapshot to the graph's exact function

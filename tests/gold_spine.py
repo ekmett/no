@@ -24,15 +24,15 @@ def run(tool, *args, reject=False, reason=None):
     return p.stdout
 
 
-def compile_graph(source, body):
-    term.write_text(f"{source.stem} = {body}\n")
+def compile_graph(source, body, *, name=None):
+    term.write_text(f"{name or source.stem} = {body}\n")
     dag.write_bytes(run(check, "--compile-proof", term, source))
     term.unlink()
     run(check, "--verify-proof", dag, source)
 
 
-def opening(source, body):
-    compile_graph(source, body)
+def opening(source, body, *, name=None):
+    compile_graph(source, body, name=name)
     values = run(lean, "--spine-values", dag, source)
     assert values.startswith(b"$values ")
     record.write_bytes(values)
@@ -113,7 +113,13 @@ def verify(source, mode, *, claim=b"inhabitation relative to the declared global
     assert b"$values" not in status and b"NO-LF-1" not in status, status
     if source.suffix == ".lno":
         # The writer must bind the original prose even on equal-length edits.
-        refuse(mode, "edit.lno", source.read_bytes().replace(b"Two", b"Any"))
+        raw = source.read_bytes()
+        line = next(row for row in raw.splitlines() if row.strip())
+        assert not line.lstrip().startswith((b">", rb"\begin{code}"))
+        letter = next(bytes([x]) for x in line if bytes([x]).isalpha())
+        changed = raw.replace(letter, letter.swapcase(), 1)
+        assert changed != raw and len(changed) == len(raw)
+        refuse(mode, "edit.lno", changed)
 
 
 def exercise(source, mode, left, right, old, new):
@@ -499,6 +505,86 @@ def contextual_dispatch(directory):
     compile_graph(source, "ops::emit flags::high ops::start")
     run(lean, "--verify-closed", source, dag)
     run(lean, "--spine-values", dag, source, reject=True)
+
+
+def grouped_dispatch(directory):
+    # Bare heads and explicit lambdas have separate assignments.
+    # The two dictionary arguments of afterFeed stay in source order.
+    source = examples / "dispenser.lno"
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    terms = ("readLamp", "x => readLamp x", "afterFeed", "x => afterFeed x")
+    choices = [opening(source, body, name="inspect") for body in terms]
+    assert len(set(choices)) == len(terms)
+    record.write_bytes(choices[2])
+    run(lean, "--link-spine", source, plan, record, dag, reject=True)
+    issue(source, "plain")
+    dag.unlink()
+    record.unlink()
+    verify(source, "plain", claim=b"inhabitation from checked class instances with ordered dictionary dispatch")
+
+    # Removing a direct edge leaves the provider reachable through
+    # catalog. The initial class still supplies two public choices.
+    ops = directory / "ops.no"
+    signature = """%data flag : type where
+  high : flag
+%class initial a where
+  start : a
+  reset : a
+%class advance a where
+  step : a ⊸ a
+seed : {0 a : type}, [initial a, advance a]. a
+seed a = step start
+"""
+    ops.write_text(signature)
+    (directory / "starts.no").write_text(
+        "%import ops\n%instance ops::initial ops::flag where\n  start = ops::high\n  reset = ops::high\n")
+    (directory / "steps.no").write_text(
+        "%import ops\n%instance ops::advance ops::flag where\n  step x = x\n")
+    (directory / "catalog.no").write_text("%import starts\n%import steps\n")
+    source = directory / "use.no"
+    text = "%import catalog\n%import ops\n%import starts\n%import steps\n%synth use : ops::flag\n"
+    source.write_text(text)
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    opening(source, "ops::seed")
+    source.write_text(text.replace("%import steps\n", ""))
+    run(lean, "--spine-plan", source)
+    run(lean, "--spine-values", dag, source, reject=True)
+    source.write_text(text)
+    ops.write_text(signature.replace("[initial a, advance a]", "[advance a, initial a]"))
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    run(lean, "--spine-values", dag, source, reject=True)
+    opening(source, "ops::seed")
+
+    # A single constraint can also return a type other than its carrier.
+    # A transitive import brings the implementation into the snapshot,
+    # but only a direct edge makes it a caller choice.
+    ops.write_text("""%data color : type where
+  red : color
+  blue : color
+%data text : type where
+  warm : text
+  cool : text
+%class show a where display : a ⊸ text
+""")
+    (directory / "show.no").write_text("""%import ops
+%instance ops::show ops::color where
+  display x = case x of
+    ops::red => ops::warm
+    ops::blue => ops::cool
+""")
+    (directory / "catalog.no").write_text("%import show\n")
+    imports = "%import ops\n%import catalog\n"
+    source.write_text(imports + "%synth use : ops::text\n")
+    run(lean, "--spine-plan", source, reject=True)
+    visible = imports + "%import show\n"
+    source.write_text(visible + "%synth use : ops::text\n")
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    assert opening(source, "ops::display ops::red") != opening(source, "ops::display ops::blue")
+    run(lean, "--verify-closed", source, dag)
+    source.write_text(visible + "%synth use : ops::color ⊸ ops::text\n")
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    assert opening(source, "ops::display") != opening(source, "x => ops::display x")
+    run(lean, "--verify-closed", source, dag)
 
 
 def constrained(directory):
@@ -968,6 +1054,12 @@ with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as t
     plan, term, dag, record, proof = (
         root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
     contextual_dispatch(Path(public))
+
+with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    plan, term, dag, record, proof = (
+        root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
+    grouped_dispatch(Path(public))
 
 with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)

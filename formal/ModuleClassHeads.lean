@@ -3,6 +3,52 @@ import ModuleClassDeclarations
 import ModuleClassClosed
 import PlanTree
 
+/- Register the methods, then visit each helper once in source order.
+   Each active helper must refer to a strictly earlier active slot.
+   The caller supplies the forwarding rule for its layout. -/
+namespace No.ClassReach
+set_option autoImplicit false
+open EventText (objectKey)
+open Eliminators (Ref refs)
+open Explicit (Raw)
+
+structure Active (invokesAt : Nat → Prop) where
+  slots : Std.HashSet Nat
+  invokes : ∀ j ∈ slots, invokesAt j
+
+variable {invokesAt : Nat → Prop}
+
+private def Active.add (acc : Active invokesAt) (j : Nat) (hit : invokesAt j) : Active invokesAt :=
+  ⟨acc.slots.insert j,by
+    intro i mem
+    rcases Std.HashSet.mem_insert.mp mem with same | old
+    · exact (eq_of_beq same).symm ▸ hit
+    exact acc.invokes i old⟩
+
+private def Active.step (acc : Active invokesAt) (slot : Nat) (body : Raw)
+    (through : ∀ j, Ref.global (objectKey j) ∈ refs 0 body → j < slot →
+      invokesAt j → invokesAt slot) : Active invokesAt :=
+  let relevant : Ref → Bool
+    | .global key => decide (key = objectKey (key/3) ∧ key/3 < slot ∧ key/3 ∈ acc.slots)
+    | _ => false
+  match found : (refs 0 body).find? relevant with
+  | some (.global key) =>
+    have hit : key = objectKey (key/3) ∧ key/3 < slot ∧ key/3 ∈ acc.slots :=
+      by simpa [relevant] using List.find?_some found
+    have ref := List.mem_of_find?_eq_some found
+    acc.add slot (through _ (hit.1 ▸ ref) hit.2.1 (acc.invokes _ hit.2.2))
+  | _ => acc
+
+@[inline] def scan {α : Type} (methods helpers : List α) (slot : α → Nat) (body : α → Raw)
+    (invokesAt : Nat → Prop) (method : ∀ f ∈ methods, invokesAt (slot f))
+    (through : ∀ f ∈ helpers, ∀ j, Ref.global (objectKey j) ∈ refs 0 (body f) →
+      j < slot f → invokesAt j → invokesAt (slot f)) : Active invokesAt :=
+  let start : Active invokesAt := ⟨∅,by simp⟩
+  let seeds := methods.attach.foldl (fun acc f => acc.add (slot f.val) (method _ f.property)) start
+  helpers.attach.foldl (fun acc f => acc.step (slot f.val) (body f.val) (through _ f.property)) seeds
+
+end No.ClassReach
+
 /- Source names and anonymous dictionaries have different authority.
    A specialized head includes both hidden arguments. Neither the
    dictionary nor the class's private operations is an ordinary head. -/
@@ -23,37 +69,13 @@ inductive Invokes (r : Registration) : Nat → Prop where
       Ref.global (objectKey prior) ∈ refs 0 body → prior < slot →
       Invokes r prior → Invokes r slot
 
-private structure Active (r : Registration) where
-  slots : Std.HashSet Nat
-  invokes : ∀ j ∈ slots, Invokes r j
+private abbrev Active (r : Registration) := ClassReach.Active (Invokes r)
 
 variable {r : Registration}
 
-private def Active.add (acc : Active r) (j : Nat) (hit : Invokes r j) : Active r :=
-  ⟨acc.slots.insert j,by
-    intro i mem
-    rcases Std.HashSet.mem_insert.mp mem with same | old
-    · exact (eq_of_beq same).symm ▸ hit
-    exact acc.invokes i old⟩
-
-private def Active.step (acc : Active r) (slot : Nat) (body : Raw)
-    (mem : (slot,body) ∈ r.helpers) (pass : Forwarded r (slot,body)) : Active r :=
-  let relevant : Ref → Bool
-    | .global key => decide (key = objectKey (key/3) ∧ key/3 < slot ∧ key/3 ∈ acc.slots)
-    | _ => false
-  match found : (refs 0 body).find? relevant with
-  | some (.global key) =>
-    have hit : key = objectKey (key/3) ∧ key/3 < slot ∧ key/3 ∈ acc.slots :=
-      by simpa [relevant] using List.find?_some found
-    have ref := List.mem_of_find?_eq_some found
-    acc.add slot (.through mem pass (hit.1 ▸ ref) hit.2.1 (acc.invokes _ hit.2.2))
-  | _ => acc
-
 private def reachable (r : Registration) (layout : Layout r) : Active r :=
-  let start : Active r := ⟨∅,by simp⟩
-  let methods := r.methods.attach.foldl (fun acc e => acc.add e.val.1 (.method e.property)) start
-  r.helpers.attach.foldl (fun acc e =>
-    acc.step e.val.1 e.val.2 e.property (layout.helpers _ e.property)) methods
+  ClassReach.scan r.methods r.helpers Prod.fst Prod.snd (Invokes r)
+    (fun _ mem => .method mem) (fun _ mem _ => .through mem (layout.helpers _ mem))
 
 def Visible (a : Assembly) (names : List String) (slot : Nat) :=
   ∃ name, names[slot]? = some name ∧ name ∈ a.visible

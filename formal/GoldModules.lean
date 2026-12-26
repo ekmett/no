@@ -36,6 +36,7 @@ inductive Claim where
   | derived
   | classes
   | refined
+  | grouped
   deriving DecidableEq
 
 def classify {snap : Snapshot} (t : Target snap) : Claim :=
@@ -43,6 +44,7 @@ def classify {snap : Snapshot} (t : Target snap) : Claim :=
   | .ordinary o => if o.assembly.defs.isEmpty then .relative else .derived
   | .classes _ => .classes
   | .refined _ => .refined
+  | .grouped _ => .grouped
 
 def prepareClaim (hash : Suite) (fuel : Nat) (mode : Mode) (snap : Snapshot) :
     Except String (Claim × Read) :=
@@ -57,6 +59,12 @@ theorem classify_ordinary {o : ModuleApplications.Ordinary snap t.src}
 
 theorem classify_classes (t : Target snap) :
     classify t = .classes ↔ ∃ c, t.front = .classes c := by
+  unfold classify
+  cases t.front <;> simp
+  split <;> simp
+
+theorem classify_grouped (t : Target snap) :
+    classify t = .grouped ↔ ∃ c, t.front = .grouped c := by
   unfold classify
   cases t.front <;> simp
   split <;> simp
@@ -80,12 +88,12 @@ theorem classify_relative (t : Target snap) :
 -- The public source fixes both the class fragment and its stronger
 -- refinement claim before the proof reader is built.
 theorem classify_source (t : Target snap) :
-    (classify t = .classes ∨ classify t = .refined) ↔
+    (classify t = .classes ∨ classify t = .grouped ∨ classify t = .refined) ↔
       ModuleApplications.usesClasses t.src = true := by
-  rw [classify_classes,classify_refined]
+  rw [classify_classes,classify_grouped,classify_refined]
   cases t.front with
   | ordinary o => simp [o.selected]
-  | classes c => simp [c.selected]
+  | classes c | grouped c => simp [c.selected]
   | refined r => simp [r.selected]
 
 theorem classify_refined_source (t : Target snap) :
@@ -94,7 +102,7 @@ theorem classify_refined_source (t : Target snap) :
   rw [classify_refined]
   cases t.front with
   | ordinary o => simp [o.selected]
-  | classes c => simp [c.plain]
+  | classes c | grouped c => simp [c.plain]
   | refined r => simp [r.selected,r.marked]
 
 variable {claim : Claim} {reader : Read}
@@ -118,6 +126,7 @@ theorem prepareClaim_verify (ok : prepareClaim hash fuel mode snap = .ok (claim,
 
 #print axioms classify_ordinary
 #print axioms classify_classes
+#print axioms classify_grouped
 #print axioms classify_source
 #print axioms classify_refined
 #print axioms classify_refined_source

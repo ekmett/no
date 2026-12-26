@@ -80,19 +80,28 @@ structure Program (a : Assembly) (c : Certificate a.probe) (contextual : Bool :=
   legal : ∀ {v}, PlanTree.Pinned v 0 q.tree.slots → Accept q.tree.gates v →
     Permitted a c contextual 0 true (q.evidence v)
 
-theorem Program.replay (p : Program a c mode) {frame : String} {words xs : List Nat}
-    (ready : Record.prepare (p.q.plan frame) words = some xs)
-    (checked : Record.check (p.q.plan frame) words = true) :
-    Permitted a c mode 0 true (p.q.evidence (Record.values xs)) := by
+-- All planner domains use the same public literals and gates.
+theorem replay {h : EventText.Header} (p : PlanTree.Program h) {G : Proof → Prop}
+    (legal : ∀ {v}, PlanTree.Pinned v 0 p.tree.slots → Accept p.tree.gates v → G (p.evidence v))
+    {frame : String} {words xs : List Nat}
+    (ready : Record.prepare (p.plan frame) words = some xs)
+    (checked : Record.check (p.plan frame) words = true) :
+    G (p.evidence (Record.values xs)) := by
   have bound := (Record.prepare_iff.mp ready).1
   obtain ⟨ys,other,_,ok⟩ := Record.check_iff.mp checked
   obtain rfl := other.unique bound
-  refine p.legal ?_ ok
+  refine legal ?_ ok
   intro j k hit
   rw [Nat.zero_add]
   apply bound.literal
-  change (p.q.tree.slots ++ Compare.publicWords frame)[j]? = some (some k)
+  change (p.tree.slots ++ Compare.publicWords frame)[j]? = some (some k)
   rwa [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hit).choose]
+
+theorem Program.replay (p : Program a c mode) {frame : String} {words xs : List Nat}
+    (ready : Record.prepare (p.q.plan frame) words = some xs)
+    (checked : Record.check (p.q.plan frame) words = true) :
+    Permitted a c mode 0 true (p.q.evidence (Record.values xs)) :=
+  ModuleClassPlan.replay p.q (G:=Permitted a c mode 0 true) p.legal ready checked
 
 private def initial (c : Certificate a.probe) :=
   PlanTree.outer (c.declarations.map normal) c.registration.header.objects.length
@@ -133,6 +142,7 @@ structure Head (d : Domain) (s : Scope) where
 
 structure Inventory (d : Domain) where
   cost : Scope → Nat → Nat
+  arities : Option (Std.HashSet Nat)
   heads : (s : Scope) → Nat → Request → List (Head d s)
 
 private def unary (a : Assembly) (c : Certificate a.probe) (mode : Bool) : Domain where
@@ -147,10 +157,10 @@ private def unary (a : Assembly) (c : Certificate a.probe) (mode : Bool) : Domai
 
 private def inventory (inv : ModuleClassHeads.Inventory a c) :
     (mode : Bool) → Inventory (unary a c mode)
-  | false => ⟨ModuleClassHeads.cost inv, fun s k _ =>
+  | false => ⟨ModuleClassHeads.cost inv,none,fun s k _ =>
       (ModuleClassHeads.heads inv s k).map fun h =>
         ⟨h.ty,h.term,h.active,h.usage,.plain,h.result,h.legal⟩⟩
-  | true => ⟨ModuleClassHeads.cost inv, fun s k r =>
+  | true => ⟨ModuleClassHeads.cost inv,none,fun s k r =>
       (ModuleClassHeads.candidates inv s k r.isSome).map fun (h : ModuleClassHeads.Candidate a c s) =>
         ⟨h.ty,h.term,h.active,h.usage,h.origin,h.result,Valid.start h⟩⟩
 
@@ -421,6 +431,33 @@ private def eliminate (goal : Ty) (r : Request)
         return same ▸ (rs.map fun v => ⟨v.1,complete ok v.2⟩)
     return []
 
+def spine (ty : Ty) (n : Nat := 0) : Nat × Option Nat :=
+  match ty with
+  | .arr _ _ b => spine b (n+1)
+  | .base (.atom k) => (n,some k)
+  | _ => (n,none)
+
+def resultAtom (ty : Ty) := (spine ty).2
+
+-- An eligible bare dispatch consumes exactly its hidden arguments.
+-- Retain the original proof term and its checked footprint. The key
+-- of an abstraction is none, and a specialization carries the head
+-- slot and carrier, so the ordinary union recovers the exact branch.
+private def arrows (inv : Inventory d) (rows : Table d (.ready r) s (.arr q x y)) :
+    Work (Table d (.ready r) s (.arr q x y)) := do
+  let some arities := inv.arities | return rows
+  let (n,some k) := spine y 1 | return rows
+  unless arities.contains n do return rows
+  spend (inv.cost s k)
+  let mut all := rows
+  for h in inv.heads s k r do
+    unless h.active do continue
+    if same : h.ty = .arr q x y then
+      if ok : d.permitted h.origin r then
+        let w := complete ok (start h.result h.legal)
+        all ← addRow merge ⟨h.usage,same ▸ w⟩ all
+  return all
+
 -- A premise spends one application round. Curried operands are siblings,
 -- and introductions consume structural depth without spending a round.
 private def search (inv : Inventory d) :
@@ -439,13 +476,13 @@ private def search (inv : Inventory d) :
     spend 1
     guard (s.locals.length < 256)
     let inner ← search inv n rounds (s.obj x) y none
-    return inner.filterMap fun row =>
+    arrows inv (inner.filterMap fun row =>
       let u : Pair := ⟨row.1.weight/2,row.1.count-1⟩
-      if eq : row.1 = TypedPlan.under u then some ⟨u,abstractOne (eq ▸ row.2)⟩ else none
+      if eq : row.1 = TypedPlan.under u then some ⟨u,abstractOne (eq ▸ row.2)⟩ else none)
   | n+1,rounds,s,.arr .many x y,_ => do
     spend 1
     let inner ← search inv n rounds (s.underObject .many x (by decide)) y none
-    return inner.map fun row => ⟨row.1,abstractMany row.2⟩
+    arrows inv (inner.map fun row => ⟨row.1,abstractMany row.2⟩)
   | n+1,rounds,s,.base (.atom k),r => do
     spend (inv.cost s k)
     let groups ← gather inv s k r

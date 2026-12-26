@@ -282,11 +282,39 @@ must refer to a method, directly or through a helper. A helper can
 discard the result of a call. For calls across files, directly import
 each module supplying the method or helper, its
 concrete type or its instance.
-The bounded planner specializes a call when its final result determines
-the carrier. It supports local variables, visible nullary constructors,
-applications, linear and unrestricted lambdas, and additive pairs.
+The two initial single-class searches specialize a call when its
+final result determines the carrier. If neither builds a candidate,
+the ordered dictionary planner also considers visible carriers whose
+calls return another type. A supplied graph then passes both checks.
+An existing plan always wins, even when it excludes the supplied graph. It supports local
+variables, visible nullary constructors, applications, linear and
+unrestricted lambdas, and additive pairs.
 The planner can miss valid graphs. The plan format requires at least
 one private slot and one gate. A refusal leaves inhabitation open.
+
+For [the dispenser](../../examples/dispenser.lno), the carrier is
+`dispenser` and the result is `lamp`. Try both callers with the
+same public source.
+
+```sh
+d=$(mktemp -d)
+s=examples/dispenser.lno
+k=proof/lean/.lake/build/bin/no-lean-projection
+for method in readLamp afterFeed; do
+  printf 'inspect = x => %s x\n' "$method" > "$d/caller"
+  target/release/no-check --compile-proof "$d/caller" "$s" > "$d/$method.dag"
+  "$k" --prove-gold-spine plain "$s" "$d/$method.dag" "$d/$method.gold"
+  "$k" --verify-gold-spine plain "$s" "$d/$method.gold"
+done
+```
+
+Both report
+`proof of inhabitation from checked class instances with ordered dictionary dispatch`.
+The writer requires a graph. The reader rebuilds the plan from the
+source before reading the proof. The direct call needs only `panel`.
+`afterFeed` needs `feeder` followed by `panel`. The grouped planner
+requires a visible carrier and a local or directly imported instance
+for each constraint. The verdict leaves the caller and lamp color open.
 
 ### Checking a class function on one input
 

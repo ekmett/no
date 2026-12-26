@@ -1,3 +1,4 @@
+import ModuleGroupedEvidence
 import GoldProjection
 import ModuleClosedSound
 import ModuleClassClosedSound
@@ -201,6 +202,53 @@ theorem classes {a : ModuleApplications.ClassProgram snap t.src}
   rw [front] at ready pass
   exact class_evidence (frame := ModuleFrame.frame snap) a.typed ready pass
 
+-- The source catalog and the restricted graph catalog both apply to
+-- the very same caller. Earlier and unused declarations remain checked
+-- even if the submitted graph projects just one of the classes.
+open EventText in
+theorem grouped {a : ModuleApplications.GroupedProgram snap t.src}
+    (front : t.front = .grouped a) :
+    ∃ g sites, ∃ v : Classes.Grouped.View a.assembly.bundle g sites, ∃ xs body,
+      t.readGraph dag = some g ∧
+      Classes.Grouped.Generated a.assembly.bundle dag g sites ∧
+      Classes.Grouped.view a.assembly.bundle g sites = some v ∧
+      ModuleClassClosed.Grouped.verify a.assembly dag = some v.state.goal ∧
+      g.expand 256 g.root = some body ∧
+      ModuleClassClosed.Grouped.Scoped a.assembly g sites body ∧
+      Record.prepare t.program.tape words = some xs ∧
+      Record.check t.program.tape words = true ∧
+      Record.prepare t.tape words = some (xs ++ [ModuleApplications.size snap,1]) ∧
+      t.program.Reads g (Record.values xs) ∧ t.program.Annotated g (Record.values xs) ∧
+      a.program.evidence (Record.values xs) = v.checked.caller.term ∧
+      ModuleGroupedEvidence.Evidence a.assembly a.certificate v.checked.caller.term ∧
+      ∃ catalog, a.assembly.bundle.catalog sites = some catalog ∧
+        ClassDispatch.OK catalog 0 v.checked.caller.term := by
+  obtain ⟨g,xs,opened,ready,pass,tagged,reads,annotated,_⟩ := p.original
+  have raw := opened
+  unfold Target.readGraph at raw
+  rw [front] at raw
+  obtain ⟨sites,body,graph,expanded,scope,v,view,checked⟩ := a.checked raw
+  have parsed := annotated
+  unfold Target.program at parsed
+  rw [front] at parsed
+  have term := exactTerm (frame:=ModuleFrame.frame snap) (q:=a.program)
+    v.profile v.checked.read parsed
+  refine ⟨g,sites,v,xs,body,opened,Classes.Grouped.generated graph,view,checked,expanded,scope,
+    ready,pass,tagged,reads,annotated,term,?_,v.coherent⟩
+  rw [← term]
+  unfold Target.program at ready pass
+  rw [front] at ready pass
+  exact ModuleGroupedEvidence.evidence (frame:=ModuleFrame.frame snap) a.typed ready pass
+
+open EventText in
+theorem grouped_direct {a : ModuleApplications.GroupedProgram snap t.src}
+    (front : t.front = .grouped a) :
+    ClosedDispatch.check (.inr t.src) dag = true := by
+  obtain ⟨g,_,opened,_⟩ := p.original
+  unfold Target.readGraph at opened
+  rw [front] at opened
+  exact a.direct opened
+
 -- The payload of the original refinement package is the erasure of
 -- the checked caller recovered from the submitted assignment.
 open EventText in
@@ -342,6 +390,8 @@ theorem padded_rate {A B : Type} (src : PaddedSource t.tape t.text)
 #print axioms Projection.signature
 #print axioms Projection.derived
 #print axioms Projection.classes
+#print axioms Projection.grouped
+#print axioms Projection.grouped_direct
 #print axioms Projection.refined
 #print axioms Projection.direct
 #print axioms Projection.introduction
