@@ -208,7 +208,8 @@ theorem ready_iff (h : Suite) :
 -- The two compiler families that guarantee native admission retain
 -- their stronger preparation guarantee.
 def NativeInput : Source → Prop
-  | .modules snap => ∀ t, ModuleApplications.target snap = some t → ClassAssignment.words t = none
+  | .modules snap => ∀ t, ModuleApplications.target snap = some t →
+      ClassAssignment.words t = none ∧ ∀ m, t.front ≠ .mixed m
   | .file path raw => ∀ src, GoldSpine.Original raw src → Applications.target src path = none
 
 theorem source_case (prior : NativeInput input) (ok : (prepare input none).isSome) :
@@ -224,10 +225,11 @@ theorem source_case (prior : NativeInput input) (ok : (prepare input none).isSom
     | error => simp [prepare,found,Except.toOption] at ok
     | ok s =>
       have label : GoldModules.classify s.t = .refined := by
-        rcases s.origin with yes | ⟨r,front,_⟩
-        · rw [prior _ s.compiled] at yes
+        rcases s.origin with yes | ⟨r,front,_⟩ | ⟨m,front,_⟩
+        · rw [(prior _ s.compiled).1] at yes
           contradiction
         · exact (GoldModules.classify_refined s.t).mpr ⟨r,front⟩
+        · exact ((prior _ s.compiled).2 m front).elim
       have built : GoldLFAdmission.compile (.modules snap) = some (.refined,s.t.text) := by
         simp [GoldLFAdmission.compile,s.compiled,label]
       obtain ⟨r,selected,native⟩ := GoldLFAdmission.refined_route label .padded

@@ -2710,6 +2710,21 @@ consumes the same single argument and preserves the surrounding
 resources. [Projection.mixed](GoldModulesProducer.lean) identifies
 the decoded term and the raw payload at the original graph addresses.
 
+[The source search](MixedProblem.lean) finds a shortest nonempty
+sequence of calls on the admitted table. [The assignment proof](MixedAssignmentSound.lean)
+shows that failure excludes such a sequence even beyond the plan's
+horizon. This conclusion excludes no other LF proof forms. A planning
+or writer refusal carries no such conclusion.
+
+For [the winch](../examples/winch.lno), `--spine-proof` can print
+either the source-only solution or the caller in a full or compact
+record. [ClassReadback.mixed](ClassReadbackSound.lean) reads the
+printed Church introduction back, reconstructs every ordered dictionary
+from the original scope and matches the exact input words.
+[The command laws](ModuleProofSound.lean) prove the typed package
+for both forms and shortest length for source-only output. The same
+depth and byte limits apply as for ordinary class callers.
+
 ### Typing the complete refinement package
 
 [RefineClosed.typed](RefinementTyping.lean) reads the goal and term

@@ -2540,6 +2540,20 @@ with tempfile.TemporaryDirectory() as tmp:
     full.write_text(values.rstrip() + " 0\n")
     run(lean, "--spine-proof", full, source, reject=True)
 
+    # A mixed package keeps the chosen payload, even when the
+    # source-only search would choose a shorter chain.
+    source = route.with_name("winch.lno")
+    plan.write_text(run(lean, "--spine-plan", source))
+    shown = set()
+    for caller in ("reversed", "x => reversed x", "x => readHook (invert x)"):
+        term_body = f"r k => k ({caller}) <p h => h, <p h => h, p h => h>>"
+        actual, values = encode(term_body, "test")
+        shown.add(readback(values, expected_graph=actual))
+    assert len(shown) == 3
+    assert readback() == readback(run(lean, "--spine-values", source))
+    full.write_text(values.rstrip() + " 0\n")
+    run(lean, "--spine-proof", full, source, reject=True)
+
     # Only step is available. Compute its positive paths from red
     # independently of the planner. Returning to red takes all three
     # steps in the first system. In the second, amber is unreachable.

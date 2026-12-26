@@ -1,3 +1,4 @@
+import MixedAssignment
 import ClassAssignment
 import RefinedSourceSolve
 
@@ -15,12 +16,13 @@ structure Solution (snap : Snapshot) where
   compiled : target snap = some t
   words : List Nat
   origin : ClassAssignment.words t = some words ∨
-    ∃ r, t.front = .refined r ∧ RefinedAssignment.solve r = some words
+    (∃ r, t.front = .refined r ∧ RefinedAssignment.solve r = some words) ∨
+    (∃ m, t.front = .mixed m ∧ MixedAssignment.solve m = some words)
 
 def Solution.text (s : Solution snap) := Compare.words s.words ++ "\n"
 
 def ofRefined (s : RefinedSourceSolve.Solution snap) : Solution snap :=
-  ⟨s.t,s.compiled,s.words,.inr ⟨s.r,s.front,s.solved⟩⟩
+  ⟨s.t,s.compiled,s.words,.inr (.inl ⟨s.r,s.front,s.solved⟩)⟩
 
 def solve (snap : Snapshot) : Except Failure (Solution snap) :=
   match (target snap).attach with
@@ -28,7 +30,13 @@ def solve (snap : Snapshot) : Except Failure (Solution snap) :=
   | some ⟨t,built⟩ =>
     match (ClassAssignment.words t).attach with
     | some ⟨ws,ok⟩ => .ok ⟨t,built,ws,.inl ok⟩
-    | none => (RefinedSourceSolve.solveAt t built).map ofRefined
+    | none =>
+      match front : t.front with
+      | .mixed m =>
+        match (MixedAssignment.solve m).attach with
+        | none => .error .unreachable
+        | some ⟨ws,ok⟩ => .ok ⟨t,built,ws,.inr (.inr ⟨m,front,ok⟩)⟩
+      | _ => (RefinedSourceSolve.solveAt t built).map ofRefined
 
 #print axioms solve
 end No.ModuleSearch

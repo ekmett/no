@@ -113,13 +113,14 @@ private theorem imported {files : List ModuleSource.Unit} {st : State}
     exact ih loaded m x (by simpa [List.lookup_cons,ne] using hit)
 
 
-theorem grouped_authorized {c : GroupedProgram snap src} {ns} (ok : grouped c = some ns) :
-    let b := c.assembly.bundle
+theorem authorized_at {a : Assembly} (built : assemble src = some a)
+    {ns} (ok : ordered a = some ns) :
+    let b := a.bundle
     ∃ st sc, src.files.foldlM install {} = some st ∧
-      bind st.exports src.entry = some sc ∧ ns.goal = c.assembly.header.name ∧
+      bind st.exports src.entry = some sc ∧ ns.goal = a.header.name ∧
       Authorized ns (fun x => Visible src x ∧ resolve sc (qualifier src.entry) x = some x)
         b.first (b.functions.map (·.slot)) := by
-  obtain ⟨st,before,after⟩ := Option.bind_eq_some_iff.mp c.assembled
+  obtain ⟨st,before,after⟩ := Option.bind_eq_some_iff.mp built
   unfold finish at after
   simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at after
   obtain ⟨_,anon,⟨q,o⟩,linked,file,checked,last⟩ := after
@@ -128,9 +129,9 @@ theorem grouped_authorized {c : GroupedProgram snap src} {ns} (ok : grouped c = 
   rename_i name goal target
   simp only [Option.bind_eq_some_iff,Option.pure_def,Option.some.injEq] at last
   obtain ⟨_,_,b,compiled,eq⟩ := last
-  have layout : c.assembly.visible = ["nat","int","add","mul"] ++
+  have layout : a.visible = ["nat","int","add","mul"] ++
       (file.names.erase name).toList ++ q.map qualify := by rw [←eq]
-  have title : c.assembly.bundle.header.name = c.assembly.header.name := by
+  have title : a.bundle.header.name = a.header.name := by
     rw [←eq]
     simp only [Classes.Grouped.register,Option.bind_eq_bind,Option.bind_eq_some_iff,
       Option.pure_def,Option.some.injEq] at compiled
@@ -138,7 +139,7 @@ theorem grouped_authorized {c : GroupedProgram snap src} {ns} (ok : grouped c = 
     rfl
   refine ⟨st,(q,o),before,linked,ns.goalName.trans title,(authorized ok).mono ?_⟩
   intro x valid mem
-  refine ⟨(assembled c.assembled).2.1 x mem,?_⟩
+  refine ⟨(assembled built).2.1 x mem,?_⟩
   rw [layout] at mem
   rcases List.mem_append.mp mem with own|foreign
   · have here : x ∈ file.names := by
@@ -155,6 +156,15 @@ theorem grouped_authorized {c : GroupedProgram snap src} {ns} (ok : grouped c = 
     obtain ⟨owner,clean⟩ := imported before m n available
     simp [resolve,qualify,LFReference.split owner clean,hit]
 
+theorem grouped_authorized {c : GroupedProgram snap src} {ns} (ok : grouped c = some ns) :
+    let b := c.assembly.bundle
+    ∃ st sc, src.files.foldlM install {} = some st ∧
+      bind st.exports src.entry = some sc ∧ ns.goal = c.assembly.header.name ∧
+      Authorized ns (fun x => Visible src x ∧ resolve sc (qualifier src.entry) x = some x)
+        b.first (b.functions.map (·.slot)) :=
+  authorized_at c.assembled ok
+
+#print axioms authorized_at
 #print axioms unary_authorized
 #print axioms grouped_authorized
 end Ordered

@@ -193,6 +193,22 @@ def searchSorted (d : Problem) (widths : List Nat) (cap : Nat) : Option Result :
 @[inline] def Sorted.search (_sorted : Sorted d widths) (cap : Nat) : Option Result :=
   searchSorted d widths cap
 
+-- Each distinct observed input contributes one search coordinate.
+-- Counting distinct observation pairs also covers conflicting requests.
+theorem sorted_admitted {H cap : Nat} (sorted : Sorted d widths)
+    (bound : boundedSorted cap widths d.obs = some H)
+    (fits : (H+1) * d.labels.length * (d.obs.eraseDups.length + 1) ≤ cap) :
+    (searchSorted d widths cap).isSome := by
+  cases built : build widths.sum d.obs with
+  | none => simp [searchSorted,guard,sorted.size,bound,searchWith,built]
+  | some g =>
+    have width := Nat.le_trans (Nat.le_of_eq (ProductGeometry.start_perm built).length_eq)
+      (ObservationHorizon.distinct_le widths.sum d.obs)
+    have fit := Nat.le_trans (Nat.mul_le_mul_left _ (Nat.add_le_add_right width 1)) fits
+    simp [searchSorted,guard,sorted.size,bound,searchWith,built,fit]
+
+#print axioms sorted_admitted
+
 def probes (d : Problem) (result : Result) :=
   match build d.n d.obs with
   | none => 0

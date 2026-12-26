@@ -3021,6 +3021,12 @@ expanded proof leaves the record unchanged. The verdict says that
 one linear function meets both observations. It leaves the choice
 of caller open and specifies no result on `empty`.
 
+To see a shortest solution, use `--spine-proof SOURCE`. Here the
+single call to `afterFeed` suffices. To recover the longer caller,
+pass its full or compact record before the source. The printed package
+keeps the chosen function and uses the Church form of the erased
+evidence.
+
 ### One function for both barrier positions
 
 Suppose a diagnostic must exercise a barrier and leave it as it found

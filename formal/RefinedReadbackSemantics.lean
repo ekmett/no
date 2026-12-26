@@ -86,6 +86,14 @@ private theorem fixed {α : Type} (s : Samples α) :
 variable {t : Target snap} {r : RefinedProgram snap t.src}
     {js words : List Nat} {short : Bool} {s : Script}
 
+theorem canonical_term_at (s : Samples Nat) (k : Foundation.Keys) (a b : Raw)
+    {f : Raw} (closed : Eliminators.Scoped 0 f) :
+    (canonical (s.map Raw.atom)).termAt k a b f = (Script.church f (Script.evidence s),[]) := by
+  rw [Samples.Intro.termAt,evidence_eq,Eliminators.lift_fixed closed.no_bound,fixed,evidence_map]
+  rfl
+
+#print axioms canonical_term_at
+
 theorem canonical_term (q : RefineSource.Request src) (k : Foundation.Keys)
     {f : Raw} (closed : Eliminators.Scoped 0 f) :
     (canonical q.points).term k q.color f = (Script.church f (Script.evidence q.samples),[]) := by

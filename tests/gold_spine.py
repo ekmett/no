@@ -526,6 +526,63 @@ def contextual_dispatch(directory):
     run(lean, "--spine-values", dag, source, reject=True)
 
 
+def mixed_source(directory):
+    # All three observations select a single shortest caller. The
+    # inverse must accept the original bare helper on the same plan.
+    source = examples / "winch.lno"
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    chosen = run(lean, "--spine-values", source)
+    assert opening(source, "r k => k reversed <p h => h, <p h => h, p h => h>>",
+                   name="test") == chosen
+    dag.unlink()
+    record.unlink()
+    run(projection, "--prove-gold-spine", "plain", source, proof)
+    verify(source, "plain", claim=b"proof that one linear LF function satisfies every listed observation")
+    proof.unlink()
+
+    # Without a forwarding helper the second sort requires a genuine
+    # composition. No operation accepts a lamp as its input.
+    source = directory / "use.no"
+    decls = """%use foundation
+%data switch : type where
+  up : switch
+  down : switch
+%data lamp : type where
+  dark : lamp
+  bright : lamp
+%class change a where toggle : a ⊸ a
+%class report a where display : a ⊸ lamp
+%instance change switch where
+  toggle x = case x of
+    up => down
+    down => up
+%instance report switch where
+  display x = case x of
+    up => bright
+    down => dark
+"""
+    def goal(tests):
+        return decls + f"%synth use : refine (switch ⊸ lamp) (f => {tests})\n"
+
+    source.write_text(goal("eq lamp (f up) dark & eq lamp (f down) bright"))
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    assert run(lean, "--spine-values", source) == opening(
+        source, "r k => k (x => display (toggle x)) <p h => h, p h => h>")
+    dag.unlink()
+    record.unlink()
+    # Equal images for distinct inputs are unreachable for these
+    # bijections. Conflicting outputs for a repeated input also fail.
+    for tests in ("eq lamp (f up) dark & eq lamp (f down) dark",
+                  "eq lamp (f up) dark & eq lamp (f up) bright"):
+        source.write_text(goal(tests))
+        run(lean, "--spine-plan", source)
+        error = b"no permitted nonempty class-function path"
+        run(lean, "--spine-values", source, reject=True, reason=error)
+        run(lean, "--spine-proof", source, reject=True, reason=error)
+        run(projection, "--prove-gold-spine", "plain", source, proof, reject=True, reason=error)
+        assert not proof.exists()
+
+
 def grouped_dispatch(directory):
     # Bare heads and explicit lambdas have separate assignments.
     # The two dictionary arguments of afterFeed stay in source order.
@@ -662,8 +719,9 @@ afterFeed a x = readLamp (feed x)
     helper = opening(source, f"{case} afterFeed <refl lamp red, refl lamp amber>")
     # Changing only the erased presentation preserves the route.
     assert opening(source, "r k => k afterFeed <p h => h, refl lamp amber>") == helper
-    body = opening(source, "r k => k (x => readLamp (feed x)) <p h => h, refl lamp amber>")
+    body = opening(source, "r k => k (x => readLamp (feed x)) <p h => h, p h => h>")
     assert helper != body
+    assert b"device::dispenser" in read_caller(source)
     run(lean, "--verify-closed", source, dag)
     record.write_bytes(helper)
     run(lean, "--link-spine", source, plan, record, dag, reject=True)
@@ -1151,6 +1209,12 @@ with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as t
     plan, term, dag, record, proof = (
         root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
     contextual_dispatch(Path(public))
+
+with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    plan, term, dag, record, proof = (
+        root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
+    mixed_source(Path(public))
 
 with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)

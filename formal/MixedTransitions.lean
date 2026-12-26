@@ -29,6 +29,7 @@ structure Enum (a : Assembly) where
   atom : Nat
   declared : data ∈ a.bundle.header.data
   head : data.head = .atom atom
+  live : data.ctors ≠ []
   simple : data.params = []
   seen : data.name ∈ a.visible
   visible : ∀ ctor ∈ data.ctors, ctor.2 = .atom atom ∧ ctor.1 ∈ a.visible
@@ -37,11 +38,10 @@ private def enums (a : Assembly) : List (Enum a) :=
   let seen := Std.HashSet.ofList a.visible
   a.bundle.header.data.attach.filterMap fun ⟨d,mem⟩ => do
     let .atom k := d.head | failure
-    guard (!d.ctors.isEmpty)
-    if ok : d.head = .atom k ∧ d.params = [] ∧ seen.contains d.name ∧
+    if ok : d.ctors ≠ [] ∧ d.head = .atom k ∧ d.params = [] ∧ seen.contains d.name ∧
         d.ctors.all (fun ctor => ctor.2 == .atom k && seen.contains ctor.1) then
-      return ⟨d,k,mem,ok.1,ok.2.1,by simpa [seen,Std.HashSet.contains_ofList] using ok.2.2.1,
-        by simpa [seen,List.all_eq_true,Std.HashSet.contains_ofList] using ok.2.2.2⟩
+      return ⟨d,k,mem,ok.2.1,ok.1,ok.2.2.1,by simpa [seen,Std.HashSet.contains_ofList] using ok.2.2.2.1,
+        by simpa [seen,List.all_eq_true,Std.HashSet.contains_ofList] using ok.2.2.2.2⟩
     failure
 
 abbrev Cell := Nat × Nat
@@ -51,6 +51,7 @@ def Enum.cells (d : Enum a) : List Cell :=
 
 structure Space (a : Assembly) where
   blocks : List (Enum a)
+  aligned : blocks = enums a
   cells : Array Cell
   exact : cells.toList = blocks.flatMap Enum.cells
   sorts : (blocks.map Enum.atom).Nodup
@@ -71,7 +72,7 @@ def space (a : Assembly) : Option (Space a) := do
   let bs := enums a
   let cells := bs.flatMap Enum.cells
   if ok : distinct (bs.map Enum.atom) ∧ distinct (cells.map Prod.snd) then
-    return ⟨bs,cells.toArray,by simp [cells],(distinct_iff _).mp ok.1,
+    return ⟨bs,rfl,cells.toArray,by simp [cells],(distinct_iff _).mp ok.1,
       by simpa using (distinct_iff _).mp ok.2⟩
   failure
 
@@ -95,6 +96,7 @@ structure Label (q : Request src) (c : Certificate q.assembly) where
   cod : Nat
   opened : Proof
   closed : Proof
+  domain : dom ∈ (enums q.assembly).map Enum.atom
   inside : Authorized q.assembly c 1 dom cod opened
   outside : Authorized q.assembly c 0 dom cod closed
   body : PlanTree.Result (scope q c) (action dom cod) opened ⟨0,0⟩
@@ -124,11 +126,12 @@ private def verify (s : PlanTree.Scope) (ty : Ty) (f : Proof) :
 -- any failed typing, position or budget check aborts the inventory.
 private def candidate (q : Request src) (c : Certificate q.assembly)
     (s t : PlanTree.Scope) (isOuter : s = outer c) (isInner : t = scope q c)
-    (idx : Access q.assembly c) (known : Std.HashSet Nat) (j k : Nat) :
+    (idx : Access q.assembly c) (known : Std.HashSet Nat)
+    (aligned : known = Std.HashSet.ofList ((enums q.assembly).map Enum.atom)) (j k : Nat) :
     Option (Option (Label q c)) := do
   let some x := idx.dispatch 0 j k | return none
   let .arr .one (.base (.atom i)) (.base (.atom o)) := x.ty | return none
-  unless known.contains i && known.contains o do return none
+  let some ⟨_,live⟩ := (guard (known.contains i && known.contains o) : Option Unit).attach | return none
   let z ← idx.dispatch 1 j k
   let id := j * width q.assembly + k
   let ty := action i o
@@ -136,7 +139,11 @@ private def candidate (q : Request src) (c : Certificate q.assembly)
   let ⟨typed⟩ ← verify t ty z.term
   if good : z.ty = ty ∧ x.ty = ty ∧ erase 1 z.term = erase 0 x.term ∧
       code (width q.assembly) 1 z.term = some id ∧ code (width q.assembly) 0 x.term = some id then
-    return some ⟨id,i,o,z.term,x.term,authorized z good.1,authorized x good.2.1,
+    return some ⟨id,i,o,z.term,x.term,by
+      simp only [guard,Bool.and_eq_true,aligned,Std.HashSet.contains_ofList,List.contains_iff_mem] at live
+      split at live <;> try contradiction
+      rename_i knownSorts
+      exact knownSorts.1,authorized z good.1,authorized x good.2.1,
       isInner ▸ typed,by subst s; exact checked,good.2.2.1,good.2.2.2.1,good.2.2.2.2⟩
   failure
 
@@ -153,7 +160,7 @@ def labels (q : Request src) (c : Certificate q.assembly) (s : Space q.assembly)
   let mut res := []
   for f in fs do
     for k in [:width a] do
-      if let some v ← candidate q c bare inner rfl rfl idx known f.slot k then
+      if let some v ← candidate q c bare inner rfl rfl idx known (by rw [← s.aligned]) f.slot k then
         res := v :: res
   return res.reverse
 
@@ -215,6 +222,63 @@ instance {s : Space q.assembly} {t : Table q c} {e} : Decidable (Sorted s t e) :
 def Input (s : Space q.assembly) (t : Table q c) (e : Edge) :=
   Raw.app (t.get e.label).raw (s.state e.src)
 
+-- Every selected label has a nonempty domain, hence at least one
+-- transition. Count these actual source lists before allocating edges.
+theorem actions_le (s : Space q.assembly) (t : Table q c) :
+    t.ids.length ≤ applications s t := by
+  have one (j : Nat) : 0 < ((sources s)[(t.get j).dom]?.getD []).length := by
+    unfold sources
+    rw [Grouped.lookup]
+    have found := (t.get j).domain
+    rw [← s.aligned] at found
+    obtain ⟨d,row,tag⟩ := List.mem_map.mp found
+    obtain ⟨cell,mem⟩ := List.exists_mem_of_ne_nil d.cells (by
+      simp [Enum.cells,d.live])
+    have present : cell ∈ s.cells.toList := by
+      rw [s.exact]; exact List.mem_flatMap.mpr ⟨d,row,mem⟩
+    obtain ⟨i,pos⟩ := List.mem_iff_getElem?.mp present
+    have tagEq : cell.1 = (t.get j).dom := by
+      obtain ⟨_,_,rfl⟩ := List.mem_map.mp mem
+      exact tag
+    exact List.length_pos_of_mem (a:=(cell,i)) (List.mem_filter.mpr
+      ⟨List.mem_zipIdx_iff_getElem?.mpr pos,beq_iff_eq.mpr tagEq⟩)
+  unfold applications
+  generalize t.ids = ids
+  induction ids with
+  | nil => exact Nat.zero_le _
+  | cons j js ih =>
+    simp only [List.map_cons,List.sum_cons,List.length_cons]
+    exact Nat.le_trans (Nat.le_of_eq (Nat.add_comm ..)) (Nat.add_le_add (one j) ih)
+
+private theorem lanes (ps : Points) : (Std.HashSet.ofList ps).size = ps.eraseDups.length := by
+  have same : Std.HashSet.Equiv (Std.HashSet.ofList ps) (Std.HashSet.ofList ps.eraseDups) :=
+    Std.HashSet.Equiv.of_forall_mem_iff (by
+      intro x
+      simp [Std.HashSet.mem_ofList,Permutation.mem_eraseDups])
+  exact same.size_eq.trans (Std.HashSet.size_ofList
+    ((Permutation.nodup_eraseDups ps).imp fun ne => beq_eq_false_iff_ne.mpr ne))
+
+private def Fits (n h p e m : Nat) :=
+  if p ≤ 1 then h = n ∧ (h+2)*(n+1) + h*e + 2*h ≤ 4096
+  else SyncPath.capacity n h p e m ≤ 4096
+
+private instance {n h p e m} : Decidable (Fits n h p e m) := by unfold Fits; infer_instance
+
+private theorem probes {n h p e m} (pos : 0 < h) (labels : m ≤ e) (fit : Fits n h p e m) :
+    (h+1)*m*(p+1) ≤ 16384 := by
+  have bound : max 1 p * (h*e) ≤ 4096 := by
+    unfold Fits at fit
+    split at fit
+    · rw [Nat.max_eq_left (by omega),Nat.one_mul]
+      omega
+    · rw [Nat.max_eq_right (by omega)]
+      exact Nat.le_trans (Nat.mul_le_mul_left p (by omega : h*e ≤ (h+2)*(n+1)+h*e+2*h))
+        (by unfold SyncPath.capacity at fit; omega)
+  refine Nat.le_trans (Nat.mul_le_mul (Nat.mul_le_mul (by omega : h+1 ≤ 2*h) labels)
+    (by omega : p+1 ≤ 2*max 1 p)) ?_
+  rw [show 2*h*e*(2*max 1 p) = 4*(max 1 p*(h*e)) by rw [show 4 = (2:Nat)*2 by rfl]; ac_rfl]
+  omega
+
 structure Inventory (q : Request src) (c : Certificate q.assembly) where
   space : Space q.assembly
   table : Table q c
@@ -224,6 +288,7 @@ structure Inventory (q : Request src) (c : Certificate q.assembly) where
   goal : normal c.target = action q.input.atom q.output.atom
   mapped : points.map space.rawPair = q.keys.pairs
   endpoints : ∀ p ∈ points, Endpoints q space p
+  affordable : (horizon+1) * table.ids.length * (points.eraseDups.length+1) ≤ 16384
   bounded : ObservationHorizon.boundedSorted 4096 space.widths points = some horizon
   keys : edges.map (fun e => (e.src,e.label)) = required space table
   distinct : (edges.map (fun e => (e.src,e.label))).Nodup
@@ -281,15 +346,12 @@ def prepareUsing (q : Request src) (c : Certificate q.assembly)
   if points : ps.map s.rawPair = q.keys.pairs ∧ ps.all (fun p => decide (Endpoints q s p)) ∧
       normal c.target = action q.input.atom q.output.atom then
     let ⟨h,bounded⟩ ← (ObservationHorizon.boundedSorted 4096 s.widths ps).attach
-    guard (0 < h)
+    let ⟨_,positive⟩ ← (guard (0 < h) : Option Unit).attach
     let t ← table (← labels q c s)
     let count := applications s t
     let lanes := (Std.HashSet.ofList ps).size
     guard (0 < count ∧ count ≤ 4096)
-    if lanes ≤ 1 then
-      guard (h = s.n ∧ (h+2)*(s.n+1) + h*count + 2*h ≤ 4096)
-    else
-      guard (SyncPath.capacity s.n h lanes count t.ids.length ≤ 4096)
+    let ⟨_,fit⟩ ← (guard (Fits s.n h lanes count t.ids.length) : Option Unit).attach
     let fuel := fuelPerAction (max count (ps.length * h))
     guard (0 < fuel)
     let keys := required s t
@@ -301,6 +363,10 @@ def prepareUsing (q : Request src) (c : Certificate q.assembly)
         (applications_eq s t).trans (by simpa only [actual,List.length_map] using congrArg List.length shape.1.symm)
       return ⟨s,t,ps,h,edges,points.2.2,points.1,
         by simpa [List.all_eq_true] using points.2.1,
+        by
+          rw [← MixedTransitions.lanes]
+          exact probes (Nat.pos_of_ne_zero (by simpa [guard] using positive)) (actions_le s t)
+            (show Fits s.n h lanes count t.ids.length by simpa [guard] using fit),
         bounded,shape.1,(distinct_iff _).mp shape.2,by
           intro e hit
           obtain ⟨r,_,rfl⟩ := List.mem_map.mp hit

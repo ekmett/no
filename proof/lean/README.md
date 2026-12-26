@@ -549,6 +549,26 @@ A supplied graph must pass direct checking and fit that plan.
 Changing an observation changes the statement. Proofs can disclose
 witness data. For another example, see [the dispenser](../../LF.md#reading-the-panel-after-feeding).
 
+Omit the graph to search for a shortest nonempty sequence of
+registered calls. Each use of a helper counts once. On this goal,
+the single call to `reversed` wins. Read back the record of the
+expanded caller to compare it with that solution.
+
+```sh
+lean=formal/.lake/build/bin/no-lean
+"$lean" --spine-proof "$s"
+"$lean" --spine-values "$d/expanded.dag" "$s" > "$d/expanded.values"
+"$lean" --spine-proof "$d/expanded.values" "$s" > "$d/read.term"
+target/release/no-check --verify-proof "$d/read.term" "$s"
+"$k" --prove-gold-spine plain "$s" "$d/chosen.gold"
+"$k" --verify-gold-spine plain "$s" "$d/chosen.gold"
+```
+
+Readback uses a Church package and one identity proof per equation.
+It preserves the selected function, including a bare method or a
+lambda. The writer uses the assignment directly and can work even
+when the displayed text would be too large.
+
 ### Natural relation proofs
 
 `--verify-gold` checks existence of an assignment to the public plan.

@@ -90,9 +90,12 @@ def unary (c : ClassProgram snap src) : Option (Names c.certificate.registration
   let r := c.certificate.registration
   make r.header c.assembly.visible r.block.first ((r.methods ++ r.helpers).map Prod.fst)
 
+def ordered (a : ModuleClassAssembly.Grouped.Assembly) : Option (Names a.bundle.header) :=
+  let b := a.bundle
+  make b.header a.visible b.first (b.functions.map (·.slot))
+
 def grouped (c : GroupedProgram snap src) : Option (Names c.assembly.bundle.header) :=
-  let b := c.assembly.bundle
-  make b.header c.assembly.visible b.first (b.functions.map (·.slot))
+  ordered c.assembly
 
 -- A candidate name is printable only in the actual source scope and
 -- at a data constructor or source call slot.

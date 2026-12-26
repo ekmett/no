@@ -24,8 +24,26 @@ structure Context where
   catalog : ClassDispatch.Catalog
   hidden : Nat → Bool
   permitted : Origin → Request → Bool
+  proof : Option Term
 
 variable {snap : Snapshot}
+
+-- A class refinement has one erased proof per equality, retaining
+-- repeated equations and the written product grouping.
+def witnesses : Foundation.Samples Nat → Term
+  | .leaf .. => .lam "P" (.lam "Z" (.name "Z"))
+  | .both l r => .pair (witnesses l) (witnesses r)
+
+def wrap (proof : Option Term) (body : Term) :=
+  match proof with
+  | none => body
+  | some h => .lam "R" (.lam "K" (.app (.app (.name "K") body) h))
+
+def unwrap : Option Term → Term → Option Term
+  | none,body => some body
+  | some h,.lam "R" (.lam "K" (.app (.app (.name "K") body) proof)) =>
+    if proof = h then some body else none
+  | _,_ => none
 
 def context (t : Target snap) : Option Context := do
   match t.front with
@@ -35,10 +53,14 @@ def context (t : Target snap) : Option Context := do
     let visible := Std.HashSet.ofList c.assembly.visible
     let hidden := fun k => c.contextual && 2 ≤ k && labels[k]?.any (!visible.contains ·)
     return ⟨r.header,← ClassReadNames.unary c,c.program,← r.catalog,
-      hidden,ModuleClassContext.permitted c.certificate⟩
+      hidden,ModuleClassContext.permitted c.certificate,none⟩
   | .grouped g =>
     return ⟨g.assembly.bundle.header,← ClassReadNames.grouped g,g.program,
-      g.certificate.catalog,fun _ => false,fun _ _ => true⟩
+      g.certificate.catalog,fun _ => false,fun _ _ => true,none⟩
+  | .mixed m =>
+    let a := m.request.assembly
+    return ⟨a.bundle.header,← ClassReadNames.ordered a,m.program,
+      m.certificate.catalog,fun _ => false,fun _ _ => true,some (witnesses m.request.keys)⟩
   | _ => failure
 
 structure Typed where
@@ -149,7 +171,7 @@ private def spell (d : Context) : Nat → Nat → Nat → Proof → Option (Term
 def recover (d : Context) (text : String) : Option (Proof × List Nat) := do
   let (goal,term) ← ClassSurface.read text
   guard (goal = d.names.goal)
-  let e ← elaborate d term
+  let e ← elaborate d (← unwrap d.proof term)
   return (e,← d.program.tree.inputs e)
 
 def interpret (t : Target snap) (text : String) : Option Proof := do
@@ -160,7 +182,7 @@ def render (t : Target snap) (words : List Nat) : Option String := do
   let d ← context t
   let e := d.program.evidence fun i => values[i]?.getD 0
   let (term,_) ← spell d 256 0 262144 e
-  let text ← ClassSurface.showTerm d.names.goal term
+  let text ← ClassSurface.showTerm d.names.goal (wrap d.proof term)
   guard (recover d text = some (e,words))
   return text
 

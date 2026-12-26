@@ -135,6 +135,9 @@ theorem minimum (built : target snap = some t) (h : Dispatch t)
     · rw [decoded,front]
     · rw [Target.program,front]; rfl
 
+  | @mixed m xs front =>
+    rcases h with ⟨_,other⟩|⟨_,other⟩ <;> rw [other] at front <;> contradiction
+
 #print axioms minimum
 
 #print axioms refined_source
@@ -144,4 +147,51 @@ theorem minimum (built : target snap = some t) (h : Dispatch t)
 #print axioms same_record
 #print axioms exact_record
 #print axioms exact_source
+
+-- The underlying dispatch is elaborated in the definition's original
+-- context. The shared erased proof tree does not choose a new caller.
+theorem mixed_record {m} (built : target snap = some t) (h : t.front = .mixed m)
+    (hit : fromRecord snap record = .ok out) :
+    linkText snap t.text record = true ∧
+    ∃ ws xs e, Boundary.record t.tape record = some ws ∧
+      Record.prepare t.program.tape ws = some xs ∧ m.program.evidence (Record.values xs) = e ∧
+      ClassReadback.Displayed t m ws out e := by
+  have render_eq (ws) : render t ws = ClassReadback.render t ws := by
+    unfold render
+    split
+    · rename_i f
+      rw [h] at f
+      contradiction
+    rfl
+  simp only [fromRecord,built,h] at hit
+  cases read : Boundary.record t.tape record with
+  | none => simp [read] at hit
+  | some ws =>
+    have shown : ClassReadback.render t ws = some out := by
+      simpa [read,printed,render_eq] using hit
+    obtain ⟨xs,e,ready,term,caller⟩ := ClassReadback.mixed h shown
+    exact ⟨by simp [linkText,built,guard,read,ClassReadback.checked shown],
+      ws,xs,e,rfl,ready,term,caller⟩
+
+-- Only a source-only request carries a shortest-path guarantee.
+theorem mixed_source {m} (built : target snap = some t) (h : t.front = .mixed m)
+    (hit : fromSource snap = .ok out) :
+    ∃ ws js, MixedAssignment.Exact t m js (js.length == 1) ws ∧
+      ClassReadback.Displayed t m ws out (MixedPath.typed m.inventory js (js.length == 1)) ∧
+      ∀ ys, m.inventory.Reaches ys → js.length ≤ ys.length := by
+  cases found : ModuleSearch.solve snap with
+  | error why => simp [fromSource,found] at hit
+  | ok s =>
+    cases Option.some.inj (s.compiled.symm.trans built)
+    obtain ⟨js,exactly,least⟩ := s.mixed h
+    have entry : fromRecord snap s.text = .ok out := by
+      simpa [fromSource,found,fromRecord,s.compiled,h,s.record] using hit
+    obtain ⟨_,ws,xs,e,read,ready,body,caller⟩ := mixed_record built h entry
+    cases Option.some.inj (s.record.symm.trans read)
+    obtain ⟨ys,recorded,_,same,_⟩ := exactly.cells
+    cases Option.some.inj (recorded.symm.trans ready)
+    exact ⟨_,js,exactly,(body.symm.trans same) ▸ caller,least⟩
+
+#print axioms mixed_record
+#print axioms mixed_source
 end No.ModuleProof
