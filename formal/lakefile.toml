@@ -1136,6 +1136,8 @@ roots = [
   "GoldShared",
   "GoldSharedPadded",
   "GoldEndToEnd",
+  "GoldValues",
+  "GoldProducer",
   "SimulationBackground",
   "SimulationCoverage",
   "SimulationDemand",
