@@ -2544,11 +2544,12 @@ fn try_resolved(
         // Require the same declaration closure and visibility as exported
         // evidence. If the graph cannot represent it, use the text reader.
         let mut graph = evidence::Graph::new(&q.scope);
-        for root in [original, goal, term] {
-            if graph.root(k, root).is_err() {
-                k.check_budget()?;
-                return Ok(None);
-            }
+        if graph.root(k, original).is_err()
+            || graph.root(k, goal).is_err()
+            || graph.proof(k, term).is_err()
+        {
+            k.check_budget()?;
+            return Ok(None);
         }
         verify_query(
             k,
@@ -2695,7 +2696,7 @@ impl Certificate<'_> {
         let (goal, term, inputs) = match &mut self.input {
             Input::Text(proof) => query_evidence(proof, ClaimMode::Text, k, q)?,
             Input::Explicit(reader) => {
-                let (goal, term) = reader.judgment(k)?;
+                let (goal, term) = reader.query(k)?;
                 k.check_closed(goal, TYPE, false)?;
                 let inputs = reader.inputs(k, q.inputs().len())?;
                 q.matches_claim(k, goal, &inputs)?;
@@ -2765,7 +2766,7 @@ fn write_query(
     inputs: Vec<Word>,
 ) -> Result<(), String> {
     let goal = g.root(k, goal)?;
-    let evidence = g.root(k, term)?;
+    let evidence = g.proof(k, term)?;
     for decl in q.constants() {
         g.root(k, decl)?;
     }

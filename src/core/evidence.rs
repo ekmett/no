@@ -2,17 +2,98 @@
 //! replay resolves a constant in the current signature and regenerates its
 //! dependency closure from there. Thus compile(replay(g)) = g is also the
 //! check on all declaration annotations and graph sharing.
-use super::{core_text, Binder, Id, Kernel, Node::*, Qty, TYPE};
+use super::{core_text, Binder, Id, Kernel, Node::*, Qty, Rigid, MAX_CHECK_DEPTH, TYPE};
 use crate::scope::{graph_visible, Scope};
 use std::collections::HashMap;
 use std::fmt::Write;
 
 pub(crate) const HEADER: &str = "NO-LF-1\n";
 
+// The syntax bound protects all consumers of a reconstructed judgment.
+// In a terminal proof checked by check_graph_proof, the kernel walks
+// application spines and lambda introductions in loops. For inert terms
+// count these steps separately from nested argument checks, bounding
+// both along *every* path. No edge is free. Keep the full syntax bound
+// for terms that can compute, be installed or enter source matching.
+#[derive(Clone, Copy)]
+struct Depth {
+    syntax: u16,
+    proof: Option<Layers>,
+}
+
+#[derive(Clone, Copy)]
+struct Layers {
+    calls: u16,
+    loops: u16,
+    head: bool,
+}
+
+impl Depth {
+    const LEAF: Self = Self {
+        syntax: 1,
+        proof: None,
+    };
+
+    fn constant(k: &Kernel, id: Id) -> Self {
+        let inert = matches!(k.rigid_constant(id), Some(Rigid::Parameter));
+        Self {
+            syntax: 1,
+            proof: inert.then_some(Layers {
+                calls: 1,
+                loops: 1,
+                head: true,
+            }),
+        }
+    }
+
+    fn node(node: super::Node, children: &[Self]) -> Result<Self, String> {
+        // Each edge contributes to one counter, so even their sum
+        // plus the next candidate edge must fit in the depth record.
+        const {
+            assert!(MAX_CHECK_DEPTH < u16::MAX as usize / 2);
+        }
+        let syntax = 1 + children.iter().map(|d| d.syntax).max().unwrap_or(0);
+        let proof = match node {
+            Var(_) => Some(Layers {
+                calls: 1,
+                loops: 1,
+                head: false,
+            }),
+            Lam(..) => children[0].proof.map(|b| Layers {
+                calls: b.calls,
+                loops: b.loops + 1,
+                head: false,
+            }),
+            App(..) => children[0]
+                .proof
+                .filter(|f| f.head)
+                .zip(children[1].proof)
+                .map(|(f, x)| Layers {
+                    calls: f.calls.max(x.calls + 1),
+                    loops: (f.loops + 1).max(x.loops),
+                    head: true,
+                }),
+            _ => None,
+        }
+        .filter(|l| usize::from(l.calls.max(l.loops)) <= MAX_CHECK_DEPTH);
+        if usize::from(syntax) > MAX_CHECK_DEPTH && proof.is_none() {
+            return Err("LF graph too deep".into());
+        }
+        Ok(Self { syntax, proof })
+    }
+
+    fn ordinary(self) -> Result<(), String> {
+        if usize::from(self.syntax) > MAX_CHECK_DEPTH {
+            return Err("LF graph too deep".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Ref {
     index: usize,
-    depth: usize,
+    depth: Depth,
     hidden: bool,
     uses: super::Uses,
 }
@@ -126,6 +207,12 @@ impl Graph {
     // Iterative postorder lets a chain of independently checked globals
     // extend beyond the depth limit on a single piece of LF syntax.
     pub fn root(&mut self, k: &mut Kernel, root: Id) -> Result<usize, String> {
+        let i = self.proof(k, root)?;
+        self.visited[&root].depth.ordinary()?;
+        Ok(i)
+    }
+
+    pub(crate) fn proof(&mut self, k: &mut Kernel, root: Id) -> Result<usize, String> {
         let mut work = vec![(root, None)];
         while let Some((t, pending)) = work.pop() {
             k.tick()?;
@@ -163,20 +250,23 @@ impl Graph {
                 work[finish].1 = Some((line, children));
                 continue;
             };
-            let mut depth = 1;
+            let mut ds = [Depth::LEAF; 3];
+            let arity = children.len();
             let mut hidden = false;
-            for id in children {
+            for (i, id) in children.into_iter().enumerate() {
                 let r = self.visited[&id];
-                depth = depth.max(r.depth + 1);
+                ds[i] = r.depth;
                 hidden |= r.hidden;
                 write!(line, " {}", r.index).unwrap();
             }
-            if matches!(k.node(t), Const) {
+            let depth = if matches!(k.node(t), Const) {
                 // Referencing a public declaration does not give its caller
                 // direct access to names imported privately by its module.
                 let name = k.spelling(t).unwrap();
                 hidden = !graph_visible(&self.scope, name)?;
-                depth = 1;
+                for d in &ds[..arity] {
+                    d.ordinary()?;
+                }
                 if let Some(info) = k.constructors.get(&t) {
                     write!(line, " constructor {} {}", info.position, info.count).unwrap();
                 } else if let Some(arity) = k.eliminators.get(&t) {
@@ -188,10 +278,10 @@ impl Graph {
                         line.push_str(" class");
                     }
                 }
-            }
-            if depth > super::MAX_CHECK_DEPTH {
-                return Err("LF graph too deep".into());
-            }
+                Depth::constant(k, t)
+            } else {
+                Depth::node(k.node(t), &ds[..arity])?
+            };
             if hidden && matches!(k.node(t), App(_, x) if !self.visited[&x].hidden) {
                 hidden = !self.forced(k, t)?;
             }
@@ -224,7 +314,7 @@ impl Graph {
 pub(crate) struct Reader<'a> {
     scope: Scope,
     lines: std::str::Lines<'a>,
-    nodes: Vec<(Id, usize)>,
+    nodes: Vec<(Id, Depth)>,
 }
 
 fn index(s: &str) -> Result<usize, String> {
@@ -266,16 +356,26 @@ impl<'a> Reader<'a> {
     // Read one judgment under the signature checked up to this point.
     // Names, metadata, grades and references must all round-trip exactly.
     pub fn judgment(&mut self, k: &mut Kernel) -> Result<(Id, Id), String> {
+        self.read(k, false)
+    }
+
+    pub(crate) fn query(&mut self, k: &mut Kernel) -> Result<(Id, Id), String> {
+        self.read(k, true)
+    }
+
+    fn read(&mut self, k: &mut Kernel, terminal: bool) -> Result<(Id, Id), String> {
         let hint = k.remember_name("_".into());
         for line in self.lines.by_ref() {
             k.tick()?;
-            let mut depth = 1;
+            let mut ds = [Depth::LEAF; 3];
+            let mut arity = 0;
             let mut child = |s: &str| -> Result<Id, String> {
                 let &(id, d) = self
                     .nodes
                     .get(index(s)?)
                     .ok_or("forward LF graph reference")?;
-                depth = depth.max(d + 1);
+                ds[arity] = d;
+                arity += 1;
                 Ok(id)
             };
             // Longest instruction: a constructor declaration with position
@@ -288,20 +388,25 @@ impl<'a> Reader<'a> {
                 | ["bind", _, goal, term]
                 | ["find" | "contra", _, _, goal, term] => {
                     let roots = (child(goal)?, child(term)?);
+                    ds[0].ordinary()?;
+                    if !terminal {
+                        ds[1].ordinary()?;
+                    }
                     if !k.fixed_under(roots.0, 0) || !k.fixed_under(roots.1, 0) {
                         return Err("out-of-scope LF graph variable".into());
                     }
                     return Ok(roots);
                 }
                 ["type"] => {
-                    self.nodes.push((TYPE, 1));
+                    self.nodes.push((TYPE, Depth::LEAF));
                     continue;
                 }
                 ["const" | "def", name, ..] => {
                     // The canonical graph checks where a private node
                     // occurs. Reject alias spellings before kernel lookup.
                     graph_visible(&self.scope, name)?;
-                    self.nodes.push((k.lookup(name)?, 1));
+                    let id = k.lookup(name)?;
+                    self.nodes.push((id, Depth::constant(k, id)));
                     continue;
                 }
                 ["num" | "int", n] => {
@@ -353,9 +458,7 @@ impl<'a> Reader<'a> {
                 ["unpack", x, h] => Unpack(child(x)?, child(h)?),
                 _ => return Err("unknown LF graph node".into()),
             };
-            if depth > super::MAX_CHECK_DEPTH {
-                return Err("LF graph too deep".into());
-            }
+            let depth = Depth::node(node, &ds[..arity])?;
             self.nodes.push((k.push(node), depth));
         }
         Err("missing LF graph judgment".into())

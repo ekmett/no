@@ -23,16 +23,23 @@ class Evaluation(unittest.TestCase):
                 output = subprocess.check_output([no, source], text=True, timeout=30)
                 self.assertEqual(output, case.answers[0] + "\n", key)
                 proof.write_bytes(subprocess.check_output([no, "--proof", source], timeout=30))
-                verify = [checker, "--verify-proof", proof, source]
-                subprocess.run(verify, check=True, capture_output=True, timeout=30)
+                graph = Path(tmp) / "eval.graph"
+                graph.write_bytes(subprocess.check_output([no, "--proof-graph", source], timeout=30))
+                self.assertEqual(graph.read_bytes(), subprocess.check_output(
+                    [checker, "--compile-proof", proof, source], timeout=30), key)
+                for path in (proof, graph):
+                    subprocess.run([checker, "--verify-proof", path, source],
+                                   check=True, capture_output=True, timeout=30)
                 # Change only the required result. The same derivation must fail.
                 for miss in cases.values():
                     if miss.control != case:
                         continue
                     source.write_text(miss.program + miss.query)
-                    rejected = subprocess.run(verify, text=True, capture_output=True, timeout=30)
-                    self.assertEqual(rejected.returncode, 2)
-                    self.assertIn("does not match the source query", rejected.stderr)
+                    for path in (proof, graph):
+                        rejected = subprocess.run([checker, "--verify-proof", path, source],
+                                                  text=True, capture_output=True, timeout=30)
+                        self.assertEqual(rejected.returncode, 2)
+                        self.assertIn("does not match the source query", rejected.stderr)
                     self.assertEqual(subprocess.check_output([no, source], timeout=30), b"no_answer\n")
 
 

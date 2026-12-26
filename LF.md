@@ -1885,12 +1885,23 @@ cost. If fuel is short the kernel repeats the check to preserve the failure
 point. Instrumented traces still observe every visit.
 
 The [reader](src/core/evidence.rs) requires references to earlier nodes.
-Each syntax tree has a depth limit of 256, counting global references
-as leaves. Chains of declarations can be longer. The `--steps` budget
-applies separately. Replay regenerates the graph from the checked terms
-and requires a [byte-for-byte match](tests/explicit.py), including
-binder forms (anonymous, named or implicit), grades and the final newline.
-Both spellings of a named binder produce the same graph.
+The syntax depth limit is 256, counting global references as leaves.
+Chains of declarations can be longer. Goals and named bindings always
+use this bound because other operations can reuse them.
+
+For a query proof made of variables, lambdas, inert constants and
+applications headed by inert constants, the kernel counts two depths
+on each path. One counts argument descents. The other counts the
+function positions and lambda bodies visited in loops. Each count
+includes the leaf and must be at most 256. Definitions, generated
+constructors, quotient classes, arithmetic, widening and eliminators
+require the ordinary syntax bound. These limits measure submitted
+syntax. Host stack use during dependent conversion can differ.
+
+The `--steps` budget applies separately. Replay regenerates the graph
+from the checked terms and requires a [byte-for-byte match](tests/explicit.py),
+including binder forms (anonymous, named or implicit), grades and the
+final newline. Both spellings of a named binder produce the same graph.
 
 The graph also records the bound for `%find`, the forward map for
 `%contra` and the pattern and ground answer for each `%query`. A single

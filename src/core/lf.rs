@@ -82,8 +82,10 @@ impl Decision {
     }
 }
 
-// Limit the longest path in reconstructed syntax before passing it to
-// recursive LF operations. The total visit budget is independent.
+// Bound paths in submitted syntax. Terminal evidence can count the
+// steps handled by kernel loops separately (see evidence::Depth).
+// This is neither a host-stack bound for dependent conversion nor
+// a substitute for the independent visit budget.
 pub const MAX_CHECK_DEPTH: usize = 256;
 
 // Visibility guides elaboration and proof printing. Conversion and
@@ -417,6 +419,14 @@ struct Declaration {
     name: Arc<str>,
     ty: Id,
     body: Option<Id>,
+}
+
+// Rigid heads still differ operationally. Constructors can enable
+// elimination, and a widening can compute on a natural literal.
+enum Rigid {
+    Parameter,
+    Constructor,
+    Widening,
 }
 
 // Keep product domains in their original lexical prefixes. Unfolding a
@@ -1532,21 +1542,33 @@ impl Kernel {
         }
         false
     }
+    fn rigid_constant(&self, id: Id) -> Option<Rigid> {
+        if !matches!(self.node(id), Const)
+            || self.decl(id).body.is_some()
+            || self.eliminators.contains_key(&id)
+            || self.quotient.is_some_and(|(lift, _)| lift == id)
+            || id == self.add
+            || id == self.mul
+            || self.integer_op(id)
+        {
+            return None;
+        }
+        Some(if id == self.of_nat {
+            Rigid::Widening
+        } else if self.constructors.contains_key(&id)
+            || self.quotient.is_some_and(|(_, class)| class == id)
+        {
+            Rigid::Constructor
+        } else {
+            Rigid::Parameter
+        })
+    }
+
     pub fn rigid_head(&self, mut t: Id) -> Option<Id> {
         while let App(f, _) = self.node(t) {
             t = f;
         }
-        if matches!(self.node(t), Const)
-            && self.decl(t).body.is_none()
-            && self.quotient.is_none_or(|(lift, _)| lift != t)
-            && !self.eliminators.contains_key(&t)
-            && t != self.add
-            && t != self.mul
-            && !self.integer_op(t)
-        {
-            return Some(t);
-        }
-        None
+        self.rigid_constant(t).map(|_| t)
     }
     pub fn equal(&mut self, a: Id, b: Id) -> Result<bool, String> {
         self.equal_at(a, b, self.context.len())
@@ -1574,9 +1596,10 @@ impl Kernel {
                 if f == g
                     && x == y
                     && self.fixed_under(x, 0)
-                    && matches!(self.node(f), Const)
-                    && f != self.of_nat
-                    && self.rigid_head(f).is_some() =>
+                    && matches!(
+                        self.rigid_constant(f),
+                        Some(Rigid::Parameter | Rigid::Constructor)
+                    ) =>
             {
                 self.tick()?;
                 return Ok(true);

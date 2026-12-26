@@ -51,6 +51,53 @@ def replace(graph, before, after):
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, cert = root / "problem.no", root / "evidence"
+    # Extend an independently compiled application by its own constructor.
+    # Only graph replay sees the deep syntax, so no textual parse limit can
+    # account for a refusal.
+    signature = ("o : type\nyes : o\nstep : o -> o\n"
+                 "wrap : (o -> o) -> o -> o\nalias : o = yes\n")
+    source.write_text(signature + "%query o")
+
+    def nested(head, count, leaf="yes"):
+        seed = f"wrap (x => {leaf}) yes" if head == "wrap" else f"step {leaf}"
+        header, *rows, query, check = compile_proof(source, f"%check {seed} : o").splitlines()
+        _, goal, term = check.split()
+        refs = {r.split()[1]: i for i, r in enumerate(rows) if r.startswith("const ")}
+
+        def emit(row):
+            rows.append(row)
+            return len(rows) - 1
+
+        for _ in range(1, count):
+            if head == "wrap":
+                term = emit(f"lam {term}")
+                term = emit(f"app {refs['wrap']} {term}")
+                term = emit(f"app {term} {refs['yes']}")
+            else:
+                term = emit(f"app {refs['step']} {term}")
+        return "\n".join([header, *rows, query, f"check {goal} {term}", ""])
+
+    def too_deep(data):
+        cert.write_text(data)
+        p = invoke(checker, "--verify-proof", cert, source)
+        assert p.returncode == 2 and not p.stdout and "too deep" in p.stderr, p.stderr
+
+    # Each step adds one checked argument. Each wrap adds one argument
+    # and two iterations (a function position and a lambda body).
+    verify(source, nested("step", 255))
+    too_deep(nested("step", 256))
+    deep = nested("wrap", 127)
+    verify(source, deep)
+    too_deep(nested("wrap", 128))
+    too_deep(nested("wrap", 127, "alias"))
+
+    # The same deep term cannot become a goal or an installed binding.
+    body, check = deep.split("query (o)\n")
+    _, goal, term = check.split()
+    too_deep(body + f"query (o)\ncheck {term} {term}\n")
+    source.write_text(signature + "%synth term : o")
+    too_deep(body + f"bind term {goal} {term}\n")
+
     for name in ("apply", "swap", "tensor", "transpose", "pythagoras", "imports", "contra", "integers",
                  "vector-sudoku", "fold-package", "fold-algebra", "layout", "machine", "grids"):
         path = examples / (name + ".no")
