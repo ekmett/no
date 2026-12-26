@@ -6223,6 +6223,20 @@ of 256 words, `runtime` bounds any error from one `outsidePoint` call
 by `3 · 2⁻²⁵⁶`. This estimate excludes field selection and the other
 challenge calls. The conditional word laws remain assumptions.
 
+[HonestRate.lean](HonestRate.lean) counts failures to produce an honest
+accepted file for a fixed satisfying opening, in either layout. Fix one
+strategy per possible selection before sampling. Within each selection
+group, assume fresh blocks at the outside counters for each actual pin
+and table. For the remaining calls, condition on reaching the request
+position and address. The log includes the failing request and stops
+there. With 256 words per challenge, the outside loop costs three units
+of 2⁻²⁵⁶, mixing costs at most fifteen and folding costs at most fifteen.
+Thus at most a 33 · 2⁻²⁵⁶ fraction of the selected tapes fail. `total`
+adds the count with no selection separately. Given 32-byte SHAKE replies,
+that event means all 100,000 candidate tests failed. Its mass is left
+unbounded. The result assumes the declared source digest and XOF widths
+and does not derive the conditional block laws from a concrete hash.
+
 [NativeCharge.lean](NativeCharge.lean) uses those raw block laws to
 charge exceptional replies at a fixed request in the global history.
 `fold` prices one fold challenge. `mix_charge` prices all 15 coefficients
@@ -7319,6 +7333,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.CandidateMask.pack_unpack, unpack_pack and same_iff](CandidateMask.lean) | The first 128-bit word splits into a 124-bit candidate index and four discarded bits, with equal indices precisely for equal candidate moduli. | [Transcript experiment](../tests/late.py) |
 | [No.Candidates.first and ring_evidence](Candidates.lean) | The chosen pair is the first success. Distinct accepted moduli supply the size and coprimality hypotheses of the projection bound. | [Differential test](../tests/late.py) |
 | [No.FieldDraw.Challenge.bound, Attempts.bound and outside](FieldDraw.lean) | With fresh ideal 256-bit words, the low 254 bits and rejection tests give the field and outside-point mass bounds. The denominator for heavy points includes tapes that exhaust 128 attempts or remain unfinished at a finite prefix of the inner loop. | [Field challenge](../proof/src/field/fold.rs) and [outside point](../proof/src/field/deep.rs) |
+| [No.HonestRate.selected_rate, no_candidate and total](HonestRate.lean) | The honest causal prover reaches linked acceptance except for candidate search failure and at most 33 · 2⁻²⁵⁶ of selected tapes under the conditional sampling laws. | [Linked proof](NativeHeader.lean) |
 | [No.NativeRefusal.challenge, outside_errors and runtime](NativeRefusal.lean) | Given a certified field and fresh ideal blocks of the requested size, one outside-point call fails with probability at most 3 · 2⁻²⁵⁶ at the runtime budget. | [Field and outside draws](NativeFri.lean) |
 | [No.Compare.compile_iff](Compare.lean) | Every prepared satisfying record has exactly one bounded extension satisfying the ring equations. | [Width and mutation tests](../tests/ring.py) |
 | [No.Compare.frequent_evidence](CompareLink.lean) | Under the same sampled-trace conditions for the expanded plan, the original arithmetic LF link succeeds. | [Reconstruction](ArithmeticText.lean) |

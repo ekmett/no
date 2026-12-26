@@ -155,6 +155,17 @@ theorem challenge {k a w} (passed : PrimeCheck.test k a = some w)
       NativeFri.challenge (hash ω) fuel (checked passed) msg = .error .exhausted) ≤ s.length :=
   (field (sizes passed).1 (sizes passed).2 words).2.1
 
+theorem any_error {k a w} (passed : PrimeCheck.test k a = some w)
+    (words : Words hash (checked passed) msg 0 fuel s) :
+    2^fuel * count s (fun ω =>
+      ∃ e, NativeFri.challenge (hash ω) fuel (checked passed) msg = .error e) ≤ s.length := by
+  apply Nat.le_trans _ (challenge passed words)
+  apply Nat.mul_le_mul_left
+  apply mono
+  rintro ω h ⟨e,err⟩
+  rw [(field (sizes passed).1 (sizes passed).2 words).1 ω h e err] at err
+  exact err
+
 def pointMessage (p : Modulus) (integer : Bytes) (header : Public) (shift : Residue p) :=
   "No/trace/open/v1".toUTF8.data.toList ++ integer ++ little 32 p.q ++ little 32 (val p shift) ++
     little 8 header.size ++ header.table
@@ -450,6 +461,7 @@ private def refusal (fuel : Nat) :=
 #guard refusal 1 == some .outsideExhausted
 
 #print axioms challenge
+#print axioms any_error
 #print axioms request_length
 #print axioms outside_law
 #print axioms outside_errors

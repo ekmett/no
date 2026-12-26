@@ -22,7 +22,7 @@ def rounds (k : Nat) := depth k + 2
 
 def generator (s : Selection) (k : Nat) := radix s.passed (rounds k)
 
-private theorem dimensions (k : Nat) (cap : size k ≤ 2^15) :
+theorem dimensions (k : Nat) (cap : size k ≤ 2^15) :
     size k = 2*2^(depth k) ∧ rounds k ≤ 127 ∧
     2^(rounds k) = 2*size k ∧ (4*size k).log2-1 = rounds k := by
   have power : (size k).isPowerOfTwo := by
@@ -48,7 +48,7 @@ private theorem dimensions (k : Nat) (cap : size k ≤ 2^15) :
       Nat.log2_two_pow]
     rfl
 
-private theorem radix_four (s : Selection) (k : Nat) (small : rounds k ≤ 127) :
+theorem radix_four (s : Selection) (k : Nat) (small : rounds k ≤ 127) :
     (generator s k)^4 = radix s.passed (depth k) := by
   rw [generator,radix,radix,Coset.power_power,
     show 2^(127-rounds k)*4 = 2^(127-depth k) by
@@ -172,7 +172,7 @@ theorem unsupported {nonce integer : Bytes}
     · simp [verify,run,parsed,read,len,guard,PreparedProjection.preimage,empty]
     · simp [verify,run,parsed,read,guard,len]
 
-private theorem verified
+theorem verified
     (parsed : TextRecord.decodePlan source = some p)
     (spelling : parseInput opening = some (input r compact))
     (digestEq : r.planHash = digest hash source)
@@ -223,7 +223,7 @@ private theorem mix_length {A : Type} {xs : List Nat} {ys : List A}
         cases ok
         rw [List.length_cons,List.length_cons,ih rest]
 
-private theorem shifted {k : Nat} {z : Field s} (cap : size k ≤ 2^15)
+theorem shifted {k : Nat} {z : Field s} (cap : size k ≤ 2^15)
     (ok : NativeFri.cosetShift s.field (4*size k) = some z) :
     z ≠ 0 ∧ z^(4*size k) ≠ 1 := by
   obtain ⟨i,hit,good⟩ := List.exists_of_findSome?_eq_some ok

@@ -656,6 +656,7 @@ roots = [
   "CandidateMask",
   "FieldDraw",
   "NativeRefusal",
+  "HonestRate",
   "NativeCharge",
   "NativeEntryCharge",
   "NativeSearch",

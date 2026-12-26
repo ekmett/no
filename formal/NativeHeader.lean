@@ -199,7 +199,7 @@ private theorem digest_size (width : ∀ msg, (hash.b3 msg 32).length = 32) (msg
   rw [if_pos (width msg)]
   exact width msg
 
-private theorem sized {A : Type} (width : ∀ msg, (hash.b3 msg 32).length = 32)
+theorem sized {A : Type} (width : ∀ msg, (hash.b3 msg 32).length = 32)
     (M : Modulus) (n k : Nat) (emit : A → Bytes) :
     HonestFri.Sized (digests hash M n k emit) := by
   constructor
