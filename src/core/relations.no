@@ -11,12 +11,12 @@ catCons : concat {A} Xss Ys -o append {A} Xs Ys Zs -o concat {A} [Xs | Xss] Zs
 
 # One premise per entry, in list order. The callback can be a partial
 # application of any relation with the required remaining domains.
-each : {0 a : type} -> pi (0 xs : list a) (0 p : a -> type). type
+each : {0 a : type} -> 0 xs : list a, 0 p : a -> type. type
 eachNil : each {A} [] P
 eachCons : P X -o each {A} Xs P -o each {A} [X | Xs] P
 
 map : {0 a : type} -> {0 b : type} ->
-      pi (0 xs : list a) (0 p : a -> b -> type) (0 ys : list b). type
+      0 xs : list a, 0 p : a -> b -> type, 0 ys : list b. type
 mapNil : map {A} {B} [] P []
 mapCons : P X Y -o map {A} {B} Xs P Ys -o map {A} {B} [X | Xs] P [Y | Ys]
 

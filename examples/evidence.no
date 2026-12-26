@@ -10,4 +10,4 @@ beta : type
 
 # An explicit counterexample to a dependent product.
 fifteen = 15
-%synth large : not (pi (w n : nat). lt n 10)
+%synth large : not (n : nat. lt n 10)

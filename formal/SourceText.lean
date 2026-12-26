@@ -2,6 +2,7 @@ import Source
 import NaturalBody
 import PlanText
 import SignedQuery
+import QueryMarks
 
 /- Reconstruct wire annotations from the exported plan. The checker
    subsequently compares all syntax, addresses and gate coverage.
@@ -124,30 +125,158 @@ theorem computed_order {arity words args slots hidden}
   refine ⟨by simpa [SignedText.Application.fields_size src] using len,fields,n,src,rfl,translated,?_⟩
   rwa [← SignedText.QueryRows.resolve_eq n fields support]
 
-def parse (src : String) : Option (String × Source.Query × Record.Slots × List Nat) := do
+private def headParams (rest : List String) : Bool :=
+  match rest with
+  | ";" :: _ :: first :: _ => first != "="
+  | _ => false
+
+private def family (src : String) (vars rest body : List String) :
+    Option ((Ty × NaturalBody.Names) × List String) := do
+  if body.contains "let" || body.contains "where" then
+    guard (src.utf8ByteSize ≤ 262144)
+    let parts ← LocalLayout.body body
+    return (← NaturalBody.readNamed vars (headParams rest) parts,parts.goal)
+  let (value,";"::goal) ← formula (positions vars) (body.length*3+4) body | failure
+  return ((value,[]),goal)
+
+def parseNamed (src : String) :
+    Option (String × Source.Query × Record.Slots × List Nat × List Nat × NaturalBody.Names) := do
   let name :: ":" :: hs := LocalLayout.tokens src | failure
   guard (constantName name)
   let (arity, rest) ← header hs
   guard (0 < arity)
   let (vars,body) ← familyBody name arity rest
-  let (ty,goal) ← if body.contains "let" || body.contains "where" then do
-    guard (src.utf8ByteSize ≤ 262144)
-    let parts ← LocalLayout.body body
-    let lhs := match rest with
-      | ";" :: _ :: first :: _ => first != "="
-      | _ => false
-    pure (← NaturalBody.read vars lhs parts,parts.goal)
-  else do
-    let (value,";"::goal) ← formula (positions vars) (body.length*3+4) body | failure
-    pure (value,goal)
+  let ((ty,names),goal) ← family src vars rest body
   let "%query" :: relation :: args := goal | failure
   guard (relation ≠ "all" ∧ name = relation)
-  if args.contains "(" then
-    let (params,slots,hidden) ← computed arity args
-    return (name,⟨ty,params⟩,slots,hidden)
-  guard (args.length = arity+1 ∧ args.getLast? = some ";")
-  let (params,slots) ← inputs (args.take arity)
-  return (name,⟨ty,params⟩,slots,[])
+  let (args,marks) ← QueryMarks.read arity args
+  let (params,slots,hidden) ← (if args.contains "(" then computed arity args else do
+    guard (args.length = arity+1 ∧ args.getLast? = some ";")
+    let (params,slots) ← inputs (args.take arity)
+    pure (params,slots,[]))
+  guard (params.length = arity)
+  return (name,⟨ty,params⟩,slots,hidden,marks,names)
+
+section
+variable {src name q slots hidden marks names label x}
+
+-- The two displays have different identities. Argument positions
+-- follow the query, and named values follow their where declarations.
+theorem named_order (ok : parseNamed src = some (name,q,slots,hidden,marks,names)) :
+    ∃ hs rest vars body,
+      LocalLayout.tokens src = name :: ":" :: hs ∧
+      header hs = some (q.args.length,rest) ∧
+      familyBody name q.args.length rest = some (vars,body) ∧
+      (((body.contains "let" || body.contains "where") = false ∧ names = []) ∨
+       ∃ parts, LocalLayout.body body = some parts ∧
+         NaturalBody.readNamed vars (headParams rest) parts = some (q.body,names) ∧
+         names.map Prod.fst = (parts.bindings.filter (·.published)).map LocalLayout.Binding.name) := by
+  unfold parseNamed at ok
+  split at ok <;> try contradiction
+  rename_i n hs toks
+  obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨⟨arity,rest⟩,head,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨⟨vars,body⟩,form,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨⟨⟨ty,ns⟩,goal⟩,fam,ok⟩ := Option.bind_eq_some_iff.mp ok
+  dsimp only at ok
+  split at ok <;> try contradiction
+  obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨⟨_,_⟩,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨⟨params,_,_⟩,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_,size,done⟩ := Option.bind_eq_some_iff.mp ok
+  cases done
+  simp [guard] at size
+  subst arity
+  refine ⟨hs,rest,vars,body,toks,head,form,?_⟩
+  unfold family at fam
+  split at fam
+  · obtain ⟨_,_,fam⟩ := Option.bind_eq_some_iff.mp fam
+    obtain ⟨parts,got,fam⟩ := Option.bind_eq_some_iff.mp fam
+    obtain ⟨_,seen,done⟩ := Option.bind_eq_some_iff.mp fam
+    have e := congrArg Prod.fst (Option.some.inj done)
+    dsimp only at e
+    cases e
+    exact .inr ⟨parts,got,seen,NaturalBody.order seen⟩
+  · rename_i absent
+    obtain ⟨_,_,fam⟩ := Option.bind_eq_some_iff.mp fam
+    dsimp only at fam
+    obtain ⟨_,_,fam⟩ := Option.bind_eq_some_iff.mp fam
+    split at fam <;> try contradiction
+    have e := congrArg (fun p : (Ty × NaturalBody.Names) × List String => p.1.2) (Option.some.inj fam)
+    dsimp only at e
+    subst names
+    exact .inl ⟨by simpa using absent,rfl⟩
+
+theorem named_binding (ok : parseNamed src = some (name,q,slots,hidden,marks,names))
+    (hit : (label,x) ∈ names) :
+    x.fits q.args.length ∧
+    ∃ vars lhs parts f, NaturalBody.readNamed vars lhs parts = some (q.body,names) ∧
+      NaturalBody.Defines vars lhs parts label f ∧ f.arity = 0 ∧ x = f.body ∧
+      ∀ ρ, Index.eval ρ (Index.replace (Source.arguments q) x) =
+        Index.eval (Index.eval ρ ∘ Source.arguments q) f.body := by
+  obtain ⟨_,_,_,_,_,_,form,found⟩ := named_order ok
+  rcases found with ⟨_,rfl⟩ | ⟨parts,_,read,_⟩
+  · contradiction
+  obtain ⟨fit,f,decl,zero,app⟩ := NaturalBody.binding read hit
+  have eq := NaturalBody.scalar app
+  rw [(familyBody_exact form).1] at fit
+  exact ⟨fit,_,_,parts,f,read,decl,zero,eq,fun ρ => by rw [Index.eval_replace,eq]⟩
+
+-- Query specialization may resolve by name once, independently of
+-- the order or multiplicity of the binding's use sites.
+theorem named_unique {y} (ok : parseNamed src = some (name,q,slots,hidden,marks,names))
+    (first : (label,x) ∈ names) (second : (label,y) ∈ names) : x = y := by
+  obtain ⟨_,_,_,_,_,_,_,found⟩ := named_order ok
+  rcases found with ⟨_,rfl⟩ | ⟨_,_,read,_⟩
+  · contradiction
+  obtain ⟨_,f,left,_,a⟩ := NaturalBody.binding read first
+  obtain ⟨_,g,right,_,b⟩ := NaturalBody.binding read second
+  rw [NaturalBody.scalar a,NaturalBody.scalar b,left.unique right]
+
+theorem named_fits (ok : parseNamed src = some (name,q,slots,hidden,marks,names))
+    (hit : (label,x) ∈ names) : x.fits q.args.length :=
+  (named_binding ok hit).1
+
+end
+
+def parseMarked (src : String) :
+    Option (String × Source.Query × Record.Slots × List Nat × List Nat) := do
+  let (name,q,slots,hidden,marks,_) ← parseNamed src
+  return (name,q,slots,hidden,marks)
+
+def named (src : String) : Option NaturalBody.Names := do
+  let (_,_,_,_,_,names) ← parseNamed src
+  return names
+
+-- Exact replay receives a complete assignment. Statement readers must
+-- check both positional and local declarations with namedProblemWith.
+def parse (src : String) : Option (String × Source.Query × Record.Slots × List Nat) := do
+  let (name,q,slots,hidden,_) ← parseMarked src
+  return (name,q,slots,hidden)
+
+theorem parse_iff {src name q slots hidden} :
+    parse src = some (name,q,slots,hidden) ↔
+      ∃ marks, parseMarked src = some (name,q,slots,hidden,marks) := by
+  simp [parse,Option.bind_eq_some_iff]
+  grind
+
+theorem parseNamed_iff {src name q slots hidden} :
+    parse src = some (name,q,slots,hidden) ↔
+      ∃ marks names, parseNamed src = some (name,q,slots,hidden,marks,names) := by
+  rw [parse_iff]
+  simp [parseMarked,Option.bind_eq_some_iff]
+  grind
+
+-- Grouping, aliasing and physical addresses are independent of marks.
+#guard Id.run do
+  let read := fun suffix => parseMarked
+    ("p : nat -> nat -> nat -> type\np a b c = lt a c & lt b c\n%query p " ++ suffix)
+  let some (_,q,s,h,[]) := read "X (X*X) X" | return false
+  let some (_,q',s',h',[0,1]) := read "public X public (X*X) X" | return false
+  return q.args == q'.args && s == s' && h == h' && h == [0] &&
+    ["public public X Y Z","X (Y*public Z) X","(public X) Y Z",
+      "X Y Z public","X Y public","public {X} Y Z"].all (fun bad => (read bad).isNone)
 
 -- Same ordered arguments, slots and proposition in each spelling.
 #guard Id.run do
@@ -241,8 +370,8 @@ structure Problem where
   inputs : List Nat
   hidden : List Nat
 
-def problemWith (src planText : String) (values : List Nat) : Option Problem := do
-  let (name,q,slots,hidden) ← parse src
+@[simp] private def finishProblem (name : String) (q : Source.Query) (slots : Record.Slots)
+    (hidden : List Nat) (planText : String) (values : List Nat) : Option Problem := do
   let plan ← TextRecord.decodePlan planText
   guard (plan.slots.take slots.length = slots)
   -- Substituting into the family can erase an unused parameter. Its
@@ -250,6 +379,64 @@ def problemWith (src planText : String) (values : List Nat) : Option Problem := 
   guard (q.args.all fun a => (annotate plan a).isSome)
   let p ← resolve plan (Source.target q)
   return ⟨name,q,plan,p,values,hidden⟩
+
+def problemWith (src planText : String) (values : List Nat) : Option Problem := do
+  let (name,q,slots,hidden) ← parse src
+  finishProblem name q slots hidden planText values
+
+def markedProblemWith (src planText : String) (values : List Nat) :
+    Option (Problem × List Nat) := do
+  let (name,q,slots,hidden,marks) ← parseMarked src
+  return (← finishProblem name q slots hidden planText values,marks)
+
+theorem markedProblemWith_iff {src planText values d marks} :
+    markedProblemWith src planText values = some (d,marks) ↔
+      problemWith src planText values = some d ∧
+      ∃ slots, parseMarked src = some (d.name,d.query,slots,d.hidden,marks) := by
+  constructor
+  · intro got
+    obtain ⟨⟨n,q,ss,hs,ms⟩,read,got⟩ := Option.bind_eq_some_iff.mp got
+    obtain ⟨v,ok,got⟩ := Option.bind_eq_some_iff.mp got
+    cases got
+    refine ⟨?_,ss,?_⟩
+    · rw [problemWith,parse_iff.mpr ⟨_,read⟩]
+      exact ok
+    · simp [guard,Option.bind_eq_some_iff] at ok
+      obtain ⟨_,_,_,_,_,_,rfl⟩ := ok
+      exact read
+  · rintro ⟨got,ss,read⟩
+    rw [problemWith,parse_iff.mpr ⟨_,read⟩] at got
+    rw [markedProblemWith,read]
+    exact Option.bind_eq_some_iff.mpr ⟨_,rfl,Option.bind_eq_some_iff.mpr ⟨_,got,rfl⟩⟩
+
+def namedProblemWith (src planText : String) (values : List Nat) :
+    Option (Problem × List Nat × NaturalBody.Names) := do
+  let (name,q,slots,hidden,marks,names) ← parseNamed src
+  return (← finishProblem name q slots hidden planText values,marks,names)
+
+theorem namedProblemWith_iff {src planText values d marks names} :
+    namedProblemWith src planText values = some (d,marks,names) ↔
+      markedProblemWith src planText values = some (d,marks) ∧ named src = some names := by
+  simp only [namedProblemWith,markedProblemWith,parseMarked,named]
+  cases parseNamed src with
+  | none => simp
+  | some tuple =>
+    obtain ⟨n,q,ss,hs,ms,ns⟩ := tuple
+    simp only [Option.bind_eq_bind,Option.bind_some,Option.pure_def]
+    cases finishProblem n q ss hs planText values <;> simp [and_assoc]
+
+theorem namedProblemWith_parse {src planText values d marks names} :
+    namedProblemWith src planText values = some (d,marks,names) ↔
+      problemWith src planText values = some d ∧
+      ∃ slots, parseNamed src = some (d.name,d.query,slots,d.hidden,marks,names) := by
+  rw [namedProblemWith_iff,markedProblemWith_iff]
+  simp only [parseMarked,named]
+  cases parseNamed src with
+  | none => simp
+  | some tuple =>
+    obtain ⟨n,q,ss,hs,ms,ns⟩ := tuple
+    simp
+    grind
 
 theorem problemWith_inputs {src planText values d}
     (ok : problemWith src planText values = some d) : d.inputs = values := by
@@ -356,6 +543,52 @@ theorem relationValues_ok {src planText answer values}
   obtain ⟨d,parsed,ok⟩ := Option.bind_eq_some_iff.mp ok
   exact ⟨d,parsed,readback_ok (reconstructed ok)⟩
 
+-- A private let may hide the visible spelling. The declaration keeps
+-- its own definition, including forward helper references. Neither
+-- repeated calls nor the shadowing parameter add another named slot.
+#guard Id.run do
+  let src := "p : nat -> nat -> type
+p x y = let square = y in lt square total
+  where
+    public total = add square square
+    public square : nat
+    square = sq saved
+    sq : nat -> nat
+    sq square = mul square square
+    saved = x
+%query p (Y + 1) public Z"
+  let some (_,q,_,_,marks,names) := parseNamed src | return false
+  let sq := Ix.mul (.var 0) (.var 0)
+  let sum := Ix.add sq sq
+  return marks == [1] && names == [("total",sum),("square",sq)] &&
+    decide (q.body = Ty.lt (.var 1) sum) &&
+    Index.eval (fun _ => 2) (Index.replace (Source.arguments q) sq) == 9
+
+#guard Id.run do
+  let read := fun body => named ("p : nat -> type\np x = " ++ body ++ "\n%query p X")
+  return (named "p : nat -> type\np = x => lt x 5 where public x = 2\n%query p X").isNone &&
+    read "lt x 5 where public = x" == some [] &&
+    read "lt x 5 where public result : nat = mul x x" ==
+      some [("result",Ix.mul (.var 0) (.var 0))] &&
+    ["lt x 5 where public x = 2",
+     "lt x 5 where public y : nat -> nat = z => z",
+     "lt x 5\n  where\n    public y : nat\n    public y = x",
+     "lt x 5\n  where\n    public y = x\n    y = x",
+     "lt x 5 where public y = y",
+     "lt x 5 where public y = bad",
+     "lt x 5 where public y = lt x 2",
+     "let public y = x in lt y 5",
+     "lt (let public y = x in y) 5"].all fun body => (read body).isNone
+
+#print axioms named_order
+#print axioms named_unique
+#print axioms named_binding
+#print axioms named_fits
+#print axioms parseNamed_iff
+#print axioms namedProblemWith_iff
+#print axioms namedProblemWith_parse
+#print axioms parse_iff
+#print axioms markedProblemWith_iff
 #print axioms computed_order
 #print axioms readback_ok
 #print axioms relationValues_ok

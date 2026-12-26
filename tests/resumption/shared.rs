@@ -218,14 +218,14 @@ fn costs_and_first_window_at_the_word_limit() {
               cursorTrace depth wire send rho zero zero zero one (fromZero zero) (fromZero one)
               zero (startAt x) events offset (endAt y)\n\
             copy : expr -> expr = x => fst (prepareExpr depth zero zero x)\n\
-            twice : pi (w x : expr). eq expr (copy (copy x)) x = x =>
+            twice : (x : expr) -> eq expr (copy (copy x)) x = x =>
               trans expr (copy (copy x)) (copy x) x
               (fst (prepareExprOK depth rho zero zero (copy x)))
               (fst (prepareExprOK depth rho zero zero x))\n\
             target : type =
               ((programCosts {subtree} suffix b{count} d{height} &
               programCosts (bin e{right} e{first}) suffix b{count} d{lower}) & pathCount rest b{remaining}) &
-              (pi (w x : expr). window x x)\n\
+              ((x : expr) -> window x x)\n\
             %query target",
             labels.text,
             histories(pool, pause.history),

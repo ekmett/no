@@ -113,8 +113,8 @@ def ordinary_motives(source):
         kind = "nat -> " * n + "type"
         args = [str(i) for i in range(n)]
         names = [f"i{i}" for i in range(n)]
-        source.write_text(f"k : pi (0 p : {kind}). p {' '.join(args)}\n"
-                          f"%synth use : pi (0 f : {kind}). f {' '.join(reversed(args))}")
+        source.write_text(f"k : (0 p : {kind}) -> p {' '.join(args)}\n"
+                          f"%synth use : (0 f : {kind}) -> f {' '.join(reversed(args))}")
         term = f"use = f => k ({' '.join(names)} => f {' '.join(reversed(names))})"
         if n == 127:
             # The nested lambdas and applications exceed graph depth 256.
@@ -125,35 +125,35 @@ def ordinary_motives(source):
 
     # A binary instantiation crosses both an index binder and another
     # motive. The two motives belong to a single de Bruijn namespace.
-    source.write_text("k : pi (0 p : nat -> nat -> type) (0 i j : nat) (0 m : nat -> type). "
-                      "m j -o p j i\n%synth use : pi (0 h : nat -> nat -> type) "
-                      "(0 a b : nat) (0 q : nat -> type). q b -o h b a")
+    source.write_text("k : (0 p : nat -> nat -> type, 0 i j : nat, 0 m : nat -> type) -> "
+                      "m j -o p j i\n%synth use : (0 h : nat -> nat -> type, "
+                      "0 a b : nat, 0 q : nat -> type) -> q b -o h b a")
     trace(source, "use = h a b q => k (i j => h i j) a b (n => q n)")
-    source.write_text("k : {0 p : nat -> nat -> type} -> pi (0 i j : nat). p j i\n"
-                      "%synth use : pi (0 f : nat -> nat -> type). f 2 1")
+    source.write_text("k : {0 p : nat -> nat -> type} -> (0 i j : nat) -> p j i\n"
+                      "%synth use : (0 f : nat -> nat -> type) -> f 2 1")
     trace(source, "use = f => k {i j => f i j} 1 2")
 
     # The induction operator projects its subject away. Its constructor
     # passes a binary user motive on to the selected method.
     source.write_text("%data grid : nat -> nat -> type where\n  start : grid 0 1\n"
-                      "  turn : pi (0 f : nat -> nat -> type) (0 i j : nat). "
+                      "  turn : (0 f : nat -> nat -> type, 0 i j : nat) -> "
                       "f i j -o grid i j -o grid j i\n"
-                      "%synth use : pi (0 i j : nat). grid i j -o grid i j")
+                      "%synth use : (0 i j : nat) -> grid i j -o grid i j")
     trace(source, "use = i j x => grid_ind (a b s => grid a b) {i} {j} x "
                   "<start, f a b y child ih => turn (u v => f u v) a b y ih>")
 
     # Both binders are in scope and k discards its entire argument.
     # Redirect f to g or g to f in BOTH the graph and the event prefix.
     # The result stays nat, so only the captured arity rules out the edit.
-    goal = "%synth use : pi (0 f : nat -> nat -> type) (0 g : nat -> type). nat"
+    goal = "%synth use : (0 f : nat -> nat -> type, 0 g : nat -> type) -> nat"
     for kind, arg, slot, local, nested in [
         ("type", "f 0 0", 1, 0, 0),
         ("type", "g 0", 0, 0, 0),
         ("nat -> type", "i => f i i", 1, 1, 0),
         ("nat -> type", "i => g i", 0, 1, 0),
-        ("type", "pi (0 h : nat -> type). f 0 0", 1, 1, 1),
+        ("type", "(0 h : nat -> type) -> f 0 0", 1, 1, 1),
     ]:
-        source.write_text(f"k : pi (0 t : {kind}). nat\n" + goal)
+        source.write_text(f"k : (0 t : {kind}) -> nat\n" + goal)
         rows = trace(source, f"use = f g => k ({arg})")
         other = 1 - slot
         graph = dag.read_text().replace(f"\nvar {local + slot}\n", f"\nvar {local + other}\n")
@@ -168,7 +168,7 @@ def ordinary_motives(source):
 
     # Runtime conversion of both arguments to zero cannot justify
     # exceeding the expanded size bound during simultaneous substitution.
-    source.write_text(f"p : nat -> type\nk : pi (0 f : nat -> nat -> type). "
+    source.write_text(f"p : nat -> type\nk : (0 f : nat -> nat -> type) -> "
                       f"f 0 {sum_tree('0', 7)}\n%synth use : p 0")
     trace(source, f"use = k (i j => p (add i {sum_tree('j', 6)}))")
     outside_fragment(f"use = k (i j => p (add i {sum_tree('j', 7)}))")
@@ -207,11 +207,11 @@ def natural_telescopes(source):
 
     # The first child uses the permuted pair (j,i) and the second uses
     # (i,k) from a longer telescope. The motive captures a third index m.
-    source.write_text("p : nat -> nat -> nat -> type\norigin : pi (0 m : nat). p m 0 1\n"
-                      "join : pi (0 m i j k : nat). p m j i -o p m i k -> p m (add k 1) j\n"
+    source.write_text("p : nat -> nat -> nat -> type\norigin : (0 m : nat) -> p m 0 1\n"
+                      "join : (0 m i j k : nat) -> p m j i -o p m i k -> p m (add k 1) j\n"
                       "%data tree : nat -> nat -> type where\n  start : tree 0 1\n"
-                      "  fork : pi (0 i j : nat) (1 l : tree j i) (0 k : nat) (w r : tree i k). "
-                      "tree (add k 1) j\n%synth use : pi (0 m a b : nat). tree a b -o p m a b")
+                      "  fork : (0 i j : nat, 1 l : tree j i, 0 k : nat, r : tree i k) -> "
+                      "tree (add k 1) j\n%synth use : (0 m a b : nat) -> tree a b -o p m a b")
     rows = trace(source, "use = m a b x => tree_ind (i j ignored => p m i j) {a} {b} x "
                          "<origin m, i j l k r u v => join m i j k u v>")
     for wrong in (0, 1, 2, 4):
@@ -253,8 +253,8 @@ def natural_telescopes(source):
     reject(rows)
 
     source.write_text("%data tri : nat -> nat -> nat -> type where\n  start : tri 0 1 2\n"
-                      "  turn : pi (0 i j k : nat). tri k i j -o tri i j k\n"
-                      "%synth use : pi (0 i j k : nat). tri i j k -o tri i j k")
+                      "  turn : (0 i j k : nat) -> tri k i j -o tri i j k\n"
+                      "%synth use : (0 i j k : nat) -> tri i j k -o tri i j k")
     trace(source, "use = i j k x => tri_ind (u v w ignored => tri u v w) {i} {j} {k} x "
                   "<start,i j k child ih => turn i j k ih>")
 
@@ -291,7 +291,7 @@ with tempfile.TemporaryDirectory() as tmp:
         reject_graph(rows, graph.replace(tag, ""))
     reject(change(rows, "const", 1, lambda _: 0))
 
-    goal = "\n%synth one : pi (0 a : type). a -o vec 1 a"
+    goal = "\n%synth one : (0 a : type) -> a -o vec 1 a"
     source.write_text(vec + goal)
     rows = trace(source, "one = a x => cons x nil")
     graph = dag.read_text()
@@ -309,20 +309,20 @@ with tempfile.TemporaryDirectory() as tmp:
     def ordered_cons(prefix):
         return vec.replace("cons :", f"cons : {prefix}") + goal
 
-    source.write_text(ordered_cons("pi {N A}."))
+    source.write_text(ordered_cons("{N A} ->"))
     one = "one = a x => cons {0} {a} x nil"
     rows = trace(source, one)
     graph = dag.read_text()
-    for order in ("pi {N}.", "pi {N}. pi {A}.", "{0 N : nat} -> {0 A : type} ->"):
+    for order in ("{N} ->", "{N} -> {A} ->", "{0 N : nat} -> {0 A : type} ->"):
         source.write_text(ordered_cons(order))
         assert trace(source, one) == rows and dag.read_text() == graph
-    source.write_text(ordered_cons("pi {A N}."))
+    source.write_text(ordered_cons("{A N} ->"))
     reject_judgment(rows)
 
     # A listed name hides a global, including a family in argument position.
     # A nearer explicit binder in the function argument still wins.
     tags = "tag : nat -> type -> type\nn : type\na : nat -> type\n"
-    signature = "put : pi {n a}. a -o (pi (0 n : type). n -o n) -> tag n a\n"
+    signature = "put : {n a} -> a -o ((0 n : type) -> n -o n) -> tag n a\n"
     want = "%synth use : nat -o tag 3 nat"
     proof = "use = x => put {3} {nat} x (b y => y)"
     source.write_text(tags + signature + want)
@@ -331,18 +331,18 @@ with tempfile.TemporaryDirectory() as tmp:
     for declarations in (vec + "\n" + signature, signature + vec):
         source.write_text(tags + declarations + "\n" + want)
         assert trace(source, proof) == rows and dag.read_text() == graph
-    for bad in ("pi {}. A", "pi {_}. A", "pi {A}. pi {A}. A", "pi {N}. A -o A",
-                "pi {a}. pi (0 a : type). a -o a", "pi {n}. n -o tag n n"):
+    for bad in ("{} -> A", "{_} -> A", "{A} -> {A} -> A", "{N} -> A -o A",
+                "{a} -> (0 a : type) -> a -o a", "{n} -> n -o tag n n"):
         source.write_text(tags + signature + vec + f"\nunused : {bad}\n" + want)
         reject_judgment(rows)
 
     # The erased subject may be abstracted when the result still
     # depends on the index. Both spellings keep the actual two lambdas.
     unary = ("p : nat -> type\nz : p 0\n"
-             "step : pi (0 k : nat). p k -o p (add k 1)\n"
+             "step : (0 k : nat) -> p k -o p (add k 1)\n"
              "%data box : nat -> type where\n  empty : box 0\n"
-             "  seal : pi (0 i : nat). p i -o box (add i 1)\n")
-    source.write_text(unary + "%synth use : pi (0 n : nat). box n -o p n")
+             "  seal : (0 i : nat) -> p i -o box (add i 1)\n")
+    source.write_text(unary + "%synth use : (0 n : nat) -> box n -o p n")
     trace(source, "use = n x => case x return (i b => p i) of\n"
                   "\n  empty => z\n  seal k y => step k y")
     rows = trace(source, "use = n x => box_caseDep (i b => p i) {n} x <z,step>")
@@ -381,11 +381,11 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # A captured motive and a constructor's own motive have independent
     # ranks, even across type, natural and linear object arguments.
-    source.write_text("h : pi (0 r : nat -> type) (0 a : type) (0 q : nat -> type) "
-                      "(0 k : nat). a -o q k -o r k\n"
+    source.write_text("h : (0 r : nat -> type, 0 a : type, 0 q : nat -> type, "
+                      "0 k : nat) -> a -o q k -o r k\n"
                       "%data box : nat -> type where\n"
-                      "  seal : pi (0 a : type) (0 q : nat -> type) (0 k : nat). a -o q k -o box k\n"
-                      "\n%synth use : pi (0 r : nat -> type) (0 n : nat). box n -o r n")
+                      "  seal : (0 a : type, 0 q : nat -> type, 0 k : nat) -> a -o q k -o box k\n"
+                      "\n%synth use : (0 r : nat -> type, 0 n : nat) -> box n -o r n")
     trace(source, "use = r n x => box_caseDep (i b => r i) {n} x (h (j => r j))")
 
     # A motive can compute on the erased subject in full LF. Neither
@@ -400,10 +400,10 @@ with tempfile.TemporaryDirectory() as tmp:
     # still refers to i, while the second one uses j+1. Only hypotheses
     # inherit the live field grades and the entire algebra is reusable.
     source.write_text("p : nat -> type\nz : p 0\n"
-                      "join : pi (0 i j : nat). p i -o p (add j 1) -> p (add i j)\n"
+                      "join : (0 i j : nat) -> p i -o p (add j 1) -> p (add i j)\n"
                       "%data tree : nat -> type where\n  leaf : tree 0\n"
-                      "  fork : pi (0 i : nat) (1 l : tree i) (0 j : nat) (w r : tree (add j 1)). "
-                      "tree (add i j)\n%synth use : pi (0 n : nat). tree n -o p n")
+                      "  fork : (0 i : nat, 1 l : tree i, 0 j : nat, r : tree (add j 1)) -> "
+                      "tree (add i j)\n%synth use : (0 n : nat) -> tree n -o p n")
     rows = trace(source, "use = n x => tree_ind (i b => p i) {n} x "
                          "<z,i l j r a b => join i j a b>")
     binds = [line.split() for line in rows.splitlines() if line.startswith("bind ")]
@@ -437,9 +437,9 @@ with tempfile.TemporaryDirectory() as tmp:
     # the argument of step changes no linear footprint, yet uses a child
     # available only to types. Keep step distinct from the constructor.
     path = ("%data path : nat -> type where\n  start : path 0\n"
-            "  grow : pi (0 i : nat). path i -> path (add i 1)\n"
-            "step : pi (0 i : nat). path i -> path (add i 1)\n")
-    goal = "%synth use : pi (0 n : nat). path n -o path n"
+            "  grow : (0 i : nat) -> path i -> path (add i 1)\n"
+            "step : (0 i : nat) -> path i -> path (add i 1)\n")
+    goal = "%synth use : (0 n : nat) -> path n -o path n"
     source.write_text(path + goal)
     term = "use = n x => path_ind (i b => path i) {n} x <start,i child ih => step i ih>"
     rows = trace(source, term)
@@ -453,7 +453,7 @@ with tempfile.TemporaryDirectory() as tmp:
     run(checker, "--events", dag, source, reject=True)
     reject(rows)
     # Erased child domains belong only to generated declarations.
-    source.write_text(path + "unused : pi (0 x : path 0). path 0\n" + goal)
+    source.write_text(path + "unused : (0 x : path 0) -> path 0\n" + goal)
     outside_fragment(term)
 
     natural_telescopes(source)
@@ -464,14 +464,14 @@ with tempfile.TemporaryDirectory() as tmp:
         ("fold", "vec_ind (k b y => vec k b) xs <b => nil, b k x tail ih => cons x ih>"),
         ("rebuild", "case xs return (k b y => vec k b) of\n  nil => nil\n  cons x rest => cons x rest"),
     ]:
-        source.write_text(vec + f"\n%synth {name} : pi (0 n : nat) (0 a : type). vec n a -o vec n a")
+        source.write_text(vec + f"\n%synth {name} : (0 n : nat, 0 a : type) -> vec n a -o vec n a")
         outside_fragment(f"{name} = n a xs => {body}")
 
     # An unused block must also pass admission. A later family can use
     # earlier declarations. Its own recursive fields must be direct.
-    box = "%data box : type -> type where\n  pack : pi (0 t : type). t -o box t\n"
+    box = "%data box : type -> type where\n  pack : (0 t : type) -> t -o box t\n"
     prefix = f"{expr}\n{box}{vec}\n%data tree : type where\n  "
-    goal = "\nconsume : pi (0 a : type). a -o expr\n%synth take : box expr -o expr"
+    goal = "\nconsume : (0 a : type) -> a -o expr\n%synth take : box expr -o expr"
     source.write_text(prefix + "c : box expr -o tree\nunused : {0 a : type} -> a -o a" + goal)
     take = "take = x => box_case {expr} {expr} x consume"
     rows = trace(source, take)
@@ -485,8 +485,8 @@ with tempfile.TemporaryDirectory() as tmp:
     trace(source, take)
     # Even unused declarations must be in the fragment. These valid LF
     # examples erase an arbitrary object or index by a tree.
-    for extra in ("c : pi (0 i : int). tree",
-                  "c : tree\nunused : pi (0 i : int). tree",
+    for extra in ("c : (0 i : int) -> tree",
+                  "c : tree\nunused : (0 i : int) -> tree",
                   "c : tree\nunused : tree -> type"):
         source.write_text(prefix + extra + goal)
         outside_fragment(take)
@@ -499,7 +499,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # lexical addresses. The generated proof must still check.
     turned = (examples / "transpose.no").read_text().replace("fold", "reduce")
     turned = turned.replace("zipWith", "combine").replace("transpose", "turn")
-    source.write_text(turned.replace("(0 n : nat) (w m : nat)", "(w m : nat) (0 n : nat)"))
+    source.write_text(turned.replace("0 n : nat, m : nat,", "m : nat, 0 n : nat,"))
     trace(source, run(no, "--proof", source))
 
     # Contextual words are ordinary names outside the constructs that
@@ -510,21 +510,21 @@ with tempfile.TemporaryDirectory() as tmp:
     # Prefix arithmetic is available only when the operator is global.
     # Renaming n to add must reject the application, while using the
     # shadowing natural variable alone is valid and gives its own graph.
-    shape = "p:nat->type\n%synth use:pi (0 n:nat).p (add 1 n)-op (add 1 n)"
+    shape = "p:nat->type\n%synth use:(0 n:nat) -> p (add 1 n)-op (add 1 n)"
     source.write_text(shape)
     rows = trace(source, "use=n x=>x")
     for bad in ("add", "case", "1n", "n?", "q::n", "n\0"):
         source.write_text(re.sub(r"\bn\b", bad, shape))
         reject_judgment(rows)
-    source.write_text("p:nat->type\n%synth use:pi (0 add:nat).p add-op add")
+    source.write_text("p:nat->type\n%synth use:(0 add:nat) -> p add-op add")
     trace(source, "use=add x=>x")
 
     # All four local roles can hide global atoms, families or objects.
     # A simultaneous renaming still gives the same lexical addresses.
     rename = dict(zip("anpx", "npxa"))
-    for binders in ("pi (0 a : type) (0 n : nat) (0 p : nat -> type) ",
-                    "{0 a : type} -> {0 n : nat} -> {0 p : nat -> type} -> pi "):
-        goal = f"vec : nat -> type -> type\n%synth use : {binders}(1 x : vec n a & p n). vec n a & p n"
+    for binders in ("(0 a : type, 0 n : nat, 0 p : nat -> type, ",
+                    "{0 a : type} -> {0 n : nat} -> {0 p : nat -> type} -> ("):
+        goal = f"vec : nat -> type -> type\n%synth use : {binders}1 x : vec n a & p n) -> vec n a & p n"
         source.write_text(goal)
         rows = trace(source, "use = a n p x => x")
         original = dag.read_text()
@@ -546,7 +546,7 @@ with tempfile.TemporaryDirectory() as tmp:
         ("p : type", "nat", "p", False),
         ("p : nat -> type", "type", "p 0", False),
     ]:
-        goal = f"{decl}\n%synth use : pi (0 q : {domain}). {result} -o {result}"
+        goal = f"{decl}\n%synth use : (0 q : {domain}) -> {result} -o {result}"
         source.write_text(goal)
         rows = trace(source, "use = q x => x")
         original = dag.read_text()
@@ -564,8 +564,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # The same application node means q n in the goal and q i in the
     # motive. Replacing the latter with i uses a natural as a type.
-    hidden = ("k : {0 p : nat -> type} -> pi (0 n : nat). p n\n"
-              "%synth use : pi (0 q : nat -> type) (0 n : nat). q n")
+    hidden = ("k : {0 p : nat -> type} -> (0 n : nat) -> p n\n"
+              "%synth use : (0 q : nat -> type, 0 n : nat) -> q n")
     source.write_text(hidden)
     rows = trace(source, "use = q => k {i => q i}")
     for tag, field, wrong in [("mref", 4, 1), ("mall", 4, 0), ("mbind", 5, 1),
@@ -576,22 +576,22 @@ with tempfile.TemporaryDirectory() as tmp:
     arg = int(nodes[int(inst[1]) - 1].split()[2])
     nodes[arg] = f"lam {nodes.index('var 0')}"
     reject_graph(rows, "\n".join([header, *nodes]) + "\n")
-    source.write_text(hidden.replace("{0 p : nat -> type} ->", "pi (0 p : nat -> type)."))
+    source.write_text(hidden.replace("{0 p : nat -> type} -> (0 n :", "(0 p : nat -> type, 0 n :"))
     run(checker, "--verify-proof", dag, source, reject=True)
     reject(rows)
 
     # Declaring an unused predicate cannot change ordinary term binders.
-    source.write_text("%synth use : pi (1 n : nat). nat")
+    source.write_text("%synth use : (1 n : nat) -> nat")
     identity = trace(source, "use = n => n")
-    source.write_text("p : nat -> type\n%synth use : pi (1 n : nat). nat")
+    source.write_text("p : nat -> type\n%synth use : (1 n : nat) -> nat")
     verify(source, identity)
 
     # The same n may instantiate an erased and a live argument in
     # either order. Only the latter contributes to the consumption.
     for first, second in [(0, 1), (1, 0)]:
         source.write_text("p : nat -> type\nq : nat -> type\n"
-                          f"f : pi ({first} i : nat) ({second} j : nat). p i -o q j\n"
-                          "%synth use : pi (1 n : nat) (1 x : p n). q n")
+                          f"f : ({first} i : nat, {second} j : nat) -> p i -o q j\n"
+                          "%synth use : (1 n : nat, 1 x : p n) -> q n")
         rows = trace(source, "use = n x => f n n x")
         reads = [line.split() for line in rows.splitlines() if line.startswith("narg ")]
         assert [int(r[6] != "0") for r in reads] == [first, second]
@@ -602,19 +602,19 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Change the same binder in the source, graph and rows. Both bodies
     # remain well typed, but one drops the linear input and one copies it.
-    plain = "a : type\nf : nat -o nat -o a -o a\ng : a\n%synth use : pi (w n : nat). a"
+    plain = "a : type\nf : nat -o nat -o a -o a\ng : a\n%synth use : (n : nat) -> a"
     for body in ("g", "f n n g"):
         source.write_text(plain)
         rows = trace(source, f"use = n => {body}")
-        source.write_text(plain.replace("w n", "1 n"))
+        source.write_text(plain.replace("(n : nat)", "(1 n : nat)"))
         dag.write_text(dag.read_text().replace("pi w ", "pi 1 "))
         linear = change(rows, "npi", 3, lambda _: 1)
         reject(change(linear, "nbind", 5, lambda _: 1))
 
     # The proof and natural are the first of their respective sorts.
     # They occupy distinct live slots across the type and motive binders.
-    source.write_text("k : pi (0 a : type). a -o nat -o a\n"
-                      "%synth use : pi (1 n : nat) (0 a : type) (1 x : a) (0 p : nat -> type). a")
+    source.write_text("k : (0 a : type) -> a -o nat -o a\n"
+                      "%synth use : (1 n : nat, 0 a : type, 1 x : a, 0 p : nat -> type) -> a")
     mixed = trace(source, "use = n a x p => k a x n")
     obj, = (r.split() for r in mixed.splitlines() if r.startswith("var "))
     nat, = (r.split() for r in mixed.splitlines() if r.startswith("narg "))
@@ -627,30 +627,30 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(hidden)
     rows = trace(source, "use = x => k x")
     reject(change(rows, "nlit", 1, lambda _: 0))
-    source.write_text(hidden.replace("{0 n : nat} ->", "pi (0 n : nat)."))
+    source.write_text(hidden.replace("{0 n : nat} ->", "(0 n : nat) ->"))
     run(checker, "--verify-proof", dag, source, reject=True)
     reject(rows)
 
     # A later natural binder shifts the index in an earlier object's
     # type. It leaves the identity of the object binder intact.
-    source.write_text("p : nat -> type\n%synth use : pi (0 n : nat) (1 x : p n) (0 m : nat). p n")
+    source.write_text("p : nat -> type\n%synth use : (0 n : nat, 1 x : p n, 0 m : nat) -> p n")
     shifted = trace(source, "use = n x m => x")
     reject(change(shifted, "nvar", 4, lambda _: 1))
 
     # The full-width endpoint is an index, not a host-size address.
     for n in (2**256 - 1, 2**256):
-        source.write_text(f"p : nat -> type\nk : pi (0 n : nat). p n\n%synth use : p {n}")
+        source.write_text(f"p : nat -> type\nk : (0 n : nat) -> p n\n%synth use : p {n}")
         if n < 2**256:
             trace(source, f"use = k {n}")
         else:
             outside_fragment(f"use = k {n}")
-    source.write_text("p : nat -> type\nk : pi (0 n : nat). p n\n%synth use : p 7")
+    source.write_text("p : nat -> type\nk : (0 n : nat) -> p n\n%synth use : p 7")
     folded = trace(source, "use = k (add 1 (mul 2 3))")
     reject(folded.replace("nmul ", "nadd ", 1))
     reject(change(folded, "nadd", 4, lambda row: row[5]))
     # The outer product is zero in both cases. Each intermediate
     # still has to fit the same word as a literal.
-    source.write_text("p : nat -> type\nk : pi (0 n : nat). p n\n%synth use : p 0")
+    source.write_text("p : nat -> type\nk : (0 n : nat) -> p n\n%synth use : p 0")
     trace(source, f"use = k (mul 0 (add {2**256 - 2} 1))")
     outside_fragment(f"use = k (mul 0 (add {2**256 - 1} 1))")
     # A natural may also be ordinary evidence. Arithmetic primitives
@@ -664,15 +664,15 @@ with tempfile.TemporaryDirectory() as tmp:
     # Crossing both sorts of quantifier lifts both arguments of the
     # stored type. The one live use still belongs to x.
     vec = "vec : nat -> type -> type\n"
-    source.write_text(vec + "%synth use : pi (0 n : nat) (0 a : type) (1 x : vec n a) "
-                            "(0 m : nat) (0 b : type). vec n a")
+    source.write_text(vec + "%synth use : (0 n : nat, 0 a : type, 1 x : vec n a, "
+                            "0 m : nat, 0 b : type) -> vec n a")
     rows = trace(source, "use = n a x m b => x")
     reject(change(rows, "fiber", 5, lambda _: 0))
 
     # A natural argument and an erased type can each be a raw variable.
     # Neither may read the other slot, even at equal usage.
-    source.write_text(vec + "k : pi (0 n : nat) (0 a : type). vec n a\n"
-                            "%synth use : pi (0 n : nat) (0 a : type). vec n a")
+    source.write_text(vec + "k : (0 n : nat, 0 a : type) -> vec n a\n"
+                            "%synth use : (0 n : nat, 0 a : type) -> vec n a")
     rows = trace(source, "use = n a => k n a")
     _, *graph = dag.read_text().splitlines()
     for op, wrong in [("napp", "var 0"), ("inst", "var 1")]:
@@ -680,18 +680,18 @@ with tempfile.TemporaryDirectory() as tmp:
         reject_argument(rows, int(row.split()[1]) - 1, graph.index(wrong))
 
     # Even a constant result requires a fully applied type argument.
-    source.write_text(vec + "k : pi (0 a : type). vec 0 nat\n%synth use : vec 0 nat")
+    source.write_text(vec + "k : (0 a : type) -> vec 0 nat\n%synth use : vec 0 nat")
     rows = trace(source, "use = k (vec 0 nat)")
     _, *graph = dag.read_text().splitlines()
     _, _, target, app = graph[-1].split()
     reject_argument(rows, int(app), int(graph[int(target)].split()[1]))  # k (vec 0)
-    source.write_text("p : nat -> type\nk : pi (0 f : nat -> type). f 0\n%synth use : p 0")
+    source.write_text("p : nat -> type\nk : (0 f : nat -> type) -> f 0\n%synth use : p 0")
     outside_fragment("use = k p")
 
     # The source supplies the signature. Renaming a binder and adding an
     # unused declaration preserve the judgment. Changing a reachable type,
     # binder form or goal name invalidates the graph.
-    source.write_text("a : type\ng : a -o a\n%synth take : pi (1 x : a). a")
+    source.write_text("a : type\ng : a -o a\n%synth take : (1 x : a) -> a")
     named = trace(source, "take = x => g x")
     # A valid last row cannot replace the source's explicit goal.
     goal, = (r for r in named.splitlines() if r.startswith("goal "))
@@ -699,20 +699,19 @@ with tempfile.TemporaryDirectory() as tmp:
     reject(named.replace(goal + "\n", ""))
     reject(change(named, "goal", 3, lambda _: atom))
     reject(named.replace("NO-EVENTS-2", "NO-EVENTS-1"))
-    renamed = "a : type\nunused : a\ng : a -o a\n%synth take : pi (1 y : a). a"
+    renamed = "a : type\nunused : a\ng : a -o a\n%synth take : (1 y : a) -> a"
     source.write_text(renamed)
     verify(source, named)
-    for old, new in [("g : a -o", "g : a ->"), ("pi (1 y : a).", "a -o"), ("take", "other")]:
+    for old, new in [("g : a -o", "g : a ->"), ("(1 y : a) ->", "a -o"), ("take", "other")]:
         source.write_text(renamed.replace(old, new))
         run(checker, "--verify-proof", dag, source, reject=True)
         reject(named)
 
     # Grouping binders preserves the named telescope and its grades.
-    source.write_text("a : type\n%synth take : pi (w x : a) (w y : a). a")
+    source.write_text("a : type\n%synth take : (x : a, y : a) -> a")
     grouped = trace(source, "take = x y => x")
-    for group in ("w x y", "x y"):
-        source.write_text(f"a : type\n%synth take : pi ({group} : a). a")
-        verify(source, grouped)
+    source.write_text("a : type\n%synth take : (x y : a) -> a")
+    verify(source, grouped)
 
     # An unused declaration preserves the goal. Each grouped binder
     # doubles its domain in the expanded type, even at shallow depth.
@@ -720,8 +719,8 @@ with tempfile.TemporaryDirectory() as tmp:
         for depth, oversized in [(12, False), (16, True)]:
             domain = "a"
             for _ in range(depth):
-                domain = f"pi (x y : {domain}). a"
-            source.write_text(f"a : type\nunused : {domain}\n%synth take : pi (x y : a). a")
+                domain = f"(x y : {domain}) -> a"
+            source.write_text(f"a : type\nunused : {domain}\n%synth take : (x y : a) -> a")
             run(lean, "--verify-events", table, dag, source, reject=oversized)
 
     # Two different opaque types may give the same pattern of local rows.
@@ -877,7 +876,7 @@ lam 7 0 2 4 9 0
         reject(change(rows, "app", 5, lambda row: row[4]))
 
     # The same graph variable appears in both a type and a term.
-    source.write_text("%synth ident : pi (0 a : type). a -o a")
+    source.write_text("%synth ident : (0 a : type) -> a -o a")
     rows = trace(source, "ident = a x => x")
     if lean:
         run(lean, "--spine-plan", source)
@@ -888,18 +887,18 @@ lam 7 0 2 4 9 0
 
     # Specializing a local function consumes f once. The erased
     # argument b is outside both object binders.
-    source.write_text("%synth use : pi (0 b : type). (pi (0 t : type). t -o t) -o b -o b")
+    source.write_text("%synth use : (0 b : type) -> ((0 t : type) -> t -o t) -o b -o b")
     rows = trace(source, "use = b f x => f b x")
     reject(change(rows, "inst", 6, lambda _: 0))
 
     # A live binder survives type abstraction. Its type is weakened
     # under b, and its consumption still belongs to the original x.
-    source.write_text("%synth keep : pi (0 a : type) (1 x : a) (0 b : type). a")
+    source.write_text("%synth keep : (0 a : type, 1 x : a, 0 b : type) -> a")
     rows = trace(source, "keep = a x b => x")
     reject(change(rows, "var", 4, lambda row: row[2]))
 
     # A type application under a term binder uses the mixed lexical index.
-    source.write_text("id : pi (0 t : type). t -o t\n%synth use : pi (0 a : type). a -o a")
+    source.write_text("id : (0 t : type) -> t -o t\n%synth use : (0 a : type) -> a -o a")
     rows = trace(source, "use = a x => id a x")
     reject(change(rows, "inst", 5, lambda row: row[3]))
     reject(change(rows, "inst", 3, lambda row: row[5]))
@@ -914,26 +913,26 @@ lam 7 0 2 4 9 0
 
     # One raw variable node can denote different types on opposite
     # sides of an arrow. The anonymous codomain binder shifts its index.
-    source.write_text("id : pi (0 t : type). t -o t\n"
-                      "%synth use : pi (0 x y : type). (x -o y) -o x -o y")
+    source.write_text("id : (0 t : type) -> t -o t\n"
+                      "%synth use : (0 x y : type) -> (x -o y) -o x -o y")
     trace(source, "use = x y f z => id (x -o y) f z")
-    mixed = "%synth use : pi (0 a b : type) (1 f : a -o a -o b) (1 x y : a). b"
+    mixed = "%synth use : (0 a b : type, 1 f : a -o a -o b, 1 x y : a) -> b"
     source.write_text(mixed)
     grouped = trace(source, "use = a b f x y => f y x")
-    source.write_text(mixed.replace("a b :", "a : type) (0 b :").replace("x y :", "x : a) (1 y :"))
+    source.write_text(mixed.replace("a b :", "a : type, 0 b :").replace("x y :", "x : a, 1 y :"))
     verify(source, grouped)
 
     # A constant type family ignores its argument. The graph still fixes
     # each argument, even when erasure and both result types coincide.
-    source.write_text("k : pi (0 a : type). nat\n%synth use : pi (0 t u : type). nat & nat")
+    source.write_text("k : (0 a : type) -> nat\n%synth use : (0 t u : type) -> nat & nat")
     previous = trace(source, "use = t u => <k t, k u>")
     trace(source, "use = t u => <k u, k t>")
     reject(previous)
 
     # The motive is erased and its result is constant. Its body still
     # checks the outer natural under a type binder and its own parameter.
-    source.write_text("box : nat -> type -> type\nk : pi (0 p : nat -> type). nat\n"
-                      "%synth use : pi (0 n : nat) (0 a : type). nat")
+    source.write_text("box : nat -> type -> type\nk : (0 p : nat -> type) -> nat\n"
+                      "%synth use : (0 n : nat, 0 a : type) -> nat")
     rows = trace(source, "use = n a => k (i => box (add n i) a)")
     graph = dag.read_text()
     reject_graph(rows, graph.replace("var 2", "var 3"))
@@ -942,7 +941,7 @@ lam 7 0 2 4 9 0
 
     # A global atom and a bound type variable are distinct even where
     # both are in scope and neither contributes a linear use.
-    source.write_text("k : pi (0 a : type). nat\n%synth use : pi (0 t : type). nat")
+    source.write_text("k : (0 a : type) -> nat\n%synth use : (0 t : type) -> nat")
     rows = trace(source, "use = t => k t")
     atom = next(line for line in rows.splitlines() if line.startswith("atom "))
     local = next(line for line in rows.splitlines() if line.startswith("tvar "))
@@ -951,7 +950,7 @@ lam 7 0 2 4 9 0
 
     # The type argument fits in either graph. Repeating it twice in
     # the result crosses the 32,768-node limit only in the second case.
-    source.write_text("u : type\nb : type\np : pi (0 t : type). b & (t & t)\n%synth use : b")
+    source.write_text("u : type\nb : type\np : (0 t : type) -> b & (t & t)\n%synth use : b")
     ty = "u"
     for _ in range(12):
         ty = f"({ty} & {ty})"
@@ -961,7 +960,7 @@ lam 7 0 2 4 9 0
     # Successive natural substitutions must count both copies of the
     # first argument even though it folds to zero. At depth 12 the
     # graph still fits but the four trees in the result exceed 32,768.
-    source.write_text("p : nat -> type\nk : pi (0 n m : nat). p 0 & p (add (add n n) (add m m))\n"
+    source.write_text("p : nat -> type\nk : (0 n m : nat) -> p 0 & p (add (add n n) (add m m))\n"
                       "%synth use : p 0")
     tree = sum_tree("0", 11)
     trace(source, f"use = fst (k {tree} {tree})")
@@ -970,7 +969,7 @@ lam 7 0 2 4 9 0
 
     # Beta reduction copies the entire index at each use of i.
     # Both results fold to p 0, but only the first fits in 32,768 nodes.
-    source.write_text(f"p : nat -> type\nk : pi (0 f : nat -> type). f {sum_tree('0', 7)}\n"
+    source.write_text(f"p : nat -> type\nk : (0 f : nat -> type) -> f {sum_tree('0', 7)}\n"
                       "%synth use : p 0")
     trace(source, f"use = k (i => p {sum_tree('i', 7)})")
     outside_fragment(f"use = k (i => p {sum_tree('i', 8)})")
@@ -978,16 +977,16 @@ lam 7 0 2 4 9 0
     # Independent depth bound: one product and two chains of 127
     # arrows give an instantiated type of height 256.
     arrows = "u -o " * 127
-    source.write_text(f"u : type\np : pi (0 t : type). u & ({arrows}t)\n%synth use : u")
+    source.write_text(f"u : type\np : (0 t : type) -> u & ({arrows}t)\n%synth use : u")
     trace(source, f"use = fst (p ({arrows}u))")
     outside_fragment(f"use = fst (p ({arrows}u -o u))")
 
     # A constant family still needs a supported type argument.
-    source.write_text("b : type\nk : pi (0 t : type). b\n%synth use : b")
+    source.write_text("b : type\nk : (0 t : type) -> b\n%synth use : b")
     trace(source, "use = k ({0 t : type} -> t -o t)")
     for unsupported in ("not b", "{1 x : b} -> b", "{w x : b} -> b", "type -> b"):
         outside_fragment(f"use = k ({unsupported})")
-    source.write_text("a : type\n%synth ident : pi (0 i : a). a -o a")
+    source.write_text("a : type\n%synth ident : (0 i : a) -> a -o a")
     outside_fragment("ident = i x => x")
 
 tools = "Rust and Lean" if lean else "Rust"

@@ -6,7 +6,7 @@ A `.no` file can mix LF declarations, definitions and commands.
 
 ```
 square : nat -> nat -> type
-sq : pi (0 n : nat). square n (mul n n)
+sq : 0 n : nat. square n (mul n n)
 twelve = sq 12
 %check twelve : square 12 144
 %query square _ 144
@@ -23,12 +23,12 @@ declarations.
 ```
 
 The solver indexes first-order constructor types by their conclusion. A
-named `pi` binder supplies a fresh parameter. Each arrow adds a premise to
-solve from left to right. When used as a search parameter, a `nat` must
-resolve to a nonnegative integer. The solver can invert multiplication by
-a known factor and find a nonnegative square root. The checker validates
-the result against the declared type. Higher-order LF terms remain
-available for explicit checking.
+named binder such as `0 n : nat.` supplies a fresh parameter.
+Anonymous arrows add premises to solve from left to right. A `nat` search
+parameter must resolve to a nonnegative integer. The solver can invert
+multiplication by a known factor and find a nonnegative square root.
+The checker validates the result against the declared type. Higher-order LF
+terms remain available for explicit checking.
 
 The [inverse example](examples/inverse.no) uses naturals for `square`
 and signed integers for `affine`. Solving `3a + 7 = −2` gives `a = −3`.
@@ -56,7 +56,7 @@ tick : token
 tock : token
 p : nat -> type
 yes : p 1
-hidden : pi (0 x : token). p 2
+hidden : 0 x : token. p 2
 %query all p _
 ```
 
@@ -234,7 +234,7 @@ type aliases and nested lists.
 %use lists
 box : type
 pack : {0 i : nat} -> nat -> box
-p : pi (0 a : type). list a -> type
+p : 0 a : type. list a -> type
 ok : p box [pack {1} 3]
 %query p box [pack 3]
 ```
@@ -253,7 +253,7 @@ A named callback can also determine omitted type arguments. For example,
 ```
 %use relations
 plus : nat -> nat -> nat -> type
-plusI : pi (0 k x : nat). plus k x (add k x)
+plusI : 0 k x : nat. plus k x (add k x)
 %query map [1,2,3] (plus 10) _
 ```
 
@@ -632,7 +632,7 @@ All three can emit replayable LF certificates. The list example uses
 and traversal judgments. Its final constructor reads
 
 ```
-board : pi {Rows Cols Blocks}.
+board : {Rows Cols Blocks} ->
   column Rows Cols ->
   boxes 3 Rows Blocks ->
   each Rows (permutation 9) ->
@@ -642,7 +642,7 @@ board : pi {Rows Cols Blocks}.
 ```
 
 The three named parameters infer as `grid`. They are implicit and erased.
-Here `pi {Rows Cols Blocks}.` can be left out because the first occurrence
+Here `{Rows Cols Blocks} ->` can be left out because the first occurrence
 order is the same. The constructor also accepts the fully written
 telescope `{0 Rows : grid} -> {0 Cols : grid} -> {0 Blocks : grid} ->`.
 To inhabit `sudoku rows`, instantiate `board` with the three grids and
@@ -752,7 +752,7 @@ For example,
 
 ```
 square : nat -> type
-make : pi (0 x : nat) (0 y : nat).
+make : 0 x : nat, 0 y : nat.
   (lt x 4 & not (ne (mul x x) y)) -> square y
 %query all square _
 ```
@@ -883,7 +883,7 @@ Selection keeps the original name and weight. Two ways of exposing
 the same application or projection still give one choice.
 
 A type parameter can stand for an entire result. For example,
-`any : pi (0 a : type). a` can prove `p 3` by `any (p 3)`.
+`any : 0 a : type. a` can prove `p 3` by `any (p 3)`.
 Such a result can also occur in a projected component. Search can
 still return checked witnesses, but reports incomplete coverage and
 declines a finite arithmetic export. A type parameter in an index
@@ -980,7 +980,7 @@ across zero. Give it lower and upper bounds to enumerate a finite interval.
 
 ```
 near : int -> type
-point : pi (0 x : int). lt -3 x -> lt x 2 -> ne x 0 -> near x
+point : 0 x : int. lt -3 x -> lt x 2 -> ne x 0 -> near x
 %query all near _
 ```
 
@@ -2210,7 +2210,7 @@ Two unbounded intervals can determine a finite choice together.
 
 ```
 pair : int -> int -> int -> type
-step : pi (0 x : int) (0 y : int). lt -3 x -> lt y 7 -> pair x y (int_add x 5)
+step : 0 x : int, 0 y : int. lt -3 x -> lt y 7 -> pair x y (int_add x 5)
 %query all pair _ Y Y
 ```
 
@@ -2755,7 +2755,7 @@ paths and just one answer key.
 
 ```
 p : int -> type
-c : pi (0 h : int). lt (int_mul (int_add h h) (int_add h 2)) 30 -> p 4
+c : 0 h : int. lt (int_mul (int_add h h) (int_add h 2)) 30 -> p 4
 %query all p (int_mul X X)
 ```
 
@@ -3347,7 +3347,7 @@ query with `nat` or `int` arguments. Consider this program.
 p : nat -> type
 alias = 1
 a : p alias
-b : pi (0 i : nat). lt i 3 -> p 1
+b : 0 i : nat. lt i 3 -> p 1
 c : p 2
 bad : lt 1 0 -> p 0
 %query all p _
@@ -3438,7 +3438,7 @@ For example,
 
 ```
 p : nat -> type
-c : pi (0 x h : nat). lt x 64 -> lt h 64 -> p x
+c : 0 x h : nat. lt x 64 -> lt h 64 -> p x
 %query p _
 ```
 

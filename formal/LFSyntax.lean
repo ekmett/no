@@ -1,8 +1,8 @@
-import Std
+import Kernel
 
-/- Shared layout for the LF fragments. A physical dot separates a pi
-   binder from its body. The parsers consume virtual entry boundaries
-   after aligned declarations and constructors, and at end of input. -/
+/- Shared layout for the LF fragments. The parsers consume virtual
+   entry boundaries after aligned declarations and constructors, and
+   at end of input. -/
 namespace No.LFSyntax
 
 namespace Lexer
@@ -12,7 +12,7 @@ def part (c : Char) := c.isAlphanum || c == '_' || c == '\''
 def flush (word : String) (out : List String) :=
   if word.isEmpty then out else word :: out
 
-abbrev marks := "(){}:.=&+-*"
+abbrev marks := "(){}:=&+-*,."
 
 -- Punctuation terminates a word even without whitespace. Each arrow is
 -- one token. A space or comment inside it must not join its two halves.
@@ -29,7 +29,7 @@ def scan : List Char → String → List String → Bool → optParam String mar
       | '-', 'o'::rest => scan rest "" ("-o"::done) false allowed
       | '=', '>'::rest => scan rest "" ("=>"::done) false allowed
       | '%',_ =>
-        if done.isEmpty || done.head? == some "." || done.head? == some "where" then
+        if done.isEmpty || done.head? == some "where" then
           scan cs "%" done false allowed
         else []
       | _,_ =>
@@ -45,7 +45,7 @@ open Lexer
 
 def identifier (s : String) : Bool :=
   !s.isEmpty && (s.front.isAlpha || s.front == '_') && s.toList.all part &&
-    !["type","pi","not","inl","inr","case","cases","cut","fst","snd",
+    !["type","not","inl","inr","case","cases","cut","fst","snd",
       "counter","unpack","decide","let","in","where"].contains s
 
 -- Kernel.primitives and units.no occupy the initial global scope.
@@ -57,8 +57,126 @@ def constantName (s : String) : Bool :=
 
 def variableName (s : String) : Bool := s == "_" || (s.front.isUpper && identifier s)
 
--- A physical dot belongs to a binder. The two virtual delimiters
--- below cannot be produced by the ordinary scanner.
+-- Adjacent names share their grade and domain.
+private def names : Nat → List String → Option (List String × List String)
+  | n+1, x :: rest => do
+    guard (identifier x)
+    if let ":" :: tail := rest then return ([x],tail)
+    let (xs,tail) ← names n rest
+    return (x::xs,tail)
+  | _, _ => none
+
+-- Count open telescopes in each delimiter frame. A comma marks a
+-- sibling group in the same telescope. Nested function domains must
+-- consume their own periods first. An arrow never ends an open group.
+private def period (tail : List String) : Bool := Id.run do
+  let mut frames := []
+  let mut pending := 1
+  let mut sibling := false
+  let mut rest := tail
+  for t in tail do
+    rest := rest.tail
+    match t with
+    | ";" | "<dedent>" | "=" => return false
+    | "(" | "{" | "<" =>
+      frames := (pending,sibling) :: frames
+      pending := 0
+      sibling := false
+    | ")" | "}" | ">" =>
+      let (outer,group) :: stack := frames | return false
+      frames := stack
+      -- A braced annotation can start an open telescope. A braced
+      -- argument like f {x} cannot absorb the outer period.
+      if t == "}" && pending > 0 && rest.head?.any (fun u => u == "." || u == ",") then
+        pending := if group then outer else outer+1
+        sibling := false
+      else
+        pending := outer
+        sibling := group
+    | ":" =>
+      if !sibling then pending := pending+1
+      sibling := false
+    | "," => sibling := pending > 0
+    | "." =>
+      if pending > 0 then
+        pending := pending-1
+        if pending == 0 && frames.isEmpty then return true
+      sibling := false
+    | _ => pure ()
+  return false
+
+inductive BinderEnd where
+  | period
+  | arrow
+  deriving DecidableEq, Repr
+
+-- A parenthesized open product (x : A. B) is an ordinary grouped
+-- expression. Only (x : A) -> B consumes its opening parenthesis here.
+def namedBinder (input : List String) :
+    Option (BinderEnd × Kernel.Grade × List String × List String) := do
+  let (stop,rest) := match input with
+    | "(" :: xs => (BinderEnd.arrow,xs)
+    | xs => (.period,xs)
+  let (q,fields) := match rest with
+    | "0" :: xs => (Kernel.Grade.zero,xs)
+    | "1" :: xs => (.one,xs)
+    | _ => (.many,rest)
+  let (slots,tail) ← names 256 fields
+  guard (period tail = decide (stop = .period))
+  return (stop,q,slots,tail)
+
+def BinderEnd.close : BinderEnd → List String → Option (List String)
+  | .arrow, ")" :: "->" :: body => some body
+  | .period, "." :: body => some body
+  | _, _ => none
+
+-- The standalone implicit arrow {0 x : A} -> B may start a new
+-- product. After a comma only another group of the same telescope
+-- is legal, so a braced sibling must lead to a comma or a period.
+private def implicitGroup (xs : List String) : Bool := Id.run do
+  let mut rest := xs
+  let mut depth := 0
+  for t in xs do
+    rest := rest.tail
+    if t == ";" then return false
+    if t == "{" then depth := depth+1
+    if t == "}" then
+      depth := depth-1
+      if depth == 0 then return rest.head?.any (fun u => u == "." || u == ",")
+  return false
+
+def binderTail (stop : BinderEnd) : List String → Option (List String)
+  | "," :: fields => do
+    if fields.head? == some "{" then
+      guard (stop = .period && implicitGroup fields)
+      return fields
+    let next := if stop = .arrow then "(" :: fields else fields
+    let (ending,_,_,_) ← namedBinder next
+    guard (ending = stop)
+    return next
+  | tail => stop.close tail
+
+def implicitTail : List String → Option (List String)
+  | "}" :: "->" :: tail => some tail
+  | "}" :: rest => binderTail .period rest
+  | _ => none
+
+-- A restricted domain reader can still accept ordinary grouping.
+def grouped {A : Type} (read : List String → Option (A × List String)) :
+    Nat → List String → Option (A × List String)
+  | 0,_ => none
+  | n+1,"(" :: xs => do
+    let (a,")" :: rest) ← grouped read n xs | failure
+    return (a,rest)
+  | _+1,xs => read xs
+
+def natDomain (xs : List String) : Option (List String) := do
+  let (_,tail) ← grouped (fun
+    | "nat" :: rest => some ((),rest)
+    | _ => none) 256 xs
+  return tail
+
+-- The two virtual delimiters cannot come from the ordinary scanner.
 namespace Layout
 
 inductive Piece where
@@ -101,7 +219,7 @@ structure State where
 -- Only whole punctuation tokens affect grouping. An arrow ends in a
 -- greater-than sign but cannot close an additive bundle.
 private def depth (n : Nat) (cs : List Char) :=
-  (scan cs "" [] false (marks ++ "<>,")).foldl (fun k t =>
+  (scan cs "" [] false (marks ++ "<>")).foldl (fun k t =>
     match t with
     | "(" | "{" | "<" => k+1
     | ")" | "}" | ">" => k-1
@@ -187,6 +305,8 @@ y : nat" == ["x",":","(","nat","->","nat",")",";","y",":","nat",";"]
 z : nat" ==
   ["%data","of",":","type","where","w",":","of",";","<dedent>",";","z",":","nat",";"]
 
+#print axioms namedBinder
+#print axioms binderTail
 #print axioms tokens
 #print axioms identifier
 

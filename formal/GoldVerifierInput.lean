@@ -144,7 +144,7 @@ def prepare (hash : Suite) (fuel : Nat) (mode : Mode)
   | _, none => .error "invalid or oversized UTF-8 source"
   | some t, some q =>
     if check t q then .ok (reader hash fuel mode t)
-    else .error "unsupported source query or mismatched plan"
+    else .error "expected an unmarked source matching the plan (use --public CASE for marked queries)"
 
 def verify (hash : Suite) (fuel : Nat) (mode : Mode)
     (plan : ByteArray) (rel : Option (Relation ByteArray)) (proof : ByteArray) : Bool :=
@@ -162,6 +162,29 @@ theorem query_iff : query rel = some q ↔ Decoded rel q := by
   rcases rel with _|⟨_|_⟩ <;> rcases q with _|⟨_|_⟩ <;>
     simp [query,Decoded,Option.map_eq_some_iff,decode_iff]
   exact and_comm
+
+-- A marked source requests a displayed-argument file. A bare
+-- linked invocation is refused before any proof bytes are read.
+theorem marked {claim : Query} (input : Decoded rel (some claim))
+    (shown : GoldClaim.Marked claim) :
+    (prepare hash fuel mode plan rel).toOption = none := by
+  have stop (t) : check t (some claim) = false := by
+    cases claim with
+    | natural source =>
+      exact Bool.eq_false_iff.mpr fun yes => (GoldRelation.check_iff.mp yes).2 shown
+    | signed width source =>
+      exact Bool.eq_false_iff.mpr fun yes => (GoldSigned.check_iff.mp yes).2 shown
+  rw [prepare,query_iff.mpr input]
+  cases decode plan <;> simp [stop] <;> rfl
+
+theorem marked_rejected {claim : Query} (input : Decoded rel (some claim))
+    (shown : GoldClaim.Marked claim) :
+    verify hash fuel mode plan rel proof = false := by
+  have refused := marked (hash:=hash) (fuel:=fuel) (mode:=mode) (plan:=plan) input shown
+  unfold verify
+  cases test : prepare hash fuel mode plan rel with
+  | error => rfl
+  | ok => rw [test] at refused; contradiction
 
 theorem verify_eq (a : Bounded plan text) (e : Decoded rel q) :
     verify hash fuel mode plan rel proof = verdict hash fuel mode text q proof.data.toList := by
@@ -263,6 +286,8 @@ theorem linked (short : text.toUTF8.size ≤ planLimit) (q : Query)
 
 #print axioms packets_eq
 #print axioms reader_eq
+#print axioms marked
+#print axioms marked_rejected
 #print axioms verify_eq
 #print axioms verify_iff
 #print axioms linked_iff

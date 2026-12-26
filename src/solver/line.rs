@@ -229,7 +229,7 @@ mod tests {
         // The omitted implicit is the leading public coordinate. Both
         // orientations and exclusions must survive a nested addition.
         let source = "p : {0 i : int} -> int -> int -> type\n\
-            c : pi (0 x y h : int). lt -7 x -> lt x 8 ->
+            c : (0 x y h : int) -> lt -7 x -> lt x 8 ->
               not (ne (int_add (int_add x 1) y) 3) -> ne x 0 -> ne y 1 ->
               not (ne (sub h y) 3) -> p {y} x y\n\
             %query p _ _";
@@ -239,7 +239,7 @@ mod tests {
         // All public signs are positive. Two hidden fields change signs
         // in opposite directions and zero alone has both widenings.
         let hidden = "p : int -> type\n\
-            c : pi (0 x y z : int).
+            c : (0 x y z : int) ->
               lt 1 x -> lt x 20 -> not (ne (sub x y) 10) ->
               not (ne (int_add y z) 0) -> p x\n\
             %query p _";
@@ -332,7 +332,7 @@ mod tests {
         // The first pivot is implicit. Each axis has a reflected
         // observation or input, with witnesses in a different order.
         let text = "p : {0 t : int} -> int -> int -> int -> type\n\
-            c : pi (0 b d a c : int). lt -3 a -> lt a 4 -> lt -2 b -> lt b 4 ->
+            c : (0 b d a c : int) -> lt -3 a -> lt a 4 -> lt -2 b -> lt b 4 ->
               not (ne (int_add a c) 7) -> not (ne (sub b d) 4) ->
               ne c 5 -> ne d -4 -> p {c} d a b\n\
             %query p (sub 2 X) (int_add U 3) (int_add V 1)";
@@ -378,7 +378,7 @@ mod tests {
         // A closed producer has no public pivot and its terminal
         // output has no readers. The private argument is still fixed.
         let single = "p : int -> int -> type\n\
-            c : pi (0 x z h : int).
+            c : (0 x z h : int) ->
               lt (int_mul x x) 10 -> not (ne h (int_mul z z)) -> p x z\n\
             %query p _ 2";
         assert_eq!(select(single, 1, None), Some((7, vec![-2, 2])));
@@ -476,7 +476,7 @@ mod tests {
             assert_eq!(select(&source, 0, None), None);
         }
         let hidden = "p : int -> type\n\
-            c : pi (0 x y h : int).
+            c : (0 x y h : int) ->
               lt -5 x -> lt x 5 -> not (ne (int_add x y) 8) -> p x\n\
             %query p _";
         assert_eq!(select(hidden, 0, None), None);
@@ -484,7 +484,7 @@ mod tests {
         assert_eq!(select(&other, 0, None), None);
         let opaque = "q : int -> type\n\
             p : int -> type\n\
-            c : pi (0 x y : int). lt -15 x -> lt x 15 ->
+            c : (0 x y : int) -> lt -15 x -> lt x 15 ->
               not (ne (int_add x y) 8) -> q x -> p x\n\
             %query p _";
         assert_eq!(select(opaque, 0, None), None);

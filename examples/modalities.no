@@ -12,28 +12,28 @@ twice : bang nat -o nat = u => useUr nat nat u (x => add x x)
 %check returnWhyNot : {0 a : type} -> a -o whyNot a
 %check absurd : {0 r : type} -> void -o r
 %check (x => absurd x) : void -> nat
-%check (a r x n => contradict x n) : pi (0 a r : type). a -o not a -o r
+%check (a r x n => contradict x n) : 0 a r : type. a -o not a -o r
 
 # The two polarities of bang and whyNot.
 %check urProp nat : propBy (bang nat) (whyNot (not nat))
 %check whyNotProp (not nat) : propBy (whyNot nat) (bang (not nat))
 
 # Check the equations with neutral inputs, without postulating a contradiction.
-beta : pi (0 a r : type) (0 q : whyNot a) (0 n : not a).
+beta : 0 a r : type, 0 q : whyNot a, 0 n : not a.
   eq r (whyNotProp (not a) r q (ur n)) (because a r q n) =
   a r q n => refl r (q r n)
-joined : pi (0 a r : type) (0 q : whyNot a) (0 n : not a).
+joined : 0 a r : type, 0 q : whyNot a, 0 n : not a.
   eq r (joinWhyNot (not a)
     (returnWhyNotBy (whyNot a) (bang (not a)) (whyNotProp (not a)) q) r n) (q r n) =
   a r q n => refl r (q r n)
-contracted : pi (0 a r : type) (0 p : parBy (whyNot a) (bang (not a)) (whyNot a) (bang (not a)))
-  (0 n : not a). eq r (contractWhyNot (not a) p r n) (snd p (ur n) r n) =
+contracted : 0 a r : type, 0 p : parBy (whyNot a) (bang (not a)) (whyNot a) (bang (not a)),
+  0 n : not a. eq r (contractWhyNot (not a) p r n) (snd p (ur n) r n) =
   a r p n => refl r (snd p (ur n) r n)
 
 # tensorProp chooses the left branch and contractWhyNot uses the right.
 # A proof that the two cuts agree on the diagonal suffices.
-dualDup : pi (0 a r : type) (0 p : parBy (whyNotBy a) (bang a) (whyNotBy a) (bang a))
-  (0 x : a). eq r (fst p (ur x) r x) (snd p (ur x) r x) -o
+dualDup : 0 a r : type, 0 p : parBy (whyNotBy a) (bang a) (whyNotBy a) (bang a),
+  0 x : a. eq r (fst p (ur x) r x) (snd p (ur x) r x) -o
   eq r (tensorProp (bang a) (whyNotBy a) (bang a) (whyNotBy a) (urProp a)
     r (dupUr a (ur x)) p) (urProp a r (ur x) (contractWhyNot a p)) =
   a r p x agree => agree
@@ -54,9 +54,9 @@ round_trip = iso_compose (nat & ()) (() & nat) (nat & ()) (inv exchange) exchang
 %norm fst (round_trip <44, unit>) : nat
 
 # Observe both alternatives on arbitrary inputs.
-round_fst : pi (0 p : nat & ()). eq nat (fst (round_trip p)) (fst p) =
+round_fst : 0 p : nat & (). eq nat (fst (round_trip p)) (fst p) =
   p => refl nat (fst p)
-round_snd : pi (0 p : nat & ()). eq () (snd (round_trip p)) (snd p) =
+round_snd : 0 p : nat & (). eq () (snd (round_trip p)) (snd p) =
   p => refl () (snd p)
 %norm (f x => f x) : lol nat nat -o nat -o nat
 %norm (i x => i x) : iso nat nat -o nat -o nat
@@ -66,10 +66,10 @@ round_snd : pi (0 p : nat & ()). eq () (snd (round_trip p)) (snd p) =
 %check (i n => contra (fst i) n) : iso nat () -o not nat -o not ()
 
 # The chosen apartness survives challenge and collapse on both constructors.
-apart_l : pi (0 a b : type) (0 na : not a) (0 y : b).
+apart_l : 0 a b : type, 0 na : not a, 0 y : b.
   eq (apart b a) (collapse a b (challenge a b (inl (counter na y)))) (inl (counter na y)) =
   a b na y => refl (apart b a) (inl (counter na y))
-apart_r : pi (0 a b : type) (0 x : a) (0 nb : not b).
+apart_r : 0 a b : type, 0 x : a, 0 nb : not b.
   eq (apart b a) (collapse a b (challenge a b (inr (counter x nb)))) (inr (counter x nb)) =
   a b x nb => refl (apart b a) (inr (counter x nb))
 

@@ -5,7 +5,7 @@ no : not (lt 8 5) = decide
 %check decide : not (le 8 5)
 
 # Negating a dependent product supplies a witness and refutes the fiber.
-small : type = pi (w n : nat). lt n 10
+small : type = n : nat. lt n 10
 manual : not small = counter 15 decide
 %find bad through 20 : not small
 exclude : small -o void = all => cut all bad

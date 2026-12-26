@@ -24,7 +24,7 @@ theorem rejected (parsed : TextRecord.decodePlan planText = some P)
     {ω : Tape} (bad : FalseQuery planText m fuel obs ω) :
     GoldCorrect.Accepts planText m fuel obs ω ∧ ∀ xs, Record.check P xs = false := by
   obtain ⟨b,sent,width,src,ok,no⟩ := bad
-  obtain ⟨⟨d,a⟩,accepted⟩ := verify_iff.mp ok
+  obtain ⟨⟨⟨d,a⟩,_⟩,accepted⟩ := verify_iff.mp ok
   obtain rfl := Option.some.inj (parsed.symm.trans a.decoded)
   exact ⟨⟨b,sent,accepted⟩,fun xs => Bool.eq_false_iff.mpr fun yes =>
     no ⟨d,a,a.exact.mpr ⟨xs,yes⟩⟩⟩

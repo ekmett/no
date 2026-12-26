@@ -32,7 +32,7 @@ def bundle(source, family, arguments):
     # The erased observer infers their product type, including the handlers.
     src.write_text(source)
     run(tools[0], src)
-    src.write_text(source + "\nhold : {0 a : type} -> pi (0 x : a). nat\n%synth use : nat")
+    src.write_text(source + "\nhold : {0 a : type} -> (0 x : a) -> nat\n%synth use : nat")
     proof.write_text(f"use = {products(family, arguments)}")
     data = run(tools[0], "--compile-proof", proof, src)
     assert data.startswith("NO-LF-1\n")
@@ -110,7 +110,7 @@ def compare(title, signature, lhs, body, equal, extra):
     for tool in tools:
         run(tool, "--verify-proof", proof, src, error=error)
     # Keep declarations outside the redex in the graph as well.
-    src.write_text(declarations + "hold : {0 a : type} -> pi (0 x : a). nat\n"
+    src.write_text(declarations + "hold : {0 a : type} -> (0 x : a) -> nat\n"
                    "%synth use : test & (test & nat)")
     proof.write_text(f"use = <lhs,<rhs,{extra}>>")
     return capture(title, equal)
@@ -158,23 +158,23 @@ test : type = twin -o twin -o nat"""
     def call(x):
         return f"(twin_ind (z => nat) {x} ops)"
 
-    reduction("twin", "ind", twin + "\nops : nat & (pi (0 x y : twin). nat -o nat -o nat)",
+    reduction("twin", "ind", twin + "\nops : nat & ((0 x y : twin) -> nat -o nat -o nat)",
               "x y => twin_ind (z => nat) (fork x y) ops",
               f"x y => snd ops x y {call('x')} {call('y')}",
               f"x y => snd ops x y {call('y')} {call('x')}")
     forest = """%data forest : nat -> type where
   tip : forest 0
-  branch : pi (w n : nat) (0 ghost : forest n)
-    (1 left : forest (add n 1)) (w m : nat) (w right : forest (add n m)). forest (add m n)
-mark : pi (0 i : nat) (0 tree : forest i). type
-alg : type = (mark 0 tip) & (pi (w n : nat) (0 g : forest n)
-  (0 l : forest (add n 1)) (w m : nat) (0 r : forest (add n m))
-  (0 ig : mark n g) (1 il : mark (add n 1) l) (w ir : mark (add n m) r).
+  branch : (n : nat, 0 ghost : forest n,
+    1 left : forest (add n 1), m : nat, right : forest (add n m)) -> forest (add m n)
+mark : (0 i : nat, 0 tree : forest i) -> type
+alg : type = (mark 0 tip) & ((n : nat, 0 g : forest n,
+  0 l : forest (add n 1), m : nat, 0 r : forest (add n m),
+  0 ig : mark n g, 1 il : mark (add n 1) l, ir : mark (add n m) r) ->
   mark (add m n) (branch n g l m r))
 ops : alg
 other : alg
-test : type = pi (w n : nat) (0 g : forest n)
-  (1 l : forest (add n 1)) (w m : nat) (w r : forest (add n m)).
+test : type = (n : nat, 0 g : forest n,
+  1 l : forest (add n 1), m : nat, r : forest (add n m)) ->
   mark (add m n) (branch n g l m r)"""
     lhs = "n g l m r => forest_ind mark (branch n g l m r) ops"
     rhs = """n g l m r => snd ops n g l m r
@@ -191,20 +191,20 @@ def open_indices():
     # variables and the recursive child's own index must stay intact.
     data = """%data path : nat -> type where
   here : path 0
-  more : pi (w n : nat) (1 p : path n). path (add n (mul 2 3))
-mark : pi (0 i : nat) (0 v : path i). type"""
-    goal = "test : type = pi (w k : nat) (1 x : path k). "
+  more : (n : nat, 1 p : path n) -> path (add n (mul 2 3))
+mark : (0 i : nat, 0 v : path i) -> type"""
+    goal = "test : type = (k : nat, 1 x : path k) -> "
     index = "{add k (add 1 5)}"
     subject = "(more k x)"
     prefix = "k x => path_"
     direct = "k x => snd ops k x"
     for mode, result, arm, motive, extra in [
-        ("case", "nat", "nat & (pi (w n : nat) (1 p : path n). nat)", "{nat}", ""),
+        ("case", "nat", "nat & ((n : nat, 1 p : path n) -> nat)", "{nat}", ""),
         ("caseDep", "mark (add k 6) (more k x)",
-         "mark 0 here & (pi (w n : nat) (1 p : path n). mark (add n 6) (more n p))",
+         "mark 0 here & ((n : nat, 1 p : path n) -> mark (add n 6) (more n p))",
          "mark", ""),
         ("ind", "mark (add k 6) (more k x)",
-         "mark 0 here & (pi (w n : nat) (0 p : path n) (1 h : mark n p). mark (add n 6) (more n p))",
+         "mark 0 here & ((n : nat, 0 p : path n, 1 h : mark n p) -> mark (add n 6) (more n p))",
          "mark", " (path_ind mark x ops)"),
     ]:
         src_text = f"{data}\nalg : type = {arm}\nops : alg\nother : alg\n{goal}{result}"
@@ -238,8 +238,8 @@ def quotients():
     # respect proof mentions the map in its type and is erased.
     signature = """%use foundation
 rel : nat -> nat -> type
-test : type = pi (1 f : nat -o nat)
-  (0 h : pi (0 x y : nat). rel x y -o eq nat (f x) (f y)) (1 n : nat). nat"""
+test : type = (1 f : nat -o nat,
+  0 h : (0 x y : nat) -> rel x y -o eq nat (f x) (f y), 1 n : nat) -> nat"""
     lhs = "f h n => lift nat rel nat f h (classOf nat rel n)"
     rhs = "g k x => g x"
     wrong = "g k x => g (add x 1)"
@@ -303,8 +303,8 @@ test : type = pi (1 f : nat -o nat)
     # Retain both the real introduction and an identically typed
     # postulate before the declaration. Swap only their roles.
     prelude = """
-shadow : pi (0 a : type) (0 r : a -> a -> type). a -o quot a r
-watch : pi (0 tag : nat -o quot nat rel). nat -o nat"""
+shadow : (0 a : type, 0 r : a -> a -> type) -> a -o quot a r
+watch : (0 tag : nat -o quot nat rel) -> nat -o nat"""
     for box, tag in [("classOf", "shadow"), ("shadow", "classOf")]:
         arg = f"watch ({tag} nat rel) n"
         check(prelude, lhs.replace("classOf nat rel n", f"{box} nat rel ({arg})"),
@@ -317,8 +317,8 @@ watch : pi (0 tag : nat -o quot nat rel). nat -o nat"""
 %use foundation
 lhs : Ready::test = Ready::rhs
 rhs : Ready::test = Ready::rhs
-forget : pi (0 u v : Ready::test). nat
-hold : {0 a : type} -> pi (0 x : a). nat = a h => forget lhs rhs
+forget : (0 u v : Ready::test) -> nat
+hold : {0 a : type} -> (0 x : a) -> nat = a h => forget lhs rhs
 %synth use : Ready::test & (Ready::test & nat)""")
     proof.write_text("use = <Ready::lhs,<Ready::rhs,hold sound>>")
     capture("quot lift", True)
@@ -328,7 +328,7 @@ hold : {0 a : type} -> pi (0 x : a). nat = a h => forget lhs rhs
     # lookalikes must have no influence on this reduction.
     kit = (root / "Ready.no").read_text()
     (root / "Ready.no").write_text(kit + """
-hold : {0 a : type} -> pi (0 x : a). nat
+hold : {0 a : type} -> (0 x : a) -> nat
 obligation : nat = hold sound""")
     src.write_text("""%import Ready
 lift : nat
@@ -358,10 +358,10 @@ eq : nat
 alias : type = nat
 rel : alias -> alias -> type
 wrap : alias -o alias
-mix : pi (0 ghost : alias) (1 left : alias) (1 right : nat). alias
-transport : pi (0 bias x y : alias). rel x y -o
+mix : (0 ghost : alias, 1 left : alias, 1 right : nat) -> alias
+transport : (0 bias x y : alias) -> rel x y -o
   eq alias (mix x x bias) (mix y y bias)
-test : type = pi (1 bias value : alias). alias"""
+test : type = (1 bias value : alias) -> alias"""
     lifted = """bias value => lift alias rel alias (item => mix item item bias)
         (x y p => transport bias x y p) (classOf alias rel (wrap value))"""
     output = "b v => mix (wrap v) (wrap v) b"
@@ -371,7 +371,7 @@ test : type = pi (1 bias value : alias). alias"""
     find, node, change = mutations(graph, "quot beta")
     last = node(node(node(find("mix")[2])[3])[3])
     change(last, 1, "0")
-    lost = scope.replace("(1 right", "(0 right")
+    lost = scope.replace(", 1 right", ", 0 right")
     src.write_text(lost + f"\nlhs : test = {lifted}")
     run(tools[0], src, error="inferred 0")
 
@@ -379,8 +379,8 @@ test : type = pi (1 bias value : alias). alias"""
     mapped = """%use foundation
 rel : nat -> nat -> type
 wrap : (nat -o nat) -o nat -o nat
-test : type = pi (1 f : nat -o nat)
-  (0 h : pi (0 x y : nat). rel x y -o eq nat (wrap f x) (wrap f y)) (1 n : nat). nat"""
+test : type = (1 f : nat -o nat,
+  0 h : (0 x y : nat) -> rel x y -o eq nat (wrap f x) (wrap f y), 1 n : nat) -> nat"""
     compare("quot lift", mapped, "f h n => lift nat rel nat (wrap f) h (classOf nat rel n)",
             "g k x => wrap g x", True, "hold sound")
     # Only the installed class constructor reduces. The opaque function
@@ -396,7 +396,7 @@ test : type = pi (1 f : nat -o nat)
         run(tools[0], src, error=f"inferred {amount}")
         # Both bodies typecheck with a reusable representative. Restore
         # linearity on the graph without altering the reduction equation.
-        reusable = signature.replace("(1 n :", "(w n :")
+        reusable = signature.replace(", 1 n :", ", n :")
         graph = compare("quot lift", reusable, bad, f"f h n => f ({value})", True, "hold sound")
         find, node, change = mutations(graph, "quot lift")
         bind_f = node(find("test")[3])
@@ -411,9 +411,9 @@ domain : type = nat
 link : domain -> domain -> type = rel
 test : type = nat & nat
 other : domain -> domain -> type
-observeAt : pi (0 tag : domain -> domain -> type). nat -o test
+observeAt : (0 tag : domain -> domain -> type) -> nat -o test
 observePair : nat -o test = observeAt other
-maps : pi (0 x y : nat). rel x y -o eq test (observePair x) (observePair y)"""
+maps : (0 x y : nat) -> rel x y -o eq test (observePair x) (observePair y)"""
     graph = compare("quot lift", closed, "lift nat rel test observePair maps (classOf domain link 77)",
                     "observePair 77", True, "hold sound")
     # An opaque relation with exactly the same kind no longer converts.
@@ -437,8 +437,8 @@ maps : pi (0 x y : nat). rel x y -o eq test (observePair x) (observePair y)"""
     shared = """%use foundation
 test : type = nat
 rel : nat -> nat -> type
-op : pi (0 ghost : nat) (1 live : nat). nat
-valid : pi (0 x y : nat). rel x y -o eq nat (op x x) (op y y)"""
+op : (0 ghost : nat, 1 live : nat) -> nat
+valid : (0 x y : nat) -> rel x y -o eq nat (op x x) (op y y)"""
     redex = "lift nat rel nat (i => op i i) (x y e => valid x y e) (classOf nat rel 3)"
     graph = compare("quot beta", shared, redex, "op 3 3", True, "hold sound")
     find, node, change = mutations(graph, "quot beta")
@@ -463,7 +463,7 @@ test : type = nat
 a : type = nat -o nat
 rel : a -> a -> type
 evalMap : a -o nat
-maps : pi (0 x y : a). rel x y -o eq nat (evalMap x) (evalMap y)"""
+maps : (0 x y : a) -> rel x y -o eq nat (evalMap x) (evalMap y)"""
     compare("quot lift", higher, "lift a rel nat evalMap maps (classOf a rel (x => x))",
             "evalMap (x => x)", True, "hold sound")
 
@@ -480,7 +480,7 @@ box : type -> type = a => a -o a
 id : nat -> nat = x => x
 %data d : nat -> type where
   nil : d 0
-  push : pi (0 a : type) (w k : nat). box a -o d (id k) -o d (id (add k 1))
+  push : (0 a : type, k : nat) -> box a -o d (id k) -o d (id (add k 1))
 """
     bundle(aliases, "d", ["0"])
     # The representative step changes an index under a binder. The
@@ -488,22 +488,22 @@ id : nat -> nat = x => x
     classes = """%use foundation
 rel : nat -> nat -> type
 f : nat -o nat
-h : pi (0 x y : nat). rel x y -o eq nat (f x) (f y)
+h : (0 x y : nat) -> rel x y -o eq nat (f x) (f y)
 box : nat -o quot nat rel = classOf nat rel
 %data d : nat -> type where
   leaf : d 0
-  next : pi (0 n : nat). d (lift nat rel nat f h (box n)) -o d n"""
+  next : (0 n : nat) -> d (lift nat rel nat f h (box n)) -o d n"""
     bundle(classes, "d", ["0"])
     # The bound parameter a in the second field can be instantiated at d.
     # The resulting negative occurrence is outside the declaration check.
     generic = """%data d : type where
-  pack : pi (0 a : type). (a -> nat) -o d"""
+  pack : (0 a : type) -> (a -> nat) -o d"""
     bundle(generic, "d", [])
     # Ordinary conversion can erase a forbidden occurrence or contract
     # double negation. Freshness cannot be a law of symmetric conversion.
     probes = [
-        (classes, "pi (0 n : nat). d (f n) -o d n", "next"),
-        (aliases, "pi (0 a : type) (w k : nat). (a -o a) -o d k -o d (add k 1)", "push"),
+        (classes, "(0 n : nat) -> d (f n) -o d n", "next"),
+        (aliases, "(0 a : type, k : nat) -> (a -o a) -o d k -o d (add k 1)", "push"),
         (generic, "(d -> nat) -o d", "p => pack d p"),
         ("forget : type -> type = a => nat\n%data d : type where\n  c : d",
          "forget (not d)", "0"),
@@ -518,12 +518,12 @@ box : nat -o quot nat rel = classOf nat rel
         # the earlier constructor's metadata, here under erased binders.
         ("""%data old : nat -> type where
   leaf : old 0
-  roll : pi (0 n : nat). old (add n 2) -o old n
-algebra : nat & (pi (0 n : nat) (0 x : old (add n 2)). nat -o nat)
+  roll : (0 n : nat) -> old (add n 2) -o old n
+algebra : nat & ((0 n : nat, 0 x : old (add n 2)) -> nat -o nat)
 %data d : nat -> type where
-  mk : pi (0 n : nat) (0 x : old (add n 2)).
+  mk : (0 n : nat, 0 x : old (add n 2)) ->
     d (old_ind (i tree => nat) (roll n x) algebra)""",
-         """pi (0 n : nat) (0 x : old (add n 2)).
+         """(0 n : nat, 0 x : old (add n 2)) ->
   d (snd algebra n x (old_ind (i tree => nat) x algebra))""", "mk"),
     ]
     for declarations, goal, term in probes:
@@ -565,18 +565,18 @@ with tempfile.TemporaryDirectory() as tmp:
     reject("one", one.replace(lines[mask], f"def mask 0 {family}"))
     # Weakening under a product shifts a and leaves the local r in place.
     bundle("""%data cont : type -> type where
-  step : pi (0 a : type). cont (pi (0 r : type). (a -o r) -o r) -o cont a""", "cont", ["nat"])
+  step : (0 a : type) -> cont ((0 r : type) -> (a -o r) -o r) -o cont a""", "cont", ["nat"])
     # Indices depend on earlier indices. Child indices see unequal prefixes
     # of a mixed-grade telescope, including an unrelated transparent alias.
-    branch = """pi (0 a : type) (w x : a) (w n : nat) (0 ghost : forest a x n)
-    (1 left : forest a x (add n 1)) (w m : nat) (w seen : hop m)
-    (w right : forest a x (add n m)). forest a x (add m n)"""
+    branch = """(0 a : type, x : a, n : nat, 0 ghost : forest a x n,
+    1 left : forest a x (add n 1), m : nat, seen : hop m,
+    right : forest a x (add n m)) -> forest a x (add m n)"""
     tree = f"""
 hop : nat -> type = n => lt n 10
-%data forest : pi (0 a : type). a -> nat -> type where
-  tip : pi (0 a : type) (w x : a). forest a x 0
+%data forest : (0 a : type) -> a -> nat -> type where
+  tip : (0 a : type, x : a) -> forest a x 0
   branch : {branch}
-grow : pi (0 a : type) (w x : a) (w n : nat). forest a x n -o forest a x n =
+grow : (0 a : type, x : a, n : nat) -> forest a x n -o forest a x n =
   a x n t => forest_ind (b y j r => forest b y j) t
   <tip, b y i z l j h r ghost left right => branch b y i ghost left j h right>
 %norm (a x n ghost left m seen right =>

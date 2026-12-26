@@ -224,23 +224,13 @@ private def resolve (syms : Symbols) (vars : List String) (name : String) : Opti
   return (← syms[name]?).head
 
 -- Source syntax has braces exactly at the hidden operands of a
--- constructor or predicate. Earlier pi and arrow binders both count.
+-- constructor or predicate. Named and anonymous arrows both count.
 private def hidden (h : SubjectHeader) (pred : List String) (fn : Raw) : Bool := Id.run do
   let (.atom k,args) := spine fn | return false
   if k = predicateKey h then return pred[args.length]? == some "implicit"
   if k % 3 != 2 then return false
   let some (_,form) := h.objects[k/3]? | return false
   return (objectFields h (k/3) form)[args.length]?.any (·.1 == "implicit")
-
-private def binder (xs : List String) : Option (Grade × List String) := do
-  let first :: rest := xs | failure
-  let (q,names) := match first with
-    | "0" => (Grade.zero,rest)
-    | "1" => (.one,rest)
-    | "w" => (.many,rest)
-    | _ => (.many,xs)
-  guard (!names.isEmpty && names.all fun x => LFSyntax.identifier x && x != "_")
-  return (q,names)
 
 structure Heading where
   name : String
@@ -264,7 +254,7 @@ private def expression (h : SubjectHeader) (syms : Symbols) (pred vars : List St
   let (t,_,rest) ← SourceOverlay.readApplication leaf implicitArg stops xs
   return (t,rest)
 
--- The suffix has first-order domains, named pi groups, hidden natural
+-- The suffix has first-order domains, named arguments, hidden natural
 -- parameters and ordinary arrows. Anonymous domains still occupy a slot.
 def declaration (h : SubjectHeader) (syms : Symbols) (pred : List String)
     (tokens : List String) (operand : Operand := fun _ _ _ => none) :
@@ -275,33 +265,27 @@ def declaration (h : SubjectHeader) (syms : Symbols) (pred : List String)
   let mut vars : List String := []
   let mut fields : Telescope := []
   let mut tags : List String := []
-  let mut group := false
   let mut used := 0
   for _ in [:256] do
-    if !group && rest.head? == some "pi" then
-      group := true
-      rest := rest.tail
+    let named := LFSyntax.namedBinder rest
     let implicitArg := rest.head? == some "{"
-    if group || implicitArg then
-      let openTag :: next := rest | failure
-      guard (openTag = if group then "(" else "{")
-      let names := next.takeWhile (· != ":")
-      let ":" :: src := next.drop names.length | failure
-      let (grade,slots) ← binder names
+    if named.isSome || implicitArg then
+      let (stop,grade,slots,src) ← if implicitArg then do
+        let "{" :: "0" :: next := rest | failure
+        let names := next.takeWhile LFSyntax.identifier
+        let ":" :: src := next.drop names.length | failure
+        guard (!names.isEmpty)
+        pure (LFSyntax.BinderEnd.arrow,Grade.zero,names,src)
+      else named
+      guard (slots.all (· != "_"))
       guard (vars.length + slots.length < 256)
-      let (dom,more) ← expression h syms pred vars operand [")","}"] src
+      let (dom,more) ← expression h syms pred vars operand [")","}",",","."] src
       used := used + ((CoreReduct.dimensions dom).1+1) * slots.length
       guard (used < 32768)
-      if group then
-        let ")" :: tail := more | failure
-        if tail.head? == some "." then
-          group := false
-          rest := tail.tail
-        else rest := tail
-      else
-        let "}" :: "->" :: tail := more | failure
-        guard (grade = .zero ∧ dom = .nat)
-        rest := tail
+      if implicitArg then
+        guard (dom = .nat)
+        rest ← LFSyntax.implicitTail more
+      else rest ← LFSyntax.binderTail stop more
       for (x,i) in slots.zipIdx do
         vars := x :: vars
         fields := (grade,lift i 0 dom) :: fields

@@ -20,7 +20,7 @@ boxes3 :
   band A B C [P,Q,R] -> band D E F [S,T,U] -> band G H I [V,W,X] ->
   boxes 3 [A,B,C,D,E,F,G,H,I] [P,Q,R,S,T,U,V,W,X]
 
-each : pi (0 xs : grid) (0 p : row -> type). type
+each : 0 xs : grid, 0 p : row -> type. type
 eachNil : each [] P
 eachCons : P X -> each Xs P -> each [X|Xs] P
 
@@ -40,7 +40,7 @@ permutation : nat -> row -> type
 perm9_intro : perm9 A B C D E F G H I -> permutation 9 [A,B,C,D,E,F,G,H,I]
 
 sudoku : grid -> type
-board : pi {Rows Cols Blocks}.
+board : {Rows Cols Blocks} ->
   column Rows Cols ->
   boxes 3 Rows Blocks ->
   each Rows (permutation 9) ->

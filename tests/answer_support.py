@@ -1061,7 +1061,7 @@ with tempfile.TemporaryDirectory() as tmp:
     expected = {row.rsplit(" ", 1)[0] for row in rows}
     assert len(rows) == 42 and len(expected) == 14
     draws.write_text("walk : int -> int -> nat -> int -> type\none = 1\nsame : walk 0 0 one (-1)\n"
-                     "step : pi (0 x : int) (0 n : nat) (0 c : int) (0 t : int). "
+                     "step : (0 x : int, 0 n : nat, 0 c : int, 0 t : int) -> "
                      + guards.replace(" & ", " -> ") + " -> walk x x n c\n"
                      "%query all walk X X _ (-1)")
     for options in (["--weight", "same=9"], ["--weight", "step=3", "--cold", "--adaptive"]):

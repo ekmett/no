@@ -21,21 +21,21 @@
 metrics : expr -> bits -> depth -> type = e b p =>
   eq depth (occurrences e) (valueOf b) & eq depth (peak e) p
 %data labeled : expr -> bits -> depth -> type where
-  label : pi (0 e : expr) (0 b : bits) (0 p : depth).
+  label : 0 e : expr, 0 b : bits, 0 p : depth.
     metrics e b p -o labeled e b p
 
-readLabel : pi (0 e : expr) (0 b : bits) (0 p : depth).
+readLabel : 0 e : expr, 0 b : bits, 0 p : depth.
     labeled e b p -o metrics e b p =
   e b p proof => case proof return (t n d x => metrics t n d) of
     label t n d h => h
 
-labelNum : pi (0 n : nat). labeled (num n) oneBit (tick zero) =
+labelNum : 0 n : nat. labeled (num n) oneBit (tick zero) =
   n => label (num n) oneBit (tick zero)
     <refl depth (tick zero), refl depth (tick zero)>
-labelVar : pi (0 i : nat). labeled (var i) oneBit (tick zero) =
+labelVar : 0 i : nat. labeled (var i) oneBit (tick zero) =
   i => label (var i) oneBit (tick zero)
     <refl depth (tick zero), refl depth (tick zero)>
-labelBin : pi (w x y : expr) (w a b : bits) (w p q : depth).
+labelBin : x y : expr, a b : bits, p q : depth.
     labeled x a p -o labeled y b q -o labeled (bin x y) (plusBits a on b) (higher p (tick q)) =
   x y a b p q l r => label (bin x y) (plusBits a on b) (higher p (tick q))
     <sym depth (valueOf (plusBits a on b)) (tick (plusDepth (valueOf a) (valueOf b)))
@@ -58,7 +58,7 @@ labelBin : pi (w x y : expr) (w a b : bits) (w p q : depth).
 # cover the compiled expression on top of an arbitrary incoming stack.
 sized : code -> bits -> type = k b => eq depth (extent k) (valueOf b)
 stackUse : expr -> depth -> type = e p =>
-  pi (w m : signal) (w rho : env) (w s : stack) (w h : history).
+  m : signal, rho : env, s : stack, h : history.
     eq depth (peakCode rho (compile e halt) s h) (plusDepth (height s) p) &
     budget (viewHeight (serve m rho (compile e halt) (ready s h)))
       (plusDepth (height s) p)
@@ -66,15 +66,15 @@ stackUse : expr -> depth -> type = e p =>
 # Keep expression and tail separate until a consumer requests the laws.
 # Reducing compile on a shared tree can be exponentially large.
 %data programCosts : expr -> code -> bits -> depth -> type where
-  recordCosts : pi (0 e : expr) (0 k : code) (0 b : bits) (0 p : depth).
+  recordCosts : 0 e : expr, 0 k : code, 0 b : bits, 0 p : depth.
     (sized (compile e k) b & stackUse e p) -o programCosts e k b p
 
-programBounds : pi (0 e : expr) (0 k : code) (0 b : bits) (0 p : depth).
+programBounds : 0 e : expr, 0 k : code, 0 b : bits, 0 p : depth.
     programCosts e k b p -o (sized (compile e k) b & stackUse e p) =
   e k b p proof => case proof return (x c n d v => sized (compile x c) n & stackUse x d) of
     recordCosts x c n d h => h
 
-compileCosts : pi (w e : expr) (w k : code) (w a b : bits) (0 p : depth).
+compileCosts : e : expr, k : code, a b : bits, 0 p : depth.
     labeled e a p -o sized k b -o programCosts e k (plusBits a off b) p =
   e k a b p l r => recordCosts e k (plusBits a off b) p
     (sym depth (valueOf (plusBits a off b)) (plusDepth (valueOf a) (valueOf b))

@@ -1,3 +1,4 @@
+import PublicSelection
 import SignedAir
 import PublicValues
 
@@ -155,6 +156,79 @@ theorem satisfied_iff (agreement : SignedAir.Agrees width source plan d)
   · rintro ⟨_,checked⟩
     obtain ⟨_,_,_,ans,_,yes⟩ := (check_iff agreement bound).mp checked
     exact ⟨ans,yes⟩
+
+-- Select values from the checked display only. The caller cannot
+-- substitute a different list of positions or include a hidden operand.
+def publish (d : Problem) (marks : List Nat) (xs : List Nat) : Option Claims := do
+  guard (marks = d.call.publicPositions ∧ marks ≠ [])
+  guard (Record.check (original d) xs)
+  let a ← recover d xs
+  let claims ← PublicValues.select marks (d.call.shown a)
+  let _ ← translate d claims
+  return claims
+
+variable {marks : List Nat}
+
+theorem publish_iff :
+    publish d marks xs = some claims ↔
+      marks = d.call.publicPositions ∧ marks ≠ [] ∧
+      Record.check (original d) xs = true ∧ claims.map Prod.fst = marks ∧
+      (∃ a, recover d xs = some a ∧ Shown d claims a) ∧
+      ∃ ps, translate d claims = some ps := by
+  simp [publish,guard,Option.bind_eq_some_iff,PublicValues.select_iff,Shown]
+  grind
+
+theorem publish_ok (hit : publish d marks xs = some claims) :
+    marks = d.call.publicPositions ∧ marks ≠ [] ∧
+    Record.check (original d) xs = true ∧ claims.map Prod.fst = marks ∧
+    (∃ a, recover d xs = some a ∧ Shown d claims a) ∧
+    ∃ ps, translate d claims = some ps := publish_iff.mp hit
+
+theorem publish_complete (checked : Record.check (original d) xs = true)
+    (found : recover d xs = some a) (marked : d.call.publicPositions ≠ [])
+    (positions : claims.map Prod.fst = d.call.publicPositions)
+    (shown : Shown d claims a) (bound : translate d claims = some pins) :
+    publish d d.call.publicPositions xs = some claims :=
+  publish_iff.mpr ⟨rfl,marked,checked,positions,⟨a,found,shown⟩,pins,bound⟩
+
+-- A published line is exactly the requested projection of a realizing
+-- answer. The same full record projects onto the specialized plan.
+theorem published (agreement : SignedAir.Agrees width source plan d)
+    (hit : publish d marks xs = some claims) :
+    claims.map Prod.fst = d.call.publicPositions ∧ Answer d claims xs ∧
+      ∃ pins ys, translate d claims = some pins ∧
+        PublicValues.project (original d) pins xs = some ys ∧
+        Record.check (specialize (original d) pins) ys = true := by
+  obtain ⟨rfl,_,checked,same,⟨a,found,shown⟩,ps,translated⟩ := publish_ok hit
+  obtain ⟨b,got,realizes,fits⟩ := SignedAir.readback agreement.parsed checked
+  cases Option.some.inj (got.symm.trans found)
+  have answer : Answer d claims xs := ⟨_,found,realizes,fits,shown⟩
+  obtain ⟨ys,projected⟩ := Option.isSome_iff_exists.mp
+    ((project_some agreement translated).mpr ⟨checked,answer⟩)
+  exact ⟨same,answer,ps,ys,translated,projected,
+    ((PublicValues.project_iff (translate_iff.mp translated).2).mp projected).2⟩
+
+#guard Id.run do
+  let src := "digit : int -> int -> type = x y => lt y x\n%query digit "
+  let plain := src ++ "(X*X) Y"
+  let marked := src ++ "public (X*X) Y"
+  let some plan := SignedAir.planText "8" plain | return false
+  let some d := SignedAir.readMarked "8" marked plan | return false
+  let some q := SignedAir.read "8" plain plan | return false
+  unless d.call.publicPositions == [0] && d.call.rows == q.call.rows &&
+      d.call.casts == q.call.casts && (SignedAir.readMarked "8" plain plan).isNone do return false
+  for y in [(-2 : Int),2] do
+    let a := #[4,-2,y]
+    let some full := SignedText.build d a | return false
+    let xs := SignedRetained.middle d full
+    unless SignedText.build q a == some full && SignedText.certificate d a == SignedText.certificate q a &&
+      publish d [0] xs == some [(0,4)] && (publish d [1] xs).isNone &&
+      (publish d [2] xs).isNone do return false
+  return true
+
+#print axioms published
+#print axioms publish_ok
+#print axioms publish_complete
 
 -- The square is public. Its sign choice is still recoverable from
 -- each private record and cannot be selected as a second argument.

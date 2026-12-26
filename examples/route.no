@@ -3,4 +3,4 @@ chunk : nat -> type -> type
 out : nat -> type -> type
 pack : {0 n : nat} -> {0 a : type} -> vec n a -o vec n a -o chunk n a
 finish : {0 n : nat} -> {0 a : type} -> chunk n a -o vec n a -o out n a
-%synth route : pi (0 n : nat) (0 a : type) (1 x y z : vec n a). out n a & out n a
+%synth route : 0 n : nat, 0 a : type, 1 x y z : vec n a. out n a & out n a

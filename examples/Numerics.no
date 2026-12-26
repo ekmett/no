@@ -3,7 +3,7 @@
 # A signed sum, including negative entries.
 total : list int -> int -> type
 totalNil : total [] 0
-totalCons : pi (0 h : int) (0 t : list int) (0 rest : int).
+totalCons : 0 h : int, 0 t : list int, 0 rest : int.
   total t rest -> total [h | t] (int_add h rest)
 
 # product I N P multiplies the integers strictly above I through N.

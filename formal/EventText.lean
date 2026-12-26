@@ -115,22 +115,22 @@ private def chain (next : List String → Parse (Form × List String))
 
 -- Only first-order, saturated family applications are object types.
 -- A natural parameter has grade w in a kind and a type parameter grade 0.
-private def kind (stop : String) : Nat → List String → Option (List Parameter × List String)
+private def kind : Nat → List String → Option (List Parameter × List String)
   | n+1, dom :: "->" :: rest => do
     let p ← match dom with
       | "nat" => some Parameter.nat
       | "type" => some Parameter.ty
       | _ => none
-    let (ps,tail) ← kind stop n rest
+    let (ps,tail) ← kind n rest
     return (p::ps,tail)
-  | _+1, "type" :: sep :: tail => if sep == stop then some ([],tail) else none
+  | _+1, "type" :: tail => some ([],tail)
   | _,_ => none
 
 -- Ordinary local families take only natural arguments. A motive
 -- inferred from its uses would make a missing argument undetectable.
-private def erasedDomain (stop : String) (xs : List String) :
+private def erasedDomain (xs : List String) :
     Option (Nat × List String) := do
-  let (params,tail) ← kind stop 256 xs
+  let (params,tail) ← LFSyntax.grouped (kind 256) 256 xs
   guard (params.all (· == .nat))
   return (params.length,tail)
 
@@ -222,55 +222,19 @@ private def leaf (owner : Option (Form × Nat)) (atoms : List String) (families 
     guard (s ∈ atoms)
     return (.atom (atoms.idxOf s), rest)
 
-private def products (owner : Option (Form × Nat)) (atoms : List String) (families : Families) (scope : Names) :
-    Nat → List (Form → Form) → List String → Parse (Form × List String)
-  | 0, _, _ => failure
-  | n+1, bs, "(" :: rest => do
-    let xs := rest.takeWhile (· != ":")
-    let ":" :: fields := rest.drop xs.length | failure
-    let first :: more := xs | failure
-    let (q,names) := match first,more with
-      | "0",_::_ => (Grade.zero,more)
-      | "1",_::_ => (.one,more)
-      | "w",_::_ => (.many,more)
-      | _,_ => (.many,xs)
-    guard (bs.length + names.length ≤ 256)
-    guard (names.all LFSyntax.identifier)
-    if let some (arity,tail) := erasedDomain ")" fields then
-      guard (q = .zero)
-      if arity > 0 then guard (← unbound scope "nat")
-      let locals := names.reverse.map (·,NameRole.parameter arity)
-      let args := List.replicate names.length (bindKind false arity)
-      products owner atoms families (locals ++ scope) n (args ++ bs) tail
-    else
-      let (a,")" :: tail) ← form none atoms families scope n fields | failure
-      guard (fieldAllowed owner q a)
-      let role := if a = .atom 0 then NameRole.index else .proof
-      let locals := names.reverse.map (·,role)
-      let left ← remaining 256 a 32768
-      guard (names.length * (32768-left) ≤ 32768)
-      let args := (List.range names.length).reverse.map fun k =>
-        Form.arr true q (if k = 0 then a else a.lift k 0)
-      products owner atoms families (locals ++ scope) n (args ++ bs) tail
-  | n+1, bs, "." :: rest => do
-    guard (!bs.isEmpty)
-    let (b,tail) ← form owner atoms families scope n rest
-    return (bs.foldl (fun a bind => bind a) b,tail)
-  | _, _, _ => failure
-
 private def form (owner : Option (Form × Nat)) (atoms : List String) (families : Families) (scope : Names) :
     Nat → List String → Parse (Form × List String)
   | 0, _ => failure
-  | n+1, "pi" :: rest => products owner atoms families scope n [] rest
   | n+1, "{" :: "0" :: rest => do
     let names := rest.takeWhile (· != ":")
     let ":" :: fields := rest.drop names.length | failure
     -- Retain the written visibility separately. The generated arm
     -- exposes every implicit constructor argument as a named field.
-    if owner.isSome && (fields.take 3 != ["nat","}","->"]) &&
-        (erasedDomain "}" fields).isNone then
+    let natural := (LFSyntax.natDomain fields).filter (fun tail => tail.head? == some "}")
+    if owner.isSome && natural.isNone && (erasedDomain fields).isNone then
       guard (!names.isEmpty && names.length ≤ 256 && names.all LFSyntax.identifier)
-      let (a,"}" :: "->" :: tail) ← form none atoms families scope n fields | failure
+      let (a,more) ← form none atoms families scope n fields
+      let tail ← LFSyntax.implicitTail more
       guard (a ≠ .atom 0 ∧ fieldAllowed owner .zero a)
       let left ← remaining 256 a 32768
       guard (names.length * (32768-left) ≤ 32768)
@@ -281,18 +245,39 @@ private def form (owner : Option (Form × Nat)) (atoms : List String) (families 
       let t := (List.range names.length).foldr (fun k t =>
         Form.arr true .zero (if k = 0 then a else a.lift k 0) t) b
       return (t,after)
-    let (role,bind,tail) ← match fields with
-      | "nat" :: "}" :: "->" :: tail => do
+    let (role,bind,more) ← match natural with
+      | some more => do
         guard (← unbound scope "nat")
-        pure (NameRole.index, Form.implicitNat,tail)
-      | _ => do
-        let (arity, "->" :: tail) ← erasedDomain "}" fields | failure
+        pure (NameRole.index, Form.implicitNat,more)
+      | none => do
+        let (arity,more) ← erasedDomain fields
         if arity > 0 then guard (← unbound scope "nat")
-        pure (NameRole.parameter arity,bindKind true arity,tail)
+        pure (NameRole.parameter arity,bindKind true arity,more)
+    let tail ← LFSyntax.implicitTail more
     guard (!names.isEmpty && names.length ≤ 256 && names.all LFSyntax.identifier)
     let (b,after) ← form owner atoms families (names.reverse.map (·,role) ++ scope) n tail
     return (names.foldl (fun v _ => bind v) b,after)
   | n+1, input => do
+    if let some (stop,q,names,fields) := LFSyntax.namedBinder input then
+      guard (scope.length + names.length ≤ 256)
+      if let some (arity,tail) := erasedDomain fields then
+        guard (q = .zero)
+        if arity > 0 then guard (← unbound scope "nat")
+        let body ← LFSyntax.binderTail stop tail
+        let locals := names.reverse.map (·,NameRole.parameter arity)
+        let (b,after) ← form owner atoms families (locals ++ scope) n body
+        return (names.foldl (fun v _ => bindKind false arity v) b,after)
+      let (a,more) ← form none atoms families scope n fields
+      let tail ← LFSyntax.binderTail stop more
+      guard (fieldAllowed owner q a)
+      let role := if a = .atom 0 then NameRole.index else .proof
+      let locals := names.reverse.map (·,role)
+      let left ← remaining 256 a 32768
+      guard (names.length * (32768-left) ≤ 32768)
+      let (b,after) ← form owner atoms families (locals ++ scope) n tail
+      let t := (List.range names.length).foldr (fun k t =>
+        Form.arr true q (if k = 0 then a else a.lift k 0) t) b
+      return (t,after)
     let product := chain (leaf owner atoms families scope n) "&" .both
     let (a,more) ← chain product "+" (fun x y => .neg (.both (.neg x) (.neg y))) input
     match more with
@@ -304,18 +289,18 @@ private def form (owner : Option (Form × Nat)) (atoms : List String) (families 
     | [] => failure
 end
 
--- Only a declaration's leading pi {x y}. groups prescribe an order.
+-- Only a declaration's leading {x y} -> groups prescribe an order.
 -- A listed lowercase name shadows a global, even in argument position.
 private def leading (input : List String) : Option (List String × List String) := do
   let mut listed := []
   let mut rest := input
   for _ in [:256] do
-    let "pi" :: "{" :: more := rest | break
-    let names := more.takeWhile (· != "}")
-    let "}" :: "." :: tail := more.drop names.length | failure
+    let "{" :: more := rest | break
+    let names := more.takeWhile LFSyntax.identifier
+    let "}" :: "->" :: tail := more.drop names.length | break
     guard (!names.isEmpty && listed.length + names.length ≤ 256)
     for x in names do
-      guard (LFSyntax.identifier x && x != "_" && !(listed.contains x))
+      guard (x != "_" && !(listed.contains x))
       listed := x :: listed
     rest := tail
   return (listed,rest)
@@ -363,7 +348,8 @@ private def parseHeader (subject : Bool) (src : String) : Option (Header × Mark
     let name :: ":" :: ty := if goal || block then rest else input | failure
     guard (names.size < 4096 && LFSyntax.constantName name && !(names.contains name))
     names := names.insert name
-    if let some (params,tail) := kind (if block then "where" else ";") 256 ty then
+    if let some (params,sep :: tail) := kind 256 ty then
+      guard (sep = if block then "where" else ";")
       guard (!goal)
       let head := if params.isEmpty then Form.atom atoms.length else Form.head families.length
       if params.isEmpty then atoms := name :: atoms

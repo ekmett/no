@@ -23,11 +23,11 @@ mirNode : {0 a b c d : tree} -> mirror a c -> mirror b d ->
 %freeze coin tree mirror
 
 # The same local names occur as erased labels and as live payloads.
-before : pi (1 a b : coin). tree = a b => node (tag {b} a) (tag {a} b)
-after : pi (1 a b : coin). tree = a b => node (tag {a} b) (tag {b} a)
+before : 1 a b : coin. tree = a b => node (tag {b} a) (tag {a} b)
+after : 1 a b : coin. tree = a b => node (tag {a} b) (tag {b} a)
 
 # Occurrences in the relation and in its erased parameters are not live reads.
-witness : pi (0 a b : coin).
+witness : 0 a b : coin.
   mirror (node (tag {b} a) (tag {a} b)) (node (tag {a} b) (tag {b} a)) =
   a b => mirNode {(tag {b} a)} {(tag {a} b)} {(tag {b} a)} {(tag {a} b)}
     (mirTag {b} {a}) (mirTag {a} {b})

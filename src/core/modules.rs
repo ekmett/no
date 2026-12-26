@@ -616,7 +616,7 @@ mod tests {
         let big = format!(
             "%import Base\n%open Base\n\
              id : {{0 a : type}} -> a -o a = a x => x\n\
-             keep : pi (0 a : type) (1 y : a). a = a y => y\n\
+             keep : (0 a : type) -> (1 y : a) -> a = a y => y\n\
              local = {large}\nnegative : int = -{large}\n\
              result = add (keep nat (id local)) offset\n\
              at : index result\n%check at : index (add {large} offset)"
@@ -714,7 +714,7 @@ mod tests {
                     "Secret" => format!("value = {n}"),
                     "Bridge" => format!(
                         "%import Secret\n{header}\nn = 3\n\
-                   signed : int = -{}\nkeep : pi (1 x : nat). nat = x => x\n{check}",
+                   signed : int = -{}\nkeep : (1 x : nat) -> nat = x => x\n{check}",
                         "9".repeat(90)
                     ),
                     "Consumer" => "%import Bridge\n%open Bridge\nfamily : nat -> type\n\
@@ -828,7 +828,7 @@ mod tests {
                     "Noise" => noise.to_owned(),
                     "Other" => "n = 99\nwitness = 0".into(),
                     "Probe" => "%import Join\ndenied = Other::n".into(),
-                    "Base" => format!("n = {n}\nkeep : pi (0 a : type) (1 x : a). a = a x => x"),
+                    "Base" => format!("n = {n}\nkeep : (0 a : type) -> (1 x : a) -> a = a x => x"),
                     "Left" => "%import Base\npick = Base::keep".into(),
                     "Right" => "%import Base\n%open Base\nvalue = add n 1".into(),
                     "Join" => "%import Left\n%import Right\n%open Left\n\
@@ -1127,9 +1127,7 @@ mod tests {
             let graph = |rhs: &str| {
                 Modules::resolve("Main", source, |file| match file {
                     "Types" => Ok("alias : type = nat\np : nat -> type".into()),
-                    "Left" => {
-                        Ok("%import Types\nrule : pi (w n : Types::alias). Types::p n".into())
-                    }
+                    "Left" => Ok("%import Types\nrule : (n : Types::alias) -> Types::p n".into()),
                     "Right" => Ok(format!("answer = {rhs}")),
                     _ => unreachable!(),
                 })
@@ -1238,8 +1236,8 @@ mod tests {
         let source = "%import A\n%import B\n%open B\n%open A\n%synth goal : nat";
         let modules = Modules::resolve("Main", source, |file| match file {
             "Types" => Ok("alias : type = nat\np : nat -> type".into()),
-            "A" => Ok("%import Types\na : pi (w n : Types::alias). Types::p n".into()),
-            "B" => Ok("%import Types\nb : pi (w n : Types::alias). Types::p n".into()),
+            "A" => Ok("%import Types\na : (n : Types::alias) -> Types::p n".into()),
+            "B" => Ok("%import Types\nb : (n : Types::alias) -> Types::p n".into()),
             _ => unreachable!(),
         })
         .unwrap();

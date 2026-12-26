@@ -5,7 +5,7 @@ id : nat -o nat = x => x
 %norm (f x => f (id x)) : (nat -o nat) -o nat -o nat
 
 # An erased use still sees x after the live lookup consumes it.
-keep : nat -o pi (0 index : nat). nat = x index => x
+keep : nat -o 0 index : nat. nat = x index => x
 %norm (x y => add (keep x x) y) : nat -o nat -o nat
-%norm (pi (0 x : nat). lt (id x) 8) : type
+%norm (0 x : nat. lt (id x) 8) : type
 %norm mul (add 7 3) 42 : nat

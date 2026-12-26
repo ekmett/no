@@ -365,7 +365,7 @@ mod tests {
             direct : nat -> type\n\
             fact : direct 5\n\
             wrapped : nat -> type\n\
-            wrap : pi (0 n : nat). direct n -o wrapped n";
+            wrap : (0 n : nat) -> direct n -o wrapped n";
         for goal in ["a", "direct", "wrapped"] {
             let src = format!("{signature}\n%query all {goal} (cost X)");
             finite(&src, vec![format!("{goal} (cost red)")])?;

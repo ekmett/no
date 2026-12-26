@@ -29,6 +29,12 @@ with tempfile.TemporaryDirectory() as tmp:
     source, plan, case, proof = (public / f for f in ("source", "plan", "case", "proof"))
     new, values, projected = (work / f for f in ("new", "values", "projected"))
 
+    def publish(expected):
+        output = run(cli, "--publish", *kind, source, plan, values, reject=expected is None)
+        if expected is not None:
+            assert output == expected + "\n", output
+            return output.rstrip("\n")
+
     def specialize(pins, *outputs, reject=False):
         case.write_text(pins + "\n")
         return run(cli, "--specialize", *kind, source, plan, case, *outputs, reject=reject)
@@ -68,16 +74,50 @@ with tempfile.TemporaryDirectory() as tmp:
         assert projected.is_symlink() and not projected.exists()
         projected.unlink()
     assert not new.exists() and not projected.exists()
-    specialize("2=5", new, values, projected)
+    # Mark the second occurrence only. The other alias identifies the
+    # same wire, but claims about it do not match this source declaration.
+    original = source.read_text()
+    publish(None)  # Explicit publication requires a mark.
+    source.write_text(original.replace("X X Z", "public X public X Z"))
+    publish(None)
+    source.write_text(original.replace("X X Z", "X public X Z"))
+    assert run(no, "--air", "16", source) == plan.read_text()
+    specialize("1=5", new, reject=True)
+    values.write_text("$values 5 4\n")
+    publish(None)  # Well-shaped record with a false comparison.
+    values.write_text("$values 5 7\n")
+    pins = publish("2=5")
+    specialize(pins, new, values, projected)
     assert projected.read_text().split() == ["$values", "7"]
-    specialize("3=7", new, reject=True)
+    specialize(pins, new, reject=True)
     run(cli, "--prove-gold", "plain", new, projected, proof)
     run(gold, "verify", "plain", new, proof)
-    verify("2=5")
-    verify("1=5")
-    for bad in (None, "1=6", "2=5 3=7"):
+    verify(pins)
+    for bad in (None, "1=5", "2=6", "2=5 3=7"):
         verify(bad, reject=True)
-    original = source.read_text()
+    # A public local that aliases y identifies the same shared cell.
+    # The proof still applies, but its source now requires the local name.
+    source.write_text("pair : nat -> nat -> nat -> type\npair x y z = lt x z & lt chosen z\n"
+                      "  where\n    public chosen = y\n%query pair X X Z\n")
+    assert run(no, "--air", "16", source) == plan.read_text()
+    verify(publish("chosen=5"))
+    for bad in (None, "2=5", "chosen=6", "chosen=5 1=5"):
+        verify(bad, reject=True)
+    source.write_text(original)
+    verify("1=5")
+
+    # Reuse the specialized proof as a valid bare proof of a literal
+    # query. Marking Z alone must block bare verification of that plan.
+    source.write_text(original.replace("X X Z", "5 5 Z"))
+    run(cli, *reader, source, new, proof)
+    source.write_text(original.replace("X X Z", "5 5 public Z"))
+    run(cli, *reader, source, new, proof, reject=True)
+    source.write_text("pair : nat -> nat -> nat -> type\npair x y z = lt x z & lt y chosen\n"
+                      "  where\n    public chosen = z\n%query pair 5 5 Z\n")
+    assert run(cli, "--publish", *kind, source, new, projected) == "chosen=7\n"
+    run(cli, *reader, source, new, proof, reject=True)
+    source.write_text(original.replace("X X Z", "public 5 5 Z"))
+    run(cli, "--publish", *kind, source, new, projected, reject=True)
     source.write_text(original.replace("X X Z", "X Z Z"))
     verify("1=5", reject=True)
     source.write_text(original)
@@ -123,20 +163,58 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "exact" in specialize("1=2")
     specialize("2=10", new, reject=True)
     values.write_text("$values 2 4\n")
-    specialize("2=4", new, values, projected)
+    result = run(no, source)
+    source.write_text(source.read_text().replace("X (X*X)", "X public (X*X)"))
+    assert result.startswith("digit ") and run(no, source) == result
+    assert run(no, "--air", "16", source) == plan.read_text()
+    specialize(publish("2=4"), new, values, projected)
     assert projected.read_text().split() == ["$values", "2"]
     assert gates() == ["mul"]
     run(lean, new, projected)
+
+    # Naming the same product in a where clause should give the same
+    # residual and retain the original private operand.
+    body = "digit : nat -> type\ndigit x = lt square 10\n  where\n    "
+    end = "square = mul x x\n%query digit X\n"
+    source.write_text(body + end)
+    result = run(no, source)
+    named, private = work / "named", work / "private"
+    for mark in ("public ", "public square : nat\n    "):
+        source.write_text(body + mark + end)
+        assert result.startswith("digit ") and run(no, source) == result
+        assert run(no, "--air", "16", source) == plan.read_text()
+        published = publish("square=4")
+        specialize(published, named, values, private)
+        assert named.read_bytes() == new.read_bytes()
+        assert private.read_bytes() == projected.read_bytes()
+        named.unlink()
+        private.unlink()
+    proof.unlink()
+    run(gold, "prove", "plain", new, projected, proof)
+    verify(published)
+    verify("square=9", reject=True)
+    for bad in ("1=2", "2=4", "square=4 square=4", "missing=4"):
+        specialize(bad, named, reject=True)
     projected.write_text("$values 3\n")
     run(lean, "--ring-values", new, projected, reject=True)
     new.unlink()
     projected.unlink()
 
+    # Positions print before names. Neither decomposition is disclosed.
+    source.write_text("below : nat -> nat -> nat -> type\nbelow x y bound = lt total bound\n"
+                      "  where\n    public total = add x y\n%query below X Y public B\n")
+    plan.write_text(run(no, "--air", "16", source))
+    for x in (1, 3):
+        values.write_text(f"$values {x} {7-x} 10 7\n")
+        publish("3=10 total=7")
+    for incomplete in ("3=10", "total=7"):
+        specialize(incomplete, new, reject=True)
+
     # Disclose the square and a negative argument. Neither pin selects the
     # sign of the hidden operand. Both rows specialize to the same plan.
     kind = ["signed", "8"]
     reader = ["--verify-gold-signed", "padded", "8"]
-    source.write_text("digit : int -> int -> type = d y => lt 0 d & lt d 10 & lt y d\n"
+    source.write_text("digit : int -> int -> type = d y => lt 0 d & lt d 10 & lt y d & lt (-4) y\n"
                       "%query digit (X*X) Y\n")
     plan.write_text(run(lean, "--signed-air", "8", source))
     proof.unlink()
@@ -146,10 +224,24 @@ with tempfile.TemporaryDirectory() as tmp:
     specialize(pins, reject=True)
     specialize(pins, new)
     assert "mul" in gates() and "lt" not in gates()
+    # Neither the sign of X nor the value of Y belongs in a one-mark
+    # publication. Marking Y as well must print its signed value.
+    result = run(no, source)
+    square = source.read_text().replace("digit (X*X)", "digit public (X*X)")
+    source.write_text(square)
+    assert result.startswith("digit ") and run(no, source) == result
+    assert run(lean, "--signed-air", "8", source) == plan.read_text()
     answer, check = work / "answer", work / "check"
-    for x in (2, -2):
-        answer.write_text(f"$values 4 -3 {x}\n")
+    specialize("1=4 2=-3", check, reject=True)
+    for y, x in ((3, -2), (-3, 2), (-3, -2)):
+        source.write_text(square)
+        answer.write_text(f"$values 4 {y} {x}\n")
         values.write_text(run(lean, "--signed-air-values", "8", source, answer))
+        publish("1=4")
+        if y == 3:
+            continue
+        source.write_text(square.replace("(X*X) Y", "(X*X) public Y"))
+        pins = publish("1=4 2=-3")
         record = work / f"record{x}"
         specialize(pins, check, values, record)
         assert check.read_bytes() == new.read_bytes()
@@ -158,8 +250,10 @@ with tempfile.TemporaryDirectory() as tmp:
     run(lean, new, work / "record2", new, work / "record-2")
     specialize("1=4 2=3", check, values, projected, reject=True)
     assert not check.exists() and not projected.exists()
+    values.write_text(values.read_text().rstrip() + " 0\n")
+    publish(None)
     run(gold, "prove", "padded", new, work / "record-2", proof)
-    verify("1=4 2=-3")
+    verify(pins)
     for bad in (None, "1=4", "1=9 2=-3", "1=4 2=3"):
         verify(bad, reject=True)
     reader = ["--verify-gold-signed", "padded", "16"]

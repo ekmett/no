@@ -12,11 +12,8 @@ use std::rc::Rc;
 // Called only for a successfully checked signature. A written inferred
 // telescope is replaced by its elaboration in hovers and refactorings.
 fn signature_body(tokens: &[Token], mut at: usize, end: usize) -> usize {
-    while at + 2 < end && tokens[at].text == "pi" && tokens[at + 1].text == "{" {
-        let Some(dot) = (at + 2..end).find(|&i| tokens[i].text == ".") else {
-            break;
-        };
-        at = dot + 1;
+    while let Some(next) = Parser::ordered_end(&tokens[..end], at) {
+        at = next;
     }
     at
 }
@@ -25,7 +22,7 @@ fn signature_body(tokens: &[Token], mut at: usize, end: usize) -> usize {
 // delimiters and the identity of every binder.
 fn same_binding(a: &Token, b: &Token) -> bool {
     a.local == b.local
-        && a.is_case_keyword() == b.is_case_keyword()
+        && a.is_contextual_keyword() == b.is_contextual_keyword()
         && (!(a.is_virtual() || b.is_virtual()) || a.same_syntax(b))
 }
 
@@ -346,7 +343,8 @@ impl Analysis {
             let result = checked.check(&mut parser);
             let k = checked.kernel();
             let next = parser.at;
-            let tag = parser.tokens[first].text.clone();
+            let head = first + usize::from(parser.tokens[first].is_contextual_keyword());
+            let tag = parser.tokens[head].text.clone();
             let named = !matches!(
                 tag.as_str(),
                 "%covers"
@@ -360,11 +358,7 @@ impl Analysis {
                     | "%norm"
                     | "%use"
             );
-            let name = if tag.starts_with('%') {
-                first + 1
-            } else {
-                first
-            };
+            let name = head + usize::from(tag.starts_with('%'));
             let mut vars = HashMap::<String, usize>::new();
             if named && name < next && !parser.tokens[name].is_virtual() {
                 let s = parser.tokens[name].text.clone();
@@ -410,7 +404,7 @@ impl Analysis {
                     }
                     continue;
                 }
-                if parser.tokens[i].is_case_keyword()
+                if parser.tokens[i].is_contextual_keyword()
                     || (tag == "%terminates" && (i == first || parser.tokens[i - 1].text != "("))
                 {
                     continue;
@@ -471,9 +465,9 @@ impl Analysis {
                         && e == "unknown LF name _"
                         && i >= first + 4
                         && i + 1 < parser.tokens.len()
-                        && parser.tokens[first + 1].text == ":"
+                        && parser.tokens[head + 1].text == ":"
                         && parser.tokens[first..i].iter().any(|t| t.text == "=")
-                        && ident(&parser.tokens[first].text)
+                        && ident(&parser.tokens[head].text)
                     {
                         doc.hole = Some((first, i));
                         failures.push((
@@ -524,15 +518,16 @@ impl Analysis {
                                 || (first != name && tag == "%data" && t.text == "where"))
                     })
                     .unwrap_or(last);
+                let (prefix, domains) = k.inferred_prefix(
+                    inferred
+                        .iter()
+                        .map(|&(site, ty)| (parser.tokens[site].text.as_str(), ty)),
+                    64,
+                );
                 let mut parameters = Vec::new();
-                let mut prefix = String::new();
-                let mut names = Vec::new();
-                for &(site, ty) in inferred {
-                    let label = parser.tokens[site].text.clone();
-                    let dom = k.pretty(ty, &mut names, 64);
-                    prefix.push_str(&format!("{{0 {} : {}}} -> ", label, dom));
-                    parameters.push((site, format!("{} : {} (inferred, quantity 0)", label, dom)));
-                    names.push(label);
+                for (&(site, _), dom) in inferred.iter().zip(domains) {
+                    let label = &parser.tokens[site].text;
+                    parameters.push((site, format!("{label} : {dom} (inferred, quantity 0)")));
                 }
                 let detail = if !prefix.is_empty() {
                     let body = signature_body(&parser.tokens, name + 2, stop);
@@ -577,7 +572,7 @@ impl Analysis {
         for (first, next) in search_ranges {
             for t in &mut parser.tokens[first..next] {
                 if !t.is_virtual()
-                    && !t.is_case_keyword()
+                    && !t.is_contextual_keyword()
                     && t.local.is_none()
                     && ident(&t.text)
                     && t.text != "_"
@@ -723,7 +718,6 @@ impl Document {
             "runBot",
             "contradict",
             "type",
-            "pi",
             "not",
             "absurd",
             "decide",
@@ -825,7 +819,12 @@ impl Document {
             let body = signature_body(&self.tokens, colon + 1, d.last);
             if let Some(term) = &d.suggested {
                 let ty = &self.text[self.tokens[body].start..self.tokens[d.last].start];
-                let replacement = format!("{} : {}{} = {}", name, d.prefix, ty, term);
+                let marker = if self.tokens[d.first].is_contextual_keyword() {
+                    "public "
+                } else {
+                    ""
+                };
+                let replacement = format!("{}{} : {}{} = {}", marker, name, d.prefix, ty, term);
                 // Reject pretty-printing or capture mistakes before offering an edit.
                 if self.valid(&mut previews, d.owner.0, &replacement, stop) {
                     let edit = format!(
@@ -1070,10 +1069,10 @@ impl Document {
                 "type" | "nat" | "int" | "void" | "top" | "bot" | "lt" | "ne"
             ) {
                 1
-            } else if t.is_case_keyword()
+            } else if t.is_contextual_keyword()
                 || matches!(
                     s,
-                    "pi" | "not"
+                    "not"
                         | "decide"
                         | "fst"
                         | "snd"

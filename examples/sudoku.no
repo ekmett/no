@@ -11,7 +11,7 @@ perm9 : nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> type = a 
   ne f g & ne f h & ne f i & ne g h & ne g i & ne h i
 
 row : nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> type
-rowI : pi (0 a b c d e f g h i : nat).
+rowI : 0 a b c d e f g h i : nat.
   perm9 a b c d e f g h i -> row a b c d e f g h i
 
 puzzle :
@@ -25,16 +25,16 @@ puzzle :
   nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat ->
   nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat ->
   type
-grid : pi
-  (0 a1 a2 a3 a4 a5 a6 a7 a8 a9 : nat)
-  (0 b1 b2 b3 b4 b5 b6 b7 b8 b9 : nat)
-  (0 c1 c2 c3 c4 c5 c6 c7 c8 c9 : nat)
-  (0 d1 d2 d3 d4 d5 d6 d7 d8 d9 : nat)
-  (0 e1 e2 e3 e4 e5 e6 e7 e8 e9 : nat)
-  (0 f1 f2 f3 f4 f5 f6 f7 f8 f9 : nat)
-  (0 g1 g2 g3 g4 g5 g6 g7 g8 g9 : nat)
-  (0 h1 h2 h3 h4 h5 h6 h7 h8 h9 : nat)
-  (0 i1 i2 i3 i4 i5 i6 i7 i8 i9 : nat).
+grid :
+  0 a1 a2 a3 a4 a5 a6 a7 a8 a9 : nat,
+   0 b1 b2 b3 b4 b5 b6 b7 b8 b9 : nat,
+   0 c1 c2 c3 c4 c5 c6 c7 c8 c9 : nat,
+   0 d1 d2 d3 d4 d5 d6 d7 d8 d9 : nat,
+   0 e1 e2 e3 e4 e5 e6 e7 e8 e9 : nat,
+   0 f1 f2 f3 f4 f5 f6 f7 f8 f9 : nat,
+   0 g1 g2 g3 g4 g5 g6 g7 g8 g9 : nat,
+   0 h1 h2 h3 h4 h5 h6 h7 h8 h9 : nat,
+   0 i1 i2 i3 i4 i5 i6 i7 i8 i9 : nat.
   # rows
   row a1 a2 a3 a4 a5 a6 a7 a8 a9 ->
   row b1 b2 b3 b4 b5 b6 b7 b8 b9 ->

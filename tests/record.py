@@ -146,7 +146,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # keep every leaf visible to the comparison.
     comparison=root/"perm.no"
     comparison.write_text(signature.split("%query sudoku",1)[0]+
-        "same : pi (0 a b c d e f g h i : nat). perm9 a b c d e f g h i -o "+
+        "same : (0 a b c d e f g h i : nat) -> perm9 a b c d e f g h i -o "+
         generated.strip()+" = a b c d e f g h i p => p\n")
     subprocess.run([no,comparison],check=True,stdout=subprocess.DEVNULL,timeout=10)
     assert "".join(re.findall(r"[0-9_]",signature.split("%query sudoku",1)[1])).replace("_","0")==(

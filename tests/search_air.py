@@ -81,7 +81,7 @@ with tempfile.TemporaryDirectory() as d:
                     "alpha : type\na : alpha\nx = a\n%synth f : alpha",
                     "alpha : type\n%synth f : alpha -o alpha & alpha",
                     "alpha : type\n%synth f : alpha -o alpha\n%synth g : alpha -o alpha",
-                    "alpha : type\nbeta : alpha -> type\n%synth f : pi (1 x : alpha). beta x"]:
+                    "alpha : type\nbeta : alpha -> type\n%synth f : (1 x : alpha) -> beta x"]:
         src.write_text(invalid)
         run(c,"--synth-air",src,reject=True)
     src.write_text("alpha : type\nbeta : type\n%synth f : alpha -o beta")

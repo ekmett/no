@@ -811,7 +811,7 @@ mod tests {
         // heap address. X identifies b with d, intersecting their holes.
         // The constructor repeats both a and d in the public spine.
         let src = "p : {0 i : nat} -> nat -> nat -> nat -> nat -> nat -> type\n\
-            c : pi (0 b f d a h : nat). lt a 3 -> lt b 4 -> ne b 1 ->
+            c : (0 b f d a h : nat) -> lt a 3 -> lt b 4 -> ne b 1 ->
               lt d 5 -> ne d 2 -> lt f 4 -> lt h 65535 -> p {a} b d f a d\n\
             %query p X X 2 _ _";
         for rank in 0..6 {
@@ -858,7 +858,7 @@ mod tests {
         assert!(direct(&src.replace("65535", "65536"), 0).is_none());
         // The private product exceeds usize. It supplies no public digits.
         let hidden = format!(
-            "p : nat -> type\nc : pi (0 x {} : nat). lt x 3 -> {} -> p x\n%query p _",
+            "p : nat -> type\nc : (0 x {} : nat) -> lt x 3 -> {} -> p x\n%query p _",
             names.join(" "),
             goals.join(" -> ").replace("65535", "65536")
         );

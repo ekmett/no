@@ -20,20 +20,20 @@
 
 # A successful availability test and its value fetch form one pulse.
 # The only iteration bound is the number of pulse callbacks being checked.
-tally : pi (0 a : type). (depth -> depth) -> (depth -> depth) -> visits a -o depth -> depth =
+tally : 0 a : type. (depth -> depth) -> (depth -> depth) -> visits a -o depth -> depth =
   a query value log => visits_ind (b xs => depth -> depth) log
     <b n => n, <b xs d p cmd ih n => ih (query n),
       <b xs d h i g ih n => ih (query n), b xs i x ih n => ih (value n)>>>
-visitCount : pi (0 a : type). visits a -o depth = a log => tally a tick (n => n) log zero
+visitCount : 0 a : type. visits a -o depth = a log => tally a tick (n => n) log zero
 # Advancing the cursor removes one pulse from the remaining interval.
 distance : depth -o depth -> depth =
   d => depth_ind (n => depth -> depth) d <endAt => endAt, n next endAt => previous (next endAt)>
-whenOpen : pi (0 a : type). depth -o (a & a) -o a =
+whenOpen : 0 a : type. depth -o (a & a) -o a =
   a count branch => case count of
     zero => fst branch
     tick _ => snd branch
 
-afterReply : pi (0 a : type). depth -> command a -o depth =
+afterReply : 0 a : type. depth -> command a -o depth =
   a d cmd => case cmd of
     await => tick d
     stop => zero
@@ -47,23 +47,23 @@ afterRead : depth -> gate -o depth =
 # A conclusive reply starts the next request at zero, even when the
 # segment returns to the same cursor. The silent continuations let the
 # checked machine execute local instructions up to the next request.
-probeCaller : pi (0 a : type). depth -> command a -> env -> depth -> a ->
+probeCaller : 0 a : type. depth -> command a -> env -> depth -> a ->
     stack -o history -o visits a -> sample a =
   a j cmd rho n p s h xs => recorded (afterReply a j cmd)
     (issuedAt a (q => await) unavailable rho n p cmd (ready s h)) (asked xs j p cmd)
-recordRead : pi (0 a : type). depth -> gate -> env -> nat -> history -> visits a -o visits a =
+recordRead : 0 a : type. depth -> gate -> env -> nat -> history -> visits a -o visits a =
   a j g rho i h xs => case g return (v => visits a) of
     waiting => tested xs j h i waiting
     supplied => fetched (tested xs j h i supplied) i (rho i)
 
-probeLoad : pi (0 a : type). depth -> gate -> env -> depth -> a -> nat ->
+probeLoad : 0 a : type. depth -> gate -> env -> depth -> a -> nat ->
     code -o stack -o history -> visits a -> sample a =
   a j g rho d p i k s h xs => recorded (afterRead j g)
     (issueLoad a d p rho i g
       (planSuffix a d p unavailable rho (runCaller a (q => await) unavailable rho d p) k)
       s h) (recordRead a j g rho i h xs)
 
-pollOne : pi (0 a : type). checkpoint a -o generator a -> pulses -> env ->
+pollOne : 0 a : type. checkpoint a -o generator a -> pulses -> env ->
     depth -> depth -> depth -> visits a -> sample a =
   a point => case point return (b x => generator b -> pulses -> env ->
       depth -> depth -> depth -> visits b -> sample b) of
@@ -79,18 +79,18 @@ pollOne : pi (0 a : type). checkpoint a -o generator a -> pulses -> env ->
         <recorded j (atLoad d p i k s h) xs,
          withHistory (sample b) h (u => probeLoad b j (send j u i) rho d p i k s u xs)>
 
-probe : pi (0 a : type). sample a -o generator a -> pulses -> env ->
+probe : 0 a : type. sample a -o generator a -> pulses -> env ->
     depth -> depth -> sample a =
   a obs => case obs return (b x => generator b -> pulses -> env ->
       depth -> depth -> sample b) of
     recorded {b} j point xs => gen send rho r t => pollOne b point gen send rho r t j xs
 
-iterate : pi (0 a : type). (a -o a) -> depth -o a -o a =
+iterate : 0 a : type. (a -o a) -> depth -o a -o a =
   a f count => depth_ind (n => a -o a) count <x => x, n prev x => f (prev x)>
 
 # An outstanding request has already exhausted its own old horizon.
 # A caller at a command boundary has never tried any pulse.
-openWindow : pi (0 a : type). checkpoint a -o depth -> depth -> depth -> sample a =
+openWindow : 0 a : type. checkpoint a -o depth -> depth -> depth -> sample a =
   a point => case point return (b x => depth -> depth -> depth -> sample b) of
     finished u => r t extra => recorded zero (finished u) noVisits
     atCaller d p s h => r t extra =>
@@ -103,7 +103,7 @@ openWindow : pi (0 a : type). checkpoint a -o depth -> depth -> depth -> sample 
 
 # Reopening a terminal checkpoint with no new commands must recover
 # exactly the reported unread offset. No provider runs during this check.
-traceAt : pi (0 a : type). generator a -> pulses -> env -> pi (w r s t v : depth).
+traceAt : 0 a : type. generator a -> pulses -> env -> r s t v : depth.
     budget r s -> budget t v -> depth -> checkpoint a -> visits a -> depth -> checkpoint a -> type =
   a gen send rho r s t v replies loads extra prior log j point =>
     eq (sample a)
@@ -115,13 +115,13 @@ traceAt : pi (0 a : type). generator a -> pulses -> env -> pi (w r s t v : depth
 
 # Once an iteration is stationary, running it for longer cannot change
 # the result. Compare two candidate lengths at their common sum.
-stationary : pi (0 a : type) (w f : a -o a) (w x y : a) (w n : depth).
+stationary : 0 a : type, f : a -o a, x y : a, n : depth.
     eq a (iterate a f n x) y -> eq a (f y) y ->
-    pi (1 extra : depth). eq a (iterate a f (plusDepth extra n) x) y =
+    1 extra : depth. eq a (iterate a f (plusDepth extra n) x) y =
   a f x y n hit fixed => byDepth (d => eq a (iterate a f (plusDepth d n) x) y)
     hit (d ih => trans a (f (iterate a f (plusDepth d n) x)) (f y) y
       (cong a a (u => f u) (iterate a f (plusDepth d n) x) y ih) fixed)
-uniqueStop : pi (0 a : type) (w f : a -o a) (w x y z : a) (w m n : depth).
+uniqueStop : 0 a : type, f : a -o a, x y z : a, m n : depth.
     eq a (iterate a f m x) y -> eq a (f y) y ->
     eq a (iterate a f n x) z -> eq a (f z) z -> eq a y z =
   a f x y z m n left fixed right stable =>
@@ -132,10 +132,10 @@ uniqueStop : pi (0 a : type) (w f : a -o a) (w x y z : a) (w m n : depth).
 
 # The two candidates can propose different histories, lengths and
 # offsets. The proof needs only the replay and stopping equations.
-traceUnique : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
-    (w r s t v : depth) (w replies : budget r s) (w loads : budget t v)
-    (w extra : depth) (w prior : checkpoint a)
-    (w xs ys : visits a) (w i j : depth) (w first second : checkpoint a).
+traceUnique : 0 a : type, gen : generator a, send : pulses, rho : env,
+    r s t v : depth, replies : budget r s, loads : budget t v,
+    extra : depth, prior : checkpoint a,
+    xs ys : visits a, i j : depth, first second : checkpoint a.
     traceAt a gen send rho r s t v replies loads extra prior xs i first ->
     traceAt a gen send rho r s t v replies loads extra prior ys j second ->
     eq (sample a) (recorded i first xs) (recorded j second ys) =
@@ -145,45 +145,45 @@ traceUnique : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : e
       (fst left) (fst (snd left)) (fst right) (fst (snd right))
 
 # Both the window and cost proofs use the same absolute pulse count.
-distancePlus : pi (1 n : depth) (w m : depth).
+distancePlus : 1 n : depth, m : depth.
     eq depth (distance n (plusDepth n m)) m =
-  n => byDepth (d => pi (w m : depth). eq depth (distance d (plusDepth d m)) m)
+  n => byDepth (d => m : depth. eq depth (distance d (plusDepth d m)) m)
     (m => refl depth m)
     (d ih m => tickPlus d m (v => eq depth (previous (distance d v)) m)
       (cong depth depth previous (distance d (plusDepth d (tick m))) (tick m) (ih (tick m)))) n
-distanceBudget : pi (w r : depth) (0 s : depth) (w growth : budget r s).
+distanceBudget : r : depth, 0 s : depth, growth : budget r s.
     eq depth (distance r s) (leftover r s growth) =
   r s growth => budgetSum r s growth
     (v => eq depth (distance r v) (leftover r s growth)) (distancePlus r (leftover r s growth))
 
-distanceEmpty : pi (w n : depth). eq depth (distance n n) zero =
+distanceEmpty : n : depth. eq depth (distance n n) zero =
   n => trans depth (distance n n) (leftover n n (sameBudget n)) zero
     (distanceBudget n n (sameBudget n)) (emptyInterval n (sameBudget n))
 
 # A checkpoint may have come from anywhere in the program. Rebuild
 # reusable data from the linear fields when eliminating its shape.
-withCode : pi (1 c : code) (0 p : code -> type).
-    (pi (w v : code). p v) -o p c =
-  c => code_ind (t => pi (0 p : code -> type). (pi (w v : code). p v) -o p t) c
+withCode : 1 c : code, 0 p : code -> type.
+    (v : code. p v) -o p c =
+  c => code_ind (t => 0 p : code -> type. (v : code. p v) -o p t) c
     <p k => k halt,
     <n t ih p k => ih (v => p (push_op n v)) (v => k (push_op n v)),
     <i t ih p k => ih (v => p (load_op i v)) (v => k (load_op i v)),
      t ih p k => ih (v => p (add_op v)) (v => k (add_op v))>>>
 
-byPoint : pi (0 a : type) (1 point : checkpoint a) (0 test : checkpoint a -> type).
-    (pi (w u : state). test (finished u)) ->
-    (pi (w p : a) (w s : stack) (w h : history). test (atCaller zero p s h)) ->
-    (pi (w n : depth) (w p : a) (w s : stack) (w h : history).
+byPoint : 0 a : type, 1 point : checkpoint a, 0 test : checkpoint a -> type.
+    (u : state. test (finished u)) ->
+    (p : a, s : stack, h : history. test (atCaller zero p s h)) ->
+    (n : depth, p : a, s : stack, h : history.
       test (atCaller (tick n) p s h)) ->
-    (pi (w d : depth) (w p : a) (w i : nat) (w k : code) (w s : stack) (w h : history).
+    (d : depth, p : a, i : nat, k : code, s : stack, h : history.
       test (atLoad d p i k s h)) ->
     test point =
-  a point => case point return (b y => pi (0 test : checkpoint b -> type).
-    (pi (w u : state). test (finished u)) ->
-    (pi (w p : b) (w s : stack) (w h : history). test (atCaller zero p s h)) ->
-    (pi (w n : depth) (w p : b) (w s : stack) (w h : history).
+  a point => case point return (b y => 0 test : checkpoint b -> type.
+    (u : state. test (finished u)) ->
+    (p : b, s : stack, h : history. test (atCaller zero p s h)) ->
+    (n : depth, p : b, s : stack, h : history.
       test (atCaller (tick n) p s h)) ->
-    (pi (w d : depth) (w p : b) (w i : nat) (w k : code) (w s : stack) (w h : history).
+    (d : depth, p : b, i : nat, k : code, s : stack, h : history.
       test (atLoad d p i k s h)) -> test y) of
     finished u => test done fresh ask load =>
       onState (v => test (finished v)) u

@@ -7,7 +7,7 @@
 %use foundation
 
 # Two consecutive blocks update the same incoming maximum.
-higherZero : pi (1 x : depth). eq depth (higher x zero) x =
+higherZero : 1 x : depth. eq depth (higher x zero) x =
   x => depth_ind (n => eq depth (higher n zero) n) x
     <refl depth zero, n ih => ih
       (v => eq depth (tick (higher n zero)) (tick v))
@@ -15,8 +15,8 @@ higherZero : pi (1 x : depth). eq depth (higher x zero) x =
 
 associates : depth -> depth -> depth -> type = x y z =>
   eq depth (higher (higher x y) z) (higher x (higher y z))
-higherAssoc : pi (1 x : depth) (w y z : depth). associates x y z =
-  x => byDepth (n => pi (w y z : depth). associates n y z)
+higherAssoc : 1 x : depth, y z : depth. associates x y z =
+  x => byDepth (n => y z : depth. associates n y z)
     (y z => refl depth (higher y z))
     (n ih y z => case y return (m => associates (tick n) m z) of
        zero => sym depth (higher (tick n) zero) (tick n) (higherZero (tick n))
@@ -31,9 +31,9 @@ higherAssoc : pi (1 x : depth) (w y z : depth). associates x y z =
              (refl depth (tick (higher (higher n m) k)))
      ) x
 
-peakNext : pi (1 e : expr) (w d : depth).
+peakNext : 1 e : expr, d : depth.
     eq depth (peakFrom e (tick d)) (tick (peakFrom e d)) =
-  e => byExpr (t => pi (w d : depth). eq depth (peakFrom t (tick d)) (tick (peakFrom t d)))
+  e => byExpr (t => d : depth. eq depth (peakFrom t (tick d)) (tick (peakFrom t d)))
     (n d => refl depth (tick (tick d)))
     (i d => refl depth (tick (tick d)))
     (x y l r d =>
@@ -42,11 +42,11 @@ peakNext : pi (1 e : expr) (w d : depth).
         (sym depth (peakFrom y (tick (tick d))) (tick (peakFrom y (tick d))) (r (tick d))
           (v => eq depth (higher (tick (peakFrom x d)) v) (tick (peakFrom (bin x y) d)))
           (refl depth (tick (peakFrom (bin x y) d))))) e
-peakBin : pi (w x y : expr).
+peakBin : x y : expr.
     eq depth (peak (bin x y)) (higher (peak x) (tick (peak y))) =
   x y => cong depth depth (higher (peak x)) (peakFrom y (tick zero))
     (tick (peak y)) (peakNext y zero)
-peakRelative : pi (w e : expr) (1 d : depth).
+peakRelative : e : expr, 1 d : depth.
     eq depth (peakFrom e d) (plusDepth d (peak e)) =
   e => byDepth (n => eq depth (peakFrom e n) (plusDepth n (peak e)))
     (refl depth (peak e))
@@ -58,31 +58,31 @@ peakRelative : pi (w e : expr) (1 d : depth).
 heightFrom : stack -o depth -> depth = s => stack_ind (k => depth -> depth) s
   <n => n, x k ih n => ih (tick n)>
 height : stack -o depth = s => heightFrom s zero
-heightNext : pi (1 s : stack) (0 n : depth).
+heightNext : 1 s : stack, 0 n : depth.
     eq depth (heightFrom s (tick n)) (tick (heightFrom s n)) =
-  s => stack_ind (k => pi (0 n : depth).
+  s => stack_ind (k => 0 n : depth.
       eq depth (heightFrom k (tick n)) (tick (heightFrom k n))) s
     <n => refl depth (tick n), x t ih n => ih (tick n)>
 level : state -o depth = u => case u of
   ready s h => discardHistory h depth (height s)
   underflow h => discardHistory h depth zero
 
-pushed : pi (0 value : nat) (w s : stack) (1 h : history).
+pushed : 0 value : nat, s : stack, 1 h : history.
     eq depth (level (ready (push value s) h)) (tick (height s)) =
   value s h => history_ind (k =>
       eq depth (level (ready (push value s) k)) (tick (height s))) h
     <heightNext s zero, past i ih => ih>
 
-meter : pi (0 b : type). env -> code -o (state -> depth -> b) -> state -> depth -> b =
+meter : 0 b : type. env -> code -o (state -> depth -> b) -> state -> depth -> b =
   b rho c out => code_ind (k => state -> depth -> b) c
     <out,
     <x t next u high => next (pushStep x u) (higher high (level (pushStep x u))),
     <i t next u high => next (loadStep rho i u) (higher high (level (loadStep rho i u))),
      t next u high => next (addStep u) (higher high (level (addStep u)))>>>
 stateOnly : state -> depth -> state = u high => u
-meterState : pi (w rho : env) (1 c : code) (w u : state) (w high : depth).
+meterState : rho : env, 1 c : code, u : state, high : depth.
     eq state (meter state rho c stateOnly u high) (machine rho c u) =
-  rho => byCode (k => pi (w u : state) (w high : depth).
+  rho => byCode (k => u : state, high : depth.
       eq state (meter state rho k stateOnly u high) (machine rho k u))
     (u high => refl state u)
     (x k ih u high => ih (pushStep x u) (higher high (level (pushStep x u))))
@@ -91,21 +91,21 @@ meterState : pi (w rho : env) (1 c : code) (w u : state) (w high : depth).
 
 # The incoming height cannot exceed the peak of a compiled expression.
 # The final addition removes one word and so cannot increase that peak.
-coversLeft : pi (1 d : depth) (w n : depth).
+coversLeft : 1 d : depth, n : depth.
     eq depth (higher d (plusDepth d n)) (plusDepth d n) =
   d n => depth_ind (t => eq depth (higher t (plusDepth t n)) (plusDepth t n)) d
     <refl depth n, t ih => ih (v => eq depth (tick (higher t (plusDepth t n))) (tick v))
       (refl depth (tick (higher t (plusDepth t n))))>
-coversRight : pi (1 d : depth) (w n : depth).
+coversRight : 1 d : depth, n : depth.
     eq depth (higher (plusDepth d n) d) (plusDepth d n) =
   d n => depth_ind (t => eq depth (higher (plusDepth t n) t) (plusDepth t n)) d
     <higherZero n, t ih => ih (v => eq depth (tick (higher (plusDepth t n) t)) (tick v))
       (refl depth (tick (higher (plusDepth t n) t)))>
-coversStart : pi (w e : expr) (w d : depth).
+coversStart : e : expr, d : depth.
     eq depth (higher (peakFrom e d) d) (peakFrom e d) =
   e d => sym depth (peakFrom e d) (plusDepth d (peak e)) (peakRelative e d)
     (n => eq depth (higher n d) n) (coversRight d (peak e))
-mergePeak : pi (w x y : expr) (w d top : depth).
+mergePeak : x y : expr, d top : depth.
     eq depth (higher (higher (higher top (peakFrom x d)) (peakFrom y (tick d))) (tick d))
       (higher top (peakFrom (bin x y) d)) =
   x y d top => trans depth
@@ -122,7 +122,7 @@ mergePeak : pi (w x y : expr) (w d top : depth).
 afterExpr : expr -> env -> stack -> history -> state =
   e rho s h => ready (push (denote e rho) s) (reads e h)
 
-finishPeak : pi (w x y : expr) (w rho : env) (w s : stack) (w h : history) (w top : depth).
+finishPeak : x y : expr, rho : env, s : stack, h : history, top : depth.
     eq depth
       (higher (higher (higher top (peakFrom x (height s)))
         (peakFrom y (height (push (denote x rho) s)))) (level (afterExpr (bin x y) rho s h)))
@@ -139,14 +139,14 @@ finishPeak : pi (w x y : expr) (w rho : env) (w s : stack) (w h : history) (w to
         (higher top (peakFrom (bin x y) (height s))))
       (mergePeak x y (height s) top))
 
-moveMark : pi (0 b : type) (0 rho : env) (0 k : code) (0 out : state -> depth -> b)
-    (0 u : state) (0 l r : depth). eq depth l r -o
+moveMark : 0 b : type, 0 rho : env, 0 k : code, 0 out : state -> depth -> b,
+    0 u : state, 0 l r : depth. eq depth l r -o
     eq b (meter b rho k out u l) (meter b rho k out u r) =
   b rho k out u l r change =>
     change (n => eq b (meter b rho k out u l) (meter b rho k out u n))
       (refl b (meter b rho k out u l))
-meterLeaf : pi (0 b : type) (0 rho : env) (0 k : code) (0 out : state -> depth -> b)
-    (0 n : nat) (w s : stack) (1 h : history) (0 top : depth).
+meterLeaf : 0 b : type, 0 rho : env, 0 k : code, 0 out : state -> depth -> b,
+    0 n : nat, s : stack, 1 h : history, 0 top : depth.
     eq b (meter b rho k out (ready (push n s) h) (higher top (level (ready (push n s) h))))
       (meter b rho k out (ready (push n s) h) (higher top (tick (height s)))) =
   b rho k out n s h top => moveMark b rho k out (ready (push n s) h)
@@ -156,11 +156,11 @@ meterLeaf : pi (0 b : type) (0 rho : env) (0 k : code) (0 out : state -> depth -
 # For any suffix and final consumer, the compiled prefix pushes its
 # value, appends the ordered reads, and reaches the structural peak.
 measured : expr -> type = e =>
-  pi (0 b : type) (w rho : env) (w k : code) (w out : state -> depth -> b)
-    (w s : stack) (w h : history) (w top : depth).
+  0 b : type, rho : env, k : code, out : state -> depth -> b,
+    s : stack, h : history, top : depth.
     eq b (meter b rho (compile e k) out (ready s h) top)
       (meter b rho k out (afterExpr e rho s h) (higher top (peakFrom e (height s))))
-meterCompiler : pi (1 e : expr). measured e = byExpr measured
+meterCompiler : 1 e : expr. measured e = byExpr measured
   (n b rho k out s h top => meterLeaf b rho k out n s h top)
   (i b rho k out s h top => meterLeaf b rho k out (rho i) s (snoc h i) top)
   (x y left right b rho k out s h top =>
@@ -188,7 +188,7 @@ meterCompiler : pi (1 e : expr). measured e = byExpr measured
 
 peakCode : env -> code -o stack -> history -> depth =
   rho c s h => meter depth rho c (u high => high) (ready s h) (height s)
-compilePeak : pi (w e : expr) (w rho : env) (w s : stack) (w h : history).
+compilePeak : e : expr, rho : env, s : stack, h : history.
     eq depth (peakCode rho (compile e halt) s h) (plusDepth (height s) (peak e)) =
   e rho s h => trans depth
     (peakCode rho (compile e halt) s h)
@@ -203,12 +203,12 @@ compilePeak : pi (w e : expr) (w rho : env) (w s : stack) (w h : history).
 # Compare stack heights by their maximum. A pending load keeps the
 # incoming stack and cannot exceed the peak seen on the supplied path.
 within : depth -> depth -> type = d limit => eq depth (higher d limit) limit
-sameHeight : pi (1 d : depth). within d d =
+sameHeight : 1 d : depth. within d d =
   d => depth_ind (n => within n n) d
     <refl depth zero, n ih => ih (v => eq depth (tick (higher n n)) (tick v))
       (refl depth (tick (higher n n)))>
-swapHigher : pi (1 x : depth) (w y : depth). eq depth (higher x y) (higher y x) =
-  x => byDepth (n => pi (w m : depth). eq depth (higher n m) (higher m n))
+swapHigher : 1 x : depth, y : depth. eq depth (higher x y) (higher y x) =
+  x => byDepth (n => m : depth. eq depth (higher n m) (higher m n))
     (m => sym depth (higher m zero) m (higherZero m))
     (n ih m => case m return (k => eq depth (higher (tick n) k) (higher k (tick n))) of
        zero => higherZero (tick n)
@@ -216,12 +216,12 @@ swapHigher : pi (1 x : depth) (w y : depth). eq depth (higher x y) (higher y x) 
           (refl depth (tick (higher n k)))
      ) x
 
-keepsLeft : pi (w x y : depth). within x (higher x y) =
+keepsLeft : x y : depth. within x (higher x y) =
   x y => higherAssoc x x y (v => eq depth v (higher x y))
     (cong depth depth (u => higher u y) (higher x x) x (sameHeight x))
-keepsRight : pi (w x y : depth). within y (higher x y) =
+keepsRight : x y : depth. within y (higher x y) =
   x y => swapHigher y x (within y) (keepsLeft y x)
-withinTrans : pi (w x y z : depth). within x y -> within y z -> within x z =
+withinTrans : x y z : depth. within x y -> within y z -> within x z =
   x y z xy yz => yz (u => eq depth (higher x u) z)
     (higherAssoc x y z (u => eq depth u z)
       (sym depth (higher x y) y xy (u => within u z) yz))
@@ -232,14 +232,14 @@ viewHeight : view -o depth = v => case v of
 
 water : env -> code -o state -> depth -> depth =
   rho c => meter depth rho c (u high => high)
-bounds : signal -> env -> code -> type = m rho c => pi (w u : state) (w high : depth).
+bounds : signal -> env -> code -> type = m rho c => u : state, high : depth.
     within high (water rho c u high) &
     (within (level u) high -> within (viewHeight (serve m rho c u)) (water rho c u high))
 
 # Passing the state and its updated mark into the rest of the code
 # preserves the earlier mark and bounds the eventual visible stack.
-carryPeak : pi (w m : signal) (w rho : env) (w c : code).
-    bounds m rho c -> pi (w u : state) (w high : depth).
+carryPeak : m : signal, rho : env, c : code.
+    bounds m rho c -> u : state, high : depth.
     within high (water rho c u (higher high (level u))) &
     within (viewHeight (serve m rho c u)) (water rho c u (higher high (level u))) =
   m rho c rest u high =>
@@ -247,8 +247,8 @@ carryPeak : pi (w m : signal) (w rho : env) (w c : code).
        (keepsLeft high (level u)) (fst (rest u (higher high (level u)))),
      snd (rest u (higher high (level u))) (keepsRight high (level u))>
 
-loadBound : pi (w m : signal) (w rho : env) (w i : nat) (w c : code).
-    bounds m rho c -> pi (1 u : state) (w high : depth).
+loadBound : m : signal, rho : env, i : nat, c : code.
+    bounds m rho c -> 1 u : state, high : depth.
     within (level u) high ->
     within (viewHeight (serve m rho (load_op i c) u)) (water rho (load_op i c) u high) =
   m rho i c rest u high => onState (v => within (level v) high ->
@@ -267,7 +267,7 @@ loadBound : pi (w m : signal) (w rho : env) (w i : nat) (w c : code).
         supplied => snd (carryPeak m rho c rest (loadStep rho i (ready s h)) high)),
      h old => snd (carryPeak m rho c rest (underflow h) high)>
 
-boundCode : pi (w m : signal) (w rho : env) (1 c : code). bounds m rho c =
+boundCode : m : signal, rho : env, 1 c : code. bounds m rho c =
   m rho => byCode (bounds m rho)
     (u high => <sameHeight high, proof => proof>)
     (n c ih u high => <fst (carryPeak m rho c ih (pushStep n u) high),
@@ -277,10 +277,10 @@ boundCode : pi (w m : signal) (w rho : env) (1 c : code). bounds m rho c =
     (c ih u high => <fst (carryPeak m rho c ih (addStep u) high),
        proof => snd (carryPeak m rho c ih (addStep u) high)>)
 
-initialMark : pi (w s : stack) (1 h : history). within (level (ready s h)) (height s) =
+initialMark : s : stack, 1 h : history. within (level (ready s h)) (height s) =
   s h => history_ind (t => within (level (ready s t)) (height s)) h
     <sameHeight (height s), past i ih => ih>
-compileBound : pi (w e : expr) (w m : signal) (w rho : env) (w s : stack) (w h : history).
+compileBound : e : expr, m : signal, rho : env, s : stack, h : history.
     within (viewHeight (serve m rho (compile e halt) (ready s h)))
       (plusDepth (height s) (peak e)) =
   e m rho s h => compilePeak e rho s h
@@ -289,22 +289,22 @@ compileBound : pi (w e : expr) (w m : signal) (w rho : env) (w s : stack) (w h :
 
 # The executable comparison and the caller's typed budget express
 # the same order. The latter can be reused by any later advance.
-toMaximum : pi (1 x : depth) (w y : depth). budget x (higher x y) =
-  x => byDepth (n => pi (w y : depth). budget n (higher n y))
+toMaximum : 1 x : depth, y : depth. budget x (higher x y) =
+  x => byDepth (n => y : depth. budget n (higher n y))
     (y => fromZero y)
     (n ih y => case y return (m => budget (tick n) (higher (tick n) m)) of
       zero => more n (higher n zero) (ih zero)
       tick m => more n (higher n m) (ih m)
     ) x
 
-withinBudget : pi (w x y : depth). within x y -o budget x y =
+withinBudget : x y : depth. within x y -o budget x y =
   x y fits => fits (budget x) (toMaximum x y)
-budgetWithin : pi (0 x y : depth). budget x y -o within x y =
+budgetWithin : 0 x y : depth. budget x y -o within x y =
   x y proof => budget_ind (n m b => within n m) proof
     <m => refl depth m, n m b ih => ih
       (v => eq depth (tick (higher n m)) (tick v)) (refl depth (tick (higher n m)))>
 
-compileBudget : pi (w e : expr) (w m : signal) (w rho : env) (w s : stack) (w h : history).
+compileBudget : e : expr, m : signal, rho : env, s : stack, h : history.
     budget (viewHeight (serve m rho (compile e halt) (ready s h)))
       (plusDepth (height s) (peak e)) =
   e m rho s h => withinBudget (viewHeight (serve m rho (compile e halt) (ready s h)))

@@ -17,8 +17,9 @@ left of that column closes the block. Parentheses, brackets, braces
 and additive pairs suspend the surrounding layout until the closing
 delimiter. A nested `case` still has its own arm layout.
 
-Omit declaration periods. Keep the dot separating `pi` binders from the
-body, as in `pi (1 x : A). B x`. The same layout applies to
+Layout ends declarations. In a [dependent type](#terms-types-and-quantities)
+such as `1 x : A. B x`, the dot separates the binders from the result.
+Indent a result that starts on the next line. The same layout applies to
 [text certificates](#replaying-compiled-lf-evidence).
 
 ## Declarations and commands
@@ -104,6 +105,30 @@ references and nested `let` groups. See the [triangle with local
 equations](tests/fixtures/triangle-locals.no). Linear helpers such as
 the branches of `quote`, higher-order definitions and signed local
 arithmetic remain outside this independent fragment.
+
+### Publishing selected arithmetic values
+
+In a bounded query, put `public` before a displayed argument to include
+its value in the [public case](proof/lean/README.md#fixing-public-arguments).
+A natural family can also mark a value in its outer `where` block.
+
+```no
+below : nat -> nat -> nat -> type
+below x y bound = lt total bound
+  where
+    public total = add x y
+
+%query below X Y public B
+```
+
+For `X = 3`, `Y = 4` and `B = 10`, the Lean driver's `--publish` command
+prints `3=10 total=7`. The number 3 is the argument position. The case
+also fits `X = 1` and `Y = 6`. Verification still checks that the two
+operands add to 7.
+
+Mark only distinct results present in the arithmetic plan. A local
+function or a `let` binding cannot be marked. The case must supply exactly
+the marked values. An unlisted input may still be inferable from them.
 
 ## Modules
 
@@ -280,12 +305,12 @@ cargo test --release --locked -p no --lib --features bench revision_cost -- --ig
 
 An LF name begins with an ASCII letter or `_`. Later characters may also
 be digits or apostrophes. New constants start with a lowercase letter.
-The syntax words `type`, `pi`, `not`, `case`, `cases`, `inl`, `inr`, `fst`,
+The syntax words `type`, `not`, `case`, `cases`, `inl`, `inr`, `fst`,
 `snd`, `counter`, `unpack`, `cut`, `decide`, `let`, `in` and `where` are
 reserved in terms and binders. You can still use `+in` as a `%mode`
 label and `of` as a family name.
 The prelude already declares `nat`, `add` and other primitives. A local
-binder can shadow a global, so `pi (0 add : nat). vec add A` uses that
+binder can shadow a global, so `0 add : nat. vec add A` uses that
 index wherever `add` occurs in the body.
 
 Arrows `=>`, `->` and `-o` each form one token. Spaces and `#` line comments
@@ -300,14 +325,23 @@ available like any other identifier.
 - `type` classifies object types. Kinds may also be dependent products.
   Products range over objects. Quantity zero also permits types and type families.
   The classifier of `type` is private. The checker rejects `type : type`.
-- `pi (0 n : nat) (1 x : vec n nat). vec n nat` quantifies first over an erased
-  index, then a linear vector. Quantities are `0`, `1` and `w` (unrestricted).
-  For object arguments `A -o B` and `A -> B` abbreviate linear and
-  unrestricted products. A named `pi (m : nat).` binder defaults to
-  `pi (w m : nat).`. The explicit grades `0` and `1` select erased
-  and linear use. Implicit brace binders retain their explicit grades.
-  Application associates left, arrows associate right, and `&` binds tighter
-  than arrows. Lambda terms check against expected products.
+- Write `x y : A. B x y` to bind two names with the same domain `A`.
+  Separate names with spaces. In `f x -> A`, the domain `f x` is a
+  type-family application. Neither name is bound by the arrow.
+- Separate typed groups with commas and put one dot before the result.
+  No accepts both `0 a : type, x y : a, p : eq a x y. P x y p` and
+  `(0 a : type, x y : a, p : eq a x y) -> P x y p`. It prints the open
+  form. Each group enters scope after its domain, so later groups and
+  the result can refer to earlier names.
+- A grade applies to every name in its group and resets at each comma.
+  Use `0` for erased arguments, `1` for linear arguments and omit the
+  grade for unrestricted arguments. Above, `a` is erased and `x`, `y`
+  and `p` are unrestricted. In `w x : nat. T w x`, both `w` and `x` are
+  names. Implicit brace binders retain their explicit grades.
+- For object arguments `A -o B` and `A -> B` abbreviate linear and
+  unrestricted products. Application associates left, arrows associate
+  right, and `&` binds tighter than arrows. Lambda terms check against
+  expected products.
 - `nat` literals share the solver's growable representation. Fully applied
   `add` and `mul` compute on closed numerals during conversion.
 - `not A` is a first-class type. `not (not A)` converts to `A`.
@@ -322,6 +356,17 @@ available like any other identifier.
   recursive definitions. Conversion compares functions up to eta expansion.
   The LF step budget covers one file. In a file with queries, LF checking uses the default budget and `--steps` applies to each search. Use trusted input. Very deep terms can
   exhaust the native stack.
+
+The dot belongs to the binder group even inside a `%check`. The first
+command below checks a dependent type against `type`. The second checks
+a function against a dependent type. Parenthesize a dependent type passed
+as an argument, as in `not (1 x : int. lt 0 x)`. Parentheses also clarify
+nested domains such as `0 p : (i : nat. type). p 0 -o p 0`.
+
+```no
+%check 0 n : nat. lt n 2 : type
+%check (a x => x) : 0 a : type, 1 x : a. a
+```
 
 [Bidirectional checking](src/core/lf.rs) keeps a lexical telescope and a
 residual set of live linear hypotheses. Syntax uses de Bruijn indices.
@@ -472,7 +517,7 @@ later. The [forward reduction law](formal/Positivity.lean) shows why
 unfolding those definitions preserves the recursive field positions.
 
 A later application can supply the family as a type argument. For
-example, `pack : pi (0 a : type). (a -> nat) -o d` has no recursive
+example, `pack : 0 a : type. (a -> nat) -o d` has no recursive
 field. Applying `pack d` specializes its input to `d -> nat`. This
 creates no induction hypothesis for the input.
 
@@ -525,9 +570,9 @@ uses these signatures, with the following generated type for `expr_ind`.
   num : nat -> expr
   sum : expr -o expr -o expr
 
-expr_ind : pi (0 p : pi (0 x : expr). type) (1 e : expr).
-  ((pi (w n : nat). p (num n)) &
-   (pi (0 x y : expr). p x -o p y -o p (sum x y))) -> p e
+expr_ind : 0 p : (0 x : expr. type), 1 e : expr.
+  ((n : nat. p (num n)) &
+   (0 x y : expr. p x -o p y -o p (sum x y))) -> p e
 ```
 
 The signature for `expr_ind` is shown for reference. The declaration
@@ -596,9 +641,9 @@ checker uses the existing signature. To inspect the elaborated parameters,
 hover over a declaration or one of its uses in the editor.
 
 An uppercase head can also stand for a function. For example, given
-`indexed : pi (0 x : tm). of x -> type`, the declaration
-`applyAt : pi (0 x : tm). indexed x (H x)` infers the outer argument
-`{0 H : pi (w y : tm). of y}`. The argument names are abstracted at
+`indexed : 0 x : tm. of x -> type`, the declaration
+`applyAt : 0 x : tm. indexed x (H x)` infers the outer argument
+`{0 H : (y : tm. of y)}`. The argument names are abstracted at
 their original depths. An inferred function uses ordinary arrows by
 default, with erased arguments for type parameters. Declare its type
 explicitly to specify linear arrows. A result type cannot capture a
@@ -611,9 +656,9 @@ by a length, then by an element type.
 
 ```
 vec : nat -> type -> type
-nil : pi (0 a : type). vec 0 a
-cons : pi (0 n : nat) (0 a : type). a -o vec n a -o vec (add n 1) a
-singleton : pi (0 a : type). a -o vec 1 a =
+nil : 0 a : type. vec 0 a
+cons : 0 n : nat, 0 a : type. a -o vec n a -o vec (add n 1) a
+singleton : 0 a : type. a -o vec 1 a =
   a x => cons 0 a x (nil a)
 
 row_type = vec 9 nat
@@ -623,7 +668,7 @@ board = vec 9 row_type
 ```
 
 This extends LF with erased type parameters. The arrow `type -> B` means
-`pi (0 a : type). B` for a fresh, unused `a`. Named type parameters also
+`0 a : type. B` for a fresh, unused `a`. Named type parameters also
 require quantity zero. A product with an object type as its body is an
 object type even when it quantifies over types (impredicative polymorphism).
 A family such as `vec 9` must be fully applied to serve as an element type.
@@ -640,7 +685,7 @@ and `board`. The checker can unfold definitions during conversion.
 An object type `C` satisfies `C : type`. The sort `type` itself has kind
 `kind`. The latter has no classifier. A product inherits its body's sort.
 Quantifying over a kinded domain requires quantity zero. For example,
-`pi (0 a : type). a -o a` is an object type and `nat -> type` is a
+`0 a : type. a -o a` is an object type and `nat -> type` is a
 family kind. A family must be applied before it can be used as an object type.
 
 | Elimination | Result | Where the restriction comes from |
@@ -658,7 +703,7 @@ family kind. A family must be applied before it can be used as an object type.
 In particular, a motive `x => nat` can select the object type `nat`.
 The motive `x => type` fails because its body would require `type : type`.
 The same check prevents a handler from projecting the hidden type in
-`not (pi (0 a : type). not nat)`. The [Hurkens regression](tests/reject/hurkens.no)
+`not (0 a : type. not nat)`. The [Hurkens regression](tests/reject/hurkens.no)
 shows what that projection would imply.
 
 Compare the [kernel](src/core/lf.rs), [generated products](src/core/data.rs) and
@@ -706,7 +751,7 @@ to corresponding elements. The two element types can differ.
 ```no
 %use relations
 plus : nat -> nat -> nat -> type
-addTo : pi (0 k x : nat). plus k x (add k x)
+addTo : 0 k x : nat. plus k x (add k x)
 shift : list nat -> list nat -> type
 byTwo : map Xs (plus 2) Ys -o shift Xs Ys
 %query shift [3,4] _
@@ -744,7 +789,7 @@ already conflicting shift. The cheapest assignment costs 23.
 
 ## Named inferred parameters
 
-At the beginning of a declaration signature use `pi {X Y}.` to specify
+At the beginning of a declaration signature use `{X Y} ->` to specify
 the order of implicit parameters while letting No infer their types.
 Every listed name is bound at quantity zero. Lowercase names work too,
 even if a global name is in scope. Unlike explicit typed products,
@@ -753,9 +798,9 @@ just like free uppercase parameters.
 
 ```
 p : nat -> nat -> type
-r : pi {Y X}. p X Y
+r : {Y X} -> p X Y
 %check r {2} {3} : p 3 2
-id : pi {a}. a -o a = x => x
+id : {a} -> a -o a = x => x
 %check id 5 : nat
 ```
 
@@ -824,7 +869,7 @@ tm : type
 lam : (tm -o tm) -o tm
 of : tm -> type
 intro : {0 body : tm -o tm} ->
-  (pi (0 x : tm). of x -o of (body x)) -o of (lam body)
+  (0 x : tm. of x -o of (body x)) -o of (lam body)
 
 typedId = intro (x h => h)
 %check typedId : of (lam (x => x))
@@ -870,7 +915,7 @@ an indexed right fold, replication and a pointwise binary map. Its final
 command supplies only a name and type.
 
 ```
-%synth transpose : pi (0 n : nat) (w m : nat) (0 a : type).
+%synth transpose : 0 n : nat, m : nat, 0 a : type.
   vec n (vec m a) -o vec m (vec n a)
 ```
 
@@ -1021,7 +1066,7 @@ A named parameter can be determined by the conclusion.
 [An indexed rule](examples/dependent.no) has the following type.
 
 ```
-build : pi (1 n : nat). P n -o Q n -o R n
+build : 1 n : nat. P n -o Q n -o R n
 ```
 
 Given the goal `R n`, search supplies the explicit argument `n` and
@@ -1126,7 +1171,7 @@ searches for an inhabitant of the resulting refutation type.
 ```
 five = 5
 fifteen = 15
-%synth large : not (pi (w n : nat). lt n 10)
+%synth large : not (n : nat. lt n 10)
 ```
 
 Choosing `five` leaves the uninhabited arithmetic goal `not (lt 5 10)`.
@@ -1139,7 +1184,7 @@ an inhabitant of `A` never supplies a term of `not A`.
 [An example](examples/refute.no) finds, checks and consumes a counterexample.
 
 ```
-small : type = pi (w n : nat). lt n 10
+small : type = n : nat. lt n 10
 %find bad through 20 : not small
 exclude : small -o void = all => cut all bad
 ```
@@ -1163,15 +1208,15 @@ keeps type-level occurrences separate from live uses of a natural.
 
 ### Consuming a counterexample
 
-For `p : not (pi (q x : A). B x)`, the expression `unpack p h` checks
-against `C` when `h` checks against `pi (q x : A). not (B x) -o C`.
+For `p : not (1 x : A. B x)`, the expression `unpack p h` checks
+against `C` when `h` checks against `1 x : A. not (B x) -o C`.
 The result must be an object type, so `C : type`. The same restriction
 applies to `cases`. Returning `type` itself would allow a type to be
 projected from an impredicative existential. The verifier enforces this
 boundary even for a nested erased argument. See the [certificate
 regressions](tests/replay.py).
 
-The handler receives the witness at quantity `q` and the refutation
+The handler receives the witness at its declared quantity and the refutation
 linearly. The result type is in the surrounding context. Reduction sends
 `unpack (counter x n) h` to `h x n`. The argument of `unpack` must
 synthesize its type, so a bare counterexample needs a typed binding.
@@ -1233,9 +1278,9 @@ ordinary object rules.
 
 | Unit | Definition | Operation |
 | --- | --- | --- |
-| `void` | `pi (0 r : type). r` | `absurd : void -o R` |
+| `void` | `0 r : type. r` | `absurd : void -o R` |
 | `top` | `not void` | `toTop : A -o top` |
-| `()` | `pi (0 r : type). r -o r` | `unit : ()` |
+| `()` | `0 r : type. r -o r` | `unit : ()` |
 | `bot` | `not ()` | `runBot : bot -o top -o R` |
 
 `()` denotes the multiplicative unit type. Where an object value is
@@ -1271,7 +1316,7 @@ Run `no examples/modalities.no` to check the [examples](examples/modalities.no).
 ```
 %data bang : type -> type where
   ur : A -> bang A
-whyNot : type -> type = a => pi (0 r : type). not a -> r
+whyNot : type -> type = a => 0 r : type. not a -> r
 par : type -> type -> type = a b => (not b -o a) & (not a -o b)
 ```
 
@@ -1285,7 +1330,7 @@ offers the backward map and the forward map of a linear implication.
 
 The ordinary unit `returnWhyNot : A -o whyNot A` uses `contradict`.
 For a different choice of refutation type, `propBy a na` packages an
-exclusion function `pi (0 r : type). a -o na -o r`. The forms
+exclusion function `0 r : type. a -o na -o r`. The forms
 `whyNotBy na` and `parBy a na b nb` name these duals explicitly.
 For example, `whyNotProp (not a)` pairs `whyNot a` with `bang (not a)`.
 Joining a nested why-not uses `q r (ur n)`. These are library operations.
@@ -1354,9 +1399,9 @@ For a direct application the caller can instead supply a constructor
 view for this one value. The second field can depend on the first.
 
 ```
-indexed a b = not (pi (1 x : a). not (b x))
-view a b p = pi (0 pred : indexed a b -> type).
-  (pi (0 x : a) (0 y : b x). pred (counter x y)) -o pred p
+indexed a b = not (1 x : a. not (b x))
+view a b p = 0 pred : indexed a b -> type.
+  (0 x : a, 0 y : b x. pred (counter x y)) -o pred p
 ```
 
 A view proves any predicate at `p` given a proof at every constructor.
@@ -1491,8 +1536,8 @@ endpoints. At `a` this means the following two pointwise equalities.
 At `b` use the same requirements for `inv i`.
 
 ```
-(pi (0 x : a). eq a (inv i (i x)) x) &
-(pi (0 n : not a). eq (not a) (contra (snd i) (contra (fst i) n)) n)
+(0 x : a. eq a (inv i (i x)) x) &
+(0 n : not a. eq (not a) (contra (snd i) (contra (fst i) n)) n)
 ```
 
 Both endpoints of `eq` have quantity zero. The nested applications
@@ -1562,8 +1607,8 @@ erased and reusable parameters keep their types, grades and visibility.
 For each choice of those parameters, the rule is
 
 ```
-f : pi (1 x : A). B x
-g : pi (0 x : A). not (B x) -o not A
+f : 1 x : A. B x
+g : 0 x : A. not (B x) -o not A
 
 cut (f x) n  ≡  cut x (g x n)
 ```
@@ -1577,8 +1622,8 @@ an application of a constant family still counts.
 
 ```
 at : nat -> type
-table : type = pi (0 i : nat). at i
-lookup : pi (0 chooseAt : table -> nat) (1 t : table). at (chooseAt t) =
+table : type = 0 i : nat. at i
+lookup : 0 chooseAt : table -> nat, 1 t : table. at (chooseAt t) =
   chooseAt t => t (chooseAt t)
 %contra challenge = lookup
 ```
@@ -1622,6 +1667,44 @@ outer linear resources. This rule works in either cut direction.
 to synthesize a type. An injection introduced by cut reduction has no
 source occurrence to annotate. When its payload has no cut step,
 readback can print the matching projections on the right.
+
+## Publishing an implementation
+
+Mark a top-level object definition or a synthesis request with
+`public`. For a separate signature and equation, put the marker on
+either one. The recipient supplies a signature with a `%synth` slot
+for each implementation, in the same order.
+
+```sh
+d=$(mktemp -d)
+cat > "$d/Signature.no" <<'EOF'
+%synth square : nat -> nat
+%synth fourth : nat -> nat
+%synth apply : (nat -o nat) -o nat -o nat
+EOF
+cat > "$d/Entry.no" <<'EOF'
+square : nat -> nat
+public square x = mul x x
+private = square 1234567
+public fourth : nat -> nat = x => square (square x)
+public %synth apply : (nat -o nat) -o nat -o nat
+EOF
+target/release/no --publish "$d/Signature.no" "$d/Entry.no" > "$d/implementations.dag"
+target/release/no-check --verify-proof "$d/implementations.dag" "$d/Signature.no"
+```
+
+The [publisher](src/core/publication.rs) exports the checked LF bodies,
+including the term found for `apply`. The graph contains the calls to
+`square` written inside `fourth`. The separate call with argument
+`1234567` stays out. The publisher never runs a query or an unmarked
+search. Skipped requests supply no terms for later declarations.
+
+The entire graph must replay against the recipient's signature before
+the publisher prints it. A global dependency must already be present
+there, with the same definition if transparent, or be an earlier
+published binding. Local `let` and `where` expressions inside the
+implementation elaborate as usual. A term can itself disclose data.
+The marker leaves module lookup and ordinary proof export unchanged.
 
 ## Replaying compiled LF evidence
 
@@ -1762,7 +1845,8 @@ Each syntax tree has a depth limit of 256, counting global references
 as leaves. Chains of declarations can be longer. The `--steps` budget
 applies separately. Replay regenerates the graph from the checked terms
 and requires a [byte-for-byte match](tests/explicit.py), including
-binder forms (arrow, named or implicit), grades and the final newline.
+binder forms (anonymous, named or implicit), grades and the final newline.
+Both spellings of a named binder produce the same graph.
 
 The graph also records the bound for `%find`, the forward map for
 `%contra` and the pattern and ground answer for each `%query`. A single

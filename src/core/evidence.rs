@@ -28,6 +28,19 @@ pub(crate) struct Graph {
 }
 
 impl Graph {
+    pub(crate) fn binding(
+        &mut self,
+        k: &mut Kernel,
+        kind: &str,
+        ty: Id,
+        term: Id,
+    ) -> Result<(), String> {
+        let goal = self.root(k, ty)?;
+        let body = self.root(k, term)?;
+        writeln!(self.text, "{kind} {goal} {body}").unwrap();
+        Ok(())
+    }
+
     pub(crate) fn index(&self, id: Id) -> Option<usize> {
         self.visited.get(&id).map(|r| r.index)
     }

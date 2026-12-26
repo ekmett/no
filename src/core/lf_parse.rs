@@ -22,6 +22,8 @@ mod layout;
 mod library;
 #[path = "modules.rs"]
 mod modules;
+#[path = "publication.rs"]
+mod publication;
 #[cfg(all(test, feature = "bench"))]
 #[path = "../../tests/bench/schedule.rs"]
 mod schedule_cases;
@@ -71,6 +73,7 @@ pub struct Token {
     pub end: usize,
     separator: Option<layout::Separator>,
     case_keyword: bool,
+    public_marker: bool,
     // References point to a declaration or a binder token in this document.
     pub local: Option<usize>,
 }
@@ -84,9 +87,14 @@ impl Token {
         self.case_keyword
     }
 
+    pub fn is_contextual_keyword(&self) -> bool {
+        self.case_keyword || self.public_marker
+    }
+
     pub fn same_syntax(&self, other: &Self) -> bool {
         self.separator == other.separator
             && self.case_keyword == other.case_keyword
+            && self.public_marker == other.public_marker
             && self.text == other.text
     }
 
@@ -329,7 +337,7 @@ impl Previews<'_> {
 #[derive(Clone)]
 enum Search {
     Rule(String),
-    Query { all: bool },
+    Query { all: bool, public: Vec<usize> },
 }
 
 // Only the source can suspend checking to request an inhabitant.
@@ -354,7 +362,17 @@ enum PendingBinder {
     Arrow(Qty, Id),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Telescope {
+    Open,
+    Arrow,
+}
+
 pub struct Parser {
+    // A positive offset is a matched dot or the first blocker.
+    dots: Vec<usize>,
+    #[cfg(test)]
+    scanned: usize,
     discovery: Option<Discovery>,
     projection: usize,
     pub members: Vec<Member>,
@@ -368,7 +386,8 @@ pub struct Parser {
     blocks: equations::Blocks,
     bindings: crate::elab::Locals,
     search: bool,
-    query: bool,
+    // Application nodes marked at the source, before ANF or insertion.
+    query: Option<(usize, Vec<Id>)>,
     markers: Option<Vec<(usize, Id)>>,
     written: HashSet<Id>,
     rules: HashSet<String>,
@@ -397,7 +416,6 @@ pub fn ident(s: &str) -> bool {
         && !matches!(
             s,
             "type"
-                | "pi"
                 | "let"
                 | "in"
                 | "where"
@@ -439,6 +457,16 @@ impl AtomOp {
     }
 }
 
+fn precedence(token: &str) -> u8 {
+    match token {
+        "=" | "!=" | "<" | ">" | "<=" | ">=" => 1,
+        "+" | "-" => 3,
+        "*" | "/" | "%" => 5,
+        "**" => 7,
+        _ => 0,
+    }
+}
+
 fn search_symbol(word: &str) -> bool {
     ident(word)
         || word.contains("::")
@@ -452,6 +480,7 @@ impl Parser {
     pub fn new(src: &str) -> Result<Self, String> {
         let mut tokens: Vec<Token> = Vec::new();
         let mut layout = layout::Layout::default();
+        let mut after_public = false;
         let mut line = 1;
         let mut base = 0;
         for (offset, s) in src.split('\n').enumerate() {
@@ -515,7 +544,7 @@ impl Parser {
                 // Scan complete names before layout. Only directives
                 // and the linear arrow depend on declaration context.
                 let first = layout.before(&mut tokens, line, column, &s[start..i])?;
-                if c == b'%' && first {
+                if c == b'%' && (first || after_public) {
                     i = name_end(i);
                 } else if !layout.labels() && s[start..].starts_with("-o") {
                     i += 1;
@@ -523,6 +552,7 @@ impl Parser {
                 column += i - start;
                 let mut token = Token {
                     case_keyword: false,
+                    public_marker: false,
                     start: base + start,
                     end: base + i,
                     separator: None,
@@ -530,14 +560,17 @@ impl Parser {
                     text: s[start..i].to_string(),
                     line,
                 };
+                after_public = first && token.text == "public";
                 layout.token(&mut token, first);
                 tokens.push(token);
             }
             base += s.len() + 1;
         }
         layout.finish(&mut tokens);
+        publication::mark(&mut tokens);
         tokens.push(Token {
             case_keyword: false,
+            public_marker: false,
             start: src.len(),
             end: src.len(),
             separator: None,
@@ -547,9 +580,102 @@ impl Parser {
         });
         Ok(Self::from_tokens(tokens))
     }
-    fn from_tokens(tokens: Vec<Token>) -> Self {
+    // Probe with a local cursor. Memoize the end offset of each
+    // outstanding candidate, on both a dot and a failed checkpoint.
+    // Nested candidates already inspected can be jumped over.
+    fn closes(&mut self, colon: usize) -> bool {
+        use layout::Separator;
+        let dot = |t: &Token| t.text == "." && !t.is_virtual();
+        let stop = self.dots[colon];
+        if stop != 0 {
+            return dot(&self.tokens[stop]);
+        }
+        let mut opens = vec![(colon, false)];
+        let mut frames = Vec::new();
+        let mut floor = 0;
+        let mut group = false;
+        let mut i = colon + 1;
+        loop {
+            let t = &self.tokens[i];
+            #[cfg(test)]
+            {
+                self.scanned += 1;
+            }
+            let text = t.text.as_str();
+            if t.ends_declaration() || text.is_empty() {
+                for (c, _) in opens {
+                    self.dots[c] = i;
+                }
+                return false;
+            }
+            if matches!(text, "(" | "{" | "[" | "<")
+                || t.starts_locals()
+                || (text == "of" && t.is_case_keyword())
+            {
+                frames.push((floor, group));
+                floor = opens.len();
+                group = false;
+            } else if t.is_virtual() || matches!(text, ")" | "}" | "]" | ">" | "=") {
+                // A colon left open in braces starts an implicit group.
+                // A bare application argument such as f {x} cannot
+                // absorb the enclosing telescope's dot.
+                let implicit = text == "}"
+                    && opens.len() > floor
+                    && (self.tokens[i + 1].text == "," || dot(&self.tokens[i + 1]));
+                for (c, _) in opens.drain(floor..) {
+                    self.dots[c] = i;
+                }
+                if opens.is_empty() {
+                    return false;
+                }
+                group = false;
+                if matches!(text, ")" | "}" | "]" | ">")
+                    || t.ends_locals()
+                    || t.separator == Some(Separator::Case)
+                {
+                    (floor, group) = frames.pop().unwrap();
+                    if implicit {
+                        opens.push((i, group));
+                        group = false;
+                    }
+                }
+            } else if text == ":" {
+                let stop = self.dots[i];
+                if stop != 0 {
+                    if !dot(&self.tokens[stop]) {
+                        opens.push((i, group));
+                    }
+                    i = stop + usize::from(!group && dot(&self.tokens[stop]));
+                    group = false;
+                    continue;
+                }
+                opens.push((i, group));
+                group = false;
+            } else if text == "," && opens.len() > floor {
+                group = true;
+            } else if dot(t) && opens.len() > floor {
+                loop {
+                    let (at, sibling) = opens.pop().unwrap();
+                    self.dots[at] = i;
+                    if !sibling {
+                        break;
+                    }
+                }
+                if opens.is_empty() {
+                    return true;
+                }
+                group = false;
+            }
+            i += 1;
+        }
+    }
+
+    fn from_tokens(mut tokens: Vec<Token>) -> Self {
         Self {
-            blocks: equations::Blocks::index(&tokens),
+            dots: vec![0; tokens.len()],
+            #[cfg(test)]
+            scanned: 0,
+            blocks: equations::Blocks::index(&mut tokens),
             bindings: crate::elab::Locals::default(),
             discovery: None,
             projection: 0,
@@ -562,7 +688,7 @@ impl Parser {
             at: 0,
             locals: Vec::new(),
             search: false,
-            query: false,
+            query: None,
             markers: None,
             written: HashSet::new(),
             rules: HashSet::new(),
@@ -624,12 +750,17 @@ impl Parser {
             ))
         }
     }
-    fn binder_dot(&mut self) -> Result<(), String> {
-        if self.peek() != "." || self.tokens[self.at].is_virtual() {
-            return Err("expected '.' after pi binders".into());
+    // A leading untyped brace group orders inferred parameters in
+    // a signature. A colon still introduces an ordinary implicit type.
+    pub fn ordered_end(tokens: &[Token], at: usize) -> Option<usize> {
+        if tokens.get(at)?.text != "{" {
+            return None;
         }
-        self.at += 1;
-        Ok(())
+        let mut i = at + 1;
+        while ident(&tokens.get(i)?.text) {
+            i += 1;
+        }
+        (tokens[i].text == "}" && tokens.get(i + 1)?.text == "->").then_some(i + 2)
     }
 
     /// Resolve an LF name in this source's scope before kernel lookup.
@@ -755,6 +886,16 @@ impl Parser {
                 let z = k.push(Node::Num(zero()));
                 return Ok(Self::op(k, "-", z, n));
             }
+            if let Some((head, _)) = &self.query {
+                if self.peek() == "public"
+                    && self.at != *head
+                    && (self.tokens[self.at].public_marker
+                        || self.has_argument(self.at + 1)
+                            && !k.declared(&self.resolved("public".into())?))
+                {
+                    return Err("public must precede a top-level query argument".into());
+                }
+            }
             if search_symbol(self.peek()) {
                 let name = self.peek().to_string();
                 self.at += 1;
@@ -862,19 +1003,10 @@ impl Parser {
         }
         tail
     }
-    fn precedence(&self) -> u8 {
-        match self.peek() {
-            "=" | "!=" | "<" | ">" | "<=" | ">=" => 1,
-            "+" | "-" => 3,
-            "*" | "/" | "%" => 5,
-            "**" => 7,
-            _ => 0,
-        }
-    }
     fn infix(&mut self, k: &mut Kernel, min: u8) -> Result<Id, String> {
         let mut left = self.app(k)?;
-        while self.search && self.precedence() >= min {
-            let prec = self.precedence();
+        while self.search && precedence(self.peek()) >= min {
+            let prec = precedence(self.peek());
             let op = self.peek().to_string();
             self.at += 1;
             let right = self.infix(k, if prec == 7 { prec } else { prec + 1 })?;
@@ -882,19 +1014,62 @@ impl Parser {
         }
         Ok(left)
     }
+    // Translate the marked application nodes to source positions before
+    // normalizing operands or inserting implicit arguments. A marker in an
+    // infix subexpression cannot be reassigned to another argument.
+    fn public_positions(
+        &self,
+        k: &mut Kernel,
+        mut term: Id,
+        mut marked: Vec<Id>,
+    ) -> Result<Vec<usize>, String> {
+        if marked.is_empty() {
+            return Ok(marked);
+        }
+        let mut positions = Vec::with_capacity(marked.len());
+        let mut count = 0;
+        while let Node::App(head, _) = k.node(term) {
+            k.tick()?;
+            if marked.last() == Some(&term) {
+                marked.pop();
+                positions.push(count);
+            }
+            count += 1;
+            term = head;
+        }
+        if !marked.is_empty() || !k.spelling(term).is_some_and(search_symbol) {
+            return Err("public must precede a top-level query argument".into());
+        }
+        positions.reverse();
+        for i in &mut positions {
+            *i = count - 1 - *i;
+        }
+        Ok(positions)
+    }
+
+    fn has_argument(&self, at: usize) -> bool {
+        let token = &self.tokens[at];
+        let text = token.text.as_str();
+        if token.is_virtual() || text == "where" || text == "+" {
+            return false;
+        }
+        !matches!(
+            text,
+            "" | "}" | "]" | "|" | ":" | "." | "," | ">" | ")" | "->" | "-o" | "&" | "=" | "=>"
+        ) && (!self.search || precedence(text) == 0)
+    }
+
     fn app(&mut self, k: &mut Kernel) -> Result<Id, String> {
         let mut f = self.atom(k)?;
-        while !matches!(
-            self.peek(),
-            "" | "}" | "]" | "|" | ":" | "." | "," | ">" | ")" | "->" | "-o" | "&" | "=" | "=>"
-        ) {
-            if self.peek() == "where" || self.tokens[self.at].is_virtual() {
-                break;
+        while self.has_argument(self.at) {
+            let public = self.query.is_some() && self.tokens[self.at].public_marker;
+            if public {
+                self.at += 1;
+                if !self.has_argument(self.at) || matches!(self.peek(), "public" | "{") {
+                    return Err("expected one explicit query argument after public".into());
+                }
             }
-            if self.peek() == "+" || self.search && self.precedence() > 0 {
-                break;
-            }
-            if (!self.search || self.query) && self.eat("{") {
+            if (!self.search || self.query.is_some()) && self.eat("{") {
                 let x = self.expr(k)?;
                 self.expect("}")?;
                 f = k.push(Node::App(f, x));
@@ -902,6 +1077,9 @@ impl Parser {
             } else {
                 let a = self.atom(k)?;
                 f = k.push(Node::App(f, a));
+                if public {
+                    self.query.as_mut().unwrap().1.push(f);
+                }
             }
         }
         Ok(f)
@@ -921,40 +1099,80 @@ impl Parser {
         }
         false
     }
+    // Only the start of an expression can introduce a binder. A
+    // parenthesized application or anonymous domain has no such colon.
+    fn binder_head(&mut self) -> Option<Telescope> {
+        if self.search {
+            return None;
+        }
+        if self.peek() == "{" {
+            return Some(Telescope::Open);
+        }
+        let paren = self.peek() == "(";
+        let mut i = self.at + usize::from(paren);
+        if self.tokens[i]
+            .text
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_digit)
+        {
+            i += 1;
+        }
+        let first = i;
+        while !self.tokens[i].is_virtual() && ident(&self.tokens[i].text) {
+            i += 1;
+        }
+        if i == first || self.tokens[i].text != ":" {
+            return None;
+        }
+        match (paren, self.closes(i)) {
+            (false, true) => Some(Telescope::Open),
+            (true, false) => Some(Telescope::Arrow),
+            _ => None,
+        }
+    }
+
     fn parameters(
         &mut self,
         k: &mut Kernel,
-        implicit: bool,
+        form: Telescope,
         pending: &mut Vec<PendingBinder>,
     ) -> Result<(), String> {
+        if form == Telescope::Arrow {
+            self.expect("(")?;
+        }
+        let mut first = true;
         loop {
-            self.expect(if implicit { "{" } else { "(" })?;
+            let implicit = form == Telescope::Open && self.eat("{");
             let q = if self.eat("0") {
                 Qty::Zero
             } else if self.eat("1") {
                 Qty::One
-            } else if self.peek() == "w" && self.tokens[self.at + 1].text != ":" {
+            } else if implicit {
+                if self.peek() != "w" || self.tokens[self.at + 1].text == ":" {
+                    return Err("expected quantity 0, 1 or w".to_string());
+                }
                 self.at += 1;
                 Qty::Many
-            } else if !implicit && ident(self.peek()) {
-                // A named object binder defaults to the grade of ->.
-                // In (w : nat), w itself is the parameter name.
+            } else if ident(self.peek()) {
                 Qty::Many
             } else {
-                return Err("expected quantity 0, 1 or w".to_string());
+                return Err("expected quantity 0, 1 or a binder name".to_string());
             };
-            let first = self.at;
-            let mut names = vec![self.name()?];
+            let mut names = vec![(self.at, self.name()?)];
             while ident(self.peek()) {
-                names.push(self.name()?);
+                names.push((self.at, self.name()?));
             }
             self.expect(":")?;
             let ty = self.expr(k)?;
-            self.expect(if implicit { "}" } else { ")" })?;
+            if implicit {
+                self.expect("}")?;
+                k.has_implicits = true;
+            }
             // The shared domain was parsed before any sibling was in scope.
-            for (i, name) in names.into_iter().enumerate() {
-                self.tokens[first + i].local = Some(first + i);
-                self.locals.push((name, Some(first + i)));
+            for (i, (at, name)) in names.into_iter().enumerate() {
+                self.tokens[at].local = Some(at);
+                self.locals.push((name, Some(at)));
                 let dom = k.weaken(ty, i)?;
                 pending.push(if implicit {
                     PendingBinder::Implicit(q, dom)
@@ -962,17 +1180,24 @@ impl Parser {
                     PendingBinder::Named(q, dom)
                 });
             }
-            if implicit || self.peek() != "(" {
+            if first && implicit && self.eat("->") {
+                return Ok(());
+            }
+            if !self.eat(",") {
                 break;
             }
+            first = false;
+            // Charge the same step as entering another named arrow.
+            k.tick()?;
         }
-        if implicit {
-            self.expect("->")?
+        if form == Telescope::Open {
+            if self.peek() != "." || self.tokens[self.at].is_virtual() {
+                return Err("expected '.' after binder groups".into());
+            }
+            self.at += 1;
         } else {
-            self.binder_dot()?
-        }
-        if implicit {
-            k.has_implicits = true;
+            self.expect(")")?;
+            self.expect("->")?;
         }
         Ok(())
     }
@@ -984,15 +1209,14 @@ impl Parser {
         let mut body = loop {
             k.tick()?;
             if !self.search && self.peek() == "let" && self.tokens[self.at + 1].starts_locals() {
-                break self.local_group(k, self.at)?;
+                break self.local_group(k, self.at, false)?;
             }
             let lambda = self.lambda_head();
-            if self.search && (self.peek() == "pi" || lambda) {
+            if self.search && lambda {
                 return Err("use a typed declaration for explicit LF binders".to_string());
             }
-            let implicit = !self.search && self.peek() == "{";
-            if implicit || self.eat("pi") {
-                self.parameters(k, implicit, &mut pending)?;
+            if let Some(form) = self.binder_head() {
+                self.parameters(k, form, &mut pending)?;
                 continue;
             }
             if lambda {
@@ -1193,13 +1417,13 @@ impl Parser {
         Ok(k.push(Node::App(f, handlers.unwrap())))
     }
     fn signature(&mut self, k: &mut Kernel) -> Result<Id, String> {
-        // A leading pi {X Y}. fixes the order of erased implicit
+        // A leading {X Y} -> fixes the order of erased implicit
         // parameters. Elaborate their domains from occurrences in the
         // signature, just as for free uppercase names.
         let mut listed = Vec::new();
         let mut seen = HashSet::new();
-        while self.peek() == "pi" && self.tokens[self.at + 1].text == "{" {
-            self.at += 2;
+        while Self::ordered_end(&self.tokens, self.at).is_some() {
+            self.at += 1;
             if self.peek() == "}" {
                 return Err("expected a name in inferred pi binder".into());
             }
@@ -1216,7 +1440,7 @@ impl Parser {
                 listed.push((k.symbol(name), site));
             }
             self.expect("}")?;
-            self.binder_dot()?;
+            self.expect("->")?;
         }
         let ordered = listed.len();
         self.free = Some(listed);
@@ -1284,6 +1508,9 @@ impl Parser {
         if self.at != first {
             return Err("bad declaration boundary".to_string());
         }
+        if self.tokens[first].public_marker {
+            self.at += 1;
+        }
         self.name()?;
         self.expect(":")?;
         self.inferred.clear();
@@ -1294,7 +1521,7 @@ impl Parser {
             return Ok(None);
         };
         self.markers = Some(Vec::new());
-        let raw = self.rhs(k, args)?;
+        let raw = self.rhs(k, args, false)?;
         self.expect(".")?;
         let end = self.tokens[self.at - 1].end;
         let markers = self.markers.take().unwrap();
@@ -1333,6 +1560,10 @@ impl Parser {
     ) -> Result<(String, Id), String> {
         let simple = matches!(syntax, Signature::Opaque);
         while self.peek() != "%synth" {
+            if self.tokens[self.at].public_marker && self.tokens[self.at + 1].text == "%synth" {
+                self.at += 1;
+                break;
+            }
             let data = declarations.is_some() && self.peek() == "%data";
             if !data && !ident(self.peek()) {
                 if simple {
@@ -1388,7 +1619,7 @@ impl Parser {
         self.bindings.clear();
         self.expect(name)?;
         self.expect("=")?;
-        let t = self.equation_body(k)?;
+        let t = self.equation_body(k, false)?;
         self.expect(".")?;
         let v = self.elaborate(k, t, Some(ty))?;
         k.check_closed(v, ty, true)?;
@@ -1434,9 +1665,9 @@ impl Parser {
     fn lower_search(&mut self, k: &mut Kernel) -> Result<(), String> {
         for (line, t, form) in self.pending_search.drain(..) {
             match form {
-                Search::Query { all } => self
+                Search::Query { all, public } => self
                     .program
-                    .query(k, t, all, &self.written, &self.scope)
+                    .marked_query(k, t, all, &self.written, &self.scope, public)
                     .map_err(|e| format!("query at line {line}: {e}"))?,
                 Search::Rule(name) => {
                     if !self.program.clause(k, t, line, &name, false)? {
@@ -1446,6 +1677,9 @@ impl Parser {
                     }
                 }
             }
+        }
+        if self.peek().is_empty() {
+            self.program.check_public_locals()?;
         }
         Ok(())
     }
@@ -1507,6 +1741,13 @@ impl Parser {
         self.inferred.clear();
         self.members.clear();
         let line = self.tokens[self.at].line;
+        let first = self.at;
+        if self.tokens[first].public_marker {
+            self.at += 1;
+            if self.peek() == "%synth" && !self.prefix.is_empty() {
+                return Err("imported files cannot request synthesis".into());
+            }
+        }
         if matches!(self.peek(), "%contra" | "%synth" | "%find") {
             let directive = self.at;
             self.at += 1;
@@ -1570,7 +1811,7 @@ impl Parser {
         }
 
         let search = matches!(self.peek(), "%rule" | "%query");
-        let report = self.declaration_body(k)?;
+        let report = self.declaration_body(k, first)?;
         if !search {
             self.check_heads(k)?;
         }
@@ -1692,7 +1933,7 @@ impl Parser {
         Ok(format!("%terminates {}", names.join(" ")))
     }
 
-    fn declaration_body(&mut self, k: &mut Kernel) -> Result<String, String> {
+    fn declaration_body(&mut self, k: &mut Kernel, first: usize) -> Result<String, String> {
         let line = self.tokens[self.at].line;
         if self.eat("%data") {
             return self.data(k);
@@ -1799,13 +2040,15 @@ impl Parser {
         if self.eat("%query") {
             let all = self.eat("all");
             self.search = true;
-            self.query = true;
+            self.query = Some((self.at, Vec::new()));
             let t = self.expr(k);
-            self.query = false;
+            let (_, marked) = self.query.take().unwrap();
             self.search = false;
             let t = t?;
             self.expect(".")?;
-            self.pending_search.push((line, t, Search::Query { all }));
+            let public = self.public_positions(k, t, marked)?;
+            self.pending_search
+                .push((line, t, Search::Query { all, public }));
             return Ok("query".to_string());
         }
         if self.eat("%rule") {
@@ -1873,7 +2116,7 @@ impl Parser {
             let a = self.signature(k)?;
             let sort = k.classify(a)?;
             let value = if let Some(args) = self.equation(site)? {
-                let v = self.rhs(k, args)?;
+                let v = self.rhs(k, args, true)?;
                 let v = self.elaborate(k, v, Some(a))?;
                 k.check_closed(v, a, sort != KIND)?;
                 Some(v)
@@ -1883,7 +2126,7 @@ impl Parser {
             (a, sort, value)
         } else {
             self.expect("=")?;
-            let v = self.equation_body(k)?;
+            let v = self.equation_body(k, true)?;
             let (v, family) = self.elaborate_with_kind(k, v, None)?;
             let (a, sort) = if let Some(kind) = family {
                 if !k.fixed_under(kind, 0) || k.classify(kind)? != KIND {
@@ -1907,7 +2150,29 @@ impl Parser {
             Arc::make_mut(&mut self.scope).insert(name, full.clone());
             full
         };
+        if self.publishes(first) && (value.is_none() || sort != TYPE) {
+            return Err("public requires an LF object implementation".into());
+        }
+        if !self.bindings.public.is_empty() && sort != KIND {
+            return Err("public local requires a type family".into());
+        }
         let id = k.declare(&name, a, value)?;
+        if !self.bindings.public.is_empty() {
+            let mut locals: Vec<_> = self
+                .bindings
+                .public
+                .values()
+                .map(|&site| {
+                    let t = &self.tokens[site];
+                    crate::frontend::PublicLocal {
+                        name: t.text.clone(),
+                        span: t.start..t.end,
+                    }
+                })
+                .collect();
+            locals.sort_unstable_by_key(|local| local.span.start);
+            self.program.public_locals.insert(name.clone(), locals);
+        }
         if sort == TYPE {
             self.register(k, &name, a, id, line)?;
         } else if let (Some(driver), Some(rhs)) = (self.discovery, value) {
@@ -2420,9 +2685,7 @@ impl Certificate<'_> {
                 Request::Find { bound, .. } => format!("find {name} {bound}"),
                 Request::Contrapose(c) => format!("contra {name} {}", g.root(k, c.forward)?),
             };
-            let goal = g.root(k, ty)?;
-            let evidence = g.root(k, term)?;
-            writeln!(g.text, "{kind} {goal} {evidence}").unwrap();
+            g.binding(k, &kind, ty, term)?;
         }
         self.total += 1;
         Ok(term)
@@ -2568,7 +2831,7 @@ mod tests {
                 format!("{word} = 0"),
                 format!("f : nat -> nat\nf {word} = 1"),
                 format!("f : nat -> nat = {word} => 1"),
-                format!("p : pi ({word} : nat). type"),
+                format!("p : ({word} : nat) -> type"),
                 format!("%query {word} 0"),
             ] {
                 assert!(
@@ -2583,11 +2846,333 @@ mod tests {
     }
 
     #[test]
+    fn named_domains_require_a_colon_and_arrow() -> Result<(), String> {
+        let source = "pi : nat = 2\n\
+            a : type\nf : a -> type\nx : a\n\
+            both : (f x : a) -> a = f x => f\n\
+            plain : f x -> a = h => x\n\
+            single : (f x) -> a = h => x\n\
+            dependent : (x : a) -> (1 y : f x) -> f x = x y => y\n\
+            %check both : a -> a -> a\n\
+            %check pi : nat\n\
+            %check plain : (f x) -> a\n\
+            p : nat -> nat -> type\nr : {Y X} -> p X Y\n\
+            %check r {2} {1} : p 1 2";
+        let mut k = Kernel::new(100_000);
+        Parser::new(source)?.run(&mut k, false)?;
+        for text in [
+            "old : pi (0 y : nat). nat",
+            "old : pi {Y X}. p X Y",
+            "bad : (f, x : a) -> a",
+            "bad : (x : a) -o a",
+            "bad : (x : a) (y : a) -> a",
+        ] {
+            assert!(Parser::new(text)?.run(&mut k, false).is_err(), "{text}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn binder_probe_commits_only_at_a_written_dot() -> Result<(), String> {
+        let mut k = Kernel::new(200_000);
+        let source = "%use foundation\n\
+            choose : 0 a : type, x y : a, p : eq a x y. a = a x y p => x\n\
+            %check choose : (0 a : type, x y : a, p : eq a x y) -> a\n\
+            %check choose nat 1 1 (refl nat 1) : nat\n\
+            dup : x : nat. nat = x => add x x\n\
+            %check dup : n : nat. nat\n\
+            %check n => n : n : nat. nat\n\
+            %check 0 n : nat. lt n 8 : type\n\
+            %check (0 n : nat. lt n 8) : type\n\
+            apply : 0 a : type, f : x : a. a, y : a. a = a f y => f y\n\
+            %check apply : (0 a : type, f : (x : a. a), y : a) -> a\n\
+            %check apply nat dup : y : nat. nat\n\
+            %check let f : x : nat. nat = x => x in f : n : nat. nat\n\
+            %check <dup, dup> : (n : nat. nat) & ((n : nat) -> nat)";
+        Parser::new(source)?.run(&mut k, false)?;
+        for bad in [
+            "a : x : nat\nb : nat",
+            "a : x : nat. nat. b : nat",
+            "a : x : nat, . nat",
+            "a : x : nat.",
+            "a : (x : nat). nat",
+        ] {
+            assert!(Parser::new(bad)?.run(&mut k, false).is_err(), "{bad}");
+        }
+        let graph = |ty: &str| -> Result<String, String> {
+            let mut k = Kernel::new(10_000);
+            Parser::new(&format!("proj : {ty} = x y => x"))?.run(&mut k, false)?;
+            k.core_text("proj")
+        };
+        assert_eq!(
+            graph("1 x : nat, y : nat. nat")?,
+            graph("(1 x : nat, y : nat) -> nat")?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn nested_probe_remembers_both_outcomes() -> Result<(), String> {
+        // Stress just the token probe, independently of the LF depth limit.
+        let n = 1024;
+        for text in [
+            format!("%check f x : {}nat{}", "u : ".repeat(n), ". nat".repeat(n)),
+            format!("%check f x : {}z : nat. nat", "u : nat, ".repeat(n)),
+            format!("%check f x : {}nat", "u : ".repeat(n)),
+        ] {
+            let mut p = Parser::new(&text)?;
+            let colons: Vec<_> = p
+                .tokens
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.text == ":")
+                .map(|(i, _)| i)
+                .collect();
+            assert!(!p.closes(colons[0]));
+            let scanned = p.scanned;
+            let paired = text.contains('.');
+            for &i in colons[1..].iter().rev() {
+                assert_eq!(p.closes(i), paired);
+            }
+            assert!(scanned <= p.tokens.len());
+            assert_eq!(p.scanned, scanned);
+            assert_eq!(p.at, 0);
+            assert!(p.tokens.iter().all(|t| t.local.is_none()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn inferred_prefix_uses_the_same_telescope_scope() -> Result<(), String> {
+        for (source, name, expected, body) in [
+            (
+                "p : nat -> nat -> type\nordered : {Y X} -> p X Y",
+                "ordered",
+                "{0 Y X : nat}. ",
+                "p X Y",
+            ),
+            (
+                "vec : nat -> type\np : 0 n : nat. vec n -> vec n -> type\nboth : p N V W",
+                "both",
+                "{0 N : nat}, {0 V W : (vec N)}. ",
+                "p N V W",
+            ),
+        ] {
+            let mut k = Kernel::new(100_000);
+            let mut parser = Parser::new(source)?;
+            parser.run(&mut k, false)?;
+            let (prefix, domains) = k.inferred_prefix(
+                parser
+                    .inferred
+                    .iter()
+                    .map(|&(site, ty)| (parser.tokens[site].text.as_str(), ty)),
+                64,
+            );
+            assert_eq!(prefix, expected);
+            assert_eq!(domains.len(), parser.inferred.len());
+            Parser::new(&format!("%check {name} : {prefix}{body}"))?.run(&mut k, false)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_telescopes_preserve_visibility_and_application_braces() -> Result<(), String> {
+        let mut k = Kernel::new(200_000);
+        let source = "%use foundation\n\
+            id : {0 a : type}, x : a. a = a x => x\n\
+            %check id : {0 a : type}. a -> a\n\
+            %check id : {0 a : type} -> a -> a\n\
+            pick : {0 a : type}, x y : a, p : eq a x y. a = a x y p => x\n\
+            %check pick : {0 a : type} -> (x y : a, p : eq a x y) -> a\n\
+            %check pick 1 1 (refl nat 1) : nat\n\
+            use : {0 a : type}, f : ({0 b : type}, x : b. b), v : a. a = a f v => f {a} v\n\
+            %check use {nat} id 3 : nat\n\
+            family : {0 i : nat}. type\n\
+            same : h : family {2}. family {2} = h => h\n\
+            mix : x : nat, {0 i : nat}, h : lt x i. nat = x i h => x\n\
+            %check mix 1 {2} decide : nat\n\
+            alt : {0 a : type}, {w x y : a}. a = a x y => x\n\
+            %check alt {nat} {3} {4} : nat";
+        Parser::new(source)?.run(&mut k, false)?;
+        for (name, part) in [
+            ("id", "{0 x0 : type}, x : x0. x0"),
+            ("pick", "{0 x0 : type}, x y : x0, p :"),
+            ("use", "f : ({0 x1 : type}, x : x1. x1)"),
+            ("same", "family {2}"),
+            ("mix", "x : nat, {0 x1 : nat}, h :"),
+            ("alt", "{0 x0 : type}, {w x1 x2 : x0}. x0"),
+        ] {
+            let ty = k.constant_type(k.lookup(name)?);
+            let text = k.pretty(ty, &mut Vec::new(), 64);
+            assert!(
+                !text.starts_with('(') && text.contains(part),
+                "{name}: {text}"
+            );
+            Parser::new(&format!("%check {name} : {text}"))?.run(&mut k, false)?;
+        }
+        for bad in [
+            "bad : {n : nat}. nat",
+            "bad : {0 a : type}, x : a -> a",
+            "bad : x : nat, {0 y : nat} -> nat",
+            "bad : {Y X}. family {Y}",
+        ] {
+            assert!(Parser::new(bad)?.run(&mut k, false).is_err(), "{bad}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn telescope_domains_are_scoped_per_group() -> Result<(), String> {
+        let mut k = Kernel::new(200_000);
+        let source = "%use foundation\n\
+            example : (0 P : {0 t : type} -> (0 x y : t, 0 p : eq t x y) -> type) ->\n  \
+              (0 a : type, x y : a, p : eq a x y) -> P x y p\n\
+            choose : (0 a : type, x y : a, p : eq a x y) -> a = a x y p => x\n\
+            %check choose : (0 a : type) -> (x : a) -> (y : a) -> (p : eq a x y) -> a\n\
+            %check choose nat 1 1 (refl nat 1) : nat\n\
+            distinct : (0 a b : type, x : a, y : b) -> a\n\
+            split : (0 a : type, 1 x : a, y : a) -> a = a x y => x\n\
+            nested : (0 a : type, h : (u : a, v : a) -> a, t : a) -> a -o a\n\
+            two : (0 n : nat) -> (x : lt 0 n) -> (y : lt 0 n) -> nat";
+        Parser::new(source)?.run(&mut k, false)?;
+        for (name, expected) in [
+            ("example", "x y : a, p :"),
+            ("choose", "0 a : type, x y : a, p :"),
+            // Both domains use #1, which denotes a different variable
+            // under the additional binder.
+            ("distinct", "0 a b : type, x : a, y : b"),
+            ("split", "0 a : type, 1 x : a, y : a"),
+            ("nested", "h : (u v : a. a), t : a"),
+            ("two", "0 n : nat, x y :"),
+        ] {
+            let ty = k.constant_type(k.lookup(name)?);
+            let text = k.pretty(ty, &mut Vec::new(), 64);
+            assert!(text.contains(expected), "{name}: {text}");
+            Parser::new(&format!("%check {name} : {text}"))?
+                .run(&mut k, false)
+                .map_err(|error| format!("{name}: {text}: {error}"))?;
+        }
+        for text in [
+            "bad : (0 a : type, x : a,) -> a",
+            "bad : (x y : a, 0 a : type) -> a",
+            "bad : (0 a : type, 1 x : a, y : a) -> a = a x y => y",
+            "bad : (x : nat, y : nat) -o nat",
+            "bad : pi (0 a : type, x : a). a",
+        ] {
+            assert!(Parser::new(text)?.run(&mut k, false).is_err(), "{text}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_pi_binds_w_in_every_group() -> Result<(), String> {
+        let mut k = Kernel::new(100_000);
+        let source = "both : (w rho : nat) -> nat = w rho => add w rho\n\
+            %check both : nat -> nat -> nat\n\
+            next : (x : nat) -> (w rho : nat) -> nat = x w rho => add x (add w rho)\n\
+            %check next : nat -> nat -> nat -> nat\n\
+            bounds : (0 w rho : nat) -> (1 x : nat) -> lt w rho\n\
+            brace : {w x : nat} -> nat\n\
+            %block b : block {w x : nat}";
+        Parser::new(source)?.run(&mut k, false)?;
+        for name in ["both", "next", "bounds", "brace"] {
+            let ty = k.constant_type(k.lookup(name)?);
+            let text = k.pretty(ty, &mut Vec::new(), 64);
+            let printed = Parser::new(&text)?.expr(&mut k)?;
+            assert!(k.equal(ty, printed)?, "{text}");
+        }
+        let ty = k.constant_type(k.lookup("both")?);
+        assert_eq!(k.render(ty, 64), "_ _ : nat. nat");
+        assert!(Parser::new("bad : (w rho : nat) -> nat = rho => rho")?
+            .run(&mut k, false)
+            .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn public_marks_preserve_query_slots_and_proofs() -> Result<(), String> {
+        let head = "pair : nat -> nat -> type\nyes : pair 4 4\n";
+        let source = format!(
+            "{head}%query pair public (X*X) (X*X)\n\
+            %query all pair Y public Y\n%query pair public 4 public 4\n%query pair 4 4"
+        );
+        let marked = read_public(&source)?;
+        let plain = read_public(&source.replace("public ", ""))?;
+        for (i, positions) in [&[0][..], &[1], &[0, 1], &[]].iter().enumerate() {
+            let (q, p) = (&marked.queries[i], &plain.queries[i]);
+            assert_eq!(q.public_positions(), *positions);
+            assert!(p.public_positions().is_empty());
+            assert!(q.root == p.root && q.nodes == p.nodes && q.setup == p.setup);
+            assert!(q.pattern() == p.pattern() && q.all == p.all);
+        }
+        let modules = Modules::default();
+        let marked = format!("{head}%query pair public X X");
+        let plain = format!("{head}%query pair X X");
+        let proof = "%check yes : pair 4 4";
+        let graph = compile_proof(&modules, &plain, proof, 100_000)?;
+        assert_eq!(compile_proof(&modules, &marked, proof, 100_000)?, graph);
+        assert_eq!(replay(&modules, &marked, &graph, 100_000)?, 1);
+        Ok(())
+    }
+
+    fn read_public(src: &str) -> Result<Program, String> {
+        let mut parser = Parser::new(src)?;
+        parser.run(&mut Kernel::new(100_000), false)?;
+        Ok(parser.into_program().0)
+    }
+
+    #[test]
+    fn public_is_contextual_and_requires_one_argument() -> Result<(), String> {
+        let source = "public : nat -> type\nyes : public 4\n%query public public X";
+        let mut parser = Parser::new(source)?;
+        let roles = parser
+            .tokens
+            .iter()
+            .filter(|t| t.text == "public")
+            .map(Token::is_contextual_keyword)
+            .collect::<Vec<_>>();
+        assert_eq!(roles, [false, false, false, true]);
+        parser.run(&mut Kernel::new(100_000), false)?;
+        assert_eq!(parser.program.queries[0].public_positions(), [0]);
+        for ordinary in [
+            "public : nat = 1\n%query X = public",
+            "%query X = public\npublic : nat = 1",
+            "%rule ok : p (tag public)\n%query p (tag public)",
+        ] {
+            assert!(read_public(ordinary)?.queries[0]
+                .public_positions()
+                .is_empty());
+        }
+        let source = "p : {0 i : nat} -> nat -> type\nyes : p {1} 2\n";
+        let p = read_public(&format!(
+            "{source}%query p public X\n%query p {{1}} public Y"
+        ))?;
+        assert_eq!(p.queries[0].public_positions(), [0]);
+        assert_eq!(p.queries[1].public_positions(), [1]);
+        let named = read_public(&format!("{source}public : nat\n%query p (public) X"))?;
+        assert!(named.queries[0].public_positions().is_empty());
+        for tail in [
+            "%query p public",
+            "%query p public public X",
+            "%query p (public X)",
+            "%query p (add public X 1)",
+            "%query p public {1} X",
+            "%query p public 1 X",
+            "%query p public X + 1",
+            "%query p public X Y Z",
+            "public : nat\n%query p public X",
+        ] {
+            assert!(read_public(&format!("{source}{tail}")).is_err(), "{tail}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn long_dependent_telescope() {
         // The shared domain of a and b consumes one expression. The
         // implicit field and each arrow move a one more level out.
         let n = 2048;
-        let src = format!("pi (0 a b : type). {{0 x : a}} -> {}a", "a -o ".repeat(n));
+        let src = format!("(0 a b : type) -> {{0 x : a}} -> {}a", "a -o ".repeat(n));
         let mut parser = Parser::new(&src).unwrap();
         let mut k = Kernel::new(n + 5);
         let mut t = parser.expr(&mut k).unwrap();

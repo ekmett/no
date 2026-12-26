@@ -47,6 +47,11 @@ def prove(mode, bits, source, plan, record, *, crt=False):
             proof.write_bytes(batch[:first])
         else:
             verify(width="16", reject=True)
+            # The proof is valid for this base plan, but supplying no
+            # public case must fail once the square is marked.
+            marked = source.read_text().replace("(X*X)", "public (X*X)")
+            (folder / "source").write_text(marked)
+            verify(reject=True)
             (folder / "source").write_text(source.read_text().replace("X*X", "X*Y"))
             verify(reject=True)
             (folder / "source").write_bytes(source.read_bytes())

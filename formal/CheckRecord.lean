@@ -36,15 +36,114 @@ import SignedAir
   let source := "p : nat -> type\np " ++ name ++ " = lt " ++ name ++ " 2\n%query p _"
   (No.SourceText.parse source).isNone && (No.SignedText.Application.parse source).isNone &&
     (No.EventText.header (name ++ " : nat\n%synth ask : nat")).isNone &&
-    (No.FindText.query ("%find answer through 3 : not (pi (" ++ name ++
-      " : nat). lt " ++ name ++ " 2)")).isNone
+    (No.FindText.query ("%find answer through 3 : not ((" ++ name ++
+      " : nat) -> lt " ++ name ++ " 2)")).isNone
 
 #guard
-  let src := "%find answer through 3 : not (pi (n : nat). lt n 2)"
+  let src := "%find answer through 3 : not ((n : nat) -> lt n 2)"
   let witness := "answer = counter 2 decide"
   No.FindText.validate src witness && !No.FindText.validate (src ++ ".") witness &&
     !No.FindText.validate src (witness ++ ".") &&
-    (No.FindText.query "%find answer through 3 : not (pi (n : nat) lt n 2)").isNone
+    (No.FindText.query "%find answer through 3 : not ((n : nat) lt n 2)").isNone
+
+-- A later group reads the preceding index. Ungraded names return to
+-- unrestricted usage after a linear field. Both readers agree on
+-- the dependent domains and the four binder slots.
+#guard Id.run do
+  let read := fun ty => No.EventText.subjectHeader ("p : nat -> nat -> type\n%synth goal : " ++ ty)
+  let ty := "(0 n : nat, 1 a : p n n, w x : nat) -> p n x"
+  let some h := read ty | return false
+  let some c := read "(0 n : nat) -> (1 a : p n n) -> (w x : nat) -> p n x" | return false
+  let some table := No.EventText.Subject.dictionary h [] | return false
+  let some (row,[]) := No.EventText.Subject.declaration h table []
+    (No.LFSyntax.tokens ("goal : " ++ ty)) | return false
+  return decide (h.target = c.target ∧ row.ty = h.target.dataRaw ∧
+    row.binders = List.replicate 4 "pi" ∧
+    h.target = .arr true .zero (.atom 0) (.arr true .one
+      (.natArg (.natArg (.head 0) (.var 0)) (.var 0))
+      (.arr true .many (.atom 0) (.arr true .many (.atom 0)
+        (.natArg (.natArg (.head 0) (.var 3)) (.var 0))))))
+
+-- Type parameters and nested function domains use the same commas.
+#guard Id.run do
+  let read := fun ty => No.EventText.header ("%synth goal : " ++ ty)
+  let some h := read "(0 a : type, x y : a, f : (u : a, 1 v : a) -> a) -> a" | return false
+  let some c := read "(0 a : type) -> (x y : a) -> (f : (u : a) -> (1 v : a) -> a) -> a"
+    | return false
+  return decide (h.target = c.target) &&
+    ["(x : nat,) -> nat","(x : nat,, y : nat) -> nat","(x : nat, y) -> nat",
+     "(x : nat, nat -> nat) -> nat","{0 x : nat, 0 y : nat} -> nat"].all
+      (fun ty => (read ty).isNone)
+
+-- An order-only prefix belongs to a declaration. Typed braces and
+-- anonymous arrows keep their distinct visibility and grade.
+#guard Id.run do
+  let read := fun ty => No.EventText.header ("pi : " ++ ty ++ "\n%synth goal : (nat -> nat) -o nat")
+  let some h := read "{Y X} -> X -o Y" | return false
+  let some b := read "{0 Y X : type} -> X -o Y" | return false
+  let some c := read "X -o Y" | return false
+  return decide (h.objects = b.objects ∧ h.objects ≠ c.objects ∧
+    h.target = .arr false .one (.arr false .many (.atom 0) (.atom 0)) (.atom 0)) &&
+    ["(w, x : nat) -> nat","(1 x : nat) -o nat","(x : nat) (y : nat) -> nat",
+      "(x : nat). nat","pi (x : nat). nat","pi {Y X}. X -o Y"].all (fun bad => (read bad).isNone)
+
+-- %find accepts one natural binder. A group of two is outside this fragment.
+#guard
+  let read := fun name => No.FindText.query
+    ("%find answer through 3 : not ((" ++ name ++ " : nat) -> lt w 2)")
+  (read "w").any (fun q => decide (q.grade = .many)) &&
+    (read "0 w").any (fun q => decide (q.grade = .zero)) &&
+    (read "1 w").any (fun q => decide (q.grade = .one)) && (read "w x").isNone
+
+-- A written period belongs to a binder. A declaration break never
+-- supplies one, and the annotation colon does not claim a nested dot.
+#guard
+  let paired := fun source => (No.LFSyntax.namedBinder (No.LFSyntax.tokens source)).isSome
+  paired "f : A -> B. C f" && paired "x : p {n}. B" &&
+    !paired "f : A -> B" && !paired "f : x : A. B x" &&
+    !paired "f : A # .\ng : B. C g" && !paired "f : (x : A. B x)" &&
+    !paired "f : {0 x : A}. B x"
+
+#guard
+  let read := fun ty => No.FindText.validate
+    ("%find answer through 3 : not (" ++ ty ++ ")") "answer = counter 2 decide"
+  read "x : nat. lt x 2" && read "(x : nat) -> lt x 2" && read "x : (nat). lt x 2" &&
+    ["x : nat lt x 2", "x : nat, y : nat. lt x 2", "x : nat.. lt x 2",
+      "x : nat # .\n  lt x 2", "x : nat. lt x 2."].all (fun bad => !read bad)
+
+-- Both the constructor reader and the suffix reader must agree on
+-- the implicit natural and on indices shared by later named groups.
+#guard Id.run do
+  let read := fun ty => No.EventText.subjectHeader ("p : nat -> nat -> type\n%synth goal : " ++ ty)
+  let ty := "0 n : nat, {0 m : nat}, 1 a : p n m, w x : nat. p n x"
+  let some h := read ty | return false
+  let some c := read "(0 n : nat) -> {0 m : nat} -> (1 a : p n m, w x : nat) -> p n x"
+    | return false
+  let some table := No.EventText.Subject.dictionary h [] | return false
+  let some (row,[]) := No.EventText.Subject.declaration h table []
+    (No.LFSyntax.tokens ("goal : " ++ ty)) | return false
+  return decide (h.target = c.target ∧ row.ty = h.target.dataRaw ∧
+    row.binders = ["pi","implicit","pi","pi","pi"])
+
+-- A grouped open product retains its own scope, including when the
+-- outer domain is also a product. Explicit parentheses are optional
+-- around the inner domain in the open spelling.
+#guard Id.run do
+  let read := fun ty => (No.EventText.header ("%synth goal : " ++ ty)).map (·.target)
+  let same := fun a b => (read a).isSome && decide (read a = read b)
+  return same "0 a : type, x y : a, f : a -> a. a" "(0 a : type, x y : a, f : (a -> a)) -> a" &&
+    same "{0 a : type}, x y : a. a" "{0 a : type} -> (x y : a) -> a" &&
+    same "{0 a : type}. a -> a" "{0 a : type} -> a -> a" &&
+    same "f : x : nat, 1 y : nat. nat, z : nat. nat"
+      "(f : (x : nat, 1 y : nat) -> nat, z : nat) -> nat" &&
+    same "f : (x : nat. nat). nat" "(f : x : nat. nat) -> nat" &&
+    same "(f : {0 a : type}. a -> a) -> nat" "f : ({0 a : type} -> a -> a). nat" &&
+    same "(x : nat. nat) -> nat" "((x : nat) -> nat) -> nat" &&
+    same "0 p : (nat -> type), n : nat. p n" "(0 p : nat -> type, n : nat) -> p n" &&
+    ["x : nat, . nat","x : nat,, y : nat. nat","x : nat. nat.",
+      "x : nat, {0 y : nat} -> nat", "(x : nat, {0 y : nat}) -> nat",
+      "({0 y : nat}, x : nat) -> nat", "{0 x : nat}, (y : nat) -> nat",
+      "x : nat -> nat", "(x : nat). nat", "x : nat\n. nat"].all (fun ty => (read ty).isNone)
 
 private def isFlag (s : String) := s.startsWith "-"
 

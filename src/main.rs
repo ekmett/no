@@ -35,6 +35,7 @@ fn help() {
     );
     println!("no (--coverage|--output-coverage) FAMILY FILE    Export coverage matrices for Lean");
     println!("no --schedule FAMILY FILE    Export the indexed rule schedule for Lean");
+    println!("no --publish SIGNATURE.no ENTRY.no    Export public implementations for replay");
     println!("no --core NAME FILE    Export an explicit LF definition for Lean");
     println!("no --lsp   Run the language server over stdio");
     println!(
@@ -59,7 +60,7 @@ fn help() {
         replay_cli::USAGE
     );
     println!("square : nat -> nat -> type");
-    println!("sq : pi (0 x : nat). square x (mul x x)");
+    println!("sq : (0 x : nat) -> square x (mul x x)");
     println!("%query square _ 144");
 }
 
@@ -116,6 +117,12 @@ fn run() -> Result<(), String> {
         Action::Short(export) => {
             let (mut parser, mut k) = prepared(budget)?;
             discovery::short_problem(&mut parser, &mut k, export)?
+        }
+        Action::Publish(file) => {
+            let signature = read(&file)?;
+            let verifier = lf_parse::Modules::load(&file, &signature)?;
+            let (parser, k) = prepared(budget)?;
+            parser.publish(k, &verifier, &signature, budget)?
         }
         Action::Lf(export, name) => {
             let (mut parser, mut k) = prepared(budget)?;

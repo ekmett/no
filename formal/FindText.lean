@@ -58,20 +58,13 @@ end
 def formula (binders : Slots) := formulaWith binders.contains (ix binders)
 
 def query (src : String) : Option Query := do
-  let "%find" :: name :: "through" :: limit :: ":" :: "not" :: "(" :: "pi" ::
-      "(" :: fields := tokens src | failure
-  let (grade, binder, rest) ← match fields with
-    | x :: ":" :: "nat" :: ")" :: "." :: rest => some ("w",x,rest)
-    | q :: x :: ":" :: "nat" :: ")" :: "." :: rest => some (q,x,rest)
-    | _ => none
-  guard (constantName name && identifier binder)
+  let "%find" :: name :: "through" :: limit :: ":" :: "not" :: "(" :: fields :=
+    tokens src | failure
+  let (stop,q,[binder],domain) ← namedBinder fields | failure
+  let rest ← stop.close (← natDomain domain)
+  guard (constantName name)
   let bound ← limit.toNat?
   guard (bound < 2^64)
-  let q : Kernel.Grade ← match grade with
-    | "0" => some .zero
-    | "1" => some .one
-    | "w" => some .many
-    | _ => none
   let (body,[")",";"]) ← formula (positions [binder]) (rest.length*3+4) rest | failure
   return ⟨name,q,body,bound⟩
 

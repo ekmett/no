@@ -27,8 +27,8 @@ private def casesAt (j : Nat) : List Ty :=
     .lt (.mul big x) (.mul big k), .neg (.ne (.mul x k) (.lit 0)) ]
 
 def main : IO Unit := do
-  let grades : List (No.Kernel.Grade × String) := [(.zero,"0"), (.one,"1"), (.many,"w")]
-  for (q,grade) in grades do
+  let grades : List (No.Kernel.Grade × String) := [(.zero,"0 n"), (.one,"1 n"), (.many,"n")]
+  for (q,binder) in grades do
     for bound in [0,7,16] do
       for j in [0,1,7,8,16,19] do
         for body in casesAt j do
@@ -40,4 +40,4 @@ def main : IO Unit := do
               unless verify [] (.neg (.pi q body)) (.counter q (.lit n) .decide) do
                 throw (IO.userError "unverified counterexample")
               pure (toString n)
-          IO.println s!"{answer}\t%find answer through {bound} : not (pi ({grade} n : nat). {render body})"
+          IO.println s!"{answer}\t%find answer through {bound} : not ({binder} : nat. {render body})"

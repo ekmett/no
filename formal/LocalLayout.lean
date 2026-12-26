@@ -9,6 +9,7 @@ structure Binding where
   args : List String
   body : List String
   typed : Bool := false
+  published : Bool := false
   deriving DecidableEq, Repr
 
 structure Body where
@@ -159,20 +160,27 @@ private def typedBody (name : String) (xs : List String) :
 -- Called immediately after either keyword. Leave the 'in' on the
 -- input for the let reader. The semantic pass processes every binding,
 -- including unused definitions and forward references.
-def group (xs : List String) : Option (List Binding × List String) := do
+def group (xs : List String) (trailing := false) : Option (List Binding × List String) := do
   let mut rest := xs
   let mut names : Std.HashSet String := {}
   let mut defs := #[]
   for _ in xs do
-    let name :: sep :: tail := rest | failure
+    -- The modifier applies only to the leading declaration. A local
+    -- actually named public can still be written as public = rhs.
+    let marked := match rest with
+      | "public" :: name :: _ => identifier name
+      | _ => false
+    guard (!marked || trailing)
+    let name :: sep :: tail := (if marked then rest.tail else rest) | failure
     guard (identifier name && name.front.isLower && !names.contains name)
     names := names.insert name
     let (args,rhs) ← match sep with
       | ":" => typedBody name tail
       | "=" => some ([],tail)
       | _ => none
+    guard (!marked || args.isEmpty)
     let (value,";" :: more) ← sectionOf rhs | failure
-    defs := defs.push {name,args,body := value,typed := sep == ":" : Binding}
+    defs := defs.push {name,args,body := value,typed := sep == ":",published := marked : Binding}
     if let "<close>" :: after := more then return (defs.toList,after)
     rest := more
   failure
@@ -181,7 +189,7 @@ def group (xs : List String) : Option (List Binding × List String) := do
 -- belongs to the equation, outside any explicit RHS lambdas.
 private def trailing (tail : List String) : Option (List Binding × List String) :=
   match tail with
-  | "where" :: more => group more
+  | "where" :: more => group more true
   | _ => some ([],tail)
 
 def body (xs : List String) : Option Body := do
@@ -197,7 +205,7 @@ theorem body_exact {xs b} (ok : body xs = some b) :
     b.goal.head? = some "%query" ∧ b.goal.getLast? = some ";" ∧
     ((b.bindings = [] ∧ xs = b.main ++ ";" :: b.goal) ∨
       ∃ tail, xs = b.main ++ "where" :: tail ∧
-        group tail = some (b.bindings,";" :: b.goal)) := by
+        group tail true = some (b.bindings,";" :: b.goal)) := by
   obtain ⟨⟨main,tail⟩,seg,more⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨⟨defs,rest⟩,decls,more⟩ := Option.bind_eq_some_iff.mp more
   dsimp only at more
@@ -232,9 +240,9 @@ p x = let t = f x 1 in lt t maximum
   return parts.main == ["let","t","=","f","x","1",";","<close>","in","lt","t","maximum"] &&
     parts.goal == ["%query","p","_",";"] &&
     parts.bindings == [
-      ⟨"maximum",[],["let","n","=","2",";","<close>","in","add","n","n"],true⟩,
-      ⟨"f",["a","b"],["add","a","b"],true⟩,
-      ⟨"offset",[],["1"],false⟩]
+      ⟨"maximum",[],["let","n","=","2",";","<close>","in","add","n","n"],true,false⟩,
+      ⟨"f",["a","b"],["add","a","b"],true,false⟩,
+      ⟨"offset",[],["1"],false,false⟩]
 
 #guard ["let x = 1", "let\nx = 1 in x", "let x = 1\n  y = 2 in y",
         "let (x = 1 in x)", "let x = (1 in x)", "let x = 1; in x",

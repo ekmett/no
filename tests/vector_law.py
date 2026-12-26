@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory() as tmp:
     answer = check(stock)
     direct = cases[-1]
     original = stock.read_text()
-    check(original.replace("(w m :", "(1 m :").replace("(w n :", "(1 n :"))
+    check(original.replace(", m :", ", 1 m :").replace("replicate : n :", "replicate : 1 n :"))
 
     # The motive binder in fold hides this unused global type.
     check("p : type\n" + original, proof=answer)
@@ -56,11 +56,11 @@ with tempfile.TemporaryDirectory() as tmp:
     vec = re.search(r"%data vec\b[^\n]*(?:\n[ \t]+[^\n]+)+", (stock.parent / "data.no").read_text())[0]
     library = original[original.index("replicate :"):]
     check(vec + "\n" + library)
-    check(vec.replace("cons :", "cons : pi {N A}.") + "\n" + library)
+    check(vec.replace("cons :", "cons : {N A} ->") + "\n" + library)
 
     # The erased length can occur between types. Keep the order among
     # the three type arguments, which selects inputs and output.
-    shuffled = re.sub(r"zipWith :[^\n]*(?:\n[ \t]+[^\n]+)*", "zipWith : pi {A N}. (A -o B -o C) -> "
+    shuffled = re.sub(r"zipWith :[^\n]*(?:\n[ \t]+[^\n]+)*", "zipWith : {A N} -> (A -o B -o C) -> "
                       "vec N A -o vec N B -o vec N C", library, count=1)
     check(vec + "\n" + shuffled)
 

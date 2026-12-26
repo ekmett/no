@@ -2,22 +2,22 @@
 %open Caller
 %use foundation
 
-stuck : pi (1 c : code) (0 rho : env) (0 h : history).
+stuck : 1 c : code, 0 rho : env, 0 h : history.
     eq state (machine rho c (underflow h)) (underflow h) =
   c rho h => code_ind (t => eq state (machine rho t (underflow h)) (underflow h)) c
     <refl state (underflow h), <n k ih => ih, <i k ih => ih, k ih => ih>>>
 
 # Push the value, extend the history, and resume k.
 correct : reading -> effect -> block -> type = f t c =>
-  pi (0 rho : env) (0 k : code) (0 s : stack) (0 h : history).
+  0 rho : env, 0 k : code, 0 s : stack, 0 h : history.
     eq state (run rho (c k) s h) (run rho k (push (f rho) s) (t h))
 
-literal : pi (0 n : nat). correct (constant n) quiet (lit n) =
+literal : 0 n : nat. correct (constant n) quiet (lit n) =
   n rho k s h => refl state (run rho k (push n s) h)
-variable : pi (0 i : nat). correct (fetch i) (record i) (load i) =
+variable : 0 i : nat. correct (fetch i) (record i) (load i) =
   i rho k s h => refl state (run rho k (push (rho i) s) (snoc h i))
 
-sum : pi (0 f g : reading) (0 t u : effect) (0 x y : block).
+sum : 0 f g : reading, 0 t u : effect, 0 x y : block.
   correct f t x -o correct g u y -o correct (total f g) (sequence t u) (plus x y) =
   f g t u x y hx hy rho k s h =>
     trans state (run rho (plus x y k) s h)
@@ -25,14 +25,14 @@ sum : pi (0 f g : reading) (0 t u : effect) (0 x y : block).
       (run rho k (push (total f g rho) s) (u (t h)))
       (hx rho (y (add_op k)) s h) (hy rho (add_op k) (push (f rho) s) (t h))
 
-compilerOK : pi (1 e : expr). correct (denote e) (reads e) (compile e) =
+compilerOK : 1 e : expr. correct (denote e) (reads e) (compile e) =
   e => expr_ind (z => correct (denote z) (reads z) (compile z)) e
     <n => literal n, <i => variable i,
      x y => sum (denote x) (denote y) (reads x) (reads y) (compile x) (compile y)>>
 
 # An immediate addition after a singleton result faults. Later loads
 # cannot change the history accumulated by the expression.
-faultAfter : pi (1 e : expr) (1 k : code) (0 rho : env) (0 h : history).
+faultAfter : 1 e : expr, 1 k : code, 0 rho : env, 0 h : history.
     eq state (run rho (compile e (add_op k)) empty h) (underflow (reads e h)) =
   e k rho h => trans state (run rho (compile e (add_op k)) empty h)
     (machine rho k (underflow (reads e h))) (underflow (reads e h))
@@ -41,8 +41,8 @@ faultAfter : pi (1 e : expr) (1 k : code) (0 rho : env) (0 h : history).
 # Transport a successful execution in either direction.
 exec : env -> code -> stack -> history -> stack -> history -> type =
   rho c s h r a => eq state (run rho c s h) (ready r a)
-simulation : pi (0 f : reading) (0 t : effect) (0 c : block). correct f t c -o
-  pi (0 rho : env) (0 k : code) (0 s : stack) (0 h : history) (0 r : stack) (0 a : history).
+simulation : 0 f : reading, 0 t : effect, 0 c : block. correct f t c -o
+  0 rho : env, 0 k : code, 0 s : stack, 0 h : history, 0 r : stack, 0 a : history.
     (exec rho k (push (f rho) s) (t h) r a -o exec rho (c k) s h r a) &
     (exec rho (c k) s h r a -o exec rho k (push (f rho) s) (t h) r a) =
   f t c proof rho k s h r a =>
@@ -51,8 +51,8 @@ simulation : pi (0 f : reading) (0 t : effect) (0 c : block). correct f t c -o
      trans state (run rho k (push (f rho) s) (t h)) (run rho (c k) s h) (ready r a)
        (sym state (run rho (c k) s h) (run rho k (push (f rho) s) (t h)) (proof rho k s h))>
 
-finish : pi (0 f : reading) (0 t : effect) (0 c : block). correct f t c -o
-    pi (0 rho : env) (0 s : stack) (0 h : history). exec rho (c halt) s h (push (f rho) s) (t h) =
+finish : 0 f : reading, 0 t : effect, 0 c : block. correct f t c -o
+    0 rho : env, 0 s : stack, 0 h : history. exec rho (c halt) s h (push (f rho) s) (t h) =
   f t c proof rho => proof rho halt
 
 # A source observation pairs a value and a history. Equality is pointwise.
@@ -62,18 +62,18 @@ finish : pi (0 f : reading) (0 t : effect) (0 c : block). correct f t c -o
 outcome : reading -> effect -o env -> history -o result =
   f t rho h => returned (f rho) (t h)
 matches : reading -> effect -> reading -> effect -> type = f t g u =>
-  pi (0 rho : env) (0 h : history). eq result (outcome f t rho h) (outcome g u rho h)
-identical : pi (0 f : reading) (0 t : effect). matches f t f t =
+  0 rho : env, 0 h : history. eq result (outcome f t rho h) (outcome g u rho h)
+identical : 0 f : reading, 0 t : effect. matches f t f t =
   f t rho h => refl result (outcome f t rho h)
 same : expr -> expr -> type = x y => matches (denote x) (reads x) (denote y) (reads y)
 
 # A producer claims a semantic summary and the exact emitted instructions.
 agreesWith : expr -> code -> reading -> effect -> type =
   e c f t => matches (denote e) (reads e) f t &
-    (pi (0 rho : env) (0 s : stack) (0 h : history). exec rho c s h (push (f rho) s) (t h))
+    (0 rho : env, 0 s : stack, 0 h : history. exec rho c s h (push (f rho) s) (t h))
 certified : expr -> code -> reading -> effect -> type =
   e c f t => eq code (compile e halt) c & agreesWith e c f t
-certificate : pi (w e : expr). certified e (compile e halt) (denote e) (reads e) =
+certificate : e : expr. certified e (compile e halt) (denote e) (reads e) =
   e => <refl code (compile e halt),
         <identical (denote e) (reads e),
          finish (denote e) (reads e) (compile e) (compilerOK e)>>
@@ -84,13 +84,13 @@ compiled : expr -> code -> nat -> type = e c n => certified e c (constant n) qui
 
 # All callers observe both stack and history, including on underflow.
 equivalent : block -> block -> type = x y =>
-  pi (0 rho : env) (0 k : code) (0 s : stack) (0 h : history).
+  0 rho : env, 0 k : code, 0 s : stack, 0 h : history.
     eq state (run rho (x k) s h) (run rho (y k) s h)
 
 resume : env -> code -o stack -o result -o state = rho k s r => case r of
   returned n h => run rho k (push n s) h
 
-interchange : pi (0 f g : reading) (0 t u : effect) (0 x y : block).
+interchange : 0 f g : reading, 0 t u : effect, 0 x y : block.
     matches f t g u -o correct f t x -o correct g u y -o equivalent x y =
   f g t u x y eqv hx hy rho k s h =>
     trans state (run rho (x k) s h) (run rho k (push (g rho) s) (u h)) (run rho (y k) s h)
@@ -99,7 +99,7 @@ interchange : pi (0 f g : reading) (0 t u : effect) (0 x y : block).
         (cong result state (resume rho k s) (outcome f t rho h) (outcome g u rho h) (eqv rho h)))
       (sym state (run rho (y k) s h) (run rho k (push (g rho) s) (u h)) (hy rho k s h))
 
-preserves : pi (1 x y : expr). same x y -o equivalent (compile x) (compile y) =
+preserves : 1 x y : expr. same x y -o equivalent (compile x) (compile y) =
   x y h => interchange (denote x) (denote y) (reads x) (reads y) (compile x) (compile y)
     h (compilerOK x) (compilerOK y)
 
@@ -112,7 +112,7 @@ readTop : nat -> state -o result = d u => case u of
     push n rest => drain rest result (returned n h)
   underflow h => returned d h
 
-distinguishes : pi (1 x y : expr) (0 rho : env) (0 h : history).
+distinguishes : 1 x y : expr, 0 rho : env, 0 h : history.
     eq state (run rho (compile x halt) empty h) (run rho (compile y halt) empty h) -o
     eq result (outcome (denote x) (reads x) rho h) (outcome (denote y) (reads y) rho h) =
   x y rho h proof => cong state result (readTop 0)
@@ -122,7 +122,7 @@ distinguishes : pi (1 x y : expr) (0 rho : env) (0 h : history).
        rho halt empty h (push (denote y rho) empty) (reads y h))
       (trans state (run rho (compile x halt) empty h) (run rho (compile y halt) empty h)
         (ready (push (denote y rho) empty) (reads y h)) proof (compilerOK y rho halt empty h)))
-reflects : pi (1 x y : expr). equivalent (compile x) (compile y) -o same x y =
+reflects : 1 x y : expr. equivalent (compile x) (compile y) -o same x y =
   x y proof rho h => distinguishes x y rho h (proof rho halt empty h)
 
 # Swapping two reads preserves every observation exactly when the
@@ -133,7 +133,7 @@ lastRead : nat -> result -o nat = d r => case r of
     start => d
     snoc earlier i => discardHistory earlier nat i
 
-swapReads : pi (w i j : nat).
+swapReads : i j : nat.
   (eq nat i j -o equivalent (compile (twoReads i j)) (compile (twoReads j i))) &
   (equivalent (compile (twoReads i j)) (compile (twoReads j i)) -o eq nat i j) =
   i j =>
@@ -151,44 +151,44 @@ jit : source -o target =
     (x y h => sound block equivalent (compile x) (compile y) (preserves x y h))
 observe : env -> code -o stack -o history -o target -o state =
   rho k s h => lift block equivalent state (c => run rho (c k) s h) (x y proof => proof rho k s h)
-executeOK : pi (1 e : expr) (0 rho : env) (0 k : code) (0 s : stack) (0 h : history).
+executeOK : 1 e : expr, 0 rho : env, 0 k : code, 0 s : stack, 0 h : history.
   eq state (observe rho k s h (jit (seal e))) (run rho k (push (denote e rho) s) (reads e h)) =
   e => compilerOK e
 
 # The original machine always completes each issued segment.
 immediate : env -> service = rho c u => settled (machine rho c u)
-probe : pi (0 a : type). (a -> command a) -> env -> depth -o a -> state -o view =
+probe : 0 a : type. (a -> command a) -> env -> depth -o a -> state -o view =
   a emit rho => drive a emit (immediate rho)
 
 # A caller cannot restart the machine after a fault.
-failedCommand : pi (0 a : type) (1 cmd : command a) (0 runOne : service)
-    (0 next : a -> state -o view) (0 h : history).
+failedCommand : 0 a : type, 1 cmd : command a, 0 runOne : service,
+    0 next : a -> state -o view, 0 h : history.
     eq view (performBy a cmd runOne next (underflow h)) (settled (underflow h)) =
-  a cmd => case cmd return (t c => pi (0 runOne : service) (0 next : t -> state -o view) (0 h : history).
+  a cmd => case cmd return (t c => 0 runOne : service, 0 next : t -> state -o view, 0 h : history.
     eq view (performBy t c runOne next (underflow h)) (settled (underflow h))) of
     await => runOne next h => refl view (settled (underflow h))
     stop => runOne next h => refl view (settled (underflow h))
     segment c p => runOne next h => refl view (settled (underflow h))
 
-driveFault : pi (0 a : type) (w emit : a -> command a) (0 runOne : service)
-    (1 d : depth) (w p : a) (0 h : history).
+driveFault : 0 a : type, emit : a -> command a, 0 runOne : service,
+    1 d : depth, p : a, 0 h : history.
     eq view (drive a emit runOne d p (underflow h)) (settled (underflow h)) =
   a emit runOne d p h => case d return (t =>
     eq view (drive a emit runOne t p (underflow h)) (settled (underflow h))) of
     zero => refl view (settled (underflow h))
     tick t => failedCommand a (emit p) runOne (drive a emit runOne t) h
 
-probeFault : pi (0 a : type) (w emit : a -> command a) (0 rho : env)
-    (1 d : depth) (w p : a) (0 h : history).
+probeFault : 0 a : type, emit : a -> command a, 0 rho : env,
+    1 d : depth, p : a, 0 h : history.
     eq view (probe a emit rho d p (underflow h)) (settled (underflow h)) =
   a emit rho => driveFault a emit (immediate rho)
 
 # All finite observations factor through the checked calling convention.
-watch : pi (0 a : type). (a -> command a) -> env -> depth -o a ->
+watch : 0 a : type. (a -> command a) -> env -> depth -o a ->
     code -o stack -o history -o target -o view =
   a emit rho d p k s h t => probe a emit rho d p (observe rho k s h t)
-watchOK : pi (1 e : expr) (0 a : type) (0 emit : a -> command a)
-    (0 rho : env) (0 d : depth) (0 p : a) (0 k : code) (0 s : stack) (0 h : history).
+watchOK : 1 e : expr, 0 a : type, 0 emit : a -> command a,
+    0 rho : env, 0 d : depth, 0 p : a, 0 k : code, 0 s : stack, 0 h : history.
   eq view (watch a emit rho d p k s h (jit (seal e)))
     (probe a emit rho d p (run rho k (push (denote e rho) s) (reads e h))) =
   e a emit rho d p k s h => cong state view (probe a emit rho d p)
@@ -196,8 +196,8 @@ watchOK : pi (1 e : expr) (0 a : type) (0 emit : a -> command a)
     (executeOK e rho k s h)
 
 views : block -> block -> type = x y =>
-  pi (0 a : type) (0 emit : a -> command a) (0 rho : env)
-    (0 d : depth) (0 p : a) (0 k : code) (0 s : stack) (0 h : history).
+  0 a : type, 0 emit : a -> command a, 0 rho : env,
+    0 d : depth, 0 p : a, 0 k : code, 0 s : stack, 0 h : history.
     eq view (probe a emit rho d p (run rho (x k) s h))
             (probe a emit rho d p (run rho (y k) s h))
 forget : view -o state = v => case v of
@@ -205,7 +205,7 @@ forget : view -o state = v => case v of
   settled u => u
 
 # One immediate stop recovers the old observation, including faults.
-allViews : pi (0 x y : block). (equivalent x y -o views x y) & (views x y -o equivalent x y) =
+allViews : 0 x y : block. (equivalent x y -o views x y) & (views x y -o equivalent x y) =
   x y =>
     <proof a emit rho d p k s h => cong state view (probe a emit rho d p)
        (run rho (x k) s h) (run rho (y k) s h) (proof rho k s h),
@@ -219,13 +219,13 @@ inProgress : view -> type = v =>
     settled u => 1
   ) 1
 
-diverges : pi (0 a : type). (a -> command a) -> env -> a -> state -> type =
-  a emit rho p u => pi (1 d : depth). inProgress (probe a emit rho d p u)
+diverges : 0 a : type. (a -> command a) -> env -> a -> state -> type =
+  a emit rho p u => 1 d : depth. inProgress (probe a emit rho d p u)
 
 # The two directions transport divergence across the source/target
 # boundary without performing any search for a stopping point.
-divergenceOK : pi (1 e : expr) (0 a : type) (0 emit : a -> command a)
-    (0 rho : env) (0 p : a) (0 k : code) (0 s : stack) (0 h : history).
+divergenceOK : 1 e : expr, 0 a : type, 0 emit : a -> command a,
+    0 rho : env, 0 p : a, 0 k : code, 0 s : stack, 0 h : history.
   (diverges a emit rho p (observe rho k s h (jit (seal e))) -o
    diverges a emit rho p (run rho k (push (denote e rho) s) (reads e h))) &
   (diverges a emit rho p (run rho k (push (denote e rho) s) (reads e h)) -o
@@ -239,7 +239,7 @@ divergenceOK : pi (1 e : expr) (0 a : type) (0 emit : a -> command a)
 # A settled observation stays settled, with the same state, at the
 # next depth. Only a pending view can still change.
 stable : view -> view -> type = v w =>
-  pi (0 r : state). eq view v (settled r) -o eq view w (settled r)
+  0 r : state. eq view v (settled r) -o eq view w (settled r)
 
 # A repeated read has no stop command. A finite reader stops after
 # its remaining count reaches zero. Both execute real load instructions.
@@ -249,39 +249,39 @@ readFor : nat -> depth -> command depth = i d => case d of
   tick remaining => segment (load_op i halt) remaining
 
 # The expected state has d additional stack cells and d additional events.
-iterate : pi (0 a : type). (a -o a) -> depth -o a -o a =
+iterate : 0 a : type. (a -o a) -> depth -o a -o a =
   a f d => depth_ind (t => a -o a) d <x => x, t next x => next (f x)>
 loaded : depth -> env -> nat -> stack -o history -o state =
   d rho i s h => ready (iterate stack (push (rho i)) d s) (iterate history (record i) d h)
 
-repeatOK : pi (1 d : depth) (0 rho : env) (0 i : nat) (0 s : stack) (0 h : history).
+repeatOK : 1 d : depth, 0 rho : env, 0 i : nat, 0 s : stack, 0 h : history.
   eq view (probe nat repeatRead rho d i (ready s h)) (snapshot (loaded d rho i s h)) =
-  d => depth_ind (t => pi (0 rho : env) (0 i : nat) (0 s : stack) (0 h : history).
+  d => depth_ind (t => 0 rho : env, 0 i : nat, 0 s : stack, 0 h : history.
       eq view (probe nat repeatRead rho t i (ready s h)) (snapshot (loaded t rho i s h))) d
     <rho i s h => refl view (pending s h),
      t ih rho i s h => ih rho i (push (rho i) s) (snoc h i)>
 
 # The shorter probe is also correct when there are further reads to do.
-boundary : pi (0 d : depth). type = d =>
-  pi (0 rho : env) (0 i : nat) (0 s : stack) (0 h : history).
-    (pi (0 extra : depth).
+boundary : 0 d : depth. type = d =>
+  0 rho : env, 0 i : nat, 0 s : stack, 0 h : history.
+    (0 extra : depth.
       eq view (probe depth (readFor i) rho d (plusDepth d extra) (ready s h))
               (snapshot (loaded d rho i s h))) &
     eq view (probe depth (readFor i) rho (tick d) d (ready s h)) (settled (loaded d rho i s h))
-readForOK : pi (1 d : depth). boundary d =
+readForOK : 1 d : depth. boundary d =
   d => depth_ind boundary d
     <rho i s h => <extra => refl view (pending s h), refl view (settled (ready s h))>,
      t ih rho i s h => ih rho i (push (rho i) s) (snoc h i)>
 
-repeatDiverges : pi (0 rho : env) (0 i : nat) (0 s : stack) (0 h : history).
+repeatDiverges : 0 rho : env, 0 i : nat, 0 s : stack, 0 h : history.
   diverges nat repeatRead rho i (ready s h) =
   rho i s h d => sym view (probe nat repeatRead rho d i (ready s h))
     (snapshot (loaded d rho i s h)) (repeatOK d rho i s h) inProgress decide
 
 # A finite reader with at least d requests remaining agrees at depth d.
 # With exactly d remaining, the next request distinguishes the readers.
-separate : pi (w d : depth) (0 rho : env) (0 i : nat) (0 s : stack) (0 h : history).
-  (pi (0 extra : depth).
+separate : d : depth, 0 rho : env, 0 i : nat, 0 s : stack, 0 h : history.
+  (0 extra : depth.
      eq view (probe nat repeatRead rho d i (ready s h))
              (probe depth (readFor i) rho d (plusDepth d extra) (ready s h))) &
   (eq view (probe nat repeatRead rho (tick d) i (ready s h))
@@ -295,28 +295,28 @@ separate : pi (w d : depth) (0 rho : env) (0 i : nat) (0 s : stack) (0 h : histo
        (eqv inProgress (repeatDiverges rho i s h (tick d)))) decide>
 
 %data progress : view -> view -> type where
-  openRead : pi (0 s : stack) (0 h : history) (0 v : view). progress (pending s h) v
-  unchanged : pi (w u : state). progress (settled u) (settled u)
+  openRead : 0 s : stack, 0 h : history, 0 v : view. progress (pending s h) v
+  unchanged : u : state. progress (settled u) (settled u)
 
-permanent : pi (0 x y : view). progress x y -o stable x y =
+permanent : 0 x y : view. progress x y -o stable x y =
   x y h => case h return (v w p => stable v w) of
     openRead s t v => r q => contradict (q inProgress decide) decide
     unchanged u => r q => q
 
-advanceOK : pi (w f : state -o state) (0 x y : view).
+advanceOK : f : state -o state, 0 x y : view.
     progress x y -o progress (advance f x) (advance f y) =
   f x y h => case h return (v w p => progress (advance f v) (advance f w)) of
     openRead s t v => openRead s t (advance f v)
     unchanged u => unchanged (f u)
 
-replyOK : pi (w rho : env) (w i : nat) (w s : stack) (w h : history) (0 g j : gate).
+replyOK : rho : env, i : nat, s : stack, h : history, 0 g j : gate.
     follows g j -o progress (reply g rho i s h) (reply j rho i s h) =
   rho i s h g j p => case p return (a b q => progress (reply a rho i s h) (reply b rho i s h)) of
     followsWaiting t => openRead s h (reply t rho i s h)
     followsSupplied => unchanged (loadStep rho i (ready s h))
 
-requestOK : pi (w m n : signal) (w rho : env) (w i : nat).
-    increases m n -> pi (0 x y : view). progress x y -o
+requestOK : m n : signal, rho : env, i : nat.
+    increases m n -> 0 x y : view. progress x y -o
     progress (request m rho i x) (request n rho i y) =
   m n rho i more x y p => case p return (v w q =>
       progress (request m rho i v) (request n rho i w)) of
@@ -332,8 +332,8 @@ requestOK : pi (w m n : signal) (w rho : env) (w i : nat).
        h => unchanged (underflow h)>
 
 respects : signal -> signal -> env -> code -> type = m n rho c =>
-   pi (0 x y : view). progress x y -o progress (inspect m rho c x) (inspect n rho c y)
-inspectOK : pi (1 c : code) (w m n : signal) (w rho : env).
+   0 x y : view. progress x y -o progress (inspect m rho c x) (inspect n rho c y)
+inspectOK : 1 c : code, m n : signal, rho : env.
     increases m n -> respects m n rho c =
   c m n rho more => code_ind (k => respects m n rho k) c
     <x y q => q, <a k ih x y q =>
@@ -342,14 +342,14 @@ inspectOK : pi (1 c : code) (w m n : signal) (w rho : env).
      k ih x y q => ih (advance addStep x) (advance addStep y) (advanceOK addStep x y q)>>>
 
 # Returning every read gives the original execution, including underflow.
-allLoads : pi (0 rho : env) (0 i : nat) (1 u : state).
+allLoads : 0 rho : env, 0 i : nat, 1 u : state.
     eq view (request available rho i (settled u)) (settled (loadStep rho i u)) =
   rho i u => onState (v =>
     eq view (request available rho i (settled v)) (settled (loadStep rho i v))) u
     <s h => respond available rho i s h, h => refl view (settled (underflow h))>
-completeRun : pi (1 c : code) (w rho : env) (w u : state).
+completeRun : 1 c : code, rho : env, u : state.
     eq view (inspect available rho c (settled u)) (settled (machine rho c u)) =
-  c rho => code_ind (k => pi (w u : state).
+  c rho => code_ind (k => u : state.
       eq view (inspect available rho k (settled u)) (settled (machine rho k u))) c
     <u => refl view (settled u), <n k ih u => ih (pushStep n u),
       <i k ih u => trans view (inspect available rho (load_op i k) (settled u))
@@ -359,12 +359,12 @@ completeRun : pi (1 c : code) (w rho : env) (w u : state).
             (request available rho i (settled u)) (settled (loadStep rho i u)) (allLoads rho i u))
           (ih (loadStep rho i u)),
        k ih u => ih (addStep u)>>>
-allAvailable : pi (w m : signal). increases m available =
+allAvailable : m : signal. increases m available =
   m h i => case (m h i) return (g => follows g supplied) of
     waiting => followsWaiting supplied
     supplied => followsSupplied
 
-settles : pi (w c : code) (w m : signal) (w rho : env) (w u : state) (0 r : state).
+settles : c : code, m : signal, rho : env, u : state, 0 r : state.
     eq view (inspect m rho c (settled u)) (settled r) -o eq state (machine rho c u) r =
   c m rho u r obs => cong view state forget (settled (machine rho c u)) (settled r)
     (trans view (settled (machine rho c u)) (inspect available rho c (settled u)) (settled r)
@@ -372,8 +372,8 @@ settles : pi (w c : code) (w m : signal) (w rho : env) (w u : state) (0 r : stat
         (completeRun c rho u))
       (permanent (inspect m rho c (settled u)) (inspect available rho c (settled u))
         (inspectOK c m available rho (allAvailable m) (settled u) (settled u) (unchanged u)) r obs))
-settledCompiler : pi (w e : expr) (w k : code) (w m : signal) (w rho : env)
-    (w s : stack) (w h : history) (0 r : state).
+settledCompiler : e : expr, k : code, m : signal, rho : env,
+    s : stack, h : history, 0 r : state.
     eq view (inspect m rho (compile e k) (settled (ready s h))) (settled r) -o
     eq state (run rho k (push (denote e rho) s) (reads e h)) r =
   e k m rho s h r obs =>
@@ -383,11 +383,11 @@ settledCompiler : pi (w e : expr) (w k : code) (w m : signal) (w rho : env)
       (settles (compile e k) m rho (ready s h) r obs)
 
 improves : service -> service -> type = x y =>
-  pi (w c : code) (w u : state). progress (x c u) (y c u)
-betterService : pi (w m n : signal) (w rho : env). increases m n ->
+  c : code, u : state. progress (x c u) (y c u)
+betterService : m n : signal, rho : env. increases m n ->
     improves (serve m rho) (serve n rho) =
   m n rho moreReads c u => inspectOK c m n rho moreReads (settled u) (settled u) (unchanged u)
-surveyStable : pi (w send : pulses) (w rho : env) (w d : depth) (1 c : code) (w u : state).
+surveyStable : send : pulses, rho : env, d : depth, 1 c : code, u : state.
     stable (survey send rho d c u) (survey send rho (tick d) c u) =
   send rho d c u => permanent (survey send rho d c u) (survey send rho (tick d) c u)
     (inspectOK c (seen send d) (seen send (tick d)) rho
@@ -395,9 +395,9 @@ surveyStable : pi (w send : pulses) (w rho : env) (w d : depth) (1 c : code) (w 
        (settled u) (settled u) (unchanged u))
 
 silent : pulses -> history -> nat -> type = send h i =>
-  pi (0 d : depth). eq gate (send d h i) waiting
-silence : pi (w send : pulses) (0 h : history) (0 i : nat). silent send h i ->
-    pi (1 d : depth). eq gate (seen send d h i) waiting =
+  0 d : depth. eq gate (send d h i) waiting
+silence : send : pulses, 0 h : history, 0 i : nat. silent send h i ->
+    1 d : depth. eq gate (seen send d h i) waiting =
   send h i none d => depth_ind (t => eq gate (seen send t h i) waiting) d
     <refl gate waiting, t ih =>
       sym gate (send (fst (clock send t)) h i) waiting (none (fst (clock send t)))
@@ -405,8 +405,8 @@ silence : pi (w send : pulses) (0 h : history) (0 i : nat). silent send h i ->
 
 # A missing response inside the code freezes the suffix. No later read
 # or arithmetic instruction can run while that load is still pending.
-suspended : pi (w k : code) (0 m : signal) (0 rho : env) (0 i : nat)
-    (0 s : stack) (1 h : history). eq gate (m h i) waiting -o
+suspended : k : code, 0 m : signal, 0 rho : env, 0 i : nat,
+    0 s : stack, 1 h : history. eq gate (m h i) waiting -o
     eq view (inspect m rho (load_op i k) (settled (ready s h))) (pending s h) =
   k m rho i s h no =>
     trans view (inspect m rho (load_op i k) (settled (ready s h)))
@@ -418,9 +418,9 @@ suspended : pi (w k : code) (0 m : signal) (0 rho : env) (0 i : nat)
             (refl view (reply (m h i) rho i s h)))))
       (blocked k m rho s h)
 stalls : pulses -> env -> code -> state -> type = send rho c u =>
-  pi (1 d : depth). inProgress (survey send rho d c u)
-missing : pi (w send : pulses) (0 rho : env) (0 i : nat)
-    (w k : code) (0 s : stack) (w h : history). silent send h i ->
+  1 d : depth. inProgress (survey send rho d c u)
+missing : send : pulses, 0 rho : env, 0 i : nat,
+    k : code, 0 s : stack, h : history. silent send h i ->
     stalls send rho (load_op i k) (ready s h) =
   send rho i k s h none d =>
     sym view (survey send rho d (load_op i k) (ready s h)) (pending s h)
@@ -429,9 +429,9 @@ missing : pi (w send : pulses) (0 rho : env) (0 i : nat)
 # A divergent computation inside an expression has the same pending
 # observations for compiled and direct execution.
 beforeReturn : pulses -> env -> expr -> code -> state -> type = send rho e k u =>
-  pi (1 d : depth). inProgress (inspect (seen send d) rho k
+  1 d : depth. inProgress (inspect (seen send d) rho k
     (evaluateAt (seen send d) rho e (settled u)))
-internalOK : pi (w e : expr) (0 k : code) (0 send : pulses) (0 rho : env) (0 u : state).
+internalOK : e : expr, 0 k : code, 0 send : pulses, 0 rho : env, 0 u : state.
   (stalls send rho (compile e k) u -o beforeReturn send rho e k u) &
   (beforeReturn send rho e k u -o stalls send rho (compile e k) u) =
   e k send rho u =>
@@ -442,8 +442,8 @@ internalOK : pi (w e : expr) (0 k : code) (0 send : pulses) (0 rho : env) (0 u :
 
 # The first load can complete even though this expression never returns.
 # Neither the addition nor a caller's suffix can skip its second load.
-waitSecond : pi (w send : pulses) (0 rho : env) (w i j : nat) (w k : code) (0 s : stack).
-    (pi (0 d : depth). eq gate (send d start i) supplied) ->
+waitSecond : send : pulses, 0 rho : env, i j : nat, k : code, 0 s : stack.
+    (0 d : depth. eq gate (send d start i) supplied) ->
     silent send (snoc start i) j ->
     stalls send rho (compile (twoReads i j) k) (ready s start) =
   send rho i j k s first none d => case d return (t =>
@@ -455,28 +455,28 @@ waitSecond : pi (w send : pulses) (0 rho : env) (w i j : nat) (w k : code) (0 s 
           (reply (merge (seen send t start i) g) rho i s start)))
         (missing send rho j (add_op k) (push (rho i) s) (snoc start i) none (tick t))
 
-continues : pi (0 a : type). (a -> state -o view) -> (a -> state -o view) -> type =
-  a f g => pi (w p : a) (1 u : state). progress (f p u) (g p u)
-deliverOK : pi (0 f g : state -o view).
-    (pi (1 u : state). progress (f u) (g u)) ->
-    pi (0 v w : view). progress v w -o progress (deliver f v) (deliver g w) =
+continues : 0 a : type. (a -> state -o view) -> (a -> state -o view) -> type =
+  a f g => p : a, 1 u : state. progress (f p u) (g p u)
+deliverOK : 0 f g : state -o view.
+    (1 u : state. progress (f u) (g u)) ->
+    0 v w : view. progress v w -o progress (deliver f v) (deliver g w) =
   f g step v w proof => case proof return (l r q =>
     progress (deliver f l) (deliver g r)) of
     openRead s h x => openRead s h (deliver g x)
     unchanged u => step u
 
-snapshotOK : pi (0 f : state -o view).
-    (pi (w h : history). eq view (f (underflow h)) (settled (underflow h))) ->
-    pi (1 u : state). progress (snapshot u) (f u) =
+snapshotOK : 0 f : state -o view.
+    (h : history. eq view (f (underflow h)) (settled (underflow h))) ->
+    1 u : state. progress (snapshot u) (f u) =
   f fault u => onState (v => progress (snapshot v) (f v)) u
     <s h => openRead s h (f (ready s h)),
      h => sym view (f (underflow h)) (settled (underflow h)) (fault h)
        (progress (settled (underflow h))) (unchanged (underflow h))>
-stepMore : pi (0 a : type) (1 cmd : command a) (0 x y : service). improves x y ->
-    pi (0 f g : a -> state -o view). continues a f g -> pi (1 u : state).
+stepMore : 0 a : type, 1 cmd : command a, 0 x y : service. improves x y ->
+    0 f g : a -> state -o view. continues a f g -> 1 u : state.
     progress (performBy a cmd x f u) (performBy a cmd y g u) =
-  a cmd => case cmd return (t c => pi (0 x y : service). improves x y ->
-    pi (0 f g : t -> state -o view). continues t f g -> pi (1 u : state).
+  a cmd => case cmd return (t c => 0 x y : service. improves x y ->
+    0 f g : t -> state -o view. continues t f g -> 1 u : state.
     progress (performBy t c x f u) (performBy t c y g u)) of
     await => x y better f g ih => snapshotOK snapshot (h => refl view (settled (underflow h)))
     stop => x y better f g ih u => onState (v => progress (settled v) (settled v)) u
@@ -487,45 +487,45 @@ stepMore : pi (0 a : type) (1 cmd : command a) (0 x y : service). improves x y -
          (better c (ready s h)),
        h => unchanged (underflow h)>
 
-driveProgress : pi (0 a : type) (w f g : a -> command a). extendsCaller a f g ->
-    pi (0 x y : service). improves x y ->
-    pi (0 d e : depth). budget d e -o
+driveProgress : 0 a : type, f g : a -> command a. extendsCaller a f g ->
+    0 x y : service. improves x y ->
+    0 d e : depth. budget d e -o
     continues a (drive a f x d) (drive a g y e) =
   a f g newer x y better d e b => budget_ind (i j t =>
     continues a (drive a f x i) (drive a g y j)) b
       <j p => snapshotOK (drive a g y j p) (h => driveFault a g y j p h),
-       i j t ih p => newer p (l r => pi (1 u : state).
+       i j t ih p => newer p (l r => 1 u : state.
           progress (performBy a l x (drive a f x i) u)
                    (performBy a r y (drive a g y j) u))
         (r => snapshotOK (performBy a r y (drive a g y j))
           (h => failedCommand a r y (drive a g y j) h))
         (c => stepMore a c x y better (drive a f x i) (drive a g y j) ih)>
-driveMore : pi (0 a : type) (w emit : a -> command a) (0 x y : service). improves x y ->
-    pi (0 d e : depth). budget d e -o
+driveMore : 0 a : type, emit : a -> command a, 0 x y : service. improves x y ->
+    0 d e : depth. budget d e -o
     continues a (drive a emit x d) (drive a emit y e) =
   a emit => driveProgress a emit emit (unchangedCaller a emit)
 
 # Both observers inherit their stability from the same command fold.
-settledStable : pi (0 a : type) (w emit : a -> command a) (w rho : env)
-    (1 d : depth) (w p : a) (1 u : state).
+settledStable : 0 a : type, emit : a -> command a, rho : env,
+    1 d : depth, p : a, 1 u : state.
     stable (probe a emit rho d p u) (probe a emit rho (tick d) p u) =
   a emit rho d p u =>
     permanent (probe a emit rho d p u) (probe a emit rho (tick d) p u)
       (driveMore a emit (immediate rho) (immediate rho)
         (c v => unchanged (machine rho c v)) d (tick d) (nextBudget d) p u)
-sessionProgress : pi (0 a : type) (w f g : a -> command a). extendsCaller a f g ->
-    pi (0 x y : service). improves x y ->
-    pi (0 d e : depth). budget d e -> pi (w p : a).
+sessionProgress : 0 a : type, f g : a -> command a. extendsCaller a f g ->
+    0 x y : service. improves x y ->
+    0 d e : depth. budget d e -> p : a.
     improves (session a f x d p) (session a g y e p) =
   a f g replies x y better d e b p c u => deliverOK (drive a f x d p) (drive a g y e p)
     (driveProgress a f g replies x y better d e b p) (x c u) (y c u) (better c u)
-sessionMore : pi (0 a : type) (w emit : a -> command a) (0 x y : service). improves x y ->
-    pi (0 d e : depth). budget d e -> pi (w p : a).
+sessionMore : 0 a : type, emit : a -> command a, 0 x y : service. improves x y ->
+    0 d e : depth. budget d e -> p : a.
     improves (session a emit x d p) (session a emit y e p) =
   a emit => sessionProgress a emit emit (unchangedCaller a emit)
-streamStable : pi (0 a : type) (w emit : a -> command a) (w send : pulses) (w rho : env)
-    (w now future : depth). increases (seen send now) (seen send future) ->
-    pi (0 d e : depth). budget d e -> pi (w p : a) (w c : code) (w u : state).
+streamStable : 0 a : type, emit : a -> command a, send : pulses, rho : env,
+    now future : depth. increases (seen send now) (seen send future) ->
+    0 d e : depth. budget d e -> p : a, c : code, u : state.
     stable (stream a emit send rho now d p c u) (stream a emit send rho future e p c u) =
   a emit send rho now future elapsed d e b p c u =>
     permanent (stream a emit send rho now d p c u) (stream a emit send rho future e p c u)
@@ -534,13 +534,13 @@ streamStable : pi (0 a : type) (w emit : a -> command a) (w send : pulses) (w rh
 
 # Supplying all reads gives exact equality with the old probe even when
 # the command budget expires before the caller stops.
-agreeLater : pi (0 a : type). (a -> state -o view) -> (a -> state -o view) -> type =
-  a f g => pi (w p : a) (w u : state). eq view (f p u) (g p u)
-commandReady : pi (0 a : type) (1 cmd : command a) (w rho : env)
-    (0 f g : a -> state -o view). agreeLater a f g -> pi (w u : state).
+agreeLater : 0 a : type. (a -> state -o view) -> (a -> state -o view) -> type =
+  a f g => p : a, u : state. eq view (f p u) (g p u)
+commandReady : 0 a : type, 1 cmd : command a, rho : env,
+    0 f g : a -> state -o view. agreeLater a f g -> u : state.
     eq view (performBy a cmd (serve available rho) f u) (performBy a cmd (immediate rho) g u) =
-  a cmd => case cmd return (t c => pi (w rho : env) (0 f g : t -> state -o view).
-      agreeLater t f g -> pi (w u : state).
+  a cmd => case cmd return (t c => rho : env, 0 f g : t -> state -o view.
+      agreeLater t f g -> u : state.
       eq view (performBy t c (serve available rho) f u) (performBy t c (immediate rho) g u)) of
     await => rho f g ih u => refl view (snapshot u)
     stop => rho f g ih u => refl view (settled u)
@@ -554,15 +554,15 @@ commandReady : pi (0 a : type) (1 cmd : command a) (w rho : env)
         (ih p (run rho c s h)),
        h => refl view (settled (underflow h))>
 
-driveReady : pi (0 a : type) (w emit : a -> command a) (w rho : env) (1 d : depth).
+driveReady : 0 a : type, emit : a -> command a, rho : env, 1 d : depth.
     agreeLater a (drive a emit (serve available rho) d) (probe a emit rho d) =
   a emit rho d => depth_ind (t =>
     agreeLater a (drive a emit (serve available rho) t) (probe a emit rho t)) d
       <p u => refl view (snapshot u),
        t ih p => commandReady a (emit p) rho (drive a emit (serve available rho) t)
          (probe a emit rho t) ih>
-sessionReady : pi (0 a : type) (w emit : a -> command a) (w rho : env) (1 d : depth)
-    (w p : a) (w c : code) (w u : state).
+sessionReady : 0 a : type, emit : a -> command a, rho : env, 1 d : depth,
+    p : a, c : code, u : state.
     eq view (session a emit (serve available rho) d p c u) (probe a emit rho d p (machine rho c u)) =
   a emit rho d p c u => trans view (session a emit (serve available rho) d p c u)
     (drive a emit (serve available rho) d p (machine rho c u)) (probe a emit rho d p (machine rho c u))
@@ -572,36 +572,36 @@ sessionReady : pi (0 a : type) (w emit : a -> command a) (w rho : env) (1 d : de
 
 # A wait in a segment survives every continuation, just as an underflow
 # survives. A later horizon may still make the missing response available.
-freeze : pi (0 a : type) (0 emit : a -> command a) (0 x : service)
-    (0 d : depth) (0 p : a) (0 c : code) (0 u : state) (0 s : stack) (0 h : history).
+freeze : 0 a : type, 0 emit : a -> command a, 0 x : service,
+    0 d : depth, 0 p : a, 0 c : code, 0 u : state, 0 s : stack, 0 h : history.
     eq view (x c u) (pending s h) -o eq view (session a emit x d p c u) (pending s h) =
   a emit x d p c u s h => cong view view (deliver (drive a emit x d p)) (x c u) (pending s h)
 discardState : state -o () = u => case u of
   ready s h => drain s () (discardHistory h)
   underflow h => discardHistory h
 
-noResume : pi (0 next : state -o view) (1 v : view). inProgress v -o inProgress (deliver next v) =
+noResume : 0 next : state -o view, 1 v : view. inProgress v -o inProgress (deliver next v) =
   next v => case v return (w => inProgress w -o inProgress (deliver next w)) of
     pending s h => p => discardState (ready s h) (inProgress (pending s h)) p
     settled u => p => discardState u (inProgress (next u)) (contradict p decide)
 
-unsettled : pi (0 a : type). (a -> command a) -> pulses -> env -> a -> code -> state -> type =
-  a emit send rho p c u => pi (w time d : depth). inProgress (stream a emit send rho time d p c u)
-internal : pi (0 a : type) (0 emit : a -> command a) (w send : pulses) (w rho : env)
-    (0 p : a) (1 c : code) (1 u : state).
+unsettled : 0 a : type. (a -> command a) -> pulses -> env -> a -> code -> state -> type =
+  a emit send rho p c u => time d : depth. inProgress (stream a emit send rho time d p c u)
+internal : 0 a : type, 0 emit : a -> command a, send : pulses, rho : env,
+    0 p : a, 1 c : code, 1 u : state.
     stalls send rho c u -o unsettled a emit send rho p c u =
   a emit send rho p c u waits time d => noResume (drive a emit (survey send rho time) d p)
     (survey send rho time c u) (waits time)
 
 # If even a fully responsive caller stays pending, no smaller set of
 # supplied reads could have settled it.
-earlier : pi (0 v w : view). progress v w -o inProgress w -> inProgress v =
+earlier : 0 v w : view. progress v w -o inProgress w -> inProgress v =
   v w q => case q return (l r z => inProgress r -> inProgress l) of
     openRead s h x => p => decide
     unchanged u => p => p
 
-external : pi (0 a : type) (w emit : a -> command a) (w send : pulses) (w rho : env)
-    (w p : a) (w c : code) (w u : state).
+external : 0 a : type, emit : a -> command a, send : pulses, rho : env,
+    p : a, c : code, u : state.
     diverges a emit rho p (machine rho c u) -> unsettled a emit send rho p c u =
   a emit send rho p c u forever time d => earlier (stream a emit send rho time d p c u)
     (session a emit (serve available rho) d p c u)
@@ -613,8 +613,8 @@ external : pi (0 a : type) (w emit : a -> command a) (w send : pulses) (w rho : 
 
 # After one request the segment itself can block, regardless of which
 # command the generator would have produced from the next cursor.
-waitingSegment : pi (0 a : type) (0 emit : a -> command a) (w send : pulses) (w rho : env)
-    (0 p q : a) (w c : code) (w s : stack) (w h : history).
+waitingSegment : 0 a : type, 0 emit : a -> command a, send : pulses, rho : env,
+    0 p q : a, c : code, s : stack, h : history.
     eq (command a) (emit p) (segment c q) -> stalls send rho c (ready s h) ->
     unsettled a emit send rho p halt (ready s h) =
   a emit send rho p q c s h step waits time d => case d return (n =>
@@ -628,22 +628,22 @@ waitingSegment : pi (0 a : type) (0 emit : a -> command a) (w send : pulses) (w 
 # Source observations run only the expression. On the target, finite
 # callers can also inspect a suffix and the subsequent stream.
 readsAt : expr -> expr -> type = x y =>
-  pi (w send : pulses) (w rho : env) (w time : depth) (w u : state).
+  send : pulses, rho : env, time : depth, u : state.
     eq view (evaluateAt (seen send time) rho x (settled u))
       (evaluateAt (seen send time) rho y (settled u))
 streams : block -> block -> type = x y =>
-  pi (0 a : type) (0 emit : a -> command a) (w send : pulses) (w rho : env)
-    (w time : depth) (0 d : depth) (0 p : a) (0 k : code) (w u : state).
+  0 a : type, 0 emit : a -> command a, send : pulses, rho : env,
+    time : depth, 0 d : depth, 0 p : a, 0 k : code, u : state.
     eq view (stream a emit send rho time d p (x k) u)
       (stream a emit send rho time d p (y k) u)
 
 # Given two observation laws, transport equality in either direction.
-square : pi (0 a : type) (0 x y u v : a). eq a x u -o eq a y v -o
+square : 0 a : type, 0 x y u v : a. eq a x u -o eq a y v -o
     (eq a x y -o eq a u v) & (eq a u v -o eq a x y) =
   a x y u v l r =>
     <p => trans a u y v (trans a u x y (sym a x u l) p) r,
      p => trans a x v y (trans a x u v l p) (sym a y v r)>
-preservesAt : pi (1 x y : expr). readsAt x y -o streams (compile x) (compile y) =
+preservesAt : 1 x y : expr. readsAt x y -o streams (compile x) (compile y) =
   x y proof a emit send rho time d p k u =>
     snd (square view
       (stream a emit send rho time d p (compile x k) u)
@@ -659,7 +659,7 @@ preservesAt : pi (1 x y : expr). readsAt x y -o streams (compile x) (compile y) 
 
 # Halt and an immediate stop recover the complete direct observation.
 stopNow : nat -> command nat = p => stop
-deliverNow : pi (1 v : view). eq view (deliver settled v) v =
+deliverNow : 1 v : view. eq view (deliver settled v) v =
   v => case v return (z => eq view (deliver settled z) z) of
     pending s h => discardState (ready s h) (eq view (pending s h) (pending s h))
         (refl view (pending s h))
@@ -667,7 +667,7 @@ deliverNow : pi (1 v : view). eq view (deliver settled v) v =
 
 sample : pulses -> env -> depth -> block -o state -o view = send rho time x u =>
   stream nat stopNow send rho time (tick zero) 0 (x halt) u
-sampleOK : pi (w x : expr) (w send : pulses) (w rho : env) (w time : depth) (w u : state).
+sampleOK : x : expr, send : pulses, rho : env, time : depth, u : state.
     eq view (sample send rho time (compile x) u)
       (evaluateAt (seen send time) rho x (settled u)) =
   x send rho time u => trans view (sample send rho time (compile x) u)
@@ -675,7 +675,7 @@ sampleOK : pi (w x : expr) (w send : pulses) (w rho : env) (w time : depth) (w u
     (evaluateAt (seen send time) rho x (settled u))
     (streamOK x nat stopNow send rho time (tick zero) 0 halt u)
     (deliverNow (evaluateAt (seen send time) rho x (settled u)))
-reflectsAt : pi (w x y : expr). streams (compile x) (compile y) -o readsAt x y =
+reflectsAt : x y : expr. streams (compile x) (compile y) -o readsAt x y =
   x y proof send rho time u =>
     fst (square view
       (sample send rho time (compile x) u) (sample send rho time (compile y) u)
@@ -689,13 +689,13 @@ classAt : expr -o sourceAt = classOf expr readsAt
 compileAt : sourceAt -o targetAt =
   lift expr readsAt targetAt (e => classOf block streams (compile e))
     (x y h => sound block streams (compile x) (compile y) (preservesAt x y h))
-inspectTarget : pi (0 a : type). (a -> command a) -> pulses -> env -> depth -> depth ->
+inspectTarget : 0 a : type. (a -> command a) -> pulses -> env -> depth -> depth ->
     a -> code -o state -o targetAt -o view =
   a emit send rho time d p k u =>
     lift block streams view (x => stream a emit send rho time d p (x k) u)
       (x y h => h a emit send rho time d p k u)
-checkedAt : pi (1 e : expr) (0 a : type) (0 emit : a -> command a)
-    (0 send : pulses) (0 rho : env) (0 time d : depth) (0 p : a) (0 k : code) (0 u : state).
+checkedAt : 1 e : expr, 0 a : type, 0 emit : a -> command a,
+    0 send : pulses, 0 rho : env, 0 time d : depth, 0 p : a, 0 k : code, 0 u : state.
     eq view (inspectTarget a emit send rho time d p k u (compileAt (classAt e)))
       (sourceStream a emit send rho time d p e k u) =
   e => streamOK e
@@ -703,11 +703,11 @@ checkedAt : pi (1 e : expr) (0 a : type) (0 emit : a -> command a)
 # For the old terminal observations, answer every address at the first
 # pulse, then stop. The erased respect proofs specialize terminal to the
 # caller and environment quantified in the old relations.
-fullSample : pi (w rho : env) (w c : code) (w s : stack) (w h : history).
+fullSample : rho : env, c : code, s : stack, h : history.
     eq view (stream nat stopNow prompt rho (tick zero) (tick zero) 0 c (ready s h))
       (settled (run rho c s h)) =
   rho c s h => sessionReady nat stopNow rho (tick zero) 0 c (ready s h)
-terminal : pi (w x y : block). streams x y -o pi (w rho : env) (w k : code) (w s : stack) (w h : history).
+terminal : x y : block. streams x y -o rho : env, k : code, s : stack, h : history.
     eq state (run rho (x k) s h) (run rho (y k) s h) =
   x y proof rho k s h =>
     cong view state forget (settled (run rho (x k) s h)) (settled (run rho (y k) s h))
@@ -724,19 +724,19 @@ forgetSource : sourceAt -o source =
   lift expr readsAt source (classOf expr same)
     (x y p => sound expr same x y (rho h => distinguishes x y rho h
       (terminal (compile x) (compile y) (preservesAt x y p) rho halt empty h)))
-forgetOK : pi (0 e : expr).
+forgetOK : 0 e : expr.
     eq target (forgetTarget (compileAt (classAt e))) (jit (forgetSource (classAt e))) =
   e => refl target (jit (seal e))
 
 # Adding zero on the left exposes one extra operand before a load.
 # On the total semantics it uses only the left-unit law of addition.
 plusZero : nat -> expr = i => bin (num 0) (var i)
-zeroLaw : type = pi (0 n : nat). eq nat (add 0 n) n
-totalZero : pi (0 i : nat). zeroLaw -o same (plusZero i) (var i) =
+zeroLaw : type = 0 n : nat. eq nat (add 0 n) n
+totalZero : 0 i : nat. zeroLaw -o same (plusZero i) (var i) =
   i law rho h => law (rho i)
     (n => eq result (returned (add 0 (rho i)) (snoc h i)) (returned n (snoc h i)))
     (refl result (returned (add 0 (rho i)) (snoc h i)))
-oldZero : pi (0 i : nat). zeroLaw -o eq source (seal (plusZero i)) (seal (var i)) =
+oldZero : 0 i : nat. zeroLaw -o eq source (seal (plusZero i)) (seal (var i)) =
   i law => sound expr same (plusZero i) (var i) (totalZero i law)
 
 # The interrupted observer distinguishes the classes without an
@@ -749,25 +749,25 @@ hasOperand : targetAt -> type = t =>
     settled u => 1
   ) 1
 
-differentSources : pi (0 i : nat).
+differentSources : 0 i : nat.
   eq sourceAt (classAt (plusZero i)) (classAt (var i)) -o void =
   i p => contradict (p (t => hasOperand (compileAt t)) decide) decide
 
-dispatchOK : pi (1 e : expr) (0 a : type) (0 gen : generator a) (0 send : pulses)
-    (0 rho : env) (0 r t d : depth) (0 p : a) (0 k : code) (0 u : state).
+dispatchOK : 1 e : expr, 0 a : type, 0 gen : generator a, 0 send : pulses,
+    0 rho : env, 0 r t d : depth, 0 p : a, 0 k : code, 0 u : state.
     eq view (inspectTarget a (poll a gen r) send rho t d p k u (compileAt (classAt e)))
       (sourceStream a (poll a gen r) send rho t d p e k u) =
   e a gen send rho r => checkedAt e a (poll a gen r) send rho
-dispatchReady : pi (0 a : type) (w emit : a -> command a) (w rho : env)
-    (1 d : depth) (w p : a) (w c : code) (w u : state).
+dispatchReady : 0 a : type, emit : a -> command a, rho : env,
+    1 d : depth, p : a, c : code, u : state.
     eq view (dispatch a (i => emit) prompt rho (tick zero) (tick zero) d p c u)
         (probe a emit rho d p (machine rho c u)) =
   a emit rho => sessionReady a emit rho
 
-dispatchStable : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
-    (w r s : depth). extendsCaller a (poll a gen r) (poll a gen s) ->
-    pi (w t v : depth). increases (seen send t) (seen send v) ->
-    pi (0 d e : depth). budget d e -> pi (w p : a) (w c : code) (w u : state).
+dispatchStable : 0 a : type, gen : generator a, send : pulses, rho : env,
+    r s : depth. extendsCaller a (poll a gen r) (poll a gen s) ->
+    t v : depth. increases (seen send t) (seen send v) ->
+    0 d e : depth. budget d e -> p : a, c : code, u : state.
     stable (dispatch a gen send rho r t d p c u) (dispatch a gen send rho s v e p c u) =
   a gen send rho r s responses t v loads d e b p c u =>
     permanent (dispatch a gen send rho r t d p c u) (dispatch a gen send rho s v e p c u)
@@ -777,23 +777,23 @@ dispatchStable : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho 
 
 # Once the command arrives its contents stay fixed, even if the
 # machine is waiting for a load within the returned segment.
-issued : pi (0 a : type). command a -> type = a cmd =>
+issued : 0 a : type. command a -> type = a cmd =>
   lt (case cmd of
     await => 1
     stop => 0
     segment c p => 0
   ) 1
 
-keepIssued : pi (0 a : type) (1 cmd : command a) (0 pulse : command a).
+keepIssued : 0 a : type, 1 cmd : command a, 0 pulse : command a.
     issued a cmd -> eq (command a) (commit a cmd pulse) cmd =
-  a cmd => case cmd return (b c => pi (0 pulse : command b).
+  a cmd => case cmd return (b c => 0 pulse : command b.
       issued b c -> eq (command b) (commit b c pulse) c) of
     await => pulse yes => contradict yes decide
     stop {b} => pulse yes => refl (command b) stop
     segment {b} c q => pulse yes => refl (command b) (segment c q)
 
-keepReply : pi (0 a : type) (0 gen : generator a) (0 p : a) (0 r s : depth)
-    (w cmd : command a). issued a cmd -> budget r s -o
+keepReply : 0 a : type, 0 gen : generator a, 0 p : a, 0 r s : depth,
+    cmd : command a. issued a cmd -> budget r s -o
     eq (command a) (poll a gen r p) cmd -o eq (command a) (poll a gen s p) cmd =
   a gen p r s cmd yes b => advanceBy r s b (i => eq (command a) (poll a gen i p) cmd)
     (i earlier => sym (command a) (poll a gen i p) cmd earlier
@@ -801,9 +801,9 @@ keepReply : pi (0 a : type) (0 gen : generator a) (0 p : a) (0 r s : depth)
       (keepIssued a cmd (gen (fst (schedule a gen i)) p) yes))
 
 # No separate compatibility proof is needed for any of the clocks.
-stableBounds : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
-    (w r s t v d e : depth). budget r s -o budget t v -o budget d e ->
-    pi (w p : a) (w c : code) (w u : state).
+stableBounds : 0 a : type, gen : generator a, send : pulses, rho : env,
+    r s t v d e : depth. budget r s -o budget t v -o budget d e ->
+    p : a, c : code, u : state.
     stable (dispatch a gen send rho r t d p c u) (dispatch a gen send rho s v e p c u) =
   a gen send rho r s t v d e replies loads commands p c u final proof =>
     streamStable a (poll a gen s) send rho v v (sameSignals (seen send v))
@@ -818,27 +818,27 @@ stableBounds : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : 
 
 # Silence at the next cursor freezes the prefix result at every budget,
 # including a previous fault. No later segment can run in its place.
-silentAt : pi (0 a : type). generator a -> a -> type =
-  a gen p => pi (0 r : depth). eq (command a) (gen r p) await
-noReply : pi (0 a : type) (w gen : generator a) (0 p : a). silentAt a gen p ->
-    pi (1 r : depth). eq (command a) (poll a gen r p) await =
+silentAt : 0 a : type. generator a -> a -> type =
+  a gen p => 0 r : depth. eq (command a) (gen r p) await
+noReply : 0 a : type, gen : generator a, 0 p : a. silentAt a gen p ->
+    1 r : depth. eq (command a) (poll a gen r p) await =
   a gen p none r => depth_ind (i => eq (command a) (poll a gen i p) await) r
     <refl (command a) await, t ih =>
        sym (command a) (poll a gen t p) await ih
          (c => eq (command a) (commit a c (gen (fst (schedule a gen t)) p)) await)
           (none (fst (schedule a gen t)))>
-waitReply : pi (0 a : type) (0 f : a -> command a) (0 p : a)
-    (0 x : service) (0 u : state). eq (command a) (f p) await ->
-    pi (1 d : depth). eq view (drive a f x d p u) (snapshot u) =
+waitReply : 0 a : type, 0 f : a -> command a, 0 p : a,
+    0 x : service, 0 u : state. eq (command a) (f p) await ->
+    1 d : depth. eq view (drive a f x d p u) (snapshot u) =
   a f p x u none d => case d return (t => eq view (drive a f x t p u) (snapshot u)) of
     zero => refl view (snapshot u)
     tick t => sym (command a) (f p) await none
         (r => eq view (performBy a r x (drive a f x t) u) (snapshot u))
         (refl view (snapshot u))
 
-waitingCaller : pi (0 a : type) (w gen : generator a) (0 p : a). silentAt a gen p ->
-    pi (0 send : pulses) (0 rho : env) (w r : depth) (0 t : depth) (w d : depth)
-      (0 c : code) (0 u v : state).
+waitingCaller : 0 a : type, gen : generator a, 0 p : a. silentAt a gen p ->
+    0 send : pulses, 0 rho : env, r : depth, 0 t : depth, d : depth,
+      0 c : code, 0 u v : state.
     eq view (survey send rho t c u) (settled v) -o
     eq view (dispatch a gen send rho r t d p c u) (snapshot v) =
   a gen p none send rho r t d c u v prefix =>

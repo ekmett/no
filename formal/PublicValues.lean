@@ -1,3 +1,4 @@
+import LFSyntax
 import CompareText
 import BoundaryPlan
 
@@ -28,22 +29,50 @@ def specialize (P : Plan) (pins : Pins) : Plan :=
   let m := Std.HashMap.ofList pins
   { P with slots := P.slots.mapIdx fun i slot => m[i]?.orElse fun _ => slot }
 
--- A single case uses one-based argument numbers. Only source readers
--- may turn the resulting zero-based display positions into wire IDs.
-private def pair (field : String) : Option (Nat × Int) := do
+structure Case where
+  shown : Claims
+  named : List (String × Int)
+  deriving DecidableEq
+
+-- Preserve declaration names, and convert displayed argument numbers
+-- from one-based case syntax to zero-based positions.
+private def entry (field : String) : Option (Sum Nat String × Int) := do
   let [arg,value] := field.splitOn "=" | failure
-  let some (i+1) := TextRecord.number arg | failure
   guard (value.length ≤ 160)
   let n ← value.toInt?
   guard (!value.startsWith "-" || n < 0)
-  return (i,n)
+  match TextRecord.number arg with
+  | some 0 => failure
+  | some (i+1) => return (.inl i,n)
+  | none =>
+    guard (LFSyntax.identifier arg && arg.front.isLower)
+    return (.inr arg,n)
 
-def parse (text : String) : Option Claims := do
+def parseCase (text : String) : Option Case := do
   guard (text.utf8ByteSize ≤ 262144)
   let [line] := TextRecord.lines text | failure
   let fields := (line.split Char.isWhitespace).filter (!·.isEmpty)
   guard (0 < fields.length ∧ fields.length ≤ 4096)
-  fields.mapM pair
+  let mut shown := []
+  let mut named := []
+  for field in fields do
+    match ← entry field with
+    | (.inl i,n) => shown := (i,n)::shown
+    | (.inr k,n) => named := (k,n)::named
+  return ⟨shown.reverse,named.reverse⟩
+
+def parse (text : String) : Option Claims := do
+  let c ← parseCase text
+  guard c.named.isEmpty
+  return c.shown
+
+theorem positional {text : String} {xs : Claims} :
+    parse text = some xs ↔ parseCase text = some ⟨xs,[]⟩ := by
+  cases h : parseCase text with
+  | none => simp [parse,h]
+  | some c =>
+    cases c
+    simp [parse,h,guard,Option.bind_eq_some_iff,and_comm]
 
 -- Both the source plan and its comparison expansion must fit the
 -- ordinary readers. Profile checks still apply to the new statement.

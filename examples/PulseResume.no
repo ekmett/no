@@ -10,23 +10,23 @@
 
 # Record exactly when a checkpoint may reuse an offset. A budget
 # boundary at zero is a fresh command, even at an old cursor.
-outstanding : pi (0 a : type). (a -> command a) -> signal -> checkpoint a -> type =
-  a emit m point => pi (0 test : checkpoint a -> type).
-    (pi (w u : state). test (finished u)) ->
-    (pi (w p : a) (w s : stack) (w h : history). test (atCaller zero p s h)) ->
-    (pi (w d : depth) (w p : a) (w s : stack) (w h : history).
+outstanding : 0 a : type. (a -> command a) -> signal -> checkpoint a -> type =
+  a emit m point => 0 test : checkpoint a -> type.
+    (u : state. test (finished u)) ->
+    (p : a, s : stack, h : history. test (atCaller zero p s h)) ->
+    (d : depth, p : a, s : stack, h : history.
        eq (command a) (emit p) await -> test (atCaller (tick d) p s h)) ->
-    (pi (w d : depth) (w p : a) (w i : nat) (w k : code) (w s : stack) (w h : history).
+    (d : depth, p : a, i : nat, k : code, s : stack, h : history.
        eq gate (m h i) waiting -> test (atLoad d p i k s h)) ->
     test point
 
-workerOK : pi (0 a : type). (a -> command a) -> signal -> worker a -> type =
-  a emit m k => pi (w u : state). outstanding a emit m (k u)
+workerOK : 0 a : type. (a -> command a) -> signal -> worker a -> type =
+  a emit m k => u : state. outstanding a emit m (k u)
 
 # A suspended segment is waiting at the exact history and address in
 # the checkpoint. A completed segment inherits the caller's invariant.
-holdsLoad : pi (0 a : type) (w emit : a -> command a) (w m : signal) (w rho : env)
-    (w d : depth) (w p : a) (w i : nat) (w plan : suffixPlan a).
+holdsLoad : 0 a : type, emit : a -> command a, m : signal, rho : env,
+    d : depth, p : a, i : nat, plan : suffixPlan a.
     workerOK a emit m (snd plan) -> workerOK a emit m (tryLoad a d p m rho i plan) =
   a emit m rho d p i plan next u => onState
     (v => outstanding a emit m (tryLoad a d p m rho i plan v)) u
@@ -40,18 +40,18 @@ holdsLoad : pi (0 a : type) (w emit : a -> command a) (w m : signal) (w rho : en
          supplied => found => next (loadStep rho i (ready s h))
        ) (refl gate (m h i))),
      h => next (underflow h)>
-holdsSuffix : pi (0 a : type) (w emit : a -> command a) (w m : signal) (w rho : env)
-    (w d : depth) (w p : a) (w next : worker a). workerOK a emit m next ->
-    pi (1 c : code). workerOK a emit m (runSuffix a d p m rho next c) =
+holdsSuffix : 0 a : type, emit : a -> command a, m : signal, rho : env,
+    d : depth, p : a, next : worker a. workerOK a emit m next ->
+    1 c : code. workerOK a emit m (runSuffix a d p m rho next c) =
   a emit m rho d p next base =>
     byCode (c => workerOK a emit m (runSuffix a d p m rho next c))
       base (n c ih u => ih (pushStep n u))
       (i c ih => holdsLoad a emit m rho d p i (planSuffix a d p m rho next c) ih)
       (c ih u => ih (addStep u))
 
-holdsCaller : pi (0 a : type) (w emit : a -> command a) (w m : signal) (w rho : env)
-    (1 d : depth) (w p : a). workerOK a emit m (runCaller a emit m rho d p) =
-  a emit m rho => byDepth (t => pi (w p : a). workerOK a emit m (runCaller a emit m rho t p))
+holdsCaller : 0 a : type, emit : a -> command a, m : signal, rho : env,
+    1 d : depth, p : a. workerOK a emit m (runCaller a emit m rho d p) =
+  a emit m rho => byDepth (t => p : a. workerOK a emit m (runCaller a emit m rho t p))
     (p u => onState (v => outstanding a emit m (waitAt a zero p v)) u
       <s h test done fresh ask load => fresh p s h,
        h test done fresh ask load => done (underflow h)>)
@@ -70,10 +70,10 @@ holdsCaller : pi (0 a : type) (w emit : a -> command a) (w m : signal) (w rho : 
 
 # Only the waiting instruction or unanswered command consults the new
 # interval. Its continuation always sees the complete pulse history.
-retryWindow : pi (0 a : type). checkpoint a -o generator a -> pulses -> env ->
-    pi (w r s t v : depth). budget r s -> budget t v -> depth -> checkpoint a =
+retryWindow : 0 a : type. checkpoint a -o generator a -> pulses -> env ->
+    r s t v : depth. budget r s -> budget t v -> depth -> checkpoint a =
   a point => case point return (b x => generator b -> pulses -> env ->
-      pi (w r s t v : depth). budget r s -> budget t v -> depth -> checkpoint b) of
+      r s t v : depth. budget r s -> budget t v -> depth -> checkpoint b) of
     finished u => gen send rho r s t v replies reads extra => finished u
     atCaller {b} d p stack h => gen send rho r s t v replies reads extra =>
       case d return (j => checkpoint b) of
@@ -86,8 +86,8 @@ retryWindow : pi (0 a : type). checkpoint a -o generator a -> pulses -> env ->
           (runCaller b (poll b gen s) (seen send v) rho (plusDepth d extra) p) k)
         (ready stack h)
 
-sameRequest : pi (0 b : type) (0 act : gate -o history -o b)
-    (0 m n : signal) (0 i : nat) (w h : history). eq gate (m h i) (n h i) -o
+sameRequest : 0 b : type, 0 act : gate -o history -o b,
+    0 m n : signal, 0 i : nat, h : history. eq gate (m h i) (n h i) -o
     eq b (withHistory b h (t => act (m t i) t)) (withHistory b h (t => act (n t i) t)) =
   b act m n i h agree =>
     trans b (withHistory b h (t => act (m t i) t)) (act (m h i) h)
@@ -98,9 +98,9 @@ sameRequest : pi (0 b : type) (0 act : gate -o history -o b)
         (sym b (withHistory b h (t => act (n t i) t)) (act (n h i) h)
           (historyOK b h (t => act (n t i) t))))
 
-windowOK : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
-    (w r s t v : depth) (w replies : budget r s) (w reads : budget t v)
-    (w extra : depth) (0 point : checkpoint a).
+windowOK : 0 a : type, gen : generator a, send : pulses, rho : env,
+    r s t v : depth, replies : budget r s, reads : budget t v,
+    extra : depth, 0 point : checkpoint a.
     outstanding a (poll a gen r) (seen send t) point -o
     eq (checkpoint a) (retryWindow a point gen send rho r s t v replies reads extra)
       (resumeAt a gen send rho s v extra point) =
@@ -124,9 +124,9 @@ windowOK : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
 
 # The earlier execution supplies the unanswered-prefix proof itself.
 # Equality of whole checkpoints supports any number of later resumes.
-scanBounds : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
-    (w r s t v d e : depth) (w replies : budget r s) (w reads : budget t v)
-    (w commands : budget d e) (w p : a) (w c : code) (w u : state).
+scanBounds : 0 a : type, gen : generator a, send : pulses, rho : env,
+    r s t v d e : depth, replies : budget r s, reads : budget t v,
+    commands : budget d e, p : a, c : code, u : state.
     eq (checkpoint a)
       (retryWindow a (beginAt a gen send rho r t d p c u) gen send rho
         r s t v replies reads (leftover d e commands))
@@ -146,7 +146,7 @@ scanBounds : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : en
 
 # At a saved instruction address only that cell can reuse the scan
 # boundary. Its successor may observe an entirely different history.
-retryPC : store -> pulses -> env -> pi (w t v : depth). budget t v -> pause -o pause =
+retryPC : store -> pulses -> env -> t v : depth. budget t v -> pause -o pause =
   mem send rho t v growth point => case point of
     reached u => reached u
     invalidFetch pc u => invalidFetch pc u
@@ -154,12 +154,12 @@ retryPC : store -> pulses -> env -> pi (w t v : depth). budget t v -> pause -o p
        executeCell (mem pc) pc (u i => newReads send u i (leftover t v growth) t) rho
          (planPC mem (seen send v) rho n) (ready s h)
 
-pcAgreement : store -> pulses -> env -> pi (0 t v : depth). budget t v -> pause -> type =
+pcAgreement : store -> pulses -> env -> 0 t v : depth. budget t v -> pause -> type =
   mem send rho t v growth point =>
     eq pause (retryPC mem send rho t v growth point) (resumePC mem (seen send v) rho point)
-retryRead : pi (0 mem : store) (w send : pulses) (0 rho : env)
-    (w t : depth) (0 v : depth) (w growth : budget t v)
-    (0 pc n : depth) (w i : nat) (0 s : stack) (w h : history).
+retryRead : 0 mem : store, send : pulses, 0 rho : env,
+    t : depth, 0 v : depth, growth : budget t v,
+    0 pc n : depth, i : nat, 0 s : stack, h : history.
     eq cell (mem pc) (getWord i) -o eq gate (seen send t h i) waiting -o
     pcAgreement mem send rho t v growth (pausedAt pc n s h) =
   mem send rho t v growth pc n i s h found absent =>
@@ -174,10 +174,10 @@ retryRead : pi (0 mem : store) (w send : pulses) (0 rho : env)
 
 # Derive the old read's silence by following the actual fetches. This
 # law also covers an invalid fetch or a completed slice, both terminal.
-scanPC : pi (w mem : store) (w send : pulses) (w rho : env)
-    (w t v : depth) (w growth : budget t v) (1 n : depth) (w pc : depth) (w u : state).
+scanPC : mem : store, send : pulses, rho : env,
+    t v : depth, growth : budget t v, 1 n : depth, pc : depth, u : state.
     pcAgreement mem send rho t v growth (runPC mem (seen send t) rho pc n u) =
-  mem send rho t v growth => byDepth (n => pi (w pc : depth) (w u : state).
+  mem send rho t v growth => byDepth (n => pc : depth, u : state.
       pcAgreement mem send rho t v growth (runPC mem (seen send t) rho pc n u))
     (pc u => refl pause (reached u))
     (n ih pc u => (case (mem pc) return (op => eq cell (mem pc) op ->

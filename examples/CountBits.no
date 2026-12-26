@@ -15,14 +15,14 @@
   nilBits : bits
   bit : digit -> bits -> bits
 
-byDigit : pi (1 x : digit) (0 p : digit -> type). p off -> p on -> p x =
+byDigit : 1 x : digit, 0 p : digit -> type. p off -> p on -> p x =
   x p a b => case x return (v => p v) of
     off => a
     on => b
 
-byBits : pi (0 p : bits -> type). p nilBits ->
-    (pi (w d : digit) (w x : bits). p x -> p (bit d x)) ->
-    pi (1 x : bits). p x =
+byBits : 0 p : bits -> type. p nilBits ->
+    (d : digit, x : bits. p x -> p (bit d x)) ->
+    1 x : bits. p x =
   p base step x => bits_ind (inductionAt bits p) x
     <q k => k nilBits base,
      d xs ih q k => ih (v => q (bit d v)) (v h => k (bit d v) (step d v h))>
@@ -43,7 +43,7 @@ high : bits -o bits = x => case x of
   nilBits => nilBits
   bit d xs => xs
 
-viewValue : pi (1 x : bits).
+viewValue : 1 x : bits.
     eq depth (digitValue (low x) (valueOf (high x))) (valueOf x) =
   x => case x return (v => eq depth
       (digitValue (low v) (valueOf (high v))) (valueOf v)) of
@@ -57,14 +57,14 @@ bump : bits -o (bits & bits) = x => bits_ind (v => bits & bits) x
 withCarry : digit -o bits -> bits = d x =>
   byDigit d (v => bits) x (snd (bump x))
 
-doubleNext : pi (w n : depth).
+doubleNext : n : depth.
     eq depth (doubleDepth (tick n)) (tick (tick (doubleDepth n))) =
   n => cong depth depth (x => tick x)
     (plusDepth n (tick n)) (tick (doubleDepth n)) (tickPlus n n)
 
 bumped : bits -> type = x =>
   eq bits (fst (bump x)) x & eq depth (valueOf (snd (bump x))) (tick (valueOf x))
-bumpOK : pi (1 x : bits). bumped x = byBits bumped
+bumpOK : 1 x : bits. bumped x = byBits bumped
   <refl bits nilBits, refl depth (tick zero)>
   (d x ih =>
     <fst ih (v => eq bits (bit d (fst (bump x))) (bit d v))
@@ -75,7 +75,7 @@ bumpOK : pi (1 x : bits). bumped x = byBits bumped
        (sym depth (valueOf (snd (bump x))) (tick (valueOf x)) (snd ih)
          (v => eq depth (doubleDepth v) (tick (tick (doubleDepth (valueOf x)))))
          (doubleNext (valueOf x)))>)
-withCarryOK : pi (1 d : digit) (w x : bits).
+withCarryOK : 1 d : digit, x : bits.
     eq depth (valueOf (withCarry d x)) (widen d (valueOf x)) =
   d x => byDigit d (v => eq depth (valueOf (withCarry v x)) (widen v (valueOf x)))
     (refl depth (valueOf x)) (snd (bumpOK x))
@@ -94,7 +94,7 @@ plusBits : bits -o digit -> bits -> bits = x =>
 cellAt : digit -> digit -> digit -> depth -> type =
   c a b n => eq depth (digitValue (fst (cell c a b)) (widen (snd (cell c a b)) n))
     (widen c (widen a (widen b (doubleDepth n))))
-cellOK : pi (1 c : digit) (w a b : digit) (w n : depth). cellAt c a b n =
+cellOK : 1 c : digit, a b : digit, n : depth. cellAt c a b n =
   c a b n => byDigit c (v => cellAt v a b n)
     (byDigit a (v => cellAt off v b n)
       (byDigit b (v => cellAt off off v n)
@@ -109,9 +109,9 @@ cellOK : pi (1 c : digit) (w a b : digit) (w n : depth). cellAt c a b n =
         (cong depth depth (x => tick x)
           (doubleDepth (tick n)) (tick (tick (doubleDepth n))) (doubleNext n))))
 
-doubleAdd : pi (1 n : depth) (w m : depth).
+doubleAdd : 1 n : depth, m : depth.
     eq depth (doubleDepth (plusDepth n m)) (plusDepth (doubleDepth n) (doubleDepth m)) =
-  byDepth (x => pi (w m : depth).
+  byDepth (x => m : depth.
       eq depth (doubleDepth (plusDepth x m)) (plusDepth (doubleDepth x) (doubleDepth m)))
     (m => refl depth (doubleDepth m))
     (x ih m => sym depth (doubleDepth (tick x)) (tick (tick (doubleDepth x))) (doubleNext x)
@@ -119,7 +119,7 @@ doubleAdd : pi (1 n : depth) (w m : depth).
       (ih m (v => eq depth (doubleDepth (tick (plusDepth x m))) (tick (tick v)))
         (doubleNext (plusDepth x m))))
 
-widenOK : pi (1 a : digit) (w b : digit) (w n m : depth).
+widenOK : 1 a : digit, b : digit, n m : depth.
     eq depth (widen a (widen b (plusDepth n m))) (plusDepth (widen a n) (widen b m)) =
   a b n m => byDigit a (v => eq depth (widen v (widen b (plusDepth n m)))
       (plusDepth (widen v n) (widen b m)))
@@ -132,7 +132,7 @@ widenOK : pi (1 a : digit) (w b : digit) (w n m : depth).
         (v => eq depth (tick (tick (plusDepth n m))) (tick v))
         (refl depth (tick (tick (plusDepth n m))))))
 
-digitStep : pi (w c a b : digit) (w n m : depth).
+digitStep : c a b : digit, n m : depth.
     eq depth (digitValue (fst (cell c a b)) (widen (snd (cell c a b)) (plusDepth n m)))
       (widen c (plusDepth (digitValue a n) (digitValue b m))) =
   c a b n m => widenOK a b (doubleDepth n) (doubleDepth m)
@@ -143,9 +143,9 @@ digitStep : pi (w c a b : digit) (w n m : depth).
         (widen c (widen a (widen b v))))
       (cellOK c a b (plusDepth n m)))
 
-plusBitsOK : pi (1 x : bits) (w c : digit) (w y : bits).
+plusBitsOK : 1 x : bits, c : digit, y : bits.
     eq depth (valueOf (plusBits x c y)) (widen c (plusDepth (valueOf x) (valueOf y))) =
-  byBits (u => pi (w c : digit) (w y : bits).
+  byBits (u => c : digit, y : bits.
       eq depth (valueOf (plusBits u c y)) (widen c (plusDepth (valueOf u) (valueOf y))))
     (c y => withCarryOK c y)
     (a x ih c y => viewValue y

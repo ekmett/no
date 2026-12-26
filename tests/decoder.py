@@ -92,7 +92,7 @@ two : even 2
 four : even 4
 odd : nat -> type
 three : odd 3
-pick : pi (0 f : nat -> type). type
+pick : (0 f : nat -> type) -> type
 first : pick even
 second : pick odd
 book : list nat -> type
@@ -194,7 +194,7 @@ go : allDifferent [A,B] -o wire A B -o flip C -o plan A B C
     pinned = """%data hue : type where
   hot : hue
   cold : hue
-motive : pi (0 x : hue). type = x => hue
+motive : (0 x : hue) -> type = x => hue
 methods : hue & hue = <cold,hot>
 choice : hue -> hue -> nat -> type
 direct : choice cold hot 0
@@ -264,7 +264,7 @@ computed : choice X (hue_ind motive X methods) 1
               "pair : holder -> holder -> type\ntwice : holder -> type = x => pair x x\n"
               "clash : pair (wrap {maker} (pack {3})) (wrap {box} (pack {1} 3))\n")
     for args in ("x (wrap {maker} (pack {3}))", "(wrap {maker} (pack {3})) x"):
-        call = linked + f"ok : pi (0 x : holder). pair {args}\n%query twice (wrap (alias 3))"
+        call = linked + f"ok : (0 x : holder) -> pair {args}\n%query twice (wrap (alias 3))"
         assert run(call) == ["twice (wrap {maker} (alias {3}))"]
         assert run(call, "--bits", "0")[0].endswith(" no_answer")
         graph = run(call, "--bits", "1", "--proof-graph")
@@ -308,7 +308,7 @@ computed : choice X (hue_ind motive X methods) 1
     assert Counter(bounded(s)[-1] for s in run(duplicated,"--bit-depth","8"))==Counter(["p 1","p 1","p 2"])
     # Proofs through an alias and through a hidden choice all establish
     # the same scalar judgment. Path sampling still sees every derivation.
-    clauses=["a : p alias", "b : pi (0 i : nat). lt i 3 -> p 1",
+    clauses=["a : p alias", "b : (0 i : nat) -> lt i 3 -> p 1",
              "c : p 2", "bad : lt 1 0 -> p 0"]
     def scalar(clauses):
         return "p : nat -> type\nalias = 1\n"+"\n".join(clauses)+"\n%query all p _"
@@ -343,9 +343,9 @@ computed : choice X (hue_ind motive X methods) 1
     # an ordinary premise. A pin discharges it before any fresh split.
     token = "token : type\ntick : token\ntock : token\n"
     family = "p : nat -> type\nyes : p 1\n"
-    hidden = "hidden : pi (0 x : token). p 2\n%query all p _"
+    hidden = "hidden : (0 x : token) -> p 2\n%query all p _"
     erased = token + family + hidden
-    premise = erased.replace("pi (0 x : token).", "token ->")
+    premise = erased.replace("(0 x : token) ->", "token ->")
     for opts in [(), ("--weight", "tick=3")]:
         paths = run(premise, "--draw", *opts)
         assert paths == run(erased, "--draw", *opts) == run(erased, "--draw", "--cold", *opts)
@@ -395,7 +395,7 @@ computed : choice X (hue_ind motive X methods) 1
 
     ticket = ("%data ticket : type where\n  card : ticket\nother : type\n"
               "read : ticket -> nat = t => case t of\n  card => 7\n")
-    same_domain(ticket + "gate : pi (0 t : type). t -> nat -> type\n",
+    same_domain(ticket + "gate : (0 t : type) -> t -> nat -> type\n",
                 ["bad : gate other Z 7", "yes : gate ticket Y 7"],
                 "gate T X (read X)", "gate ticket card (read card)")
     same_domain(ticket + "gate : {0 t : type} -> t -> nat -> type\n",
@@ -403,19 +403,19 @@ computed : choice X (hue_ind motive X methods) 1
                 "gate X (read X)", "gate {ticket} card (read card)")
     wrapped = ("ticket : type\ncard : ticket\nother : type\nout : type\nwrap : ticket -> out\n"
                "chosen : nat -> type = n => ticket\nwrong : nat -> type = n => other\n")
-    same_domain(wrapped + "gate : out -> pi (0 t : type). t -> type\n",
+    same_domain(wrapped + "gate : out -> (0 t : type) -> t -> type\n",
                 ["bad : gate (wrap card) (wrong 7) Z", "yes : gate (wrap card) (chosen 7) Y"],
                 "gate (wrap X) T X", "gate (wrap card) (chosen 7) card")
-    same_domain("%use lists\n" + wrapped + "gate : pi (0 t : type). t -> out -> type\n",
+    same_domain("%use lists\n" + wrapped + "gate : (0 t : type) -> t -> out -> type\n",
                 ["bad : gate (list other) [Z] (wrap card)", "yes : gate (list ticket) [Y] (wrap card)"],
                 "gate T [X] (wrap X)", "gate (list ticket) [card] (wrap card)")
     same_domain(("tag : nat -> type\nitem : tag 1\nout : type\nbox : tag 1 -> out\n"
-                 "gate : pi (0 t : type). t -> out -> type\n"),
+                 "gate : (0 t : type) -> t -> out -> type\n"),
                 ["bad : gate (tag 2) Z (box item)", "yes : gate (tag 1) Y (box item)"],
                 "gate T X (box X)", "gate (tag 1) item (box item)")
     # Neither occurrence has a fixed type at the call site. The
     # certificate must agree on the type as well as the shared value.
-    pair = "p : pi (0 t u : type). t -> u -> type\n"
+    pair = "p : (0 t u : type) -> t -> u -> type\n"
     kinds = "a : type\nb : type\nx : a\ny : b\naa : type = a\n"
     same_domain(pair, ["bad : p nat int 1 1", "yes : p nat nat 1 1"],
                 "p T U X X", "p nat nat 1 1")
@@ -431,10 +431,10 @@ computed : choice X (hue_ind motive X methods) 1
                  "yes : p (list a) (list (list aa)) [x] [[x]]"],
                 "p T U [X] [[X]]", "p (list a) (list (list aa)) [x] [[x]]")
     same_domain(kinds + "alias : type -> type = t => t\n"
-                "p : pi (0 t u : type). alias t -> alias u -> type\n",
+                "p : (0 t u : type) -> alias t -> alias u -> type\n",
                 ["bad : p a b X Y", "yes : p a aa x x"],
                 "p T U X X", "p a aa x x")
-    same_domain(kinds + "p : pi (0 t u v : type). t -> u -> v -> type\n",
+    same_domain(kinds + "p : (0 t u v : type) -> t -> u -> v -> type\n",
                 ["bad : p a aa b X X Y", "yes : p a aa a x x x"],
                 "p a aa V X X X", "p a aa a x x x")
     # An occurrence can occupy a whole dependent field, with an open
@@ -443,20 +443,20 @@ computed : choice X (hue_ind motive X methods) 1
                 ["bad : p (list a) (list b) [X] [Y]",
                  "yes : p (list a) (list aa) [x] [x]"],
                 "p (list T) (list U) X X", "p (list a) (list aa) [x] [x]")
-    same_domain("%use lists\n" + kinds + "p : pi (0 t u : type). list t -> list u -> type\n",
+    same_domain("%use lists\n" + kinds + "p : (0 t u : type) -> list t -> list u -> type\n",
                 ["bad : p a b [X] [Y]", "yes : p a aa [x] [x]"],
                 "p T U X X", "p a aa [x] [x]")
-    same_domain("tag : nat -> type\nz : tag 1\np : pi (0 i j : nat). tag i -> tag j -> type\n",
+    same_domain("tag : nat -> type\nz : tag 1\np : (0 i j : nat) -> tag i -> tag j -> type\n",
                 ["bad : p 1 2 X Y", "yes : p 1 1 z z"], "p I J X X", "p 1 1 z z")
     # A clause also selects whether pack is a partial or saturated
     # application. The type check uses that alignment's actual slots.
     same_domain("box : type\nmaker : type = nat -> box\npack : {0 i : nat} -> nat -> box\n"
-                "p : pi (0 t u : type). t -> u -> nat -> type\n",
+                "p : (0 t u : type) -> t -> u -> nat -> type\n",
                 ["bad : p maker int (pack {3}) 7 7", "yes : p box nat (pack {1} 3) 7 7"],
                 "p T U (pack 3) X X", "p box nat (pack {1} 3) 7 7")
     # Incompatible types in one branch do not link independent
     # parameters in the query.
-    same_domain(kinds + "p : pi (0 t u : type). t -> u -> a -> b -> type\n",
+    same_domain(kinds + "p : (0 t u : type) -> t -> u -> a -> b -> type\n",
                 ["bad : p a a X Y x y", "yes : p a b x y x y"],
                 "p T U X Y X Y", "p a b x y x y")
     # A common syntactic parameter can be erased. The other parameters
@@ -464,7 +464,7 @@ computed : choice X (hue_ind motive X methods) 1
     # Keep the list spine short enough for debug builds.
     dense = ("%use lists\ntag : nat -> type\nx1 : tag 1\nx2 : tag 2\nout : type\n"
              "pick : nat -> nat -> nat = ignored i => i\n"
-             "box : pi (0 j i : nat). tag (pick j i) -> out\n"
+             "box : (0 j i : nat) -> tag (pick j i) -> out\n"
              "fix1 : tag 1 -> out\nfix2 : tag 2 -> out\np : list (list out) -> type\n")
     def blocks(items):
         return "[" + ", ".join("[" + ", ".join(items[i:i+16]) + "]"
@@ -476,15 +476,15 @@ computed : choice X (hue_ind motive X methods) 1
     # The same selected parameter can occur at distinct rigid indices.
     # Compare the fields before grouping residual open equations.
     tags = "tag : nat -> nat -> type\nx : tag 1 1\ny : tag 2 2\n"
-    same_domain(tags + "p : pi (0 t u : nat). tag t 1 -> tag u 2 -> tag 1 1 -> tag 2 2 -> type\n",
+    same_domain(tags + "p : (0 t u : nat) -> tag t 1 -> tag u 2 -> tag 1 1 -> tag 2 2 -> type\n",
                 ["bad : p 1 1 X Y x y", "yes : p 1 2 x y x y"],
                 "p T U X Y X Y", "p 1 2 x y x y")
     same_domain(tags + "constant : nat -> nat = ignored => 2\n"
-                "p : pi (0 t : nat). tag t 1 -> tag (constant t) 2 -> tag 1 1 -> tag 2 2 -> type\n",
+                "p : (0 t : nat) -> tag t 1 -> tag (constant t) 2 -> tag 1 1 -> tag 2 2 -> type\n",
                 ["bad : p 2 X Y x y", "yes : p 1 x y x y"],
                 "p T X Y X Y", "p 1 x y x y")
-    many = ("%use lists\ntag : nat -> nat -> type\nval : pi (0 i : nat). tag 1 i\nout : type\n"
-            "box : pi (0 t i : nat). tag t i -> out\nfix : pi (0 i : nat). tag 1 i -> out\n"
+    many = ("%use lists\ntag : nat -> nat -> type\nval : (0 i : nat) -> tag 1 i\nout : type\n"
+            "box : (0 t i : nat) -> tag t i -> out\nfix : (0 i : nat) -> tag 1 i -> out\n"
             "p : list (list out) -> type\n")
     fact = "p " + blocks([f"box 1 {i} (val {i}), fix {i} (val {i})" for i in range(512)])
     ask = "p " + blocks([f"box T {i} X{i}, fix {i} X{i}" for i in range(512)])
@@ -492,53 +492,53 @@ computed : choice X (hue_ind motive X methods) 1
     # A late erased proof choice can close the type before comparison.
     delayed = (wrapped + "%data key : type where\n  left : key\n  right : key\n"
                "same : key -> type = ignored => ticket\n"
-               "gate : pi (0 t : type). t -> out -> type\n"
+               "gate : (0 t : type) -> t -> out -> type\n"
                "bad : gate other X (wrap card)\n"
-               "yes : pi (0 i : key). gate (same i) card (wrap card)\n"
+               "yes : (0 i : key) -> gate (same i) card (wrap card)\n"
                "%query all gate T X (wrap X)")
     assert run(delayed) == [f"gate (same {i}) card (wrap card)" for i in ["left", "right"]]
     assert run(delayed, "--draw") == run(delayed, "--draw", "--cold")
     # Source-fixed incompatibilities still reach the normal type error.
     for fixed in [
-        tags + "p : pi (0 t : nat). tag t 1 -> tag t 2 -> tag 1 1 -> tag 2 2 -> type\n"
+        tags + "p : (0 t : nat) -> tag t 1 -> tag t 2 -> tag 1 1 -> tag 2 2 -> type\n"
         "bad : p 1 X Y x y\n%query p T X Y X Y",
-        "%use lists\n" + kinds + "p : pi (0 t : type). t -> list t -> a -> list b -> type\n"
+        "%use lists\n" + kinds + "p : (0 t : type) -> t -> list t -> a -> list b -> type\n"
         "bad : p a X Y x [y]\n%query p T X Y X Y",
         "tag : nat -> type\nwide : int -> type\nx : tag 1\ny : wide (of_nat 2)\n"
-        "p : pi (0 t : nat). tag t -> wide (of_nat t) -> tag 1 -> wide (of_nat 2) -> type\n"
+        "p : (0 t : nat) -> tag t -> wide (of_nat t) -> tag 1 -> wide (of_nat 2) -> type\n"
         "bad : p 1 X Y x y\n%query p T X Y X Y",
         "zero : nat = 0\ntag : nat -> nat -> type\nx : tag 0 1\ny : tag 0 2\n"
-        "p : pi (0 i : nat). tag 0 i -> tag zero i -> tag 0 1 -> tag 0 2 -> type\n"
+        "p : (0 i : nat) -> tag 0 i -> tag zero i -> tag 0 1 -> tag 0 2 -> type\n"
         "bad : p 1 X Y x y\n%query p I X Y X Y",
         "tag : nat -> type\nx : tag 1\nerase : nat -> nat = i => 2\n"
-        "p : pi (0 i : nat). tag (erase i) -> tag 1 -> type\n"
+        "p : (0 i : nat) -> tag (erase i) -> tag 1 -> type\n"
         "bad : p 0 X x\n%query p I X X",
-        kinds + "erase : type -> type = t => b\np : pi (0 t u w : type). t -> u -> w -> type\n"
+        kinds + "erase : type -> type = t => b\np : (0 t u w : type) -> t -> u -> w -> type\n"
         "bad : p (erase a) a a Y x x\n%query p (erase T) a T X X x",
         "tag : nat -> type\nx : tag 1\ny : tag 2\n"
-        "p : pi (0 t : nat). tag t -> tag t -> tag 1 -> tag 2 -> type\n"
+        "p : (0 t : nat) -> tag t -> tag t -> tag 1 -> tag 2 -> type\n"
         "bad : p 1 X Y x y\n%query p T X Y X Y",
-        "%use lists\n" + kinds + "p : pi (0 t : type). list t -> list t -> a -> b -> type\n"
+        "%use lists\n" + kinds + "p : (0 t : type) -> list t -> list t -> a -> b -> type\n"
         "bad : p a [X] [Y] x y\n%query p T [X] [Y] X Y",
-        kinds + "erase : type -> type = t => b\np : pi (0 t : type). erase t -> a -> type\n"
+        kinds + "erase : type -> type = t => b\np : (0 t : type) -> erase t -> a -> type\n"
         "bad : p b Y x\n%query p T Z Z",
-        kinds + "p : pi (0 t : type). t -> t -> a -> b -> type\n"
+        kinds + "p : (0 t : type) -> t -> t -> a -> b -> type\n"
         "bad : p a X Y x y\n%query p T X Y X Y",
-        kinds + "p : pi (0 t u : type). t -> u -> b -> type\nbad : p a b X Y Y\n%query p a U Z Z Z",
+        kinds + "p : (0 t u : type) -> t -> u -> b -> type\nbad : p a b X Y Y\n%query p a U Z Z Z",
         ticket + "g : other -> nat -> type\nbad : g Z 7\n%query g X (read X)",
-        ticket + "g : pi (0 a : type). a -> nat -> type\nbad : g other Z 7\n%query g other X (read X)",
+        ticket + "g : (0 a : type) -> a -> nat -> type\nbad : g other Z 7\n%query g other X (read X)",
     ]:
         assert "type mismatch" in run(fixed, error=True)
     # A computed input is a numeric assignment, not an LF term at the
     # operation's original, pre-promotion sort.
-    calc = "p : pi (0 t : type). t -> int -> type\nok : p int 1 2\n%query p T X (add X 1)"
+    calc = "p : (0 t : type) -> t -> int -> type\nok : p int 1 2\n%query p T X (add X 1)"
     assert run(calc) == ["p int 1 2"]
     # Validate the shared family graph without expanding its exponentially
     # large proof. A short prefix reaches the first real choice. Building
     # even one complete value needs more than this search allowance.
     tower = "t0 : type\na : t0\nb : t0\n" + "".join(
         f"t{i} : type\nfork{i} : t{i-1} -> t{i-1} -> t{i}\n" for i in range(1, 23))
-    tower += "r : nat -> type\nprivate : pi (0 x : t22). r 2\n%query all r _"
+    tower += "r : nat -> type\nprivate : (0 x : t22) -> r 2\n%query all r _"
     assert run(tower, "--bits", "-", "--steps", "4096")[0].endswith(" need_bit 2")
     assert "budget_exhausted" in run(tower, "--draw-answers", "--steps", "4096", error=True)
     # An unavailable sibling keeps its own paid interval.
@@ -551,7 +551,7 @@ computed : choice X (hue_ind motive X methods) 1
     # Two rules share the same child family. A suspended arm
     # cannot invalidate that family when the next sibling uses it again.
     mixed = (token + "ticket : type\na : token -> ticket\nb : nat -> ticket\n"
-             "c : token -> ticket\np : nat -> type\nh : pi (0 t : ticket). p 1\n%query all p _")
+             "c : token -> ticket\np : nat -> type\nh : (0 t : ticket) -> p 1\n%query all p _")
     opts = ("--draw", "--weight", "b=2", "--weight", "tick=3")
     paths = run(mixed, *opts)
     assert paths == run(mixed, *opts, "--cold")
@@ -564,7 +564,7 @@ computed : choice X (hue_ind motive X methods) 1
     # deeper proofs without ever authorizing a closed support table.
     sealed = ("token : type\ntick : token\n{sibling}\n"
               "ticket : type\nwrap : token -> ticket\np : nat -> type\n"
-              "h : pi (0 x : ticket). p 2\n%query all p _")
+              "h : (0 x : ticket) -> p 2\n%query all p _")
     for rule in ("next : token -> token", "a : type\nnext : a -> token\nback : token -> a"):
         nested = sealed.format(sibling=rule)
         for depth in (1, 2, 5):
@@ -674,7 +674,7 @@ valid : ask 7
                 if bits == "00" else single.replace("yy : pair 1 1", "yy : pair 1 0"),
                 "--verify-proof", proof, error=True)
     indexed_read = indexed + (
-        "read : pi (0 i j : nat). pair j i -> nat = i j x => pair_case {nat} {j} {i} x methods\n"
+        "read : (0 i j : nat) -> pair j i -> nat = i j x => pair_case {nat} {j} {i} x methods\n"
         "%query all ask (read I J X)")
     assert run(indexed_read) == ["ask (read 0 0 xx)", "ask (read 1 0 xy)", "ask (read 1 1 yy)"]
     indexed_hidden = indexed + "test : nat -> type\nvia : ask (pair_case {nat} {I} {I} X methods) -> test 1\n%query all test _"
@@ -877,7 +877,7 @@ valid : ask 7
     expected = ["p (-2) (-1)", "p (-1) 0", "p 0 1", "p 1 2", "p 2 3"]
     for form in [f"p : int -> int -> type = x y => {bounds} & not (ne y (int_add x delta))",
                  "p : int -> int -> type\n"
-                 f"step : pi (0 x : int). ({bounds}) -> p x (int_add x delta)"]:
+                 f"step : (0 x : int) -> ({bounds}) -> p x (int_add x delta)"]:
         for flags in [(), ("--draw-answers",)]:
             assert sorted(run(defs + form + "\n%query all p _ _", *flags)) == sorted(expected)
             assert run(defs + form + "\n%query all p _ 0", *flags) == ["p (-1) 0"]
@@ -893,7 +893,7 @@ valid : ask 7
     # The last comparison supplies the finite domain after suspension.
     guard = "not (lt (add x one) 4 & not (ne x 2)) & not (not (lt x 4))"
     for form in [f"p : nat -> type = x => {guard}",
-                 f"p : nat -> type\nstep : pi (0 x : nat). ({guard}) -> p x"]:
+                 f"p : nat -> type\nstep : (0 x : nat) -> ({guard}) -> p x"]:
         src = "one = 1\n" + form + "\n%query all p _"
         expected = ["p 0", "p 1", "p 3"]
         assert sorted(run(src)) == expected
@@ -923,7 +923,7 @@ valid : ask 7
     # or an unsupported index. Other head arguments still constrain it.
     signed="z : type = int\nf : (nat -o nat) -> nat\np : z -> nat -> type\nok : p -1 0\n"
     for blocked in ("(nat -o nat) -> p 0 1", "p 0 (f (x => x))",
-                    "pi (0 h : nat -o nat). p 0 1"):
+                    "(0 h : nat -o nat) -> p 0 1"):
         query=signed+f"later : {blocked}\n%query all p "
         assert run(query+"_ _")==["p (-1) 0","unresolved"]
         assert "unresolved" in run(query+"_ _","--draw-answers",error=True)
@@ -946,8 +946,8 @@ valid : ask 7
         assert run(concrete,"--verify-proof",evidence)==["verified 1 LF obligation"]
     # The exact total spans 96 fractional bits even with just four paths.
     nested=("tail : nat -> type\nta : tail 0\ntb : tail 1\n"
-            "mid : nat -> type\nma : mid 0\nmb : pi (0 n : nat). tail n -> mid n\n"
-            "start : nat -> type\nsa : start 0\nsb : pi (0 n : nat). mid n -> start n\n"
+            "mid : nat -> type\nma : mid 0\nmb : (0 n : nat) -> tail n -> mid n\n"
+            "start : nat -> type\nsa : start 0\nsb : (0 n : nat) -> mid n -> start n\n"
             "%query all start _")
     options=[v for name in ("ta","ma","sa") for v in ("--weight",name+"=4294967295")]
     tiny=Fraction(1,1<<96)
@@ -955,7 +955,7 @@ valid : ask 7
     # Compare every class to independent grouping of the original dyadic
     # paths. Trial-local escaped integers must survive pool rollback by value.
     base=-(1<<270)
-    wide_pair=(f"p : int -> int -> type\nbox : pi (0 i : int). "
+    wide_pair=(f"p : int -> int -> type\nbox : (0 i : int) -> "
                f"lt {base-2} i -> lt i {base+2} -> p (int_add i 1) i\n"
                f"same : p {base+1} {base}\n%query all p _ _")
     expected={}
@@ -1031,7 +1031,7 @@ valid : ask 7
         assert "budget_exhausted" in run(text,"--draw-answers","--steps","32",error=True)
     # Hidden signs and holes affect the checked witness but never
     # enlarge the public deck. Compare against the full path control.
-    private=("p : nat -> type\nc : pi (0 h : int) (0 x : nat). lt -65536 h -> lt h 3 -> "
+    private=("p : nat -> type\nc : (0 h : int, 0 x : nat) -> lt -65536 h -> lt h 3 -> "
              "ne h 2 -> lt x 5 -> p x\n%query all p _")
     visible="p : nat -> type = x => lt x 5\n%query all p _"
     draw=["--draw-answers","--seed","31"]
@@ -1045,7 +1045,7 @@ valid : ask 7
     # A primitive takes precedence over clauses, even if a unique
     # constructor appears to provide finite domains for all arguments.
     for name,ty in (("lt","nat"),("ne","nat"),("int_lt","int"),("int_ne","int")):
-        body=f"c : pi (0 x y : {ty}). lt x 8 -> lt y 8 -> "
+        body=f"c : (0 x y : {ty}) -> lt x 8 -> lt y 8 -> "
         if ty=="int":
             body += "lt -1 x -> lt -1 y -> "
         shadow=body+f"{name} x y\n%query {name} _ _"
@@ -1061,7 +1061,7 @@ valid : ask 7
     # require a widening. Their raw upper endpoints are both excluded.
     for top in (0,2):
         rect=("p : {0 first : int} -> nat -> type\n"
-              "c : pi (0 b : nat) (0 h a : int). lt b 6 -> ne b 1 -> ne b 1 -> "
+              "c : (0 b : nat, 0 h a : int) -> lt b 6 -> ne b 1 -> ne b 1 -> "
               f"lt -4 h -> lt h {top} -> ne h 1 -> lt -7 a -> lt a {top} -> "
               "ne a 1 -> ne a -4 -> p {a} b\n%query p _")
         rows=[f"p {{{a}}} {b}" for a in range(-6,top) if a not in (-4,1) for b in range(6) if b!=1]
@@ -1077,7 +1077,7 @@ valid : ask 7
             assert run(rect,*draw,"--proof")==run(rect,*draw,"--proof","--trace-draws")
     # Repetition requires LF equality of both printed occurrences. The
     # signed zero pin closes a guard, and h is entirely private.
-    alias=("p : int -> int -> int -> type\nc : pi (0 y f h : int). "
+    alias=("p : int -> int -> int -> type\nc : (0 y f h : int) -> "
            "lt -3 y -> lt y 2 -> ne f 1 -> lt -4 h -> lt h 4 -> "
            "p y f y\n%query p X (-0) X")
     for seed in ("1","3"):
@@ -1139,9 +1139,9 @@ valid : ask 7
     assert run(coupled.replace("query","query all"),*draw)==["p 0 0"]
     # A successful path alone does not suffice to authorize a draw.
     assert "budget_exhausted" in run(single,"--steps","12","--draw-answers",error=True)
-    partial=scalar(["a : p 1","b : pi (0 x : nat). p x"])
+    partial=scalar(["a : p 1","b : (0 x : nat) -> p x"])
     assert "unresolved" in run(partial,"--draw-answers",error=True)
-    bad="t : type\nq : t -> type\nb : pi (0 x : t). q x\n%query all q 7"
+    bad="t : type\nq : t -> type\nb : (0 x : t) -> q x\n%query all q 7"
     assert "type mismatch" in run(bad,"--draw-answers",error=True)
     for invalid in (duplicated,"alpha : type\n%synth id : alpha -o alpha",
                     "t : type\nq : t -> type\na : t\nb : q a\n%query all q _"):
@@ -1235,7 +1235,7 @@ valid : ask 7
                          "a=1", "7") == Counter({("p 0", 0): 1})
 
     # A second public coordinate can rule out the principal root.
-    negative = ("p : int -> int -> type\nc : pi (0 a : int). lt a 6 -> p 4 a\n"
+    negative = ("p : int -> int -> type\nc : (0 a : int) -> lt a 6 -> p 4 a\n"
                 "%query all p (X*X) (X+5)")
     assert run(negative) == run(negative,"--draw-answers") == ["p 4 3"]
     assert replay_inputs(negative, "c=1", "7") == Counter({("p 4 3", -2): 1})
@@ -1243,7 +1243,7 @@ valid : ask 7
     # The unrelated finite axis still owns the first request, even
     # when the pending computed square will subsequently fail.
     for target in (3,4):
-        pending = (f"p : int -> nat -> type\nc : pi (0 a : nat). lt a 3 -> p {target} a\n"
+        pending = (f"p : int -> nat -> type\nc : (0 a : nat) -> lt a 3 -> p {target} a\n"
                    "%query all p ((X+1)*(X+1)) _")
         control = pending.replace("((X+1)*(X+1))",str(target))
         request = run(pending, "--bits", "-")
@@ -1254,14 +1254,14 @@ valid : ask 7
     selected = ("p : {0 t : type} -> t -> type\ni : p {int} 4\nn : p {nat} 4\n"
                 "%query all p (X*X)")
     assert sorted(run(selected)) == ["p {int} 4", "p {int} 4", "p {nat} 4"]
-    unknown = ("p : pi (0 t : type). t -> type\nc : pi (0 t : type) (0 x : t). p t x\n"
+    unknown = ("p : (0 t : type) -> t -> type\nc : (0 t : type, 0 x : t) -> p t x\n"
                "%query all p _ (X*X)")
     assert run(unknown) == ["unresolved"]
     assert run(unknown, "--bits", "-")[0].endswith(" unresolved")
 
     # A constructor may alias the caller's X to a natural field. Both
     # shifted preimages fit, while a bare square admits only positive X.
-    alias = ("p : int -> nat -> type\nc : pi (0 a : nat). p 4 a\n"
+    alias = ("p : int -> nat -> type\nc : (0 a : nat) -> p 4 a\n"
              "%query all p ((X-5)*(X-5)) X")
     assert sorted(run(alias)) == ["p 4 3", "p 4 7"]
     assert run(alias.replace("(X-5)*(X-5)", "X*X")) == ["p 4 2"]
@@ -1282,12 +1282,12 @@ valid : ask 7
     # The larger sibling reuses the local intersection's address for
     # an actual goal after the decoder restores the clause checkpoint.
     branches = """p : int -> int -> type
-near : pi (0 x y : int).
+near : (0 x y : int) ->
   ne (int_mul x y) x ->
   lt -2 (int_mul 3 (sub (int_mul x y) x)) ->
   lt (int_mul 2 (sub (int_mul x y) (int_add x 0))) 10 ->
   p x y
-later : pi (0 x y : int).
+later : (0 x y : int) ->
   lt (int_add (int_mul x x) (int_mul y y)) 5 ->
   lt (int_add (int_mul (int_add x 1) (int_add x 1))
   (int_mul (sub y 1) (sub y 1))) 4 ->
@@ -1386,7 +1386,7 @@ later : pi (0 x y : int).
     # A failure still occupies its own derivation interval, leaving the
     # other proof and its hidden inputs available for replay.
     premises=" -> ".join([band,*cuts,"lt 0 y"])
-    branch=(f"p : int -> int -> type\nbad : pi (0 x y : int). {premises} -> p x y\n"
+    branch=(f"p : int -> int -> type\nbad : (0 x y : int) -> {premises} -> p x y\n"
             "good : p 3 4\n%query all p (sub 1 X) (int_add Y 2)")
     half=Fraction(1,2)
     assert classes(branch)==(["p 3 4"],{"p 3 4":(1,half)},(1,half))
@@ -1395,7 +1395,7 @@ later : pi (0 x y : int).
     assert run(single,"--verify-proof",picked)==["verified 1 LF obligation"]
     # Seven constructor arguments times both signed square roots.
     # The display hides both the proof argument and the original input.
-    duplicate=("p : int -> type\nc : pi (0 h : int). "
+    duplicate=("p : int -> type\nc : (0 h : int) -> "
                "lt (int_mul (int_add h h) (int_add h 2)) 30 -> p 4\n"
                "%query all p (int_mul X X)")
     weighted_h=("--weight","-4=2")
@@ -1425,7 +1425,7 @@ later : pi (0 x y : int).
         source=f"p : int -> int -> int -> type = x y z => {body}\n%query all p _ _ _"
         assert sorted(run(source))==sorted(run(source,*draw))==sorted(expected_rivals)
         assert classes(source,"--weight","2=3")[1:]==(expected_rivals,(0,0))
-    private=("p : int -> type\nc : pi (0 x y z : int). "+" -> ".join(rivals)+
+    private=("p : int -> type\nc : (0 x y z : int) -> "+" -> ".join(rivals)+
              " -> p 4\n%query all p (int_mul X X)")
     weights=("--weight","2=3")
     assert classes(private,*weights)==(["p 4"],{"p 4":(4,1)},(0,0))
@@ -1520,7 +1520,7 @@ later : pi (0 x y : int).
     # A whole refutation after a priced constructor and its two hidden
     # signed roots fails both existing paths without another split.
     bad=constraint.replace("(sub y 1)","(int_mul x (sub x 2))")
-    paid=("p : int -> type\nok : p 9\nvia : pi (0 x y z : int). "
+    paid=("p : int -> type\nok : p 9\nvia : (0 x y z : int) -> "
           f"{band} -> {square} -> {bad} -> {rival} -> p 4\n%query all p (int_mul X X)")
     assert classes(paid,"--weight","via=3")==(["p 9"],{"p 9":(2,Fraction(1,4))},(2,Fraction(3,4)))
     # The earlier output z depends on a cycle. Substitution leaves
@@ -1604,7 +1604,7 @@ later : pi (0 x y : int).
     # way to it. The source grows only linearly with the chain.
     powers=["x"]+[f"y{i}" for i in range(16)]
     steps=" -> ".join(f"not (ne {v} (int_mul {u} {u}))" for u,v in zip(powers,powers[1:]))
-    huge=(f"p : int -> type\nc : pi (0 {' '.join(powers)} : int). {band} -> {steps} -> "
+    huge=(f"p : int -> type\nc : (0 {' '.join(powers)} : int) -> {band} -> {steps} -> "
           f"ne (sub {powers[-1]} {powers[-1]}) 1 -> p x\n%query all p (sub 1 X)")
     # A finite sibling must not turn a genuinely open component
     # or a suspended opaque test into a new decoder choice.
@@ -1632,7 +1632,7 @@ later : pi (0 x y : int).
     # Rewind wide named values even when the same constructor has
     # multiple private witnesses for each result.
     alias=(f"one : int = int_add -1 {2**270+1}\np : int -> type\n"
-           "c : pi (0 h : nat). lt h 3 -> p one\n%query all p _")
+           "c : (0 h : nat) -> lt h 3 -> p one\n%query all p _")
     for src,paths in ((sums,{"p 3":4}), (roots,{"p 4":2}),
                       (factors,expected), (alias,{f"p {2**270}":3})):
         selected,counts,_=classes(src,"--seed","13")
@@ -1686,7 +1686,7 @@ later : pi (0 x y : int).
     assert run(project,"--proof","--bits","11","--weight","fst=3")==["pick = x => snd (x)"]
     impossible="alpha : type\nbeta : type\ngamma : type\nuse : alpha -o beta -o gamma\n%synth bad : alpha & beta -o gamma"
     assert run(impossible,"--bit-depth","4")==["no_answer"]
-    evidence="five = 5\nfifteen = 15\n%synth large : not (pi (w n : nat). lt n 10)"
+    evidence="five = 5\nfifteen = 15\n%synth large : not ((n : nat) -> lt n 10)"
     assert run(evidence,"--bits","0")==["0 [0/2, 1/2) no_answer"]
     assert run(evidence,"--proof","--weight","fifteen=3","--bits","1")==["large = counter (fifteen) (decide)"]
     assert run("alpha : type\n%synth p : alpha -o alpha + alpha","--bits","0","--weight","inl=3","--proof")==["p = x => inl (x)"]
@@ -1713,7 +1713,7 @@ later : pi (0 x y : int).
     assert run(exchange,"--steps","1","--bit-depth","4")==["budget_exhausted"]
     # The choice is between first-premise rules, before solving the second.
     route=("alpha : type\nbeta : type\ngamma : type\nepsilon : type\nf : alpha -o beta\ng : gamma -o beta\n"
-           "pair : beta -o alpha -o epsilon\n%synth t : pi (1 c : gamma) (1 a : alpha). epsilon")
+           "pair : beta -o alpha -o epsilon\n%synth t : (1 c : gamma, 1 a : alpha) -> epsilon")
     assert run(route,"--bits","0")==["0 [0/2, 1/2) no_answer"]
     assert "no_answer" in run(route,"--bits","0","--proof",error=True)
     assert run(route,"--bit-depth","1")==["1 [0b0.1, 0b1) t = c a => pair (g c) a"]
@@ -1774,7 +1774,7 @@ later : pi (0 x y : int).
     translated=set()
     for sort,middle in [("int",-1), ("int",-2**260), ("int",2**260),
                         ("nat",2**64-1), ("nat",2**260)]:
-        family=(f"s : {sort} -> type\nwitness : pi (0 x : {sort}). "
+        family=(f"s : {sort} -> type\nwitness : (0 x : {sort}) -> "
                 f"lt {middle-2} x -> lt x {middle+2} -> s x\n")
         src=family+"%query all s _"
         weights=["--weight",f"{middle}=2"]

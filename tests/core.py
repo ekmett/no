@@ -140,14 +140,14 @@ byConversion : fieldsAgree nat reader nat reader nat eval eval mixed =
     source.write_text("drop : nat -> nat = x => 0\nonce : nat -> nat = x => x")
     mutate(export("drop",source),"pi w ","pi 1 ")
     mutate(export("once",source),"pi w ","pi 0 ")
-    source.write_text("hidden : not (pi (0 a : type). not nat) = counter nat 7\n"
+    source.write_text("hidden : not ((0 a : type) -> not nat) = counter nat 7\n"
                       "get : nat = unpack hidden (a n => n)")
     export("hidden",source)
     export("get",source)
     source.write_text("fine : lt 1 2 & ne 3 4 = decide")
     mutate(export("fine",source),"num 2","num 1")
-    source.write_text("id : pi (0 a : type). a -o a = a x => x\n"
-                      "under : pi (1 x : nat) (0 a : type). nat = x a => id nat x")
+    source.write_text("id : (0 a : type) -> a -o a = a x => x\n"
+                      "under : (1 x : nat, 0 a : type) -> nat = x a => id nat x")
     export("under",source)
     # Connect the exact checked syntax to the postfix body. A second
     # inhabitant of precisely the same type must not pass this link.

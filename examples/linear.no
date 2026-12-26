@@ -15,14 +15,14 @@ against : (alpha -o beta) -o not beta -o alpha -o void =
 tm : type
 lam : (tm -o tm) -o tm
 of : tm -> type
-intro : pi (0 body : tm -o tm).
-  (pi (0 x : tm). of x -o of (body x)) -o of (lam body)
+intro : 0 body : tm -o tm.
+  (0 x : tm. of x -o of (body x)) -o of (lam body)
 id : tm -o tm = x => x
 typedId : of (lam id) = intro id (x h => h)
 
 vec : nat -> type -> type
-nil : pi (0 a : type). vec 0 a
-cons : pi (0 n : nat) (0 a : type). a -o vec n a -o vec (add n 1) a
+nil : 0 a : type. vec 0 a
+cons : 0 n : nat, 0 a : type. a -o vec n a -o vec (add n 1) a
 two = cons 1 nat 17 (cons 0 nat 42 (nil nat))
 %check two : vec 2 nat
-%check (n a x => x) : pi (0 n : nat) (0 a : type). vec n a -o vec n a
+%check (n a x => x) : 0 n : nat, 0 a : type. vec n a -o vec n a

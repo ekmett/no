@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert output.strip()=="accept counterexample", (line,output)
             found += 1
     if lean:
-        original="%find bad through 20 : not (pi (w n : nat). lt (mul n n) 100)"
+        original="%find bad through 20 : not ((n : nat) -> lt (mul n n) 100)"
         source.write_text(original)
         for candidate,good in [(9,False),(10,True),(11,True),(20,True),(21,False)]:
             proof.write_text(f"bad = counter {candidate} decide")
@@ -47,12 +47,12 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert result.returncode == (0 if good else fail),(candidate,result)
         proof.write_text("bad = counter 10 decide")
         for binder in ["n", "w", "nat", "add", "end", "return"]:
-            short = original.replace("w n :",binder+" :").replace("mul n n",f"mul {binder} {binder}")
+            short = original.replace("n :",binder+" :").replace("mul n n",f"mul {binder} {binder}")
             source.write_text(short)
             for cmd in [[lean,source,proof],[no,"--verify-proof",proof,source]]:
                 subprocess.run(cmd,check=True,capture_output=True,timeout=5)
         # A local named mul cannot invoke the multiplication primitive.
-        source.write_text(original.replace("w n :", "mul :").replace("mul n n", "mul mul mul"))
+        source.write_text(original.replace("n :", "mul :").replace("mul n n", "mul mul mul"))
         for cmd,fail in [([lean,source,proof],1),([no,"--verify-proof",proof,source],2)]:
             assert subprocess.run(cmd,capture_output=True,timeout=5).returncode == fail
         for edit in [original+"\nx : nat", original.replace("bad","other"),

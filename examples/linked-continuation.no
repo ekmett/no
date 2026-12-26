@@ -4,10 +4,10 @@ coin : token
 item : type
 wrap : token -o item
 valid : item -> type
-mark : pi (1 t : token). valid (wrap t)
-other : pi (1 t : token). valid (wrap t)
+mark : 1 t : token. valid (wrap t)
+other : 1 t : token. valid (wrap t)
 
-tag : pi (w x : item). valid x -> type
+tag : x : item. valid x -> type
 %mode tag +I -R
 make : {0 t : token} -> tag (wrap t) (mark t)
 %block owns : block {1 x : token}
@@ -17,6 +17,6 @@ make : {0 t : token} -> tag (wrap t) (mark t)
 
 # k's first argument mentions mark c. LF permits either proof of
 # valid (wrap c) as its second argument. The execution link requires mark c.
-%synth take : pi (1 c : token)
-  (1 k : tag (wrap c) (mark c) -> valid (wrap c) -o valid (wrap c)).
+%synth take : 1 c : token,
+  1 k : tag (wrap c) (mark c) -> valid (wrap c) -o valid (wrap c).
   valid (wrap c)

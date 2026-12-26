@@ -806,10 +806,10 @@ fn scoped_ascriptions() {
     crate::lf_parse::Parser::new(
         "p : type -> type = a => a & a\n\
         q : type -> type = a => p a + p a\n\
-        project : pi (0 a : type). p a -o a = a x => snd x\n\
-        choose : pi (0 a : type). q a -o a =
+        project : (0 a : type) -> p a -o a = a x => snd x\n\
+        choose : (0 a : type) -> q a -o a =
           a d => project a (cases d (x => x) (y => y))\n\
-        reuse : pi (0 a b : type). (q b -o b) & (nat -> q a -o a) =
+        reuse : (0 a b : type) -> (q b -o b) & (nat -> q a -o a) =
           a b => <choose b, b => choose a>",
     )
     .unwrap()
@@ -854,7 +854,7 @@ fn shared_argument_under_different_environments() -> Result<(), String> {
         plain : type = p big\n\
         via : nat -> type = x => p big\n\
         scoped : type = via 1\n\
-        family : pi (0 t : nat -> type). type\n\
+        family : (0 t : nat -> type) -> type\n\
         uses : nat -> type = x => family (y => p (add x y))\n\
         left : type = uses 0\n\
         right : type = uses 1"

@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # imposes Y = X+5, which transfers Y's upper bound to X.
     shift = """
 pair : int -> int -> int -> type
-step : pi (0 x : int) (0 y : int). lt -3 x -> lt y 7 -> pair x y (int_add x 5)
+step : (0 x : int, 0 y : int) -> lt -3 x -> lt y 7 -> pair x y (int_add x 5)
 %query all pair _ Y Y
 """
     expected = answers("pair", ((x, x+5, x+5) for x in range(-2, 2)))
@@ -116,7 +116,7 @@ step : pi (0 x : int) (0 y : int). lt -3 x -> lt y 7 -> pair x y (int_add x 5)
     # values 1 and 2, then exclude both in a different coordinate.
     holes = """
 bad : nat -> nat -> type
-checkHole : pi (0 a b : nat).
+checkHole : (0 a b : nat) ->
   lt 0 a -> lt a 4097 -> lt 0 b -> lt b 4097 ->
   lt (add b 1) 4 -> ne (add b 2) 3 -> ne (add b 2) 4 ->
   bad a b

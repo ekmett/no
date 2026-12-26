@@ -110,7 +110,7 @@ with tempfile.TemporaryDirectory() as tmp:
         holds.append(f"(h{i} {holds[-1]} {holds[-1]})")
     family += ("p : nat -> type\nbranch : nat -> type\ncoin : nat -> type\n"
                "one : u7 -> u5 -> coin 1\ntwo : u7 -> u5 -> coin 2\n"
-               "quick : branch 7\nslow : pi (0 i : nat). u4 -> coin i -> branch 1\n"
+               "quick : branch 7\nslow : (0 i : nat) -> u4 -> coin i -> branch 1\n"
                "choose : u3 -> u4 -> u5 -> u6 -> branch I -> p I\n")
     source.write_text(family + "%query p _")
     private = [(7, "quick")]
@@ -157,8 +157,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # parameters unified by a premise must use the same selected fact.
     tokens = ("token : type\ntick : token\ntock : token\nmark : type = token\n"
               "same : token -> token -> type\nrefl : same X X\np : nat -> type\n")
-    for decl, body in [("pi (0 x : mark).", "{v}"), ("{0 x : token} ->", "{{{v}}}"),
-                       ("pi (0 x y : token). same x y ->", "{v} {v} (refl {{{v}}})")]:
+    for decl, body in [("(0 x : mark) ->", "{v}"), ("{0 x : token} ->", "{{{v}}}"),
+                       ("(0 x y : token) -> same x y ->", "{v} {v} (refl {{{v}}})")]:
         source.write_text(tokens + f"hidden : {decl} p 1\n%query p _")
         for bits, name in (("0", "tick"), ("1", "tock")):
             text = f"%check (hidden {body.format(v=name)}) : (p 1)\n"
@@ -176,7 +176,7 @@ with tempfile.TemporaryDirectory() as tmp:
     weighted = ("--draw", "--weight", "light=3")
     source.write_text(stamps + "ticket -> p 2\n%query all p _")
     reference = run(no, *weighted, source)
-    program = stamps + "pi (0 t : ticket). p 2\n"
+    program = stamps + "(0 t : ticket) -> p 2\n"
     source.write_text(program + "%query all p _")
     assert run(no, *weighted, source) == run(no, *weighted, "--cold", source) == reference
     assert run(no, "--draw-answers", source).splitlines() == ["p 2"]
@@ -189,7 +189,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # constructed independently when the premise is absent.
     for premise, expected in [("same x y ->", len(proofs)), ("", len(proofs)**2)]:
         src = stamps.split("hidden :")[0] + "same : ticket -> ticket -> type\neqT : same X X\n"
-        source.write_text(src + f"r : pi (0 x y : ticket). {premise} p 2\n%query all p _")
+        source.write_text(src + f"r : (0 x y : ticket) -> {premise} p 2\n%query all p _")
         draws = run(no, *weighted, source)
         assert draws == run(no, *weighted, "--cold", source) and len(draws.splitlines()) == expected
 
@@ -198,7 +198,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for bit, arms in [("0", "tick : token\nstep : token -> token"),
                       ("1", "step : token -> token\ntick : token")]:
         source.write_text("token : type\n" + arms +
-                          "\np : nat -> type\nhidden : pi (0 x : token). p 2\n%query p _")
+                          "\np : nat -> type\nhidden : (0 x : token) -> p 2\n%query p _")
         branch = str(1-int(bit))
         for depth in (0, 1, 5):
             value = "(step " * depth + "tick" + ")" * depth
@@ -212,7 +212,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # original interval. The same result under an unprojected alias
     # cannot be accounted for by a different pending rule.
     facts = "token : type\ntick : token\nhigher : (token -o token) -> token\n"
-    ask = "p : nat -> type\nhidden : pi (0 x : token). p 2\n%query p _"
+    ask = "p : nat -> type\nhidden : (0 x : token) -> p 2\n%query p _"
     source.write_text(facts + ask)
     verify(source, "%check (hidden (higher (x => x))) : (p 2)")
     assert run(no, "--bits", "0", "--proof", source).strip() == "%check (hidden tick) : (p 2)"
@@ -224,7 +224,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # Projections on the owner and inside a proof value use the same
     # source convention, including arguments before and after a selector.
     source.write_text("token : type\ntick : token\nticket : type\nwrap : token -> ticket\n"
-                      "p : nat -> type\nh : pi (0 x : ticket). p 1 & p 2\n%query p _")
+                      "p : nat -> type\nh : (0 x : ticket) -> p 1 & p 2\n%query p _")
     graph = compile_proof(source, "%check (snd (h (wrap tick))) : (p 2)")
     assert run(no, "--bits", "1", "--proof-graph", source) == graph
     for offer, values in [
@@ -236,7 +236,7 @@ with tempfile.TemporaryDirectory() as tmp:
     ]:
         family = ("token : type\ntick : token\n" + offer +
                   "\nticket : type\nwrap : token -> ticket\np : nat -> type\n"
-                  "h : pi (0 x : ticket). p 2\n")
+                  "h : (0 x : ticket) -> p 2\n")
         source.write_text(family + "%query all p _")
         opts = ("--weight", "both=3")
         rows = run(no, "--draw", *opts, source)
@@ -417,7 +417,7 @@ use : lt X 8 -o b X -o p X
     assert graph == compile_proof(source, "%check ((fst both) key) : p 3")
     assert run(no, "--bits", "1", "--proof-graph", source) == graph
     source.write_text(small + "gate : type\nkey : gate\n"
-                      "both : pi (1 x : nat). gate & (p x & gate)\n"
+                      "both : (1 x : nat) -> gate & (p x & gate)\n"
                       "q : nat -> type\nvia : lt X 2 -> q X\n%query q 3")
     graph = compile_proof(source, "%check (via {3} (fst (snd (both 3)))) : q 3")
     assert run(no, "--proof-graph", source) == graph
@@ -439,7 +439,7 @@ use : lt X 8 -o b X -o p X
         ("t : type = (gate -o not (not (p 3))) & lt 0 1\n%apply t = fst\nhit : t",
          "(hit key)"),
         ("pin : nat -> type\nthree : pin 3\n"
-         "hit : pi (0 n : nat). pin n -o not (not (p n))", "(hit 3 three)"),
+         "hit : (0 n : nat) -> pin n -o not (not (p n))", "(hit 3 three)"),
     ]:
         source.write_text(rigid + decl + "\n%query p _")
         graph = compile_proof(source, f"%check {proof} : p 3")
@@ -483,7 +483,7 @@ use : lt X 8 -o b X -o p X
     run(no, "--separator", "16", "auto", source, reject=True)
     # List signs use the selected telescope, including its own binders.
     source.write_text("%use lists\np : list int -> type\ngate : type\n"
-                      "both : gate & (pi (0 xs : list int). p xs)\n%query p [-0]")
+                      "both : gate & ((0 xs : list int) -> p xs)\n%query p [-0]")
     verify(source, run(no, "--proof-graph", source))
     # The fast permutation plan would lose the two diagonal answers.
     source.write_text("both : ne 1 1 & ne 2 2\npick : nat -> nat -> type = x y => "
@@ -501,7 +501,7 @@ use : lt X 8 -o b X -o p X
         ("type", "not a", "(not (p 3))"),
     ]:
         for extra in ("", " & gate"):
-            decls = small + f"gate : type\nany : pi (0 a : {family}). {result}{extra}\n"
+            decls = small + f"gate : type\nany : (0 a : {family}) -> {result}{extra}\n"
             supplied = f"(any {actual})"
             if extra:
                 supplied = f"(fst {supplied})"
@@ -515,8 +515,8 @@ use : lt X 8 -o b X -o p X
             run(no, "--draw-answers", source, reject=True)
             run(no, "--bit-depth", "16", source, reject=True)
     # A type index cannot replace the checked result family itself.
-    index = "%use relations\ntag : pi (0 a : type). type\nboth : pi (0 a : type). tag a & tag a\n"
-    (root / "Any.no").write_text("gate : type\nany : pi (0 a : type). a & gate")
+    index = "%use relations\ntag : (0 a : type) -> type\nboth : (0 a : type) -> tag a & tag a\n"
+    (root / "Any.no").write_text("gate : type\nany : (0 a : type) -> a & gate")
     for prefix in ("", index, "%import Any\n"):
         source.write_text(prefix + small + "%query p _")
         assert run(no, "--air", "16", source).startswith("NO-NAT-1 ")
@@ -943,8 +943,8 @@ use : lt X 8 -o b X -o p X
     assert run(no, source).strip() == "no_answer"
 
     # A partial callback is resolved only after entering the outer rule.
-    callback = ("p : pi (0 f : pi (0 x : nat). type). type\n"
-                "t : pi (0 f : pi (0 x : nat). type). f 1 -> p f\n")
+    callback = ("p : (0 f : (0 x : nat) -> type) -> type\n"
+                "t : (0 f : (0 x : nat) -> type) -> f 1 -> p f\n")
     source.write_text(callback + "bad : lt 2 1\n%query p (lt 2)")
     verify(source, run(no, "--bits", "1", "--proof-graph", source))
     # An unrelated extension leaves a callback's arithmetic bound live.
@@ -1164,8 +1164,8 @@ hit : path (wrap red) red red
     def transport(q, expr):
         source.write_text(tensor + f"""
 at : nat -> type
-%synth move : not (pi ({q} i : nat). at {expr}) -o not (pi ({q} i : nat). at i)
-%synth law : pi (0 t : pi ({q} i : nat). at i) (0 i : nat) (0 n : not (at {expr})).
+%synth move : not (({q} i : nat) -> at {expr}) -o not (({q} i : nat) -> at i)
+%synth law : (0 t : ({q} i : nat) -> at i, 0 i : nat, 0 n : not (at {expr})) ->
   eq void (cut t (move (counter i n))) (cut (t {expr}) n)
 """)
         grade = "One" if q == 1 else "Zero"
@@ -1184,13 +1184,13 @@ at : nat -> type
     converted = """
 %use foundation
 at : nat -> type
-table : type = pi (1 i : nat). at i
+table : type = (1 i : nat) -> at i
 repack : not table -o not table = p => unpack p (x n => counter x n)
 %synth folded : table -o not (at (add 20 1)) -o void & void
-%synth same : pi (0 t : table) (0 n : not (at (add 20 1))).
+%synth same : (0 t : table, 0 n : not (at (add 20 1))) ->
   eq void (cut t (repack (counter (add 20 1) n))) (cut (t 21) n)
-%synth openCut : table -o pi (1 i : nat). not (at (add i 1)) -o void
-%synth preserve : not table -o not (pi (1 i : nat). at i)
+%synth openCut : table -o (1 i : nat) -> not (at (add i 1)) -o void
+%synth preserve : not table -o not ((1 i : nat) -> at i)
 """
     source.write_text(converted)
     term = """
@@ -1202,12 +1202,12 @@ preserve = p => p
     graph = compile_proof(source, term)
     verify(source, replace(term, "(t 21)", "(t 22)"), reject=True)
     verify(source, replace(term, "add i 1", "add 1 i"), reject=True)
-    source.write_text(replace(converted, "not (pi (1 i", "not (pi (0 i"))
+    source.write_text(replace(converted, "not ((1 i", "not ((0 i"))
     for evidence in (term, graph):
         verify(source, evidence, reject=True)
     # Repacking reduces on a constructor. An arbitrary neutral challenge
     # still needs its own view.
-    source.write_text(converted + "%synth eta : pi (0 p : not table). eq (not table) (repack p) p")
+    source.write_text(converted + "%synth eta : (0 p : not table) -> eq (not table) (repack p) p")
     verify(source, term + "eta = p => refl (not table) p", reject=True)
 
     # A decoded choice may supply a different proof of the observations.
@@ -1225,8 +1225,8 @@ preserve = p => p
     # other linear variables still live when the witness is selected.
     source.write_text("a : type\nb : type\nencode : b -o a -o b\n"
                       "pred : b -> (a -o b) -> type\ndone : type\n"
-                      "go : pi (1 f : a -o b). (pi (0 y : b). pred y f) -o b -o done\n"
-                      "%synth capture : pi (1 x z : b). (pi (0 y : b). pred y (w => encode x w)) -o done")
+                      "go : (1 f : a -o b) -> ((0 y : b) -> pred y f) -o b -o done\n"
+                      "%synth capture : (1 x z : b) -> ((0 y : b) -> pred y (w => encode x w)) -o done")
     compile_proof(source, run(no, "--proof", source))
     verify(source, "capture = x z h => go (w => encode z w) h x", reject=True)
 
@@ -1324,18 +1324,18 @@ p : {0 n : length} -> path n -> type
     # partially applied function. Propagate that distinction at each use.
     boxes = ("%use lists\nbox : type\npack : {0 i : nat} -> nat -> box\n"
              "maker : type = nat -> box\nitems : type = list box\n"
-             "put : pi (0 a : type). a -> box\n")
+             "put : (0 a : type) -> a -> box\n")
     for domain, fact, pattern in [
         ("list box", "[pack {1} 3]", "[pack 3]"),
         ("items", "[pack {1} 3,pack {2} 4]", "[_|[pack 4]]"),
         ("list (list box)", "[[pack {1} 3]]", "[[pack 3]]"),
         ("list maker", "[pack {1}]", "[pack 1]"),
         ("box", "(put box (pack {1} 3))", "(put box (pack 3))"),
-        ("pi (0 a : type). list a", "box [pack {1} 3]", "box [pack 3]"),
-        ("pi (0 a : type). a", "(list box) [pack {1} 3]", "(list box) [pack 3]"),
-        ("pi (0 a : type). a", "(list maker) [pack {1}]", "(list maker) [pack 1]"),
+        ("(0 a : type) -> list a", "box [pack {1} 3]", "box [pack 3]"),
+        ("(0 a : type) -> a", "(list box) [pack {1} 3]", "(list box) [pack 3]"),
+        ("(0 a : type) -> a", "(list maker) [pack {1}]", "(list maker) [pack 1]"),
         ("{0 a : type} -> a", "{box} (pack {1} 3)", "{box} (pack 3)"),
-        ("pi (0 a b : type). a -> b", "maker box (pack {1}) (pack {2} 1)", "maker box (pack 1) (pack 1)"),
+        ("(0 a b : type) -> a -> b", "maker box (pack {1}) (pack {2} 1)", "maker box (pack 1) (pack 1)"),
     ]:
         signature = boxes + f"p : {domain} -> type\na : p {fact}\n"
         source.write_text(signature + f"%query p {pattern}")
@@ -1395,7 +1395,7 @@ second : paint 2 blue
     typed = """%use relations
 idx : type = nat
 plus : nat -> nat -> nat -> type
-plusI : pi (0 k x : nat). plus k x (add k x)
+plusI : (0 k x : nat) -> plus k x (add k x)
 %query map [1,2,3] (plus 10) _
 %query map {idx} [] (plus 10) _"""
     source.write_text(typed)
@@ -1413,7 +1413,7 @@ plusI : pi (0 k x : nat). plus k x (add k x)
     # A nested function type can determine a repeated parameter only
     # when both occurrences and the intervening grade agree.
     nested = """higher : (nat -> nat) -> type
-task : {0 a : type} -> pi (0 f : (a -> a) -> type). type
+task : {0 a : type} -> (0 f : (a -> a) -> type) -> type
 done : task {A} F
 %query task higher"""
     source.write_text(nested)
@@ -1440,7 +1440,7 @@ done : task {A} F
     # different library opening orders. No prelude rule can prove them.
     (root / "Shifts.no").write_text("""%use relations
 plus : nat -> nat -> nat -> type
-addTo : pi (0 k x : nat). plus k x (add k x)
+addTo : (0 k x : nat) -> plus k x (add k x)
 shift : list nat -> list nat -> type
 go : map Xs (plus 2) Ys -o shift Xs Ys""")
     header = "%import Shifts\n%open Shifts\n"
@@ -1564,7 +1564,7 @@ right : gate (card (add seed 2)) (card Y) Y
     # A shared numeric slot is widened only at its integer use.
     source.write_text("""%use relations
 twice : list nat -> list int -> type
-pair : pi (0 x : nat).
+pair : (0 x : nat) ->
   append {nat} [] [x] [x] -o append {int} [] [of_nat x] [of_nat x] -o
   twice [x] [of_nat x]
 %query twice [7] [7]""")
@@ -1652,7 +1652,7 @@ place : permutation 2 Xs -o tasks Xs""")
     compile_proof(source, "%check z : p (cons {int} 0 (nil {int}))")
     verify(source, "%check z : p [0]", reject=True)
     source.write_text("%use lists\np : list int -> list nat -> type\n"
-                      "use : pi (0 n : nat). p [(of_nat n)] [n]\n%query p _ [3]")
+                      "use : (0 n : nat) -> p [(of_nat n)] [n]\n%query p _ [3]")
     displayed = run(no, source).strip()
     compile_proof(source, f"%check (use 3) : {displayed}")
     compile_proof(source, run(no, "--proof", source))
@@ -1710,7 +1710,7 @@ place : permutation 2 Xs -o tasks Xs""")
     # Compare domains after substituting the earlier arguments. Both the
     # transparent type alias and the arithmetic index use LF conversion.
     indexed = ("below : nat -> type = x => lt x 3\n"
-               "p : pi (0 x : nat) (0 y : nat). below x -> lt y 3 -> type\n")
+               "p : (0 x : nat, 0 y : nat) -> below x -> lt y 3 -> type\n")
     for second in ("1", "2"):
         goal = f"p (add 0 1) {second} decide decide"
         source.write_text(indexed + f"fact : {goal}\n%query p _ _ X X")
@@ -1728,7 +1728,7 @@ place : permutation 2 Xs -o tasks Xs""")
     # Empty rows inherit their type from the surrounding application.
     # Check both the returned list and the earlier type argument.
     many = "%use lists\nmany : type -> type = a => list a\n"
-    source.write_text(many + "p : pi (0 a : type). a -> type\n"
+    source.write_text(many + "p : (0 a : type) -> a -> type\n"
                       f"item : p (many (many int)) [[],[(int_add {2**270} 0)],[]]\n%query p _ _")
     assert str(2**270) in run(no, source)
     compile_proof(source, run(no, "--proof", source))
@@ -1755,7 +1755,7 @@ place : permutation 2 Xs -o tasks Xs""")
     assert run(no, source).strip() == "no_answer"
     # No constructor in the clause head can fill either omitted type.
     # The application's expected result determines both of them.
-    any_list = many + "p : many int -> type\naccept : pi (0 xs : many int). p xs\n"
+    any_list = many + "p : many int -> type\naccept : (0 xs : many int) -> p xs\n"
     source.write_text(any_list + "%query p (cons 0 nil)")
     term = run(no, "--proof", source)
     graph = compile_proof(source, term)
@@ -1765,14 +1765,14 @@ place : permutation 2 Xs -o tasks Xs""")
     verify(source, graph, reject=True)
     # A prior parameter also fixes the domain of a nested application.
     source.write_text("box : type -> type\npack : {0 t : type} -> t -> box t\n"
-                      "p : pi (0 t : type). box t -> type\n"
-                      "accept : pi (0 t : type) (0 x : box t). p t x\n"
+                      "p : (0 t : type) -> box t -> type\n"
+                      "accept : (0 t : type, 0 x : box t) -> p t x\n"
                       "%query p (box int) (pack (pack 0))")
     compile_proof(source, run(no, "--proof", source))
     # Either sort gives an independent LF proof. Do not guess a sort,
     # including when another clause has a fully determined answer.
     open_list = many + ("p : {0 t : type} -> many t -> type\n"
-                        "accept : pi (0 t : type) (0 xs : many t). p {t} xs\n")
+                        "accept : (0 t : type, 0 xs : many t) -> p {t} xs\n")
     source.write_text(open_list + "%query p (cons 0 nil)")
     assert run(no, source).strip() == "unresolved"
     for ty in ("nat", "int"):
@@ -1821,26 +1821,26 @@ place : permutation 2 Xs -o tasks Xs""")
     verify(source, replace(computed, "%inputs -1", "%inputs 0"), reject=True)
     # The list occurs in the proof spine as well as in the result.
     source.write_text("%use lists\nrow : list int -> type\nrows : list (list int) -> type\n"
-                      "lift : pi (0 xs : list int). row xs -> rows [xs]\n"
+                      "lift : (0 xs : list int) -> row xs -> rows [xs]\n"
                       "r : row [-0]\n%query rows _")
     compile_proof(source, run(no, "--proof", source))
     # A family argument's own domain can depend on an earlier argument.
     source.write_text(boxes + "f : nat -> type = n => box\n"
-                      "p : pi (0 a : type) (0 g : a -> type) (0 x : a). g x -> type\n"
+                      "p : (0 a : type, 0 g : a -> type, 0 x : a) -> g x -> type\n"
                       "ok : p nat f 0 (pack {1} 3)\n%query p nat f 0 (pack 3)")
     compile_proof(source, run(no, "--proof", source))
     # A rigid result family never needs its index elaborated to decide
     # whether pack is saturated. Keep long list indices off the LF stack.
     long_list = ",".join(["0"] * 8192)
     source.write_text("%use lists\nq : list nat -> type\npack : {0 i : nat} -> nat -> q []\n"
-                      "p : pi (0 xs : list nat). q xs -> type\nok : p [] (pack {1} 3)\n"
+                      "p : (0 xs : list nat) -> q xs -> type\nok : p [] (pack {1} 3)\n"
                       f"%query p [{long_list}] (pack 3)")
     assert run(no, source).strip() == "no_answer"
     # Without a type argument the positional function value stays viable.
-    generic = boxes + "p : pi (0 a : type). a -> type\na : p maker (pack {1})\n"
+    generic = boxes + "p : (0 a : type) -> a -> type\na : p maker (pack {1})\n"
     source.write_text(generic + "%query p _ (pack 1)")
     compile_proof(source, run(no, "--proof", source))
-    checked = boxes + "p : pi (0 a : type). a -> type\na : p box (pack {1} 3)\n"
+    checked = boxes + "p : (0 a : type) -> a -> type\na : p box (pack {1} 3)\n"
     source.write_text(checked + "%query p box (pack 3)")
     evidence = run(no, "--proof", source)
     source.write_text(checked + "%query p _ (pack 3)")
@@ -1879,14 +1879,14 @@ place : permutation 2 Xs -o tasks Xs""")
     # A quantified object gives no list skeleton. The closed earlier
     # argument still fixes the omitted parameters of both cons and nil.
     source.write_text(many + "p : {0 a : type} -> a -> type\n"
-                      "z : pi (0 xs : many int). p {many int} xs\n%query p (cons 0 nil)")
+                      "z : (0 xs : many int) -> p {many int} xs\n%query p (cons 0 nil)")
     compile_proof(source, run(no, "--proof", source))
     # Inferring a type argument must keep the public alias. Its body
     # remains part of the dependency graph, never a new source name.
     (root / "Cell.no").write_text("box : type\nother : type")
     (root / "Wrap.no").write_text(
         "%import Cell\nvalue : type = Cell::box\nput : {0 i : nat} -> nat -> value")
-    source.write_text("%import Wrap\n%use lists\np : pi (0 a : type). list a -> type\n"
+    source.write_text("%import Wrap\n%use lists\np : (0 a : type) -> list a -> type\n"
                       "ok : p Wrap::value [Wrap::put {1} 2]\n%query p Wrap::value [Wrap::put 2]")
     scoped = run(no, "--proof", source)
     assert "Cell::" not in scoped
@@ -1943,7 +1943,7 @@ place : permutation 2 Xs -o tasks Xs""")
     # A public item forces an omitted erased index, while an explicit
     # private output must leave the next public constructor reachable.
     packs = root / "Packs.no"
-    premise = "(pi (0 i : nat). nat -o nat) -> "
+    premise = "((0 i : nat) -> nat -o nat) -> "
     packs.write_text(packs.read_text().replace("a : q", "a : " + premise + "q"))
     for arg in ("_", "(pack item)"):
         source.write_text(f"%import Packs\n%open Packs\n%query q {arg}")
@@ -1973,7 +1973,7 @@ place : permutation 2 Xs -o tasks Xs""")
     assert run(no, source).strip() == "unresolved"
     run(no, "--proof", source, reject=True)
     private = packs.read_text()
-    packs.write_text(private + "\nthird : pi (0 i : nat). lt i 1 -> p i")
+    packs.write_text(private + "\nthird : (0 i : nat) -> lt i 1 -> p i")
     assert run(no, source).strip() == "Packs::p 0"
     compile_proof(source, run(no, "--proof", source))
     packs.write_text(private + f"\nsecond : {premise}p 17")
@@ -2055,7 +2055,7 @@ a : p [0,1,1] [-0,of_nat 1,of_nat 1] [-1,-1,-1]
     verify(source, replace(graph, "int -1\n", "int -2\n"), reject=True)
     # The same search variable needs different casts at its two occurrences.
     source.write_text("%use lists\np : list nat -> list int -> type\n"
-                      "a : pi (0 n : nat). p [n] [(of_nat n)]\n%query p [2] _")
+                      "a : (0 n : nat) -> p [n] [(of_nat n)]\n%query p [2] _")
     assert run(no, source).strip() == "p [2] [(of_nat 2)]"
     assert run(no, "--proof-graph", source) == compile_proof(source, run(no, "--proof", source))
 
@@ -2199,7 +2199,7 @@ prefix = load_op 1 halt
 initial = ready empty start
 known = ready (push 21 empty) (snoc start 1)
 frozenResult : generator nat -> type = gen =>
-  pi (w r d : depth). eq view
+  (r d : depth) -> eq view
   (dispatch nat gen prompt inputs r (tick zero) d 0 prefix initial)
   (snapshot known)
 %query frozenResult client
@@ -2261,18 +2261,26 @@ interrupted : view -> type = v =>
         cert.write_text(wrong)
         run(no, "--verify-unique-term", cert, source, reject=True)
 
+    # The two spellings preserve the order and visibility of each binder.
+    source.write_text("%synth use : {0 a : type}, x y : a, {1 z : a}. a")
+    mixed_graph = compile_proof(source, "use = a x y z => z")
+    source.write_text("%synth use : {0 a : type} -> (x y : a) -> {1 z : a} -> a")
+    assert mixed_graph == compile_proof(source, "use = a x y z => z")
+    source.write_text("%synth use : {0 a : type}, x y : a, 1 z : a. a")
+    verify(source, mixed_graph, reject=True)
+
     # Binder names and unrelated declarations have no semantic identity.
-    identity = "%synth use : pi (1 x : nat). nat"
+    identity = "%synth use : (1 x : nat) -> nat"
     source.write_text(identity)
     once = compile_proof(source, "use = x => x")
-    source.write_text("unused : type\n%synth use : pi (1 v : nat). nat")
+    source.write_text("unused : type\n%synth use : (1 v : nat) -> nat")
     assert once == compile_proof(source, "use = a => a")
     source.write_text("%synth use : nat -o nat")
     verify(source, once, reject=True)
 
     # The same term is well typed at both grades. A graph committed to the
     # linear type must not change the source goal to that type.
-    source.write_text(identity.replace("(1 x", "(w x"))
+    source.write_text(identity.replace("(1 x", "(x"))
     verify(source, "use = x => x")
     verify(source, once, reject=True)
     twice = compile_proof(source, "use = n => add n n")
@@ -2285,7 +2293,7 @@ interrupted : view -> type = v =>
     source.write_text("""ix : nat -> type
 consume : (nat -o nat) -> ix 0
 p : type
-go : pi (0 n : nat) (0 a : ix n). ix n -o p
+go : (0 n : nat, 0 a : ix n) -> ix n -o p
 %query p""")
     graph = compile_proof(source, "%check go 0 (consume (x => x)) (consume (x => x)) : p")
     nodes = graph.splitlines()[1:]
@@ -2354,7 +2362,7 @@ go : pi (0 n : nat) (0 a : ix n). ix n -o p
     # The checked comparison and the computed index depend on the same
     # private integer. Its numeral can occur in the proof, its name cannot.
     base.write_text("hidden : int = sub 0 1")
-    lib.write_text("%import Base\np : int -> type\nstep : pi (0 x : int). "
+    lib.write_text("%import Base\np : int -> type\nstep : (0 x : int) -> "
                    "not (ne x Base::hidden) -> p (int_add x Base::hidden)")
     index_source.write_text("%import Lib\n%open Lib\n%query p (-2)")
     assert run(no, index_source).strip() == "Lib::p (-2)"
@@ -2456,7 +2464,7 @@ guard : lt (double 1) 3 -o goal 11
     private = (f"lo : int = sub 0 (add {n} 2)\nabove : int -> type = x => lt lo x\n"
                f"band : int -> type = x => above x & lt x (-{n})")
     base.write_text(private)
-    lib.write_text("%import Base\np : int -> type\nstep : pi (0 x : int). "
+    lib.write_text("%import Base\np : int -> type\nstep : (0 x : int) -> "
                    "(Base::band x & not (ne x x)) -> p x")
     index_source.write_text("%import Lib\n%open Lib\n%query p _")
     assert run(no,index_source).strip()==f"Lib::p (-{n+1})"
@@ -2535,7 +2543,7 @@ guard : lt (double 1) 3 -o goal 11
         verify(source, selected, reject=True)
 
     # Target constraints external to the term still apply.
-    find = "%find bad through 15 : not (pi (w n : nat). lt n 10)"
+    find = "%find bad through 15 : not ((n : nat) -> lt n 10)"
     source.write_text(find)
     counter = compile_proof(source, "bad = counter 15 decide")
     source.write_text(find.replace("through 15", "through 14"))
@@ -2810,7 +2818,7 @@ a : p 1 2
     for decl, application in [
         (color + "f : color -> int -> nat = c x => 2", "f red X"),
         (color + "f : int -> color -> nat = x c => 2", "f X red"),
-        ("f : pi (0 a : type). a -> nat = a x => 2", "f int X"),
+        ("f : (0 a : type) -> a -> nat = a x => 2", "f int X"),
         ("f : {0 a : type} -> a -> nat = a x => 2", "f {int} X"),
         ("%data packet : type where\n  pack : int -> packet\n"
          "read : packet -> nat = x => case x of\n  pack n => 2", "read (pack X)"),
@@ -2858,7 +2866,7 @@ a : p 1 2
         source.write_text(family + "item : {0 n : nat} -> key n\n"
                           f"%query q X (add (score {args}) 1)")
         verify(source, "%check hit : q r 3", reject=not valid)
-    source.write_text(family + "mk : pi (0 n : nat). key n\n"
+    source.write_text(family + "mk : (0 n : nat) -> key n\n"
                       "%query q X (add (score (mk (add Y 1)) X) 1)")
     compile_proof(source, "%check hit : q r 3\n%inputs 1")
     verify(source, "%check hit : q r 3\n%inputs 2", reject=True)
@@ -3037,7 +3045,7 @@ ok : pair 1 1
     compile_proof(adjunction, run(no, "--proof", adjunction))
     verify(adjunction, "reject = a n => inr n", reject=True)
 
-    source.write_text("%synth id : pi (0 a : type). a -o a\n%synth next : nat")
+    source.write_text("%synth id : (0 a : type) -> a -o a\n%synth next : nat")
     chain = compile_proof(source, "id = a x => x\nnext = id nat 3")
     verify(source, chain[:chain.rindex("\nbind ") + 1], reject=True)
 

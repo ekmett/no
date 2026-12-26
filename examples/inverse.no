@@ -1,5 +1,5 @@
 square : nat -> nat -> type
-sq : pi (0 x : nat). square x (mul x x)
+sq : 0 x : nat. square x (mul x x)
 
 affine : int -> int -> type =
   a b => not (ne (int_add (int_mul 3 a) 7) b)

@@ -57,8 +57,15 @@ enum Header {
     Termination,
 }
 
+enum QueryPart {
+    First,
+    Head,
+    Arguments,
+}
+
 #[derive(Default)]
 pub(super) struct Layout {
+    query: Option<QueryPart>,
     stack: Vec<Frame>,
     pending: Option<Block>,
     header: Header,
@@ -76,6 +83,7 @@ fn insert(tokens: &mut Vec<Token>, separator: Separator) {
     let last = tokens.last().unwrap();
     tokens.push(Token {
         case_keyword: false,
+        public_marker: false,
         text: text.into(),
         start: last.end,
         end: last.end,
@@ -196,6 +204,7 @@ impl Layout {
     pub(super) fn token(&mut self, token: &mut Token, first: bool) {
         let text = token.text.as_str();
         if first {
+            self.query = (text == "%query").then_some(QueryPart::First);
             self.header = match text {
                 "%data" => Header::Data,
                 "%mode" | "%covers" => Header::Mode,
@@ -203,6 +212,18 @@ impl Layout {
                 "%rule" | "%query" => Header::Search,
                 _ => Header::Ordinary,
             };
+        }
+        if !first && self.stack.len() == 1 {
+            if let Some(part) = &mut self.query {
+                match part {
+                    QueryPart::First if text == "all" => *part = QueryPart::Head,
+                    QueryPart::First | QueryPart::Head => *part = QueryPart::Arguments,
+                    // The right side of an infix query begins a new
+                    // expression. A name there is not a marker.
+                    QueryPart::Arguments if super::precedence(text) != 0 => self.query = None,
+                    QueryPart::Arguments => token.public_marker = text == "public",
+                }
+            }
         }
         // Mode and termination labels can have the same spelling as
         // keywords, including in, let and where.
@@ -300,7 +321,7 @@ mod tests {
 
     #[test]
     fn boundaries_preserve_source_coordinates() -> Result<(), String> {
-        let src = "\t%mode M::p +in -out # λ\r\n\r\n        f : pi (0 x : nat).\n\t  nat -o nat\n\t%query p (7\n%3)";
+        let src = "\t%mode M::p +in -out # λ\r\n\r\n        f : (0 x : nat) ->\n\t  nat -o nat\n\t%query p (7\n%3)";
         let p = Parser::new(src)?;
         let mut last = 0;
         let mut ends = Vec::new();
@@ -318,12 +339,12 @@ mod tests {
         assert_eq!(
             p.tokens.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
             [
-                "%mode", "M::p", "+", "in", "-", "out", ".", "f", ":", "pi", "(", "0", "x", ":",
-                "nat", ")", ".", "nat", "-o", "nat", ".", "%query", "p", "(", "7", "%", "3", ")",
-                ".", ""
+                "%mode", "M::p", "+", "in", "-", "out", ".", "f", ":", "(", "0", "x", ":", "nat",
+                ")", "->", "nat", "-o", "nat", ".", "%query", "p", "(", "7", "%", "3", ")", ".",
+                ""
             ]
         );
-        assert!(!p.tokens[6].same_syntax(&p.tokens[16]));
+        assert!(p.tokens[6].ends_declaration() && !p.tokens[15].is_virtual());
         Ok(())
     }
 
@@ -360,7 +381,7 @@ mod tests {
     fn old_separators_and_incomplete_arms_are_errors() {
         for src in [
             "x : nat.",
-            "x : pi (0 y : nat)\n  nat",
+            "x : (0 y : nat)\n  nat",
             "%data b : type where\n  on : b\n%end",
             "%data b : type where on : b\nx = case on of | on => on",
             "%data b : type where on : b\nx = case on of on => on end",

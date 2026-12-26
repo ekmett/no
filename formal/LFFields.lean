@@ -31,9 +31,9 @@ private theorem digit_word (d : String) (valid : ∀ c ∈ d.data, c.isDigit = t
   rw [word_before all]
   simp
 
-private theorem punctuation (c : Char) (token : c = '-' ∨ c = '.' ∨ c = '(' ∨ c = ')' ∨ c = ':') :
-    "(){}:.=&+-*".contains c = true := by
-  rcases token with rfl|rfl|rfl|rfl|rfl
+private theorem punctuation (c : Char) (token : c = '-' ∨ c = '(' ∨ c = ')' ∨ c = ':') :
+    marks.contains c = true := by
+  rcases token with rfl|rfl|rfl|rfl
   all_goals
     rw [String.contains,String.any]
     repeat'

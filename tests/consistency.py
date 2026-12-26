@@ -39,8 +39,8 @@ noLT : not (lt 1 0) = decide
 nn : not (not nat) = 0
 copies : nat & lt 0 1 = <0, yes>
 sum : nat + lt 0 1 = inl 0
-pkg : not (pi (w n : nat). lt n 1) = counter 1 decide
-ident : pi (0 a : type). a -o a = a x => x
+pkg : not ((n : nat) -> lt n 1) = counter 1 decide
+ident : (0 a : type) -> a -o a = a x => x
 """
 
 

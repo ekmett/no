@@ -45,6 +45,74 @@ def verify(src, text, *opts, reject=False):
 
 with tempfile.TemporaryDirectory() as d:
     claim, proof = Path(d)/"original.no", Path(d)/"evidence.txt"
+    # A separate signature fixes the public bindings. The producer may
+    # use tactics but must never publish a call site or run private goals.
+    signature = Path(d) / "signature.no"
+    square = "square : nat -> nat\npublic square x = mul x x\n"
+    sig = "%synth square : nat -> nat\n"
+    signature.write_text(sig)
+    published = run(square, "--publish", signature)
+    assert published.startswith("NO-LF-1\n") and "bind square " in published
+    assert published == run("public square : nat -> nat = x => mul x x", "--publish", signature)
+    assert published == run("public square : nat -> nat\nsquare x = mul x x", "--publish", signature)
+    proof.write_text("square = z => mul z z")
+    assert published == run(sig, "--compile-proof", proof)
+    if checker:
+        run(square, "--publish", signature, tool=checker, reject=True)
+    run(square, "--publish", signature, "--proof", reject=True)
+    run(square, "--publish", signature, "--steps", "0", reject=True)
+    for bad in ("square : nat -> nat = x => mul x x", "public square : nat -> nat",
+                "public square x = mul x x", "public " + square,
+                "public square : nat -> nat = x => square x",
+                "public square : nat -o nat = x => mul x x",
+                "%synth square : void\n" + square):
+        run(bad, "--publish", signature, reject=True)
+
+    # Even a dependency below another public binding must be supplied
+    # independently. Late failure leaves no prefix on stdout.
+    dep = "private = 8675309\nhelper : nat -> nat = x => add private x\n"
+    body = "public fourth : nat -> nat = x => helper (square x)\n"
+    both = sig + "%synth fourth : nat -> nat\n"
+    for missing in ("", "helper : nat -> nat\n", dep.replace("8675309", "111")):
+        signature.write_text(missing + both)
+        run(dep + square + body, "--publish", signature, reject=True)
+    signature.write_text(dep + both)
+    verified = run(dep + square + body, "--publish", signature)
+    assert "verified 2" in verify(dep + both, verified)
+    verify(both, verified, reject=True)
+
+    # A real indexed tactic supplies a checked implementation alongside
+    # the equations. Replay needs no entry, query, tactic log or answer.
+    transpose = (examples / "transpose.no").read_text()
+    entry = (square + "secret = square 8675309\n"
+             "%synth unrelated : void\n"
+             "public fourth : nat -> nat = x => square (square x)\n"
+             "%query all lt (square 8675309) 0\n" +
+             transpose.replace("%synth transpose", "public %synth transpose"))
+    signature.write_text(both + transpose)
+    graph = run(entry, "--publish", signature)
+    assert graph == run(entry.replace("8675309", "123"), "--publish", signature)
+    assert re.findall(r"^bind (\w+) ", graph, re.M) == ["square", "fourth", "transpose"]
+    assert "const fold " in graph and "def square " in graph
+    for hidden in ("8675309", "secret", "unrelated", "query ", "input ", "%synth", "trace "):
+        assert hidden not in graph, hidden
+    assert "verified 3" in verify(both + transpose, graph)
+    verify(both + transpose, graph.replace("bind fourth ", "bind secret "), reject=True)
+    verify(both.replace("->", "-o", 1) + transpose, graph, reject=True)
+
+    # The marker is contextual. A binding named public can still have
+    # an argument and an ordinary imported implementation remains usable.
+    ordinary = "public : nat -> nat\npublic x = x\n%norm public 3 : nat\n"
+    assert run(ordinary).endswith("ok %norm = 3\n")
+    signature.write_text(sig)
+    assert published == run(ordinary + square, "--publish", signature)
+    library = Path(d) / "Library.no"
+    library.write_text(square)
+    assert run("%import Library\n%norm Library::square 3 : nat").endswith("ok %norm = 9\n")
+    run("%import Library", "--publish", signature, reject=True)
+    library.write_text("public %synth square : nat -> nat")
+    run("%import Library", reject=True)
+
     # Manual evidence for a solvable goal. Missing terms must never trigger
     # discovery, even when the source or an imported declaration requests it.
     apply = (examples / "apply.no").read_text()
@@ -69,16 +137,16 @@ with tempfile.TemporaryDirectory() as d:
     verify(apply, "apply = f x => _", reject=True)
     # The fiber is constant, so a counter at 0 has the right type. Only
     # the open cut distinguishes it from the required counter at t 0.
-    lookup = ("at : nat -> type = i => nat\ntable : type = pi (0 i : nat). at i\n"
-              "lookup : pi (1 t : table). at (t 0) = t => t (t 0)\n"
-              "wrong : pi (0 t : table). not nat -o not table = t n => counter 0 n\n"
+    lookup = ("at : nat -> type = i => nat\ntable : type = (0 i : nat) -> at i\n"
+              "lookup : (1 t : table) -> at (t 0) = t => t (t 0)\n"
+              "wrong : (0 t : table) -> not nat -o not table = t n => counter 0 n\n"
               "%contra dual = lookup")
     verify(lookup, "dual = t n => counter (t 0) n")
     assert "cut equation" in verify(lookup, "dual = wrong", reject=True)
     assert "erased variable" in verify(
         lookup, "dual = t n => counter 0 (contradict (t 0) n)", reject=True)
     assert "natural domain" in verify(
-        "%find invalid through 5 : not (pi (w x : ()). lt 1 0)",
+        "%find invalid through 5 : not ((x : ()) -> lt 1 0)",
         "invalid = counter unit decide", reject=True)
     # A valid signed proof answers a widened query only when its argument
     # is the image of a natural. Repeated variables still bind one value.
@@ -90,7 +158,7 @@ with tempfile.TemporaryDirectory() as d:
     verify(readings + "(of_nat X)", "%check cold : reading -1", reject=True)
     # The constructor needs a single decision for the whole formula.
     # Changing a leaf reverses its polarity at the same signed input.
-    guard = ("p : int -> type\nstep : pi (0 i : int). "
+    guard = ("p : int -> type\nstep : (0 i : int) -> "
              "not (lt i 3 & not (ne (int_add i 1) 0)) -> p i\n%query p 1")
     answer = run(guard, "--proof")
     verify(guard, answer)
@@ -217,9 +285,9 @@ with tempfile.TemporaryDirectory() as d:
     # Higher-order resolution must recover each literal's LF domain from
     # the instantiated telescope, even if ANF shares its numeric value.
     for signature, indices, args in [("nat -> int -> type", "1 1", "1 1"),
-                                     ("pi (0 a : type). a -> type", "z -1", "z (-1)")]:
+                                     ("(0 a : type) -> a -> type", "z -1", "z (-1)")]:
         src = (f"z : type = int\np : {signature}\n"
-               f"c : (pi (0 n : nat). nat -o nat) -> p {indices}\n%query p {args}")
+               f"c : ((0 n : nat) -> nat -o nat) -> p {indices}\n%query p {args}")
         verify(src, run(src, "--proof"))
     # Both invalid terms would type-check if the linear binder were unrestricted.
     same = "alpha : type\n%synth apply : (alpha -o alpha) -o alpha -o alpha"
@@ -237,7 +305,7 @@ with tempfile.TemporaryDirectory() as d:
     # A conjunction of arithmetic constraints still occupies just one
     # premise. Replay must check both original comparisons at the witness.
     guarded = ("p : nat -> type\nfact : p 2\nresult : nat -> type\n"
-               "step : pi (0 x : nat). p x -> (not (lt x 2) & not (ne (mul x x) 4)) -> result x\n"
+               "step : (0 x : nat) -> p x -> (not (lt x 2) & not (ne (mul x x) 4)) -> result x\n"
                "%query result _")
     proof_text = run(guarded, "--proof")
     verify(guarded, proof_text)
@@ -252,11 +320,11 @@ with tempfile.TemporaryDirectory() as d:
     verify("%synth f : nat -o top", "f = x => toTop x")
     verify("%synth f : void", "f = absurd 0",reject=True)
     for body in ["absurd v","absurd {type} v","v type"]:
-        bad="use : pi (0 p : void -o type). nat\n%synth goal : nat"
+        bad="use : (0 p : void -o type) -> nat\n%synth goal : nat"
         error=verify(bad,"goal = use (v => "+body+")",reject=True)
         assert "expected type, inferred kind" in error,error
     assert "expected type, inferred kind" in verify(
-        "use : pi (0 p : not nat -o type). nat\n%synth goal : nat",
+        "use : (0 p : not nat -o type) -> nat\n%synth goal : nat",
         "goal = use (n => contradict 1 n)", reject=True)
     for name in ["stlc","linear-stlc","pythagoras", "list-sudoku", "transpose", "refute", "contra", "hypothetical", "sudoku", "vector-sudoku", "choose", "dependent", "evidence", "tensor"]:
         src = (examples/(name+".no")).read_text()
@@ -348,15 +416,15 @@ with tempfile.TemporaryDirectory() as d:
             verify(src.replace("(digits 5 _ _", "(digits 4 _ _"),out,reject=True)
     # An erased argument is still checked. The verifier must reject a
     # function projecting a type out of an impredicative package.
-    hidden="gamma : type = not (pi (0 a : type). not nat)\n"
-    target="test : pi (0 f : gamma -> type). nat\n%synth t : nat"
+    hidden="gamma : type = not ((0 a : type) -> not nat)\n"
+    target="test : (0 f : gamma -> type) -> nat\n%synth t : nat"
     verify(hidden+target,"t = test (c => nat)")
     bad="t = test (c => unpack c (a n => a))"
     assert "expected an object type" in verify(hidden+target,bad,reject=True)
     assert "expected an object type" in verify(target.replace("gamma ->","(nat + nat) ->"),
         "t = test (s => cases s (x => nat) (x => void))",reject=True)
     # Check generated eliminators as well as surface case syntax.
-    data="%data box : type where\n  boxIt : pi (0 a : type). nat -o box\n"
+    data="%data box : type where\n  boxIt : (0 a : type) -> nat -o box\n"
     goal=data+target.replace("gamma ->","box ->")
     verify(goal,"t = test (p => nat)")
     for elim in ["case p of\n  boxIt a n => a",

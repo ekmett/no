@@ -145,7 +145,7 @@ member of the family.
 
 **For data-only indexed signatures**,
 accepted event rows need no external object assumptions. They cannot
-inhabit `pi (0 a : type). a` or any fiber in a block whose constructors
+inhabit `0 a : type. a` or any fiber in a block whose constructors
 all require a recursive child. Other source objects retain explicit
 validity premises. The model interprets object types as propositions
 and forgets proof identity and usage. The theorem does not justify
@@ -511,7 +511,7 @@ cat > "$d/hue.no" <<'LF'
 q : hue -> type
 light : q green
 dark : q red
-%synth use : pi (1 x : hue). q x
+%synth use : 1 x : hue. q x
 LF
 echo 'use = x => hue_caseDep (v => q v) x <light,dark>' > "$d/witness"
 target/release/no-check --compile-proof "$d/witness" "$d/hue.no" > "$d/graph"
@@ -1137,7 +1137,7 @@ checks graph indices and postorder independently of declaration syntax.
 [EventText.lean](EventText.lean) reads opaque sorts, family and object
 declarations and self-contained `%data` blocks followed by one `%synth`
 goal. It supports arrows
-`->` and `-o`, additive `&` and `+`, explicit `pi` groups and implicit
+`->` and `-o`, additive `&` and `+`, named binder groups and implicit
 erased natural, type and motive binders. Type and motive binders
 have grade `0`. Natural binders allow all three grades. Other object
 binders have grade `1` or `w`. Products bind more tightly than sums. The graph
@@ -1152,7 +1152,7 @@ expanding grouped binders, the graph to 16,384 nodes and the event
 stream to 4 MiB and 65,536 rows.
 
 The reader infers independent natural and type parameters in constructor
-and ordinary object signatures. Leading `pi {names}.` groups specify the
+and ordinary object signatures. Leading `{names} ->` groups specify the
 first binders. Other free uppercase names follow in order of first use.
 An explicit local binder shadows a listed name, which in turn shadows
 a global. Every listed name must be distinct and used. All occurrences
@@ -1523,7 +1523,7 @@ among the enclosing universals agree with the raw syntax, even when
 a type and a nullary motive have identical binder syntax.
 
 [ObjectField.lean](ObjectField.lean) follows these shapes through
-applications. For `id : pi (0 t : type). t -o t`, the operand
+applications. For `id : 0 t : type. t -o t`, the operand
 `id a x` can fill an object field when `a` is an opaque sort.
 In `id nat n`, the result is natural but the application has no
 arithmetic reading, so that field stays pending. The same distinction
@@ -1617,7 +1617,7 @@ substitution that needs an arithmetic reading.
 
 ### Opening a definition in a case subject
 
-For a final declaration `make : pi (0 i : nat). a -o a -o packet i =
+For a final declaration `make : 0 i : nat. a -o a -o packet i =
 i x y => send i y x`, a case on `make i x y` reaches `send i y x`.
 The [Rust comparison](../tests/bench/method.rs) checks the real LF
 source and its graph and observes the constructor before dispatch.
@@ -2392,7 +2392,7 @@ formal/.lake/build/bin/no-lean examples/counterexample.no counter.proof
 ```
 
 The [reader](FindText.lean) accepts a single `%find` with an explicit
-natural `pi` and a proof of the form `name = counter N decide`.
+natural binder `n : nat.` and a proof of the form `name = counter N decide`.
 Use `lt`, `ne`, `&`, parenthesized negation and parenthesized binary
 `add` or `mul` applications. Definitions, aliases and extra material
 are outside this reader. Its [soundness result](Counterexample.lean)
@@ -6508,6 +6508,16 @@ of the assignment, signed width and query spelling. The
 [extension lemma](GoldWriterExtension.lean) enlarges each protected
 table to match the added streams. [GoldCorrect.raw_on](GoldCorrect.lean)
 accounts for the completed verifier on the same larger product.
+
+[GoldClaim.Matches](GoldClaimQuery.lean) records the semantic link
+between a source and its plan. Bare linked proof verification also
+requires the source to carry no public marks. [Agrees.unpublished](GoldMarks.lean)
+recovers a successful parse with no marked argument positions and no
+named public bindings. [GoldVerifierInput.marked](GoldVerifierInput.lean)
+refuses marked linked queries before reading proof bytes. Use the
+public statement reader to check the marked values. Exact replay can
+still check the full assignment or a reconstructed boundary at the
+original pin, as shown by [Matches.replay](GoldMarks.lean).
 
 [GoldClaim.union](GoldClaim.lean) covers false signed and unsigned
 queries in one event per mode. `Agrees.exact` identifies true claims

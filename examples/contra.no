@@ -37,23 +37,23 @@ first : alpha & alpha -o alpha = x => fst x
 
 # Evaluate a table at an erased index chosen from the table itself.
 at : nat -> type
-table : type = pi (0 i : nat). at i
-lookup : pi (0 chooseAt : table -> nat) (1 t : table). at (chooseAt t) =
+table : type = 0 i : nat. at i
+lookup : 0 chooseAt : table -> nat, 1 t : table. at (chooseAt t) =
   chooseAt t => t (chooseAt t)
 %contra challenge = lookup
-%check challenge : pi (0 chooseAt : table -> nat) (0 t : table).
+%check challenge : 0 chooseAt : table -> nat, 0 t : table.
   not (at (chooseAt t)) -o not table
 
 # Choose a table linearly and read its index at grade zero.
 tables : type = (table & table) & nat
-pick : pi (1 t : tables). at (snd t) =
+pick : 1 t : tables. at (snd t) =
   t => snd (fst t) (snd t)
 %contra rejectPick = pick
-%check rejectPick : pi (0 t : tables). not (at (snd t)) -o not tables
+%check rejectPick : 0 t : tables. not (at (snd t)) -o not tables
 
 # Shared parameters keep their grades, even inside an additive choice.
-both : {0 a : type} -> pi (w i : nat). (nat -o a) -o a & a =
+both : {0 a : type} -> i : nat. (nat -o a) -o a & a =
   a i f => <f i, f i>
 %contra challengeBoth = both
-%check challengeBoth : {0 a : type} -> pi (w i : nat).
+%check challengeBoth : {0 a : type} -> i : nat.
   not (a & a) -o not (nat -o a)

@@ -33,7 +33,7 @@
   stopped : stack -> history -> boundary A
   faulted : history -> boundary A
 
-firstPulse : pi (0 a : type). boundary a -o depth -> depth -> depth =
+firstPulse : 0 a : type. boundary a -o depth -> depth -> depth =
   a b => case b return (u x => depth -> depth -> depth) of
     dry q s h => r t => zero
     asking n q s h => r t => r
@@ -41,7 +41,7 @@ firstPulse : pi (0 a : type). boundary a -o depth -> depth -> depth =
     stopped s h => r t => zero
     faulted h => r t => zero
 
-recover : pi (0 a : type). boundary a -o cursor a =
+recover : 0 a : type. boundary a -o cursor a =
   a b => case b return (u x => cursor u) of
     dry q s h => cursorCall zero q s h
     asking n q s h => cursorCall (tick n) q s h
@@ -51,7 +51,7 @@ recover : pi (0 a : type). boundary a -o cursor a =
 
 # Restore the pending instruction separately from the unissued code.
 # The old reason selects the offset even when new commands are available.
-fund : pi (0 a : type). boundary a -o depth -> cursor a =
+fund : 0 a : type. boundary a -o depth -> cursor a =
   a b => case b return (u x => depth -> cursor u) of
     dry q s h => extra => cursorCall extra q s h
     asking n q s h => extra => cursorCall (tick (plusDepth n extra)) q s h
@@ -59,7 +59,7 @@ fund : pi (0 a : type). boundary a -o depth -> cursor a =
     stopped s h => extra => cursorDone (ready s h)
     faulted h => extra => cursorDone (underflow h)
 
-fundOK : pi (0 a : type) (1 b : boundary a) (w r t extra : depth).
+fundOK : 0 a : type, 1 b : boundary a, r t extra : depth.
     eq (receipt a) (reopen a (recover a b) r t extra)
       (logged (firstPulse a b r t) (fund a b extra) noVisits) =
   a b r t extra => case b return (u x => eq (receipt u) (reopen u (recover u x) r t extra)
@@ -72,14 +72,14 @@ fundOK : pi (0 a : type) (1 b : boundary a) (w r t extra : depth).
     stopped {u} s h => refl (receipt u) (logged zero (cursorDone (ready s h)) noVisits)
     faulted {u} h => refl (receipt u) (logged zero (cursorDone (underflow h)) noVisits)
 
-advanceBoundary : pi (0 a : type). generator a -> pulses -> env ->
+advanceBoundary : 0 a : type. generator a -> pulses -> env ->
     depth -> depth -> depth -> depth -> depth -> depth -> boundary a -> outcome a =
   a gen send rho r s t v d e b =>
     advanceSession a gen send rho r s t v d e (firstPulse a b r t) (recover a b)
 
 # Observe the borrowed iterator independently of the deferred path.
 # The held load precedes even a second load at the same address.
-readBack : pi (0 a : type). boundary a -o checkpoint a =
+readBack : 0 a : type. boundary a -o checkpoint a =
   a b => case b return (u x => checkpoint u) of
     dry q s h => atCaller zero q s h
     asking n q s h => atCaller (tick n) q s h
@@ -87,7 +87,7 @@ readBack : pi (0 a : type). boundary a -o checkpoint a =
     stopped s h => finished (ready s h)
     faulted h => finished (underflow h)
 
-recoverOK : pi (0 a : type) (1 b : boundary a).
+recoverOK : 0 a : type, 1 b : boundary a.
     eq (checkpoint a) (materialize a (recover a b)) (readBack a b) =
   a b => case b return (u x => eq (checkpoint u) (materialize u (recover u x)) (readBack u x)) of
     dry {u} q s h => refl (checkpoint u) (atCaller zero q s h)
@@ -99,7 +99,7 @@ recoverOK : pi (0 a : type) (1 b : boundary a).
     stopped {u} s h => refl (checkpoint u) (finished (ready s h))
     faulted {u} h => refl (checkpoint u) (finished (underflow h))
 
-noGrant : pi (0 a : type) (1 b : boundary a). eq (cursor a) (fund a b zero) (recover a b) =
+noGrant : 0 a : type, 1 b : boundary a. eq (cursor a) (fund a b zero) (recover a b) =
   a b => case b return (u x => eq (cursor u) (fund u x zero) (recover u x)) of
     dry {u} q s h => refl (cursor u) (cursorCall zero q s h)
     asking {u} n q s h => cong depth (cursor u) (d => cursorCall (tick d) q s h)
@@ -111,8 +111,8 @@ noGrant : pi (0 a : type) (1 b : boundary a). eq (cursor a) (fund a b zero) (rec
 
 # No separate fixed point or offset witness is required. The reported
 # reason already places the pending request at the end of its interval.
-atRest : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
-    (w r t : depth) (w b : boundary a) (w xs : visits a).
+atRest : 0 a : type, gen : generator a, send : pulses, rho : env,
+    r t : depth, b : boundary a, xs : visits a.
     closed a gen send rho r t (recover a b) (firstPulse a b r t) xs =
   a gen send rho r t b xs =>
     seal a gen send rho r t (recover a b) (firstPulse a b r t) xs
@@ -127,7 +127,7 @@ atRest : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
 
 # Replay just the observed window from the paid state. Structural
 # receipt equality checks the frames even if two paths flatten alike.
-observedWindow : pi (0 a : type). generator a -> pulses -> env ->
+observedWindow : 0 a : type. generator a -> pulses -> env ->
     depth -> depth -> depth -> depth -> depth -> boundary a -> visits a -> boundary a -> type =
   a gen send rho r s t v extra b xs next =>
     eq (receipt a)
@@ -135,9 +135,9 @@ observedWindow : pi (0 a : type). generator a -> pulses -> env ->
          (logged (firstPulse a b r t) (fund a b extra) noVisits))
       (logged (firstPulse a next s v) (recover a next) xs)
 
-boundaryWindow : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
-    (w r s t v : depth) (w replies : budget r s) (w reads : budget t v)
-    (w extra : depth) (w b : boundary a) (w xs : visits a) (w next : boundary a).
+boundaryWindow : 0 a : type, gen : generator a, send : pulses, rho : env,
+    r s t v : depth, replies : budget r s, reads : budget t v,
+    extra : depth, b : boundary a, xs : visits a, next : boundary a.
     observedWindow a gen send rho r s t v extra b xs next ->
     cursorTrace a gen send rho r s t v replies reads extra (recover a b)
       xs (firstPulse a next s v) (recover a next) =
@@ -151,13 +151,13 @@ boundaryWindow : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho 
 
 # State the fresh invariant entirely on the borrowed observations.
 # Only the previous invariant and this window enter the induction step.
-observedAt : pi (0 a : type). generator a -> pulses -> env -> checkpoint a ->
+observedAt : 0 a : type. generator a -> pulses -> env -> checkpoint a ->
     depth -> depth -> depth -> boundary a -> visits a -> type =
   a gen send rho initial r t d b past =>
     traceAt a gen send rho zero r zero t (fromZero r) (fromZero t) d initial past
       (firstPulse a b r t) (readBack a b)
-restoreCurrent : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
-    (w initial : checkpoint a) (w r t d : depth) (w b : boundary a) (w past : visits a).
+restoreCurrent : 0 a : type, gen : generator a, send : pulses, rho : env,
+    initial : checkpoint a, r t d : depth, b : boundary a, past : visits a.
     observedAt a gen send rho initial r t d b past -o
     current a gen send rho initial r t d (recover a b) past (firstPulse a b r t) =
   a gen send rho initial r t d b past =>
@@ -165,9 +165,9 @@ restoreCurrent : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho 
       (z => traceAt a gen send rho zero r zero t (fromZero r) (fromZero t) d initial past
         (firstPulse a b r t) z)
 
-nextObserved : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
-    (w initial : checkpoint a) (w r s t v d e : depth)
-    (w b next : boundary a) (w past xs : visits a).
+nextObserved : 0 a : type, gen : generator a, send : pulses, rho : env,
+    initial : checkpoint a, r s t v d e : depth,
+    b next : boundary a, past xs : visits a.
     budget r s -> budget t v -> budget d e ->
     observedAt a gen send rho initial r t d b past ->
     observedWindow a gen send rho r s t v (distance d e) b xs next ->
@@ -181,8 +181,8 @@ nextObserved : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : 
         (restoreCurrent a gen send rho initial r t d b past prior)
         (boundaryWindow a gen send rho r s t v replies reads (distance d e) b xs next hit))
 
-advanceObserved : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
-    (w initial : checkpoint a) (w r s t v d e : depth) (w b : boundary a) (w past : visits a).
+advanceObserved : 0 a : type, gen : generator a, send : pulses, rho : env,
+    initial : checkpoint a, r s t v d e : depth, b : boundary a, past : visits a.
     observedAt a gen send rho initial r t d b past ->
     advanceResult a gen send rho initial r s t v d e (recover a b) past (firstPulse a b r t)
       (advanceBoundary a gen send rho r s t v d e b) =

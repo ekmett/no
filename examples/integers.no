@@ -17,8 +17,8 @@ widen : nat -o int = n => n
 %norm add -1 1 : int
 
 # A counterexample carries an actual negative integer.
-below : not (pi (1 x : int). lt 0 x) = counter -3 decide
-%check below : not (pi (1 x : int). lt 0 x)
+below : not (1 x : int. lt 0 x) = counter -3 decide
+%check below : not (1 x : int. lt 0 x)
 
 reading : int -> type
 cold : reading -3

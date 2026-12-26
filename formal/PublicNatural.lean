@@ -42,7 +42,7 @@ theorem annotated {a : Ix} {e : Expr} (hit : annotate p a = some e) :
     obtain ⟨g,hg,out⟩ := List.exists_of_findSome?_eq_some hz
     cases g <;> simp at out <;> grind
 
-private def port (p : Plan) (a : Ix) : Option Nat := do
+def port (p : Plan) (a : Ix) : Option Nat := do
   let e ← annotate p a
   guard (Scalar.address p.slots e)
   return wire e
@@ -51,7 +51,7 @@ private def port (p : Plan) (a : Ix) : Option Nat := do
 -- Validate even the arguments not selected by a public claim.
 def ports (d : Problem) : Option (List Nat) := d.query.args.mapM (port d.plan)
 
-private theorem correct {a : Ix} {i : Nat}
+theorem correct {a : Ix} {i : Nat}
     (ready : Record.prepare p xs = some ws) (accept : Record.check p xs = true)
     (got : port p a = some i) : values ws i = Index.eval (values ws) a := by
   obtain ⟨expr,ann,ok⟩ := Option.bind_eq_some_iff.mp got
@@ -80,6 +80,18 @@ theorem answer {ids : List Nat} (got : ports d = some ids)
     obtain ⟨is,tail,got⟩ := Option.bind_eq_some_iff.mp got
     cases got
     rw [List.map_cons,List.map_cons,ih tail,correct ready accept hit]
+
+-- Read checked result cells without re-evaluating source arithmetic.
+def lookup (d : Problem) (ws : List Nat) : Option (Array Int) := do
+  let ids ← ports d
+  return ids.toArray.map (fun i => Int.ofNat (values ws i))
+
+theorem lookup_ok {out} (ready : Record.prepare d.plan xs = some ws)
+    (yes : Record.check d.plan xs = true) (got : lookup d ws = some out) :
+    out = (Source.answer d.query ws).toArray.map Int.ofNat := by
+  obtain ⟨ids,hit,done⟩ := Option.bind_eq_some_iff.mp got
+  cases done
+  simp [answer hit ready yes]
 
 private def pin (ids : Array Nat) (slots : Array (Option Nat)) (claim : Nat × Int) :
     Option (Nat × Nat) := do
@@ -120,7 +132,7 @@ private theorem projected {ids : List Nat} {shown : Claims} {pins : Pins}
 
 variable {shown : Claims} {pins : Pins} {source planText : String}
 
-private theorem matched (hit : translate d shown = some pins)
+theorem matched (hit : translate d shown = some pins)
     (ready : Record.prepare d.plan xs = some ws) (yes : Record.check d.plan xs = true) :
     Matches pins ws ↔ Agrees shown d ws := by
   obtain ⟨ids,read,rest⟩ := Option.bind_eq_some_iff.mp hit
@@ -236,6 +248,7 @@ theorem satisfied_iff (a : GoldRelation.Agrees source planText d)
     (translate d [(0,5),(1,5)]).isNone && (translate d [(0,5),(1,6)]).isNone
 #print axioms annotated
 #print axioms answer
+#print axioms lookup_ok
 #print axioms check_iff
 #print axioms project_some
 #print axioms project_iff

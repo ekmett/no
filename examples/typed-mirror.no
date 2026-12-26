@@ -28,7 +28,7 @@ mirNode : {0 a b c d : tree} -> mirror a c -> mirror b d ->
 
 # The relation uses both payloads in erased positions. Using the two
 # trees themselves as live values requires one read of each derivation.
-witness : pi (0 x : tm) (0 d : of x base) (0 y : tm) (0 e : of y (arr base base)).
+witness : 0 x : tm, 0 d : of x base, 0 y : tm, 0 e : of y (arr base base).
   mirror (node (leaf d) (leaf e)) (node (leaf e) (leaf d)) =
   x d y e => mirNode {(leaf d)} {(leaf e)} {(leaf d)} {(leaf e)}
     (mirLeaf {x} {base} {d}) (mirLeaf {y} {arr base base} {e})

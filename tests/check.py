@@ -133,9 +133,9 @@ signed = """
 reading : int -> type
 sense : reading (sub 2 6)
 affine : nat -> int -> type
-line : pi (0 x : nat). affine x (add (mul -3 x) 1)
+line : (0 x : nat) -> affine x (add (mul -3 x) 1)
 doubled : int -> int -> type
-twice : pi (0 x : int). doubled x (add x x)
+twice : (0 x : int) -> doubled x (add x x)
 partial : (int -o int) -> type
 minusFrom : partial (sub 8)
 """
@@ -186,7 +186,7 @@ for origin in (-2**300, -2, 0, 8, 2**64-2, 2**300):
     lo, hi = origin-1, origin+4
     for sort in (("int", "nat") if lo >= 0 else ("int",)):
         bounded = f"""window : {sort} -> type
-point : pi (0 x : {sort}). lt {lo} x -> lt x {hi} -> ne x {origin} -> window x
+point : (0 x : {sort}) -> lt {lo} x -> lt x {hi} -> ne x {origin} -> window x
 %query all window _"""
         expected = [f"window {number(x)}" for x in range(lo+1, hi) if x != origin]
         assert sorted(run(bounded)) == sorted(expected), (sort, origin)
@@ -202,13 +202,13 @@ for n in (2**64-1, 2**300):
 
 for guard in ("lt x 2", "lt x 0", "lt -3 x"):
     assert run(f"""partialWindow : int -> type
-point : pi (0 x : int). {guard} -> partialWindow x
+point : (0 x : int) -> {guard} -> partialWindow x
 %query all partialWindow _""") == ["unresolved"]
 
 # Independent holes range over a product. Aliasing them restricts that
 # product to its diagonal, including bounds carried by either binder.
 pair = """pair : int -> int -> type
-point : pi (0 x : int) (0 y : int).
+point : (0 x : int, 0 y : int) ->
   lt -3 x -> lt y 2 -> lt x 1 -> lt -2 y -> pair x y
 """
 for query in ("_ _", "X X"):
@@ -217,14 +217,14 @@ for query in ("_ _", "X X"):
                 if query == "_ _" or x == y]
     assert sorted(run(pair + f"%query all pair {query}")) == sorted(expected)
 assert sorted(run("""pair : int -> int -> type
-p : pi (0 x : int) (0 y : nat). lt -3 x -> lt x 2 -> pair x (of_nat y)
+p : (0 x : int, 0 y : nat) -> lt -3 x -> lt x 2 -> pair x (of_nat y)
 %query all pair A A""")) == ["pair 0 0", "pair 1 1"]
 
 # A transparent alias cannot change the domain of a parameter.
 for ty, term, lo in [("nat", "(of_nat x)", 0), ("int", "x", -2)]:
     alias = f"""z : type = {ty}
 g : int -> type
-c : pi (0 x : z). lt -3 {term} -> lt {term} 2 -> g {term}
+c : (0 x : z) -> lt -3 {term} -> lt {term} 2 -> g {term}
 %query all g _"""
     assert sorted(run(alias)) == sorted(f"g {number(n)}" for n in range(lo, 2))
 
@@ -233,12 +233,12 @@ c : pi (0 x : z). lt -3 {term} -> lt {term} 2 -> g {term}
 for guards, target, roots in [("", big*big, [-big, big]), ("", 0, [0]), ("", 2, []),
                               ("lt -3 x -> lt x 3 ->", 4, [-2, 2]), ("lt x 0 ->", 4, [-2])]:
     square = f"""sq : int -> int -> type
-sqI : pi (0 x : int). {guards} sq x (mul x x)
+sqI : (0 x : int) -> {guards} sq x (mul x x)
 %query all sq _ {target}"""
     expected = [f"sq {number(x)} {target}" for x in roots] or ["no_answer"]
     assert sorted(run(square)) == sorted(expected)
 shifted = """sq : nat -> int -> type
-sqI : pi (0 x : nat). sq x (mul (sub x 10) (sub x 10))
+sqI : (0 x : nat) -> sq x (mul (sub x 10) (sub x 10))
 %query all sq _ 4"""
 assert sorted(run(shifted)) == sorted(["sq 8 4", "sq 12 4"])
 # Explicit bounds also determine the roots of an untyped equation.
@@ -401,7 +401,7 @@ pending = """%use constraints
 tag : type
 yes : tag
 allocate : list nat -> tag -> type
-open : pi (0 marker : tag). permutation 3 [A,B,C] -o
+open : (0 marker : tag) -> permutation 3 [A,B,C] -o
   permutation 3 [B,C,D] -o allocate [A,B,C,D] marker
 """
 request = "%query allocate _ _"
@@ -530,7 +530,7 @@ print("ANF: sharing, fresh scopes, signed intermediates, inverse calls and guard
 # Replay answers from ordinary typed constructors. The type checker
 # re-derives every index, including those computed by the constraint solver.
 sq_sig = """square : nat -> nat -> type
-sq : pi (0 n : nat). square n (mul n n)
+sq : (0 n : nat) -> square n (mul n n)
 """
 assert run(sq_sig+"%query square _ 144", "--proof") == ["%check (sq 12) : (square 12 144)"]
 assert run(sq_sig+"%query square (-1) _") == ["no_answer"]
@@ -546,14 +546,14 @@ assert "unknown LF name perm9" in run("%check decide : perm9 1 2 3 4 5 6 7 8 9",
 assert "typed LF" in run("%rule f : opaque 1\n%query opaque 1", "--proof",error=True)[0]
 assert "type mismatch" in run(sq_sig+"%check sq 10 : square 10 101",error=True)[0]
 assert run("""vec : nat -> type
-keep : pi (0 n : nat) (w x y : vec n). vec n = n x y => y
-%check keep : pi (0 n : nat) (w x : vec n) (w y : vec n). vec n""")[-1]=="ok %check"
+keep : (0 n : nat, x y : vec n) -> vec n = n x y => y
+%check keep : (0 n : nat, x : vec n, y : vec n) -> vec n""")[-1]=="ok %check"
 assert run("""alpha : type
 a : alpha
 p : alpha -> type
 pa : p a
 q : alpha -> type
-via : pi (0 x : alpha). p x -o q x
+via : (0 x : alpha) -> p x -o q x
 %query q _""", "--proof")==["%check (via a pa) : (q a)"]
 vs = source("vector-sudoku")
 answer, = run(vs)
@@ -938,7 +938,7 @@ assert term.startswith("%check (board {")
 assert term.count("(columnCons ") == 9 and term.count("(boxes3 ") == 1
 assert term.count("(bandCons ") == 9 and term.count("(eachCons ") == 27
 assert term.count("(perm9_intro ") == 27 and term.count("decide") == 27
-inferred = ls.replace("pi {Rows Cols Blocks}.", "")
+inferred = ls.replace("{Rows Cols Blocks} ->", "")
 assert run(inferred, "--proof")==[term]
 assert run(ls.split("%query")[0] + term)[-1]=="ok %check"
 print("Source-defined columns and blocks: shapes, exact ordering and shared Sudoku cells passed")

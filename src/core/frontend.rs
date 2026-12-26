@@ -313,6 +313,7 @@ pub struct Query {
     pub nodes: Vec<Term>,
     pub root: Id,
     pub all: bool,
+    public: Vec<usize>,
     // The source graph keeps its original coordinates for replay. A
     // saturated LF pattern may additionally contain inferred indices.
     pattern: Option<Vec<Term>>,
@@ -340,6 +341,13 @@ impl Aggregate {
     }
 }
 
+/// A checked scalar binding of a directly queried family. The byte range
+/// names the declaration in the source, including for a split equation.
+pub struct PublicLocal {
+    pub name: String,
+    pub span: std::ops::Range<usize>,
+}
+
 #[derive(Default)]
 pub struct Program {
     pub(crate) offers: Vec<(usize, Id, usize)>,
@@ -354,6 +362,7 @@ pub struct Program {
     pub constraint_clauses: std::ops::Range<usize>,
     pub clauses: Vec<Clause>,
     pub queries: Vec<Query>,
+    pub(crate) public_locals: HashMap<String, Vec<PublicLocal>>,
     // Active objects whose signatures may require higher-order resolution.
     // A transparent conclusion can hide both binders and the result family.
     pub resolution: HashMap<Option<Id>, Vec<Id>>,
@@ -800,6 +809,35 @@ impl Frame<'_> {
     }
 }
 impl Program {
+    pub fn public_locals(&self, query: &Query) -> &[PublicLocal] {
+        match &query.nodes[query.root] {
+            Term::Call(name, _) if query.checked_head => {
+                self.public_locals.get(name).map_or(&[], Vec::as_slice)
+            }
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn check_public_locals(&self) -> Result<(), String> {
+        if self.public_locals.is_empty() {
+            return Ok(());
+        }
+        let mut missing: std::collections::BTreeSet<_> = self.public_locals.keys().collect();
+        for q in &self.queries {
+            if let Term::Call(name, _) = &q.nodes[q.root] {
+                if q.checked_head {
+                    missing.remove(name);
+                }
+            }
+        }
+        if let Some(name) = missing.first() {
+            return Err(format!("public local requires a direct query of {name}"));
+        }
+        Ok(())
+    }
+}
+
+impl Program {
     // Remember only established, rigid family identities. Forward a
     // bare alias in one lookup. Reducible applications need a trial.
     fn result_family(&self, k: &Kernel, ty: Id) -> Option<Id> {
@@ -1026,6 +1064,18 @@ impl Program {
         written: &HashSet<Id>,
         scope: &Scope,
     ) -> Result<(), String> {
+        self.marked_query(k, t, all, written, scope, Vec::new())
+    }
+
+    pub(crate) fn marked_query(
+        &mut self,
+        k: &mut Kernel,
+        t: Id,
+        all: bool,
+        written: &HashSet<Id>,
+        scope: &Scope,
+        public: Vec<usize>,
+    ) -> Result<(), String> {
         let mut f = Frame {
             written: Some(written),
             ..Frame::default()
@@ -1057,6 +1107,33 @@ impl Program {
             if let Some(delayed) = delayed {
                 q.delayed = Some(delayed.bind(ids, signed));
             }
+        }
+        if !public.is_empty() {
+            let Term::Call(name, args) = &q.nodes[q.root] else {
+                return Err("public requires a named query".into());
+            };
+            if k.declared(name) {
+                let fields = self.signatures.parameters(k, name)?;
+                if !matches!(&q.pattern()[q.root], Term::Call(_, full) if full.len() == fields.len())
+                {
+                    return Err("wrong query arity after public. Use (public) for a name".into());
+                }
+                if args.len() == fields.len() && public.iter().any(|&i| fields[i]) {
+                    return Err("public cannot mark an implicit argument".into());
+                }
+                // A bare name could also have supplied an omitted index.
+                if args.len() < fields.len()
+                    && args.len() + public.len() >= fields.len()
+                    && !f.braced.contains_key(&call)
+                    && crate::scope::resolve(scope, "public").is_some_and(|p| k.declared(p))
+                {
+                    return Err(
+                        "ambiguous public. Write the implicit arguments or parenthesize the name"
+                            .into(),
+                    );
+                }
+            }
+            q.public = public;
         }
         self.queries.push(q);
         Ok(())
@@ -1094,6 +1171,7 @@ impl Query {
             nodes,
             pattern: None,
             checked_head: false,
+            public: Vec::new(),
             lists: Vec::new(),
             fields: Vec::new(),
             domains: Vec::new(),
@@ -1105,6 +1183,12 @@ impl Query {
             bindings: Vec::new(),
             computed: computed::Operands::default(),
         }
+    }
+
+    /// Zero-based argument positions in the written query, before insertion
+    /// of implicit fields. Repeated operands keep their distinct positions.
+    pub fn public_positions(&self) -> &[usize] {
+        &self.public
     }
 
     pub fn instantiate(&self) -> (Vec<Term>, Vec<Id>) {

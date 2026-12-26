@@ -7,5 +7,5 @@ pred_q : alpha -> type
 pred_r : type
 pb : pred_p b
 qb : pred_q b
-mk : pi (0 x : alpha). pred_p x -o pred_q x -o pred_r
+mk : 0 x : alpha. pred_p x -o pred_q x -o pred_r
 %synth example : pred_r

@@ -157,6 +157,60 @@ pub struct Readback {
     ascriptions: HashMap<Id, Id>,
 }
 
+struct Pretty<'a> {
+    names: &'a mut Vec<String>,
+    domains: Vec<Id>,
+}
+
+#[derive(Default)]
+struct PrintedDomains {
+    previous: Option<(Qty, Id, bool)>,
+    groups: Vec<(String, String, bool)>,
+}
+
+impl PrintedDomains {
+    fn append(
+        &mut self,
+        k: &Kernel,
+        (q, ty, hidden): (Qty, Id, bool),
+        name: &str,
+        depth: usize,
+        domain: impl FnOnce() -> String,
+    ) -> &str {
+        if self.previous.is_some_and(|(r, old, implicit)| {
+            r == q && hidden == implicit && k.same_domain(old, ty, 0, depth)
+        }) {
+            let group = &mut self.groups.last_mut().unwrap().0;
+            group.push(' ');
+            group.push_str(name);
+        } else {
+            let grade = if hidden && q == Qty::Many {
+                "w "
+            } else {
+                Kernel::grade(q)
+            };
+            self.groups
+                .push((format!("{grade}{name}"), domain(), hidden));
+        }
+        self.previous = Some((q, ty, hidden));
+        &self.groups.last().unwrap().1
+    }
+
+    fn finish(self) -> String {
+        self.groups
+            .into_iter()
+            .map(|(names, domain, hidden)| {
+                if hidden {
+                    format!("{{{names} : {domain}}}")
+                } else {
+                    format!("{names} : {domain}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 // Each key records the term, its exact expected type and the live phase.
 // Instantiating a codomain can rebuild an application such as list nat.
 // Keep its two children, never the temporary address of that application.
@@ -1695,8 +1749,8 @@ impl Kernel {
         Ok(body)
     }
 
-    // s : Not (pi (q x : A). B x)
-    // h : pi (q x : A). Not (B x) -o C
+    // s : Not ((q x : A) -> B x)
+    // h : (q x : A) -> Not (B x) -o C
     // C lives in the surrounding scope and cannot mention x or its evidence.
     pub fn unpack_handler(&mut self, ty: Id, result: Id) -> Result<Id, String> {
         let neg = self.whnf(ty)?;
@@ -1948,7 +2002,7 @@ impl Kernel {
         value: Id,
         ty: Option<Id>,
         erased: bool,
-    ) -> Result<(), String> {
+    ) -> Result<Id, String> {
         let base = self.context.len();
         self.context.extend(domains.iter().map(|&ty| Local {
             ty,
@@ -1960,11 +2014,13 @@ impl Kernel {
             // though its original signature was well formed.
             Some(dom) if erased => self
                 .inferred_sort(dom, &mut Annotations::None)
-                .and_then(|_| self.check_closed(value, dom, false)),
+                .and_then(|_| self.check_closed(value, dom, false))
+                .map(|_| dom),
             Some(ty) => self
                 .classify(ty)
-                .and_then(|sort| self.check_closed(value, ty, sort == TYPE)),
-            None => self.infer_definition(value).map(|_| ()),
+                .and_then(|sort| self.check_closed(value, ty, sort == TYPE))
+                .map(|_| ty),
+            None => self.infer_definition(value).map(|(ty, _)| ty),
         };
         self.context.truncate(base);
         result
@@ -2288,56 +2344,230 @@ impl Kernel {
             }
         }
     }
+    // The second domain is under one more binder. Compare the syntax
+    // after that shift, without weakening in the arena or mistaking
+    // identical de Bruijn indices in different contexts for equality.
+    fn same_domain(&self, a: Id, b: Id, cutoff: usize, d: usize) -> bool {
+        if a == b && self.fixed_under(a, cutoff) {
+            return true;
+        }
+        if d == 0 {
+            return false;
+        }
+        let (mut left, mut right) = (self.node(a), self.node(b));
+        match (left, right) {
+            (Var(i), Var(j)) => return j == i + usize::from(i >= cutoff),
+            (Const, Const) => return false, // Distinct declarations.
+            _ => (),
+        }
+        let mut i = 0;
+        loop {
+            match (left.child(i), right.child(i)) {
+                (Some((l, n)), Some((r, m)))
+                    if n == m && self.same_domain(*l, *r, cutoff + n, d - 1) =>
+                {
+                    *l = *r;
+                }
+                (None, None) => return left == right,
+                _ => return false,
+            }
+            i += 1;
+        }
+    }
+
+    fn fresh_name(&self, mut name: String, names: &[String]) -> String {
+        while names.contains(&name) || self.global(&name).is_some() {
+            name.push('\'');
+        }
+        name
+    }
+
+    fn grade(q: Qty) -> &'static str {
+        match q {
+            Qty::Zero => "0 ",
+            Qty::One => "1 ",
+            Qty::Many => "",
+        }
+    }
+
+    // Stop at an ordinary arrow. Render a shared
+    // domain in the scope preceding the first name in its group.
+    fn telescope(&self, mut t: Id, mut d: usize, mut names: Option<&mut Pretty>) -> String {
+        let (start, level) = names
+            .as_ref()
+            .map_or((0, 0), |v| (v.names.len(), v.domains.len()));
+        let mut groups = PrintedDomains::default();
+        while d != 0 {
+            let Pi(q, a, b, vis) = self.node(t) else {
+                break;
+            };
+            if vis == Binder::Arrow {
+                break;
+            }
+            let implicit = vis == Binder::Implicit;
+            d -= 1;
+            let name = match &names {
+                Some(ns) => {
+                    let label = match vis {
+                        Binder::Named(i) => self.binder_name(i).to_owned(),
+                        _ => format!("x{}", ns.names.len()),
+                    };
+                    self.fresh_name(label, ns.names)
+                }
+                None => "_".to_owned(),
+            };
+            groups.append(self, (q, a, implicit), &name, d, || match &mut names {
+                Some(ns) => self.pretty_at(a, ns, d),
+                None => self.render_at(a, d, None),
+            });
+            if let Some(ns) = &mut names {
+                ns.names.push(name);
+                ns.domains.push(a);
+            }
+            t = b;
+        }
+        let body = match names {
+            Some(ns) => {
+                let body = self.pretty_at(t, ns, d);
+                ns.domains.truncate(level);
+                ns.names.truncate(start);
+                body
+            }
+            None => self.render(t, d),
+        };
+        format!("{}. {body}", groups.finish())
+    }
+
+    // Reinsert braces when the function's own signature marks this
+    // argument implicit, including functions bound by a telescope.
+    fn implicit_argument(&self, mut f: Id, domains: &[Id], d: usize) -> bool {
+        let mut n = 0;
+        while let App(g, _) = self.node(f) {
+            if n >= d {
+                return false;
+            }
+            n += 1;
+            f = g;
+        }
+        let mut ty = match self.node(f) {
+            Var(i) if i < domains.len() => domains[domains.len() - 1 - i],
+            Const => self.constant_type(f),
+            _ => return false,
+        };
+        for _ in 0..n {
+            let Pi(_, _, body, _) = self.node(ty) else {
+                return false;
+            };
+            ty = body;
+        }
+        matches!(self.node(ty), Pi(_, _, _, Binder::Implicit))
+    }
+
     // Render a type relative to the names of its outer implicit binders.
     pub fn pretty(&self, t: Id, names: &mut Vec<String>, d: usize) -> String {
+        let mut env = Pretty {
+            names,
+            domains: Vec::new(),
+        };
+        if d != 0
+            && matches!(
+                self.node(t),
+                Pi(_, _, _, Binder::Named(_) | Binder::Implicit)
+            )
+        {
+            self.telescope(t, d, Some(&mut env))
+        } else {
+            self.pretty_at(t, &mut env, d)
+        }
+    }
+
+    // Preserve inferred names in edits, including references from
+    // later domains. The caller supplies the original signature body.
+    pub fn inferred_prefix<'a>(
+        &self,
+        fields: impl Iterator<Item = (&'a str, Id)>,
+        d: usize,
+    ) -> (String, Vec<String>) {
+        let mut env = Pretty {
+            names: &mut Vec::new(),
+            domains: Vec::new(),
+        };
+        let mut groups = PrintedDomains::default();
+        let mut descriptions = Vec::new();
+        for (name, ty) in fields {
+            let domain = groups.append(self, (Qty::Zero, ty, true), name, d, || {
+                self.pretty_at(ty, &mut env, d)
+            });
+            descriptions.push(domain.to_owned());
+            env.names.push(name.to_owned());
+            env.domains.push(ty);
+        }
+        let mut prefix = groups.finish();
+        if !prefix.is_empty() {
+            prefix.push_str(". ");
+        }
+        (prefix, descriptions)
+    }
+
+    fn pretty_at(&self, t: Id, env: &mut Pretty, d: usize) -> String {
         if d == 0 {
             return "...".to_string();
         }
         match self.node(t) {
-            Var(i) if i < names.len() => names[names.len() - 1 - i].clone(),
-            Pi(q, a, b, vis) => {
-                let domain = self.pretty(a, names, d - 1);
-                let mut name = match vis {
-                    Binder::Named(n) => self.binder_name(n).to_string(),
-                    _ => format!("x{}", names.len()),
-                };
-                while names.contains(&name) || self.global(&name).is_some() {
-                    name.push('\'');
-                }
-                names.push(name.clone());
-                let cod = self.pretty(b, names, d - 1);
-                names.pop();
-                let grade = if q == Qty::Many { "w" } else { q.name() };
-                match vis {
-                    Binder::Arrow if q != Qty::Zero => format!(
-                        "({} {} {})",
-                        domain,
-                        if q == Qty::One { "-o" } else { "->" },
-                        cod
-                    ),
-                    Binder::Implicit => format!("({{{} {} : {}}} -> {})", grade, name, domain, cod),
-                    _ => format!("(pi ({} {} : {}). {})", grade, name, domain, cod),
+            Var(i) if i < env.names.len() => env.names[env.names.len() - 1 - i].clone(),
+            Pi(_, _, _, Binder::Named(_) | Binder::Implicit) => {
+                format!("({})", self.telescope(t, d, Some(env)))
+            }
+            Pi(q, a, b, Binder::Arrow) => {
+                let domain = self.pretty_at(a, env, d - 1);
+                env.names.push(String::new());
+                env.domains.push(a);
+                let cod = self.pretty_at(b, env, d - 1);
+                env.names.pop();
+                env.domains.pop();
+                if q == Qty::Zero && a != TYPE {
+                    format!("(0 _ : {domain}. {cod})")
+                } else {
+                    let arrow = if q == Qty::One { "-o" } else { "->" };
+                    format!("({domain} {arrow} {cod})")
                 }
             }
-            App(f, x) => format!(
-                "({} {})",
-                self.pretty(f, names, d - 1),
-                self.pretty(x, names, d - 1)
-            ),
-            Not(x) => format!("not ({})", self.pretty(x, names, d - 1)),
+            App(f, x) => {
+                let head = self.pretty_at(f, env, d - 1);
+                let arg = self.pretty_at(x, env, d - 1);
+                if self.implicit_argument(f, &env.domains, d) {
+                    format!("({head} {{{arg}}})")
+                } else {
+                    format!("({head} {arg})")
+                }
+            }
+            Not(x) => format!("not ({})", self.pretty_at(x, env, d - 1)),
             With(l, r) => format!(
                 "({} & {})",
-                self.pretty(l, names, d - 1),
-                self.pretty(r, names, d - 1)
+                self.pretty_at(l, env, d - 1),
+                self.pretty_at(r, env, d - 1)
             ),
             _ => self.render(t, d),
         }
     }
     pub fn render(&self, t: Id, d: usize) -> String {
-        self.render_at(t, d, None)
+        if d != 0
+            && matches!(
+                self.node(t),
+                Pi(_, _, _, Binder::Named(_) | Binder::Implicit)
+            )
+        {
+            self.telescope(t, d, None)
+        } else {
+            self.render_at(t, d, None)
+        }
     }
     pub fn render_normal(&self, nf: &Readback, d: usize) -> String {
-        self.render_at(nf.term, d, Some(&nf.ascriptions))
+        if nf.ascriptions.is_empty() {
+            self.render(nf.term, d)
+        } else {
+            self.render_at(nf.term, d, Some(&nf.ascriptions))
+        }
     }
     fn render_at(&self, t: Id, d: usize, types: Option<&HashMap<Id, Id>>) -> String {
         if d == 0 {
@@ -2355,7 +2585,25 @@ impl Kernel {
             Num(n) | Integer(n) => self.pool.show(n),
             Var(i) => format!("#{}", i),
             App(f, x) => format!("({} {})", sub(f), sub(x)),
-            Pi(q, a, b, _) => format!("(pi ({} _ : {}). {})", q.name(), sub(a), sub(b)),
+            Pi(_, _, _, Binder::Named(_) | Binder::Implicit) if types.is_none() => {
+                format!("({})", self.telescope(t, d, None))
+            }
+            Pi(Qty::Zero, a, b, Binder::Arrow) if a != TYPE => {
+                format!("(0 _ : {}. {})", sub(a), sub(b))
+            }
+            Pi(q, a, b, Binder::Arrow) => format!(
+                "({} {} {})",
+                sub(a),
+                if q == Qty::One { "-o" } else { "->" },
+                sub(b)
+            ),
+            Pi(q, a, b, Binder::Implicit) => {
+                let grade = if q == Qty::Many { "w" } else { q.name() };
+                format!("({{{grade} _ : {}}}. {})", sub(a), sub(b))
+            }
+            Pi(q, a, b, Binder::Named(_)) => {
+                format!("({}_ : {}. {})", Self::grade(q), sub(a), sub(b))
+            }
             Lam(_, b) => format!("(_ => {})", sub(b)),
             Not(a) => format!("not {}", sub(a)),
             Pair(x, y) => format!("<{}, {}>", sub(x), sub(y)),
@@ -2440,7 +2688,7 @@ fn repeated_lambdas_preserve_usage_and_budget() -> Result<(), String> {
 fn graph_scratch_preserves_errors_and_fuel() -> Result<(), String> {
     let mut k = Kernel::new(10_000);
     crate::lf_parse::Parser::new(
-        "ix : nat -> type\nid : nat -o nat = x => x\nmk : pi (0 n : nat). ix (id n)",
+        "ix : nat -> type\nid : nat -o nat = x => x\nmk : (0 n : nat) -> ix (id n)",
     )?
     .run(&mut k, false)?;
     let mk = k.lookup("mk")?;
@@ -2528,7 +2776,7 @@ fn rigid_application_comparison_preserves_scopes_and_reduction() -> Result<(), S
 fn closed_dependent_arguments_do_not_retain_scratch_ids() -> Result<(), String> {
     let mut k = Kernel::new(100_000);
     let mut input = crate::lf_parse::Parser::new(
-        "ix : nat -> type\nmk : pi (0 n : nat). ix n\nother : nat -> type\nat : nat -> nat -> type",
+        "ix : nat -> type\nmk : (0 n : nat) -> ix n\nother : nat -> type\nat : nat -> nat -> type",
     )?;
     input.run(&mut k, false)?;
     let ix = k.lookup("ix")?;

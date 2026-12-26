@@ -139,6 +139,12 @@ namespace Fixed
 variable (ok : Fixed plan relation claims d text history before probe obs early later s h)
 
 include ok in
+theorem marks :
+    ∃ q base shown, PublicStatement.decode plan relation claims = some (q,base,shown) ∧
+      PublicStatement.Declared q base shown :=
+  PublicStatement.marks ok.derived
+
+include ok in
 theorem wire :
     GoldWire.Correct history before probe obs early later text.toUTF8 d.plan text s h := by
   have parsed : TextRecord.decodePlan text = some d.plan :=
@@ -296,6 +302,7 @@ theorem correct (plan : ByteArray) (relation : Relation ByteArray) (claims : Byt
 #print axioms sound
 #print axioms automatic
 #print axioms source
+#print axioms Fixed.marks
 #print axioms Fixed.wire
 #print axioms Fixed.receivers
 #print axioms Fixed.plain

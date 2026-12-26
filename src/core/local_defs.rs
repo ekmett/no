@@ -16,6 +16,9 @@ pub(super) struct Group {
 #[derive(Default)]
 pub struct Locals {
     groups: HashMap<Id, Group>,
+    // A source marker belongs to this lexical alias, never its spelling
+    // at a use site. No second LF occurrence is introduced.
+    pub(crate) public: HashMap<Id, usize>,
 }
 
 impl Locals {
@@ -29,6 +32,7 @@ impl Locals {
     }
     pub fn clear(&mut self) {
         self.groups.clear();
+        self.public.clear();
     }
 
     // Include annotations and captures inside nested groups, including
@@ -188,7 +192,7 @@ impl<'a> Elab<'a> {
 
     // An introduction requiring an expected type cannot synthesize as
     // the head of an elimination. The checked polymorphic identity
-    // unit : pi (0 a : type). a -o a carries that type through ordinary
+    // unit : (0 a : type) -> a -o a carries that type through ordinary
     // LF checking and graph replay, preserving demand on the payload.
     fn ascribe(&mut self, value: Id, ty: Id) -> Result<Id, String> {
         if !matches!(
@@ -301,6 +305,7 @@ impl<'a> Elab<'a> {
         let Some(e) = self.expansion.as_mut() else {
             return Ok(());
         };
+        let public = &e.syntax.public;
         for check in std::mem::take(&mut e.checks) {
             let mut domains: Vec<_> = params.iter().map(|&(_, t)| t).collect();
             let d = check.domains.len();
@@ -317,12 +322,21 @@ impl<'a> Elab<'a> {
                     .map(|a| self.copy(a, d, d + params.len(), None, true))
                     .transpose()?;
             }
-            self.k
+            let checked = self
+                .k
                 .check_local(&domains, value, ty, check.name.is_none())
                 .map_err(|e| match check.name {
                     Some(name) => format!("local definition {}: {e}", self.k.render(name, 1)),
                     None => e,
                 })?;
+            if let Some(name) = check.name.filter(|i| public.contains_key(i)) {
+                if !matches!(self.k.whnf(checked)?, crate::lf::NAT | crate::lf::INT) {
+                    return Err(format!(
+                        "public local {} must have type nat or int",
+                        self.k.render(name, 1)
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -477,15 +491,15 @@ mod tests {
     fn derived_types_and_written_signatures_remain_distinct() -> Result<(), String> {
         use crate::lf_parse::Parser;
         let mut k = Kernel::new(100_000);
-        let source = "pick : pi (0 p : nat -> type). p 0\n\
+        let source = "pick : (0 p : nat -> type) -> p 0\n\
             used : nat = let v = pick (n => nat) in v\n\
             unused = let v = pick (n => nat) in 1\n\
-            family = let f : pi (0 p : nat -> type). p 0 -> type = p n => nat in f (m => nat) 1";
+            family = let f : (0 p : nat -> type) -> p 0 -> type = p n => nat in f (m => nat) 1";
         Parser::new(source)?.run(&mut k, false)?;
         for source in [
             "bad = let v : (n => nat) 0 = 1 in 1",
             "bad = let v = pick (n => 1) in 1",
-            "bad = let f : pi (0 p : nat -> type). p 0 -> type = p n => nat in f (m => nat) unit",
+            "bad = let f : (0 p : nat -> type) -> p 0 -> type = p n => nat in f (m => nat) unit",
         ] {
             assert!(Parser::new(source)?.run(&mut k, false).is_err(), "{source}");
             assert!(!k.declared("bad"));
@@ -497,17 +511,17 @@ mod tests {
     fn local_family_can_apply_a_lambda_argument() -> Result<(), String> {
         use crate::lf_parse::Parser;
         let mut k = Kernel::new(100_000);
-        let source = "f : type = let fam : pi (0 g : nat -> nat). type = g => lt (g 1) 2 in fam (x => x)\n\
+        let source = "f : type = let fam : (0 g : nat -> nat) -> type = g => lt (g 1) 2 in fam (x => x)\n\
             %check decide : f\n\
-            g : type = let fam : pi (0 g : nat -> type). type = g => g 3 in fam (n => nat)\n\
+            g : type = let fam : (0 g : nat -> type) -> type = g => g 3 in fam (n => nat)\n\
             %check 1 : g\n\
-            h : nat -> type = n => let fam : pi (0 g : nat -> type). type = g => pi (0 n : nat). g n in fam (m => lt n m)\n\
-            %check (n x => x) : pi (0 n : nat). h n -o h n";
+            h : nat -> type = n => let fam : (0 g : nat -> type) -> type = g => (0 n : nat) -> g n in fam (m => lt n m)\n\
+            %check (n x => x) : (0 n : nat) -> h n -o h n";
         Parser::new(source)?.run(&mut k, false)?;
         for source in [
-            "bad : type = let fam : pi (0 g : nat -> type). type = g => g 3 in fam (n => n)",
-            "bad : type = let fam : pi (0 g : nat -> type). type = g => nat in fam (n => n)",
-            "bad : type = let fam : pi (0 g : nat -> type). type = g => (x => nat) 3 in fam (n => nat)",
+            "bad : type = let fam : (0 g : nat -> type) -> type = g => g 3 in fam (n => n)",
+            "bad : type = let fam : (0 g : nat -> type) -> type = g => nat in fam (n => n)",
+            "bad : type = let fam : (0 g : nat -> type) -> type = g => (x => nat) 3 in fam (n => nat)",
         ] {
             assert!(Parser::new(source)?.run(&mut k, false).is_err(), "{source}");
             assert!(!k.declared("bad"));

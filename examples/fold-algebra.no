@@ -4,7 +4,7 @@
   empty : digits
   push : nat -o digits -o digits
 
-algebra : type = nat & (pi (1 digit rest : nat). nat)
+algebra : type = nat & (1 digit rest : nat. nat)
 observed : algebra -> type = ops =>
   not (ne (fst ops) 0) &
   not (ne (snd ops 4 0) 4) &
@@ -13,8 +13,8 @@ observed : algebra -> type = ops =>
 zero = 0
 append : nat -o nat -o nat = prefix digit => add (mul prefix 10) digit
 
-%synth install : pi (0 result : type)
-  (1 use : pi (w ops : algebra). observed ops -> result).
+%synth install : 0 result : type,
+  1 use : (ops : algebra. observed ops -> result).
   result
 
 read : digits -o nat = xs =>

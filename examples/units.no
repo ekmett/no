@@ -20,7 +20,7 @@ keep : A -o A & top = x => <x, toTop x>
 
 # Leibniz equality at object types. The predicate ranges over type families.
 same : type -> type -> type =
-  a b => pi (0 p : pi (0 t : type). type). p a -o p b
+  a b => 0 p : (0 t : type. type). p a -o p b
 notInjective : same (not A) (not B) -o same A B =
   eq p h => eq (t => p (not t)) h
 notCongruent : same A B -o same (not A) (not B) =
@@ -33,7 +33,7 @@ through : not A -o not A = n => n
 
 # Congruence holds for any family. A constant family witnesses why
 # the converse needs more information about the family.
-congruence : pi (0 f : type -> type) (0 a b : type). same a b -o same (f a) (f b) =
+congruence : 0 f : type -> type, 0 a b : type. same a b -o same (f a) (f b) =
   f a b eq p h => eq (t => p (f t)) h
 ignore : type -> type = a => nat
 imagesAgree : same (ignore nat) (ignore void) = p h => h

@@ -1,11 +1,11 @@
 # The length and the element type are erased parameters.
 vec : nat -> type -> type
-nil : pi (0 a : type). vec 0 a
-cons : pi (0 n : nat) (0 a : type). a -o vec n a -o vec (add n 1) a
+nil : 0 a : type. vec 0 a
+cons : 0 n : nat, 0 a : type. a -o vec n a -o vec (add n 1) a
 
-singleton : pi (0 a : type). a -o vec 1 a =
+singleton : 0 a : type. a -o vec 1 a =
   a x => cons 0 a x (nil a)
-pair : pi (0 a : type). a -o a -o vec 2 a =
+pair : 0 a : type. a -o a -o vec 2 a =
   a x y => cons 1 a x (singleton a y)
 
 # Partial application leaves a type constructor.
@@ -21,7 +21,7 @@ maps : two (token -o token) = pair (token -o token) (x => x) (y => y)
 refutations : not token -o vec 1 (not token) = singleton (not token)
 
 # Type arguments may themselves depend on an index.
-rows : pi (0 n : nat) (0 a : type). vec n a -o vec n a -o two (vec n a) =
+rows : 0 n : nat, 0 a : type. vec n a -o vec n a -o two (vec n a) =
   n a => pair (vec n a)
 row_type = vec 9 nat
 board = vec 9 row_type

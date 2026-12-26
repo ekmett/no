@@ -124,14 +124,18 @@ def check_transport(schedule):
     assert "conditional on canonical typing" not in report
 
 
+def pi_grade(grade):
+    return "" if grade == "w" else grade + " "
+
+
 def open_world(original, demand):
     # A partial reduction under two complete blocks. The closure captures
     # hf while the final application still needs hy.
     source_text = replace(original, "%worlds () (eval", "%worlds (bind) (eval")
     source_text = replace(source_text, "%covers pres +E +D -Result", "")
     grade = "1" if demand == "linear" else "w"
-    context = (f"pi (0 y : tm) ({grade} hy : of y base) "
-               f"(0 f : tm) ({grade} hf : of f (arr base base)).")
+    context = (f"(0 y : tm, {pi_grade(grade)}hy : of y base, "
+               f"0 f : tm, {pi_grade(grade)}hf : of f (arr base base)) ->")
     before = f"""
 inputUnder : {context}
   of (app (app id (lam (x => app f x))) y) base =
@@ -195,9 +199,9 @@ def mixed_world(original, demand):
     source_text = replace(source_text, "%worlds () (eval", "%worlds (other | bind) (eval")
     source_text = replace(source_text, "%covers pres +E +D -Result", "")
     capture = """
-mixedCapture : pi (0 y : tm) (1 hy : of y base)
-  (0 f : tm) (w hf : of f (arr base base))
-  (1 use : of y base -o of (lam (x => app f (app f x))) (arr base base) -o of y base).
+mixedCapture : (0 y : tm, 1 hy : of y base,
+  0 f : tm, hf : of f (arr base base),
+  1 use : of y base -o of (lam (x => app f (app f x))) (arr base base) -o of y base) ->
   of y base =
   y hy f hf use => use hy (ofLam (x hx => ofApp hf (ofApp hf hx)))
 """
@@ -239,7 +243,7 @@ mixedCapture : pi (0 y : tm) (1 hy : of y base)
     start = next(i for i, line in enumerate(lines) if line.startswith("world bind "))
     del lines[start:start+4]
     validate("\n".join(lines) + "\n", mode="--normalized", reject=True)
-    source.write_text(source_text + replace(capture, "(w hf :", "(1 hf :"))
+    source.write_text(source_text + replace(capture, ", hf :", ", 1 hf :"))
     run(no, "--schedule", "pres", source, reject=True)
 
 
@@ -270,7 +274,7 @@ def specialized_world(original, demand):
     for q, ty, ok in [(other, "arr base base", True),
                       (other, "arr base (arr base base)", False),
                       (grade, "arr base base", False)]:
-        source.write_text(prefix + f"\nentry : (pi (0 x : tm) ({q} h : of x ({ty})). probe) -> probe")
+        source.write_text(prefix + f"\nentry : ((0 x : tm, {pi_grade(q)}h : of x ({ty})) -> probe) -> probe")
         run(no, source, reject=not ok)
 
     # Atomic and arrow patterns cover every closed type, but neither
@@ -299,8 +303,8 @@ def contextual(original, demand):
                           block + "\n%worlds (value | bind) (of _ _) (eval")
     consume = f"""
 proofId : of id (arr base base) = ofLam (x dx => dx)
-localApp : pi (0 x : tm) ({grade} d : of x base) (w e : eval x x) (w h : pres e d d)
-  (1 k : pres (evApp (evLam {{(z => z)}}) e e) (ofApp proofId d) d -> of x base -o of x base).
+localApp : (0 x : tm, {pi_grade(grade)}d : of x base, e : eval x x, h : pres e d d,
+  1 k : pres (evApp (evLam {{(z => z)}}) e e) (ofApp proofId d) d -> of x base -o of x base) ->
   of x base =
   x d e h k =>
   k (presApp {{id}} {{x}} {{x}} {{x}} {{(z => z)}} {{base}} {{base}}
@@ -340,11 +344,11 @@ localApp : pi (0 x : tm) ({grade} d : of x base) (w e : eval x x) (w h : pres e 
     for changed in (replace(block, " {w h : pres e d d}", ""), unrelated):
         source.write_text(replace(source_text, block, changed))
         validate(run(no, "--schedule", "pres", source), reject=True, mode="--normalized")
-    source.write_text(source_text + replace(consume, "(w h", "(1 h"))
+    source.write_text(source_text + replace(consume, ", h :", ", 1 h :"))
     run(no, source, reject=True)
     # Merely having the right evaluation type does not make two
     # evaluation derivations interchangeable in the local clause.
-    wrong = replace(consume, "(w h : pres e d d)", "(w e2 : eval x x) (w h : pres e2 d d)")
+    wrong = replace(consume, "h : pres e d d,", "e2 : eval x x, h : pres e2 d d,")
     source.write_text(source_text + replace(wrong, "x d e h k =>", "x d e e2 h k =>"))
     run(no, source, reject=True)
     # h's type mentions d only at quantity zero. Passing d twice to
@@ -373,10 +377,10 @@ def local_result(original, demand):
     statement = (f"pres (evApp (evLam {{{fn}}}) e (evLam {{{fun_body}}})) "
                  f"(ofApp (ofLam {proof}) dx) (ofLam {answer})")
     consume = f"""
-routed : pi (0 f : tm) ({grade} df : of f {domain})
-  (0 x : tm) (w dx : of x {domain}) (0 y : tm) (w dy : of y {domain})
-  (w e : eval x y) (w h : pres e dx dy)
-  (1 k : {statement} -> of {result} {domain} -o of {result} {domain}).
+routed : (0 f : tm, {pi_grade(grade)}df : of f {domain},
+  0 x : tm, dx : of x {domain}, 0 y : tm, dy : of y {domain},
+  e : eval x y, h : pres e dx dy,
+  1 k : {statement} -> of {result} {domain} -o of {result} {domain}) ->
   of {result} {domain} =
   f df x dx y dy e h k =>
   k (presApp {{lam {fn}}} {{x}} {{y}} {{{result}}} {{{fn}}} {{{domain}}} {{{domain}}}
@@ -518,7 +522,7 @@ r : color -> color -> type
 through : color -> color -> type = x y => r x y
 swapRed : r red blue
 swapBlue : r blue red
-step : pi (0 x : color). r red x -> through red red"""
+step : (0 x : color) -> r red x -> through red red"""
     directives = "%mode r +X -Y\n%worlds () (r _ _)\n%freeze color r"
     source.write_text(relation + "\n" + directives)
     plan.write_text(run(no, "--output-coverage", "r", source))
@@ -903,7 +907,7 @@ off : bit
 flip : bit -> bit
 mark : u -> type
 tag : {0 n : u} -> bit -> mark n
-p : pi (0 n : u). mark n -> type
+p : (0 n : u) -> mark n -> type
 q : u -> bit -> type
 %mode p +N -M
 %mode q +N -B
@@ -1148,13 +1152,13 @@ left : tree -> tree -> tree -> type
 right : tree -> tree -> tree -> type
 %mode left +X +Y -R
 %mode right +Y +X -R
-leftZ : pi (0 y : tree). left z y (s y)
+leftZ : (0 y : tree) -> left z y (s y)
 leftF : {0 x y t : tree} -> left (fork x y) t (s t)
 leftS : {0 x a : tree} -> right z x a ->
-  pi (0 y b : tree). left x z b -> left (s x) y (fork a b)
+  (0 y b : tree) -> left x z b -> left (s x) y (fork a b)
 rightZ : {0 y : tree} -> right y z (s y)
 rightF : {0 x y t : tree} -> right t (fork x y) (s t)
-rightS : pi (0 x a : tree). left x z a ->
+rightS : (0 x a : tree) -> left x z a ->
   {0 y b : tree} -> right z x b -> right y (s x) (fork a b)
 %worlds () (left _ _ _) (right _ _ _)
 %terminates X (left X _ _) (right _ X _)
@@ -1249,14 +1253,14 @@ def live_blocks():
         ("(1 a b : coin)", "a b => leaf a", False),
         ("(1 a : coin)", "a => node (leaf a) (leaf a)", False),
         ("(1 a : coin)", "a => shared a", False),
-        ("(w a : coin)", "a => node (shared a) (leaf a)", True),
-        ("(0 a : coin) (1 b : coin)", "a b => tag {a} b", True),
+        ("(a : coin)", "a => node (shared a) (leaf a)", True),
+        ("(0 a : coin, 1 b : coin)", "a b => tag {a} b", True),
         ("(1 a b : coin)", "a b => tag {a} b", False),
         ("(0 a : coin)", "a => tag {bill} a", False),
-        ("(1 a : coin) (0 x : coin) (1 b : coin)",
+        ("(1 a : coin, 0 x : coin, 1 b : coin)",
          "a x b => node (tag {x} b) (tag {x} a)", True),
     ]:
-        source.write_text(text + f"\n%synth probe : pi {binders}. tree")
+        source.write_text(text + f"\n%synth probe : {binders} -> tree")
         proof.write_text(f"probe = {term}")
         run(checker, *verify, "--evidence", proof, source, reject=not valid)
 
@@ -1318,7 +1322,7 @@ direct : {0 x : tree} -> copy (step x) (step x)
     inner = "(step " * 125 + "(leaf c)" + ")" * 125
     tree = f"(step {inner})"
     source.write_text(declarations + f"""
-%synth take : pi (1 c : coin) (1 k : copy {tree} {tree} -> tree -o tree). tree
+%synth take : (1 c : coin, 1 k : copy {tree} {tree} -> tree -o tree) -> tree
 """)
     compile_binding("copy", f"take = c k => k (direct {{{inner}}}) {tree}")
     reason = run(lean, "--schedule", plan, "--ordered", dag, reject=True)
@@ -1352,7 +1356,7 @@ def typed_blocks():
 
     # Repeated blocks supply distinct variables even at the same type.
     probe = """
-swapped : pi (0 x : tm) (1 d : of x base) (0 y : tm) (1 e : of y base).
+swapped : (0 x : tm, 1 d : of x base, 0 y : tm, 1 e : of y base) ->
   tree = x d y e => node (leaf e) (leaf d)
 """
     source.write_text(text + probe)
@@ -1365,20 +1369,20 @@ swapped : pi (0 x : tm) (1 d : of x base) (0 y : tm) (1 e : of y base).
     # from an older block, never from inside its own extension.
     local = "%block local : some {A : tp} block {0 a : tp} {0 x : tm} {1 h : of x A}"
     missing = "%block absent : some {A : tp} block {0 x : tm} {1 h : of x base}"
-    pair = "(0 a : tp) (0 x : tm) (1 h : of x a)"
+    pair = "(0 a : tp, 0 x : tm, 1 h : of x a)"
     for extra, world, fields, valid in [
-        ("", "shared", "(0 x : tm) (w h : of x (arr base base))", True),
-        ("", "shared", "(0 x : tm) (w h : of x (arr base (arr base base)))", False),
+        ("", "shared", "(0 x : tm, h : of x (arr base base))", True),
+        ("", "shared", "(0 x : tm, h : of x (arr base (arr base base)))", False),
         ("", "ambient | bind", pair, True),
         (local, "local", pair, False),
         (local, "local", replace(pair, "of x a", "of x base"), True),
-        (missing, "absent", "(0 x : tm) (1 h : of x base)", False),
+        (missing, "absent", "(0 x : tm, 1 h : of x base)", False),
     ]:
         source.write_text(text + f"""
 {extra}
 inspect : type
 %worlds ({world}) (inspect)
-use : (pi {fields}. inspect) -> inspect
+use : ({fields} -> inspect) -> inspect
 """)
         run(no, source, reject=not valid)
 
@@ -1482,7 +1486,7 @@ with tempfile.TemporaryDirectory() as tmp:
         interleaved = replace(original,
             "{0 dv : of v a} -> {0 dw : of w b} ->\n"
             "  pres e1 d1 (ofLam db) ->\n  pres e2 d2 dv ->",
-            "pres e1 d1 (ofLam db) ->\n  pi (0 dv : of v a). pres e2 d2 dv ->\n"
+            "pres e1 d1 (ofLam db) ->\n  (0 dv : of v a) -> pres e2 d2 dv ->\n"
             "  {0 dw : of w b} ->")
         source.write_text(interleaved)
         assert partial(source) == (inputs, outputs)
@@ -1496,7 +1500,7 @@ with tempfile.TemporaryDirectory() as tmp:
         canonical(validate(reordered_plan))
         validate(reordered_plan, mode="--normalized")
         assert f"arguments [0,{grade}]" in validate(moved)
-        source.write_text(replace(interleaved, "pi (0 dv", dead + "pi (0 dv"))
+        source.write_text(replace(interleaved, "(0 dv", dead + "(0 dv"))
         assert partial(source) == (inputs, outputs)
         project(source, reject=True)
 

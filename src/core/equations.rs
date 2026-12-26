@@ -4,6 +4,8 @@ use std::ops::Range;
 
 impl Parser {
     pub(super) fn continues_signature(&self, first: usize, next: usize) -> bool {
+        let first = first + usize::from(self.tokens[first].public_marker);
+        let next = next + usize::from(self.tokens[next].public_marker);
         ident(&self.tokens[first].text)
             && self.tokens[first + 1].text == ":"
             && self.tokens[first].text == self.tokens[next].text
@@ -23,6 +25,12 @@ impl Parser {
             return Ok(None);
         }
         self.at += 1;
+        if self.tokens[self.at].public_marker {
+            if site > 0 && self.tokens[site - 1].public_marker {
+                return Err("duplicate public modifier".into());
+            }
+            self.at += 1;
+        }
         self.tokens[self.at].local = Some(site);
         self.at += 1;
         let first = self.at;
@@ -39,7 +47,12 @@ impl Parser {
         Ok(Some(first..end))
     }
 
-    pub(super) fn rhs(&mut self, k: &mut Kernel, args: Range<usize>) -> Result<Id, String> {
+    pub(super) fn rhs(
+        &mut self,
+        k: &mut Kernel,
+        args: Range<usize>,
+        outer: bool,
+    ) -> Result<Id, String> {
         let base = self.locals.len();
         let inferred = self
             .inferred
@@ -49,7 +62,7 @@ impl Parser {
             self.locals
                 .push((self.tokens[site].text.clone(), Some(site)));
         }
-        let mut t = self.equation_body(k)?;
+        let mut t = self.equation_body(k, outer)?;
         while self.locals.len() > base {
             let (name, _) = self.locals.pop().unwrap();
             t = k.lambda(name, t);
@@ -83,11 +96,23 @@ pub(super) struct Blocks {
 }
 
 impl Blocks {
-    pub(super) fn index(tokens: &[Token]) -> Self {
+    // A local named public can have its own split signature. Only an
+    // unfinished signature consumes the following equation in that case.
+    fn head(tokens: &mut [Token], site: usize, continuation: bool) -> usize {
+        if !continuation && tokens[site].text == "public" && ident(&tokens[site + 1].text) {
+            tokens[site].public_marker = true;
+            site + 1
+        } else {
+            site
+        }
+    }
+
+    pub(super) fn index(tokens: &mut [Token]) -> Self {
         let mut result = Self::default();
         let mut stack = Vec::new();
         let mut equals = None;
-        for (i, t) in tokens.iter().enumerate() {
+        for i in 0..tokens.len() {
+            let t = &tokens[i];
             if t.starts_locals() {
                 let keyword = i - 1;
                 if tokens[keyword].text == "where" {
@@ -95,17 +120,24 @@ impl Blocks {
                         result.clauses.insert(eq, keyword);
                     }
                 }
-                result.heads.insert(keyword, vec![i + 1]);
+                result
+                    .heads
+                    .insert(keyword, vec![Self::head(tokens, i + 1, false)]);
                 stack.push((keyword, equals.take()));
             } else if t.ends_locals() {
                 equals = stack.pop().and_then(|(_, outer)| outer);
             } else if t.is_virtual() && t.text == "." {
-                equals = None;
                 if let Some(&(keyword, _)) = stack.last() {
                     if !tokens[i + 1].ends_locals() {
-                        result.heads.get_mut(&keyword).unwrap().push(i + 1);
+                        let group = result.heads.get_mut(&keyword).unwrap();
+                        let last = *group.last().unwrap();
+                        let split = equals.is_none()
+                            && tokens[last].text == "public"
+                            && tokens[last + 1].text == ":";
+                        group.push(Self::head(tokens, i + 1, split));
                     }
                 }
+                equals = None;
             } else if t.text == "=" {
                 equals = Some(i);
             }
@@ -131,14 +163,19 @@ impl Parser {
         None
     }
 
-    pub(super) fn equation_body(&mut self, k: &mut Kernel) -> Result<Id, String> {
+    pub(super) fn equation_body(&mut self, k: &mut Kernel, outer: bool) -> Result<Id, String> {
         match self.blocks.clauses.get(&(self.at - 1)) {
-            Some(&keyword) => self.local_group(k, keyword),
+            Some(&keyword) => self.local_group(k, keyword, outer),
             None => self.expr(k),
         }
     }
 
-    pub(super) fn local_group(&mut self, k: &mut Kernel, keyword: usize) -> Result<Id, String> {
+    pub(super) fn local_group(
+        &mut self,
+        k: &mut Kernel,
+        keyword: usize,
+        outer: bool,
+    ) -> Result<Id, String> {
         if self.blocks.scopes.len() >= crate::lf::MAX_CHECK_DEPTH {
             return Err("local definitions nested too deeply".into());
         }
@@ -167,6 +204,13 @@ impl Parser {
                 signature = Some(site);
             }
             let key = k.symbol(name.clone());
+            if self.tokens[site - 1].public_marker {
+                if !outer || !self.prefix.is_empty() || self.prelude {
+                    self.at = site - 1;
+                    return Err("public local requires a queried family's trailing where".into());
+                }
+                self.bindings.public.insert(key, site);
+            }
             if scope.names.insert(name.clone(), (site, key)).is_some() {
                 self.at = site + 1;
                 return Err(format!("duplicate local definition {name}"));
@@ -182,12 +226,37 @@ impl Parser {
         } else {
             None
         };
+        if outer && !self.bindings.public.is_empty() {
+            let conflict = |name: &str| {
+                if self
+                    .alias(name)
+                    .is_some_and(|(_, key)| self.bindings.public.contains_key(&key))
+                {
+                    Err(format!("public local {name} shadows an equation parameter"))
+                } else {
+                    Ok(())
+                }
+            };
+            for (name, _) in &self.locals {
+                k.tick()?;
+                conflict(name)?;
+            }
+            let mut t = rhs.unwrap();
+            while let super::Node::Lam(i, body) = k.node(t) {
+                k.tick()?;
+                conflict(k.binder_name(i))?;
+                t = body;
+            }
+        }
         if self.at != keyword {
             return Err("expected local definition block".into());
         }
         self.at += 2; // keyword and the layout opener
         let mut defs = Vec::new();
         while !self.tokens[self.at].ends_locals() {
+            if self.tokens[self.at].public_marker {
+                self.at += 1;
+            }
             let site = self.at;
             let name = self.constant_name()?;
             let Some(&(owner, key)) = self.blocks.scopes.last().unwrap().names.get(&name) else {
@@ -210,7 +279,7 @@ impl Parser {
                 }
                 (None, self.at..self.at)
             };
-            let value = self.rhs(k, args)?;
+            let value = self.rhs(k, args, false)?;
             self.expect(".")?;
             defs.push(crate::elab::LocalDef { key, ty, value });
         }
@@ -232,6 +301,67 @@ mod tests {
     use super::*;
     use crate::lf::Interrupt;
     use crate::lf_parse::{Modules, Prefix};
+
+    #[test]
+    fn public_where_retains_lexical_sites_and_graph() -> Result<(), String> {
+        let source = "digit : nat -> type\ndigit x = lt square cap\n  where\n    public square : nat\n    square = mul x x\n    public cap = let square = 10 in square\n%query digit public 2";
+        let mut p = Parser::new(source)?;
+        p.run(&mut Kernel::new(100_000), false)?;
+        let q = &p.program.queries[0];
+        assert_eq!(q.public_positions(), &[0]);
+        let locals = p.program.public_locals(q);
+        assert_eq!(locals.len(), 2);
+        for (field, name) in locals.iter().zip(["square", "cap"]) {
+            assert_eq!(field.name, name);
+            assert_eq!(&source[field.span.clone()], name);
+            assert_eq!(
+                field.span.start,
+                source.find(&format!("public {name}")).unwrap() + 7
+            );
+        }
+        let names: Vec<_> = p.tokens.iter().filter(|t| t.text == "square").collect();
+        assert_eq!(names[0].local, names[1].local);
+        assert_eq!(names[1].local, names[2].local);
+        assert_ne!(names[1].local, names[3].local);
+        assert_eq!(names[3].local, names[4].local);
+        let bare = source.replace("public ", "");
+        let proof = "%check decide : digit 2";
+        let modules = Modules::default();
+        let graph = super::super::compile_proof(&modules, &bare, proof, 100_000)?;
+        assert_eq!(
+            super::super::compile_proof(&modules, source, proof, 100_000)?,
+            graph
+        );
+        assert_eq!(super::super::replay(&modules, source, &graph, 100_000)?, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn public_where_is_contextual_and_checked() -> Result<(), String> {
+        for source in [
+            "p : nat -> type\np x = lt x k\n  where public k = 3\n%query p X",
+            "p : int -> type\np x = int_lt k x\n  where public k : int = -2\n%query p 1",
+            "p : nat -> type\np x = lt x k\n  where\n    public : nat = 1\n    public k = add public public\n%query p X",
+            "p : nat -> type\np x = lt x public\n  where public = 2\n%query p X",
+            "p : nat -> type\np x = lt (public x) 2\n  where\n    public : nat -> nat\n    public n = n\n%query p X",
+        ] {
+            Parser::new(source)?.run(&mut Kernel::new(100_000), false)?;
+        }
+        for source in [
+            "p : nat -> type\np x = lt x 3\n  where public x = 2\n%query p 1",
+            "p : nat -> type = x => lt x 3\n  where public x = 2\n%query p 1",
+            "p : nat -> type\np x = let public y = x in lt y 3\n%query p 1",
+            "p : nat -> type\np x = lt y 3\n  where\n    y = z\n      where public z = x\n%query p 1",
+            "p : nat -> type\np x = lt (f x) 3\n  where public f : nat -> nat = n => n\n%query p 1",
+            "p : nat -> type\np x = lt x 3\n  where public t = nat\n%query p 1",
+            "p : nat -> type\np x = lt x y\n  where\n    public y : nat\n    public y = 3\n%query p 1",
+            "p : nat -> type\np x = lt x y\n  where public y = 3\nq : nat -> type = p\n%query q 1",
+            "p : nat -> type\np x = lt x 3\n  where public y = let f : nat -o nat = n => 0 in 2\n%query p 1",
+        ] {
+            assert!(Parser::new(source)?.run(&mut Kernel::new(100_000),false).is_err(),"{source}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn adjacent_equation_checks_before_registration() -> Result<(), String> {

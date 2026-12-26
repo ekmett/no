@@ -10,13 +10,13 @@ singleton : A -o vec 1 A = x => cons x nil
 # Free heads can denote a function or a type family.
 tm : type
 of : tm -> type
-transport : pi (0 x : tm). of x -o of (F x)
-pass : pi (0 x : tm). P x -o P x = x proof => proof
-%check transport {(x => x)} : pi (0 x : tm). of x -o of x
-%check pass {of} : pi (0 x : tm). of x -o of x
+transport : 0 x : tm. of x -o of (F x)
+pass : 0 x : tm. P x -o P x = x proof => proof
+%check transport {(x => x)} : 0 x : tm. of x -o of x
+%check pass {of} : 0 x : tm. of x -o of x
 
 # The result type of the missing function depends on its argument.
-indexed : pi (0 x : tm). of x -> type
-applyAt : pi (0 x : tm). indexed x (H x)
-derive : pi (w x : tm). of x
-%check applyAt {derive} : pi (0 x : tm). indexed x (derive x)
+indexed : 0 x : tm. of x -> type
+applyAt : 0 x : tm. indexed x (H x)
+derive : x : tm. of x
+%check applyAt {derive} : 0 x : tm. indexed x (derive x)

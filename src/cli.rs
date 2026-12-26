@@ -13,6 +13,7 @@ pub enum Action {
     Unique(Option<String>),
     Short(discovery::Export),
     Lf(LfExport, String),
+    Publish(String),
     Arithmetic(usize, air::Mode),
     Program { output: Output, jit: bool },
 }
@@ -134,6 +135,7 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
             "--term-witness" => Action::Short(Export::Witness(value()?.into())),
             "--synth-air" => Action::Short(Export::Search),
             "--synth-trace" => Action::Short(Export::Trace),
+            "--publish" => Action::Publish(value()?.into()),
             "--core" => Action::Lf(LfExport::Core, value()?.into()),
             "--schedule" => Action::Lf(LfExport::Schedule, value()?.into()),
             "--coverage" => Action::Lf(LfExport::Coverage, value()?.into()),

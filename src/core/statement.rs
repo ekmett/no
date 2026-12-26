@@ -297,7 +297,7 @@ mod tests {
     fn independent_attempts_resume_the_dependent_suffix() {
         let source = "p : {0 n : nat} -> type\n%query p {1}\n\
             %synth x : nat\n%use lists\na : p {x}\n\
-            %find bad through 3 : not (pi (w i : nat). lt i 2)\n\
+            %find bad through 3 : not ((i : nat) -> lt i 2)\n\
             %synth y : p {x}";
         let modules = Modules::default();
         let good = "x = 1\nbad = counter 3 decide\ny = a\n%check y : p {1}";

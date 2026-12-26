@@ -5,15 +5,15 @@ family : (tm -> tm) -> type
 # The first two premises relate unknown functions. The third determines
 # f. Retry the earlier equations to learn g and finally h.
 linked : {0 f g h : tm -> tm} ->
-  (pi (0 x : tm). of (g x) -o of (h x)) -o
-  (pi (0 y : tm). of (f y) -o of (g y)) -o
-  (pi (0 z : tm). of z -o of (f z)) -o family h
+  (0 x : tm. of (g x) -o of (h x)) -o
+  (0 y : tm. of (f y) -o of (g y)) -o
+  (0 z : tm. of z -o of (f z)) -o family h
 chain = linked (x p => p) (y q => q) (z r => r)
 %check chain : family (x => x)
 
 # The second argument of g is independent of the first side.
 wider : {0 f : tm -> tm} -> {0 g : tm -> tm -> tm} ->
-  (pi (0 x y : tm). of (f x) -o of (g x y)) -o
-  (pi (0 z : tm). of z -o of (f z)) -o family (x => g x x)
+  (0 x y : tm. of (f x) -o of (g x y)) -o
+  (0 z : tm. of z -o of (f z)) -o family (x => g x x)
 wide = wider (x y p => p) (z r => r)
 %check wide : family (x => x)

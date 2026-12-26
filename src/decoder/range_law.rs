@@ -260,7 +260,7 @@ fn ranked(mode: &Walk) -> Result<(), String> {
     for bound in [1, 2] {
         let source = format!(
             "p : int -> int -> type\n\
-            c : pi (0 x h : int).
+            c : (0 x h : int) ->
               lt -3 x -> lt x 3 -> lt -{bound} h -> lt h {bound} -> p x x\n\
             %query p X X"
         );

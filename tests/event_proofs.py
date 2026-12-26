@@ -182,7 +182,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # The explicit graph for cons records its type, position and count.
     # Changing the unused sibling's result leaves this proof unchanged.
     vec = re.search(r"^%data vec\b[^\n]*(?:\n[ \t]+[^\n]*)+", (examples / "data.no").read_text(), re.M)[0]
-    push = "\n%synth push : pi (0 n : nat) (0 a : type). a -o vec n a -o vec (add n 1) a"
+    push = "\n%synth push : (0 n : nat, 0 a : type) -> a -o vec n a -o vec (add n 1) a"
     source.write_text(vec + push)
     original = prove(source, "push = n a x xs => cons x xs", "data-push")
     changed = vec.replace("vec 0 A", "vec 1 A")
@@ -192,8 +192,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # The generated case type omits constructor names and result indices.
     # The original graph and rows still replay after these edits. The plan
     # must bind the entire selected family before index normalization.
-    choose = ("\n%synth choose : pi (0 n : nat) (0 a r : type). vec n a -o "
-              "((pi (0 c : type). r) & (pi (0 c : type) (0 k : nat). c -o vec k c -o r)) -o r")
+    choose = ("\n%synth choose : (0 n : nat, 0 a r : type) -> vec n a -o "
+              "(((0 c : type) -> r) & ((0 c : type, 0 k : nat) -> c -o vec k c -o r)) -o r")
     source.write_text(vec + choose)
     original = prove(source, "choose = n a r xs h => vec_case {r} {n} {a} xs h", "choose")
     spare = "\n%data spare : type where\n  seed : spare\n"
@@ -204,7 +204,7 @@ with tempfile.TemporaryDirectory() as tmp:
         ("N 1", "N 2", False),
         ("vec 0 A", "vec (mul 0 2) A", False),
         ("nil", "empty", False),
-        ("nil : vec 0 A", "nil : pi (0 a : type). vec 0 a", False),
+        ("nil : vec 0 A", "nil : (0 a : type) -> vec 0 a", False),
     ]:
         changed = vec.replace(old, new)
         assert changed != vec
@@ -214,20 +214,20 @@ with tempfile.TemporaryDirectory() as tmp:
     # declaration manifest. The generated handler exposes a hidden
     # constructor parameter explicitly, leaving the graph unchanged.
     boxed = ("%data box : type where\n"
-             "  seal : pi (0 p : nat -> nat -> type). p 2 3 -o box\n")
-    handler = ("handler : pi (0 p : nat -> nat -> type). p 2 3 -o box\n"
+             "  seal : (0 p : nat -> nat -> type) -> p 2 3 -o box\n")
+    handler = ("handler : (0 p : nat -> nat -> type) -> p 2 3 -o box\n"
                "%synth use : box -o box")
     source.write_text(boxed + handler)
     original = prove(source, "use = x => box_case {box} x handler", "family-argument")
     renamed = boxed.replace("0 p", "0 r").replace("p 2 3", "r 2 3")
     replay_declarations(renamed + handler, original, same_plan=True)
-    implicit = boxed.replace("pi (0 p : nat -> nat -> type).", "{0 p : nat -> nat -> type} ->")
+    implicit = boxed.replace("(0 p : nat -> nat -> type) ->", "{0 p : nat -> nat -> type} ->")
     replay_declarations(implicit + handler, original, same_plan=False)
 
     # The two hidden naturals have identical domains. Changing their order
     # preserves the case handler type but changes the constructor result.
-    stamp = "%data stamp : nat -> nat -> type where\n  seal : pi {Y X}. stamp X Y\n"
-    goal = "%synth openStamp : stamp 2 3 -o (pi (0 x y : nat). nat) -o nat"
+    stamp = "%data stamp : nat -> nat -> type where\n  seal : {Y X} -> stamp X Y\n"
+    goal = "%synth openStamp : stamp 2 3 -o ((0 x y : nat) -> nat) -o nat"
     source.write_text(stamp + goal)
     original = prove(source, "openStamp = s h => stamp_case {nat} {2} {3} s h", "stamp")
     replay_declarations(stamp.replace("{Y X}", "{Y}") + goal, original, same_plan=True)
@@ -237,9 +237,9 @@ with tempfile.TemporaryDirectory() as tmp:
     # The second block refers to the first, including at a type argument
     # of the case result. There is no external object premise.
     source.write_text("%data chain : nat -> type where\n  start : chain 0\n"
-                      "  more : pi (0 n : nat). chain n -o chain (add n 1)\n"
+                      "  more : (0 n : nat) -> chain n -o chain (add n 1)\n"
                       "%data wrapped : type -> type where\n"
-                      "  hide : pi (0 n : nat) (0 a : type). chain n -o wrapped a\n"
+                      "  hide : (0 n : nat, 0 a : type) -> chain n -o wrapped a\n"
                       "%synth use : wrapped (chain 2)")
     prove(source, "use = chain_case {wrapped (chain 2)} {2} (more 1 (more 0 start)) "
           "<hide 0 (chain 2) start, n x => hide n (chain 2) x>", "indexed-blocks")
@@ -252,7 +252,7 @@ with tempfile.TemporaryDirectory() as tmp:
                       "  wrap : (a -o a) -o parcel\n  done : parcel\n%synth use : a")
     prove(source, "use = parcel_case {a} (wrap (n => n)) <f => f x, x>", "unbox")
     source.write_text("%data packet : nat -> type where\n"
-                      "  send : pi (0 i : nat). (nat -o nat) -> (nat -o nat) -o packet (add i 1)\n"
+                      "  send : (0 i : nat) -> (nat -o nat) -> (nat -o nat) -o packet (add i 1)\n"
                       "  none : packet 0\n%synth use : nat")
     packet = "use = packet_case {nat} {add 1 1} (send 1 (n => n) (m => m)) <i f g => f (g 4), 0>"
     prove(source, packet, "send")
@@ -274,10 +274,10 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # The installed dependent product retains each constructor's own
     # result index. Changing it invalidates the graph before projection.
-    indexed = ("p : nat -> type\nz : p 0\nstep : pi (0 i : nat). p i -o p (add i 1)\n"
+    indexed = ("p : nat -> type\nz : p 0\nstep : (0 i : nat) -> p i -o p (add i 1)\n"
                "%data box : nat -> type where\n  empty : box 0\n"
-               "  seal : pi (0 i : nat). p i -o box (add i 1)\n")
-    goal = "%synth use : pi (0 n : nat). box n -o p n"
+               "  seal : (0 i : nat) -> p i -o box (add i 1)\n")
+    goal = "%synth use : (0 n : nat) -> box n -o p n"
     source.write_text(indexed + goal)
     original = prove(source, "use = n x => box_caseDep (i b => p i) {n} x <z,step>", "case-index")
     replay_declarations(indexed + spare + goal, original, same_plan=True)
@@ -290,10 +290,10 @@ with tempfile.TemporaryDirectory() as tmp:
     # No external object assumptions. Activating chain_caseDep appends
     # projections for both unary blocks, including the unused loop.
     source.write_text("%data chain : nat -> type where\n  start : chain 0\n"
-                      "  more : pi (0 n : nat). chain n -o chain (add n 1)\n"
+                      "  more : (0 n : nat) -> chain n -o chain (add n 1)\n"
                       "%data loop : nat -> type where\n"
-                      "  again : pi (0 n : nat). loop n -o loop n\n"
-                      "%synth use : pi (0 n : nat). chain n -o chain n")
+                      "  again : (0 n : nat) -> loop n -o loop n\n"
+                      "%synth use : (0 n : nat) -> chain n -o chain n")
     prove(source, "use = n x => chain_caseDep (i b => chain i) {n} x <start,more>",
           "projected-chain")
     # Reuse the constructor application from the declaration at the
@@ -312,20 +312,20 @@ with tempfile.TemporaryDirectory() as tmp:
     # No opaque assumptions. The index of the first child must survive
     # a type, a motive and a natural before its hypothesis is introduced.
     source.write_text("%data tree : nat -> type where\n  leaf : tree 0\n"
-                      "  fork : pi (0 i : nat) (1 l : tree i) (0 a : type) (0 p : nat -> type) "
-                      "(0 j : nat) (w r : tree (add j 1)). tree (add i j)\n"
-                      "%synth use : pi (0 n : nat). tree n -o tree n")
+                      "  fork : (0 i : nat, 1 l : tree i, 0 a : type, 0 p : nat -> type, "
+                      "0 j : nat, r : tree (add j 1)) -> tree (add i j)\n"
+                      "%synth use : (0 n : nat) -> tree n -o tree n")
     prove(source, "use = n x => tree_ind (i b => tree i) {n} x "
           "<leaf,i l a p j r u v => fork i u a (m => p m) j v>", "inductive-tree")
 
     # Index j controls only the second recursive premise. Substituting
     # i here preserves the result type and every linear footprint.
     source.write_text("p : nat -> type\nz : p 0\n"
-                      "join : pi (0 i j : nat). p i -o p (add j 1) -> p i\n"
+                      "join : (0 i j : nat) -> p i -o p (add j 1) -> p i\n"
                       "%data tree : nat -> type where\n  leaf : tree 0\n"
-                      "  fork : pi (0 i : nat) (1 l : tree i) (0 j : nat) "
-                      "(w r : tree (add j 1)). tree i\n"
-                      "%synth use : pi (0 n : nat). tree n -o p n")
+                      "  fork : (0 i : nat, 1 l : tree i, 0 j : nat, "
+                      "r : tree (add j 1)) -> tree i\n"
+                      "%synth use : (0 n : nat) -> tree n -o p n")
     prove(source, "use = n x => tree_ind (i b => p i) {n} x "
           "<z,i l j r a b => join i j a b>", "inductive-children")
     header, *nodes = dag.read_text().splitlines()
@@ -341,8 +341,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # a ternary family. The child rotates all three index positions.
     source.write_text("%data token : type where\n  seed : token\n  wrap : token -o token\n"
                       "%data tri : nat -> nat -> nat -> type where\n  start : token -o tri 0 1 2\n"
-                      "  turn : pi (0 i j k : nat). tri k i j -o tri i j k\n"
-                      "%synth use : pi (0 i j k : nat). tri i j k -o tri i j k")
+                      "  turn : (0 i j k : nat) -> tri k i j -o tri i j k\n"
+                      "%synth use : (0 i j k : nat) -> tri i j k -o tri i j k")
     prove(source, "use = i j k x => tri_ind (u v w b => tri u v w) {i} {j} {k} x "
           "<t => start (token_ind (s => token) t <seed,c h => wrap h>),"
           "i j k child ih => turn i j k ih>", "nested-induction")
@@ -350,9 +350,9 @@ with tempfile.TemporaryDirectory() as tmp:
     # The motive captures m and reverses its own arguments. Swapping
     # just the two instantiations changes the demanded fibers, with
     # exactly the same usage equations and a valid graph spine.
-    source.write_text("p : nat -> nat -> nat -> type\nmark : pi (0 m : nat). p m 1 0\n"
+    source.write_text("p : nat -> nat -> nat -> type\nmark : (0 m : nat) -> p m 1 0\n"
                       "%data point : nat -> nat -> type where\n  origin : point 0 1\n"
-                      "%synth use : pi (0 m a b : nat). point a b -o p m b a")
+                      "%synth use : (0 m a b : nat) -> point a b -o p m b a")
     prove(source, "use = m a b x => point_caseDep (i j s => p m j i) {a} {b} x (mark m)",
           "reverse-indices")
     header, *nodes = dag.read_text().splitlines()
@@ -367,16 +367,16 @@ with tempfile.TemporaryDirectory() as tmp:
     # The motive captures f, x and m. Each must shift under the
     # remaining family, type and natural binders. Both uses of i become k.
     source.write_text("grid : type -> nat -> type\n"
-                      "assemble : pi (0 p q : nat -> type) (0 a : type) (0 n : nat). p n & q n & a\n"
-                      "%synth use : pi (0 f : nat -> type) (0 x : type) (0 m : nat) "
-                      "(0 g : nat -> type) (0 b : type) (0 k : nat). "
+                      "assemble : (0 p q : nat -> type, 0 a : type, 0 n : nat) -> p n & q n & a\n"
+                      "%synth use : (0 f : nat -> type, 0 x : type, 0 m : nat, "
+                      "0 g : nat -> type, 0 b : type, 0 k : nat) -> "
                       "grid (grid (x & f k) k) m & g k & b")
     prove(source, "use = f x m => assemble (i => grid (grid (x & f i) i) m)", "capture")
 
     # Neither choosing f in the motive nor passing y instead of x
     # changes any resource equation. Both change the demanded fiber.
-    source.write_text("pick : pi (0 p : nat -> type) (0 n : nat). p n\n"
-                      "%synth use : pi (0 f g : nat -> type) (0 x y : nat). g x")
+    source.write_text("pick : (0 p : nat -> type, 0 n : nat) -> p n\n"
+                      "%synth use : (0 f g : nat -> type, 0 x y : nat) -> g x")
     prove(source, "use = f g x y => pick (i => g i) x", "motive")
     graph = dag.read_text()
     refute(graph.replace("\nvar 3\n", "\nvar 4\n"), "wrong motive", typing=True)
@@ -384,9 +384,9 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Change just the required grade of the step function after
     # specialization. The unchanged partial application has no free uses.
-    step = ("p : nat -> type\nstep : pi (0 q : nat -> type). "
-            "(pi (0 i : nat). q i -o q (add i 1)) -> q 0\n"
-            "%synth use : (pi (0 i : nat). p i -o p (add i 1)) -> p 0")
+    step = ("p : nat -> type\nstep : (0 q : nat -> type) -> "
+            "((0 i : nat) -> q i -o q (add i 1)) -> q 0\n"
+            "%synth use : ((0 i : nat) -> p i -o p (add i 1)) -> p 0")
     source.write_text(step)
     header, *nodes = compile_term(source, "use = step (i => p i)").splitlines()
     source.write_text(step.replace("-> p 0", "-o p 0"))
@@ -397,7 +397,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # Changing the witness k 0 to k 1 preserves every linear use.
     # Build a canonical graph for the wrong fiber by inserting the
     # new literal before the final application, retaining p 0 as goal.
-    source.write_text("p : nat -> type\nk : pi (0 n : nat). p n\n%synth use : p 0")
+    source.write_text("p : nat -> type\nk : (0 n : nat) -> p n\n%synth use : p 0")
     prove(source, "use = k 0", "fiber")
     header, *nodes = dag.read_text().splitlines()
     _, name, target, root_id = nodes.pop().split()
@@ -408,29 +408,29 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Substitution under a remaining natural binder must lift x. Picking
     # y would change just one of two indices of the same predicate.
-    source.write_text("p : nat -> type\nf : pi (0 m n : nat). (p m & p n) -o (p m & p n)\n"
-                      "%synth use : pi (0 x y z : nat). (p x & p z) -o (p x & p z)")
+    source.write_text("p : nat -> type\nf : (0 m n : nat) -> (p m & p n) -o (p m & p n)\n"
+                      "%synth use : (0 x y z : nat) -> (p x & p z) -o (p x & p z)")
     prove(source, "use = x y => f x", "nested-index")
     refute(inner_argument(dag.read_text()), "wrong bound index", typing=True)
 
     # Specializing cons at 0 computes the new length. The nil argument
     # and the result of cons refer to the same outer element type.
     vec = "vec : nat -> type -> type\n"
-    source.write_text(vec + "nil : pi (0 a : type). vec 0 a\n"
-                            "cons : pi (0 n : nat) (0 a : type). a -o vec n a -o vec (add n 1) a\n"
-                            "%synth singleton : pi (0 a : type). a -o vec 1 a")
+    source.write_text(vec + "nil : (0 a : type) -> vec 0 a\n"
+                            "cons : (0 n : nat, 0 a : type) -> a -o vec n a -o vec (add n 1) a\n"
+                            "%synth singleton : (0 a : type) -> a -o vec 1 a")
     expected = compile_term(source, "singleton = a x => cons 0 a x (nil a)")
     prove(source, run(no, "--proof", source), "singleton")
     assert dag.read_text() == expected
-    source.write_text(vec + "pair : pi (0 t : type). t -o t -o vec 2 t\n"
-                            "%synth rows : pi (0 n : nat) (0 a : type). "
+    source.write_text(vec + "pair : (0 t : type) -> t -o t -o vec 2 t\n"
+                            "%synth rows : (0 n : nat, 0 a : type) -> "
                             "vec n a -o vec n a -o vec 2 (vec n a)")
     prove(source, "rows = n a => pair (vec n a)", "rows")
 
     # The substituted type mentions both outer binders. Both must move
     # under m and t, while the references to m and t stay local.
-    source.write_text(vec + "f : pi (0 a : type) (0 m : nat) (0 t : type). vec m (a & t)\n"
-                            "%synth use : pi (0 n : nat) (0 b : type) (0 m : nat) (0 t : type). "
+    source.write_text(vec + "f : (0 a : type, 0 m : nat, 0 t : type) -> vec m (a & t)\n"
+                            "%synth use : (0 n : nat, 0 b : type, 0 m : nat, 0 t : type) -> "
                             "vec m (vec n b & t)")
     prove(source, "use = n b => f (vec n b)", "mixed")
 
@@ -444,24 +444,24 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Specializing an ordinary polymorphic arrow at nat permits both
     # partial application and a computed natural argument consuming x.
-    source.write_text("p : nat -> type\nid : pi (0 t : type). t -o t\n"
-                      "g : pi (0 n : nat). p n -o nat\n"
-                      "%synth use : pi (0 n : nat). (nat -o nat) & (p n -o nat)")
+    source.write_text("p : nat -> type\nid : (0 t : type) -> t -o t\n"
+                      "g : (0 n : nat) -> p n -o nat\n"
+                      "%synth use : (0 n : nat) -> (nat -o nat) & (p n -o nat)")
     prove(source, "use = n => <id nat, x => id nat (g n x)>", "natural")
 
     # The two occurrences inside the erased expression only determine
     # the result type. The last argument spends n exactly once.
-    source.write_text("p : nat -> type\nf : pi (0 i : nat) (1 j : nat). p i\n"
-                      "%synth use : pi (1 n : nat). p (add n n)")
+    source.write_text("p : nat -> type\nf : (0 i : nat, 1 j : nat) -> p i\n"
+                      "%synth use : (1 n : nat) -> p (add n n)")
     prove(source, "use = n => f (add n n) n", "erased-index")
 
     # An erased application spends no resource, even when n is linear.
     # Two linear applications spend it twice. Both violate exact use.
     for params, body in [("(0 i : nat)", "k n"), ("(1 i j : nat)", "k n n")]:
-        raw = f"p : nat -> type\nk : pi {params}. p i\n%synth use : pi (w n : nat). p n"
+        raw = f"p : nat -> type\nk : {params} -> p i\n%synth use : (n : nat) -> p n"
         source.write_text(raw)
         graph = compile_term(source, f"use = n => {body}")
-        source.write_text(raw.replace("(w n", "(1 n"))
+        source.write_text(raw.replace("(n :", "(1 n :"))
         refute(graph.replace("\npi w ", "\npi 1 "), body)
 
     # Two proofs with the same empty usage flow bind different public code.
@@ -484,22 +484,22 @@ with tempfile.TemporaryDirectory() as tmp:
     # Instantiating an outer parameter below a second quantifier must
     # preserve its identity. Choosing y gives a different result type
     # with exactly the same uses and all binders still in scope.
-    source.write_text("pick : pi (0 a b : type). (a & b) -o (a & b)\n"
-                      "%synth use : pi (0 x y z : type). (x & z) -o (x & z)")
+    source.write_text("pick : (0 a b : type) -> (a & b) -o (a & b)\n"
+                      "%synth use : (0 x y z : type) -> (x & z) -o (x & z)")
     prove(source, "use = x y => pick x", "substitution")
     refute(inner_argument(dag.read_text()), "wrong type argument", typing=True)
 
     # Instantiating at a quantified type and then specializing the
     # resulting local function both preserve the captured linear inputs.
-    source.write_text("id : pi (0 t : type). t -o t\n"
-                      "%synth use : pi (0 a : type). (pi (0 b : type). a -o a) -o a -o a")
-    prove(source, "use = a f x => id (pi (0 b : type). a -o a) f a x", "higher")
-    source.write_text("%synth use : pi (0 a : type) (1 x : a) (0 b : type) (1 f : a -o b). b")
+    source.write_text("id : (0 t : type) -> t -o t\n"
+                      "%synth use : (0 a : type) -> ((0 b : type) -> a -o a) -o a -o a")
+    prove(source, "use = a f x => id ((0 b : type) -> a -o a) f a x", "higher")
+    source.write_text("%synth use : (0 a : type, 1 x : a, 0 b : type, 1 f : a -o b) -> b")
     prove(source, "use = a x b f => f x", "weaken")
 
     # Erasure gives the same term and the same type. The public graph
     # also binds the erased argument of the constant family.
-    source.write_text("k : pi (0 a : type). nat\n%synth use : pi (0 t u : type). nat")
+    source.write_text("k : (0 a : type) -> nat\n%synth use : (0 t u : type) -> nat")
     prove(source, "use = t u => k t", "phantom")
     compile_term(source, "use = t u => k u")
     run(lean, "--link-events", dag, source, plan, short, reject=True)
@@ -519,15 +519,15 @@ with tempfile.TemporaryDirectory() as tmp:
     # Strengthen one binder. The right arm alone drops the capture, or
     # both handlers agree but consume the subject itself a second time.
     for label, decls, args, body in [
-        ("missing capture", "f : a -o a -o b\ng : a -o b", "(w x : a) (1 s : a + a)",
+        ("missing capture", "f : a -o a -o b\ng : a -o b", "(x : a, 1 s : a + a)",
          "x s => cases s (u => f x u) g"),
-        ("reused subject", "k : a + a -o a -o b", "(w s : a + a)",
+        ("reused subject", "k : a + a -o a -o b", "(s : a + a)",
          "s => cases s (x => k s x) (y => k s y)"),
     ]:
-        raw = f"a : type\nb : type\n{decls}\n%synth use : pi {args}. b"
+        raw = f"a : type\nb : type\n{decls}\n%synth use : {args} -> b"
         source.write_text(raw)
         graph = compile_term(source, f"use = {body}")
-        source.write_text(raw.replace("(w ", "(1 "))
+        source.write_text(raw.replace("(", "(1 ", 1))
         refute(graph.replace("\npi w ", "\npi 1 "), label)
 
     # Each redirect preserves closed, empty use. The declared and required
@@ -553,10 +553,10 @@ with tempfile.TemporaryDirectory() as tmp:
         ("capture", "a", "g (k x y c)"),
     ]:
         raw = ("a : type\nc : a\nk : a -o a -o a -o a\ng : a -> a\n"
-               f"%synth use : pi (w x : a) (w y : a). {result}")
+               f"%synth use : (x : a, y : a) -> {result}")
         source.write_text(raw)
         graph = compile_term(source, f"use = x y => {body}")
-        source.write_text(raw.replace("(w ", "(1 "))
+        source.write_text(raw.replace("(x : a, y : a)", "(1 x : a, 1 y : a)"))
         refute(graph.replace("\npi w ", "\npi 1 "), label)
 
     # The outermost linear variable needs more than a machine word.

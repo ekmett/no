@@ -26,7 +26,7 @@ asPath : frames -o path = f => frames_ind (v => path) f
 remainingCode : frames -o code = f => frames_ind (v => code) f
   <c => c, <k y rest => compile y (add_op rest), k rest => add_op rest>>
 
-frameOK : pi (1 f : frames). eq code (flatten (asPath f)) (remainingCode f) =
+frameOK : 1 f : frames. eq code (flatten (asPath f)) (remainingCode f) =
   f => frames_ind (v => eq code (flatten (asPath v)) (remainingCode v)) f
     <c => withCode c (u => eq code u u) (u => refl code u),
     <k y ih => withExpr y
@@ -66,8 +66,8 @@ stepFrames : frames -o emission = f => case f of
 
 firstLaw : expr -> type = e =>
   eq expr (fst (firstOp e)) e &
-  (pi (w k : frames). eq code (emitted (snd (firstOp e) k)) (compile e (remainingCode k)))
-firstOK : pi (1 e : expr). firstLaw e =
+  (k : frames. eq code (emitted (snd (firstOp e) k)) (compile e (remainingCode k)))
+firstOK : 1 e : expr. firstLaw e =
   byExpr firstLaw
     (n => <refl expr (num n), k => refl code (push_op n (remainingCode k))>)
     (i => <refl expr (var i), k => refl code (load_op i (remainingCode k))>)
@@ -78,11 +78,11 @@ firstOK : pi (1 e : expr). firstLaw e =
                (compile x (compile v (add_op (remainingCode k)))))
          (snd l (leftParent k (fst (firstOp y))))>)
 
-stepSliceOK : pi (1 c : code). eq code (emitted (stepSlice c)) c =
+stepSliceOK : 1 c : code. eq code (emitted (stepSlice c)) c =
   byCode (c => eq code (emitted (stepSlice c)) c)
     (refl code halt) (n c ih => refl code (push_op n c))
     (i c ih => refl code (load_op i c)) (c ih => refl code (add_op c))
-stepOK : pi (1 f : frames). eq code (emitted (stepFrames f)) (remainingCode f) =
+stepOK : 1 f : frames. eq code (emitted (stepFrames f)) (remainingCode f) =
   f => frames_ind (inductionAt frames (v => eq code (emitted (stepFrames v)) (remainingCode v))) f
     <c p next => withCode c (v => p (tailOps v)) (v => next (tailOps v) (stepSliceOK v)),
     <k y ih p next => withExpr y (v => p (leftParent k v)) (v =>
@@ -97,11 +97,11 @@ stepOK : pi (1 f : frames). eq code (emitted (stepFrames f)) (remainingCode f) =
 frameCount : frames -o depth = f => extent (remainingCode f)
 %data counted : emission -> depth -> type where
   endCount : counted exhausted zero
-  pushCount : pi (0 n : nat) (0 k : frames). counted (pushed n k) (tick (frameCount k))
-  loadCount : pi (0 i : nat) (0 k : frames). counted (loaded i k) (tick (frameCount k))
-  addCount : pi (0 k : frames). counted (added k) (tick (frameCount k))
+  pushCount : 0 n : nat, 0 k : frames. counted (pushed n k) (tick (frameCount k))
+  loadCount : 0 i : nat, 0 k : frames. counted (loaded i k) (tick (frameCount k))
+  addCount : 0 k : frames. counted (added k) (tick (frameCount k))
 
-emissionSize : pi (1 x : emission). counted x (extent (emitted x)) =
+emissionSize : 1 x : emission. counted x (extent (emitted x)) =
   x => case x return (u => counted u (extent (emitted u))) of
     exhausted => endCount
     pushed n k => sym depth (extent (emitted (pushed n k))) (tick (frameCount k))
@@ -111,5 +111,5 @@ emissionSize : pi (1 x : emission). counted x (extent (emitted x)) =
     added k => sym depth (extent (emitted (added k))) (tick (frameCount k))
         (countNext (remainingCode k) zero) (counted (added k)) (addCount k)
 
-stepSize : pi (w f : frames). counted (stepFrames f) (frameCount f) =
+stepSize : f : frames. counted (stepFrames f) (frameCount f) =
   f => stepOK f (c => counted (stepFrames f) (extent c)) (emissionSize (stepFrames f))

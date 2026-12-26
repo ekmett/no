@@ -14,7 +14,7 @@
 # Each pending operation follows the held load. The last block is
 # the untouched suffix, which may be empty or supplied by the caller.
 %data pathCount : path -> bits -> type where
-  atSlice : pi (0 c : code) (0 b : bits).
+  atSlice : 0 c : code, 0 b : bits.
     sized c b -o pathCount (stored c) b
   atOperand : {w x : expr} -> {w k : path} -> {w a b : bits} -> {0 p : depth} ->
     labeled x a p -o pathCount k b -o
@@ -22,7 +22,7 @@
   atAdd : {w k : path} -> {w b : bits} ->
     pathCount k b -o pathCount (addLater k) (withCarry on b)
 
-remainingSize : pi (0 k : path) (0 b : bits).
+remainingSize : 0 k : path, 0 b : bits.
     pathCount k b -o sized (flatten k) b =
   k b witness => pathCount_ind (t n u => sized (flatten t) n) witness
     <c n proof => proof,

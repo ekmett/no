@@ -13,7 +13,7 @@ of : tm -> tp -> type
 %block bind : some {A : tp} block {0 x : tm} {1 h : of x A}
 %worlds (bind) (of _ _)
 ofLit : of (lit N) base
-ofLam : (pi (0 x : tm). of x A -o of (F x) B) -o of (lam F) (arr A B)
+ofLam : (0 x : tm. of x A -o of (F x) B) -o of (lam F) (arr A B)
 ofApp : of M (arr A B) -o of N A -o of (app M N) B
 
 eval : tm -> tm -> type
@@ -32,12 +32,12 @@ pres : {0 m v : tm} -> {0 a : tp} -> eval m v -> of m a -> of v a -> type
 %mode pres +E +D -Result
 presLit : {0 n : nat} -> pres (evLit {n}) (ofLit {n}) (ofLit {n})
 presLam : {0 f : tm -> tm} -> {0 a b : tp} ->
-  {0 d : pi (0 x : tm). of x a -o of (f x) b} ->
+  {0 d : (0 x : tm. of x a -o of (f x) b)} ->
   pres (evLam {f}) (ofLam d) (ofLam d)
 presApp : {0 m n v w : tm} -> {0 f : tm -> tm} -> {0 a b : tp} ->
   {0 e1 : eval m (lam f)} -> {0 e2 : eval n v} -> {0 e3 : eval (f v) w} ->
   {0 d1 : of m (arr a b)} -> {0 d2 : of n a} ->
-  {0 db : pi (0 x : tm). of x a -o of (f x) b} ->
+  {0 db : (0 x : tm. of x a -o of (f x) b)} ->
   {0 dv : of v a} -> {0 dw : of w b} ->
   pres e1 d1 (ofLam db) ->
   pres e2 d2 dv ->
@@ -57,11 +57,11 @@ presApp : {0 m n v w : tm} -> {0 f : tm -> tm} -> {0 a b : tp} ->
 # The block for each object variable is an erased term followed by
 # evidence for its type. Use the first hypothesis under a third block
 # and leave the second available to type the final argument.
-openInput : pi (0 f y : tm). of f (arr base base) -o of y base -o
+openInput : 0 f y : tm. of f (arr base base) -o of y base -o
   of (app (app id (lam (x => app f x))) y) base =
   f y hf hy =>
     ofApp (ofApp (ofLam (z hz => hz))
                  (ofLam (x hx => ofApp hf hx))) hy
-openResult : pi (0 f y : tm). of f (arr base base) -o of y base -o
+openResult : 0 f y : tm. of f (arr base base) -o of y base -o
   of (app (lam (x => app f x)) y) base =
   f y hf hy => ofApp (ofLam (x hx => ofApp hf hx)) hy

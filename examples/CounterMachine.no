@@ -49,14 +49,14 @@ resumePC : store -> signal -> env -> pause -o pause =
     invalidFetch pc u => invalidFetch pc u
     pausedAt pc n s h => runPC mem m rho pc (tick n) (ready s h)
 
-countPC : pi (0 mem : store) (0 m : signal) (0 rho : env) (1 n : depth).
+countPC : 0 mem : store, 0 m : signal, 0 rho : env, 1 n : depth.
     eq depth (fst (planPC mem m rho n)) n =
   mem m rho n => depth_ind (t => eq depth (fst (planPC mem m rho t)) t) n
     <refl depth zero, t ih => ih
       (j => eq depth (tick (fst (planPC mem m rho t))) (tick j))
       (refl depth (tick (fst (planPC mem m rho t))))>
-askPC : pi (0 pc : depth) (0 m : signal) (0 rho : env) (0 i : nat) (0 next : pcPlan)
-    (0 s : stack) (1 h : history).
+askPC : 0 pc : depth, 0 m : signal, 0 rho : env, 0 i : nat, 0 next : pcPlan,
+    0 s : stack, 1 h : history.
     eq pause (executeCell (getWord i) pc m rho next (ready s h))
       (readCell pc rho i (m h i) next s h) =
   pc m rho i next s h => historyOK pause h (t => readCell pc rho i (m t i) next s t)

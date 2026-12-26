@@ -113,7 +113,8 @@ boundary still applies. Proofs can disclose witness information.
 ### Fixing public arguments
 
 A case file gives one or more `ARG=VALUE` entries on one line, separated
-by whitespace. Number the displayed query arguments from 1. Each entry
+by whitespace. Natural queries may also use `NAME=VALUE` for declared
+public locals. Number the displayed query arguments from 1. Each entry
 must identify a distinct variable slot. You may name either occurrence
 of a shared variable once. A computed argument fixes its result and can
 leave its operands private. Existing literals cannot be reassigned.
@@ -139,6 +140,39 @@ echo '$values 4 9' > "$d/values"
 "$k" --verify-gold-relation plain "$d/mix.no" "$d/plan" --public "$d/case" "$d/proof"
 ```
 
+To require particular arguments in the source, prefix each one with
+`public`. Marking a parenthesized expression publishes its result. The
+case file must name exactly the marked positions and locals in any order.
+Even when two positions share a wire, only the marked position may be
+used. An unmarked query still allows a caller-selected case.
+
+For the same plan and assignment, the following prints only `1=4` and a
+newline to the case file. `--publish` checks the full assignment before
+releasing values. It refuses unmarked sources, literal targets, and
+multiple marks on the same wire.
+
+```sh
+sed 's/^%query mix X Y/%query mix public X Y/' "$d/mix.no" > "$d/marked.no"
+"$k" --publish natural "$d/marked.no" "$d/plan" "$d/values" > "$d/shown"
+"$k" --verify-gold-relation plain "$d/marked.no" "$d/plan" --public "$d/shown" "$d/proof"
+```
+
+A natural family can mark a scalar in its outer `where` group. For
+example, this source and the assignment `x = 2` give `square=4` on stdout.
+
+```text
+digit : nat -> type
+digit x = lt square 10
+  where
+    public square = mul x x
+%query digit X
+```
+
+A named result needs an existing variable slot in the original plan.
+Here the proof still checks the multiplication. With both kinds of
+marks, `--publish` prints positional entries first and names in declaration
+order. Signed queries support only positional marks.
+
 The verifier rebuilds the [specialized statement](../../formal/PublicStatement.lean)
 from the **original** source and plan plus the case. It needs neither
 assignment file. Both commands [propagate](../../formal/PublicPropagate.lean)
@@ -161,7 +195,9 @@ echo '1=4 2=9' > "$d/both"
 
 For signed queries use `--specialize signed BITS` with the original
 `--signed-air` plan and, for projection, its `--signed-air-values` record.
-Use signed source values in the case file. Verify with
+Use signed source values in the case file. For a marked source,
+`--publish signed BITS SOURCE PLAN VALUES` reads the full arithmetic
+record and prints those values in their signed source form. Verify with
 `--verify-gold-signed MODE BITS SOURCE PLAN --public CASE PROOF`.
 
 The case file is limited to 256 KiB and 4,096 entries. Output files

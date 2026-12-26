@@ -1,7 +1,7 @@
 %use foundation
 
 # Expressions represented by their fold over literals and binary addition.
-expr : type = pi (0 r : type). (nat -o r) -> (r -o r -o r) -> r
+expr : type = 0 r : type. (nat -o r) -> (r -o r -o r) -> r
 num : nat -o expr = n r lit plus => lit n
 sum : expr -o expr -o expr =
   x y r lit plus => plus (x r lit plus) (y r lit plus)
@@ -13,9 +13,9 @@ reflect : behavior -o nat =
   lift expr same nat eval (x y h => h)
 reify : nat -o behavior = n => classOf expr same (num n)
 
-roundTrip : pi (0 n : nat). eq nat (reflect (reify n)) n =
+roundTrip : 0 n : nat. eq nat (reflect (reify n)) n =
   n => refl nat n
-onClass : pi (0 e : expr).
+onClass : 0 e : expr.
   eq behavior (reify (reflect (classOf expr same e))) (classOf expr same e) =
     e => sound expr same (num (eval e)) e (refl nat (eval e))
 
@@ -29,13 +29,13 @@ foldConstants : behavior -o behavior =
   lift expr same behavior (e => reify (eval e))
     (x y h => sound expr same (num (eval x)) (num (eval y)) h)
 
-unchanged : pi (0 e : expr).
+unchanged : 0 e : expr.
     eq behavior (foldConstants (classOf expr same e)) (classOf expr same e) =
   e => onClass e
 %check refl nat 42 : eq nat (reflect (foldConstants (classOf expr same example))) 42
 
 # Target code supplies a value to any linear continuation.
-code : type = pi (0 r : type). (nat -o r) -o r
+code : type = 0 r : type. (nat -o r) -o r
 push : nat -o code = n r k => k n
 combine : code -o code -o code = left right r k =>
   left r (a => right r (b => k (add a b)))
@@ -43,13 +43,13 @@ compile : expr -o code = e => e code push combine
 run : code -o nat = c => c nat (x => x)
 
 correct : expr -> type = e =>
-  pi (0 r : type) (0 k : nat -o r).
+  0 r : type, 0 k : nat -o r.
     eq r (compile e r k) (k (eval e))
 
-literalOK : pi (0 n : nat). correct (num n) =
+literalOK : 0 n : nat. correct (num n) =
   n r k => refl r (k n)
 
-additionOK : pi (0 x y : expr).
+additionOK : 0 x y : expr.
     correct x -o correct y -o correct (sum x y) =
   x y hx hy r k =>
     trans r
@@ -61,20 +61,20 @@ additionOK : pi (0 x y : expr).
 
 # Induction is available for expressions built by the two constructors.
 built : expr -> type = e =>
-  pi (0 p : expr -> type).
-    (pi (0 n : nat). p (num n)) ->
-    (pi (0 x y : expr). p x -o p y -o p (sum x y)) ->
+  0 p : expr -> type.
+    (0 n : nat. p (num n)) ->
+    (0 x y : expr. p x -o p y -o p (sum x y)) ->
     p e
 
-builtNum : pi (0 n : nat). built (num n) =
+builtNum : 0 n : nat. built (num n) =
   n p lit plus => lit n
-builtSum : pi (0 x y : expr). built x -o built y -o built (sum x y) =
+builtSum : 0 x y : expr. built x -o built y -o built (sum x y) =
   x y u v p lit plus => plus x y (u p lit plus) (v p lit plus)
 
-compilerOK : pi (0 e : expr). built e -o correct e =
+compilerOK : 0 e : expr. built e -o correct e =
   e induction => induction correct literalOK additionOK
 
-resultOK : pi (0 e : expr). built e -o eq nat (run (compile e)) (eval e) =
+resultOK : 0 e : expr. built e -o eq nat (run (compile e)) (eval e) =
   e h => compilerOK e h nat (x => x)
 builtExample : built example =
   builtSum (num 20) (num 22) (builtNum 20) (builtNum 22)
@@ -83,15 +83,15 @@ builtExample : built example =
 # Lift compilation from syntax to behavior. A generating edge has two
 # induction witnesses and a proof that the two evaluations agree.
 step_relation : expr -> expr -> type = x y =>
-  pi (0 b : type). (built x -o built y -o same x y -o b) -o b
-edge : pi (0 x y : expr). built x -o built y -o same x y -o step_relation x y =
+  0 b : type. (built x -o built y -o same x y -o b) -o b
+edge : 0 x y : expr. built x -o built y -o same x y -o step_relation x y =
   x y hx hy same b use => use hx hy same
 
 source = quot expr step_relation
 runs_same : code -> code -> type = x y => eq nat (run x) (run y)
 target = quot code runs_same
 
-preserves : pi (0 x y : expr). step_relation x y -o runs_same (compile x) (compile y) =
+preserves : 0 x y : expr. step_relation x y -o runs_same (compile x) (compile y) =
   x y evidence =>
     evidence (runs_same (compile x) (compile y))
       (hx hy same =>
@@ -114,7 +114,7 @@ checkedExample = pack expr built example builtExample
 %check refl nat 42 : eq nat (executeProgram checkedExample) 42
 
 # Prove agreement without reducing a particular program.
-executeOK : pi (0 e : expr) (1 h : built e).
+executeOK : 0 e : expr, 1 h : built e.
   eq nat (executeProgram (pack expr built e h)) (eval e) =
   e h => resultOK e h
 

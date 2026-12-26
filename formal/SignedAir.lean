@@ -23,6 +23,13 @@ def read (width source planText : String) : Option Problem := do
   guard (TextRecord.decodePlan planText = some (original d))
   return d
 
+-- Publication uses the same plan as exact replay, but requires at
+-- least one displayed argument marked by the source.
+def readMarked (width source planText : String) : Option Problem := do
+  let d ← read width source planText
+  guard (d.call.publicPositions ≠ [])
+  return d
+
 variable {width source planText : String} {d : Problem} {xs : List Nat}
 
 theorem read_iff : read width source planText = some d ↔ Agrees width source planText d := by
@@ -31,6 +38,11 @@ theorem read_iff : read width source planText = some d ↔ Agrees width source p
   · rintro ⟨_,p,t,h,rfl⟩
     exact ⟨p,t,h⟩
   · exact fun a => ⟨_,a.parsed,a.canonical,a.decoded,rfl⟩
+
+theorem readMarked_iff :
+    readMarked width source planText = some d ↔
+      Agrees width source planText d ∧ d.call.publicPositions ≠ [] := by
+  simp [readMarked,guard,Option.bind_eq_some_iff,read_iff]
 
 theorem Agrees.shape (a : Agrees width source planText d) :
     Application.parse source = some d.call ∧ TextRecord.number width = some d.plan.width ∧
@@ -85,6 +97,7 @@ theorem Agrees.exact (a : Agrees width source planText d) :
     exact ⟨ans,sat⟩
 
 #print axioms read_iff
+#print axioms readMarked_iff
 #print axioms Agrees.shape
 #print axioms built
 #print axioms readback

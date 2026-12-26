@@ -14,20 +14,20 @@
 %data receipt : type -> type where
   logged : depth -> cursor A -o visits A -> receipt A
 
-expand : pi (0 a : type). receipt a -o sample a =
+expand : 0 a : type. receipt a -o sample a =
   a x => case x return (b y => sample b) of
     logged {b} j point xs => recorded j (materialize b point) xs
 
-capture : pi (0 a : type). sample a -o receipt a =
+capture : 0 a : type. sample a -o receipt a =
   a x => case x return (b y => receipt b) of
     recorded {b} j point xs => logged j (borrow b point) xs
 
-captureOK : pi (0 a : type) (1 x : sample a). eq (sample a) (expand a (capture a x)) x =
+captureOK : 0 a : type, 1 x : sample a. eq (sample a) (expand a (capture a x)) x =
   a x => case x return (b y => eq (sample b) (expand b (capture b y)) y) of
     recorded {b} j point xs => cong (checkpoint b) (sample b) (z => recorded j z xs)
         (materialize b (borrow b point)) point (borrowOK b point)
 
-reopen : pi (0 a : type). cursor a -o depth -> depth -> depth -> receipt a =
+reopen : 0 a : type. cursor a -o depth -> depth -> depth -> receipt a =
   a x => case x return (b y => depth -> depth -> depth -> receipt b) of
     cursorDone u => r t extra => logged zero (cursorDone u) noVisits
     cursorCall d q s h => r t extra =>
@@ -40,7 +40,7 @@ reopen : pi (0 a : type). cursor a -o depth -> depth -> depth -> receipt a =
 
 # Silence leaves every pending frame untouched. Supply commits the
 # read exactly once and resumes on the saved path after the load.
-retryPath : pi (0 a : type). depth -> gate -o env -> depth -> a -> nat ->
+retryPath : 0 a : type. depth -> gate -o env -> depth -> a -> nat ->
     path -o stack -o history -> visits a -> receipt a =
   a j answer rho d q i rest s h xs => case answer return (g => receipt a) of
     waiting => logged (tick j) (cursorLoad d q i rest s h) (tested xs j h i waiting)
@@ -48,7 +48,7 @@ retryPath : pi (0 a : type). depth -> gate -o env -> depth -> a -> nat ->
         (snd (preparePath a rho d q rest) (loadStep rho i (ready s h)))
         (fetched (tested xs j h i supplied) i (rho i))
 
-pollCursor : pi (0 a : type). cursor a -o generator a -> pulses -> env ->
+pollCursor : 0 a : type. cursor a -o generator a -> pulses -> env ->
     depth -> depth -> depth -> visits a -> receipt a =
   a point => case point return (b x => generator b -> pulses -> env ->
       depth -> depth -> depth -> visits b -> receipt b) of
@@ -61,28 +61,28 @@ pollCursor : pi (0 a : type). cursor a -o generator a -> pulses -> env ->
            withHistory (receipt b) h
              (u => retryPath b j (send j u i) rho d q i rest s u xs)>
 
-pulse : pi (0 a : type). receipt a -o generator a -> pulses -> env ->
+pulse : 0 a : type. receipt a -o generator a -> pulses -> env ->
     depth -> depth -> receipt a =
   a x => case x return (b y => generator b -> pulses -> env ->
       depth -> depth -> receipt b) of
     logged {b} j point xs => gen send rho r t => pollCursor b point gen send rho r t j xs
 
-withPath : pi (1 t : path) (0 p : path -> type). (pi (w v : path). p v) -o p t =
-  t => path_ind (k => pi (0 p : path -> type). (pi (w v : path). p v) -o p k) t
+withPath : 1 t : path, 0 p : path -> type. (v : path. p v) -o p t =
+  t => path_ind (k => 0 p : path -> type. (v : path. p v) -o p k) t
     <c p k => withCode c (u => p (stored u)) (u => k (stored u)),
     <y rest ih p k => withExpr y (v => p (pendingExpr v rest)) (v =>
        ih (u => p (pendingExpr v u)) (u => k (pendingExpr v u))),
      rest ih p k => ih (u => p (addLater u)) (u => k (addLater u))>>
-byCursor : pi (0 a : type) (1 x : cursor a) (0 test : cursor a -> type).
-    (pi (w u : state). test (cursorDone u)) ->
-    (pi (w d : depth) (w q : a) (w s : stack) (w h : history). test (cursorCall d q s h)) ->
-    (pi (w d : depth) (w q : a) (w i : nat) (w k : path)
-        (w s : stack) (w h : history). test (cursorLoad d q i k s h)) -> test x =
-  a x => case x return (b z => pi (0 test : cursor b -> type).
-    (pi (w u : state). test (cursorDone u)) ->
-    (pi (w d : depth) (w q : b) (w s : stack) (w h : history). test (cursorCall d q s h)) ->
-    (pi (w d : depth) (w q : b) (w i : nat) (w k : path)
-        (w s : stack) (w h : history). test (cursorLoad d q i k s h)) -> test z) of
+byCursor : 0 a : type, 1 x : cursor a, 0 test : cursor a -> type.
+    (u : state. test (cursorDone u)) ->
+    (d : depth, q : a, s : stack, h : history. test (cursorCall d q s h)) ->
+    (d : depth, q : a, i : nat, k : path,
+      s : stack, h : history. test (cursorLoad d q i k s h)) -> test x =
+  a x => case x return (b z => 0 test : cursor b -> type.
+    (u : state. test (cursorDone u)) ->
+    (d : depth, q : b, s : stack, h : history. test (cursorCall d q s h)) ->
+    (d : depth, q : b, i : nat, k : path,
+      s : stack, h : history. test (cursorLoad d q i k s h)) -> test z) of
     cursorDone u => test done ask load => onState (v => test (cursorDone v)) u
         <s h => done (ready s h), h => done (underflow h)>
     cursorCall d q s h => test done ask load =>
@@ -93,7 +93,7 @@ byCursor : pi (0 a : type) (1 x : cursor a) (0 test : cursor a -> type).
           reuseStack s (r => test (cursorLoad d q i v r h)) (r =>
             reuseHistory h (u => test (cursorLoad d q i v r u)) (load d q i v r)))
 
-reopenOK : pi (0 a : type) (1 x : cursor a) (w r t extra : depth).
+reopenOK : 0 a : type, 1 x : cursor a, r t extra : depth.
     eq (sample a) (expand a (reopen a x r t extra))
       (openWindow a (materialize a x) r t extra) =
   a x r t extra => byCursor a x (z => eq (sample a)
@@ -103,9 +103,9 @@ reopenOK : pi (0 a : type) (1 x : cursor a) (w r t extra : depth).
     (d q i k s h => refl (sample a)
       (recorded t (atLoad (plusDepth d extra) q i (flatten k) s h) noVisits))
 
-retryPathOK : pi (0 a : type) (w j : depth) (1 g : gate) (w rho : env)
-    (w d : depth) (w q : a) (w i : nat) (w k : path) (w s : stack) (w h : history)
-    (w xs : visits a).
+retryPathOK : 0 a : type, j : depth, 1 g : gate, rho : env,
+    d : depth, q : a, i : nat, k : path, s : stack, h : history,
+    xs : visits a.
     eq (sample a) (expand a (retryPath a j g rho d q i k s h xs))
       (probeLoad a j g rho d q i (flatten k) s h xs) =
   a j g rho d q i k s h xs => case g return (v =>
@@ -126,9 +126,9 @@ retryPathOK : pi (0 a : type) (w j : depth) (1 g : gate) (w rho : env)
 
 # Both drivers consult the same history even when an old offset is
 # reused. The pulse interval can also be empty.
-pollLoadOK : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
-    (w r t j d : depth) (w q : a) (w i : nat) (w k : path) (w s : stack) (w h : history)
-    (w xs : visits a).
+pollLoadOK : 0 a : type, gen : generator a, send : pulses, rho : env,
+    r t j d : depth, q : a, i : nat, k : path, s : stack, h : history,
+    xs : visits a.
     eq (sample a) (expand a (pollCursor a (cursorLoad d q i k s h) gen send rho r t j xs))
       (pollOne a (atLoad d q i (flatten k) s h) gen send rho r t j xs) =
   a gen send rho r t j d q i k s h xs =>
@@ -153,12 +153,12 @@ pollLoadOK : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : en
             (z => eq (sample a) (expand a (retryPath a j (send j h i) rho d q i k s h xs)) z)
             (retryPathOK a j (send j h i) rho d q i k s h xs))
 
-pulseOK : pi (0 a : type) (1 x : receipt a) (w gen : generator a)
-    (w send : pulses) (w rho : env) (w r t : depth).
+pulseOK : 0 a : type, 1 x : receipt a, gen : generator a,
+    send : pulses, rho : env, r t : depth.
     eq (sample a) (expand a (pulse a x gen send rho r t))
       (probe a (expand a x) gen send rho r t) =
-  a x => case x return (b u => pi (w gen : generator b)
-      (w send : pulses) (w rho : env) (w r t : depth).
+  a x => case x return (b u => gen : generator b,
+      send : pulses, rho : env, r t : depth.
       eq (sample b) (expand b (pulse b u gen send rho r t))
         (probe b (expand b u) gen send rho r t)) of
     logged {b} j point xs => gen send rho r t =>
@@ -169,9 +169,9 @@ pulseOK : pi (0 a : type) (1 x : receipt a) (w gen : generator a)
           (d q s h => captureOK b (pollOne b (atCaller d q s h) gen send rho r t j xs))
           (d q i k s h => pollLoadOK b gen send rho r t j d q i k s h xs)
 
-pulseRun : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
-    (w r t : depth) (w x : receipt a) (w y : sample a).
-    eq (sample a) (expand a x) y -> pi (1 count : depth).
+pulseRun : 0 a : type, gen : generator a, send : pulses, rho : env,
+    r t : depth, x : receipt a, y : sample a.
+    eq (sample a) (expand a x) y -> 1 count : depth.
     eq (sample a)
       (expand a (iterate (receipt a) (u => pulse a u gen send rho r t) count x))
       (iterate (sample a) (u => probe a u gen send rho r t) count y) =
@@ -188,7 +188,7 @@ pulseRun : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
 
 # Check a complete window entirely on cursors. The result must still
 # hold when polled again and reopened with no new command budget.
-cursorTrace : pi (0 a : type). generator a -> pulses -> env -> pi (w r s t v : depth).
+cursorTrace : 0 a : type. generator a -> pulses -> env -> r s t v : depth.
     budget r s -> budget t v -> depth -> cursor a -> visits a -> depth -> cursor a -> type =
   a gen send rho r s t v replies loads extra prior xs j point =>
     eq (receipt a)
@@ -198,10 +198,10 @@ cursorTrace : pi (0 a : type). generator a -> pulses -> env -> pi (w r s t v : d
     (eq (receipt a) (pulse a (logged j point xs) gen send rho s v) (logged j point xs) &
      eq (receipt a) (reopen a point s v zero) (logged j point noVisits))
 
-cursorWindow : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
-    (w r s t v : depth) (w replies : budget r s) (w loads : budget t v)
-    (w extra : depth) (w prior : cursor a) (w xs : visits a) (w j : depth)
-    (w point : cursor a).
+cursorWindow : 0 a : type, gen : generator a, send : pulses, rho : env,
+    r s t v : depth, replies : budget r s, loads : budget t v,
+    extra : depth, prior : cursor a, xs : visits a, j : depth,
+    point : cursor a.
     cursorTrace a gen send rho r s t v replies loads extra prior xs j point -o
     traceAt a gen send rho r s t v replies loads extra (materialize a prior) xs j
       (materialize a point) =
@@ -226,11 +226,11 @@ cursorWindow : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : 
 
 # The reference client and cursor can start at related checkpoints.
 # Compare their independently checked logs, offsets and final points.
-coherent : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
-    (w r s t v : depth) (w replies : budget r s) (w loads : budget t v)
-    (w extra : depth) (w left : cursor a) (w right : checkpoint a)
-    (w xs : visits a) (w i : depth) (w x : cursor a)
-    (w ys : visits a) (w j : depth) (w y : checkpoint a).
+coherent : 0 a : type, gen : generator a, send : pulses, rho : env,
+    r s t v : depth, replies : budget r s, loads : budget t v,
+    extra : depth, left : cursor a, right : checkpoint a,
+    xs : visits a, i : depth, x : cursor a,
+    ys : visits a, j : depth, y : checkpoint a.
     eq (checkpoint a) (materialize a left) right ->
     cursorTrace a gen send rho r s t v replies loads extra left xs i x ->
     traceAt a gen send rho r s t v replies loads extra right ys j y ->
@@ -248,22 +248,22 @@ coherent : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
   initially : reports A
   report : reports A -o sample A -o reports A
 
-pointOf : pi (0 a : type). sample a -o checkpoint a =
+pointOf : 0 a : type. sample a -o checkpoint a =
   a x => case x return (b v => checkpoint b) of
     recorded j point xs => point
 
 # Induction over a common schedule of nondecreasing reply and read
 # horizons. Each command allowance increases by the given extra.
-windows : pi (0 a : type). generator a -> pulses -> env ->
+windows : 0 a : type. generator a -> pulses -> env ->
     depth -> depth -> cursor a -> checkpoint a ->
     depth -> depth -> cursor a -> checkpoint a -> reports a -> reports a -> type =
   a gen send rho firstReply firstRead startLeft startRight lastReply lastRead left right us vs =>
-    pi (0 test : depth -> depth -> cursor a -> checkpoint a -> reports a -> reports a -> type).
+    0 test : depth -> depth -> cursor a -> checkpoint a -> reports a -> reports a -> type.
       test firstReply firstRead startLeft startRight initially initially ->
-      (pi (w r s t v : depth) (w replies : budget r s) (w loads : budget t v)
-          (w extra : depth) (w l : cursor a) (w e : checkpoint a) (w past prior : reports a)
-          (w xs : visits a) (w i : depth) (w x : cursor a)
-          (w ys : visits a) (w j : depth) (w y : checkpoint a).
+      (r s t v : depth, replies : budget r s, loads : budget t v,
+        extra : depth, l : cursor a, e : checkpoint a, past prior : reports a,
+        xs : visits a, i : depth, x : cursor a,
+        ys : visits a, j : depth, y : checkpoint a.
         test r t l e past prior ->
         cursorTrace a gen send rho r s t v replies loads extra l xs i x ->
         traceAt a gen send rho r s t v replies loads extra e ys j y ->
@@ -271,10 +271,10 @@ windows : pi (0 a : type). generator a -> pulses -> env ->
           (report prior (recorded j y ys))) ->
       test lastReply lastRead left right us vs
 
-sameReports : pi (0 a : type). cursor a -> checkpoint a -> reports a -> reports a -> type =
+sameReports : 0 a : type. cursor a -> checkpoint a -> reports a -> reports a -> type =
   a x y us vs => eq (checkpoint a) (materialize a x) y & eq (reports a) us vs
-extendReports : pi (0 a : type) (w xs : visits a) (w i : depth) (w x : cursor a)
-    (w ys : visits a) (w j : depth) (w y : checkpoint a) (w us vs : reports a).
+extendReports : 0 a : type, xs : visits a, i : depth, x : cursor a,
+    ys : visits a, j : depth, y : checkpoint a, us vs : reports a.
     eq (reports a) us vs ->
     eq (sample a) (recorded i (materialize a x) xs) (recorded j y ys) ->
     sameReports a x y (report us (recorded i (materialize a x) xs))
@@ -287,10 +287,10 @@ extendReports : pi (0 a : type) (w xs : visits a) (w i : depth) (w x : cursor a)
        (cong (sample a) (reports a) (report us)
          (recorded i (materialize a x) xs) (recorded j y ys) step)>
 
-windowAgreement : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
-    (w r t : depth) (w startLeft : cursor a) (w startRight : checkpoint a)
-    (w s v : depth) (w left : cursor a) (w right : checkpoint a)
-    (w us vs : reports a).
+windowAgreement : 0 a : type, gen : generator a, send : pulses, rho : env,
+    r t : depth, startLeft : cursor a, startRight : checkpoint a,
+    s v : depth, left : cursor a, right : checkpoint a,
+    us vs : reports a.
     eq (checkpoint a) (materialize a startLeft) startRight ->
     windows a gen send rho r t startLeft startRight s v left right us vs -o
     sameReports a left right us vs =
@@ -304,10 +304,10 @@ windowAgreement : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho
 
 # Start both paths on one source expression and its original suffix.
 # The eager side starts at the existing zero-horizon checkpoint.
-compileAgreement : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
-    (w q : a) (w e : expr) (w k : code) (w u : state)
-    (w s v : depth) (w left : cursor a) (w right : checkpoint a)
-    (w us vs : reports a).
+compileAgreement : 0 a : type, gen : generator a, send : pulses, rho : env,
+    q : a, e : expr, k : code, u : state,
+    s v : depth, left : cursor a, right : checkpoint a,
+    us vs : reports a.
     windows a gen send rho zero zero (beginExpr a rho zero q e k u)
       (beginAt a gen send rho zero zero zero q (compile e k) u)
       s v left right us vs -o sameReports a left right us vs =

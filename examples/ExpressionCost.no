@@ -6,11 +6,11 @@
 
 # Structural induction with each operand available to name in the
 # continuation, even when the tree contains the same subtree twice.
-byExpr : pi (0 p : expr -> type).
-    (pi (w n : nat). p (num n)) ->
-    (pi (w i : nat). p (var i)) ->
-    (pi (w x y : expr). p x -> p y -> p (bin x y)) ->
-    pi (1 e : expr). p e =
+byExpr : 0 p : expr -> type.
+    (n : nat. p (num n)) ->
+    (i : nat. p (var i)) ->
+    (x y : expr. p x -> p y -> p (bin x y)) ->
+    1 e : expr. p e =
   p lit variable combine e => expr_ind (inductionAt expr p) e
     <n q k => k (num n) (lit n),
     <i q k => k (var i) (variable i),
@@ -28,7 +28,7 @@ combineCount : depth -o depth -o depth =
 occurrences : expr -o depth = e => expr_ind (v => depth) e
   <n => tick zero, <i => tick zero, x y => combineCount>>
 
-countSum : pi (w l : depth) (1 r : depth).
+countSum : l : depth, 1 r : depth.
     eq depth (combineCount l r) (plusDepth l (tick r)) =
   l r => case r return (v => eq depth (combineCount l v) (plusDepth l (tick v))) of
     zero => refl depth (plusDepth l (tick zero))

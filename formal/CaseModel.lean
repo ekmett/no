@@ -460,10 +460,11 @@ private def probe (src : String) : Option (Bool × Bool) := do
   return (dataOnly h,blocked h (normal goal))
 
 private def loopBlock := "%data chain : nat -> type where
-  more : pi (0 n : nat). chain n -o chain (add n 1)\n"
+  more : 0 n : nat. chain n -o chain (add n 1)\n"
+-- Exercise an arrow declaration in the same signature as an open Pi.
 private def seededBlock := "%data chain : nat -> type where
-  start : chain 0\n  more : pi (0 n : nat). chain n -o chain (add n 1)\n"
-private def boxBlock := "%data box : type -> type where\n  wrap : pi (0 a : type). a -o box a\n"
+  start : chain 0\n  more : (0 n : nat) -> chain n -o chain (add n 1)\n"
+private def boxBlock := "%data box : type -> type where\n  wrap : 0 a : type. a -o box a\n"
 
 #guard probe (loopBlock ++ "%synth use : chain 3") == some (true,true)
 #guard probe (loopBlock ++ boxBlock ++ "%synth use : chain 3") == some (true,true)
@@ -477,7 +478,7 @@ private def boxBlock := "%data box : type -> type where\n  wrap : pi (0 a : type
 #guard probe "%data loop : type where\n  roll : loop -o loop\n%synth use : loop" ==
   some (true,true)
 #guard probe "%data path : nat -> nat -> type where
-  next : pi (0 i j : nat). path i j -o path j (add i j)
+  next : 0 i j : nat. path i j -o path j (add i j)
 %synth use : path 0 1" == some (true,true)
 
 #print axioms Realizes.eliminator

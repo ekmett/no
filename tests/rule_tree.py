@@ -158,7 +158,7 @@ ra : r tip a
 lb : l tip b
 tc : t tip c
 rr : {0 i : tree} -> {0 x : value} -> l i x ->
-  pi (0 j : tree) (0 y : value). t j y -> r (node i j) (both y x)
+  (0 j : tree, 0 y : value) -> t j y -> r (node i j) (both y x)
 ll : {0 i j : tree} -> {0 x : value} -> r i x -> l (node i j) x
 tt : {0 i j : tree} -> {0 x : value} -> r j x -> t (node i j) (both x x)
 %worlds () (l _ _) (r _ _) (t _ _)
@@ -250,7 +250,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for before, after in [
         ("pair r l", "pair l r"),
         ("fold x l -> fold y r", "fold y r -> fold x l"),
-        ("pi (0 x : tree) (0 y : shape).", "{0 x : tree} -> {0 y : shape} ->"),
+        ("0 x : tree, 0 y : shape.", "{0 x : tree} -> {0 y : shape} ->"),
         ("atBlue :", "blueCase :"),
         ("fold x l -> fold y r", "fold x l -> fold x r"),
     ]:
@@ -270,7 +270,7 @@ with tempfile.TemporaryDirectory() as tmp:
     interleaved = change(base,
         "{0 x y : tree} -> {0 l r : shape} ->\n  fold x l -> fold y r",
         "{0 x : tree} -> {0 l : shape} -> fold x l ->\n"
-        "  pi (0 y : tree) (0 r : shape). fold y r")
+        "  (0 y : tree, 0 r : shape) -> fold y r")
     source.write_text(interleaved)
     assert run(no, source) == run(no, example)
     witness.write_text(run(no, "--proof", source))
@@ -330,7 +330,7 @@ answer : type
 yes : answer
 fold : loop -> answer -> type
 %mode fold +X -Y
-again : {0 x : loop} -> pi (0 y : answer). fold x y -> fold (turn x) y
+again : {0 x : loop} -> (0 y : answer) -> fold x y -> fold (turn x) y
 %worlds () (fold _ _)
 %terminates X (fold X _)
 %freeze loop answer fold
@@ -397,11 +397,11 @@ again : {0 x : loop} -> pi (0 y : answer). fold x y -> fold (turn x) y
         ("%terminates X (fold X _)", ""),
         ("%freeze tree shape fold", "%freeze tree fold"),
         ("wrap : tree -> tree", "wrap : tree -o tree"),
-        ("(0 y : shape)", "(w y : shape)"),
+        (", 0 y : shape.", ", y : shape."),
         ("fold x y ->", "fold x y -o"),
         ("fold x y ->", "fold (wrap x) y ->"),
-        ("pi (0 x : tree) (0 y : shape). fold x y -> fold (wrap x) y",
-         "pi (0 x : tree). fold x left -> fold (wrap x) left"),
+        ("0 x : tree, 0 y : shape. fold x y -> fold (wrap x) y",
+         "0 x : tree. fold x left -> fold (wrap x) left"),
     ]:
         source.write_text(change(base, before, after))
         for tool in tools:

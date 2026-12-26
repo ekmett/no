@@ -176,7 +176,7 @@ fn private_and_repeated() {
     // repeats a, X joins a to b, and h occurs solely in the proof.
     let mut state = prepare(
         "p : {0 i : int} -> int -> int -> int -> type\n\
-        c : {0 a h : int} -> pi (0 b f : int).
+        c : {0 a h : int} -> (0 b f : int) ->
           (lt -4 a & lt a 4) -> (lt -4 h & ne h 1 & lt h 4) ->
           (lt -4 b & lt b 4) -> p {a} f a b\n\
         %query p (-0) X X",
@@ -218,7 +218,7 @@ fn private_and_repeated() {
 // Keep the statement fixed while varying only the trial allowance.
 #[test]
 fn key_read_boundary() {
-    let declarations = "p : int -> int -> type\nc : pi (0 y : int). lt -2 y -> lt y 1 -> p y y";
+    let declarations = "p : int -> int -> type\nc : (0 y : int) -> lt -2 y -> lt y 1 -> p y y";
     let mut repeated = prepare(&format!("{declarations}\n%query p X X"));
     let mut distinct = prepare(&format!("{declarations}\n%query p _ _"));
     let zero = "%check (c 0 decide decide) : (p 0 0)";
@@ -249,7 +249,7 @@ fn key_read_boundary() {
 fn opposing_private_signs() {
     let mut state = prepare(
         "p : int -> type\n\
-        c : pi (0 x y : int).
+        c : (0 x y : int) ->
           lt -2 x -> lt x 2 -> lt -2 y -> lt y 2 -> not (ne (int_add x y) 0) -> p x\n\
         %query p _",
     );
@@ -276,7 +276,7 @@ fn opposing_private_signs() {
 fn private_corner_for_every_public_sign() {
     let mut state = prepare(
         "p : {0 i : int} -> int -> int -> int -> type\n\
-        c : {0 a h : int} -> pi (0 b f k : int).
+        c : {0 a h : int} -> (0 b f k : int) ->
           (lt -4 a & lt a 4) -> (lt -3 h & ne h 2 & lt h 3) ->
           (lt -4 b & lt b 4) -> (lt -3 k & ne k 1 & lt k 2) -> p {a} f a b\n\
         %query all p (-0) X X",

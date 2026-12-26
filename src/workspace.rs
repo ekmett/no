@@ -58,7 +58,7 @@ impl Document {
     pub(super) fn external(&self, i: usize) -> Option<(&str, &str)> {
         let t = &self.tokens[i];
         if t.is_virtual()
-            || t.is_case_keyword()
+            || t.is_contextual_keyword()
             || t.local.is_some()
             || i < self.body_start
             || self.labels.contains(&i)

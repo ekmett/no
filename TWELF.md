@@ -1509,8 +1509,8 @@ it computes. For example, consider these two functions in the linear
 signature.
 
 ```no
-through : pi (0 x : tm) (0 a : tp). of x a -o of x a = x a t => t
-reuse : pi (0 x : tm) (0 a : tp). of x a -> of x a = x a t => t
+through : 0 x : tm, 0 a : tp. of x a -o of x a = x a t => t
+reuse : 0 x : tm, 0 a : tp. of x a -> of x a = x a t => t
 ```
 
 For a linear hypothesis `d : of x base`, the live argument

@@ -8,9 +8,9 @@ open GoldProtocol (Mode)
 open SourceText (Problem)
 
 def check (source planText : String) : Bool :=
-  match SourceText.problemWith source planText [] with
-  | none => false
-  | some d => Source.certified d.query d.plan d.formula
+  match SourceText.namedProblemWith source planText [] with
+  | some (d,[],[]) => Source.certified d.query d.plan d.formula
+  | _ => false
 
 def verify (hash : NativeFri.Suite) (fuel : Nat) (m : Mode)
     (source planText : String) (proof : Encoding.Bytes) : Bool :=
@@ -22,26 +22,6 @@ structure Agrees (source planText : String) (d : Problem) : Prop where
 
 variable {source planText : String} {d : Problem} {hash : NativeFri.Suite}
   {fuel : Nat} {m : Mode} {proof : Encoding.Bytes}
-
-theorem check_iff : check source planText = true ↔ ∃ d, Agrees source planText d := by
-  constructor
-  · unfold check
-    split
-    · simp
-    next d h => exact fun cert => ⟨d,h,cert⟩
-  · rintro ⟨d,a⟩
-    rw [check,a.read]
-    exact a.certified
-
-theorem verify_iff :
-    verify hash fuel m source planText proof = true ↔
-      (∃ d, Agrees source planText d) ∧
-      GoldCRTReader.verify hash fuel m planText proof = true := by
-  rw [verify,Bool.and_eq_true,check_iff]
-
-theorem Agrees.verify_eq (a : Agrees source planText d) :
-    verify hash fuel m source planText proof = GoldCRTReader.verify hash fuel m planText proof := by
-  rw [verify,check_iff.mpr ⟨d,a⟩,Bool.true_and]
 
 -- The slots include the original literal and alias layout. Check every
 -- argument even if the family body does not use that parameter.
@@ -59,6 +39,70 @@ theorem Agrees.shape (a : Agrees source planText d) :
   obtain ⟨name,q,slots,hidden,src,p,plan,pre,args,f,resolve,rfl⟩ := read
   simp only [Source.certified,Bool.and_eq_true,decide_eq_true_eq,Scalar.validate_iff] at cert
   exact ⟨plan,⟨slots,src,pre⟩,args,resolve,cert.1.1,cert.1.2,cert.2⟩
+
+-- A successfully parsed mark requires public specialization, even
+-- when the plan would certify the underlying existential formula.
+def Marked (source : String) : Prop :=
+  ∃ name q slots hidden marks names,
+    SourceText.parseNamed source = some (name,q,slots,hidden,marks,names) ∧
+      (marks ≠ [] ∨ names ≠ [])
+
+theorem check_iff :
+    check source planText = true ↔ (∃ d, Agrees source planText d) ∧ ¬Marked source := by
+  constructor
+  · unfold check
+    cases hit : SourceText.namedProblemWith source planText [] with
+    | none => simp
+    | some pair =>
+      obtain ⟨d,marks,names⟩ := pair
+      cases marks
+      · cases names with
+        | nil =>
+          obtain ⟨read,slots,parsed⟩ := SourceText.namedProblemWith_parse.mp hit
+          intro yes
+          refine ⟨⟨d,read,yes⟩,?_⟩
+          rintro ⟨_,_,_,_,_,_,other,nonempty⟩
+          cases Option.some.inj (parsed.symm.trans other)
+          simp at nonempty
+        | cons => simp
+      · simp
+  · rintro ⟨⟨d,a⟩,bare⟩
+    obtain ⟨slots,read,_⟩ := a.shape.2.1
+    obtain ⟨marks,names,found⟩ := SourceText.parseNamed_iff.mp read
+    have empty : marks = [] ∧ names = [] :=
+      Classical.byContradiction fun h => bare ⟨_,_,_,_,_,_,found,by grind⟩
+    obtain ⟨rfl,rfl⟩ := empty
+    have hit := SourceText.namedProblemWith_parse.mpr ⟨a.read,slots,found⟩
+    rw [check,hit]
+    exact a.certified
+
+theorem unchanged (bare : ¬Marked source) :
+    check source planText = (match SourceText.problemWith source planText [] with
+      | none => false
+      | some d => Source.certified d.query d.plan d.formula) := by
+  apply Bool.eq_iff_iff.mpr
+  rw [check_iff,and_iff_left bare]
+  constructor
+  · rintro ⟨d,a⟩
+    rw [a.read]
+    exact a.certified
+  · split
+    · simp
+    next d h => exact fun cert => ⟨d,h,cert⟩
+
+theorem verify_iff :
+    verify hash fuel m source planText proof = true ↔
+      ((∃ d, Agrees source planText d) ∧ ¬Marked source) ∧
+      GoldCRTReader.verify hash fuel m planText proof = true := by
+  rw [verify,Bool.and_eq_true,check_iff]
+
+theorem Agrees.verify_eq (a : Agrees source planText d) (bare : ¬Marked source) :
+    verify hash fuel m source planText proof = GoldCRTReader.verify hash fuel m planText proof := by
+  rw [verify,check_iff.mpr ⟨⟨d,a⟩,bare⟩,Bool.true_and]
+
+theorem marked (hit : Marked source) :
+    verify hash fuel m source planText proof = false :=
+  Bool.eq_false_iff.mpr fun pass => (verify_iff.mp pass).1.2 hit
 
 -- One bounded tuple supplies the public literals, shared variables,
 -- intermediate equalities and all substituted query arguments.
@@ -111,6 +155,8 @@ theorem ports (q : Source.Query) (xs : List Nat) :
 
 #print axioms ports
 #print axioms verify_iff
+#print axioms marked
+#print axioms unchanged
 #print axioms Agrees.verify_eq
 #print axioms Agrees.shape
 #print axioms Agrees.exact

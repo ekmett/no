@@ -55,12 +55,12 @@ for every caller, choose the empty stack and halt immediately. The
 resulting state exposes both source observations.
 
 ```no
-reflects : pi (1 x y : expr). equivalent (compile x) (compile y) -o same x y =
+reflects : 1 x y : expr. equivalent (compile x) (compile y) -o same x y =
   x y proof rho h => distinguishes x y rho h (proof rho halt empty h)
 ```
 
-Here `pi` quantifies over expressions, `1` marks a linear parameter
-and `-o` a linear arrow. The proof uses its hypothesis once.
+Here `1 x y : expr` binds two linear expressions. The linear arrow
+`-o` requires the proof to use its hypothesis once.
 [`swapReads`](examples/compiler.no#L136-L144) uses this result to
 show that exchanging two reads preserves behavior **exactly when the
 addresses coincide**.
@@ -93,7 +93,7 @@ with any linear continuation agrees with handing it the value directly.
 
 ```no
 correct : expr -> type = e =>
-  pi (0 r : type) (0 k : nat -o r).
+  0 r : type, 0 k : nat -o r.
     eq r (compile e r k) (k (eval e))
 ```
 

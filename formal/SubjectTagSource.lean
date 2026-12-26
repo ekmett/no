@@ -38,7 +38,7 @@ private def tags (h : Header) (rows : List Global) : Option (List Nat) :=
 -- The full LF grammar also delimits additive bundles. Only this
 -- reader opts in to their punctuation.
 def tokens (text : String) :=
-  LFSyntax.tokensWith (LFSyntax.Lexer.marks ++ "<>,") text
+  LFSyntax.tokensWith (LFSyntax.Lexer.marks ++ "<>") text
 
 private def branch (leaf : String → Option Raw) (arity : Nat)
     (xs : List String) : Option (Nat × List String) := do

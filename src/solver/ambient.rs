@@ -700,7 +700,7 @@ fn all_prefix_counts() {
     let text = "p : nat -> type\n\
         a : p 0\n\
         b : p 0\n\
-        c : pi (0 x : nat) (0 h : nat). lt x 4 -> lt h 5 -> ne x 2 -> lt h x -> p x\n\
+        c : (0 x : nat, 0 h : nat) -> lt x 4 -> lt h 5 -> ne x 2 -> lt h x -> p x\n\
         %query all p _";
     prefixes(text, Cover::Union, ["p 0", "p 1", "p 3"]);
     // Two offset groups with different private multiplicities.
@@ -709,8 +709,8 @@ fn all_prefix_counts() {
         "p : nat -> nat -> type\n\
         a : p 0 0\n\
         b : p 0 0\n\
-        c : pi (0 x : nat) (0 h : nat). lt x 2 -> lt h 3 -> lt h x -> p x x\n\
-        d : pi (0 x : nat). lt x 2 -> ne x 0 -> p x (add x 1)\n\
+        c : (0 x : nat, 0 h : nat) -> lt x 2 -> lt h 3 -> lt h x -> p x x\n\
+        d : (0 x : nat) -> lt x 2 -> ne x 0 -> p x (add x 1)\n\
         %query all p _ _",
         Cover::Affine,
         ["p 0 0", "p 1 1", "p 1 2"],
@@ -750,15 +750,15 @@ fn prefixes(text: &str, cover: Cover, expected: [&str; 3]) {
 const WALK: &str = "walk : int -> int -> nat -> int -> type\n\
     one = 1\n\
     same : walk 0 0 one (-1)\n\
-    step : pi (0 x : int) (0 n : nat) (0 c : int) (0 t : int).
+    step : (0 x : int, 0 n : nat, 0 c : int, 0 t : int) ->
       lt -4 x -> lt x 4 -> lt n 4 -> lt -3 t -> lt t 3 ->
       ne x c -> lt (add x (mul t t)) n -> walk x x n c\n\
     %query all walk X X _ (-1)";
 const MANY: &str =
-    "p : nat -> type\nc : pi (0 x : nat) (0 h : nat). lt x 32 -> lt h 16 -> p x\n%query p _";
+    "p : nat -> type\nc : (0 x : nat, 0 h : nat) -> lt x 32 -> lt h 16 -> p x\n%query p _";
 
 const DIAGONAL: &str =
-    "p : nat -> nat -> type\ndiag : pi (0 x : nat). lt x 64 -> p x x\n%query p _ _";
+    "p : nat -> nat -> type\ndiag : (0 x : nat) -> lt x 64 -> p x x\n%query p _ _";
 const SHIFTED: &str = "p : int -> int -> int -> type = x y k => lt -33 x & lt x 32 &
       lt -33 y & lt y 32 & not (ne (add x k) y)\n\
     %query p _ _ (-7)";
@@ -768,9 +768,9 @@ const CHAIN: &str = "p : nat -> nat -> nat -> nat -> type = x y z k =>
       lt x 16 & lt y 16 & lt z 16 & not (ne (add x k) y) & not (ne (add y z) 15)\n\
     %query p _ _ _ 3";
 const OVERLAP: &str = "p : nat -> nat -> type\n\
-    a : pi (0 x : nat) (0 y : nat) (0 h : nat). lt x 16 -> lt y 17 -> lt h 4 -> not (ne x y) -> p x y\n\
-    b : pi (0 x : nat) (0 y : nat). lt x 24 -> lt y 25 -> not (ne x y) -> p x y\n\
-    c : pi (0 x : nat) (0 y : nat). lt x 24 -> lt y 25 -> not (ne (add x 1) y) -> p x y\n\
+    a : (0 x : nat, 0 y : nat, 0 h : nat) -> lt x 16 -> lt y 17 -> lt h 4 -> not (ne x y) -> p x y\n\
+    b : (0 x : nat, 0 y : nat) -> lt x 24 -> lt y 25 -> not (ne x y) -> p x y\n\
+    c : (0 x : nat, 0 y : nat) -> lt x 24 -> lt y 25 -> not (ne (add x 1) y) -> p x y\n\
     %query p _ _";
 
 #[test]
@@ -778,7 +778,7 @@ fn expanded_arguments_determine_the_ranks() {
     // The implicit signed coordinate is observable even when omitted.
     // Its heap slot can be fresh, but it remains the first coordinate.
     let relation = "p : {0 x : int} -> nat -> type\n\
-        a : pi (0 x : int) (0 y : nat). lt -3 x -> lt x 1 -> lt y 3 ->
+        a : (0 x : int, 0 y : nat) -> lt -3 x -> lt x 1 -> lt y 3 ->
           not (ne (int_add x (of_nat y)) 0) -> p {x} y\n\
         b : p {0} 0";
     for cover in [Cover::Union, Cover::Affine] {
@@ -863,8 +863,8 @@ fn overlapping_and_separated_projections() {
     // wide for a machine index need not force enumeration of the gap.
     let mut p = Pool::new();
     let wide = crate::anf::eval(&mut p, "**", Word::small(2), Word::small(270)).unwrap();
-    let left = "a : pi (0 x : int). lt -4 x -> lt x 2 -> p x";
-    let right = "b : pi (0 x : int). lt -2 x -> lt x 4 -> p x";
+    let left = "a : (0 x : int) -> lt -4 x -> lt x 2 -> p x";
+    let right = "b : (0 x : int) -> lt -2 x -> lt x 4 -> p x";
     let mut ordered = vec![];
     for (a, b) in [(left, right), (right, left)] {
         let text = format!(
@@ -890,13 +890,13 @@ fn bounded_work_and_errors() {
     let (xs, work) = run(&program, &mut k, decoder::indices(0), 1, Cover::Union);
     assert_eq!((xs.len(), work.ranks, work.rows), (1, 1, 1));
     for text in [
-        "p : int -> type\nc : pi (0 x : int). lt x 3 -> p x\n%query p _",
-        "p : nat -> type\na : p 0\nc : pi (0 t : nat). p 1\n%query p _",
+        "p : int -> type\nc : (0 x : int) -> lt x 3 -> p x\n%query p _",
+        "p : nat -> type\na : p 0\nc : (0 t : nat) -> p 1\n%query p _",
         "p : nat -> type\nc : p 0 -> p 1\n%query p _",
         "p : nat -> type\nk : nat\nc : lt k 1 -> p 0\n%query p _",
         "p : nat -> nat -> type\n\
         a : p 0 0\n\
-        b : pi (0 x : nat) (0 h : int). lt x 4 -> lt h 3 -> p x x\n\
+        b : (0 x : nat, 0 h : int) -> lt x 4 -> lt h 3 -> p x x\n\
         %query p _ _",
     ] {
         let (mut k, prog) = parse(text);
@@ -1007,9 +1007,9 @@ fn ambient_cost() {
 fn offset_groups_survive_duplicates_aliases_and_mixed_signs() {
     let offset = format!("1{}", "0".repeat(90));
     let mut orders = vec![];
-    let a = "a : pi (0 x : nat). lt x 5 -> p x (add x 1) x";
-    let b = "b : pi (0 x : nat) (0 h : nat). lt x 7 -> lt h 3 -> p x (add x 1) x";
-    let c = "c : pi (0 x : nat). lt x 5 -> p x x x";
+    let a = "a : (0 x : nat) -> lt x 5 -> p x (add x 1) x";
+    let b = "b : (0 x : nat, 0 h : nat) -> lt x 7 -> lt h 3 -> p x (add x 1) x";
+    let c = "c : (0 x : nat) -> lt x 5 -> p x x x";
     for body in [format!("{a}\n{b}\n{c}"), format!("{c}\n{b}\n{a}")] {
         let src = format!("p : nat -> nat -> nat -> type\n{body}\nd : p 1 2 1\n%query all p X _ X");
         let (mut k, program) = parse(&src);
@@ -1024,17 +1024,17 @@ fn offset_groups_survive_duplicates_aliases_and_mixed_signs() {
     assert_eq!(orders[0], orders[1]);
     let wide = format!(
         "p : int -> int -> type\n\
-        a : pi (0 x : int). lt -3 x -> lt x 3 -> ne x 0 -> p x (int_add x (-{offset}))\n\
-        b : pi (0 x : int). lt -3 x -> lt x 3 -> ne x 1 -> p x (int_add x {offset})\n\
+        a : (0 x : int) -> lt -3 x -> lt x 3 -> ne x 0 -> p x (int_add x (-{offset}))\n\
+        b : (0 x : int) -> lt -3 x -> lt x 3 -> ne x 1 -> p x (int_add x {offset})\n\
         %query all p _ _"
     );
     let mixed = "p : nat -> nat -> type\n\
-        a : pi (0 x : nat). lt x 7 -> p x x\n\
-        b : pi (0 x : nat) (0 y : nat). lt x 7 -> lt y 7 -> not (ne (add x y) 6) -> p x y\n\
+        a : (0 x : nat) -> lt x 7 -> p x x\n\
+        b : (0 x : nat, 0 y : nat) -> lt x 7 -> lt y 7 -> not (ne (add x y) 6) -> p x y\n\
         %query all p _ _";
     let unrelated = "p : nat -> nat -> type\n\
-        diag : pi (0 x : nat). lt x 3 -> p x x\n\
-        box : pi (0 x : nat) (0 y : nat). lt 6 x -> lt x 10 -> lt 6 y -> lt y 10 -> p x y\n\
+        diag : (0 x : nat) -> lt x 3 -> p x x\n\
+        box : (0 x : nat, 0 y : nat) -> lt 6 x -> lt x 10 -> lt 6 y -> lt y 10 -> p x y\n\
         %query all p _ _";
     for (text, size, n) in [(wide.as_str(), 10, 8), (mixed, 49, 13), (unrelated, 36, 12)] {
         let (mut k, program) = parse(text);
@@ -1076,7 +1076,7 @@ fn checked_walk_requires_bounded_scalar_coordinates() {
         ("p : nat -> type = x => lt x 4\n%query p (X*0)", false),
         ("p : int -> type = x => not (ne x 4)\n%query p (int_mul X 2)", true),
         ("p : nat -> type\na : p 1\n%query p (X+Y)", true),
-        ("p : nat -> type\na : pi (0 h : nat). p 1\n%query p _", false),
+        ("p : nat -> type\na : (0 h : nat) -> p 1\n%query p _", false),
         ("n : nat\np : nat -> type = x => lt x 4 & ne x n\n%query p _", false),
         ("p : int -> type = x => not (ne x 0)\n%query p (sub X X)", false),
         ("p : int -> int -> type = a z => lt -3 a & lt a 3 & ne a 0 &
@@ -1093,7 +1093,7 @@ fn checked_walk_requires_bounded_scalar_coordinates() {
             %query p (sub 1 X) (int_mul X Y)", false),
         ("one : nat = 1\n\
             p : nat -> type\n\
-            a : pi (0 h : nat).
+            a : (0 h : nat) ->
               lt h 3 -> p one\n\
             %query p _", true),
         (DIAGONAL, true),
@@ -1160,21 +1160,21 @@ fn cursor_steps() -> std::io::Result<()> {
     let mut late_error = false;
     let mut attempts = [0; 4];
     for source in [
-        "p : nat -> type\nempty : pi (0 x : nat). lt x 0 -> p x\n%query all p _",
+        "p : nat -> type\nempty : (0 x : nat) -> lt x 0 -> p x\n%query all p _",
         "p : type\na : p\n%query all p",
         "p : nat -> type = x => lt x 2 & ne x x\n%query all p _",
         // The first branch overlaps a later one, but only the last
         // private row succeeds. A mismatched public argument skips all three.
         "p : nat -> type\n\
-        a : pi (0 h : nat). lt h 3 -> lt 3 (mul h h) -> p 0\n\
+        a : (0 h : nat) -> lt h 3 -> lt 3 (mul h h) -> p 0\n\
         b : p 0\n\
-        c : pi (0 x h : nat). lt x 4 -> lt h 3 -> ne (mul x x) 4 -> lt h x -> p x\n\
+        c : (0 x h : nat) -> lt x 4 -> lt h 3 -> ne (mul x x) 4 -> lt h x -> p x\n\
         %query all p _",
         // The repeated name unifies numerically but its LF types differ.
         // The error occurs after a rollover and two private rejections.
         "p : nat -> int -> nat -> type\n\
         a : lt 1 0 -> p 1 1 2\n\
-        b : pi (0 h : nat). lt h 3 -> lt 2 (mul h h) -> p 1 1 3\n\
+        b : (0 h : nat) -> lt h 3 -> lt 2 (mul h h) -> p 1 1 3\n\
         %query all p X X _",
     ] {
         let (mut kernel, program) = parse(source);

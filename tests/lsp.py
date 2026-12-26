@@ -171,7 +171,7 @@ def equations():
     assert change(2,[{"range":span(0,len(sig),len(sig)),"text":"\n"+equation}])==[]
     sym,=doc("documentSymbol")
     assert sym["range"]=={"start":pos(0,0),"end":pos(1,len(equation))}
-    assert doc("hover",position=pos(1,0))["contents"]["value"]=="copy : {0 A : type} -> A -o A"
+    assert doc("hover",position=pos(1,0))["contents"]["value"]=="copy : {0 A : type}. A -o A"
     assert doc("definition",position=pos(1,1))[0]["range"]==span(0,0,4)
     assert doc("definition",position=pos(1,len(equation)))[0]["range"]==span(1,5,6)
     action,=doc("codeAction",range=span(1,0,4),context={"diagnostics":[]})
@@ -192,6 +192,24 @@ def equations():
     assert edit=={"range":span(1,9,10),"newText":"x"}
     assert change(8,[{"range":edit["range"],"text":"x"}])==[]
     close(8)
+
+
+def public_bindings():
+    # A modifier is never the declaration name. A checked rewrite of
+    # a tactic result should keep its publication marker.
+    sig = "square : nat -> nat"
+    assert open_doc(sig) == []
+    body = "\npublic square x = mul x x\npublic %synth ident : A -o A"
+    assert change(2, [{"range": span(0, len(sig), len(sig)), "text": body}]) == []
+    assert [s["name"] for s in doc("documentSymbol")] == ["square", "ident"]
+    assert doc("definition", position=pos(1, 8))[0]["range"] == span(0, 0, 6)
+    assert doc("prepareRename", position=pos(1, 1)) is None
+    actions = doc("codeAction", range=span(2, 0, 7), context={"diagnostics": []})
+    edits = [action["edit"]["documentChanges"][0]["edits"] for action in actions]
+    assert any(len(es) == 1 and es[0]["newText"].startswith("public ident : ") for es in edits), edits
+    assert replace(3, "public : nat -> nat\npublic x = x\na = public 1") == []
+    assert doc("definition", position=pos(2, 5))[0]["range"] == span(0, 0, 6)
+    close(3)
 
 
 def local_bindings():
@@ -336,6 +354,7 @@ def run():
     close(12)
     layout()
     equations()
+    public_bindings()
     local_bindings()
     transpose=(examples/"transpose.no").read_text()
     assert open_doc(transpose)==[]
@@ -382,9 +401,9 @@ def run():
     for body,proposed in [
         ("id : nat -o nat = x => _","x"),
         ("f : nat -o nat\nf a = let v : nat = _ in v","a"),
-        ("use : pi (1 a b c d e f g h : nat). nat = a b c d e f g h => add (add (add a b) (add c d)) (add (add e f) (add g _))","h"),
+        ("use : (1 a b c d e f g h : nat) -> nat = a b c d e f g h => add (add (add a b) (add c d)) (add (add e f) (add g _))","h"),
         ("p : nat -> nat\nb : nat -o nat = x => p _",None),
-        ("p : pi (0 n : nat). nat\nok : nat -o nat = x => add x (p _)","x"),
+        ("p : (0 n : nat) -> nat\nok : nat -o nat = x => add x (p _)","x"),
         ("both : nat -o nat & nat = a => <a,add a _>",None),
         ("plus : nat -o nat -o nat = x y => add x _","y"),
         ("plus : nat -o nat -o nat = x y => add _ y","x"),
@@ -392,8 +411,8 @@ def run():
         ("use : (nat -o nat) -o nat -o nat = f n => _","(f n)"),
         ("u : type\nv : type\nbad : u -o v = x => _",None),
         ("bad : nat -o nat = x => add x _",None),
-        ("bad : pi (0 n : nat). nat = n => _",None),
-        ("family : nat -> type\nid : pi (0 n : nat). family n -o family n = n v => _","v"),
+        ("bad : (0 n : nat) -> nat = n => _",None),
+        ("family : nat -> type\nid : (0 n : nat) -> family n -o family n = n v => _","v"),
     ]:
         ds=open_doc(body)
         where=ds[0]["range"]
@@ -409,7 +428,7 @@ def run():
             close(2)
     for body,expected in [
         ("plus : nat -o nat -o nat = x y => add _ _",["y","x"]),
-        ("use : pi (1 a b c d e f g h : nat). nat = a b c d e f g h => "
+        ("use : (1 a b c d e f g h : nat) -> nat = a b c d e f g h => "
          "add (add (add _ _) (add _ _)) (add (add _ _) (add _ _))",list("hgfedcba")),
         ("both : nat -o nat -o nat & nat = x y => <add _ _,add _ _>",["y","x","y","x"]),
         ("both : nat -o nat & nat = x => <_,_>",["x","x"]),
@@ -417,7 +436,7 @@ def run():
         ("u : type\nv : type\ngamma : type\nepsilon : type\nf : u -o v\ng : gamma -o v\n"
          "pair : v -o u -o epsilon\ntest : gamma -o u -o epsilon = c a => pair _ _",["(g c)","a"]),
         ("u : type\na : u\nb : u\npred_p : u -> type\nepsilon : type\npb : pred_p b\n"
-         "pack : pi (1 x : u). pred_p x -o epsilon\nresult : epsilon = pack _ _",["b","pb"]),
+         "pack : (1 x : u) -> pred_p x -o epsilon\nresult : epsilon = pack _ _",["b","pb"]),
         ("plus : nat -o nat -o nat = x y => add (add _ _) _",None),
         ("plus : nat -o nat -o nat -o nat = x y z => add (add _ _) _",["z","y","x"]),
     ]:
@@ -488,7 +507,7 @@ def run():
     ds=replace(4,"u : type\nbroken : u -> u = x => missing\nbad = x\nok : u")
     assert len(ds)==2 and "unknown LF name x" in ds[1]["message"],ds
     assert [d["name"] for d in doc("documentSymbol")]==["u","ok"]
-    ds=replace(5,"u : type\nbroken : pi (1 n : unknown). u\nok : u\nb : nat = type")
+    ds=replace(5,"u : type\nbroken : (1 n : unknown) -> u\nok : u\nb : nat = type")
     assert len(ds)==2,ds
     assert [d["name"] for d in doc("documentSymbol")]==["u","ok"]
     ds=replace(6,"u : type\n%rule r :\n%rule r : p 1\n%query p _\n%check type : type")
@@ -503,9 +522,9 @@ def run():
     # Free uppercase identifiers are declaration-local implicit binders.
     generalized="vec : nat -> type -> type\ncons : A -o vec N A -o vec (add N 1) A\nid : A -o A = x => x\nuse = id 3"
     assert open_doc(generalized)==[]
-    assert doc("hover",position=pos(1,1))["contents"]["value"]=="cons : {0 A : type} -> {0 N : nat} -> A -o vec N A -o vec (add N 1) A"
+    assert doc("hover",position=pos(1,1))["contents"]["value"]=="cons : {0 A : type}, {0 N : nat}. A -o vec N A -o vec (add N 1) A"
     assert "N : nat" in doc("hover",position=pos(1,16))["contents"]["value"]
-    assert doc("hover",position=pos(3,7))["contents"]["value"]=="id : {0 A : type} -> A -o A"
+    assert doc("hover",position=pos(3,7))["contents"]["value"]=="id : {0 A : type}. A -o A"
     assert len(doc("documentHighlight",position=pos(1,7)))==3
     refs=doc("references",position=pos(1,18),context={"includeDeclaration":True})
     assert len(refs)==3 and all(r["range"]["start"]["line"]==1 for r in refs)
@@ -514,7 +533,7 @@ def run():
     request("textDocument/rename",{"textDocument":td,"position":pos(1,18),"newName":"N"},-32602)
     fix,=doc("codeAction",range=span(2,0,2),context={"diagnostics":[]})
     edits=fix["edit"]["documentChanges"][0]["edits"]
-    assert [e["newText"] for e in edits]==["A => ","{0 A : type} -> "]
+    assert [e["newText"] for e in edits]==["A => ","{0 A : type}. "]
     assert change(2,[{"range":e["range"],"text":e["newText"]} for e in edits])==[]
     assert doc("hover",position=pos(1,16))["contents"]["value"].startswith("N : nat")
     assert doc("codeAction",range=span(2,0,2),context={"diagnostics":[]})==[]
@@ -523,7 +542,7 @@ def run():
     assert open_doc(families)==[]
     row=next(i for i,line in enumerate(families.splitlines()) if line.startswith("applyAt :"))
     view=doc("hover",position=pos(row,2))["contents"]["value"]
-    assert "{0 H : (pi (w arg0 : tm). (of arg0))}" in view,view
+    assert "{0 H : (arg0 : tm. (of arg0))}" in view,view
     action,=doc("codeAction",range=span(row,0,2),context={"diagnostics":[]})
     patches=action["edit"]["documentChanges"][0]["edits"]
     assert len(patches)==1
@@ -533,7 +552,7 @@ def run():
     assert open_doc(data)==[]
     syms={s["name"]:s["detail"] for s in doc("documentSymbol")}
     assert syms["bit"]=="bit : type" and syms["off"]=="off : bit",syms
-    assert syms["cons"].startswith("cons : {0 A : type} -> {0 N : nat} ->"),syms
+    assert syms["cons"].startswith("cons : {0 A : type}, {0 N : nat}."),syms
     lines=data.splitlines()
     arm=next(i for i,line in enumerate(lines) if line.strip()=="off => on")
     lhs,rhs=lines[arm].index("off"),lines[arm].index("on")
@@ -545,14 +564,14 @@ def run():
     assert replace(3,data.replace(lines[arm+1]+"\n","",1))[0]["message"].endswith("non-exhaustive case")
     assert replace(4,data)==[]
     close(4)
-    explicit="p : nat -> nat -> type\nr : pi {Y X}. p X Y"
+    explicit="p : nat -> nat -> type\nr : {Y X} -> p X Y"
     assert open_doc(explicit)==[]
-    assert doc("hover",position=pos(1,0))["contents"]["value"]=="r : {0 Y : nat} -> {0 X : nat} -> p X Y"
-    assert doc("definition",position=pos(1,18))[0]["range"]==span(1,8,9)
-    assert len(doc("rename",position=pos(1,8),newName="Second")["documentChanges"][0]["edits"])==2
+    assert doc("hover",position=pos(1,0))["contents"]["value"]=="r : {0 Y X : nat}. p X Y"
+    assert doc("definition",position=pos(1,17))[0]["range"]==span(1,5,6)
+    assert len(doc("rename",position=pos(1,5),newName="Second")["documentChanges"][0]["edits"])==2
     fix,=doc("codeAction",range=span(1,0,1),context={"diagnostics":[]})
     patches=fix["edit"]["documentChanges"][0]["edits"]
-    assert len(patches)==1 and patches[0]["range"]==span(1,4,13),patches
+    assert len(patches)==1 and patches[0]["range"]==span(1,4,12),patches
     assert change(2,[{"range":e["range"],"text":e["newText"]} for e in patches])==[]
     assert replace(3,explicit)==[]
     assert replace(4,explicit+"\n%check r {2} {3} : p 3 2")==[]
@@ -561,15 +580,15 @@ def run():
     assert open_doc(board)==[]
     row=next(i for i,line in enumerate(board.splitlines()) if line.startswith("board :"))
     inferred=doc("hover",position=pos(row,1))["contents"]["value"]
-    assert inferred.startswith("board : {0 Rows : grid} -> {0 Cols : grid} -> {0 Blocks : grid} -> column Rows Cols"),inferred
+    assert inferred.startswith("board : {0 Rows Cols Blocks : grid}. column Rows Cols"),inferred
     fix,=doc("codeAction",range=span(row,0,4),context={"diagnostics":[]})
     patch,=fix["edit"]["documentChanges"][0]["edits"]
-    assert patch["newText"]=="{0 Rows : grid} -> {0 Cols : grid} -> {0 Blocks : grid} ->"
+    assert patch["newText"]=="{0 Rows Cols Blocks : grid}."
     assert change(2,[{"range":patch["range"],"text":patch["newText"]}])==[]
     close(2)
     lists="%use lists\nclaim : list nat -> type\nkeep : claim Xs -> claim Xs"
     assert open_doc(lists)==[]
-    assert doc("hover",position=pos(2,1))["contents"]["value"]=="keep : {0 Xs : (list nat)} -> claim Xs -> claim Xs"
+    assert doc("hover",position=pos(2,1))["contents"]["value"]=="keep : {0 Xs : (list nat)}. claim Xs -> claim Xs"
     assert doc("definition",position=pos(2,25))==[{"uri":uri,"range":span(2,13,15)}]
     assert replace(2,lists+"\nfact : claim [1, 2]")==[]
     assert replace(3,lists.replace("%use lists", ""))[0]["message"]
@@ -672,7 +691,7 @@ def run():
     assert message(client,1)==[]
     assert at(client,"definition",2,9)==[{"uri":lib,"range":span(0,0,2)}]
     assert at(client,"definition",3,4)==[{"uri":lib,"range":span(0,0,2)}]
-    assert at(client,"hover",2,8)["contents"]["value"]=="Lib::id : {0 A : type} -> A -o A"
+    assert at(client,"hover",2,8)["contents"]["value"]=="Lib::id : {0 A : type}. A -o A"
     assert len(at(client,"documentHighlight",3,4))==2
     assert at(client,"definition",5,26)==[{"uri":client,"range":span(5,14,16)}]
     assert at(client,"prepareRename",7,12) is None

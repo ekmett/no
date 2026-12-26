@@ -285,7 +285,7 @@ mod tests {
         let mut old = Kernel::new(100_000);
         let shared = old.mark();
         let exports = format!(
-            "f : pi (1 a : nat). nat\nid : nat -> nat = x => x\nn = {}",
+            "f : (1 a : nat) -> nat\nid : nat -> nat = x => x\nn = {}",
             "9".repeat(90)
         );
         Parser::new(&exports).unwrap().run(&mut old, false).unwrap();

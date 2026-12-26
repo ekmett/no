@@ -5,15 +5,19 @@ import Multiplicity
 open No.Kernel (Grade)
 open No.Core No.Core.Ty No.Multiplicity
 
-private def showGrade : Grade → String
-  | .zero => "0"
-  | .one => "1"
-  | .many => "w"
+private def binder : Grade → String
+  | .zero => "0 x"
+  | .one => "1 x"
+  | .many => "x"
 
-private def render : Ty → String
-  | .nat => "nat"
-  | .arr a b q => s!"(pi ({showGrade q} x : {render a}). {render b})"
-  | .both a b => s!"({render a} & {render b})"
+private def render (t : Ty) (nested := false) (groups : List String := []) : String :=
+  let wrap := fun (result : String) => if groups.isEmpty then result else
+    let ty := String.intercalate ", " groups.reverse ++ ". " ++ result
+    if nested then "(" ++ ty ++ ")" else ty
+  match t with
+  | .nat => wrap "nat"
+  | .arr a b q => render b nested (s!"{binder q}{groups.length} : {render a true []}" :: groups)
+  | .both a b => wrap s!"({render a true []} & {render b true []})"
   | _ => "unexpected"
 
 private def emit (label : String) (ty : Ty) (term : Evidence) (body : String) : IO Unit := do

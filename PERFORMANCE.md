@@ -1302,7 +1302,7 @@ at seed zero. Every sampled key agreed.
 | Both visible, smaller interval | 63 | 1.16 | 0.87 | 652 | 99 |
 
 The private case uses `p : int -> type` with
-`c : pi (0 y x : int). lt -2049 x -> lt x 2048 -> not (ne (int_add x y) 8) -> ne y 2 -> p x`
+`c : 0 y x : int. lt -2049 x -> lt x 2048 -> not (ne (int_add x y) 8) -> ne y 2 -> p x`
 and `%query p _`. The smaller interval uses `-33 < x < 32`.
 When checking every sign pattern and the final choice would cost
 at least one LF replay per key, the solver keeps the ordinary walk.
@@ -1405,7 +1405,7 @@ Use seeds 0 through 6 and `--steps 5000000`.
 | Two private completions | 512 | 10.39 | 10.48 |
 
 The interval is `x < 4096`. The private cases use a constructor
-`c : pi (0 h : int) (0 x : nat). lt 0 h -> lt h 3 -> ne h 2 -> lt x 1024 -> p x`.
+`c : 0 h : int, 0 x : nat. lt 0 h -> lt h 3 -> ne h 2 -> lt x 1024 -> p x`.
 With `−1 < h` and `x < 512`, either 0 or 1 can fill the private field.
 Both builds follow the original decoder in this last case. The four
 computed fields use the [interleaved example](RELATIONS.md#independent-affine-classes)
@@ -1556,7 +1556,7 @@ For example, this query has 4,095 paths and one visible key.
 tag : type
 t : tag
 p : nat -> type
-c : pi (0 h : nat). lt h 4095 -> tag -> p 0
+c : 0 h : nat. lt h 4095 -> tag -> p 0
 %query all p _
 ```
 
@@ -1670,7 +1670,7 @@ p : int -> int -> type = a z =>
 
 ```
 p : nat -> type
-c : pi (0 x : nat) (0 h : nat). lt x 64 -> lt h 32 -> p x
+c : 0 x : nat, 0 h : nat. lt x 64 -> lt h 32 -> p x
 %query all p _
 ```
 

@@ -12,7 +12,7 @@ of : tm -> tp -> type
 %block bind : some {A : tp} block {0 x : tm} {w h : of x A}
 %worlds (bind) (of _ _)
 ofLit : of (lit N) base
-ofLam : (pi (0 x : tm). of x A -> of (F x) B) -> of (lam F) (arr A B)
+ofLam : (0 x : tm. of x A -> of (F x) B) -> of (lam F) (arr A B)
 ofApp : of M (arr A B) -> of N A -> of (app M N) B
 
 eval : tm -> tm -> type
@@ -31,12 +31,12 @@ pres : {0 m v : tm} -> {0 a : tp} -> eval m v -> of m a -> of v a -> type
 %mode pres +E +D -Result
 presLit : {0 n : nat} -> pres (evLit {n}) (ofLit {n}) (ofLit {n})
 presLam : {0 f : tm -> tm} -> {0 a b : tp} ->
-  {0 d : pi (0 x : tm). of x a -> of (f x) b} ->
+  {0 d : (0 x : tm. of x a -> of (f x) b)} ->
   pres (evLam {f}) (ofLam d) (ofLam d)
 presApp : {0 m n v w : tm} -> {0 f : tm -> tm} -> {0 a b : tp} ->
   {0 e1 : eval m (lam f)} -> {0 e2 : eval n v} -> {0 e3 : eval (f v) w} ->
   {0 d1 : of m (arr a b)} -> {0 d2 : of n a} ->
-  {0 db : pi (0 x : tm). of x a -> of (f x) b} ->
+  {0 db : (0 x : tm. of x a -> of (f x) b)} ->
   {0 dv : of v a} -> {0 dw : of w b} ->
   pres e1 d1 (ofLam db) ->
   pres e2 d2 dv ->

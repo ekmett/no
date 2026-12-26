@@ -7,21 +7,21 @@
 # Visit the half-open interval [start,start+count), starting at its
 # oldest pulse. A left-biased chooser need not inspect the tail once
 # the first answer arrives. Count zero consults no pulse.
-unread : pi (0 b : type). b -> (b -o b -> b) -> (depth -> b) -> depth -o depth -> b =
+unread : 0 b : type. b -> (b -o b -> b) -> (depth -> b) -> depth -o depth -> b =
   b idle choose pulse count => depth_ind (t => depth -> b) count
     <start => idle, t next start => choose (pulse start) (next (tick start))>
 
 # The reference timeline folds in the other direction. Its counter
 # always names the first unread pulse.
-clockIndex : pi (0 b : type) (0 base : b) (0 step : b -> b -> b)
-    (0 send : depth -> b) (1 d : depth).
+clockIndex : 0 b : type, 0 base : b, 0 step : b -> b -> b,
+    0 send : depth -> b, 1 d : depth.
     eq depth (fst (timeline b base step send d)) d =
   b base step send d => depth_ind (t => eq depth (fst (timeline b base step send t)) t) d
     <refl depth zero, t ih => ih
       (u => eq depth (tick (fst (timeline b base step send t))) (tick u))
       (refl depth (tick (fst (timeline b base step send t))))>
 
-tickPlus : pi (1 n : depth) (0 start : depth).
+tickPlus : 1 n : depth, 0 start : depth.
     eq depth (plusDepth n (tick start)) (tick (plusDepth n start)) =
   n start => depth_ind (t => eq depth (plusDepth t (tick start)) (tick (plusDepth t start))) n
     <refl depth (tick start), t ih => ih
@@ -30,15 +30,15 @@ tickPlus : pi (1 n : depth) (0 start : depth).
 
 # The two equations permit a split between any two chronological
 # pulses. The old answer may already be conclusive.
-intervalOK : pi (0 b : type) (w idle : b) (w choose : b -o b -> b)
-    (w pulse full : depth -> b).
-    (pi (w d : depth). eq b (choose (full d) idle) (full d)) ->
-    (pi (w d : depth) (0 x : b). eq b
+intervalOK : 0 b : type, idle : b, choose : b -o b -> b,
+    pulse full : depth -> b.
+    (d : depth. eq b (choose (full d) idle) (full d)) ->
+    (d : depth, 0 x : b. eq b
       (choose (full d) (choose (pulse d) x)) (choose (full (tick d)) x)) ->
-    pi (1 count : depth) (w start : depth). eq b
+    1 count : depth, start : depth. eq b
       (choose (full start) (unread b idle choose pulse count start))
       (full (plusDepth count start)) =
-  b idle choose pulse full base step => byDepth (n => pi (w d : depth). eq b
+  b idle choose pulse full base step => byDepth (n => d : depth. eq b
       (choose (full d) (unread b idle choose pulse n d))
       (full (plusDepth n d)))
     (d => base d)
@@ -51,10 +51,10 @@ intervalOK : pi (0 b : type) (w idle : b) (w choose : b -o b -> b)
         (u => eq b (choose (full (tick d)) (unread b idle choose pulse n (tick d))) (full u))
         (ih (tick d))))
 
-newReplies : pi (0 a : type). generator a -> a -> depth -o depth -> command a =
+newReplies : 0 a : type. generator a -> a -> depth -o depth -> command a =
   a gen p => unread (command a) await (commit a) (d => gen d p)
 
-replyInterval : pi (0 a : type) (w gen : generator a) (w p : a) (1 n : depth) (w d : depth).
+replyInterval : 0 a : type, gen : generator a, p : a, 1 n : depth, d : depth.
     eq (command a) (commit a (poll a gen d p) (newReplies a gen p n d))
       (poll a gen (plusDepth n d) p) =
   a gen p => intervalOK (command a) await (commit a) (d => gen d p) (d => poll a gen d p)
@@ -77,16 +77,16 @@ firstSupply : gate -o gate -> gate = old => case old return (g => gate -> gate) 
 
 newReads : pulses -> history -> nat -> depth -o depth -> gate =
   send h i => unread gate waiting firstSupply (d => send d h i)
-supplyStep : pi (w old : gate) (1 new : gate) (0 x : gate). eq gate
+supplyStep : old : gate, 1 new : gate, 0 x : gate. eq gate
     (firstSupply old (firstSupply new x)) (firstSupply (merge old new) x) =
-  old new => case new return (g => pi (0 x : gate). eq gate
+  old new => case new return (g => 0 x : gate. eq gate
       (firstSupply old (firstSupply g x)) (firstSupply (merge old g) x)) of
     waiting => x => refl gate (firstSupply old x)
     supplied => x => case old return (v => eq gate (firstSupply v supplied) supplied) of
       waiting => refl gate supplied
       supplied => refl gate supplied
 
-readInterval : pi (w send : pulses) (w h : history) (w i : nat) (1 n : depth) (w d : depth).
+readInterval : send : pulses, h : history, i : nat, 1 n : depth, d : depth.
     eq gate (firstSupply (seen send d h i) (newReads send h i n d))
       (seen send (plusDepth n d) h i) =
   send h i => intervalOK gate waiting firstSupply (d => send d h i) (d => seen send d h i)
@@ -100,18 +100,18 @@ readInterval : pi (w send : pulses) (w h : history) (w i : nat) (1 n : depth) (w
       (supplyStep (seen send d h i) (send d h i) x))
 
 # Convert an absolute pair of horizons to the interval count and start.
-zeroExtra : pi (1 d : depth). eq depth (plusDepth d zero) d =
+zeroExtra : 1 d : depth. eq depth (plusDepth d zero) d =
   d => depth_ind (t => eq depth (plusDepth t zero) t) d
     <refl depth zero, t ih => ih (v => eq depth (tick (plusDepth t zero)) (tick v))
        (refl depth (tick (plusDepth t zero)))>
-swapDepth : pi (w d : depth) (1 n : depth). eq depth (plusDepth n d) (plusDepth d n) =
+swapDepth : d : depth, 1 n : depth. eq depth (plusDepth n d) (plusDepth d n) =
   d => byDepth (t => eq depth (plusDepth t d) (plusDepth d t))
     (sym depth (plusDepth d zero) d (zeroExtra d))
     (t ih => trans depth (tick (plusDepth t d)) (tick (plusDepth d t)) (plusDepth d (tick t))
       (ih (v => eq depth (tick (plusDepth t d)) (tick v))
         (refl depth (tick (plusDepth t d))))
       (sym depth (plusDepth d (tick t)) (tick (plusDepth d t)) (tickPlus d t)))
-intervalEnd : pi (w d : depth) (0 e : depth) (w b : budget d e).
+intervalEnd : d : depth, 0 e : depth, b : budget d e.
     eq depth (plusDepth (leftover d e b) d) e =
   d e b => trans depth (plusDepth (leftover d e b) d) (plusDepth d (leftover d e b)) e
     (swapDepth d (leftover d e b)) (budgetSum d e b)
@@ -121,20 +121,20 @@ previous : depth -o depth = d => case d of
   zero => zero
   tick n => n
 
-cancelDepth : pi (1 d : depth) (0 n m : depth).
+cancelDepth : 1 d : depth, 0 n m : depth.
     eq depth (plusDepth d n) (plusDepth d m) -o eq depth n m =
   d n m => depth_ind (u => eq depth (plusDepth u n) (plusDepth u m) -o eq depth n m) d
     <h => h, t ih h => ih (cong depth depth previous
        (tick (plusDepth t n)) (tick (plusDepth t m)) h)>
-emptyInterval : pi (w d : depth) (1 b : budget d d). eq depth (leftover d d b) zero =
+emptyInterval : d : depth, 1 b : budget d d. eq depth (leftover d d b) zero =
   d b => cancelDepth d (leftover d d b) zero
     (trans depth (plusDepth d (leftover d d b)) d (plusDepth d zero)
       (budgetSum d d b) (sym depth (plusDepth d zero) d (zeroExtra d)))
 
 # Reuse the offset only for an outstanding request at this cursor,
 # or for this exact history and address. Completed requests reset it.
-repliesSince : pi (0 a : type) (w gen : generator a) (w p : a)
-    (w r : depth) (0 s : depth) (w growth : budget r s).
+repliesSince : 0 a : type, gen : generator a, p : a,
+    r : depth, 0 s : depth, growth : budget r s.
     eq (command a) (poll a gen r p) await -o
     eq (command a) (newReplies a gen p (leftover r s growth) r) (poll a gen s p) =
   a gen p r s growth silent =>
@@ -145,8 +145,8 @@ repliesSince : pi (0 a : type) (w gen : generator a) (w p : a)
           (commit a (poll a gen r p) (newReplies a gen p (leftover r s growth) r))
           (poll a gen h p))
         (replyInterval a gen p (leftover r s growth) r))
-readsSince : pi (w send : pulses) (w h : history) (w i : nat)
-    (w t : depth) (0 v : depth) (w growth : budget t v).
+readsSince : send : pulses, h : history, i : nat,
+    t : depth, 0 v : depth, growth : budget t v.
     eq gate (seen send t h i) waiting -o
     eq gate (newReads send h i (leftover t v growth) t) (seen send v h i) =
   send h i t v growth silent =>
@@ -158,8 +158,8 @@ readsSince : pi (w send : pulses) (w h : history) (w i : nat)
         (readInterval send h i (leftover t v growth) t))
 
 # The same horizon offers an empty interval for every provider.
-sameHorizon : pi (0 b : type) (0 idle : b) (0 choose : b -o b -> b)
-    (0 pulse : depth -> b) (w d : depth) (1 growth : budget d d).
+sameHorizon : 0 b : type, 0 idle : b, 0 choose : b -o b -> b,
+    0 pulse : depth -> b, d : depth, 1 growth : budget d d.
     eq b (unread b idle choose pulse (leftover d d growth) d) idle =
   b idle choose pulse d growth =>
     sym depth (leftover d d growth) zero (emptyInterval d growth)

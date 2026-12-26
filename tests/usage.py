@@ -20,9 +20,9 @@ else:
 # Each combinator has a checked definition. All generated terms have the
 # same simple type after forgetting usage. Only the resource check varies.
 prelude = """bind : (nat -o nat) -o nat = k => k 0
-ghost : pi (0 n : nat). nat = x => 0
+ghost : (0 n : nat) -> nat = x => 0
 reuse : nat -> nat = x => x
-mix : (pi (1 x : nat) (0 t : type) (w y : nat) (0 g : nat) (1 z : nat). nat) -o nat =
+mix : ((1 x : nat, 0 t : type, y : nat, 0 g : nat, 1 z : nat) -> nat) -o nat =
   k => k 0 nat 1 2 3
 """
 outcomes = Counter()

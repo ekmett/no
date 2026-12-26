@@ -65,7 +65,7 @@ third : nat -> nat -> nat = x =>
     # Forward references occur in types as well as terms. A local lambda
     # in operator position is checked at its declared type.
     source.write_text("""%use foundation
-proof : pi (0 x : nat). eq nat (add x 1) (add x 1)
+proof : (0 x : nat) -> eq nat (add x 1) (add x 1)
 proof x = r
   where
     r : eq nat y y = refl nat y
@@ -96,7 +96,7 @@ bump n = f n
         "f : nat\nf = 1\n  where\n    x = y\n    y = x",
         "f : nat\nf = x\n  where x = 1\ng = x",
         "f : nat -o nat\nf x = 1",
-        "f : pi (0 x : nat). nat\nf x = saved\n  where saved = x",
+        "f : (0 x : nat) -> nat\nf x = saved\n  where saved = x",
         "f : nat -o nat\nf x = add y y\n  where y = x",
         "f : nat -o nat\nf x = let y = x in add x y",
         "f : nat\nf = 1\n  where bad : nat -o nat = x => 1",

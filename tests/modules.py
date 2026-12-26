@@ -163,7 +163,7 @@ copied : list nat = Common::empty""")
     # functions and implicit arguments. The entry module cannot name either.
     put("Family", "h : {0 t : type} -> t -> type\nalias : type -> type = x => x")
     put("Outer", "%import Family\na : type\nx : a\ny : a\nhold : Family::h x\n"
-        "p : pi (0 t u : a). Family::alias (Family::h t) -> Family::h u -> type\n"
+        "p : (0 t u : a) -> Family::alias (Family::h t) -> Family::h u -> type\n"
         "bad : p x y X Y\nyes : p x x hold hold")
     context = "%import Outer\n%open Outer\nh : type\n"
     goal = context + "%query Outer::p T U X X"
@@ -179,7 +179,7 @@ copied : list nat = Common::empty""")
     # A private proof parameter uses the active declarations of its
     # actual sort. A local fact with the same spelling cannot supply it.
     put("Tokens", "token : type\ntick : token\ntock : token")
-    demand = "p : nat -> type\nuse : pi (0 t : Tokens::token). p 1\n%query p _"
+    demand = "p : nat -> type\nuse : (0 t : Tokens::token) -> p 1\n%query p _"
     assert run("%import Tokens\ntoken : type\ntick : token\n" + demand) == "unresolved\n"
     goal = "%import Tokens\n%open Tokens\n" + demand
     cert.write_text(run(goal, "--proof", "--bits", "1"))
@@ -379,13 +379,13 @@ copied : list nat = Common::empty""")
     # A constructor view gives a proof for this package. Conversion
     # alone still cannot restore an arbitrary neutral input.
     run(adjunction+"""
-eta : pi (0 a b : type) (0 p : tensor a b).
+eta : (0 a b : type, 0 p : tensor a b) ->
   eq (tensor a b) (unpack p (x y => tensorI x y)) p =
   a b p => refl (tensor a b) p
     """,reject="type mismatch")
     run(adjunction+"""
-bad : pi (0 a b c : type) (0 f : uncurried a b c)
-  (0 x : a) (0 y : b) (0 n : not c).
+bad : (0 a b c : type, 0 f : uncurried a b c,
+  0 x : a, 0 y : b, 0 n : not c) ->
   eq void (fst (snd (tensorCuts a b c f x y n)))
           (snd (snd (tensorCuts a b c f x y n))) =
   a b c f x y n => refl void (fst (snd (tensorCuts a b c f x y n)))
@@ -405,8 +405,8 @@ bad : pi (0 a b c : type) (0 f : uncurried a b c)
         assert "ok "+name+"\n" in verified
     assert "ok %norm = 48\n" in verified
     run(laws.replace("left_law g -> void","left_law g -o void"),reject="unavailable")
-    run(modal+"bad : pi (0 i : iso nat nat). nat = i => i 0",reject="erased variable in live term")
-    run(modal+"%use foundation\nbad : pi (0 i : iso nat ()). type = i => eq nat (inv i (i unit)) 1",
+    run(modal+"bad : (0 i : iso nat nat) -> nat = i => i 0",reject="erased variable in live term")
+    run(modal+"%use foundation\nbad : (0 i : iso nat ()) -> type = i => eq nat (inv i (i unit)) 1",
         reject="expected nat, inferred ()")
     run(modal+"bad : iso nat nat -o nat -o nat = i x => inv i (i x)",reject="unavailable")
     run(modal+"bad : lol nat nat -o lol nat nat -o iso nat nat = f g => <g, f>",
@@ -427,7 +427,7 @@ bad : pi (0 a b c : type) (0 f : uncurried a b c)
     run(modal+"bad : whyNot nat -o not nat -> nat = q n => add (q nat n) (q nat n)",
         reject="unavailable")
     run(modal+"bad : parBy (whyNotBy nat) (bang nat) (whyNotBy nat) (bang nat) -o "
-        "(pi (0 r : type). nat -o r) = p r n => snd p (ur n) r n",reject="unavailable")
+        "((0 r : type) -> nat -o r) = p r n => snd p (ur n) r n",reject="unavailable")
     run(modal+"bad : whyNot nat -o type = q => q type",reject="expected type, inferred kind")
     run(modal+"bad : nat -o par (not nat) nat = x => <n => n, y => add x y>",
         reject="additive branches leave different resources")

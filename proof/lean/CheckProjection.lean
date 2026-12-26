@@ -1,4 +1,4 @@
-import PublicStatement
+import PublicPublish
 import NativeExact
 import NativeRelation
 import RuntimeHash
@@ -11,9 +11,12 @@ private def usage :=
   "no-lean-projection --verify-exact-signed ROOT BITS SOURCE PLAN RECORD NONCE\n" ++
   "no-lean-projection --verify-projection ROOT PLAN RECORD NONCE STATEMENT PROOF\n" ++
   "no-lean-projection --verify-relation ROOT SOURCE PLAN RECORD NONCE STATEMENT PROOF\n" ++
+  "no-lean-projection --publish natural SOURCE PLAN VALUES\n" ++
+  "no-lean-projection --publish signed BITS SOURCE PLAN VALUES\n" ++
+  "  Print the marked arguments and natural local values from a checked full assignment.\n" ++
   "no-lean-projection --specialize natural SOURCE PLAN CASE [NEW_PLAN [VALUES NEW_VALUES]]\n" ++
   "no-lean-projection --specialize signed BITS SOURCE PLAN CASE [NEW_PLAN [VALUES NEW_VALUES]]\n" ++
-  "  CASE contains one-based ARG=VALUE pairs. Omit outputs when no equations remain.\n" ++
+  "  CASE uses one-based ARG=VALUE or natural NAME=VALUE. Omit outputs when no equations remain.\n" ++
   "no-lean-projection --prove-gold (plain|padded) PLAN VALUES NEW_PROOF\n" ++
   "  Experimental proofs can disclose witness data.\n" ++
   "no-lean-projection --verify-gold (plain|padded) PLAN PROOF\n" ++
@@ -124,6 +127,15 @@ private def freshPath (path : String) : IO System.FilePath := do
   | .error (.noFileOrDirectory ..) => return parent / name
   | .error e => throw e
 
+private def publish (query : Relation) (plan values : String) : IO UInt32 := do
+  let original ← readLimited plan GoldWriterInput.planLimit
+  let source ← readSource query
+  let record ← readLimited values GoldWriterInput.recordLimit
+  let some line := PublicPublish.publish original source record
+    | reject "expected a matching plan, checked full assignment and distinct public variable slots (names require a natural query)"
+  IO.print line
+  return 0
+
 private def specializeCase (query : Relation) (plan claims : String) (outputs : List String) :
     IO UInt32 := do
   let (target,projection) ← match outputs with
@@ -217,6 +229,12 @@ private def checkGold (relation : Option Relation) (profile plan proof : String)
 
 def main (args : List String) : IO UInt32 := do
   match args with
+  | ["--publish", "natural", source, plan, values] =>
+    try publish (.natural source) plan values
+    catch e => reject e.toString
+  | ["--publish", "signed", width, source, plan, values] =>
+    try publish (.signed width source) plan values
+    catch e => reject e.toString
   | "--specialize" :: "natural" :: source :: plan :: claims :: outputs =>
     try specializeCase (.natural source) plan claims outputs
     catch e => reject e.toString

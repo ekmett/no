@@ -804,8 +804,8 @@ fn constructor_paths(input: &mut Batch) -> Result<(), String> {
         input,
         "%data tree : nat -> type where
           leaf : tree 0
-          branch : pi (0 i : nat) (0 a : type). a -o tree i -o tree (add i 1)",
-        "pi (0 n : nat). tree n -o tree (add n 1)",
+          branch : (0 i : nat, 0 a : type) -> a -o tree i -o tree (add i 1)",
+        "(0 n : nat) -> tree n -o tree (add n 1)",
         &call(&format!("fst <{linear}, {reusable}>")),
         &result(linear),
         Stage::Reached {
@@ -906,12 +906,12 @@ fn projection_paths(input: &mut Batch, token: &str, open: &str) -> Result<(), St
     )?;
     // A projected induction operator is completed by a reusable algebra.
     // Both alternatives consume the same linear pair at the same index.
-    let arm = "pi (0 i : nat). nat -o nat -o nat";
+    let arm = "(0 i : nat) -> nat -o nat -o nat";
     let op = "parcel_ind (i b => nat) {add n (add 1 1)}";
     probe(
         input,
         &format!("{open}\nh : ({arm}) & ({arm})"),
-        "pi (0 n : nat). nat -o nat -o nat",
+        "(0 n : nat) -> nat -o nat -o nat",
         &format!("n x y => snd <{op} (send n x y), {op} (save n y x)> h"),
         "n x y => snd h n y x",
         Stage::Reached {
@@ -933,11 +933,11 @@ fn natural_handlers(input: &mut Batch) -> Result<(), String> {
     for q in [0, 1] {
         let signature = format!(
             "a : type\n\
-            l : pi ({q} i j : nat). a -o a\n\
-            r : pi ({q} i j : nat). a -o a\n\
+            l : ({q} i j : nat) -> a -o a\n\
+            r : ({q} i j : nat) -> a -o a\n\
             %data box : nat -> type where
-              left : pi ({q} i : nat). box (add i 2)
-              right : pi ({q} i : nat). box (add i 2)"
+              left : ({q} i : nat) -> box (add i 2)
+              right : ({q} i : nat) -> box (add i 2)"
         );
         let call = |ctor: &str, field: &str, captured: &str| {
             format!(
@@ -948,7 +948,7 @@ fn natural_handlers(input: &mut Batch) -> Result<(), String> {
         probe(
             input,
             &signature,
-            &format!("pi ({q} n m : nat). a -o a"),
+            &format!("({q} n m : nat) -> a -o a"),
             &call("left", "n", "m"),
             "n m x => l n m x",
             Beta,
@@ -969,7 +969,7 @@ fn natural_handlers(input: &mut Batch) -> Result<(), String> {
             probe(
                 input,
                 &signature,
-                "pi (1 n m : nat). a -o a",
+                "(1 n m : nat) -> a -o a",
                 &waiting("left"),
                 "n m x => l n m x",
                 Stage::Pending,
@@ -984,7 +984,7 @@ fn natural_handlers(input: &mut Batch) -> Result<(), String> {
     for nested in [false, true] {
         let family = |i: &str| {
             if nested {
-                format!("pi (0 t : nat). p (add {i} t)")
+                format!("(0 t : nat) -> p (add {i} t)")
             } else {
                 format!("p {i}")
             }
@@ -993,11 +993,11 @@ fn natural_handlers(input: &mut Batch) -> Result<(), String> {
         let signature = format!(
             "a : type\n\
             p : nat -> type\n\
-            l : pi (0 s : type) (0 i : nat). a -o {result}\n\
-            r : pi (0 s : type) (0 i : nat). a -o {result}\n\
+            l : (0 s : type, 0 i : nat) -> a -o {result}\n\
+            r : (0 s : type, 0 i : nat) -> a -o {result}\n\
             %data box : nat -> type where
-              left : pi (0 i : nat). box (add i 2)
-              right : pi (0 i : nat). box (add i 2)"
+              left : (0 i : nat) -> box (add i 2)
+              right : (0 i : nat) -> box (add i 2)"
         );
         let call = |field: &str, arrow: &str| {
             format!(
@@ -1030,11 +1030,11 @@ fn natural_handlers(input: &mut Batch) -> Result<(), String> {
         input,
         "a : type\n\
         op : nat -o nat\n\
-        l : pi (1 i : nat). a -o a\n\
-        r : pi (1 i : nat). a -o a\n\
+        l : (1 i : nat) -> a -o a\n\
+        r : (1 i : nat) -> a -o a\n\
         %data box : nat -> type where
-          left : pi (1 i : nat). box 0
-          right : pi (1 i : nat). box 0",
+          left : (1 i : nat) -> box 0
+          right : (1 i : nat) -> box 0",
         "nat -o a -o a",
         &opaque("left"),
         "n x => l (op n) x",
@@ -1081,11 +1081,11 @@ fn prefix_handlers(input: &mut Batch) -> Result<(), String> {
         input,
         "a : type\n\
         blank : a -o a\n\
-        join : pi (1 i : nat) (0 j : nat) (0 t : type). a -o a -o a -o a\n\
+        join : (1 i : nat, 0 j : nat, 0 t : type) -> a -o a -o a -o a\n\
         %data packet : nat -> nat -> type where
-          send : pi (1 i : nat) (0 j : nat) (0 t : type). a -o a -o packet (add i 2) j
+          send : (1 i : nat, 0 j : nat, 0 t : type) -> a -o a -o packet (add i 2) j
           empty : packet 0 0",
-        "pi (1 n : nat) (0 m : nat). a -o a -o a -o a",
+        "(1 n : nat, 0 m : nat) -> a -o a -o a -o a",
         &mixed("nat -o nat", "x y"),
         "n m x y w => join n m (nat -o nat) x y w",
         Prefix(5),
@@ -1109,11 +1109,11 @@ fn prefix_handlers(input: &mut Batch) -> Result<(), String> {
         "a : type\n\
         p : nat -> type\n\
         blank : a -o a\n\
-        join : pi (0 i : nat) (1 j : nat) (w k : nat) (1 x : p (add i 2)) (0 l : nat). a -o a\n\
+        join : (0 i : nat, 1 j : nat, k : nat, 1 x : p (add i 2), 0 l : nat) -> a -o a\n\
         %data pack : nat -> type where
-          put : pi (0 i : nat) (1 j : nat) (w k : nat) (1 x : p (add i 2)) (0 l : nat). pack (add i j)
+          put : (0 i : nat, 1 j : nat, k : nat, 1 x : p (add i 2), 0 l : nat) -> pack (add i j)
           empty : pack 0",
-        "pi (1 n : nat) (w m : nat). p 4 -o a -o a",
+        "(1 n : nat, m : nat) -> p 4 -o a -o a",
         &triple("x 9"),
         "n m x w => join (add 1 1) n m x 9 w",
         Stage::Prefix(5),
@@ -1127,12 +1127,12 @@ fn prefix_handlers(input: &mut Batch) -> Result<(), String> {
     probe(
         input,
         "a : type\n\
-        l : pi (0 i j : nat). a\n\
-        r : pi (0 i j : nat). a\n\
+        l : (0 i j : nat) -> a\n\
+        r : (0 i j : nat) -> a\n\
         %data box : nat -> type where
-          left : pi (0 i j : nat). box i
-          right : pi (0 i j : nat). box i",
-        "pi (0 n : nat). a",
+          left : (0 i j : nat) -> box i
+          right : (0 i j : nat) -> box i",
+        "(0 n : nat) -> a",
         &short("left"),
         "n => l n 2",
         Prefix(1),
@@ -1156,11 +1156,11 @@ fn prefix_handlers(input: &mut Batch) -> Result<(), String> {
             input,
             "a : type\n\
             op : nat -o nat\n\
-            l : pi (0 t : type). t -o nat\n\
-            r : pi (0 t : type). t -o nat\n\
+            l : (0 t : type) -> t -o nat\n\
+            r : (0 t : type) -> t -o nat\n\
             %data box : type where
-              left : pi (0 t : type). t -o box
-              right : pi (0 t : type). t -o box",
+              left : (0 t : type) -> t -o box
+              right : (0 t : type) -> t -o box",
             &format!("{ty} -o nat"),
             &typed("left"),
             &format!("x => l {ty} {field}"),
@@ -1187,11 +1187,11 @@ fn prefix_handlers(input: &mut Batch) -> Result<(), String> {
             input,
             "a : type\n\
             op : nat -o nat\n\
-            l : pi (0 p : nat -> type). p 0 -o a -o a\n\
-            r : pi (0 p : nat -> type). p 0 -o a -o a\n\
+            l : (0 p : nat -> type) -> p 0 -o a -o a\n\
+            r : (0 p : nat -> type) -> p 0 -o a -o a\n\
             %data box : nat -> type where
-              left : pi (0 p : nat -> type). p 0 -o box 0
-              right : pi (0 p : nat -> type). p 0 -o box 0",
+              left : (0 p : nat -> type) -> p 0 -o box 0
+              right : (0 p : nat -> type) -> p 0 -o box 0",
             &format!("{ty} -o a -o a"),
             &family("left"),
             &format!("x z => l (i => {ty}) {field} z"),
@@ -1205,7 +1205,7 @@ fn prefix_handlers(input: &mut Batch) -> Result<(), String> {
     // and index beneath the remaining type and object binders.
     let diagonal = |indices: &str| {
         format!(
-            "m n x z => box_case {{pi (0 t : type). a -o a}} {{n}}
+            "m n x z => box_case {{(0 t : type) -> a -o a}} {{n}}
                 (put (i j k => m {indices}) n x)
                 <p v y t w => l (i j k => p i j k) v y t w, blank> a z"
         )
@@ -1213,13 +1213,13 @@ fn prefix_handlers(input: &mut Batch) -> Result<(), String> {
     probe(
         input,
         "a : type\n\
-        blank : pi (0 t : type). a -o a\n\
-        l : pi (0 p : nat -> nat -> nat -> type) (0 v : nat) (1 y : p v v v)
-          (0 t : type). a -o a\n\
+        blank : (0 t : type) -> a -o a\n\
+        l : (0 p : nat -> nat -> nat -> type, 0 v : nat, 1 y : p v v v,
+          0 t : type) -> a -o a\n\
         %data box : nat -> type where
-          put : pi (0 p : nat -> nat -> nat -> type) (0 v : nat). p v v v -o box v
+          put : (0 p : nat -> nat -> nat -> type, 0 v : nat) -> p v v v -o box v
           skip : box 0",
-        "pi (0 m : nat -> nat -> nat -> nat -> type) (0 n : nat). m n n n n -o a -o a",
+        "(0 m : nat -> nat -> nat -> nat -> type, 0 n : nat) -> m n n n n -o a -o a",
         &diagonal("i j n k"),
         "m n x z => l (i j k => m i j n k) n x a z",
         Prefix(3),
@@ -1231,7 +1231,8 @@ fn prefix_handlers(input: &mut Batch) -> Result<(), String> {
 
     // The supplied type captures both an outer index and a motive.
     // Substitution shifts it under two erased binders and a linear one.
-    let result = "pi (0 u : type) (0 k : nat -> type). a -o a";
+    let introduced = "0 u : type, 0 k : nat -> type";
+    let result = format!("({introduced}) -> a -o a");
     let lifted = |ctor: &str| {
         format!(
             "p n x => box_case {{{result}}} {{n}} ({ctor} n (p n) x)
@@ -1243,13 +1244,13 @@ fn prefix_handlers(input: &mut Batch) -> Result<(), String> {
         input,
         &format!(
             "a : type\n\
-            l : pi (0 i : nat) (0 t : type) (1 v : t). {result}\n\
-            r : pi (0 i : nat) (0 t : type) (1 v : t). {result}\n\
+            l : (0 i : nat, 0 t : type, 1 v : t, {introduced}) -> a -o a\n\
+            r : (0 i : nat, 0 t : type, 1 v : t, {introduced}) -> a -o a\n\
             %data box : nat -> type where
-              left : pi (0 i : nat) (0 t : type). t -o box i
-              right : pi (0 i : nat) (0 t : type). t -o box i"
+              left : (0 i : nat, 0 t : type) -> t -o box i
+              right : (0 i : nat, 0 t : type) -> t -o box i"
         ),
-        &format!("pi (0 p : nat -> type) (0 n : nat) (1 x : p n). {result}"),
+        &format!("(0 p : nat -> type, 0 n : nat, 1 x : p n, {introduced}) -> a -o a"),
         &lifted("left"),
         "p n x u k y => l n (p n) x u (j => k j) y",
         Stage::Beta,
@@ -1264,8 +1265,8 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
     // Substituting x past a captured v and one binder of each role
     // exchanges two adjacent raw variables. Only a reusable field can
     // be supplied twice to the same linear function.
-    let result = "pi (0 i : nat) (0 t : type) (0 p : nat -> type). a -o a";
-    for (q, field, expected) in [("1", "z", "x"), ("w", "(l z z)", "(l x x)")] {
+    let result = "(0 i : nat, 0 t : type, 0 p : nat -> type) -> a -o a";
+    for (q, field, expected) in [("1 ", "z", "x"), ("", "(l z z)", "(l x x)")] {
         let call = |args: &str| {
             format!(
                 "x v => box_case {{{result}}} {{0}} (put x)
@@ -1278,10 +1279,10 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
                 "a : type\n\
                 l : a -o a -o a\n\
                 %data box : nat -> type where
-                  put : pi ({q} z : a). box 0
+                  put : ({q}z : a) -> box 0
                   skip : box 0"
             ),
-            &format!("pi ({q} x : a). a -o {result}"),
+            &format!("({q}x : a) -> a -o {result}"),
             &call(&format!("{field} v")),
             &format!("x v i t p y => l (l {expected} v) y"),
             Stage::Beta,
@@ -1302,9 +1303,9 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
         "a : type\n\
         merge : a -o a -o a\n\
         empty : a\n\
-        finish : pi (0 t : type). (a & a) -o (a -o a) -o a\n\
+        finish : (0 t : type) -> (a & a) -o (a -o a) -o a\n\
         %data box : nat -> type where
-          put : (a & a) -o (a -o a) -o pi (0 t : type). box 0
+          put : (a & a) -o (a -o a) -o (0 t : type) -> box 0
           skip : box 0",
         "a -o a -o a",
         &pack("y z"),
@@ -1337,7 +1338,7 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
                   left : {ty} -o box 0
                   right : {ty} -o box 0"
             ),
-            "(pi (1 i : nat). nat & (a -o a)) -o nat -o a -o a",
+            "((1 i : nat) -> nat & (a -o a)) -o nat -o a -o a",
             &call("left"),
             &format!("f n x => l ({field}) x"),
             stage,
@@ -1370,9 +1371,9 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
             &[Handler(&call(&format!("change ({field})")))],
         )
     };
-    let id = "id : pi (0 t : type). t -o t";
+    let id = "id : (0 t : type) -> t -o t";
     specialize(
-        "pack : pi (0 t : type). t -o a",
+        "pack : (0 t : type) -> t -o a",
         "a",
         "a",
         "pack a x",
@@ -1392,11 +1393,11 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
             id,
             ty,
             ty,
-            &format!("id (pi (0 u : type). u -o u) id {ty} x"),
+            &format!("id ((0 u : type) -> u -o u) id {ty} x"),
             stage,
         )?;
         // The quantified type itself may take a motive instead.
-        let poly = "pi (0 p : nat -> type). p 0 -o p 0";
+        let poly = "(0 p : nat -> type) -> p 0 -o p 0";
         specialize(
             &format!("{id}\npoly : {poly}"),
             ty,
@@ -1406,11 +1407,11 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
         )?;
         for (decl, value) in [
             (
-                "pick : pi (0 t : type) (1 x : a). t & a",
+                "pick : (0 t : type, 1 x : a) -> t & a",
                 format!("pick {ty} x"),
             ),
             (
-                "pick : pi (0 p : nat -> type) (1 x : a). p 0 & a",
+                "pick : (0 p : nat -> type, 1 x : a) -> p 0 & a",
                 format!("pick (i => {ty}) x"),
             ),
         ] {
@@ -1423,7 +1424,7 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
 
     // Read t past the next type binder and a motive. The projections
     // must still refer to distinct supplied arguments.
-    let nested = "pick : pi (0 t : type) (0 p : nat -> type) (0 u : type). u -o (t & p 0)";
+    let nested = "pick : (0 t : type, 0 p : nat -> type, 0 u : type) -> u -o (t & p 0)";
     specialize(
         nested,
         "nat",
@@ -1470,16 +1471,16 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
 fn definition_cases(input: &mut Batch) -> Result<(), String> {
     let prefix = "a : type\n\
         %data packet : nat -> type where
-          send : pi (0 i : nat). a -o a -o packet i
-          save : pi (0 i : nat). a -o a -o packet i\n\
-        l : pi (0 i : nat). a -o a -o a\n\
-        r : pi (0 i : nat). a -o a -o a";
+          send : (0 i : nat) -> a -o a -o packet i
+          save : (0 i : nat) -> a -o a -o packet i\n\
+        l : (0 i : nat) -> a -o a -o a\n\
+        r : (0 i : nat) -> a -o a -o a";
     definition_calls(input, prefix, false)?;
     let nested = format!(
         "{prefix}\n\
         %data pick : nat -> type where
-          begin : pi (0 i : nat). a -o a -o pick i
-          second : pi (0 i : nat). a -o a -o pick i"
+          begin : (0 i : nat) -> a -o a -o pick i
+          second : (0 i : nat) -> a -o a -o pick i"
     );
     definition_calls(input, &nested, true)?;
     weak_cases(input, prefix)
@@ -1496,7 +1497,7 @@ fn definition_calls(input: &mut Batch, prefix: &str, selected: bool) -> Result<(
     }
 
     let modules = Modules::default();
-    let ty = "pi (0 i : nat). a -o a -o packet i";
+    let ty = "(0 i : nat) -> a -o a -o packet i";
     let opaque = format!("{prefix}\nmake : {ty}");
     let closed = format!("{opaque}\n%synth certify : {ty}");
     let mut certificate = modules.statement(&closed, BUDGET)?;
@@ -1558,7 +1559,7 @@ fn definition_calls(input: &mut Batch, prefix: &str, selected: bool) -> Result<(
             "<j p q => send i (l j w p) q,j p q => send i q (l j w p)>",
         ),
     ] {
-        let goal = format!("%synth use : pi (0 i : nat). a -o a -o {answer}");
+        let goal = format!("%synth use : (0 i : nat) -> a -o a -o {answer}");
         let caller = format!("{opaque}\n{goal}");
         let (operator, subject) = if selected {
             nested
@@ -1749,7 +1750,7 @@ fn weak_leg(
 // produces a fresh use of the global before the waiting case can fire.
 fn weak_cases(input: &mut Batch, prefix: &str) -> Result<(), String> {
     let modules = Modules::default();
-    let ty = "pi (0 n : nat). a -o a -o packet n";
+    let ty = "(0 n : nat) -> a -o a -o packet n";
     let direct = format!("({ty}) -o");
     let higher = format!("(({ty}) -o ({ty})) ->");
     let mut trials = Vec::new();
@@ -1763,11 +1764,11 @@ fn weak_cases(input: &mut Batch, prefix: &str) -> Result<(), String> {
         let prefix = format!(
             "{prefix}\n\
             %data pack : nat -> type where
-              carry : pi (0 i : nat). {domain} a -o a -o pack i
-              stop : pi (0 i : nat). a -o a -o pack i\n\
+              carry : (0 i : nat) -> {domain} a -o a -o pack i
+              stop : (0 i : nat) -> a -o a -o pack i\n\
             make : {ty}"
         );
-        let goal = "%synth use : pi (0 i : nat). a -o a -o a -o a";
+        let goal = "%synth use : (0 i : nat) -> a -o a -o a -o a";
         let call = format!(
             "use = i x y w =>
               packet_caseDep (j b => a) {{i}}
@@ -1781,7 +1782,7 @@ fn weak_cases(input: &mut Batch, prefix: &str) -> Result<(), String> {
     // The same operator is used twice. z completes the inner method,
     // u is still pending outside the waiting subject. Both have type a.
     let signature = format!("{prefix}\nmake : {ty}");
-    let goal = "%synth use : pi (0 i : nat). a -o a -o a -o a -o a -o a";
+    let goal = "%synth use : (0 i : nat) -> a -o a -o a -o a -o a -o a";
     for (pending, result, arm) in [
         ("", "a -o packet j", "make n (l n p q)"),
         (
@@ -1858,7 +1859,7 @@ fn weak_cases(input: &mut Batch, prefix: &str) -> Result<(), String> {
 // The intermediate fields and the still-visible definition distinguish them.
 fn repeated_case(input: &mut Batch, prefix: &str, ty: &str) -> Result<(), String> {
     let modules = Modules::default();
-    let goal = "%synth use : pi (0 i : nat). a -o a -o a -o a";
+    let goal = "%synth use : (0 i : nat) -> a -o a -o a -o a";
     let caller = format!("{prefix}\n{goal}");
     let cert = format!("{prefix}\n%synth certify : {ty}");
     let outer = |index: &str, subject: &str| {
@@ -1942,12 +1943,22 @@ fn repeated_case(input: &mut Batch, prefix: &str, ty: &str) -> Result<(), String
 // A true subject-dependent predicate cannot use the projected event
 // path. Read the actual dispatch before projecting the named handler.
 fn named_cases(input: &mut Batch) -> Result<(), String> {
-    let live = "(1 x : tree i) (w y : tree i)";
-    let erased = "(0 x : tree i) (1 y : tree i)";
-    let hypothesis = "(0 x y : tree i) (0 hx : q i x). q i y -o";
+    let live = "1 x : tree i, y : tree i";
+    let erased = "0 x : tree i, 1 y : tree i";
+    let hypothesis = "(0 i : nat, 0 x y : tree i, 0 hx : q i x) -> q i y -o";
     for (rule, children, method, hidden) in [
-        ("caseDep", live, "(1 x : tree i) (w y : tree i).", false),
-        ("ind", live, "(0 x y : tree i). q i x -o q i y ->", false),
+        (
+            "caseDep",
+            live,
+            "(0 i : nat, 1 x : tree i, y : tree i) ->",
+            false,
+        ),
+        (
+            "ind",
+            live,
+            "(0 i : nat, 0 x y : tree i) -> q i x -o q i y ->",
+            false,
+        ),
         // The original child can be implicit. Its handler still
         // takes it explicitly, before the two hypotheses.
         ("ind", erased, hypothesis, false),
@@ -1955,13 +1966,13 @@ fn named_cases(input: &mut Batch) -> Result<(), String> {
     ] {
         let (ctor, open, closed) = if hidden {
             (
-                "{0 x : tree i} -> pi (1 y : tree i)".to_string(),
+                "{0 x : tree i} -> (1 y : tree i)".to_string(),
                 "(fork {i} {x} y)",
                 "(fork {0} {yes} no)",
             )
         } else {
             (
-                format!("pi {children}"),
+                format!("({children})"),
                 "(fork {i} x y)",
                 "(fork {0} yes no)",
             )
@@ -1972,15 +1983,15 @@ fn named_cases(input: &mut Batch) -> Result<(), String> {
             %data tree : nat -> type where
               yes : tree 0
               no : tree 0
-              fork : {{0 i : nat}} -> {ctor}. tree (add i 1)\n\
-            q : pi (0 i : nat) (0 x : tree i). type\n\
+              fork : {{0 i : nat}} -> {ctor} -> tree (add i 1)\n\
+            q : (0 i : nat, 0 x : tree i) -> type\n\
             atYes : q 0 yes\n\
             atNo : q 0 no\n\
-            combine : pi (0 i : nat) {method} q (add i 1) {open}"
+            combine : {method} q (add i 1) {open}"
         );
-        let scope = format!("pi (0 i : nat) {children}. ");
+        let scope = format!("(0 i : nat, {children}) -> ");
         for (binders, scope, index, subject) in [
-            ("i x => ", "pi (0 i : nat) (1 x : tree i). ", "i", "x"),
+            ("i x => ", "(0 i : nat, 1 x : tree i) -> ", "i", "x"),
             ("", "", "0", "yes"),
             ("", "", "1", closed),
             ("i x y => ", scope.as_str(), "add i 1", open),
@@ -2009,23 +2020,23 @@ fn named_cases(input: &mut Batch) -> Result<(), String> {
     for blue in [14, 23] {
         let at = |i, x| format!("q (tree_case {{nat}} {{{i}}} {x} <23,<{blue},n a b => 7>>)");
         let hypothesis = format!(
-            "(0 x y : tree i) (0 hx : {}). {} -o",
+            "(0 i : nat, 0 x y : tree i, 0 hx : {}) -> {} -o",
             at("i", "x"),
             at("i", "y")
         );
         for (rule, method) in [
             ("ind", hypothesis.as_str()),
-            ("caseDep", "(0 x : tree i) (1 y : tree i)."),
+            ("caseDep", "(0 i : nat, 0 x : tree i, 1 y : tree i) ->"),
         ] {
             let signature = format!(
                 "%data tree : nat -> type where
                   yes : tree 0
                   no : tree 0
-                  fork : {{0 i : nat}} -> {{0 x : tree i}} -> pi (1 y : tree i). tree (add i 1)\n\
+                  fork : {{0 i : nat}} -> {{0 x : tree i}} -> (1 y : tree i) -> tree (add i 1)\n\
                 q : nat -> type\n\
                 atYes : q 23\n\
                 atNo : q {blue}\n\
-                combine : pi (0 i : nat) {method} q 7"
+                combine : {method} q 7"
             );
             let fork = "{1} (fork {0} {yes} no)";
             let mut check = |target: &str, binders: &str, call: &str, kind: &str| {
@@ -2052,7 +2063,7 @@ fn named_cases(input: &mut Batch) -> Result<(), String> {
             if rule == "ind" {
                 check("q 7", "", fork, leaf)?;
                 check(
-                    "pi (0 i : nat) (0 x : tree i) (1 y : tree i). q 7",
+                    "(0 i : nat, 0 x : tree i, 1 y : tree i) -> q 7",
                     "i x y => ",
                     "{add i 1} (fork {i} {x} y)",
                     "tagged",
@@ -2064,7 +2075,7 @@ fn named_cases(input: &mut Batch) -> Result<(), String> {
                 // On an open branch the same swap fits both domains,
                 // but it charges the erased child and drops the live one.
                 check(
-                    "pi (0 i : nat) (0 x : tree i) (1 y : tree i). q 7",
+                    "(0 i : nat, 0 x : tree i, 1 y : tree i) -> q 7",
                     "i x y => ",
                     "{add i 1} (fork {i} {x} y)",
                     "tagged-unpaid",
@@ -2081,13 +2092,13 @@ fn named_cases(input: &mut Batch) -> Result<(), String> {
         "%data tree : nat -> type where
           leaf : tree 0
           fork : {0 i : nat} -> {0 x : tree (add i 1)} ->
-            pi (1 y : tree (add i 1)). tree (add i 2)\n\
+            (1 y : tree (add i 1)) -> tree (add i 2)\n\
         q : nat -> type\n\
         base : q 3\n\
-        combine : pi (0 i : nat) (0 x y : tree (add i 1))
-          (0 hx : q (tree_case {nat} {add i 1} x <3, n a b => 7>)).
+        combine : (0 i : nat, 0 x y : tree (add i 1),
+          0 hx : q (tree_case {nat} {add i 1} x <3, n a b => 7>)) ->
           q (tree_case {nat} {add i 1} y <3, n a b => 7>) -o q 7",
-        "pi (0 i : nat) (0 x : tree (add i 1)) (1 y : tree (add i 1)). q 7",
+        "(0 i : nat, 0 x : tree (add i 1), 1 y : tree (add i 1)) -> q 7",
         "use = i x y => tree_ind (j v => q (tree_case {nat} {j} v <3, n a b => 7>))
           {add i 2} (fork {i} {x} y) <base,combine>",
         "tagged-unpaid",
@@ -2110,7 +2121,7 @@ fn named_definition(input: &mut Batch) -> Result<(), String> {
         first : tree -o tree -o q 7\n\
         turn : tree -o tree -o q 7";
     let suffix = "later : tree -o tree -o q 8";
-    let goal = "%synth use : pi (1 x y : tree). q 7";
+    let goal = "%synth use : (1 x y : tree) -> q 7";
     let call = "use = x y => tree_caseDep
           (v => q (tree_case {nat} v <0,<a b => 7,<a b => 7,a b => 8>>>))
           (fork x y) <atLeaf,<first,<turn,later>>>";
@@ -2155,15 +2166,15 @@ fn direct_definition(input: &mut Batch) -> Result<(), String> {
     let modules = Modules::default();
     let header = "%data tree : nat -> type where
           leaf : tree 0
-          left : pi (0 i : nat) (1 x y : tree i). tree (add i 1)
-          right : pi (0 i : nat) (1 x y : tree i). tree (add i 1)\n\
-        p : pi (0 i : nat) (0 t : tree i). type";
-    let change = "pi (0 i : nat) (0 x y : tree i).
+          left : (0 i : nat, 1 x y : tree i) -> tree (add i 1)
+          right : (0 i : nat, 1 x y : tree i) -> tree (add i 1)\n\
+        p : (0 i : nat, 0 t : tree i) -> type";
+    let change = "(0 i : nat, 0 x y : tree i) ->
        p (add i 1) (left i y x) -o p (add i 1) (right i x y)";
     let methods = "base : p 0 leaf\n\
-        first : pi (0 i : nat) (1 x y : tree i). p (add i 1) (left i x y)\n\
-        second : pi (0 i : nat) (1 x y : tree i). p (add i 1) (right i x y)";
-    let goal = "%synth use : pi (0 i : nat) (1 x y : tree i). p (add i 1) (right i x y)";
+        first : (0 i : nat, 1 x y : tree i) -> p (add i 1) (left i x y)\n\
+        second : (0 i : nat, 1 x y : tree i) -> p (add i 1) (right i x y)";
+    let goal = "%synth use : (0 i : nat, 1 x y : tree i) -> p (add i 1) (right i x y)";
     let call = "use = i x y => tree_caseDep (j t => p j t)
           {add i 1} (right i x y) <base,<first,second>>";
     let prefix = format!("{header}\nturn : {change}\nother : {change}\n{methods}");
@@ -2199,7 +2210,7 @@ fn direct_definition(input: &mut Batch) -> Result<(), String> {
     assert!(modules.statement(&wrong, BUDGET).is_err());
     let opposite = format!(
         "{prefix}\n\
-        %synth use : pi (0 i : nat) (1 x y : tree i).
+        %synth use : (0 i : nat, 1 x y : tree i) ->
           p (add i 1) (right i y x)"
     );
     let mut changed = modules.statement(&opposite, BUDGET)?;
@@ -2223,7 +2234,7 @@ fn direct_chain(
     call: &str,
 ) -> Result<(), String> {
     let modules = Modules::default();
-    let reverse = "pi (0 i : nat) (0 x y : tree i) (w z : tree 0).
+    let reverse = "(0 i : nat, 0 x y : tree i, z : tree 0) ->
         p (add i 1) (left i x y) -o p (add i 1) (right i y x)";
     let signature = |back: &str, turn: &str, second: &str| {
         format!(
@@ -2304,10 +2315,10 @@ fn direct_applications(input: &mut Batch) -> Result<(), String> {
     let header = "%data tree : nat -> type where
           yes : tree 0
           no : tree 0
-          left : pi (0 i : nat) (1 x y : tree i). tree (add i 1)
-          right : pi (0 i : nat) (1 x y : tree i). tree (add i 1)\n\
-        p : pi (0 i : nat) (0 t : tree i). type";
-    let change = "pi (0 i : nat) (0 x y : tree i).
+          left : (0 i : nat, 1 x y : tree i) -> tree (add i 1)
+          right : (0 i : nat, 1 x y : tree i) -> tree (add i 1)\n\
+        p : (0 i : nat, 0 t : tree i) -> type";
+    let change = "(0 i : nat, 0 x y : tree i) ->
        p (add i 1) (left i y x) -o p (add i 1) (right i x y)";
     let methods = "<a,<b,<first,second>>>";
     let ind = |x: &str| format!("(tree_ind (j t => p j t) {{i}} {x} {methods})");
@@ -2319,7 +2330,7 @@ fn direct_applications(input: &mut Batch) -> Result<(), String> {
     for (rule, fields, body, goal, args, expected) in [
         (
             "caseDep",
-            "(1 x y : tree i).",
+            "(0 i : nat, 1 x y : tree i) ->",
             "i x y => turn i x y (first i y x)",
             "p 1 (right (add 0 0) yes no)",
             "tree_caseDep (j t => p j t) {1} (right (add 0 0) yes no)",
@@ -2327,9 +2338,9 @@ fn direct_applications(input: &mut Batch) -> Result<(), String> {
         ),
         (
             "ind",
-            "(0 x y : tree i). p i x -o p i y -o",
+            "(0 i : nat, 0 x y : tree i) -> p i x -o p i y -o",
             "i x y hx hy => turn i x y (first i y x hy hx)",
-            "pi (0 i : nat) (1 x y : tree i). p (add i 1) (right i x y)",
+            "(0 i : nat, 1 x y : tree i) -> p (add i 1) (right i x y)",
             "i x y => tree_ind (j t => p j t) {add i 1} (right i x y)",
             recursive.as_str(),
         ),
@@ -2340,8 +2351,8 @@ fn direct_applications(input: &mut Batch) -> Result<(), String> {
             other : {change}\n\
             a : p 0 yes\n\
             b : p 0 no\n\
-            first : pi (0 i : nat) {fields} p (add i 1) (left i x y)\n\
-            second : pi (0 i : nat) {fields} p (add i 1) (right i x y)"
+            first : {fields} p (add i 1) (left i x y)\n\
+            second : {fields} p (add i 1) (right i x y)"
         );
         let call = format!("use = {args} {methods}");
         let source = format!("{prefix}\n%synth use : {goal}");
@@ -2580,12 +2591,12 @@ fn resume_cases(input: &mut Batch) -> Result<(), String> {
         (Stage::Stalled, "nat -o ", "1 x : nat", "(op y)", "(op x)"),
         (
             Stage::Resume,
-            "pi (0 i : nat). ",
+            "(0 i : nat) -> ",
             "0 x : nat",
             "(add y 1)",
             "(add x 1)",
         ),
-        (Stage::Resume, "pi (0 t : type). ", "0 x : type", "y", "x"),
+        (Stage::Resume, "(0 t : type) -> ", "0 x : type", "y", "x"),
     ] {
         let call = |side: &str| {
             format!(
@@ -2608,7 +2619,7 @@ fn resume_cases(input: &mut Batch) -> Result<(), String> {
                   invoke : ({domain}box) -o {domain}call
                   skip : call"
             ),
-            &format!("pi ({param}). a"),
+            &format!("({param}) -> a"),
             &call("left"),
             &format!("x => l {result}"),
             stage,
@@ -2675,16 +2686,16 @@ fn handlers(input: &mut Batch) -> Result<(), String> {
 
     // Erased type arguments also perform an actual LF beta step.
     let typed = "a : type\n\
-        l : pi (0 t : type). a\n\
-        r : pi (0 t : type). a\n\
+        l : (0 t : type) -> a\n\
+        r : (0 t : type) -> a\n\
         %data box : type where
-          left : pi (0 t : type). box
-          right : pi (0 t : type). box";
+          left : (0 t : type) -> box
+          right : (0 t : type) -> box";
     let erased = |ctor: &str| format!("t => box_case {{a}} ({ctor} t) <u => l u, v => r v>");
     probe(
         input,
         typed,
-        "pi (0 t : type). a",
+        "(0 t : type) -> a",
         &erased("left"),
         "t => l t",
         Beta,
@@ -2694,9 +2705,9 @@ fn handlers(input: &mut Batch) -> Result<(), String> {
     // Two erased type fields alternate with two linear terms. Giving
     // either pair in the opposite order still produces checked evidence.
     let bundle = "a : type\n\
-        pack : pi (0 t : type) (1 x : a) (0 u : type). a -o a\n\
+        pack : (0 t : type, 1 x : a, 0 u : type) -> a -o a\n\
         %data bundle : type where
-          send : pi (0 t : type) (1 x : a) (0 u : type). a -o bundle
+          send : (0 t : type, 1 x : a, 0 u : type) -> a -o bundle
           stop : bundle\n\
         empty : a";
     let send = |args: &str| {
@@ -2705,7 +2716,7 @@ fn handlers(input: &mut Batch) -> Result<(), String> {
     probe(
         input,
         bundle,
-        "pi (0 t : type) (1 x : a) (0 u : type). a -o a",
+        "(0 t : type, 1 x : a, 0 u : type) -> a -o a",
         &send("t x u y"),
         "t x u y => pack t x u y",
         Beta,
@@ -2787,9 +2798,9 @@ fn handlers(input: &mut Batch) -> Result<(), String> {
         outer : a -o a\n\
         other : a -o a\n\
         %data parcel : nat -> type where
-          one : pi (0 i : nat). a -o a -o parcel (add i 2)
-          two : pi (0 i : nat). a -o a -o parcel (add i 2)
-          three : pi (0 i : nat). a -o a -o parcel (add i 2)";
+          one : (0 i : nat) -> a -o a -o parcel (add i 2)
+          two : (0 i : nat) -> a -o a -o parcel (add i 2)
+          three : (0 i : nat) -> a -o a -o parcel (add i 2)";
     let mixed = |ctor: &str, sibling: &str| {
         format!(
             "n x y w => parcel_caseDep (i b => a -o a)
@@ -2800,7 +2811,7 @@ fn handlers(input: &mut Batch) -> Result<(), String> {
     probe(
         input,
         parcel,
-        "pi (0 n : nat). a -o a -o a -o a",
+        "(0 n : nat) -> a -o a -o a -o a",
         &mixed("two", "outer"),
         "n x y w => r y x (outer w)",
         Prefix(3),
@@ -2817,7 +2828,7 @@ fn handlers(input: &mut Batch) -> Result<(), String> {
         "%data tree : nat -> type where
           leaf : tree 0
           bud : tree 0
-          fork : pi (0 i : nat) (1 l : tree i) (w r : tree i). tree (add i 1)",
+          fork : (0 i : nat, 1 l : tree i, r : tree i) -> tree (add i 1)",
         "tree (add 0 1)",
         "tree_ind (i b => tree i) {add 0 1} (fork 0 leaf bud)
           <bud, <leaf, i l r u v => fork i u v>>",
@@ -2880,8 +2891,8 @@ fn case_steps() -> Result<(), String> {
         )?;
     }
     let pack = "%data pack : type where
-          box : pi (0 a : type). a -o pack\n\
-        openBox : pi (0 a : type). a -o nat";
+          box : (0 a : type) -> a -o pack\n\
+        openBox : (0 a : type) -> a -o nat";
     probe(
         &mut input,
         pack,
@@ -2897,9 +2908,9 @@ fn case_steps() -> Result<(), String> {
     let parcel = "x : nat\n\
         y : nat\n\
         %data parcel : type where
-          seal : pi (0 r s : type). r -o nat -> nat -o parcel
+          seal : (0 r s : type) -> r -o nat -> nat -o parcel
           empty : parcel\n\
-        h : (pi (0 r s : type). r -o nat -> nat -o nat) & nat";
+        h : ((0 r s : type) -> r -o nat -> nat -o nat) & nat";
     probe(
         &mut input,
         parcel,
@@ -2915,7 +2926,7 @@ fn case_steps() -> Result<(), String> {
         ],
     )?;
     let packet = "%data packet : nat -> type where
-          send : pi (0 i : nat). (nat -o nat) -> (nat -o nat) -o packet (add i 1)
+          send : (0 i : nat) -> (nat -o nat) -> (nat -o nat) -o packet (add i 1)
           none : packet 0";
     let subject = "(send 1 (n => n) (m => m))";
     let handler = "<i f g => f (g 4), 0>";
@@ -2934,13 +2945,13 @@ fn case_steps() -> Result<(), String> {
     // erased binders, linear fields and arms are pairwise interchangeable
     // by type, so replay alone cannot detect these wrong steps.
     let open = "%data parcel : nat -> type where
-          send : pi (0 i : nat). nat -o nat -o parcel (add i 2)
-          save : pi (0 i : nat). nat -o nat -o parcel (add i 2)";
-    let handler = "pi (0 i : nat). nat -o nat -o nat";
+          send : (0 i : nat) -> nat -o nat -o parcel (add i 2)
+          save : (0 i : nat) -> nat -o nat -o parcel (add i 2)";
+    let handler = "(0 i : nat) -> nat -o nat -o nat";
     probe(
         &mut input,
         open,
-        &format!("pi (0 n m : nat). nat -o nat -o (({handler}) & ({handler})) -o nat"),
+        &format!("(0 n m : nat) -> nat -o nat -o (({handler}) & ({handler})) -o nat"),
         "n m x y h => parcel_case {nat} {add n (add 1 1)} (send n x y) h",
         "n m x y h => fst h n x y",
         Stage::Replay,
@@ -2953,7 +2964,7 @@ fn case_steps() -> Result<(), String> {
     probe(
         &mut input,
         &format!("combine : nat -o nat -o nat\n{open}"),
-        "pi (0 n : nat). nat -o nat -o nat",
+        "(0 n : nat) -> nat -o nat -o nat",
         "n x y => parcel_case {nat} {add n 2} (send n x y)
             <i a b => combine a b, i a b => combine b a>",
         "n x y => combine x y",
@@ -2965,10 +2976,10 @@ fn case_steps() -> Result<(), String> {
     probe(
         &mut input,
         "%data parcel : type where
-          seal : pi (0 t : type). t -o t -o parcel
+          seal : (0 t : type) -> t -o t -o parcel
           empty : parcel",
-        "pi (0 a : type) (1 x : a) (0 b : type) (1 y : a).
-            ((pi (0 t : type). t -o t -o b) & b) -o b",
+        "(0 a : type, 1 x : a, 0 b : type, 1 y : a) ->
+            (((0 t : type) -> t -o t -o b) & b) -o b",
         "a x b y h => parcel_case {b} (seal a x y) h",
         "a x b y h => fst h a x y",
         Stage::Replay,
@@ -2979,10 +2990,10 @@ fn case_steps() -> Result<(), String> {
     probe(
         &mut input,
         "%data parcel : nat -> type where
-          send : pi (0 q : nat -> type) (0 i : nat). q i -o q i -o parcel (add i 2)
+          send : (0 q : nat -> type, 0 i : nat) -> q i -o q i -o parcel (add i 2)
           stop : parcel 0",
-        "pi (0 p : nat -> type) (0 n : nat). p n -o p n -o
-            ((pi (0 q : nat -> type) (0 i : nat). q i -o q i -o p n) & p n) -o p n",
+        "(0 p : nat -> type, 0 n : nat) -> p n -o p n -o
+            (((0 q : nat -> type, 0 i : nat) -> q i -o q i -o p n) & p n) -o p n",
         "p n x y h => parcel_case {p n} {add n (add 1 1)} (send (j => p j) n x y) h",
         "p n x y h => fst h (j => p j) n x y",
         Stage::Replay,
@@ -2997,10 +3008,10 @@ fn case_steps() -> Result<(), String> {
         "%data point : nat -> nat -> type where
           origin : point 0 0\n\
         %data parcel : type where
-          send : pi (0 q : nat -> type) (0 i : nat). q i -o parcel
+          send : (0 q : nat -> type, 0 i : nat) -> q i -o parcel
           stop : parcel",
-        "pi (0 p : nat -> type) (0 n : nat). point n n -o p 0 -o
-            ((pi (0 q : nat -> type) (0 i : nat). q i -o p n) & p n) -o p n",
+        "(0 p : nat -> type, 0 n : nat) -> point n n -o p 0 -o
+            (((0 q : nat -> type, 0 i : nat) -> q i -o p n) & p n) -o p n",
         &format!("p n x y h => parcel_case {{p n}} (send (j => p j) n {field}) h"),
         &format!("p n x y h => fst h (j => p j) n {field}"),
         Stage::Replay,
@@ -3050,14 +3061,14 @@ fn case_steps() -> Result<(), String> {
     )?;
     // The method gets the constructor index before the surrounding
     // application supplies its live field. The projection must survive.
-    let arm = "pi (0 i : nat). p n -o (p n & p n)";
+    let arm = "(0 i : nat) -> p n -o (p n & p n)";
     probe(
         &mut input,
         "%data packet : nat -> type where
-          send : pi (0 i : nat). packet (add i 1)
-          alt : pi (0 i : nat). packet (add i 1)\n\
+          send : (0 i : nat) -> packet (add i 1)
+          alt : (0 i : nat) -> packet (add i 1)\n\
         p : nat -> type",
-        &format!("pi (0 n : nat). p n -o (({arm}) & ({arm})) -o p n"),
+        &format!("(0 n : nat) -> p n -o (({arm}) & ({arm})) -o p n"),
         "n x h => snd (packet_case {p n -o (p n & p n)} {add n 1} (send n) h x)",
         "n x h => snd (fst h n x)",
         Stage::Replay,
@@ -3070,14 +3081,14 @@ fn case_steps() -> Result<(), String> {
         %data marker : type where
           mark : marker\n\
         %data parcel : nat -> nat -> type where
-          send : pi (0 i j : nat) (0 t : type). t -o t -o parcel (add i 2) (mul j 3)
-          save : pi (0 i j : nat) (0 t : type). t -o t -o parcel (add i 2) (mul j 3)";
-    let arm = "pi (0 i j : nat) (0 t : type). t -o t -o p (add i 2) (mul j 3)";
+          send : (0 i j : nat, 0 t : type) -> t -o t -o parcel (add i 2) (mul j 3)
+          save : (0 i j : nat, 0 t : type) -> t -o t -o parcel (add i 2) (mul j 3)";
+    let arm = "(0 i j : nat, 0 t : type) -> t -o t -o p (add i 2) (mul j 3)";
     probe(
         &mut input,
         indexed,
         &format!(
-            "pi (0 a : type) (0 n m : nat). a -o a -o (({arm}) & ({arm})) -o p (add n 2) (mul m 3)"
+            "(0 a : type, 0 n m : nat) -> a -o a -o (({arm}) & ({arm})) -o p (add n 2) (mul m 3)"
         ),
         "a n m x y h => parcel_caseDep (i j ignored => p i j)
             {add n (add 1 1)} {mul m (add 1 2)} (save n m a x y) h",
@@ -3094,9 +3105,9 @@ fn case_steps() -> Result<(), String> {
     probe(
         &mut input,
         "%data tagged : nat -> type where
-          tag : pi (0 i : nat) (0 p : nat -> nat -> type). p i i -o tagged i",
-        "pi (0 q : nat -> nat -> type) (0 n : nat). q n n -o
-            (pi (0 i : nat) (0 p : nat -> nat -> type). p i i -o (q i n & q i n)) -o q n n",
+          tag : (0 i : nat, 0 p : nat -> nat -> type) -> p i i -o tagged i",
+        "(0 q : nat -> nat -> type, 0 n : nat) -> q n n -o
+            ((0 i : nat, 0 p : nat -> nat -> type) -> p i i -o (q i n & q i n)) -o q n n",
         "q n x h => fst (tagged_caseDep (i b => q i n & q i n) {n} (tag n (u v => q u v) x) h)",
         "q n x h => fst (h n (u v => q u v) x)",
         Stage::Demand,
@@ -3137,8 +3148,8 @@ fn case_steps() -> Result<(), String> {
     // each at its own instantiated pair of indices.
     let tree = "%data tree : nat -> nat -> type where
           leaf : tree 0 1
-          fork : pi (0 i j : nat) (1 l : tree (add i 2) j)
-            (0 k : nat) (w r : tree i (mul k j)). tree k (add i j)";
+          fork : (0 i j : nat, 1 l : tree (add i 2) j,
+            0 k : nat, r : tree i (mul k j)) -> tree k (add i j)";
     let fold = "tree_ind (i j t => tree i j)";
     let algebra = "<leaf, i j l k r u v => fork i j u k v>";
     let rhs = |index: &str| {
@@ -3153,7 +3164,7 @@ fn case_steps() -> Result<(), String> {
     probe(
         &mut input,
         tree,
-        "pi (0 m n a : nat). tree (add n 2) m -o tree n (mul (add a 2) m) ->
+        "(0 m n a : nat) -> tree (add n 2) m -o tree n (mul (add a 2) m) ->
             tree (add a 2) (add n m)",
         &format!("m n a x y => {fold} {{add a 2}} {{add n m}} (fork n m x (add a 2) y) {algebra}"),
         &rhs("mul (add a 2) m"),
@@ -3192,11 +3203,11 @@ fn case_steps() -> Result<(), String> {
         &format!(
             "{token}\n\
             %data parcel : nat -> type where
-              send : pi (0 i : nat). parcel i\n\
-            ack : pi (0 i : nat). token\n\
+              send : (0 i : nat) -> parcel i\n\
+            ack : (0 i : nat) -> token\n\
             g : nat & nat"
         ),
-        "pi (0 n : nat). (parcel (add n 2) & parcel (add n 2)) -o nat",
+        "(0 n : nat) -> (parcel (add n 2) & parcel (add n 2)) -o nat",
         &outer(index, "token_case {parcel (add n 2)} here h"),
         &outer(index, "fst h"),
         Stage::Demand,
@@ -3243,13 +3254,13 @@ fn case_steps() -> Result<(), String> {
     )?;
     // The open index converts without changing its spelling. Both
     // constructor alternatives consume the same two linear fields.
-    let arm = "pi (0 i : nat). nat -o nat -o nat";
+    let arm = "(0 i : nat) -> nat -o nat -o nat";
     let select =
         |value: &str| format!("n x y => parcel_ind (i b => nat) {{add n (add 1 1)}} ({value}) h");
     probe(
         &mut input,
         &format!("{open}\nh : ({arm}) & ({arm})"),
-        "pi (0 n : nat). nat -o nat -o nat",
+        "(0 n : nat) -> nat -o nat -o nat",
         &select("snd <send n x y, save n y x>"),
         "n x y => snd h n y x",
         Stage::Reached {

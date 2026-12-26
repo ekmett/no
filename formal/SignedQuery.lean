@@ -1,5 +1,6 @@
 import SignedSource
 import QueryRows
+import QueryMarks
 
 /- A scalar application exposes the LF goal arguments first, then the
    supplied preimage variables in first-occurrence order. The two
@@ -76,9 +77,9 @@ mutual
       infixes fuel low (.bin op false x y) rest
 end
 
-def fields (d : Declaration) : Option (Array Calc × Nat) := do
+private def arguments (d : Declaration) (tokens : List String) : Option (Array Calc × Nat) := do
   let mut names : Names := {}
-  let mut xs := d.fields
+  let mut xs := tokens
   let mut result := #[]
   for _ in d.sorts do
     let ((x,tail),next) ← term 256 xs names
@@ -87,6 +88,12 @@ def fields (d : Declaration) : Option (Array Calc × Nat) := do
     result := result.push x
   guard (xs = [";"])
   return (result,names.count)
+
+-- The existing expression parser reads every field after the marker
+-- pass has checked argument boundaries on the original tokens.
+def fields (d : Declaration) : Option (Array Calc × Nat) := do
+  let (tokens,_) ← QueryMarks.read d.sorts.size d.fields
+  arguments d tokens
 
 -- A source variable must precede the range used by generated arithmetic
 -- definitions. The name table stores only ordinals already allocated.
@@ -252,7 +259,9 @@ private theorem parser_bound (fuel : Nat) :
 -- another field can allocate new names but never invalidates earlier ones.
 private theorem fields_spec {d xs n} (ok : fields d = some (xs,n)) :
     xs.size = d.sorts.size ∧ ∀ x ∈ xs, Inside x n := by
-  unfold fields at ok
+  obtain ⟨⟨tokens,_⟩,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  change arguments d tokens = some (xs,n) at ok
+  unfold arguments at ok
   obtain ⟨⟨names,out,tail⟩,start,rest⟩ := Option.bind_eq_some_iff.mp ok
   simp [guard,Option.bind_eq_some_iff] at rest
   obtain ⟨_,rfl,rfl⟩ := rest
@@ -303,6 +312,7 @@ structure Application where
   equations : List Equation
   casts : Array Bool
   rows : List String
+  publicPositions : List Nat
 
 namespace Application
 
@@ -350,7 +360,14 @@ def ready (d : Application) : Bool :=
 def project (slots : Array Nat) : Nat × Bool × Calc → Option Equation :=
   fun (i,n,t) => do return Equation.mk i n (← t.remap slots)
 
-private def layout (d : Declaration) (fields : Array Calc) (count : Nat) :
+-- Repeated direct arguments select their first occurrence. Computed
+-- arguments have their own output slots, even when values coincide.
+def publicOrigins (d : Application) := d.publicPositions.mapM fun i => do
+  let arg ← d.args[i]?
+  guard (arg.value = none)
+  return arg.origin
+
+private def layout (d : Declaration) (fields : Array Calc) (count : Nat) (marks : List Nat) :
     Option Application := do
   let mut args : Array Arg := #[]
   let mut direct : Std.HashMap Nat (Nat × Bool) := {}
@@ -384,14 +401,15 @@ private def layout (d : Declaration) (fields : Array Calc) (count : Nat) :
       let (j,_) ← direct[i]?
       slots := slots.push j
   let eqs ← calculations.toList.mapM (project slots)
-  let result := Application.mk d args eqs (fields.map Calc.cast) (queryRows d.name count fields)
-  guard result.ready
+  let result := Application.mk d args eqs (fields.map Calc.cast) (queryRows d.name count fields) marks
+  guard (result.ready && result.publicOrigins.any fun ids => decide ids.Nodup)
   return result
 
 def parse (source : String) (allowAll : Bool := false) : Option Application := do
   let d ← declaration source allowAll
-  let (fields,n) ← Calc.fields d
-  layout d fields n
+  let (tokens,marks) ← QueryMarks.read d.sorts.size d.fields
+  let (fields,n) ← Calc.arguments d tokens
+  layout d fields n marks
 
 private theorem expr_ok {n t} (h : exprFits n t = true) : Expr.Scoped n t := by
   induction t <;> simp_all [exprFits,Expr.Scoped]
@@ -403,6 +421,22 @@ theorem wellScoped {d : Application} (ok : d.ready = true) : d.query.Scoped := b
   have hit := ok.1.1.2 x hx
   simpa [Option.any_eq_true,beq_iff_eq] using hit
 
+private theorem layout_ok {decl : Declaration} {xs n marks d}
+    (ok : layout decl xs n marks = some d) :
+    decl = d.family ∧ marks = d.publicPositions ∧ d.ready = true ∧
+    (∃ ids, d.publicOrigins = some ids ∧ ids.Nodup) ∧
+    d.rows = queryRows d.family.name n xs ∧ d.casts = xs.map Calc.cast := by
+  unfold layout at ok
+  obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp rest
+  obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp rest
+  obtain ⟨_,guarded,eq⟩ := Option.bind_eq_some_iff.mp rest
+  cases eq
+  simp only [guard,Bool.and_eq_true,Option.any_eq_true,decide_eq_true_eq] at guarded
+  split at guarded <;> try contradiction
+  rename_i h
+  exact ⟨rfl,rfl,h.1,h.2,rfl,rfl⟩
+
 -- The graph comparison uses the original fields, before preimage
 -- variables are relocated into the suffix of the record.
 theorem parsed {source allowAll d} (ok : parse source allowAll = some d) :
@@ -410,14 +444,35 @@ theorem parsed {source allowAll d} (ok : parse source allowAll = some d) :
     ∃ xs count, Calc.fields d.family = some (xs,count) ∧
       d.rows = queryRows d.family.name count xs ∧ d.casts = xs.map Calc.cast := by
   simp [parse,Option.bind_eq_some_iff] at ok
-  obtain ⟨family,read,fields,count,initial,built⟩ := ok
-  unfold layout at built
-  obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp built
-  obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp rest
-  obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp rest
-  obtain ⟨_,guarded,eq⟩ := Option.bind_eq_some_iff.mp rest
-  cases eq
-  exact ⟨read,by simpa [guard] using guarded,fields,count,initial,rfl,rfl⟩
+  obtain ⟨decl,read,tokens,marks,marked,xs,n,args,built⟩ := ok
+  obtain ⟨rfl,_,valid,_,rows,casts⟩ := layout_ok built
+  exact ⟨read,valid,xs,n,by rw [Calc.fields,marked]; exact args,rows,casts⟩
+
+theorem markings {source allowAll d} (ok : parse source allowAll = some d) :
+    (∃ tokens, QueryMarks.read d.arity d.family.fields = some (tokens,d.publicPositions)) ∧
+    d.publicPositions.Pairwise (· < ·) ∧
+    (∀ i ∈ d.publicPositions, i < d.arity) ∧
+    ∃ ids, d.publicOrigins = some ids ∧ ids.Nodup := by
+  simp [parse,Option.bind_eq_some_iff] at ok
+  obtain ⟨decl,_,tokens,marks,marked,xs,n,_,built⟩ := ok
+  obtain ⟨rfl,rfl,_,origins,_⟩ := layout_ok built
+  obtain ⟨_,sorted,range⟩ := QueryMarks.read_ok marked
+  exact ⟨⟨_,marked⟩,sorted,range,origins⟩
+
+theorem mark_count {source allowAll d} (ok : parse source allowAll = some d) :
+    d.publicPositions.length = d.family.fields.count "public" := by
+  obtain ⟨_,hit⟩ := (markings ok).1
+  exact QueryMarks.count hit
+
+#guard Id.run do
+  let src := "pair : int -> int -> type = x y => not (ne x y)\n%query pair "
+  let seen := fun args => (parse (src ++ args)).map Application.publicPositions
+  return seen "public X X" == some [0] && seen "X public X" == some [1] &&
+    seen "public _ public _" == some [0,1] &&
+    seen "public (X*X) public (X*X)" == some [0,1] &&
+    ["public X public X","public 1 Y","X public (-2)","public public X Y",
+     "X Y public","(public X) Y","(X*public Y) Z","X public"].all fun args =>
+      (seen args).isNone
 
 -- Successful field elaboration retains a visible prefix in the
 -- original declaration order. An explicit widening may strengthen a
@@ -677,7 +732,8 @@ private theorem positions {source allowAll d} (ok : parse source allowAll = some
       d.matchSort i = a.natural ∧ d.matchSort a.origin = a.natural) ∧
     ∀ i : Nat, d.casts[i]? = some true → d.family.sorts[i]? = some false := by
   simp [parse,Option.bind_eq_some_iff] at ok
-  obtain ⟨decl,_,xs,n,fields,built⟩ := ok
+  obtain ⟨decl,_,tokens,marks,marked,xs,n,args,built⟩ := ok
+  have fields : Calc.fields decl = some (xs,n) := by rw [Calc.fields,marked]; exact args
   unfold layout at built
   obtain ⟨⟨args,cs,direct,req,used⟩,start,rest⟩ := Option.bind_eq_some_iff.mp built
   dsimp only at rest
@@ -984,6 +1040,8 @@ theorem rejoin (d : Application) (a : Array Int) : d.shown a ++ d.hidden a = a :
 #print axioms rejoin
 #print axioms wellScoped
 #print axioms parsed
+#print axioms markings
+#print axioms mark_count
 #print axioms computed
 #print axioms visible
 end Application

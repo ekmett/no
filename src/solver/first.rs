@@ -31,17 +31,17 @@ impl Drop for Clock {
 }
 
 const LATE: &str = "p : nat -> type\n\
-    a : pi (0 x : nat) (0 h : nat). lt x 3 -> lt h 8 -> lt 48 (mul h h) -> p x\n\
+    a : (0 x : nat, 0 h : nat) -> lt x 3 -> lt h 8 -> lt 48 (mul h h) -> p x\n\
     %query p _";
 
 const HOLES: &str = "p : nat -> type\n\
-    c : pi (0 x : nat) (0 h : nat). lt x 24 -> lt h 48 ->
+    c : (0 x : nat, 0 h : nat) -> lt x 24 -> lt h 48 ->
       lt (mul x x) 1 -> p x\n\
     %query p _";
 
 const OVERLAPPING: &str = "p : nat -> type\n\
-    a : pi (0 x : nat) (0 h : nat). lt x 8 -> lt h 16 -> p x\n\
-    b : pi (0 x : nat) (0 h : nat). lt x 12 -> lt h 24 -> p x\n\
+    a : (0 x : nat, 0 h : nat) -> lt x 8 -> lt h 16 -> p x\n\
+    b : (0 x : nat, 0 h : nat) -> lt x 12 -> lt h 24 -> p x\n\
     %query p _";
 
 const SPARSE: &str = "p : int -> int -> type = x y =>
@@ -52,13 +52,13 @@ const SPARSE: &str = "p : int -> int -> type = x y =>
 const NO_HIT: &str = "p : nat -> type = x => lt x 512 & ne x x\n%query p _";
 
 fn aliases(n: usize) -> String {
-    let mut binders = String::from("(0 x : int) (0 y : int) (0 h0 : int)");
+    let mut binders = String::from("0 x y h0");
     let mut goals = String::from(
         "lt -1 x -> lt x 12 -> lt -1 h0 -> lt h0 16 ->
         not (ne (int_add x y) 3) -> ",
     );
     for i in 1..=n {
-        binders += &format!(" (0 h{i} : int)");
+        binders += &format!(" h{i}");
         let f = if i % 2 == 0 {
             format!("int_add h{} 3", i - 1)
         } else {
@@ -66,7 +66,7 @@ fn aliases(n: usize) -> String {
         };
         goals += &format!("not (ne ({f}) h{i}) -> ");
     }
-    format!("p : int -> type\nc : pi {binders}. {goals} lt 195 (int_mul h0 h0) -> p x\n%query p _")
+    format!("p : int -> type\nc : ({binders} : int) -> {goals} lt 195 (int_mul h0 h0) -> p x\n%query p _")
 }
 
 #[test]
@@ -126,8 +126,8 @@ fn private_coordinates() {
 }
 
 const APART: &str = "p : int -> type\n\
-    a : pi (0 h : nat). lt h 16 -> p (-5)\n\
-    b : pi (0 h : nat). lt h 24 -> p 100000000000000000000000000000000000000000000000000000\n\
+    a : (0 h : nat) -> lt h 16 -> p (-5)\n\
+    b : (0 h : nat) -> lt h 24 -> p 100000000000000000000000000000000000000000000000000000\n\
     %query p _";
 
 #[derive(Default)]
@@ -239,7 +239,7 @@ fn first_answer_cost() {
 const MIXED: &str = "p : nat -> type\n\
     a : p 0\n\
     b : p 0\n\
-    c : pi (0 x : nat) (0 h : nat). lt x 4 -> lt h 4 -> ne (mul x x) 4 -> lt h x -> p x\n\
+    c : (0 x : nat, 0 h : nat) -> lt x 4 -> lt h 4 -> ne (mul x x) 4 -> lt h x -> p x\n\
     %query p _";
 const PAIR: &str = "p : int -> nat -> type = x y =>
       lt -3 x & lt x 2 & lt y 4 & ne y 1\n\
