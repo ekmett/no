@@ -9787,6 +9787,30 @@ for the comparison with real policies. This covers public observations
 on one fixed statement. It excludes caller computation, total runtime,
 peak memory, operating-system failures and concrete hash security.
 
+[Series.audited](SeriesAudit.lean) fixes an ordered list of `r`
+[links](LinkedBatch.lean) on one finite ideal suite. A caller can
+request an LF proof, read the oracle and request an arithmetic proof
+only after the first reader accepts. [Series.Issued](SeriesCaller.lean)
+requires one eligible private input per link before the prelude, even
+for an unused suffix. The caller can adapt and stop. The private
+inputs and statement order stay fixed.
+
+[Series.pairwise](SeriesPrivacy.lean) compares two such lists.
+[Series.bytes](SeriesBytes.lean) exposes the nonce vector from
+independent writer tapes of possibly different lengths. For distinct
+nonces, [projection](SeriesProjection.lean) preserves the joint law
+of the suite and all files, up to uniform repetition. The proof
+retains repeated draws and charges them in the collision bound.
+[Series.point](SeriesConditional.lean) replaces one position at a time
+with every other plan’s tables still installed.
+
+[Privacy.disclosed](SeriesAudit.lean) includes each link’s public
+data and effective plan bytes. The [event bound](../SOUNDNESS.md#different-statements-on-one-suite)
+has numerator `2·(BatchRelease.error r Q N h + 3r·2^256)` over `2^512`.
+Here `Q` bounds prelude calls, `h` counts prior nonces and `N` includes
+[reader calls](GoldFinishCost.lean). The comparison is pairwise and
+does not require a byte simulator.
+
 [GoldEnvelope.emits_iff](GoldEmission.lean) characterizes emission
 after the selector and outside-point checks. With the public row
 limits, correct XOF lengths, a nonzero shift, a 32-byte nonce, the

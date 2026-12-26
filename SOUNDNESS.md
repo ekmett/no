@@ -1681,6 +1681,33 @@ prover observations, concrete hash security, OS randomness and
 equivalence to the full Rust prover remain outside the claim.
 **Use public data.**
 
+#### Different statements on one suite
+
+[Series.audited](formal/SeriesAudit.lean) compares two eligible private
+input lists for the same ordered list of `r` public padded statements.
+For example, a caller can check an LF proof that a ticket yields a
+receipt for the same station, then request an arithmetic proof that
+five seating blocks total 600 seats. The plans can have different
+table heights. Each writer gets an independent uniform byte tape sized
+for its effective plan. All writers, readers and caller queries share
+one sufficiently large finite ideal suite.
+
+Fix both lists before the prelude, including inputs for positions the
+caller may skip by stopping early. The caller can interleave queries
+and branch on files, refusals and verdicts. A refusal consumes the
+position. For any event on this transcript, including verifier traffic
+and the disclosed public statements, the probability difference is at most
+
+```
+2·(3r·2^254 / 2^512 + (r·(Qpre + Qpost + h + 3) + r·(r−1)/2) / 2^256)
+```
+
+Here `h` counts prior nonces. With at most `Qpre` prelude calls and
+`M` other caller queries afterwards, use `Qpost = M + r·23,212,055`
+including the readers. History-dependent input selection in the
+[one-plan theorem](#repeated-attempts-on-one-plan) remains restricted
+to repeated attempts on one statement.
+
 ### Plain proofs over several primes
 
 For a positive retained divisor cap `C`,

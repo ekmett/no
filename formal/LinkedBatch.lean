@@ -79,6 +79,22 @@ private theorem valid {fallback} (checked : Record.check c.P fallback = true)
 def attempt (choose : Policy B) (hash : Suite) (tape : Bytes) : Act B :=
   fun past => c.issue (choose past) hash tape
 
+-- Includes all refusal tapes. The canonical assignment depends only
+-- on the link and the fixed private input.
+theorem written {v : ByteArray} (fixed : c.ready v) :
+    ∃ xs, c.project v = some xs ∧ Record.check c.P xs = true ∧
+      ∀ hash (tape : Bytes), tape.length ≤ GoldPaddedStream.limit c.P →
+        c.issue v hash tape = GoldWriterBatch.release c.src.val hash xs tape := by
+  obtain ⟨xs,read,yes,done⟩ := c.writer fixed
+  have size := GoldValues.plan_size c.src.val.parsed
+  rw [c.src.property.1] at size
+  have spelling : String.fromUTF8? c.text.toUTF8 = some c.src.val.text :=
+    c.src.property.1.symm ▸ Utf8.roundtrip c.text
+  refine ⟨xs,read,yes,?_⟩
+  intro hash tape room
+  rw [done]
+  exact GoldProducer.padded hash size _ c.src.property.2 spelling yes room
+
 -- A real request never uses the fallback. The writer gets the canonical
 -- checked assignment and the equality includes every refusing tape.
 private theorem step (fallback : List Nat) (choose : Policy B) (hash : Suite)
@@ -86,13 +102,8 @@ private theorem step (fallback : List Nat) (choose : Policy B) (hash : Suite)
     {past : History B} (fixed : c.ready (choose past)) :
     attempt c choose hash tape past =
       GoldWriterBatch.raw c.src.val (input c fallback choose) hash tape past := by
-  obtain ⟨xs,read,yes,done⟩ := c.writer fixed
-  have size := GoldValues.plan_size c.src.val.parsed
-  rw [c.src.property.1] at size
-  have spelling : String.fromUTF8? c.text.toUTF8 = some c.src.val.text :=
-    c.src.property.1.symm ▸ Utf8.roundtrip c.text
-  simp only [attempt,done,GoldWriterBatch.raw,input,read,yes,if_true]
-  exact GoldProducer.padded hash size _ c.src.property.2 spelling yes room
+  obtain ⟨xs,read,yes,done⟩ := written c fixed
+  simpa only [attempt,GoldWriterBatch.raw,input,read,yes,if_true] using done hash tape room
 
 -- Require a checked input only at prefixes immediately preceding a
 -- release event. The event may be a refusal. Stops, reads and
@@ -199,7 +210,7 @@ abbrev Caller (B A : Type) := Prelude B → Client A
 def accepts (h : Suite) (file : Option Bytes) :=
   (file.map (c.read h)).getD false
 
-private theorem verdict {h : Suite} (xof : NativeJoint.Xof h) (file : Option Bytes) :
+theorem verdict {h : Suite} (xof : NativeJoint.Xof h) (file : Option Bytes) :
     (SimulationVerify.check c.src.val file).value h = accepts c h file := by
   cases file with
   | none => rfl
@@ -209,11 +220,11 @@ private theorem verdict {h : Suite} (xof : NativeJoint.Xof h) (file : Option Byt
       c.src.property.2,c.src.property.1]
     exact (GoldCRTReader.raw .padded (.inl rfl)).symm
 
-private def inspect (thenRun : Bool → Observer A) : Program Bool → Observer A
+def inspect (thenRun : Bool → Observer A) : Program Bool → Observer A
   | .done v => thenRun v
   | .ask q k => .ask q fun b => inspect thenRun (k b)
 
-private theorem inspect_eq (h : Suite) (first : Prelude B) (thenRun : Bool → Observer A)
+theorem inspect_eq (h : Suite) (first : Prelude B) (thenRun : Bool → Observer A)
     (prog : Program Bool) (past : List Event) (actions : List (Act B)) :
     play h first (inspect thenRun prog) past actions =
       let reads := (prog.run h).1.map Event.read
@@ -273,7 +284,7 @@ def released (events : List Event) : List (Option Bytes) :=
     | .read _ => none
     | .release f => some f
 
-private theorem read_only (es : List Entry) : released (es.map Event.read) = [] := by
+theorem read_only (es : List Entry) : released (es.map Event.read) = [] := by
   simp [released,List.filterMap_map,Function.comp_def]
 
 private theorem summary (h : Suite) (first : Prelude B)
@@ -486,6 +497,34 @@ private theorem transfer (first : ∃ v, c.ready v) {e : Nat}
 
 variable (r : Nat) (pre : Program B) (caller : Caller B A) (old : List Bytes)
 
+-- Select and enlarge one public station before choosing its inputs.
+theorem workspace {r : Nat} {pre : Program B} {post : BatchRows.After B A}
+    (f : BatchManifest.Profile r pre post) :
+    GoldShared.Eventually (fun support horizon =>
+      ∃ s : Space c.P, ∃ supply : GoldWriterSpace.Supply c.P,
+        s.support = support ∧ s.blocks = horizon ∧
+        SingleRelease.Allocated c.src.val s f.support f.W ∧
+        BatchRelease.Logs f s ∧ BatchRelease.Stable c.src.val s ∧
+        s.tapes = GoldWriterSpace.population c.src.val.limits supply) := by
+  obtain ⟨L,stable⟩ := SingleRelease.threshold c.src.val
+  obtain ⟨supply,base,ok,same,covered⟩ :=
+    GoldWriterSpace.prepare_global c.src.val (f.support ++ PublicSupport.addresses L) (max f.W L)
+  refine ⟨base.support,base.blocks,?_⟩
+  intro support horizon sub room
+  obtain ⟨s,raw,len,valid,fixed⟩ := GoldWriterExtension.enlarge ok same covered sub room
+  have logs := (BatchRelease.combine [] f valid (fun _ mem => List.mem_append_left _ mem)
+    (Nat.le_max_left ..)).1
+  have alloc : SingleRelease.Allocated c.src.val s f.support f.W :=
+    ⟨fun _ mem => valid.addresses (List.mem_append_left _ mem),
+      Nat.le_trans (Nat.le_max_left ..) valid.widths,valid.table,valid.balance,valid.included⟩
+  refine ⟨s,supply,raw,len,alloc,logs,?_,fixed⟩
+  intro p other source fuel d e eq
+  have width : L ≤ 32*s.blocks := by
+    have := Nat.le_trans (Nat.le_max_right ..) valid.widths
+    omega
+  exact stable p other source fuel d e (PublicSupport.of_width d.xof e.xof width
+    (fun g m hit => eq g m (valid.addresses (List.mem_append_right _ hit))))
+
 -- The shared support and horizon precede the choice of policy.
 -- Larger finite products keep their own exact suite populations.
 theorem bounded_allocated (first : ∃ v, c.ready v)
@@ -495,25 +534,12 @@ theorem bounded_allocated (first : ∃ v, c.ready v)
         SingleRelease.Allocated c.src.val s f.support f.W ∧
         BatchRelease.Logs f s ∧ BatchRelease.Stable c.src.val s ∧
         Privacy c s r pre caller (margin r f.Q f.N old.length)) := by
-  obtain ⟨L,stable⟩ := SingleRelease.threshold c.src.val
-  obtain ⟨supply,base,ok,same,covered⟩ :=
-    GoldWriterSpace.prepare_global c.src.val (f.support ++ PublicSupport.addresses L) (max f.W L)
-  refine ⟨base.support,base.blocks,?_⟩
+  obtain ⟨names,width,all⟩ := workspace c f
+  refine ⟨names,width,?_⟩
   intro support horizon sub room
-  obtain ⟨s,raw,len,valid,fixed⟩ := GoldWriterExtension.enlarge ok same covered sub room
-  have logs := (BatchRelease.combine old f valid (fun _ mem => List.mem_append_left _ mem)
-    (Nat.le_max_left ..)).1
-  have alloc : SingleRelease.Allocated c.src.val s f.support f.W :=
-    ⟨fun _ mem => valid.addresses (List.mem_append_left _ mem),
-      Nat.le_trans (Nat.le_max_left ..) valid.widths,valid.table,valid.balance,valid.included⟩
-  refine ⟨s,raw,len,alloc,logs,?_,transfer c first (fun _ pass =>
-    GoldWriterBatch.production old f valid fixed pass)⟩
-  intro p other source fuel d e eq
-  have width : L ≤ 32*s.blocks := by
-    have := Nat.le_trans (Nat.le_max_right ..) valid.widths
-    omega
-  exact stable p other source fuel d e (PublicSupport.of_width d.xof e.xof width
-    (fun g m hit => eq g m (valid.addresses (List.mem_append_right _ hit))))
+  obtain ⟨s,_,raw,len,alloc,logs,stable,fixed⟩ := all sub room
+  exact ⟨s,raw,len,alloc,logs,stable,transfer c first (fun _ pass =>
+    GoldWriterBatch.production old f alloc fixed pass)⟩
 
 theorem bounded (first : ∃ v, c.ready v)
     (f : BatchManifest.Profile r pre (BatchAdaptive.post (strategy c r caller))) :
@@ -544,7 +570,7 @@ def Calls : Client A → Nat → Nat → Prop
   | .attempt _, 0, _ => True
   | .attempt k, r+1, n => ∀ f ok, Calls (k f ok) r n
 
-private theorem inspect_count (h : Suite) (thenRun : Bool → Observer A)
+theorem inspect_count (h : Suite) (thenRun : Bool → Observer A)
     (prog : Program Bool) (fs : List (Option Bytes)) :
     (Program.run h (BatchAdaptive.compile (inspect thenRun prog) fs)).1.length =
       (prog.run h).1.length +
@@ -617,12 +643,14 @@ theorem audited (first : ∃ v, c.ready v) {Q N : Nat}
   exact ⟨s,raw,blocks,law⟩
 
 #print axioms paddedSource_eq
+#print axioms written
 #print axioms aligned
 #print axioms adapt
 #print axioms audit_eq
 #print axioms honest
 #print axioms simulated
 #print axioms margin_eq
+#print axioms workspace
 #print axioms bounded_allocated
 #print axioms bounded
 #print axioms adaptive

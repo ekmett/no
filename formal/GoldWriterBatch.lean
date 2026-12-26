@@ -116,7 +116,7 @@ def Correct (c : Source P) (h : Suite) : Event → Prop
   | .release none => True
   | .release (some b) => GoldCRTReader.verify h c.fuel .padded c.text b = true
 
-private theorem success {h : Suite} (law : NativeJoint.Xof h) {xs : List Nat} {t b : Bytes}
+theorem success {h : Suite} (law : NativeJoint.Xof h) {xs : List Nat} {t b : Bytes}
     (hit : release c h xs t = some b) : GoldCRTReader.verify h c.fuel .padded c.text b = true := by
   rw [release,GoldPaddedStream.exact,GoldPaddedWriter.prove_eq] at hit
   obtain ⟨⟨_,_⟩,made,rfl⟩ := Option.map_eq_some_iff.mp hit

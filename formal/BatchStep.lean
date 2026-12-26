@@ -26,26 +26,27 @@ theorem ideal_short {b : Bytes} {v : Slot} (hit : v ∈ ideal c s x b) {bs}
   obtain ⟨z,hz,rfl⟩ := List.mem_map.mp hit
   exact BatchModel.short _ _ z hz bs emitted
 
-def observeAt (c : Source P) (x : Tape) (b : Bytes) (others : List Overlay)
+def observeOn (c : Source P) (x : Tape) (b : Bytes) (h : NativeFri.Suite)
     (observe : RawPrivacy.Observer A) (slot : Slot) : RawPrivacy.Result A :=
   let p := c.start (x,b)
-  let q := {p with hash := BatchSuite.install P p.hash others}
+  let q := {p with hash := h}
   (slot.file,(observe slot.file).run (Instance.install q P slot.table).hash)
 
-theorem one (ok : Allocated c s a w) (hx : x ∈ s.suites) (inside : i.1 ∈ nonces)
-    (others : List Overlay) (obs : RawPrivacy.Observer A)
+theorem oneAt (ok : Allocated c s a w) (hx : x ∈ s.suites) (inside : i.1 ∈ nonces)
+    (h : NativeFri.Suite) (eq : ProtectedSuite.Agrees (hashes x) h) (lawful : NativeJoint.Xof h)
+    (obs : RawPrivacy.Observer A)
     (bound : RawPrivacy.Bounded
-      {(c.start (x,i.1)) with hash := BatchSuite.install P (hashes x) others} P obs n) :
+      {(c.start (x,i.1)) with hash := h} P obs n) :
     0 < (real c s x i).length ∧ 0 < (ideal c s x i.1).length ∧
     LateMask.Close 1 (cost n)
-      ((real c s x i).map (observeAt c x i.1 others obs))
-      ((ideal c s x i.1).map (observeAt c x i.1 others obs)) := by
+      ((real c s x i).map (observeOn c x i.1 h obs))
+      ((ideal c s x i.1).map (observeOn c x i.1 h obs)) := by
   let d := c.setup (x,i.1)
-  let e := BatchSuite.setup d others
+  let e : OrdinaryPrivacy.Setup {(c.start (x,i.1)) with hash := h} P :=
+    ⟨⟨c.parsed,c.supported,c.zero,c.limits⟩,d.nonce,lawful⟩
   have mem : (x,i.1) ∈ s.indices :=
     List.mem_flatMap.mpr ⟨x,hx,List.mem_map.mpr ⟨i.1,inside,rfl⟩⟩
-  have eq := BatchSuite.agrees P (c.start (x,i.1)).hash others
-  have law := OrdinaryPrivacy.bound e i.2 (RawPrivacy.compile {(c.start (x,i.1)) with hash := BatchSuite.install P (hashes x) others} P obs n) s.tapes (s.keys i.1)
+  have law := OrdinaryPrivacy.bound e i.2 (RawPrivacy.compile {(c.start (x,i.1)) with hash := h} P obs n) s.tapes (s.keys i.1)
     (SingleRelease.protected_uniform d e eq _ (ok.balance _ mem))
     (ok.table i.1 inside).1
     (SingleRelease.protected_covers d e eq _ _ _ (ok.included _ mem i.2))
@@ -55,7 +56,7 @@ theorem one (ok : Allocated c s a w) (hx : x ∈ s.suites) (inside : i.1 ∈ non
   unfold RawPrivacy.model at model
   erw [model] at law
   have realEq : RawPrivacy.released e i.2 obs s.tapes (s.keys i.1) =
-      (real c s x i).map (observeAt c x i.1 others obs) := by
+      (real c s x i).map (observeOn c x i.1 h obs) := by
     simp only [RawPrivacy.released,SingleRelease.protected_eq d e eq,real,List.map_flatMap,
       List.map_map,Function.comp_def]
     rfl
@@ -64,6 +65,21 @@ theorem one (ok : Allocated c s a w) (hx : x ∈ s.suites) (inside : i.1 ∈ non
     by simpa only [ideal,List.length_map] using law.2.1,?_⟩
   rw [ideal,List.map_map]
   exact law.2.2
+
+def observeAt (c : Source P) (x : Tape) (b : Bytes) (others : List Overlay)
+    (observe : RawPrivacy.Observer A) (slot : Slot) : RawPrivacy.Result A :=
+  observeOn c x b (BatchSuite.install P (hashes x) others) observe slot
+
+theorem one (ok : Allocated c s a w) (hx : x ∈ s.suites) (inside : i.1 ∈ nonces)
+    (others : List Overlay) (obs : RawPrivacy.Observer A)
+    (bound : RawPrivacy.Bounded
+      {(c.start (x,i.1)) with hash := BatchSuite.install P (hashes x) others} P obs n) :
+    0 < (real c s x i).length ∧ 0 < (ideal c s x i.1).length ∧
+    LateMask.Close 1 (cost n)
+      ((real c s x i).map (observeAt c x i.1 others obs))
+      ((ideal c s x i.1).map (observeAt c x i.1 others obs)) :=
+  oneAt ok hx inside _ (BatchSuite.agrees ..)
+    (BatchSuite.xof _ _ _ (NativeWorld.xof x)) obs bound
 
 theorem positive (ok : Allocated c s a w) (hx : x ∈ s.suites) (inside : i.1 ∈ nonces) :
     0 < (real c s x i).length ∧ 0 < (ideal c s x i.1).length := by
@@ -174,6 +190,7 @@ theorem conditional (ok : Allocated c s a w) (hx : x ∈ s.suites)
   rw [honest,simulated]
   exact close
 
+#print axioms oneAt
 #print axioms one
 #print axioms positive
 #print axioms focus

@@ -38,16 +38,16 @@ private theorem label {xs ys : List A} (h : xs.Perm (copiesOf m ys)) (f : A → 
     (xs.map f).Perm (copiesOf m (ys.map f)) := by
   simpa only [copiesOf,List.map_flatten,List.map_replicate] using h.map f
 
-private def withSlot (s : Space P) (v : Slot) :=
+def withSlot (s : Space P) (v : Slot) :=
   s.suites.map fun x => (v.1,install P (hashes x) [layer v])
 
-private def withSeed (s : Space P) (a : Seed) :=
+def withSeed (s : Space P) (a : Seed) :=
   s.suites.map fun x => (a,hashes x)
 
-private def fiber (s : Space P) (supply : Supply P) (b : Bytes) :=
+def fiber (s : Space P) (supply : Supply P) (b : Bytes) :=
   (seeds supply b).flatMap fun a => (tables s b).map fun t => (a,t.2)
 
-private theorem at_nonce (ok : Allocated c s extra blocks) (supply : Supply P)
+theorem at_nonce (ok : Allocated c s extra blocks) (supply : Supply P)
     {b : Bytes} (hb : b ∈ nonces) :
     ((fiber s supply b).flatMap (withSlot s)).Perm
       (copiesOf (tables s b).length ((seeds supply b).flatMap (withSeed s))) := by
@@ -126,6 +126,38 @@ private theorem successive (xs : List A) (r : Nat) :
 
 -- First average the tail with the head fixed. Then average the head
 -- with the exact tail seeds fixed. Only the order of sampling changes.
+theorem prepend_projection {xs : List Slot} {ys : List Seed}
+    (one : (xs.flatMap (withSlot s)).Perm (copiesOf m (ys.flatMap (withSeed s))))
+    {us : List (List Slot)} {vs : List (List Seed)} {k : Nat}
+    (full next : NativeFri.Suite → List Slot → NativeFri.Suite)
+    (cons : ∀ h t ts, next h (t::ts) = install P (full h ts) [layer t])
+    (ih : (us.flatMap fun ts => s.suites.map fun x =>
+      (ts.map Prod.fst,full (hashes x) ts)).Perm
+      (copiesOf k (vs.flatMap fun as => s.suites.map fun x => (as,hashes x)))) :
+    ((xs.flatMap fun t => us.map (t::·)).flatMap fun ts =>
+      s.suites.map fun x => (ts.map Prod.fst,next (hashes x) ts)).Perm
+      (copiesOf (k*m) ((ys.flatMap fun a => vs.map (a::·)).flatMap fun as =>
+        s.suites.map fun x => (as,hashes x))) := by
+  let joint := fun v : Slot => fun as : List Seed =>
+    s.suites.map fun x => (v.1::as,install P (hashes x) [layer v])
+  let plain := fun a : Seed => fun as : List Seed => given s (a::as)
+  rw [List.flatMap_assoc,List.flatMap_assoc]
+  apply (collect xs _ (fun v => vs.flatMap (joint v)) (m:=k) ?_).trans
+  · apply nested
+    apply (commute xs vs joint).trans
+    refine List.Perm.trans ?_ (repeat_same m (List.Perm.trans (commute ys vs plain).symm ?_))
+    · apply collect
+      intro as _
+      have h := label one (fun a => (a.1::as,a.2))
+      simpa only [joint,plain,given,withSlot,withSeed,List.map_flatMap,List.map_map,
+        Function.comp_def] using h
+    · simp only [List.flatMap_map,plain]
+      exact .refl _
+  · intro v _
+    have h := label ih (fun a => (v.1::a.1,install P a.2 [layer v]))
+    simpa only [joint,cons,given,List.flatMap_map,List.map_flatMap,List.map_map,
+      Function.comp_def,List.map_cons] using h
+
 private theorem many {xs : List Slot} {ys : List Seed}
     (one : (xs.flatMap (withSlot s)).Perm (copiesOf m (ys.flatMap (withSeed s))))
     (r : Nat) :
@@ -134,25 +166,9 @@ private theorem many {xs : List Slot} {ys : List Seed}
   | zero =>
     simp [times,BatchHybrid.product,shared,given,install,copiesOf]
   | succ r ih =>
-    let joint := fun v : Slot => fun us : List Seed =>
-      s.suites.map fun x => (v.1::us,install P (hashes x) [layer v])
-    let plain := fun a : Seed => fun us : List Seed => given s (a::us)
-    rw [successive,successive,List.flatMap_assoc,List.flatMap_assoc,Nat.pow_succ]
-    apply (collect xs _ (fun v => (times r ys).flatMap (joint v)) (m:=m^r) ?_).trans
-    · apply nested
-      apply (commute xs (times r ys) joint).trans
-      refine List.Perm.trans ?_ (repeat_same m (List.Perm.trans (commute ys (times r ys) plain).symm ?_))
-      · apply collect
-        intro us _
-        have h := label one (fun a => (a.1::us,a.2))
-        simpa only [joint,plain,given,withSlot,withSeed,List.map_flatMap,List.map_map,
-          Function.comp_def] using h
-      · simp only [List.flatMap_map,plain]
-        exact .refl _
-    · intro v _
-      have h := label ih (fun a => (v.1::a.1,install P a.2 [layer v]))
-      simpa only [joint,shared,given,List.flatMap_map,List.map_flatMap,List.map_map,
-        Function.comp_def,List.map_cons,install] using h
+    rw [successive,successive,Nat.pow_succ]
+    exact prepend_projection one (fun h ts => install P h (ts.map layer))
+      (fun h ts => install P h (ts.map layer)) (fun _ _ _ => rfl) ih
 
 theorem projection (ok : Allocated c s extra blocks) (supply : Supply P) (r : Nat) :
     ∃ m, 0 < m ∧ (s.suites.flatMap fun x =>
@@ -168,6 +184,8 @@ theorem projection (ok : Allocated c s extra blocks) (supply : Supply P) (r : Na
   exact repeat_same _ (MaskedView.swap (times r (population supply)) s.suites
     (fun ys x => (ys,hashes x)))
 
+#print axioms at_nonce
+#print axioms prepend_projection
 #print axioms projection
 end
 end No.GoldWriterBatch

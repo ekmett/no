@@ -125,7 +125,7 @@ theorem focus (c : Source P) (right : ∀ v ∈ rest, Sim v)
   rw [preEq,append]
   dsimp only
   rw [step,List.nil_append,produce,simulated _ _ _ _ _ _ right,choice,active]
-  simp only [response,BatchRows.observeAt,ProtectedOracle.Instance.install,bytes,same]
+  simp only [response,BatchRows.observeAt,BatchRows.observeOn,ProtectedOracle.Instance.install,bytes,same]
   rfl
 
 variable (f : BatchManifest.Profile r pre (post k))
