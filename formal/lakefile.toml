@@ -423,6 +423,7 @@ roots = [
   "PublicCheck",
   "MatrixCheck",
   "WireSplit",
+  "PublicClosure",
   "MerklePrefix",
   "NativeMerkle",
   "MerkleCalls",

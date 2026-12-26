@@ -7144,6 +7144,17 @@ repeated entries, and check any derived results against that record.
 The identity leaves all constraints, frame dimensions and mask
 requirements unchanged and makes no privacy claim.
 
+[PublicClosure.lean](PublicClosure.lean) propagates literals and distinct
+disclosed inputs through first-use definitions. Visibility depends only
+on the plan and original wire IDs. The evaluator rejects overflow and
+checks all fully public gates. `split` retains the original preparation,
+exact affine omissions and every nonpublic residual obligation, including
+comparisons and disequalities. A publicly computed product still needs
+a comparison with its stored word before reuse. With those bindings,
+`response` requires agreement only at the remaining callback addresses.
+The row order and count stay unchanged. `projected` and `rejected_count`
+separate a modular pass from acceptance over the integers.
+
 [JointOpening.uniform](JointOpening.lean) covers the same sumcheck path
 together with the complete [masked FRI view](MaskedView.lean).
 The first scheduled point is `u`. The trace and the sumcheck data
@@ -7666,6 +7677,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.PublicCheck.verify_iff, honest, required and sound](PublicCheck.lean) | The public field checker consumes one coefficient pair per round and requires accepted evidence for the combined terminal value. | [Conditional verifier](PublicOpening.lean) |
 | [No.MatrixCheck.verify_iff, required, complete and sound](MatrixCheck.lean) | Derive the unique matrix evaluation from the terminal scalar and check one token on the extended path. | [Byte matrix](PublicMatrix.lean) and [public packet](PublicCheck.lean) |
 | [No.WireSplit.splitKnown, restored, reply_iff and check](WireSplit.lean) | Specialize the three requests at known wire coordinates and restore the same masked reply. | [Reverse tape](WireOpening.lean) and [public packet](PublicCheck.lean) |
+| [No.PublicClosure.split, fixed_iff, independent and response](PublicClosure.lean) | Reuse public products bound to the same record and retain every private constraint and required word. | [Disclosure consumer](../proof/src/tape/disclosure.rs) |
 | [No.JointOpening.uniform, coefficients and encoded](JointOpening.lean) | Joint simulation of the masked FRI observations and one complete sumcheck path sharing the same reserve cells. | [Masked view](MaskedView.lean) and [public opening](PublicOpening.lean) |
 | [No.WireStream.basis, coefficients and provenance](WireStream.lean) | A checked physical reverse pass emits the exact affine offsets and private coefficients. Every active private input retires once by logical address, including aliased inputs and product cuts. | [Word coefficient comparison](../proof/src/field/wire_tests.rs) |
 | [No.WireStream.displacement and bytes](WireStream.lean) | The original declaration index locates the little-endian block. Evaluating only emitted blocks gives the dense reply on a disclosed record. | [Bridge](WireCases.lean) and [construction cost](../proof/bench/coefficients.rs) |
