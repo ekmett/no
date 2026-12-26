@@ -104,6 +104,16 @@ theorem issue_origin (hit : issue hash mode s graph tape = some proof) :
 
 -- Issuance for a symbolic relative plan certifies the actual submitted
 -- graph, including its checked caller and the exact projected record.
+private theorem issue_selected {path src : String} {input : ByteArray}
+    {t : LFRelativeRoute.Selection path src}
+    (raw : Original input src) (built : LFRelativeRoute.select path src = some t)
+    (hit : issue hash mode (.file path input) graph tape = some proof) :
+    ∃ dag full xs, Original graph dag ∧ GoldRelative.Projection dag full t xs := by
+  obtain ⟨_,_,_,_,_,_,_,_,_,⟨dag,bytes,_,source,_,chosen,_,_,cert⟩,_⟩ := issue_origin hit
+  cases Option.some.inj (source.1.2.symm.trans raw.1.2)
+  cases Option.some.inj (chosen.symm.trans built)
+  exact ⟨dag,_,_,bytes,cert⟩
+
 theorem issue_relative {path src : String} {input : ByteArray} {t : LFRelative.Target src path}
     (raw : Original input src) (built : LFRelativeRoute.select path src = some (.relative t))
     (hit : issue hash mode (.file path input) graph tape = some proof) :
@@ -111,12 +121,20 @@ theorem issue_relative {path src : String} {input : ByteArray} {t : LFRelative.T
       full = GoldValues.render xs ∧ Record.check t.tape xs = true ∧
       t.link t.text full (some dag) = true ∧ LFRelative.verify t.code dag = true ∧
       ∃ g, LFRelative.read t.s dag = some g ∧ t.read xs = some g.term ∧
-        LFRelative.Solution t g.term := by
-  obtain ⟨_,_,_,_,_,_,_,_,_,⟨dag,bytes,_,source,_,chosen,_,_,cert⟩,_⟩ := issue_origin hit
-  cases Option.some.inj (source.1.2.symm.trans raw.1.2)
-  cases Option.some.inj (chosen.symm.trans built)
-  exact ⟨dag,_,_,bytes,cert⟩
+        LFRelative.Solution t g.term :=
+  issue_selected raw built hit
 
+theorem issue_ground {path src : String} {input : ByteArray} {t : LFRelative.Ground.Target src path}
+    (raw : Original input src) (built : LFRelativeRoute.select path src = some (.ground t))
+    (hit : issue hash mode (.file path input) graph tape = some proof) :
+    ∃ dag full xs, Original graph dag ∧ t.record dag = some full ∧
+      full = GoldValues.render xs ∧ Record.check t.tape xs = true ∧
+      t.link t.text full (some dag) = true ∧ LFRelative.verify t.code dag = true ∧
+      ∃ g, LFRelative.read t.s dag = some g ∧ t.read xs = some g.term ∧
+        LFRelative.Ground.Solution t g.term :=
+  issue_selected raw built hit
+
+#print axioms issue_ground
 #print axioms issue_relative
 
 -- For a refined statement the same private graph also passes direct

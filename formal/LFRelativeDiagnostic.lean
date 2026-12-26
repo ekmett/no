@@ -25,7 +25,9 @@ def solve (path source : String) :
     else .error (.original .unsupported)
   | .ok (.legacy _) => .error (.original .legacy)
   | .ok (.relative t) =>
-    (LFRelativeSearch.answer t (by rw [select,inspected]; rfl)).mapError .original
+    (LFRelativeSearch.answer (.relative t) (by rw [select,inspected]; rfl)).mapError .original
+  | .ok (.ground t) =>
+    (LFRelativeSearch.answer (.ground t) (by rw [select,inspected]; rfl)).mapError .original
 
 def values (path source : String) : Except (Failure LFRelativeSearch.Failure) String :=
   (solve path source).map Solution.text

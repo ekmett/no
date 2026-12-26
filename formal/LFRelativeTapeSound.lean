@@ -53,6 +53,18 @@ private theorem checked_tail {a b : Plan} {ds ws : List Nat}
     · rw [gates,List.length_append]
       exact fun g mem i hit => Nat.lt_of_lt_of_le (fit.2 g mem i hit) (Nat.le_add_right ..)
 
+theorem Framed.checked {base : Nat} {source path : String} {b : Select.Tape}
+    (out : Framed base source path b) {n : Nat} {l : Select.Layout}
+    (built : Select.build n l = some b) (tag : base + 1 < 2^256)
+    (size : source.utf8ByteSize ≤ 262144) {ws : List Nat} :
+    Record.check out.tape ws = true ↔ Record.check b.plan ws = true := by
+  apply checked_tail (ds:=Tagged.frameData base source path) out.slots out.gates
+    (out.width.trans (Select.width built).symm) _ (Select.limits built).2.2
+  rw [Select.width built]
+  exact Tagged.frame_bound base tag size path
+
+#print axioms Framed.checked
+
 private theorem certified_branch {s : Source} {bs : List Branch} {fuel rest : Nat} {b : Branch}
     (hit : certifyAll s bs fuel = some rest) (mem : b ∈ bs) :
     ∃ n m, Call.certify s b n = some m := by
@@ -153,11 +165,9 @@ variable {source path dag full : String} (t : Target source path) {p : Pick} {ws
 theorem validSource : ValidSource t.s := LFRelative.validSource t.valid
 
 theorem checked :
-    Record.check t.tape ws = true ↔ Record.check t.block.plan ws = true := by
-  apply checked_tail (ds:=frameData source path) t.slots t.gates
-    (t.width.trans (Select.width t.built).symm) _ (Select.limits t.built).2.2
-  rw [Select.width t.built]
-  exact frame_bound t.size path
+    Record.check t.tape ws = true ↔ Record.check t.block.plan ws = true :=
+  Framed.checked (base:=3) (path:=path)
+    ⟨t.tape,t.text,t.slots,t.gates,t.width,t.rendered,t.decoded⟩ t.built (by decide) t.size
 
 private theorem certified_at {b : Branch} (atB : t.bs[p.branch]? = some b) :
     ∃ n m, Call.certify t.s b n = some m := by

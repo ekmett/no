@@ -18,13 +18,13 @@ theorem criterion :
       ∃ p, preflight source path = some p ∧ Horn.refute p.s := by
   rw [refuted_iff]
   constructor
-  · rintro ⟨old,p,ready,_,cert⟩
+  · rintro ⟨old,p,ready,_,_,cert⟩
     exact ⟨old,p,ready,cert⟩
   · rintro ⟨old,p,ready,cert⟩
     obtain ⟨_,safe,bad⟩ := Horn.certified cert
     have gone := Absence.target_none p.loaded p.parsed safe bad
     rw [target,ready,Option.bind_some] at gone
-    exact ⟨old,p,ready,gone,cert⟩
+    exact ⟨old,p,ready,gone,Absence.construct_none p safe bad,cert⟩
 
 theorem same_verdict :
     values path source = .error .refuted ↔ proof path source = .error .refuted :=
@@ -41,7 +41,7 @@ theorem sound (miss : solve path source = .error .refuted) :
   obtain ⟨_,safe,bad⟩ := Horn.certified cert
   have gone := Absence.target_none p.loaded p.parsed safe bad
   refine ⟨p,ready,validSource p.valid,?_,Absence.reject_file p.loaded p.parsed safe bad,
-    gone,LFRelativeRoute.unsupported_iff.mpr ⟨old,gone⟩⟩
+    gone,LFRelativeRoute.unsupported_iff.mpr ⟨old,gone,Absence.ground_none p.loaded p.parsed safe bad⟩⟩
   intro t
   cases hit : p.s.signature.check p.s.goal t with
   | none => rfl

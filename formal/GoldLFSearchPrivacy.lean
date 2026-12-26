@@ -1,9 +1,6 @@
-import GoldLFSearch
-import LFRelativeSearchSound
-import GoldLFAdmissionSound
+import GoldLFSearchSound
 import GoldLFAdaptive
 import SimulationBatchPrivacy
-import RefinedSourceSolveSound
 
 /- A request either supplies a graph or asks the deterministic public
    search for an assignment. Its choice is private. All attempts use
@@ -239,7 +236,7 @@ theorem source_case (ok : (prepare input none).isSome) :
           GoldRelative.plan_iff.mpr ⟨_,GoldSpine.decode_iff.mp decoded,_,s.selected,rfl⟩
         have built : GoldLFAdmission.compile (.file path raw) = some (.relative,s.t.text) := by
           rw [GoldLFAdmission.compile,plan,Option.map_some]
-        obtain ⟨r,selected,native⟩ := GoldRelative.admitted s.t .padded
+        obtain ⟨r,selected,native⟩ := GoldLFSearch.file_admitted s.t .padded
         exact ⟨⟨_,_,_,built,r,selected⟩,rfl,native,.inr rfl⟩
 
 theorem search_iff (h : Suite) : (prepare input none).isSome ↔

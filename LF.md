@@ -2325,6 +2325,47 @@ and `%synth use : receipt home`. Both `redeem ticket pass` and
 `redeem (i => ticket i) pass` work because either family applied to
 `home` gives `ticket home`. The records preserve the two expressions.
 
+#### Recovering a nested caller
+
+Here the baseline of an audit is erased. The two reading positions
+can still be filled independently, even when both use the same name.
+Save the record for a particular caller and recover its LF text.
+
+```sh
+d=$(mktemp -d)
+lean=formal/.lake/build/bin/no-lean
+cat > "$d/archive.no" <<'NO'
+reading : type
+report : type
+archive : type
+east : reading
+west : reading
+audit : (0 baseline : reading) -> reading -o report
+store : report -o archive
+%synth log : archive
+NO
+s="$d/archive.no"
+"$lean" --spine-proof "$s"
+echo 'log = store (audit east west)' > "$d/caller"
+target/release/no --compile-proof "$d/caller" "$s" > "$d/graph"
+"$lean" --spine-plan "$s" > "$d/plan"
+"$lean" --spine-values "$d/graph" "$s" > "$d/record"
+"$lean" --link-spine "$s" "$d/plan" "$d/record" "$d/graph"
+"$lean" --spine-proof "$d/record" "$s"
+```
+
+The source alone gives `log = store (audit east east)`. The link
+prints `accept spine link` and the last command recovers
+`log = store (audit east west)`. Change the first `east` in the
+caller to `west` and recompile the graph. The old record fails to link.
+
+For these [closed rule trees](formal/README.md#closed-rule-trees),
+producing a plan already establishes that a caller exists relative
+to the declarations. A Gold proof adds nothing to that existence
+claim. Use the linked record to identify the actual caller. The plan
+covers only trees up to the least possible height, subject to the
+public size and work limits.
+
 ### Checking a closed chain of definitions
 
 `no-lean --verify-closed SOURCE DAG` checks one final `%synth` goal and

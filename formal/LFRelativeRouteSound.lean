@@ -1,4 +1,5 @@
 import LFRelativeRoute
+import LFGroundLinkSound
 import ModuleApplications
 import LimbSuffix
 
@@ -64,6 +65,16 @@ theorem relative_source (t : LFRelative.Target source path) :
   obtain ⟨_,shape⟩ := t.bound
   rw [shape,SourceFrame.roundtrip]
 
+theorem ground_source (t : Ground.Target source path) :
+    Ground.SourceFrame.recover t.tape.slots = some (source,path.endsWith ".lno") := by
+  obtain ⟨_,shape⟩ := t.bound
+  rw [shape,Ground.SourceFrame.roundtrip]
+
+theorem ground_separated (t : Ground.Target source path) :
+    SourceFrame.recover t.tape.slots = none := by
+  obtain ⟨_,last,tag⟩ := Ground.SourceFrame.marker (ground_source t)
+  exact SourceFrame.foreign last (by omega)
+
 -- Equality of public texts also fixes the parsed signature, goal and
 -- candidate rows, even under a different spelling of the source path.
 theorem same_source {file other : String} (t : LFRelative.Target source path)
@@ -85,6 +96,34 @@ theorem same_source {file other : String} (t : LFRelative.Target source path)
   exact ⟨bytes,syntaxKind,(Except.ok.inj code).symm,
     (Option.some.inj parsed).symm,(Option.some.inj picked).symm⟩
 
+-- In particular the submitted proof cannot choose a different table
+-- of ground applications, even if the file has been renamed.
+theorem same_ground {file other : String} (t : Ground.Target source path)
+    (u : Ground.Target other file) (same : t.text = u.text) :
+    source = other ∧ path.endsWith ".lno" = file.endsWith ".lno" ∧
+      t.code = u.code ∧ t.s = u.s ∧ t.rs = u.rs ∧ t.g = u.g ∧
+      t.level = u.level ∧ t.ss = u.ss := by
+  have tape : t.tape = u.tape := Option.some.inj (t.decoded.symm.trans (same ▸ u.decoded))
+  have recovered := ground_source t
+  rw [tape,ground_source] at recovered
+  obtain ⟨bytes,syntaxKind⟩ := Prod.mk.inj (Option.some.inj recovered.symm)
+  have loaded : Literate.source path source = Literate.source file other := by
+    simp only [Literate.source,bytes,syntaxKind]
+  have code := Except.ok.inj (t.loaded.symm.trans (loaded.trans u.loaded))
+  have parsed := t.parsed
+  rw [code,u.parsed] at parsed
+  have decls := (Option.some.inj parsed).symm
+  have rules := t.extracted
+  rw [decls,u.extracted] at rules
+  obtain ⟨rs,goal⟩ := Prod.mk.inj (Option.some.inj rules.symm)
+  have levels := t.ranked
+  rw [decls,rs,u.ranked] at levels
+  have height := (Option.some.inj levels).symm
+  have forest := t.planted
+  rw [rs,goal,height,u.planted] at forest
+  exact ⟨bytes,syntaxKind,code,decls,rs,goal,height,(Option.some.inj forest).symm⟩
+
+#print axioms same_ground
 #print axioms same_source
 
 -- A matching plan can never change the source bytes, change how they
@@ -108,6 +147,34 @@ theorem identified {other file : String} (t : LFRelative.Target source path)
     obtain ⟨bytes,syntaxKind⟩ := Prod.mk.inj (Option.some.inj recovered)
     obtain ⟨previous,new⟩ := relative_iff.mp chosen
     exact ⟨bytes,syntaxKind,previous,u,new,eq⟩
+  | ground u =>
+    rw [Selection.tape,ground_separated] at recovered
+    contradiction
+
+-- The constructive target has its own syntax tags, so recovering
+-- the same bytes also recovers the same public choice of compiler.
+theorem ground_identified {other file : String} (t : Ground.Target source path)
+    (built : planFile file other = some t.text) :
+    other = source ∧ file.endsWith ".lno" = path.endsWith ".lno" ∧
+      ∃ u, select file other = some (.ground u) ∧ u.tape = t.tape := by
+  obtain ⟨s,chosen,same⟩ := Option.map_eq_some_iff.mp built
+  have eq : s.tape = t.tape :=
+    Option.some.inj (s.decoded.symm.trans (same ▸ t.decoded))
+  have recovered := ground_source t
+  rw [← eq] at recovered
+  cases s with
+  | legacy old =>
+    obtain ⟨_,last,large⟩ := ModuleTag.target_last old
+    rw [Selection.tape,Ground.SourceFrame.foreign last (by omega)] at recovered
+    contradiction
+  | relative u =>
+    have impossible := ground_separated t
+    rw [← eq,Selection.tape,relative_source] at impossible
+    contradiction
+  | ground u =>
+    rw [Selection.tape,ground_source] at recovered
+    obtain ⟨bytes,syntaxKind⟩ := Prod.mk.inj (Option.some.inj recovered)
+    exact ⟨bytes,syntaxKind,u,chosen,eq⟩
 
 theorem plan_separated {snap} (built : ModuleApplications.planText snap = some plan) :
     planFile path source ≠ some plan := by
@@ -125,7 +192,20 @@ theorem plan_separated {snap} (built : ModuleApplications.planText snap = some p
     have impossible := module_separated m
     rw [eq,relative_source] at impossible
     contradiction
+  | ground t =>
+    obtain ⟨m,_,same⟩ := Option.map_eq_some_iff.mp built
+    have eq : m.tape = t.tape :=
+      Option.some.inj (m.decoded.symm.trans (same ▸ t.decoded))
+    obtain ⟨_,shape⟩ := m.bound
+    have impossible : Ground.SourceFrame.recover m.tape.slots = none := by
+      apply Ground.SourceFrame.foreign (t:=1) _ (by decide)
+      simp [shape,List.getLast?_append]
+    rw [eq,ground_source] at impossible
+    contradiction
 
+#print axioms ground_source
+#print axioms ground_separated
+#print axioms ground_identified
 #print axioms relative_source
 #print axioms identified
 #print axioms plan_separated
@@ -142,7 +222,7 @@ theorem checked {s : Selection path source} (chosen : select path source = some 
     rw [(preserved old).2.2]
     simp [Applications.linkFile,Applications.linkText,Applications.Target.checkLink,
       old,Selection.text,Selection.tape,guard,Option.bind_eq_some_iff]
-  | relative t =>
+  | relative t | ground t =>
     rw [linkFile,chosen]
     exact t.link_iff
 
@@ -157,7 +237,7 @@ theorem linked (ok : linkFile path source plan record (some dag) = true) :
       rw [keep] at ok ⊢
       obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,hit⟩ := Applications.graph_readback ok
       exact hit
-    | relative t =>
+    | relative t | ground t =>
       rw [linkFile,chosen] at ok ⊢
       exact t.linked ok
 
@@ -178,7 +258,7 @@ theorem produced {full : String} (ok : valuesFile dag path source = some full) :
     cases Option.some.inj (same.symm.trans old)
     rw [(preserved old).2.2]
     exact (iff full).mpr parsed
-  | relative t =>
+  | relative t | ground t =>
     rw [linkFile,chosen]
     exact t.graph_record recorded
 

@@ -168,10 +168,18 @@ reader reports `inhabitation relative to the declared globals`. See
 for graph generation and separate graph attribution.
 
 The relative verdict alone does not imply that search is available.
-For a single file the [relative solver](../../formal/README.md#searching-a-relative-lf-plan)
-runs only when the ordinary planner found no plan and the relative
-planner succeeded. Ordinary plans such as [exchange](../../examples/exchange.no)
-still require a supplied graph.
+Ordinary plans such as [exchange](../../examples/exchange.no) still require
+a supplied graph. If the ordinary planner finds no plan, the
+[relative solver](../../formal/README.md#searching-a-relative-lf-plan)
+tries the symbolic plan first.
+
+If both planners decline a closed ground Horn problem, the
+[ground planner](../../formal/LFGroundTape.lean) can decide reachability
+from the declared facts and rules. A successful ground plan already
+[establishes inhabitation](../../formal/GoldRelativeSound.lean)
+(`ground_established`), so a Gold proof of existence is redundant in
+this fragment. Both proof modes still use the same verifier. A failed
+plan can reflect a resource limit.
 
 For a declaration-only signature split across siblings, import every
 module that declares a global directly in the entry file. For example,

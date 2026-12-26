@@ -2,6 +2,7 @@ import GoldRelative
 import GoldSpineProducer
 import GoldAdmissionSound
 import LFRelativeTapeSound
+import LFGroundLinkSound
 import LFRelativeRouteSound
 import LFRelativeLimits
 
@@ -18,12 +19,15 @@ variable {input : ByteArray} {path src text full dag : String} {t : Selection pa
 
 -- The kind of judgment is determined by the source compiler. It is
 -- fixed before sampling and cannot be weakened by a proof submission.
+def RelativeClaim (path src code : String) (s : LFRelative.Source) :=
+  Literate.source path src = .ok code ∧ LFRelative.Parsed code s ∧
+    LFRelative.ValidSource s ∧ ∃ term flow,
+      LFRelative.Derives s.signature term s.goal flow ∧ Usage.run flow [] = some []
+
 def Claim (input : ByteArray) : Selection path src → Prop
   | .legacy _ => GoldSpine.InhabitedSource input path
-  | .relative u =>
-    Literate.source path src = .ok u.code ∧ LFRelative.Parsed u.code u.s ∧
-      LFRelative.ValidSource u.s ∧ ∃ term flow,
-        LFRelative.Derives u.s.signature term u.s.goal flow ∧ Usage.run flow [] = some []
+  | .relative u => RelativeClaim path src u.code u.s
+  | .ground u => RelativeClaim path src u.code u.s
 
 def InhabitedSource (input : ByteArray) (path : String) :=
   ∃ src, Original input src ∧ ∃ t : Selection path src,
@@ -34,6 +38,7 @@ def Evidence : Selection path src → List Nat → Prop
   | .legacy u, xs => ∃ cells, Record.prepare u.program.tape xs = some cells ∧
       u.program.Valid (Record.values cells)
   | .relative u, xs => ∃ term, u.read xs = some term ∧ LFRelative.Solution u term
+  | .ground u, xs => ∃ term, u.read xs = some term ∧ LFRelative.Ground.Solution u term
 
 def Established (input : ByteArray) (path : String) :=
   ∃ src, Original input src ∧ ∃ t : Selection path src,
@@ -47,7 +52,7 @@ theorem inhabited (ok : Established input path) : InhabitedSource input path := 
     obtain ⟨cells,ready,valid⟩ := proof
     exact GoldSpine.Established.inhabited
       ⟨_,raw,u,legacy_iff.mp built,xs,cells,ready,checked,valid⟩
-  | relative u =>
+  | relative u | ground u =>
     obtain ⟨term,_,solution⟩ := proof
     obtain ⟨flow,typed,run⟩ := solution.checked
     exact ⟨u.loaded,LFRelative.parse_iff.mp u.parsed,u.validSource,term,flow,
@@ -76,7 +81,15 @@ theorem established_iff (raw : Original input src) (built : select path src = so
       obtain ⟨cells,bind,fit,_⟩ := Record.check_iff.mp pass
       have ready := Record.prepare_iff.mpr ⟨bind,fit⟩
       exact ⟨cells,ready,u.program.sound ready pass⟩
-    | relative u => exact u.extract pass
+    | relative u | ground u => exact u.extract pass
+
+-- Constructing a ground plan already entails existence. The separate
+-- graph writer below still has to attribute the submitted caller.
+theorem ground_established {u : LFRelative.Ground.Target src path}
+    (raw : Original input src) (built : select path src = some (.ground u)) :
+    Established input path ∧ Claim input (.ground u) := by
+  have yes := (established_iff raw built).mpr u.inhabited
+  exact ⟨yes,(fixed raw built).mp (inhabited yes)⟩
 
 theorem previous_claim (ok : GoldSpine.plan input path = some text) :
     (Established input path ↔ GoldSpine.Established input path) ∧
@@ -89,6 +102,7 @@ theorem previous_claim (ok : GoldSpine.plan input path = some text) :
 #print axioms inhabited
 #print axioms fixed
 #print axioms established_iff
+#print axioms ground_established
 #print axioms previous_claim
 
 def Projection (dag full : String) : Selection path src → List Nat → Prop
@@ -97,6 +111,10 @@ def Projection (dag full : String) : Selection path src → List Nat → Prop
     u.record dag = some full ∧ full = GoldValues.render xs ∧ Record.check u.tape xs = true ∧
     u.link u.text full (some dag) = true ∧ LFRelative.verify u.code dag = true ∧
     ∃ g, LFRelative.read u.s dag = some g ∧ u.read xs = some g.term ∧ LFRelative.Solution u g.term
+  | .ground u, xs =>
+    u.record dag = some full ∧ full = GoldValues.render xs ∧ Record.check u.tape xs = true ∧
+    u.link u.text full (some dag) = true ∧ LFRelative.verify u.code dag = true ∧
+    ∃ g, LFRelative.read u.s dag = some g ∧ u.read xs = some g.term ∧ LFRelative.Ground.Solution u g.term
 
 theorem projected (built : select path src = some t) (ok : t.record dag = some full) :
     ∃ xs, Projection dag full t xs := by
@@ -109,7 +127,7 @@ theorem projected (built : select path src = some t) (ok : t.record dag = some f
     obtain ⟨_,xs,cert⟩ := GoldSpine.projected values
     cases Option.some.inj (cert.built.symm.trans chosen)
     exact ⟨xs,cert⟩
-  | relative u =>
+  | relative u | ground u =>
     obtain ⟨g,xs,read,spelling,checked,caller,solution,verified⟩ := u.exact_record ok
     exact ⟨xs,ok,spelling,checked,u.graph_record ok,verified,g,read,caller,solution⟩
 
@@ -120,7 +138,7 @@ theorem Projection.checked (p : Projection dag full t xs) :
   | legacy u =>
     change GoldSpine.Projection dag full u xs at p
     exact ⟨p.parsed,p.checked⟩
-  | relative u =>
+  | relative u | ground u =>
     obtain ⟨_,rfl,checked,_⟩ := p
     have fit := (GoldWire.canonical u.decoded).1
     exact ⟨GoldValues.accepted fit.1 fit.2 u.decoded checked,checked⟩
@@ -135,18 +153,34 @@ theorem public_words (u : LFRelative.Target src path) :
   rw [u.slots]
   exact LFRelative.SourceFrame.roundtrip _ _ _
 
-theorem admitted (u : LFRelative.Target src path) (mode : GoldProtocol.Mode) :
-    ∃ r, GoldAdmission.select mode u.text = some r ∧ r.lowered = false := by
+theorem native_route {text : String} {tape : Record.Plan}
+    (decoded : TextRecord.decodePlan text = some tape)
+    (bounds : Compare.supported tape = true ∧ ProtectedSetup.Limits tape ∧ GoldTrial.cap tape = 0)
+    (mode : GoldProtocol.Mode) :
+    ∃ r, GoldAdmission.select mode text = some r ∧ r.lowered = false := by
   cases mode with
-  | plain => exact GoldAdmission.select_plain u.decoded
+  | plain => exact GoldAdmission.select_plain decoded
   | padded =>
-    have decoded := u.decoded
-    rw [u.rendered] at decoded
-    obtain ⟨ok,limits,cap⟩ :=
-      LFRelative.Select.admission u.built u.slots u.gates u.width decoded
-    exact GoldAdmission.select_zero u.decoded
+    obtain ⟨ok,limits,cap⟩ := bounds
+    exact GoldAdmission.select_zero decoded
       (Bool.and_eq_true_iff.mpr ⟨ok,decide_eq_true ⟨limits.native,limits.early⟩⟩) cap
 
+theorem relative_bounds (u : LFRelative.Target src path) :
+    Compare.supported u.tape = true ∧ ProtectedSetup.Limits u.tape ∧ GoldTrial.cap u.tape = 0 :=
+  LFRelative.Select.admission u.built u.slots u.gates u.width
+    (by rw [← u.rendered]; exact u.decoded)
+
+theorem admitted (u : LFRelative.Target src path) (mode : GoldProtocol.Mode) :
+    ∃ r, GoldAdmission.select mode u.text = some r ∧ r.lowered = false :=
+  native_route u.decoded (relative_bounds u) mode
+
+theorem ground_admitted (u : LFRelative.Ground.Target src path) (mode : GoldProtocol.Mode) :
+    ∃ r, GoldAdmission.select mode u.text = some r ∧ r.lowered = false :=
+  native_route u.decoded u.admission mode
+
+#print axioms relative_bounds
+#print axioms native_route
+#print axioms ground_admitted
 #print axioms public_words
 #print axioms admitted
 end No.GoldRelative

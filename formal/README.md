@@ -1211,7 +1211,7 @@ to the cycle. Both `--spine-proof SOURCE` and `--spine-values SOURCE` report
 `%synth` gives the proof `deny seed`.
 
 The [diagnostic](LFRelativeDiagnosticSound.lean) runs only after
-successful relative parsing and formation when neither planner produces
+successful relative parsing and formation when no planner produces
 a target. A [sparse agenda](LFRelativeAgenda.lean) proposes a marking
 from the declarations and the goal's outer binder types.
 [Validation](LFRelativeRefute.lean) checks the original types before
@@ -1269,11 +1269,11 @@ with populated families, giving a model with two stations.
 For a single file the [selector](LFRelativeRoute.lean) keeps any plan
 returned by `Applications.target`, including its projection and link
 checks. Only if that planner returns no target does it try the relative
-signature. A rejected graph or proof cannot change the route. On this
-second route the [public suffix](LFRelativeRouteSound.lean) recovers
+signature. A rejected graph or proof cannot change the route. For either
+relative plan the [public suffix](LFRelativeRouteSound.lean) recovers
 the exact source bytes and whether the file uses literate syntax.
 
-After introducing the goal's outer lambdas, each [branch](LFRelativeCatalog.lean)
+The application planner introduces the goal's outer lambdas. Each [branch](LFRelativeCatalog.lean)
 applies one declared object or `of_nat` to all its arguments. Operands
 can be locals, globals, primitives or a unary call `f x` on such names
 when its result type ignores its input. The planner can widen a
@@ -1332,6 +1332,42 @@ stops planning and leaves inhabitation open. The 256-bit plan must fit
 gives a zero cap for padded proofs independently of whether any
 assignment satisfies the plan.
 
+#### Closed rule trees
+
+If the application planner cannot build a target, Lean can still plan
+a [nested call](../LF.md#recovering-a-nested-caller). Every declaration
+must be a type name or an [object rule](LFGroundRules.lean) with
+nondependent arguments. The argument types, result and closed goal
+must each be a declared type name or `void`. An object with no arguments
+is a fact. The [typing proof](LFGroundRulesSound.lean) preserves argument
+order and grades, including erased arguments.
+
+[Productive heights](LFGroundLevels.lean) start at one for a fact.
+Applying a rule adds one to the maximum height of its children. A
+cycle alone cannot start a derivation. At the least possible goal
+height, the [site table](LFGroundForest.lean) includes every rule
+that fits the remaining height. A shorter branch can therefore take
+extra steps alongside a deeper sibling. Exclusive rules at one site
+share child positions by type and occurrence number. Repeated
+arguments of one rule always have independent positions.
+
+Each site receives exactly one [activation](LFGroundActive.lean),
+from its parent or from its own OFF choice. The root has a fixed
+request. These addresses are internal to the plan. The compiler
+charges one work unit per candidate rule plus its arity at each site
+against 32,768 × 256 units. Expansion stops at LF depth 256 or if
+the selector would exceed 4,096 wires or 16,384 read occurrences.
+The final plan must also fit the limits above. Failure leaves the
+question open.
+
+[Ground.Target.represented](LFGroundTapeSound.lean) covers exactly
+the trees within this height, without listing combinations of sibling
+choices. The [source solver](LFGroundLink.lean) picks the first viable
+rule in declaration order at each active site. The [graph link](LFGroundLinkSound.lean)
+checks a supplied graph and recovers its actual term. A closed plan
+already entails inhabitation relative to these assumptions, so Gold
+verification is redundant for existence here.
+
 #### Searching a relative LF plan
 
 The [receipt example](../LF.md#one-plan-for-both-receipt-proofs) can
@@ -1341,7 +1377,7 @@ public selection as a graph link. If the ordinary planner already
 selected a plan, as for [exchange](../examples/exchange.no), the
 writer still requires a graph.
 
-For each branch the [solver](LFExactSearch.lean) treats the choices
+For each application branch the [solver](LFExactSearch.lean) treats the choices
 as an exact cover. Each alternative covers its argument position and
 the linear inputs it reads. A solution covers every position and every
 linear input exactly once. In [the ledger](../examples/ledger.lno),

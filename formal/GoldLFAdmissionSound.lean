@@ -96,14 +96,21 @@ theorem claim_sound (s : Source) (mode : Mode) (obs : Observer) :
 
 -- The observer's arithmetic target for an admitted relative file is
 -- precisely its public tape, for either proof mode.
-theorem relative_statement {path src : String} {input : ByteArray}
-    {u : LFRelative.Target src path} (raw : GoldSpine.Original input src)
-    (built : LFRelativeRoute.select path src = some (.relative u)) (mode : Mode) :
+private theorem file_statement {path src : String} {input : ByteArray}
+    {u : LFRelativeRoute.Selection path src} (raw : GoldSpine.Original input src)
+    (built : LFRelativeRoute.select path src = some u) (mode : Mode)
+    (admitted : ∃ r, GoldAdmission.select mode u.text = some r ∧ r.lowered = false) :
     statement (.file path input) mode = some u.text := by
   have plan : GoldRelative.plan input path = some u.text :=
     GoldRelative.plan_iff.mpr ⟨_,raw,_,built,rfl⟩
-  obtain ⟨r,chosen,native⟩ := GoldRelative.admitted u mode
+  obtain ⟨r,chosen,native⟩ := admitted
   simp [statement,compile,plan,chosen,r.native native]
+
+theorem relative_statement {path src : String} {input : ByteArray}
+    {u : LFRelative.Target src path} (raw : GoldSpine.Original input src)
+    (built : LFRelativeRoute.select path src = some (.relative u)) (mode : Mode) :
+    statement (.file path input) mode = some u.text :=
+  file_statement raw built mode (GoldRelative.admitted u mode)
 
 theorem relative_reports {path src : String} {input : ByteArray}
     {u : LFRelative.Target src path} (raw : GoldSpine.Original input src)
@@ -115,6 +122,24 @@ theorem relative_reports {path src : String} {input : ByteArray}
   simpa only [monitor,relative_statement raw built,Holds,GoldRelative.fixed raw built]
     using claim_sound (.file path input) mode obs
 
+theorem ground_statement {path src : String} {input : ByteArray}
+    {u : LFRelative.Ground.Target src path} (raw : GoldSpine.Original input src)
+    (built : LFRelativeRoute.select path src = some (.ground u)) (mode : Mode) :
+    statement (.file path input) mode = some u.text :=
+  file_statement raw built mode (GoldRelative.ground_admitted u mode)
+
+theorem ground_reports {path src : String} {input : ByteArray}
+    {u : LFRelative.Ground.Target src path} (raw : GoldSpine.Original input src)
+    (built : LFRelativeRoute.select path src = some (.ground u)) (mode : Mode) (obs : Observer) :
+    GoldSpine.ObserverBound (GoldSpine.monitorPlan (some u.text) mode obs) (fun ω =>
+      ∃ b ∈ obs.value (hashes ω), ∃ c reader,
+        prepare (hashes ω) 256 mode (.file path input) = .ok (c,reader) ∧
+        reader.run b = true ∧ ¬ (c = .relative ∧ GoldRelative.Claim input (.ground u))) := by
+  simpa only [monitor,ground_statement raw built,Holds,GoldRelative.fixed raw built]
+    using claim_sound (.file path input) mode obs
+
+#print axioms ground_statement
+#print axioms ground_reports
 #print axioms relative_statement
 #print axioms relative_reports
 

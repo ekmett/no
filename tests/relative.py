@@ -334,6 +334,73 @@ deny : a -o void
     witnessed("coin : nat\ninfer : nat -o (0 a : type. a)\n" + goal, "infer coin")
     witnessed("%synth use : nat\n", "0")
 
+    # The old catalog cannot supply a binary call as an operand.
+    # Both occurrences of tag have independent choices, even though
+    # they have the same type and may name the very same fact.
+    ground = """tag : type
+bundle : type
+wrap : tag -o tag
+pair : tag -o tag -o bundle
+swap : {0 x : tag} -> {w y : tag} -> bundle
+finish : bundle -o void
+low : tag
+high : tag
+%synth use : void
+"""
+    source.write_text(ground)
+    plan = root / "ground.plan"
+    plan.write_text(run(lean, "--spine-plan", source))
+    callers = {}
+    for head in ("pair", "swap"):
+        for left in ("low", "high"):
+            for right in ("low", "high"):
+                # The second head has erased and unrestricted implicit
+                # operands. Readback must restore both pairs of braces.
+                args = f"{left} {right}" if head == "pair" else f"{{{left}}} {{{right}}}"
+                graph = compile_graph(ground, f"finish ({head} {args})")
+                row = run(lean, "--spine-values", dag, source)
+                assert row not in callers
+                callers[row] = graph
+                term.write_text(row)
+                run(lean, "--link-spine", source, plan, term, dag)
+                term.write_text(run(lean, "--spine-proof", term, source))
+                assert run(check, "--compile-proof", term, source) == graph
+    first = run(lean, "--spine-values", source)
+    assert callers[first] == compile_graph(ground, "finish (pair low low)")
+    term.write_text(run(lean, "--spine-proof", source))
+    assert run(check, "--compile-proof", term, source) == callers[first]
+    compile_graph(ground, "finish (pair low high)")
+    term.write_text(first)
+    run(lean, "--link-spine", source, plan, term, dag, reject=True)
+
+    # The extra wrap is valid LF, but exceeds the least derivation
+    # height. The writer must not substitute the default caller.
+    compile_graph(ground, "finish (pair (wrap low) high)")
+    run(lean, "--spine-values", dag, source, reject=True)
+    term.write_text("$values\n")
+    run(lean, "--spine-proof", term, source, reject=True)
+
+    # The repeated name fits once in the graph. Printing all 64
+    # occurrences would exceed the 256 KiB limit, even though the
+    # default caller for the same plan is short enough to print.
+    long_name = "s" * 4096
+    wide = ("a : type\nb : type\nshort : a\n" + long_name + " : a\n"
+            "combine : " + "a -o " * 64 + "b\nfinish : b -o void\n" + goal)
+    compile_graph(wide, "finish (combine" + (" " + long_name) * 64 + ")")
+    plan.write_text(run(lean, "--spine-plan", source))
+    term.write_text(run(lean, "--spine-values", dag, source))
+    run(lean, "--link-spine", source, plan, term, dag)
+    assert run(lean, "--spine-proof", source)
+    assert "cannot be displayed" in run(lean, "--spine-proof", term, source, reject=True)
+
+    # All links exist, but no caller within the depth limit reaches
+    # the final family. Resource refusal cannot certify absence.
+    tower = "t0 : type\nseed : t0\n"
+    tower += "".join(f"t{i+1} : type\nf{i} : t{i} -o t{i+1}\n" for i in range(256))
+    source.write_text(tower + "finish : t256 -o void\n" + goal)
+    for cmd in search:
+        assert absent not in run(lean, cmd, source, reject=True)
+
     # Keep the graph-only plan when the existing compiler accepts it.
     legacy = "a : type\nb : type\njoin : a -o a -o b\n%synth use : a -o a -o b\n"
     compile_graph(legacy, "x y => join y x")

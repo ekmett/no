@@ -1,5 +1,6 @@
 import GoldLFAdmission
 import LFRelativeTapeSound
+import LFGroundTapeSound
 import LFRelativeAbsence
 
 /- An empty-family certificate excludes even a typed caller whose linear
@@ -92,6 +93,33 @@ theorem target_none (loaded : Literate.source path source = .ok code)
     obtain ⟨_,_,checked⟩ := target_checked built
     exact False.elim (reject_check safe bad checked)
 
+theorem construct_none (p : Preflight source path)
+    (safe : ∀ d ∈ p.s.decls, safeType mark d.ty) (bad : forbidden mark p.s.goal) :
+    p.construct = none := by
+  cases built : p.construct with
+  | none => rfl
+  | some t =>
+    have code := Except.ok.inj (t.loaded.symm.trans p.loaded)
+    have same := t.parsed
+    rw [code,p.parsed] at same
+    obtain ⟨_,_,checked⟩ := t.possible
+    rw [← Option.some.inj same] at checked
+    exact False.elim (reject_check safe bad checked)
+
+theorem ground_none (loaded : Literate.source path source = .ok code)
+    (parsed : parse code = some s)
+    (safe : ∀ d ∈ s.decls, safeType mark d.ty) (bad : forbidden mark s.goal) :
+    Ground.target source path = none := by
+  unfold Ground.target
+  cases preflight source path with
+  | none => rfl
+  | some p =>
+    cases Except.ok.inj (p.loaded.symm.trans loaded)
+    cases Option.some.inj (p.parsed.symm.trans parsed)
+    exact construct_none p safe bad
+
+#print axioms construct_none
+#print axioms ground_none
 #print axioms no_opening
 #print axioms target_none
 end Absence
@@ -113,7 +141,8 @@ theorem relative_absence {source path code : String} {s : LFRelative.Source}
     compile (.file path input) = none ∧
     (∀ mode hash proof, read (.file path input) mode hash proof = false) ∧
     ∀ hash mode graph tape, issue hash mode (.file path input) graph tape = none := by
-  have missed := LFRelativeRoute.unsupported_iff.mpr ⟨legacy,target_none loaded parsed safe bad⟩
+  have missed := LFRelativeRoute.unsupported_iff.mpr
+    ⟨legacy,target_none loaded parsed safe bad,ground_none loaded parsed safe bad⟩
   have failed : compile (.file path input) = none := by
     simp [compile,GoldRelative.plan,GoldSpine.decode_iff.mpr raw,LFRelativeRoute.planFile,missed]
   refine ⟨failed,fun mode hash proof => ?_,fun hash mode graph tape => ?_⟩

@@ -126,12 +126,38 @@ section Relative
 variable {path src : String} {bytes : ByteArray} (raw : GoldSpine.Original bytes src)
     (s : LFRelativeSearch.Solution path src)
 
+-- Both file targets retain the original byte frame and use native
+-- admission. Only their syntax tags and application evidence differ.
+theorem file_bounds (t : LFRelativeSearch.Target src path) :
+    Compare.supported t.tape = true ∧ ProtectedSetup.Limits t.tape ∧
+      GoldTrial.cap t.tape = 0 := by
+  cases t with
+  | relative u => exact GoldRelative.relative_bounds u
+  | ground u => exact u.admission
+
+theorem file_admitted (t : LFRelativeSearch.Target src path) (mode : Mode) :
+    ∃ r, GoldAdmission.select mode t.text = some r ∧ r.lowered = false :=
+  GoldRelative.native_route t.decoded (file_bounds t) mode
+
+def fileFrame : LFRelativeSearch.Target src path → Record.Slots → Option (String × Bool)
+  | .relative _ => LFRelative.SourceFrame.recover
+  | .ground _ => LFRelative.Ground.SourceFrame.recover
+
+theorem recovered (t : LFRelativeSearch.Target src path) :
+    fileFrame t t.tape.slots = some (src,path.endsWith ".lno") := by
+  cases t with
+  | relative u => exact LFRelativeRoute.relative_source u
+  | ground u => exact LFRelativeRoute.ground_source u
+
+#print axioms file_bounds
+#print axioms file_admitted
+#print axioms recovered
 include raw
 
 theorem relative_native (hash : Suite) (mode : Mode) :
     writer hash mode (.file path bytes) =
       GoldWriterInput.prepare hash 256 mode s.t.text.toUTF8 (GoldValues.encode s.words) := by
-  obtain ⟨_,selected,orig⟩ := GoldRelative.admitted s.t mode
+  obtain ⟨_,selected,orig⟩ := file_admitted s.t mode
   rw [relative_writer_eq hash mode raw s.chosen]
   exact GoldAdmission.writer_native (GoldWire.canonical s.t.decoded).1 selected orig hash 256 _
 
@@ -152,19 +178,19 @@ theorem relative_same_job {graph : ByteArray}
 theorem relative_meaning :
     GoldLFAdmission.compile (.file path bytes) = some (.relative,s.t.text) ∧
     GoldLFAdmission.Holds (.file path bytes) .relative ∧
-    LFRelative.SourceFrame.recover s.t.tape.slots = some (src,path.endsWith ".lno") ∧
+    fileFrame s.t s.t.tape.slots = some (src,path.endsWith ".lno") ∧
     GoldWriterInput.parse s.t.text.toUTF8 (GoldValues.encode s.words) = .ok (s.t.text,s.words) ∧
-    ∃ e, s.t.read s.words = some e ∧ LFRelative.Solution s.t e := by
+    ∃ e, s.t.read s.words = some e ∧ s.t.Solution e := by
   have plan : GoldRelative.plan bytes path = some s.t.text :=
     GoldRelative.plan_iff.mpr ⟨_,raw,_,s.selected,rfl⟩
   have ok := (GoldRelative.established_iff raw s.selected).mpr ⟨_,s.checked⟩
   exact ⟨by rw [GoldLFAdmission.compile,plan]; rfl,
-    ⟨rfl,GoldRelative.inhabited ok⟩,GoldRelative.public_words s.t,s.parsed,s.t.extract s.checked⟩
+    ⟨rfl,GoldRelative.inhabited ok⟩,recovered s.t,s.parsed,s.t.extract s.checked⟩
 
 theorem relative_reader (hash : Suite) (mode : Mode) :
     GoldLFAdmission.prepare hash 256 mode (.file path bytes) =
       .ok (.relative,GoldVerifierInput.reader hash 256 mode s.t.text) := by
-  obtain ⟨_,selected,orig⟩ := GoldRelative.admitted s.t mode
+  obtain ⟨_,selected,orig⟩ := file_admitted s.t mode
   exact GoldLFAdmission.prepare_iff.mpr ⟨_,(relative_meaning raw s).1,
     (GoldAdmission.reader_native selected orig ..).symm⟩
 
@@ -178,9 +204,7 @@ theorem relative_ready_iff (hash : Suite) (mode : Mode) (path : String) :
     simp
   | ok result =>
     rw [relative_native raw result]
-    obtain ⟨support,limits,cap⟩ := LFRelative.Select.admission
-      result.t.built result.t.slots result.t.gates result.t.width
-      (by rw [← result.t.rendered]; exact result.t.decoded)
+    obtain ⟨support,limits,cap⟩ := file_bounds result.t
     exact iff_of_true (ready result.t.decoded result.checked support limits cap hash mode)
       ⟨result,rfl⟩
 

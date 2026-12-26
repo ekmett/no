@@ -668,6 +668,37 @@ def linear_cover(directory):
     refuse("plain", "short.no", (short + goal).encode())
 
 
+def ground_choice(directory):
+    source = directory / "offer.no"
+    source.write_text("""token : type
+bundle : type
+first : token
+second : token
+more : token -o token
+combine : {1 x : token} -> token -> bundle
+finish : bundle -o void
+%synth offer : void
+""")
+    public = run(lean, "--spine-plan", source)
+    compile_graph(source, "finish (combine {more first} second)")
+    run(lean, "--verify-relative", source, dag)
+    issue(source, "plain", reject=True)
+    assert not proof.exists()
+
+    # Supply a nondefault caller, then let the writer solve from
+    # source alone. Either proof verifies against the same public plan.
+    compile_graph(source, "finish (combine {second} first)")
+    issue(source, "plain")
+    dag.unlink()
+    plan.write_bytes(public)
+    verify(source, "plain")
+    proof.unlink()
+    run(projection, "--prove-gold-spine", "padded", source, proof)
+    plan.write_bytes(public)
+    verify(source, "padded")
+    refuse("padded", "edited.no", source.read_bytes() + b"# other statement\n")
+
+
 def wide_choice(directory):
     # Eight choices at each of 85 positions give 2^255 drawings,
     # plus one blank. The rank and its complement need padded lowering.
@@ -791,5 +822,11 @@ with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as t
     plan, term, dag, record, proof = (
         root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
     wide_choice(Path(public))
+
+with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    plan, term, dag, record, proof = (
+        root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
+    ground_choice(Path(public))
 
 print("Lean verified Core and indexed LF inhabitation from source and Gold proof alone")

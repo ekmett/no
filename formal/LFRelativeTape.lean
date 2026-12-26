@@ -69,18 +69,34 @@ def preflight (source path : String) : Option (Preflight source path) := do
 
 variable {source path : String}
 
+-- Both relative layouts use the same bounded, self-decoding public
+-- plan format. The layout and the source tag are fixed by the compiler.
+structure Framed (base : Nat) (source path : String) (b : Select.Tape) where
+  tape : Plan
+  text : String
+  slots : tape.slots = b.plan.slots ++ Tagged.frame base source path
+  gates : tape.gates = b.plan.gates
+  width : tape.width = 256
+  rendered : text = Compare.render tape
+  decoded : TextRecord.decodePlan text = some tape
+
+def framed (base : Nat) (source path : String) (b : Select.Tape) :
+    Option (Framed base source path b) :=
+  let p : Plan := ⟨256,b.plan.slots ++ Tagged.frame base source path,b.plan.gates⟩
+  let text := Compare.render p
+  if decoded : TextRecord.decodePlan text = some p then
+    some ⟨p,text,rfl,rfl,rfl,rfl,decoded⟩
+  else none
+
 def Preflight.finish (v : Preflight source path) : Option (Target source path) := do
   let ⟨bs,chosen⟩ ← (catalog v.s).attach
   guard (!bs.isEmpty)
   let ⟨b,built⟩ ← (Select.build v.s.linear (layout bs)).attach
   guard (b.plan.slots.length + (source.utf8ByteSize+30)/31 + 2 ≤ 4096)
   if ok : (certifyAll v.s bs allowance).isSome ∧ unique bs = true then
-    let p : Plan := ⟨256,b.plan.slots ++ frame source path,b.plan.gates⟩
-    let text := Compare.render p
-    if decoded : TextRecord.decodePlan text = some p then
-      return ⟨v.code,v.s,v.left,bs,b,p,text,v.size,v.loaded,v.parsed,v.valid,chosen,ok.1,ok.2,
-        built,rfl,rfl,rfl,rfl,decoded⟩
-    else failure
+    let out ← framed 3 source path b
+    return ⟨v.code,v.s,v.left,bs,b,out.tape,out.text,v.size,v.loaded,v.parsed,v.valid,
+      chosen,ok.1,ok.2,built,out.slots,out.gates,out.width,out.rendered,out.decoded⟩
   else failure
 
 def target (source path : String) : Option (Target source path) :=
@@ -94,13 +110,11 @@ theorem Preflight.finish_nonempty {p : Preflight source path} {t : Target source
   obtain ⟨⟨_,_⟩,_,step⟩ := Option.bind_eq_some_iff.mp step
   obtain ⟨_,_,step⟩ := Option.bind_eq_some_iff.mp step
   split at step
-  · dsimp only at step
-    split at step
-    · cases step
-      change bs ≠ []
-      rintro rfl
-      cases nz
-    · cases step
+  · obtain ⟨_,_,step⟩ := Option.bind_eq_some_iff.mp step
+    cases step
+    change bs ≠ []
+    rintro rfl
+    cases nz
   · cases step
 
 #print axioms Preflight.finish_nonempty

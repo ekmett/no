@@ -3,6 +3,19 @@ import LFRelativeReadback
 
 /- A supplied record fixes the caller to print. A failed decoding,
    check or display cannot request another caller from search. -/
+namespace No.LFRelativeSearch.Target
+set_option autoImplicit false
+variable {source path : String}
+
+def display : Target source path → List Nat → Option String
+  | .relative t => t.display
+  | .ground t => t.display
+
+def render (t : Target source path) (words : List Nat) : Option String :=
+  if Record.check t.tape words then t.display words else none
+
+end No.LFRelativeSearch.Target
+
 namespace No.LFRelativeProof
 set_option autoImplicit false
 
@@ -17,7 +30,7 @@ def Failure.message : Failure → String
   | .invalid => "invalid relative LF application record"
   | .display => "checked relative LF caller cannot be displayed within the supported syntax or limits"
 
-def showWords {source path : String} (t : LFRelative.Target source path)
+def showWords {source path : String} (t : LFRelativeSearch.Target source path)
     (words : List Nat) : Except Failure String :=
   (t.display words).elim (.error .display) .ok
 
