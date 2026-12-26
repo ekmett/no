@@ -36,6 +36,77 @@ variable (p : Prefix) (P : Record.Plan) (sel : Selection) (salts : Salts)
 private def reduce (q h : Nat) :=
   (SimulationStep.reduce (parents p) (fun a => label p q h salts t row a.2) t.tag 0 h).1
 
+-- A tree's internal edges carry the 32 bytes that will be supplied
+-- to the next digest. Preserve the original reduction modulo 2^256
+-- for arbitrary hash functions, even those returning the wrong size.
+private def digestBytes (msg : Bytes) :=
+  let b := p.hash.b3 msg 32
+  if b.length = 32 then b else word (Fin.ofNat (2^256) (decode b))
+
+private theorem digestBytes_eq (msg : Bytes) :
+    digestBytes p msg = word (digest p msg) := by
+  dsimp only [digestBytes]
+  split
+  · rename_i size
+    have small := decode_lt (p.hash.b3 msg 32)
+    rw [size] at small
+    have fit : decode (p.hash.b3 msg 32) < 2^256 := small
+    change _ = little 32 (decode (p.hash.b3 msg 32) % (2^256))
+    rw [Nat.mod_eq_of_lt fit]
+    simpa only [size] using (little_decode (p.hash.b3 msg 32)).symm
+  · rfl
+
+@[macro_inline] private def leafBytes (q h : Nat) : Nat → Bytes :=
+  let size := 2^h
+  let info := header q h t
+  fun i => if i < size then
+    digestBytes p (SaltedMerkle.leaf p.nonce t info i (word (salts (t.tag,i))) (row i))
+  else word 0
+
+private theorem leafBytes_eq (q h i : Nat) :
+    leafBytes p salts t row q h i = word (label p q h salts t row i) := by
+  simp only [leafBytes,label,digestBytes_eq]
+  split <;> rfl
+
+private def foldBytes (tag : Bytes) (leaf : Nat → Bytes) (start : Nat) : Nat → Bytes
+  | 0 => leaf start
+  | h+1 =>
+    let x := foldBytes tag leaf start h
+    let y := foldBytes tag leaf (start+2^h) h
+    digestBytes p (tag ++ (x ++ y))
+
+private def nodePrefix (tag : SaltedBatch.Tag) :=
+  "No/gold/salted-node/v3".toUTF8.data.toList ++
+    (p.nonce ++ [tag.stage.toUInt8,tag.purpose.toUInt8])
+
+private theorem foldBytes_eq (labels : SimulationStep.Labels) (tag : SaltedBatch.Tag)
+    (leaf : Nat → Bytes) (same : ∀ i, leaf i = word (labels (tag,i))) (start h : Nat) :
+    foldBytes p (nodePrefix p tag) leaf start h =
+      word (SimulationStep.reduce (parents p) labels tag start h).1 := by
+  induction h generalizing start with
+  | zero => exact same start
+  | succ h ih =>
+    rw [foldBytes,ih,ih,digestBytes_eq,SimulationStep.reduce]
+    rfl
+
+-- Convert only the final root back to the public word representation.
+private def rootBytes (q h : Nat) : Word :=
+  let b := foldBytes p (nodePrefix p t.tag) (leafBytes p salts t row q h) 0 h
+  Fin.ofNat (2^256) (decode b)
+
+private theorem decode_word (x : Word) : Fin.ofNat (2^256) (decode (word x)) = x := by
+  have fit : x.val < 256^32 := x.isLt
+  rw [word,roundtrip fit]
+  exact Fin.ext (Nat.mod_eq_of_lt x.isLt)
+
+@[csimp] private theorem reduce_eq : reduce = rootBytes := by
+  funext p salts t row q h
+  dsimp only [rootBytes]
+  have hit := foldBytes_eq p (fun a => label p q h salts t row a.2) t.tag
+    (leafBytes p salts t row q h) (leafBytes_eq p salts t row q h) 0 h
+  rw [hit,decode_word]
+  rfl
+
 def bits := reduce p salts .bits row 0 (gold P + 2)
 
 def root := reduce p salts t row sel.field.q ((base P).height t.tag)
@@ -64,6 +135,42 @@ def packetsAt (rs : Roots) (late early : List Nat) : View :=
   let ids := ProtectedBatch.choice (height P) (gold P) late early
   SimulationStep.packets (parents p) (coins p P sel salts rows).labels
     ((base P).select ids) rs salts rows
+
+-- The opening path uses the same subtrees, but needs their byte
+-- representation directly. Rows, salts and sibling order are unchanged.
+@[macro_inline] private def packetLeaf (tag : SaltedBatch.Tag) : Nat → Bytes :=
+  let atTree := fun h (t : Tree) =>
+    leafBytes p salts t (fun i => rows (t.tag,i)) sel.field.q h
+  match tag.stage,tag.purpose with
+  | 0,0 => atTree (gold P+2) .bits
+  | 1,0 => atTree (height P+2) .trace
+  | 1,1 => atTree (height P+2) .aux
+  | 2,0 => atTree (gold P+2) .helper
+  | 2,1 => atTree (gold P+2) .mask
+  | _,_ => fun _ => word 0
+
+private theorem packetLeaf_eq (tag : SaltedBatch.Tag) (i : Nat) :
+    packetLeaf p P sel salts rows tag i = word ((coins p P sel salts rows).labels (tag,i)) := by
+  simp only [packetLeaf,coins]
+  split <;> first | rfl | (rename_i _ _ stage purpose; rw [stage,purpose]; exact leafBytes_eq ..)
+
+private def packetBytes (rs : Roots) (late early : List Nat) : View :=
+  let picks := ProtectedBatch.choice (height P) (gold P) late early
+  let s := (base P).select picks
+  (s.trees.zip rs).map fun (tag,digest) =>
+    let ids := Merkle.Batch.ordered (s.ids tag)
+    let path := Merkle.Batch.route 0 (s.height tag) ids
+    let payload := ids.flatMap fun i => word (salts (tag,i)) ++ rows (tag,i)
+    let subtree := foldBytes p (nodePrefix p tag) (packetLeaf p P sel salts rows tag)
+    some (digest,payload ++ path.flatMap fun (k,i) => subtree (i <<< k) k)
+
+@[csimp] private theorem packetsAt_fast : packetsAt = packetBytes := by
+  funext p P sel salts rows rs late early
+  simp only [packetsAt,SimulationStep.packets,packetBytes,
+    foldBytes_eq p (coins p P sel salts rows).labels _ _ (packetLeaf_eq p P sel salts rows _)]
+
+#print axioms reduce_eq
+#print axioms packetsAt_fast
 
 def packets (late early : List Nat) : View :=
   packetsAt p P sel salts rows (roots p P sel salts rows) late early
