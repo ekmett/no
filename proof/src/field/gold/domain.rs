@@ -13,7 +13,7 @@ use winterfell::math::{
 pub(super) struct Domain {
     n: usize,
     inverse: Vec<G>,
-    trace: Vec<G>,
+    forward: Vec<G>,
     powers: Vec<[G; 4]>,
 }
 
@@ -23,25 +23,36 @@ impl Domain {
         // Their offsets and twiddles are shared by all 35 trace columns.
         let w = root(4 * n);
         let offsets: [G; 4] = std::array::from_fn(|j| SHIFT * w.exp(j as u64));
-        let mut powers = Vec::with_capacity(n);
-        let mut row = [G::ONE; 4];
-        for _ in 0..n {
-            powers.push(row);
+        // Interpolation leaves the coefficients in bit-reversed order.
+        // Include its normalization in the coset factors at those indices.
+        let mut powers = vec![[G::ZERO; 4]; n];
+        let mut row = [G::new(n as u64).inv(); 4];
+        for i in 0..n {
+            powers[fft::permute_index(n, i)] = row;
             for (x, y) in row.iter_mut().zip(offsets) {
                 *x *= y;
             }
         }
+        let g = root(n);
+        // Natural powers for the forward pass. A butterfly span of
+        // length m uses every (n/m)-th power of this root.
+        let mut forward = Vec::with_capacity(n / 2);
+        let mut power = G::ONE;
+        for _ in 0..n / 2 {
+            forward.push(power);
+            power *= g;
+        }
         Self {
             n,
-            inverse: twiddles(root(n).inv(), n),
-            trace: twiddles(root(n), n),
+            inverse: twiddles(g.inv(), n),
+            forward,
             powers,
         }
     }
 
     pub(super) fn extend(&self, mut column: Vec<G>) -> Vec<G> {
         assert_eq!(column.len(), self.n);
-        fft::interpolate_poly(&mut column, &self.inverse);
+        column.fft_in_place(&self.inverse);
         // At row 4i+j evaluate the polynomial on (SHIFT*w^j)*(w^4)^i.
         // Four n-point transforms avoid padding every column with 3n zeros.
         let mut rows: Vec<_> = self
@@ -50,8 +61,19 @@ impl Domain {
             .zip(column)
             .map(|(powers, x)| powers.map(|y| x * y))
             .collect();
-        rows.fft_in_place(&self.trace);
-        rows.permute();
+        // The forward butterflies consume this same bit-reversed order.
+        // All four lanes share each twiddle and finish in natural order.
+        let mut half = 1;
+        while half < self.n {
+            let stride = self.n / (2 * half);
+            for chunk in rows.chunks_exact_mut(2 * half) {
+                chunk.butterfly(0, half);
+                for (j, &tw) in self.forward.iter().step_by(stride).enumerate().skip(1) {
+                    chunk.butterfly_twiddle(tw, j, half);
+                }
+            }
+            half *= 2;
+        }
         rows.into_flattened()
     }
 
@@ -82,6 +104,7 @@ impl Domain {
         }
         let mut values = vec![[G::ZERO; 37]; n];
         let mut work = vec![G::ZERO; n];
+        let trace = twiddles(root(n), n);
         let mut offset = SHIFT;
         for phase in 0..4 {
             for (j, poly) in polys.iter().enumerate() {
@@ -90,7 +113,7 @@ impl Domain {
                     *x = a * power;
                     power *= offset;
                 }
-                fft::evaluate_poly(&mut work, &self.trace);
+                fft::evaluate_poly(&mut work, &trace);
                 for (row, &x) in values.iter_mut().zip(&work) {
                     row[j] = x;
                 }
@@ -120,5 +143,24 @@ fn interleaved_cosets_match_zero_padded_fft() {
         column.resize(4 * n, G::ZERO);
         fft::evaluate_poly(&mut column, &twiddles(root(4 * n), 4 * n));
         assert_eq!(actual, column);
+    }
+}
+
+#[test]
+fn monomials_keep_natural_row_order() {
+    for n in [256, 8192] {
+        let d = Domain::new(n);
+        for degree in [0, 1, n - 1] {
+            let step = root(n).exp(degree as u64);
+            let column = std::iter::successors(Some(G::ONE), |&x| Some(x * step))
+                .take(n)
+                .collect();
+            let mut expected = SHIFT.exp(degree as u64);
+            let step = root(4 * n).exp(degree as u64);
+            for value in d.extend(column) {
+                assert_eq!(value, expected);
+                expected *= step;
+            }
+        }
     }
 }
