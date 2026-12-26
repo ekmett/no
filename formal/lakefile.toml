@@ -656,6 +656,8 @@ roots = [
   "NativeEntryCharge",
   "NativeSearch",
   "NativeHistory",
+  "NativeJournal",
+  "NativeJoint",
   "NativeRelation",
   "Limbs",
   "LimbOrder",

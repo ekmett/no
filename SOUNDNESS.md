@@ -704,6 +704,58 @@ and cover the verifier's relevant byte requests. This leaves the
 concrete hash laws, completeness and synchronization of those logs,
 and Rust correspondence to justify separately.
 
+### One chronological oracle history
+
+[No.NativeJoint.sound](formal/NativeJoint.lean) bounds the same
+false-file event from **one adaptive execution** on equally likely
+tapes. `projections` derives the integer, Merkle and grouped challenge
+histories, including the order of first exposures and coverage of the
+candidate counters. These histories need no separate agreement premise.
+Fix the public plan, layout, sampler fuel and budgets in advance.
+
+Use the five [group costs](#adaptive-retries-across-commitments) above.
+Let H bound all distinct BLAKE3 inputs in the normalized execution,
+R bound root declarations and C bound distinct SHAKE256 candidate
+addresses. Both commitment calculations now use H. Their combined
+additional term is
+
+```
+(H·R + 3·H·(H−1)/2 + H·C + H·(H−1)/2) / 2^256.
+```
+
+[The journal](formal/NativeJournal.lean) records one shared 32-byte
+prefix for each new BLAKE3 message. An ordinary digest consumes one
+unit of H. An outside group reserves 128 distinct messages, a mixing
+group reserves 15 and each fold or path group reserves one. Include
+those reservations even when a sampler stops early. This counts the
+whole group at its first exposure. A SHAKE256 candidate spends a
+candidate unit and uses a separate address space. `budget` and
+`counts` check the caps and uniqueness on every tape.
+
+The execution permits observer reads at arbitrary output lengths.
+Before returning a BLAKE3 prefix, reserve the digest or the entire
+relevant challenge group. Before returning a SHAKE256 prefix at a
+candidate address, issue that candidate. Subsequent reads use the same
+stream. Under the explicit length and prefix laws, `repeat_read`
+proves agreement at the shorter length, in either order of observation.
+The checked example declares a root after one uniform 32-byte read,
+then observes 48 bytes and finally 7 bytes at that same input.
+
+The execution requires first-use normalization. A short observer read
+at a message later used by a group must already count toward that group.
+An earlier standalone digest at the same message cannot be charged
+again as fresh. Issue prerequisites and declare the trace and relevant
+fold roots before exposing the corresponding group. Evaluate its raw
+sampling laws on the history before revealing any reply, and require
+fresh 32-byte digest prefixes in the group's internal address order.
+The permanence of prior replies follows from the history. The raw laws
+remain assumptions.
+
+The verifier's relevant byte calls must be covered by this execution.
+The theorem does not construct a normalized execution for every
+concrete adversary, justify the ideal laws for BLAKE3 or SHAKE256,
+or prove correspondence with Rust.
+
 ### Consequences for arithmetic evidence
 
 [No.ResidualRun.compiled](formal/ResidualRun.lean) covers a decoded,
