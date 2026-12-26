@@ -26,9 +26,10 @@ proofs require a zero retained divisor cap.
 "$k" --prove-gold padded "$plan" "$values" "$proof"
 ```
 
-The producer draws fresh bytes from `/dev/urandom`. It accepts no
-seed or nonce argument. After successful generation it creates the
-file exclusively with Unix mode `0600`.
+The producer reads `/dev/urandom` and accepts no seed or nonce argument.
+It opens the output only after generating the proof. Exclusive creation
+requests Unix mode `0600`, subject to the process umask. A write or close
+error may leave a partial file. Use the result only on a successful exit.
 
 The plain writer uses one 32-byte nonce per packet. The padded writer
 also draws three keys, five tables of salts, field masks and padding.
@@ -36,12 +37,19 @@ It uses a single byte budget derived from the public plan and reads
 at most 64 KiB at a time. A short entropy supply, exhausted budget or
 failed challenge stops the attempt. The command never retries issuance.
 
-[GoldPaddedStream.exact](../../formal/GoldPaddedStream.lean) proves that
-the staged reader and the full-tape writer return the same proof and
-unused suffix or the same refusal. Under the XOF law,
-[GoldPlainReceipt.raw_verified](../../formal/GoldPlainReceipt.lean) and
-[GoldPaddedWriter.sound](../../formal/GoldPaddedReceipt.lean) prove that
-the assignment checks and the Lean reader accepts the returned bytes.
+Both modes use [GoldWriterInput.prepare](../../formal/GoldWriterInput.lean)
+to check the byte limits, decode UTF-8 and parse the full assignment.
+Under the XOF law, `GoldWriterInput.verified` proves that a successful
+run checks that assignment against the decoded plan and that the public
+reader accepts the resulting proof. To check an LF query too, use
+`--verify-gold-relation` or `--verify-gold-signed`.
+
+The pure interpreter and CLI use the same read requests. `plain_raw`
+and `padded_stream` relate the interpreter to the [plain nonce
+reader](../../formal/GoldPlainReceipt.lean) and [padded stream
+replay](../../formal/GoldPaddedStream.lean), including refusals.
+The proof assumes the requested input and entropy bytes are supplied
+faithfully. It does not verify the OS entropy source or filesystem I/O.
 The [test harness](GoldMerkleCases.lean) compares plain Lean and Rust
 proofs byte for byte with a test-only nonce tape.
 

@@ -53,6 +53,16 @@ def prove_in_lean(folder, mode, proof):
         assert proof.is_symlink() and not proof.exists()
         proof.unlink()
     # Refusals must leave the destination free for a valid proof.
+    for path, limit in [(folder / "plan", 256*1024), (record, 1024*1024)]:
+        valid = path.read_bytes()
+        for bad in (b"\xff", valid.ljust(limit + 1, b" ")):
+            path.write_bytes(bad)
+            issue(folder, mode, proof, reject=True)
+            assert not proof.exists()
+        path.write_bytes(valid)
+    record.write_text("$boundary 15 20\n")
+    issue(folder, mode, proof, reject=True)
+    assert not proof.exists()
     record.write_text("$values 15 20 625 225 400 624\n")
     issue(folder, mode, proof, reject=True)
     assert not proof.exists() and not proof.is_symlink()

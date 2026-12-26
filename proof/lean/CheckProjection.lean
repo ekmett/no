@@ -1,5 +1,4 @@
-import GoldPlainReceipt
-import GoldPaddedStream
+import GoldWriterInput
 import GoldRelation
 import GoldSigned
 import NativeExact
@@ -114,7 +113,7 @@ private def check (relation : Option String) (root plan record nonce statement p
   return 0
 
 private def goldText (path kind : String) : IO String := do
-  let raw ← readLimited path (256*1024)
+  let raw ← readLimited path GoldWriterInput.planLimit
   let some text := String.fromUTF8? raw
     | throw (IO.userError s!"invalid UTF-8 {kind}")
   return text
@@ -123,20 +122,15 @@ private def goldText (path kind : String) : IO String := do
 @[extern "no_lean_write_fresh"]
 private opaque writeFresh (path : @& String) (bytes : @& ByteArray) : IO Unit
 
--- Consume a single prefix of the OS byte stream. A request larger than
--- the remaining allowance cannot complete on any unused suffix.
-private def issuePadded (h : IO.FS.Handle) (program : GoldPaddedStream.Program)
-    (limit : Nat) : IO (Option Encoding.Bytes) := do
-  let mut remaining := limit
-  let mut current := program
+-- Interpret the same bounded requests as GoldWriterInput.run.
+private def issue (h : IO.FS.Handle) (job : GoldWriterInput.Job) : IO (Option Encoding.Bytes) := do
+  let mut current := job
   repeat
     match current.step with
     | .done result => return result
     | .read n _ next =>
-      if n > remaining then return none
       let chunk ← readUpTo h n
-      if chunk.size != n then return none
-      remaining := remaining - n
+      if chunk.size != n then throw (IO.userError "short entropy read")
       current := next chunk.data.toList
   return none
 
@@ -145,25 +139,13 @@ private def proveGold (mode : GoldProtocol.Mode) (plan values output : String) :
   -- exclusive open in writeFresh remains authoritative in case of races.
   if (← (System.FilePath.mk output).symlinkMetadata.toBaseIO).isOk then
     return ← reject "output already exists"
-  let publicPlan ← readLimited plan (256*1024)
-  let some text := String.fromUTF8? publicPlan | reject "invalid UTF-8 plan"
-  let record ← readLimited values (1024*1024)
-  let (profile,result) ← match mode with
-    | .plain => do
-      let some ⟨p,_⟩ := GoldPlainPrior.source text | return ← reject "unsupported Goldilocks plan"
-      let count := 32 * (GoldTrial.cap p + 1)
-      let tape ← IO.FS.withFile "/dev/urandom" .read fun h => readUpTo h count
-      unless tape.size == count do return ← reject "short nonce read"
-      pure ("plain",GoldPlainReceipt.raw hashes 256 publicPlan record tape.data.toList)
-    | .padded => do
-      let some ⟨p,src⟩ := GoldPaddedWriter.source 256 text
-        | return ← reject "unsupported padded Goldilocks plan"
-      let some xs := (String.fromUTF8? record).bind GoldPlainReceipt.assignment
-        | return ← reject "invalid assignment"
-      let program := GoldPaddedStream.program hashes src xs
-      let bytes ← IO.FS.withFile "/dev/urandom" .read fun h =>
-        issuePadded h program (GoldPaddedStream.limit p)
-      pure ("padded",bytes)
+  let publicPlan ← readLimited plan GoldWriterInput.planLimit
+  let record ← readLimited values GoldWriterInput.recordLimit
+  let job ← match GoldWriterInput.prepare hashes 256 mode publicPlan record with
+    | .ok j => pure j
+    | .error msg => return ← reject msg
+  let result ← IO.FS.withFile "/dev/urandom" .read fun h => issue h job
+  let profile := match mode with | .plain => "plain" | .padded => "padded"
   let some bytes := result | reject s!"invalid assignment or {profile} proof generation failed"
   let proof : ByteArray := ⟨bytes.toArray⟩
   writeFresh output proof

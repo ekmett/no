@@ -1093,6 +1093,7 @@ roots = [
   "GoldPaddedBindings",
   "GoldPaddedProof",
   "GoldPaddedReceipt",
+  "GoldWriterInput",
   "GoldPaddedCover",
   "BatchHybrid",
   "GoldWriterHeader",
