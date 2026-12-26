@@ -62,6 +62,16 @@ theorem success_of (late : Bytes)
     (folds : ∀ msg, ∃ b, GoldSampler.challenge (hash.b3 msg (8*256)) = some b) :
     Success hash d sel u late := fun _ => drawn weights folds
 
+def Produced (late helper opening : Bytes) : Prop :=
+  ∃ away : u^(GoldRequest.schedule P 0 sel).n ≠ 1,
+    let t := trace d sel u away
+    let w := width P
+    let keys := GoldPlainMix.keys hash w t
+    ∃ ws out, GoldMix.weights hash.b3 late keys = some ws ∧
+      GoldFriBuild.build hash.b3 (2^EarlyGeometry.depth w) (GoldMix.context hash.b3 late keys)
+        (GoldMixHonest.vectorAt 0 (d.spec sel u) ws t (fun _ => 0)) = some out ∧
+      helper = keys.last.val ∧ opening = GoldPlainMix.opening hash w t out
+
 theorem complete (late : Bytes) (law : NativeJoint.Xof hash)
     (away : u^(GoldRequest.schedule P 0 sel).n ≠ 1)
     (len : late.length = 32) (ok : Success hash d sel u late) :
@@ -69,7 +79,8 @@ theorem complete (late : Bytes) (law : NativeJoint.Xof hash)
     ∃ helper : MerklePrefix.Pin, ∃ opening pkt,
       GoldMix.readChecked hash.b3 0 spec late ⟨first hash d,helper,none,none⟩ opening =
         some pkt ∧
-      0 < opening.length ∧ opening.length ≤ 5*2^20-249 ∧ opening.length%8 = 0 := by
+      0 < opening.length ∧ opening.length ≤ 5*2^20-249 ∧ opening.length%8 = 0 ∧
+      Produced hash d sel u late helper.val opening := by
   let t := trace d sel u away
   obtain ⟨valid,keys⟩ := columns hash d sel u away
   have small := room d sel u
@@ -77,7 +88,8 @@ theorem complete (late : Bytes) (law : NativeJoint.Xof hash)
   have proper : NativeMerkle.Proper hash := fun m => law.size .blake m 32
   obtain ⟨pkt,read⟩ := GoldPlainMix.accepted proper len small weights hit
   rw [keys] at read
-  exact ⟨_,_,pkt,read,GoldPlainEarlySize.bound (hash:=hash) t (depths small).2 hit⟩
+  obtain ⟨pos,size,aligned⟩ := GoldPlainEarlySize.bound (hash:=hash) t (depths small).2 hit
+  exact ⟨_,_,pkt,read,pos,size,aligned,away,ws,out,weights,hit,rfl,rfl⟩
 
 #print axioms room
 #print axioms columns

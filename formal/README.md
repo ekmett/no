@@ -8430,6 +8430,25 @@ from an accepted positive-cap file. `bounded` limits it to five packets
 of at most 8 MiB each, plus four bytes per length. The single-packet
 verifier requires cap zero, as proved in `legacy`.
 
+[GoldPlain.complete](GoldPlainComplete.lean) starts with a checked
+assignment of a supported source, at most 16,384 active rows and
+a retained payload below 2^18 bytes. The [retained record](GoldPlain.lean)
+and the first eight columns are fixed before field selection. Given
+`cap + 1` successful draws with distinct characteristics for positive
+cap, it produces an accepted [plain v1 file](GoldPlainFrame.lean).
+At cap zero the file contains one raw packet. Otherwise it preserves
+the ordered nonce and field choices in a length-prefixed batch.
+
+The proof identifies the [native packet](GoldPlainLate.lean) with the
+honest trace, authenticated zero mask and FRI openings. Its context
+determines the [helper and cubic openings](GoldPlainEarly.lean).
+The hypotheses require a coherent XOF and successful public samplers
+on the reached inputs. `GoldPlain.success_of` gives a sufficient
+condition directly in terms of the field, outside-point, weight and
+fold samplers. No acceptance or hash binding premise is needed.
+This is conditional completeness for the Lean reader. It gives no
+termination or privacy guarantee for plain issuance.
+
 [GoldCRTFiles.false_iff](GoldCRTFiles.lean) identifies the failure
 event at positive cap. The plain verifier accepts a stream and the
 table fixed by its early root fails to yield a source assignment

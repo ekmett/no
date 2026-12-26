@@ -101,8 +101,10 @@ def mixed {P : Record.Plan} (d : Data P) (sel : Selection) (table : Bytes)
   let t := before P sel table (d.trace sel u) u ws
   Batch.sum (fun _ => 0) (GoldLate.terms t (d.trace sel) c)
 
-def Reached (hash : NativeFri.Suite) (fuel : Nat) (pin raw compiled : Bytes)
-    {P : Record.Plan} (d : Data P) (sel : Selection) (u : Field sel) (ctx : Bytes) : Prop :=
+-- Retain the exact native packet when certifying the file. Sampler
+-- success needs only the context of that same serialization.
+def Rendered (hash : NativeFri.Suite) (fuel : Nat) (pin raw compiled : Bytes)
+    {P : Record.Plan} (d : Data P) (sel : Selection) (u : Field sel) (observe : GoldLate.Packet → Prop) : Prop :=
   let l := height P
   let g := gen sel P
   let z := shift P sel
@@ -117,7 +119,11 @@ def Reached (hash : NativeFri.Suite) (fuel : Nat) (pin raw compiled : Bytes)
     draw hash fuel sel pin table l g z (a u) V = some tape ∧
     let f := folded sel l g z V tape
     let t := transcript hash sel pin table l g z (a u) V tape u ws
-    (GoldPlainTables.make hash pin t a f).context hash pin = some ctx
+    observe (GoldPlainTables.make hash pin t a f)
+
+def Reached (hash : NativeFri.Suite) (fuel : Nat) (pin raw compiled : Bytes)
+    {P : Record.Plan} (d : Data P) (sel : Selection) (u : Field sel) (ctx : Bytes) : Prop :=
+  Rendered hash fuel pin raw compiled d sel u fun packet => packet.context hash pin = some ctx
 
 def Success (hash : NativeFri.Suite) (fuel : Nat) (pin raw compiled : Bytes)
     {P : Record.Plan} (d : Data P) (sel : Selection) :=
@@ -168,7 +174,8 @@ theorem complete (hash : NativeFri.Suite) (fuel : Nat) (raw compiled pin : Bytes
       Reached hash fuel pin raw compiled d result.sel result.transcript.outside result.context ∧
       result.transcript.claim = d.trace result.sel result.transcript.outside ∧
       packet.trace = (initial hash pin d result.sel).trace ∧
-      packet.mask = (initial hash pin d result.sel).mask := by
+      packet.mask = (initial hash pin d result.sel).mask ∧
+      Rendered hash fuel pin raw compiled d result.sel result.transcript.outside (· = packet) := by
   obtain ⟨u,ctx,reached⟩ := ok
   have saved := reached
   obtain ⟨table,ws,c,tape,bind,out,mix,weight,hit,context⟩ := reached
@@ -222,7 +229,8 @@ theorem complete (hash : NativeFri.Suite) (fuel : Nat) (raw compiled pin : Bytes
     rw [depth]
     rfl
   refine ⟨packet,⟨sel,t,ctx⟩,?_,rfl,⟨_,d.derive sel t away rfl,rfl,?_⟩,lb,align,
-    htTrace,htMask,init,ub,hlen,saved,rfl,trace,mask⟩
+    htTrace,htMask,init,ub,hlen,saved,rfl,trace,mask,
+    ⟨table,ws,c,tape,bind,out,mix,weight,hit,rfl⟩⟩
   · have bound : GoldLate.binding hash raw compiled pin (active P) 0 (payload P) packet =
         some table := by
       unfold GoldLate.binding

@@ -636,6 +636,8 @@ roots = [
   "GoldCRT",
   "GoldCRTPlain",
   "GoldCRTReader",
+  "GoldPlainFrame",
+  "GoldPlainComplete",
   "GoldCRTFiles",
   "GoldCRTTyped",
   "GoldCRTFinish",
