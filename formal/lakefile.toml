@@ -668,6 +668,7 @@ roots = [
   "NativeJoint",
   "NativeNormalize",
   "NativeRaw",
+  "NativeLift",
   "NativeWorld",
   "NativeRelation",
   "NativeReplay",

@@ -6393,6 +6393,15 @@ the read and answer conditions for each original entry. The deterministic
 history alone cannot establish the conditional sampling laws required
 for a `NativeJoint.Execution` across tapes.
 
+[NativeRaw.lean](NativeRaw.lean) conditions on filters determined by
+other streams and the earlier blocks of the current stream. `Laws.field`
+derives the retry and refusal laws, partitioning by the actual replies.
+[NativeLift.execution](NativeLift.lean) applies these laws to the
+normalized program across all tapes. The input list covers every possible
+reply of the requested length, including branches that stop early.
+The request bound holds on every tape. See the
+[conditional experiment](../SOUNDNESS.md#from-byte-requests-to-a-joint-execution).
+
 [NativeWorld.laws](NativeWorld.lean) constructs a nonempty finite model
 of [NativeRaw.Laws](NativeRaw.lean) for any fixed finite input list and
 fuel. Choose a block horizon covering both verifier fuel and the longest
@@ -7526,6 +7535,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.NativeHistory.selection, derive, play and sound](NativeHistory.lean) | Earlier raw replies determine the prerequisite results on each branch, including refusals. | [Grouped raw laws](../SOUNDNESS.md#adaptive-search-with-raw-replies-and-refusals) |
 | [No.NativeJoint.projections, repeat_read, counts and sound](NativeJoint.lean) | One chronological execution supplies the three histories, preserves repeated prefixes and charges each message once. | [Shared oracle history](../SOUNDNESS.md#one-chronological-oracle-history) |
 | [No.NativeNormalize.run, served and bounds](NativeNormalize.lean) | Expand chronological requests, including repeats and refusals, with explicit issue limits and exact erasure. | [Shared oracle history](../SOUNDNESS.md#one-chronological-oracle-history) |
+| [No.NativeRaw.Laws.field and Example.finite](NativeRaw.lean) | Conditional raw byte laws imply the local sampler laws. A one-input example realizes the assumptions. | [Joint journal](NativeJoint.lean) |
+| [No.NativeLift.execution](NativeLift.lean) | Lift an adaptive byte-call program to a joint execution across the original finite tapes, including refusals and arbitrary prefix reads. | [Conditional experiment](../SOUNDNESS.md#from-byte-requests-to-a-joint-execution) |
 | [No.NativeWorld.live, independent, joint and laws](NativeWorld.lean) | A finite product of 256-bit words supplies conditional block and whole-path sampling laws. | [Raw stream laws](NativeRaw.lean) |
 | [No.NativeCalls.select_eq, derive_eq, groups and declarations](NativeCalls.lean) | Replay exact selector and FRI requests, retaining failed reads and repeated XOF prefixes. | [Native transcript](NativeFri.lean) |
 | [No.NativeFile.erase and coverage](NativeFile.lean) | Instrumentation preserves the local verifier result and recovers the candidate, challenge and Merkle read premises for accepted files. | [Batch call interpreter](NativeBatchCalls.lean) |

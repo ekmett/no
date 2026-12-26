@@ -758,13 +758,32 @@ receives the exact original replies and result. For a prior limit of Q
 external requests, `bounds` gives at most `100000 Q` new candidates,
 `144 Q` digest reservations, `17 Q` root declarations and Q issues of
 each field stage, including discarded work. The expansion adds no
-verifier rejection condition. Lifting it to the probabilistic execution
-above still requires the raw laws on each internal branch.
+verifier rejection condition.
 
-The verifier's relevant byte calls must be covered by this execution.
-The theorem does not construct a normalized execution for every
-concrete adversary, justify the ideal laws for BLAKE3 or SHAKE256,
-or prove correspondence with Rust.
+### From byte requests to a joint execution
+
+[NativeLift.execution](formal/NativeLift.lean) proves the joint execution
+for that program and those caps. Fix a finite list of engine and input
+pairs in advance. `Covers` checks the list for every branch on responses
+of the requested length. Include the candidate scan, all messages of
+the triggered group and its prerequisites, and standalone BLAKE3 reads.
+Other SHAKE256 reads can provide side information. The prior request
+limit Q must cover every tape, including rejected submissions.
+
+[NativeRaw.Laws](formal/NativeRaw.lean) assumes consistent XOF prefixes
+and conditional uniformity of the initial 32 bytes per listed input.
+For recognized BLAKE3 groups it also requires fresh 32-byte blocks
+through the field sampler fuel. A listed path request requires a
+uniform 2,048-byte prefix. The conditioning filter can depend on all
+other streams and earlier blocks of this same input. This permits
+rejection sampling without conditioning on a later success.
+
+The proof partitions the original tapes by actual replies. A group
+can reveal entire streams internally, but the observer receives just
+its requested prefix. Later requests use the same streams. This
+constructs the execution from byte laws without a prior schedule or
+any successful-file premise. Concrete hash security and correspondence
+with Rust remain separate.
 
 ### Completed native file checks
 
