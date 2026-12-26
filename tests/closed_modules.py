@@ -260,6 +260,44 @@ twice : [action A]. A ⊸ A = x => step (step x)
     entry.write_text(imports + use + opened_eq.replace("twice red", "twice blue"))
     replay(proof_eq, reject=True)
 
+    # The graph only asks about red. A preceding dependent law must
+    # still check both constructors against the imported provider.
+    law = """restored : 0 b : colors::color. type = b => eq colors::color (action::twice b) b
+law : 1 b : colors::color. restored b =
+  b => case b return restored of
+    colors::red => refl colors::color colors::red
+    colors::blue => refl colors::color colors::blue
+"""
+
+    def with_law(pair, claim=equality):
+        entry.write_text(imports + use + claim.replace("%synth", pair + "%synth"))
+
+    with_law(law)
+    replay(proof_eq)
+    with_law(law.replace("refl colors::color colors::blue", "refl colors::color colors::red"))
+    replay(proof_eq, reject=True)
+    short = law.replace("colors::", "").replace("action::", "")
+    with_law(short.replace("b => case b", "twice => case twice"), opened_eq)
+    replay(proof_eq)
+    with_law(short.replace("b => case b", "red => case red"), opened_eq)
+    replay(proof_eq, reject=True)
+
+    # Qualified imports leave both short names free until opened.
+    for pair in (law.replace("restored", "red"), law.replace("law :", "twice :")):
+        with_law(pair)
+        replay(proof_eq)
+        with_law(pair, opened_eq)
+        replay(proof_eq, reject=True)
+
+    provider.write_text(imports + instance.replace("step x = x", """step x = case x of
+    colors::red => colors::red
+    colors::blue => colors::red"""))
+    entry.write_text(imports + use + equality)
+    red_only = compile_graph("refl colors::color colors::red")
+    with_law(law)
+    replay(red_only, reject=True)
+    provider.write_text(imports + instance)
+
     # Only the class and carrier give the instance its identity.
     entry.write_text(use + "%import action\n%import colors\n%open action\n%open colors\n"
                      "%synth use : color\n")
