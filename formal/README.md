@@ -8404,6 +8404,18 @@ cache budget has no candidate requests, so set A to zero in the
 retry formula. Count all other first issues across every prime and
 attempt. The result concerns ideal soundness only.
 
+[GoldPlainEarly.complete](GoldPlainEarly.lean) constructs the early
+opening for one ordinary or CRT member from a checked retained payload.
+The first root commits to the eight bit columns with zero padding and
+is independent of the selected field and outside point. The helpers
+depend on the late reply. [GoldPlainEarly.fits](GoldPlainFits.lean)
+uses the local bit equations and a zero cubic mask to bound the mixed
+polynomial's degree by `2n − 1`. Given a legal outside point, a 32-byte
+late context and coherent XOF replies, successful sampling of the 177
+weights and the reached fold challenges suffices. The reader accepts
+the resulting nonempty opening, whose length is divisible by eight
+and at most `5·2^20 − 249` bytes.
+
 [GoldCRTPlain.sound](GoldCRTPlain.lean) specializes this argument to
 the unblinded v1 bytes. The early equations are `.masked 0` with
 177 weights and zero reserve. A batch concatenates LE32 lengths

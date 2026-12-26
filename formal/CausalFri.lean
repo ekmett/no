@@ -225,7 +225,7 @@ private theorem advance {A B : Type} {x : Except NativeFri.Error A}
     {f : A → Except NativeFri.Error B} {y : Except NativeFri.Error B} (a : A)
     (ok : x = .ok a) (rest : f a = y) : (x >>= f) = y := by rw [ok]; exact rest
 
-private theorem derived {g s u : Residue (checked tested)} {weights : List (Residue (checked tested))}
+theorem derived {g s u : Residue (checked tested)} {weights : List (Residue (checked tested))}
     {claim : Air.Row (Residue (checked tested))} {t : Sampling.Transcript (Residue (checked tested))}
     {h : Hashes (Residue (checked tested))} {final : Bytes}
     (integerSize : integer.length = 32) (parsed : NativeFri.parse text = some head)

@@ -36,6 +36,17 @@ def Packet.context (packet : Packet) (hash : NativeFri.Suite) (pin : Bytes) :=
   digest hash (tag "No/gold/late-packet/v1" ++ pin ++ packet.trace ++ packet.mask ++
     packet.initial ++ little 8 packet.proof.length ++ packet.proof)
 
+theorem binding_total (hash : NativeFri.Suite) (width : ∀ m, (hash.b3 m 32).length = 32)
+    (sourceDigest compiledDigest pin : Bytes) (active h bytes : Nat) (packet : Packet) :
+    ∃ table, binding hash sourceDigest compiledDigest pin active h bytes packet = some table ∧
+      table.length = 32 := by
+  simp [binding,digest,guard,width]
+
+theorem Packet.context_total (packet : Packet) (hash : NativeFri.Suite)
+    (width : ∀ m, (hash.b3 m 32).length = 32) (pin : Bytes) :
+    ∃ c, packet.context hash pin = some c ∧ c.length = 32 := by
+  simp [Packet.context,digest,guard,width]
+
 variable {p : Modulus}
 
 private def emit (p : Modulus) (x : Residue p) := little 32 (val p x)

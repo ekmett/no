@@ -43,18 +43,18 @@ private theorem cubic_length (x : E) : (GoldMerkle.cubic.emit x).length = 24 := 
   rw [GoldMerkle.cubic_bytes]
   simp [little_length]
 
-theorem early_size (lim : ProtectedSetup.Limits P) {hash : GoldFri.Hash}
+theorem scalar_size {k : Nat} (lim : k ≤ 18) {hash : GoldFri.Hash}
     {out : GoldFriBuild.Output} {ctx : Bytes} {V : E → E}
-    (done : GoldFriBuild.build hash (2^gold P) ctx V = some out) :
-    let stream := GoldFriRead.stream hash (2^gold P) out
+    (done : GoldFriBuild.build hash (2^k) ctx V = some out) :
+    let stream := GoldFriRead.stream hash (2^k) out
     0 < stream.length ∧ stream.length ≤ 2490168 ∧ stream.length % 8 = 0 := by
-  let g := GoldFri.generator ((2^gold P : Nat).log2+1)
+  let g := GoldFri.generator ((2^k : Nat).log2+1)
   let h := GoldFriBuild.hashes hash
   have dims := GoldFriBuild.dimensions done
   rw [Nat.log2_two_pow] at dims
   have rounds : (betas out.t).length ≤ 19 := by
     rw [dims.1]
-    exact Nat.add_le_add_right (depth_bounds lim).2 1
+    exact Nat.add_le_add_right lim 1
   have tail := GoldSizes.early h (GoldFriBuild.sized hash) _ dims.2 g GoldFri.shift out.t
     _ cubic_length rounds
   have lens := later_roots (h:=h) (GoldFriBuild.sized hash) g GoldFri.shift out.t
@@ -65,6 +65,13 @@ theorem early_size (lim : ProtectedSetup.Limits P) {hash : GoldFri.Hash}
   rw [List.length_append,List.length_append,cubic_length,pre]
   unfold h g at tail
   omega
+
+theorem early_size (lim : ProtectedSetup.Limits P) {hash : GoldFri.Hash}
+    {out : GoldFriBuild.Output} {ctx : Bytes} {V : E → E}
+    (done : GoldFriBuild.build hash (2^gold P) ctx V = some out) :
+    let stream := GoldFriRead.stream hash (2^gold P) out
+    0 < stream.length ∧ stream.length ≤ 2490168 ∧ stream.length % 8 = 0 :=
+  scalar_size (depth_bounds lim).2 done
 
 theorem late_size (width : NativeMerkle.Proper p.hash) (lim : ProtectedSetup.Limits P)
     (nz : (layout P).shift sel ≠ 0) {n : Native sel}

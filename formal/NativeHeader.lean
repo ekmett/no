@@ -144,6 +144,17 @@ private theorem split_join {xs : List String} (ne : xs ≠ [])
 
 def render (h : Public) := String.mk (join (tokens h))
 
+-- The plain Goldilocks reader uses String.intercalate on five tokens.
+theorem intercalate (size : Nat) (table initial : Bytes) :
+    let h : Public := ⟨none,size,table,initial⟩
+    String.intercalate ":" (tokens h) = render h := by
+  have five (a b c d e : String) :
+      String.intercalate ":" [a,b,c,d,e] = String.mk (join [a,b,c,d,e]) := by
+    change a ++ ":" ++ b ++ ":" ++ c ++ ":" ++ d ++ ":" ++ e = _
+    apply String.ext
+    simp [join]
+  exact five _ _ _ _ _
+
 theorem parse_render {h : Public}
     (size : 8 ≤ h.size ∧ h.size ≤ 2^17 ∧ 2^h.size.log2 = h.size)
     (count : ∀ n, h.active = some n → n ≤ h.size/4 ∧ max 2 n.nextPowerOfTwo = h.size/4)
