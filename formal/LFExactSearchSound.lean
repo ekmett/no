@@ -1,0 +1,345 @@
+import LFRelativeSelect
+import LFExactSearch
+
+/- Pending choices need not store a proof. Their invariant partitions
+   the original columns between selected rows and the remaining board.
+   When a search finishes negatively, no pending board has a cover. -/
+namespace No.LFRelative.ExactCover
+set_option autoImplicit false
+
+variable {n k : Nat} {r : Row} {rows : List Row} {b : Board}
+
+private theorem viewed (n k : Nat) (rows : List Row) :
+    options n k rows = (FreshFrontier.collect [] (candidates n k rows)).map Prod.snd := by
+  have empty (x : List Nat) : x ∈ (∅ : Std.HashSet (List Nat)) ↔ x ∈ ([] : List (List Nat)) := by simp
+  rw [options,(FreshFrontier.collectWith_eq empty _).1]
+
+private theorem candidate {keys : List Nat} : (keys,r) ∈ candidates n k rows ↔
+    r ∈ rows ∧ k ∈ r.cols n ∧ keys = r.cols n := by
+  simp [candidates,List.mem_filterMap]
+  grind
+
+private theorem member (hit : r ∈ options n k rows) : r ∈ rows := by
+  rw [viewed] at hit
+  obtain ⟨⟨keys,x⟩,mem,rfl⟩ := List.mem_map.mp hit
+  exact (candidate.mp (FreshFrontier.sub _ _ mem)).1
+
+-- Every suppressed row has an earlier representative removing
+-- exactly its columns. The actual ordinal need not be the same.
+private theorem covers_pivot (inRow : r ∈ rows) (contains : k ∈ r.cols n) :
+    ∃ q ∈ options n k rows, q.cols n = r.cols n := by
+  rw [viewed]
+  have seen : r.cols n ∈ (FreshFrontier.collect [] (candidates n k rows)).map Prod.fst :=
+    FreshFrontier.mem_iff.mpr ⟨List.mem_map.mpr ⟨(r.cols n,r),
+      candidate.mpr ⟨inRow,contains,rfl⟩,rfl⟩,by simp⟩
+  obtain ⟨⟨keys,q⟩,mem,eq⟩ := List.mem_map.mp seen
+  have same := (candidate.mp (FreshFrontier.sub _ _ mem)).2.2
+  exact ⟨q,List.mem_map.mpr ⟨_,mem,rfl⟩,same.symm.trans eq⟩
+
+private theorem partition {cols keys : List Nat} (nd : cols.Nodup)
+    (once : keys.Nodup) (sub : keys ⊆ cols) :
+    (keys ++ cols.filter (fun j => decide (j ∉ keys))).Perm cols := by
+  have keep : (cols.filter (fun j => decide (j ∉ keys))).Nodup :=
+    List.filter_sublist.nodup nd
+  rw [List.perm_iff_count]
+  intro i
+  rw [List.count_append,once.count,keep.count,nd.count]
+  by_cases mem : i ∈ keys
+  · simp [mem,sub mem]
+  · simp [mem]
+
+-- In an exact cover every selected row is individually usable.
+private theorem usable {cols : List Nat} {xs : List Row} (nd : cols.Nodup)
+    (perm : (xs.flatMap (Row.cols n)).Perm cols) (hit : r ∈ xs) :
+    (r.cols n).Nodup ∧ r.cols n ⊆ cols := by
+  have good := perm.symm.nodup nd
+  obtain ⟨xs,ys,rfl⟩ := List.append_of_mem hit
+  simp only [List.flatMap_append,List.flatMap_cons] at good perm
+  refine ⟨(List.nodup_append.mp (List.nodup_append.mp good).2.1).1,?_⟩
+  exact fun _ h => perm.subset
+    (List.mem_append_right _ (List.mem_append_left _ h))
+
+private def Feasible (n : Nat) (b : Board) :=
+  ∃ xs, Covers n b.cols b.rows xs
+
+private structure Good (n : Nat) (cols : List Nat) (all : List Row) (b : Board) : Prop where
+  distinct : b.cols.Nodup
+  choices : ∀ r ∈ b.rows, r ∈ all ∧ (r.cols n).Nodup ∧ r.cols n ⊆ b.cols
+  marked : b.picked ⊆ all
+  exactOnce : (b.picked.flatMap (Row.cols n) ++ b.cols).Perm cols
+
+variable {cols : List Nat} {all : List Row}
+
+private theorem Good.take (h : Good n cols all b) (mem : r ∈ b.rows) :
+    Good n cols all (b.take n r) := by
+  obtain ⟨legal,noDup,inside⟩ := h.choices r mem
+  simp only [Board.take,remove_eq]
+  constructor
+  · exact List.filter_sublist.nodup h.distinct
+  · intro q hit
+    obtain ⟨atQ,clear⟩ := List.mem_filter.mp hit
+    obtain ⟨old,fresh,fits⟩ := h.choices q atQ
+    exact ⟨old,fresh,fun i hi => List.mem_filter.mpr
+      ⟨fits hi,decide_eq_true (of_decide_eq_true clear i hi)⟩⟩
+  · rintro q hq
+    rcases List.mem_cons.mp hq with rfl|old
+    · exact legal
+    · exact h.marked old
+  · rw [List.flatMap_cons]
+    have step := partition h.distinct noDup inside
+    exact ((List.perm_append_comm (l₁:=r.cols n)
+      (l₂:=b.picked.flatMap (Row.cols n))).append_right _).trans (by
+        rw [List.append_assoc]
+        exact (step.append_left _).trans h.exactOnce)
+
+private theorem init_good (n : Nat) (ps : Ports) :
+    Good n (List.range (n+ps.length)) (matrix ps) (initial n ps) := by
+  refine ⟨List.nodup_range,fun _ hit => (clean_mem n).mp hit,?_,List.Perm.refl _⟩
+  exact List.nil_subset _
+
+-- A solution must use the chosen column. After moving the row that
+-- supplies it to the front, all remaining rows survive the deletion.
+private theorem choose (h : Good n cols all b) (yes : Feasible n b) (hk : k ∈ b.cols) :
+    ∃ q ∈ options n k b.rows, Feasible n (b.take n q) := by
+  obtain ⟨xs,subset,perm⟩ := yes
+  obtain ⟨r,mem,has⟩ := List.mem_flatMap.mp (perm.mem_iff.mpr hk)
+  obtain ⟨q,hit,same⟩ := covers_pivot (subset mem) has
+  obtain ⟨_,once,sub⟩ := h.choices r (subset mem)
+  obtain ⟨before,after,rfl⟩ := List.append_of_mem mem
+  have first : (r.cols n ++ (before ++ after).flatMap (Row.cols n)).Perm b.cols := by
+    simp only [List.flatMap_append,List.flatMap_cons] at perm ⊢
+    rw [← List.append_assoc] at perm ⊢
+    exact (List.perm_append_comm.append_right _).trans perm
+  refine ⟨q,hit,before ++ after,?_⟩
+  simp only [Covers,Board.take,remove_eq,same]
+  constructor
+  · intro x hx
+    have part : x ∈ before ++ r::after := by
+      rcases List.mem_append.mp hx with l|z
+      · exact List.mem_append_left _ l
+      · exact List.mem_append_right _ (List.mem_cons_of_mem _ z)
+    refine List.mem_filter.mpr ⟨subset part,decide_eq_true ?_⟩
+    intro j hj clash
+    have disjoint := (List.nodup_append.mp (first.symm.nodup h.distinct)).2.2
+    exact disjoint _ clash _ (List.mem_flatMap.mpr ⟨x,hx,hj⟩) rfl
+  · exact (List.perm_append_left_iff _).mp
+      (first.trans (partition h.distinct once sub).symm)
+
+private theorem init_possible {ps : Ports} {xs : List Row}
+    (full : Covers n (List.range (n+ps.length)) (matrix ps) xs) :
+    Feasible n (initial n ps) := by
+  obtain ⟨part,perm⟩ := full
+  exact ⟨xs,fun _ h => (clean_mem n).mpr ⟨part h,usable List.nodup_range perm h⟩,perm⟩
+
+private def Ready (n : Nat) (cols : List Nat) (all : List Row) : Task → Prop
+  | .split s => Good n cols all s
+  | .choose s xs => Good n cols all s ∧ xs ⊆ s.rows
+
+private def Possible (n : Nat) : Task → Prop
+  | .split s => Feasible n s
+  | .choose s xs => ∃ r ∈ xs, Feasible n (s.take n r)
+
+private theorem advance_ok {t : Task} (h : Ready n cols all t) :
+    match advance n t with
+    | .done xs => Covers n cols all xs
+    | .next ts => (∀ j ∈ ts, Ready n cols all j) ∧
+        (Possible n t → ∃ j ∈ ts, Possible n j) := by
+  cases t with
+  | split b =>
+    change Good n cols all b at h
+    by_cases eq : b.cols = []
+    · rw [advance,if_pos (by simp [eq])]
+      exact ⟨h.marked,by simpa only [eq,List.append_nil] using h.exactOnce⟩
+    · rw [advance,if_neg (by simp [eq])]
+      simp only [List.mem_singleton,forall_eq,exists_eq_left,Ready,Possible]
+      exact ⟨⟨h,fun _ hit => member hit⟩,fun yes => choose h yes (pivot_mem n eq _)⟩
+  | choose b xs =>
+    obtain ⟨good,subset⟩ := (show Good n cols all b ∧ xs ⊆ b.rows from h)
+    cases xs with
+    | nil => simp [advance,Possible]
+    | cons r rs =>
+      have next := good.take (subset List.mem_cons_self)
+      have tail : rs ⊆ b.rows := fun _ h => subset (List.mem_cons_of_mem _ h)
+      cases rs <;> simp [advance,Possible,Ready,next,good,tail]
+
+private theorem walk_ok {steps fuel ts out left}
+    (ready : ∀ t ∈ ts, Ready n cols all t)
+    (hit : walk n steps fuel ts = some (out,left)) :
+    left ≤ fuel ∧ match out with
+      | some xs => Covers n cols all xs
+      | none => ∀ t ∈ ts, ¬ Possible n t := by
+  induction steps generalizing fuel ts with
+  | zero =>
+    cases ts with
+    | nil => cases hit; simp
+    | cons => contradiction
+  | succ steps ih =>
+    cases ts with
+    | nil => cases hit; simp
+    | cons t ts =>
+      simp only [walk] at hit
+      split at hit <;> try contradiction
+      obtain ⟨first,later⟩ := List.forall_mem_cons.mp ready
+      have valid := advance_ok first
+      cases eq : advance n t with
+      | done xs =>
+        rw [eq] at valid hit
+        cases hit
+        exact ⟨Nat.sub_le ..,valid⟩
+      | next new =>
+        rw [eq] at valid hit
+        obtain ⟨safe,keep⟩ := valid
+        obtain ⟨bound,result⟩ := ih (List.forall_mem_append.mpr ⟨safe,later⟩) hit
+        refine ⟨Nat.le_trans bound (Nat.sub_le ..),?_⟩
+        cases out with
+        | some => exact result
+        | none =>
+          obtain ⟨no,tail⟩ := List.forall_mem_append.mp result
+          refine List.forall_mem_cons.mpr ⟨fun possible => ?_,tail⟩
+          obtain ⟨j,mem,yes⟩ := keep possible
+          exact no j mem yes
+
+theorem branch_ok {ps : Ports} {fuel out left}
+    (hit : tryBranch n ps fuel = some (out,left)) :
+    left ≤ fuel ∧ match out with
+      | some xs => Covers n (List.range (n+ps.length)) (matrix ps) xs
+      | none => ¬ ∃ xs, Covers n (List.range (n+ps.length)) (matrix ps) xs := by
+  have init : ∀ t ∈ [Task.split (initial n ps)],
+      Ready n (List.range (n+ps.length)) (matrix ps) t :=
+    List.forall_mem_singleton.mpr (init_good n ps)
+  obtain ⟨bound,result⟩ := walk_ok init (steps:=fuel) hit
+  refine ⟨bound,?_⟩
+  cases out with
+  | some => exact result
+  | none =>
+    rintro ⟨xs,yes⟩
+    exact result _ List.mem_cons_self (init_possible yes)
+
+variable {layout : Select.Layout} {base fuel : Nat} {p : Select.Pick}
+
+private theorem found_at (hit : search n layout base fuel = .found p) :
+    ∃ (i : Nat) (ps : Ports) (rs : List (List Nat)), p.branch = base+i ∧ layout[i]? = some ps ∧
+      Select.selected ps p.choices = some rs ∧ rs.flatten.Perm (List.range n) := by
+  induction layout generalizing base fuel with
+  | nil => contradiction
+  | cons ps bs ih =>
+    simp only [search] at hit
+    split at hit <;> try contradiction
+    rename_i guard
+    split at hit <;> try contradiction
+    · rename_i xs left done
+      cases hit
+      have range : ∀ r ∈ ps, ∀ xs ∈ r, ∀ i ∈ xs, i < n := by
+        simpa [inside,List.all_eq_true] using (Bool.and_eq_true_iff.mp guard).2
+      obtain ⟨rs,chosen,used⟩ := recover_ok range (branch_ok done).2
+      exact ⟨0,ps,rs,rfl,rfl,chosen,used⟩
+    · obtain ⟨i,ps,rs,index,slot,pick,used⟩ := ih hit
+      exact ⟨i+1,ps,rs,by omega,slot,pick,used⟩
+
+private theorem missed (hit : search n layout base fuel = .absent) :
+    ¬ ∃ p, Select.Valid n layout p := by
+  induction layout generalizing base fuel with
+  | nil => simp [Select.Valid]
+  | cons ps bs ih =>
+    simp only [search] at hit
+    split at hit <;> try contradiction
+    split at hit <;> try contradiction
+    rename_i left done
+    rintro ⟨⟨_|i,js⟩,ports,rs,atPort,choice,used⟩
+    · cases atPort
+      exact (branch_ok done).2 (cover_of_valid choice used)
+    · exact ih hit ⟨⟨i,js⟩,ports,rs,atPort,choice,used⟩
+
+theorem sound (hit : solve n layout fuel = .found p) : Select.Valid n layout p := by
+  obtain ⟨i,ps,rs,idx,slot,picked,used⟩ := found_at (base:=0) hit
+  exact ⟨ps,rs,by rwa [idx,Nat.zero_add],picked,used⟩
+
+theorem absent (hit : solve n layout fuel = .absent) :
+    ¬ ∃ p, Select.Valid n layout p := missed (base:=0) hit
+
+theorem complete (finished : solve n layout fuel ≠ .exhausted) :
+    (∃ p, solve n layout fuel = .found p) ↔ ∃ p, Select.Valid n layout p := by
+  constructor
+  · rintro ⟨p,hit⟩; exact ⟨p,sound hit⟩
+  · intro yes
+    cases hit : solve n layout fuel with
+    | absent => exact False.elim (absent hit yes)
+    | exhausted => contradiction
+    | found p => exact ⟨p,rfl⟩
+
+#print axioms branch_ok
+#print axioms sound
+#print axioms absent
+#print axioms complete
+-- Every address in an emitted branch is a genuine linear position.
+-- The range guard therefore cannot fail on a compiled layout.
+theorem inside_of_build {b : Select.Tape} (ok : Select.build n layout = some b)
+    {ps : Ports} (source : ps ∈ layout) : inside n ps = true := by
+  simp only [inside,List.all_eq_true,decide_eq_true_eq]
+  intro port hp reads hr x hx
+  have mem : reads ∈ layout.flatten.flatten :=
+    List.mem_flatten.mpr ⟨port,List.mem_flatten.mpr ⟨ps,source,hp⟩,hr⟩
+  obtain ⟨i,hit⟩ := List.mem_iff_getElem?.mp mem
+  apply Select.below ok (reads,Select.first layout+i) _ x hx
+  rw [Select.events,List.mk_mem_zipIdx_iff_le_and_getElem?_sub,Nat.add_sub_cancel_left]
+  exact ⟨Nat.le_add_right ..,hit⟩
+
+-- Completed searches follow the very same pending tasks under an
+-- increased allowance. The entire increase is returned unspent.
+theorem walk_more {steps ts out left} (extra : Nat)
+    (hit : walk n steps fuel ts = some (out,left)) :
+    walk n (steps+extra) (fuel+extra) ts = some (out,left+extra) := by
+  induction steps generalizing fuel ts with
+  | zero =>
+    cases ts with
+    | nil => cases hit; rw [walk]
+    | cons => contradiction
+  | succ steps ih =>
+    cases ts with
+    | nil => cases hit; rw [walk]
+    | cons t ts =>
+      simp only [walk] at hit
+      split at hit <;> try contradiction
+      rename_i enough
+      rw [Nat.succ_add,walk]
+      simp only [if_pos (Nat.le_trans enough (Nat.le_add_right fuel extra)),Nat.sub_add_comm enough]
+      cases eq : advance n t with
+      | done xs => rw [eq] at hit; cases hit; rfl
+      | next tasks => rw [eq] at hit; exact ih hit
+
+theorem branch_more {ps : Ports} {out left} (extra : Nat)
+    (hit : tryBranch n ps fuel = some (out,left)) :
+    tryBranch n ps (fuel+extra) = some (out,left+extra) :=
+  walk_more (steps:=fuel) extra hit
+
+private theorem search_more (extra : Nat) (done : search n layout base fuel ≠ .exhausted) :
+    search n layout base (fuel+extra) = search n layout base fuel := by
+  induction layout generalizing fuel base with
+  | nil => rfl
+  | cons ps bs ih =>
+    simp only [search] at done ⊢
+    split at done <;> try contradiction
+    rename_i pass
+    obtain ⟨fits,active⟩ := Bool.and_eq_true_iff.mp pass
+    have paid : setup n ps ≤ fuel := of_decide_eq_true fits
+    have more := Nat.le_trans paid (Nat.le_add_right fuel extra)
+    rw [if_pos pass,if_pos (Bool.and_eq_true_iff.mpr ⟨decide_eq_true more,active⟩),
+      Nat.sub_add_comm paid]
+    split at done <;> try contradiction
+    · rename_i xs left hit
+      rw [branch_more extra hit]
+    · rename_i left hit
+      rw [branch_more extra hit]
+      exact ih done
+
+theorem monotone {larger : Nat} (le : fuel ≤ larger)
+    (done : solve n layout fuel ≠ .exhausted) :
+    solve n layout larger = solve n layout fuel := by
+  obtain ⟨extra,rfl⟩ := Nat.exists_eq_add_of_le le
+  exact search_more extra done
+
+#print axioms inside_of_build
+#print axioms walk_more
+#print axioms branch_more
+#print axioms monotone
+end No.LFRelative.ExactCover

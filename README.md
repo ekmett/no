@@ -227,8 +227,9 @@ use. [Element order](LF.md#element-order-in-transpose) also requires
 the recognized fold and the vector library laws.
 
 Try [one function for both barrier positions](proof/lean/README.md#checking-one-function-on-several-inputs).
-`--verify-closed` checks the supplied function. Without a graph,
-`--prove-gold-spine` searches for a shortest nonempty chain of calls.
+`--verify-closed` checks the supplied function. For this goal,
+`--prove-gold-spine` without a graph searches for a shortest nonempty
+chain of calls.
 Under the [Gold assumptions](SOUNDNESS.md#lf-inhabitation-from-the-source-alone),
 `--verify-gold-spine` checks that **some** supported function restores
 both positions. Lean checks the helper and instance bodies in this
@@ -238,6 +239,12 @@ In the [relay puzzle](examples/relays.lno), one pulse advances two
 clocks with three and five marks. The shortest chain of class calls
 that puts both one mark before zero takes **14 pulses**. Verification
 establishes that a solution exists. The cycle lengths give the minimum.
+
+In the [ledger example](examples/ledger.lno), pair four adjustments
+with four amounts. Use each exactly once. Run
+`formal/.lake/build/bin/no-lean --spine-proof examples/ledger.lno`
+to see one pairing. The example also shows how to prove from the
+source alone that a pairing exists relative to the declared operations.
 
 Even identical answers can have
 [different witnesses](PROOFS.md#two-witnesses-for-one-displayed-answer).

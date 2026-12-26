@@ -2209,39 +2209,53 @@ fragment.
 
 #### One plan for both receipt proofs
 
-Continue with the original `use.no` and both graphs from the
+Continue with the original `use.no` from the
 [preceding example](#checking-a-proof-relative-to-declarations).
-Both terms call `pay` at the supplied station and use the ticket once.
-Their records select different final arguments, `credit` and `of_nat coins`.
+Lean can choose an argument for `pay` directly from this source.
+Print one solution as LF text, then save its arithmetic record
+and check it against the public plan.
 
 ```sh
 s="$d/use.no"
+"$lean" --spine-proof "$s"
 "$lean" --spine-plan "$s" > "$d/plan"
+"$lean" --spine-values "$s" > "$d/values"
+"$lean" --link-spine "$s" "$d/plan" "$d/values"
+```
+
+Both `credit` and `of_nat coins` work. To see which one a particular
+record uses, give the record to `--spine-proof`. Try the two graphs
+from the addressed search.
+
+```sh
 for bit in 0 1; do
   "$lean" --spine-values "$d/$bit" "$s" > "$d/values-$bit"
+  "$lean" --spine-proof "$d/values-$bit" "$s"
   "$lean" --link-spine "$s" "$d/plan" "$d/values-$bit" "$d/$bit"
 done
 ```
 
-Each link prints `accept spine link`. Try passing `"$d/1"` with
-`"$d/values-0"`. The link fails because the record selects a different
-argument. Omit the graph to check just the plan and record.
+Each link prints `accept spine link`. In `pay {X0} X1 (of_nat coins)`,
+`{X0}` supplies the erased station explicitly and `X1` is the linear
+ticket. The other caller ends in `credit`. Pairing `"$d/1"` with
+`"$d/values-0"` fails because the last argument differs.
 
 After [building the projection tool](proof/lean/README.md#checking-integer-openings-and-native-projections-in-lean),
-use either graph to produce a proof for a reader who has the source.
+give the writer the source alone. It searches the same plan in memory.
 
 ```sh
 k=proof/lean/.lake/build/bin/no-lean-projection
-"$k" --prove-gold-spine plain "$s" "$d/0" "$d/receipt.gold"
+"$k" --prove-gold-spine plain "$s" "$d/receipt.gold"
 "$k" --verify-gold-spine plain "$s" "$d/receipt.gold"
 ```
 
-Under the [Gold assumptions](SOUNDNESS.md#lf-inhabitation-from-the-source-alone),
-the verifier establishes that some term has the requested type
+To use a particular caller, insert its graph between the source and a
+fresh output path. Under the [Gold assumptions](SOUNDNESS.md#lf-inhabitation-from-the-source-alone),
+verification establishes that some term has the requested type
 relative to the declarations. It leaves the choice of argument open.
 **Proofs can disclose witness data**, even in `padded` mode.
-The [planner](formal/README.md#plans-for-relative-lf-proofs) can
-reject graphs accepted by `--verify-relative`.
+The [search](formal/README.md#searching-a-relative-lf-plan) covers
+only the alternatives in the compiled plan.
 
 Even an erased choice can distinguish two records. Replace `pay` and
 the goal with `redeem : (0 p : station -> type) -> p home -o receipt home`

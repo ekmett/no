@@ -5,7 +5,7 @@ import ModuleClosed
 import ModuleFiles
 import ModuleClassClosed
 import SubjectTagSource
-import LFRelativeRoute
+import LFRelativeProof
 import RefinedProof
 import Literate
 import LinkedText
@@ -345,15 +345,21 @@ private def optionalGraph : List String → Option (Option String)
   | [path] => some (some path)
   | _ => none
 
+private def writeSpine {ε : Type} (message : ε → String) : Except ε String → IO UInt32
+  | .error reason => reject (message reason)
+  | .ok text => do IO.print text; return 0
+
 -- A supplied graph must project the actual caller, even when a
 -- different caller would satisfy the same observations.
 private def spineValues : List String → IO UInt32
   | [source] => do
-    let .inr snap ← No.EventText.ModuleFiles.readSpine source
-      | return ← reject No.RefinedSourceSolve.Failure.unsupported.message
-    match No.RefinedSourceSolve.solve snap with
-    | .error reason => reject reason.message
-    | .ok s => IO.print s.text; return 0
+    match ← No.EventText.ModuleFiles.readSpine source with
+    | .inl raw =>
+      writeSpine No.LFRelativeSearch.Failure.message
+        ((No.LFRelativeSearch.solve source raw).map No.LFRelativeSearch.Solution.text)
+    | .inr snap =>
+      writeSpine No.RefinedSourceSolve.Failure.message
+        ((No.RefinedSourceSolve.solve snap).map No.RefinedSourceSolve.Solution.text)
   | [dag,source] => do
     let values := match ← No.EventText.ModuleFiles.readSpine source with
       | .inl raw => fun text => No.LFRelativeRoute.valuesFile text source raw
@@ -366,17 +372,22 @@ private def spineProof (args : List String) : IO UInt32 := do
     | [source] => pure (none,source)
     | [record,source] => pure (some record,source)
     | _ => return 2
-  let .inr snap ← No.EventText.ModuleFiles.readSpine source
-    | return ← reject (No.RefinedProof.Failure.source .unsupported).message
-  let result ← match record with
-    | none => pure (No.RefinedProof.fromSource snap)
-    | some path => do
-      -- At most 4096 cells of at most 160 decimal digits apiece.
-      let text ← No.EventText.ModuleFiles.bounded path (2^20)
-      pure (No.RefinedProof.fromRecord snap text)
-  match result with
-  | .error reason => reject reason.message
-  | .ok proof => IO.print proof; return 0
+  -- At most 4096 cells of at most 160 decimal digits apiece.
+  let load := fun path => No.EventText.ModuleFiles.bounded path (2^20)
+  match ← No.EventText.ModuleFiles.readSpine source with
+  | .inl raw =>
+    let write := writeSpine No.LFRelativeProof.Failure.message
+    match record with
+    | none => write (No.LFRelativeProof.fromSource source raw)
+    | some file =>
+      match No.LFRelativeProof.prepare source raw with
+      | .error reason => reject reason.message
+      | .ok showRecord => write (showRecord (← load file))
+  | .inr snap =>
+    let write := writeSpine No.RefinedProof.Failure.message
+    match record with
+    | none => write (No.RefinedProof.fromSource snap)
+    | some file => write (No.RefinedProof.fromRecord snap (← load file))
 
 private def linkSpine (args : List String) : IO UInt32 := do
   let source :: tape :: record :: rest := args | return 2
@@ -599,8 +610,8 @@ private def dispatch (args : List String) : IO UInt32 := do
     IO.println "       no-lean -h | --help"
     for c in commands do IO.println s!"       {c.usage}"
     IO.println "--verify-relative assumes the opaque declarations in SOURCE."
-    IO.println "Without a DAG, --spine-values searches only admitted class-function refinements."
-    IO.println "--spine-proof prints a class-function proof from a full or compact record, or searches without one."
+    IO.println "Without a DAG, --spine-values searches admitted relative LF applications and class-function refinements."
+    IO.println "--spine-proof reads a full or compact record for these plans, or searches without one."
     IO.println "SOURCE paths and batch %find sources ending in .lno use literate No."
     IO.println "Use -- before a batch or ./ before a filename beginning with a dash."
     return 0

@@ -11,12 +11,14 @@ if not __debug__ or len(sys.argv) != 5:
 no, check, lean, replay = (Path(arg).resolve() for arg in sys.argv[1:])
 
 
-def run(tool, *args, reject=False):
+def run(tool, *args, reject=False, reason=None):
     p = subprocess.run([tool, *args], cwd=root, text=True, capture_output=True, timeout=30)
     status = 2 if tool == check else 1
     assert p.returncode == (status if reject else 0), (args, p.stdout[:150], p.stderr[:300])
     if reject:
         assert not p.stdout and p.stderr, args
+    if reason is not None:
+        assert reason in p.stderr, (args, p.stderr[:300])
     return p.stdout
 
 
@@ -135,11 +137,40 @@ def encode(body, query="use"):
     return graph, values
 
 
+def readback(values=None, *, relative=False):
+    # Compile exactly what Lean printed, including the goal name.
+    # Verify the resulting graph and recover the complete assignment.
+    if values is None:
+        values = run(lean, "--spine-values", source)
+        arguments = [()]
+    else:
+        record, compact = root / "input", root / "compact"
+        record.write_text(values)
+        compact.write_text(run(replay, "--boundary", plan, record))
+        arguments = [(record,), (compact,)]
+    rebuilt = root / "readback.graph"
+    texts = []
+    for args in arguments:
+        text = run(lean, "--spine-proof", *args, source)
+        term.write_text(text)
+        rebuilt.write_text(run(check, "--compile-proof", term, source))
+        term.unlink()
+        run(check, "--verify-proof", rebuilt, source)
+        run(lean, "--verify-relative" if relative else "--verify-closed", source, rebuilt)
+        assert run(lean, "--spine-values", rebuilt, source) == values
+        if args:
+            run(lean, "--link-spine", source, plan, *args, rebuilt)
+        texts.append(text)
+    assert len(set(texts)) == 1
+    return texts[0]
+
+
 def distinguish_callers(*bodies):
     # All callers share a plan. Each record must identify exactly its
     # own graph, including the syntax of erased family arguments.
     calls = [encode(body) for body in bodies]
-    for i, (graph, _) in enumerate(calls):
+    for i, (graph, row) in enumerate(calls):
+        readback(row, relative=True)
         dag.write_text(graph)
         run(lean, "--verify-relative", source, dag)
         for j, (_, values) in enumerate(calls):
@@ -2487,33 +2518,6 @@ with tempfile.TemporaryDirectory() as tmp:
     compile_term("f => f high low")
     run(lean, "--spine-values", dag, source, reject=True)
 
-    def readback(values=None):
-        # Compile exactly what Lean printed, including the goal name.
-        # Verify the resulting graph and recover the complete assignment.
-        if values is None:
-            values = run(lean, "--spine-values", source)
-            arguments = [()]
-        else:
-            record, compact = root / "input", root / "compact"
-            record.write_text(values)
-            compact.write_text(run(replay, "--boundary", plan, record))
-            arguments = [(record,), (compact,)]
-        rebuilt = root / "readback.graph"
-        texts = []
-        for args in arguments:
-            text = run(lean, "--spine-proof", *args, source)
-            term.write_text(text)
-            rebuilt.write_text(run(check, "--compile-proof", term, source))
-            term.unlink()
-            run(check, "--verify-proof", rebuilt, source)
-            run(lean, "--verify-closed", source, rebuilt)
-            assert run(lean, "--spine-values", rebuilt, source) == values
-            if args:
-                run(lean, "--link-spine", source, plan, *args, rebuilt)
-            texts.append(text)
-        assert len(set(texts)) == 1
-        return texts[0]
-
     run(lean, "--spine-proof", source, reject=True)
 
     # Only step is available. Compute its positive paths from red
@@ -2880,6 +2884,10 @@ pay : {0 s : station} -> ticket s -o int -o receipt s
         paid["\nconst of_nat " in graph] = (graph, row)
     natural, direct = paid[True], paid[False]
     assert natural[1] != direct[1]
+    for widened, (_, row) in paid.items():
+        printed = readback(row, relative=True)
+        assert ("of_nat" in printed) == widened
+    assert run(lean, "--spine-values", source) in (natural[1], direct[1])
     assert run(lean, "--spine-plan", source).encode() == original
     for actual, other in ((natural, direct), (direct, natural)):
         dag.write_text(actual[0])
@@ -2972,6 +2980,32 @@ pay : {0 s : station} -> ticket s -o int -o receipt s
     run(lean, "--verify-relative", source, dag)
     run(lean, "--spine-values", dag, source, reject=True)
 
+    # Each integer operand can read a function and an input together.
+    # One such argument can reach every local individually but cannot
+    # cover all four. Each independent erased choice reads nothing.
+    goal = "%synth use : (nat -o nat) -o (nat -o nat) -o nat -o nat -o receipt\n"
+    short = "receipt : type\nshort : int -o receipt\n"
+    plan_for(seals + short.replace("short : ", "short : " + erased) + goal)
+    for command in ("--spine-values", "--spine-proof"):
+        run(lean, command, source, reject=True, reason="no permitted relative LF application")
+
+    # Adding a two-argument head permits every pairing of functions
+    # with inputs. Derive the legal choices independently in Rust.
+    plan_for(short + "pay : int -o int -o receipt\n" + goal)
+    possible = {encode(f"f g x y => pay ({a} {u}) ({b} {v})")[1]
+                for a, b in permutations("fg") for u, v in permutations("xy")}
+    solved = run(lean, "--spine-values", source)
+    assert solved in possible
+    assert readback(relative=True) == readback(solved, relative=True)
+    full.write_text("$values\n")
+    run(lean, "--spine-proof", full, source, reject=True)
+
+    # Braces are required on the local function's hidden argument.
+    plan_for("r : type\npack : int -o r\n"
+             "%synth use : ({1 x : nat} -> nat) -o nat -o r\n")
+    _, manual = encode("f a => pack (f {a})")
+    assert readback(relative=True) == readback(manual, relative=True)
+
     # On an overlap the original routing plan still carries its
     # untagged source words.
     plan_for("a : type\nb : type\nf : a -o a -o b\n%synth use : a -o a -o b\n")
@@ -2979,5 +3013,7 @@ pay : {0 s : station} -> ticket s -o int -o receipt s
     dag.write_text(graph)
     run(lean, "--verify-relative", source, dag)
     rank_layout(values)
+    run(lean, "--spine-values", source, reject=True)
+    run(lean, "--spine-proof", full, source, reject=True)
 
 print("Application proofs: routing, projections, grades, additive usage and bounded plans")

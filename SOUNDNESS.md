@@ -1589,8 +1589,8 @@ visible. Every emitted proof verifies on the suite answering the reads.
 [LinkedBatch.adaptive](formal/LinkedBatch.lean) applies this bound
 to three padded interfaces. Fix the public inputs, effective plan,
 caller and attempt cap before the prelude and draws. At least one
-eligible private file must exist. On each reached request a policy
-may choose another eligible file from the public history, including
+eligible writer input must exist. On each reached request a policy
+may choose another eligible input from the public history, including
 earlier refusals.
 
 * [Arithmetic files](formal/GoldAdmissionBatch.lean) fix the plan
@@ -1605,6 +1605,14 @@ earlier refusals.
   bytes or the entire module snapshot, and hence the LF claim.
   Every chosen graph must pass projection for that source. The
   verifier rebuilds the plan from the public source alone.
+  [Mixed LF policies](formal/GoldLFSearchPrivacy.lean) can switch
+  between a supplied graph and source-only search for a relative
+  application or a class function under the same ideal assumptions.
+  The observer sees releases and verifier traffic. The interface
+  omits input choices and search time. Each reached request must
+  prepare a job. Search failure or budget exhaustion is ineligible.
+  Once a job is ready, a sampler refusal stays visible and consumes
+  an attempt.
 
 Each transfer preserves the writer's actual proof or refusal on each
 tape and the reader's verdict. The same bound applies whether the

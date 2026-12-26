@@ -1731,7 +1731,8 @@ the source, original plan and public case determine the residual plan
 first. That plan determines admission and packet count. When specialization
 leaves no equations, use the direct check. For an LF spine the original
 source or module snapshot determines the plan. A supplied graph fixes
-the assignment. For [class-function refinements](proof/lean/README.md#checking-one-function-on-several-inputs),
+the assignment. For [single-file relative plans](LF.md#one-plan-for-both-receipt-proofs)
+and [class-function refinements](proof/lean/README.md#checking-one-function-on-several-inputs),
 the writer can also search for an assignment from the source alone.
 
 This extension preserves existing `plain` and zero-cap `padded` proofs

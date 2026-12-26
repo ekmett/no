@@ -1,6 +1,7 @@
 import RefinedReadbackSound
 import RefinedReadbackSemantics
 import LFReference
+import LFLine
 
 /- Scan the actual emitted text with the LF lexer. Qualification
    contributes its owner, two adjacent colons and the local name. -/
@@ -240,31 +241,6 @@ private theorem Line.payload {xs ys : List String} (h : Line xs ys)
     exact h.add (clean (ok name (by simp [eq])))
   · exact (h.chain _ (fun n hit => ok n (List.mem_reverse.mp hit))).add (by decide)
 
-private theorem lines {cs : List Char} (no : '\n' ∉ cs) :
-    LFSyntax.Layout.lines (cs ++ ['\n']) = [cs,[]] := by
-  induction cs with
-  | nil => rfl
-  | cons c cs ih =>
-    simp only [List.mem_cons,not_or] at no
-    unfold LFSyntax.Layout.lines at *
-    rw [List.cons_append,List.foldr_cons,ih no.2,if_neg (Ne.symm no.1)]
-    rfl
-
-private theorem pieces {c : Char} {cs : List Char} (lower : c.isLower)
-    (no : '\n' ∉ c :: cs) : LFSyntax.Layout.pieces ((c::cs) ++ ['\n']) =
-      [.line (c::cs),.stop] := by
-  have blank : LFSyntax.Layout.space c = false := by
-    simp [LFSyntax.Layout.space,Char.isWhitespace]
-    repeat' constructor
-    all_goals try rintro rfl; contradiction
-    have low : 97 ≤ c.toNat := UInt32.le_iff_toNat_le.mp
-      (of_decide_eq_true (Bool.and_eq_true_iff.mp lower).1)
-    omega
-  have sharp : c ≠ '#' := by rintro rfl; contradiction
-  have percent : c ≠ '%' := by rintro rfl; contradiction
-  rw [LFSyntax.Layout.pieces,lines no,List.foldlM_cons]
-  simp [LFSyntax.Layout.step,blank,sharp,LFSyntax.Layout.start,Ne.symm percent,LFSyntax.Layout.finish]
-
 theorem Script.layout (s : Script) (goal : LFSyntax.constantName s.goal)
     (ok : ∀ n ∈ s.calls, Valid n) :
     LFSyntax.tokensWith (marks ++ "<>") s.text = s.tokens ++ [";"] := by
@@ -284,16 +260,9 @@ theorem Script.layout (s : Script) (goal : LFSyntax.constantName s.goal)
     have full := line.add (clean (v := s.goal) (.inl goal))
     change LFSyntax.Layout.pieces (chars (s.goal :: tail ["\n"])) = _
     rw [full.1]
-    have first := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp goal).1).2
-    rw [cons]
     have no := full.2
-    rw [cons] at no
-    cases h : s.goal with
-    | mk cs =>
-      rw [h] at first no
-      cases cs with
-      | nil => contradiction
-      | cons c cs => exact pieces (c:=c) first no
+    rw [cons] at no ⊢
+    exact LFSyntax.Layout.assignment goal _ no
   unfold lex at scanned
   rw [LFSyntax.tokensWith,pieces',List.flatMap_cons,LFSyntax.Layout.read,scanned]
   rfl

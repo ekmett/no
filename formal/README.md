@@ -1275,6 +1275,49 @@ stops planning and leaves inhabitation open. The 256-bit plan must fit
 gives a zero cap for padded proofs independently of whether any
 assignment satisfies the plan.
 
+#### Searching a relative LF plan
+
+The [receipt example](../LF.md#one-plan-for-both-receipt-proofs) can
+start from the source alone. `--spine-values SOURCE` prints one full
+`$values` record. The [search](LFRelativeSearch.lean) uses the same
+public selection as a graph link. If the ordinary planner already
+selected a plan, as for [exchange](../examples/exchange.no), the
+writer still requires a graph.
+
+For each branch the [solver](LFExactSearch.lean) treats the choices
+as an exact cover. Each alternative covers its argument position and
+the linear inputs it reads. A solution covers every position and every
+linear input exactly once. In [the ledger](../examples/ledger.lno),
+one operand can use both an adjustment and an amount. Alternatives
+with the same ordered list of reads at one position cover the same
+columns. Search can try just one while the plan still distinguishes them.
+
+The search shares 32,768 × 256 work units across branches, including
+setup and scans of the remaining alternatives. The diagnostic
+`relative LF application search budget exhausted` leaves existence
+open. A [completed negative result](LFRelativeSolveSound.lean),
+`no permitted relative LF application satisfies the linear usage constraints`,
+rules out every record for this plan. To see this, give `purchase` a
+second linear `ticket s` argument while leaving `pay` unchanged.
+The only available call can spend just one ticket. The result leaves
+proofs outside the plan open.
+
+`--spine-proof SOURCE` prints the selected caller.
+`--spine-proof RECORD SOURCE` [checks](LFRelativeProof.lean) a full
+`$values` or compact `$boundary` record (at most 1 MiB) without
+searching. [Target.renderedCaller](LFRelativeReadbackSound.lean)
+shows that Lean reads back the exact decoded term, including erased
+choices, implicit arguments, lambdas and `of_nat`. Binder names follow
+lexical depth. For a fixed plan, identical output implies identical
+assignment words. The original spelling and graph sharing may differ.
+
+Display can fail even for a checked record. The [printer](LFRelativeReadback.lean)
+can refuse a partially applied function when its next implicit argument
+might be inserted unintentionally. It allows 32,768 nodes, depth 256
+and a conservative 256 KiB text budget.
+The [Gold writer](GoldLFSearch.lean) uses the solved record directly,
+so it needs neither printable text nor a serialized graph.
+
 ### LF events against a source signature
 
 To check the [seven-field events](../BACKEND.md#fixed-width-events) against

@@ -644,6 +644,30 @@ twice : {0 a : type, w d : motion a}. a -o a = a d x => toggle (toggle x)
     run(projection, "--verify-gold-spine", "plain", source, proof, reject=True)
 
 
+def linear_cover(directory):
+    source = directory / "collect.no"
+    goal = "%synth collect : (nat -o nat) -o (nat -o nat) -o nat -o nat -o receipt\n"
+    short = "receipt : type\nshort : int -o receipt\n"
+    source.write_text(short + goal)
+    run(lean, "--spine-plan", source)
+    run(projection, "--prove-gold-spine", "plain", source, proof, reject=True)
+    assert not proof.exists()
+
+    # A solution exists, but a supplied nested call lies outside
+    # this plan. It must fail without falling back to search.
+    source.write_text(short + "pay : int -o int -o receipt\n" + goal)
+    compile_graph(source, "f g x y => pay (f (g x)) y")
+    run(lean, "--verify-relative", source, dag)
+    issue(source, "plain", reject=True)
+    dag.unlink()
+    assert not list(root.iterdir())
+    status = run(projection, "--prove-gold-spine", "plain", source, proof)
+    assert b"$values" not in status and b"NO-LF-1" not in status
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    verify(source, "plain")
+    refuse("plain", "short.no", (short + goal).encode())
+
+
 def wide_choice(directory):
     # Eight choices at each of 85 positions give 2^255 drawings,
     # plus one blank. The rank and its complement need padded lowering.
@@ -755,6 +779,12 @@ with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as t
     plan, term, dag, record, proof = (
         root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
     restore(Path(public))
+
+with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    plan, term, dag, record, proof = (
+        root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
+    linear_cover(Path(public))
 
 with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)

@@ -136,17 +136,21 @@ that any fragmentation gives the in-memory verdict when I/O succeeds.
 For a supported `%synth` application goal, the [writer](../../formal/GoldLFAdmission.lean)
 checks a supplied `NO-LF-1` graph against the original source (UTF-8,
 at most 256 KiB each). It derives the plan and assignment in memory.
-Only [class-function refinements](#checking-one-function-on-several-inputs)
-support omitting the graph to search from the source. A supplied graph
-that fails checking always causes rejection. Use a new proof path.
+Use a new proof path. A supplied graph that fails checking always
+causes rejection.
 
 ```sh
 "$k" --prove-gold-spine plain "$source" "$graph" "$proof"
 "$k" --verify-gold-spine plain "$source" "$proof"
 ```
 
-You can also use `padded` in both commands. The
-[verifier](../../formal/GoldLFAdmission.lean) regenerates the original
+You can omit the graph for [single-file relative LF plans](../../LF.md#one-plan-for-both-receipt-proofs)
+and [class-function refinements](#checking-one-function-on-several-inputs).
+In `--prove-gold-spine MODE SOURCE NEW_PROOF` the writer searches for
+one satisfying assignment. It can work even if `--spine-proof` cannot
+print that caller. Both forms support `plain` and `padded`.
+
+The [verifier](../../formal/GoldLFAdmission.lean) regenerates the original
 `--spine-plan` from the source and applies the same [selection rules](#which-plan-does-the-verifier-use).
 The `--spine-values` output remains an assignment to the original plan.
 Under the [Gold assumptions](../../SOUNDNESS.md#lf-inhabitation-from-the-source-alone),
@@ -156,11 +160,11 @@ reader reports `inhabitation relative to the declared globals`. See
 [the route example](../../BACKEND.md#linear-applications-from-the-source-alone)
 for graph generation and separate graph attribution.
 
-The [receipt example](../../LF.md#one-plan-for-both-receipt-proofs)
-shows two terms at the same station-indexed type sharing one plan.
-For single files the [relative planner](../../formal/README.md#plans-for-relative-lf-proofs)
-runs only when the ordinary application planner finds no plan.
-A rejected graph never changes that selection.
+The relative verdict alone does not imply that search is available.
+For a single file the [relative solver](../../formal/README.md#searching-a-relative-lf-plan)
+runs only when the ordinary planner found no plan and the relative
+planner succeeded. Ordinary plans such as [exchange](../../examples/exchange.no)
+still require a supplied graph.
 
 For a declaration-only signature split across siblings, import every
 module that declares a global directly in the entry file. For example,
@@ -358,8 +362,8 @@ lean=formal/.lake/build/bin/no-lean
 "$k" --verify-gold-spine plain "$d/restore.no" "$d/restore.gold"
 ```
 
-Without a graph, `--prove-gold-spine MODE SOURCE NEW_PROOF` searches
-for a shortest **nonempty** chain satisfying all observations. Each
+For this refinement, omitting the graph asks the writer to find
+a shortest **nonempty** chain satisfying all observations. Each
 specialized method or helper call costs one. Lean picks `twice` over
 `x => step (step x)` even though the helper body also takes two steps.
 

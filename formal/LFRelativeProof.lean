@@ -1,0 +1,44 @@
+import LFRelativeSearch
+import LFRelativeReadback
+
+/- A supplied record fixes the caller to print. A failed decoding,
+   check or display cannot request another caller from search. -/
+namespace No.LFRelativeProof
+set_option autoImplicit false
+
+inductive Failure where
+  | source (reason : LFRelativeSearch.Failure)
+  | invalid
+  | display
+
+def Failure.message : Failure → String
+  | .source .legacy => "LF proof readback is unsupported for this application plan"
+  | .source reason => reason.message
+  | .invalid => "invalid relative LF application record"
+  | .display => "checked relative LF caller cannot be displayed within the supported syntax or limits"
+
+def showWords {source path : String} (t : LFRelative.Target source path)
+    (words : List Nat) : Except Failure String :=
+  (t.display words).elim (.error .display) .ok
+
+def fromSource (path source : String) : Except Failure String :=
+  match LFRelativeSearch.solve path source with
+  | .error reason => .error (.source reason)
+  | .ok s => showWords s.t s.words
+
+-- Resolve the source before opening the record, preserving the old
+-- refusal for an application plan that requires a graph.
+def prepare (path source : String) : Except Failure (String → Except Failure String) :=
+  match LFRelativeSearch.lookup path source with
+  | .error reason => .error (.source reason)
+  | .ok t => .ok fun record => do
+    let some words := Boundary.record t.tape record | throw .invalid
+    unless Record.check t.tape words do throw .invalid
+    showWords t words
+
+def fromRecord (path source record : String) : Except Failure String := do
+  (← prepare path source) record
+
+#print axioms fromSource
+#print axioms fromRecord
+end No.LFRelativeProof
