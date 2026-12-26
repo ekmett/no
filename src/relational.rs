@@ -347,8 +347,64 @@ fn clause(
 
 #[derive(Default)]
 struct Frontier {
+    depth: usize,
     truncated: bool,
     unresolved: bool,
+    // Number of saved alternatives already proved empty. After any
+    // backtracking, resume ordinary ordered iterative deepening.
+    forced: Option<usize>,
+}
+
+type Choice = (Goal, Vec<Work>, Vec<Id>);
+
+impl Frontier {
+    // At the first cut only, every earlier step must still be forced.
+    // Discharge saved rivals by the very same rigid tests as backtracking,
+    // without forcing new declarations, locals or substitutions. An actual
+    // candidate stays at its original position and is charged only once.
+    fn fits(
+        &mut self,
+        required: usize,
+        retry: bool,
+        k: &mut Kernel,
+        heads: &mut Heads<'_>,
+        choices: &mut [Choice],
+    ) -> Result<bool, String> {
+        if required <= self.depth {
+            return Ok(true);
+        }
+        let Some(known) = self.forced else {
+            return Ok(false);
+        };
+        if retry
+            || self.truncated
+            || self.unresolved
+            || heads.uncertain
+            || !heads.rest.as_slice().is_empty()
+            || required > crate::lf::MAX_CHECK_DEPTH
+        {
+            return Ok(false);
+        }
+        for (goal, _, _) in choices[known..].iter_mut().rev() {
+            if goal.next < goal.locals.len() {
+                return Ok(false);
+            }
+            // Prepay the suspended Select. Even an exhausted cursor
+            // takes one inspection, and a real rival must not pay twice.
+            k.tick()?;
+            let next = goal.object(k, heads)?;
+            goal.probe = Probe::Paid(next);
+            if next.is_some() {
+                return Ok(false);
+            }
+        }
+        self.forced = Some(choices.len());
+        while required > self.depth {
+            k.tick()?;
+            self.depth = (self.depth * 2).min(crate::lf::MAX_CHECK_DEPTH);
+        }
+        Ok(true)
+    }
 }
 
 // A goal resumes at the next local or declaration. All term IDs saved
@@ -358,8 +414,17 @@ struct Goal {
     term: Id,
     family: Id,
     locals: Rc<Vec<Id>>,
+    // Depth from the root, independent of the current frontier. Growing
+    // it therefore preserves the allowance of every unvisited sibling.
     depth: usize,
     next: usize,
+    probe: Probe,
+}
+
+#[derive(Clone)]
+enum Probe {
+    Fresh,
+    Paid(Option<Id>),
 }
 
 // Index the visible declaration prefix once per search, in source order.
@@ -430,11 +495,19 @@ impl Goal {
                 _ => (),
             }
         }
+        if let Probe::Paid(next) = std::mem::replace(&mut self.probe, Probe::Fresh) {
+            return Ok(next.map(Candidate::Object));
+        }
+        Ok(self.object(k, heads)?.map(Candidate::Object))
+    }
+
+    fn object(&mut self, k: &mut Kernel, heads: &mut Heads<'_>) -> Result<Option<Id>, String> {
+        let d = self.locals.len();
         while let Some(head) = heads.get(k, self.family, self.next - d)? {
             k.tick()?;
             self.next += 1;
             if !clashes(k, head.pattern, self.term, None)? {
-                return Ok(Some(Candidate::Object(head.id)));
+                return Ok(Some(head.id));
             }
         }
         Ok(None)
@@ -523,16 +596,17 @@ fn resolve<T>(
     m: &mut Matcher<'_>,
     heads: &mut Heads<'_>,
     original: Id,
-    limit: usize,
     search: &mut Frontier,
     accept: &mut Accept<'_, T>,
 ) -> Result<Option<T>, String> {
-    let mut todo = vec![Work::Goal(original, Default::default(), limit)];
+    let mut todo = vec![Work::Goal(original, Default::default(), 1)];
     let mut stack = Vec::<Id>::new();
     let mut choices = Vec::new();
     loop {
         while let Some(task) = todo.pop() {
-            m.kernel().tick()?;
+            if !matches!(&task, Work::Select(g) if matches!(g.probe, Probe::Paid(_))) {
+                m.kernel().tick()?;
+            }
             match task {
                 Work::Apply(mut f, arity) => {
                     for x in stack.drain(stack.len() - arity..) {
@@ -551,7 +625,7 @@ fn resolve<T>(
                         break;
                     };
                     if let Pi(_, dom, body, _) = m.kernel().node(goal) {
-                        if depth == 0 {
+                        if !search.fits(depth + 1, false, m.kernel(), heads, &mut choices)? {
                             search.truncated = true;
                             break;
                         }
@@ -562,7 +636,7 @@ fn resolve<T>(
                         }
                         Rc::make_mut(&mut locals).push(dom);
                         todo.push(Work::Bind(name));
-                        todo.push(Work::Goal(body, locals, depth - 1));
+                        todo.push(Work::Goal(body, locals, depth + 1));
                     } else if let Some(family) = m.kernel().rigid_head(goal) {
                         todo.push(Work::Select(Goal {
                             term: goal,
@@ -570,6 +644,7 @@ fn resolve<T>(
                             locals,
                             depth,
                             next: 0,
+                            probe: Probe::Fresh,
                         }));
                     } else {
                         search.unresolved = true;
@@ -595,7 +670,15 @@ fn resolve<T>(
                             clause(m, head, ty, goal.term, d).map(|ds| ds.map(|ds| (head, ds)))
                         })();
                         match candidate {
-                            Ok(Some((head, domains))) if domains.len() <= goal.depth => {
+                            Ok(Some((head, domains)))
+                                if search.fits(
+                                    goal.depth + domains.len(),
+                                    retry,
+                                    m.kernel(),
+                                    heads,
+                                    &mut choices,
+                                )? =>
+                            {
                                 if retry {
                                     for _ in 0..todo.len() + stack.len() {
                                         m.kernel().tick()?;
@@ -607,7 +690,7 @@ fn resolve<T>(
                                     todo.push(Work::Goal(
                                         premise,
                                         goal.locals.clone(),
-                                        goal.depth - 1 - i,
+                                        goal.depth + 1 + i,
                                     ));
                                 }
                                 chosen = true;
@@ -650,6 +733,7 @@ fn resolve<T>(
         let Some((goal, rest, values)) = choices.pop() else {
             return Ok(None);
         };
+        search.forced = None;
         m.reject()?;
         todo = rest;
         stack = values;
@@ -697,9 +781,13 @@ fn solve_family<T>(
     // adds one layer to its body or argument in reconstructed evidence.
     let mut depth = 1;
     loop {
-        let mut pass = Frontier::default();
-        let found =
-            m.attempt(|m| resolve(m, &mut heads, goal, depth - 1, &mut pass, &mut accept))?;
+        let mut pass = Frontier {
+            depth,
+            forced: Some(0),
+            ..Frontier::default()
+        };
+        let found = m.attempt(|m| resolve(m, &mut heads, goal, &mut pass, &mut accept))?;
+        depth = pass.depth;
         if found.is_some() {
             return Ok(found);
         }

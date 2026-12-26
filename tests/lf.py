@@ -2054,6 +2054,20 @@ p : tm -> type
 recursive = language + "again : p X -> p X\ndone : p (lam F)\n"
 assert run(recursive + "%query p id\n%query p id") == ["p id", "p id"]
 assert run(recursive + "%query p id", flags=("--steps", "1")) == ["budget_exhausted"]
+# The first declaration reaches a binder past the current depth.
+# Its saved rival can already finish, so it must get its turn.
+ordered = language + """a : tm
+b : tm
+q : tm -> type
+r : tm -> type
+prior : q X -> p X
+later : (tm -o tm) -> p b
+go : r X -> q X
+finish : (tm -o tm) -> r a
+%query p _
+"""
+assert run(ordered) == ["p b"]
+assert run(ordered, flags=("--proof",))[0].startswith("%check later ")
 blocked = language + """pick : (0 f : tm -> tm) -> p (lam f)
 holds : tm -> type
 wrap : p (lam F) -> holds (lam F)

@@ -1365,6 +1365,12 @@ and deepens only after cutting off a matching rule or binder. The depth
 allowance doubles up to the LF reconstruction limit. All passes share the
 step budget. A successful derivation can use many heads at the same depth.
 
+At the first depth cutoff, search can keep the work so far if every
+choice was forced. It checks pending alternatives for rigid mismatches
+and charges those inspections to the same budget. If another rule
+might apply, it still gets its turn at the current depth before search
+tries a deeper proof.
+
 For a higher-order answer, `--witness` prints the answer and its checked
 `%check` derivation. The checker can reject an answer or exhaust its own
 budget independently of discovery. In either case the error is reported.
