@@ -46,7 +46,7 @@ private theorem cons {es : List Entry} {old : List Bytes} {b : Bytes}
 
 -- A bad prefix pays for its entire continuation. On all other prefixes,
 -- charge only the bad suffixes, with their original multiplicity.
-private theorem extend {A B C : Type} {xs : List A} {ys : List B} {f : A → B → C}
+theorem extend {A B C : Type} {xs : List A} {ys : List B} {f : A → B → C}
     {S G D : Nat} {P : A → Prop} {bad : C → Prop}
     (head : S * count xs P ≤ G * xs.length)
     (tail : ∀ x ∈ xs, ¬P x → S * count ys (fun y => bad (f x y)) ≤ D * ys.length) :

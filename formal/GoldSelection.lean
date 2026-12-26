@@ -117,7 +117,7 @@ def chosen (w : Tape) (pin : Bytes) :=
 private def candidateQ (w : Tape) (pin : Bytes) (i : Nat) :=
   FreshDraw.candidate (NativeRetry.pair ((hashes w).shake (message pin i) 32)).1
 
-private theorem union {A : Type} (xs : List A) {N K : Nat} {bad : A → Tape → Prop}
+theorem union {A : Type} (xs : List A) {N K : Nat} {bad : A → Tape → Prop}
     (law : ∀ a ∈ xs, N * count s (bad a) ≤ K) :
     N * count s (fun w => ∃ a ∈ xs, bad a w) ≤ xs.length * K := by
   induction xs with

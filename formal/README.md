@@ -8570,6 +8570,35 @@ coset rows with evaluations of the honest trace. `initial_eq` gives the
 trace and zero-mask roots, and `claim_eq` verifies Horner evaluation at
 any outside point from the normalized inverse transform.
 
+**Honest plain and CRT issuance**
+
+[GoldPlainRate.complete](GoldPlainRate.lean) counts files returned by
+[the byte writer](GoldPlainReceipt.lean) and accepted by
+[the plain verifier](GoldCRTReader.lean) on the same oracle. The plan and
+assignment must decode as UTF-8 and fit in 2^18 and 2^20 bytes respectively.
+The plan must pass `Compare.supported`, use at most 16,384 active rows and
+retain fewer than 2^18 bytes. The assignment must pass `Record.check`.
+
+Let `r = cap + 1 ≤ 5`. The [finite ideal experiment](NativeWorld.lean)
+draws `r` independent 32-byte nonces. Every member shares one XOF table.
+Each supported engine and input pair has an independent uniform 8,192-byte
+prefix. Shorter reads and repeated calls use the same bytes. The table
+covers the [selector manifest](GoldPlainPins.lean) and all inputs up to
+8 MiB. The native field sampler has fuel 256.
+
+Let `M` be [the number of 32-byte blocks](GoldSelection.lean) for which
+`PrimeCheck.test` returns `none` after masking the first little-endian
+128-bit word to form `k` and using the second as the test base. The
+probability of failing to issue a verifiable file is at most
+
+`r · (M / 2^256)^100000 + (55r + 2·C(r,2) + 100000·C(r,2)·2^132) / 2^256`.
+
+The second term is below 2⁻¹⁰⁴ by `remainder`. It covers repeated nonces,
+colliding pins, repeated certified moduli and [native](GoldNativeCost.lean)
+and [cubic](GoldCubicCost.lean) sampler refusals. All refusals stay in the
+population. The selector term remains symbolic. This theorem gives no
+prime-density estimate or success guarantee for concrete hash functions.
+
 [GoldCRTFiles.false_iff](GoldCRTFiles.lean) identifies the failure
 event at positive cap. The plain verifier accepts a stream and the
 table fixed by its early root fails to yield a source assignment
