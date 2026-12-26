@@ -7,6 +7,7 @@ pub mod elab;
 pub mod frontend;
 pub mod lf;
 pub mod lf_parse;
+pub mod literate;
 pub use no_numbers as number;
 pub mod replay_cli;
 mod scope;

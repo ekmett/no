@@ -35,6 +35,12 @@ No uses [indentation](LF.md#layout) to separate declarations. Start each
 command in the same column, as with the two `%norm` lines above. Indent
 continuation lines and leave off trailing periods.
 
+For a [literate example](examples/ticket.lno), run
+`"$no" --proof examples/ticket.lno`. Why does one linear ticket appear
+twice in the answer? The file explains the choice between a seat and
+a refund. [Literate No](LF.md#literate-source-files) accepts Bird-style
+`>` lines and LaTeX code blocks.
+
 Check the proofs for two choices of observable behavior.
 
 ```sh

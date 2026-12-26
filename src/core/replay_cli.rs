@@ -102,7 +102,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     if evidence.is_some() && !matches!(action, Action::Projection { .. }) {
         return Err(USAGE.into());
     }
-    let raw = std::fs::read_to_string(path).map_err(|_| format!("cannot read {}", path))?;
+    let raw = lf_parse::Modules::read_source(path)?;
     let modules = lf_parse::Modules::load(path, &raw)?;
     let proof_text = |path: &str| std::fs::read_to_string(path).map_err(|_| "cannot read proof");
     let budget = budget.unwrap_or(1_000_000);

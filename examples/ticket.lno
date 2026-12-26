@@ -1,0 +1,48 @@
+One ticket, two choices
+=======================
+
+A passenger can board the train or ask for a refund. How can we offer
+both choices when we have just one ticket?
+
+The number indexes the trip. For example, a function expecting a
+ticket for trip 17 cannot accept a ticket for trip 18.
+
+> %use foundation
+>
+> ticket : nat -> type
+> seat : nat -> type
+> refund : nat -> type
+
+The desk offers two services. The passenger chooses one with `fst`
+or `snd`. Each service takes the ticket exactly once, as indicated by
+the linear arrow `-o`.
+
+> desk : nat -> type
+> desk trip = (ticket trip -o seat trip) & (ticket trip -o refund trip)
+
+Ask No to move the choice to the result. The trip number is erased.
+The desk and the ticket are both linear.
+
+> %synth redeem : 0 trip : nat, 1 d : desk trip, 1 t : ticket trip.
+>   seat trip & refund trip
+
+Run `no --proof examples/ticket.lno`. Why does the ticket appear twice
+in the answer? Each side of `&` must work with the same resources.
+A linear consumer takes one projection. Passing both projections to
+one function would spend the same offer twice.
+
+We can check exactly what the passenger gets. For every trip, desk
+and ticket, selecting a seat after redemption agrees with choosing
+the boarding service first. The same holds for a refund.
+
+> board : 0 trip : nat, 0 d : desk trip, 0 t : ticket trip.
+>   eq (seat trip) (fst (redeem trip d t)) (fst d t) =
+>     trip d t => refl (seat trip) (fst d t)
+>
+> cancel : 0 trip : nat, 0 d : desk trip, 0 t : ticket trip.
+>   eq (refund trip) (snd (redeem trip d t)) (snd d t) =
+>     trip d t => refl (refund trip) (snd d t)
+
+Both equations follow by reduction. The checker unfolds the synthesized
+definition and takes the selected projection, so `refl` suffices even
+with the desk operations left abstract.

@@ -1,10 +1,11 @@
-//! A module is a sibling .no file. Resolve an immutable snapshot first.
+//! A module is a sibling .no or .lno file. Resolve an immutable snapshot first.
 //! Only the checker can turn it into an in-process checked interface.
 //! Certificates supply terms only, never paths, dependencies or imports.
 use super::{ident, Id, Kernel, Parser, Scope, Token};
 use crate::frontend::Program;
 use crate::lf::{Interrupt, Mark, Relocation};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 
 #[derive(Clone, Default, Eq, PartialEq)]
@@ -198,18 +199,51 @@ struct Loaded {
     projection: usize,
 }
 impl Modules {
+    /// Decode an LF source file. Proofs and other data are read separately.
+    pub fn read_source(path: impl AsRef<Path>) -> Result<String, String> {
+        let path = path.as_ref();
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        crate::literate::prepare_path(path, raw).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Files and editor buffers share a module namespace. An import
+    /// names the stem only, so neither representation takes precedence.
+    pub fn choose_module<A>(
+        name: &str,
+        plain: Option<A>,
+        literate: Option<A>,
+    ) -> Result<Option<A>, String> {
+        if plain.is_some() && literate.is_some() {
+            return Err(format!(
+                "ambiguous module {name}: both {name}.no and {name}.lno exist"
+            ));
+        }
+        Ok(plain.or(literate))
+    }
+
+    /// Resolve siblings of an entry already decoded by [Self::read_source].
     pub fn load(path: &str, text: &str) -> Result<Self, String> {
-        let file = std::path::Path::new(path);
+        let file = Path::new(path);
         let dir = file
             .parent()
             .ok_or("missing source directory".to_string())?;
         let root = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
         Self::resolve(root, text, |name| {
-            let path = dir.join(format!("{}.no", name));
-            std::fs::read_to_string(&path)
-                .map_err(|_| format!("cannot read module {}", path.display()))
+            let candidate = |suffix: &str| {
+                let path = dir.join(format!("{name}.{suffix}"));
+                path.try_exists()
+                    .map_err(|e| format!("cannot inspect {}: {e}", path.display()))
+                    .map(|found| found.then_some(path))
+            };
+            let path = Self::choose_module(name, candidate("no")?, candidate("lno")?)?.ok_or_else(
+                || format!("cannot read module {name}: expected {name}.no or {name}.lno"),
+            )?;
+            Self::read_source(path)
         })
     }
+
+    /// In-memory roots and callbacks supply already decoded LF source.
     pub fn resolve(
         root: &str,
         text: &str,
@@ -548,6 +582,17 @@ mod tests {
     #[ignore = "compare actual checked revisions and scopes with Lean"]
     fn checked_revision_cases() {
         super::revision::cases()
+    }
+
+    #[test]
+    fn sibling_choice_requires_one_spelling() -> Result<(), String> {
+        let choose = |a, b| Modules::choose_module("lib", a, b);
+        assert_eq!(choose(Some("lib.no"), None)?, Some("lib.no"));
+        assert_eq!(choose(None, Some("lib.lno"))?, Some("lib.lno"));
+        assert_eq!(choose(None, None)?, None);
+        let err = choose(Some("lib.no"), Some("lib.lno")).unwrap_err();
+        assert!(err.contains("lib.no") && err.contains("lib.lno"));
+        Ok(())
     }
 
     fn discovery(src: &str) -> Parser {

@@ -22,6 +22,38 @@ such as `1 x : A. B x`, the dot separates the binders from the result.
 Indent a result that starts on the next line. The same layout applies to
 [text certificates](#replaying-compiled-lf-evidence).
 
+## Literate source files
+
+Use `.lno` to interleave prose and No code. Try
+`no examples/ticket.lno` to check [a choice of seat or refund](examples/ticket.lno).
+The Rust tools preserve source line numbers and apply [layout](#layout)
+across all code in the file.
+
+- In Bird style, start each code line with `>` in column one. No replaces
+  the marker with one space. Leave a blank line wherever prose meets
+  Bird code. A line containing only `>` still counts as code.
+- In LaTeX style, put `\begin{code}` and `\end{code}` in column one.
+  Trailing text on either delimiter line is ignored. The code between
+  them is read verbatim. No blank lines are required around the block.
+  Nested, unmatched or unclosed delimiters are errors.
+
+Both styles can share a file. The two spaces before `%norm` below
+align it with `fare` after the Bird marker becomes a space.
+
+```text
+A reservation adds a flat fee to the price.
+
+> fare : nat -o nat
+> fare price =
+>   add price 2
+
+Check a ticket priced at 40.
+\begin{code}
+  %norm fare 40 : nat
+\end{code}
+The total is 42.
+```
+
 ## Declarations and commands
 
 | Form | Meaning |
@@ -136,6 +168,9 @@ input may still be inferable from them.
 
 [imports.no](examples/imports.no) loads the sibling file
 [arithmetic.no](examples/arithmetic.no). Directives precede declarations.
+Plain and literate modules can import each other. `%import arithmetic`
+looks for `arithmetic.no` or `arithmetic.lno` and rejects the import as
+ambiguous if both exist.
 Repository modules use lowercase names with underscores between words.
 For example, `%import program_counter` loads `program_counter.no` and
 makes `program_counter::alignBlock` available. The qualifier must match

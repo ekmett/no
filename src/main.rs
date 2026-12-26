@@ -35,16 +35,16 @@ fn help() {
     );
     println!("no (--coverage|--output-coverage) FAMILY FILE    Export coverage matrices for Lean");
     println!("no --schedule FAMILY FILE    Export the indexed rule schedule for Lean");
-    println!("no --publish SIGNATURE.no ENTRY.no    Export public implementations for replay");
+    println!("no --publish SIGNATURE ENTRY    Export public implementations for replay");
     println!("no --core NAME FILE    Export an explicit LF definition for Lean");
     println!("no --lsp   Run the language server over stdio");
     println!(
-        "no [--anf | --proof | --proof-graph | --witness | --certify SIG.no] [--steps N] FILE"
+        "no [--anf | --proof | --proof-graph | --witness | --certify SIGNATURE] [--steps N] FILE"
     );
     println!(
         "--no-jit keeps scalar constraints. --jit-proof prints the checked specialization law."
     );
-    println!("Read LF signatures, definitions, rules and queries.");
+    println!("Read LF signatures, definitions, rules and queries. Use .lno for literate source.");
     println!("--draw samples paths without replacement. --bit-depth N bounds address length.");
     println!("--draw-answers samples distinct answers from checked finite typed scalar support.");
     println!("--range uses 32-bit intervals. --weight NAME=N sets a positive branch weight.");
@@ -85,9 +85,14 @@ fn run() -> Result<(), String> {
         steps,
         action,
     } = cli::parse(&args)?;
-    let raw = read(&path)?;
+    let raw = match action {
+        Action::Unique(_) => read(&path)?,
+        _ => lf_parse::Modules::read_source(&path)?,
+    };
     let budget = steps.unwrap_or(DEFAULT_STEPS);
-    if raw.trim_start().starts_with("NO-COLUMNS-1 ") {
+    if raw.trim_start().starts_with("NO-COLUMNS-1 ")
+        && !no_core::literate::is_literate_path(path.as_ref())
+    {
         if steps.is_some()
             || !matches!(
                 action,
@@ -119,7 +124,7 @@ fn run() -> Result<(), String> {
             discovery::short_problem(&mut parser, &mut k, export)?
         }
         Action::Publish(file) => {
-            let signature = read(&file)?;
+            let signature = lf_parse::Modules::read_source(&file)?;
             let verifier = lf_parse::Modules::load(&file, &signature)?;
             let (parser, k) = prepared(budget)?;
             parser.publish(k, &verifier, &signature, budget)?
@@ -361,7 +366,7 @@ fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> R
         publish(imports, &certificates, graph)?;
     }
     if let Output::Certify(path) = output {
-        let sig = read(&path)?;
+        let sig = lf_parse::Modules::read_source(&path)?;
         discovery::certify(
             &lf_parse::Modules::load(&path, &sig)?,
             &sig,
