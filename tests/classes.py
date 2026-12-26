@@ -228,4 +228,47 @@ both a d e = <next initial, set>
     assert "=> (((#0 color) red) blue))" in reported
     assert "@class::" not in reported and "@instance::" not in reported
 
+    # The provider is imported directly. Its carrier is visible only
+    # through the public alias, including in the reconstructed answer.
+    (root / "contracts.no").write_text("%class tint a where\n  start : a\n")
+    (root / "shades.no").write_text("hue : type\nred : hue\n")
+    (root / "paint.no").write_text("""%import contracts
+%import shades
+%instance contracts::tint shades::hue where
+  start = shades::red
+""")
+    (root / "palette.no").write_text("""%import paint
+%import shades
+color : type = shades::hue
+red : color = shades::red
+""")
+    imports = "%import contracts\n%import palette\n%import paint\n"
+    request = "p : palette::color -> type\nok : p palette::red\n%query p contracts::start\n"
+
+    def discovered(text):
+        expected = compile_proof(text, "%check ok : p contracts::start")
+        answer = run(text).strip()
+        assert "start" in answer, answer
+        assert compile_proof(text, f"%check ok : {answer}") == expected
+        assert compile_proof(text, run(text, "--proof")) == expected
+        assert run(text, "--proof-graph") == expected
+        return expected
+
+    qualified = discovered(imports + request)
+    opened = request.replace("palette::", "").replace("contracts::", "")
+    assert discovered(imports + "%open palette\n%open contracts\n" + opened) == qualified
+    discovered(imports + "tone : type = palette::color\n" + request.replace("palette::color", "tone"))
+
+    # Naming the private type requires its own direct import. Similarly,
+    # importing the alias alone grants no access to the instance.
+    direct = imports + "%import shades\n"
+    discovered(direct + request.replace("palette::color", "shades::hue"))
+    named = "%check ok : p (contracts::start {shades::hue})"
+    exposed = compile_proof(direct + request, named)
+    reject_proof(imports + request, named)
+    reject_proof(imports + request, exposed)
+    indirect = imports.replace("%import paint\n", "") + request
+    run(indirect, reject=True)
+    reject_proof(indirect, qualified)
+
 print("Class methods, implicit evidence, source-bound graph replay and rejection passed")

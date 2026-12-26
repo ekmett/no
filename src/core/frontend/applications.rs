@@ -346,12 +346,20 @@ impl Projection<'_, '_> {
         expected: Option<Id>,
         lists: usize,
     ) -> Result<Vec<(usize, Id)>, String> {
-        let Some(goal) = self.domain(expected, lists)? else {
+        let Some((shape, source_ty)) = self.shaped_domain(expected, lists)? else {
             return Ok(Vec::new());
         };
-        if self.k.rigid_head(goal).is_none() {
+        if self.k.rigid_head(shape).is_none() {
             return Ok(Vec::new());
         }
+        // Inspect the reduced head for alignment, but let the ordinary
+        // implicit matcher retain a visible type alias. Its definition
+        // may name a carrier the caller did not import.
+        let goal = if matches!(self.k.node(source_ty), Node::Const) {
+            source_ty
+        } else {
+            shape
+        };
         let mark = self.k.mark();
         match crate::elab::result_fields(self.k, self.scope, head, source, count, goal) {
             Ok(fields) => Ok(fields),
@@ -469,16 +477,24 @@ impl Projection<'_, '_> {
         Err("type mismatch in an erased query argument".into())
     }
     fn domain(&mut self, expected: Option<Id>, lists: usize) -> Result<Option<Id>, String> {
-        let mut domain = expected.map(|ty| self.shape(ty)).transpose()?;
+        Ok(self.shaped_domain(expected, lists)?.map(|(ty, _)| ty))
+    }
+
+    fn shaped_domain(
+        &mut self,
+        expected: Option<Id>,
+        lists: usize,
+    ) -> Result<Option<(Id, Id)>, String> {
+        let mut domain = expected.map(|ty| self.expose(ty)).transpose()?;
         for _ in 0..lists {
             // A neutral parameter may name the entire remaining list
             // type. Keep its selector until the constructor fixes it.
-            if domain.is_some_and(|ty| self.parameters.contains_key(&ty)) {
+            if domain.is_some_and(|(ty, _)| self.parameters.contains_key(&ty)) {
                 break;
             }
             domain = domain
-                .and_then(|ty| self.k.list_element(ty))
-                .map(|ty| self.shape(ty))
+                .and_then(|(ty, _)| self.k.list_element(ty))
+                .map(|ty| self.expose(ty))
                 .transpose()?;
         }
         Ok(domain)
@@ -688,18 +704,23 @@ impl Projection<'_, '_> {
     // Keep a prior argument neutral unless it reaches the head of a
     // domain we have to inspect. In particular, a rigid family F xs
     // gives the same answer for every xs, even an open or very long list.
-    fn shape(&mut self, mut ty: Id) -> Result<Id, String> {
+    fn shape(&mut self, ty: Id) -> Result<Id, String> {
+        Ok(self.expose(ty)?.0)
+    }
+
+    fn expose(&mut self, mut ty: Id) -> Result<(Id, Id), String> {
         loop {
+            let syntax = ty;
             ty = self.k.whnf(ty)?;
             let mut head = ty;
             while let Node::App(f, _) = self.k.node(head) {
                 head = f;
             }
             if !matches!(self.k.node(head), Node::Symbol(_)) {
-                return Ok(ty);
+                return Ok((ty, syntax));
             }
             let Some(value) = self.force(head)? else {
-                return Ok(ty);
+                return Ok((ty, syntax));
             };
             let mut args = Vec::new();
             while let Node::App(f, x) = self.k.node(ty) {
