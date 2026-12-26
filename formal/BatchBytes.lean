@@ -76,6 +76,19 @@ def readBatch (read : Reader A) (height : Nat) (ids : List Nat) : Reader (Batch 
   let (path,b) ← many block (route 0 height ks).length b
   return (⟨rows,path⟩,b)
 
+private def scanBatch (read : Reader A) (height : Nat) (ids : List Nat) : Reader (Batch A) := fun b => do
+  let ks := ordered ids
+  let (rows,b) ← many read ks.length b
+  let (path,b) ← many block (routeSize height ks) b
+  return (⟨rows,path⟩,b)
+
+-- The scanner uses the same sibling count even on failed reads.
+@[csimp] theorem readBatch_eq : @readBatch = @scanBatch := by
+  funext A read height ids b
+  simp only [readBatch,scanBatch,routeSize_eq _ _ _ (increasing ids)]
+
+#print axioms readBatch_eq
+
 -- A single batch leaves the next batch untouched. Only the outer
 -- proof reader requires an empty suffix.
 def exactRead (read : Reader A) (b : Bytes) : Option A := do

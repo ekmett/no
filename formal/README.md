@@ -9155,6 +9155,15 @@ digests intact. The proof assumes the same ordered evaluations at each
 layer and common row and digest encoders. Neither byte parsing nor
 generation of the queries is part of this equivalence.
 
+For compiled readers, `scan_eq` replaces recovery with an ordered
+scan. Two adjacent siblings yield one parent. A lone child consumes
+the next supplied digest on the correct side. The resulting parent
+list is already in order. [BatchBytes.readBatch_eq](BatchBytes.lean)
+uses the same grouping to count the required path digests. Both
+compiler rewrites preserve rejection and the exact unread suffix.
+This covers the salted and unsalted readers, including the symbolic
+opening that determines the sequence of hash calls.
+
 [MerkleCalls.lean](MerkleCalls.lean) runs the same receiver with
 symbolic leaves, branches and supplied digests. It evaluates the
 resulting opening from children to parent and records each 32-byte

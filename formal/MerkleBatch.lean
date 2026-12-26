@@ -1182,4 +1182,324 @@ theorem recover_cost (leaf : ∀ x, cost (h.leaf x) ≤ 1)
 
 #print axioms recover_cost
 end Cost
+
+-- Sort and deduplicate the recovery addresses once. At each level
+-- siblings are adjacent, so emitting their parent just once leaves
+-- the next level strictly ordered. Only lone nodes consume a digest.
+private abbrev Nodes (H : Type) := List (Nat × H)
+private abbrev Scanned (H : Type) := Option (Nodes H × List H)
+
+private def pushNode (i : Nat) (x : H) (rest : Scanned H) : Scanned H :=
+  rest.map fun (xs,bs) => ((i,x)::xs,bs)
+
+private def scanLevel (h : Digests A H) : Nodes H → List H → Scanned H
+  | [],bs => some ([],bs)
+  | [(i,x)],bs => match bs with
+    | [] => none
+    | y::ys => some ([(i/2,combine h i x y)],ys)
+  | (i,x)::(j,y)::tail,bs =>
+    if i/2 = j/2 then pushNode (i/2) (h.node x y) (scanLevel h tail bs)
+    else match bs with
+      | [] => none
+      | z::zs => pushNode (i/2) (combine h i x z) (scanLevel h ((j,y)::tail) zs)
+
+private def scanPath (h : Digests A H) : Nat → Nodes H → List H → Option (H × List H)
+  | 0,xs,bs => (xs.lookup 0).map fun x => (x,bs)
+  | n+1,xs,bs => do
+    let (parents,rest) ← scanLevel h xs bs
+    scanPath h n parents rest
+
+def scan (h : Digests A H) (height : Nat) (ids : List Nat)
+    (rows : List A) (path : List H) : Option (H × List H) := do
+  let ks := ordered ids
+  guard (ks.length = rows.length)
+  guard (ks.all fun i => decide (i < 2^height))
+  scanPath h height ((ks.zip rows).map fun p => (p.1,h.leaf p)) path
+
+-- When consuming a suffix, the old map may still contain the
+-- processed prefix. None of those entries shares a remaining parent.
+private def Ready (current : Nat → Option H) (xs : Nodes H) :=
+  ∀ i ∈ xs.map Prod.fst, ∀ k, i/2 = k/2 → current k = xs.lookup k
+
+private theorem discard {current : Nat → Option H} {xs ys : Nodes H}
+    (ok : Ready current (xs ++ ys))
+    (sep : ∀ i ∈ xs.map Prod.fst, ∀ j ∈ ys.map Prod.fst, i/2 < j/2) :
+    Ready current ys := by
+  intro i hi k eq
+  rw [ok i (by simp [hi]) k eq,List.lookup_append]
+  have gone : xs.lookup k = none := List.lookup_eq_none_iff.mpr (by
+    intro u hu
+    have := sep u.1 (List.mem_map_of_mem hu) i hi
+    simp only [bne_iff_ne]; omega)
+  rw [gone]; rfl
+
+private theorem up_cons {i : Nat} {ids : List Nat}
+    (sep : ∀ j ∈ ids, i/2 < j/2) : up (i::ids) = i/2 :: up ids := by
+  have ord : (i/2 :: up ids).Pairwise (· < ·) := by
+    refine List.pairwise_cons.mpr ⟨?_,increasing _⟩
+    intro k hk
+    obtain ⟨j,mem,rfl⟩ := List.mem_map.mp (mem_ordered.mp hk)
+    exact sep _ mem
+  have left : (up (i::ids)).Pairwise (· < ·) := increasing _
+  apply List.Perm.eq_of_sorted (fun _ _ _ _ a b => (Nat.lt_asymm a b).elim) left ord
+  apply List.perm_iff_count.mpr
+  intro k
+  rw [List.Nodup.count (left.imp Nat.ne_of_lt),List.Nodup.count (ord.imp Nat.ne_of_lt)]
+  simp [up]
+
+-- Each level must agree on failure or return the same map of
+-- parent digests in the same order with the same path suffix.
+private inductive Correspond : List Nat → Option ((Nat → Option H) × List H) → Scanned H → Prop where
+  | failed (ks) : Correspond ks none none
+  | done (ys : Nodes H) (tail : List H) :
+      Correspond (ys.map Prod.fst) (some (fun i => ys.lookup i,tail)) (some (ys,tail))
+
+private theorem rise {ks : List Nat} {slow : Option ((Nat → Option H) × List H)} {fast : Scanned H}
+    (k : Nat) (x : H) (below : Correspond ks slow fast) :
+    Correspond (k::ks) (do
+      let (upper,tail) ← slow
+      return (fun i => if i = k then some x else upper i,tail))
+      (pushNode k x fast) := by
+  cases below with
+  | failed => exact .failed _
+  | done ys tail =>
+    have eq : (fun i => if i = k then some x else ys.lookup i) =
+        (fun i => ((k,x)::ys).lookup i) := by
+      funext i
+      by_cases same : i = k
+      · simp [List.lookup,same]
+      · simp [List.lookup,same,show (i == k) = false by simp [same]]
+    simp only [Option.bind_eq_bind,Option.bind_some,pure,eq]
+    exact .done ((k,x)::ys) tail
+
+private theorem lone (h : Digests A H) (current : Nat → Option H) (i : Nat) (x : H)
+    (xs : Nodes H) (bs : List H)
+    (ok : Ready current ((i,x)::xs))
+    (sep : ∀ j ∈ xs.map Prod.fst, i/2 < j/2) :
+    recoverLevel h current (i::xs.map Prod.fst) bs =
+      match bs with
+      | [] => none
+      | y::ys => do
+        let (upper,tail) ← recoverLevel h current (xs.map Prod.fst) ys
+        return (fun k => if k = i/2 then some (combine h i x y) else upper k,tail) := by
+  have here : current i = some x := by rw [ok i (by simp) i rfl]; simp [List.lookup]
+  have missing : current (i ^^^ 1) = none := by
+    rw [ok i (by simp) _ (sibling i).1.symm]
+    apply List.lookup_eq_none_iff.mpr
+    intro v hv
+    have := sibling i
+    simp only [bne_iff_ne]
+    rcases List.mem_cons.mp hv with rfl | rest
+    · simp only; omega
+    · have := sep v.1 (List.mem_map_of_mem rest); omega
+  cases bs <;> simp [recoverLevel,here,missing,other]
+
+private theorem together (h : Digests A H) (current : Nat → Option H)
+    (i j : Nat) (x y : H) (xs : Nodes H) (bs : List H)
+    (ok : Ready current ((i,x)::(j,y)::xs)) (lt : i < j) (pair : i/2 = j/2) :
+    recoverLevel h current (i::j::xs.map Prod.fst) bs = (do
+      let (upper,tail) ← recoverLevel h current (xs.map Prod.fst) bs
+      return (fun k => if k = i/2 then some (h.node x y) else upper k,tail)) := by
+  have here : current i = some x := by rw [ok i (by simp) i rfl]; simp [List.lookup]
+  have there : current j = some y := by
+    rw [ok i (by simp) j pair]
+    simp [List.lookup,show (j == i) = false by simp [Nat.ne_of_gt lt]]
+  have s := sibling i
+  have t := sibling j
+  have left : i ^^^ 1 = j := by omega
+  have right : j ^^^ 1 = i := by omega
+  have skip (bs : List H) : recoverLevel h current (j::xs.map Prod.fst) bs =
+      recoverLevel h current (xs.map Prod.fst) bs := by
+    rw [recoverLevel]
+    simp [here,there,right,show j%2=1 by omega]
+  rw [recoverLevel]
+  simp [here,there,left,other,combine,skip,show i%2=0 by omega]
+
+private theorem grouped (h : Digests A H) (current : Nat → Option H) (xs : Nodes H) (bs : List H)
+    (ok : Ready current xs) (sorted : (xs.map Prod.fst).Pairwise (· < ·)) :
+    Correspond (up (xs.map Prod.fst)) (recoverLevel h current (xs.map Prod.fst) bs)
+      (scanLevel h xs bs) := by
+  induction xs, bs using scanLevel.induct with
+  | case1 bs => exact .done [] bs
+  | case2 i x =>
+    rw [List.map_cons,lone _ _ _ _ _ _ ok (by simp)]
+    exact .failed _
+  | case3 i x y ys =>
+    rw [List.map_cons,lone _ _ _ _ _ _ ok (by simp),up_cons (by simp)]
+    exact rise _ _ (.done [] ys)
+  | case4 i x j y xs bs pair ih =>
+    simp only [List.map_cons,List.pairwise_cons,List.forall_mem_cons] at sorted
+    obtain ⟨⟨lt,_⟩,above,rest⟩ := sorted
+    have sep : ∀ k ∈ xs.map Prod.fst, i/2 < k/2 :=
+      fun k mem => by have := above k mem; omega
+    have keep := discard (xs:=[(i,x),(j,y)]) (ys:=xs) ok (by
+      simp only [List.map_cons,List.map_nil,List.forall_mem_cons,List.not_mem_nil,
+        false_implies,implies_true]
+      exact ⟨sep,by rwa [← pair],trivial⟩)
+    have keys : up (i::j::xs.map Prod.fst) = up (i::xs.map Prod.fst) := by
+      apply aliases; intro k; simp [pair]
+    rw [List.map_cons,List.map_cons,keys,up_cons sep,together _ _ _ _ _ _ _ _ ok lt pair,
+      scanLevel.eq_def]
+    simp only [if_pos pair]
+    exact rise _ _ (ih keep rest)
+  | case5 i x j y xs ne =>
+    simp only [List.map_cons,List.pairwise_cons,List.forall_mem_cons] at sorted
+    have sep : ∀ k ∈ ((j,y)::xs).map Prod.fst, i/2 < k/2 := by
+      simp only [List.map_cons,List.forall_mem_cons]
+      exact ⟨by omega,fun k mem => by have := sorted.2.1 k mem; omega⟩
+    rw [List.map_cons,lone _ _ _ _ _ _ ok sep,scanLevel,if_neg ne]
+    exact .failed _
+  | case6 i x j y xs ne z zs ih =>
+    rw [List.map_cons,List.pairwise_cons] at sorted
+    have sep : ∀ k ∈ ((j,y)::xs).map Prod.fst, i/2 < k/2 := by
+      simp only [List.map_cons,List.forall_mem_cons] at sorted ⊢
+      have later := (List.pairwise_cons.mp sorted.2).1
+      exact ⟨by omega,fun k mem => by have := later k mem; omega⟩
+    have keep := discard (xs:=[(i,x)]) (ys:=(j,y)::xs) ok (by simpa using sep)
+    rw [List.map_cons,lone _ _ _ _ _ _ ok sep,up_cons sep,scanLevel,if_neg ne]
+    exact rise _ _ (ih keep sorted.2)
+
+private theorem scan_path (h : Digests A H) (height : Nat) (xs : Nodes H) (bs : List H)
+    (sorted : (xs.map Prod.fst).Pairwise (· < ·)) :
+    recoverPath h height (xs.map Prod.fst) (fun k => xs.lookup k) bs =
+      scanPath h height xs bs := by
+  induction height generalizing xs bs with
+  | zero => rfl
+  | succ n ih =>
+    rw [recoverPath,scanPath]
+    have step := grouped h (fun k => xs.lookup k) xs bs (fun _ _ _ _ => rfl) sorted
+    have ord : (up (xs.map Prod.fst)).Pairwise (· < ·) := increasing _
+    generalize up (xs.map Prod.fst) = ks at ord step ⊢
+    generalize recoverLevel h (fun k => xs.lookup k) (xs.map Prod.fst) bs = slow at step ⊢
+    generalize scanLevel h xs bs = fast at step ⊢
+    cases step with
+    | failed => rfl
+    | done ys rest => exact ih ys rest ord
+
+private theorem leaves (h : Digests A H) (xs : List (Nat × A)) :
+    (fun k => (xs.lookup k).map fun x => h.leaf (k,x)) =
+    (fun k => (xs.map fun p => (p.1,h.leaf p)).lookup k) := by
+  funext k
+  induction xs with
+  | nil => rfl
+  | cons p xs ih =>
+    obtain ⟨i,x⟩ := p
+    by_cases same : k = i
+    · simp [same,List.lookup]
+    · simpa [List.lookup,show (k == i) = false by simp [same]] using ih
+
+-- This compiler rewrite applies to arbitrary cells, digest operations
+-- and paths. It covers the symbolic opening used by MerkleCalls too.
+@[csimp] theorem scan_eq : @recover = @scan := by
+  funext A H h height ids rows path
+  let ks := ordered ids
+  by_cases live : (ordered ids).length = rows.length
+  · let xs := (ks.zip rows).map fun p => (p.1,h.leaf p)
+    have keys : xs.map Prod.fst = ks := by
+      simp only [xs,List.map_map]
+      exact List.map_fst_zip (Nat.le_of_eq live)
+    have run := scan_path h height xs path (by rw [keys]; exact increasing _)
+    rw [keys] at run
+    simp only [recover,scan,leaves]
+    exact congrArg (fun f => do
+      guard ((ordered ids).length = rows.length)
+      guard ((ordered ids).all fun i => decide (i < 2^height))
+      f) run
+  · simp [recover,scan,guard,live]
+    rfl
+
+#print axioms scan_eq
+
+-- A batch reader only needs the number of sibling digests. Count a
+-- lone child once and each adjacent pair zero times, visiting each
+-- parent once at the next level.
+private def countLevel : List Nat → List Nat × Nat
+  | [] => ([],0)
+  | [i] => ([i/2],1)
+  | i::j::ks =>
+    if i/2 = j/2 then
+      let t := countLevel ks
+      (i/2::t.1,t.2)
+    else
+      let t := countLevel (j::ks)
+      (i/2::t.1,t.2+1)
+
+private theorem skip_missing {prefixKeys tail : List Nat}
+    (sep : ∀ i ∈ prefixKeys, ∀ j ∈ tail, i/2 < j/2) :
+    missing (prefixKeys ++ tail) tail = missing tail tail := by
+  suffices ∀ xs ⊆ tail, missing (prefixKeys ++ tail) xs = missing tail xs from
+    this tail (List.Subset.refl _)
+  intro xs sub
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    have fresh : x ^^^ 1 ∉ prefixKeys := by
+      intro hit
+      have := sep _ hit x (sub List.mem_cons_self)
+      rw [(sibling x).1] at this
+      exact Nat.lt_irrefl _ this
+    have later := ih (fun _ m => sub (List.mem_cons_of_mem _ m))
+    simp only [missing] at later ⊢
+    rw [List.filterMap_cons,List.filterMap_cons]
+    simp only [later]
+    simp [fresh]
+
+private theorem countLevel_eq (xs : List Nat) (sorted : xs.Pairwise (· < ·)) :
+    countLevel xs = (up xs,(missing xs xs).length) := by
+  induction xs using countLevel.induct with
+  | case1 => rfl
+  | case2 i =>
+    have ne : i ^^^ 1 ≠ i := by have := sibling i; omega
+    rw [countLevel,up_cons (by simp)]
+    simp [missing,ne]
+    rfl
+  | case3 i j ks pair ih =>
+    simp only [List.pairwise_cons,List.forall_mem_cons] at sorted
+    obtain ⟨⟨lt,_⟩,above,rest⟩ := sorted
+    have sep : ∀ k ∈ ks, i/2 < k/2 := fun k mem => by have := above k mem; omega
+    have keys : up (i::j::ks) = up (i::ks) := by apply aliases; intro k; simp [pair]
+    have left : i ^^^ 1 = j := by have := sibling i; omega
+    have right : j ^^^ 1 = i := by have := sibling j; omega
+    have misses := skip_missing (prefixKeys:=[i,j]) (tail:=ks) (by
+      simp only [List.forall_mem_cons,List.not_mem_nil,false_implies,implies_true]
+      exact ⟨sep,by rwa [← pair],trivial⟩)
+    change missing (i::j::ks) ks = _ at misses
+    rw [countLevel,if_pos pair,ih rest,keys,up_cons sep]
+    unfold missing at misses ⊢
+    simp only [List.mem_cons] at misses
+    simp only [List.filterMap_cons,left,right,List.mem_cons,true_or,or_true,if_true,misses]
+  | case4 i j ks ne ih =>
+    obtain ⟨⟨lt,_⟩,ord⟩ := (show (i<j ∧ ∀ k ∈ ks, i<k) ∧ (j::ks).Pairwise (· < ·)
+      from by simpa only [List.pairwise_cons,List.forall_mem_cons] using sorted)
+    have sep : ∀ k ∈ j::ks, i/2 < k/2 := by
+      rw [List.forall_mem_cons]
+      exact ⟨by omega,fun k mem => by have := (List.pairwise_cons.mp ord).1 k mem; omega⟩
+    have miss : i ^^^ 1 ∉ i::j::ks := by
+      have := sibling i
+      intro hit
+      rcases List.mem_cons.mp hit with eq|mem
+      · omega
+      · have := sep _ mem; omega
+    have misses := skip_missing (prefixKeys:=[i]) (tail:=j::ks) (by simpa using sep)
+    change missing (i::j::ks) (j::ks) = _ at misses
+    rw [countLevel,if_neg ne,ih ord,up_cons sep]
+    unfold missing at misses ⊢
+    conv => rhs; rw [List.filterMap_cons,if_neg miss]
+    simp only [misses,List.length_cons]
+
+def routeSize : Nat → List Nat → Nat
+  | 0,_ => 0
+  | n+1,ks =>
+    let (ps,m) := countLevel ks
+    m + routeSize n ps
+
+theorem routeSize_eq (level n : Nat) (ks : List Nat) (sorted : ks.Pairwise (· < ·)) :
+    (route level n ks).length = routeSize n ks := by
+  induction n generalizing ks level with
+  | zero => rfl
+  | succ n ih =>
+    rw [route,List.length_append,List.length_map,routeSize,countLevel_eq _ sorted]
+    rw [ih (level+1) (up ks) (increasing _)]
+
+#print axioms routeSize_eq
 end No.Merkle.Batch
