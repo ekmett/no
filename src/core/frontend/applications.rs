@@ -164,8 +164,39 @@ impl Field {
     }
 }
 
+// Re-read only public declarations. The omitted argument may depend on
+// a private type, but neither its spelling nor an arena ID crosses a rewind.
+#[derive(Clone, PartialEq)]
+pub struct ForcedType {
+    parent: String,
+    position: usize,
+    child: String,
+    arity: usize,
+    field: usize,
+}
+
+impl ForcedType {
+    pub(super) fn resolve(&self, k: &mut Kernel, scope: &Scope) -> Result<Option<Id>, String> {
+        if !visible(scope, &self.parent) || !visible(scope, &self.child) {
+            return Ok(None);
+        }
+        let (Ok(parent), Ok(child)) = (k.lookup(&self.parent), k.lookup(&self.child)) else {
+            return Ok(None);
+        };
+        let Some(domain) = k.declared_argument(parent, self.position)? else {
+            return Ok(None);
+        };
+        k.forced_carrier(child, self.arity, self.field, domain)
+    }
+
+    pub fn bytes(&self) -> usize {
+        size_of::<Self>() + self.parent.len() + self.child.len()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Expansions {
+    forced: Vec<(Id, ForcedType)>,
     dictionaries: Vec<(Id, usize, Dictionary<Field>)>,
     fields: BTreeMap<Id, Vec<Option<Id>>>,
     demands: Vec<Demand>,
@@ -1020,6 +1051,33 @@ impl Projection<'_, '_> {
                             expected,
                             lists,
                         )? {
+                            // Only an omitted binder on the immediate child
+                            // may use its parent's declared domain. Keep all
+                            // written parameters and visible aliases intact.
+                            if lists == 0
+                                && self
+                                    .result
+                                    .fields
+                                    .get(&slot)
+                                    .is_some_and(|xs| xs[i].is_none())
+                                && self
+                                    .k
+                                    .spelling(value)
+                                    .is_some_and(|s| !visible(self.scope, s))
+                            {
+                                if let Term::Call(owner, _) = &self.frame.nodes[parent] {
+                                    let forced = ForcedType {
+                                        parent: owner.clone(),
+                                        position: pos,
+                                        child: name.clone(),
+                                        arity: count,
+                                        field: i,
+                                    };
+                                    if forced.resolve(self.k, self.scope)? == Some(value) {
+                                        self.result.forced.push((slot, forced));
+                                    }
+                                }
+                            }
                             determined.insert((slot, i), value);
                         }
                     }
@@ -1332,6 +1390,10 @@ impl Query {
                     return Err("expected a declared LF application".into());
                 };
                 *xs = expanded;
+            }
+            for (slot, forced) in expansions.forced {
+                let hole = Field::Prior(slot, forced.field).lower(k, ids, &mut pattern);
+                self.forced.push((hole, Box::new(forced)));
             }
             for (slot, position, evidence) in expansions.dictionaries {
                 let hole = Field::Prior(slot, position).lower(k, ids, &mut pattern);

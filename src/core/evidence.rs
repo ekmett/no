@@ -9,6 +9,102 @@ use std::fmt::Write;
 
 pub(crate) const HEADER: &str = "NO-LF-1\n";
 
+// Only the declaration can fix the expected type. Never substitute
+// earlier arguments or unfold an alias to justify a private index.
+impl Kernel {
+    pub(crate) fn declared_argument(
+        &mut self,
+        head: Id,
+        position: usize,
+    ) -> Result<Option<Id>, String> {
+        let Some((_, domain, _, binder)) = self.declared_binder(head, position)? else {
+            return Ok(None);
+        };
+        Ok((binder != Binder::Implicit).then_some(domain))
+    }
+
+    fn declared_binder(
+        &mut self,
+        head: Id,
+        mut position: usize,
+    ) -> Result<Option<(Qty, Id, Id, Binder)>, String> {
+        if !matches!(self.node(head), Const) {
+            return Ok(None);
+        }
+        let mut ty = self.constant_type(head);
+        while let Pi(q, domain, rest, binder) = self.node(ty) {
+            self.tick()?;
+            if position == 0 {
+                return Ok(Some((q, domain, rest, binder)));
+            }
+            position -= 1;
+            ty = rest;
+        }
+        Ok(None)
+    }
+
+    // Read this occurrence in the result of the child declaration. Its
+    // argument and its enclosing field are checked independently by LF.
+    pub(crate) fn forced_carrier(
+        &mut self,
+        head: Id,
+        arity: usize,
+        position: usize,
+        expected: Id,
+    ) -> Result<Option<Id>, String> {
+        if position >= arity {
+            return Ok(None);
+        }
+        let Some((Qty::Zero, TYPE, mut result, Binder::Implicit)) =
+            self.declared_binder(head, position)?
+        else {
+            return Ok(None);
+        };
+        let binder = arity - 1 - position;
+        for _ in 0..binder {
+            self.tick()?;
+            let Pi(_, _, rest, _) = self.node(result) else {
+                return Ok(None);
+            };
+            result = rest;
+        }
+        self.project_index(result, expected, binder, |k, id| {
+            matches!(k.node(id), Const) && k.constant_type(id) == TYPE && k.rigid_head(id).is_some()
+        })
+    }
+
+    // Walk only corresponding arguments of identical rigid heads.
+    // Do not use convertibility to authorize a different private name.
+    fn project_index(
+        &mut self,
+        pattern: Id,
+        actual: Id,
+        binder: usize,
+        accept: impl Fn(&Kernel, Id) -> bool,
+    ) -> Result<Option<Id>, String> {
+        let mut pending = Vec::new();
+        let mut next = Some((pattern, actual));
+        while let Some((mut p, mut a)) = next {
+            self.tick()?;
+            if matches!(self.node(p), Var(i) if i == binder) && accept(self, a) {
+                return Ok(Some(a));
+            }
+            let mark = pending.len();
+            while let (App(f, x), App(g, y)) = (self.node(p), self.node(a)) {
+                self.tick()?;
+                pending.push((x, y));
+                p = f;
+                a = g;
+            }
+            if p != a || !matches!(self.node(p), Const) || self.rigid_head(p).is_none() {
+                pending.truncate(mark);
+            }
+            next = pending.pop();
+        }
+        Ok(None)
+    }
+}
+
 // The syntax bound protects all consumers of a reconstructed judgment.
 // In a terminal proof checked by check_graph_proof, the kernel walks
 // application spines and lambda introductions in loops. For inert terms
@@ -170,46 +266,34 @@ impl Graph {
         }
     }
 
-    // In a public declaration f : {0 a : A} -> ... -> P a -> B, an
-    // explicit object x : P h can force a private h. Follow the matching
-    // occurrence of a through rigid heads only. Compare canonical syntax,
-    // never just convertible terms that might contain other private names.
-    fn project(
-        &self,
-        k: &mut Kernel,
-        pattern: Id,
-        actual: Id,
-        binder: usize,
-        candidate: usize,
-    ) -> Result<bool, String> {
-        k.tick()?;
-        match (k.node(pattern), k.node(actual)) {
-            (Var(i), _) => Ok(i == binder && self.index(actual) == Some(candidate)),
-            (App(f, x), App(g, y))
-                if k.rigid_head(f).is_some() && k.rigid_head(f) == k.rigid_head(g) =>
-            {
-                Ok(self.project(k, f, g, binder, candidate)?
-                    || self.project(k, x, y, binder, candidate)?)
-            }
-            _ => Ok(false),
-        }
-    }
-
     // Only this application receives permission. Its children (including
     // any other uses of the very same shared node) keep their own scope.
-    fn forced(&self, k: &mut Kernel, mut head: Id) -> Result<bool, String> {
+    fn forced(&self, k: &mut Kernel, term: Id, expected: Option<Id>) -> Result<bool, String> {
         let mut args = Vec::new();
-        while let App(f, x) = k.node(head) {
-            args.push(x);
-            head = f;
-        }
+        let head = k.read_spine(term, &mut args)?;
         if self.visited[&head].access != Access::Visible || !matches!(k.node(head), Const) {
             return Ok(false);
         }
+        if let Some(domain) = expected {
+            // Every hidden carrier must be forced by this domain alone.
+            for (position, &x) in args.iter().enumerate() {
+                let arg = self.visited[&x];
+                if arg.access != Access::Visible {
+                    let Some(actual) = k.forced_carrier(head, args.len(), position, domain)? else {
+                        return Ok(false);
+                    };
+                    if self.index(actual) != Some(arg.index) {
+                        return Ok(false);
+                    }
+                }
+            }
+            return Ok(true);
+        }
+        // In f : {0 a : A} -> ... -> P a -> B, an explicit object
+        // x : P h can also force a private h.
         let mut ty = k.constant_type(head);
         let mut pending = Vec::new();
-        for (j, x) in args.into_iter().rev().enumerate() {
-            k.tick()?;
+        for (j, x) in args.into_iter().enumerate() {
             let Pi(q, dom, cod, visibility) = k.node(ty) else {
                 return Ok(false);
             };
@@ -223,7 +307,11 @@ impl Graph {
                 let actual = k.constant_type(x);
                 for i in (0..pending.len()).rev() {
                     let (position, value) = pending[i];
-                    if self.project(k, dom, actual, j - 1 - position, value)? {
+                    if k.project_index(dom, actual, j - 1 - position, |_, id| {
+                        self.index(id) == Some(value)
+                    })?
+                    .is_some()
+                    {
                         pending.swap_remove(i);
                     }
                 }
@@ -231,6 +319,31 @@ impl Graph {
             ty = cod;
         }
         Ok(pending.is_empty())
+    }
+
+    fn application(&self, k: &mut Kernel, t: Id) -> Result<bool, String> {
+        let App(mut f, x) = k.node(t) else {
+            return Ok(false);
+        };
+        if self.visited[&x].access == Access::Visible {
+            return self.forced(k, t, None);
+        }
+        if self.visited[&f].access != Access::Visible || !matches!(k.node(x), App(..)) {
+            return Ok(false);
+        }
+        let mut position = 0;
+        while let App(head, _) = k.node(f) {
+            k.tick()?;
+            f = head;
+            position += 1;
+        }
+        if self.visited[&f].access != Access::Visible {
+            return Ok(false);
+        }
+        let Some(domain) = k.declared_argument(f, position)? else {
+            return Ok(false);
+        };
+        self.forced(k, x, Some(domain))
     }
 
     // Iterative postorder lets a chain of independently checked globals
@@ -310,10 +423,7 @@ impl Graph {
             } else {
                 Depth::node(k.node(t), &ds[..arity])?
             };
-            if visibility == Access::Private
-                && matches!(k.node(t), App(_, x) if self.visited[&x].access == Access::Visible)
-                && self.forced(k, t)?
-            {
+            if visibility == Access::Private && self.application(k, t)? {
                 visibility = Access::Visible;
             }
             let index = if let Some(&i) = self.shared.get(&line) {

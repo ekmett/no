@@ -231,7 +231,7 @@ both a d e = <next initial, set>
     # The provider is imported directly. Its carrier is visible only
     # through the public alias, including in the reconstructed answer.
     (root / "contracts.no").write_text("%class tint a where\n  start : a\n")
-    (root / "shades.no").write_text("hue : type\nred : hue\n")
+    (root / "shades.no").write_text("hue : type\nshade : type\nred : hue\n")
     (root / "paint.no").write_text("""%import contracts
 %import shades
 %instance contracts::tint shades::hue where
@@ -245,11 +245,11 @@ red : color = shades::red
     imports = "%import contracts\n%import palette\n%import paint\n"
     request = "p : palette::color -> type\nok : p palette::red\n%query p contracts::start\n"
 
-    def discovered(text):
-        expected = compile_proof(text, "%check ok : p contracts::start")
+    def discovered(text, witness="ok", goal="p contracts::start"):
+        expected = compile_proof(text, f"%check {witness} : {goal}")
         answer = run(text).strip()
-        assert "start" in answer, answer
-        assert compile_proof(text, f"%check ok : {answer}") == expected
+        assert answer not in ("unresolved", "no_answer"), answer
+        assert compile_proof(text, f"%check {witness} : {answer}") == expected
         assert compile_proof(text, run(text, "--proof")) == expected
         assert run(text, "--proof-graph") == expected
         return expected
@@ -270,5 +270,39 @@ red : color = shades::red
     indirect = imports.replace("%import paint\n", "") + request
     run(indirect, reject=True)
     reject_proof(indirect, qualified)
+
+    # A visible argument domain can fix an omitted type that has no
+    # public spelling. The same rule applies below matching rigid heads.
+    (root / "tools.no").write_text("""pair : type -> type -> type
+pack : {0 a b : type}. pair a (pair b a)
+""")
+    (root / "board.no").write_text("""%import tools
+%import shades
+other : shades::hue
+show : shades::hue -> type
+miss : show other
+hit : show shades::red
+take : nat -> tools::pair shades::hue (tools::pair shades::shade shades::hue) -> type
+packed : take 1 tools::pack
+indirect : nat -> type = n => shades::hue
+use : 0 n : nat. indirect n -> type
+via : use 1 shades::red
+""")
+    header = "%import contracts\n%import paint\n%import tools\n%import board\n%open board\n"
+    # The entry's unrelated type of the same short name cannot take its place.
+    header += "hue : type\nlocal : hue\n%instance contracts::tint hue where\n  start = local\n"
+    goal = "board::show contracts::start"
+    query = header + "%query " + goal
+    graph = discovered(query, "board::hit", goal)
+    assert compile_proof(query, run(query, "--no-jit", "--proof")) == graph
+    resumed = run(query, "--bit-depth", "3")
+    assert "contracts::start" in resumed and resumed == run(query, "--cold", "--bit-depth", "3")
+    pair = "board::take 1 tools::pack"
+    discovered(header + "%query " + pair, "board::packed", pair)
+    # No permission for an explicit choice or an argument whose domain
+    # becomes the same private type only after reduction.
+    reject_proof(query, "%check board::hit : board::show (contracts::start {shades::hue})")
+    for call in ("board::show (contracts::start {X})", "board::use 1 contracts::start"):
+        run(header + "%query " + call, "--proof", reject=True)
 
 print("Class methods, implicit evidence, source-bound graph replay and rejection passed")

@@ -48,6 +48,7 @@ fn payload(term: &Term) -> usize {
         Term::Call(name, args) => name.len() + copied_bytes(args),
         Term::Apply(_, args) | Term::Scalar(_, args) => copied_bytes(args),
         Term::Atom(_, name) => name.len(),
+        Term::Forced(info) => info.bytes(),
         Term::Free
         | Term::Link(_)
         | Term::Num(_)

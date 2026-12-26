@@ -1034,6 +1034,12 @@ impl Kernel {
         self.names.push(name);
         self.push(Lam(i, body))
     }
+    // Compare a previously checked declaration identity without resolving
+    // a private name or shortening a library alias in the current scope.
+    pub(crate) fn declaration_is(&self, id: Id, name: &str) -> bool {
+        self.find_decl(id).is_some_and(|d| d.name.as_ref() == name)
+    }
+
     pub fn constant_type(&self, id: Id) -> Id {
         self.decl(id).ty
     }

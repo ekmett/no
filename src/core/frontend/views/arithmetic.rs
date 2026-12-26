@@ -316,7 +316,7 @@ fn field_equations(
                 Term::Dictionary(crate::frontend::Dictionary::Deferred { carrier, .. }) => {
                     todo.push(*carrier)
                 }
-                Term::Dictionary(_) => (),
+                Term::Dictionary(_) | Term::Forced(_) => (),
                 Term::Free | Term::Num(_) | Term::Integer(_) | Term::Atom(..) | Term::Pending => (),
             }
         }

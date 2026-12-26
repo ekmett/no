@@ -136,6 +136,12 @@ impl<'a> Reader<'a, '_> {
         Ok(Some((term, inputs)))
     }
 
+    fn private(&self, slot: Id) -> bool {
+        self.indices
+            .binary_search_by_key(&slot, |&(id, _)| id)
+            .is_ok_and(|j| matches!(self.indices[j].1, HeadIndex::Private))
+    }
+
     fn term(
         &mut self,
         k: &mut Kernel,
@@ -157,6 +163,12 @@ impl<'a> Reader<'a, '_> {
             return Ok(Some(out));
         }
         let out = match &self.heap[i] {
+            Term::Forced(info) if expected == Some(TYPE) => {
+                let Some(ty) = info.resolve(k, self.scope)? else {
+                    return Ok(None);
+                };
+                ty
+            }
             Term::Dictionary(dictionary) => {
                 let Some(domain) = expected else {
                     return Ok(None);
@@ -169,12 +181,7 @@ impl<'a> Reader<'a, '_> {
             Term::Call(name, args) => {
                 // A private declaration can only enter through a checked
                 // field that already carries its visibility restriction.
-                if !visible(self.scope, name)
-                    && !self
-                        .indices
-                        .binary_search_by_key(&i, |&(id, _)| id)
-                        .is_ok_and(|j| matches!(self.indices[j].1, HeadIndex::Private))
-                {
+                if !visible(self.scope, name) && !self.private(i) {
                     return Ok(None);
                 }
                 let Ok(mut term) = k.lookup(name) else {
@@ -576,6 +583,30 @@ impl Program {
         let Some(other) = other else {
             return self.partial(k, reader, id, true);
         };
+        if matches!(heap[id], Term::Forced(_)) {
+            let Some(ty) = reader.term(k, id, Some(TYPE), 0)? else {
+                return Ok(Reduction::Pending);
+            };
+            // A checked clause can mention the same type privately.
+            // Compare its identity without looking up that spelling.
+            if reader.private(other) {
+                let same = matches!(&heap[other], Term::Call(name, args)
+                    if args.is_empty() && !visible(&self.scope, name) && k.declaration_is(ty, name));
+                return Ok(if same {
+                    Reduction::Compared(true)
+                } else {
+                    Reduction::Pending
+                });
+            }
+            let Some(rhs) = reader.term(k, other, Some(TYPE), 0)? else {
+                return Ok(Reduction::Pending);
+            };
+            if k.check_closed(rhs, TYPE, false).is_err() {
+                k.check_budget()?;
+                return Ok(Reduction::Pending);
+            }
+            return k.equal(ty, rhs).map(Reduction::Compared);
+        }
         let Some((term, ty, kind)) = reader.checked(k, id)? else {
             return if reader.open {
                 self.partial(k, reader, id, false)

@@ -100,7 +100,7 @@ pub fn normalize(nodes: &mut Vec<Term>, head: &mut [Id], goals: &mut Vec<Id>) ->
             }
             Term::Nil(t) => Term::Nil(t.map(|i| ids[i])),
             Term::Scalar(id, args) => Term::Scalar(id, args.iter().map(|&i| ids[i]).collect()),
-            Term::Atom(..) => node,
+            Term::Atom(..) | Term::Forced(_) => node,
             Term::Dictionary(d) => Term::Dictionary(d.map(|i| ids[i])),
             Term::Pending => Term::Pending,
             Term::Cons(t, a, b) => Term::Cons(t.map(|i| ids[i]), ids[a], ids[b]),
@@ -169,6 +169,7 @@ fn display(nodes: &[Term], id: Id, pool: &Pool, graph: bool) -> String {
         Term::Atom(_, name) => call(name, &[]),
         Term::Pending => "<unresolved>".into(),
         Term::Dictionary(_) => "<dictionary>".into(),
+        Term::Forced(_) => "<domain>".into(),
         Term::Nil(_) => "[]".to_string(),
         Term::Cons(_, a, b) => format!("[{} | {}]", child(*a), child(*b)),
         Term::Define(x, rhs) | Term::Calculate(x, rhs) => {

@@ -10,7 +10,7 @@ pub use projections::Projection;
 mod views;
 pub use views::{Reduction, SubjectIndices, View};
 mod applications;
-pub use applications::Element;
+pub use applications::{Element, ForcedType};
 mod delayed;
 pub use delayed::Plans;
 pub mod builtin;
@@ -88,6 +88,9 @@ impl Dictionary {
 #[derive(Clone, PartialEq)]
 pub enum Term {
     Dictionary(Dictionary),
+    // An omitted erased type fixed by a visible parent's raw argument
+    // domain. No private name or temporary LF index enters the heap.
+    Forced(Box<ForcedType>),
     Free,
     Link(Id),
     Num(Word),
@@ -130,6 +133,7 @@ impl Term {
         match self {
             Self::Free => Self::Free,
             Self::Dictionary(d) => Self::Dictionary(d.map(slot)),
+            Self::Forced(info) => Self::Forced(info.clone()),
             Self::Nil(t) => Self::Nil(t.map(slot)),
             Self::Num(v) | Self::Integer(v) => Self::Num(*v),
             Self::Scalar(id, args) => Self::Scalar(*id, args.iter().map(|i| slot(*i)).collect()),
@@ -373,6 +377,7 @@ pub struct Query {
     // The source graph keeps its original coordinates for replay. A
     // saturated LF pattern may additionally contain inferred indices.
     pattern: Option<Vec<Term>>,
+    forced: Vec<(Id, Box<ForcedType>)>,
     lists: Vec<Id>,
     fields: Vec<FieldConstraint>,
     domains: Vec<Vec<Site>>,
@@ -1246,6 +1251,7 @@ impl Query {
         Self {
             nodes,
             pattern: None,
+            forced: Vec::new(),
             checked_head: false,
             returned: Returned::default(),
             public: Vec::new(),
@@ -1271,6 +1277,11 @@ impl Query {
     pub fn instantiate(&self) -> (Vec<Term>, Vec<Id>) {
         let mut heap: Vec<_> = self.pattern().iter().map(|t| t.shift(0)).collect();
         let mut setup = self.setup.clone();
+        // Keep the original hole in the pattern for caller-directed
+        // elaboration and the exact query graph. Only search fills it.
+        for (slot, info) in &self.forced {
+            heap[*slot] = Term::Forced(info.clone());
+        }
         // Search and caller evidence share every argument slot. Keep
         // the given LF spine intact for independent replay.
         for &i in &self.lists {

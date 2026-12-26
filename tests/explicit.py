@@ -2821,6 +2821,68 @@ guard : lt (double 1) 3 -o goal 11
         verify(source, forget)
         verify(source, indexed, reject=True)
 
+    # A public argument domain can literally determine the hidden type of
+    # a public method result. Only that occurrence may use the private name.
+    (root / "colors.no").write_text("hue : type\nshade : type\nred : hue\nblue : hue\nsecret : nat")
+    (root / "tints.no").write_text("""%class tint a where
+  start : a
+tag : type -> type
+pack : {0 a : type} -> tag a
+extra : {0 a b : type} -> tag a
+palette : type -> type -> type
+blend : {0 a b : type} -> palette b a
+badge : nat -> type
+stamp : {0 i : nat} -> badge i
+""")
+    (root / "paint.no").write_text("""%import colors
+%import tints
+%instance tints::tint colors::hue where
+  start = colors::red
+""")
+    (root / "board.no").write_text("""%import colors
+%import tints
+%import paint
+tone : type = colors::hue
+result : type
+take : colors::hue -> result
+read : tints::tag colors::hue -> result
+mix : tints::palette colors::hue colors::shade -> result
+token : tints::badge colors::secret -> result
+both : colors::hue -> tone -> result
+literal : colors::hue
+same : {0 a : type} -> a -> a -> result
+""")
+    host = "%import board\n%import tints\n%import paint\n%synth goal : board::result"
+    source.write_text(host)
+    chosen = compile_proof(source, "goal = board::take tints::start")
+    nested = compile_proof(source, "goal = board::read tints::pack")
+    # The two hidden types are independently determined, in reverse order.
+    mixed = compile_proof(source, "goal = board::mix tints::blend")
+    correct = compile_proof(source, "goal = board::both tints::start tints::start")
+    source.write_text(host.replace("%import paint\n", ""))
+    verify(source, chosen, reject=True)
+    source.write_text("%import colors\n" + host)
+    start = "(tints::start {colors::hue})"
+    assert compile_proof(source, f"goal = board::take {start}") == chosen
+    assert compile_proof(source, "goal = board::read (tints::pack {colors::hue})") == nested
+    assert compile_proof(source, "goal = board::mix (tints::blend {colors::shade} {colors::hue})") == mixed
+    verify(source, "goal = board::mix (tints::blend {colors::hue} {colors::shade})", reject=True)
+    # The second call shares the licensed node, but its domain is
+    # the public alias. A convertible private definition cannot replace it.
+    # A preceding field may justify its own index but cannot be
+    # substituted into a later field's domain to lend it permission.
+    for rhs in (f"board::both {start} {start}", "board::take colors::red",
+                f"board::same {{colors::hue}} board::literal {start}",
+                "board::read (tints::extra {colors::hue} {colors::hue})",
+                "board::token (tints::stamp {colors::secret})"):
+        source.write_text("%import colors\n" + host)
+        text = "goal = " + rhs
+        forged = compile_proof(source, text)
+        source.write_text(host)
+        verify(source, text, reject=True)
+        verify(source, forged, reject=True)
+    verify(source, correct)
+
     # Opening a new definition must not change the meaning of a bare
     # graph name while leaving the graph acceptable. Qualified imports
     # and private dependencies with that spelling are harmless.

@@ -584,6 +584,10 @@ impl State {
                 return if x == y { Step::Done } else { Step::Fail };
             }
             (Term::Dictionary(x), Term::Dictionary(y)) => return Step::Dictionaries(*x, *y),
+            // A forced type is never a candidate for a source variable.
+            (Term::Forced(_), _) if self.reconstruct && !self.free(b) => return Step::Reduce(a, b),
+            (_, Term::Forced(_)) if self.reconstruct && !self.free(a) => return Step::Reduce(b, a),
+            (Term::Forced(_), _) | (_, Term::Forced(_)) => return Step::Wait,
             // A dictionary cannot be an ordinary search variable's value.
             (Term::Dictionary(_), _) | (_, Term::Dictionary(_)) => return Step::Fail,
             _ => (),
@@ -1626,10 +1630,14 @@ impl State {
             && (prog.implicit(head, i) || self.returned.binary_search(&(id, i)).is_ok())
     }
 
-    // Braces select the next implicit binder. After a class constraint
+    // Braces select the next implicit binder. After an omitted field,
     // the reader must infer the rest of that implicit run as well.
-    fn hidden_dictionary(&self, arg: Id, implicit: bool, gap: bool) -> bool {
-        matches!(self.heap[self.get(arg)], Term::Dictionary(_)) || gap && implicit
+    fn hidden_argument(&self, arg: Id, implicit: bool, gap: bool) -> bool {
+        match self.heap[self.get(arg)] {
+            Term::Dictionary(_) => true,
+            Term::Forced(_) => implicit,
+            _ => gap && implicit,
+        }
     }
 
     fn presentation(&self, id: Id) -> Id {
@@ -1786,7 +1794,7 @@ impl State {
         let mut gap = false;
         for (i, &arg) in args.iter().enumerate() {
             let implicit = self.implicit(if shown.is_some() { slot } else { id }, f, i, prog);
-            gap = self.hidden_dictionary(arg, implicit, gap);
+            gap = self.hidden_argument(arg, implicit, gap);
             if gap {
                 continue;
             }
@@ -2100,7 +2108,7 @@ impl State {
         let mut seen = HashSet::new();
         while let Some(i) = work.pop() {
             let id = self.get(i);
-            if matches!(self.heap[id], Term::Num(_)) || !seen.insert(id) {
+            if matches!(self.heap[id], Term::Num(_) | Term::Forced(_)) || !seen.insert(id) {
                 continue;
             }
             if let Term::Dictionary(dict) = self.heap[id] {
@@ -2199,7 +2207,7 @@ impl State {
                 let mut gap = false;
                 for (i, &j) in args.iter().enumerate() {
                     let implicit = self.implicit(slot, f, i, prog);
-                    gap = self.hidden_dictionary(j, implicit, gap);
+                    gap = self.hidden_argument(j, implicit, gap);
                     if gap {
                         continue;
                     }

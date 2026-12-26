@@ -1962,6 +1962,18 @@ unrelated index, or an arbitrary reference to a private value cannot
 use that permission. More general inference through local variables or
 reducible families may require direct imports for graph compilation.
 
+The domain of a visible global's explicit argument can also force a
+private type in the result of another visible global. For example, given
+`lib::pack : {0 a : type} -> lib::tag a` and
+`lib::read : lib::tag base::secret -> nat`, the caller can write
+`lib::read lib::pack`. Each hidden argument of the inner call must be a
+bare rigid type constant in an erased implicit type position. Replay
+compares the declared result with the enclosing argument's declared
+domain. It follows matching rigid heads of equal arity. Each hidden
+binder needs at least one occurrence where the domain names that exact
+constant. Unfolding a type alias or substituting an earlier argument
+cannot supply a missing occurrence. The permission ends at this use.
+
 Identical syntax shares a node. The kernel checks each occurrence in
 context. In `x => <x,x>` the two alternatives start with the same linear
 input. In `x => add x x` the first argument consumes it, so the second
