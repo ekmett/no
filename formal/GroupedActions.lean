@@ -21,7 +21,7 @@ open RefineClosed (length run)
 
 variable {a : Assembly} {c : Certificate a} {n x y : Nat} {f t : Proof}
 
-private theorem closed {m : Nat} {ts ds : List Nat} (h : ClassDispatch.Applied m ts ds f)
+theorem closed {m : Nat} {ts ds : List Nat} (h : ClassDispatch.Applied m ts ds f)
     (head : n ≤ m) (offset : ∀ j ∈ ds, n ≤ j) : Scoped 0 (erase n f) := by
   induction h with
   | head => simp [erase,Nat.not_lt.mpr head,Scoped,refs]
@@ -124,11 +124,11 @@ structure Witness (a : Assembly) (c : Certificate a) (x y : Nat) (samples : Samp
   typed : Index.verify (c.declarations.map Index.normal) (action x y) e
   observed : Observed a c x y samples e
 
-theorem Witness.forward (w : Witness a c x y samples f) :
+theorem Observed.forward (w : Observed a c x y samples f) :
     ∀ p ∈ samples.pairs, Forward (environment a.bundle)
       (.app (erase 0 f) (.atom p.1)) (.atom p.2) := by
   intro p mem
-  cases w.observed with
+  cases w with
   | chain _ r ok =>
     obtain ⟨_,_,_,done⟩ := budget ok
     exact r.forward (done p mem)
@@ -136,8 +136,8 @@ theorem Witness.forward (w : Witness a c x y samples f) :
     obtain ⟨_,_,_,done⟩ := budget ok
     exact ClassEvaluation.forward (done p mem)
 
-theorem Witness.legal (w : Witness a c x y samples f) : Legal a c 0 true f := by
-  cases w.observed with
+theorem Observed.legal (w : Observed a c x y samples f) : Legal a c 0 true f := by
+  cases w with
   | chain pos r _ =>
     cases r with
     | input => contradiction
@@ -147,6 +147,13 @@ theorem Witness.legal (w : Witness a c x y samples f) : Legal a c 0 true f := by
         rw [ModuleClassHeads.active,auth.legal.isActive,Bool.true_or] at h
         exact h)
   | bare auth _ => exact auth.legal
+
+theorem Witness.forward (w : Witness a c x y samples f) :
+    ∀ p ∈ samples.pairs, Forward (environment a.bundle)
+      (.app (erase 0 f) (.atom p.1)) (.atom p.2) := w.observed.forward
+
+theorem Witness.legal (w : Witness a c x y samples f) : Legal a c 0 true f :=
+  w.observed.legal
 
 private def replay (a : Assembly) (c : Certificate a) (x y : Nat) (samples : Samples Nat)
     (f : Proof) (env : Eliminators.Prefix) (fixed : env = environment a.bundle) :

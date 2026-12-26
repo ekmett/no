@@ -139,19 +139,37 @@ theorem valid_iff {x : List Nat} :
     have len : x.length = g.target.length := by rw [← hf,List.length_map]
     exact ⟨⟨len,h⟩,f,(equiv len f).mp hf⟩
 
-theorem finite (built : build n obs = some g) (valid : ∀ p ∈ obs, p.1 < n) :
-    ∃ pool : List (List Nat), pool.length = tight n obs ∧
-      ∀ x, g.valid x = true → x ∈ pool := by
+theorem start_perm (built : build n obs = some g) : g.start.Perm (inputs n obs) := by
+  obtain ⟨_,_,_,_,parts,rfl⟩ := layout built
+  exact (ObservationHorizon.separate_ok parts).1
+
+-- Both the full and sort-specific pools use the same representative suffix.
+theorem admissible (built : build n obs = some g) (valid : ∀ p ∈ obs, p.1 < n)
+    {x : List Nat} (hx : g.valid x = true) :
+    let d := (inputs n obs).length
+    let k := min d (ObservationHorizon.outputs obs).size
+    ObservationHorizon.Admissible n (d-k) k x := by
   obtain ⟨_,rest,reps,exactResult,parts,rfl⟩ := layout built
-  refine ⟨_,ObservationHorizon.pool_tight valid exactResult parts,?_⟩
-  intro x hx
+  obtain ⟨p,k⟩ := ObservationHorizon.dimensions valid exactResult parts
+  change ObservationHorizon.Admissible _ _ _ _
+  rw [p,k]
   obtain ⟨small,f,hf⟩ := valid_iff.mp hx
-  apply ObservationHorizon.Admissible.member
   refine ⟨?_,small,?_⟩
   · simpa using congrArg List.length hf
   apply List.Pairwise.of_map f (S:=(· ≠ ·)) (fun a b ne (eq : a = b) => ne (by rw [eq]))
   rw [List.map_drop,hf,List.map_append,List.drop_left' (List.length_map _)]
   exact (ObservationHorizon.separate_ok parts).2.1
+
+#print axioms start_perm
+#print axioms admissible
+
+theorem finite (built : build n obs = some g) (valid : ∀ p ∈ obs, p.1 < n) :
+    ∃ pool : List (List Nat), pool.length = tight n obs ∧
+      ∀ x, g.valid x = true → x ∈ pool := by
+  let d := (inputs n obs).length
+  let k := min d (ObservationHorizon.outputs obs).size
+  exact ⟨ObservationHorizon.pool n (d-k) k,ObservationHorizon.pool_size ..,
+    fun _ hx => (admissible built valid hx).member⟩
 
 theorem viable (built : build n obs = some g) (valid : ∀ p ∈ obs, p.1 < n)
     (closed : ∀ i, i < n → ∀ a ∈ xs, step i a < n)

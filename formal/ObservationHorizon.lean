@@ -289,19 +289,28 @@ private theorem cappedFall_eq (cap n k : Nat) :
   | zero => simp [falling,cappedFall]
   | succ k ih => rw [cappedFall,ih,falling,Nat.mul_comm n,clip,Nat.mul_comm _ n]
 
+-- Saturate each factor and the final product. A caller summing
+-- several carrier sizes can share the same overflow sentinel.
+def cappedTerm (cap n p k : Nat) :=
+  min (cap+1) (capped cap n p * cappedFall cap n k)
+
+theorem cappedTerm_eq (cap n p k : Nat) :
+    cappedTerm cap n p k = min (cap+1) (n^p * falling n k) := by
+  rw [cappedTerm,capped_eq,cappedFall_eq,clip,Nat.mul_comm (n^p),clip,Nat.mul_comm]
+
+#print axioms cappedTerm_eq
+
 def boundedTight (cap n : Nat) (obs : Samples) : Option Nat := do
   guard (n ≤ cap)
   let d := (inputs n obs).length
   let k := min d (outputs obs).size
-  let H := min (cap+1) (capped cap n (d-k) * cappedFall cap n k)
+  let H := cappedTerm cap n (d-k) k
   guard (H ≤ cap)
   return H
 
 theorem boundedTight_iff {cap H : Nat} :
     boundedTight cap n obs = some H ↔ n ≤ cap ∧ tight n obs ≤ cap ∧ H = tight n obs := by
-  have clip₂ (c x y : Nat) : min c (min c x * min c y) = min c (x*y) := by
-    rw [clip,Nat.mul_comm x,clip,Nat.mul_comm]
-  simp [boundedTight,tight,capped_eq,cappedFall_eq,clip₂,guard,Option.bind_eq_some_iff]
+  simp [boundedTight,tight,cappedTerm_eq,guard,Option.bind_eq_some_iff]
   omega
 
 #guard boundedTight 4096 4 [(0,1),(1,2),(2,3),(3,0)] == some 24
@@ -354,7 +363,7 @@ private theorem includeTuple (pool xs : List Nat) (k : Nat)
 def pool (n p k : Nat) :=
   (tuples n p).flatMap fun xs => (injectiveTuples (List.range n) k).map (xs ++ ·)
 
-private theorem pool_size (n p k : Nat) :
+theorem pool_size (n p k : Nat) :
     (pool n p k).length = n^p * falling n k := by
   simp [pool,List.length_flatMap,List.map_const',List.sum_replicate_nat,countTuples,cardinal]
 
@@ -444,36 +453,94 @@ theorem Admissible.member {p k : Nat} {xs : List Nat} (h : Admissible n p k xs) 
   · exact fun x hx => small x (List.mem_of_mem_take hx)
   · exact fun x hx => List.mem_range.mpr (small x (List.mem_of_mem_drop hx))
 
+theorem dimensions {rest reps : List Nat} {f : Nat → Nat}
+    (valid : ∀ p ∈ obs, p.1 < n) (exactResult : ∀ p ∈ obs, f p.1 = p.2)
+    (parts : separate f (inputs n obs) = (rest,reps)) :
+    let d := (inputs n obs).length
+    let k := min d (outputs obs).size
+    d-k = rest.length ∧ k = reps.length := by
+  obtain ⟨perm,nd,image⟩ := separate_ok parts
+  have count := representative_count valid exactResult nd image
+  simp only [← count,← perm.length_eq,List.length_append,
+    Nat.min_eq_right (Nat.le_add_left ..),Nat.add_sub_cancel,and_self]
+
+#print axioms dimensions
+
 theorem pool_tight {rest reps : List Nat} {f : Nat → Nat}
     (valid : ∀ p ∈ obs, p.1 < n) (exactResult : ∀ p ∈ obs, f p.1 = p.2)
     (parts : separate f (inputs n obs) = (rest,reps)) :
     (pool n rest.length reps.length).length = tight n obs := by
-  obtain ⟨perm,nd,image⟩ := separate_ok parts
-  have count := representative_count valid exactResult nd image
+  obtain ⟨p,k⟩ := dimensions valid exactResult parts
   simp only [tight]
-  rw [pool_size,← count,← perm.length_eq,List.length_append,
-    Nat.min_eq_right (Nat.le_add_left ..),Nat.add_sub_cancel]
+  rw [p,k,pool_size]
+
+-- Only coordinates reached on this prefix have to be in range.
+private theorem prefixAlong {u v rest reps : List Nat} {step : Nat → Nat → Nat}
+    (bounded : ∀ x ∈ rest ++ reps, u.foldl step x < n)
+    (nd : (reps.map ((u++v).foldl step ·)).Nodup) :
+    Admissible n rest.length reps.length (u.foldl (productStep step) (rest++reps)) := by
+  rw [product_run]
+  refine ⟨by simp,?_,?_⟩
+  · intro x hx
+    obtain ⟨i,hi,rfl⟩ := List.mem_map.mp hx
+    exact bounded i hi
+  · rw [List.map_append,List.drop_left' (List.length_map _)]
+    exact distinct_prefix step reps u v nd
+
+private theorem fold_bound {u : List Nat} {step : Nat → Nat → Nat}
+    (closed : ∀ i, i < n → ∀ a ∈ u, step i a < n) :
+    ∀ i, i < n → u.foldl step i < n := by
+  induction u with
+  | nil => exact fun _ hi => hi
+  | cons a u ih =>
+    intro i hi
+    exact ih (fun j hj x hx => closed j hj x (List.mem_cons_of_mem _ hx)) _
+      (closed i hi a List.mem_cons_self)
 
 theorem prefix_ok {u v rest reps : List Nat} {step : Nat → Nat → Nat}
     (closed : ∀ i, i < n → ∀ a ∈ u, step i a < n)
     (small : ∀ x ∈ rest ++ reps, x < n)
     (nd : (reps.map ((u++v).foldl step ·)).Nodup) :
-    Admissible n rest.length reps.length (u.foldl (productStep step) (rest++reps)) := by
-  have bounded : ∀ i, i < n → u.foldl step i < n := by
-    clear nd
-    induction u with
-    | nil => exact fun _ hi => hi
-    | cons a u ih =>
-      intro i hi
-      exact ih (fun j hj x hx => closed j hj x (List.mem_cons_of_mem _ hx)) _
-        (closed i hi a List.mem_cons_self)
-  rw [product_run]
-  refine ⟨by simp,?_,?_⟩
-  · intro x hx
-    obtain ⟨i,hi,rfl⟩ := List.mem_map.mp hx
-    exact bounded i (small _ hi)
-  · rw [List.map_append,List.drop_left' (List.length_map _)]
-    exact distinct_prefix step reps u v nd
+    Admissible n rest.length reps.length (u.foldl (productStep step) (rest++reps)) :=
+  prefixAlong (fun i hi => fold_bound closed i (small i hi)) nd
+
+-- A pool may be smaller than the space of all in-range tuples.
+-- Only simultaneous prefixes of this single word have to fit.
+private theorem simultaneousAlong (step : Nat → Nat → Nat) {vertices : List (List Nat)}
+    (prefixes : ∀ u v : List Nat, actions = u ++ v → ∀ p ∈ obs, u.foldl step p.1 < n)
+    (fits : ∀ u v : List Nat, actions = u ++ v → ∀ xs : List Nat,
+      (∀ x ∈ xs, ∃ p ∈ obs, u.foldl step p.1 = x) →
+      let d := (inputs n obs).length
+      let k := min d (outputs obs).size
+      Admissible n (d-k) k xs → xs ∈ vertices)
+    (valid : ∀ p ∈ obs, p.1 < n)
+    (positive : actions ≠ []) (exactResult : ∀ p ∈ obs, actions.foldl step p.1 = p.2) :
+    ∃ ys, ys.Sublist actions ∧ ys ≠ [] ∧ ys.length ≤ vertices.length ∧
+      ys.head? = actions.head? ∧ ∀ p ∈ obs, ys.foldl step p.1 = p.2 := by
+  generalize layout : separate (actions.foldl step ·) (inputs n obs) = parts
+  obtain ⟨rest,reps⟩ := parts
+  obtain ⟨perm,nd,_⟩ := separate_ok layout
+  obtain ⟨p,k⟩ := dimensions valid exactResult layout
+  have inside (u v : List Nat) (eq : actions = u ++ v) :
+      u.foldl (productStep step) (rest++reps) ∈ vertices := by
+    apply fits u v eq
+    · rw [product_run]
+      intro x hx
+      obtain ⟨i,hi,rfl⟩ := List.mem_map.mp hx
+      obtain ⟨q,hq,rfl⟩ := List.mem_map.mp (mem_inputs.mp (perm.subset hi)).2
+      exact ⟨q,hq,rfl⟩
+    · rw [p,k]
+      refine prefixAlong (v:=v) ?_ (by rwa [← eq])
+      intro i h
+      obtain ⟨q,hq,rfl⟩ := List.mem_map.mp (mem_inputs.mp (perm.subset h)).2
+      exact prefixes u v eq q hq
+  have start : rest++reps ∈ vertices := inside [] actions rfl
+  obtain ⟨ys,sub,ne,len,first,same⟩ := shortenAlong _ start positive inside
+  rw [product_run,product_run] at same
+  refine ⟨ys,sub,ne,len,first,?_⟩
+  intro p hit
+  have member := perm.symm.subset (input hit (valid _ hit))
+  exact (List.map_inj_left.mp same _ member).trans (exactResult _ hit)
 
 theorem simultaneous_tight (step : Nat → Nat → Nat)
     (closed : ∀ i, i < n → ∀ a ∈ actions, step i a < n)
@@ -481,24 +548,12 @@ theorem simultaneous_tight (step : Nat → Nat → Nat)
     (positive : actions ≠ []) (exactResult : ∀ p ∈ obs, actions.foldl step p.1 = p.2) :
     ∃ ys, ys.Sublist actions ∧ ys ≠ [] ∧ ys.length ≤ tight n obs ∧
       ys.head? = actions.head? ∧ ∀ p ∈ obs, ys.foldl step p.1 = p.2 := by
-  generalize layout : separate (actions.foldl step ·) (inputs n obs) = parts
-  obtain ⟨rest,reps⟩ := parts
-  obtain ⟨perm,nd,_⟩ := separate_ok layout
-  let vertices := pool n rest.length reps.length
-  have card : vertices.length = tight n obs := pool_tight valid exactResult layout
-  have inside (u v : List Nat) (eq : actions = u ++ v) :
-      u.foldl (productStep step) (rest++reps) ∈ vertices := by
-    have sub : u ⊆ actions := eq.symm ▸ List.subset_append_left _ _
-    exact Admissible.member (prefix_ok (v:=v) (fun i hi a ha => closed i hi a (sub ha))
-      (fun _ h => (mem_inputs.mp (perm.subset h)).1) (by rwa [← eq]))
-  have start : rest++reps ∈ vertices := inside [] actions rfl
-  obtain ⟨ys,sub,ne,len,first,same⟩ := shortenAlong _ start positive inside
-  rw [product_run,product_run] at same
-  rw [card] at len
-  refine ⟨ys,sub,ne,len,first,?_⟩
-  intro p hit
-  have member := perm.symm.subset (input hit (valid _ hit))
-  exact (List.map_inj_left.mp same _ member).trans (exactResult _ hit)
+  unfold tight
+  rw [← pool_size]
+  refine simultaneousAlong step ?_ (fun _ _ _ _ _ ok => ok.member) valid positive exactResult
+  intro u v eq p hp
+  have sub : u ⊆ actions := eq.symm ▸ List.subset_append_left _ _
+  exact fold_bound (fun i hi a ha => closed i hi a (sub ha)) _ (valid _ hp)
 
 theorem simultaneous (step : Nat → Nat → Nat)
     (closed : ∀ i, i < n → ∀ a ∈ actions, step i a < n)
@@ -564,6 +619,75 @@ theorem path_of_run (det : Deterministic rows) (bounded : ∀ e ∈ rows, e.dst 
     rw [List.foldl_cons,follows det member]
     exact .cons member (ih (fun q h b hb => cover q h b (List.mem_cons_of_mem _ hb)) (bounded e member))
 
+-- A missing edge cannot act as an identity. The out-of-range value
+-- n is absorbing even if the input includes a row whose source is n.
+-- This step is used only in the proof, never in the tuple count.
+private def guarded (rows : List Edge) (n i a : Nat) :=
+  if i < n ∧ ∃ e ∈ rows, e.src = i ∧ e.label = a then next rows i a else n
+
+private theorem guarded_run (det : Deterministic rows) (bounded : ∀ e ∈ rows, e.dst < n)
+    (start : i < n) (path : Path rows i actions j) :
+    actions.foldl (guarded rows n) i = j ∧ j < n := by
+  induction path with
+  | nil => exact ⟨rfl,start⟩
+  | @cons e _ _ hit _ ih =>
+    rw [List.foldl_cons,guarded,if_pos ⟨start,e,hit,rfl,rfl⟩,follows det hit]
+    exact ih (bounded e hit)
+
+private theorem guarded_path (det : Deterministic rows)
+    (ok : actions.foldl (guarded rows n) i < n) :
+    i < n ∧ Path rows i actions (actions.foldl (guarded rows n) i) := by
+  induction actions generalizing i with
+  | nil => exact ⟨ok,.nil⟩
+  | cons a xs ih =>
+    rw [List.foldl_cons] at ok ⊢
+    obtain ⟨small,path⟩ := ih ok
+    unfold guarded at small path ⊢
+    split at small
+    · rename_i hit
+      obtain ⟨start,e,mem,rfl,rfl⟩ := hit
+      rw [if_pos ⟨start,e,mem,rfl,rfl⟩,follows det mem] at path ⊢
+      exact ⟨start,.cons mem path⟩
+    · exact False.elim (Nat.lt_irrefl _ small)
+
+theorem joint_partial_pool {vertices : List (List Nat)} (det : Deterministic rows) (bounded : ∀ e ∈ rows, e.dst < n)
+    (valid : ∀ p ∈ obs, p.1 < n)
+    (fits : ∀ u v : List Nat, actions = u ++ v → ∀ xs : List Nat,
+      (∀ x ∈ xs, ∃ p ∈ obs, Path rows p.1 u x) →
+      let d := (inputs n obs).length
+      let k := min d (outputs obs).size
+      Admissible n (d-k) k xs → xs ∈ vertices)
+    (positive : actions ≠ []) (paths : ∀ p ∈ obs, Path rows p.1 actions p.2) :
+    ∃ ys, ys.Sublist actions ∧ ys ≠ [] ∧ ys.length ≤ vertices.length ∧
+      ys.head? = actions.head? ∧ ∀ p ∈ obs, Path rows p.1 ys p.2 := by
+  have run (p) (hp : p ∈ obs) := guarded_run det bounded (valid p hp) (paths p hp)
+  have inside (u v : List Nat) (eq : actions = u ++ v) (p) (hp : p ∈ obs) :
+      u.foldl (guarded rows n) p.1 < n := by
+    have ok : actions.foldl (guarded rows n) p.1 < n := by rw [(run p hp).1]; exact (run p hp).2
+    rw [eq,List.foldl_append] at ok
+    exact (guarded_path det ok).1
+  have fit (u v : List Nat) (eq : actions = u ++ v) (xs : List Nat)
+      (coords : ∀ x ∈ xs, ∃ p ∈ obs, u.foldl (guarded rows n) p.1 = x) :=
+    fits u v eq xs (by
+      intro x hx
+      obtain ⟨p,hp,rfl⟩ := coords x hx
+      exact ⟨p,hp,(guarded_path det (inside u v eq p hp)).2⟩)
+  obtain ⟨ys,sub,ne,len,first,same⟩ :=
+    simultaneousAlong _ inside fit valid positive (fun p hp => (run p hp).1)
+  refine ⟨ys,sub,ne,len,first,?_⟩
+  intro p hp
+  have small : ys.foldl (guarded rows n) p.1 < n := by rw [same p hp]; exact (run p hp).2
+  exact same p hp ▸ (guarded_path det small).2
+
+theorem joint_partial_tight (det : Deterministic rows) (bounded : ∀ e ∈ rows, e.dst < n)
+    (valid : ∀ p ∈ obs, p.1 < n)
+    (positive : actions ≠ []) (paths : ∀ p ∈ obs, Path rows p.1 actions p.2) :
+    ∃ ys, ys.Sublist actions ∧ ys ≠ [] ∧ ys.length ≤ tight n obs ∧
+      ys.head? = actions.head? ∧ ∀ p ∈ obs, Path rows p.1 ys p.2 := by
+  unfold tight
+  rw [← pool_size]
+  exact joint_partial_pool det bounded valid (fun _ _ _ _ _ ok => ok.member) positive paths
+
 theorem joint_tight (det : Deterministic rows) (bounded : ∀ e ∈ rows, e.dst < n)
     (cover : Covers rows n actions) (valid : ∀ p ∈ obs, p.1 < n)
     (positive : actions ≠ []) (paths : ∀ p ∈ obs, Path rows p.1 actions p.2) :
@@ -590,6 +714,8 @@ theorem joint (det : Deterministic rows) (bounded : ∀ e ∈ rows, e.dst < n)
   exact ⟨ys,sub,ne,Nat.le_trans len (tight_le ..),first,all⟩
 
 #print axioms consistent
+#print axioms joint_partial_pool
+#print axioms joint_partial_tight
 #print axioms joint_tight
 #print axioms joint
 

@@ -209,7 +209,8 @@ private theorem same [Hashable σ] {known : Std.HashSet σ}
 -- A positive state enters the frontier at most once. Every expansion
 -- tries all labels, including those subsequently pruned as infeasible
 -- or already known. The pool is a proof parameter and is never built.
-private theorem effort {pool : List σ} (inside : ∀ x, g.alive x = true → x ∈ pool)
+private theorem effort {pool : List σ}
+    (inside : ∀ x, ∀ j ∈ g.labels, g.alive (g.move x j) = true → g.move x j ∈ pool)
     (nd : seen.Nodup) (sub : seen ⊆ pool) (fuel used : Nat) :
     (visit g fuel seen front used).expanded + seen.length ≤
       used + pool.length + front.length := by
@@ -229,8 +230,8 @@ private theorem effort {pool : List σ} (inside : ∀ x, g.alive x = true → x 
         refine ⟨?_,sub⟩
         intro x hx
         obtain ⟨q,hq,rfl⟩ := List.mem_map.mp hx
-        obtain ⟨p,_,j,_,alive,rfl⟩ := child hq
-        exact inside _ alive
+        obtain ⟨p,_,j,mem,alive,rfl⟩ := child hq
+        exact inside p.1 j mem alive
       have unique : ((layer g seen front).map Prod.fst ++ seen).Nodup := FreshFrontier.extend nd
       have bound := ih (front := layer g seen front) unique next (used+front.length)
       rw [List.length_append,List.length_map] at bound
@@ -274,15 +275,22 @@ theorem complete (viable : g.Viable) (ok : g.Accepts js) (size : js.length ≤ f
   rw [miss,Correct] at result
   exact Nat.not_lt_of_ge size (result viable js ok)
 
-theorem work {pool : List σ} (inside : ∀ x, g.alive x = true → x ∈ pool)
+-- Only live successors enter the seen set. The seed is charged separately.
+theorem work_moves {pool : List σ}
+    (inside : ∀ x, ∀ j ∈ g.labels, g.alive (g.move x j) = true → g.move x j ∈ pool)
     (fuel : Nat) : (search g fuel).expanded ≤ pool.length + 1 := by
   rw [search_eq]
   simpa using effort (front := [(g.start,[])]) inside List.nodup_nil
     (List.nil_subset _) fuel 0
 
+theorem work {pool : List σ} (inside : ∀ x, g.alive x = true → x ∈ pool)
+    (fuel : Nat) : (search g fuel).expanded ≤ pool.length + 1 :=
+  work_moves (g:=g) (fun _ _ _ => inside _) fuel
+
 #print axioms hash_independent
 #print axioms sound
 #print axioms optimal
 #print axioms complete
+#print axioms work_moves
 #print axioms work
 end No.Shortest

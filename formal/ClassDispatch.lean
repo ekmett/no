@@ -31,7 +31,7 @@ namespace Catalog
 abbrev Calls := List (Nat × Contract)
 abbrev Providers := List ((Nat × Nat) × Nat)
 
-private def distinct {α : Type} [BEq α] [Hashable α] (xs : List α) :=
+def distinct {α : Type} [BEq α] [Hashable α] (xs : List α) :=
   (HashSet.ofList xs).size == xs.length
 
 private def valid (d : Contract) :=
@@ -111,7 +111,7 @@ def check (c : Catalog) (n : Nat) (e : Proof) : Bool :=
 
 namespace Catalog
 
-private theorem distinct_iff {α : Type} [BEq α] [LawfulBEq α] [Hashable α] (xs : List α) :
+theorem distinct_iff {α : Type} [BEq α] [LawfulBEq α] [Hashable α] (xs : List α) :
     distinct xs = true ↔ xs.Nodup := by
   rw [distinct,beq_iff_eq]
   constructor
