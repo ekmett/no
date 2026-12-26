@@ -296,7 +296,20 @@ impl Modules {
         &self,
         root: &str,
         text: &str,
+        read: impl FnMut(&str) -> Result<String, String>,
+    ) -> Result<Self, String> {
+        self.revision_observed(root, text, read, |_, _, _| {})
+    }
+
+    /// For a fixed snapshot of siblings, report each ancestor of a
+    /// failed read or parse, innermost first. Include only dependencies
+    /// consulted before the fault. Cycles depend on the entry path.
+    pub fn revision_observed(
+        &self,
+        root: &str,
+        text: &str,
         mut read: impl FnMut(&str) -> Result<String, String>,
+        mut blocked: impl FnMut(&str, &[String], &str),
     ) -> Result<Self, String> {
         if !text.contains("%import") && !text.contains("%open") {
             return Ok(Self::default());
@@ -349,12 +362,23 @@ impl Modules {
                 }
                 None => (),
             }
-            let body = read(name).map_err(context)?;
+            // Starting again at an active ancestor only changes which
+            // completed siblings are revisited. A completed subtree is
+            // acyclic and cannot lead back to an active ancestor.
+            let mut fault = |message: String| {
+                let mut end = next;
+                for (parent, resume) in stack.iter().rev() {
+                    blocked(&parent.name, &parent.header.imports[..end], &message);
+                    end = *resume;
+                }
+                context(message)
+            };
+            let body = read(name).map_err(&mut fault)?;
             let file = match previous.get(name.as_str()) {
                 Some(old) if old.text == body => Arc::clone(old),
                 _ => {
-                    let parse_error = |e: String| context(format!("{name}: {e}"));
-                    let mut parser = Parser::new(&body).map_err(parse_error)?;
+                    let mut parse_error = |e: String| fault(format!("{name}: {e}"));
+                    let mut parser = Parser::new(&body).map_err(&mut parse_error)?;
                     let header = header(&mut parser).map_err(parse_error)?;
                     Arc::new(File {
                         name: name.clone(),

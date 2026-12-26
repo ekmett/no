@@ -13,9 +13,12 @@ pub(super) struct File {
 }
 
 impl File {
-    fn source(&self) -> Result<Option<Source>, String> {
+    fn source(&self, record: bool) -> Result<Option<Source>, String> {
         match &self.stamp {
-            Ok(Some(_)) => Ok(Some(Source::Disk(self.body.clone()))),
+            Ok(Some(_)) => Ok(Some(Source::Disk {
+                cached: self.body.clone(),
+                record,
+            })),
             Ok(None) => Ok(None),
             Err(error) => Err(error.clone()),
         }
@@ -193,12 +196,11 @@ impl Server {
                 || version.is_none() && changes.contains_key(uri.as_str());
             if changed || stale.contains(&normalize(&uri)) {
                 // Open documents always receive an independent editor check.
-                // A successful import check can also supply locations and
-                // scopes for a closed sibling. Failures follow the ordinary
-                // diagnostic path, including after a formerly valid import.
+                // A closed sibling may have a navigation index from a successful
+                // check or a diagnostic from the same failed resolution path.
                 let doc = if let Some(doc) = indexed
                     .remove(&uri)
-                    .filter(|doc| version.is_none() && doc.is_index())
+                    .filter(|doc| version.is_none() && doc.recorded_import())
                 {
                     doc
                 } else {
@@ -225,7 +227,11 @@ impl Server {
                                     stamp: file_uri::stamp(key),
                                     body: Body::default(),
                                 })
-                                .source()
+                                .source(
+                                    !self.docs.contains_key(key)
+                                        || changes.contains_key(key)
+                                        || stale.contains(key),
+                                )
                         },
                         stop,
                         old,
@@ -327,6 +333,75 @@ mod tests {
         s.update(top.clone(), 3, Some(source.into()), &live);
         assert_eq!(s.docs[&top].version, Some(3));
         assert!(!s.docs[&top].is_index());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn blocked_imports_agree_with_independent_entry_checks() {
+        let dir = std::env::temp_dir().join(format!("no-lsp-blocked-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let uri = |name: &str| file_uri::name(&dir.join(name)).unwrap();
+        let live = Interrupt::default();
+        let mut s = Server::default();
+        let leaf = uri("leaf.no");
+        fs::write(dir.join("empty.no"), "").unwrap();
+        let mut dep = "leaf".to_owned();
+        let mut chain = Vec::new();
+        for i in 0..16 {
+            let file = format!("level{i}.no");
+            let text = format!("%import empty\n%import {dep}\nid : nat -o nat = x => x");
+            fs::write(dir.join(&file), text).unwrap();
+            chain.push(uri(&file));
+            dep = format!("level{i}");
+        }
+        let check = |s: &Server| {
+            for key in &chain {
+                let doc = &s.docs[key];
+                let cold = Analysis::new(key, doc.text.clone(), None).resolve(
+                    key,
+                    |k| match s.source(k) {
+                        Some((_, text)) => Ok(Some(Source::Text(text.into()))),
+                        None => Ok(file_uri::read(k)?.map(Source::Text)),
+                    },
+                    &live,
+                    None,
+                );
+                assert_eq!(doc.diagnostics, cold.diagnostics, "{key}");
+                assert_eq!(doc.symbols(), cold.symbols(), "{key}");
+                assert!(doc.recorded_import() && !doc.is_index());
+            }
+        };
+        s.update(
+            uri("main.no"),
+            1,
+            Some(format!("%import {dep}\nx = {dep}::id 1")),
+            &live,
+        );
+        check(&s);
+        s.update(leaf.clone(), 1, Some("x = ?".into()), &live);
+        check(&s);
+        s.update(leaf.clone(), 2, Some("x = 1".into()), &live);
+        assert!(chain.iter().all(|key| s.docs[key].is_index()));
+
+        // The unopened alternative causes ambiguity. Rechecking against
+        // just the loaded documents would overlook it and allow a rename.
+        let alternative = dir.join("leaf.lno");
+        fs::write(&alternative, "> x = 2").unwrap();
+        s.refresh(&live, false);
+        check(&s);
+        let req = crate::json::Json::parse(&format!(
+            r#"{{"textDocument":{{"uri":"{}"}},
+                "position":{{"line":2,"character":18}},"newName":"arg"}}"#,
+            chain[0]
+        ))
+        .unwrap();
+        let rename = |s: &Server| s.query("textDocument/rename", &req, req.root, true, &live);
+        assert!(rename(&s).is_err());
+        fs::remove_file(alternative).unwrap();
+        s.refresh(&live, false);
+        assert!(rename(&s).is_ok());
+        s.update(leaf, 2, None, &live);
+        check(&s);
         fs::remove_dir_all(dir).unwrap();
     }
 

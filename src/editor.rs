@@ -129,14 +129,20 @@ struct Methods {
     names: Vec<String>,
 }
 
+#[derive(Clone)]
+enum Backing {
+    Entry(Rc<Modules>),
+    Indexed,
+    Blocked,
+}
+
 pub struct Document {
     prefix: Option<Prefix>,
     // Only open buffers have a client version.
     pub version: Option<i32>,
     pub text: String,
     literate: Option<Literate>,
-    // Only navigation indexes omit the standalone module graph.
-    modules: Option<Rc<Modules>>,
+    backing: Backing,
     // Invalidation tracks both suffixes. Only selected sources can
     // contribute declarations to the workspace.
     pub dependencies: Vec<String>,
@@ -248,14 +254,27 @@ impl Document {
 
     fn analyze(&self, uri: &str, text: String, stop: &Interrupt) -> Self {
         Analysis::new(uri, text, self.version).check(stop, |doc, parser| {
-            doc.modules = self.modules.clone();
-            let modules = doc.modules.as_deref().ok_or("Expected a checked entry")?;
+            doc.backing = self.backing.clone();
+            let modules = doc.modules().ok_or("Expected a checked entry")?;
             Prefix::prepare_after(parser, modules, stop, self.prefix.as_ref())
         })
     }
 
+    fn modules(&self) -> Option<&Modules> {
+        match &self.backing {
+            Backing::Entry(graph) => Some(graph),
+            Backing::Indexed | Backing::Blocked => None,
+        }
+    }
+
     pub fn is_index(&self) -> bool {
-        self.modules.is_none()
+        matches!(self.backing, Backing::Indexed)
+    }
+
+    // Blocked imports share direct invalidation edges with indexes, but
+    // have no successful check to promote for edits.
+    pub fn recorded_import(&self) -> bool {
+        !matches!(self.backing, Backing::Entry(_))
     }
 
     pub fn invalidated(&self, changes: &HashMap<&str, Change>) -> bool {
@@ -303,7 +322,7 @@ impl Document {
         (
             Self {
                 prefix: None,
-                modules: Some(Rc::default()),
+                backing: Backing::Entry(Rc::default()),
                 dependencies: Vec::new(),
                 resolved: Vec::new(),
                 imports: Scope::default(),
@@ -376,7 +395,7 @@ impl Analysis {
         };
         parser.at = prev.body_start;
         parser.scope.clone_from(&prev.imports);
-        self.doc.modules = prev.modules.clone();
+        self.doc.backing = prev.backing.clone();
         self.doc.dependencies.clone_from(&prev.dependencies);
         self.doc.resolved.clone_from(&prev.resolved);
         self.doc.prefix = Some(prefix.resume(parser, shared));
@@ -1397,7 +1416,7 @@ impl Document {
             self.source(),
             first,
             hole,
-            self.modules.as_deref()?,
+            self.modules()?,
             stop,
             previews.as_mut(),
         )
