@@ -191,6 +191,17 @@ private theorem project {read : Ω → Reply} {keys : Support}
     exact ⟨k+1,.inr (.inr ⟨h.length,α,j,q,_,rest,
       fun e mem => Nat.ne_of_lt (freshIndex _ e mem),spent,law,reveal⟩)⟩
 
+-- A single group can be charged on its own conditional population.
+theorem Decode.search {read : Ω → Reply} {keys : Support}
+    {output : Reply → Cache p} {left : Reply → List Stage}
+    (trace : Decode read keys output left s [] z) :
+    Search z s (fun ω => entries (output (read ω))) := by
+  apply project trace
+  intro a _
+  exact ⟨0,fun ω mem => congrArg (fun v => entries (output v)) (member.mp mem).2⟩
+
+#print axioms Decode.search
+
 -- A BLAKE3 stream has a single commitment prefix, even if it is
 -- first requested as a longer XOF block. SHAKE remains separate.
 def prefixes : Support → Nat

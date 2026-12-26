@@ -120,17 +120,23 @@ private theorem declarations {X : Type} (ds : List X) (tag : X → Pin) :
     ((ds.map (fun d => Event.declare (tag d))).filterMap convert) = [] := by
   induction ds <;> simp_all [convert]
 
+theorem digest_calls (proper : Proper hash) (m : Mode) (v : View) :
+    (GoldRelease.traffic proper m v).filterMap convert =
+      (digests proper m v).filterMap convert ++
+      (GoldTableHistory.calls v.packet).filterMap convert := by
+  cases m <;> simp only [digests,GoldRelease.traffic,GoldLate.events,GoldLate.declarations,
+    GoldRotatedLate.events,GoldRotatedLate.declarations,GoldTableHistory.events,
+    List.filterMap_append,declarations,List.nil_append]
+  all_goals rw [show ∀ ds : List Pin, (ds.map Event.declare).filterMap convert = [] from
+    fun ds => declarations ds id,List.nil_append]
+
 theorem audit_eq (proper : Proper hash) {m fuel source proof v}
     (read : GoldLink.Decoded hash fuel m source proof v) :
     ((audit m v).run hash).1 = (GoldRelease.traffic proper m v).filterMap convert := by
   rw [audit,NativeCalls.Program.run_bind,NativeBatchCalls.simulation proper]
   dsimp only
   rw [replay_eq,early_eq v read proper]
-  cases m <;> simp only [digests,GoldRelease.traffic,GoldLate.events,GoldLate.declarations,
-    GoldRotatedLate.events,GoldRotatedLate.declarations,GoldTableHistory.events,
-    List.filterMap_append,declarations,List.nil_append]
-  all_goals rw [show ∀ ds : List Pin, (ds.map Event.declare).filterMap convert = [] from
-    fun ds => declarations ds id,List.nil_append]
+  exact (digest_calls proper m v).symm
 
 #print axioms replay_eq
 #print axioms audit_eq

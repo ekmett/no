@@ -13,9 +13,9 @@ open PaddingMask (Column)
 
 variable {A B : Type} {hash : Suite}
 
-private def cost (hash : Suite) (p : Step A) := (p.run.run hash).1.length
+def cost (hash : Suite) (p : Step A) := (p.run.run hash).1.length
 
-private theorem step {p : Step A} {k : A → Step B} {n m b : Nat}
+theorem step {p : Step A} {k : A → Step B} {n m b : Nat}
     (bound : cost hash p ≤ n) (sum : n+m ≤ b)
     (next : ∀ a, eval hash p = some a → cost hash (k a) ≤ m) :
     cost hash (p >>= k) ≤ b := by
@@ -26,12 +26,12 @@ private theorem step {p : Step A} {k : A → Step B} {n m b : Nat}
   | none => exact Nat.zero_le _
   | some a => exact next a h
 
-private theorem skip {o : Option A} {k : A → Step B} {m : Nat}
+theorem skip {o : Option A} {k : A → Step B} {m : Nat}
     (next : ∀ a, o = some a → cost hash (k a) ≤ m) :
     cost hash (load o >>= k) ≤ m :=
   step (n:=0) (m:=m) (Nat.le_refl _) (by omega) next
 
-private theorem test {cond : Prop} [Decidable cond] {k : Unit → Step A} {m : Nat}
+theorem test {cond : Prop} [Decidable cond] {k : Unit → Step A} {m : Nat}
     (next : cond → cost hash (k ()) ≤ m) :
     cost hash (guard cond >>= k) ≤ m := by
   by_cases h : cond
