@@ -1,4 +1,4 @@
-import ClassSource
+import ClassCase
 import DefinitionCheck
 
 /- Lower one class over a checked data prefix. The carrier index is
@@ -70,18 +70,29 @@ private def prefixRegistry (h : Header) : Option Registry := do
   guard (r.objects.reverse = h.objects)
   return r
 
--- Resolve references in the ordinary source prefix. As in a closed
--- definition, the method signature determines the visibility of local
--- operands. The new slot is used only for its expected type.
-def fieldBody (names : List String) (types : Array Form)
-    (method : String × Form) (f : Field) : Option Raw :=
-  let tokens := if f.args.isEmpty then f.body else f.args ++ "=>" :: f.body
-  DefinitionChain.readBody names (types.push method.2) ⟨types.size,method.1,tokens⟩
+-- Only the ordinary source prefix is in scope. A terminal case uses
+-- its data blocks and the concrete carrier. An ordinary body needs
+-- just the object tables and a temporary slot for its expected type.
+def fieldBody (h : Header) (carrier : Nat) : String × Form → Field → Option Raw :=
+  let names := h.objects.map Prod.fst
+  let types := (h.objects.map Prod.snd).toArray
+  fun method f =>
+    match f.caseBody with
+    | some body => do
+      guard f.body.isEmpty
+      Case.lower h carrier method.2 f.args body
+    | none =>
+      let tokens := if f.args.isEmpty then f.body else f.args ++ "=>" :: f.body
+      DefinitionChain.readBody names (types.push method.2) ⟨types.size,method.1,tokens⟩
+
+theorem fieldBody_case {h carrier method f raw body}
+    (read : fieldBody h carrier method f = some raw) (split : f.caseBody = some body) :
+    Case.Correct h carrier method.2 f.args body raw := by
+  simp [fieldBody,split,guard,Option.bind_eq_some_iff] at read
+  exact Case.lowered read.2
 
 def instanceBody (src : Probe) (carrier : Nat) (fields : List Field) : Option Raw := do
-  let names := src.header.objects.map Prod.fst
-  let types := (src.header.objects.map Prod.snd).toArray
-  let values ← (src.methods.zip fields).mapM fun (m,f) => fieldBody names types m f
+  let values ← (src.methods.zip fields).mapM (Function.uncurry (fieldBody src.header carrier))
   let payload ← bundle Raw.pair values
   let ctor := Raw.atom (objectKey src.header.objects.length)
   return .app (.app ctor (Form.atom carrier).dataRaw) payload
@@ -111,10 +122,7 @@ def mentions : Ty → Bool
   | _ => false
 
 -- Peel just the visible lambdas, retaining any unconsumed arrows.
-def telescope : Nat → Ty → List Ty → Option (List Ty × Ty)
-  | 0,t,locals => some (locals,t)
-  | n+1,.arr _ a b,locals => telescope n b (a::locals)
-  | _,_,_ => none
+abbrev telescope := Case.spine
 
 -- The flag says whether this expression synthesizes without its
 -- expected type. A pending operand needs a carrier in its domain.
@@ -227,6 +235,7 @@ def helperScope (src : Probe) (i : Nat) :=
   src.methods ++ (src.helpers.take i).map fun h => (h.name,h.result)
 
 private def helperBody (scope : List (String × Form)) (first : Nat) (h : Helper) : Option Raw := do
+  guard h.rhs.caseBody.isNone
   let names := Std.HashMap.ofList (scope.map Prod.fst).zipIdx
   let call := resolve h.rhs.args.reverse names first
   let (body,depth,[]) ← SourceOverlay.readApplication call (fun _ => false) [] h.rhs.body | failure
@@ -420,15 +429,6 @@ theorem accessor_iff {src : Probe} {slot : Nat} {e : Entry} :
   · rintro ⟨name,ty,i,read,rfl⟩
     exact List.mem_map.mpr ⟨((name,ty),i),List.mem_zipIdx_iff_getElem?.mpr read,rfl⟩
 
-private theorem width {α β : Type} {xs : List α} {ys : List β} {f : α → Option β}
-    (ok : xs.mapM f = some ys) : ys.length = xs.length := by
-  induction xs generalizing ys with
-  | nil => cases ok; rfl
-  | cons x xs ih =>
-    simp [Option.bind_eq_some_iff] at ok
-    obtain ⟨_,_,_,tail,rfl⟩ := ok
-    exact congrArg Nat.succ (ih tail)
-
 theorem dictionary_method {src : Probe} {inst : Instance} {key : Nat} {entry : Entry}
     {i : Nat} {m : String × Form} (decl : dictionary src inst = some (key,entry))
     (slot : src.methods[i]? = some m) :
@@ -436,8 +436,7 @@ theorem dictionary_method {src : Probe} {inst : Instance} {key : Nat} {entry : E
     entry.1 = (instanceName src.name inst.carrier,
       Form.tyArg (.head src.header.families.length) (.atom key)) ∧
     ∃ f field payload, inst.fields[i]? = some f ∧
-      fieldBody (src.header.objects.map Prod.fst) (src.header.objects.map Prod.snd).toArray m f =
-        some field ∧
+      fieldBody src.header key m f = some field ∧
       entry.2 = .app (.app (.atom (objectKey src.header.objects.length))
         (Form.atom key).dataRaw) payload ∧
       ∀ p : Eliminators.Prefix, Eliminators.Forward p (project src.methods.length i payload) field := by
@@ -459,12 +458,51 @@ theorem dictionary_method {src : Probe} {inst : Instance} {key : Nat} {entry : E
   · obtain ⟨h,v,_⟩ := List.findIdx?_eq_some_iff_getElem.mp hit
     rw [List.getElem?_eq_getElem h,beq_iff_eq.mp v]
   · have size : values.length = src.methods.length := by
-      rw [width defs,List.length_zip,len,Nat.min_self]
+      rw [Case.width defs,List.length_zip,len,Nat.min_self]
     rw [← size]
     exact project_bundle shape selected .refl
+
+-- Resolve the label in the provider's own scope before projecting the
+-- dictionary built in the final data prefix. This also covers an instance
+-- whose dictionary has no occurrence in the caller.
+theorem dictionary_equation {src : Probe} {inst : Instance} {key : Nat} {entry : Entry}
+    {prior members pre scope rhsIn budget decl left tail}
+    {h tokens resolve qualify instances rest i method}
+    (cls : readClass prior members pre scope rhsIn budget = some (decl,left,tail))
+    (read : readInstances h decl tokens resolve qualify = some (instances,rest))
+    (mem : inst ∈ instances) (ownerName : src.name = decl.name) (methods : src.methods = decl.methods)
+    (slot : src.methods[i]? = some method) (built : dictionary src inst = some (key,entry)) :
+    ∃ label blocks written rhs f field payload,
+      decl.labels[i]? = some label ∧ method.1 = pre ++ label ∧
+      instanceBlocks tokens = some (blocks,rest) ∧ written ∈ blocks ∧
+      resolve written.owner = some src.name ∧ resolve written.carrier = some inst.carrier ∧
+      written.rows.lookup label = some rhs ∧ qualify rhs = some f ∧ inst.fields[i]? = some f ∧
+      src.header.atoms[key]? = some inst.carrier ∧
+      entry.1 = (instanceName src.name inst.carrier,
+        Form.tyArg (.head src.header.families.length) (.atom key)) ∧
+      entry.2 = .app (.app (.atom (objectKey src.header.objects.length))
+        (Form.atom key).dataRaw) payload ∧
+      fieldBody src.header key method f = some field ∧
+      (∀ p, Eliminators.Forward p (project decl.methods.length i payload) field) ∧
+      ∀ body, f.caseBody = some body → Case.Correct src.header key method.2 f.args body field := by
+  have names : (decl.labels.map (pre ++ ·))[i]? = some method.1 := by
+    rw [← readClass_methods cls,← methods,List.getElem?_map,slot]
+    rfl
+  rw [List.getElem?_map] at names
+  obtain ⟨label,name,full⟩ := Option.map_eq_some_iff.mp names
+  obtain ⟨_,_,blocks,member,owner,carrier,_,rows⟩ := readInstances_fields read mem
+  obtain ⟨_,_,lookup,qualified,position⟩ := rows i label name
+  obtain ⟨same,head,_,_,_,pos,parsed,packed,reduce⟩ := dictionary_method built slot
+  cases Option.some.inj (position.symm.trans pos)
+  rw [← ownerName] at owner
+  rw [methods] at reduce
+  exact ⟨label,_,_,_,_,_,_,name,full.symm,blocks,member,owner,carrier,lookup,qualified,position,
+    same,head,packed,parsed,reduce,fun _ => fieldBody_case parsed⟩
 
 #print axioms lowered
 #print axioms accessor_iff
 #print axioms project_bundle
 #print axioms dictionary_method
+#print axioms fieldBody_case
+#print axioms dictionary_equation
 end No.EventText.Classes

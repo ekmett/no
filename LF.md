@@ -2208,8 +2208,15 @@ produces the same graph as `relay {flag} high red`. Replacing `sink x`
 with `sink start` leaves the carrier unresolved because `start` itself
 needs an expected type.
 
-Local `let` bindings and the case analysis and equality goal in
-[the barrier example](examples/action.no) fall outside this fragment.
+An instance equation can end in a `case` on a named argument, as in
+[`step c = case c of`](#type-classes). The argument and result must
+have parameterless data types. Put each arm on a new line, indented
+and aligned with the other arms. Match every constructor exactly once
+in any order. Name each field and use each linear field exactly once.
+Constructor names resolve in the module that defines the instance.
+
+Local `let` bindings, nested cases, and the dependent case and equality
+goal in [the barrier example](examples/action.no) fall outside this fragment.
 
 ## Producing certificates
 

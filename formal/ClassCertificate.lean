@@ -215,13 +215,15 @@ theorem ProbeCertificate.dispatch (c : ProbeCertificate dag) {n m key d}
       c.input.methods[i]? = some method ∧
       inst ∈ c.input.instances ∧
       c.input.header.atoms[key]? = some inst.carrier ∧ inst.fields[i]? = some f ∧
-      fieldBody (c.input.header.objects.map Prod.fst)
-        (c.input.header.objects.map Prod.snd).toArray method f = some field ∧
+      fieldBody c.input.header key method f = some field ∧
+      (∀ body, f.caseBody = some body →
+        Case.Correct c.input.header key method.2 f.args body field) ∧
       (∃ site ∈ c.sites, c.Named site method.1 ∧ Nonempty (Body c.verified.state
         (m-n,getter c.registration.unpack c.input.methods.length i) site)) ∧
-      (∃ site ∈ c.sites, Nonempty (Body c.verified.state
-        (d-n,.app (.app (.atom (objectKey c.input.header.objects.length))
-          (Form.atom key).dataRaw) payload) site)) ∧
+      (∃ dict, dictionary c.input inst = some (key,dict) ∧
+        dict.2 = .app (.app (.atom (objectKey c.input.header.objects.length))
+          (Form.atom key).dataRaw) payload ∧
+        ∃ site ∈ c.sites, Nonempty (Body c.verified.state (d-n,dict.2) site)) ∧
       ∀ p : Eliminators.Prefix, Eliminators.Forward p (project c.input.methods.length i payload) field := by
   obtain ⟨_,_,_,reg⟩ := c.ordered
   obtain ⟨inst,mem,_,decl,instanceSite⟩ := c.instanceBody hit
@@ -233,13 +235,13 @@ theorem ProbeCertificate.dispatch (c : ProbeCertificate dag) {n m key d}
   obtain ⟨name,ty,i,read,rfl⟩ := accessor_iff.mp (List.fst_mem_of_mem_zipIdx atGetter)
   cases eq
   obtain ⟨same,_,f,field,payload,chosen,body,built,reduce⟩ := dictionary_method decl read
-  refine ⟨i,(name,ty),inst,f,field,payload,read,mem,same,chosen,body,?_,?_,reduce⟩
-  · obtain ⟨site,member,⟨body⟩⟩ := getterSite
-    have row := reg.recorded (.inl atGetter)
-    rw [show k = site.slot from body.slot] at row
-    have named := c.named member row
-    exact ⟨site,member,named,by simpa using Nonempty.intro body⟩
-  · simpa [built] using instanceSite
+  refine ⟨i,(name,ty),inst,f,field,payload,read,mem,same,chosen,body,
+    fun _ => fieldBody_case body,?_,⟨_,decl,built,instanceSite⟩,reduce⟩
+  obtain ⟨site,member,⟨body⟩⟩ := getterSite
+  have row := reg.recorded (.inl atGetter)
+  rw [show k = site.slot from body.slot] at row
+  have named := c.named member row
+  exact ⟨site,member,named,by simpa using Nonempty.intro body⟩
 
 #print axioms ProbeCertificate.dispatch
 
@@ -288,13 +290,15 @@ theorem Certificate.dispatch (c : Certificate src dag) {n m key d}
       c.input.methods[i]? = some method ∧
       inst ∈ c.input.instances ∧
       c.input.header.atoms[key]? = some inst.carrier ∧ inst.fields[i]? = some f ∧
-      fieldBody (c.input.header.objects.map Prod.fst)
-        (c.input.header.objects.map Prod.snd).toArray method f = some field ∧
+      fieldBody c.input.header key method f = some field ∧
+      (∀ body, f.caseBody = some body →
+        Case.Correct c.input.header key method.2 f.args body field) ∧
       (∃ site ∈ c.sites, c.Named site method.1 ∧ Nonempty (Body c.verified.state
         (m-n,getter c.registration.unpack c.input.methods.length i) site)) ∧
-      (∃ site ∈ c.sites, Nonempty (Body c.verified.state
-        (d-n,.app (.app (.atom (objectKey c.input.header.objects.length))
-          (Form.atom key).dataRaw) payload) site)) ∧
+      (∃ dict, dictionary c.input inst = some (key,dict) ∧
+        dict.2 = .app (.app (.atom (objectKey c.input.header.objects.length))
+          (Form.atom key).dataRaw) payload ∧
+        ∃ site ∈ c.sites, Nonempty (Body c.verified.state (d-n,dict.2) site)) ∧
       ∀ p : Eliminators.Prefix, Eliminators.Forward p (project c.input.methods.length i payload) field :=
   c.toProbeCertificate.dispatch hit
 

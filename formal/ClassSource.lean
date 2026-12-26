@@ -6,9 +6,19 @@ import EventText
    checks them in the preceding data context. -/
 namespace No.EventText.Classes
 
+structure Arm where
+  name : String
+  vars : List String
+  body : List String
+
+structure CaseBody where
+  subject : String
+  arms : List Arm
+
 structure Field where
   args : List String
   body : List String
+  caseBody : Option CaseBody := none
 
 structure Instance where
   carrier : String
@@ -52,12 +62,48 @@ private def signature (h : Header) (param : String) (resolve : String → Option
   let ":" :: fields := tokens | failure
   classField h param fields resolve
 
-private def equation (tokens : List String) : Option (Field × List String) := do
+-- The lexer emits these delimiters only at checked layout boundaries.
+-- A qualified constructor has already been joined by ModuleSource.
+private def constructorName (token : String) : Bool :=
+  match token.splitOn "::" with
+  | [name] => LFSyntax.constantName name
+  | [owner,name] => LFSyntax.identifier owner && LFSyntax.constantName name
+  | _ => false
+
+private def operand (token : String) : Bool :=
+  LFSyntax.identifier token || token.isNat || ["(",")","{","}"].contains token ||
+    constructorName token
+
+private def terminal (args tokens : List String) : Option CaseBody := do
+  let "case" :: subject :: "of" :: "<arms>" :: more := tokens | failure
+  guard (subject ∈ args ∧ "_" ∉ args)
+  let mut seen : Std.HashSet String := ∅
+  let mut arms := []
+  let mut input := more
+  for _ in [:4096] do
+    let name :: pattern := input | failure
+    guard (constructorName name && !seen.contains name)
+    let (vars,"=>" :: rhs) := pattern.span LFSyntax.identifier | failure
+    guard (vars.length < 256 ∧ vars.Nodup ∧ "_" ∉ vars)
+    let (body,stop :: rest) := rhs.span fun x => x != "<arm>" && x != "<endcase>" | failure
+    guard (!body.isEmpty && body.all operand)
+    arms := Arm.mk name vars body :: arms
+    if stop == "<endcase>" then
+      guard rest.isEmpty
+      return ⟨subject,arms.reverse⟩
+    seen := seen.insert name
+    input := rest
+  failure
+
+private def equation (allowCase : Bool) (tokens : List String) :
+    Option (Field × List String) := do
   let (args,"=" :: rhs) := tokens.span LFSyntax.identifier | failure
   guard (args.length < 256 ∧ args.Nodup)
   let (body,";" :: rest) := rhs.span (· != ";") | failure
-  guard (!body.isEmpty && !body.contains "=")
-  return (⟨args,body⟩,rest)
+  if allowCase && body.head? == some "case" then
+    return (⟨args,[],some (← terminal args body)⟩,rest)
+  guard (!body.isEmpty && !body.contains "=" && !body.contains "case")
+  return (⟨args,body,none⟩,rest)
 
 -- One erased carrier followed immediately by its unrestricted class
 -- constraint. A comma inside the braces shares them. A comma between
@@ -94,10 +140,10 @@ private def helper (h : Header) (owner name : String) (resolve : String → Opti
     | "=" :: ts => do
       let (args,"=>" :: rest) := ts.span LFSyntax.identifier | failure
       let (body,";" :: tail) := rest.span (· != ";") | failure
-      pure (Field.mk args body,tail)
+      pure (Field.mk args body none,tail)
     | ";" :: who :: ts => do
       guard (who == name)
-      equation ts
+      equation false ts
     | _ => failure
   guard (2 ≤ rhs.args.length ∧ rhs.args.length < 256 ∧ rhs.args.Nodup ∧
     "_" ∉ rhs.args ∧ !rhs.body.isEmpty)
@@ -161,7 +207,7 @@ def instanceBlocks (tokens : List String) : Option (List WrittenInstance × List
   for _ in [:4096] do
     if input.head? != some "%instance" then break
     let "%instance" :: owner :: carrier :: "where" :: more := input | failure
-    let (rows,after) ← block equation more
+    let (rows,after) ← block (equation true) more
     blocks := (⟨owner,carrier,rows⟩ : WrittenInstance) :: blocks
     input := after
   guard (input.head? != some "%instance")
@@ -274,6 +320,33 @@ def read (src : String) : Option Probe := do
      ("seed = red",""),("seed : a","seed : b"),("use : flag","use : actions flag"),
      ("%class","axiom : hue\n%class"),("%class","abstract : type\n%class")].all
       fun (fromText,toText) => (read (src.replace fromText toText)).isNone
+
+-- The end of the case may precede another field of this instance.
+-- A second arrow on an indented continuation cannot start an arm.
+#guard Id.run do
+  let src := "%data hue : type where
+  red : hue
+  blue : hue
+%class actions a where
+  next : a -o a
+  seed : a
+%instance actions hue where
+  next x = case x of
+    red => blue
+    blue => red
+  seed = red
+%synth use : hue"
+  let some p := read src | return false
+  let [inst] := p.instances | return false
+  let [step,seed] := inst.fields | return false
+  let some c := step.caseBody | return false
+  return c.subject == "x" && step.args == ["x"] && step.body.isEmpty &&
+    (c.arms.map Arm.name) == ["red","blue"] && seed.body == ["red"] &&
+    [("case x of","case red of"),("case x of","case x return hue of"),
+     ("blue => red","red => red"),("blue => red","blue x x => red"),
+     ("blue => red","blue => case x of"),("blue => red","blue =>"),
+     ("    blue =>","     blue =>"),("    blue =>","  blue =>")].all fun (fromText,toText) =>
+      (read (src.replace fromText toText)).isNone
 
 #print axioms read
 end No.EventText.Classes

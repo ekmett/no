@@ -249,6 +249,7 @@ roots = [
   "ModuleClosed",
   "ModuleClosedSound",
   "ClassSource",
+  "ClassCase",
   "ClassLower",
   "ClassGraph",
   "ClassShape",

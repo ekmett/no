@@ -6,7 +6,7 @@ import ClassSource
    place in source order and retains the owner of its instance block. -/
 namespace No.EventText.ModuleClassAssembly
 open ModuleAssembly (Exports Scope qualifier qualify resolve bind Allowed resolved)
-open Classes (Probe Instance Field)
+open Classes (Probe Instance Field Arm)
 set_option autoImplicit false
 
 structure Provider where
@@ -19,10 +19,22 @@ structure Assembly where
   providers : List Provider
   imports : List String
 
+-- Resolve the label independently of local variables. The right-hand
+-- side sees the pattern binders and equation arguments before any open.
+private def arm (scope : Scope) (pre : String) (args : List String) (a : Arm) : Option Arm := do
+  let name ← resolve scope pre a.name
+  let body ← ModuleAssembly.resolveTerms scope pre (a.vars ++ args) a.body
+  return ⟨name,a.vars,body⟩
+
 private def field (scope : Scope) (pre : String) (f : Field) : Option Field := do
-  let terms ← if f.args.isEmpty then ModuleAssembly.resolveBody scope pre f.body
-    else ModuleAssembly.resolveTerms scope pre f.args f.body
-  return { f with body := terms }
+  match f.caseBody with
+  | some c =>
+    let arms ← c.arms.mapM (arm scope pre f.args)
+    return { f with caseBody := some { c with arms } }
+  | none =>
+    let terms ← if f.args.isEmpty then ModuleAssembly.resolveBody scope pre f.body
+      else ModuleAssembly.resolveTerms scope pre f.args f.body
+    return { f with body := terms }
 
 open Classes (ClassDecl readClass readInstances)
 
@@ -279,6 +291,61 @@ theorem provided (ok : assemble src = some a) : ∀ p ∈ a.providers, Provided 
   obtain ⟨c,orig,_,_,_,_,all⟩ := declared ok
   exact fun p hit => ⟨c,orig,all p hit⟩
 
+private theorem field_arm {scope pre rhs f c a}
+    (read : field scope pre rhs = some f) (body : f.caseBody = some c) (mem : a ∈ c.arms) :
+    ∃ b x, rhs.caseBody = some b ∧ b.subject = c.subject ∧ rhs.args = f.args ∧
+      x ∈ b.arms ∧ resolve scope pre x.name = some a.name ∧ x.vars = a.vars ∧
+      ModuleAssembly.resolveTerms scope pre (x.vars ++ rhs.args) x.body = some a.body := by
+  cases hit : rhs.caseBody with
+  | some b =>
+    simp [field,hit,Option.bind_eq_some_iff] at read
+    obtain ⟨arms,mapped,rfl⟩ := read
+    cases body
+    obtain ⟨x,present,ok⟩ := Classes.mapped_origin mapped mem
+    simp [arm,Option.bind_eq_some_iff] at ok
+    obtain ⟨_,label,_,terms,rfl⟩ := ok
+    exact ⟨b,x,rfl,rfl,rfl,present,label,rfl,terms⟩
+  | none =>
+    simp [field,hit] at read
+    split at read <;> simp [Option.bind_eq_some_iff] at read <;>
+      obtain ⟨_,_,rfl⟩ := read <;> simp at body
+
+-- Recover the original arm in the provider's instance block. The class
+-- fixes the field index, but only the provider's imports can qualify its
+-- constructor and the free names of its right-hand side.
+theorem provided_arm {cls : ClassDecl} {p : Provider} {i : Nat} {label : String}
+    {f : Field} {c : Classes.CaseBody} {a : Arm}
+    (given : ProvidedFor src cls p) (method : cls.labels[i]? = some label)
+    (selected : p.inst.fields[i]? = some f) (body : f.caseBody = some c) (mem : a ∈ c.arms) :
+    ∃ u st s file blocks written rhs b x,
+      Origin src u st s file ∧ p.owner = u.owner ∧
+      Classes.instanceBlocks file.tail = some (blocks,[]) ∧ written ∈ blocks ∧
+      resolve s (qualifier u) written.owner = some cls.name ∧
+      resolve s (qualifier u) written.carrier = some p.inst.carrier ∧
+      written.rows.lookup label = some rhs ∧ rhs.caseBody = some b ∧
+      b.subject = c.subject ∧ rhs.args = f.args ∧ x ∈ b.arms ∧
+      Allowed st.exports u x.name a.name ∧ x.vars = a.vars ∧
+      ModuleAssembly.resolveTerms s (qualifier u) (x.vars ++ rhs.args) x.body = some a.body := by
+  obtain ⟨u,st,s,file,origin,owner,inst,_,read,_⟩ := given
+  obtain ⟨blocks,written,decoded,present,clsHere,carrier,_,fields⟩ :=
+    Classes.readInstances_fields read inst
+  obtain ⟨rhs,_,lookup,qualified,slot⟩ := fields i label method
+  cases Option.some.inj (slot.symm.trans selected)
+  obtain ⟨b,x,wrote,subject,args,has,hit,vars,terms⟩ := field_arm qualified body mem
+  exact ⟨u,st,s,file,blocks,written,rhs,b,x,origin,owner,decoded,present,clsHere,carrier,
+    lookup,wrote,subject,args,has,resolved origin.2.1 hit,vars,terms⟩
+
+-- Even when the argument shadows an opened constructor, the label
+-- denotes that constructor. A qualified private label cannot resolve.
+#guard Id.run do
+  let names := [("m","tag"),("m","v")]
+  let qualifyArm := arm (names,names) "p::" ["tag"]
+  let some branch := qualifyArm ⟨"tag",["v"],["tag","v","m::v"]⟩ | return false
+  return branch.name == "m::tag" && branch.body == ["tag","v","m::v"] &&
+    (qualifyArm ⟨"private::tag",[],["tag"]⟩).isNone &&
+    (qualifyArm ⟨"tag",[],["private::v"]⟩).isNone
+
+#print axioms provided_arm
 #print axioms instances
 #print axioms imports
 #print axioms assembled

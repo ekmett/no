@@ -180,17 +180,23 @@ def natDomain (xs : List String) : Option (List String) := do
     | _ => none) 256 xs
   return tail
 
--- The two virtual delimiters cannot come from the ordinary scanner.
+-- The virtual delimiters cannot come from the ordinary scanner.
 namespace Layout
 
 inductive Piece where
   | line (text : List Char)
   | stop
   | close
+  | arms
+  | arm
+  | endCase
 
 def read (allowed : String) : Piece → List String
   | .stop => [";"]
   | .close => ["<dedent>"]
+  | .arms => ["<arms>"]
+  | .arm => ["<arm>"]
+  | .endCase => ["<endcase>"]
   | .line cs =>
     match scan cs "" [] false allowed with
     | [] => ["<invalid>"]
@@ -208,11 +214,27 @@ def advance (column : Nat) (c : Char) :=
 def indent (cs : List Char) (start := 0) :=
   (cs.takeWhile space).foldl advance start
 
+-- Recognize only a terminal case over one name in an instance equation.
+-- The head can span continued lines. In particular, "case of of" uses
+-- the first "of" as the subject and the second as a layout keyword.
+inductive FieldHead where
+  | lhs | rhs | subject | keyword | pending | other
+
+private def fieldToken : FieldHead → String → FieldHead
+  | .lhs, "=" => .rhs
+  | .lhs, _ => .lhs
+  | .rhs, "case" => .subject
+  | .subject, x => if identifier x then .keyword else .other
+  | .keyword, "of" => .pending
+  | _, _ => .other
+
 inductive Block where
   | plain
-  | header (typed : Bool)
-  | waiting
+  | header (typed instances : Bool)
+  | waiting (instances : Bool)
   | ctors (column : Nat)
+  | field (column : Nat) (head : FieldHead)
+  | branches (member arm : Nat)
 
 structure State where
   top : Nat
@@ -222,25 +244,37 @@ structure State where
 
 -- Only whole punctuation tokens affect grouping. An arrow ends in a
 -- greater-than sign but cannot close an additive bundle.
-private def depth (n : Nat) (cs : List Char) :=
-  (scan cs "" [] false (marks ++ "<>")).foldl (fun k t =>
+private def groupDepth (n : Nat) (ts : List String) :=
+  ts.foldl (fun k t =>
     match t with
     | "(" | "{" | "<" => k+1
     | ")" | "}" | ">" => k-1
     | _ => k) n
 
+private def depth (n : Nat) (cs : List Char) :=
+  groupDepth n (scan cs "" [] false (marks ++ "<>"))
+
+private def field (st : State) (col : Nat) (head : FieldHead) (cs : List Char) : State :=
+  let ts := scan cs "" [] false (marks ++ "<>")
+  { st with
+    block := .field col (ts.foldl fieldToken head), rev := .line cs :: st.rev,
+    depth := groupDepth 0 ts }
+
 def finish (st : State) : List Piece :=
   match st.block with
-  | .ctors _ => .stop :: .close :: .stop :: st.rev
+  | .field _ .pending => [.line []]
+  | .branches .. => .stop :: .close :: .stop :: .endCase :: st.rev
+  | .ctors _ | .field .. => .stop :: .close :: .stop :: st.rev
   | _ => .stop :: st.rev
 
 -- Constructors and methods share the layout introduced by "where".
 -- The first member can follow the keyword on the same line.
-private def first (st : State) (col : Nat) (cs : List Char) : Option State := do
+private def first (st : State) (instances : Bool) (col : Nat) (cs : List Char) : Option State := do
   guard (st.top < col)
+  if instances then return field st col .lhs cs
   return { st with block := .ctors col, rev := .line cs :: st.rev, depth := depth 0 cs }
 
-private def header (st : State) (typed : Bool) (col : Nat) (cs : List Char) : Option State := do
+private def header (st : State) (typed instances : Bool) (col : Nat) (cs : List Char) : Option State := do
   let mut seenColon := typed
   let mut column := col
   let mut prev := false
@@ -252,20 +286,21 @@ private def header (st : State) (typed : Bool) (col : Nat) (cs : List Char) : Op
     if seenColon && !prev && "where".data.isPrefixOf tail && !(tail[5]?.any part) then
       let more := tail.drop 5
       let line := before.reverse ++ "where".data
-      let pending := { st with block := .waiting, rev := .line line :: st.rev }
+      let pending := { st with block := .waiting instances, rev := .line line :: st.rev }
       let body := more.dropWhile space
       if body.isEmpty || body.head? == some '#' then return pending
-      return ← first pending (indent more (column+5)) body
+      return ← first pending instances (indent more (column+5)) body
     column := advance column c
     prev := part c
     before := c :: before
     tail := tail.tail
-  return { st with block := .header seenColon, rev := .line cs :: st.rev, depth := depth st.depth cs }
+  return { st with block := .header seenColon instances, rev := .line cs :: st.rev, depth := depth st.depth cs }
 
 def start (col : Nat) (cs : List Char) (rev : List Piece) : Option State :=
-  if "%data".data.isPrefixOf cs then header ⟨col,.header false,rev,0⟩ false col cs
+  if "%data".data.isPrefixOf cs then header ⟨col,.header false false,rev,0⟩ false false col cs
   else if "%class".data.isPrefixOf cs || "%instance".data.isPrefixOf cs then
-    header ⟨col,.header true,rev,0⟩ true col cs
+    let instances := "%instance".data.isPrefixOf cs
+    header ⟨col,.header true instances,rev,0⟩ true instances col cs
   else some ⟨col,.plain,.line cs :: rev,depth 0 cs⟩
 
 def step (prior : Option State) (cs : List Char) : Option (Option State) := do
@@ -280,8 +315,27 @@ def step (prior : Option State) (cs : List Char) : Option (Option State) := do
   if st.top = col then return some (← start col body (finish st))
   match st.block with
   | .plain => return some { st with rev := .line body :: st.rev, depth := depth 0 body }
-  | .header typed => return some (← header st typed col body)
-  | .waiting => return some (← first st col body)
+  | .header typed instances => return some (← header st typed instances col body)
+  | .waiting instances => return some (← first st instances col body)
+  -- As in Rust, the opening arm must start to the right of the member.
+  -- Its column need not exceed the column of a continued case head.
+  | .field k .pending =>
+    guard (k < col)
+    return some { st with
+      block := .branches k col, rev := .line body :: .arms :: st.rev,
+      depth := depth 0 body }
+  | .field k head =>
+    guard (k ≤ col)
+    if col = k then return some (field {st with rev := .stop :: st.rev} k .lhs body)
+    return some (field st k head body)
+  -- A terminal case can dedent to the next field or declaration.
+  -- A more deeply indented line continues the current arm.
+  | .branches k arm =>
+    if col = k then
+      return some (field {st with rev := .stop :: .endCase :: st.rev} k .lhs body)
+    guard (arm ≤ col)
+    let rev := if col = arm then .arm :: st.rev else st.rev
+    return some {st with rev := .line body :: rev, depth := depth 0 body}
   | .ctors k =>
     guard (k ≤ col)
     let rev := if k = col then .stop :: st.rev else st.rev
@@ -310,6 +364,39 @@ y : nat" == ["x",":","(","nat","->","nat",")",";","y",":","nat",";"]
   w : of
 z : nat" ==
   ["%data","of",":","type","where","w",":","of",";","<dedent>",";","z",":","nat",";"]
+
+-- The first arm establishes its own column. The same column is inert
+-- inside a group. The next member and the next declaration close one
+-- and two blocks respectively. Comments do not affect alignment.
+#guard tokens "%instance action shade where
+  step of =
+    case of of # subject named of
+    red => blend (dark (
+    red)) # untouched grouping
+    blue =>
+      red
+  start = of
+  back c = case c of
+    red => blue
+# ignored
+    blue => red
+%synth use : shade" ==
+  ["%instance","action","shade","where","step","of","=","case","of","of","<arms>",
+    "red","=>","blend","(","dark","(","red",")",")","<arm>","blue","=>","red","<endcase>",";",
+    "start","=","of",";","back","c","=","case","c","of","<arms>","red","=>","blue",
+    "<arm>","blue","=>","red","<endcase>",";","<dedent>",";","%synth","use",":","shade",";"]
+
+#guard Id.run do
+  let head := "%instance action shade where\n  step x = case x of\n"
+  let left := "    red => blue"
+  let right := "blue => red"
+  let good := tokens (head ++ left ++ "\n    " ++ right)
+  return good.contains "<arm>" &&
+    tokens (head ++ "\tred => blue\n        " ++ right) == good &&
+    [" ", "\n     ", "\n   ", "\n  ", " <arm> "].all
+      (fun gap => tokens (head ++ left ++ gap ++ right) != good) &&
+    (tokens (head ++ "  red => blue")).contains "<invalid>" &&
+    (tokens head).contains "<invalid>"
 
 #print axioms namedBinder
 #print axioms binderTail

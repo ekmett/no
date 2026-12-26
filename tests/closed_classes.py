@@ -263,13 +263,71 @@ with tempfile.TemporaryDirectory() as tmp:
     run(checker, "--verify-proof", graph, source)
     run(lean, "--verify-closed", source, graph, accept=False)
 
-    # A case expression is legal in a Rust-checked instance, outside
-    # the closed reader's current grammar for method bodies.
+    # The graph stores handlers in constructor order. A different transition
+    # changes the dictionary even if the proof calls only start.
     swap = "step x = case x of\n    red => blue\n    blue => red"
-    source.write_text(program.replace("step x = x", swap))
-    proof.write_text("use = " + term + "\n")
-    graph.write_text(run(checker, "--compile-proof", proof, source))
-    run(checker, "--verify-proof", graph, source)
-    run(lean, "--verify-closed", source, graph, accept=False)
+    cycle = program.replace("step x = x", swap)
+    switched = compile_graph(cycle, term)
+    verify(cycle, switched, literate=True)
+    compile_graph(data + methods + twice + instance.replace("step x = x", swap) +
+                  "%synth use : color\n", "twice start")
+    reordered = cycle.replace("red => blue\n    blue => red", "blue => red\n    red => blue")
+    assert compile_graph(reordered, term) == switched
+    first = cycle.replace(goal, "%synth use : color\n")
+    initial = compile_graph(first, "start")
+    assert "\nconst color_case " in initial and "\ndef step " not in initial
+    changed = first.replace("red => blue", "red => red")
+    assert compile_graph(changed, "start") != initial
+    verify(changed, initial, accept=False)
+    verify(program, switched, accept=False)
+
+    # The subject is the first argument. Both branches consume the second
+    # argument, and the result type differs from flag.
+    route = data + flags + """%class machine a where
+  route : flag -o a -o a
+%instance machine color where
+  route f c = case f of
+    high => c
+    low => c
+%synth use : color
+"""
+    routed = compile_graph(route, "route low red")
+    verify(route.replace("low => c", "low => red"), routed, accept=False)
+
+    packets = data + """%data packet : type where
+  empty : packet
+  single : color -o packet
+  double : color -o color -o packet
+  saved : color -> packet
+""" + methods
+    turn = """%instance action packet where
+  step p = case p of
+    double x y => double y x
+    single x => single x
+    saved x => double x x
+    empty => empty
+  start = single red
+"""
+    packet = packets + turn + "%synth use : packet\n"
+    turned = compile_graph(packet, "step start")
+    assert compile_graph(packet.replace("double y x", "double x y"), "step start") != turned
+
+    # Omit the packet instance from the graph to isolate source checking.
+    spare = packets + turn + instance + goal
+    assert compile_graph(spare, term) == both
+    verify(spare.replace("double y x", "double x y"), both)
+    for old, bad in [
+        ("    empty => empty\n", ""),
+        ("empty => empty", "empty => empty\n    empty => empty"),
+        ("empty => empty", "red => empty"),
+        ("single x =>", "single =>"),
+        ("single x =>", "single x y =>"),
+        ("single x => single x", "single x => x"),
+        ("single x => single x", "single x => empty"),
+        ("double y x", "double x x"),
+        ("\n    empty =>", " empty =>"),
+        ("    empty =>", "     empty =>"),
+    ]:
+        verify(spare.replace(old, bad), both, accept=False)
 
 print("Closed classes passed method order, implicit evidence and instance replay checks")

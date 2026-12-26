@@ -316,6 +316,26 @@ twice : {0 a : type, w d : action a}. a -o a = a d x => step (step x)
     provider.write_text(imports + tinted)
     replay(private, reject=True)
 
+    # A case label resolves in the provider. Its arm may use a private
+    # import even when only the start method is called by the entry file.
+    switch = imports + tones + instance.replace("step x = x", """step c = case c of
+    colors::red => colors::tint tones::light
+    colors::tint t => colors::tint t
+    colors::blue => colors::red""")
+    provider.write_text(switch)
+    switched = compile_graph("action::start")
+    # A local named blue shadows term references but leaves the label global.
+    opened = switch.replace("%instance", "%open colors\n%instance")
+    opened = opened.replace("colors::blue =>", "blue =>").replace(
+        "step c = case c", "step blue = case blue")
+    provider.write_text(opened)
+    assert compile_graph("action::start") == switched
+    for bad in (switch.replace(tones, ""),
+                switch.replace("colors::blue =>", "blue =>"),
+                opened + "    red => colors::red\n"):
+        provider.write_text(bad)
+        replay(switched, reject=True)
+
     # The class and helper can also be local to the caller.
     colors.write_text(data)
     entry.write_text("%import colors\n%open colors\n" + methods + local + goal)

@@ -1790,8 +1790,11 @@ unpacker's meaning from the constructor image at that same type index.
 certificate, empty residual usage and validity of the checked goal in
 the ordered model for either reader.
 
-The class fragment excludes multiple constraints, aliases,
-imports and case expressions in method bodies. It checks elaborated
+An instance method may end in an ordinary `case` on a named argument
+of a parameterless data type. The reader builds the handlers in
+constructor order and checks the resulting dictionary even for an
+unused instance. The class fragment excludes multiple constraints,
+aliases, nested cases and dependent motives. It checks elaborated
 evidence without proving inference or general type-indexed elimination.
 The full [action example](../examples/action.no) uses additional LF
 features. This check concerns LF graphs only and leaves Gold arithmetic
