@@ -1201,6 +1201,29 @@ must respect the allowed addresses, geometry, request order and budgets.
 Replaying each submitted file must recover the recorded keys, oracle
 interpretations and answers.
 
+### Shared ideal oracle for Gold proofs
+
+[GoldShared.correct](formal/GoldEndToEnd.lean) uses one finite ideal
+oracle for both readers, each enabled Lean writer and the padded
+privacy experiment at fuel 256. Fix the decoded plan and observer
+programs before sampling. The theorem holds on every uniform product
+containing the required addresses and enough blocks per stream.
+
+For each mode, [one event](formal/GoldClaim.lean) covers any submitted
+file accepted for a false signed or unsigned query on that plan. The
+[raw observer bound](#raw-byte-observers) applies without a factor for
+the number of query interpretations. A true linked query has a checked
+assignment. The [plain](formal/GoldPlainRate.lean) and
+[padded](formal/GoldPaddedRate.lean) availability bounds apply to
+each checked assignment within the respective writer limits.
+
+For a true query with padded support, the chance that the public
+simulator fails to supply an accepted file is at most the honest
+padded failure bound plus the [single-stream privacy error](#one-sequential-byte-stream).
+This [combined estimate](formal/GoldSharedPadded.lean) charges
+verification and audit calls to the continuation. It includes both
+refusals and rejected files and keeps the prime selector term symbolic.
+
 ### Raw byte observers
 
 [GoldCorrect.raw](formal/GoldCorrect.lean) assumes the public plan parses

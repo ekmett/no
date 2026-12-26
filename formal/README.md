@@ -6499,6 +6499,28 @@ the native manifest covers all 128 streams, even for a zero-length
 read. The proof assumes the selector has already run and the
 required wrapper preimages are available at the earlier log prefix.
 
+[GoldShared.correct](GoldEndToEnd.lean) puts the executable writers,
+readers and padded privacy experiment on one finite ideal XOF product
+at fuel 256. Fix the decoded plan, submission program, prelude,
+continuation and prior nonce list. The result gives an address set and
+block count that work for every larger allocation. They are independent
+of the assignment, signed width and query spelling. The
+[extension lemma](GoldWriterExtension.lean) enlarges each protected
+table to match the added streams. [GoldCorrect.raw_on](GoldCorrect.lean)
+accounts for the completed verifier on the same larger product.
+
+[GoldClaim.union](GoldClaim.lean) covers false signed and unsigned
+queries in one event per mode. `Agrees.exact` identifies true claims
+with the existence of checked inputs. For each supported writer the
+[plain](GoldShared.lean) and [padded](GoldSharedPadded.lean) conclusions
+bound failure to produce a file accepted for the query. The padded
+experiment retains both programs’ logs and appends verification.
+[GoldPaddedRate.streamed](GoldPaddedReadRate.lean) counts the same
+failures among these complete views. `GoldShared.simulated_rate`
+then bounds the chance of no accepted simulated file by the sum of
+the honest failure bound and the privacy error. The result includes
+refusals. It does not estimate the runtime of sampling the ideal world.
+
 [GoldCorrect.raw](GoldCorrect.lean) bounds acceptance by the actual
 Lean byte verifier [GoldCRTReader.verify](GoldCRTReader.lean) for
 **any finite adaptive byte observer**. Fix a source that decodes to a

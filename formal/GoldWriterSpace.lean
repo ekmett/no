@@ -280,31 +280,51 @@ theorem live (s : Supply P) : 0 < (population lim s).length := by
   rw [List.length_map]
   exact s.live
 
--- The same table law and support work for every witness and nonce.
-theorem prepare (c : Source P) (extra : NativeRaw.Support) (blocks : Nat) :
-    ∃ (supply : Supply P) (s : Space P), Allocated c s extra blocks ∧
-      s.tapes = population c.limits supply := by
-  obtain ⟨supply⟩ := supply P
-  suffices ∀ ts, ts = population c.limits supply →
-      ∃ s : Space P, Allocated c s extra blocks ∧ s.tapes = ts by
-    exact ⟨supply,this (population c.limits supply) rfl⟩
-  intro ts eq
-  obtain ⟨support,keys,sub,complete⟩ := ProtectedXof.ordinary P SingleRelease.nonces extra []
-  let space : Space P := ⟨support,blocks,keys,ts⟩
-  refine ⟨space,⟨sub,Nat.le_refl _,?_,?_,?_⟩,rfl⟩
-  · intro b mem
-    exact ⟨(complete b mem).2.1,(complete b mem).2.2.1⟩
+-- Coverage holds on every possible public branch, even those absent
+-- from a particular finite population of hash replies.
+def Covered (s : Space P) :=
+  ∀ b ∈ SingleRelease.nonces, ∀ (p : ProtectedPrefix.Prefix) (i : ProtectedOracle.Instance p P),
+    SaltedOracle.Covers (ProtectedCausal.base P) (s.keys b) i.salts i.rows
+
+theorem allocate {c : Source P} {s : Space P} {extra : NativeRaw.Support} {blocks : Nat}
+    {supply : Supply P} (same : s.tapes = population c.limits supply)
+    (sub : extra ⊆ s.support) (room : blocks ≤ s.blocks)
+    (closed : ∀ b ∈ SingleRelease.nonces, (s.keys b).Nodup ∧ (s.manifest b).Closed)
+    (all : Covered s) : Allocated c s extra blocks := by
+  refine ⟨sub,room,closed,?_,?_⟩
   · intro j _
-    change OrdinaryPrivacy.Uniform (c.setup j) ts
-    rw [eq]
+    rw [same]
     refine ⟨live c.limits supply,?_⟩
     intro labels _ sel hit u ok
     unfold OrdinaryPrivacy.select ProtectedPrefix.field at hit
     have relevant : Relevant sel := ⟨_,_,NativeProjection.first hit⟩
     exact projection c.limits supply relevant ok
   · intro j mem w t _ salt _
-    exact (complete _ (space.nonce j mem)).2.2.2.1 _ (OrdinaryPrivacy.prior (c.setup j) w t salt)
+    exact all _ (s.nonce j mem) _ (OrdinaryPrivacy.prior (c.setup j) w t salt)
 
+-- Fix the writer tapes independently of the support and horizon.
+theorem prepare_global (c : Source P) (extra : NativeRaw.Support) (blocks : Nat) :
+    ∃ (supply : Supply P) (s : Space P), Allocated c s extra blocks ∧
+      s.tapes = population c.limits supply ∧ Covered s := by
+  obtain ⟨supply⟩ := supply P
+  suffices ∀ ts, ts = population c.limits supply →
+      ∃ s, Allocated c s extra blocks ∧ s.tapes = ts ∧ Covered s by
+    exact ⟨supply,this (population c.limits supply) rfl⟩
+  intro ts eq
+  obtain ⟨support,keys,sub,complete⟩ := ProtectedXof.ordinary P SingleRelease.nonces extra []
+  let s : Space P := ⟨support,blocks,keys,ts⟩
+  have all : Covered s := fun b mem => (complete b mem).2.2.2.1
+  refine ⟨s,allocate (c:=c) (s:=s) (supply:=supply) eq sub (Nat.le_refl _) ?_ all,rfl,all⟩
+  exact fun b mem => ⟨(complete b mem).2.1,(complete b mem).2.2.1⟩
+
+theorem prepare (c : Source P) (extra : NativeRaw.Support) (blocks : Nat) :
+    ∃ (supply : Supply P) (s : Space P), Allocated c s extra blocks ∧
+      s.tapes = population c.limits supply := by
+  obtain ⟨supply,s,ok,same,_⟩ := prepare_global c extra blocks
+  exact ⟨supply,s,ok,same⟩
+
+#print axioms allocate
+#print axioms prepare_global
 #print axioms Supply.present
 #print axioms supply
 #print axioms chosen
