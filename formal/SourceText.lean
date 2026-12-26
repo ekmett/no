@@ -332,7 +332,7 @@ theorem parseNamed_iff {src name q slots hidden} :
      "p nat = lt nat 2 where bad : nat = 3",
      "p x = lt x 2 where\n  nat = x\n  bad : nat = 3"].all fun line => (read line).isNone
 
-private def output (p : Record.Plan) (mul : Bool) (a b : Nat) : Option Nat :=
+def output (p : Record.Plan) (mul : Bool) (a b : Nat) : Option Nat :=
   p.gates.findSome? fun gate =>
     match gate with
     | .add x y z => if !mul && x=a && y=b then some z else none

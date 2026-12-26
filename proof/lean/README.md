@@ -115,9 +115,9 @@ boundary still applies. Proofs can disclose witness information.
 A case file gives one or more `ARG=VALUE` entries on one line, separated
 by whitespace. Natural queries may also use `NAME=VALUE` for declared
 public locals. Number the displayed query arguments from 1. Each entry
-must identify a distinct variable slot. You may name either occurrence
+must identify a distinct result. You may name either occurrence
 of a shared variable once. A computed argument fixes its result and can
-leave its operands private. Existing literals cannot be reassigned.
+leave its operands private. Positional marks cannot target literals.
 
 Here `1=4` makes the first argument public. The driver checks `4 < 10`
 directly and keeps `y < 10` and `4 ≠ y` in the plan. The original
@@ -148,7 +148,7 @@ used. An unmarked query still allows a caller-selected case.
 
 For the same plan and assignment, the following prints only `1=4` and a
 newline to the case file. `--publish` checks the full assignment before
-releasing values. It refuses unmarked sources, literal targets, and
+releasing values. It refuses unmarked sources, marked literal arguments and
 multiple marks on the same wire.
 
 ```sh
@@ -158,20 +158,25 @@ sed 's/^%query mix X Y/%query mix public X Y/' "$d/mix.no" > "$d/marked.no"
 ```
 
 A natural family can mark a scalar in its outer `where` group. For
-example, this source and the assignment `x = 2` give `square=4` on stdout.
+example, `--publish natural` with the original record `$values 2` prints
+`square=4` for this source.
 
 ```text
 digit : nat -> type
-digit x = lt square 10
+digit x = lt x 10
   where
     public square = mul x x
 %query digit X
 ```
 
-A named result needs an existing variable slot in the original plan.
-Here the proof still checks the multiplication. With both kinds of
-marks, `--publish` prints positional entries first and names in declaration
-order. Signed queries support only positional marks.
+The original plan checks only `x < 10`. The publisher and verifier
+rebuild the missing multiplication from the marked definition and check
+its output against the case. Use the original plan and record throughout
+publication and specialization. Every new intermediate must fit the
+original width. A named literal is checked directly against the case.
+
+With both kinds of marks, `--publish` prints positional entries first and
+names in declaration order. Signed queries support only positional marks.
 
 The verifier rebuilds the [specialized statement](../../formal/PublicStatement.lean)
 from the **original** source and plan plus the case. It needs neither

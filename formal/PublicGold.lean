@@ -106,12 +106,32 @@ theorem source :
     obtain ⟨_,checked,_⟩ := PublicStatement.compiled hit sent done
     exact ⟨_,checked⟩
 
+-- Assignment conversion includes any extra publication arithmetic.
+-- The projected record recovers the very inputs parsed from the full
+-- record, and the extended physical vector retains its original prefix.
+include hit sent in
+theorem original {input values}
+    (given : PublicStatement.compile plan relation claims (some input) =
+      .ok (.files text.toUTF8 (some values))) :
+    ∃ base xs ys ws, GoldWriterInput.parse plan input = .ok (base,xs) ∧
+      d.project xs = some ys ∧ d.restore ys = some xs ∧
+      Record.check d.base xs = true ∧ Record.check d.plan ys = true ∧
+      Record.prepare d.base xs = some (ws.take d.base.slots.length) ∧
+      Record.prepare d.plan ys = some ws ∧ PublicValues.Matches d.pins ws ∧
+      values = GoldValues.encode ys := by
+  obtain ⟨base,xs,ys,parsed,out,rfl⟩ := (PublicStatement.compile_iff hit sent).mp given
+  obtain ⟨back,pass⟩ := (PublicStatement.project_iff hit).mp out
+  obtain ⟨other,same,yes,ws,old,ready,agree⟩ := (PublicStatement.restored hit).mp pass
+  have identical := Option.some.inj (same.symm.trans back)
+  subst other
+  exact ⟨base,xs,ys,ws,parsed,out,back,yes,pass,old,ready,agree,rfl⟩
+
 include hit sent in
 theorem assignment {input values}
     (given : PublicStatement.compile plan relation claims (some input) =
       .ok (.files text.toUTF8 (some values))) :
     GoldWire.Assignment text.toUTF8 text d.plan values := by
-  obtain ⟨ys,checked,rfl⟩ := PublicStatement.compiled hit sent given
+  obtain ⟨_,_,ys,_,_,_,_,_,checked,_,_,_,rfl⟩ := original hit sent given
   have parsed : TextRecord.decodePlan text = some d.plan := (PublicStatement.render_ok sent).2.2.1
   exact ⟨ys,GoldValues.accepted (GoldValues.plan_size parsed) (Utf8.roundtrip text) parsed checked,checked⟩
 
@@ -302,6 +322,7 @@ theorem correct (plan : ByteArray) (relation : Relation ByteArray) (claims : Byt
 #print axioms sound
 #print axioms automatic
 #print axioms source
+#print axioms original
 #print axioms Fixed.marks
 #print axioms Fixed.wire
 #print axioms Fixed.receivers

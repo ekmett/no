@@ -114,7 +114,7 @@ A natural family can also mark a value in its outer `where` block.
 
 ```no
 below : nat -> nat -> nat -> type
-below x y bound = lt total bound
+below x y bound = lt x bound & lt y bound
   where
     public total = add x y
 
@@ -123,12 +123,14 @@ below x y bound = lt total bound
 
 For `X = 3`, `Y = 4` and `B = 10`, the Lean driver's `--publish` command
 prints `3=10 total=7`. The number 3 is the argument position. The case
-also fits `X = 1` and `Y = 6`. Verification still checks that the two
-operands add to 7.
+also fits `X = 1` and `Y = 6`. The predicate never uses `total`, so the
+original record has only three inputs. Specialization adds the equation
+that checks `X + Y = 7`.
 
-Mark only distinct results present in the arithmetic plan. A local
-function or a `let` binding cannot be marked. The case must supply exactly
-the marked values. An unlisted input may still be inferable from them.
+Every intermediate in a published calculation must fit the plan width.
+Mark distinct results. A local function or a `let` binding cannot be
+marked. The case must supply exactly the marked values. An unlisted
+input may still be inferable from them.
 
 ## Modules
 

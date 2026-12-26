@@ -7,36 +7,49 @@ namespace No.PublicNatural
 open PublicValues (Case)
 open PublicNames (Definitions)
 open SourceText (Problem)
-open Record (values)
 variable {d : Problem} {xs : List Nat}
 
--- Read only the designated results from the checked assignment. Both
--- positional and named references must resolve against the same plan.
+-- Check the original assignment and compute the missing intermediates
+-- at the plan width. The caller supplies no extra witness coordinates.
 def publish (d : Problem) (marks : List Nat) (defs : Definitions) (xs : List Nat) : Option Case := do
   guard (marks ≠ [] ∨ defs ≠ [])
-  let ws ← Record.prepare d.plan xs
-  guard (d.plan.gates.all (Record.test (values ws)))
-  let shown ← PublicValues.select marks (← lookup d ws)
-  let named ← PublicNames.lookup d defs ws
-  let pins ← PublicNames.translate d defs shown named
-  guard (PublicValues.Valid d.plan pins)
+  let ops ← PublicList.lower d defs
+  let extended ← PublicExtend.project d.plan ops xs
+  let plan := PublicExtend.plan d.plan ops
+  let ws ← Record.prepare plan extended
+  let shown ← PublicValues.select marks (← lookup d (ws.take d.plan.slots.length))
+  let named ← PublicNames.lookup d defs ops ws
+  let pins ← PublicNames.bindWith d defs ops shown named
+  guard (PublicValues.Valid plan pins)
   return ⟨shown,named⟩
 
 theorem publish_ok {marks : List Nat} {defs : Definitions} {out : Case}
     (hit : publish d marks defs xs = some out) :
     (marks ≠ [] ∨ defs ≠ []) ∧ out.shown.map Prod.fst = marks ∧
     Record.check d.plan xs = true ∧
-    (∃ ws, Record.prepare d.plan xs = some ws ∧ Agrees out.shown d ws ∧
+    (∃ ws, Record.prepare d.plan xs = some ws ∧ PublicList.Bounded d defs ws ∧
+      Agrees out.shown d ws ∧
       out.named = PublicNames.answer d defs ws) ∧
-    ∃ pins, PublicNames.translate d defs out.shown out.named = some pins ∧
-      PublicValues.Valid d.plan pins := by
+    ∃ ops pins ext, PublicNames.translate d defs out.shown out.named = some (ops,pins) ∧
+      PublicValues.Valid (PublicExtend.plan d.plan ops) pins ∧
+      PublicExtend.project d.plan ops xs = some ext ∧
+      (PublicValues.project (PublicExtend.plan d.plan ops) pins ext).isSome = true := by
   simp [publish,guard,Option.bind_eq_some_iff] at hit
-  obtain ⟨live,ws,ready,pass,display,read,shown,got,named,localRead,pins,bound,valid,rfl⟩ := hit
-  have yes : Record.check d.plan xs = true := by simpa [Record.check,ready] using pass
-  rw [lookup_ok ready yes read] at got
+  obtain ⟨live,ops,lowered,ext,projected,zs,ready,display,read,shown,got,named,localRead,
+    pins,bound,valid,rfl⟩ := hit
+  have namedPins := PublicNames.translate_iff.mpr ⟨lowered,bound⟩
+  obtain ⟨yes,ws,orig,bounded⟩ := (PublicList.project_some lowered).mp
+    (Option.isSome_iff_exists.mpr ⟨_,projected⟩)
+  obtain ⟨prefixEq,_,checked⟩ := PublicList.prefix_eq lowered orig projected ready
+  rw [prefixEq] at read
+  rw [lookup_ok orig yes read] at got
   obtain ⟨same,agree⟩ := PublicValues.select_iff.mp got
-  exact ⟨by grind,same,yes,⟨ws,ready,by simpa [Agrees] using agree,
-    PublicNames.lookup_ok ready yes localRead⟩,pins,bound,valid⟩
+  have visible : Agrees shown d ws := by simpa [Agrees] using agree
+  have names := PublicNames.lookup_ok lowered orig projected ready localRead
+  have matched := (PublicNames.matched namedPins projected orig ready).mpr
+    ⟨visible,List.Perm.of_eq names⟩
+  exact ⟨by grind,same,yes,⟨ws,orig,bounded,visible,names⟩,ops,pins,ext,namedPins,valid,projected,
+    (PublicValues.project_some valid).mpr ⟨checked,zs,ready,matched⟩⟩
 
 #print axioms publish_ok
 end No.PublicNatural
@@ -83,7 +96,8 @@ def Marked (q : Query) (text : String) (xs : List Nat) (shown : Case) : Prop :=
     ∃ d marks defs ws, SourceText.namedProblemWith src text [] = some (d,marks,defs) ∧
       Source.certified d.query d.plan d.formula = true ∧
       (marks ≠ [] ∨ defs ≠ []) ∧ shown.shown.map Prod.fst = marks ∧
-      Record.prepare d.plan xs = some ws ∧ PublicNatural.Agrees shown.shown d ws ∧
+      Record.prepare d.plan xs = some ws ∧ PublicList.Bounded d defs ws ∧
+      PublicNatural.Agrees shown.shown d ws ∧
       shown.named = PublicNames.answer d defs ws
   | .signed width src =>
     ∃ d a, SignedAir.read width src text = some d ∧ d.call.publicPositions ≠ [] ∧
@@ -118,32 +132,35 @@ private theorem case_ok (ok : PublicValues.parseCase out = some shown) :
 
 theorem extract_ok (hit : extract q text xs = some shown) :
     Marked q text xs shown ∧
-      ∃ base pins, PublicStatement.select q text shown = some (base,pins) ∧
-        (PublicValues.project base pins xs).isSome = true := by
+      ∃ base ops pins ext, PublicStatement.select q text shown = some (base,ops,pins) ∧
+        Record.check base xs = true ∧ PublicExtend.project base ops xs = some ext ∧
+        (PublicValues.project (PublicExtend.plan base ops) pins ext).isSome = true := by
   cases q with
   | natural src =>
     obtain ⟨⟨d,marks,defs⟩,parsed,tail⟩ := Option.bind_eq_some_iff.mp hit
     obtain ⟨_,cert,ok⟩ := Option.bind_eq_some_iff.mp tail
     have proof : Source.certified d.query d.plan d.formula = true := by simpa [guard] using cert
-    obtain ⟨live,positions,yes,⟨ws,ready,agree,names⟩,pins,bound,valid⟩ :=
+    obtain ⟨live,positions,yes,⟨ws,ready,bounded,agree,names⟩,ops,pins,ext,bound,valid,extended,proj⟩ :=
       PublicNatural.publish_ok ok
     have policy : PublicStatement.required marks defs shown = true :=
       PublicStatement.required_iff.mpr (.inr (List.Perm.of_eq positions))
-    refine ⟨⟨d,marks,defs,ws,parsed,proof,live,positions,ready,agree,names⟩,d.plan,pins,?_,
-      (PublicNames.project_some bound valid).mpr ⟨yes,ws,ready,agree,List.Perm.of_eq names⟩⟩
+    refine ⟨⟨d,marks,defs,ws,parsed,proof,live,positions,ready,bounded,agree,names⟩,
+      d.plan,ops,pins,ext,?_,yes,extended,proj⟩
     simp [PublicStatement.select,parsed,proof,policy,bound,valid,guard]
   | signed width src =>
     obtain ⟨d,parsed,rest⟩ := Option.bind_eq_some_iff.mp hit
     obtain ⟨fields,ok,done⟩ := Option.bind_eq_some_iff.mp rest
     cases done
-    obtain ⟨_,live,_,positions,⟨a,read,agree⟩,_⟩ := PublicSigned.publish_ok ok
+    obtain ⟨_,live,yes,positions,⟨a,read,agree⟩,_⟩ := PublicSigned.publish_ok ok
     obtain ⟨_,_,pins,ys,bound,projected,_⟩ :=
       PublicSigned.published (SignedAir.read_iff.mp parsed) ok
     have policy := (QueryMarks.required_iff (claims:=fields) (marks:=d.call.publicPositions)).mpr
       (.inr (List.Perm.of_eq positions))
-    refine ⟨⟨d,a,parsed,live,positions,rfl,read,agree⟩,_,pins,?_,
-      Option.isSome_iff_exists.mpr ⟨ys,projected⟩⟩
-    simp [PublicStatement.select,parsed,policy,bound,guard]
+    refine ⟨⟨d,a,parsed,live,positions,rfl,read,agree⟩,
+      _,[],pins,xs,?_,yes,PublicExtend.project_nil yes,?_⟩
+    · simp [PublicStatement.select,parsed,policy,bound,guard]
+    · rw [PublicExtend.plan_nil]
+      exact Option.isSome_iff_exists.mpr ⟨ys,projected⟩
 
 /-- Only the designated coordinates are printed. Feeding that very line
     back to the public statement reader accepts the original assignment,
@@ -156,25 +173,25 @@ theorem linked (issued : publish plan relation values = some out) :
       PublicStatement.read plan relation out.toUTF8 = some s ∧
       Record.check s.base xs = true ∧ s.project xs = some ys ∧
       (s.restore ys = some xs ∧ Record.check s.plan ys = true) ∧
-      ∃ ws, Record.prepare s.base xs = some ws ∧ Record.prepare s.plan ys = some ws := by
+      ∃ ws, Record.prepare s.base xs = some (ws.take s.base.slots.length) ∧
+        Record.prepare s.plan ys = some ws := by
   obtain ⟨q,t,inputs,cs,source,parse,hit,back,printed⟩ := publish_iff.mp issued
   obtain ⟨cap,_,utf,_⟩ := GoldWriterInput.parse_iff.mp parse
   have parsed := PublicStatement.inputs_iff.mpr
     ⟨GoldVerifierInput.query_iff.mp source,cap,utf⟩
   have returned : PublicStatement.decode plan relation out.toUTF8 = some (q,t,cs) := by
     simp [PublicStatement.decode,parsed,case_ok back,back]
-  obtain ⟨marks,base,pins,selected,projected⟩ := extract_ok hit
+  obtain ⟨marks,base,ops,pins,ext,selected,pass,extended,projected⟩ := extract_ok hit
   obtain ⟨mid,proj⟩ := Option.isSome_iff_exists.mp projected
   have valid := (PublicStatement.selected selected).2.1
   have checked := ((PublicValues.project_iff valid).mp proj).2
   obtain ⟨more,reduction⟩ := PublicReduce.complete checked
-  let s : PublicStatement.Statement := ⟨base,pins,more⟩
+  let s : PublicStatement.Statement := ⟨base,ops,pins,more⟩
   have read : PublicStatement.read plan relation out.toUTF8 = some s :=
     PublicStatement.read_iff.mpr ⟨q,t,cs,returned,selected,reduction⟩
   obtain ⟨ys,last⟩ := Option.isSome_iff_exists.mp ((PublicReduce.project_some reduction).mpr checked)
-  have same : s.project inputs = some ys := Option.bind_eq_some_iff.mpr ⟨mid,proj,last⟩
-  have pass := ((PublicStatement.project_some read).mp
-    (Option.isSome_iff_exists.mpr ⟨ys,same⟩)).1
+  have same : s.project inputs = some ys :=
+    Option.bind_eq_some_iff.mpr ⟨ext,extended,Option.bind_eq_some_iff.mpr ⟨mid,proj,last⟩⟩
   exact ⟨q,t,inputs,cs,s,ys,parsed,parse,marks,printed,back,read,pass,same,
     (PublicStatement.project_iff read).mp same,(PublicStatement.projected read same).2⟩
 

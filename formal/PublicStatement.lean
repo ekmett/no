@@ -12,25 +12,30 @@ open Record (Plan)
 open GoldClaim (Query)
 open GoldVerifierInput (Relation Read)
 open PublicValues (Case Pins)
+open PublicExtend (Op)
 
 structure Statement where
   base : Plan
+  ops : List Op  -- additional arithmetic required only for publication
   pins : Pins  -- argument and local slots selected by the case
   more : Pins  -- values inferred from the public equations
 
-def Statement.literal (s : Statement) := PublicValues.specialize s.base s.pins
+def Statement.expanded (s : Statement) := PublicExtend.plan s.base s.ops
+def Statement.literal (s : Statement) := PublicValues.specialize s.expanded s.pins
 def Statement.plan (s : Statement) := PublicReduce.plan s.literal s.more
 def Statement.render (s : Statement) := PublicReduce.render s.literal s.more
 
--- Project through the explicit and inferred pins in order. Undo them
--- in reverse order to recover the full original record.
+-- Compute the added cells from the checked original assignment before
+-- projecting. Restore both sets of pins before taking the original prefix.
 def Statement.project (s : Statement) (xs : List Nat) : Option (List Nat) := do
-  let mid ← PublicValues.project s.base s.pins xs
+  let extra ← PublicExtend.project s.base s.ops xs
+  let mid ← PublicValues.project s.expanded s.pins extra
   PublicValues.project s.literal s.more mid
 
 def Statement.restore (s : Statement) (ys : List Nat) : Option (List Nat) := do
   let mid ← PublicValues.restore s.literal s.more ys
-  PublicValues.restore s.base s.pins mid
+  let extra ← PublicValues.restore s.expanded s.pins mid
+  PublicExtend.restore s.base s.ops extra
 
 -- With any public name present, even an empty positional list is
 -- fixed by the source. Only an entirely unmarked query allows a subset.
@@ -43,20 +48,20 @@ theorem required_iff {marks : List Nat} {defs : PublicNames.Definitions} {c : Ca
       (marks = [] ∧ defs = []) ∨ (c.shown.map Prod.fst).Perm marks := by
   cases defs <;> simp [required,QueryMarks.required_iff]
 
-def select (q : Query) (text : String) (c : Case) : Option (Plan × Pins) := do
+def select (q : Query) (text : String) (c : Case) : Option (Plan × List Op × Pins) := do
   match q with
   | .natural source =>
     let (d,marks,defs) ← SourceText.namedProblemWith source text []
     guard (Source.certified d.query d.plan d.formula)
     guard (required marks defs c)
-    let pins ← PublicNames.translate d defs c.shown c.named
-    guard (PublicValues.Valid d.plan pins)
-    return ⟨d.plan,pins⟩
+    let (ops,pins) ← PublicNames.translate d defs c.shown c.named
+    guard (PublicValues.Valid (PublicExtend.plan d.plan ops) pins)
+    return ⟨d.plan,ops,pins⟩
   | .signed width source =>
     let d ← SignedAir.read width source text
     guard c.named.isEmpty
     guard (QueryMarks.required d.call.publicPositions c.shown)
-    return ⟨SignedRetained.original d,← PublicSigned.translate d c.shown⟩
+    return ⟨SignedRetained.original d,[],← PublicSigned.translate d c.shown⟩
 
 variable (plan : ByteArray) (relation : Relation ByteArray) (claims : ByteArray)
 
@@ -72,9 +77,9 @@ def decode : Option (Query × String × Case) := do
 
 def read : Option Statement := do
   let (q,text,shown) ← decode plan relation claims
-  let (base,pins) ← select q text shown
-  let more ← PublicReduce.reduce (PublicValues.specialize base pins)
-  return ⟨base,pins,more⟩
+  let (base,ops,pins) ← select q text shown
+  let more ← PublicReduce.reduce (PublicValues.specialize (PublicExtend.plan base ops) pins)
+  return ⟨base,ops,pins,more⟩
 
 def Holds (q : Query) (text : String) (c : Case) : Prop :=
   match q with
@@ -103,7 +108,7 @@ inductive Output where
 
 private def derived : Except String (Statement × Option String) := do
   let some s := read plan relation claims
-    | throw "expected a matching plan and distinct variables covering all public marks exactly (names require a natural query)"
+    | throw "expected a matching bounded plan and consistent claims on distinct slots covering every mark (names require a natural query)"
   if s.plan.gates = [] then return (s,none)
   else
     let some text := s.render
@@ -138,16 +143,18 @@ variable {plan relation claims} {s : Statement} {q : Query} {text : String}
     {shown : Case} {hash : NativeFri.Suite} {fuel : Nat} {mode : GoldProtocol.Mode}
     {reader : Read} {values : Option ByteArray}
 
-theorem selected {base pins} (ok : select q text shown = some (base,pins)) :
-    GoldClaim.Matches q text base ∧ PublicValues.Valid base pins ∧
-      (Holds q text shown ↔ ∃ ys, Record.check (PublicValues.specialize base pins) ys = true) := by
+theorem selected {base ops pins} (ok : select q text shown = some (base,ops,pins)) :
+    GoldClaim.Matches q text base ∧ PublicValues.Valid (PublicExtend.plan base ops) pins ∧
+      PublicExtend.Valid base ops ∧
+      (Holds q text shown ↔ ∃ ys,
+        Record.check (PublicValues.specialize (PublicExtend.plan base ops) pins) ys = true) := by
   cases q with
   | natural src =>
     simp [select,guard,Option.bind_eq_some_iff] at ok
-    obtain ⟨d,marks,defs,read,cert,_,pins,translated,valid,rfl,rfl⟩ := ok
+    obtain ⟨d,marks,defs,read,cert,_,ops,pins,translated,valid,rfl,rfl,rfl⟩ := ok
     obtain ⟨parsed,names⟩ := SourceText.namedProblemWith_iff.mp read
     have a : GoldRelation.Agrees src text d := ⟨(SourceText.markedProblemWith_iff.mp parsed).1,cert⟩
-    refine ⟨⟨a.shape.1,d,a⟩,valid,?_⟩
+    refine ⟨⟨a.shape.1,d,a⟩,valid,PublicNames.wellFormed translated,?_⟩
     refine Iff.trans ?_ (PublicNames.satisfied_iff a translated valid)
     constructor
     · rintro ⟨e,other,h,spelling,sat⟩
@@ -156,26 +163,26 @@ theorem selected {base pins} (ok : select q text shown = some (base,pins)) :
     · exact fun sat => ⟨d,defs,a,names,sat⟩
   | signed width src =>
     simp [select,guard,Option.bind_eq_some_iff] at ok
-    obtain ⟨d,read,_,_,translated,rfl⟩ := ok
+    obtain ⟨d,read,_,_,pins,translated,rfl,rfl,rfl⟩ := ok
     have a := SignedAir.read_iff.mp read
-    refine ⟨⟨a.decoded,d,a⟩,(PublicSigned.translate_iff.mp translated).2,?_⟩
+    rw [PublicExtend.plan_nil]
+    refine ⟨⟨a.decoded,d,a⟩,(PublicSigned.translate_iff.mp translated).2,PublicExtend.valid_nil _,?_⟩
     refine Iff.trans ?_ (PublicSigned.satisfied_iff a translated)
     constructor
     · rintro ⟨e,h,sat⟩
       exact Option.some.inj (h.parsed.symm.trans a.parsed) ▸ sat
     · exact fun sat => ⟨d,a,sat⟩
 
-theorem marks_select {base pins} (ok : select q text shown = some (base,pins)) :
+theorem marks_select {base ops pins} (ok : select q text shown = some (base,ops,pins)) :
     Declared q text shown := by
   cases q with
   | natural src =>
     obtain ⟨⟨d,marks,defs⟩,src,ok⟩ := Option.bind_eq_some_iff.mp ok
     obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
     obtain ⟨_,hit,ok⟩ := Option.bind_eq_some_iff.mp ok
-    obtain ⟨_,translated,_⟩ := Option.bind_eq_some_iff.mp ok
-    obtain ⟨_,same,_⟩ := Option.bind_eq_some_iff.mp translated
-    simp [guard] at same
-    exact ⟨d,marks,defs,src,required_iff.mp (by simpa [guard] using hit),same.2⟩
+    obtain ⟨⟨_,_⟩,translated,_⟩ := Option.bind_eq_some_iff.mp ok
+    exact ⟨d,marks,defs,src,required_iff.mp (by simpa [guard] using hit),
+      PublicNames.covered translated⟩
   | signed width src =>
     obtain ⟨d,src,ok⟩ := Option.bind_eq_some_iff.mp ok
     obtain ⟨_,empty,ok⟩ := Option.bind_eq_some_iff.mp ok
@@ -186,11 +193,11 @@ theorem marks_select {base pins} (ok : select q text shown = some (base,pins)) :
 theorem read_iff :
     read plan relation claims = some s ↔
       ∃ q text shown, decode plan relation claims = some (q,text,shown) ∧
-        select q text shown = some (s.base,s.pins) ∧ PublicReduce.reduce s.literal = some s.more := by
+        select q text shown = some (s.base,s.ops,s.pins) ∧ PublicReduce.reduce s.literal = some s.more := by
   constructor
   · intro hit
     obtain ⟨⟨q,t,cs⟩,src,hit⟩ := Option.bind_eq_some_iff.mp hit
-    obtain ⟨⟨base,pins⟩,named,hit⟩ := Option.bind_eq_some_iff.mp hit
+    obtain ⟨⟨base,ops,pins⟩,named,hit⟩ := Option.bind_eq_some_iff.mp hit
     obtain ⟨more,ok,eq⟩ := Option.bind_eq_some_iff.mp hit
     cases eq
     exact ⟨q,t,cs,src,named,ok⟩
@@ -204,12 +211,21 @@ theorem marks (hit : read plan relation claims = some s) :
   exact ⟨q,t,cs,src,marks_select named⟩
 
 theorem linked (hit : read plan relation claims = some s) :
-    PublicValues.Valid s.base s.pins ∧
+    PublicValues.Valid s.expanded s.pins ∧
     ∃ q text shown, decode plan relation claims = some (q,text,shown) ∧
       GoldClaim.Matches q text s.base := by
   obtain ⟨q,t,cs,src,named,_⟩ := read_iff.mp hit
   have good := selected named
   exact ⟨good.2.1,q,t,cs,src,good.1⟩
+
+theorem extension (hit : read plan relation claims = some s) :
+    PublicExtend.Valid s.base s.ops := by
+  obtain ⟨_,_,_,_,named,_⟩ := read_iff.mp hit
+  exact (selected named).2.2.1
+
+theorem extension_scope (hit : read plan relation claims = some s) : PublicExtend.Scoped s.expanded := by
+  obtain ⟨_,_,_,_,_,source⟩ := linked hit
+  exact PublicExtend.scope (extension hit) (TextRecord.decoded_scope source.parsed)
 
 theorem reduced (hit : read plan relation claims = some s) :
     PublicReduce.reduce s.literal = some s.more := by
@@ -221,12 +237,12 @@ theorem render_ok (sent : s.render = some text) :
       TextRecord.decodePlan text = some s.plan ∧ Compare.supported s.plan = true :=
   PublicReduce.render_ok sent
 
-private theorem pinned {base pins}
+private theorem pinned {base ops pins}
     (got : decode plan relation claims = some (q,text,shown))
-    (named : select q text shown = some (base,pins)) :
+    (named : select q text shown = some (base,ops,pins)) :
     Satisfied plan relation claims ↔
-      ∃ ys, Record.check (PublicValues.specialize base pins) ys = true := by
-  rw [← (selected named).2.2]
+      ∃ ys, Record.check (PublicValues.specialize (PublicExtend.plan base ops) pins) ys = true := by
+  rw [← (selected named).2.2.2]
   constructor
   · rintro ⟨_,_,_,found,sat,_⟩
     rw [got] at found
@@ -236,13 +252,13 @@ private theorem pinned {base pins}
 
 -- Once the public arguments are well-formed, propagation and the closed
 -- gate checks cannot reject a satisfiable case.
-theorem complete {base pins}
+theorem complete {base ops pins}
     (got : decode plan relation claims = some (q,text,shown))
-    (named : select q text shown = some (base,pins))
+    (named : select q text shown = some (base,ops,pins))
     (yes : Satisfied plan relation claims) : ∃ s, read plan relation claims = some s := by
   obtain ⟨_,ok⟩ := (pinned got named).mp yes
   obtain ⟨more,hit⟩ := PublicReduce.complete ok
-  exact ⟨⟨base,pins,more⟩,read_iff.mpr ⟨q,text,shown,got,named,hit⟩⟩
+  exact ⟨⟨base,ops,pins,more⟩,read_iff.mpr ⟨q,text,shown,got,named,hit⟩⟩
 
 theorem exact (hit : read plan relation claims = some s) :
     Satisfied plan relation claims ↔ ∃ ys, Record.check s.plan ys = true := by
@@ -341,53 +357,86 @@ variable {xs ys : List Nat}
 
 theorem roundtrip (hit : read plan relation claims = some s) :
     s.project xs = some ys ↔ s.restore ys = some xs := by
-  simp only [Statement.project,Statement.restore,Option.bind_eq_bind,Option.bind_eq_some_iff]
-  apply exists_congr
-  intro mid
-  rw [PublicValues.roundtrip (linked hit).1,
-    PublicValues.roundtrip (PublicReduce.valid (reduced hit)),and_comm]
-
-theorem restored (hit : read plan relation claims = some s) :
-    Record.check s.plan ys = true ↔ ∃ xs, s.restore ys = some xs ∧
-      Record.check s.base xs = true ∧
-      ∃ ws, Record.prepare s.base xs = some ws ∧ PublicValues.Matches s.pins ws := by
+  simp only [Statement.project,Statement.restore,Option.bind_eq_bind,Option.bind_eq_some_iff,
+    PublicExtend.roundtrip (extension hit),PublicValues.roundtrip (linked hit).1,
+    PublicValues.roundtrip (PublicReduce.valid (reduced hit))]
   constructor
-  · intro pass
-    obtain ⟨mid,got,good⟩ := (PublicReduce.check_iff (reduced hit)).mp pass
-    obtain ⟨xs,back,ok⟩ := (PublicValues.check_iff (linked hit).1).mp good
-    exact ⟨xs,Option.bind_eq_some_iff.mpr ⟨mid,got,back⟩,ok⟩
-  · rintro ⟨xs,back,_⟩
-    obtain ⟨mid,_,proj⟩ := Option.bind_eq_some_iff.mp ((roundtrip hit).mpr back)
-    exact ((PublicReduce.project_iff (reduced hit)).mp proj).2
-
--- The projection preserves the entire physical vector, including
--- results of original gates that now have only public arguments.
-theorem projected (hit : read plan relation claims = some s) (out : s.project xs = some ys) :
-    ys.length + s.more.length + s.pins.length = xs.length ∧
-    ∃ ws, Record.prepare s.base xs = some ws ∧ Record.prepare s.plan ys = some ws := by
-  obtain ⟨mid,left,right⟩ := Option.bind_eq_some_iff.mp out
-  obtain ⟨n,ws,base,first⟩ := PublicValues.projected (linked hit).1 left
-  obtain ⟨m,v,second,last⟩ := PublicValues.projected (PublicReduce.valid (reduced hit)) right
-  obtain rfl := Option.some.inj (first.symm.trans second)
-  obtain ⟨w,b,range,_⟩ := Record.check_iff.mp ((PublicReduce.project_iff (reduced hit)).mp right).2
-  have same := (Record.prepare_iff.mp last).1.unique b
-  exact ⟨by omega,_,base,by rw [same];exact Record.prepare_iff.mpr ⟨b,range⟩⟩
+  · rintro ⟨extra,back,mid,restore,pins⟩
+    exact ⟨mid,pins,extra,restore,back⟩
+  · rintro ⟨mid,pins,extra,restore,back⟩
+    exact ⟨extra,back,mid,restore,pins⟩
 
 theorem project_iff (hit : read plan relation claims = some s) :
     s.project xs = some ys ↔ s.restore ys = some xs ∧ Record.check s.plan ys = true := by
   refine ⟨fun h => ⟨(roundtrip hit).mp h,?_⟩,fun h => (roundtrip hit).mpr h.1⟩
+  obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
   obtain ⟨_,_,last⟩ := Option.bind_eq_some_iff.mp h
   exact ((PublicReduce.project_iff (reduced hit)).mp last).2
 
+-- Restore every public wire, including computed cells in the added
+-- suffix. The prefix is exactly the checked original assignment.
+theorem restored (hit : read plan relation claims = some s) :
+    Record.check s.plan ys = true ↔ ∃ xs, s.restore ys = some xs ∧
+      Record.check s.base xs = true ∧
+      ∃ ws, Record.prepare s.base xs = some (ws.take s.base.slots.length) ∧
+        Record.prepare s.plan ys = some ws ∧ PublicValues.Matches s.pins ws := by
+  constructor
+  · intro pass
+    obtain ⟨mid,got,good⟩ := (PublicReduce.check_iff (reduced hit)).mp pass
+    obtain ⟨ext,back,full,ws,ready,agree⟩ := (PublicValues.check_iff (linked hit).1).mp good
+    obtain ⟨original,checked⟩ := PublicExtend.prepared (extension hit) ready full
+    have add := (PublicExtend.project_iff (extension hit)).mpr ⟨full,rfl⟩
+    have undo := (PublicExtend.roundtrip (extension hit)).mp add
+    refine ⟨_,Option.bind_eq_some_iff.mpr ⟨mid,got,Option.bind_eq_some_iff.mpr
+      ⟨ext,back,undo⟩⟩,checked,ws,original,?_,agree⟩
+    have first := (PublicValues.roundtrip (linked hit).1).mpr back
+    have valid := PublicReduce.valid (reduced hit)
+    have last := (PublicValues.roundtrip valid).mpr got
+    obtain ⟨_,u,base,pinned⟩ := PublicValues.projected (linked hit).1 first
+    obtain ⟨_,v,more,reduced⟩ := PublicValues.projected valid last
+    obtain rfl := Option.some.inj (ready.symm.trans base)
+    obtain rfl := Option.some.inj (pinned.symm.trans more)
+    obtain ⟨w,b,range,_⟩ := Record.check_iff.mp pass
+    have same := (Record.prepare_iff.mp reduced).1.unique b
+    rw [same]
+    exact Record.prepare_iff.mpr ⟨b,range⟩
+  · rintro ⟨_,back,_⟩
+    exact ((project_iff hit).mp ((roundtrip hit).mpr back)).2
+
+theorem projected (hit : read plan relation claims = some s) (out : s.project xs = some ys) :
+    ys.length + s.more.length + s.pins.length = s.expanded.slots.count none ∧
+    ∃ ws, Record.prepare s.base xs = some (ws.take s.base.slots.length) ∧
+      Record.prepare s.plan ys = some ws := by
+  obtain ⟨back,checked⟩ := (project_iff hit).mp out
+  obtain ⟨_,undo,_,ws,base,ready,_⟩ := (restored hit).mp checked
+  obtain rfl := Option.some.inj (back.symm.trans undo)
+  refine ⟨?_,ws,base,ready⟩
+  rw [Compare.count (Record.prepare_iff.mp ready).1]
+  change (PublicValues.specialize s.literal s.more).slots.count none + _ + _ = _
+  rw [PublicValues.count (PublicReduce.valid (reduced hit))]
+  exact PublicValues.count (linked hit).1
+
+-- Only added variable slots consume record entries. A literal in the
+-- publication suffix, like an original literal, costs no input.
+theorem record_length (hit : read plan relation claims = some s) (out : s.project xs = some ys) :
+    ys.length + s.more.length + s.pins.length =
+      xs.length + (s.ops.map Op.slot).count none := by
+  obtain ⟨n,_,ready,_⟩ := projected hit out
+  rw [n,Compare.count (Record.prepare_iff.mp ready).1]
+  exact List.count_append
+
 theorem project_some (hit : read plan relation claims = some s) :
-    (s.project xs).isSome = true ↔ Record.check s.base xs = true ∧
-      ∃ ws, Record.prepare s.base xs = some ws ∧ PublicValues.Matches s.pins ws := by
-  rw [← PublicValues.project_some (linked hit).1,Statement.project]
-  cases found : PublicValues.project s.base s.pins xs with
-  | none => rfl
-  | some mid =>
-    exact ⟨fun _ => rfl,fun _ => ((PublicReduce.project_some (reduced hit)).mpr
-      ((PublicValues.project_iff (linked hit).1).mp found).2)⟩
+    (s.project xs).isSome = true ↔ ∃ ext, PublicExtend.project s.base s.ops xs = some ext ∧
+      (PublicValues.project s.expanded s.pins ext).isSome = true := by
+  simp only [Statement.project,Option.bind_eq_bind,Option.isSome_iff_exists,Option.bind_eq_some_iff]
+  constructor
+  · rintro ⟨_,ext,ok,mid,proj,_⟩
+    exact ⟨ext,ok,mid,proj⟩
+  · rintro ⟨ext,ok,mid,proj⟩
+    have yes := ((PublicValues.project_iff (linked hit).1).mp proj).2
+    obtain ⟨ys,last⟩ :=
+      Option.isSome_iff_exists.mp ((PublicReduce.project_some (reduced hit)).mpr yes)
+    exact ⟨ys,ext,ok,mid,proj,last⟩
 
 theorem inputs_iff :
     inputs plan relation = some (q,text) ↔
@@ -482,6 +531,7 @@ theorem files {out : ByteArray} {record : Option ByteArray}
 #print axioms all_literal
 #print axioms restored
 #print axioms projected
+#print axioms record_length
 #print axioms project_some
 #print axioms exact
 #print axioms prepared

@@ -132,7 +132,7 @@ private def publish (query : Relation) (plan values : String) : IO UInt32 := do
   let source ← readSource query
   let record ← readLimited values GoldWriterInput.recordLimit
   let some line := PublicPublish.publish original source record
-    | reject "expected a matching plan, checked full assignment and distinct public variable slots (names require a natural query)"
+    | reject "check the source, plan, full assignment and public marks. Named results require bounded natural expressions"
   IO.print line
   return 0
 

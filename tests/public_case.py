@@ -210,6 +210,62 @@ with tempfile.TemporaryDirectory() as tmp:
     for incomplete in ("3=10", "total=7"):
         specialize(incomplete, new, reject=True)
 
+    # The same publication also works without a sum in the original plan.
+    source.write_text(source.read_text().replace("lt total bound", "lt x bound & lt y bound"))
+    plan.write_text(run(no, "--air", "16", source))
+    values.write_text("$values 3 4 10\n")
+    publish("3=10 total=7")
+
+    # The sum is private. Both decompositions give one public squared sum.
+    pair = "pair : nat -> nat -> type\npair x y = lt x 10 & lt y 10\n  where\n"
+    source.write_text(pair + "    public score = mul total total\n    total = add x y\n"
+                      "%query pair X Y\n")
+    plan.write_text(run(no, "--air", "16", source))
+    specialize("score=49", new)
+    assert sorted(gates()) == ["add", "lt", "lt", "mul"]
+    for x in (1, 2):
+        values.write_text(f"$values {x} {7-x}\n")
+        pins = publish("score=49")
+        row = work / f"row{x}"
+        specialize(pins, named, values, row)
+        assert new.read_bytes() == named.read_bytes()
+        named.unlink()
+        run(lean, new, row)
+    assert (work / "row1").read_bytes() != (work / "row2").read_bytes()
+    specialize("score=36", named, values, private, reject=True)
+    values.write_text("$values 2 5 7 49\n")  # The producer supplies only the original row.
+    publish(None)
+    proof.unlink()
+    run(gold, "prove", "plain", new, work / "row1", proof)
+    verify(pins)
+    verify("score=36", reject=True)
+    new.unlink()
+    source.write_text(source.read_text().replace("X Y", "public X public Y"))
+    assert "exact" in specialize("1=2 2=5 score=49")
+    specialize("1=2 2=5 score=36", reject=True)
+
+    # A named alias of a literal can only confirm that literal.
+    source.write_text(pair + "    public fixed = x\n%query pair 5 Y\n")
+    plan.write_text(run(no, "--air", "16", source))
+    values.write_text("$values 3\n")
+    specialize("fixed=4", new, reject=True)
+    specialize(publish("fixed=5"), new, values, projected)
+    run(lean, new, projected)
+    new.unlink()
+    projected.unlink()
+
+    # The hidden square must fit even when the final product is zero.
+    source.write_text("bound : nat -> type\nbound x = lt 0 x\n  where\n"
+                      "    public result = mul 0 (mul x x)\n%query bound X\n")
+    plan.write_text(run(no, "--air", "16", source))
+    values.write_text("$values 255\n")
+    publish("result=0")
+    values.write_text("$values 256\n")
+    run(lean, plan, values)
+    publish(None)
+    specialize("result=0", new, values, projected, reject=True)
+    assert not new.exists() and not projected.exists()
+
     # Disclose the square and a negative argument. Neither pin selects the
     # sign of the hidden operand. Both rows specialize to the same plan.
     kind = ["signed", "8"]

@@ -141,6 +141,30 @@ theorem matched (hit : translate d shown = some pins)
   cases done
   exact projected (answer read ready yes) mapped
 
+-- Appending auxiliary cells cannot change a selected positional value.
+theorem matched_prefix {zs : List Nat} (hit : translate d shown = some pins)
+    (ready : Record.prepare d.plan xs = some ws) (yes : Record.check d.plan xs = true)
+    (old : zs.take d.plan.slots.length = ws) : Matches pins zs ↔ Agrees shown d ws := by
+  rw [← matched hit ready yes]
+  obtain ⟨ids,_,rest⟩ := Option.bind_eq_some_iff.mp hit
+  obtain ⟨ps,mapped,finish⟩ := Option.bind_eq_some_iff.mp rest
+  obtain ⟨_,dist,done⟩ := Option.bind_eq_some_iff.mp finish
+  cases done
+  clear hit dist finish rest
+  induction shown generalizing pins with
+  | nil => cases mapped; simp [Matches]
+  | cons c cs ih =>
+    rw [List.mapM_cons] at mapped
+    obtain ⟨v,head,more⟩ := Option.bind_eq_some_iff.mp mapped
+    obtain ⟨vs,tail,done⟩ := Option.bind_eq_some_iff.mp more
+    cases done
+    simp only [Matches,List.forall_mem_cons]
+    refine and_congr ?_ (ih tail)
+    simp [pin,guard,Option.bind_eq_some_iff] at head
+    obtain ⟨i,_,⟨free,_⟩,rfl⟩ := head
+    have small : i < d.plan.slots.length := (List.getElem?_eq_some_iff.mp free).choose
+    simp only [← old,values,List.getElem?_toArray,List.getElem?_take_of_lt small]
+
 theorem check_iff {ys : List Nat}
     (hit : translate d shown = some pins) (valid : PublicValues.Valid d.plan pins) :
     Record.check (PublicValues.specialize d.plan pins) ys = true ↔

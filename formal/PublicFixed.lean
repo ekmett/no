@@ -46,23 +46,32 @@ theorem reduced {P : Plan} {pins : Pins}
     have known := PublicPropagate.saturated scope ran original step
     exact (determined step known i used (by simpa using blank)).elim
 
--- This statement concerns the original typed plan, before comparison
+-- Test the extended plan, including publication gates, before comparison
 -- scratch is added. The remaining gate list has exactly the mixed tests.
 theorem statement {plan claims : ByteArray} {relation : GoldVerifierInput.Relation ByteArray}
     {s : PublicStatement.Statement}
     (hit : PublicStatement.read plan relation claims = some s) :
-    (∀ g, g ∈ s.plan.gates ↔ g ∈ s.base.gates ∧
+    (∀ g, g ∈ s.plan.gates ↔ g ∈ s.expanded.gates ∧
       ∃ i ∈ g.reads, s.plan.slots[i]? = some none) ∧
     Fixed s.plan ∧ PublicPropagate.infer s.plan = some [] := by
-  obtain ⟨_,_,_,_,_,source⟩ := PublicStatement.linked hit
   have done := PublicStatement.reduced hit
   have scope : ∀ g ∈ s.literal.gates, ∀ i ∈ g.reads, i < s.literal.slots.length := by
     intro g mem i used
     rw [PublicStatement.Statement.literal,PublicValues.specialize,List.length_mapIdx]
-    exact TextRecord.decoded_scope source.parsed g mem i used
+    exact PublicStatement.extension_scope hit g mem i used
   have fixed := reduced scope done
   exact ⟨fun _ => PublicReduce.retained done,fixed,PublicPropagate.idle fixed⟩
 
+-- In particular, adding new result slots cannot hide a mixed gate
+-- from the original plan.
+theorem source_gate {plan claims : ByteArray} {relation : GoldVerifierInput.Relation ByteArray}
+    {s : PublicStatement.Statement} (hit : PublicStatement.read plan relation claims = some s)
+    {g : Gate} (used : g ∈ s.base.gates) :
+    g ∈ s.plan.gates ↔ ∃ i ∈ g.reads, s.plan.slots[i]? = some none := by
+  rw [(statement hit).1]
+  exact and_iff_right (List.mem_append_left _ used)
+
+#print axioms source_gate
 #print axioms PublicPropagate.exported
 #print axioms PublicPropagate.idle
 #print axioms reduced
