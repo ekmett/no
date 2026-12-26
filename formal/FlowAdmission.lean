@@ -16,16 +16,6 @@ private theorem residual_subset {gs ds rs} (split : Boundary.Split gs ds rs) : r
   | «omit» d _ ih => exact fun _ h => List.mem_cons_of_mem _ (ih h)
   | emit g _ ih => exact List.cons_subset_cons g ih
 
-theorem replay_span {gs : List Gate} {h r : Nat → Nat} {size bits depth : Nat}
-    (seed : Span h 0 size bits) (origin : Origin gs h r 0 size)
-    (driven : Driven gs r (bits+7+depth)) :
-    Span r 0 size (bits+7+depth) := by
-  intro i lo hi
-  have start := seed i lo hi
-  rcases origin i lo hi with bound | ⟨x,y,g,xne,yne,bound⟩
-  · omega
-  · exact Nat.le_trans bound (driven x y i g xne yne)
-
 private theorem gate_cost {r : FirstFailure.Widths} {limit : Nat} {g : Gate}
     (ok : simple g) (small : ∀ i ∈ g.reads, FirstFailure.get r i ≤ limit) :
     FirstFailure.cost r g ≤ limit+1 := by
@@ -122,7 +112,6 @@ theorem limits (ok : Compare.supported p = true) (width : p.width = 256) :
   have := packed widths small
   omega
 
-#print axioms replay_span
 #print axioms retained_bits
 #print axioms limits
 #print axioms zero_cap

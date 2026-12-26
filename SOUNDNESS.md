@@ -1326,17 +1326,19 @@ reader requests proof bytes.
   Each [specialized call](formal/ModuleClassHeads.lean) uses a visible
   name and carrier and the unique registered dictionary for that
   carrier. Its provider must be the entry or a direct import.
-* **Class function on one input.** For the supported [refinement](proof/lean/README.md#checking-a-class-function-on-one-input),
+* **Class function on the listed inputs.** For the supported
+  [refinement](formal/RefineSource.lean),
   [refined_evidence](formal/GoldModulesSound.lean) gives the same class
-  evidence for a linear function on a finite data type. Its nonempty
-  sequence of calls uses one dictionary. Applying the same function
-  to the named input reduces to the requested constructor in the
-  [source environment](formal/ClassEvaluation.lean). This discharges
-  the erased equality in [the package](formal/FoundationSound.lean).
+  evidence for one linear function on a finite data type. It follows one
+  nonempty sequence of calls with one dictionary. At every listed input
+  this function reduces to the required output in the
+  [source environment](formal/ClassEvaluation.lean). These reductions
+  discharge the erased equalities in their original
+  [additive grouping](formal/FoundationSamplesSound.lean).
   [Holds.refinement](formal/GoldRefinementTyping.lean) derives the
   [mixed LF judgments](formal/README.md#typing-the-complete-refinement-package)
   for the goal and the complete package, both with empty final usage.
-  The predicate constrains only the named input.
+  The predicate specifies no output for unlisted inputs.
 
 [GoldSpine.inhabitation](formal/GoldSpineSound.lean) and
 [GoldModules.claim_sound](formal/GoldModulesSound.lean) give the
@@ -1346,9 +1348,10 @@ oracle assumptions. On the producer side,
 [Projection.classes](formal/GoldModulesProducer.lean) identifies the
 term recovered from the assignment with the checked caller in the
 supplied graph. For a refinement, [Projection.introduction](formal/GoldModulesProducer.lean)
-identifies the exact function in the explicit or expanded package,
-including the distinction between a bare method or helper and a lambda.
-The public verdict leaves that choice of term open.
+ties the assignment for this snapshot to the graph's exact function
+and package, including the choice of introduction at each proof leaf.
+It preserves the distinction between a bare method or helper and a
+lambda. The public verdict leaves those choices open.
 
 For each successful `--spine-values` projection within the writer's
 limits, the [single-file](formal/GoldSpineProducer.lean) and

@@ -37,5 +37,16 @@ theorem Closed.mono {gs gs' : List Gate} {h : Nat → Nat} {f : Nat → Prop}
     fun x y z g => ok.addL x y z (sub g),fun x y z g => ok.addR x y z (sub g),
     fun x y z g => ok.add x y z (sub g),fun x g => ok.zero x (sub g)⟩
 
+theorem replay_span {gs : List Gate} {h r : Nat → Nat} {size bits depth : Nat}
+    (seed : Span h 0 size bits) (origin : Origin gs h r 0 size)
+    (driven : Driven gs r (bits+7+depth)) :
+    Span r 0 size (bits+7+depth) := by
+  intro i lo hi
+  have start := seed i lo hi
+  rcases origin i lo hi with bound | ⟨x,y,g,xne,yne,bound⟩
+  · omega
+  · exact Nat.le_trans bound (driven x y i g xne yne)
+
+#print axioms replay_span
 #print axioms Closed.mono
 end No.FlowBound

@@ -183,7 +183,7 @@ private theorem dispatch_body (decl : Declared (q:=q) c Γ) (auth : Authorized q
   have arrow := typed.1.1
   obtain ⟨named,x,y,shape,hx,hy⟩ := fieldShape (k:=q.atom) hit ⟨b,dom,same,arrow.symm⟩
   have atom : (Form.atom q.atom).dataRaw = .atom q.data.family.id :=
-    q.origin.2.2.2.2.2.2.1
+    q.color_eq
   simp only [methodTy,shape,Form.dataRaw,atom] at method dict
   simp only [specialized,erase,stateTy,Nat.add_sub_cancel_left,Nat.not_lt.mpr (Nat.le_add_right ..),
     if_false,Request.color,atom]
@@ -197,7 +197,7 @@ private theorem dispatch_body (decl : Declared (q:=q) c Γ) (auth : Authorized q
 
 -- At each step only the last argument consumes the lambda's resource.
 -- Keep every older resource untouched, including a Church continuation.
-private theorem body_checked {t : Proof} {r : Raw} (decl : Declared (q:=q) c Γ) (run : Runs q c t r)
+private theorem body_checked {t : Proof} (decl : Declared (q:=q) c Γ) (run : Chain q c t)
     (typed : Index.check (stateTy q.atom :: Γ) (stateTy q.atom) t = true)
     (locals : Telescope) :
     ∃ v, (context (q:=q) c ((.one,q.color)::locals)).check q.color (erase 1 t) = some v ∧
@@ -205,11 +205,11 @@ private theorem body_checked {t : Proof} {r : Raw} (decl : Declared (q:=q) c Γ)
   induction run with
   | input =>
     refine ⟨.read 0,?_,fun rest => rfl⟩
-    rw [q.origin.2.2.2.2.2.2.1]
+    rw [q.color_eq]
     simp [context,erase,Eliminators.Signature.check,Eliminators.Signature.infer,
       Eliminators.Signature.fit,Eliminators.Signature.agrees,Eliminators.Spine.ty,
       instantiate,Eliminators.lift,Quantitative.lookup]
-  | step authorized _ _ ih =>
+  | step authorized _ ih =>
     rw [Index.check,Bool.and_eq_true] at typed
     obtain ⟨v,checked,budget⟩ := ih typed.2
     have use := (dispatch_body decl authorized typed.1 ((.one,q.color)::locals)).2 _ _ checked
@@ -221,13 +221,13 @@ private theorem payload {e : Proof} (decl : Declared (q:=q) c Γ) (ok : Witness 
       ∀ rest, Usage.run v rest = some rest := by
   cases ok with
   | bare auth _ => exact ⟨_,(dispatch_body decl auth checked locals).1,fun _ => rfl⟩
-  | chain _ steps =>
+  | chain _ steps _ =>
     simp only [Index.check,Bool.and_eq_true] at checked
     obtain ⟨v,body,run⟩ := body_checked decl steps checked.2 locals
     refine ⟨.bind v,?_,by simp [Usage.run,run]⟩
     have fixed : Eliminators.aliases (context (q:=q) c locals).env
         (context (q:=q) c locals).fuel (action q.color) = action q.color := by
-      rw [q.origin.2.2.2.2.2.2.1]
+      rw [q.color_eq]
       rfl
     rw [erase,Eliminators.Signature.check,fixed]
     change ((context (q:=q) c ((.one,q.color)::locals)).check q.color _).bind
@@ -257,7 +257,7 @@ private theorem caller_goal (r : Reading q c) : r.view.state.goal = ActionType q
   obtain ⟨⟨ds,target⟩,⟨_,_,_,read,eq⟩,out⟩ := model
   cases eq
   rw [← out]
-  have origin := q.origin.2.2.2.2.2.2.1
+  have origin := q.color_eq
   unfold Request.color at origin
   cases k : q.atom with
   | zero => rw [k] at origin; contradiction

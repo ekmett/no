@@ -1,5 +1,5 @@
 import ModuleClassPath
-import FoundationClass
+import FoundationSamplesSound
 
 /- A supplied class action can be longer than the shortest positive
    path. Check the actual sequence, without planning a path or listing
@@ -29,7 +29,7 @@ structure Reading (q : Request src) (c : Certificate q.assembly.probe) where
 
 def read (q : Request src) (c : Certificate q.assembly.probe) (dag : String) :
     Option (Reading q c) := do
-  let (g,sites) ← Classes.readFoundation c.registration q.color q.x q.y dag
+  let (g,sites) ← Classes.readSamples c.registration q.color q.points dag
   let body ← g.expand 256 g.root
   guard (ModuleClassClosed.visible q.assembly c.registration g sites body)
   let v ← Classes.view c.registration g sites
@@ -37,7 +37,7 @@ def read (q : Request src) (c : Certificate q.assembly.probe) (dag : String) :
   return ⟨g,sites,v,body⟩
 
 def Reading.Valid (r : Reading q c) (dag : String) :=
-  Classes.readFoundation c.registration q.color q.x q.y dag = some (r.graph,r.sites) ∧
+  Classes.readSamples c.registration q.color q.points dag = some (r.graph,r.sites) ∧
   Classes.view c.registration r.graph r.sites = some r.view ∧
   r.graph.expand 256 r.graph.root = some r.body ∧
   ModuleClassClosed.Scoped q.assembly c.registration r.graph r.sites r.body ∧
@@ -104,49 +104,32 @@ private def authorize (q : Request src) (c : Certificate q.assembly.probe)
     failure
   | _ => none
 
-inductive Runs (q : Request src) (c : Certificate q.assembly.probe) :
-    Proof → Raw → Prop where
-  | input : Runs q c (.localVar 0) q.x
-  | step {f t : Proof} {u v : Raw} :
-      Authorized q c 1 f →
-      Runs q c t u →
-      Forward (environment c.registration) (.app (erase 1 f) u) v →
-      Runs q c (.app .one (stateTy q.atom) f t) v
+-- Check the shape and all dictionary references of this one caller
+-- before running it on any of the supplied inputs.
+inductive Chain (q : Request src) (c : Certificate q.assembly.probe) : Proof → Prop where
+  | input : Chain q c (.localVar 0)
+  | step {f t : Proof} : Authorized q c 1 f → Chain q c t →
+      Chain q c (.app .one (stateTy q.atom) f t)
 
-variable {t : Proof} {result : Raw}
+variable {t : Proof}
 
-theorem Runs.forward (r : Runs q c t result) :
-    Forward (environment c.registration) (.app (.lam (erase 1 t)) q.x) result := by
-  apply Forward.trans .beta
-  induction r with
-  | input => exact .refl
-  | @step f t u v auth _ moved ih =>
-    have fixed : instantiate [q.x] 0 (erase 1 f) = erase 1 f := by
-      obtain ⟨m,d,_,eq⟩ := auth.erased
-      rw [eq]
-      cases h : q.atom <;> simp [command,Form.dataRaw,instantiate]
-    rw [erase,instantiate,fixed]
-    exact .trans (.app .refl ih) moved
-
-theorem Runs.legal (r : Runs q c t result) :
+theorem Chain.legal (r : Chain q c t) :
     Legal q.assembly c 1 (ModuleClassHeads.active t) t := by
   induction r with
   | input => exact .bound (by decide)
-  | step auth _ _ ih =>
+  | step auth _ ih =>
     rw [ModuleClassHeads.active,auth.legal.isActive]
     exact .app auth.legal ih
 
-private def run (q : Request src) (c : Certificate q.assembly.probe)
-    (inv : ModuleClassHeads.Inventory q.assembly c) (fuel : Nat) :
-    (t : Proof) → Option {v : Raw // Runs q c t v}
-  | .localVar 0 => some ⟨q.x,.input⟩
+private def recognize (q : Request src) (c : Certificate q.assembly.probe)
+    (inv : ModuleClassHeads.Inventory q.assembly c) :
+    (t : Proof) → Option (PLift (Chain q c t))
+  | .localVar 0 => some ⟨.input⟩
   | .app .one ty f t => do
     if ok : ty = stateTy q.atom then
       let auth ← authorize q c inv (scope c q.atom) f
-      let ⟨u,previous⟩ ← run q c inv fuel t
-      let ⟨v,moved⟩ ← (ClassEvaluation.reduce (environment c.registration) fuel
-        (.app (erase 1 f) u)).attach
-      return ⟨v,by rw [ok]; exact .step auth.down previous (ClassEvaluation.forward moved)⟩
+      let previous ← recognize q c inv t
+      return ⟨by rw [ok]; exact .step auth.down previous.down⟩
     failure
   | _ => none
 
@@ -154,28 +137,78 @@ def length : Proof → Nat
   | .app .one _ _ t => length t + 1
   | _ => 0
 
-inductive Witness (q : Request src) (c : Certificate q.assembly.probe) : Proof → Prop where
-  | chain {t : Proof} : 0 < length t → Runs q c t q.y → Witness q c (.lam .one t)
-  | bare {f : Proof} : Authorized q c 0 f →
-      Forward (environment c.registration) (.app (erase 0 f) q.x) q.y → Witness q c f
+-- A chain runs inside out. Every occurrence receives the same allowance,
+-- counting each action at each input, including repeated observations.
+def run (p : Eliminators.Prefix) (fuel : Nat) (x : Raw) : Proof → Option Raw
+  | .localVar 0 => some x
+  | .app .one _ f t => do
+    let u ← run p fuel x t
+    ClassEvaluation.reduce p fuel (.app (erase 1 f) u)
+  | _ => none
 
--- A bare head is evaluated directly, without introducing a lambda.
+theorem Chain.forward {x : Nat} {y : Raw} {fuel : Nat} (r : Chain q c t)
+    (result : run (environment c.registration) fuel (.atom x) t = some y) :
+    Forward (environment c.registration) (.app (.lam (erase 1 t)) (.atom x)) y := by
+  apply Forward.trans .beta
+  induction r generalizing y with
+  | input =>
+    obtain rfl := Option.some.inj result
+    exact .refl
+  | @step f t auth _ ih =>
+    obtain ⟨u,prior,moved⟩ := Option.bind_eq_some_iff.mp result
+    have fixed : instantiate [.atom x] 0 (erase 1 f) = erase 1 f := by
+      obtain ⟨m,d,_,eq⟩ := auth.erased
+      rw [eq]
+      cases h : q.atom <;> simp [command,Form.dataRaw,instantiate]
+    rw [erase,instantiate,fixed]
+    exact .trans (.app .refl (ih prior)) (ClassEvaluation.forward moved)
+
+open ModuleClassTransitions (fuelPerAction)
+
+def observe (q : Request src) (n : Nat) (apply : Nat → Raw → Option Raw) : Bool :=
+  let points := q.keys.pairs
+  let fuel := fuelPerAction (n * points.length)
+  points.all fun xy => decide (apply fuel (.atom xy.1) = some (.atom xy.2))
+
+theorem observe_iff {apply : Nat → Raw → Option Raw} :
+    observe q n apply = true ↔
+      ∀ xy ∈ q.keys.pairs, apply (fuelPerAction (n * q.keys.pairs.length))
+        (.atom xy.1) = some (.atom xy.2) := by
+  simp [observe,List.all_eq_true]
+
+theorem budget {apply : Nat → Raw → Option Raw} (ok : observe q n apply) :
+    ∃ fuel, fuel ≤ 256 ∧ (n * q.keys.pairs.length) * fuel ≤ 16384 ∧
+      ∀ xy ∈ q.keys.pairs, apply fuel (.atom xy.1) = some (.atom xy.2) := by
+  obtain ⟨limit,total⟩ := ModuleClassTransitions.fuel_budget (n * q.keys.pairs.length)
+  exact ⟨_,limit,total,observe_iff.mp ok⟩
+
+-- The typed term fixes the action at every leaf. Only the closed
+-- input and comparison result vary between runs.
+inductive Witness (q : Request src) (c : Certificate q.assembly.probe) : Proof → Prop where
+  | chain {t : Proof} : 0 < length t → Chain q c t →
+      observe q (length t) (fun fuel x => run (environment c.registration) fuel x t) →
+      Witness q c (.lam .one t)
+  | bare {f : Proof} : Authorized q c 0 f →
+      observe q 1 (fun fuel x =>
+        ClassEvaluation.reduce (environment c.registration) fuel (.app (erase 0 f) x)) →
+      Witness q c f
+
 private def evaluate (q : Request src) (c : Certificate q.assembly.probe) (e : Proof) :
     Option (PLift (Witness q c e)) := do
   let inv ← ModuleClassHeads.inventory q.assembly c
+  let p := environment c.registration
   match e with
   | .lam .one t =>
     let n := length t
     if pos : 0 < n then
-      let ⟨v,done⟩ ← run q c inv (ModuleClassTransitions.fuelPerAction n) t
-      if ok : v = q.y then return ⟨.chain pos (ok ▸ done)⟩
+      let shape ← recognize q c inv t
+      if ok : observe q n (fun fuel x => run p fuel x t) then
+        return ⟨.chain pos shape.down ok⟩
     failure
   | f =>
     let auth ← authorize q c inv (ModuleClassTransitions.outer c) f
-    let ⟨v,moved⟩ ← (ClassEvaluation.reduce (environment c.registration)
-      (ModuleClassTransitions.fuelPerAction 1) (.app (erase 0 f) q.x)).attach
-    if ok : v = q.y then
-      return ⟨.bare auth.down (ClassEvaluation.forward (moved.trans (congrArg some ok)))⟩
+    if ok : observe q 1 (fun fuel x => ClassEvaluation.reduce p fuel (.app (erase 0 f) x)) then
+      return ⟨.bare auth.down ok⟩
     failure
 
 def check (src : ModuleSource.Source) (dag : String) : Bool := (do
@@ -197,68 +230,74 @@ theorem witness {dag : String} (ok : check src dag = true) :
 theorem Witness.legal {e : Proof} (ok : Witness q c e) : Legal q.assembly c 0 true e := by
   cases ok with
   | bare auth _ => exact auth.legal
-  | chain pos steps =>
-    generalize q.y = out at steps
+  | chain pos steps _ =>
     cases steps with
     | input => simp [length] at pos
-    | step auth previous _ => exact .lam (.app auth.legal previous.legal)
+    | step auth previous => exact .lam (.app auth.legal previous.legal)
 
 theorem Witness.forward {e : Proof} (ok : Witness q c e) :
-    Forward (environment c.registration) (.app (erase 0 e) q.x) q.y := by
+    ∀ xy ∈ q.keys.pairs, Forward (environment c.registration)
+      (.app (erase 0 e) (.atom xy.1)) (.atom xy.2) := by
+  intro xy mem
   cases ok with
-  | bare _ moved => exact moved
-  | chain _ steps => exact steps.forward
+  | bare _ moved =>
+    obtain ⟨_,_,_,each⟩ := budget moved
+    exact ClassEvaluation.forward (each xy mem)
+  | chain _ steps moved =>
+    obtain ⟨_,_,_,each⟩ := budget moved
+    exact steps.forward (each xy mem)
 
--- The submitted rows determine the actual introductions. Relate that
--- exact term and its usage to the same checked function and endpoints.
+#print axioms Chain.forward
+#print axioms observe_iff
+#print axioms budget
+#print axioms graph_iff
+#print axioms read_iff
+#print axioms Witness.forward
+#print axioms Witness.legal
+#print axioms witness
+
+-- Retain each introduction chosen in the actual package and relate
+-- every comparison to the same caller and resource check.
 theorem Reading.introduction {dag : String} {r : Reading q c} (valid : r.Valid dag)
     (ok : Witness q c r.view.checked.caller.term) :
-    Classes.FoundationAt c.registration q.color q.x q.y dag r.graph r.sites r.body ∧
-    ∃ p, Classes.foundationGraph c.registration dag = some (p,r.graph,r.sites) ∧
-      p.packedAt (Classes.foundationKeys c.registration) q.color q.x q.y r.body r.graph ∧
-      Foundation.CorrectIntro p.intro (Classes.foundationKeys c.registration)
-        (environment c.registration) q.data.family.id (objectKey (q.data.first+q.input))
-        (objectKey (q.data.first+q.output)) r.body ∧
-      Usage.run (p.intro.flow (Classes.foundationKeys c.registration) r.view.checked.caller.flow)
+    Classes.SamplesAt c.registration q.color q.points dag r.graph r.sites r.body ∧
+    ∃ (p : Classes.FoundationRows) (i : q.points.Intro),
+      Classes.foundationGraph c.registration dag = some (p,r.graph,r.sites) ∧
+      p.samplesAt (Classes.foundationKeys c.registration) q.color r.body r.graph i ∧
+      Foundation.Samples.CorrectIntro (s := q.keys) i (Classes.foundationKeys c.registration)
+        (environment c.registration) q.data.family.id r.body ∧
+      Usage.run (i.flow (Classes.foundationKeys c.registration) r.view.checked.caller.flow)
         [] = some [] := by
-  obtain ⟨_,expanded,p,read,footer,sites,packed⟩ := Classes.foundation_read valid.1
+  obtain ⟨_,expanded,p,read,footer,sites,i,packed⟩ := Classes.samples_read valid.1
   cases Option.some.inj (expanded.symm.trans valid.2.2.1)
   have moved := ok.forward
   rw [← valid.2.2.2.2] at moved
-  have correct := p.intro.observable (a := q.data.family.id) packed.selected.1 moved
+  have correct := Foundation.Samples.Intro.observable q.keys i
+    (a := q.data.family.id) packed.selected.1 moved
   have usage := (Index.verifiedIn r.view.checked.verified).2
-  exact ⟨⟨p,read,footer,sites,packed⟩,p,read,packed,correct,
+  exact ⟨⟨p,read,footer,sites,i,packed⟩,p,i,read,packed,correct,
     (congrFun (correct.usage _ usage) []).trans usage⟩
 
 theorem checked {dag : String} (ok : check src dag = true) :
     ∃ (q : Request src) (c : Certificate q.assembly.probe) (r : Reading q c),
       RefineSource.read src = some q ∧ ModuleClassDeclarations.prepare q.assembly.probe = some c ∧
-      r.Valid dag ∧ Classes.FoundationAt c.registration q.color q.x q.y dag r.graph r.sites r.body ∧
+      r.Valid dag ∧ Classes.SamplesAt c.registration q.color q.points dag r.graph r.sites r.body ∧
       Witness q c r.view.checked.caller.term ∧ Legal q.assembly c 0 true r.view.checked.caller.term ∧
       Usage.run r.view.checked.caller.flow [] = some [] ∧
-      Forward (environment c.registration) (.app r.body q.x) q.y ∧
-      Foundation.Realizes (Classes.foundationKeys c.registration)
-        (environment c.registration) q.color q.x q.y r.body := by
+      (∀ xy ∈ q.keys.pairs, Forward (environment c.registration)
+        (.app r.body (.atom xy.1)) (.atom xy.2)) ∧
+      Foundation.Samples.Realizes q.keys (Classes.foundationKeys c.registration)
+        (environment c.registration) q.data.family.id r.body := by
   obtain ⟨q,c,r,parsed,prepared,valid,yes⟩ := witness ok
-  obtain ⟨shape,_,_,_,correct,_⟩ := Reading.introduction valid yes
-  refine ⟨q,c,r,parsed,prepared,valid,shape,yes,yes.legal,
-    (Index.verifiedIn r.view.checked.verified).2,?_,?_⟩
-  · rw [valid.2.2.2.2]
-    exact yes.forward
-  obtain ⟨_,_,_,_,_,_,color,_⟩ := q.origin
-  rw [color]
-  exact correct.original
+  obtain ⟨shape,_,_,_,_,correct,_⟩ := Reading.introduction valid yes
+  exact ⟨q,c,r,parsed,prepared,valid,shape,yes,yes.legal,
+    (Index.verifiedIn r.view.checked.verified).2,correct.original.computed,correct.original⟩
 
 #print axioms Reading.introduction
 #print axioms Authorized.erased
-
-#print axioms graph_iff
-#print axioms read_iff
-#print axioms Witness.forward
-#print axioms Witness.legal
 #print axioms checked
 
-open ModuleClassTransitions (Inventory state outer fuelPerAction)
+open ModuleClassTransitions (Inventory state outer)
 variable {inv : Inventory q.assembly c} {i : ModuleClassHeads.Inventory q.assembly c}
 
 private theorem dispatched {s : PlanTree.Scope} {m d : Nat}
@@ -272,51 +311,56 @@ private theorem dispatched {s : PlanTree.Scope} {m d : Nat}
   · simp [specialized,authorize,found,eq,ty]
   · simp [specialized,erase,stateTy,command]
 
-private theorem run_app {fuel : Nat} {u v : Raw}
-    (prior : (run q c i fuel t).map Subtype.val = some u)
-    (head : (authorize q c i (scope c q.atom) f).isSome)
-    (step : ClassEvaluation.reduce (environment c.registration) fuel (.app (erase 1 f) u) = some v) :
-    (run q c i fuel (.app .one (stateTy q.atom) f t)).map Subtype.val = some v := by
-  obtain ⟨⟨_,ok⟩,hit,rfl⟩ := Option.map_eq_some_iff.mp prior
-  obtain ⟨_,read⟩ := Option.isSome_iff_exists.mp head
-  simp [run,read,hit,step]
+private theorem observed {apply : Nat → Raw → Option Raw}
+    (built : ModuleClassTransitions.build q c = some inv)
+    (each : ∀ p ∈ inv.samples.pairs, apply (fuelPerAction (n * inv.samples.pairs.length))
+      (state inv.d p.1) = some (state inv.d p.2)) :
+    observe q n apply = true := by
+  obtain ⟨_,data,samples⟩ := ModuleClassTransitions.build_ok built
+  apply observe_iff.mpr
+  unfold Request.keys
+  rw [Foundation.Samples.pairs_map,List.length_map,← data,← samples]
+  intro xy mem
+  obtain ⟨p,hit,rfl⟩ := List.mem_map.mp mem
+  exact each p hit
 
-private theorem evaluated_lam {t : Proof} (seen : ModuleClassHeads.inventory q.assembly c = some i)
+private theorem evaluated_lam (seen : ModuleClassHeads.inventory q.assembly c = some i)
     (pos : 0 < length t)
-    (result : (run q c i (fuelPerAction (length t)) t).map Subtype.val = some q.y) :
+    (head : (recognize q c i t).isSome)
+    (all : observe q (length t) (fun fuel x => run (environment c.registration) fuel x t)) :
     (evaluate q c (.lam .one t)).isSome := by
-  obtain ⟨⟨u,ok⟩,hit,eq⟩ := Option.map_eq_some_iff.mp result
-  change u = q.y at eq
-  subst u
-  simp [evaluate,seen,pos,hit]
+  obtain ⟨_,hit⟩ := Option.isSome_iff_exists.mp head
+  simp [evaluate,seen,pos,hit,all]
 
 private theorem evaluated_bare {m d : Nat}
     (seen : ModuleClassHeads.inventory q.assembly c = some i)
     (shape : ∃ dom b, f = specialized 0 q.atom m d dom b)
     (head : (authorize q c i (outer c) f).isSome)
-    (step : ClassEvaluation.reduce (environment c.registration) (fuelPerAction 1)
-      (.app (erase 0 f) q.x) = some q.y) :
+    (all : observe q 1 (fun fuel x =>
+      ClassEvaluation.reduce (environment c.registration) fuel (.app (erase 0 f) x))) :
     (evaluate q c f).isSome := by
   obtain ⟨dom,b,rfl⟩ := shape
   obtain ⟨_,hit⟩ := Option.isSome_iff_exists.mp head
-  unfold specialized at hit step ⊢
-  simp only [evaluate,seen,Option.bind_eq_bind,Option.bind_some,hit]
-  rw [Option.attach_eq_some _ ⟨q.y,step⟩]
-  simp
+  unfold specialized at hit all ⊢
+  simp only [evaluate,seen,Option.bind_eq_bind,Option.bind_some,hit,dif_pos all]
+  rfl
 
--- Keep fuel fixed for the whole path. The checker evaluates the
--- innermost argument first, just as the path consumes its first edge.
-private theorem run_path {u v : Nat} {js : List Nat} {n : Nat}
+-- Each path gives the same typed caller. Follow the execution order
+-- of its labels and carry the direct evaluation's budget unchanged.
+private theorem run_path {u v : Nat} {js : List Nat} {x : Raw}
     (path : PathTape.Path inv.edges u js v)
     (built : ModuleClassTransitions.build q c = some inv)
     (seen : ModuleClassHeads.inventory q.assembly c = some i)
-    (pos : 0 < n) (size : n ≤ inv.d.ctors.length)
-    (prior : (run q c i (fuelPerAction n) t).map Subtype.val = some (state inv.d u)) :
+    (pos : 0 < n) (size : n ≤ inv.horizon)
+    (known : (recognize q c i t).isSome)
+    (prior : run (environment c.registration) (fuelPerAction (n * inv.samples.pairs.length))
+      x t = some (state inv.d u)) :
     let body := js.foldl (fun x j => Proof.app .one (stateTy inv.k) (inv.head j) x) t
-    length body = length t + js.length ∧
-      (run q c i (fuelPerAction n) body).map Subtype.val = some (state inv.d v) := by
+    length body = length t + js.length ∧ (recognize q c i body).isSome ∧
+      run (environment c.registration) (fuelPerAction (n * inv.samples.pairs.length))
+        x body = some (state inv.d v) := by
   induction path generalizing t with
-  | nil => exact ⟨rfl,prior⟩
+  | nil => exact ⟨rfl,known,prior⟩
   | @cons e rest stop hit _ ih =>
     have atom := (ModuleClassTransitions.build_ok built).1
     have ready := inv.dispatch built seen hit
@@ -327,29 +371,36 @@ private theorem run_path {u v : Nat} {js : List Nat} {n : Nat}
     obtain ⟨auth,raw⟩ := dispatched (q:=q) (s:=scope c q.atom)
       (m:=e.label) (d:=inv.dict) ⟨dom,b,shape⟩ ready
     change erase 1 (inv.head e.label) = _ at raw
-    rw [← raw] at step
-    have next := run_app prior auth step
-    rw [← atom] at next
-    obtain ⟨len,done⟩ := ih next
-    exact ⟨by simpa [length,Nat.add_assoc,Nat.add_comm,Nat.add_left_comm] using len,done⟩
+    let next := Proof.app .one (stateTy inv.k) (inv.head e.label) t
+    have accepted : (recognize q c i next).isSome := by
+      obtain ⟨_,term⟩ := Option.isSome_iff_exists.mp known
+      obtain ⟨_,head⟩ := Option.isSome_iff_exists.mp auth
+      simp [next,recognize,atom,head,term]
+    have moved : run (environment c.registration) (fuelPerAction (n * inv.samples.pairs.length))
+        x next = some (state inv.d e.dst) := by
+      simp [next,run,prior,raw,step]
+    obtain ⟨len,more,done⟩ := ih accepted moved
+    exact ⟨by simpa [next,length,Nat.add_assoc,Nat.add_comm,Nat.add_left_comm] using len,more,done⟩
 
 theorem evaluates {e : Proof} {f : Raw}
     (built : ModuleClassTransitions.build q c = some inv)
     (valid : ModuleClassPath.Valid inv e f) :
     (evaluate q c e).isSome := by
-  obtain ⟨atom,data,start,stop⟩ := ModuleClassTransitions.build_ok built
-  have first : q.x = state inv.d inv.start := by rw [data,start]; rfl
-  have last : q.y = state inv.d inv.target := by rw [data,stop]; rfl
   obtain ⟨i,seen⟩ : ∃ i, ModuleClassHeads.inventory q.assembly c = some i := ⟨_,rfl⟩
-  rcases valid.forms with ⟨js,path,pos,size,rfl⟩ | ⟨edge,hit,fromEdge,toEdge,rfl⟩
-  · have prior : (run q c i (fuelPerAction js.length) (.localVar 0)).map Subtype.val =
-        some (state inv.d inv.start) := by simp [run,first]
-    obtain ⟨len,done⟩ := run_path path built seen pos size prior
+  obtain ⟨one,mem⟩ := List.exists_mem_of_ne_nil _ inv.nonempty
+  rcases valid.forms with ⟨js,paths,pos,size,rfl⟩ | ⟨j,edges,rfl⟩
+  · have check (p) (hit : p ∈ inv.samples.pairs) :=
+      run_path (paths p hit) built seen pos size (t:=.localVar 0) (x:=state inv.d p.1)
+        (by simp [recognize]) (by simp [run])
+    obtain ⟨len,auth,_⟩ := check one mem
     simp only [length,Nat.zero_add] at len
-    apply evaluated_lam seen
+    apply evaluated_lam seen _ auth
+    · rw [len]
+      exact observed built fun p h => (check p h).2.2
     · rwa [len]
-    · rwa [len,last]
-  · have ready := inv.closedDispatch built seen hit
+  · obtain ⟨edge,hit,_,_,rfl⟩ := edges one mem
+    have atom := (ModuleClassTransitions.build_ok built).1
+    have ready := inv.closedDispatch built seen hit
     obtain ⟨dom,b,shape⟩ := inv.closedShape hit
     rw [atom] at ready shape
     have form : ∃ dom b, inv.closedHead edge.label = specialized 0 q.atom edge.label inv.dict dom b :=
@@ -357,12 +408,13 @@ theorem evaluates {e : Proof} {f : Raw}
     obtain ⟨auth,raw⟩ := dispatched (q:=q) (s:=outer c) form ready
     apply evaluated_bare seen form auth
     change erase 0 (inv.closedHead edge.label) = _ at raw
-    have size : 1 ≤ inv.d.ctors.length := Nat.lt_of_le_of_lt (Nat.zero_le _) inv.first
-    have step := inv.reduce hit (Nat.zero_lt_succ 0) size
-    unfold Inventory.raw at step
-    rw [atom] at step
-    rw [raw,first,last,fromEdge,toEdge]
-    exact step
+    have same : erase 0 (inv.closedHead edge.label) = inv.raw edge.label := by
+      simpa [Inventory.raw,atom] using raw
+    apply observed built
+    intro p h
+    obtain ⟨e,used,fromEdge,toEdge,label⟩ := edges p h
+    rw [same,fromEdge,toEdge,label]
+    exact inv.reduce used (Nat.zero_lt_succ 0) inv.positive
 
 -- The submitted graph already passed the shared reader and was
 -- projected to this exact caller. Replay it without consulting a plan.

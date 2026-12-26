@@ -83,7 +83,7 @@ def framed (width : Nat) (pre : List Nat) (b : Block) (post : List Nat) : Record
 
 -- The surrounding literals leave both the gate addresses and the
 -- checked interval of binary values unchanged.
-private theorem frame_ok {full body : List Nat}
+theorem frame_ok {full body : List Nat}
     (bits : 0 < width) (fit : ∀ x ∈ pre ++ post, x < 2^width)
     (room : ∀ g ∈ b.gates, ∀ j ∈ g.reads, j < pre.length + b.slots.length)
     (binding : Record.Binds b.slots full body) (small : ∀ x ∈ body, x ≤ 1)
@@ -103,7 +103,7 @@ private theorem frame_ok {full body : List Nat}
       exact Nat.lt_of_lt_of_le (room g mem j hit) (Nat.le_add_right ..)
   exact ⟨Record.prepare_iff.mpr ⟨layout,ok⟩,Record.check_iff.mpr ⟨_,layout,ok,accepted⟩⟩
 
-private theorem frame_fixed {full cells : List Nat}
+theorem frame_fixed {full cells : List Nat}
     (binding : Record.Binds (framed width pre b post).slots full cells) :
     ∀ j k, b.slots[j]? = some (some k) → Record.values cells (pre.length+j) = k := by
   intro j k hit

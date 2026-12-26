@@ -14,7 +14,6 @@ open ModuleClassDeclarations (Certificate)
 open ModuleClassTransitions (Inventory)
 open RefineSource (Request)
 open RefineClosed (Typing TypedGraph Reading)
-open Foundation (Intro)
 open Explicit (Raw)
 
 variable {snap : Snapshot} {src : ModuleSource.Source} {q : Request src}
@@ -24,9 +23,9 @@ variable {snap : Snapshot} {src : ModuleSource.Source} {q : Request src}
 -- The accepted assignment determines a path, including its choice of
 -- bare head or lambda. Its indexed check recovers the linear domain.
 theorem RefinedEvidence.typing (evidence : RefinedEvidence q c inv e f)
-    (source : RefinedAdmissible snap src q c inv) (i : Intro) :
-    Typing q c (Foundation.goal (foundationKeys c.registration) q.color q.x q.y).1
-      (i.term (foundationKeys c.registration) q.color q.x q.y f).1 := by
+    (source : RefinedAdmissible snap src q c inv) (i : q.points.Intro) :
+    Typing q c (q.points.goal (foundationKeys c.registration) q.color).1
+      (i.term (foundationKeys c.registration) q.color f).1 := by
   obtain ⟨w,_⟩ := Option.isSome_iff_exists.mp
     (RefineClosed.evaluates source.inventoried evidence.path)
   have check := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp evidence.caller.verified).1).2
@@ -35,13 +34,13 @@ theorem RefinedEvidence.typing (evidence : RefinedEvidence q c inv e f)
   rw [evidence.path.erased]
   exact w.down.checkedErase check
 
--- All four presentations use the same payload and the same source goal.
+-- All presentation choices share one payload and one source goal.
 theorem Holds.refinement (ok : Holds snap .refined) :
     ∃ (src : ModuleSource.Source) (q : Request src) (c : Certificate q.assembly.probe)
       (inv : Inventory q.assembly c) (e : Index.Proof) (f : Raw),
       RefinedAdmissible snap src q c inv ∧ RefinedEvidence q c inv e f ∧
-      ∀ i : Intro, Typing q c (Foundation.goal (foundationKeys c.registration) q.color q.x q.y).1
-        (i.term (foundationKeys c.registration) q.color q.x q.y f).1 := by
+      ∀ i : q.points.Intro, Typing q c (q.points.goal (foundationKeys c.registration) q.color).1
+        (i.term (foundationKeys c.registration) q.color f).1 := by
   obtain ⟨src,q,c,inv,e,f,source,evidence⟩ := ok
   exact ⟨src,q,c,inv,e,f,source,evidence,evidence.typing source⟩
 
@@ -62,7 +61,7 @@ theorem Projection.typing (p : Projection dag full t words) {r : RefinedProgram 
     p.refined front
   let read : Reading r.request r.certificate := ⟨g,sites,v,f⟩
   have valid : read.Valid dag :=
-    ⟨Classes.readFoundation_iff.mpr ⟨f,expanded,package⟩,view,expanded,scope,evidence.path.erased⟩
+    ⟨Classes.readSamples_iff.mpr ⟨f,expanded,package⟩,view,expanded,scope,evidence.path.erased⟩
   obtain ⟨w,_⟩ := Option.isSome_iff_exists.mp
     (RefineClosed.evaluates source.inventoried evidence.path)
   exact ⟨read,xs,opened,valid,ready,term,arg,Reading.typing valid w.down⟩

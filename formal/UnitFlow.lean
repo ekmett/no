@@ -31,10 +31,45 @@ def emit (target base : Nat) : Nat → List Row → List Gate
     equation (target+k) aux (ids.map (base+·)) ++
       emit target base (aux+(ids.length-2)) rs
 
-private def scratch (f : Nat → Nat) (rs : List Row) :=
+-- A marginal block can reach the full gate limit with very few cells.
+-- Traverse the same rows in order without retaining one stack frame per
+-- row in the interpreter.
+private def costTR (rs : List Row) :=
+  rs.foldl (fun n r => n + (r.2.length - 2)) 0
+
+@[csimp] private theorem cost_eq : @cost = @costTR := by
+  funext rs
+  have go (xs : List Row) (n : Nat) :
+      xs.foldl (fun v r => v + (r.2.length - 2)) n = n + cost xs := by
+    induction xs generalizing n with
+    | nil => rfl
+    | cons x xs ih => simp [cost,ih,Nat.add_assoc]
+  simpa [costTR] using (go rs 0).symm
+
+private def emitTR (target base aux : Nat) (rs : List Row) :=
+  go aux rs #[] where
+  go (a : Nat) (xs : List Row) (acc : Array Gate) : List Gate :=
+    match xs with
+    | [] => acc.toList
+    | (k,ids)::rest =>
+      let gs := equation (target+k) a (ids.map (base+·))
+      go (a+(ids.length-2)) rest (acc ++ gs.toArray)
+
+@[csimp] private theorem emit_eq : @emit = @emitTR := by
+  funext target base aux rs
+  have go (xs : List Row) (a : Nat) (acc : Array Gate) :
+      emitTR.go target base a xs acc = acc.toList ++ emit target base a xs := by
+    induction xs generalizing a acc with
+    | nil => simp [emitTR.go,emit]
+    | cons x xs ih =>
+      obtain ⟨k,ids⟩ := x
+      simp [emitTR.go,emit,ih]
+  simpa [emitTR] using (go rs aux #[]).symm
+
+def scratch (f : Nat → Nat) (rs : List Row) :=
   rs.flatMap fun r => sums (r.2.map f)
 
-private def bit (j k : Nat) := if k = j then 1 else 0
+def bit (j k : Nat) := if k = j then 1 else 0
 private def vector (n j : Nat) := (List.range n).map (bit j)
 
 def encode (n : Nat) (edges : List Edge) (e : Edge) : List Nat :=
@@ -97,7 +132,7 @@ private theorem rows_eq (n keys) :
 theorem member {keys k j} : j ∈ indices keys k ↔ keys[j]? = some k := by
   simp [indices,List.mem_map,List.mem_filter,List.mk_mem_zipIdx_iff_getElem?]
 
-private theorem distinct (keys k) : (indices keys k).Nodup := by
+theorem distinct (keys k) : (indices keys k).Nodup := by
   apply List.Nodup.sublist (List.Sublist.map _ List.filter_sublist)
   rw [List.zipIdx_map_snd]
   exact List.nodup_range' ..
@@ -118,10 +153,10 @@ private theorem locate (nd : edges.Nodup) :
         simp [miss]
     · cases j <;> simp [List.idxOf_cons,beq_eq_false_iff_ne.mpr same,same,Ne.symm same,ih rest]
 
-private theorem scratch_length (f rs) : (scratch f rs).length = cost rs := by
+theorem scratch_length (f rs) : (scratch f rs).length = cost rs := by
   simp [scratch,cost,List.length_flatMap,sums_length]
 
-private theorem emit_iff (v : Values) (t base aux rs) :
+theorem emit_iff (v : Values) (t base aux rs) :
     Accept (emit t base aux rs) v ↔
       (∀ r ∈ rs, (r.2.map fun k => v (base+k)).sum = v (t+r.1)) ∧
       Compare.Stores v aux (scratch (fun k => v (base+k)) rs) := by
@@ -134,7 +169,7 @@ private theorem emit_iff (v : Values) (t base aux rs) :
       List.map_map,Function.comp_def]
     exact and_and_and_comm
 
-private theorem bit_sum (xs : List Nat) (nd : xs.Nodup) :
+theorem bit_sum (xs : List Nat) (nd : xs.Nodup) :
     (xs.map (bit j)).sum = if j ∈ xs then 1 else 0 := by
   induction xs with
   | nil => simp
@@ -372,7 +407,7 @@ theorem banks (pass : build n edges input i = some b) :
 #print axioms minimum_degree
 #print axioms banks
 
-private theorem emit_inside {rs : List Row} {base t aux lo hi : Nat}
+theorem emit_inside {rs : List Row} {base t aux lo hi : Nat}
     (start : lo ≤ aux) (room : aux + cost rs ≤ hi)
     (targets : ∀ r ∈ rs, lo ≤ t+r.1 ∧ t+r.1 < hi)
     (cells : ∀ r ∈ rs, ∀ j ∈ r.2, lo ≤ base+j ∧ base+j < hi) :

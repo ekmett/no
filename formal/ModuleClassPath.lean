@@ -1,10 +1,10 @@
 import ModuleClassPlan
 import ModuleClassTransitions
-import PathTape
+import SyncPath
 
 /- Bounded composition of authorized linear class operations. The tape
-   selects labels in evaluation order, starting at the input constructor.
-   The exposed LF function is read directly from the typed proof. -/
+   selects one list of labels in evaluation order. Every requested
+   observation follows that same list from its own input constructor. -/
 namespace No.ModuleClassPath
 set_option autoImplicit false
 open EventText (objectKey Form)
@@ -141,35 +141,47 @@ private theorem compute (h : PathTape.Path inv.edges src xs dst) (x t : Raw)
     rw [instantiate,fixed]
     exact .trans (.app .refl first) (inv.step edge)
 
+abbrev Paths (inv : Inventory a c) (js : List Nat) :=
+  ∀ p ∈ inv.samples.pairs, PathTape.Path inv.edges p.1 js p.2
+
+-- Typing and reconstruction use only the labels. Nonemptiness of
+-- the sample tree justifies each of them against a registered edge.
+-- The forward computation below still checks every observation.
+private theorem witnessed (h : Paths inv xs) : ∃ i j, PathTape.Path inv.edges i xs j := by
+  obtain ⟨p,mem⟩ := List.exists_mem_of_ne_nil _ inv.nonempty
+  exact ⟨_,_,h p mem⟩
+
 -- The supplied typed caller determines the erased function, and the
 -- path recovers precisely the same sequence of specialized calls.
 structure Valid (inv : Inventory a c) (e : Proof) (f : Raw) : Prop where
   legal : Legal a c 0 true e
   erased : f = erase 0 e
   closed : Scoped 0 f
-  forward : Forward (environment c.registration)
-    (.app f (state inv.d inv.start)) (state inv.d inv.target)
-  path : ∃ js short, PathTape.Path inv.edges inv.start js inv.target ∧
-    js ≠ [] ∧ js.length ≤ inv.d.ctors.length ∧ (short = true → js.length = 1) ∧
+  forward : ∀ p ∈ inv.samples.pairs, Forward (environment c.registration)
+    (.app f (state inv.d p.1)) (state inv.d p.2)
+  path : ∃ js short, Paths inv js ∧
+    js ≠ [] ∧ js.length ≤ inv.horizon ∧ (short = true → js.length = 1) ∧
     e = typed inv js short ∧ f = raw inv js short
 
-private theorem wrapped (h : PathTape.Path inv.edges inv.start xs inv.target)
-    (nonempty : xs ≠ []) (size : xs.length ≤ inv.d.ctors.length) :
+private theorem wrapped (h : Paths inv xs)
+    (nonempty : xs ≠ []) (size : xs.length ≤ inv.horizon) :
     PlanTree.Complete (outer c) (normal c.target) (typed inv xs) ∧
     Valid inv (typed inv xs) (erase 0 (typed inv xs)) ∧
     labels inv (typed inv xs) = some xs := by
+  obtain ⟨_,_,path⟩ := witnessed h
   have input : PlanTree.Complete (scope c inv.k) (stateTy inv.k) (.localVar 0) :=
     (PlanTree.port (s:=scope c inv.k) (j:=0) (a:=stateTy inv.k) rfl).1
-  obtain ⟨checked,legal⟩ := valid h _ input (.bound (by decide))
+  obtain ⟨checked,legal⟩ := valid path _ input (.bound (by decide))
   have active : (false || !xs.isEmpty) = true := by simp [nonempty]
   rw [active] at legal
-  obtain ⟨erased,back⟩ := syntax_ok h (.localVar 0)
+  obtain ⟨erased,back⟩ := syntax_ok path (.localVar 0)
   have eq : erase 0 (typed inv xs) = raw inv xs := congrArg Raw.lam erased
   refine ⟨?_,⟨.lam legal,rfl,eq.symm ▸ closed inv xs,?_,xs,false,h,nonempty,size,by simp,rfl,eq⟩,?_⟩
   · rw [inv.goal]
     exact PlanTree.closeObject checked
-  · rw [eq]
-    exact .trans .beta (compute h _ (.var 0) .refl)
+  · intro p mem
+    rw [eq]
+    exact .trans .beta (compute (h p mem) _ (.var 0) .refl)
   · simp [typed,labels,back,peel]
 
 private theorem singleton (h : PathTape.Path inv.edges src xs dst) (one : xs.length = 1) :
@@ -182,15 +194,25 @@ private theorem singleton (h : PathTape.Path inv.edges src xs dst) (one : xs.len
     have last (i j : Nat) (p : PathTape.Path inv.edges i [] j) : j = i := by cases p; rfl
     exact ⟨e,mem,rfl,rfl,last _ _ tail⟩
 
+-- A bare specialization fixes one label even when its edge varies
+-- with the input. The dictionary and carrier are fixed by inv.
+theorem single_edges {j : Nat} (h : Paths inv [j]) :
+    ∀ p ∈ inv.samples.pairs, ∃ edge ∈ inv.edges,
+      p.1 = edge.src ∧ p.2 = edge.dst ∧ j = edge.label := by
+  intro p mem
+  obtain ⟨edge,hit,eq,x,y⟩ := singleton (h p mem) rfl
+  exact ⟨edge,hit,x,y,(List.cons.inj eq).1⟩
+
 -- Expose both submitted forms in execution order, retaining the
 -- actual typed heads and the full path length for the direct checker.
 theorem Valid.forms {e : Proof} {f : Raw} (ok : Valid inv e f) :
-    (∃ js, PathTape.Path inv.edges inv.start js inv.target ∧
-      0 < js.length ∧ js.length ≤ inv.d.ctors.length ∧
+    (∃ js, Paths inv js ∧
+      0 < js.length ∧ js.length ≤ inv.horizon ∧
       e = .lam .one (js.foldl (fun t j => .app .one (stateTy inv.k) (inv.head j) t)
         (.localVar 0))) ∨
-    ∃ edge ∈ inv.edges, inv.start = edge.src ∧ inv.target = edge.dst ∧
-      e = inv.closedHead edge.label := by
+    ∃ j, (∀ p ∈ inv.samples.pairs, ∃ edge ∈ inv.edges,
+      p.1 = edge.src ∧ p.2 = edge.dst ∧ j = edge.label) ∧
+      e = inv.closedHead j := by
   obtain ⟨js,short,path,nonempty,size,one,rfl,_⟩ := ok.path
   cases short with
   | false =>
@@ -201,25 +223,26 @@ theorem Valid.forms {e : Proof} {f : Raw} (ok : Valid inv e f) :
       | cons j ys ih => exact ih _
     exact .inl ⟨js,path,List.length_pos_iff.mpr nonempty,size,congrArg (Proof.lam .one) (fold js _)⟩
   | true =>
-    obtain ⟨edge,mem,rfl,start,stop⟩ := singleton path (one rfl)
-    exact .inr ⟨edge,mem,start,stop,rfl⟩
+    obtain ⟨j,rfl⟩ := List.length_eq_one_iff.mp (one rfl)
+    exact .inr ⟨j,single_edges path,rfl⟩
 
 #print axioms Valid.forms
 
-theorem realize (h : PathTape.Path inv.edges inv.start xs inv.target)
-    (nonempty : xs ≠ []) (size : xs.length ≤ inv.d.ctors.length)
+theorem realize (h : Paths inv xs)
+    (nonempty : xs ≠ []) (size : xs.length ≤ inv.horizon)
     (short : Bool) (allowed : short = true → xs.length = 1) :
     PlanTree.Complete (outer c) (normal c.target) (typed inv xs short) ∧
     Valid inv (typed inv xs short) (erase 0 (typed inv xs short)) ∧
     erase 0 (typed inv xs short) = raw inv xs short ∧
     decode inv (typed inv xs short) = some (xs,short) := by
+  obtain ⟨_,_,path⟩ := witnessed h
   cases short with
   | false =>
     obtain ⟨checked,valid,back⟩ := wrapped h nonempty size
-    exact ⟨checked,valid,congrArg Raw.lam (syntax_ok h (.localVar 0)).1,
+    exact ⟨checked,valid,congrArg Raw.lam (syntax_ok path (.localVar 0)).1,
       congrArg (Option.map (·,false)) back⟩
   | true =>
-    obtain ⟨e,mem,rfl,start,stop⟩ := singleton h (allowed rfl)
+    obtain ⟨e,mem,rfl,_,_⟩ := singleton path (allowed rfl)
     obtain ⟨dom,b,shape⟩ := inv.closedShape mem
     have erased : erase 0 (inv.closedHead e.label) = inv.raw e.label := by
       simp [shape,stateTy,erase,Inventory.raw,ModuleClassTransitions.command]
@@ -229,11 +252,23 @@ theorem realize (h : PathTape.Path inv.edges inv.start xs inv.target)
     · change Scoped 0 (erase 0 (inv.closedHead e.label))
       rw [erased]
       cases eq : inv.k <;> simp [Scoped,Inventory.raw,ModuleClassTransitions.command,eq,Form.dataRaw,refs]
-    · change Forward _ (.app (erase 0 (inv.closedHead e.label)) _) _
-      rw [erased,start,stop]
-      exact inv.step mem
+    · intro p hit
+      obtain ⟨edge,member,start,stop,label⟩ := single_edges h p hit
+      change Forward _ (.app (erase 0 (inv.closedHead e.label)) _) _
+      rw [erased,start,stop,label]
+      exact inv.step member
     · change decode inv (inv.closedHead e.label) = _
       simp [shape,decode]
+
+-- Recover the sequence and the form bit directly from a checked
+-- caller. Both are independent of the observation at which it is run.
+theorem Valid.recovered {e : Proof} {f : Raw} (ok : Valid inv e f) :
+    ∃ js short, decode inv e = some (js,short) ∧ Paths inv js ∧ js ≠ [] ∧
+      js.length ≤ inv.horizon ∧ f = raw inv js short := by
+  obtain ⟨js,short,path,ne,bound,one,rfl,expr⟩ := ok.path
+  exact ⟨js,short,(realize path ne bound short one).2.2.2,path,ne,bound,expr⟩
+
+#print axioms Valid.recovered
 
 structure Program (a : Assembly) (c : Certificate a.probe) (inv : Inventory a c)
     extends ModuleClassPlan.Program a c where
@@ -297,8 +332,8 @@ theorem decode_exact {e : Proof} {short : Bool} (ok : decode inv e = some (xs,sh
 
 private def assemble (inv : Inventory a c) (b : PathTape.FormBlock)
     (read : ∀ {v}, PlanTree.Pinned v 0 b.slots → Accept b.gates v →
-      PathTape.Path inv.edges inv.start (b.choices v) inv.target ∧
-      b.choices v ≠ [] ∧ (b.choices v).length ≤ inv.d.ctors.length ∧
+      Paths inv (b.choices v) ∧
+      b.choices v ≠ [] ∧ (b.choices v).length ≤ inv.horizon ∧
       (b.short v = true → (b.choices v).length = 1) ∧
       b.formInputs (b.short v) (b.choices v) = some (PermutationTape.payload v 0 b.slots))
     (fits : (c.declarations.map normal).all (Ty.fits 0) && (normal c.target).fits 0) :
@@ -318,17 +353,29 @@ private def assemble (inv : Inventory a c) (b : PathTape.FormBlock)
     exact (realize path nonempty bound _ shape).2.1
   ⟨⟨q,rfl,rfl,rfl,fun pins ok => (good pins ok).legal⟩,good⟩
 
+-- The singleton reader has precisely the previous form block, with
+-- the same inputs, gates and addresses for both caller spellings.
+theorem single_form {x y : Nat} (one : inv.samples = .leaf x y) :
+    SyncPath.buildForm inv.d.ctors.length inv.horizon inv.samples.pairs inv.edges inv.labels 0 =
+      PathTape.buildForm inv.d.ctors.length x y inv.edges 0 := by
+  rw [inv.single_horizon one,one]
+  exact SyncPath.singleton inv.states
+
+#print axioms single_form
+
 def compile (a : Assembly) (c : Certificate a.probe) (inv : Inventory a c) :
     Option (Program a c inv) := do
-  let ⟨b,built⟩ ← (PathTape.buildForm inv.d.ctors.length inv.start inv.target inv.edges 0).attach
+  let ⟨b,built⟩ ← (SyncPath.buildForm inv.d.ctors.length inv.horizon
+    inv.samples.pairs inv.edges inv.labels 0).attach
   if fits : (c.declarations.map normal).all (Ty.fits 0) && (normal c.target).fits 0 then
-    return assemble inv b (fun pins ok => PathTape.soundForm built pins ok) fits
+    return assemble inv b (fun pins ok => SyncPath.soundForm built pins ok) fits
   failure
 
 #print axioms compile
 
 theorem compile_ok {p : Program a c inv} (built : compile a c inv = some p) :
-    ∃ b, PathTape.buildForm inv.d.ctors.length inv.start inv.target inv.edges 0 = some b ∧
+    ∃ b, SyncPath.buildForm inv.d.ctors.length inv.horizon
+        inv.samples.pairs inv.edges inv.labels 0 = some b ∧
       p.q.tree.slots = b.slots ∧ p.q.tree.gates = b.gates ∧
       ∀ v, p.q.evidence v = typed inv (b.choices v) (b.short v) := by
   unfold compile at built
@@ -343,8 +390,8 @@ theorem compile_ok {p : Program a c inv} (built : compile a c inv = some p) :
 -- Each admitted path has a canonical binary assignment. The public
 -- source suffix can be placed after this block without changing it.
 theorem complete {p : Program a c inv} (built : compile a c inv = some p)
-    (path : PathTape.Path inv.edges inv.start xs inv.target)
-    (nonempty : xs ≠ []) (size : xs.length ≤ inv.d.ctors.length)
+    (path : Paths inv xs)
+    (nonempty : xs ≠ []) (size : xs.length ≤ inv.horizon)
     (short : Bool) (allowed : short = true → xs.length = 1) :
     ∃ words cells, p.q.tree.inputs (typed inv xs short) = some words ∧
       Record.Binds p.q.tree.slots words cells ∧ (∀ x ∈ cells, x ≤ 1) ∧
@@ -356,7 +403,7 @@ theorem complete {p : Program a c inv} (built : compile a c inv = some p)
   split at eq <;> try contradiction
   cases eq
   obtain ⟨words,cells,input,bound,small,present⟩ :=
-    PathTape.completeForm_bits hit path nonempty size short allowed
+    SyncPath.completeForm_bits hit path nonempty size short allowed
   obtain ⟨_,_,eq,read⟩ := realize path nonempty size short allowed
   refine ⟨words,cells,?_,bound,small,?_⟩
   · simp [assemble,read,input]
@@ -374,10 +421,10 @@ theorem complete {p : Program a c inv} (built : compile a c inv = some p)
 -- A closed head and its explicit one-argument lambda traverse the same
 -- edge, yet the decoder must reconstruct different supplied terms.
 theorem distinct {p : Program a c inv} (built : compile a c inv = some p)
-    {j : Nat} (path : PathTape.Path inv.edges inv.start [j] inv.target) :
+    {j : Nat} (path : Paths inv [j]) :
     ∃ bare wrapped, p.q.tree.inputs (typed inv [j] true) = some bare ∧
       p.q.tree.inputs (typed inv [j] false) = some wrapped ∧ bare ≠ wrapped := by
-  have bound : [j].length ≤ inv.d.ctors.length := Nat.zero_lt_of_lt inv.first
+  have bound : [j].length ≤ inv.horizon := inv.positive
   obtain ⟨l,xs,left,leftBound,_,readLeft⟩ := complete built path (by simp) bound true (by simp)
   obtain ⟨r,ys,right,rightBound,_,readRight⟩ := complete built path (by simp) bound false (by simp)
   refine ⟨l,r,left,right,?_⟩

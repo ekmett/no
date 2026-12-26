@@ -404,4 +404,47 @@ twice : {0 a : type, w d : action a}. a -o a = a d x => step (step x)
     shorter = inline_body("\n".join(rows) + "\n", "")
     verify(target, shorter, accept=False)
 
+    # One caller must meet every comparison, including repeats in a
+    # nested pair. Each leaf may independently use refl or an identity.
+    left = "eq color (f red) amber"
+    right = "eq color (f amber) green"
+    checks = f"(f => {left} & ({right} & {left}))"
+    observed = action + f"%synth use : refine (color -o color) {checks}\n"
+    packed = f"pack (color -o color) {checks}"
+    for intro in (packed, "b k => k"):
+        for witness in ("<refl color amber, <p x => x, refl color amber>>",
+                        "<p x => x, <refl color green, p x => x>>"):
+            mixed = compile_graph(observed, f"{intro} twice {witness}")
+            verify(observed, mixed, literate=True)
+    verify(observed.replace(f"{left} & ({right} & {left})", f"({left} & {right}) & {left}"),
+           mixed, accept=False)
+
+    # The first and last comparisons still hold after this edit. Retain
+    # the revised dictionary in the DAG to isolate the middle comparison.
+    rows = mixed.splitlines()[1:]
+    red, green, amber = [next(i for i, row in enumerate(rows) if row.startswith(f"const {name} "))
+                         for name in ("red", "green", "amber")]
+    assert rows.count(f"pair {amber} {red}") == 1
+    changed = mixed.replace(f"pair {amber} {red}\n", f"pair {amber} {green}\n")
+    verify(observed.replace("amber => red", "amber => green"), changed, accept=False)
+
+    # Duplicates count toward the joint reduction allowance, even when
+    # DAG sharing leaves a small proof. The same 128 leaves fit for twice.
+    claim, evidence = left, "p x => x"
+    for _ in range(7):
+        claim, evidence = f"({claim} & {claim})", f"<{evidence}, {evidence}>"
+    repeated = action + f"%synth use : refine (color -o color) (f => {claim})\n"
+    compile_graph(repeated, f"b k => k twice {evidence}")
+    body = "step (" * 131 + "x" + ")" * 131
+    proof.write_text(f"use = b k => k (x => {body}) {evidence}\n")
+    graph.write_text(run(checker, "--compile-proof", proof, source))
+    run(checker, "--verify-proof", graph, source)
+    run(lean, "--verify-closed", source, graph, accept=False)
+
+    # A longer supplied path is outside the planner but fits the direct
+    # checker's joint reduction allowance.
+    body = "step (" * 29 + "x" + ")" * 29
+    compile_graph(observed, f"b k => k (x => {body}) <p x => x, <q y => y, r z => z>>")
+    run(lean, "--spine-values", graph, source, accept=False)
+
 print("Closed classes passed method order, implicit evidence and instance replay checks")

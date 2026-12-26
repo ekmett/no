@@ -519,10 +519,17 @@ private theorem scope_formed {s : Eliminators.Signature} {x : Raw} {c : Kernel.C
     · exact dom i left
     exact Nat.lt_of_succ_lt_succ (body _ ((refs_step ..).mp right))
 
+private theorem scope_small {s : Eliminators.Signature} {t : Raw}
+    (ok : s.Small t) : Scoped s.locals.length t := by
+  induction ok with
+  | formed formed => exact scope_formed formed
+  | both _ _ left right => simpa [Scoped,refs,or_imp,forall_and] using And.intro left right
+
 theorem Has.closed_at (typed : Has σ t a u) : Scoped σ.locals.length t := by
   induction typed with
   | spine ok => exact (scope_spine ..).2 _ _ ok
   | productArg _ formed fn => exact scope_app fn (scope_formed formed)
+  | familyArg _ _ body fn => exact scope_app fn (scope_lam (scope_small body))
   | lam _ ih => exact scope_lam ih
   | app _ _ l r => exact scope_app l r
   | project _ ih | convert _ _ ih => exact ih

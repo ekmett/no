@@ -2599,4 +2599,76 @@ with tempfile.TemporaryDirectory() as tmp:
     wrong = binding.rsplit(" ", 1)[0] + f" {body + 4}"
     reject_graph("\n".join([header, *prefix, wrong, ""]))
 
+    # These actions can return either of the first two states from any
+    # input. Every nonempty composition is constant, so no shared
+    # function can restore lowered and raised simultaneously.
+    source = root / "bounds.no"
+    states = ("lowered", "raised", "ajar")
+    prefix = """%use foundation
+%data gate : type where
+  lowered : gate
+  raised : gate
+  ajar : gate
+%class position a where
+  down : a -o a
+  up : a -o a
+%instance position gate where
+"""
+    for op, target in zip(("down", "up"), states):
+        prefix += f"  {op} x = case x of\n"
+        prefix += "".join(f"    {state} => {target}\n" for state in states)
+
+    def ask(a, b):
+        test = f"f => eq gate (f lowered) {a} & eq gate (f raised) {b}"
+        plan_for(prefix + f"%synth bounds : refine (gate -o gate) ({test})\n")
+        return test
+
+    def constant(op, target):
+        test = ask(target, target)
+        results = []
+        for inner in ("x", "(down x)", "(up x)"):
+            term_text = (f"pack (gate -o gate) ({test}) (x => {op} {inner}) "
+                         f"<refl gate {target}, refl gate {target}>")
+            _, values = encode(term_text, "bounds")
+            results.append(values)
+        return results
+
+    low = constant("down", "lowered")
+    high = constant("up", "raised")
+
+    def cross(left, right):
+        # Each input's flow begins with its public initial-state pins.
+        # Locate the two blocks from those pins, without fixing a width.
+        layout = [row.split()[0] for row in plan.read_text().splitlines()
+                  if row.startswith(("k ", "v"))]
+        first = layout.index("v")
+        split = layout.index("k", first)
+        second = layout.index("v", split)
+        width = split - first
+        a, b = left.split(), right.split()
+        candidate = " ".join(a[:1 + width] + b[1 + width:]) + "\n"
+        assert candidate not in (left, right)
+
+        # Each lane separately satisfies all its arithmetic. Only
+        # constraints reaching the shared part of the tape may fail.
+        cells, _, rows = cells_and_rows(candidate)
+        for op, *args in rows:
+            if op in ("eq", "add") and max(map(int, args)) < second + width:
+                values = [cells[int(i)] for i in args]
+                assert sum(values[:-1]) == values[-1]
+        refute(candidate)
+
+    for left, right, x, y in ((low, high, "lowered", "raised"),
+                              (high, low, "raised", "lowered")):
+        ask(x, y)
+        for single in left + right:
+            refute(single)
+        for a, b in product(left, right):
+            cross(a, b)
+
+    # Same length, same final action, different first actions.
+    ask("lowered", "lowered")
+    cross(low[1], low[2])
+    cross(low[2], low[1])
+
 print("Application proofs: routing, projections, grades, additive usage and bounded plans")

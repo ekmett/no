@@ -1,5 +1,5 @@
 import FlowAdmission
-import ModuleClassLimits
+import SyncWidth
 import GoldModulesProducer
 
 /- Admission of actual, successfully compiled class refinements. The size
@@ -18,14 +18,15 @@ include hit
 theorem refined_sizes :
     Compare.supported t.tape = true ∧ ProtectedSetup.Limits t.tape := by
   obtain ⟨_,built,_,gates,width⟩ := framed t r hit
-  have kind : Simple t.tape.gates := by rw [gates]; exact PathTape.simpleForm built
+  obtain ⟨_,_,shape,_⟩ := SyncPath.geometry r.inventory built
+  have kind : Simple t.tape.gates := by rw [gates]; exact shape.simple
   have ok := supported kind (by rw [← t.rendered]; exact t.decoded)
   exact ⟨ok,limits ok width⟩
 
 theorem refined_bits :
     RetainedBound.bits (Compare.compile t.tape) (CompareWidths.profile t.tape) ≤ 253 := by
   obtain ⟨b,built,slots,gates,_⟩ := framed t r hit
-  obtain ⟨D,depth,outgoing,incoming,small⟩ := r.inventory.depth built
+  obtain ⟨B,D,shape,small⟩ := SyncPath.geometry r.inventory built
   have slot (j) (h : j < b.slots.length) : t.tape.slots[j]? = b.slots[j]? := by
     rw [slots,List.append_assoc,List.getElem?_append_left h]
   have closed : Closed b.gates (honest t.tape) (free t.tape) := by
@@ -33,19 +34,19 @@ theorem refined_bits :
     exact honest_closed _
   have fixed (j k) (hx : b.slots[j]? = some (some k)) : honest t.tape j ≤ 1 :=
     honest_pin ((slot j (List.getElem?_eq_some_iff.mp hx).choose).trans hx)
-      (PathTape.pinsForm built j k hx)
+      (shape.pins j k hx)
   have room (j) (hx : b.slots[j]? = some none) : free t.tape j :=
     (slot j (List.getElem?_eq_some_iff.mp hx).choose).trans hx
-  have bound := PathTape.spanForm built depth outgoing incoming closed fixed room
-  have kind : Simple t.tape.gates := by rw [gates]; exact PathTape.simpleForm built
+  obtain ⟨bound,drive⟩ := shape.bounds closed fixed room
+  have kind : Simple t.tape.gates := by rw [gates]; exact shape.simple
   refine Nat.le_trans (retained_bits (depth := D) kind
     (isolated (p := t.tape) built gates) ?_ ?_ bound ?_) small
   · simp [slots]
   · intro j k hj hx
-    exact PathTape.pinsForm built j k ((slot j hj).symm.trans hx)
+    exact shape.pins j k ((slot j hj).symm.trans hx)
   · intro prices orig
     rw [gates] at orig ⊢
-    exact PathTape.drivenForm built depth outgoing incoming bound orig
+    exact drive prices orig
 
 theorem refined_cap : GoldTrial.cap t.tape = 0 := zero_cap (refined_bits t r hit)
 

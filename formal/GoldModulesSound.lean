@@ -1,7 +1,7 @@
 import GoldModules
 import GoldSpineSound
 import ModuleDefinitionValidity
-import FoundationClass
+import FoundationSamplesSound
 
 /- The source determines the kind of claim before proof input begins.
    Definitions and classes justify all their declarations. A class
@@ -116,7 +116,7 @@ open ModuleApplications (RefinedProgram)
 open RefineSource (Request)
 open ModuleClassTransitions (Inventory)
 
--- The request keeps the written predicate and its three resolutions.
+-- The request keeps the written predicate and all of its resolutions.
 -- Only the goal is lowered for class checking. In particular the direct
 -- imports authorizing anonymous instances belong to the original entry.
 structure RefinedAdmissible (snap : Snapshot) (src : ModuleSource.Source)
@@ -130,7 +130,7 @@ structure RefinedAdmissible (snap : Snapshot) (src : ModuleSource.Source)
   inventoried : ModuleClassTransitions.build q c = some inv
   visible : ∀ x ∈ q.assembly.visible, ModuleClassAssembly.Visible q.caller x
   imports : q.assembly.imports = src.entry.imports
-  endpoints : inv.k = q.atom ∧ inv.d = q.data ∧ inv.start = q.input ∧ inv.target = q.output
+  endpoints : inv.k = q.atom ∧ inv.d = q.data ∧ inv.samples = q.samples
 
 private theorem refined_admissible {src : ModuleSource.Source}
     (resolved : ModuleSnapshot.resolve snap = some src) (r : RefinedProgram snap src) :
@@ -139,25 +139,35 @@ private theorem refined_admissible {src : ModuleSource.Source}
     r.inventoried,ModuleClassAssembly.assembled r.request.assembled,
     (ModuleClassAssembly.imports r.request.assembled).trans r.request.imports,r.endpoints⟩
 
--- The specialization uses the two original constructor slots. Adding
--- the generated dictionary definitions does not move either endpoint.
+-- Every observation retains its own two source names and constructor
+-- positions. Installing the dictionary definitions preserves these slots.
 theorem RefinedAdmissible.binding {src : ModuleSource.Source} {q : Request src}
     {c : Certificate q.assembly.probe} {inv : Inventory q.assembly c}
     (source : RefinedAdmissible snap src q c inv) :
     let h := c.registration.header
     h.name = q.claim.name ∧ h.target.dataRaw = Foundation.action q.color ∧
-    h.objects[inv.d.first + inv.start]? = some (q.start,.atom q.atom) ∧
-    h.objects[inv.d.first + inv.target]? = some (q.finish,.atom q.atom) := by
-  obtain ⟨_,_,_,_,first,last,_,action⟩ := q.origin
+    q.claim.predicate.leaves.length = inv.samples.pairs.length ∧
+    ∀ z ∈ q.claim.predicate.leaves.zip inv.samples.pairs, ∃ t x y a b,
+      z.1 = RefineSource.equation q.claim.binder t x y ∧
+      ModuleAssembly.Allowed q.state.exports src.entry t q.data.name ∧
+      ModuleAssembly.Allowed q.state.exports src.entry x a ∧
+      ModuleAssembly.Allowed q.state.exports src.entry y b ∧
+      ModuleClassAssembly.Visible q.caller a ∧ ModuleClassAssembly.Visible q.caller b ∧
+      h.objects[inv.d.first + z.2.1]? = some (a,.atom q.atom) ∧
+      h.objects[inv.d.first + z.2.2]? = some (b,.atom q.atom) := by
   obtain ⟨_,_,_,installed⟩ := c.ordered
-  obtain ⟨_,data,start,finish⟩ := source.endpoints
+  obtain ⟨_,data,samples⟩ := source.endpoints
   have slot {i : Nat} {value : String × Form} (hit : q.assembly.probe.header.objects[i]? = some value) :
       c.registration.header.objects[i]? = some value := by
     simp only [installed.entries,List.append_assoc]
     rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hit).choose,hit]
   dsimp only
-  rw [installed.goal.1,installed.goal.2,data,start,finish]
-  exact ⟨q.goalName,action,slot first,slot last⟩
+  rw [installed.goal.1,installed.goal.2,data,samples]
+  obtain ⟨_,_,len,placed⟩ := q.origin
+  refine ⟨q.goalName,q.action_eq,len,?_⟩
+  intro z hit
+  obtain ⟨t,x,y,a,b,eq,_,ty,left,right,visA,visB,first,last⟩ := placed z hit
+  exact ⟨t,x,y,a,b,eq,ty,left,right,visA,visB,slot first,slot last⟩
 
 -- Every edge usable by the path has a source declaration and a direct
 -- provider, even when the name of the dictionary itself is private.
@@ -321,18 +331,18 @@ theorem ClassAdmissible.dispatch {src : ModuleSource.Source} {a : ModuleClassAss
     source.visible _ visible,provider,ModuleClassAssembly.provided source.assembled p
       (List.mem_of_getElem? provider),direct,found,method,dict⟩
 
--- The quantity-checked caller and the raw LF function are recovered
--- from the same path. Its computation discharges the refinement at the
--- exact constructor arguments selected by the original source.
+-- One path supplies one function. Every observation in the source
+-- predicate constrains a call of that very function.
 structure RefinedEvidence {src : ModuleSource.Source} (q : Request src)
     (c : Certificate q.assembly.probe) (inv : Inventory q.assembly c)
     (e : Index.Proof) (f : Explicit.Raw) : Prop where
   caller : ClassEvidence q.assembly c e
   goal : Index.normal c.target = .arr .one (.base (.atom q.atom)) (.base (.atom q.atom))
   path : ModuleClassPath.Valid inv e f
-  computed : Eliminators.Forward (ClassEvaluation.environment c.registration) (.app f q.x) q.y
-  realizes : Foundation.Realizes (Classes.foundationKeys c.registration)
-    (ClassEvaluation.environment c.registration) q.color q.x q.y f
+  computed : ∀ xy ∈ q.keys.pairs, Eliminators.Forward (ClassEvaluation.environment c.registration)
+    (.app f (.atom xy.1)) (.atom xy.2)
+  realizes : Foundation.Samples.Realizes q.keys (Classes.foundationKeys c.registration)
+    (ClassEvaluation.environment c.registration) q.data.family.id f
 
 theorem refined_evidence {src : ModuleSource.Source} (r : RefinedProgram snap src)
     {frame : String} {words xs : List Nat}
@@ -342,54 +352,64 @@ theorem refined_evidence {src : ModuleSource.Source} (r : RefinedProgram snap sr
       (r.typed.rawF (Record.values xs)) := by
   have caller := class_evidence r.typed.toProgram ready checked
   have path := r.typed.replay ready checked
-  obtain ⟨atom,data,start,finish⟩ := r.endpoints
+  obtain ⟨atom,data,samples⟩ := r.endpoints
   have goal := r.inventory.goal
   rw [atom] at goal
   have step := path.forward
-  rw [data,start,finish] at step
-  refine ⟨caller,goal,path,step,?_⟩
-  obtain ⟨_,_,_,_,_,_,color,_⟩ := r.request.origin
-  rw [color]
-  exact Foundation.observable path.closed step
+  rw [data,samples] at step
+  have computed : ∀ xy ∈ r.request.keys.pairs,
+      Eliminators.Forward (ClassEvaluation.environment r.certificate.registration)
+        (.app (r.typed.rawF (Record.values xs)) (.atom xy.1)) (.atom xy.2) := by
+    intro xy hit
+    rw [Request.keys,Foundation.Samples.pairs_map] at hit
+    obtain ⟨p,seen,rfl⟩ := List.mem_map.mp hit
+    exact step p seen
+  exact ⟨caller,goal,path,computed,Foundation.Samples.observable _ path.closed computed⟩
 
--- Both introductions use the checked caller at its original linear type.
--- The erased equality argument cannot change the caller's resource use.
+-- The live function is shared. Each erased leaf may independently
+-- use reflexivity or its expansion, following the written grouping.
 def Introduces {src : ModuleSource.Source} (q : Request src)
-    (c : Certificate q.assembly.probe) (i : Foundation.Intro) (e : Index.Proof)
+    (c : Certificate q.assembly.probe) (i : q.points.Intro) (e : Index.Proof)
     (f : Explicit.Raw) : Prop :=
   let k := Classes.foundationKeys c.registration
-  Foundation.CorrectIntro i k (ClassEvaluation.environment c.registration) q.data.family.id
-    (objectKey (q.data.first + q.input)) (objectKey (q.data.first + q.output)) f ∧
+  Foundation.Samples.CorrectIntro (s := q.keys) i k (ClassEvaluation.environment c.registration)
+    q.data.family.id f ∧
     Usage.run (i.flow k (e.flow (Index.signature (c.declarations.map Index.normal)))) [] = some []
 
 theorem RefinedEvidence.intro {src : ModuleSource.Source} {q : Request src}
     {c : Certificate q.assembly.probe} {inv : Inventory q.assembly c} {e f}
-    (witness : RefinedEvidence q c inv e f) (i : Foundation.Intro) :
+    (witness : RefinedEvidence q c inv e f) (i : q.points.Intro) :
     Introduces q c i e f := by
-  have valid := witness.realizes
-  obtain ⟨_,_,_,_,_,_,color,_⟩ := q.origin
-  rw [color] at valid
-  unfold Request.x Request.y at valid
-  have intro := valid.intro i
-  exact ⟨intro,(congrFun (i.usage _ _ witness.caller.usage) []).trans witness.caller.usage⟩
+  have intro := witness.realizes.intro i
+  exact ⟨intro,(congrFun (intro.usage _ witness.caller.usage) []).trans witness.caller.usage⟩
 
--- Read the path in evaluation order, directly between the ordinals
--- resolved from the predicate. The same labels and choice of bare
--- or lambda form give both the typed and raw terms.
+theorem RefinedEvidence.observed {src : ModuleSource.Source} {q : Request src}
+    {c : Certificate q.assembly.probe} {inv : Inventory q.assembly c} {e f}
+    (witness : RefinedEvidence q c inv e f) (i : q.points.Intro) :
+    let k := Classes.foundationKeys c.registration
+    ∀ xy ∈ q.keys.pairs, Eliminators.Forward
+      (Foundation.extend k (ClassEvaluation.environment c.registration))
+      (i.observe k q.color f (.atom xy.1)) (.atom xy.2) := by
+  rw [q.color_eq]
+  exact (witness.intro i).1.projected
+
+-- Fix the labels and the form before quantifying over observations.
+-- The transition at a label may depend on the current constructor.
 theorem RefinedEvidence.sequence {src : ModuleSource.Source} {q : Request src}
     {c : Certificate q.assembly.probe} {inv : Inventory q.assembly c} {e f}
     (witness : RefinedEvidence q c inv e f) (source : RefinedAdmissible snap src q c inv) :
-    ∃ js short, PathTape.Path inv.edges q.input js q.output ∧ js ≠ [] ∧
-      js.length ≤ q.data.ctors.length ∧ (short = true → js.length = 1) ∧
+    ∃ js short, (∀ p ∈ q.samples.pairs, PathTape.Path inv.edges p.1 js p.2) ∧
+      js ≠ [] ∧ js.length ≤ inv.horizon ∧ (short = true → js.length = 1) ∧
       e = ModuleClassPath.typed inv js short ∧ f = ModuleClassPath.raw inv js short ∧
       ∀ j ∈ js, Authorized q c inv.dict j := by
   obtain ⟨js,short,path,active,bound,one,typed,raw⟩ := witness.path.path
-  obtain ⟨_,data,start,finish⟩ := source.endpoints
-  rw [data] at bound
-  rw [start,finish] at path
-  refine ⟨js,short,path,active,bound,one,typed,raw,?_⟩
+  have shared : ∀ p ∈ q.samples.pairs, PathTape.Path inv.edges p.1 js p.2 := by
+    rw [← source.endpoints.2.2]
+    exact path
+  refine ⟨js,short,shared,active,bound,one,typed,raw,?_⟩
+  obtain ⟨p,seen⟩ := List.exists_mem_of_ne_nil _ inv.nonempty
   suffices ∀ {i xs k}, PathTape.Path inv.edges i xs k →
-      ∀ j ∈ xs, Authorized q c inv.dict j from this path
+      ∀ j ∈ xs, Authorized q c inv.dict j from this (path p seen)
   intro i xs k route
   induction route with
   | nil => simp
@@ -405,7 +425,8 @@ theorem RefinedEvidence.bare {src : ModuleSource.Source} {q : Request src}
     {c : Certificate q.assembly.probe} {inv : Inventory q.assembly c} {e f}
     (witness : RefinedEvidence q c inv e f) (source : RefinedAdmissible snap src q c inv)
     (bare : ∀ b, e ≠ .lam .one b) :
-    ∃ j, PathTape.Path inv.edges q.input [j] q.output ∧ Authorized q c inv.dict j ∧
+    ∃ j, (∀ p ∈ q.samples.pairs, PathTape.Path inv.edges p.1 [j] p.2) ∧
+      Authorized q c inv.dict j ∧
       e = inv.closedHead j ∧ f = inv.raw j := by
   obtain ⟨js,short,path,_,_,one,typed,raw,allowed⟩ := witness.sequence source
   cases short with
@@ -511,6 +532,7 @@ theorem wire {s : NativeRaw.Support} {h Q G : Nat}
 #print axioms admissible
 #print axioms refined_evidence
 #print axioms RefinedEvidence.intro
+#print axioms RefinedEvidence.observed
 #print axioms RefinedEvidence.sequence
 #print axioms RefinedEvidence.bare
 #print axioms RefinedAdmissible.binding

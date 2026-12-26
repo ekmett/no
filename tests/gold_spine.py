@@ -551,6 +551,65 @@ def wide_actions(directory):
     verify(source, "padded", claim=b"proof of an LF function satisfying the checked input/output constraint")
 
 
+def restore(directory):
+    source = directory / "restore.no"
+    prefix = """%use foundation
+%data gate : type where
+  lowered : gate
+  raised : gate
+%class motion a where
+  toggle : a -o a
+twice : {0 a : type, w d : motion a}. a -o a = a d x => toggle (toggle x)
+%instance motion gate where
+  toggle x = case x of
+    lowered => raised
+    raised => lowered
+"""
+    test = "f => eq gate (f lowered) lowered & eq gate (f raised) raised"
+    text = prefix + f"%synth restore : refine (gate -o gate) ({test})\n"
+    source.write_text(text)
+    public = run(lean, "--spine-plan", source)
+    plan.write_bytes(public)
+    package = f"pack (gate -o gate) ({test}) "
+    explicit = opening(source, package + "twice <refl gate lowered, refl gate raised>")
+    mixed = opening(source, package + "twice <p h => h, refl gate raised>")
+    assert explicit == mixed
+
+    # Keep the caller and both introductions. Only exchange the two
+    # children of its erased proof, which have different endpoints.
+    header, *rows, bind = dag.read_text().splitlines()
+    application = rows[int(bind.split()[-1])]
+    pair = int(application.split()[-1])
+    op, first, second = rows[pair].split()
+    assert op == "pair" and first != second
+    rows[pair] = f"pair {second} {first}"
+    dag.write_text("\n".join([header, *rows, bind, ""]))
+    run(lean, "--spine-values", dag, source, reject=True)
+    run(lean, "--link-spine", source, plan, record, dag, reject=True)
+    issue(source, "plain", reject=True)
+    assert not proof.exists()
+    chain = opening(source, "b k => k (x => toggle (toggle x)) <refl gate lowered, p h => h>")
+    assert chain != mixed
+    record.write_bytes(mixed)
+    run(lean, "--link-spine", source, plan, record, dag, reject=True)
+
+    # Pass the actual solver output directly to the writer, without
+    # constraining which function or proof introductions search picks.
+    dag.write_bytes(run(no, "--proof-graph", source))
+    run(check, "--verify-proof", dag, source)
+    record.write_bytes(run(lean, "--spine-values", dag, source))
+    run(lean, "--link-spine", source, plan, record, dag)
+    record.unlink()
+    plan.unlink()
+    issue(source, "plain")
+    dag.unlink()
+    plan.write_bytes(public)
+    verify(source, "plain", claim=b"proof of an LF function satisfying the checked input/output constraint")
+    source.write_text(text.replace("(f raised) raised", "(f raised) lowered"))
+    assert run(lean, "--spine-plan", source) != public
+    run(projection, "--verify-gold-spine", "plain", source, proof, reject=True)
+
+
 with tempfile.TemporaryDirectory() as public:
     # The alternatives have independent argument choices. The second
     # function introduces a shorter possible head, so the plan must
@@ -608,5 +667,11 @@ with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as t
     plan, term, dag, record, proof = (
         root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
     constrained(Path(public))
+
+with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    plan, term, dag, record, proof = (
+        root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
+    restore(Path(public))
 
 print("Lean verified Core and indexed LF inhabitation from source and Gold proof alone")

@@ -3,8 +3,8 @@ import GoldRefinementTyping
 import GoldModulesBatch
 import ModuleClassReachability
 
-/- A compiled class refinement fixes the data block, two constructor
-   positions and the allowed operations before any proof bytes arrive.
+/- A compiled class refinement fixes the data block, requested
+   observations and the allowed operations before any proof bytes arrive.
    Replay, one attempted release and an adaptive batch each use their
    own existing observer model. -/
 namespace No.RefinedCorrect
@@ -21,25 +21,27 @@ open Distance (count)
 
 variable {snap : Snapshot} {t : Target snap} {r : RefinedProgram snap t.src}
 
--- Reachability has no path length bound. The nonempty condition
--- still requires a genuine cycle when the endpoints coincide.
+-- Reachability asks for one nonempty word of arbitrary length.
+-- Each input follows this word to its own requested output.
 def Reachable {src} (r : RefinedProgram snap src) :=
-  ∃ js, PathTape.Path r.inventory.edges r.request.input js r.request.output ∧ js ≠ []
+  ∃ js, (∀ p ∈ r.request.samples.pairs, PathTape.Path r.inventory.edges p.1 js p.2) ∧ js ≠ []
 
--- One function follows the path and computes the requested result.
--- Each of its four packages inhabits the original goal.
+-- One function computes all the requested results. Varying the
+-- introduction at any proof leaf preserves the original goal.
 structure Solution {src} (r : RefinedProgram snap src) (e : Index.Proof) (f : Explicit.Raw) : Prop where
-  path : ∃ js short, PathTape.Path r.inventory.edges r.request.input js r.request.output ∧
-    js ≠ [] ∧ js.length ≤ r.request.data.ctors.length ∧ (short = true → js.length = 1) ∧
+  path : ∃ js short,
+    (∀ p ∈ r.request.samples.pairs, PathTape.Path r.inventory.edges p.1 js p.2) ∧
+    js ≠ [] ∧ js.length ≤ r.inventory.horizon ∧ (short = true → js.length = 1) ∧
     e = ModuleClassPath.typed r.inventory js short ∧ f = ModuleClassPath.raw r.inventory js short ∧
     ∀ j ∈ js, GoldModules.Authorized r.request r.certificate r.inventory.dict j
-  computed : Eliminators.Forward (ClassEvaluation.environment r.certificate.registration)
-    (.app f r.request.x) r.request.y
+  computed : ∀ xy ∈ r.request.keys.pairs,
+    Eliminators.Forward (ClassEvaluation.environment r.certificate.registration)
+      (.app f (.atom xy.1)) (.atom xy.2)
   evidence : RefinedEvidence r.request r.certificate r.inventory e f
   typing : let q := r.request
            let k := EventText.Classes.foundationKeys r.certificate.registration
-           ∀ i : Foundation.Intro, RefineClosed.Typing q r.certificate
-             (Foundation.goal k q.color q.x q.y).1 (i.term k q.color q.x q.y f).1
+           ∀ i : q.points.Intro, RefineClosed.Typing q r.certificate
+             (q.points.goal k q.color).1 (i.term k q.color f).1
 
 def Realized {src} (r : RefinedProgram snap src) := ∃ e f, Solution r e f
 
@@ -153,6 +155,19 @@ theorem no_job (no : ¬ Reachable r) (graph : ByteArray) (hash : Suite) (fuel : 
   | ok job =>
     obtain ⟨_,_,_,_,_,_,p,_⟩ := (prepared built front graph hash fuel).mp ⟨_,hit⟩
     exact (no ((established_iff built front).mp p.established)).elim
+
+-- Distinct outputs for one input are incompatible even when each leaf
+-- has a path of its own. The same sequence drives every observation.
+theorem conflict {i x y : Nat} (first : (i,x) ∈ r.request.samples.pairs)
+    (second : (i,y) ∈ r.request.samples.pairs) (different : x ≠ y) :
+    (∀ graph hash fuel, (GoldModulesWriter.prepare hash fuel .padded snap graph).toOption = none) ∧
+      ∀ mode obs, GoldSpine.ObserverBound (GoldModules.monitor snap mode obs)
+        (GoldModules.Accepts snap mode obs) := by
+  have impossible : ¬ Reachable r := by
+    rintro ⟨_,paths,_⟩
+    exact different (ObservationHorizon.consistent
+      (fun _ _ => r.inventory.deterministic) paths first second)
+  exact ⟨no_job built front impossible,unreachable built front impossible⟩
 
 -- A successful call to the real writer identifies the bytes it used,
 -- the exact assignment of the original LF caller and the reader verdict.
@@ -288,6 +303,7 @@ theorem batch {A B : Type} (attempts : Nat) (before : Program B)
 #print axioms recovered
 #print axioms prepared
 #print axioms no_job
+#print axioms conflict
 #print axioms issued
 #print axioms release
 #print axioms batch

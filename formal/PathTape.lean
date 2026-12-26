@@ -29,9 +29,9 @@ private def tailStages (n t : Nat) (rows : List Edge) (k : Nat) :=
   List.replicate k (rows ++ padding) ++ [padding]
 
 -- The first layer has only real edges, the last only stops. A padded
--- trace has exactly n+1 edges. No method label is reserved for padding.
-private def stages (n target : Nat) (rows : List Edge) :=
-  rows :: tailStages n target rows (n-1)
+-- trace has exactly horizon+1 edges. No method label is reserved for padding.
+private def stages (n target : Nat) (rows : List Edge) (horizon : Nat) :=
+  rows :: tailStages n target rows (horizon-1)
 
 private def labels (n : Nat) (es : List Edge) :=
   es.filterMap fun e => if e.dst = n then none else some e.label
@@ -49,25 +49,27 @@ private def words (width : Nat) : List (List Edge) → List Edge → List Nat
   | _,_ => []
 
 private def input (next : Table) (n start target : Nat) (rows : List Edge)
-    (xs : List Nat) : Option (List Nat) := do
-  guard (xs ≠ [] ∧ xs.length ≤ n)
+    (horizon : Nat) (xs : List Nat) : Option (List Nat) := do
+  guard (xs ≠ [] ∧ xs.length ≤ horizon)
   let es ← follow next target start xs
-  let padded := es ++ stop n target :: List.replicate (n-xs.length) (stop n n)
-  return words (n+1) (stages n target rows) padded
+  let padded := es ++ stop n target :: List.replicate (horizon-xs.length) (stop n n)
+  return words (n+1) (stages n target rows horizon) padded
 
 private structure Chain where
   slots : Slots
   gates : List Gate
   trace : Values → List Edge
   next : Nat  -- First cell of the second layer, when present.
+  bases : List Nat  -- First edge indicator of each layer.
 
 private def chain (width input i : Nat) : List (List Edge) → Option Chain
-  | [] => some ⟨[],[],fun _ => [],i⟩
+  | [] => some ⟨[],[],fun _ => [],i,[]⟩
   | row :: rows => do
     let b ← UnitFlow.build width row input i
     let tail ← chain width i (i+b.slots.length) rows
     return ⟨b.slots ++ tail.slots,b.gates ++ tail.gates,
-      fun v => UnitFlow.decode width row v i :: tail.trace v,i+b.slots.length⟩
+      fun v => UnitFlow.decode width row v i :: tail.trace v,i+b.slots.length,
+      (i+width) :: tail.bases⟩
 
 private def initial (n start : Nat) :=
   (List.range (n+1)).map fun k => if k = start then 1 else 0
@@ -78,21 +80,39 @@ private def table (rows : List Edge) : Table :=
 private def Valid (n : Nat) (rows : List Edge) (next : Table) : Prop :=
   ∀ e ∈ rows, e.src < n ∧ e.dst < n ∧ next[(e.src,e.label)]? = some e.dst
 
--- The initial vector and one output per layer need (n+2)*(n+1)
+-- Real edges retain their positions in every layer allowing a call.
+-- Stopping adds a suffix of edges outside this common prefix.
+structure Lane extends Block where
+  bank : Nat → Nat → List Nat
+  sink : Nat
+
+private def indicators (rows : List Edge) (H : Nat) (bases : List Nat) : Nat → Nat → List Nat :=
+  let offsets := bases.toArray
+  let groups := (rows.map Edge.label).zipIdx.groupByKey Prod.fst
+  fun k label =>
+    if k < H then
+      match offsets[k]? with
+      | none => []
+      | some start => ((groups[label]?).getD []).map fun pair => start + pair.2
+    else []
+
+-- The initial vector and one output per layer need (H+2)*(n+1)
 -- slots. Before allocating any layer, also count one indicator per
 -- real edge and the two stop indicators at each optional or final step.
--- UnitFlow adds and checks any cells required for partial sums.
-private def compile (n start target : Nat) (rows : List Edge) (i : Nat) : Option (Block × Nat) := do
-  guard (start < n ∧ target < n ∧ rows ≠ [])
-  guard (i + (n+2)*(n+1) + n*rows.length + 2*n ≤ 4096)
+def buildLane (n start target H : Nat) (rows : List Edge) (i : Nat) : Option Lane := do
+  guard (0 < H ∧ start < n ∧ target < n ∧ rows ≠ [])
+  guard (i + (H+2)*(n+1) + H*rows.length + 2*H ≤ 4096)
   let next := table rows
   guard (rows.all fun e =>
     decide (e.src < n ∧ e.dst < n ∧ next[(e.src,e.label)]? = some e.dst))
   let pins := initial n start
-  let c ← chain (n+1) i (i+pins.length) (stages n target rows)
+  let c ← chain (n+1) i (i+pins.length) (stages n target rows H)
   guard (i+pins.length+c.slots.length ≤ 4096 ∧ c.gates.length ≤ 16384)
-  return (⟨pins.map some ++ c.slots,c.gates,fun v => labels n (c.trace v),
-    input next n start target rows⟩,c.next+n)
+  return ⟨⟨pins.map some ++ c.slots,c.gates,fun v => labels n (c.trace v),
+    input next n start target rows H⟩,indicators rows H c.bases,c.next+n⟩
+
+private def compile (n start target : Nat) (rows : List Edge) (i : Nat) : Option (Block × Nat) :=
+  (buildLane n start target n rows i).map fun lane => (lane.toBlock,lane.sink)
 
 -- The original API discards the internal address of the sink wire.
 def build (n start target : Nat) (rows : List Edge) (i : Nat) : Option Block :=
@@ -102,10 +122,10 @@ structure FormBlock extends Block where
   short : Values → Bool
   formInputs : Bool → List Nat → Option (List Nat)
 
-private def rank (short : Bool) (xs : List Nat) :=
+def rank (short : Bool) (xs : List Nat) :=
   [if short then 1 else 0, if xs.length = 1 && !short then 1 else 0]
 
-private def form (b : Block) (base sink : Nat) : FormBlock :=
+def form (b : Block) (base sink : Nat) : FormBlock :=
   let encode (short : Bool) (xs : List Nat) := do
     guard (short = true → xs.length = 1)
     return (← b.inputs xs) ++ rank short xs
@@ -120,7 +140,7 @@ def buildForm (n start target : Nat) (rows : List Edge) (i : Nat) : Option FormB
   guard (i ≤ sink ∧ sink < base ∧ base+2 ≤ 4096 ∧ b.gates.length+1 ≤ 16384)
   return form b base sink
 
-variable {n s t i k : Nat} {rows : List Edge} {next : Table}
+variable {n s t i k H : Nat} {l : Lane} {rows : List Edge} {next : Table}
   {v : Values} {xs : List Nat} {es : List Edge} {e : Edge}
 
 private inductive Trace : List (List Edge) → Nat → List Edge → Prop where
@@ -179,21 +199,51 @@ private theorem suffix (valid : Valid n rows next) (target : t < n)
 
 variable {b : Block}
 
+private theorem second_inside {w base i : Nat} {a b rows} {c : Chain}
+    (ok : chain (w+1) base i (a::b::rows) = some c) :
+    i ≤ c.next+w ∧ c.next+w < i+c.slots.length := by
+  simp only [chain,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
+    Option.some.injEq] at ok
+  obtain ⟨_,_,_,⟨_,second,_,_,rfl⟩,rfl⟩ := ok
+  have bound := UnitFlow.minimum second
+  simp only [List.length_append]
+  omega
+
+private theorem lane_ok (built : buildLane n s t H rows i = some l) :
+    0 < H ∧ s < n ∧ t < n ∧ Valid n rows (table rows) ∧
+    ∃ c, chain (n+1) i (i+(initial n s).length) (stages n t rows H) = some c ∧
+      l = ⟨⟨(initial n s).map some ++ c.slots,c.gates,fun v => labels n (c.trace v),
+        input (table rows) n s t rows H⟩,indicators rows H c.bases,c.next+n⟩ ∧
+      (i+l.slots.length ≤ 4096 ∧ l.gates.length ≤ 16384) ∧
+      i ≤ l.sink ∧ l.sink < i+l.slots.length := by
+  simp [buildLane,guard,Option.bind_eq_some_iff,List.all_eq_true] at built
+  obtain ⟨⟨pos,hs,ht,_⟩,_,valid,_,compiled,⟨width,cost⟩,rfl⟩ := built
+  refine ⟨pos,hs,ht,valid,_,compiled,rfl,?_,?_⟩
+  · simpa [Nat.add_assoc] using And.intro width cost
+  · obtain ⟨row,rest,eq⟩ : ∃ row rest, stages n t rows H = rows :: row :: rest := by
+      unfold stages tailStages
+      cases H-1 <;> simp [List.replicate_succ]
+    rw [eq] at compiled
+    have bounds := second_inside compiled
+    simp only [List.length_append,List.length_map]
+    omega
+
 private theorem compiled {sink} (built : compile n s t rows i = some (b,sink)) :
     s < n ∧ t < n ∧ Valid n rows (table rows) ∧
-    ∃ c, chain (n+1) i (i+(initial n s).length) (stages n t rows) = some c ∧
+    ∃ c, chain (n+1) i (i+(initial n s).length) (stages n t rows n) = some c ∧
       b = ⟨(initial n s).map some ++ c.slots,c.gates,fun v => labels n (c.trace v),
-        input (table rows) n s t rows⟩ ∧
+        input (table rows) n s t rows n⟩ ∧
       i+b.slots.length ≤ 4096 ∧ b.gates.length ≤ 16384 ∧ sink = c.next+n := by
-  simp [compile,guard,Option.bind_eq_some_iff,List.all_eq_true] at built
-  obtain ⟨⟨hs,ht,_⟩,_,valid,_,compiled,⟨width,cost⟩,rfl,rfl⟩ := built
-  exact ⟨hs,ht,valid,_,compiled,rfl,by simpa [Nat.add_assoc] using width,cost,rfl⟩
+  obtain ⟨l,hit,eq⟩ := Option.map_eq_some_iff.mp built
+  obtain ⟨_,hs,ht,valid,c,hc,rfl,lim,_⟩ := lane_ok hit
+  cases eq
+  exact ⟨hs,ht,valid,c,hc,rfl,lim.1,lim.2,rfl⟩
 
 private theorem built_ok (built : build n s t rows i = some b) :
     s < n ∧ t < n ∧ Valid n rows (table rows) ∧
-    ∃ c, chain (n+1) i (i+(initial n s).length) (stages n t rows) = some c ∧
+    ∃ c, chain (n+1) i (i+(initial n s).length) (stages n t rows n) = some c ∧
       b = ⟨(initial n s).map some ++ c.slots,c.gates,fun v => labels n (c.trace v),
-        input (table rows) n s t rows⟩ ∧
+        input (table rows) n s t rows n⟩ ∧
       i+b.slots.length ≤ 4096 ∧ b.gates.length ≤ 16384 := by
   obtain ⟨⟨base,sink⟩,ok,rfl⟩ := Option.map_eq_some_iff.mp built
   obtain ⟨hs,ht,val,c,chain,eq,size,count,_⟩ := compiled ok
@@ -204,17 +254,17 @@ theorem built_bounds (built : build n s t rows i = some b) : ∀ e ∈ rows, e.d
 
 -- The first step has no stop edge. Induction on the remaining
 -- layers recovers both the path and the entire deterministic encoding.
-private theorem trace_read (valid : Valid n rows next) (target : t < n)
-    (trace : Trace (stages n t rows) s es) :
-    Path rows s (labels n es) t ∧ labels n es ≠ [] ∧ (labels n es).length ≤ n ∧
-    input next n s t rows (labels n es) = some (words (n+1) (stages n t rows) es) := by
-  change Trace (rows :: tailStages n t rows (n-1)) s es at trace
+private theorem trace_read (positive : 0 < H) (valid : Valid n rows next) (target : t < n)
+    (trace : Trace (stages n t rows H) s es) :
+    Path rows s (labels n es) t ∧ labels n es ≠ [] ∧ (labels n es).length ≤ H ∧
+    input next n s t rows H (labels n es) = some (words (n+1) (stages n t rows H) es) := by
+  change Trace (rows :: tailStages n t rows (H-1)) s es at trace
   cases trace with
   | @cons _ _ e es mem tail =>
     have dst := (valid e mem).2.1
     obtain ⟨_,rest⟩ := (suffix valid target tail).resolve_left (fun h => Nat.ne_of_lt dst h.1)
     have run := extend valid mem rest
-    rw [Nat.sub_add_cancel (by omega : 1 ≤ n)] at run
+    rw [Nat.sub_add_cancel (by omega : 1 ≤ H)] at run
     obtain ⟨_,real,path,len,read,pad,rfl⟩ := run
     have ne : labels n (e::es) ≠ [] := by simp [labels,Nat.ne_of_lt dst]
     refine ⟨path,ne,len,?_⟩
@@ -245,12 +295,12 @@ private theorem tail_exists (valid : Valid n rows next)
         simp [labels,Nat.ne_of_lt (valid e mem).2.1]⟩
 
 private theorem trace_exists (valid : Valid n rows next)
-    (path : Path rows s xs t) (nonempty : xs ≠ []) (len : xs.length ≤ n) :
-    ∃ es, Trace (stages n t rows) s es ∧ labels n es = xs := by
+    (path : Path rows s xs t) (nonempty : xs ≠ []) (len : xs.length ≤ H) :
+    ∃ es, Trace (stages n t rows H) s es ∧ labels n es = xs := by
   cases path with
   | nil => contradiction
   | @cons e xs t mem path =>
-    obtain ⟨es,trace,rfl⟩ := tail_exists valid path (by simp at len; omega : xs.length ≤ n-1)
+    obtain ⟨es,trace,rfl⟩ := tail_exists valid path (by simp at len; omega : xs.length ≤ H-1)
     exact ⟨_,.cons mem trace,by simp [labels,Nat.ne_of_lt (valid e mem).2.1]⟩
 
 variable {w base : Nat} {c : Chain} {layers : List (List Edge)}
@@ -309,28 +359,28 @@ private theorem initial_hot (start : s < n)
   refine ⟨by omega,fun j bound => pin j _ ?_⟩
   simp [initial,bound]
 
-theorem sound (built : build n s t rows i = some b)
-    (fixed : ∀ j k, b.slots[j]? = some (some k) → v (i+j) = k)
-    (ok : Accept b.gates v) :
-    Path rows s (b.choices v) t ∧ b.choices v ≠ [] ∧ (b.choices v).length ≤ n ∧
-    b.inputs (b.choices v) = some (payload v i b.slots) := by
-  obtain ⟨start,target,valid,c,compiled,rfl,_⟩ := built_ok built
+theorem soundLane (built : buildLane n s t H rows i = some l)
+    (fixed : ∀ j k, l.slots[j]? = some (some k) → v (i+j) = k)
+    (ok : Accept l.gates v) :
+    Path rows s (l.choices v) t ∧ l.choices v ≠ [] ∧ (l.choices v).length ≤ H ∧
+    l.inputs (l.choices v) = some (payload v i l.slots) := by
+  obtain ⟨pos,start,target,valid,c,compiled,rfl,_⟩ := lane_ok built
   have hot := initial_hot start (PermutationTape.split_fixed fixed).1
   obtain ⟨trace,read⟩ := chain_read compiled hot ok
-  obtain ⟨path,ne,len,encoded⟩ := trace_read valid target trace
+  obtain ⟨path,ne,len,encoded⟩ := trace_read pos valid target trace
   exact ⟨path,ne,len,by
     simp only [PermutationTape.payload_append,PermutationTape.public_payload,
       List.length_map,List.nil_append,read]
     exact encoded⟩
 
-theorem complete_bits (built : build n s t rows i = some b)
-    (path : Path rows s xs t) (nonempty : xs ≠ []) (len : xs.length ≤ n) :
-    ∃ full cells, b.inputs xs = some full ∧ Binds b.slots full cells ∧
+theorem completeLane_bits (built : buildLane n s t H rows i = some l)
+    (path : Path rows s xs t) (nonempty : xs ≠ []) (len : xs.length ≤ H) :
+    ∃ full cells, l.inputs xs = some full ∧ Binds l.slots full cells ∧
       (∀ x ∈ cells, x ≤ 1) ∧
-      ∀ v, Compare.Stores v i cells → Accept b.gates v ∧ b.choices v = xs := by
-  obtain ⟨start,target,valid,c,compiled,rfl,_⟩ := built_ok built
+      ∀ v, Compare.Stores v i cells → Accept l.gates v ∧ l.choices v = xs := by
+  obtain ⟨pos,start,target,valid,c,compiled,rfl,_⟩ := lane_ok built
   obtain ⟨es,trace,rfl⟩ := trace_exists valid path nonempty len
-  obtain ⟨_,_,_,encoded⟩ := trace_read valid target trace
+  obtain ⟨_,_,_,encoded⟩ := trace_read pos valid target trace
   obtain ⟨bound,small,run⟩ := chain_write compiled trace
   have size : ∀ x ∈ initial n s, x ≤ 1 := by
     intro x mem
@@ -347,6 +397,26 @@ theorem complete_bits (built : build n s t rows i = some b)
     simpa [initial] using known
   obtain ⟨accepted,same⟩ := run v hot rest
   exact ⟨accepted,congrArg (labels n) same⟩
+
+private theorem as_lane (built : build n s t rows i = some b) :
+    ∃ lane, buildLane n s t n rows i = some lane ∧ lane.toBlock = b := by
+  simpa [build,compile,Option.map_map,Function.comp_def,Option.map_eq_some_iff] using built
+
+theorem sound (built : build n s t rows i = some b)
+    (fixed : ∀ j k, b.slots[j]? = some (some k) → v (i+j) = k)
+    (ok : Accept b.gates v) :
+    Path rows s (b.choices v) t ∧ b.choices v ≠ [] ∧ (b.choices v).length ≤ n ∧
+    b.inputs (b.choices v) = some (payload v i b.slots) := by
+  obtain ⟨lane,hit,rfl⟩ := as_lane built
+  exact soundLane hit fixed ok
+
+theorem complete_bits (built : build n s t rows i = some b)
+    (path : Path rows s xs t) (nonempty : xs ≠ []) (len : xs.length ≤ n) :
+    ∃ full cells, b.inputs xs = some full ∧ Binds b.slots full cells ∧
+      (∀ x ∈ cells, x ≤ 1) ∧
+      ∀ v, Compare.Stores v i cells → Accept b.gates v ∧ b.choices v = xs := by
+  obtain ⟨lane,hit,rfl⟩ := as_lane built
+  exact completeLane_bits hit path nonempty len
 
 theorem complete (built : build n s t rows i = some b)
     (path : Path rows s xs t) (nonempty : xs ≠ []) (len : xs.length ≤ n) :
@@ -451,9 +521,9 @@ private theorem second {r₁ r₂ : List Edge}
   exact ⟨x,y,rest.trace v,by simp [UnitFlow.decoded first mem stored,UnitFlow.decoded second hit placed],out⟩
 
 private theorem singleton {x y : Edge} (valid : Valid n rows next) (target : t < n)
-    (tr : Trace (stages n t rows) s (x::y::es)) :
+    (tr : Trace (stages n t rows H) s (x::y::es)) :
     (labels n (x::y::es)).length = 1 ↔ y.dst = n := by
-  change Trace (rows :: tailStages n t rows (n-1)) s _ at tr
+  change Trace (rows :: tailStages n t rows (H-1)) s _ at tr
   cases tr with
   | cons mem tail =>
     have real := Nat.ne_of_lt (valid x mem).2.1
@@ -461,7 +531,7 @@ private theorem singleton {x y : Edge} (valid : Valid n rows next) (target : t <
     · suffices empty : labels n es = [] by
         simp [labels,real,last] at empty ⊢
         exact empty
-      generalize x.dst = src, n-1 = k at tail
+      generalize x.dst = src, H-1 = k at tail
       cases k with
       | zero =>
         rw [tailStages,List.replicate_zero,List.nil_append] at tail
@@ -476,21 +546,29 @@ private theorem singleton {x y : Edge} (valid : Valid n rows next) (target : t <
           simp [labels,stop]
     · simp [labels,real,last]
 
-private theorem marker {sink} (compileOK : compile n s t rows i = some (b,sink))
-    (fixed : ∀ j k, b.slots[j]? = some (some k) → v (i+j) = k)
-    (pass : Accept b.gates v) :
-    v sink = if (b.choices v).length = 1 then 1 else 0 := by
-  obtain ⟨start,target,valid,c,ok,rfl,_,_,rfl⟩ := compiled compileOK
+theorem markerLane (compileOK : buildLane n s t H rows i = some l)
+    (fixed : ∀ j k, l.slots[j]? = some (some k) → v (i+j) = k)
+    (pass : Accept l.gates v) :
+    v l.sink = if (l.choices v).length = 1 then 1 else 0 := by
+  obtain ⟨_,start,target,valid,c,ok,rfl,_⟩ := lane_ok compileOK
   have hot := initial_hot start (PermutationTape.split_fixed fixed).1
   have tr := (chain_read ok hot pass).1
-  obtain ⟨row,rest,eq⟩ : ∃ row rest, stages n t rows = rows :: row :: rest := by
+  obtain ⟨row,rest,eq⟩ : ∃ row rest, stages n t rows H = rows :: row :: rest := by
     unfold stages tailStages
-    cases n-1 <;> simp [List.replicate_succ]
+    cases H-1 <;> simp [List.replicate_succ]
   rw [eq] at ok
   obtain ⟨x,y,es,trace,fresh⟩ := second ok hot pass
   rw [trace] at tr
   simp only [trace,singleton valid target tr]
   simpa [eq_comm] using fresh.2 n (Nat.lt_succ_self _)
+
+private theorem marker {sink} (compileOK : compile n s t rows i = some (b,sink))
+    (fixed : ∀ j k, b.slots[j]? = some (some k) → v (i+j) = k)
+    (pass : Accept b.gates v) :
+    v sink = if (b.choices v).length = 1 then 1 else 0 := by
+  obtain ⟨l,hit,eq⟩ := Option.map_eq_some_iff.mp compileOK
+  cases eq
+  exact markerLane hit fixed pass
 
 variable {f : FormBlock}
 
@@ -528,7 +606,7 @@ theorem addressesForm (ok : buildForm n s t rows i = some f) :
     ∀ g ∈ f.gates, ∀ j ∈ g.reads, j < i+f.slots.length :=
   fun g mem j hit => (local_addressesForm ok g mem j hit).2
 
-private theorem rank_read {x y : Nat}
+theorem rank_read {x y : Nat}
     (sum : x + y = if xs.length = 1 then 1 else 0) :
     ((x == 1) = true → xs.length = 1) ∧ rank (x == 1) xs = [x,y] := by
   by_cases len : xs.length = 1
@@ -562,7 +640,7 @@ private theorem pinned {slots data cells} (bound : Binds slots data cells)
   rw [(Compare.stores_values ..).mp placed j h]
   simpa [Record.values,List.getElem?_eq_getElem h] using bound.literal hit
 
-private theorem rank_write {short : Bool} {sink}
+theorem rank_write {short : Bool} {sink}
     (allowed : short = true → xs.length = 1)
     (value : v sink = if xs.length = 1 then 1 else 0)
     (placed : Compare.Stores v i (rank short xs)) :
@@ -724,7 +802,7 @@ variable {h r : Nat → Nat} {free : Nat → Prop} {D B : Nat}
 -- Every optional layer can append at most two new indicator cells to
 -- any one row. Include the terminal layer even on very short paths.
 private theorem stage_degree (side : Edge → Nat) (fan : ∀ k, (rows.map side).count k + 2 ≤ 2^D) :
-    ∀ layer ∈ stages n t rows, ∀ k, (layer.map side).count k ≤ 2^D := by
+    ∀ layer ∈ stages n t rows H, ∀ k, (layer.map side).count k ≤ 2^D := by
   intro layer mem k
   let padding := [stop n t,stop n n]
   have bound : (padding.map side).count k ≤ 2 := by
@@ -770,7 +848,7 @@ private theorem chain_span (built : chain w base i layers = some c)
     · have := last j (by omega) (by omega)
       omega
 
-private theorem stage_count (start : s < n) : (stages n t rows).length = n+1 := by
+private theorem stage_count (start : s < n) : (stages n t rows n).length = n+1 := by
   simp [stages,tailStages]
   omega
 
@@ -938,4 +1016,347 @@ theorem drivenForm (built : buildForm n s t rows 0 = some f)
 #print axioms simpleForm
 #print axioms spanForm
 #print axioms drivenForm
+
+theorem addressesLane (built : buildLane n s t H rows i = some l) :
+    ∀ g ∈ l.gates, ∀ j ∈ g.reads, i ≤ j ∧ j < i+l.slots.length := by
+  obtain ⟨_,_,_,_,_,compiled,rfl,_⟩ := lane_ok built
+  simpa [Nat.add_assoc] using chain_addresses compiled (Nat.le_add_right ..)
+
+theorem boundsLane (built : buildLane n s t H rows i = some l) :
+    i ≤ l.sink ∧ l.sink < i+l.slots.length := by
+  obtain ⟨_,_,_,_,_,_,_,_,bounds⟩ := lane_ok built
+  exact bounds
+
+theorem limitsLane (built : buildLane n s t H rows i = some l) :
+    i+l.slots.length ≤ 4096 ∧ l.gates.length ≤ 16384 := by
+  obtain ⟨_,_,_,_,_,_,_,lim,_⟩ := lane_ok built
+  exact lim
+
+theorem Path.mem (p : Path rows s xs t) (j : Nat) (mem : j ∈ xs) :
+    ∃ e ∈ rows, e.label = j := by
+  induction p with
+  | nil => contradiction
+  | cons hit _ ih =>
+    rcases List.mem_cons.mp mem with rfl|later
+    · exact ⟨_,hit,rfl⟩
+    exact ih later
+
+theorem labels_valid (built : buildLane n s t H rows i = some l)
+    (fixed : ∀ j k, l.slots[j]? = some (some k) → v (i+j) = k)
+    (ok : Accept l.gates v) (j : Nat) (mem : j ∈ l.choices v) :
+    ∃ e ∈ rows, e.label = j :=
+  (soundLane built fixed ok).1.mem j mem
+
+-- Keep the occurrence index even for repeated action names. Only the
+-- real edge prefix of the layer is indexed, so zero remains a legal label.
+private theorem indicators_eq (real : k < H) {starts : List Nat} {offset : Nat}
+    (atK : starts[k]? = some offset) (rows : List Edge) (label : Nat) :
+    indicators rows H starts k label =
+      (UnitFlow.indices (rows.map Edge.label) label).map (offset + ·) := by
+  simp [indicators,real,atK,Grouped.lookup,UnitFlow.indices,Function.comp_def]
+
+private theorem stage_at (t n : Nat) (rows : List Edge) (real : k < H) :
+    ∃ rest, (stages n t rows H)[k]? = some (rows ++ rest) ∧ ∀ e ∈ rest, e.dst = n := by
+  cases k with
+  | zero => exact ⟨[],by simp [stages],by simp⟩
+  | succ k =>
+    refine ⟨[stop n t,stop n n],?_,by simp [stop]⟩
+    simp only [stages,tailStages,List.getElem?_cons_succ]
+    rw [List.getElem?_append_left (by simp; omega),List.getElem?_replicate,if_pos (by omega)]
+
+private theorem index_hit (mem : e ∈ es) : es[es.idxOf e]? = some e := by
+  induction es with
+  | nil => contradiction
+  | cons a es step =>
+    by_cases same : a = e
+    · simp [same]
+    · simp [List.idxOf_cons,beq_eq_false_iff_ne.mpr same,
+        step ((List.mem_cons.mp mem).resolve_left (Ne.symm same))]
+
+-- Every offset points to the full one-hot vector for that layer.
+private theorem chain_at {row : List Edge}
+    (built : chain w base i layers = some c) (atK : layers[k]? = some row) :
+    ∃ offset, c.bases[k]? = some offset ∧ i ≤ offset ∧ offset+row.length ≤ i+c.slots.length ∧
+      ∀ v s, Hot v base w s → Accept c.gates v →
+        ∃ j e, (c.trace v)[k]? = some e ∧ row[j]? = some e ∧ Hot v offset row.length j := by
+  induction layers generalizing k base i c with
+  | nil => simp at atK
+  | cons head layers ih =>
+    simp only [chain,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
+      Option.some.injEq] at built
+    obtain ⟨b,first,tail,more,rfl⟩ := built
+    cases k with
+    | zero =>
+      cases Option.some.inj atK
+      refine ⟨i+w,rfl,Nat.le_add_right ..,?_,?_⟩
+      · have width := (UnitFlow.banks first).2.1
+        simp only [List.length_append]
+        omega
+      intro v s prior pass
+      obtain ⟨mem,_,_,set,_⟩ := UnitFlow.canonical first prior ((independent v).mp pass).1
+      exact ⟨_,_,rfl,index_hit mem,set⟩
+    | succ k =>
+      obtain ⟨offset,hit,lo,hi,act⟩ := ih more (by simpa using atK : layers[k]? = some row)
+      refine ⟨offset,hit,by omega,by simp only [List.length_append]; omega,?_⟩
+      intro v s prior pass
+      obtain ⟨front,last⟩ := (independent v).mp pass
+      exact act v _ (UnitFlow.canonical first prior front).2.2.1 last
+
+theorem bank_length (built : buildLane n s t H rows i = some l) (k label : Nat) :
+    (l.bank k label).length ≤ (rows.map Edge.label).count label := by
+  obtain ⟨_,_,_,_,c,compiled,rfl,_⟩ := lane_ok built
+  by_cases hit : k < H
+  · obtain ⟨_,atK,_⟩ := stage_at t n rows hit
+    obtain ⟨_,offset,_⟩ := chain_at compiled atK
+    simp [indicators_eq hit offset,UnitFlow.indices_length]
+  simp [indicators,hit]
+
+theorem regionsLane (built : buildLane n s t H rows i = some l) (k label : Nat) :
+    ∀ j ∈ l.bank k label, i ≤ j ∧ j < i+l.slots.length := by
+  obtain ⟨_,_,_,_,c,compiled,rfl,_⟩ := lane_ok built
+  by_cases hit : k < H
+  · obtain ⟨_,atK,_⟩ := stage_at t n rows hit
+    obtain ⟨_,offset,lo,hi,_⟩ := chain_at compiled atK
+    simp only [indicators_eq hit offset,List.forall_mem_map,List.length_append,List.length_map]
+    intro j mem
+    have pos := (List.getElem?_eq_some_iff.mp (UnitFlow.member.mp mem)).choose
+    rw [List.length_map] at pos
+    rw [List.length_append] at hi
+    omega
+  simp [indicators,hit]
+
+-- Removing the padding suffix does not renumber real actions.
+private theorem trace_position (tr : Trace layers s es)
+    (absorbs : ∀ row ∈ layers, ∀ x ∈ row, x.src = n → x.dst = n) :
+    (s = n → labels n es = []) ∧ ∀ (k : Nat) (e : Edge), es[k]? = some e →
+      (labels n es)[k]? = if e.dst = n then none else some e.label := by
+  induction tr with
+  | nil => simp [labels]
+  | @cons row layers e es mem _ ih =>
+    obtain ⟨here,later⟩ := List.forall_mem_cons.mp absorbs
+    obtain ⟨empty,positions⟩ := ih later
+    constructor
+    · intro start
+      have stop := here e mem start
+      have done := empty stop
+      simpa [labels,stop] using done
+    intro k x hit
+    by_cases stop : e.dst = n
+    · have none : labels n (e :: es) = [] := by
+        simpa [labels,stop] using empty stop
+      rw [none]
+      cases k with
+      | zero => cases Option.some.inj hit; simp [stop]
+      | succ k => simpa [empty stop] using positions k x hit
+    · have first : labels n (e :: es) = e.label :: labels n es := by simp [labels,stop]
+      rw [first]
+      cases k with
+      | zero => cases Option.some.inj hit; simp [stop]
+      | succ k => exact positions k x hit
+
+private theorem stage_absorbs (valid : Valid n rows next) :
+    ∀ row ∈ stages n t rows H, ∀ x ∈ row, x.src = n → x.dst = n := by
+  have real (x : Edge) (mem : x ∈ rows) (atSink : x.src = n) : x.dst = n :=
+    False.elim (Nat.ne_of_lt (valid x mem).1 atSink)
+  simp only [stages,tailStages,List.mem_cons,List.mem_append,List.mem_replicate,
+    List.not_mem_nil,or_false]
+  rintro _ (rfl|⟨_,rfl⟩|rfl)
+  · exact real
+  · simp only [List.mem_append,List.mem_cons,List.not_mem_nil,or_false]
+    rintro x (hx|rfl|rfl) <;> first | exact real x hx | simp [stop]
+  · simp [stop]
+
+private theorem select_real {rest : List Edge} {j offset : Nat}
+    (valid : Valid n rows next) (pads : ∀ x ∈ rest, x.dst = n)
+    (atJ : (rows ++ rest)[j]? = some e)
+    (hot : Hot v offset (rows ++ rest).length j) (label : Nat) :
+    (((UnitFlow.indices (rows.map Edge.label) label).map (offset + ·)).map v).sum =
+      if (if e.dst = n then none else some e.label) = some label then 1 else 0 := by
+  let ids := UnitFlow.indices (rows.map Edge.label) label
+  have bits : (ids.map (offset + ·)).map v = ids.map (UnitFlow.bit j) := by
+    rw [List.map_map]
+    apply List.map_congr_left
+    intro a mem
+    have pos := (List.getElem?_eq_some_iff.mp (UnitFlow.member.mp mem)).choose
+    rw [List.length_map] at pos
+    exact hot.2 a (by simp; omega)
+  rw [bits,UnitFlow.bit_sum _ (UnitFlow.distinct ..)]
+  simp only [UnitFlow.member,List.getElem?_map]
+  by_cases inside : j < rows.length
+  · rw [List.getElem?_append_left inside] at atJ
+    have real := Nat.ne_of_lt (valid e (List.mem_of_getElem? atJ)).2.1
+    simp [atJ,real]
+  · rw [List.getElem?_append_right (by omega)] at atJ
+    have stop := pads e (List.mem_of_getElem? atJ)
+    simp [stop,List.getElem?_eq_none (by omega : rows.length ≤ j)]
+
+-- Summing indicators by action reads the choice independently of
+-- the current state. After stopping all these sums are zero.
+theorem bank_sum (built : buildLane n s t H rows i = some l)
+    (fixed : ∀ j k, l.slots[j]? = some (some k) → v (i+j) = k)
+    (ok : Accept l.gates v) (k : Nat) (hit : k < H) (label : Nat) :
+    ((l.bank k label).map v).sum = if (l.choices v)[k]? = some label then 1 else 0 := by
+  obtain ⟨_,start,_,valid,c,compiled,rfl,_⟩ := lane_ok built
+  have hot := initial_hot start (PermutationTape.split_fixed fixed).1
+  obtain ⟨rest,atK,pads⟩ := stage_at t n rows hit
+  obtain ⟨_,offset,_,_,pick⟩ := chain_at compiled atK
+  obtain ⟨j,e,chosen,atJ,one⟩ := pick v _ hot ok
+  have atEdge := (trace_position (chain_read compiled hot ok).1
+    (stage_absorbs valid)).2 k e chosen
+  simp only [indicators_eq hit offset,atEdge]
+  exact select_real valid pads atJ one label
+
+#print axioms soundLane
+#print axioms completeLane_bits
+#print axioms markerLane
+#print axioms addressesLane
+#print axioms regionsLane
+#print axioms bank_length
+#print axioms bank_sum
+#print axioms labels_valid
+
+theorem pinsLane (built : buildLane n s t H rows i = some l) :
+    ∀ (j k : Nat), l.slots[j]? = some (some k) → k ≤ 1 := by
+  obtain ⟨_,_,_,_,_,tape,rfl,_⟩ := lane_ok built
+  intro j k entry
+  have mem := List.mem_of_getElem? entry
+  simp [initial] at mem
+  rcases mem with ⟨_,_,eq⟩|slot
+  · split at eq <;> omega
+  have := chain_slots tape _ slot
+  contradiction
+
+theorem simpleLane (built : buildLane n s t H rows i = some l) : Simple l.gates := by
+  obtain ⟨_,_,_,_,_,tape,rfl,_⟩ := lane_ok built
+  exact chain_simple tape
+
+-- The two padding edges have different sources and the same destination.
+-- Their destination is absent from the real edges.
+private theorem outgoing_degree (target : t < n)
+    (fan : ∀ k, (rows.map Edge.src).count k + 1 ≤ 2^D) :
+    ∀ layer ∈ stages n t rows H, ∀ k, (layer.map Edge.src).count k ≤ 2^D := by
+  intro layer mem k
+  have pad : ([stop n t,stop n n].map Edge.src).count k ≤ 1 := by
+    simp [stop,List.count_cons,beq_iff_eq]
+    split <;> split <;> omega
+  have room := fan k
+  simp only [stages,tailStages,List.mem_cons,List.mem_append,List.mem_replicate,
+    List.not_mem_nil,or_false] at mem
+  rcases mem with rfl|⟨_,rfl⟩|rfl
+  · omega
+  · rw [List.map_append,List.count_append]; omega
+  · omega
+
+private theorem incoming_degree (valid : Valid n rows next) (depth : 1 ≤ D)
+    (fan : ∀ k, (rows.map Edge.dst).count k ≤ 2^D) :
+    ∀ layer ∈ stages n t rows H, ∀ k, (layer.map Edge.dst).count k ≤ 2^D := by
+  intro layer mem k
+  have fresh : (rows.map Edge.dst).count n = 0 := by
+    apply List.count_eq_zero_of_not_mem
+    intro hit
+    obtain ⟨e,h,eq⟩ := List.mem_map.mp hit
+    exact Nat.ne_of_lt (valid e h).2.1 eq
+  have two : 2 ≤ 2^D := Nat.pow_le_pow_right (by decide : 2 > 0) depth
+  have pad : ([stop n t,stop n n].map Edge.dst).count k = if n = k then 2 else 0 := by
+    by_cases eq : n = k <;> simp [stop,eq]
+  have room := fan k
+  simp only [stages,tailStages,List.mem_cons,List.mem_append,List.mem_replicate,
+    List.not_mem_nil,or_false] at mem
+  rcases mem with rfl|⟨_,rfl⟩|rfl
+  · exact room
+  · rw [List.map_append,List.count_append,pad]
+    split
+    · subst k; omega
+    · omega
+  · rw [pad]; split <;> omega
+
+theorem spanLane (built : buildLane n s t H rows i = some l)
+    (depth : 1 ≤ D)
+    (_outgoing : ∀ k, (rows.map Edge.src).count k + 1 ≤ 2^D)
+    (incoming : ∀ k, (rows.map Edge.dst).count k ≤ 2^D)
+    (closed : Closed l.gates h free)
+    (fixed : ∀ j k, l.slots[j]? = some (some k) → h (i+j) ≤ 1)
+    (room : ∀ j, l.slots[j]? = some none → free (i+j)) :
+    Span h i (i+l.slots.length) (1+(H+1)*D) := by
+  obtain ⟨pos,_,_,valid,c,tape,rfl,_⟩ := lane_ok built
+  let init := (initial n s).map some
+  have len : init.length = n+1 := by simp [init,initial]
+  have width : (initial n s).length = n+1 := by simp [initial]
+  have prior : Span h i (i+(n+1)) 1 := by
+    intro j lo hi
+    rw [← Nat.add_sub_of_le lo]
+    apply fixed (j-i) ((initial n s)[j-i])
+    change (init ++ c.slots)[j-i]? = _
+    rw [List.getElem?_append_left (by omega)]
+    unfold init
+    rw [List.getElem?_map,List.getElem?_eq_getElem (by omega : j-i < (initial n s).length)]
+    rfl
+  have fresh : ∀ j, i+(n+1) ≤ j → j < i+(n+1)+c.slots.length → free j := by
+    intro j lo hi
+    rw [← Nat.add_sub_of_le (by omega : i ≤ j)]
+    apply room
+    change (init ++ c.slots)[j-i]? = _
+    rw [List.getElem?_append_right (by omega),len,
+      List.getElem?_eq_getElem (by omega : j-i-(n+1) < c.slots.length)]
+    exact congrArg some (chain_slots tape _ (List.getElem_mem _))
+  rw [width] at tape
+  have small := chain_span tape closed prior fresh (incoming_degree valid depth incoming)
+  rw [show (stages n t rows H).length = H+1 by simp [stages,tailStages]; omega] at small
+  simp only [List.length_append,List.length_map,width]
+  intro j lo hi
+  by_cases early : j < i+(n+1)
+  · exact Nat.le_trans (prior j lo early) (Nat.le_add_right ..)
+  exact small j (by omega) (by omega)
+
+theorem drivenLaneWith {x y : Nat} (built : buildLane n s t H rows i = some l)
+    (depth : 1 ≤ D)
+    (outgoing : ∀ k, (rows.map Edge.src).count k + 1 ≤ 2^D)
+    (incoming : ∀ k, (rows.map Edge.dst).count k ≤ 2^D)
+    (small : Span h i (i+l.slots.length) B)
+    (source : Origin (l.gates ++ [.add x y l.sink]) h r i (i+l.slots.length)) :
+    Driven l.gates r (B+7+D) := by
+  obtain ⟨_,_,target,valid,c,tape,rfl,_⟩ := lane_ok built
+  simp only [List.length_append,List.length_map,← Nat.add_assoc] at small source
+  exact chain_driven tape (.inr ⟨by omega,by omega⟩)
+    (fun j lo hi => small j (by omega) hi)
+    (fun j lo hi => source j (by omega) hi)
+    (outgoing_degree target outgoing) (incoming_degree valid depth incoming)
+
+theorem drivenLane (built : buildLane n s t H rows i = some l)
+    (depth : 1 ≤ D)
+    (outgoing : ∀ k, (rows.map Edge.src).count k + 1 ≤ 2^D)
+    (incoming : ∀ k, (rows.map Edge.dst).count k ≤ 2^D)
+    (small : Span h i (i+l.slots.length) B)
+    (source : Origin l.gates h r i (i+l.slots.length)) :
+    Driven l.gates r (B+7+D) := by
+  refine drivenLaneWith (x:=0) (y:=0) built depth outgoing incoming small ?_
+  intro j lo hi
+  apply (source j lo hi).imp_right
+  rintro ⟨u,v,mem,rest⟩
+  exact ⟨u,v,List.mem_append_left _ mem,rest⟩
+
+#print axioms simpleLane
+#print axioms pinsLane
+#print axioms spanLane
+#print axioms drivenLaneWith
+#print axioms drivenLane
+
+-- Three moves labeled zero on two states need a horizon
+-- independent of the state count. The forced stop has no label mass.
+#guard Id.run do
+  let rows : List Edge := [⟨0,0,1⟩,⟨0,1,0⟩,⟨1,1,1⟩]
+  let some lane := buildLane 2 0 1 4 rows 0 | return false
+  let p : Record.Plan := ⟨1,lane.slots,lane.gates⟩
+  let some data := lane.inputs [0,0,0] | return false
+  let some cells := Record.prepare p data | return false
+  let v := Record.values cells
+  let values := fun label => (List.range 4).map fun k => ((lane.bank k label).map v).sum
+  return Record.check p data && lane.choices v == [0,0,0] && v lane.sink == 0 &&
+    values 0 == [1,1,1,0] && values 1 == [0,0,0,0] &&
+    (lane.inputs [0,0,0,0,0]).isNone && (buildLane 2 0 1 0 rows 0).isNone
+
+#print axioms limitsLane
+#print axioms boundsLane
+#print axioms rank_read
+#print axioms rank_write
 end No.PathTape

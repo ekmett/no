@@ -1,5 +1,5 @@
 import ClassLower
-import Foundation
+import FoundationSamples
 import SubjectGraph
 
 /- The raw view includes the complete type-indexed eliminator. The
@@ -334,11 +334,7 @@ structure FoundationRows where
   args : Nat
   caller : Nat
   witness : Nat
-  identity : Bool
   atOp : Foundation.Op → Option FoundationSite
-
-def FoundationRows.intro (p : FoundationRows) : Foundation.Intro :=
-  ⟨p.inner.isSome,p.identity⟩
 
 -- In both presentations the last two applications supply the payload
 -- and its erased proof. The Church presentation puts them under the
@@ -365,27 +361,26 @@ private def scanFoundation (r : Registration) (dag : String) : Option (Parsed ×
   let (inner,body) ← packageBody rows term
   let (packed,witness) ← application rows body
   let (args,caller) ← application rows packed
-  let identity := s.inspect witness == some (.lam (.lam (.var 0)),[])
   let p : Parsed := ⟨rows,caller,s⟩
-  return (p,⟨p.raw,goal,term,inner,body,packed,args,caller,witness,identity,fun op => sites.lookup op⟩)
+  return (p,⟨p.raw,goal,term,inner,body,packed,args,caller,witness,fun op => sites.lookup op⟩)
 
 def FoundationRows.definition (p : FoundationRows) (k : Foundation.Keys)
-    (g : Graph) (op : Foundation.Op) : Prop :=
+    (g : Graph) (required : Foundation.Op → Bool) (op : Foundation.Op) : Prop :=
   match p.atOp op with
-  | none => p.intro.required op = false
+  | none => required op = false
   | some s =>
-    p.intro.required op = true ∧ s.ty < s.node ∧ s.body < s.node ∧
+    required op = true ∧ s.ty < s.node ∧ s.body < s.node ∧
     p.rows.source[s.node]? = some s!"def {op.name} {s.ty} {s.body}" ∧
     p.rows.inspect s.ty = some (Foundation.decl k op).1 ∧
     p.rows.inspect s.body = some (Foundation.decl k op).2 ∧
     p.rows.inspect s.node = some (.atom (k.key op),[]) ∧ Isolated g (s.node+1)
 
-instance (p k g op) : Decidable (FoundationRows.definition p k g op) := by
+instance (p k g required op) : Decidable (FoundationRows.definition p k g required op) := by
   unfold FoundationRows.definition
   split <;> infer_instance
 
-private instance (p k g) : Decidable (∀ op, FoundationRows.definition p k g op) := by
-  let valid := FoundationRows.definition p k g
+private instance (p k g required) : Decidable (∀ op, FoundationRows.definition p k g required op) := by
+  let valid := FoundationRows.definition p k g required
   apply decidable_of_iff (valid .eq ∧ valid .refl ∧ valid .refine ∧ valid .pack)
   constructor
   · rintro ⟨a,b,c,d⟩ op
@@ -421,34 +416,38 @@ private instance (f : Raw) : Decidable (Scoped 0 f) := by
     | global => rfl
     | bound i => exact False.elim (Nat.not_lt_zero i (ok i hit))
 
--- Presence of pack and refl follows from the original introduction.
--- No declaration may be missing or retained under another spelling.
-def FoundationRows.packedAt (p : FoundationRows) (k : Foundation.Keys)
-    (color x y f : Raw) (g : Graph) : Prop :=
+-- The tree of erased arguments follows the source products, with one
+-- choice of reflexivity proof per leaf. There is only one payload edge.
+open Foundation (Samples)
+variable {s : Samples Raw}
+
+def FoundationRows.samplesAt (p : FoundationRows) (k : Foundation.Keys)
+    (color f : Raw) (g : Graph) (i : s.Intro) : Prop :=
+  i.church = p.inner.isSome ∧
   g.root = p.caller+1 ∧ p.binders ∧ p.args < p.packed ∧
   p.caller < p.packed ∧ p.packed < p.body ∧ p.witness < p.body ∧
   p.rows.source[p.body]? = some s!"app {p.packed} {p.witness}" ∧
   p.rows.source[p.packed]? = some s!"app {p.args} {p.caller}" ∧
-  p.rows.inspect p.goal = some (Foundation.goal k color x y) ∧
-  p.rows.inspect p.term = some (p.intro.term k color x y f) ∧
+  p.rows.inspect p.goal = some (s.goal k color) ∧
+  p.rows.inspect p.term = some (i.term k color f) ∧
   p.rows.inspect p.caller = some (f,[]) ∧ Eliminators.Scoped 0 f ∧
-  p.rows.inspect p.witness = some (p.intro.proof k color y,[]) ∧
-  ∀ op, p.definition k g op
+  p.rows.inspect p.witness = some (i.proof k color,[]) ∧
+  ∀ op, p.definition k g i.required op
 
-private instance (p k color x y f g) :
-    Decidable (FoundationRows.packedAt p k color x y f g) := by
-  unfold FoundationRows.packedAt
+private instance (p k color f g) (i : s.Intro) :
+    Decidable (FoundationRows.samplesAt p k color f g i) := by
+  unfold FoundationRows.samplesAt
   infer_instance
 
--- Recover the introduction from the submitted rows. A missing helper
--- is justified only by its corresponding expansion.
-theorem FoundationRows.packedAt.selected {p : FoundationRows} {k color x y f g}
-    (ok : p.packedAt k color x y f g) :
-    Eliminators.Scoped 0 f ∧ p.rows.inspect p.term = some (p.intro.term k color x y f) ∧
+theorem FoundationRows.samplesAt.selected {p : FoundationRows} {k color f g} {i : s.Intro}
+    (ok : p.samplesAt k color f g i) :
+    Eliminators.Scoped 0 f ∧ p.rows.inspect p.goal = some (s.goal k color) ∧
+      p.rows.inspect p.term = some (i.term k color f) ∧
       p.rows.inspect p.caller = some (f,[]) ∧
-      ∀ op, (p.atOp op).isSome = p.intro.required op := by
-  obtain ⟨_,_,_,_,_,_,_,_,_,term,caller,closed,_,sites⟩ := ok
-  refine ⟨closed,term,caller,?_⟩
+      p.rows.inspect p.witness = some (i.proof k color,[]) ∧
+      ∀ op, (p.atOp op).isSome = i.required op := by
+  obtain ⟨_,_,_,_,_,_,_,_,_,goal,term,caller,closed,proof,sites⟩ := ok
+  refine ⟨closed,goal,term,caller,proof,?_⟩
   intro op
   have site := sites op
   unfold FoundationRows.definition at site
@@ -456,25 +455,30 @@ theorem FoundationRows.packedAt.selected {p : FoundationRows} {k color x y f g}
   · exact site.symm
   · exact site.1.symm
 
-#print axioms FoundationRows.packedAt.selected
+#print axioms FoundationRows.samplesAt.selected
 
 def foundationGraph (r : Registration) (dag : String) :
     Option (FoundationRows × Graph × List BodySite) := do
   let (p,rows) ← scanFoundation r dag
   return (rows,← projectGraph r p)
 
-def readFoundation (r : Registration) (color x y : Raw) (dag : String) :
+-- The ordinary row decoder has bounded the expanded size and depth,
+-- charging both children even when they point to the same earlier row.
+-- Read the witness in source order, without enumerating introductions.
+def readSamples (r : Registration) (color : Raw) (s : Samples Raw) (dag : String) :
     Option (Graph × List BodySite) := do
   let (p,g,sites) ← foundationGraph r dag
   let f ← g.expand 256 g.root
-  guard (p.packedAt (foundationKeys r) color x y f g)
+  let (proof,_) ← p.rows.inspect p.witness
+  let i ← s.readIntro (foundationKeys r) color p.inner.isSome proof
+  guard (p.samplesAt (foundationKeys r) color f g i)
   return (g,sites)
 
-def FoundationAt (r : Registration) (color x y : Raw) (dag : String)
+def SamplesAt (r : Registration) (color : Raw) (s : Samples Raw) (dag : String)
     (g : Graph) (sites : List BodySite) (f : Raw) : Prop :=
   ∃ p, foundationGraph r dag = some (p,g,sites) ∧
     Subject.split dag = some (p.rows.source.toList,["bind",r.header.name,toString p.goal,toString p.term]) ∧
-    CheckedRows r p.rows g sites ∧ p.packedAt (foundationKeys r) color x y f g
+    CheckedRows r p.rows g sites ∧ ∃ i : s.Intro, p.samplesAt (foundationKeys r) color f g i
 
 private theorem numeral {s i} (ok : number s = some i) : s = toString i := by
   simp [number,guard,Option.bind_eq_some_iff] at ok
@@ -495,31 +499,33 @@ private theorem foundation_rows {r dag p g sites} (ok : foundationGraph r dag = 
   rw [numeral aRead,numeral tRead] at fields
   exact ⟨by simpa [Parsed.raw] using splitAt.trans (congrArg some fields),projected checked⟩
 
-theorem readFoundation_iff {r color x y dag g sites} :
-    readFoundation r color x y dag = some (g,sites) ↔
-      ∃ f, g.expand 256 g.root = some f ∧ FoundationAt r color x y dag g sites f := by
-  simp only [readFoundation,Option.bind_eq_bind,Option.bind_eq_some_iff]
+theorem readSamples_iff {r color dag g sites} :
+    readSamples r color s dag = some (g,sites) ↔
+      ∃ f, g.expand 256 g.root = some f ∧ SamplesAt r color s dag g sites f := by
+  simp only [readSamples,Option.bind_eq_bind,Option.bind_eq_some_iff]
   constructor
-  · rintro ⟨⟨p,_,_⟩,decoded,f,expanded,_,packed,done⟩
+  · rintro ⟨⟨p,_,_⟩,decoded,f,expanded,⟨_,_⟩,_,i,_,_,packed,done⟩
     cases done
     obtain ⟨rows,checked⟩ := foundation_rows decoded
-    exact ⟨f,expanded,p,decoded,rows,checked,by simpa [guard] using packed⟩
-  · rintro ⟨f,expanded,p,decoded,_,_,packed⟩
-    exact ⟨(p,g,sites),decoded,f,expanded,(),by simp [guard,packed],rfl⟩
+    exact ⟨f,expanded,p,decoded,rows,checked,i,by simpa [guard] using packed⟩
+  · rintro ⟨f,expanded,p,decoded,_,_,i,packed⟩
+    obtain ⟨_,_,_,_,proof,_⟩ := packed.selected
+    exact ⟨(p,g,sites),decoded,f,expanded,(_,[]),proof,i,
+      Samples.readIntro_iff.mpr ⟨packed.1,rfl⟩,(),by simp [guard,packed],rfl⟩
 
-theorem foundation_read {r color x y dag g sites}
-    (ok : readFoundation r color x y dag = some (g,sites)) :
-    ∃ f, g.expand 256 g.root = some f ∧ FoundationAt r color x y dag g sites f :=
-  readFoundation_iff.mp ok
+theorem samples_read {r color dag g sites}
+    (ok : readSamples r color s dag = some (g,sites)) :
+    ∃ f, g.expand 256 g.root = some f ∧ SamplesAt r color s dag g sites f :=
+  readSamples_iff.mp ok
 
-theorem foundation_size {r color x y dag g sites}
-    (ok : readFoundation r color x y dag = some (g,sites)) : dag.utf8ByteSize ≤ 262144 := by
-  obtain ⟨_,_,_,_,split,_⟩ := foundation_read ok
+theorem samples_size {r color dag g sites}
+    (ok : readSamples r color s dag = some (g,sites)) : dag.utf8ByteSize ≤ 262144 := by
+  obtain ⟨_,_,_,_,split,_⟩ := samples_read ok
   obtain ⟨_,rows,_⟩ := Option.bind_eq_some_iff.mp split
   exact (TextRecord.framed_iff.mp rows).1
 
-#print axioms readFoundation_iff
-#print axioms foundation_read
-#print axioms foundation_size
+#print axioms readSamples_iff
+#print axioms samples_read
+#print axioms samples_size
 
 end No.EventText.Classes

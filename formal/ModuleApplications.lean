@@ -117,7 +117,7 @@ abbrev RefinedProgram.program {snap src} (r : RefinedProgram snap src) := r.type
 
 theorem RefinedProgram.endpoints {snap src} (r : RefinedProgram snap src) :
     r.inventory.k = r.request.atom ∧ r.inventory.d = r.request.data ∧
-    r.inventory.start = r.request.input ∧ r.inventory.target = r.request.output :=
+    r.inventory.samples = r.request.samples :=
   ModuleClassTransitions.build_ok r.inventoried
 
 inductive Front (snap : Snapshot) (src : EventText.ModuleSource.Source) where
@@ -347,8 +347,7 @@ open EventText in
 theorem RefinedProgram.readGraph_iff (r : RefinedProgram snap src) {dag g} :
     r.readGraph dag = some g ↔
       ∃ (sites : List BodySite) (v : Classes.View r.certificate.registration g sites) (body : Explicit.Raw),
-        Classes.readFoundation r.certificate.registration r.request.color r.request.x
-          r.request.y dag = some (g,sites) ∧
+        Classes.readSamples r.certificate.registration r.request.color r.request.points dag = some (g,sites) ∧
         Classes.view r.certificate.registration g sites = some v ∧
         g.expand 256 g.root = some body ∧
         ModuleClassClosed.Scoped r.request.assembly r.certificate.registration g sites body ∧
@@ -358,7 +357,7 @@ theorem RefinedProgram.readGraph_iff (r : RefinedProgram snap src) {dag g} :
 theorem RefinedProgram.graph_size (r : RefinedProgram snap src) {dag g}
     (hit : r.readGraph dag = some g) : dag.utf8ByteSize ≤ 262144 := by
   obtain ⟨_,_,_,read,_⟩ := r.readGraph_iff.mp hit
-  exact EventText.Classes.foundation_size read
+  exact EventText.Classes.samples_size read
 
 #print axioms RefinedProgram.endpoints
 #print axioms RefinedProgram.readGraph_iff

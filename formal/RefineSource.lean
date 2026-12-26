@@ -1,5 +1,5 @@
 import ModuleClassAssembly
-import Foundation
+import FoundationSamples
 
 /- Parse the refinement on the entry's layout tokens. Only the caller's
    goal changes for class checking. All sibling declarations, imports,
@@ -9,15 +9,15 @@ open EventText
 open ModuleAssembly (Scope bind resolve qualifier)
 open ModuleClassAssembly (Assembly State install finish assemble)
 open Explicit (Raw)
+open Foundation (Samples)
 set_option autoImplicit false
 
--- These four forms suffice for this fragment of the LF goal. Groups
--- affect precedence, and do not appear in the expression itself.
 inductive Expr where
   | name (s : String)
   | app (f x : Expr)
   | linear (a b : Expr)
   | lam (x : String) (body : Expr)
+  | both (left right : Expr)
 
 private def identifier (s : String) :=
   match s.splitOn "::" with
@@ -25,8 +25,13 @@ private def identifier (s : String) :=
   | [m,x] => LFSyntax.identifier m && LFSyntax.constantName x
   | _ => false
 
--- Read a prefix lambda or a left-associated application followed by
--- an optional linear arrow. A lambda binds to the end of its group.
+private def product (prev : Option Expr) (term : Expr) : Expr :=
+  match prev with
+  | none => term
+  | some left => .both left term
+
+-- Application binds tighter than &, which folds to the left before
+-- the linear arrow. A lambda binds to the end of its group.
 def expression : Nat → List String → Option (Expr × List String)
   | 0,_ => none
   | n+1,ts => do
@@ -45,22 +50,35 @@ def expression : Nat → List String → Option (Expr × List String)
     let (head,rest) ← operand ts
     let mut term := head
     let mut tail := rest
-    for _ in [:256] do
+    let mut prev := none
+    let mut arity := 0
+    -- Each continuing step consumes at least one token. The first
+    -- operand accounts for the final stop, as for a bare name.
+    for _ in ts do
       match tail with
-      | ")" :: _ | ";" :: _ | [] => return (term,tail)
+      | ")" :: _ | ";" :: _ | [] => return (product prev term,tail)
       | "-o" :: more =>
         let (result,left) ← expression n more
-        return (.linear term result,left)
+        return (.linear (product prev term) result,left)
+      | "&" :: more =>
+        let (next,after) ← operand more
+        prev := some (product prev term)
+        term := next
+        tail := after
+        arity := 0
       | _ =>
+        guard (arity < 255)
         let (arg,more) ← operand tail
         term := .app term arg
+        arity := arity+1
         tail := more
     failure
 
-def refinement (a b f t x y : String) : Expr :=
-  .app (.app (.name "refine") (.linear (.name a) (.name b)))
-    (.lam f (.app (.app (.app (.name "eq") (.name t))
-      (.app (.name f) (.name x))) (.name y)))
+def equation (f t x y : String) : Expr :=
+  .app (.app (.app (.name "eq") (.name t)) (.app (.name f) (.name x))) (.name y)
+
+def refinement (a b f : String) (predicate : Expr) : Expr :=
+  .app (.app (.name "refine") (.linear (.name a) (.name b))) (.lam f predicate)
 
 structure Claim where
   members : List String
@@ -68,12 +86,10 @@ structure Claim where
   domain : String
   codomain : String
   binder : String
-  carrier : String
-  start : String
-  finish : String
+  predicate : Expr
   body : List String
   parsed : expression 257 body =
-    some (refinement domain codomain binder carrier start finish,[";"])
+    some (refinement domain codomain binder predicate,[";"])
 
 def Claim.tokens (p : Claim) :=
   ["%use","foundation",";"] ++ p.members ++ ["%synth",p.name,":"] ++ p.body
@@ -87,25 +103,18 @@ private def parse (tokens : List String) : Option Claim := do
   let (members,"%synth" :: name :: ":" :: body) := rest.span (· != "%synth") | failure
   let ⟨(term,[";"]),ok⟩ ← (expression 257 body).attach | failure
   match term with
-  | .app (.app (.name "refine") (.linear (.name a) (.name b)))
-      (.lam f (.app (.app (.app (.name "eq") (.name t))
-        (.app (.name g) (.name x))) (.name y))) =>
-    if same : g = f then
-      return ⟨members,name,a,b,f,t,x,y,body,by subst g; exact ok⟩
-    failure
+  | .app (.app (.name "refine") (.linear (.name a) (.name b))) (.lam f pred) =>
+    return ⟨members,name,a,b,f,pred,body,ok⟩
   | _ => failure
 
--- The predicate's only local reference must be the function in the
--- application. None of the three arguments of eq may denote that binder.
 abbrev Claim.fresh (p : Claim) : Prop :=
-  LFSyntax.identifier p.binder = true ∧
-  p.binder ∉ ["_",p.carrier,p.start,p.finish] ++ Foundation.reserved
+  LFSyntax.identifier p.binder = true ∧ p.binder ∉ "_" :: Foundation.reserved
 
 abbrev Authority (src : ModuleSource.Source) (p : Claim) (s : Scope) (a : Assembly) : Prop :=
   "%use" ∉ p.members ∧ (∀ u ∈ src.files, "%use" ∉ u.tokens) ∧
     ∀ n ∈ Foundation.reserved, n ∉ p.name :: a.visible ∧ n ∉ s.2.map Prod.snd
 
-structure Request (src : ModuleSource.Source) where
+structure Goal (src : ModuleSource.Source) where
   claim : Claim
   written : src.entry.tokens = claim.tokens
   fresh : claim.fresh
@@ -127,28 +136,163 @@ structure Request (src : ModuleSource.Source) where
   named : assembly.probe.header.atoms[atom]? = some data.name
   goalName : assembly.probe.header.name = claim.name
   goal : assembly.probe.header.target = .arr false .one (.atom atom) (.atom atom)
-  start : String
-  finish : String
-  types : ∀ t ∈ [claim.domain,claim.codomain,claim.carrier],
+  types : ∀ t ∈ [claim.domain,claim.codomain],
     resolve scope (qualifier src.entry) t = some data.name
-  startName : resolve scope (qualifier src.entry) claim.start = some start
-  finishName : resolve scope (qualifier src.entry) claim.finish = some finish
-  visible : ∀ n ∈ [data.name,start,finish], n ∈ assembly.visible
-  input : Nat
-  output : Nat
-  left : data.ctors[input]? = some (start,.atom atom)
-  right : data.ctors[output]? = some (finish,.atom atom)
+  visible : data.name ∈ assembly.visible
 
 variable {src : ModuleSource.Source}
+
+-- Preserve both the spelling and the resolved object for each occurrence.
+-- The same binder and carrier are shared by every leaf.
+structure Endpoint (g : Goal src) (written name : String) (i : Nat) : Prop where
+  resolved : resolve g.scope (qualifier src.entry) written = some name
+  visible : name ∈ g.assembly.visible
+  ctor : g.data.ctors[i]? = some (name,.atom g.atom)
+
+inductive Observed (g : Goal src) : Expr → Samples Nat → Prop where
+  | leaf {t x y a b : String} {i j : Nat} :
+      g.claim.binder ∉ [t,x,y] →
+      resolve g.scope (qualifier src.entry) t = some g.data.name →
+      Endpoint g x a i → Endpoint g y b j →
+      Observed g (equation g.claim.binder t x y) (.leaf i j)
+  | both {l r : Expr} {s t : Samples Nat} :
+      Observed g l s → Observed g r t → Observed g (.both l r) (.both s t)
+
+structure Request (src : ModuleSource.Source) extends Goal src where
+  samples : Samples Nat
+  observations : Observed toGoal claim.predicate samples
+  depth : samples.depth ≤ 256
+
 def Request.color (q : Request src) : Raw := (Form.atom q.atom).dataRaw
-def Request.x (q : Request src) : Raw := .atom (objectKey (q.data.first + q.input))
-def Request.y (q : Request src) : Raw := .atom (objectKey (q.data.first + q.output))
+def Request.keys (q : Request src) := q.samples.map fun i => objectKey (q.data.first+i)
+def Request.points (q : Request src) := q.keys.map Raw.atom
 
 theorem Request.imports (q : Request src) : q.caller.entry.imports = src.entry.imports := by
   rw [q.lowered]; rfl
 
 theorem Request.files (q : Request src) : q.caller.files = src.files := by
   rw [q.lowered]; rfl
+
+theorem Request.color_eq (q : Request src) : q.color = .atom q.data.family.id := by
+  rw [Request.color,← q.head]
+  exact q.data.checkedCase.1
+
+theorem Request.action_eq (q : Request src) :
+    q.assembly.probe.header.target.dataRaw = Foundation.action q.color := by
+  rw [q.goal]; rfl
+
+variable {g : Goal src} {e : Expr} {s : Samples Nat}
+
+theorem Observed.endpoints (ok : Observed g e s) :
+    ∀ p ∈ s.pairs, ∃ x y a b, Endpoint g x a p.1 ∧ Endpoint g y b p.2 := by
+  induction ok with
+  | leaf _ _ input output =>
+    intro p h
+    obtain rfl := List.mem_singleton.mp h
+    exact ⟨_,_,_,_,input,output⟩
+  | both _ _ left right =>
+    intro p h
+    exact (List.mem_append.mp h).elim (left p) (right p)
+
+theorem Request.bounds (q : Request src) :
+    ∀ p ∈ q.samples.pairs, p.1 < q.data.ctors.length ∧ p.2 < q.data.ctors.length := by
+  intro p h
+  obtain ⟨_,_,_,_,x,y⟩ := q.observations.endpoints p h
+  exact ⟨(List.getElem?_eq_some_iff.mp x.ctor).choose,
+    (List.getElem?_eq_some_iff.mp y.ctor).choose⟩
+
+theorem Request.slots (q : Request src) :
+    ∀ p ∈ q.samples.pairs, ∃ x y,
+      q.assembly.probe.header.objects[q.data.first+p.1]? = some (x,.atom q.atom) ∧
+      q.assembly.probe.header.objects[q.data.first+p.2]? = some (y,.atom q.atom) := by
+  intro p h
+  obtain ⟨_,_,_,_,x,y⟩ := q.observations.endpoints p h
+  have slots := q.assembly.probe.header.history.slots q.data q.declared
+  exact ⟨_,_,slots.ctorAt x.ctor,slots.ctorAt y.ctor⟩
+
+-- Build the two import indexes once. Reversing before insert gives
+-- the same first-match rule as lexical lookup, even for shadowed names.
+private def opens (xs : List (String × String)) : Std.HashMap String (String × String) :=
+  xs.reverse.foldl (fun m p => m.insert p.2 p) ∅
+
+private theorem opens_eq (xs : List (String × String)) (x : String) :
+    (opens xs)[x]? = xs.find? (·.2 == x) := by
+  induction xs with
+  | nil => simp [opens]
+  | cons p ps ih =>
+    unfold opens at *
+    simp only [List.reverse_cons,List.foldl_append,List.foldl_cons,List.foldl_nil,
+      Std.HashMap.getElem?_insert,ih,List.find?_cons]
+    cases p.2 == x <;> simp
+
+private def lookup (direct : Std.HashSet (String × String))
+    (opened : Std.HashMap String (String × String)) (pre x : String) : Option String :=
+  match x.splitOn "::" with
+  | [m,n] => if (m,n) ∈ direct then some (ModuleAssembly.qualify (m,n)) else none
+  | [_] =>
+    if ["nat","int","add","mul"].contains x then some x else
+    match opened[x]? with
+    | some p => some (ModuleAssembly.qualify p)
+    | none => some (pre ++ x)
+  | _ => none
+
+private theorem lookup_eq (s : Scope) (pre x : String) :
+    lookup (Std.HashSet.ofList s.1) (opens s.2) pre x = resolve s pre x := by
+  unfold lookup resolve
+  simp only [Std.HashSet.mem_ofList,List.contains_iff_mem,opens_eq]
+  generalize x.splitOn "::" = parts
+  rcases parts with _ | ⟨_, _ | ⟨_, _ | _⟩⟩ <;> rfl
+
+-- The table supplies a candidate ordinal. Confirm it in the source
+-- array so the proof does not depend on the hash table's numbering.
+private structure Index (g : Goal src) where
+  find : String → Option String
+  admits : String → Bool
+  position : Std.HashMap String Nat
+  ctor : Nat → Option (String × Form)
+  resolved : ∀ x, find x = resolve g.scope (qualifier src.entry) x
+  visible : ∀ x, admits x = true ↔ x ∈ g.assembly.visible
+  atIndex : ∀ j, ctor j = g.data.ctors[j]?
+
+private def index (g : Goal src) : Index g :=
+  let names := Std.HashSet.ofList g.assembly.visible
+  let objects := g.data.ctors.toArray
+  ⟨lookup (Std.HashSet.ofList g.scope.1) (opens g.scope.2) (qualifier src.entry),
+    names.contains,Std.HashMap.ofList (g.data.ctors.zipIdx.map fun (c,i) => (c.1,i)),
+    fun j => objects[j]?,lookup_eq _ _,
+    by simp [names,Std.HashSet.contains_ofList],by simp [objects]⟩
+
+private def endpoint (idx : Index g) (x : String) :
+    Option {i : Nat // ∃ a, Endpoint g x a i} := do
+  let ⟨a,hit⟩ ← (idx.find x).attach
+  let i ← idx.position[a]?
+  if ok : idx.admits a = true ∧ idx.ctor i = some (a,.atom g.atom) then
+    return ⟨i,a,(idx.resolved x).symm.trans hit,(idx.visible a).mp ok.1,
+      (idx.atIndex i).symm.trans ok.2⟩
+  failure
+
+-- Each node visits just its immediate children. A leaf looks up one
+-- carrier and two objects. Nothing expands the tree into combinations.
+private def observations (idx : Index g) :
+    (depth : Nat) → (term : Expr) →
+      Option {s : Samples Nat // Observed g term s ∧ s.depth ≤ depth}
+  | 0,_ => none
+  | n+1,.both l r => do
+    let ⟨a,ha⟩ ← observations idx n l
+    let ⟨b,hb⟩ ← observations idx n r
+    return ⟨.both a b,.both ha.1 hb.1,Nat.succ_le_succ (Nat.max_le.mpr ⟨ha.2,hb.2⟩)⟩
+  | n+1,.app (.app (.app (.name "eq") (.name t)) (.app (.name f) (.name x))) (.name y) => do
+    if ok : f = g.claim.binder ∧ g.claim.binder ∉ [t,x,y] ∧ idx.find t = some g.data.name then
+      let ⟨i,hx⟩ ← endpoint idx x
+      let ⟨j,hy⟩ ← endpoint idx y
+      return ⟨.leaf i j,by
+        obtain ⟨rfl,fresh,carrier⟩ := ok
+        obtain ⟨_,left⟩ := hx
+        obtain ⟨_,right⟩ := hy
+        exact .leaf fresh ((idx.resolved t).symm.trans carrier) left right,
+        Nat.succ_le_succ (Nat.zero_le n)⟩
+    failure
+  | _,_ => none
 
 def read (src : ModuleSource.Source) : Option (Request src) := do
   let p ← parse src.entry.tokens
@@ -167,46 +311,85 @@ def read (src : ModuleSource.Source) : Option (Request src) := do
         let name ← lookup p.domain
         let i ← h.atoms.idxOf? name
         let ⟨d,member⟩ ← (h.data.find? (·.name == name)).attach
-        let ⟨x,hx⟩ ← (lookup p.start).attach
-        let ⟨y,hy⟩ ← (lookup p.finish).attach
-        let j ← d.ctors.findIdx? (·.1 == x)
-        let k ← d.ctors.findIdx? (·.1 == y)
         if valid : d.head = .atom i ∧ d.params = [] ∧ (∀ c ∈ d.ctors, c.2 = .atom i) ∧
             h.atoms[i]? = some d.name ∧ h.name = p.name ∧
             h.target = .arr false .one (.atom i) (.atom i) then
-          if names : (∀ t ∈ [p.domain,p.codomain,p.carrier], lookup t = some d.name) ∧
-              (∀ n ∈ [d.name,x,y], n ∈ a.visible) ∧
-              d.ctors[j]? = some (x,.atom i) ∧ d.ctors[k]? = some (y,.atom i) then
-            return by
-              obtain ⟨head,simple,nullary,named,label,goal⟩ := valid
-              obtain ⟨types,visible,left,right⟩ := names
-              exact ⟨p,written,fresh,caller,rfl,a,assembled,st,loaded,s,bound,auth,i,d,
-                List.mem_of_find?_eq_some member,head,simple,nullary,named,label,goal,
-                x,y,types,hx,hy,visible,j,k,left,right⟩
+          if names : (∀ t ∈ [p.domain,p.codomain], lookup t = some d.name) ∧
+              d.name ∈ a.visible then
+            let g : Goal src := {
+              claim := p, written, fresh, caller, lowered := rfl, assembly := a, assembled,
+              state := st, loaded, scope := s, bound, authority := auth, atom := i, data := d
+              declared := List.mem_of_find?_eq_some member, head := valid.1
+              simple := valid.2.1, nullary := valid.2.2.1, named := valid.2.2.2.1
+              goalName := valid.2.2.2.2.1, goal := valid.2.2.2.2.2
+              types := names.1, visible := names.2 }
+            let ⟨samples,proof⟩ ← observations (index g) 256 p.predicate
+            return ⟨g,samples,proof.1,proof.2⟩
   failure
 
--- The surface names in the equation resolve in the original entry
--- scope. The same two constructors occupy the caller's object slots.
-theorem Request.origin (q : Request src) :
-    let h := q.assembly.probe.header
-    let allowed := ModuleAssembly.Allowed q.state.exports src.entry
-    (∀ n ∈ [q.claim.domain,q.claim.codomain,q.claim.carrier], allowed n q.data.name) ∧
-    allowed q.claim.start q.start ∧ allowed q.claim.finish q.finish ∧
-    (∀ n ∈ [q.data.name,q.start,q.finish], ModuleClassAssembly.Visible q.caller n) ∧
-    h.objects[q.data.first+q.input]? = some (q.start,.atom q.atom) ∧
-    h.objects[q.data.first+q.output]? = some (q.finish,.atom q.atom) ∧
-    q.color = .atom q.data.family.id ∧ h.target.dataRaw = Foundation.action q.color := by
-  have slots := q.assembly.probe.header.history.slots q.data q.declared
-  exact ⟨fun n hit => ModuleAssembly.resolved q.bound (q.types n hit),
-    ModuleAssembly.resolved q.bound q.startName,
-    ModuleAssembly.resolved q.bound q.finishName,
-    fun n hit => ModuleClassAssembly.assembled q.assembled n (q.visible n hit),
-    slots.ctorAt q.left,slots.ctorAt q.right,
-    by rw [Request.color,← q.head]; exact q.data.checkedCase.1,
-    by rw [q.goal]; rfl⟩
+-- Pair the written equations and the resolved coordinates in source
+-- order, retaining repeated occurrences. The stronger tree correspondence
+-- is carried by Request.observations itself.
+def Expr.leaves : Expr → List Expr
+  | .both l r => l.leaves ++ r.leaves
+  | term => [term]
 
--- Grouping the arrow, lambda, applied head and result preserves the
--- same two constructor positions. A different head is not the binder.
+def Goal.Located (a : Goal src) (term : Expr) (pair : Nat × Nat) : Prop :=
+  let allowed := ModuleAssembly.Allowed a.state.exports src.entry
+  let h := a.assembly.probe.header
+  ∃ t x y start finish, term = equation a.claim.binder t x y ∧
+    a.claim.binder ∉ [t,x,y] ∧ allowed t a.data.name ∧
+    allowed x start ∧ allowed y finish ∧
+    ModuleClassAssembly.Visible a.caller start ∧ ModuleClassAssembly.Visible a.caller finish ∧
+    h.objects[a.data.first+pair.1]? = some (start,.atom a.atom) ∧
+    h.objects[a.data.first+pair.2]? = some (finish,.atom a.atom)
+
+theorem Observed.aligned (ok : Observed g e s) :
+    e.leaves.length = s.pairs.length ∧
+    ∀ z ∈ e.leaves.zip s.pairs, g.Located z.1 z.2 := by
+  induction ok with
+  | leaf fresh ty input output =>
+    refine ⟨rfl,?_⟩
+    intro z hit
+    obtain rfl := List.mem_singleton.mp hit
+    have slots := g.assembly.probe.header.history.slots g.data g.declared
+    exact ⟨_,_,_,_,_,rfl,fresh,ModuleAssembly.resolved g.bound ty,
+      ModuleAssembly.resolved g.bound input.resolved,
+      ModuleAssembly.resolved g.bound output.resolved,
+      ModuleClassAssembly.assembled g.assembled _ input.visible,
+      ModuleClassAssembly.assembled g.assembled _ output.visible,
+      slots.ctorAt input.ctor,slots.ctorAt output.ctor⟩
+  | both _ _ left right =>
+    simp only [Expr.leaves,Samples.pairs,List.zip_append left.1,List.length_append,
+      left.1,right.1]
+    exact ⟨trivial,fun z hit => (List.mem_append.mp hit).elim (left.2 z) (right.2 z)⟩
+
+theorem Request.origin (q : Request src) :
+    let allowed := ModuleAssembly.Allowed q.state.exports src.entry
+    (∀ t ∈ [q.claim.domain,q.claim.codomain], allowed t q.data.name) ∧
+    ModuleClassAssembly.Visible q.caller q.data.name ∧
+    q.claim.predicate.leaves.length = q.samples.pairs.length ∧
+    ∀ z ∈ q.claim.predicate.leaves.zip q.samples.pairs, q.toGoal.Located z.1 z.2 :=
+  ⟨fun t hit => ModuleAssembly.resolved q.bound (q.types t hit),
+    ModuleClassAssembly.assembled q.assembled _ q.visible,q.observations.aligned⟩
+
+
+-- One visit per fork or equation, including duplicates. At each leaf
+-- all lookups use the same index. No constructor list is rescanned.
+def Expr.visits : Expr → Nat
+  | .both l r => l.visits + r.visits + 1
+  | _ => 1
+
+theorem Observed.visits (ok : Observed g e s) :
+    e.visits + 1 = 2 * s.count := by
+  induction ok with
+  | leaf => rfl
+  | both _ _ left right =>
+    simp only [Expr.visits,Samples.count]
+    omega
+
+-- Parenthesizing applications preserves the resolved carrier. Product
+-- grouping and repeated occurrences are part of the public request.
 #guard Id.run do
   let code := "%use foundation\n%data lamp : type where\n  on : lamp\n  off : lamp\n" ++
     "%class switch a where\n  flip : a -o a\n%instance switch lamp where\n  flip x = x\n" ++
@@ -214,13 +397,27 @@ theorem Request.origin (q : Request src) :
   let endpoints := fun body => do
     let entry ← (ModuleSource.parse none (code ++ body)).toOption
     let q ← read ⟨[],entry⟩
-    return (q.start,q.finish)
-  let simple := "refine (lamp -o lamp) (f => eq lamp (f on) off)"
+    return q.samples
+  let plain := fun p => endpoints ("refine (lamp -o lamp) (f => " ++ p ++ ")")
   let grouped := "(refine ((lamp) -o lamp)) ((g => ((eq lamp) ((g) on) (off))))"
-  return endpoints simple == some ("on","off") && endpoints grouped == endpoints simple &&
-    (endpoints "refine (lamp -o lamp) (f => eq lamp (flip on) off)").isNone &&
+  let x := "eq lamp (f on) off"
+  let y := "eq lamp (f off) on"
+  let a : Samples Nat := .leaf 0 1
+  let b : Samples Nat := .leaf 1 0
+  return plain x == some a && endpoints grouped == some a &&
+    plain (x ++ " & " ++ y ++ " & " ++ x) == some (.both (.both a b) a) &&
+    plain (x ++ " & (" ++ y ++ " & " ++ x ++ ")") == some (.both a (.both b a)) &&
+    (plain (x ++ " & eq lamp (flip on) off")).isNone &&
+    (plain (x ++ " & eq lamp (f off) f")).isNone &&
+    (plain (x ++ " & eq nat (f off) on")).isNone &&
     (endpoints "refine (lamp -o lamp) (on => eq lamp (on on) off)").isNone
 
 #print axioms read
 #print axioms Request.origin
+#print axioms Observed.visits
+#print axioms Request.slots
+#print axioms Request.bounds
+#print axioms Request.color_eq
+#print axioms Request.action_eq
+
 end No.RefineSource

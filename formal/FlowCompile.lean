@@ -65,19 +65,20 @@ theorem supported (simple : Simple p.gates)
 
 -- All reads remain within the path block, before the packed snapshot,
 -- frame length and module tag. This includes the form selection gate.
-theorem isolated {n start target : Nat} {edges : List UnitFlow.Edge} {b : PathTape.FormBlock}
-    (built : PathTape.buildForm n start target edges 0 = some b)
+theorem isolated {n H : Nat} {pairs : SyncPath.Points} {edges : List UnitFlow.Edge}
+    {labels : List Nat} {b : PathTape.FormBlock}
+    (built : SyncPath.buildForm n H pairs edges labels 0 = some b)
     (gates : p.gates = b.gates) :
     ∀ g ∈ p.gates, ∀ i ∈ g.reads, i < b.slots.length := by
   rw [gates]
-  simpa using PathTape.addressesForm built
+  exact SyncPath.addressesForm built
 
 variable {snap : Snapshot}
 
 theorem framed (t : Target snap) (r : RefinedProgram snap t.src)
     (hit : t.front = .refined r) :
-    ∃ b, PathTape.buildForm r.inventory.d.ctors.length r.inventory.start
-        r.inventory.target r.inventory.edges 0 = some b ∧
+    ∃ b, SyncPath.buildForm r.inventory.d.ctors.length r.inventory.horizon
+        r.inventory.samples.pairs r.inventory.edges r.inventory.labels 0 = some b ∧
       t.tape.slots = b.slots ++ Compare.publicWords (ModuleFrame.frame snap) ++
         [some (ModuleApplications.size snap), some 1] ∧
       t.tape.gates = b.gates ∧ t.tape.width = 256 := by

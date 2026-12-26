@@ -74,4 +74,25 @@ theorem formed_induction {P : Signature → Raw → Kernel.Class → Prop}
     exact leaf _ _ u typed
 
 #print axioms formed_induction
+
+-- Closure under the kernel's additive product formation rule.
+-- Each leaf already has object sort in this exact telescope.
+inductive Small (s : Signature) : Raw → Prop where
+  | formed {t} : s.formed t = some .object → Small s t
+  | both {a b} : Small s a → Small s b → Small s (.both a b)
+
+theorem Small.not_kind {s : Signature} {t : Raw} (ok : s.Small t) :
+    s.formed t ≠ some .kind := by
+  cases ok with
+  | formed h => simp [h]
+  | both => simp [Signature.formed,shape,check,infer]
+
+theorem Small.parts {s : Signature} {a b : Raw} (ok : s.Small (.both a b)) :
+    s.Small a ∧ s.Small b := by
+  cases ok with
+  | formed h => simp [Signature.formed,shape,check,infer] at h
+  | both l r => exact ⟨l,r⟩
+
+#print axioms Small.not_kind
+#print axioms Small.parts
 end No.Eliminators.Signature

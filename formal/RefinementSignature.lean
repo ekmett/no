@@ -46,7 +46,7 @@ variable {src : ModuleSource.Source} (q : Request src) (c : Certificate q.assemb
 
 theorem carrier_global : (signature c.registration).globals q.data.family.id = some .universe := by
   obtain ⟨_,_,_,reg⟩ := c.ordered
-  have eq := q.origin.2.2.2.2.2.2.1
+  have eq := q.color_eq
   have lt := (List.getElem?_eq_some_iff.mp q.named).choose
   unfold Request.color at eq
   cases ix : q.atom with
@@ -65,17 +65,17 @@ private theorem constructor_global {j : Nat} {name : String}
     List.getElem?_append_left (List.getElem?_eq_some_iff.mp slot).choose]
   exact slot
 
-theorem start_global :
-    (signature c.registration).globals (objectKey (q.data.first+q.input)) = some q.color :=
-  constructor_global q c q.origin.2.2.2.2.1
-
-theorem finish_global :
-    (signature c.registration).globals (objectKey (q.data.first+q.output)) = some q.color :=
-  constructor_global q c q.origin.2.2.2.2.2.1
+theorem samples_global :
+    ∀ p ∈ q.keys.pairs, (signature c.registration).globals p.1 = some q.color ∧
+      (signature c.registration).globals p.2 = some q.color := by
+  rw [Request.keys,Samples.pairs_map]
+  intro pair mem
+  obtain ⟨xy,present,rfl⟩ := List.mem_map.mp mem
+  obtain ⟨_,_,left,right⟩ := q.slots xy present
+  exact ⟨constructor_global q c left,constructor_global q c right⟩
 
 #print axioms object_global
 #print axioms foundation_global
 #print axioms carrier_global
-#print axioms start_global
-#print axioms finish_global
+#print axioms samples_global
 end No.Foundation

@@ -2416,6 +2416,36 @@ steps around the cycle, ending at `amber` again. The [direct checker](formal/Ref
 accepts this longer chain. The Gold plan for three colors has room
 for only three calls.
 
+### One function for both barrier positions
+
+Suppose a diagnostic must exercise a barrier and leave it as it found
+it. Choose one routine before learning the starting position. Bind
+`f` once and put both equalities under that binder.
+
+```no
+%synth restore : refine (barrier -o barrier)
+  (f => eq barrier (f lowered) lowered & eq barrier (f raised) raised)
+```
+
+The package contains one live function. It consumes its argument once.
+Both mentions of `f` are in the erased predicate. Each side of `&` checks
+the same function on a different input. If `step` toggles the barrier,
+both `twice` and `x => step (step x)` work. Try the
+[runnable example](proof/lean/README.md#checking-one-function-on-several-inputs).
+
+Why insist on the same function? Imagine a controller with just two
+commands. `close` always lowers the barrier and `release` always raises it.
+Each equality has a solution on its own. In any nonempty chain of these
+commands, the last one forces the same final position for both inputs.
+The identity function solves the ordinary LF goal, but it makes no class
+call and so falls outside the class-function checker.
+
+You can nest `&` to list more observations. These two cover every
+constructor of `barrier`. On a larger type, unlisted inputs remain
+unconstrained. The [`barrierLaw` example](examples/action.no) instead
+proves a dependent statement about the named function `twice` by
+case analysis on a variable.
+
 ### Erased evidence
 
 The entire quantity-zero argument is checked with usage tracking disabled.

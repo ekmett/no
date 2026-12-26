@@ -209,7 +209,7 @@ theorem refined {r : ModuleApplications.RefinedProgram snap t.src}
     ∃ g sites, ∃ v : Classes.View r.certificate.registration g sites, ∃ xs f,
       RefinedAdmissible snap t.src r.request r.certificate r.inventory ∧
       t.readGraph dag = some g ∧
-      Classes.FoundationAt r.certificate.registration r.request.color r.request.x r.request.y
+      Classes.SamplesAt r.certificate.registration r.request.color r.request.points
         dag g sites f ∧
       Classes.view r.certificate.registration g sites = some v ∧
       g.expand 256 g.root = some f ∧
@@ -227,7 +227,7 @@ theorem refined {r : ModuleApplications.RefinedProgram snap t.src}
   unfold Target.readGraph at raw
   rw [front] at raw
   obtain ⟨sites,v,f,graph,view,expanded,scope,erased⟩ := r.readGraph_iff.mp raw
-  obtain ⟨_,same,package⟩ := Classes.foundation_read graph
+  obtain ⟨_,same,package⟩ := Classes.samples_read graph
   cases Option.some.inj (same.symm.trans expanded)
   have parsed := annotated
   unfold Target.program at parsed
@@ -254,36 +254,41 @@ theorem direct {r : ModuleApplications.RefinedProgram snap t.src}
     p.refined front
   let reading : RefineClosed.Reading r.request r.certificate := ⟨g,sites,v,f⟩
   have valid : reading.Valid dag :=
-    ⟨EventText.Classes.readFoundation_iff.mpr ⟨f,expanded,package⟩,
+    ⟨EventText.Classes.readSamples_iff.mpr ⟨f,expanded,package⟩,
       view,expanded,scope,evidence.path.erased⟩
   exact RefineClosed.accepts source.parsed source.prepared source.inventoried valid evidence.path
 
 -- Inspect the actual root of the graph in addition to the inner caller.
--- A Church introduction and an identity proof can be chosen separately.
--- Both choices use the payload reconstructed from this assignment.
+-- The package and every leaf of its proof tree can use independent
+-- introductions. All leaves constrain the same recovered payload.
 open EventText in
 theorem introduction {r : ModuleApplications.RefinedProgram snap t.src}
     (front : t.front = .refined r) :
     let k := Classes.foundationKeys r.certificate.registration
     let q := r.request
     ∃ (g : Graph) (sites : List BodySite) (v : Classes.View r.certificate.registration g sites)
-      (rows : Classes.FoundationRows) (xs : List Nat) (f : Explicit.Raw),
+      (rows : Classes.FoundationRows) (i : q.points.Intro) (xs : List Nat) (f : Explicit.Raw),
       Record.prepare t.program.tape words = some xs ∧
       Classes.foundationGraph r.certificate.registration dag = some (rows,g,sites) ∧
       Classes.view r.certificate.registration g sites = some v ∧
-      rows.rows.inspect rows.term = some (rows.intro.term k q.color q.x q.y f) ∧
+      rows.rows.inspect rows.goal = some (q.points.goal k q.color) ∧
+      rows.rows.inspect rows.term = some (i.term k q.color f) ∧
+      rows.rows.inspect rows.witness = some (i.proof k q.color,[]) ∧
       rows.rows.inspect rows.caller = some (f,[]) ∧
-      (∀ op, (rows.atOp op).isSome = rows.intro.required op) ∧
+      (∀ op, (rows.atOp op).isSome = i.required op) ∧
       r.program.evidence (Record.values xs) = v.checked.caller.term ∧
       r.typed.rawF (Record.values xs) = f ∧
       RefinedEvidence q r.certificate r.inventory v.checked.caller.term f ∧
-      Introduces q r.certificate rows.intro v.checked.caller.term f := by
+      Introduces q r.certificate i v.checked.caller.term f ∧
+      ∀ xy ∈ q.keys.pairs, Eliminators.Forward
+        (Foundation.extend k (ClassEvaluation.environment r.certificate.registration))
+        (i.observe k q.color f (.atom xy.1)) (.atom xy.2) := by
   obtain ⟨g,sites,v,xs,f,_,_,package,view,_,_,ready,_,_,_,_,term,arg,evidence⟩ :=
     p.refined front
-  obtain ⟨rows,graph,_,_,packed⟩ := package
-  obtain ⟨_,written,caller,required⟩ := packed.selected
-  exact ⟨g,sites,v,rows,xs,f,ready,graph,view,written,caller,required,term,arg,evidence,
-    evidence.intro rows.intro⟩
+  obtain ⟨rows,graph,_,_,i,packed⟩ := package
+  obtain ⟨_,goal,written,caller,proof,required⟩ := packed.selected
+  exact ⟨g,sites,v,rows,i,xs,f,ready,graph,view,goal,written,proof,caller,required,term,arg,evidence,
+    evidence.intro i,evidence.observed i⟩
 
 theorem plain (src : PlainSource t.tape t.text) (law : NativeJoint.Xof hash) :
     GoldProjection.Plain (read snap) full words src hash :=

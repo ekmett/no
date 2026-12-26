@@ -48,6 +48,19 @@ private theorem reduce (p : Prefix) (xs : List Raw) (b : Raw) :
     rw [instantiate_last] at tail
     simpa using tail
 
+-- Unfold a checked definition at a concrete list of operands.
+-- Substitution keeps the most recent argument at mixed index zero.
+theorem applyDefinition {p : Prefix} {key : Nat} (args : List Raw) (body : Raw)
+    (hit : p.body key = some (lams args.length body)) :
+    Forward p (apps (.atom key) args) (instantiate args.reverse 0 body) :=
+  .trans (under (.delta hit) args) (reduce p args body)
+
+theorem betaTwo (p : Prefix) (x y b : Raw) :
+    Forward p (apps (.lam (.lam b)) [x,y]) (instantiate [y,x] 0 b) :=
+  reduce p [x,y] b
+
+#print axioms applyDefinition
+
 abbrev formed := Signature.formed
 
 def family (s : Signature) : Raw → Raw → Bool

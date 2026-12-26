@@ -2,6 +2,7 @@ import RefineSource
 import ModuleClassHeads
 import ClassEvaluation
 import UnitFlow
+import ObservationHorizon
 
 /- Each action is a checked source slot specialized at the same carrier
    and dictionary. States are constructor positions, independent of the
@@ -28,6 +29,18 @@ def command (k dict label : Nat) : Raw :=
 
 def state (d : DataBlock) (i : Nat) : Raw := .atom (objectKey (d.first+i))
 
+-- Even equal transition functions remain distinct at their own source
+-- slots. The carrier, dictionary and method are all recoverable.
+theorem command_iff {k dict label k' dict' label' : Nat} :
+    command k dict label = command k' dict' label' ↔
+      k = k' ∧ dict = dict' ∧ label = label' := by
+  cases k <;> cases k' <;> simp [command,Form.dataRaw,objectKey] <;> omega
+
+theorem state_iff {d : DataBlock} {i j : Nat} :
+    state d i = state d j ↔ i = j := by
+  simp only [state,objectKey,Raw.atom.injEq]
+  omega
+
 structure Action (a : Assembly) (c : Certificate a.probe) (k dict label : Nat) (term : Proof) : Prop where
   typed : PlanTree.Result (scope c k) (.arr .one (stateTy k) (stateTy k)) term ⟨0,0⟩
   legal : Legal a c 1 true term
@@ -41,8 +54,7 @@ structure Inventory (a : Assembly) (c : Certificate a.probe) where
   k : Nat
   dict : Nat
   d : DataBlock
-  start : Nat
-  target : Nat
+  samples : Foundation.Samples Nat
   labels : List Nat
   edges : List Edge
   head : Nat → Proof
@@ -51,8 +63,7 @@ structure Inventory (a : Assembly) (c : Certificate a.probe) where
   carrier : d.head = .atom k
   simple : d.params = []
   visible : ∀ ctor ∈ d.ctors, ctor.2 = .atom k ∧ ctor.1 ∈ a.visible
-  first : start < d.ctors.length
-  last : target < d.ctors.length
+  limits : ∀ p ∈ samples.pairs, p.1 < d.ctors.length ∧ p.2 < d.ctors.length
   active : labels ≠ []
   keys : edges.map (fun e => (e.src,e.label)) = pairs d.ctors.length labels
   distinct : (edges.map (fun e => (e.src,e.label))).Nodup
@@ -60,7 +71,10 @@ structure Inventory (a : Assembly) (c : Certificate a.probe) where
   bounds : ∀ e ∈ edges, e.src < d.ctors.length ∧ e.dst < d.ctors.length
   size : (d.ctors.length+2)*(d.ctors.length+1) + d.ctors.length*(d.ctors.length*labels.length)
     + 2*d.ctors.length ≤ 4096
-  computed : ∃ fuel, fuel ≤ 256 ∧ edges.length * fuel ≤ 16384 ∧ ∀ e ∈ edges,
+  capped : ObservationHorizon.horizon d.ctors.length samples.pairs ≤ 4096
+  computed : ∃ fuel, fuel ≤ 256 ∧
+    max edges.length (samples.pairs.length *
+      ObservationHorizon.horizon d.ctors.length samples.pairs) * fuel ≤ 16384 ∧ ∀ e ∈ edges,
     ClassEvaluation.reduce (ClassEvaluation.environment c.registration) fuel
       (.app (command k dict e.label) (state d e.src)) = some (state d e.dst)
 
@@ -70,6 +84,76 @@ namespace Inventory
 variable (inv : Inventory a c) {e : Edge}
 
 def raw := command inv.k inv.dict
+
+def horizon := ObservationHorizon.horizon inv.d.ctors.length inv.samples.pairs
+
+theorem nonempty : inv.samples.pairs ≠ [] := by
+  induction inv.samples with
+  | leaf => simp [Foundation.Samples.pairs]
+  | both _ _ ih _ => simp [Foundation.Samples.pairs,ih]
+
+theorem states : 0 < inv.d.ctors.length := by
+  obtain ⟨p,hit⟩ := List.exists_mem_of_ne_nil _ inv.nonempty
+  exact Nat.zero_lt_of_lt (inv.limits p hit).1
+
+theorem atLeast : inv.d.ctors.length ≤ inv.horizon :=
+  ObservationHorizon.lower inv.nonempty fun p hit => (inv.limits p hit).1
+
+theorem positive : 0 < inv.horizon := Nat.lt_of_lt_of_le inv.states inv.atLeast
+
+theorem single_horizon {x y : Nat} (one : inv.samples = .leaf x y) :
+    inv.horizon = inv.d.ctors.length := by
+  have valid := inv.limits
+  rw [one] at valid
+  rw [horizon,one]
+  exact ObservationHorizon.single (valid (x,y) List.mem_cons_self).1
+
+theorem edge_count : inv.edges.length = inv.d.ctors.length * inv.labels.length := by
+  have len := congrArg List.length inv.keys
+  simpa [pairs,List.length_flatMap,List.map_const',List.sum_replicate_nat] using len
+
+theorem labels_distinct : inv.labels.Nodup := by
+  have nd := inv.distinct
+  rw [inv.keys] at nd
+  obtain ⟨n,eq⟩ := Nat.exists_eq_succ_of_ne_zero (Nat.ne_of_gt inv.states)
+  rw [eq,pairs,List.range_succ,List.flatMap_append] at nd
+  have last := (List.nodup_append.mp nd).2.1
+  simp only [List.flatMap_cons,List.flatMap_nil,List.append_nil] at last
+  exact (List.pairwise_map.mp last).imp fun ne same => ne (by rw [same])
+
+theorem label_count (j : Nat) :
+    (inv.edges.map Edge.label).count j ≤ inv.d.ctors.length := by
+  have eq := congrArg (List.map Prod.snd) inv.keys
+  simp only [List.map_map,Function.comp_def] at eq
+  rw [eq]
+  simp [pairs,List.map_flatMap,List.count_flatMap,Function.comp_def,
+    List.map_const',List.sum_replicate_nat,inv.labels_distinct.count]
+  split <;> simp
+
+theorem source_count (j : Nat) :
+    (inv.edges.map Edge.src).count j ≤ inv.labels.length := by
+  have eq := congrArg (List.map Prod.fst) inv.keys
+  simp only [List.map_map,Function.comp_def] at eq
+  rw [eq]
+  suffices ∀ n, ((pairs n inv.labels).map Prod.fst).count j =
+      if j < n then inv.labels.length else 0 by
+    rw [this]
+    split <;> simp
+  intro n
+  induction n with
+  | zero => simp [pairs]
+  | succ n ih =>
+    unfold pairs at *
+    rw [List.range_succ,List.flatMap_append,List.map_append,List.count_append,ih]
+    simp only [List.flatMap_cons,List.flatMap_nil,List.append_nil,List.map_map,
+      Function.comp_def,List.map_const',List.count_replicate,beq_iff_eq]
+    split <;> split <;> split <;> omega
+
+#print axioms edge_count
+#print axioms single_horizon
+#print axioms labels_distinct
+#print axioms label_count
+#print axioms source_count
 
 theorem typed (h : e ∈ inv.edges) :
     PlanTree.Result (scope c inv.k) (.arr .one (stateTy inv.k) (stateTy inv.k))
@@ -165,6 +249,28 @@ theorem constructorAt {i : Nat} (inside : i < inv.d.ctors.length) :
   · exact prior
   · exact (List.getElem?_eq_some_iff.mp prior).choose
 
+
+theorem endpoints {pair : Nat × Nat} (hit : pair ∈ inv.samples.pairs) :
+    ∃ x ∈ a.visible, ∃ y ∈ a.visible,
+      c.registration.header.objects[inv.d.first+pair.1]? = some (x,.atom inv.k) ∧
+      c.registration.header.objects[inv.d.first+pair.2]? = some (y,.atom inv.k) := by
+  obtain ⟨left,right⟩ := inv.limits pair hit
+  obtain ⟨x,seen,_,start⟩ := inv.constructorAt left
+  obtain ⟨y,known,_,finish⟩ := inv.constructorAt right
+  exact ⟨x,seen,y,known,start,finish⟩
+
+theorem head_iff {f : Edge} (left : e ∈ inv.edges) (right : f ∈ inv.edges) :
+    inv.head e.label = inv.head f.label ↔ e.label = f.label := by
+  constructor
+  · obtain ⟨_,_,first⟩ := inv.shape left
+    obtain ⟨_,_,last⟩ := inv.shape right
+    simp only [first,last,Proof.app.injEq,Proof.atTy.injEq,Proof.localVar.injEq]
+    rintro ⟨_,_,_,_,_,eq,_⟩
+    omega
+  exact congrArg inv.head
+
+#print axioms endpoints
+#print axioms head_iff
 end Inventory
 
 -- Keep the proof term admitted by the head reader. Decode the two
@@ -241,28 +347,48 @@ theorem fuel_budget (n : Nat) :
 
 #print axioms fuel_budget
 
--- Checking an entire inventory spends at least as many calls as a
--- bounded path. Its successful reductions therefore replay unchanged
--- with the per-call allowance of any such nonempty path.
-theorem Inventory.reduce (inv : Inventory a c) {e : Edge} (hit : e ∈ inv.edges)
-    {n : Nat} (pos : 0 < n) (size : n ≤ inv.d.ctors.length) :
-    ClassEvaluation.reduce (ClassEvaluation.environment c.registration) (fuelPerAction n)
+-- The old table charge suffices for a singleton sample and its
+-- unmodified single-lane horizon.
+theorem Inventory.single_workload (inv : Inventory a c) {x y : Nat}
+    (one : inv.samples = .leaf x y) :
+    max inv.edges.length (inv.samples.pairs.length * inv.horizon) = inv.edges.length := by
+  rw [inv.single_horizon one,one,inv.edge_count]
+  simp only [Foundation.Samples.pairs,List.length_singleton,Nat.one_mul]
+  exact Nat.max_eq_left (Nat.le_mul_of_pos_right _ (List.length_pos_iff.mpr inv.active))
+
+-- A checked table is evaluated with at most the shared budget. The
+-- same reduction therefore succeeds with the full per-action allowance.
+theorem Inventory.table_reduce (inv : Inventory a c) {e : Edge} (hit : e ∈ inv.edges) :
+    ClassEvaluation.reduce (ClassEvaluation.environment c.registration)
+      (fuelPerAction (max inv.edges.length (inv.samples.pairs.length * inv.horizon)))
       (.app (inv.raw e.label) (state inv.d e.src)) = some (state inv.d e.dst) := by
-  have count (m : Nat) : (pairs m inv.labels).length = m * inv.labels.length := by
-    induction m with
-    | zero => simp [pairs]
-    | succ m ih =>
-      unfold pairs at *
-      simp [List.range_succ,ih,Nat.succ_mul]
-  have len := congrArg List.length inv.keys
-  rw [List.length_map,count] at len
-  have calls : n ≤ inv.edges.length := by
-    rw [len]
-    exact Nat.le_trans size (Nat.le_mul_of_pos_right _ (List.length_pos_iff.mpr inv.active))
   obtain ⟨fuel,limit,budget,checked⟩ := inv.computed
   apply ClassEvaluation.reduce_mono (checked e hit)
   apply Nat.le_min.mpr
-  refine ⟨limit,(Nat.le_div_iff_mul_le pos).mpr ?_⟩
+  refine ⟨limit,(Nat.le_div_iff_mul_le
+    (Nat.lt_of_lt_of_le (List.length_pos_of_mem hit) (Nat.le_max_left ..))).mpr ?_⟩
+  rw [Nat.mul_comm]
+  exact budget
+
+#print axioms Inventory.single_workload
+#print axioms Inventory.table_reduce
+
+-- Reserve enough calls both for the transition table and for replay
+-- of one bounded function at every written occurrence.
+theorem Inventory.reduce (inv : Inventory a c) {e : Edge} (hit : e ∈ inv.edges)
+    {n : Nat} (pos : 0 < n) (size : n ≤ inv.horizon) :
+    ClassEvaluation.reduce (ClassEvaluation.environment c.registration)
+      (fuelPerAction (n * inv.samples.pairs.length))
+      (.app (inv.raw e.label) (state inv.d e.src)) = some (state inv.d e.dst) := by
+  have enough := Nat.mul_pos pos (List.length_pos_iff.mpr inv.nonempty)
+  have calls : n * inv.samples.pairs.length ≤
+      max inv.edges.length (inv.samples.pairs.length * inv.horizon) := by
+    rw [Nat.mul_comm]
+    exact Nat.le_trans (Nat.mul_le_mul_left _ size) (Nat.le_max_right ..)
+  obtain ⟨fuel,limit,budget,checked⟩ := inv.computed
+  apply ClassEvaluation.reduce_mono (checked e hit)
+  apply Nat.le_min.mpr
+  refine ⟨limit,(Nat.le_div_iff_mul_le enough).mpr ?_⟩
   rw [Nat.mul_comm]
   exact Nat.le_trans (Nat.mul_le_mul_right fuel calls) budget
 
@@ -273,7 +399,7 @@ variable {src : ModuleSource.Source}
 -- Use the request's already resolved carrier and endpoint ordinals.
 def Matches (q : RefineSource.Request src) {c : Certificate q.assembly.probe}
     (inv : Inventory q.assembly c) : Prop :=
-  inv.k = q.atom ∧ inv.d = q.data ∧ inv.start = q.input ∧ inv.target = q.output
+  inv.k = q.atom ∧ inv.d = q.data ∧ inv.samples = q.samples
 
 private def prepare (q : RefineSource.Request src) (c : Certificate q.assembly.probe) :
     Option {inv : Inventory q.assembly c // Matches q inv} := do
@@ -292,14 +418,18 @@ private def prepare (q : RefineSource.Request src) (c : Certificate q.assembly.p
   if valid : labels ≠ [] ∧ (n+2)*(n+1) + n*count + 2*n ≤ 4096 ∧
       normal c.target = .arr .one (stateTy k) (stateTy k) ∧
       (∀ ctor ∈ d.ctors, ctor.1 ∈ q.assembly.visible) then
+    let ⟨h,capped⟩ ← (ObservationHorizon.bounded 4096 n q.samples.pairs).attach
+    have safety := ObservationHorizon.bounded_iff.mp capped
     let keys := pairs n labels
-    -- Split the shared reduction budget equally across all rows.
-    let fuel := fuelPerAction count
+    -- Repeated observations may share physical rows, but direct replay
+    -- evaluates the chosen function at every written occurrence.
+    let fuel := fuelPerAction (max count (q.samples.pairs.length * h))
     let p := ClassEvaluation.environment c.registration
     let rows ← keys.mapM (evaluate p d k dict fuel)
     let edges := rows.map Row.edge
     let actual := edges.map fun e => (e.src,e.label)
-    if checked : actual = keys ∧ actual.Nodup ∧ edges.length * fuel ≤ 16384 then
+    if checked : actual = keys ∧ actual.Nodup ∧
+        max edges.length (q.samples.pairs.length * h) * fuel ≤ 16384 then
       have membership {e : Edge} (hit : e ∈ edges) : e.label ∈ labels := by
         have key : (e.src,e.label) ∈ actual := List.mem_map_of_mem hit
         rw [checked.1] at key
@@ -307,11 +437,10 @@ private def prepare (q : RefineSource.Request src) (c : Certificate q.assembly.p
         obtain ⟨label,mem,eq⟩ := List.mem_map.mp found
         exact (Prod.mk.inj eq).2 ▸ mem
       return ⟨{
-        k,dict,d,start := q.input,target := q.output,labels,edges,head := headAt entries
+        k,dict,d,samples := q.samples,labels,edges,head := headAt entries
         goal := valid.2.2.1,source := q.declared,carrier := q.head,simple := q.simple
         visible := fun ctor mem => ⟨q.nullary ctor mem,valid.2.2.2 ctor mem⟩
-        first := (List.getElem?_eq_some_iff.mp q.left).choose
-        last := (List.getElem?_eq_some_iff.mp q.right).choose
+        limits := q.bounds
         active := valid.1,keys := checked.1,distinct := checked.2.1
         admitted := fun _ hit => headAt_valid (membership hit)
         bounds := by
@@ -319,12 +448,15 @@ private def prepare (q : RefineSource.Request src) (c : Certificate q.assembly.p
           obtain ⟨r,_,rfl⟩ := List.mem_map.mp hit
           exact r.bounds
         size := valid.2.1
+        capped := safety.2.1
         computed := by
-          refine ⟨fuel,Nat.min_le_left ..,checked.2.2,?_⟩
+          refine ⟨fuel,Nat.min_le_left ..,?_,?_⟩
+          · rw [← safety.2.2]
+            exact checked.2.2
           intro e hit
           obtain ⟨r,_,rfl⟩ := List.mem_map.mp hit
           exact r.result
-      },rfl,rfl,rfl,rfl⟩
+      },rfl,rfl,rfl⟩
   failure
 
 def build (q : RefineSource.Request src) (c : Certificate q.assembly.probe) :
@@ -333,7 +465,7 @@ def build (q : RefineSource.Request src) (c : Certificate q.assembly.probe) :
 
 theorem build_ok {q : RefineSource.Request src} {c : Certificate q.assembly.probe}
     {inv : Inventory q.assembly c} (ok : build q c = some inv) :
-    inv.k = q.atom ∧ inv.d = q.data ∧ inv.start = q.input ∧ inv.target = q.output := by
+    inv.k = q.atom ∧ inv.d = q.data ∧ inv.samples = q.samples := by
   obtain ⟨v,_,rfl⟩ := Option.map_eq_some_iff.mp ok
   exact v.property
 
@@ -379,6 +511,7 @@ theorem Inventory.dispatch {c : Certificate q.assembly.probe} (inv : Inventory q
     obtain ⟨_,mem,eq⟩ := List.mem_map.mp labels
     exact (Prod.mk.inj eq).2 ▸ mem
   split at ok <;> try contradiction
+  obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨_,_,more⟩ := Option.bind_eq_some_iff.mp ok
   split at more <;> try contradiction
   cases more
@@ -404,6 +537,8 @@ theorem Inventory.closedDispatch {c : Certificate q.assembly.probe} (inv : Inven
 #print axioms Inventory.dispatch
 #print axioms Inventory.closedDispatch
 
+#print axioms command_iff
+#print axioms state_iff
 #print axioms build
 #print axioms build_ok
 #print axioms Inventory.call

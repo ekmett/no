@@ -301,6 +301,75 @@ edges, counting stop edges. Rerun `--spine-plan` and `--spine-values`
 for those plans. Even with unchanged rows, [comparison lowering](../../PROOFS.md#updating-proofs-after-comparison-lowering)
 requires fresh Gold proofs for these refinements.
 
+### Checking one function on several inputs
+
+Two steps restore a barrier whether it started lowered or raised.
+Putting both observations inside one `refine` requires
+[one shared function](../../LF.md#one-function-for-both-barrier-positions).
+Run from the checkout root with the [proof tools](#checking-integer-openings-and-native-projections-in-lean)
+and [`no-lean`](../../formal/README.md#checked-specifications) built.
+
+```sh
+d=$(mktemp -d)
+k=proof/lean/.lake/build/bin/no-lean-projection
+cat > "$d/restore.no" <<'NO'
+%use foundation
+%data barrier : type where
+  lowered : barrier
+  raised : barrier
+%class action a where
+  step : a -o a
+twice : {0 a : type, w d : action a}. a -o a =
+  a d x => step (step x)
+%instance action barrier where
+  step b = case b of
+    lowered => raised
+    raised => lowered
+%synth restore : refine (barrier -o barrier)
+  (f => eq barrier (f lowered) lowered & eq barrier (f raised) raised)
+NO
+target/release/no --proof-graph "$d/restore.no" > "$d/restore.dag"
+target/release/no-check --verify-proof "$d/restore.dag" "$d/restore.no"
+formal/.lake/build/bin/no-lean --verify-closed "$d/restore.no" "$d/restore.dag"
+"$k" --prove-gold-spine plain "$d/restore.no" "$d/restore.dag" "$d/restore.gold"
+"$k" --verify-gold-spine plain "$d/restore.no" "$d/restore.gold"
+```
+
+`--verify-closed` evaluates the function in the graph at **both** inputs.
+`--verify-gold-spine` uses the chosen mode, source and proof. Under the
+[Gold assumptions](../../SOUNDNESS.md#lf-inhabitation-from-the-source-alone)
+it establishes that some nonempty chain of eligible calls satisfies
+both equations. Verification leaves open which chain was used.
+**Proofs can disclose witness data**, even in `padded` mode.
+
+The example uses the [default synthesis depth](../../LF.md#choosing-a-synthesis-depth)
+of four. Search can also find an ordinary LF term outside the supported
+fragment. To choose the chain yourself, replace the `--proof-graph` line
+with these commands.
+
+```sh
+echo 'restore = b k => k twice <refl barrier lowered, refl barrier raised>' > "$d/term"
+target/release/no-check --compile-proof "$d/term" "$d/restore.no" > "$d/restore.dag"
+```
+
+Try replacing `twice` in the proof with `(x => step (step x))`. This
+changes the assignment under the same public plan. Use a fresh proof
+path for each run.
+
+With `n` constructors and `d` distinct starting positions, the plan
+allows one to `n^d` calls. Here the maximum is four, and `twice`
+counts as one. All positions follow the same calls and stop together.
+If a chain works in the compiled transition table, one fits this
+bound. The writer checks the exact chain supplied. The direct checker
+can accept longer chains within its graph and evaluation budgets.
+
+The planner refuses `n^d` above 4096. Even smaller problems can exceed
+the [limits](../../formal/README.md#class-functions-on-finite-data)
+of 4096 slots or 16384 gates. Repeated observations still count
+toward evaluation work. A refusal leaves existence open.
+Successfully compiled refinements pass padded writer preflight.
+To use that mode, select `padded` at both ends.
+
 ### Natural relation proofs
 
 `--verify-gold` checks existence of an assignment to the public plan.

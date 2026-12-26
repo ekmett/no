@@ -1825,10 +1825,14 @@ and the [ideal oracle assumptions](../SOUNDNESS.md#lf-inhabitation-from-the-sour
 
 In the [color example](../proof/lean/README.md#checking-a-class-function-on-one-input),
 `x => step x` has the required linear type but maps `red` to `green`.
-The predicate requires `amber`. [RefineSource](RefineSource.lean)
-resolves the three type occurrences and both constructors in the
-original entry scope. It keeps the predicate while the class checker
-works on the underlying function type.
+The predicate requires `amber`. In the [barrier example](../LF.md#one-function-for-both-barrier-positions)
+the same function must restore both `lowered` and `raised`. The predicate
+joins the two equations with `&`. [RefineSource](RefineSource.lean)
+resolves the common carrier and every constructor in the original entry
+scope. [Request.origin](RefineSource.lean) ties each written equation
+to the corresponding resolved pair. The class checker works on the
+underlying function type. The [package](FoundationSamples.lean) keeps
+the grouping and order of the equations.
 
 [ModuleClassTransitions](ModuleClassTransitions.lean) specializes
 visible linear methods and eligible helpers at the same carrier and
@@ -1844,70 +1848,87 @@ single edge at each layer, including when several operations have the
 same result. The path can stop only at the requested output. The
 remaining edges loop at the padding state.
 
-Each nonempty incoming or outgoing row uses a balanced tree to sum
-its edge indicators. [equation_iff](BalancedSum.lean) fixes every intermediate sum,
-and [depth_le_iff](BalancedSum.lean) bounds the depth by `h` exactly
-when the row has at most `2^h` inputs. [row_size](BalancedSize.lean)
-preserves the encoded length. Rows of [one to three inputs](BalancedSum.lean)
-keep their old equations and intermediate values by `small`. Wider
-rows change the public plan even if the chosen path skips them.
+[SyncPath](SyncPath.lean) uses one lane per distinct resolved input
+and output pair. Exact repeats share a lane. At each step and for
+each action, [Marginal](Marginal.lean) equates the sum of its real
+edge indicators in every lane to one shared value. A chosen action
+therefore agrees across all lanes, and they all stop at the same step.
+Two different outputs for one input cannot both hold by
+[consistent](ObservationHorizon.lean).
 
-Every successfully compiled class refinement passes padded writer
-preflight for the public source. [refined_sizes](RefinedAdmission.lean)
-proves the size limits independently of [refined_cap](RefinedAdmission.lean).
-The [slot budget](ModuleClassLimits.lean) bounds the depth of each row
-at the given path length. [retained_bits](FlowAdmission.lean) uses the
-public width calculation for byte capacities and separately bounds the
-replayed additions, without assuming a submitted assignment satisfies
-the gates. The result is at most 253 bits and a zero cap.
-[certified](RefinedAdmission.lean) supplies the producer's `PaddedSource`.
-On this route [padded_graph](RefinedAdmission.lean) proves that the
-writer prepares a job exactly when graph projection succeeds.
-The sampler can still refuse after preparation.
+Each nonempty row uses a balanced sum. [equation_iff](BalancedSum.lean)
+fixes every intermediate value and [depth_le_iff](BalancedSum.lean)
+bounds the depth by `D` exactly when the row has at most `2^D` inputs.
+For one distinct pair, [single](SyncPath.lean) recovers the original
+[PathTape](PathTape.lean) block. Multiple pairs add the shared sums.
 
-For one call the graph can supply `twice` or `x => twice x`.
-[PathTape.form_layout](PathTape.lean) describes two private cells
-whose sum equals the second layer's padding bit. This bit is one
-exactly when the path stops after one call. The pair is `(1,0)` for
-the bare function and `(0,1)` for a one-call lambda. A longer chain
-forces `(0,0)` and requires a lambda. [soundForm](PathTape.lean)
-reconstructs the private words from the action labels and the form
-bit. [decode_exact](ModuleClassPath.lean) recovers the original typed
-function without an eta conversion.
-
-For `n` constructors the tape holds up to `n` calls. After a successful
-build, [completeForm_bits](PathTape.lean) encodes each permitted
-path and form using bits. [Path.shorten](PathShortening.lean) keeps the first
-call and removes cycles from the tail of a longer path. The bound
-preserves reachability even when input and output coincide. Returning
-to the start of a directed cycle can require all `n` calls.
-
-For a successfully compiled refinement, [snapshot_iff](ModuleClassReachability.lean)
-proves that the tagged integer plan has a passing assignment exactly
-when some nonempty path connects the two named constructors. This
-allows a shorter chain when asking about existence. Graph projection
+For `n` constructors and `d` distinct inputs the planner allows up to
+`H = n^d` calls. [joint](ObservationHorizon.lean) keeps the first call
+and removes cycles in the sequence of simultaneous states. The proof
+uses the finite product of states. The planner builds only the lanes.
+After successful compilation, [snapshot_iff](ModuleClassReachability.lean)
+proves that the tagged plan has a passing assignment exactly when
+one nonempty sequence of calls meets every equation. Graph projection
 still requires the exact submitted chain.
 
-[ModuleClassPath.realize](ModuleClassPath.lean) proves that the
-erased function computes the requested result. [readFoundation](ClassGraph.lean)
-checks the goal and the two independent choices in [Intro.term](Foundation.lean).
-A package can use `pack` or its Church expansion `b k => k F E`.
-The erased evidence `E` can use `refl` or its expansion `p z => z`.
+With `p` distinct pairs and `m` action labels, a plan with multiple lanes
+needs at least the following number of slots before the public frame
+and the intermediate sums within the lanes.
 
-[Intro.expand](FoundationSound.lean) derives these forms by unfolding
-the [installed definitions](FoundationClass.lean) and reducing their
-applications. Both arguments move under the two new binders.
-[Intro.opened](FoundationSound.lean) recovers the same function and
-evidence when the package is consumed. These checks cover the stated
-expansions. General conversion, other equality proofs and quotient
-operations are outside the fragment.
+```
+p * ((H + 2) * (n + 1) + H * n * m + 2 * H)
+  + H * m * (1 + p * max(0, n - 2)) + 2
+```
+
+[capacity](SyncPath.lean) checks this lower bound before allocating
+the lanes. The [final reader](PlanText.lean) checks the entire tagged
+plan against 4,096 slots, 16,384 gates and 262,144 bytes.
+[Evaluation](ModuleClassTransitions.lean) allows at most 256 steps
+per action and splits a 16,384-step budget over the larger of the
+transition count and `H` times the number of written equations,
+including repeats.
+
+Every successfully compiled refinement passes padded writer preflight
+for the public source. [refined_sizes](RefinedAdmission.lean) proves the
+size limits separately from [refined_cap](RefinedAdmission.lean).
+The [slot budget](ModuleClassLimits.lean) bounds the row depth at the
+given horizon. [geometry](SyncWidth.lean) bounds the parallel lanes
+and then the shared sums. [retained_bits](FlowAdmission.lean) accounts
+for byte rounding and replayed additions without assuming a submitted
+assignment satisfies the gates. The result is at most 253 bits and a
+zero cap. [certified](RefinedAdmission.lean) supplies the producer's
+`PaddedSource`. By [padded_graph](RefinedAdmission.lean) the writer
+prepares a job exactly when graph projection succeeds. The sampler
+can still refuse after preparation. See the [proof commands](../proof/lean/README.md#checking-one-function-on-several-inputs).
+
+For one call the graph can supply `twice` or `x => twice x`.
+[SyncPath.finish](SyncPath.lean) appends two private cells whose
+sum equals the first lane's second-layer padding bit. The pair is
+`(1,0)` for the bare function and `(0,1)` for a one-call lambda.
+A longer chain forces `(0,0)` and requires a lambda.
+[soundForm](SyncPath.lean) recovers the choices and
+[completeForm_bits](SyncPath.lean) encodes each permitted chain and
+form using bits. [decode_exact](ModuleClassPath.lean) recovers the
+original typed function without an eta conversion.
+
+[ModuleClassPath.realize](ModuleClassPath.lean) proves that the
+erased function computes each requested result. [readSamples](ClassGraph.lean)
+checks the goal and package. The package can use `pack` or its Church
+expansion `b k => k F E`. The erased evidence `E` follows the conjunction
+tree. Each leaf can independently use `refl` or its expansion `p z => z`.
+[Intro.expand](FoundationSamplesSound.lean) unfolds the
+[installed definitions](FoundationClass.lean).
+[Intro.opened](FoundationSamplesSound.lean) recovers the same function
+and evidence when the package is consumed. General conversion, other
+equality proofs and quotient operations are outside this fragment.
 
 For a [supplied graph](../LF.md#refinement-and-behavioral-quotients),
 `--verify-closed` checks the package and evaluates only the calls
-in the supplied function. [Witness.forward](RefineClosed.lean)
-proves the reduction for both forms. The checker still validates
-unused declarations. It limits graph size and evaluation work but
-allows a chain longer than the number of constructors.
+in the supplied function on every written input.
+[Witness.forward](RefineClosed.lean) proves the reductions. The checker
+validates unused declarations, limits graph size and shares its
+evaluation budget across the calls and written equations. It can
+accept chains longer than the planner's horizon.
 
 [Projection.direct](GoldModulesProducer.lean) proves that every successful
 projection of a class refinement passes this direct check on the same
@@ -1924,51 +1945,58 @@ context. The method and dictionary types come from their
 [registered slots](RefinementLookup.lean). The [payload check](RefinementPayload.lean)
 also works under the two extra binders of a Church introduction.
 
-The first erased argument to `refine` is itself a type, such as `color -o color`.
-[Has.productArg](SubjectFlow.lean) allows a product in an application
-when the function expects an erased argument of type `type` and
-[formation](RawFormation.lean) classifies the product as an object.
-The rule substitutes the product into the codomain without consuming a
-resource. Formation checks the domain in the original context and the
-codomain under the binder. If the domain classifies as a kind, the
-binder must have grade zero.
-The [introduction proof](FoundationTyping.lean) uses conversion in the
-same declaration environment to discharge the equality premise.
+The first erased argument to `refine` is the function type `A -o A`.
+[Has.productArg](SubjectFlow.lean) requires a product of object sort.
+[Formation](RawFormation.lean) checks its domain in the original context
+and its codomain under the binder. A kinded domain requires grade zero.
+
+The second erased argument binds one unrestricted function in the
+predicate. For example, both leaves of
+`f => eq gate (f lowered) lowered & eq gate (f raised) raised`
+refer to this same binder. `Has.familyArg` requires a small domain and
+a body built from object types and additive products. The
+[introduction proof](FoundationTyping.lean) preserves the exact grouping
+and repetitions. Each leaf can use reflexivity or its expanded proof.
+Both branches of every evidence pair leave the same incoming resources
+untouched. The package consumes its live function once.
 
 `Subject.Replay.Has` treats classes as ordinary LF families. The
 [Rust kernel](../src/core/lf.rs) also requires implicit, unrestricted
 binders for registered class constraints. Here `Has.productArg` applies
 only to the public data carrier's linear endomorphism type `A -o A`.
 [Class checking](ModuleClassHeads.lean) separately validates the
-dictionary and its provider. The proofs connect these judgments for
-accepted packages. General Rust kernel equivalence remains unproved.
+dictionary and its provider. General Rust kernel equivalence remains
+unproved.
 
 [Holds.refinement](GoldRefinementTyping.lean) gives one function usable
-in all four package presentations. [Projection.typing](GoldRefinementTyping.lean)
-and [issue_typing](GoldRefinementTyping.lean) identify the presentation
+with either outer introduction and all independent choices of leaf proof.
+[Projection.typing](GoldRefinementTyping.lean) and
+[issue_typing](GoldRefinementTyping.lean) identify the presentation
 and function actually supplied to the writer. The public claim leaves
-those choices open. The raw typing judgments cover the goal and the
-package in the source signature. Class declaration bodies retain their
-indexed checks. General LF elaboration and equality on other inputs
-remain outside the theorem.
+those choices open. `introduced_leaf` recovers the single-equation
+judgment. Class declaration bodies retain their indexed checks.
+General LF elaboration and equality on other inputs remain outside
+the theorem.
 
 ### From a compiled refinement to a release
 
 [RefinedCorrect](RefinedCorrect.lean) starts with a successful snapshot
 compilation and its refinement branch. For example, apply
 `reachable_iff built front` with `built : target snap = some t` and
-`front : t.front = .refined r`. A nonempty path between the original
-constructor positions exists exactly when a checked function realizes
-the request. The path on the left has no length limit. On the right,
-the same function follows a bounded sequence of authorized calls,
-reduces to the requested output and can be packaged in all four forms.
-`recovered` applies this result to the actual cells of a graph opening.
+`front : t.front = .refined r`. One nonempty sequence of authorized calls must
+meet every listed input and output pair. The left side places no length
+bound on that sequence. The right side gives a bounded sequence, one
+typed function that follows it and a derivation for each supported way
+to package that function. `recovered` uses the precise assignment cells
+of the submitted graph, preserving the function even if a shorter
+sequence would also work.
 
-* **Verifier.** With no path, `no_job` rules out padded writer preparation.
-  In either mode `unreachable` bounds acceptance by
-  [GoldSpine.ObserverBound](GoldSpineSound.lean). It uses the verifier
-  monitor's query count and window bound. `reports` applies the same
-  accounting to a false typed claim.
+* **Verifier.** If no common sequence exists, `no_job` rules out padded
+  writer preparation. In either mode `unreachable` bounds acceptance by
+  [GoldSpine.ObserverBound](GoldSpineSound.lean). For example, `conflict`
+  gives both results when the same input has two different required
+  outputs. The bound uses the verifier monitor's query count and window
+  bound. `reports` applies the same accounting to a false typed claim.
 * **One padded release.** `prepared` identifies the exact typed graph inputs.
   `issued` requires the suite's `NativeJoint.Xof` law. For the finite ideal
   populations in `release`, the prelude and probe require budgets `Q` and
