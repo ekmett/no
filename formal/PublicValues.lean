@@ -66,7 +66,7 @@ theorem render_ok {text : String} (ok : render P pins = some text) :
   obtain ⟨_,v,h,rfl⟩ := ok
   exact ⟨v,v.1,rfl,h⟩
 
-private theorem pinned (ok : Valid P pins) {i n : Nat} (mem : (i,n) ∈ pins) :
+theorem pinned (ok : Valid P pins) {i n : Nat} (mem : (i,n) ∈ pins) :
     (specialize P pins).slots[i]? = some (some n) := by
   have nd : pins.Pairwise (fun a b => (a.1 == b.1) = false) := by
     simpa only [Distinct,List.Nodup,List.pairwise_map,beq_eq_false_iff_ne] using ok.1
@@ -74,7 +74,7 @@ private theorem pinned (ok : Valid P pins) {i n : Nat} (mem : (i,n) ∈ pins) :
     Std.HashMap.getElem?_ofList_of_mem (beq_self_eq_true i) nd mem]
   rfl
 
-private theorem unchanged {i : Nat} (miss : i ∉ pins.map Prod.fst) :
+theorem unchanged {i : Nat} (miss : i ∉ pins.map Prod.fst) :
     (specialize P pins).slots[i]? = P.slots[i]? := by
   have skip : (pins.map Prod.fst).contains i = false := by simpa using miss
   simp only [specialize,List.getElem?_mapIdx,Std.HashMap.getElem?_ofList_of_contains_eq_false skip]

@@ -33,6 +33,11 @@ with tempfile.TemporaryDirectory() as tmp:
         case.write_text(pins + "\n")
         return run(cli, "--specialize", *kind, source, plan, case, *outputs, reject=reject)
 
+    def gates():
+        # Inspect the residual operations without naming any wire indices.
+        operations = (row.split()[0] for row in new.read_text().splitlines()[1:])
+        return [op for op in operations if op not in ("v", "k")]
+
     def verify(pins, *, reject=False):
         assert sorted(p.name for p in public.iterdir()) == ["case", "plan", "proof", "source"]
         args = []
@@ -64,7 +69,6 @@ with tempfile.TemporaryDirectory() as tmp:
         projected.unlink()
     assert not new.exists() and not projected.exists()
     specialize("2=5", new, values, projected)
-    assert new.read_text() == plan.read_text().replace("\nv\n", "\nk 5\n", 1)
     assert projected.read_text().split() == ["$values", "7"]
     specialize("3=7", new, reject=True)
     run(cli, "--prove-gold", "plain", new, projected, proof)
@@ -90,13 +94,41 @@ with tempfile.TemporaryDirectory() as tmp:
     specialize("3=9", new, reject=True)
     assert not new.exists() and not projected.exists()
 
-    # The natural result wire comes after X. Specializing X*X must retain X.
-    source.write_text("digit : nat -> type = d => lt d 10\n%query digit (X*X)\n")
+    # The equations run backwards through the gate list. Pinning X fixes
+    # Y, Z and W = 3*X + 2. Only W < T remains, and U is unconstrained.
+    source.write_text("chain : nat -> nat -> nat -> nat -> nat -> nat -> type = x y z w t u =>\n"
+                      "  lt w t & not (ne w (add (mul 3 z) 2)) & not (ne y z) & not (ne y x)\n"
+                      "%query chain X Y Z W T U\n")
     plan.write_text(run(no, "--air", "16", source))
+    specialize("1=4", new)
+    assert gates() == ["lt"]
+    for t, u in ((15, 0), (15, 33), (14, 33)):
+        projected.write_text(f"$values {t} {u}\n")
+        run(lean, "--ring-values", new, projected, reject=(t <= 14))
+    new.unlink()
+    projected.unlink()
+    assert "exact" in specialize("1=4 5=15")
+    specialize("1=4 5=15", new, reject=True)
+    verify("1=4 5=15", reject=True)
+    specialize("1=4 5=14", reject=True)
+    # Even a partial disclosure cannot contradict a derived wire or overflow it.
+    for bad in ("1=4 4=15", "1=22000"):
+        specialize(bad, new, reject=True)
+    assert not new.exists()
+
+    # Disclosing X determines X*X. Disclosing the square alone must retain
+    # the multiplication but can discharge the public comparison.
+    source.write_text("digit : nat -> nat -> type = x d => lt d 10\n%query digit X (X*X)\n")
+    plan.write_text(run(no, "--air", "16", source))
+    assert "exact" in specialize("1=2")
+    specialize("2=10", new, reject=True)
     values.write_text("$values 2 4\n")
-    specialize("1=4", new, values, projected)
+    specialize("2=4", new, values, projected)
     assert projected.read_text().split() == ["$values", "2"]
-    assert "v\nk 4\n" in new.read_text() and "mul 0 0 1" in new.read_text()
+    assert gates() == ["mul"]
+    run(lean, new, projected)
+    projected.write_text("$values 3\n")
+    run(lean, "--ring-values", new, projected, reject=True)
     new.unlink()
     projected.unlink()
 
@@ -113,7 +145,7 @@ with tempfile.TemporaryDirectory() as tmp:
         specialize(bad, new, reject=True)
     specialize(pins, reject=True)
     specialize(pins, new)
-    assert new.read_text() == plan.read_text().replace("\nv\nv\n", "\nk 132\nk 125\n", 1)
+    assert "mul" in gates() and "lt" not in gates()
     answer, check = work / "answer", work / "check"
     for x in (2, -2):
         answer.write_text(f"$values 4 -3 {x}\n")
@@ -122,8 +154,8 @@ with tempfile.TemporaryDirectory() as tmp:
         specialize(pins, check, values, record)
         assert check.read_bytes() == new.read_bytes()
         check.unlink()
-        assert record.read_text().split() == ["$values", *values.read_text().split()[3:]]
-        assert record.read_text().split()[1] == str(128 + x)
+    assert (work / "record2").read_bytes() != (work / "record-2").read_bytes()
+    run(lean, new, work / "record2", new, work / "record-2")
     specialize("1=4 2=3", check, values, projected, reject=True)
     assert not check.exists() and not projected.exists()
     run(gold, "prove", "padded", new, work / "record-2", proof)

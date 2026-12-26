@@ -2,7 +2,7 @@ import PublicStatement
 import GoldBytes
 
 /- The verifier receives the original plan, relation and displayed
-   arguments. It derives the pinned plan before any oracle calls.
+   arguments. It derives the reduced plan before any oracle calls.
    Only that one public statement indexes the probability bound. -/
 namespace No.PublicGold
 open Encoding (Bytes)
@@ -39,7 +39,7 @@ def Invalid (plan : ByteArray) (relation : Relation ByteArray) (claims : ByteArr
 
 theorem unavailable
     (missing : ¬ ∃ d text, read plan relation claims = some d ∧
-      PublicValues.render d.base d.pins = some text)
+      d.render = some text)
     (mode : Mode) (hash : Suite) (b : Bytes) : accepts plan relation claims mode hash b = false := by
   unfold accepts
   split
@@ -49,13 +49,13 @@ theorem unavailable
   exact False.elim (missing ⟨_,_,hit,sent⟩)
 
 variable (hit : read plan relation claims = some d)
-    (sent : PublicValues.render d.base d.pins = some text)
+    (sent : d.render = some text)
 
 include hit sent in
 theorem reader (mode : Mode) (hash : Suite) (b : Bytes) :
     accepts plan relation claims mode hash b =
       GoldWire.read text.toUTF8 none mode hash b := by
-  have decoded : TextRecord.decodePlan text = some d.plan := (PublicValues.render_ok sent).2.2.2.1
+  have decoded : TextRecord.decodePlan text = some d.plan := (PublicStatement.render_ok sent).2.2.1
   rw [accepts,PublicStatement.ready hit sent,GoldWire.read,
     GoldVerifierInput.plain_plan (GoldValues.plan_size decoded)]
   exact GoldVerifierInput.reader_eq ..
@@ -112,7 +112,7 @@ theorem assignment {input values}
       .ok (.files text.toUTF8 (some values))) :
     GoldWire.Assignment text.toUTF8 text d.plan values := by
   obtain ⟨ys,checked,rfl⟩ := PublicStatement.compiled hit sent given
-  have parsed : TextRecord.decodePlan text = some d.plan := (PublicValues.render_ok sent).2.2.2.1
+  have parsed : TextRecord.decodePlan text = some d.plan := (PublicStatement.render_ok sent).2.2.1
   exact ⟨ys,GoldValues.accepted (GoldValues.plan_size parsed) (Utf8.roundtrip text) parsed checked,checked⟩
 
 def Delivered (plan : ByteArray) (relation : Relation ByteArray) (claims : ByteArray)
@@ -132,7 +132,7 @@ structure Fixed (plan : ByteArray) (relation : Relation ByteArray) (claims : Byt
     (early : NativeIdeal.Budget before Q) (later : SimulationVerify.ProbeBudget before probe N)
     (s : Support) (h : Nat) : Prop where
   derived : read plan relation claims = some d
-  rendered : PublicValues.render d.base d.pins = some text
+  rendered : d.render = some text
   common : GoldShared.Correct obs history before probe early later d.plan text s h
 
 namespace Fixed
@@ -142,7 +142,7 @@ include ok in
 theorem wire :
     GoldWire.Correct history before probe obs early later text.toUTF8 d.plan text s h := by
   have parsed : TextRecord.decodePlan text = some d.plan :=
-    (PublicValues.render_ok ok.rendered).2.2.2.1
+    (PublicStatement.render_ok ok.rendered).2.2.1
   exact GoldWire.transfer history before probe obs early later
     (GoldWire.canonical parsed).1 parsed ok.common
 
@@ -230,17 +230,17 @@ def Result (plan : ByteArray) (relation : Relation ByteArray) (claims : ByteArra
   | none => Refuses plan relation claims
   | some d =>
     (Satisfied plan relation claims ↔ ∃ ys, Record.check d.plan ys = true) ∧
-    if d.plan.slots.any Option.isNone then
-      match PublicValues.render d.base d.pins with
+    if d.plan.gates = [] then
+      PublicStatement.compile plan relation claims none = .ok .direct ∧
+      Satisfied plan relation claims ∧ Refuses plan relation claims
+    else
+      match d.render with
       | none => Refuses plan relation claims
       | some text =>
         PublicStatement.compile plan relation claims none = .ok (.files text.toUTF8 none) ∧
         (Satisfied plan relation claims ↔ ∃ input values, PublicStatement.compile plan relation claims (some input) =
           .ok (.files text.toUTF8 (some values))) ∧
         Eventually (Fixed plan relation claims d text history before probe obs early later)
-    else
-      (PublicStatement.compile plan relation claims none = .ok .direct ↔ Satisfied plan relation claims) ∧
-      Refuses plan relation claims
 
 theorem bounded (plan : ByteArray) (relation : Relation ByteArray) (claims : ByteArray)
     (history : List Bytes) (before : Program B) (probe : List Entry × B → RawPrivacy.Observer A)
@@ -256,19 +256,16 @@ theorem bounded (plan : ByteArray) (relation : Relation ByteArray) (claims : Byt
     contradiction
   | some d =>
     refine ⟨PublicStatement.exact hit,?_⟩
-    cases openSlots : d.plan.slots.any Option.isNone with
-    | false =>
-      refine ⟨PublicStatement.direct_iff hit openSlots,?_⟩
+    by_cases empty : d.plan.gates = []
+    · rw [if_pos empty]
+      have done := PublicStatement.direct_result.mpr ⟨rfl,d,hit,empty⟩
+      refine ⟨done,PublicStatement.direct done,?_⟩
       apply unavailable
       rintro ⟨_,_,yes,sent⟩
       cases Option.some.inj (yes.symm.trans hit)
-      have present : d.plan.slots.any Option.isNone = true :=
-        PublicStatement.variable_slot (PublicValues.render_ok sent).2.2.2.1
-      rw [openSlots] at present
-      contradiction
-    | true =>
-      rw [if_pos rfl]
-      cases sent : PublicValues.render d.base d.pins with
+      exact (PublicStatement.render_ok sent).1 empty
+    · rw [if_neg empty]
+      cases sent : d.render with
       | none =>
         apply unavailable
         rintro ⟨_,_,yes,compiled⟩
@@ -277,7 +274,7 @@ theorem bounded (plan : ByteArray) (relation : Relation ByteArray) (claims : Byt
         contradiction
       | some text =>
         refine ⟨PublicStatement.exported hit sent,source hit sent,?_⟩
-        have parsed : TextRecord.decodePlan text = some d.plan := (PublicValues.render_ok sent).2.2.2.1
+        have parsed : TextRecord.decodePlan text = some d.plan := (PublicStatement.render_ok sent).2.2.1
         obtain ⟨a,n,ready⟩ := GoldShared.bounded obs history before probe early later parsed
         refine ⟨a,n,?_⟩
         intro s h sub room
@@ -285,7 +282,7 @@ theorem bounded (plan : ByteArray) (relation : Relation ByteArray) (claims : Byt
 
 /-- Fix all three public files before sampling. The displayed pins
     cannot depend on a proof, an assignment or the sampled suite.
-    When no input slot remains the exact public check uses none of
+    When no equation remains the exact public check uses none of
     the random streams. -/
 theorem correct (plan : ByteArray) (relation : Relation ByteArray) (claims : ByteArray)
     (history : List Bytes) (before : Program B) (probe : List Entry × B → RawPrivacy.Observer A)

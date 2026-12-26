@@ -1238,9 +1238,11 @@ values in both query formats. Fix the original public plan, source and
 claims before sampling. The verifier [derives the specialized
 plan](formal/PublicStatement.lean) from those inputs. The same bounds
 then apply to that one plan, subject to its writer limits. They do not
-sum over different choices of displayed values. If the substitution
-leaves no input slots, the empty assignment is checked exactly and the
-proof reader refuses.
+sum over different choices of displayed values. The verifier propagates
+public values and [checks fully determined gates](formal/PublicReduce.lean)
+before sampling. Any gate that still reads a variable remains in the
+proof obligation. If no equation remains, the exact check suffices and
+the proof reader refuses, even when some variables are unconstrained.
 
 ### Raw byte observers
 

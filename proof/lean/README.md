@@ -118,9 +118,10 @@ must identify a distinct variable slot. You may name either occurrence
 of a shared variable once. A computed argument fixes its result and can
 leave its operands private. Existing literals cannot be reassigned.
 
-Here `1=4` makes the first argument public. The original assignment
-`4 9` becomes `9` in the specialized plan. Run from the checkout root
-with `target/release/no` and the Lean driver built.
+Here `1=4` makes the first argument public. The driver checks `4 < 10`
+directly and keeps `y < 10` and `4 ≠ y` in the plan. The original
+assignment `4 9` becomes `9`. Run from the checkout root with
+`target/release/no` and the Lean driver built.
 
 ```sh
 d=$(mktemp -d)
@@ -140,12 +141,18 @@ echo '$values 4 9' > "$d/values"
 
 The verifier rebuilds the [specialized statement](../../formal/PublicStatement.lean)
 from the **original** source and plan plus the case. It needs neither
-assignment file. The proof checks existence with the public values fixed.
-The same mode limits and disclosure risks apply.
+assignment file. Both commands [propagate](../../formal/PublicPropagate.lean)
+known values through equalities in either direction and through sums
+and products with both operands known. They replace derived public wires
+with literals, check each fully determined gate and keep every gate
+that still reads a variable. A public result alone can leave a
+multiplication to prove. The reduced plan determines the packet count
+and mode limits. Regenerate any proof whose specialized plan changed.
 
-Omit both assignment paths for plan-only output. If every slot is
-literal, omit all output paths to check the equations exactly. There is
-no proof in that case. For example, run
+Omit both assignment paths for plan-only output. When no equations
+remain, omit **all** output paths. The driver checks satisfaction
+exactly and rejects proof files. Unused variables may remain free, so
+success identifies no particular assignment. For example, run
 
 ```sh
 echo '1=4 2=9' > "$d/both"
@@ -159,7 +166,8 @@ Use signed source values in the case file. Verify with
 
 The case file is limited to 256 KiB and 4,096 entries. Output files
 must be new and distinct. The driver checks the original assignment
-and its projection before writing either file. The two writes are
+and removes both supplied and inferred public values from the record
+before writing either file. The two writes are
 separate. Use the files only after a successful exit.
 
 ## Pinned exact replay

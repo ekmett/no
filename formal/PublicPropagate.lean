@@ -93,6 +93,87 @@ theorem valid (hit : infer P = some pins) : Valid P pins := by
     have good := entry_ok found
     exact ⟨by simpa using good.2.1,good.2.2.2⟩
 
+-- A successful traversal can only change a blank cell to a word in
+-- range. In particular all public literals are retained verbatim.
+private theorem update {bound : Nat} {gates : Array Gate} {dep : Index}
+    {a b : Cells} {todo : List Nat} (ran : run bound gates dep a todo = some b) (i : Nat) :
+    b[i]? = a[i]? ∨ (a[i]? = some none ∧ ∃ n < bound, b[i]? = some (some n)) := by
+  induction a,todo using run.induct bound gates dep with
+  | case1 a =>
+    rw [run] at ran
+    cases ran
+    exact .inl rfl
+  | case2 a _ _ found ih =>
+    rw [run,found] at ran
+    exact ih ran
+  | case3 a j rest k n found fresh small ih =>
+    rw [run,found] at ran
+    simp only [dif_pos fresh,if_pos small] at ran
+    have next := ih ran
+    rw [Array.getElem?_setIfInBounds] at next
+    by_cases same : k = i
+    · subst k
+      have live := (Array.getElem?_eq_some_iff.mp fresh).choose
+      rw [if_pos rfl,if_pos live] at next
+      exact .inr ⟨fresh,n,small,next.resolve_right fun bad => by cases bad.1⟩
+    · rwa [if_neg same] at next
+  | case4 _ _ _ _ _ found fresh large =>
+    rw [run,found] at ran
+    simp only [dif_pos fresh,if_neg large] at ran
+    contradiction
+  | case5 _ _ _ _ _ found used ih =>
+    rw [run,found] at ran
+    simp only [dif_neg used] at ran
+    exact ih ran
+
+theorem exported (hit : infer P = some pins) :
+    run (2^P.width) P.gates.toArray (index P) P.slots.toArray (List.range P.gates.length) =
+      some (PublicValues.specialize P pins).slots.toArray := by
+  have ok := valid hit
+  obtain ⟨final,ran,found⟩ := Option.bind_eq_some_iff.mp hit
+  rw [ran]
+  apply congrArg some
+  apply Array.ext_getElem?
+  intro i
+  simp only [List.getElem?_toArray]
+  by_cases used : i ∈ pins.map Prod.fst
+  · obtain ⟨⟨j,n⟩,mem,rfl⟩ := List.mem_map.mp used
+    change final[j]? = (PublicValues.specialize P pins).slots[j]?
+    rw [PublicValues.pinned ok mem]
+    cases found
+    obtain ⟨_,_,e⟩ := List.mem_filterMap.mp mem
+    exact (entry_ok e).2.2.1
+  · rw [PublicValues.unchanged used]
+    rcases update ran i with eq | ⟨fresh,n,small,change⟩
+    · simpa using eq
+    have hi := (Array.getElem?_eq_some_iff.mp fresh).choose
+    apply False.elim
+    apply used
+    cases found
+    exact List.mem_map.mpr ⟨(i,n),List.mem_filterMap.mpr
+      ⟨i,List.mem_range.mpr hi,by simp [entry,fresh,change,small,guard]⟩,rfl⟩
+
+theorem idle (fixed : ∀ g ∈ P.gates, candidate P.slots.toArray g = none) :
+    infer P = some [] := by
+  let a := P.slots.toArray
+  have empty (todo : List Nat) :
+      run (2^P.width) P.gates.toArray (index P) a todo = some a := by
+    induction todo with
+    | nil => exact run.eq_1 ..
+    | cons i rest ih =>
+      rw [run,List.getElem?_toArray]
+      cases h : P.gates[i]? with
+      | none => exact ih
+      | some g => simp [a,fixed g (List.mem_of_getElem? h)] at ih ⊢; exact ih
+  dsimp only [infer]
+  rw [empty]
+  have none (i : Nat) : entry a a (2^P.width) i = Option.none := by
+    cases hi : a[i]? with
+    | none => simp [entry,hi,guard]
+    | some value => cases value <;> simp [entry,hi,guard]
+  simp [List.filterMap_eq_nil_iff]
+  exact fun i _ => none i
+
 -- Any lookup on a determined slot agrees with every satisfying
 -- assignment, even if several defining occurrences target the slot.
 def Agrees (a : Cells) (v : Values) := ∀ i n, a[i]? = some (some n) → v i = n

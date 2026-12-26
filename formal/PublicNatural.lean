@@ -118,21 +118,7 @@ private theorem projected {ids : List Nat} {shown : Claims} {pins : Pins}
     rw [← Int.ofNat_inj,Int.toNat_of_nonneg pos]
     rfl
 
-variable {shown : Claims} {pins : Pins} {source planText text : String}
-
-def render (source planText : String) (shown : Claims) : Option String := do
-  let d ← SourceText.problemWith source planText []
-  guard (Source.certified d.query d.plan d.formula)
-  let pins ← translate d shown
-  PublicValues.render d.plan pins
-
-theorem render_ok (ok : render source planText shown = some text) :
-    ∃ d pins, GoldRelation.Agrees source planText d ∧ translate d shown = some pins ∧
-      PublicValues.render d.plan pins = some text := by
-  obtain ⟨d,read,ok⟩ := Option.bind_eq_some_iff.mp ok
-  obtain ⟨_,cert,ok⟩ := Option.bind_eq_some_iff.mp ok
-  obtain ⟨pins,hit,ok⟩ := Option.bind_eq_some_iff.mp ok
-  exact ⟨d,pins,⟨read,by simpa [guard] using cert⟩,hit,ok⟩
+variable {shown : Claims} {pins : Pins} {source planText : String}
 
 private theorem matched (hit : translate d shown = some pins)
     (ready : Record.prepare d.plan xs = some ws) (yes : Record.check d.plan xs = true) :
@@ -232,7 +218,7 @@ theorem satisfied_iff (a : GoldRelation.Agrees source planText d)
   let some claims := PublicValues.parse "1=7" | return false
   let some pins := translate d claims | return false
   let malformed := {d with plan := {d.plan with gates := [.add 0 2 1,.mul 0 2 10]}}
-  let some text := render src plan claims | return false
+  let some text := PublicValues.render d.plan pins | return false
   let some fixed := TextRecord.decodePlan text | return false
   return GoldRelation.check src plan && d.hidden == [0,2] && ports d == some [1,3,4] &&
     PublicValues.project d.plan pins [3,7,4,12] == some [3,4,12] &&
@@ -250,7 +236,6 @@ theorem satisfied_iff (a : GoldRelation.Agrees source planText d)
     (translate d [(0,5),(1,5)]).isNone && (translate d [(0,5),(1,6)]).isNone
 #print axioms annotated
 #print axioms answer
-#print axioms render_ok
 #print axioms check_iff
 #print axioms project_some
 #print axioms project_iff

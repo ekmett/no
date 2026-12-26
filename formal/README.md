@@ -6551,13 +6551,22 @@ source fails at the reader boundary.
 a natural or signed source and explicit displayed arguments. The
 [statement reader](PublicStatement.lean) derives the specialized
 plan before any oracle draw. The verifier derives it independently
-of the proof. `PublicGold.source` equates satisfaction of the original
-query with those public arguments to existence of a successful
-assignment conversion for that plan.
+of the proof. For an exported plan, `PublicGold.source` equates
+satisfaction of the original query with those public arguments to
+existence of a successful assignment conversion for that plan.
 
-If every input is public, the empty assignment is checked exactly
-and the proof reader refuses. Otherwise the derived plan and its
-comparison expansion must fit their respective readers. For one
+[Propagation](PublicPropagate.lean) follows equalities in both directions
+and computes sums and products with known operands. The driver replaces
+each derived public wire with a literal. The [reduction](PublicReduce.lean)
+checks gates whose wires are all public and keeps every other gate in
+order. `PublicStatement.projected` proves that projecting the assignment
+preserves every wire value. `PublicStatement.restored` recovers a
+checked original assignment matching the supplied public values.
+
+When no equation remains, the driver checks the case exactly and refuses
+any proof submission. Any unconstrained variables can take zero.
+Otherwise the reduced plan and its comparison expansion must fit
+their respective readers. For one
 fixed derived plan, `Fixed.receivers` bounds false acceptance in
 either mode. `Fixed.plain` and `Fixed.padded` transfer availability
 to the enabled writers. The padded result includes the same

@@ -13,7 +13,7 @@ private def usage :=
   "no-lean-projection --verify-relation ROOT SOURCE PLAN RECORD NONCE STATEMENT PROOF\n" ++
   "no-lean-projection --specialize natural SOURCE PLAN CASE [NEW_PLAN [VALUES NEW_VALUES]]\n" ++
   "no-lean-projection --specialize signed BITS SOURCE PLAN CASE [NEW_PLAN [VALUES NEW_VALUES]]\n" ++
-  "  CASE contains one-based ARG=VALUE pairs. Omit outputs when all slots are public.\n" ++
+  "  CASE contains one-based ARG=VALUE pairs. Omit outputs when no equations remain.\n" ++
   "no-lean-projection --prove-gold (plain|padded) PLAN VALUES NEW_PROOF\n" ++
   "  Experimental proofs can disclose witness data.\n" ++
   "no-lean-projection --verify-gold (plain|padded) PLAN PROOF\n" ++
@@ -140,9 +140,9 @@ private def specializeCase (query : Relation) (plan claims : String) (outputs : 
     | .ok result => pure result
   match result, target, projection with
   | .direct, none, none =>
-    IO.println "verified the fully public query exactly"
-  | .direct, _, _ => return ← reject "fully public queries need no output files"
-  | .files .., none, _ => return ← reject "remaining variables require NEW_PLAN"
+    IO.println "verified exactly that the supplied public values satisfy the bounded query"
+  | .direct, _, _ => return ← reject "no equations remain, omit the output files"
+  | .files .., none, _ => return ← reject "remaining equations require NEW_PLAN"
   | .files publicPlan none, some out, none =>
     let _ ← freshPath out
     writeFresh out publicPlan
