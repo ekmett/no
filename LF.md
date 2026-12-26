@@ -473,6 +473,13 @@ Here `shift 3 -4` computes `-1`. Fully applied `add`, `mul`, `lt` and
 natural operands retain the natural operation. Subtraction with `sub`
 returns an integer. The choice of widening rules is experimental.
 
+A supplied carrier can guide widening inside a later argument whose
+type depends on it. With `%use lists`, `n : nat` and
+`take : {0 a : type} -> list a -o nat`, the call `take {int} [n]`
+elaborates like `take {int} [(of_nat n)]`. If the domain is fixed at
+`list int` independently of `a`, write `[(of_nat n)]` explicitly.
+The expected list type alone leaves `[n]` at `list nat`.
+
 The Rust LF checkers support signed conversion and closed comparisons.
 Use parentheses around negative query arguments, as in `%query reading (-3)`.
 See [signed search](RELATIONS.md#signed-search) for bounded enumeration.
@@ -2823,9 +2830,11 @@ For [the ticket dispenser](examples/dispenser.lno), both
 `inspect = x => readLamp x` and `inspect = x => afterFeed x`
 fit the same plan. The second caller supplies the feeder and panel
 dictionaries in that order. Give the [writer](proof/lean/README.md#checked-class-dispatch)
-a graph to use a particular caller. Without one, it takes the first
-choice at each decision in the plan. `--spine-values SOURCE` prints
-that assignment. Verification establishes that a permitted caller
+a graph to use a particular caller. Without one, it selects a caller
+with the fewest LF term nodes in that plan, counting implicit arguments.
+Here the bare `readLamp` uses one dictionary and `afterFeed` uses two,
+so the default is `inspect = readLamp {dispenser}`.
+`--spine-values SOURCE` prints that assignment. Verification establishes that a permitted caller
 exists. It leaves open whether the panel measures the supply before or
 after feeding a ticket.
 

@@ -317,9 +317,10 @@ source before reading the proof. The direct call needs only `panel`.
 requires a visible carrier and a local or directly imported instance
 for each constraint. The verdict leaves the caller and lamp color open.
 
-Omit the graph to take the first alternative at each decision in
-the plan. This may choose another caller. To inspect the assignment
-or run the writer directly, use the same `s`, `d` and `k` as above.
+Omit the graph to use a [minimum-size caller](../../formal/ClassAssignmentSound.lean)
+from the same plan. For the dispenser this chooses the bare `readLamp`
+with one implicit dictionary. To inspect the assignment or run the
+writer directly, use the same `s`, `d` and `k` as above.
 
 ```sh
 formal/.lake/build/bin/no-lean --spine-values "$s"

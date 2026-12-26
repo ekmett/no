@@ -67,6 +67,7 @@ private def domain (a : Assembly) (c : Certificate a) : Domain where
 
 structure Program (a : Assembly) (c : Certificate a) where
   q : PlanTree.Program a.bundle.header
+  preferred : Unit → Option (List Nat)
   expanded : q.expanded = false
   declarations : q.declarations = c.declarations
   target : q.target = c.target
@@ -78,11 +79,11 @@ private def initial (c : Certificate a) :=
 
 private def emit (c : Certificate a)
     (r : TypedPlan.Route (initial c) (normal c.target) (TypedPlan.full (initial c))
-      (Legal a c 0 true)) : Option {p : Program a c // ModuleClassPlan.Emitted p.q.tree} := do
+      (Legal a c 0 true)) : Option {p : Program a c // ModuleClassPlan.Chooses p.q.tree p.preferred} := do
   if fits : (c.declarations.map normal).all (Ty.fits 0) && (normal c.target).fits 0 then
     let ⟨tree,built⟩ ← (TypedPlan.emit r 0).attach
-    return ⟨⟨⟨c.declarations,c.target,false,c.profile,fits,tree.toBlock⟩,rfl,rfl,rfl,tree.good⟩,
-      _,r,tree,built,rfl⟩
+    return ⟨⟨⟨c.declarations,c.target,false,c.profile,fits,tree.toBlock⟩,tree.preferred,rfl,rfl,rfl,tree.good⟩,
+      _,r,tree,built,rfl,rfl⟩
   failure
 
 private structure Context (a : Assembly) (c : Certificate a) where
@@ -180,12 +181,16 @@ private def inventory (a : Assembly) (c : Certificate a) : Inventory (domain a c
 def compile (a : Assembly) (c : Certificate a) : Option (Program a c) :=
   (ModuleClassPlan.solve (inventory a c) (initial c) (normal c.target) (emit c)).map Subtype.val
 
-theorem emitted {p : Program a c} (ok : compile a c = some p) :
-    ModuleClassPlan.Emitted p.q.tree := by
+theorem chooses {p : Program a c} (ok : compile a c = some p) :
+    ModuleClassPlan.Chooses p.q.tree p.preferred := by
   obtain ⟨v,_,rfl⟩ := Option.map_eq_some_iff.mp ok
   exact v.property
 
+theorem emitted {p : Program a c} (ok : compile a c = some p) :
+    ModuleClassPlan.Emitted p.q.tree := (chooses ok).emitted
+
 #print axioms Legal.isActive
+#print axioms chooses
 #print axioms emitted
 #print axioms compile
 end No.ModuleGroupedPlan

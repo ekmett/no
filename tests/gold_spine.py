@@ -544,6 +544,12 @@ def grouped_dispatch(directory):
     plan.write_bytes(run(lean, "--spine-plan", source))
     record.write_bytes(run(lean, "--spine-values", source))
     run(lean, "--link-spine", source, plan, record)
+    # readLamp alone uses one dictionary. The other bare head needs
+    # two, and an explicit application under a lambda adds nodes.
+    assert record.read_bytes() == choices[0]
+    compile_graph(source, "readLamp", name="inspect")
+    assert run(lean, "--spine-proof", source) == read_caller(source)
+    dag.unlink()
     record.unlink()
     run(projection, "--prove-gold-spine", "padded", source, proof)
     verify(source, "padded", claim=b"inhabitation from checked class instances with ordered dictionary dispatch")

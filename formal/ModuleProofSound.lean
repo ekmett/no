@@ -101,6 +101,42 @@ theorem exact_source (built : target snap = some t) (h : Dispatch t)
   cases Option.some.inj (s.record.symm.trans read)
   exact ⟨_,_,ws,term,caller⟩
 
+def decoded (t : Target snap) (xs : List Nat) :=
+  match t.front with
+  | .classes c => some (c.program.evidence (Record.values xs))
+  | .grouped c => some (c.program.evidence (Record.values xs))
+  | _ => none
+
+-- Compare the syntax recovered from the displayed proof against
+-- every accepted record of the same source, including hidden inputs.
+theorem minimum (built : target snap = some t) (h : Dispatch t)
+    (hit : fromSource snap = .ok out) :
+    ∃ e, ClassReadback.interpret t out = some e ∧
+      ∀ other, Record.check t.tape other = true → ∃ cells competitor,
+        Record.prepare t.program.tape other = some cells ∧ decoded t cells = some competitor ∧
+        TypedPlan.nodes e ≤ TypedPlan.nodes competitor := by
+  obtain ⟨ws,e,chosen,printed,caller⟩ := exact_source built h hit
+  refine ⟨e,printed,?_⟩
+  intro other pass
+  obtain ⟨cells,ready,_⟩ := t.sound pass
+  cases caller with
+  | @unary c xs front read eq _ =>
+    obtain ⟨_,same,ok⟩ := ClassAssignment.unary front
+    cases Option.some.inj (chosen.symm.trans same)
+    subst e
+    refine ⟨cells,_,ready,?_,ok.least ?_ read ready pass⟩
+    · rw [decoded,front]
+    · rw [Target.program,front]; rfl
+  | @grouped c xs front read eq _ =>
+    obtain ⟨_,same,ok⟩ := ClassAssignment.grouped front
+    cases Option.some.inj (chosen.symm.trans same)
+    subst e
+    refine ⟨cells,_,ready,?_,ok.least ?_ read ready pass⟩
+    · rw [decoded,front]
+    · rw [Target.program,front]; rfl
+
+#print axioms minimum
+
 #print axioms refined_source
 #print axioms refined_record
 #print axioms fromRecord_iff

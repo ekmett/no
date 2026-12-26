@@ -74,6 +74,7 @@ theorem Permitted.dispatch (h : Permitted a c mode n true e) :
 
 structure Program (a : Assembly) (c : Certificate a.probe) (contextual : Bool := false) where
   q : PlanTree.Program c.registration.header
+  preferred : Unit → Option (List Nat)
   expanded : q.expanded = false
   declarations : q.declarations = c.declarations
   target : q.target = c.target
@@ -109,16 +110,31 @@ def Emitted {s : Scope} {t : Ty} (b : PlanTree.Block s t 0) :=
   ∃ (G : Proof → Prop) (r : Route s t (TypedPlan.full s) G) (out : TypedPlan.Block s t 0 G),
     TypedPlan.emit r 0 = some out ∧ out.toBlock = b
 
+def Chooses {s : Scope} {t : Ty} (b : PlanTree.Block s t 0)
+    (preferred : Unit → Option (List Nat)) :=
+  ∃ (G : Proof → Prop) (r : Route s t (TypedPlan.full s) G) (out : TypedPlan.Block s t 0 G),
+    TypedPlan.emit r 0 = some out ∧ out.toBlock = b ∧ out.preferred = preferred
+
+theorem Chooses.emitted {s : Scope} {t : Ty} {b : PlanTree.Block s t 0} {pick}
+    (ok : Chooses b pick) : Emitted b := by
+  obtain ⟨_,r,out,hit,eq,_⟩ := ok
+  exact ⟨_,r,out,hit,eq⟩
+
+theorem Chooses.total {s : Scope} {t : Ty} {b : PlanTree.Block s t 0} {pick}
+    (ok : Chooses b pick) : (pick ()).isSome := by
+  obtain ⟨_,_,_,hit,_,rfl⟩ := ok
+  exact (TypedPlan.selected hit).2.1
+
 private def initial (c : Certificate a.probe) :=
   PlanTree.outer (c.declarations.map normal) c.registration.header.objects.length
 
 private def assemble (a : Assembly) (c : Certificate a.probe)
     (r : Route (initial c) (normal c.target) (TypedPlan.full (initial c)) (Permitted a c mode 0 true)) :
-    Option {p : Program a c mode // Emitted p.q.tree} := do
+    Option {p : Program a c mode // Chooses p.q.tree p.preferred} := do
   if fits : (c.declarations.map normal).all (Ty.fits 0) && (normal c.target).fits 0 then
     let ⟨tree,built⟩ ← (TypedPlan.emit r 0).attach
-    return ⟨⟨⟨c.declarations,c.target,false,c.profile,fits,tree.toBlock⟩,rfl,rfl,rfl,tree.good⟩,
-      _,r,tree,built,rfl⟩
+    return ⟨⟨⟨c.declarations,c.target,false,c.profile,fits,tree.toBlock⟩,tree.preferred,rfl,rfl,rfl,tree.good⟩,
+      _,r,tree,built,rfl,rfl⟩
   failure
 
 -- The inventory supplies typed leaves and the closure laws for
@@ -527,16 +543,19 @@ def solve {P : Type} (inv : Inventory d) (s : Scope) (goal : Ty)
   best
 
 private def certified (a : Assembly) (c : Certificate a.probe) (mode : Bool) :
-    Option {p : Program a c mode // Emitted p.q.tree} := do
+    Option {p : Program a c mode // Chooses p.q.tree p.preferred} := do
   let inv ← ModuleClassHeads.inventory a c
   solve (inventory inv mode) (initial c) (normal c.target) (assemble (mode:=mode) a c)
 
 def compileWith (a : Assembly) (c : Certificate a.probe) (mode : Bool) :
     Option (Program a c mode) := (certified a c mode).map Subtype.val
 
-theorem emitted {p : Program a c mode} (ok : compileWith a c mode = some p) : Emitted p.q.tree := by
+theorem chooses {p : Program a c mode} (ok : compileWith a c mode = some p) : Chooses p.q.tree p.preferred := by
   obtain ⟨v,_,rfl⟩ := Option.map_eq_some_iff.mp ok
   exact v.property
+
+theorem emitted {p : Program a c mode} (ok : compileWith a c mode = some p) : Emitted p.q.tree :=
+  (chooses ok).emitted
 
 def compile (a : Assembly) (c : Certificate a.probe) : Option (Program a c) :=
   compileWith a c false
@@ -546,6 +565,7 @@ def compile (a : Assembly) (c : Certificate a.probe) : Option (Program a c) :=
 #print axioms Permitted.coherent
 #print axioms solve
 #print axioms compileWith
+#print axioms chooses
 #print axioms emitted
 #print axioms compile
 end No.ModuleClassPlan

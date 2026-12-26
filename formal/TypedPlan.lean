@@ -1,4 +1,5 @@
 import PlanTree
+import ChoiceBest
 
 /- A typed row fixes its usage footprint at planning time. Its ordinal
    choices may still select many terms. Every term satisfies an extra
@@ -18,9 +19,19 @@ def key : Proof → Key
   | .app _ _ f _ => key f
   | _ => none
 
+-- Count nodes of a class caller after implicit insertion. The erased
+-- carrier introduced by a class call adds an application and an atom.
+-- The annotations on an application do not count as separate terms.
+def nodes : Proof → Nat
+  | .lam _ e => nodes e + 1
+  | .app _ _ f x | .pair f x => nodes f + nodes x + 1
+  | .atTy _ _ f => nodes f + 2
+  | _ => 1
+
 structure Route (s : Scope) (a : Ty) (u : Pair) (G : Proof → Prop) where
   row : PlanTree.Tagged s (fun e _ => Result s a e u ∧ G e) key
   fixed : row.demand = []
+  best : ChoiceTape.Best row.bases (fun es => nodes (row.fill [] es))
 
 def plus (u w : Pair) : Pair := ⟨u.weight + w.weight,u.count + w.count⟩
 def under (u : Pair) : Pair := ⟨2*u.weight+1,u.count+1⟩
@@ -44,18 +55,19 @@ private def make (bases : List Nat) (keys : List Key) (fill : List Nat → Proof
     (positions : Proof → Option (List Nat))
     (sound : ∀ {es}, ChoiceTape.Within bases es →
       (Result s a (fill es) u ∧ G (fill es)) ∧
-      positions (fill es) = some es ∧ key (fill es) ∈ keys) : Route s a u G :=
+      positions (fill es) = some es ∧ key (fill es) ∈ keys)
+    (best : ChoiceTape.Best bases (fun es => nodes (fill es))) : Route s a u G :=
   ⟨⟨⟨[],bases,fun _ => fill,fun e => (positions e).map ([],·),by
     intro js es reads _ ok
     cases reads
     exact ⟨(sound ok).1,by simp [(sound ok).2.1]⟩⟩,keys,
-    fun _ _ ok => (sound ok).2.2⟩,rfl⟩
+    fun _ _ ok => (sound ok).2.2⟩,rfl,best⟩
 
 private def reprove (r : Route s a u G) (h : ∀ {e}, Result s a e u → G e → H e) : Route s a u H :=
   ⟨⟨⟨r.row.demand,r.bases,r.row.fill,r.row.positions,by
     intro js es reads nd ok
     obtain ⟨⟨valid,good⟩,back⟩ := r.row.filled reads nd ok
-    exact ⟨⟨valid,h valid good⟩,back⟩⟩,r.keys,r.row.tag⟩,r.fixed⟩
+    exact ⟨⟨valid,h valid good⟩,back⟩⟩,r.keys,r.row.tag⟩,r.fixed,r.best⟩
 
 def weaken (r : Route s a u G) (h : ∀ {e}, G e → H e) : Route s a u H :=
   reprove r (fun _ => h)
@@ -68,11 +80,13 @@ def leaf (e : Proof) (valid : Result s a e u) (good : G e) : Route s a u G :=
     intro es ok
     cases ok
     exact ⟨⟨valid,good⟩,by simp⟩)
+    ⟨nodes e,id,fun _ => rfl,.nil,rfl,fun _ _ => Nat.le_refl _⟩
 
 -- Independent children keep their own ordinal bases. Only their lists
 -- of choices are split, with no table of pairs of alternatives.
 private def compose (l : Route s a u G) (r : Route s b w H)
     (join : Proof → Proof → Proof) (split : Proof → Option (Proof × Proof))
+    (size : ∀ x y, nodes (join x y) = nodes x + nodes y + 1)
     (inverse : ∀ x y, split (join x y) = some (x,y))
     (keys : List Key) (tag : ∀ x y, key x ∈ l.keys → key (join x y) ∈ keys)
     (valid : ∀ {x y}, Result s a x u → Result s b y w → Result s c (join x y) z)
@@ -89,11 +103,15 @@ private def compose (l : Route s a u G) (r : Route s b w H)
     obtain ⟨⟨vy,gy⟩,ry,_⟩ := r.filled right
     simp only [cut,← left.length_eq,List.take_left,List.drop_left]
     exact ⟨⟨valid vx vy,good gx gy⟩,by simp [inverse,rx,ry],tag _ _ tx⟩)
+    (l.best.append r.best (by
+      intro xs ys left _
+      simp only [cut,Route.bases,← left.length_eq,List.take_left,List.drop_left,size]
+      rfl))
 
 def pair (l : Route s a u G) (r : Route s b u H)
     (good : ∀ {x y}, G x → H y → I (.pair x y)) : Route s (.both a b) u I :=
   compose l r .pair (fun | .pair x y => some (x,y) | _ => none)
-    (fun _ _ => rfl) [none] (fun _ _ _ => List.mem_cons_self) PlanTree.closePair good
+    (fun _ _ => rfl) (fun _ _ => rfl) [none] (fun _ _ _ => List.mem_cons_self) PlanTree.closePair good
 
 private theorem app_result (domain : a ≠ .base .nat) (fit : a.fitsIn s.motives s.types s.indices)
     (allowed : q ≠ .one → w = ⟨0,0⟩) :
@@ -115,7 +133,7 @@ def app (f : Route s (.arr q a b) u G) (x : Route s a w H)
   compose f x (.app q a) (fun
     | .app p t e y => if p = q ∧ t = a then some (e,y) else none
     | _ => none)
-    (by simp) f.keys (fun _ _ t => t) (app_result domain fit allowed) good
+    (fun _ _ => rfl) (by simp) f.keys (fun _ _ t => t) (app_result domain fit allowed) good
 
 private def abstractBody {inner : Scope} (body : Route inner b w G)
     (valid : ∀ {e}, Result inner b e w → Result s (.arr q a b) (.lam q e) u)
@@ -126,6 +144,8 @@ private def abstractBody {inner : Scope} (body : Route inner b w G)
       intro es ok
       obtain ⟨⟨typed,g⟩,back,_⟩ := body.filled ok
       exact ⟨⟨valid typed,good g⟩,by simp [back],List.mem_cons_self⟩)
+    ⟨body.best.weight+1,body.best.digits,body.best.suffix,body.best.valid,
+      congrArg Nat.succ body.best.measured,fun _ ok => Nat.succ_le_succ (body.best.minimal _ ok)⟩
 
 def lam (body : Route (s.obj a) b (under u) G)
     (good : ∀ {e}, G e → H (.lam .one e)) : Route s (.arr .one a b) u H :=
@@ -153,8 +173,20 @@ private theorem fixed_union {β : Type} [DecidableEq β] {k : Proof → β}
   cases ok
   exact fixed
 
+-- UnionBy classifies rows temporarily, so lift the actual union
+-- equation independently of the choice of tag.
+private def combine {β : Type} [DecidableEq β] {k : Proof → β}
+    {P : Proof → Pair → Prop} {l r t : PlanTree.Tagged s P k}
+    (ok : l.union r = some t)
+    (a : ChoiceTape.Best l.bases (fun es => nodes (l.fill [] es)))
+    (b : ChoiceTape.Best r.bases (fun es => nodes (r.fill [] es))) :
+    ChoiceTape.Best t.bases (fun es => nodes (t.fill [] es)) := by
+  have rule := PlanTree.Tagged.union_code ok
+  rw [rule.1]
+  exact ChoiceTape.Best.merge a b (fun j => by rw [rule.2 j]; split <;> rfl)
+
 def union (l r : Route s a u G) : Option (Route s a u G) :=
-  (l.row.union r.row).pbind fun t hit => some ⟨t,fixed_union hit l.fixed⟩
+  (l.row.union r.row).pbind fun t hit => some ⟨t,fixed_union hit l.fixed,combine hit l.best r.best⟩
 
 -- For products, a head key alone may not identify the chosen layout.
 -- A test on the reconstructed term can still partition the alternatives.
@@ -182,7 +214,8 @@ private def restore {test : Proof → Bool} {l : Route s a u H} {r : Route s a u
       exact .inl (l.row.tag ms unique ok)
     · rw [eq]
       exact .inr (r.row.tag ms unique ok)⟩,
-    fixed_union (l := classify test true l left) hit l.fixed⟩
+    fixed_union (l := classify test true l left) hit l.fixed,
+    combine (l:=classify test true l left) (r:=classify test false r right) hit l.best r.best⟩
 
 def unionBy (test : Proof → Bool) (l : Route s a u H) (r : Route s a u I)
     (left : ∀ {e}, H e → test e = true ∧ G e)
@@ -190,8 +223,14 @@ def unionBy (test : Proof → Bool) (l : Route s a u H) (r : Route s a u I)
   ((classify test true l left).union (classify test false r right)).pbind fun _ hit =>
     some (restore (left := left) (right := right) hit)
 
+-- Reconstruct the winning digits only when the source-only producer
+-- asks. The ordinary plan and every explicit record use the same rows.
+@[noinline] private def encode (inputs : List Nat → Option (List Nat))
+    (digits : List Nat → List Nat) (_ : Unit) := inputs (digits [])
+
 structure Block (s : Scope) (a : Ty) (i : Nat) (G : Proof → Prop)
     extends PlanTree.Block s a i where
+  preferred : Unit → Option (List Nat)
   good : ∀ {v}, PlanTree.Pinned v i slots → Accept gates v → G (term v)
 
 private def pack (r : Route s a (full s) G) {i : Nat} {block}
@@ -201,6 +240,7 @@ private def pack (r : Route s a (full s) G) {i : Nat} {block}
     intro v pins ok
     have cert := r.filled (ChoiceTape.sound built pins ok)
     exact ⟨cert.1.1,by simp [cert.2.1,ChoiceTape.canonical built pins ok]⟩⟩,
+    encode block.inputs r.best.digits,
     fun pins ok => (r.filled (ChoiceTape.sound built pins ok)).1.2⟩
 
 def emit (r : Route s a (full s) G) (i : Nat) : Option (Block s a i G) :=
@@ -208,6 +248,26 @@ def emit (r : Route s a (full s) G) (i : Nat) : Option (Block s a i G) :=
 
 def Route.Represents (r : Route s a u G) (e : Proof) :=
   ∃ es, ChoiceTape.Within r.bases es ∧ r.fill es = e
+
+-- Every accepting valuation of this block decodes to a caller at
+-- least as large as the selected one. This includes every branch of
+-- the final bounded search, regardless of the number of ordinal rows.
+theorem selected {r : Route s a (full s) G} {i b} (hit : emit r i = some b) :
+    let e := r.fill (r.best.digits [])
+    r.Represents e ∧ (b.preferred ()).isSome ∧ b.inputs e = b.preferred () ∧
+    ∀ v, PlanTree.Pinned v i b.slots → Accept b.gates v → nodes e ≤ nodes (b.term v) := by
+  intro e
+  simp only [emit,Option.pbind_eq_some_iff,Option.some.injEq] at hit
+  obtain ⟨block,built,rfl⟩ := hit
+  refine ⟨⟨_,r.best.valid,rfl⟩,(ChoiceTape.encodable built).mpr r.best.valid,?_,?_⟩
+  · change (r.positions (r.fill (r.best.digits []))).bind block.inputs =
+      block.inputs (r.best.digits [])
+    rw [(r.filled r.best.valid).2.1,Option.bind_some]
+  · intro v fixed ok
+    exact Nat.le_trans (Nat.le_of_eq r.best.measured)
+      (r.best.minimal _ (ChoiceTape.sound built fixed ok))
+
+#print axioms selected
 
 theorem Route.unique (r : Route s a u G) {xs ys}
     (left : ChoiceTape.Within r.bases xs) (right : ChoiceTape.Within r.bases ys) :
@@ -267,10 +327,10 @@ theorem unionBy_keys {test : Proof → Bool} {l : Route s a u H} {r : Route s a 
 -- Any pair of legal child selections gives one selection of the
 -- combined route and conversely. Concatenation preserves their sizes.
 private theorem compose_iff (l : Route s a u G) (r : Route s b w H)
-    {join split inverse keys tag}
+    {join split size inverse keys tag}
     {valid : ∀ {x y}, Result s a x u → Result s b y w → Result s c (join x y) z}
     {good : ∀ {x y}, G x → H y → I (join x y)} (e : Proof) :
-    (compose l r join split inverse keys tag valid good).Represents e ↔
+    (compose l r join split size inverse keys tag valid good).Represents e ↔
       ∃ x y, l.Represents x ∧ r.Represents y ∧ join x y = e := by
   change (∃ es, ChoiceTape.Within (l.bases ++ r.bases) es ∧
     join (l.fill (es.take l.bases.length)) (r.fill (es.drop l.bases.length)) = e) ↔ _

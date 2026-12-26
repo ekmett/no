@@ -392,7 +392,8 @@ private def assemble (inv : Inventory a c) (b : PathTape.FormBlock)
       Valid inv (q.evidence v) (erase 0 (q.evidence v)) := by
     obtain ⟨path,nonempty,bound,shape,_⟩ := read pins ok
     exact (realize path nonempty bound _ shape).2.1
-  ⟨⟨q,rfl,rfl,rfl,fun pins ok => (good pins ok).legal⟩,good⟩
+  -- Refinement has a separate shortest-path solver.
+  ⟨⟨q,fun _ => none,rfl,rfl,rfl,fun pins ok => (good pins ok).legal⟩,good⟩
 
 -- The singleton reader has precisely the previous form block, with
 -- the same inputs, gates and addresses for both caller spellings.

@@ -315,6 +315,7 @@ roots = [
   "ObservationHorizon",
   "ProductGeometry",
   "ChoiceTape",
+  "ChoiceBest",
   "Relative",
   "IndexInverse",
   "PlanEquation",

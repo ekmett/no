@@ -2416,11 +2416,21 @@ and the [ideal oracle assumptions](../SOUNDNESS.md#lf-inhabitation-from-the-sour
 
 [ModuleSearch.dispatch](ModuleSearchSound.lean) gets a checked assignment
 for every published class dispatch plan. [ClassAssignment](ClassAssignmentSound.lean)
-chooses ordinal zero at each decision in the emitted tree. Its inverse
-recovers those same words from the resulting term. `Solution.unary`
-and `Solution.grouped` identify the original typed caller.
-This already proves existence for these plans. A supplied graph
-must project to the same words to link to that assignment.
+selects a minimum-size caller from that plan. The count includes every
+variable or global occurrence, lambda, pair and application. Applying
+the erased carrier adds two nodes, and each dictionary adds its
+reference and application. Type annotations and the bodies of named
+helpers contribute no extra nodes.
+
+Each [typed row](TypedPlan.lean) retains the cost and a delayed
+[ordinal encoder](ChoiceBest.lean). A union keeps its left branch on
+ties. An application or pair combines the two minima at the required
+usage footprints. Only the selected digits are needed for the default
+record. `Exact.least` compares the result with every checked assignment
+on the selected plan. Search bounds still limit which terms reach the
+plan. Explicit records, including ordinal zero throughout, keep their
+own terms. A supplied graph must project to the same words to link to
+a particular record.
 
 [The Gold writer](GoldLFSearchSound.lean) uses the plan's original
 claim and checks arithmetic admission separately in each mode.

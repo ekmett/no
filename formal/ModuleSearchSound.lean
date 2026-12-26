@@ -67,7 +67,7 @@ theorem Solution.graph_iff (s : Solution snap) (dag : String) :
   rw [ModuleApplications.graph_iff]
   simp [s.compiled,s.record]
 
--- The first ordinal of the selected plan recovers these particular
+-- The minimum-size selection in the plan recovers these particular
 -- caller terms, even though the public claim quantifies over callers.
 theorem Solution.unary (s : Solution snap) {c} (front : s.t.front = .classes c) :
     ClassAssignment.Exact s.t c.program

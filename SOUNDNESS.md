@@ -1414,10 +1414,11 @@ ties a successful source-only proposal to checked words for that
 same program. The verifier keeps its original Core or mixed claim.
 The [source writer's `origin`](formal/GoldLFSearchSound.lean) relates
 those words to the actual encoding selected by Gold admission.
-For a published class dispatch plan, [the first choices](formal/ClassAssignmentSound.lean)
-already give a checked assignment. Thus the plan itself establishes
-existence. [ModuleSearch](formal/ModuleSearchSound.lean) relates this
-specific caller to the original typed evidence. Issuance still requires
+Every published class dispatch plan has a checked assignment, including
+the one choosing ordinal zero throughout. The source-only producer
+[selects a caller of minimum size](formal/ClassAssignmentSound.lean)
+among assignments accepted by that plan. [ModuleSearch](formal/ModuleSearchSound.lean)
+ties the selected record to the original typed evidence. Issuance still requires
 arithmetic admission and successful sampling.
 [Projection.classes](formal/GoldModulesProducer.lean) and
 [Projection.grouped](formal/GoldModulesProducer.lean) identify the

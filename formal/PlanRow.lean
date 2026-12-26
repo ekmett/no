@@ -133,6 +133,25 @@ def union (l r : Tagged s Good key) : Option (Tagged s Good key) :=
     else none
   else none
 
+-- With no supplied addresses, alignment leaves the right branch's
+-- input unchanged. Its ordinals start just after the left interval.
+theorem union_code {l r u : Tagged s Good key} (ok : l.union r = some u) :
+    let n := ChoiceTape.count l.bases
+    let m := ChoiceTape.count r.bases
+    u.bases = [n+m] ∧ ∀ j : Nat, u.fill [] [j] =
+      if j < n then l.fill [] (ChoiceTape.unpack l.bases j)
+      else r.fill [] (ChoiceTape.unpack r.bases (j-n)) := by
+  unfold union at ok
+  split at ok
+  · simp only [Option.pbind_eq_some_iff] at ok
+    obtain ⟨order,_,n,left,m,right,ok⟩ := ok
+    split at ok
+    · cases ok
+      have moved := (Exchange.perm order ([] : List Nat)).symm.eq_nil
+      simp [combine,counted left,counted right,moved]
+    · contradiction
+  · contradiction
+
 private theorem combined_captures {l r : Tagged s Good key} {order n m}
     (apart : ∀ k ∈ r.keys, k ∉ l.keys)
     (align : Exchange.move order l.demand = r.demand)
@@ -209,6 +228,7 @@ theorem choice_iff {l r u : Tagged s Good key} {e} (ok : l.union r = some u) :
   rw [full,full,full]
   exact perm_iff ok
 
+#print axioms union_code
 #print axioms captures_iff
 #print axioms perm_iff
 #print axioms choice_iff
