@@ -127,6 +127,120 @@ def mixFast (P : Nat) (s : Spec) (ws : List E)
   simp only [mixFast,mixRows,total_eq,GoldCubic.of_val,stripped_eq,scaled_eq,cachedMix,
     GoldCompress.atRow,GoldCompress.corrected,mixAt,values]
 
+-- On each of the four cosets the value xn = x^N is constant.
+-- A pair [v,xn*v] contributes (a+xn*b)*v. Local rules consume just
+-- one weight. Fold the factor (xn-1)⁻¹ into every rule coefficient.
+private abbrev Slot := Column Axis ⊕ Rule Axis
+private def slots : List Slot := GoldRate.columns.map .inl ++ GoldRate.rules.map .inr
+private def single : Slot → Bool
+  | .inl _ => false
+  | .inr j => EarlyMasked.localOnly j
+private def factor (inv : E) : Slot → E
+  | .inl _ => 1
+  | .inr _ => inv
+
+private def combine (xn inv : E) : List Slot → List E → List (Slot × E)
+  | [], _ | _, [] => []
+  | j::js, a::ws =>
+    let z := factor inv j
+    if single j then (j,a*z)::combine xn inv js ws
+    else match ws with
+      | [] => [(j,a*z)]
+      | b::rest => (j,(a+xn*b)*z)::combine xn inv js rest
+
+private def atSlot (u : Row) (r : Rules) : Slot → E := Sum.elim u r
+
+private def expanded (xn inv : E) (f : Slot → E) (j : Slot) :=
+  let v := f j * factor inv j
+  if single j then [v] else [v, xn*v]
+
+private def addSlot (f : Slot → E) (s : Total) (p : Slot × E) :=
+  accumulate s (f p.1, p.2)
+
+-- Match zip even if the weights end partway through a pair.
+private theorem combine_eq (xn inv : E) (f : Slot → E) (js : List Slot) (ws : List E) (s : Total) :
+    GoldCubic.ofTriple ((combine xn inv js ws).foldl (addSlot f) s) =
+    ((js.flatMap (expanded xn inv f)).zip ws).foldl (fun t p => t+p.2*p.1) (GoldCubic.ofTriple s) := by
+  induction js generalizing s ws with
+  | nil => simp [combine]
+  | cons j js ih =>
+    cases ws with
+    | nil => simp [combine]
+    | cons a ws =>
+      cases h : single j <;> cases ws <;>
+        simp only [combine,h,expanded,List.flatMap_cons,List.cons_append,List.nil_append,
+          Bool.false_eq_true,↓reduceIte,List.zip_cons_cons,List.zip_nil_right,
+          List.foldl_cons,List.foldl_nil,ih,addSlot,accumulate_eq,scaled_eq] <;>
+        first | congr 1 <;> grind | grind
+
+private theorem terms_eq (xn : E) (u : Row) (r : Rules) :
+    slots.flatMap (expanded xn (xn-1)⁻¹ (atSlot u r)) = values xn u r := by
+  simp only [slots,List.flatMap_append,List.flatMap_map,values,
+    expanded,atSlot,Sum.elim_inl,Sum.elim_inr,factor,single,Lean.Grind.Semiring.mul_one,
+    Bool.false_eq_true,↓reduceIte]
+
+private theorem period {P : Nat} (fit : depth P ≤ 30) (i : Nat) :
+    point P (i % 4)^(2^depth P : Nat) = point P i^(2^depth P : Nat) := by
+  have step (a : Nat) : point P (a+4) = point P a * g enc P := by
+    rw [point,point,g,Lean.Grind.Semiring.pow_add,Lean.Grind.Semiring.mul_assoc]
+  have same (j : Nat) : point P (i%4 + 4*j)^(2^depth P : Nat) =
+      point P (i%4)^(2^depth P : Nat) := by
+    induction j with
+    | zero => rfl
+    | succ j ih =>
+      rw [Nat.mul_succ,← Nat.add_assoc,step,Coset.product_power,
+        FFT.root_cycle (EarlyGeometry.root enc P fit),Lean.Grind.Semiring.mul_one,ih]
+  simpa only [Nat.mod_add_div] using (same (i/4)).symm
+
+private structure Phase where
+  xn : E
+  inv : E
+  weights : List (Slot × E)
+
+@[noinline] private def phases (P : Nat) (ws : List E) : Vector Phase 4 :=
+  Vector.ofFn fun j =>
+    let xn := point P j.val ^ (2^depth P : Nat)
+    let inv := (xn-1)⁻¹
+    ⟨xn,inv,combine xn inv slots ws⟩
+
+-- Provers request the entire domain. Keep the arbitrary-point mixer
+-- for verifier calls and as the specification of every array entry.
+def tabulate (P : Nat) (s : Spec) (ws : List E) (c : GoldSelectors.Cache)
+    (ab : GoldCompress.Tables) (bits : Nat → First) (helpers : Nat → Last)
+    (mask : Nat → E) : Array E :=
+  Array.ofFn fun i : Fin (2^(depth P+2)) =>
+    let j := GoldMerkle.rotate (depth P) i.val
+    cachedMix P s ws c ab i.val (point P i.val)
+      (bits i.val) (helpers i.val) (bits j) (helpers j) (mask i.val)
+
+private def tabulateFast (P : Nat) (s : Spec) (ws : List E) (c : GoldSelectors.Cache)
+    (ab : GoldCompress.Tables) (bits : Nat → First) (helpers : Nat → Last)
+    (mask : Nat → E) : Array E :=
+  if depth P ≤ 30 then
+    let bias := biases s
+    let table := phases P ws
+    Array.ofFn fun i : Fin (2^(depth P+2)) =>
+      let j := GoldMerkle.rotate (depth P) i.val
+      let d := table[i.val % 4]'(Nat.mod_lt _ (by decide))
+      let u := join (bits i.val) (helpers i.val)
+      let r := stripped bias.read (GoldSelectors.lookup c i.val) u (join (bits j) (helpers j))
+      let sum := d.weights.foldl (addSlot (atSlot u r)) (GoldCubic.val (mask i.val))
+      let pair := ab.get i.val
+      GoldCubic.ofTriple sum -
+        scaled (scaled (EarlyRows.chunk u) (pair.1 + scaled d.xn pair.2)) d.inv
+  else tabulate P s ws c ab bits helpers mask
+
+@[csimp] private theorem tabulate_eq : tabulate = tabulateFast := by
+  funext P s ws c ab bits helpers mask
+  unfold tabulateFast
+  split
+  · rename_i fit
+    apply congrArg Array.ofFn
+    funext i
+    simp only [phases,Vector.getElem_ofFn,period fit,combine_eq,terms_eq,GoldCubic.of_val,
+      stripped_eq,scaled_eq,cachedMix,GoldCompress.atRow,GoldCompress.corrected,mixAt]
+  · rfl
+
 def mix (P : Nat) (s : Spec) (ws : List E) : Mix :=
   cachedMix P s ws (GoldSelectors.cache P s) (GoldCompress.build P s ws)
 
@@ -316,5 +430,6 @@ theorem checked (valid : NativeMerkle.Proper suite)
 #print axioms checked
 #print axioms total_eq
 #print axioms mixFast_eq
+#print axioms tabulate_eq
 #print axioms attach_eq
 end No.GoldMix

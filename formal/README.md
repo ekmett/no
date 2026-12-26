@@ -6435,6 +6435,13 @@ mixture under the recorded Merkle history assumptions. The caller
 still has to derive the statement and context from the public plan
 and late proof.
 
+When the [prover](GoldPlainHelpers.lean) needs the whole table,
+`GoldMix.tabulate_eq` justifies combining the 177 weights once per
+coset. For trace size `N`, each pair `[v, x^N v]` with weights `a, b`
+uses the single coefficient `a + x^N b`. This leaves 35 column and
+59 rule contributions per row. The prover still draws all 177 weights
+in the same order and adds the same mask.
+
 [GoldLink.coherent](GoldLink.lean) starts from a successful
 [byte verifier](GoldVerifier.lean) on a decoded public plan. It
 identifies the canonical frame, recomputed pin and first passing

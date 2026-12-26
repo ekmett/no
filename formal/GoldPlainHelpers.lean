@@ -167,10 +167,7 @@ def mixedAt (reserve : Nat) (mask : Nat → E) (s : Spec) (ws : List E) (bits : 
   let w := GoldMix.width reserve s
   let cache := GoldSelectors.cache w s
   let tables := GoldCompress.build w s ws
-  Array.ofFn fun i : Fin (2^(depth w+2)) =>
-    let j := GoldMerkle.rotate (depth w) i.val
-    GoldMix.cachedMix w s ws cache tables i.val (GoldMerkle.point w i.val)
-      (bits i.val) (helpers i.val) (bits j) (helpers j) (mask i.val)
+  GoldMix.tabulate w s ws cache tables bits helpers mask
 
 private theorem generator (w : Nat) :
     GoldFri.generator (depth w + 1) = EarlyGeometry.outer GoldMerkle.enc w := by
@@ -189,7 +186,7 @@ theorem mixedAt_eq (reserve : Nat) {mask : Nat → E} {M : E → E} {s : Spec} {
     mixedAt reserve mask s ws bits helpers = FriVector.earlyTable (2^depth (GoldMix.width reserve s))
       (GoldMixHonest.vectorAt reserve s ws t M) := by
   have fit : depth (GoldMix.width reserve s) ≤ 30 := (EarlyGeometry.fits _).mpr (by omega)
-  rw [mixedAt,FriVector.earlyTable,Nat.log2_two_pow,FriVector.tabulate,generator]
+  rw [mixedAt,GoldMix.tabulate,FriVector.earlyTable,Nat.log2_two_pow,FriVector.tabulate,generator]
   apply congrArg Array.ofFn
   funext i
   have live : GoldMerkle.rotate (depth (GoldMix.width reserve s)) i.val <
