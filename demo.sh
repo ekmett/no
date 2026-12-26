@@ -155,6 +155,11 @@ if [[ -n ${NO_LEAN:-} ]]; then
   prove_compact exchange
   "$NO_LEAN" --link-spine "$exchange" "$out/exchange.air" "$out/exchange.boundary"
   echo "The opening reveals the argument order. Lean checked every integer equation."
+  if "$gold" && [[ -n ${NO_LEAN_PROJECTION:-} ]]; then
+    echo "Check that exchange has an inhabitant using only the source and padded proof"
+    "$NO_GOLD" prove padded "$out/exchange.air" "$out/exchange.values" "$out/exchange.padded.gold"
+    "$NO_LEAN_PROJECTION" --verify-gold-spine padded "$exchange" "$out/exchange.padded.gold"
+  fi
 
   echo "6. Prove typing and linear usage for the synthesized transpose graph"
   transpose=examples/transpose.no

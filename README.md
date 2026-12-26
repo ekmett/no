@@ -239,8 +239,24 @@ opening for both layouts. See its [scope and assumptions](SOUNDNESS.md#false-acc
 
 ```sh
 proof/lean/build.sh
-NO_LEAN_PROJECTION=proof/lean/.lake/build/bin/no-lean-projection ./demo.sh
+k=proof/lean/.lake/build/bin/no-lean-projection
+NO_LEAN_PROJECTION="$k" ./demo.sh
 ```
+
+With both Lean tools, `--gold` also proves [exchange](examples/exchange.no)
+in padded mode. Use the directory printed by the demo as `$out`.
+
+```sh
+NO_LEAN="$lean" NO_LEAN_PROJECTION="$k" ./demo.sh --gold
+"$k" --verify-gold-spine padded examples/exchange.no "$out/exchange.padded.gold"
+```
+
+A recipient needs only the exact source and the proof. Under the
+[Gold assumptions](SOUNDNESS.md#lf-inhabitation-from-the-source-alone),
+acceptance supports the existence of a term meeting the declared goal
+and using each linear input exactly once. Either argument order suffices.
+If you saved [permutation plans](BACKEND.md#permutations-within-a-type)
+using the old fixed product, regenerate the plans, records and proofs together.
 
 ## Build with Rattle
 

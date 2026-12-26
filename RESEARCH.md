@@ -36,6 +36,8 @@ an inhabitation proof for exchange with a proof about the exact
 synthesized transpose graph. The [signed square](examples/signed-square.no)
 demo checks which of two roots No used for the displayed answer.
 `./demo.sh --gold` adds both assignment proof modes for the triangle.
+With [both Lean tools](README.md#independent-verification), it also
+checks a padded proof of exchange from the source and proof file alone.
 `./demo.sh --comparison` adds the fixed-field STARKs.
 [Proofs](PROOFS.md) specifies each claim. All current proof examples use
 public data. The code is experimental and has no security audit.
@@ -584,12 +586,14 @@ Two obligations govern the next implementation steps.
   from a source-generated product and requires a subject-independent
   motive. [Induction handlers](BACKEND.md#reusable-operands-and-induction)
   can use fresh linear hypotheses while their shared bundle consumes
-  no ambient linear inputs. Both linkers check every integer equation.
-  `--link-events` checks the supplied graph against the source.
-  The source-only `--link-spine` establishes inhabitation. The current
-  planner interprets the opening to reconstruct one valid term. A
-  change to the order of alternatives can change that term even
-  when the arithmetic plan stays the same.
+  no ambient linear inputs. With a disclosed opening, `--link-events`
+  checks the supplied graph and `--link-spine` checks inhabitation.
+  Both check every integer equation. Changing the order of alternatives
+  can change which term the opening represents even with the same plan.
+  [`--verify-gold-spine`](SOUNDNESS.md#lf-inhabitation-from-the-source-alone)
+  rebuilds the plan from a supported source and checks inhabitation under
+  the declared assumptions. It leaves the term unspecified. A planning
+  failure leaves inhabitation open.
   A [family argument](BACKEND.md#inferring-a-family-argument-from-a-premise)
   can occur between other operands when independent inputs fix its
   formal indices. [Several families](BACKEND.md#checking-interacting-family-arguments)
