@@ -791,6 +791,29 @@ same set of checks. A file lacking a completed replay is outside these
 two events. Both theorems still require the normalized execution and
 its conditional oracle laws.
 
+### Adaptive file submissions
+
+[No.NativeDriver.sound](formal/NativeDriver.lean) runs one adaptive
+program on each tape. The observer can request arbitrary bytes before,
+between or after submissions and choose its next move using any earlier
+response or verifier verdict. All submitted files use the public fuel
+limit. The ordinary run records every file the program reaches, paired
+with its Boolean result.
+
+The compiler turns the driver into a single byte-call program.
+Normalization gives one journal for the entire run. Under the XOF
+interface laws, replay recovers the complete report and each individual
+verdict. Earlier checks remain replayable after later calls. In
+particular, the completion filter retains the whole submitted list,
+including rejections. No separate per-file read or completion premise
+is required.
+
+`NativeDriver.relation` transfers the bound to false grounded answers
+for the actual submissions. Both probability theorems require an ideal
+joint execution for the normalized program with the stated prior
+budgets and conditional laws. They make no claim about unsubmitted
+files, concrete hash security or equivalence with Rust.
+
 ### Consequences for arithmetic evidence
 
 [No.ResidualRun.compiled](formal/ResidualRun.lean) covers a decoded,
