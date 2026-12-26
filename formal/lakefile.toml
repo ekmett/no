@@ -809,6 +809,8 @@ roots = [
   "CombinedPacketBytes",
   "RoundMask",
   "RoundTransfer",
+  "TerminalWeights",
+  "TerminalBatch",
   "JointRounds",
   "ByteImage",
   "Sudoku",

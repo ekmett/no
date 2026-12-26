@@ -7125,6 +7125,23 @@ A binding and hiding commitment fixed before the challenges, consistent
 opening proofs and privacy of the underlying matrix opening require
 separate arguments.
 
+[TerminalWeights.lean](TerminalWeights.lean) gives a linear request
+on two separately fixed inputs. The data block uses the matrix weights
+or their [physical layout](WordWeights.lean). For mask coordinate `zᵢ`,
+the block is `[1−2zᵢ, zᵢ²−zᵢ, …, zᵢ^D−zᵢ]` scaled by `γ`. The answer
+is `M(z) + γ G(z)` on the original data and `Dd` free mask coefficients.
+
+[TerminalBatch.lean](TerminalBatch.lean) keeps both terminal claims
+`y,g` in the transcript. Fix the data key before selecting the field.
+The mask key may depend on the field and must precede the sumcheck
+draws. Draw a fresh `γ` after fixing the path, coefficients and both
+claims. Under binding for the one scalar `y + γg` against those two
+keys, a false pair can agree at most once. The conditional bound becomes
+`((D+1)d+2)/q`, or `(5d+2)/q` for bits. The algebra assumes these timing
+and binding conditions. Batching the verification relation alone gives
+no construction of a single physical proof, reduction to a commitment
+scheme or privacy guarantee for the evidence.
+
 [JointRounds.lean](JointRounds.lean) combines these masked rounds
 with the [word terminal](WordTerminal.lean) on a fixed path where the
 last supported lane has nonzero weight. The prior view may depend on
