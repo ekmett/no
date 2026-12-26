@@ -1179,6 +1179,32 @@ term share [32,768 × 256 work units](LFRelativeBounds.lean) for
 traversals, comparisons and copying. This budget is independent of
 Rust's `--steps`. Exceeding it leaves the judgment open.
 
+#### What follows in a model
+
+[LFRelative.relative](LFRelativeMeaning.lean) proves that if
+`verifySorted src dag` succeeds, the goal is inhabited in every
+[model](LFRelativeModel.lean) satisfying the declarations.
+`--verify-relative` stops at the certificate above. The
+[additional test](LFRelativeSorted.lean) in Lean restricts conversions
+and the arguments used as dependent indices.
+
+Distinct nominal sorts have disjoint sets of values. Both
+[receipt proofs](../LF.md#checking-a-proof-relative-to-declarations)
+pass the extra test. Widening `coins` maps a natural to the corresponding
+integer. For each station and ticket there exists a receipt for that
+station. The model leaves open how `pay` computes it.
+
+With `next : station -o station` and `issue : (0 s : station) -> ticket s`,
+the CLI accepts `issue (next home)` at `ticket (next home)`. The extra
+test excludes this proof. The type of `next` guarantees some output
+but does not identify a particular station for the dependent index.
+
+An assumption `bad : void` leaves no valid model, making the implication
+vacuous. Even with a model, an [assumed rule](LFRelativeExamples.lean)
+that proves every predicate at a token's index forces all such tokens
+to be absent. Choose the constantly false predicate. In the receipt
+example, `pass : ticket home` requires a ticket at `home`.
+
 ### LF events against a source signature
 
 To check the [seven-field events](../BACKEND.md#fixed-width-events) against
