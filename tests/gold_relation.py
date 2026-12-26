@@ -76,16 +76,21 @@ def prove_in_lean(folder, mode, proof):
                    stdin=subprocess.DEVNULL, timeout=120)
 
 
-def verify(folder, mode, *, reject=False):
-    assert sorted(p.name for p in folder.iterdir()) == ["plan", "proof", "source"]
-    run = subprocess.run([lean, "--verify-gold-relation", mode, "source", "plan", "proof"],
+def verify(folder, mode, *, reject=False, linked=True):
+    files = ["plan", "proof", "source"] if linked else ["plan", "proof"]
+    assert sorted(p.name for p in folder.iterdir()) == files
+    args = ["--verify-gold-relation", mode, "source"] if linked else ["--verify-gold", mode]
+    run = subprocess.run([lean, *args, "plan", "proof"],
                          cwd=folder, env={"PATH": ""}, stdin=subprocess.DEVNULL,
                          capture_output=True, text=True, timeout=120)
     if reject:
         assert run.returncode == 1 and not run.stdout, run
     else:
         assert run.returncode == 0 and not run.stderr, run
-        assert "some assignment" in run.stdout and "bounded source query" in run.stdout, run
+        if linked:
+            assert "some assignment" in run.stdout and "bounded source query" in run.stdout, run
+        else:
+            assert "assignment existence proof" in run.stdout and "source query" not in run.stdout, run
         assert "%check" not in run.stdout and "$values" not in run.stdout, run
         return run.stdout
 
@@ -117,6 +122,20 @@ for mode in ("plain", "padded"):
             plan.write_text(raw.replace("NO-NAT-1 256", "NO-NAT-1 128"))
             verify(folder, mode, reject=True)
             plan.write_text(raw)
+            # Only the plan and proof remain. Bounded input checks still apply.
+            source.unlink()
+            verify(folder, mode, linked=False)
+            for bad in (b"\xff", raw.encode().ljust(256 * 1024 + 1, b" ")):
+                plan.write_bytes(bad)
+                verify(folder, mode, linked=False, reject=True)
+            plan.write_text(raw)
+            with proof.open("r+b") as out:
+                original = out.seek(0, os.SEEK_END)
+                out.truncate(8 * 1024 * 1024 + 1)
+            verify(folder, mode, linked=False, reject=True)
+            with proof.open("r+b") as out:
+                out.truncate(original)
+            source.write_text(local)
         proof.write_bytes(proof.read_bytes()[:-1])
         verify(folder, mode, reject=True)
 
@@ -142,7 +161,8 @@ with tempfile.TemporaryDirectory() as tmp:
     batch = proof.read_bytes()
     first = 4 + int.from_bytes(batch[:4], "little")
     assert 4 < first < len(batch)
-    for changed in (batch[:first], batch + b"\0"):
+    oversized = (8 * 1024 * 1024 + 1).to_bytes(4, "little")
+    for changed in (batch[:3], bytes(4), oversized, batch[:first-1], batch[:first], batch + b"\0"):
         proof.write_bytes(changed)
         verify(folder, "plain", reject=True)
 

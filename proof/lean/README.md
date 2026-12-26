@@ -79,6 +79,15 @@ consecutive 32-byte candidates for each selected-prime challenge.
 Exhaustion aborts the attempt, including during the separate search
 over at most 128 outside points.
 
+All three Goldilocks verification commands use the same
+[byte reader](../../formal/GoldVerifierInput.lean). Its `verify_iff`
+theorem relates the result on raw files to the plan verifier or the
+selected source verifier, including the signed width. `verified`
+establishes the input bounds and source agreement on success. The CLI
+streams one checked CRT member at a time and probes for EOF after the
+last member. This assumes file reads supply the requested bytes or
+stop at EOF.
+
 `--verify-gold` checks existence of an assignment to the public plan.
 To check the [transparent natural query](../../formal/README.md#checking-a-source-relation)
 as well, supply its source file (UTF-8, at most 256 KiB).

@@ -1,6 +1,4 @@
-import GoldWriterInput
-import GoldRelation
-import GoldSigned
+import GoldVerifierInput
 import NativeExact
 import NativeRelation
 import RuntimeHash
@@ -43,21 +41,13 @@ private def readBytes (path : String) (limit : Nat) : IO Encoding.Bytes := do
 
 private def hashes : NativeFri.Suite := ⟨RuntimeHash.blake3, RuntimeHash.shake256⟩
 
--- Interpret the verified transport program one packet at a time.
--- A length prefix never controls an allocation before its bounds check.
-private def stream (h : IO.FS.Handle) : GoldCRTReader.Reader → IO Bool
-  | .stop none => pure false
-  | .stop (some _) => do return (← h.read 1).isEmpty
-  | .packet next => do
-    let head ← readUpTo h 4
-    let some n := GoldCRTReader.extent head.data.toList | return false
-    let raw ← readUpTo h n
-    unless raw.size == n do return false
-    stream h (next raw.data.toList)
+-- Each request is bounded by the packet cap plus one EOF byte.
+-- The CRT reader checks each length before requesting its member.
+private def stream (h : IO.FS.Handle) : GoldVerifierInput.Read → IO Bool
+  | .done result => pure result
+  | .ask n _ next => do stream h (next (← readUpTo h n))
 
-private inductive Relation where
-  | natural (source : String)
-  | signed (width source : String)
+private abbrev Relation := GoldVerifierInput.Relation String
 
 private def checkExact (relation : Option Relation) (root plan record nonce : String) : IO UInt32 := do
   let some pin := NativeFri.parseDigest root | reject "invalid integer commitment"
@@ -112,11 +102,9 @@ private def check (relation : Option String) (root plan record nonce statement p
     IO.println answer
   return 0
 
-private def goldText (path kind : String) : IO String := do
-  let raw ← readLimited path GoldWriterInput.planLimit
-  let some text := String.fromUTF8? raw
-    | throw (IO.userError s!"invalid UTF-8 {kind}")
-  return text
+private def readSource : Relation → IO (GoldVerifierInput.Relation ByteArray)
+  | .natural path => return .natural (← readLimited path GoldWriterInput.planLimit)
+  | .signed width path => return .signed width (← readLimited path GoldWriterInput.planLimit)
 
 -- Lean's writeNew does not let us set owner-only permissions on creation.
 @[extern "no_lean_write_fresh"]
@@ -159,21 +147,12 @@ private def checkGold (relation : Option Relation) (profile plan proof : String)
     | "plain" => pure GoldProtocol.Mode.plain
     | "padded" => pure GoldProtocol.Mode.padded
     | _ => return ← reject "expected plain or padded"
-  let planText ← goldText plan "plan"
-  if let some query := relation then
-    let (checkSource,path) := match query with
-      | .natural src => (GoldRelation.check,src)
-      | .signed width src => (GoldSigned.check width,src)
-    unless checkSource (← goldText path "source") planText do
-      return ← reject "unsupported source query or mismatched plan"
-  let some (p,cap) := GoldCRTReader.prepare mode planText
-    | reject "unsupported Goldilocks plan or mode"
-  let passed ← if cap = 0 then do
-      let bytes ← readBytes proof GoldCRTReader.limit
-      pure (GoldVerifier.verify hashes 256 mode planText bytes)
-    else
-      IO.FS.withFile proof .read fun h =>
-        stream h (GoldCRTReader.scan hashes 256 p planText (cap+1) none [])
+  let publicPlan ← readLimited plan GoldWriterInput.planLimit
+  let source ← relation.mapM readSource
+  let passed ← match GoldVerifierInput.prepare hashes 256 mode publicPlan source with
+    | .error message => return ← reject message
+    | .ok (.done result) => pure result
+    | .ok reader => IO.FS.withFile proof .read fun h => stream h reader
   unless passed do return ← reject "experimental Goldilocks proof failed"
   let claim := if relation.isSome then "proof that some assignment satisfies the bounded source query"
     else "assignment existence proof"
