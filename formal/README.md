@@ -6318,6 +6318,18 @@ natural-number key for each retry group, combining the outside counters
 and grouping the fifteen weights separately. These equalities do not
 identify hidden rows, establish prior fixation or imply a sampling law.
 
+[NativeOwnership.lean](NativeOwnership.lean) classifies an input by
+engine and canonical bytes, before any reply. It recognizes every u32
+candidate frame and applies the native domain size limits to field
+requests. Distinct groups have disjoint input lists without repetitions.
+At completed steps, `Complete` ties each recognized input's reservation
+to its group. When reserving a new group, `fresh_at` proves the next
+input remains unread after the earlier reservations. Including the
+outside and weight prerequisites, a terminal request can require up to
+144 BLAKE3 inputs. Candidate scans and declarations cost separately.
+These are deterministic facts. Conditional sampling laws and a complete
+normalization of arbitrary observer histories remain separate obligations.
+
 [NativeDraw.lean](NativeDraw.lean) derives the candidate and path laws
 for a fresh request from conditional uniformity of the raw XOF response.
 It uses 32 SHAKE256 bytes at a candidate address and 2,048 BLAKE3 bytes
@@ -7437,6 +7449,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.ResidualRun.fixed, prepared, table, compiled and triangle](ResidualRun.lean) | One-run bound on the public residual gate list, including comparison compilation and the triangle judgment. | [Residual verifier](../SOUNDNESS.md#one-residual-layout-oracle-interaction) |
 | [No.Retry.coverage, counts, sound and residual](Retry.lean) | Adaptive search can reuse the same typed answers and choose a complete transcript after all replies. Each fresh address consumes its own stage budget. | [Retry assumptions](../SOUNDNESS.md#adaptive-retries-across-commitments) |
 | [No.NativeAddress.injective, key_eq, candidates and framed](NativeAddress.lean) | Serialized requests distinguish all five retry stages and bind each ordered fold prefix. | [Native transcript](NativeFri.lean) |
+| [No.NativeOwnership.parse_iff, blake_iff, shake_iff and Complete.fresh_at](NativeOwnership.lean) | Classify native request groups and prove freshness of each reservation at a new group. | [Journal](NativeJournal.lean) |
 | [No.NativeRetry.extracted and sound](NativeRetry.lean) | Bound the probability that any attempted file passes the linked Lean verifier for a rejected full record, in either layout. | [Executable acceptance event](../SOUNDNESS.md#false-acceptance-by-the-native-lean-verifier) |
 | [No.NativePrior.scan, recorded and sound](NativePrior.lean) | Derive the candidate record from the earlier digest history and bound false acceptance of either opening format. | [Shared histories](../SOUNDNESS.md#recovering-the-integer-record-before-candidate-sampling) |
 | [No.NativeDraw.prior_law, native_law and path_charge](NativeDraw.lean) | Raw XOF response laws imply the candidate and path laws for the retry cache. | [Native addresses](NativeAddress.lean) |
