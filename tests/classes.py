@@ -288,6 +288,35 @@ read : {0 a : type}. token a -o token a -o nat
         term = run(problem, "--proof")
         assert run(problem, "--proof-graph") == compile_proof(problem, term)
 
+    # Four nested calls plus the refinement continuation require a fifth
+    # backward step. The independent verifier needs only the source and proof.
+    deep = """%use foundation
+%data state : type where
+  a : state
+  b : state
+  c : state
+  d : state
+  e : state
+%class move t where
+  next : t -o t
+%instance move state where
+  next x = case x of
+    a => b
+    b => c
+    c => d
+    d => e
+    e => a
+%synth use : refine (state -o state) (f => eq state (f a) e)
+"""
+    run(deep, "--proof", reject=True)
+    run(deep, "--synth-depth", "4", "--bit-depth", "14", "--proof", reject=True)
+    term = run(deep, "--synth-depth", "5", "--proof")
+    graph = compile_proof(deep, term)
+    assert run(deep, "--proof-graph", "--synth-depth", "5") == graph
+    assert run(deep, "--bit-depth", "14", "--synth-depth", "5", "--proof-graph") == graph
+    reject_proof(deep.replace("(f a) e", "(f a) d"), graph)
+    run(deep, "--synth-depth", "5", "--verify-proof", proof, tool=checker, reject=True)
+
     # The first field fails the later equality. Retrying the pair must
     # restore the binders of the polymorphic witness, including its given.
     retry = """%use foundation

@@ -73,7 +73,7 @@ impl Parser {
             let name = match declaration {
                 Declaration::Checked(name) => name,
                 Declaration::Await(b) => {
-                    let (term, text) = self.discover(&mut k, &b)?;
+                    let (term, text) = self.discover(&mut k, &b, None)?;
                     self.finish(&mut k, &b, term, &text)?;
                     b.name
                 }

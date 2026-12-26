@@ -64,4 +64,74 @@ with tempfile.TemporaryDirectory() as d:
     assert run("--proof-graph", goal, "--bits", "-") == run(
         "--bits", "-", "--proof-graph", goal) == run("--proof-graph", goal)
 
+    # Check the depth modifier before touching paths owned by other commands.
+    depth = ("--synth-depth", "6")
+    for args in [
+        depth, ("--term-air",), ("--synth-air",), ("--synth-trace",),
+        ("--core", "apply"), ("--anf",), ("--jit-proof",), ("--witness",),
+        ("--certify", "missing"), ("--publish", "missing"), ("--draw-answers",),
+        ("--verify-proof", "missing"), ("--compile-proof", "missing"),
+    ]:
+        for order in [(*depth, *args), (*args, *depth)]:
+            assert "cannot read" not in run(*order, "absent", reject=True)
+    for raw in ("", "-1", "+4", "1.5", "257", "9" * 100):
+        assert "cannot read" not in run("--synth-depth", raw, "absent", reject=True)
+    run("--synth-depth", reject=True)
+    run("--synth-depth", "--proof", goal, reject=True)
+    run(*depth, tape, reject=True)
+    run("--synth-depth=4", goal, reject=True)
+
+    identity = root / "public.no"
+    identity.write_text("a : type\npublic %synth ident : a -o a\n")
+    for limit in ("0", "256"):
+        assert run(identity, "--synth-depth", limit, "--proof") == run("--proof", identity)
+
+    # Six successive applications have one derivation. Raising the bound
+    # admits it without changing the step allowance or evidence format.
+    chain = root / "six links.no"
+    text = "".join(f"t{i} : type\n" for i in range(7)) + "base : t0\n"
+    text += "".join(f"go{i} : t{i-1} -o t{i}\n" for i in range(1, 7))
+    text += "%synth found : t6\n"
+    chain.write_text(text)
+    assert "unresolved" in run("--proof", chain, reject=True)
+    assert run("--bits", "-", chain) == run(chain, "--bits", "-", "--synth-depth", "4")
+    assert "budget" in run("--steps", "1", *depth, "--proof", chain, reject=True)
+    # Ordinary search can finish with a short application. A paid walk
+    # must choose that head too, so it still needs one more level.
+    assert run(chain, "--bits", "-", "--synth-depth", "5").endswith(" unresolved\n")
+    run(chain, "--bits", "-", "--synth-depth", "5", "--proof", reject=True)
+    term = run(*depth, "--proof", chain)
+    assert run(chain, "--proof", "--synth-depth", "5") == term
+    assert term.startswith("found = go6 (") and term.strip() in run(chain, *depth)
+    graph = run(chain, "--proof-graph", *depth)
+    assert graph.startswith("NO-LF-1\n")
+    for mode in [("--bits", "-"), ("--draw",), ("--bit-depth", "0"), ("--luby", "100000")]:
+        assert run(*mode, chain, *depth, "--proof-graph") == graph
+    proof = root / "checked"
+    for evidence in [term, graph]:
+        proof.write_text(evidence)
+        assert run("--verify-proof", proof, chain).startswith("verified 1 ")
+
+    # A previously successful search keeps its original winner even
+    # when an earlier declaration now has a sufficiently deep proof.
+    shorter = "src : type\ndst : type\nx : src\nf : src -o dst\nfinish : dst -o t6\n"
+    chain.write_text(text.replace("%synth", shorter + "%synth"))
+    assert run("--proof", chain) == run(*depth, "--proof", chain) == "found = finish (f x)\n"
+
+    # A source may contain several obligations. Only actual synthesis
+    # requests consume this option, including those before a query.
+    article = chain.with_suffix(".lno")
+    mixed = text + "%synth again : t6\np : t6 -> type\nyes : p found\n%query p found\n"
+    article.write_text("Notes\n\n" + "".join("> " + line for line in mixed.splitlines(True)))
+    for mode in [(), ("--bits", "-")]:
+        evidence = run(*mode, *depth, "--proof", article)
+        assert evidence.startswith(term + "again = ") and "%check yes" in evidence
+        proof.write_text(evidence)
+        assert run("--verify-proof", proof, article).startswith("verified 3 ")
+    article.write_text("%synth prose : type\n\n> t : type\n> x : t # %synth fake : t\n")
+    assert "%synth" in run(*depth, article, reject=True)
+    article.write_text("> p : type\n> yes : p\n> %query p\n")
+    for mode in [(), ("--bits", "-")]:
+        assert "%synth" in run("--proof", *mode, article, *depth, reject=True)
+
 print("CLI: one operation, one certificate and valid modifiers in either order")

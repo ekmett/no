@@ -51,6 +51,7 @@ enum Consumer {
 }
 
 enum Frame {
+    RestoreWatch,
     Close(String),
     Right(Box<PairGoal>),
     Join(Box<PairGoal>, Id, Residual),
@@ -84,12 +85,26 @@ impl Search<'_> {
     fn drive(&mut self, mut step: Step) -> Result<Option<Id>, String> {
         let mut stack = Vec::new();
         loop {
+            // The deepest proof transition can save a rule alternative,
+            // a witness and its consumer. Also cap non-backward descent.
+            if self.limits.deeper && stack.len() > 3 * crate::lf::MAX_CHECK_DEPTH {
+                self.blocked = true;
+                step = Step::Return(None);
+            }
             step = match step {
                 Step::Solve(ty, intro, elim, depth) => {
                     self.goal(&mut stack, ty, intro, elim, depth)?
                 }
                 Step::Next(rest) => self.next(&mut stack, rest)?,
-                Step::Apply(plan, goal) => self.premise(&mut stack, plan, goal)?,
+                Step::Apply(plan, goal) => {
+                    // Indexed elimination runs short premises at a fixed
+                    // depth, including pair components inside a premise.
+                    if self.limits.watch && plan.depth.is_none() && plan.current().is_some() {
+                        self.limits.watch = false;
+                        stack.push(Frame::RestoreWatch);
+                    }
+                    self.premise(&mut stack, plan, goal)?
+                }
                 Step::Witness(mut choices, accept) => {
                     if let Some((term, rest)) = self.next_witness(&mut choices)? {
                         self.accept(&mut stack, choices, accept, term, &rest)?
@@ -137,6 +152,9 @@ impl Search<'_> {
             self.enter(&local);
             stack.push(Frame::Close(local.name));
             return Ok(Step::Solve(body, intro, elim, depth));
+        }
+        if intro && depth == 0 {
+            self.boundary(Target::Proof(goal));
         }
         let mut evidence = if intro && self.trace.is_none() {
             self.evidence(goal, &atoms, depth)?
@@ -368,6 +386,10 @@ impl Search<'_> {
     ) -> Result<Step, String> {
         let failed = Step::Return(None);
         Ok(match frame {
+            Frame::RestoreWatch => {
+                self.limits.watch = true;
+                Step::Return(result)
+            }
             Frame::Close(name) => {
                 self.leave(self.domains.len() - 1);
                 Step::Return(result.map(|term| self.k.lambda(name, term)))

@@ -3,6 +3,7 @@
 use crate::lf::{Kernel, Node};
 use crate::lf_parse::{Candidates, Discovery, Modules, Parser, Request, Signature};
 use crate::number::Word;
+use crate::synth::Depth;
 
 pub enum Export {
     Linear(Option<String>),
@@ -17,10 +18,15 @@ pub struct HoleEdits {
     pub end: usize,
 }
 
-fn produce(k: &mut Kernel, source: Candidates<'_>, request: Request) -> Result<String, String> {
+fn produce(
+    k: &mut Kernel,
+    source: Candidates<'_>,
+    request: Request,
+    depth: Depth,
+) -> Result<String, String> {
     match request {
         Request::Synthesize(ty) => {
-            let result = crate::synth::search(k, source, ty)?;
+            let result = crate::synth::search(k, source, ty, depth)?;
             Ok(result.text)
         }
         Request::Contrapose(f) => {
@@ -47,9 +53,35 @@ fn produce(k: &mut Kernel, source: Candidates<'_>, request: Request) -> Result<S
 
 pub fn parser(src: &str) -> Result<Parser, String> {
     Ok(Parser::new(src)?.with_discovery(Discovery {
-        produce,
+        produce: |k, source, request| produce(k, source, request, Depth::default()),
         lower: crate::jit::lower,
     }))
+}
+
+// Track actual requests. A comment, a literate paragraph or an unrelated
+// proof obligation cannot make a synthesis-only option applicable.
+pub fn run(
+    input: &mut Parser,
+    k: &mut Kernel,
+    verbose: bool,
+    depth: Option<Depth>,
+) -> Result<(), String> {
+    let Some(depth) = depth else {
+        return input.run(k, verbose);
+    };
+    let mut requested = false;
+    input.run_with(
+        k,
+        verbose,
+        Some(&mut |k, source, request| {
+            requested |= matches!(request, Request::Synthesize(_));
+            produce(k, source, request, depth)
+        }),
+    )?;
+    if !requested {
+        return Err("--synth-depth requires a %synth request".into());
+    }
+    Ok(())
 }
 
 pub fn suggestions(
@@ -148,9 +180,18 @@ pub fn bit_synthesis(
     mode: &crate::decoder::Walk,
     budget: usize,
     proof: bool,
+    depth: Depth,
 ) -> Result<String, String> {
     let (name, a) = input.synthesis_goal(k, Signature::General)?;
-    crate::synth::walk(k, input.candidates(), a, &name, mode, budget, proof)
+    crate::synth::walk(
+        k,
+        input.candidates(),
+        (&name, a),
+        mode,
+        budget,
+        proof,
+        depth,
+    )
 }
 
 pub fn short_problem(input: &mut Parser, k: &mut Kernel, mode: Export) -> Result<String, String> {

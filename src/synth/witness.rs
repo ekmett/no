@@ -76,16 +76,27 @@ impl Search<'_> {
                 goal.depth = height;
                 (
                     Vec::new(),
-                    self.expand(goal)?,
+                    self.expand(goal, cursor.heights.is_empty())?,
                     height == 0 || self.address.is_some(),
                 )
             };
             loop {
                 self.k.tick()?;
+                if self.limits.deeper && branch.len() > crate::lf::MAX_CHECK_DEPTH {
+                    self.blocked = true;
+                    break;
+                }
                 step = match step {
                     Step::Choose(goal, mut choices) => {
                         let Some(rule) = choices.pop() else { break };
                         if !choices.is_empty() {
+                            // Beyond the original search, pay for each saved frame.
+                            // The enclosing step already paid for the choice itself.
+                            if self.limits.deeper {
+                                for _ in &branch {
+                                    self.k.tick()?;
+                                }
+                            }
                             cursor.pending.push((
                                 branch.clone(),
                                 Step::Choose(goal.clone(), choices),
@@ -108,7 +119,7 @@ impl Search<'_> {
                                     goal,
                                     resume: Resume::Close(local),
                                 });
-                                self.expand(child)?
+                                self.expand(child, cursor.heights.is_empty())?
                             }
                             Rule::Introduce(Intro::Pair(left, right)) => {
                                 let mut child = goal.clone();
@@ -117,7 +128,7 @@ impl Search<'_> {
                                     goal,
                                     resume: Resume::Right(right),
                                 });
-                                self.expand(child)?
+                                self.expand(child, cursor.heights.is_empty())?
                             }
                         }
                     }
@@ -131,7 +142,7 @@ impl Search<'_> {
                                 goal,
                                 resume: Resume::Apply(plan),
                             });
-                            self.expand(child)?
+                            self.expand(child, cursor.heights.is_empty())?
                         } else {
                             Step::Check(goal, plan.head)
                         }
@@ -167,7 +178,7 @@ impl Search<'_> {
                                     goal: parent,
                                     resume: Resume::Join(term),
                                 });
-                                self.expand(child)?
+                                self.expand(child, cursor.heights.is_empty())?
                             }
                             Resume::Join(left) => {
                                 Step::Check(parent, self.k.push(Pair(left, term)))
@@ -179,7 +190,11 @@ impl Search<'_> {
         }
     }
 
-    fn expand(&mut self, goal: WitnessGoal) -> Result<Step, String> {
+    fn expand(&mut self, goal: WitnessGoal, last: bool) -> Result<Step, String> {
+        // A shallower pass is not the frontier of the whole search.
+        if last && goal.depth == 0 {
+            self.boundary(Target::Witness(&goal));
+        }
         let mut atoms = Self::values(self.k, &goal.grades, self.source.objects);
         self.projections(&mut atoms)?;
         let mut plans = self.plans(Target::Witness(&goal), &atoms, goal.depth)?;

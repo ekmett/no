@@ -46,6 +46,10 @@ fn help() {
         "--no-jit keeps scalar constraints. --jit-proof prints the checked specialization law."
     );
     println!("Read LF signatures, definitions, rules and queries. Use .lno for literate source.");
+    println!(
+        "--synth-depth N bounds backward steps per %synth path (0 to {}, default 4).",
+        lf::MAX_CHECK_DEPTH
+    );
     println!("--draw samples paths without replacement. --bit-depth N bounds address length.");
     println!("--draw-answers samples distinct answers from checked finite typed scalar support.");
     println!("--range uses 32-bit intervals. --weight NAME=N sets a positive branch weight.");
@@ -99,7 +103,8 @@ fn run() -> Result<(), String> {
                 action,
                 Action::Program {
                     output: Output::Normal,
-                    jit: true
+                    jit: true,
+                    depth: None
                 }
             )
         {
@@ -146,7 +151,9 @@ fn run() -> Result<(), String> {
             parser.run(&mut k, false)?;
             air::compile(&parser.program, &mut k.pool().clone(), bits, mode, budget)?
         }
-        Action::Program { output, jit } => return program(&path, &raw, output, jit, budget),
+        Action::Program { output, jit, depth } => {
+            return program(&path, &raw, output, jit, budget, depth)
+        }
     };
     print!("{result}");
     Ok(())
@@ -156,7 +163,14 @@ fn read(path: &str) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|_| format!("cannot read {path}"))
 }
 
-fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> Result<(), String> {
+fn program(
+    path: &str,
+    raw: &str,
+    output: Output,
+    jit: bool,
+    budget: usize,
+    depth: Option<synth::Depth>,
+) -> Result<(), String> {
     let modules = lf_parse::Modules::load(path, raw)?;
     let mut parser = discovery::parser(raw)?;
     let queries = parser.has_queries();
@@ -219,8 +233,14 @@ fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> R
     };
     if let Output::Decode { walk, .. } = &output {
         if !queries {
-            let result =
-                discovery::bit_synthesis(&mut parser, &mut kernel, walk, budget, reconstruct)?;
+            let result = discovery::bit_synthesis(
+                &mut parser,
+                &mut kernel,
+                walk,
+                budget,
+                reconstruct,
+                depth.unwrap_or_default(),
+            )?;
             if let Some(imports) = replay {
                 return publish(imports, &result, None);
             }
@@ -228,7 +248,12 @@ fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> R
             return Ok(());
         }
     }
-    parser.run(&mut kernel, matches!(output, Output::Normal))?;
+    discovery::run(
+        &mut parser,
+        &mut kernel,
+        matches!(output, Output::Normal),
+        depth,
+    )?;
     for (_, message) in &parser.reports {
         println!("ok {}", message);
     }

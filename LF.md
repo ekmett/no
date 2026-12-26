@@ -1136,8 +1136,48 @@ nondependent arrows the continuation depends only on what remains.
 Unrestricted premises can use unrestricted assumptions. Additive
 alternatives start with identical contexts and must agree on the residual.
 The checker validates the assembled term again.
-Search is bounded to four backward steps per path. An unresolved goal
-can have inhabitants outside these choices.
+
+### Choosing a synthesis depth
+
+`no --synth-depth N` allows up to `N` backward steps per path in each
+`%synth` request. The default is 4. Use an integer from 0 through 256.
+Applying a backward rule costs one level along each path through its
+premises. Introducing a lambda or pair costs no levels.
+
+Ordinary search first tries [LF resolution](#shared-unknowns-in-higher-order-judgments)
+for eligible goals. That procedure has its own depth policy.
+Backward search starts at the smaller of `N` and 4. If a pass fails
+and deeper rules may apply, it tries one more level at a time up to
+`N`. All passes share the same work budget. Even at zero, ordinary
+search can try short applications and the indexed eliminator.
+
+To reach `slot 6` from `slot 0`, apply `next` six times.
+
+```sh
+d=$(mktemp -d)
+cat > "$d/route.no" <<'NO'
+slot : nat -> type
+start : slot 0
+next : {0 n : nat}. slot n -o slot (add n 1)
+%synth route : slot 6
+NO
+no --synth-depth 5 --proof "$d/route.no"
+no --synth-depth 5 --bits - "$d/route.no"
+no --synth-depth 6 --bit-depth 0 --proof-graph "$d/route.no" > "$d/route.dag"
+no-check --verify-proof "$d/route.dag" "$d/route.no"
+```
+
+The default search reports `unresolved`. At depth 5 ordinary search
+finishes with the short application `next start`. [Addressed search](#addressing-synthesis-choices)
+uses a fixed depth and must select all six calls. Here `--bits -`
+therefore reports `unresolved`. Depth 6 suffices even with
+`--bit-depth 0` because every choice is forced.
+
+`--bit-depth` bounds address length. `--steps` limits work. Raising
+either leaves the backward depth unchanged. Keep the same synthesis
+depth when repeating an address, since a prefix can select different
+choices at another depth. Omit `--synth-depth` when checking supplied
+proofs. Replay and graph export keep their own limits.
 
 ### Element order in transpose
 
@@ -1327,8 +1367,9 @@ The first asks for a bit. The second lists both orders.
 The third exports the assignment at bit `1` for independent LF replay.
 With `--bit-depth`, proof mode returns the first checked assignment.
 Ordinary interval output lists all reached successes. A failed premise
-closes that path. Failure of this bounded strategy carries no logical
-refutation of the goal.
+closes that path. For a [nondefault synthesis depth](#choosing-a-synthesis-depth),
+a detected cutoff can give `unresolved` where the default reports
+`no_answer`. Neither result rules out a proof.
 
 The interpreter introduces products and selects among matching atoms,
 backward rules, indexed eliminators and additive introduction. It commits

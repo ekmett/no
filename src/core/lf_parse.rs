@@ -18,6 +18,8 @@ mod class_declaration;
 mod equations;
 #[path = "events.rs"]
 pub mod events;
+#[path = "expression.rs"]
+mod expression;
 #[path = "instance_declaration.rs"]
 mod instance_declaration;
 #[path = "layout.rs"]
@@ -75,6 +77,7 @@ impl Candidates<'_> {
 }
 
 type Producer = fn(&mut Kernel, Candidates<'_>, Request) -> Result<String, String>;
+type Propose<'a> = dyn FnMut(&mut Kernel, Candidates<'_>, Request) -> Result<String, String> + 'a;
 type Lower = fn(&mut Program, &Kernel, &str, &[Option<Id>], Id, usize);
 
 #[derive(Clone, Copy)]
@@ -427,15 +430,6 @@ struct Binding {
 enum Declaration {
     Checked(String),
     Await(Binding),
-}
-
-// One entry per local in the current right-associated expression.
-// Named binders acquire their LF names only when the body is complete.
-enum PendingBinder {
-    Lambda,
-    Named(Qty, Id),
-    Implicit(Qty, Id),
-    Arrow(Qty, Id),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -882,65 +876,14 @@ impl Parser {
         self.at += 1;
         Ok(s)
     }
-    fn atom(&mut self, k: &mut Kernel) -> Result<Id, String> {
-        if self.tokens[self.at].is_virtual() {
-            return Err(format!(
-                "expected name, found {}",
-                self.tokens[self.at].describe()
-            ));
-        }
-        if self.markers.is_some()
-            && self.peek() == "_"
-            && !self.locals.iter().any(|(n, _)| n == "_")
-        {
-            let id = k.symbol("_".to_string());
-            self.markers.as_mut().unwrap().push((self.at, id));
-            self.at += 1;
-            return Ok(id);
-        }
-        if self.eat("(") {
-            if self.eat(")") {
-                k.has_implicits = true;
-                return Ok(k.one);
+    fn leaf(&mut self, k: &mut Kernel) -> Result<Id, String> {
+        if let Some(markers) = &mut self.markers {
+            if self.tokens[self.at].text == "_" && !self.locals.iter().any(|(n, _)| n == "_") {
+                let id = k.symbol("_".to_string());
+                markers.push((self.at, id));
+                self.at += 1;
+                return Ok(id);
             }
-            let a = self.expr(k)?;
-            self.expect(")")?;
-            return Ok(a);
-        }
-        if self.eat("[") {
-            let mut items = Vec::new();
-            let constructors = if self.search {
-                None
-            } else {
-                Some(k.list_ops().ok_or("LF list literals require %use lists.")?)
-            };
-            let mut tail = if let Some((nil, _)) = constructors {
-                nil
-            } else {
-                k.symbol("[]".to_string())
-            };
-            if !self.eat("]") {
-                loop {
-                    items.push(self.expr(k)?);
-                    if self.eat("|") {
-                        tail = self.expr(k)?;
-                        self.expect("]")?;
-                        break;
-                    }
-                    if self.eat("]") {
-                        break;
-                    }
-                    self.expect(",")?;
-                }
-            }
-            if let Some((_, cons)) = constructors {
-                while let Some(h) = items.pop() {
-                    let cell = k.push(Node::App(cons, h));
-                    tail = k.push(Node::App(cell, tail));
-                }
-                return Ok(tail);
-            }
-            return Ok(Self::list(k, items, tail));
         }
         if self.search {
             if self.peek().starts_with('"') {
@@ -952,17 +895,6 @@ impl Parser {
                 self.at += 1;
                 let nil = k.symbol("[]".to_string());
                 return Ok(Self::list(k, xs, nil));
-            }
-            if self.eat("-") {
-                let n = self.infix(k, 7)?;
-                if let Node::Num(v) = k.node(n) {
-                    // Preserve a literal as a literal for typed query replay.
-                    let mut negative = zero();
-                    k.pool.sub(&mut negative, v);
-                    return Ok(k.push(Node::Integer(negative)));
-                }
-                let z = k.push(Node::Num(zero()));
-                return Ok(Self::op(k, "-", z, n));
             }
             if let Some((head, _)) = &self.query {
                 if self.peek() == "public"
@@ -990,31 +922,11 @@ impl Parser {
                 }));
             }
         }
-        if self.eat("<") {
-            let a = self.expr(k)?;
-            self.expect(",")?;
-            let b = self.expr(k)?;
-            self.expect(">")?;
-            return Ok(k.push(Node::Pair(a, b)));
-        }
-        if self.eat("case") {
-            return self.case_of(k);
-        }
         if self.eat("type") {
             return Ok(TYPE);
         }
         if self.eat("decide") {
             return Ok(k.push(Node::Decide));
-        }
-        if let Some(op) = AtomOp::read(self.peek()) {
-            self.at += 1;
-            let x = self.atom(k)?;
-            let node = match op {
-                AtomOp::One(make) => make(x),
-                AtomOp::Two(make) => make(x, self.atom(k)?),
-                AtomOp::Three(make) => make(x, self.atom(k)?, self.atom(k)?),
-            };
-            return Ok(k.push(node));
         }
         if !self.search && self.eat("-") {
             if self.peek().is_empty() || !self.peek().bytes().all(|c| c.is_ascii_digit()) {
@@ -1081,17 +993,6 @@ impl Parser {
         }
         tail
     }
-    fn infix(&mut self, k: &mut Kernel, min: u8) -> Result<Id, String> {
-        let mut left = self.app(k)?;
-        while self.search && precedence(self.peek()) >= min {
-            let prec = precedence(self.peek());
-            let op = self.peek().to_string();
-            self.at += 1;
-            let right = self.infix(k, if prec == 7 { prec } else { prec + 1 })?;
-            left = Self::op(k, &op, left, right);
-        }
-        Ok(left)
-    }
     // Translate the marked application nodes to source positions before
     // normalizing operands or inserting implicit arguments. A marker in an
     // infix subexpression cannot be reassigned to another argument.
@@ -1137,34 +1038,9 @@ impl Parser {
         ) && (!self.search || precedence(text) == 0)
     }
 
-    fn app(&mut self, k: &mut Kernel) -> Result<Id, String> {
-        let mut f = self.atom(k)?;
-        while self.has_argument(self.at) {
-            let public = self.query.is_some() && self.tokens[self.at].public_marker;
-            if public {
-                self.at += 1;
-                if !self.has_argument(self.at) || matches!(self.peek(), "public" | "{") {
-                    return Err("expected one explicit query argument after public".into());
-                }
-            }
-            if (!self.search || self.query.is_some()) && self.eat("{") {
-                let x = self.expr(k)?;
-                self.expect("}")?;
-                f = k.push(Node::App(f, x));
-                self.written.insert(f);
-            } else {
-                let a = self.atom(k)?;
-                f = k.push(Node::App(f, a));
-                if public {
-                    self.query.as_mut().unwrap().1.push(f);
-                }
-            }
-        }
-        Ok(f)
-    }
     // Only look for binders at the start of a whole expression.
     // Do not resolve a name until we know whether it introduces a
-    // variable. Application arguments still use atom(), so a lambda
+    // variable. Application arguments still take one atom, so a lambda
     // passed to a function must be enclosed in parentheses.
     fn lambda_head(&self) -> bool {
         let mut i = self.at;
@@ -1210,166 +1086,6 @@ impl Parser {
         }
     }
 
-    // Each comma starts a fresh typed group. Only its visibility is
-    // shared with other groups inside the same braces.
-    fn parameter_group(
-        &mut self,
-        k: &mut Kernel,
-        implicit: bool,
-        pending: &mut Vec<PendingBinder>,
-    ) -> Result<(), String> {
-        let q = if self.eat("0") {
-            Qty::Zero
-        } else if self.eat("1") {
-            Qty::One
-        } else if implicit {
-            if self.peek() != "w" || self.tokens[self.at + 1].text == ":" {
-                return Err("expected quantity 0, 1 or w".to_string());
-            }
-            self.at += 1;
-            Qty::Many
-        } else if ident(self.peek()) {
-            Qty::Many
-        } else {
-            return Err("expected quantity 0, 1 or a binder name".to_string());
-        };
-        let mut names = vec![(self.at, self.name()?)];
-        while ident(self.peek()) {
-            names.push((self.at, self.name()?));
-        }
-        self.expect(":")?;
-        let ty = self.expr(k)?;
-        // The shared domain was parsed before any sibling was in scope.
-        for (i, (at, name)) in names.into_iter().enumerate() {
-            self.tokens[at].local = Some(at);
-            self.locals.push((name, Some(at)));
-            let dom = k.weaken(ty, i)?;
-            pending.push(if implicit {
-                PendingBinder::Implicit(q, dom)
-            } else {
-                PendingBinder::Named(q, dom)
-            });
-        }
-        Ok(())
-    }
-
-    fn parameters(
-        &mut self,
-        k: &mut Kernel,
-        form: Telescope,
-        pending: &mut Vec<PendingBinder>,
-    ) -> Result<(), String> {
-        if form == Telescope::Arrow {
-            self.expect("(")?;
-        }
-        let mut first = true;
-        loop {
-            let implicit = form == Telescope::Open && self.eat("{");
-            self.parameter_group(k, implicit, pending)?;
-            if implicit {
-                while self.eat(",") {
-                    k.tick()?;
-                    self.parameter_group(k, true, pending)?;
-                }
-                self.expect("}")?;
-                k.has_implicits = true;
-            }
-            if first && implicit && self.eat("->") {
-                return Ok(());
-            }
-            if !self.eat(",") {
-                break;
-            }
-            first = false;
-            // Charge the same step as entering another named arrow.
-            k.tick()?;
-        }
-        if form == Telescope::Open {
-            if self.peek() != "." || self.tokens[self.at].is_virtual() {
-                return Err("expected '.' after binder groups".into());
-            }
-            self.at += 1;
-        } else {
-            self.expect(")")?;
-            self.expect("->")?;
-        }
-        Ok(())
-    }
-
-    fn expr(&mut self, k: &mut Kernel) -> Result<Id, String> {
-        // Each next body or codomain starts a fresh expression. Only
-        // nested domains and subexpressions need another parser frame.
-        let mut pending = Vec::new();
-        let mut body = loop {
-            k.tick()?;
-            if !self.search && self.peek() == "let" && self.tokens[self.at + 1].starts_locals() {
-                break self.local_group(k, self.at, false)?;
-            }
-            let lambda = self.lambda_head();
-            if self.search && lambda {
-                return Err("use a typed declaration for explicit LF binders".to_string());
-            }
-            if let Some(form) = self.binder_head() {
-                self.parameters(k, form, &mut pending)?;
-                continue;
-            }
-            if lambda {
-                loop {
-                    let name = self.name()?;
-                    self.tokens[self.at - 1].local = Some(self.at - 1);
-                    self.locals.push((name, Some(self.at - 1)));
-                    pending.push(PendingBinder::Lambda);
-                    if self.eat("=>") {
-                        break;
-                    }
-                }
-                continue;
-            }
-            let mut a = self.infix(k, 1)?;
-            while self.eat("&") {
-                let b = self.app(k)?;
-                a = k.push(Node::With(a, b));
-            }
-            while !self.search && self.eat("+") {
-                let mut b = self.app(k)?;
-                while self.eat("&") {
-                    let c = self.app(k)?;
-                    b = k.push(Node::With(b, c));
-                }
-                let l = k.push(Node::Not(a));
-                let r = k.push(Node::Not(b));
-                let w = k.push(Node::With(l, r));
-                a = k.push(Node::Not(w));
-            }
-            let q = if self.eat("-o") {
-                Qty::One
-            } else if self.eat("->") {
-                if a == TYPE {
-                    Qty::Zero
-                } else {
-                    Qty::Many
-                }
-            } else {
-                break a;
-            };
-            self.locals.push((String::new(), None));
-            pending.push(PendingBinder::Arrow(q, a));
-        };
-        while let Some(prefix) = pending.pop() {
-            let (name, _) = self.locals.pop().unwrap();
-            let (q, dom, binder) = match prefix {
-                PendingBinder::Lambda => {
-                    body = k.lambda(name, body);
-                    continue;
-                }
-                PendingBinder::Named(q, dom) => (q, dom, Binder::Named(k.remember_name(name))),
-                PendingBinder::Implicit(q, dom) => (q, dom, Binder::Implicit),
-                PendingBinder::Arrow(q, dom) => (q, dom, Binder::Arrow),
-            };
-            body = k.push(Node::Pi(q, dom, body, binder));
-        }
-        Ok(body)
-    }
     fn data_name(&mut self, k: &mut Kernel, short: &str, ty: Id) -> Result<Id, String> {
         if self.scope.contains_key(short) || self.rules.contains(short) || k.lookup(short).is_ok() {
             return Err(format!("duplicate LF name {}", short));
@@ -1496,76 +1212,6 @@ impl Parser {
         }
         self.inferred.clear();
         Ok(format!("%data {}", name))
-    }
-    // Constructor spelling selects a declared eliminator. The rest of
-    // the kernel sees ordinary applications, lambdas and additive pairs.
-    fn case_of(&mut self, k: &mut Kernel) -> Result<Id, String> {
-        let scrutinee = self.atom(k)?;
-        let motive = if self.eat("return") {
-            Some(self.atom(k)?)
-        } else {
-            None
-        };
-        self.expect("of")?;
-        let mut elim = None;
-        let mut arms = Vec::new();
-        loop {
-            let label = self.reference()?;
-            let name = self.resolved(label)?;
-            let c = k.lookup(&name)?;
-            let info = k.constructor(c)?;
-            let chosen = info.cases[usize::from(motive.is_some())];
-            if let Some(previous) = elim {
-                if previous != chosen {
-                    return Err("case mixes constructors of different families".to_string());
-                }
-            } else {
-                elim = Some(chosen);
-                arms.resize(info.count, None);
-            }
-            if arms[info.position].is_some() {
-                return Err(format!("duplicate case arm {}", name));
-            }
-            let base = self.locals.len();
-            for hidden in info.implicit {
-                if hidden && !self.eat("{") {
-                    self.locals.push((String::new(), None));
-                    continue;
-                }
-                let site = self.at;
-                let n = self.name()?;
-                self.tokens[site].local = Some(site);
-                self.locals.push((n, Some(site)));
-                if hidden {
-                    self.expect("}")?;
-                }
-            }
-            self.expect("=>")?;
-            let mut body = self.expr(k)?;
-            while self.locals.len() > base {
-                let (n, _) = self.locals.pop().unwrap();
-                body = k.lambda(if n.is_empty() { "_".to_string() } else { n }, body);
-            }
-            arms[info.position] = Some(body);
-            if !self.tokens[self.at].is_virtual() || !self.eat("|") {
-                break;
-            }
-        }
-        self.expect("end")?;
-        let mut handlers = None;
-        for arm in arms.into_iter().rev() {
-            let body = arm.ok_or("non-exhaustive case".to_string())?;
-            handlers = Some(match handlers {
-                None => body,
-                Some(t) => k.push(Node::Pair(body, t)),
-            });
-        }
-        let mut f = elim.unwrap();
-        if let Some(m) = motive {
-            f = k.push(Node::App(f, m));
-        }
-        f = k.push(Node::App(f, scrutinee));
-        Ok(k.push(Node::App(f, handlers.unwrap())))
     }
     fn signature(&mut self, k: &mut Kernel) -> Result<Id, String> {
         // A leading {X Y} -> fixes the order of erased implicit
@@ -1786,9 +1432,15 @@ impl Parser {
         k.check_closed(v, ty, true)?;
         Ok(v)
     }
-    fn discover(&mut self, k: &mut Kernel, b: &Binding) -> Result<(Id, String), String> {
-        let driver = self.discovery.ok_or("expected supplied LF evidence")?;
-        let text = k.propose(|worker| (driver.produce)(worker, self.candidates(), b.request))?;
+    fn discover(
+        &mut self,
+        k: &mut Kernel,
+        b: &Binding,
+        producer: Option<&mut Propose<'_>>,
+    ) -> Result<(Id, String), String> {
+        let mut driver = self.discovery.ok_or("expected supplied LF evidence")?;
+        let propose = producer.unwrap_or(&mut driver.produce);
+        let text = k.propose(|worker| propose(worker, self.candidates(), b.request))?;
         let assignment = format!("{} = {}\n", b.name, text);
         let term = self.witness(k, &b.name, b.ty, &assignment)?;
         self.certificates.push_str(&assignment);
@@ -1814,7 +1466,7 @@ impl Parser {
         Ok(())
     }
     pub fn decl(&mut self, k: &mut Kernel) -> Result<String, String> {
-        let report = self.declaration(k)?;
+        let report = self.declaration(k, None)?;
         self.lower_search(k)?;
         Ok(report)
     }
@@ -1844,11 +1496,15 @@ impl Parser {
         }
         Ok(())
     }
-    fn declaration(&mut self, k: &mut Kernel) -> Result<String, String> {
+    fn declaration(
+        &mut self,
+        k: &mut Kernel,
+        producer: Option<&mut Propose<'_>>,
+    ) -> Result<String, String> {
         match self.start(k)? {
             Declaration::Checked(msg) => Ok(msg),
             Declaration::Await(binding) => {
-                let (term, text) = self.discover(k, &binding)?;
+                let (term, text) = self.discover(k, &binding, producer)?;
                 self.finish(k, &binding, term, &text)
             }
         }
@@ -2352,13 +2008,24 @@ impl Parser {
         Ok(name)
     }
     pub fn run(&mut self, k: &mut Kernel, verbose: bool) -> Result<(), String> {
+        self.run_with(k, verbose, None)
+    }
+
+    // An entry can supply a run-local producer only when discovery is
+    // enabled. Its proposal follows the ordinary checked binding path.
+    pub fn run_with(
+        &mut self,
+        k: &mut Kernel,
+        verbose: bool,
+        mut producer: Option<&mut Propose<'_>>,
+    ) -> Result<(), String> {
         if self.peek().is_empty() && self.at == 0 {
             return Err("empty LF source".to_string());
         }
         let verbose = verbose && !self.has_queries();
         while !self.peek().is_empty() {
             let start = self.tokens[self.at].line;
-            match self.declaration(k) {
+            match self.declaration(k, producer.as_deref_mut()) {
                 Ok(msg) => {
                     if verbose {
                         self.reports.push((start, msg));
@@ -3510,6 +3177,20 @@ named : {0 a : type, w x : a}, w : a. a = a x w => w";
             .unwrap_err()
             .contains("cancelled"));
         assert!(prefix.kernel.declared("last"));
+    }
+
+    #[test]
+    fn run_local_producer_requires_discovery() {
+        let mut parser = Parser::new("%synth value : nat").unwrap();
+        let mut k = Kernel::new(100_000);
+        let err = parser
+            .run_with(
+                &mut k,
+                false,
+                Some(&mut |_, _, _| panic!("verifier invoked a producer")),
+            )
+            .unwrap_err();
+        assert!(err.contains("expected supplied LF evidence"));
     }
 
     #[test]

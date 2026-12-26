@@ -8,6 +8,8 @@ use crate::lf_parse::Candidates;
 use crate::number::Pool;
 use crate::usage::Qty;
 use std::rc::Rc;
+#[cfg(test)]
+mod depth_tests;
 mod driver;
 mod witness;
 
@@ -244,7 +246,48 @@ impl Target<'_> {
     }
 }
 
+const DEFAULT_DEPTH: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Depth(usize);
+
+impl Default for Depth {
+    fn default() -> Self {
+        Self(DEFAULT_DEPTH)
+    }
+}
+
+impl Depth {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let max = crate::lf::MAX_CHECK_DEPTH;
+        text.parse::<usize>()
+            .ok()
+            .filter(|n| *n <= max && text.bytes().all(|c| c.is_ascii_digit()))
+            .map(Self)
+            .ok_or_else(|| format!("expected synthesis depth from 0 through {max}"))
+    }
+}
+
+// Capture only terms already live at the goal boundary. A nested probe
+// discards just its own newer nodes. These contexts are consumed before
+// the enclosing matcher attempt or decoder trial can rewind its arena.
+struct Boundary {
+    domains: Vec<Id>,
+    givens: Vec<usize>,
+    goal: WitnessGoal,
+    proof: bool,
+}
+
+#[derive(Default)]
+struct Limits {
+    watch: bool,
+    deeper: bool,
+    boundary: Vec<Boundary>,
+    overflow: bool,
+}
+
 struct Search<'a> {
+    limits: Limits,
     address: Option<(&'a mut Decoder, &'a mut Pool)>,
     request: Request,
     k: &'a mut Kernel,
@@ -257,29 +300,56 @@ struct Search<'a> {
     blocked: bool,
 }
 
-pub fn search(k: &mut Kernel, source: Candidates<'_>, ty: Id) -> Result<Suggestion, String> {
-    let mut s = Search {
-        address: None,
-        request: Request::default(),
-        k,
-        source,
-        blocked: false,
-        trace: None,
-        domains: Vec::new(),
-        givens: Vec::new(),
-        grades: Vec::new(),
-        names: Vec::new(),
-    };
-    if let Some(answer) = crate::relational::closed(s.k, source, ty)? {
+pub fn search(
+    k: &mut Kernel,
+    source: Candidates<'_>,
+    ty: Id,
+    depth: Depth,
+) -> Result<Suggestion, String> {
+    if let Some(answer) = crate::relational::closed(k, source, ty)? {
         return Ok(answer);
     }
-    let Some(raw) = s.solve(ty, true, true, 4)? else {
-        return Err("unresolved: no inhabitant found within the synthesis bound".to_string());
-    };
-    let text = s.display(raw)?;
-    let term = s.elaborate(raw, ty)?;
-    s.k.check_closed(term, ty, true)?;
-    Ok(Suggestion { term, text })
+    // Each failed pass drops temporary terms, names and pooled values.
+    // Matcher rollback keeps the spent fuel charged to this same kernel.
+    crate::elab::matching(k, |m| {
+        for height in depth.0.min(DEFAULT_DEPTH)..=depth.0 {
+            let mut more = false;
+            let answer = m.attempt(|m| {
+                let mut s = Search {
+                    address: None,
+                    request: Request::default(),
+                    k: m.kernel(),
+                    source,
+                    blocked: false,
+                    trace: None,
+                    domains: Vec::new(),
+                    givens: Vec::new(),
+                    grades: Vec::new(),
+                    names: Vec::new(),
+                    limits: Limits {
+                        watch: height < depth.0,
+                        deeper: height > DEFAULT_DEPTH,
+                        ..Limits::default()
+                    },
+                };
+                let Some(raw) = s.solve(ty, true, true, height)? else {
+                    more = s.truncated()?;
+                    return Ok(None);
+                };
+                let text = s.display(raw)?;
+                let term = s.elaborate(raw, ty)?;
+                s.k.check_closed(term, ty, true)?;
+                Ok(Some(Suggestion { term, text }))
+            })?;
+            if let Some(answer) = answer {
+                return Ok(answer);
+            }
+            if !more {
+                break;
+            }
+        }
+        Err("unresolved: no inhabitant found within the synthesis bound".to_string())
+    })
 }
 
 // A deterministic path interpreter. A choice commits to one rule before
@@ -288,11 +358,11 @@ pub fn search(k: &mut Kernel, source: Candidates<'_>, ty: Id) -> Result<Suggesti
 pub fn walk(
     k: &mut Kernel,
     source: Candidates<'_>,
-    ty: Id,
-    name: &str,
+    (name, ty): (&str, Id),
     mode: &Walk,
     budget: usize,
     proof: bool,
+    depth: Depth,
 ) -> Result<String, String> {
     let mut pool = Pool::new();
     let header = format!("{} = ", name);
@@ -305,6 +375,11 @@ pub fn walk(
         |d, p, left| {
             k.trial(left, |k| {
                 let mut s = Search {
+                    limits: Limits {
+                        watch: depth != Depth::default(),
+                        deeper: depth.0 > DEFAULT_DEPTH,
+                        ..Limits::default()
+                    },
                     address: Some((d, p)),
                     request: Request::default(),
                     k,
@@ -316,8 +391,9 @@ pub fn walk(
                     blocked: false,
                     trace: None,
                 };
-                let Some(raw) = s.solve(ty, true, true, 4)? else {
-                    return Ok(if s.blocked {
+                let Some(raw) = s.solve(ty, true, true, depth.0)? else {
+                    let waiting = s.address.as_ref().is_some_and(|(d, _)| d.pending != 0);
+                    return Ok(if s.blocked || (!waiting && s.truncated()?) {
                         "unresolved\n"
                     } else {
                         "no_answer\n"
@@ -338,6 +414,7 @@ pub fn walk(
 
 pub fn short_trace(k: &mut Kernel, source: Candidates<'_>, ty: Id) -> Result<String, String> {
     let mut s = Search {
+        limits: Limits::default(),
         address: None,
         request: Request::default(),
         k,
@@ -359,6 +436,7 @@ pub fn short_trace(k: &mut Kernel, source: Candidates<'_>, ty: Id) -> Result<Str
 
 pub fn display(k: &mut Kernel, t: Id) -> Result<String, String> {
     Search {
+        limits: Limits::default(),
         address: None,
         request: Request::default(),
         k,
@@ -377,6 +455,93 @@ pub fn display(k: &mut Kernel, t: Id) -> Result<String, String> {
 }
 
 impl Search<'_> {
+    fn boundary(&mut self, target: Target<'_>) {
+        if !self.limits.watch {
+            return;
+        }
+        if self.limits.boundary.len() >= crate::lf::MAX_CHECK_DEPTH {
+            self.limits.overflow = true;
+            return;
+        }
+        let goal = match target {
+            Target::Proof(ty) => WitnessGoal {
+                ty,
+                grades: self.grades.clone(),
+                depth: 0,
+                live: true,
+                // Ordinary planning needs the residual cutoff. Addressed
+                // applications also probe against the exact request.
+                request: if self.address.is_some() {
+                    self.request.clone()
+                } else {
+                    Request {
+                        limit: self.request.limit,
+                        ..Request::default()
+                    }
+                },
+            },
+            Target::Witness(goal) => goal.clone(),
+        };
+        self.limits.boundary.push(Boundary {
+            domains: self.domains.clone(),
+            givens: self.givens.clone(),
+            goal,
+            proof: matches!(target, Target::Proof(_)),
+        });
+    }
+
+    // Match only after a miss, so a successful first pass still costs
+    // the original amount. An omitted boundary cannot establish failure.
+    fn truncated(mut self) -> Result<bool, String> {
+        if self.limits.overflow {
+            return Ok(true);
+        }
+        let checks = std::mem::take(&mut self.limits.boundary);
+        for Boundary {
+            domains,
+            givens,
+            goal,
+            proof,
+        } in checks
+        {
+            self.k.tick()?;
+            self.domains = domains;
+            self.givens = givens;
+            let mut atoms = Self::values(self.k, &goal.grades, self.source.objects);
+            self.projections(&mut atoms)?;
+            let target = if proof {
+                self.grades = goal.grades.clone();
+                self.request = goal.request.clone();
+                let mut rules = Vec::new();
+                self.backward_evidence(goal.ty, &mut rules)?;
+                if !rules.is_empty() {
+                    return Ok(true);
+                }
+                Target::Proof(goal.ty)
+            } else {
+                Target::Witness(&goal)
+            };
+            if proof && self.address.is_none() {
+                // Ordinary short applications have already been tried.
+                for head in atoms {
+                    if let Some(Candidate::Rule(_)) = self.plan(target, head, 1)? {
+                        return Ok(true);
+                    }
+                }
+            } else if self
+                .plans(target, &atoms, 1)?
+                .iter()
+                .any(|choice| match choice {
+                    Candidate::Rule(plan) => plan.depth.is_some(),
+                    Candidate::Inferred { .. } => true,
+                })
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn probe(
         &mut self,
         raw: Id,
@@ -798,9 +963,13 @@ impl Search<'_> {
                 }
             }
         }
-        if depth == 0 {
-            return Ok(rules);
+        if depth != 0 {
+            self.backward_evidence(goal, &mut rules)?;
         }
+        Ok(rules)
+    }
+
+    fn backward_evidence(&mut self, goal: Id, rules: &mut Vec<Evidence>) -> Result<(), String> {
         if let Not(a) = self.k.node(goal) {
             let v = self.k.whnf(a)?;
             match self.k.node(v) {
@@ -833,7 +1002,7 @@ impl Search<'_> {
                 }
             }
         }
-        Ok(rules)
+        Ok(())
     }
 
     // A rigid result head cannot change when earlier arguments become
@@ -1247,6 +1416,7 @@ pub fn fill(
     partial: bool,
 ) -> Result<Option<Suggestion>, String> {
     let mut s = Search {
+        limits: Limits::default(),
         address,
         request: Request {
             limit: if partial { goal.domains.len() } else { 0 },
@@ -1261,7 +1431,7 @@ pub fn fill(
         grades: goal.grades,
         names: goal.names,
     };
-    match s.solve(goal.ty, true, true, 4)? {
+    match s.solve(goal.ty, true, true, DEFAULT_DEPTH)? {
         Some(term) => Ok(Some(Suggestion {
             term,
             text: s.display(term)?,

@@ -1,6 +1,6 @@
 //! Parse the whole invocation before opening files. Each operation owns
 //! its modifiers. Unconsumed options are errors, regardless of their order.
-use crate::{air, decoder, discovery};
+use crate::{air, decoder, discovery, synth};
 use std::collections::{BTreeSet, HashMap};
 
 pub struct Request {
@@ -15,7 +15,11 @@ pub enum Action {
     Lf(LfExport, String),
     Publish(String),
     Arithmetic(usize, air::Mode),
-    Program { output: Output, jit: bool },
+    Program {
+        output: Output,
+        jit: bool,
+        depth: Option<synth::Depth>,
+    },
 }
 
 pub enum LfExport {
@@ -45,7 +49,11 @@ pub enum Output {
 }
 
 fn program(output: Output) -> Action {
-    Action::Program { output, jit: true }
+    Action::Program {
+        output,
+        jit: true,
+        depth: None,
+    }
 }
 
 fn select<'a, T>(slot: &mut Option<(&'a str, T)>, flag: &'a str, value: T) -> Result<(), String> {
@@ -65,6 +73,7 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
     let mut decoding = None;
     let mut path = None;
     let mut steps = None;
+    let mut depth = None;
     let mut cases = None;
     let mut seed = 0;
     let mut weights = HashMap::new();
@@ -86,12 +95,13 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
                 steps = Some(value()?.parse().map_err(|_| "bad step count")?);
                 continue;
             }
-            "--no-jit" | "--range" | "--seed" | "--adaptive" | "--mutate" | "--cold"
-            | "--trace-draws" | "--cases" | "--weight" => {
+            "--synth-depth" | "--no-jit" | "--range" | "--seed" | "--adaptive" | "--mutate"
+            | "--cold" | "--trace-draws" | "--cases" | "--weight" => {
                 if !modifiers.insert(flag) && flag != "--weight" {
                     return Err(format!("duplicate {flag}"));
                 }
                 match flag {
+                    "--synth-depth" => depth = Some(synth::Depth::parse(value()?)?),
                     "--cases" => cases = Some(value()?.to_owned()),
                     "--seed" => seed = value()?.parse().map_err(|_| "expected unsigned seed")?,
                     "--weight" => {
@@ -221,8 +231,22 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
             *case_file = cases;
             *cold = modifiers.remove("--cold");
         }
-        Action::Program { output, jit } if !matches!(output, Output::JitProof) => {
-            *jit = !modifiers.remove("--no-jit");
+        Action::Program {
+            output,
+            jit,
+            depth: selected,
+        } => {
+            if !matches!(output, Output::JitProof) {
+                *jit = !modifiers.remove("--no-jit");
+            }
+            let synthesis = match output {
+                Output::Normal | Output::Proof(_) => true,
+                Output::Decode { walk, .. } => !matches!(walk.mode, decoder::Mode::Answers),
+                _ => false,
+            };
+            if synthesis && modifiers.remove("--synth-depth") {
+                *selected = depth;
+            }
         }
         Action::Unique(Some(_)) if steps.is_some() => {
             return Err("--steps does not apply to --verify-unique".into());
