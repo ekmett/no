@@ -199,7 +199,9 @@ open No.EventText
 -- directive, even an orphan instance, commits the entire snapshot to
 -- the class checker. A rejected graph cannot select another reader.
 private def moduleChecker (src : ModuleSource.Source) : String → Bool :=
-  if No.ModuleApplications.usesClasses src then
+  if No.ModuleApplications.usesRefinement src then
+    No.RefineClosed.check src
+  else if No.ModuleApplications.usesClasses src then
     ModuleClassClosed.check src
   else ModuleClosed.check src
 
@@ -207,7 +209,12 @@ def check (file graph : System.FilePath) : IO Bool := do
   -- Select the checker before opening the evidence. The graph never
   -- contributes a path, module name, declaration or import.
   let verify := match ← ModuleFiles.readClosed file with
-    | .inl code => fun dag => (Closed.check code dag).isSome
+    | .inl code =>
+      if (No.LFSyntax.tokens code).head? == some "%use" then
+        match ModuleSource.parse none code with
+        | .ok entry => No.RefineClosed.check ⟨[],entry⟩
+        | .error _ => fun _ => false
+      else fun dag => (Closed.check code dag).isSome
     | .inr src => moduleChecker src
   return verify (← ModuleFiles.bounded graph 262144)
 

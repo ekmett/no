@@ -185,6 +185,17 @@ private def evaluate (p : Eliminators.Prefix) (d : DataBlock) (k dict fuel : Nat
     failure
   | _ => failure
 
+-- Split the same bounded evaluator budget across the inventory or
+-- across the calls in one supplied function.
+def fuelPerAction (calls : Nat) := min 256 (16384 / calls)
+
+theorem fuel_budget (n : Nat) :
+    fuelPerAction n ≤ 256 ∧ n * fuelPerAction n ≤ 16384 :=
+  ⟨Nat.min_le_left ..,Nat.le_trans (Nat.mul_le_mul_left n (Nat.min_le_right ..))
+    (Nat.mul_div_le 16384 n)⟩
+
+#print axioms fuel_budget
+
 variable {src : ModuleSource.Source}
 
 -- Use the request's already resolved carrier and endpoint ordinals.
@@ -211,7 +222,7 @@ private def prepare (q : RefineSource.Request src) (c : Certificate q.assembly.p
       (∀ ctor ∈ d.ctors, ctor.1 ∈ q.assembly.visible) then
     let keys := pairs n labels
     -- Split the shared reduction budget equally across all rows.
-    let fuel := min 256 (16384 / count)
+    let fuel := fuelPerAction count
     let p := ClassEvaluation.environment c.registration
     let rows ← keys.mapM (evaluate p d k dict fuel)
     let edges := rows.map Row.edge

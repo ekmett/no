@@ -343,6 +343,7 @@ roots = [
   "ModuleClassPlan",
   "ModuleClassTransitions",
   "ModuleClassPath",
+  "RefineClosed",
   "ModuleApplications",
   "ModuleClassReachability",
   "Separator",

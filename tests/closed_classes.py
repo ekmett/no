@@ -337,4 +337,61 @@ with tempfile.TemporaryDirectory() as tmp:
     ]:
         verify(spare.replace(old, bad), both, accept=False)
 
+    # Direct verification follows the supplied function through the
+    # cycle, including paths longer than the number of constructors.
+    action = """%use foundation
+%data color : type where
+  red : color
+  green : color
+  amber : color
+%class action a where
+  start : a
+  step : a -o a
+twice : {0 a : type, w d : action a}. a -o a = a d x => step (step x)
+%instance action color where
+  start = red
+  step c = case c of
+    red => green
+    green => amber
+    amber => red
+"""
+    predicate = "(f => eq color (f red) amber)"
+    target = action + f"%synth use : refine (color -o color) {predicate}\n"
+
+    def package(expr):
+        return f"pack (color -o color) {predicate} (x => {expr}) (refl color amber)"
+
+    repeated = compile_graph(target, package("step (step x)"))
+    helper = compile_graph(target, package("twice x"))
+    verify(target, helper, literate=True)
+    extended = compile_graph(target, package("step (step (step (step (step x))))"))
+    assert len({repeated, helper, extended}) == 3
+    run(lean, "--spine-values", graph, source, accept=False)
+    for accepted in (repeated, helper):
+        graph.write_text(accepted)
+        run(lean, "--spine-values", graph, source)
+
+    # Change only the outcome of the transition from green. The
+    # source and dictionary still agree, but step (step red) is red.
+    rows = repeated.splitlines()
+    red, amber = [next(i for i, row in enumerate(rows[1:]) if row.startswith(f"const {name} "))
+                  for name in ("red", "amber")]
+    assert f"pair {amber} {red}" in rows
+    wrong = repeated.replace(f"pair {amber} {red}\n", f"pair {red} {red}\n")
+    verify(target.replace("green => amber", "green => red"), wrong, accept=False)
+    verify(target.replace("f red", "f green"), repeated, accept=False)
+
+    # Keep the same goal, pack and refl, shorten just the caller to
+    # step x, then discard unreachable rows and recompute addresses.
+    def node(i):
+        return rows[1 + int(i)].split()
+
+    top = node(rows[-1].split()[-1])
+    caller = node(top[1])[2]
+    outer = node(caller)[1]
+    inner = node(outer)[2]
+    rows[1 + int(caller)] = f"lam {inner}"
+    shorter = inline_body("\n".join(rows) + "\n", "")
+    verify(target, shorter, accept=False)
+
 print("Closed classes passed method order, implicit evidence and instance replay checks")

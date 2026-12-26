@@ -1869,6 +1869,13 @@ that projecting the function and applying it to the input gives the
 same result. This covers the displayed form of `pack` and `refl`.
 General equality proofs and quotient operations are outside the fragment.
 
+For a [supplied graph](../LF.md#refinement-and-behavioral-quotients),
+`--verify-closed` checks the package and evaluates only the calls
+in the given lambda. [Runs.forward](RefineClosed.lean) composes
+their reductions from the named input. The checker still validates
+unused declarations. It limits graph size and evaluation work but
+allows a chain longer than the number of constructors.
+
 ### Selecting a defined handler
 
 An inner case can select `make` itself as the method. For a first

@@ -2322,6 +2322,20 @@ The function `x => twice x` sends `red` to `amber`, so `refl color amber`
 discharges the erased equality by conversion. The predicate says
 nothing about other inputs.
 
+After [building `no-lean`](formal/README.md#checked-specifications),
+check the supplied function directly with the source and graph from
+that example.
+
+```sh
+formal/.lake/build/bin/no-lean --verify-closed "$d/find.no" "$d/find.dag"
+```
+
+Try replacing `twice x` with `twice (twice (twice (twice x)))` in
+the proof and recompiling the graph. Four calls to `twice` move eight
+steps around the cycle, ending at `amber` again. The [direct checker](formal/RefineClosed.lean)
+accepts this longer chain. The Gold plan for three colors has room
+for only three calls.
+
 ### Erased evidence
 
 The entire quantity-zero argument is checked with usage tracking disabled.

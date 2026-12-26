@@ -2,7 +2,7 @@ import Applications
 import ModuleClosed
 import ModuleClassClosed
 import ModuleClassPlan
-import ModuleClassPath
+import RefineClosed
 import RefineSource
 import ModuleDeclarations
 import ModuleFrameRound
@@ -340,15 +340,8 @@ theorem ClassProgram.graph_size (c : ClassProgram snap src) {dag g} (hit : c.rea
 -- caller. Its ordinary class view and the path tape use the same graph.
 open EventText in
 def RefinedProgram.readGraph (r : RefinedProgram snap src) (dag : String) :
-    Option Graph := do
-  let reg := r.certificate.registration
-  let q := r.request
-  let (g,sites) ← Classes.readFoundation reg q.color q.x q.y dag
-  let body ← g.expand 256 g.root
-  guard (ModuleClassClosed.visible q.assembly reg g sites body)
-  let v ← Classes.view reg g sites
-  guard (body = ModuleClassPath.erase 0 v.checked.caller.term)
-  return g
+    Option Graph :=
+  (RefineClosed.read r.request r.certificate dag).map RefineClosed.Reading.graph
 
 open EventText in
 theorem RefinedProgram.readGraph_iff (r : RefinedProgram snap src) {dag g} :
@@ -359,16 +352,8 @@ theorem RefinedProgram.readGraph_iff (r : RefinedProgram snap src) {dag g} :
         Classes.view r.certificate.registration g sites = some v ∧
         g.expand 256 g.root = some body ∧
         ModuleClassClosed.Scoped r.request.assembly r.certificate.registration g sites body ∧
-        body = ModuleClassPath.erase 0 v.checked.caller.term := by
-  simp only [readGraph,Option.bind_eq_bind,Option.bind_eq_some_iff,guard]
-  constructor
-  · rintro ⟨⟨g,sites⟩,read,body,expanded,_,inScope,v,view,_,eq,ok⟩
-    cases Option.some.inj ok
-    exact ⟨sites,v,body,read,view,expanded,
-      ModuleClassClosed.visible_iff.mp (by simpa using inScope),by simpa using eq⟩
-  · rintro ⟨sites,v,body,read,view,expanded,inScope,eq⟩
-    exact ⟨(g,sites),read,body,expanded,(),by simp [ModuleClassClosed.visible_iff.mpr inScope],
-      v,view,(),by simp [eq],rfl⟩
+        body = ModuleClassPath.erase 0 v.checked.caller.term :=
+  RefineClosed.graph_iff
 
 theorem RefinedProgram.graph_size (r : RefinedProgram snap src) {dag g}
     (hit : r.readGraph dag = some g) : dag.utf8ByteSize ≤ 262144 := by
