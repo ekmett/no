@@ -2394,6 +2394,34 @@ modes. Each row is bounded by the shared work allowance, regardless of
 the number of full callers. An explicit graph must pass the original
 checks and project to one of the represented callers.
 
+#### Equality constraints between finite choices
+
+The [finite relation](ChoiceRows.lean) selects one original position per
+row. Each observation labels two rows and requires equal selected labels.
+Repeated labels can identify several positions for one observation while
+another distinguishes them. An observation may refer twice to the same
+row.
+
+[Lowering](ChoiceLower.lean) pins each selector sum to one and groups
+only the [labels present](ChoiceRelation.lean). A singleton on each side
+uses one equality gate. A missing counterpart forces the singleton to
+zero. Larger groups share a fresh target for two balanced sums, including
+an empty sum when the label occurs on only one side. Injective endpoints
+therefore need [no auxiliary slots](ChoiceCompact.lean).
+
+[Compilation](ChoiceFit.lean) checks shape and capacity, counting repeated
+references before building the groups. A well-formed [inconsistent
+cycle](ChoiceExamples.lean) compiles and admits no record. Every
+[accepted record](ChoiceExact.lean) determines all positions and every
+intermediate sum. Adding [public literals](ChoiceFrame.lean) preserves
+that correspondence when they fit the plan width.
+
+The [retained width bound](ChoiceWidth.lean) holds even for inconsistent
+observations. Once the complete framed plan round-trips through the plan
+reader, [both Gold modes](ChoiceReady.lean) keep the same statement.
+Preparing a writer for a particular choice tuple requires its validity.
+The reader bound makes no existence assumption.
+
 ### Checking anonymous class evidence
 
 `--verify-closed SOURCE DAG` also accepts a data prefix, one unary
