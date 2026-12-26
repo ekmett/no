@@ -417,6 +417,7 @@ roots = [
   "NativeProjection",
   "WireSumcheck",
   "WireMatrix",
+  "InterleavedView",
   "MerklePrefix",
   "NativeMerkle",
   "MerkleCalls",

@@ -6941,6 +6941,27 @@ public coefficient calculation is sublinear. Authentication errors and
 transcript retries need separate accounting. Replies, partial sums and
 the final evaluation can reveal private data.
 
+[InterleavedView.lean](InterleavedView.lean) studies a separate
+honest-verifier view. Put data `M` in even slots and fresh independent
+uniform cells `R` in odd slots, including at padded positions. Give
+the data public weights `W` and the random lane zero weights. The
+disclosed total `T = dot(M,W)` stays unchanged. Fix all challenges
+independently of the private cells. For a nonzero first sumcheck
+challenge `r`, the folded vector `U = (1-r)M + rR` is uniform. From
+`T`, `W`, `r` and a fresh `U`, the simulator recovers the entire first
+polynomial using `dot(R,W) = (dot(U,W) - (1-r)T) / r`. It runs the
+honest strategy on `U` for the remaining rounds. `uniform` proves equal
+joint counts for all round functions and the combined terminal value.
+
+At `r = 0` the terminal value is unmasked. Under the existing conditional
+draw laws `zero_challenge` bounds this event by `1/q` on the original
+tapes. Refusing that challenge would avoid releasing the remaining
+messages. The separate `sound` bound is `(1 + 2(d+1)) / q` with no
+conditioning on refusal. It assumes binding to the same two lanes
+fixed before the first round. An opening protocol must reveal only
+the combined evaluation. The simulator excludes commitments and
+opening proofs. The public total must already be safe to disclose.
+
 [WireBlocks.lean](WireBlocks.lean) packs the private words requested by
 the residual reverse tape in declaration order. Slot zero is reserved
 for absent words. `placement` identifies each retained slot by its
@@ -7407,6 +7428,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WireOpening.bytes_dot, replies and disclosed](WireOpening.lean) | Three linear forms on the exact preimage bytes plus public offsets and selectors give the five ordered residual openings. A disclosed compact replay agrees. | [Byte requests](../BACKEND.md#three-requests-on-the-integer-opening) |
 | [No.WireSumcheck.complete, sound and native](WireSumcheck.lean) | A degree-two sumcheck reduces the three byte replies to one authenticated evaluation, with conditional error at most (1 + 2d)/q. Correct replies give the native residual comparison. | [Byte requests](WireOpening.lean) and [residual comparison](NativeProjection.lean) |
 | [No.WireMatrix.address, compatibility and sound](WireMatrix.lean) | A fixed prefix of at most six coordinates converts a single authenticated payload matrix evaluation into the required word evaluation in the selected field. | [Word sumcheck](WireSumcheck.lean) and [column identity](Link.lean) |
+| [No.InterleavedView.uniform, sound and zero_challenge](InterleavedView.lean) | For a fixed nonzero lane challenge, the honest round functions and combined terminal evaluation admit simulation given the public total and weights. Verification separately assumes prior binding. | [Sumcheck](WireSumcheck.lean) |
 | [No.WireStream.basis, coefficients and provenance](WireStream.lean) | A checked physical reverse pass emits the exact affine offsets and private coefficients. Every active private input retires once by logical address, including aliased inputs and product cuts. | [Word coefficient comparison](../proof/src/field/wire_tests.rs) |
 | [No.WireStream.displacement and bytes](WireStream.lean) | The original declaration index locates the little-endian block. Evaluating only emitted blocks gives the dense reply on a disclosed record. | [Bridge](WireCases.lean) and [construction cost](../proof/bench/coefficients.rs) |
 | [No.WireReads.partition, byte_count and block_bytes](WireReads.lean) | A single duplicate-free list of byte ranges covers used supplied inputs and all reconstructed nonlinear cuts. Each block is the original little-endian word. | [Read counts](../BACKEND.md#what-the-compact-verifier-reads) |
