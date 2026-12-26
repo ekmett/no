@@ -29,7 +29,7 @@ input : tm = app id (lit 42)
 # Applying db to v and dv performs substitution in that derivation.
 pres : {0 m v : tm, 0 a : tp}. eval m v -> of m a -> of v a -> type
 %mode pres +E +D -Result
-presLit : {0 n : nat} -> pres (evLit {n}) (ofLit {n}) (ofLit {n})
+presLit : {0 n : nat}. pres (evLit {n}) (ofLit {n}) (ofLit {n})
 presLam : {0 f : tm -> tm, 0 a b : tp,
   0 d : (0 x : tm. of x a -> of (f x) b)}.
   pres (evLam {f}) (ofLam d) (ofLam d)

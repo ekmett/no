@@ -4,7 +4,7 @@ family : (tm -> tm) -> type
 
 # The first two premises relate unknown functions. The third determines
 # f. Retry the earlier equations to learn g and finally h.
-linked : {0 f g h : tm -> tm} ->
+linked : {0 f g h : tm -> tm}.
   (0 x : tm. of (g x) -o of (h x)) -o
   (0 y : tm. of (f y) -o of (g y)) -o
   (0 z : tm. of z -o of (f z)) -o family h

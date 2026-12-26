@@ -13,7 +13,7 @@ duplicateUr : 0 a : type. bang a -o bang (bang a) =
     ur x => ur (ur x)
 
 tensor : type -> type -> type = a b => not (a -o not b)
-tensorI : {0 a b : type} -> a -o b -o tensor a b =
+tensorI : {0 a b : type}. a -o b -o tensor a b =
   a b x y => counter x y
 dupUr : 0 a : type. bang a -o tensor (bang a) (bang a) =
   a u => case u return (t x => tensor (bang t) (bang t)) of

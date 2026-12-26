@@ -349,9 +349,11 @@ with tempfile.TemporaryDirectory() as d:
             assert "extends frozen family tm" in verify(src+"fresh : tm",out,reject=True)
             # Narrow a clause to a single literal. Even the original
             # successful input cannot bypass checking the whole signature.
-            digit="0" if name=="linear-stlc" else "42"
-            narrowed=src.replace("{0 n : nat} -> pres (evLit {n}) (ofLit {n}) (ofLit {n})",
-                "pres (evLit {N}) (ofLit {N}) (ofLit {N})".replace("{N}","{"+digit+"}"))
+            literal = "{0}" if name == "linear-stlc" else "{42}"
+            narrowed, edits = re.subn(r"^presLit[ \t]*:.*(?:\n[ \t]+.*)*",
+                f"presLit : pres (evLit {literal}) (ofLit {literal}) (ofLit {literal})",
+                src, flags=re.M)
+            assert edits == 1 and narrowed != src, name
             assert "uncovered input" in verify(narrowed,out,reject=True)
             # Solve the two original queries without any supplied proof.
             isolated=src.split("# Synthesize")[0]+"%query eval input _\n%query of input _"

@@ -2,28 +2,28 @@
 
 # Starting at I, reach N by moving one element per step from the
 # input to the prefix. The last list is the unconsumed suffix.
-takeFrom : {0 a : type} -> nat -> nat -> list a -> list a -> list a -> type
+takeFrom : {0 a : type}. nat -> nat -> list a -> list a -> list a -> type
 takeEnd : takeFrom {A} N N Xs [] Xs
 takeNext : lt I N -o takeFrom {A} (add I 1) N Xs Ys R -o
   takeFrom {A} I N [X|Xs] [X|Ys] R
 
 # groups {A} 0 N W Xs Parts partitions Xs into N lists of width W.
 # Counting up bounds construction even when Xs is initially unknown.
-groups : {0 a : type} -> nat -> nat -> nat -> list a -> list (list a) -> type
+groups : {0 a : type}. nat -> nat -> nat -> list a -> list (list a) -> type
 groupsEnd : groups {A} N N W [] []
 groupsNext : lt I N -o takeFrom {A} 0 W Xs Part R -o
   groups {A} (add I 1) N W R Parts -o groups {A} I N W Xs [Part|Parts]
 
 # A transpose stops only when every row is empty. Each step
 # requires a nonempty column and removes one cell from every row.
-emptyRow : {0 a : type} -> list a -> type
+emptyRow : {0 a : type}. list a -> type
 emptyI : emptyRow {A} []
-peel : {0 a : type} -> list (list a) -> list a -> list (list a) -> type
+peel : {0 a : type}. list (list a) -> list a -> list (list a) -> type
 peelNil : peel {A} [] [] []
 peelCons : peel {A} Rs Hs Ts -o
   peel {A} [[X | Xs] | Rs] [X | Hs] [Xs | Ts]
 
-transpose : {0 a : type} -> list (list a) -> list (list a) -> type
+transpose : {0 a : type}. list (list a) -> list (list a) -> type
 colsNil : each {list A} Rows (emptyRow {A}) -o transpose {A} Rows []
 colsCons : peel {A} Rows [X | Xs] Rest -o
   transpose {A} Rest Cols -o transpose {A} Rows [[X | Xs] | Cols]

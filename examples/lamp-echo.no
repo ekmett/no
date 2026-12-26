@@ -7,16 +7,16 @@ s : depth -> depth
 
 path : depth -> type
 stop : path z
-step : {0 n : depth} -> path n -> path (s n)
+step : {0 n : depth}. path n -> path (s n)
 
 lamp : depth -> type
 red : lamp z
 green : lamp z
 blue : lamp z
-cover : {0 n : depth} -> lamp n -> lamp (s n)
+cover : {0 n : depth}. lamp n -> lamp (s n)
 
-pulse : {0 n : depth} -> lamp n -> path n -> lamp n -> type
-echo : {0 n : depth} -> path n -> lamp n -> lamp n -> type
+pulse : {0 n : depth}. lamp n -> path n -> lamp n -> type
+echo : {0 n : depth}. path n -> lamp n -> lamp n -> type
 %mode pulse +L +P -A
 %mode echo +P +L -A
 

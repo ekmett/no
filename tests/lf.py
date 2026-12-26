@@ -1128,7 +1128,7 @@ assert run(transpose.replace("vec m (vec n a)","vec n (vec m a)"))[-1].endswith(
 run(transpose.replace(", m : nat,",", 0 m : nat,"), "unresolved")
 width = transpose.replace(", m : nat,", ", 1 m : nat,")
 run(width, "unresolved")
-linear_width = width.replace("replicate : n : nat.", "replicate : 1 n : nat.")
+linear_width = width.replace("replicate : n : nat,", "replicate : 1 n : nat,")
 assert run(linear_width)[-1].endswith(" = " + answer)
 run(linear_width.replace("%synth transpose", "transpose").rstrip() + " = " + answer)
 run(library.split("replicate :")[0] + "%synth t : "+goal, "unresolved")
@@ -2182,8 +2182,9 @@ for linear in [False,True]:
     # still has to respect the local assumption's quantity.
     dropped="term : of (lam (x => lit 1)) (arr base base) = ofLam (x h => ofLit)"
     run(base+dropped,"unused at scope exit" if linear else None)
-    changed=source.replace("{0 n : nat} -> pres (evLit {n}) (ofLit {n}) (ofLit {n})",
-                           "pres (evLit {99}) (ofLit {99}) (ofLit {99})")
+    changed, edits = re.subn(r"^presLit[ \t]*:.*(?:\n[ \t]+.*)*",
+        "presLit : pres (evLit {99}) (ofLit {99}) (ofLit {99})", source, flags=re.M)
+    assert edits == 1 and changed != source
     run(changed,"uncovered input of pres: evLit ofLit",flags=("--proof",))
     run(changed.replace("%covers pres +E +D -Result",""),"no ground certificate",flags=("--proof",))
     fragment=source.split("# Synthesize")[0]

@@ -1215,7 +1215,7 @@ def live_blocks():
     # Descent still holds with a missing leaf, a new local tree, or
     # an output that duplicates the first recursive answer.
     for changed in [
-        replace(text, "mirLeaf : {0 x : coin} -> mirror (leaf x) (leaf x)", ""),
+        replace(text, "mirLeaf : {0 x : coin}. mirror (leaf x) (leaf x)", ""),
         replace(text, "owns : block {1 x : coin}", "owns : block {1 x : tree}"),
         replace(text.split("witness :")[0], "(node d c)", "(node c c)"),
     ]:
@@ -1276,7 +1276,7 @@ def ordered_open():
     # Both constructors prove tag (wrap c) (mark c). The DAG contains
     # only the one it uses, while the plan orders both alternatives.
     text = (examples / "linked-continuation.no").read_text()
-    rule = "make : {0 t : token} -> tag (wrap t) (mark t)"
+    rule = "make : {0 t : token}. tag (wrap t) (mark t)"
     proof, dag = root / "open.proof", root / "open.dag"
 
     def compile_binding(family, assignment):

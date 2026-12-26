@@ -52,8 +52,8 @@ pick : 1 t : tables. at (snd t) =
 %check rejectPick : 0 t : tables. not (at (snd t)) -o not tables
 
 # Shared parameters keep their grades, even inside an additive choice.
-both : {0 a : type} -> i : nat. (nat -o a) -o a & a =
+both : {0 a : type}, i : nat. (nat -o a) -o a & a =
   a i f => <f i, f i>
 %contra challengeBoth = both
-%check challengeBoth : {0 a : type} -> i : nat.
+%check challengeBoth : {0 a : type}, i : nat.
   not (a & a) -o not (nat -o a)

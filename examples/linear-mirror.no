@@ -3,16 +3,16 @@ coin : type
 bill : coin
 tree : type
 leaf : coin -o tree
-tag : {0 label : coin} -> coin -o tree
+tag : {0 label : coin}. coin -o tree
 shared : coin -> tree
 node : tree -o tree -o tree
 
 mirror : tree -> tree -> type
 %mode mirror +X -Y
-mirLeaf : {0 x : coin} -> mirror (leaf x) (leaf x)
-mirTag : {0 x y : coin} -> mirror (tag {x} y) (tag {x} y)
-mirShared : {0 x : coin} -> mirror (shared x) (shared x)
-mirNode : {0 a b c d : tree} -> mirror a c -> mirror b d ->
+mirLeaf : {0 x : coin}. mirror (leaf x) (leaf x)
+mirTag : {0 x y : coin}. mirror (tag {x} y) (tag {x} y)
+mirShared : {0 x : coin}. mirror (shared x) (shared x)
+mirNode : {0 a b c d : tree}. mirror a c -> mirror b d ->
   mirror (node a b) (node d c)
 
 %block owns : block {1 x : coin}

@@ -567,7 +567,7 @@ checks does not install an LF theorem.
 ## Indexed clause schedules
 
 A clause also needs a value for **every parameter**. Add
-`{0 impossible : of (lit 0) (arr base base)} ->` to the start of
+`{0 impossible : of (lit 0) (arr base base)}.` to the start of
 `presApp`. Both matrix projections above stay byte-for-byte identical.
 But the only typing constructor for a literal gives it type `base`.
 The extra parameter cannot be filled in a canonical application of

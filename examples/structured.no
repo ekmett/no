@@ -24,10 +24,10 @@ elimK : red X V -o red (ap (ap k X) Y) V
 elimS : red (ap (ap X Z) (ap Y Z)) V -o red (ap (ap (ap s X) Y) Z) V
 
 # Prepend the reversed input to a suffix, one element per step.
-onto : {0 a : type} -> list a -> list a -> list a -> type
+onto : {0 a : type}. list a -> list a -> list a -> type
 ontoNil : onto {A} [] Ys Ys
 ontoCons : onto {A} Xs [X|Ys] Zs -o onto {A} [X|Xs] Ys Zs
-rev : {0 a : type} -> list a -> list a -> type
+rev : {0 a : type}. list a -> list a -> type
 revOnto : onto {A} Xs [] Ys -o rev {A} Xs Ys
 
 # Reifying X = Y gives the squared difference, including when X < Y.
@@ -37,7 +37,7 @@ residual : int -> int -> type
 double : squaredGap X 3 V -o residual X (int_mul 2 V)
 
 # Infer the number of groups. Each nonempty input must make progress.
-chunks : {0 a : type} -> nat -> list a -> list (list a) -> type
+chunks : {0 a : type}. nat -> list a -> list (list a) -> type
 chunksNil : chunks {A} W [] []
 chunksCons : lt 0 W -o groups {A} 0 N W [X|Xs] Parts -o chunks {A} W [X|Xs] Parts
 

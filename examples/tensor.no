@@ -5,10 +5,10 @@ beta : type
 
 # The negative of an arrow into a refutation contains both inputs.
 tensor_type : type -> type -> type = a b => not (a -o not b)
-tensor : {0 a b : type} -> a -o b -o tensor_type a b =
+tensor : {0 a b : type}. a -o b -o tensor_type a b =
   a b x y => counter x y
 
-swap : {0 a b : type} -> tensor_type a b -o tensor_type b a =
+swap : {0 a b : type}. tensor_type a b -o tensor_type b a =
   a b p => unpack p (x y => tensor y x)
 fold : tensor_type nat nat -o nat = p => unpack p add
 %norm fold (swap (tensor 20 22)) : nat

@@ -2,7 +2,7 @@
 tm : type
 lam : (tm -o tm) -o tm
 of : tm -> type
-intro : {0 body : tm -o tm} ->
+intro : {0 body : tm -o tm}.
   (0 x : tm. of x -o of (body x)) -o of (lam body)
 
 # The type of h forces body x = x. No result annotation supplies body.
@@ -13,7 +13,7 @@ typedId = intro (x h => h)
 join : tm -o tm -o tm
 both : 0 x y : tm. of (join x y)
 two : (tm -o tm -o tm) -> type
-swap : {0 f : tm -o tm -o tm} ->
+swap : {0 f : tm -o tm -o tm}.
   (0 x y : tm. of (f y x)) -o two f
 flipped = swap (x y => both x y)
 %check flipped : two (x y => join y x)

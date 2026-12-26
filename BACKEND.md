@@ -1184,7 +1184,7 @@ a : type
 b : type
 p : nat -> type
 pair : a -o a -o b
-k : {0 n : nat} -> (a -o b) -o p n
+k : {0 n : nat}. (a -o b) -o p n
 %synth use : a -o p 3
 ```
 
@@ -1212,7 +1212,7 @@ binder also shifts the natural variables in earlier types. For example,
 ```no
 a : type
 p : nat -> type
-k : {0 n : nat} -> nat -o a -o nat -o p n
+k : {0 n : nat}. nat -o a -o nat -o p n
 %synth use : 1 i : nat, 0 n : nat, 1 x : a, 1 j : nat. p n
 ```
 
@@ -1383,7 +1383,7 @@ c : type
 p : nat -> type
 f : a -o a -o b
 g : a -o a -o c
-k : {0 n : nat} -> (a -o (b & c)) -o a -o p n
+k : {0 n : nat}. (a -o (b & c)) -o a -o p n
 %synth use : a -o a -o p 3
 ```
 

@@ -174,7 +174,7 @@ fn resources(input: &mut String) -> Result<(), String> {
     for (status, change) in [
         (
             "uncovered",
-            source.replace("mirLeaf : {0 x : coin} -> mirror (leaf x) (leaf x)", ""),
+            source.replace("mirLeaf : {0 x : coin}. mirror (leaf x) (leaf x)", ""),
         ),
         (
             "local-tree",

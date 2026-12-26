@@ -13,9 +13,9 @@ pass : () -o A -o A = u x => u A x
 %norm pass () 42 : nat
 keep : A -o A & top = x => <x, toTop x>
 %norm fst (keep 42) : nat
-%check absurd : {0 r : type} -> void -o r
-%check contradict : {0 a r : type} -> a -o not a -o r
-%check runBot : {0 r : type} -> bot -o top -o r
+%check absurd : {0 r : type}. void -o r
+%check contradict : {0 a r : type}. a -o not a -o r
+%check runBot : {0 r : type}. bot -o top -o r
 %check (b => cut () b) : bot -o void
 
 # Leibniz equality at object types. The predicate ranges over type families.

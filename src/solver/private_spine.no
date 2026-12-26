@@ -1,5 +1,5 @@
 p : int -> int -> type
-c : {0 h : int} -> 0 x z y : int. lt 94 x -> lt x 110 ->
+c : {0 h : int}, 0 x z y : int. lt 94 x -> lt x 110 ->
   not (ne (int_add x y) 202) -> not (ne (int_mul h h) 9) ->
   ne h -3 -> not (ne (int_add z h) 1) -> p x y
 %query p (int_add X 1) (int_add Y 1)

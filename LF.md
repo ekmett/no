@@ -581,7 +581,7 @@ mirror : expr -o expr = e => case e of
 
 The generated `expr_case` takes an implicit result type, a linear scrutinee
 and one additive tuple of handlers. Its type is
-`{0 r : type} -> expr -o ((nat -o r) & (expr -o expr -o r)) -o r`.
+`{0 r : type}. expr -o ((nat -o r) & (expr -o expr -o r)) -o r`.
 The body of `mirror` elaborates to
 `expr_case {expr} e <n => lit n, l r => plus r l>`.
 Reducing a saturated eliminator on a known constructor selects the
@@ -873,17 +873,20 @@ pairWith : nat -> {0 b : type}. b -> nat & b = n b x => <n, x>
 %norm snd (pairWith 5 {nat} 3) : nat
 ```
 
+End the telescope with a dot, even for one implicit parameter.
 Group consecutive implicit parameters inside one pair of braces.
-Separate the typed groups with commas and place the dot after the
-closing brace. Give each group its own grade. A later group may refer
-to an earlier one, as in `{0 n : nat, 0 xs : vec n nat}`.
+Separate typed groups with commas and give each group its own grade.
+A later group can refer to an earlier one, as in
+`{0 n : nat, 0 xs : vec n nat}. nat`. Keep explicit parameters outside
+the braces, as in `n : nat, {0 a : type}. a -> vec n a` in
+[transpose](examples/transpose.no).
 
 In the [vector example](examples/implicit.no), both the length and the
 element type can be implicit.
 
 ```
 vec : nat -> type -> type
-nil : {0 a : type} -> vec 0 a
+nil : {0 a : type}. vec 0 a
 cons : {0 n : nat, 0 a : type}. a -o vec n a -o vec (add n 1) a
 
 two = cons 17 (cons 42 nil)
@@ -1029,7 +1032,7 @@ implicit. Its value can be recovered from an equation under a binder.
 tm : type
 lam : (tm -o tm) -o tm
 of : tm -> type
-intro : {0 body : tm -o tm} ->
+intro : {0 body : tm -o tm}.
   (0 x : tm. of x -o of (body x)) -o of (lam body)
 
 typedId = intro (x h => h)
@@ -1386,7 +1389,7 @@ synthesize its type, so a bare counterexample needs a typed binding.
 
 ```
 tensor_type : type -> type -> type = a b => not (a -o not b)
-tensor : {0 a b : type} -> a -o b -o tensor_type a b =
+tensor : {0 a b : type}. a -o b -o tensor_type a b =
   a b x y => counter x y
 fold : tensor_type nat nat -o nat = p => unpack p add
 %norm fold (tensor 20 22) : nat
@@ -1951,7 +1954,7 @@ does not make a private import visible to the proof.
 
 An erased implicit argument may be forced by a public declaration.
 Suppose `lib` imports `base` and exports
-`accept : {0 a : type} -> a -o nat` and `foo : base::secret`.
+`accept : {0 a : type}. a -o nat` and `foo : base::secret`.
 Then `lib::accept lib::foo` determines `a` from the checked type of
 `lib::foo`. The graph can retain this occurrence of `base::secret`
 without giving other terms access to the private import. Replay looks
@@ -1964,7 +1967,7 @@ reducible families may require direct imports for graph compilation.
 
 The domain of a visible global's explicit argument can also force a
 private type in the result of another visible global. For example, given
-`lib::pack : {0 a : type} -> lib::tag a` and
+`lib::pack : {0 a : type}. lib::tag a` and
 `lib::read : lib::tag base::secret -> nat`, the caller can write
 `lib::read lib::pack`. Each hidden argument of the inner call must be a
 bare rigid type constant in an erased implicit type position. Replay

@@ -14,7 +14,7 @@ node : tree -o tree -o tree
 mirror : tree -> tree -> type
 %mode mirror +X -Y
 mirLeaf : {0 x : tm, 0 a : tp, 0 h : of x a}. mirror (leaf h) (leaf h)
-mirNode : {0 a b c d : tree} -> mirror a c -> mirror b d ->
+mirNode : {0 a b c d : tree}. mirror a c -> mirror b d ->
   mirror (node a b) (node d c)
 
 # The type parameter may refer to an older hypothesis. The two copies

@@ -114,7 +114,7 @@ parameter still needs an argument at quantity zero.
 The declared result of a nested constructor can force an erased
 index even when the chosen rule accepts any inhabitant of its domain.
 For example, `stop : path zero` supplies the omitted index in
-`step stop` when `step : {0 n : length} -> path n -> path (more n)`.
+`step stop` when `step : {0 n : length}. path n -> path (more n)`.
 Search records the equation at that occurrence, and carries it through
 later choices. It descends only through matching free constructors.
 The LF checker compares committed arguments by conversion, so a clause
@@ -233,7 +233,7 @@ type aliases and nested lists.
 ```
 %use lists
 box : type
-pack : {0 i : nat} -> nat -> box
+pack : {0 i : nat}. nat -> box
 p : 0 a : type. list a -> type
 ok : p box [pack {1} 3]
 %query p box [pack 3]
@@ -415,7 +415,7 @@ open, search can split a closed domain covered by visible nullary facts.
 Otherwise missing evidence leaves the branch unresolved. Two choices
 can still have the same public answer.
 
-For `f : {0 a : type} -> a -> nat`, the call `f {int} X` fixes the
+For `f : {0 a : type}. a -> nat`, the call `f {int} X` fixes the
 type of `X` even when its assigned number is positive. With `f X`,
 a proof showing `f {int} 2` can supply the omitted type. If the proof
 shows only the result and the type is still ambiguous, replay fails.

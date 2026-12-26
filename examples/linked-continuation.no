@@ -9,7 +9,7 @@ other : 1 t : token. valid (wrap t)
 
 tag : x : item. valid x -> type
 %mode tag +I -R
-make : {0 t : token} -> tag (wrap t) (mark t)
+make : {0 t : token}. tag (wrap t) (mark t)
 %block owns : block {1 x : token}
 %worlds (owns) (token) (item) (valid _) (tag _ _)
 %terminates I (tag I _)

@@ -6,7 +6,7 @@ s : unary -> unary
 
 ack : unary -> unary -> unary -> type
 %mode ack +M +N -R
-az : {0 n : unary} -> ack z n (s n)
+az : {0 n : unary}. ack z n (s n)
 asZ : {0 m : unary, 0 r : unary}. ack m (s z) r -> ack (s m) z r
 asS : {0 m : unary, 0 n : unary, 0 k : unary, 0 r : unary}.
   ack (s m) n k -> ack m k r -> ack (s m) (s n) r

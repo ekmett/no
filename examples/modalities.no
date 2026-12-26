@@ -8,9 +8,9 @@ twice : bang nat -o nat = u => useUr nat nat u (x => add x x)
 %norm parR (not nat) nat (compose nat nat nat (identity nat) (identity nat)) 42 : nat
 %norm parL nat (not nat) (swapPar (not nat) nat nat (not nat) (identity nat)) 42 : nat
 
-%check contradict : {0 a r : type} -> a -o not a -o r
-%check returnWhyNot : {0 a : type} -> a -o whyNot a
-%check absurd : {0 r : type} -> void -o r
+%check contradict : {0 a r : type}. a -o not a -o r
+%check returnWhyNot : {0 a : type}. a -o whyNot a
+%check absurd : {0 r : type}. void -o r
 %check (x => absurd x) : void -> nat
 %check (a r x n => contradict x n) : 0 a r : type. a -o not a -o r
 
