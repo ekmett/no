@@ -2266,11 +2266,26 @@ cannot in turn force a private carrier in one of its operands.
 An instance method may end in an ordinary `case` on a named argument
 of a parameterless data type. The reader builds the handlers in
 constructor order and checks the resulting dictionary even for an
-unused instance. The class fragment excludes multiple constraints,
-aliases, nested cases and dependent motives. It checks elaborated
-evidence without proving inference or general type-indexed elimination.
+unused instance. The class fragment excludes aliases, nested cases
+and dependent motives. It checks elaborated evidence without proving
+inference or general type-indexed elimination.
 The full [action example](../examples/action.no) uses additional LF
 features.
+
+For [several classes in a single file](../LF.md#checking-class-methods-in-a-closed-proof),
+put all classes before the instances and the helpers after them.
+`[action a, show a]` requests two distinct dictionaries for one type.
+[Registration](ClassBundleLower.lean) shares the reader’s 32,768 type
+nodes with the generated constructor, case and unpacker types. It
+also limits the combined accessor, instance and helper bodies to
+32,768 nodes. [Certificate.order](ClassBundleSound.lean) ties every
+row to its source prefix, including definitions absent from the graph.
+`provide_ok` locates each dictionary in the helper’s binder list.
+`View.coherent` checks the caller against the [dispatch table](ClassDispatch.lean)
+and `View.judgment` gives the same closed judgment through
+[ClosedDispatch.sound](ClosedDispatchSound.lean). This extension is
+limited to ordinary `--verify-closed` goals. Imports, foundation
+equalities and proof plans retain their single-class scope.
 
 ### Checking a closed class equality
 

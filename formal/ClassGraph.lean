@@ -1,4 +1,4 @@
-import ClassLower
+import ClassBundle
 import FoundationSamples
 import SubjectGraph
 
@@ -12,44 +12,79 @@ def hiddenKey (r : Registration) := objectKey r.header.objects.length
 -- The generated class has one erased carrier and one constructor with
 -- one field. Its branch binds the carrier and the complete payload.
 -- Products inside the payload keep their original binder visibility.
-def operator (r : Registration) (fields : Form) : Subject.Symbol :=
-  ⟨.atom (hiddenKey r),Eliminators.generated r.block.family .dependent,
+def operatorFor (d : DataBlock) (key : Nat) (fields : Form) : Subject.Symbol :=
+  ⟨.atom key,Eliminators.generated d.family .dependent,
     ["pi","pi","arrow","implicit","pi","arrow","pi","pi"] ++ Subject.visibility fields⟩
 
-def unpackBody (r : Registration) (fields : Form) : Raw :=
+def unpackFor (key : Nat) (fields : Form) : Raw :=
   let tuple := (fields.lift 1 0).dataRaw
-  .lam (.lam (Eliminators.apps (.atom (hiddenKey r))
+  .lam (.lam (Eliminators.apps (.atom key)
     [.lam (.lam tuple),.var 1,.var 0,.lam (.lam (.var 0))]))
+
+def operator (r : Registration) (fields : Form) : Subject.Symbol :=
+  operatorFor r.block (hiddenKey r) fields
+
+def unpackBody (r : Registration) (fields : Form) : Raw :=
+  unpackFor (hiddenKey r) fields
 
 private structure GraphTable where
   symbols : Std.HashMap String Subject.Symbol
   metadata : Std.HashMap String (List String)
   slots : Std.HashMap String Nat
   definitions : Std.HashSet Nat
-  eliminator : String
-  unpack : Nat
+  eliminators : Std.HashSet String
+  unpacks : Std.HashSet Nat
 
-private def registry (r : Registration) : Option GraphTable := do
-  let d := r.block
-  let [(_, .all true (.arr false .one fields _))] := d.ctors | failure
-  guard (d.params = [.ty])
-  let functions := (r.methods ++ r.helpers).map Prod.fst
-  let constrained := Std.HashSet.ofList functions
-  let mut table ← Subject.types r.header
+private def payload (d : DataBlock) : Option (String × Form) := do
+  let [(ctor, .all true (.arr false .one fields _))] := d.ctors | failure
+  return (ctor,fields)
+
+-- Carrier and evidence are implicit. Retain visibility inside each
+-- domain as well as in the visible part of the function type.
+private def evidenceTags : Nat → Form → Option (List String)
+  | 0, t => some (Subject.visibility t)
+  | n+1, .arr true .many a b => do
+    return "implicit" :: (Subject.visibility a ++ (← evidenceTags n b))
+  | _, _ => none
+
+private def objectTags (count : Option Nat) (t : Form) : Option (List String) := do
+  let some n := count | return Subject.visibility t
+  let .all true body := t | failure
+  return "implicit" :: (← evidenceTags n body)
+
+private def registryFor (h : Header) (blocks : List (DataBlock × Nat))
+    (functions : List (Nat × Nat)) (instances : List Nat) : Option GraphTable := do
+  let counts := Std.HashMap.ofList functions
+  let mut table ← Subject.types h
   let mut slots : Std.HashMap String Nat := ∅
-  for ((name,f),i) in r.header.objects.zipIdx do
-    let tags ← if constrained.contains i then do
-        -- The dictionary parameter on methods and helpers is implicit w.
-        let .all true (.arr true .many _ _) := f | failure
-        pure (["implicit","implicit"] ++ (Subject.visibility f).drop 2)
-      else pure (Subject.visibility f)
+  for ((name,f),i) in h.objects.zipIdx do
+    let tags ← objectTags counts[i]? f
     table ← Subject.insert table name ⟨.atom (objectKey i),f.dataRaw,tags⟩
     slots := slots.insert name i
-  let elim := d.operatorName .dependent
-  table ← Subject.insert table elim (operator r fields)
-  let metadata := r.header.metadata.insert elim ["eliminator",toString (d.params.length+1)]
-  let defs := r.unpack :: functions ++ r.instances.map (·.2.1)
-  return ⟨table,metadata,slots,.ofList defs,elim,r.unpack⟩
+  let mut metadata := h.metadata
+  let mut eliminators : Std.HashSet String := ∅
+  let mut unpacks : Std.HashSet Nat := ∅
+  for ((d,slot),i) in blocks.zipIdx do
+    let (_,fields) ← payload d
+    guard (d.params = [.ty])
+    let elim := d.operatorName .dependent
+    let op := operatorFor d (objectKey (h.objects.length + i)) fields
+    table ← Subject.insert table elim op
+    metadata := metadata.insert elim ["eliminator",toString (d.params.length+1)]
+    eliminators := eliminators.insert elim
+    unpacks := unpacks.insert slot
+  let defs := blocks.map Prod.snd ++ functions.map Prod.fst ++ instances
+  return ⟨table,metadata,slots,.ofList defs,eliminators,unpacks⟩
+
+private def registry (r : Registration) :=
+  registryFor r.header [(r.block,r.unpack)] ((r.methods ++ r.helpers).map (·.1,1))
+    (r.instances.map (·.2.1))
+
+structure Grouped.ObjectSite where
+  slot : Nat
+  node : Nat
+  ty : Nat
+  body : Option Nat
 
 private structure State where
   seen : Std.HashSet String := ∅
@@ -59,8 +94,9 @@ private structure State where
   order : Array Visit := #[]
   rows : Array TermRow := #[]
   sites : List BodySite := []
-  eliminator : Option (Nat × Nat) := none
-  unpacked : Option (Nat × Nat × Nat) := none
+  objects : List Grouped.ObjectSite := []
+  eliminators : Std.HashMap String (Nat × Nat) := ∅
+  unpacked : Std.HashMap Nat (Nat × Nat × Nat) := ∅
 
 private def State.inspect (s : State) (i : Nat) : Option (Raw × List String) := do
   return ((← s.nodes[i]?).raw,(← s.tags[i]?) [])
@@ -73,28 +109,32 @@ private def declaration (r : GraphTable) (s : State) (fields : List String)
   guard (s.inspect i = some (sym.ty,sym.binders) ∧ info = r.metadata.getD name [])
   let mut refs := [i+1]
   let mut sites := s.sites
-  let mut eliminator := s.eliminator
+  let mut objects := s.objects
+  let mut eliminators := s.eliminators
   let mut unpacked := s.unpacked
   let mut row := TermRow.syntaxRow fields
   if let some slot := r.slots[name]? then
     row := .object slot
     guard (body.isSome = r.definitions.contains slot)
+    let mut addr := none
     if let some t := body then
       let j ← number t
       guard (j < s.nodes.size)
+      addr := some j
       refs := [i+1,j+1]
-      if slot = r.unpack then
-        unpacked := some (s.nodes.size,i,j)
+      if r.unpacks.contains slot then
+        unpacked := unpacked.insert slot (s.nodes.size,i,j)
       else sites := ⟨slot,s.nodes.size+1,j+1⟩ :: sites
+    objects := ⟨slot,s.nodes.size,i,addr⟩ :: objects
   else
     guard body.isNone
-    if name = r.eliminator then
+    if r.eliminators.contains name then
       row := .omitted
-      eliminator := some (s.nodes.size,i)
+      eliminators := eliminators.insert name (s.nodes.size,i)
   return { s with
     names := s.names.insert name, nodes := s.nodes.push ⟨sym.head,1,1⟩,
     tags := s.tags.push id, order := s.order.push ⟨refs,true⟩, rows := s.rows.push row,
-    sites, eliminator, unpacked }
+    sites, objects, eliminators, unpacked }
 
 private def lineFields (r : GraphTable) (s : State) (text : String) (fields : List String) :
     Option State := do
@@ -132,20 +172,23 @@ private def slice (s : State) (roots : List Nat) : Option (Array TermRow) := do
 
 private structure Parsed where
   source : Array String
+  goal : Nat
   term : Nat
   state : State
 
-private def parseRows (r : Registration) (dag : String) : Option Parsed := do
+private def parseWith (h : Header) (authority : Option GraphTable) (dag : String) : Option Parsed := do
   let (lines,["bind",name,a,t]) ← Subject.split dag | failure
-  guard (name = r.header.name)
-  let table ← registry r
+  guard (name = h.name)
+  let table ← authority
   let s ← lines.foldlM (line table) {}
   let goal ← number a
   let term ← number t
-  let target := r.header.target
+  let target := h.target
   guard (s.inspect goal = some (target.dataRaw,Subject.visibility target) ∧
     postorder s.order [goal+1,term+1])
-  return ⟨lines.toArray,term,s⟩
+  return ⟨lines.toArray,goal,term,s⟩
+
+private def parseRows (r : Registration) := parseWith r.header (registry r)
 
 -- Retain the original zero-based row numbers and binder visibility.
 structure RawRows where
@@ -168,25 +211,28 @@ instance (g : Graph) (i : Nat) : Decidable (Isolated g i) := by
 -- A class projection consumes a private elimination, with no slot
 -- assigned to its head in the ordinary term graph. Its unpacker has
 -- the slot annotated by the source registration.
-def GeneratedAt (r : Registration) (rows : RawRows) (g : Graph)
+def BlockAt (h : Header) (d : DataBlock) (slot key : Nat) (rows : RawRows) (g : Graph)
     (fields : Form) (name : String) (op kind unpack ty body : Nat) : Prop :=
-  let d := r.block
   let label := d.operatorName .dependent
   let u := unpackTy d.head fields
   kind < op ∧ op < body ∧ body < unpack ∧ ty < unpack ∧
   rows.source[op]? = some s!"const {label} {kind} eliminator 2" ∧
-  rows.inspect kind = some (Eliminators.generated d.family .dependent,(operator r fields).binders) ∧
-  rows.inspect op = some (.atom (hiddenKey r),[]) ∧ Isolated g (op+1) ∧
-  r.header.objects[r.unpack]? = some (name,u) ∧
+  rows.inspect kind = some (Eliminators.generated d.family .dependent,(operatorFor d key fields).binders) ∧
+  rows.inspect op = some (.atom key,[]) ∧ Isolated g (op+1) ∧
+  h.objects[slot]? = some (name,u) ∧
   rows.source[unpack]? = some s!"def {name} {ty} {body}" ∧
   rows.inspect ty = some (u.dataRaw,Subject.visibility u) ∧
-  rows.inspect body = some (unpackBody r fields,Subject.visibility fields) ∧
-  Isolated g (body+1) ∧ g.code (unpack+1) = some (.global r.unpack)
+  rows.inspect body = some (unpackFor key fields,Subject.visibility fields) ∧
+  Isolated g (body+1) ∧ g.code (unpack+1) = some (.global slot)
 
-instance (r rows g fields name op kind unpack ty body) :
-    Decidable (GeneratedAt r rows g fields name op kind unpack ty body) := by
-  unfold GeneratedAt
+instance (h d slot key rows g fields name op kind unpack ty body) :
+    Decidable (BlockAt h d slot key rows g fields name op kind unpack ty body) := by
+  unfold BlockAt
   infer_instance
+
+abbrev GeneratedAt (r : Registration) (rows : RawRows) (g : Graph)
+    (fields : Form) (name : String) (op kind unpack ty body : Nat) : Prop :=
+  BlockAt r.header r.block r.unpack (hiddenKey r) rows g fields name op kind unpack ty body
 
 -- Match every reached definition site to its original row. The class
 -- signatures use source order even when the graph interleaves methods,
@@ -215,27 +261,29 @@ def Generated (r : Registration) (dag : String) (g : Graph) (sites : List BodySi
     r.block.ctors = [(ctor,ctorTy r.block.head fields)] ∧
     GeneratedAt r rows g fields name op kind unpack ty body
 
-private def payload (d : DataBlock) : Option (String × Form) := do
-  let [(ctor, .all true (.arr false .one fields _))] := d.ctors | failure
-  return (ctor,fields)
-
-private def inspectGenerated (r : Registration) (p : Parsed) (g : Graph) :
+private def inspectBlock (h : Header) (d : DataBlock) (slot key : Nat) (p : Parsed) (g : Graph) :
     Option (PLift (∃ fields ctor name op kind unpack ty body,
-      r.block.params = [.ty] ∧ r.block.ctors = [(ctor,ctorTy r.block.head fields)] ∧
-      GeneratedAt r p.raw g fields name op kind unpack ty body)) := do
-  let (ctor,fields) ← payload r.block
-  let (name,_) ← r.header.objects[r.unpack]?
-  let (op,kind) ← p.state.eliminator
-  let (unpack,ty,body) ← p.state.unpacked
-  if ok : r.block.params = [.ty] ∧ r.block.ctors = [(ctor,ctorTy r.block.head fields)] ∧
-      GeneratedAt r p.raw g fields name op kind unpack ty body then
+      d.params = [.ty] ∧ d.ctors = [(ctor,ctorTy d.head fields)] ∧
+      BlockAt h d slot key p.raw g fields name op kind unpack ty body)) := do
+  let (ctor,fields) ← payload d
+  let (name,_) ← h.objects[slot]?
+  let (op,kind) ← p.state.eliminators[d.operatorName .dependent]?
+  let (unpack,ty,body) ← p.state.unpacked[slot]?
+  if ok : d.params = [.ty] ∧ d.ctors = [(ctor,ctorTy d.head fields)] ∧
+      BlockAt h d slot key p.raw g fields name op kind unpack ty body then
     return ⟨fields,ctor,name,op,kind,unpack,ty,body,ok⟩
   failure
 
-private def projectGraph (r : Registration) (p : Parsed) : Option (Graph × List BodySite) := do
+private def inspectGenerated (r : Registration) :=
+  inspectBlock r.header r.block r.unpack (hiddenKey r)
+
+private def projectWith (h : Header) (p : Parsed) : Option Graph := do
   let roots := p.state.sites.map BodySite.body
   let rows ← slice p.state ((p.term+1) :: roots)
-  let g ← termGraph r.header rows roots (p.term+1)
+  termGraph h rows roots (p.term+1)
+
+private def projectGraph (r : Registration) (p : Parsed) : Option (Graph × List BodySite) := do
+  let g ← projectWith r.header p
   let _ ← inspectGenerated r p g
   guard (p.state.sites.reverse.all fun site => (inspectSite r p.raw site).isSome)
   return (g,p.state.sites.reverse)
@@ -243,15 +291,20 @@ private def projectGraph (r : Registration) (p : Parsed) : Option (Graph × List
 def readGraph (r : Registration) (dag : String) : Option (Graph × List BodySite) :=
   (parseRows r dag).bind (projectGraph r)
 
-private theorem parsed_split {r dag p} (ok : parseRows r dag = some p) :
-    ∃ a t, Subject.split dag = some (p.source.toList,["bind",r.header.name,a,t]) := by
-  unfold parseRows at ok
+private theorem numeral {s i} (ok : number s = some i) : s = toString i := by
+  simp [number,guard,Option.bind_eq_some_iff] at ok
+  exact ok.2.2
+
+private theorem parseWith_footer {h authority dag p} (ok : parseWith h authority dag = some p) :
+    Subject.split dag = some (p.source.toList,["bind",h.name,toString p.goal,toString p.term]) := by
+  unfold parseWith at ok
   obtain ⟨⟨ls,tail⟩,splitAt,rest⟩ := Option.bind_eq_some_iff.mp ok
   split at rest <;> try contradiction
   rename_i lines name a t fields
   simp [guard,Option.bind_eq_some_iff] at rest
-  obtain ⟨rfl,_,_,_,_,_,_,_,_,_,rfl⟩ := rest
-  exact ⟨a,t,by simpa using splitAt.trans (congrArg some fields)⟩
+  obtain ⟨rfl,_,_,_,_,goal,aRead,term,tRead,_,_,rfl⟩ := rest
+  rw [numeral aRead,numeral tRead] at fields
+  simpa using splitAt.trans (congrArg some fields)
 
 def CheckedRows (r : Registration) (rows : RawRows) (g : Graph) (sites : List BodySite) : Prop :=
   (∀ site ∈ sites, DefinitionAt r rows site) ∧
@@ -262,7 +315,7 @@ def CheckedRows (r : Registration) (rows : RawRows) (g : Graph) (sites : List Bo
 private theorem projected {r p g sites} (ok : projectGraph r p = some (g,sites)) :
     CheckedRows r p.raw g sites := by
   simp only [projectGraph,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
-  obtain ⟨_,_,_,_,valid,_,_,checked,done⟩ := ok
+  obtain ⟨_,_,valid,_,_,checked,done⟩ := ok
   cases done
   obtain ⟨fields,ctor,name,op,kind,unpack,ty,body,exact⟩ := valid.down
   refine ⟨?_,fields,ctor,name,op,kind,unpack,ty,body,exact⟩
@@ -277,7 +330,7 @@ theorem generated {r dag g sites} (ok : readGraph r dag = some (g,sites)) :
   obtain ⟨p,parsed,opened⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨checked,fields,ctor,name,op,kind,unpack,ty,body,exact⟩ := projected opened
   exact ⟨p.raw,fields,ctor,name,op,kind,unpack,ty,body,by simp [rawRows,parsed],
-    parsed_split parsed,checked,exact⟩
+    ⟨_,_,parseWith_footer parsed⟩,checked,exact⟩
 
 #print axioms generated
 
@@ -363,7 +416,7 @@ private structure Scanned where
 private def Scanned.frame (s : Scanned) : FoundationFrame :=
   ⟨⟨s.source,s.state.inspect⟩,s.goal,s.term,fun op => s.sites.lookup op⟩
 
-private def Scanned.atRoot (s : Scanned) (root : Nat) : Parsed := ⟨s.source,root,s.state⟩
+private def Scanned.atRoot (s : Scanned) (root : Nat) : Parsed := ⟨s.source,s.goal,root,s.state⟩
 
 private def scanPrefix (r : Registration) (dag : String) : Option Scanned := do
   let (lines,["bind",name,a,t]) ← Subject.split dag | failure
@@ -502,10 +555,6 @@ def SamplesAt (r : Registration) (color : Raw) (s : Samples Raw) (dag : String)
   ∃ p, foundationGraph r dag = some (p,g,sites) ∧
     Subject.split dag = some (p.rows.source.toList,["bind",r.header.name,toString p.goal,toString p.term]) ∧
     CheckedRows r p.rows g sites ∧ ∃ i : s.Intro, p.samplesAt (foundationKeys r) color f g i
-
-private theorem numeral {s i} (ok : number s = some i) : s = toString i := by
-  simp [number,guard,Option.bind_eq_some_iff] at ok
-  exact ok.2.2
 
 private theorem prefix_rows {r dag p} (ok : scanPrefix r dag = some p) :
     Subject.split dag = some (p.source.toList,["bind",r.header.name,toString p.goal,toString p.term]) := by
@@ -704,5 +753,188 @@ theorem equality_size {r carrier rhs dag g sites i}
 #print axioms readEquality_iff
 #print axioms equality_read
 #print axioms equality_size
+
+namespace Grouped
+
+-- Source order allocates one private key per class. A caller can visit
+-- the blocks in another order or share one unpacker across methods.
+def hiddenKey (b : Bundle) (i : Nat) := objectKey (b.header.objects.length + i)
+
+theorem hiddenKey_injective (b : Bundle) {i j} :
+    hiddenKey b i = hiddenKey b j ↔ i = j := by
+  unfold hiddenKey objectKey
+  omega
+
+theorem hiddenKey_fresh (b : Bundle) (i : Nat) {j} (slot : j < b.header.objects.length) :
+    objectKey j < hiddenKey b i := by
+  unfold hiddenKey objectKey
+  omega
+
+private def counts (b : Bundle) := b.functions.map fun a => (a.slot,a.keys.length)
+
+private def parse (b : Bundle) :=
+  parseWith b.header (registryFor b.header (b.classes.map fun d => (d.block,d.unpack))
+    (counts b) (b.instances.map Evidence.slot))
+
+structure Rows extends RawRows where
+  goal : Nat
+  term : Nat
+  objects : List ObjectSite
+  eliminators : Std.HashMap String (Nat × Nat)
+  unpacked : Std.HashMap Nat (Nat × Nat × Nat)
+
+@[inline] private def inspectedRows (p : Parsed) : Rows :=
+  ⟨p.raw,p.goal,p.term,p.state.objects.reverse,p.state.eliminators,p.state.unpacked⟩
+
+def rawRows (b : Bundle) (dag : String) := (parse b dag).map inspectedRows
+
+-- Check the projected objects against the actual declaration rows.
+-- Only ordinary bodies enter the public list of definition sites.
+structure Authority where
+  objects : Array (String × Form)
+  metadata : Std.HashMap String (List String)
+  arities : Std.HashMap Nat Nat
+  bodies : Std.HashMap Nat Raw
+  unpacks : Std.HashSet Nat
+
+def Bundle.authority (b : Bundle) : Authority :=
+  ⟨b.header.objects.toArray,b.header.metadata,.ofList (counts b),.ofList b.entries,
+    .ofList (b.classes.map Block.unpack)⟩
+
+def Authority.site (a : Authority) (o : ObjectSite) : Option BodySite := do
+  guard (!a.unpacks.contains o.slot)
+  return ⟨o.slot,o.node+1,(← o.body)+1⟩
+
+def Authority.spelling (a : Authority) (p : Rows) (o : ObjectSite) (name : String) : Prop :=
+  match o.body, a.unpacks.contains o.slot, a.bodies[o.slot]? with
+  | none, false, none =>
+    p.source[o.node]? = some (String.intercalate " "
+      (["const",name,toString o.ty] ++ a.metadata.getD name []))
+  | some j, true, none => p.unpacked[o.slot]? = some (o.node,o.ty,j)
+  | some j, false, some raw =>
+    j < o.node ∧ p.source[o.node]? = some s!"def {name} {o.ty} {j}" ∧
+    p.inspect j = some (raw,[])
+  | _, _, _ => False
+
+instance (a p o name) : Decidable (Authority.spelling a p o name) := by
+  unfold Authority.spelling
+  split <;> infer_instance
+
+def Authority.objectAt (a : Authority) (p : Rows) (g : Graph) (o : ObjectSite) : Prop :=
+  match a.objects[o.slot]? with
+  | none => False
+  | some (name,ty) =>
+    match objectTags a.arities[o.slot]? ty with
+    | none => False
+    | some tags =>
+      o.ty < o.node ∧ p.inspect o.ty = some (ty.dataRaw,tags) ∧
+      p.inspect o.node = some (.atom (objectKey o.slot),[]) ∧
+      g.code (o.node+1) = some (.global o.slot) ∧ a.spelling p o name
+
+instance (a p g o) : Decidable (Authority.objectAt a p g o) := by
+  unfold Authority.objectAt
+  split
+  · infer_instance
+  · split <;> infer_instance
+
+def ObjectsAt (a : Authority) (p : Rows) (g : Graph) (sites : List BodySite) : Prop :=
+  g.objects = p.objects.map ObjectSite.slot ∧
+  sites = p.objects.filterMap a.site ∧ ∀ o ∈ p.objects, a.objectAt p g o
+
+deriving instance DecidableEq for BodySite
+
+instance (a p g sites) : Decidable (ObjectsAt a p g sites) := by
+  unfold ObjectsAt
+  infer_instance
+
+def Installed (b : Bundle) (p : Rows) (g : Graph) (d : Block) (i : Nat) : Prop :=
+  ∃ fields ctor name op kind unpack ty body,
+    d.block.params = [.ty] ∧ d.block.ctors = [(ctor,ctorTy d.block.head fields)] ∧
+    BlockAt b.header d.block d.unpack (hiddenKey b i) p.toRawRows g
+      fields name op kind unpack ty body
+
+def Absent (p : Rows) (live : Std.HashSet Nat) (d : Block) : Prop :=
+  p.eliminators[d.block.operatorName .dependent]? = none ∧ p.unpacked[d.unpack]? = none ∧
+  ∀ e ∈ d.methods, e.1 ∉ live
+
+instance (p live d) : Decidable (Absent p live d) := by unfold Absent; infer_instance
+
+-- Missing pairs are legal only for classes with no reached method.
+-- A lone operator or unpacker can never be treated as unused.
+def Covered (b : Bundle) (p : Rows) (g : Graph) (live : Std.HashSet Nat)
+    (e : Block × Nat) : Prop :=
+  Installed b p g e.1 e.2 ∨ Absent p live e.1
+
+theorem Covered.installed {b p g d i m}
+    (ok : Covered b p g (.ofList g.objects) (d,i)) (method : m ∈ d.methods)
+    (used : m.1 ∈ g.objects) : Installed b p g d i := by
+  rcases ok with yes | absent
+  · exact yes
+  · exact False.elim (absent.2.2 _ method (by simpa using used))
+
+private def inspectPair (b : Bundle) (p : Parsed) (g : Graph) (live : Std.HashSet Nat)
+    (e : Block × Nat) : Option (PLift (Covered b (inspectedRows p) g live e)) := do
+  if ok : Absent (inspectedRows p) live e.1 then return ⟨.inr ok⟩
+  let verified ← inspectBlock b.header e.1.block e.1.unpack (hiddenKey b e.2) p g
+  return ⟨.inl verified.down⟩
+
+def CallerAt (b : Bundle) (p : Rows) (g : Graph) (t : Raw) : Prop :=
+  g.root = p.term+1 ∧
+  p.inspect p.goal = some (b.header.target.dataRaw,Subject.visibility b.header.target) ∧
+  p.inspect p.term = some (t,[])
+
+instance (b p g t) : Decidable (CallerAt b p g t) := by unfold CallerAt; infer_instance
+
+private def project (b : Bundle) (p : Parsed) : Option (Graph × List BodySite) := do
+  let g ← projectWith b.header p
+  let sites := p.state.sites.reverse
+  let live := Std.HashSet.ofList g.objects
+  let t ← g.expand 256 g.root
+  guard (CallerAt b (inspectedRows p) g t ∧ ObjectsAt b.authority (inspectedRows p) g sites)
+  guard (b.classes.zipIdx.all fun e => (inspectPair b p g live e).isSome)
+  return (g,sites)
+
+def readGraph (b : Bundle) (dag : String) : Option (Graph × List BodySite) :=
+  (parse b dag).bind (project b)
+
+def Generated (b : Bundle) (dag : String) (g : Graph) (sites : List BodySite) : Prop :=
+  ∃ p t, rawRows b dag = some p ∧
+    Subject.split dag = some (p.source.toList,["bind",b.header.name,toString p.goal,toString p.term]) ∧
+    g.expand 256 g.root = some t ∧ CallerAt b p g t ∧ ObjectsAt b.authority p g sites ∧
+    ∀ e ∈ b.classes.zipIdx, Covered b p g (.ofList g.objects) e
+
+theorem generated {b dag g sites} (ok : readGraph b dag = some (g,sites)) :
+    Generated b dag g sites := by
+  obtain ⟨p,parsed,result⟩ := Option.bind_eq_some_iff.mp ok
+  simp only [project,Option.bind_eq_bind,Option.bind_eq_some_iff] at result
+  obtain ⟨_,_,t,expanded,_,checked,_,pairs,done⟩ := result
+  cases done
+  simp [guard] at checked
+  have all : b.classes.zipIdx.all (fun e => (inspectPair b p g (.ofList g.objects) e).isSome) = true := by
+    simpa [guard,Option.isSome_iff_ne_none] using pairs
+  refine ⟨inspectedRows p,t,by simp [rawRows,parsed],parseWith_footer parsed,expanded,checked.1,checked.2,?_⟩
+  intro entry member
+  obtain ⟨verified,_⟩ := Option.isSome_iff_exists.mp (List.all_eq_true.mp all entry member)
+  exact verified.down
+
+theorem caller_read {b dag g sites} (ok : readGraph b dag = some (g,sites)) :
+    ∃ t, g.expand 256 g.root = some t := by
+  obtain ⟨_,t,_,_,expanded,_⟩ := generated ok
+  exact ⟨t,expanded⟩
+
+theorem graph_size {b dag g sites} (ok : readGraph b dag = some (g,sites)) :
+    dag.utf8ByteSize ≤ 262144 := by
+  obtain ⟨_,_,_,split,_⟩ := generated ok
+  obtain ⟨_,rows,_⟩ := Option.bind_eq_some_iff.mp split
+  exact (TextRecord.framed_iff.mp rows).1
+
+#print axioms Covered.installed
+#print axioms hiddenKey_injective
+#print axioms hiddenKey_fresh
+#print axioms generated
+#print axioms caller_read
+#print axioms graph_size
+
+end Grouped
 
 end No.EventText.Classes

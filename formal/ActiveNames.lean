@@ -47,7 +47,7 @@ private theorem positions {p : Probe} {r : Registration} {fields helpers dicts}
     simpa only [reg.getters,List.length_map,List.length_zipIdx] using whereAt
   have names : es.map (fun e => e.1.1) =
       p.methods.map Prod.fst ++ p.helpers.map Helper.name := by
-    unfold es accessors
+    unfold es accessors accessorsAt
     rw [List.map_append,helper_names reg.functions]
     have methods := congrArg (List.map Prod.fst) (List.zipIdx_map_fst 0 p.methods)
     have functions := congrArg (List.map Helper.name) (List.zipIdx_map_fst 0 p.helpers)

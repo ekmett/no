@@ -2669,7 +2669,7 @@ Exchanging the two instance equations preserves the graph. Changing
 `foreground = black` to `foreground = white` invalidates it, even though
 the proof text still checks.
 
-Use one class with one type parameter. Keep its optional helpers in
+For imports, use one class with one type parameter. Keep its helpers in
 the same file. Data declarations come first in each file. Instances
 on parameterless data types can live in separate [modules](#modules).
 
@@ -2707,7 +2707,7 @@ advance : {0 a : type}, [action a]. a = a => twice start
 The explicitly bound `a` appears in the lambda. With `red : color` and
 an instance for `color`, a proof can use `twice red` or `x => twice x`.
 
-The Lean helper fragment supports one implicit type and one constraint.
+Each of these helpers has one implicit type and one constraint.
 A call to a method or an earlier helper can infer the carrier from the
 expected result, as in `twice start`. An argument whose type is already
 known can also determine the carrier. For example, add the method
@@ -2730,7 +2730,25 @@ and aligned with the other arms. Match every constructor exactly once
 in any order. Name each field and use each linear field exactly once.
 Constructor names resolve in the module that defines the instance.
 
-With `%use foundation`, the final goal can also check a specific call.
+For several classes in one file, put data declarations first, then
+the classes, their instances, any helpers and the final `%synth`.
+A helper can require distinct classes on one carrier. For example,
+given `step : a ⊸ a` in `action`, `display : a ⊸ text` in `show`
+and instances for `color`, [this proof](tests/closed_classes.py)
+uses both instances.
+
+```no
+next : {0 a : type}, [action a, show a]. a ⊸ text
+next a x = display (step x)
+%synth use : text
+```
+
+Supply `use = next red` as the proof. The order inside the brackets
+fixes the order of the implicit arguments. Changing it requires a
+new graph even when the proof text stays the same.
+
+With one class and `%use foundation`, the final goal can also check
+a specific call.
 
 ```no
 %synth signalLaw : eq color (twice red) amber

@@ -146,6 +146,54 @@ with tempfile.TemporaryDirectory() as tmp:
                     program.replace("step x = x", "start = blue")):
         verify(invalid, both, accept=False)
 
+    # This helper receives action before show, but display is the
+    # outer call, so its private eliminator is visited first.
+    grouped = data + """%data text : type where
+  warm : text
+  cool : text
+%class action a where
+  step : a ⊸ a
+%class show a where
+  display : a ⊸ text
+%instance action color where
+  step x = case x of
+    red => blue
+    blue => red
+%instance show color where
+  display x = case x of
+    red => warm
+    blue => cool
+next : {0 a : type}, [action a, show a]. a ⊸ text
+next a x = display (step x)
+%synth use : text
+"""
+    ordered = compile_graph(grouped, "next red")
+    reversed_keys = grouped.replace("[action a, show a]", "[show a, action a]")
+    backwards = compile_graph(reversed_keys, "next red")
+    verify(grouped, backwards, accept=False)
+    verify(reversed_keys, ordered, accept=False)
+    verify(grouped, ordered, literate=True)
+
+    # Both eliminators have arity two. Each needs its own declaration,
+    # exact type and unpacker, even though neither is part of the caller.
+    ops = [row for row in ordered.splitlines() if row.startswith("const @class::elim::")]
+    assert len(ops) == 2
+    for op in ops:
+        assert op.endswith(" eliminator 2")
+        verify(grouped, ordered.replace(op, op.removesuffix(" eliminator 2")), accept=False)
+    a, b = [op.split()[1] for op in ops]
+    swapped = ordered.replace(a, "@temporary").replace(b, a).replace("@temporary", b)
+    verify(grouped, swapped, accept=False)
+    for name in ("action", "show"):
+        verify(grouped, inline_body(ordered, "@class::unpack::" + name), accept=False)
+
+    # The second class can be reached on its own. Its private key
+    # remains distinct and omitted bodies must still typecheck.
+    show_only = compile_graph(grouped, "display red")
+    assert "@class::unpack::action" not in show_only
+    verify(grouped.replace("red => blue", "red => warm"), show_only, accept=False)
+    verify(grouped.replace("display (step x)", "display red"), show_only, accept=False)
+
     # The same method selects two distinct instances in a single proof.
     multi = prefix + instance + second + "%synth use : color & flag\n"
     pair = compile_graph(multi, "<start, start>")

@@ -1,4 +1,5 @@
 import ClosedDispatch
+import ClassBundleSound
 import ClosedDerivation
 import ModuleClosedSound
 import ModuleClassClosedSound
@@ -9,12 +10,37 @@ namespace No.EventText.ClosedDispatch
 set_option autoImplicit false
 open IndexEvents (Statement Program ClosedJudgment)
 
+theorem grouped_origin {input : Input} {req : Classes.Grouped.Request}
+    (route : select input = .grouped req) : input = .inl req.code := by
+  cases input with
+  | inr src => simp [select,foundation] at route; split at route <;> split at route <;> contradiction
+  | inl code =>
+    simp only [select] at route
+    split at route
+    · split at route
+      · unfold foundation at route
+        split at route <;> contradiction
+      · contradiction
+    split at route
+    · split at route
+      · next hit =>
+          cases route
+          simp only [Classes.Grouped.request,Option.bind_eq_bind,Option.bind_eq_some_iff,
+            Option.pure_def,Option.some.injEq] at hit
+          obtain ⟨_,_,rfl⟩ := hit
+          rfl
+      · contradiction
+    · contradiction
+
 -- Keep the graph and the loader result fixed while exposing the same
 -- annotated program in each certificate. For refinement the indexed
 -- program is the action. For equality it is the actual left operand.
 -- TypedGraph checks the corresponding enclosing goal and proof.
 inductive Accepted (input : Input) (dag : String) :
     Header → (s : Statement) → Program s → Prop where
+  | grouped {req : Classes.Grouped.Request} (route : select input = .grouped req)
+      (origin : input = .inl req.code) (c : Classes.Grouped.Certificate req dag) :
+      Accepted input dag c.bundle.header c.view.state c.view.checked.caller
   | definitions {code : String} (route : select input = .file code)
       (c : DefinitionChain.Certificate code dag) :
       Accepted input dag c.header c.state c.caller
@@ -58,6 +84,9 @@ theorem sound {input : Input} {dag : String} (ok : check input dag = true) :
   unfold check at ok
   cases route : select input <;> rw [route] at ok
   case reject => contradiction
+  case grouped req =>
+    obtain ⟨c⟩ := Classes.Grouped.certificate ok
+    exact ⟨_,_,_,.grouped route (grouped_origin route) c,c.view.judgment⟩
   case file code =>
     cases prior : DefinitionChain.check code dag with
     | some t =>
@@ -83,5 +112,6 @@ theorem sound {input : Input} {dag : String} (ok : check input dag = true) :
     obtain ⟨q,c,r,parsed,prepared,read⟩ := ClassEqualityClosed.check_iff.mp ok
     exact ⟨_,_,_,.equality route q c r parsed prepared read r.typing,r.view.judgment⟩
 
+#print axioms grouped_origin
 #print axioms sound
 end No.EventText.ClosedDispatch

@@ -52,20 +52,23 @@ def getter (unpack n i : Nat) : Raw :=
 def instanceName (name carrier : String) :=
   "@instance::" ++ toString name.utf8ByteSize ++ "_" ++ name ++ "::" ++ carrier
 
-private def makeBlock (src : Probe) (fields : Form) : Option DataBlock := do
-  let head := Form.head src.header.families.length
+def makeBlockAt (name : String) (first family : Nat) (fields : Form) : Option DataBlock := do
+  let head := Form.head family
   let ctor := ctorTy head fields
   match ok : simpleCase head [.ty] [ctor] with
   | none => failure
   | some t =>
     return {
-      name := "@class::elim::" ++ src.name, head, params := [.ty],
-      ctors := [("@class::ctor::" ++ src.name,ctor)], caseType := t, checked := ok,
-      first := src.header.objects.length }
+      name := "@class::elim::" ++ name, head, params := [.ty],
+      ctors := [("@class::ctor::" ++ name,ctor)], caseType := t, checked := ok,
+      first := first }
+
+private def makeBlock (src : Probe) (fields : Form) :=
+  makeBlockAt src.name src.header.objects.length src.header.families.length fields
 
 -- Restore the data registry before adjoining the class. A source
 -- object outside the data blocks cannot disappear from the prefix.
-private def prefixRegistry (h : Header) : Option Registry := do
+def prefixRegistry (h : Header) : Option Registry := do
   let r ← h.data.foldlM Registry.install Registry.empty
   guard (r.objects.reverse = h.objects)
   return r
@@ -91,20 +94,24 @@ theorem fieldBody_case {h carrier method f raw body}
   simp [fieldBody,split,guard,Option.bind_eq_some_iff] at read
   exact Case.lowered read.2
 
-def instanceBody (src : Probe) (carrier : Nat) (fields : List Field) : Option Raw := do
+def instanceBodyAt (first : Nat) (src : Probe) (carrier : Nat) (fields : List Field) : Option Raw := do
   let values ← (src.methods.zip fields).mapM (Function.uncurry (fieldBody src.header carrier))
   let payload ← bundle Raw.pair values
-  let ctor := Raw.atom (objectKey src.header.objects.length)
+  let ctor := Raw.atom (objectKey first)
   return .app (.app ctor (Form.atom carrier).dataRaw) payload
+
+def instanceBody (src : Probe) := instanceBodyAt src.header.objects.length src
 
 abbrev Entry := (String × Form) × Raw
 
 -- All slots are determined by the source. An unused helper can still
 -- depend on a method that has no row in the caller's graph.
+def accessorsAt (head : Form) (methods : List (String × Form)) (unpack : Nat) : List Entry :=
+  methods.zipIdx.map fun ((name,ty),i) =>
+    ((name,methodTy head ty),getter unpack methods.length i)
+
 def accessors (src : Probe) (unpack : Nat) : List Entry :=
-  let head := Form.head src.header.families.length
-  src.methods.zipIdx.map fun ((name,ty),i) =>
-    ((name,methodTy head ty),getter unpack src.methods.length i)
+  accessorsAt (.head src.header.families.length) src.methods unpack
 
 namespace Helper
 open Index (Ty)
@@ -201,7 +208,7 @@ def Determined (first : Nat) (scope : Array (String × Form)) (h : Helper) (e : 
     Infers first scope locals e target known ∧
     ((known = true ∧ FromLocal first scope locals e target) ∨ mentions target = true)
 
-private def determine (first : Nat) (scope : Array (String × Form)) (h : Helper) (e : Raw) :
+def determine (first : Nat) (scope : Array (String × Form)) (h : Helper) (e : Raw) :
     Option (PLift (Determined first scope h e)) := do
   match read : signature h.result with
   | none => failure
@@ -236,7 +243,7 @@ def helperScope (src : Probe) (i : Nat) :=
 private def helperNames (scope : List (String × Form)) :=
   Std.HashMap.ofList (scope.map Prod.fst).zipIdx
 
-private def helperBody (names : Std.HashMap String Nat) (first : Nat) (h : Helper) : Option Raw := do
+def helperBody (names : Std.HashMap String Nat) (first : Nat) (h : Helper) : Option Raw := do
   guard h.rhs.caseBody.isNone
   let call := resolve h.rhs.args.reverse names first
   let (body,depth,[]) ← SourceOverlay.readApplication call (fun _ => false) [] h.rhs.body | failure
@@ -317,14 +324,17 @@ theorem helperEntries_eq (src : Probe) (unpack : Nat) :
 
 #print axioms helperEntries_eq
 
-def dictionary (src : Probe) (inst : Instance) : Option (Nat × Entry) := do
+def dictionaryAt (head : Form) (first : Nat) (src : Probe) (inst : Instance) : Option (Nat × Entry) := do
   let carrier ← src.header.atoms.idxOf? inst.carrier
   guard (inst.fields.length = src.methods.length)
-  let term ← instanceBody src carrier inst.fields
-  let ty := Form.tyArg (.head src.header.families.length) (.atom carrier)
+  let term ← instanceBodyAt first src carrier inst.fields
+  let ty := Form.tyArg head (.atom carrier)
   return (carrier,(instanceName src.name inst.carrier,ty),term)
 
-private def extend (r : Registry) (os : Objects) :=
+def dictionary (src : Probe) :=
+  dictionaryAt (.head src.header.families.length) src.header.objects.length src
+
+def extend (r : Registry) (os : Objects) :=
   os.foldl (fun registry o => registry.declare o.1 o.2) r
 
 def declarations (src : Probe) (fields : Form) (methods : List Entry)
@@ -361,7 +371,7 @@ private theorem makeBlock_ok {src : Probe} {fields : Form} {d : DataBlock}
     d.head = .head src.header.families.length ∧ d.params = [.ty] ∧
     d.ctors = [("@class::ctor::" ++ src.name,ctorTy d.head fields)] ∧
     d.first = src.header.objects.length := by
-  dsimp only [makeBlock] at built
+  dsimp only [makeBlock,makeBlockAt] at built
   split at built
   · contradiction
   · cases built; exact ⟨rfl,rfl,rfl,rfl,rfl⟩

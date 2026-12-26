@@ -1,6 +1,7 @@
 import ModuleClassClosed
 import RefineClosed
 import ClassEqualityClosed
+import ClassBundleCheck
 
 namespace No.ModuleApplications
 
@@ -28,6 +29,7 @@ abbrev Input := String ⊕ ModuleSource.Source
 
 inductive Route where
   | file (code : String)
+  | grouped (req : Classes.Grouped.Request)
   | definitions (src : ModuleSource.Source)
   | classes (src : ModuleSource.Source)
   | refinement (src : ModuleSource.Source)
@@ -46,10 +48,15 @@ theorem foundation_refinement {src dag} (ok : RefineClosed.check src dag = true)
 
 def select : Input → Route
   | .inl code =>
-    if (LFSyntax.tokens code).head? == some "%use" then
+    let tokens := LFSyntax.tokens code
+    if tokens.head? == some "%use" then
       match ModuleSource.parse none code with
       | .ok entry => foundation ⟨[],entry⟩
       | .error _ => .reject
+    else if tokens.contains "%class" then
+      match Classes.Grouped.request code with
+      | some req => .grouped req
+      | none => .file code
     else .file code
   | .inr src =>
     if usesRefinement src then foundation src
@@ -58,6 +65,7 @@ def select : Input → Route
 
 def check (input : Input) : String → Bool :=
   match select input with
+  | .grouped req => fun dag => (Classes.Grouped.verify req dag).isSome
   | .file code => fun dag => (Closed.check code dag).isSome
   | .definitions src => ModuleClosed.check src
   | .classes src => ModuleClassClosed.check src

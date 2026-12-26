@@ -188,18 +188,23 @@ private def body (s : Statement) (read : Reader s.declarations) (entry : Nat × 
       return ⟨← read.definition entry s.graph site.body,found.1,found.2,edge⟩
   failure
 
-structure SourceEntry (r : Registration) (declarations : List Ty) (entry : Nat × Raw) where
+structure RegisteredEntry (h : Header) (declarations : List Ty) (entry : Nat × Raw) where
   graph : Graph
-  indexed : sourceGraph r.header entry.2 = some graph
+  indexed : sourceGraph h entry.2 = some graph
   checked : EntryDefinition declarations entry graph graph.root
+
+abbrev SourceEntry (r : Registration) := RegisteredEntry r.header
 
 abbrev Unused (r : Registration) (s : Statement) := SourceEntry r s.declarations
 
-def sourceEntry (r : Registration) {ds : List Ty} (read : Reader ds) (entry : Nat × Raw) :
-    Option (SourceEntry r ds entry) := do
-  match indexed : sourceGraph r.header entry.2 with
+def registeredEntry (h : Header) {ds : List Ty} (read : Reader ds) (entry : Nat × Raw) :
+    Option (RegisteredEntry h ds entry) := do
+  match indexed : sourceGraph h entry.2 with
   | none => failure
   | some g => return ⟨g,indexed,← read.definition entry g g.root⟩
+
+def sourceEntry (r : Registration) {ds : List Ty} (read : Reader ds) :=
+  registeredEntry r.header read
 
 def Registration.entries (r : Registration) := r.methods ++ r.helpers ++ r.instances.map Prod.snd
 
@@ -397,23 +402,45 @@ def checkLayout (r : Registration) : Option (PLift (Layout r)) := do
         fun e mem => by obtain ⟨ok⟩ := helpers.down e mem; exact ok.down⟩
   failure
 
+-- Both layouts retain the program read at this exact graph root and
+-- check every definition against the same strict prefix. Only an
+-- omitted entry may use a temporary graph of the registered body.
+structure Verified (h : Header) (s : Statement) (sites : List BodySite)
+    (live missing : List (Nat × Raw)) (catalog : Option ClassDispatch.Catalog) where
+  caller : Program s
+  read : program s = some caller
+  verified : Index.verify s.globals s.goal caller.term
+  selected : catalog.any (fun c => ClassDispatch.check c 0 caller.term)
+  count : live.length = sites.length
+  bodies : ∀ e ∈ live.zip (DefinitionChain.ordered sites), Nonempty (Body s e.1 e.2)
+  others : ∀ e ∈ missing, Nonempty (RegisteredEntry h s.declarations e)
+
+def verifyEntries (h : Header) (s : Statement) (sites : List BodySite)
+    (live missing : List (Nat × Raw)) (catalog : Option ClassDispatch.Catalog) :
+    Option (Verified h s sites live missing catalog) := do
+  if count : live.length = sites.length then
+    let entries := live.zip (DefinitionChain.ordered sites)
+    let read := reader s.declarations
+    let bodies ← each entries (fun e => body s read e.1 e.2)
+    let others ← each missing (registeredEntry h read)
+    match parsed : program s with
+    | none => failure
+    | some caller =>
+      if selected : catalog.any (fun c => ClassDispatch.check c 0 caller.term) then
+        if valid : Index.verify s.globals s.goal caller.term then
+          return ⟨caller,parsed,valid,selected,count,bodies.down,others.down⟩
+  failure
+
 private def checkViews (r : Registration) (s : Statement) (sites : List BodySite)
     (unpack : validUnpack r.header r.block r.unpack) :
     Option (Checked r s sites) := do
   let live := r.reached sites
-  if shape : live.methods ≠ [] ∧ live.entries.length = sites.length then
+  if reached : live.methods ≠ [] then
     let layout ← checkLayout r
-    let entries := live.entries.zip (DefinitionChain.ordered sites)
-    let read := reader s.declarations
-    let bodies ← each entries (fun e => body s read e.1 e.2)
-    let others ← each (r.omitted sites) (sourceEntry r read)
-    match parsed : program s with
-    | none => failure
-    | some caller =>
-      if selected : live.catalog.any (fun c => ClassDispatch.check c 0 caller.term) then
-        if valid : Index.verify s.globals s.goal caller.term then
-          return ⟨layout.down,caller,parsed,valid,(layout.down.check_iff unpack sites).mp selected,
-            shape.1,shape.2,bodies.down,others.down⟩
+    let verified ← verifyEntries r.header s sites live.entries (r.omitted sites) live.catalog
+    return ⟨layout.down,verified.caller,verified.read,verified.verified,
+      (layout.down.check_iff unpack sites).mp verified.selected,
+      reached,verified.count,verified.bodies,verified.others⟩
   failure
 
 -- This proof-relevant result keeps the registration and the Program
