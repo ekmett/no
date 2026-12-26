@@ -9,12 +9,44 @@ import gold
 
 
 class Gold(unittest.TestCase):
-    def measure(self, *, compare=True, batch=False, refuse=False, refuse_padded=False):
+    def measure(self, *, compare=True, batch=False, refuse=False, refuse_padded=False,
+                spine=False, mismatch=False):
         self.calls = []
-        record = b"$values 7 24 625 49 576 625\n"
+        record = b"$values 1 0\n" if spine else b"$values 7 24 625 49 576 625\n"
         plan = b"NO-NAT-1 256\nv\nv\n"
 
+        source = gold.ROOT / "examples/dispenser.lno"
+        term = b"inspect = x => afterFeed x\n"
+        issued, verified = [], []
+        prover_inputs = set()
+
         def run(args, tool, *cmd):
+            if tool in ("lf", "check"):
+                if cmd[0] == "--link-spine":
+                    self.assertEqual(cmd[1], source)
+                    self.assertEqual([p.read_bytes() for p in cmd[2:]], [plan, record, b"graph"])
+                    return
+                self.assertEqual(cmd[-1], source)
+                if cmd[0] == "--spine-plan":
+                    return plan
+                if cmd[0] == "--spine-proof":
+                    self.assertEqual(cmd[1].read_bytes(), record)
+                    return term
+                if cmd[0] == "--compile-proof":
+                    self.assertEqual(cmd[1].read_bytes(), term)
+                    return b"graph"
+                self.assertEqual(cmd[0], "--spine-values")
+                if len(cmd) == 3:
+                    self.assertEqual(cmd[1].read_bytes(), b"graph")
+                    if mismatch:
+                        return b"$values 0 1\n"
+                return record
+            if tool == "source":
+                action, mode, original, proof = cmd
+                self.assertEqual((action, original), ("--verify-gold-spine", source))
+                self.assertFalse(any(p.exists() for p in prover_inputs))
+                verified.append((mode, proof.read_bytes()))
+                return b"accepted"
             if tool == "no":
                 return {"--air": plan, "--air-witness": record}.get(cmd[0], b"triple 7 24 25")
             action, mode, public, *files = cmd
@@ -27,9 +59,12 @@ class Gold(unittest.TestCase):
                 self.assertEqual(files[0].read_bytes(), record)
                 self.assertFalse(proof.exists())
                 magic = b"NO-GOLD-EXPERIMENT-" + (b"1" if mode == "plain" else b"3")
-                packet = magic + tool.encode()
+                packet = magic + str(len(issued)).encode() + tool.encode()
                 if batch and mode == "plain":
                     packet = (len(packet).to_bytes(4, "little") + packet) * 2
+                if spine and tool == "rust":
+                    prover_inputs.update((public, files[0]))
+                    issued.append((mode, packet))
                 proof.write_bytes(packet)
                 return
             self.assertEqual(action, "--verify-gold" if tool == "lean" else "verify")
@@ -43,7 +78,13 @@ class Gold(unittest.TestCase):
                                projection=False, warmups=1, samples=1)
         with TemporaryDirectory() as tmp, patch.object(gold, "run", run), \
                 patch.object(gold, "phase", wraps=gold.phase) as phase:
-            result = gold.measure(args, "triangle", *gold.cases()["triangle"], Path(tmp))
+            if spine:
+                args.lean, args.check = "lf", "check"
+                result = gold.measure(args, "dispenser", 256, source, Path(tmp), spine="source")
+                self.assertEqual(result["term"], term.decode().strip())
+                self.assertCountEqual(verified, issued)
+            else:
+                result = gold.measure(args, "triangle", *gold.cases()["triangle"], Path(tmp))
             timed = [c.args[3] for c in phase.call_args_list if c.args[2] == "verify"]
             self.assertEqual(timed, [r for _, p, r in self.calls if r == p])
             self.assertEqual(len(result["samples"]), 1)
@@ -75,6 +116,17 @@ class Gold(unittest.TestCase):
                 self.assertTrue(plan.endswith(f"k {total}\neq {len(words)-1} {len(words)}\n".encode()))
                 bits = total.bit_length() - (0 if fresh else 1)
                 self.assertTrue(8 < bits <= 16)
+
+    def test_spine_checks_each_rust_proof_from_source(self):
+        for compare in (False, True):
+            with self.subTest(compare=compare):
+                self.measure(spine=True, compare=compare)
+                self.assertCountEqual([m for m, p, r in self.calls if p == r == "rust"],
+                                      ["plain", "padded"] * 2)
+
+    def test_spine_rejects_different_caller_assignment(self):
+        with self.assertRaises(ValueError):
+            self.measure(spine=True, mismatch=True)
 
     def test_default(self):
         row = self.measure(compare=False)

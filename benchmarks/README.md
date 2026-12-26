@@ -174,6 +174,36 @@ the checkout revision and toolchain versions when comparing builds.
 `--projection` can be combined with this option. Its `--lean` argument
 still names the separate `no-lean` plan checker.
 
+### Measure solutions of application sources
+
+Build [no-lean](../formal/README.md) and
+[no-lean-projection](../proof/lean/README.md) first. From the checkout root run
+
+```sh
+python3 benchmarks/gold.py --spine --json /tmp/no-spine.json
+```
+
+This opt-in suite reads `winch.lno`, `dispenser.lno`, `relays.lno` and
+`purchase.no` in place. Select a subset with e.g. `--case winch`.
+`--lean`, `--check` and `--gold` select existing `no-lean`, `no-check`
+and `no-gold` binaries. Use `--spine PATH` to select the source verifier.
+Add `--lean-gold` to compare both provers on the same plan and assignment.
+
+Each column measures a fresh process including startup. Plan runs
+`--spine-plan SOURCE`. Solve runs `--spine-values SOURCE` and already
+includes planning. Readback is untimed. The driver displays the caller
+from that record, compiles it with `no-check`, checks `--link-spine`
+and requires the graph to reproduce the exact assignment.
+
+`plan-ver` checks the arithmetic proof against the plan. For every Rust
+proof, `src-ver` times Lean's `--verify-gold-spine` with just the original
+source and that same proof file. Its verdict concerns existence under the
+experimental assumptions. It leaves the particular caller open.
+JSON includes the verdict, caller, raw timings and SHA-256 hashes.
+A failure stops the run with the command and diagnostic. Unsupported
+display, plan refusal and failed proof sampling do not establish
+uninhabitability. Use public examples only. Proofs can disclose data.
+
 ### Cost of fixing public arguments
 
 Run [disclosure.py](disclosure.py) on POSIX to compare each original

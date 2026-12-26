@@ -223,7 +223,20 @@ def gold_command(args, lean, action, mode, *files):
     return args.gold, action, mode, *files
 
 
-def measure(args, name, bits, source, work):
+def readback(args, source, plan, record):
+    """Elaborate the displayed caller independently and link it to this exact record."""
+    with TemporaryDirectory(dir=plan.parent) as tmp:
+        values, term, graph = (Path(tmp) / f for f in ("values", "term", "graph"))
+        values.write_bytes(record)
+        term.write_bytes(run(args, args.lean, "--spine-proof", values, source))
+        graph.write_bytes(run(args, args.check, "--compile-proof", term, source))
+        run(args, args.lean, "--link-spine", source, plan, values, graph)
+        if run(args, args.lean, "--spine-values", graph, source) != record:
+            raise ValueError(f"{source}: caller produced a different assignment")
+        return dict(term=term.read_text().strip(), graph_sha256=sha256(graph.read_bytes()).hexdigest())
+
+
+def measure(args, name, bits, source, work, *, spine=None):
     if isinstance(source, int):
         description = f"reviewer overtime, {source} workers, generated scalar encoding"
         path = work / "appointments.no"
@@ -238,16 +251,22 @@ def measure(args, name, bits, source, work):
     modes = GOLD_ROWS if args.lean_gold else ("plain", "padded")
     for i in range(args.warmups + args.samples):
         row = {}
-        answer = phase(args, row, "solve", args.no, path)
-        public = phase(args, row, "plan", args.no, "--air", str(bits), path)
-        record = phase(args, row, "witness", args.no, "--air-witness", str(bits), path)
-        check(name, answer, record)
+        if spine:
+            public = phase(args, row, "plan", args.lean, "--spine-plan", path)
+            record = phase(args, row, "witness", args.lean, "--spine-values", path)
+        else:
+            answer = phase(args, row, "solve", args.no, path)
+            public = phase(args, row, "plan", args.no, "--air", str(bits), path)
+            record = phase(args, row, "witness", args.no, "--air-witness", str(bits), path)
+            check(name, answer, record)
         if not i:
             plan.write_bytes(public)
             expected = record
             if not public.startswith(f"NO-NAT-1 {bits}\n".encode()):
                 raise ValueError(f"{name}: wrong plan width")
             shape = Counter(line.split()[0] for line in public.decode().splitlines()[1:])
+            if spine:
+                caller = readback(args, path, plan, record)
             if args.projection:
                 expanded = lower(args, plan, values, record, ring)
                 # Comparison-only plans support exact replay but have no FRI rows.
@@ -277,6 +296,14 @@ def measure(args, name, bits, source, work):
             values.unlink()
             phase(args, timings, "verify", *gold_command(args, lean, "verify", mode, plan, output))
             data = output.read_bytes()
+            if spine:
+                timings["proof_sha256"] = sha256(data).hexdigest()
+                if not lean:
+                    plan.unlink()
+                    verdict = phase(args, timings, "source_verify", spine,
+                                    "--verify-gold-spine", mode, path, output)
+                    timings["source_verdict"] = verdict.decode().strip()
+                    plan.write_bytes(public)
             if args.lean_gold:
                 checks.append((not lean, mode, output))
             else:
@@ -300,6 +327,8 @@ def measure(args, name, bits, source, work):
                   plan_sha256=sha256(public).hexdigest(), plan_bytes=len(public),
                   witness_sha256=sha256(record).hexdigest(), witness_bytes=len(record),
                   bits=bits, instructions=shape, packets=counts["plain"], samples=samples)
+    if spine:
+        result.update(caller)
     if args.projection:
         result["ring"] = dict(plan_sha256=sha256(ring.read_bytes()).hexdigest(),
                               plan_bytes=ring.stat().st_size, witness_bytes=len(expanded),
@@ -329,8 +358,10 @@ def display(name, result):
     runs = result["samples"]
     shape = result["instructions"]
     wires = shape["k"] + shape["v"]
-    common = " ".join(f"{median(s[k] for s in runs):9.3f}" for k in
-                      ("solve_ms", "plan_ms", "witness_ms"))
+    if "term" in result:
+        print(f"{name}: {result['term']}")
+    common = " ".join(f"{median(s[k] for s in runs):9.3f}"
+                      for k in ("solve_ms", "plan_ms", "witness_ms") if k in runs[0])
     width = 11 if "lean-plain" in runs[0] else 6
     for mode in GOLD_ROWS:
         if mode not in runs[0]:
@@ -338,8 +369,12 @@ def display(name, result):
         timings = [s[mode] for s in runs]
         prove, verify, size = (median(t[k] for t in timings)
                                for k in ("prove_ms", "verify_ms", "proof_bytes"))
+        source = ""
+        if "term" in result:
+            source = (f" {median(t['source_verify_ms'] for t in timings):9.3f}"
+                      if "source_verify_ms" in timings[0] else "         -")
         print(f"{name:12} {mode:{width}} {result['bits']:4} {wires:5} {shape.total()-wires:5} "
-              f"{timings[0]['packets']:7} {common} {prove:9.3f} {verify:9.3f} {size:>10}")
+              f"{timings[0]['packets']:7} {common} {prove:9.3f} {verify:9.3f}{source} {size:>10}")
 
 
 def binary(path, name, project, *flags):
@@ -357,20 +392,31 @@ def main():
     parser.add_argument("--lean-gold", nargs="?", type=Path, metavar="PATH",
                         const=ROOT / "proof/lean/.lake/build/bin/no-lean-projection",
                         help="compare Rust with the compiled Lean Gold prover and verifier")
-    parser.add_argument("--projection", action="store_true",
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--spine", nargs="?", type=Path, metavar="READER",
+                       const=ROOT / "proof/lean/.lake/build/bin/no-lean-projection",
+                       help="solve LF applications and verify Rust proofs from source in Lean")
+    parser.add_argument("--check", type=Path, help="existing no-check executable for --spine")
+    group.add_argument("--projection", action="store_true",
                         help="compare disclosed exact replay and linked FRI checks")
-    parser.add_argument("--lean", type=Path, help="no-lean executable for --projection")
+    parser.add_argument("--lean", type=Path, help="no-lean executable for --projection or --spine")
     parser.add_argument("--replay", type=Path, help="existing no-replay executable for --projection")
     parser.add_argument("--samples", type=int, default=5)
     parser.add_argument("--warmups", type=int, default=1)
     parser.add_argument("--cpu", type=int, help="pin all timed processes to one CPU on Linux")
     parser.add_argument("--timeout", type=float,
                         help="seconds per command (30 by default, 300 with --lean-gold)")
-    catalog = cases()
-    parser.add_argument("--case", choices=catalog, action="append",
+    applications = {Path(file).stem: (256, ROOT / "examples" / file)
+                    for file in ("winch.lno", "dispenser.lno", "relays.lno", "purchase.no")}
+    parser.add_argument("--case", choices=cases() | applications, action="append",
                         help="run this case only (repeat to select several)")
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
+    catalog = applications if args.spine else cases()
+    if any(name not in catalog for name in args.case or []):
+        parser.error("use --spine for application cases only")
+    if (args.replay and not args.projection) or (args.check and not args.spine):
+        parser.error("--replay requires --projection and --check requires --spine")
     if args.timeout is None:
         args.timeout = 300 if args.lean_gold else 30
     if args.lean_gold:
@@ -387,28 +433,46 @@ def main():
             parser.error("choose an available CPU")
     elif args.cpu is not None:
         parser.error("--cpu requires CPU affinity support")
-    if args.projection:
-        if os.name != "posix":
-            parser.error("--projection needs POSIX child CPU accounting")
+    if args.projection and os.name != "posix":
+        parser.error("--projection needs POSIX child CPU accounting")
+    if args.projection or args.spine:
         args.lean = (args.lean or ROOT / "formal/.lake/build/bin/no-lean").resolve()
         if not args.lean.is_file():
             parser.error("supply --lean or run (cd formal && lake build no-lean)")
+    elif args.lean:
+        parser.error("--lean requires --projection or --spine")
+    if args.projection:
         args.replay = binary(args.replay, "no-replay", ROOT / "proof")
-    elif args.lean or args.replay:
-        parser.error("--lean and --replay require --projection")
-    args.no = binary(args.no, "no", ROOT)
+    if args.spine:
+        if args.no:
+            parser.error("--spine uses --check instead of --no")
+        args.spine = args.spine.resolve(strict=True)
+        args.check = binary(args.check, "no-check", ROOT)
+        tools = dict(lean=args.lean, check=args.check, spine=args.spine)
+    else:
+        args.no = binary(args.no, "no", ROOT)
+        tools = dict(no=args.no)
     args.gold = binary(args.gold, "no-gold", ROOT / "proof", "--features", "experimental-gold")
     report = dict(version=1, host=platform.platform(), config=vars(args).copy(), cases={},
                   clock="perf_counter_ns", order="alternate plain and padded by round",
                   sha256={k: sha256(p.read_bytes()).hexdigest()
-                          for k, p in (("no", args.no), ("gold", args.gold))})
+                          for k, p in dict(tools, gold=args.gold).items()})
+    if not args.spine:
+        for option in ("spine", "check"):
+            del report["config"][option]
     if args.lean_gold:
         print("plain/padded use Rust. lean-* uses Lean. Both readers check each proof.")
-        print("Only the producing tool's reader is timed.")
+        print("Plan timings use the producing tool's reader." if args.spine else
+              "Only the producing tool's reader is timed.")
         report["sha256"]["lean_gold"] = sha256(args.lean_gold.read_bytes()).hexdigest()
     else:
         del report["config"]["lean_gold"]
-    if args.projection:
+    if args.spine:
+        print("Median wall ms including startup. Solve includes planning. Source checks the Rust file in Lean.")
+        width = 11 if args.lean_gold else 6
+        print(f"case         {'mode':{width}} bits wires gates packets      plan     solve"
+              "     prove  plan-ver   src-ver      bytes")
+    elif args.projection:
         os.environ["NO_JOBS"] = "1"
         report.update(version=3, cpu_clock="RUSAGE_CHILDREN user + system", no_jobs=1,
                       order="disclosed baselines, plain, padded then reverse on alternate rounds")
@@ -431,9 +495,12 @@ def main():
         base = "disclosed baselines, " if args.projection else ""
         report.update(version=4, order=base + ", ".join(GOLD_ROWS) + " then reverse on alternate rounds",
                       cross_checks="other Gold reader, untimed after each round")
+    if args.spine:
+        report.update(version=5, no_jobs=os.getenv("NO_JOBS"),
+                      source_check="Lean --verify-gold-spine after each Rust plan verification")
     with pinned(None if args.cpu is None else {args.cpu}), TemporaryDirectory() as tmp:
         for name in dict.fromkeys(args.case or catalog):
-            result = measure(args, name, *catalog[name], Path(tmp))
+            result = measure(args, name, *catalog[name], Path(tmp), spine=args.spine)
             report["cases"][name] = result
             display(name, result)
     if args.json:
