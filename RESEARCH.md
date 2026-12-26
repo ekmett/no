@@ -343,9 +343,18 @@ consistency argument.
 
 **Exit test.** In a specified empty signature derive that closed inhabitants
 of `void` are impossible and show that successful checking implies the
-declarative judgment. The [bounded generator](tests/consistency.py) searches
-for counterexamples while these proofs are open. Adding contradictory
-postulates changes the signature and makes the claim false.
+declarative judgment. The [relative LF checker](formal/LFRelativeSound.lean)
+derives typing for every accepted graph. With only its builtins and no
+user declarations, it [rejects every proof](formal/LFRelativeAbsence.lean)
+of `void` or its expansion. Contradictory postulates change the signature
+and invalidate this exclusion.
+
+For `--verify-closed`, [acceptance after loading](formal/ClosedDispatchSound.lean)
+gives an [indexed derivation](formal/IndexedDerivation.lean) for the caller
+and [excludes the expanded empty type](formal/ClosedDerivation.lean) from
+its goal and globals. In a refinement this caller is the packaged action.
+A corresponding theorem for the full Rust kernel remains open. The
+[bounded generator](tests/consistency.py) searches for counterexamples.
 
 [The Twelf target](TWELF.md) extends these obligations to open
 derivations. A mode states which arguments a relation must produce.

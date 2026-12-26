@@ -1,8 +1,6 @@
 import Applications
-import ModuleClosed
-import ModuleClassClosed
+import ClosedDispatch
 import ModuleClassPlan
-import RefineClosed
 import RefineSource
 import ModuleDeclarations
 import ModuleFrameRound
@@ -48,13 +46,6 @@ private theorem routed_iff {snap src a} : routed snap src a = true ↔ Route sna
 
 def size (snap : Snapshot) := (Compare.publicWords (ModuleFrame.frame snap)).length
 
--- Only module tokens select the class route. Comments and literate
--- prose have already passed through the shared source reader.
-def usesClasses (src : EventText.ModuleSource.Source) : Bool :=
-  let marked := fun (u : EventText.ModuleSource.Unit) =>
-    u.tokens.any fun token => token == "%class" || token == "%instance"
-  marked src.entry || src.files.any marked
-
 structure Ordinary (snap : Snapshot) (src : EventText.ModuleSource.Source) where
   selected : usesClasses src = false
   assembly : EventText.ModuleAssembly.Assembly
@@ -78,11 +69,6 @@ private def ordinary (snap : Snapshot) (src : EventText.ModuleSource.Source)
 def ClassRoute (snap : Snapshot) (src : EventText.ModuleSource.Source) : Prop :=
   src.entry.imports ≠ [] ∨ (snap.files = [] ∧
     Applications.headerAt snap.entry.path snap.entry.text = none)
-
--- The refinement reader cannot fall back to a weaker goal if the
--- request is malformed. Only original source tokens select the route.
-def usesRefinement (src : EventText.ModuleSource.Source) : Bool :=
-  src.entry.tokens.head? == some "%use"
 
 structure ClassScope (snap : Snapshot) (src : EventText.ModuleSource.Source) where
   selected : usesClasses src = true

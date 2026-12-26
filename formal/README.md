@@ -1179,6 +1179,25 @@ term share [32,768 × 256 work units](LFRelativeBounds.lean) for
 traversals, comparisons and copying. This budget is independent of
 Rust's `--steps`. Exceeding it leaves the judgment open.
 
+#### When no relative proof can check
+
+With no user declarations, [`no_closed_void`](LFRelativeAbsence.lean)
+rules out every raw term at `void` or its expansion `(0 a : type. a)`.
+The same conclusion holds when the signature declares only sorts and
+families. The [graph and file results](LFRelativeAbsence.lean) use the
+ordinary checker, without a model or the additional test below.
+
+More generally, mark any set of user families as empty at every index.
+Each declaration must end in `type`, `nat`, `int` or an unmarked user
+family, or require an argument of a marked family or the empty type.
+Under that condition every marked family and both forms of `void`
+are uninhabited in this checker.
+With only `f : a -o b`, `g : b -o a` and `deny : a -o void` over sorts
+`a` and `b`, marking both sorts works. No finite derivation supplies
+the first input to the cycle. Adding `seed : a` invalidates the mark,
+and `deny seed` proves `void`. This criterion is sufficient for the
+relative fragment. It makes no general consistency claim about Rust LF.
+
 #### What follows in a model
 
 [LFRelative.relative](LFRelativeMeaning.lean) proves that if
@@ -2002,6 +2021,31 @@ strict prefix as before. Every definition the graph references still
 needs a matching `def` row. Arbitrary postulates and the trusted
 quotient primitives remain outside this check. For sibling imports,
 see [closed proofs across modules](../LF.md#checking-a-closed-proof-across-modules).
+
+#### What closed acceptance proves
+
+[ClosedDispatch.sound](ClosedDispatchSound.lean) starts with the code
+or module snapshot and graph text loaded by `--verify-closed`. It
+recovers the selected reader’s certificate and a
+[ClosedJudgment](ClosedDerivation.lean) for the same annotated caller.
+The theorem leaves file I/O and Rust elaboration outside its scope.
+
+[IndexEvents.Derives](IndexedDerivation.lean) types graph nodes under
+mixed binders. `derives_iff` relates these rules to graph readback and
+`Index.check`. With scope bounds and an empty linear residual,
+`judgment_iff` gives the corresponding equivalence for `Index.verify`.
+Each ordinary definition and class entry has this judgment at its own
+node in the prefix before its slot, including bodies omitted from the
+submitted graph.
+
+`ClosedJudgment.consistent` excludes both indexed and embedded Core
+representations of the empty type and unseeded data heads from the
+normalized goal and globals. `no_empty_form` excludes the expansion of
+`void` with either binder visibility from the target, object declarations
+and generated projections. For a class refinement the indexed judgment
+covers the action. [TypedGraph](RefinementTyping.lean) gives LF formation
+and inhabitation for the package at the final `bind`, and
+[RefineClosed.checked](RefineClosed.lean) proves the observations.
 
 ### Checking anonymous class evidence
 

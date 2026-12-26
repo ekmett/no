@@ -55,9 +55,13 @@ first : flag = high
 relay : flag = first
 %synth use : flag
 """
-    source.write_text(chain)
-    proof.write_text("use = relay\n")
-    graph.write_bytes(subprocess.check_output([no, "--compile-proof", proof, source], timeout=10))
+
+    def emit(code, body):
+        source.write_text(code)
+        proof.write_text("use = " + body + "\n")
+        return subprocess.check_output([no, "--compile-proof", proof, source], timeout=10)
+
+    graph.write_bytes(emit(chain, "relay"))
 
     def verify(path, good):
         result = subprocess.run([lean, "--verify-closed", path, graph],
@@ -75,6 +79,56 @@ relay : flag = first
     # An unused object assumption is absent from the dependency graph.
     source.write_text(chain.replace("first :", "unused : flag\nfirst :"))
     verify(source, False)
+
+    # A reached definition commits to its written index expression.
+    # An omitted one still has to check against the earlier declarations.
+    indexed = """%data packet : nat -> type where
+  seal : packet 14
+carry : {0 i : nat} -> packet i -o packet i = i seal => seal
+transfer : packet 14 = carry {mul 2 7} seal
+spare : packet 14 = carry {add 6 8} seal
+copy : nat -o nat = add => add
+%synth use : packet 14 & nat
+"""
+
+    body = "<transfer, copy 7>"
+    original = emit(indexed, body)
+    assert b"def transfer " in original and b"def spare " not in original
+    graph.write_bytes(original)
+    verify(source, True)
+    # The local argument called add shadows the arithmetic primitive.
+    for old, new in [("add => add", "x => x"), ("add 6 8", "mul 2 7")]:
+        assert emit(indexed.replace(old, new), body) == original
+        verify(source, True)
+    source.write_text(indexed.replace("add 6 8", "add 7 8"))
+    verify(source, False)
+    changed = emit(indexed.replace("mul 2 7", "add 6 8"), body)
+    assert changed != original
+    verify(source, False)
+    graph.write_bytes(changed)
+    verify(source, True)
+
+    # Both spellings of the empty type admit a relative proof from
+    # an assumption. Neither can justify a closed inhabitant.
+    def relative_only(text, term):
+        dag = emit(text, term)
+        graph.write_bytes(dag)
+        subprocess.run([lean, "--verify-relative", source, graph], check=True,
+                       capture_output=True, timeout=10)
+        verify(source, False)
+        return dag
+
+    for empty in ["void", "(0 a : type) -> a"]:
+        relative_only(f"ghost : {empty}\n%synth use : {empty}\n", "ghost")
+
+    # An implicit empty assumption can be absent from the graph and
+    # still prevent the signature from qualifying as closed.
+    literal = "%synth use : nat\n"
+    good = emit(literal, "7")
+    graph.write_bytes(good)
+    verify(source, True)
+    omitted = relative_only("ghost : {0 a : type} -> a\n" + literal, "7")
+    assert omitted == good
 
 
 with tempfile.TemporaryDirectory() as tmp:

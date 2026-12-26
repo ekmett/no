@@ -68,6 +68,19 @@ with tempfile.TemporaryDirectory() as tmp:
     both = compile_graph(program, term)
     verify(program, both, literate=True)
 
+    # The class accessor and the identity on the expanded empty type
+    # share an additive pair. Shadowing a primitive here only renames
+    # the type parameter. Referring to the primitive changes the type.
+    def paired(ty):
+        text = data + methods + instance + f"%synth use : color & (({ty}) -o ({ty}))\n"
+        return text, compile_graph(text, "<step start, x => x>")
+
+    symbolic, paired_empty = paired("(0 void : type) -> void")
+    assert paired("(0 nat : type) -> nat")[1] == paired_empty
+    constant, paired_nat = paired("(0 a : type) -> nat")
+    verify(constant, paired_empty, accept=False)
+    verify(symbolic, paired_nat, accept=False)
+
     # Equations match by name. Class order determines which projection is which.
     reversed_body = "%instance action color where\n  step = c => c\n  start = red\n"
     assert compile_graph(data + methods + reversed_body + goal, term) == both

@@ -2357,14 +2357,21 @@ optional lambda prefix. Supply hidden arguments explicitly in braces.
 Changing `high` to `low` in `first` invalidates this graph even though
 both have type `flag`. An unused object postulate also prevents acceptance.
 
-The [Lean reader](formal/DefinitionCheck.lean) applies `Index.verify`
-to the caller and checks each body against the earlier declarations.
-[DefinitionChain.checked](formal/DefinitionChain.lean) gives empty
-final resource usage and establishes the normalized goal in Lean’s
-[indexed model](formal/CaseModel.lean) for every interpretation of
-the remaining type and family symbols. The model interprets positive
-data families by least fixed points. The judgment covers the fragment
-decoded by these Lean readers.
+After Lean loads the source and graph, the
+[closed checker](formal/README.md#what-closed-acceptance-proves)
+derives the caller’s type with no linear resources left over.
+This also holds for modules and classes. For a
+[class refinement](#refinement-and-behavioral-quotients) the caller is
+the packaged function. Lean checks the whole package and the function’s
+behavior on each requested input.
+
+The [indexed model](formal/CaseModel.lean) interprets positive data
+families by least fixed points. The caller’s normalized goal holds
+for every interpretation of the remaining type and family symbols.
+In particular, `(0 a : type) -> a` cannot be the goal or the type of a
+declared object. The closed reader does not accept the global spelling
+`void` or user-defined type aliases. It checks each object definition,
+including `relay : flag = first`, against the earlier declarations.
 
 ### Checking a closed proof across modules
 

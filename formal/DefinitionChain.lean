@@ -150,9 +150,9 @@ theorem definition (mem : d ∈ c.defs) :
   · exact ⟨_,_,⟨b.toDefinition⟩⟩
   exact ⟨_,_,⟨b.checked⟩⟩
 
-theorem meaning (v R ρ δ μ) :
-    Meaning c.header v R ρ c.state.goal δ μ := by
-  apply (Index.verifiedIn c.verified).1
+theorem valid (v R ρ δ μ) :
+    Index.Valid (atoms (interpretation c.header v R)) (families (interpretation c.header v R))
+      ρ c.state.globals δ μ := by
   apply valid_with_bodies c.profile
   intro j a sourceSlot slot external
   have lower : c.header.objects.length - c.defs.length ≤ j :=
@@ -167,6 +167,10 @@ theorem meaning (v R ρ δ μ) :
     simp [Statement.globals,b.declared]))
   subst a
   exact .inl ⟨_,b.verified⟩
+
+theorem meaning (v R ρ δ μ) :
+    Meaning c.header v R ρ c.state.goal δ μ :=
+  (Index.verifiedIn c.verified).1 _ _ _ _ _ (c.valid v R ρ δ μ)
 
 theorem not_blocked : blocked c.header c.state.goal = false :=
   Bool.eq_false_iff.mpr fun bad => no_blocked bad
@@ -226,6 +230,7 @@ theorem reject_void : check source dag ≠ some (.allTy (.tvar 0)) := by
 #print axioms HeaderCertificate.reached
 #print axioms HeaderCertificate.registeredBody
 #print axioms HeaderCertificate.definition
+#print axioms HeaderCertificate.valid
 #print axioms checkedHeader
 #print axioms certificate
 #print axioms Certificate.declared

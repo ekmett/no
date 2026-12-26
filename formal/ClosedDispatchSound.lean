@@ -1,0 +1,75 @@
+import ClosedDispatch
+import ClosedDerivation
+import ModuleClosedSound
+import ModuleClassClosedSound
+import RefinementTyping
+
+namespace No.EventText.ClosedDispatch
+set_option autoImplicit false
+open IndexEvents (Statement Program ClosedJudgment)
+
+-- Keep the graph and the loader result fixed while exposing the same
+-- annotated program in each certificate. For refinement the indexed
+-- program is the action. TypedGraph types its enclosing LF package.
+inductive Accepted (input : Input) (dag : String) :
+    Header → (s : Statement) → Program s → Prop where
+  | definitions {code : String} (route : select input = .file code)
+      (c : DefinitionChain.Certificate code dag) :
+      Accepted input dag c.header c.state c.caller
+  | classes {code : String} (route : select input = .file code)
+      (prior : DefinitionChain.check code dag = none) (c : Classes.Certificate code dag) :
+      Accepted input dag c.registration.header c.verified.state c.verified.checked.caller
+  | moduleDefinitions {src : ModuleSource.Source} {a : ModuleAssembly.Assembly}
+      {body : Explicit.Raw} (route : select input = .definitions src)
+      (built : ModuleAssembly.assemble src = some a) (c : DefinitionChain.HeaderCertificate dag)
+      (header : c.header = a.header) (defs : c.defs = a.defs)
+      (expanded : c.state.graph.expand 256 c.state.graph.root = some body)
+      (scope : ModuleClosed.Scoped a c.state.graph body) :
+      Accepted input dag c.header c.state c.caller
+  | moduleClasses {src : ModuleSource.Source} {a : ModuleClassAssembly.Assembly}
+      {body : Explicit.Raw} (route : select input = .classes src)
+      (built : ModuleClassAssembly.assemble src = some a) (c : Classes.ProbeCertificate dag)
+      (probe : c.input = a.probe) (expanded : c.graph.expand 256 c.graph.root = some body)
+      (scope : ModuleClassClosed.Scoped a c.registration c.graph c.sites body) :
+      Accepted input dag c.registration.header c.verified.state c.verified.checked.caller
+  | refinement {src : ModuleSource.Source} (route : select input = .refinement src)
+      (q : RefineSource.Request src) (c : ModuleClassDeclarations.Certificate q.assembly.probe)
+      (r : RefineClosed.Reading q c) (parsed : RefineSource.read src = some q)
+      (prepared : ModuleClassDeclarations.prepare q.assembly.probe = some c)
+      (valid : r.Valid dag) (action : RefineClosed.Witness q c r.view.checked.caller.term)
+      (package : RefineClosed.TypedGraph q c dag r.graph r.sites r.body)
+      (observations : Foundation.Samples.Realizes q.keys (Classes.foundationKeys c.registration)
+        (ClassEvaluation.environment c.registration) q.data.family.id r.body) :
+      Accepted input dag c.registration.header r.view.state r.view.checked.caller
+
+-- This starts at the pure boundary reached by --verify-closed, after
+-- code extraction or module assembly and the bounded graph read.
+theorem sound {input : Input} {dag : String} (ok : check input dag = true) :
+    ∃ h s p, Accepted input dag h s p ∧ ClosedJudgment h s p := by
+  unfold check at ok
+  cases route : select input <;> rw [route] at ok
+  case reject => contradiction
+  case file code =>
+    cases prior : DefinitionChain.check code dag with
+    | some t =>
+      obtain ⟨c,_⟩ := DefinitionChain.certificate prior
+      exact ⟨_,_,_,.definitions route c,c.toHeaderCertificate.judgment⟩
+    | none =>
+      have hit : (Classes.check code dag).isSome := by simpa [Closed.check,prior] using ok
+      obtain ⟨_,pass⟩ := Option.isSome_iff_exists.mp hit
+      obtain ⟨c,_⟩ := Classes.certificate pass
+      exact ⟨_,_,_,.classes route prior c,c.verified.judgment⟩
+  case definitions =>
+    obtain ⟨_,c,_,built,header,defs,expanded,scope,_⟩ := ModuleClosed.checked ok
+    exact ⟨_,_,_,.moduleDefinitions route built c header defs expanded scope,c.judgment⟩
+  case classes =>
+    obtain ⟨_,built,_,pass⟩ := ModuleClassClosed.check_iff.mp ok
+    obtain ⟨c,_,probe,_,expanded,scope,_⟩ := ModuleClassClosed.verified pass
+    exact ⟨_,_,_,.moduleClasses route built c probe expanded scope,c.verified.judgment⟩
+  case refinement =>
+    obtain ⟨q,c,r,parsed,prepared,valid,_,action,_,_,_,obs⟩ := RefineClosed.checked ok
+    exact ⟨_,_,_,.refinement route q c r parsed prepared valid action
+      (RefineClosed.Reading.typing valid action) obs,r.view.judgment⟩
+
+#print axioms sound
+end No.EventText.ClosedDispatch

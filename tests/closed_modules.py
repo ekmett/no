@@ -368,4 +368,27 @@ twice : {0 a : type, w d : action a}. a -o a = a d x => step (step x)
     entry.write_text(bird("%import signals\n%open signals\n%synth use : color\n"))
     assert compile_graph("twice start") == bundled
 
+    # The same imported method can be an ordinary caller or the
+    # payload of a refinement. The source fixes which graph is required.
+    opened = "%import signals\n%open signals\n"
+    ordinary = opened + "%synth use : color -o color\n"
+    entry.write_text(bird(ordinary))
+    method = compile_graph("step")
+    checked = (opened + "%use foundation\n%synth use : refine (color -o color) "
+               "(f => eq color (f red) red & eq color (f blue) blue)\n")
+    entry.write_text(bird(checked))
+    replay(method, reject=True)
+    direct = compile_graph("b k => k step <p x => x, refl color blue>")
+    helper = compile_graph("b k => k twice <p x => x, refl color blue>")
+    entry.write_text(bird(ordinary))
+    replay(direct, reject=True)
+
+    # The identity instance makes either helper body satisfy both
+    # observations. Only the proof that references twice changes.
+    entry.write_text(bird(checked))
+    (root / "signals.no").write_text(data + methods.replace("step (step x)", "step x") + local)
+    replay(direct)
+    replay(helper, reject=True)
+    assert compile_graph("b k => k twice <p x => x, refl color blue>") != helper
+
 print("Closed sibling modules passed source replay, private dependency and scope checks")
