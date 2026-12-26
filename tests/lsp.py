@@ -277,6 +277,81 @@ def local_bindings():
     close(10)
 
 
+def classes():
+    global uri, td
+    previous = uri, td
+    base = ("color : type\nred : color\nblue : color\nflip : color -o color\n"
+            "%class action a where\n  start : a\n  step : a -o a\n"
+            "%instance action color where\n  start = red\n  step step = flip step")
+    live = (base + "\ncurrent : color = step start\n"
+            "expected : color -> type\ngiven : expected red\nchecked : expected start = given")
+    for bird in (False, True):
+        uri = "file:///private/action." + ("lno" if bird else "no")
+        td = {"uri": uri}
+        def code(s):
+            if not bird:
+                return s
+            return "start in prose 🦀\n\n" + "\n".join("> " + row for row in s.splitlines())
+
+        def point(line, col):
+            return pos(line + 2*bird, col + 2*bird)
+
+        def where(line, a, b):
+            return {"start": point(line, a), "end": point(line, b)}
+
+        assert open_doc(code(live)) == []
+        syms = doc("documentSymbol")
+        assert [(e["name"], e["kind"]) for e in syms[4:7]] == [
+            ("action", 5), ("start", 6), ("step", 6)]
+        assert [e["name"] for e in syms[7:]] == ["current", "expected", "given", "checked"]
+        assert doc("definition", position=point(7, 11)) == [{"uri": uri, "range": where(4,7,13)}]
+        assert doc("definition", position=point(9, 4))[0]["range"] == where(6,2,6)
+        assert doc("definition", position=point(9, 20))[0]["range"] == where(9,7,11)
+        assert doc("definition", position=point(6, 14))[0]["range"] == where(4,14,15)
+        assert doc("hover", position=point(5,10))["contents"]["value"] == "a : type"
+        assert doc("hover", position=point(8,3))["contents"]["value"] == "start : a"
+        assert doc("semanticTokens/range", range=where(6,2,6))["data"][-2:] == [4,1]
+        assert doc("semanticTokens/range", range=where(9,2,6))["data"][-2:] == [4,0]
+        methods = doc("completion", position=point(9,3))
+        assert {(m["label"], m["kind"]) for m in methods} == {("start",2),("step",2)}
+        labels = [item["label"] for item in doc("completion", position=point(10,0))]
+        assert set(labels) >= {"%class", "%instance", "action", "start", "step"}
+        assert not any(label.startswith("@") for label in labels)
+        assert len(doc("documentHighlight", position=point(9, 2))) == 3
+        edits, = doc("rename", position=point(9, 2), newName="advance")["documentChanges"]
+        assert [e["range"] for e in edits["edits"]] == [where(6,2,6),where(9,2,6),where(10,18,22)]
+        family, = doc("rename", position=point(7,12), newName="move")["documentChanges"]
+        assert [e["range"] for e in family["edits"]] == [where(4,7,13),where(7,10,16)]
+        carrier, = doc("rename", position=point(5,10), newName="t")["documentChanges"]
+        assert [e["range"] for e in carrier["edits"]] == [
+            where(4,14,15), where(5,10,11), where(6,9,10), where(6,14,15)]
+        request("textDocument/rename", {"textDocument":td, "position":point(9,3),
+                                       "newName":"flip"}, -32602)
+        # Changing only the selected dictionary must recheck the unchanged
+        # dependent declaration, including after an earlier failed check.
+        ds = change(2, [{"range": where(8,10,13), "text":"blue"}])
+        assert len(ds) == 1 and "type mismatch" in ds[0]["message"], ds
+        assert ds[0]["range"]["start"]["line"] == point(13,0)["line"]
+        assert "checked" not in {s["name"] for s in doc("documentSymbol")}
+        assert change(3, [{"range": where(8,10,14), "text":"red"}]) == []
+        assert doc("definition", position=point(10,19))[0]["range"] == where(6,2,6)
+        for v,(bad,message,site) in enumerate([
+                (base.replace("step : a", "start : a"), "duplicate LF name", where(6,2,7)),
+                (base.replace("start = red", "start = 3"), "type mismatch", where(8,2,7)),
+                (base.replace("  start = red\n", ""), "missing instance method", where(7,10,16)),
+                (base.replace("start = red", "red = red"), "unknown instance method", where(8,2,5)),
+                (base.replace("step step = flip step", "start = blue"), "duplicate instance method", where(9,2,7))], 4):
+            ds = replace(v, code(bad + "\nsuffix = 1"))
+            assert any(message in e["message"] and e["range"] == site for e in ds), (v,ds)
+            assert doc("documentSymbol")[-1]["name"] == "suffix"
+            if message == "unknown instance method":
+                assert doc("definition", position=point(8,3)) is None
+                assert doc("completion", position=point(8,3)) == methods
+        assert replace(v+1, code(live)) == []
+        close(v+1)
+    uri, td = previous
+
+
 def literate():
     global uri, td
     previous = uri, td
@@ -439,6 +514,7 @@ def run():
     layout()
     equations()
     public_bindings()
+    classes()
     local_bindings()
     literate()
     transpose=(examples/"transpose.no").read_text()
@@ -830,6 +906,58 @@ def run():
     assert message(client,4)==[]
     send("textDocument/didClose",{"textDocument":{"uri":lib}})
     assert message(lib,3)==[]
+    # A qualified class head owns the bare implementation labels. Names
+    # on the right of '=' still resolve in the implementing module.
+    book = "file:///private/project/lib.lno"
+    provider = ("Methods 🦀\n\n> %class action a where\n>   start : a\n>   step : a -o a")
+    opening(book, provider)
+    assert message(book, 1) == []
+    implementation = ("%import lib\ncolor : type\nstart : color\nstep : color -o color\n"
+                      "%instance lib::action color where\n  start = start\n  step x = step x\n"
+                      "use : color = lib::step lib::start")
+    opening(client, implementation)
+    assert message(client, 1) == []
+    assert at(client,"definition",5,4) == [{"uri":book,"range":span(3,4,9)}]
+    assert at(client,"definition",5,11) == [{"uri":client,"range":span(2,0,5)}]
+    assert at(client,"hover",4,15)["contents"]["value"] == "%class lib::action a"
+    assert at(client,"hover",6,4)["contents"]["value"] == "lib::step : a -o a"
+    assert {m["label"] for m in at(client,"completion",5,4)} == {"start","step"}
+    assert len(at(client,"references",6,4,context={"includeDeclaration":True})) == 3
+    assert edited(client,2,implementation+"\nmore = 3") == []
+    patches = at(client,"rename",6,4,newName="advance")["documentChanges"]
+    owner, = [p for p in patches if p["textDocument"]["uri"] == book]
+    caller, = [p for p in patches if p["textDocument"]["uri"] == client]
+    assert owner["edits"] == [{"range":span(4,4,8),"newText":"advance"}]
+    assert caller["edits"] == [{"range":span(6,2,6),"newText":"advance"},
+                               {"range":span(7,14,23),"newText":"lib::advance"}], caller
+    assert edited(book, 2, "New prose\n" + provider) == []
+    assert at(client,"definition",6,4) == [{"uri":book,"range":span(5,4,8)}]
+    send("textDocument/didClose",{"textDocument":{"uri":client}})
+    assert message(client,2) == []
+    send("textDocument/didClose",{"textDocument":{"uri":book}})
+    assert message(book,2) == []
+
+    # An instance-only import has no named export. Its body can still
+    # affect conversion in an unchanged client.
+    instances = "file:///private/project/instances.lno"
+    signature = ("color : type\nred : color\nblue : color\nexpected : color -> type\n"
+                 "given : expected red\n%class action a where\n  start : a\n  step : a -o a")
+    chosen = ("> %import lib\n> %instance lib::action lib::color where\n"
+              ">   start = lib::red\n>   step x = x")
+    dependent = "%import lib\n%import instances\nchecked : lib::expected lib::start = lib::given"
+    for path,body in [(lib,signature),(instances,chosen),(client,dependent)]:
+        opening(path, body)
+        assert message(path,1) == []
+    assert request("textDocument/documentSymbol",{"textDocument":{"uri":instances}}) == []
+    assert edited(instances,2,chosen.replace("red","blue")) == []
+    ds = message(client,1)
+    assert len(ds) == 1 and "type mismatch" in ds[0]["message"],ds
+    assert edited(instances,3,chosen) == []
+    assert message(client,1) == []
+    for path,v in [(client,1),(instances,3),(lib,1)]:
+        send("textDocument/didClose",{"textDocument":{"uri":path}})
+        assert message(path,v) == []
+
     # A literate provider and an ordinary consumer share the same
     # stem-based namespace. Both extensions remain dependencies.
     book = "file:///private/project/lib.lno"

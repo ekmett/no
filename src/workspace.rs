@@ -94,6 +94,9 @@ impl Document {
         {
             return None;
         }
+        if let Some(methods) = self.method_families.get(&i) {
+            return Some((methods.module.as_deref()?, &t.text));
+        }
         self.imports.get(&t.text)?.split_once("::")
     }
     fn binding(&self, uri: &str, i: usize, docs: &Docs) -> Option<Binding> {
@@ -115,7 +118,10 @@ impl Document {
         if let Some((module, _)) = self.external(i) {
             let (file, site) = self.binding(uri, i, docs)?;
             let d = docs.get(&file)?.decls.iter().find(|d| d.name == site)?;
-            let detail = format!("{}::{}", module, d.detail);
+            let detail = match d.detail.strip_prefix("%class ") {
+                Some(class) => format!("%class {module}::{class}"),
+                None => format!("{module}::{}", d.detail),
+            };
             return Some(format!(
                 r#"{{"contents":{{"kind":"plaintext","value":{}}},"range":{}}}"#,
                 quote(&detail),

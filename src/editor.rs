@@ -84,8 +84,27 @@ fn span(text: &str, starts: &[usize], msg: &Json, id: usize) -> Option<(usize, u
     }
 }
 
+// LSP SymbolKind and CompletionItemKind use different numbering.
+#[derive(Clone, Copy)]
+enum DeclKind {
+    Class = 5,
+    Method = 6,
+    Function = 12,
+}
+
+impl DeclKind {
+    fn completion(self) -> u8 {
+        match self {
+            Self::Class => 7,
+            Self::Method => 2,
+            Self::Function => 3,
+        }
+    }
+}
+
 struct Decl {
-    // The containing declaration includes every sibling of a data constructor.
+    kind: DeclKind,
+    // A constructor or method shares its enclosing declaration with its siblings.
     owner: (usize, usize),
     name: usize,
     first: usize,
@@ -104,6 +123,11 @@ struct Literate {
     ranges: Vec<Range<usize>>,
 }
 
+struct Methods {
+    module: Option<String>,
+    names: Vec<String>,
+}
+
 pub struct Document {
     prefix: Option<Prefix>,
     pub version: i32,
@@ -119,6 +143,9 @@ pub struct Document {
     pub diagnostics: String,
     globals: HashSet<usize>,
     labels: HashSet<usize>,
+    // An implementation label refers to its class's method even when
+    // the module is qualified and a local of the same name is visible.
+    method_families: HashMap<usize, Rc<Methods>>,
     hole: Option<(usize, usize)>,
 }
 
@@ -278,6 +305,7 @@ impl Analysis {
                 diagnostics: "[]".to_string(),
                 globals: HashSet::new(),
                 labels: HashSet::new(),
+                method_families: HashMap::new(),
                 hole: None,
             },
         }
@@ -411,7 +439,8 @@ impl Analysis {
             let tag = parser.tokens[head].text.clone();
             let named = !matches!(
                 tag.as_str(),
-                "%covers"
+                "%instance"
+                    | "%covers"
                     | "%apply"
                     | "%freeze"
                     | "%worlds"
@@ -434,7 +463,24 @@ impl Analysis {
                     doc.globals.insert(name);
                 }
             }
-            if result.is_ok() && tag == "%data" {
+            if let Some(id) = parser.method_family {
+                if let (Some(class), Some(fields)) = (k.spelling(id), k.class_methods(id)) {
+                    let methods = Rc::new(Methods {
+                        module: class.split_once("::").map(|(m, _)| m.to_owned()),
+                        names: fields.iter().map(|(name, _)| name.clone()).collect(),
+                    });
+                    for &(site, _, _) in &parser.members {
+                        let t = &mut parser.tokens[site];
+                        if result.is_err() && !methods.names.contains(&t.text) {
+                            doc.labels.insert(site);
+                        } else if methods.module.is_none() {
+                            t.local = globals.get(&t.text).copied();
+                        }
+                        doc.method_families.insert(site, methods.clone());
+                    }
+                }
+            }
+            if result.is_ok() && matches!(tag.as_str(), "%data" | "%class") {
                 for (site, _, _) in &parser.members {
                     let t = &mut parser.tokens[*site];
                     t.local = Some(*site);
@@ -469,6 +515,7 @@ impl Analysis {
                     continue;
                 }
                 if parser.tokens[i].is_contextual_keyword()
+                    || doc.method_families.contains_key(&i)
                     || (tag == "%terminates" && (i == first || parser.tokens[i - 1].text != "("))
                 {
                     continue;
@@ -487,18 +534,26 @@ impl Analysis {
             let report = match result {
                 Err(e) => {
                     let mut i = next;
-                    if e.starts_with("unknown LF name") {
+                    // Class lowering points back to the header or the
+                    // offending member, including failures after parsing.
+                    let block = matches!(tag.as_str(), "%class" | "%instance");
+                    let anchored =
+                        block && (next == name || parser.members.iter().any(|m| m.0 == next));
+                    if e.starts_with("unknown LF name") && !anchored {
                         i = next.saturating_sub(1);
-                    } else if e.starts_with("duplicate LF name") {
+                    } else if e.starts_with("duplicate LF name") && !anchored {
                         i = name;
-                    } else if !e.starts_with("expected '")
+                    } else if !anchored
+                        && !e.starts_with("expected '")
                         && !e.starts_with("expected name")
                         && !e.starts_with("expected a local name")
                         && !e.starts_with("expected end of")
                         && !e.starts_with("unexpected explicit")
                     {
                         i = next.saturating_sub(1);
-                        if parser.tokens[i].text == "." {
+                        if block && parser.tokens[i].ends_declaration() {
+                            i = name;
+                        } else if parser.tokens[i].text == "." {
                             i = i.saturating_sub(1);
                         }
                         if let Some(word) = e
@@ -579,7 +634,9 @@ impl Analysis {
                         depth == 0
                             && (t.ends_declaration()
                                 || t.text == "="
-                                || (first != name && tag == "%data" && t.text == "where"))
+                                || (first != name
+                                    && matches!(tag.as_str(), "%data" | "%class")
+                                    && t.text == "where"))
                     })
                     .unwrap_or(last);
                 let (prefix, domains) = k.inferred_prefix(
@@ -593,7 +650,11 @@ impl Analysis {
                     let label = &parser.tokens[site].text;
                     parameters.push((site, format!("{label} : {dom} (inferred, quantity 0)")));
                 }
-                let detail = if !prefix.is_empty() {
+                let detail = if tag == "%class" && first != name {
+                    let carrier = &parser.tokens[name + 1].text;
+                    parameters.push((name + 1, format!("{carrier} : type")));
+                    format!("%class {} {carrier}", token.text)
+                } else if !prefix.is_empty() {
                     let body = signature_body(&parser.tokens, name + 2, stop);
                     let rhs = doc.source()[parser.tokens[body].start..parser.tokens[stop].start]
                         .split_whitespace()
@@ -621,6 +682,11 @@ impl Analysis {
                     None
                 };
                 doc.decls.push(Decl {
+                    kind: match tag.as_str() {
+                        "%class" if first == name => DeclKind::Method,
+                        "%class" => DeclKind::Class,
+                        _ => DeclKind::Function,
+                    },
                     owner,
                     prefix,
                     parameters,
@@ -663,9 +729,10 @@ impl Document {
         for d in &self.decls {
             let name = &self.tokens[d.name].text;
             items.push(format!(
-                r#"{{"name":{},"detail":{},"kind":12,"range":{},"selectionRange":{}}}"#,
+                r#"{{"name":{},"detail":{},"kind":{},"range":{},"selectionRange":{}}}"#,
                 quote(name),
                 quote(&d.detail),
+                d.kind as u8,
                 self.range(self.tokens[d.first].start, self.end(d.last)),
                 self.token_range(d.name)
             ));
@@ -726,6 +793,8 @@ impl Document {
                 "%query" => "Find a ground answer",
                 "%rule" => "Introduce a search clause",
                 "%covers" => "Check constructor input coverage in a frozen empty world",
+                "%class" => "Declare methods for a type parameter",
+                "%instance" => "Implement the methods of a class for a type",
                 "%apply" => "Project a function when a value of this family is applied",
                 "%freeze" => "Close LF families to new constructors and incoming dependencies",
                 "%worlds" => "Check which blocks can extend each judgment's context",
@@ -751,12 +820,27 @@ impl Document {
         if !self.code_in(pos, pos) {
             return "[]".into();
         }
+        // Only methods of this class can label an instance equation.
+        // Even for a qualified class the labels are written unqualified.
+        if let Some(methods) = self.at(msg, p).and_then(|i| self.method_families.get(&i)) {
+            let labels = methods
+                .names
+                .iter()
+                .map(|name| format!(r#"{{"label":{},"kind":2}}"#, quote(name)))
+                .collect::<Vec<_>>();
+            return format!("[{}]", labels.join(","));
+        }
         let mut items = Vec::new();
         for d in &self.decls {
-            if self.end(d.last) <= pos {
+            let available = match d.kind {
+                DeclKind::Method => d.owner.1,
+                _ => d.last,
+            };
+            if self.end(available) <= pos {
                 items.push(format!(
-                    r#"{{"label":{},"kind":3,"detail":{}}}"#,
+                    r#"{{"label":{},"kind":{},"detail":{}}}"#,
                     quote(&self.tokens[d.name].text),
+                    d.kind.completion(),
                     quote(&d.detail)
                 ));
             }
@@ -819,6 +903,8 @@ impl Document {
             "%covers",
             "%query",
             "%data",
+            "%class",
+            "%instance",
             "case",
             "of",
             "return",
@@ -1130,8 +1216,9 @@ impl Document {
             let n = &self.tokens[d.name].text;
             if n.to_ascii_lowercase().contains(q) {
                 items.push(format!(
-                    r#"{{"name":{},"kind":12,"location":{{"uri":{},"range":{}}}}}"#,
+                    r#"{{"name":{},"kind":{},"location":{{"uri":{},"range":{}}}}}"#,
                     quote(n),
+                    d.kind as u8,
                     quote(uri),
                     self.token_range(d.name)
                 ));
