@@ -432,6 +432,43 @@ assert run(later) == ["allocate [0] (value 0)"]
 proof, = run(later, "--proof")
 assert proof.endswith(" : (allocate [0] (value 0))")
 print("Interacting permutations, repeated ports and extra guards passed")
+
+
+def check_natural_witnesses():
+    # A zero product still has an unbounded set of answers. Only the
+    # first-answer path can complete the natural inputs at this leaf.
+    zero = "p : nat -> nat -> type = x y => not (ne (mul x y) 0)"
+    query = "\n%query p X Y"
+    for guards in ("", " & ne x 0 & ne x 1 & ne x 2"):
+        case = zero + guards + query
+        result, = run(case)
+        name, a, b = result.split()
+        assert name == "p" and int(a)*int(b) == 0 and (not guards or int(a) > 2)
+        assert run(case.replace("%query ", "%query all ")) == ["unresolved"]
+        assert run(case, "--bits", "-")[0].endswith(" unresolved")
+        assert "unresolved" in run(case, "--draw-answers", error=True)[0]
+    assert run(zero + " & ne x 0 & ne y 0" + query) == ["no_answer"]
+    assert run(zero + " & lt x 0" + query) == ["no_answer"]
+    assert run(zero + "\n%query p 0 Y") == ["unresolved"]
+    assert run(zero.replace("nat", "int").replace("mul", "int_mul") + query) == ["unresolved"]
+    # Two products share a root. The same value must satisfy both tests.
+    shared = "q : nat -> nat -> nat -> type = x y z => "
+    result, = run(shared + "not (ne (mul x y) 0) & not (ne (mul x z) 0)\n%query q X Y Z")
+    _, a, b, c = result.split()
+    assert int(a)*int(b) == int(a)*int(c) == 0
+    # An open output or a failed tentative value makes no negative claim.
+    assert run(shared + "not (ne (mul x y) z)\n%query q X Y Z") == ["unresolved"]
+    miss = "p : nat -> nat -> type\nfirst : ne (mul X Y) 0 -> p X Y\n"
+    for extra in ("", "second : p 0 9\n"):
+        answer, = run(miss + extra + query)
+        if answer == "unresolved":
+            assert not extra
+        else:
+            label, x, y = answer.split()
+            assert label == "p" and (int(x)*int(y) != 0 or (extra and answer == "p 0 9"))
+
+
+check_natural_witnesses()
 # Top-level equality returns the substitution. Only nested equality is a residual.
 assert run("%query Y = 0 - 1\n%query 0 - 1 = Y") == ["Y = -1","Y = -1"]
 assert run("%query [Y,X] = [3,4]\n%query [X,X] = [4,5]") == ["Y = 3, X = 4","no_answer"]
@@ -793,9 +830,6 @@ with tempfile.TemporaryDirectory() as folder:
 single = "%use constraints\n%query allDifferent [X,2]"
 assert run(single.replace("%query ", "%query all ")) == ["unresolved"]
 assert run(single, "--bits", "-")[0].endswith(" unresolved")
-assert run(single.replace("%query", "extra : apart 1 [1]\n%query")) == ["unresolved"]
-assert run("%use constraints\nextra : limitCopies 1 0 1 [0]\n"
-           "%query atMost 1 [X,2]") == ["unresolved"]
 assert run("%use constraints\n%rule make : allDifferent [X,2] -o plain X\n"
            "%query plain _") == ["unresolved"]
 # Moving a ninth game inside gives a shortage even without the team.

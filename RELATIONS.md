@@ -1151,6 +1151,31 @@ that candidate and continues with `X = 1`. Every input, intermediate and
 output of the selected assignment must fit, even when the observable
 answer alone would fit for either choice.
 
+### A first witness for an unbounded natural product
+
+```
+flat : nat -> nat -> type = x y => not (ne (mul x y) 0) & ne x 0
+%query flat X Y
+```
+
+Forcing `Y = 0` leaves infinitely many choices for `X`. Ordinary typed
+search and `--air-witness` can try the least permitted value, here 1.
+This can also change which answer appears first when some terms in a
+sum of products vanish.
+
+The [trial](src/solver/natural.rs) follows an acyclic graph of natural
+additions and multiplications. In the absence of order comparisons,
+each path must end at a fixed result or a comparison against an excluded
+literal. An unused query variable receives no default. The trial checks
+the proposed inputs against the original obligations. A failed proposal
+leaves other choices available and proves no impossibility. The attempt
+and its replay spend the same search budget as those other choices.
+
+This yields one witness without bounding the set of answers. On the
+example, `%query all` and `--bits -` still report `unresolved`. Ordered
+assignment callbacks, separator enumeration and draws keep their
+existing choices.
+
 ### Searching through a shared coordinate
 
 In [the overlap example](examples/overlap.no) two tiled layouts cover

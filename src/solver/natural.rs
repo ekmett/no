@@ -38,6 +38,7 @@ pub(super) fn propose(
     let mut scan = Scan::new(s, left);
     let mut graph = BTreeMap::<Id, Wire>::new();
     let mut ordered = false;
+    let mut pinned = false;
     for &job in &s.delayed {
         scan.pay(1)?;
         let Goal::Run(id) = job else { return None };
@@ -49,10 +50,9 @@ pub(super) fn propose(
                     return None;
                 }
                 let [x, y, z] = eq.ports;
-                (
-                    scan.root(z)?,
-                    Lower::Formula(eq.op, scan.root(x)?, scan.root(y)?),
-                )
+                let out = scan.root(z)?;
+                pinned |= matches!(s.heap[out], Term::Num(_));
+                (out, Lower::Formula(eq.op, scan.root(x)?, scan.root(y)?))
             }
             Term::Call(name, _) if id == q.root && name == "$values" => continue,
             Term::Call(name, args) => match Relation::guard(name, args)? {
@@ -65,6 +65,7 @@ pub(super) fn propose(
                         _ => return None,
                     };
                     graph.entry(id).or_default().domain.exclude(&[pin]);
+                    pinned = true;
                     continue;
                 }
                 r @ (Relation::Less(Sort::Nat, [a, b]) | Relation::AtMost([a, b])) => {
@@ -90,14 +91,20 @@ pub(super) fn propose(
         }
         graph.get_mut(&out)?.incoming.push(bound);
     }
-    if !ordered || !super::within_limits(s.heap.len() + graph.len(), 0) {
+    if !(ordered || pinned) || !super::within_limits(s.heap.len() + graph.len(), 0) {
         return None;
     }
     scan.pay(graph.len() + s.delayed.len())?;
-    scan.closed(q, graph.keys().copied().collect())?;
     let mut ready = Vec::new();
     for (&id, w) in &mut graph {
         match s.heap[id] {
+            // Without an order, every path must end in a fixed
+            // result or a literal exclusion. A zero product can have
+            // unbounded factors, but a free definition by itself
+            // supplies no reason to choose its inputs.
+            Term::Free if !ordered && w.users.is_empty() && w.domain.extent().2 == 0 => {
+                return None;
+            }
             Term::Free => w.domain.lower(pool, zero()),
             Term::Num(n) if !pool.negative(n) => w.domain = Domain::point(n),
             _ => return None,
@@ -106,6 +113,7 @@ pub(super) fn propose(
             ready.push(id);
         }
     }
+    scan.closed(q, graph.keys().copied().collect())?;
     let mut proposal = Vec::new();
     let mut remaining = graph.len();
     while let Some(id) = ready.pop() {
@@ -129,7 +137,18 @@ pub(super) fn propose(
                         m.max(n)
                     })?;
                     let value = op.eval(pool, x, y);
-                    domain.lower(pool, value);
+                    if ordered {
+                        domain.lower(pool, value);
+                    } else {
+                        // With only equations and exclusions, each input
+                        // here already has its proposed value. Decline a
+                        // mismatch before paying for a speculative replay.
+                        scan.pay(width(pool, value) + domain.extent().2)?;
+                        if !domain.allows(pool, value) {
+                            return None;
+                        }
+                        domain = Domain::point(value);
+                    }
                     computed = true;
                 }
             }

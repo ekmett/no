@@ -311,6 +311,29 @@ with tempfile.TemporaryDirectory() as tmp:
         witness=subprocess.check_output([no,"--air-witness","512",source_case],text=True)
         link(text,ir,witness,f"%check decide : ({answer})")
         compare_graph(ground(text,answer),text,ir,witness,True)
+    # Some product terms can vanish. The full opening must link to
+    # the same first LF answer, even with more terms than the total.
+    for total in (0, 2, 600):
+        text = ("dot : " + "nat -> "*7 + "type = a b c d e f n => "
+                "not (ne (add (mul a b) (add (mul c d) (mul e f))) n)\n"
+                f"%query dot A B C D E F {total}")
+        source_case.write_text(text)
+        answer = subprocess.check_output([no, source_case], text=True, timeout=10).strip()
+        ir = subprocess.check_output([no, "--air", "16", source_case], text=True, timeout=10)
+        witness = subprocess.check_output([no, "--air-witness", "16", source_case], text=True, timeout=10)
+        link(text, ir, witness, f"%check decide : ({answer})")
+        compare_graph(ground(text, answer), text, ir, witness, True)
+    # A tentative assignment may solve the LF goal while a hidden
+    # wire overflows. The 16-bit writer must leave the other split live.
+    text = ("fit : nat -> nat -> nat -> nat -> type = a b x y => "
+            "lt a 2 & lt b 2 & not (ne (add a b) 1) & ne (add b 65535) 0 "
+            "& not (ne (mul x y) 0)\n%query fit A B X Y")
+    source_case.write_text(text)
+    ir = subprocess.check_output([no, "--air", "16", source_case], text=True, timeout=10)
+    witness = subprocess.check_output([no, "--air-witness", "16", source_case], text=True, timeout=10)
+    _, a, b, x, y, *_ = witness.split()
+    assert (a, b) == ("1", "0") and int(x)*int(y) == 0
+    link(text, ir, witness, f"%check decide : (fit 1 0 {x} {y})")
     print(f"Arithmetic link: {graph_links} graph, query, allocation and record checks")
     print(f"Source: {links} LF, plan and record checks, accepted answers replayed")
 

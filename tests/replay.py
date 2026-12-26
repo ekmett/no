@@ -302,6 +302,26 @@ with tempfile.TemporaryDirectory() as d:
     verify(goal, "goal = 1", reject=True)
     unit.write_text("%synth x : nat")
     verify(goal, "goal = lib::x", reject=True)
+    # Extending a helper disables the closed-world shortcuts. A single
+    # literal exclusion can still yield an ordinary constructor proof.
+    for family, helper, repeat in (("allDifferent", "apart 1 [1]", "apart 2 [2]"),
+                                   ("atMost 1", "limitCopies 1 0 1 [0]", "limitCopies 1 2 1 [2]")):
+        open_query = f"%use constraints\nextra : {helper}\n%query {family} [X,2]"
+        verify(open_query, run(open_query, "--proof-graph"))
+        assert run(open_query.replace("%query ", "%query all ")) == "unresolved\n"
+
+        # The extension can also justify two equal entries. A specialized
+        # distinctness or capacity test would incorrectly reject them.
+        for indices in ("X,Y,2", "X,2,2"):
+            request = f"%query {family} [{indices}]"
+            extended = f"%use constraints\nextra : {repeat}\n{request}"
+            graph = run(extended, "--proof-graph")
+            verify(extended, graph)
+            if indices == "X,2,2":
+                closed = "%use constraints\n" + request
+                assert run(closed) == "no_answer\n"
+                verify(closed, graph, reject=True)
+
     # A conjunction of arithmetic constraints still occupies just one
     # premise. Replay must check both original comparisons at the witness.
     guarded = ("p : nat -> type\nfact : p 2\nresult : nat -> type\n"
