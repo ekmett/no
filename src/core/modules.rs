@@ -22,6 +22,9 @@ impl Token {
 
 fn header(p: &mut Parser) -> Result<Header, String> {
     let mut h = Header::default();
+    // Keep declaration order in the header, and index each import by
+    // name and whether it has been opened.
+    let mut opened = HashMap::new();
     while p.tokens[p.at].is_module_directive() {
         let line = p.tokens[p.at].line;
         let open = p.peek() == "%open";
@@ -29,15 +32,20 @@ fn header(p: &mut Parser) -> Result<Header, String> {
         let context = |err: String| format!("line {line}: {err}");
         let name = p.name().map_err(context)?;
         p.expect(".").map_err(context)?;
-        if open && !h.imports.contains(&name) {
-            return Err(format!("line {line}: import {name} before opening it"));
-        }
-        let names = if open { &mut h.opens } else { &mut h.imports };
-        if names.contains(&name) {
+        let duplicate = if open {
+            let Some(seen) = opened.get_mut(&name) else {
+                return Err(format!("line {line}: import {name} before opening it"));
+            };
+            std::mem::replace(seen, true)
+        } else {
+            opened.insert(name.clone(), false).is_some()
+        };
+        if duplicate {
             return Err(format!(
                 "line {line}: duplicate module directive for {name}"
             ));
         }
+        let names = if open { &mut h.opens } else { &mut h.imports };
         names.push(name);
     }
     Ok(h)
@@ -294,57 +302,72 @@ impl Modules {
             return Ok(Self::default());
         }
         let entry = header(&mut Parser::new(text)?)?;
+        if entry.imports.is_empty() {
+            return Ok(Self::default());
+        }
         let previous: HashMap<_, _> = self.files.iter().map(|f| (f.name.as_str(), f)).collect();
-        let mut graph = Self::default();
-        graph.visit(
-            &entry,
-            &previous,
-            &mut vec![root.to_owned()],
-            &mut HashSet::new(),
-            &mut read,
-        )?;
-        graph.entry = entry;
-        Ok(graph)
-    }
-    fn visit(
-        &mut self,
-        h: &Header,
-        previous: &HashMap<&str, &Arc<File>>,
-        visiting: &mut Vec<String>,
-        done: &mut HashSet<String>,
-        read: &mut impl FnMut(&str) -> Result<String, String>,
-    ) -> Result<(), String> {
-        for name in &h.imports {
-            if done.contains(name) {
+        // Each frame owns the current file and its parent's resume position.
+        // Only completed files enter the checker, in left-to-right postorder.
+        enum Visit {
+            Active,
+            Done,
+        }
+        let mut state = HashMap::from([(root.to_owned(), Visit::Active)]);
+        let mut stack: Vec<(Arc<File>, usize)> = Vec::new();
+        let mut files = Vec::new();
+        let mut next = 0;
+        loop {
+            let current = stack.last().map_or(&entry, |(file, _)| &file.header);
+            let Some(name) = current.imports.get(next) else {
+                let Some((file, resume)) = stack.pop() else {
+                    return Ok(Self { entry, files });
+                };
+                *state.get_mut(&file.name).unwrap() = Visit::Done;
+                files.push(file);
+                next = resume;
                 continue;
+            };
+            next += 1;
+            // Report the path once, only on failure. A reader supplies its
+            // own leaf diagnostic; a parser error also needs the leaf name.
+            let context = |message: String| {
+                let mut out = String::new();
+                for (parent, _) in &stack {
+                    out.push_str(&parent.name);
+                    out.push_str(": ");
+                }
+                out.push_str(&message);
+                out
+            };
+            match state.get(name) {
+                Some(Visit::Done) => continue,
+                Some(Visit::Active) => {
+                    let mut path = vec![root];
+                    path.extend(stack.iter().map(|(f, _)| f.name.as_str()));
+                    path.push(name);
+                    return Err(context(format!("import cycle {}", path.join(" -> "))));
+                }
+                None => (),
             }
-            if visiting.contains(name) {
-                visiting.push(name.clone());
-                return Err(format!("import cycle {}", visiting.join(" -> ")));
-            }
-            let body = read(name)?;
-            let context = |e: String| format!("{}: {}", name, e);
+            let body = read(name).map_err(context)?;
             let file = match previous.get(name.as_str()) {
                 Some(old) if old.text == body => Arc::clone(old),
                 _ => {
-                    let mut parser = Parser::new(&body).map_err(context)?;
-                    let h = header(&mut parser).map_err(context)?;
+                    let parse_error = |e: String| context(format!("{name}: {e}"));
+                    let mut parser = Parser::new(&body).map_err(parse_error)?;
+                    let header = header(&mut parser).map_err(parse_error)?;
                     Arc::new(File {
                         name: name.clone(),
                         text: body,
-                        header: h,
+                        header,
                         start: parser.at,
                     })
                 }
             };
-            visiting.push(name.clone());
-            self.visit(&file.header, previous, visiting, done, read)
-                .map_err(context)?;
-            visiting.pop();
-            done.insert(name.clone());
-            self.files.push(file);
+            state.insert(name.clone(), Visit::Active);
+            stack.push((file, next));
+            next = 0;
         }
-        Ok(())
     }
 
     fn check_header(&self, p: &mut Parser) -> Result<(), String> {
@@ -668,6 +691,87 @@ mod tests {
         assert_eq!(statement.replay("goal = result"), Ok(1));
         assert!(statement.replay("goal = result.").is_err());
         Ok(())
+    }
+
+    // Check the attribution in order, independent of diagnostic wording.
+    fn mentions(error: &str, expected: &[&str]) {
+        let mut words = error.split(|c: char| !c.is_alphanumeric());
+        for &name in expected {
+            assert!(words.any(|word| word == name), "{error}: missing {name}");
+        }
+    }
+
+    #[test]
+    fn depth_first_resolution_keeps_read_order_and_error_paths() -> Result<(), String> {
+        let source = "%import left\n%import right";
+        let mut reads = Vec::new();
+        let files = Modules::resolve("main", source, |name| {
+            reads.push(name.to_owned());
+            Ok(match name {
+                "left" | "right" => "%import common".into(),
+                "common" => "item : type".into(),
+                _ => unreachable!(),
+            })
+        })?;
+        assert_eq!(reads, ["left", "common", "right"]);
+        let order = files.files.iter().map(|f| f.name.as_str());
+        assert!(order.eq(["common", "left", "right"]));
+        let reject = |leaf: Result<&str, &str>| {
+            files
+                .revision("main", source, |name| match name {
+                    "left" => Ok("%import common".into()),
+                    "common" => leaf.map(str::to_owned).map_err(str::to_owned),
+                    _ => panic!("unexpected read of {name}"),
+                })
+                .err()
+                .unwrap()
+        };
+        for ancestor in ["main", "left"] {
+            let error = reject(Ok(&format!("%import {ancestor}")));
+            mentions(&error, &["main", "left", "common", ancestor]);
+        }
+        mentions(&reject(Ok("%open absent")), &["left", "common", "absent"]);
+        mentions(&reject(Err("unavailable")), &["left", "unavailable"]);
+        Ok(())
+    }
+
+    #[test]
+    fn deep_import_revision_reuses_headers() -> Result<(), String> {
+        let chain = |name: &str| {
+            let i: usize = name[1..].parse().unwrap();
+            Ok(if i == 0 {
+                "base : type".into()
+            } else {
+                format!("%import m{}", i - 1)
+            })
+        };
+        let n = 4096;
+        let root = &format!("%import m{}", n - 1);
+        let cold = Modules::resolve("main", root, chain)?;
+        let warm = cold.revision("main", root, chain)?;
+        assert_eq!(cold.files.len(), n);
+        assert_eq!(warm.files.len(), cold.files.len());
+        for (i, (old, new)) in cold.files.iter().zip(&warm.files).enumerate() {
+            assert_eq!(old.name, format!("m{i}"));
+            assert!(Arc::ptr_eq(old, new));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn wide_header_checks_imports_and_opens_in_source_order() {
+        let mut entry = String::from("%import root\n%open root\n");
+        for i in 0..64 {
+            entry.push_str(&format!("%import dep{i}\n"));
+        }
+        for (directive, name) in [("import", "dep8"), ("open", "root"), ("open", "missing")] {
+            let text = format!("{entry}%{directive} {name}");
+            let bad = Modules::resolve("main", &text, |_| panic!("read before header validation"));
+            mentions(
+                &bad.err().unwrap(),
+                &[&text.lines().count().to_string(), name],
+            );
+        }
     }
 
     #[test]
