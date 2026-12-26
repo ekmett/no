@@ -167,8 +167,10 @@ the affine regions and keep their own equations.
 Run `./demo.sh` with Bash and Cargo. It proves the same triangle
 assignment with two [trace layouts](PROOFS.md#affine-tape-experiment)
 and prints the directory of saved artifacts. The linked verifier still
-processes every integer for a fresh opening. **Use public data.** The
-experimental proofs reveal witness information.
+processes every integer for a fresh opening. The experimental
+[`no-gold` verifier](PROOFS.md#experimental-assignment-proofs-with-no-gold)
+checks for the existence of a solution without receiving a values file.
+**Use public data.** Both experiments can reveal witness information.
 
 With Lean 4.24.0 installed, use `no-lean` to check the source statements.
 

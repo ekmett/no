@@ -25,6 +25,7 @@
 | `no-replay --verify-fri` | Root, FRI statement and proof | Transcript only. Authenticated samples agree with the quotient composition, folds and terminal value. The plan and integer opening are unchecked. |
 | `no-replay --verify-link` | Full or compact opening and canonical wire column | The externally pinned root matches this plan, nonce and assignment. Every field cell is its prescribed reduction and all integer gates hold. |
 | `no-replay --verify-projection` | Plan, full or compact opening, nonce, root, FRI statement and proof | The opening matches the pinned root. The five outside evaluations match the projected rows and the sampled FRI checks pass. Side comparisons and omitted definitions are exact. Compact decoding checks every integer gate. |
+| [`no-gold verify`](#experimental-assignment-proofs-with-no-gold) | Public plan, mode and proof | Under the experimental binding and sampling assumptions, a bounded assignment satisfies the plan. |
 | `prove-tiles` | Bundle of Winterfell proofs | The arithmetic relation holds with one public integer per shared variable. |
 | Ordered synthesis | Winterfell proof | Every earlier short candidate fails and the indicated candidate succeeds. |
 | Sudoku uniqueness | Exact-cover tree | All completions agree, all are impossible, or two explicit grids differ. |
@@ -1019,16 +1020,14 @@ field selection. The original audit retains its dense lanes as a
 separate arithmetic control. The terminal oracle reads the disclosed
 view and provides no authentication or privacy guarantee.
 
-The [Goldilocks arithmetic test](proof/src/field/padding/masked/retained/gold.rs)
-in the full comparison suite hashes the retained payload and the three
-reserve columns under a separate header before selecting the prime.
-It needs no odd lanes. With the same reserve count the triangle has
-196,810 bytes. The test splits each public reverse coefficient into
-eight 32-bit digits and checks all three linear requests against
-independent Horner evaluations. It evaluates every byte bit, running
-sum, quotient bit and biased carry constraint locally in the Goldilocks
-field. No partial sums or carries are public answers. This full-row
-test creates no proof and checks no hidden opening.
+The [Goldilocks agreement proof](proof/src/field/padding/masked/retained/gold/cyclic/agreement.rs)
+used by [`no-gold`](#experimental-assignment-proofs-with-no-gold)
+commits to eight bit columns for the retained payload and three reserve
+columns before prime selection. It uses no odd lanes. The late proof
+determines three requests. The prover then commits to the carry and
+running-sum columns and any early composition mask before drawing the
+weights. The verifier checks sampled rows at both signs and their
+rotations against the FRI values. Only the prover checks every row.
 
 The [quartic packet audit](proof/src/field/padding/masked/retained/prefix/rounds.rs)
 uses one logical position per retained bit and one per projected coin.
@@ -1488,6 +1487,42 @@ remaining equation over the integers. It returns all wires as little-endian
 These sizes count only the headerless payload. It discloses the assignment.
 Checking it against a pinned commitment requires a separate verification
 step. The proof and opening formats are unchanged.
+
+### Experimental assignment proofs with no-gold
+
+Can a verifier check that the [triangle plan](tests/fixtures/triangle-locals.no)
+has a solution without receiving a values file? The experimental
+[`no-gold` verifier](proof/src/gold.rs) takes the exact public plan, a
+mode chosen by the verifier and the proof. Its claim is that **some
+bounded assignment satisfies the plan**. Either pair of legs, (7, 24)
+or (15, 20), suffices. Checking a particular answer or linking the plan
+to the LF source takes a separate step.
+
+**Use public data.** Both modes can disclose witness information.
+From the repository root, try the unmasked `plain` mode.
+
+```sh
+cargo build --release --locked --bin no
+cargo build --release --locked --manifest-path proof/Cargo.toml \
+  --features experimental-gold --bin no-gold
+d=$(mktemp -d)
+src=tests/fixtures/triangle-locals.no
+gold=proof/target/release/no-gold
+target/release/no --air 256 "$src" > "$d/plan"
+target/release/no --air-witness 256 "$src" > "$d/values"
+"$gold" prove plain "$d/plan" "$d/values" "$d/proof"
+"$gold" verify plain "$d/plan" "$d/proof"
+```
+
+`prove` checks the full `$values` assignment and requires a fresh output
+path. To try `padded`, rerun both commands with that mode and a new proof
+path. Padding adds random spare rows and polynomial masks. Neither mode
+provides a zero-knowledge guarantee.
+
+The [implementation](proof/src/field/padding/masked/protocol.rs) lowers
+comparisons and requires a zero retained divisor cap and at most `2^18`
+early rows. Acceptance depends on [oracle binding and sampling
+assumptions](SOUNDNESS.md#linked-goldilocks-trial).
 
 ### Two witnesses for one displayed answer
 

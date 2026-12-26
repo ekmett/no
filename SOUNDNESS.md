@@ -22,10 +22,10 @@ field checks. With `$boundary`, reconstruction also checks every integer
 gate exactly. Both opening formats disclose the assignment.
 
 The [finite ideal experiment](#finite-ideal-experiment-for-every-driver)
-covers adaptive submissions to the native Lean verifier. Its retry bound
-does not extend to the [masked trial](#retained-masked-openings), which
-still needs prior fixation and authenticated openings. The ideal model
-leaves concrete hash security open.
+covers adaptive submissions to the native Lean verifier. The experimental
+[linked Goldilocks trial](#linked-goldilocks-trial) has separate bounds
+for one run and adaptive retries under ideal sampling and authentication
+assumptions. Concrete hash security remains open.
 
 ## What has to be fixed
 
@@ -1083,32 +1083,74 @@ the source assignment and comparison scratch are exact. A zero cap
 removes the integer projection error only. One accepted transcript
 does not prove either frequency condition.
 
-[GoldSound](formal/GoldSound.lean) gives an alternative arithmetic
-argument using one [Goldilocks table](formal/EarlyTrace.lean) fixed
-before field selection. Its [input](formal/GoldOpening.lean) contains
-the retained bytes and three reserve columns. For body length `m`
-with `255m < 2^28`, the bit, running-sum, quotient and carry equations
-are equivalent to the three masked replies in the selected field.
-Together with the masked batch frequency condition they give the same
-source and scratch conclusion above the retained projection cap.
-For the 256-bit triangle with 1,025 reserve rows, `m = 196,810` and
-the cap is zero. The result still requires the early proof to enforce
-the equations on one bound input. It proves no hiding, sampling error
-for that proof, or correspondence to a released verifier.
+### Linked Goldilocks trial
 
-[GoldSample](formal/GoldSample.lean) derives the early equations from
-[plain](formal/EarlyRows.lean) or [masked](formal/EarlyMasked.lean)
-sampled rows for up to `2^20` bytes. The [ideal-draw version](formal/GoldRun.lean)
-uses the actual early weight count and conditional challenge mass.
-The early field may be an extension of Goldilocks. Its public layout
-and eight input oracles are fixed across all late fields and requests.
-The arithmetic trace and its carry columns can vary with the request.
-In the masked game one initial composition column must also be fixed
-before drawing the early batching weights. Each qualifying
-outside point needs the early and late frequency conditions on the same
-masked reply. These hypotheses concern fixed oracles and alternative
-runs. Authenticating those oracles, bounding the probability of errors
-in a single transcript and proving privacy remain separate obligations.
+The [agreement check](formal/GoldOpening.lean) replaces the earlier
+odd lanes and sumcheck with a second sampled proof. Both proofs use
+the same three replies. [LinkedTrial.Run](formal/LinkedTrial.lean)
+fixes the following order.
+
+1. Fix the source plan, comparison lowering, mode, dimensions and nonce.
+   Commit to eight Goldilocks bit columns encoding the retained bytes
+   and three reserve columns, including any early padding, before drawing
+   the late prime `q`. The first successful candidate ends selection.
+   Exhaustion rejects.
+2. Fix the late trace and mask before the outside point. Fix the five
+   claims and corresponding replies before either batch of weights.
+   Complete the late FRI check.
+3. The early proof can now use helpers and running sums specific to that
+   request. Commit to them and any early composition mask before the
+   early weights. The eight original columns stay fixed.
+
+[GoldComplete.complete](formal/GoldComplete.lean) proves arithmetic
+completeness for both layers. Given a checked source assignment and
+compatible public sizes, the same early inputs work for every certified
+field, eligible outside point and correctly sized challenge list.
+Honest responses and causal folds cover both signs at every query.
+Prime search exhaustion and failed challenge sampling remain outside
+this result.
+
+[GoldSample.accepted](formal/GoldSample.lean) recovers one byte
+string, a valid source assignment and the exact comparison witnesses
+when the number of qualifying primes exceeds the retained projection
+cap. At zero cap one qualifying prime suffices. Qualification requires
+frequent early and late checks of the same replies at enough distinct
+outside points. One successful file cannot establish those frequencies.
+
+[GoldTrial.sound](formal/GoldTrial.lean) bounds false acceptance in
+one ideal trial. It adds the candidate and outside-point errors to the
+larger of the two sampled proof bounds. Both checks concern the same
+acceptance event. The bound assumes authenticated oracles and the
+specified conditional sampling laws at each stage, including the FRI
+paths, given all prior replies.
+
+At zero cap with at most `2^15` late rows, `2^18` early rows and 188 early
+weights, [GoldRate.cubic](formal/GoldRate.lean) gives at most
+`2^-134 + 2^-167` per ideal trial. Each early scalar challenge must have
+conditional point mass at most `1/p³` for the Goldilocks prime `p`.
+[GoldCubic.fresh](formal/GoldCubicDraws.lean) transfers that law from
+an ideal uniform index.
+
+[GoldRetry.sound](formal/GoldRetry.lean) separately bounds adaptive
+reuse. [LinkedRetry.total_eq](formal/LinkedRetry.lean) charges first
+requests across both proofs, including abandoned attempts. Reuse is free
+only for an identical request. Outside the charged events,
+[GoldRetry.coherent](formal/GoldRetry.lean) gives one record explaining
+every passing early check for a pin with a linked acceptance.
+
+[GoldMerkle.authenticated](formal/GoldMerkle.lean) links accepted
+early rows to a fixed oracle given a safe hash history covering the
+receiver calls. Applying the bounds to actual files still requires
+justifying the oracle bindings, request identities and conditional
+sampling laws for the complete hash transcript.
+
+[EarlyMixedView.Plan.honest512](formal/EarlyMixedView.lean) simulates the
+early mixed polynomial, queried rows and corresponding mask values for
+fixed weights, sufficient spare rows and independent uniform masks.
+It excludes commitments, authentication paths and weights chosen from
+a mask-dependent transcript. Both modes may disclose witness data.
+
+### Earlier matrix opening experiment
 
 For the prospective [sixteen-weight composition](formal/MaskedMix.lean),
 [MaskedView.uniform](formal/MaskedView.lean) simulates the mixed vector,
