@@ -1,5 +1,5 @@
-%import Modal
-%open Modal
+%import modal
+%open modal
 %use foundation
 
 twice : bang nat -o nat = u => useUr nat nat u (x => add x x)

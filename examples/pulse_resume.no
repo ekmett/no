@@ -1,11 +1,11 @@
-%import Caller
+%import caller
 %import resumption
-%import Pulse
-%import CounterMachine
-%open Caller
-%open CounterMachine
+%import pulse
+%import counter_machine
+%open caller
+%open counter_machine
 %open resumption
-%open Pulse
+%open pulse
 %use foundation
 
 # Record exactly when a checkpoint may reuse an offset. A budget

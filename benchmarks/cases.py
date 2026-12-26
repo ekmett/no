@@ -40,7 +40,7 @@ def diagonal_grid():
     # and advance one place between bands. Each row has one forced gap.
     rows = [[1 + (4*(r % 4) + r//4 + c) % 16 for c in range(16)] for r in range(16)]
     clues = [[None if r == c else x for c, x in enumerate(row)] for r, row in enumerate(rows)]
-    program = (EXAMPLES / "GridLayout.no").read_text() + """
+    program = (EXAMPLES / "grid_layout.no").read_text() + """
 %use constraints
 sudoku : grid -> nat -> type
 board : blocks B Rows Blocks -o columns Rows Cols -o
@@ -150,7 +150,7 @@ def corpus(extended=False):
         cases["reverse64"] = Case(lists, f"%query {rev} _\n", (f"{rev} {answer}",),
                                   twelf=reference)
 
-    numerics = (EXAMPLES / "Numerics.no").read_text()
+    numerics = (EXAMPLES / "numerics.no").read_text()
     nums = list(range(1, 33))
     # Signed bracket elements retain their LF widening in the displayed answer.
     items = ", ".join(f"(of_nat {n})" for n in nums)

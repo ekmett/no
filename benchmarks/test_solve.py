@@ -130,7 +130,7 @@ print('no_answer\\n' * text.count('%query'), end='')
         checked = (cases.EXAMPLES / "grids.no").read_text().partition("%query")[0]
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "board.no"
-            layout = cases.EXAMPLES / "GridLayout.no"
+            layout = cases.EXAMPLES / "grid_layout.no"
             source.with_name(layout.name).write_bytes(layout.read_bytes())
 
             def boards(program):

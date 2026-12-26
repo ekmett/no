@@ -1,14 +1,14 @@
-# Check this proof and its imports with no --steps 2800000 examples/ProbeGrow.no.
-%import Caller
+# Check this proof and its imports with no --steps 2800000 examples/probe_grow.no.
+%import caller
 %import resumption
-%import Pulse
-%import ProbeTrace
-%import ProbeTotal
-%open Caller
+%import pulse
+%import probe_trace
+%import probe_total
+%open caller
 %open resumption
-%open Pulse
-%open ProbeTrace
-%open ProbeTotal
+%open pulse
+%open probe_trace
+%open probe_total
 %use foundation
 
 # Logs are built by appending a callback to the right.

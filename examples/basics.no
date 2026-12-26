@@ -1,5 +1,5 @@
-%import Numerics
-%open Numerics
+%import numerics
+%open numerics
 
 # These constructors are checked and also form a search program.
 square : nat -> nat -> type

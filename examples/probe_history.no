@@ -1,12 +1,12 @@
-# Check this proof and its imports with no --steps 1600000 examples/ProbeHistory.no.
-%import Caller
+# Check this proof and its imports with no --steps 1600000 examples/probe_history.no.
+%import caller
 %import resumption
-%import ProbeTrace
-%import ProbeCost
-%open Caller
+%import probe_trace
+%import probe_cost
+%open caller
 %open resumption
-%open ProbeTrace
-%open ProbeCost
+%open probe_trace
+%open probe_cost
 %use foundation
 
 # Invariants observe the chronological log, the current successful-read

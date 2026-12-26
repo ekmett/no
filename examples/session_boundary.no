@@ -1,26 +1,26 @@
-# Check this proof and its imports with no --steps 6500000 examples/SessionBoundary.no.
-%import Caller
+# Check this proof and its imports with no --steps 6500000 examples/session_boundary.no.
+%import caller
 %import resumption
-%import Pulse
-%import ProbeTrace
-%import ProbeGrow
-%import CursorCode
-%import CursorFrames
-%import CursorWindow
-%import CursorLift
-%import SessionStep
-%import SessionLaw
-%open Caller
+%import pulse
+%import probe_trace
+%import probe_grow
+%import cursor_code
+%import cursor_frames
+%import cursor_window
+%import cursor_lift
+%import session_step
+%import session_law
+%open caller
 %open resumption
-%open Pulse
-%open ProbeTrace
-%open ProbeGrow
-%open CursorCode
-%open CursorFrames
-%open CursorWindow
-%open CursorLift
-%open SessionStep
-%open SessionLaw
+%open pulse
+%open probe_trace
+%open probe_grow
+%open cursor_code
+%open cursor_frames
+%open cursor_window
+%open cursor_lift
+%open session_step
+%open session_law
 %use foundation
 
 # A borrowed pause exposes reusable observations. A waiting caller has

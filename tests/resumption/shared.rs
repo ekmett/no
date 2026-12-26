@@ -188,18 +188,18 @@ fn costs_and_first_window_at_the_word_limit() {
     let pool = pause.pool;
     let source = |count, height, remaining, subtree: &str, log: &[Probe]| {
         format!(
-            "%import CountBits\n\
-            %open CountBits\n\
-            %import SharedCount\n\
-            %open SharedCount\n\
-            %import ProbeTrace\n\
-            %open ProbeTrace\n\
-            %import CursorCode\n\
-            %open CursorCode\n\
-            %import CursorCount\n\
-            %open CursorCount\n\
-            %import CursorWindow\n\
-            %open CursorWindow\n\
+            "%import count_bits\n\
+            %open count_bits\n\
+            %import shared_count\n\
+            %open shared_count\n\
+            %import probe_trace\n\
+            %open probe_trace\n\
+            %import cursor_code\n\
+            %open cursor_code\n\
+            %import cursor_count\n\
+            %open cursor_count\n\
+            %import cursor_window\n\
+            %open cursor_window\n\
             {SESSION}\n\
             {}\n\
             {}\n\
@@ -350,16 +350,16 @@ fn every_held_load_excludes_itself_from_the_remaining_tape() {
         }
     }
     let source = format!(
-        "%import Caller\n\
-        %open Caller\n\
-        %import CountBits\n\
-        %open CountBits\n\
-        %import SharedCount\n\
-        %open SharedCount\n\
-        %import CursorCode\n\
-        %open CursorCode\n\
-        %import CursorCount\n\
-        %open CursorCount\n\
+        "%import caller\n\
+        %open caller\n\
+        %import count_bits\n\
+        %open count_bits\n\
+        %import shared_count\n\
+        %open shared_count\n\
+        %import cursor_code\n\
+        %open cursor_code\n\
+        %import cursor_count\n\
+        %open cursor_count\n\
         %use foundation\n\
         {}\n\
         {goals}",

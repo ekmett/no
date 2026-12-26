@@ -245,11 +245,11 @@ mod tests {
     use crate::lf_parse::{compile_proof, replay};
 
     fn revision(source: &str, value: &str) -> Modules {
-        Modules::resolve("Main", source, |name| {
+        Modules::resolve("main", source, |name| {
             Ok(match name {
-                "Base" => format!("hidden = {value}"),
-                "Lib" => "%import Base\nresult = Base::hidden".into(),
-                "Spare" => "extra : nat".into(),
+                "base" => format!("hidden = {value}"),
+                "lib" => "%import base\nresult = base::hidden".into(),
+                "spare" => "extra : nat".into(),
                 _ => unreachable!(),
             })
         })
@@ -258,11 +258,11 @@ mod tests {
 
     #[test]
     fn entry_and_transitive_scope_belong_to_the_verifier() {
-        let source = "%import Lib\n%import Spare\n%synth use : nat";
+        let source = "%import lib\n%import spare\n%synth use : nat";
         let mut statement = revision(source, "7").statement(source, 10_000).unwrap();
-        let text = "use = Lib::result";
+        let text = "use = lib::result";
         let graph = statement.compile_proof(text).unwrap();
-        let reordered = "%import Spare\n%import Lib\nextra = 2\n%synth use : nat";
+        let reordered = "%import spare\n%import lib\nextra = 2\n%synth use : nat";
         let mut other = revision(reordered, "7")
             .statement(reordered, 10_000)
             .unwrap();
@@ -272,8 +272,8 @@ mod tests {
             .unwrap();
         assert_eq!(revised.replay(text), Ok(1));
         assert!(revised.replay(&graph).is_err());
-        let direct = "%import Lib\n%import Spare\n%import Base\n%synth use : nat";
-        let hidden = "use = Base::hidden";
+        let direct = "%import lib\n%import spare\n%import base\n%synth use : nat";
+        let hidden = "use = base::hidden";
         let direct_graph = revision(direct, "7")
             .statement(direct, 10_000)
             .unwrap()
@@ -282,14 +282,14 @@ mod tests {
         for input in [
             hidden,
             &direct_graph,
-            "other = Lib::result",
+            "other = lib::result",
             "use = use",
             "use = ?",
         ] {
             assert!(statement.replay(input).is_err());
             assert_eq!(statement.compile_proof(&graph).unwrap(), graph);
         }
-        let invalid = "%import Lib\nbad : void = 0\n%synth use : nat";
+        let invalid = "%import lib\nbad : void = 0\n%synth use : nat";
         assert!(revision(invalid, "7").statement(invalid, 10_000).is_err());
     }
 

@@ -415,7 +415,7 @@ routed : (0 f : tm, {pi_grade(grade)}df : of f {domain},
 def matrix_binding():
     # Two identically spelled relations over separate imported signatures.
     # Only the first uses the transitive dependency.
-    colors = root / "Colors.no"
+    colors = root / "colors.no"
     palette = "tone : type\nclear : tone\nshade : nat -> tone\ns : tone -> tone\n"
     rules = """r : tone -> tone -> type
 %mode r +M -V
@@ -423,10 +423,10 @@ base : r X X
 step : r X Y -> r (s X) Y
 %worlds () (r _ _)
 %freeze r tone"""
-    (root / "Paint.no").write_text("%import Colors\n%open Colors\n" + rules)
-    (root / "Ink.no").write_text(palette + rules)
-    entry = "%import Paint\n%import Ink"
-    family = "Paint::r"
+    (root / "paint.no").write_text("%import colors\n%open colors\n" + rules)
+    (root / "ink.no").write_text(palette + rules)
+    entry = "%import paint\n%import ink"
+    family = "paint::r"
     for mode in ("coverage", "output-coverage"):
         export, verify = "--" + mode, "--verify-" + mode
         source.write_text(entry)
@@ -441,7 +441,7 @@ step : r X Y -> r (s X) Y
             run(tool, *args, "--verify-schedule", family, plan, source, reject=True)
             run(tool, export, family, *args, source, reject=True)
             run(tool, *args, "--evidence", plan, source, reject=True)
-            run(tool, verify, "Ink::r", plan, source, reject=True)
+            run(tool, verify, "ink::r", plan, source, reject=True)
             run(tool, verify, "r", plan, source, reject=True)
 
         # A smaller problem still passes Lean. It is the wrong problem.
@@ -598,25 +598,25 @@ def source_binding():
     for label in ("atRed", "atBlue", "atFork", "atWrap"):
         alias = alias.replace(label, "copy" + label)
     alias = alias.replace("%freeze tree shape copy", "%freeze copy")
-    library = root / "Folds.no"
+    library = root / "folds.no"
     library.write_text(tree + alias)
-    source.write_text("%import Folds\n%open Folds")
+    source.write_text("%import folds\n%open folds")
     plan.write_text(run(no, "--schedule", "fold", source))
-    run(checker, "--verify-schedule", "Folds::fold", plan, source)
+    run(checker, "--verify-schedule", "folds::fold", plan, source)
     run(no, "--schedule", "copy", source)
     run(checker, "--verify-schedule", "copy", plan, source, reject=True)
     library.write_text(replace(tree + alias, "pair r l", "pair l r"))
     run(checker, "--verify-schedule", "fold", plan, source, reject=True)
     library.write_text(tree + alias)
-    (root / "Hidden.no").write_text("%import Folds")
-    source.write_text("%import Hidden")
-    run(checker, "--verify-schedule", "Folds::fold", plan, source, reject=True)
+    (root / "hidden.no").write_text("%import folds")
+    source.write_text("%import hidden")
+    run(checker, "--verify-schedule", "folds::fold", plan, source, reject=True)
 
 
 def alias_domains():
     # Keep declaration order fixed so even standalone matrices agree.
-    lib = root / "Domain.no"
-    source.write_text("%import Domain\n%open Domain")
+    lib = root / "domain.no"
+    source.write_text("%import domain\n%open domain")
     direct = """u : type
 z : u
 other : type
@@ -796,11 +796,11 @@ def group_schedules():
     # An edit outside the requested member invalidates its projection.
     # Removing oddZ leaves descent intact, but odd z is now uncovered.
     original = parity.read_text().split("%query")[0]
-    library = root / "Parity.no"
+    library = root / "parity.no"
     library.write_text(original)
-    source.write_text("%import Parity\n%open Parity")
+    source.write_text("%import parity\n%open parity")
     imported = group(source, "even")
-    run(checker, "--verify-schedule", "Parity::even", plan, source)
+    run(checker, "--verify-schedule", "parity::even", plan, source)
     library.write_text(replace(original, "oddZ : odd z no", ""))
     run(checker, "--verify-schedule", "even", plan, source, reject=True)
     assert group(source, "even", recursive=False) != imported
@@ -1579,13 +1579,13 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text("noise : type\nunused : noise\n" + base)
     assert project(source) == schedule
     tree = (examples / "tree-fold.no").read_text().split("%query")[0]
-    (root / "Tree.no").write_text(tree)
-    source.write_text("%import Tree\n%open Tree")
+    (root / "tree.no").write_text(tree)
+    source.write_text("%import tree\n%open tree")
     folded = project(source, family="fold")
-    assert folded == project(source, family="Tree::fold")
+    assert folded == project(source, family="tree::fold")
     validate(folded, mode="--recursive")
-    (root / "Thin.no").write_text("%import Tree")
-    source.write_text("%import Thin")
-    run(no, "--schedule", "Tree::fold", source, reject=True)
+    (root / "thin.no").write_text("%import tree")
+    source.write_text("%import thin")
+    run(no, "--schedule", "tree::fold", source, reject=True)
 
 print("Indexed schedules: binder coverage, indexed returns, descent and inherited inputs")

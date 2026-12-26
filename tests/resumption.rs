@@ -26,9 +26,9 @@ fn check(source: &str) -> Result<(), String> {
 // Two disjoint read pulses, a delayed command, and a later attempt
 // to replace an already issued segment.
 const SESSION: &str = r#"
-%import Caller
+%import caller
 %import resumption
-%open Caller
+%open caller
 %open resumption
 %use foundation
 one = tick zero
@@ -418,14 +418,14 @@ mod shared;
 // The very same instruction and address are visited on the second lap,
 // but the first successful read has changed the request history.
 const REVISIT: &str = r#"
-%import Caller
+%import caller
 %import resumption
-%import ProbeTrace
-%import Pulse
-%open Caller
+%import probe_trace
+%import pulse
+%open caller
 %open resumption
-%open ProbeTrace
-%open Pulse
+%open probe_trace
+%open pulse
 %use foundation
 one = tick zero
 two = tick one
@@ -489,10 +489,10 @@ fn unread_pulses_are_local_to_one_request() {
         ],
     );
     let source = format!(
-        "%import CounterMachine\n\
-        %open CounterMachine\n\
-        %import PulseResume\n\
-        %open PulseResume\n\
+        "%import counter_machine\n\
+        %open counter_machine\n\
+        %import pulse_resume\n\
+        %open pulse_resume\n\
         {REVISIT}\n\
         wire = again\n\
         send = feed\n\
@@ -527,12 +527,12 @@ fn totality_reconstructs_the_native_log_and_bounds_its_length() {
     );
     let source = |cap: &str| {
         format!(
-            "%import ProbeWindow\n\
-            %open ProbeWindow\n\
-            %import ProbeCost\n\
-            %open ProbeCost\n\
-            %import ProbeTotal\n\
-            %open ProbeTotal\n\
+            "%import probe_window\n\
+            %open probe_window\n\
+            %import probe_cost\n\
+            %open probe_cost\n\
+            %import probe_total\n\
+            %open probe_total\n\
             {REVISIT}\n\
             wire = again\n\
             send = feed\n\
@@ -603,12 +603,12 @@ fn splitting_the_scan_preserves_every_callback_and_history() {
     let whole = &direct.windows[0];
     let source = |seed: &str| {
         format!(
-            "%import ProbeHistory\n\
-            %open ProbeHistory\n\
-            %import ProbeGrow\n\
-            %open ProbeGrow\n\
-            %import ProbePartition\n\
-            %open ProbePartition\n\
+            "%import probe_history\n\
+            %open probe_history\n\
+            %import probe_grow\n\
+            %open probe_grow\n\
+            %import probe_partition\n\
+            %open probe_partition\n\
             {REVISIT}\n\
             wire = again\n\
             send = feed\n\

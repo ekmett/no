@@ -1,9 +1,9 @@
-%import Caller
+%import caller
 %import resumption
-%import Pulse
-%open Caller
+%import pulse
+%open caller
 %open resumption
-%open Pulse
+%open pulse
 %use foundation
 
 # Low bits first. The arithmetic laws hold even with redundant high zeros.

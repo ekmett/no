@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory() as tmp:
     stock = {}
     for example,names in [
         ("units",["unit","absurd","contradict","toTop","runBot","pass","keep","through"]),
-        ("Modal",["identity","compose","inv","iso_id","iso_compose","challenge",
+        ("modal",["identity","compose","inv","iso_id","iso_compose","challenge",
                   "collapse","contra","swap_with","swap_par","parL","parR","iso_prop"]),
         ("modalities",["exchange","swap","unswap","swap_refute","unswap_refute","round_trip","take_arrow","take_lol","take_iso"]),
         ("isomorphism",["par_as_lol","lol_as_par","select_again","project_dual",
@@ -64,7 +64,7 @@ with tempfile.TemporaryDirectory() as tmp:
             stock[name] = export(name,examples/(example+".no"))
     # A well-typed pair need not give the same cut in both directions.
     # Evaluate each reported disagreement independently in the LF kernel.
-    (Path(tmp) / "Modal.no").write_text((examples / "Modal.no").read_text())
+    (Path(tmp) / "modal.no").write_text((examples / "modal.no").read_text())
     offers = (examples / "adjunction.no").read_text() + """
 oneCorner : parBy reader nat reader nat =
   <y x => mul 0 (mul x y), x y => mul x y>

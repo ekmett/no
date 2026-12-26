@@ -1,18 +1,18 @@
-# Check this proof and its imports with no --steps 3200000 examples/ProbePartition.no.
-%import Caller
+# Check this proof and its imports with no --steps 3200000 examples/probe_partition.no.
+%import caller
 %import resumption
-%import Pulse
-%import ProbeTrace
-%import ProbeCost
-%import ProbeTotal
-%import ProbeGrow
-%open Caller
+%import pulse
+%import probe_trace
+%import probe_cost
+%import probe_total
+%import probe_grow
+%open caller
 %open resumption
-%open Pulse
-%open ProbeTrace
-%open ProbeCost
-%open ProbeTotal
-%open ProbeGrow
+%open pulse
+%open probe_trace
+%open probe_cost
+%open probe_total
+%open probe_grow
 %use foundation
 
 # The log is observational. A checkpoint closed at these horizons

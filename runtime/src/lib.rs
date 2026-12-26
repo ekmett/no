@@ -1,11 +1,11 @@
-//! Incremental execution of the stack programs from No's Caller example.
+//! Incremental execution of the stack programs from No's `caller.no` example.
 //!
 //! A session owns the stack and successful read history. It borrows
 //! instructions and the client that issues new segments. All words in a
 //! session must belong to the same pool and stay valid until the session
 //! and any observations referring to them are no longer used.
 //!
-//! No's Caller language uses natural numbers. Agreement requires
+//! The language in `caller.no` uses natural numbers. Agreement requires
 //! nonnegative stack entries, addresses in the initial history,
 //! literals, load addresses and fetched values. [`Expr::compile_into`]
 //! checks the expression. [`Expr::prepare`] also checks its suffix.

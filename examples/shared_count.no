@@ -1,18 +1,18 @@
-# Check this proof and its imports with no --steps 1500000 examples/SharedCount.no.
-%import Caller
-%import ProgramCounter
-%import Pulse
-%import ExpressionCost
-%import CompileSize
-%import CompilePeak
-%import CountBits
-%open Caller
-%open ProgramCounter
-%open Pulse
-%open ExpressionCost
-%open CompileSize
-%open CompilePeak
-%open CountBits
+# Check this proof and its imports with no --steps 1500000 examples/shared_count.no.
+%import caller
+%import program_counter
+%import pulse
+%import expression_cost
+%import compile_size
+%import compile_peak
+%import count_bits
+%open caller
+%open program_counter
+%open pulse
+%open expression_cost
+%open compile_size
+%open compile_peak
+%open count_bits
 %use foundation
 
 # Keep the tree and its costs as indices. A reference to a previously

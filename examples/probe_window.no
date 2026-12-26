@@ -1,14 +1,14 @@
-# Check this proof and its imports with no --steps 1600000 examples/ProbeWindow.no.
-%import Caller
+# Check this proof and its imports with no --steps 1600000 examples/probe_window.no.
+%import caller
 %import resumption
-%import Pulse
-%import PulseResume
-%import ProbeTrace
-%open Caller
+%import pulse
+%import pulse_resume
+%import probe_trace
+%open caller
 %open resumption
-%open Pulse
-%open PulseResume
-%open ProbeTrace
+%open pulse
+%open pulse_resume
+%open probe_trace
 %use foundation
 
 # One observation per unfinished request. Complete it from its own

@@ -672,8 +672,8 @@ def run():
     assert replace(3,cover+cases+test)==[]
     close(3)
     # All imported text comes from unsaved sibling buffers.
-    lib="file:///private/project/Lib.no"
-    client="file:///private/project/Main.no"
+    lib="file:///private/project/lib.no"
+    client="file:///private/project/main.no"
     def opening(path,text):
         send("textDocument/didOpen",{"textDocument":{"uri":path,"version":1,"languageId":"no","text":text}})
     def message(path,expected_version):
@@ -682,16 +682,16 @@ def run():
         return event["diagnostics"]
     def at(path,method,line,col,**opts):
         return request("textDocument/"+method,{"textDocument":{"uri":path},"position":pos(line,col),**opts})
-    consumer=("%import Lib\n%open Lib\na = Lib::id 1\nb = id 2\nc : nat -o nat = id => id\n"
+    consumer=("%import lib\n%open lib\na = lib::id 1\nb = id 2\nc : nat -o nat = id => id\n"
               "d : nat = let id = 0 in id\nitem : nat -> type\n%mode item +id")
     opening(client,consumer)
-    assert "Open Lib.no" in message(client,1)[0]["message"]
+    assert "Open lib.no" in message(client,1)[0]["message"]
     opening(lib,"id : A -o A\nid x = x")
     assert message(lib,1)==[]
     assert message(client,1)==[]
     assert at(client,"definition",2,9)==[{"uri":lib,"range":span(0,0,2)}]
     assert at(client,"definition",3,4)==[{"uri":lib,"range":span(0,0,2)}]
-    assert at(client,"hover",2,8)["contents"]["value"]=="Lib::id : {0 A : type}. A -o A"
+    assert at(client,"hover",2,8)["contents"]["value"]=="lib::id : {0 A : type}. A -o A"
     assert len(at(client,"documentHighlight",3,4))==2
     assert at(client,"definition",5,26)==[{"uri":client,"range":span(5,14,16)}]
     assert at(client,"prepareRename",7,12) is None
@@ -699,7 +699,7 @@ def run():
     assert len(refs)==4,refs
     edits=at(client,"rename",3,4,newName="identity")["documentChanges"]
     assert len(edits)==2 and all(e["textDocument"]["version"]==1 for e in edits)
-    assert sorted(e["newText"] for patch in edits for e in patch["edits"])==["Lib::identity","identity","identity","identity"]
+    assert sorted(e["newText"] for patch in edits for e in patch["edits"])==["identity","identity","identity","lib::identity"]
     for word in ["a","let","in","where"]:
         request("textDocument/rename",{"textDocument":{"uri":lib},"position":pos(0,0),"newName":word},-32602)
     # An unchanged imported signature can move. The cached uses must
@@ -717,7 +717,7 @@ def run():
     send("textDocument/didChange",{"textDocument":{"uri":lib,"version":4},"contentChanges":[{"text":"id : nat -o nat = x => x"}]})
     assert message(lib,4)==[] and message(client,1)==[]
     send("textDocument/didClose",{"textDocument":{"uri":lib}})
-    assert message(lib,4)==[] and "Open Lib.no" in message(client,1)[0]["message"]
+    assert message(lib,4)==[] and "Open lib.no" in message(client,1)[0]["message"]
     send("textDocument/didClose",{"textDocument":{"uri":client}})
     assert message(client,1)==[]
     # A bundled signature is shared, but its names are local to each
@@ -728,7 +728,7 @@ def run():
                                        "contentChanges":[{"text":body}]})
         return message(path,version)
     rows="%use lists\nrow : list nat = [7]"
-    header="%import Lib\n%open Lib\n"
+    header="%import lib\n%open lib\n"
     checked=header+"%use lists\n%check row : list nat"
     opening(lib,rows)
     assert message(lib,1)==[]

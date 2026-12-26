@@ -312,31 +312,31 @@ watch : (0 tag : nat -o quot nat rel) -> nat -o nat"""
 
     # The proof selects the imported declarations. Independent local
     # names also occur in the same dependency graph.
-    (root / "Ready.no").write_text(signature + f"\nlhs : test = {lhs}\nrhs : test = {rhs}")
-    src.write_text("""%import Ready
+    (root / "ready.no").write_text(signature + f"\nlhs : test = {lhs}\nrhs : test = {rhs}")
+    src.write_text("""%import ready
 %use foundation
-lhs : Ready::test = Ready::rhs
-rhs : Ready::test = Ready::rhs
-forget : (0 u v : Ready::test) -> nat
+lhs : ready::test = ready::rhs
+rhs : ready::test = ready::rhs
+forget : (0 u v : ready::test) -> nat
 hold : {0 a : type} -> (0 x : a) -> nat = a h => forget lhs rhs
-%synth use : Ready::test & (Ready::test & nat)""")
-    proof.write_text("use = <Ready::lhs,<Ready::rhs,hold sound>>")
+%synth use : ready::test & (ready::test & nat)""")
+    proof.write_text("use = <ready::lhs,<ready::rhs,hold sound>>")
     capture("quot lift", True)
 
     # Without a public foundation import, the same declaration IDs
     # are printed with the library's private qualification. Local
     # lookalikes must have no influence on this reduction.
-    kit = (root / "Ready.no").read_text()
-    (root / "Ready.no").write_text(kit + """
+    kit = (root / "ready.no").read_text()
+    (root / "ready.no").write_text(kit + """
 hold : {0 a : type} -> (0 x : a) -> nat
 obligation : nat = hold sound""")
-    src.write_text("""%import Ready
+    src.write_text("""%import ready
 lift : nat
 classOf : nat
 quot : nat
 eq : nat
-%synth use : Ready::test & (Ready::test & nat)""")
-    proof.write_text("use = <Ready::lhs,<Ready::rhs,Ready::obligation>>")
+%synth use : ready::test & (ready::test & nat)""")
+    proof.write_text("use = <ready::lhs,<ready::rhs,ready::obligation>>")
     capture("quot lift", True)
 
     # Both lambdas close over earlier binders. First keep the map
@@ -471,8 +471,8 @@ maps : (0 x y : a) -> rel x y -o eq nat (evalMap x) (evalMap y)"""
 def declaration_order():
     # An earlier module can use exactly the same spelling as a fresh
     # family. Its transparent alias must continue to refer to the old id.
-    (root / "Older.no").write_text("d : type\nprior : type = not d")
-    bundle("%import Older\n%data d : type where\n  put : Older::prior -o d", "d", [])
+    (root / "older.no").write_text("d : type\nprior : type = not d")
+    bundle("%import older\n%data d : type where\n  put : older::prior -o d", "d", [])
     # Exposing extra products inside a field and reducing an open index
     # must not change the positions of recursive inputs.
     aliases = """

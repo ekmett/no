@@ -371,7 +371,7 @@ be a natural or widen to an integer with `of_nat`. A comparison such as
 
 A fully applied visible definition with explicit, independent scalar
 parameters can contribute a number too. For example, with
-[Arithmetic](examples/Arithmetic.no) open, `%query square (double 8)`
+[arithmetic](examples/arithmetic.no) open, `%query square (double 8)`
 matches `sixteen : square 16`. The answer displays the application.
 Replay accepts either that application or its checked value and binds
 the graph to the original query. This also works with `double = mul 2`.
@@ -663,9 +663,9 @@ check accepts exactly when the five premises have derivations and
 the given clues match. Clues constrain the query separately from `board`.
 
 The [layout example](examples/layout.no) imports the checked
-[GridLayout relations](examples/GridLayout.no). It opens the module and
+[grid_layout relations](examples/grid_layout.no). It opens the module and
 activates `%use relations` for its callbacks. Answers display qualified
-names such as `GridLayout::columns`. The polymorphic `transpose` relation
+names such as `grid_layout::columns`. The polymorphic `transpose` relation
 peels one cell from every row until all rows are empty. A ragged matrix
 cannot reach that base case. Empty input and a list of empty rows both
 give an empty transpose, so the latter alone does not determine a height.
@@ -1085,7 +1085,7 @@ introduce LF assumptions. Use `--certify` with a trusted signature to check
 - [Structured queries](examples/structured.no) count forks in a tree,
   reduce SK expressions to S or K and reverse lists of any element type.
   The signed relation `squaredGap X Y V` checks the numeric meaning of
-  `V = reify (X=Y)`. The `chunks` relation uses [groups](examples/GridLayout.no)
+  `V = reify (X=Y)`. The `chunks` relation uses [groups](examples/grid_layout.no)
   to infer the number of equal-width parts. A nonempty input requires
   positive width and no partial final group.
 - [Generic grids](examples/grids.no) use lists and partial applications.

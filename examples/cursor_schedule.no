@@ -1,26 +1,26 @@
-# Check this proof and its imports with no --steps 5000000 examples/CursorSchedule.no.
-%import Caller
+# Check this proof and its imports with no --steps 5000000 examples/cursor_schedule.no.
+%import caller
 %import resumption
-%import ProbeTrace
-%import ProbeCost
-%import ProbeWindow
-%import ProbeTotal
-%import ProbeGrow
-%import ProbePartition
-%import CursorCode
-%import CursorWindow
-%import CursorLift
-%open Caller
+%import probe_trace
+%import probe_cost
+%import probe_window
+%import probe_total
+%import probe_grow
+%import probe_partition
+%import cursor_code
+%import cursor_window
+%import cursor_lift
+%open caller
 %open resumption
-%open ProbeTrace
-%open ProbeCost
-%open ProbeWindow
-%open ProbeTotal
-%open ProbeGrow
-%open ProbePartition
-%open CursorCode
-%open CursorWindow
-%open CursorLift
+%open probe_trace
+%open probe_cost
+%open probe_window
+%open probe_total
+%open probe_grow
+%open probe_partition
+%open cursor_code
+%open cursor_window
+%open cursor_lift
 %use foundation
 
 # A schedule specifies only horizons. It contains no output, log,

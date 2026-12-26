@@ -1,5 +1,5 @@
-%import Modal
-%open Modal
+%import modal
+%open modal
 %use foundation
 
 # The built-in dual of tensor supplies one action. Here the other

@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory() as tmp:
         path = examples / (name + ".no")
         compile_proof(path, run(no, "--proof", path))
 
-    (root / "GridLayout.no").write_bytes((examples / "GridLayout.no").read_bytes())
+    (root / "grid_layout.no").write_bytes((examples / "grid_layout.no").read_bytes())
     # Named certificates follow the same offside rule as source
     # declarations. A deeper line can continue the previous proof.
     source.write_text("x : nat\ny : nat\n%synth a : nat\n%synth b : nat\n")
@@ -516,32 +516,32 @@ use : lt X 8 -o b X -o p X
             run(no, "--bit-depth", "16", source, reject=True)
     # A type index cannot replace the checked result family itself.
     index = "%use relations\ntag : (0 a : type) -> type\nboth : (0 a : type) -> tag a & tag a\n"
-    (root / "Any.no").write_text("gate : type\nany : (0 a : type) -> a & gate")
-    for prefix in ("", index, "%import Any\n"):
+    (root / "any.no").write_text("gate : type\nany : (0 a : type) -> a & gate")
+    for prefix in ("", index, "%import any\n"):
         source.write_text(prefix + small + "%query p _")
         assert run(no, "--air", "16", source).startswith("NO-NAT-1 ")
         assert run(no, "--separator", "16", "auto", source).splitlines() == ["$values 0", "$values 1"]
         source.write_text(prefix + small + "%query all p _")
         assert sorted(run(no, "--draw-answers", source).splitlines()) == ["p 0", "p 1"]
-    source.write_text("%import Any\n%open Any\n" + small + "%query p _")
+    source.write_text("%import any\n%open any\n" + small + "%query p _")
     run(no, "--air", "16", source, reject=True)
 
     # Both comparisons are false at 3. Only the pair of visible
     # assumptions proves it. No scalar export may claim the smaller set.
-    (root / "Left.no").write_text("lo : lt 3 2")
-    (root / "Right.no").write_text("hi : ne 3 3")
-    header = "%import Left\n%import Right\n%open Left\n"
+    (root / "left.no").write_text("lo : lt 3 2")
+    (root / "right.no").write_text("hi : ne 3 3")
+    header = "%import left\n%import right\n%open left\n"
     family = "p : nat -> type = x => lt x 2 & ne x 3\n"
-    source.write_text(header + "%open Right\n" + family + "%query p _")
-    graph = compile_proof(source, "%check <Left::lo,Right::hi> : p 3")
+    source.write_text(header + "%open right\n" + family + "%query p _")
+    graph = compile_proof(source, "%check <left::lo,right::hi> : p 3")
     assert run(no, "--bits", "10100", "--proof-graph", source) == graph
-    for proof in ("decide", "<Left::lo,decide>", "<decide,Right::hi>"):
+    for proof in ("decide", "<left::lo,decide>", "<decide,right::hi>"):
         verify(source, f"%check {proof} : p 3", reject=True)
     for flags in (("--air", "16"), ("--air-witness", "16"), ("--separator", "16", "auto")):
         run(no, *flags, source, reject=True)
-    source.write_text("%import Left\n%open Left\n" + family + "%query p _")
+    source.write_text("%import left\n%open left\n" + family + "%query p _")
     verify(source, graph, reject=True)
-    source.write_text(header + "%open Right\n" + family + "%query all p _")
+    source.write_text(header + "%open right\n" + family + "%query all p _")
     for flags in ((), ("--no-jit",), ("--draw-answers",), ("--draw-answers", "--cold")):
         assert sorted(run(no, *flags, source).splitlines()) == ["p 0", "p 1", "p 3"]
     # Every producer clashes with a literal of its own component.
@@ -678,13 +678,13 @@ use : lt X 8 -o b X -o p X
 
     # The nested right injection starts four fields into the caller.
     # The projected proofs share a label and can resume independently.
-    (root / "Offers.no").write_text("both : not (ne 3 0) & not (ne 3 0)")
-    suffix = ("%import Offers\n%open Offers\nf : nat -> nat\n"
+    (root / "offers.no").write_text("both : not (ne 3 0) & not (ne 3 0)")
+    suffix = ("%import offers\n%open offers\nf : nat -> nat\n"
               "h : nat -> type = x => not (lt 0 x & (lt 0 (f (add x 1)) & ne x 0))\n"
               "p : nat -> type = h\n%query p 3")
     source.write_text(suffix)
     for bits, side in (("10", "fst"), ("11", "snd")):
-        claim = f"%check (inr (inr ({side} Offers::both))) : p 3"
+        claim = f"%check (inr (inr ({side} offers::both))) : p 3"
         graph = compile_proof(source, claim)
         assert run(no, "--bits", bits, "--proof-graph", source) == graph
     source.write_text(suffix.replace("query p", "query all p"))
@@ -715,13 +715,13 @@ use : lt X 8 -o b X -o p X
     assert run(no, source).splitlines() == ["p 3", "p 4"]
 
     # The caller's scope determines which complete proofs are active.
-    (root / "Complete.no").write_text(whole)
-    (root / "Wrapped.no").write_text("%import Complete\n" + premise)
-    header = "%import Wrapped\n%import Complete\n%open Wrapped\n"
+    (root / "complete.no").write_text(whole)
+    (root / "wrapped.no").write_text("%import complete\n" + premise)
+    header = "%import wrapped\n%import complete\n%open wrapped\n"
     source.write_text(header + "%query all p X X")
-    assert run(no, source).splitlines() == ["Wrapped::p 0 0", "Wrapped::p 1 1"]
-    source.write_text(header + "%open Complete\n%query p X X")
-    graph = compile_proof(source, "%check (Wrapped::hit {3} Complete::pass) : Wrapped::p 3 3")
+    assert run(no, source).splitlines() == ["wrapped::p 0 0", "wrapped::p 1 1"]
+    source.write_text(header + "%open complete\n%query p X X")
+    graph = compile_proof(source, "%check (wrapped::hit {3} complete::pass) : wrapped::p 3 3")
     assert run(no, "--bits", "01", "--proof-graph", source) == graph
 
     # The private decision must prevent a closed permutation shortcut.
@@ -887,27 +887,27 @@ use : lt X 8 -o b X -o p X
 
     # Raw comparisons have one decide arm and one arm for each active
     # constructor. A later import can supply an earlier premise.
-    (root / "Facts.no").write_text("bad : lt 2 1")
-    (root / "Calls.no").write_text("%import Facts\np : nat -> type\nextra : lt 2 1 -> p 9")
-    header = "%import Calls\n%import Facts\n%open Calls\n"
+    (root / "facts.no").write_text("bad : lt 2 1")
+    (root / "calls.no").write_text("%import facts\np : nat -> type\nextra : lt 2 1 -> p 9")
+    header = "%import calls\n%import facts\n%open calls\n"
     source.write_text(header + "%query p _")
     assert run(no, source).strip() == "no_answer"
-    source.write_text(header + "%open Facts\n%query p _")
-    claim = "%check (Calls::extra Facts::bad) : (Calls::p 9)"
+    source.write_text(header + "%open facts\n%query p _")
+    claim = "%check (calls::extra facts::bad) : (calls::p 9)"
     graph = compile_proof(source, claim)
     for flags in ((), ("--no-jit",), ("--bits", "1")):
         assert run(no, *flags, "--proof", source).strip() == claim
         assert run(no, *flags, "--proof-graph", source) == graph
-    verify(source, claim.replace("Facts::bad", "decide"), reject=True)
+    verify(source, claim.replace("facts::bad", "decide"), reject=True)
     # A closed child of an arithmetic result field can come from a
     # private definition. Only the named proof becomes available.
-    (root / "Prices.no").write_text("double : nat -> nat = n => add n n")
-    (root / "Bid.no").write_text("%import Prices\nhit : lt (add (Prices::double 2) 1) 4")
+    (root / "prices.no").write_text("double : nat -> nat = n => add n n")
+    (root / "bid.no").write_text("%import prices\nhit : lt (add (prices::double 2) 1) 4")
     ask = "a : nat -> type = n => lt n 4\n%query a 5"
-    source.write_text("%import Bid\n" + ask)
+    source.write_text("%import bid\n" + ask)
     assert run(no, source).strip() == "no_answer"
-    source.write_text("%import Bid\n%open Bid\n" + ask)
-    graph = compile_proof(source, "%check Bid::hit : (a 5)")
+    source.write_text("%import bid\n%open bid\n" + ask)
+    graph = compile_proof(source, "%check bid::hit : (a 5)")
     assert run(no, "--bits", "0", "--proof-graph", source) == graph
     verify(source, "%check decide : (a 5)", reject=True)
 
@@ -966,14 +966,14 @@ use : lt X 8 -o b X -o p X
 
     # Imported facts enter the shared decision only when opened. The
     # caller stays visible in both certificates, even for a paid branch.
-    (root / "Limits.no").write_text("low : nat -> type = x => lt x 2\nhigh : low 5")
-    use = "b : nat -> type = Limits::low\n%query b _"
-    source.write_text("%import Limits\n" + use.replace("%query", "%query all"))
+    (root / "limits.no").write_text("low : nat -> type = x => lt x 2\nhigh : low 5")
+    use = "b : nat -> type = limits::low\n%query b _"
+    source.write_text("%import limits\n" + use.replace("%query", "%query all"))
     assert run(no, source).splitlines() == ["b 0", "b 1"]
-    header = "%import Limits\n%open Limits\n"
+    header = "%import limits\n%open limits\n"
     source.write_text(header + use)
     text = run(no, "--bits", "0", "--proof", source)
-    assert text.strip() == "%check Limits::high : (b 5)"
+    assert text.strip() == "%check limits::high : (b 5)"
     graph = compile_proof(source, text)
     assert run(no, "--bits", "0", "--proof-graph", source) == graph
     source.write_text(header + use.replace("query b", "query low"))
@@ -1036,12 +1036,12 @@ hit : path (wrap red) red red
         assert text.strip() == "%check hit : (rev blue red)"
         assert run(no, *flags, "--proof-graph", source) == compile_proof(source, text)
     # Imported names remain visible even when their clauses are inactive.
-    (root / "Colors.no").write_text(colors)
-    query = "%query Colors::alias Colors::blue"
-    source.write_text("%import Colors\n" + query)
+    (root / "colors.no").write_text(colors)
+    query = "%query colors::alias colors::blue"
+    source.write_text("%import colors\n" + query)
     assert run(no, source).strip() == "unresolved"
-    source.write_text("%import Colors\n%open Colors\n" + query)
-    assert run(no, "--proof", source).strip() == "%check Colors::yes : (Colors::alias Colors::blue)"
+    source.write_text("%import colors\n%open colors\n" + query)
+    assert run(no, "--proof", source).strip() == "%check colors::yes : (colors::alias colors::blue)"
     compile_proof(source, run(no, "--proof", source))
 
     # Matching forgets the second field, but source replay never does.
@@ -1111,10 +1111,10 @@ hit : path (wrap red) red red
 
     # Different roots reuse arena slots when each answer trial rewinds.
     # Structural sharing must be global to the file, never to an old slot.
-    module = root / "Base.no"
+    module = root / "base.no"
     module.write_text("p : nat -> type\none : p 1\ntwo : p 2")
-    imports = "%import Base\n%open Base\n"
-    goals = "%query p 1\n%query Base::p 2\n%query p 1"
+    imports = "%import base\n%open base\n"
+    goals = "%query p 1\n%query base::p 2\n%query p 1"
     source.write_text(imports + goals)
     direct = run(no, "--proof-graph", source)
     assert direct == compile_proof(source, run(no, "--proof", source))
@@ -1425,12 +1425,12 @@ done : task {A} F
 
     # A visible alias may name a private type. Inference cannot expose
     # the underlying name when only the private spelling is available.
-    (root / "Hidden.no").write_text("secret : type")
-    (root / "Calls.no").write_text("%import Hidden\nkey : type = Hidden::secret\n"
-                                "named : key -> type\nraw : Hidden::secret -> type")
-    private = "%import Calls\n%use relations\n%query each [] Calls::"
+    (root / "hidden.no").write_text("secret : type")
+    (root / "calls.no").write_text("%import hidden\nkey : type = hidden::secret\n"
+                                "named : key -> type\nraw : hidden::secret -> type")
+    private = "%import calls\n%use relations\n%query each [] calls::"
     source.write_text(private + "named")
-    assert run(no, source).strip() == "each {Calls::key} [] Calls::named"
+    assert run(no, source).strip() == "each {calls::key} [] calls::named"
     verify(source, run(no, "--proof-graph", source))
     source.write_text(private + "raw")
     assert run(no, source).strip() == "unresolved"
@@ -1438,20 +1438,20 @@ done : task {A} F
 
     # Imported premises retain their declaration identities across
     # different library opening orders. No prelude rule can prove them.
-    (root / "Shifts.no").write_text("""%use relations
+    (root / "shifts.no").write_text("""%use relations
 plus : nat -> nat -> nat -> type
 addTo : (0 k x : nat) -> plus k x (add k x)
 shift : list nat -> list nat -> type
 go : map Xs (plus 2) Ys -o shift Xs Ys""")
-    header = "%import Shifts\n%open Shifts\n"
+    header = "%import shifts\n%open shifts\n"
     uses = "%use relations\n%use constraints\n"
     tasks = "%query shift [3,4] _\n%query each {list nat} [[1,_,3]] (permutation 3)"
     source.write_text(header + uses + "%query map [1,2,3] (plus 10) _")
-    assert run(no, source).strip() == "map {nat} {nat} [1, 2, 3] (Shifts::plus 10) [11, 12, 13]"
+    assert run(no, source).strip() == "map {nat} {nat} [1, 2, 3] (shifts::plus 10) [11, 12, 13]"
     imported = compile_proof(source, run(no, "--proof", source))
     source.write_text(header + "%use constraints\n%use relations\n%query map [1,2,3] (plus 10) _")
     verify(source, imported)
-    source.write_text("%import Shifts\n" + uses + "%query map [1,2,3] (plus 10) _")
+    source.write_text("%import shifts\n" + uses + "%query map [1,2,3] (plus 10) _")
     verify(source, imported, reject=True)
     source.write_text(header + uses + tasks.replace("each {list nat}", "each"))
     verify(source, run(no, "--proof-graph", source))
@@ -1624,20 +1624,20 @@ seats : permutation 3 [A,B,C] -o permutation 3 [B,C,D] -o
 
     # Open both modules. The second adds a proof to a helper family.
     # Discarding its constructor would change the answer.
-    (root / "Tasks.no").write_text("""%use constraints
+    (root / "tasks.no").write_text("""%use constraints
 tasks : list nat -> type
 place : permutation 2 Xs -o tasks Xs""")
-    extra = root / "Extra.no"
+    extra = root / "extra.no"
     extra.write_text("%use constraints\nallow : apart 2 [2]")
-    source.write_text("%import Tasks\n%import Extra\n%open Tasks\n%open Extra\n"
+    source.write_text("%import tasks\n%import extra\n%open tasks\n%open extra\n"
                       "%use constraints\n%query tasks [2,2]")
     extended = compile_proof(source, run(no, "--proof", source))
     # A private import cannot extend an unrelated, same-named family.
-    source.write_text("%import Extra\n%open Extra\n%use lists\n"
+    source.write_text("%import extra\n%open extra\n%use lists\n"
                       "apart : nat -> list nat -> type\nother : apart 1 [1]\n"
                       "%query all apart 2 [2]")
     assert run(no, source).strip() == "no_answer"
-    source.write_text("%import Tasks\n%import Extra\n%open Tasks\n%open Extra\n"
+    source.write_text("%import tasks\n%import extra\n%open tasks\n%open extra\n"
                       "%use constraints\n%query tasks [2,2]")
     extra.write_text("%use constraints\nallow : apart 1 [1]")
     verify(source, extended, reject=True)
@@ -1659,18 +1659,18 @@ place : permutation 2 Xs -o tasks Xs""")
     # The checked int domain introduces one widening around a natural
     # application. Its declaration and its original argument still matter.
     ops = "small : type = nat\nalias : small -> small = x => 1\nother : small -> small = x => 1"
-    for module in ("First", "Second"):
+    for module in ("first", "second"):
         (root / (module + ".no")).write_text(ops)
-    prefix = "%import First\n%import Second\npair : nat -> int -> type\nyes : pair 2 1\n"
-    supplied = prefix + "%query pair X (First::alias X)"
+    prefix = "%import first\n%import second\npair : nat -> int -> type\nyes : pair 2 1\n"
+    supplied = prefix + "%query pair X (first::alias X)"
     source.write_text(supplied)
-    claim = "%check yes : pair 2 (First::alias 2)"
+    claim = "%check yes : pair 2 (first::alias 2)"
     graph = compile_proof(source, claim)
-    assert graph == compile_proof(source, "%check yes : pair 2 (of_nat (First::alias 2))")
+    assert graph == compile_proof(source, "%check yes : pair 2 (of_nat (first::alias 2))")
     assert graph == run(no, "--proof-graph", source)
     assert graph == compile_proof(source, run(no, "--proof", source))
     query = next(line for line in graph.splitlines() if line.startswith("query "))
-    for term in ("First::alias 3", "First::other 2", "Second::alias 2", "int_add 0 1", "of_nat 1"):
+    for term in ("first::alias 3", "first::other 2", "second::alias 2", "int_add 0 1", "of_nat 1"):
         # Each control is a valid proof with a different source pattern.
         # Restore the requested query line to test the actual term match.
         bad = f"%check yes : pair 2 ({term})"
@@ -1679,7 +1679,7 @@ place : permutation 2 Xs -o tasks Xs""")
         source.write_text(supplied)
         verify(source, bad, reject=True)
         verify(source, replace(other, "query (pair %0 %1)", query), reject=True)
-    source.write_text(prefix + "%query pair X (of_nat (First::alias X))")
+    source.write_text(prefix + "%query pair X (of_nat (first::alias X))")
     compile_proof(source, claim)
     verify(source, "%check yes : pair 2 (of_nat 1)", reject=True)
     source.write_text("pair : nat -> int -> type\nyes : pair 1 1\n%query pair X X")
@@ -1883,36 +1883,36 @@ place : permutation 2 Xs -o tasks Xs""")
     compile_proof(source, run(no, "--proof", source))
     # Inferring a type argument must keep the public alias. Its body
     # remains part of the dependency graph, never a new source name.
-    (root / "Cell.no").write_text("box : type\nother : type")
-    (root / "Wrap.no").write_text(
-        "%import Cell\nvalue : type = Cell::box\nput : {0 i : nat} -> nat -> value")
-    source.write_text("%import Wrap\n%use lists\np : (0 a : type) -> list a -> type\n"
-                      "ok : p Wrap::value [Wrap::put {1} 2]\n%query p Wrap::value [Wrap::put 2]")
+    (root / "cell.no").write_text("box : type\nother : type")
+    (root / "wrap.no").write_text(
+        "%import cell\nvalue : type = cell::box\nput : {0 i : nat} -> nat -> value")
+    source.write_text("%import wrap\n%use lists\np : (0 a : type) -> list a -> type\n"
+                      "ok : p wrap::value [wrap::put {1} 2]\n%query p wrap::value [wrap::put 2]")
     scoped = run(no, "--proof", source)
-    assert "Cell::" not in scoped
+    assert "cell::" not in scoped
     linked = compile_proof(source, scoped)
-    verify(source, replace(scoped, "Wrap::value", "Cell::box"), reject=True)
+    verify(source, replace(scoped, "wrap::value", "cell::box"), reject=True)
     public = source.read_text()
-    source.write_text(public.replace("%query p Wrap::value", "%query p Cell::box"))
+    source.write_text(public.replace("%query p wrap::value", "%query p cell::box"))
     run(no, source, reject=True)
     verify(source, linked, reject=True)
     source.write_text(public)
-    wrapper = root / "Wrap.no"
-    wrapper.write_text(wrapper.read_text().replace("Cell::box", "Cell::other"))
+    wrapper = root / "wrap.no"
+    wrapper.write_text(wrapper.read_text().replace("cell::box", "cell::other"))
     verify(source, scoped)
     verify(source, linked, reject=True)
-    source.write_text("%import Wrap\nget : {0 a : type} -> a\n"
-                      "choose : {0 a : type} -> a -> a -> a\n%synth goal : Wrap::value")
-    inferred = "goal = choose (Wrap::put {1} 2) get"
-    written = "goal = choose {Wrap::value} (Wrap::put {1} 2) (get {Wrap::value})"
+    source.write_text("%import wrap\nget : {0 a : type} -> a\n"
+                      "choose : {0 a : type} -> a -> a -> a\n%synth goal : wrap::value")
+    inferred = "goal = choose (wrap::put {1} 2) get"
+    written = "goal = choose {wrap::value} (wrap::put {1} 2) (get {wrap::value})"
     assert compile_proof(source, inferred) == compile_proof(source, written)
-    verify(source, written.replace("Wrap::value", "Cell::other"), reject=True)
+    verify(source, written.replace("wrap::value", "cell::other"), reject=True)
     # Conversely, given a private alias of a public type, the inferred
     # list must use the public type.
-    (root / "Cell.no").write_text("secret : type = nat")
-    wrapper.write_text("%import Cell\nmake : nat -> Cell::secret")
-    source.write_text("%import Wrap\n%use lists\np : list nat -> type\n"
-                      "ok : p [Wrap::make 2]\n%query p _")
+    (root / "cell.no").write_text("secret : type = nat")
+    wrapper.write_text("%import cell\nmake : nat -> cell::secret")
+    source.write_text("%import wrap\n%use lists\np : list nat -> type\n"
+                      "ok : p [wrap::make 2]\n%query p _")
     compile_proof(source, run(no, "--proof", source))
     # Inserting a later implicit does not renumber X or forget it in
     # the earlier implicit field, which is part of the source query.
@@ -1929,67 +1929,67 @@ place : permutation 2 Xs -o tasks Xs""")
         assert sorted(run(no, *args, source).splitlines()) == ["p {1} 2", "p {3} 2"]
     # The index is determined by the public item but has no public name.
     # Search must never print the private spelling, even inside a result.
-    (root / "Keys.no").write_text("secret : nat")
-    (root / "Packs.no").write_text(
-        "%import Keys\nt : nat -> type\nitem : t Keys::secret\nbox : type\n"
+    (root / "keys.no").write_text("secret : nat")
+    (root / "packs.no").write_text(
+        "%import keys\nt : nat -> type\nitem : t keys::secret\nbox : type\n"
         "pack : {0 n : nat} -> t n -> box\nq : box -> type\na : q (pack item)")
     for arg in ("_", "(pack item)"):
-        source.write_text(f"%import Packs\n%open Packs\n%query q {arg}")
-        assert "Keys::" not in run(no, source)
-        compile_proof(source, "%check Packs::a : Packs::q (Packs::pack Packs::item)")
-        verify(source, "%check Packs::a : Packs::q (Packs::pack {Keys::secret} Packs::item)", reject=True)
+        source.write_text(f"%import packs\n%open packs\n%query q {arg}")
+        assert "keys::" not in run(no, source)
+        compile_proof(source, "%check packs::a : packs::q (packs::pack packs::item)")
+        verify(source, "%check packs::a : packs::q (packs::pack {keys::secret} packs::item)", reject=True)
 
     # Higher-order resolution must respect the very same source scope.
     # A public item forces an omitted erased index, while an explicit
     # private output must leave the next public constructor reachable.
-    packs = root / "Packs.no"
+    packs = root / "packs.no"
     premise = "((0 i : nat) -> nat -o nat) -> "
     packs.write_text(packs.read_text().replace("a : q", "a : " + premise + "q"))
     for arg in ("_", "(pack item)"):
-        source.write_text(f"%import Packs\n%open Packs\n%query q {arg}")
-        assert "Keys::" not in run(no, source)
+        source.write_text(f"%import packs\n%open packs\n%query q {arg}")
+        assert "keys::" not in run(no, source)
         inferred = run(no, "--proof", source)
-        assert "Keys::" not in inferred
+        assert "keys::" not in inferred
         compile_proof(source, inferred)
     # The public item determines the original index, but cannot grant
     # permission to mention a private alias with the very same value.
-    (root / "Keys.no").write_text("secret : nat\nalias : nat = secret\nother : nat")
+    (root / "keys.no").write_text("secret : nat\nalias : nat = secret\nother : nat")
     unopened = source.read_text()
-    source.write_text("%import Keys\n" + unopened)
+    source.write_text("%import keys\n" + unopened)
     public = run(no, "--proof", source)
-    alias = replace(public, "{Keys::secret}", "{Keys::alias}")
+    alias = replace(public, "{keys::secret}", "{keys::alias}")
     graph = compile_proof(source, alias)
-    verify(source, replace(public, "{Keys::secret}", "{Keys::other}"), reject=True)
+    verify(source, replace(public, "{keys::secret}", "{keys::other}"), reject=True)
     source.write_text(unopened)
     verify(source, alias, reject=True)
     verify(source, graph, reject=True)
     packs.write_text(packs.read_text().replace("q : box", "q : {0 i : nat} -> box")
                      .replace("q (pack item)", "q {17} (pack item)"))
     inferred = run(no, "--proof", source)
-    assert "{17}" in inferred and "Keys::" not in inferred
+    assert "{17}" in inferred and "keys::" not in inferred
     compile_proof(source, inferred)
-    packs.write_text(f"%import Keys\np : nat -> type\nfirst : {premise}p Keys::secret")
-    source.write_text("%import Packs\n%open Packs\n%query p _")
+    packs.write_text(f"%import keys\np : nat -> type\nfirst : {premise}p keys::secret")
+    source.write_text("%import packs\n%open packs\n%query p _")
     assert run(no, source).strip() == "unresolved"
     run(no, "--proof", source, reject=True)
     private = packs.read_text()
     packs.write_text(private + "\nthird : (0 i : nat) -> lt i 1 -> p i")
-    assert run(no, source).strip() == "Packs::p 0"
+    assert run(no, source).strip() == "packs::p 0"
     compile_proof(source, run(no, "--proof", source))
     packs.write_text(private + f"\nsecond : {premise}p 17")
-    assert run(no, source).strip() == "Packs::p 17"
+    assert run(no, source).strip() == "packs::p 17"
     compile_proof(source, run(no, "--proof", source))
-    source.write_text("%import Keys\n%import Packs\n%open Packs\n%query p _")
-    assert run(no, source).strip() == "Packs::p Keys::secret"
+    source.write_text("%import keys\n%import packs\n%open packs\n%query p _")
+    assert run(no, source).strip() == "packs::p keys::secret"
     compile_proof(source, run(no, "--proof", source))
 
-    source.write_text("%import Keys\n%use lists\nvalues : list nat -> type\n"
-                      "ok : values [Keys::secret,Keys::other]\n%query values [Keys::secret,_]")
+    source.write_text("%import keys\n%use lists\nvalues : list nat -> type\n"
+                      "ok : values [keys::secret,keys::other]\n%query values [keys::secret,_]")
     answer = run(no, "--proof", source)
-    assert "Keys::other" in run(no, source)
+    assert "keys::other" in run(no, source)
     compile_proof(source, answer)
-    verify(source, replace(answer, "Keys::other", "Keys::secret"), reject=True)
-    numerics = (examples / "Numerics.no").read_text()
+    verify(source, replace(answer, "keys::other", "keys::secret"), reject=True)
+    numerics = (examples / "numerics.no").read_text()
     # Exhausting the recursive relation also checks that the induction
     # stops at its upper bound, even when the requested result is wrong.
     source.write_text(numerics + "%query all fact 0 _\n%query all fact 5 _\n%query fact 5 119")
@@ -2066,11 +2066,11 @@ a : p [0,1,1] [-0,of_nat 1,of_nat 1] [-1,-1,-1]
 
     # The generated optimization law uses the same direct import even
     # when no query follows the declaration.
-    (root / "Perm.no").write_text(choices)
-    header = "%import Perm\n%open Perm\n"
+    (root / "perm.no").write_text(choices)
+    header = "%import perm\n%open perm\n"
     source.write_text(header)
     law = run(no, "--jit-proof", source)
-    assert "Perm::arrange" in law
+    assert "perm::arrange" in law
     source.write_text(header + law)
     run(no, source)
 
@@ -2084,7 +2084,7 @@ a : p [0,1,1] [-0,of_nat 1,of_nat 1] [-1,-1,-1]
 
     # Pin the inputs independently of the relational proof producer.
     # Swapping the pushes leaves 42 on the stack but changes the emitted code.
-    (root / "Caller.no").write_text((examples / "Caller.no").read_text())
+    (root / "caller.no").write_text((examples / "caller.no").read_text())
     source.write_text(compiler.read_text() + """
 %query compiled (bin (num 20) (num 22)) C N
 %query compiled (bin (bin (num 1) (num 2)) (num 3)) C N
@@ -2234,9 +2234,9 @@ interrupted : view -> type = v =>
 
     # Linear counting is valid only for fresh atoms. A qualified import
     # can supply a witness even when its clauses were never opened.
-    sorts = root / "Sorts.no"
+    sorts = root / "sorts.no"
     sorts.write_text("u : type")
-    atom = "%import Sorts\n%synth n : Sorts::u"
+    atom = "%import sorts\n%synth n : sorts::u"
     source.write_text(atom)
     empty = run(no, "--unique-term", source)
     cert.write_text(empty)
@@ -2251,7 +2251,7 @@ interrupted : view -> type = v =>
         ("", "%synth n : ()", "unit", empty),
         ("", "%synth n : top", "toTop unit", empty),
         ("", "%synth n : int -o int", "x => int_add x 1", unique),
-        ("u : type\nhere : u", atom, "Sorts::here", empty),
+        ("u : type\nhere : u", atom, "sorts::here", empty),
         ("u : type = int", atom, "(-1)", empty),
     ]:
         sorts.write_text(declaration)
@@ -2312,19 +2312,19 @@ go : (0 n : nat, 0 a : ix n) -> ix n -o p
 
     # Imported signatures and bodies come from the verifier. Bind the
     # reachable transitive dependency, even if its type stays the same.
-    base, lib = root / "Base.no", root / "Lib.no"
+    base, lib = root / "base.no", root / "lib.no"
     base.write_text("arg : nat = 7")
-    lib.write_text("%import Base\nresult : nat = Base::arg")
-    source.write_text("%import Lib\n%synth goal : nat")
-    use = "goal = Lib::result"
+    lib.write_text("%import base\nresult : nat = base::arg")
+    source.write_text("%import lib\n%synth goal : nat")
+    use = "goal = lib::result"
     linked = compile_proof(source, use)
-    # Base::arg is reachable inside Lib::result but cannot be named by
-    # the root proof unless the root module imports Base itself.
+    # base::arg is reachable inside lib::result but cannot be named by
+    # the root proof unless the root module imports base itself.
     original = source.read_text()
-    source.write_text("%import Base\n" + original)
-    direct = compile_proof(source, "goal = Base::arg")
+    source.write_text("%import base\n" + original)
+    direct = compile_proof(source, "goal = base::arg")
     source.write_text(original)
-    verify(source, "goal = Base::arg", reject=True)
+    verify(source, "goal = base::arg", reject=True)
     verify(source, direct, reject=True)
     base.write_text("other : nat = 8\narg : nat = 7")
     assert compile_proof(source, use) == linked
@@ -2338,16 +2338,16 @@ go : (0 n : nat, 0 a : ix n) -> ix n -o p
     # The indices of a public constructor may reduce through private
     # definitions. Only a visible name or its checked numeral can escape.
     base.write_text("hidden : nat = 7")
-    lib.write_text("%import Base\np : nat -> type\na : p Base::hidden")
-    query="%import Lib\n%open Lib\n%query p _"
+    lib.write_text("%import base\np : nat -> type\na : p base::hidden")
+    query="%import lib\n%open lib\n%query p _"
     index_source.write_text(query)
-    assert run(no,index_source).strip()=="Lib::p 7"
+    assert run(no,index_source).strip()=="lib::p 7"
     concrete=run(no,"--proof",index_source)
-    assert "Base::" not in concrete
+    assert "base::" not in concrete
     closed=compile_proof(index_source,concrete)
-    assert "Base::hidden" in closed
-    verify(index_source,"%check Lib::a : Lib::p Base::hidden",reject=True)
-    index_source.write_text(query.replace("p _","p Base::hidden"))
+    assert "base::hidden" in closed
+    verify(index_source,"%check lib::a : lib::p base::hidden",reject=True)
+    index_source.write_text(query.replace("p _","p base::hidden"))
     verify(index_source,concrete,reject=True)
     index_source.write_text(query.replace("p _","p 7"))
     verify(index_source,run(no,"--proof",index_source))
@@ -2362,21 +2362,21 @@ go : (0 n : nat, 0 a : ix n) -> ix n -o p
     # The checked comparison and the computed index depend on the same
     # private integer. Its numeral can occur in the proof, its name cannot.
     base.write_text("hidden : int = sub 0 1")
-    lib.write_text("%import Base\np : int -> type\nstep : (0 x : int) -> "
-                   "not (ne x Base::hidden) -> p (int_add x Base::hidden)")
-    index_source.write_text("%import Lib\n%open Lib\n%query p (-2)")
-    assert run(no, index_source).strip() == "Lib::p (-2)"
+    lib.write_text("%import base\np : int -> type\nstep : (0 x : int) -> "
+                   "not (ne x base::hidden) -> p (int_add x base::hidden)")
+    index_source.write_text("%import lib\n%open lib\n%query p (-2)")
+    assert run(no, index_source).strip() == "lib::p (-2)"
     answer = run(no, "--draw-answers", "--proof", index_source)
-    assert "Base::" not in answer
+    assert "base::" not in answer
     graph = compile_proof(index_source, answer)
-    verify(index_source, replace(answer, "-1", "Base::hidden"), reject=True)
+    verify(index_source, replace(answer, "-1", "base::hidden"), reject=True)
     base.write_text("hidden : int = 0")
     verify(index_source, graph, reject=True)
     assert run(no, index_source).strip() == "no_answer"
 
     # Numeric results and the original application can both witness the
     # same query. Keep the application and its dependencies in the graph.
-    arithmetic = (examples / "Arithmetic.no").read_text()
+    arithmetic = (examples / "arithmetic.no").read_text()
     query = "%query square (double 8)"
     index_source.write_text(arithmetic + query)
     original_call = compile_proof(index_source, "%check sixteen : (square (double 8))")
@@ -2425,15 +2425,15 @@ guard : lt (double 1) 3 -o goal 11
     compile_proof(index_source, run(no, "--proof", index_source))
 
     base.write_text("scale = mul 2")
-    lib.write_text("%import Base\ntwice = Base::scale\np : nat -> type\nok : p 16")
-    index_source.write_text("%import Lib\n%open Lib\n%query p (twice 8)")
+    lib.write_text("%import base\ntwice = base::scale\np : nat -> type\nok : p 16")
+    index_source.write_text("%import lib\n%open lib\n%query p (twice 8)")
     graph = compile_proof(index_source, run(no, "--proof", index_source))
     verify(index_source, run(no, "--no-jit", "--proof-graph", index_source))
-    verify(index_source, "%check Lib::ok : Lib::p (Base::scale 8)", reject=True)
+    verify(index_source, "%check lib::ok : lib::p (base::scale 8)", reject=True)
     base.write_text("scale = add 8")
     verify(index_source, graph, reject=True)
-    verify(index_source, "%check Lib::ok : Lib::p 16")
-    index_source.write_text("%import Lib\n%open Lib\n%query p (twice (twice 0))")
+    verify(index_source, "%check lib::ok : lib::p 16")
+    index_source.write_text("%import lib\n%open lib\n%query p (twice (twice 0))")
     nested = compile_proof(index_source, run(no, "--proof", index_source))
     base.write_text("scale = mul 2")
     verify(index_source, nested, reject=True)
@@ -2448,8 +2448,8 @@ guard : lt (double 1) 3 -o goal 11
     # A private operation may justify the visible call. The input to
     # the caller's own calculation must survive both projections.
     base.write_text("square : int -> int = x => int_mul x x")
-    lib.write_text("%import Base\nf = Base::square\np : int -> int -> type\nyes : p 4 (-3)")
-    index_source.write_text("%import Lib\n%open Lib\n%query p (f (X+1)) X")
+    lib.write_text("%import base\nf = base::square\np : int -> int -> type\nyes : p 4 (-3)")
+    index_source.write_text("%import lib\n%open lib\n%query p (f (X+1)) X")
     claim = run(no, "--proof", index_source)
     graph = compile_proof(index_source, claim)
     verify(index_source, run(no, "--proof-graph", index_source))
@@ -2464,15 +2464,15 @@ guard : lt (double 1) 3 -o goal 11
     private = (f"lo : int = sub 0 (add {n} 2)\nabove : int -> type = x => lt lo x\n"
                f"band : int -> type = x => above x & lt x (-{n})")
     base.write_text(private)
-    lib.write_text("%import Base\np : int -> type\nstep : (0 x : int) -> "
-                   "(Base::band x & not (ne x x)) -> p x")
-    index_source.write_text("%import Lib\n%open Lib\n%query p _")
-    assert run(no,index_source).strip()==f"Lib::p (-{n+1})"
+    lib.write_text("%import base\np : int -> type\nstep : (0 x : int) -> "
+                   "(base::band x & not (ne x x)) -> p x")
+    index_source.write_text("%import lib\n%open lib\n%query p _")
+    assert run(no,index_source).strip()==f"lib::p (-{n+1})"
     answer=run(no,"--draw-answers","--proof",index_source)
-    assert "Base::" not in answer
+    assert "base::" not in answer
     graph=compile_proof(index_source,answer)
-    assert "Base::above" in graph and "Base::band" in graph
-    verify(index_source,replace(answer,"Lib::p","Base::band"),reject=True)
+    assert "base::above" in graph and "base::band" in graph
+    verify(index_source,replace(answer,"lib::p","base::band"),reject=True)
     base.write_text(private.replace("above x &","lt lo x &"))
     verify(index_source,answer)
     verify(index_source,graph,reject=True)
@@ -2480,30 +2480,30 @@ guard : lt (double 1) 3 -o goal 11
     # A visible object's type can determine a private erased argument.
     # This never makes the private type or its inhabitants available by name.
     base.write_text("secret : type\nvalue : secret\nother : secret")
-    lib.write_text("%import Base\naccept : {0 a : type} -> a -o nat\n"
-                   "foo : Base::secret = Base::value")
-    verify(source, "goal = Lib::accept {Base::secret} Lib::foo", reject=True)
-    inferred = compile_proof(source, "goal = Lib::accept Lib::foo")
-    source.write_text("%import Base\n" + original)
-    hidden = compile_proof(source, "goal = Lib::accept Base::value")
+    lib.write_text("%import base\naccept : {0 a : type} -> a -o nat\n"
+                   "foo : base::secret = base::value")
+    verify(source, "goal = lib::accept {base::secret} lib::foo", reject=True)
+    inferred = compile_proof(source, "goal = lib::accept lib::foo")
+    source.write_text("%import base\n" + original)
+    hidden = compile_proof(source, "goal = lib::accept base::value")
     source.write_text(original)
     verify(source, hidden, reject=True)
-    lib.write_text(lib.read_text().replace("Base::value", "Base::other"))
-    verify(source, "goal = Lib::accept Lib::foo")
+    lib.write_text(lib.read_text().replace("base::value", "base::other"))
+    verify(source, "goal = lib::accept lib::foo")
     verify(source, inferred, reject=True)
 
     # Sharing a forced index with a live read must still reject that read.
     base.write_text("k : nat\nj : nat")
-    signature = ("%import Base\nsized : nat -> type\nentry : sized Base::k\n"
+    signature = ("%import base\nsized : nat -> type\nentry : sized base::k\n"
                  "forget : {0 n : nat} -> sized n -o nat")
     lib.write_text(signature)
-    forget = "goal = Lib::forget Lib::entry"
+    forget = "goal = lib::forget lib::entry"
     indexed = compile_proof(source, forget)
-    source.write_text("%import Base\n" + original)
-    reused = compile_proof(source, "goal = add (Lib::forget Lib::entry) Base::k")
+    source.write_text("%import base\n" + original)
+    reused = compile_proof(source, "goal = add (lib::forget lib::entry) base::k")
     source.write_text(original)
     verify(source, reused, reject=True)
-    for changed in (signature.replace("Base::k", "Base::j"), signature.replace("-o", "->")):
+    for changed in (signature.replace("base::k", "base::j"), signature.replace("-o", "->")):
         lib.write_text(changed)
         verify(source, forget)
         verify(source, indexed, reject=True)
@@ -2512,21 +2512,21 @@ guard : lt (double 1) 3 -o goal 11
     # graph name while leaving the graph acceptable. Qualified imports
     # and private dependencies with that spelling are harmless.
     base.write_text("refl : nat\nnil : nat\nlist_ind : nat")
-    public = "%import Base\nresult : nat = Base::refl"
+    public = "%import base\nresult : nat = base::refl"
     lib.write_text(public)
-    header = "%import Lib\n%open Lib\n%use lists\n%use foundation\n"
-    claim = "p : nat -> type\na : eq nat 0 0 -> p Lib::result\n%query p Lib::result"
-    term = "%check (a (refl nat 0)) : p Lib::result"
+    header = "%import lib\n%open lib\n%use lists\n%use foundation\n"
+    claim = "p : nat -> type\na : eq nat 0 0 -> p lib::result\n%query p lib::result"
+    term = "%check (a (refl nat 0)) : p lib::result"
     source.write_text(header + claim)
     graph = compile_proof(source, term)
-    assert "Base::refl" in graph
-    verify(source, replace(graph, "def Lib::result ", "def result "), reject=True)
+    assert "base::refl" in graph
+    verify(source, replace(graph, "def lib::result ", "def result "), reject=True)
     for name in ("refl", "nil", "list_ind"):
         lib.write_text(public + f"\n{name} : nat")
         run(no, source, reject=True)
         verify(source, term, reject=True)
         verify(source, graph, reject=True)
-        source.write_text(header.replace("%open Lib\n", "") + claim)
+        source.write_text(header.replace("%open lib\n", "") + claim)
         verify(source, term)
         verify(source, graph)
         source.write_text(header + claim)
@@ -2584,8 +2584,8 @@ guard : lt (double 1) 3 -o goal 11
     genuine = call.replace("a : p 1", "a : p (reify 1)")
     for src, answer in (
         (declaration + genuine, "p (reify 1)"),
-        ("%import Lib\n%open Lib\n" + genuine, "p (Lib::reify 1)"),
-        ("%import Lib\n" + genuine.replace("reify", "Lib::reify"), "p (Lib::reify 1)"),
+        ("%import lib\n%open lib\n" + genuine, "p (lib::reify 1)"),
+        ("%import lib\n" + genuine.replace("reify", "lib::reify"), "p (lib::reify 1)"),
         (declaration + "p : (nat -> nat) -> type\na : p reify\n%query p reify", "p reify"),
         ("reify : nat = 2\np : nat -> type\na : p 3\n%query p (reify+1)", "p 3"),
         ("offer : nat -> nat -> nat\np : nat -> type\na : p (offer 1 2)\n"
@@ -2748,8 +2748,8 @@ exact : g 1 1
 
     # The name reify here designates an imported LF function. An
     # alias must keep its own spelling under a neutral operation.
-    (root / "Fees.no").write_text("reify : nat -> nat = x => x\nfee = reify\nn : nat")
-    source.write_text("%import Fees\n%open Fees\np : nat -> type\n"
+    (root / "fees.no").write_text("reify : nat -> nat = x => x\nfee = reify\nn : nat")
+    source.write_text("%import fees\n%open fees\np : nat -> type\n"
                       "ok : p (add n 1)\n%query p (add (fee n) 1)")
     compile_proof(source, "%check ok : p (add (fee n) 1)")
     verify(source, "%check ok : p (add (reify n) 1)", reject=True)
@@ -3027,11 +3027,11 @@ ok : pair 1 1
     # Source-visible definitions can reduce through a private import,
     # while a source reference to that same private name must fail.
     base.write_text("value : int = 0")
-    lib.write_text("%import Base\nexposed : int = Base::value")
-    imported="%import Lib\np : int -> type\na : p 3\n%query p (Lib::exposed+3)"
+    lib.write_text("%import base\nexposed : int = base::value")
+    imported="%import lib\np : int -> type\na : p 3\n%query p (lib::exposed+3)"
     source.write_text(imported)
     closed=compile_proof(source,run(no,"--proof",source))
-    source.write_text(imported.replace("Lib::exposed","Base::value"))
+    source.write_text(imported.replace("lib::exposed","base::value"))
     verify(source,direct,reject=True)
     verify(source,closed,reject=True)
 

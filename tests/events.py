@@ -491,8 +491,8 @@ with tempfile.TemporaryDirectory() as tmp:
         source.write_text(prefix + extra + goal)
         outside_fragment(take)
     # The event reader needs a self-contained data signature.
-    (root / "Types.no").write_text("expr : type")
-    source.write_text("%import Types\n%open Types\n" + box + goal)
+    (root / "types.no").write_text("expr : type")
+    source.write_text("%import types\n%open types\n" + box + goal)
     outside_fragment(take)
 
     # Renaming the library and permuting the dimensions changes both

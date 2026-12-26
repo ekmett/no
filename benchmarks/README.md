@@ -232,11 +232,11 @@ The difference includes all three costs.
 Only the two Fibonacci controls use legacy `%rule` queries. The other
 workloads use typed LF judgments. Successful answers include reconstruction
 and checking in the normal No executable. No timing includes proof export
-or independent replay. The [recursive total](../examples/Numerics.no)
+or independent replay. The [recursive total](../examples/numerics.no)
 sums signed integers. The benchmark reads this module directly. The
 [basics example](../examples/basics.no) imports it, so its answers
-display the qualified names `Numerics::total`, `Numerics::fact` and
-`Numerics::triples`. Both displays widen nonnegative list elements with
+display the qualified names `numerics::total`, `numerics::fact` and
+`numerics::triples`. Both displays widen nonnegative list elements with
 `of_nat`. For `total32`, a warm block uses 12 queries so that fast replies
 can be timed even when the reader receives several lines together. First
 and total still use one query. The [choices query](../examples/choices.no)
@@ -263,7 +263,7 @@ to schedule a league with fixed games and test cross-division conflicts.
 ### Checked grids
 
 Use `--case grid16` to recover the missing diagonal of a 16×16 grid.
-The driver combines the [typed layout](../examples/GridLayout.no) with
+The driver combines the [typed layout](../examples/grid_layout.no) with
 48 permutation judgments. Each row has one gap, so the expected board
 is unique. Run `python3 benchmarks/test_solve.py Latency.test_grid16`
 to verify the explicit graph and reject it against an altered clue.

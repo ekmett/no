@@ -1,9 +1,9 @@
-%import Caller
+%import caller
 %import resumption
-%import Pulse
-%open Caller
+%import pulse
+%open caller
 %open resumption
-%open Pulse
+%open pulse
 %use foundation
 
 # Actual calls into a pulse provider, in chronological order. Two reads

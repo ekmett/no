@@ -1,5 +1,5 @@
-%import GridLayout
-%open GridLayout
+%import grid_layout
+%open grid_layout
 %use relations
 %use constraints
 

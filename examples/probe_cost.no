@@ -1,11 +1,11 @@
-%import Caller
+%import caller
 %import resumption
-%import Pulse
-%import ProbeTrace
-%open Caller
+%import pulse
+%import probe_trace
+%open caller
 %open resumption
-%open Pulse
-%open ProbeTrace
+%open pulse
+%open probe_trace
 %use foundation
 
 # A command can supply arbitrarily long code. Follow the actual first

@@ -106,12 +106,12 @@ with tempfile.TemporaryDirectory() as d:
     assert run(ordinary).endswith("ok %norm = 3\n")
     signature.write_text(sig)
     assert published == run(ordinary + square, "--publish", signature)
-    library = Path(d) / "Library.no"
+    library = Path(d) / "library.no"
     library.write_text(square)
-    assert run("%import Library\n%norm Library::square 3 : nat").endswith("ok %norm = 9\n")
-    run("%import Library", "--publish", signature, reject=True)
+    assert run("%import library\n%norm library::square 3 : nat").endswith("ok %norm = 9\n")
+    run("%import library", "--publish", signature, reject=True)
     library.write_text("public %synth square : nat -> nat")
-    run("%import Library", reject=True)
+    run("%import library", reject=True)
 
     # Manual evidence for a solvable goal. Missing terms must never trigger
     # discovery, even when the source or an imported declaration requests it.
@@ -294,14 +294,14 @@ with tempfile.TemporaryDirectory() as d:
     verify(same, "apply = f x => f x")
     verify(same, "apply = f x => x", reject=True)
     verify(same, "apply = f x => f (f x)", reject=True)
-    unit = Path(d)/"Lib.no"
-    goal = "%import Lib\n%synth goal : nat"
+    unit = Path(d)/"lib.no"
+    goal = "%import lib\n%synth goal : nat"
     unit.write_text("x : nat = 1")
-    verify(goal, "goal = Lib::x")
+    verify(goal, "goal = lib::x")
     unit.write_text("x : nat -o nat = n => 1")
     verify(goal, "goal = 1", reject=True)
     unit.write_text("%synth x : nat")
-    verify(goal, "goal = Lib::x", reject=True)
+    verify(goal, "goal = lib::x", reject=True)
     # A conjunction of arithmetic constraints still occupies just one
     # premise. Replay must check both original comparisons at the witness.
     guarded = ("p : nat -> type\nfact : p 2\nresult : nat -> type\n"

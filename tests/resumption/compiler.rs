@@ -40,8 +40,8 @@ fn run(
     let loads = addresses(&program[range]);
     program.extend_from_slice(suffix);
     let mut source = format!(
-        "%import ProbeTrace\n\
-        %open ProbeTrace\n\
+        "%import probe_trace\n\
+        %open probe_trace\n\
         {SESSION}\n\
         rho : env = i => add i {}\n\
         tree = {}\n\
@@ -218,8 +218,8 @@ fn program_counter_inside_a_larger_store() {
         &mut windows,
     );
     let memory = format!(
-        "%import CounterMachine\n\
-        %open CounterMachine\n\
+        "%import counter_machine\n\
+        %open counter_machine\n\
         {SESSION}\n\
         rho : env = i => add i 20\n\
         base = {}\n\
@@ -236,8 +236,8 @@ fn program_counter_inside_a_larger_store() {
     );
     let source = |point: &str| {
         format!(
-            "%import ProgramCounter\n\
-            %open ProgramCounter\n\
+            "%import program_counter\n\
+            %open program_counter\n\
             {memory}\n\
             layout = alignBlock before tape trailer\n\
             point = {point}\n\
@@ -271,10 +271,10 @@ fn program_counter_inside_a_larger_store() {
     let recording = Recording { addresses, windows };
     let transcript = replay(&pool, 2, &recording, false);
     let resume = format!(
-        "%import PulseResume\n\
-        %open PulseResume\n\
-        %import ProbeTrace\n\
-        %open ProbeTrace\n\
+        "%import pulse_resume\n\
+        %open pulse_resume\n\
+        %import probe_trace\n\
+        %open probe_trace\n\
         {memory}\n\
         {transcript}\n\
         %check scanPC rom send rho one two (nextBudget one) {} two initial :
@@ -339,9 +339,9 @@ fn certificate_binds_the_program_and_its_ordered_effect() {
     assert!(addresses(&other) == ordered);
     let source = |program: &[Op], loads: &[Word]| {
         format!(
-            "%import Caller\n\
+            "%import caller\n\
             %import compiler\n\
-            %open Caller\n\
+            %open caller\n\
             %open compiler\n\
             %use foundation\n\
             tree = {}\n\
@@ -506,12 +506,12 @@ fn compiled_extent_charges_the_shared_operand_twice_and_includes_the_tail() {
     let program: Vec<_> = plan.instructions().collect();
     let source = |size| {
         format!(
-            "%import Caller\n\
-            %import ProgramCounter\n\
-            %import CompileSize\n\
-            %open Caller\n\
-            %open ProgramCounter\n\
-            %open CompileSize\n\
+            "%import caller\n\
+            %import program_counter\n\
+            %import compile_size\n\
+            %open caller\n\
+            %open program_counter\n\
+            %open compile_size\n\
             %use foundation\n\
             tree = {}\n\
             suffix = {}\n\
@@ -584,8 +584,8 @@ fn checked_peak_includes_the_incoming_stack_and_bounds_a_blocked_load() {
         assert!(matches!(p.reason, Reason::Load { .. }) && p.stack.len() <= bound);
         let source = |claimed| {
             format!(
-                "%import CompilePeak\n\
-                %open CompilePeak\n\
+                "%import compile_peak\n\
+                %open compile_peak\n\
                 {SESSION}\n\
                 rho : env = i => add i 20\n\
                 tree = {}\n\

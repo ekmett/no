@@ -1,16 +1,16 @@
-# Check this driver and its imports with no --steps 1500000 examples/SessionStep.no.
-%import Caller
+# Check this driver and its imports with no --steps 1500000 examples/session_step.no.
+%import caller
 %import resumption
-%import ProbeTrace
-%import ProbeCost
-%import CursorCode
-%import CursorWindow
-%open Caller
+%import probe_trace
+%import probe_cost
+%import cursor_code
+%import cursor_window
+%open caller
 %open resumption
-%open ProbeTrace
-%open ProbeCost
-%open CursorCode
-%open CursorWindow
+%open probe_trace
+%open probe_cost
+%open cursor_code
+%open cursor_window
 %use foundation
 
 # Arguments are pairs of old and requested absolute horizons, in

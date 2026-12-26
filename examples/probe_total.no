@@ -1,14 +1,14 @@
-# Check this proof and its imports with no --steps 2400000 examples/ProbeTotal.no.
-%import Caller
+# Check this proof and its imports with no --steps 2400000 examples/probe_total.no.
+%import caller
 %import resumption
-%import Pulse
-%import ProbeTrace
-%import ProbeCost
-%open Caller
+%import pulse
+%import probe_trace
+%import probe_cost
+%open caller
 %open resumption
-%open Pulse
-%open ProbeTrace
-%open ProbeCost
+%open pulse
+%open probe_trace
+%open probe_cost
 %use foundation
 
 # An exact finite number of steps, the final checkpoint and the log

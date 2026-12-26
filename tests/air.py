@@ -85,16 +85,16 @@ def check_query_operands(folder):
 
     # A public definition may unfold through a private import. Its
     # value binds the public claim, and a private spelling stays private.
-    base, lib = folder / "Base.no", folder / "Lib.no"
+    base, lib = folder / "base.no", folder / "lib.no"
     base.write_text("hidden : nat = 3")
-    lib.write_text("%import Base\nvisible : nat = Base::hidden")
-    public = "%import Lib\n" + query("Lib::visible")
+    lib.write_text("%import base\nvisible : nat = base::hidden")
+    public = "%import lib\n" + query("lib::visible")
     plan, record, _ = prove(public, 16)
     base.write_text("hidden : nat = add 2 1")
     assert exports(public, 16) == (plan, record)
     public_path.write_bytes(plan)
     command(bridge, "verify-air", public_path, proof_path)
-    refused("%import Lib\n" + query("Base::hidden"))
+    refused("%import lib\n" + query("base::hidden"))
     base.write_text("hidden : nat = 4")
     changed, _ = exports(public, 16)
     assert changed != plan

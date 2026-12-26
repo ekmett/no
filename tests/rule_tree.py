@@ -171,11 +171,11 @@ tt : {0 i j : tree} -> {0 x : value} -> r j x -> t (node i j) (both x x)
         assert "both (both a a) b" in replay(source, "(node tip (node tip tip))")
 
     # A group from an imported signature preserves all qualified names.
-    (root / "Parity.no").write_text(text.split("%query")[0])
-    source.write_text("%import Parity\n%query Parity::odd (Parity::s Parity::z) _")
-    accept(source, "Parity::odd")
+    (root / "parity.no").write_text(text.split("%query")[0])
+    source.write_text("%import parity\n%query parity::odd (parity::s parity::z) _")
+    accept(source, "parity::odd")
     if lean:
-        replay(source, "(Parity::s Parity::z)")
+        replay(source, "(parity::s parity::z)")
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -228,7 +228,7 @@ with tempfile.TemporaryDirectory() as tmp:
         witness.write_text(run(lean, "--rule-tree", plan, "blue"))
         run(checker, "--verify-proof", witness, example, reject=True)
         for malformed in ["", "(red)", "red blue", "(wrap red", "wrap red",
-                          "(fork red left)", "(fork blue)", "red\n%import Extra"]:
+                          "(fork red left)", "(fork blue)", "red\n%import extra"]:
             run(lean, "--rule-tree", plan, malformed, reject=True)
     for tool in tools:
         args = ("--verify-rule-tree", "fold", plan, example)
@@ -342,46 +342,46 @@ again : {0 x : loop} -> (0 y : answer) -> fold x y -> fold (turn x) y
         run(lean, *joined, "(turn turn)", reject=True)
 
     # A dependency edit invalidates the old export of the same family.
-    library = root / "Tree.no"
-    source.write_text("%import Tree")
+    library = root / "tree.no"
+    source.write_text("%import tree")
     library.write_text(base.split("%query")[0])
-    imported = accept(source, "Tree::fold")
+    imported = accept(source, "tree::fold")
     if lean:
-        term = "(Tree::fork Tree::red (Tree::wrap Tree::blue))"
-        source.write_text(f"%import Tree\n%query Tree::fold {term} _")
-        verify(source, imported, "Tree::fold")
+        term = "(tree::fork tree::red (tree::wrap tree::blue))"
+        source.write_text(f"%import tree\n%query tree::fold {term} _")
+        verify(source, imported, "tree::fold")
         replay(source, term)
-    source.write_text("%import Tree\n%open Tree")
+    source.write_text("%import tree\n%open tree")
     assert accept(source) == imported
-    (root / "Thin.no").write_text("%import Tree")
-    source.write_text("%import Thin")
+    (root / "thin.no").write_text("%import tree")
+    source.write_text("%import thin")
     for tool in tools:
-        run(tool, "--rule-tree", "Tree::fold", source, reject=True)
-    verify(source, imported, "Tree::fold", reject=True)
-    source.write_text("%import Tree")
+        run(tool, "--rule-tree", "tree::fold", source, reject=True)
+    verify(source, imported, "tree::fold", reject=True)
+    source.write_text("%import tree")
     library.write_text(change(library.read_text(), "fold blue right", "fold blue left"))
-    verify(source, imported, "Tree::fold", reject=True)
-    assert accept(source, "Tree::fold") != imported
+    verify(source, imported, "tree::fold", reject=True)
+    assert accept(source, "tree::fold") != imported
 
     if lean:
         # The complete signature may include private clauses. A projection
         # does not grant permission to spell them in a source proof.
-        (root / "Base.no").write_text("bit : type\noff : bit\non : bit\n"
+        (root / "base.no").write_text("bit : type\noff : bit\non : bit\n"
                                       "flip : bit -> bit -> type\n%mode flip +X -Y")
-        (root / "Hidden.no").write_text("%import Base\n"
-            "turnOff : Base::flip Base::on Base::off\nturnOn : Base::flip Base::off Base::on")
-        (root / "Thin.no").write_text("%import Hidden")
-        public = """%import Base
-%import Hidden
-%worlds () (Base::flip _ _)
-%terminates X (Base::flip X _)
-%freeze Base::bit Base::flip
-%query Base::flip Base::off _"""
+        (root / "hidden.no").write_text("%import base\n"
+            "turnOff : base::flip base::on base::off\nturnOn : base::flip base::off base::on")
+        (root / "thin.no").write_text("%import hidden")
+        public = """%import base
+%import hidden
+%worlds () (base::flip _ _)
+%terminates X (base::flip X _)
+%freeze base::bit base::flip
+%query base::flip base::off _"""
         source.write_text(public)
-        complete = accept(source, "Base::flip")
-        replay(source, "Base::off")
-        source.write_text(change(public, "%import Hidden", "%import Thin"))
-        verify(source, complete, "Base::flip")
+        complete = accept(source, "base::flip")
+        replay(source, "base::off")
+        source.write_text(change(public, "%import hidden", "%import thin"))
+        verify(source, complete, "base::flip")
         for file in (witness, graph):
             run(checker, "--verify-proof", file, source, reject=True)
 

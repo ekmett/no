@@ -133,12 +133,16 @@ the marked values. An unlisted input may still be inferable from them.
 ## Modules
 
 [imports.no](examples/imports.no) loads the sibling file
-[Arithmetic.no](examples/Arithmetic.no). Directives precede declarations.
+[arithmetic.no](examples/arithmetic.no). Directives precede declarations.
+Repository modules use lowercase names with underscores between words.
+For example, `%import program_counter` loads `program_counter.no` and
+makes `program_counter::alignBlock` available. The qualifier must match
+the imported name exactly. Existing capitalized names still work.
 
 ```
-%import Arithmetic
-%open Arithmetic
-%check Arithmetic::double 21 : nat
+%import arithmetic
+%open arithmetic
+%check arithmetic::double 21 : nat
 %synth exact : square 9
 %query square 16
 ```
@@ -146,8 +150,8 @@ the marked values. An unlisted input may still be inferable from them.
 Importing exposes qualified names. Opening also introduces short names,
 adds object declarations to synthesis, and activates typed relational
 clauses in opening order. For example, a proof of a query about
-`Arithmetic::square` can name `Arithmetic::nine` with just the import.
-Searching with those clauses also requires `%open Arithmetic`, even
+`arithmetic::square` can name `arithmetic::nine` with just the import.
+Searching with those clauses also requires `%open arithmetic`, even
 when the query uses the qualified name. Collisions are errors. Imports are direct.
 Dependencies shared by several modules have one identity per kernel.
 The loader rejects cycles and checks modules before checking the entry
@@ -169,17 +173,17 @@ Each `%use` directive checks its bundled declarations
 once in the shared kernel, using the caller's budget. Within a file,
 `%use` makes the bundle's names available from that point on. Include
 `%use lists` or `%use constraints` in each file that needs LF list literals. For example,
-if `Rows.no` uses lists and defines `empty : list nat = []`, a client
+if `rows.no` uses lists and defines `empty : list nat = []`, a client
 can write
 
 ```no
-%import Rows
-%open Rows
+%import rows
+%open rows
 %use lists
 %check empty : list nat
 ```
 
-Opening `Rows` exposes `empty`. Only the client's own `%use` exposes
+Opening `rows` exposes `empty`. Only the client's own `%use` exposes
 `list`, the constructors and generated eliminators. The two files share
 the exact same list type, including through diamond imports. Likewise
 quotient reduction follows its checked declaration identities even
@@ -240,23 +244,23 @@ termination orders and remaining fuel. The entry always binds its
 current imports and opens afresh.
 
 After that prefix, the checker can also move an unchanged chain or
-diamond of imports. For example, if an edit before `Base` shifts its
+diamond of imports. For example, if an edit before `base` shifts its
 addresses, both of its unchanged clients can move, followed by their
 common importer. Each direct dependency needs a verified correspondence
 with the old revision. The shared prefix and successful moves supply
 these directly.
 
 A fresh check can also restore this correspondence for later importers.
-Suppose `Bridge` imports `Secret`, exports `n = 3` and checks a fact
-about `Secret` afterwards. An edit to that fact can leave every export
+Suppose `bridge` imports `secret`, exports `n = 3` and checks a fact
+about `secret` afterwards. An edit to that fact can leave every export
 unchanged. The checker runs the new check in full and retains its actual
 cost, declarations and settings. It compares the syntax through the last
 declaration, including binder names, argument grades, complete integer
 values, declaration roots and editor objects. Only the matching ranges
 can be used by later files. Trailing checks grant no addresses.
 
-If `Bridge` instead exports `n = Secret::value`, changing `value`
-can leave every address in `Bridge` unchanged. References into earlier
+If `bridge` instead exports `n = secret::value`, changing `value`
+can leave every address in `bridge` unchanged. References into earlier
 files must translate through verified ranges even when the old and new
 addresses coincide. Without a match the importer is checked afresh.
 
@@ -290,7 +294,7 @@ compares concrete LF revisions of numeric modules with the Lean model.
 
 The [revision benchmark](tests/bench/bench_statement.rs) resolves a
 diamond with 1,000 definitions in one branch. In a separate run using
-`use = Big::answer` as the proof, changing the small module before the
+`use = big::answer` as the proof, changing the small module before the
 large one took 1.33 ms with prefix reuse alone and 0.39 ms with sibling
 reuse. Reordering the imports took 1.29 ms and 0.26 ms. A change to
 the shared private dependency still rechecks both branches and took
@@ -315,6 +319,9 @@ index wherever `add` occurs in the body.
 
 Arrows `=>`, `->` and `-o` each form one token. Spaces and `#` line comments
 can separate tokens. For example, `x=>x` and `x => x` parse identically.
+The binder dot works with or without spaces. `x : A.foo` and `x : A. foo`
+have the same meaning. Write `A::foo` to name a member of module `A`,
+even when a local type parameter is also called `A`.
 
 Write `x y => body` for `x => (y => body)`. At the start of an expression,
 every name before `=>` is a binder. In `k x => x`, even `k` is bound.
@@ -735,7 +742,7 @@ In `%query pair X X` both arguments must agree in type and value
 up to LF conversion. Earlier arguments can determine the type of a later
 field. For example, `decide` can prove both `lt 0 1` and `ne 0 1`, but
 a single `X` cannot stand for proofs at those two different types.
-In `%query pair _ _` the two arguments are independent. A qualified name such as `Arithmetic::square` names a
+In `%query pair _ _` the two arguments are independent. A qualified name such as `arithmetic::square` names a
 module member. Ordinary LF relations
 called `column`, `boxes` or `permutation` select their own constructors
 before native solver operations of the same name.
@@ -1309,7 +1316,7 @@ permits cancellation of a common summand.
 
 ## Exponentials and par
 
-[Modal.no](examples/Modal.no) follows the representations in
+[modal.no](examples/modal.no) follows the representations in
 [linear-logic](https://github.com/ekmett/linear-logic/blob/3894864db6695a996385d4fdbfe4dbd303f5ba3c/src/Linear/Logic/Internal.hs#L376-L400).
 Run `no examples/modalities.no` to check the [examples](examples/modalities.no).
 
@@ -1471,7 +1478,7 @@ graph. It does not construct an LF equality proof.
 
 ## Applying a linear implication or an isomorphism
 
-[Modal.no](examples/Modal.no) represents the two choices in
+[modal.no](examples/modal.no) represents the two choices in
 [linear-logic](https://github.com/ekmett/linear-logic/blob/3894864db6695a996385d4fdbfe4dbd303f5ba3c/src/Linear/Logic/Internal.hs#L307-L368)
 as ordinary additive products.
 
@@ -1491,7 +1498,7 @@ path. With no expected type a bare value keeps its full type. The
 explicit checker sees ordinary projections and applications.
 
 For example, `inv` is itself an isomorphism. All three checks below
-use the same declaration in [Modal.no](examples/Modal.no).
+use the same declaration in [modal.no](examples/modal.no).
 
 ```
 inv : iso (iso A B) (iso B A) = swap_with {lol B A} {lol A B}
@@ -1677,20 +1684,20 @@ for each implementation, in the same order.
 
 ```sh
 d=$(mktemp -d)
-cat > "$d/Signature.no" <<'EOF'
+cat > "$d/signature.no" <<'EOF'
 %synth square : nat -> nat
 %synth fourth : nat -> nat
 %synth apply : (nat -o nat) -o nat -o nat
 EOF
-cat > "$d/Entry.no" <<'EOF'
+cat > "$d/entry.no" <<'EOF'
 square : nat -> nat
 public square x = mul x x
 private = square 1234567
 public fourth : nat -> nat = x => square (square x)
 public %synth apply : (nat -o nat) -o nat -o nat
 EOF
-target/release/no --publish "$d/Signature.no" "$d/Entry.no" > "$d/implementations.dag"
-target/release/no-check --verify-proof "$d/implementations.dag" "$d/Signature.no"
+target/release/no --publish "$d/signature.no" "$d/entry.no" > "$d/implementations.dag"
+target/release/no-check --verify-proof "$d/implementations.dag" "$d/signature.no"
 ```
 
 The [publisher](src/core/publication.rs) exports the checked LF bodies,
@@ -1789,10 +1796,10 @@ certificate even when its type stays the same. Recording a dependency
 does not make a private import visible to the proof.
 
 An erased implicit argument may be forced by a public declaration.
-Suppose `Lib` imports `Base` and exports
-`accept : {0 a : type} -> a -o nat` and `foo : Base::secret`.
-Then `Lib::accept Lib::foo` determines `a` from the checked type of
-`Lib::foo`. The graph can retain this occurrence of `Base::secret`
+Suppose `lib` imports `base` and exports
+`accept : {0 a : type} -> a -o nat` and `foo : base::secret`.
+Then `lib::accept lib::foo` determines `a` from the checked type of
+`lib::foo`. The graph can retain this occurrence of `base::secret`
 without giving other terms access to the private import. Replay looks
 for that exact binder in the domain of a later explicit argument,
 matching the type of a visible global through rigid applications.
@@ -1874,7 +1881,7 @@ entire claim, including any slots the solver filled.
 
 ```sh
 d=$(mktemp -d)
-cp examples/Caller.no "$d/"
+cp examples/caller.no "$d/"
 no --certify examples/compiler.no examples/certify.no > "$d/claims.no"
 cat examples/compiler.no - > "$d/expected.no" <<'EOF'
 %query compiled (bin (num 20) (num 22)) C N
@@ -2019,7 +2026,7 @@ or a metatheorem for the extended kernel.
 
 ## Compiler experiment
 
-[The stack compiler](examples/Caller.no) accepts literals, variables
+[The stack compiler](examples/caller.no) accepts literals, variables
 and binary addition. The environment `rho : nat -> nat` gives a value at
 every address. Two folds define the observations. `denote e rho` computes
 the value and `reads e h` appends the addresses read, left to right, to an
@@ -2072,13 +2079,13 @@ The observer sees addresses, including their order and multiplicity.
 Other instruction traces and costs are outside the observation relation.
 
 The [relational compiler](examples/machine.no) uses the closed fragment
-of [Caller](examples/Caller.no) without variables or loads. Its `commute`
+of [caller](examples/caller.no) without variables or loads. Its `commute`
 relation checks two successful executions for one tree, suffix and
 initial stack. An addition that underflows has no derivation.
 [The tests](tests/lf.py) supply each tree and an independent sum,
 then send the complete `compiled` answer to the [proof producer](examples/certify.no).
 Each answer needs its own certificate because the universal theorem
-covers Caller’s compiler, while the relation computes its instructions
+covers the compiler in `caller`, while the relation computes its instructions
 separately. [Standalone replay](tests/explicit.py) checks both text
 and compiled proof graphs.
 
@@ -2139,7 +2146,7 @@ checker's step budget supplies no observation.
 ### Waiting inside a compiled expression
 
 A finite segment can also wait forever at a load. In
-[the same machine](examples/Caller.no), each tick of `survey` reveals
+[the same machine](examples/caller.no), each tick of `survey` reveals
 another set of available requests. A request consists of the successful read
 history and the next address. `seen` accumulates these sets, so a response
 stays available even if later ticks are silent. The environment fixes the
@@ -2225,7 +2232,7 @@ and history.
 
 ### Waiting for a command
 
-A [generator](examples/Caller.no) of type `depth -> a -> command a`
+A [generator](examples/caller.no) of type `depth -> a -> command a`
 can produce a reply later. A **response horizon** of `r` makes the
 first `r` pulses visible. For each cursor, `poll` takes the earliest
 `stop` or `segment` among them. If none has arrived, `drive` observes
@@ -2328,14 +2335,14 @@ agree. Both text and graph replay reject the altered checkpoint.
 
 ### Resuming at a program counter
 
-[The counter machine](examples/CounterMachine.no) represents a segment
+[The counter machine](examples/counter_machine.no) represents a segment
 by an immutable instruction store, an absolute address and a remaining
 instruction count. Zero remaining instructions hand control back to the
 caller without a fetch. Reading a missing cell yields `invalidFetch`.
 A blocked load saves its own address, the number of instructions *after*
 it, the stack and the read history. `resumePC` retries that address.
 
-[`alignBlock`](examples/ProgramCounter.no) proves that any code placed
+[`alignBlock`](examples/program_counter.no) proves that any code placed
 between an arbitrary prefix and suffix occupies the slice beginning at
 the length of the prefix.
 `sliceOK` works for any store with the same cells in that slice.
@@ -2358,7 +2365,7 @@ cover the No definitions. The Rust implementation has concrete checks.
 ### Scanning only new pulses
 
 An unanswered request remembers the first pulse it has yet to try.
-[The interval law](examples/Pulse.no) compares a chronological scan from
+[The interval law](examples/pulse.no) compares a chronological scan from
 that offset with the complete timeline. If the caller at cursor `p` was
 still waiting after `r` pulses, `repliesSince` says that scanning pulses
 `r` through `s−1` gives exactly `poll a gen s p`. For a load, `readsSince`
@@ -2366,7 +2373,7 @@ requires the same successful history and address. All supplied reads of
 that address return the fixed value `rho i`. At unchanged horizons
 `sameHorizon` reduces the scan to an empty interval.
 
-[The resumption proof](examples/PulseResume.no) derives those waiting
+[The resumption proof](examples/pulse_resume.no) derives those waiting
 conditions from the earlier execution. Only the outstanding command or
 load uses the offset. Its continuation sees the complete timelines,
 including when a segment returns to the same cursor. A caller that ran
@@ -2407,7 +2414,7 @@ session resumes to 21. Both the prepared expression and the materialized
 program use the same provider and check the same observations.
 
 The [`no_runtime` library](runtime/src/lib.rs) compiles and executes
-the expressions of [Caller](examples/Caller.no). Its borrowed
+the expressions of [caller](examples/caller.no). Its borrowed
 [`Expr` tree](runtime/src/expr.rs) has literals, variables and binary
 addition. `compile_into` appends instructions to an existing vector
 and returns their exact range. Negative literals and addresses fail
@@ -2420,7 +2427,7 @@ A `Session` borrows a slice of instructions, a pulse provider implementing
 `Client`, and the number pool. It owns the stack and the chronological
 history of successful reads. Keep all words valid in that same pool.
 
-Rust words can represent signed integers. The checked `Caller` laws
+Rust words can represent signed integers. The checked `caller` laws
 apply to natural numbers. For agreement, use nonnegative values in the
 initial stack, history, literals, load addresses and read results.
 `compile_into` checks the expression and `prepare` checks the expression
@@ -2488,8 +2495,8 @@ to inspect its operations without consuming the session. Once the
 expression is exhausted, `as_slice()` returns the exact remaining slice
 of the original tail or the current caller segment.
 
-The [source metrics](examples/ExpressionCost.no) have two independent
-checks against compiled code. [`compileCount`](examples/CompileSize.no)
+The [source metrics](examples/expression_cost.no) have two independent
+checks against compiled code. [`compileCount`](examples/compile_size.no)
 uses the program counter's `extent`. For any continuation `k` it proves
 
 ```
@@ -2497,8 +2504,8 @@ extent (compile e k) = plusDepth (occurrences e) (extent k)
 ```
 
 For a shared tree, the unary result can be exponentially larger than
-the input. [Binary labels](examples/SharedCount.no) let each parent
-cite checked child counts. [Addition with carry](examples/CountBits.no)
+the input. [Binary labels](examples/shared_count.no) let each parent
+cite checked child counts. [Addition with carry](examples/count_bits.no)
 agrees with `plusDepth`. A binary node supplies a carry of one for the
 addition instruction. Appending the caller's suffix supplies zero.
 The same label carries a stack peak bounded by the tree height.
@@ -2516,7 +2523,7 @@ stack, history and remaining path for any deferred operand. Both proof
 formats reject a missing high bit, the other tree's peak, a reassociated
 expression and a fetch before its availability test.
 
-[The stack meter](examples/CompilePeak.no) updates a running maximum
+[The stack meter](examples/compile_peak.no) updates a running maximum
 after each push, load and addition using the original machine steps.
 `meterState` recovers `machine` when the consumer asks for the final
 state. `meterCompiler` lets any consumer observe the updated state and
@@ -2579,13 +2586,13 @@ the original remaining slice. At a held load, a left operand still
 has its right sibling and addition pending. A right operand has only
 the addition pending for that parent.
 
-[CursorCode](examples/CursorCode.no) models these blocks directly.
+[cursor_code](examples/cursor_code.no) models these blocks directly.
 `compileCursor` proves that running to the first request and expanding
 the saved path gives the same checkpoint as compiling the whole
 expression first. `preparePathOK` covers either saving the path or
 executing it with the supplied state.
 
-[`remainingSize`](examples/CursorCount.no) proves that the count on a
+[`remainingSize`](examples/cursor_count.no) proves that the count on a
 saved path is the extent of its flattened code. A pending operand
 contributes its checked instruction count, an addition contributes one
 and the last slice contributes its length. A held load is already
@@ -2595,7 +2602,7 @@ checks each remaining length against separately emitted instructions.
 At the word limit it checks the count directly from the retained blocks
 and rejects charging the held load twice.
 
-[CursorWindow](examples/CursorWindow.no) drives that representation.
+[cursor_window](examples/cursor_window.no) drives that representation.
 A waiting load keeps the same path. On supply, the driver fetches one
 value, records the address and continues after the load. `pulseOK`
 proves that expanding after a single pulse agrees with taking the pulse
@@ -2615,7 +2622,7 @@ drivers. Applying them to Rust requires checking the observed runs.
 
 ### Constructing the common run
 
-[`compileSchedule`](examples/CursorSchedule.no) starts with one
+[`compileSchedule`](examples/cursor_schedule.no) starts with one
 expression, its suffix, the initial state and caller, fixed providers,
 and a monotone schedule. A schedule specifies just the reply and read
 horizons and the additional command allowances. The construction
@@ -2623,7 +2630,7 @@ returns both final checkpoints, the ordered reports for all advances,
 the concatenated log and its length bounds.
 
 At each advance, `traceTotal` constructs an ordinary trace.
-[`liftTrace`](examples/CursorLift.no) runs the deferred cursor for the
+[`liftTrace`](examples/cursor_lift.no) runs the deferred cursor for the
 resulting pulse count. It recovers the same events and offset and
 proves that the cursor itself is stable at that boundary. Distinct
 pending paths may expand to identical code. Running the cursor selects
@@ -2644,7 +2651,7 @@ event stream and the final state.
 
 ### Checking absolute session updates
 
-[`advanceSession`](examples/SessionStep.no) takes old and requested
+[`advanceSession`](examples/session_step.no) takes old and requested
 absolute limits, a saved cursor and the first unread pulse. A successful
 step grants just the difference between the two command limits. It
 returns the ordered callback log, the new offset and the cursor. The
@@ -2652,7 +2659,7 @@ reference driver uses a finite bound computed with the pure provider
 functions. After reaching a fixed point, any extra iterations leave
 the receipt unchanged.
 
-The [session law](examples/SessionLaw.no) compares every update with
+The [session law](examples/session_law.no) compares every update with
 fresh execution for an arbitrary fixed provider. `startCurrent` reaches
 the first request from a source expression and its suffix at zero
 horizons. This accounts for silent instructions before the first pause.
@@ -2668,7 +2675,7 @@ horizons. This accounts for silent instructions before the first pause.
 
 ### Recovering a session from a borrowed pause
 
-[CursorFrames](examples/CursorFrames.no) starts at the borrowed slice
+[cursor_frames](examples/cursor_frames.no) starts at the borrowed slice
 after an emitted instruction. [`Instructions::visit_parents`](runtime/src/expr.rs)
 reports the outstanding additions from outermost to innermost. For a
 left child, the right operand still runs before its addition. For a right
@@ -2684,7 +2691,7 @@ whole remainder. `stepSize` accounts for exactly one instruction on
 success and zero at exhaustion. A load already held by the session is
 outside that count.
 
-[SessionBoundary](examples/SessionBoundary.no) takes a reason, stack,
+[session_boundary](examples/session_boundary.no) takes a reason, stack,
 history and the fields carried by that reason. `advanceBoundary` needs
 neither a logical cursor nor a proposed offset. A blocked load keeps its
 address separate from the parent chain and starts at the old read limit.
@@ -2736,7 +2743,7 @@ actual reply. A read test records the pulse, successful history,
 address and availability. A successful test also records the value fetch.
 Only observers that need an owned record have to copy these data.
 
-[ProbeTrace](examples/ProbeTrace.no) checks an advance with `traceAt`.
+[probe_trace](examples/probe_trace.no) checks an advance with `traceAt`.
 The checkpoint stays linear. The log is reusable evidence, so the proof
 can inspect its length and the final checkpoint separately.
 Starting from the preceding checkpoint, `openWindow` restores the read
@@ -2755,7 +2762,7 @@ Given one previous checkpoint, fixed providers and bounds,
 checkpoints. Even if the proposed pulse counts differ, both iterations
 give the same result at their sum.
 
-[ProbeWindow](examples/ProbeWindow.no) derives agreement with
+[probe_window](examples/probe_window.no) derives agreement with
 `retryWindow` from the log. The function `finish` scans the unread
 interval for the pending request, then uses both full timelines for the
 continuation. `singlePulse` proves that taking one pulse preserves this
@@ -2778,7 +2785,7 @@ therefore a prefix of the final vector, even if the vector was reallocated.
 The No input gives each prefix a shared name. Recording a test takes
 constant space for the history reference and requires no prefix scan.
 
-[ProbeHistory](examples/ProbeHistory.no) proves a corresponding law for
+[probe_history](examples/probe_history.no) proves a corresponding law for
 accepted logs. The `traceOrder` induction rule tracks the current history
 and the next read pulse. A failed test advances the pulse by one at the
 same history. A successful test records the corresponding fetch, appends
@@ -2794,8 +2801,8 @@ calls too. The [differential tests](tests/resumption/callbacks.rs) compare
 them with independently copied slices. Replay against the original
 provider rejects a changed command or a changed value.
 
-[ProbeGrow](examples/ProbeGrow.no) lifts a pulse to a larger window.
-[ProbePartition](examples/ProbePartition.no) proves that concatenating
+[probe_grow](examples/probe_grow.no) lifts a pulse to a larger window.
+[probe_partition](examples/probe_partition.no) proves that concatenating
 two accepted logs yields the same ordered callbacks, checkpoint and
 unread offset as one direct advance. Reply and read horizons can increase
 independently and the extra command allowances add. The Rust test
@@ -2804,10 +2811,10 @@ load. It also inserts an unchanged window before a fresh command.
 
 ### Bounding the number of provider calls
 
-[ProbeTotal](examples/ProbeTotal.no) constructs a finite accepted log
+[probe_total](examples/probe_total.no) constructs a finite accepted log
 for every checkpoint and every increase of the horizons. The witness
 from `traceTotal` includes the offset, checkpoint, log, and a proof
-that its pulse count fits [`windowCost`](examples/ProbeCost.no).
+that its pulse count fits [`windowCost`](examples/probe_cost.no).
 
 The bound uses the code and command generator. Only a pending request
 pays for the unread interval. A fresh caller pays up to the full reply
@@ -2835,20 +2842,20 @@ The log and cost calculations check at the default budget. The larger
 proof checks include their imports.
 
 ```
-no --steps 1500000 examples/SharedCount.no
-no --steps 1800000 examples/CursorCount.no
-no --steps 1800000 examples/CursorFrames.no
-no --steps 1500000 examples/CursorWindow.no
-no --steps 1700000 examples/CursorLift.no
-no --steps 5000000 examples/CursorSchedule.no
-no --steps 1500000 examples/SessionStep.no
-no --steps 5500000 examples/SessionLaw.no
-no --steps 6500000 examples/SessionBoundary.no
-no --steps 1600000 examples/ProbeWindow.no
-no --steps 1600000 examples/ProbeHistory.no
-no --steps 2400000 examples/ProbeTotal.no
-no --steps 2800000 examples/ProbeGrow.no
-no --steps 3200000 examples/ProbePartition.no
+no --steps 1500000 examples/shared_count.no
+no --steps 1800000 examples/cursor_count.no
+no --steps 1800000 examples/cursor_frames.no
+no --steps 1500000 examples/cursor_window.no
+no --steps 1700000 examples/cursor_lift.no
+no --steps 5000000 examples/cursor_schedule.no
+no --steps 1500000 examples/session_step.no
+no --steps 5500000 examples/session_law.no
+no --steps 6500000 examples/session_boundary.no
+no --steps 1600000 examples/probe_window.no
+no --steps 1600000 examples/probe_history.no
+no --steps 2400000 examples/probe_total.no
+no --steps 2800000 examples/probe_grow.no
+no --steps 3200000 examples/probe_partition.no
 ```
 
 ### Quotients for interrupted execution

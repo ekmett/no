@@ -1,11 +1,11 @@
-%import Caller
+%import caller
 %import resumption
-%import ProbeTrace
-%import ExpressionCost
-%open Caller
+%import probe_trace
+%import expression_cost
+%open caller
 %open resumption
-%open ProbeTrace
-%open ExpressionCost
+%open probe_trace
+%open expression_cost
 %use foundation
 
 # The active path after the current instruction. A left operand has

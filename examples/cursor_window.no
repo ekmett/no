@@ -1,12 +1,12 @@
-# Check this proof and its imports with no --steps 1500000 examples/CursorWindow.no.
-%import Caller
+# Check this proof and its imports with no --steps 1500000 examples/cursor_window.no.
+%import caller
 %import resumption
-%import ProbeTrace
-%import CursorCode
-%open Caller
+%import probe_trace
+%import cursor_code
+%open caller
 %open resumption
-%open ProbeTrace
-%open CursorCode
+%open probe_trace
+%open cursor_code
 %use foundation
 
 # The deferred driver borrows the ordinary caller and its segments.

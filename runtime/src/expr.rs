@@ -1,11 +1,11 @@
-//! Source expressions and the stack compiler for Caller.no.
+//! Source expressions and the stack compiler for `caller.no`.
 use super::{Op, Pool, Word};
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
 };
 
-/// A borrowed Caller expression. Each occurrence of a variable reads
+/// A borrowed expression from `caller.no`. Each occurrence of a variable reads
 /// its address, including when two operands share a subtree.
 #[derive(Clone, Copy)]
 pub enum Expr<'a> {

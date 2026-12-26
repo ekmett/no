@@ -1,18 +1,18 @@
-# Check this proof and its imports with no --steps 1700000 examples/CursorLift.no.
-%import Caller
+# Check this proof and its imports with no --steps 1700000 examples/cursor_lift.no.
+%import caller
 %import resumption
-%import Pulse
-%import ProbeTrace
-%import ProbeCost
-%import CursorCode
-%import CursorWindow
-%open Caller
+%import pulse
+%import probe_trace
+%import probe_cost
+%import cursor_code
+%import cursor_window
+%open caller
 %open resumption
-%open Pulse
-%open ProbeTrace
-%open ProbeCost
-%open CursorCode
-%open CursorWindow
+%open pulse
+%open probe_trace
+%open probe_cost
+%open cursor_code
+%open cursor_window
 %use foundation
 
 # Recover the independently computed cursor after exactly the number

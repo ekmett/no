@@ -26,22 +26,22 @@ fn statement_cost() {
         .collect();
     println!("entry,fresh_ns,imports_ns,statement_ns");
     for (name, body, proof) in [
-        ("binding", "%synth goal : nat", "goal = Lib::result"),
+        ("binding", "%synth goal : nat", "goal = lib::result"),
         (
             "query",
-            "p : nat -> type\nrule : p Lib::result\n%query p _",
+            "p : nat -> type\nrule : p lib::result\n%query p _",
             "%check rule : p 7",
         ),
         (
             "dependent",
             "%synth g : nat\np : nat -> type\nrule : p g\n%query p _",
-            "g = Lib::result\n%check rule : p 7",
+            "g = lib::result\n%check rule : p 7",
         ),
     ] {
-        let source = format!("%import Lib\n{prefix}{body}");
-        let modules = Modules::resolve("Main", &source, |file| match file {
-            "Lib" => Ok("%import Base\nresult = Base::v".into()),
-            "Base" => Ok(format!("{prefix}v = add 3 4")),
+        let source = format!("%import lib\n{prefix}{body}");
+        let modules = Modules::resolve("main", &source, |file| match file {
+            "lib" => Ok("%import base\nresult = base::v".into()),
+            "base" => Ok(format!("{prefix}v = add 3 4")),
             _ => unreachable!(),
         })
         .unwrap();
@@ -62,11 +62,11 @@ fn revision_cost() {
         .map(|i| format!("d{i} : nat = add 1 {i}\n"))
         .collect();
     println!("edit,full_ns,revision_ns");
-    let early = "%import Small\n%import Big";
-    let late = "%import Big\n%import Small";
-    let same = "result = add Base::n 1";
-    let change = "result = add Base::n 2";
-    let grow = "x = add Base::n 2\nresult = mul x 3";
+    let early = "%import small\n%import big";
+    let late = "%import big\n%import small";
+    let same = "result = add base::n 1";
+    let change = "result = add base::n 2";
+    let grow = "x = add base::n 2\nresult = mul x 3";
     for (label, old, imports, base, small) in [
         ("unchanged", late, late, 1, same),
         ("late", late, late, 1, change),
@@ -78,11 +78,11 @@ fn revision_cost() {
         let source = format!("{imports}\n%synth use : nat");
         let files = |prior: &Modules, entry: &str, n, body: &str| {
             prior
-                .revision("Main", entry, |name| {
+                .revision("main", entry, |name| {
                     Ok(match name {
-                        "Base" => format!("n = {n}"),
-                        "Big" => format!("%import Base\n{big}answer = Base::n"),
-                        "Small" => format!("%import Base\n{body}"),
+                        "base" => format!("n = {n}"),
+                        "big" => format!("%import base\n{big}answer = base::n"),
+                        "small" => format!("%import base\n{body}"),
                         _ => unreachable!(),
                     })
                 })
@@ -99,7 +99,7 @@ fn revision_cost() {
         let graph = next
             .checked(1_000_000)
             .unwrap()
-            .compile_proof(&source, "use = Small::result")
+            .compile_proof(&source, "use = small::result")
             .unwrap();
         let mut costs = [[0; 9]; 2];
         for i in 0..9 {

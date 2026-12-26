@@ -10,22 +10,22 @@ use no_runtime::Instructions;
 use no_runtime::Op::{Add, Load, Push};
 use std::fmt::Write;
 
-const BOUNDARY: &str = "\n%import ProbeTrace\n\
-    %open ProbeTrace\n\
-    %import CursorCode\n\
-    %open CursorCode\n\
-    %import CursorWindow\n\
-    %open CursorWindow\n\
-    %import CursorSchedule\n\
-    %open CursorSchedule\n\
-    %import SessionStep\n\
-    %open SessionStep\n\
-    %import SessionLaw\n\
-    %open SessionLaw\n\
-    %import CursorFrames\n\
-    %open CursorFrames\n\
-    %import SessionBoundary\n\
-    %open SessionBoundary\n";
+const BOUNDARY: &str = "\n%import probe_trace\n\
+    %open probe_trace\n\
+    %import cursor_code\n\
+    %open cursor_code\n\
+    %import cursor_window\n\
+    %open cursor_window\n\
+    %import cursor_schedule\n\
+    %open cursor_schedule\n\
+    %import session_step\n\
+    %open session_step\n\
+    %import session_law\n\
+    %open session_law\n\
+    %import cursor_frames\n\
+    %open cursor_frames\n\
+    %import session_boundary\n\
+    %open session_boundary\n";
 
 // The visitor starts with the outermost obligation. Folding onto the
 // actual tail quotes this order without consulting visit_blocks or next.
@@ -326,10 +326,10 @@ fn emitted_operations_preserve_the_exact_parent_chain() {
     let mut ops = prepared.instructions();
     assert!(ops.visit_parents(|_| panic!("unstarted walk")).is_none());
     let mut source = format!(
-        "%import Caller\n\
-        %open Caller\n\
-        %import CursorFrames\n\
-        %open CursorFrames\n\
+        "%import caller\n\
+        %open caller\n\
+        %import cursor_frames\n\
+        %open cursor_frames\n\
         %use foundation\n\
         initialTree = {}\n\
         callerTail = {}\n",

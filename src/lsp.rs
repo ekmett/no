@@ -503,23 +503,23 @@ mod tests {
         let mut s = Server::default();
         let stop = Interrupt::default();
         for (file, text) in [
-            ("Base.no", "x = 1"),
-            ("Lib.no", "%import Base\ny = Base::x"),
-            ("Main.no", "%import Lib\n%open Lib\nv = y"),
-            ("Other.no", "%import Missing\n%import Base"),
+            ("base.no", "x = 1"),
+            ("lib.no", "%import base\ny = base::x"),
+            ("main.no", "%import lib\n%open lib\nv = y"),
+            ("other.no", "%import missing\n%import base"),
         ] {
             s.update(file.into(), 1, Some(text.into()), &stop);
         }
-        assert_eq!(s.docs["Main.no"].diagnostics, "[]");
-        assert!(s.docs["Other.no"].diagnostics.contains("Missing.no"));
+        assert_eq!(s.docs["main.no"].diagnostics, "[]");
+        assert!(s.docs["other.no"].diagnostics.contains("missing.no"));
 
         // Observe real resolver reads, including failed lookups. The body
         // may change all the way up to the first declaration.
         for (file, text) in [
-            ("Unrelated.no", "u = 1"),
-            ("Base.no", "# shifted\n x = 1"),
-            ("Main.no", "%import Lib\n%open Lib\nw = y\nv = w"),
-            ("Main.no", "%import Lib\n%open Lib\nw = y\nv = Lib::y"),
+            ("unrelated.no", "u = 1"),
+            ("base.no", "# shifted\n x = 1"),
+            ("main.no", "%import lib\n%open lib\nw = y\nv = w"),
+            ("main.no", "%import lib\n%open lib\nw = y\nv = lib::y"),
         ] {
             let version = s.source(file).map_or(1, |(v, _)| v + 1);
             s.changes.insert(file.into(), (version, Some(text.into())));
@@ -531,19 +531,19 @@ mod tests {
             assert!(reads.is_empty(), "{file}: {reads:?}");
             assert_eq!(notices, vec![diagnostics(file, version, "[]")]);
         }
-        // Base is mentioned, but the failed resolution of Other never
-        // reached it. Once Missing opens its new closure includes Base.
+        // Resolving `other` stops at `missing` before reaching `base`.
+        // Opening `missing` brings `base` into the import closure.
         s.changes
-            .insert("Base.no".into(), (3, Some("x = 2".into())));
+            .insert("base.no".into(), (3, Some("x = 2".into())));
         s.publish(&stop, |s, file| {
-            assert_ne!(file, "Missing.no");
+            assert_ne!(file, "missing.no");
             s.source(file).map(|(_, t)| t.to_owned())
         });
-        s.update("Missing.no".into(), 1, Some("".into()), &stop);
-        assert_eq!(s.docs["Other.no"].diagnostics, "[]");
-        s.update("Base.no".into(), 3, None, &stop);
-        for uri in ["Other.no", "Lib.no", "Main.no"] {
-            assert!(s.docs[uri].diagnostics.contains("Open Base.no"), "{uri}");
+        s.update("missing.no".into(), 1, Some("".into()), &stop);
+        assert_eq!(s.docs["other.no"].diagnostics, "[]");
+        s.update("base.no".into(), 3, None, &stop);
+        for uri in ["other.no", "lib.no", "main.no"] {
+            assert!(s.docs[uri].diagnostics.contains("Open base.no"), "{uri}");
         }
     }
 
@@ -573,37 +573,37 @@ mod tests {
         let mut s = Server::default();
         let stop = Interrupt::default();
         for (file, text, error) in [
-            ("Main.no", "%import Mid\nv : nat = Mid::x", "Open Mid.no"),
-            ("Mid.no", "%import Base\nx = Base::n", "Open Base.no"),
-            ("Base.no", "%import Main", "import cycle"),
-            ("Base.no", "n = missing", "Base line 1"),
-            ("Base.no", "# moved\n n = missing", "Base line 2"),
-            ("Base.no", "n = 1", ""),
-            ("Base.no", "n : type", "nat"),
-            ("Base.no", "n = 2", ""),
-            ("Main.no", "%import Mid\n%check decide : lt 1 Mid::x", ""),
-            ("Base.no", "n = 1", "wrong polarity"),
-            ("Base.no", "n = 2", ""),
-            ("Main.no", "%import Mid\nv = Base::n", "Base::n"),
-            ("Main.no", "%import Mid\n%open Mid\nv = x", ""),
-            ("Main.no", "%import Mid\nv = x", "unknown LF name x"),
-            ("Mid.no", "x = 3", "unknown LF name x"),
-            ("Base.no", "n = missing", "unknown LF name x"),
-            ("Main.no", "%import Mid\nv = Mid::x", ""),
-            ("Base.no", "alpha : type\nx : alpha", ""),
+            ("main.no", "%import mid\nv : nat = mid::x", "Open mid.no"),
+            ("mid.no", "%import base\nx = base::n", "Open base.no"),
+            ("base.no", "%import main", "import cycle"),
+            ("base.no", "n = missing", "base line 1"),
+            ("base.no", "# moved\n n = missing", "base line 2"),
+            ("base.no", "n = 1", ""),
+            ("base.no", "n : type", "nat"),
+            ("base.no", "n = 2", ""),
+            ("main.no", "%import mid\n%check decide : lt 1 mid::x", ""),
+            ("base.no", "n = 1", "wrong polarity"),
+            ("base.no", "n = 2", ""),
+            ("main.no", "%import mid\nv = base::n", "base::n"),
+            ("main.no", "%import mid\n%open mid\nv = x", ""),
+            ("main.no", "%import mid\nv = x", "unknown LF name x"),
+            ("mid.no", "x = 3", "unknown LF name x"),
+            ("base.no", "n = missing", "unknown LF name x"),
+            ("main.no", "%import mid\nv = mid::x", ""),
+            ("base.no", "alpha : type\nx : alpha", ""),
             (
-                "Main.no",
-                "%import Base\n%synth t : Base::alpha",
+                "main.no",
+                "%import base\n%synth t : base::alpha",
                 "unresolved",
             ),
-            ("Main.no", "%import Base\n%open Base\n%synth t : alpha", ""),
-            ("Main.no", "%import Base\n%open Base\n%synth u : alpha", ""),
-            ("Base.no", "alpha : type\nx : nat", "unresolved"),
+            ("main.no", "%import base\n%open base\n%synth t : alpha", ""),
+            ("main.no", "%import base\n%open base\n%synth u : alpha", ""),
+            ("base.no", "alpha : type\nx : nat", "unresolved"),
         ] {
             let version = s.source(file).map_or(1, |(v, _)| v + 1);
             s.update(file.into(), version, Some(text.into()), &stop);
             assert_cold(&s);
-            let actual = &s.docs["Main.no"].diagnostics;
+            let actual = &s.docs["main.no"].diagnostics;
             assert_eq!(actual == "[]", error.is_empty(), "{text}: {actual}");
             assert!(actual.contains(error), "{text}: {actual}");
         }
@@ -614,37 +614,37 @@ mod tests {
         let mut s = Server::default();
         let initial = Interrupt::default();
         for (file, body) in [
-            ("Before.no", "n = 4"),
-            ("Private.no", "n = 5"),
-            ("Last.no", "%import Private\nn = Private::n"),
+            ("before.no", "n = 4"),
+            ("private.no", "n = 5"),
+            ("last.no", "%import private\nn = private::n"),
             (
-                "Main.no",
-                "%import Before\n%import Last\n%open Last\n%check decide : lt Before::n n",
+                "main.no",
+                "%import before\n%import last\n%open last\n%check decide : lt before::n n",
             ),
         ] {
             s.update(file.into(), 1, Some(body.into()), &initial);
         }
-        assert_eq!(s.docs["Main.no"].diagnostics, "[]");
+        assert_eq!(s.docs["main.no"].diagnostics, "[]");
         initial.cancel();
         let stop = Interrupt::default();
-        s.update("Private.no".into(), 2, Some("n = 3".into()), &stop);
-        assert!(s.docs["Main.no"].diagnostics.contains("wrong polarity"));
+        s.update("private.no".into(), 2, Some("n = 3".into()), &stop);
+        assert!(s.docs["main.no"].diagnostics.contains("wrong polarity"));
         assert_cold(&s);
         s.update(
-            "Main.no".into(),
+            "main.no".into(),
             2,
-            Some("%import Before\n%import Last\n%open Before\n%check decide : lt Last::n n".into()),
+            Some("%import before\n%import last\n%open before\n%check decide : lt last::n n".into()),
             &stop,
         );
-        assert_eq!(s.docs["Main.no"].diagnostics, "[]");
+        assert_eq!(s.docs["main.no"].diagnostics, "[]");
         assert_cold(&s);
         s.update(
-            "Private.no".into(),
+            "private.no".into(),
             3,
-            Some("%import Last\nn = 1".into()),
+            Some("%import last\nn = 1".into()),
             &stop,
         );
-        assert!(s.docs["Main.no"].diagnostics.contains("cycle"));
+        assert!(s.docs["main.no"].diagnostics.contains("cycle"));
         assert_cold(&s);
     }
 
@@ -654,24 +654,24 @@ mod tests {
         let stop = Interrupt::default();
         let signature = "tm : type\ns : tm -> tm\nr : tm -> type\nu : tm -> type\n\
                        %mode r +X\n%mode u +X";
-        let order = "%import Types\n%open Types\n%terminates X (r X) (u X)";
-        let rules = "%import Types\n%import Order\n%open Types\na : r X -> u (s X)";
-        let goal = "%import Types\n%import Order\n%import Rules\n%open Types\nb : u X -> r (s X)";
+        let order = "%import types\n%open types\n%terminates X (r X) (u X)";
+        let rules = "%import types\n%import order\n%open types\na : r X -> u (s X)";
+        let goal = "%import types\n%import order\n%import rules\n%open types\nb : u X -> r (s X)";
         for (file, text) in [
-            ("Types.no", signature),
-            ("Order.no", order),
-            ("Rules.no", rules),
-            ("Entry.no", goal),
+            ("types.no", signature),
+            ("order.no", order),
+            ("rules.no", rules),
+            ("entry.no", goal),
         ] {
             s.update(file.into(), 1, Some(text.into()), &stop);
         }
-        assert_eq!(s.docs["Entry.no"].diagnostics, "[]");
+        assert_eq!(s.docs["entry.no"].diagnostics, "[]");
         for (version, replacement, issue) in [
             (2, rules.replace("u (s X)", "u X"), "does not decrease"),
             (3, rules.replace("u (s X)", "u (s (s X))"), ""),
         ] {
-            s.update("Rules.no".into(), version, Some(replacement), &stop);
-            let result = &s.docs["Entry.no"].diagnostics;
+            s.update("rules.no".into(), version, Some(replacement), &stop);
+            let result = &s.docs["entry.no"].diagnostics;
             if issue.is_empty() {
                 assert_eq!(result, "[]");
             } else {
@@ -680,12 +680,12 @@ mod tests {
             assert_cold(&s);
         }
         s.update(
-            "Order.no".into(),
+            "order.no".into(),
             2,
             Some(order.replace(" (u X)", "")),
             &stop,
         );
-        assert!(s.docs["Entry.no"]
+        assert!(s.docs["entry.no"]
             .diagnostics
             .contains("outside the declared group"));
         assert_cold(&s);
@@ -695,17 +695,17 @@ mod tests {
     fn cancelled_import_reads_leave_the_whole_edit_pending() {
         let mut s = Server::default();
         let stop = Interrupt::default();
-        s.update("Lib.no".into(), 1, Some("x = 1".into()), &stop);
-        s.update("First.no".into(), 1, Some("".into()), &stop);
+        s.update("lib.no".into(), 1, Some("x = 1".into()), &stop);
+        s.update("first.no".into(), 1, Some("".into()), &stop);
         s.update(
-            "Main.no".into(),
+            "main.no".into(),
             1,
-            Some("%import Lib\ny : nat = Lib::x".into()),
+            Some("%import lib\ny : nat = lib::x".into()),
             &stop,
         );
         s.changes.insert(
-            "Lib.no".into(),
-            (2, Some("%import First\n%import New\nx = New::n".into())),
+            "lib.no".into(),
+            (2, Some("%import first\n%import new\nx = new::n".into())),
         );
         let notices = s.publish(&stop, |s, file| {
             assert!(!stop.cancelled(), "read {file} after cancellation");
@@ -713,51 +713,51 @@ mod tests {
             s.source(file).map(|(_, t)| t.to_owned())
         });
         assert!(stop.cancelled() && notices.is_empty());
-        assert_eq!(s.docs["Lib.no"].version, 1);
+        assert_eq!(s.docs["lib.no"].version, 1);
         assert_cold(&s);
         // The new batch now contains a dirty importer and a dirty
-        // transitive input. No old declarations can be retained in Main.
+        // transitive input. No old declarations can be retained in `main`.
         s.changes.insert(
-            "Main.no".into(),
-            (2, Some("%import Lib\ny : nat = Lib::x\nz = y".into())),
+            "main.no".into(),
+            (2, Some("%import lib\ny : nat = lib::x\nz = y".into())),
         );
         let notices = s.update(
-            "New.no".into(),
+            "new.no".into(),
             1,
             Some("n : type".into()),
             &Interrupt::default(),
         );
         assert_eq!(notices.len(), 3);
-        assert_eq!(s.docs["Lib.no"].version, 2);
-        assert_ne!(s.docs["Main.no"].diagnostics, "[]");
+        assert_eq!(s.docs["lib.no"].version, 2);
+        assert_ne!(s.docs["main.no"].diagnostics, "[]");
         assert_cold(&s);
         s.update(
-            "New.no".into(),
+            "new.no".into(),
             2,
             Some("n = 2".into()),
             &Interrupt::default(),
         );
-        assert_eq!(s.docs["Main.no"].diagnostics, "[]");
+        assert_eq!(s.docs["main.no"].diagnostics, "[]");
         assert_cold(&s);
     }
 
     #[test]
     fn action_replay_uses_the_published_import_revision_and_current_interrupt() {
         let mut s = Server::default();
-        let msg=Json::parse(r#"{"textDocument":{"uri":"Main.no"},"range":{"start":{"line":0,"character":0},"end":{"line":4,"character":0}},"context":{"diagnostics":[]}}"#).unwrap();
+        let msg=Json::parse(r#"{"textDocument":{"uri":"main.no"},"range":{"start":{"line":0,"character":0},"end":{"line":4,"character":0}},"context":{"diagnostics":[]}}"#).unwrap();
         let actions = |s: &Server, stop: &Interrupt| {
             s.query("textDocument/codeAction", &msg, msg.root, true, stop)
         };
         let analysis = Interrupt::default();
         for (file, text) in [
-            ("Base.no", "u : type\noriginal : u"),
+            ("base.no", "u : type\noriginal : u"),
             (
-                "Lib.no",
-                "%import Base\nanswer : Base::u\nout : type = Base::u",
+                "lib.no",
+                "%import base\nanswer : base::u\nout : type = base::u",
             ),
             (
-                "Main.no",
-                "%import Lib\n%open Lib\n%synth f : out\nmissing : out = _\n",
+                "main.no",
+                "%import lib\n%open lib\n%synth f : out\nmissing : out = _\n",
             ),
         ] {
             s.update(file.into(), 1, Some(text.into()), &analysis);
@@ -766,14 +766,14 @@ mod tests {
         assert_eq!(actions(&s, &analysis).unwrap_err().0, -32800);
         let live = Interrupt::default();
         let original = actions(&s, &live).unwrap();
-        assert!(!original.contains("Base::original"));
+        assert!(!original.contains("base::original"));
         assert!(original.contains("answer"), "{original}");
         assert!(original.contains("quickfix"), "{original}");
         assert_eq!(actions(&s, &live).unwrap(), original);
         s.update(
-            "Lib.no".into(),
+            "lib.no".into(),
             2,
-            Some("%import Base\ncurrent : Base::u\nout : type = Base::u".into()),
+            Some("%import base\ncurrent : base::u\nout : type = base::u".into()),
             &live,
         );
         let changed = actions(&s, &live).unwrap();
@@ -781,7 +781,7 @@ mod tests {
             changed.contains("current") && !changed.contains("answer"),
             "{changed}"
         );
-        s.update("Base.no".into(), 2, Some("v : type".into()), &live);
+        s.update("base.no".into(), 2, Some("v : type".into()), &live);
         assert_eq!(actions(&s, &live).unwrap(), "[]");
     }
 
@@ -837,12 +837,12 @@ mod tests {
         let mut c = Client::default();
         let mut s = Server::default();
         input(&mut c, r#""method":"initialize","id":0"#).unwrap();
-        let open = input(&mut c, r#""method":"textDocument/didOpen","params":{"textDocument":{"uri":"Lib.no","version":1,"text":"x=a"}}"#).unwrap();
-        let client = input(&mut c, r#""method":"textDocument/didOpen","params":{"textDocument":{"uri":"App.no","version":1,"text":"%import Lib\nv : nat = Lib::x"}}"#).unwrap();
-        let replace = input(&mut c, r#""method":"textDocument/didChange","params":{"textDocument":{"uri":"Lib.no","version":2},"contentChanges":[{"text":"x : nat = a"}]}"#).unwrap();
-        let patch = input(&mut c, r#""method":"textDocument/didChange","params":{"textDocument":{"uri":"Lib.no","version":3},"contentChanges":[{"range":{"start":{"line":0,"character":10},"end":{"line":0,"character":11}},"text":"2"}]}"#).unwrap();
+        let open = input(&mut c, r#""method":"textDocument/didOpen","params":{"textDocument":{"uri":"lib.no","version":1,"text":"x=a"}}"#).unwrap();
+        let client = input(&mut c, r#""method":"textDocument/didOpen","params":{"textDocument":{"uri":"app.no","version":1,"text":"%import lib\nv : nat = lib::x"}}"#).unwrap();
+        let replace = input(&mut c, r#""method":"textDocument/didChange","params":{"textDocument":{"uri":"lib.no","version":2},"contentChanges":[{"text":"x : nat = a"}]}"#).unwrap();
+        let patch = input(&mut c, r#""method":"textDocument/didChange","params":{"textDocument":{"uri":"lib.no","version":3},"contentChanges":[{"range":{"start":{"line":0,"character":10},"end":{"line":0,"character":11}},"text":"2"}]}"#).unwrap();
         // Ignoring an obsolete edit must not cancel the valid revision.
-        assert!(input(&mut c, r#""method":"textDocument/didChange","params":{"textDocument":{"uri":"Lib.no","version":2},"contentChanges":[{"text":"broken"}]}"#).is_none());
+        assert!(input(&mut c, r#""method":"textDocument/didChange","params":{"textDocument":{"uri":"lib.no","version":2},"contentChanges":[{"text":"broken"}]}"#).is_none());
         let mut sent = Vec::new();
         for job in [open, client, replace, patch] {
             s.execute(job, &c.pending, |body| {
@@ -855,7 +855,7 @@ mod tests {
         assert!(sent.iter().all(|m| m.contains(r#""diagnostics":[]"#)));
         assert!(sent
             .iter()
-            .any(|m| m.contains(r#""uri":"Lib.no","version":3"#)));
-        assert_eq!(s.docs["Lib.no"].text, "x : nat = 2");
+            .any(|m| m.contains(r#""uri":"lib.no","version":3"#)));
+        assert_eq!(s.docs["lib.no"].text, "x : nat = 2");
     }
 }

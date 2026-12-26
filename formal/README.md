@@ -895,7 +895,7 @@ in the explicit core fragment. An interpretation of arbitrary checked
 LF terms as coherent maps remains open.
 
 [Modal.lean](Modal.lean) checks explicit certificates for
-[whyNot introduction, joining, contraction and par exchange](../examples/Modal.no).
+[whyNot introduction, joining, contraction and par exchange](../examples/modal.no).
 `project_ok` proves that following any valid prefix of an application
 path preserves both the explicit type check and the entire usage flow.
 `apply_ok` gives the residual budget of the resulting call at each grade.

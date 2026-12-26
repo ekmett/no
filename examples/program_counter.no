@@ -1,8 +1,8 @@
-%import Caller
+%import caller
 %import resumption
-%import CounterMachine
-%open Caller
-%open CounterMachine
+%import counter_machine
+%open caller
+%open counter_machine
 %open resumption
 %use foundation
 

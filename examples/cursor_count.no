@@ -1,14 +1,14 @@
-# Check this proof and its imports with no --steps 1800000 examples/CursorCount.no.
-%import Caller
-%import CursorCode
-%import SharedCount
-%import ProgramCounter
-%import CountBits
-%open Caller
-%open CursorCode
-%open SharedCount
-%open ProgramCounter
-%open CountBits
+# Check this proof and its imports with no --steps 1800000 examples/cursor_count.no.
+%import caller
+%import cursor_code
+%import shared_count
+%import program_counter
+%import count_bits
+%open caller
+%open cursor_code
+%open shared_count
+%open program_counter
+%open count_bits
 %use foundation
 
 # Each pending operation follows the held load. The last block is

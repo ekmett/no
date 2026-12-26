@@ -1,5 +1,5 @@
-%import Caller
-%open Caller
+%import caller
+%open caller
 %use foundation
 
 stuck : 1 c : code, 0 rho : env, 0 h : history.

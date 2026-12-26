@@ -1,11 +1,11 @@
-%import Caller
-%import ProgramCounter
-%import Pulse
-%import ExpressionCost
-%open Caller
-%open ProgramCounter
-%open Pulse
-%open ExpressionCost
+%import caller
+%import program_counter
+%import pulse
+%import expression_cost
+%open caller
+%open program_counter
+%open pulse
+%open expression_cost
 %use foundation
 
 # The lengths of two consecutive operand programs and the final

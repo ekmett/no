@@ -723,8 +723,8 @@ open expressions, faults and interruptions inside issued segments.
 [Bounded preparation](LF.md#bounding-a-shared-expression) counts every
 use of shared syntax while retaining just the current path for execution.
 The same replay checks cover materialized and incremental sessions.
-No proves the [instruction count](examples/CompileSize.no) including
-the continuation and the [stack peak](examples/CompilePeak.no) of a
+No proves the [instruction count](examples/compile_size.no) including
+the continuation and the [stack peak](examples/compile_peak.no) of a
 compiled expression, bounding the stack at any blocked load.
 The [program counter law](LF.md#resuming-at-a-program-counter)
 connects aligned slices of immutable instruction storage to the checked
@@ -733,7 +733,7 @@ law](LF.md#scanning-only-new-pulses) shows that retrying just the unread
 interval for an outstanding request preserves the checkpoint, including
 on repeated visits to a cursor. [Native log replay](LF.md#checking-native-probe-logs)
 checks each observed pulse, the first unread offset and the checkpoint.
-The [single-pulse law](examples/ProbeWindow.no) proves that each probe
+The [single-pulse law](examples/probe_window.no) proves that each probe
 preserves the result of finishing the remaining scan. This connects
 any accepted log to the uninstrumented window transition, and a chain
 of advances to fresh execution. The [totality proof](LF.md#bounding-the-number-of-provider-calls)

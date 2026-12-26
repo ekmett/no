@@ -18,10 +18,10 @@ struct Unit {
 fn header(imports: &[usize], opens: &[usize]) -> String {
     let mut s = String::new();
     for i in imports {
-        writeln!(s, "%import M{i}").unwrap()
+        writeln!(s, "%import m{i}").unwrap()
     }
     for i in opens {
-        writeln!(s, "%open M{i}").unwrap()
+        writeln!(s, "%open m{i}").unwrap()
     }
     s
 }
@@ -32,7 +32,7 @@ impl Unit {
         let term = match op {
             0 => d.to_string(),
             1 => format!("add {x} {d}"),
-            2 => format!("add M{m}::d{x} {d}"),
+            2 => format!("add m{m}::d{x} {d}"),
             3 => format!("add d{x} {d}"),
             _ => unreachable!(),
         };
@@ -107,7 +107,7 @@ pub(super) fn cases() {
     let c = unit(3, &[1], &[1], [3, 0, 1, 8]);
     // Measure primitive LF costs once, independently of the revisions.
     let charge = |u: Unit| {
-        let m = Modules::resolve("Main", "%import M1", |_| Ok(u.text())).unwrap();
+        let m = Modules::resolve("main", "%import m1", |_| Ok(u.text())).unwrap();
         100 - left(m.checked(100).unwrap().kernel)
     };
     let literal = charge(a);
@@ -128,7 +128,7 @@ pub(super) fn cases() {
                 let text = unit.text();
                 let next = texts.len() + 1;
                 let version = *texts.entry(text.clone()).or_insert(next);
-                sources.insert(format!("M{}", unit.id), text);
+                sources.insert(format!("m{}", unit.id), text);
                 encoded.extend([unit.id, version]);
                 ids(&mut encoded, unit.imports);
                 ids(&mut encoded, unit.opens);
@@ -138,7 +138,7 @@ pub(super) fn cases() {
             }
             writeln!(inputs, "{}", row(&encoded)).unwrap();
             let root = header(imports, opens);
-            let resolved = Modules::resolve("Main", &root, |n| {
+            let resolved = Modules::resolve("main", &root, |n| {
                 sources.get(n).cloned().ok_or("missing".into())
             });
             versions.push((reset, budget, resolved));

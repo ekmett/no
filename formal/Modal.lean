@@ -1,6 +1,6 @@
 import Quantitative
 
-/- Certificates for the polymorphic fragment of examples/Modal.no.
+/- Certificates for the polymorphic fragment of examples/modal.no.
    Abstract over the box type u and its constructor box : n → u.
    The indexed datatype and the reductions for its cases are outside Core. -/
 namespace No.Modal

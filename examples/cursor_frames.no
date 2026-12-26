@@ -1,16 +1,16 @@
-# Check this proof and its imports with no --steps 1800000 examples/CursorFrames.no.
-%import Caller
+# Check this proof and its imports with no --steps 1800000 examples/cursor_frames.no.
+%import caller
 %import resumption
-%import ProbeTrace
-%import ExpressionCost
-%import CursorCode
-%import ProgramCounter
-%open Caller
+%import probe_trace
+%import expression_cost
+%import cursor_code
+%import program_counter
+%open caller
 %open resumption
-%open ProbeTrace
-%open ExpressionCost
-%open CursorCode
-%open ProgramCounter
+%open probe_trace
+%open expression_cost
+%open cursor_code
+%open program_counter
 %use foundation
 
 # The current leaf has already been emitted. Start at the borrowed tail

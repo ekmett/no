@@ -9,7 +9,7 @@ separately. Types can say which inputs a program must use exactly once.
 ## Start here
 
 **When can a compiler swap two reads in a sum?** Try it on a
-[stack machine](examples/Caller.no) where every memory cell holds 21.
+[stack machine](examples/caller.no) where every memory cell holds 21.
 
 From the repository root on macOS or Linux, build with stable Rust and
 Cargo. For a Linux build with Bazel, see [Rattle](#build-with-rattle).
@@ -20,7 +20,7 @@ no=target/release/no
 check=target/release/no-check
 d=$(mktemp -d)
 
-cat examples/Caller.no - > "$d/reads.no" <<'NO'
+cat examples/caller.no - > "$d/reads.no" <<'NO'
 %norm run (i => 21) (compile (twoReads 1 3) halt) empty start : state
 %norm run (i => 21) (compile (twoReads 3 1) halt) empty start : state
 NO

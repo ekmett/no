@@ -1,5 +1,5 @@
-%import Modal
-%open Modal
+%import modal
+%open modal
 %use foundation
 
 # Pointwise uniqueness at void. Each live input is spent exactly once.

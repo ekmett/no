@@ -18,10 +18,10 @@ def run(source, reject=None, *, flags=(), caller=None):
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "test.no"
         path.write_text(source)
-        if "%import Caller" in source:
+        if "%import caller" in source:
             if caller is None:
-                caller = (examples / "Caller.no").read_text()
-            path.with_name("Caller.no").write_text(caller)
+                caller = (examples / "caller.no").read_text()
+            path.with_name("caller.no").write_text(caller)
         result = subprocess.run([binary, *flags, path], cwd=d, text=True,
                                 env={"PATH": "/nonexistent", "HOME": d},
                                 timeout=15, capture_output=True)
@@ -585,7 +585,7 @@ law = (examples / "compiler.no").read_text()
 
 
 def wrong_caller(old, new):
-    caller = (examples / "Caller.no").read_text()
+    caller = (examples / "caller.no").read_text()
     assert old in caller
     run(law, "type mismatch", caller=caller.replace(old, new, 1))
 
@@ -882,8 +882,8 @@ twice = bin (var 1) (bin (num 7) (var 1))
   eq state (observe inputs halt (push 99 empty) prior (jit (seal twice)))
   (ready (push 49 (push 99 empty)) (snoc (snoc prior 1) 1))
 %norm observe inputs (add_op later) empty prior (jit (seal tree)) : state
-""")[-1] == ("ok %norm = (Caller::underflow "
-             "((Caller::snoc ((Caller::snoc ((Caller::snoc Caller::start) 9)) 1)) 3))")
+""")[-1] == ("ok %norm = (caller::underflow "
+             "((caller::snoc ((caller::snoc ((caller::snoc caller::start) 9)) 1)) 3))")
 # Swapping reads can keep the numeric answer while changing the history.
 reads = """
 alias : env = i => 21
@@ -914,7 +914,7 @@ inputs : env = i => i
 %check preserves (bin (num 20) (num 22)) (bin (num 22) (num 20)) (identical (constant 42) quiet) :
   equivalent (plus (lit 20) (lit 22)) (plus (lit 22) (lit 20))
 %norm observe inputs suffix caller start (jit (seal tree)) : state
-""")[-1] == "ok %norm = ((Caller::ready ((Caller::push 10) ((Caller::push 99) Caller::empty))) Caller::start)"
+""")[-1] == "ok %norm = ((caller::ready ((caller::push 10) ((caller::push 99) caller::empty))) caller::start)"
 wrong_caller("=> x (y (add_op k))", "=> y (x (add_op k))")
 run(law.replace("(hy rho (add_op k)", "(hx rho (add_op k)"), "unavailable")
 wrong_caller("x (y (add_op k))", "x (y k)")

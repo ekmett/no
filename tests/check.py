@@ -33,9 +33,9 @@ assert run("NO-COLUMNS-1 2 1 1 0 0 7 9 x") == ["NO-COLUMNS-1 1 2"]
 assert run(root / "examples" / "basics.no") == [
     "square 12 144", "no_answer", "plus 3 6 9",
     *[f"pick {i} {10*i}" for i in range(1,5)],
-    "Numerics::total [(of_nat 3), (of_nat 4), (of_nat 5)] 12", "map {nat} {nat} [1, 2, 3] (plus 10) [11, 12, 13]",
+    "numerics::total [(of_nat 3), (of_nat 4), (of_nat 5)] 12", "map {nat} {nat} [1, 2, 3] (plus 10) [11, 12, 13]",
     *[f"append {{nat}} {[1,2,3][:i]} {[1,2,3][i:]} [1, 2, 3]" for i in range(4)],
-    "Numerics::fact 10 3628800", "Numerics::triples 3 4 5", "Numerics::triples 6 8 10"]
+    "numerics::fact 10 3628800", "numerics::triples 3 4 5", "numerics::triples 6 8 10"]
 # A typed head never gains a second, search-only solution.
 assert run("%use relations\n%query all append {nat} [] [] []") == ["append {nat} [] [] []"]
 assert run("%use relations\n%query append [] [] []") == ["unresolved"]
@@ -49,7 +49,7 @@ assert sorted(run(root / "examples" / "structured.no")) == sorted([
     "branches (fork (fork (fork leaf leaf) leaf) leaf) 3", "red (ap (ap (ap s k) k) s) s",
     "rev {nat} [1, 2, 3] [3, 2, 1]", "residual 8 50",
     *["element {nat} " + p for p in positions],
-    "chunks {nat} " + parts, "GridLayout::columns " + columns, *orders])
+    "chunks {nat} " + parts, "grid_layout::columns " + columns, *orders])
 # Exercise the search-only operations independently on the same inputs.
 assert sorted(run("""
 %query all nth _ [5,7,5] 5
@@ -894,7 +894,7 @@ assert list(itertools.chain.from_iterable(grid)) == cells
 assert run(ls.replace("_,_,3,  _,8,5", "_,_,3,  3,8,5")) == ["no_answer"]
 assert run(ls.replace("_,_,3,  _,8,5", "_,_,3,  _,8")) == ["no_answer"]
 print("List Sudoku: 81 matching cells, public clues, contradiction and malformed row passed")
-layout = source("GridLayout")
+layout = source("grid_layout")
 def compare_layout(goal, primitive):
     a = run(layout + "%query all " + goal)
     b = run("%query all " + primitive)

@@ -235,16 +235,16 @@ fn blocked_cursor_keeps_both_borrowed_tails() {
         windows: original,
     };
     let mut text = format!(
-        "%import Caller\n\
-        %open Caller\n\
+        "%import caller\n\
+        %open caller\n\
         %import resumption\n\
         %open resumption\n\
-        %import ProbeTrace\n\
-        %open ProbeTrace\n\
-        %import CursorCode\n\
-        %open CursorCode\n\
-        %import CursorWindow\n\
-        %open CursorWindow\n\
+        %import probe_trace\n\
+        %open probe_trace\n\
+        %import cursor_code\n\
+        %open cursor_code\n\
+        %import cursor_window\n\
+        %open cursor_window\n\
         %use foundation\n\
         one = tick zero\n\
         past : history -o depth = h => history_ind (v => depth -> depth) h
@@ -388,16 +388,16 @@ fn construct_reports_from_expression_provider_and_schedule() {
     // The Rust observations are introduced only after construction.
     let event_count = depth(events.len());
     let source = |claimed: &str, outputs: &[Window]| {
-        format!("\n%import ProbeTrace\n\
-            %open ProbeTrace\n\
-            %import ProbeCost\n\
-            %open ProbeCost\n\
-            %import CursorCode\n\
-            %open CursorCode\n\
-            %import CursorWindow\n\
-            %open CursorWindow\n\
-            %import CursorSchedule\n\
-            %open CursorSchedule\n\
+        format!("\n%import probe_trace\n\
+            %open probe_trace\n\
+            %import probe_cost\n\
+            %open probe_cost\n\
+            %import cursor_code\n\
+            %open cursor_code\n\
+            %import cursor_window\n\
+            %open cursor_window\n\
+            %import cursor_schedule\n\
+            %open cursor_schedule\n\
             {}\n\
             rho : env = i => add i 20\n\
             tree = {}\n\

@@ -1,9 +1,9 @@
-%import Caller
+%import caller
 %import resumption
-%import ExpressionCost
-%open Caller
+%import expression_cost
+%open caller
 %open resumption
-%open ExpressionCost
+%open expression_cost
 %use foundation
 
 # Two consecutive blocks update the same incoming maximum.

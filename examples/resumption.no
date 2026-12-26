@@ -1,5 +1,5 @@
-%import Caller
-%open Caller
+%import caller
+%open caller
 %use foundation
 
 # A resume point owns the state. The count includes the next command
