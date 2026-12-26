@@ -1028,6 +1028,42 @@ below x y bound = lt total bound
         source.write_text(views + "%query " + ("gate red" if query == "take" else "take") + " _")
         verify(source, text, reject=True)
         verify(source, graph, reject=True)
+    # Applying a function-valued case result does not move its subject.
+    # No other case in the first query can register a subject for it.
+    higher = """%data color : type where
+  red : color
+  blue : color
+m : (0 x : color) -> type = x => color -> color
+handlers : (color -> color) & (color -> color) = <x => blue, x => red>
+test : color -> type
+yes : test red
+"""
+    choose = "choose : color -> color -> color = x => color_case {color -> color} x handlers\n"
+    delayed = "paint : color -> color -> color = x y => case x of\n  red => blue\n  blue => choose y red\n"
+    indexed = """%data shade : nat -> type where
+  low : shade 0
+  high : shade 1
+pick : (0 i : nat) -> shade i -> color -> color = i x => shade_case {color -> color} {i} x handlers
+"""
+    for defs, call, value in [
+        ("", "color_ind m X handlers red", "blue"),
+        (choose, "choose X red", "blue"),
+        (choose + delayed, "paint blue X", "blue"),
+        (indexed, "pick 1 X red", "high"),
+    ]:
+        source.write_text(higher + defs + f"%query test ({call})")
+        goal = f"test ({call.replace('X', value)})"
+        graph = compile_proof(source, f"%check yes : {goal}")
+        assert run(no, source).strip() == run(no, "--no-jit", source).strip() == goal
+        assert run(no, "--bits", "0", source).strip() == "0 [0/2, 1/2) no_answer"
+        assert run(no, "--bits", "1", "--proof-graph", source) == graph
+        assert run(no, "--draw", source) == run(no, "--draw", "--cold", source)
+
+    # An opposing neutral can still be witnessed by an opaque value.
+    blocked = higher.replace("yes : test red", "u : color\nyes : test (color_ind m u handlers red)")
+    source.write_text(blocked + "%query test (color_ind m X handlers red)")
+    assert run(no, source).strip() == "unresolved"
+
     # Substitute into the whole predicate tuple while retaining the
     # caller's spelling and the constructor's declaration identity.
     colors = """%data color : type where

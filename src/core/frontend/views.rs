@@ -421,7 +421,15 @@ impl Program {
             k.tick()?;
             let kind = k.whnf(ty)?;
             let Node::Pi(_, domain, rest, binder) = k.node(kind) else {
-                return Ok(Some(View::Pending));
+                // An abstract motive can hide the arrows of the result.
+                // The eliminator still has a fixed subject before them.
+                return Ok(Some(match k.subject_slot(head, arity) {
+                    Some(slot) => View::Subject {
+                        eliminator: head,
+                        slot,
+                    },
+                    None => View::Pending,
+                }));
             };
             independent &= binder != super::Binder::Implicit && k.fixed_under(rest, 0);
             domains.push(domain);

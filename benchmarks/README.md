@@ -24,8 +24,12 @@ python3 benchmarks/solve.py --no target/release/no --baseline /path/to/earlier/n
   --cpu 2 --samples 31 --warmups 3 --json pair.json --markdown pair.md
 ```
 
-Both executables see the same inputs and must support layout syntax.
-Their order alternates each round.
+The driver gives both executables the current checkout’s source and
+alternates their order each round. Choose a baseline that understands
+every selected program, including its binder syntax. If the revisions
+support different syntax, select compatible cases with repeated `--case`
+flags or choose a newer baseline for the full suite.
+
 Ratios divide the candidate median by the corresponding baseline median.
 A value above one means the candidate took longer. Inspect raw samples for
 outliers and repeat on a quiet machine before attributing a small difference

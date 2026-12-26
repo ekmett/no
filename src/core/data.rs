@@ -239,18 +239,32 @@ impl Kernel {
         (self.eliminators.get(&head) == Some(&params.len())).then_some((head, params))
     }
 
+    // The subject follows the motive and family indices, with at least
+    // one argument (the handlers) to its right.
+    pub(crate) fn subject_slot(&self, head: Id, arity: usize) -> Option<usize> {
+        let slot = *self.eliminators.get(&head)?;
+        (arity >= slot + 2).then_some(slot)
+    }
+
     // Follow only the subjects of saturated, registered eliminators.
     // Reducing an outer case can expose a second case whose subject
     // becomes a wire only after choosing the first branch.
     pub(crate) fn data_subject(&mut self, mut term: Id) -> Result<Option<(Id, usize)>, String> {
-        while let App(g, _) = self.node(term) {
-            let App(prefix, subject) = self.node(g) else {
+        let mut args = Vec::new();
+        while let App(..) = self.node(term) {
+            // The registered prefix fixes the subject slot. An eliminator
+            // returning a function may be applied again after its handlers.
+            let mut head = term;
+            args.clear();
+            while let App(f, x) = self.node(head) {
+                self.tick()?;
+                args.push(x);
+                head = f;
+            }
+            let Some(slot) = self.subject_slot(head, args.len()) else {
                 break;
             };
-            let Some((head, _)) = self.eliminator_prefix(prefix) else {
-                break;
-            };
-            term = self.whnf(subject)?;
+            term = self.whnf(args[args.len() - slot - 1])?;
             if let Var(slot) = self.node(term) {
                 return Ok(Some((head, slot)));
             }
