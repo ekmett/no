@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory() as temp:
     code=Path(temp)/"instructions"
     src,cert,plan,proof=[Path(temp)/s for s in ["test.no","certificate","term.air","term.stark"]]
     source=(examples/"apply.no").read_text()
-    ir,ops=prove(source,"apply = f a => f a.")
+    ir,ops=prove(source,"apply = f a => f a")
     assert ops==b"push 1\npush 2\napply\n"
     for text in ["", "push 1\n", "push 1\npush 2\n", "apply\n", "push 1\n"*13,
                  "push 2\npush 1\napply\n","push 1\npush 3\napply\n"]:
@@ -77,15 +77,15 @@ with tempfile.TemporaryDirectory() as temp:
         run(prover,"verify-term",plan,proof,reject=True)
 
     # Both choices prove the same statement. Only the first matches search order.
-    choice="alpha : type. %synth choose : alpha -> alpha -> alpha."
-    p,_=prove(choice,"choose = x y => x.")
-    q,_=prove(choice,"choose = x y => y.")
+    choice="alpha : type\n%synth choose : alpha -> alpha -> alpha"
+    p,_=prove(choice,"choose = x y => x")
+    q,_=prove(choice,"choose = x y => y")
     assert p==q
     # Search probabilities affect the selected assignment. Two different
     # outcomes must compile to one public statement with distinct traces.
     exchange=(examples/"exchange.no").read_text()
     trials=[]
-    for seed,suffix in [("0","f y x."),("5","f x y.")]:
+    for seed,suffix in [("0","f y x"),("5","f x y")]:
         src.write_text(exchange)
         winner=run(c,"--luby","32","--weight","y=3","--seed",seed,"--proof",src).decode()
         assert winner.strip().endswith(suffix)
@@ -111,36 +111,36 @@ with tempfile.TemporaryDirectory() as temp:
     assert "<snd (x), fst (x)>" in solution
     prove(swap,solution)
     bad("push 1\nfst\npush 1\nfst\npair\n")
-    prove("alpha : type. %synth nested : alpha -o (alpha & alpha) & alpha.",
-          "nested = x => <<x, x>, x>.")
-    prove("alpha : type. combine : alpha -o alpha -o alpha. %synth split : alpha -o alpha -o alpha & alpha.",
-          "split = x y => <combine x y, combine y x>.")
+    prove("alpha : type\n%synth nested : alpha -o (alpha & alpha) & alpha",
+          "nested = x => <<x, x>, x>")
+    prove("alpha : type\ncombine : alpha -o alpha -o alpha\n%synth split : alpha -o alpha -o alpha & alpha",
+          "split = x y => <combine x y, combine y x>")
     # The two sides are each well typed but leave different residuals.
     bad("push 1\npush 2\npair\n")
     bad("push 1\npush 1\npush 3\napply\napply\npush 2\npair\n")
-    prove("alpha : type. use : alpha & alpha -o alpha. ignore : alpha & alpha -> alpha. %synth give : alpha -o alpha.",
-          "give = x => use <x,x>.")
+    prove("alpha : type\nuse : alpha & alpha -o alpha\nignore : alpha & alpha -> alpha\n%synth give : alpha -o alpha",
+          "give = x => use <x,x>")
     bad("push 1\npush 1\npair\npush 3\napply\n")
-    prove("alpha : type. a : alpha. %synth free : alpha & alpha.","free = <a,a>.")
-    src.write_text("alpha : type. %synth large : "+"alpha -o "*18+"alpha & alpha.")
+    prove("alpha : type\na : alpha\n%synth free : alpha & alpha","free = <a,a>")
+    src.write_text("alpha : type\n%synth large : "+"alpha -o "*18+"alpha & alpha")
     run(c,"--term-air",src,reject=True)
     # Both type-correct wrong moves are caught by resource accounting.
-    prove("alpha : type. dup : alpha -o alpha -o alpha. ignore : alpha -> alpha. %synth f : alpha -o alpha.",
-          "f = x => x.")
+    prove("alpha : type\ndup : alpha -o alpha -o alpha\nignore : alpha -> alpha\n%synth f : alpha -o alpha",
+          "f = x => x")
     bad("push 1\npush 1\npush 2\napply\napply\n")
     bad("push 1\npush 3\napply\n")
-    prove("alpha : type. c : alpha. %synth f : alpha -o alpha.","f = x => x.")
+    prove("alpha : type\nc : alpha\n%synth f : alpha -o alpha","f = x => x")
     bad("push 2\n")
-    prove("alpha : type. step : alpha -o alpha. ignore : alpha -> alpha. %synth f : alpha -o alpha.",
-          "f = x => step (step (step x)).")
+    prove("alpha : type\nstep : alpha -o alpha\nignore : alpha -> alpha\n%synth f : alpha -o alpha",
+          "f = x => step (step (step x))")
     bad("push 1\npush 2\napply\npush 3\napply\n")
     # Deep composition exceeds the short search grammar. The witness comes
     # from three independently chosen applications, with no enumeration.
-    chain="alpha : type. beta : type. gamma : type. delta : type. f : alpha -o beta. g : beta -o gamma. h : gamma -o delta. %synth r : alpha -o delta."
-    prove(chain,"r = x => h (g (f x)).")
+    chain="alpha : type\nbeta : type\ngamma : type\ndelta : type\nf : alpha -o beta\ng : beta -o gamma\nh : gamma -o delta\n%synth r : alpha -o delta"
+    prove(chain,"r = x => h (g (f x))")
     src.write_text(chain)
     run(c,"--synth-trace",src,reject=True)
-    cert.write_text("r = x => x.")
+    cert.write_text("r = x => x")
     run(c,"--term-witness",cert,src,reject=True)
     src.write_text((examples/"transpose.no").read_text())
     run(c,"--term-air",src,reject=True)

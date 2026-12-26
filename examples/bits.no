@@ -1,6 +1,6 @@
 # Three ways to start, with a second choice in the middle third.
-pick : nat -> type.
-small : pick 10.
-middle : (not (lt N 20) & not (lt 21 N)) -o pick N.
-large : pick 30.
-%query all pick _.
+pick : nat -> type
+small : pick 10
+middle : (not (lt N 20) & not (lt 21 N)) -o pick N
+large : pick 30
+%query all pick _

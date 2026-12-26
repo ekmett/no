@@ -1,16 +1,16 @@
 # The length and the element type are erased parameters.
-vec : nat -> type -> type.
-nil : pi (0 a : type). vec 0 a.
-cons : pi (0 n : nat) (0 a : type). a -o vec n a -o vec (add n 1) a.
+vec : nat -> type -> type
+nil : pi (0 a : type). vec 0 a
+cons : pi (0 n : nat) (0 a : type). a -o vec n a -o vec (add n 1) a
 
 nine : pi (0 a : type). a -o a -o a -o a -o a -o a -o a -o a -o a -o vec 9 a =
   a A B C D E F G H I =>
-    cons 8 a A (cons 7 a B (cons 6 a C (cons 5 a D (cons 4 a E (cons 3 a F (cons 2 a G (cons 1 a H (cons 0 a I (nil a))))))))).
+    cons 8 a A (cons 7 a B (cons 6 a C (cons 5 a D (cons 4 a E (cons 3 a F (cons 2 a G (cons 1 a H (cons 0 a I (nil a)))))))))
 
-row_type = vec 9 nat.
-board_type = vec 9 row_type.
-digits = nine nat.
-board = nine row_type.
+row_type = vec 9 nat
+board_type = vec 9 row_type
+digits = nine nat
+board = nine row_type
 
 perm9 : nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> type = a b c d e f g h i =>
   lt 0 a & lt a 10 & lt 0 b & lt b 10 & lt 0 c & lt c 10 &
@@ -21,13 +21,13 @@ perm9 : nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> type = a 
   ne b g & ne b h & ne b i & ne c d & ne c e & ne c f &
   ne c g & ne c h & ne c i & ne d e & ne d f & ne d g &
   ne d h & ne d i & ne e f & ne e g & ne e h & ne e i &
-  ne f g & ne f h & ne f i & ne g h & ne g i & ne h i.
+  ne f g & ne f h & ne f i & ne g h & ne g i & ne h i
 
-row : row_type -> type.
+row : row_type -> type
 rowI : pi (0 a b c d e f g h i : nat).
-  perm9 a b c d e f g h i -> row (digits a b c d e f g h i).
+  perm9 a b c d e f g h i -> row (digits a b c d e f g h i)
 
-puzzle : board_type -> type.
+puzzle : board_type -> type
 grid : pi
   (0 a1 a2 a3 a4 a5 a6 a7 a8 a9 : nat)
   (0 b1 b2 b3 b4 b5 b6 b7 b8 b9 : nat)
@@ -77,7 +77,7 @@ grid : pi
     (digits f1 f2 f3 f4 f5 f6 f7 f8 f9)
     (digits g1 g2 g3 g4 g5 g6 g7 g8 g9)
     (digits h1 h2 h3 h4 h5 h6 h7 h8 h9)
-    (digits i1 i2 i3 i4 i5 i6 i7 i8 i9)).
+    (digits i1 i2 i3 i4 i5 i6 i7 i8 i9))
 
 # Seventeen clues in row-major order.
 %query puzzle (board
@@ -89,4 +89,4 @@ grid : pi
     (digits _ 9 _ _ _ _ _ _ _)
     (digits 5 _ _ _ _ _ _ 7 3)
     (digits _ _ 2 _ 1 _ _ _ _)
-    (digits _ _ _ _ 4 _ _ _ 9)).
+    (digits _ _ _ _ 4 _ _ _ 9))

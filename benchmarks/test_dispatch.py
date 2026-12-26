@@ -27,7 +27,7 @@ class Dispatch(unittest.TestCase):
             src = Path(tmp) / "all.no"
             for program in (example, dispatch.program(quotes, True),
                             dispatch.program(quotes, False)):
-                src.write_text(program + "%query all dispatch 100 _ _.\n")
+                src.write_text(program + "%query all dispatch 100 _ _\n")
                 rows = subprocess.check_output([no, src], text=True, timeout=15)
                 self.assertCountEqual(rows.splitlines(), expected)
 
@@ -44,7 +44,7 @@ class Dispatch(unittest.TestCase):
         with TemporaryDirectory() as d:
             src = Path(d) / "bays.no"
             for early in (False, True):
-                src.write_text(dispatch.program(quotes, early, capacity=2) + "%query all dispatch 100 _ _.")
+                src.write_text(dispatch.program(quotes, early, capacity=2) + "%query all dispatch 100 _ _")
                 answers = subprocess.check_output([no, src], text=True, timeout=15)
                 self.assertCountEqual(answers.splitlines(), expected)
 

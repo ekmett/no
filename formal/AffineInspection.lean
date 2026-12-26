@@ -225,8 +225,8 @@ theorem text_threshold {width source p s limit index charge}
 -- assignment. The combined witness spends exactly its last tick.
 #guard Id.run do
   let some d := Application.parse ("p : int -> int -> int -> type = a b c => " ++
-    "lt -3 a & lt a 12 & lt -4 b & lt b 13. " ++
-    "%query p (sub 1 X) (int_add Y 1) (int_add X 1).") | return false
+    "lt -3 a & lt a 12 & lt -4 b & lt b 13\n" ++
+    "%query p (sub 1 X) (int_add Y 1) (int_add X 1)") | return false
   let s : Shape := ⟨[],[],[],[],fun _ _ _ => []⟩
   let some (f,box) := compile d | return false
   let some (i,high) := inspect d s 100 | return false

@@ -429,7 +429,7 @@ theorem application_first {rows : PrivateRows} {source all d allow p fuel ts lat
 
 -- Three private misses precede the permitted preimage of sum 3.
 #guard Id.run do
-  let some d := Application.parse "p : nat -> type = z => lt z 4. %query p (X+Y)." | return false
+  let some d := Application.parse "p : nat -> type = z => lt z 4\n%query p (X+Y)" | return false
   let allow := fun a : Array Int => a[1]? == some 3
   let some rows := privateRows (analysis d) (display d) allow | return false
   let some p := support d allow | return false
@@ -443,7 +443,7 @@ theorem application_first {rows : PrivateRows} {source all d allow p fuel ts lat
 -- Either preimage can be permitted without changing the public rank.
 #guard Id.run do
   let some d := Application.parse ("p : int -> int -> type = z h => not (ne z 0) & " ++
-    "not (ne h 3). %query p (int_mul X Y) (X+Y).") | return false
+    "not (ne h 3)\n%query p (int_mul X Y) (X+Y)") | return false
   for x in [0,3] do
     let allow := fun a : Array Int => a[2]? == some x
     let some rows := privateRows (analysis d) (display d) allow | return false

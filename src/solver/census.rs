@@ -742,9 +742,9 @@ mod tests {
         for (cut, empty) in [("ne x -1", true), ("ne x 0", false)] {
             let source = format!(
                 "p : nat -> nat -> nat -> nat -> int -> type = a b c d x =>
-                 lt a 100000 & lt b 100000 & lt c 100000 & lt d 100000 &
-                 lt (int_mul (int_add x x) (int_add x 2)) 0 & {cut}.
-                 %query all p _ _ _ _ (sub 1 X)."
+                  lt a 100000 & lt b 100000 & lt c 100000 & lt d 100000 &
+                  lt (int_mul (int_add x x) (int_add x 2)) 0 & {cut}\n\
+                %query all p _ _ _ _ (sub 1 X)"
             );
             let mut k = Kernel::new(1_000_000);
             let mut parser = discovery::parser(&source).unwrap();
@@ -810,23 +810,23 @@ mod tests {
         // The inserted implicit is the first digit despite its late
         // heap address. X identifies b with d, intersecting their holes.
         // The constructor repeats both a and d in the public spine.
-        let src = "p : {0 i : nat} -> nat -> nat -> nat -> nat -> nat -> type.
+        let src = "p : {0 i : nat} -> nat -> nat -> nat -> nat -> nat -> type\n\
             c : pi (0 b f d a h : nat). lt a 3 -> lt b 4 -> ne b 1 ->
-                lt d 5 -> ne d 2 -> lt f 4 -> lt h 65535 -> p {a} b d f a d.
-            %query p X X 2 _ _.";
+              lt d 5 -> ne d 2 -> lt f 4 -> lt h 65535 -> p {a} b d f a d\n\
+            %query p X X 2 _ _";
         for rank in 0..6 {
             let a = rank / 2;
             let x = [0, 3][rank % 2];
             assert_eq!(direct(src, rank), Some((6, vec![a, x, x, 2, a, x])));
         }
         // Pins can reach the first occurrence through a later copy.
-        let pinned = |args| direct(&src.replace("2 _ _.", args), 0);
-        assert_eq!(pinned("2 0 0."), Some((1, vec![0, 0, 0, 2, 0, 0])));
-        assert_eq!(pinned("2 0 2."), None);
-        assert_eq!(pinned("(-0) _ _."), None);
+        let pinned = |args| direct(&src.replace("2 _ _", args), 0);
+        assert_eq!(pinned("2 0 0"), Some((1, vec![0, 0, 0, 2, 0, 0])));
+        assert_eq!(pinned("2 0 2"), None);
+        assert_eq!(pinned("(-0) _ _"), None);
         assert_eq!(
             direct(
-                "p : nat -> int -> type = x y => lt x 2 & lt y 2. %query p X X.",
+                "p : nat -> int -> type = x y => lt x 2 & lt y 2\n%query p X X",
                 0
             ),
             None
@@ -842,7 +842,7 @@ mod tests {
             .map(|x| format!("lt {x} 65535"))
             .collect::<Vec<_>>();
         let src = format!(
-            "p : {}type = {} => {}. %query p {}.",
+            "p : {}type = {} => {}\n%query p {}",
             "nat -> ".repeat(names.len()),
             names.join(" "),
             goals.join(" & "),
@@ -858,7 +858,7 @@ mod tests {
         assert!(direct(&src.replace("65535", "65536"), 0).is_none());
         // The private product exceeds usize. It supplies no public digits.
         let hidden = format!(
-            "p : nat -> type. c : pi (0 x {} : nat). lt x 3 -> {} -> p x. %query p _.",
+            "p : nat -> type\nc : pi (0 x {} : nat). lt x 3 -> {} -> p x\n%query p _",
             names.join(" "),
             goals.join(" -> ").replace("65535", "65536")
         );

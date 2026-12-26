@@ -81,7 +81,7 @@ theorem text_iff {width source problem p s b}
 -- interior maximum gives the second input a third digit.
 #guard Id.run do
   let some d := Application.parse ("p : int -> int -> type = x y => lt 11 x & lt x 31 & " ++
-    "not (ne y (int_mul x (sub 42 x))). %query p (int_add X 1) (int_add Y 341).")
+    "not (ne y (int_mul x (sub 42 x)))\n%query p (int_add X 1) (int_add Y 341)")
     | return false
   let p : Line := ⟨[⟨12,30⟩],#[⟨1,0,0⟩,⟨42,-1,0⟩,⟨1,0,-1⟩,⟨42,-1,-341⟩],false⟩
   unless validates d p do return false

@@ -34,13 +34,13 @@ def check(source, evidence=None, *, errors=()):
 
 
 # Every constant in the generated context has a checked definition.
-closed = """yes : lt 0 1 = decide.
-noLT : not (lt 1 0) = decide.
-nn : not (not nat) = 0.
-copies : nat & lt 0 1 = <0, yes>.
-sum : nat + lt 0 1 = inl 0.
-pkg : not (pi (w n : nat). lt n 1) = counter 1 decide.
-ident : pi (0 a : type). a -o a = a x => x.
+closed = """yes : lt 0 1 = decide
+noLT : not (lt 1 0) = decide
+nn : not (not nat) = 0
+copies : nat & lt 0 1 = <0, yes>
+sum : nat + lt 0 1 = inl 0
+pkg : not (pi (w n : nat). lt n 1) = counter 1 decide
+ident : pi (0 a : type). a -o a = a x => x
 """
 
 
@@ -77,26 +77,26 @@ with tempfile.TemporaryDirectory() as directory:
     for goal in ["lt 1 0", "void", "ne 0 0"]:
         text = fixture.read_text().replace("lt 1 0", goal)
         before, rest = text.split(f"bad : {goal} =")
-        assert rest.strip().startswith("r l.")
+        assert rest.strip().splitlines()[0] == "r l"
         large = ("expected an object type",)
         check(text, errors=large)
-        check(before + f"%synth bad : {goal}.", "bad = r l.", errors=large)
+        check(before + f"%synth bad : {goal}", "bad = r l", errors=large)
 
     # Reject prerequisites of type-in-type and negative diagonalization.
-    check("%check type : type.", errors=("expected type, inferred kind",))
+    check("%check type : type", errors=("expected type, inferred kind",))
     for field in ["(delta -o void)", "(not delta)"]:
-        check(f"%data delta : type where roll : {field} -o delta. %end.",
+        check(f"%data delta : type where\n  roll : {field} -o delta",
               errors=("recursive occurrence must be a direct constructor field",))
-    check(closed + "%synth ok : lt 0 1.", "ok = snd copies.")
-    query = "%synth candidate : void."
-    check("alpha : type. x : alpha. y : not alpha. " + query, "candidate = cut x y.")
+    check(closed + "%synth ok : lt 0 1", "ok = snd copies")
+    query = "%synth candidate : void"
+    check("alpha : type\nx : alpha\ny : not alpha\n" + query, "candidate = cut x y")
     terms = list(candidates())
     for t in terms:
-        check(closed + query, f"candidate = {t}.",
+        check(closed + query, f"candidate = {t}",
               errors=("type mismatch", "wrong polarity", "decide requires a closed"))
     goals = list(false_goals())
     for goal in goals:
-        check(f"%synth impossible : {goal}.", errors=("unresolved: no inhabitant",))
+        check(f"%synth impossible : {goal}", errors=("unresolved: no inhabitant",))
 
 print(f"Consistency: 6 Hurkens rejections, {len(terms)} closed void candidates, "
       f"{len(goals)} bounded synthesis goals")

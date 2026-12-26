@@ -1,55 +1,55 @@
 # Check this proof and its imports with no --steps 1700000 examples/CursorLift.no.
-%import Caller.
-%import resumption.
-%import Pulse.
-%import ProbeTrace.
-%import ProbeCost.
-%import CursorCode.
-%import CursorWindow.
-%open Caller.
-%open resumption.
-%open Pulse.
-%open ProbeTrace.
-%open ProbeCost.
-%open CursorCode.
-%open CursorWindow.
-%use foundation.
+%import Caller
+%import resumption
+%import Pulse
+%import ProbeTrace
+%import ProbeCost
+%import CursorCode
+%import CursorWindow
+%open Caller
+%open resumption
+%open Pulse
+%open ProbeTrace
+%open ProbeCost
+%open CursorCode
+%open CursorWindow
+%use foundation
 
 # Recover the independently computed cursor after exactly the number
 # of pulses in the checked ordinary log. Two distinct paths can
 # materialize to the same code, so select by execution.
 lastCursor : pi (0 a : type). receipt a -o cursor a =
   a x => case x return (b z => cursor b) of
-    | logged j point xs => point
-  end.
+    logged j point xs => point
+
 offsetOf : pi (0 a : type). sample a -o depth =
   a x => case x of
-    | recorded {b} j point xs => discardPoint b point depth j
-  end.
+    recorded {b} j point xs => discardPoint b point depth j
+
 sameOffset : pi (0 a : type) (w j k : depth) (w x y : checkpoint a) (w xs ys : visits a).
     eq (sample a) (recorded j x xs) (recorded k y ys) -o eq depth j k =
   a j k x y xs ys same => ignorePoint a depth x j (n => eq depth n k)
     (trans depth (discardPoint a x depth j) (discardPoint a y depth k) k
       (cong (sample a) depth (offsetOf a) (recorded j x xs) (recorded k y ys) same)
-      (ignorePoint a depth y k)).
+      (ignorePoint a depth y k))
 withCursor : pi (0 a : type) (1 point : cursor a) (0 p : cursor a -> type).
     (pi (w x : cursor a). p x) -o p point =
   a point => byCursor a point
     (v => pi (0 p : cursor a -> type). (pi (w x : cursor a). p x) -o p v)
     (u p k => k (cursorDone u))
     (d q s h p k => k (cursorCall d q s h))
-    (d q i rest s h p k => k (cursorLoad d q i rest s h)).
+    (d q i rest s h p k => k (cursorLoad d q i rest s h))
 
 identifies : pi (0 a : type). receipt a -> depth -> checkpoint a -> visits a -> type =
   a x j point xs =>
     eq (sample a) (expand a x) (recorded j point xs) ->
     (eq (receipt a) x (logged j (lastCursor a x) xs) &
-     eq (checkpoint a) (materialize a (lastCursor a x)) point).
+     eq (checkpoint a) (materialize a (lastCursor a x)) point)
 identify : pi (0 a : type) (1 x : receipt a) (w j : depth) (w point : checkpoint a)
     (w xs : visits a). identifies a x j point xs =
   a x => case x return (b z => pi (w j : depth) (w point : checkpoint b) (w xs : visits b).
       identifies b z j point xs) of
-    | logged {b} k y ys => j point xs =>
+    logged {b} k y ys => j point xs =>
        withCursor b y (v => identifies b (logged k v ys) j point xs)
          (v same =>
            <sameOffset b k j (materialize b v) point ys xs same
@@ -59,13 +59,12 @@ identify : pi (0 a : type) (1 x : receipt a) (w j : depth) (w point : checkpoint
                 (refl (receipt b) (logged k v ys))),
             cong (sample b) (checkpoint b) (pointOf b)
               (recorded k (materialize b v) ys) (recorded j point xs) same>)
-  end.
 
 closed : pi (0 a : type). generator a -> pulses -> env -> depth -> depth ->
     cursor a -> depth -> visits a -> type =
   a gen send rho r t z j xs =>
     eq (receipt a) (pulse a (logged j z xs) gen send rho r t) (logged j z xs) &
-    eq (receipt a) (reopen a z r t zero) (logged j z noVisits).
+    eq (receipt a) (reopen a z r t zero) (logged j z noVisits)
 
 # A final offset leaves the cursor itself fixed. In particular a
 # blocked read cannot move to a different path with the same expansion.
@@ -82,7 +81,7 @@ closedCall : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : en
      zeroExtra (tick d)
        (n => eq (receipt a) (reopen a (cursorCall (tick d) q s h) r t zero)
          (logged r (cursorCall n q s h) noVisits))
-       (refl (receipt a) (reopen a (cursorCall (tick d) q s h) r t zero))>.
+       (refl (receipt a) (reopen a (cursorCall (tick d) q s h) r t zero))>
 closedLoad : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
     (w r t d : depth) (w q : a) (w i : nat) (w rest : path)
     (w s : stack) (w h : history) (w xs : visits a).
@@ -98,14 +97,14 @@ closedLoad : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : en
      zeroExtra d
        (n => eq (receipt a) (reopen a (cursorLoad d q i rest s h) r t zero)
          (logged t (cursorLoad n q i rest s h) noVisits))
-       (refl (receipt a) (reopen a (cursorLoad d q i rest s h) r t zero))>.
+       (refl (receipt a) (reopen a (cursorLoad d q i rest s h) r t zero))>
 
 sealAt : pi (0 a : type). generator a -> pulses -> env -> depth -> depth ->
     cursor a -> depth -> visits a -> type =
   a gen send rho r t x j xs =>
     eq (sample a) (openWindow a (materialize a x) r t zero)
       (recorded j (materialize a x) noVisits) ->
-    closed a gen send rho r t x j xs.
+    closed a gen send rho r t x j xs
 seal : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
     (w r t : depth) (1 x : cursor a) (w j : depth) (w xs : visits a).
     sealAt a gen send rho r t x j xs =
@@ -115,31 +114,30 @@ seal : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
        <refl (receipt a) (logged zero (cursorDone u) xs),
         refl (receipt a) (logged zero (cursorDone u) noVisits)>)
     (d q s h => case d return (k => sealAt a gen send rho r t (cursorCall k q s h) j xs) of
-       | zero => ok => sameOffset a zero j (atCaller zero q s h) (atCaller zero q s h)
+       zero => ok => sameOffset a zero j (atCaller zero q s h) (atCaller zero q s h)
            noVisits noVisits ok (n => closed a gen send rho r t (cursorCall zero q s h) n xs)
            <refl (receipt a) (logged zero (cursorCall zero q s h) xs),
             refl (receipt a) (logged zero (cursorCall zero q s h) noVisits)>
-       | tick n => ok =>
+       tick n => ok =>
          sameOffset a r j (atCaller (plusDepth (tick n) zero) q s h)
            (atCaller (tick n) q s h) noVisits noVisits ok
            (v => closed a gen send rho r t (cursorCall (tick n) q s h) v xs)
-           (closedCall a gen send rho r t n q s h xs)
-     end)
+           (closedCall a gen send rho r t n q s h xs))
     (d q i k s h ok =>
       sameOffset a t j (atLoad (plusDepth d zero) q i (flatten k) s h)
         (atLoad d q i (flatten k) s h) noVisits noVisits ok
         (v => closed a gen send rho r t (cursorLoad d q i k s h) v xs)
-        (closedLoad a gen send rho r t d q i k s h xs)).
+        (closedLoad a gen send rho r t d q i k s h xs))
 
 replayCursor : pi (0 a : type). generator a -> pulses -> env ->
     depth -> depth -> depth -> depth -> depth -> cursor a -o visits a -o receipt a =
   a gen send rho r s t v extra prev xs =>
     iterate (receipt a) (x => pulse a x gen send rho s v) (visitCount a xs)
-      (reopen a prev r t extra).
+      (reopen a prev r t extra)
 selected : pi (0 a : type). generator a -> pulses -> env ->
     depth -> depth -> depth -> depth -> depth -> cursor a -o visits a -o cursor a =
   a gen send rho r s t v extra prev xs =>
-    lastCursor a (replayCursor a gen send rho r s t v extra prev xs).
+    lastCursor a (replayCursor a gen send rho r s t v extra prev xs)
 
 # Replaying the accepted pulse count gives the same complete sample.
 replayed : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
@@ -156,7 +154,7 @@ replayed : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
       (recorded j point xs)
       (pulseRun a gen send rho s v (reopen a prev r t extra)
         (openWindow a (materialize a prev) r t extra)
-        (reopenOK a prev r t extra) (visitCount a xs)) (fst trace).
+        (reopenOK a prev r t extra) (visitCount a xs)) (fst trace)
 
 installed : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
     (w r s t v : depth) (w replies : budget r s) (w loads : budget t v)
@@ -171,7 +169,7 @@ installed : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env
     <<fst proof,seal a gen send rho s v next j xs
       (sym (checkpoint a) (materialize a next) point (snd proof)
         (y => eq (sample a) (openWindow a y s v zero) (recorded j y noVisits)) stop)>,
-     snd proof>.
+     snd proof>
 
 # No frame witness is needed from the caller. The cursor is obtained
 # by execution and its deferred suffix survives a held load exactly.
@@ -188,4 +186,4 @@ liftTrace : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env
     installed a gen send rho r s t v replies loads extra prev xs j point
       (selected a gen send rho r s t v extra prev xs) (snd (snd trace))
       (identify a (replayCursor a gen send rho r s t v extra prev xs) j point xs
-        (replayed a gen send rho r s t v replies loads extra prev xs j point trace)).
+        (replayed a gen send rho r s t v replies loads extra prev xs j point trace))

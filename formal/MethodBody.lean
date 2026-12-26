@@ -109,8 +109,8 @@ structure Text (s : Site) (j : Nat) (e : Global) (src real : String) where
   ty : List String
   rhs : List String
   rest : List String
-  shadow : Tag.tokens src = prior ++ [e.name,":"] ++ ty ++ ["."] ++ rest
-  original : Tag.tokens real = prior ++ [e.name,":"] ++ ty ++ ["="] ++ rhs ++ ["."] ++ rest
+  shadow : Tag.tokens src = prior ++ [e.name,":"] ++ ty ++ [";"] ++ rest
+  original : Tag.tokens real = prior ++ [e.name,":"] ++ ty ++ ["="] ++ rhs ++ [";"] ++ rest
 
 def Text.term {j e} (defn : Text s j e src real) :=
   let names := s.h.objects.map Prod.fst ++ (s.ledger.tail.take j).map Global.name
@@ -121,18 +121,18 @@ def text (s : Site) (j : Nat) (e : Global) (src real : String) : Option (Text s 
   let tokens := Tag.tokens real
   let start := tokens.takeWhile (· != "=")
   let "=" :: rest := tokens.drop start.length | failure
-  let body := rest.takeWhile (· != ".")
-  let "." :: suffix := rest.drop body.length | failure
-  let pos := ((start.zip start.tail).zip start.tail.tail).idxOf ((".",e.name),":") + 1
+  let body := rest.takeWhile (· != ";")
+  let ";" :: suffix := rest.drop body.length | failure
+  let pos := ((start.zip start.tail).zip start.tail.tail).idxOf ((";",e.name),":") + 1
   let prior := start.take pos
   let ty := start.drop (pos+2)
   let family ← s.extra.head?
   let table ← dictionary s.h [family]
-  let (heading,[]) ← declaration s.h table family.binders ([e.name,":"] ++ ty ++ ["."]) | failure
+  let (heading,[]) ← declaration s.h table family.binders ([e.name,":"] ++ ty ++ [";"]) | failure
   guard (heading.atKey (methodKey s.h j) = e)
   let intro := prior ++ [e.name,":"] ++ ty
-  if ok : Tag.tokens src = intro ++ ["."] ++ suffix ∧
-      Tag.tokens real = intro ++ ["="] ++ body ++ ["."] ++ suffix then
+  if ok : Tag.tokens src = intro ++ [";"] ++ suffix ∧
+      Tag.tokens real = intro ++ ["="] ++ body ++ [";"] ++ suffix then
     return ⟨prior,ty,body,suffix,ok.1,ok.2⟩
   failure
 

@@ -1,82 +1,80 @@
-%import Caller.
-%import resumption.
-%open Caller.
-%open resumption.
-%use foundation.
+%import Caller
+%import resumption
+%open Caller
+%open resumption
+%use foundation
 
 # Absolute addresses and instruction counts use the same discrete
 # depth as command budgets. A missing cell is distinct from halt.
 %data cell : type where
-  absent : cell.
-  putWord : nat -> cell.
-  getWord : nat -> cell.
-  combineWords : cell.
-%end.
-store : type = depth -> cell.
+  absent : cell
+  putWord : nat -> cell
+  getWord : nat -> cell
+  combineWords : cell
+
+store : type = depth -> cell
 
 # Waiting saves the absolute address of the blocked load and the
 # instruction count after it. The program is held separately.
 %data pause : type where
-  reached : state -o pause.
-  invalidFetch : depth -> state -o pause.
-  pausedAt : depth -> depth -> stack -o history -o pause.
-%end.
-scan : type = depth -> state -o pause.
-pcPlan : type = depth & scan.
+  reached : state -o pause
+  invalidFetch : depth -> state -o pause
+  pausedAt : depth -> depth -> stack -o history -o pause
+
+scan : type = depth -> state -o pause
+pcPlan : type = depth & scan
 readCell : depth -> env -> nat -> gate -o pcPlan -> stack -o history -o pause =
   pc rho i g => case g return (v => pcPlan -> stack -o history -o pause) of
-    | waiting => next s h => pausedAt pc (fst next) s h
-    | supplied => next s h => snd next (tick pc) (loadStep rho i (ready s h))
-  end.
+    waiting => next s h => pausedAt pc (fst next) s h
+    supplied => next s h => snd next (tick pc) (loadStep rho i (ready s h))
+
 executeCell : cell -o depth -> signal -> env -> pcPlan -> state -o pause =
   op => case op return (v => depth -> signal -> env -> pcPlan -> state -o pause) of
-    | absent => pc m rho next => invalidFetch pc
-    | putWord x => pc m rho next u => snd next (tick pc) (pushStep x u)
-    | getWord i => pc m rho next u => case u of
-      | underflow h => snd next (tick pc) (underflow h)
-      | ready s h => withHistory pause h (t => readCell pc rho i (m t i) next s t)
-    end
-    | combineWords => pc m rho next u => snd next (tick pc) (addStep u)
-  end.
+    absent => pc m rho next => invalidFetch pc
+    putWord x => pc m rho next u => snd next (tick pc) (pushStep x u)
+    getWord i => pc m rho next u => case u of
+      underflow h => snd next (tick pc) (underflow h)
+      ready s h => withHistory pause h (t => readCell pc rho i (m t i) next s t)
+    combineWords => pc m rho next u => snd next (tick pc) (addStep u)
+
 planPC : store -> signal -> env -> depth -o pcPlan =
   mem m rho n => depth_ind (t => pcPlan) n
     <<zero,pc => reached>,
-     t next => <tick (fst next),pc => executeCell (mem pc) pc m rho next>>.
+     t next => <tick (fst next),pc => executeCell (mem pc) pc m rho next>>
 runPC : store -> signal -> env -> depth -> depth -o state -o pause =
-  mem m rho pc n => snd (planPC mem m rho n) pc.
+  mem m rho pc n => snd (planPC mem m rho n) pc
 resumePC : store -> signal -> env -> pause -o pause =
   mem m rho point => case point of
-    | reached u => reached u
-    | invalidFetch pc u => invalidFetch pc u
-    | pausedAt pc n s h => runPC mem m rho pc (tick n) (ready s h)
-  end.
+    reached u => reached u
+    invalidFetch pc u => invalidFetch pc u
+    pausedAt pc n s h => runPC mem m rho pc (tick n) (ready s h)
 
 countPC : pi (0 mem : store) (0 m : signal) (0 rho : env) (1 n : depth).
     eq depth (fst (planPC mem m rho n)) n =
   mem m rho n => depth_ind (t => eq depth (fst (planPC mem m rho t)) t) n
     <refl depth zero, t ih => ih
       (j => eq depth (tick (fst (planPC mem m rho t))) (tick j))
-      (refl depth (tick (fst (planPC mem m rho t))))>.
+      (refl depth (tick (fst (planPC mem m rho t))))>
 askPC : pi (0 pc : depth) (0 m : signal) (0 rho : env) (0 i : nat) (0 next : pcPlan)
     (0 s : stack) (1 h : history).
     eq pause (executeCell (getWord i) pc m rho next (ready s h))
       (readCell pc rho i (m h i) next s h) =
-  pc m rho i next s h => historyOK pause h (t => readCell pc rho i (m t i) next s t).
+  pc m rho i next s h => historyOK pause h (t => readCell pc rho i (m t i) next s t)
 
 # Assemble any caller code as read-only cells. A slice can stop
 # before the physical end of that store.
 firstCell : code -o cell = c => case c of
-  | halt => absent
-  | push_op x k => discardCode k cell (putWord x)
-  | load_op i k => discardCode k cell (getWord i)
-  | add_op k => discardCode k cell combineWords
-end.
+  halt => absent
+  push_op x k => discardCode k cell (putWord x)
+  load_op i k => discardCode k cell (getWord i)
+  add_op k => discardCode k cell combineWords
+
 tailCode : code -o code = c => case c of
-  | halt => halt
-  | push_op x k => k
-  | load_op i k => k
-  | add_op k => k
-end.
+  halt => halt
+  push_op x k => k
+  load_op i k => k
+  add_op k => k
+
 skipCode : depth -o code -> code = pc c =>
-  depth_ind (t => code) pc <c, t next => tailCode next>.
-cells : code -> store = c pc => firstCell (skipCode pc c).
+  depth_ind (t => code) pc <c, t next => tailCode next>
+cells : code -> store = c pc => firstCell (skipCode pc c)

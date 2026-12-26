@@ -265,7 +265,7 @@ end GraphEvidence
 -- the arrivals changes the first proof for key 1 even though the
 -- first and last proof refer to the very same original coordinates.
 #guard Id.run do
-  let some d := Application.parse "p : nat -> type = z => lt z 2. %query p (X+Y)."
+  let some d := Application.parse "p : nat -> type = z => lt z 2\n%query p (X+Y)"
     | return false
   let row := fun a : Nat × Key => a.2
   let a : Nat × Key := (1,[1,1,0])

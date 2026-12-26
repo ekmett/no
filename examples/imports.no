@@ -1,6 +1,6 @@
-%import Arithmetic.
-%open Arithmetic.
+%import Arithmetic
+%open Arithmetic
 
-%norm Arithmetic::double 21 : nat.
-%synth exact : square 9.
-%query square 16.
+%norm Arithmetic::double 21 : nat
+%synth exact : square 9
+%query square 16

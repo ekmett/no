@@ -2409,7 +2409,7 @@ fn repeated_lambdas_preserve_usage_and_budget() -> Result<(), String> {
 fn graph_scratch_preserves_errors_and_fuel() -> Result<(), String> {
     let mut k = Kernel::new(10_000);
     crate::lf_parse::Parser::new(
-        "ix : nat -> type. id : nat -o nat = x => x. mk : pi (0 n : nat). ix (id n).",
+        "ix : nat -> type\nid : nat -o nat = x => x\nmk : pi (0 n : nat). ix (id n)",
     )?
     .run(&mut k, false)?;
     let mk = k.lookup("mk")?;
@@ -2497,7 +2497,7 @@ fn rigid_application_comparison_preserves_scopes_and_reduction() -> Result<(), S
 fn closed_dependent_arguments_do_not_retain_scratch_ids() -> Result<(), String> {
     let mut k = Kernel::new(100_000);
     let mut input = crate::lf_parse::Parser::new(
-        "ix : nat -> type. mk : pi (0 n : nat). ix n. other : nat -> type. at : nat -> nat -> type.",
+        "ix : nat -> type\nmk : pi (0 n : nat). ix n\nother : nat -> type\nat : nat -> nat -> type",
     )?;
     input.run(&mut k, false)?;
     let ix = k.lookup("ix")?;
@@ -2574,7 +2574,7 @@ fn closed_dependent_arguments_do_not_retain_scratch_ids() -> Result<(), String> 
 fn shared_linear_arguments_follow_their_binders() -> Result<(), String> {
     let mut k = Kernel::new(100_000);
     let mut input = crate::lf_parse::Parser::new(
-        "ix : nat -> type. wrap : nat -o ix 0. combine : ix 0 -o ix 0 -o nat.",
+        "ix : nat -> type\nwrap : nat -o ix 0\ncombine : ix 0 -o ix 0 -o nat",
     )?;
     input.run(&mut k, false)?;
     let ix = k.lookup("ix")?;
@@ -2724,10 +2724,10 @@ fn nested_signature_rollback() -> Result<(), String> {
     let mut k = Kernel::new(100_000);
     let root = k.mark();
     for name in ["left", "right"] {
-        let source = format!("%data item : type where {name} : item. %end.");
+        let source = format!("%data item : type where\n  {name} : item");
         crate::lf_parse::Parser::new(&source)?.run(&mut k, false)?;
         let outer = k.mark();
-        let copy = format!("alias = {name}.");
+        let copy = format!("alias = {name}");
         crate::lf_parse::Parser::new(&copy)?.run(&mut k, false)?;
         k.rewind(outer);
         assert!(!k.declared("alias"));

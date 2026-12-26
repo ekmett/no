@@ -137,7 +137,7 @@ with tempfile.TemporaryDirectory() as tmp:
             linked = pin, plan, opening, nonce, public, proof
             verify(*linked)
             answer = verify(*linked, relation=triangle)
-            expected = f"%check decide : (triple {a} {b} 25)."
+            expected = f"%check decide : (triple {a} {b} 25)"
             assert expected in answer.splitlines() and scope in answer, answer
             verify(*linked, relation=false, reject=True)
             assert expected.replace("triple", "triangle") in verify(*linked, relation=alias)

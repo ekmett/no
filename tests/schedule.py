@@ -128,20 +128,20 @@ def open_world(original, demand):
     # A partial reduction under two complete blocks. The closure captures
     # hf while the final application still needs hy.
     source_text = replace(original, "%worlds () (eval", "%worlds (bind) (eval")
-    source_text = replace(source_text, "%covers pres +E +D -Result.", "")
+    source_text = replace(source_text, "%covers pres +E +D -Result", "")
     grade = "1" if demand == "linear" else "w"
     context = (f"pi (0 y : tm) ({grade} hy : of y base) "
                f"(0 f : tm) ({grade} hf : of f (arr base base)).")
     before = f"""
-        inputUnder : {context}
-          of (app (app id (lam (x => app f x))) y) base =
-          y hy f hf => ofApp (ofApp (ofLam (z hz => hz)) (ofLam (x hx => ofApp hf hx))) hy.
-        """
+inputUnder : {context}
+  of (app (app id (lam (x => app f x))) y) base =
+  y hy f hf => ofApp (ofApp (ofLam (z hz => hz)) (ofLam (x hx => ofApp hf hx))) hy
+"""
     after = f"""
-        answerUnder : {context}
-          of (app (lam (x => app f x)) y) base =
-          y hy f hf => ofApp (ofLam (x hx => ofApp hf hx)) hy.
-        """
+answerUnder : {context}
+  of (app (lam (x => app f x)) y) base =
+  y hy f hf => ofApp (ofLam (x hx => ofApp hf hx)) hy
+"""
     source.write_text(source_text + before + after)
     evidence = root / "open.proof"
     evidence.write_text(run(no, "--proof", source))
@@ -178,7 +178,7 @@ def open_world(original, demand):
     run(no, "--schedule", "pres", source, reject=demand == "linear")
 
     # A caller world alone cannot grant the input axes a new hypothesis.
-    rogue = "%block foreign : block {0 x : tm}.\n%worlds (foreign) (eval"
+    rogue = "%block foreign : block {0 x : tm}\n%worlds (foreign) (eval"
     for world in (rogue, rogue.replace("(foreign)", "(bind | foreign)")):
         source.write_text(replace(source_text, "%worlds (bind) (eval", world))
         run(no, "--proof", source)
@@ -190,17 +190,17 @@ def mixed_world(original, demand):
     # object, with the declared evidence grade. Keep the outer linear
     # hypothesis for later use and capture the inner reusable one twice.
     other = "1" if demand == "ordinary" else "w"
-    extra = f"%block other : some {{B : tp}} block {{0 v : tm}} {{{other} d : of v B}}."
+    extra = f"%block other : some {{B : tp}} block {{0 v : tm}} {{{other} d : of v B}}"
     source_text = replace(original, "%worlds (bind) (of", extra + "\n%worlds (bind | other) (of")
     source_text = replace(source_text, "%worlds () (eval", "%worlds (other | bind) (eval")
-    source_text = replace(source_text, "%covers pres +E +D -Result.", "")
+    source_text = replace(source_text, "%covers pres +E +D -Result", "")
     capture = """
-        mixedCapture : pi (0 y : tm) (1 hy : of y base)
-          (0 f : tm) (w hf : of f (arr base base))
-          (1 use : of y base -o of (lam (x => app f (app f x))) (arr base base) -o of y base).
-          of y base =
-          y hy f hf use => use hy (ofLam (x hx => ofApp hf (ofApp hf hx))).
-    """
+mixedCapture : pi (0 y : tm) (1 hy : of y base)
+  (0 f : tm) (w hf : of f (arr base base))
+  (1 use : of y base -o of (lam (x => app f (app f x))) (arr base base) -o of y base).
+  of y base =
+  y hy f hf use => use hy (ofLam (x hx => ofApp hf (ofApp hf hx)))
+"""
     source.write_text(source_text + capture)
     text = run(no, "--schedule", "pres", source)
     validate(text, reject=True)
@@ -247,16 +247,16 @@ def specialized_world(original, demand):
     grade = "1" if demand == "linear" else "w"
     other = "w" if grade == "1" else "1"
     blocks = f"""
-        %block atomic : block {{0 x : tm}} {{{grade} d : of x base}}.
-        %block maps : some {{A : tp}} {{B : tp}}
-          block {{0 x : tm}} {{{grade} d : of x (arr A B)}}.
-        %block same : some {{A : tp}}
-          block {{0 x : tm}} {{{other} d : of x (arr A A)}}.
-    """
+%block atomic : block {{0 x : tm}} {{{grade} d : of x base}}
+%block maps : some {{A : tp}} {{B : tp}}
+  block {{0 x : tm}} {{{grade} d : of x (arr A B)}}
+%block same : some {{A : tp}}
+  block {{0 x : tm}} {{{other} d : of x (arr A A)}}
+"""
     world = "(bind | atomic | maps | same)"
     text = replace(original, "%worlds (bind) (of", blocks + "%worlds " + world + " (of")
     text = replace(text, "%worlds () (eval", "%worlds " + world + " (eval")
-    text = replace(text, "%covers pres +E +D -Result.", "")
+    text = replace(text, "%covers pres +E +D -Result", "")
     source.write_text(text)
     packed = run(no, "--schedule", "pres", source)
     validate(packed, mode="--normalized")
@@ -266,11 +266,11 @@ def specialized_world(original, demand):
 
     # Ask Rust's local-premise checker to use just the repeated
     # parameter pattern. The two copies must agree, as must the grade.
-    prefix = text.split("%worlds", 1)[0] + "probe : type. %worlds (same) (probe)."
+    prefix = text.split("%worlds", 1)[0] + "probe : type\n%worlds (same) (probe)"
     for q, ty, ok in [(other, "arr base base", True),
                       (other, "arr base (arr base base)", False),
                       (grade, "arr base base", False)]:
-        source.write_text(prefix + f" entry : (pi (0 x : tm) ({q} h : of x ({ty})). probe) -> probe.")
+        source.write_text(prefix + f"\nentry : (pi (0 x : tm) ({q} h : of x ({ty})). probe) -> probe")
         run(no, source, reject=not ok)
 
     # Atomic and arrow patterns cover every closed type, but neither
@@ -283,7 +283,7 @@ def specialized_world(original, demand):
     validate("\n".join(lines) + "\n", mode="--normalized", reject=True)
     # All erased parameters must be recoverable. Unused alternatives
     # still receive the same scope check as the generic binder.
-    source.write_text(replace(text, "d : of x (arr A B)}.", "d : of x (arr A A)}."))
+    source.write_text(replace(text, "d : of x (arr A B)}", "d : of x (arr A A)}"))
     validate(run(no, "--schedule", "pres", source), mode="--normalized", reject=True)
 
 
@@ -292,21 +292,21 @@ def contextual(original, demand):
     # proof is used at both the argument and the substituted body of id.
     grade = "1" if demand == "linear" else "w"
     block = (f"%block value : some {{B : tp}} block {{0 x : tm}} {{{grade} d : of x B}} "
-             "{w e : eval x x} {w h : pres e d d}.")
-    source_text = replace(original, "%worlds (bind) (of _ _).", "")
-    source_text = replace(source_text, "%covers pres +E +D -Result.", "")
+             "{w e : eval x x} {w h : pres e d d}")
+    source_text = replace(original, "%worlds (bind) (of _ _)", "")
+    source_text = replace(source_text, "%covers pres +E +D -Result", "")
     source_text = replace(source_text, "%worlds () (eval",
                           block + "\n%worlds (value | bind) (of _ _) (eval")
     consume = f"""
-        proofId : of id (arr base base) = ofLam (x dx => dx).
-        localApp : pi (0 x : tm) ({grade} d : of x base) (w e : eval x x) (w h : pres e d d)
-            (1 k : pres (evApp (evLam {{(z => z)}}) e e) (ofApp proofId d) d -> of x base -o of x base).
-            of x base =
-          x d e h k =>
-            k (presApp {{id}} {{x}} {{x}} {{x}} {{(z => z)}} {{base}} {{base}}
-                {{evLam {{(z => z)}}}} {{e}} {{e}} {{proofId}} {{d}} {{(z dz => dz)}} {{d}} {{d}}
-                (presLam {{(z => z)}} {{base}} {{base}} {{(z dz => dz)}}) h h) d.
-        """
+proofId : of id (arr base base) = ofLam (x dx => dx)
+localApp : pi (0 x : tm) ({grade} d : of x base) (w e : eval x x) (w h : pres e d d)
+  (1 k : pres (evApp (evLam {{(z => z)}}) e e) (ofApp proofId d) d -> of x base -o of x base).
+  of x base =
+  x d e h k =>
+  k (presApp {{id}} {{x}} {{x}} {{x}} {{(z => z)}} {{base}} {{base}}
+  {{evLam {{(z => z)}}}} {{e}} {{e}} {{proofId}} {{d}} {{(z dz => dz)}} {{d}} {{d}}
+  (presLam {{(z => z)}} {{base}} {{base}} {{(z dz => dz)}}) h h) d
+"""
     source.write_text(source_text + consume)
     text = run(no, "--schedule", "pres", source)
     assert f"open {demand}" in validate(text, mode="--normalized")
@@ -350,7 +350,7 @@ def contextual(original, demand):
     # h's type mentions d only at quantity zero. Passing d twice to
     # live parameters is legal exactly for a reusable hypothesis.
     duplicate = replace(consume, "-> of x base -o of x base", "-> of x base -o of x base -o of x base")
-    source.write_text(source_text + replace(duplicate, "h h) d.", "h h) d d."))
+    source.write_text(source_text + replace(duplicate, "h h) d", "h h) d d"))
     run(no, source, reject=demand == "linear")
 
 
@@ -360,9 +360,9 @@ def local_result(original, demand):
     grade = "1" if demand == "linear" else "w"
     block = ("%block step : some {B : tp} block "
              "{0 x : tm} {w d : of x B} {0 y : tm} {w dy : of y B} "
-             "{w e : eval x y} {w h : pres e d dy}.")
-    text = replace(original, "%worlds (bind) (of _ _).", "")
-    text = replace(text, "%covers pres +E +D -Result.", "")
+             "{w e : eval x y} {w h : pres e d dy}")
+    text = replace(original, "%worlds (bind) (of _ _)", "")
+    text = replace(text, "%covers pres +E +D -Result", "")
     text = replace(text, "%worlds () (eval", block + "\n%worlds (bind | step) (of _ _) (eval")
     fn = "(z => lam (b => app f (app z b)))"
     fun_body = "(b => app f (app y b))"
@@ -373,19 +373,19 @@ def local_result(original, demand):
     statement = (f"pres (evApp (evLam {{{fn}}}) e (evLam {{{fun_body}}})) "
                  f"(ofApp (ofLam {proof}) dx) (ofLam {answer})")
     consume = f"""
-        routed : pi (0 f : tm) ({grade} df : of f {domain})
-          (0 x : tm) (w dx : of x {domain}) (0 y : tm) (w dy : of y {domain})
-          (w e : eval x y) (w h : pres e dx dy)
-          (1 k : {statement} -> of {result} {domain} -o of {result} {domain}).
-          of {result} {domain} =
-          f df x dx y dy e h k =>
-            k (presApp {{lam {fn}}} {{x}} {{y}} {{{result}}} {{{fn}}} {{{domain}}} {{{domain}}}
-               {{evLam {{{fn}}}}} {{e}} {{evLam {{{fun_body}}}}}
-               {{ofLam {proof}}} {{dx}} {{{proof}}} {{dy}} {{ofLam {answer}}}
-               (presLam {{{fn}}} {{{domain}}} {{{domain}}} {{{proof}}}) h
-               (presLam {{{fun_body}}} {{base}} {{base}} {{{answer}}}))
-              (ofLam {answer}).
-        """
+routed : pi (0 f : tm) ({grade} df : of f {domain})
+  (0 x : tm) (w dx : of x {domain}) (0 y : tm) (w dy : of y {domain})
+  (w e : eval x y) (w h : pres e dx dy)
+  (1 k : {statement} -> of {result} {domain} -o of {result} {domain}).
+  of {result} {domain} =
+  f df x dx y dy e h k =>
+  k (presApp {{lam {fn}}} {{x}} {{y}} {{{result}}} {{{fn}}} {{{domain}}} {{{domain}}}
+  {{evLam {{{fn}}}}} {{e}} {{evLam {{{fun_body}}}}}
+  {{ofLam {proof}}} {{dx}} {{{proof}}} {{dy}} {{ofLam {answer}}}
+  (presLam {{{fn}}} {{{domain}}} {{{domain}}} {{{proof}}}) h
+  (presLam {{{fun_body}}} {{base}} {{base}} {{{answer}}}))
+  (ofLam {answer})
+"""
     source.write_text(text + consume)
     schedule = run(no, "--schedule", "pres", source)
     assert f"open {demand}" in validate(schedule, mode="--normalized")
@@ -412,13 +412,16 @@ def matrix_binding():
     # Two identically spelled relations over separate imported signatures.
     # Only the first uses the transitive dependency.
     colors = root / "Colors.no"
-    palette = "tone : type. clear : tone. shade : nat -> tone. s : tone -> tone."
-    rules = """r : tone -> tone -> type. %mode r +M -V.
-        base : r X X. step : r X Y -> r (s X) Y.
-        %worlds () (r _ _). %freeze r tone."""
-    (root / "Paint.no").write_text("%import Colors. %open Colors. " + rules)
+    palette = "tone : type\nclear : tone\nshade : nat -> tone\ns : tone -> tone\n"
+    rules = """r : tone -> tone -> type
+%mode r +M -V
+base : r X X
+step : r X Y -> r (s X) Y
+%worlds () (r _ _)
+%freeze r tone"""
+    (root / "Paint.no").write_text("%import Colors\n%open Colors\n" + rules)
     (root / "Ink.no").write_text(palette + rules)
-    entry = "%import Paint. %import Ink."
+    entry = "%import Paint\n%import Ink"
     family = "Paint::r"
     for mode in ("coverage", "output-coverage"):
         export, verify = "--" + mode, "--verify-" + mode
@@ -456,8 +459,8 @@ def matrix_binding():
             (replace(palette, "clear", "plain"), True),
             (replace(palette, "nat", "int"), True),
             (replace(palette, "nat", "nat -> nat"), False),
-            (replace(palette, "clear : tone.", ""), False),
-            (palette + " extra : tone.", False),
+            (replace(palette, "clear : tone", ""), False),
+            (palette + "\nextra : tone", False),
         ]:
             colors.write_text(changed)
             assert (run(no, export, family, source) == original) == same
@@ -469,8 +472,8 @@ def matrix_binding():
         run(checker, verify, "renamed", plan, source)
 
         # Regeneration can succeed for a problem whose coverage fails.
-        bad = (replace(rules, "base : r X X.", "") if mode == "coverage" else
-               replace(rules, "step : r X Y -> r (s X) Y.", "step : r X X -> r (s X) X."))
+        bad = (replace(rules, "base : r X X", "") if mode == "coverage" else
+               replace(rules, "step : r X Y -> r (s X) Y", "step : r X X -> r (s X) X"))
         source.write_text(palette + bad)
         plan.write_text(run(no, export, "r", source))
         run(checker, verify, "r", plan, source)
@@ -478,7 +481,7 @@ def matrix_binding():
 
         # Text and graph replay may allocate different syntax for an
         # earlier binding. Later constructor identities must agree.
-        source.write_text("a : type. %synth ident : a -o a. " + palette + rules)
+        source.write_text("a : type\n%synth ident : a -o a\n" + palette + rules)
         plan.write_text(run(no, export, "r", source))
         proof = root / "identity"
         for flag in ("--proof", "--proof-graph"):
@@ -487,15 +490,20 @@ def matrix_binding():
 
         # Freezing signed comparison declarations omits primitive decide.
         for op in ("int_lt", "int_ne"):
-            prefix = f"lo : int. hi : int. witness : {op} lo hi. %check decide : {op} 0 1."
+            prefix = f"lo : int\nhi : int\nwitness : {op} lo hi\n%check decide : {op} 0 1"
             if mode == "coverage":
-                claim = f"r : {op} lo hi -> type. %mode r +X. base : r witness. %worlds () (r _)."
+                claim = f"r : {op} lo hi -> type\n%mode r +X\nbase : r witness\n%worlds () (r _)"
             else:
-                claim = f"""tone : type. clear : tone. s : tone -> tone.
-                    r : tone -> {op} lo hi -> type. %mode r +X -Y.
-                    base : r clear witness. step : r X Y -> r (s X) Y.
-                    %worlds () (r _ _). %freeze tone."""
-            source.write_text(prefix + claim + f"%freeze {op} r.")
+                claim = f"""tone : type
+clear : tone
+s : tone -> tone
+r : tone -> {op} lo hi -> type
+%mode r +X -Y
+base : r clear witness
+step : r X Y -> r (s X) Y
+%worlds () (r _ _)
+%freeze tone"""
+            source.write_text(prefix + "\n" + claim + f"\n%freeze {op} r")
             for tool, flags in [(no, (export, "r")), (checker, (verify, "r", plan))]:
                 assert "cannot enumerate built-in arithmetic evidence" in run(
                     tool, *flags, source, reject=True)
@@ -503,24 +511,28 @@ def matrix_binding():
     # The recursive output x is fresh only if the call does not also
     # require it as an input. A transparent return type used to bypass
     # that check, producing the same matrix for the two signatures.
-    relation = """color : type. red : color. blue : color. r : color -> color -> type.
-        through : color -> color -> type = x y => r x y.
-        swapRed : r red blue. swapBlue : r blue red.
-        step : pi (0 x : color). r red x -> through red red."""
-    directives = "%mode r +X -Y. %worlds () (r _ _). %freeze color r."
-    source.write_text(relation + directives)
+    relation = """color : type
+red : color
+blue : color
+r : color -> color -> type
+through : color -> color -> type = x y => r x y
+swapRed : r red blue
+swapBlue : r blue red
+step : pi (0 x : color). r red x -> through red red"""
+    directives = "%mode r +X -Y\n%worlds () (r _ _)\n%freeze color r"
+    source.write_text(relation + "\n" + directives)
     plan.write_text(run(no, "--output-coverage", "r", source))
     run(lean, "--output-coverage", plan)
     verify = ("--verify-output-coverage", "r", plan)
     run(checker, *verify, source)
     changed = replace(relation, "r red x ->", "r x x ->")
-    source.write_text(changed + directives)
+    source.write_text(changed + "\n" + directives)
     for tool, flags in [(no, ("--output-coverage", "r")), (checker, verify)]:
         assert "premise 1 input needs undetermined" in run(tool, *flags, source, reject=True)
     proof = root / "typed"
-    proof.write_text("test = step blue swapRed.")
+    proof.write_text("test = step blue swapRed")
     for signature in (relation, changed):
-        source.write_text(signature + "%synth test : r red red.")
+        source.write_text(signature + "\n%synth test : r red red")
         run(checker, "--verify-proof", proof, source, reject=signature == changed)
 
 
@@ -534,7 +546,7 @@ def source_binding():
         run(tool, ack, *args)
         run(tool, "--steps", "0", *args, ack, reject=True)
         run(tool, *args, "--rule-tree", "ack", ack, reject=True)
-    source.write_text(ack.read_text() + "\nbad : void = 0.")
+    source.write_text(ack.read_text() + "\nbad : void = 0")
     run(checker, *args, source, reject=True)
     plan.write_text(projection + "\n")
     run(checker, *args, ack, reject=True)
@@ -554,8 +566,8 @@ def source_binding():
     proof, dag = root / "evidence", root / "evidence.dag"
     proof.write_text(run(no, "--proof", stlc))
     dag.write_text(run(checker, "--compile-proof", proof, stlc))
-    source.write_text(replace(stlc.read_text(), "%query pres input (lit 42) base result typed _.",
-                              "%query pres (lit 42) (lit 42) base evLit ofLit _."))
+    source.write_text(replace(stlc.read_text(), "%query pres input (lit 42) base result typed _",
+                              "%query pres (lit 42) (lit 42) base evLit ofLit _"))
     for mode in ("coverage", "output-coverage", "schedule"):
         plan.write_text(run(no, "--" + mode, "pres", stlc))
         args = ("--verify-" + mode, "pres", plan)
@@ -571,7 +583,7 @@ def source_binding():
     plan.write_text(run(no, "--schedule", "pres", stlc))
     raw = stlc.read_text().split("%synth")[0]
     source.write_text(raw.replace("%worlds () (eval", "%worlds (bind) (eval")
-                      .replace("%covers pres +E +D -Result.", ""))
+                      .replace("%covers pres +E +D -Result", ""))
     assert run(no, "--schedule", "pres", source) != plan.read_text()
     run(checker, "--verify-schedule", "pres", plan, source, reject=True)
 
@@ -581,10 +593,10 @@ def source_binding():
     alias = tree[tree.index("fold : tree"):].replace("fold", "copy")
     for label in ("atRed", "atBlue", "atFork", "atWrap"):
         alias = alias.replace(label, "copy" + label)
-    alias = alias.replace("%freeze tree shape copy.", "%freeze copy.")
+    alias = alias.replace("%freeze tree shape copy", "%freeze copy")
     library = root / "Folds.no"
     library.write_text(tree + alias)
-    source.write_text("%import Folds. %open Folds.")
+    source.write_text("%import Folds\n%open Folds")
     plan.write_text(run(no, "--schedule", "fold", source))
     run(checker, "--verify-schedule", "Folds::fold", plan, source)
     run(no, "--schedule", "copy", source)
@@ -592,21 +604,29 @@ def source_binding():
     library.write_text(replace(tree + alias, "pair r l", "pair l r"))
     run(checker, "--verify-schedule", "fold", plan, source, reject=True)
     library.write_text(tree + alias)
-    (root / "Hidden.no").write_text("%import Folds.")
-    source.write_text("%import Hidden.")
+    (root / "Hidden.no").write_text("%import Folds")
+    source.write_text("%import Hidden")
     run(checker, "--verify-schedule", "Folds::fold", plan, source, reject=True)
 
 
 def alias_domains():
     # Keep declaration order fixed so even standalone matrices agree.
     lib = root / "Domain.no"
-    source.write_text("%import Domain. %open Domain.")
-    direct = """u : type. z : u. other : type.
-        t : type = u. s : u -> u.
-        r : u -> u -> type. through : u -> u -> type = x y => r x y.
-        %mode r +X -Y. %worlds () (r _ _).
-        base : r z z. step : r X Y -> r (s X) Y.
-        %terminates X (r X _). %freeze u r. %covers r +X -Y."""
+    source.write_text("%import Domain\n%open Domain")
+    direct = """u : type
+z : u
+other : type
+t : type = u
+s : u -> u
+r : u -> u -> type
+through : u -> u -> type = x y => r x y
+%mode r +X -Y
+%worlds () (r _ _)
+base : r z z
+step : r X Y -> r (s X) Y
+%terminates X (r X _)
+%freeze u r
+%covers r +X -Y"""
     field = replace(direct, "s : u", "s : t")
     aliases = replace(field, "r : u -> u", "r : t -> t")
     aliases = replace(aliases, "r X Y -> r", "through X Y -> through")
@@ -643,7 +663,7 @@ def dependent_replay(paired, left, right):
         ("left", left, inputs, "bob"),
         ("right", right, (length, "(tick idle)", path), "alice"),
     ]:
-        source.write_text(base + f"%query {family} {' '.join(args)} {answer}.")
+        source.write_text(base + f"%query {family} {' '.join(args)} {answer}")
         proof = replay(text, source, *args)
         # Change the index of the recursive child but keep the parent
         # length, all constructor labels and the returned side.
@@ -730,7 +750,7 @@ def indexed_answers(group):
     validate(cycle, mode="--termination", reject=True)
     validate(cycle, mode="--recursive", reject=True)
     # This particular query never needs echoGreen, but totality does.
-    source.write_text(replace(lamp.read_text(), "echoGreen : echo stop green red.", ""))
+    source.write_text(replace(lamp.read_text(), "echoGreen : echo stop green red", ""))
     run(no, "--proof", source)
     group(source, "echo", recursive=False)
 
@@ -774,16 +794,16 @@ def group_schedules():
     original = parity.read_text().split("%query")[0]
     library = root / "Parity.no"
     library.write_text(original)
-    source.write_text("%import Parity. %open Parity.")
+    source.write_text("%import Parity\n%open Parity")
     imported = group(source, "even")
     run(checker, "--verify-schedule", "Parity::even", plan, source)
-    library.write_text(replace(original, "oddZ : odd z no.", ""))
+    library.write_text(replace(original, "oddZ : odd z no", ""))
     run(checker, "--verify-schedule", "even", plan, source, reject=True)
     assert group(source, "even", recursive=False) != imported
     for before, after in [
-        ("bit even odd.", "bit even."),
-        ("%worlds () (even _ _) (odd _ _).", ""),
-        ("%worlds ()", "%block local : block {0 x : unary}. %worlds (local)"),
+        ("bit even odd", "bit even"),
+        ("%worlds () (even _ _) (odd _ _)", ""),
+        ("%worlds ()", "%block local : block {0 x : unary}\n%worlds (local)"),
     ]:
         library.write_text(replace(original, before, after))
         run(no, source)
@@ -792,26 +812,26 @@ def group_schedules():
     # Both directions select the same lexicographic order at different
     # positions. A self call uses a previous cross-family answer.
     source.write_text("""
-        unary : type.
-        z : unary.
-        s : unary -> unary.
-        ack : unary -> unary -> unary -> type.
-        flip : unary -> unary -> unary -> type.
-        %mode ack +M +N -R.
-        %mode flip +N +M -R.
-        az : {0 n : unary} -> ack z n (s n).
-        asZ : {0 m r : unary} -> flip (s z) m r -> ack (s m) z r.
-        asS : {0 m n k r : unary} ->
-          flip n (s m) k -> ack m k r -> ack (s m) (s n) r.
-        fz : {0 n : unary} -> flip n z (s n).
-        fsZ : {0 m r : unary} -> ack m (s z) r -> flip z (s m) r.
-        fsS : {0 m n k r : unary} ->
-          ack (s m) n k -> flip k m r -> flip (s n) (s m) r.
-        %worlds () (ack _ _ _) (flip _ _ _).
-        %terminates {M N} (ack M N _) (flip N M _).
-        %freeze unary ack flip.
-        %query ack (s (s z)) (s z) _.
-    """)
+unary : type
+z : unary
+s : unary -> unary
+ack : unary -> unary -> unary -> type
+flip : unary -> unary -> unary -> type
+%mode ack +M +N -R
+%mode flip +N +M -R
+az : {0 n : unary} -> ack z n (s n)
+asZ : {0 m r : unary} -> flip (s z) m r -> ack (s m) z r
+asS : {0 m n k r : unary} ->
+  flip n (s m) k -> ack m k r -> ack (s m) (s n) r
+fz : {0 n : unary} -> flip n z (s n)
+fsZ : {0 m r : unary} -> ack m (s z) r -> flip z (s m) r
+fsS : {0 m n k r : unary} ->
+  ack (s m) n k -> flip k m r -> flip (s n) (s m) r
+%worlds () (ack _ _ _) (flip _ _ _)
+%terminates {M N} (ack M N _) (flip N M _)
+%freeze unary ack flip
+%query ack (s (s z)) (s z) _
+""")
     text = group(source, "ack")
     group(source, "flip")
     replay(text, source, "(s (s z))", "(s z)")
@@ -832,25 +852,27 @@ def group_schedules():
     # The callee's arity determines both the argument row and the result
     # position. Its previous answer supplies the next unmeasured input.
     source.write_text("""
-        tree : type. z : tree. s : tree -> tree.
-        short : tree -> tree -> type.
-        long : tree -> tree -> tree -> type.
-        %mode short +N -R.
-        %mode long +T +N -R.
-        done : short z z.
-        halt : {0 t : tree} -> long t z (s t).
-        up : {0 n a r : tree} ->
-          long (s n) n a -> long (s a) n r -> short (s n) r.
-        down : {0 n r t : tree} -> short n r -> long t (s n) r.
-        %worlds () (short _ _) (long _ _ _).
-        %terminates M (long _ M _) (short M _).
-        %freeze tree short long.
-        %query short (s z) _.
-    """)
+tree : type
+z : tree
+s : tree -> tree
+short : tree -> tree -> type
+long : tree -> tree -> tree -> type
+%mode short +N -R
+%mode long +T +N -R
+done : short z z
+halt : {0 t : tree} -> long t z (s t)
+up : {0 n a r : tree} ->
+  long (s n) n a -> long (s a) n r -> short (s n) r
+down : {0 n r t : tree} -> short n r -> long t (s n) r
+%worlds () (short _ _) (long _ _ _)
+%terminates M (long _ M _) (short M _)
+%freeze tree short long
+%query short (s z) _
+""")
     mixed = group(source, "short")
     group(source, "long")
     evidence.write_text(run(no, "--proof", source))
-    result = replace(source.read_text(), "(s z) _.", "(s z) (s (s (s (s z)))).")
+    result = replace(source.read_text(), "(s z) _", "(s z) (s (s (s (s z))))")
     source.write_text(result)
     run(checker, "--verify-proof", evidence, source)
 
@@ -872,24 +894,34 @@ def group_schedules():
     # The bit returned by q goes inside a tag indexed by the new size.
     # The reverse call must invert that tag at the callee's smaller size.
     tagged = """
-        u : type. z : u. s : u -> u.
-        bit : type. yes : bit. off : bit. flip : bit -> bit.
-        mark : u -> type. tag : {0 n : u} -> bit -> mark n.
-        p : pi (0 n : u). mark n -> type. q : u -> bit -> type.
-        %mode p +N -M. %mode q +N -B.
-        pz : p z (tag {z} yes). qz : q z yes. alternate : q z off.
-        ps : {0 n : u} -> {0 b : bit} -> q n b -> p (s n) (tag {(s n)} b).
-        qs : {0 n : u} -> {0 b : bit} -> p n (tag {n} b) -> q (s n) (flip b).
-        %worlds () (p _ _) (q _ _).
-        %terminates K (p K _) (q K _).
-        %freeze u bit mark p q.
-    """
-    source.write_text(tagged + "%query p (s (s z)) _.")
+u : type
+z : u
+s : u -> u
+bit : type
+yes : bit
+off : bit
+flip : bit -> bit
+mark : u -> type
+tag : {0 n : u} -> bit -> mark n
+p : pi (0 n : u). mark n -> type
+q : u -> bit -> type
+%mode p +N -M
+%mode q +N -B
+pz : p z (tag {z} yes)
+qz : q z yes
+alternate : q z off
+ps : {0 n : u} -> {0 b : bit} -> q n b -> p (s n) (tag {(s n)} b)
+qs : {0 n : u} -> {0 b : bit} -> p n (tag {n} b) -> q (s n) (flip b)
+%worlds () (p _ _) (q _ _)
+%terminates K (p K _) (q K _)
+%freeze u bit mark p q
+"""
+    source.write_text(tagged + "%query p (s (s z)) _")
     text = group(source, "p")
     group(source, "q")
     replay(text, source, "(s (s z))")
     evidence.write_text(run(no, "--proof", source))
-    source.write_text(tagged + "%query p (s (s z)) (tag {(s (s z))} (flip yes)).")
+    source.write_text(tagged + "%query p (s (s z)) (tag {(s (s z))} (flip yes))")
     run(checker, "--verify-proof", evidence, source)
     # Neither forwarding a mark as a bit nor using a tag at the wrong
     # index affects descent. Both must invalidate recursive coverage.
@@ -905,9 +937,9 @@ def group_schedules():
         validate(altered, mode="--recursive", reject=True)
         run(checker, "--verify-schedule", "p", plan, source, reject=True)
     # Coverage permits both answers and must handle every possible mark.
-    source.write_text(tagged + "%query all q z _.")
+    source.write_text(tagged + "%query all q z _")
     assert set(run(no, source).splitlines()) == {"q z yes", "q z off"}
-    source.write_text(replace(tagged, "tag :", "other : {0 n : u} -> mark n. tag :"))
+    source.write_text(replace(tagged, "tag :", "other : {0 n : u} -> mark n\ntag :"))
     group(source, "p", recursive=False)
 
     indexed_answers(group)
@@ -919,8 +951,8 @@ def group_schedules():
     routed = group(paired, "left")
     dependent_replay(paired, routed, group(paired, "right"))
     evidence.write_text(run(no, "--proof", paired))
-    expected = replace(paired.read_text(), "(tick (tick idle)) _.", "(tick (tick idle)) alice.")
-    source.write_text(replace(expected, "(tick (pause idle)) _.", "(tick (pause idle)) bob."))
+    expected = replace(paired.read_text(), "(tick (tick idle)) _", "(tick (tick idle)) alice")
+    source.write_text(replace(expected, "(tick (pause idle)) _", "(tick (pause idle)) bob"))
     run(checker, "--verify-proof", evidence, source)
     symbols = routed.splitlines()[1].split()[1:]
     more = "c" + str(symbols.index("more"))
@@ -950,7 +982,7 @@ def check_termination():
     proof = root / "ack.proof"
     proof.write_text(run(no, "--proof", example))
     # Replay the computed answer against the ground specification.
-    source.write_text(replace(original, "(s z) _.", "(s z) (s (s (s (s (s z)))))."))
+    source.write_text(replace(original, "(s z) _", "(s z) (s (s (s (s (s z)))))"))
     run(no, "--verify-proof", proof, source)
     text = run(no, "--schedule", "ack", example)
     validate(text, mode="--termination")
@@ -1004,19 +1036,19 @@ def constructor_inputs():
     # A branching signature. The second call assembles a fresh tree
     # from a returned value and a parameter retained across both calls.
     source.write_text("""
-        tree : type.
-        leaf : tree.
-        fork : tree -> tree -> tree.
-        fold : tree -> tree -> tree -> type.
-        %mode fold +X +Y -R.
-        base : {0 y : tree} -> fold leaf y (fork leaf y).
-        step : {0 x w y a r : tree} ->
-          fold x (fork w y) a -> fold x (fork a y) r -> fold (fork x w) y r.
-        %worlds () (fold _ _ _).
-        %terminates M (fold M _ _).
-        %freeze tree fold.
-        %query fold (fork leaf leaf) leaf _.
-    """)
+tree : type
+leaf : tree
+fork : tree -> tree -> tree
+fold : tree -> tree -> tree -> type
+%mode fold +X +Y -R
+base : {0 y : tree} -> fold leaf y (fork leaf y)
+step : {0 x w y a r : tree} ->
+  fold x (fork w y) a -> fold x (fork a y) r -> fold (fork x w) y r
+%worlds () (fold _ _ _)
+%terminates M (fold M _ _)
+%freeze tree fold
+%query fold (fork leaf leaf) leaf _
+""")
     text = project(source, family="fold")
     assert "\nsignature\n" not in text
     validate(text, mode="--recursive")
@@ -1037,16 +1069,22 @@ def constructor_inputs():
     # Every axis and the output are trees, but a leaf stores a bit.
     # The first answer becomes the second input of the next call.
     payload = """
-        bit : type. zero : bit. one : bit.
-        tree : type. leaf : bit -> tree. up : tree -> tree.
-        grow : tree -> tree -> tree -> type. %mode grow +X +Y -Z.
-        gLeaf : {0 b : bit} -> {0 y : tree} -> grow (leaf b) y (up y).
-        gUp : {0 x y a b : tree} ->
-          grow x y a -> grow x a b -> grow (up x) y b.
-        %worlds () (grow _ _ _). %terminates X (grow X _ _).
-        %freeze bit tree grow.
-        %query grow (up (leaf zero)) (leaf one) (up (up (leaf one))).
-    """
+bit : type
+zero : bit
+one : bit
+tree : type
+leaf : bit -> tree
+up : tree -> tree
+grow : tree -> tree -> tree -> type
+%mode grow +X +Y -Z
+gLeaf : {0 b : bit} -> {0 y : tree} -> grow (leaf b) y (up y)
+gUp : {0 x y a b : tree} ->
+  grow x y a -> grow x a b -> grow (up x) y b
+%worlds () (grow _ _ _)
+%terminates X (grow X _ _)
+%freeze bit tree grow
+%query grow (up (leaf zero)) (leaf one) (up (up (leaf one)))
+"""
     source.write_text(payload)
     indexed = run(no, "--schedule", "grow", source)
     validate(indexed, mode="--recursive")
@@ -1062,23 +1100,30 @@ def ordered_replay():
     # Both clauses match a successor. One expands its child twice,
     # the other succeeds immediately. Coverage permits either answer.
     prefix = """
-        depth : type. z : depth. s : depth -> depth.
-        tree : type. leaf : tree. pair : tree -> tree -> tree.
-        expand : depth -> tree -> type. %mode expand +N -T.
-        zero : expand z leaf.
-    """
+depth : type
+z : depth
+s : depth -> depth
+tree : type
+leaf : tree
+pair : tree -> tree -> tree
+expand : depth -> tree -> type
+%mode expand +N -T
+zero : expand z leaf
+"""
     grow = """more : {0 n : depth} -> {0 t : tree} ->
-        expand n t -> expand (s n) (pair t t).\n"""
-    stop = "fallback : {0 n : depth} -> expand (s n) leaf.\n"
+  expand n t -> expand (s n) (pair t t)
+"""
+    stop = "fallback : {0 n : depth} -> expand (s n) leaf\n"
     suffix = """
-        %worlds () (expand _ _). %terminates N (expand N _).
-        %freeze depth tree expand.
-    """
+%worlds () (expand _ _)
+%terminates N (expand N _)
+%freeze depth tree expand
+"""
     ordered = prefix + grow + stop + suffix
-    source.write_text(ordered + "%query all expand (s z) _.")
+    source.write_text(ordered + "%query all expand (s z) _")
     assert len(run(no, source).splitlines()) == 2
     text = run(no, "--schedule", "expand", source)
-    source.write_text(ordered + "%query expand (s z) (pair leaf leaf).")
+    source.write_text(ordered + "%query expand (s z) (pair leaf leaf)")
     replay(text, source, "(s z)")
     # Exhaustion at the first match must not select the cheaper clause.
     deep = "(s " * 16 + "z" + ")" * 16
@@ -1087,7 +1132,7 @@ def ordered_replay():
     malformed = run(lean, "--schedule", plan, "--recursive", "leaf", reject=True)
     assert "exhausted" not in malformed, malformed
     # Reversing the declarations changes which witness is produced.
-    source.write_text(prefix + stop + grow + suffix + f"%query expand {deep} leaf.")
+    source.write_text(prefix + stop + grow + suffix + f"%query expand {deep} leaf")
     replay(run(no, "--schedule", "expand", source), source, deep)
 
 
@@ -1095,22 +1140,27 @@ def interleaved():
     # The two proof slots have the same answer. The callee and the
     # parameter visibility change across the intervening premise.
     source.write_text("""
-        tree : type. z : tree. s : tree -> tree. fork : tree -> tree -> tree.
-        left : tree -> tree -> tree -> type. right : tree -> tree -> tree -> type.
-        %mode left +X +Y -R. %mode right +Y +X -R.
-        leftZ : pi (0 y : tree). left z y (s y).
-        leftF : {0 x y t : tree} -> left (fork x y) t (s t).
-        leftS : {0 x a : tree} -> right z x a ->
-          pi (0 y b : tree). left x z b -> left (s x) y (fork a b).
-        rightZ : {0 y : tree} -> right y z (s y).
-        rightF : {0 x y t : tree} -> right t (fork x y) (s t).
-        rightS : pi (0 x a : tree). left x z a ->
-          {0 y b : tree} -> right z x b -> right y (s x) (fork a b).
-        %worlds () (left _ _ _) (right _ _ _).
-        %terminates X (left X _ _) (right _ X _).
-        %freeze tree left right.
-        %query left (s z) (s (s z)) _.
-    """)
+tree : type
+z : tree
+s : tree -> tree
+fork : tree -> tree -> tree
+left : tree -> tree -> tree -> type
+right : tree -> tree -> tree -> type
+%mode left +X +Y -R
+%mode right +Y +X -R
+leftZ : pi (0 y : tree). left z y (s y)
+leftF : {0 x y t : tree} -> left (fork x y) t (s t)
+leftS : {0 x a : tree} -> right z x a ->
+  pi (0 y b : tree). left x z b -> left (s x) y (fork a b)
+rightZ : {0 y : tree} -> right y z (s y)
+rightF : {0 x y t : tree} -> right t (fork x y) (s t)
+rightS : pi (0 x a : tree). left x z a ->
+  {0 y b : tree} -> right z x b -> right y (s x) (fork a b)
+%worlds () (left _ _ _) (right _ _ _)
+%terminates X (left X _ _) (right _ X _)
+%freeze tree left right
+%query left (s z) (s (s z)) _
+""")
     text = run(no, "--schedule", "left", source)
     inputs = ("(s z)", "(s (s z))")
     proof = replay(text, source, *inputs)
@@ -1161,7 +1211,7 @@ def live_blocks():
     # Descent still holds with a missing leaf, a new local tree, or
     # an output that duplicates the first recursive answer.
     for changed in [
-        replace(text, "mirLeaf : {0 x : coin} -> mirror (leaf x) (leaf x).", ""),
+        replace(text, "mirLeaf : {0 x : coin} -> mirror (leaf x) (leaf x)", ""),
         replace(text, "owns : block {1 x : coin}", "owns : block {1 x : tree}"),
         replace(text.split("witness :")[0], "(node d c)", "(node c c)"),
     ]:
@@ -1178,14 +1228,14 @@ def live_blocks():
     changed = replace(linear, borrowed, replace(borrowed, "many", "1"))
     assert run(no, "--schedule", "mirror", source) == changed
     run(checker, *verify, source, reject=True)
-    spare = "spare : type.\n" + replace(text, "{w x : coin}", "{w x : spare}")
+    spare = "spare : type\n" + replace(text, "{w x : coin}", "{w x : spare}")
     source.write_text(spare)
     run(checker, *verify, source, reject=True)
     open_plan = run(no, "--schedule", "mirror", source)
     validate(open_plan, reject=True)
     validate(open_plan, mode="--recursive", reject=True)
-    frozen = check_grade(replace(spare, "%freeze coin tree mirror.",
-                                 "%freeze coin tree mirror spare."))
+    frozen = check_grade(replace(spare, "%freeze coin tree mirror",
+                                 "%freeze coin tree mirror spare"))
     symbols = frozen.splitlines()[1].split()[1:]
     assert f"sort c{symbols.index('spare')}" in frozen.splitlines()
     validate(frozen)
@@ -1206,14 +1256,14 @@ def live_blocks():
         ("(1 a : coin) (0 x : coin) (1 b : coin)",
          "a x b => node (tag {x} b) (tag {x} a)", True),
     ]:
-        source.write_text(text + f"\n%synth probe : pi {binders}. tree.")
-        proof.write_text(f"probe = {term}.")
+        source.write_text(text + f"\n%synth probe : pi {binders}. tree")
+        proof.write_text(f"probe = {term}")
         run(checker, *verify, "--evidence", proof, source, reject=not valid)
 
     # A plan verdict does not discharge the source's synthesis request.
     tag = examples / "linked-continuation.no"
     validate(run(no, "--schedule", "tag", tag))
-    proof.write_text("take = c k => k (make {c}) (mark c).")
+    proof.write_text("take = c k => k (make {c}) (mark c)")
     run(checker, "--verify-schedule", "tag", plan, tag, reject=True)
     run(checker, "--verify-schedule", "tag", plan, "--evidence", proof, tag)
 
@@ -1222,7 +1272,7 @@ def ordered_open():
     # Both constructors prove tag (wrap c) (mark c). The DAG contains
     # only the one it uses, while the plan orders both alternatives.
     text = (examples / "linked-continuation.no").read_text()
-    rule = "make : {0 t : token} -> tag (wrap t) (mark t)."
+    rule = "make : {0 t : token} -> tag (wrap t) (mark t)"
     proof, dag = root / "open.proof", root / "open.dag"
 
     def compile_binding(family, assignment):
@@ -1235,37 +1285,42 @@ def ordered_open():
         source.write_text(replace(text, rule, rules))
         plan.write_text(run(no, "--schedule", "tag", source))
         for name in (first, second):
-            compile_binding("tag", f"take = c k => k ({name} {{c}}) (mark c).")
+            compile_binding("tag", f"take = c k => k ({name} {{c}}) (mark c)")
             report = run(lean, "--schedule", plan, "--ordered", dag, reject=name != first)
             if name == first:
                 assert "accept ordered evidence" in report and "source verification" in report
             else:
                 assert "valid open execution" in report and "first ordered proof" in report
-        compile_binding("tag", f"take = c k => k ({first} {{c}}) (other c).")
+        compile_binding("tag", f"take = c k => k ({first} {{c}}) (other c)")
         assert "invalid continuation link" in run(
             lean, "--schedule", plan, "--ordered", dag, reject=True)
 
     # The later proof stays shallow, even when the first proof exceeds
     # its expansion allowance. The checked source includes the binding.
     declarations = """
-        coin : type. bill : coin.
-        tree : type. leaf : coin -o tree. step : tree -o tree.
-        copy : tree -> tree -> type. %mode copy +X -Y.
-        base : {0 c : coin} -> copy (leaf c) (leaf c).
-        recur : {0 x y : tree} -> copy x y -> copy (step x) (step y).
-        direct : {0 x : tree} -> copy (step x) (step x).
-        %block owns : block {1 c : coin}.
-        %worlds (owns) (coin) (tree) (copy _ _).
-        %terminates X (copy X _). %freeze coin tree copy.
-    """
+coin : type
+bill : coin
+tree : type
+leaf : coin -o tree
+step : tree -o tree
+copy : tree -> tree -> type
+%mode copy +X -Y
+base : {0 c : coin} -> copy (leaf c) (leaf c)
+recur : {0 x y : tree} -> copy x y -> copy (step x) (step y)
+direct : {0 x : tree} -> copy (step x) (step x)
+%block owns : block {1 c : coin}
+%worlds (owns) (coin) (tree) (copy _ _)
+%terminates X (copy X _)
+%freeze coin tree copy
+"""
     source.write_text(declarations)
     plan.write_text(run(no, "--schedule", "copy", source))
     inner = "(step " * 125 + "(leaf c)" + ")" * 125
     tree = f"(step {inner})"
     source.write_text(declarations + f"""
-        %synth take : pi (1 c : coin) (1 k : copy {tree} {tree} -> tree -o tree). tree.
-    """)
-    compile_binding("copy", f"take = c k => k (direct {{{inner}}}) {tree}.")
+%synth take : pi (1 c : coin) (1 k : copy {tree} {tree} -> tree -o tree). tree
+""")
+    compile_binding("copy", f"take = c k => k (direct {{{inner}}}) {tree}")
     reason = run(lean, "--schedule", plan, "--ordered", dag, reject=True)
     assert "exhausted expansion budget" in reason, reason
 
@@ -1279,7 +1334,7 @@ def typed_blocks():
     validate(original, mode="--recursive", reject=True)
     run(checker, *verify, source)
     # A block field alias preserves both its grade and the indexed signature.
-    alias = replace(text, "%block bind", "via : tm -> tp -> type = x a => of x a. %block bind")
+    alias = replace(text, "%block bind", "via : tm -> tp -> type = x a => of x a\n%block bind")
     source.write_text(replace(alias, "{1 h : of x A}", "{1 h : via x A}"))
     run(checker, *verify, source)
     many = replace(text, "of x a -o tree", "of x a -> tree")
@@ -1297,9 +1352,9 @@ def typed_blocks():
 
     # Repeated blocks supply distinct variables even at the same type.
     probe = """
-        swapped : pi (0 x : tm) (1 d : of x base) (0 y : tm) (1 e : of y base).
-          tree = x d y e => node (leaf e) (leaf d).
-    """
+swapped : pi (0 x : tm) (1 d : of x base) (0 y : tm) (1 e : of y base).
+  tree = x d y e => node (leaf e) (leaf d)
+"""
     source.write_text(text + probe)
     run(no, source)
     for invalid in (many + probe, text + replace(probe, "leaf e", "leaf d")):
@@ -1308,8 +1363,8 @@ def typed_blocks():
 
     # Check the kernel matcher independently. A type may be chosen
     # from an older block, never from inside its own extension.
-    local = "%block local : some {A : tp} block {0 a : tp} {0 x : tm} {1 h : of x A}."
-    missing = "%block absent : some {A : tp} block {0 x : tm} {1 h : of x base}."
+    local = "%block local : some {A : tp} block {0 a : tp} {0 x : tm} {1 h : of x A}"
+    missing = "%block absent : some {A : tp} block {0 x : tm} {1 h : of x base}"
     pair = "(0 a : tp) (0 x : tm) (1 h : of x a)"
     for extra, world, fields, valid in [
         ("", "shared", "(0 x : tm) (w h : of x (arr base base))", True),
@@ -1320,11 +1375,11 @@ def typed_blocks():
         (missing, "absent", "(0 x : tm) (1 h : of x base)", False),
     ]:
         source.write_text(text + f"""
-            {extra}
-            inspect : type.
-            %worlds ({world}) (inspect).
-            use : (pi {fields}. inspect) -> inspect.
-        """)
+{extra}
+inspect : type
+%worlds ({world}) (inspect)
+use : (pi {fields}. inspect) -> inspect
+""")
         run(no, source, reject=not valid)
 
 
@@ -1332,12 +1387,18 @@ def constructor_visibility():
     # Both signatures have exactly the same grades and arities. Even an
     # unrestricted field can require braces in the generated certificate.
     visible = """
-        tree : type. z : tree. s : tree -> tree.
-        fold : tree -> tree -> type. %mode fold +X -Y.
-        fz : fold z z. fs : {0 n : tree} -> fold (s n) z.
-        %worlds () (fold _ _). %terminates X (fold X _). %freeze tree fold.
-        %query fold (s z) _.
-    """
+tree : type
+z : tree
+s : tree -> tree
+fold : tree -> tree -> type
+%mode fold +X -Y
+fz : fold z z
+fs : {0 n : tree} -> fold (s n) z
+%worlds () (fold _ _)
+%terminates X (fold X _)
+%freeze tree fold
+%query fold (s z) _
+"""
     source.write_text(visible)
     normal = run(no, "--schedule", "fold", source)
     assert "\nsignature\n" not in normal
@@ -1378,7 +1439,7 @@ with tempfile.TemporaryDirectory() as tmp:
         original = example.read_text()
         schedule = project(example)
         # The nested product in ofLam retains its complete graded context.
-        alias = replace(original, "ofLam :", "via : tm -> tp -> type = x a => of x a. ofLam :")
+        alias = replace(original, "ofLam :", "via : tm -> tp -> type = x a => of x a\nofLam :")
         alias = replace(replace(alias, "of x A -", "via x A -"), "of (F x) B", "via (F x) B")
         source.write_text(alias)
         assert run(no, "--schedule", "pres", source) == schedule
@@ -1447,8 +1508,8 @@ with tempfile.TemporaryDirectory() as tmp:
         args = "{0 f : tm -> tm} -> " + ("{0 a b : tp} -> " if arrow else "")
         ty = "(arr a b)" if arrow else "base"
         d = "(extra {f} {a} {b})" if arrow else "(extra {f})"
-        extra = f"extra : {args}of (lam f) {ty}.\n"
-        rule = f"presExtra : {args}pres (evLam {{f}}) {d} {d}.\n"
+        extra = f"extra : {args}of (lam f) {ty}\n"
+        rule = f"presExtra : {args}pres (evLam {{f}}) {d} {d}\n"
         source.write_text(replace(replace(base, "eval :", extra + "eval :"),
                                   "presApp :", rule + "presApp :"))
         plan.write_text(run(no, "--coverage", "pres", source))
@@ -1511,16 +1572,16 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Numbering is lexical, independent of the kernel arena. Source
     # lookup is still restricted to the importing module's actual scope.
-    source.write_text("noise : type. unused : noise.\n" + base)
+    source.write_text("noise : type\nunused : noise\n" + base)
     assert project(source) == schedule
     tree = (examples / "tree-fold.no").read_text().split("%query")[0]
     (root / "Tree.no").write_text(tree)
-    source.write_text("%import Tree. %open Tree.")
+    source.write_text("%import Tree\n%open Tree")
     folded = project(source, family="fold")
     assert folded == project(source, family="Tree::fold")
     validate(folded, mode="--recursive")
-    (root / "Thin.no").write_text("%import Tree.")
-    source.write_text("%import Thin.")
+    (root / "Thin.no").write_text("%import Tree")
+    source.write_text("%import Thin")
     run(no, "--schedule", "Tree::fold", source, reject=True)
 
 print("Indexed schedules: binder coverage, indexed returns, descent and inherited inputs")

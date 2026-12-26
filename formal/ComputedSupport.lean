@@ -792,7 +792,7 @@ theorem support_witness {source all d allow p key row} (read : Application.parse
 -- Where the old complete box fits, both plans recover exactly the
 -- same rows. A second projection keeps only one rank for each sum.
 #guard Id.run do
-  let some d := Application.parse "p : nat -> type = z => lt z 4. %query p (X+Y)."
+  let some d := Application.parse "p : nat -> type = z => lt z 4\n%query p (X+Y)"
     | return false
   let some full := enumerate d.query | return false
   let some rows := computed d | return false
@@ -808,8 +808,8 @@ theorem support_witness {source all d allow p key row} (read : Application.parse
 #guard Id.run do
   let some d := Application.parse (
     "p : int -> int -> int -> type = a b c => not (ne a 0) & " ++
-    "not (ne b 96) & not (ne c 9). %query p (sub (int_mul X Y) T) " ++
-    "(sub (int_mul 5 X) T) (int_mul Y Y).") | return false
+    "not (ne b 96) & not (ne c 9)\n%query p (sub (int_mul X Y) T) " ++
+    "(sub (int_mul 5 X) T) (int_mul Y Y)") | return false
   let some rows := computed d | return false
   let key := [0,96,9]
   let left := key ++ [12,-3,-36]

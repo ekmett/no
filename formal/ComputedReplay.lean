@@ -202,7 +202,7 @@ theorem first_rank {source all d p s b limit}
 -- supplies the sort of X and must agree with its serialized copy.
 #guard Id.run do
   let some d := Application.parse ("p : int -> int -> int -> type = a b c => " ++
-    "lt -99 a & lt b 253 & lt c a. %query p (int_add X 1) (int_add X 1) X.")
+    "lt -99 a & lt b 253 & lt c a\n%query p (int_add X 1) (int_add X 1) X")
     | return false
   let s : Shape := ⟨[],[],[],[],fun _ _ _ => []⟩
   let row := #[100,100,99,99]
@@ -221,9 +221,9 @@ theorem first_rank {source all d p s b limit}
 -- latter match omits the two widening visits. The key still sees both.
 #guard Id.run do
   let text := "p : int -> int -> int -> nat -> type = a b c d => " ++
-    "lt a 12 & lt b 13 & lt c 12 & lt d 12. %query p (add X 1) (add X 2) "
-  let some plain := Application.parse (text ++ "(add X 1) X.") | return false
-  let some cast := Application.parse (text ++ "(of_nat (add X 1)) X.") | return false
+    "lt a 12 & lt b 13 & lt c 12 & lt d 12\n%query p (add X 1) (add X 2) "
+  let some plain := Application.parse (text ++ "(add X 1) X") | return false
+  let some cast := Application.parse (text ++ "(of_nat (add X 1)) X") | return false
   let s : Shape := ⟨[],[],[],[],fun _ _ _ => []⟩
   let row := #[1,2,1,0,0]
   let .accepted a t := replay plain s 100 row | return false
@@ -233,18 +233,18 @@ theorem first_rank {source all d p s b limit}
 
 #guard Id.run do
   let some d := Application.parse
-    "p : int -> int -> type = a b => lt -9 a & lt b 9. %query p X (int_add X 1)."
+    "p : int -> int -> type = a b => lt -9 a & lt b 9\n%query p X (int_add X 1)"
     | return false
   let s : Shape := ⟨[],[],[],[],fun _ _ _ => []⟩
-  let ok := "%check decide : (p -1 0). %inputs -1."
+  let ok := "%check decide : (p -1 0)\n%inputs -1"
   let .accepted key _ := read d s 100 ok | return false
-  let .accepted zero _ := read d s 100 "%check decide : (p 0 1). %inputs -0."
+  let .accepted zero _ := read d s 100 "%check decide : (p 0 1)\n%inputs -0"
     | return false
   return key == [-1,0] && zero == [0,1] &&
-    ["%check decide : (q -1 0). %inputs -1.",
-     "%check decide : (p -1 0). %inputs 0.",
-     "%check decide : (p -1). %inputs -1 0.",
-     "%check decide : (p -1 -0). %inputs -1.", ok ++ " extra"].all
+    ["%check decide : (q -1 0)\n%inputs -1",
+     "%check decide : (p -1 0)\n%inputs 0",
+     "%check decide : (p -1)\n%inputs -1 0",
+     "%check decide : (p -1 -0)\n%inputs -1", ok ++ " extra"].all
       (fun t => read d s 100 t == .invalid)
 
 #print axioms readback

@@ -201,7 +201,7 @@ def inputTree (s : Signature) (text : String) : Option (Tree s) :=
 
 def statement (p : Plan) (t : Tree p.inputs) (u : Tree p.outputs) (d : Term) : String :=
   let goal := Term.app p.family [(false,encode t),(false,encode u)]
-  "%check " ++ render d ++ " : " ++ render goal ++ "."
+  "%check " ++ render d ++ " : " ++ render goal
 
 def issue (p : Plan) (input : String) : Option String := do
   let t ← inputTree p.inputs input

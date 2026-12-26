@@ -158,12 +158,14 @@ fn each_alignment_starts_from_the_unexpanded_query() {
     use crate::{discovery, lf::Kernel, solver};
 
     let mut parser = discovery::parser(
-        "box : type. pack : {0 i : nat} -> nat -> box. maker : type = nat -> box.
-         p : {0 a : type} -> a -> nat -> type.
-         wrong : p {maker} (pack {4}) 0.
-         item : p {box} (pack {1} 3) 1.
-         function : p {maker} (pack {3}) 2.
-         %query all p (pack 3) _.",
+        "box : type\n\
+        pack : {0 i : nat} -> nat -> box\n\
+        maker : type = nat -> box\n\
+        p : {0 a : type} -> a -> nat -> type\n\
+        wrong : p {maker} (pack {4}) 0\n\
+        item : p {box} (pack {1} 3) 1\n\
+        function : p {maker} (pack {3}) 2\n\
+        %query all p (pack 3) _",
     )
     .unwrap();
     let mut kernel = Kernel::new(1_000_000);

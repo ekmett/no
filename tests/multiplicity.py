@@ -29,11 +29,11 @@ with tempfile.TemporaryDirectory() as root:
         for replay in [False, True]:
             args = [no]
             if replay:
-                source.write_text(f"%synth term : {ty}.")
-                proof.write_text(f"term = {body}.")
+                source.write_text(f"%synth term : {ty}")
+                proof.write_text(f"term = {body}")
                 args.extend(["--verify-proof",proof])
             else:
-                source.write_text(f"term : {ty} = {body}.")
+                source.write_text(f"term : {ty} = {body}")
             p = subprocess.run([*args,source],capture_output=True,text=True,timeout=10)
             if verdict == "accept":
                 assert p.returncode == 0, (row,p)

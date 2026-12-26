@@ -331,11 +331,11 @@ end Sampler
 -- change a private completion but cannot duplicate a public rank.
 #guard Id.run do
   let read := fun body => SignedText.parse
-    ("p : int -> int -> nat -> type = x y h => lt h 2 & " ++ body ++ ". %query p _ _ _.")
+    ("p : int -> int -> nat -> type = x y h => lt h 2 & " ++ body ++ "\n%query p _ _ _")
   let some l := read "lt -3 x & lt x 4 & not (ne y (int_add x 1)) & ne x 2" | return false
   let some r := read "lt -1 x & lt x 6 & not (ne y (int_add x 1)) & ne x 2" | return false
   let some t := read "lt -1 x & lt x 3 & not (ne y (sub x 1))" | return false
-  let some c := SignedText.parse "p : int -> int -> nat -> type = x y h => lt h 2. %query p 0 1 0."
+  let some c := SignedText.parse "p : int -> int -> nat -> type = x y h => lt h 2\n%query p 0 1 0"
     | return false
   let group := fun q => Input.mk q [true,true,false] (fun _ => true)
   let left := {group l with allow := fun a => a[2]? == some 1}
@@ -352,7 +352,7 @@ end Sampler
 #guard Id.run do
   let hi : Nat := 2^240
   let some q := SignedText.parse
-    s!"p : int -> int -> type = x y => lt -{hi+1} x & lt x {hi+1} & not (ne (add x y) 1). %query p _ _."
+    s!"p : int -> int -> type = x y => lt -{hi+1} x & lt x {hi+1} & not (ne (add x y) 1)\n%query p _ _"
     | return false
   let some p := build 1 [⟨q,[true,true],fun _ => true⟩] | return false
   let last : Int := hi
@@ -365,7 +365,7 @@ end Sampler
 #guard Id.run do
   let hi : Int := 2^270+1
   let some q := SignedText.parse
-    s!"p : int -> type = x => not (ne (int_mul x (sub x {hi})) 0). %query p _."
+    s!"p : int -> type = x => not (ne (int_mul x (sub x {hi})) 0)\n%query p _"
     | return false
   let some p := build 0 [⟨q,[true],fun _ => true⟩] | return false
   return p.plan.width == 2 && p.projection.key? 0 == some [0] &&
@@ -375,7 +375,7 @@ end Sampler
 -- A missing public endpoint cannot be replaced by a guessed interval.
 #guard Id.run do
   let choose := fun formula => SignedText.parse
-    ("p : int -> int -> type = x y => " ++ formula ++ ". %query p _ _.")
+    ("p : int -> int -> type = x y => " ++ formula ++ "\n%query p _ _")
   let some a := choose "lt -1 x & lt x 5 & not (ne x y)" | return false
   let some b := choose "lt -1 x & lt x 5 & not (ne (add x y) 4)" | return false
   let some c := choose "lt x 5 & not (ne x y)" | return false

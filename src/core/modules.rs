@@ -22,16 +22,20 @@ impl Token {
 fn header(p: &mut Parser) -> Result<Header, String> {
     let mut h = Header::default();
     while p.tokens[p.at].is_module_directive() {
+        let line = p.tokens[p.at].line;
         let open = p.peek() == "%open";
         p.at += 1;
-        let name = p.name()?;
-        p.expect(".")?;
+        let context = |err: String| format!("line {line}: {err}");
+        let name = p.name().map_err(context)?;
+        p.expect(".").map_err(context)?;
         if open && !h.imports.contains(&name) {
-            return Err(format!("import {} before opening it", name));
+            return Err(format!("line {line}: import {name} before opening it"));
         }
         let names = if open { &mut h.opens } else { &mut h.imports };
         if names.contains(&name) {
-            return Err(format!("duplicate module directive for {}", name));
+            return Err(format!(
+                "line {line}: duplicate module directive for {name}"
+            ));
         }
         names.push(name);
     }
@@ -554,43 +558,75 @@ mod tests {
     }
 
     #[test]
-    fn a_resolved_snapshot_cannot_be_rebound_to_a_different_header() {
-        let source = "%import Lib. %synth goal : nat.";
+    fn header_layout_preserves_body_positions_and_ignores_comments() -> Result<(), String> {
+        let source = "# %import Missing.\r\n%import Lib # trailing comment\r\n\r\n\
+                      %open Lib\r\n# %open Other\r\n%synth goal : nat";
         let modules = Modules::resolve("Main", source, |file| match file {
-            "Base" => Ok("hidden = 7.".into()),
-            "Lib" => Ok("%import Base. public = Base::hidden.".into()),
+            "Base" => Ok("one = 1".into()),
+            "Lib" => Ok("%import Base\n%open Base # from sibling\nresult = add one\n  2".into()),
+            _ => panic!("unexpected import {file}"),
+        })?;
+        let mut parser = Parser::new(source)?;
+        modules.check_header(&mut parser)?;
+        let body = &parser.tokens[parser.at];
+        assert_eq!(body.line, 6);
+        assert_eq!(&source[body.start..], "%synth goal : nat");
+        let mut statement = modules.statement(source, 100_000)?;
+        assert_eq!(statement.replay("goal = result"), Ok(1));
+        assert!(statement.replay("goal = result.").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn import_requires_a_layout_boundary() {
+        for source in [
+            "%import Lib.",
+            "%import Lib. %open Lib.",
+            "%import Lib %open Lib",
+            "%import Lib\n  %open Lib",
+        ] {
+            assert!(
+                Modules::resolve("Main", source, |_| panic!("read before header validation"))
+                    .is_err(),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_resolved_snapshot_cannot_be_rebound_to_a_different_header() {
+        let source = "%import Lib\n%synth goal : nat";
+        let modules = Modules::resolve("Main", source, |file| match file {
+            "Base" => Ok("hidden = 7".into()),
+            "Lib" => Ok("%import Base\npublic = Base::hidden".into()),
             _ => unreachable!(),
         })
         .unwrap();
         let replay = |src, proof| super::super::replay(&modules, src, proof, 100_000);
-        assert_eq!(replay(source, "goal = Lib::public."), Ok(1));
-        assert!(replay(source, "goal = Base::hidden.").is_err());
-        assert!(replay("%import Base. %synth goal : nat.", "goal = Base::hidden.").is_err());
-        assert!(replay(
-            "%import Lib. %open Lib. %synth goal : nat.",
-            "goal = public."
-        )
-        .is_err());
+        assert_eq!(replay(source, "goal = Lib::public"), Ok(1));
+        assert!(replay(source, "goal = Base::hidden").is_err());
+        assert!(replay("%import Base\n%synth goal : nat", "goal = Base::hidden").is_err());
+        assert!(replay("%import Lib\n%open Lib\n%synth goal : nat", "goal = public").is_err());
     }
 
     #[test]
     fn moved_sibling_rebases_closed_syntax_and_editor_objects() {
-        let source = "%import Small. %import Big. %open Big. %synth use : nat.";
+        let source = "%import Small\n%import Big\n%open Big\n%synth use : nat";
         let large = "9".repeat(90);
         let big = format!(
-            "%import Base. %open Base.
-             id : {{0 a : type}} -> a -o a = a x => x.
-             keep : pi (0 a : type) (1 y : a). a = a y => y.
-             local = {large}. negative : int = -{large}.
-             result = add (keep nat (id local)) offset.
-             at : index result. %check at : index (add {large} offset)."
+            "%import Base\n%open Base\n\
+             id : {{0 a : type}} -> a -o a = a x => x\n\
+             keep : pi (0 a : type) (1 y : a). a = a y => y\n\
+             local = {large}\nnegative : int = -{large}\n\
+             result = add (keep nat (id local)) offset\n\
+             at : index result\n%check at : index (add {large} offset)"
         );
         let files = |prior: &Modules, main: &str, small: &str| {
             prior
                 .revision("Main", main, |name| {
                     Ok(match name {
-                        "Base" => "offset = 3. index : nat -> type.".to_string(),
-                        "Small" => format!("%import Base. {small}"),
+                        "Base" => "offset = 3\nindex : nat -> type".to_string(),
+                        "Small" => format!("%import Base\n{small}"),
                         "Big" => big.clone(),
                         _ => unreachable!(),
                     })
@@ -599,12 +635,12 @@ mod tests {
         };
         // The old literal shares a pool address with the first file.
         // The edited module assigns that address a different integer.
-        let before = files(&Modules::default(), source, &format!("x = {large}."));
+        let before = files(&Modules::default(), source, &format!("x = {large}"));
         let now = files(
             &before,
             source,
             &format!(
-                "rename : nat -> nat = n => n. x = rename {}.",
+                "rename : nat -> nat = n => n\nx = rename {}",
                 "8".repeat(90)
             ),
         );
@@ -629,18 +665,18 @@ mod tests {
             };
             assert_eq!(make(&next), make(&fresh));
         }
-        let text = "use = result.";
+        let text = "use = result";
         let negative = source.replace("use : nat", "use : int");
         let signed = |c: &CheckedImports<'_>| {
             c.clone()
-                .compile_proof(&negative, "use = negative.")
+                .compile_proof(&negative, "use = negative")
                 .unwrap()
         };
         assert_eq!(signed(&fresh), signed(&next));
         let graph = fresh.clone().compile_proof(source, text).unwrap();
         assert_eq!(next.clone().compile_proof(source, text).unwrap(), graph);
         assert_eq!(next.clone().replay(source, &graph), Ok(1));
-        assert!(next.replay(source, "use = Base::offset.").is_err());
+        assert!(next.replay(source, "use = Base::offset").is_err());
         assert_eq!(prior.replay(source, &graph), Ok(1));
 
         let edit = |m: &Modules, previous: Option<&super::super::Prefix>, stop: &Interrupt| {
@@ -661,28 +697,28 @@ mod tests {
 
     #[test]
     fn fresh_exports_can_preserve_a_client_without_reusing_their_charge() {
-        let main = "%import Consumer. %synth use : Consumer::family 3.";
+        let main = "%import Consumer\n%synth use : Consumer::family 3";
         let load = |changed| {
             let n = if changed { 4 } else { 3 };
             let (header, check) = if changed {
                 (
-                    "%import Extra. %open Extra.",
-                    "%check add Secret::value z : nat.",
+                    "%import Extra\n%open Extra",
+                    "%check add Secret::value z : nat",
                 )
             } else {
-                ("", "%check Secret::value : nat.")
+                ("", "%check Secret::value : nat")
             };
             Modules::resolve("Main", main, |m| {
                 Ok(match m {
-                    "Extra" => format!("z = {}.", "8".repeat(90)),
-                    "Secret" => format!("value = {n}."),
+                    "Extra" => format!("z = {}", "8".repeat(90)),
+                    "Secret" => format!("value = {n}"),
                     "Bridge" => format!(
-                        "%import Secret. {header} n = 3.
-                   signed : int = -{}. keep : pi (1 x : nat). nat = x => x. {check}",
+                        "%import Secret\n{header}\nn = 3\n\
+                   signed : int = -{}\nkeep : pi (1 x : nat). nat = x => x\n{check}",
                         "9".repeat(90)
                     ),
-                    "Consumer" => "%import Bridge. %open Bridge. family : nat -> type.
-                    c : family (keep n). %check signed : int."
+                    "Consumer" => "%import Bridge\n%open Bridge\nfamily : nat -> type\n\
+                    c : family (keep n)\n%check signed : int"
                         .into(),
                     _ => unreachable!(),
                 })
@@ -694,7 +730,7 @@ mod tests {
         let initial = old.checked(100_000).unwrap();
         let graph = initial
             .clone()
-            .compile_proof(main, "use = Consumer::c.")
+            .compile_proof(main, "use = Consumer::c")
             .unwrap();
         let next = initial.recheck(&new).unwrap();
         let cold = new.checked(100_000).unwrap();
@@ -720,7 +756,7 @@ mod tests {
         }
         assert_eq!(
             next.clone()
-                .compile_proof(main, "use = Consumer::c.")
+                .compile_proof(main, "use = Consumer::c")
                 .unwrap(),
             graph
         );
@@ -737,15 +773,15 @@ mod tests {
 
     #[test]
     fn identical_alias_addresses_do_not_hide_a_changed_definition() {
-        let main = "%import Consumer. %synth use : Consumer::family 3.";
+        let main = "%import Consumer\n%synth use : Consumer::family 3";
         let load = |n: usize, extra: &str| {
             Modules::resolve("Main", main, |m| {
                 Ok(match m {
-                    "Secret" => format!("value = {n}."),
-                    "Bridge" => "%import Secret. n : nat = Secret::value.".into(),
+                    "Secret" => format!("value = {n}"),
+                    "Bridge" => "%import Secret\nn : nat = Secret::value".into(),
                     "Consumer" => format!(
-                        "%import Bridge. family : nat -> type.
-                c : family Bridge::n. {extra}"
+                        "%import Bridge\nfamily : nat -> type\n\
+                c : family Bridge::n\n{extra}"
                     ),
                     _ => unreachable!(),
                 })
@@ -756,13 +792,13 @@ mod tests {
             let id = c.kernel.lookup("Bridge::n").unwrap();
             (id, c.kernel.constant_type(id), c.kernel.definition(id))
         };
-        for guard in ["", "%check c : family 3."] {
+        for guard in ["", "%check c : family 3"] {
             let old = load(3, guard);
             let next = load(4, guard);
             let initial = old.checked(100_000).unwrap();
             let graph = initial
                 .clone()
-                .compile_proof(main, "use = Consumer::c.")
+                .compile_proof(main, "use = Consumer::c")
                 .unwrap();
             let warm = initial.recheck(&next);
             let cold = next.checked(100_000);
@@ -780,9 +816,9 @@ mod tests {
 
     #[test]
     fn moved_diamond_tracks_private_bodies_and_current_scope() {
-        let header = "%import Noise. %import Other.";
+        let header = "%import Noise\n%import Other";
         let main = |first| {
-            format!("{header} %import {first}. %import Join. %open Join. %synth goal : family 4.")
+            format!("{header}\n%import {first}\n%import Join\n%open Join\n%synth goal : family 4")
         };
         let before = main("Right");
         let after = main("Left");
@@ -790,21 +826,21 @@ mod tests {
             Modules::resolve("Main", main, |name| {
                 Ok(match name {
                     "Noise" => noise.to_owned(),
-                    "Other" => "n = 99. witness = 0.".into(),
-                    "Probe" => "%import Join. denied = Other::n.".into(),
-                    "Base" => format!("n = {n}. keep : pi (0 a : type) (1 x : a). a = a x => x."),
-                    "Left" => "%import Base. pick = Base::keep.".into(),
-                    "Right" => "%import Base. %open Base. value = add n 1.".into(),
-                    "Join" => "%import Left. %import Right. %open Left.
-                    result = pick nat Right::value. family : nat -> type. witness : family result."
+                    "Other" => "n = 99\nwitness = 0".into(),
+                    "Probe" => "%import Join\ndenied = Other::n".into(),
+                    "Base" => format!("n = {n}\nkeep : pi (0 a : type) (1 x : a). a = a x => x"),
+                    "Left" => "%import Base\npick = Base::keep".into(),
+                    "Right" => "%import Base\n%open Base\nvalue = add n 1".into(),
+                    "Join" => "%import Left\n%import Right\n%open Left\n\
+                    result = pick nat Right::value\nfamily : nat -> type\nwitness : family result"
                         .into(),
                     _ => unreachable!(),
                 })
             })
             .unwrap()
         };
-        let changed = "identity : nat -> nat = x => x. n = identity 1.";
-        let old = files(&before, "n = 1.", 3);
+        let changed = "identity : nat -> nat = x => x\nn = identity 1";
+        let old = files(&before, "n = 1", 3);
         let now = files(&after, changed, 3);
         let initial = old.checked(100_000).unwrap();
         let warm = initial.recheck(&now).unwrap();
@@ -826,18 +862,18 @@ mod tests {
         }
         let graph = fresh
             .clone()
-            .compile_proof(&after, "goal = witness.")
+            .compile_proof(&after, "goal = witness")
             .unwrap();
         assert_eq!(
             warm.clone()
-                .compile_proof(&after, "goal = Join::witness.")
+                .compile_proof(&after, "goal = Join::witness")
                 .unwrap(),
             graph
         );
         assert_eq!(warm.clone().replay(&after, &graph), Ok(1));
         for (entry, reason) in [
             (
-                after.replace("%open Join.", "%open Other. %open Join."),
+                after.replace("%open Join", "%open Other\n%open Join"),
                 "ambiguous open",
             ),
             (
@@ -847,7 +883,7 @@ mod tests {
             (after.replace("family 4", "family n"), "unknown LF name n"),
             // Other has a committed interval, but Probe never imported it.
             (
-                format!("{header} %import Probe."),
+                format!("{header}\n%import Probe"),
                 "unknown LF name Other::n",
             ),
         ] {
@@ -895,27 +931,27 @@ mod tests {
 
     #[test]
     fn sibling_changes_can_restrict_a_family_without_being_imported() {
-        let source = "%import Guard. %import More. %open More. %synth use : nat.";
+        let source = "%import Guard\n%import More\n%open More\n%synth use : nat";
         let load = |guard: &str| {
             Modules::resolve("Main", source, |m| {
                 Ok(match m {
-                    "Base" => "p : nat -> type. q : nat -> type.".into(),
-                    "Guard" => format!("%import Base. {guard}"),
-                    "More" => "%import Base. extra : Base::p 3. answer = 4.".into(),
+                    "Base" => "p : nat -> type\nq : nat -> type".into(),
+                    "Guard" => format!("%import Base\n{guard}"),
+                    "More" => "%import Base\nextra : Base::p 3\nanswer = 4".into(),
                     _ => unreachable!(),
                 })
             })
             .unwrap()
         };
-        let plain = load("tag = 0.");
+        let plain = load("tag = 0");
         let initial = plain.checked(10_000).unwrap();
-        let frozen = load("%freeze Base::p.");
+        let frozen = load("%freeze Base::p");
         let failure = frozen.checked(10_000).err().unwrap();
         assert!(failure.contains("frozen"));
         assert_eq!(initial.recheck(&frozen).err().unwrap(), failure);
         // Even a successful directive on an unrelated family closes
         // the relocation window, whether added or removed.
-        let other = load("%freeze Base::q.");
+        let other = load("%freeze Base::q");
         let forward = initial.recheck(&other).unwrap();
         let back = forward.recheck(&plain).unwrap();
         assert!(!Arc::ptr_eq(
@@ -926,18 +962,21 @@ mod tests {
             &forward.history.0[2].names,
             &back.history.0[2].names
         ));
-        assert_eq!(initial.replay(source, "use = answer."), Ok(1));
+        assert_eq!(initial.replay(source, "use = answer"), Ok(1));
     }
 
     #[test]
     fn private_dependencies_and_entry_declarations_stay_scoped() {
-        let source = "%import Lib. %synth goal : nat.";
+        let source = "%import Lib\n%synth goal : nat";
         let load = |index: &str| {
             Modules::resolve("Main", source, |file| match file {
-            "Base" => Ok(format!("k = {index}.")),
-            "Lib" => Ok("%import Base. sized : nat -> type. entry : sized Base::k. forget : {0 n : nat} -> sized n -o nat.".into()),
-            _ => unreachable!(),
-        }).unwrap()
+                "Base" => Ok(format!("k = {index}")),
+                "Lib" => Ok("%import Base\nsized : nat -> type\nentry : sized Base::k\n\
+                            forget : {0 n : nat} -> sized n -o nat"
+                    .into()),
+                _ => unreachable!(),
+            })
+            .unwrap()
         };
         let modules = load("1");
         let mut p = discovery(source);
@@ -945,11 +984,11 @@ mod tests {
         let (mut k, imports) = modules.for_proof(&mut p, 100_000).unwrap();
         k.declare("extra", crate::lf::NAT, None).unwrap();
         for name in ["Base::k", "extra", "goal"] {
-            let proof = format!("goal = {name}.");
+            let proof = format!("goal = {name}");
             assert!(imports.clone().replay(source, &proof).is_err());
         }
 
-        let proof = "goal = Lib::forget Lib::entry.";
+        let proof = "goal = Lib::forget Lib::entry";
         let graph = imports.clone().compile_proof(source, proof).unwrap();
         assert!(graph.contains("Base::k"));
         assert_eq!(imports.clone().replay(source, &graph), Ok(1));
@@ -968,32 +1007,30 @@ mod tests {
 
     #[test]
     fn replay_rechecks_the_transitive_revision_and_current_visibility() {
-        let source = "%import Left. %import Right. %open Right. %synth use : nat.";
+        let source = "%import Left\n%import Right\n%open Right\n%synth use : nat";
         let revision = |old: &Modules, src: &str, hidden: &str| {
             old.revision("Main", src, |file| match file {
-                "Shared" => Ok("z = 1.".into()),
-                "Left" => Ok("%import Shared. v = Shared::z.".into()),
+                "Shared" => Ok("z = 1".into()),
+                "Left" => Ok("%import Shared\nv = Shared::z".into()),
                 "Hidden" => Ok(hidden.into()),
-                "Right" => {
-                    Ok("%import Shared. %import Hidden. v = add Shared::z Hidden::x.".into())
-                }
+                "Right" => Ok("%import Shared\n%import Hidden\nv = add Shared::z Hidden::x".into()),
                 _ => unreachable!(),
             })
             .unwrap()
         };
-        let base = revision(&Modules::default(), source, "x = 7.");
+        let base = revision(&Modules::default(), source, "x = 7");
         let original = base.checked(50_000).unwrap();
-        let text = "use = v.";
+        let text = "use = v";
         let right = original.clone().compile_proof(source, text).unwrap();
         let left = original
             .clone()
-            .compile_proof(source, "use = Left::v.")
+            .compile_proof(source, "use = Left::v")
             .unwrap();
         assert_ne!(left, right);
 
         // An unchanged importer still sees the new private definition.
         // The other branch of the diamond remains a valid proof.
-        let changed = revision(&base, source, "x = add 3 4.");
+        let changed = revision(&base, source, "x = add 3 4");
         let mut current = original
             .recheck(&changed)
             .unwrap()
@@ -1005,16 +1042,16 @@ mod tests {
             current.compile_proof(text),
             changed.checked(50_000).unwrap().compile_proof(source, text)
         );
-        assert!(current.replay("use = Hidden::x.").is_err());
+        assert!(current.replay("use = Hidden::x").is_err());
 
         // The verifier selects the open set and entry independently.
         let opened = source.replace("%open Right", "%open Left");
-        let other = revision(&base, &opened, "x = 7.");
+        let other = revision(&base, &opened, "x = 7");
         let edited = original.recheck(&other).unwrap();
         assert_eq!(edited.clone().compile_proof(&opened, text).unwrap(), left);
         assert!(edited.replay(source, &right).is_err());
-        let reordered = "%import Right. %import Left. %open Right. %synth use : nat.";
-        let reverse = revision(&base, reordered, "x = 7.");
+        let reordered = "%import Right\n%import Left\n%open Right\n%synth use : nat";
+        let reverse = revision(&base, reordered, "x = 7");
         assert_eq!(
             original
                 .recheck(&reverse)
@@ -1023,26 +1060,26 @@ mod tests {
                 .unwrap(),
             right
         );
-        let conflict = source.replace("%open Right.", "%open Right. %open Left.");
-        let ambiguous = revision(&base, &conflict, "x = 7.");
+        let conflict = source.replace("%open Right", "%open Right\n%open Left");
+        let ambiguous = revision(&base, &conflict, "x = 7");
         assert!(original
             .recheck(&ambiguous)
             .err()
             .unwrap()
             .contains("ambiguous"));
-        let invalid = revision(&base, source, "x = 7. impossible : void = 0.");
+        let invalid = revision(&base, source, "x = 7\nimpossible : void = 0");
         assert!(original.recheck(&invalid).is_err());
         assert_eq!(original.replay(source, &right), Ok(1));
     }
 
     #[test]
     fn a_retained_order_checks_new_clauses_and_a_new_order_checks_retained_source() {
-        let entry = "%import Rules. %open Rules. %synth use : nat.";
-        let syntax = "tm : type. s : tm -> tm. r : tm -> tm -> type. u : tm -> tm -> tm -> type. \
-                    %mode r +X -Y. %mode u +K +X -Y.";
-        let group = "%import Syntax. %open Syntax. %terminates X (r X _) (u _ X _).";
-        let clauses = "%import Syntax. %import Group. %open Syntax. \
-                     rs : u (s X) X Y -> r (s X) Y. us : r X Y -> u K (s X) Y. answer = 7.";
+        let entry = "%import Rules\n%open Rules\n%synth use : nat";
+        let syntax = "tm : type\ns : tm -> tm\nr : tm -> tm -> type\nu : tm -> tm -> tm -> type\n\
+                    %mode r +X -Y\n%mode u +K +X -Y";
+        let group = "%import Syntax\n%open Syntax\n%terminates X (r X _) (u _ X _)";
+        let clauses = "%import Syntax\n%import Group\n%open Syntax\n\
+                     rs : u (s X) X Y -> r (s X) Y\nus : r X Y -> u K (s X) Y\nanswer = 7";
         let revision = |old: &Modules, order: &str, rules: &str| {
             old.revision("Main", entry, |file| {
                 Ok(match file {
@@ -1057,7 +1094,7 @@ mod tests {
         };
         let base = revision(&Modules::default(), group, clauses);
         let prior = base.checked(50_000).unwrap();
-        let proof = "use = answer.";
+        let proof = "use = answer";
         let graph = prior.clone().compile_proof(entry, proof).unwrap();
         // The imported order precedes a changed member clause. Then
         // move one member's decreasing input and leave both clauses alone.
@@ -1076,31 +1113,31 @@ mod tests {
         );
         let current = prior.recheck(&edited).unwrap();
         assert_eq!(current.clone().replay(entry, &graph), Ok(1));
-        assert!(current.replay(entry, "use = Syntax::s.").is_err());
+        assert!(current.replay(entry, "use = Syntax::s").is_err());
         assert_eq!(prior.replay(entry, &graph), Ok(1));
     }
 
     #[test]
     fn a_reused_discovery_prefix_charges_exactly_the_cold_verification_budget() {
         for source in [
-            "%import Left. %import Right. %synth use : nat.",
+            "%import Left\n%import Right\n%synth use : nat",
             // Left depends only on the stable Types module and can move.
-            "%import Types. %import Right. %import Left. %synth use : nat.",
+            "%import Types\n%import Right\n%import Left\n%synth use : nat",
         ] {
             let graph = |rhs: &str| {
                 Modules::resolve("Main", source, |file| match file {
-                    "Types" => Ok("alias : type = nat. p : nat -> type.".into()),
+                    "Types" => Ok("alias : type = nat\np : nat -> type".into()),
                     "Left" => {
-                        Ok("%import Types. rule : pi (w n : Types::alias). Types::p n.".into())
+                        Ok("%import Types\nrule : pi (w n : Types::alias). Types::p n".into())
                     }
-                    "Right" => Ok(format!("answer = {rhs}.")),
+                    "Right" => Ok(format!("answer = {rhs}")),
                     _ => unreachable!(),
                 })
                 .unwrap()
             };
             let before = graph("7");
             let after = graph("add 3 4");
-            let proof = "use = add Right::answer 0.";
+            let proof = "use = add Right::answer 0";
             let verify = |checked: CheckedImports| checked.replay(source, proof);
             let mut enough = 100_000;
             let mut small = 0;
@@ -1125,25 +1162,25 @@ mod tests {
 
     #[test]
     fn library_activation_belongs_to_one_file_and_revision() {
-        let source = "%import First. %import Second. %use lists. %use foundation. \
-                      %synth answer : eq (list nat) [] [].";
-        let proof = "answer = refl (list nat) [].";
+        let source = "%import First\n%import Second\n%use lists\n%use foundation\n\
+                      %synth answer : eq (list nat) [] []";
+        let proof = "answer = refl (list nat) []";
         let graph = |imports: CheckedImports| imports.compile_proof(source, proof);
         let revision = |old: &Modules, second: &str| {
             old.revision("Main", source, |file| match file {
-                "First" => Ok("%use lists. %use foundation.".into()),
+                "First" => Ok("%use lists\n%use foundation".into()),
                 "Second" => Ok(second.into()),
                 _ => unreachable!(),
             })
             .unwrap()
         };
-        let base = revision(&Modules::default(), "extra : nat.");
-        let repeated = revision(&base, "%use foundation. %use lists. extra : nat.");
+        let base = revision(&Modules::default(), "extra : nat");
+        let repeated = revision(&base, "%use foundation\n%use lists\nextra : nat");
         let original = base.checked(100_000).unwrap();
         for bad in [
-            "x : list nat = [].",
-            "list_ind : nat. %use lists.",
-            "refl : nat. %use foundation.",
+            "x : list nat = []",
+            "list_ind : nat\n%use lists",
+            "refl : nat\n%use foundation",
         ] {
             let broken = revision(&base, bad);
             assert!(original.recheck(&broken).is_err());
@@ -1178,9 +1215,9 @@ mod tests {
 
     #[test]
     fn failed_import_restores_the_callers_signature() {
-        let source = "%import Broken.";
+        let source = "%import Broken";
         let modules = Modules::resolve("Main", source, |_| {
-            Ok("%use lists. %use foundation. junk : nat. broken : void = 0.".into())
+            Ok("%use lists\n%use foundation\njunk : nat\nbroken : void = 0".into())
         })
         .unwrap();
         let mut k = Kernel::new(100_000);
@@ -1188,7 +1225,7 @@ mod tests {
         assert!(modules.prepare(&mut p, &mut k).is_err());
         assert!(!k.declared("junk") && !k.declared("Broken::junk"));
         assert!(!k.declared("eq") && k.list_ops().is_none());
-        Parser::new("eq : nat. list : nat.")
+        Parser::new("eq : nat\nlist : nat")
             .unwrap()
             .run(&mut k, false)
             .unwrap();
@@ -1198,15 +1235,15 @@ mod tests {
     fn imported_projection_preserves_the_standalone_fuel_boundary() {
         // Discovery normalizes alias domains to emit natural-number
         // guards. Verification never pays for this projection.
-        let source = "%import A. %import B. %open B. %open A. %synth goal : nat.";
+        let source = "%import A\n%import B\n%open B\n%open A\n%synth goal : nat";
         let modules = Modules::resolve("Main", source, |file| match file {
-            "Types" => Ok("alias : type = nat. p : nat -> type.".into()),
-            "A" => Ok("%import Types. a : pi (w n : Types::alias). Types::p n.".into()),
-            "B" => Ok("%import Types. b : pi (w n : Types::alias). Types::p n.".into()),
+            "Types" => Ok("alias : type = nat\np : nat -> type".into()),
+            "A" => Ok("%import Types\na : pi (w n : Types::alias). Types::p n".into()),
+            "B" => Ok("%import Types\nb : pi (w n : Types::alias). Types::p n".into()),
             _ => unreachable!(),
         })
         .unwrap();
-        let proof = "goal = add 1 (mul 2 3).";
+        let proof = "goal = add 1 (mul 2 3)";
         let mut p = discovery(source);
         let (_, checked) = modules.for_proof(&mut p, 100_000).unwrap();
         let labels: Vec<_> = p.program.clauses.iter().map(|c| c.label.as_str()).collect();

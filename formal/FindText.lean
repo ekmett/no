@@ -62,11 +62,11 @@ def query (src : String) : Option Query := do
     | "1" => some .one
     | "w" => some .many
     | _ => none
-  let (body,[")","."]) ← formula (positions [binder]) (rest.length*3+4) rest | failure
+  let (body,[")",";"]) ← formula (positions [binder]) (rest.length*3+4) rest | failure
   return ⟨name,q,body,bound⟩
 
 def answer (proof : String) : Option Answer := do
-  let [name,"=","counter",number,"decide","."] := tokens proof | failure
+  let [name,"=","counter",number,"decide",";"] := tokens proof | failure
   guard (constantName name)
   return ⟨name,← number.toNat?⟩
 

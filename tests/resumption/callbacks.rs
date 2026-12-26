@@ -143,11 +143,11 @@ fn inconsistent_callbacks_remain_visible_to_replay() {
     let verify = |pool: &mut Pool, mode| {
         let run = compared(pool, mode, vec![], &[(2, 2, 1), (2, 2, 2)]);
         check(&format!(
-            "{REVISIT}
-            wire = again.
-            send = feed.
-            initial = ready empty start.
-            tape = halt.
+            "{REVISIT}\n\
+            wire = again\n\
+            send = feed\n\
+            initial = ready empty start\n\
+            tape = halt\n\
             {}",
             replay(pool, 3, &run, false)
         ))

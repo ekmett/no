@@ -1,9 +1,9 @@
 # Assign three tasks to different machines. Machine 2 is unavailable
 # to the second task and the first task needs a lower ID than the third.
-%use constraints.
+%use constraints
 
-assignment : list nat -> type.
+assignment : list nat -> type
 schedule : inDomain 1 4 [X,Y,Z] -o allDifferent [X,Y,Z] -o
-  ne Y 2 -o lt X Z -o assignment [X,Y,Z].
+  ne Y 2 -o lt X Z -o assignment [X,Y,Z]
 
-%query assignment [_,_,_].
+%query assignment [_,_,_]

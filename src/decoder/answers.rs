@@ -535,8 +535,10 @@ fn ranks_match_dense_permutation() {
 fn late_replay_failure() {
     let mut k = Kernel::new(1_000_000);
     let mut parser = crate::discovery::parser(
-        "p : int -> int -> type. c : pi (0 x h : int).
-         lt -3 x -> lt x 3 -> lt -2 h -> lt h 2 -> p x x. %query all p X X.",
+        "p : int -> int -> type\n\
+        c : pi (0 x h : int).
+          lt -3 x -> lt x 3 -> lt -2 h -> lt h 2 -> p x x\n\
+        %query all p X X",
     )
     .unwrap();
     parser.run(&mut k, false).unwrap();

@@ -1,21 +1,21 @@
-%use lists.
+%use lists
 
 # A signed sum, including negative entries.
-total : list int -> int -> type.
-totalNil : total [] 0.
+total : list int -> int -> type
+totalNil : total [] 0
 totalCons : pi (0 h : int) (0 t : list int) (0 rest : int).
-  total t rest -> total [h | t] (int_add h rest).
+  total t rest -> total [h | t] (int_add h rest)
 
 # product I N P multiplies the integers strictly above I through N.
 # Count up so the guard bounds recursion as soon as N is known.
-product : nat -> nat -> nat -> type.
-emptyProduct : product N N 1.
-extend : lt I N -o product (add I 1) N P -o product I N (mul (add I 1) P).
+product : nat -> nat -> nat -> type
+emptyProduct : product N N 1
+extend : lt I N -o product (add I 1) N P -o product I N (mul (add I 1) P)
 
-fact : nat -> nat -> type.
-factorial : product 0 N P -o fact N P.
+fact : nat -> nat -> type
+factorial : product 0 N P -o fact N P
 
 # Increasing Pythagorean triples with hypotenuse at most ten.
 triples : nat -> nat -> nat -> type = a b c =>
   lt 0 a & lt a b & lt b c & lt c 11 &
-  not (ne (add (mul a a) (mul b b)) (mul c c)).
+  not (ne (add (mul a a) (mul b b)) (mul c c))

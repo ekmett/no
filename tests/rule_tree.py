@@ -88,11 +88,11 @@ def mutual():
 
     # Members are a simultaneous order, independent of the names of
     # the measures and the order used to list them.
-    grouped = "%terminates N (even N _) (odd N _)."
-    source.write_text(change(text, grouped, "%terminates K (odd K _) (even K _)."))
+    grouped = "%terminates N (even N _) (odd N _)"
+    source.write_text(change(text, grouped, "%terminates K (odd K _) (even K _)"))
     assert accept(source, "even") == even
-    for bad in [change(text, "unary bit even odd.", "unary bit even."),
-                change(text, "() (even _ _) (odd _ _).", "() (even _ _).")]:
+    for bad in [change(text, "unary bit even odd", "unary bit even"),
+                change(text, "() (even _ _) (odd _ _)", "() (even _ _)")]:
         source.write_text(bad)
         for tool in tools:
             run(tool, "--rule-tree", "even", source, reject=True)
@@ -100,7 +100,7 @@ def mutual():
     # This query never calls odd at z. Its proof still checks even
     # though another member lacks a case. An overlapping even clause
     # keeps the number of clauses equal to the number of required pairs.
-    source.write_text(change(text, "oddZ : odd z no.", "extra : even z yes."))
+    source.write_text(change(text, "oddZ : odd z no", "extra : even z yes"))
     witness.write_text(run(no, "--proof", source))
     run(checker, "--verify-proof", witness, source)
     incomplete = export(source, "even")
@@ -131,27 +131,40 @@ def mutual():
 
     # A group can compare input positions across independent modes.
     # The tree fragment additionally requires the two shared sorts.
-    spare = ("same : unary -> unary -> type. %mode same +X -Y. "
-             "%worlds () (same _ _). %terminates N (even N _) (odd N _) (same N _).")
-    source.write_text(change(text, grouped, spare).replace("bit even odd.", "bit even odd same."))
+    spare = ("same : unary -> unary -> type\n%mode same +X -Y\n"
+             "%worlds () (same _ _)\n%terminates N (even N _) (odd N _) (same N _)")
+    source.write_text(change(text, grouped, spare).replace("bit even odd", "bit even odd same"))
     run(no, source)
     for tool in tools:
         run(tool, "--rule-tree", "even", source, reject=True)
 
     # Siblings can call different relations, and call results still
     # follow the telescope even when one is returned twice.
-    source.write_text("""tree : type. tip : tree. node : tree -> tree -> tree.
-        value : type. a : value. b : value. c : value. both : value -> value -> value.
-        r : tree -> value -> type. l : tree -> value -> type. t : tree -> value -> type.
-        %mode r +I -O. %mode l +I -O. %mode t +I -O.
-        ra : r tip a. lb : l tip b. tc : t tip c.
-        rr : {0 i : tree} -> {0 x : value} -> l i x ->
-          pi (0 j : tree) (0 y : value). t j y -> r (node i j) (both y x).
-        ll : {0 i j : tree} -> {0 x : value} -> r i x -> l (node i j) x.
-        tt : {0 i j : tree} -> {0 x : value} -> r j x -> t (node i j) (both x x).
-        %worlds () (l _ _) (r _ _) (t _ _).
-        %terminates I (t I _) (r I _) (l I _).
-        %freeze tree value r t l. %query r (node tip (node tip tip)) _.""")
+    source.write_text("""tree : type
+tip : tree
+node : tree -> tree -> tree
+value : type
+a : value
+b : value
+c : value
+both : value -> value -> value
+r : tree -> value -> type
+l : tree -> value -> type
+t : tree -> value -> type
+%mode r +I -O
+%mode l +I -O
+%mode t +I -O
+ra : r tip a
+lb : l tip b
+tc : t tip c
+rr : {0 i : tree} -> {0 x : value} -> l i x ->
+  pi (0 j : tree) (0 y : value). t j y -> r (node i j) (both y x)
+ll : {0 i j : tree} -> {0 x : value} -> r i x -> l (node i j) x
+tt : {0 i j : tree} -> {0 x : value} -> r j x -> t (node i j) (both x x)
+%worlds () (l _ _) (r _ _) (t _ _)
+%terminates I (t I _) (r I _) (l I _)
+%freeze tree value r t l
+%query r (node tip (node tip tip)) _""")
     accept(source, "r")
     assert "both (both a a) b" in run(no, source)
     if lean:
@@ -159,7 +172,7 @@ def mutual():
 
     # A group from an imported signature preserves all qualified names.
     (root / "Parity.no").write_text(text.split("%query")[0])
-    source.write_text("%import Parity. %query Parity::odd (Parity::s Parity::z) _.")
+    source.write_text("%import Parity\n%query Parity::odd (Parity::s Parity::z) _")
     accept(source, "Parity::odd")
     if lean:
         replay(source, "(Parity::s Parity::z)")
@@ -215,7 +228,7 @@ with tempfile.TemporaryDirectory() as tmp:
         witness.write_text(run(lean, "--rule-tree", plan, "blue"))
         run(checker, "--verify-proof", witness, example, reject=True)
         for malformed in ["", "(red)", "red blue", "(wrap red", "wrap red",
-                          "(fork red left)", "(fork blue)", "red. %import Extra."]:
+                          "(fork red left)", "(fork blue)", "red\n%import Extra"]:
             run(lean, "--rule-tree", plan, malformed, reject=True)
     for tool in tools:
         args = ("--verify-rule-tree", "fold", plan, example)
@@ -228,7 +241,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # A plan identifies free constructors and clause arguments, independent
     # of the arena and the spelling of bound variables.
-    source.write_text("unused : type. noise : unused.\n" + base.replace(
+    source.write_text("unused : type\nnoise : unused\n" + base.replace(
         "{0 l r : shape}", "{0 a b : shape}").replace(
         "fold x l -> fold y r", "fold x a -> fold y b").replace("pair r l", "pair b a"))
     assert accept(source) == claim
@@ -275,26 +288,34 @@ with tempfile.TemporaryDirectory() as tmp:
         run(lean, "--rule-tree", plan, reject=True)
 
     # Coverage does not imply uniqueness. Both successful rules count.
-    overlapping = change(base, "%worlds", "alsoRed : fold red right.\n%worlds")
-    source.write_text(overlapping.split("%query")[0] + "%query all fold red _.")
+    overlapping = change(base, "%worlds", "alsoRed : fold red right\n%worlds")
+    source.write_text(overlapping.split("%query")[0] + "%query all fold red _")
     assert sorted(run(no, source).splitlines()) == ["fold red left", "fold red right"]
     overlap = accept(source)
     verify(source, claim, reject=True)
     if lean:
-        source.write_text(overlapping.split("%query")[0] + "%query fold red _.")
+        source.write_text(overlapping.split("%query")[0] + "%query fold red _")
         plan.write_text(overlap)
         assert "atRed" in replay(source, "red")
 
     # The same family may supply both arguments. Swapping the family name
     # must still change the claim.
-    source.write_text("""bit : type. off : bit. on : bit.
-        flip : bit -> bit -> type. %mode flip +X -Y.
-        turnOff : flip on off. turnOn : flip off on.
-        %worlds () (flip _ _). %terminates X (flip X _).
-        copy : bit -> bit -> type. %mode copy +X -Y.
-        copyOn : copy on on. copyOff : copy off off.
-        %worlds () (copy _ _). %terminates X (copy X _).
-        %freeze bit flip copy.""")
+    source.write_text("""bit : type
+off : bit
+on : bit
+flip : bit -> bit -> type
+%mode flip +X -Y
+turnOff : flip on off
+turnOn : flip off on
+%worlds () (flip _ _)
+%terminates X (flip X _)
+copy : bit -> bit -> type
+%mode copy +X -Y
+copyOn : copy on on
+copyOff : copy off off
+%worlds () (copy _ _)
+%terminates X (copy X _)
+%freeze bit flip copy""")
     flip = accept(source, "flip")
     copy = accept(source, "copy")
     verify(source, flip, "copy", reject=True)
@@ -303,12 +324,17 @@ with tempfile.TemporaryDirectory() as tmp:
     # A signature may declare a recursive constructor without a leaf.
     # Coverage on every finite input does not produce an inhabitant.
     source.write_text("""
-        loop : type. turn : loop -> loop.
-        answer : type. yes : answer.
-        fold : loop -> answer -> type. %mode fold +X -Y.
-        again : {0 x : loop} -> pi (0 y : answer). fold x y -> fold (turn x) y.
-        %worlds () (fold _ _). %terminates X (fold X _). %freeze loop answer fold.
-    """)
+loop : type
+turn : loop -> loop
+answer : type
+yes : answer
+fold : loop -> answer -> type
+%mode fold +X -Y
+again : {0 x : loop} -> pi (0 y : answer). fold x y -> fold (turn x) y
+%worlds () (fold _ _)
+%terminates X (fold X _)
+%freeze loop answer fold
+""")
     accept(source)
     if lean:
         project(source, "fold")
@@ -317,22 +343,22 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # A dependency edit invalidates the old export of the same family.
     library = root / "Tree.no"
-    source.write_text("%import Tree.")
+    source.write_text("%import Tree")
     library.write_text(base.split("%query")[0])
     imported = accept(source, "Tree::fold")
     if lean:
         term = "(Tree::fork Tree::red (Tree::wrap Tree::blue))"
-        source.write_text(f"%import Tree. %query Tree::fold {term} _.")
+        source.write_text(f"%import Tree\n%query Tree::fold {term} _")
         verify(source, imported, "Tree::fold")
         replay(source, term)
-    source.write_text("%import Tree. %open Tree.")
+    source.write_text("%import Tree\n%open Tree")
     assert accept(source) == imported
-    (root / "Thin.no").write_text("%import Tree.")
-    source.write_text("%import Thin.")
+    (root / "Thin.no").write_text("%import Tree")
+    source.write_text("%import Thin")
     for tool in tools:
         run(tool, "--rule-tree", "Tree::fold", source, reject=True)
     verify(source, imported, "Tree::fold", reject=True)
-    source.write_text("%import Tree.")
+    source.write_text("%import Tree")
     library.write_text(change(library.read_text(), "fold blue right", "fold blue left"))
     verify(source, imported, "Tree::fold", reject=True)
     assert accept(source, "Tree::fold") != imported
@@ -340,39 +366,42 @@ with tempfile.TemporaryDirectory() as tmp:
     if lean:
         # The complete signature may include private clauses. A projection
         # does not grant permission to spell them in a source proof.
-        (root / "Base.no").write_text("bit : type. off : bit. on : bit. "
-                                      "flip : bit -> bit -> type. %mode flip +X -Y.")
-        (root / "Hidden.no").write_text("%import Base. "
-            "turnOff : Base::flip Base::on Base::off. turnOn : Base::flip Base::off Base::on.")
-        (root / "Thin.no").write_text("%import Hidden.")
-        public = """%import Base. %import Hidden.
-            %worlds () (Base::flip _ _). %terminates X (Base::flip X _).
-            %freeze Base::bit Base::flip. %query Base::flip Base::off _."""
+        (root / "Base.no").write_text("bit : type\noff : bit\non : bit\n"
+                                      "flip : bit -> bit -> type\n%mode flip +X -Y")
+        (root / "Hidden.no").write_text("%import Base\n"
+            "turnOff : Base::flip Base::on Base::off\nturnOn : Base::flip Base::off Base::on")
+        (root / "Thin.no").write_text("%import Hidden")
+        public = """%import Base
+%import Hidden
+%worlds () (Base::flip _ _)
+%terminates X (Base::flip X _)
+%freeze Base::bit Base::flip
+%query Base::flip Base::off _"""
         source.write_text(public)
         complete = accept(source, "Base::flip")
         replay(source, "Base::off")
-        source.write_text(change(public, "%import Hidden.", "%import Thin."))
+        source.write_text(change(public, "%import Hidden", "%import Thin"))
         verify(source, complete, "Base::flip")
         for file in (witness, graph):
             run(checker, "--verify-proof", file, source, reject=True)
 
         # Recursion depth alone cannot bound expansion of duplicated results.
-        source.write_text(change(base, "fold (wrap x) y.", "fold (wrap x) (pair y y)."))
+        source.write_text(change(base, "fold (wrap x) y", "fold (wrap x) (pair y y)"))
         accept(source)
         run(lean, "--rule-tree", plan, "(wrap " * 50 + "red" + ")" * 50, reject=True)
 
     # The frontend is responsible for the declaration and descent checks.
     for before, after in [
-        ("%mode fold +X -Y.", ""),
-        ("%worlds () (fold _ _).", ""),
-        ("%terminates X (fold X _).", ""),
-        ("%freeze tree shape fold.", "%freeze tree fold."),
-        ("wrap : tree -> tree.", "wrap : tree -o tree."),
+        ("%mode fold +X -Y", ""),
+        ("%worlds () (fold _ _)", ""),
+        ("%terminates X (fold X _)", ""),
+        ("%freeze tree shape fold", "%freeze tree fold"),
+        ("wrap : tree -> tree", "wrap : tree -o tree"),
         ("(0 y : shape)", "(w y : shape)"),
         ("fold x y ->", "fold x y -o"),
         ("fold x y ->", "fold (wrap x) y ->"),
-        ("pi (0 x : tree) (0 y : shape). fold x y -> fold (wrap x) y.",
-         "pi (0 x : tree). fold x left -> fold (wrap x) left."),
+        ("pi (0 x : tree) (0 y : shape). fold x y -> fold (wrap x) y",
+         "pi (0 x : tree). fold x left -> fold (wrap x) left"),
     ]:
         source.write_text(change(base, before, after))
         for tool in tools:
@@ -380,8 +409,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # A faithful projection alone does not prove coverage or fresh outputs.
     for text in [
-        change(base, "atBlue : fold blue right.", ""),
-        change(base, "tree : type.", "tree : type. extra : tree."),
+        change(base, "atBlue : fold blue right", ""),
+        change(base, "tree : type", "tree : type\nextra : tree"),
         change(base, "{0 l r : shape}", "{0 l : shape}").replace(
             "fold y r -> fold (fork x y) (pair r l)", "fold y l -> fold (fork x y) (pair l l)"),
     ]:

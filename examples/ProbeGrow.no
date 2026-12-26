@@ -1,15 +1,15 @@
 # Check this proof and its imports with no --steps 2800000 examples/ProbeGrow.no.
-%import Caller.
-%import resumption.
-%import Pulse.
-%import ProbeTrace.
-%import ProbeTotal.
-%open Caller.
-%open resumption.
-%open Pulse.
-%open ProbeTrace.
-%open ProbeTotal.
-%use foundation.
+%import Caller
+%import resumption
+%import Pulse
+%import ProbeTrace
+%import ProbeTotal
+%open Caller
+%open resumption
+%open Pulse
+%open ProbeTrace
+%open ProbeTotal
+%use foundation
 
 # Logs are built by appending a callback to the right.
 appendVisits : pi (0 a : type). visits a -> visits a -o visits a =
@@ -17,7 +17,7 @@ appendVisits : pi (0 a : type). visits a -> visits a -o visits a =
     <b log => log,
     <b zs j p cmd ih log => asked (ih log) j p cmd,
     <b zs j h i g ih log => tested (ih log) j h i g,
-     b zs i x ih log => fetched (ih log) i x>>> xs.
+     b zs i x ih log => fetched (ih log) i x>>> xs
 
 appendEmpty : pi (0 a : type) (1 xs : visits a).
     eq (visits a) (appendVisits a noVisits xs) xs =
@@ -28,21 +28,21 @@ appendEmpty : pi (0 a : type) (1 xs : visits a).
     <b zs j h i g => cong (visits b) (visits b) (us => tested us j h i g)
       (appendVisits b noVisits zs) zs,
      b zs i x => cong (visits b) (visits b) (us => fetched us i x)
-      (appendVisits b noVisits zs) zs>>>.
+      (appendVisits b noVisits zs) zs>>>
 
 # Adding capacity changes the command allowance in a pending request.
 # The unread pulse position and every callback already made stay fixed.
 grant : pi (0 a : type). depth -> checkpoint a -o checkpoint a =
   a extra x => case x return (b y => checkpoint b) of
-    | finished u => finished u
-    | atCaller n p s h => atCaller (plusDepth n extra) p s h
-    | atLoad d p i k s h => atLoad (plusDepth d extra) p i k s h
-  end.
+    finished u => finished u
+    atCaller n p s h => atCaller (plusDepth n extra) p s h
+    atLoad d p i k s h => atLoad (plusDepth d extra) p i k s h
+
 carry : pi (0 a : type). depth -> visits a -> sample a -o sample a =
   a extra xs x => case x return (b y => visits b -> sample b) of
-    | recorded {b} j point ys => pre =>
+    recorded {b} j point ys => pre =>
       recorded j (grant b extra point) (appendVisits b pre ys)
-  end xs.
+  xs
 
 # During a command or load, all local execution uses silent continuations.
 grantQuiet : pi (0 a : type) (w rho : env) (w extra : depth) (1 x : checkpoint a).
@@ -52,7 +52,7 @@ grantQuiet : pi (0 a : type) (w rho : env) (w extra : depth) (1 x : checkpoint a
     (u => refl (checkpoint a) (finished u))
     (p s h => quietCaller a rho extra p s h)
     (n p s h => quietCaller a rho (tick (plusDepth n extra)) p s h)
-    (d p i k s h => silentLoad a rho (plusDepth d extra) p i k s h).
+    (d p i k s h => silentLoad a rho (plusDepth d extra) p i k s h)
 
 grantLaunch : pi (0 a : type) (w rho : env) (w d extra : depth)
     (w p : a) (w k : code) (w u : state).
@@ -63,7 +63,7 @@ grantLaunch : pi (0 a : type) (w rho : env) (w d extra : depth)
     (z => eq (checkpoint a) z
       (launch a (q => await) unavailable rho (plusDepth d extra) p k u))
     (restartOK a (q => await) (q => await) unavailable unavailable rho
-      (unchangedCaller a (q => await)) (sameSignals unavailable) d extra p k u).
+      (unchangedCaller a (q => await)) (sameSignals unavailable) d extra p k u)
 
 grantCommand : pi (0 a : type) (w rho : env) (w d extra : depth)
     (w p : a) (w s : stack) (w h : history) (1 cmd : command a).
@@ -94,7 +94,7 @@ grantCommand : pi (0 a : type) (w rho : env) (w d extra : depth)
         (issueSegment a (u => await) unavailable rho (plusDepth d extra) p q c s h)
         (x => eq (checkpoint a)
           (grant a extra (launch a (u => await) unavailable rho d q c (ready s h))) x)
-        (grantLaunch a rho d extra q c (ready s h)))).
+        (grantLaunch a rho d extra q c (ready s h))))
 
 carryCaller : pi (0 a : type) (w extra : depth) (w pre xs : visits a)
     (w rho : env) (w d j : depth) (w p : a) (w s : stack) (w h : history)
@@ -106,7 +106,7 @@ carryCaller : pi (0 a : type) (w extra : depth) (w pre xs : visits a)
     (u => recorded (afterReply a j cmd) u (asked (appendVisits a pre xs) j p cmd))
     (grant a extra (issuedAt a (q => await) unavailable rho d p cmd (ready s h)))
     (issuedAt a (q => await) unavailable rho (plusDepth d extra) p cmd (ready s h))
-    (grantCommand a rho d extra p s h cmd).
+    (grantCommand a rho d extra p s h cmd)
 
 carryLoad : pi (0 a : type) (w extra : depth) (w pre xs : visits a)
     (w rho : env) (w d j : depth) (w p : a) (w i : nat) (w k : code)
@@ -117,7 +117,7 @@ carryLoad : pi (0 a : type) (w extra : depth) (w pre xs : visits a)
   a extra pre xs rho d j p i k s h g => case g return (v => eq (sample a)
       (carry a extra pre (probeLoad a j v rho d p i k s h xs))
       (probeLoad a j v rho (plusDepth d extra) p i k s h (appendVisits a pre xs))) of
-    | waiting => cong code (sample a)
+    waiting => cong code (sample a)
         (rest => recorded (tick j) (atLoad (plusDepth d extra) p i rest s h)
           (tested (appendVisits a pre xs) j h i waiting))
         (fst (planSuffix a d p unavailable rho (runCaller a (q => await) unavailable rho d p) k))
@@ -132,29 +132,28 @@ carryLoad : pi (0 a : type) (w extra : depth) (w pre xs : visits a)
             (runCaller a (q => await) unavailable rho (plusDepth d extra) p) k)) k
             (restCode a (plusDepth d extra) p unavailable rho
               (runCaller a (q => await) unavailable rho (plusDepth d extra) p) k)))
-    | supplied => cong (checkpoint a) (sample a)
+    supplied => cong (checkpoint a) (sample a)
         (u => recorded zero u (fetched (tested (appendVisits a pre xs) j h i supplied) i (rho i)))
         (grant a extra (launch a (q => await) unavailable rho d p k (loadStep rho i (ready s h))))
         (launch a (q => await) unavailable rho (plusDepth d extra) p k (loadStep rho i (ready s h)))
         (grantLaunch a rho d extra p k (loadStep rho i (ready s h)))
-  end.
 
 # A short horizon can already be stationary while the larger one is
 # live. Express reachability without insisting on equal step counts.
 reaches : pi (0 a : type). (a -o a) -> a -> a -> type =
   a f x y => pi (0 test : a -> type).
-    (pi (w u : a). test u -> test (f u)) -> test x -> test y.
+    (pi (w u : a). test u -> test (f u)) -> test x -> test y
 
 stepBack : pi (0 i j : depth). budget i j -o budget (previous i) (previous j) =
   i j b => case b return (x y l => budget (previous x) (previous y)) of
-    | fromZero d => fromZero (previous d)
-    | more x y h => h
-  end.
+    fromZero d => fromZero (previous d)
+    more x y h => h
+
 distanceGrow : pi (1 j : depth) (0 r s : depth).
     budget r s -> budget (distance j r) (distance j s) =
   j r s growth =>
     depth_ind (d => budget (distance d r) (distance d s)) j
-      <growth,d ih => stepBack (distance d r) (distance d s) ih>.
+      <growth,d ih => stepBack (distance d r) (distance d s) ih>
 
 # An active callback at the small horizon is the same callback at
 # the larger one. A stationary probe needs no step at all.
@@ -167,10 +166,9 @@ carryOpen : pi (0 a : type) (w f lift : a -o a) (w x y z : a) (0 n m : depth).
       eq a (f (lift x)) (whenOpen a j <lift x,z>) ->
       eq a (lift y) z ->
       reaches a f (lift x) (lift (whenOpen a i <x,y>))) of
-    | fromZero k => larger same test step start => start
-    | more i j h => larger same test step start =>
+    fromZero k => larger same test step start => start
+    more i j h => larger same test step start =>
       sym a (lift y) z same test (larger test (step (lift x) start))
-  end.
 
 callerGrow : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
     (w r s v extra : depth) (w pre xs : visits a)
@@ -186,13 +184,13 @@ callerGrow : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : en
       (distance j r) (distance j s) (distanceGrow j r s growth)
       (refl (sample a)
         (probe a (carry a extra pre (recorded j (atCaller (tick d) p stk h) xs)) gen send rho s v))
-      (carryCaller a extra pre xs rho d j p stk h (gen j p)).
+      (carryCaller a extra pre xs rho d j p stk h (gen j p))
 
 # Keep the actual supplied history in both demand observations.
 loadAction : pi (0 a : type). pulses -> env -> depth -> depth -> a -> nat ->
     code -o stack -o history -o visits a -> sample a =
   a send rho d j p i k s h xs =>
-    withHistory (sample a) h (u => probeLoad a j (send j u i) rho d p i k s u xs).
+    withHistory (sample a) h (u => probeLoad a j (send j u i) rho d p i k s u xs)
 
 actionOK : pi (0 a : type) (w send : pulses) (w rho : env)
     (w d j : depth) (w p : a) (w i : nat) (w k : code)
@@ -200,7 +198,7 @@ actionOK : pi (0 a : type) (w send : pulses) (w rho : env)
     eq (sample a) (loadAction a send rho d j p i k s h xs)
       (probeLoad a j (send j h i) rho d p i k s h xs) =
   a send rho d j p i k s h xs =>
-    historyOK (sample a) h (u => probeLoad a j (send j u i) rho d p i k s u xs).
+    historyOK (sample a) h (u => probeLoad a j (send j u i) rho d p i k s u xs)
 
 loadGrow : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
     (w r t v extra : depth) (w pre xs : visits a)
@@ -227,7 +225,7 @@ loadGrow : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
           (actionOK a send rho (plusDepth d extra) j p i k stk h (appendVisits a pre xs))
           (z => eq (sample a)
             (carry a extra pre (probeLoad a j (send j h i) rho d p i k stk h xs)) z)
-          (carryLoad a extra pre xs rho d j p i k stk h (send j h i)))).
+          (carryLoad a extra pre xs rho d j p i k stk h (send j h i))))
 
 carryOne : pi (0 a : type) (1 x : sample a) (w gen : generator a)
     (w send : pulses) (w rho : env) (w r s t v extra : depth) (w pre : visits a).
@@ -239,7 +237,7 @@ carryOne : pi (0 a : type) (1 x : sample a) (w gen : generator a)
       budget r s -> budget t v ->
       reaches (sample b) (u => probe b u gen send rho s v)
         (carry b extra pre y) (carry b extra pre (probe b y gen send rho r t))) of
-    | recorded {b} j point xs => gen send rho r s t v extra pre replies loads =>
+    recorded {b} j point xs => gen send rho r s t v extra pre replies loads =>
       byPoint b point (z => reaches (sample b) (u => probe b u gen send rho s v)
         (carry b extra pre (recorded j z xs))
         (carry b extra pre (probe b (recorded j z xs) gen send rho r t)))
@@ -247,7 +245,6 @@ carryOne : pi (0 a : type) (1 x : sample a) (w gen : generator a)
         (p stk h test step start => start)
         (d p stk h => callerGrow b gen send rho r s v extra pre xs d j p stk h replies)
         (d p i k stk h => loadGrow b gen send rho s t v extra pre xs d j p i k stk h loads)
-  end.
 
 # This is the same iteration as the trace checker, including any
 # stationary tail in the supplied length.
@@ -262,7 +259,7 @@ carryRun : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
       (test step start => start)
       (n ih test step start =>
         carryOne a (iterate (sample a) (u => probe a u gen send rho r t) n x)
-          gen send rho r s t v extra pre replies loads test step (ih test step start)).
+          gen send rho r s t v extra pre replies loads test step (ih test step start))
 
 # Combining command increments commutes with opening a checkpoint.
 addDepths : pi (1 d : depth) (w n m : depth).
@@ -271,7 +268,7 @@ addDepths : pi (1 d : depth) (w n m : depth).
       (plusDepth (plusDepth i n) m))
     (refl depth (plusDepth n m))
     (i ih => ih (j => eq depth (tick (plusDepth i (plusDepth n m))) (tick j))
-      (refl depth (tick (plusDepth i (plusDepth n m))))) d.
+      (refl depth (tick (plusDepth i (plusDepth n m))))) d
 
 openCarry : pi (0 a : type) (1 point : checkpoint a) (w r t n m : depth).
     eq (sample a) (openWindow a point r t (plusDepth n m))
@@ -287,7 +284,7 @@ openCarry : pi (0 a : type) (1 point : checkpoint a) (w r t n m : depth).
     (d p i k s h => addDepths d n m
       (j => eq (sample a) (openWindow a (atLoad d p i k s h) r t (plusDepth n m))
         (recorded t (atLoad j p i k s h) noVisits))
-      (refl (sample a) (openWindow a (atLoad d p i k s h) r t (plusDepth n m)))).
+      (refl (sample a) (openWindow a (atLoad d p i k s h) r t (plusDepth n m))))
 
 grantZero : pi (0 a : type) (1 x : checkpoint a). eq (checkpoint a) (grant a zero x) x =
   a x => byPoint a x (v => eq (checkpoint a) (grant a zero v) v)
@@ -298,13 +295,13 @@ grantZero : pi (0 a : type) (1 x : checkpoint a). eq (checkpoint a) (grant a zer
       (refl (checkpoint a) (grant a zero (atCaller (tick n) p s h))))
     (d p i k s h => zeroExtra d
       (j => eq (checkpoint a) (grant a zero (atLoad d p i k s h)) (atLoad j p i k s h))
-      (refl (checkpoint a) (grant a zero (atLoad d p i k s h)))).
+      (refl (checkpoint a) (grant a zero (atLoad d p i k s h))))
 
 carryZero : pi (0 a : type) (w xs ys : visits a) (w j : depth) (w point : checkpoint a).
     eq (sample a) (carry a zero xs (recorded j point ys))
       (recorded j point (appendVisits a xs ys)) =
   a xs ys j point => cong (checkpoint a) (sample a)
-    (z => recorded j z (appendVisits a xs ys)) (grant a zero point) point (grantZero a point).
+    (z => recorded j z (appendVisits a xs ys)) (grant a zero point) point (grantZero a point)
 
 # The reported offset at a split is exactly what the next opening
 # will use. A new command window at a fresh request begins at zero.
@@ -328,4 +325,4 @@ carryMiddle : pi (0 a : type) (w r t m j : depth) (w point : checkpoint a) (w xs
         (appendEmpty a xs
           (ys => eq (sample a) (carry a m noVisits (recorded j point xs))
             (recorded j (grant a m point) ys))
-          (refl (sample a) (carry a m noVisits (recorded j point xs))))).
+          (refl (sample a) (carry a m noVisits (recorded j point xs)))))

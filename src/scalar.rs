@@ -695,10 +695,10 @@ mod tests {
         // head positions to one wire before its definition is visited.
         for arg in ["_", "(K*K)"] {
             let source = format!(
-                "%rule shift : X+1=Y -> next X Y.
-                      %rule fixed : square X (X*X).
-                      %rule all : next X Y -> next X Z -> square X X -> triple X Y Z.
-                      %query triple {arg} _ _."
+                "%rule shift : X+1=Y -> next X Y\n\
+                %rule fixed : square X (X*X)\n\
+                %rule all : next X Y -> next X Z -> square X X -> triple X Y Z\n\
+                %query triple {arg} _ _"
             );
             with_graph(&source, |g, pool| {
                 let mut addition = false;
@@ -832,8 +832,9 @@ mod tests {
         // Each call may choose 0 or 1 independently; both choices give 0.
         // Equating the outputs alone must preserve all four derivations.
         with_graph(
-            "%rule choose : between 0 1 X -> X*0 = Z -> pick Z. \
-                    %rule both : pick A -> pick A -> pair A. %query pair 0.",
+            "%rule choose : between 0 1 X -> X*0 = Z -> pick Z\n\
+            %rule both : pick A -> pick A -> pair A\n\
+            %query pair 0",
             |g, p| {
                 let inputs = g.choices();
                 let [a, b] = inputs[..] else {
@@ -862,7 +863,8 @@ mod tests {
         for (argument, count) in [("_", 10), ("(K*K)", 3)] {
             let source = format!(
                 "%rule split : between 0 3 S -> between 0 3 I -> S-I<4 ->
-                 I+I<9 -> S*S<10 -> pair S. %query pair {argument}."
+                  I+I<9 -> S*S<10 -> pair S\n\
+                %query pair {argument}"
             );
             with_graph(&source, |g, p| {
                 let mut rows = Vec::new();
@@ -888,7 +890,7 @@ mod tests {
     #[test]
     fn a_shared_square_still_checks_its_destination_and_width() {
         with_graph(
-            "%rule step : (X*X)+(X*X)=Y -> square X Y. %query square _ _.",
+            "%rule step : (X*X)+(X*X)=Y -> square X Y\n%query square _ _",
             |g, p| {
                 let choices = g.choices();
                 let [x, y] = choices[..] else {

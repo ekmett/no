@@ -1,31 +1,31 @@
-%use lists.
+%use lists
 
 # The element type is shared by both inputs and the result.
-append : {0 a : type} -> list a -> list a -> list a -> type.
-appNil : append {A} [] Ys Ys.
-appCons : append {A} Xs Ys Zs -o append {A} [X | Xs] Ys [X | Zs].
+append : {0 a : type} -> list a -> list a -> list a -> type
+appNil : append {A} [] Ys Ys
+appCons : append {A} Xs Ys Zs -o append {A} [X | Xs] Ys [X | Zs]
 
-concat : {0 a : type} -> list (list a) -> list a -> type.
-catNil : concat {A} [] [].
-catCons : concat {A} Xss Ys -o append {A} Xs Ys Zs -o concat {A} [Xs | Xss] Zs.
+concat : {0 a : type} -> list (list a) -> list a -> type
+catNil : concat {A} [] []
+catCons : concat {A} Xss Ys -o append {A} Xs Ys Zs -o concat {A} [Xs | Xss] Zs
 
 # One premise per entry, in list order. The callback can be a partial
 # application of any relation with the required remaining domains.
-each : {0 a : type} -> pi (0 xs : list a) (0 p : a -> type). type.
-eachNil : each {A} [] P.
-eachCons : P X -o each {A} Xs P -o each {A} [X | Xs] P.
+each : {0 a : type} -> pi (0 xs : list a) (0 p : a -> type). type
+eachNil : each {A} [] P
+eachCons : P X -o each {A} Xs P -o each {A} [X | Xs] P
 
 map : {0 a : type} -> {0 b : type} ->
-      pi (0 xs : list a) (0 p : a -> b -> type) (0 ys : list b). type.
-mapNil : map {A} {B} [] P [].
-mapCons : P X Y -o map {A} {B} Xs P Ys -o map {A} {B} [X | Xs] P [Y | Ys].
+      pi (0 xs : list a) (0 p : a -> b -> type) (0 ys : list b). type
+mapNil : map {A} {B} [] P []
+mapCons : P X Y -o map {A} {B} Xs P Ys -o map {A} {B} [X | Xs] P [Y | Ys]
 
 # A position counts from one. Count up so a supplied index bounds
 # recursion even when the caller leaves the tail open.
-elementFrom : {0 a : type} -> nat -> nat -> list a -> a -> type.
-elementHere : elementFrom {A} I I [X|Xs] X.
+elementFrom : {0 a : type} -> nat -> nat -> list a -> a -> type
+elementHere : elementFrom {A} I I [X|Xs] X
 elementNext : lt I N -o elementFrom {A} (add I 1) N Xs Y -o
-              elementFrom {A} I N [X|Xs] Y.
+              elementFrom {A} I N [X|Xs] Y
 
-element : {0 a : type} -> nat -> list a -> a -> type.
-elementOne : elementFrom {A} 1 N Xs Y -o element {A} N Xs Y.
+element : {0 a : type} -> nat -> list a -> a -> type
+elementOne : elementFrom {A} 1 N Xs Y -o element {A} N Xs Y

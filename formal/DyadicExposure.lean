@@ -146,7 +146,7 @@ theorem incomplete {d : Application} {row : α → Key} {ys : List (Observation 
 -- A partial delivery can already contain every public key. The failed
 -- tail is still necessary, and can introduce a new endpoint precision.
 #guard Id.run do
-  let some d := Application.parse "p : nat -> type = x => lt x 2. %query p _."
+  let some d := Application.parse "p : nat -> type = x => lt x 2\n%query p _"
     | return false
   let first : List (Observation Key) := [⟨some [],some [true],some [0]⟩,
     ⟨some [true],some [true,true],some [1]⟩]

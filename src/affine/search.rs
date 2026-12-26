@@ -428,10 +428,10 @@ fn family(shape: Shape, size: usize, choices: i32) -> Case {
         let b = 2 * h + 1;
         let text = format!(
             "out : int -> int -> int -> int -> type = k x y z =>
-             lt -1 k & lt k {choices} & not (ne y (sub {h} x)) &
-             lt -{b} (int_mul x y) & lt (int_mul y x) {b} &
-             ne y 0 & ne x 1 & not (ne (int_add x k) z).
-             %query all out _ _ _ _."
+              lt -1 k & lt k {choices} & not (ne y (sub {h} x)) &
+              lt -{b} (int_mul x y) & lt (int_mul y x) {b} &
+              ne y 0 & ne x 1 & not (ne (int_add x k) z)\n\
+            %query all out _ _ _ _"
         );
         let mut answers = Vec::new();
         for k in 0..choices {
@@ -457,9 +457,9 @@ fn family(shape: Shape, size: usize, choices: i32) -> Case {
     if shape == Shape::Typed {
         let text = format!(
             "out : int -> int -> int -> int -> type = k x y z =>
-            lt -1 k & lt k {choices} & lt -4 x & lt x 5 &
-            not (ne (int_add x y) 3) & not (ne (int_add y k) z).
-            %query all out _ _ _ _."
+              lt -1 k & lt k {choices} & lt -4 x & lt x 5 &
+              not (ne (int_add x y) 3) & not (ne (int_add y k) z)\n\
+            %query all out _ _ _ _"
         );
         let mut answers = Vec::new();
         for k in 0..choices {
@@ -493,7 +493,7 @@ fn family(shape: Shape, size: usize, choices: i32) -> Case {
             .collect::<Vec<_>>()
             .join(" ");
         let text = format!(
-            "%rule r : {} -> out K {vars}. %query all out {}.",
+            "%rule r : {} -> out K {vars}\n%query all out {}",
             guards.join(" -> "),
             vec!["_"; size + 1].join(" ")
         );
@@ -593,7 +593,7 @@ fn family(shape: Shape, size: usize, choices: i32) -> Case {
         .collect::<Vec<_>>()
         .join(" ");
     let text = format!(
-        "%rule r : {} -> out K {vars} Z. %query all out {}.",
+        "%rule r : {} -> out K {vars} Z\n%query all out {}",
         guards.join(" -> "),
         vec!["_"; size + 2].join(" ")
     );
@@ -675,9 +675,9 @@ fn affine_search_law() {
         }
     }
     verify(&Case {
-        text: "%rule t : between 0 3 K -> between (-2) 2 X -> Y=X+K -> Y != 0 -> out K.
-               %rule r : between 0 3 K -> between (-2) 2 X -> Y=K-X -> Y != 0 -> out K.
-               %query all out _."
+        text: "%rule t : between 0 3 K -> between (-2) 2 X -> Y=X+K -> Y != 0 -> out K\n\
+            %rule r : between 0 3 K -> between (-2) 2 X -> Y=K-X -> Y != 0 -> out K\n\
+            %query all out _"
             .into(),
         answers,
         typed: false,
@@ -722,11 +722,11 @@ fn affine_search_law() {
 fn migrating_constraints_keep_decisions_and_hidden_paths() {
     let text = "%rule first : between 0 15 K -> Y=K-X ->
           int_lt (-13) (X*Y) -> int_lt (X*Y) 15 ->
-          A=X+3 -> B=K-A -> C=B+1 -> E=C+K -> E != 4 -> out K.
+          A=X+3 -> B=K-A -> C=B+1 -> E=C+K -> E != 4 -> out K\n\
         %rule second : between 0 15 K -> Y=K-X ->
           int_lt (-13) (X*Y) -> int_lt (X*Y) 15 ->
-          A=3-X -> B=K+A -> C=B-1 -> E=K-C -> E != 4 -> out K.
-        %query all out _.";
+          A=3-X -> B=K+A -> C=B-1 -> E=K-C -> E != 4 -> out K\n\
+        %query all out _";
     let mut answers = Vec::new();
     for k in 0..16 {
         // Outside this range x*(k-x) is already below -13.
@@ -757,12 +757,12 @@ fn moving_comparisons_keep_original_decisions_and_hidden_rows() {
     // Reuse heap addresses with both link directions. Each admissible
     // private X contributes a witness even though only K is displayed.
     let text = "%rule edge : between (-4) 4 K -> between (-8) 9 X ->
-                Y=K-X -> X<=Y -> X!=Y -> out K.
-                %rule line : between (-4) 4 K -> between (-8) 9 X ->
-                Y=X+K -> Y<X -> X!=(-1) -> out K.
-                %rule cross : between (-4) 4 K -> between (-8) 9 X -> between (-5) 5 Y ->
-                A=K-X -> B=0-Y -> A<=Y -> B>=X -> out K.
-                %query all out _.";
+          Y=K-X -> X<=Y -> X!=Y -> out K\n\
+        %rule line : between (-4) 4 K -> between (-8) 9 X ->
+          Y=X+K -> Y<X -> X!=(-1) -> out K\n\
+        %rule cross : between (-4) 4 K -> between (-8) 9 X -> between (-5) 5 Y ->
+          A=K-X -> B=0-Y -> A<=Y -> B>=X -> out K\n\
+        %query all out _";
     let mut answers = Vec::new();
     for k in -4..=4 {
         for x in -8..=9 {

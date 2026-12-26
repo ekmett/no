@@ -340,9 +340,14 @@ theorem linked_step {dag source tape record}
 -- The graph of b_case {a} u <x,y>. Both w and u have ordinal zero.
 -- Even before typechecking, w must not select a branch of b_case.
 private def pick (subject : String) : Option (Option Raw × Option Raw) := do
-  let s ← header "%data a : type where w : a. x : a. y : a. %end.
-%data b : type where u : b. v : b. %end.
-%synth pick : a."
+  let s ← header "%data a : type where
+  w : a
+  x : a
+  y : a
+%data b : type where
+  u : b
+  v : b
+%synth pick : a"
   let g ← readGraph s s!"NO-LF-1
 type
 const a 0
@@ -374,7 +379,7 @@ private def pickHandlers := Raw.pair (.atom (objectKey 1)) (.atom (objectKey 2))
 -- The same registered constructor and handler with three spellings of
 -- the erased index. Only the graph reader uses the arithmetic key.
 private def indexCase (index : Raw) : Option (Option Raw × Option Raw) := do
-  let s ← header "%data count : nat -> type where z : count (add 1 1). %end. %synth read : nat."
+  let s ← header "%data count : nat -> type where\n  z : count (add 1 1)\n%synth read : nat"
   let d ← s.data[0]?
   let op := objectKey d.caseSlot
   let lhs := apps (.atom op) [.nat,index,.atom (objectKey d.first),.num 7]

@@ -1,16 +1,16 @@
-%import GridLayout.
-%open GridLayout.
-%use relations.
-%use constraints.
+%import GridLayout
+%open GridLayout
+%use relations
+%use constraints
 
 # B is the side of a box. The layout fixes the length of every group
 # to B squared. Rows give every cell its range, so the remaining groups
 # need only distinctness.
-sudoku : grid -> nat -> type.
+sudoku : grid -> nat -> type
 board : blocks B Rows Blocks -o columns Rows Cols -o
   each {row} Rows (permutation (mul B B)) -o
   each {row} Cols allDifferent -o
   each {row} Blocks allDifferent -o
-  sudoku Rows B.
+  sudoku Rows B
 
-%query sudoku _ 2.
+%query sudoku _ 2

@@ -1757,7 +1757,8 @@ mod tests {
 
     #[test]
     fn empty_intersection_keeps_its_original_pin_reason() {
-        let src="%rule r : between 0 2 I -> X=64*I -> X != 0 -> X != 64 -> X != K -> X<S -> S<201 -> p S K. %query p _ _.";
+        let src="%rule r : between 0 2 I -> X=64*I -> X != 0 -> X != 64 -> X != K -> X<S -> S<201 -> p S K\n\
+            %query p _ _";
         let mut kernel = Kernel::new(100_000);
         let mut parser = discovery::parser(src).unwrap();
         parser.run(&mut kernel, false).unwrap();
@@ -1872,7 +1873,7 @@ mod tests {
     #[test]
     fn a_failed_probe_never_scans_the_boundary() {
         // Even all 512-bit values are possible when one factor is one.
-        let text = "%rule f : A*B=S -> U*V=S -> q S. %query q _.";
+        let text = "%rule f : A*B=S -> U*V=S -> q S\n%query q _";
         let mut k = Kernel::new(100_000);
         let mut parser = discovery::parser(text).unwrap();
         parser.run(&mut k, false).unwrap();
@@ -1957,7 +1958,8 @@ mod tests {
         // These five viable inputs cross a residue wrap. Only K appears
         // in the explanation, although H is in the same component.
         let text =
-            "%rule r : between 61 65 X -> X < H -> S=X*X+K -> between 0 1 Y -> tile S X K H Y. %query tile _ _ _ _ _.";
+            "%rule r : between 61 65 X -> X < H -> S=X*X+K -> between 0 1 Y -> tile S X K H Y\n\
+            %query tile _ _ _ _ _";
         let mut kernel = Kernel::new(100_000);
         let mut parser = discovery::parser(text).unwrap();
         parser.run(&mut kernel, false).unwrap();
@@ -2030,7 +2032,7 @@ mod tests {
 
     #[test]
     fn replay_needs_only_the_assumptions_read_by_the_reason() {
-        let text = "%rule r : between 0 3 I -> I != 1 -> I < H -> S=K+3*I -> tile S K H. %query tile _ _ _.";
+        let text = "%rule r : between 0 3 I -> I != 1 -> I < H -> S=K+3*I -> tile S K H\n%query tile _ _ _";
         let mut kernel = Kernel::new(100_000);
         let mut parser = discovery::parser(text).unwrap();
         parser.run(&mut kernel, false).unwrap();
@@ -2078,7 +2080,8 @@ mod tests {
     fn projections_keep_every_witness_under_translation_and_reflection() {
         for stride in [1, 3, 5, 8, 65] {
             for op in ["+", "-"] {
-                let text = format!("%rule split : between 0 3 I -> I != 1 -> between 0 2 J -> S=13+{stride}*I{op}J -> r S I J. %query r _ _ _.");
+                let text = format!("%rule split : between 0 3 I -> I != 1 -> between 0 2 J -> S=13+{stride}*I{op}J -> r S I J\n\
+                    %query r _ _ _");
                 let mut k = Kernel::new(100_000);
                 let mut parser = discovery::parser(&text).unwrap();
                 parser.run(&mut k, false).unwrap();

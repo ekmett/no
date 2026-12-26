@@ -1,33 +1,33 @@
 # Check this proof and its imports with no --steps 5500000 examples/SessionLaw.no.
-%import Caller.
-%import resumption.
-%import Pulse.
-%import ProbeTrace.
-%import ProbeCost.
-%import ProbeWindow.
-%import ProbeTotal.
-%import ProbeGrow.
-%import ProbePartition.
-%import CursorCode.
-%import CursorWindow.
-%import CursorLift.
-%import CursorSchedule.
-%import SessionStep.
-%open Caller.
-%open resumption.
-%open Pulse.
-%open ProbeTrace.
-%open ProbeCost.
-%open ProbeWindow.
-%open ProbeTotal.
-%open ProbeGrow.
-%open ProbePartition.
-%open CursorCode.
-%open CursorWindow.
-%open CursorLift.
-%open CursorSchedule.
-%open SessionStep.
-%use foundation.
+%import Caller
+%import resumption
+%import Pulse
+%import ProbeTrace
+%import ProbeCost
+%import ProbeWindow
+%import ProbeTotal
+%import ProbeGrow
+%import ProbePartition
+%import CursorCode
+%import CursorWindow
+%import CursorLift
+%import CursorSchedule
+%import SessionStep
+%open Caller
+%open resumption
+%open Pulse
+%open ProbeTrace
+%open ProbeCost
+%open ProbeWindow
+%open ProbeTotal
+%open ProbeGrow
+%open ProbePartition
+%open CursorCode
+%open CursorWindow
+%open CursorLift
+%open CursorSchedule
+%open SessionStep
+%use foundation
 
 # The invariant is a fresh execution from the original checkpoint.
 # Every callback, the first unread offset and the entire machine state
@@ -36,7 +36,7 @@ current : pi (0 a : type). generator a -> pulses -> env -> checkpoint a ->
     depth -> depth -> depth -> cursor a -> visits a -> depth -> type =
   a gen send rho initial r t d prior past i =>
     traceAt a gen send rho zero r zero t (fromZero r) (fromZero t) d
-      initial past i (materialize a prior).
+      initial past i (materialize a prior)
 startCurrent : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
     (w q : a) (w tree : expr) (w suffix : code) (w u : state).
     current a gen send rho (origin a gen send rho q tree suffix u) zero zero zero
@@ -49,7 +49,7 @@ startCurrent : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : 
       (origin a gen send rho q tree suffix u) noVisits zero x)
     <zeroWindow a (origin a gen send rho q tree suffix u),
      <atZero a gen send rho (origin a gen send rho q tree suffix u),
-      zeroWindow a (origin a gen send rho q tree suffix u)>>.
+      zeroWindow a (origin a gen send rho q tree suffix u)>>
 
 # An attained fixed point remains the answer at any larger iteration
 # count. This is what lets the executable driver choose its own bound.
@@ -58,7 +58,7 @@ runTo : pi (0 b : type) (w f : b -o b) (w x y : b) (w n m : depth).
     eq b (iterate b f m x) y =
   b f x y n m bound hit fixed => intervalEnd n m bound
     (v => eq b (iterate b f v x) y)
-    (stationary b f x y n hit fixed (leftover n m bound)).
+    (stationary b f x y n hit fixed (leftover n m bound))
 
 # At unchanged limits even the borrowed continuation stays identical.
 # No poll or successful fetch is repeated.
@@ -82,7 +82,7 @@ unchanged : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env
             (windowCost a (materialize a prior) gen r r t t zero)
             (fromZero (windowCost a (materialize a prior) gen r r t t zero))
             (snd (seal a gen send rho r t prior i noVisits (snd (snd history))))
-            (fst (seal a gen send rho r t prior i noVisits (snd (snd history))))))).
+            (fst (seal a gen send rho r t prior i noVisits (snd (snd history)))))))
 
 # A successful window appends just its own calls to the earlier history.
 # The new absolute command limit is recovered from the difference, even
@@ -103,7 +103,7 @@ nextCurrent : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : e
           d (distance d e) initial (materialize a prior) (materialize a next)
           past xs i j history
           (cursorWindow a gen send rho r s t v replies loads (distance d e)
-            prior xs j next trace))).
+            prior xs j next trace)))
 
 # Either a strict decrease retains all machine state, or all limits
 # have grown and the exact local receipt restores the fresh-run invariant.
@@ -118,7 +118,7 @@ advanceResult : pi (0 a : type). generator a -> pulses -> env -> checkpoint a ->
       eq (outcome a) result (accepted s v e (logged j next xs)) ->
       cursorTrace a gen send rho r s t v replies loads (distance d e) prior xs j next ->
       current a gen send rho initial s v e next (appendVisits a past xs) j -> test) ->
-    test.
+    test
 
 acceptResult : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
     (w initial : checkpoint a) (w r s t v d e : depth)
@@ -141,7 +141,7 @@ acceptResult : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : 
           bound (fst trace) (fst (snd trace))))
       trace
       (nextCurrent a gen send rho initial r s t v d e prior next past xs i j
-        replies loads commands history trace).
+        replies loads commands history trace)
 
 # This single step can be iterated for arbitrary requests. Neither an
 # order witness nor an expected callback or cursor is an input.
@@ -165,7 +165,7 @@ advanceCurrent : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho 
                 prior xs j point trace))
               bound test deny commit))
       (lowered test deny commit =>
-        deny lowered (refl (outcome a) (rejected r t d (logged i prior noVisits)))).
+        deny lowered (refl (outcome a) (rejected r t d (logged i prior noVisits))))
 
 # A witnessed decrease forces rejection even without the invariant.
 # Track both comparisons so the induction also covers a zero request.
@@ -175,14 +175,14 @@ strict : pi (0 x y : depth). budget x y -o
   x y b => budget_ind (i j p => eq change lower (compareLimit (tick j) i) &
       eq change (whenOpen change i <compareLimit j zero, lower>) (compareLimit j (previous i))) b
     <j => <refl change lower, refl change (compareLimit j zero)>,
-     i j p ih => <fst ih, fst ih>>.
+     i j p ih => <fst ih, fst ih>>
 lowerRight : pi (1 x : change) (0 y : change).
     eq change lower y -o eq change lower (both x y) =
   x y h => h (v => eq change lower (both x v))
     (case x return (u => eq change lower (both u lower)) of
-       | growing => refl change lower
-       | lower => refl change lower
-     end).
+       growing => refl change lower
+       lower => refl change lower)
+
 lowerLimits : pi (w r s t v d e : depth). decrease r s t v d e -o
     eq change lower (limits r s t v d e) =
   r s t v d e fail => cases fail
@@ -193,7 +193,7 @@ lowerLimits : pi (w r s t v d e : depth). decrease r s t v d e -o
        (cases other
           (h => snd (strict (tick v) t h)
             (x => eq change lower (both x (compareLimit d e))) (refl change lower))
-          (h => lowerRight (compareLimit t v) (compareLimit d e) (snd (strict (tick e) d h))))).
+          (h => lowerRight (compareLimit t v) (compareLimit d e) (snd (strict (tick e) d h)))))
 rejects : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
     (w r s t v d e i : depth) (w prior : cursor a).
     decrease r s t v d e -o
@@ -202,4 +202,4 @@ rejects : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
   a gen send rho r s t v d e i prior fail => lowerLimits r s t v d e fail
     (c => eq (outcome a) (attempt a gen send rho r s t v d e i prior c)
       (rejected r t d (logged i prior noVisits)))
-    (refl (outcome a) (rejected r t d (logged i prior noVisits))).
+    (refl (outcome a) (rejected r t d (logged i prior noVisits)))

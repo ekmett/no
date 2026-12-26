@@ -1,59 +1,59 @@
-alpha : type.
-beta : type.
-gamma : type.
+alpha : type
+beta : type
+gamma : type
 
-select : alpha & beta -o alpha = x => fst x.
-%contra reject = select.
-%check reject : not alpha -o not alpha + not beta.
+select : alpha & beta -o alpha = x => fst x
+%contra reject = select
+%check reject : not alpha -o not alpha + not beta
 
-choose : alpha -o alpha + beta = x => inl x.
-%contra project = choose.
-%check project : not alpha & not beta -o not alpha.
+choose : alpha -o alpha + beta = x => inl x
+%contra project = choose
+%check project : not alpha & not beta -o not alpha
 
-swap : alpha & beta -o beta & alpha = x => <snd x, fst x>.
-%contra swapBack = swap.
-%check swapBack : (not beta + not alpha) -o (not alpha + not beta).
+swap : alpha & beta -o beta & alpha = x => <snd x, fst x>
+%contra swapBack = swap
+%check swapBack : (not beta + not alpha) -o (not alpha + not beta)
 
-merge : alpha + alpha -o alpha = x => cases x (a => a) (b => b).
-%contra duplicate = merge.
-%check duplicate : not alpha -o not alpha & not alpha.
+merge : alpha + alpha -o alpha = x => cases x (a => a) (b => b)
+%contra duplicate = merge
+%check duplicate : not alpha -o not alpha & not alpha
 
-nested : alpha & (beta & gamma) -o gamma = x => snd (snd x).
-%contra rejectC = nested.
-%check rejectC : not gamma -o not (alpha & (beta & gamma)).
+nested : alpha & (beta & gamma) -o gamma = x => snd (snd x)
+%contra rejectC = nested
+%check rejectC : not gamma -o not (alpha & (beta & gamma))
 
-fixed : alpha.
-evaluate : (alpha -o beta) -o beta = f => f fixed.
-%contra counterexample = evaluate.
-%check counterexample : not beta -o not (alpha -o beta).
+fixed : alpha
+evaluate : (alpha -o beta) -o beta = f => f fixed
+%contra counterexample = evaluate
+%check counterexample : not beta -o not (alpha -o beta)
 
 # Supplied maps must give the same contradiction under cut.
-first : alpha & alpha -o alpha = x => fst x.
-%contra handmade = first by n => inl n.
+first : alpha & alpha -o alpha = x => fst x
+%contra handmade = first by n => inl n
 
 # Transposition reverses itself on these structural terms.
-%contra back = swapBack.
-%check back : alpha & beta -o beta & alpha.
+%contra back = swapBack
+%check back : alpha & beta -o beta & alpha
 
 # Evaluate a table at an erased index chosen from the table itself.
-at : nat -> type.
-table : type = pi (0 i : nat). at i.
+at : nat -> type
+table : type = pi (0 i : nat). at i
 lookup : pi (0 chooseAt : table -> nat) (1 t : table). at (chooseAt t) =
-  chooseAt t => t (chooseAt t).
-%contra challenge = lookup.
+  chooseAt t => t (chooseAt t)
+%contra challenge = lookup
 %check challenge : pi (0 chooseAt : table -> nat) (0 t : table).
-  not (at (chooseAt t)) -o not table.
+  not (at (chooseAt t)) -o not table
 
 # Choose a table linearly and read its index at grade zero.
-tables : type = (table & table) & nat.
+tables : type = (table & table) & nat
 pick : pi (1 t : tables). at (snd t) =
-  t => snd (fst t) (snd t).
-%contra rejectPick = pick.
-%check rejectPick : pi (0 t : tables). not (at (snd t)) -o not tables.
+  t => snd (fst t) (snd t)
+%contra rejectPick = pick
+%check rejectPick : pi (0 t : tables). not (at (snd t)) -o not tables
 
 # Shared parameters keep their grades, even inside an additive choice.
 both : {0 a : type} -> pi (w i : nat). (nat -o a) -o a & a =
-  a i f => <f i, f i>.
-%contra challengeBoth = both.
+  a i f => <f i, f i>
+%contra challengeBoth = both
 %check challengeBoth : {0 a : type} -> pi (w i : nat).
-  not (a & a) -o not (nat -o a).
+  not (a & a) -o not (nat -o a)

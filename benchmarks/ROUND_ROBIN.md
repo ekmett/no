@@ -51,9 +51,8 @@ seasons from disjoint perfect matchings and checks the bookings independently.
 The checked premise `each Teams (permutation N)` applies the same
 round constraint to every team. The type of `Teams` and the partially
 applied predicate determine the element type `list nat`.
-Revision `372afea` used a local `eachTeam` traversal. To compare with
-a binary predating `%use relations.`, use the driver and example from
-that revision for both binaries and check the input hashes.
+Revision `372afea` used a local `eachTeam` traversal. For paired runs
+with this driver, both binaries must support layout and `%use relations`.
 
 ## Opt-in workloads
 
@@ -122,13 +121,13 @@ Replace the final query in [the six-team example](../examples/round-robin.no)
 with these declarations and query.
 
 ```no
-venue : fixtures -> type.
-room : atMost 2 [AB,CD,EF] -o venue [[AB|As],Bs,[CD|Cs],Ds,[EF]].
+venue : fixtures -> type
+room : atMost 2 [AB,CD,EF] -o venue [[AB|As],Bs,[CD|Cs],Ds,[EF]]
 
-hosted : fixtures -> type.
-host : calendar 5 Games -o venue Games -o hosted Games.
+hosted : fixtures -> type
+host : calendar 5 Games -o venue Games -o hosted Games
 
-%query hosted [[1,_,_,_,_],[_,_,_,_],[_,_,_],[_,_],[_]].
+%query hosted [[1,_,_,_,_],[_,_,_,_],[_,_,_],[_,_],[_]]
 ```
 
 The list pattern picks dates directly from the calendar. No pitch names
@@ -150,7 +149,7 @@ python3 benchmarks/solve.py --case venue12 --case overload12 --case conflict12
 ```
 
 For paired timings, both builds must supply `atMost` through
-`%use constraints.` The validator counts designated games by round
+`%use constraints`. The validator counts designated games by round
 in addition to checking the calendar. The round-robin test verifies
 the `venue12` proof graph with `no-check`. A budget limit leaves the
 result open and appears as a [limited row](README.md#scaling-across-limits).

@@ -1,27 +1,26 @@
 # Check this proof and its imports with no --steps 1800000 examples/CursorCount.no.
-%import Caller.
-%import CursorCode.
-%import SharedCount.
-%import ProgramCounter.
-%import CountBits.
-%open Caller.
-%open CursorCode.
-%open SharedCount.
-%open ProgramCounter.
-%open CountBits.
-%use foundation.
+%import Caller
+%import CursorCode
+%import SharedCount
+%import ProgramCounter
+%import CountBits
+%open Caller
+%open CursorCode
+%open SharedCount
+%open ProgramCounter
+%open CountBits
+%use foundation
 
 # Each pending operation follows the held load. The last block is
 # the untouched suffix, which may be empty or supplied by the caller.
 %data pathCount : path -> bits -> type where
   atSlice : pi (0 c : code) (0 b : bits).
-    sized c b -o pathCount (stored c) b.
+    sized c b -o pathCount (stored c) b
   atOperand : {w x : expr} -> {w k : path} -> {w a b : bits} -> {0 p : depth} ->
     labeled x a p -o pathCount k b -o
-    pathCount (pendingExpr x k) (plusBits a off b).
+    pathCount (pendingExpr x k) (plusBits a off b)
   atAdd : {w k : path} -> {w b : bits} ->
-    pathCount k b -o pathCount (addLater k) (withCarry on b).
-%end.
+    pathCount k b -o pathCount (addLater k) (withCarry on b)
 
 remainingSize : pi (0 k : path) (0 b : bits).
     pathCount k b -o sized (flatten k) b =
@@ -33,4 +32,4 @@ remainingSize : pi (0 k : path) (0 b : bits).
      t n tail ih => sym depth (valueOf (withCarry on n)) (tick (valueOf n)) (withCarryOK on n)
        (v => eq depth (extent (add_op (flatten t))) v)
        (ih (v => eq depth (extent (add_op (flatten t))) (tick v))
-         (countNext (flatten t) zero))>>.
+         (countNext (flatten t) zero))>>

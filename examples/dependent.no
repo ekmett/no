@@ -1,7 +1,7 @@
 # The result determines the index. The live n is spent once, even
 # though its level occurs in both later premise types and in the goal.
-pred_p : nat -> type.
-pred_q : nat -> type.
-pred_r : nat -> type.
-build : pi (1 n : nat). pred_p n -o pred_q n -o pred_r n.
-%synth intro : pi (1 n : nat) (1 p : pred_p n) (1 q : pred_q n). pred_r n.
+pred_p : nat -> type
+pred_q : nat -> type
+pred_r : nat -> type
+build : pi (1 n : nat). pred_p n -o pred_q n -o pred_r n
+%synth intro : pi (1 n : nat) (1 p : pred_p n) (1 q : pred_q n). pred_r n

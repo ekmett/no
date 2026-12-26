@@ -121,7 +121,7 @@ def declaration (source : String) (allowAll : Bool := false) : Option Declaratio
     rest := tail
     let "&" :: more := tail | break
     rest := more
-  let "." :: "%query" :: goal := rest | failure
+  let ";" :: "%query" :: goal := rest | failure
   let rel :: tail := if allowAll && goal.head? == some "all" then goal.drop 1 else goal | failure
   guard (name == rel && (allowAll || rel != "all"))
   return ⟨name,nat,atoms,tail⟩

@@ -132,12 +132,12 @@ def parse (src : String) : Option (String × Source.Query × Record.Slots × Lis
   let vars := rest.take arity
   guard (vars.all identifier && vars.length = arity)
   let "=>" :: body := rest.drop arity | failure
-  let (ty,"." :: "%query" :: relation :: args) ← formula (positions vars) (body.length*3+4) body | failure
+  let (ty,";" :: "%query" :: relation :: args) ← formula (positions vars) (body.length*3+4) body | failure
   guard (relation ≠ "all" ∧ name = relation)
   if args.contains "(" then
     let (params,slots,hidden) ← computed arity args
     return (name,⟨ty,params⟩,slots,hidden)
-  guard (args.length = arity+1 ∧ args.getLast? = some ".")
+  guard (args.length = arity+1 ∧ args.getLast? = some ";")
   let (params,slots) ← inputs (args.take arity)
   return (name,⟨ty,params⟩,slots,[])
 
@@ -211,9 +211,9 @@ def readback (d : Problem) (values : List Nat) : Option (List Nat × List Nat) :
   return (answer.val,d.hidden.map (Record.values cells))
 
 def render (name : String) (answer hidden : List Nat) : String :=
-  let claim := "%check decide : (" ++ String.intercalate " " (name::answer.map toString) ++ ")."
+  let claim := "%check decide : (" ++ String.intercalate " " (name::answer.map toString) ++ ")"
   if hidden.isEmpty then claim
-  else claim ++ "\n%inputs " ++ String.intercalate " " (hidden.map toString) ++ "."
+  else claim ++ "\n%inputs " ++ String.intercalate " " (hidden.map toString)
 
 def validate (src planText record : String) : Option String := do
   let d ← problem src planText record

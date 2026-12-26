@@ -235,8 +235,8 @@ theorem computed_order {s : Sampler n} {d allow rows p}
 -- on each lane and reject zero even though it has a mathematical row.
 #guard Id.run do
   let read := fun op => SignedText.Application.parse (
-    s!"p : int -> int -> type = x y => not (lt x 0) & lt x 5 & not (ne y ({op} x 1)). " ++
-    s!"%query p (int_mul X X) ({op} (int_mul X X) 1).")
+    s!"p : int -> int -> type = x y => not (lt x 0) & lt x 5 & not (ne y ({op} x 1))\n" ++
+    s!"%query p (int_mul X X) ({op} (int_mul X X) 1)")
   let some left := read "sub" | return false
   let some right := read "int_add" | return false
   let some ls := AnswerSupport.computed left | return false

@@ -413,10 +413,10 @@ fn zero_after_exact_division() {
     ] {
         let source = format!(
             "p : int -> int -> int -> type = x z w =>
-             lt (int_mul (int_add x x) (int_add x 2)) 30 &
-             not (ne (int_mul z (int_add x 1)) (int_add (int_mul x x) 1)) &
-             not (ne (int_mul w (sub x 1)) {rhs}).
-             %query all p _ _ _."
+              lt (int_mul (int_add x x) (int_add x 2)) 30 &
+              not (ne (int_mul z (int_add x 1)) (int_add (int_mul x x) 1)) &
+              not (ne (int_mul w (sub x 1)) {rhs})\n\
+            %query all p _ _ _"
         );
         let mut k = Kernel::new(1_000_000);
         let mut parser = discovery::parser(&source).unwrap();

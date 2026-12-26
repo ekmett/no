@@ -9,5 +9,5 @@ overlap : nat -> nat -> nat -> nat -> nat -> nat -> nat -> type =
     not (lt w 0) & not (lt 3 w) &
     not (ne (add v w) 3) &
     not (ne (add (mul 8 i) u) s) &
-    not (ne (add (add (mul 8 j) w) k) s).
-%query overlap 3 _ _ _ _ _ _.
+    not (ne (add (add (mul 8 j) w) k) s)
+%query overlap 3 _ _ _ _ _ _

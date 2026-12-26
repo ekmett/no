@@ -291,10 +291,12 @@ mod tests {
         // keeps its original repeated ports through two clause choices,
         // a rejecting guard and, on surviving branches, a value choice.
         let mut parser = discovery::parser(
-            "%rule a : bit 0 0 0 0. %rule b : bit 1 1 1 1.
-             %rule step : F X X X X -> F Y Y Y Y -> between 1 2 Z ->
-               X != Y -> pick F (ports X Y Z X Y Z).
-             %rule outer : pick bit T -> out T. %query all out _.",
+            "%rule a : bit 0 0 0 0\n\
+            %rule b : bit 1 1 1 1\n\
+            %rule step : F X X X X -> F Y Y Y Y -> between 1 2 Z ->
+              X != Y -> pick F (ports X Y Z X Y Z)\n\
+            %rule outer : pick bit T -> out T\n\
+            %query all out _",
         )
         .unwrap();
         let mut kernel = Kernel::new(1_000_000);

@@ -382,7 +382,7 @@ theorem next {p : Projection} {seen rest key} (nd : p.keys.Nodup)
 -- Only key 0 has no witness. The other keys have one, two and three.
 #guard Id.run do
   let some q := SignedText.parse
-    "p : nat -> nat -> type = x h => lt x 4 & lt h 3 & lt h x. %query p _ _."
+    "p : nat -> nat -> type = x h => lt x 4 & lt h 3 & lt h x\n%query p _ _"
     | return false
   let some p := visible q [true,false] | return false
   let ts := [1,1,0,0]

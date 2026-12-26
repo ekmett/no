@@ -1,47 +1,47 @@
-%use relations.
+%use relations
 
 # Starting at I, reach N by moving one element per step from the
 # input to the prefix. The last list is the unconsumed suffix.
-takeFrom : {0 a : type} -> nat -> nat -> list a -> list a -> list a -> type.
-takeEnd : takeFrom {A} N N Xs [] Xs.
+takeFrom : {0 a : type} -> nat -> nat -> list a -> list a -> list a -> type
+takeEnd : takeFrom {A} N N Xs [] Xs
 takeNext : lt I N -o takeFrom {A} (add I 1) N Xs Ys R -o
-  takeFrom {A} I N [X|Xs] [X|Ys] R.
+  takeFrom {A} I N [X|Xs] [X|Ys] R
 
 # groups {A} 0 N W Xs Parts partitions Xs into N lists of width W.
 # Counting up bounds construction even when Xs is initially unknown.
-groups : {0 a : type} -> nat -> nat -> nat -> list a -> list (list a) -> type.
-groupsEnd : groups {A} N N W [] [].
+groups : {0 a : type} -> nat -> nat -> nat -> list a -> list (list a) -> type
+groupsEnd : groups {A} N N W [] []
 groupsNext : lt I N -o takeFrom {A} 0 W Xs Part R -o
-  groups {A} (add I 1) N W R Parts -o groups {A} I N W Xs [Part|Parts].
+  groups {A} (add I 1) N W R Parts -o groups {A} I N W Xs [Part|Parts]
 
 # A transpose stops only when every row is empty. Each step
 # requires a nonempty column and removes one cell from every row.
-emptyRow : {0 a : type} -> list a -> type.
-emptyI : emptyRow {A} [].
-peel : {0 a : type} -> list (list a) -> list a -> list (list a) -> type.
-peelNil : peel {A} [] [] [].
+emptyRow : {0 a : type} -> list a -> type
+emptyI : emptyRow {A} []
+peel : {0 a : type} -> list (list a) -> list a -> list (list a) -> type
+peelNil : peel {A} [] [] []
 peelCons : peel {A} Rs Hs Ts -o
-  peel {A} [[X | Xs] | Rs] [X | Hs] [Xs | Ts].
+  peel {A} [[X | Xs] | Rs] [X | Hs] [Xs | Ts]
 
-transpose : {0 a : type} -> list (list a) -> list (list a) -> type.
-colsNil : each {list A} Rows (emptyRow {A}) -o transpose {A} Rows [].
+transpose : {0 a : type} -> list (list a) -> list (list a) -> type
+colsNil : each {list A} Rows (emptyRow {A}) -o transpose {A} Rows []
 colsCons : peel {A} Rows [X | Xs] Rest -o
-  transpose {A} Rest Cols -o transpose {A} Rows [[X | Xs] | Cols].
+  transpose {A} Rest Cols -o transpose {A} Rows [[X | Xs] | Cols]
 
-row = list nat.
-grid = list row.
-columns : grid -> grid -> type.
-columnView : transpose {nat} Rows Cols -o columns Rows Cols.
+row = list nat
+grid = list row
+columns : grid -> grid -> type
+columnView : transpose {nat} Rows Cols -o columns Rows Cols
 
 # Split each row into B chunks of B cells, transpose those
 # chunks within a band and flatten each group into a single box.
-band : nat -> grid -> grid -> type.
+band : nat -> grid -> grid -> type
 bandI : map {row} {grid} Rows (groups {nat} 0 B B) Chunks -o
   transpose {row} Chunks Groups -o
-  map {grid} {row} Groups (concat {nat}) Out -o band B Rows Out.
+  map {grid} {row} Groups (concat {nat}) Out -o band B Rows Out
 
 # Both dimensions are B squared. Bands and boxes stay in row order.
-blocks : nat -> grid -> grid -> type.
+blocks : nat -> grid -> grid -> type
 blocksI : lt 0 B -o groups {row} 0 B B Rows Bands -o
   map {grid} {grid} Bands (band B) Groups -o concat {row} Groups Out -o
-  blocks B Rows Out.
+  blocks B Rows Out

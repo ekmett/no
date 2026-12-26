@@ -155,7 +155,7 @@ mod tests {
     use super::{Field, Plan};
     use crate::field::ZERO;
 
-    // examples/pythagoras.no with %query triple _ _ _. and --air 16.
+    // examples/pythagoras.no with `%query triple _ _ _` and `--air 16`.
     const TRIANGLE: &str =
         "NO-NAT-1 16\nv\nv\nv\nk 1\nk 24\nle 3 0\nle 0 4\nle 3 1\nle 1 4\nlt 0 1\n\
         v\nmul 2 2 5\nv\nmul 0 0 6\nv\nmul 1 1 7\nv\nadd 6 7 8\neq 8 5\n";

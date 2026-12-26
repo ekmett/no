@@ -191,7 +191,7 @@ theorem published {traces : List (Bits × List Request × Option α)} {xs}
   let some b := receive ([true,false],[right],some [(1:Int)]) | return false
   let some s := FrontierCut.Watch.root.commit a.observation | return false
   let some t := s.commit b.observation | return false
-  let some d := SignedText.Application.parse "p : nat -> type = x => lt x 2. %query p _." true
+  let some d := SignedText.Application.parse "p : nat -> type = x => lt x 2\n%query p _" true
     | return false
   return (replay [] [left]).isNone && (replay [true] [left]).isNone &&
     (replay [false] [⟨2^30+1,[],0⟩]).isNone && !s.persistent.live.isEmpty &&

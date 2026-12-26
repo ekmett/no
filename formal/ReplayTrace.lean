@@ -320,7 +320,7 @@ theorem first_rank {n as s rs cap} {r : Reader}
 -- paid tick in the key phase and both sides of the strict boundary.
 #guard Id.run do
   let some q := SignedText.parse (
-    "p : int -> int -> int -> type = x y h => lt -5 x & lt x 5 & lt h 6. %query p X X _.")
+    "p : int -> int -> int -> type = x y h => lt -5 x & lt x 5 & lt h 6\n%query p X X _")
     | return false
   let src : Input := ⟨q,[true,true,false],fun _ => true⟩
   let x : Ref := ⟨1,0⟩

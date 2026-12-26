@@ -460,25 +460,25 @@ private def probe (src : String) : Option (Bool × Bool) := do
   return (dataOnly h,blocked h (normal goal))
 
 private def loopBlock := "%data chain : nat -> type where
-  more : pi (0 n : nat). chain n -o chain (add n 1). %end. "
+  more : pi (0 n : nat). chain n -o chain (add n 1)\n"
 private def seededBlock := "%data chain : nat -> type where
-  start : chain 0. more : pi (0 n : nat). chain n -o chain (add n 1). %end. "
-private def boxBlock := "%data box : type -> type where wrap : pi (0 a : type). a -o box a. %end. "
+  start : chain 0\n  more : pi (0 n : nat). chain n -o chain (add n 1)\n"
+private def boxBlock := "%data box : type -> type where\n  wrap : pi (0 a : type). a -o box a\n"
 
-#guard probe (loopBlock ++ "%synth use : chain 3.") == some (true,true)
-#guard probe (loopBlock ++ boxBlock ++ "%synth use : chain 3.") == some (true,true)
-#guard probe (seededBlock ++ "%synth use : chain 3.") == some (true,false)
-#guard probe (loopBlock ++ "assume : chain 3. %synth use : chain 3.") == some (false,true)
+#guard probe (loopBlock ++ "%synth use : chain 3") == some (true,true)
+#guard probe (loopBlock ++ boxBlock ++ "%synth use : chain 3") == some (true,true)
+#guard probe (seededBlock ++ "%synth use : chain 3") == some (true,false)
+#guard probe (loopBlock ++ "assume : chain 3\n%synth use : chain 3") == some (false,true)
 #guard probe (seededBlock ++ boxBlock ++ "%data good : nat -> type where
-  hide : box (chain 0) -o good 0. %end. %synth use : good 0.") == some (true,false)
+  hide : box (chain 0) -o good 0\n%synth use : good 0") == some (true,false)
 #guard probe (boxBlock ++ "%data bad : nat -> type where
-  hide : box (bad 0) -o bad 0. %end. %synth use : bad 0.") == none
+  hide : box (bad 0) -o bad 0\n%synth use : bad 0") == none
 
-#guard probe "%data loop : type where roll : loop -o loop. %end. %synth use : loop." ==
+#guard probe "%data loop : type where\n  roll : loop -o loop\n%synth use : loop" ==
   some (true,true)
 #guard probe "%data path : nat -> nat -> type where
-  next : pi (0 i j : nat). path i j -o path j (add i j). %end.
-  %synth use : path 0 1." == some (true,true)
+  next : pi (0 i j : nat). path i j -o path j (add i j)
+%synth use : path 0 1" == some (true,true)
 
 #print axioms Realizes.eliminator
 #print axioms Realizes.projected

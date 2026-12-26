@@ -66,11 +66,11 @@ with tempfile.TemporaryDirectory() as tmp:
     # Evaluate each reported disagreement independently in the LF kernel.
     (Path(tmp) / "Modal.no").write_text((examples / "Modal.no").read_text())
     offers = (examples / "adjunction.no").read_text() + """
-        oneCorner : parBy reader nat reader nat =
-          <y x => mul 0 (mul x y), x y => mul x y>.
-        curved : (nat -> nat -> nat) & (nat -> nat -> nat) =
-          <y x => mul (mul x x) y, x y => mul x y>.
-    """
+oneCorner : parBy reader nat reader nat =
+  <y x => mul 0 (mul x y), x y => mul x y>
+curved : (nat -> nat -> nat) & (nat -> nat -> nat) =
+  <y x => mul (mul x x) y, x y => mul x y>
+"""
     source.write_text(offers)
 
     def offer(name):
@@ -85,9 +85,9 @@ with tempfile.TemporaryDirectory() as tmp:
         x, y, left, right = witness.groups()
         assert left != right
         source.write_text(offers + f"""
-            %norm eval {x} (fst {name} {y}) : nat.
-            %norm eval {y} (snd {name} {x}) : nat.
-        """)
+%norm eval {x} (fst {name} {y}) : nat
+%norm eval {y} (snd {name} {x}) : nat
+""")
         output = subprocess.check_output([no, source], text=True, timeout=10)
         assert output.splitlines()[-2:] == [f"ok %norm = {left}", f"ok %norm = {right}"]
     # x*x*y and x*y agree on all four corners. The unrestricted input
@@ -99,22 +99,22 @@ with tempfile.TemporaryDirectory() as tmp:
     # The open expressions of mixed agree pointwise, though LF conversion
     # alone cannot commute operations at neutral inputs.
     source.write_text(offers + """
-        byConversion : fieldsAgree nat reader nat reader nat eval eval mixed =
-          x y => refl nat (add (mul (add x 2) (add y 5)) 7).
-    """)
+byConversion : fieldsAgree nat reader nat reader nat eval eval mixed =
+  x y => refl nat (add (mul (add x 2) (add y 5)) 7)
+""")
     failed = subprocess.run([no, source], text=True, capture_output=True, timeout=10)
     assert failed.returncode == 2 and "type mismatch" in failed.stderr
     print("Chu reader offers: semantic agreement, evaluated counterexamples and grade checks")
 
     # The explicit checker sees the projection, not the %apply declaration.
-    source.write_text("offer : type = nat & (nat -o nat). %apply offer = snd. "
-                      "use : offer -o nat = i => i 7.")
+    source.write_text("offer : type = nat & (nat -o nat)\n%apply offer = snd\n"
+                      "use : offer -o nat = i => i 7")
     chosen = export("use",source)
     mutate(chosen, "snd ", "fst ")
     # Pass an offer to an arrow consumer with no application at that site.
     # The projected argument must also be present in the evidence graph.
-    source.write_text("offer : type = nat & (nat -o nat). %apply offer = snd. "
-                      "go : (nat -o nat) -o nat = f => f 5. use : offer -o nat = i => go i.")
+    source.write_text("offer : type = nat & (nat -o nat)\n%apply offer = snd\n"
+                      "go : (nat -o nat) -o nat = f => f 5\nuse : offer -o nat = i => go i")
     passed = export("use",source)
     assert passed.count("snd ")==1
     mutate(passed, "snd ", "fst ")
@@ -133,21 +133,21 @@ with tempfile.TemporaryDirectory() as tmp:
     core(stock["apply"]+stock["apply"],False)
     # Use a shared raw node beneath two scopes. The live reads are
     # independent even when both point at the same syntax node.
-    source.write_text("both : nat -o nat & nat = x => <x,x>.")
+    source.write_text("both : nat -o nat & nat = x => <x,x>")
     export("both",source)
     core("NO-CORE-1\nnat\nwith 0 0\npi 1 0 1\nvar 0\npair 3 3\nlam 4\ncheck 2 5\n",True)
     core("NO-CORE-1\nnat\nwith 0 0\npi 1 0 1\nvar 0\nnum 1\npair 3 4\nlam 5\ncheck 2 6\n",False)
-    source.write_text("drop : nat -> nat = x => 0. once : nat -> nat = x => x.")
+    source.write_text("drop : nat -> nat = x => 0\nonce : nat -> nat = x => x")
     mutate(export("drop",source),"pi w ","pi 1 ")
     mutate(export("once",source),"pi w ","pi 0 ")
-    source.write_text("hidden : not (pi (0 a : type). not nat) = counter nat 7. "
-                      "get : nat = unpack hidden (a n => n).")
+    source.write_text("hidden : not (pi (0 a : type). not nat) = counter nat 7\n"
+                      "get : nat = unpack hidden (a n => n)")
     export("hidden",source)
     export("get",source)
-    source.write_text("fine : lt 1 2 & ne 3 4 = decide.")
+    source.write_text("fine : lt 1 2 & ne 3 4 = decide")
     mutate(export("fine",source),"num 2","num 1")
-    source.write_text("id : pi (0 a : type). a -o a = a x => x. "
-                      "under : pi (1 x : nat) (0 a : type). nat = x a => id nat x.")
+    source.write_text("id : pi (0 a : type). a -o a = a x => x\n"
+                      "under : pi (1 x : nat) (0 a : type). nat = x a => id nat x")
     export("under",source)
     # Connect the exact checked syntax to the postfix body. A second
     # inhabitant of precisely the same type must not pass this link.
@@ -165,8 +165,8 @@ with tempfile.TemporaryDirectory() as tmp:
     for which in ["apply","swap","exchange","tuple"]:
         if which == "tuple":
             # Table positions include arrow nodes between sort declarations.
-            source.write_text("alpha : type. beta : type. gamma : type. "
-                              "%synth tuple : (alpha -o beta) -> alpha -> gamma -> beta & gamma.")
+            source.write_text("alpha : type\nbeta : type\ngamma : type\n"
+                              "%synth tuple : (alpha -o beta) -> alpha -> gamma -> beta & gamma")
         else:
             source.write_text((examples/(which+".no")).read_text())
         original = export(which,source)
@@ -179,7 +179,7 @@ with tempfile.TemporaryDirectory() as tmp:
         link(original,ir.replace("sort alpha","sort Fresh"),body,False)
         link(original.replace("atom alpha","atom Fresh"),ir,body,False)
         if which=="exchange":
-            other = "exchange = f x y => f x y."
+            other = "exchange = f x y => f x y"
             assignment.write_text(other)
             alternative = subprocess.check_output([no,"--term-witness",assignment,source],text=True)
             assert body!=alternative
@@ -187,7 +187,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert subprocess.check_output([lean,plan,code],text=True)=="accept term\n"
             link(original,ir,alternative,False)
             source.write_text(source.read_text().replace("%synth ","").replace(
-                ". beta.\n",". beta = f x y => f x y.\n"))
+                ". beta\n",". beta = f x y => f x y\n"))
             second = export(which,source)
             link(second,ir,alternative,True)
             link(second,ir,body,False)
@@ -195,7 +195,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Natural-dependent predicates do not belong to this unindexed reader.
     export("large",examples/"evidence.no",False)
-    source.write_text("assumed : void. bad : void = assumed.")
+    source.write_text("assumed : void\nbad : void = assumed")
     p = subprocess.run([no,"--core","bad",source],capture_output=True,text=True,timeout=10)
     assert p.returncode == 2 and "unsupported core constant" in p.stderr and not p.stdout,p
 

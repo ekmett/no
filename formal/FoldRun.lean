@@ -103,7 +103,7 @@ def derive (d : Program) : Nat → Nat → Recur
     return ⟨value,.app r.name a.args,left⟩
 
 def run (d : Program) (xs : Row) : Attempt Witness := do
-  let overhead := d.group.root.utf8ByteSize + "%check  : ( ).".utf8ByteSize + 3 * xs.length
+  let overhead := d.group.root.utf8ByteSize + "%check  : ( )".utf8ByteSize + 3 * xs.length
   let n ← spend .expansion 262144 overhead
   derive d 256 2048 d.group.root xs n
 

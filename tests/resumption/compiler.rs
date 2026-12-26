@@ -40,16 +40,17 @@ fn run(
     let loads = addresses(&program[range]);
     program.extend_from_slice(suffix);
     let mut source = format!(
-        "%import ProbeTrace. %open ProbeTrace.
-        {SESSION}
-        rho : env = i => add i {}.
-        tree = {}.
-        suffix = {}.
-        tape = {}.
-        initial = ready {} {}.
-        ordered = {}.
-        %check refl code tape : eq code (compile tree suffix) tape.
-        %check refl history ordered : eq history (reads tree start) ordered.",
+        "%import ProbeTrace\n\
+        %open ProbeTrace\n\
+        {SESSION}\n\
+        rho : env = i => add i {}\n\
+        tree = {}\n\
+        suffix = {}\n\
+        tape = {}\n\
+        initial = ready {} {}\n\
+        ordered = {}\n\
+        %check refl code tape : eq code (compile tree suffix) tape\n\
+        %check refl history ordered : eq history (reads tree start) ordered\n",
         pool.show(offset),
         quote(pool, tree),
         code(pool, suffix),
@@ -217,16 +218,17 @@ fn program_counter_inside_a_larger_store() {
         &mut windows,
     );
     let memory = format!(
-        "%import CounterMachine. %open CounterMachine.
-      {SESSION}
-      rho : env = i => add i 20.
-      base = {}.
-      before = {}.
-      tape = compile {} halt.
-      trailer = {}.
-      rom = cells base.
-      initial = ready (push 99 empty) start.
-      done = {done}.",
+        "%import CounterMachine\n\
+        %open CounterMachine\n\
+        {SESSION}\n\
+        rho : env = i => add i 20\n\
+        base = {}\n\
+        before = {}\n\
+        tape = compile {} halt\n\
+        trailer = {}\n\
+        rom = cells base\n\
+        initial = ready (push 99 empty) start\n\
+        done = {done}",
         code(issued.pool, &base),
         code(issued.pool, &base[..range.start]),
         quote(issued.pool, &expr),
@@ -234,29 +236,30 @@ fn program_counter_inside_a_larger_store() {
     );
     let source = |point: &str| {
         format!(
-            "%import ProgramCounter. %open ProgramCounter.
-      {memory}
-      layout = alignBlock before tape trailer.
-      point = {point}.
-      %check runBound rom (seen send one) rho (extent tape) two initial :
-        withinPC two (extent tape) point.
-      %check resumeBound rom (seen send two) rho two (extent tape) point
-          (runBound rom (seen send one) rho (extent tape) two initial) :
-        withinPC two (extent tape) done.
-      %check sliceOK depth zero two (seen send one) rho
-          (runCaller depth (poll depth wire one) (seen send one) rho zero two)
-          rom two (extent tape) tape layout initial :
-        representsPC depth rom zero two
-          (runCaller depth (poll depth wire one) (seen send one) rho zero two)
-          point ({saved}).
-      %check replayPC depth wire send rho one two one two zero one
-          (nextBudget one) (nextBudget one) (fromZero one)
-          two rom two (extent tape) tape initial layout :
-        representsPC depth rom one two
-          (runCaller depth (poll depth wire two) (seen send two) rho one two)
-          done ({}).
-      %check refl pause (invalidFetch (extent base) initial) : eq pause
-        (runPC rom available rho (extent base) one initial) (invalidFetch (extent base) initial).",
+            "%import ProgramCounter\n\
+            %open ProgramCounter\n\
+            {memory}\n\
+            layout = alignBlock before tape trailer\n\
+            point = {point}\n\
+            %check runBound rom (seen send one) rho (extent tape) two initial :
+              withinPC two (extent tape) point\n\
+            %check resumeBound rom (seen send two) rho two (extent tape) point
+              (runBound rom (seen send one) rho (extent tape) two initial) :
+              withinPC two (extent tape) done\n\
+            %check sliceOK depth zero two (seen send one) rho
+              (runCaller depth (poll depth wire one) (seen send one) rho zero two)
+              rom two (extent tape) tape layout initial :
+              representsPC depth rom zero two
+              (runCaller depth (poll depth wire one) (seen send one) rho zero two)
+              point ({saved})\n\
+            %check replayPC depth wire send rho one two one two zero one
+              (nextBudget one) (nextBudget one) (fromZero one)
+              two rom two (extent tape) tape initial layout :
+              representsPC depth rom one two
+              (runCaller depth (poll depth wire two) (seen send two) rho one two)
+              done ({})\n\
+            %check refl pause (invalidFetch (extent base) initial) : eq pause
+              (runPC rom available rho (extent base) one initial) (invalidFetch (extent base) initial)",
             checkpoint(&issued)
         )
     };
@@ -268,12 +271,14 @@ fn program_counter_inside_a_larger_store() {
     let recording = Recording { addresses, windows };
     let transcript = replay(&pool, 2, &recording, false);
     let resume = format!(
-        "%import PulseResume. %open PulseResume.
-      %import ProbeTrace. %open ProbeTrace.
-      {memory}
-      {transcript}
-      %check scanPC rom send rho one two (nextBudget one) {} two initial :
-        eq pause (retryPC rom send rho one two (nextBudget one) ({paused})) done.",
+        "%import PulseResume\n\
+        %open PulseResume\n\
+        %import ProbeTrace\n\
+        %open ProbeTrace\n\
+        {memory}\n\
+        {transcript}\n\
+        %check scanPC rom send rho one two (nextBudget one) {} two initial :
+          eq pause (retryPC rom send rho one two (nextBudget one) ({paused})) done",
         depth(range.len())
     );
     check(&resume).unwrap();
@@ -334,11 +339,15 @@ fn certificate_binds_the_program_and_its_ordered_effect() {
     assert!(addresses(&other) == ordered);
     let source = |program: &[Op], loads: &[Word]| {
         format!(
-            "%import Caller. %import compiler. %open Caller. %open compiler. %use foundation.
-         tree = {}.
-         tape = {}.
-         observed : effect = h => {}.
-         %query certified tree tape (denote tree) observed.",
+            "%import Caller\n\
+            %import compiler\n\
+            %open Caller\n\
+            %open compiler\n\
+            %use foundation\n\
+            tree = {}\n\
+            tape = {}\n\
+            observed : effect = h => {}\n\
+            %query certified tree tape (denote tree) observed",
             quote(&pool, &tree),
             code(&pool, program),
             extend_history(&pool, "h", loads)
@@ -349,7 +358,7 @@ fn certificate_binds_the_program_and_its_ordered_effect() {
     ordered.reverse();
     discriminate(
         &valid,
-        "%check certificate tree : certified tree tape (denote tree) observed.",
+        "%check certificate tree : certified tree tape (denote tree) observed",
         &[changed, source(&tape, &ordered)],
     );
 }
@@ -381,21 +390,21 @@ fn interrupted_stack_distinguishes_equal_totals_and_reads() {
     assert_eq!(a.windows[1].point, b.windows[1].point);
     let source = |tree: &Expr<'_>, held: &Window| {
         format!(
-            "{SESSION}
-        rho : env = i => add i 20.
-        tree = {}.
-        initial = ready empty start.
-        ordered = {}.
-        done : checkpoint depth = {}.
-        held : checkpoint depth = {}.
-        sameOrder : eq history (reads tree start) ordered = refl history ordered.
-        sameResult : eq view
-          (sourceStream depth (poll depth wire zero) send rho two zero two tree halt initial)
-          (checkpointView depth done) = refl view (checkpointView depth done).
-        interrupted : expr -> type = e => eq view
-          (sourceStream depth (poll depth wire zero) send rho one zero two e halt initial)
-          (checkpointView depth held).
-        %query interrupted tree.",
+            "{SESSION}\n\
+            rho : env = i => add i 20\n\
+            tree = {}\n\
+            initial = ready empty start\n\
+            ordered = {}\n\
+            done : checkpoint depth = {}\n\
+            held : checkpoint depth = {}\n\
+            sameOrder : eq history (reads tree start) ordered = refl history ordered\n\
+            sameResult : eq view
+              (sourceStream depth (poll depth wire zero) send rho two zero two tree halt initial)
+              (checkpointView depth done) = refl view (checkpointView depth done)\n\
+            interrupted : expr -> type = e => eq view
+              (sourceStream depth (poll depth wire zero) send rho one zero two e halt initial)
+              (checkpointView depth held)\n\
+            %query interrupted tree",
             quote(&pool, tree),
             history_term(&pool, &a.addresses),
             a.windows[1].point,
@@ -408,7 +417,7 @@ fn interrupted_stack_distinguishes_equal_totals_and_reads() {
     ] {
         discriminate(
             &source(tree, held),
-            "%check refl view (checkpointView depth held) : interrupted tree.",
+            "%check refl view (checkpointView depth held) : interrupted tree",
             &[source(other, held)],
         );
     }
@@ -497,15 +506,20 @@ fn compiled_extent_charges_the_shared_operand_twice_and_includes_the_tail() {
     let program: Vec<_> = plan.instructions().collect();
     let source = |size| {
         format!(
-            "%import Caller. %import ProgramCounter. %import CompileSize.
-        %open Caller. %open ProgramCounter. %open CompileSize. %use foundation.
-        tree = {}.
-        suffix = {}.
-        tape = {}.
-        compiledCode : eq code (compile tree suffix) tape = refl code tape.
-        claimed = {}.
-        sizeOf : depth -> type = n => eq depth (extent tape) n.
-        %query sizeOf claimed.",
+            "%import Caller\n\
+            %import ProgramCounter\n\
+            %import CompileSize\n\
+            %open Caller\n\
+            %open ProgramCounter\n\
+            %open CompileSize\n\
+            %use foundation\n\
+            tree = {}\n\
+            suffix = {}\n\
+            tape = {}\n\
+            compiledCode : eq code (compile tree suffix) tape = refl code tape\n\
+            claimed = {}\n\
+            sizeOf : depth -> type = n => eq depth (extent tape) n\n\
+            %query sizeOf claimed",
             quote(&pool, &tree),
             code(&pool, &tail),
             code(&pool, &program),
@@ -516,7 +530,7 @@ fn compiled_extent_charges_the_shared_operand_twice_and_includes_the_tail() {
     assert_eq!(count, program.len());
     discriminate(
         &source(count),
-        "%check compileCount tree suffix : sizeOf claimed.",
+        "%check compileCount tree suffix : sizeOf claimed",
         &[source(count - 1), source(count + 1)],
     );
 }
@@ -570,23 +584,24 @@ fn checked_peak_includes_the_incoming_stack_and_bounds_a_blocked_load() {
         assert!(matches!(p.reason, Reason::Load { .. }) && p.stack.len() <= bound);
         let source = |claimed| {
             format!(
-                "%import CompilePeak. %open CompilePeak.
-            {SESSION}
-            rho : env = i => add i 20.
-            tree = {}.
-            tape = {}.
-            compiledCode : eq code (compile tree halt) tape = refl code tape.
-            incoming = {}.
-            held : checkpoint depth = {}.
-            done = {completed}.
-            result : eq state
-              (meter state rho tape stateOnly (ready incoming start) (height incoming)) done =
-                meterState rho tape (ready incoming start) (height incoming).
-            bounded : budget (viewHeight (checkpointView depth held)) {} =
-              compileBudget tree (seen send one) rho incoming start.
-            claimed = {}.
-            highWater : depth -> type = n => eq depth (peakCode rho tape incoming start) n.
-            %query highWater claimed.",
+                "%import CompilePeak\n\
+                %open CompilePeak\n\
+                {SESSION}\n\
+                rho : env = i => add i 20\n\
+                tree = {}\n\
+                tape = {}\n\
+                compiledCode : eq code (compile tree halt) tape = refl code tape\n\
+                incoming = {}\n\
+                held : checkpoint depth = {}\n\
+                done = {completed}\n\
+                result : eq state
+                  (meter state rho tape stateOnly (ready incoming start) (height incoming)) done =
+                  meterState rho tape (ready incoming start) (height incoming)\n\
+                bounded : budget (viewHeight (checkpointView depth held)) {} =
+                  compileBudget tree (seen send one) rho incoming start\n\
+                claimed = {}\n\
+                highWater : depth -> type = n => eq depth (peakCode rho tape incoming start) n\n\
+                %query highWater claimed",
                 quote(p.pool, &tree),
                 code(p.pool, &tape),
                 stack_term(p.pool, &initial),
@@ -597,7 +612,7 @@ fn checked_peak_includes_the_incoming_stack_and_bounds_a_blocked_load() {
         };
         discriminate(
             &source(bound),
-            "%check compilePeak tree rho incoming start : highWater claimed.",
+            "%check compilePeak tree rho incoming start : highWater claimed",
             &[source(bound - 1), source(bound + 1)],
         );
     }

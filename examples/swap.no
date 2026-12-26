@@ -1,4 +1,4 @@
 # Each projection consumes the offer in its own alternative.
-alpha : type.
-beta : type.
-%synth swap : alpha & beta -o beta & alpha.
+alpha : type
+beta : type
+%synth swap : alpha & beta -o beta & alpha

@@ -22,26 +22,26 @@ fn median(mut operation: impl FnMut() -> usize, count: usize) -> u128 {
 #[ignore = "time a checked import graph, entry prefix and residual evidence"]
 fn statement_cost() {
     let prefix: String = (0..500)
-        .map(|i| format!("spare{i} : nat = {i}. "))
+        .map(|i| format!("spare{i} : nat = {i}\n"))
         .collect();
     println!("entry,fresh_ns,imports_ns,statement_ns");
     for (name, body, proof) in [
-        ("binding", "%synth goal : nat.", "goal = Lib::result."),
+        ("binding", "%synth goal : nat", "goal = Lib::result"),
         (
             "query",
-            "p : nat -> type. rule : p Lib::result. %query p _.",
-            "%check rule : p 7.",
+            "p : nat -> type\nrule : p Lib::result\n%query p _",
+            "%check rule : p 7",
         ),
         (
             "dependent",
-            "%synth g : nat. p : nat -> type. rule : p g. %query p _.",
-            "g = Lib::result. %check rule : p 7.",
+            "%synth g : nat\np : nat -> type\nrule : p g\n%query p _",
+            "g = Lib::result\n%check rule : p 7",
         ),
     ] {
-        let source = format!("%import Lib. {prefix}{body}");
+        let source = format!("%import Lib\n{prefix}{body}");
         let modules = Modules::resolve("Main", &source, |file| match file {
-            "Lib" => Ok("%import Base. result = Base::v.".into()),
-            "Base" => Ok(format!("{prefix} v = add 3 4.")),
+            "Lib" => Ok("%import Base\nresult = Base::v".into()),
+            "Base" => Ok(format!("{prefix}v = add 3 4")),
             _ => unreachable!(),
         })
         .unwrap();
@@ -59,14 +59,14 @@ fn statement_cost() {
 #[ignore = "compare clean and incremental import resolution and graph replay"]
 fn revision_cost() {
     let big: String = (0..1000)
-        .map(|i| format!("d{i} : nat = add 1 {i}. "))
+        .map(|i| format!("d{i} : nat = add 1 {i}\n"))
         .collect();
     println!("edit,full_ns,revision_ns");
-    let early = "%import Small. %import Big.";
-    let late = "%import Big. %import Small.";
-    let same = "result = add Base::n 1.";
-    let change = "result = add Base::n 2.";
-    let grow = "x = add Base::n 2. result = mul x 3.";
+    let early = "%import Small\n%import Big";
+    let late = "%import Big\n%import Small";
+    let same = "result = add Base::n 1";
+    let change = "result = add Base::n 2";
+    let grow = "x = add Base::n 2\nresult = mul x 3";
     for (label, old, imports, base, small) in [
         ("unchanged", late, late, 1, same),
         ("late", late, late, 1, change),
@@ -75,14 +75,14 @@ fn revision_cost() {
         ("reorder", late, early, 1, same),
         ("private", late, late, 2, same),
     ] {
-        let source = format!("{imports} %synth use : nat.");
+        let source = format!("{imports}\n%synth use : nat");
         let files = |prior: &Modules, entry: &str, n, body: &str| {
             prior
                 .revision("Main", entry, |name| {
                     Ok(match name {
-                        "Base" => format!("n = {n}."),
-                        "Big" => format!("%import Base. {big} answer = Base::n."),
-                        "Small" => format!("%import Base. {body}"),
+                        "Base" => format!("n = {n}"),
+                        "Big" => format!("%import Base\n{big}answer = Base::n"),
+                        "Small" => format!("%import Base\n{body}"),
                         _ => unreachable!(),
                     })
                 })
@@ -90,7 +90,7 @@ fn revision_cost() {
         };
         let prior = files(
             &Modules::default(),
-            &format!("{old} %synth use : nat."),
+            &format!("{old}\n%synth use : nat"),
             1,
             same,
         );
@@ -99,7 +99,7 @@ fn revision_cost() {
         let graph = next
             .checked(1_000_000)
             .unwrap()
-            .compile_proof(&source, "use = Small::result.")
+            .compile_proof(&source, "use = Small::result")
             .unwrap();
         let mut costs = [[0; 9]; 2];
         for i in 0..9 {

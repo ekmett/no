@@ -21,6 +21,12 @@ fn signature_body(tokens: &[Token], mut at: usize, end: usize) -> usize {
     at
 }
 
+// A rename may change a written name. It must preserve all layout
+// delimiters and the identity of every binder.
+fn same_binding(a: &Token, b: &Token) -> bool {
+    a.local == b.local && (!(a.is_virtual() || b.is_virtual()) || a.same_syntax(b))
+}
+
 fn units(s: &str) -> usize {
     s.chars()
         .map(|ch| if ch as u32 > 0xffff { 2 } else { 1 })
@@ -107,8 +113,7 @@ impl Document {
         format!(r#"{{"start":{},"end":{}}}"#, self.pos(i), self.pos(j))
     }
     fn end(&self, i: usize) -> usize {
-        let t = &self.tokens[i];
-        t.start + t.text.len()
+        self.tokens[i].end
     }
     fn token_range(&self, i: usize) -> String {
         self.range(self.tokens[i].start, self.end(i))
@@ -126,15 +131,17 @@ impl Document {
     }
     fn at(&self, msg: &Json, params: usize) -> Option<usize> {
         let i = byte(&self.text, &self.starts, msg, msg.key(params, "position"))?;
-        let j = self
-            .tokens
-            .partition_point(|t| t.start <= i)
-            .checked_sub(1)?;
+        // Several layout closures and EOF can share the end of a name.
+        // At that position, navigate to the last written token.
+        let limit = self.tokens.partition_point(|t| t.start <= i);
+        let j = self.tokens[..limit]
+            .iter()
+            .rposition(|t| t.start != t.end)?;
         if j > 0
             && self.tokens[j].start == i
             && self.tokens[j].local.is_none()
             && self.end(j - 1) == i
-            && self.tokens[j - 1].local.is_some()
+            && (self.tokens[j - 1].local.is_some() || self.external(j - 1).is_some())
         {
             return Some(j - 1);
         }
@@ -219,7 +226,7 @@ impl Analysis {
         }
         let mut change = Change::Same;
         for (a, b) in new.tokens.iter().zip(&old.tokens) {
-            if a.text != b.text {
+            if !a.same_syntax(b) {
                 return Change::Tokens;
             }
             if a.line != b.line {
@@ -240,7 +247,7 @@ impl Analysis {
             .tokens
             .iter()
             .zip(&prev.tokens)
-            .take_while(|(a, b)| a.text == b.text)
+            .take_while(|(a, b)| a.same_syntax(b))
             .count();
         // A new directive at the old boundary extends the header.
         if shared < prev.body_start || parser.tokens[prev.body_start].is_module_directive() {
@@ -274,7 +281,8 @@ impl Analysis {
                     - 1;
                 let a = doc.starts.get(line).copied().unwrap_or(0);
                 let b = doc.starts.get(line + 1).copied().unwrap_or(doc.text.len());
-                doc.problem(a, b, &e);
+                let width = doc.text[a..b].trim_end_matches(['\r', '\n']).len();
+                doc.problem(a, a + width, &e);
                 return doc;
             }
         };
@@ -298,7 +306,7 @@ impl Analysis {
             Err(e) => {
                 let at = parser.at.min(parser.tokens.len() - 1);
                 let t = &parser.tokens[at];
-                doc.problem(t.start, t.start + t.text.len(), &e);
+                doc.problem(t.start, t.end, &e);
                 doc.tokens = std::mem::take(&mut parser.tokens);
                 return doc;
             }
@@ -337,7 +345,7 @@ impl Analysis {
                 first
             };
             let mut vars = HashMap::<String, usize>::new();
-            if named && name < next {
+            if named && name < next && !parser.tokens[name].is_virtual() {
                 let s = parser.tokens[name].text.clone();
                 parser.tokens[name].local = Some(name);
                 if result.is_ok() {
@@ -379,7 +387,7 @@ impl Analysis {
                     continue;
                 }
                 let t = &mut parser.tokens[i];
-                if t.local.is_none() {
+                if !t.is_virtual() && t.local.is_none() {
                     if matches!(tag.as_str(), "%query" | "%rule") && variable(&t.text) {
                         let j = vars.get(&t.text).copied().unwrap_or(i);
                         vars.insert(t.text.clone(), j);
@@ -396,7 +404,11 @@ impl Analysis {
                         i = next.saturating_sub(1);
                     } else if e.starts_with("duplicate LF name") {
                         i = name;
-                    } else if !e.starts_with("expected '") && !e.starts_with("expected name") {
+                    } else if !e.starts_with("expected '")
+                        && !e.starts_with("expected name")
+                        && !e.starts_with("expected end of")
+                        && !e.starts_with("unexpected explicit")
+                    {
                         i = next.saturating_sub(1);
                         if parser.tokens[i].text == "." {
                             i = i.saturating_sub(1);
@@ -522,7 +534,7 @@ impl Analysis {
         }
         for (first, next) in search_ranges {
             for t in &mut parser.tokens[first..next] {
-                if t.local.is_none() && ident(&t.text) && t.text != "_" {
+                if !t.is_virtual() && t.local.is_none() && ident(&t.text) && t.text != "_" {
                     t.local = predicates
                         .get(&t.text)
                         .or_else(|| globals.get(&t.text))
@@ -693,11 +705,9 @@ impl Document {
             "%covers",
             "%query",
             "%data",
-            "%end",
             "case",
             "of",
             "return",
-            "end",
             "where",
             "%import",
             "%open",
@@ -763,7 +773,7 @@ impl Document {
             let body = signature_body(&self.tokens, colon + 1, d.last);
             if let Some(term) = &d.suggested {
                 let ty = &self.text[self.tokens[body].start..self.tokens[d.last].start];
-                let replacement = format!("{} : {}{} = {}.", name, d.prefix, ty, term);
+                let replacement = format!("{} : {}{} = {}", name, d.prefix, ty, term);
                 // Reject pretty-printing or capture mistakes before offering an edit.
                 if self.valid(&mut previews, d.owner.0, &replacement, stop) {
                     let edit = format!(
@@ -928,7 +938,7 @@ impl Document {
                 .tokens
                 .iter()
                 .zip(changed.tokens.iter())
-                .any(|(old, new)| old.local != new.local)
+                .any(|(old, new)| !same_binding(old, new))
         {
             return Err("Rename would capture a name or change the checked program".to_string());
         }
@@ -989,7 +999,7 @@ impl Document {
             if t.start >= end {
                 break;
             }
-            if t.start < start || t.text.is_empty() {
+            if t.start < start || t.start == t.end {
                 continue;
             }
             if t.line - 1 != line {
@@ -1024,7 +1034,6 @@ impl Document {
                     | "where"
                     | "return"
                     | "of"
-                    | "end"
                     | "all"
             ) {
                 0
@@ -1143,7 +1152,7 @@ impl Document {
         for i in 1..self.tokens.len() {
             let l = &self.tokens[i - 1];
             let r = &self.tokens[i];
-            if l.line != r.line || r.text.is_empty() {
+            if l.line != r.line || l.is_virtual() || r.is_virtual() || r.text.is_empty() {
                 continue;
             }
             let a = self.end(i - 1);
@@ -1189,7 +1198,7 @@ impl Document {
                 .tokens
                 .iter()
                 .zip(relexed.tokens.iter())
-                .any(|(a, b)| a.text != b.text)
+                .any(|(a, b)| !a.same_syntax(b))
         {
             return "[]".to_string();
         }

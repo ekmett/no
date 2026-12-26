@@ -1,35 +1,35 @@
 # Ordinary checked No definitions.
 eq : pi (0 a : type) (0 x y : a). type =
-  a x y => pi (0 p : a -> type). p x -o p y.
+  a x y => pi (0 p : a -> type). p x -o p y
 
 refl : pi (0 a : type) (0 x : a). eq a x x =
-  a x p h => h.
+  a x p h => h
 
 sym : pi (0 a : type) (0 x y : a). eq a x y -o eq a y x =
-  a x y h => h (z => eq a z x) (refl a x).
+  a x y h => h (z => eq a z x) (refl a x)
 
 trans : pi (0 a : type) (0 x y z : a). eq a x y -o eq a y z -o eq a x z =
-  a x y z h g p t => g p (h p t).
+  a x y z h g p t => g p (h p t)
 
 cong : pi (0 a b : type) (0 f : a -o b) (0 x y : a).
   eq a x y -o eq b (f x) (f y) =
-  a b f x y h => h (z => eq b (f x) (f z)) (refl b (f x)).
+  a b f x y h => h (z => eq b (f x) (f z)) (refl b (f x))
 
 refine : pi (0 a : type) (0 p : a -> type). type =
-  a p => pi (0 b : type). (pi (1 x : a) (0 h : p x). b) -o b.
+  a p => pi (0 b : type). (pi (1 x : a) (0 h : p x). b) -o b
 
 pack : pi (0 a : type) (0 p : a -> type) (1 x : a) (0 h : p x).
-  refine a p = a p x h b k => k x h.
+  refine a p = a p x h b k => k x h
 
 value : pi (0 a : type) (0 p : a -> type). refine a p -o a =
-  a p r => r a (x h => x).
+  a p r => r a (x h => x)
 
 # Trusted quotient formation, introduction, soundness and elimination.
 # Conversion reduces a lifted map applied to a class to its representative case.
-quot : pi (0 a : type) (0 r : a -> a -> type). type.
-classOf : pi (0 a : type) (0 r : a -> a -> type). a -o quot a r.
+quot : pi (0 a : type) (0 r : a -> a -> type). type
+classOf : pi (0 a : type) (0 r : a -> a -> type). a -o quot a r
 sound : pi (0 a : type) (0 r : a -> a -> type) (0 x y : a).
-  r x y -o eq (quot a r) (classOf a r x) (classOf a r y).
+  r x y -o eq (quot a r) (classOf a r x) (classOf a r y)
 lift : pi (0 a : type) (0 r : a -> a -> type) (0 b : type) (1 f : a -o b)
   (0 respects : pi (0 x y : a). r x y -o eq b (f x) (f y)).
-  quot a r -o b.
+  quot a r -o b

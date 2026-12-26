@@ -125,7 +125,7 @@ theorem same_rank (hit : inspect q i = some (r,rs)) (one : RankedRuns.size rs = 
   let check := fun cut => do
     let call ← Application.parse ("p : int -> int -> int -> type = x h z => " ++
       "lt -5 x & lt x 5 & not (ne (int_mul h h) 9) & not (ne (int_add z h) 1)" ++
-      cut ++ ". %query p _ _ _.")
+      cut ++ "\n%query p _ _ _")
     let (fields,runs) ← inspect call.query 1
     return (RankedRuns.size runs,(RankedRuns.select runs 0).map (SpanRows.values fields))
   return (check "").map Prod.fst == some 2 &&

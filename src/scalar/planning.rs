@@ -247,7 +247,7 @@ fn examples(held: bool) -> Vec<(String, usize, String)> {
             name,
             bits,
             format!(
-                "%rule r : {} -> target {ports}. %query target {args}.",
+                "%rule r : {} -> target {ports}\n%query target {args}",
                 goals.join(" -> ")
             ),
         ));

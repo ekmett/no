@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as tmp:
             exhausted += 1
         else:
             assert p.returncode == 0, (line, p.stderr)
-            assert p.stdout == f"answer = counter {expected} decide.\n", (line, p.stdout)
+            assert p.stdout == f"answer = counter {expected} decide\n", (line, p.stdout)
             proof.write_text(p.stdout)
             result = subprocess.run([no, "--verify-proof", proof, source],
                                     capture_output=True, text=True, timeout=5)
@@ -38,14 +38,14 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert output.strip()=="accept counterexample", (line,output)
             found += 1
     if lean:
-        original="%find bad through 20 : not (pi (w n : nat). lt (mul n n) 100)."
+        original="%find bad through 20 : not (pi (w n : nat). lt (mul n n) 100)"
         source.write_text(original)
         for candidate,good in [(9,False),(10,True),(11,True),(20,True),(21,False)]:
-            proof.write_text(f"bad = counter {candidate} decide.")
+            proof.write_text(f"bad = counter {candidate} decide")
             for cmd,fail in [([lean,source,proof],1),([no,"--verify-proof",proof,source],2)]:
                 result=subprocess.run(cmd,capture_output=True,timeout=5)
                 assert result.returncode == (0 if good else fail),(candidate,result)
-        proof.write_text("bad = counter 10 decide.")
+        proof.write_text("bad = counter 10 decide")
         for binder in ["n", "w", "nat", "add", "end", "return"]:
             short = original.replace("w n :",binder+" :").replace("mul n n",f"mul {binder} {binder}")
             source.write_text(short)
@@ -55,13 +55,13 @@ with tempfile.TemporaryDirectory() as tmp:
         source.write_text(original.replace("w n :", "mul :").replace("mul n n", "mul mul mul"))
         for cmd,fail in [([lean,source,proof],1),([no,"--verify-proof",proof,source],2)]:
             assert subprocess.run(cmd,capture_output=True,timeout=5).returncode == fail
-        for edit in [original+" x : nat.", original.replace("bad","other"),
+        for edit in [original+"\nx : nat", original.replace("bad","other"),
                      original.replace("100","101"), original.replace("mul n n","mul n t"),
                      original.replace("(mul n n)","mul n n"), original.replace("20","9")]:
             source.write_text(edit)
             assert subprocess.run([lean,source,proof],capture_output=True,timeout=5).returncode==1
         source.write_text(original)
-        proof.write_text("bad = counter 10 decide. extra : void.")
+        proof.write_text("bad = counter 10 decide\nextra : void")
         assert subprocess.run([lean,source,proof],capture_output=True,timeout=5).returncode==1
 assert found + exhausted == 432 and found and exhausted
 print(f"Indexed: {found} least witnesses replayed, {exhausted} exhausted intervals agreed with Lean")

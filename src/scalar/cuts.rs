@@ -537,7 +537,8 @@ mod tests {
                         goals += " -> ";
                     }
                 }
-                let text=format!("%rule p : between 0 3 A -> between 0 3 B -> between 0 3 C -> between 0 3 D -> {goals}{extra}link A D. %query link _ _.");
+                let text=format!("%rule p : between 0 3 A -> between 0 3 B -> between 0 3 C -> between 0 3 D -> {goals}{extra}link A D\n\
+                    %query link _ _");
                 let mut k = Kernel::new(100_000);
                 let mut parser = discovery::parser(&text).unwrap();
                 parser.run(&mut k, false).unwrap();

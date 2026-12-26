@@ -24,7 +24,8 @@ python3 benchmarks/solve.py --no target/release/no --baseline /path/to/earlier/n
   --cpu 2 --samples 31 --warmups 3 --json pair.json --markdown pair.md
 ```
 
-Both executables see the same inputs. Their order alternates each round.
+Both executables see the same inputs and must support layout syntax.
+Their order alternates each round.
 Ratios divide the candidate median by the corresponding baseline median.
 A value above one means the candidate took longer. Inspect raw samples for
 outliers and repeat on a quiet machine before attributing a small difference
@@ -149,7 +150,7 @@ to verify the explicit graph and reject it against an altered clue.
 
 The [runnable example](../examples/grids.no) checks permutations on
 rows and distinctness on columns and boxes. Replace its final query
-with `%query all sudoku _ 2.` to enumerate all 288 boards.
+with `%query all sudoku _ 2` to enumerate all 288 boards.
 `python3 benchmarks/test_solve.py Latency.test_grid4` compares that
 multiset with the [native decoder control](../tests/fixtures/native-grids.no).
 The full CI run includes this comparison.
@@ -163,8 +164,9 @@ diagonal exhausted the LF answer allowance even with graph output.
 
 ## Fibonacci controls
 
-`fib12` and `recursive12` retain the original [search clauses](legacy-recurrence.no),
-batch sizes and source hashes. The first uses No's matrix-power optimization.
+`fib12` and `recursive12` retain the original [search clauses](legacy-recurrence.no)
+and batch sizes. Switching to layout changed the source hashes.
+The first uses No's matrix-power optimization.
 The second reverses the base clauses, leaving ordinary recursive search.
 Both still map to the same zkFOL relation.
 
@@ -178,7 +180,7 @@ python3 benchmarks/solve.py --samples 11 --warmups 2 --case fib12 --case recursi
   --case doubling12 --case doubling10000 --case reduced10000 --json fibonacci.json
 ```
 
-For example, a release build at `2c9bee1` with these inputs on one
+For example, a release build at `2c9bee1` with the earlier syntax on one
 Core i9-12900K logical CPU gave these median wall times in milliseconds.
 
 | Case | First | Warm |

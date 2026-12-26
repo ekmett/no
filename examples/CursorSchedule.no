@@ -1,41 +1,41 @@
 # Check this proof and its imports with no --steps 5000000 examples/CursorSchedule.no.
-%import Caller.
-%import resumption.
-%import ProbeTrace.
-%import ProbeCost.
-%import ProbeWindow.
-%import ProbeTotal.
-%import ProbeGrow.
-%import ProbePartition.
-%import CursorCode.
-%import CursorWindow.
-%import CursorLift.
-%open Caller.
-%open resumption.
-%open ProbeTrace.
-%open ProbeCost.
-%open ProbeWindow.
-%open ProbeTotal.
-%open ProbeGrow.
-%open ProbePartition.
-%open CursorCode.
-%open CursorWindow.
-%open CursorLift.
-%use foundation.
+%import Caller
+%import resumption
+%import ProbeTrace
+%import ProbeCost
+%import ProbeWindow
+%import ProbeTotal
+%import ProbeGrow
+%import ProbePartition
+%import CursorCode
+%import CursorWindow
+%import CursorLift
+%open Caller
+%open resumption
+%open ProbeTrace
+%open ProbeCost
+%open ProbeWindow
+%open ProbeTotal
+%open ProbeGrow
+%open ProbePartition
+%open CursorCode
+%open CursorWindow
+%open CursorLift
+%use foundation
 
 # A schedule specifies only horizons. It contains no output, log,
 # compilation witness or choice of a deferred continuation.
 %data itinerary : type where
-  noWindows : itinerary.
-  advanceTo : itinerary -o depth -> depth -> depth -> itinerary.
-%end.
+  noWindows : itinerary
+  advanceTo : itinerary -o depth -> depth -> depth -> itinerary
+
 monotone : itinerary -> depth -> depth -> depth -> type =
   steps r t d => pi (0 test : itinerary -> depth -> depth -> depth -> type).
     test noWindows zero zero zero ->
     (pi (w previous : itinerary) (w r s t v d extra : depth).
       budget r s -> budget t v -> test previous r t d ->
       test (advanceTo previous s v extra) s v (plusDepth d extra)) ->
-    test steps r t d.
+    test steps r t d
 
 # Both drivers consume each window. One shared report records the
 # identical callbacks and offset. The materialized checkpoint is also
@@ -58,7 +58,7 @@ paired : pi (0 a : type). generator a -> pulses -> env -> cursor a -> checkpoint
         eq (checkpoint a) (materialize a next) point ->
         test (advanceTo previous s v extra) s v (plusDepth d extra) next point
           (report history (recorded j point xs)) (appendVisits a past xs) j) ->
-      test steps r t d l e pieces log offset.
+      test steps r t d l e pieces log offset
 
 pairsAt : pi (0 a : type). generator a -> pulses -> env -> cursor a -> checkpoint a ->
     itinerary -> depth -> depth -> depth -> type =
@@ -67,7 +67,7 @@ pairsAt : pi (0 a : type). generator a -> pulses -> env -> cursor a -> checkpoin
         (w pieces : reports a) (w log : visits a) (w j : depth).
       paired a gen send rho l0 e0 steps r t d l e pieces log j ->
       eq (checkpoint a) (materialize a l) e ->
-      test) -> test.
+      test) -> test
 
 # Even the empty schedule has a direct zero-window trace. The initial
 # checkpoint may already contain a blocked load or a terminal fault.
@@ -80,13 +80,13 @@ atZero : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
     (u => refl (sample a) (recorded zero (finished u) noVisits))
     (q s h => refl (sample a) (recorded zero (atCaller zero q s h) noVisits))
     (n q s h => refl (sample a) (recorded zero (atCaller (tick n) q s h) noVisits))
-    (d q i k s h => refl (sample a) (recorded zero (atLoad d q i k s h) noVisits)).
+    (d q i k s h => refl (sample a) (recorded zero (atLoad d q i k s h) noVisits))
 basePair : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
     (w l : cursor a) (w e : checkpoint a).
     eq (checkpoint a) (materialize a l) e ->
     pairsAt a gen send rho l e noWindows zero zero zero =
   a gen send rho l e same test k =>
-    k l e initially noVisits zero (goal base step => base) same.
+    k l e initially noVisits zero (goal base step => base) same
 
 # Extend a paired run by the two verified transitions.
 extendPair : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
@@ -107,7 +107,7 @@ extendPair : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : en
         (goal base step =>
           step previous r s t v d extra replies loads before prior history past i next point xs j
             (old goal base step) (fst lazy) eager (snd lazy))
-        (snd lazy).
+        (snd lazy)
 
 onePair : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
     (w l0 : cursor a) (w e0 : checkpoint a)
@@ -126,7 +126,7 @@ onePair : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
               (sym (checkpoint a) (materialize a before) prior same
                 (z => traceAt a gen send rho r s t v replies loads extra z xs j point)
                 eager))
-            test k)).
+            test k))
 
 pairSchedule : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
     (w l0 : cursor a) (w e0 : checkpoint a) (w steps : itinerary) (w r t d : depth).
@@ -135,7 +135,7 @@ pairSchedule : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : 
   a gen send rho l0 e0 steps r t d same schedule =>
     schedule (pairsAt a gen send rho l0 e0)
       (basePair a gen send rho l0 e0 same)
-      (onePair a gen send rho l0 e0).
+      (onePair a gen send rho l0 e0)
 
 # Concatenate any paired run into one ordinary trace, even when the
 # requested schedule contains no advances. Consequently all retries
@@ -153,10 +153,10 @@ wholeTrace : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : en
       (previous r s t v d extra replies loads before prior history past i next point xs j
        old lazy eager same =>
         partition a gen send rho zero r s zero t v (fromZero r) replies (fromZero t) loads
-          d extra e0 prior point past xs i j old eager).
+          d extra e0 prior point past xs i j old eager)
 
 allowance : pi (0 a : type). generator a -> checkpoint a -> depth -> depth -> depth -> depth =
-  a gen prior r t d => windowCost a prior gen zero r zero t d.
+  a gen prior r t d => windowCost a prior gen zero r zero t d
 allCalls : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
     (w l0 : cursor a) (w e0 : checkpoint a) (w steps : itinerary) (w r t d : depth)
     (w l : cursor a) (w e : checkpoint a) (w pieces : reports a)
@@ -166,11 +166,11 @@ allCalls : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
       (plusDepth (allowance a gen e0 r t d) (allowance a gen e0 r t d)) =
   a gen send rho l0 e0 steps r t d l e pieces log j proof =>
     callbackBound a gen send rho zero r zero t (fromZero r) (fromZero t) d e0 log j e
-      (wholeTrace a gen send rho l0 e0 steps r t d l e pieces log j proof).
+      (wholeTrace a gen send rho l0 e0 steps r t d l e pieces log j proof)
 
 # Share the direct trace between the endpoint and both length proofs.
 withTrace : pi (0 p result : type). p -> (p -> result) -o result =
-  p result proof k => k proof.
+  p result proof k => k proof
 
 # The caller supplies only the source, provider, initial state and
 # schedule. A consumer receives both checkpoints, each ordered report,
@@ -178,7 +178,7 @@ withTrace : pi (0 p result : type). p -> (p -> result) -o result =
 origin : pi (0 a : type). generator a -> pulses -> env -> a ->
     expr -> code -> state -> checkpoint a =
   a gen send rho q tree suffix u =>
-    beginAt a gen send rho zero zero zero q (compile tree suffix) u.
+    beginAt a gen send rho zero zero zero q (compile tree suffix) u
 
 compileSchedule : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
     (w q : a) (w tree : expr) (w suffix : code) (w u : state)
@@ -216,20 +216,19 @@ compileSchedule : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho
             (traceBound a gen send rho zero r zero t (fromZero r) (fromZero t) d
               (origin a gen send rho q tree suffix u) log j e full)
             (callbackBound a gen send rho zero r zero t (fromZero r) (fromZero t) d
-              (origin a gen send rho q tree suffix u) log j e full))).
+              (origin a gen send rho q tree suffix u) log j e full)))
 
 # Keep the dependent bound when extracting the generated log from
 # the consumer above. Its type mentions the actual callback count.
 %data boundedLog : type -> depth -> type where
   withBound : pi (0 a : type) (w cap : depth) (w xs : visits a).
-    budget (callbackCount a xs) cap -> boundedLog a cap.
-%end.
+    budget (callbackCount a xs) cap -> boundedLog a cap
+
 transcript : pi (0 a : type) (0 cap : depth). boundedLog a cap -o visits a =
   a cap entry => case entry return (b n y => visits b) of
-    | withBound b n xs proof => xs
-  end.
+    withBound b n xs proof => xs
+
 transcriptBound : pi (0 a : type) (0 cap : depth) (1 entry : boundedLog a cap).
     budget (callbackCount a (transcript a cap entry)) cap =
   a cap entry => case entry return (b n y => budget (callbackCount b (transcript b n y)) n) of
-    | withBound b n xs proof => proof
-  end.
+    withBound b n xs proof => proof

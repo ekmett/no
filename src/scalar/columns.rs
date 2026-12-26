@@ -100,9 +100,10 @@ fn two_boundaries_pay_for_their_projection() {
     // Neither boundary alone separates. Include hidden choices and
     // compare planning plus enumeration with bare DFS.
     let text = "%rule r : between 0 1 S -> between 0 1 T ->
-        between 0 5 A -> A!=S -> A!=T ->
-        between 0 5 B -> B!=S -> B!=T ->
-        between 0 5 C -> C!=S -> C!=T -> q S T. %query q _ _.";
+          between 0 5 A -> A!=S -> A!=T ->
+          between 0 5 B -> B!=S -> B!=T ->
+          between 0 5 C -> C!=S -> C!=T -> q S T\n\
+        %query q _ _";
     let mut k = Kernel::new(100_000);
     let mut parser = discovery::parser(text).unwrap();
     parser.run(&mut k, false).unwrap();
@@ -137,8 +138,9 @@ fn wide_pair_preserves_escaped_words_and_late_pins() {
     let n = |i| format!("1{}{i}", "0".repeat(59));
     let text = format!(
         "%rule r : between {lo} {end} S -> between {lo} {end} T ->
-        between {lo} {hi} A -> S<A -> A!=T ->
-        between {lo} {hi} B -> B!=S -> T<B -> q S T A B. %query q _ _ _ _.",
+          between {lo} {hi} A -> S<A -> A!=T ->
+          between {lo} {hi} B -> B!=S -> T<B -> q S T A B\n\
+        %query q _ _ _ _",
         lo = n(0),
         end = n(2),
         hi = n(7)
@@ -217,12 +219,11 @@ fn wide_pair_preserves_escaped_words_and_late_pins() {
 fn shared_inputs_follow_original_wires() {
     // H connects both arms after S is removed. Supplying H under
     // either alias leaves independent choices and a guard on H alone.
-    let source = "
-        %rule f : between 0 3 H -> H != 2 ->
-                  between 0 3 A -> between 0 3 B -> A<H -> A+B=S ->
-                  between 0 3 U -> between 0 3 V -> U<H -> U+V=S ->
-                  between 2 2 S -> join S H H.
-        %query join _ P P.";
+    let source = "\n%rule f : between 0 3 H -> H != 2 ->
+          between 0 3 A -> between 0 3 B -> A<H -> A+B=S ->
+          between 0 3 U -> between 0 3 V -> U<H -> U+V=S ->
+          between 2 2 S -> join S H H\n\
+        %query join _ P P";
     let mut k = Kernel::new(100_000);
     let mut parser = discovery::parser(source).unwrap();
     parser.run(&mut k, false).unwrap();
@@ -286,9 +287,9 @@ fn original_columns() {
     for args in ["S S P", "(P*P) (P*P) P"] {
         let text = format!(
             "%rule split : between 0 3 S -> between 0 2 P ->
-            between 0 1 X -> X<H -> between 0 3 T ->
-            S-I<3 -> between 0 3 I -> join (X+T) S P X T H.
-            %query join {args} _ _ _."
+              between 0 1 X -> X<H -> between 0 3 T ->
+              S-I<3 -> between 0 3 I -> join (X+T) S P X T H\n\
+            %query join {args} _ _ _"
         );
         let mut k = Kernel::new(100_000);
         let mut parser = discovery::parser(&text).unwrap();
@@ -441,7 +442,8 @@ fn original_incidence() {
     for (arg, computed) in [("_", false), ("(W*W)", true)] {
         let text = format!(
             "%rule split : between L H S -> between 1 3 S -> between 1 3 S ->
-             natural U -> S!=2 -> S=T*T -> join S L H T. %query join {arg} _ _ _."
+              natural U -> S!=2 -> S=T*T -> join S L H T\n\
+            %query join {arg} _ _ _"
         );
         let mut kernel = Kernel::new(10_000);
         let mut parser = discovery::parser(&text).unwrap();
@@ -527,7 +529,7 @@ fn original_incidence() {
 // The newly written square is then responsible for waking the sum.
 #[test]
 fn original_notifications() {
-    let text = "%rule bounded : S<5 -> pair S X. %query pair ((X*X)+X) X.";
+    let text = "%rule bounded : S<5 -> pair S X\n%query pair ((X*X)+X) X";
     let mut kernel = Kernel::new(10_000);
     let mut parser = discovery::parser(text).unwrap();
     parser.run(&mut kernel, false).unwrap();

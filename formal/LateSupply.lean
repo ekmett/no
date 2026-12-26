@@ -333,8 +333,8 @@ theorem discovered {src all d address} (parsed : Application.parse src all = som
 #guard Id.run do
   let some q := parse ("p : int -> int -> int -> type = down x y => " ++
       "not (ne x (int_add (int_mul 2 y) 14)) & not (ne down (int_mul 3 x)) & " ++
-      "not (ne y (int_add (int_mul 3 x) (-17))). " ++
-      "%query p (int_add A 2) (sub 1 B) (int_add C 2).") | return false
+      "not (ne y (int_add (int_mul 3 x) (-17)))\n" ++
+      "%query p (int_add A 2) (sub 1 B) (int_add C 2)") | return false
   let some a := discover q (fun _ => true) [3] [] 1 | return false
   return RankedRuns.values a.runs == [10] &&
     preview a 0 == some #[12,4,-5,10,-3,-7]
@@ -343,7 +343,7 @@ theorem discovered {src all d address} (parsed : Application.parse src all = som
 -- destination is still checked, leaving the roots of x² + x − 2.
 #guard Id.run do
   let some q := parse ("p : int -> int -> type = x y => not (ne x (mul 1 y)) & " ++
-      "not (ne y (sub (add (mul x x) (mul 2 y)) 2)). %query p _ _.") | return false
+      "not (ne y (sub (add (mul x x) (mul 2 y)) 2))\n%query p _ _") | return false
   let some a := discover q (fun _ => true) [0] [] 2 | return false
   return RankedRuns.values a.runs == [-2,1]
 
@@ -351,7 +351,7 @@ theorem discovered {src all d address} (parsed : Application.parse src all = som
 #guard Id.run do
   let some q := parse ("p : int -> int -> type = x y => " ++
       "lt (mul (add x x) (add x 2)) 30 & lt (mul (add y y) (add y 2)) 30 & " ++
-      "lt x y. %query p _ _.") | return false
+      "lt x y\n%query p _ _") | return false
   let keep := fun i : Nat => decide (i < 2)
   let some a := discover q keep [1,0] [] 7 | return false
   let some final := branch q a 6 | return false
@@ -364,7 +364,7 @@ theorem discovered {src all d address} (parsed : Application.parse src all = som
 #guard Id.run do
   let some q := parse ("p : int -> int -> int -> type = x y z => " ++
       "lt (mul (add x x) (add x 2)) 30 & lt (mul (add y y) (add y 2)) 30 & " ++
-      "not (ne (mul x y) z). %query p _ _ _.") | return false
+      "not (ne (mul x y) z)\n%query p _ _ _") | return false
   let keep := fun i : Nat => decide (i < 2)
   let tryPlan := fun steps => discover q keep [0,1] steps 7
   let some a := tryPlan [⟨2,true⟩] | return false
@@ -377,8 +377,8 @@ theorem discovered {src all d address} (parsed : Application.parse src all = som
 #guard Id.run do
   let some q := parse ("p : int -> int -> int -> int -> int -> int -> type = x y z alt w c => " ++
       "lt (mul (add x x) (add x 2)) 30 & lt (mul (add y y) (add y 2)) 30 & " ++
-      "not (ne (mul x y) (sub c alt)) & not (ne (add w 1) (mul z x)). " ++
-      "%query p _ _ Z Z _ 5.") | return false
+      "not (ne (mul x y) (sub c alt)) & not (ne (add w 1) (mul z x))\n" ++
+      "%query p _ _ Z Z _ 5") | return false
   let plan := fun steps => discover q (fun i => decide (i < 2)) [0,1] steps 7
   let some a := plan [⟨2,true⟩,⟨3,false⟩] | return false
   let some first := branch q a 0 | return false
@@ -390,8 +390,8 @@ theorem discovered {src all d address} (parsed : Application.parse src all = som
 -- inverse. Subtracting those aliases would erase the unknown.
 #guard Id.run do
   let some q := parse ("p : int -> int -> int -> type = x y z => " ++
-      "lt (mul (add x x) (add x 2)) 30 & not (ne (add y z) (mul 3 x)). " ++
-      "%query p _ Y Y.") | return false
+      "lt (mul (add x x) (add x 2)) 30 & not (ne (add y z) (mul 3 x))\n" ++
+      "%query p _ Y Y") | return false
   let step := Step.mk 1 false
   let some (f,_) := equation q step | return false
   let some a := discover q (· == 0) [0] [step] 7 | return false
@@ -404,7 +404,7 @@ theorem discovered {src all d address} (parsed : Application.parse src all = som
 #guard Id.run do
   let some q := parse ("p : int -> int -> int -> type = x y z => " ++
       "lt (mul (add x x) (add x 2)) 30 & lt (mul (add z z) (add z 2)) 30 & " ++
-      "ne (sub 1 x) 0 & not (ne (mul 2 (mul (sub 1 x) y)) z). %query p _ _ _.")
+      "ne (sub 1 x) 0 & not (ne (mul 2 (mul (sub 1 x) y)) z)\n%query p _ _ _")
     | return false
   let solve := fun n : Nat => admit q (fun i => decide (i < n)) [0,2] [⟨3,false⟩] 7
   let some [a,_] := solve 3 | return false
@@ -416,10 +416,10 @@ theorem discovered {src all d address} (parsed : Application.parse src all = som
 -- An impossible linear backedge refutes the branch. A higher-degree
 -- residual can instead leave the query open, even with a real witness.
 #guard Id.run do
-  let some empty := parse "p : int -> type = x => not (ne x (add (mul 3 x) 1)). %query p _."
+  let some empty := parse "p : int -> type = x => not (ne x (add (mul 3 x) 1))\n%query p _"
     | return false
   let some hard := parse ("p : int -> int -> type = x y => not (ne x (mul y y)) & " ++
-    "not (ne y (mul x x)). %query p _ _.") | return false
+    "not (ne y (mul x x))\n%query p _ _") | return false
   let some a := discover empty (fun _ => true) [0] [] 1 | return false
   return RankedRuns.size a.runs == 0 &&
     (discover hard (fun _ => true) [0] [] 10).isNone && decide (Statement hard #[1,1])

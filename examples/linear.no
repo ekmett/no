@@ -1,28 +1,28 @@
 # Unlimited signature constants, explicit quantities on local variables.
-alpha : type.
-beta : type.
-f : alpha -o beta.
-g : alpha -o beta.
+alpha : type
+beta : type
+f : alpha -o beta
+g : alpha -o beta
 
-both : alpha -o beta & beta = x => <f x, g x>.
-useLeft : alpha -o beta = x => fst (both x).
-cancel : not beta -o beta -o void = n b => cut n b.
-involution : not (not alpha) -o alpha = x => x.
+both : alpha -o beta & beta = x => <f x, g x>
+useLeft : alpha -o beta = x => fst (both x)
+cancel : not beta -o beta -o void = n b => cut n b
+involution : not (not alpha) -o alpha = x => x
 against : (alpha -o beta) -o not beta -o alpha -o void =
-  h nb a => cut nb (h a).
+  h nb a => cut nb (h a)
 
 # Higher-order abstract syntax with a linear local typing assumption.
-tm : type.
-lam : (tm -o tm) -o tm.
-of : tm -> type.
+tm : type
+lam : (tm -o tm) -o tm
+of : tm -> type
 intro : pi (0 body : tm -o tm).
-  (pi (0 x : tm). of x -o of (body x)) -o of (lam body).
-id : tm -o tm = x => x.
-typedId : of (lam id) = intro id (x h => h).
+  (pi (0 x : tm). of x -o of (body x)) -o of (lam body)
+id : tm -o tm = x => x
+typedId : of (lam id) = intro id (x h => h)
 
-vec : nat -> type -> type.
-nil : pi (0 a : type). vec 0 a.
-cons : pi (0 n : nat) (0 a : type). a -o vec n a -o vec (add n 1) a.
-two = cons 1 nat 17 (cons 0 nat 42 (nil nat)).
-%check two : vec 2 nat.
-%check (n a x => x) : pi (0 n : nat) (0 a : type). vec n a -o vec n a.
+vec : nat -> type -> type
+nil : pi (0 a : type). vec 0 a
+cons : pi (0 n : nat) (0 a : type). a -o vec n a -o vec (add n 1) a
+two = cons 1 nat 17 (cons 0 nat 42 (nil nat))
+%check two : vec 2 nat
+%check (n a x => x) : pi (0 n : nat) (0 a : type). vec n a -o vec n a

@@ -228,21 +228,24 @@ mod tests {
     fn original_affine_ranks() {
         // The omitted implicit is the leading public coordinate. Both
         // orientations and exclusions must survive a nested addition.
-        let source = "p : {0 i : int} -> int -> int -> type.
+        let source = "p : {0 i : int} -> int -> int -> type\n\
             c : pi (0 x y h : int). lt -7 x -> lt x 8 ->
-            not (ne (int_add (int_add x 1) y) 3) -> ne x 0 -> ne y 1 ->
-            not (ne (sub h y) 3) -> p {y} x y. %query p _ _.";
+              not (ne (int_add (int_add x 1) y) 3) -> ne x 0 -> ne y 1 ->
+              not (ne (sub h y) 3) -> p {y} x y\n\
+            %query p _ _";
         for (rank, y) in (-5..=8).filter(|&y| y != 1 && y != 2).enumerate() {
             assert_eq!(select(source, rank, None), Some((12, vec![y, 2 - y, y])));
         }
         // All public signs are positive. Two hidden fields change signs
         // in opposite directions and zero alone has both widenings.
-        let hidden = "p : int -> type. c : pi (0 x y z : int).
-            lt 1 x -> lt x 20 -> not (ne (sub x y) 10) ->
-            not (ne (int_add y z) 0) -> p x. %query p _.";
+        let hidden = "p : int -> type\n\
+            c : pi (0 x y z : int).
+              lt 1 x -> lt x 20 -> not (ne (sub x y) 10) ->
+              not (ne (int_add y z) 0) -> p x\n\
+            %query p _";
         assert_eq!(select(hidden, 0, None), Some((18, vec![2])));
         assert_eq!(select(hidden, 0, Some(10)), None);
-        let hole = hidden.replace("-> p x.", "-> ne y 0 -> p x.");
+        let hole = hidden.replace("-> p x", "-> ne y 0 -> p x");
         assert_eq!(select(&hole, 8, None), Some((17, vec![11])));
     }
 
@@ -253,22 +256,23 @@ mod tests {
         for fields in ["(int_add X 1) (int_add Y 1)", "(sub 1 X) (sub 1 Y)"] {
             let source = format!(
                 "p : int -> int -> type = a b => lt -99 a & lt a 253 &
-                not (ne (int_add a b) 202) & ne a 99. %query p {fields}."
+                  not (ne (int_add a b) 202) & ne a 99\n\
+                %query p {fields}"
             );
             assert_eq!(select(&source, 0, None), Some((350, vec![-98, 300])));
             assert_eq!(select(&source, 0, Some(101)), None);
         }
         // One computed output can occur at two different sorts.
         // Direct variables continue to require a single LF domain.
-        let mixed = "p : nat -> int -> type = a b => lt a 32 & lt b 32. %query p ";
+        let mixed = "p : nat -> int -> type = a b => lt a 32 & lt b 32\n%query p ";
         assert_eq!(
-            select(&format!("{mixed}(X+1) (add X 1)."), 9, None),
+            select(&format!("{mixed}(X+1) (add X 1)"), 9, None),
             Some((31, vec![10, 10]))
         );
-        assert_eq!(select(&format!("{mixed}X X."), 0, None), None);
+        assert_eq!(select(&format!("{mixed}X X"), 0, None), None);
         for expression in ["(int_mul X X)", "(int_add X Y)", "(sub X X)"] {
             let source =
-                format!("p : int -> type = a => lt -99 a & lt a 253. %query p {expression}.");
+                format!("p : int -> type = a => lt -99 a & lt a 253\n%query p {expression}");
             assert_eq!(select(&source, 0, None), None);
         }
     }
@@ -296,7 +300,8 @@ mod tests {
         assert_eq!(plan.size(), 15);
         for (rank, x) in (95..110).enumerate() {
             let y = 202 - x;
-            let original = format!("%check (c {{3}} {x} -2 {y} decide decide decide decide decide decide) : (p {x} {y}).\n%inputs {} {}.",x-1,y-1);
+            let original = format!("%check (c {{3}} {x} -2 {y} decide decide decide decide decide decide) : (p {x} {y})\n\
+                %inputs {} {}",x-1,y-1);
             let mark = pool.mark();
             let (issued, _) = plan
                 .row(&program, q, &mut pool, rank, &mut expected)
@@ -326,11 +331,11 @@ mod tests {
     fn interleaved_axes() {
         // The first pivot is implicit. Each axis has a reflected
         // observation or input, with witnesses in a different order.
-        let text = "p : {0 t : int} -> int -> int -> int -> type.
+        let text = "p : {0 t : int} -> int -> int -> int -> type\n\
             c : pi (0 b d a c : int). lt -3 a -> lt a 4 -> lt -2 b -> lt b 4 ->
-                not (ne (int_add a c) 7) -> not (ne (sub b d) 4) ->
-                ne c 5 -> ne d -4 -> p {c} d a b.
-            %query p (sub 2 X) (int_add U 3) (int_add V 1).";
+              not (ne (int_add a c) 7) -> not (ne (sub b d) 4) ->
+              ne c 5 -> ne d -4 -> p {c} d a b\n\
+            %query p (sub 2 X) (int_add U 3) (int_add V 1)";
         let mut rank = 0;
         for a in (-2..=3).rev().filter(|&a| a != 2) {
             for b in (-1..=3).filter(|&b| b != 0) {
@@ -344,8 +349,9 @@ mod tests {
         // No computation may couple separate roots, even with finite
         // public bounds on every argument and no hidden variable.
         let linked = "p : int -> int -> int -> type = a b c =>
-            lt -5 a & lt a 5 & lt -5 b & lt b 5 & lt -5 c & lt c 5 &
-            not (ne (int_add a b) c). %query p _ _ _.";
+              lt -5 a & lt a 5 & lt -5 b & lt b 5 & lt -5 c & lt c 5 &
+              not (ne (int_add a b) c)\n\
+            %query p _ _ _";
         assert_eq!(select(linked, 0, None), None);
     }
 
@@ -354,9 +360,9 @@ mod tests {
         // Fixing z leaves two independent products, with signed
         // hidden inputs and later visible observations on each.
         let text = "p : int -> int -> int -> int -> int -> type = a b x y z =>
-            not (ne x (int_mul a (sub a z))) & not (ne y (int_mul b (sub b z))) &
-            lt x 8 & lt y 15.
-            %query p (sub 1 A) (int_add B 1) (sub 2 X) (int_add Y 4) 2.";
+              not (ne x (int_mul a (sub a z))) & not (ne y (int_mul b (sub b z))) &
+              lt x 8 & lt y 15\n\
+            %query p (sub 1 A) (int_add B 1) (sub 2 X) (int_add Y 4) 2";
         for i in [0, 5, 13, 20, 34] {
             let a = (i / 7) as i64 - 1;
             let b = (i % 7) as i64 - 2;
@@ -371,9 +377,10 @@ mod tests {
         assert_eq!(select(&coupled, 0, None), None);
         // A closed producer has no public pivot and its terminal
         // output has no readers. The private argument is still fixed.
-        let single = "p : int -> int -> type. c : pi (0 x z h : int).
-            lt (int_mul x x) 10 -> not (ne h (int_mul z z)) -> p x z.
-            %query p _ 2.";
+        let single = "p : int -> int -> type\n\
+            c : pi (0 x z h : int).
+              lt (int_mul x x) 10 -> not (ne h (int_mul z z)) -> p x z\n\
+            %query p _ 2";
         assert_eq!(select(single, 1, None), Some((7, vec![-2, 2])));
         let open = single.replace("not (ne h (int_mul z z))", "lt -2 h -> lt h 2");
         assert_eq!(select(&open, 0, None), None);
@@ -408,7 +415,8 @@ mod tests {
         // Every sign is constant. Only x=21 makes the second original
         // input three digits wide. Check that trial before drawing.
         let peak = "p : int -> int -> type = x y => lt 11 x & lt x 31 &
-            not (ne y (int_mul x (sub 42 x))). %query p (int_add X 1) (int_add Y 341).";
+              not (ne y (int_mul x (sub 42 x)))\n\
+            %query p (int_add X 1) (int_add Y 341)";
         assert_eq!(select(peak, 0, None), Some((19, vec![12, 360])));
         assert_eq!(select(peak, 0, Some(21)), None);
         // A gap across a vertex removes both endpoints of the equal
@@ -423,12 +431,12 @@ mod tests {
         );
         // The visible affine pivot must precede the square for the
         // rank to be an increasing order on the public key.
-        let ordered = "p : int -> int -> type = x y => lt y 16. %query p X (int_mul X X).";
+        let ordered = "p : int -> int -> type = x y => lt y 16\n%query p X (int_mul X X)";
         assert_eq!(select(ordered, 0, None), Some((7, vec![-3, 9])));
         assert_eq!(
             select(
-                "p : int -> int -> type = y x => lt y 16.
-            %query p (int_mul X X) X.",
+                "p : int -> int -> type = y x => lt y 16\n\
+                %query p (int_mul X X) X",
                 0,
                 None
             ),
@@ -436,8 +444,8 @@ mod tests {
         );
         // A tiny support may require every profile. The helper also
         // checks that no witness is replayed twice in that case.
-        let pair = "p : int -> type = x => not (ne (int_mul (int_add x x) (int_add x 2)) 0).
-            %query p _.";
+        let pair = "p : int -> type = x => not (ne (int_mul (int_add x x) (int_add x 2)) 0)\n\
+            %query p _";
         assert_eq!(select(pair, 1, None), Some((2, vec![0])));
         assert_eq!(select(pair, 0, Some(0)), None);
 
@@ -445,7 +453,8 @@ mod tests {
         // axis keeps the draw on the profile path. Refusing the other
         // x rank must still stop it before any randomness is consumed.
         let covered = "p : int -> int -> nat -> type = x y n =>
-            lt -2 x & lt x 1 & not (ne y (int_mul x x)) & lt n 1000. %query p _ _ _.";
+              lt -2 x & lt x 1 & not (ne y (int_mul x x)) & lt n 1000\n\
+            %query p _ _ _";
         assert_eq!(select(covered, 0, None), Some((2000, vec![-1, 1, 0])));
         assert_eq!(select(covered, 0, Some(0)), None);
     }
@@ -454,26 +463,30 @@ mod tests {
     fn incomplete_affine_coverage() {
         let relation = "p : int -> int -> type = x y =>
             lt -16 x & lt x 16 & not (ne (int_add x y) 0)";
-        let bounded = format!("{relation} & lt (int_add 1 (int_mul x x)) 20. %query p _ _.");
+        let bounded = format!("{relation} & lt (int_add 1 (int_mul x x)) 20\n%query p _ _");
         assert_eq!(select(&bounded, 0, None), Some((9, vec![-4, 4])));
         // The same exact restriction handles linear equalities and
         // differences, including an interior singleton or one hole.
-        let same = format!("{relation} & not (ne (int_add x x) y). %query p _ _.");
+        let same = format!("{relation} & not (ne (int_add x x) y)\n%query p _ _");
         assert_eq!(select(&same, 0, None), Some((1, vec![0, 0])));
-        let distinct = format!("{relation} & ne x y. %query p _ _.");
+        let distinct = format!("{relation} & ne x y\n%query p _ _");
         assert_eq!(select(&distinct, 15, None), Some((30, vec![1, -1])));
         for guard in ["lt (int_mul x (int_mul x x)) 20", "not (lt x 0 & lt y 0)"] {
-            let source = format!("{relation} & {guard}. %query p _ _.");
+            let source = format!("{relation} & {guard}\n%query p _ _");
             assert_eq!(select(&source, 0, None), None);
         }
-        let hidden = "p : int -> type. c : pi (0 x y h : int).
-            lt -5 x -> lt x 5 -> not (ne (int_add x y) 8) -> p x. %query p _.";
+        let hidden = "p : int -> type\n\
+            c : pi (0 x y h : int).
+              lt -5 x -> lt x 5 -> not (ne (int_add x y) 8) -> p x\n\
+            %query p _";
         assert_eq!(select(hidden, 0, None), None);
-        let other = hidden.replace("-> p x.", "-> lt -2 h -> lt h 2 -> p x.");
+        let other = hidden.replace("-> p x", "-> lt -2 h -> lt h 2 -> p x");
         assert_eq!(select(&other, 0, None), None);
-        let opaque = "q : int -> type. p : int -> type.
+        let opaque = "q : int -> type\n\
+            p : int -> type\n\
             c : pi (0 x y : int). lt -15 x -> lt x 15 ->
-            not (ne (int_add x y) 8) -> q x -> p x. %query p _.";
+              not (ne (int_add x y) 8) -> q x -> p x\n\
+            %query p _";
         assert_eq!(select(opaque, 0, None), None);
     }
 }

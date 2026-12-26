@@ -182,15 +182,15 @@ fn public_children() -> Result<(), String> {
         &mut buffer,
     )?;
     let source = "pair : nat -> nat -> nat -> type = s t x =>
-      lt s 4 & lt t 4 & lt x 4 & not (ne (add s t) 3).
-      %query pair (X+Y) (J+(K*2)) X.";
+          lt s 4 & lt t 4 & lt x 4 & not (ne (add s t) 3)\n\
+        %query pair (X+Y) (J+(K*2)) X";
     capture(source, &[0, 1], &[], &mut buffer)?;
     // These bounds refer to different binders before the query aliases them.
     // Keep both occurrences of the strict comparison and one repeated port.
     capture(
         "more : nat -> nat -> nat -> nat -> type = s t x y =>
-          not (lt x 0) & not (lt 3 y) & lt s 4 & lt s 4 & lt t 4 & not (ne (add s t) 3).
-          %query more (X+X) (J+K) X X.",
+          not (lt x 0) & not (lt 3 y) & lt s 4 & lt s 4 & lt t 4 & not (ne (add s t) 3)\n\
+        %query more (X+X) (J+K) X X",
         &[1],
         &[],
         &mut buffer,
@@ -201,11 +201,11 @@ fn public_children() -> Result<(), String> {
         [(1, "1"), (2, "2"), (1, "3"), (2, "4"), (1, "0"), (1, "4")].map(|binding| vec![binding]);
     capture(
         "paired : nat -> nat -> nat -> nat -> nat -> nat -> nat -> type =
-           s h k a b u v =>
-             lt h 6 & lt k 6 & lt a 4 & lt b 4 & lt u 4 & lt v 4 &
-             lt a h & lt u k & ne h 5 & ne s h &
-             not (ne (add a b) s) & not (ne (add u v) s) & not (ne s 3).
-         %query paired _ P P _ _ _ _.",
+          s h k a b u v =>
+          lt h 6 & lt k 6 & lt a 4 & lt b 4 & lt u 4 & lt v 4 &
+          lt a h & lt u k & ne h 5 & ne s h &
+          not (ne (add a b) s) & not (ne (add u v) s) & not (ne s 3)\n\
+        %query paired _ P P _ _ _ _",
         &[0],
         &cases,
         &mut buffer,

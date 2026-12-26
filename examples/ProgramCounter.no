@@ -1,44 +1,43 @@
-%import Caller.
-%import resumption.
-%import CounterMachine.
-%open Caller.
-%open CounterMachine.
-%open resumption.
-%use foundation.
+%import Caller
+%import resumption
+%import CounterMachine
+%open Caller
+%open CounterMachine
+%open resumption
+%use foundation
 
 # Only the addressed cells are constrained. Both ends may have
 # unrelated code, gaps, or other entry points in the same store.
 %data aligned : store -> depth -> depth -> code -> type where
-  boundaryAt : pi (0 mem : store) (0 pc : depth). aligned mem pc zero halt.
+  boundaryAt : pi (0 mem : store) (0 pc : depth). aligned mem pc zero halt
   putAt : pi (w mem : store) (w pc n : depth) (w x : nat) (w k : code).
     eq cell (mem pc) (putWord x) -> aligned mem (tick pc) n k ->
-    aligned mem pc (tick n) (push_op x k).
+    aligned mem pc (tick n) (push_op x k)
   getAt : pi (w mem : store) (w pc n : depth) (w i : nat) (w k : code).
     eq cell (mem pc) (getWord i) -> aligned mem (tick pc) n k ->
-    aligned mem pc (tick n) (load_op i k).
+    aligned mem pc (tick n) (load_op i k)
   combineAt : pi (w mem : store) (w pc n : depth) (w k : code).
     eq cell (mem pc) combineWords -> aligned mem (tick pc) n k ->
-    aligned mem pc (tick n) (add_op k).
-%end.
+    aligned mem pc (tick n) (add_op k)
 
 appendCode : code -o block = c => code_ind (t => block) c
   <k => k, <x t next k => push_op x (next k),
-   <i t next k => load_op i (next k), t next k => add_op (next k)>>>.
+   <i t next k => load_op i (next k), t next k => add_op (next k)>>>
 countFrom : code -o depth -> depth = c => code_ind (t => depth -> depth) c
   <d => d, <x t next d => next (tick d), <i t next d => next (tick d),
-    t next d => next (tick d)>>>.
-extent : code -o depth = c => countFrom c zero.
+    t next d => next (tick d)>>>
+extent : code -o depth = c => countFrom c zero
 countNext : pi (1 c : code) (0 d : depth).
     eq depth (countFrom c (tick d)) (tick (countFrom c d)) =
   c => code_ind (t => pi (0 d : depth). eq depth (countFrom t (tick d)) (tick (countFrom t d))) c
     <d => refl depth (tick d), <x t ih d => ih (tick d),
-     <i t ih d => ih (tick d), t ih d => ih (tick d)>>>.
+     <i t ih d => ih (tick d), t ih d => ih (tick d)>>>
 cellOnly : pi (1 c : code) (0 x : cell). eq cell (discardCode c cell x) x =
   c x => code_ind (t => eq cell (discardCode t cell x) x) c
-    <refl cell x, <n t ih => ih, <i t ih => ih, t ih => ih>>>.
+    <refl cell x, <n t ih => ih, <i t ih => ih, t ih => ih>>>
 startsAt : code -> type = c => pi (w base suffix : code) (w pc : depth).
   eq code (skipCode pc base) (appendCode c suffix) ->
-  aligned (cells base) pc (extent c) c.
+  aligned (cells base) pc (extent c) c
 alignSlice : pi (1 c : code). startsAt c = byCode startsAt
   (base suffix pc found => boundaryAt (cells base) pc)
   (x k ih base suffix pc found => sym depth (countFrom k (tick zero)) (tick (extent k))
@@ -64,7 +63,7 @@ alignSlice : pi (1 c : code). startsAt c = byCode startsAt
          (cong code cell firstCell (skipCode pc base) (add_op (appendCode k suffix)) found)
          (cellOnly (appendCode k suffix) combineWords))
        (ih base suffix (tick pc)
-         (cong code code tailCode (skipCode pc base) (add_op (appendCode k suffix)) found)))).
+         (cong code code tailCode (skipCode pc base) (add_op (appendCode k suffix)) found))))
 
 # Placing an arbitrary segment between two other programs gives the
 # alignment witness at the actual length of its prefix.
@@ -72,12 +71,12 @@ skipNext : pi (1 pc : depth) (0 c : code).
     eq code (skipCode (tick pc) c) (skipCode pc (tailCode c)) =
   pc c => depth_ind (t => eq code (skipCode (tick t) c) (skipCode t (tailCode c))) pc
     <refl code (tailCode c),
-     t ih => cong code code tailCode (skipCode (tick t) c) (skipCode t (tailCode c)) ih>.
+     t ih => cong code code tailCode (skipCode (tick t) c) (skipCode t (tailCode c)) ih>
 skipStep : pi (0 c k : code) (1 n : depth) (0 count : depth).
     eq depth count (tick n) -o eq code (skipCode n (tailCode c)) k -o
     eq code (skipCode count c) k =
   c k n count size rest => sym depth count (tick n) size (d => eq code (skipCode d c) k)
-    (trans code (skipCode (tick n) c) (skipCode n (tailCode c)) k (skipNext n c) rest).
+    (trans code (skipCode (tick n) c) (skipCode n (tailCode c)) k (skipNext n c) rest)
 skipPrefix : pi (1 pre : code) (0 k : code).
     eq code (skipCode (extent pre) (appendCode pre k)) k =
   pre k => byCode (c => eq code (skipCode (extent c) (appendCode c k)) k)
@@ -85,11 +84,11 @@ skipPrefix : pi (1 pre : code) (0 k : code).
     (x c ih => skipStep (push_op x (appendCode c k)) k (extent c) (countFrom c (tick zero)) (countNext c zero) ih)
     (i c ih => skipStep (load_op i (appendCode c k)) k (extent c) (countFrom c (tick zero)) (countNext c zero) ih)
     (c ih => skipStep (add_op (appendCode c k)) k (extent c) (countFrom c (tick zero)) (countNext c zero) ih)
-    pre.
+    pre
 alignBlock : pi (w pre c post : code).
     aligned (cells (appendCode pre (appendCode c post))) (extent pre) (extent c) c =
   pre c post => alignSlice c (appendCode pre (appendCode c post)) post (extent pre)
-    (skipPrefix pre (appendCode c post)).
+    (skipPrefix pre (appendCode c post))
 
 # A stopped cursor must point to the pending load itself. Its residual
 # code lives in the next cells of the same store. Reaching the end of
@@ -100,11 +99,11 @@ representsPC : pi (0 a : type). store -> depth -> a -> worker a -> pause -> chec
     (pi (w pc n : depth) (w i : nat) (w k : code) (w s : stack) (w h : history).
        eq cell (mem pc) (getWord i) -> aligned mem (tick pc) n k ->
        test (pausedAt pc n s h) (atLoad d p i k s h)) ->
-    test point cp.
+    test point cp
 simulates : pi (0 a : type). depth -> a -> signal -> env -> worker a ->
     store -> depth -> depth -> code -> type =
   a d p m rho next mem pc n c => pi (w u : state).
-    representsPC a mem d p next (runPC mem m rho pc n u) (runSuffix a d p m rho next c u).
+    representsPC a mem d p next (runPC mem m rho pc n u) (runSuffix a d p m rho next c u)
 
 projectRead : pi (0 a : type) (w d : depth) (w p : a) (w m : signal) (w rho : env)
     (w next : worker a) (w mem : store) (w pc n : depth) (w i : nat) (w c : code).
@@ -132,16 +131,15 @@ projectRead : pi (0 a : type) (w d : depth) (w p : a) (w m : signal) (w rho : en
             (case (m h i) return (g => representsPC a mem d p next
                 (readCell pc rho i g (planPC mem m rho n) s h)
                 (issueLoad a d p rho i g (planSuffix a d p m rho next c) s h)) of
-              | waiting => test endOK stopOK =>
+              waiting => test endOK stopOK =>
                   sym depth (fst (planPC mem m rho n)) n (countPC mem m rho n)
                     (t => test (pausedAt pc t s h)
                       (atLoad d p i (fst (planSuffix a d p m rho next c)) s h))
                     (sym code (fst (planSuffix a d p m rho next c)) c (restCode a d p m rho next c)
                       (k => test (pausedAt pc n s h) (atLoad d p i k s h))
                       (stopOK pc n i c s h found suffix))
-              | supplied => ih (loadStep rho i (ready s h))
-            end)),
-         h => ih (underflow h)>).
+              supplied => ih (loadStep rho i (ready s h)))),
+         h => ih (underflow h)>)
 
 sliceOK : pi (0 a : type) (w d : depth) (w p : a) (w m : signal) (w rho : env)
     (w next : worker a) (0 mem : store) (0 pc n : depth) (0 c : code).
@@ -164,7 +162,7 @@ sliceOK : pi (0 a : type) (w d : depth) (w p : a) (w m : signal) (w rho : env)
          u => sym cell (rom j) combineWords found
            (op => representsPC a rom d p next (executeCell op j m rho (planPC rom m rho t) u)
              (runSuffix a d p m rho next (add_op k) u))
-           (snd ih (addStep u))>>>>).
+           (snd ih (addStep u))>>>>)
 
 # Handoff and restart commute. At the end of a slice, resumption
 # belongs to the caller. At a wait, refetch the instruction at the
@@ -186,7 +184,7 @@ resumePCOK : pi (0 a : type) (w mem : store) (w f g : a -> command a)
         (test endOK stopOK => endOK u))
     (pc count i k s h found suffix =>
        sliceOK a (plusDepth d extra) p n rho (runCaller a g n rho (plusDepth d extra) p)
-         mem pc (tick count) (load_op i k) (getAt mem pc count i k found suffix) (ready s h)).
+         mem pc (tick count) (load_op i k) (getAt mem pc count i k found suffix) (ready s h))
 
 # The reference on the right is a fresh execution of the original
 # code and caller at the larger horizons. The left retains the store
@@ -211,28 +209,28 @@ replayPC : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
           (moreReplies a gen r s replies) (moreLoads send t v loads) d (leftover d e commands) p
           (runPC mem (seen send t) rho pc count u) (beginAt a gen send rho r t d p c u)
           (sliceOK a d p (seen send t) rho (runCaller a (poll a gen r) (seen send t) rho d p)
-            mem pc count c layout u))).
+            mem pc count c layout u)))
 
 # Even repeated instructions with identical tails must not move a
 # saved address outside the original slice. Each cursor advance spends
 # exactly one cell. Exhaustion does not consult the store.
 %data withinPC : depth -> depth -> pause -> type where
-  atEnd : pi (0 pc : depth) (0 u : state). withinPC pc zero (reached u).
-  atGap : pi (0 pc n : depth) (0 u : state). withinPC pc (tick n) (invalidFetch pc u).
+  atEnd : pi (0 pc : depth) (0 u : state). withinPC pc zero (reached u)
+  atGap : pi (0 pc n : depth) (0 u : state). withinPC pc (tick n) (invalidFetch pc u)
   atRead : pi (w pc n : depth) (w s : stack) (w h : history).
-    withinPC pc (tick n) (pausedAt pc n s h).
+    withinPC pc (tick n) (pausedAt pc n s h)
   advanced : pi (0 pc n : depth) (0 point : pause).
-    withinPC (tick pc) n point -o withinPC pc (tick n) point.
-%end.
+    withinPC (tick pc) n point -o withinPC pc (tick n) point
+
 inSlice : store -> signal -> env -> depth -> type = mem m rho n =>
-  pi (w pc : depth) (w u : state). withinPC pc n (runPC mem m rho pc n u).
+  pi (w pc : depth) (w u : state). withinPC pc n (runPC mem m rho pc n u)
 cellBound : pi (w mem : store) (w m : signal) (w rho : env) (w n : depth).
     inSlice mem m rho n -> inSlice mem m rho (tick n) =
   mem m rho n ih pc u => case (mem pc) return (op =>
       withinPC pc (tick n) (executeCell op pc m rho (planPC mem m rho n) u)) of
-    | absent => atGap pc n u
-    | putWord x => advanced pc n (runPC mem m rho (tick pc) n (pushStep x u)) (ih (tick pc) (pushStep x u))
-    | getWord i => onState (v => withinPC pc (tick n)
+    absent => atGap pc n u
+    putWord x => advanced pc n (runPC mem m rho (tick pc) n (pushStep x u)) (ih (tick pc) (pushStep x u))
+    getWord i => onState (v => withinPC pc (tick n)
         (executeCell (getWord i) pc m rho (planPC mem m rho n) v)) u
         <s h => sym pause
            (executeCell (getWord i) pc m rho (planPC mem m rho n) (ready s h))
@@ -241,20 +239,19 @@ cellBound : pi (w mem : store) (w m : signal) (w rho : env) (w n : depth).
            (withinPC pc (tick n))
            (case (m h i) return (g =>
                withinPC pc (tick n) (readCell pc rho i g (planPC mem m rho n) s h)) of
-             | waiting => sym depth (fst (planPC mem m rho n)) n (countPC mem m rho n)
+             waiting => sym depth (fst (planPC mem m rho n)) n (countPC mem m rho n)
                  (t => withinPC pc (tick n) (pausedAt pc t s h)) (atRead pc n s h)
-             | supplied => advanced pc n (runPC mem m rho (tick pc) n (loadStep rho i (ready s h)))
-                 (ih (tick pc) (loadStep rho i (ready s h)))
-           end),
+             supplied => advanced pc n (runPC mem m rho (tick pc) n (loadStep rho i (ready s h)))
+                 (ih (tick pc) (loadStep rho i (ready s h)))),
          h => advanced pc n (runPC mem m rho (tick pc) n (underflow h)) (ih (tick pc) (underflow h))>
-    | combineWords => advanced pc n (runPC mem m rho (tick pc) n (addStep u)) (ih (tick pc) (addStep u))
-  end.
+    combineWords => advanced pc n (runPC mem m rho (tick pc) n (addStep u)) (ih (tick pc) (addStep u))
+
 runBound : pi (w mem : store) (w m : signal) (w rho : env) (1 n : depth).
     inSlice mem m rho n =
-  mem m rho => byDepth (inSlice mem m rho) (pc u => atEnd pc u) (cellBound mem m rho).
+  mem m rho => byDepth (inSlice mem m rho) (pc u => atEnd pc u) (cellBound mem m rho)
 resumeBound : pi (w mem : store) (w m : signal) (w rho : env)
     (0 pc n : depth) (0 point : pause).
     withinPC pc n point -o withinPC pc n (resumePC mem m rho point) =
   mem m rho pc n point proof => withinPC_ind (j t r h => withinPC j t (resumePC mem m rho r)) proof
     <atEnd, <atGap, <j t s h => runBound mem m rho (tick t) j (ready s h),
-     j t r prev ih => advanced j t (resumePC mem m rho r) ih>>>.
+     j t r prev ih => advanced j t (resumePC mem m rho r) ih>>>

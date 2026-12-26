@@ -225,7 +225,7 @@ theorem computations_iff {source all d} (parsed : Application.parse source all =
 -- the widening even if both displayed numbers agree with the result.
 #guard Id.run do
   let some d := Application.parse
-    "p : int -> int -> type = a b => ne a 0. %query p (X-2) (of_nat (X-2))."
+    "p : int -> int -> type = a b => ne a 0\n%query p (X-2) (of_nat (X-2))"
     | return false
   return computations d #[3,3,5] &&
     !(computations d #[3,2,5]) && !(computations d #[-1,-1,1])

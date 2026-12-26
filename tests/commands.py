@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory() as d:
     run("--cold", "--draw", goal, reject=True)
     assert "cannot read" not in run("--steps", "1", "--verify-unique", "absent", clues, reject=True)
     assert run("--proof", goal, "--bits", "-") == run(
-        "--bits", "-", "--proof", goal) == "apply = f x => f x.\n"
+        "--bits", "-", "--proof", goal) == "apply = f x => f x\n"
     assert run("--proof-graph", goal, "--bits", "-") == run(
         "--bits", "-", "--proof-graph", goal) == run("--proof-graph", goal)
 

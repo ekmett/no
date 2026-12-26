@@ -285,12 +285,12 @@ mod tests {
         let mut old = Kernel::new(100_000);
         let shared = old.mark();
         let exports = format!(
-            "f : pi (1 a : nat). nat. id : nat -> nat = x => x. n = {}.",
+            "f : pi (1 a : nat). nat\nid : nat -> nat = x => x\nn = {}",
             "9".repeat(90)
         );
         Parser::new(&exports).unwrap().run(&mut old, false).unwrap();
         let exported = old.mark();
-        Parser::new("%check (x => x) : nat -> nat.")
+        Parser::new("%check (x => x) : nat -> nat")
             .unwrap()
             .run(&mut old, false)
             .unwrap();
@@ -298,7 +298,7 @@ mod tests {
         assert!(exported.nodes < after.nodes && exported.names < after.names);
         let stop = Interrupt::default();
         let mut fresh = old.fork_at(shared, Some(&stop));
-        Parser::new("pad = 3.")
+        Parser::new("pad = 3")
             .unwrap()
             .run(&mut fresh, false)
             .unwrap();
@@ -372,13 +372,13 @@ mod tests {
     fn cancelled_copy_keeps_only_committed_ranges() {
         let mut source = Kernel::new(100_000);
         let shared = source.mark();
-        Parser::new("oneMore : nat -> nat = x => add x 1.")
+        Parser::new("oneMore : nat -> nat = x => add x 1")
             .unwrap()
             .run(&mut source, false)
             .unwrap();
         let first = source.mark();
         Parser::new(&format!(
-            "carry : nat -> nat = n => oneMore n. answer = carry {}.",
+            "carry : nat -> nat = n => oneMore n\nanswer = carry {}",
             "9".repeat(90)
         ))
         .unwrap()
@@ -387,7 +387,7 @@ mod tests {
         let answer = source.lookup("answer").unwrap();
         let stop = Interrupt::default();
         let mut k = source.fork_at(shared, Some(&stop));
-        Parser::new("pad = 3.").unwrap().run(&mut k, false).unwrap();
+        Parser::new("pad = 3").unwrap().run(&mut k, false).unwrap();
         let mut moved = Relocation::new(shared);
         k.relocate(&source, &mut moved, shared, first, std::iter::empty())
             .unwrap();

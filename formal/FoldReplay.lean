@@ -149,7 +149,7 @@ private def Checked.program (d : Checked) : Program := ⟨d.group,d.names,emit d
 
 def proofText (family : String) (args : Spine) (answer proof : Term) : String :=
   let goal := Term.app family (args ++ [(false,answer)])
-  "%check " ++ render proof ++ " : " ++ render goal ++ "."
+  "%check " ++ render proof ++ " : " ++ render goal
 
 def statement (d : Checked) (args : List Term) (answer proof : Term) : String :=
   proofText d.group.root (args.map fun t => (false,t)) answer proof

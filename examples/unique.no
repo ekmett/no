@@ -2,36 +2,36 @@
 # A proof of Only transports a rival solution to agreement with x.
 only : pi (0 a : type) (0 valid : a -> type)
           (0 apart : a -> a -> type) (0 x : a). type =
-  a valid apart x => pi (w y : a). valid y -o not (apart x y).
+  a valid apart x => pi (w y : a). valid y -o not (apart x y)
 
 # A rival solution and a distinction are a first-class disproof.
 rival : pi (0 a : type) (0 valid : a -> type)
            (0 apart : a -> a -> type) (0 x : a) (w y : a).
   valid y -o apart x y -o not (only a valid apart x) =
     a valid apart x y proof difference =>
-      counter y (counter proof difference).
+      counter y (counter proof difference)
 
 # These two maps work for any supplied agreement relation. Converting
 # not Apart to equality in a particular model needs a tight apartness.
 excludeRival : pi (0 a : type) (0 valid : a -> type)
                   (0 apart : a -> a -> type) (0 x : a).
   only a valid apart x -o not (only a valid apart x) -o void =
-    a valid apart x unique other => cut unique other.
+    a valid apart x unique other => cut unique other
 
 # Existence is a separate obligation from being the only possible answer.
 unique : pi (0 a : type) (0 valid : a -> type) (0 apart : a -> a -> type). type =
   a valid apart => pi (0 b : type).
-    (pi (1 x : a). valid x -o only a valid apart x -o b) -o b.
+    (pi (1 x : a). valid x -o only a valid apart x -o b) -o b
 
-different : nat -> nat -> type = x y => ne x y.
-is_seven : nat -> type = y => not (ne 7 y).
-seven : is_seven 7 = decide.
-onlySeven : only nat is_seven different 7 = y h => h.
+different : nat -> nat -> type = x y => ne x y
+is_seven : nat -> type = y => not (ne 7 y)
+seven : is_seven 7 = decide
+onlySeven : only nat is_seven different 7 = y h => h
 
-uniqueSeven : unique nat is_seven different = b use => use 7 seven onlySeven.
+uniqueSeven : unique nat is_seven different = b use => use 7 seven onlySeven
 
 # Two witnesses to a different predicate disprove uniqueness.
-small : nat -> type = y => lt y 10.
-first : small 7 = decide.
-other : small 8 = decide.
-two : not (only nat small different 7) = rival nat small different 7 8 other decide.
+small : nat -> type = y => lt y 10
+first : small 7 = decide
+other : small 8 = decide
+two : not (only nat small different 7) = rival nat small different 7 8 other decide

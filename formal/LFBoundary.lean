@@ -78,8 +78,17 @@ private theorem separated_scan (n : Nat) : ∀ xs : List Char, xs.length < n →
               (List.forall_mem_cons.mpr ⟨punctuation_safe _,done⟩)
           · exact by simp [Separate]
 
-theorem unjoined (src : String) : ∀ s ∈ tokens src, Unjoined s :=
-  separated_scan _ src.data (Nat.lt_succ_self _) "" [] false empty_head (by simp [Separate])
+theorem unjoined (src : String) : ∀ s ∈ tokens src, Unjoined s := by
+  intro s h
+  obtain ⟨p,_,hit⟩ := List.mem_flatMap.mp h
+  cases p with
+  | line cs =>
+    rw [Layout.read] at hit
+    split at hit
+    · simp at hit; subst s; simp [Unjoined]
+    · exact separated_scan _ cs (Nat.lt_succ_self _) "" [] false empty_head
+        (by simp [Separate]) s hit
+  | stop | close => simp [Layout.read] at hit; subst s; simp [Unjoined]
 
 #print axioms unjoined
 

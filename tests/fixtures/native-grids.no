@@ -3,4 +3,4 @@
   N = B ** 2 -> array [N,N] Rows ->
   column Rows Cols -> boxes B Rows Blocks ->
   each Rows (permutation N) -> each Cols (permutation N) ->
-  each Blocks (permutation N) -> sudoku Rows B.
+  each Blocks (permutation N) -> sudoku Rows B

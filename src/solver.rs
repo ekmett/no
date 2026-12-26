@@ -1881,7 +1881,7 @@ impl State {
             let proof = self.evidence(index, query.root, p, 0, prog)?;
             let source = self.hidden_values(query).next().map(|_| query);
             let goal = self.lf_value(query.root, p, 0, prog, false, source)?;
-            Ok(format!("%check {proof} : {goal}.\n"))
+            Ok(format!("%check {proof} : {goal}\n"))
         };
         let mut cert = match render() {
             Err(ReadbackError::Missing) => return Ok(None),
@@ -1897,7 +1897,7 @@ impl State {
                 cert.push(' ');
                 cert.push_str(&p.show(value));
             }
-            cert.push_str(".\n");
+            cert.push('\n');
         }
         Ok(Some(cert))
     }
@@ -1911,7 +1911,7 @@ impl State {
         }
         let goal = self.lf_term(args[args.len() - 2], p, 0, prog)?;
         let proof = self.lf_term(args[args.len() - 1], p, 0, prog)?;
-        Ok(format!("%check {} : {}.\n", proof, goal))
+        Ok(format!("%check {} : {}\n", proof, goal))
     }
     fn value(&self, id: Id, p: &mut Pool) -> Option<Value<'_>> {
         let id = self.presentation(id);
@@ -3728,8 +3728,13 @@ fn selected_proofs_keep_the_first_constructor_for_each_goal() {
 fn pending_view_resumes_below_the_already_expanded_head() -> Result<(), String> {
     let mut k = crate::lf::Kernel::new(100_000);
     let mut parser = crate::discovery::parser(
-        "tm : type. lam : (tm -> tm) -> tm. f : tm -> tm = x => x.
-         id : tm = lam (x => x). p : tm -> type. fact : p (lam f). %query p id.",
+        "tm : type\n\
+        lam : (tm -> tm) -> tm\n\
+        f : tm -> tm = x => x\n\
+        id : tm = lam (x => x)\n\
+        p : tm -> type\n\
+        fact : p (lam f)\n\
+        %query p id",
     )?;
     parser.run(&mut k, false)?;
     let prog = &parser.program;
@@ -3790,9 +3795,13 @@ fn pending_view_resumes_below_the_already_expanded_head() -> Result<(), String> 
 fn predicate_forwarding_charges_fields_before_allocation() -> Result<(), String> {
     let mut k = Kernel::new(100_000);
     let mut parser = crate::discovery::parser(
-        "empty : nat -> nat -> type. blocked : nat -> type = empty 1.
-         p : nat -> nat -> nat -> type. dup : nat -> type = x => p x 1 x. ok : p 2 1 2.
-         %query blocked _. %query dup _.",
+        "empty : nat -> nat -> type\n\
+        blocked : nat -> type = empty 1\n\
+        p : nat -> nat -> nat -> type\n\
+        dup : nat -> type = x => p x 1 x\n\
+        ok : p 2 1 2\n\
+        %query blocked _\n\
+        %query dup _",
     )?;
     parser.run(&mut k, false)?;
     let program = &parser.program;
@@ -3826,9 +3835,14 @@ fn predicate_forwarding_charges_fields_before_allocation() -> Result<(), String>
 fn source_typing_selects_conversion_even_without_reconstruction() -> Result<(), String> {
     let mut k = Kernel::new(100_000);
     let mut parser = crate::discovery::parser(
-        "color : type. red : color. alias : color = red.
-         gate : color -> type. yes : gate alias.
-         %rule raw : plain alias. %query gate red. %query plain red.",
+        "color : type\n\
+        red : color\n\
+        alias : color = red\n\
+        gate : color -> type\n\
+        yes : gate alias\n\
+        %rule raw : plain alias\n\
+        %query gate red\n\
+        %query plain red",
     )?;
     parser.run(&mut k, false)?;
     let prog = &parser.program;
@@ -3896,7 +3910,7 @@ fn source_typing_selects_conversion_even_without_reconstruction() -> Result<(), 
 fn numeric_projection_exhaustion_restores_both_sides() -> Result<(), String> {
     let mut k = crate::lf::Kernel::new(100_000);
     let mut parser =
-        crate::discovery::parser("f = mul 2. p : nat -> nat -> type. %query p (f X) (f Y).")?;
+        crate::discovery::parser("f = mul 2\np : nat -> nat -> type\n%query p (f X) (f Y)")?;
     parser.run(&mut k, false)?;
     let prog = &parser.program;
     let q = &prog.queries[0];

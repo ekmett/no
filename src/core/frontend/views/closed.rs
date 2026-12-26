@@ -505,9 +505,13 @@ impl Program {
 fn comparison_borrows_only_search_steps() -> Result<(), String> {
     let mut k = Kernel::new(10_000);
     let mut parser = crate::lf_parse::Parser::new(
-        "%data color : type where red : color. blue : color. %end.
-         swap : color -> color = x => case x of red => blue | blue => red end.
-         paint : nat -> color -> color.",
+        "%data color : type where
+          red : color
+          blue : color\n\
+        swap : color -> color = x => case x of
+          red => blue
+          blue => red\n\
+        paint : nat -> color -> color",
     )?;
     parser.run(&mut k, false)?;
     let prog = parser.into_program().0;

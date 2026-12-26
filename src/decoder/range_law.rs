@@ -15,8 +15,8 @@ use std::{
     process::{Command, Stdio},
 };
 
-const SOURCE: &str = "square : int -> type = z => not (lt z 0) & ne z 3 & lt z 10.\n\
-    %query square (int_mul (sub X 126) (sub X 126)).\n";
+const SOURCE: &str = "square : int -> type = z => not (lt z 0) & ne z 3 & lt z 10\n\
+    %query square (int_mul (sub X 126) (sub X 126))\n";
 
 pub(super) type Request = (usize, Vec<u32>, usize);
 
@@ -259,8 +259,10 @@ fn sample(mode: &Walk, budget: usize) -> Result<String, String> {
 fn ranked(mode: &Walk) -> Result<(), String> {
     for bound in [1, 2] {
         let source = format!(
-            "p : int -> int -> type. c : pi (0 x h : int).
-            lt -3 x -> lt x 3 -> lt -{bound} h -> lt h {bound} -> p x x. %query p X X."
+            "p : int -> int -> type\n\
+            c : pi (0 x h : int).
+              lt -3 x -> lt x 3 -> lt -{bound} h -> lt h {bound} -> p x x\n\
+            %query p X X"
         );
         let (fallback, order) = collect(&source, mode, 1_000_000, true)?;
         let deck = fallback.deck.unwrap();

@@ -85,7 +85,7 @@ def fields (d : Declaration) : Option (Array Calc × Nat) := do
     names := next
     xs := tail
     result := result.push x
-  guard (xs = ["."])
+  guard (xs = [";"])
   return (result,names.count)
 
 -- A source variable must precede the range used by generated arithmetic

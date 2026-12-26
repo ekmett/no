@@ -218,7 +218,6 @@ impl Claim {
                 .collect::<Vec<_>>()
                 .join(" "),
         );
-        s.push('.');
         s
     }
     fn fields<E: FieldElement + From<B>>(&self, row: &[E]) -> (E, E) {

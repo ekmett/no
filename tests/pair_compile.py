@@ -43,16 +43,16 @@ def compare(ports, groups, *args):
 
 def exercise(order, s_hi=1, t_hi=7):
     source.write_text(f"""
-        paired : nat -> nat -> nat -> nat -> nat -> nat -> type =
-          s t a b c k =>
-            not (lt s 0) & not (lt {s_hi} s) &
-            not (lt t 5) & not (lt {t_hi} t) &
-            not (lt a 0) & not (lt 6 a) & not (lt a 0) & not (lt 5 a) &
-            not (ne a k) & not (lt k a) & {order} ne k s & ne a t &
-            not (lt b 0) & not (lt 6 b) & lt b t & ne s b &
-            not (lt c 0) & not (lt 6 c) & ne c s & ne s c & ne c t.
-        %query paired _ _ I _ _ I.
-    """)
+paired : nat -> nat -> nat -> nat -> nat -> nat -> type =
+  s t a b c k =>
+  not (lt s 0) & not (lt {s_hi} s) &
+  not (lt t 5) & not (lt {t_hi} t) &
+  not (lt a 0) & not (lt 6 a) & not (lt a 0) & not (lt 5 a) &
+  not (ne a k) & not (lt k a) & {order} ne k s & ne a t &
+  not (lt b 0) & not (lt 6 b) & lt b t & ne s b &
+  not (lt c 0) & not (lt 6 c) & ne c s & ne s c & ne c t
+%query paired _ _ I _ _ I
+""")
     air = subprocess.check_output([no, "--air", "16", source], text=True)
     ports, groups = json.loads(subprocess.check_output(
         [*lean, "-j1", "-DwarningAsError=true", "--run", "PairCompileCases.lean", source],

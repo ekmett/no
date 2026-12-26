@@ -1,28 +1,28 @@
-%use lists.
-row = list nat.
-grid = list row.
+%use lists
+row = list nat
+grid = list row
 
 # Peel one column at a time. The base case requires nine exhausted rows.
-column : grid -> grid -> type.
-columnNil : column [[],[],[],[],[],[],[],[],[]] [].
+column : grid -> grid -> type
+columnNil : column [[],[],[],[],[],[],[],[],[]] []
 columnCons :
   column [As,Bs,Cs,Ds,Es,Fs,Gs,Hs,Is] Rest ->
   column [[A|As],[B|Bs],[C|Cs],[D|Ds],[E|Es],[F|Fs],[G|Gs],[H|Hs],[I|Is]]
-         [[A,B,C,D,E,F,G,H,I]|Rest].
+         [[A,B,C,D,E,F,G,H,I]|Rest]
 
 # Consume three cells from each of three rows for every box in a band.
-band : row -> row -> row -> grid -> type.
-bandNil : band [] [] [] [].
+band : row -> row -> row -> grid -> type
+bandNil : band [] [] [] []
 bandCons : band As Bs Cs Rest ->
-  band [A,B,C|As] [D,E,F|Bs] [G,H,I|Cs] [[A,B,C,D,E,F,G,H,I]|Rest].
-boxes : nat -> grid -> grid -> type.
+  band [A,B,C|As] [D,E,F|Bs] [G,H,I|Cs] [[A,B,C,D,E,F,G,H,I]|Rest]
+boxes : nat -> grid -> grid -> type
 boxes3 :
   band A B C [P,Q,R] -> band D E F [S,T,U] -> band G H I [V,W,X] ->
-  boxes 3 [A,B,C,D,E,F,G,H,I] [P,Q,R,S,T,U,V,W,X].
+  boxes 3 [A,B,C,D,E,F,G,H,I] [P,Q,R,S,T,U,V,W,X]
 
-each : pi (0 xs : grid) (0 p : row -> type). type.
-eachNil : each [] P.
-eachCons : P X -> each Xs P -> each [X|Xs] P.
+each : pi (0 xs : grid) (0 p : row -> type). type
+eachNil : each [] P
+eachCons : P X -> each Xs P -> each [X|Xs] P
 
 # A row is a permutation of 1 through 9.
 perm9 : nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> type = a b c d e f g h i =>
@@ -34,19 +34,19 @@ perm9 : nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> type = a 
   ne b g & ne b h & ne b i & ne c d & ne c e & ne c f &
   ne c g & ne c h & ne c i & ne d e & ne d f & ne d g &
   ne d h & ne d i & ne e f & ne e g & ne e h & ne e i &
-  ne f g & ne f h & ne f i & ne g h & ne g i & ne h i.
+  ne f g & ne f h & ne f i & ne g h & ne g i & ne h i
 
-permutation : nat -> row -> type.
-perm9_intro : perm9 A B C D E F G H I -> permutation 9 [A,B,C,D,E,F,G,H,I].
+permutation : nat -> row -> type
+perm9_intro : perm9 A B C D E F G H I -> permutation 9 [A,B,C,D,E,F,G,H,I]
 
-sudoku : grid -> type.
+sudoku : grid -> type
 board : pi {Rows Cols Blocks}.
   column Rows Cols ->
   boxes 3 Rows Blocks ->
   each Rows (permutation 9) ->
   each Cols (permutation 9) ->
   each Blocks (permutation 9) ->
-  sudoku Rows.
+  sudoku Rows
 
 %query sudoku [
   [_,_,_,  _,_,_,  _,_,_],
@@ -60,4 +60,4 @@ board : pi {Rows Cols Blocks}.
   [5,_,_,  _,_,_,  _,7,3],
   [_,_,2,  _,1,_,  _,_,_],
   [_,_,_,  _,4,_,  _,_,9]
-].
+]

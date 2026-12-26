@@ -1,41 +1,41 @@
 # Establish the half-index before recurring. An odd index first loses one.
-evenHalf : nat -> nat -> type.
-halve : evenHalf (mul 2 N) N.
-predecessor : nat -> nat -> type.
-prev : predecessor (add N 1) N.
-oddHalf : nat -> nat -> type.
-halveNext : predecessor I J -o evenHalf J N -o oddHalf I N.
+evenHalf : nat -> nat -> type
+halve : evenHalf (mul 2 N) N
+predecessor : nat -> nat -> type
+prev : predecessor (add N 1) N
+oddHalf : nat -> nat -> type
+halveNext : predecessor I J -o evenHalf J N -o oddHalf I N
 
 # For N >= 1, adjacent N P X holds F(N-1) and F(N).
 # F(2N-1) = P² + X², F(2N) = X(2P+X), F(2N+1) = (P+X)² + X².
-adjacent : nat -> nat -> nat -> type.
-first : adjacent 1 0 1.
+adjacent : nat -> nat -> nat -> type
+first : adjacent 1 0 1
 twice : evenHalf I N -o lt 0 N -o adjacent N P X -o
-  adjacent I (add (mul P P) (mul X X)) (mul X (add (add P P) X)).
+  adjacent I (add (mul P P) (mul X X)) (mul X (add (add P P) X))
 next : oddHalf I N -o lt 0 N -o adjacent N P X -o
   adjacent I (mul X (add (add P P) X))
-    (add (mul (add P X) (add P X)) (mul X X)).
+    (add (mul (add P X) (add P X)) (mul X X))
 
-fib : nat -> nat -> type.
-select : adjacent N P X -o fib N X.
+fib : nat -> nat -> type
+select : adjacent N P X -o fib N X
 
 # Each step supplies a natural quotient and a remainder below 7919
 # for each coordinate, so only the residues reach the next doubling.
-remainder : nat -> nat -> type.
-small : lt R 7919 -o remainder (add (mul 7919 Q) R) R.
+remainder : nat -> nat -> type
+small : lt R 7919 -o remainder (add (mul 7919 Q) R) R
 
-residues : nat -> nat -> nat -> type.
-start : residues 1 0 1.
+residues : nat -> nat -> nat -> type
+start : residues 1 0 1
 step0 : evenHalf I N -o lt 0 N -o residues N P X -o
   remainder (add (mul P P) (mul X X)) A -o
-  remainder (mul X (add (add P P) X)) B -o residues I A B.
+  remainder (mul X (add (add P P) X)) B -o residues I A B
 step1 : oddHalf I N -o lt 0 N -o residues N P X -o
   remainder (mul X (add (add P P) X)) A -o
-  remainder (add (mul (add P X) (add P X)) (mul X X)) B -o residues I A B.
+  remainder (add (mul (add P X) (add P X)) (mul X X)) B -o residues I A B
 
-reduced : nat -> nat -> type.
-selectRem : residues N P X -o reduced N X.
+reduced : nat -> nat -> type
+selectRem : residues N P X -o reduced N X
 
-%query fib 12 _.
-%query reduced 10000 _.
-%query fib 10000 _.
+%query fib 12 _
+%query reduced 10000 _
+%query fib 10000 _

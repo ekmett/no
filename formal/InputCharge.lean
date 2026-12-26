@@ -67,17 +67,17 @@ private theorem chars (xs) :
 private theorem suffix_info (d : Application) (vs : Array Int) :
     LFSyntax.tokens (suffix d vs) =
       (if (d.hidden vs).isEmpty then []
-       else "%inputs" :: fields (d.hidden vs).toList ++ ["."]) ∧
-      LFSyntax.AfterPeriod (suffix d vs) := by
+       else "%inputs" :: fields (d.hidden vs).toList ++ [";"]) ∧
+      LFSyntax.Following (suffix d vs) := by
   let xs := (d.hidden vs).toList
-  have ok := LFSyntax.signed_directive "inputs" (by decide) _ (valid xs)
+  have ok := LFSyntax.signed_directive _ (valid xs)
   rw [suffix,SignedText.inputSuffix]
   split
   · exact ⟨LFSyntax.tokens_empty,LFSyntax.after_empty⟩
   · next nonempty =>
     have neq : xs ≠ [] := by simpa [xs,Array.isEmpty] using nonempty
-    have spell : ("\n%inputs " ++ String.intercalate " " (xs.map DecimalText.signed) ++ ".").data =
-        '\n' :: '%' :: ("inputs".data ++ DecimalText.spaced (xs.map DecimalText.signed) ++ ['.']) := by
+    have spell : ("\n%inputs " ++ String.intercalate " " (xs.map DecimalText.signed)).data =
+        '\n' :: '%' :: ("inputs".data ++ DecimalText.spaced (xs.map DecimalText.signed)) := by
       cases hxs : xs with
       | nil => exact (neq hxs).elim
       | cons x xs => simp [DecimalText.separated,DecimalText.spaced]
@@ -87,10 +87,10 @@ private theorem suffix_info (d : Application) (vs : Array Int) :
 theorem lexical (d : Application) (vs : Array Int) :
     LFSyntax.tokens (suffix d vs) =
       if (d.hidden vs).isEmpty then []
-      else "%inputs" :: fields (d.hidden vs).toList ++ ["."] := (suffix_info d vs).1
+      else "%inputs" :: fields (d.hidden vs).toList ++ [";"] := (suffix_info d vs).1
 
 def header (p : Problem) (vs : Array Int) :=
-  ["%check","decide",":","(",p.query.name] ++ fields (p.call.shown vs).toList ++ [")","."]
+  ["%check","decide",":","(",p.query.name] ++ fields (p.call.shown vs).toList ++ [")",";"]
 
 private theorem identifier {width source p} (src : problem width source = some p) :
     LFSyntax.identifier p.query.name := by
@@ -107,7 +107,7 @@ theorem whole {width source p} (src : problem width source = some p) (vs) :
   have spell : (certificate p vs).data =
       "%check decide : (".data ++ p.query.name.data ++
          DecimalText.spaced ((p.call.shown vs).toList.map DecimalText.signed) ++
-         ").".data ++ (suffix p.call vs).data := by
+         ")".data ++ (suffix p.call vs).data := by
     simp [certificate,shownText,suffix,DecimalText.separated]
   rw [← spell] at parsed
   simpa [header,fields,words,List.flatMap_map] using parsed
@@ -173,7 +173,7 @@ def input (n : Nat) (tokens : List String) : List Literal × Bool :=
   else match tokens with
     | "%inputs"::body =>
       let (xs,tail) := prefixWords false n body
-      (xs,tail == some ["."])
+      (xs,tail == some [";"])
     | _ => ([],false)
 
 theorem input_bound (n tokens) :
@@ -245,7 +245,7 @@ theorem scan_eq (d : Application) (vs : Array Int) :
     cases xs with
     | nil => rfl
     | cons z xs =>
-      have run := collect_eq false (z::xs) ["."]
+      have run := collect_eq false (z::xs) [";"]
       simp only [List.length_cons] at run
       simp [scan,input,guard,Array.isEmpty,run,Function.comp_def,written_value,written_width]
 
@@ -267,11 +267,11 @@ theorem declared {d : Application} {vs} (ready : d.Realizes vs) :
   rw [← size,scan_eq]
 
 -- One cursor for the fixed decide syntax. Read the number of visible
--- and hidden words from the source, and consume the final period.
+-- and hidden words from the source, and consume the final declaration boundary.
 def openWords (d : Application) (text : String) : Option (List Literal × List String) := do
   let "%check" :: "decide" :: ":" :: "(" :: family :: body := LFSyntax.tokens text | failure
   guard (family = d.family.name)
-  let (shown,some (")" :: "." :: tail)) := prefixWords true d.arity body | failure
+  let (shown,some (")" :: ";" :: tail)) := prefixWords true d.arity body | failure
   return (shown,tail)
 
 private theorem minus {tokens x tail} (ok : takeWord true tokens = some (x,tail)) :
@@ -344,7 +344,7 @@ theorem opened {width source p vs} (src : problem width source = some p)
     openClaim p.call (certificate p vs) =
       some (p.call.shown vs,LFSyntax.tokens (suffix p.call vs)) := by
   have visible := collect_eq true (p.call.shown vs).toList
-    (")" :: "." :: LFSyntax.tokens (suffix p.call vs))
+    (")" :: ";" :: LFSyntax.tokens (suffix p.call vs))
   rw [Array.length_toList,← ready.2.2.1.1] at visible
   have name : p.query.name = p.call.family.name := by rw [p.source]; rfl
   rw [openClaim,openWords,whole src]
@@ -356,38 +356,38 @@ theorem decoded {width source p vs} (src : problem width source = some p)
       some (p.call.shown vs,p.call.hidden vs,visits p.call vs) := by
   simp [decode,opened src ready,declared ready]
 
--- Locate the first period in the generated certificate. This only
+-- Locate the first declaration boundary in the generated certificate. This only
 -- determines the boundary. It does not validate an arbitrary claim.
 def capture (d : Application) (text : String) : Option (Array Int × List Nat) := do
-  let "." :: rest := (LFSyntax.tokens text).dropWhile (· != ".") | failure
+  let ";" :: rest := (LFSyntax.tokens text).dropWhile (· != ";") | failure
   scan (d.args.size - d.arity) rest
 
-private theorem no_period (xs : List Int) : "." ∉ fields xs := by
+private theorem no_boundary (xs : List Int) : ";" ∉ fields xs := by
   intro hit
   obtain ⟨z,_,word⟩ := List.mem_flatMap.mp hit
-  have safe : "." ≠ toString z.natAbs := by
+  have safe : ";" ≠ toString z.natAbs := by
     intro same
     have valid := (numeral z).2
     rw [← same] at valid
-    exact (show ¬'.'.isDigit by decide) (valid '.' (by decide))
+    exact (show ¬';'.isDigit by decide) (valid ';' (by decide))
   split at word <;> simp [safe] at word
 
 theorem checked {width source p vs} (src : problem width source = some p)
     (ready : p.call.Realizes vs) :
     capture p.call (certificate p vs) = some (p.call.hidden vs,visits p.call vs) := by
-  have name : "." ≠ p.query.name := by
+  have name : ";" ≠ p.query.name := by
     have id := identifier src
     intro same
     rw [← same] at id
-    exact (show ¬LFSyntax.identifier "." by decide) id
+    exact (show ¬LFSyntax.identifier ";" by decide) id
   let first := ["%check","decide",":","(",p.query.name] ++
     fields (p.call.shown vs).toList ++ [")"]
-  have clean : ∀ t ∈ first, (t != ".") = true := by
+  have clean : ∀ t ∈ first, (t != ";") = true := by
     intro t mem
     apply bne_iff_ne.mpr
     rintro rfl
-    simp [first,name,no_period] at mem
-  have split : header p vs = first ++ ["."] := by simp [first,header]
+    simp [first,name,no_boundary] at mem
+  have split : header p vs = first ++ [";"] := by simp [first,header]
   rw [capture,whole src,split,List.append_assoc,List.dropWhile_append_of_pos clean]
   simpa using declared ready
 
@@ -554,7 +554,7 @@ theorem suffix_bytes (d : Application) (vs : Array Int) :
     let xs := (d.hidden vs).toList
     (suffix d vs).utf8ByteSize =
       if xs.isEmpty then 0 else
-        "\n%inputs.".utf8ByteSize + xs.length + xs.countP (fun z => decide (z < 0)) + count d vs := by
+        "\n%inputs".utf8ByteSize + xs.length + xs.countP (fun z => decide (z < 0)) + count d vs := by
   have body (xs : List Int) :
       ((xs.map DecimalText.signed).map String.utf8ByteSize).sum =
         xs.countP (fun z => decide (z < 0)) + (xs.map fun z => (toString z.natAbs).length).sum := by
@@ -576,8 +576,8 @@ theorem suffix_bytes (d : Application) (vs : Array Int) :
       simp only [Array.isEmpty,Array.size,List.length_cons,Nat.succ_ne_zero,decide_false,
         Bool.false_eq_true,if_false,List.isEmpty_cons,List.map_cons,append_bytes,line_bytes,
         List.length_map,List.sum_cons]
-      have marker : "\n%inputs.".utf8ByteSize = "\n%inputs ".utf8ByteSize := rfl
-      have endByte : ".".utf8ByteSize = 1 := rfl
+      have marker : "\n%inputs".utf8ByteSize = "\n%inputs ".utf8ByteSize - 1 := rfl
+      have pos : 0 < "\n%inputs ".utf8ByteSize := by decide
       omega
 
 #print axioms declared

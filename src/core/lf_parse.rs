@@ -14,6 +14,8 @@ use std::fmt::Write;
 use std::sync::Arc;
 #[path = "events.rs"]
 pub mod events;
+#[path = "layout.rs"]
+mod layout;
 #[path = "library.rs"]
 mod library;
 #[path = "modules.rs"]
@@ -63,9 +65,33 @@ pub struct Token {
     pub text: String,
     pub line: usize,
     pub start: usize,
+    pub end: usize,
+    separator: Option<layout::Separator>,
     // References point to a declaration or a binder token in this document.
     pub local: Option<usize>,
 }
+impl Token {
+    pub fn is_virtual(&self) -> bool {
+        self.separator.is_some()
+    }
+
+    pub fn same_syntax(&self, other: &Self) -> bool {
+        self.separator == other.separator && self.text == other.text
+    }
+
+    pub fn ends_declaration(&self) -> bool {
+        self.separator == Some(layout::Separator::Declaration)
+    }
+
+    fn describe(&self) -> String {
+        match self.separator {
+            Some(separator) => separator.description().into(),
+            None if self.text.is_empty() => "end of file".into(),
+            None => format!("'{}'", self.text),
+        }
+    }
+}
+
 // The editor discards relational execution plans after each analysis.
 // Reuse only the checked LF signature, search objects, and raw binder
 // links. Rebuild all cross-declaration links against the current tokens.
@@ -170,7 +196,6 @@ impl Prefix {
                 self.valid = false;
                 self.kernel.discard_failed(mark);
                 parser.locals.clear();
-                parser.case_depth = 0;
                 parser.before_where = false;
                 parser.search = false;
                 parser.written.clear();
@@ -313,7 +338,6 @@ pub struct Parser {
     projection: usize,
     pub members: Vec<Member>,
     before_where: bool,
-    case_depth: usize,
     prefix: String,
     free: Option<Vec<(Id, usize)>>,
     pub inferred: Vec<(usize, Id)>,
@@ -362,16 +386,51 @@ pub fn ident(s: &str) -> bool {
                 | "decide"
         )
 }
+// Prefix operators in LF take atoms, without an application spine.
+// Layout uses these same constructors to locate the end of a case head.
+enum AtomOp {
+    One(fn(Id) -> Node),
+    Two(fn(Id, Id) -> Node),
+    Three(fn(Id, Id, Id) -> Node),
+}
+
+impl AtomOp {
+    fn read(word: &str) -> Option<Self> {
+        Some(match word {
+            "not" => Self::One(Node::Not),
+            "inl" => Self::One(|x| Node::Inj(true, x)),
+            "inr" => Self::One(|x| Node::Inj(false, x)),
+            "fst" => Self::One(|x| Node::Proj(true, x)),
+            "snd" => Self::One(|x| Node::Proj(false, x)),
+            "counter" => Self::Two(Node::Counter),
+            "unpack" => Self::Two(Node::Unpack),
+            "cut" => Self::Two(Node::Cut),
+            "cases" => Self::Three(Node::Cases),
+            _ => return None,
+        })
+    }
+}
+
+fn search_symbol(word: &str) -> bool {
+    ident(word)
+        || word.contains("::")
+        || matches!(
+            word,
+            "not" | "decide" | "counter" | "inl" | "inr" | "cases" | "cut" | "fst" | "snd"
+        )
+}
+
 impl Parser {
     pub fn new(src: &str) -> Result<Self, String> {
         let mut tokens: Vec<Token> = Vec::new();
-        let mut mode_labels = false;
+        let mut layout = layout::Layout::default();
         let mut line = 1;
         let mut base = 0;
         for (offset, s) in src.split('\n').enumerate() {
             line = offset + 1;
             let bytes = s.as_bytes();
             let mut i = 0;
+            let mut column = 0;
             while i < bytes.len() {
                 let start = i;
                 let c = bytes[i];
@@ -380,8 +439,10 @@ impl Parser {
                 }
                 i += 1;
                 if c.is_ascii_whitespace() {
+                    column += if c == b'\t' { 8 - column % 8 } else { 1 };
                     continue;
                 }
+                let first = layout.before(&mut tokens, line, column, c)?;
                 if c == b'?' {
                     return Err(format!(
                         "line {}: use an uppercase variable such as X, or _ for a fresh variable",
@@ -396,14 +457,7 @@ impl Parser {
                         return Err(format!("line {}: unterminated string", line));
                     }
                     i += 1;
-                } else if c.is_ascii_alphanumeric()
-                    || c == b'_'
-                    || (c == b'%'
-                        && matches!(
-                            tokens.last().map(|t| t.text.as_str()).unwrap_or("."),
-                            "." | "where"
-                        ))
-                {
+                } else if c.is_ascii_alphanumeric() || c == b'_' || c == b'%' && first {
                     while i < bytes.len()
                         && (bytes[i].is_ascii_alphanumeric()
                             || bytes[i] == b'_'
@@ -426,7 +480,7 @@ impl Parser {
                         }
                     }
                 } else if s[start..].starts_with("->")
-                    || (!mode_labels && s[start..].starts_with("-o"))
+                    || (!layout.labels && s[start..].starts_with("-o"))
                     || s[start..].starts_with("=>")
                     || s[start..].starts_with("**")
                     || s[start..].starts_with("!=")
@@ -437,15 +491,13 @@ impl Parser {
                 } else if !b"(){}:&<>,.=[]|+-*/%".contains(&c) {
                     return Err(format!("line {}: invalid LF character at byte {}", line, i));
                 }
-                // In a mode declaration -out is a minus followed by
-                // the label out, not the start of a linear arrow.
-                match &s[start..i] {
-                    "%mode" | "%covers" => mode_labels = true,
-                    "." => mode_labels = false,
-                    _ => (),
-                }
+                let text = &s[start..i];
+                layout.token(text, first, tokens.len());
+                column += text.len();
                 tokens.push(Token {
                     start: base + start,
+                    end: base + i,
+                    separator: None,
                     local: None,
                     text: s[start..i].to_string(),
                     line,
@@ -453,8 +505,11 @@ impl Parser {
             }
             base += s.len() + 1;
         }
+        layout.finish(&mut tokens);
         tokens.push(Token {
             start: src.len(),
+            end: src.len(),
+            separator: None,
             local: None,
             text: String::new(),
             line,
@@ -467,7 +522,6 @@ impl Parser {
             projection: 0,
             members: Vec::new(),
             before_where: false,
-            case_depth: 0,
             prefix: String::new(),
             free: None,
             inferred: Vec::new(),
@@ -489,25 +543,12 @@ impl Parser {
             objects: Vec::new(),
         }
     }
-    // Periods also separate a pi telescope from its body. Synchronize
-    // only at a plausible declaration start and always make progress.
+    // Skip the whole declaration, including any constructor rows.
     pub fn recover(&mut self, first: usize) {
-        let eof = self.tokens.len() - 1;
-        let start = self.at.saturating_sub(1).max(first);
-        for i in start..eof {
-            if self.tokens[i].text != "." {
-                continue;
-            }
-            let next = &self.tokens[i + 1].text;
-            if next.is_empty()
-                || next.starts_with('%')
-                || (ident(next) && matches!(self.tokens[i + 2].text.as_str(), ":" | "="))
-            {
-                self.at = i + 1;
-                return;
-            }
-        }
-        self.at = eof;
+        self.at = self.tokens[first..]
+            .iter()
+            .position(Token::ends_declaration)
+            .map_or(self.tokens.len() - 1, |i| first + i + 1);
     }
     pub fn has_queries(&self) -> bool {
         self.tokens.iter().any(|t| t.text == "%query")
@@ -516,7 +557,9 @@ impl Parser {
         &self.tokens[self.at].text
     }
     fn eat(&mut self, t: &str) -> bool {
-        if self.peek() == t {
+        if self.peek() == t
+            && (!matches!(t, "." | "end" | "%end") || self.tokens[self.at].is_virtual())
+        {
             self.at += 1;
             true
         } else {
@@ -526,10 +569,29 @@ impl Parser {
     fn expect(&mut self, t: &str) -> Result<(), String> {
         if self.eat(t) {
             Ok(())
+        } else if self.peek() == t {
+            Err(format!("unexpected explicit '{t}', use indentation"))
         } else {
-            Err(format!("expected '{}', found '{}'", t, self.peek()))
+            let expected = match t {
+                "." => "end of declaration".into(),
+                "end" => "end of case".into(),
+                "%end" => "end of data declaration".into(),
+                _ => format!("'{t}'"),
+            };
+            Err(format!(
+                "expected {expected}, found {}",
+                self.tokens[self.at].describe()
+            ))
         }
     }
+    fn binder_dot(&mut self) -> Result<(), String> {
+        if self.peek() != "." || self.tokens[self.at].is_virtual() {
+            return Err("expected '.' after pi binders".into());
+        }
+        self.at += 1;
+        Ok(())
+    }
+
     /// Resolve an LF name in this source's scope before kernel lookup.
     /// The kernel can also contain declarations from private dependencies.
     pub fn resolved(&self, name: String) -> Result<String, String> {
@@ -558,14 +620,23 @@ impl Parser {
         self.name()
     }
     fn name(&mut self) -> Result<String, String> {
-        if !ident(self.peek()) {
-            return Err(format!("expected name, found '{}'", self.peek()));
+        if self.tokens[self.at].is_virtual() || !ident(self.peek()) {
+            return Err(format!(
+                "expected name, found {}",
+                self.tokens[self.at].describe()
+            ));
         }
         let s = self.peek().to_string();
         self.at += 1;
         Ok(s)
     }
     fn atom(&mut self, k: &mut Kernel) -> Result<Id, String> {
+        if self.tokens[self.at].is_virtual() {
+            return Err(format!(
+                "expected name, found {}",
+                self.tokens[self.at].describe()
+            ));
+        }
         if self.markers.is_some()
             && self.peek() == "_"
             && !self.locals.iter().any(|(n, _)| n == "_")
@@ -641,13 +712,7 @@ impl Parser {
                 let z = k.push(Node::Num(zero()));
                 return Ok(Self::op(k, "-", z, n));
             }
-            if ident(self.peek())
-                || self.peek().contains("::")
-                || matches!(
-                    self.peek(),
-                    "not" | "decide" | "counter" | "inl" | "inr" | "cases" | "cut" | "fst" | "snd"
-                )
-            {
+            if search_symbol(self.peek()) {
                 let name = self.peek().to_string();
                 self.at += 1;
                 for (i, (n, location)) in self.locals.iter().rev().enumerate() {
@@ -676,45 +741,18 @@ impl Parser {
         if self.eat("type") {
             return Ok(TYPE);
         }
-        if self.eat("not") {
-            let a = self.atom(k)?;
-            return Ok(k.push(Node::Not(a)));
-        }
         if self.eat("decide") {
             return Ok(k.push(Node::Decide));
         }
-        if self.eat("unpack") {
-            let s = self.atom(k)?;
-            let h = self.atom(k)?;
-            return Ok(k.push(Node::Unpack(s, h)));
-        }
-        if self.eat("counter") {
-            let x = self.atom(k)?;
-            let n = self.atom(k)?;
-            return Ok(k.push(Node::Counter(x, n)));
-        }
-        if self.peek() == "inl" || self.peek() == "inr" {
-            let left = self.peek() == "inl";
+        if let Some(op) = AtomOp::read(self.peek()) {
             self.at += 1;
             let x = self.atom(k)?;
-            return Ok(k.push(Node::Inj(left, x)));
-        }
-        if self.eat("cases") {
-            let x = self.atom(k)?;
-            let l = self.atom(k)?;
-            let r = self.atom(k)?;
-            return Ok(k.push(Node::Cases(x, l, r)));
-        }
-        if self.eat("cut") {
-            let x = self.atom(k)?;
-            let y = self.atom(k)?;
-            return Ok(k.push(Node::Cut(x, y)));
-        }
-        if self.peek() == "fst" || self.peek() == "snd" {
-            let left = self.peek() == "fst";
-            self.at += 1;
-            let a = self.atom(k)?;
-            return Ok(k.push(Node::Proj(left, a)));
+            let node = match op {
+                AtomOp::One(make) => make(x),
+                AtomOp::Two(make) => make(x, self.atom(k)?),
+                AtomOp::Three(make) => make(x, self.atom(k)?, self.atom(k)?),
+            };
+            return Ok(k.push(node));
         }
         if !self.search && self.eat("-") {
             if self.peek().is_empty() || !self.peek().bytes().all(|c| c.is_ascii_digit()) {
@@ -803,9 +841,7 @@ impl Parser {
             self.peek(),
             "" | "}" | "]" | "|" | ":" | "." | "," | ">" | ")" | "->" | "-o" | "&" | "=" | "=>"
         ) {
-            if self.before_where && self.peek() == "where"
-                || self.case_depth > 0 && self.peek() == "end"
-            {
+            if self.before_where && self.peek() == "where" || self.tokens[self.at].is_virtual() {
                 break;
             }
             if self.peek() == "+" || self.search && self.precedence() > 0 {
@@ -831,7 +867,7 @@ impl Parser {
         let mut i = self.at;
         while let Some(token) = self.tokens.get(i) {
             let s = token.text.as_str();
-            if !ident(s) {
+            if token.is_virtual() || !ident(s) {
                 return i > self.at && s == "=>";
             }
             i += 1;
@@ -883,7 +919,11 @@ impl Parser {
                 break;
             }
         }
-        self.expect(if implicit { "->" } else { "." })?;
+        if implicit {
+            self.expect("->")?
+        } else {
+            self.binder_dot()?
+        }
         if implicit {
             k.has_implicits = true;
         }
@@ -987,8 +1027,8 @@ impl Parser {
         let family = self.data_name(k, &name, kind)?;
         let mut ctors = Vec::new();
         while self.peek() != "%end" {
-            if self.peek().is_empty() {
-                return Err("expected %end after constructors".to_string());
+            if self.tokens[self.at].is_virtual() || self.peek().is_empty() {
+                return Err("expected at least one constructor".into());
             }
             let site = self.at;
             let short = self.constant_name()?;
@@ -1044,7 +1084,6 @@ impl Parser {
             None
         };
         self.expect("of")?;
-        self.eat("|");
         let mut elim = None;
         let mut arms = Vec::new();
         loop {
@@ -1079,16 +1118,13 @@ impl Parser {
                 }
             }
             self.expect("=>")?;
-            self.case_depth += 1;
-            let branch = self.expr(k);
-            self.case_depth -= 1;
-            let mut body = branch?;
+            let mut body = self.expr(k)?;
             while self.locals.len() > base {
                 let (n, _) = self.locals.pop().unwrap();
                 body = k.lambda(if n.is_empty() { "_".to_string() } else { n }, body);
             }
             arms[info.position] = Some(body);
-            if !self.eat("|") {
+            if !self.tokens[self.at].is_virtual() || !self.eat("|") {
                 break;
             }
         }
@@ -1132,7 +1168,7 @@ impl Parser {
                 listed.push((k.symbol(name), site));
             }
             self.expect("}")?;
-            self.expect(".")?;
+            self.binder_dot()?;
         }
         let ordered = listed.len();
         self.free = Some(listed);
@@ -1207,7 +1243,7 @@ impl Parser {
         self.markers = Some(Vec::new());
         let raw = self.rhs(k)?;
         self.expect(".")?;
-        let end = self.tokens[self.at - 1].start + 1;
+        let end = self.tokens[self.at - 1].end;
         let markers = self.markers.take().unwrap();
         if markers.first().map(|m| m.0) != Some(hole) {
             return Ok(None);
@@ -1306,7 +1342,7 @@ impl Parser {
     fn discover(&mut self, k: &mut Kernel, b: &Binding) -> Result<(Id, String), String> {
         let driver = self.discovery.ok_or("expected supplied LF evidence")?;
         let text = k.propose(|worker| (driver.produce)(worker, &self.objects, b.request))?;
-        let assignment = format!("{} = {}.\n", b.name, text);
+        let assignment = format!("{} = {}\n", b.name, text);
         let term = self.witness(k, &b.name, b.ty, &assignment)?;
         self.certificates.push_str(&assignment);
         Ok((term, text))
@@ -2152,7 +2188,7 @@ pub fn check_resolved(
             return Ok(same);
         }
     }
-    let text = format!("%check {proof} : {claim}.\n");
+    let text = format!("%check {proof} : {claim}\n");
     read_answer_with_budget(k, q, &text, left, |k, goal| k.equal(original, goal))
         .map(|(same, _)| same)
 }
@@ -2169,6 +2205,7 @@ fn try_resolved(
         let mut source = Parser::new(claim)?;
         source.scope = q.scope.clone();
         let syntax = source.expr(k)?;
+        source.expect(".")?;
         if !source.peek().is_empty() {
             return Err("extra answer material".into());
         }
@@ -2460,7 +2497,7 @@ mod tests {
         let mut parser = Parser::new(&src).unwrap();
         let mut k = Kernel::new(n + 5);
         let mut t = parser.expr(&mut k).unwrap();
-        assert!(parser.locals.is_empty() && parser.peek().is_empty());
+        assert!(parser.locals.is_empty() && parser.eat(".") && parser.peek().is_empty());
         assert!(k.tick().is_err());
         for level in 0..n + 3 {
             let Node::Pi(q, dom, body, binder) = k.node(t) else {
@@ -2481,7 +2518,7 @@ mod tests {
 
     fn propose(produce: Producer) {
         let mut k = Kernel::new(100_000);
-        let mut source = Parser::new("%synth bad : void.")
+        let mut source = Parser::new("%synth bad : void")
             .unwrap()
             .with_discovery(Discovery {
                 produce,
@@ -2496,8 +2533,7 @@ mod tests {
     fn previews_keep_only_the_original_prefix() {
         let large = "9".repeat(110);
         let text = format!(
-            "x : nat = {large}. %rule label : path 1. %use lists. \
-            later = [x]. %use foundation. last = 7."
+            "x : nat = {large}\n%rule label : path 1\n%use lists\nlater = [x]\n%use foundation\nlast = 7"
         );
         let mut input = Parser::new(&text).unwrap();
         let analysis = crate::lf::Interrupt::default();
@@ -2516,29 +2552,27 @@ mod tests {
         // The current request has its own interrupt and can see the
         // entire prior context, including derived names and pooled words.
         assert!(
-            trial(starts[5], &format!("%check refl nat x : eq nat x {large}."))
+            trial(starts[5], &format!("%check refl nat x : eq nat x {large}"))
                 .unwrap()
                 .is_ok()
         );
-        assert!(trial(starts[5], "last = later.").unwrap().is_ok());
-        assert!(trial(starts[5], "%check last : list nat.")
+        assert!(trial(starts[5], "last = later").unwrap().is_ok());
+        assert!(trial(starts[5], "%check last : list nat").unwrap().is_err());
+        assert!(trial(starts[3], "%check refl nat x : eq nat x x")
             .unwrap()
             .is_err());
-        assert!(trial(starts[3], "%check refl nat x : eq nat x x.")
-            .unwrap()
-            .is_err());
-        assert!(trial(starts[3], "later = [x].").unwrap().is_ok());
-        for edit in ["label = 1.", "path : type.", "later = [x]."] {
+        assert!(trial(starts[3], "later = [x]").unwrap().is_ok());
+        for edit in ["label = 1", "path : type", "later = [x]"] {
             assert!(trial(starts[2], edit).unwrap().is_err(), "{edit}");
         }
-        assert!(trial(starts[2], "path = 1.").unwrap().is_err());
-        assert!(trial(starts[1], "label = x.").unwrap().is_ok());
+        assert!(trial(starts[2], "path = 1").unwrap().is_err());
+        assert!(trial(starts[1], "label = x").unwrap().is_ok());
         // Neither a suffix already discarded nor a partial declaration
         // is a valid boundary. An interrupt must not clear the live state.
-        assert!(trial(starts[5], "last = 1.").is_none());
-        assert!(trial(starts[0] + 1, "y = 1.").is_none());
+        assert!(trial(starts[5], "last = 1").is_none());
+        assert!(trial(starts[0] + 1, "y = 1").is_none());
         request.cancel();
-        assert!(trial(starts[0], "%check 1 : nat.")
+        assert!(trial(starts[0], "%check 1 : nat")
             .unwrap()
             .unwrap_err()
             .contains("cancelled"));
@@ -2553,7 +2587,7 @@ mod tests {
     #[test]
     fn a_proposal_cannot_extend_its_own_signature() {
         propose(|k, _, _| {
-            Parser::new("injected : void.")?.run(k, false)?;
+            Parser::new("injected : void")?.run(k, false)?;
             Ok("injected".into())
         });
     }
@@ -2562,7 +2596,7 @@ mod tests {
     fn colliding_applications_keep_their_exact_children() -> Result<(), String> {
         use Part::{App, Constant, Number};
         let mut k = Kernel::new(10_000);
-        let mut parser = Parser::new("%query lt 0 1.")?;
+        let mut parser = Parser::new("%query lt 0 1")?;
         parser.run(&mut k, false)?;
         let q = &parser.program.queries[0];
         for count in [0, 1, 32] {
@@ -2589,7 +2623,7 @@ mod tests {
         use crate::lf::{MAX_CHECK_DEPTH, NAT};
         use Part::{App, Constant, Number};
         let mut k = Kernel::new(100_000);
-        let mut parser = Parser::new("%query lt 0 1.")?;
+        let mut parser = Parser::new("%query lt 0 1")?;
         parser.run(&mut k, false)?;
         let q = &parser.program.queries[0];
         let mut p = Proposal::new(&mut k, q);
@@ -2640,7 +2674,7 @@ mod tests {
         use Part::{App, Constant, Decide};
         let mut k = Kernel::new(100_000);
         let mut parser = Parser::new(
-            "p : type. good : lt 0 1 -o lt 1 2 -o p. bad : lt 0 1 -o lt 1 0 -o p. %query p.",
+            "p : type\ngood : lt 0 1 -o lt 1 2 -o p\nbad : lt 0 1 -o lt 1 0 -o p\n%query p",
         )?;
         parser.run(&mut k, false)?;
         let q = &parser.program.queries[0];
@@ -2667,13 +2701,13 @@ mod tests {
     #[test]
     fn closed_proposals_obey_the_same_source_and_type_checks_as_text() {
         let mut k = Kernel::new(100_000);
-        let mut source = Parser::new("p : nat -> type. a : p 0. b : p 1. %query p 0.").unwrap();
+        let mut source = Parser::new("p : nat -> type\na : p 0\nb : p 1\n%query p 0").unwrap();
         source.run(&mut k, false).unwrap();
         let q = &source.program.queries[0];
         let pool = k.pool().mark();
         let before = k.push(Node::Decide);
         for (n, proof, ok) in [(0, "a", true), (1, "b", false), (0, "b", false)] {
-            let text = format!("%check {proof} : p {n}.");
+            let text = format!("%check {proof} : p {n}");
             assert_eq!(check_answer(&mut k, q, &text).is_ok(), ok);
             let proposal = try_proposal(&mut k, q, &mut 100_000, None, |g| {
                 let p = g.push(Part::Constant("p"))?;
@@ -2708,30 +2742,27 @@ mod tests {
     fn law_requires_one_check_in_the_given_signature() {
         let mut k = Kernel::new(1);
         let scope = Scope::default();
-        let result = check_law(&mut k, "invented : void. %check invented : void.", &scope);
+        let result = check_law(&mut k, "invented : void\n%check invented : void", &scope);
         assert!(!k.declared("invented"));
         assert!(result.is_err());
-        assert!(check_law(&mut k, "%check 1 : nat. %check 2 : nat.", &scope).is_err());
-        assert!(check_law(&mut k, "%check 1 : void.", &scope).is_err());
+        assert!(check_law(&mut k, "%check 1 : nat\n%check 2 : nat", &scope).is_err());
+        assert!(check_law(&mut k, "%check 1 : void", &scope).is_err());
     }
 
     #[test]
     fn omitted_index_replay_is_metered() -> Result<(), String> {
         let mut k = Kernel::new(100_000);
         let mut p = Parser::new(
-            "key : nat -> type. r : key 2.
-             f : {0 n : nat} -> key n -> int -> nat = n k x => 2.
-             p : int -> nat -> type. ok : p 2 3.
-             %query p (add X 0) (add (f r X) 1).",
+            "key : nat -> type\nr : key 2\nf : {0 n : nat} -> key n -> int -> nat = n k x => 2\np : int -> nat -> type\nok : p 2 3\n%query p (add X 0) (add (f r X) 1)",
         )?;
         p.run(&mut k, false)?;
         let q = &p.program.queries[0];
-        let claim = "%check ok : p 2 3. %inputs 2.";
+        let claim = "%check ok : p 2 3\n%inputs 2";
         let (_, cost) = measured_answer(&mut k, q, claim, |_, _| Ok(()))?;
         let short = read_answer_with_budget(&mut k, q, claim, cost - 1, |_, _| Ok(()));
         assert!(short.unwrap_err().contains("budget exhausted"));
         read_answer_with_budget(&mut k, q, claim, cost + 1, |_, _| Ok(()))?;
-        assert!(check_answer(&mut k, q, "%check ok : p 2 3. %inputs 3.").is_err());
+        assert!(check_answer(&mut k, q, "%check ok : p 2 3\n%inputs 3").is_err());
         check_answer(&mut k, q, claim)
     }
 
@@ -2739,12 +2770,11 @@ mod tests {
     fn neutral_evidence_does_not_supply_a_census_value() -> Result<(), String> {
         let mut k = Kernel::new(100_000);
         let mut p = Parser::new(
-            "n : nat. p : {0 x : nat} -> nat -> type.
-             hit : p {(add n 1)} 3. %query p {(add n 1)} _.",
+            "n : nat\np : {0 x : nat} -> nat -> type\nhit : p {(add n 1)} 3\n%query p {(add n 1)} _",
         )?;
         p.run(&mut k, false)?;
         let q = &p.program.queries[0];
-        let claim = "%check hit : p {(add n 1)} 3.";
+        let claim = "%check hit : p {(add n 1)} 3";
         let (_, cost) = measured_answer(&mut k, q, claim, |_, _| Ok(()))?;
         let short = read_answer_with_budget(&mut k, q, claim, cost - 1, |_, _| Ok(()));
         assert!(short.unwrap_err().contains("budget exhausted"));
@@ -2760,7 +2790,7 @@ mod tests {
     #[test]
     fn resolved_terms_still_require_a_visible_matching_proof() -> Result<(), String> {
         let mut k = Kernel::new(100_000);
-        let mut p = Parser::new("p : nat -> type. a : p 0. b : p 1. %query p 0.")?;
+        let mut p = Parser::new("p : nat -> type\na : p 0\nb : p 1\n%query p 0")?;
         p.run(&mut k, false)?;
         let q = &mut p.program.queries[0];
         let a = k.lookup("a")?;
@@ -2796,7 +2826,7 @@ mod tests {
     fn resolved_proofs_recheck_linear_uses_after_rewind() -> Result<(), String> {
         let mut k = Kernel::new(100_000);
         let mut p = Parser::new(
-            "a : type. t : a. pairA : a -> a -> a. p : type. ok : (a -o a) -> p. %query p.",
+            "a : type\nt : a\npairA : a -> a -> a\np : type\nok : (a -o a) -> p\n%query p",
         )?;
         p.run(&mut k, false)?;
         let query = &p.program.queries[0];
@@ -2829,7 +2859,7 @@ mod tests {
         let mut k = Kernel::new(1);
         let words = k.pool().mark();
         let scope = Scope::default();
-        let law = &format!("%check 1{} : nat.", "0".repeat(200));
+        let law = &format!("%check 1{} : nat", "0".repeat(200));
         check_law(&mut k, law, &scope).unwrap();
         assert_eq!(words, k.pool().mark());
         k.tick().unwrap();
@@ -2846,7 +2876,7 @@ mod tests {
     fn failed_library_keeps_only_prior_declarations() {
         for (kit, first, conflict) in [("foundation", "eq", "lift"), ("lists", "list", "cons")] {
             let mut k = Kernel::new(100_000);
-            let text = format!("{conflict} : nat. %use {kit}.");
+            let text = format!("{conflict} : nat\n%use {kit}");
             let failure = Parser::new(&text).unwrap().run(&mut k, false).unwrap_err();
             assert!(failure.contains("duplicate LF"), "{failure}");
             assert!(k.declared(conflict));
@@ -2858,7 +2888,7 @@ mod tests {
     fn trial_restores_the_signature() {
         let mut k = Kernel::new(100_000);
         k.trial(&mut 1_000, |k| {
-            Parser::new("injected : void.")?.run(k, false)?;
+            Parser::new("injected : void")?.run(k, false)?;
             Ok(String::new())
         })
         .unwrap();

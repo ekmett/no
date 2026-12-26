@@ -88,6 +88,6 @@ private def run (ambient : Bool) (source : String) : IO Unit := do
 def main : IO Unit := do
   for line in (← (← IO.getStdin).readToEnd).trim.splitOn "\n" do
     match line.splitOn "\t" with
-    | ["true",source] => run true source
-    | ["false",source] => run false source
+    | ["true",decl,query] => run true (decl ++ "\n" ++ query)
+    | ["false",decl,query] => run false (decl ++ "\n" ++ query)
     | _ => throw (IO.userError "expected elaboration mode and source")

@@ -1,39 +1,39 @@
 # Linear typing of the same object syntax. The hypothesis in ofLam
 # is linear. Both ofApp premises can consume separate live assumptions.
-tp : type.
-base : tp.
-arr : tp -> tp -> tp.
+tp : type
+base : tp
+arr : tp -> tp -> tp
 
-tm : type.
-lit : nat -> tm.
-lam : (tm -> tm) -> tm.
-app : tm -> tm -> tm.
+tm : type
+lit : nat -> tm
+lam : (tm -> tm) -> tm
+app : tm -> tm -> tm
 
-of : tm -> tp -> type.
-%block bind : some {A : tp} block {0 x : tm} {1 h : of x A}.
-%worlds (bind) (of _ _).
-ofLit : of (lit N) base.
-ofLam : (pi (0 x : tm). of x A -o of (F x) B) -o of (lam F) (arr A B).
-ofApp : of M (arr A B) -o of N A -o of (app M N) B.
+of : tm -> tp -> type
+%block bind : some {A : tp} block {0 x : tm} {1 h : of x A}
+%worlds (bind) (of _ _)
+ofLit : of (lit N) base
+ofLam : (pi (0 x : tm). of x A -o of (F x) B) -o of (lam F) (arr A B)
+ofApp : of M (arr A B) -o of N A -o of (app M N) B
 
-eval : tm -> tm -> type.
-%mode eval +M -V.
-evLit : eval (lit N) (lit N).
-evLam : eval (lam F) (lam F).
-evApp : eval M (lam F) -> eval N V -> eval (F V) W -> eval (app M N) W.
+eval : tm -> tm -> type
+%mode eval +M -V
+evLit : eval (lit N) (lit N)
+evLam : eval (lam F) (lam F)
+evApp : eval M (lam F) -> eval N V -> eval (F V) W -> eval (app M N) W
 
-id : tm = lam (x => x).
-input : tm = app (lam (f => app f (lit 0))) id.
+id : tm = lam (x => x)
+input : tm = app (lam (f => app f (lit 0))) id
 
 # The first two derivations are inputs. The last is the output.
 # In the application case db is the typing proof under a hypothesis.
 # Applying db to v and dv performs substitution in that derivation.
-pres : {0 m v : tm} -> {0 a : tp} -> eval m v -> of m a -> of v a -> type.
-%mode pres +E +D -Result.
-presLit : {0 n : nat} -> pres (evLit {n}) (ofLit {n}) (ofLit {n}).
+pres : {0 m v : tm} -> {0 a : tp} -> eval m v -> of m a -> of v a -> type
+%mode pres +E +D -Result
+presLit : {0 n : nat} -> pres (evLit {n}) (ofLit {n}) (ofLit {n})
 presLam : {0 f : tm -> tm} -> {0 a b : tp} ->
   {0 d : pi (0 x : tm). of x a -o of (f x) b} ->
-  pres (evLam {f}) (ofLam d) (ofLam d).
+  pres (evLam {f}) (ofLam d) (ofLam d)
 presApp : {0 m n v w : tm} -> {0 f : tm -> tm} -> {0 a b : tp} ->
   {0 e1 : eval m (lam f)} -> {0 e2 : eval n v} -> {0 e3 : eval (f v) w} ->
   {0 d1 : of m (arr a b)} -> {0 d2 : of n a} ->
@@ -42,17 +42,17 @@ presApp : {0 m n v w : tm} -> {0 f : tm -> tm} -> {0 a b : tp} ->
   pres e1 d1 (ofLam db) ->
   pres e2 d2 dv ->
   pres e3 (db v dv) dw ->
-  pres (evApp e1 e2 e3) (ofApp d1 d2) dw.
+  pres (evApp e1 e2 e3) (ofApp d1 d2) dw
 
-%worlds () (eval _ _) (pres _ _ _).
-%terminates E (pres E _ _).
-%freeze tp tm of eval pres.
-%covers pres +E +D -Result.
+%worlds () (eval _ _) (pres _ _ _)
+%terminates E (pres E _ _)
+%freeze tp tm of eval pres
+%covers pres +E +D -Result
 
 # Synthesize both input derivations, then ask for the result typing.
-%synth typed : of input base.
-%synth result : eval input (lit 0).
-%query pres input (lit 0) base result typed _.
+%synth typed : of input base
+%synth result : eval input (lit 0)
+%query pres input (lit 0) base result typed _
 
 # The block for each object variable is an erased term followed by
 # evidence for its type. Use the first hypothesis under a third block
@@ -61,7 +61,7 @@ openInput : pi (0 f y : tm). of f (arr base base) -o of y base -o
   of (app (app id (lam (x => app f x))) y) base =
   f y hf hy =>
     ofApp (ofApp (ofLam (z hz => hz))
-                 (ofLam (x hx => ofApp hf hx))) hy.
+                 (ofLam (x hx => ofApp hf hx))) hy
 openResult : pi (0 f y : tm). of f (arr base base) -o of y base -o
   of (app (lam (x => app f x)) y) base =
-  f y hf hy => ofApp (ofLam (x hx => ofApp hf hx)) hy.
+  f y hf hy => ofApp (ofLam (x hx => ofApp hf hx)) hy

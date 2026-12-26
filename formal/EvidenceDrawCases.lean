@@ -4,11 +4,11 @@ import RangeEvidence
    legal partitions, independent of discovery order and search cost. -/
 open No Exposure WeightedTable GraphEvidence
 
-private def source := "p : int -> type = z => lt -3 z & lt z 0. %query p (sub (int_mul X X) 2)."
+private def source := "p : int -> type = z => lt -3 z & lt z 0\n%query p (sub (int_mul X X) 2)"
 
 private def compile (check file : String) (d : SignedText.Application) (z x : Int) : IO String := do
   let graph ← IO.FS.withTempFile fun handle claim => do
-    handle.putStrLn s!"%check decide : ({d.query.name} {z}).\n%inputs {x}."
+    handle.putStrLn s!"%check decide : ({d.query.name} {z})\n%inputs {x}"
     handle.flush
     IO.Process.run {cmd := check, args := #["--compile-proof",claim.toString,file]}
   unless SignedGraph.coordinates d graph == some (#[z],#[x]) do
@@ -18,8 +18,8 @@ private def compile (check file : String) (d : SignedText.Application) (z x : In
 -- The signed opening suite's shifted square has two private inputs
 -- for key 4. Rank two selects that key in either arrival order.
 private def testShifted (check : String) : IO Unit := do
-  let src := "square : int -> type = z => not (lt z 0) & ne z 3 & lt z 10.\n" ++
-    "%query square (int_mul (sub X 126) (sub X 126)).\n"
+  let src := "square : int -> type = z => not (lt z 0) & ne z 3 & lt z 10\n" ++
+    "%query square (int_mul (sub X 126) (sub X 126))\n"
   let some narrow := SignedText.problem "8" src | throw (IO.userError "missing 8-bit plan")
   let some wide := SignedText.problem "16" src | throw (IO.userError "missing 16-bit plan")
   let graphs ← IO.FS.withTempFile fun handle file => do

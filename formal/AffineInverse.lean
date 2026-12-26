@@ -308,7 +308,7 @@ theorem publication_count {a p} {seen rest : List Key} (ok : Ranked a p)
 #guard Id.run do
   let some q := SignedText.parse (
     "p : nat -> int -> int -> int -> type = t x y z => " ++
-    "lt -3 x & lt x 3 & not (ne (int_add x y) 0) & ne x 0. %query all p 7 _ Y Y.") true
+    "lt -3 x & lt x 3 & not (ne (int_add x y) 0) & ne x 0\n%query all p 7 _ Y Y") true
     | return false
   let a := AffineCover.Dense.Alternative.mk q [true,false,true,true]
   let some p := compile a | return false

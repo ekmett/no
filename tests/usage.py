@@ -19,11 +19,11 @@ else:
 
 # Each combinator has a checked definition. All generated terms have the
 # same simple type after forgetting usage. Only the resource check varies.
-prelude = """bind : (nat -o nat) -o nat = k => k 0.
-ghost : pi (0 n : nat). nat = x => 0.
-reuse : nat -> nat = x => x.
+prelude = """bind : (nat -o nat) -o nat = k => k 0
+ghost : pi (0 n : nat). nat = x => 0
+reuse : nat -> nat = x => x
 mix : (pi (1 x : nat) (0 t : type) (w y : nat) (0 g : nat) (1 z : nat). nat) -o nat =
-  k => k 0 nat 1 2 3.
+  k => k 0 nat 1 2 3
 """
 outcomes = Counter()
 reasons = ["erased variable in live term", "unused at scope exit", "unavailable at this occurrence",
@@ -45,15 +45,15 @@ def check(args, verdict, term):
 with tempfile.TemporaryDirectory() as directory:
     d = Path(directory)
     claim, proof, source = d / "goal.no", d / "goal.proof", d / "direct.no"
-    claim.write_text(prelude + "%synth goal : nat.")
+    claim.write_text(prelude + "%synth goal : nat")
     seen = set()
     for row in corpus:
         verdict, term = row.split(" ", 1)
         assert term not in seen
         seen.add(term)
-        source.write_text(prelude + f"goal : nat = {term}.")
+        source.write_text(prelude + f"goal : nat = {term}")
         check([source], verdict, term)
-        proof.write_text(f"goal = {term}.")
+        proof.write_text(f"goal = {term}")
         check(["--verify-proof", proof, claim], verdict, term)
         outcomes[verdict] += 1
 

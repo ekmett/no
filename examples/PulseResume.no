@@ -1,12 +1,12 @@
-%import Caller.
-%import resumption.
-%import Pulse.
-%import CounterMachine.
-%open Caller.
-%open CounterMachine.
-%open resumption.
-%open Pulse.
-%use foundation.
+%import Caller
+%import resumption
+%import Pulse
+%import CounterMachine
+%open Caller
+%open CounterMachine
+%open resumption
+%open Pulse
+%use foundation
 
 # Record exactly when a checkpoint may reuse an offset. A budget
 # boundary at zero is a fresh command, even at an old cursor.
@@ -18,10 +18,10 @@ outstanding : pi (0 a : type). (a -> command a) -> signal -> checkpoint a -> typ
        eq (command a) (emit p) await -> test (atCaller (tick d) p s h)) ->
     (pi (w d : depth) (w p : a) (w i : nat) (w k : code) (w s : stack) (w h : history).
        eq gate (m h i) waiting -> test (atLoad d p i k s h)) ->
-    test point.
+    test point
 
 workerOK : pi (0 a : type). (a -> command a) -> signal -> worker a -> type =
-  a emit m k => pi (w u : state). outstanding a emit m (k u).
+  a emit m k => pi (w u : state). outstanding a emit m (k u)
 
 # A suspended segment is waiting at the exact history and address in
 # the checkpoint. A completed segment inherits the caller's invariant.
@@ -36,10 +36,10 @@ holdsLoad : pi (0 a : type) (w emit : a -> command a) (w m : signal) (w rho : en
        (loadAt a d p m rho i plan s h) (outstanding a emit m)
        ((case (m h i) return (g => eq gate (m h i) g ->
          outstanding a emit m (issueLoad a d p rho i g plan s h)) of
-         | waiting => absent test done fresh ask load => load d p i (fst plan) s h absent
-         | supplied => found => next (loadStep rho i (ready s h))
-       end) (refl gate (m h i))),
-     h => next (underflow h)>.
+         waiting => absent test done fresh ask load => load d p i (fst plan) s h absent
+         supplied => found => next (loadStep rho i (ready s h))
+       ) (refl gate (m h i))),
+     h => next (underflow h)>
 holdsSuffix : pi (0 a : type) (w emit : a -> command a) (w m : signal) (w rho : env)
     (w d : depth) (w p : a) (w next : worker a). workerOK a emit m next ->
     pi (1 c : code). workerOK a emit m (runSuffix a d p m rho next c) =
@@ -47,7 +47,7 @@ holdsSuffix : pi (0 a : type) (w emit : a -> command a) (w m : signal) (w rho : 
     byCode (c => workerOK a emit m (runSuffix a d p m rho next c))
       base (n c ih u => ih (pushStep n u))
       (i c ih => holdsLoad a emit m rho d p i (planSuffix a d p m rho next c) ih)
-      (c ih u => ih (addStep u)).
+      (c ih u => ih (addStep u))
 
 holdsCaller : pi (0 a : type) (w emit : a -> command a) (w m : signal) (w rho : env)
     (1 d : depth) (w p : a). workerOK a emit m (runCaller a emit m rho d p) =
@@ -66,7 +66,7 @@ holdsCaller : pi (0 a : type) (w emit : a -> command a) (w m : signal) (w rho : 
         <s h => holdsSuffix a emit m rho (fst (planCaller a emit m rho t)) q
            (runCaller a emit m rho t q) (ih q) c (ready s h),
          h test done fresh ask load => done (underflow h)>)
-      (refl (command a) (emit p))).
+      (refl (command a) (emit p)))
 
 # Only the waiting instruction or unanswered command consults the new
 # interval. Its continuation always sees the complete pulse history.
@@ -74,19 +74,17 @@ retryWindow : pi (0 a : type). checkpoint a -o generator a -> pulses -> env ->
     pi (w r s t v : depth). budget r s -> budget t v -> depth -> checkpoint a =
   a point => case point return (b x => generator b -> pulses -> env ->
       pi (w r s t v : depth). budget r s -> budget t v -> depth -> checkpoint b) of
-    | finished u => gen send rho r s t v replies reads extra => finished u
-    | atCaller {b} d p stack h => gen send rho r s t v replies reads extra =>
+    finished u => gen send rho r s t v replies reads extra => finished u
+    atCaller {b} d p stack h => gen send rho r s t v replies reads extra =>
       case d return (j => checkpoint b) of
-        | zero => runCaller b (poll b gen s) (seen send v) rho extra p (ready stack h)
-        | tick tail => issuedAt b (poll b gen s) (seen send v) rho (plusDepth tail extra) p
+        zero => runCaller b (poll b gen s) (seen send v) rho extra p (ready stack h)
+        tick tail => issuedAt b (poll b gen s) (seen send v) rho (plusDepth tail extra) p
             (newReplies b gen p (leftover r s replies) r) (ready stack h)
-      end
-    | atLoad {b} d p i k stack h => gen send rho r s t v replies reads extra =>
+    atLoad {b} d p i k stack h => gen send rho r s t v replies reads extra =>
       tryLoad b (plusDepth d extra) p (u j => newReads send u j (leftover t v reads) t) rho i
         (planSuffix b (plusDepth d extra) p (seen send v) rho
           (runCaller b (poll b gen s) (seen send v) rho (plusDepth d extra) p) k)
         (ready stack h)
-  end.
 
 sameRequest : pi (0 b : type) (0 act : gate -o history -o b)
     (0 m n : signal) (0 i : nat) (w h : history). eq gate (m h i) (n h i) -o
@@ -98,7 +96,7 @@ sameRequest : pi (0 b : type) (0 act : gate -o history -o b)
       (sym gate (m h i) (n h i) agree
         (g => eq b (act g h) (withHistory b h (t => act (n t i) t)))
         (sym b (withHistory b h (t => act (n t i) t)) (act (n h i) h)
-          (historyOK b h (t => act (n t i) t)))).
+          (historyOK b h (t => act (n t i) t))))
 
 windowOK : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
     (w r s t v : depth) (w replies : budget r s) (w reads : budget t v)
@@ -122,7 +120,7 @@ windowOK : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
             (planSuffix a (plusDepth d extra) p (seen send v) rho
               (runCaller a (poll a gen s) (seen send v) rho (plusDepth d extra) p) k) stack)
           (u j => newReads send u j (leftover t v reads) t) (seen send v) i h
-          (readsSince send h i t v reads absent)).
+          (readsSince send h i t v reads absent))
 
 # The earlier execution supplies the unanswered-prefix proof itself.
 # Equality of whole checkpoints supports any number of later resumes.
@@ -144,22 +142,21 @@ scanBounds : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : en
         (holdsSuffix a (poll a gen r) (seen send t) rho d p
           (runCaller a (poll a gen r) (seen send t) rho d p)
           (holdsCaller a (poll a gen r) (seen send t) rho d p) c u))
-      (resumeBounds a gen send rho r s t v d e replies reads commands p c u).
+      (resumeBounds a gen send rho r s t v d e replies reads commands p c u)
 
 # At a saved instruction address only that cell can reuse the scan
 # boundary. Its successor may observe an entirely different history.
 retryPC : store -> pulses -> env -> pi (w t v : depth). budget t v -> pause -o pause =
   mem send rho t v growth point => case point of
-    | reached u => reached u
-    | invalidFetch pc u => invalidFetch pc u
-    | pausedAt pc n s h =>
+    reached u => reached u
+    invalidFetch pc u => invalidFetch pc u
+    pausedAt pc n s h =>
        executeCell (mem pc) pc (u i => newReads send u i (leftover t v growth) t) rho
          (planPC mem (seen send v) rho n) (ready s h)
-  end.
 
 pcAgreement : store -> pulses -> env -> pi (0 t v : depth). budget t v -> pause -> type =
   mem send rho t v growth point =>
-    eq pause (retryPC mem send rho t v growth point) (resumePC mem (seen send v) rho point).
+    eq pause (retryPC mem send rho t v growth point) (resumePC mem (seen send v) rho point)
 retryRead : pi (0 mem : store) (w send : pulses) (0 rho : env)
     (w t : depth) (0 v : depth) (w growth : budget t v)
     (0 pc n : depth) (w i : nat) (0 s : stack) (w h : history).
@@ -173,7 +170,7 @@ retryRead : pi (0 mem : store) (w send : pulses) (0 rho : env)
         (executeCell op pc (seen send v) rho (planPC mem (seen send v) rho n) (ready s h)))
       (sameRequest pause (g => readCell pc rho i g (planPC mem (seen send v) rho n) s)
         (u j => newReads send u j (leftover t v growth) t) (seen send v) i h
-        (readsSince send h i t v growth absent)).
+        (readsSince send h i t v growth absent))
 
 # Derive the old read's silence by following the actual fetches. This
 # law also covers an invalid fetch or a completed slice, both terminal.
@@ -186,10 +183,10 @@ scanPC : pi (w mem : store) (w send : pulses) (w rho : env)
     (n ih pc u => (case (mem pc) return (op => eq cell (mem pc) op ->
         pcAgreement mem send rho t v growth
           (executeCell op pc (seen send t) rho (planPC mem (seen send t) rho n) u)) of
-      | absent => hit => refl pause (invalidFetch pc u)
-      | putWord x => hit => ih (tick pc) (pushStep x u)
-      | combineWords => hit => ih (tick pc) (addStep u)
-      | getWord i => hit => onState (x => pcAgreement mem send rho t v growth
+      absent => hit => refl pause (invalidFetch pc u)
+      putWord x => hit => ih (tick pc) (pushStep x u)
+      combineWords => hit => ih (tick pc) (addStep u)
+      getWord i => hit => onState (x => pcAgreement mem send rho t v growth
           (executeCell (getWord i) pc (seen send t) rho (planPC mem (seen send t) rho n) x)) u
         <s h => sym pause
           (executeCell (getWord i) pc (seen send t) rho (planPC mem (seen send t) rho n) (ready s h))
@@ -199,9 +196,9 @@ scanPC : pi (w mem : store) (w send : pulses) (w rho : env)
           ((case (seen send t h i) return (g => eq gate (seen send t h i) g ->
              pcAgreement mem send rho t v growth
                (readCell pc rho i g (planPC mem (seen send t) rho n) s h)) of
-             | waiting => silent => retryRead mem send rho t v growth pc
+             waiting => silent => retryRead mem send rho t v growth pc
                  (fst (planPC mem (seen send t) rho n)) i s h hit silent
-             | supplied => received => ih (tick pc) (loadStep rho i (ready s h))
-           end) (refl gate (seen send t h i))),
+             supplied => received => ih (tick pc) (loadStep rho i (ready s h))
+           ) (refl gate (seen send t h i))),
          h => ih (tick pc) (underflow h)>
-    end) (refl cell (mem pc))).
+    ) (refl cell (mem pc)))

@@ -315,11 +315,16 @@ pub(super) mod method;
 fn only_saturated_registered_cases_select_methods() -> Result<(), String> {
     use crate::lf_parse::Parser;
     let mut k = Kernel::new(100_000);
-    let signature = "%data token : type where put : nat -o token. empty : token. %end.
-        %data other : type where unrelated : nat -o other. %end.
-        box : nat -o token = put. wrap : nat -o token = box.
-        opaque : nat -o token. h : (nat -o nat) & nat.
-        target : type = nat -o nat.";
+    let signature = "%data token : type where
+          put : nat -o token
+          empty : token\n\
+        %data other : type where
+          unrelated : nat -o other\n\
+        box : nat -o token = put\n\
+        wrap : nat -o token = box\n\
+        opaque : nat -o token\n\
+        h : (nat -o nat) & nat\n\
+        target : type = nat -o nat";
     let mut parser = Parser::new(signature)?;
     parser.run(&mut k, false)?;
     let case = k.lookup("token_case")?;
@@ -330,9 +335,9 @@ fn only_saturated_registered_cases_select_methods() -> Result<(), String> {
     assert!(k.case_method(case, ctor, 0).is_none());
     assert!(k.case_method(case, ctor, 2).is_none());
     let ty = k.lookup("target")?;
-    let direct = parser.witness(&mut k, "use", ty, "use = x => fst h x.")?;
+    let direct = parser.witness(&mut k, "use", ty, "use = x => fst h x")?;
     for (name, same) in [("put", true), ("wrap", true), ("opaque", false)] {
-        let text = format!("use = x => token_case {{nat}} ({name} x) h.");
+        let text = format!("use = x => token_case {{nat}} ({name} x) h");
         let source = parser.witness(&mut k, "use", ty, &text)?;
         assert_eq!(k.syntax_equal(source, direct)?, same);
         assert_eq!(k.equal(source, direct)?, same);

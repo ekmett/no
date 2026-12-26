@@ -30,8 +30,8 @@ def Shape (d : DataBlock) (f : Nat) :=
 instance (d f) : Decidable (Shape d f) := by unfold Shape; infer_instance
 
 #guard Id.run do
-  let some h := header ("%data flag : nat -> type where yes : flag 0. no : flag 0. " ++
-      "step : pi (0 i : nat) (1 x : flag i). flag (add i 1). %end. %synth goal : nat.")
+  let some h := header ("%data flag : nat -> type where\n  yes : flag 0\n  no : flag 0\n  " ++
+      "step : pi (0 i : nat) (1 x : flag i). flag (add i 1)\n%synth goal : nat")
     | return false
   let [d] := h.data | return false
   return decide (Shape d 0)

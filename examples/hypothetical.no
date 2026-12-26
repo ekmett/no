@@ -1,19 +1,19 @@
 # The hypothesized proof of the bound variable is linear.
-tm : type.
-lam : (tm -o tm) -o tm.
-of : tm -> type.
+tm : type
+lam : (tm -o tm) -o tm
+of : tm -> type
 intro : {0 body : tm -o tm} ->
-  (pi (0 x : tm). of x -o of (body x)) -o of (lam body).
+  (pi (0 x : tm). of x -o of (body x)) -o of (lam body)
 
-%synth typedId : of (lam (x => x)).
-%check typedId : of (lam (x => x)).
+%synth typedId : of (lam (x => x))
+%check typedId : of (lam (x => x))
 
 # Each of the two subproofs must get exactly the right resources.
-alpha : type.
-beta : type.
-gamma : type.
-delta : type.
-epsilon : type.
-pair : gamma -o delta -o epsilon.
+alpha : type
+beta : type
+gamma : type
+delta : type
+epsilon : type
+pair : gamma -o delta -o epsilon
 
-%synth routed : (alpha -o gamma) -o (beta -o delta) -o beta -o alpha -o epsilon.
+%synth routed : (alpha -o gamma) -o (beta -o delta) -o beta -o alpha -o epsilon

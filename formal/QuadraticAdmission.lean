@@ -161,7 +161,7 @@ theorem text_iff {width problem s b} (input : SignedText.problem width src = som
   let text := fun extra => "p : int -> int -> int -> int -> int -> type = x u y v z => " ++
     "lt -2 x & lt x 2 & lt -2 y & lt y 2 & not (ne u (sub z (int_mul x x))) & " ++
     "not (ne v (sub z (int_mul y y)))" ++ extra ++
-    ". %query p X (int_add U 0) Y (int_add V 0) 100."
+    "\n%query p X (int_add U 0) Y (int_add V 0) 100"
   let some d := Application.parse (text "") | return false
   let some c := generate d | return false
   let s : Shape := ⟨[],[],[],[],fun _ _ _ => []⟩
@@ -186,7 +186,7 @@ theorem text_iff {width problem s b} (input : SignedText.problem width src = som
 
 -- A public square cannot determine the hidden choice of sign.
 #guard Id.run do
-  let some d := Application.parse "p : int -> type = x => lt x 8. %query p (int_mul X X)."
+  let some d := Application.parse "p : int -> type = x => lt x 8\n%query p (int_mul X X)"
     | return false
   return (generate d).isNone
 

@@ -230,33 +230,40 @@ mod tests {
     fn numeric_operands_preserve_checked_answers() -> Result<(), String> {
         for op in ["add 1", "inc"] {
             let source = format!(
-                "%use constraints.
-                 inc = add 1.
-                 pin : nat -> type. a : pin 1. b : pin 2.
-                 small : nat -> type = x => lt ({op} x) 4 & ne ({op} x) 3.
-                 p : nat -> type. r : small X -o pin X -o p X.
-                 q : nat -> type. s : pin X -o allDifferent [({op} X),3] -o q X.
-                 %query all p _. %query all q _."
+                "%use constraints\n\
+                inc = add 1\n\
+                pin : nat -> type\n\
+                a : pin 1\n\
+                b : pin 2\n\
+                small : nat -> type = x => lt ({op} x) 4 & ne ({op} x) 3\n\
+                p : nat -> type\n\
+                r : small X -o pin X -o p X\n\
+                q : nat -> type\n\
+                s : pin X -o allDifferent [({op} X),3] -o q X\n\
+                %query all p _\n\
+                %query all q _"
             );
             assert_eq!(checked(&source)?, ["p 1\n", "q 1\n"]);
             // An extension makes the second placement legal as well.
-            let extended = source.replace("q : nat", "extra : apart 3 [3]. q : nat");
+            let extended = source.replace("q : nat", "extra : apart 3 [3]\nq : nat");
             assert_eq!(checked(&extended)?, ["p 1\n", "q 1\nq 2\n"]);
         }
         assert_eq!(
             checked(
-                "square : int -> int = x => mul x x.
-                     p : int -> int -> type.
-                     r : not (ne (square X) (square Y)) -o p X Y.
-                     %query p (-2) 2. %query p (-3) 2."
+                "square : int -> int = x => mul x x\n\
+                p : int -> int -> type\n\
+                r : not (ne (square X) (square Y)) -o p X Y\n\
+                %query p (-2) 2\n\
+                %query p (-3) 2"
             )?,
             ["p (-2) 2\n", "no_answer\n"]
         );
         assert_eq!(
             checked(
-                "down : nat -o int = x => sub x 2.
-                     p : nat -> type. r : lt (down X) 0 -o p X.
-                     %query all p _."
+                "down : nat -o int = x => sub x 2\n\
+                p : nat -> type\n\
+                r : lt (down X) 0 -o p X\n\
+                %query all p _"
             )?,
             ["p 0\np 1\n"]
         );
@@ -267,8 +274,9 @@ mod tests {
     fn caller_permutations_saturate() -> Result<(), String> {
         // The final 1 leaves exactly the six permutations of 2,3,4.
         // Check multiplicities and the original applications, in any order.
-        let src = "%use constraints. inc = add 1.
-            %query all permutation 4 [(inc X), (inc Y), (inc Z), 1].";
+        let src = "%use constraints\n\
+            inc = add 1\n\
+            %query all permutation 4 [(inc X), (inc Y), (inc Z), 1]";
         let mut expected = Vec::new();
         for x in 1..=3 {
             for y in 1..=3 {
@@ -346,16 +354,23 @@ mod tests {
 
     #[test]
     fn case_analysis_supplies_the_original_guard_operand() -> Result<(), String> {
-        let signature = "%data color : type where red : color. blue : color. %end.
-            cost : color -> nat = x => case x of red => 5 | blue => 6 end.
-            a : nat -> type = x => lt x 3. raw : lt 5 3.
-            direct : nat -> type. fact : direct 5.
-            wrapped : nat -> type. wrap : pi (0 n : nat). direct n -o wrapped n.";
+        let signature = "%data color : type where
+              red : color
+              blue : color\n\
+            cost : color -> nat = x => case x of
+              red => 5
+              blue => 6\n\
+            a : nat -> type = x => lt x 3\n\
+            raw : lt 5 3\n\
+            direct : nat -> type\n\
+            fact : direct 5\n\
+            wrapped : nat -> type\n\
+            wrap : pi (0 n : nat). direct n -o wrapped n";
         for goal in ["a", "direct", "wrapped"] {
-            let src = format!("{signature} %query all {goal} (cost X).");
+            let src = format!("{signature}\n%query all {goal} (cost X)");
             finite(&src, vec![format!("{goal} (cost red)")])?;
             let fixed =
-                format!("{signature} %query all {goal} (cost red). %query all {goal} (cost blue).");
+                format!("{signature}\n%query all {goal} (cost red)\n%query all {goal} (cost blue)");
             assert_eq!(
                 checked(&fixed)?,
                 [format!("{goal} (cost red)\n"), "no_answer\n".to_owned()]
@@ -363,9 +378,9 @@ mod tests {
         }
         // The true branch above is a declared assumption. It must
         // disappear when the only proof method left is decide.
-        let without_raw = signature.replace("raw : lt 5 3.", "");
+        let without_raw = signature.replace("raw : lt 5 3", "");
         assert_eq!(
-            checked(&format!("{without_raw} %query all a (cost X)."))?,
+            checked(&format!("{without_raw}\n%query all a (cost X)"))?,
             ["no_answer\n"]
         );
         Ok(())
@@ -377,13 +392,18 @@ mod tests {
         // also choose the same value without identifying the inputs.
         for (red, blue) in [(1, 4), (1, 1), (3, 0)] {
             let src = format!(
-                "%data color : type where red : color. blue : color. %end.
-                cost : color -> nat = x => case x of red => {red} | blue => {blue} end.
-                inc = add 1.
-                a : nat -> type = x => lt (inc x) 4.
-                b : nat -> type = x => lt (add 1 x) 4.
-                raw : lt 2 4. moved : b 4.
-                %query all a (cost X)."
+                "%data color : type where
+                  red : color
+                  blue : color\n\
+                cost : color -> nat = x => case x of
+                  red => {red}
+                  blue => {blue}\n\
+                inc = add 1\n\
+                a : nat -> type = x => lt (inc x) 4\n\
+                b : nat -> type = x => lt (add 1 x) 4\n\
+                raw : lt 2 4\n\
+                moved : b 4\n\
+                %query all a (cost X)"
             );
             let mut expected = Vec::new();
             for (color, value) in [("red", red), ("blue", blue)] {
@@ -403,19 +423,25 @@ mod tests {
     fn a_late_operand_keeps_the_entire_decision() -> Result<(), String> {
         assert_eq!(
             checked(
-                "inc = add 1.
-            pin : nat -> type. a : pin 1. b : pin 2.
-            test : nat -> type = x => not (lt x 4 & ne x 2).
-            p : nat -> type. r : test (inc X) -o pin X -o p X.
-            %query all p _."
+                "inc = add 1\n\
+                pin : nat -> type\n\
+                a : pin 1\n\
+                b : pin 2\n\
+                test : nat -> type = x => not (lt x 4 & ne x 2)\n\
+                p : nat -> type\n\
+                r : test (inc X) -o pin X -o p X\n\
+                %query all p _"
             )?,
             ["p 1\n"]
         );
         assert_eq!(
             checked(
-                "inc = add 1. sum : nat -o nat -o nat = x y => add x y.
-            p : nat -> type. r : lt (sum X (inc 1)) 4 -o p X.
-            %query p 1. %query p 2."
+                "inc = add 1\n\
+                sum : nat -o nat -o nat = x y => add x y\n\
+                p : nat -> type\n\
+                r : lt (sum X (inc 1)) 4 -o p X\n\
+                %query p 1\n\
+                %query p 2"
             )?,
             ["p 1\n", "no_answer\n"]
         );

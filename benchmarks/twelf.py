@@ -17,12 +17,12 @@ OK = b"%% OK %%\n"
 def query(case):
     """Share the No inputs and oracle. Twelf prints only the substitution."""
     if case.answers == ("no_answer",):
-        goal = re.fullmatch(r"%query (.+)\.\n", case.query)
+        goal = re.fullmatch(r"%query ([^.\n]+)\n", case.query)
         if not goal or "_" in goal[1]:
             raise ValueError("expected a ground failure control")
         declaration = f"%query 0 1 {goal[1]}."
         return f"readDecl\n{declaration}\n".encode(), declaration.encode()
-    goal = re.fullmatch(r"%query (.+) _\.\n", case.query)
+    goal = re.fullmatch(r"%query (.+) _\n", case.query)
     if not goal:
         raise ValueError(f"expected one trailing output in {case.query!r}")
     inputs = goal[1]

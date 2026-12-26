@@ -145,9 +145,15 @@ impl State {
 fn shared_occurrences_and_suspended_reductions() -> Result<(), String> {
     let mut k = crate::lf::Kernel::new(100_000);
     let mut parser = crate::discovery::parser(
-        "c : type. a : c. pair : c -> c -> c. box : c -> c. hide : (c -> c) -> c.
-         f : c -> c = x => hide (y => x). same : c -> c -> type. ok : same X X.
-         %query same X (box (f X)).",
+        "c : type\n\
+        a : c\n\
+        pair : c -> c -> c\n\
+        box : c -> c\n\
+        hide : (c -> c) -> c\n\
+        f : c -> c = x => hide (y => x)\n\
+        same : c -> c -> type\n\
+        ok : same X X\n\
+        %query same X (box (f X))",
     )?;
     parser.run(&mut k, false)?;
     let prog = &parser.program;

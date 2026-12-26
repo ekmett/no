@@ -1,40 +1,40 @@
 # At the surface a pulse advances a lamp by one color, an echo by two.
 # Inside a cover a pulse invokes an echo. An echo sends two pulses
 # through the same shorter path, carrying the first lamp into the second.
-depth : type.
-z : depth.
-s : depth -> depth.
+depth : type
+z : depth
+s : depth -> depth
 
-path : depth -> type.
-stop : path z.
-step : {0 n : depth} -> path n -> path (s n).
+path : depth -> type
+stop : path z
+step : {0 n : depth} -> path n -> path (s n)
 
-lamp : depth -> type.
-red : lamp z.
-green : lamp z.
-blue : lamp z.
-cover : {0 n : depth} -> lamp n -> lamp (s n).
+lamp : depth -> type
+red : lamp z
+green : lamp z
+blue : lamp z
+cover : {0 n : depth} -> lamp n -> lamp (s n)
 
-pulse : {0 n : depth} -> lamp n -> path n -> lamp n -> type.
-echo : {0 n : depth} -> path n -> lamp n -> lamp n -> type.
-%mode pulse +L +P -A.
-%mode echo +P +L -A.
+pulse : {0 n : depth} -> lamp n -> path n -> lamp n -> type
+echo : {0 n : depth} -> path n -> lamp n -> lamp n -> type
+%mode pulse +L +P -A
+%mode echo +P +L -A
 
-pulseRed : pulse red stop green.
-pulseGreen : pulse green stop blue.
-pulseBlue : pulse blue stop red.
+pulseRed : pulse red stop green
+pulseGreen : pulse green stop blue
+pulseBlue : pulse blue stop red
 pulseStep : {0 n : depth} -> {0 x : lamp n} -> {0 p : path n} -> {0 y : lamp n} ->
-  echo p x y -> pulse (cover x) (step p) (cover y).
+  echo p x y -> pulse (cover x) (step p) (cover y)
 
-echoRed : echo stop red blue.
-echoGreen : echo stop green red.
-echoBlue : echo stop blue green.
+echoRed : echo stop red blue
+echoGreen : echo stop green red
+echoBlue : echo stop blue green
 echoStep : {0 n : depth} -> {0 p : path n} -> {0 x : lamp n} ->
   {0 y : lamp n} -> {0 t : lamp n} ->
-  pulse x p y -> pulse y p t -> echo (step p) (cover x) (cover t).
+  pulse x p y -> pulse y p t -> echo (step p) (cover x) (cover t)
 
-%worlds () (pulse _ _ _) (echo _ _ _).
-%terminates P (pulse _ P _) (echo P _ _).
-%freeze depth path lamp pulse echo.
+%worlds () (pulse _ _ _) (echo _ _ _)
+%terminates P (pulse _ P _) (echo P _ _)
+%freeze depth path lamp pulse echo
 
-%query echo (s (s z)) (step (step stop)) (cover (cover red)) (cover (cover green)).
+%query echo (s (s z)) (step (step stop)) (cover (cover red)) (cover (cover green))

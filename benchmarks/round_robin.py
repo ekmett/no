@@ -67,14 +67,14 @@ def calendar(program, pins, possible, *, resources=()):
             dates = bracket(game(i, j) for i, j in matches)
             guards.append(f"atMost {capacity} {dates}")
         program += f"""
-venue : fixtures -> type.
-room : {" -o ".join(guards)} -o venue {games}.
+venue : fixtures -> type
+room : {" -o ".join(guards)} -o venue {games}
 
-hosted : fixtures -> type.
-host : {prefix}Games -o venue Games -o hosted Games.
+hosted : fixtures -> type
+host : {prefix}Games -o venue Games -o hosted Games
 """
         prefix = "hosted "
-    query = "%query " + prefix + json.dumps(pins).replace("null", "_") + ".\n"
+    query = "%query " + prefix + json.dumps(pins).replace("null", "_") + "\n"
 
     def validate(line):
         if not possible:
@@ -139,7 +139,7 @@ def crew_cases(program):
 def cases():
     source = (EXAMPLES / "round-robin.no").read_text()
     program, example = source.split("%query calendar 5 ")
-    booked = json.loads(example.strip().removesuffix(".").replace("_", "null"))
+    booked = json.loads(example.strip().replace("_", "null"))
     result = {"booked6": calendar(program, booked, True)}
     for n in (4, 6, 8, 10, 12, 14, 16):
         result[f"league{n}"] = calendar(program, triangle(n, lambda i, j: None), True)

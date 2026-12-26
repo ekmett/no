@@ -10,16 +10,22 @@ use no_runtime::Instructions;
 use no_runtime::Op::{Add, Load, Push};
 use std::fmt::Write;
 
-const BOUNDARY: &str = "
-%import ProbeTrace. %open ProbeTrace.
-%import CursorCode. %open CursorCode.
-%import CursorWindow. %open CursorWindow.
-%import CursorSchedule. %open CursorSchedule.
-%import SessionStep. %open SessionStep.
-%import SessionLaw. %open SessionLaw.
-%import CursorFrames. %open CursorFrames.
-%import SessionBoundary. %open SessionBoundary.
-";
+const BOUNDARY: &str = "\n%import ProbeTrace\n\
+    %open ProbeTrace\n\
+    %import CursorCode\n\
+    %open CursorCode\n\
+    %import CursorWindow\n\
+    %open CursorWindow\n\
+    %import CursorSchedule\n\
+    %open CursorSchedule\n\
+    %import SessionStep\n\
+    %open SessionStep\n\
+    %import SessionLaw\n\
+    %open SessionLaw\n\
+    %import CursorFrames\n\
+    %open CursorFrames\n\
+    %import SessionBoundary\n\
+    %open SessionBoundary\n";
 
 // The visitor starts with the outermost obligation. Folding onto the
 // actual tail quotes this order without consulting visit_blocks or next.
@@ -112,18 +118,17 @@ fn replay(pool: &Pool, start: &str, steps: &[Attempt]) -> (String, String) {
         };
         writeln!(
             source,
-            "
-         point{j} : cursor depth = {}.
-         index{j} = {}.
-         log{j} : visits depth = {}.
-         observed{j} : receipt depth = logged index{j} point{j} log{j}.
-         reported{j} : outcome depth = {verdict} {} {} {} observed{j}.
-         actual{j} = {advance}.
-         raw{j} : boundary depth = {}.
-         offset{j} = firstPulse depth raw{j} {} {}.
-         restored{j} = recover depth raw{j}.
-         compared{j} : type = eq (outcome depth) actual{j} reported{j} &
-            eq (receipt depth) (logged offset{j} restored{j} log{j}) observed{j}.",
+            "\npoint{j} : cursor depth = {}\n\
+            index{j} = {}\n\
+            log{j} : visits depth = {}\n\
+            observed{j} : receipt depth = logged index{j} point{j} log{j}\n\
+            reported{j} : outcome depth = {verdict} {} {} {} observed{j}\n\
+            actual{j} = {advance}\n\
+            raw{j} : boundary depth = {}\n\
+            offset{j} = firstPulse depth raw{j} {} {}\n\
+            restored{j} = recover depth raw{j}\n\
+            compared{j} : type = eq (outcome depth) actual{j} reported{j} &
+              eq (receipt depth) (logged offset{j} restored{j} log{j}) observed{j}",
             step.point,
             depth(step.offset),
             visits(pool, &step.calls),
@@ -154,26 +159,24 @@ fn replay(pool: &Pool, start: &str, steps: &[Attempt]) -> (String, String) {
         };
         writeln!(
             proof,
-            "%check <{evidence},refl (receipt depth) observed{j}> : compared{j}."
+            "%check <{evidence},refl (receipt depth) observed{j}> : compared{j}"
         )
         .unwrap();
         old = now;
     }
     for j in 1..=steps.len() {
-        writeln!(source, "%query compared{j}.").unwrap();
+        writeln!(source, "%query compared{j}").unwrap();
     }
     // The first two pauses are at the same address. Recover the fresh
     // invariant for the second using only the first and its local log.
     source.push_str(
-        "
-       second : type = observedAt depth wire send rho origin0 zero one one raw2 log2.
-       %query second.",
+        "\nsecond : type = observedAt depth wire send rho origin0 zero one one raw2 log2\n\
+        %query second",
     );
     proof.push_str(
-        "
-       %check nextObserved depth wire send rho origin0 zero zero zero one zero one
-         raw1 raw2 noVisits log2 (fromZero zero) (fromZero one) (fromZero one)
-         base (refl (receipt depth) observed2) : second.",
+        "\n%check nextObserved depth wire send rho origin0 zero zero zero one zero one
+          raw1 raw2 noVisits log2 (fromZero zero) (fromZero one) (fromZero one)
+          base (refl (receipt depth) observed2) : second",
     );
     (source, proof)
 }
@@ -190,16 +193,16 @@ fn rejected_updates_leave_the_next_window_intact() {
     let client = Reference::fixed(Example::new(w(20)));
     let program = tree.prepare(&pool, &tail, usize::MAX).unwrap();
     let start = format!(
-        "{BOUNDARY}
-         {SESSION}
-         rho : env = i => add i 20.
-         tree = {}.
-         suffix = {}.
-         initial = ready empty start.
-         point0 = beginExpr depth rho zero two tree suffix initial.
-         origin0 = origin depth wire send rho two tree suffix initial.
-         base : current depth wire send rho origin0 zero zero zero point0 noVisits zero =
-            startCurrent depth wire send rho two tree suffix initial.",
+        "{BOUNDARY}\n\
+        {SESSION}\n\
+        rho : env = i => add i 20\n\
+        tree = {}\n\
+        suffix = {}\n\
+        initial = ready empty start\n\
+        point0 = beginExpr depth rho zero two tree suffix initial\n\
+        origin0 = origin depth wire send rho two tree suffix initial\n\
+        base : current depth wire send rho origin0 zero zero zero point0 noVisits zero =
+          startCurrent depth wire send rho two tree suffix initial",
         quote(&pool, &tree),
         code(&pool, &tail)
     );
@@ -323,10 +326,13 @@ fn emitted_operations_preserve_the_exact_parent_chain() {
     let mut ops = prepared.instructions();
     assert!(ops.visit_parents(|_| panic!("unstarted walk")).is_none());
     let mut source = format!(
-        "%import Caller. %open Caller.
-         %import CursorFrames. %open CursorFrames.
-         %use foundation.
-         initialTree = {}. callerTail = {}.",
+        "%import Caller\n\
+        %open Caller\n\
+        %import CursorFrames\n\
+        %open CursorFrames\n\
+        %use foundation\n\
+        initialTree = {}\n\
+        callerTail = {}\n",
         quote(&pool, &tree),
         code(&pool, &tail)
     );
@@ -343,30 +349,30 @@ fn emitted_operations_preserve_the_exact_parent_chain() {
             Some(Add) => format!("added after{i}"),
             None => "exhausted".into(),
         };
-        writeln!(source, "after{i} = {rest}. event{i} = {event}.").unwrap();
+        writeln!(source, "after{i} = {rest}\nevent{i} = {event}").unwrap();
         if i == 0 {
-            source.push_str("startStep = snd (firstOp initialTree) (tailOps callerTail).\n");
+            source.push_str("startStep = snd (firstOp initialTree) (tailOps callerTail)\n");
             writeln!(
                 source,
-                "step0 : type = eq emission startStep event0 & counted event0 {n}."
+                "step0 : type = eq emission startStep event0 & counted event0 {n}"
             )
             .unwrap();
-            proof.push_str("%check <refl emission event0, emissionSize startStep> : step0.\n");
+            proof.push_str("%check <refl emission event0, emissionSize startStep> : step0\n");
         } else {
             let prev = i - 1;
             writeln!(
                 source,
                 "step{i} : type = eq emission (stepFrames after{prev}) event{i}
-                & counted event{i} {n}."
+                  & counted event{i} {n}"
             )
             .unwrap();
             writeln!(
                 proof,
-                "%check <refl emission event{i}, stepSize after{prev}> : step{i}."
+                "%check <refl emission event{i}, stepSize after{prev}> : step{i}"
             )
             .unwrap();
         }
-        writeln!(queries, "%query step{i}.").unwrap();
+        writeln!(queries, "%query step{i}").unwrap();
         if op.is_none() {
             break;
         }
@@ -392,10 +398,10 @@ fn issued_segment_keeps_its_stack_and_spent_command() {
     let mut session = Session::new(&mut pool, &client, &[], 1, vec![w(8), w(9)], vec![w(3)]);
     let start = boundary(&session.advance_to(Limits::default()).unwrap());
     let mut source = format!(
-        "{BOUNDARY}
-         {SESSION}
-         rho : env = i => add i 20.
-         b0 : boundary depth = {start}."
+        "{BOUNDARY}\n\
+        {SESSION}\n\
+        rho : env = i => add i 20\n\
+        b0 : boundary depth = {start}\n"
     );
     for reads in 1..=2 {
         let mut calls = Vec::new();
@@ -413,9 +419,9 @@ fn issued_segment_keeps_its_stack_and_spent_command() {
         ));
         writeln!(
             source,
-            "b{reads} : boundary depth = {}.
-             xs{reads} : visits depth = {}.
-             seen{reads} : receipt depth = logged {} ({}) xs{reads}.",
+            "b{reads} : boundary depth = {}\n\
+            xs{reads} : visits depth = {}\n\
+            seen{reads} : receipt depth = logged {} ({}) xs{reads}",
             boundary(&p),
             visits(p.pool, &calls),
             depth(p.next_pulse()),
@@ -424,13 +430,13 @@ fn issued_segment_keeps_its_stack_and_spent_command() {
         .unwrap();
     }
     source.push_str(
-        "
-        checkIssue : type = observedWindow depth wire send rho zero two zero one one b0 xs1 b1.
-        checkRetry : type = observedWindow depth wire send rho two two one two zero b1 xs2 b2.
-        %query checkIssue. %query checkRetry.",
+        "\ncheckIssue : type = observedWindow depth wire send rho zero two zero one one b0 xs1 b1\n\
+        checkRetry : type = observedWindow depth wire send rho two two one two zero b1 xs2 b2\n\
+        %query checkIssue\n\
+        %query checkRetry",
     );
-    let proof = "%check refl (receipt depth) seen1 : checkIssue.
-                 %check refl (receipt depth) seen2 : checkRetry.";
+    let proof = "%check refl (receipt depth) seen1 : checkIssue\n\
+        %check refl (receipt depth) seen2 : checkRetry";
     let imports = modules(&source).unwrap();
     let checked = imports.checked(7_000_000).unwrap();
     let mut entry = checked.statement(&source).unwrap();

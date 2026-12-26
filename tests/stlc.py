@@ -21,28 +21,28 @@ with tempfile.TemporaryDirectory() as root:
     for name in ["stlc", "linear-stlc"]:
         original = (repo/"examples"/(name+".no")).read_text()
         start, end = original.split("input : tm = ")
-        rules = end.split(".",1)[1].split("%synth typed")[0]
+        rules = end.split("\n",1)[1].split("%synth typed")[0]
         for row in cases.splitlines():
             expr, typing, ev, pres, result = row.split("\t")
             digit = int(result.removeprefix("ofLit {").removesuffix("}"))
             value = f"(lit {digit})"
-            head = start + "input : tm = "+expr+"."+rules
-            source = (head + "%synth typed : of input base.\n"
-                      f"%synth result : eval input {value}.\n"
-                      f"%query pres input {value} base result typed _.\n")
+            head = start + "input : tm = "+expr+"\n"+rules
+            source = (head + "%synth typed : of input base\n"
+                      f"%synth result : eval input {value}\n"
+                      f"%query pres input {value} base result typed _\n")
             claim.write_text(source)
             got = subprocess.check_output([no,"--proof",claim],text=True,timeout=15)
             lines = got.splitlines()
-            assert len(lines) == 3 and lines[1] == f"result = {ev}.", (row,got)
-            assert lines[0] == f"typed = {typing}.", (row,got)
+            assert len(lines) == 3 and lines[1] == f"result = {ev}", (row,got)
+            assert lines[0] == f"typed = {typing}", (row,got)
             assert lines[2] == (f"%check {pres} : pres {{input}} {{lit {digit}}} {{base}} "
-                                f"result typed ({result})."), (row,got)
+                                f"result typed ({result})"), (row,got)
             proof.write_text(got)
             checked = subprocess.check_output([no,"--verify-proof",proof,claim],text=True,timeout=15)
             assert "verified 3" in checked,checked
             # The output also needs to check as live typing evidence
             # independently of appearing in a type index.
-            claim.write_text(head+f"%check {result} : of {value} base.")
+            claim.write_text(head+f"%check {result} : of {value} base")
             subprocess.run([no,claim],stdout=subprocess.DEVNULL,timeout=15,check=True)
             count += 1
 assert count == 12, count

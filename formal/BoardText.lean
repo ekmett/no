@@ -14,7 +14,7 @@ def render (v : Grid) : String :=
   let band := nest "bandCons" "bandNil" 3
   let grouped := s!"(boxes3 {band} {band} {band})"
   let groups := nest "eachCons (perm9_intro decide)" "eachNil" 9
-  s!"%check (board {col} {grouped} {groups} {groups} {groups}) : (sudoku {rows v})."
+  s!"%check (board {col} {grouped} {groups} {groups} {groups}) : (sudoku {rows v})"
 
 def certificate (given v : Grid) : Option String :=
   if check 9 3 given v then some (render v) else none

@@ -1271,7 +1271,8 @@ mod tests {
     fn order_work_is_reserved_before_sorting() {
         use super::*;
         let text = "%rule p : between 11 200 X -> between 11 40 Y -> S=X*Y ->
-            between 288 288 K -> K=S -> pair S. %query pair _.";
+              between 288 288 K -> K=S -> pair S\n\
+            %query pair _";
         let mut k = Kernel::new(100_000);
         let mut parser = discovery::parser(text).unwrap();
         parser.run(&mut k, false).unwrap();
@@ -1315,11 +1316,12 @@ mod tests {
         // block's nonlinear column exceeds the local allowance. Reverse
         // the previous rows to expose a stale or misdirected write.
         let text = "%rule p : between 0 1 A -> between 0 1 B -> between 0 1 C ->
-                    between 0 12 Y -> between 0 8 Z ->
-                    between 0 2 (2-(Y+Z)*(Y+Z+1)) ->
-                    between 0 9 X -> between 0 10 V ->
-                    S=6*A+6*B+6*C+Y+Z+X+V ->
-                    between 6 6 K -> K=S -> cell S. %query cell _.";
+              between 0 12 Y -> between 0 8 Z ->
+              between 0 2 (2-(Y+Z)*(Y+Z+1)) ->
+              between 0 9 X -> between 0 10 V ->
+              S=6*A+6*B+6*C+Y+Z+X+V ->
+              between 6 6 K -> K=S -> cell S\n\
+            %query cell _";
         let mut k = Kernel::new(100_000);
         let mut parser = discovery::parser(text).unwrap();
         parser.run(&mut k, false).unwrap();
@@ -1386,7 +1388,7 @@ mod tests {
             // H is named through either original argument. A simultaneously
             // fixed peer and all arithmetic uses must keep the actual pin.
             let text = format!(
-                "%rule p : {body} -> between 0 4 Y -> S=Y -> join S H X H. %query join _ P _ P."
+                "%rule p : {body} -> between 0 4 Y -> S=Y -> join S H X H\n%query join _ P _ P"
             );
             let mut k = Kernel::new(100_000);
             let mut parser = discovery::parser(&text).unwrap();
@@ -1439,8 +1441,9 @@ mod tests {
         // H and K each have one possible value. Pinning either one
         // changes storage, even when the full records stay the same.
         let text = "%rule part : between 0 3 S -> between 0 3 X -> X<=S ->
-                    between 4 4 H -> X<H -> between 5 5 K -> X<K ->
-                    between 0 3 Y -> S=Y -> join S X H K. %query join _ _ _ _.";
+              between 4 4 H -> X<H -> between 5 5 K -> X<K ->
+              between 0 3 Y -> S=Y -> join S X H K\n\
+            %query join _ _ _ _";
         let mut kernel = Kernel::new(100_000);
         let mut parser = discovery::parser(text).unwrap();
         parser.run(&mut kernel, false).unwrap();
@@ -1483,9 +1486,9 @@ mod tests {
         // no row, elsewhere one empty row. The two sums contribute all
         // ordered pairs independently, even when only S and H are visible.
         let text = "%rule split : between 0 3 S -> S*S!=1 ->
-                    between 0 3 I -> between 0 3 U -> I<H -> S=I+U ->
-                    between 0 3 J -> between 0 3 V -> S=J+V -> pair S H.
-                    %query pair _ _.";
+              between 0 3 I -> between 0 3 U -> I<H -> S=I+U ->
+              between 0 3 J -> between 0 3 V -> S=J+V -> pair S H\n\
+            %query pair _ _";
         let mut kernel = Kernel::new(100_000);
         let mut parser = discovery::parser(text).unwrap();
         parser.run(&mut kernel, false).unwrap();
@@ -1512,8 +1515,9 @@ mod tests {
     fn shared_residues_follow_live_pins_without_operand_bounds() {
         // X+Y is 8 and 11-H modulo 6. Neither A nor U has a direct bound.
         let text = "%rule r : between 0 12 X -> between 0 12 Y -> between 2 3 H ->
-            D=6-H -> I=1+X -> J=12-Y -> X+6*A=8-Y -> I+6*U=J-H ->
-            r X Y A U I J H D. %query r _ _ _ _ _ _ _ _.";
+              D=6-H -> I=1+X -> J=12-Y -> X+6*A=8-Y -> I+6*U=J-H ->
+              r X Y A U I J H D\n\
+            %query r _ _ _ _ _ _ _ _";
         let mut k = Kernel::new(100_000);
         let mut parser = discovery::parser(text).unwrap();
         parser.run(&mut k, false).unwrap();
@@ -1587,7 +1591,7 @@ mod tests {
                 "between 31 62 X -> S=X*(62-X) -> S=31*X -> S=Y -> between 961 1115 Y",
             ),
         ] {
-            let text = format!("%rule p : {body} -> join S. %query join _.");
+            let text = format!("%rule p : {body} -> join S\n%query join _");
             let mut k = Kernel::new(100_000);
             let mut parser = discovery::parser(&text).unwrap();
             parser.run(&mut k, false).unwrap();
@@ -1622,7 +1626,10 @@ mod tests {
         // Values outside the inline representation exercise the lifetime
         // of the pool used by the keys as well as the pinned coordinates.
         let base = format!("1{}", "0".repeat(80));
-        let text = format!("%rule r : between 0 3 X -> S=X*X+{base} -> between 0 6 Y -> S=Y+K -> pair S K. %query pair _ _.");
+        let text = format!(
+            "%rule r : between 0 3 X -> S=X*X+{base} -> between 0 6 Y -> S=Y+K -> pair S K\n\
+            %query pair _ _"
+        );
         let mut kernel = Kernel::new(100_000);
         let mut parser = discovery::parser(&text).unwrap();
         parser.run(&mut kernel, false).unwrap();
@@ -1675,7 +1682,7 @@ mod tests {
 
     #[test]
     fn unresolved_case_cannot_populate_the_cache() {
-        let text = "%rule r : between 0 3 X -> between 0 3 Y -> S=X -> S=Y -> P*Q=0 -> pair S P. %query pair _ _.";
+        let text = "%rule r : between 0 3 X -> between 0 3 Y -> S=X -> S=Y -> P*Q=0 -> pair S P\n%query pair _ _";
         let mut kernel = Kernel::new(100_000);
         let mut parser = discovery::parser(text).unwrap();
         parser.run(&mut kernel, false).unwrap();

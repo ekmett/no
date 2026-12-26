@@ -21,7 +21,7 @@ def run(tool, *args, reject=False):
 
 
 def compile_term(text, query="use"):
-    term.write_text(f"{query} = {text}.")
+    term.write_text(f"{query} = {text}")
     graph = run(check, "--compile-proof", term, source)
     term.unlink()
     dag.write_text(graph)
@@ -144,8 +144,8 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, term, dag, plan, weakened, full = (
         root / path for path in ("goal.no", "term", "graph", "plan", "weakened", "values"))
-    goal = ("a : type. b : type. %synth use : "
-            "pi (1 f : a -o b -o a -o b) (1 x : a) (1 y : b) (1 z : a). b.")
+    goal = ("a : type\nb : type\n%synth use : "
+            "pi (1 f : a -o b -o a -o b) (1 x : a) (1 y : b) (1 z : a). b")
     plan_for(goal)
     graph, first, (pin, nonce, claim, proof) = prove("first", "f x y z => f x y z")
     assert full.read_text() == record("aba", (4, 2, 1))
@@ -188,14 +188,14 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Reusable positions 0 and 2 are table entries 0 and 1. A bare
     # de Bruijn index is not the ordinal of the second choice.
-    plan_for("a : type. b : type. %synth use : a -> b -> a -> a.")
+    plan_for("a : type\nb : type\n%synth use : a -> b -> a -> a")
     assert boundary("x y z => z") == ["$boundary", "0", "1"]
     assert boundary("x y z => x") == ["$boundary", "1", "0"]
     refute("$values 2 0 0\n", ["add"])
 
     # An inactive table admits only zero ordinal and zero slack. Give
     # the unused arm a rank, then also change its public-bound product.
-    plan_for("a : type. b : type. %synth use : a -> b -> a -> a + a.")
+    plan_for("a : type\nb : type\n%synth use : a -> b -> a -> a + a")
     _, active = encode("x y z => inl x")
     disabled = active.split()
     assert disabled[-4:-1] == ["0", "0", "0"]
@@ -206,8 +206,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Linear choices still need weighted ranks. For the sparse mask
     # 5, quotient 3 at weight 1 needs a forbidden remainder of 2.
-    plan_for("a : type. b : type. r : type. join : a -o a -o b -o r. "
-             "%synth use : a -o b -o a -o r.")
+    plan_for("a : type\nb : type\nr : type\njoin : a -o a -o b -o r\n"
+             "%synth use : a -o b -o a -o r")
     _, sparse = encode("x y z => join x z y")
     fields = sparse.split()
     offset = fields.index(str(1 << 255)) + 1
@@ -216,39 +216,39 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Offsets 0..2 in a linear interval at ranks 1..3 use factors
     # of four. Change the factors while preserving the total weight.
-    plan_for("a : type. b : type. r : type. join : b -o a -o a -o a -o r. "
-             "%synth use : a -o a -o a -o b -o r.")
+    plan_for("a : type\nb : type\nr : type\njoin : b -o a -o a -o a -o r\n"
+             "%synth use : a -o a -o a -o b -o r")
     _, shifted = encode("x y z w => join w x y z")
     assert shifted.count(" 4 1 8 ") == 1
     refute(shifted.replace(" 4 1 8 ", " 1 4 8 "), ["mul"])
 
     # 5 + 1 + 1 = 7. Only divisibility excludes the non-power 5.
-    plan_for("a : type. %synth use : (a -o a -o a -o a) -o a -o a -o a -o a.")
+    plan_for("a : type\n%synth use : (a -o a -o a -o a) -o a -o a -o a -o a")
     refute(record("aaa", (5, 1, 1)), ["mul"])
 
     # Two sparse classes have independent intermediate sums. The
     # nearest binder is a b, although the first argument asks for a.
-    plan_for("a : type. b : type. r : type. %synth use : "
-             "(a -o b -o a -o b -o a -o b -o r) -o a -o b -o a -o b -o a -o b -o r.")
+    plan_for("a : type\nb : type\nr : type\n%synth use : "
+             "(a -o b -o a -o b -o a -o b -o r) -o a -o b -o a -o b -o a -o b -o r")
     compact = boundary("f x y z u v w => f v u x w z y")
     weights = (2, 4, 32, 1, 8, 16)
     assert full.read_text() == record("ababab", weights)
     assert compact == record("ababab", weights, compact=True).split()
 
     # The domains differ only in the grade of a nested arrow.
-    plan_for("a : type. b : type. r : type. %synth use : "
-             "((a -> b) -o (a -o b) -o r) -o (a -o b) -o (a -> b) -o r.")
+    plan_for("a : type\nb : type\nr : type\n%synth use : "
+             "((a -> b) -o (a -o b) -o r) -o (a -o b) -o (a -> b) -o r")
     nested, _ = encode("f x y => f y x")
     reject_graph(swap_vars(nested, 0, 1))
 
     # Matching arity alone cannot justify restricting arguments to bare variables.
-    plan_for("a : type. b : type. r : type. %synth use : (a -o r) -o (a & b) -o r.")
+    plan_for("a : type\nb : type\nr : type\n%synth use : (a -o r) -o (a & b) -o r")
     projected, _ = encode("f p => f (fst p)")
     reject_graph(projected.replace("\nfst ", "\nsnd "))
 
     # Two different application trees use the same three binders under one plan.
-    plan_for("a : type. b : type. c : type. r : type. %synth use : "
-             "((a -o b -o r) & (c -o r)) -o (a & (b -o c)) -o b -o r.")
+    plan_for("a : type\nb : type\nc : type\nr : type\n%synth use : "
+             "((a -o b -o r) & (c -o r)) -o (a & (b -o c)) -o b -o r")
     wide, _, (pin, nonce, claim, proof) = prove("wide", "f p x => (fst f) (fst p) x")
     _, deep, _ = prove("deep", "f p x => (snd f) ((snd p) x)")
     run(replay, "--verify-projection", pin, plan, deep, nonce, claim, proof, reject=True)
@@ -257,7 +257,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # Same binder, same type, different projection or injection. Use an
     # unrestricted binder so only the selector sum rules out both on or off.
     for target, sides in [("(a & a) -> a", ("fst", "snd")), ("a -> a + a", ("inl", "inr"))]:
-        plan_for(f"a : type. %synth use : {target}.")
+        plan_for(f"a : type\n%synth use : {target}")
         left, right = [encode(f"x => {side} x")[1].split()[1:] for side in sides]
         for x, y in [(left, right), (right, left)]:
             assert x[0] == y[1] != x[1]
@@ -267,8 +267,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Elimination needs both handlers. Both capture x in the valid term,
     # while replacing just the second arm can drop or duplicate x.
-    captured = ("a : type. b : type. join : a -o a -o b. one : a -o b. three : a -o a -o a -o b. "
-                "%synth use : pi (1 x : a) (1 s : a + a). b.")
+    captured = ("a : type\nb : type\njoin : a -o a -o b\none : a -o b\nthree : a -o a -o a -o b\n"
+                "%synth use : pi (1 x : a) (1 s : a + a). b")
     source.write_text(captured.replace("(1 x", "(w x"))
     invalid = [compile_term(f"x s => cases s (u => join x u) (v => {body})")
                for body in ("one v", "three v x x")]
@@ -279,36 +279,36 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # The inner case and payloads are shared in the DAG. The same raw
     # index denotes a different binder each time we enter an arm.
-    plan_for("a : type. b : type. join : a -o a -o b. %synth use : (a + a) -o (a + a) -o b.")
+    plan_for("a : type\nb : type\njoin : a -o a -o b\n%synth use : (a + a) -o (a + a) -o b")
     arm = "x => cases t (u => join x u) (v => join v x)"
     encode(f"s t => cases s ({arm}) ({arm})")
-    plan_for("a : type. b : type. %synth use : a + b -o b + a.")
+    plan_for("a : type\nb : type\n%synth use : a + b -o b + a")
     tagged, _, _ = prove("sum", "s => cases s (x => inr x) (y => inl y)")
     reject_graph(tagged.replace("inl ", "tmp ").replace("inr ", "inl ").replace("tmp ", "inr "))
 
     # The two paths have the same head and the same sum type. Their
     # openings still identify different projections under one public plan.
-    branch = ("a : type. b : type. c : type. r : type. "
-              "f : a -o r. g : b -o r. %synth use : ")
-    plan_for(branch + "((a + b) & (a + b)) -o r.")
+    branch = ("a : type\nb : type\nc : type\nr : type\n"
+              "f : a -o r\ng : b -o r\n%synth use : ")
+    plan_for(branch + "((a + b) & (a + b)) -o r")
     left, right = [boundary(f"p => cases ({side} p) f g") for side in ("fst", "snd")]
     assert left != right
 
     # Continue eliminating through a projection, an application and
     # another projection. Both the function and its argument are linear.
-    plan_for(branch + "((c -o (a + b) & c) & b) -o c -o r.")
+    plan_for(branch + "((c -o (a + b) & c) & b) -o c -o r")
     mixed, _, _ = prove("mixed", "k x => cases (fst ((fst k) x)) f g")
     reject_graph(mixed.replace("\nfst ", "\nsnd ", 1))
 
     # An out-of-scope variable cannot alias the first global.
-    plan_for("a : type. c : a. %synth use : a -> a -> a.")
+    plan_for("a : type\nc : a\n%synth use : a -> a -> a")
     local, x = encode("x y => x")
     assert len({x, encode("x y => y")[1], encode("x y => c")[1]}) == 3
     reject_graph(local.replace("\nvar 1\n", "\nvar 2\n"))
 
     # Both occurrences of x shadow the global. The annotation uses
     # the nearest binder, whereas a global read skips both lambdas.
-    plan_for("a : type. x : a. %synth use : a -> a -> a.")
+    plan_for("a : type\nx : a\n%synth use : a -> a -> a")
     assert encode("x x => x")[1] == encode("u v => v")[1] != encode("u v => x")[1]
 
     # The same projections and handlers can require different
@@ -321,17 +321,17 @@ with tempfile.TemporaryDirectory() as tmp:
         ("a + (a + b) -o a + b",
          "s => cases s (x => inl x) (p => cases p (y => inl y) (z => inr z))"),
     ]:
-        plan_for(f"a : type. b : type. c : type. %synth use : {domain}.")
+        plan_for(f"a : type\nb : type\nc : type\n%synth use : {domain}")
         encode(body)
 
     # The second function may copy its argument. A linear input cannot flow there.
-    plan_for("a : type. b : type. %synth use : ((a -o b) & (a -> b)) -o a -o b.")
+    plan_for("a : type\nb : type\n%synth use : ((a -o b) & (a -> b)) -o a -o b")
     linear, _ = encode("f x => (fst f) x")
     reject_graph(linear.replace("\nfst ", "\nsnd "))
 
     # Additive arms can use the same inputs in different orders. Neither
     # arm may drop or duplicate a linear input, even if the other is valid.
-    pair = "a : type. b : type. f : a -o a -o b. g : a -o b. %synth use : pi (1 x y : a). b & b."
+    pair = "a : type\nb : type\nf : a -o a -o b\ng : a -o b\n%synth use : pi (1 x y : a). b & b"
     source.write_text(pair.replace("(1 ", "(w "))
     invalid = [compile_term(f"x y => <f x y, {arm}>") for arm in ("g x", "f x x")]
     plan_for(pair)
@@ -347,23 +347,23 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # A cyclic head needs a base. The bounded plan accepts finite
     # applications up to its nesting limit, even though LF goes deeper.
-    loop = "a : type. k : a -o a. %synth use : a."
+    loop = "a : type\nk : a -o a\n%synth use : a"
     source.write_text(loop)
     run(lean, "--spine-plan", source, reject=True)
-    plan_for(loop.replace("%synth", "c : a. %synth"))
+    plan_for(loop.replace("%synth", "c : a\n%synth"))
     encode("k (k (k (k c)))")
     compile_term("k (k (k (k (k c))))")
     run(lean, "--spine-values", dag, source, reject=True)
 
     # Both the chosen global and its unrestricted head can lie
     # beyond rank 255, even beneath a separate linear binder.
-    declarations = "".join(f"c{i} : a. " for i in range(257))
-    plan_for(f"a : type. b : type. {declarations}f : a -o a -o b. %synth use : a -o b.")
+    declarations = "".join(f"c{i} : a\n" for i in range(257))
+    plan_for(f"a : type\nb : type\n{declarations}f : a -o a -o b\n%synth use : a -o b")
     assert boundary("x => f x c0") != boundary("x => f x c256")
 
     # With a forced reusable read, even the root's resource total is
     # computed by the plan. Nothing needs to be transmitted.
-    plan_for("a : type. %synth use : a -> a.")
+    plan_for("a : type\n%synth use : a -> a")
     _, empty, _ = prove("singleton", "x => x")
     assert empty.read_text().split() == ["$boundary"]
 
@@ -372,43 +372,43 @@ with tempfile.TemporaryDirectory() as tmp:
     tree = "a"
     for _ in range(9):
         tree = f"({tree} & {tree})"
-    plan_for(f"a : type. %synth use : a -o {tree}.")
+    plan_for(f"a : type\n%synth use : a -o {tree}")
     twice = f"({tree} & {tree})"
-    source.write_text(f"a : type. %synth use : a -> a -> ({twice} & {twice}).")
+    source.write_text(f"a : type\n%synth use : a -> a -> ({twice} & {twice})")
     run(lean, "--spine-plan", source, reject=True)
 
     # Later erased binders shift both indices in x's type. They do
     # not occupy positions in the linear permutation.
-    plan_for("src : nat -> type -> type. out : nat -> type -> type. "
-             "send : {0 k : nat} -> {0 t : type} -> src k t -o t -o out k t. "
+    plan_for("src : nat -> type -> type\nout : nat -> type -> type\n"
+             "send : {0 k : nat} -> {0 t : type} -> src k t -o t -o out k t\n"
              "%synth use : pi (0 n : nat) (0 a : type) (1 x : src n a) "
-             "(0 b : type) (0 m : nat) (1 y : a). out n a.")
+             "(0 b : type) (0 m : nat) (1 y : a). out n a")
     assert encode("n a x b m y => send x y")[1] == record("xy", (2, 1))
 
     # Conversion alone permits a different erased argument. The
     # source-only plan inferred the literal and has no choice for it.
-    families = "p : nat -> type. q : nat -> type. "
-    plan_for(families + "f : p 3 -o q 3. k : pi (0 n : nat). p n -o q n. "
-             "%synth use : p 3 -o q 3.")
+    families = "p : nat -> type\nq : nat -> type\n"
+    plan_for(families + "f : p 3 -o q 3\nk : pi (0 n : nat). p n -o q n\n"
+             "%synth use : p 3 -o q 3")
     assert encode("x => f x")[1] != encode("x => k 3 x")[1]
     compile_term("x => k (add 1 2) x")
     run(lean, "--spine-values", dag, source, reject=True)
 
     # Instantiating t at nat turns the ordinary argument of k into a
     # nondependent natural input. Its producer still spends x once.
-    plan_for("a : type. p : type -> type. k : pi (0 t : type). t -o p t. "
-             "c : a -o nat. %synth use : a -o p nat.")
+    plan_for("a : type\np : type -> type\nk : pi (0 t : type). t -o p t\n"
+             "c : a -o nat\n%synth use : a -o p nat")
     encode("x => k nat (c x)")
 
     # A constant result leaves the index unresolved even when LF
     # accepts a concrete witness.
-    source.write_text(families + "k : pi (0 n : nat). p 3 -o q 0. %synth use : p 3 -o q 0.")
+    source.write_text(families + "k : pi (0 n : nat). p 3 -o q 0\n%synth use : p 3 -o q 0")
     compile_term("x => k 3 x")
     run(lean, "--spine-plan", source, reject=True)
 
     # A choice can fill the entire proof, with no linear inputs. Both
     # openings link to the plan. Only the first opens its commitment.
-    plan_for("p : nat -> type. x : p 0. y : p 0. %synth use : p 0.")
+    plan_for("p : nat -> type\nx : p 0\ny : p 0\n%synth use : p 0")
     _, first, (pin, nonce, claim, proof) = prove("constant", "x")
     assert first.read_text().split() == ["$boundary", "0", "1"]
     assert encode("y")[1].split() == ["$values", "1", "0"]
@@ -416,17 +416,20 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # A generated case declaration does not turn two constructors
     # with the same type into the same choice.
-    plan_for("%data tag : type -> type where left : pi (0 t : type). t -o tag t. "
-             "right : pi (0 t : type). t -o tag t. %end. "
-             "%synth use : pi (0 a : type). a -o tag a.")
+    plan_for("%data tag : type -> type where\n"
+             "  left : pi (0 t : type). t -o tag t\n"
+             "  right : pi (0 t : type). t -o tag t\n"
+             "%synth use : pi (0 a : type). a -o tag a")
     assert encode("a x => left a x")[1] != encode("a x => right a x")[1]
 
     # The generated ordinary eliminator is a checked source object.
     # Its result type comes from the goal, its other erased arguments
     # from the exposed subject. Both live arguments recover their ranks.
-    data = ("a : type. q : nat -> type. %data box : nat -> type where "
-            "wrap : a -o box 3. %end. ")
-    plan_for(data + "%synth use : box 3 -o (a -o q 5) -o q 5.")
+    data = ("a : type\n"
+            "q : nat -> type\n"
+            "%data box : nat -> type where\n"
+            "  wrap : a -o box 3\n")
+    plan_for(data + "%synth use : box 3 -o (a -o q 5) -o q 5")
     graph, short, _ = prove("case", "x h => box_case {q 5} {3} x h")
     assert short.read_text() == record("xh", (2, 1), compact=True)
     reject_graph(swap_arguments(graph, 1, 2))
@@ -434,15 +437,18 @@ with tempfile.TemporaryDirectory() as tmp:
     run(lean, "--spine-values", dag, source, reject=True)
 
     plan_for(data + "%synth use : pi (0 n : nat) (0 t : type) "
-             "(1 x : box n) (1 h : a -o t). t.")
+             "(1 x : box n) (1 h : a -o t). t")
     encode("n t x h => box_case {t} {n} x h")
-    plan_for("a : type. q : nat -> type. %data box : nat -> type -> type where "
-             "wrap : a -o box 3 a. %end. %synth use : box 3 a -o (a -o q 5) -o q 5.")
+    plan_for("a : type\n"
+             "q : nat -> type\n"
+             "%data box : nat -> type -> type where\n"
+             "  wrap : a -o box 3 a\n"
+             "%synth use : box 3 a -o (a -o q 5) -o q 5")
     encode("x h => box_case {q 5} {3} {a} x h")
 
     # At a closed index the constant and identity motive would give
     # the very same fibers. Distinct-variable abstraction is unavailable.
-    plan_for(data + "%synth use : box 3 -o (a -o q 3) -o q 3.")
+    plan_for(data + "%synth use : box 3 -o (a -o q 3) -o q 3")
     encode("x h => box_case {q 3} {3} x h")
     compile_term("x h => box_caseDep (i b => q i) {3} x h")
     run(lean, "--spine-values", dag, source, reject=True)
@@ -450,25 +456,26 @@ with tempfile.TemporaryDirectory() as tmp:
     # A projected product follows the earlier family's generated slots.
     # The subject exposes a and b, the handler fixes the reversed fiber,
     # and m remains an outer variable under both formals.
-    point = ("p : nat -> nat -> nat -> type. %data point : nat -> nat -> type "
-             "where origin : point 0 1. %end. ")
+    point = ("p : nat -> nat -> nat -> type\n"
+             "%data point : nat -> nat -> type where\n"
+             "  origin : point 0 1\n")
     indexed = "%synth use : pi (0 m a b : nat). point a b -o "
     body = "m a b x h => point_caseDep (i j s => p m j i) {a} {b} x h"
-    plan_for(data + point + indexed + "p m 1 0 -o p m b a.")
+    plan_for(data + point + indexed + "p m 1 0 -o p m b a")
     graph, short, _ = prove("projected", body)
     assert short.read_text() == record("xh", (2, 1), compact=True)
     reject_graph(swap_arguments(graph, 1, 2))
     reject_graph(graph.replace("const point_caseDep ", "const point_ind "))
-    plan_for(point + "mark : pi (0 m : nat). p m 1 0. " + indexed + "p m b a.")
+    plan_for(point + "mark : pi (0 m : nat). p m 1 0\n" + indexed + "p m b a")
     method = "m a b x => point_caseDep (i j s => p m j i) {a} {b} x (mark m)"
     assert boundary(method) != boundary(method.replace("_caseDep", "_ind"))
 
     # The same operator can require two different abstractions in a
     # single application. Exchanging them preserves every input type.
-    plan_for(point + "result : nat -> nat -> nat -> type. "
-             "join : pi (0 m a b : nat). p m b a -o p m b a -o result m a b. "
+    plan_for(point + "result : nat -> nat -> nat -> type\n"
+             "join : pi (0 m a b : nat). p m b a -o p m b a -o result m a b\n"
              "%synth use : pi (0 m a b : nat). point a b -o point b a -o "
-             "p m 1 0 -o p m 0 1 -o result m a b.")
+             "p m 1 0 -o p m 0 1 -o result m a b")
     left = "(point_caseDep (i j s => p m j i) {a} {b} x h)"
     right = "(point_caseDep (i j s => p m i j) {b} {a} y k)"
     join = "m a b x y h k => join m a b"
@@ -476,16 +483,16 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Both choices are valid at the same subject, handler and goal.
     # The graph independently determines which declaration it used.
-    plan_for(data + "%synth use : pi (0 n : nat). box n -o (a -o q 9) -o q 9.")
+    plan_for(data + "%synth use : pi (0 n : nat). box n -o (a -o q 9) -o q 9")
     ordinary = boundary("n x h => box_case {q 9} {n} x h")
     projected = boundary("n x h => box_caseDep (i s => q 9) {n} x h")
     assert ordinary != projected and ordinary[3:] == projected[3:]
 
     # The generic telescope handles a user-declared motive too. The
     # declaration has no erased subject binder in its motive argument.
-    plan_for("q : nat -> type. token : nat -> type. "
-             "k : pi (0 p : nat -> type) (0 n : nat). token n -o p n. "
-             "%synth use : pi (0 n : nat). token n -o q n.")
+    plan_for("q : nat -> type\ntoken : nat -> type\n"
+             "k : pi (0 p : nat -> type) (0 n : nat). token n -o p n\n"
+             "%synth use : pi (0 n : nat). token n -o q n")
     encode("n x => k (i => q i) n x")
     compile_term("n x => k (i => q n) n x")
     run(lean, "--spine-values", dag, source, reject=True)
@@ -493,37 +500,37 @@ with tempfile.TemporaryDirectory() as tmp:
     # The projected type alone would fit here. Its raw declaration
     # still requires a motive with a final erased subject binder.
     product_ty = "pi (0 p : nat -> type) (0 n : nat). box n -o (a -o p 3) -o p n"
-    demand = (f"take : pi (0 t : nat). ({product_ty}) -o box t -o q t. "
-              "%synth use : pi (0 t : nat). box t -o q t.")
+    demand = (f"take : pi (0 t : nat). ({product_ty}) -o box t -o q t\n"
+              "%synth use : pi (0 t : nat). box t -o q t")
     source.write_text(data + demand)
-    term.write_text("use = t x => take t box_caseDep x.")
+    term.write_text("use = t x => take t box_caseDep x")
     run(check, "--compile-proof", term, source, reject=True)
     # The full lambda supplies the missing binder and a checked motive.
     wrapper = "t x => take t (p n y h => box_caseDep (i b => p i) {n} y h) x"
     plan_for(data + demand)
     encode(wrapper)
-    plan_for(data + f"legal : {product_ty}. " + demand)
+    plan_for(data + f"legal : {product_ty}\n" + demand)
     assert boundary("t x => take t legal x") != boundary(wrapper)
 
     # The subject exposes the two erased parameters. Each method
     # introduces a type, a natural and a family. Its field types
     # can become arguments to sink in either order.
-    packet = ("%data packet : nat -> type -> type where "
-              "pack : pi (0 t : type) (0 i : nat) (0 p : nat -> type). "
-              "p i -o t -o packet i t. %end. ")
+    packet = ("%data packet : nat -> type -> type where\n"
+              "  pack : pi (0 t : type) (0 i : nat) (0 p : nat -> type). "
+              "p i -o t -o packet i t\n")
     query = "%synth use : pi (0 n : nat) (0 b : type). packet n b -o "
     start = "n b x => packet_case {o} {n} {b} x (t i p u v => "
-    plan_for("o : type. sink : pi (0 a b : type). a -o b -o o. " + packet + query + "o.")
+    plan_for("o : type\nsink : pi (0 a b : type). a -o b -o o\n" + packet + query + "o")
     _, left, _ = prove("method", start + "sink (p i) t u v)")
     assert left.read_text().split() != boundary(start + "sink t (p i) v u)")
 
     # cell i t fixes both arguments independently of the hidden
     # family. Its actual application exposes p i. Capturing i instead
     # of abstracting it gives the same instance but different evidence.
-    sink = "o : type. sink : pi (0 t : type) (0 p : nat -> type) (0 i : nat). "
+    sink = "o : type\nsink : pi (0 t : type) (0 p : nat -> type) (0 i : nat). "
     tagged = packet.replace("p i -o", "cell i t -o p i -o")
-    plan_for("cell : nat -> type -> type. " + sink + "cell i t -o p i -o t -o o. " +
-             tagged + query + "o.")
+    plan_for("cell : nat -> type -> type\n" + sink + "cell i t -o p i -o t -o o\n" +
+             tagged + query + "o")
     call = start.replace("p u v", "p e u v") + "sink t (j => p j) i e u v)"
     prove("anchored", call)
     compile_term(call.replace("j => p j", "j => p i"))
@@ -531,26 +538,26 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # With no independent occurrence of i, the planner cannot tell
     # which lexical natural to abstract.
-    source.write_text(sink + "p i -o t -o o. " + packet + query + "o.")
+    source.write_text(sink + "p i -o t -o o\n" + packet + query + "o")
     compile_term(start + "sink t (j => p j) i u v)")
     run(lean, "--spine-plan", source, reject=True)
 
     # Each side of the family binder can contain both erased and
     # ordinary operands. Both exposed instances remain distinguishable.
-    plan_for("o : type. tag : nat -> type. "
-             "sink : pi (0 i : nat) (1 e : tag i) (0 f : nat -> type) (0 t : type). f i -o t -o o. "
-             "%synth use : pi (0 n : nat) (0 p q : nat -> type). tag n -o p n -o q n -o o.")
+    plan_for("o : type\ntag : nat -> type\n"
+             "sink : pi (0 i : nat) (1 e : tag i) (0 f : nat -> type) (0 t : type). f i -o t -o o\n"
+             "%synth use : pi (0 n : nat) (0 p q : nat -> type). tag n -o p n -o q n -o o")
     left = boundary("n p q e x y => sink n e (j => p j) (q n) x y")
     right = boundary("n p q e x y => sink n e (j => q j) (p n) y x")
     assert left != right
 
     # Reordering the two lexical inputs changes both the motive and
     # the addresses that witness it. Swapping only the indices fails.
-    plan_for("cell : nat -> type -> type. o : type. "
+    plan_for("cell : nat -> type -> type\no : type\n"
              "sink : pi (0 t : type) (0 p : nat -> nat -> type) (0 i j : nat). "
-             "cell i t -o cell j t -o p j i -o t -o o. "
+             "cell i t -o cell j t -o p j i -o t -o o\n"
              "%synth use : pi (0 n m : nat) (0 b : type) (0 q : nat -> nat -> type). "
-             "cell n b -o cell m b -o q n m -o b -o o.")
+             "cell n b -o cell m b -o q n m -o b -o o")
     invoke = "n m b q x y z r => sink b "
     graph, first = encode(invoke + "(i j => q j i) n m x y z r")
     assert first != encode(invoke + "(i j => q i j) m n y x z r")[1]
@@ -558,18 +565,18 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # The only c is already required by g. A method needing that
     # same c cannot prevent the local p 3 from determining i.
-    plan_for("c : nat -> type. p : nat -> type. q : nat -> type. "
-             "identity : pi (0 t : type). t -o t. "
-             "f : pi (0 m : nat -> type) (0 j : nat). c j -o m j -o p 0. "
-             "g : pi (0 j : nat) (1 i : nat). p i -o c j -o q j. "
-             "%synth use : pi (0 n : nat). p 3 -o c n -o q n.")
+    plan_for("c : nat -> type\np : nat -> type\nq : nat -> type\n"
+             "identity : pi (0 t : type). t -o t\n"
+             "f : pi (0 m : nat -> type) (0 j : nat). c j -o m j -o p 0\n"
+             "g : pi (0 j : nat) (1 i : nat). p i -o c j -o q j\n"
+             "%synth use : pi (0 n : nat). p 3 -o c n -o q n")
     encode("n x y => g n 3 x y")
 
     # With a spare c, both choices of its original address work.
-    plan_for("c : nat -> type. p : nat -> type. q : nat -> type. d : nat -> type. "
-             "f : pi (0 m : nat -> type) (0 j : nat). c j -o m j -o p j. "
-             "g : pi (1 i : nat). p i -o c i -o q 0. "
-             "%synth use : pi (1 n : nat). c n -o c n -o d n -o q 0.")
+    plan_for("c : nat -> type\np : nat -> type\nq : nat -> type\nd : nat -> type\n"
+             "f : pi (0 m : nat -> type) (0 j : nat). c j -o m j -o p j\n"
+             "g : pi (1 i : nat). p i -o c i -o q 0\n"
+             "%synth use : pi (1 n : nat). c n -o c n -o d n -o q 0")
     assert len({tuple(boundary(f"n x y z => g n (f (k => d k) n {a} z) {b}"))
                 for a, b in permutations("xy")}) == 2
 
@@ -580,10 +587,10 @@ with tempfile.TemporaryDirectory() as tmp:
         names = lambda x, js=range(n): " ".join(f"{x}{j}" for j in js)
         kind = "nat -> " * n + "type"
         fields = lambda x: "".join(f"tag {x}{j} -o " for j in range(n))
-        plan_for(f"tag : nat -> type. o : type. sink : pi (0 f : {kind}) "
-                 f"(0 {names('i')} : nat). {fields('i')}f {names('i')} -o o. "
+        plan_for(f"tag : nat -> type\no : type\nsink : pi (0 f : {kind}) "
+                 f"(0 {names('i')} : nat). {fields('i')}f {names('i')} -o o\n"
                  f"%synth use : pi (0 {names('n')} : nat) (0 p : {kind}). "
-                 f"{fields('n')}p {names('n')} -o o.")
+                 f"{fields('n')}p {names('n')} -o o")
         inverse = [order.index(i) for i in range(n)]
         args = names("n") if capture else names("a", inverse)
         return (f"{names('n')} p {names('x')} y => sink ({names('a')} => p {args}) "
@@ -606,11 +613,11 @@ with tempfile.TemporaryDirectory() as tmp:
         for slot in range(6):
             fields = [f"tag {i}" for i in "ijklm"]
             fields.insert(slot, "f i j k l m")
-            plan_for("tag : nat -> type. o : type. "
+            plan_for("tag : nat -> type\no : type\n"
                      "sink : pi (0 f : nat -> nat -> nat -> nat -> nat -> type) (0 i j k l m : nat). "
-                     + " -o ".join(fields) + " -o o. "
+                     + " -o ".join(fields) + " -o o\n"
                      "%synth use : pi (0 a b c d e : nat). "
-                     "tag a -o tag b -o tag c -o tag d -o tag e -o nat -o o.")
+                     "tag a -o tag b -o tag c -o tag d -o tag e -o nat -o o")
             args = list("vwzyx")
             args.insert(slot, "n")
             body = "a b c d e x y z w v n => sink (i j k l m => nat) e d c b a " + " ".join(args)
@@ -625,11 +632,11 @@ with tempfile.TemporaryDirectory() as tmp:
         # A second occurrence inserts a second binder. The marker
         # after both still reads c. Exchanging the two naturals leaves
         # all five marker arguments in their declared positions.
-        plan_for("tag : nat -> type. o : type. "
+        plan_for("tag : nat -> type\no : type\n"
                  "sink : pi (0 f : nat -> nat -> nat -> nat -> nat -> type) (0 i j k l m : nat). "
-                 "f i j k l m -o tag i -o tag j -o f i j k l m -o tag k -o tag l -o tag m -o o. "
+                 "f i j k l m -o tag i -o tag j -o f i j k l m -o tag k -o tag l -o tag m -o o\n"
                  "%synth use : pi (0 a b c d e : nat). "
-                 "tag a -o tag b -o tag c -o tag d -o tag e -o nat -o nat -o o.")
+                 "tag a -o tag b -o tag c -o tag d -o tag e -o nat -o nat -o o")
         start = "a b c d e x y z w v u t => sink (i j k l m => nat) e d c b a "
         for left, right in permutations("ut"):
             first, second = (2, 1) if left == "u" else (1, 2)
@@ -639,10 +646,10 @@ with tempfile.TemporaryDirectory() as tmp:
 
         # Swapping both observed indices changes the payload. The
         # general matcher preserves both possible family bodies here.
-        plan_for("tag : nat -> type. o : type. k : pi (0 f : nat -> nat -> type) (0 i j : nat). "
-                 "f i j -o tag i -o f j i -o tag j -o o. "
+        plan_for("tag : nat -> type\no : type\nk : pi (0 f : nat -> nat -> type) (0 i j : nat). "
+                 "f i j -o tag i -o f j i -o tag j -o o\n"
                  "%synth use : pi (0 n m : nat) (0 p : nat -> nat -> type). "
-                 "tag n -o tag m -o p n m -o p m n -o o.")
+                 "tag n -o tag m -o p n m -o p m n -o o")
         start = "n m p x y a b => k "
         assert boundary(start + "(i j => p i j) n m a x b y") != \
             boundary(start + "(i j => p j i) n m b x a y")
@@ -652,14 +659,14 @@ with tempfile.TemporaryDirectory() as tmp:
     # The last three indices carry both tag and flag. Neither tag
     # alone nor a count of attached keys describes the legal orders.
     # Interleave the markers and leave a gap between lexical indices.
-    plan_for("tag : nat -> type. flag : nat -> type. o : type. "
+    plan_for("tag : nat -> type\nflag : nat -> type\no : type\n"
              "sink : pi (0 f : nat -> nat -> nat -> nat -> nat -> type) (0 i j k l m : nat). "
              "flag m -o tag j -o tag l -o flag k -o tag k -o tag i -o flag l -o tag m -o "
-             "f i j k l m -o o. "
+             "f i j k l m -o o\n"
              "%synth use : pi (0 n0 n1 : nat) (w skip : nat) (0 n2 n3 n4 : nat) "
              "(0 p : nat -> nat -> nat -> nat -> nat -> type). "
              "tag n0 -o tag n1 -o tag n2 -o tag n3 -o tag n4 -o flag n2 -o flag n3 -o flag n4 -o "
-             "p n0 n1 n2 n3 n4 -o o.")
+             "p n0 n1 n2 n3 n4 -o o")
     prefix = "n0 n1 skip n2 n3 n4 p x0 x1 x2 x3 x4 h2 h3 h4 y => sink "
 
     def overlap(order):
@@ -681,11 +688,11 @@ with tempfile.TemporaryDirectory() as tmp:
     # The two occurrences of tag j can exchange physical inputs
     # regardless of which index plays j. Equal numbers of markers
     # attached to different families still demand different labels.
-    plan_for("tag : nat -> type. flag : nat -> type. o : type. "
+    plan_for("tag : nat -> type\nflag : nat -> type\no : type\n"
              "k : pi (0 f : nat -> nat -> nat -> type) (0 i j l : nat). "
-             "tag i -o flag i -o tag j -o tag j -o tag l -o tag l -o f i j l -o o. "
+             "tag i -o flag i -o tag j -o tag j -o tag l -o tag l -o f i j l -o o\n"
              "%synth use : pi (0 a b c : nat) (0 p : nat -> nat -> nat -> type). "
-             "tag a -o flag a -o tag b -o tag b -o tag c -o tag c -o p a b c -o o.")
+             "tag a -o flag a -o tag b -o tag b -o tag c -o tag c -o p a b c -o o")
     records = set()
     for bx, cx in product(permutations("uv"), permutations("rs")):
         left, right = " ".join(bx), " ".join(cx)
@@ -698,14 +705,14 @@ with tempfile.TemporaryDirectory() as tmp:
         # Two distinct motive instances can spend exactly the same inputs.
         # Their erased arguments restore the original payload, even when
         # the corresponding physical input is used by a sibling instead.
-        signature = ("tag : nat -> type. p : nat -> type. q : nat -> type. "
-                     "o : type. r : nat -> type. "
-                     "up : pi (0 n : nat). p n. uq : pi (0 n : nat). q n. "
+        signature = ("tag : nat -> type\np : nat -> type\nq : nat -> type\n"
+                     "o : type\nr : nat -> type\n"
+                     "up : pi (0 n : nat). p n\nuq : pi (0 n : nat). q n\n"
                      "sink : pi (0 f : nat -> nat -> nat -> nat -> nat -> type) (0 i j k l m : nat). "
-                     "tag i -o tag j -o tag k -o tag l -o tag m -o f i j k l m -o o. "
-                     "join : pi (0 n : nat). o -o p n -o q n -o r n. "
+                     "tag i -o tag j -o tag k -o tag l -o tag m -o f i j k l m -o o\n"
+                     "join : pi (0 n : nat). o -o p n -o q n -o r n\n"
                      "%synth use : pi (0 a b c d e : nat). "
-                     "tag a -o tag b -o tag c -o tag d -o tag e -o p a -o q a -o r a.")
+                     "tag a -o tag b -o tag c -o tag d -o tag e -o p a -o q a -o r a")
         plan_for(signature)
         prefix = "a b c d e x y z w t u v => join a "
         hidden = "sink (i j k l m => {} m) e d c b a t w z y x "
@@ -728,31 +735,31 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # An ordinary declaration may solve the same goal. All three
     # forms coexist under one choice of head and its own subchoices.
-    symmetric_head = ("tag : nat -> type. o : type. p : nat -> nat -> type. "
+    symmetric_head = ("tag : nat -> type\no : type\np : nat -> nat -> type\n"
                       "sink : pi (0 f : nat -> nat -> type) (0 i j : nat). "
-                      "tag i -o tag j -o f i j -o o. ")
-    plan_for(symmetric_head + "plain : pi (0 n m : nat). tag n -o tag m -o p n m -o o. "
-             "%synth use : pi (0 n m : nat). tag n -o tag m -o p n m -o o.")
+                      "tag i -o tag j -o f i j -o o\n")
+    plan_for(symmetric_head + "plain : pi (0 n m : nat). tag n -o tag m -o p n m -o o\n"
+             "%synth use : pi (0 n m : nat). tag n -o tag m -o p n m -o o")
     assert len({tuple(boundary("n m x y z => " + term)) for term in
                 ("plain n m x y z", "sink (i j => p i j) n m x y z",
                  "sink (i j => p j i) m n y x z")}) == 3
 
     # Either the payload or its sibling can use the sole local v.
     # This choice is independent of the order of the two markers.
-    plan_for(symmetric_head + "v : type. r : type. z : v. join : o -o v -o r. "
-             "%synth use : pi (0 n m : nat). tag n -o tag m -o v -o r.")
+    plan_for(symmetric_head + "v : type\nr : type\nz : v\njoin : o -o v -o r\n"
+             "%synth use : pi (0 n m : nat). tag n -o tag m -o v -o r")
     assert len({tuple(boundary(f"n m x y a => join (sink (i j => v) {args} {left}) {right}"))
                 for args in ("n m x y", "m n y x") for left, right in permutations("az")}) == 4
 
     # Two sibling positions require tag e and tag a. Reserving the
     # counts leaves a complete orbit and both physical copies of a
     # remain eligible for either role, in either erased order.
-    plan_for("tag : nat -> type. o : type. r : nat -> nat -> type. "
+    plan_for("tag : nat -> type\no : type\nr : nat -> nat -> type\n"
              "k : pi (0 f : nat -> nat -> nat -> nat -> type) (0 i j u v : nat). "
-             "tag i -o tag j -o tag u -o tag v -o f i j u v -o o. "
-             "join : pi (0 i j : nat). tag i -o o -o tag j -o r i j. "
+             "tag i -o tag j -o tag u -o tag v -o f i j u v -o o\n"
+             "join : pi (0 i j : nat). tag i -o o -o tag j -o r i j\n"
              "%synth use : pi (0 a b c d e : nat) (0 p : nat -> nat -> nat -> nat -> type). "
-             "tag a -o tag b -o tag c -o tag d -o tag e -o tag a -o p a b c d -o r e a.")
+             "tag a -o tag b -o tag c -o tag d -o tag e -o tag a -o p a b c d -o r e a")
     records = set()
     for x, t in permutations("xt"):
         for call in [f"(i j u v => p i j u v) a b c d {x} y z w",
@@ -763,18 +770,18 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # A closed leaf makes the minimum zero. Either the sibling or
     # the marker premise can supply the one actual read of x.
-    plan_for(symmetric_head + "fresh : pi (0 n : nat). tag n. "
-             "out : nat -> type. join : pi (0 n : nat). o -o tag n -o out n. "
-             "%synth use : pi (0 n m : nat). tag n -o tag m -o p n m -o out n.")
+    plan_for(symmetric_head + "fresh : pi (0 n : nat). tag n\n"
+             "out : nat -> type\njoin : pi (0 n : nat). o -o tag n -o out n\n"
+             "%synth use : pi (0 n m : nat). tag n -o tag m -o p n m -o out n")
     assert len({tuple(boundary(f"n m x y z => join n (sink (i j => p i j) n m {a} y z) {b}"))
                 for a, b in permutations(["x", "(fresh n)"])}) == 2
 
     # A distinct extra marker can go to a sibling. Duplicate
     # formals alone still cannot identify a unique abstraction.
-    plan_for(symmetric_head + "out : nat -> type. useBoth : pi (0 j : nat). o -o tag j -o out j. "
-             "%synth use : pi (0 n m c : nat). tag n -o tag m -o tag c -o p n m -o out c.")
+    plan_for(symmetric_head + "out : nat -> type\nuseBoth : pi (0 j : nat). o -o tag j -o out j\n"
+             "%synth use : pi (0 n m c : nat). tag n -o tag m -o tag c -o p n m -o out c")
     encode("n m c x y u z => useBoth c (sink (i j => p j i) m n y x z) u")
-    source.write_text(symmetric_head + "%synth use : pi (0 n : nat). tag n -o tag n -o p n n -o o.")
+    source.write_text(symmetric_head + "%synth use : pi (0 n : nat). tag n -o tag n -o p n n -o o")
     compile_term("n x y z => sink (i j => p i j) n n x y z")
     run(lean, "--spine-plan", source, reject=True)
 
@@ -782,12 +789,12 @@ with tempfile.TemporaryDirectory() as tmp:
         # A generated proof and a local read can trade places. Even
         # the last family instance can come from this same observation.
         # Only flag requires a separate local marker on each occurrence.
-        sig = ("tag : nat -> type. flag : nat -> type. o : type. "
-               "fresh : pi (0 i : nat). tag i. ")
+        sig = ("tag : nat -> type\nflag : nat -> type\no : type\n"
+               "fresh : pi (0 i : nat). tag i\n")
         plan_for(sig + "k : pi (0 f : nat -> nat -> nat -> nat -> nat -> type) (0 i j s l m : nat). "
-                 "tag i -o tag j -o tag s -o tag l -o tag m -o flag i -o flag s -o f i j s l m -o o. "
+                 "tag i -o tag j -o tag s -o tag l -o tag m -o flag i -o flag s -o f i j s l m -o o\n"
                  "%synth use : pi (0 a b c d e : nat). tag a -o tag b -o tag c -o tag d -o tag e -o "
-                 "flag a -o flag c -o o.")
+                 "flag a -o flag c -o o")
         start = "a b c d e x y z u v g h => k (i j s l m => tag "
         records = set()
         for lhs, rhs in permutations(["x", "(fresh a)"]):
@@ -800,15 +807,15 @@ with tempfile.TemporaryDirectory() as tmp:
         # Reusing the first example twice does not give a common
         # exchange of ports. Keep both concrete specialized orders.
         plan_for(sig + "k : pi (0 f : nat -> nat -> type) (0 i j : nat). "
-                 "tag i -o tag i -o tag j -o f i j -o o. "
-                 "%synth use : pi (0 a b : nat) (0 p : nat -> nat -> type). tag a -o tag b -o p a b -o o.")
+                 "tag i -o tag i -o tag j -o f i j -o o\n"
+                 "%synth use : pi (0 a b : nat) (0 p : nat -> nat -> type). tag a -o tag b -o p a b -o o")
         start = "a b p x y z => k "
         assert boundary(start + "(i j => p i j) a b x (fresh a) y z") != \
             boundary(start + "(i j => p j i) b a y (fresh b) x z")
 
         # A provider alone does not choose the second observation.
         source.write_text(sig + "k : pi (0 f : nat -> nat -> type) (0 i j : nat). "
-                          "tag i -o tag j -o f i j -o o. %synth use : pi (0 a b : nat). tag a -o o.")
+                          "tag i -o tag j -o f i j -o o\n%synth use : pi (0 a b : nat). tag a -o o")
         compile_term("a b x => k (i j => tag i) a b x (fresh b) (fresh a)")
         run(lean, "--spine-plan", source, reject=True)
 
@@ -818,11 +825,11 @@ with tempfile.TemporaryDirectory() as tmp:
         # No label outside the marker family supplies the payload.
         # Any of the five names can stay ambient in the motive while
         # the four others become its ordered formals.
-        head = ("tag : nat -> type. o : type. "
+        head = ("tag : nat -> type\no : type\n"
                 "k : pi (0 f : nat -> nat -> nat -> nat -> type) (0 i j l m : nat). "
-                "f i j l m -o tag i -o tag j -o tag l -o tag m -o o. ")
+                "f i j l m -o tag i -o tag j -o tag l -o tag m -o o\n")
         goal = ("%synth use : pi (0 a b c d e : nat). "
-                "tag a -o tag b -o tag c -o tag d -o tag e -o o.")
+                "tag a -o tag b -o tag c -o tag d -o tag e -o o")
         plan_for(head + goal)
         start = "a b c d e x y z u v => k (i j l m => tag "
         choices = set()
@@ -853,12 +860,12 @@ with tempfile.TemporaryDirectory() as tmp:
     def check_observed_tuple():
         # The marker order is b d a c e. The family sees only e d.
         # Its body must abstract those names and keep a b c ambient.
-        sig = ("tag : nat -> type. o : type. "
+        sig = ("tag : nat -> type\no : type\n"
                "k : pi (0 f : nat -> nat -> type) (0 i j l m n : nat). "
-               "tag i -o tag j -o f n j -o tag l -o tag m -o tag n -o o. ")
+               "tag i -o tag j -o f n j -o tag l -o tag m -o tag n -o o\n")
         plan_for(sig + "%synth use : pi (0 a b c d e : nat) "
                  "(0 p : nat -> nat -> nat -> nat -> nat -> type). "
-                 "tag a -o tag b -o tag c -o tag d -o tag e -o p a b c d e -o o.")
+                 "tag a -o tag b -o tag c -o tag d -o tag e -o p a b c d e -o o")
         term = "a b c d e p x y z w v q => k (s t => p a b c t s) b d a c e y w q x z v"
         encode(term)
         compile_term(term.replace("c t s", "c d s"))
@@ -867,8 +874,8 @@ with tempfile.TemporaryDirectory() as tmp:
         # The same two positions also identify the payload when all
         # choices draw the same local addresses. Fresh may fill either
         # occurrence of the selected tag.
-        fresh = ("fresh : pi (0 i : nat). tag i. %synth use : pi (0 a b c d e : nat). "
-                 "tag a -o tag b -o tag c -o tag d -o tag e -o o.")
+        fresh = ("fresh : pi (0 i : nat). tag i\n%synth use : pi (0 a b c d e : nat). "
+                 "tag a -o tag b -o tag c -o tag d -o tag e -o o")
         plan_for(sig + fresh)
         start = "a b c d e x y z w v => k "
         bodies = ["(s t => tag s) a b c d e x y v z w (fresh e)",
@@ -888,11 +895,11 @@ with tempfile.TemporaryDirectory() as tmp:
     def check_observation_agreement():
         # Only the flagged slot reaches the payload. All other names
         # may exchange, including the two at the differing arguments.
-        sig = ("tag : nat -> type. flag : nat -> type. o : type. p : nat -> nat -> type. "
+        sig = ("tag : nat -> type\nflag : nat -> type\no : type\np : nat -> nat -> type\n"
                "k : pi (0 f : nat -> nat -> type) (0 i j l m n : nat). "
-               "tag i -o tag j -o tag l -o tag m -o tag n -o f i j -o flag i -o f i n -o o. ")
+               "tag i -o tag j -o tag l -o tag m -o tag n -o f i j -o flag i -o f i n -o o\n")
         plan_for(sig + "%synth use : pi (0 a b c d e z : nat). "
-                 "tag a -o tag b -o tag c -o tag d -o tag e -o flag a -o p a z -o p a z -o o.")
+                 "tag a -o tag b -o tag c -o tag d -o tag e -o flag a -o p a z -o p a z -o o")
         start = "a b c d e z x y u v w g h q => k (s t => p s z) "
         assert len({tuple(boundary(start + args + f" {h} g {q}"))
                     for args in ["a b c d e x y u v w", "a e d c b x w v u y"]
@@ -905,14 +912,14 @@ with tempfile.TemporaryDirectory() as tmp:
         # remains canonical at the second observation only.
         short = sig.replace("m n : nat", "m : nat").replace("tag n -o ", "").replace("f i n", "f i m")
         plan_for(short + "%synth use : pi (0 a b c d z : nat). "
-                 "tag a -o tag b -o tag c -o tag d -o flag a -o p c z -o p c z -o o.")
+                 "tag a -o tag b -o tag c -o tag d -o flag a -o p c z -o p c z -o o")
         encode("a b c d z x y u v g h q => k (s t => p c z) a c b d x u y v h g q")
 
         # Different tuples can leave different rigid labels. Removing
         # two copies of one payload in advance would lose both terms.
-        plan_for("tag : nat -> type. o : type. k : pi (0 f : nat -> nat -> type) (0 i j : nat). "
-                 "tag i -o f i j -o tag j -o f j i -o o. "
-                 "%synth use : pi (0 a b : nat). tag a -o tag a -o tag b -o tag b -o o.")
+        plan_for("tag : nat -> type\no : type\nk : pi (0 f : nat -> nat -> type) (0 i j : nat). "
+                 "tag i -o f i j -o tag j -o f j i -o o\n"
+                 "%synth use : pi (0 a b : nat). tag a -o tag a -o tag b -o tag b -o o")
         start = "a b x u y v => k "
         assert boundary(start + "(i j => tag i) a b x u y v") != \
             boundary(start + "(i j => tag j) a b x v y u")
@@ -922,13 +929,13 @@ with tempfile.TemporaryDirectory() as tmp:
     def check_forced_positions():
         # The second arguments at j and n must be b and e in one
         # of the two orders. The other unflagged names can exchange.
-        sig = ("tag : nat -> type. flag : nat -> type. o : type. p : nat -> nat -> type. "
+        sig = ("tag : nat -> type\nflag : nat -> type\no : type\np : nat -> nat -> type\n"
                "k : pi (0 f : nat -> nat -> type) (0 i j l m n : nat). "
-               "tag i -o tag j -o tag l -o tag m -o tag n -o f i j -o flag i -o f i n -o o. ")
+               "tag i -o tag j -o tag l -o tag m -o tag n -o f i j -o flag i -o f i n -o o\n")
         header = "%synth use : pi (0 a b c d e z : nat)"
         goal = ("tag a -o tag b -o tag c -o tag d -o tag e -o "
                 "flag a -o p b z -o p e z -o o")
-        plan_for(sig + f"{header}. {goal}.")
+        plan_for(sig + f"{header}. {goal}")
         start = "a b c d e z x y u v w g h q => k (s t => p t z) "
         records = [tuple(boundary(start + args)) for args in
                    ["a b c d e x y u v w h g q", "a b d c e x y v u w h g q",
@@ -937,9 +944,9 @@ with tempfile.TemporaryDirectory() as tmp:
         # The flag cannot occupy either forced position. Losing this
         # declaration leaves any other applicable head available.
         blocked = goal.replace("flag a", "flag b")
-        source.write_text(sig + f"{header}. {blocked}.")
+        source.write_text(sig + f"{header}. {blocked}")
         run(lean, "--spine-plan", source, reject=True)
-        plan_for(sig + f"{header} (w direct : {blocked}). {blocked}.")
+        plan_for(sig + f"{header} (w direct : {blocked}). {blocked}")
         encode("a b c d e z direct x y u v w g h q => direct x y u v w g h q")
 
         # Both input types contain b and e. Only the places where
@@ -947,7 +954,7 @@ with tempfile.TemporaryDirectory() as tmp:
         # either marker order when the source also swaps j and n.
         swap = sig.replace("f i j", "f j n").replace("f i n", "f n j")
         pair = goal.replace("p b z", "p b e").replace("p e z", "p e b")
-        plan_for(swap + f"{header}. {pair}.")
+        plan_for(swap + f"{header}. {pair}")
         start = "a b c d e z x y u v w g h q => k "
         records = set()
         for order, left, right in [("a b c d e x y u v w", "h", "q"),
@@ -959,18 +966,18 @@ with tempfile.TemporaryDirectory() as tmp:
         # One-way substitution collapses two names. Only the
         # uncollapsed observation determines the canonical body.
         # Either type order can use that observation.
-        plan_for("tag : nat -> type. flag : nat -> type. o : type. p : nat -> nat -> type. "
+        plan_for("tag : nat -> type\nflag : nat -> type\no : type\np : nat -> nat -> type\n"
                  "k : pi (0 f : nat -> nat -> type) (0 i j l : nat). "
-                 "tag i -o tag j -o tag l -o f i j -o flag i -o f i l -o o. "
+                 "tag i -o tag j -o tag l -o f i j -o flag i -o f i l -o o\n"
                  "%synth use : pi (0 a b c : nat). tag a -o tag b -o tag c -o "
-                 "flag a -o p b c -o p c c -o o.")
+                 "flag a -o p b c -o p c c -o o")
         start = "a b c x y z g h q => k (s t => p t c) "
         assert boundary(start + "a b c x y z h g q") != boundary(start + "a c b x z y q g h")
 
     check_forced_positions()
 
     def check_connected_positions():
-        base = ("tag : nat -> type. p : nat -> nat -> type. o : type. "
+        base = ("tag : nat -> type\np : nat -> nat -> type\no : type\n"
                 "k : pi (0 f : nat -> nat -> type) (0 i j l m n : nat). "
                 "tag i -o tag j -o tag l -o tag m -o tag n -o ")
         goal = ("%synth use : pi (0 a b c d e : nat). tag a -o tag b -o tag c -o "
@@ -979,7 +986,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
         # The middle name in the first observation must start the
         # second one. Either type order still leaves d and e free.
-        plan_for(base + "f i j -o f j l -o o. " + goal + "p a b -o p b c -o o.")
+        plan_for(base + "f i j -o f j l -o o\n" + goal + "p a b -o p b c -o o")
         records = set()
         for tail, args in [("d e", "u v"), ("e d", "v u")]:
             records.add(tuple(boundary(start + f"(s t => p s t) a b c {tail} x y z {args} h q")))
@@ -989,8 +996,8 @@ with tempfile.TemporaryDirectory() as tmp:
         # The final c in the first type is ambient, but in the second
         # type it coincides with the second formal. Recover the same
         # body whether the informative observation is first or last.
-        chain = base.replace("p : nat", "p : nat -> nat") + "f i j -o f j l -o o. "
-        plan_for(chain + goal + "p a b c -o p b c c -o o.")
+        chain = base.replace("p : nat", "p : nat -> nat") + "f i j -o f j l -o o\n"
+        plan_for(chain + goal + "p a b c -o p b c c -o o")
         records = set()
         for tail, args in [("d e", "u v"), ("e d", "v u")]:
             records.add(tuple(boundary(start + f"(s t => p s t c) a b c {tail} x y z {args} h q")))
@@ -1000,13 +1007,13 @@ with tempfile.TemporaryDirectory() as tmp:
         # Two distinct moving names cannot enter the very same
         # position in an injective tuple. Check both type orders.
         for left, right in permutations(["p a b c", "p c c c"]):
-            source.write_text(chain + goal + f"{left} -o {right} -o o.")
+            source.write_text(chain + goal + f"{left} -o {right} -o o")
             run(lean, "--spine-plan", source, reject=True)
 
         # Two observed coordinates suffice to place an entire cycle.
         # The first payload omits b, which is visible in the second.
-        plan_for(base.replace("f : nat", "f : nat -> nat") + "f i j l -o f j l i -o o. " +
-                 goal + "p a c -o p b a -o o.")
+        plan_for(base.replace("f : nat", "f : nat -> nat") + "f i j l -o f j l i -o o\n" +
+                 goal + "p a c -o p b a -o o")
         records = set()
         for order in permutations("abc"):
             names = " ".join(order)
@@ -1019,11 +1026,11 @@ with tempfile.TemporaryDirectory() as tmp:
         assert len(records) == 12
 
         # A marked starting point can also fix two independent paths.
-        plan_for("tag : nat -> type. flag : nat -> type. p : nat -> nat -> type. o : type. "
+        plan_for("tag : nat -> type\nflag : nat -> type\np : nat -> nat -> type\no : type\n"
                  "k : pi (0 f : nat -> nat -> type) (0 i j l m : nat). "
-                 "tag i -o tag j -o tag l -o tag m -o flag i -o f i j -o f l m -o o. "
+                 "tag i -o tag j -o tag l -o tag m -o flag i -o f i j -o f l m -o o\n"
                  "%synth use : pi (0 a b c d : nat). tag a -o tag b -o tag c -o tag d -o "
-                 "flag a -o p a b -o p c d -o o.")
+                 "flag a -o p a b -o p c d -o o")
         encode("a b c d x y z v g h q => k (i j => p i j) a b c d x y z v g h q")
 
     check_connected_positions()
@@ -1031,12 +1038,12 @@ with tempfile.TemporaryDirectory() as tmp:
     def check_disjoint_paths():
         # i → j and l → m can trade places only as whole paths.
         # The free pair e,z exchanges independently.
-        base = ("tag : nat -> type. flag : nat -> type. p : nat -> nat -> type. o : type. "
+        base = ("tag : nat -> type\nflag : nat -> type\np : nat -> nat -> type\no : type\n"
                 "k : pi (0 f : nat -> nat -> type) (0 i j l m n t : nat). "
                 "tag i -o tag j -o tag l -o tag m -o tag n -o tag t -o ")
-        goal = ("f i l -o f j m -o o. %synth use : pi (0 a b c d e z : nat). "
+        goal = ("f i l -o f j m -o o\n%synth use : pi (0 a b c d e z : nat). "
                 "tag a -o tag b -o tag c -o tag d -o tag e -o tag z -o ")
-        samples = "p a c -o p b d -o o."
+        samples = "p a c -o p b d -o o"
         start = "a b c d e z x y u v w g "
         plan_for(base + goal + samples)
         records = set()
@@ -1064,13 +1071,13 @@ with tempfile.TemporaryDirectory() as tmp:
     def check_disjoint_cycles():
         # The two directed cycles can exchange. Each can also choose
         # its own starting name, independently of the payload order.
-        base = ("tag : nat -> type. flag : nat -> type. o : type. "
-                "p : nat -> nat -> nat -> nat -> type. "
+        base = ("tag : nat -> type\nflag : nat -> type\no : type\n"
+                "p : nat -> nat -> nat -> nat -> type\n"
                 "k : pi (0 f : nat -> nat -> nat -> nat -> type) (0 i j l m : nat). "
                 "tag i -o tag j -o tag l -o tag m -o ")
-        goal = ("f i j l m -o f j i m l -o o. %synth use : pi (0 a b c d : nat). "
+        goal = ("f i j l m -o f j i m l -o o\n%synth use : pi (0 a b c d : nat). "
                 "tag a -o tag b -o tag c -o tag d -o ")
-        samples = "p a b c d -o p b a d c -o o."
+        samples = "p a b c d -o p b a d c -o o"
         start = "a b c d x y u v h q => k "
         plan_for(base + goal + samples)
         records = set()
@@ -1095,12 +1102,12 @@ with tempfile.TemporaryDirectory() as tmp:
     def check_partial_edges():
         # The two cycles each omit a closing edge. Its endpoints
         # agree at every possible start of the observed path.
-        plan_for("tag : nat -> type. p : nat -> nat -> nat -> nat -> type. o : type. "
+        plan_for("tag : nat -> type\np : nat -> nat -> nat -> nat -> type\no : type\n"
                  "k : pi (0 f : nat -> nat -> nat -> nat -> nat -> nat -> type) "
                  "(0 i j l m n t : nat). tag i -o tag j -o tag l -o tag m -o tag n -o tag t -o "
-                 "f i j l m n t -o f j l i n t m -o o. "
+                 "f i j l m n t -o f j l i n t m -o o\n"
                  "%synth use : pi (0 a b c d e z : nat). tag a -o tag b -o tag c -o tag d -o "
-                 "tag e -o tag z -o p a b d e -o p b c e z -o o.")
+                 "tag e -o tag z -o p a b d e -o p b c e z -o o")
         start = "a b c d e z x y u v w g h q => k "
         direct = boundary(start + "(r s t i j l => p r s i j) a b c d e z x y u v w g h q")
         turned = boundary(start + "(r s t i j l => p t r j l) b c a z d e y u x g v w h q")
@@ -1108,23 +1115,23 @@ with tempfile.TemporaryDirectory() as tmp:
 
         # The body ignores a pair of endpoints. Their marker
         # classes identify them without assigning the free pair.
-        plan_for("tag : nat -> type. flag : nat -> type. mark : nat -> type. "
-                 "p : nat -> type. o : type. "
+        plan_for("tag : nat -> type\nflag : nat -> type\nmark : nat -> type\n"
+                 "p : nat -> type\no : type\n"
                  "k : pi (0 f : nat -> nat -> type) (0 i j l m n t : nat). "
                  "tag i -o tag j -o tag l -o tag m -o tag n -o tag t -o "
-                 "flag j -o mark m -o f i j -o f l m -o o. "
+                 "flag j -o mark m -o f i j -o f l m -o o\n"
                  "%synth use : pi (0 a b c d e z : nat). tag a -o tag b -o tag c -o tag d -o "
-                 "tag e -o tag z -o flag b -o mark d -o p a -o p c -o o.")
+                 "tag e -o tag z -o flag b -o mark d -o p a -o p c -o o")
         start = "a b c d e z x y u v w g fb md h q => k (s t => p s) "
         assert boundary(start + "a b c d e z x y u v w g fb md h q") != boundary(
             start + "c b a d z e u y x v g w fb md q h")
 
         # The only residual name can be on either side of the
         # observed edge. Keep both embeddings of this shorter path.
-        plan_for("tag : nat -> type. p : nat -> type. o : type. "
+        plan_for("tag : nat -> type\np : nat -> type\no : type\n"
                  "k : pi (0 f : nat -> nat -> type) (0 i j l : nat). "
-                 "tag i -o tag j -o tag l -o f i j -o f j l -o o. "
-                 "%synth use : pi (0 a b c : nat). tag a -o tag b -o tag c -o p a -o p b -o o.")
+                 "tag i -o tag j -o tag l -o f i j -o f j l -o o\n"
+                 "%synth use : pi (0 a b c : nat). tag a -o tag b -o tag c -o p a -o p b -o o")
         start = "a b c x y z h q => k "
         assert boundary(start + "(s t => p s) a b c x y z h q") != boundary(
             start + "(s t => p t) c a b z x y h q")
@@ -1134,12 +1141,12 @@ with tempfile.TemporaryDirectory() as tmp:
     def check_partial_layouts():
         # The observation can occupy i → l or j → m. The other
         # three names can exchange, including across the old slots.
-        base = ("tag : nat -> type. flag : nat -> type. o : type. "
-                "p : nat -> type. k : pi (0 f : nat -> nat -> type) (0 i j l m n : nat). "
+        base = ("tag : nat -> type\nflag : nat -> type\no : type\n"
+                "p : nat -> type\nk : pi (0 f : nat -> nat -> type) (0 i j l m n : nat). "
                 "tag i -o tag j -o tag l -o tag m -o tag n -o ")
         goal = ("%synth use : pi (0 a b c d e : nat). tag a -o tag b -o tag c -o "
                 "tag d -o tag e -o ")
-        plan_for(base + "f i j -o f l m -o o. " + goal + "p a -o p c -o o.")
+        plan_for(base + "f i j -o f l m -o o\n" + goal + "p a -o p c -o o")
         start = "a b c d e x y z u v h q => k "
         answers = set()
         for position, order, tail in [("s", "abcde", "h q"), ("s", "ceabd", "q h"),
@@ -1152,15 +1159,15 @@ with tempfile.TemporaryDirectory() as tmp:
         # The unobserved slots could affect an ambient name. A
         # distinct marker isolates e from both moving positions.
         prefix = base.replace("p : nat", "p : nat -> nat")
-        plan_for(prefix + "flag n -o f i j -o f j l -o o. " + goal + "flag e -o p a e -o p b e -o o.")
+        plan_for(prefix + "flag n -o f i j -o f j l -o o\n" + goal + "flag e -o p a e -o p b e -o o")
         start = "a b c d e x y z u v g h q => k "
         assert boundary(start + "(s t => p s e) a b c d e x y z u v g h q") != boundary(
             start + "(s t => p t e) c a b d e z x y u v g h q")
 
         # Both possible starting slots are flagged. Neither
         # observed endpoint can fit there.
-        source.write_text(base + "flag i -o flag j -o f i j -o f j l -o o. " + goal +
-                          "flag a -o flag b -o p c -o p e -o o.")
+        source.write_text(base + "flag i -o flag j -o f i j -o f j l -o o\n" + goal +
+                          "flag a -o flag b -o p c -o p e -o o")
         run(lean, "--spine-plan", source, reject=True)
 
     check_partial_layouts()
@@ -1194,11 +1201,11 @@ with tempfile.TemporaryDirectory() as tmp:
 
         shifted = [(i // size) * size + (i + 1) % size for i in slots]
         family = "nat -> " * n + "type"
-        plan_for("tag : nat -> type. p : nat -> nat -> type. o : type. "
+        plan_for("tag : nat -> type\np : nat -> nat -> type\no : type\n"
                  f"k : pi (0 f : {family}) (0 {names('i', slots)} : nat). "
-                 f"{markers('i')}f {names('i', slots)} -o f {names('i', shifted)} -o o. "
+                 f"{markers('i')}f {names('i', slots)} -o f {names('i', shifted)} -o o\n"
                  f"%synth use : pi (0 {names('n', slots)} : nat). "
-                 f"{markers('n')}p n0 n{size} -o p n1 n{size+1} -o o.")
+                 f"{markers('n')}p n0 n{size} -o p n1 n{size+1} -o o")
         start = f"{names('n', slots)} {names('x', slots)} h q => k "
         terms = []
         for order, reverse in candidates:
@@ -1225,12 +1232,12 @@ with tempfile.TemporaryDirectory() as tmp:
             tags = "".join(f"tag {prefix}{i} -o " for i in slots)
             return tags + (f"red {prefix}0 -o blue {prefix}3 -o " if pinned else "")
 
-        plan_for("tag : nat -> type. red : nat -> type. blue : nat -> type. "
-                 "p : nat -> nat -> nat -> type. o : type. "
+        plan_for("tag : nat -> type\nred : nat -> type\nblue : nat -> type\n"
+                 "p : nat -> nat -> nat -> type\no : type\n"
                  f"k : pi (0 f : {'nat -> ' * len(slots)}type) (0 {names('i', slots)} : nat). "
-                 f"{markers('i')}f {names('i', slots)} -o f {names('i', [*slots[1:], 0])} -o o. "
+                 f"{markers('i')}f {names('i', slots)} -o f {names('i', [*slots[1:], 0])} -o o\n"
                  f"%synth use : pi (0 {names('n', slots)} : nat). "
-                 f"{markers('n')}p n0 n2 n4 -o p n1 n3 n5 -o o.")
+                 f"{markers('n')}p n0 n2 n4 -o p n1 n3 n5 -o o")
         pins = "r b " if pinned else ""
         start = f"{names('n', slots)} {names('x', slots)} {pins}h q => k "
         terms = []
@@ -1258,10 +1265,10 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # The last occurrence of c can coincide with either argument
     # position. The general matcher retains both canonical readings.
-    plan_for("tag : nat -> type. p : nat -> nat -> type. o : type. "
+    plan_for("tag : nat -> type\np : nat -> nat -> type\no : type\n"
              "k : pi (0 f : nat -> nat -> type) (0 i j l : nat). "
-             "tag i -o tag j -o tag l -o f i j -o f j l -o o. "
-             "%synth use : pi (0 a b c : nat). tag a -o tag b -o tag c -o p a c -o p b c -o o.")
+             "tag i -o tag j -o tag l -o f i j -o f j l -o o\n"
+             "%synth use : pi (0 a b c : nat). tag a -o tag b -o tag c -o p a c -o p b c -o o")
     start = "a b c x y z h q => k "
     assert boundary(start + "(s t => p s c) a b c x y z h q") != boundary(
         start + "(s t => p t c) c a b z x y h q")
@@ -1270,11 +1277,11 @@ with tempfile.TemporaryDirectory() as tmp:
         # Equal-typed arguments exchange under one plan. Both openings
         # establish inhabitation. Only the matching DAG has the original
         # annotated application and its corresponding input vector.
-        plan_for("tag : nat -> type. flag : nat -> type. p : nat -> type. o : type. "
+        plan_for("tag : nat -> type\nflag : nat -> type\np : nat -> type\no : type\n"
                  "k : pi (0 f : nat -> nat -> nat -> nat -> type) (0 i j l m : nat). "
-                 "tag i -o tag j -o tag l -o tag m -o flag i -o f i j l m -o f j l m i -o o. "
+                 "tag i -o tag j -o tag l -o tag m -o flag i -o f i j l m -o f j l m i -o o\n"
                  "%synth use : pi (0 a b c d : nat). tag a -o tag b -o tag c -o tag d -o "
-                 "flag a -o p a -o p b -o o.")
+                 "flag a -o p a -o p b -o o")
         start = "a b c d x y u v g h q => k (s t r w => p s) a b "
         left = encode(start + "c d x y u v g h q")
         right = encode(start + "d c x y v u g h q")
@@ -1296,13 +1303,13 @@ with tempfile.TemporaryDirectory() as tmp:
     # Two family arguments are separated by an erased index and a
     # linear input. The cell supplies i and t. One link supplies both
     # family observations in a single row inside the generated method.
-    plan_for("o : type. cell : nat -> type -> type. tie : type -> type -> type. "
+    plan_for("o : type\ncell : nat -> type -> type\ntie : type -> type -> type\n"
              "sink : pi (0 t : type) (0 f : nat -> type) (0 i : nat) (1 u : f i) "
-             "(0 g : nat -> type). cell i t -o g i -o tie (f i) (g i) -o o. "
-             "%data packet : nat -> type -> type where "
-             "pack : pi (0 t : type) (0 i : nat) (0 p q : nat -> type). "
-             "cell i t -o p i -o q i -o tie (p i) (q i) -o packet i t. %end. "
-             + query + "o.")
+             "(0 g : nat -> type). cell i t -o g i -o tie (f i) (g i) -o o\n"
+             "%data packet : nat -> type -> type where\n"
+             "  pack : pi (0 t : type) (0 i : nat) (0 p q : nat -> type). "
+             "cell i t -o p i -o q i -o tie (p i) (q i) -o packet i t\n"
+             + query + "o")
     body = ("n b x => packet_case {o} {n} {b} x "
             "(t i p q e u v z => sink t (j => p j) i u (j => q j) e v z)")
     prove("joint-method", body)
@@ -1311,32 +1318,32 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # The same two labels support two orders. Taking a field from
     # each label cannot supply tie (p n) (p n).
-    links = ("tag : nat -> type. o : type. tie : type -> type -> type. "
+    links = ("tag : nat -> type\no : type\ntie : type -> type -> type\n"
              "k : pi (0 i : nat) (0 f g : nat -> type) (0 a : type). "
-             "tag i -o tie (f i) (g i) -o a -o f i -o g i -o o. "
+             "tag i -o tie (f i) (g i) -o a -o f i -o g i -o o\n"
              "%synth use : pi (0 n : nat) (0 p q : nat -> type). "
-             "tag n -o tie (p n) (q n) -o tie (q n) (p n) -o p n -o q n -o o.")
+             "tag n -o tie (p n) (q n) -o tie (q n) (p n) -o p n -o q n -o o")
     plan_for(links)
     start = "n p q e a b x y => k n "
     assert boundary(start + "(i => p i) (j => q j) (tie (q n) (p n)) e a b x y") != \
         boundary(start + "(i => q i) (j => p j) (tie (p n) (q n)) e b a y x")
-    source.write_text(links.replace("p n -o q n -o o.", "p n -o p n -o o."))
+    source.write_text(links.replace("p n -o q n -o o", "p n -o p n -o o"))
     run(lean, "--spine-plan", source, reject=True)
 
     # A whole result can fix one motive while a premise fixes another
     # at a different arity. The latter reverses the two indices.
-    plan_for("pair : nat -> nat -> type. k : pi (0 f : nat -> type) (0 i : nat) "
-             "(0 g : nat -> nat -> type) (0 j : nat). pair i j -o f j -o g i j -o f i. "
+    plan_for("pair : nat -> nat -> type\nk : pi (0 f : nat -> type) (0 i : nat) "
+             "(0 g : nat -> nat -> type) (0 j : nat). pair i j -o f j -o g i j -o f i\n"
              "%synth use : pi (0 n m : nat) (0 p : nat -> type) (0 q : nat -> nat -> type). "
-             "pair n m -o p m -o q m n -o p n.")
+             "pair n m -o p m -o q m n -o p n")
     encode("n m p q e u v => k (i => p i) n (i j => q j i) m e u v")
 
     # A repeated formal cannot identify a body, but remains an
     # obligation after another occurrence provides an inverse.
-    plan_for("pair : nat -> nat -> type. o : type. tie : type -> type. "
-             "k : pi (0 f : nat -> nat -> type) (0 i j : nat). pair i j -o f i j -o tie (f i i) -o o. "
+    plan_for("pair : nat -> nat -> type\no : type\ntie : type -> type\n"
+             "k : pi (0 f : nat -> nat -> type) (0 i j : nat). pair i j -o f i j -o tie (f i i) -o o\n"
              "%synth use : pi (0 n m : nat) (0 p : nat -> nat -> type). "
-             "pair n m -o p n m -o tie (p n n) -o o.")
+             "pair n m -o p n m -o tie (p n n) -o o")
     encode("n m p e x y => k (a b => p a b) n m e x y")
 
     # Every field type is visible separately, but the single link
@@ -1349,23 +1356,23 @@ with tempfile.TemporaryDirectory() as tmp:
     inputs = "".join(f"p{j} n -o " for j in range(n))
     linked = " ".join(f"(f{j} i)" for j in range(n))
     labels = " ".join(f"(p{j} n)" for j in range(n))
-    plan_for("tag : nat -> type. o : type. link : " + "type -> " * n + "type. "
-             f"k : pi (0 i : nat) (0 {formals} : nat -> type). tag i -o {premises}link {linked} -o o. "
-             f"%synth use : pi (0 n : nat) (0 {actuals} : nat -> type). tag n -o {inputs}link {labels} -o o.")
+    plan_for("tag : nat -> type\no : type\nlink : " + "type -> " * n + "type\n"
+             f"k : pi (0 i : nat) (0 {formals} : nat -> type). tag i -o {premises}link {linked} -o o\n"
+             f"%synth use : pi (0 n : nat) (0 {actuals} : nat -> type). tag n -o {inputs}link {labels} -o o")
     methods = " ".join(f"(j => p{i} j)" for i in range(n))
     encode(f"n {actuals} e {fields} y => k n {methods} e {fields} y")
 
     # No specialization is guessed for a family with no observation.
-    source.write_text("tag : nat -> type. o : type. k : pi (0 i : nat) "
-                      "(0 f g : nat -> type). tag i -o f i -o o. "
-                      "%synth use : pi (0 n : nat) (0 p q : nat -> type). tag n -o p n -o o.")
+    source.write_text("tag : nat -> type\no : type\nk : pi (0 i : nat) "
+                      "(0 f g : nat -> type). tag i -o f i -o o\n"
+                      "%synth use : pi (0 n : nat) (0 p q : nat -> type). tag n -o p n -o o")
     compile_term("n p q e x => k n (i => p i) (i => q i) e x")
     run(lean, "--spine-plan", source, reject=True)
 
     # The method and the subject can use distinct copies of one label.
     # The same search must still reject a repeated address.
-    sink = "o : type. sink : pi (0 a b c : type). a -o b -o c -o o. "
-    plan_for(sink + packet + query + "packet n b -o o.")
+    sink = "o : type\nsink : pi (0 a b c : type). a -o b -o c -o o\n"
+    plan_for(sink + packet + query + "packet n b -o o")
     def capture_method(x, y):
         return (f"n b x y => packet_case {{o}} {{n}} {{b}} {x} (t i p u v => "
                 f"sink (p i) t (packet n b) u v {y})")
@@ -1374,33 +1381,37 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # A sibling which can use a global has no guaranteed capture.
     # Whichever operand consumes x must leave it out of the other one.
-    plan_for("p : nat -> type. o : type. default : p 0. one : pi (0 b : type). b -o o. "
-             "two : pi (0 b : type). b -o p 0 -o o. "
-             "take : p 0 -o (pi (0 b : type). b -o o) -o o. %synth use : p 0 -o o.")
+    plan_for("p : nat -> type\no : type\ndefault : p 0\none : pi (0 b : type). b -o o\n"
+             "two : pi (0 b : type). b -o p 0 -o o\n"
+             "take : p 0 -o (pi (0 b : type). b -o o) -o o\n%synth use : p 0 -o o")
     assert len({tuple(boundary(body)) for body in
                 ("x => take x (b t => one b t)", "x => take default (b t => two b t x)",
                  "x => one (p 0) x")}) == 3
 
     # No declaration is selected by a guessed ordering of equal
     # variables. The ordered LF graph is still well typed.
-    source.write_text(point + "%synth use : pi (0 m a : nat). point a a -o p m 1 0 -o p m a a.")
+    source.write_text(point + "%synth use : pi (0 m a : nat). point a a -o p m 1 0 -o p m a a")
     compile_term("m a x h => point_caseDep (i j s => p m j i) {a} {a} x h")
     run(lean, "--spine-plan", source, reject=True)
 
     # At an unrestricted site only fresh linear inputs may be spent.
     # The hypotheses have different grades and arrive after the fields
     # whose indices they refer to. Only the outer subject is captured.
-    plan_for("p : nat -> type. z : p 0. "
-             "join : pi (0 i j : nat). p i -o p (add j 1) -> p (add i j). "
-             "%data tree : nat -> type where leaf : tree 0. "
-             "fork : pi (0 i : nat) (1 l : tree i) (0 j : nat) (w r : tree (add j 1)). "
-             "tree (add i j). %end. %synth use : pi (0 n : nat). tree n -o p n.")
+    plan_for("p : nat -> type\nz : p 0\n"
+             "join : pi (0 i j : nat). p i -o p (add j 1) -> p (add i j)\n"
+             "%data tree : nat -> type where\n"
+             "  leaf : tree 0\n"
+             "  fork : pi (0 i : nat) (1 l : tree i) (0 j : nat) (w r : tree (add j 1)). "
+             "tree (add i j)\n"
+             "%synth use : pi (0 n : nat). tree n -o p n")
     prove("induction", "n x => tree_ind (i b => p i) {n} x <z,i l j r a b => join i j a b>")
 
     # The child and its induction hypothesis both have type chain 0.
     # Reading the erased child preserves types and the linear footprint.
-    plan_for("%data chain : nat -> type where seed : chain 0. next : chain 0 -> chain 1. %end. "
-             "%synth use : pi (0 n : nat). chain n -o chain (add n 0).")
+    plan_for("%data chain : nat -> type where\n"
+             "  seed : chain 0\n"
+             "  next : chain 0 -> chain 1\n"
+             "%synth use : pi (0 n : nat). chain n -o chain (add n 0)")
     prefix = "n x => chain_ind (i t => chain (add i 0)) {n} x <seed,"
     graph, read_ih = encode(prefix + "child ih => next ih>")
     assert len({read_ih, encode(prefix + "child ih => next seed>")[1],
@@ -1413,7 +1424,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Both an unrestricted lexical handler and its eta expansion can
     # fill this method. A linear handler cannot be promoted.
-    methods = data + "%synth use : pi (0 n : nat) (1 x : box n) (w h : a -o q 3). q n."
+    methods = data + "%synth use : pi (0 n : nat) (1 x : box n) (w h : a -o q 3). q n"
     plan_for(methods)
     start = "n x h => box_ind (i b => q i) {n} x "
     graph, bare = encode(start + "h")
@@ -1427,9 +1438,9 @@ with tempfile.TemporaryDirectory() as tmp:
     # chooses its own operator, method and subject independently.
     def method_plan(n):
         names = " ".join(f"x{i}" for i in range(n))
-        plan_for(data + "out : nat -> type. join : pi (0 n : nat). " + "q n -o " * n +
-                 f"out n. %synth use : pi (0 n : nat) (1 {names} : box n) "
-                 "(w h : a -o q 3). out n.")
+        plan_for(data + "out : nat -> type\njoin : pi (0 n : nat). " + "q n -o " * n +
+                 f"out n\n%synth use : pi (0 n : nat) (1 {names} : box n) "
+                 "(w h : a -o q 3). out n")
         return f"n {names} h => join n"
 
     def method_call(i, choice):
@@ -1458,8 +1469,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Exchange works on grade and type together. Both heads spend
     # the same sole address. Swapping the grades loses that witness.
-    mixed = (families + "c : p 3. f : p 3 -> p 3 -o q 0. g : p 3 -o p 3 -> q 0. "
-             "%synth use : pi (1 x : p 3). q 0.")
+    mixed = (families + "c : p 3\nf : p 3 -> p 3 -o q 0\ng : p 3 -o p 3 -> q 0\n"
+             "%synth use : pi (1 x : p 3). q 0")
     source.write_text(mixed.replace("(1 x", "(w x"))
     bad = compile_term("x => f x c")
     plan_for(mixed)
@@ -1469,9 +1480,9 @@ with tempfile.TemporaryDirectory() as tmp:
     # Under a fresh lambda a captured reusable x is legal. Changing
     # x to linear leaves one syntactic occurrence of every binder,
     # but the handler would make the capture available repeatedly.
-    nested = ("a : type. b : type. q : nat -> type. f : a -o a -o b. g : a -o b. "
-              "join : a -o a -o a. k : (a -o b) -> a -o q 0. "
-              "%synth use : pi (1 x : a) (1 y : a). q 0.")
+    nested = ("a : type\nb : type\nq : nat -> type\nf : a -o a -o b\ng : a -o b\n"
+              "join : a -o a -o a\nk : (a -o b) -> a -o q 0\n"
+              "%synth use : pi (1 x : a) (1 y : a). q 0")
     plan_for(nested.replace("(1 x", "(w x"))
     capture, _ = encode("x y => k (z => f x z) y")
     plan_for(nested)
@@ -1480,23 +1491,29 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # The lexical head keeps n across its own natural and motive
     # binders. An unrestricted index has no linear address either.
-    plan_for("p : nat -> nat -> type. q : nat -> nat -> type. "
+    plan_for("p : nat -> nat -> type\nq : nat -> nat -> type\n"
              "%synth use : pi (0 n : nat) (w f : pi (0 r : nat -> type) (0 j : nat). "
-             "p n j -o r j) (0 i : nat) (1 x : p n i). q n i.")
+             "p n j -o r j) (0 i : nat) (1 x : p n i). q n i")
     encode("n f i x => f (m => q n m) i x")
-    plan_for("a : type. q : nat -> type. k : nat -> a -o q 0. c : nat. "
-             "%synth use : pi (w n : nat) (1 x : a) (0 j : nat) (w v : nat). q 0.")
+    plan_for("a : type\nq : nat -> type\nk : nat -> a -o q 0\nc : nat\n"
+             "%synth use : pi (w n : nat) (1 x : a) (0 j : nat) (w v : nat). q 0")
     assert len({encode(f"n x j v => k {i} x")[1] for i in ("n", "v", "c")}) == 3
 
     # Each branch sees the same input. A local matching the result
     # cannot discharge the subject on its own.
-    plan_for("q : nat -> type. %data flag : type where "
-             "first : flag. second : flag. %end. %synth use : flag -o q 3 -o q 3.")
+    plan_for("q : nat -> type\n"
+             "%data flag : type where\n"
+             "  first : flag\n"
+             "  second : flag\n"
+             "%synth use : flag -o q 3 -o q 3")
     encode("x z => flag_case {q 3} x <z,z>")
-    shared = ("a : type. q : nat -> type. %data box : nat -> type where "
-              "left : a -o box 3. right : a -o box 4. %end. "
-              "join : q 5 -o q 5 -o q 6. "
-              "%synth use : pi (1 x y : box 3) (1 h j : a -o q 5). q 6.")
+    shared = ("a : type\n"
+              "q : nat -> type\n"
+              "%data box : nat -> type where\n"
+              "  left : a -o box 3\n"
+              "  right : a -o box 4\n"
+              "join : q 5 -o q 5 -o q 6\n"
+              "%synth use : pi (1 x y : box 3) (1 h j : a -o q 5). q 6")
     good = "x y h j => join (box_case {q 5} {3} x <h,h>) (box_case {q 5} {3} y <j,j>)"
     source.write_text(shared.replace("1 h j", "w h j"))
     reusable = compile_term(good)
@@ -1513,36 +1530,36 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Different specializations of one ordinary declaration can
     # consume exactly the same labels, in opposite orders.
-    plan_for(families + "f : pi (0 i j : nat). p i -o p j -o q 0. "
-             "%synth use : p 3 -o p 4 -o q 0.")
+    plan_for(families + "f : pi (0 i j : nat). p i -o p j -o q 0\n"
+             "%synth use : p 3 -o p 4 -o q 0")
     assert boundary("x y => f 3 4 x y") != boundary("x y => f 4 3 y x")
-    plan_for("a : type. b : type. q : nat -> type. "
-             "f : pi (0 r s : type). r -o s -o q 0. %synth use : a -o b -o q 0.")
+    plan_for("a : type\nb : type\nq : nat -> type\n"
+             "f : pi (0 r s : type). r -o s -o q 0\n%synth use : a -o b -o q 0")
     assert boundary("x y => f a b x y") != boundary("x y => f b a y x")
 
     # A polymorphic eliminator can be the only producer of p. An
     # unrelated case or identity adds no new p labels for pruning.
-    plan_for(data + "p : nat -> type. g : pi (1 i : nat). p i -o q 0. "
-             "%synth use : pi (1 j : nat) (1 x : box 3) (1 h : a -o p j). q 0.")
+    plan_for(data + "p : nat -> type\ng : pi (1 i : nat). p i -o q 0\n"
+             "%synth use : pi (1 j : nat) (1 x : box 3) (1 h : a -o p j). q 0")
     encode("j x h => g j (box_case {p j} {3} x h)")
-    plan_for(data + "p : nat -> type. identity : pi (0 t : type). t -o t. "
-             "g : pi (1 i : nat). p i -o q 0. %synth use : p 3 -o q 0.")
+    plan_for(data + "p : nat -> type\nidentity : pi (0 t : type). t -o t\n"
+             "g : pi (1 i : nat). p i -o q 0\n%synth use : p 3 -o q 0")
     encode("x => g 3 x")
 
     # Solving a function premise can introduce a fresh linear object.
     # When the required function is available, use it directly.
-    closure = ("a : type. b : type. c : type. p : nat -> type. "
-               "pair : a -o c -o b. k : {0 n : nat} -> (a -o b) -o p n. ")
-    plan_for(closure + "%synth use : c -o p 3.")
+    closure = ("a : type\nb : type\nc : type\np : nat -> type\n"
+               "pair : a -o c -o b\nk : {0 n : nat} -> (a -o b) -o p n\n")
+    plan_for(closure + "%synth use : c -o p 3")
     prove("closure", "y => k (x => pair x y)")
-    plan_for(closure + "%synth use : (a -o b) -o p 3.")
+    plan_for(closure + "%synth use : (a -o b) -o p 3")
     encode("f => k f")
 
     # Each child binds one of its own two a leaves. A fresh binder is
     # local even if its type and de Bruijn index match its sibling's.
-    siblings = ("a : type. b : type. p : nat -> type. pair : a -o a -o b. "
-                "k : {0 n : nat} -> (pi (1 z : a). b) -o (pi (1 z : a). b) -o p n. "
-                "%synth use : a -o a -o p 3.")
+    siblings = ("a : type\nb : type\np : nat -> type\npair : a -o a -o b\n"
+                "k : {0 n : nat} -> (pi (1 z : a). b) -o (pi (1 z : a). b) -o p n\n"
+                "%synth use : a -o a -o p 3")
     plan_for(siblings)
     closures = set()
     for x, y in permutations("xy"):
@@ -1568,10 +1585,10 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # The arms share a captured variable and a fresh local. Their
     # orders vary independently. A sibling uses the other outer input.
-    shared = ("a : type. b : type. c : type. p : nat -> type. "
-              "f : a -o a -o b. g : a -o a -o c. "
-              "k : {0 n : nat} -> (a -o (b & c)) -o a -o p n. "
-              "%synth use : pi (1 x y : a). p 3.")
+    shared = ("a : type\nb : type\nc : type\np : nat -> type\n"
+              "f : a -o a -o b\ng : a -o a -o c\n"
+              "k : {0 n : nat} -> (a -o (b & c)) -o a -o p n\n"
+              "%synth use : pi (1 x y : a). p 3")
     plan_for(shared)
     seen = set()
     for x, y in permutations("xy"):
@@ -1597,9 +1614,9 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Match different argument orders before selecting from repeated
     # types. A different multiset of leaves cannot share that selection.
-    aligned = (families + "f : p 1 -o p 2 -o p 1 -o q 3. "
-               "g : p 2 -o p 1 -o p 1 -o q 4. k : (q 3 & q 4) -o q 0. "
-               "%synth use : p 1 -o p 2 -o p 1 -o q 0.")
+    aligned = (families + "f : p 1 -o p 2 -o p 1 -o q 3\n"
+               "g : p 2 -o p 1 -o p 1 -o q 4\nk : (q 3 & q 4) -o q 0\n"
+               "%synth use : p 1 -o p 2 -o p 1 -o q 0")
     plan_for(aligned)
     encode("x y z => k <f x y z, g y z x>")
     source.write_text(aligned.replace("g : p 2 -o p 1", "g : p 2 -o p 2"))
@@ -1607,17 +1624,17 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # An arm with 64! orders still has at most 64 choices per digit.
     args = "a -o " * 64
-    plan_for(f"a : type. b : type. c : type. p : nat -> type. f : {args}b. "
-             f"g : {args}c. k : (b & c) -o p 0. %synth use : {args}p 0.")
+    plan_for(f"a : type\nb : type\nc : type\np : nat -> type\nf : {args}b\n"
+             f"g : {args}c\nk : (b & c) -o p 0\n%synth use : {args}p 0")
     names = [f"x{i}" for i in range(64)]
     forward, backward = " ".join(names), " ".join(reversed(names))
     encode(f"{forward} => k <f {forward}, g {backward}>")
 
     # Nested introductions can also lie under a whole-tree choice.
     # Their two ordinals and the direct head pack together in one word.
-    plan_for("a : type. b : type. p : nat -> type. triple : a -o a -o a -o b. "
-             "f : a -o p 3. k : {0 n : nat} -> (a -o a -o b) -o p n. "
-             "%synth use : a -o p 3.")
+    plan_for("a : type\nb : type\np : nat -> type\ntriple : a -o a -o a -o b\n"
+             "f : a -o p 3\nk : {0 n : nat} -> (a -o a -o b) -o p n\n"
+             "%synth use : a -o p 3")
     ways = ["x => f x", *(f"x => k (u v => triple {' '.join(order)})"
                          for order in permutations("xuv"))]
     assert len({tuple(boundary(body)) for body in ways}) == len(ways)
@@ -1625,13 +1642,13 @@ with tempfile.TemporaryDirectory() as tmp:
     # Two direct heads or two consumers of two constructors. The
     # constructor tree visits y before x; its ordinal moves those
     # addresses back to the same two typed ports as the direct tree.
-    alternatives = (families + "d : nat -> type. "
-                    "f : p 1 -o p 2 -o q 3. "
-                    "g : pi (0 n : nat). d n -o q n. "
-                    "direct : p 2 -o p 1 -o q 3. "
-                    "make : p 2 -o p 1 -o d 3. "
-                    "seal : d 3 -o q 3. join : p 1 -o p 2 -o d 3. "
-                    "%synth use : p 1 -o p 2 -o q 3.")
+    alternatives = (families + "d : nat -> type\n"
+                    "f : p 1 -o p 2 -o q 3\n"
+                    "g : pi (0 n : nat). d n -o q n\n"
+                    "direct : p 2 -o p 1 -o q 3\n"
+                    "make : p 2 -o p 1 -o d 3\n"
+                    "seal : d 3 -o q 3\njoin : p 1 -o p 2 -o d 3\n"
+                    "%synth use : p 1 -o p 2 -o q 3")
     plan_for(alternatives)
     ways = ["f x y", "direct y x"]
     ways.extend(f"{f} ({arg})" for f, arg in product(("g 3", "seal"), ("make y x", "join x y")))
@@ -1654,17 +1671,17 @@ with tempfile.TemporaryDirectory() as tmp:
     # Recursion and unresolved erased arguments still prevent a plan.
     plan_for(alternatives.replace("p 2 -o p 1 -o d", "p 1 -o p 1 -o d"))
     assert sum(map(int, boundary("x y => g 3 (join x y)")[1:3])) == 3
-    for bad in (alternatives.replace("make :", "loop : q 3 -o d 3. make :"),
-                alternatives.replace("seal :", "extra : pi (0 n : nat). d 3 -o q 3. seal :")):
+    for bad in (alternatives.replace("make :", "loop : q 3 -o d 3\nmake :"),
+                alternatives.replace("seal :", "extra : pi (0 n : nat). d 3 -o q 3\nseal :")):
         source.write_text(bad)
         run(lean, "--spine-plan", source, reject=True)
 
     # Each declared family occupies one lexical slot. Grouped and
     # implicit binders keep their own arities across erased naturals.
-    mixed = ("mix : type -> type -> type -> type. "
+    mixed = ("mix : type -> type -> type -> type\n"
              "%synth use : pi (0 i : nat) (0 p q : nat -> nat -> type) "
              "(0 g : nat -> type) (0 j : nat) "
-             "(1 x : mix (p i j) (q j i) (g j)). mix (p i j) (q j i) (g j).")
+             "(1 x : mix (p i j) (q j i) (g j)). mix (p i j) (q j i) (g j)")
     plan_for(mixed)
     explicit = boundary("i p q g j x => x")
     plan_for(mixed.replace("pi (0 i : nat) (0 p q : nat -> nat -> type)",
@@ -1672,41 +1689,41 @@ with tempfile.TemporaryDirectory() as tmp:
     assert boundary("p q i g j x => x") == explicit
 
     # A repeated domain lifts every argument under the new object.
-    plan_for("box : type -> type. pack : pi (0 t : type). t -o t -o box t. "
-             "%synth use : pi (0 p : nat -> nat -> type) (1 x y : p 2 3). box (p 2 3).")
+    plan_for("box : type -> type\npack : pi (0 t : type). t -o t -o box t\n"
+             "%synth use : pi (0 p : nat -> nat -> type) (1 x y : p 2 3). box (p 2 3)")
     assert encode("p x y => pack (p 2 3) y x")[1] == record("xx", (1, 2))
 
     # The two positions must determine the same erased argument of h.
-    hidden = ("out : type -> type. a : type. h : pi (0 n : nat). "
-              "a -o out (pi (0 p : nat -> nat -> type). p n n). ")
-    plan_for(hidden + "%synth use : a -o out (pi (0 p : nat -> nat -> type). p 2 2).")
+    hidden = ("out : type -> type\na : type\nh : pi (0 n : nat). "
+              "a -o out (pi (0 p : nat -> nat -> type). p n n)\n")
+    plan_for(hidden + "%synth use : a -o out (pi (0 p : nat -> nat -> type). p 2 2)")
     prove("motive-index", "x => h 2 x")
-    source.write_text(hidden + "%synth use : a -o out (pi (0 p : nat -> nat -> type). p 2 3).")
+    source.write_text(hidden + "%synth use : a -o out (pi (0 p : nat -> nat -> type). p 2 3)")
     run(lean, "--spine-plan", source, reject=True)
 
     # The nearest declaration fixes arity. A missing argument cannot
     # turn a binary family back into a global unary one.
-    plan_for("p : nat -> type. %synth use : pi (0 p : nat -> nat -> type) "
-             "(1 x : p 2 3). p 2 3.")
+    plan_for("p : nat -> type\n%synth use : pi (0 p : nat -> nat -> type) "
+             "(1 x : p 2 3). p 2 3")
     encode("p x => x")
     for malformed in [
-        "p : nat -> type. %synth use : pi (0 p : nat -> nat -> type) (1 x : p 2). p 2.",
-        "%synth use : pi (0 p : nat -> type) (1 x : p 2 3). p 2 3.",
-        "%synth use : pi (0 p : nat -> nat -> type) (0 a : type) (1 x : p a 3). p a 3.",
-        "out : type -> type. a : type. h : a -o out (pi (0 p : nat -> type). a). "
-        "%synth use : a -o out (pi (0 p : nat -> nat -> type). a).",
+        "p : nat -> type\n%synth use : pi (0 p : nat -> nat -> type) (1 x : p 2). p 2",
+        "%synth use : pi (0 p : nat -> type) (1 x : p 2 3). p 2 3",
+        "%synth use : pi (0 p : nat -> nat -> type) (0 a : type) (1 x : p a 3). p a 3",
+        "out : type -> type\na : type\nh : a -o out (pi (0 p : nat -> type). a)\n"
+        "%synth use : a -o out (pi (0 p : nat -> nat -> type). a)",
     ]:
         source.write_text(malformed)
         run(lean, "--spine-plan", source, reject=True)
 
     # A single ordinal can select the last of 1+2^128 shapes without
     # enumerating proofs. The cap affects just such a packed choice.
-    wide = "a : p 1. b : p 1. make : " + "p 1 -o " * 128 + "q 1. %synth use : q 1."
-    flag = "flag : q 1. "
+    wide = "a : p 1\nb : p 1\nmake : " + "p 1 -o " * 128 + "q 1\n%synth use : q 1"
+    flag = "flag : q 1\n"
     plan_for(families + flag + wide)
     assert boundary("flag") == ["$boundary", "0", str(2**128)]
     assert boundary("make" + " b" * 128) == ["$boundary", str(2**128), "0"]
-    four = "c : p 1. d : p 1. " + wide
+    four = "c : p 1\nd : p 1\n" + wide
     source.write_text(families + flag + four)
     run(lean, "--spine-plan", source, reject=True)
     plan_for(families + four)
@@ -1714,10 +1731,10 @@ with tempfile.TemporaryDirectory() as tmp:
     # A selected head can reorder whole subtrees. The two occurrences
     # of p 3 keep their relative positions, including across the nested
     # choice of k or j, and g retains its own erased argument.
-    plan_for(families + "k : p 5 -o p 4. j : p 5 -o p 4. "
-             "f : p 3 -o p 4 -o p 3 -o q 3. "
-             "g : pi (0 n : nat). p 4 -o p n -o p n -o q n. "
-             "%synth use : p 3 -o p 5 -o p 3 -o q 3.")
+    plan_for(families + "k : p 5 -o p 4\nj : p 5 -o p 4\n"
+             "f : p 3 -o p 4 -o p 3 -o q 3\n"
+             "g : pi (0 n : nat). p 4 -o p n -o p n -o q n\n"
+             "%synth use : p 3 -o p 5 -o p 3 -o q 3")
     openings = set()
     for a, b in permutations("xz"):
         for op in ("k", "j"):
@@ -1735,29 +1752,29 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # The two premise types differ only in a nested binder grade.
     # Exchanging them must also exchange their lexical addresses.
-    plan_for(families + "f : (p 3 -o p 4) -o (p 3 -> p 4) -o q 3. "
-             "g : (p 3 -> p 4) -o (p 3 -o p 4) -o q 3. "
-             "%synth use : (p 3 -o p 4) -o (p 3 -> p 4) -o q 3.")
+    plan_for(families + "f : (p 3 -o p 4) -o (p 3 -> p 4) -o q 3\n"
+             "g : (p 3 -> p 4) -o (p 3 -o p 4) -o q 3\n"
+             "%synth use : (p 3 -o p 4) -o (p 3 -> p 4) -o q 3")
     first = boundary("x y => f x y")
     moved = boundary("x y => g y x")
     assert first != moved and first[3:] == moved[3:]
 
     # Both n occurrences refer to the erased parameter, even under
     # the live natural binder. Removing the latter shifts n back.
-    plan_for(families + "c : p 1 -o nat. "
-             "f : pi (0 n : nat). nat -o p n -o q n. "
-             "g : {0 n : nat} -> p n -o nat -o q n. "
-             "%synth use : p 1 -o p 3 -o q 3.")
+    plan_for(families + "c : p 1 -o nat\n"
+             "f : pi (0 n : nat). nat -o p n -o q n\n"
+             "g : {0 n : nat} -> p n -o nat -o q n\n"
+             "%synth use : p 1 -o p 3 -o q 3")
     first = boundary("x y => f 3 (c x) y")
     moved = boundary("x y => g y (c x)")
     assert first != moved and first[3:] == moved[3:]
 
     # With no producer for p, the local label can force a literal
     # directly or through a closed arithmetic target.
-    plan_for(families + "g : pi (1 n : nat). p n -o q 0. %synth use : p 3 -o q 0.")
+    plan_for(families + "g : pi (1 n : nat). p n -o q 0\n%synth use : p 3 -o q 0")
     assert encode("x => g 3 x")[1] == record("x", (1,))
-    plan_for(families + "g : pi (1 n : nat). p (add n 1) -o q 0. "
-             "%synth use : p 4 -o q 0.")
+    plan_for(families + "g : pi (1 n : nat). p (add n 1) -o q 0\n"
+             "%synth use : p 4 -o q 0")
     graph, _, _ = prove("inverse", "x => g 3 x")
     assert "num 3\n" in graph
     reject_graph(graph.replace("num 3\n", "num 2\n", 1))
@@ -1765,69 +1782,69 @@ with tempfile.TemporaryDirectory() as tmp:
     # Repeated occurrences are one unknown. A zero product alone
     # supplies no value, but another observation may still fix it.
     plan_for(families + "g : pi (1 n : nat). p (mul n 0) -o "
-             "q (add (mul n n) (mul 2 n)). %synth use : p 0 -o q 15.")
+             "q (add (mul n n) (mul 2 n))\n%synth use : p 0 -o q 15")
     encode("x => g 3 x")
-    plan_for(families + "g : pi (1 n : nat). p (mul 7 n) -o q 0. "
-             "%synth use : p 0 -o q 0.")
+    plan_for(families + "g : pi (1 n : nat). p (mul 7 n) -o q 0\n"
+             "%synth use : p 0 -o q 0")
     encode("x => g 0 x")
-    plan_for(families + "g : pi (1 n m : nat). p m -o q (add n m). "
-             "%synth use : p 4 -o q 7.")
+    plan_for(families + "g : pi (1 n m : nat). p m -o q (add n m)\n"
+             "%synth use : p 4 -o q 7")
     encode("x => g 3 4 x")
 
     # A gap in the image excludes that branch alone. The sibling
     # consumes the odd input while g takes the even one.
-    plan_for(families + "g : pi (1 n : nat). p (mul 2 n) -o q 0. "
-             "h : q 0 -o p 3 -o q 1. %synth use : p 3 -o p 4 -o q 1.")
+    plan_for(families + "g : pi (1 n : nat). p (mul 2 n) -o q 0\n"
+             "h : q 0 -o p 3 -o q 1\n%synth use : p 3 -o p 4 -o q 1")
     encode("x y => h (g 2 y) x")
 
     # A wide square has a unique inverse. A mathematically innocent
     # zero factor cannot conceal an overflowing intermediate in replay.
     r = (1 << 128) - 1
-    plan_for(families + "g : pi (1 n : nat). p (mul n n) -o q 0. "
-             f"%synth use : p {r*r} -o q 0.")
+    plan_for(families + "g : pi (1 n : nat). p (mul n n) -o q 0\n"
+             f"%synth use : p {r*r} -o q 0")
     encode(f"x => g {r} x")
     for expr, target in [("add n 1", 0), ("mul n 3", 7), ("mul n n", 8),
                          ("mul 0 n", 1), ("add n (mul (mul n 2) 0)", 1 << 255)]:
-        source.write_text(families + f"g : pi (1 n : nat). p ({expr}) -o q 0. "
-                          f"%synth use : p {target} -o q 0.")
+        source.write_text(families + f"g : pi (1 n : nat). p ({expr}) -o q 0\n"
+                          f"%synth use : p {target} -o q 0")
         run(lean, "--spine-plan", source, reject=True)
 
     # Open terms match by structure, without commuting the addends.
-    open_sum = (families + "g : pi (1 n : nat). p (add n 1) -o q 0. "
-                "%synth use : pi (1 i : nat) (1 x : p (add i 1)). q 0.")
+    open_sum = (families + "g : pi (1 n : nat). p (add n 1) -o q 0\n"
+                "%synth use : pi (1 i : nat) (1 x : p (add i 1)). q 0")
     plan_for(open_sum)
     encode("i x => g i x")
     source.write_text(open_sum.replace("add i 1", "add 1 i"))
     run(lean, "--spine-plan", source, reject=True)
 
     # Do not choose among several compatible constants.
-    source.write_text(families + "g : pi (1 n : nat). p (mul n 0) -o q 0. "
-                      "%synth use : p 0 -o q 0.")
+    source.write_text(families + "g : pi (1 n : nat). p (mul n 0) -o q 0\n"
+                      "%synth use : p 0 -o q 0")
     compile_term("x => g 0 x")
     compile_term("x => g 7 x")
     run(lean, "--spine-plan", source, reject=True)
-    source.write_text(families + "g : pi (1 n m : nat). p (add n m) -o q 0. "
-                      "%synth use : p 4 -o q 0.")
+    source.write_text(families + "g : pi (1 n m : nat). p (add n m) -o q 0\n"
+                      "%synth use : p 4 -o q 0")
     compile_term("x => g 1 3 x")
     compile_term("x => g 2 2 x")
     run(lean, "--spine-plan", source, reject=True)
-    source.write_text(families + "g : pi (1 n m : nat). p n -o p m -o q 0. "
-                      "%synth use : p 3 -o p 4 -o q 0.")
+    source.write_text(families + "g : pi (1 n m : nat). p n -o p m -o q 0\n"
+                      "%synth use : p 3 -o p 4 -o q 0")
     compile_term("x y => g 3 4 x y")
     compile_term("x y => g 4 3 y x")
     run(lean, "--spine-plan", source, reject=True)
 
     # Neither the rigid premise nor the result fixes a literal alone.
     # Together they force i=4 and j=3, in the original binder order.
-    joint = (families + "g : pi (1 i j : nat). p (add i j) -o q (add i (mul 2 j)). "
-             "%synth use : p 7 -o q 10.")
+    joint = (families + "g : pi (1 i j : nat). p (add i j) -o q (add i (mul 2 j))\n"
+             "%synth use : p 7 -o q 10")
     plan_for(joint)
     graph, _, _ = prove("joint", "x => g 4 3 x")
     reject_graph(swap_arguments(graph, 0, 1))
 
     # Open expressions still compare in the original operand order.
-    open_joint = (families + "g : pi (1 i j : nat). p (add i j) -o q (add i (mul 2 j)). "
-                  "%synth use : pi (1 n m : nat) (1 x : p (add n m)). q (add n (mul 2 m)).")
+    open_joint = (families + "g : pi (1 i j : nat). p (add i j) -o q (add i (mul 2 j))\n"
+                  "%synth use : pi (1 n m : nat) (1 x : p (add n m)). q (add n (mul 2 m))")
     plan_for(open_joint)
     encode("n m x => g n m x")
     source.write_text(open_joint.replace("p (add n m)", "p (add m n)"))
@@ -1835,21 +1852,21 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # A rank-deficient pair of linear equations isolates i. That
     # makes the last product unary and determines the remaining slots.
-    triple = ("a : type. r : nat -> nat -> nat -> type. "
-              "f : pi (1 i j k : nat). a -o r (add (add i j) k) (add j k) (mul i j). ")
-    plan_for(triple + "%synth use : a -o r 10 6 12.")
+    triple = ("a : type\nr : nat -> nat -> nat -> type\n"
+              "f : pi (1 i j k : nat). a -o r (add (add i j) k) (add j k) (mul i j)\n")
+    plan_for(triple + "%synth use : a -o r 10 6 12")
     encode("x => f 4 3 3 x")
-    plan_for("a : type. r : nat -> nat -> type. "
-             "f : pi (1 i j k : nat). a -o r (add i j) (add i k). "
-             "%synth use : a -o r 0 7.")
+    plan_for("a : type\nr : nat -> nat -> type\n"
+             "f : pi (1 i j k : nat). a -o r (add i j) (add i k)\n"
+             "%synth use : a -o r 0 7")
     encode("x => f 0 0 7 x")
 
     # The first observation is shared by two labels, but their
     # respective live variables must remain distinct alternatives.
-    parallel = ("p : nat -> nat -> type. q : nat -> type. r : nat -> type. "
-                "g : pi (1 i j k : nat). p (add i j) k -o q (add i (mul 2 j)). "
-                "h : q 10 -o q 10 -o r 0. "
-                "%synth use : pi (1 u v : nat) (1 x : p 7 u) (1 y : p 7 v). r 0.")
+    parallel = ("p : nat -> nat -> type\nq : nat -> type\nr : nat -> type\n"
+                "g : pi (1 i j k : nat). p (add i j) k -o q (add i (mul 2 j))\n"
+                "h : q 10 -o q 10 -o r 0\n"
+                "%synth use : pi (1 u v : nat) (1 x : p 7 u) (1 y : p 7 v). r 0")
     plan_for(parallel)
     assert boundary("u v x y => h (g 4 3 u x) (g 4 3 v y)") != boundary(
         "u v x y => h (g 4 3 v y) (g 4 3 u x)")
@@ -1858,10 +1875,10 @@ with tempfile.TemporaryDirectory() as tmp:
     compile_term("u v x y => h (g 4 3 u x) (g 6 2 v y)")
     run(lean, "--spine-plan", source, reject=True)
 
-    prefix = "a : type. r : nat -> nat -> type. "
+    prefix = "a : type\nr : nat -> nat -> type\n"
     def system(second, x, y):
-        return (prefix + f"f : pi (1 i j : nat). a -o r (add i j) ({second}). "
-                f"%synth use : a -o r {x} {y}.")
+        return (prefix + f"f : pi (1 i j : nat). a -o r (add i j) ({second})\n"
+                f"%synth use : a -o r {x} {y}")
     # Dependent observations leave both choices valid. Duplicating
     # an equation cannot supply a missing pivot.
     source.write_text(system("mul 2 (add i j)", 7, 14))
@@ -1879,7 +1896,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Ruling out one declaration still leaves an independent choice.
     valid = system("add i (mul 2 j)", 7, 10)
-    impossible = "bad : pi (1 i j : nat). a -o r (add i j) (add i (mul 3 j)). "
+    impossible = "bad : pi (1 i j : nat). a -o r (add i j) (add i (mul 3 j))\n"
     plan_for(valid.replace("f : pi", impossible + "f : pi"))
     encode("x => f 4 3 x")
     # A huge coefficient can still multiply a genuine zero.
@@ -1888,9 +1905,9 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # A producer for p can supply a different label. Restricting
     # both positions to the one local label would lose both proofs.
-    plan_for(families + "c : {0 n : nat} -> p n. "
-             "g : pi (1 n m : nat). p n -o p m -o q 0. "
-             "%synth use : pi (1 i j : nat) (1 x : p i). q 0.")
+    plan_for(families + "c : {0 n : nat} -> p n\n"
+             "g : pi (1 n m : nat). p n -o p m -o q 0\n"
+             "%synth use : pi (1 i j : nat) (1 x : p i). q 0")
     assert boundary("i j x => g i j x c") != boundary("i j x => g j i c x")
 
     # A path determines all live arguments, even with the odd and
@@ -1909,10 +1926,10 @@ with tempfile.TemporaryDirectory() as tmp:
         succ = [i - width + 1 if (i+1) % width == 0 else i+1 for i in range(count)]
         supply = " ".join(f"(1 {e} : arc {walk[i]} {walk[succ[i]]})"
                           for i, e in enumerate(edges))
-        sig = ("arc : nat -> nat -> type. q : nat -> type. "
-               f"g : pi (1 {variables} : nat). {args}(pi (0 z : nat). nat -o q z). "
+        sig = ("arc : nat -> nat -> type\nq : nat -> type\n"
+               f"g : pi (1 {variables} : nat). {args}(pi (0 z : nat). nat -o q z)\n"
                f"%synth use : pi (1 {' '.join(names)} : nat) (0 t : type) "
-               f"(0 z : nat) (1 k : nat) {supply}. q 3.")
+               f"(0 z : nat) (1 k : nat) {supply}. q 3")
 
         def body(start):
             operands = [walk[(i+start)%n] for i in order] + edges[start:] + edges[:start]
@@ -1946,10 +1963,10 @@ with tempfile.TemporaryDirectory() as tmp:
     # Linear ranks count both object and natural binders. In the
     # natural context i is at 3, while j and the object x each have
     # index zero in their own contexts. The erased n is used separately.
-    mixed = ("a : type. p : nat -> type. "
-             "k : {0 n : nat} -> nat -o a -o nat -o p n. "
+    mixed = ("a : type\np : nat -> type\n"
+             "k : {0 n : nat} -> nat -o a -o nat -o p n\n"
              "%synth use : pi (1 i : nat) (0 n : nat) (0 t : type) "
-             "(1 x : a) (0 m : nat) (0 r : nat -> type) (1 j : nat). p n.")
+             "(1 x : a) (0 m : nat) (0 r : nat -> type) (1 j : nat). p n")
     plan_for(mixed)
     graph, first = encode("i n t x m r j => k i x j")
     assert first == record("nan", (4, 2, 1))
@@ -1959,14 +1976,14 @@ with tempfile.TemporaryDirectory() as tmp:
     refute(record("nan", (2, 4, 1)), ["add", "eq"])
     refute(record("nan", (4, 2, 4)), ["add"])
     prove("scoped", "i n t x m r j => k j x i")
-    plan_for("p : nat -> type. %synth use : pi (0 n : nat) (1 i : nat). nat.")
+    plan_for("p : nat -> type\n%synth use : pi (0 n : nat) (1 i : nat). nat")
     encode("n i => i")
 
     # The lambda consumes a direct natural in its own scope, while
     # the sibling consumes a computed natural under the same signature.
-    both = ("a : type. b : type. p : nat -> type. consume : nat -o b. "
-            "make : a -o nat. k : {0 n : nat} -> (nat -o b) -o nat -o p n. "
-            "%synth use : a -o p 3.")
+    both = ("a : type\nb : type\np : nat -> type\nconsume : nat -o b\n"
+            "make : a -o nat\nk : {0 n : nat} -> (nat -o b) -o nat -o p n\n"
+            "%synth use : a -o p 3")
     body = "x => k (i => consume i) (make x)"
     plan_for(both)
     graph, _, _ = prove("mixed-natural", body)
@@ -1978,10 +1995,10 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Capture the object under a new index. Its type still refers to
     # the earlier erased n under the fresh natural i.
-    plan_for(families + "out : nat -> type. "
-             "step : {0 n : nat} -> p n -o nat -o q n. "
-             "k : {0 n : nat} -> (nat -o q n) -o out n. "
-             "%synth use : pi (0 n : nat) (1 x : p n) (0 a : type) (0 m : nat). out n.")
+    plan_for(families + "out : nat -> type\n"
+             "step : {0 n : nat} -> p n -o nat -o q n\n"
+             "k : {0 n : nat} -> (nat -o q n) -o out n\n"
+             "%synth use : pi (0 n : nat) (1 x : p n) (0 a : type) (0 m : nat). out n")
     encode("n x a m => k (i => step x i)")
 
     # A single index determines both later premises and the result.
@@ -1997,9 +2014,9 @@ with tempfile.TemporaryDirectory() as tmp:
     # Neither the live index's lexical position (3) nor its term
     # position (5) is its linear rank (2). The result alone does not
     # identify the right input here. The later p n premise does.
-    later = (families + "f : pi (1 n : nat). p n -o nat -o q 3. "
+    later = (families + "f : pi (1 n : nat). p n -o nat -o q 3\n"
              "%synth use : pi (1 i : nat) (0 j : nat) (0 a : type) "
-             "(1 x : p i) (0 m : nat) (1 k : nat). q 3.")
+             "(1 x : p i) (0 m : nat) (1 k : nat). q 3")
     plan_for(later)
     graph, vals = encode("i j a x m k => f i x k")
     assert vals == record("ixk", (4, 2, 1))
@@ -2008,57 +2025,57 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # A specialized leaf can also compete with a direct local.
     # It spends i exactly once or consumes a result-fixed literal.
-    joint = (families + "f : pi (1 n : nat). p n. "
-             "k : {0 i : nat} -> p i -o p i -o q i. %synth use : ")
-    plan_for(joint + "pi (1 i : nat) (1 x : p i). q i.")
+    joint = (families + "f : pi (1 n : nat). p n\n"
+             "k : {0 i : nat} -> p i -o p i -o q i\n%synth use : ")
+    plan_for(joint + "pi (1 i : nat) (1 x : p i). q i")
     assert boundary("i x => k x (f i)") != boundary("i x => k (f i) x")
-    plan_for(joint + "p 3 -o q 3.")
+    plan_for(joint + "p 3 -o q 3")
     assert boundary("x => k x (f 3)") != boundary("x => k (f 3) x")
 
     # One head and the same set of addresses. The dependency still
     # distinguishes these two applications before the last operand.
-    plan_for(families + "c : {0 n : nat} -> p n. "
-             "f : pi (1 n : nat). p n -o nat -o q 3. %synth use : nat -o nat -o q 3.")
+    plan_for(families + "c : {0 n : nat} -> p n\n"
+             "f : pi (1 n : nat). p n -o nat -o q 3\n%synth use : nat -o nat -o q 3")
     left = boundary("i k => f i c k")
     right = boundary("i k => f k c i")
     assert left[1:3] != right[1:3] and left[3:] == right[3:]
 
     # Consecutive dependent binders use different levels. Matching
     # the same variable at both would spend it twice.
-    twice = (families + "r : nat -> nat -> type. "
-             "f : pi (1 n m : nat). p n -o p m -o r n m. "
-             "%synth use : pi (1 i j : nat) (1 x : p i) (1 y : p j). r i j.")
+    twice = (families + "r : nat -> nat -> type\n"
+             "f : pi (1 n m : nat). p n -o p m -o r n m\n"
+             "%synth use : pi (1 i j : nat) (1 x : p i) (1 y : p j). r i j")
     plan_for(twice)
     graph, vals = encode("i j x y => f i j x y")
     assert vals == record("ijxy", (8, 4, 2, 1))
     reject_graph(swap_arguments(graph, 0, 1))
-    source.write_text(twice.replace("r i j.", "r i i."))
+    source.write_text(twice.replace("r i j", "r i i"))
     run(lean, "--spine-plan", source, reject=True)
 
     # A literal fixed by the result consumes no rank. Its position
     # in a mixed prefix can precede or follow a linear index.
     heads = twice.split("%synth")[0]
     for i, j in (("n", "3"), ("3", "n")):
-        plan_for(heads + f"%synth use : pi (1 n : nat) (1 x : p {i}) (1 y : p {j}). r {i} {j}.")
+        plan_for(heads + f"%synth use : pi (1 n : nat) (1 x : p {i}) (1 y : p {j}). r {i} {j}")
         assert encode(f"n x y => f {i} {j} x y")[1] == record("nxy", (4, 2, 1))
 
     # An erased or reusable index cannot discharge a required linear
     # address, and an open arithmetic expression is not a live variable.
     for clause in [
-        "pi (0 i : nat) (1 j : nat). p i.",
-        "pi (w i : nat) (1 j : nat). p i.",
-        "pi (1 i : nat). p (add i 1).",
+        "pi (0 i : nat) (1 j : nat). p i",
+        "pi (w i : nat) (1 j : nat). p i",
+        "pi (1 i : nat). p (add i 1)",
     ]:
-        source.write_text(families + "f : pi (1 n : nat). p n. %synth use : " + clause)
+        source.write_text(families + "f : pi (1 n : nat). p n\n%synth use : " + clause)
         run(lean, "--spine-plan", source, reject=True)
 
     # Reusable naturals may specialize dependent products repeatedly.
     # Their lexical indices still cross erased binders. The sole
     # linear natural must remain at the grade-one argument.
-    intro = ("a : type. p : nat -> type. q : nat -> type. "
-             "c : pi (0 h : nat). p h. "
-             "f : pi (w i : nat) (1 j : nat) (w k : nat). p i -o p j -o p k -o a -o q 0. "
-             "%synth use : pi (w u : nat) (0 v : nat) (1 n : nat) (w m : nat). a -o q 0.")
+    intro = ("a : type\np : nat -> type\nq : nat -> type\n"
+             "c : pi (0 h : nat). p h\n"
+             "f : pi (w i : nat) (1 j : nat) (w k : nat). p i -o p j -o p k -o a -o q 0\n"
+             "%synth use : pi (w u : nat) (0 v : nat) (1 n : nat) (w m : nat). a -o q 0")
     def apply_indices(i, j, k):
         return f"u v n m x => f {i} {j} {k} (c {i}) (c {j}) (c {k}) x"
 
@@ -2080,39 +2097,39 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # The declaration uses three natural arguments among a type
     # parameter and an object. The two free reads spend no rank.
-    plan_for("r : nat -> nat -> nat -> type. "
-             "f : pi (w i : nat) (0 t : type) (1 x : t) (1 j : nat) (w k : nat). r i j k. "
+    plan_for("r : nat -> nat -> nat -> type\n"
+             "f : pi (w i : nat) (0 t : type) (1 x : t) (1 j : nat) (w k : nat). r i j k\n"
              "%synth use : pi (w n : nat) (0 a : type) (1 x : a) (0 p : nat -> type) "
-             "(1 j : nat) (0 z : nat) (w k : nat). r n j k.")
+             "(1 j : nat) (0 z : nat) (w k : nat). r n j k")
     encode("n a x p j z k => f n a x j k")
 
     # A unique arithmetic inverse is available at either live grade.
-    plan_for("a : type. r : nat -> nat -> type. "
-             "f : pi (w i j : nat). a -o r (add i j) (add i (mul 2 j)). "
-             "%synth use : a -o r 7 10.")
+    plan_for("a : type\nr : nat -> nat -> type\n"
+             "f : pi (w i j : nat). a -o r (add i j) (add i (mul 2 j))\n"
+             "%synth use : a -o r 7 10")
     encode("x => f 4 3 x")
-    schema = families + "f : pi (w i j : nat). p i -o p j -o q 0. "
-    plan_for(schema + "%synth use : p 3 -o p 3 -o q 0.")
+    schema = families + "f : pi (w i j : nat). p i -o p j -o q 0\n"
+    plan_for(schema + "%synth use : p 3 -o p 3 -o q 0")
     assert boundary("x y => f 3 3 x y") != boundary("x y => f 3 3 y x")
-    source.write_text(schema + "%synth use : p 1 -o p 2 -o q 0.")
+    source.write_text(schema + "%synth use : p 1 -o p 2 -o q 0")
     compile_term("x y => f 1 2 x y")
     compile_term("x y => f 2 1 y x")
     run(lean, "--spine-plan", source, reject=True)
 
     # Erased parameters can precede a live index. A nested natural
     # binder can supply its own live argument in an extended scope.
-    plan_for("vec : nat -> type -> type. out : nat -> nat -> type -> type. "
-             "f : {0 t : type} -> {0 i : nat} -> pi (1 j : nat). vec i t -o out j i t. "
-             "%synth use : pi (0 a : type) (0 i : nat) (1 j : nat) (1 x : vec i a). out j i a.")
+    plan_for("vec : nat -> type -> type\nout : nat -> nat -> type -> type\n"
+             "f : {0 t : type} -> {0 i : nat} -> pi (1 j : nat). vec i t -o out j i t\n"
+             "%synth use : pi (0 a : type) (0 i : nat) (1 j : nat) (1 x : vec i a). out j i a")
     encode("a i j x => f j x")
-    plan_for(families + "out : nat -> type. f : pi (1 n : nat). p n -o q n. "
-             "g : {0 i : nat} -> p i. k : (pi (1 m : nat). q m) -o p 0 -o out 3. "
-             "%synth use : p 0 -o out 3.")
+    plan_for(families + "out : nat -> type\nf : pi (1 n : nat). p n -o q n\n"
+             "g : {0 i : nat} -> p i\nk : (pi (1 m : nat). q m) -o p 0 -o out 3\n"
+             "%synth use : p 0 -o out 3")
     encode("x => k (i => f i g) x")
 
     # A bound natural may be used at grade zero as well as grade one.
-    plan_for(families + "f : {0 i : nat} -> nat -o p i. g : pi (1 i : nat). p i. "
-             "%synth use : pi (1 i : nat). p i.")
+    plan_for(families + "f : {0 i : nat} -> nat -o p i\ng : pi (1 i : nat). p i\n"
+             "%synth use : pi (1 i : nat). p i")
     assert boundary("i => f i") != boundary("i => g i")
 
     # Unrelated dependent declarations do not separate the ordinary
@@ -2121,45 +2138,45 @@ with tempfile.TemporaryDirectory() as tmp:
     names = [f"x{i}" for i in range(24)]
     inputs = " ".join(names)
     reverse = " ".join(reversed(names))
-    ordinary = f"f : {tail}q 3. %synth use : {tail}q 3."
+    ordinary = f"f : {tail}q 3\n%synth use : {tail}q 3"
     plan_for(families + ordinary)
     plain = boundary(f"{inputs} => f {reverse}")
-    plan_for(families + "other : pi (1 i : nat). p i. " + ordinary)
+    plan_for(families + "other : pi (1 i : nat). p i\n" + ordinary)
     assert boundary(f"{inputs} => f {reverse}") == plain
-    plan_for(families + f"f : pi (1 i : nat). {tail}q i. "
-             f"%synth use : pi (1 j : nat). {tail}q j.")
+    plan_for(families + f"f : pi (1 i : nat). {tail}q i\n"
+             f"%synth use : pi (1 j : nat). {tail}q j")
     assert boundary(f"j {inputs} => f j {reverse}")[3:] == plain[1:]
 
     # Ordinary arguments can precede the dependent one. The selected
     # declaration restores its own order without another permutation.
-    ordered = (families + "a : type. f : a -o (pi (1 n : nat). p n -o q n). "
-               "g : pi (1 n : nat). p n -o a -o q n. ")
-    plan_for(ordered + "%synth use : pi (1 i : nat) (1 u : a) (1 x : p i). q i.")
+    ordered = (families + "a : type\nf : a -o (pi (1 n : nat). p n -o q n)\n"
+               "g : pi (1 n : nat). p n -o a -o q n\n")
+    plan_for(ordered + "%synth use : pi (1 i : nat) (1 u : a) (1 x : p i). q i")
     graph, first, _ = prove("telescope", "i u x => f u i x")
     other = boundary("i u x => g i x u")
     first = first.read_text().split()
     assert first[:3] != other[:3] and first[3:] == other[3:]
     reject_graph(swap_arguments(graph, 0, 1))
-    plan_for(ordered + "%synth use : a -o p 3 -o q 3.")
+    plan_for(ordered + "%synth use : a -o p 3 -o q 3")
     encode("u x => f u 3 x")
 
     # Two live indices with an independent natural between them.
     # Changing just the second live argument keeps the natural count
     # but invalidates its uses in the final premise and result.
-    plan_for("p : nat -> type. q : nat -> nat -> type. "
-             "f : pi (1 i : nat). p i -o nat -o (pi (1 j : nat). p j -o q i j). "
+    plan_for("p : nat -> type\nq : nat -> nat -> type\n"
+             "f : pi (1 i : nat). p i -o nat -o (pi (1 j : nat). p j -o q i j)\n"
              "%synth use : pi (1 n : nat) (0 z : nat) (1 x : p n) "
-             "(1 m : nat) (1 y : p m) (1 k : nat). q n m.")
+             "(1 m : nat) (1 y : p m) (1 k : nat). q n m")
     graph, _ = encode("n z x m y k => f n x k m y")
     reject_graph(swap_arguments(graph, 2, 3))
 
     # Type substitution creates a new independent nat binder. It
     # must not displace the later source slots for i and j.
-    mixed_order = ("a : type. b : type. p : nat -> type. out : type -> nat -> nat -> type. "
-                   "make : b -o nat. f : a -o (pi (0 t : type). t -o "
-                   "(pi (0 i : nat). p i -o (pi (1 j : nat). p j -o out t i j))). ")
+    mixed_order = ("a : type\nb : type\np : nat -> type\nout : type -> nat -> nat -> type\n"
+                   "make : b -o nat\nf : a -o (pi (0 t : type). t -o "
+                   "(pi (0 i : nat). p i -o (pi (1 j : nat). p j -o out t i j)))\n")
     plan_for(mixed_order + "%synth use : pi (1 n m : nat) (0 i : nat) "
-             "(1 u : a) (1 x : p i) (1 y : p m). out nat i m.")
+             "(1 u : a) (1 x : p i) (1 y : p m). out nat i m")
     graph, _ = encode("n m i u x y => f u nat n i x m y")
     reject_graph(swap_arguments(graph, 2, 5))
 
@@ -2168,19 +2185,19 @@ with tempfile.TemporaryDirectory() as tmp:
     # operands have type nat. An alternative erased expression may
     # convert to 3 but is absent from the selected telescope.
     plan_for(mixed_order + "%synth use : pi (1 m : nat) (1 u : a) (1 v : b) "
-             "(1 x : p 3) (1 y : p m). out nat 3 m.")
+             "(1 x : p 3) (1 y : p m). out nat 3 m")
     encode("m u v x y => f u nat (make v) 3 x m y")
     compile_term("m u v x y => f u nat (make v) (add 1 2) x m y")
     run(lean, "--spine-values", dag, source, reject=True)
 
     # A reservation also crosses a lambda in a different operand.
-    plan_for(families + "a : type. make : a -o nat. "
-             "f : (a -o nat) -o (pi (1 n : nat). p n -o q n). "
-             "%synth use : pi (1 i : nat) (1 x : p i). q i.")
+    plan_for(families + "a : type\nmake : a -o nat\n"
+             "f : (a -o nat) -o (pi (1 n : nat). p n -o q n)\n"
+             "%synth use : pi (1 i : nat) (1 x : p i). q i")
     encode("i x => f (a => make a) i x")
 
     # A closed constant does not discharge the linear input.
-    identity = families + "f : p 3. %synth use : pi (1 x : p 3). p 3."
+    identity = families + "f : p 3\n%synth use : pi (1 x : p 3). p 3"
     source.write_text(identity.replace("1 x", "w x"))
     unused = compile_term("x => f")
     plan_for(identity)
@@ -2188,8 +2205,8 @@ with tempfile.TemporaryDirectory() as tmp:
     reject_graph(unused.replace("pi w ", "pi 1 "))
     # Either slot may use a constant. Only the original address is
     # permuted, even when a declaration can instantiate at that type.
-    plan_for(families + "f : p 3. g : {0 n : nat} -> p n. "
-             "k : p 3 -o p 3 -o q 3. %synth use : p 3 -o q 3.")
+    plan_for(families + "f : p 3\ng : {0 n : nat} -> p n\n"
+             "k : p 3 -o p 3 -o q 3\n%synth use : p 3 -o q 3")
     ports = record("a", (1,), compact=True).split()[1:]
     seen = set()
     for c in ("f", "g"):
@@ -2202,13 +2219,13 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # The same natural slot can take a direct variable or a global
     # value. They have distinct application forms in the event graph.
-    plan_for(families + "zero : nat. f : nat -o nat -o p 0. %synth use : nat -o p 0.")
+    plan_for(families + "zero : nat\nf : nat -o nat -o p 0\n%synth use : nat -o p 0")
     assert boundary("i => f i zero") != boundary("i => f zero i")
 
     # Count vectors distinguish two one-input arguments of different
     # types. All four partitions recover the original lexical inputs.
-    plan_for(families + "a : p 1. b : p 2. f : p 1 -o p 2 -o q 1. "
-             "k : q 1 -o q 1 -o q 2. %synth use : p 1 -o p 2 -o q 2.")
+    plan_for(families + "a : p 1\nb : p 2\nf : p 1 -o p 2 -o q 1\n"
+             "k : q 1 -o q 1 -o q 2\n%synth use : p 1 -o p 2 -o q 2")
     seen = {tuple(boundary(f"x y => k (f {i} {j}) (f {u} {v})"))
             for i, u in permutations("ax") for j, v in permutations("by")}
     assert len(seen) == 4
@@ -2216,9 +2233,9 @@ with tempfile.TemporaryDirectory() as tmp:
     # The additive premise can share one capture or both, despite
     # having different numbers of slots in each arm. Another input
     # of exactly the same type cannot stand in for a shared capture.
-    partial = (families + "c : p 3. f : p 3 -o p 3 -o q 1. "
-               "g : p 3 -o p 3 -o p 3 -o q 2. k : (q 1 & q 2) -o p 3 -o q 3. "
-               "%synth use : pi (1 x y : p 3). q 3.")
+    partial = (families + "c : p 3\nf : p 3 -o p 3 -o q 1\n"
+               "g : p 3 -o p 3 -o p 3 -o q 2\nk : (q 1 & q 2) -o p 3 -o q 3\n"
+               "%synth use : pi (1 x y : p 3). q 3")
     one = "x y => k <f c x, g x c c> y"
     source.write_text(partial.replace("1 x y", "w x y"))
     good = compile_term(one)
@@ -2235,14 +2252,14 @@ with tempfile.TemporaryDirectory() as tmp:
     labels = [f"p {i}" for i in range(n)]
     constants = [f"c{i}" for i in range(n)]
     locals_ = [f"x{i}" for i in range(n)]
-    declarations = "".join(f"{c} : {a}. " for c, a in zip(constants, labels))
+    declarations = "".join(f"{c} : {a}\n" for c, a in zip(constants, labels))
 
     def interleaved(domains):
         supply = " -o ".join([*labels, "q 0"])
         forward = " -o ".join([*domains, *domains, "q 0"])
         reverse = " -o ".join([*reversed(domains), *domains, "q 0"])
-        return (families + declarations + f"k : {forward}. j : {reverse}. "
-                f"%synth use : {supply}.")
+        return (families + declarations + f"k : {forward}\nj : {reverse}\n"
+                f"%synth use : {supply}")
 
     plan_for(interleaved(labels))
     names = " ".join(locals_)
@@ -2254,9 +2271,9 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # A repeated type has one choice of positions plus a real
     # address permutation. Duplicate constants have no linear ranks.
-    head = "k : " + "p 0 -o " * 64 + "q 0. "
-    plan_for(families + "a : p 0. b : p 0. " + head + "%synth use : "
-             + "p 0 -o " * n + "q 0.")
+    head = "k : " + "p 0 -o " * 64 + "q 0\n"
+    plan_for(families + "a : p 0\nb : p 0\n" + head + "%synth use : "
+             + "p 0 -o " * n + "q 0")
     vals = boundary(f"{' '.join(locals_)} => k " + "b " * n + " ".join(locals_))
     assert sum(map(int, vals[1:3])) + 1 == comb(64, n) * 2**n
     assert len(vals) == 3 + 2*n
@@ -2269,14 +2286,14 @@ with tempfile.TemporaryDirectory() as tmp:
     # Other declarations cannot force an impossible grade or count
     # on the valid choice. Each bad declaration also fails on its own.
     for clause, arg in [
-        ("f : p 3 -o p 4 -o q 3. g : p 4 -o p 4 -o q 3. "
-         "%synth use : p 3 -o p 4 -o q 3.", "x y => f x y"),
-        ("f : (p 3 -o p 4) -o q 3. g : (p 3 -> p 4) -o q 3. "
-         "%synth use : (p 3 -o p 4) -o q 3.", "x => f x"),
+        ("f : p 3 -o p 4 -o q 3\ng : p 4 -o p 4 -o q 3\n"
+         "%synth use : p 3 -o p 4 -o q 3", "x y => f x y"),
+        ("f : (p 3 -o p 4) -o q 3\ng : (p 3 -> p 4) -o q 3\n"
+         "%synth use : (p 3 -o p 4) -o q 3", "x => f x"),
     ]:
         plan_for(families + clause)
         encode(arg)
-        source.write_text(families + clause.split(". ", 1)[1])
+        source.write_text(families + clause.split("\n", 1)[1])
         run(lean, "--spine-plan", source, reject=True)
 
     # Matching result types are insufficient. Multiplicities and
@@ -2284,11 +2301,11 @@ with tempfile.TemporaryDirectory() as tmp:
     # Four demands for three inputs must fail before a carry can make
     # 1 + 1 + 1 + 4 look like 1 + 2 + 4.
     for clause in [
-        "k : pi (0 n : nat). p n -o q n. %synth use : p 4 -o q 3.",
-        "k : pi (0 n : nat). p n -> q n. %synth use : p 3 -o q 3.",
-        "k : pi (0 n : nat). q (add n 1) -o q n. %synth use : q 0.",
-        "k : pi (0 n : nat). p n -o p n -o p n -o p n -o q n. "
-        "%synth use : p 3 -o p 3 -o p 3 -o q 3.",
+        "k : pi (0 n : nat). p n -o q n\n%synth use : p 4 -o q 3",
+        "k : pi (0 n : nat). p n -> q n\n%synth use : p 3 -o q 3",
+        "k : pi (0 n : nat). q (add n 1) -o q n\n%synth use : q 0",
+        "k : pi (0 n : nat). p n -o p n -o p n -o p n -o q n\n"
+        "%synth use : p 3 -o p 3 -o p 3 -o q 3",
     ]:
         source.write_text(families + clause)
         run(lean, "--spine-plan", source, reject=True)
@@ -2297,9 +2314,9 @@ with tempfile.TemporaryDirectory() as tmp:
     # finish operation and a packing operation in that order. The dense
     # ordinals skip unrelated declarations and preserve erased arguments.
     route = Path(__file__).resolve().parents[1] / "examples" / "route.no"
-    extra = ("collect : {0 a : type} -> {0 n : nat} -> vec n a -o vec n a -o chunk n a.\n"
-             "seal : pi (0 a : type) (0 n : nat). vec n a -o chunk n a -o out n a.\n"
-             "glue : pi (0 n : nat) (0 a : type). vec n a -o vec n a -o chunk n a.\n")
+    extra = ("collect : {0 a : type} -> {0 n : nat} -> vec n a -o vec n a -o chunk n a\n"
+             "seal : pi (0 a : type) (0 n : nat). vec n a -o chunk n a -o out n a\n"
+             "glue : pi (0 n : nat) (0 a : type). vec n a -o vec n a -o chunk n a\n")
     plan_for(route.read_text().replace("%synth", extra + "%synth"))
     body = "n a x y z => <seal a n z (collect x y), finish (glue n a z y) x>"
     _, short, _ = prove("choices", body, "route")

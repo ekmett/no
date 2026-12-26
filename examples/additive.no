@@ -1,7 +1,7 @@
 # Both alternatives consume x, each through a different operation.
-alpha : type.
-beta : type.
-gamma : type.
-f : alpha -o beta.
-g : alpha -o gamma.
-%synth offer : alpha -o beta & gamma.
+alpha : type
+beta : type
+gamma : type
+f : alpha -o beta
+g : alpha -o gamma
+%synth offer : alpha -o beta & gamma

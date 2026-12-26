@@ -266,7 +266,7 @@ theorem source_at {source all d s rs i} (parsed : Application.parse source all =
 #guard Id.run do
   let read := fun shift extra => SignedText.parse (
     "p : int -> int -> int -> type = x y h => not (lt x 0) & lt x 5 & " ++
-    s!"not (ne y ({shift} x 1)) & {extra}. %query p _ _ _.")
+    s!"not (ne y ({shift} x 1)) & {extra}\n%query p _ _ _")
   let some left := read "sub" "not (ne h (int_add x x))" | return false
   let some right := read "int_add" "not (ne h (sub 7 x))" | return false
   let some hole := read "sub" "not (ne h 0) & ne (int_mul (sub x 2) (sub x 2)) 0" | return false
@@ -290,8 +290,8 @@ theorem source_at {source all d s rs i} (parsed : Application.parse source all =
 #guard Id.run do
   let h : Nat := 2^240
   let some d := Application.parse (
-    s!"p : int -> int -> type = x y => lt -{h+1} x & lt x {h+1}. " ++
-    "%query p (int_add X 1) (sub 7 X).") | return false
+    s!"p : int -> int -> type = x y => lt -{h+1} x & lt x {h+1}\n" ++
+    "%query p (int_add X 1) (sub 7 X)") | return false
   let some (s,.direct rs) := analyze 1 [application d] | return false
   unless s.candidates.size == 2*h+1 do return false
   for i in [0,h,2*h] do

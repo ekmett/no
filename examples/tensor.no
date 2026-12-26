@@ -1,40 +1,40 @@
 # Synthesize the exchange map without using the polymorphic helper.
-alpha : type.
-beta : type.
-%synth exchange : not (alpha -o not beta) -o not (beta -o not alpha).
+alpha : type
+beta : type
+%synth exchange : not (alpha -o not beta) -o not (beta -o not alpha)
 
 # The negative of an arrow into a refutation contains both inputs.
-tensor_type : type -> type -> type = a b => not (a -o not b).
+tensor_type : type -> type -> type = a b => not (a -o not b)
 tensor : {0 a b : type} -> a -o b -o tensor_type a b =
-  a b x y => counter x y.
+  a b x y => counter x y
 
 swap : {0 a b : type} -> tensor_type a b -o tensor_type b a =
-  a b p => unpack p (x y => tensor y x).
-fold : tensor_type nat nat -o nat = p => unpack p add.
-%norm fold (swap (tensor 20 22)) : nat.
+  a b p => unpack p (x y => tensor y x)
+fold : tensor_type nat nat -o nat = p => unpack p add
+%norm fold (swap (tensor 20 22)) : nat
 
 # The evidence passed to the handler refers to the actual witness.
-small = pi (w n : nat). lt n 10.
-%find bad through 12 : not small.
-observe : pi (w n : nat). not (lt n 10) -o nat.
-report : not small -o nat = proof => unpack proof observe.
-%norm report bad : nat.
+small = pi (w n : nat). lt n 10
+%find bad through 12 : not small
+observe : pi (w n : nat). not (lt n 10) -o nat
+report : not small -o nat = proof => unpack proof observe
+%norm report bad : nat
 
 # Pull the dependent family back along the same map that moves the
 # witness. The second field already refutes the required instance.
-%use foundation.
+%use foundation
 reindexOne : pi (0 b : nat -> type) (1 f : nat -o nat).
   not (pi (1 i : nat). b (f i)) -o not (pi (1 i : nat). b i) =
-  b f p => unpack p (x n => counter (f x) n).
+  b f p => unpack p (x n => counter (f x) n)
 reindexZero : pi (0 b : nat -> type) (0 f : nat -> nat).
   not (pi (0 i : nat). b (f i)) -o not (pi (0 i : nat). b i) =
-  b f p => unpack p (x n => counter (f x) n).
+  b f p => unpack p (x n => counter (f x) n)
 
 cutOne : pi (0 b : nat -> type) (0 f : nat -o nat)
   (0 t : pi (1 i : nat). b i) (0 x : nat) (0 n : not (b (f x))).
   eq void (cut t (reindexOne b f (counter x n))) (cut (t (f x)) n) =
-  b f t x n => refl void (cut (t (f x)) n).
+  b f t x n => refl void (cut (t (f x)) n)
 cutZero : pi (0 b : nat -> type) (0 f : nat -> nat)
   (0 t : pi (0 i : nat). b i) (0 x : nat) (0 n : not (b (f x))).
   eq void (cut t (reindexZero b f (counter x n))) (cut (t (f x)) n) =
-  b f t x n => refl void (cut (t (f x)) n).
+  b f t x n => refl void (cut (t (f x)) n)

@@ -2,6 +2,6 @@
 triple : nat -> nat -> nat -> type = a b c =>
   not (lt a 1) & not (lt 24 a) &
   not (lt b 1) & not (lt 24 b) &
-  lt a b & not (ne (add (mul a a) (mul b b)) (mul c c)).
+  lt a b & not (ne (add (mul a a) (mul b b)) (mul c c))
 
-%query triple _ _ 25.
+%query triple _ _ 25

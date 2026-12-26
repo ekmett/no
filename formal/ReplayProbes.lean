@@ -243,7 +243,7 @@ theorem from_roots {f : Forest} {s limit}
 -- already at their maximum, then compare the joined replay to all rows.
 #guard Id.run do
   let some d := Application.parse ("p : int -> int -> type = a b => " ++
-    "lt -3 a & lt a 12 & lt -4 b & lt b 13. %query p (int_add X 1) (int_add Y 1).")
+    "lt -3 a & lt a 12 & lt -4 b & lt b 13\n%query p (int_add X 1) (int_add Y 1)")
     | return false
   let s : Shape := ⟨[],[],[],[],fun _ _ _ => []⟩
   let some b := AnswerPhases.compile d s | return false

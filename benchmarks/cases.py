@@ -41,15 +41,15 @@ def diagonal_grid():
     rows = [[1 + (4*(r % 4) + r//4 + c) % 16 for c in range(16)] for r in range(16)]
     clues = [[None if r == c else x for c, x in enumerate(row)] for r, row in enumerate(rows)]
     program = (EXAMPLES / "GridLayout.no").read_text() + """
-%use constraints.
-sudoku : grid -> nat -> type.
+%use constraints
+sudoku : grid -> nat -> type
 board : blocks B Rows Blocks -o columns Rows Cols -o
   each {row} Rows (permutation (mul B B)) -o
   each {row} Cols (permutation (mul B B)) -o
   each {row} Blocks (permutation (mul B B)) -o
-  sudoku Rows B.
+  sudoku Rows B
 """
-    query = f"%query sudoku {clues} 4.\n".replace("None", "_")
+    query = f"%query sudoku {clues} 4\n".replace("None", "_")
     return Case(program, query, (f"sudoku {rows} 4",))
 
 
@@ -74,18 +74,18 @@ def hoas_cases():
         for literal in literals:
             term = f"(apply {term} {literal})"
         cases[f"hoas{n}"] = Case(
-            program, f"%query eval {term} _.\n", (f"eval {term} {literals[n % 3]}",),
+            program, f"%query eval {term} _\n", (f"eval {term} {literals[n % 3]}",),
             batch=4 if n <= 2 else 1, twelf=reference,
         )
         if n in (4, 8, 16, 32):
             cases[f"hoasfail{n}"] = Case(
-                program, f"%query eval {term} {literals[0]}.\n", ("no_answer",),
+                program, f"%query eval {term} {literals[0]}\n", ("no_answer",),
                 twelf=reference, control=cases[f"hoas{n}"],
             )
         if n in (8, 16, 32):
             term = f"(apply {identity} {literals[1]})"
             cases[f"hoasid{n}"] = Case(
-                program, f"%query eval {term} _.\n", (f"eval {term} {literals[1]}",),
+                program, f"%query eval {term} _\n", (f"eval {term} {literals[1]}",),
                 twelf=reference,
             )
         rotate = f"(apply twice {rotate})"
@@ -102,7 +102,7 @@ def corpus(extended=False):
     first, second, step = fib.split("\n", 2)
     for name, program, batch in (("fib12", fib, 1024),
                                  ("recursive12", f"{second}\n{first}\n{step}", 1)):
-        cases[name] = Case(program, "%query fib 12 _.\n", ("fib 12 144",), batch)
+        cases[name] = Case(program, "%query fib 12 _\n", ("fib 12 144",), batch)
 
     lists = Path(__file__).with_name("lists.no").read_text()
     reference = Path(__file__).with_name("twelf.elf")
@@ -112,16 +112,16 @@ def corpus(extended=False):
         suffix = "" if n == 8 else str(n)
         app = f"app {sequence(xs)} {sequence(ys)}"
         rev = f"rev {sequence(xs)}"
-        cases["append" + suffix] = Case(lists, f"%query {app} _.\n", (f"{app} {sequence(xs+ys)}",),
+        cases["append" + suffix] = Case(lists, f"%query {app} _\n", (f"{app} {sequence(xs+ys)}",),
                                         twelf=reference)
-        cases["reverse" + suffix] = Case(lists, f"%query {rev} _.\n", (f"{rev} {sequence(ys)}",),
+        cases["reverse" + suffix] = Case(lists, f"%query {rev} _\n", (f"{rev} {sequence(ys)}",),
                                          twelf=reference)
         if n == 8:
             prefix = f"prefix {sequence(xs)} {sequence(xs[:7][::-1])}"
-            cases["backtrack"] = Case(lists, f"%query {prefix} _.\n",
+            cases["backtrack"] = Case(lists, f"%query {prefix} _\n",
                                       (f"{prefix} {sequence(xs[7:])}",), twelf=reference)
         else:
-            cases["revfail32"] = Case(lists, f"%query {rev} {sequence(xs)}.\n", ("no_answer",),
+            cases["revfail32"] = Case(lists, f"%query {rev} {sequence(xs)}\n", ("no_answer",),
                                       twelf=reference)
 
     if extended:
@@ -135,9 +135,9 @@ def corpus(extended=False):
         for _ in range(10_000):
             a, b = b, a + b
         pairs = (EXAMPLES / "recurrence.no").read_text().partition("%query")[0]
-        cases["doubling12"] = Case(pairs, "%query fib 12 _.\n", ("fib 12 144",), 32)
-        cases["doubling10000"] = Case(pairs, "%query fib 10000 _.\n", (f"fib 10000 {a}",))
-        cases["reduced10000"] = Case(pairs, "%query reduced 10000 _.\n",
+        cases["doubling12"] = Case(pairs, "%query fib 12 _\n", ("fib 12 144",), 32)
+        cases["doubling10000"] = Case(pairs, "%query fib 10000 _\n", (f"fib 10000 {a}",))
+        cases["reduced10000"] = Case(pairs, "%query reduced 10000 _\n",
                                      (f"reduced 10000 {a % 7919}",), 2)
         cases["grid16"] = diagonal_grid()
         cases.update(dispatch_cases())
@@ -147,19 +147,19 @@ def corpus(extended=False):
         cases.update(reviewer_cases())
         rev = f"rev {sequence([0, 1, 2, 3] * 16)}"
         answer = sequence([3, 2, 1, 0] * 16)
-        cases["reverse64"] = Case(lists, f"%query {rev} _.\n", (f"{rev} {answer}",),
+        cases["reverse64"] = Case(lists, f"%query {rev} _\n", (f"{rev} {answer}",),
                                   twelf=reference)
 
     numerics = (EXAMPLES / "Numerics.no").read_text()
     nums = list(range(1, 33))
     # Signed bracket elements retain their LF widening in the displayed answer.
     items = ", ".join(f"(of_nat {n})" for n in nums)
-    cases["total32"] = Case(numerics, f"%query total {nums} _.\n",
+    cases["total32"] = Case(numerics, f"%query total {nums} _\n",
                             (f"total [{items}] {sum(nums)}",), 12)
     inverse = (EXAMPLES / "inverse.no").read_text().split("%query")[0]
-    cases["square"] = Case(inverse, "%query square _ 144.\n", ("square 12 144",), 256)
-    cases["nonsquare"] = Case(inverse, "%query square _ 145.\n", ("no_answer",), 1024)
+    cases["square"] = Case(inverse, "%query square _ 144\n", ("square 12 144",), 256)
+    cases["nonsquare"] = Case(inverse, "%query square _ 145\n", ("no_answer",), 1024)
     choices = (EXAMPLES / "choices.no").read_text().split("%query")[0]
-    cases["choices"] = Case(choices, "%query r _ _ _ _.\n",
+    cases["choices"] = Case(choices, "%query r _ _ _ _\n",
                              ("r 1 2 3 4", "r 2 1 3 4", "r 3 1 2 4", "r 3 2 1 4"), 128)
     return cases

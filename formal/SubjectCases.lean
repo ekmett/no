@@ -53,7 +53,10 @@ private def observe (kind text dag : String) : Option String := do
 def main : IO Unit := do
   let chunks := (← (← IO.getStdin).readToEnd).trim.splitOn "\n\n"
   for chunk in chunks do
-    let kind :: src :: graph := chunk.splitOn "\n" | throw (IO.userError "missing subject case")
+    let kind :: lines := chunk.splitOn "\n" | throw (IO.userError "missing subject case")
+    let (source, graph) := lines.span (· != "NO-LF-1")
+    if graph.isEmpty then throw (IO.userError "missing subject graph")
+    let src := String.intercalate "\n" source
     let some result := observe kind src (String.intercalate "\n" graph ++ "\n") |
       throw (IO.userError "invalid subject readback")
     IO.println result

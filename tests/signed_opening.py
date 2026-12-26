@@ -55,8 +55,8 @@ def prepare(folder, name, width, expression, answers):
     folder.mkdir()
     (folder / "width").write_text(width)
     source = folder / "source.no"
-    source.write_text(f"{name} : int -> type = z => not (lt z 0) & ne z 3 & lt z 10.\n"
-                      f"%query {name} ({expression}).\n")
+    source.write_text(f"{name} : int -> type = z => not (lt z 0) & ne z 3 & lt z 10\n"
+                      f"%query {name} ({expression})\n")
     plan = folder / "original.air"
     plan.write_text(run(lean, "--signed-plan", width, source))
     for label, hidden in zip(["left", "right"], answers, strict=True):
@@ -69,7 +69,7 @@ def prepare(folder, name, width, expression, answers):
         full.write_text(run(lean, "--signed-values", width, source, answer))
         claim.write_text(run(lean, "--link-signed", width, source, plan, full))
         assert claim.read_text().splitlines() == [
-            f"%check decide : ({name} 4).", f"%inputs {inputs}."
+            f"%check decide : ({name} 4)", f"%inputs {inputs}"
         ]
         run(check, "--verify-proof", claim, source)
         graph.write_text(run(check, "--compile-proof", claim, source))
@@ -131,7 +131,7 @@ def signed_roots(folder):
         record.write_text(run(lean, "--signed-values", "8", source, graph))
         text = run(lean, "--link-signed", "8", source, plan, record, graph)
         assert text == run(no, "--proof", *options, source)
-        x = int(text.splitlines()[-1].removeprefix("%inputs ").removesuffix("."))
+        x = int(text.splitlines()[-1].removeprefix("%inputs "))
         assert row.endswith(f" positiveDigit {x*x}")
         inputs.append(x)
     assert sorted(inputs) == [-3, -2, -1, 1, 2, 3]
@@ -144,8 +144,8 @@ def late(folder):
     source.write_text(
         "p : int -> int -> int -> type = x y z => "
         "lt (int_mul (int_add x x) (int_add x 2)) 30 & "
-        "not (ne (int_mul 2 x) (int_mul 3 y)) & ne z (-1). "
-        "%query p _ _ (int_add (int_mul 0 (of_nat (2-T))) (int_mul (sub T 1) (sub T 1))).")
+        "not (ne (int_mul 2 x) (int_mul 3 y)) & ne z (-1)\n"
+        "%query p _ _ (int_add (int_mul 0 (of_nat (2-T))) (int_mul (sub T 1) (sub T 1)))")
     plan = folder / "original.air"
     plan.write_text(run(lean, "--signed-plan", "8", source))
     for label, hidden in (("left", 0), ("right", 2)):
@@ -157,8 +157,8 @@ def late(folder):
         compact.write_text(run(proof, "--boundary", plan, full))
         claim = folder / f"{label}.claim"
         claim.write_text(run(lean, "--link-signed", "8", source, plan, compact))
-        assert claim.read_text().splitlines() == ["%check decide : (p 0 0 1).",
-                                                  f"%inputs {hidden}."]
+        assert claim.read_text().splitlines() == ["%check decide : (p 0 0 1)",
+                                                  f"%inputs {hidden}"]
         run(check, "--verify-proof", claim, source)
 
 
@@ -227,8 +227,8 @@ with tempfile.TemporaryDirectory() as work:
     run(lean, "--signed-values", "8", square / "source.no", square / "right.answer", reject=True)
     # Compare signed numeric order with the same projection at two widths.
     shift = directory / "shift.no"
-    shift.write_text("shift : int -> type = z => not (lt z (-50)) & lt z 50.\n"
-                     "%query shift (sub 120 (int_mul X X)).\n")
+    shift.write_text("shift : int -> type = z => not (lt z (-50)) & lt z 50\n"
+                     "%query shift (sub 120 (int_mul X X))\n")
     assert run(lean, "--answer-support", shift).splitlines() == [
         "shift (-49)", "shift (-24)", "shift (-1)", "shift 20", "shift 39"
     ]

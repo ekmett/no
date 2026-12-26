@@ -141,13 +141,13 @@ def prove_answer(folder, source, plan, ring, answer, record, previous=None, muta
         folder / name for name in ("cert", "ground.no", "graph", "values", "full"))
     values.write_text(record)
     evidence = run(lean, "--relation", source, plan, values)
-    assert evidence.strip() == f"%check decide : ({answer})."
+    assert evidence.strip() == f"%check decide : ({answer})"
     cert.write_text(evidence)
     for checker in (lf, no):
         assert "verified 1 LF obligation" in run(checker, "--verify-proof", cert, source)
 
     definition = source.read_text().split("%query ")[0]
-    ground.write_text(definition + f"solved : {answer} = decide.\n")
+    ground.write_text(definition + f"solved : {answer} = decide\n")
     graph.write_text(run(no, "--core", "solved", ground))
     full.write_text(run(lean, "--ring-values", plan, values))
     values.unlink()
@@ -175,7 +175,7 @@ def exercise(source, candidates, wrong):
         assert run(no, "--air-witness", "16", source) in records.values()
 
         # This is true in the relation but answers a different query.
-        cert.write_text(f"%check decide : ({wrong}).\n")
+        cert.write_text(f"%check decide : ({wrong})\n")
         run(lf, "--verify-proof", cert, source, reject=True)
         reconstruct(source, plan, wrong.split(" ", 1)[1], reject=True)
         previous = None
@@ -193,8 +193,8 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, plan, ring = (root / name for name in ("pair.no", "plan", "ring"))
     source.write_text("""pair : nat -> nat -> nat -> type = s t x =>
-  lt s 4 & lt t 4 & lt x 4 & not (ne (add s t) 3).
-%query pair (X+Y) (J+(K*2)) X.
+  lt s 4 & lt t 4 & lt x 4 & not (ne (add s t) 3)
+%query pair (X+Y) (J+(K*2)) X
 """)
     plan.write_text(run(no, "--air", "16", source))
     ring.write_text(run(lean, "--ring-plan", plan))
@@ -206,11 +206,11 @@ with tempfile.TemporaryDirectory() as tmp:
         cert, graph, record, full = (folder / name for name in ("cert", "graph", "record", "full"))
         claim = run(no, "--proof", *mode, source)
         goal, inputs = claim.splitlines()
-        assert goal == "%check decide : (pair 1 2 0)."
+        assert goal == "%check decide : (pair 1 2 0)"
         seen.add(inputs)
         cert.write_text(claim)
         graph.write_text(run(lf, "--compile-proof", cert, source))
-        private = inputs.removeprefix("%inputs ").removesuffix(".")
+        private = inputs.removeprefix("%inputs ")
         record.write_text(run(lean, "--relation-values", source, plan, graph))
         assert record.read_text() == reconstruct(source, plan, "1 2 0 " + private)
         bad = folder / "swapped"
@@ -221,7 +221,7 @@ with tempfile.TemporaryDirectory() as tmp:
         full.write_text(run(lean, "--ring-values", plan, record))
         record.unlink()
         previous = compare_proofs(folder, (graph, source, plan, ring), full, previous, claim.strip())
-    assert seen == {"%inputs 0 1 2 0.", "%inputs 0 1 0 1."}
+    assert seen == {"%inputs 0 1 2 0", "%inputs 0 1 0 1"}
     # A changed guard is true for the same values but names a different body.
     _, boundary = previous
     changed = root / "changed.no"
@@ -238,8 +238,8 @@ with tempfile.TemporaryDirectory() as tmp:
 with tempfile.TemporaryDirectory() as tmp:
     folder = Path(tmp)
     source, plan, record, cert = (folder / name for name in ("q.no", "plan", "answer", "cert"))
-    family = "pair : nat -> nat -> type = a b => not (ne a b). "
-    named = "n : nat = add 2 1. " + family + "%query pair n _."
+    family = "pair : nat -> nat -> type = a b => not (ne a b)\n"
+    named = "n : nat = add 2 1\n" + family + "%query pair n _"
     source.write_text(named)
     plan.write_text(run(no, "--air", "16", source))
     record.write_text(run(no, "--air-witness", "16", source))
@@ -249,7 +249,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "verified 1 LF obligation" in run(lf, "--verify-proof", cert, source)
     source.write_text(named.replace("add 2 1", "4"))
     run(lf, "--verify-proof", cert, source, reject=True)
-    source.write_text(family + "%query pair 3 _.")
+    source.write_text(family + "%query pair 3 _")
     assert run(lean, "--relation", source, plan, record) == cert.read_text()
 
 
@@ -267,7 +267,7 @@ exercise(examples / "pythagoras.no", [
 
 def supplied(folder, bits, expression, query, answer):
     source, plan, ring = (folder / name for name in ("case.no", "plan", "ring"))
-    source.write_text(expression + f"%query {query}.\n")
+    source.write_text(expression + f"%query {query}\n")
     plan.write_text(run(no, "--air", str(bits), source))
     ring.write_text(run(lean, "--ring-plan", plan))
     record = reconstruct(source, plan, answer.split(" ", 1)[1])
@@ -276,7 +276,7 @@ def supplied(folder, bits, expression, query, answer):
 
 # All private values are determined by the plan alone.
 with tempfile.TemporaryDirectory() as tmp:
-    _, boundary = supplied(Path(tmp), 16, "sum : nat -> type = x => not (ne (add 1 2) x).\n",
+    _, boundary = supplied(Path(tmp), 16, "sum : nat -> type = x => not (ne (add 1 2) x)\n",
                            "sum 3", "sum 3")
     assert boundary.read_bytes() == b"$boundary\n"
 
@@ -286,7 +286,7 @@ with tempfile.TemporaryDirectory() as tmp:
     k, x = 2**248, 2**260 + 1
     y = 2 * k * x
     expression = ("wide : nat -> nat -> type = x y => "
-                  f"not (ne (add (mul {k} x) (mul {k} x)) y).\n")
+                  f"not (ne (add (mul {k} x) (mul {k} x)) y)\n")
     link, boundary = supplied(folder, 512, expression, "wide _ _", f"wide {x} {y}")
     _, source, _, ring = link
     line = f"$boundary {x} {y}"
@@ -318,8 +318,8 @@ with tempfile.TemporaryDirectory() as tmp:
 with tempfile.TemporaryDirectory() as tmp:
     source, plan = Path(tmp) / "shared.no", Path(tmp) / "plan"
     definition = ("squares : nat -> nat -> nat -> type = x y n => "
-                  "not (ne (add (mul x x) (mul y y)) n).\n")
-    source.write_text(definition + "%query squares X X 18.\n")
+                  "not (ne (add (mul x x) (mul y y)) n)\n")
+    source.write_text(definition + "%query squares X X 18\n")
     plan.write_text(run(no, "--air", "16", source))
     expected = reconstruct(source, plan, "3 3 18")
     for malformed in ("3 4 18", "4 4 18", "3 3 19", "3 3", "3 3 18 0", "3 3 18\n$values 3 3 18"):
@@ -334,26 +334,26 @@ with tempfile.TemporaryDirectory() as tmp:
     reconstruct(source, plan, "3 3 18", reject=True)
 
     # Anonymous inputs remain independent under the same definition.
-    source.write_text(definition + "%query squares _ _ 25.\n")
+    source.write_text(definition + "%query squares _ _ 25\n")
     plan.write_text(run(no, "--air", "16", source))
     assert reconstruct(source, plan, "3 4 25") != reconstruct(source, plan, "4 3 25")
 
     # An inlined head names an existing result. Sharing its RHS with a
     # previous local calculation must preserve the constraint on that result.
-    rules = ("%rule step : X + 1 = Y -> next X Y. "
-             "%rule out : given X (X + 1). "
-             "%rule pair : next X Y -> given X Z -> both X Y Z.\n")
+    rules = ("%rule step : X + 1 = Y -> next X Y\n"
+             "%rule out : given X (X + 1)\n"
+             "%rule pair : next X Y -> given X Z -> both X Y Z\n")
     values = Path(tmp) / "values"
-    source.write_text(rules + "%query both 3 _ 4.\n")
+    source.write_text(rules + "%query both 3 _ 4\n")
     plan.write_text(run(no, "--air", "16", source))
     values.write_text(run(no, "--air-witness", "16", source))
     run(replay, plan, values)
-    source.write_text(rules + "%query both 3 _ 5.\n")
+    source.write_text(rules + "%query both 3 _ 5\n")
     plan.write_text(run(no, "--air", "16", source))
     run(replay, plan, values, reject=True)
 
     # Only the intermediate exceeds the plan width.
-    source.write_text("pos : nat -> type = x => lt 0 (mul x x). %query pos _.\n")
+    source.write_text("pos : nat -> type = x => lt 0 (mul x x)\n%query pos _\n")
     plan.write_text(run(no, "--air", "16", source))
     reconstruct(source, plan, "255")
     reconstruct(source, plan, "256", reject=True)

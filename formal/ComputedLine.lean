@@ -214,8 +214,8 @@ theorem published {d p extra c limit r ts} (built : compile (plan d) = some p)
 -- inputs stay positive. The earlier sign-only test misses exhaustion.
 #guard Id.run do
   let some d := Application.parse ("p : int -> int -> type = a b => " ++
-    "lt -99 a & lt a 253 & not (ne (int_add a b) 203). " ++
-    "%query p (int_add X 1) (int_add Y 1).") | return false
+    "lt -99 a & lt a 253 & not (ne (int_add a b) 203)\n" ++
+    "%query p (int_add X 1) (int_add Y 1)") | return false
   let some p := compile (plan d) | return false
   let c : SignEnvelope.Checker := ⟨2,fun _ => true,fun src row =>
     some (AnswerSupport.select src.mask row,(digits d row.toArray).sum)⟩

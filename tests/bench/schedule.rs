@@ -170,7 +170,7 @@ fn resources(input: &mut String) -> Result<(), String> {
     for (status, change) in [
         (
             "uncovered",
-            source.replace("mirLeaf : {0 x : coin} -> mirror (leaf x) (leaf x).", ""),
+            source.replace("mirLeaf : {0 x : coin} -> mirror (leaf x) (leaf x)", ""),
         ),
         (
             "local-tree",
@@ -180,7 +180,7 @@ fn resources(input: &mut String) -> Result<(), String> {
             "overlap",
             source.replace(
                 "mirTag :",
-                "alternative : {0 x : coin} -> mirror (leaf x) (tag {x} x).\nmirTag :",
+                "alternative : {0 x : coin} -> mirror (leaf x) (tag {x} x)\nmirTag :",
             ),
         ),
     ] {
@@ -251,16 +251,16 @@ fn checked_schedules() -> Result<(), String> {
             explicit,
             across,
             ("pulse y p t -> echo", "pulse x p t -> echo"),
-            ("echo stop green red.", "echo stop green blue."),
+            ("echo stop green red", "echo stop green blue"),
             ("echoGreen", "echoMint"),
-            ("lamp : depth -> type.", "lamp : depth -o type."),
+            ("lamp : depth -> type", "lamp : depth -o type"),
         ],
     )?;
 
     // Swapping two overlapping clauses preserves both types. It changes
     // which answer the interpreter is obliged to choose first.
-    let early = "echoFast : echo stop red red.";
-    let usual = "echoRed : echo stop red blue.";
+    let early = "echoFast : echo stop red red";
+    let usual = "echoRed : echo stop red blue";
     let extended = source.replace(usual, &format!("{early}\n{usual}"));
     variants(
         &mut input,
@@ -281,9 +281,9 @@ fn checked_schedules() -> Result<(), String> {
         zip,
         "zip",
         &[
-            ("red : color.\nblue : color.", "blue : color.\nred : color."),
-            ("leaf : color -> tree tip.", "leaf : color -o tree tip."),
-            ("%terminates X (zip X _ _).", "%terminates Y (zip _ Y _)."),
+            ("red : color\nblue : color", "blue : color\nred : color"),
+            ("leaf : color -> tree tip", "leaf : color -o tree tip"),
+            ("%terminates X (zip X _ _)", "%terminates Y (zip _ Y _)"),
         ],
     )?;
     // Changing just one constructor field's visibility keeps all application
@@ -303,59 +303,61 @@ fn checked_schedules() -> Result<(), String> {
     // The same witness uses neither pulseRed nor pulseGreen. Their
     // declaration order is visible only in the whole frozen source.
     let swapped = source.replace(
-        "pulseRed : pulse red stop green.\npulseGreen : pulse green stop blue.",
-        "pulseGreen : pulse green stop blue.\npulseRed : pulse red stop green.",
+        "pulseRed : pulse red stop green\npulseGreen : pulse green stop blue",
+        "pulseGreen : pulse green stop blue\npulseRed : pulse red stop green",
     );
     let gap = source.replace(across.0, across.1);
     let named = source.replace(explicit.0, explicit.1);
-    let same = source.replace(usual, &format!("{usual}\nechoLater : echo stop red blue."));
+    let same = source.replace(usual, &format!("{usual}\nechoLater : echo stop red blue"));
     // This source permits the same concrete result via a wildcard.
     // Its compiled graph differs only in the original query annotation.
     let loose = source.replace("(cover (cover green))", "(cover (cover _))");
     // The first call preserves a constructed prefix across switched
     // family columns. The second decreases earlier and grows its suffix.
     // The last clause is checked after the order is installed.
-    let mutual = "
-        n : type.
-        z : n.
-        s : n -> n.
-        bit : type.
-        yes : bit.
-        no : bit.
-        rel : n -> n -> bit -> type.
-        turn : n -> n -> bit -> type.
-        %mode rel +X +Y -B.
-        %mode turn +Y +X -B.
-        zero : {0 x : n} -> rel z x yes.
-        outer : {0 i : n} -> {0 b : bit} -> turn (s z) i b -> rel (s i) z b.
-        inner : {0 i j : n} -> {0 b : bit} -> turn j (s i) b -> rel (s i) (s j) b.
-        reset : {0 x : n} -> turn x z yes.
-        next : {0 i : n} -> {0 b : bit} -> rel i (s z) b -> turn z (s i) b.
-        %terminates {X Y} (rel X Y _) (turn Y X _).
-        later : {0 i j : n} -> {0 b : bit} -> rel (s i) j b -> turn (s j) (s i) b.
-        %worlds () (rel _ _ _) (turn _ _ _).
-        %freeze n bit rel turn.
-        %query rel (s z) (s z) yes.";
+    let mutual = "\nn : type\n\
+        z : n\n\
+        s : n -> n\n\
+        bit : type\n\
+        yes : bit\n\
+        no : bit\n\
+        rel : n -> n -> bit -> type\n\
+        turn : n -> n -> bit -> type\n\
+        %mode rel +X +Y -B\n\
+        %mode turn +Y +X -B\n\
+        zero : {0 x : n} -> rel z x yes\n\
+        outer : {0 i : n} -> {0 b : bit} -> turn (s z) i b -> rel (s i) z b\n\
+        inner : {0 i j : n} -> {0 b : bit} -> turn j (s i) b -> rel (s i) (s j) b\n\
+        reset : {0 x : n} -> turn x z yes\n\
+        next : {0 i : n} -> {0 b : bit} -> rel i (s z) b -> turn z (s i) b\n\
+        %terminates {X Y} (rel X Y _) (turn Y X _)\n\
+        later : {0 i j : n} -> {0 b : bit} -> rel (s i) j b -> turn (s j) (s i) b\n\
+        %worlds () (rel _ _ _) (turn _ _ _)\n\
+        %freeze n bit rel turn\n\
+        %query rel (s z) (s z) yes";
     // Removing a base case leaves all comparisons intact but breaks coverage.
     let missing = observed(
-        &mutual.replace("zero : {0 x : n} -> rel z x yes.", ""),
+        &mutual.replace("zero : {0 x : n} -> rel z x yes", ""),
         "rel",
     )?;
     write!(input, "partial\n{}\n{}\n", missing.frozen, missing.plan).unwrap();
 
     // Two different application paths reach the very same parameter.
-    let repeated = "
-        tree : type. tip : tree. node : tree -> tree -> tree.
-        bit : type. yes : bit. no : bit.
-        probe : tree -> bit -> type.
-        %mode probe +X -B.
-        base : probe tip yes.
-        twice : {0 x : tree} -> {0 b : bit} -> probe x b -> probe (node x x) b.
-        other : {0 x y : tree} -> probe (node x y) no.
-        %terminates X (probe X _).
-        %worlds () (probe _ _).
-        %freeze tree bit probe.
-        %query probe (node tip tip) yes.";
+    let repeated = "\ntree : type\n\
+        tip : tree\n\
+        node : tree -> tree -> tree\n\
+        bit : type\n\
+        yes : bit\n\
+        no : bit\n\
+        probe : tree -> bit -> type\n\
+        %mode probe +X -B\n\
+        base : probe tip yes\n\
+        twice : {0 x : tree} -> {0 b : bit} -> probe x b -> probe (node x x) b\n\
+        other : {0 x y : tree} -> probe (node x y) no\n\
+        %terminates X (probe X _)\n\
+        %worlds () (probe _ _)\n\
+        %freeze tree bit probe\n\
+        %query probe (node tip tip) yes";
     let sources = [
         (source, "echo"),
         (&swapped, "echo"),
@@ -448,11 +450,10 @@ fn checked_schedules() -> Result<(), String> {
 
 fn swap() -> String {
     include_str!("../../examples/typed-mirror.no").to_owned()
-        + "
-        %synth swap : pi (0 x : tm) (1 d : of x base)
-          (0 y : tm) (1 e : of y (arr base base))
-          (1 k : mirror (node (leaf d) (leaf e)) (node (leaf e) (leaf d)) -> tree -o tree).
-          tree."
+        + "\n%synth swap : pi (0 x : tm) (1 d : of x base)
+              (0 y : tm) (1 e : of y (arr base base))
+              (1 k : mirror (node (leaf d) (leaf e)) (node (leaf e) (leaf d)) -> tree -o tree).
+              tree"
 }
 
 fn overlap(reversed: bool) -> String {
@@ -483,7 +484,7 @@ fn continuations(input: &mut String, open: &str, assignment: &str) -> Result<(),
             Ok(())
         };
     let tag = include_str!("../../examples/linked-continuation.no");
-    let mark = "take = c k => k (make {c}) (mark c).";
+    let mark = "take = c k => k (make {c}) (mark c)";
     case("open", tag, "tag", "take", mark)?;
     case(
         "crossed",
@@ -493,22 +494,21 @@ fn continuations(input: &mut String, open: &str, assignment: &str) -> Result<(),
         &mark.replace("mark c", "other c"),
     )?;
     let closed = tag.split_once("%synth").unwrap().0.to_owned()
-        + "
-        %synth use : pi (1 k : tag (wrap coin) (mark coin) ->
-          valid (wrap coin) -o valid (wrap coin)). valid (wrap coin).";
+        + "\n%synth use : pi (1 k : tag (wrap coin) (mark coin) ->
+              valid (wrap coin) -o valid (wrap coin)). valid (wrap coin)";
     case(
         "open",
         &closed,
         "tag",
         "use",
-        "use = k => k (make {coin}) (mark coin).",
+        "use = k => k (make {coin}) (mark coin)",
     )?;
 
     // The supplied proof can use another eligible clause. A proof of
     // the application is enough here, regardless of search priority.
     let late = tag.replace(
         "%block owns",
-        "also : {0 t : token} -> tag (wrap t) (mark t).\n%block owns",
+        "also : {0 t : token} -> tag (wrap t) (mark t)\n%block owns",
     );
     case("later", &late, "tag", "take", &mark.replace("make", "also"))?;
     case("open", open, "mirror", "swap", assignment)?;
@@ -528,9 +528,9 @@ fn continuations(input: &mut String, open: &str, assignment: &str) -> Result<(),
 
     let source = swap();
     let proof = "swap = x d y e k =>
-        k (mirNode {(leaf d)} {(leaf e)} {(leaf d)} {(leaf e)}
-           (mirLeaf {x} {base} {d}) (mirLeaf {y} {arr base base} {e}))
-          (node (leaf e) (leaf d)).";
+          k (mirNode {(leaf d)} {(leaf e)} {(leaf d)} {(leaf e)}
+          (mirLeaf {x} {base} {d}) (mirLeaf {y} {arr base base} {e}))
+          (node (leaf e) (leaf d))";
     case("open", &source, "mirror", "swap", proof)?;
     let crossed = proof.replace("node (leaf e) (leaf d)", "node (leaf d) (leaf e)");
     case("crossed", &source, "mirror", "swap", &crossed)?;
@@ -609,12 +609,12 @@ fn contexts(input: &mut String) -> Result<(), String> {
         .split_once("%synth typed")
         .unwrap();
     let before = before
-        .replace("%worlds (bind) (of _ _).", "")
-        .replace("%covers pres +E +D -Result.", "");
+        .replace("%worlds (bind) (of _ _)", "")
+        .replace("%covers pres +E +D -Result", "");
     let prefix = |block: &str| {
         before.replace(
             "%worlds () (eval",
-            &format!("%block route : some {{A : tp}} block {block}.\n%worlds (bind | route) (of _ _) (eval"),
+            &format!("%block route : some {{A : tp}} block {block}\n%worlds (bind | route) (of _ _) (eval"),
         )
     };
     let mut case = |tag: &str, source: &str, proof: &str| -> Result<String, String> {
@@ -630,15 +630,14 @@ fn contexts(input: &mut String) -> Result<(), String> {
         Ok(plan)
     };
     let local = prefix("{0 x : tm} {1 d : of x A} {w e : eval x x} {w h : pres e d d}")
-        + "
-        proofId : of id (arr base base) = ofLam (x dx => dx).
-        %synth under : pi (0 x : tm) (1 d : of x base) (w e : eval x x) (w h : pres e d d)
-          (1 k : pres (evApp (evLam {(z => z)}) e e) (ofApp proofId d) d -> of x base -o of x base).
-          of x base.";
+        + "\nproofId : of id (arr base base) = ofLam (x dx => dx)\n\
+            %synth under : pi (0 x : tm) (1 d : of x base) (w e : eval x x) (w h : pres e d d)
+              (1 k : pres (evApp (evLam {(z => z)}) e e) (ofApp proofId d) d -> of x base -o of x base).
+              of x base";
     let proof = "under = x d e h k =>
-        k (presApp {id} {x} {x} {x} {(z => z)} {base} {base}
-            {evLam {(z => z)}} {e} {e} {proofId} {d} {(z dz => dz)} {d} {d}
-            (presLam {(z => z)} {base} {base} {(z dz => dz)}) h h) d.";
+          k (presApp {id} {x} {x} {x} {(z => z)} {base} {base}
+          {evLam {(z => z)}} {e} {e} {proofId} {d} {(z dz => dz)} {d} {d}
+          (presLam {(z => z)} {base} {base} {(z dz => dz)}) h h) d";
     let expected = case("value", &local, proof)?;
     for change in [
         local.replace("(1 d : of x base)", "(w d : of x base)"),
@@ -666,14 +665,13 @@ fn contexts(input: &mut String) -> Result<(), String> {
     // argument. In skip the first d is erased and the second live.
     let wrappers = local.replace(
         "%synth under",
-        "
-        through : pi (0 x : tm) (0 a : tp). of x a -o of x a = x a t => t.
-        reuse : pi (0 x : tm) (0 a : tp). of x a -> of x a = x a t => t.
-        skip : pi (0 x : tm) (0 a : tp) (0 z : of x a). of x a -o of x a = x a z t => t.
-        hidden : tp = base.
+        "\nthrough : pi (0 x : tm) (0 a : tp). of x a -o of x a = x a t => t\n\
+        reuse : pi (0 x : tm) (0 a : tp). of x a -> of x a = x a t => t\n\
+        skip : pi (0 x : tm) (0 a : tp) (0 z : of x a). of x a -o of x a = x a z t => t\n\
+        hidden : tp = base\n\
         %synth under",
     );
-    let pass = |term: &str| proof.replace("h h) d.", &format!("h h) {term}."));
+    let pass = |term: &str| proof.replace("h h) d", &format!("h h) {term}"));
     assert_eq!(
         case("convert", &wrappers, &pass("(through x base d)"))?,
         expected
@@ -692,10 +690,9 @@ fn contexts(input: &mut String) -> Result<(), String> {
     let sibling = local
         .replace(
             "%worlds (bind | route)",
-            "
-        %block sibling : some {T : tp} block {0 u : tm} {w v : of u T}
-          {w se : eval u u} {w sh : pres se v v}.
-        %worlds (bind | route | sibling)",
+            "\n%block sibling : some {T : tp} block {0 u : tm} {w v : of u T}
+              {w se : eval u u} {w sh : pres se v v}\n\
+            %worlds (bind | route | sibling)",
         )
         .replace(
             "(w h : pres e d d)",
@@ -721,7 +718,7 @@ fn contexts(input: &mut String) -> Result<(), String> {
             "{e} {e} {proofId} {d} {(z dz => dz)} {d} {d}",
             "{ey} {ey} {proofId} {dy} {(z dz => dz)} {dy} {dy}",
         )
-        .replace("h h) d.", "hy hy) d.");
+        .replace("h h) d", "hy hy) d");
     case("crossed", &other, &switched)?;
 
     // Same source, subject, result type and erased evidence. The hidden
@@ -731,7 +728,7 @@ fn contexts(input: &mut String) -> Result<(), String> {
         .unwrap()
         .0
         .replace("%worlds () (eval", "%worlds (bind) (eval")
-        .replace("%covers pres +E +D -Result.", "");
+        .replace("%covers pres +E +D -Result", "");
     let f = "(z => app (lam (f => x)) (lam (u => u)))";
     let via = |a: &str| {
         format!(
@@ -743,14 +740,14 @@ fn contexts(input: &mut String) -> Result<(), String> {
     let typing = |d: &str| format!("(ofLam {{base}} {{{f}}} {{base}} {d})");
     let claim = typing(&body);
     let nested = format!(
-        "{ordinary}
+        "{ordinary}\n\
         %synth under : pi (0 x : tm) (w d : of x base)
           (1 k : pres (evLam {{{f}}}) {claim} {claim} ->
-                 of (lam {f}) (arr base base) -o of (lam {f}) (arr base base)).
-          of (lam {f}) (arr base base)."
+          of (lam {f}) (arr base base) -o of (lam {f}) (arr base base)).
+          of (lam {f}) (arr base base)"
     );
     let send = |out: &str| {
-        format!("under = x d k => k (presLam {{{f}}} {{base}} {{base}} {{{body}}}) {out}.")
+        format!("under = x d k => k (presLam {{{f}}} {{base}} {{base}} {{{body}}}) {out}")
     };
     let expected = case("same", &nested, &send(&claim))?;
     let alternate = typing(&via("(arr base base)"));
@@ -759,17 +756,17 @@ fn contexts(input: &mut String) -> Result<(), String> {
     // Substitution crosses both binders of ofLam, preserving the
     // outer evidence d despite the nearer dy and dz.
     let capture = format!(
-        "{ordinary}
+        "{ordinary}\n\
         keep : pi (0 m : tm). of m base -> of (lam (z => m)) (arr base base) =
-          m v => ofLam (z dz => v).
+          m v => ofLam (z dz => v)\n\
         %synth under : pi (0 x : tm) (w d : of x base) (0 y : tm) (w dy : of y base)
           (1 k : pres (evLam {{(z => x)}}) (ofLam {{base}} {{(z => x)}} {{base}} (z dz => d))
-                   (ofLam {{base}} {{(z => x)}} {{base}} (z dz => d)) ->
-                 of (lam (z => x)) (arr base base) -o of (lam (z => x)) (arr base base)).
-          of (lam (z => x)) (arr base base)."
+          (ofLam {{base}} {{(z => x)}} {{base}} (z dz => d)) ->
+          of (lam (z => x)) (arr base base) -o of (lam (z => x)) (arr base base)).
+          of (lam (z => x)) (arr base base)"
     );
     let send = "under = x d y dy k =>
-          k (presLam {(z => x)} {base} {base} {(z dz => d)}) (keep x d).";
+          k (presLam {(z => x)} {base} {base} {(z dz => d)}) (keep x d)";
     let moved = capture.replace("of (lam (z => x))", "of (lam (z => y))");
     assert_eq!(
         case("convert", &capture, send)?,
@@ -779,14 +776,14 @@ fn contexts(input: &mut String) -> Result<(), String> {
     // Both definitions have the very same body. They differ in the
     // exact comparison and agree after unfolding their definitions.
     let literal = format!(
-        "{ordinary}
-        exactLit : of (lit 42) base = ofLit {{42}}.
-        aliasLit : of (lit 42) base = ofLit {{42}}.
+        "{ordinary}\n\
+        exactLit : of (lit 42) base = ofLit {{42}}\n\
+        aliasLit : of (lit 42) base = ofLit {{42}}\n\
         %synth under : pi (0 x : tm) (w d : of x base)
           (1 k : pres (evLit {{42}}) exactLit exactLit ->
-                 of (lit 42) base -o of (lit 42) base). of (lit 42) base."
+          of (lit 42) base -o of (lit 42) base). of (lit 42) base"
     );
-    let value = "under = x d k => k (presLit {42}) exactLit.";
+    let value = "under = x d k => k (presLit {42}) exactLit";
     assert_eq!(
         case("same", &literal, value)?,
         case("convert", &literal, &value.replace("exactLit", "aliasLit"))?
@@ -797,29 +794,28 @@ fn contexts(input: &mut String) -> Result<(), String> {
     let directed = prefix(
         "{0 x : tm} {w dx : of x A} {0 y : tm} {w dy : of y A}
           {w e : eval x y} {w h : pres e dx dy}",
-    ) + "
-        %synth under : pi (0 f : tm) (1 df : of f (arr base base))
+    ) + "\n%synth under : pi (0 f : tm) (1 df : of f (arr base base))
           (0 x : tm) (w dx : of x (arr base base)) (0 y : tm) (w dy : of y (arr base base))
           (w e : eval x y) (w h : pres e dx dy)
           (1 k : pres (evApp (evLam {(z => lam (b => app f (app z b)))}) e
-                         (evLam {(b => app f (app y b))}))
-                      (ofApp (ofLam (z dz => ofLam (b db => ofApp df (ofApp dz db)))) dx)
-                      (ofLam (b db => ofApp df (ofApp dy db))) ->
-                    of (lam (b => app f (app y b))) (arr base base) -o
-                    of (lam (b => app f (app y b))) (arr base base)).
-          of (lam (b => app f (app y b))) (arr base base).";
+          (evLam {(b => app f (app y b))}))
+          (ofApp (ofLam (z dz => ofLam (b db => ofApp df (ofApp dz db)))) dx)
+          (ofLam (b db => ofApp df (ofApp dy db))) ->
+          of (lam (b => app f (app y b))) (arr base base) -o
+          of (lam (b => app f (app y b))) (arr base base)).
+          of (lam (b => app f (app y b))) (arr base base)";
     let routed = "under = f df x dx y dy e h k =>
-        k (presApp {lam (z => lam (b => app f (app z b)))} {x} {y}
-             {lam (b => app f (app y b))} {(z => lam (b => app f (app z b)))}
-             {arr base base} {arr base base}
-             {evLam {(z => lam (b => app f (app z b)))}} {e} {evLam {(b => app f (app y b))}}
-             {ofLam (z dz => ofLam (b db => ofApp df (ofApp dz db)))} {dx}
-             {(z dz => ofLam (b db => ofApp df (ofApp dz db)))} {dy}
-             {ofLam (b db => ofApp df (ofApp dy db))}
-             (presLam {(z => lam (b => app f (app z b)))} {arr base base} {arr base base}
-               {(z dz => ofLam (b db => ofApp df (ofApp dz db)))}) h
-             (presLam {(b => app f (app y b))} {base} {base} {(b db => ofApp df (ofApp dy db))}))
-          (ofLam (b db => ofApp df (ofApp dy db))).";
+          k (presApp {lam (z => lam (b => app f (app z b)))} {x} {y}
+          {lam (b => app f (app y b))} {(z => lam (b => app f (app z b)))}
+          {arr base base} {arr base base}
+          {evLam {(z => lam (b => app f (app z b)))}} {e} {evLam {(b => app f (app y b))}}
+          {ofLam (z dz => ofLam (b db => ofApp df (ofApp dz db)))} {dx}
+          {(z dz => ofLam (b db => ofApp df (ofApp dz db)))} {dy}
+          {ofLam (b db => ofApp df (ofApp dy db))}
+          (presLam {(z => lam (b => app f (app z b)))} {arr base base} {arr base base}
+          {(z dz => ofLam (b db => ofApp df (ofApp dz db)))}) h
+          (presLam {(b => app f (app y b))} {base} {base} {(b db => ofApp df (ofApp dy db))}))
+          (ofLam (b db => ofApp df (ofApp dy db)))";
     case("step", &directed, routed)?;
     // The graph must use symbol positions recovered from this plan.
     case(

@@ -1,11 +1,11 @@
-%use foundation.
+%use foundation
 
-digit_ok : nat -> type = x => lt 0 x & lt x 10.
-digit = refine nat digit_ok.
-seven : digit = pack nat digit_ok 7 decide.
-readDigit = value nat digit_ok.
-%check refl nat 7 : eq nat (readDigit seven) 7.
+digit_ok : nat -> type = x => lt 0 x & lt x 10
+digit = refine nat digit_ok
+seven : digit = pack nat digit_ok 7 decide
+readDigit = value nat digit_ok
+%check refl nat 7 : eq nat (readDigit seven) 7
 
 # Consume the representation once and keep the proof erased.
 again : digit -o digit =
-  d => d digit (x h => pack nat digit_ok x h).
+  d => d digit (x h => pack nat digit_ok x h)

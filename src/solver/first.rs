@@ -30,26 +30,26 @@ impl Drop for Clock {
     }
 }
 
-const LATE: &str = "p : nat -> type.
-    a : pi (0 x : nat) (0 h : nat). lt x 3 -> lt h 8 -> lt 48 (mul h h) -> p x.
-    %query p _.";
+const LATE: &str = "p : nat -> type\n\
+    a : pi (0 x : nat) (0 h : nat). lt x 3 -> lt h 8 -> lt 48 (mul h h) -> p x\n\
+    %query p _";
 
-const HOLES: &str = "p : nat -> type.
+const HOLES: &str = "p : nat -> type\n\
     c : pi (0 x : nat) (0 h : nat). lt x 24 -> lt h 48 ->
-        lt (mul x x) 1 -> p x.
-    %query p _.";
+      lt (mul x x) 1 -> p x\n\
+    %query p _";
 
-const OVERLAPPING: &str = "p : nat -> type.
-    a : pi (0 x : nat) (0 h : nat). lt x 8 -> lt h 16 -> p x.
-    b : pi (0 x : nat) (0 h : nat). lt x 12 -> lt h 24 -> p x.
-    %query p _.";
+const OVERLAPPING: &str = "p : nat -> type\n\
+    a : pi (0 x : nat) (0 h : nat). lt x 8 -> lt h 16 -> p x\n\
+    b : pi (0 x : nat) (0 h : nat). lt x 12 -> lt h 24 -> p x\n\
+    %query p _";
 
 const SPARSE: &str = "p : int -> int -> type = x y =>
-    not (ne y (sub 1000003 x)) & lt -2000007 (int_mul x y) &
-    lt (int_mul y x) 2000007 & ne y 0 & ne x 1 & ne x 1.
-    %query p _ _.";
+      not (ne y (sub 1000003 x)) & lt -2000007 (int_mul x y) &
+      lt (int_mul y x) 2000007 & ne y 0 & ne x 1 & ne x 1\n\
+    %query p _ _";
 
-const NO_HIT: &str = "p : nat -> type = x => lt x 512 & ne x x. %query p _.";
+const NO_HIT: &str = "p : nat -> type = x => lt x 512 & ne x x\n%query p _";
 
 fn aliases(n: usize) -> String {
     let mut binders = String::from("(0 x : int) (0 y : int) (0 h0 : int)");
@@ -66,7 +66,7 @@ fn aliases(n: usize) -> String {
         };
         goals += &format!("not (ne ({f}) h{i}) -> ");
     }
-    format!("p : int -> type. c : pi {binders}. {goals} lt 195 (int_mul h0 h0) -> p x. %query p _.")
+    format!("p : int -> type\nc : pi {binders}. {goals} lt 195 (int_mul h0 h0) -> p x\n%query p _")
 }
 
 #[test]
@@ -125,10 +125,10 @@ fn private_coordinates() {
     }
 }
 
-const APART: &str = "p : int -> type.
-    a : pi (0 h : nat). lt h 16 -> p (-5).
-    b : pi (0 h : nat). lt h 24 -> p 100000000000000000000000000000000000000000000000000000.
-    %query p _.";
+const APART: &str = "p : int -> type\n\
+    a : pi (0 h : nat). lt h 16 -> p (-5)\n\
+    b : pi (0 h : nat). lt h 24 -> p 100000000000000000000000000000000000000000000000000000\n\
+    %query p _";
 
 #[derive(Default)]
 struct Trial {
@@ -236,11 +236,14 @@ fn first_answer_cost() {
     }
 }
 
-const MIXED: &str = "p : nat -> type. a : p 0. b : p 0.
-    c : pi (0 x : nat) (0 h : nat). lt x 4 -> lt h 4 -> ne (mul x x) 4 -> lt h x -> p x.
-    %query p _.";
+const MIXED: &str = "p : nat -> type\n\
+    a : p 0\n\
+    b : p 0\n\
+    c : pi (0 x : nat) (0 h : nat). lt x 4 -> lt h 4 -> ne (mul x x) 4 -> lt h x -> p x\n\
+    %query p _";
 const PAIR: &str = "p : int -> nat -> type = x y =>
-    lt -3 x & lt x 2 & lt y 4 & ne y 1. %query p _ _.";
+      lt -3 x & lt x 2 & lt y 4 & ne y 1\n\
+    %query p _ _";
 
 // A single rectangle needs no rejections. Each goal contributes its
 // complete restriction on just one free field. The private product

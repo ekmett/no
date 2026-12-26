@@ -327,14 +327,14 @@ private def signatureForm (atoms : List String) (families : Families)
     (infer : Bool) (ty : List String) (owner : Option (Form × Nat) := none) :
     Option (Form × List String × List Nat) := do
   let (listed,body) ← if infer then leading ty else some ([],ty)
-  let ((a,"." :: tail),found) ← (form owner atoms families [] 260 body).run
+  let ((a,";" :: tail),found) ← (form owner atoms families [] 260 body).run
     (if infer then some { listed } else none) | failure
   let some d := found | return (a,tail,[])
   let ordered ← listed.mapM fun x => do return (x,← d.found.lookup x)
   let params := d.found.filter (fun entry => !listed.contains entry.1) ++ ordered
   if params.isEmpty then return (a,tail,d.children)
   let _ ← remaining 256 a 32768
-  let ((b,"." :: rest),_) ← (form owner atoms families params 260 body).run none | failure
+  let ((b,";" :: rest),_) ← (form owner atoms families params 260 body).run none | failure
   let closed := params.foldl (fun body slot =>
     if slot.2 = .index then Form.implicitNat body else Form.all true body) b
   return (closed,rest,d.children.map (params.length + ·))
@@ -363,7 +363,7 @@ private def parseHeader (subject : Bool) (src : String) : Option (Header × Mark
     let name :: ":" :: ty := if goal || block then rest else input | failure
     guard (names.size < 4096 && LFSyntax.constantName name && !(names.contains name))
     names := names.insert name
-    if let some (params,tail) := kind (if block then "where" else ".") 256 ty then
+    if let some (params,tail) := kind (if block then "where" else ";") 256 ty then
       guard (!goal)
       let head := if params.isEmpty then Form.atom atoms.length else Form.head families.length
       if params.isEmpty then atoms := name :: atoms
@@ -378,7 +378,7 @@ private def parseHeader (subject : Bool) (src : String) : Option (Header × Mark
           names := names.insert generated
         let mut ctors := []
         for _ in [:256] do
-          if input.head? == some "%end" then break
+          if input.head? == some "<dedent>" then break
           let ctor :: ":" :: fields := input | failure
           guard (names.size < 4096 && LFSyntax.constantName ctor && !(names.contains ctor))
           names := names.insert ctor
@@ -389,7 +389,7 @@ private def parseHeader (subject : Bool) (src : String) : Option (Header × Mark
           budget ← remaining 256 t budget
           ctors := (ctor,t) :: ctors
           input := after
-        let "%end" :: "." :: after := input | failure
+        let "<dedent>" :: ";" :: after := input | failure
         let d ← dataBlock name head params ctors.reverse
         budget ← remaining 256 d.caseType budget
         registry ← registry.install d

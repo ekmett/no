@@ -1,17 +1,17 @@
 # Negative evidence is a first-class object.
-le : nat -> nat -> type = x y => not (lt y x).
-no : not (lt 8 5) = decide.
-%check no : le 5 8.
-%check decide : not (le 8 5).
+le : nat -> nat -> type = x y => not (lt y x)
+no : not (lt 8 5) = decide
+%check no : le 5 8
+%check decide : not (le 8 5)
 
 # Negating a dependent product supplies a witness and refutes the fiber.
-small : type = pi (w n : nat). lt n 10.
-manual : not small = counter 15 decide.
-%find bad through 20 : not small.
-exclude : small -o void = all => cut all bad.
+small : type = pi (w n : nat). lt n 10
+manual : not small = counter 15 decide
+%find bad through 20 : not small
+exclude : small -o void = all => cut all bad
 
 # A single linear witness cannot be captured by an unrestricted field.
-alpha : type.
-beta : type.
-apart : alpha -o not beta -o not (alpha -o beta) = a nb => counter a nb.
-%check (h => cut h manual) : small -o void.
+alpha : type
+beta : type
+apart : alpha -o not beta -o not (alpha -o beta) = a nb => counter a nb
+%check (h => cut h manual) : small -o void

@@ -740,13 +740,15 @@ fn conversion_checks_the_whole_spine() -> Step<()> {
     let domains = "int -> ".repeat(1024);
     let args = "0 ".repeat(1024);
     let src = format!(
-        "f : int -> {domains}int -> int. p : int -> type.
-         v : p (f -1 {args}2). %check v : p (f -1 {args}(of_nat 2)).
-         %norm f -1 {args}2 : int."
+        "f : int -> {domains}int -> int\n\
+        p : int -> type\n\
+        v : p (f -1 {args}2)\n\
+        %check v : p (f -1 {args}(of_nat 2))\n\
+        %norm f -1 {args}2 : int"
     );
     Parser::new(&src)?.run(&mut k, false)?;
     for (first, last) in [("1", "2"), ("-1", "3")] {
-        let altered = format!("%check v : p (f {first} {args}{last}).");
+        let altered = format!("%check v : p (f {first} {args}{last})");
         let error = Parser::new(&altered)?.run(&mut k, false).unwrap_err();
         assert!(error.contains("type mismatch"));
     }
@@ -757,13 +759,13 @@ fn conversion_checks_the_whole_spine() -> Step<()> {
 fn neutral_arguments_still_require_substitution() -> Step<()> {
     let mut k = Kernel::new(10_000);
     crate::lf_parse::Parser::new(
-        "offer : (nat -> nat -> nat) & nat.
-         other : (nat -> nat -> nat) & nat.
-         original : nat = (fst offer) (add 1 2) 5.
-         same : nat = (fst offer) 3 (add 2 3).
-         first : nat = (fst offer) 4 5.
-         last : nat = (fst offer) 3 6.
-         head : nat = (fst other) 3 5.",
+        "offer : (nat -> nat -> nat) & nat\n\
+        other : (nat -> nat -> nat) & nat\n\
+        original : nat = (fst offer) (add 1 2) 5\n\
+        same : nat = (fst offer) 3 (add 2 3)\n\
+        first : nat = (fst offer) 4 5\n\
+        last : nat = (fst offer) 3 6\n\
+        head : nat = (fst other) 3 5",
     )?
     .run(&mut k, false)?;
     let a = k.lookup("original")?;
@@ -784,7 +786,7 @@ fn projected_cut_readback() {
     let mut k = Kernel::new(10_000);
     crate::lf_parse::Parser::new(
         "f : ((nat -o nat) & nat) -o nat -o (nat & (not nat & nat)) -o void =
-            t x n => cut t (inl (counter x (fst (snd n)))).",
+          t x n => cut t (inl (counter x (fst (snd n))))",
     )
     .unwrap()
     .run(&mut k, false)
@@ -802,13 +804,13 @@ fn scoped_ascriptions() {
     // Both branches instantiate the same projection body, at different
     // types and depths. The second lambda also shadows the first b.
     crate::lf_parse::Parser::new(
-        "p : type -> type = a => a & a.
-         q : type -> type = a => p a + p a.
-         project : pi (0 a : type). p a -o a = a x => snd x.
-         choose : pi (0 a : type). q a -o a =
-           a d => project a (cases d (x => x) (y => y)).
-         reuse : pi (0 a b : type). (q b -o b) & (nat -> q a -o a) =
-           a b => <choose b, b => choose a>.",
+        "p : type -> type = a => a & a\n\
+        q : type -> type = a => p a + p a\n\
+        project : pi (0 a : type). p a -o a = a x => snd x\n\
+        choose : pi (0 a : type). q a -o a =
+          a d => project a (cases d (x => x) (y => y))\n\
+        reuse : pi (0 a b : type). (q b -o b) & (nat -> q a -o a) =
+          a b => <choose b, b => choose a>",
     )
     .unwrap()
     .run(&mut k, false)
@@ -847,14 +849,15 @@ fn shared_argument_under_different_environments() -> Result<(), String> {
     let operand = format!("{}1{}", "add 1 (".repeat(size), ")".repeat(size));
     let mut k = Kernel::new(100_000);
     crate::lf_parse::Parser::new(&format!(
-        "p : nat -> type.
-         big : nat = {operand}.
-         plain : type = p big.
-         via : nat -> type = x => p big.
-         scoped : type = via 1.
-         family : pi (0 t : nat -> type). type.
-         uses : nat -> type = x => family (y => p (add x y)).
-         left : type = uses 0. right : type = uses 1."
+        "p : nat -> type\n\
+        big : nat = {operand}\n\
+        plain : type = p big\n\
+        via : nat -> type = x => p big\n\
+        scoped : type = via 1\n\
+        family : pi (0 t : nat -> type). type\n\
+        uses : nat -> type = x => family (y => p (add x y))\n\
+        left : type = uses 0\n\
+        right : type = uses 1"
     ))?
     .run(&mut k, false)?;
     assert!(!k.equal(k.lookup("left")?, k.lookup("right")?)?);

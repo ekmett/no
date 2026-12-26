@@ -1,206 +1,198 @@
-%use foundation.
+%use foundation
 
 # Each variable names a readable address. Only successful loads append
 # an address to the caller's history. A fault preserves that history.
-env : type = nat -> nat.
+env : type = nat -> nat
 %data history : type where
-  start : history.
-  snoc : history -o nat -> history.
-%end.
+  start : history
+  snoc : history -o nat -> history
+
 %data stack : type where
-  empty : stack.
-  push : nat -> stack -o stack.
-%end.
+  empty : stack
+  push : nat -> stack -o stack
+
 %data code : type where
-  halt : code.
-  push_op : nat -> code -o code.
-  load_op : nat -> code -o code.
-  add_op : code -o code.
-%end.
+  halt : code
+  push_op : nat -> code -o code
+  load_op : nat -> code -o code
+  add_op : code -o code
+
 %data state : type where
-  ready : stack -o history -o state.
-  underflow : history -o state.
-%end.
+  ready : stack -o history -o state
+  underflow : history -o state
 
 pushStep : nat -> state -o state = n u => case u of
-  | ready s h => ready (push n s) h
-  | underflow h => underflow h
-end.
+  ready s h => ready (push n s) h
+  underflow h => underflow h
+
 loadStep : env -> nat -> state -o state = rho i u => case u of
-  | ready s h => ready (push (rho i) s) (snoc h i)
-  | underflow h => underflow h
-end.
+  ready s h => ready (push (rho i) s) (snoc h i)
+  underflow h => underflow h
+
 addStep : state -o state = u => case u of
-  | ready s h => case s of
-    | empty => underflow h
-    | push n t => case t of
-      | empty => underflow h
-      | push m rest => ready (push (add m n) rest) h
-    end
-  end
-  | underflow h => underflow h
-end.
+  ready s h => case s of
+    empty => underflow h
+    push n t => case t of
+      empty => underflow h
+      push m rest => ready (push (add m n) rest) h
+  underflow h => underflow h
+
 # Total and suspended execution share this traversal and instruction order.
 interpret : pi (0 a : type). (nat -> a -o a) -> (nat -> a -o a) ->
     (a -o a) -> code -o a -o a =
   a put get combine c => code_ind (t => a -o a) c
     <u => u, <n k next u => next (put n u),
-      <i k next u => next (get i u), k next u => next (combine u)>>>.
+      <i k next u => next (get i u), k next u => next (combine u)>>>
 machine : env -> code -o state -o state =
-  rho => interpret state pushStep (loadStep rho) addStep.
-run : env -> code -o stack -o history -o state = rho c s h => machine rho c (ready s h).
+  rho => interpret state pushStep (loadStep rho) addStep
+run : env -> code -o stack -o history -o state = rho c s h => machine rho c (ready s h)
 
 # An expression computes a value and extends an incoming history.
 %data expr : type where
-  num : nat -> expr.
-  var : nat -> expr.
-  bin : expr -o expr -o expr.
-%end.
-reading : type = env -> nat.
-effect : type = history -o history.
-constant : nat -> reading = n rho => n.
-fetch : nat -> reading = i rho => rho i.
-total : reading -o reading -o reading = x y rho => add (x rho) (y rho).
-quiet : effect = h => h.
-record : nat -> effect = i h => snoc h i.
-sequence : effect -o effect -o effect = x y h => y (x h).
+  num : nat -> expr
+  var : nat -> expr
+  bin : expr -o expr -o expr
+
+reading : type = env -> nat
+effect : type = history -o history
+constant : nat -> reading = n rho => n
+fetch : nat -> reading = i rho => rho i
+total : reading -o reading -o reading = x y rho => add (x rho) (y rho)
+quiet : effect = h => h
+record : nat -> effect = i h => snoc h i
+sequence : effect -o effect -o effect = x y h => y (x h)
 denote : expr -o reading = e =>
-  expr_ind (t => reading) e <constant, <fetch, x y => total>>.
+  expr_ind (t => reading) e <constant, <fetch, x y => total>>
 reads : expr -o effect = e =>
-  expr_ind (t => effect) e <n => quiet, <record, x y => sequence>>.
+  expr_ind (t => effect) e <n => quiet, <record, x y => sequence>>
 
 # A block prepends instructions to a caller's continuation.
-block : type = code -o code.
-lit : nat -> block = n k => push_op n k.
-load : nat -> block = i k => load_op i k.
-plus : block -o block -o block = x y k => x (y (add_op k)).
+block : type = code -o code
+lit : nat -> block = n k => push_op n k
+load : nat -> block = i k => load_op i k
+plus : block -o block -o block = x y k => x (y (add_op k))
 compile : expr -o block = e =>
-  expr_ind (t => block) e <lit, <load, x y => plus>>.
+  expr_ind (t => block) e <lit, <load, x y => plus>>
 
-discardHistory : history -o () = h => history_ind (t => ()) h <unit, t i ih => ih>.
+discardHistory : history -o () = h => history_ind (t => ()) h <unit, t i ih => ih>
 
-twoReads : nat -> nat -> expr = i j => bin (var i) (var j).
+twoReads : nat -> nat -> expr = i j => bin (var i) (var j)
 
 # Finite observations of a caller. A cursor of any type can describe the
 # next segment. A command request can wait, stop, or supply code.
 # The depth counts requests after the compiled block and its finite suffix.
 %data depth : type where
-  zero : depth.
-  tick : depth -> depth.
-%end.
+  zero : depth
+  tick : depth -> depth
+
 %data command : type -> type where
-  await : command A.
-  stop : command A.
-  segment : code -> A -> command A.
-%end.
+  await : command A
+  stop : command A
+  segment : code -> A -> command A
+
 %data view : type where
-  pending : stack -o history -o view.
-  settled : state -o view.
-%end.
+  pending : stack -o history -o view
+  settled : state -o view
 
 snapshot : state -o view = u => case u of
-  | ready s h => pending s h
-  | underflow h => settled (underflow h)
-end.
+  ready s h => pending s h
+  underflow h => settled (underflow h)
 
 # A segment executor either returns a state or waits at a load.
 # The next command is reached only after a segment has returned.
-service : type = code -o state -o view.
+service : type = code -o state -o view
 deliver : (state -o view) -> view -o view = next v => case v of
-  | pending s h => pending s h
-  | settled u => next u
-end.
+  pending s h => pending s h
+  settled u => next u
+
 performBy : pi (0 a : type). command a -o service -> (a -> state -o view) -> state -o view =
   a cmd => case cmd return (t c => service -> (t -> state -o view) -> state -o view) of
-    | await => runOne next => snapshot
-    | stop => runOne next u => settled u
-    | segment c p => runOne next u => case u of
-      | ready s h => deliver (next p) (runOne c (ready s h))
-      | underflow h => settled (underflow h)
-    end
-  end.
+    await => runOne next => snapshot
+    stop => runOne next u => settled u
+    segment c p => runOne next u => case u of
+      ready s h => deliver (next p) (runOne c (ready s h))
+      underflow h => settled (underflow h)
+
 drive : pi (0 a : type). (a -> command a) -> service -> depth -o a -> state -o view =
   a emit runOne d => depth_ind (t => a -> state -o view) d
-    <p => snapshot, t next p => performBy a (emit p) runOne next>.
+    <p => snapshot, t next p => performBy a (emit p) runOne next>
 
 plusDepth : depth -o depth -> depth = d extra =>
-  depth_ind (t => depth) d <extra, t n => tick n>.
+  depth_ind (t => depth) d <extra, t n => tick n>
 
 # An address need not answer immediately. Availability can depend on the
 # successful reads so far. The value, once supplied, is still rho i.
 %data gate : type where
-  waiting : gate.
-  supplied : gate.
-%end.
-signal : type = history -> nat -> gate.
-unavailable : signal = h i => waiting.
-available : signal = h i => supplied.
+  waiting : gate
+  supplied : gate
+
+signal : type = history -> nat -> gate
+unavailable : signal = h i => waiting
+available : signal = h i => supplied
 
 # Induction can rebuild a reusable history and stack from their unrestricted
 # entries, including when the result type depends on the original input.
 reuseHistory : pi (1 h : history) (0 p : history -> type).
     (pi (w t : history). p t) -o p h =
   h => history_ind (u => pi (0 p : history -> type). (pi (w t : history). p t) -o p u) h
-    <p k => k start, u i ih p k => ih (t => p (snoc t i)) (t => k (snoc t i))>.
+    <p k => k start, u i ih p k => ih (t => p (snoc t i)) (t => k (snoc t i))>
 reuseStack : pi (1 s : stack) (0 p : stack -> type).
     (pi (w t : stack). p t) -o p s =
   s => stack_ind (u => pi (0 p : stack -> type). (pi (w t : stack). p t) -o p u) s
-    <p k => k empty, n u ih p k => ih (t => p (push n t)) (t => k (push n t))>.
+    <p k => k empty, n u ih p k => ih (t => p (push n t)) (t => k (push n t))>
 onState : pi (0 p : state -> type) (1 u : state).
     ((pi (w s : stack) (w h : history). p (ready s h)) &
      (pi (w h : history). p (underflow h))) -o p u =
   p u k => case u return (v => p v) of
-    | ready s h => reuseStack s (t => p (ready t h)) (t =>
+    ready s h => reuseStack s (t => p (ready t h)) (t =>
         reuseHistory h (a => p (ready t a)) (fst k t))
-    | underflow h => reuseHistory h (a => p (underflow a)) (snd k)
-  end.
+    underflow h => reuseHistory h (a => p (underflow a)) (snd k)
 
 # Consult the history without consuming the machine's copy.
 withHistory : pi (0 a : type). history -o (history -> a) -o a =
-  a h => reuseHistory h (t => a).
+  a h => reuseHistory h (t => a)
 historyOK : pi (0 a : type) (1 h : history) (0 k : history -> a).
     eq a (withHistory a h k) (k h) =
   a h => history_ind (t => pi (0 k : history -> a). eq a (withHistory a t k) (k t)) h
-    <k => refl a (k start), t i ih k => ih (u => k (snoc u i))>.
+    <k => refl a (k start), t i ih k => ih (u => k (snoc u i))>
 
 # Inside a segment only settled states can take the next instruction.
 # A blocked load reports the exact operand stack and the old history.
 advance : (state -o state) -> view -o view = f v => case v of
-  | pending s h => pending s h
-  | settled u => settled (f u)
-end.
+  pending s h => pending s h
+  settled u => settled (f u)
+
 reply : gate -> env -> nat -> stack -o history -o view = g rho i s h => case g of
-  | waiting => pending s h
-  | supplied => settled (loadStep rho i (ready s h))
-end.
+  waiting => pending s h
+  supplied => settled (loadStep rho i (ready s h))
+
 request : signal -> env -> nat -> view -o view = m rho i v => case v of
-  | pending s h => pending s h
-  | settled u => case u of
-    | underflow h => settled (underflow h)
-    | ready s h => withHistory view h (t => reply (m t i) rho i s t)
-  end
-end.
+  pending s h => pending s h
+  settled u => case u of
+    underflow h => settled (underflow h)
+    ready s h => withHistory view h (t => reply (m t i) rho i s t)
+
 inspect : signal -> env -> code -o view -o view =
-  m rho => interpret view (n => advance (pushStep n)) (request m rho) (advance addStep).
+  m rho => interpret view (n => advance (pushStep n)) (request m rho) (advance addStep)
 
 # A pending read freezes every suffix. A fault settles immediately.
 blocked : pi (1 c : code) (0 m : signal) (0 rho : env) (0 s : stack) (0 h : history).
     eq view (inspect m rho c (pending s h)) (pending s h) =
   c m rho s h => code_ind (t => eq view (inspect m rho t (pending s h)) (pending s h)) c
-    <refl view (pending s h), <n k ih => ih, <i k ih => ih, k ih => ih>>>.
+    <refl view (pending s h), <n k ih => ih, <i k ih => ih, k ih => ih>>>
 inspectFault : pi (1 c : code) (0 m : signal) (0 rho : env) (0 h : history).
     eq view (inspect m rho c (settled (underflow h))) (settled (underflow h)) =
   c m rho h => code_ind (t => eq view (inspect m rho t (settled (underflow h))) (settled (underflow h))) c
-    <refl view (settled (underflow h)), <n k ih => ih, <i k ih => ih, k ih => ih>>>.
+    <refl view (settled (underflow h)), <n k ih => ih, <i k ih => ih, k ih => ih>>>
 
 # First evaluate the left operand. Its pushed value stays visible if
 # the right operand waits. The consumer of the result can be any code.
 evaluateAt : signal -> env -> expr -o view -o view =
   m rho e => expr_ind (t => view -o view) e
-    <n => advance (pushStep n), <request m rho, x y l r v => advance addStep (r (l v))>>.
+    <n => advance (pushStep n), <request m rho, x y l r v => advance addStep (r (l v))>>
 acceptsAt : signal -> env -> expr -> type = m rho e =>
   pi (0 k : code) (0 v : view).
-    eq view (inspect m rho (compile e k) v) (inspect m rho k (evaluateAt m rho e v)).
+    eq view (inspect m rho (compile e k) v) (inspect m rho k (evaluateAt m rho e v))
 compilerAt : pi (1 e : expr) (0 m : signal) (0 rho : env). acceptsAt m rho e =
   e m rho => expr_ind (t => acceptsAt m rho t) e
     <n k v => refl view (inspect m rho k (advance (pushStep n) v)),
@@ -208,64 +200,63 @@ compilerAt : pi (1 e : expr) (0 m : signal) (0 rho : env). acceptsAt m rho e =
      x y l r k v => trans view (inspect m rho (compile (bin x y) k) v)
        (inspect m rho (compile y (add_op k)) (evaluateAt m rho x v))
        (inspect m rho k (evaluateAt m rho (bin x y) v))
-       (l (compile y (add_op k)) v) (r (add_op k) (evaluateAt m rho x v))>>.
+       (l (compile y (add_op k)) v) (r (add_op k) (evaluateAt m rho x v))>>
 
 # Increasing information can resolve a pending observation but cannot
 # change an answer that was already supplied.
 %data follows : gate -> gate -> type where
-  followsWaiting : pi (w g : gate). follows waiting g.
-  followsSupplied : follows supplied supplied.
-%end.
+  followsWaiting : pi (w g : gate). follows waiting g
+  followsSupplied : follows supplied supplied
+
 increases : signal -> signal -> type = m n =>
-  pi (w h : history) (w i : nat). follows (m h i) (n h i).
+  pi (w h : history) (w i : nat). follows (m h i) (n h i)
 
 respond : pi (0 m : signal) (0 rho : env) (0 i : nat) (0 s : stack) (1 h : history).
     eq view (request m rho i (settled (ready s h))) (reply (m h i) rho i s h) =
-  m rho i s h => historyOK view h (t => reply (m t i) rho i s t).
+  m rho i s h => historyOK view h (t => reply (m t i) rho i s t)
 
 # Both load signals and generated commands accumulate pulses.
 # Silence never retracts an answer.
 merge : gate -> gate -o gate = previous pulse => case pulse of
-  | waiting => previous
-  | supplied => supplied
-end.
+  waiting => previous
+  supplied => supplied
+
 followsSelf : pi (1 g : gate). follows g g =
   g => case g return (t => follows t t) of
-    | waiting => followsWaiting waiting
-    | supplied => followsSupplied
-  end.
-sameSignals : pi (w m : signal). increases m m = m h i => followsSelf (m h i).
+    waiting => followsWaiting waiting
+    supplied => followsSupplied
+
+sameSignals : pi (w m : signal). increases m m = m h i => followsSelf (m h i)
 newer : pi (w old : gate) (1 pulse : gate). follows old (merge old pulse) =
   old pulse => case pulse return (g => follows old (merge old g)) of
-    | waiting => followsSelf old
-    | supplied => case old return (g => follows g supplied) of
-      | waiting => followsWaiting supplied
-      | supplied => followsSupplied
-    end
-  end.
-pulses : type = depth -> signal.
+    waiting => followsSelf old
+    supplied => case old return (g => follows g supplied) of
+      waiting => followsWaiting supplied
+      supplied => followsSupplied
+
+pulses : type = depth -> signal
 timeline : pi (0 b : type). b -> (b -> b -> b) -> (depth -> b) -> depth -o (depth & b) =
   b initial combine send d => depth_ind (t => depth & b) d
     <<zero, initial>, t prev =>
-      <tick (fst prev), combine (snd prev) (send (fst prev))>>.
+      <tick (fst prev), combine (snd prev) (send (fst prev))>>
 clock : pulses -> depth -o (depth & signal) =
-  timeline signal unavailable (old new h i => merge (old h i) (new h i)).
-seen : pulses -> depth -o signal = send d => snd (clock send d).
-serve : signal -> env -> service = m rho c u => inspect m rho c (settled u).
+  timeline signal unavailable (old new h i => merge (old h i) (new h i))
+seen : pulses -> depth -o signal = send d => snd (clock send d)
+serve : signal -> env -> service = m rho c u => inspect m rho c (settled u)
 
 survey : pulses -> env -> depth -> code -o state -o view =
-  send rho d => serve (seen send d) rho.
+  send rho d => serve (seen send d) rho
 nextSignals : pi (w send : pulses) (w d : depth). increases (seen send d) (seen send (tick d)) =
-  send d h i => newer (seen send d h i) (send (fst (clock send d)) h i).
+  send d h i => newer (seen send d h i) (send (fst (clock send d)) h i)
 
-prompt : pulses = d => available.
+prompt : pulses = d => available
 
 # Every segment sees the same pulses. The first depth is the read
 # horizon. The second depth counts commands after the finite prefix.
 session : pi (0 a : type). (a -> command a) -> service -> depth -> a -> service =
-  a emit runOne d p c u => deliver (drive a emit runOne d p) (runOne c u).
+  a emit runOne d p c u => deliver (drive a emit runOne d p) (runOne c u)
 stream : pi (0 a : type). (a -> command a) -> pulses -> env -> depth -> depth -> a -> service =
-  a emit send rho time => session a emit (survey send rho time).
+  a emit send rho time => session a emit (survey send rho time)
 
 # A source observation evaluates the expression first, then its finite
 # continuation, then requests commands up to the second bound.
@@ -273,7 +264,7 @@ sourceStream : pi (0 a : type). (a -> command a) -> pulses -> env -> depth -> de
     a -> expr -o code -o state -o view =
   a emit send rho time d p e k u =>
     deliver (drive a emit (survey send rho time) d p)
-      (inspect (seen send time) rho k (evaluateAt (seen send time) rho e (settled u))).
+      (inspect (seen send time) rho k (evaluateAt (seen send time) rho e (settled u)))
 streamOK : pi (1 e : expr) (0 a : type) (0 emit : a -> command a) (0 send : pulses)
     (0 rho : env) (0 time d : depth) (0 p : a) (0 k : code) (0 u : state).
   eq view (stream a emit send rho time d p (compile e k) u)
@@ -282,68 +273,67 @@ streamOK : pi (1 e : expr) (0 a : type) (0 emit : a -> command a) (0 send : puls
     cong view view (deliver (drive a emit (survey send rho time) d p))
       (survey send rho time (compile e k) u)
       (inspect (seen send time) rho k (evaluateAt (seen send time) rho e (settled u)))
-      (compilerAt e (seen send time) rho k (settled u)).
+      (compilerAt e (seen send time) rho k (settled u))
 
 # Increasing the command budget and the set of supplied reads are
 # independent. A zero budget can grow to any depth.
 %data budget : depth -> depth -> type where
-  fromZero : pi (w d : depth). budget zero d.
-  more : pi (0 d t : depth). budget d t -> budget (tick d) (tick t).
-%end.
+  fromZero : pi (w d : depth). budget zero d
+  more : pi (0 d t : depth). budget d t -> budget (tick d) (tick t)
+
 sameBudget : pi (1 d : depth). budget d d =
-  d => depth_ind (t => budget t t) d <fromZero zero, t ih => more t t ih>.
+  d => depth_ind (t => budget t t) d <fromZero zero, t ih => more t t ih>
 nextBudget : pi (1 d : depth). budget d (tick d) =
-  d => depth_ind (t => budget t (tick t)) d <fromZero (tick zero), t ih => more t (tick t) ih>.
+  d => depth_ind (t => budget t (tick t)) d <fromZero (tick zero), t ih => more t (tick t) ih>
 
 # A reply can arrive at a previously unanswered cursor. Once issued,
 # the whole command, including the next cursor, must stay the same.
 refines : pi (0 a : type). command a -> command a -> type =
   a x y => pi (0 p : command a -> command a -> type).
-    (pi (w cmd : command a). p await cmd) -> (pi (w cmd : command a). p cmd cmd) -> p x y.
+    (pi (w cmd : command a). p await cmd) -> (pi (w cmd : command a). p cmd cmd) -> p x y
 extendsCaller : pi (0 a : type). (a -> command a) -> (a -> command a) -> type =
-  a f g => pi (w p : a). refines a (f p) (g p).
+  a f g => pi (w p : a). refines a (f p) (g p)
 unchangedCaller : pi (0 a : type) (w emit : a -> command a). extendsCaller a emit emit =
-  a emit p test arrives fixed => fixed (emit p).
+  a emit p test arrives fixed => fixed (emit p)
 
 # The caller may itself take time to produce a command. Each pulse
 # offers a reply at each cursor. The first stop or segment wins.
 # Revisiting that cursor sees the same reply, even on a later pulse.
-generator : type -> type = a => depth -> a -> command a.
+generator : type -> type = a => depth -> a -> command a
 commit : pi (0 a : type). command a -o command a -> command a =
   a old => case old return (b c => command b -> command b) of
-    | await => new => new
-    | stop => new => stop
-    | segment c p => new => segment c p
-  end.
+    await => new => new
+    stop => new => stop
+    segment c p => new => segment c p
+
 committed : pi (0 a : type) (1 old : command a) (w new : command a).
     refines a old (commit a old new) =
   a old => case old return (b c => pi (w fresh : command b).
       refines b c (commit b c fresh)) of
-    | await => fresh test arrived fixed => arrived fresh
-    | stop => fresh test arrived fixed => fixed stop
-    | segment c p => fresh test arrived fixed => fixed (segment c p)
-  end.
+    await => fresh test arrived fixed => arrived fresh
+    stop => fresh test arrived fixed => fixed stop
+    segment c p => fresh test arrived fixed => fixed (segment c p)
 
 schedule : pi (0 a : type). generator a -> depth -o (depth & (a -> command a)) =
-  a => timeline (a -> command a) (p => await) (old new p => commit a (old p) (new p)).
+  a => timeline (a -> command a) (p => await) (old new p => commit a (old p) (new p))
 poll : pi (0 a : type). generator a -> depth -o a -> command a =
-  a gen time => snd (schedule a gen time).
+  a gen time => snd (schedule a gen time)
 nextReply : pi (0 a : type) (w gen : generator a) (w time : depth).
     extendsCaller a (poll a gen time) (poll a gen (tick time)) =
-  a gen time p => committed a (poll a gen time p) (gen (fst (schedule a gen time)) p).
+  a gen time p => committed a (poll a gen time p) (gen (fst (schedule a gen time)) p)
 
 # Response horizon, load horizon and command budget vary independently.
 dispatch : pi (0 a : type). generator a -> pulses -> env ->
     depth -> depth -> depth -> a -> service =
-  a gen send rho r t => stream a (poll a gen r) send rho t.
+  a gen send rho r t => stream a (poll a gen r) send rho t
 
 # A pointwise step can be iterated along any checked depth comparison.
 # Shifting the predicate handles both successor bounds at once.
 advances : depth -> depth -> type = x y =>
-  pi (0 p : depth -> type). (pi (w d : depth). p d -o p (tick d)) -> p x -o p y.
+  pi (0 p : depth -> type). (pi (w d : depth). p d -o p (tick d)) -> p x -o p y
 advanceFromZero : pi (1 d : depth). advances zero d =
   d => depth_ind (t => advances zero t) d
-    <p step h => h, t ih p step h => ih (i => p (tick i)) (i => step (tick i)) (step zero h)>.
+    <p step h => h, t ih p step h => ih (i => p (tick i)) (i => step (tick i)) (step zero h)>
 advanceBy : pi (0 i j : depth). budget i j -o advances i j =
   i j b => budget_ind (x y t => advances x y) b
-    <j => advanceFromZero j, x y t ih p step => ih (i => p (tick i)) (i => step (tick i))>.
+    <j => advanceFromZero j, x y t ih p step => ih (i => p (tick i)) (i => step (tick i))>

@@ -238,7 +238,7 @@ mod tests {
     #[test]
     fn interrupted_replay_keeps_the_numeric_prefix() {
         let pin = "9".repeat(100);
-        let source = format!("%use constraints. %query atMost 2 [X,X,{pin},{pin}].");
+        let source = format!("%use constraints\n%query atMost 2 [X,X,{pin},{pin}]");
         let mut k = Kernel::new(1_000_000);
         let mut parser = crate::discovery::parser(&source).unwrap();
         parser.run(&mut k, false).unwrap();

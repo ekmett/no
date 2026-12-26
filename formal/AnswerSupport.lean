@@ -1409,7 +1409,7 @@ theorem rank_exact {q mask allow p key} (ok : visible q mask allow = some p) :
 #guard Id.run do
   let some q := parse (
       "p : nat -> nat -> nat -> type = x h y => " ++
-      "lt x 4 & lt h x & lt h 3 & not (ne (add x y) 3). %query p _ _ _.")
+      "lt x 4 & lt h x & lt h 3 & not (ne (add x y) 3)\n%query p _ _ _")
     | return false
   let expected : List (List Int) := [[1,0,2],[2,0,1],[2,1,1],[3,0,0],[3,1,0],[3,2,0]]
   for i in [:8] do
@@ -1424,7 +1424,7 @@ theorem rank_exact {q mask allow p key} (ok : visible q mask allow = some p) :
 -- A projection with no visible coordinates has one empty candidate.
 -- A zero-width visible class has none. Hidden failure still rejects.
 #guard Id.run do
-  let some q := parse "p : nat -> nat -> type = x y => lt x 0 & lt y 1. %query p _ _."
+  let some q := parse "p : nat -> nat -> type = x y => lt x 0 & lt y 1\n%query p _ _"
     | return false
   let some closed := visible q [false,false] | return false
   let some empty := visible q [true,false] | return false

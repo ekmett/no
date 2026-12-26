@@ -58,7 +58,9 @@ fn help() {
         "no {}    Check supplied evidence or export its explicit LF graph.",
         replay_cli::USAGE
     );
-    println!("square : nat -> nat -> type. sq : pi (0 x : nat). square x (mul x x). %query square _ 144.");
+    println!("square : nat -> nat -> type");
+    println!("sq : pi (0 x : nat). square x (mul x x)");
+    println!("%query square _ 144");
 }
 
 fn run() -> Result<(), String> {

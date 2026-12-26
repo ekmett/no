@@ -1,21 +1,21 @@
 # A successor switches the relation and removes one constructor.
-unary : type.
-z : unary.
-s : unary -> unary.
-bit : type.
-yes : bit.
-no : bit.
+unary : type
+z : unary
+s : unary -> unary
+bit : type
+yes : bit
+no : bit
 
-even : unary -> bit -> type.
-odd : unary -> bit -> type.
-%mode even +N -B.
-%mode odd +N -B.
-evenZ : even z yes.
-oddZ : odd z no.
-evenS : {0 n : unary} -> {0 b : bit} -> odd n b -> even (s n) b.
-oddS : {0 n : unary} -> {0 b : bit} -> even n b -> odd (s n) b.
+even : unary -> bit -> type
+odd : unary -> bit -> type
+%mode even +N -B
+%mode odd +N -B
+evenZ : even z yes
+oddZ : odd z no
+evenS : {0 n : unary} -> {0 b : bit} -> odd n b -> even (s n) b
+oddS : {0 n : unary} -> {0 b : bit} -> even n b -> odd (s n) b
 
-%worlds () (even _ _) (odd _ _).
-%terminates N (even N _) (odd N _).
-%freeze unary bit even odd.
-%query even (s (s z)) _.
+%worlds () (even _ _) (odd _ _)
+%terminates N (even N _) (odd N _)
+%freeze unary bit even odd
+%query even (s (s z)) _

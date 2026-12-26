@@ -1,6 +1,6 @@
 import ComputedLine
 
-/- Fixed evidence "%check decide : (p ...)." for signed applications.
+/- Fixed evidence "%check decide : (p ...)" for signed applications.
    The source supplies the literal domains, repeated operands and
    shared arithmetic rows. The shape supplies the scoped visits of
    the elaborator and checker and the sites used for conversion. -/

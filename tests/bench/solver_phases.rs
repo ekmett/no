@@ -91,7 +91,7 @@ fn solve_cost() -> Result<(), String> {
     let sig = read("benchmarks/lists.no")?;
     measure(
         "reverse32",
-        &format!("{sig}%query rev {xs} _.\n"),
+        &format!("{sig}\n%query rev {xs} _\n"),
         &format!("rev {xs} {ys}\n"),
     )
 }

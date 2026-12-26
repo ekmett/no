@@ -1,12 +1,12 @@
 # Compare ordinary search with --no-jit on exactly the same constraints.
 arrange : nat -> nat -> nat -> nat -> type = a b c d =>
   lt 0 a & lt a 5 & lt 0 b & lt b 5 & lt 0 c & lt c 5 & lt 0 d & lt d 5 &
-  ne a b & ne a c & ne a d & ne b c & ne b d & ne c d.
+  ne a b & ne a c & ne a d & ne b c & ne b d & ne c d
 
 # Only d can be 4. It must not immediately follow b.
-r : nat -> nat -> nat -> nat -> type.
+r : nat -> nat -> nat -> nat -> type
 choose : pi (0 a b c d : nat).
   arrange a b c d -> ne a 4 -> ne b 4 -> ne c 4 -> ne (add b 1) d ->
-  r a b c d.
+  r a b c d
 
-%query all r _ _ _ _.
+%query all r _ _ _ _

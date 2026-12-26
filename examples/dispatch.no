@@ -1,9 +1,9 @@
-%use relations.
-%use constraints.
+%use relations
+%use constraints
 
 # Three crews bid for five jobs. The third job covers both shifts,
 # so its crew cannot take any of the four shorter jobs.
-quote : list nat -> nat -> type.
+quote : list nat -> nat -> type
 bids :
   element {nat} A [8,5,5] P -o
   element {nat} B [7,2,6] Q -o
@@ -12,9 +12,9 @@ bids :
   element {nat} D [5,8,4] S -o
   element {nat} E [3,7,5] T -o
   allDifferent [C,D,E] -o
-  quote [A,B,C,D,E] (add (add P Q) (add R (add S T))).
+  quote [A,B,C,D,E] (add (add P Q) (add R (add S T)))
 
-dispatch : nat -> list nat -> nat -> type.
-affordable : quote Crews Cost -o not (lt Budget Cost) -o dispatch Budget Crews Cost.
+dispatch : nat -> list nat -> nat -> type
+affordable : quote Crews Cost -o not (lt Budget Cost) -o dispatch Budget Crews Cost
 
-%query dispatch 23 _ _.
+%query dispatch 23 _ _

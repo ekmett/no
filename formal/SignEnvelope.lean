@@ -247,7 +247,7 @@ theorem additive {c : Checker} {rs : List (Dense.Region n)}
 #guard Id.run do
   let some q := SignedText.parse (
     "p : int -> int -> int -> type = x y h => lt -6 x & lt x 6 & " ++
-    "not (ne y (sub 2 x)) & not (ne h (sub x 1)). %query p _ _ _.")
+    "not (ne y (sub 2 x)) & not (ne h (sub x 1))\n%query p _ _ _")
     | return false
   let clauses := [Dense.Alternative.mk q [true,true,false]]
   let c : Checker := ⟨0,fun _ => true,fun src vs =>

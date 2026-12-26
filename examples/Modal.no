@@ -1,108 +1,108 @@
 # For a chosen dual that differs from the kernel's not.
-propBy : type -> type -> type = a na => pi (0 r : type). a -o na -o r.
+propBy : type -> type -> type = a na => pi (0 r : type). a -o na -o r
 
 %data bang : type -> type where
-  ur : A -> bang A.
-%end.
+  ur : A -> bang A
 
 extractUr : pi (0 a : type). bang a -o a =
-  a u => case u return (t x => t) of | ur x => x end.
-duplicateUr : pi (0 a : type). bang a -o bang (bang a) =
-  a u => case u return (t x => bang (bang t)) of | ur x => ur (ur x) end.
+  a u => case u return (t x => t) of
+    ur x => x
 
-tensor : type -> type -> type = a b => not (a -o not b).
+duplicateUr : pi (0 a : type). bang a -o bang (bang a) =
+  a u => case u return (t x => bang (bang t)) of
+    ur x => ur (ur x)
+
+tensor : type -> type -> type = a b => not (a -o not b)
 tensorI : {0 a b : type} -> a -o b -o tensor a b =
-  a b x y => counter x y.
+  a b x y => counter x y
 dupUr : pi (0 a : type). bang a -o tensor (bang a) (bang a) =
   a u => case u return (t x => tensor (bang t) (bang t)) of
-    | ur x => tensorI (ur x) (ur x)
-  end.
+    ur x => tensorI (ur x) (ur x)
 
 useUr : pi (0 a r : type). bang a -o (a -> r) -o r =
   a r u => case u return (t x => (t -> r) -o r) of
-    | ur x => k => k x
-  end.
+    ur x => k => k x
 
 # The refutation index is explicit so the construction can be nested
 # even when the chosen dual differs from the built-in not.
-whyNotBy : type -> type = na => pi (0 r : type). na -> r.
-whyNot : type -> type = a => whyNotBy (not a).
-because : pi (0 a r : type). whyNot a -o not a -> r = a r q n => q r n.
+whyNotBy : type -> type = na => pi (0 r : type). na -> r
+whyNot : type -> type = a => whyNotBy (not a)
+because : pi (0 a r : type). whyNot a -o not a -> r = a r q n => q r n
 
 flipProp : pi (0 a na : type). propBy a na -o propBy na a =
-  a na p r n x => p r x n.
+  a na p r n x => p r x n
 urProp : pi (0 a : type). propBy (bang a) (whyNotBy a) =
-  a r u q => useUr a r u (q r).
+  a r u q => useUr a r u (q r)
 whyNotProp : pi (0 na : type). propBy (whyNotBy na) (bang na) =
-  na => flipProp (bang na) (whyNotBy na) (urProp na).
+  na => flipProp (bang na) (whyNotBy na) (urProp na)
 
 returnWhyNotBy : pi (0 a na : type). propBy a na -o a -o whyNotBy na =
-  a na clash x r n => clash r x n.
-returnWhyNot : A -o whyNot A = x r n => contradict x n.
+  a na clash x r n => clash r x n
+returnWhyNot : A -o whyNot A = x r n => contradict x n
 joinWhyNot : pi (0 na : type). whyNotBy (bang na) -o whyNotBy na =
-  na q r n => q r (ur n).
+  na q r n => q r (ur n)
 mapWhyNot : pi (0 na nb : type). (nb -o na) -> whyNotBy na -o whyNotBy nb =
-  na nb back q r n => q r (back n).
+  na nb back q r n => q r (back n)
 
 parBy : type -> type -> type -> type -> type =
-  a na b nb => (nb -o a) & (na -o b).
-par : type -> type -> type = a b => parBy a (not a) b (not b).
-parL : pi (0 a b : type). par a b -o not b -o a = a b p => fst p.
-parR : pi (0 a b : type). par a b -o not a -o b = a b p => snd p.
+  a na b nb => (nb -o a) & (na -o b)
+par : type -> type -> type = a b => parBy a (not a) b (not b)
+parL : pi (0 a b : type). par a b -o not b -o a = a b p => fst p
+parR : pi (0 a b : type). par a b -o not a -o b = a b p => snd p
 swapPar : pi (0 a na b nb : type). parBy a na b nb -o parBy b nb a na =
-  a na b nb p => <snd p, fst p>.
+  a na b nb p => <snd p, fst p>
 parProp : pi (0 a na b nb : type).
   propBy a na -o propBy (parBy a na b nb) (tensor na nb) =
-  a na b nb clash r p ns => unpack ns (x y => clash r (fst p y) x).
+  a na b nb clash r p ns => unpack ns (x y => clash r (fst p y) x)
 tensorProp : pi (0 a na b nb : type).
   propBy a na -o propBy (tensor a b) (parBy na a nb b) =
-  a na b nb clash r xy p => unpack xy (x y => clash r x (fst p y)).
+  a na b nb clash r xy p => unpack xy (x y => clash r x (fst p y))
 contractWhyNot : pi (0 na : type).
   parBy (whyNotBy na) (bang na) (whyNotBy na) (bang na) -o whyNotBy na =
-  na p r n => snd p (ur n) r n.
+  na p r n => snd p (ur n) r n
 
 # Each implementation of a linear implication offers both directions.
-lol : type -> type -> type = a b => par (not a) b.
-identity : pi (0 a : type). lol a a = a => <n => n, x => x>.
+lol : type -> type -> type = a b => par (not a) b
+identity : pi (0 a : type). lol a a = a => <n => n, x => x>
 compose : pi (0 a b c : type). lol b c -o lol a b -o lol a c =
-  a b c f g => <n => fst g (fst f n), x => snd f (snd g x)>.
+  a b c f g => <n => fst g (fst f n), x => snd f (snd g x)>
 
-%apply lol = snd.
+%apply lol = snd
 
 # Match the order of the two choices in linear-logic's (⧟).
-iso : type -> type -> type = a b => lol b a & lol a b.
-%apply iso = snd snd.
+iso : type -> type -> type = a b => lol b a & lol a b
+%apply iso = snd snd
 
 # Either polarity of the swap, offered in either direction.
 swap_with : iso (A & B) (B & A) =
   <<s => cases s (x => inr x) (y => inl y), p => <snd p, fst p>>,
-   <s => cases s (x => inr x) (y => inl y), p => <snd p, fst p>>>.
-inv : iso (iso A B) (iso B A) = swap_with {lol B A} {lol A B}.
-contra : iso (lol A B) (lol (not B) (not A)) = swap_with {not B -o not A} {A -o B}.
-swap_par : iso (par A B) (par B A) = swap_with {not B -o A} {not A -o B}.
+   <s => cases s (x => inr x) (y => inl y), p => <snd p, fst p>>>
+inv : iso (iso A B) (iso B A) = swap_with {lol B A} {lol A B}
+contra : iso (lol A B) (lol (not B) (not A)) = swap_with {not B -o not A} {A -o B}
+swap_par : iso (par A B) (par B A) = swap_with {not B -o A} {not A -o B}
 
-iso_id : pi (0 a : type). iso a a = a => <identity a, identity a>.
+iso_id : pi (0 a : type). iso a a = a => <identity a, identity a>
 iso_compose : pi (0 a b c : type). iso b c -o iso a b -o iso a c =
   a b c f g =>
-    <compose c b a (fst g) (fst f), compose a b c (snd f) (snd g)>.
+    <compose c b a (fst g) (fst f), compose a b c (snd f) (snd g)>
 
 # b # a. The left challenge supplies a b and refutes a.
 # The right challenge supplies an a and refutes b.
-apart : type -> type -> type = b a => tensor (not a) b + tensor a (not b).
+apart : type -> type -> type = b a => tensor (not a) b + tensor a (not b)
 iso_prop : pi (0 a b : type). propBy (iso a b) (apart b a) =
   a b r i d => cases d
     (l => unpack l (na y => contradict (snd (fst i) y) na))
-    (h => unpack h (x nb => contradict (snd (snd i) x) nb)).
+    (h => unpack h (x nb => contradict (snd (snd i) x) nb))
 
 # A challenge to either component of a lol carries the same two
 # resources. Forget which of the two components it challenged.
 collapse : pi (0 a b : type). not (iso a b) -o apart b a =
   a b n => cases n
     (l => inl (cases l (t => t) (t => unpack t (y na => counter na y))))
-    (h => inr (cases h (t => unpack t (nb x => counter x nb)) (t => t))).
+    (h => inr (cases h (t => unpack t (nb x => counter x nb)) (t => t)))
 
 # Challenge the forward proof component of the selected direction.
 challenge : pi (0 a b : type). apart b a -o not (iso a b) =
   a b d => cases d
     (l => inl (inr (unpack l (na y => counter y na))))
-    (h => inr (inr h)).
+    (h => inr (inr h))

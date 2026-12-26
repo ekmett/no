@@ -274,7 +274,7 @@ theorem retry {text all allow fault state keys valid}
 -- proof can name the same assignment. A different assignment can have
 -- the same displayed sum. A held error must retry its own occurrence.
 #guard Id.run do
-  let some d := Application.parse "p : nat -> type = z => lt z 2. %query p (X+Y)."
+  let some d := Application.parse "p : nat -> type = z => lt z 2\n%query p (X+Y)"
     | return false
   let row := fun a : Nat × Key => a.2
   let a : Nat × Key := (0,[1,0,1])

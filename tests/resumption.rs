@@ -26,31 +26,31 @@ fn check(source: &str) -> Result<(), String> {
 // Two disjoint read pulses, a delayed command, and a later attempt
 // to replace an already issued segment.
 const SESSION: &str = r#"
-%import Caller.
-%import resumption.
-%open Caller.
-%open resumption.
-%use foundation.
-one = tick zero.
-two = tick one.
+%import Caller
+%import resumption
+%open Caller
+%open resumption
+%use foundation
+one = tick zero
+two = tick one
 send : pulses = t h i => case h of
-  | start => case t of | zero => supplied | tick n => waiting end
-  | snoc prev j => discardHistory prev gate
-      (case t of | zero => waiting | tick n => supplied end)
-end.
+  start => case t of
+    zero => supplied
+    tick n => waiting
+  snoc prev j => discardHistory prev gate
+      (case t of
+        zero => waiting
+        tick n => supplied
+      )
 wire : generator depth = t p => case p of
-  | zero => stop
-  | tick q => case q of
-    | zero => case t of
-      | zero => await
-      | tick n => segment (push_op 5 (load_op 5 halt)) zero
-    end
-    | tick r => case t of
-      | zero => segment (load_op 1 halt) one
-      | tick n => stop
-    end
-  end
-end.
+  zero => stop
+  tick q => case q of
+    zero => case t of
+      zero => await
+      tick n => segment (push_op 5 (load_op 5 halt)) zero
+    tick r => case t of
+      zero => segment (load_op 1 halt) one
+      tick n => stop
 "#;
 
 struct Example {
@@ -300,9 +300,9 @@ fn extend_history(pool: &Pool, start: &str, entries: &[Word]) -> String {
 // Give each history a shared name in the No source too. Pulse keys
 // and returned values are retained even when a caller repeats.
 fn histories(pool: &Pool, addresses: &[Word]) -> String {
-    let mut text = String::from("history0 = start.\n");
+    let mut text = String::from("history0 = start\n");
     for (n, &i) in addresses.iter().enumerate() {
-        writeln!(text, "history{} = snoc history{n} {}.", n + 1, pool.show(i)).unwrap();
+        writeln!(text, "history{} = snoc history{n} {}", n + 1, pool.show(i)).unwrap();
     }
     text
 }
@@ -363,7 +363,7 @@ fn replay(pool: &Pool, cursor: usize, recording: &Recording, source_view: bool) 
     let mut text = histories(pool, &recording.addresses);
     writeln!(
         text,
-        "saved0 = beginAt depth wire send rho zero zero zero {cursor} tape initial."
+        "saved0 = beginAt depth wire send rho zero zero zero {cursor} tape initial"
     )
     .unwrap();
     for (prev, w) in recording.windows.iter().enumerate() {
@@ -376,18 +376,17 @@ fn replay(pool: &Pool, cursor: usize, recording: &Recording, source_view: bool) 
         let commands = budget(w.old.commands, w.end.commands);
         writeln!(
             text,
-            "
-          saved{j} : checkpoint depth = {}.
-          log{j} : visits depth = {}.
-          index{j} = {}.
-          sample{j} : sample depth = recorded index{j} saved{j} log{j}.
-          trace{j} : traceAt depth wire send rho {r} {s} {t} {v}
-            {replies} {loads} (leftover {d} {e} {commands}) saved{prev} log{j} index{j} saved{j} =
-            <refl (sample depth) sample{j},
-             <refl (sample depth) sample{j},refl (sample depth) (recorded index{j} saved{j} noVisits)>>.
-          law{j} : eq (checkpoint depth)
-            (beginAt depth wire send rho {s} {v} {e} {cursor} tape initial) saved{j} =
-            refl (checkpoint depth) saved{j}.",
+            "\nsaved{j} : checkpoint depth = {}\n\
+            log{j} : visits depth = {}\n\
+            index{j} = {}\n\
+            sample{j} : sample depth = recorded index{j} saved{j} log{j}\n\
+            trace{j} : traceAt depth wire send rho {r} {s} {t} {v}
+              {replies} {loads} (leftover {d} {e} {commands}) saved{prev} log{j} index{j} saved{j} =
+              <refl (sample depth) sample{j},
+              <refl (sample depth) sample{j},refl (sample depth) (recorded index{j} saved{j} noVisits)>>\n\
+            law{j} : eq (checkpoint depth)
+              (beginAt depth wire send rho {s} {v} {e} {cursor} tape initial) saved{j} =
+              refl (checkpoint depth) saved{j}",
             w.point,
             visits(pool, &w.probes),
             depth(w.scanned)
@@ -396,10 +395,9 @@ fn replay(pool: &Pool, cursor: usize, recording: &Recording, source_view: bool) 
         if source_view {
             writeln!(
                 text,
-                "
-              %check refl view (checkpointView depth saved{j}) : eq view
-                (sourceStream depth (poll depth wire {s}) send rho {v} {e} {cursor} tree suffix initial)
-                (checkpointView depth saved{j})."
+                "\n%check refl view (checkpointView depth saved{j}) : eq view
+                  (sourceStream depth (poll depth wire {s}) send rho {v} {e} {cursor} tree suffix initial)
+                  (checkpointView depth saved{j})"
             )
             .unwrap();
         }
@@ -420,31 +418,33 @@ mod shared;
 // The very same instruction and address are visited on the second lap,
 // but the first successful read has changed the request history.
 const REVISIT: &str = r#"
-%import Caller.
-%import resumption.
-%import ProbeTrace.
-%import Pulse.
-%open Caller.
-%open resumption.
-%open ProbeTrace.
-%open Pulse.
-%use foundation.
-one = tick zero.
-two = tick one.
-three = tick two.
-rho : env = i => i.
+%import Caller
+%import resumption
+%import ProbeTrace
+%import Pulse
+%open Caller
+%open resumption
+%open ProbeTrace
+%open Pulse
+%use foundation
+one = tick zero
+two = tick one
+three = tick two
+rho : env = i => i
 again : generator depth = t p => case t of
-  | zero => await
-  | tick u => case u of
-    | zero => segment (load_op 3 halt) p
-    | tick v => stop
-  end
-end.
+  zero => await
+  tick u => case u of
+    zero => segment (load_op 3 halt) p
+    tick v => stop
 feed : pulses = t h i => case h of
-  | start => case t of | zero => waiting | tick _ => supplied end
-  | snoc past j => discardHistory past gate
-      (case t of | zero => supplied | tick _ => waiting end)
-end.
+  start => case t of
+    zero => waiting
+    tick _ => supplied
+  snoc past j => discardHistory past gate
+      (case t of
+        zero => supplied
+        tick _ => waiting
+      )
 "#;
 
 struct Repeat {
@@ -489,20 +489,22 @@ fn unread_pulses_are_local_to_one_request() {
         ],
     );
     let source = format!(
-        "%import CounterMachine. %open CounterMachine.
-      %import PulseResume. %open PulseResume.
-      {REVISIT}
-      wire = again.
-      send = feed.
-      initial = ready empty start.
-      tape = halt.
-      {}
-      %check sameHorizon (command depth) await (commit depth) (d => again d three) one (sameBudget one) :
-        eq (command depth) (newReplies depth again three (leftover one one (sameBudget one)) one) await.
-      rom = cells (load_op 3 halt).
-      %check scanPC rom feed rho one two (nextBudget one) one zero initial :
-        eq pause (retryPC rom feed rho one two (nextBudget one) (pausedAt zero zero empty start))
-          (reached (ready (push 3 empty) (snoc start 3))).",
+        "%import CounterMachine\n\
+        %open CounterMachine\n\
+        %import PulseResume\n\
+        %open PulseResume\n\
+        {REVISIT}\n\
+        wire = again\n\
+        send = feed\n\
+        initial = ready empty start\n\
+        tape = halt\n\
+        {}\n\
+        %check sameHorizon (command depth) await (commit depth) (d => again d three) one (sameBudget one) :
+          eq (command depth) (newReplies depth again three (leftover one one (sameBudget one)) one) await\n\
+        rom = cells (load_op 3 halt)\n\
+        %check scanPC rom feed rho one two (nextBudget one) one zero initial :
+          eq pause (retryPC rom feed rho one two (nextBudget one) (pausedAt zero zero empty start))
+          (reached (ready (push 3 empty) (snoc start 3)))",
         replay(&pool, 3, &recording, false)
     );
     check(&source).unwrap_or_else(|e| panic!("{e}\n{source}"));
@@ -525,42 +527,44 @@ fn totality_reconstructs_the_native_log_and_bounds_its_length() {
     );
     let source = |cap: &str| {
         format!(
-            "%import ProbeWindow. %open ProbeWindow.
-        %import ProbeCost. %open ProbeCost.
-        %import ProbeTotal. %open ProbeTotal.
-        {REVISIT}
-        wire = again.
-        send = feed.
-        initial = ready empty start.
-        tape = halt.
-        {}
-        result : eq (checkpoint depth)
-            (beginAt depth wire send rho three two two three tape initial) saved3 =
-          traceBounds depth wire send rho three three one two two two
-            (sameBudget three) (nextBudget one) (sameBudget two) three tape initial
-            saved2 log3 index3 saved3 law2 trace3.
-        witness = traceTotal depth wire send rho three three one two
-          (sameBudget three) (nextBudget one) zero saved2.
-        rebuilt = witness (sample depth) (j x xs valid paid => recorded j x xs).
-        same : eq (sample depth) rebuilt sample3 = refl (sample depth) sample3.
-        pulseLength : eq depth (visitCount depth log3) {pulses} = refl depth {pulses}.
-        fullLength : eq depth (callbackCount depth log3) {entries} = refl depth {entries}.
-        # One unread pulse, then a fresh caller and a fresh load.
-        allowance = plusDepth one (plusDepth three two).
-        allCalls : budget (callbackCount depth log3) (plusDepth allowance allowance) =
-          callbackBound depth wire send rho three three one two (sameBudget three)
-            (nextBudget one) zero saved2 log3 index3 saved3 trace3.
-
-        # Even a checkpoint supplied independently of this provider
-        # must consult only its unread interval. Pulse two says stop.
-        late = atCaller one three empty start.
-        lateLog = traceTotal depth wire send rho two three one one
-          (nextBudget two) (sameBudget one) zero late (sample depth)
-          (j x xs valid paid => recorded j x xs).
-        expected : sample depth = recorded zero (finished initial) (asked noVisits two three stop).
-        agrees : eq (sample depth) lateLog expected = refl (sample depth) expected.
-        cap = {cap}.
-        %query budget (visitCount depth log1) cap.",
+            "%import ProbeWindow\n\
+            %open ProbeWindow\n\
+            %import ProbeCost\n\
+            %open ProbeCost\n\
+            %import ProbeTotal\n\
+            %open ProbeTotal\n\
+            {REVISIT}\n\
+            wire = again\n\
+            send = feed\n\
+            initial = ready empty start\n\
+            tape = halt\n\
+            {}\n\
+            result : eq (checkpoint depth)
+              (beginAt depth wire send rho three two two three tape initial) saved3 =
+              traceBounds depth wire send rho three three one two two two
+              (sameBudget three) (nextBudget one) (sameBudget two) three tape initial
+              saved2 log3 index3 saved3 law2 trace3\n\
+            witness = traceTotal depth wire send rho three three one two
+              (sameBudget three) (nextBudget one) zero saved2\n\
+            rebuilt = witness (sample depth) (j x xs valid paid => recorded j x xs)\n\
+            same : eq (sample depth) rebuilt sample3 = refl (sample depth) sample3\n\
+            pulseLength : eq depth (visitCount depth log3) {pulses} = refl depth {pulses}\n\
+            fullLength : eq depth (callbackCount depth log3) {entries} = refl depth {entries}\n\
+            # One unread pulse, then a fresh caller and a fresh load.\n\
+            allowance = plusDepth one (plusDepth three two)\n\
+            allCalls : budget (callbackCount depth log3) (plusDepth allowance allowance) =
+              callbackBound depth wire send rho three three one two (sameBudget three)
+              (nextBudget one) zero saved2 log3 index3 saved3 trace3\n\
+            # Even a checkpoint supplied independently of this provider\n\
+            # must consult only its unread interval. Pulse two says stop.\n\
+            late = atCaller one three empty start\n\
+            lateLog = traceTotal depth wire send rho two three one one
+              (nextBudget two) (sameBudget one) zero late (sample depth)
+              (j x xs valid paid => recorded j x xs)\n\
+            expected : sample depth = recorded zero (finished initial) (asked noVisits two three stop)\n\
+            agrees : eq (sample depth) lateLog expected = refl (sample depth) expected\n\
+            cap = {cap}\n\
+            %query budget (visitCount depth log1) cap",
             replay(&pool, 3, &recording, false)
         )
     };
@@ -569,8 +573,8 @@ fn totality_reconstructs_the_native_log_and_bounds_its_length() {
     let fresh = source("one");
     let short = source("zero");
     let claim = "%check traceBound depth wire send rho zero one zero one
-        (fromZero one) (fromZero one) two saved0 log1 index1 saved1 trace1 :
-        budget (visitCount depth log1) cap.";
+          (fromZero one) (fromZero one) two saved0 log1 index1 saved1 trace1 :
+          budget (visitCount depth log1) cap";
     let imports = modules(&fresh).unwrap();
     let checked = imports.checked(3_300_000).unwrap();
     let graph = checked.clone().compile_proof(&fresh, claim).unwrap();
@@ -599,42 +603,45 @@ fn splitting_the_scan_preserves_every_callback_and_history() {
     let whole = &direct.windows[0];
     let source = |seed: &str| {
         format!(
-            "%import ProbeHistory. %open ProbeHistory.
-         %import ProbeGrow. %open ProbeGrow.
-         %import ProbePartition. %open ProbePartition.
-         {REVISIT}
-         wire = again.
-         send = feed.
-         initial = ready empty start.
-         tape = halt.
-         {}
-         wholePoint : checkpoint depth = {}.
-         wholeLog : visits depth = {}.
-         wholeIndex = {}.
-         wholeSample : sample depth = recorded wholeIndex wholePoint wholeLog.
-         direct : traceAt depth wire send rho zero three zero two (fromZero three)
-           (fromZero two) two saved0 wholeLog wholeIndex wholePoint =
-           <refl (sample depth) wholeSample,
-            <refl (sample depth) wholeSample,
-             refl (sample depth) (recorded wholeIndex wholePoint noVisits)>>.
-         growth = more zero two (fromZero two).
-         firstTwo = appendVisits depth log1 log2.
-         part = partition depth wire send rho zero one three zero one one
-           (fromZero one) growth (fromZero one) (sameBudget one) two zero
-           saved0 saved1 saved2 log1 log2 index1 index2 trace1 trace2.
-         together : eq (sample depth)
-           (recorded index3 saved3 (appendVisits depth firstTwo log3)) wholeSample =
-           partitionUnique depth wire send rho zero three three zero one two
-             (fromZero three) (sameBudget three) (fromZero one) (nextBudget one) two zero
-             saved0 saved2 saved3 firstTwo log3 index2 index3 part trace3
-             wholeLog wholeIndex wholePoint direct.
-         idle : eq (visits depth) (appendVisits depth log4 log5) log5 =
-           partitionVisits depth wire send rho three three three two two two
-             (sameBudget three) (sameBudget three) (sameBudget two) (sameBudget two) zero one
-             saved3 saved4 saved5 log4 log5 index4 index5 trace4 trace5 log5 index5 saved5 trace5.
-         incoming = {seed}.
-         restores : history -> type = h => eq (visits depth) (decoded depth h log5) log5.
-         %query restores incoming.",
+            "%import ProbeHistory\n\
+            %open ProbeHistory\n\
+            %import ProbeGrow\n\
+            %open ProbeGrow\n\
+            %import ProbePartition\n\
+            %open ProbePartition\n\
+            {REVISIT}\n\
+            wire = again\n\
+            send = feed\n\
+            initial = ready empty start\n\
+            tape = halt\n\
+            {}\n\
+            wholePoint : checkpoint depth = {}\n\
+            wholeLog : visits depth = {}\n\
+            wholeIndex = {}\n\
+            wholeSample : sample depth = recorded wholeIndex wholePoint wholeLog\n\
+            direct : traceAt depth wire send rho zero three zero two (fromZero three)
+              (fromZero two) two saved0 wholeLog wholeIndex wholePoint =
+              <refl (sample depth) wholeSample,
+              <refl (sample depth) wholeSample,
+              refl (sample depth) (recorded wholeIndex wholePoint noVisits)>>\n\
+            growth = more zero two (fromZero two)\n\
+            firstTwo = appendVisits depth log1 log2\n\
+            part = partition depth wire send rho zero one three zero one one
+              (fromZero one) growth (fromZero one) (sameBudget one) two zero
+              saved0 saved1 saved2 log1 log2 index1 index2 trace1 trace2\n\
+            together : eq (sample depth)
+              (recorded index3 saved3 (appendVisits depth firstTwo log3)) wholeSample =
+              partitionUnique depth wire send rho zero three three zero one two
+              (fromZero three) (sameBudget three) (fromZero one) (nextBudget one) two zero
+              saved0 saved2 saved3 firstTwo log3 index2 index3 part trace3
+              wholeLog wholeIndex wholePoint direct\n\
+            idle : eq (visits depth) (appendVisits depth log4 log5) log5 =
+              partitionVisits depth wire send rho three three three two two two
+              (sameBudget three) (sameBudget three) (sameBudget two) (sameBudget two) zero one
+              saved3 saved4 saved5 log4 log5 index4 index5 trace4 trace5 log5 index5 saved5 trace5\n\
+            incoming = {seed}\n\
+            restores : history -> type = h => eq (visits depth) (decoded depth h log5) log5\n\
+            %query restores incoming",
             replay(&pool, 3, &split, false),
             whole.point,
             visits(&pool, &whole.probes),
@@ -644,8 +651,8 @@ fn splitting_the_scan_preserves_every_callback_and_history() {
     let good = source("historyAt depth saved4");
     let altered = source("snoc (snoc start 3) 4");
     let claim = "%check traceHistory depth wire send rho three three two two
-        (sameBudget three) (sameBudget two) one saved4 log5 index5 saved5 trace5 :
-        restores incoming.";
+          (sameBudget three) (sameBudget two) one saved4 log5 index5 saved5 trace5 :
+          restores incoming";
     let imports = modules(&good).unwrap();
     let checked = imports.checked(3_900_000).unwrap();
     let graph = checked.clone().compile_proof(&good, claim).unwrap();
@@ -670,17 +677,17 @@ fn replay_binds_the_entire_provider_interaction() {
         let old = w.old;
         let end = w.end;
         format!(
-            "{REVISIT}
-          {}
-          prior : checkpoint depth = {prior}.
-          actual : checkpoint depth = {}.
-          offset = {}.
-          observed : visits depth = {}.
-          report : sample depth = recorded offset actual observed.
-          accepts : visits depth -> depth -> type = log j =>
-            traceAt depth again feed rho {} {} {} {}
-              {} {} {} prior log j actual.
-          %query accepts observed offset.",
+            "{REVISIT}\n\
+            {}\n\
+            prior : checkpoint depth = {prior}\n\
+            actual : checkpoint depth = {}\n\
+            offset = {}\n\
+            observed : visits depth = {}\n\
+            report : sample depth = recorded offset actual observed\n\
+            accepts : visits depth -> depth -> type = log j =>
+              traceAt depth again feed rho {} {} {} {}
+              {} {} {} prior log j actual\n\
+            %query accepts observed offset",
             histories(&pool, &recording.addresses),
             w.point,
             depth(w.scanned),
@@ -695,8 +702,8 @@ fn replay_binds_the_entire_provider_interaction() {
         )
     };
     let claim = "%check <refl (sample depth) report,
-      <refl (sample depth) report,refl (sample depth) (recorded offset actual noVisits)>> :
-        accepts observed offset.";
+          <refl (sample depth) report,refl (sample depth) (recorded offset actual noVisits)>> :
+          accepts observed offset";
     let initial = "atCaller zero three empty start";
     let imports = modules(&source(initial, &windows[0])).unwrap();
     let checked = imports.checked(1_000_000).unwrap();
@@ -762,17 +769,17 @@ fn replay_binds_the_entire_provider_interaction() {
 fn scanned_offset_requires_the_original_history() {
     let source = |prior: &str| {
         format!(
-            "{REVISIT}
-      prior = {prior}.
-      resumed : history -> type = h =>
-        eq gate (newReads feed h 3 one one) (seen feed two h 3).
-      %query resumed prior."
+            "{REVISIT}\n\
+            prior = {prior}\n\
+            resumed : history -> type = h =>
+              eq gate (newReads feed h 3 one one) (seen feed two h 3)\n\
+            %query resumed prior"
         )
     };
     let fresh = source("start");
     let stale = source("snoc start 3");
     let claim = "%check readsSince feed prior 3 one two (nextBudget one)
-        (refl gate waiting) : resumed prior.";
+          (refl gate waiting) : resumed prior";
     let imports = modules(&fresh).unwrap();
     let checked = imports.checked(1_000_000).unwrap();
     let graph = checked.clone().compile_proof(&fresh, claim).unwrap();

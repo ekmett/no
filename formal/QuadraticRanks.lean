@@ -112,8 +112,8 @@ theorem printed_count {s b} {seen rest : List Key} (parsed : Application.parse s
 -- through any later coordinate.
 #guard Id.run do
   let some d := Application.parse ("p : nat -> int -> int -> type = t x y => " ++
-    "lt -3 x & lt x 3 & not (ne y (int_mul x x)). " ++
-    "%query p 7 (sub 1 X) (int_add Y 1).") | return false
+    "lt -3 x & lt x 3 & not (ne y (int_mul x x))\n" ++
+    "%query p 7 (sub 1 X) (int_add Y 1)") | return false
   let fs : SpanRows.Row := #[⟨0,0,7⟩,⟨-1,0,0⟩,⟨0,1,0⟩,⟨1,0,1⟩,⟨0,1,-1⟩]
   let runs := [RankedRuns.Span.mk (-2) 2]
   let some p := certify d runs fs | return false

@@ -145,7 +145,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert first == values(7,24,625,49,576,625,6,17,23,0,17,16)
     prefix = source.read_text().split("%query")[0]
     for args,own,wrong in [("7 24",first,other),("15 20",other,first)]:
-        definition.write_text(prefix+f"answer : triple {args} 25 = decide.")
+        definition.write_text(prefix+f"answer : triple {args} 25 = decide")
         graph.write_text(run(no,"--core","answer",definition))
         proof(own)
         cmd = [lean,"--link-ring",graph,source,original,expanded,full]

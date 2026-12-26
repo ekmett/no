@@ -8,11 +8,11 @@ perm9 : nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> type = a 
   ne b g & ne b h & ne b i & ne c d & ne c e & ne c f &
   ne c g & ne c h & ne c i & ne d e & ne d f & ne d g &
   ne d h & ne d i & ne e f & ne e g & ne e h & ne e i &
-  ne f g & ne f h & ne f i & ne g h & ne g i & ne h i.
+  ne f g & ne f h & ne f i & ne g h & ne g i & ne h i
 
-row : nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> type.
+row : nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> type
 rowI : pi (0 a b c d e f g h i : nat).
-  perm9 a b c d e f g h i -> row a b c d e f g h i.
+  perm9 a b c d e f g h i -> row a b c d e f g h i
 
 puzzle :
   nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat ->
@@ -24,7 +24,7 @@ puzzle :
   nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat ->
   nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat ->
   nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat ->
-  type.
+  type
 grid : pi
   (0 a1 a2 a3 a4 a5 a6 a7 a8 a9 : nat)
   (0 b1 b2 b3 b4 b5 b6 b7 b8 b9 : nat)
@@ -74,7 +74,7 @@ grid : pi
     f1 f2 f3 f4 f5 f6 f7 f8 f9
     g1 g2 g3 g4 g5 g6 g7 g8 g9
     h1 h2 h3 h4 h5 h6 h7 h8 h9
-    i1 i2 i3 i4 i5 i6 i7 i8 i9.
+    i1 i2 i3 i4 i5 i6 i7 i8 i9
 
 # Seventeen clues in row-major order.
 %query puzzle
@@ -86,4 +86,4 @@ grid : pi
   _ 9 _ _ _ _ _ _ _
   5 _ _ _ _ _ _ 7 3
   _ _ 2 _ 1 _ _ _ _
-  _ _ _ _ 4 _ _ _ 9.
+  _ _ _ _ 4 _ _ _ 9

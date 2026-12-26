@@ -1,44 +1,44 @@
 # Alternate sides while a path step and a clock tick are both available.
 # The path length is an erased index. A pause ends the exchange even
 # if there are more ticks behind it.
-length : type.
-zero : length.
-more : length -> length.
+length : type
+zero : length
+more : length -> length
 
-path : length -> type.
-stop : path zero.
-step : {0 n : length} -> path n -> path (more n).
+path : length -> type
+stop : path zero
+step : {0 n : length} -> path n -> path (more n)
 
-clock : type.
-idle : clock.
-tick : clock -> clock.
-pause : clock -> clock.
+clock : type
+idle : clock
+tick : clock -> clock
+pause : clock -> clock
 
-side : type.
-alice : side.
-bob : side.
+side : type
+alice : side
+bob : side
 
-left : {0 n : length} -> path n -> clock -> side -> type.
-right : {0 n : length} -> clock -> path n -> side -> type.
-%mode left +P +C -S.
-%mode right +C +P -S.
+left : {0 n : length} -> path n -> clock -> side -> type
+right : {0 n : length} -> clock -> path n -> side -> type
+%mode left +P +C -S
+%mode right +C +P -S
 
-leftStop : {0 c : clock} -> left stop c alice.
-leftIdle : {0 n : length} -> {0 p : path n} -> left (step p) idle alice.
+leftStop : {0 c : clock} -> left stop c alice
+leftIdle : {0 n : length} -> {0 p : path n} -> left (step p) idle alice
 leftPause : {0 n : length} -> {0 p : path n} -> {0 c : clock} ->
-  left (step p) (pause c) alice.
+  left (step p) (pause c) alice
 leftStep : {0 n : length} -> {0 p : path n} -> {0 c : clock} -> {0 s : side} ->
-  right c p s -> left (step p) (tick c) s.
+  right c p s -> left (step p) (tick c) s
 
-rightIdle : {0 n : length} -> {0 p : path n} -> right idle p bob.
-rightStop : {0 c : clock} -> right (tick c) stop bob.
+rightIdle : {0 n : length} -> {0 p : path n} -> right idle p bob
+rightStop : {0 c : clock} -> right (tick c) stop bob
 rightPause : {0 n : length} -> {0 p : path n} -> {0 c : clock} ->
-  right (pause c) p bob.
+  right (pause c) p bob
 rightStep : {0 n : length} -> {0 p : path n} -> {0 c : clock} -> {0 s : side} ->
-  left p c s -> right (tick c) (step p) s.
+  left p c s -> right (tick c) (step p) s
 
-%worlds () (left _ _ _) (right _ _ _).
-%terminates P (left P _ _) (right _ P _).
-%freeze length path clock side left right.
-%query left _ (step (step stop)) (tick (tick idle)) _.
-%query left _ (step (step stop)) (tick (pause idle)) _.
+%worlds () (left _ _ _) (right _ _ _)
+%terminates P (left P _ _) (right _ P _)
+%freeze length path clock side left right
+%query left _ (step (step stop)) (tick (tick idle)) _
+%query left _ (step (step stop)) (tick (pause idle)) _

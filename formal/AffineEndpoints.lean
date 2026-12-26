@@ -186,7 +186,7 @@ theorem reduced_eq {q fields rs} (normal : RankedRuns.Normal rs) (row clear) :
   let split := [Span.mk (-2) (-1),Span.mk 1 2]
   let fs : Row := #[⟨1,0,0⟩]
   for expr in ["x","(int_mul x x)"] do
-    let some q := SignedText.parse s!"p : int -> type = x => ne {expr} 0. %query p _."
+    let some q := SignedText.parse s!"p : int -> type = x => ne {expr} 0\n%query p _"
       | return false
     unless passes q fs full 0 && passes q fs full 4 &&
         !validate q fs full && validate q fs split && validate q fs [] do return false

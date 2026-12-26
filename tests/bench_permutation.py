@@ -45,7 +45,8 @@ with tempfile.TemporaryDirectory() as work:
             for i, (exe, src) in enumerate(inputs):
                 decl, query = src.read_text().split("%query puzzle")
                 path = Path(work) / f"{i}.no"
-                path.write_text(decl + ("%query puzzle" + query) * count)
+                request = "%query puzzle" + query.rstrip("\n") + "\n"
+                path.write_text(decl + request * count)
                 cases.append((exe, path))
                 times[i, count] = []
             for rep in range(13):

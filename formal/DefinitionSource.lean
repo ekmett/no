@@ -17,17 +17,17 @@ structure SourceOverlay where
 -- a dot inside a pi binder does not end the declaration.
 private def locateDefinition (real shadow body : List String) : Option SourceOverlay := do
   let "%synth" :: certificate :: ":" :: rest := body.dropWhile (· != "%synth") | failure
-  let "." :: ty := rest.reverse | failure
+  let ";" :: ty := rest.reverse | failure
   let before := shadow.takeWhile (· != "%synth")
   let goal := shadow.drop before.length
   let "%synth" :: who :: ":" :: target := goal | failure
   guard (LFSyntax.constantName who && LFSyntax.constantName certificate)
-  guard (target.length > 1 ∧ target.getLast? = some "." ∧ ty ≠ [])
+  guard (target.length > 1 ∧ target.getLast? = some ";" ∧ ty ≠ [])
   let prior := before.take (before.length - (ty.length+3))
-  guard (prior = [] ∨ prior.getLast? = some ".")
-  let "." :: rhs := (real.takeWhile (· != "%synth")).reverse | failure
+  guard (prior = [] ∨ prior.getLast? = some ";")
+  let ";" :: rhs := (real.takeWhile (· != "%synth")).reverse | failure
   let tokens := rhs.reverse.drop before.length
-  guard (tokens ≠ [] ∧ "." ∉ tokens ∧ "=" ∉ tokens ∧ "=" ∉ ty ∧ "=" ∉ goal)
+  guard (tokens ≠ [] ∧ ";" ∉ tokens ∧ "=" ∉ tokens ∧ "=" ∉ ty ∧ "=" ∉ goal)
   return ⟨prior,ty.reverse,tokens,goal,certificate⟩
 
 def SourceOverlay.declaration (o : SourceOverlay) (name : String) :=
@@ -41,18 +41,18 @@ def sourceOverlay (real shadow body name : String) : Option SourceOverlay := do
   let b := LFSyntax.tokens body
   let o ← locateDefinition r s b
   let d := o.declaration name
-  guard (r = d ++ ["="] ++ o.termTokens ++ ["."] ++ o.goal ∧
-    s = d ++ ["."] ++ o.goal ∧
-    b = d ++ [".","%synth",o.certificate,":"] ++ o.typeTokens ++ ["."] ∧
+  guard (r = d ++ ["="] ++ o.termTokens ++ [";"] ++ o.goal ∧
+    s = d ++ [";"] ++ o.goal ∧
+    b = d ++ [";","%synth",o.certificate,":"] ++ o.typeTokens ++ [";"] ∧
     "=" ∉ o.prior)
   return o
 
 theorem sourceOverlay_exact {real shadow body name o}
     (ok : sourceOverlay real shadow body name = some o) :
     let d := o.declaration name
-    LFSyntax.tokens real = d ++ ["="] ++ o.termTokens ++ ["."] ++ o.goal ∧
-    LFSyntax.tokens shadow = d ++ ["."] ++ o.goal ∧
-    LFSyntax.tokens body = d ++ [".","%synth",o.certificate,":"] ++ o.typeTokens ++ ["."] ∧
+    LFSyntax.tokens real = d ++ ["="] ++ o.termTokens ++ [";"] ++ o.goal ∧
+    LFSyntax.tokens shadow = d ++ [";"] ++ o.goal ∧
+    LFSyntax.tokens body = d ++ [";","%synth",o.certificate,":"] ++ o.typeTokens ++ [";"] ∧
     "=" ∉ o.prior := by
   simp only [sourceOverlay,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
   obtain ⟨_,_,_,_,r,_,_,exact,done⟩ := ok

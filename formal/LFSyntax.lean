@@ -1,8 +1,8 @@
 import Std
 
-/- Lexical conventions shared by the LF source readers. A local may
-   shadow a predeclared constant. Contextual delimiters such as "end"
-   and "of" reserve their spelling only in the enclosing production. -/
+/- Shared layout for the LF fragments. A physical dot separates a pi
+   binder from its body. The parsers consume virtual entry boundaries
+   after aligned declarations and constructors, and at end of input. -/
 namespace No.LFSyntax
 
 namespace Lexer
@@ -57,7 +57,133 @@ def constantName (s : String) : Bool :=
 
 def variableName (s : String) : Bool := s == "_" || (s.front.isUpper && identifier s)
 
-def tokens (src : String) := scan src.toList "" [] false
+-- A physical dot belongs to a binder. The two virtual delimiters
+-- below cannot be produced by the ordinary scanner.
+namespace Layout
+
+inductive Piece where
+  | line (text : List Char)
+  | stop
+  | close
+
+def read (allowed : String) : Piece → List String
+  | .stop => [";"]
+  | .close => ["<dedent>"]
+  | .line cs =>
+    match scan cs "" [] false allowed with
+    | [] => ["<invalid>"]
+    | ts => ts
+
+def lines (cs : List Char) : List (List Char) :=
+  cs.foldr (fun c tail => if c = '\n' then [] :: tail
+    else (c :: tail.headD []) :: tail.tail) [[]]
+
+def space (c : Char) := c.isWhitespace || c.toNat == 12
+
+def advance (column : Nat) (c : Char) :=
+  if c == '\t' then (column / 8 + 1) * 8 else column + 1
+
+def indent (cs : List Char) (start := 0) :=
+  (cs.takeWhile space).foldl advance start
+
+inductive Block where
+  | plain
+  | header (typed : Bool)
+  | waiting
+  | ctors (column : Nat)
+
+structure State where
+  top : Nat
+  block : Block
+  rev : List Piece
+  depth : Nat := 0
+
+-- Only whole punctuation tokens affect grouping. An arrow ends in a
+-- greater-than sign but cannot close an additive bundle.
+private def depth (n : Nat) (cs : List Char) :=
+  (scan cs "" [] false (marks ++ "<>,")).foldl (fun k t =>
+    match t with
+    | "(" | "{" | "<" => k+1
+    | ")" | "}" | ">" => k-1
+    | _ => k) n
+
+def finish (st : State) : List Piece :=
+  match st.block with
+  | .ctors _ => .stop :: .close :: .stop :: st.rev
+  | _ => .stop :: st.rev
+
+-- Only %data opens a nested layout in these typed source readers.
+-- The first constructor can also follow "where" on the same line.
+private def first (st : State) (col : Nat) (cs : List Char) : Option State := do
+  guard (st.top < col)
+  return { st with block := .ctors col, rev := .line cs :: st.rev, depth := depth 0 cs }
+
+private def header (st : State) (typed : Bool) (col : Nat) (cs : List Char) : Option State := do
+  let mut seenColon := typed
+  let mut column := col
+  let mut prev := false
+  let mut before := []
+  let mut tail := cs
+  for c in cs do
+    if c == '#' then break
+    if c == ':' then seenColon := true
+    if seenColon && !prev && "where".data.isPrefixOf tail && !(tail[5]?.any part) then
+      let more := tail.drop 5
+      let line := before.reverse ++ "where".data
+      let pending := { st with block := .waiting, rev := .line line :: st.rev }
+      let body := more.dropWhile space
+      if body.isEmpty || body.head? == some '#' then return pending
+      return ← first pending (indent more (column+5)) body
+    column := advance column c
+    prev := part c
+    before := c :: before
+    tail := tail.tail
+  return { st with block := .header seenColon, rev := .line cs :: st.rev, depth := depth st.depth cs }
+
+def start (col : Nat) (cs : List Char) (rev : List Piece) : Option State :=
+  if "%data".data.isPrefixOf cs then header ⟨col,.header false,rev,0⟩ false col cs
+  else some ⟨col,.plain,.line cs :: rev,depth 0 cs⟩
+
+def step (prior : Option State) (cs : List Char) : Option (Option State) := do
+  let body := cs.dropWhile space
+  if body.isEmpty || body.head? == some '#' then return prior
+  let col := indent cs
+  let some st := prior | return some (← start col body [])
+  -- A new directive cannot be an operand inside a group.
+  if body.head? != some '%' && st.depth > 0 then
+    return some { st with rev := .line body :: st.rev, depth := depth st.depth body }
+  guard (st.top ≤ col)
+  if st.top = col then return some (← start col body (finish st))
+  match st.block with
+  | .plain => return some { st with rev := .line body :: st.rev, depth := depth 0 body }
+  | .header typed => return some (← header st typed col body)
+  | .waiting => return some (← first st col body)
+  | .ctors k =>
+    guard (k ≤ col)
+    let rev := if k = col then .stop :: st.rev else st.rev
+    return some { st with rev := .line body :: rev, depth := depth 0 body }
+
+def pieces (cs : List Char) : List Piece :=
+  match (lines cs).foldlM step none with
+  | some (some st) => (finish st).reverse
+  | some none => []
+  | none => [.line []]
+
+end Layout
+
+def tokensWith (allowed : String) (src : String) :=
+  (Layout.pieces src.data).flatMap (Layout.read allowed)
+
+def tokens (src : String) := tokensWith marks src
+
+#guard tokens "x : (nat
+-> nat)
+y : nat" == ["x",":","(","nat","->","nat",")",";","y",":","nat",";"]
+#guard tokens "x : nat; y : nat" == ["<invalid>",";"]
+#guard tokens "%data where : type where
+  w : where
+z : nat" ==
+  ["%data","where",":","type","where","w",":","where",";","<dedent>",";","z",":","nat",";"]
 
 #print axioms tokens
 #print axioms identifier

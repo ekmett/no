@@ -62,10 +62,9 @@ pub(super) fn staged(p: &Pause<'_>, label: impl Fn(&Expr<'_>) -> String) -> Stri
 fn agreement(text: &mut String, pool: &Pool, windows: &[Window], paths: &[String]) -> String {
     assert_eq!(windows.len(), paths.len());
     text.push_str(
-        "
-        path0 = beginExpr depth rho zero one tree suffix initial.
-        left0 : reports depth = initially.
-        right0 : reports depth = initially.",
+        "\npath0 = beginExpr depth rho zero one tree suffix initial\n\
+        left0 : reports depth = initially\n\
+        right0 : reports depth = initially",
     );
     let mut witness = String::from("base");
     for (k, (window, point)) in windows.iter().zip(paths).enumerate() {
@@ -77,17 +76,16 @@ fn agreement(text: &mut String, pool: &Pool, windows: &[Window], paths: &[String
         let delta = depth(window.end.commands - window.old.commands);
         writeln!(
             text,
-            "
-          path{j} : cursor depth = {point}.
-          events{j} : visits depth = {}.
-          offset{j} = {}.
-          receipt{j} : receipt depth = logged offset{j} path{j} events{j}.
-          checked{j} : cursorTrace depth wire send rho {r} {s} {t} {v} {a} {b}
-            {delta} path{k} events{j} offset{j} path{j} =
-            <refl (receipt depth) receipt{j}, <refl (receipt depth) receipt{j},
-              refl (receipt depth) (logged offset{j} path{j} noVisits)>>.
-          left{j} = report left{k} (recorded offset{j} (materialize depth path{j}) events{j}).
-          right{j} = report right{k} sample{j}.",
+            "\npath{j} : cursor depth = {point}\n\
+            events{j} : visits depth = {}\n\
+            offset{j} = {}\n\
+            receipt{j} : receipt depth = logged offset{j} path{j} events{j}\n\
+            checked{j} : cursorTrace depth wire send rho {r} {s} {t} {v} {a} {b}
+              {delta} path{k} events{j} offset{j} path{j} =
+              <refl (receipt depth) receipt{j}, <refl (receipt depth) receipt{j},
+              refl (receipt depth) (logged offset{j} path{j} noVisits)>>\n\
+            left{j} = report left{k} (recorded offset{j} (materialize depth path{j}) events{j})\n\
+            right{j} = report right{k} sample{j}",
             visits(pool, &window.probes),
             depth(window.scanned)
         )
@@ -102,15 +100,14 @@ fn agreement(text: &mut String, pool: &Pool, windows: &[Window], paths: &[String
     let (s, v) = (depth(last.replies), depth(last.reads));
     writeln!(
         text,
-        "
-       scheduleProof : windows depth wire send rho zero zero path0 saved0
-          {s} {v} path{n} saved{n} left{n} right{n} = test base step => {witness}.
-       comparison : reports depth -> type = rs => sameReports depth path{n} saved{n} left{n} rs."
+        "\nscheduleProof : windows depth wire send rho zero zero path0 saved0
+          {s} {v} path{n} saved{n} left{n} right{n} = test base step => {witness}\n\
+        comparison : reports depth -> type = rs => sameReports depth path{n} saved{n} left{n} rs"
     )
     .unwrap();
     format!(
         "%check compileAgreement depth wire send rho one tree suffix initial
-       {s} {v} path{n} saved{n} left{n} right{n} scheduleProof : comparison expected."
+          {s} {v} path{n} saved{n} left{n} right{n} scheduleProof : comparison expected"
     )
 }
 
@@ -238,26 +235,35 @@ fn blocked_cursor_keeps_both_borrowed_tails() {
         windows: original,
     };
     let mut text = format!(
-        "%import Caller. %open Caller.
-        %import resumption. %open resumption.
-        %import ProbeTrace. %open ProbeTrace.
-        %import CursorCode. %open CursorCode.
-        %import CursorWindow. %open CursorWindow.
-        %use foundation.
-        one = tick zero.
+        "%import Caller\n\
+        %open Caller\n\
+        %import resumption\n\
+        %open resumption\n\
+        %import ProbeTrace\n\
+        %open ProbeTrace\n\
+        %import CursorCode\n\
+        %open CursorCode\n\
+        %import CursorWindow\n\
+        %open CursorWindow\n\
+        %use foundation\n\
+        one = tick zero\n\
         past : history -o depth = h => history_ind (v => depth -> depth) h
-          <n => n, t i ih n => ih (tick n)> zero.
+          <n => n, t i ih n => ih (tick n)> zero\n\
         matches : depth -o depth -> gate = n => depth_ind (t => depth -> gate) n
-          <m => case m of | zero => supplied | tick _ => waiting end,
-           d ih m => case m of | zero => waiting | tick t => ih t end>.
-        send : pulses = t h i => matches t (past h).
-        wire : generator depth = t q => segment {} zero.
-        rho : env = i => i.
-        tree = {}.
-        suffix = {}.
-        tape = {}.
-        exact : eq code (compile tree suffix) tape = refl code tape.
-        initial = ready empty start.
+          <m => case m of
+            zero => supplied
+            tick _ => waiting,
+          d ih m => case m of
+            zero => waiting
+            tick t => ih t>\n\
+        send : pulses = t h i => matches t (past h)\n\
+        wire : generator depth = t q => segment {} zero\n\
+        rho : env = i => i\n\
+        tree = {}\n\
+        suffix = {}\n\
+        tape = {}\n\
+        exact : eq code (compile tree suffix) tape = refl code tape\n\
+        initial = ready empty start\n\
         {}",
         code(&lhs, &client.segment),
         quote(&lhs, &source),
@@ -268,9 +274,9 @@ fn blocked_cursor_keeps_both_borrowed_tails() {
     let claim = agreement(&mut text, &rhs, &emitted, &paths);
     let statement = |windows: &[Window]| {
         format!(
-            "{text}
-        expected : reports depth = {}.
-        %query comparison expected.",
+            "{text}\n\
+            expected : reports depth = {}\n\
+            %query comparison expected",
             candidate(&lhs, windows)
         )
     };
@@ -307,9 +313,8 @@ fn blocked_cursor_keeps_both_borrowed_tails() {
 // has no field for a native event, checkpoint or deferred continuation.
 fn itinerary(clocks: &[Limits]) -> String {
     let mut text = String::from(
-        "
-      plan0 = noWindows.
-      legal0 : monotone plan0 zero zero zero = test base step => base.",
+        "\nplan0 = noWindows\n\
+        legal0 : monotone plan0 zero zero zero = test base step => base",
     );
     let mut old = Limits::default();
     for (k, end) in clocks.iter().enumerate() {
@@ -320,10 +325,9 @@ fn itinerary(clocks: &[Limits]) -> String {
         let extra = depth(end.commands - old.commands);
         writeln!(
             text,
-            "
-          plan{j} = advanceTo plan{k} {s} {v} {extra}.
-          legal{j} : monotone plan{j} {s} {v} {e} = test base step =>
-            step plan{k} {r} {s} {t} {v} {d} {extra} {} {} (legal{k} test base step).",
+            "\nplan{j} = advanceTo plan{k} {s} {v} {extra}\n\
+            legal{j} : monotone plan{j} {s} {v} {e} = test base step =>
+              step plan{k} {r} {s} {t} {v} {d} {extra} {} {} (legal{k} test base step)",
             budget(old.replies, end.replies),
             budget(old.reads, end.reads)
         )
@@ -334,9 +338,8 @@ fn itinerary(clocks: &[Limits]) -> String {
     let (r, t, d) = (depth(old.replies), depth(old.reads), depth(old.commands));
     writeln!(
         text,
-        "
-        completed = produce plan{n} {r} {t} {d} legal{n}.
-        allowanceAtEnd = allowance depth wire initialPoint {r} {t} {d}."
+        "\ncompleted = produce plan{n} {r} {t} {d} legal{n}\n\
+        allowanceAtEnd = allowance depth wire initialPoint {r} {t} {d}"
     )
     .unwrap();
     text
@@ -385,50 +388,53 @@ fn construct_reports_from_expression_provider_and_schedule() {
     // The Rust observations are introduced only after construction.
     let event_count = depth(events.len());
     let source = |claimed: &str, outputs: &[Window]| {
-        format!("
-      %import ProbeTrace. %open ProbeTrace.
-      %import ProbeCost. %open ProbeCost.
-      %import CursorCode. %open CursorCode.
-      %import CursorWindow. %open CursorWindow.
-      %import CursorSchedule. %open CursorSchedule.
-      {}
-      rho : env = i => add i 20.
-      tree = {}.
-      suffix = {}.
-      initial = ready empty start.
-      initialPoint = origin depth wire send rho two tree suffix initial.
-      produce = compileSchedule depth wire send rho two tree suffix initial.
-      {}
-      blank = produce plan0 zero zero zero legal0.
-      unpaid : boundedLog depth zero = blank (boundedLog depth zero)
-        (l e ps xs j run same base all pulses full => withBound depth zero xs full).
-      noReports = blank (reports depth) (l e ps xs j run same base all pulses full => ps).
-      unstarted = blank (sample depth)
-        (l e ps xs j run same base all pulses full => recorded j (materialize depth l) xs).
-      zeroLog : eq (visits depth) (transcript depth zero unpaid) noVisits =
-        refl (visits depth) noVisits.
-      zeroReports : eq (reports depth) noReports initially = refl (reports depth) initially.
-      noChange : eq (sample depth) unstarted (recorded zero initialPoint noVisits) =
-        refl (sample depth) (recorded zero initialPoint noVisits).
-
-      generated = completed (reports depth) (l e ps xs j run same base all pulses full => ps).
-      cap = plusDepth allowanceAtEnd allowanceAtEnd.
-      charged = completed (boundedLog depth cap)
-        (l e ps xs j run same base all pulses full => withBound depth cap xs full).
-      ordered = transcript depth cap charged.
-      endCursor = completed (cursor depth) (l e ps xs j run same base all pulses full => l).
-      {}
-      expected : reports depth = {}.
-      log : visits depth = {}.
-      terminalPoint : checkpoint depth = {}.
-      matchesLog : eq (visits depth) ordered log = refl (visits depth) log.
-      matchesEnd : eq (checkpoint depth) (materialize depth endCursor) terminalPoint =
-        refl (checkpoint depth) terminalPoint.
-      matchesCount : eq depth (callbackCount depth ordered) {event_count} = refl depth {event_count}.
-      claimed = {claimed}.
-      accepts : depth -> reports depth -> type = n records =>
-        budget (callbackCount depth ordered) n & eq (reports depth) generated records.
-      %query accepts claimed expected.",
+        format!("\n%import ProbeTrace\n\
+            %open ProbeTrace\n\
+            %import ProbeCost\n\
+            %open ProbeCost\n\
+            %import CursorCode\n\
+            %open CursorCode\n\
+            %import CursorWindow\n\
+            %open CursorWindow\n\
+            %import CursorSchedule\n\
+            %open CursorSchedule\n\
+            {}\n\
+            rho : env = i => add i 20\n\
+            tree = {}\n\
+            suffix = {}\n\
+            initial = ready empty start\n\
+            initialPoint = origin depth wire send rho two tree suffix initial\n\
+            produce = compileSchedule depth wire send rho two tree suffix initial\n\
+            {}\n\
+            blank = produce plan0 zero zero zero legal0\n\
+            unpaid : boundedLog depth zero = blank (boundedLog depth zero)
+              (l e ps xs j run same base all pulses full => withBound depth zero xs full)\n\
+            noReports = blank (reports depth) (l e ps xs j run same base all pulses full => ps)\n\
+            unstarted = blank (sample depth)
+              (l e ps xs j run same base all pulses full => recorded j (materialize depth l) xs)\n\
+            zeroLog : eq (visits depth) (transcript depth zero unpaid) noVisits =
+              refl (visits depth) noVisits\n\
+            zeroReports : eq (reports depth) noReports initially = refl (reports depth) initially\n\
+            noChange : eq (sample depth) unstarted (recorded zero initialPoint noVisits) =
+              refl (sample depth) (recorded zero initialPoint noVisits)\n\
+            generated = completed (reports depth) (l e ps xs j run same base all pulses full => ps)\n\
+            cap = plusDepth allowanceAtEnd allowanceAtEnd\n\
+            charged = completed (boundedLog depth cap)
+              (l e ps xs j run same base all pulses full => withBound depth cap xs full)\n\
+            ordered = transcript depth cap charged\n\
+            endCursor = completed (cursor depth) (l e ps xs j run same base all pulses full => l)\n\
+            {}\n\
+            expected : reports depth = {}\n\
+            log : visits depth = {}\n\
+            terminalPoint : checkpoint depth = {}\n\
+            matchesLog : eq (visits depth) ordered log = refl (visits depth) log\n\
+            matchesEnd : eq (checkpoint depth) (materialize depth endCursor) terminalPoint =
+              refl (checkpoint depth) terminalPoint\n\
+            matchesCount : eq depth (callbackCount depth ordered) {event_count} = refl depth {event_count}\n\
+            claimed = {claimed}\n\
+            accepts : depth -> reports depth -> type = n records =>
+              budget (callbackCount depth ordered) n & eq (reports depth) generated records\n\
+            %query accepts claimed expected",
             super::SESSION,
             quote(&pool,&tree),
             code(&pool,&tail),
@@ -449,7 +455,7 @@ fn construct_reports_from_expression_provider_and_schedule() {
     omitted.remove(1);
     let skipped = source("cap", &omitted);
     let claim = "%check <transcriptBound depth cap charged,refl (reports depth) generated> :
-        accepts claimed expected.";
+          accepts claimed expected";
     let imports = modules(&good).unwrap();
     let checked = imports.checked(6_000_000).unwrap();
     let graph = checked.clone().compile_proof(&good, claim).unwrap();

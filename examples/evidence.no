@@ -1,13 +1,13 @@
-alpha : type.
-beta : type.
+alpha : type
+beta : type
 
 # Pair refutation chooses an alternative. Function refutation
 # supplies a witness and a refutation of its result.
-%synth reject : not alpha -o not (alpha & beta).
-%synth apart : alpha -o not beta -o not (alpha -o beta).
-%synth exclude : alpha -o not alpha -o void.
-%synth merge : alpha + alpha -o alpha.
+%synth reject : not alpha -o not (alpha & beta)
+%synth apart : alpha -o not beta -o not (alpha -o beta)
+%synth exclude : alpha -o not alpha -o void
+%synth merge : alpha + alpha -o alpha
 
 # An explicit counterexample to a dependent product.
-fifteen = 15.
-%synth large : not (pi (w n : nat). lt n 10).
+fifteen = 15
+%synth large : not (pi (w n : nat). lt n 10)

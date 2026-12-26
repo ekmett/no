@@ -49,26 +49,26 @@ with tempfile.TemporaryDirectory() as tmp:
     check(original.replace("(w m :", "(1 m :").replace("(w n :", "(1 n :"))
 
     # The motive binder in fold hides this unused global type.
-    check("p : type.\n" + original, proof=answer)
+    check("p : type\n" + original, proof=answer)
 
     # The generated constructors bind A,N by first use. Asking for N,A
     # instead gives the same live operations after LF replay.
-    vec = re.search(r"%data vec\b.*?%end\.", (stock.parent / "data.no").read_text(), re.S)[0]
+    vec = re.search(r"%data vec\b[^\n]*(?:\n[ \t]+[^\n]+)+", (stock.parent / "data.no").read_text())[0]
     library = original[original.index("replicate :"):]
     check(vec + "\n" + library)
     check(vec.replace("cons :", "cons : pi {N A}.") + "\n" + library)
 
     # The erased length can occur between types. Keep the order among
     # the three type arguments, which selects inputs and output.
-    shuffled = re.sub(r"zipWith :.*?\.", "zipWith : pi {A N}. (A -o B -o C) -> "
-                      "vec N A -o vec N B -o vec N C.", library, count=1, flags=re.S)
+    shuffled = re.sub(r"zipWith :[^\n]*(?:\n[ \t]+[^\n]+)*", "zipWith : pi {A N}. (A -o B -o C) -> "
+                      "vec N A -o vec N B -o vec N C", library, count=1)
     check(vec + "\n" + shuffled)
 
     # Shift both family and object numbers, permute the declarations, rename all heads.
     before, rest = original.split("nil :", 1)
     empty, rest = rest.split("cons :", 1)
     library, goal = rest.split("%synth", 1)
-    renamed = ("other : nat -> type -> type. unused : nat.\n" + before +
+    renamed = ("other : nat -> type -> type\nunused : nat\n" + before +
                "cons :" + library + "nil :" + empty + "%synth" + goal)
     for head, name in [("transpose", "swap"), ("vec", "block"), ("fold", "reduce"),
                        ("nil", "empty"), ("cons", "prepend"), ("zipWith", "combine"),
@@ -83,7 +83,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return f"(fold {xs} (i => vec i {elem}) nil (k => cons))"
 
     def term(body):
-        return f"transpose = n m a x => {body}."
+        return f"transpose = n m a x => {body}"
 
     # Rebuild the input or the output, then nest several folds. Rebuilding
     # the base specializes nil and cons at cells as well as whole rows.
@@ -97,15 +97,15 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # LF accepts all of these. Rebuilding cannot erase an unknown operation,
     # and a second operation at the type of cons makes its role ambiguous.
-    rev = "rev : {0 n : nat} -> {0 a : type} -> vec n a -o vec n a.\n"
+    rev = "rev : {0 n : nat} -> {0 a : type} -> vec n a -o vec n a\n"
     for xs in ["(rev x)", rebuild("(rev x)", "(vec m a)")]:
         check(original.replace("%synth", rev + "%synth"), "outside", term(columns(xs)))
-    snoc = "snoc : {0 n : nat} -> {0 a : type} -> a -o vec n a -o vec (add n 1) a.\n"
+    snoc = "snoc : {0 n : nat} -> {0 a : type} -> a -o vec n a -o vec (add n 1) a\n"
     check(original.replace("%synth", snoc + "%synth"), "outside", term(columns("x", cons="snoc")))
     # Even when the live syntax is unchanged, check the primitive's full type.
     check(original.replace("b -o c) ->", "b -o c) -o"), "outside", answer)
     check(original.replace("a b c : type", "b a c : type"), "outside", answer)
-    check(original.replace("vec m (vec n a).", "vec n (vec m a)."), "outside")
+    check(original.replace("vec m (vec n a)", "vec n (vec m a)"), "outside")
 
     # The same live tree with the other width grade needs its own LF trace.
     _, _, graph, source = cases[0]

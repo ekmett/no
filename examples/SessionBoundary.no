@@ -1,118 +1,113 @@
 # Check this proof and its imports with no --steps 6500000 examples/SessionBoundary.no.
-%import Caller.
-%import resumption.
-%import Pulse.
-%import ProbeTrace.
-%import ProbeGrow.
-%import CursorCode.
-%import CursorFrames.
-%import CursorWindow.
-%import CursorLift.
-%import SessionStep.
-%import SessionLaw.
-%open Caller.
-%open resumption.
-%open Pulse.
-%open ProbeTrace.
-%open ProbeGrow.
-%open CursorCode.
-%open CursorFrames.
-%open CursorWindow.
-%open CursorLift.
-%open SessionStep.
-%open SessionLaw.
-%use foundation.
+%import Caller
+%import resumption
+%import Pulse
+%import ProbeTrace
+%import ProbeGrow
+%import CursorCode
+%import CursorFrames
+%import CursorWindow
+%import CursorLift
+%import SessionStep
+%import SessionLaw
+%open Caller
+%open resumption
+%open Pulse
+%open ProbeTrace
+%open ProbeGrow
+%open CursorCode
+%open CursorFrames
+%open CursorWindow
+%open CursorLift
+%open SessionStep
+%open SessionLaw
+%use foundation
 
 # A borrowed pause exposes reusable observations. A waiting caller has
 # positive command allowance (tick n). A blocked load can have none.
 # This occurrence has left the iterator but has yet to append its address.
 %data boundary : type -> type where
-  dry : A -> stack -> history -> boundary A.
-  asking : depth -> A -> stack -> history -> boundary A.
-  holding : depth -> A -> nat -> frames -> stack -> history -> boundary A.
-  stopped : stack -> history -> boundary A.
-  faulted : history -> boundary A.
-%end.
+  dry : A -> stack -> history -> boundary A
+  asking : depth -> A -> stack -> history -> boundary A
+  holding : depth -> A -> nat -> frames -> stack -> history -> boundary A
+  stopped : stack -> history -> boundary A
+  faulted : history -> boundary A
 
 firstPulse : pi (0 a : type). boundary a -o depth -> depth -> depth =
   a b => case b return (u x => depth -> depth -> depth) of
-    | dry q s h => r t => zero
-    | asking n q s h => r t => r
-    | holding d q i f s h => r t => t
-    | stopped s h => r t => zero
-    | faulted h => r t => zero
-  end.
+    dry q s h => r t => zero
+    asking n q s h => r t => r
+    holding d q i f s h => r t => t
+    stopped s h => r t => zero
+    faulted h => r t => zero
+
 recover : pi (0 a : type). boundary a -o cursor a =
   a b => case b return (u x => cursor u) of
-    | dry q s h => cursorCall zero q s h
-    | asking n q s h => cursorCall (tick n) q s h
-    | holding d q i f s h => cursorLoad d q i (asPath f) s h
-    | stopped s h => cursorDone (ready s h)
-    | faulted h => cursorDone (underflow h)
-  end.
+    dry q s h => cursorCall zero q s h
+    asking n q s h => cursorCall (tick n) q s h
+    holding d q i f s h => cursorLoad d q i (asPath f) s h
+    stopped s h => cursorDone (ready s h)
+    faulted h => cursorDone (underflow h)
 
 # Restore the pending instruction separately from the unissued code.
 # The old reason selects the offset even when new commands are available.
 fund : pi (0 a : type). boundary a -o depth -> cursor a =
   a b => case b return (u x => depth -> cursor u) of
-    | dry q s h => extra => cursorCall extra q s h
-    | asking n q s h => extra => cursorCall (tick (plusDepth n extra)) q s h
-    | holding d q i f s h => extra => cursorLoad (plusDepth d extra) q i (asPath f) s h
-    | stopped s h => extra => cursorDone (ready s h)
-    | faulted h => extra => cursorDone (underflow h)
-  end.
+    dry q s h => extra => cursorCall extra q s h
+    asking n q s h => extra => cursorCall (tick (plusDepth n extra)) q s h
+    holding d q i f s h => extra => cursorLoad (plusDepth d extra) q i (asPath f) s h
+    stopped s h => extra => cursorDone (ready s h)
+    faulted h => extra => cursorDone (underflow h)
+
 fundOK : pi (0 a : type) (1 b : boundary a) (w r t extra : depth).
     eq (receipt a) (reopen a (recover a b) r t extra)
       (logged (firstPulse a b r t) (fund a b extra) noVisits) =
   a b r t extra => case b return (u x => eq (receipt u) (reopen u (recover u x) r t extra)
       (logged (firstPulse u x r t) (fund u x extra) noVisits)) of
-    | dry {u} q s h => refl (receipt u) (logged zero (cursorCall extra q s h) noVisits)
-    | asking {u} n q s h => refl (receipt u)
+    dry {u} q s h => refl (receipt u) (logged zero (cursorCall extra q s h) noVisits)
+    asking {u} n q s h => refl (receipt u)
         (logged r (cursorCall (tick (plusDepth n extra)) q s h) noVisits)
-    | holding {u} d q i f s h => refl (receipt u)
+    holding {u} d q i f s h => refl (receipt u)
         (logged t (cursorLoad (plusDepth d extra) q i (asPath f) s h) noVisits)
-    | stopped {u} s h => refl (receipt u) (logged zero (cursorDone (ready s h)) noVisits)
-    | faulted {u} h => refl (receipt u) (logged zero (cursorDone (underflow h)) noVisits)
-  end.
+    stopped {u} s h => refl (receipt u) (logged zero (cursorDone (ready s h)) noVisits)
+    faulted {u} h => refl (receipt u) (logged zero (cursorDone (underflow h)) noVisits)
 
 advanceBoundary : pi (0 a : type). generator a -> pulses -> env ->
     depth -> depth -> depth -> depth -> depth -> depth -> boundary a -> outcome a =
   a gen send rho r s t v d e b =>
-    advanceSession a gen send rho r s t v d e (firstPulse a b r t) (recover a b).
+    advanceSession a gen send rho r s t v d e (firstPulse a b r t) (recover a b)
 
 # Observe the borrowed iterator independently of the deferred path.
 # The held load precedes even a second load at the same address.
 readBack : pi (0 a : type). boundary a -o checkpoint a =
   a b => case b return (u x => checkpoint u) of
-    | dry q s h => atCaller zero q s h
-    | asking n q s h => atCaller (tick n) q s h
-    | holding d q i f s h => atLoad d q i (emitted (stepFrames f)) s h
-    | stopped s h => finished (ready s h)
-    | faulted h => finished (underflow h)
-  end.
+    dry q s h => atCaller zero q s h
+    asking n q s h => atCaller (tick n) q s h
+    holding d q i f s h => atLoad d q i (emitted (stepFrames f)) s h
+    stopped s h => finished (ready s h)
+    faulted h => finished (underflow h)
+
 recoverOK : pi (0 a : type) (1 b : boundary a).
     eq (checkpoint a) (materialize a (recover a b)) (readBack a b) =
   a b => case b return (u x => eq (checkpoint u) (materialize u (recover u x)) (readBack u x)) of
-    | dry {u} q s h => refl (checkpoint u) (atCaller zero q s h)
-    | asking {u} n q s h => refl (checkpoint u) (atCaller (tick n) q s h)
-    | holding {u} d q i f s h => sym code (emitted (stepFrames f)) (remainingCode f) (stepOK f)
+    dry {u} q s h => refl (checkpoint u) (atCaller zero q s h)
+    asking {u} n q s h => refl (checkpoint u) (atCaller (tick n) q s h)
+    holding {u} d q i f s h => sym code (emitted (stepFrames f)) (remainingCode f) (stepOK f)
         (z => eq (checkpoint u) (atLoad d q i (flatten (asPath f)) s h) (atLoad d q i z s h))
         (cong code (checkpoint u) (z => atLoad d q i z s h)
           (flatten (asPath f)) (remainingCode f) (frameOK f))
-    | stopped {u} s h => refl (checkpoint u) (finished (ready s h))
-    | faulted {u} h => refl (checkpoint u) (finished (underflow h))
-  end.
+    stopped {u} s h => refl (checkpoint u) (finished (ready s h))
+    faulted {u} h => refl (checkpoint u) (finished (underflow h))
 
 noGrant : pi (0 a : type) (1 b : boundary a). eq (cursor a) (fund a b zero) (recover a b) =
   a b => case b return (u x => eq (cursor u) (fund u x zero) (recover u x)) of
-    | dry {u} q s h => refl (cursor u) (cursorCall zero q s h)
-    | asking {u} n q s h => cong depth (cursor u) (d => cursorCall (tick d) q s h)
+    dry {u} q s h => refl (cursor u) (cursorCall zero q s h)
+    asking {u} n q s h => cong depth (cursor u) (d => cursorCall (tick d) q s h)
         (plusDepth n zero) n (zeroExtra n)
-    | holding {u} d q i f s h => cong depth (cursor u) (v => cursorLoad v q i (asPath f) s h)
+    holding {u} d q i f s h => cong depth (cursor u) (v => cursorLoad v q i (asPath f) s h)
         (plusDepth d zero) d (zeroExtra d)
-    | stopped {u} s h => refl (cursor u) (cursorDone (ready s h))
-    | faulted {u} h => refl (cursor u) (cursorDone (underflow h))
-  end.
+    stopped {u} s h => refl (cursor u) (cursorDone (ready s h))
+    faulted {u} h => refl (cursor u) (cursorDone (underflow h))
 
 # No separate fixed point or offset witness is required. The reported
 # reason already places the pending request at the end of its interval.
@@ -128,7 +123,7 @@ atRest : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
              (expand a (logged (firstPulse a b r t) x noVisits)))
           (cong (receipt a) (sample a) (expand a)
             (reopen a (recover a b) r t zero) (logged (firstPulse a b r t) (fund a b zero) noVisits)
-            (fundOK a b r t zero)))).
+            (fundOK a b r t zero))))
 
 # Replay just the observed window from the paid state. Structural
 # receipt equality checks the frames even if two paths flatten alike.
@@ -138,7 +133,7 @@ observedWindow : pi (0 a : type). generator a -> pulses -> env ->
     eq (receipt a)
       (iterate (receipt a) (u => pulse a u gen send rho s v) (visitCount a xs)
          (logged (firstPulse a b r t) (fund a b extra) noVisits))
-      (logged (firstPulse a next s v) (recover a next) xs).
+      (logged (firstPulse a next s v) (recover a next) xs)
 
 boundaryWindow : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
     (w r s t v : depth) (w replies : budget r s) (w reads : budget t v)
@@ -152,7 +147,7 @@ boundaryWindow : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho 
        (z => eq (receipt a)
          (iterate (receipt a) (u => pulse a u gen send rho s v) (visitCount a xs) z)
          (logged (firstPulse a next s v) (recover a next) xs)) hit,
-     atRest a gen send rho s v next xs>.
+     atRest a gen send rho s v next xs>
 
 # State the fresh invariant entirely on the borrowed observations.
 # Only the previous invariant and this window enter the induction step.
@@ -160,7 +155,7 @@ observedAt : pi (0 a : type). generator a -> pulses -> env -> checkpoint a ->
     depth -> depth -> depth -> boundary a -> visits a -> type =
   a gen send rho initial r t d b past =>
     traceAt a gen send rho zero r zero t (fromZero r) (fromZero t) d initial past
-      (firstPulse a b r t) (readBack a b).
+      (firstPulse a b r t) (readBack a b)
 restoreCurrent : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
     (w initial : checkpoint a) (w r t d : depth) (w b : boundary a) (w past : visits a).
     observedAt a gen send rho initial r t d b past -o
@@ -168,7 +163,7 @@ restoreCurrent : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho 
   a gen send rho initial r t d b past =>
     sym (checkpoint a) (materialize a (recover a b)) (readBack a b) (recoverOK a b)
       (z => traceAt a gen send rho zero r zero t (fromZero r) (fromZero t) d initial past
-        (firstPulse a b r t) z).
+        (firstPulse a b r t) z)
 
 nextObserved : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
     (w initial : checkpoint a) (w r s t v d e : depth)
@@ -184,7 +179,7 @@ nextObserved : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : 
       (nextCurrent a gen send rho initial r s t v d e (recover a b) (recover a next) past xs
         (firstPulse a b r t) (firstPulse a next s v) replies reads commands
         (restoreCurrent a gen send rho initial r t d b past prior)
-        (boundaryWindow a gen send rho r s t v replies reads (distance d e) b xs next hit)).
+        (boundaryWindow a gen send rho r s t v replies reads (distance d e) b xs next hit))
 
 advanceObserved : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
     (w initial : checkpoint a) (w r s t v d e : depth) (w b : boundary a) (w past : visits a).
@@ -193,4 +188,4 @@ advanceObserved : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho
       (advanceBoundary a gen send rho r s t v d e b) =
   a gen send rho initial r s t v d e b past prior =>
     advanceCurrent a gen send rho initial r s t v d e (recover a b) past (firstPulse a b r t)
-      (restoreCurrent a gen send rho initial r t d b past prior).
+      (restoreCurrent a gen send rho initial r t d b past prior)

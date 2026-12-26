@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory() as d:
         run(apply, "--proof", tool=checker, reject=True)
     # Every invocation selects exactly one operation, certificate and budget.
     # Reject a conflicting mode even if it would normally exit immediately.
-    proof.write_text("apply = f x => f x.")
+    proof.write_text("apply = f x => f x")
     empty = Path(d)/"empty"
     empty.write_text("")
     for tool in (binary, checker) if checker else (binary,):
@@ -63,75 +63,75 @@ with tempfile.TemporaryDirectory() as d:
         run(apply, "--steps", "0", "--verify-proof", proof, "--steps", "1000000",
             tool=tool, reject=True)
         assert "verified 1" in run(apply, "--steps", "1000000", "--verify-proof", proof, tool=tool)
-    verify(apply, "apply = f x => f x.")
-    verify(apply, "apply = f x => f x.", "--steps", "0", reject=True)
+    verify(apply, "apply = f x => f x")
+    verify(apply, "apply = f x => f x", "--steps", "0", reject=True)
     verify(apply, "", reject=True)
-    verify(apply, "apply = f x => _.", reject=True)
+    verify(apply, "apply = f x => _", reject=True)
     # The fiber is constant, so a counter at 0 has the right type. Only
     # the open cut distinguishes it from the required counter at t 0.
-    lookup = ("at : nat -> type = i => nat. table : type = pi (0 i : nat). at i. "
-              "lookup : pi (1 t : table). at (t 0) = t => t (t 0). "
-              "wrong : pi (0 t : table). not nat -o not table = t n => counter 0 n. "
-              "%contra dual = lookup.")
-    verify(lookup, "dual = t n => counter (t 0) n.")
-    assert "cut equation" in verify(lookup, "dual = wrong.", reject=True)
+    lookup = ("at : nat -> type = i => nat\ntable : type = pi (0 i : nat). at i\n"
+              "lookup : pi (1 t : table). at (t 0) = t => t (t 0)\n"
+              "wrong : pi (0 t : table). not nat -o not table = t n => counter 0 n\n"
+              "%contra dual = lookup")
+    verify(lookup, "dual = t n => counter (t 0) n")
+    assert "cut equation" in verify(lookup, "dual = wrong", reject=True)
     assert "erased variable" in verify(
-        lookup, "dual = t n => counter 0 (contradict (t 0) n).", reject=True)
+        lookup, "dual = t n => counter 0 (contradict (t 0) n)", reject=True)
     assert "natural domain" in verify(
-        "%find invalid through 5 : not (pi (w x : ()). lt 1 0).",
-        "invalid = counter unit decide.", reject=True)
+        "%find invalid through 5 : not (pi (w x : ()). lt 1 0)",
+        "invalid = counter unit decide", reject=True)
     # A valid signed proof answers a widened query only when its argument
     # is the image of a natural. Repeated variables still bind one value.
-    source = "%query lt (of_nat X) 3."
-    verify(source, "%check decide : int_lt 1 3.")
-    verify(source, "%check decide : int_lt -1 3.", reject=True)
-    readings = "reading : int -> type. cold : reading -1. %query reading "
-    verify(readings + "_.", "%check cold : reading -1.")
-    verify(readings + "(of_nat X).", "%check cold : reading -1.", reject=True)
+    source = "%query lt (of_nat X) 3"
+    verify(source, "%check decide : int_lt 1 3")
+    verify(source, "%check decide : int_lt -1 3", reject=True)
+    readings = "reading : int -> type\ncold : reading -1\n%query reading "
+    verify(readings + "_", "%check cold : reading -1")
+    verify(readings + "(of_nat X)", "%check cold : reading -1", reject=True)
     # The constructor needs a single decision for the whole formula.
     # Changing a leaf reverses its polarity at the same signed input.
-    guard = ("p : int -> type. step : pi (0 i : int). "
-             "not (lt i 3 & not (ne (int_add i 1) 0)) -> p i. %query p 1.")
+    guard = ("p : int -> type\nstep : pi (0 i : int). "
+             "not (lt i 3 & not (ne (int_add i 1) 0)) -> p i\n%query p 1")
     answer = run(guard, "--proof")
     verify(guard, answer)
     verify(guard.replace(") 0", ") 2"), answer, reject=True)
-    both = "both : nat -> int -> type. same : both 1 1. other : both 1 2. "
-    verify(both + "%query both X (of_nat X).", "%check same : both 1 1.")
-    verify(both + "%query both X (of_nat X).", "%check other : both 1 2.", reject=True)
-    verify(both + "%query both X X.", "%check same : both 1 1.", reject=True)
+    both = "both : nat -> int -> type\nsame : both 1 1\nother : both 1 2\n"
+    verify(both + "%query both X (of_nat X)", "%check same : both 1 1")
+    verify(both + "%query both X (of_nat X)", "%check other : both 1 2", reject=True)
+    verify(both + "%query both X X", "%check same : both 1 1", reject=True)
     # A single source value must justify both arguments, even when the
     # source variable has disappeared from the ground LF goal.
-    shared="p : nat -> nat -> type. a : p 3 4. b : p 3 9. %query p (X+1) (X*X)."
-    example="%check a : p 3 4. %inputs 2."
+    shared="p : nat -> nat -> type\na : p 3 4\nb : p 3 9\n%query p (X+1) (X*X)"
+    example="%check a : p 3 4\n%inputs 2"
     verify(shared,example)
     verify(shared,run(shared,"--proof"))
     verify(shared,run(shared,"--proof","--draw-answers"))
-    for bad in (example.split("%inputs")[0],example.replace("2.","3."),example+"%inputs 2.",
-                example.replace("2.","2 2."),"%check b : p 3 9. %inputs 2."):
+    for bad in (example.split("%inputs")[0],example.replace("%inputs 2","%inputs 3"),example+"\n%inputs 2",
+                example.replace("%inputs 2","%inputs 2 2"),"%check b : p 3 9\n%inputs 2"):
         verify(shared,bad,reject=True)
     verify(shared.replace("X*X","X*3"),example,reject=True)
     verify(shared.replace("(X+1) (X*X)","X (X*X)"),example,reject=True)
-    verify(shared.replace("(X+1) (X*X)","(_+1) (_+1)"),"%check a : p 3 4. %inputs 2 3.")
-    verify(shared.replace("(X+1) (X*X)","(sub 5 2) 4"),"%check a : p 3 4.",reject=True)
+    verify(shared.replace("(X+1) (X*X)","(_+1) (_+1)"),"%check a : p 3 4\n%inputs 2 3")
+    verify(shared.replace("(X+1) (X*X)","(sub 5 2) 4"),"%check a : p 3 4",reject=True)
     # The same computation may supply both a natural and its widening.
     # Each field still has to match that result, even if both LF claims
     # are independently provable.
-    pick = ("pick : nat -> int -> type = a b => lt a 2 & lt b 2 & not (lt b 0). "
-            "%query pick (X+1) (add X 1).")
-    same = "%check decide : pick 1 1. %inputs 0."
+    pick = ("pick : nat -> int -> type = a b => lt a 2 & lt b 2 & not (lt b 0)\n"
+            "%query pick (X+1) (add X 1)")
+    same = "%check decide : pick 1 1\n%inputs 0"
     verify(pick, same)
     verify(pick, run(pick, "--proof"))
     for wrong in ("0 1", "1 0"):
         verify(pick, same.replace("1 1", wrong), reject=True)
-    verify(pick, "%check decide : pick 0 0. %inputs -1.", reject=True)
+    verify(pick, "%check decide : pick 0 0\n%inputs -1", reject=True)
     both_int = pick.replace("nat ->", "int ->").replace("(add X 1)", "(of_nat (add X 1))")
     verify(both_int, same)
-    verify(both_int, "%check decide : pick 0 0. %inputs -1.", reject=True)
-    natural = "p : nat -> type. a : p 0. %query p (X+1)."
+    verify(both_int, "%check decide : pick 0 0\n%inputs -1", reject=True)
+    natural = "p : nat -> type\na : p 0\n%query p (X+1)"
     signed = natural.replace("nat ->", "int ->")
     assert run(natural).strip() == "no_answer"
     negative = run(signed, "--proof")
-    assert "%inputs -1." in negative
+    assert "%inputs -1" in negative.splitlines()
     verify(signed, negative)
     verify(natural, negative, reject=True)
     for expr in ("int_add X 1", "sub X 0", "int_mul X X", "X+(-0)", "of_nat (X+1)"):
@@ -142,151 +142,151 @@ with tempfile.TemporaryDirectory() as d:
         verify(widened, negative, reject=True)
     # The same omitted type is a natural in one clause and an integer
     # in another. A negative preimage is available only in the latter.
-    polymorphic = ("n : type = nat. p : {0 a : type} -> a -> type. "
-                   "bad : p {n} 0. good : p {int} 0. %query p (X+1).")
+    polymorphic = ("n : type = nat\np : {0 a : type} -> a -> type\n"
+                   "bad : p {n} 0\ngood : p {int} 0\n%query p (X+1)")
     assert run(polymorphic).strip() == "p {int} 0"
     verify(polymorphic, run(polymorphic, "--proof"))
-    nested = ("box : type. wrap : {0 a : type} -> a -> box. p : box -> type. "
-              "bad : p (wrap {nat} 0). good : p (wrap {int} 0). %query p (wrap (X+1)).")
+    nested = ("box : type\nwrap : {0 a : type} -> a -> box\np : box -> type\n"
+              "bad : p (wrap {nat} 0)\ngood : p (wrap {int} 0)\n%query p (wrap (X+1))")
     assert run(nested).strip() == "p (wrap {int} 0)"
     verify(nested, run(nested, "--proof"))
-    bounded = "p : nat -> type = n => lt n 4. %query p (X+1)."
+    bounded = "p : nat -> type = n => lt n 4\n%query p (X+1)"
     verify(bounded, run(bounded, "--proof"))
     verify(bounded, run(bounded, "--proof", "--draw-answers"))
     # A shared input is constrained by every use, including through
     # a transparent domain and a wide, named arithmetic operand.
     big = 2**270
-    shared = (f"d : type = nat. w : nat = {big}. p : int -> d -> type. "
-              f"bad : p -{big} 0. good : p 0 {big}. %query p (int_add X 0) (add w X).")
+    shared = (f"d : type = nat\nw : nat = {big}\np : int -> d -> type\n"
+              f"bad : p -{big} 0\ngood : p 0 {big}\n%query p (int_add X 0) (add w X)")
     assert run(shared).strip() == f"p 0 {big}"
     verify(shared, run(shared, "--proof"))
     # The source supplies typed constants. A positive int stays signed,
     # including under a nested operation and at zero.
-    named="z : int = 0. p : int -> type. a : p 3. %query p (z+3)."
+    named="z : int = 0\np : int -> type\na : p 3\n%query p (z+3)"
     verify(named,run(named,"--proof"))
-    verify(named.replace("= 0","= 1"),"%check a : p 3.",reject=True)
-    verify(named.replace("= 0",""),"%check a : p 3.",reject=True)
+    verify(named.replace("= 0","= 1"),"%check a : p 3",reject=True)
+    verify(named.replace("= 0",""),"%check a : p 3",reject=True)
     for arg in ("z+3","int_add 0 3","int_mul 1 3","3+(sub 4 4)","of_nat 3"):
-        verify(named.replace("int ->","nat ->").replace("z+3",arg),"%check a : p 3.",reject=True)
-    verify(named.replace("int ->","nat ->").replace("z+3","0+3"),"%check a : p 3.")
+        verify(named.replace("int ->","nat ->").replace("z+3",arg),"%check a : p 3",reject=True)
+    verify(named.replace("int ->","nat ->").replace("z+3","0+3"),"%check a : p 3")
     # Typed nullary names and their values agree in either index position.
     # A pin, repeated coordinate, or computation may demand that value.
     for head,query in [("one","1"),("1","one"),("one","X+1")]:
-        alias_source=f"one = 1. p : nat -> type. a : p {head}. %query p ({query})."
+        alias_source=f"one = 1\np : nat -> type\na : p {head}\n%query p ({query})"
         verify(alias_source,run(alias_source,"--proof"))
     for head in ("one 1","1 one","one uno","uno one"):
-        alias_source=f"one = 1. uno = add 0 1. p : nat -> nat -> type. a : p {head}. %query p X X."
+        alias_source=f"one = 1\nuno = add 0 1\np : nat -> nat -> type\na : p {head}\n%query p X X"
         verify(alias_source,run(alias_source,"--proof"))
-    either="one = 1. p : nat -> int -> type. a : p one 1. %query p X (of_nat X)."
+    either="one = 1\np : nat -> int -> type\na : p one 1\n%query p X (of_nat X)"
     verify(either,run(either,"--proof"))
     run(either.replace("(of_nat X)","X"),"--proof",reject=True)
-    verify("z : int = 0. p : nat -> type. a : p 0. %query p z.","%check a : p 0.",reject=True)
-    opaque="x : nat. y : nat. p : nat -> type. a : p x. %query p "
-    verify(opaque+"x.",run(opaque+"x.","--proof"))
-    assert run(opaque+"y.").strip()=="no_answer"
-    applied="f : nat -> nat = n => n. p : nat -> type. a : p (f 1). %query p (f _)."
+    verify("z : int = 0\np : nat -> type\na : p 0\n%query p z","%check a : p 0",reject=True)
+    opaque="x : nat\ny : nat\np : nat -> type\na : p x\n%query p "
+    verify(opaque+"x",run(opaque+"x","--proof"))
+    assert run(opaque+"y").strip()=="no_answer"
+    applied="f : nat -> nat = n => n\np : nat -> type\na : p (f 1)\n%query p (f _)"
     verify(applied,run(applied,"--proof"))
     # Search incompleteness does not affect checking a supplied solution.
-    ho="p : nat -> type. ok : p 1. other : (nat -o nat) -> p 2. %query p "
-    verify(ho+"2.","%check (other (x => x)) : p 2.")
-    verify(ho+"2.",run(ho+"2.","--proof"))
-    verify(ho+"1.",run(ho+"1.","--draw-answers","--proof"))
-    run(ho+"_.","--draw-answers","--proof",reject=True)
-    assert run("one = 1. %rule a : p one. %query p 1.").strip()=="no_answer"
-    collision="pair : nat -> int -> type. zero : pair 0 0. %query pair (X+0) (int_add X 0)."
+    ho="p : nat -> type\nok : p 1\nother : (nat -o nat) -> p 2\n%query p "
+    verify(ho+"2","%check (other (x => x)) : p 2")
+    verify(ho+"2",run(ho+"2","--proof"))
+    verify(ho+"1",run(ho+"1","--draw-answers","--proof"))
+    run(ho+"_","--draw-answers","--proof",reject=True)
+    assert run("one = 1\n%rule a : p one\n%query p 1").strip()=="no_answer"
+    collision="pair : nat -> int -> type\nzero : pair 0 0\n%query pair (X+0) (int_add X 0)"
     words=run(collision,"--proof")
     verify(collision,words)
     verify(collision.replace("(X+0) (int_add X 0)","(int_add X 0) (X+0)"),words,reject=True)
-    scope="p : nat -> type. a : p 0. %query p (X*0)."
-    verify(scope,"%check a : p 0.",reject=True)
-    verify(scope,"%check a : p 0. %inputs 19.")
+    scope="p : nat -> type\na : p 0\n%query p (X*0)"
+    verify(scope,"%check a : p 0",reject=True)
+    verify(scope,"%check a : p 0\n%inputs 19")
     assert run(scope).strip()=="unresolved"
     # Non-injective arithmetic may have several valid assignments. Their
     # substitutions are local to a query and cannot leak into its successor.
-    square="p : int -> type. a : p 4. %query p (int_mul X X)."
-    witnesses=[f"%check a : p 4. %inputs {n}." for n in (-2,2)]
-    two=square+" %query p (int_mul X X)."
-    verify(two," ".join(witnesses))
-    verify(two,witnesses[0]+" %check a : p 4.",reject=True)
+    square="p : int -> type\na : p 4\n%query p (int_mul X X)"
+    witnesses=[f"%check a : p 4\n%inputs {n}" for n in (-2,2)]
+    two=square+"\n%query p (int_mul X X)"
+    verify(two,"\n".join(witnesses))
+    verify(two,witnesses[0]+"\n%check a : p 4",reject=True)
     verify(square,witnesses[0].replace("-2","-3"),reject=True)
     for expr,n in [("(-7)/2",-4),("(-7)%2",1),("2**300",2**300),("reify (2=5)",9)]:
-        src=f"s : int -> type. a : s {n}. %query s ({expr})."
+        src=f"s : int -> type\na : s {n}\n%query s ({expr})"
         verify(src,run(src,"--proof"))
     for expr in ("0/0","1%0","4**(-1)"):
-        verify(scope.replace("X*0",expr),"%check a : p 0.",reject=True)
+        verify(scope.replace("X*0",expr),"%check a : p 0",reject=True)
     # Higher-order resolution must recover each literal's LF domain from
     # the instantiated telescope, even if ANF shares its numeric value.
     for signature, indices, args in [("nat -> int -> type", "1 1", "1 1"),
                                      ("pi (0 a : type). a -> type", "z -1", "z (-1)")]:
-        src = (f"z : type = int. p : {signature}. "
-               f"c : (pi (0 n : nat). nat -o nat) -> p {indices}. %query p {args}.")
+        src = (f"z : type = int\np : {signature}\n"
+               f"c : (pi (0 n : nat). nat -o nat) -> p {indices}\n%query p {args}")
         verify(src, run(src, "--proof"))
     # Both invalid terms would type-check if the linear binder were unrestricted.
-    same = "alpha : type. %synth apply : (alpha -o alpha) -o alpha -o alpha."
-    verify(same, "apply = f x => f x.")
-    verify(same, "apply = f x => x.", reject=True)
-    verify(same, "apply = f x => f (f x).", reject=True)
+    same = "alpha : type\n%synth apply : (alpha -o alpha) -o alpha -o alpha"
+    verify(same, "apply = f x => f x")
+    verify(same, "apply = f x => x", reject=True)
+    verify(same, "apply = f x => f (f x)", reject=True)
     unit = Path(d)/"Lib.no"
-    goal = "%import Lib. %synth goal : nat."
-    unit.write_text("x : nat = 1.")
-    verify(goal, "goal = Lib::x.")
-    unit.write_text("x : nat -o nat = n => 1.")
-    verify(goal, "goal = 1.", reject=True)
-    unit.write_text("%synth x : nat.")
-    verify(goal, "goal = Lib::x.", reject=True)
+    goal = "%import Lib\n%synth goal : nat"
+    unit.write_text("x : nat = 1")
+    verify(goal, "goal = Lib::x")
+    unit.write_text("x : nat -o nat = n => 1")
+    verify(goal, "goal = 1", reject=True)
+    unit.write_text("%synth x : nat")
+    verify(goal, "goal = Lib::x", reject=True)
     # A conjunction of arithmetic constraints still occupies just one
     # premise. Replay must check both original comparisons at the witness.
-    guarded = ("p : nat -> type. fact : p 2. result : nat -> type. "
-               "step : pi (0 x : nat). p x -> (not (lt x 2) & not (ne (mul x x) 4)) -> result x. "
-               "%query result _.")
+    guarded = ("p : nat -> type\nfact : p 2\nresult : nat -> type\n"
+               "step : pi (0 x : nat). p x -> (not (lt x 2) & not (ne (mul x x) 4)) -> result x\n"
+               "%query result _")
     proof_text = run(guarded, "--proof")
     verify(guarded, proof_text)
     verify(guarded.replace("lt x 2", "lt x 3"), proof_text, reject=True)
     verify(guarded.replace("x x) 4", "x x) 5"), proof_text, reject=True)
     assert "cannot conclude LF name void" in verify(
-        "%rule foo : void. %query void.", "%check foo : void.", reject=True)
-    verify("%synth f : void -o nat.", "f = v => absurd v.")
-    verify("%synth f : not nat -o nat -o nat.", "f = n x => contradict x n.")
-    verify("%synth f : () -o nat.", "f = u => u nat 42.")
-    verify("%synth f : () -o nat.", "f = u => 42.",reject=True)
-    verify("%synth f : nat -o top.", "f = x => toTop x.")
-    verify("%synth f : void.", "f = absurd 0.",reject=True)
+        "%rule foo : void\n%query void", "%check foo : void", reject=True)
+    verify("%synth f : void -o nat", "f = v => absurd v")
+    verify("%synth f : not nat -o nat -o nat", "f = n x => contradict x n")
+    verify("%synth f : () -o nat", "f = u => u nat 42")
+    verify("%synth f : () -o nat", "f = u => 42",reject=True)
+    verify("%synth f : nat -o top", "f = x => toTop x")
+    verify("%synth f : void", "f = absurd 0",reject=True)
     for body in ["absurd v","absurd {type} v","v type"]:
-        bad="use : pi (0 p : void -o type). nat. %synth goal : nat."
-        error=verify(bad,"goal = use (v => "+body+").",reject=True)
+        bad="use : pi (0 p : void -o type). nat\n%synth goal : nat"
+        error=verify(bad,"goal = use (v => "+body+")",reject=True)
         assert "expected type, inferred kind" in error,error
     assert "expected type, inferred kind" in verify(
-        "use : pi (0 p : not nat -o type). nat. %synth goal : nat.",
-        "goal = use (n => contradict 1 n).", reject=True)
+        "use : pi (0 p : not nat -o type). nat\n%synth goal : nat",
+        "goal = use (n => contradict 1 n)", reject=True)
     for name in ["stlc","linear-stlc","pythagoras", "list-sudoku", "transpose", "refute", "contra", "hypothetical", "sudoku", "vector-sudoku", "choose", "dependent", "evidence", "tensor"]:
         src = (examples/(name+".no")).read_text()
         out = run(src,"--proof")
         assert verify(src,out).startswith("verified ")
         verify(src,"",reject=True)
         verify(src,out+out,reject=True)
-        verify(src,"lie : nat.\n"+out,reject=True)
-        verify(src,out+"%synth more : nat.",reject=True)
+        verify(src,"lie : nat\n"+out,reject=True)
+        verify(src,out+"%synth more : nat",reject=True)
         if name in ["stlc","linear-stlc"]:
             assert "presApp presLam" in out and "evApp evLam" in out
             assert "mode error in evApp" in verify(
-                src.replace("%mode eval +M -V.", "%mode eval -M +V."), out, reject=True)
+                src.replace("%mode eval +M -V", "%mode eval -M +V"), out, reject=True)
             verify(src,out.replace("presLam","presLit",1),reject=True)
             verify(src,out.replace("evApp","evLit",1),reject=True)
             verify(src,out.replace("(ofLit {","(ofLit {9",1),reject=True)
             assert "termination error in evApp" in verify(
-                src.replace("%terminates E (pres E _ _).", "%terminates E (eval E _)."),
+                src.replace("%terminates E (pres E _ _)", "%terminates E (eval E _)"),
                 out, reject=True)
             assert "world error in ofLam" in verify(
                 src.replace("%worlds (bind)", "%worlds ()"), out, reject=True)
-            assert "extends frozen family tm" in verify(src+"fresh : tm.",out,reject=True)
+            assert "extends frozen family tm" in verify(src+"fresh : tm",out,reject=True)
             # Narrow a clause to a single literal. Even the original
             # successful input cannot bypass checking the whole signature.
             digit="0" if name=="linear-stlc" else "42"
-            narrowed=src.replace("{0 n : nat} -> pres (evLit {n}) (ofLit {n}) (ofLit {n}).",
-                "pres (evLit {N}) (ofLit {N}) (ofLit {N}).".replace("{N}","{"+digit+"}"))
+            narrowed=src.replace("{0 n : nat} -> pres (evLit {n}) (ofLit {n}) (ofLit {n})",
+                "pres (evLit {N}) (ofLit {N}) (ofLit {N})".replace("{N}","{"+digit+"}"))
             assert "uncovered input" in verify(narrowed,out,reject=True)
             # Solve the two original queries without any supplied proof.
-            isolated=src.split("# Synthesize")[0]+"%query eval input _. %query of input _."
+            isolated=src.split("# Synthesize")[0]+"%query eval input _\n%query of input _"
             answer=run(isolated,"--proof")
             assert "evApp evLam" in answer and "ofApp" in answer
             assert verify(isolated,answer).startswith("verified 2"),answer
@@ -295,7 +295,7 @@ with tempfile.TemporaryDirectory() as d:
             assert "budget" in run(src,"--steps","8000",reject=True)
             assert verify(src,out,"--steps","8000").startswith("verified")
             verify(src,out.replace("replicate m","replicate n"),reject=True)
-            verify(src.replace("vec m (vec n a).","vec n (vec m a)."),out,reject=True)
+            verify(src.replace("vec m (vec n a)","vec n (vec m a)"),out,reject=True)
             verify(src,out.replace("transpose =","other ="),reject=True)
         if name=="tensor":
             assert "unpack" in out
@@ -311,12 +311,12 @@ with tempfile.TemporaryDirectory() as d:
             verify(src,out.replace("counter 10","counter 11"))
             # Check the inclusive bound on the computed value. Both witnesses
             # refute the proposition, only one satisfies the source bound.
-            verify(src, "bad = counter (add 19 1) decide.")
+            verify(src, "bad = counter (add 19 1) decide")
             assert "outside search bound" in verify(
-                src, "bad = counter (add 19 2) decide.", reject=True)
+                src, "bad = counter (add 19 2) decide", reject=True)
         if name=="contra":
             # The other table has the same dependent function type.
-            wrong = "%contra wrong = pick by t n => inl (inl (counter (snd t) n))."
+            wrong = "%contra wrong = pick by t n => inl (inl (counter (snd t) n))"
             assert "cut equation" in verify(src + wrong, out, reject=True)
             assert "cut equation" in verify(src.replace("alpha & beta -o alpha","alpha & alpha -o alpha",1)
                 .replace("reject : not alpha -o not alpha + not beta","reject : not alpha -o not alpha + not alpha",1),
@@ -327,7 +327,7 @@ with tempfile.TemporaryDirectory() as d:
             verify(src,out.replace("7 24","15 20"))
             verify(src,out.replace("7 24","24 7"),reject=True)
             verify(src,out.replace("7 24","8 24"),reject=True)
-            assert "source query" in verify(src.replace("_ _ 25.", "_ _ 26."),out,reject=True)
+            assert "source query" in verify(src.replace("_ _ 25", "_ _ 26"),out,reject=True)
         if name=="list-sudoku":
             # Renaming digits preserves solvability but changes the claim.
             prefix, directive, clues = src.partition("%query")
@@ -348,30 +348,30 @@ with tempfile.TemporaryDirectory() as d:
             verify(src.replace("(digits 5 _ _", "(digits 4 _ _"),out,reject=True)
     # An erased argument is still checked. The verifier must reject a
     # function projecting a type out of an impredicative package.
-    hidden="gamma : type = not (pi (0 a : type). not nat). "
-    target="test : pi (0 f : gamma -> type). nat. %synth t : nat."
-    verify(hidden+target,"t = test (c => nat).")
-    bad="t = test (c => unpack c (a n => a))."
+    hidden="gamma : type = not (pi (0 a : type). not nat)\n"
+    target="test : pi (0 f : gamma -> type). nat\n%synth t : nat"
+    verify(hidden+target,"t = test (c => nat)")
+    bad="t = test (c => unpack c (a n => a))"
     assert "expected an object type" in verify(hidden+target,bad,reject=True)
     assert "expected an object type" in verify(target.replace("gamma ->","(nat + nat) ->"),
-        "t = test (s => cases s (x => nat) (x => void)).",reject=True)
+        "t = test (s => cases s (x => nat) (x => void))",reject=True)
     # Check generated eliminators as well as surface case syntax.
-    data="%data box : type where boxIt : pi (0 a : type). nat -o box. %end. "
+    data="%data box : type where\n  boxIt : pi (0 a : type). nat -o box\n"
     goal=data+target.replace("gamma ->","box ->")
-    verify(goal,"t = test (p => nat).")
-    for elim in ["case p of boxIt a n => a end",
-                 "case p return (x => type) of boxIt a n => a end",
+    verify(goal,"t = test (p => nat)")
+    for elim in ["case p of\n  boxIt a n => a",
+                 "case p return (x => type) of\n  boxIt a n => a",
                  "box_case {type} p (a n => a)",
                  "box_caseDep (x => type) p (a n => a)",
                  "box_ind (x => type) p (a n => a)"]:
-        assert "type mismatch" in verify(goal,f"t = test (p => {elim}).",reject=True)
-    src="p : nat -> nat -> type. a : p 1 1. b : p 1 2. %query p X X."
-    verify(src,"%check a : p 1 1.")
-    verify(src,"%check b : p 1 2.",reject=True)
-    verify(src.replace("%query","%query all"),"%check a : p 1 1.",reject=True)
-    verify("alpha : type. %synth id : alpha -o alpha.","id = x => x.")
-    verify("alpha : type. %synth id : alpha -o alpha.","id : alpha -o alpha.",reject=True)
-    verify("alpha : type. %synth id : alpha -o alpha.","id = id.",reject=True)
-    mixed="alpha : type. %synth ident : alpha -o alpha. p : nat -> type. here : p 3. %query p _."
+        assert "type mismatch" in verify(goal,f"t = test (p => {elim})",reject=True)
+    src="p : nat -> nat -> type\na : p 1 1\nb : p 1 2\n%query p X X"
+    verify(src,"%check a : p 1 1")
+    verify(src,"%check b : p 1 2",reject=True)
+    verify(src.replace("%query","%query all"),"%check a : p 1 1",reject=True)
+    verify("alpha : type\n%synth id : alpha -o alpha","id = x => x")
+    verify("alpha : type\n%synth id : alpha -o alpha","id : alpha -o alpha",reject=True)
+    verify("alpha : type\n%synth id : alpha -o alpha","id = id",reject=True)
+    mixed="alpha : type\n%synth ident : alpha -o alpha\np : nat -> type\nhere : p 3\n%query p _"
     assert verify(mixed,run(mixed,"--proof")).startswith("verified 2")
 print(f"LF replay: {count} runs including search-free replay, changed claims and adversarial input")

@@ -268,7 +268,7 @@ theorem history (d full allow order slots) (calls : List (Fault × Nat)) :
 -- Public sums 0, 1, 2 have one, two and three completions.
 -- The failed checker visit is charged but leaves that very row live.
 #guard Id.run do
-  let some d := Application.parse "p : nat -> type = z => lt z 3. %query p (X+Y)."
+  let some d := Application.parse "p : nat -> type = z => lt z 3\n%query p (X+Y)"
     | return false
   let some full := computed d | return false
   let t := tabulate d full

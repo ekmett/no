@@ -272,7 +272,7 @@ pub fn walk(
                 };
                 let term = crate::elab::elaborate(s.k, &HashSet::new(), raw, Some(ty))?;
                 s.k.check_closed(term, ty, true)?;
-                Ok(format!("{}{}.\n", header, s.display(raw)?))
+                Ok(format!("{}{}\n", header, s.display(raw)?))
             })
         },
     )?;

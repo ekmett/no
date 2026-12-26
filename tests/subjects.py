@@ -24,15 +24,13 @@ def rust(mode, proof, text, reject=False):
 
 
 def sample(mode, text, body, expected="open"):
-    text = " ".join(text.split())
-    dag = rust("--compile-proof", f"use = {body}.\n", text)
+    dag = rust("--compile-proof", f"use = {body}\n", text)
     rust("--verify-proof", dag, text)
     batch.append((mode, text, dag, expected))
     return dag
 
 
 def wrong(mode, text, dag):
-    text = " ".join(text.split())
     rust("--verify-proof", dag, text, reject=True)
     batch.append((mode, text, dag, "reject"))
 
@@ -43,14 +41,15 @@ def signature(mode, grade="1", hidden=False):
     call = "step {i} x" if hidden else "step i x"
     ih = {"0": "pi (0 h : q i x). ", "1": "q i x -o ", "w": "q i x -> "}[grade] if erased else ""
     return f"""
-      %data flag : nat -> type where
-        yes : flag 0. no : flag 0.
-        step : {prefix} ({grade} x : flag i). flag (add i 1).
-      %end.
-      q : pi (0 i : nat) (0 b : flag i). type.
-      al : q 0 yes. br : q 0 no.
-      up : pi (0 i : nat) ({'0' if erased else grade} x : flag i). {ih}q (add i 1) ({call}).
-      %synth use : """
+%data flag : nat -> type where
+  yes : flag 0
+  no : flag 0
+  step : {prefix} ({grade} x : flag i). flag (add i 1)
+q : pi (0 i : nat) (0 b : flag i). type
+al : q 0 yes
+br : q 0 no
+up : pi (0 i : nat) ({'0' if erased else grade} x : flag i). {ih}q (add i 1) ({call})
+%synth use : """
 
 
 def mutations(mode, text, dag):
@@ -93,27 +92,30 @@ def flags(mode):
     use = fn + " {i} x <al,<br,up>>"
     bind = "pi (0 i : nat) (1 x : flag i). "
     base = signature(mode)
-    open_goal = bind + "q i x."
+    open_goal = bind + "q i x"
     graph = sample(mode, base + open_goal, "i x => " + use)
-    wrong(mode, (base + open_goal).replace("(1 x : flag i). q i x.", "(0 x : flag i). q i x."), graph)
+    wrong(mode, (base + open_goal).replace("(1 x : flag i). q i x", "(0 x : flag i). q i x"), graph)
     wrong(mode, base.replace("al : q 0 yes", "al : q 0 no") + open_goal, graph)
     for grade in ["w", "0"]:
         sample(mode, signature(mode, grade, True) + open_goal, "i x => " + use)
     sample(mode, """
-      %data flag : nat -> type where yes : flag 0. no : flag 0. %end.
-      q : {0 i : nat} -> pi (0 b : flag i). type.
-      al : q {0} yes. br : q {0} no.
-      %synth use : pi (0 i : nat) (1 x : flag i). q {i} x.
-    """, f"i x => flag_{mode} (j b => q {{j}} b) {{i}} x <al,br>")
-    sample(mode, base + bind + "q (add i 1) (step i x).",
+%data flag : nat -> type where
+  yes : flag 0
+  no : flag 0
+q : {0 i : nat} -> pi (0 b : flag i). type
+al : q {0} yes
+br : q {0} no
+%synth use : pi (0 i : nat) (1 x : flag i). q {i} x
+""", f"i x => flag_{mode} (j b => q {{j}} b) {{i}} x <al,br>")
+    sample(mode, base + bind + "q (add i 1) (step i x)",
            f"i x => {fn} {{add i 1}} (step i x) <al,<br,up>>")
     for tag in ("yes", "no"):
-        goal = base + f"q 0 {tag}."
+        goal = base + f"q 0 {tag}"
         closed = sample(mode, goal, f"{fn} {{0}} {tag} <al,<br,up>>", tag)
         if tag == "yes":
             corrupt(mode, goal, closed)
         nested = f"(step 1 (step 0 {tag}))"
-        sample(mode, base + f"q 2 {nested}.", f"{fn} {{2}} {nested} <al,<br,up>>",
+        sample(mode, base + f"q 2 {nested}", f"{fn} {{2}} {nested} <al,<br,up>>",
                f"step n0=1 c1 step n0=0 c1 {tag}")
 
 
@@ -123,18 +125,20 @@ def siblings(mode):
     fields = ("(0 x : tree i) (0 y : tree i). q i x -o q i y -> "
               if mode == "ind" else "(1 x : tree i) (w y : tree i). ")
     base = f"""
-      shade : type. ink : shade.
-      %data tree : nat -> type where
-        yes : tree 0. no : tree 0.
-        fork : pi (0 i : nat) (1 x : tree i) (w y : tree i). tree (add i 1).
-      %end.
-      q : pi (0 i : nat) (0 x : tree i). type.
-      a : q 0 yes. b : q 0 no.
-      combine : pi (0 i : nat) {fields}q (add i 1) (fork i x y).
-      %synth use : """
+shade : type
+ink : shade
+%data tree : nat -> type where
+  yes : tree 0
+  no : tree 0
+  fork : pi (0 i : nat) (1 x : tree i) (w y : tree i). tree (add i 1)
+q : pi (0 i : nat) (0 x : tree i). type
+a : q 0 yes
+b : q 0 no
+combine : pi (0 i : nat) {fields}q (add i 1) (fork i x y)
+%synth use : """
     for a, b in [("yes", "no"), ("no", "yes")]:
         subject = f"(fork 0 {a} {b})"
-        text = base + f"q 1 {subject}."
+        text = base + f"q 1 {subject}"
         dag = sample(mode, text, f"tree_{mode} (j x => q j x) {{1}} {subject} <a,<b,combine>>",
                      f"fork n0=0 c1 {a} cw {b}")
         wrong(mode, text.replace(subject, f"(fork 0 {b} {a})"), dag)
@@ -144,24 +148,27 @@ def siblings(mode):
 
 def other_arities(mode):
     sample(mode, """
-      %data bit : type where off : bit. on : bit. %end.
-      q : bit -> type. first : q off. second : q on.
-      %synth use : pi (1 x : bit). q x.
-    """, f"x => bit_{mode} (b => q b) x <first,second>")
+%data bit : type where
+  off : bit
+  on : bit
+q : bit -> type
+first : q off
+second : q on
+%synth use : pi (1 x : bit). q x
+""", f"x => bit_{mode} (b => q b) x <first,second>")
     methods = ("pi (0 i j : nat) (0 x : grid i j). q i j x -o "
                if mode == "ind" else "pi (0 i j : nat) (1 x : grid i j). ")
     binary = f"""
-      %data grid : nat -> nat -> type where
-        start : pi (0 i : nat). grid i 0.
-        next : pi (0 i j : nat) (1 x : grid i j). grid i (add j 1).
-      %end.
-      q : pi (0 i j : nat) (0 x : grid i j). type.
-      first : pi (0 i : nat). q i 0 (start i).
-      more : {methods}q i (add j 1) (next i j x).
-      %synth use : pi (0 i j : nat) (1 x : grid i j). q i j x.
-    """
+%data grid : nat -> nat -> type where
+  start : pi (0 i : nat). grid i 0
+  next : pi (0 i j : nat) (1 x : grid i j). grid i (add j 1)
+q : pi (0 i j : nat) (0 x : grid i j). type
+first : pi (0 i : nat). q i 0 (start i)
+more : {methods}q i (add j 1) (next i j x)
+%synth use : pi (0 i j : nat) (1 x : grid i j). q i j x
+"""
     dag = sample(mode, binary, f"i j x => grid_{mode} (a b c => q a b c) {{i}} {{j}} x <first,more>")
-    wrong(mode, binary.replace("q i j x.", "q j i x."), dag)
+    wrong(mode, binary.replace("q i j x", "q j i x"), dag)
 
 
 def select_subject(dag, label):
@@ -180,13 +187,19 @@ def tags(mode):
     # Two results inhabit the same index and have the same computed tag.
     # Exchanging them changes a direct predicate, but not this result.
     base = """
-      %data hue : type where red : hue. blue : hue. rose : hue. %end.
-      p : nat -> type. hot : p 43. cold : p 7. pale : p 43.
-      %synth use : """
+%data hue : type where
+  red : hue
+  blue : hue
+  rose : hue
+p : nat -> type
+hot : p 43
+cold : p 7
+pale : p 43
+%synth use : """
     op = f"hue_{mode} (x => p (hue_case {{nat}} x <43,<7,43>>))"
     cases = "<hot,<cold,pale>>"
     for name, value in (("red", 43), ("blue", 7), ("rose", 43)):
-        text = base + f"p {value}."
+        text = base + f"p {value}"
         dag = sample(mode, text, f"{op} {name} {cases}", f"tag {value}")
         if name == "red":
             red = dag
@@ -197,26 +210,27 @@ def tags(mode):
             wrong(mode, text.replace("cold : p 7", "cold : p 43"), dag)
         if name == "rose":
             assert select_subject(red, name) == dag
-    direct = base.split("p : nat")[0] + """
-      q : hue -> type. hot : q red. cold : q blue. pale : q rose.
-      %synth use : q red."""
+    direct = base.split("p : nat")[0] + """q : hue -> type
+hot : q red
+cold : q blue
+pale : q rose
+%synth use : q red"""
     dag = sample(mode, direct, f"hue_{mode} (x => q x) red {cases}", "red")
     wrong(mode, direct, select_subject(dag, "rose"))
     # Erased and unrestricted fields may be ignored by the tag function.
     grid = """
-      %data grid : nat -> nat -> type where
-        far : pi (0 i j : nat) (w n : nat). grid i j.
-        near : pi (0 i j : nat). grid i j.
-      %end.
-      mark : nat -> type.
-      high : pi (0 i j : nat) (w n : nat). mark 23.
-      low : pi (0 i j : nat). mark 8.
-      %synth use : """
+%data grid : nat -> nat -> type where
+  far : pi (0 i j : nat) (w n : nat). grid i j
+  near : pi (0 i j : nat). grid i j
+mark : nat -> type
+high : pi (0 i j : nat) (w n : nat). mark 23
+low : pi (0 i j : nat). mark 8
+%synth use : """
     arms = "<u v z => 23, u v => 8>"
     call = f"grid_{mode} (i j x => mark (grid_case {{nat}} {{i}} {{j}} x {arms})) {{i}} {{j}}"
-    sample(mode, grid + "pi (0 i j : nat) (w n : nat). mark 23.",
+    sample(mode, grid + "pi (0 i j : nat) (w n : nat). mark 23",
            f"i j n => {call} (far i j n) <high,low>", "tags 23 8")
-    goal = f"pi (0 i j : nat) (1 x : grid i j). mark (grid_case {{nat}} {{i}} {{j}} x {arms})."
+    goal = f"pi (0 i j : nat) (1 x : grid i j). mark (grid_case {{nat}} {{i}} {{j}} x {arms})"
     dag = sample(mode, grid + goal, f"i j x => {call} x <high,low>", "tags 23 8")
     wrong(mode, grid + goal.replace("{i} {j}", "{j} {i}"), dag)
     wrong(mode, grid + goal.replace("u v z => 23", "u v z => 8"), dag)
@@ -225,8 +239,8 @@ def tags(mode):
     # The selector is erased in the motive. A live method still
     # receives its linear field, and the same live selector cannot drop it.
     sample(mode, linear + goal, f"i j x => {call} x <high,low>", "tags 23 8")
-    live = linear + "pi (0 i j : nat) (1 x : grid i j). nat."
-    result = f"use = i j x => grid_case {{nat}} {{i}} {{j}} x {arms}.\n"
+    live = linear + "pi (0 i j : nat) (1 x : grid i j). nat"
+    result = f"use = i j x => grid_case {{nat}} {{i}} {{j}} x {arms}\n"
     rust("--compile-proof", result, live, reject=True)
 
 
@@ -243,25 +257,27 @@ def tagged_children():
 
         def tree(fields, hypotheses):
             return f"""
-              %data tree : nat -> type where
-                yes : tree 0. no : tree 0.
-                fork : {{0 i : nat}} -> pi {fields}. tree (add i 1).
-              %end.
-              q : nat -> type. ay : q 23. an : q {blue}.
-              combine : pi (0 i : nat) (0 x y : tree i). {hypotheses} q 7.
-              %synth use : """
+%data tree : nat -> type where
+  yes : tree 0
+  no : tree 0
+  fork : {{0 i : nat}} -> pi {fields}. tree (add i 1)
+q : nat -> type
+ay : q 23
+an : q {blue}
+combine : pi (0 i : nat) (0 x y : tree i). {hypotheses} q 7
+%synth use : """
 
         pre = tree("(1 x : tree i) (w y : tree i)", f"{left} -o {right} ->")
         op = f"tree_ind (j b => {at('j', 'b')})"
-        sample("ind", pre + f"pi (0 n : nat) (1 v : tree n). {at('n', 'v')}.",
+        sample("ind", pre + f"pi (0 n : nat) (1 v : tree n). {at('n', 'v')}",
                f"n v => {op} {{n}} v <ay,<an,combine>>", f"tags 23 {blue} 7")
-        text = pre + "q 7."
+        text = pre + "q 7"
         call = f"{op} {{1}} (fork {{0}} yes no) <ay,<an,combine>>"
         dag = sample("ind", text, call, f"tag 7 1=23 yes w={blue} no")
         sample("ind", text, call.replace("yes no", "no yes"), f"tag 7 1={blue} no w=23 yes")
         swapped = text.replace(f"{left} -o {right}", f"{right} -o {left}")
         wrong("ind", swapped, dag)
-        rust("--compile-proof", f"use = {call}.\n", swapped, reject=True)
+        rust("--compile-proof", f"use = {call}\n", swapped, reject=True)
         if blue == 23:
             # A coincident concrete tag does not justify replacing a
             # hypothesis about an arbitrary child by a fixed result.
@@ -288,7 +304,7 @@ def tagged_children():
             # The child and its hypothesis keep independent positions
             # even when neither can be consumed by a live computation.
             erased = tree("(0 x : tree i) (1 y : tree i)", f"pi (0 hx : {left}). {right} -o")
-            goal = erased + "q 7."
+            goal = erased + "q 7"
             graph = sample("ind", goal, call, "tag 7 0=23 yes 1=23 no")
             wrong("ind", goal.replace("(0 hx :", "(1 hx :"), graph)
             wrong("ind", goal.replace(f"{right} -o", f"{right} ->"), graph)
@@ -297,36 +313,37 @@ def tagged_children():
 
 def erased_tree():
     text = """
-      %data tree : nat -> type where
-        leaf : tree 0.
-        wrap : pi (0 i : nat) (0 child : tree i). tree i.
-      %end.
-      %synth use : pi (0 i : nat) (1 x : tree i). tree i."""
+%data tree : nat -> type where
+  leaf : tree 0
+  wrap : pi (0 i : nat) (0 child : tree i). tree i
+%synth use : pi (0 i : nat) (1 x : tree i). tree i"""
     start = "use = i x => tree_ind (j b => tree j) {i} x <leaf,j c h => "
-    dag = rust("--compile-proof", start + "wrap j h>.\n", text)
+    dag = rust("--compile-proof", start + "wrap j h>\n", text)
     rust("--verify-proof", dag, text)
     # The ordinary event reader still excludes erased object fields.
     rust("--events", dag, text, reject=True)
     for name in ["c", "h"]:
-        rust("--compile-proof", start + name + ">.\n", text, reject=True)
-    unused = text.split("%synth")[0] + "%synth use : nat -o nat."
-    identity = rust("--compile-proof", "use = x => x.", unused)
+        rust("--compile-proof", start + name + ">\n", text, reject=True)
+    unused = text.split("%synth")[0] + "%synth use : nat -o nat"
+    identity = rust("--compile-proof", "use = x => x", unused)
     rust("--verify-proof", identity, unused)
     rust("--events", identity, unused, reject=True)
     # Full LF accepts this term. The subject fragment requires an
     # erased object field to belong to the data block itself.
     sample("caseDep", """
-      a : type.
-      %data box : type where wrap : pi (0 x : a). box. %end.
-      q : box -> type. method : pi (0 x : a). q (wrap x).
-      %synth use : pi (1 b : box). q b.
-    """, "b => box_caseDep (v => q v) b method", "reject")
+a : type
+%data box : type where
+  wrap : pi (0 x : a). box
+q : box -> type
+method : pi (0 x : a). q (wrap x)
+%synth use : pi (1 b : box). q b
+""", "b => box_caseDep (v => q v) b method", "reject")
 
 
 def inspect_pair(mode, computed, sources, graphs):
     if inspect is None:
         return
-    src.write_text(" ".join(sources[0].split()))
+    src.write_text(sources[0])
     for i, dag in enumerate(graphs):
         cert.write_text(dag)
         result = subprocess.run([inspect, "--inspect-subject", cert, src],
@@ -366,21 +383,22 @@ def hidden_children(mode):
             ("pi (0 x : tree i). {0 y : tree i} ->", "x {y}", "yes {no}"),
         ]:
             if computed:
-                predicate = "p : nat -> type. ay : p 13. an : p 21."
+                predicate = "p : nat -> type\nay : p 13\nan : p 21"
                 result = goal = "p 29"
                 expected = "tag 29 0=13 yes 0=21 no" if mode == "ind" else "tag 29"
             else:
-                predicate = "q : pi (0 i : nat) (0 b : tree i). type. ay : q 0 yes. an : q 0 no."
+                predicate = "q : pi (0 i : nat) (0 b : tree i). type\nay : q 0 yes\nan : q 0 no"
                 result = f"q (add i 1) (fork {{i}} {args})"
                 goal = f"q 1 (fork {{0}} {children})"
                 expected = "fork n0=0 c0 yes c0 no"
             text = f"""
-              %data tree : nat -> type where yes : tree 0. no : tree 0.
-                fork : {{0 i : nat}} -> {fields} tree (add i 1).
-              %end.
-              {predicate}
-              combine : pi (0 i : nat) (0 x y : tree i){ih}. {result}.
-              %synth use : {goal}."""
+%data tree : nat -> type where
+  yes : tree 0
+  no : tree 0
+  fork : {{0 i : nat}} -> {fields} tree (add i 1)
+{predicate}
+combine : pi (0 i : nat) (0 x y : tree i){ih}. {result}
+%synth use : {goal}"""
             term = f"tree_{mode} (j v => {at('j', 'v')}) {{1}} (fork {{0}} {children}) <ay,<an,combine>>"
             sources.append(text)
             graphs.append(sample(mode, text, term, expected))
@@ -391,15 +409,14 @@ def hidden_children(mode):
     # The inferred index comes before the explicitly hidden child.
     hypothesis = " (0 h : q i x)" if mode == "ind" else ""
     sample(mode, f"""
-      %data tree : nat -> type where
-        leaf : tree 0.
-        wrap : {{0 x : tree I}} -> tree I.
-      %end.
-      q : pi (0 i : nat) (0 x : tree i). type.
-      base : q 0 leaf.
-      step : pi (0 i : nat) (0 x : tree i){hypothesis}. q i (wrap {{i}} {{x}}).
-      %synth use : pi (0 i : nat) (1 z : tree i). q i z.
-    """, f"i z => tree_{mode} (j b => q j b) {{i}} z <base,step>")
+%data tree : nat -> type where
+  leaf : tree 0
+  wrap : {{0 x : tree I}} -> tree I
+q : pi (0 i : nat) (0 x : tree i). type
+base : q 0 leaf
+step : pi (0 i : nat) (0 x : tree i){hypothesis}. q i (wrap {{i}} {{x}})
+%synth use : pi (0 i : nat) (1 z : tree i). q i z
+""", f"i z => tree_{mode} (j b => q j b) {{i}} z <base,step>")
 
 
 def shifted_tag():
@@ -409,19 +426,19 @@ def shifted_tag():
         return f"p (tree_case {{nat}} {{{index}}} {child} {arms})"
 
     base = f"""
-      %data tree : nat -> type where
-        seed : pi (0 n : nat). tree n.
-        fork : {{0 i : nat}} -> pi (1 x : tree i) (0 j : nat) (w y : tree (add j 1)).
-          tree (add i j).
-      %end.
-      p : nat -> type. base : pi (0 i : nat). p 14.
-      alg : pi (0 i : nat) (0 x : tree i) (0 j : nat) (0 y : tree (add j 1)).
-        {at("i", "x")} -o {at("add j 1", "y")} -> p 29.
-      %synth use : """
+%data tree : nat -> type where
+  seed : pi (0 n : nat). tree n
+  fork : {{0 i : nat}} -> pi (1 x : tree i) (0 j : nat) (w y : tree (add j 1)).
+    tree (add i j)
+p : nat -> type
+base : pi (0 i : nat). p 14
+alg : pi (0 i : nat) (0 x : tree i) (0 j : nat) (0 y : tree (add j 1)).
+  {at("i", "x")} -o {at("add j 1", "y")} -> p 29
+%synth use : """
     op = f"tree_ind (n z => {at('n', 'z')})"
-    sample("ind", base + "pi (0 i : nat) (1 x : tree i) (0 j : nat) (w y : tree (add j 1)). p 29.",
+    sample("ind", base + "pi (0 i : nat) (1 x : tree i) (0 j : nat) (w y : tree (add j 1)). p 29",
            f"i x j y => {op} {{add i j}} (fork {{i}} x j y) <base,alg>", "tags 14 29")
-    text = base + "p 29."
+    text = base + "p 29"
     dag = sample("ind", text, f"{op} {{5}} (fork {{2}} (seed 2) 3 (seed 4)) <base,alg>",
                  "tag 29 1=14 seed n0=2 w=14 seed n0=4")
     wrong("ind", text.replace("{add j 1} y", "{i} y"), dag)
@@ -440,7 +457,7 @@ with tempfile.TemporaryDirectory() as tmp:
     shifted_tag()
     erased_tree()
 
-cases = "".join(f"{m}\n{source}\n{dag}\n" for m, source, dag, _ in batch)
+cases = "".join(f"{m}\n{source.strip()}\n{dag}\n" for m, source, dag, _ in batch)
 answers = subprocess.check_output(
     ["lake", "env", "lean", "-DwarningAsError=true", "--run", "SubjectCases.lean"],
     cwd=formal, text=True, input=cases, timeout=60).splitlines()

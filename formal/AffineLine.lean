@@ -359,7 +359,7 @@ theorem reader_rank {r : ReplayTrace.Reader} {cap a p}
 #guard Id.run do
   let some q := SignedText.parse (
     "p : nat -> int -> int -> int -> type = t x y z => lt -6 x & lt x 6 & " ++
-    "not (ne (int_add x y) 0) & ne y 2 & ne x 0 & ne 3 (int_add x x). %query p 7 _ Y Y.")
+    "not (ne (int_add x y) 0) & ne y 2 & ne x 0 & ne 3 (int_add x x)\n%query p 7 _ Y Y")
     | return false
   let a := AffineCover.Dense.Alternative.mk q [true,false,true,true]
   let b := AffineCover.Dense.Alternative.mk q [true,true,false,false]

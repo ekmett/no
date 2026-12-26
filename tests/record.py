@@ -104,24 +104,24 @@ with tempfile.TemporaryDirectory() as tmp:
         # signature but omitting the frontend's own coverage request.
         sig=path.read_text().split("%covers")[0]
         for part in ["Lit","Lam","App"]:
-            missing=re.sub(r"^pres"+part+r" : .*?\.\n","",sig,flags=re.M|re.S)
+            missing=re.sub(r"^pres"+part+r" : .*\n(?:[ \t]+.*\n)*","",sig,flags=re.M)
             altered.write_text(missing)
             covered(subprocess.check_output([no,"--coverage","pres",altered],text=True),False)
     # The two fields of pair are independent, even though a single
     # diagonal pattern could match by identifying case variables.
     colors=root/"color.no"
     for pattern,expected in [("pair X Y",3),("pair X X",False)]:
-        colors.write_text("color : type. r : color. b : color. pair : color -> color -> color. "
-            "p : color -> type. %mode p +C. %worlds () (p _). red : p r. blue : p b. "
-            f"step : p ({pattern}). %freeze color p.")
+        colors.write_text("color : type\nr : color\nb : color\npair : color -> color -> color\n"
+            "p : color -> type\n%mode p +C\n%worlds () (p _)\nred : p r\nblue : p b\n"
+            f"step : p ({pattern})\n%freeze color p")
         covered(subprocess.check_output([no,"--coverage","p",colors],text=True),expected)
     # Same input matrix and descent order. A fixed constructor or
     # a known parameter is too specific to receive an arbitrary result.
     for out,ok in [("X",None),("red",None),("Y",1)]:
-        colors.write_text("color : type. red : color. blue : color. s : color -> color. "
-            "r : color -> color -> type. %mode r +M -V. a : r red red. b : r blue blue. "
-            f"step : r X {out} -> r (s X) {out}. %worlds () (r _ _). "
-            "%terminates M (r M _). %freeze r color. %covers r +M -V.")
+        colors.write_text("color : type\nred : color\nblue : color\ns : color -> color\n"
+            "r : color -> color -> type\n%mode r +M -V\na : r red red\nb : r blue blue\n"
+            f"step : r X {out} -> r (s X) {out}\n%worlds () (r _ _)\n"
+            "%terminates M (r M _)\n%freeze r color\n%covers r +M -V")
         covered(subprocess.check_output([no,"--coverage","r",colors],text=True),3)
         check_outputs(subprocess.check_output([no,"--output-coverage","r",colors],text=True),ok)
     print("Coverage: input matrices, output constraints, missing clauses and framing controls")
@@ -134,7 +134,7 @@ with tempfile.TemporaryDirectory() as tmp:
     signature=(examples/"list-sudoku.no").read_text()
     params,body=signature.split("perm9 :",1)[1].split("=",1)[1].split("=>",1)
     assert params.split()==list("abcdefghi")
-    atoms=[" ".join(s.split()) for s in body.split(".",1)[0].split("&")]
+    atoms=[" ".join(s.split()) for s in body.split("\npermutation :",1)[0].split("&")]
     assert len(atoms)==54
     expected=atoms[0]
     for atom in atoms[1:]:
@@ -147,7 +147,7 @@ with tempfile.TemporaryDirectory() as tmp:
     comparison=root/"perm.no"
     comparison.write_text(signature.split("%query sudoku",1)[0]+
         "same : pi (0 a b c d e f g h i : nat). perm9 a b c d e f g h i -o "+
-        generated.strip()+" = a b c d e f g h i p => p.\n")
+        generated.strip()+" = a b c d e f g h i p => p\n")
     subprocess.run([no,comparison],check=True,stdout=subprocess.DEVNULL,timeout=10)
     assert "".join(re.findall(r"[0-9_]",signature.split("%query sudoku",1)[1])).replace("_","0")==(
         "".join(actual_clues.split()))
@@ -239,7 +239,7 @@ with tempfile.TemporaryDirectory() as tmp:
     ground_source = root/"ground.no"
     graph_links=0
     def ground(text, answer):
-        ground_source.write_text(text.split("%query")[0]+f"\nsolved : {answer} = decide.\n")
+        ground_source.write_text(text.split("%query")[0]+f"\nsolved : {answer} = decide\n")
         graph=subprocess.check_output([no,"--core","solved",ground_source],text=True,timeout=10)
         core_graph.write_text(graph)
         subprocess.run([lean,"--core",core_graph],check=True,stdout=subprocess.DEVNULL,timeout=10)
@@ -262,8 +262,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "add\n" in first and "mul\n" in first
     for p in plans:
         plan = p.read_text()
-        link(original,plan,"$values 7 24 625 49 576 625\n","%check decide : (triple 7 24 25).")
-        link(original,plan,"$values 15 20 625 225 400 625\n","%check decide : (triple 15 20 25).")
+        link(original,plan,"$values 7 24 625 49 576 625\n","%check decide : (triple 7 24 25)")
+        link(original,plan,"$values 15 20 625 225 400 625\n","%check decide : (triple 15 20 25)")
         compare_graph(first,original,plan,"$values 7 24 625 49 576 625\n",True)
         compare_graph(second,original,plan,other,True)
     witness="$values 7 24 625 49 576 625\n"
@@ -292,24 +292,24 @@ with tempfile.TemporaryDirectory() as tmp:
                   original.replace("_ _ 25","N N 25"),
                   original.replace("_ _ 25","?n ?n 25"),
                   original.replace("_ _ 25","x x 25"),
-                  original+"bogus : void."]:
+                  original+"bogus : void"]:
         assert wrong != original
         link(wrong,plan,witness,None)
     link(original,plan,witness.replace(" 576 "," 575 "),None)
     link(original,plan,witness+witness,None)
     for text, answer in [
-        ("same : nat -> nat -> type = x y => not (ne (add (mul x x) (mul x x)) y). %query same 6 _.",
+        ("same : nat -> nat -> type = x y => not (ne (add (mul x x) (mul x x)) y)\n%query same 6 _",
          "same 6 72"),
-        ("same : nat -> nat -> type = x y => not (ne x 3) & not (ne y x). %query same X X.",
+        ("same : nat -> nat -> type = x y => not (ne x 3) & not (ne y x)\n%query same X X",
          "same 3 3"),
-        ("pick : nat -> type = x => not (lt x 8) & lt x 10 & ne x 8. %query pick _.",
+        ("pick : nat -> type = x => not (lt x 8) & lt x 10 & ne x 8\n%query pick _",
          "pick 9"),
-        ("wide : nat -> nat -> type = x y => not (ne (add x 1) y). %query wide "+str(2**320)+" _.",
+        ("wide : nat -> nat -> type = x y => not (ne (add x 1) y)\n%query wide "+str(2**320)+" _",
          f"wide {2**320} {2**320+1}")]:
         source_case.write_text(text)
         ir=subprocess.check_output([no,"--air","512",source_case],text=True)
         witness=subprocess.check_output([no,"--air-witness","512",source_case],text=True)
-        link(text,ir,witness,f"%check decide : ({answer}).")
+        link(text,ir,witness,f"%check decide : ({answer})")
         compare_graph(ground(text,answer),text,ir,witness,True)
     print(f"Arithmetic link: {graph_links} graph, query, allocation and record checks")
     print(f"Source: {links} LF, plan and record checks, accepted answers replayed")

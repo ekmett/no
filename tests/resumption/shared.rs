@@ -24,23 +24,23 @@ impl Labels {
     fn bits(&mut self, n: usize) {
         if self.words.insert(n) {
             if n == 0 {
-                self.text.push_str("b0 = nilBits.\n");
+                self.text.push_str("b0 = nilBits\n");
             } else {
                 self.bits(n / 2);
                 let digit = if n % 2 == 0 { "off" } else { "on" };
-                writeln!(self.text, "b{n} = bit {digit} b{}.", n / 2).unwrap();
+                writeln!(self.text, "b{n} = bit {digit} b{}", n / 2).unwrap();
             }
         }
     }
 
     fn depths(&mut self, h: usize) {
         if self.height == 0 {
-            self.text.push_str("d0 = zero.\n");
+            self.text.push_str("d0 = zero\n");
         }
         while self.height < h {
             let prev = self.height;
             self.height += 1;
-            writeln!(self.text, "d{} = tick d{prev}.", self.height).unwrap();
+            writeln!(self.text, "d{} = tick d{prev}", self.height).unwrap();
         }
     }
 
@@ -78,7 +78,7 @@ impl Labels {
         self.nodes.insert(key, i);
         writeln!(
             self.text,
-            "e{i} = {tree}. n{i} = b{n}. h{i} = d{h}. p{i} : labeled e{i} n{i} h{i} = {proof}."
+            "e{i} = {tree}\nn{i} = b{n}\nh{i} = d{h}\np{i} : labeled e{i} n{i} h{i} = {proof}"
         )
         .unwrap();
         i
@@ -188,39 +188,45 @@ fn costs_and_first_window_at_the_word_limit() {
     let pool = pause.pool;
     let source = |count, height, remaining, subtree: &str, log: &[Probe]| {
         format!(
-            "%import CountBits. %open CountBits.
-         %import SharedCount. %open SharedCount.
-         %import ProbeTrace. %open ProbeTrace.
-         %import CursorCode. %open CursorCode.
-         %import CursorCount. %open CursorCount.
-         %import CursorWindow. %open CursorWindow.
-         {SESSION}
-         {}
-         {}
-         rho : env = i => add i 20.
-         tree : expr -> expr = x => bin e{first} (bin e{second} x).
-         suffix = {}.
-         startAt : expr -> cursor depth = x =>
-           beginExpr depth rho zero zero (tree x) suffix (ready empty start).
-         endAt : expr -> cursor depth = x => {held}.
-         rest = {path}.
-         saved = {witness}.
-         events : visits depth = {}.
-         offset = {offset}.
-         seenAt : expr -> receipt depth = x => logged offset (endAt x) events.
-         window : expr -> expr -> type = x y =>
-           cursorTrace depth wire send rho zero zero zero one (fromZero zero) (fromZero one)
-             zero (startAt x) events offset (endAt y).
-         copy : expr -> expr = x => fst (prepareExpr depth zero zero x).
-         twice : pi (w x : expr). eq expr (copy (copy x)) x = x =>
-           trans expr (copy (copy x)) (copy x) x
-             (fst (prepareExprOK depth rho zero zero (copy x)))
-             (fst (prepareExprOK depth rho zero zero x)).
-         target : type =
-           ((programCosts {subtree} suffix b{count} d{height} &
-            programCosts (bin e{right} e{first}) suffix b{count} d{lower}) & pathCount rest b{remaining}) &
-           (pi (w x : expr). window x x).
-         %query target.",
+            "%import CountBits\n\
+            %open CountBits\n\
+            %import SharedCount\n\
+            %open SharedCount\n\
+            %import ProbeTrace\n\
+            %open ProbeTrace\n\
+            %import CursorCode\n\
+            %open CursorCode\n\
+            %import CursorCount\n\
+            %open CursorCount\n\
+            %import CursorWindow\n\
+            %open CursorWindow\n\
+            {SESSION}\n\
+            {}\n\
+            {}\n\
+            rho : env = i => add i 20\n\
+            tree : expr -> expr = x => bin e{first} (bin e{second} x)\n\
+            suffix = {}\n\
+            startAt : expr -> cursor depth = x =>
+              beginExpr depth rho zero zero (tree x) suffix (ready empty start)\n\
+            endAt : expr -> cursor depth = x => {held}\n\
+            rest = {path}\n\
+            saved = {witness}\n\
+            events : visits depth = {}\n\
+            offset = {offset}\n\
+            seenAt : expr -> receipt depth = x => logged offset (endAt x) events\n\
+            window : expr -> expr -> type = x y =>
+              cursorTrace depth wire send rho zero zero zero one (fromZero zero) (fromZero one)
+              zero (startAt x) events offset (endAt y)\n\
+            copy : expr -> expr = x => fst (prepareExpr depth zero zero x)\n\
+            twice : pi (w x : expr). eq expr (copy (copy x)) x = x =>
+              trans expr (copy (copy x)) (copy x) x
+              (fst (prepareExprOK depth rho zero zero (copy x)))
+              (fst (prepareExprOK depth rho zero zero x))\n\
+            target : type =
+              ((programCosts {subtree} suffix b{count} d{height} &
+              programCosts (bin e{right} e{first}) suffix b{count} d{lower}) & pathCount rest b{remaining}) &
+              (pi (w x : expr). window x x)\n\
+            %query target",
             labels.text,
             histories(pool, pause.history),
             code(pool, &tail),
@@ -238,10 +244,10 @@ fn costs_and_first_window_at_the_word_limit() {
     };
     let claim = format!(
         "%check <<<{}, {}>, saved>,
-           x => twice x (y => window x y)
-             <refl (receipt depth) (seenAt (copy (copy x))),
-             <refl (receipt depth) (seenAt (copy (copy x))),
-              refl (receipt depth) (logged {{depth}} offset (endAt (copy (copy x))) (noVisits {{depth}}))>>> : target.",
+          x => twice x (y => window x y)
+          <refl (receipt depth) (seenAt (copy (copy x))),
+          <refl (receipt depth) (seenAt (copy (copy x))),
+          refl (receipt depth) (logged {{depth}} offset (endAt (copy (copy x))) (noVisits {{depth}}))>>> : target",
         cost(root),
         cost(flip)
     );
@@ -327,31 +333,36 @@ fn every_held_load_excludes_itself_from_the_remaining_tape() {
             let tape = code(pause.pool, expected);
             writeln!(
                 labels.text,
-                "path{reads} = {k}.
-                 tape{reads} = {tape}.
-                 exact{reads} : eq code (flatten path{reads}) tape{reads} = refl code tape{reads}.
-                 saved{reads} = {proof}."
+                "path{reads} = {k}\n\
+                tape{reads} = {tape}\n\
+                exact{reads} : eq code (flatten path{reads}) tape{reads} = refl code tape{reads}\n\
+                saved{reads} = {proof}"
             )
             .unwrap();
-            writeln!(goals, "%query sized tape{reads} b{actual}.").unwrap();
+            writeln!(goals, "%query sized tape{reads} b{actual}").unwrap();
             writeln!(
                 claims,
                 "%check remainingSize path{reads} b{actual} saved{reads} :
-                   sized tape{reads} b{actual}."
+                  sized tape{reads} b{actual}"
             )
             .unwrap();
             reads += 1;
         }
     }
     let source = format!(
-        "%import Caller. %open Caller.
-         %import CountBits. %open CountBits.
-         %import SharedCount. %open SharedCount.
-         %import CursorCode. %open CursorCode.
-         %import CursorCount. %open CursorCount.
-         %use foundation.
-         {}
-         {goals}",
+        "%import Caller\n\
+        %open Caller\n\
+        %import CountBits\n\
+        %open CountBits\n\
+        %import SharedCount\n\
+        %open SharedCount\n\
+        %import CursorCode\n\
+        %open CursorCode\n\
+        %import CursorCount\n\
+        %open CursorCount\n\
+        %use foundation\n\
+        {}\n\
+        {goals}",
         labels.text
     );
     let imports = modules(&source).unwrap();

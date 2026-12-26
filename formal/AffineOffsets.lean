@@ -177,8 +177,8 @@ theorem peak_rank {src all d f box seed ls s b amount}
 -- second. Check the whole original assignment at every resulting sum.
 #guard Id.run do
   let some d := Application.parse ("p : int -> int -> int -> type = a b c => " ++
-    "lt -2 a & lt a 2 & lt -2 b & lt b 3 & ne b 1. " ++
-    "%query p (sub 1 X) (int_add Y 2) (int_add X 1).") | return false
+    "lt -2 a & lt a 2 & lt -2 b & lt b 3 & ne b 1\n" ++
+    "%query p (sub 1 X) (int_add Y 2) (int_add X 1)") | return false
   let some (f,box) := compile d | return false
   let p := partition d f
   let draw := AffinePivots.select f (spine d) box

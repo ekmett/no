@@ -1,39 +1,36 @@
 %data bit : type where
-  off : bit.
-  on : bit.
-%end.
+  off : bit
+  on : bit
 
 flip : bit -o bit = b => case b of
-  | off => on
-  | on => off
-end.
-%norm flip off : bit.
+  off => on
+  on => off
+
+%norm flip off : bit
 
 %data expr : type where
-  lit : nat -o expr.
-  plus : expr -o expr -o expr.
-%end.
+  lit : nat -o expr
+  plus : expr -o expr -o expr
 
 mirror : expr -o expr = e => case e of
-  | lit n => lit n
-  | plus l r => plus r l
-end.
-%norm mirror (plus (lit 1) (lit 2)) : expr.
+  lit n => lit n
+  plus l r => plus r l
+
+%norm mirror (plus (lit 1) (lit 2)) : expr
 
 %data vec : nat -> type -> type where
-  nil : vec 0 A.
-  cons : A -o vec N A -o vec (add N 1) A.
-%end.
+  nil : vec 0 A
+  cons : A -o vec N A -o vec (add N 1) A
 
 rebuild : vec N A -o vec N A = xs =>
   case xs return (n a original => vec n a) of
-    | nil => nil
-    | cons x rest => cons x rest
-  end.
-%norm rebuild (cons 4 nil) : vec 1 nat.
+    nil => nil
+    cons x rest => cons x rest
+
+%norm rebuild (cons 4 nil) : vec 1 nat
 
 # A structural fold receives the entire already rebuilt tail.
 rebuildAll : vec N A -o vec N A = xs =>
   vec_ind (n a original => vec n a) xs
-    <a => nil, a n x tail ih => cons x ih>.
-%norm rebuildAll (cons 5 (cons 4 nil)) : vec 2 nat.
+    <a => nil, a n x tail ih => cons x ih>
+%norm rebuildAll (cons 5 (cons 4 nil)) : vec 2 nat

@@ -3,9 +3,9 @@
 package : type = pi (0 result : type)
   (1 run : pi (0 p : pi (w i : nat). type).
     p 0 -o (p 0 -o p 1) -o result).
-  result.
+  result
 
 %synth suspend : pi (0 family : nat -> type) (0 index : nat -> nat)
     (1 value : family (index 0))
     (1 step : family (index 0) -o family (index 1)).
-  package.
+  package

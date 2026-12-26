@@ -157,8 +157,8 @@ theorem late_retry {source all order ts later key row fuel extra}
 #guard Id.run do
   let some d := Application.parse ("p : int -> int -> int -> type = x y z => " ++
     "lt (int_mul (int_add x x) (int_add x 2)) 30 & not (ne (int_mul 2 x) (int_mul 3 y)) & " ++
-    "ne z (-1). %query p _ _ (int_add (int_mul 0 (of_nat (2-T))) " ++
-    "(int_mul (sub T 1) (sub T 1))).") | return false
+    "ne z (-1)\n%query p _ _ (int_add (int_mul 0 (of_nat (2-T))) " ++
+    "(int_mul (sub T 1) (sub T 1)))") | return false
   let some full := LateChoice.rows d.query | return false
   let table := tabulate d full
   let allow := fun a : Array Int => a[3]? == some 2

@@ -14,6 +14,30 @@ import AnswerOutput
 import CheckedNaturalLink
 import Candidates
 
+-- Exercise the actual source readers at layout boundaries. These tokens
+-- are independent of the line-oriented graph and plan formats below.
+#guard
+  let body := "p : nat -> type = n =>\n  not (ne (add n 1)\n2)"
+  let reads := fun src => (No.SourceText.parse src).isSome && (No.SignedText.Application.parse src).isSome
+  reads (body ++ "\n# blank boundary\n%query p _") &&
+    [" %query p _", ".\n%query p _", "\n  %query p _", "\n%query p _."].all
+      (fun tail => (No.SourceText.parse (body ++ tail)).isNone &&
+        (No.SignedText.Application.parse (body ++ tail)).isNone)
+
+#guard
+  let data := "\t%data where : type where\r\n\t  leaf : where"
+  let goal := "\n\t%synth ask : where"
+  (No.EventText.header (data ++ goal)).isSome &&
+    [".", "\n\t%end", "\n\t<dedent>", "\n\t other : where"].all
+      (fun extra => (No.EventText.header (data ++ extra ++ goal)).isNone)
+
+#guard
+  let src := "%find answer through 3 : not (pi (n : nat). lt n 2)"
+  let witness := "answer = counter 2 decide"
+  No.FindText.validate src witness && !No.FindText.validate (src ++ ".") witness &&
+    !No.FindText.validate src (witness ++ ".") &&
+    (No.FindText.query "%find answer through 3 : not (pi (n : nat) lt n 2)").isNone
+
 private def isFlag (s : String) := s.startsWith "-"
 
 private def read (file : String) : IO String := do

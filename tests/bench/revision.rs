@@ -18,10 +18,10 @@ struct Unit {
 fn header(imports: &[usize], opens: &[usize]) -> String {
     let mut s = String::new();
     for i in imports {
-        write!(s, "%import M{i}. ").unwrap()
+        writeln!(s, "%import M{i}").unwrap()
     }
     for i in opens {
-        write!(s, "%open M{i}. ").unwrap()
+        writeln!(s, "%open M{i}").unwrap()
     }
     s
 }
@@ -37,7 +37,7 @@ impl Unit {
             _ => unreachable!(),
         };
         format!(
-            "{}d{} : nat = {term}.",
+            "{}d{} : nat = {term}",
             header(self.imports, self.opens),
             self.export
         )
@@ -107,7 +107,7 @@ pub(super) fn cases() {
     let c = unit(3, &[1], &[1], [3, 0, 1, 8]);
     // Measure primitive LF costs once, independently of the revisions.
     let charge = |u: Unit| {
-        let m = Modules::resolve("Main", "%import M1.", |_| Ok(u.text())).unwrap();
+        let m = Modules::resolve("Main", "%import M1", |_| Ok(u.text())).unwrap();
         100 - left(m.checked(100).unwrap().kernel)
     };
     let literal = charge(a);

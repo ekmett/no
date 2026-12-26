@@ -20,12 +20,12 @@ def booking(n, overtime):
 
     workers = [f"W{i}" for i in range(n)]
     lab = workers + ["Demo", "Test"]
-    program = f"""%use constraints.
-review : nat -> type.
-regular : inDomain 1 {n+1} [D] -o review D.
+    program = f"""%use constraints
+review : nat -> type
+regular : inDomain 1 {n+1} [D] -o review D
 """
     if overtime:
-        program += f"overtime : inDomain {n+2} {n+3} [D] -o review D.\n"
+        program += f"overtime : inDomain {n+2} {n+3} [D] -o review D\n"
     appointments = ",".join(lab)
     goals = [f"allDifferent [2,{appointments}]",
              f"inDomain 1 {n+1} [{','.join(workers)}]",
@@ -33,7 +33,7 @@ regular : inDomain 1 {n+1} [D] -o review D.
     for name, days in zip(lab, windows):
         goals.extend(f"ne {name} {d}" for d in regular if d not in days)
     goals += ["lt Demo R", f"plan [{appointments},R]"]
-    program += "plan : list nat -> type.\nbook : " + " -o\n  ".join(goals) + ".\n"
+    program += "plan : list nat -> type\nbook : " + " -o\n  ".join(goals) + "\n"
 
     def validate(line):
         # The workers fill every regular lab day, so no regular review
@@ -54,7 +54,7 @@ regular : inDomain 1 {n+1} [D] -o review D.
                 and all(d in days for d, days in zip(slots, windows))
                 and slots[n] < review <= n + 3)
 
-    return Case(program, "%query plan _.\n", (), batch=8 if overtime else 64, validate=validate)
+    return Case(program, "%query plan _\n", (), batch=8 if overtime else 64, validate=validate)
 
 
 def cases():

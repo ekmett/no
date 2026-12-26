@@ -59,13 +59,13 @@ def program(quotes, early, *, capacity=1):
             (guards if early else checks).append(group)
     body = " -o\n  ".join(guards + checks)
     price = total(costs)
-    return f"""%use relations.
-%use constraints.
-dispatch : nat -> list nat -> nat -> type.
+    return f"""%use relations
+%use constraints
+dispatch : nat -> list nat -> nat -> type
 assign :
   {body} -o
   not (lt Budget {price}) -o
-  dispatch Budget [{','.join(crews)}] {price}.
+  dispatch Budget [{','.join(crews)}] {price}
 """
 
 
@@ -75,7 +75,7 @@ def cases():
         answers = tuple(f"dispatch {cap} {row} {cost}"
                         for row, cost in schedules(quotes) if cost <= cap)
         control = None if answers else result[name.replace("overbid", "dispatch")]
-        result[name] = Case(program(quotes, early), f"%query dispatch {cap} _ _.\n",
+        result[name] = Case(program(quotes, early), f"%query dispatch {cap} _ _\n",
                             answers or ("no_answer",), control=control)
 
     # Only the three-crew requests above have an equivalent zkFOL input.
@@ -85,8 +85,8 @@ def cases():
     answers = tuple(f"dispatch {best} {row} {cost}" for row, cost in rows if cost == best)
     for early, suffix in ((False, ""), (True, "early")):
         source = program(quotes, early, capacity=2)
-        control = Case(source, f"%query dispatch {best} _ _.\n", answers)
+        control = Case(source, f"%query dispatch {best} _ _\n", answers)
         result["bays16" + suffix] = control
         result["baysOver16" + suffix] = Case(
-            source, f"%query dispatch {best - 1} _ _.\n", ("no_answer",), control=control)
+            source, f"%query dispatch {best - 1} _ _\n", ("no_answer",), control=control)
     return result

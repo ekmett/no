@@ -212,7 +212,7 @@ private def issueOpen (d : Data.Checked) (graph name index : String) : Option St
   guard (names.all fun n => !((Source.required d).contains n))
   let term := localNames (.app "slot0" [(false,w.proof),(false,answer)])
   return name ++ " = " ++ String.intercalate " " names ++ " => " ++
-    No.RuleTree.Replay.render term ++ "."
+    No.RuleTree.Replay.render term
 
 -- Control the actual slot projection as well as the yes/no result.
 private def contextCase (tag text graph : String) : Bool := Id.run do

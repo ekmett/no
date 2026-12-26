@@ -1,36 +1,36 @@
-%use lists.
+%use lists
 
 # Distinctness never imposes a finite range.
-apart : nat -> list nat -> type.
-apartNil : apart X [].
-apartCons : ne X Y -o apart X Ys -o apart X [Y|Ys].
+apart : nat -> list nat -> type
+apartNil : apart X []
+apartCons : ne X Y -o apart X Ys -o apart X [Y|Ys]
 
-allDifferent : list nat -> type.
-differentNil : allDifferent [].
-differentCons : apart X Xs -o allDifferent Xs -o allDifferent [X|Xs].
+allDifferent : list nat -> type
+differentNil : allDifferent []
+differentCons : apart X Xs -o allDifferent Xs -o allDifferent [X|Xs]
 
 # Closed interval. An empty list has no bounds to check.
-inDomain : nat -> nat -> list nat -> type.
-domainNil : inDomain L H [].
-domainCons : (not (lt X L) & not (lt H X)) -o inDomain L H Xs -o inDomain L H [X|Xs].
+inDomain : nat -> nat -> list nat -> type
+domainNil : inDomain L H []
+domainCons : (not (lt X L) & not (lt H X)) -o inDomain L H Xs -o inDomain L H [X|Xs]
 
 # Count up so a known N also bounds generation of an open tail.
-countFrom : nat -> list nat -> nat -> type.
-countEnd : countFrom N [] N.
-countNext : lt I N -o countFrom (add I 1) Xs N -o countFrom I [X|Xs] N.
-cardinality : list nat -> nat -> type.
-cardinalityOf : countFrom 0 Xs N -o cardinality Xs N.
+countFrom : nat -> list nat -> nat -> type
+countEnd : countFrom N [] N
+countNext : lt I N -o countFrom (add I 1) Xs N -o countFrom I [X|Xs] N
+cardinality : list nat -> nat -> type
+cardinalityOf : countFrom 0 Xs N -o cardinality Xs N
 
-permutation : nat -> list nat -> type.
-permute : cardinality Xs N -o inDomain 1 N Xs -o allDifferent Xs -o permutation N Xs.
+permutation : nat -> list nat -> type
+permute : cardinality Xs N -o inDomain 1 N Xs -o allDifferent Xs -o permutation N Xs
 
 # Check later copies of X, starting with I occurrences already seen.
 # Each hit consumes one place. A miss must be a different value.
-limitCopies : nat -> nat -> nat -> list nat -> type.
-copiesNil : limitCopies K X I [].
-copiesHit : lt I K -o limitCopies K X (add I 1) Xs -o limitCopies K X I [X|Xs].
-copiesMiss : ne X Y -o limitCopies K X I Xs -o limitCopies K X I [Y|Xs].
+limitCopies : nat -> nat -> nat -> list nat -> type
+copiesNil : limitCopies K X I []
+copiesHit : lt I K -o limitCopies K X (add I 1) Xs -o limitCopies K X I [X|Xs]
+copiesMiss : ne X Y -o limitCopies K X I Xs -o limitCopies K X I [Y|Xs]
 
-atMost : nat -> list nat -> type.
-atMostNil : atMost K [].
-atMostCons : lt 0 K -o limitCopies K X 1 Xs -o atMost K Xs -o atMost K [X|Xs].
+atMost : nat -> list nat -> type
+atMostNil : atMost K []
+atMostCons : lt 0 K -o limitCopies K X 1 Xs -o atMost K Xs -o atMost K [X|Xs]

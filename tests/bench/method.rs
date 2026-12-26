@@ -467,9 +467,9 @@ fn probe(
     alternatives: &[Alternative<'_>],
 ) -> Result<(), String> {
     let modules = Modules::default();
-    let source = format!("{signature} %synth use : {target}.");
+    let source = format!("{signature}\n%synth use : {target}");
     let mut claim = modules.statement(&source, BUDGET)?;
-    let before = claim.compile_proof(&format!("use = {lhs}."))?;
+    let before = claim.compile_proof(&format!("use = {lhs}"))?;
     let rows = events::run(&modules, &source, &before, None, BUDGET)?;
     input.push(stage.tag(), alternatives.len(), &source, &before, &rows);
 
@@ -484,8 +484,8 @@ fn probe(
     let after = graph(&mut k, ty, raw)?;
     match stage {
         Stage::Reached { call, wrong } => {
-            assert_eq!(observed, claim.compile_proof(&format!("use = {call}."))?);
-            let wrong = claim.compile_proof(&format!("use = {wrong}."))?;
+            assert_eq!(observed, claim.compile_proof(&format!("use = {call}"))?);
+            let wrong = claim.compile_proof(&format!("use = {wrong}"))?;
             assert_eq!(claim.replay(&observed)?, 1);
             assert_eq!(claim.replay(&wrong)?, 1);
             assert_ne!(before, observed);
@@ -503,7 +503,7 @@ fn probe(
         .step
         .progress
         .write(&mut k, ty, &mut input.data, &after)?;
-    let answer = parser.witness(&mut k, "use", ty, &format!("use = {expected}."))?;
+    let answer = parser.witness(&mut k, "use", ty, &format!("use = {expected}"))?;
     let normal = k.normal(original, ty, true)?.term;
     assert!(k.equal(original, answer)? && k.syntax_equal(raw, answer)?);
     assert!(k.syntax_equal(normal, answer)?);
@@ -555,13 +555,13 @@ fn probe(
         let mut progress = Progress::Fired;
         let other = match alternative {
             Alternative::Witness(body) => {
-                let term = parser.witness(&mut k, "use", ty, &format!("use = {body}."))?;
+                let term = parser.witness(&mut k, "use", ty, &format!("use = {body}"))?;
                 let candidate = graph(&mut k, ty, term)?;
                 assert_eq!(claim.replay(&candidate)?, 1);
                 term
             }
             Alternative::Handler(sibling) | Alternative::StopEarly(sibling) => {
-                let other = claim.compile_proof(&format!("use = {sibling}."))?;
+                let other = claim.compile_proof(&format!("use = {sibling}"))?;
                 let (alt_ty, alt) = judgment(&mut k, &other)?;
                 k.check_closed(alt, alt_ty, true)?;
                 let wrong = trace_step(&mut k, alt, stage)?;
@@ -608,7 +608,7 @@ fn probe(
                 wrong
             }
             Alternative::ChildIndex(body) => {
-                let checked = parser.witness(&mut k, "use", ty, &format!("use = {body}."))?;
+                let checked = parser.witness(&mut k, "use", ty, &format!("use = {body}"))?;
                 assert_eq!(claim.replay(&graph(&mut k, ty, checked)?)?, 1);
                 let changed = change_child(&mut k, raw, checked)?;
                 assert!(k.equal(raw, changed)? && k.syntax_equal(changed, checked)?);
@@ -651,7 +651,7 @@ fn probe(
 // A neutral subject blocks its handler. A missing handler leaves even
 // a reducible subject untouched. Each term itself has a checked graph.
 fn blocked_subjects(input: &mut Batch, token: &str) -> Result<(), String> {
-    let signature = format!("{token} h : token & token. g : nat & nat. opaque : token.");
+    let signature = format!("{token}\nh : token & token\ng : nat & nat\nopaque : token");
     blocked(
         input,
         &signature,
@@ -684,9 +684,12 @@ fn blocked_subjects(input: &mut Batch, token: &str) -> Result<(), String> {
         ],
     )?;
     let wrapped = format!(
-        "{token} h : token & token.
-         %data wrapped : type where pack : token -o wrapped. %end.
-         wrap : token -o wrapped. consume : token -o nat."
+        "{token}\n\
+        h : token & token\n\
+        %data wrapped : type where
+          pack : token -o wrapped\n\
+        wrap : token -o wrapped\n\
+        consume : token -o nat"
     );
     blocked(
         input,
@@ -718,16 +721,16 @@ fn blocked(
     let mut k = Kernel::new(BUDGET);
     Parser::new(signature)?.run(&mut k, false)?;
     for &(target, term, reduced) in cases {
-        let source = format!("{signature} %synth use : {target}.");
+        let source = format!("{signature}\n%synth use : {target}");
         let mut claim = modules.statement(&source, BUDGET)?;
-        let before = claim.compile_proof(&format!("use = {term}."))?;
+        let before = claim.compile_proof(&format!("use = {term}"))?;
         let rows = events::run(&modules, &source, &before, None, BUDGET)?;
         let (ty, value) = judgment(&mut k, &before)?;
         k.observed_case = None;
         let weak = k.whnf(value)?;
         assert!(k.observed_case.is_none());
         if let Some(result) = reduced {
-            let expected = claim.compile_proof(&format!("use = {result}."))?;
+            let expected = claim.compile_proof(&format!("use = {result}"))?;
             assert_eq!(graph(&mut k, ty, weak)?, expected);
         } else {
             assert_eq!(weak, value);
@@ -742,10 +745,14 @@ fn blocked(
 fn check_induction_boundary(token: &str) -> Result<(), String> {
     let modules = Modules::default();
     let signature = format!(
-        "{token} %data path : nat -> type where start : path 0. %end.
-         p : nat -> type. z : p 0. o : p 1."
+        "{token}\n\
+        %data path : nat -> type where
+          start : path 0\n\
+        p : nat -> type\n\
+        z : p 0\n\
+        o : p 1"
     );
-    let source = format!("{signature} %synth use : p 0.");
+    let source = format!("{signature}\n%synth use : p 0");
     let mut claim = modules.statement(&source, BUDGET)?;
     let mut k = Kernel::new(BUDGET);
     Parser::new(&signature)?.run(&mut k, false)?;
@@ -754,7 +761,7 @@ fn check_induction_boundary(token: &str) -> Result<(), String> {
         "token_ind (b => p (token_case {nat} b <0,1>)) here <z,o>",
         "path_ind (i b => p i) {token_ind (b => nat) here <0,1>} start z",
     ] {
-        let before = claim.compile_proof(&format!("use = {term}."))?;
+        let before = claim.compile_proof(&format!("use = {term}"))?;
         assert_eq!(claim.replay(&before)?, 1);
         let (_, value) = judgment(&mut k, &before)?;
         assert_eq!(trace_step(&mut k, value, Stage::Demand)?.head, z);
@@ -771,8 +778,11 @@ fn constructor_paths(input: &mut Batch) -> Result<(), String> {
     let h = format!("(build {pick})");
     probe(
         input,
-        "a : type. %data box : type where left : a -o box. right : a -o box. %end.
-         build : (a -o box) -> ((a -o box) & (a -o box)).",
+        "a : type\n\
+        %data box : type where
+          left : a -o box
+          right : a -o box\n\
+        build : (a -o box) -> ((a -o box) & (a -o box))",
         "a -o box",
         &format!("x => box_case {{box}} ({pick} x) {h}"),
         &format!("x => fst {h} x"),
@@ -792,8 +802,9 @@ fn constructor_paths(input: &mut Batch) -> Result<(), String> {
     let result = |head: &str| format!("n x => {head} ({fold} {{n}} x {algebra})");
     probe(
         input,
-        "%data tree : nat -> type where leaf : tree 0.
-         branch : pi (0 i : nat) (0 a : type). a -o tree i -o tree (add i 1). %end.",
+        "%data tree : nat -> type where
+          leaf : tree 0
+          branch : pi (0 i : nat) (0 a : type). a -o tree i -o tree (add i 1)",
         "pi (0 n : nat). tree n -o tree (add n 1)",
         &call(&format!("fst <{linear}, {reusable}>")),
         &result(linear),
@@ -809,7 +820,7 @@ fn projection_paths(input: &mut Batch, token: &str, open: &str) -> Result<(), St
     use Alternative::Witness;
     // The subject selection exposes a case and leaves a pending outer
     // method. Choosing the other element still yields a typed call.
-    let token_globals = format!("{token} h : token & token. g : nat & nat.");
+    let token_globals = format!("{token}\nh : token & token\ng : nat & nat");
     probe(
         input,
         &token_globals,
@@ -869,7 +880,7 @@ fn projection_paths(input: &mut Batch, token: &str, open: &str) -> Result<(), St
     let pick = "(fst <stamp_case {stamp} press ink, press>)";
     probe(
         input,
-        "%data stamp : type where press : stamp. %end. ink : stamp.",
+        "%data stamp : type where\n  press : stamp\nink : stamp",
         "stamp",
         &format!("stamp_case {{stamp}} {pick} {pick}"),
         &format!("stamp_case {{stamp}} ink {pick}"),
@@ -899,7 +910,7 @@ fn projection_paths(input: &mut Batch, token: &str, open: &str) -> Result<(), St
     let op = "parcel_ind (i b => nat) {add n (add 1 1)}";
     probe(
         input,
-        &format!("{open} h : ({arm}) & ({arm})."),
+        &format!("{open}\nh : ({arm}) & ({arm})"),
         "pi (0 n : nat). nat -o nat -o nat",
         &format!("n x y => snd <{op} (send n x y), {op} (save n y x)> h"),
         "n x y => snd h n y x",
@@ -921,11 +932,12 @@ fn natural_handlers(input: &mut Batch) -> Result<(), String> {
     use Stage::Beta;
     for q in [0, 1] {
         let signature = format!(
-            "a : type. l : pi ({q} i j : nat). a -o a. r : pi ({q} i j : nat). a -o a.
-             %data box : nat -> type where
-               left : pi ({q} i : nat). box (add i 2).
-               right : pi ({q} i : nat). box (add i 2).
-             %end."
+            "a : type\n\
+            l : pi ({q} i j : nat). a -o a\n\
+            r : pi ({q} i j : nat). a -o a\n\
+            %data box : nat -> type where
+              left : pi ({q} i : nat). box (add i 2)
+              right : pi ({q} i : nat). box (add i 2)"
         );
         let call = |ctor: &str, field: &str, captured: &str| {
             format!(
@@ -979,13 +991,13 @@ fn natural_handlers(input: &mut Batch) -> Result<(), String> {
         };
         let result = family("(add i 2)");
         let signature = format!(
-            "a : type. p : nat -> type.
-             l : pi (0 s : type) (0 i : nat). a -o {result}.
-             r : pi (0 s : type) (0 i : nat). a -o {result}.
-             %data box : nat -> type where
-               left : pi (0 i : nat). box (add i 2).
-               right : pi (0 i : nat). box (add i 2).
-             %end."
+            "a : type\n\
+            p : nat -> type\n\
+            l : pi (0 s : type) (0 i : nat). a -o {result}\n\
+            r : pi (0 s : type) (0 i : nat). a -o {result}\n\
+            %data box : nat -> type where
+              left : pi (0 i : nat). box (add i 2)
+              right : pi (0 i : nat). box (add i 2)"
         );
         let call = |field: &str, arrow: &str| {
             format!(
@@ -1016,11 +1028,13 @@ fn natural_handlers(input: &mut Batch) -> Result<(), String> {
     };
     probe(
         input,
-        "a : type. op : nat -o nat.
-         l : pi (1 i : nat). a -o a. r : pi (1 i : nat). a -o a.
-         %data box : nat -> type where
-           left : pi (1 i : nat). box 0. right : pi (1 i : nat). box 0.
-         %end.",
+        "a : type\n\
+        op : nat -o nat\n\
+        l : pi (1 i : nat). a -o a\n\
+        r : pi (1 i : nat). a -o a\n\
+        %data box : nat -> type where
+          left : pi (1 i : nat). box 0
+          right : pi (1 i : nat). box 0",
         "nat -o a -o a",
         &opaque("left"),
         "n x => l (op n) x",
@@ -1041,10 +1055,12 @@ fn prefix_handlers(input: &mut Batch) -> Result<(), String> {
     };
     probe(
         input,
-        "a : type. l : nat -o a -o a. r : nat -o a -o a.
-         %data box : nat -> type where
-           left : nat -o a -o box 0. right : nat -o a -o box 0.
-         %end.",
+        "a : type\n\
+        l : nat -o a -o a\n\
+        r : nat -o a -o a\n\
+        %data box : nat -> type where
+          left : nat -o a -o box 0
+          right : nat -o a -o box 0",
         "nat -o a -o a",
         &simple("left"),
         "n x => l n x",
@@ -1063,12 +1079,12 @@ fn prefix_handlers(input: &mut Batch) -> Result<(), String> {
     };
     probe(
         input,
-        "a : type. blank : a -o a.
-         join : pi (1 i : nat) (0 j : nat) (0 t : type). a -o a -o a -o a.
-         %data packet : nat -> nat -> type where
-           send : pi (1 i : nat) (0 j : nat) (0 t : type). a -o a -o packet (add i 2) j.
-           empty : packet 0 0.
-         %end.",
+        "a : type\n\
+        blank : a -o a\n\
+        join : pi (1 i : nat) (0 j : nat) (0 t : type). a -o a -o a -o a\n\
+        %data packet : nat -> nat -> type where
+          send : pi (1 i : nat) (0 j : nat) (0 t : type). a -o a -o packet (add i 2) j
+          empty : packet 0 0",
         "pi (1 n : nat) (0 m : nat). a -o a -o a -o a",
         &mixed("nat -o nat", "x y"),
         "n m x y w => join n m (nat -o nat) x y w",
@@ -1090,12 +1106,13 @@ fn prefix_handlers(input: &mut Batch) -> Result<(), String> {
     };
     probe(
         input,
-        "a : type. p : nat -> type. blank : a -o a.
-         join : pi (0 i : nat) (1 j : nat) (w k : nat) (1 x : p (add i 2)) (0 l : nat). a -o a.
-         %data pack : nat -> type where
-           put : pi (0 i : nat) (1 j : nat) (w k : nat) (1 x : p (add i 2)) (0 l : nat). pack (add i j).
-           empty : pack 0.
-         %end.",
+        "a : type\n\
+        p : nat -> type\n\
+        blank : a -o a\n\
+        join : pi (0 i : nat) (1 j : nat) (w k : nat) (1 x : p (add i 2)) (0 l : nat). a -o a\n\
+        %data pack : nat -> type where
+          put : pi (0 i : nat) (1 j : nat) (w k : nat) (1 x : p (add i 2)) (0 l : nat). pack (add i j)
+          empty : pack 0",
         "pi (1 n : nat) (w m : nat). p 4 -o a -o a",
         &triple("x 9"),
         "n m x w => join (add 1 1) n m x 9 w",
@@ -1109,10 +1126,12 @@ fn prefix_handlers(input: &mut Batch) -> Result<(), String> {
         |ctor: &str| format!("n => box_case {{a}} {{n}} ({ctor} n (add 1 1)) <i => l i, i => r i>");
     probe(
         input,
-        "a : type. l : pi (0 i j : nat). a. r : pi (0 i j : nat). a.
-         %data box : nat -> type where
-           left : pi (0 i j : nat). box i. right : pi (0 i j : nat). box i.
-         %end.",
+        "a : type\n\
+        l : pi (0 i j : nat). a\n\
+        r : pi (0 i j : nat). a\n\
+        %data box : nat -> type where
+          left : pi (0 i j : nat). box i
+          right : pi (0 i j : nat). box i",
         "pi (0 n : nat). a",
         &short("left"),
         "n => l n 2",
@@ -1135,11 +1154,13 @@ fn prefix_handlers(input: &mut Batch) -> Result<(), String> {
         };
         probe(
             input,
-            "a : type. op : nat -o nat.
-             l : pi (0 t : type). t -o nat. r : pi (0 t : type). t -o nat.
-             %data box : type where
-               left : pi (0 t : type). t -o box. right : pi (0 t : type). t -o box.
-             %end.",
+            "a : type\n\
+            op : nat -o nat\n\
+            l : pi (0 t : type). t -o nat\n\
+            r : pi (0 t : type). t -o nat\n\
+            %data box : type where
+              left : pi (0 t : type). t -o box
+              right : pi (0 t : type). t -o box",
             &format!("{ty} -o nat"),
             &typed("left"),
             &format!("x => l {ty} {field}"),
@@ -1164,13 +1185,13 @@ fn prefix_handlers(input: &mut Batch) -> Result<(), String> {
         };
         probe(
             input,
-            "a : type. op : nat -o nat.
-             l : pi (0 p : nat -> type). p 0 -o a -o a.
-             r : pi (0 p : nat -> type). p 0 -o a -o a.
-             %data box : nat -> type where
-               left : pi (0 p : nat -> type). p 0 -o box 0.
-               right : pi (0 p : nat -> type). p 0 -o box 0.
-             %end.",
+            "a : type\n\
+            op : nat -o nat\n\
+            l : pi (0 p : nat -> type). p 0 -o a -o a\n\
+            r : pi (0 p : nat -> type). p 0 -o a -o a\n\
+            %data box : nat -> type where
+              left : pi (0 p : nat -> type). p 0 -o box 0
+              right : pi (0 p : nat -> type). p 0 -o box 0",
             &format!("{ty} -o a -o a"),
             &family("left"),
             &format!("x z => l (i => {ty}) {field} z"),
@@ -1191,13 +1212,13 @@ fn prefix_handlers(input: &mut Batch) -> Result<(), String> {
     };
     probe(
         input,
-        "a : type. blank : pi (0 t : type). a -o a.
-         l : pi (0 p : nat -> nat -> nat -> type) (0 v : nat) (1 y : p v v v)
-             (0 t : type). a -o a.
-         %data box : nat -> type where
-           put : pi (0 p : nat -> nat -> nat -> type) (0 v : nat). p v v v -o box v.
-           skip : box 0.
-         %end.",
+        "a : type\n\
+        blank : pi (0 t : type). a -o a\n\
+        l : pi (0 p : nat -> nat -> nat -> type) (0 v : nat) (1 y : p v v v)
+          (0 t : type). a -o a\n\
+        %data box : nat -> type where
+          put : pi (0 p : nat -> nat -> nat -> type) (0 v : nat). p v v v -o box v
+          skip : box 0",
         "pi (0 m : nat -> nat -> nat -> nat -> type) (0 n : nat). m n n n n -o a -o a",
         &diagonal("i j n k"),
         "m n x z => l (i j k => m i j n k) n x a z",
@@ -1221,13 +1242,12 @@ fn prefix_handlers(input: &mut Batch) -> Result<(), String> {
     probe(
         input,
         &format!(
-            "a : type.
-             l : pi (0 i : nat) (0 t : type) (1 v : t). {result}.
-             r : pi (0 i : nat) (0 t : type) (1 v : t). {result}.
-             %data box : nat -> type where
-               left : pi (0 i : nat) (0 t : type). t -o box i.
-               right : pi (0 i : nat) (0 t : type). t -o box i.
-             %end."
+            "a : type\n\
+            l : pi (0 i : nat) (0 t : type) (1 v : t). {result}\n\
+            r : pi (0 i : nat) (0 t : type) (1 v : t). {result}\n\
+            %data box : nat -> type where
+              left : pi (0 i : nat) (0 t : type). t -o box i
+              right : pi (0 i : nat) (0 t : type). t -o box i"
         ),
         &format!("pi (0 p : nat -> type) (0 n : nat) (1 x : p n). {result}"),
         &lifted("left"),
@@ -1255,10 +1275,11 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
         probe(
             input,
             &format!(
-                "a : type. l : a -o a -o a.
-                 %data box : nat -> type where
-                   put : pi ({q} z : a). box 0. skip : box 0.
-                 %end."
+                "a : type\n\
+                l : a -o a -o a\n\
+                %data box : nat -> type where
+                  put : pi ({q} z : a). box 0
+                  skip : box 0"
             ),
             &format!("pi ({q} x : a). a -o {result}"),
             &call(&format!("{field} v")),
@@ -1278,12 +1299,13 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
     };
     probe(
         input,
-        "a : type. merge : a -o a -o a. empty : a.
-         finish : pi (0 t : type). (a & a) -o (a -o a) -o a.
-         %data box : nat -> type where
-           put : (a & a) -o (a -o a) -o pi (0 t : type). box 0.
-           skip : box 0.
-         %end.",
+        "a : type\n\
+        merge : a -o a -o a\n\
+        empty : a\n\
+        finish : pi (0 t : type). (a & a) -o (a -o a) -o a\n\
+        %data box : nat -> type where
+          put : (a & a) -o (a -o a) -o pi (0 t : type). box 0
+          skip : box 0",
         "a -o a -o a",
         &pack("y z"),
         "x y => finish nat <x,x> (z => merge y z)",
@@ -1307,10 +1329,13 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
         probe(
             input,
             &format!(
-                "a : type. base : a. l : {ty} -o a -o a. r : {ty} -o a -o a.
-                 %data box : nat -> type where
-                   left : {ty} -o box 0. right : {ty} -o box 0.
-                 %end."
+                "a : type\n\
+                base : a\n\
+                l : {ty} -o a -o a\n\
+                r : {ty} -o a -o a\n\
+                %data box : nat -> type where
+                  left : {ty} -o box 0
+                  right : {ty} -o box 0"
             ),
             "(pi (1 i : nat). nat & (a -o a)) -o nat -o a -o a",
             &call("left"),
@@ -1329,10 +1354,14 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
         probe(
             input,
             &format!(
-                "a : type. {decl}. l : {ty} -o a. change : {ty} -o {ty}. empty : a.
-                 %data box : nat -> type where
-                   put : {ty} -o box 0. skip : box 0.
-                 %end."
+                "a : type\n\
+                {decl}\n\
+                l : {ty} -o a\n\
+                change : {ty} -o {ty}\n\
+                empty : a\n\
+                %data box : nat -> type where
+                  put : {ty} -o box 0
+                  skip : box 0"
             ),
             &format!("{domain} -o a"),
             &call(field),
@@ -1352,7 +1381,7 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
     for (ty, stage) in [("a", Stage::Beta), ("nat", Stage::Opaque)] {
         specialize(id, ty, ty, &format!("id {ty} x"), stage)?;
         specialize(
-            &format!("{id}. f : a -o {ty}"),
+            &format!("{id}\nf : a -o {ty}"),
             "a",
             ty,
             &format!("id (a -o {ty}) f x"),
@@ -1369,7 +1398,7 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
         // The quantified type itself may take a motive instead.
         let poly = "pi (0 p : nat -> type). p 0 -o p 0";
         specialize(
-            &format!("{id}. poly : {poly}"),
+            &format!("{id}\npoly : {poly}"),
             ty,
             ty,
             &format!("id ({poly}) poly (i => {ty}) x"),
@@ -1420,11 +1449,13 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
     };
     probe(
         input,
-        "a : type. go : a -o a.
-         l : a -o (a -o a) -o a. r : a -o (a -o a) -o a.
-         %data box : nat -> type where
-           left : a -o (a -o a) -o box 0. right : a -o (a -o a) -o box 0.
-         %end.",
+        "a : type\n\
+        go : a -o a\n\
+        l : a -o (a -o a) -o a\n\
+        r : a -o (a -o a) -o a\n\
+        %data box : nat -> type where
+          left : a -o (a -o a) -o box 0
+          right : a -o (a -o a) -o box 0",
         "(a + a) -o a",
         &branch("left"),
         "x => l (cases x (z => z) go) (z => z)",
@@ -1437,20 +1468,18 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
 // A transparent declaration is real LF input. Check that graph in
 // Rust, and separately link the opaque caller and its closed definition.
 fn definition_cases(input: &mut Batch) -> Result<(), String> {
-    let prefix = "a : type.
+    let prefix = "a : type\n\
         %data packet : nat -> type where
-          send : pi (0 i : nat). a -o a -o packet i.
-          save : pi (0 i : nat). a -o a -o packet i.
-        %end.
-        l : pi (0 i : nat). a -o a -o a.
-        r : pi (0 i : nat). a -o a -o a.";
+          send : pi (0 i : nat). a -o a -o packet i
+          save : pi (0 i : nat). a -o a -o packet i\n\
+        l : pi (0 i : nat). a -o a -o a\n\
+        r : pi (0 i : nat). a -o a -o a";
     definition_calls(input, prefix, false)?;
     let nested = format!(
-        "{prefix}
+        "{prefix}\n\
         %data pick : nat -> type where
-          begin : pi (0 i : nat). a -o a -o pick i.
-          second : pi (0 i : nat). a -o a -o pick i.
-        %end."
+          begin : pi (0 i : nat). a -o a -o pick i
+          second : pi (0 i : nat). a -o a -o pick i"
     );
     definition_calls(input, &nested, true)?;
     weak_cases(input, prefix)
@@ -1468,11 +1497,11 @@ fn definition_calls(input: &mut Batch, prefix: &str, selected: bool) -> Result<(
 
     let modules = Modules::default();
     let ty = "pi (0 i : nat). a -o a -o packet i";
-    let opaque = format!("{prefix} make : {ty}.");
-    let closed = format!("{opaque} %synth certify : {ty}.");
+    let opaque = format!("{prefix}\nmake : {ty}");
+    let closed = format!("{opaque}\n%synth certify : {ty}");
     let mut certificate = modules.statement(&closed, BUDGET)?;
     let mut checked_body = |value: &str| -> Result<_, String> {
-        let body = certificate.compile_proof(&format!("certify = {value}."))?;
+        let body = certificate.compile_proof(&format!("certify = {value}"))?;
         assert_eq!(certificate.replay(&body)?, 1);
         let rows = events::run(&modules, &closed, &body, None, BUDGET)?;
         Ok((body, rows))
@@ -1529,15 +1558,15 @@ fn definition_calls(input: &mut Batch, prefix: &str, selected: bool) -> Result<(
             "<j p q => send i (l j w p) q,j p q => send i q (l j w p)>",
         ),
     ] {
-        let goal = format!("%synth use : pi (0 i : nat). a -o a -o {answer}.");
-        let caller = format!("{opaque} {goal}");
+        let goal = format!("%synth use : pi (0 i : nat). a -o a -o {answer}");
+        let caller = format!("{opaque}\n{goal}");
         let (operator, subject) = if selected {
             nested
         } else {
             (direct, "make i x y")
         };
         let call = |subject: &str, arms: &str| {
-            format!("use = {binders} => {operator} {{i}} ({subject}) {arms}.")
+            format!("use = {binders} => {operator} {{i}} ({subject}) {arms}")
         };
         let expression = call(subject, handlers);
         let mut shadow = modules.statement(&caller, BUDGET)?;
@@ -1546,8 +1575,8 @@ fn definition_calls(input: &mut Batch, prefix: &str, selected: bool) -> Result<(
         let rows = events::run(&modules, &caller, &dag, None, BUDGET)?;
 
         let mut expose = |definition: &str, target: &str| -> Result<Checked, String> {
-            let signature = format!("{prefix} make : {ty} = {definition}.");
-            let source = format!("{signature} {goal}");
+            let signature = format!("{prefix}\nmake : {ty} = {definition}");
+            let source = format!("{signature}\n{goal}");
             let mut claim = modules.statement(&source, BUDGET)?;
             let original = claim.compile_proof(&expression)?;
             assert_eq!(claim.replay(&original)?, 1);
@@ -1732,28 +1761,27 @@ fn weak_cases(input: &mut Batch, prefix: &str) -> Result<(), String> {
         (&higher, "(g => fst <g,g>)", "f (f make)"),
     ] {
         let prefix = format!(
-            "{prefix}
-        %data pack : nat -> type where
-          carry : pi (0 i : nat). {domain} a -o a -o pack i.
-          stop : pi (0 i : nat). a -o a -o pack i.
-        %end.
-        make : {ty}"
+            "{prefix}\n\
+            %data pack : nat -> type where
+              carry : pi (0 i : nat). {domain} a -o a -o pack i
+              stop : pi (0 i : nat). a -o a -o pack i\n\
+            make : {ty}"
         );
-        let goal = "%synth use : pi (0 i : nat). a -o a -o a -o a.";
+        let goal = "%synth use : pi (0 i : nat). a -o a -o a -o a";
         let call = format!(
             "use = i x y w =>
-            packet_caseDep (j b => a) {{i}}
+              packet_caseDep (j b => a) {{i}}
               (pack_caseDep (j b => packet j) {{i}} (carry i {field} x y)
-                <n f p q => {method} n p q,save>)
-              <j p q => l j w (r j p q), j p q => r j w (l j p q)>."
+              <n f p q => {method} n p q,save>)
+              <j p q => l j w (r j p q), j p q => r j w (l j p q)>"
         );
         trials.push((prefix, goal, call, None));
     }
 
     // The same operator is used twice. z completes the inner method,
     // u is still pending outside the waiting subject. Both have type a.
-    let signature = format!("{prefix} make : {ty}");
-    let goal = "%synth use : pi (0 i : nat). a -o a -o a -o a -o a -o a.";
+    let signature = format!("{prefix}\nmake : {ty}");
+    let goal = "%synth use : pi (0 i : nat). a -o a -o a -o a -o a -o a";
     for (pending, result, arm) in [
         ("", "a -o packet j", "make n (l n p q)"),
         (
@@ -1765,10 +1793,10 @@ fn weak_cases(input: &mut Batch, prefix: &str) -> Result<(), String> {
         let nested = |arg: &str, outside: &str| {
             format!(
                 "use = i x y z w u =>
-             packet_caseDep (j b => a -o a) {{i}}
-               ({pending}(packet_caseDep (j b => {result}) {{i}} (send i x y)
-                 <n p q => {arm}, n p q => {arm}>) {arg})
-               <j p q t => l j w (r j (r j p t) q), j p q t => r j w (l j p (r j q t))> {outside}."
+                  packet_caseDep (j b => a -o a) {{i}}
+                  ({pending}(packet_caseDep (j b => {result}) {{i}} (send i x y)
+                  <n p q => {arm}, n p q => {arm}>) {arg})
+                  <j p q t => l j w (r j (r j p t) q), j p q t => r j w (l j p (r j q t))> {outside}"
             )
         };
         trials.push((
@@ -1779,11 +1807,11 @@ fn weak_cases(input: &mut Batch, prefix: &str) -> Result<(), String> {
         ));
     }
     for (prefix, goal, call, crossed) in trials {
-        let caller = format!("{prefix}. {goal}");
-        let cert = format!("{prefix}. %synth certify : {ty}.");
+        let caller = format!("{prefix}\n{goal}");
+        let cert = format!("{prefix}\n%synth certify : {ty}");
         let value = "n p q => send n q p";
         let mut certificate = modules.statement(&cert, BUDGET)?;
-        let body = certificate.compile_proof(&format!("certify = {value}."))?;
+        let body = certificate.compile_proof(&format!("certify = {value}"))?;
         assert_eq!(certificate.replay(&body)?, 1);
         let body_rows = events::run(&modules, &cert, &body, None, BUDGET)?;
         let mut shadow = modules.statement(&caller, BUDGET)?;
@@ -1792,8 +1820,8 @@ fn weak_cases(input: &mut Batch, prefix: &str) -> Result<(), String> {
         let rows = events::run(&modules, &caller, &dag, None, BUDGET)?;
 
         let observe = |definition: &str, call: &str| -> Result<(String, String, Leg), String> {
-            let signature = format!("{prefix} = {definition}.");
-            let source = format!("{signature} {goal}");
+            let signature = format!("{prefix} = {definition}");
+            let source = format!("{signature}\n{goal}");
             let mut claim = modules.statement(&source, BUDGET)?;
             let raw = claim.compile_proof(call)?;
             assert_eq!(claim.replay(&raw)?, 1);
@@ -1830,15 +1858,15 @@ fn weak_cases(input: &mut Batch, prefix: &str) -> Result<(), String> {
 // The intermediate fields and the still-visible definition distinguish them.
 fn repeated_case(input: &mut Batch, prefix: &str, ty: &str) -> Result<(), String> {
     let modules = Modules::default();
-    let goal = "%synth use : pi (0 i : nat). a -o a -o a -o a.";
-    let caller = format!("{prefix}. {goal}");
-    let cert = format!("{prefix}. %synth certify : {ty}.");
+    let goal = "%synth use : pi (0 i : nat). a -o a -o a -o a";
+    let caller = format!("{prefix}\n{goal}");
+    let cert = format!("{prefix}\n%synth certify : {ty}");
     let outer = |index: &str, subject: &str| {
         format!(
             "use = i x y w =>
-         packet_caseDep (j b => a) {{add i 2}}
-           (packet_caseDep (j b => packet j) {{{index}}} ({subject}) <make,save>)
-           <j p q => l j w (r j p q), j p q => r j w (l j p q)>."
+              packet_caseDep (j b => a) {{add i 2}}
+              (packet_caseDep (j b => packet j) {{{index}}} ({subject}) <make,save>)
+              <j p q => l j w (r j p q), j p q => r j w (l j p q)>"
         )
     };
     let written = "add i (add 1 1)";
@@ -1860,10 +1888,10 @@ fn repeated_case(input: &mut Batch, prefix: &str, ty: &str) -> Result<(), String
     let mut transitions = 0;
     writeln!(history, "{cert}\n").unwrap();
     for value in ["n p q => send n q p", "n p q => send n p q"] {
-        let signature = format!("{prefix} = {value}.");
-        let real = format!("{signature} {goal}");
+        let signature = format!("{prefix} = {value}");
+        let real = format!("{signature}\n{goal}");
         let mut definition = modules.statement(&cert, BUDGET)?;
-        let body = definition.compile_proof(&format!("certify = {value}."))?;
+        let body = definition.compile_proof(&format!("certify = {value}"))?;
         assert_eq!(definition.replay(&body)?, 1);
         let body_rows = events::run(&modules, &cert, &body, None, BUDGET)?;
         let mut claim = modules.statement(&real, BUDGET)?;
@@ -1939,14 +1967,16 @@ fn named_cases(input: &mut Batch) -> Result<(), String> {
             )
         };
         let signature = format!(
-            "a : type. old : a.
+            "a : type\n\
+            old : a\n\
             %data tree : nat -> type where
-              yes : tree 0. no : tree 0.
-              fork : {{0 i : nat}} -> {ctor}. tree (add i 1).
-            %end.
-            q : pi (0 i : nat) (0 x : tree i). type.
-            atYes : q 0 yes. atNo : q 0 no.
-            combine : pi (0 i : nat) {method} q (add i 1) {open}."
+              yes : tree 0
+              no : tree 0
+              fork : {{0 i : nat}} -> {ctor}. tree (add i 1)\n\
+            q : pi (0 i : nat) (0 x : tree i). type\n\
+            atYes : q 0 yes\n\
+            atNo : q 0 no\n\
+            combine : pi (0 i : nat) {method} q (add i 1) {open}"
         );
         let scope = format!("pi (0 i : nat) {children}. ");
         for (binders, scope, index, subject) in [
@@ -1962,7 +1992,7 @@ fn named_cases(input: &mut Batch) -> Result<(), String> {
             };
             let target = format!("{scope}q {slot} {subject}");
             let term = format!(
-                "use = {binders}tree_{rule} (j v => q j v) {{{index}}} {subject} <atYes,<atNo,combine>>."
+                "use = {binders}tree_{rule} (j v => q j v) {{{index}}} {subject} <atYes,<atNo,combine>>"
             );
             let kind = if subject == "x" {
                 "named-stuck"
@@ -1989,17 +2019,19 @@ fn named_cases(input: &mut Batch) -> Result<(), String> {
         ] {
             let signature = format!(
                 "%data tree : nat -> type where
-                  yes : tree 0. no : tree 0.
-                  fork : {{0 i : nat}} -> {{0 x : tree i}} -> pi (1 y : tree i). tree (add i 1).
-                %end.
-                q : nat -> type. atYes : q 23. atNo : q {blue}.
-                combine : pi (0 i : nat) {method} q 7."
+                  yes : tree 0
+                  no : tree 0
+                  fork : {{0 i : nat}} -> {{0 x : tree i}} -> pi (1 y : tree i). tree (add i 1)\n\
+                q : nat -> type\n\
+                atYes : q 23\n\
+                atNo : q {blue}\n\
+                combine : pi (0 i : nat) {method} q 7"
             );
             let fork = "{1} (fork {0} {yes} no)";
             let mut check = |target: &str, binders: &str, call: &str, kind: &str| {
                 let term = |args: &str| {
                     format!(
-                        "use = {binders}tree_{rule} (j v => {}) {args} <atYes,<atNo,combine>>.",
+                        "use = {binders}tree_{rule} (j v => {}) {args} <atYes,<atNo,combine>>",
                         at("j", "v")
                     )
                 };
@@ -2047,17 +2079,17 @@ fn named_cases(input: &mut Batch) -> Result<(), String> {
         input,
         "ind",
         "%data tree : nat -> type where
-           leaf : tree 0.
-           fork : {0 i : nat} -> {0 x : tree (add i 1)} ->
-                  pi (1 y : tree (add i 1)). tree (add i 2).
-         %end.
-         q : nat -> type. base : q 3.
-         combine : pi (0 i : nat) (0 x y : tree (add i 1))
-           (0 hx : q (tree_case {nat} {add i 1} x <3, n a b => 7>)).
-           q (tree_case {nat} {add i 1} y <3, n a b => 7>) -o q 7.",
+          leaf : tree 0
+          fork : {0 i : nat} -> {0 x : tree (add i 1)} ->
+            pi (1 y : tree (add i 1)). tree (add i 2)\n\
+        q : nat -> type\n\
+        base : q 3\n\
+        combine : pi (0 i : nat) (0 x y : tree (add i 1))
+          (0 hx : q (tree_case {nat} {add i 1} x <3, n a b => 7>)).
+          q (tree_case {nat} {add i 1} y <3, n a b => 7>) -o q 7",
         "pi (0 i : nat) (0 x : tree (add i 1)) (1 y : tree (add i 1)). q 7",
         "use = i x y => tree_ind (j v => q (tree_case {nat} {j} v <3, n a b => 7>))
-           {add i 2} (fork {i} {x} y) <base,combine>.",
+          {add i 2} (fork {i} {x} y) <base,combine>",
         "tagged-unpaid",
         None,
     )?;
@@ -2069,19 +2101,21 @@ fn named_cases(input: &mut Batch) -> Result<(), String> {
 fn named_definition(input: &mut Batch) -> Result<(), String> {
     let modules = Modules::default();
     let prefix = "%data tree : type where
-          leaf : tree. left : tree -o tree -o tree.
-          fork : tree -o tree -o tree. right : tree -o tree -o tree.
-        %end.
-        q : nat -> type. atLeaf : q 0.
-        first : tree -o tree -o q 7.
+          leaf : tree
+          left : tree -o tree -o tree
+          fork : tree -o tree -o tree
+          right : tree -o tree -o tree\n\
+        q : nat -> type\n\
+        atLeaf : q 0\n\
+        first : tree -o tree -o q 7\n\
         turn : tree -o tree -o q 7";
-    let suffix = "later : tree -o tree -o q 8.";
-    let goal = "%synth use : pi (1 x y : tree). q 7.";
+    let suffix = "later : tree -o tree -o q 8";
+    let goal = "%synth use : pi (1 x y : tree). q 7";
     let call = "use = x y => tree_caseDep
-      (v => q (tree_case {nat} v <0,<a b => 7,<a b => 7,a b => 8>>>))
-      (fork x y) <atLeaf,<first,<turn,later>>>.";
-    let signature = format!("{prefix}. {suffix}");
-    let source = format!("{signature} {goal}");
+          (v => q (tree_case {nat} v <0,<a b => 7,<a b => 7,a b => 8>>>))
+          (fork x y) <atLeaf,<first,<turn,later>>>";
+    let signature = format!("{prefix}\n{suffix}");
+    let source = format!("{signature}\n{goal}");
     let mut shadow = modules.statement(&source, BUDGET)?;
     let dag = shadow.compile_proof(call)?;
     assert_eq!(shadow.replay(&dag)?, 1);
@@ -2097,11 +2131,11 @@ fn named_definition(input: &mut Batch) -> Result<(), String> {
         ("leaf right => first right leaf", "y x"),
         ("x y => first x y", "x y"),
     ] {
-        let full = format!("{prefix} = {body}. {suffix}");
-        let real = format!("{full} {goal}");
+        let full = format!("{prefix} = {body}\n{suffix}");
+        let real = format!("{full}\n{goal}");
         let mut claim = modules.statement(&real, BUDGET)?;
         let before = claim.compile_proof(call)?;
-        let expected = claim.compile_proof(&format!("use = x y => first {order}."))?;
+        let expected = claim.compile_proof(&format!("use = x y => first {order}"))?;
         assert_eq!(claim.replay(&before)?, 1);
         assert_eq!(claim.replay(&expected)?, 1);
         assert!(claim.replay(&dag).is_err());
@@ -2120,27 +2154,25 @@ fn named_definition(input: &mut Batch) -> Result<(), String> {
 fn direct_definition(input: &mut Batch) -> Result<(), String> {
     let modules = Modules::default();
     let header = "%data tree : nat -> type where
-         leaf : tree 0.
-         left : pi (0 i : nat) (1 x y : tree i). tree (add i 1).
-         right : pi (0 i : nat) (1 x y : tree i). tree (add i 1).
-       %end.
-       p : pi (0 i : nat) (0 t : tree i). type.";
+          leaf : tree 0
+          left : pi (0 i : nat) (1 x y : tree i). tree (add i 1)
+          right : pi (0 i : nat) (1 x y : tree i). tree (add i 1)\n\
+        p : pi (0 i : nat) (0 t : tree i). type";
     let change = "pi (0 i : nat) (0 x y : tree i).
        p (add i 1) (left i y x) -o p (add i 1) (right i x y)";
-    let methods = "base : p 0 leaf.
-       first : pi (0 i : nat) (1 x y : tree i). p (add i 1) (left i x y).
-       second : pi (0 i : nat) (1 x y : tree i). p (add i 1) (right i x y)";
-    let goal = "%synth use : pi (0 i : nat) (1 x y : tree i). p (add i 1) (right i x y).";
+    let methods = "base : p 0 leaf\n\
+        first : pi (0 i : nat) (1 x y : tree i). p (add i 1) (left i x y)\n\
+        second : pi (0 i : nat) (1 x y : tree i). p (add i 1) (right i x y)";
+    let goal = "%synth use : pi (0 i : nat) (1 x y : tree i). p (add i 1) (right i x y)";
     let call = "use = i x y => tree_caseDep (j t => p j t)
-       {add i 1} (right i x y) <base,<first,second>>.";
-    let prefix = format!("{header} turn : {change}. other : {change}. {methods}");
-    let signature = format!("{prefix}.");
-    let source = format!("{signature} {goal}");
+          {add i 1} (right i x y) <base,<first,second>>";
+    let prefix = format!("{header}\nturn : {change}\nother : {change}\n{methods}");
+    let source = format!("{prefix}\n{goal}");
     let mut shadow = modules.statement(&source, BUDGET)?;
     let dag = shadow.compile_proof(call)?;
     assert_eq!(shadow.replay(&dag)?, 1);
     let mut k = Kernel::new(BUDGET);
-    Parser::new(&signature)?.run(&mut k, false)?;
+    Parser::new(&prefix)?.run(&mut k, false)?;
     let (ty, t) = judgment(&mut k, &dag)?;
     let trace = trace_step(&mut k, t, Stage::Demand)?;
     let method = graph(&mut k, ty, trace.step.method)?;
@@ -2148,11 +2180,11 @@ fn direct_definition(input: &mut Batch) -> Result<(), String> {
     input.push("direct-body", 4, &source, &dag, &method);
     for helper in ["turn", "other"] {
         let rhs = format!("i x y => {helper} i x y (first i y x)");
-        let full = format!("{prefix} = {rhs}.");
-        let real = format!("{full} {goal}");
+        let full = format!("{prefix} = {rhs}");
+        let real = format!("{full}\n{goal}");
         let mut claim = modules.statement(&real, BUDGET)?;
         let before = claim.compile_proof(call)?;
-        let expected = claim.compile_proof(&format!("use = {rhs}."))?;
+        let expected = claim.compile_proof(&format!("use = {rhs}"))?;
         assert_eq!(claim.replay(&before)?, 1);
         assert_eq!(claim.replay(&expected)?, 1);
         let mut actual = Kernel::new(BUDGET);
@@ -2163,18 +2195,19 @@ fn direct_definition(input: &mut Batch) -> Result<(), String> {
         writeln!(input.data, "{real}\n\n{before}\n{expected}").unwrap();
     }
     // The same uses and domains, but the terminal subject is right i y x.
-    let wrong = format!("{prefix} = i x y => turn i y x (first i x y). {goal}");
+    let wrong = format!("{prefix} = i x y => turn i y x (first i x y)\n{goal}");
     assert!(modules.statement(&wrong, BUDGET).is_err());
     let opposite = format!(
-        "{signature} %synth use : pi (0 i : nat) (1 x y : tree i).
-        p (add i 1) (right i y x)."
+        "{prefix}\n\
+        %synth use : pi (0 i : nat) (1 x y : tree i).
+          p (add i 1) (right i y x)"
     );
     let mut changed = modules.statement(&opposite, BUDGET)?;
-    let swapped = changed.compile_proof("use = i x y => turn i y x (first i x y).")?;
+    let swapped = changed.compile_proof("use = i x y => turn i y x (first i x y)")?;
     assert_eq!(changed.replay(&swapped)?, 1);
     assert!(shadow.replay(&swapped).is_err());
     writeln!(input.data, "{swapped}").unwrap();
-    let reordered = format!("{header} other : {change}. turn : {change}. {methods}. {goal}");
+    let reordered = format!("{header}\nother : {change}\nturn : {change}\n{methods}\n{goal}");
     writeln!(input.data, "{reordered}\n").unwrap();
     direct_chain(input, header, change, methods, goal, call)
 }
@@ -2194,14 +2227,17 @@ fn direct_chain(
         p (add i 1) (left i x y) -o p (add i 1) (right i y x)";
     let signature = |back: &str, turn: &str, second: &str| {
         format!(
-            "{header}
-           dup : tree 0 -> tree 0 -> tree 0.
-           finish : {reverse}. twin : {reverse}.
-           back : {reverse}{back}. turn : {change}{turn}. {methods}{second}."
+            "{header}\n\
+            dup : tree 0 -> tree 0 -> tree 0\n\
+            finish : {reverse}\n\
+            twin : {reverse}\n\
+            back : {reverse}{back}\n\
+            turn : {change}{turn}\n\
+            {methods}{second}"
         )
     };
     let opaque = signature("", "", "");
-    let source = format!("{opaque} {goal}");
+    let source = format!("{opaque}\n{goal}");
     let mut shadow = modules.statement(&source, BUDGET)?;
     let dag = shadow.compile_proof(call)?;
     let mut k = Kernel::new(BUDGET);
@@ -2224,10 +2260,10 @@ fn direct_chain(
     let helper = format!(" = i x y h => back i y x {seed} h");
     let mut observe = |back: &str, turn: &str, target: &str| -> Result<(), String> {
         let full = signature(back, turn, body);
-        let real = format!("{full} {goal}");
+        let real = format!("{full}\n{goal}");
         let mut claim = modules.statement(&real, BUDGET)?;
         let before = claim.compile_proof(call)?;
-        let expected = claim.compile_proof(&format!("use = i x y => {target} (first i y x)."))?;
+        let expected = claim.compile_proof(&format!("use = i x y => {target} (first i y x)"))?;
         for proof in [&before, &expected] {
             assert_eq!(claim.replay(proof)?, 1);
         }
@@ -2255,7 +2291,7 @@ fn direct_chain(
     // Each declaration alone is small and well typed. Substitution
     // duplicates the unrestricted argument at every leaf.
     let expansion = format!(" = i x y z h => finish i x y {} h", duplicate("z"));
-    let large = format!("{} {goal}", signature(&expansion, &helper, body));
+    let large = format!("{}\n{goal}", signature(&expansion, &helper, body));
     modules.statement(&large, BUDGET)?;
     writeln!(input.data, "{large}\n").unwrap();
     Ok(())
@@ -2266,11 +2302,11 @@ fn direct_chain(
 fn direct_applications(input: &mut Batch) -> Result<(), String> {
     let modules = Modules::default();
     let header = "%data tree : nat -> type where
-         yes : tree 0. no : tree 0.
-         left : pi (0 i : nat) (1 x y : tree i). tree (add i 1).
-         right : pi (0 i : nat) (1 x y : tree i). tree (add i 1).
-       %end.
-       p : pi (0 i : nat) (0 t : tree i). type.";
+          yes : tree 0
+          no : tree 0
+          left : pi (0 i : nat) (1 x y : tree i). tree (add i 1)
+          right : pi (0 i : nat) (1 x y : tree i). tree (add i 1)\n\
+        p : pi (0 i : nat) (0 t : tree i). type";
     let change = "pi (0 i : nat) (0 x y : tree i).
        p (add i 1) (left i y x) -o p (add i 1) (right i x y)";
     let methods = "<a,<b,<first,second>>>";
@@ -2299,29 +2335,31 @@ fn direct_applications(input: &mut Batch) -> Result<(), String> {
         ),
     ] {
         let prefix = format!(
-            "{header} turn : {change}. other : {change}.
-            a : p 0 yes. b : p 0 no.
-            first : pi (0 i : nat) {fields} p (add i 1) (left i x y).
+            "{header}\n\
+            turn : {change}\n\
+            other : {change}\n\
+            a : p 0 yes\n\
+            b : p 0 no\n\
+            first : pi (0 i : nat) {fields} p (add i 1) (left i x y)\n\
             second : pi (0 i : nat) {fields} p (add i 1) (right i x y)"
         );
-        let call = format!("use = {args} {methods}.");
-        let source = format!("{prefix}. %synth use : {goal}.");
+        let call = format!("use = {args} {methods}");
+        let source = format!("{prefix}\n%synth use : {goal}");
         let mut shadow = modules.statement(&source, BUDGET)?;
         let dag = shadow.compile_proof(&call)?;
         let mut k = Kernel::new(BUDGET);
-        Parser::new(&format!("{prefix}."))?.run(&mut k, false)?;
+        Parser::new(&prefix)?.run(&mut k, false)?;
         let (ty, t) = judgment(&mut k, &dag)?;
         let trace = trace_step(&mut k, t, Stage::Demand)?;
         let method = graph(&mut k, ty, trace.step.method)?;
         assert_eq!(shadow.replay(&method)?, 1);
 
-        let signature = format!("{prefix} = {body}.");
-        let real = format!("{signature} %synth use : {goal}.");
+        let signature = format!("{prefix} = {body}");
+        let real = format!("{signature}\n%synth use : {goal}");
         let mut claim = modules.statement(&real, BUDGET)?;
         let raw = claim.compile_proof(&call)?;
-        let result = claim.compile_proof(&format!("use = {expected}."))?;
-        let wrong =
-            claim.compile_proof(&format!("use = {}.", expected.replace("turn", "other")))?;
+        let result = claim.compile_proof(&format!("use = {expected}"))?;
+        let wrong = claim.compile_proof(&format!("use = {}", expected.replace("turn", "other")))?;
         for proof in [&raw, &result, &wrong] {
             assert_eq!(claim.replay(proof)?, 1);
         }
@@ -2333,13 +2371,13 @@ fn direct_applications(input: &mut Batch) -> Result<(), String> {
         let altered = if rule == "caseDep" {
             // The same natural index by computation, with a different
             // erased operand. The actual substitution retains its syntax.
-            let changed = claim.compile_proof("use = turn 0 yes no (first 0 no yes).")?;
+            let changed = claim.compile_proof("use = turn 0 yes no (first 0 no yes)")?;
             assert_eq!(claim.replay(&changed)?, 1);
             changed
         } else {
             // The recursive calls still refer to the definition. A
             // graph from the opaque header omits its required body edge.
-            let opaque = shadow.compile_proof(&format!("use = {expected}."))?;
+            let opaque = shadow.compile_proof(&format!("use = {expected}"))?;
             assert_eq!(shadow.replay(&opaque)?, 1);
             assert!(claim.replay(&opaque).is_err());
             opaque
@@ -2366,7 +2404,7 @@ fn named_step(
 ) -> Result<(), String> {
     let modules = Modules::default();
     let mode = format!("{rule}\n");
-    let source = format!("{signature} %synth use : {target}.");
+    let source = format!("{signature}\n%synth use : {target}");
     let mut claim = modules.statement(&source, BUDGET)?;
     let dag = claim.compile_proof(term)?;
     assert_eq!(claim.replay(&dag)?, 1);
@@ -2464,12 +2502,15 @@ fn named_step(
 // enclosing case demands that function's result is a constructor visible.
 fn resume_cases(input: &mut Batch) -> Result<(), String> {
     use Alternative::Handler;
-    let signature = "a : type. l : a -o a. r : a -o a.
-       %data box : type where left : a -o box. right : a -o box. %end.
-       %data call : type where
-          invoke : (a -o box) -o a -o call.
-          other : (a -o box) -o a -o call.
-       %end.";
+    let signature = "a : type\n\
+        l : a -o a\n\
+        r : a -o a\n\
+        %data box : type where
+          left : a -o box
+          right : a -o box\n\
+        %data call : type where
+          invoke : (a -o box) -o a -o call
+          other : (a -o box) -o a -o call";
     let inner = |ctor: &str, side: &str| {
         format!(
             "(call_caseDep (q => box) ({ctor} (u => {side} u) x)
@@ -2505,7 +2546,7 @@ fn resume_cases(input: &mut Batch) -> Result<(), String> {
     };
     probe(
         input,
-        &format!("{signature} join : a -o a -o a."),
+        &format!("{signature}\njoin : a -o a -o a"),
         "a -o a -o a",
         &open("x", "w"),
         "x w => l (join x w)",
@@ -2523,7 +2564,7 @@ fn resume_cases(input: &mut Batch) -> Result<(), String> {
     };
     probe(
         input,
-        &format!("{signature} h : (a -o (a & a)) & (a -o (a & a))."),
+        &format!("{signature}\nh : (a -o (a & a)) & (a -o (a & a))"),
         "a -o a",
         &projected("fst"),
         "x => fst (fst h x)",
@@ -2555,10 +2596,17 @@ fn resume_cases(input: &mut Batch) -> Result<(), String> {
         probe(
             input,
             &format!(
-                "a : type. op : nat -o nat. l : {domain}a. r : {domain}a.
-                %data box : type where left : {domain}box. right : {domain}box. %end.
-                blank : box.
-                %data call : type where invoke : ({domain}box) -o {domain}call. skip : call. %end."
+                "a : type\n\
+                op : nat -o nat\n\
+                l : {domain}a\n\
+                r : {domain}a\n\
+                %data box : type where
+                  left : {domain}box
+                  right : {domain}box\n\
+                blank : box\n\
+                %data call : type where
+                  invoke : ({domain}box) -o {domain}call
+                  skip : call"
             ),
             &format!("pi ({param}). a"),
             &call("left"),
@@ -2590,8 +2638,12 @@ fn resume_cases(input: &mut Batch) -> Result<(), String> {
 fn handlers(input: &mut Batch) -> Result<(), String> {
     use Alternative::{Handler, StopEarly};
     use Stage::{Beta, Neutral, Prefix};
-    let simple = "a : type. l : a -o a. r : a -o a.
-        %data box : type where left : a -o box. right : a -o box. %end.";
+    let simple = "a : type\n\
+        l : a -o a\n\
+        r : a -o a\n\
+        %data box : type where
+          left : a -o box
+          right : a -o box";
     let choose = |ctor: &str| format!("x => box_case {{a}} ({ctor} x) <y => l y, z => r z>");
     probe(
         input,
@@ -2613,7 +2665,7 @@ fn handlers(input: &mut Batch) -> Result<(), String> {
     };
     probe(
         input,
-        &format!("{simple} pair : a -o a -o a."),
+        &format!("{simple}\npair : a -o a -o a"),
         "a -o a -o a",
         &capture("left"),
         "x v => pair x v",
@@ -2622,8 +2674,12 @@ fn handlers(input: &mut Batch) -> Result<(), String> {
     )?;
 
     // Erased type arguments also perform an actual LF beta step.
-    let typed = "a : type. l : pi (0 t : type). a. r : pi (0 t : type). a.
-        %data box : type where left : pi (0 t : type). box. right : pi (0 t : type). box. %end.";
+    let typed = "a : type\n\
+        l : pi (0 t : type). a\n\
+        r : pi (0 t : type). a\n\
+        %data box : type where
+          left : pi (0 t : type). box
+          right : pi (0 t : type). box";
     let erased = |ctor: &str| format!("t => box_case {{a}} ({ctor} t) <u => l u, v => r v>");
     probe(
         input,
@@ -2637,12 +2693,12 @@ fn handlers(input: &mut Batch) -> Result<(), String> {
 
     // Two erased type fields alternate with two linear terms. Giving
     // either pair in the opposite order still produces checked evidence.
-    let bundle = "a : type.
-        pack : pi (0 t : type) (1 x : a) (0 u : type). a -o a.
+    let bundle = "a : type\n\
+        pack : pi (0 t : type) (1 x : a) (0 u : type). a -o a\n\
         %data bundle : type where
-           send : pi (0 t : type) (1 x : a) (0 u : type). a -o bundle.
-           stop : bundle. %end.
-        empty : a.";
+          send : pi (0 t : type) (1 x : a) (0 u : type). a -o bundle
+          stop : bundle\n\
+        empty : a";
     let send = |args: &str| {
         format!("t x u y => bundle_case {{a}} (send {args}) <i p j q => pack i p j q, empty>")
     };
@@ -2658,10 +2714,10 @@ fn handlers(input: &mut Batch) -> Result<(), String> {
 
     // The last application belongs to the caller. Returning its final
     // answer would conceal an extra beta beyond the two method fields.
-    let packet = "a : type.
+    let packet = "a : type\n\
         %data packet : type where
-          front : a -o a -o packet. back : a -o a -o packet.
-        %end.";
+          front : a -o a -o packet
+          back : a -o a -o packet";
     let pending = |ctor: &str| {
         format!(
             "x y w => packet_case {{a -o a}} ({ctor} x y)
@@ -2670,7 +2726,7 @@ fn handlers(input: &mut Batch) -> Result<(), String> {
     };
     probe(
         input,
-        &format!("{packet} join : a -o a -o a -o a."),
+        &format!("{packet}\njoin : a -o a -o a -o a"),
         "a -o a -o a -o a",
         &pending("front"),
         "x y w => join x y w",
@@ -2689,8 +2745,12 @@ fn handlers(input: &mut Batch) -> Result<(), String> {
     probe(
         input,
         &format!(
-            "{packet} %data token : type where here : token. there : token. %end.
-            wrap : a -o a -o token. h : a & a."
+            "{packet}\n\
+            %data token : type where
+              here : token
+              there : token\n\
+            wrap : a -o a -o token\n\
+            h : a & a"
         ),
         "a -o a -o a",
         &nested("front"),
@@ -2705,8 +2765,13 @@ fn handlers(input: &mut Batch) -> Result<(), String> {
         |op: &str| format!("x => call_case {{a}} (invoke (u => {op} u) x) <f => f, stop>");
     probe(
         input,
-        "a : type. l : a -o a. r : a -o a. stop : a.
-         %data call : type where invoke : (a -o a) -o a -o call. empty : call. %end.",
+        "a : type\n\
+        l : a -o a\n\
+        r : a -o a\n\
+        stop : a\n\
+        %data call : type where
+          invoke : (a -o a) -o a -o call
+          empty : call",
         "a -o a",
         &partial("l"),
         "x => l x",
@@ -2716,13 +2781,15 @@ fn handlers(input: &mut Batch) -> Result<(), String> {
 
     // Selecting the middle branch needs both projections. Keep all
     // arguments including the erased index and the pending sibling.
-    let parcel = "a : type. l : a -o a -o a -o a. r : a -o a -o a -o a.
-        outer : a -o a. other : a -o a.
+    let parcel = "a : type\n\
+        l : a -o a -o a -o a\n\
+        r : a -o a -o a -o a\n\
+        outer : a -o a\n\
+        other : a -o a\n\
         %data parcel : nat -> type where
-          one : pi (0 i : nat). a -o a -o parcel (add i 2).
-          two : pi (0 i : nat). a -o a -o parcel (add i 2).
-          three : pi (0 i : nat). a -o a -o parcel (add i 2).
-        %end.";
+          one : pi (0 i : nat). a -o a -o parcel (add i 2)
+          two : pi (0 i : nat). a -o a -o parcel (add i 2)
+          three : pi (0 i : nat). a -o a -o parcel (add i 2)";
     let mixed = |ctor: &str, sibling: &str| {
         format!(
             "n x y w => parcel_caseDep (i b => a -o a)
@@ -2748,9 +2815,9 @@ fn handlers(input: &mut Batch) -> Result<(), String> {
     probe(
         input,
         "%data tree : nat -> type where
-          leaf : tree 0. bud : tree 0.
-          fork : pi (0 i : nat) (1 l : tree i) (w r : tree i). tree (add i 1).
-        %end.",
+          leaf : tree 0
+          bud : tree 0
+          fork : pi (0 i : nat) (1 l : tree i) (w r : tree i). tree (add i 1)",
         "tree (add 0 1)",
         "tree_ind (i b => tree i) {add 0 1} (fork 0 leaf bud)
           <bud, <leaf, i l r u v => fork i u v>>",
@@ -2780,7 +2847,7 @@ fn case_steps() -> Result<(), String> {
 
     let mut input = Batch::default();
     // Swapping these two fields preserves typing but changes the result.
-    let one = "%data only : type where two : nat -o nat -o only. %end. h : nat -o nat -o nat.";
+    let one = "%data only : type where\n  two : nat -o nat -o only\nh : nat -o nat -o nat";
     probe(
         &mut input,
         one,
@@ -2790,9 +2857,13 @@ fn case_steps() -> Result<(), String> {
         Stage::Root,
         &[Witness("h 3 4")],
     )?;
-    let choices = "%data marker : type where mark : marker. %end.
-        %data choice : type where red : choice. green : choice. blue : choice. %end.
-        h : nat & (nat & nat).";
+    let choices = "%data marker : type where
+          mark : marker\n\
+        %data choice : type where
+          red : choice
+          green : choice
+          blue : choice\n\
+        h : nat & (nat & nat)";
     for (ctor, result, other) in [
         ("red", "fst h", "fst (snd h)"),
         ("green", "fst (snd h)", "snd (snd h)"),
@@ -2808,8 +2879,9 @@ fn case_steps() -> Result<(), String> {
             &[Witness(other)],
         )?;
     }
-    let pack = "%data pack : type where box : pi (0 a : type). a -o pack. %end.
-        openBox : pi (0 a : type). a -o nat.";
+    let pack = "%data pack : type where
+          box : pi (0 a : type). a -o pack\n\
+        openBox : pi (0 a : type). a -o nat";
     probe(
         &mut input,
         pack,
@@ -2822,9 +2894,12 @@ fn case_steps() -> Result<(), String> {
     // Named values keep this graph in Core. The identity checks at both
     // grades, so even swapping the erased types or changing just one
     // arrow grade gives a well-typed but incorrect immediate reduct.
-    let parcel = "x : nat. y : nat. %data parcel : type where
-        seal : pi (0 r s : type). r -o nat -> nat -o parcel. empty : parcel. %end.
-        h : (pi (0 r s : type). r -o nat -> nat -o nat) & nat.";
+    let parcel = "x : nat\n\
+        y : nat\n\
+        %data parcel : type where
+          seal : pi (0 r s : type). r -o nat -> nat -o parcel
+          empty : parcel\n\
+        h : (pi (0 r s : type). r -o nat -> nat -o nat) & nat";
     probe(
         &mut input,
         parcel,
@@ -2840,8 +2915,8 @@ fn case_steps() -> Result<(), String> {
         ],
     )?;
     let packet = "%data packet : nat -> type where
-      send : pi (0 i : nat). (nat -o nat) -> (nat -o nat) -o packet (add i 1).
-      none : packet 0. %end.";
+          send : pi (0 i : nat). (nat -o nat) -> (nat -o nat) -o packet (add i 1)
+          none : packet 0";
     let subject = "(send 1 (n => n) (m => m))";
     let handler = "<i f g => f (g 4), 0>";
     for index in ["add 1 1", "2", "mul 1 2"] {
@@ -2859,8 +2934,8 @@ fn case_steps() -> Result<(), String> {
     // erased binders, linear fields and arms are pairwise interchangeable
     // by type, so replay alone cannot detect these wrong steps.
     let open = "%data parcel : nat -> type where
-        send : pi (0 i : nat). nat -o nat -o parcel (add i 2).
-        save : pi (0 i : nat). nat -o nat -o parcel (add i 2). %end.";
+          send : pi (0 i : nat). nat -o nat -o parcel (add i 2)
+          save : pi (0 i : nat). nat -o nat -o parcel (add i 2)";
     let handler = "pi (0 i : nat). nat -o nat -o nat";
     probe(
         &mut input,
@@ -2877,7 +2952,7 @@ fn case_steps() -> Result<(), String> {
     )?;
     probe(
         &mut input,
-        &format!("combine : nat -o nat -o nat. {open}"),
+        &format!("combine : nat -o nat -o nat\n{open}"),
         "pi (0 n : nat). nat -o nat -o nat",
         "n x y => parcel_case {nat} {add n 2} (send n x y)
             <i a b => combine a b, i a b => combine b a>",
@@ -2890,7 +2965,8 @@ fn case_steps() -> Result<(), String> {
     probe(
         &mut input,
         "%data parcel : type where
-            seal : pi (0 t : type). t -o t -o parcel. empty : parcel. %end.",
+          seal : pi (0 t : type). t -o t -o parcel
+          empty : parcel",
         "pi (0 a : type) (1 x : a) (0 b : type) (1 y : a).
             ((pi (0 t : type). t -o t -o b) & b) -o b",
         "a x b y h => parcel_case {b} (seal a x y) h",
@@ -2903,8 +2979,8 @@ fn case_steps() -> Result<(), String> {
     probe(
         &mut input,
         "%data parcel : nat -> type where
-            send : pi (0 q : nat -> type) (0 i : nat). q i -o q i -o parcel (add i 2).
-            stop : parcel 0. %end.",
+          send : pi (0 q : nat -> type) (0 i : nat). q i -o q i -o parcel (add i 2)
+          stop : parcel 0",
         "pi (0 p : nat -> type) (0 n : nat). p n -o p n -o
             ((pi (0 q : nat -> type) (0 i : nat). q i -o q i -o p n) & p n) -o p n",
         "p n x y h => parcel_case {p n} {add n (add 1 1)} (send (j => p j) n x y) h",
@@ -2918,10 +2994,11 @@ fn case_steps() -> Result<(), String> {
     let field = "(point_caseDep (i j ignore => p j) {n} {n} x y)";
     probe(
         &mut input,
-        "%data point : nat -> nat -> type where origin : point 0 0. %end.
-         %data parcel : type where
-            send : pi (0 q : nat -> type) (0 i : nat). q i -o parcel.
-            stop : parcel. %end.",
+        "%data point : nat -> nat -> type where
+          origin : point 0 0\n\
+        %data parcel : type where
+          send : pi (0 q : nat -> type) (0 i : nat). q i -o parcel
+          stop : parcel",
         "pi (0 p : nat -> type) (0 n : nat). point n n -o p 0 -o
             ((pi (0 q : nat -> type) (0 i : nat). q i -o p n) & p n) -o p n",
         &format!("p n x y h => parcel_case {{p n}} (send (j => p j) n {field}) h"),
@@ -2933,10 +3010,10 @@ fn case_steps() -> Result<(), String> {
     )?;
     // The outer projection remains neutral. The head evaluator returns
     // its input, although it selected a method underneath the application.
-    let token = "%data token : type where here : token. there : token. %end.";
+    let token = "%data token : type where\n  here : token\n  there : token";
     probe(
         &mut input,
-        &format!("{token} h : (nat -o (nat & nat)) & (nat -o (nat & nat))."),
+        &format!("{token}\nh : (nat -o (nat & nat)) & (nat -o (nat & nat))"),
         "nat -o nat",
         "x => fst (token_case {nat -o (nat & nat)} here h x)",
         "x => fst (fst h x)",
@@ -2947,7 +3024,7 @@ fn case_steps() -> Result<(), String> {
     // same type, so a swap passes typing but changes the retained frame.
     probe(
         &mut input,
-        &format!("{token} a : type. h : (a -o (a + a)) & (a -o (a + a)). f : a -o a. g : a -o a."),
+        &format!("{token}\na : type\nh : (a -o (a + a)) & (a -o (a + a))\nf : a -o a\ng : a -o a"),
         "a -o a",
         "x => cases (token_case {a -o (a + a)} there h x) f g",
         "x => cases (snd h x) f g",
@@ -2961,7 +3038,7 @@ fn case_steps() -> Result<(), String> {
     let shared = format!("(token_case {{{pair}}} here h)");
     probe(
         &mut input,
-        &format!("{token} a : type. h : ({pair}) & ({pair})."),
+        &format!("{token}\na : type\nh : ({pair}) & ({pair})"),
         "a -o a",
         &format!("x => fst {shared} (snd {shared}) x"),
         &format!("x => fst (fst h) (snd {shared}) x"),
@@ -2977,8 +3054,9 @@ fn case_steps() -> Result<(), String> {
     probe(
         &mut input,
         "%data packet : nat -> type where
-            send : pi (0 i : nat). packet (add i 1).
-            alt : pi (0 i : nat). packet (add i 1). %end. p : nat -> type.",
+          send : pi (0 i : nat). packet (add i 1)
+          alt : pi (0 i : nat). packet (add i 1)\n\
+        p : nat -> type",
         &format!("pi (0 n : nat). p n -o (({arm}) & ({arm})) -o p n"),
         "n x h => snd (packet_case {p n -o (p n & p n)} {add n 1} (send n) h x)",
         "n x h => snd (fst h n x)",
@@ -2988,12 +3066,12 @@ fn case_steps() -> Result<(), String> {
     // Both open indices convert by folding their closed subexpressions.
     // The selected arm must receive the original indices, the erased
     // type and both linear fields in order. All alternatives replay.
-    let indexed = "p : nat -> nat -> type.
-        %data marker : type where mark : marker. %end.
+    let indexed = "p : nat -> nat -> type\n\
+        %data marker : type where
+          mark : marker\n\
         %data parcel : nat -> nat -> type where
-            send : pi (0 i j : nat) (0 t : type). t -o t -o parcel (add i 2) (mul j 3).
-            save : pi (0 i j : nat) (0 t : type). t -o t -o parcel (add i 2) (mul j 3).
-        %end.";
+          send : pi (0 i j : nat) (0 t : type). t -o t -o parcel (add i 2) (mul j 3)
+          save : pi (0 i j : nat) (0 t : type). t -o t -o parcel (add i 2) (mul j 3)";
     let arm = "pi (0 i j : nat) (0 t : type). t -o t -o p (add i 2) (mul j 3)";
     probe(
         &mut input,
@@ -3016,7 +3094,7 @@ fn case_steps() -> Result<(), String> {
     probe(
         &mut input,
         "%data tagged : nat -> type where
-            tag : pi (0 i : nat) (0 p : nat -> nat -> type). p i i -o tagged i. %end.",
+          tag : pi (0 i : nat) (0 p : nat -> nat -> type). p i i -o tagged i",
         "pi (0 q : nat -> nat -> type) (0 n : nat). q n n -o
             (pi (0 i : nat) (0 p : nat -> nat -> type). p i i -o (q i n & q i n)) -o q n n",
         "q n x h => fst (tagged_caseDep (i b => q i n & q i n) {n} (tag n (u v => q u v) x) h)",
@@ -3028,7 +3106,7 @@ fn case_steps() -> Result<(), String> {
     // inline handler has lost its annotation at the observed step.
     probe(
         &mut input,
-        "%data token : type where put : nat -o token. stop : token. %end.",
+        "%data token : type where\n  put : nat -o token\n  stop : token",
         "nat -o nat",
         "x => token_caseDep (ignored => nat) (put x) <u => u, 0>",
         "x => x",
@@ -3039,10 +3117,10 @@ fn case_steps() -> Result<(), String> {
     // Nonrecursive induction still requires a reusable algebra. Both
     // projections check, but only the selected branch is the contraction.
     let choose = "h => token_ind (b => nat) here h";
-    let linear = format!("{token} %synth use : (nat & nat) -o nat.");
+    let linear = format!("{token}\n%synth use : (nat & nat) -o nat");
     assert!(Modules::default()
         .statement(&linear, BUDGET)?
-        .compile_proof(&format!("use = {choose}."))
+        .compile_proof(&format!("use = {choose}"))
         .is_err());
     probe(
         &mut input,
@@ -3058,10 +3136,9 @@ fn case_steps() -> Result<(), String> {
     // The second is reusable. Their hypotheses follow *all* fields,
     // each at its own instantiated pair of indices.
     let tree = "%data tree : nat -> nat -> type where
-        leaf : tree 0 1.
-        fork : pi (0 i j : nat) (1 l : tree (add i 2) j)
-                   (0 k : nat) (w r : tree i (mul k j)). tree k (add i j).
-        %end.";
+          leaf : tree 0 1
+          fork : pi (0 i j : nat) (1 l : tree (add i 2) j)
+            (0 k : nat) (w r : tree i (mul k j)). tree k (add i j)";
     let fold = "tree_ind (i j t => tree i j)";
     let algebra = "<leaf, i j l k r u v => fork i j u k v>";
     let rhs = |index: &str| {
@@ -3092,7 +3169,7 @@ fn case_steps() -> Result<(), String> {
     ] {
         probe(
             &mut input,
-            &format!("{token} g : nat & nat."),
+            &format!("{token}\ng : nat & nat"),
             "(token & token) -o nat",
             &format!("h => {outer} ({inner} here h) g"),
             &format!("h => {outer} (fst h) g"),
@@ -3113,9 +3190,11 @@ fn case_steps() -> Result<(), String> {
     probe(
         &mut input,
         &format!(
-            "{token}
-            %data parcel : nat -> type where send : pi (0 i : nat). parcel i. %end.
-            ack : pi (0 i : nat). token. g : nat & nat."
+            "{token}\n\
+            %data parcel : nat -> type where
+              send : pi (0 i : nat). parcel i\n\
+            ack : pi (0 i : nat). token\n\
+            g : nat & nat"
         ),
         "pi (0 n : nat). (parcel (add n 2) & parcel (add n 2)) -o nat",
         &outer(index, "token_case {parcel (add n 2)} here h"),
@@ -3128,7 +3207,7 @@ fn case_steps() -> Result<(), String> {
     let shared = "(stamp_ind (b => stamp) press ink)";
     probe(
         &mut input,
-        "%data stamp : type where press : stamp. %end. ink : stamp.",
+        "%data stamp : type where\n  press : stamp\nink : stamp",
         "stamp",
         &format!("stamp_case {{stamp}} {shared} {shared}"),
         &format!("stamp_case {{stamp}} ink {shared}"),
@@ -3139,7 +3218,7 @@ fn case_steps() -> Result<(), String> {
     // constructors and both handler projections have the same type.
     probe(
         &mut input,
-        &format!("{token} a : type. h : a & a."),
+        &format!("{token}\na : type\nh : a & a"),
         "a",
         "token_case {a} (fst (snd <here, <there, here>>)) h",
         "snd h",
@@ -3152,7 +3231,7 @@ fn case_steps() -> Result<(), String> {
     // The selected method stays under the caller's subject frame.
     probe(
         &mut input,
-        &format!("{token} g : nat & nat."),
+        &format!("{token}\ng : nat & nat"),
         "(token & token) -o nat",
         "h => token_caseDep (b => nat) (token_case {token} (snd <there, here>) h) g",
         "h => token_caseDep (b => nat) (fst h) g",
@@ -3169,7 +3248,7 @@ fn case_steps() -> Result<(), String> {
         |value: &str| format!("n x y => parcel_ind (i b => nat) {{add n (add 1 1)}} ({value}) h");
     probe(
         &mut input,
-        &format!("{open} h : ({arm}) & ({arm})."),
+        &format!("{open}\nh : ({arm}) & ({arm})"),
         "pi (0 n : nat). nat -o nat -o nat",
         &select("snd <send n x y, save n y x>"),
         "n x y => snd h n y x",
@@ -3184,7 +3263,7 @@ fn case_steps() -> Result<(), String> {
     let both = "(fst <press, ink>)";
     probe(
         &mut input,
-        "%data stamp : type where press : stamp. %end. ink : stamp.",
+        "%data stamp : type where\n  press : stamp\nink : stamp",
         "stamp",
         &format!("stamp_case {{stamp}} {both} {both}"),
         both,

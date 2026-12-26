@@ -217,7 +217,7 @@ mod tests {
     fn certificate_requires_contiguous_edges_and_the_offset_read() {
         let mut k = Kernel::new(100_000);
         let mut parser =
-            discovery::parser("%rule loop : U=U+K -> cycle U K. %query cycle _ _.").unwrap();
+            discovery::parser("%rule loop : U=U+K -> cycle U K\n%query cycle _ _").unwrap();
         parser.run(&mut k, false).unwrap();
         let graph = Graph::lower(&parser.program, &parser.program.queries[0], 1000).unwrap();
         let p = &mut k.pool().clone();

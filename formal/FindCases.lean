@@ -40,4 +40,4 @@ def main : IO Unit := do
               unless verify [] (.neg (.pi q body)) (.counter q (.lit n) .decide) do
                 throw (IO.userError "unverified counterexample")
               pure (toString n)
-          IO.println s!"{answer}\t%find answer through {bound} : not (pi ({grade} n : nat). {render body})."
+          IO.println s!"{answer}\t%find answer through {bound} : not (pi ({grade} n : nat). {render body})"

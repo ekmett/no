@@ -1,34 +1,34 @@
-%import Modal.
-%open Modal.
-%use foundation.
+%import Modal
+%open Modal
+%use foundation
 
-twice : bang nat -o nat = u => useUr nat nat u (x => add x x).
-%norm twice (ur 21) : nat.
-%norm unpack (dupUr nat (ur 21)) (x y => add (extractUr nat x) (extractUr nat y)) : nat.
-%norm parR (not nat) nat (compose nat nat nat (identity nat) (identity nat)) 42 : nat.
-%norm parL nat (not nat) (swapPar (not nat) nat nat (not nat) (identity nat)) 42 : nat.
+twice : bang nat -o nat = u => useUr nat nat u (x => add x x)
+%norm twice (ur 21) : nat
+%norm unpack (dupUr nat (ur 21)) (x y => add (extractUr nat x) (extractUr nat y)) : nat
+%norm parR (not nat) nat (compose nat nat nat (identity nat) (identity nat)) 42 : nat
+%norm parL nat (not nat) (swapPar (not nat) nat nat (not nat) (identity nat)) 42 : nat
 
-%check contradict : {0 a r : type} -> a -o not a -o r.
-%check returnWhyNot : {0 a : type} -> a -o whyNot a.
-%check absurd : {0 r : type} -> void -o r.
-%check (x => absurd x) : void -> nat.
-%check (a r x n => contradict x n) : pi (0 a r : type). a -o not a -o r.
+%check contradict : {0 a r : type} -> a -o not a -o r
+%check returnWhyNot : {0 a : type} -> a -o whyNot a
+%check absurd : {0 r : type} -> void -o r
+%check (x => absurd x) : void -> nat
+%check (a r x n => contradict x n) : pi (0 a r : type). a -o not a -o r
 
 # The two polarities of bang and whyNot.
-%check urProp nat : propBy (bang nat) (whyNot (not nat)).
-%check whyNotProp (not nat) : propBy (whyNot nat) (bang (not nat)).
+%check urProp nat : propBy (bang nat) (whyNot (not nat))
+%check whyNotProp (not nat) : propBy (whyNot nat) (bang (not nat))
 
 # Check the equations with neutral inputs, without postulating a contradiction.
 beta : pi (0 a r : type) (0 q : whyNot a) (0 n : not a).
   eq r (whyNotProp (not a) r q (ur n)) (because a r q n) =
-  a r q n => refl r (q r n).
+  a r q n => refl r (q r n)
 joined : pi (0 a r : type) (0 q : whyNot a) (0 n : not a).
   eq r (joinWhyNot (not a)
     (returnWhyNotBy (whyNot a) (bang (not a)) (whyNotProp (not a)) q) r n) (q r n) =
-  a r q n => refl r (q r n).
+  a r q n => refl r (q r n)
 contracted : pi (0 a r : type) (0 p : parBy (whyNot a) (bang (not a)) (whyNot a) (bang (not a)))
   (0 n : not a). eq r (contractWhyNot (not a) p r n) (snd p (ur n) r n) =
-  a r p n => refl r (snd p (ur n) r n).
+  a r p n => refl r (snd p (ur n) r n)
 
 # tensorProp chooses the left branch and contractWhyNot uses the right.
 # A proof that the two cuts agree on the diagonal suffices.
@@ -36,55 +36,55 @@ dualDup : pi (0 a r : type) (0 p : parBy (whyNotBy a) (bang a) (whyNotBy a) (ban
   (0 x : a). eq r (fst p (ur x) r x) (snd p (ur x) r x) -o
   eq r (tensorProp (bang a) (whyNotBy a) (bang a) (whyNotBy a) (urProp a)
     r (dupUr a (ur x)) p) (urProp a r (ur x) (contractWhyNot a p)) =
-  a r p x agree => agree.
+  a r p x agree => agree
 
 # Swapping an offer. The backward map of the proof and the
 # contrapositive of the forward map have different domains.
-swap : (nat & ()) -o (() & nat) = p => <snd p, fst p>.
-unswap : (() & nat) -o (nat & ()) = p => <snd p, fst p>.
-%contra swap_refute = swap.
-%contra unswap_refute = unswap.
+swap : (nat & ()) -o (() & nat) = p => <snd p, fst p>
+unswap : (() & nat) -o (nat & ()) = p => <snd p, fst p>
+%contra swap_refute = swap
+%contra unswap_refute = unswap
 exchange : iso (nat & ()) (() & nat) =
-  <<unswap_refute, unswap>, <swap_refute, swap>>.
-%norm snd (exchange <41, unit>) : nat.
-%norm fst (inv exchange <unit, 43>) : nat.
+  <<unswap_refute, unswap>, <swap_refute, swap>>
+%norm snd (exchange <41, unit>) : nat
+%norm fst (inv exchange <unit, 43>) : nat
 
-%norm identity nat 40 : nat.
-round_trip = iso_compose (nat & ()) (() & nat) (nat & ()) (inv exchange) exchange.
-%norm fst (round_trip <44, unit>) : nat.
+%norm identity nat 40 : nat
+round_trip = iso_compose (nat & ()) (() & nat) (nat & ()) (inv exchange) exchange
+%norm fst (round_trip <44, unit>) : nat
 
 # Observe both alternatives on arbitrary inputs.
 round_fst : pi (0 p : nat & ()). eq nat (fst (round_trip p)) (fst p) =
-  p => refl nat (fst p).
+  p => refl nat (fst p)
 round_snd : pi (0 p : nat & ()). eq () (snd (round_trip p)) (snd p) =
-  p => refl () (snd p).
-%norm (f x => f x) : lol nat nat -o nat -o nat.
-%norm (i x => i x) : iso nat nat -o nat -o nat.
-%norm (i x => inv i x) : iso nat nat -o nat -o nat.
+  p => refl () (snd p)
+%norm (f x => f x) : lol nat nat -o nat -o nat
+%norm (i x => i x) : iso nat nat -o nat -o nat
+%norm (i x => inv i x) : iso nat nat -o nat -o nat
 
-%check (i n => contra (snd i) n) : iso nat () -o not () -o not nat.
-%check (i n => contra (fst i) n) : iso nat () -o not nat -o not ().
+%check (i n => contra (snd i) n) : iso nat () -o not () -o not nat
+%check (i n => contra (fst i) n) : iso nat () -o not nat -o not ()
 
 # The chosen apartness survives challenge and collapse on both constructors.
 apart_l : pi (0 a b : type) (0 na : not a) (0 y : b).
   eq (apart b a) (collapse a b (challenge a b (inl (counter na y)))) (inl (counter na y)) =
-  a b na y => refl (apart b a) (inl (counter na y)).
+  a b na y => refl (apart b a) (inl (counter na y))
 apart_r : pi (0 a b : type) (0 x : a) (0 nb : not b).
   eq (apart b a) (collapse a b (challenge a b (inr (counter x nb)))) (inr (counter x nb)) =
-  a b x nb => refl (apart b a) (inr (counter x nb)).
+  a b x nb => refl (apart b a) (inr (counter x nb))
 
 # One name at three different expected types.
-%check inv : iso (iso nat ()) (iso () nat).
-%check inv : lol (iso nat ()) (iso () nat).
-%check inv : iso nat () -o iso () nat.
-%check contra : lol nat () -o lol (not ()) (not nat).
-%check contra : lol (lol nat ()) (lol (not ()) (not nat)).
-%check (i => i) : iso nat nat -o lol nat nat.
-%check (i => i) : iso nat nat -o (nat -o nat).
-%check (f => f) : lol nat nat -o (nat -o nat).
-take_arrow : (iso nat nat -o iso nat nat) -o iso nat nat = f => f (iso_id nat).
-take_lol : lol (iso nat nat) (iso nat nat) -o iso nat nat = f => f (iso_id nat).
-take_iso : iso (iso nat nat) (iso nat nat) -o iso nat nat = f => inv f (iso_id nat).
-%norm take_arrow inv 51 : nat.
-%norm take_lol inv 52 : nat.
-%norm take_iso inv 53 : nat.
+%check inv : iso (iso nat ()) (iso () nat)
+%check inv : lol (iso nat ()) (iso () nat)
+%check inv : iso nat () -o iso () nat
+%check contra : lol nat () -o lol (not ()) (not nat)
+%check contra : lol (lol nat ()) (lol (not ()) (not nat))
+%check (i => i) : iso nat nat -o lol nat nat
+%check (i => i) : iso nat nat -o (nat -o nat)
+%check (f => f) : lol nat nat -o (nat -o nat)
+take_arrow : (iso nat nat -o iso nat nat) -o iso nat nat = f => f (iso_id nat)
+take_lol : lol (iso nat nat) (iso nat nat) -o iso nat nat = f => f (iso_id nat)
+take_iso : iso (iso nat nat) (iso nat nat) -o iso nat nat = f => inv f (iso_id nat)
+%norm take_arrow inv 51 : nat
+%norm take_lol inv 52 : nat
+%norm take_iso inv 53 : nat

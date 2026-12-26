@@ -216,7 +216,7 @@ theorem support_wider {d e : Problem} {w v source p r}
 #guard Id.run do
   let some d := problem "8" (
     "p : nat -> nat -> type = x h => lt x 4 & lt h 3 & lt h x & " ++
-    "not (ne (sub (mul (sub 2 h) 64) (mul (sub 2 h) 64)) 0). %query p _ _.")
+    "not (ne (sub (mul (sub 2 h) 64) (mul (sub 2 h) 64)) 0)\n%query p _ _")
     | return false
   let some exact := visible d.query [true,false] | return false
   let some first := exact.witness [2] | return false
@@ -233,8 +233,8 @@ theorem support_wider {d e : Problem} {w v source p r}
 -- The width-filtered support retains the same displayed square. Its
 -- chosen input changes because 126 - (-2) reaches 128 before cancellation.
 #guard Id.run do
-  let source := "p : int -> int -> type = x y => not (ne x 4) & not (ne y 0). " ++
-    "%query p (int_mul X X) (sub (sub 126 X) (sub 126 X))."
+  let source := "p : int -> int -> type = x y => not (ne x 4) & not (ne y 0)\n" ++
+    "%query p (int_mul X X) (sub (sub 126 X) (sub 126 X))"
   let some d := problem "8" source | return false
   let some e := problem "16" source | return false
   let some narrow := support d.call (within d) | return false

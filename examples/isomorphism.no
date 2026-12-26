@@ -1,73 +1,73 @@
-%import Modal.
-%open Modal.
-%use foundation.
+%import Modal
+%open Modal
+%use foundation
 
 # Pointwise uniqueness at void. Each live input is spent exactly once.
 void_unique : pi (1 u v : void). eq void u v =
-  u v => u (void -o eq void u v) v.
+  u v => u (void -o eq void u v) v
 
 # Any lol satisfies the internal Chu equation by void elimination.
 # The two uses of f, x and n inside the result type are erased.
 chu : pi (0 a b : type) (1 f : lol a b) (1 x : a) (1 n : not b).
   eq void (cut (f x) n) (cut x (contra f n)) =
-  a b f x n => absurd (cut (f x) n).
+  a b f x n => absurd (cut (f x) n)
 
 # A par offer is a lol whose input is already negative.
 par_chu : pi (0 a b : type) (1 p : par a b) (1 na : not a) (1 nb : not b).
     eq void (cut (fst p nb) na) (cut (snd p na) nb) =
-  a b p na nb => absurd (cut (fst p nb) na).
-par_as_lol : par A B -o lol (not A) B = p => p.
-lol_as_par : lol (not A) B -o par A B = f => f.
+  a b p na nb => absurd (cut (fst p nb) na)
+par_as_lol : par A B -o lol (not A) B = p => p
+lol_as_par : lol (not A) B -o par A B = f => f
 
 # The stronger computational check orients the second cut with
 # the argument first, as in chu. Here not a reduces to nat & ().
-select : not (not (nat & ())) -o nat = x => fst x.
-%contra reject = select.
-offer : par (not (nat & ())) nat = <reject, select>.
-%norm snd offer <48, unit> : nat.
-%check (n => fst offer n) : not nat -o not (nat & ()).
+select : not (not (nat & ())) -o nat = x => fst x
+%contra reject = select
+offer : par (not (nat & ())) nat = <reject, select>
+%norm snd offer <48, unit> : nat
+%check (n => fst offer n) : not nat -o not (nat & ())
 
 # Exchanging the two views twice preserves each projection on a
 # neutral offer. These proofs use no extensionality assumption.
 swap_laws : pi (0 a b : type) (0 p : par a b).
     eq (not b -o a) (fst (swap_par (swap_par p))) (fst p) &
     eq (not a -o b) (snd (swap_par (swap_par p))) (snd p) =
-  a b p => <refl (not b -o a) (fst p), refl (not a -o b) (snd p)>.
+  a b p => <refl (not b -o a) (fst p), refl (not a -o b) (snd p)>
 
 # Compare the transposed map with the original at every input.
-%contra select_again = reject.
+%contra select_again = reject
 transpose_twice : pi (0 x : nat & ()).
     eq nat (select_again x) (select x) =
-  x => refl nat (fst x).
+  x => refl nat (fst x)
 
 # At each endpoint require the composite to act as the identity on
 # proofs and on refutations. An index can occur repeatedly in a type.
 round : pi (0 a b : type) (0 i : iso a b). type =
   a b i =>
     (pi (0 x : a). eq a (inv i (i x)) x) &
-    (pi (0 n : not a). eq (not a) (contra (snd i) (contra (fst i) n)) n).
+    (pi (0 n : not a). eq (not a) (contra (snd i) (contra (fst i) n)) n)
 
 is_iso : pi (0 a b : type) (0 i : iso a b). type =
-  a b i => round a b i & round b a (inv i).
+  a b i => round a b i & round b a (inv i)
 checked_iso : type -> type -> type =
-  a b => refine (iso a b) (i => is_iso a b i).
+  a b => refine (iso a b) (i => is_iso a b i)
 certify : pi (0 a b : type) (1 i : iso a b) (0 laws : is_iso a b i).
   checked_iso a b =
-  a b i laws => pack (iso a b) (i => is_iso a b i) i laws.
+  a b i laws => pack (iso a b) (i => is_iso a b i) i laws
 forget : pi (0 a b : type). checked_iso a b -o iso a b =
-  a b => value (iso a b) (i => is_iso a b i).
+  a b => value (iso a b) (i => is_iso a b i)
 
 id_laws : pi (0 a : type). is_iso a a (iso_id a) =
   a => <<x => refl a x, n => refl (not a) n>,
-        <y => refl a y, m => refl (not a) m>>.
+        <y => refl a y, m => refl (not a) m>>
 checked_id : pi (0 a : type). checked_iso a a =
-  a => certify a a (iso_id a) (id_laws a).
-%norm forget nat nat (checked_id nat) 42 : nat.
+  a => certify a a (iso_id a) (id_laws a)
+%norm forget nat nat (checked_id nat) 42 : nat
 
 # The remaining constructions only transport existing proofs.
 inv_laws : pi (0 a b : type) (0 i : iso a b).
   is_iso a b i -o is_iso b a (inv i) =
-  a b i laws => <snd laws, fst laws>.
+  a b i laws => <snd laws, fst laws>
 
 round_compose : pi (0 a b c : type) (0 f : iso a b) (0 g : iso b c).
     round a b f -o round b c g -o round a c (iso_compose a b c g f) =
@@ -81,85 +81,85 @@ round_compose : pi (0 a b c : type) (0 f : iso a b) (0 g : iso b c).
        (cong (not b) (not a) (fst (snd f))
          (contra (snd g) (contra (fst g) (contra (fst f) n)))
          (contra (fst f) n) (snd lg (contra (fst f) n)))
-       (snd lf n)>.
+       (snd lf n)>
 
 compose_laws : pi (0 a b c : type) (0 f : iso a b) (0 g : iso b c).
     is_iso a b f -o is_iso b c g -o is_iso a c (iso_compose a b c g f) =
   a b c f g lf lg =>
     <round_compose a b c f g (fst lf) (fst lg),
-     round_compose c b a (inv g) (inv f) (snd lg) (snd lf)>.
+     round_compose c b a (inv g) (inv f) (snd lg) (snd lf)>
 
 checked_inv : pi (0 a b : type). checked_iso a b -o checked_iso b a =
-  a b p => p (checked_iso b a) (i laws => certify b a (inv i) (inv_laws a b i laws)).
+  a b p => p (checked_iso b a) (i laws => certify b a (inv i) (inv_laws a b i laws))
 checked_compose : pi (0 a b c : type).
     checked_iso b c -o checked_iso a b -o checked_iso a c =
   a b c q p => p (checked_iso a c) (f lf =>
     q (checked_iso a c) (g lg =>
-      certify a c (iso_compose a b c g f) (compose_laws a b c f g lf lg))).
+      certify a c (iso_compose a b c g f) (compose_laws a b c f g lf lg)))
 
 %norm forget nat nat
-  (checked_compose nat nat nat (checked_inv nat nat (checked_id nat)) (checked_id nat)) 45 : nat.
+  (checked_compose nat nat nat (checked_inv nat nat (checked_id nat)) (checked_id nat)) 45 : nat
 
 # Both maps have checked structural contrapositives. The second
 # observation of the input is lost on a round trip.
-pair = nat & nat.
-lose : pair -o pair = p => <fst p, fst p>.
-%contra lose_refute = lose.
-lossy : iso pair pair = <identity pair, <lose_refute, lose>>.
-%norm snd (inv lossy (lossy <1, 2>)) : nat.
+pair = nat & nat
+lose : pair -o pair = p => <fst p, fst p>
+%contra lose_refute = lose
+lossy : iso pair pair = <identity pair, <lose_refute, lose>>
+%norm snd (inv lossy (lossy <1, 2>)) : nat
 
 # A separating predicate witnesses the failed equality. It holds
 # after the round trip and fails before it.
 lossy_fails : not (is_iso pair pair lossy) =
-  inl (inl (counter <1, 2> (counter (p => lt (snd p) 2) (counter decide decide)))).
+  inl (inl (counter <1, 2> (counter (p => lt (snd p) 2) (counter decide decide))))
 
 # Ordinary evidence round trips can both hold while refutations
 # lose information. Double negation makes the latter pairs again.
 one_sided : iso (not pair) (not pair) =
-  <identity (not pair), <lose, n => n>>.
+  <identity (not pair), <lose, n => n>>
 positive : pi (0 n : not pair).
   eq (not pair) (inv one_sided (one_sided n)) n &
   eq (not pair) (one_sided (inv one_sided n)) n =
-  n => <refl (not pair) n, refl (not pair) n>.
+  n => <refl (not pair) n, refl (not pair) n>
 negative_fails : not (is_iso (not pair) (not pair) one_sided) =
-  inl (inr (counter <1, 2> (counter (p => lt (snd p) 2) (counter decide decide)))).
+  inl (inr (counter <1, 2> (counter (p => lt (snd p) 2) (counter decide decide))))
 
 # Each branch gets the same one-use resource, with the caller
 # selecting only one observation.
 directions : iso A B -o (A -o B) & (B -o A) =
-  i => <x => i x, y => inv i y>.
+  i => <x => i x, y => inv i y>
 
 # To execute both legs in sequence one can either open a reusable
 # offer or spend two maps provided together.
 run_reusable : pi (0 a b : type). bang (iso a b) -o a -o a =
-  a b box x => useUr (iso a b) a box (i => inv i (i x)).
+  a b box x => useUr (iso a b) a box (i => inv i (i x))
 run_both : pi (0 a b : type). tensor (lol a b) (lol b a) -o a -o a =
-  a b maps x => unpack maps (f g => g (f x)).
+  a b maps x => unpack maps (f g => g (f x))
 supply : lol A B -o lol B A -o tensor (lol A B) (lol B A) =
-  f g => counter f g.
-%norm run_reusable nat nat (ur (iso_id nat)) 46 : nat.
-%norm run_both nat nat (supply (identity nat) (identity nat)) 47 : nat.
+  f g => counter f g
+%norm run_reusable nat nat (ur (iso_id nat)) 46 : nat
+%norm run_both nat nat (supply (identity nat) (identity nat)) 47 : nat
 # The input i itself is linear. Only the payload (i x) spends it.
 # The result records what applying the inverse to that payload would mean.
 remember : pi (1 i : iso nat nat) (1 x : nat).
     refine nat (y => eq nat (inv i (i x)) (inv i y)) =
   i x => pack nat (y => eq nat (inv i (i x)) (inv i y)) (i x)
-    (refl nat (inv i (i x))).
+    (refl nat (inv i (i x)))
 
 # First projection has a structural transpose but no reusable
 # left-inverse law. A left inverse would map 1 to both <1,1> and <1,2>.
-project : pair -o nat = p => fst p.
-%contra project_dual = project.
-%contra project_again = project_dual.
-project_offer : par (not pair) nat = <project_dual, project>.
+project : pair -o nat = p => fst p
+%contra project_dual = project
+%contra project_again = project_dual
+project_offer : par (not pair) nat = <project_dual, project>
 project_twice : pi (0 p : pair). eq nat (project_again p) (project p) =
-  p => refl nat (fst p).
+  p => refl nat (fst p)
 left_law : pi (0 g : nat -o pair). type =
-  g => pi (0 p : pair). eq pair (g (project p)) p.
+  g => pi (0 p : pair). eq pair (g (project p)) p
 impossible : eq pair <1,1> <1,2> -o void =
-  e => cut (e (p => lt (snd p) 2) decide) decide.
+  e => cut (e (p => lt (snd p) 2) decide) decide
 no_inverse : pi (0 g : nat -o pair). left_law g -> void =
   g law => impossible
     (trans pair <1,1> (g 1) <1,2>
       (sym pair (g 1) <1,1> (law <1,1>))
-      (law <1,2>)).
+      (law <1,2>))

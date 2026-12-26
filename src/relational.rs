@@ -1045,7 +1045,7 @@ pub fn answer(
                             )?;
                             return Ok(same.then(|| format!("{claim}\n")));
                         }
-                        let text = format!("%check {} : {}.\n", proposal.text, claim);
+                        let text = format!("%check {} : {}\n", proposal.text, claim);
                         let same = crate::lf_parse::read_answer(k, q, &text, |k, goal| {
                             k.equal(original, goal)
                         })?;
@@ -1098,10 +1098,13 @@ pub fn answer(
 fn nested_clash_pays_for_each_inspected_application() -> Result<(), String> {
     let mut k = Kernel::new(10_000);
     let mut parser = crate::discovery::parser(
-        "t : type. x : t. p : t -> type.
-         f : t -> t -> t -> t -> t -> t -> t -> t -> t.
-         g : t -> t -> t -> t -> t -> t -> t -> t -> t.
-         left : p (f x x x x x x x x). right : p (g x x x x x x x x).",
+        "t : type\n\
+        x : t\n\
+        p : t -> type\n\
+        f : t -> t -> t -> t -> t -> t -> t -> t -> t\n\
+        g : t -> t -> t -> t -> t -> t -> t -> t -> t\n\
+        left : p (f x x x x x x x x)\n\
+        right : p (g x x x x x x x x)",
     )?;
     parser.run(&mut k, false)?;
     let a = k.constant_type(k.lookup("left")?);
@@ -1120,10 +1123,13 @@ fn nested_clash_pays_for_each_inspected_application() -> Result<(), String> {
 fn projected_coverage_tracks_owners_across_buckets_and_retries() -> Result<(), String> {
     let mut k = Kernel::new(100_000);
     let mut parser = crate::discovery::parser(
-        "p : nat -> type. q : nat -> type.
-         early : (nat -o nat) -> p 0. ok : p 1.
-         unrelated : (nat -o nat) -> q 0. late : (nat -o nat) -> p 2.
-         %query all p 1.",
+        "p : nat -> type\n\
+        q : nat -> type\n\
+        early : (nat -o nat) -> p 0\n\
+        ok : p 1\n\
+        unrelated : (nat -o nat) -> q 0\n\
+        late : (nat -o nat) -> p 2\n\
+        %query all p 1",
     )?;
     parser.run(&mut k, false)?;
     let mut program = parser.into_program().0;
@@ -1186,13 +1192,16 @@ fn projected_coverage_tracks_owners_across_buckets_and_retries() -> Result<(), S
 
 #[test]
 fn uncovered_result_alias_only_blocks_complete_coverage() -> Result<(), String> {
-    let direct = "opaque : (nat -o nat) -> p 0.";
-    let alias = "alias : (nat -o nat) -> hidden 0.";
+    let direct = "opaque : (nat -o nat) -> p 0";
+    let alias = "alias : (nat -o nat) -> hidden 0";
     for (first, last) in [(direct, alias), (alias, direct)] {
         let mut k = Kernel::new(100_000);
         let mut parser = crate::discovery::parser(&format!(
-            "p : nat -> type. hidden : nat -> type = x => p x.
-             ok : p 1. {first} {last} %query p 1."
+            "p : nat -> type\n\
+            hidden : nat -> type = x => p x\n\
+            ok : p 1\n\
+            {first}\n\
+            {last}\n%query p 1"
         ))?;
         parser.run(&mut k, false)?;
         let program = parser.into_program().0;

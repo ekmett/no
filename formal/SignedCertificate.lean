@@ -61,7 +61,7 @@ private theorem delimiter (xs : List Int) (tail : List Char) :
 private def extras (xs : List Int) : List Char :=
   match xs with
   | [] => []
-  | _::_ => "\n%inputs".data ++ spaced (xs.map signed) ++ ['.']
+  | _::_ => "\n%inputs".data ++ spaced (xs.map signed)
 
 private theorem extras_eq (xs ys) : extras xs = extras ys ↔ xs = ys := by
   refine ⟨fun eq => ?_,congrArg _⟩
@@ -69,13 +69,13 @@ private theorem extras_eq (xs ys) : extras xs = extras ys ↔ xs = ys := by
   | [],[] => rfl
   | [],_::_ | _::_,[] => contradiction
   | _::_,_::_ =>
-    exact (words_eq ..).mp (List.append_cancel_left (List.append_cancel_right eq))
+    exact (words_eq ..).mp (List.append_cancel_left eq)
 
 private theorem spelling (d : Problem) (a : Array Int) :
     (certificate d a).data =
       ("%check decide : (".data ++ d.query.name.data) ++
         (spaced ((d.call.shown a).toList.map signed) ++
-          ')' :: '.' :: extras (d.call.hidden a).toList) := by
+          ')' :: extras (d.call.hidden a).toList) := by
   generalize shown : d.call.shown a = outputs
   generalize hidden : d.call.hidden a = inputs
   rw [certificate,shownText,inputSuffix,shown,hidden]
@@ -93,7 +93,7 @@ theorem certificate_eq (d : Problem) (a b : Array Int) :
     have front := congrArg (List.takeWhile (· != ')')) tail
     rw [delimiter,delimiter] at front
     rw [front] at tail
-    have rest := (List.cons.inj (List.cons.inj (List.append_cancel_left tail)).2).2
+    have rest := (List.cons.inj (List.append_cancel_left tail)).2
     exact ⟨Array.toList_inj.mp ((words_eq ..).mp front),
       Array.toList_inj.mp ((extras_eq ..).mp rest)⟩
   · rintro ⟨shown,inputs⟩

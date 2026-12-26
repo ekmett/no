@@ -156,7 +156,7 @@ theorem Source.method_at (s : Source) {i name ty}
   obtain ⟨g,entry,key,body⟩ := result
   exact ⟨g,entry,key,body⟩
 
--- The ordinary declaration reader owns everything through %end.
+-- The ordinary declaration reader owns everything through the constructor dedent.
 -- Its temporary goal supplies a fresh name for the context window.
 -- The suffix reader below checks the real target independently.
 structure Window (text : String) (lex : String → List String := LFSyntax.tokens) where
@@ -165,19 +165,47 @@ structure Window (text : String) (lex : String → List String := LFSyntax.token
   suffix : List String
   original : lex text = data ++ suffix
   context : String
-  visible : LFSyntax.tokens context = data ++ ["%synth",h.name,":","nat","."]
+  visible : LFSyntax.tokens context = data ++ ["%synth",h.name,":","nat",";"]
   parsed : subjectHeader context = some h
+
+-- Reconstruct the context with real declaration and constructor lines.
+-- The second tokenization below checks that rendering preserved it.
+private def renderWindow (front : List String) : String := Id.run do
+  let mut out := ""
+  let mut block := false
+  let mut typed := false
+  let mut header := false
+  let mut newline := true
+  for t in front do
+    if t == ";" then
+      newline := true
+    else if t == "<dedent>" then
+      block := false
+    else
+      if newline then
+        if !out.isEmpty then out := out.push '\n'
+        if block then out := out ++ "  "
+      else out := out.push ' '
+      out := out ++ t
+      if t == "%data" then header := true
+      if header && t == ":" then typed := true
+      newline := header && typed && t == "where"
+      if newline then
+        block := true
+        typed := false
+        header := false
+  return out
 
 def context (text : String) (lex : String → List String := LFSyntax.tokens) :
     Option (Window text lex) := do
   guard (text.utf8ByteSize ≤ 262144)
   let words := lex text
-  let pre := words.takeWhile (· != "%end")
-  let "%end" :: "." :: suffix := words.drop pre.length | failure
+  let pre := words.takeWhile (· != "<dedent>")
+  let "<dedent>" :: ";" :: suffix := words.drop pre.length | failure
   let "%synth" :: name :: ":" :: _ := suffix.dropWhile (· != "%synth") | failure
-  let data := pre ++ ["%end","."]
-  let front := data ++ ["%synth",name,":","nat","."]
-  let window := String.intercalate " " front
+  let data := pre ++ ["<dedent>",";"]
+  let front := data ++ ["%synth",name,":","nat",";"]
+  let window := renderWindow front
   let ⟨h,parsed⟩ ← (subjectHeader window).attach
   if ok : words = data ++ suffix ∧ h.name = name ∧ LFSyntax.tokens window = front then
     return ⟨h,data,suffix,ok.1,window,by rw [ok.2.1]; exact ok.2.2,parsed⟩
@@ -279,9 +307,9 @@ def declaration (h : SubjectHeader) (syms : Symbols) (pred : List String)
         fields := (grade,lift i 0 dom) :: fields
         tags := (if implicitArg then "implicit" else "pi") :: tags
     else
-      let (t,next) ← expression h syms pred vars operand ["->","-o","."] rest
+      let (t,next) ← expression h syms pred vars operand ["->","-o",";"] rest
       let sep :: tail := next | failure
-      if sep == "." then
+      if sep == ";" then
         let result := products fields.reverse t
         guard (CoreReduct.fitsFields result [])
         return (⟨name,result,tags.reverse⟩,tail)
@@ -370,7 +398,7 @@ def source := sourceWith 0
 theorem source_prefix {text m s count} (ok : sourceWith count text m = some s) :
     s.mode = m ∧ ∃ w : Window text, s.h = w.h ∧
       LFSyntax.tokens text = w.data ++ w.suffix ∧
-      LFSyntax.tokens w.context = w.data ++ ["%synth",s.h.name,":","nat","."] ∧
+      LFSyntax.tokens w.context = w.data ++ ["%synth",s.h.name,":","nat",";"] ∧
       subjectHeader w.context = some s.h := by
   obtain ⟨w,_,part⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨⟨a,same,mode⟩,_,done⟩ := Option.bind_eq_some_iff.mp part

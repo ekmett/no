@@ -256,7 +256,7 @@ impl Problem {
         let result = match pf.answers.len() {
             0 => format!("empty{}\n", pf.steps),
             1 => format!(
-                "unique{}\n{} = {}.\n",
+                "unique{}\n{} = {}\n",
                 pf.steps,
                 self.name,
                 self.answer(k, &pf.answers[0])?
@@ -270,7 +270,7 @@ impl Problem {
                     .position(|(x, y)| x != y)
                     .ok_or("identical rival terms".to_string())?;
                 format!(
-                    "rival{}{} at {}\n{} = {}.\n{} = {}.\n",
+                    "rival{}{} at {}\n{} = {}\n{} = {}\n",
                     self.encode_path(a),
                     self.encode_path(b),
                     i,

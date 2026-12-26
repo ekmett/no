@@ -8,6 +8,7 @@ import unittest
 
 import cases
 import solve
+import twelf
 import zkfol
 
 
@@ -17,6 +18,12 @@ class Latency(unittest.TestCase):
         self.assertNotEqual(catalog["fib12"].program, catalog["recursive12"].program)
         self.assertEqual(catalog["fib12"].answers, catalog["recursive12"].answers)
         self.assertGreater(len(catalog["choices"].answers), 1)
+
+    def test_twelf_queries(self):
+        open_goal = cases.Case("", "%query rev (cons z nil) _\n", ("rev (cons z nil) (cons z nil)",))
+        failure = cases.Case("", "%query rev nil (cons z nil)\n", ("no_answer",))
+        self.assertEqual(twelf.query(open_goal)[0], b"readDecl\n%query 1 1 rev (cons z nil) R.\n")
+        self.assertEqual(twelf.query(failure)[0], b"readDecl\n%query 0 1 rev nil (cons z nil).\n")
 
     def test_fibonacci_inputs(self):
         catalog = cases.corpus(extended=True)
@@ -89,10 +96,10 @@ class Latency(unittest.TestCase):
 import sys
 from pathlib import Path
 text = Path(sys.argv[1]).read_text()
-if '%query square _ 144.' in text:
+if '%query square _ 144\\n' in text:
     print('no: LF answer budget exhausted', file=sys.stderr)
     sys.exit(2)
-if '%query eval ' in text and text.endswith(' _.\\n'):
+if '%query eval ' in text and text.endswith(' _\\n'):
     print('budget_exhausted')
     sys.exit(0)
 print('no_answer\\n' * text.count('%query'), end='')
@@ -127,7 +134,7 @@ print('no_answer\\n' * text.count('%query'), end='')
             source.with_name(layout.name).write_bytes(layout.read_bytes())
 
             def boards(program):
-                source.write_text(program + "%query all sudoku _ 2.")
+                source.write_text(program + "%query all sudoku _ 2")
                 return subprocess.check_output([no, source], text=True, timeout=30).splitlines()
 
             reference = boards(native)
@@ -171,7 +178,7 @@ print('no_answer\\n' * text.count('%query'), end='')
         goal = f"rev {cases.sequence(xs)}"
         answer = f"{goal} {cases.sequence(xs[::-1])}"
         program = cases.corpus()["reverse"].program
-        case = cases.Case(program, f"%query {goal} _.\n", (answer,))
+        case = cases.Case(program, f"%query {goal} _\n", (answer,))
         binary = os.environ.get("NO", cases.ROOT / "target/release/no")
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "reverse.no"

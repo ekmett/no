@@ -74,7 +74,7 @@ with tempfile.TemporaryDirectory() as d:
             candidates=rng.sample(candidates,50)
         for t in candidates:
             expected=count(t,())
-            src.write_text("u : type. v : type. %synth f : "+render(t)+".")
+            src.write_text("u : type\nv : type\n%synth f : "+render(t))
             answer=run("--unique-term",src)
             kind=["empty","unique","rival"][expected]
             assert answer.startswith(kind+" "),(t,expected,answer)
@@ -90,20 +90,21 @@ with tempfile.TemporaryDirectory() as d:
         result=run("--unique-term",p)
         if example=="apply":
             assert result.startswith("unique force")
-            bad=[result.replace("force","split",1),result.replace("force 1","force 3"),result.replace("f x.","x f.")]
+            bad=[result.replace("force","split",1),result.replace("force 1","force 3"),result.replace("f x\n","x f\n")]
         else:
             assert result.startswith("rival ")
-            bad=[result.replace("at 2","at 1"),result.replace("1 4 5 at","1 5 4 at"),result.replace("f x y.","f y x.")]
+            bad=[result.replace("at 2","at 1"),result.replace("1 4 5 at","1 5 4 at"),result.replace("f x y\n","f y x\n")]
+        assert all(t != result for t in bad)
         for t in bad+[result+"unused\n","",result[:-6]]:
             cert.write_text(t)
             run("--verify-unique-term",cert,p,reject=True)
-    for goal in ["u : type. %synth f : u -> u.",
-                 "u : type. a : u. %synth f : u.",
-                 "%synth f : nat -o nat.",
-                 "u : type. %synth f : u -o u & u."]:
+    for goal in ["u : type\n%synth f : u -> u",
+                 "u : type\na : u\n%synth f : u",
+                 "%synth f : nat -o nat",
+                 "u : type\n%synth f : u -o u & u"]:
         src.write_text(goal)
         run("--unique-term",src,reject=True)
-    src.write_text("u : type. %synth f : (u -o u) -o u -o u.")
+    src.write_text("u : type\n%synth f : (u -o u) -o u -o u")
     tree=run("--unique-term",src)
     assert tree.startswith("unique split") and "unused" in tree
     cert.write_text(tree.replace("unused","done"))

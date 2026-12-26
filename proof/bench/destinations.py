@@ -25,8 +25,8 @@ def examples():
     # Repeated coordinate and natural pin. Both additions share a destination.
     square = """square : int -> int -> nat -> int -> type = x y n z =>
   not (lt x y) & lt (add x n) z & ne (add y n) z &
-  not (ne (mul (add x n) (add y n)) z).
-%query square X X 1 _.
+  not (ne (mul (add x n) (add y n)) z)
+%query square X X 1 _
 """
     for bits, x in [(8, 2), (256, (1 << 125) + 193)]:
         yield f"scale-{bits}", bits, scale, [-3, -5, 2, -7]
@@ -37,8 +37,8 @@ def examples():
     for count in [3, 24, 96]:
         terms = " & ".join(f"ne (add x {i}) y" for i in range(1, count + 1))
         source = f"""guards : int -> int -> int -> type = x y z =>
-  {terms} & ne (add x y) 0 & not (ne (mul (add x y) (add x y)) z).
-%query guards _ _ _.
+  {terms} & ne (add x y) 0 & not (ne (mul (add x y) (add x y)) z)
+%query guards _ _ _
 """
         x = (1 << 124) + 8
         yield f"guards-{count}", 256, source, [x, -1, (x - 1)**2]

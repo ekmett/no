@@ -63,28 +63,28 @@ with tempfile.TemporaryDirectory() as d:
         proof.write_bytes(bad)
         run(prover,"verify-search",plan,proof,reject=True)
 
-    _,tr,_=check("alpha : type. %synth choose : alpha -> alpha -> alpha.")
+    _,tr,_=check("alpha : type\n%synth choose : alpha -> alpha -> alpha")
     assert tr==b"1 0 0 1\n"
     # Both x and y typecheck, so claiming that the second one was first must fail.
     run(prover,"prove-search",plan,proof,data=b"1 0 0 0\n2 0 0 1\n",reject=True)
-    _,tr,_=check("alpha : type. %synth mustUse : alpha -o alpha -> alpha.")
+    _,tr,_=check("alpha : type\n%synth mustUse : alpha -o alpha -> alpha")
     assert tr==b"1 0 0 0\n2 0 0 1\n"
-    _,tr,_=check("alpha : type. beta : type. %synth combine : (alpha -o alpha -o beta) -o alpha -o alpha -o beta.")
+    _,tr,_=check("alpha : type\nbeta : type\n%synth combine : (alpha -o alpha -o beta) -o alpha -o alpha -o beta")
     assert tr.endswith(b"3 1 1 0\n3 1 2 1\n")
     print("two arguments",len(tr.splitlines()),"attempts")
-    check("alpha : type. beta : type. z : alpha. f : alpha -o beta. %synth app : beta.")
-    check("alpha : type. a : alpha. %synth ex : alpha.")
-    check("alpha : type. beta : type. take : alpha -> beta. use : alpha -o beta. %synth f : alpha -o beta.")
+    check("alpha : type\nbeta : type\nz : alpha\nf : alpha -o beta\n%synth app : beta")
+    check("alpha : type\na : alpha\n%synth ex : alpha")
+    check("alpha : type\nbeta : type\ntake : alpha -> beta\nuse : alpha -o beta\n%synth f : alpha -o beta")
     for q,r in product(("->","-o"),repeat=2):
-        check(f"alpha : type. beta : type. f : alpha {q} beta {r} alpha. %synth s : alpha {q} beta {r} alpha.")
+        check(f"alpha : type\nbeta : type\nf : alpha {q} beta {r} alpha\n%synth s : alpha {q} beta {r} alpha")
     for invalid in [(examples/"transpose.no").read_text(),
-                    "alpha : type. a : alpha. x = a. %synth f : alpha.",
-                    "alpha : type. %synth f : alpha -o alpha & alpha.",
-                    "alpha : type. %synth f : alpha -o alpha. %synth g : alpha -o alpha.",
-                    "alpha : type. beta : alpha -> type. %synth f : pi (1 x : alpha). beta x."]:
+                    "alpha : type\na : alpha\nx = a\n%synth f : alpha",
+                    "alpha : type\n%synth f : alpha -o alpha & alpha",
+                    "alpha : type\n%synth f : alpha -o alpha\n%synth g : alpha -o alpha",
+                    "alpha : type\nbeta : alpha -> type\n%synth f : pi (1 x : alpha). beta x"]:
         src.write_text(invalid)
         run(c,"--synth-air",src,reject=True)
-    src.write_text("alpha : type. beta : type. %synth f : alpha -o beta.")
+    src.write_text("alpha : type\nbeta : type\n%synth f : alpha -o beta")
     run(c,"--synth-air",src)
     run(c,"--synth-trace",src,reject=True)
 print(f"Search: {cases} verified runs and {rejects} negative controls")

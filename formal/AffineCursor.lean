@@ -239,7 +239,7 @@ theorem computed {s : Sampler n} {d allow rows p}
 -- every small public draw in single-inspection slices.
 #guard Id.run do
   let read := fun body args => SignedText.parse
-    s!"p : nat -> nat -> type = x h => {body}. %query p {args}."
+    s!"p : nat -> nat -> type = x h => {body}\n%query p {args}"
   let some noneLeft := read "lt h 0" "0 _" | return false
   let some point := read "lt h 3" "0 _" | return false
   let some range := read "lt x 3 & lt h 2 & ne x 1" "_ _" | return false

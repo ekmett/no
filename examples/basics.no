@@ -1,25 +1,25 @@
-%import Numerics.
-%open Numerics.
+%import Numerics
+%open Numerics
 
 # These constructors are checked and also form a search program.
-square : nat -> nat -> type.
-sq : pi (0 x : nat). square x (mul x x).
-plus : nat -> nat -> nat -> type.
-plusI : pi (0 k : nat) (0 x : nat). plus k x (add x k).
-pick : nat -> nat -> type.
-p1 : pick 1 10.
-p2 : pick 2 20.
-p3 : pick 3 30.
-p4 : pick 4 40.
+square : nat -> nat -> type
+sq : pi (0 x : nat). square x (mul x x)
+plus : nat -> nat -> nat -> type
+plusI : pi (0 k : nat) (0 x : nat). plus k x (add x k)
+pick : nat -> nat -> type
+p1 : pick 1 10
+p2 : pick 2 20
+p3 : pick 3 30
+p4 : pick 4 40
 
 # Check map and append against polymorphic LF declarations.
-%use relations.
-%query square 12 _.
-%query square 12 145.
-%query plus 3 _ 9.
-%query all pick _ _.
-%query total [3,4,5] _.
-%query map {nat} {nat} [1,2,3] (plus 10) _.
-%query all append {nat} _ _ [1,2,3].
-%query fact 10 _.
-%query all triples _ _ _.
+%use relations
+%query square 12 _
+%query square 12 145
+%query plus 3 _ 9
+%query all pick _ _
+%query total [3,4,5] _
+%query map {nat} {nat} [1,2,3] (plus 10) _
+%query all append {nat} _ _ [1,2,3]
+%query fact 10 _
+%query all triples _ _ _

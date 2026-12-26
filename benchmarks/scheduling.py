@@ -62,7 +62,7 @@ def schedule(program, work):
             return line == "no_answer"
         return line.startswith(prefix) and valid(work, json.loads(line[len(prefix):]))
 
-    return Case(program, f"%query {prefix}_.\n", (), validate=validate)
+    return Case(program, f"%query {prefix}_\n", (), validate=validate)
 
 
 def cases():

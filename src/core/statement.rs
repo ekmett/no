@@ -247,9 +247,9 @@ mod tests {
     fn revision(source: &str, value: &str) -> Modules {
         Modules::resolve("Main", source, |name| {
             Ok(match name {
-                "Base" => format!("hidden = {value}."),
-                "Lib" => "%import Base. result = Base::hidden.".into(),
-                "Spare" => "extra : nat.".into(),
+                "Base" => format!("hidden = {value}"),
+                "Lib" => "%import Base\nresult = Base::hidden".into(),
+                "Spare" => "extra : nat".into(),
                 _ => unreachable!(),
             })
         })
@@ -258,11 +258,11 @@ mod tests {
 
     #[test]
     fn entry_and_transitive_scope_belong_to_the_verifier() {
-        let source = "%import Lib. %import Spare. %synth use : nat.";
+        let source = "%import Lib\n%import Spare\n%synth use : nat";
         let mut statement = revision(source, "7").statement(source, 10_000).unwrap();
-        let text = "use = Lib::result.";
+        let text = "use = Lib::result";
         let graph = statement.compile_proof(text).unwrap();
-        let reordered = "%import Spare. %import Lib. extra = 2. %synth use : nat.";
+        let reordered = "%import Spare\n%import Lib\nextra = 2\n%synth use : nat";
         let mut other = revision(reordered, "7")
             .statement(reordered, 10_000)
             .unwrap();
@@ -272,8 +272,8 @@ mod tests {
             .unwrap();
         assert_eq!(revised.replay(text), Ok(1));
         assert!(revised.replay(&graph).is_err());
-        let direct = "%import Lib. %import Spare. %import Base. %synth use : nat.";
-        let hidden = "use = Base::hidden.";
+        let direct = "%import Lib\n%import Spare\n%import Base\n%synth use : nat";
+        let hidden = "use = Base::hidden";
         let direct_graph = revision(direct, "7")
             .statement(direct, 10_000)
             .unwrap()
@@ -282,25 +282,25 @@ mod tests {
         for input in [
             hidden,
             &direct_graph,
-            "other = Lib::result.",
-            "use = use.",
-            "use = ?.",
+            "other = Lib::result",
+            "use = use",
+            "use = ?",
         ] {
             assert!(statement.replay(input).is_err());
             assert_eq!(statement.compile_proof(&graph).unwrap(), graph);
         }
-        let invalid = "%import Lib. bad : void = 0. %synth use : nat.";
+        let invalid = "%import Lib\nbad : void = 0\n%synth use : nat";
         assert!(revision(invalid, "7").statement(invalid, 10_000).is_err());
     }
 
     #[test]
     fn independent_attempts_resume_the_dependent_suffix() {
-        let source = "p : {0 n : nat} -> type. %query p {1}.\n\
-            %synth x : nat. %use lists. a : p {x}.\n\
-            %find bad through 3 : not (pi (w i : nat). lt i 2).\n\
-            %synth y : p {x}.";
+        let source = "p : {0 n : nat} -> type\n%query p {1}\n\
+            %synth x : nat\n%use lists\na : p {x}\n\
+            %find bad through 3 : not (pi (w i : nat). lt i 2)\n\
+            %synth y : p {x}";
         let modules = Modules::default();
-        let good = "x = 1. bad = counter 3 decide. y = a. %check y : p {1}.";
+        let good = "x = 1\nbad = counter 3 decide\ny = a\n%check y : p {1}";
         let graph = compile_proof(&modules, source, good, 10_000).unwrap();
         let mut statement = modules.statement(source, 10_000).unwrap();
         let wrong = [
@@ -321,9 +321,9 @@ mod tests {
 
     #[test]
     fn exhausted_suffix_cannot_poison_the_next_attempt() {
-        let source = "%synth first : nat.\n%synth second : nat.";
+        let source = "%synth first : nat\n%synth second : nat";
         let mut entry = Modules::default().statement(source, 512).unwrap();
-        let text = "first = 1. second = 257.";
+        let text = "first = 1\nsecond = 257";
         let graph = entry.compile_proof(text).unwrap();
         // Charge the large literal *after* installing the first binding.
         let large = graph.replace("num 257", &format!("num {}", "2".repeat(1024)));
@@ -338,9 +338,9 @@ mod tests {
 
     #[test]
     fn query_trials_preserve_the_cold_fuel_boundary() {
-        let source = "p : nat -> type. a : p 3. %query p (X+1).";
+        let source = "p : nat -> type\na : p 3\n%query p (X+1)";
         let modules = Modules::default();
-        let text = "%check a : p 3. %inputs 2.";
+        let text = "%check a : p 3\n%inputs 2";
         let graph = compile_proof(&modules, source, text, 10_000).unwrap();
         for cert in [text, &graph] {
             let mut lo = 0;
@@ -350,7 +350,7 @@ mod tests {
                 let cold = replay(&modules, source, cert, budget);
                 match modules.statement(source, budget) {
                     Ok(mut statement) => {
-                        assert!(statement.replay("%check a : p 4. %inputs 3.").is_err());
+                        assert!(statement.replay("%check a : p 4\n%inputs 3").is_err());
                         for _ in 0..2 {
                             assert_eq!(statement.replay(cert), cold);
                         }

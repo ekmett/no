@@ -57,7 +57,7 @@ impl Analysis {
 impl Document {
     pub(super) fn external(&self, i: usize) -> Option<(&str, &str)> {
         let t = &self.tokens[i];
-        if t.local.is_some() || i < self.body_start {
+        if t.is_virtual() || t.local.is_some() || i < self.body_start {
             return None;
         }
         self.imports.get(&t.text)?.split_once("::")
@@ -232,7 +232,7 @@ impl Document {
                     };
                     (m, label)
                 });
-                if check.tokens[i].local != d.tokens[i].local || check.external(i) != expected {
+                if !same_binding(&check.tokens[i], &d.tokens[i]) || check.external(i) != expected {
                     return Err("Rename would capture or redirect a reference".to_string());
                 }
             }

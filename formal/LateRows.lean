@@ -391,8 +391,8 @@ theorem private_inputs {source all d out} (parsed : Application.parse source all
 #guard Id.run do
   let some d := Application.parse ("p : int -> int -> int -> int -> type = x y z h => " ++
     "lt (int_mul x x) 2 & lt (int_mul y y) 2 & lt (int_mul z z) 2 & " ++
-    "ne (int_mul (int_mul y y) y) 0 & not (ne (int_mul x y) z) & not (ne h 0). " ++
-    "%query p _ _ _ (int_mul 0 (of_nat (1-X))).") | return false
+    "ne (int_mul (int_mul y y) y) 0 & not (ne (int_mul x y) z) & not (ne h 0)\n" ++
+    "%query p _ _ _ (int_mul 0 (of_nat (1-X)))") | return false
   let some out := rows d.query | return false
   let expected := ([-1,0,1] : List Int).flatMap fun x =>
     ([-1,1] : List Int).flatMap fun y => [0,1].map fun t => [x,y,x*y,0,t]
@@ -402,7 +402,7 @@ theorem private_inputs {source all d out} (parsed : Application.parse source all
 #guard Id.run do
   let some d := Application.parse ("p : int -> int -> int -> type = x y c => " ++
     "lt (int_mul (int_add x x) (int_add x 2)) 30 & " ++
-    "not (ne (int_mul 2 x) (int_mul 3 y)). %query p (sub 1 X) (int_add Y 2) Y.")
+    "not (ne (int_mul 2 x) (int_mul 3 y))\n%query p (sub 1 X) (int_add Y 2) Y")
     | return false
   let some out := rows d.query | return false
   return out.Perm [[-3,-2,-4,4,-4],[0,0,-2,1,-2]]

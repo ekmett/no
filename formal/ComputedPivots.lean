@@ -326,8 +326,8 @@ theorem recover_iff {src all d f box} (parsed : Application.parse src all = some
 #guard Id.run do
   let some d := Application.parse ("p : int -> int -> int -> int -> type = a b c d => " ++
     "lt -6 a & lt a 6 & lt -7 b & lt b 13 & not (ne (int_add a c) 9) & " ++
-    "not (ne (sub b d) 4) & ne d 3. " ++
-    "%query all p (sub 1 X) (int_add Y 2) (int_add U 3) (sub 2 V).") true | return false
+    "not (ne (sub b d) 4) & ne d 3\n" ++
+    "%query all p (sub 1 X) (int_add Y 2) (int_add U 3) (sub 2 V)") true | return false
   let some (f,box) := compile d | return false
   return separate d f && !separate d start && Rectangle.width box == 198 &&
     AffinePivots.select f (spine d) box 103 == some [0,8,9,4] &&
@@ -339,8 +339,8 @@ theorem recover_iff {src all d f box} (parsed : Application.parse src all = some
 -- discharges a ground guard without occupying a digit.
 #guard Id.run do
   let some d := Application.parse ("q : nat -> int -> int -> int -> int -> type = a b c d e => " ++
-    "lt a 3 & lt -1 d & lt d 2 & lt e 4. " ++
-    "%query q X (of_nat X) (int_add (of_nat X) 1) (sub 4 Y) 3.") | return false
+    "lt a 3 & lt -1 d & lt d 2 & lt e 4\n" ++
+    "%query q X (of_nat X) (int_add (of_nat X) 1) (sub 4 Y) 3") | return false
   let some (f,box) := compile d | return false
   return separate d f && Rectangle.width box == 6 &&
     recover d f box [2,2,3,1,3] == some #[2,2,3,1,3,2,3] &&
@@ -350,7 +350,7 @@ theorem recover_iff {src all d f box} (parsed : Application.parse src all = some
 -- unresolved atom can never be dropped to manufacture a unique inverse.
 #guard Id.run do
   let some d := Application.parse
-    "p : nat -> type = z => lt z 8. %query p (add X Y)." | return false
+    "p : nat -> type = z => lt z 8\n%query p (add X Y)" | return false
   return (compile d).isNone
 
 #print axioms realizes_iff

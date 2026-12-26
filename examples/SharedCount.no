@@ -1,40 +1,40 @@
 # Check this proof and its imports with no --steps 1500000 examples/SharedCount.no.
-%import Caller.
-%import ProgramCounter.
-%import Pulse.
-%import ExpressionCost.
-%import CompileSize.
-%import CompilePeak.
-%import CountBits.
-%open Caller.
-%open ProgramCounter.
-%open Pulse.
-%open ExpressionCost.
-%open CompileSize.
-%open CompilePeak.
-%open CountBits.
-%use foundation.
+%import Caller
+%import ProgramCounter
+%import Pulse
+%import ExpressionCost
+%import CompileSize
+%import CompilePeak
+%import CountBits
+%open Caller
+%open ProgramCounter
+%open Pulse
+%open ExpressionCost
+%open CompileSize
+%open CompilePeak
+%open CountBits
+%use foundation
 
 # Keep the tree and its costs as indices. A reference to a previously
 # checked declaration can use them without unfolding the unary counters
 # at every occurrence of that subtree. The peak fits in the tree height.
 metrics : expr -> bits -> depth -> type = e b p =>
-  eq depth (occurrences e) (valueOf b) & eq depth (peak e) p.
+  eq depth (occurrences e) (valueOf b) & eq depth (peak e) p
 %data labeled : expr -> bits -> depth -> type where
   label : pi (0 e : expr) (0 b : bits) (0 p : depth).
-    metrics e b p -o labeled e b p.
-%end.
+    metrics e b p -o labeled e b p
+
 readLabel : pi (0 e : expr) (0 b : bits) (0 p : depth).
     labeled e b p -o metrics e b p =
   e b p proof => case proof return (t n d x => metrics t n d) of
-    | label t n d h => h
-  end.
+    label t n d h => h
+
 labelNum : pi (0 n : nat). labeled (num n) oneBit (tick zero) =
   n => label (num n) oneBit (tick zero)
-    <refl depth (tick zero), refl depth (tick zero)>.
+    <refl depth (tick zero), refl depth (tick zero)>
 labelVar : pi (0 i : nat). labeled (var i) oneBit (tick zero) =
   i => label (var i) oneBit (tick zero)
-    <refl depth (tick zero), refl depth (tick zero)>.
+    <refl depth (tick zero), refl depth (tick zero)>
 labelBin : pi (w x y : expr) (w a b : bits) (w p q : depth).
     labeled x a p -o labeled y b q -o labeled (bin x y) (plusBits a on b) (higher p (tick q)) =
   x y a b p q l r => label (bin x y) (plusBits a on b) (higher p (tick q))
@@ -52,28 +52,28 @@ labelBin : pi (w x y : expr) (w a b : bits) (w p q : depth).
        (v => eq depth (peak (bin x y)) (higher v (tick q)))
        (snd (readLabel y b q r)
          (v => eq depth (peak (bin x y)) (higher (peak x) (tick v)))
-         (peakBin x y))>.
+         (peakBin x y))>
 
 # The size includes the caller's tail. The peak and blocked-load bound
 # cover the compiled expression on top of an arbitrary incoming stack.
-sized : code -> bits -> type = k b => eq depth (extent k) (valueOf b).
+sized : code -> bits -> type = k b => eq depth (extent k) (valueOf b)
 stackUse : expr -> depth -> type = e p =>
   pi (w m : signal) (w rho : env) (w s : stack) (w h : history).
     eq depth (peakCode rho (compile e halt) s h) (plusDepth (height s) p) &
     budget (viewHeight (serve m rho (compile e halt) (ready s h)))
-      (plusDepth (height s) p).
+      (plusDepth (height s) p)
 
 # Keep expression and tail separate until a consumer requests the laws.
 # Reducing compile on a shared tree can be exponentially large.
 %data programCosts : expr -> code -> bits -> depth -> type where
   recordCosts : pi (0 e : expr) (0 k : code) (0 b : bits) (0 p : depth).
-    (sized (compile e k) b & stackUse e p) -o programCosts e k b p.
-%end.
+    (sized (compile e k) b & stackUse e p) -o programCosts e k b p
+
 programBounds : pi (0 e : expr) (0 k : code) (0 b : bits) (0 p : depth).
     programCosts e k b p -o (sized (compile e k) b & stackUse e p) =
   e k b p proof => case proof return (x c n d v => sized (compile x c) n & stackUse x d) of
-    | recordCosts x c n d h => h
-  end.
+    recordCosts x c n d h => h
+
 compileCosts : pi (w e : expr) (w k : code) (w a b : bits) (0 p : depth).
     labeled e a p -o sized k b -o programCosts e k (plusBits a off b) p =
   e k a b p l r => recordCosts e k (plusBits a off b) p
@@ -85,4 +85,4 @@ compileCosts : pi (w e : expr) (w k : code) (w a b : bits) (0 p : depth).
           (v => eq depth (extent (compile e k)) (plusDepth v (extent k)))
           (compileCount e k),
          snd (readLabel e a p l) (stackUse e)
-           (m rho s h => <compilePeak e rho s h, compileBudget e m rho s h>)>)).
+           (m rho s h => <compilePeak e rho s h, compileBudget e m rho s h>)>))

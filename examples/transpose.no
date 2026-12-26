@@ -1,16 +1,16 @@
 # Term search over an abstract vector library. The outer vector is linear.
-vec : nat -> type -> type.
-nil : {0 a : type} -> vec 0 a.
-cons : {0 n : nat} -> {0 a : type} -> a -o vec n a -o vec (add n 1) a.
+vec : nat -> type -> type
+nil : {0 a : type} -> vec 0 a
+cons : {0 n : nat} -> {0 a : type} -> a -o vec n a -o vec (add n 1) a
 
-replicate : pi (w n : nat). {0 a : type} -> a -> vec n a.
+replicate : pi (w n : nat). {0 a : type} -> a -> vec n a
 zipWith : {0 n : nat} -> {0 a b c : type} ->
-    (a -o b -o c) -> vec n a -o vec n b -o vec n c.
+    (a -o b -o c) -> vec n a -o vec n b -o vec n c
 
 fold : {0 n : nat} -> {0 a : type} ->
     vec n a -o pi (0 p : nat -> type).
-    p 0 -o (pi (0 k : nat). a -o p k -o p (add k 1)) -> p n.
+    p 0 -o (pi (0 k : nat). a -o p k -o p (add k 1)) -> p n
 
 # Only the width m is needed at runtime to make the empty columns.
 %synth transpose : pi (0 n : nat) (w m : nat) (0 a : type).
-  vec n (vec m a) -o vec m (vec n a).
+  vec n (vec m a) -o vec m (vec n a)

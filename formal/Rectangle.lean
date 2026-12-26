@@ -466,14 +466,14 @@ theorem source_witness {q pub hidden i}
 #guard Id.run do
   let some q := parse ("p : int -> nat -> nat -> type = x y h => " ++
     "lt -6 x & lt x -1 & lt y 5 & ne y 2 & ne y 2 & " ++
-    "lt h 1000000000000000000000000000. %query p _ _ _.") | return false
+    "lt h 1000000000000000000000000000\n%query p _ _ _") | return false
   let some [x,y,h] := compile q | return false
   return width [x,y] == 16 && select [x,y] 0 == some [-5,0] &&
     select [x,y] 15 == some [-2,4] && (select [x,y] 16).isNone &&
     select [h] 0 == some [0]
 
 #guard Id.run do
-  let some q := parse "p : nat -> nat -> type = x y => lt x y & lt y 5. %query p _ _." | return false
+  let some q := parse "p : nat -> nat -> type = x y => lt x y & lt y 5\n%query p _ _" | return false
   return (compile q).isNone
 
 #print axioms compile_ok
@@ -522,7 +522,7 @@ theorem no_completion {q pub hidden}
 
 #guard Id.run do
   let some q := parse ("p : int -> nat -> nat -> type = x y h => " ++
-    "lt -5 x & lt x 2 & lt y 5 & ne y 2 & lt h 4. %query p _ _ _.") | return false
+    "lt -5 x & lt x 2 & lt y 5 & ne y 2 & lt h 4\n%query p _ _ _") | return false
   let some [x,y,h] := compile q | return false
   let some table := AnswerSupport.visible q [true,true,false] | return false
   return width [h] == 4 && (census table).length == width [x,y] &&
@@ -787,7 +787,7 @@ theorem original_census {q mask p c}
 
 #guard Id.run do
   let some q := parse ("p : int -> int -> nat -> int -> int -> type = x y f z t => " ++
-    "lt -2 x & lt y 2 & lt f 5 & lt -3 z & lt z 3 & lt x z. %query p X X 2 _ X.")
+    "lt -2 x & lt y 2 & lt f 5 & lt -3 z & lt z 3 & lt x z\n%query p X X 2 _ X")
     | return false
   let shown := [false,true,true,true,true]
   let kept := firstMask [] shown q.args.toList

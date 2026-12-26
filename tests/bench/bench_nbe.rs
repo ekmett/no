@@ -56,16 +56,16 @@ fn conversion_cost() {
         compare(
             &format!("capture-{d}"),
             &format!(
-                "first : {ty}nat = {args} => x0.
-             left : nat -> nat = x => first x{zeros}.
-             right : nat -> nat = x => x."
+                "first : {ty}nat = {args} => x0\n\
+                left : nat -> nat = x => first x{zeros}\n\
+                right : nat -> nat = x => x"
             ),
         );
         compare(
             &format!("normal-{d}"),
             &format!(
-                "left : {ty}nat = {args} => x0.
-             right : {ty}nat = {args} => x0."
+                "left : {ty}nat = {args} => x0\n\
+                right : {ty}nat = {args} => x0"
             ),
         );
     }
@@ -74,8 +74,9 @@ fn conversion_cost() {
         compare(
             &format!("shared-{d}"),
             &format!(
-                "twice : nat -> nat = x => add x x.
-             left : nat = {expr}. right : nat = {}.",
+                "twice : nat -> nat = x => add x x\n\
+                left : nat = {expr}\n\
+                right : nat = {}",
                 1u32 << d
             ),
         );
@@ -87,9 +88,9 @@ fn conversion_cost() {
     compare(
         "perm9",
         &format!(
-            "{sudoku}
-        left : type = perm9 1 2 3 4 5 6 7 8 9.
-        right : type = perm9 1 2 3 4 5 6 7 8 9."
+            "{sudoku}\n\
+            left : type = perm9 1 2 3 4 5 6 7 8 9\n\
+            right : type = perm9 1 2 3 4 5 6 7 8 9"
         ),
     );
 }

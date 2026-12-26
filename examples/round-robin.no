@@ -1,26 +1,26 @@
-%use constraints.
-%use relations.
+%use constraints
+%use relations
 
 # List each game once, in team order. For six teams the rows give
 # AB AC AD AE AF, then BC BD BE BF, then CD CE CF, then DE DF, then EF.
 # Each entry is the round in which that game is played.
-fixtures = list (list nat).
+fixtures = list (list nat)
 
 # Give every opponent the same date for its game with the first team.
-share : list nat -> fixtures -> fixtures -> type.
-shareNil : share [] [] [].
+share : list nat -> fixtures -> fixtures -> type
+shareNil : share [] [] []
 shareCons : share Dates Teams More -o
-  share [D|Dates] [Row|Teams] [[D|Row]|More].
+  share [D|Dates] [Row|Teams] [[D|Row]|More]
 
 # Expand the triangle to one list per team, including the last team.
-expand : fixtures -> fixtures -> type.
-lastTeam : expand [] [[]].
+expand : fixtures -> fixtures -> type
+lastTeam : expand [] [[]]
 addTeam : expand Games Teams -o share First Teams Rest -o
-  expand [First|Games] [First|Rest].
+  expand [First|Games] [First|Rest]
 
 # Every team plays exactly once in each of the N rounds.
-calendar : nat -> fixtures -> type.
-season : expand Games Teams -o each Teams (permutation N) -o calendar N Games.
+calendar : nat -> fixtures -> type
+season : expand Games Teams -o each Teams (permutation N) -o calendar N Games
 
 # Open with AB, CD and EF. Save AF and BC for the final round.
-%query calendar 5 [[1,_,_,_,5], [5,_,_,_], [1,_,_], [_,_], [1]].
+%query calendar 5 [[1,_,_,_,5], [5,_,_,_], [1,_,_], [_,_], [1]]

@@ -156,9 +156,10 @@ fn decision_and_wide_fields() {
     let low = "9".repeat(90);
     let high = format!("1{}", "0".repeat(90));
     let mut state = prepare(&format!(
-        "p : nat -> int -> type = a x => not (lt a {low}) & not (lt {high} a) & lt -4 x & lt x 4. %query p _ _."
+        "p : nat -> int -> type = a x => not (lt a {low}) & not (lt {high} a) & lt -4 x & lt x 4\n\
+        %query p _ _"
     ));
-    let mut trial = |a: &str, x| accepted(&mut state, &format!("%check decide : (p {a} {x})."));
+    let mut trial = |a: &str, x| accepted(&mut state, &format!("%check decide : (p {a} {x})"));
     let negative = trial(&low, -1);
     let widened = trial(&high, 0);
     negative.embeds(&widened);
@@ -174,17 +175,20 @@ fn private_and_repeated() {
     // The first implicit is omitted by the query. The constructor
     // repeats a, X joins a to b, and h occurs solely in the proof.
     let mut state = prepare(
-        "p : {0 i : int} -> int -> int -> int -> type.
-         c : {0 a h : int} -> pi (0 b f : int).
-             (lt -4 a & lt a 4) -> (lt -4 h & ne h 1 & lt h 4) ->
-             (lt -4 b & lt b 4) -> p {a} f a b.
-         %query p (-0) X X.",
+        "p : {0 i : int} -> int -> int -> int -> type\n\
+        c : {0 a h : int} -> pi (0 b f : int).
+          (lt -4 a & lt a 4) -> (lt -4 h & ne h 1 & lt h 4) ->
+          (lt -4 b & lt b 4) -> p {a} f a b\n\
+        %query p (-0) X X",
     );
-    let mut trial =
-        |x, h| {
-            accepted(&mut state,
-        &format!("%check (c {{{x}}} {{{h}}} {x} 0 decide decide decide) : (p {{{x}}} 0 {x} {x})."))
-        };
+    let mut trial = |x, h| {
+        accepted(
+            &mut state,
+            &format!(
+                "%check (c {{{x}}} {{{h}}} {x} 0 decide decide decide) : (p {{{x}}} 0 {x} {x})"
+            ),
+        )
+    };
     let both = trial(0, 0);
     let neither = trial(-1, -1);
     for mid in [trial(-1, 0), trial(0, -1)] {
@@ -198,13 +202,13 @@ fn private_and_repeated() {
     }
     let (failed, error) = replay(
         &mut state,
-        "%check (c {0} {1} 0 0 decide decide decide) : (p {0} 0 0 0).",
+        "%check (c {0} {1} 0 0 decide decide decide) : (p {0} 0 0 0)",
     );
     assert!(error.is_err());
     assert_eq!(failed.phases.last().unwrap().0, ProofCheck);
     let (failed, error) = replay(
         &mut state,
-        "%check (c {0} {0} 0 0 decide decide decide) : (p {0} 0 0 1).",
+        "%check (c {0} {0} 0 0 decide decide decide) : (p {0} 0 0 1)",
     );
     assert!(error.is_err());
     assert_eq!(failed.phases.last().unwrap().0, Match);
@@ -214,11 +218,11 @@ fn private_and_repeated() {
 // Keep the statement fixed while varying only the trial allowance.
 #[test]
 fn key_read_boundary() {
-    let declarations = "p : int -> int -> type. c : pi (0 y : int). lt -2 y -> lt y 1 -> p y y.";
-    let mut repeated = prepare(&format!("{declarations} %query p X X."));
-    let mut distinct = prepare(&format!("{declarations} %query p _ _."));
-    let zero = "%check (c 0 decide decide) : (p 0 0).";
-    let minus = "%check (c -1 decide decide) : (p -1 -1).";
+    let declarations = "p : int -> int -> type\nc : pi (0 y : int). lt -2 y -> lt y 1 -> p y y";
+    let mut repeated = prepare(&format!("{declarations}\n%query p X X"));
+    let mut distinct = prepare(&format!("{declarations}\n%query p _ _"));
+    let zero = "%check (c 0 decide decide) : (p 0 0)";
+    let minus = "%check (c -1 decide decide) : (p -1 -1)";
     let full = accepted(&mut repeated, zero);
     let limit = full.allowance - full.left();
     let (spare, result) = trial(&mut repeated, zero, Some(limit + 1));
@@ -244,13 +248,14 @@ fn key_read_boundary() {
 #[test]
 fn opposing_private_signs() {
     let mut state = prepare(
-        "p : int -> type. c : pi (0 x y : int).
-         lt -2 x -> lt x 2 -> lt -2 y -> lt y 2 -> not (ne (int_add x y) 0) -> p x.
-         %query p _.",
+        "p : int -> type\n\
+        c : pi (0 x y : int).
+          lt -2 x -> lt x 2 -> lt -2 y -> lt y 2 -> not (ne (int_add x y) 0) -> p x\n\
+        %query p _",
     );
     let cert = |x: i32| {
         format!(
-            "%check (c {x} {} decide decide decide decide decide) : (p {x}).",
+            "%check (c {x} {} decide decide decide decide decide) : (p {x})",
             -x
         )
     };
@@ -270,16 +275,16 @@ fn opposing_private_signs() {
 #[test]
 fn private_corner_for_every_public_sign() {
     let mut state = prepare(
-        "p : {0 i : int} -> int -> int -> int -> type.
-         c : {0 a h : int} -> pi (0 b f k : int).
-             (lt -4 a & lt a 4) -> (lt -3 h & ne h 2 & lt h 3) ->
-             (lt -4 b & lt b 4) -> (lt -3 k & ne k 1 & lt k 2) -> p {a} f a b.
-         %query all p (-0) X X.",
+        "p : {0 i : int} -> int -> int -> int -> type\n\
+        c : {0 a h : int} -> pi (0 b f k : int).
+          (lt -4 a & lt a 4) -> (lt -3 h & ne h 2 & lt h 3) ->
+          (lt -4 b & lt b 4) -> (lt -3 k & ne k 1 & lt k 2) -> p {a} f a b\n\
+        %query all p (-0) X X",
     );
     for x in [-1, 0, 3] {
         let claim = |h: i32, k: i32| {
             format!(
-            "%check (c {{{x}}} {{{h}}} {x} 0 {k} decide decide decide decide) : (p {{{x}}} 0 {x} {x})."
+            "%check (c {{{x}}} {{{h}}} {x} 0 {k} decide decide decide decide) : (p {{{x}}} 0 {x} {x})"
         )
         };
         let maximum = claim(1, 0);
@@ -326,15 +331,15 @@ fn check_profiles(xs: &[i32], ys: &[i32], mut visit: impl FnMut(i32, i32) -> Tra
 fn independent_affine_profiles() {
     let mut state = query(
         "p : int -> int -> int -> int -> type = a b c d =>
-        lt -3 a & lt a 13 & lt -5 b & lt b 12 &
-        not (ne (int_add a c) 9) & not (ne (sub b d) 4).
-        %query p (sub 1 X) (int_add Y 2) (int_add U 3) (sub 2 V).",
+          lt -3 a & lt a 13 & lt -5 b & lt b 12 &
+          not (ne (int_add a c) 9) & not (ne (sub b d) 4)\n\
+        %query p (sub 1 X) (int_add Y 2) (int_add U 3) (sub 2 V)",
     );
     let visit = |a: i32, b: i32| {
         accepted(
             &mut state,
             &format!(
-                "%check decide : (p {a} {b} {} {}).\n%inputs {} {} {} {}.",
+                "%check decide : (p {a} {b} {} {})\n%inputs {} {} {} {}",
                 9 - a,
                 b - 4,
                 1 - a,
@@ -353,9 +358,9 @@ fn fixed_separator_profiles() {
     // change independently, including the two nonlinear results.
     let mut state = query(
         "p : int -> int -> int -> int -> int -> type = a b x y z =>
-        not (ne x (int_mul a (sub a z))) & not (ne y (int_mul b (sub b z))) &
-        lt x 8 & lt y 15.
-        %query p (sub 1 A) (int_add B 1) (sub 2 X) (int_add Y 4) 2.",
+          not (ne x (int_mul a (sub a z))) & not (ne y (int_mul b (sub b z))) &
+          lt x 8 & lt y 15\n\
+        %query p (sub 1 A) (int_add B 1) (sub 2 X) (int_add Y 4) 2",
     );
     check_profiles(&[-1, 0, 1, 2, 3], &[-2, -1, 0, 1, 2, 3, 4], |a, b| {
         let x = a * (a - 2);
@@ -363,7 +368,7 @@ fn fixed_separator_profiles() {
         accepted(
             &mut state,
             &format!(
-                "%check decide : (p {a} {b} {x} {y} 2).\n%inputs {} {} {} {}.",
+                "%check decide : (p {a} {b} {x} {y} 2)\n%inputs {} {} {} {}",
                 1 - a,
                 b - 1,
                 2 - x,
@@ -379,12 +384,12 @@ fn fixed_separator_profiles() {
 #[test]
 fn input_digit_budget() {
     let mut state = query(
-        "p : int -> int -> type = a b => lt -99 a & lt a 253 & not (ne (int_add a b) 203).
-         %query p (int_add X 1) (int_add Y 1).",
+        "p : int -> int -> type = a b => lt -99 a & lt a 253 & not (ne (int_add a b) 203)\n\
+        %query p (int_add X 1) (int_add Y 1)",
     );
     let cert = |x: i32| {
         let y = 201 - x;
-        format!("%check decide : (p {} {}).\n%inputs {x} {y}.", x + 1, y + 1)
+        format!("%check decide : (p {} {})\n%inputs {x} {y}", x + 1, y + 1)
     };
     let mut six = Vec::new();
     let mut maximum = 0;
@@ -446,7 +451,12 @@ fn fixed_private_spine() {
     let mut state = query(include_str!("../../src/solver/private_spine.no"));
     let cert = |x: i32| {
         let y = 202 - x;
-        format!("%check (c {{3}} {x} -2 {y} decide decide decide decide decide decide) : (p {x} {y}).\n%inputs {} {}.",x-1,y-1)
+        format!(
+            "%check (c {{3}} {x} -2 {y} decide decide decide decide decide decide) : (p {x} {y})\n\
+            %inputs {} {}",
+            x - 1,
+            y - 1
+        )
     };
     let peak = accepted(&mut state, &cert(101));
     let limit = peak.allowance - peak.left();
@@ -464,7 +474,7 @@ fn fixed_private_spine() {
     for wrong in [
         cert(100).replace("{3}", "{-3}"),
         cert(100).replace("-2", "-1"),
-        cert(100).replace("99 101.", "101 99."),
+        cert(100).replace("99 101", "101 99"),
     ] {
         assert!(replay(&mut state, &wrong).1.is_err());
     }
@@ -478,8 +488,8 @@ fn original_operands() {
 
     let mut state = query(
         "p : nat -> nat -> int -> int -> int -> nat -> type =
-           a b c d e f => lt a 10 & lt b 20 & ne c 0.
-         %query p X U (int_add Y Z) (int_add (of_nat X) Y) (int_add Y Z) X.",
+          a b c d e f => lt a 10 & lt b 20 & ne c 0\n\
+        %query p X U (int_add Y Z) (int_add (of_nat X) Y) (int_add Y Z) X",
     );
     let q = &state.1;
     let Term::Call(_, fields) = &q.nodes[q.root] else {
@@ -501,7 +511,7 @@ fn original_operands() {
     assert_eq!(q.inputs(), &[fields[0], args[0], args[1]]);
 
     let cert =
-        |a, last, words| format!("%check decide : (p 4 1 {a} 16 {a} {last}).\n%inputs {words}.");
+        |a, last, words| format!("%check decide : (p 4 1 {a} 16 {a} {last})\n%inputs {words}");
     accepted(&mut state, &cert(9, 4, "4 12 -3"));
     // Y and Z now have the same value, but both input positions remain.
     let same = accepted(&mut state, &cert(24, 4, "4 12 12"));
@@ -522,13 +532,13 @@ fn original_operands() {
 fn partial_key_visits() {
     let mut state = query(
         "p : nat -> int -> int -> nat -> int -> type = a b c d e =>
-         not (ne (of_nat a) b) & lt c b & not (ne (of_nat d) e).
-         %query p _ _ _ _ _.",
+          not (ne (of_nat a) b) & lt c b & not (ne (of_nat d) e)\n\
+        %query p _ _ _ _ _",
     );
     let wide = "9".repeat(90);
     let values = ["0", "0", "-3", &wide, &wide];
     let natural = [true, false, false, true, false];
-    let claim = format!("%check decide : (p {}).", values.join(" "));
+    let claim = format!("%check decide : (p {})", values.join(" "));
     let full = accepted(&mut state, &claim);
     assert_eq!(full.key, values);
     let mut seen = Vec::new();
@@ -579,8 +589,8 @@ fn pooled_calculation() {
     use crate::number::{one, Word};
 
     let mut state = query(
-        "p : int -> int -> type = x y => ne x 0.
-         %query p (sub (int_add X 1) 1) (sub (int_add X 1) 1).",
+        "p : int -> int -> type = x y => ne x 0\n\
+        %query p (sub (int_add X 1) 1) (sub (int_add X 1) 1)",
     );
     let x = Word::from_limbs([u64::MAX, u64::MAX - 1, u64::MAX, u64::MAX]).unwrap();
     let old = state.0.pool.integer("-7");
@@ -602,7 +612,7 @@ fn pooled_calculation() {
         assert_eq!(k.pool.mark(), mark);
 
         let other = k.pool.show(second);
-        let cert = format!("%check decide : (p {digits} {other}).\n%inputs {digits}.");
+        let cert = format!("%check decide : (p {digits} {other})\n%inputs {digits}");
         let (trace, checked) = replay(&mut state, &cert);
         assert_eq!(checked.is_ok(), valid);
         assert_eq!(
@@ -623,29 +633,30 @@ fn product_phases() -> std::io::Result<()> {
     use std::process::{Command, Stdio};
     let sources = [
         "p : int -> int -> int -> int -> int -> type = x u y v z =>
-        lt -2 x & lt x 2 & lt -2 y & lt y 2 &
-        not (ne u (sub z (int_mul x x))) & not (ne v (sub z (int_mul y y))).
-        %query p X (int_add U 0) Y (int_add V 0) 100.",
+          lt -2 x & lt x 2 & lt -2 y & lt y 2 &
+          not (ne u (sub z (int_mul x x))) & not (ne v (sub z (int_mul y y)))\n\
+        %query p X (int_add U 0) Y (int_add V 0) 100",
         "p : int -> int -> int -> int -> int -> type = a x b y z =>
-        lt -3 a & lt a 3 & ne a 0 & lt -2 b & lt b 3 &
-        not (ne x (int_mul a a)) & not (ne y (int_mul b b)).
-        %query p (sub 1 A) (int_add X 1) (int_add B 3) (sub 11 Y) (int_add X 1).",
+          lt -3 a & lt a 3 & ne a 0 & lt -2 b & lt b 3 &
+          not (ne x (int_mul a a)) & not (ne y (int_mul b b))\n\
+        %query p (sub 1 A) (int_add X 1) (int_add B 3) (sub 11 Y) (int_add X 1)",
         "p : nat -> int -> int -> int -> type = n x a y =>
-        lt n 3 & lt -2 x & lt x 2 & lt -2 y & lt y 3 & ne y 0 &
-        not (ne a (int_mul x x)). %query p _ _ _ _.",
+          lt n 3 & lt -2 x & lt x 2 & lt -2 y & lt y 3 & ne y 0 &
+          not (ne a (int_mul x x))\n\
+        %query p _ _ _ _",
         // A repeated signed literal may force two widenings.
         // Matching the explicit cast on Y first removes that wrapper.
         "p : int -> int -> nat -> int -> type = x a y b =>
-        lt -2 x & lt x 2 & lt y 3. %query p X X Y (of_nat Y).",
+          lt -2 x & lt x 2 & lt y 3\n\
+        %query p X X Y (of_nat Y)",
         // A single comparison or its negation exposes the predicate
         // head while checking decide, before evaluating the operands.
-        "p : int -> type = x => lt (int_mul x x) 3. %query p _.",
-        "p : int -> type = x => not (ne (int_mul x x) 1). %query p _.",
+        "p : int -> type = x => lt (int_mul x x) 3\n%query p _",
+        "p : int -> type = x => not (ne (int_mul x x) 1)\n%query p _",
         // The same natural telescope with and without signed elaboration.
-        "p : nat -> nat -> type = x y => lt x 2 & lt y 2. %query p _ _.",
-        "p : nat -> nat -> type = x y => lt (of_nat x) 2 & lt y 2. %query p _ _.",
-    ]
-    .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "));
+        "p : nat -> nat -> type = x y => lt x 2 & lt y 2\n%query p _ _",
+        "p : nat -> nat -> type = x y => lt (of_nat x) 2 & lt y 2\n%query p _ _",
+    ];
     let mut child = Command::new("lake")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/formal"))
         .args([
@@ -659,11 +670,14 @@ fn product_phases() -> std::io::Result<()> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
-    let trials = sources.each_ref().map(|source| query(source));
+    let trials = sources.map(query);
     let mut input = child.stdin.take().unwrap();
     for ((k, _), source) in trials.iter().zip(sources) {
         let active = k.has_implicits || k.signed;
-        writeln!(input, "{active}\t{source}")?;
+        // Preserve the declaration boundary in the one-line test protocol.
+        let (decl, goal) = source.rsplit_once('\n').unwrap();
+        let decl = decl.split_whitespace().collect::<Vec<_>>().join(" ");
+        writeln!(input, "{active}\t{decl}\t{goal}")?;
     }
     drop(input);
     let reply = child.wait_with_output()?;

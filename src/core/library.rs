@@ -166,19 +166,19 @@ mod tests {
 
     #[test]
     fn bootstrap_checks_definition_bodies() {
-        let good = "copy : nat -o nat = x => x.";
+        let good = "copy : nat -o nat = x => x";
         let mut k = bootstrap(good, 1).unwrap();
         assert!(k.declared("copy"));
         k.tick().unwrap();
         assert!(k.tick().is_err());
-        let bad = "copy : nat -o nat = x => 0.";
+        let bad = "copy : nat -o nat = x => 0";
         assert!(bootstrap(bad, 1).is_err());
     }
 
     #[test]
     fn failed_installation_spends_its_budget() {
         let mut k = Kernel::new(1);
-        let mut p = Parser::new("%use lists.").unwrap();
+        let mut p = Parser::new("%use lists").unwrap();
         assert!(p.run(&mut k, false).is_err());
         assert!(!k.declared("list"));
         assert!(k.tick().is_err());
@@ -187,7 +187,7 @@ mod tests {
     #[test]
     fn failed_dependency_open_is_atomic() {
         let mut k = Kernel::new(100_000);
-        let mut p = Parser::new("apart : nat. %use constraints.").unwrap();
+        let mut p = Parser::new("apart : nat\n%use constraints").unwrap();
         assert!(p.run(&mut k, false).is_err());
         assert!(!k.declared("list"));
         assert!(k.list_ops().is_none() && k.constraint("apart").is_none());
@@ -197,16 +197,16 @@ mod tests {
     #[test]
     fn replay_uses_the_checked_library_signature() {
         let modules = Modules::default();
-        let source = "%use lists. %use foundation. %synth proof : eq (list ()) [unit] [unit].";
-        let proof = "proof = refl (list ()) [unit].";
+        let source = "%use lists\n%use foundation\n%synth proof : eq (list ()) [unit] [unit]";
+        let proof = "proof = refl (list ()) [unit]";
         let graph = compile_proof(&modules, source, proof, 100_000).unwrap();
         let reordered =
-            "%use foundation. %use lists. %use lists. %synth proof : eq (list ()) [unit] [unit].";
+            "%use foundation\n%use lists\n%use lists\n%synth proof : eq (list ()) [unit] [unit]";
         assert_eq!(
             compile_proof(&modules, reordered, &graph, 100_000),
             Ok(graph.clone())
         );
-        let changed = "%use lists. %use foundation. %synth proof : eq (list ()) [unit] [].";
+        let changed = "%use lists\n%use foundation\n%synth proof : eq (list ()) [unit] []";
         assert!(replay(&modules, changed, &graph, 100_000).is_err());
     }
 }
