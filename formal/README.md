@@ -6387,6 +6387,40 @@ oracle interpretations. The proof does not translate arbitrary
 observers of raw bytes to such scripts or replace the ideal
 streams by a cryptographic hash.
 
+[GoldOutsideRegistry.replay](GoldOutsideRegistry.lean) reproduces
+the first late draw in both profiles from the 128 outside-point
+streams. The descriptor uses public geometry, the prior early root
+and the two late roots. In v3 the address uses the paired commitment
+before absorption of the eight claims. The sampler records success
+before the extra rotated-coset test. The reader charges one successful
+outside draw. Refusals still expose the raw group.
+
+After all three roots are declared, extending the Merkle history
+preserves the draw. Successful replay supplies valid geometry and
+lists the three declarations. A schedule must still fix the
+descriptor and declare those roots before the group is revealed.
+
+[GoldTyped.sound](GoldTyped.lean) derives the journal lookup check
+for a typed adversarial program. The program declares roots, opens
+groups of streams and emits files. Its declarations and request
+descriptors contain only finite data such as root bytes, public
+geometry, claims and prior replies. The [registry](GoldRegistry.lean)
+builds each semantic request at first issue from those data and the
+Merkle history at that time. Later entries cannot change an oracle
+fixed by a declared root.
+
+The program must satisfy two conditions on each reached branch.
+[Ready](GoldPolicy.lean) checks declared roots before reads, support,
+first exposure, geometry and budgets. `Registered` requires the
+submitted files' declarations, digest traffic and first-order
+descriptors to be present. [GoldRelease.submit](GoldRelease.lean)
+then proves agreement of all typed requests and answers, including
+repeated reads. No equality test on oracle functions is required
+of this interface. A raw observer could expose a stream before
+registering its role. Extending the result to such observers would
+require proving that their first exposures can be assigned the
+same descriptors as the subsequent verifier replay.
+
 [CheckedPaths.lean](CheckedPaths.lean) checks finite maps of opened rows.
 For a fixed transcript and certified coset, `check_iff` equates the
 coalesced fold and composition checks with every original path, including
