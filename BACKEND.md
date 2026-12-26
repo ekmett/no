@@ -1766,6 +1766,55 @@ comparison. This experiment adds no request to a proof and provides
 no [authentication of external replies](SOUNDNESS.md#linear-answers-on-the-fixed-bytes)
 against the pinned integer record.
 
+### Gold verification with one residual row
+
+A long chain of unrestricted additions can retain every output in Gold.
+Omission must be safe even on arbitrary payload bytes. To isolate the
+affine prefix, [gold.affine](benchmarks/gold.py) builds a balanced 64-bit
+sum and checks its total against a literal. That equality bounds the
+inputs. Every addition fits on replay, leaving just the equality.
+The shared case repeats one input of value 33. The fresh case uses
+distinct inputs of value 23 each. These choices keep every input at
+two retained bytes for any power of two from 16 through 2,048 leaves.
+Padded mode adds 192 bytes of reserve keys.
+
+Run from the repository root on Linux with an available CPU. To compare
+builds, pass a second executable after `no-gold` on the Python command
+line. Each check includes process startup, plan parsing, admission, proof
+reading and both verification stages. Generation and proving are outside
+the timer. The filesystem cache can be warm.
+
+```sh
+cargo build --release --locked --manifest-path proof/Cargo.toml --features experimental-gold --bin no-gold
+PYTHONPATH=benchmarks taskset -c 2 python3 - proof/target/release/no-gold <<'PY'
+from gold import verify_affine
+from sys import argv
+
+for n in (16, 2048):
+    for fresh in (False, True):
+        print(n, "fresh" if fresh else "shared", verify_affine(argv[1:], n, fresh))
+PY
+```
+
+The table reports median CLI CPU milliseconds for verification on an
+i9-12900K with Rust 1.91.0, seven checks after one warmup. The paired
+builds differ only by the
+[public transform](proof/src/field/gold/agreement/sampled.rs) change
+against `ca45e5a`. Each pair reads the same file. Fresh proofs can change
+field selection time, so compare builds on identical packets.
+
+| Inputs | Adds | Retained bytes | Plain before → after | Padded before → after |
+|---|---:|---:|---:|---:|
+| Shared | 15 | 2 | 7.32 → 7.21 | 33.53 → 33.01 |
+| Shared | 2,047 | 2 | 8.27 → 8.20 | 36.17 → 35.31 |
+| Fresh | 15 | 32 | 9.64 → 9.59 | 35.22 → 34.63 |
+| Fresh | 2,047 | 4,096 | 30.35 → 28.83 | 65.53 → 64.15 |
+
+In a separate instrumented baseline, the shared plain reverse sweep
+grew from 3 to 82 µs. At 2,047 additions, preparing the ring and retained
+layout, including the cap check, took 636 µs. With fresh inputs
+the early domain also grew from 256 to 8,192 rows in plain mode.
+
 ### What the compact verifier reads
 
 The [pinned verifier](proof/src/opening/fresh.rs) runs exact checks and

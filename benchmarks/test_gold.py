@@ -49,6 +49,33 @@ class Gold(unittest.TestCase):
             self.assertEqual(len(result["samples"]), 1)
             return result["samples"][0]
 
+    def test_affine(self):
+        for leaves in (8, 24, 4096):
+            with self.assertRaises(ValueError):
+                gold.affine(leaves)
+        for depth in range(4, 12):
+            leaves = 1 << depth
+            for fresh in (False, True):
+                plan, record = gold.affine(leaves, fresh)
+                words = list(map(int, record.split()[1:]))
+                count = leaves if fresh else 1
+                self.assertEqual(len(words), count + leaves - 1)
+                adds = [row.split()[1:] for row in plan.splitlines() if row.startswith(b"add ")]
+                self.assertEqual(len(adds), leaves - 1)
+                inputs = []
+                for i, ids in enumerate(adds, count):
+                    x, y, z = map(int, ids)
+                    inputs.extend([x, y])
+                    self.assertEqual(z, i)
+                    self.assertEqual(words[x] + words[y], words[z])
+                expected = list(range(leaves)) if fresh else [0] * leaves
+                self.assertEqual(inputs, expected + list(range(count, len(words) - 1)))
+                total = sum(words[i] for i in expected)
+                self.assertEqual(words[-1], total)
+                self.assertTrue(plan.endswith(f"k {total}\neq {len(words)-1} {len(words)}\n".encode()))
+                bits = total.bit_length() - (0 if fresh else 1)
+                self.assertTrue(8 < bits <= 16)
+
     def test_default(self):
         row = self.measure(compare=False)
         self.assertIn("padded", row)

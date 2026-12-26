@@ -26,7 +26,7 @@ fn full_products() -> Result<(), String> {
             no_numbers::decimal_limbs(y),
             ones(w)
         );
-        let encoded = q.encode(w, &ring.lift(&record)?)?;
+        let encoded = q.encoder.encode(w, &ring.lift(&record)?)?;
         let mut words = q.plan.words(full_line(&encoded)?)?;
         q.plan.check_words(&words, |_| true)?;
         assert_eq!(q.plan.compile_ring()?.retained()?.divisor_cap()?, 0);
@@ -59,7 +59,7 @@ fn overflow_rejected_by_target() -> Result<(), String> {
         bogus[x / 16] = 1 << (x % 16);
         bogus[32 + y / 16] = 1 << (y % 16);
         // Deliberately bypass the original record check.
-        let encoded = q.encode(512, &bogus)?;
+        let encoded = q.encoder.encode(512, &bogus)?;
         assert!(q.plan.compile_ring()?.pack(&encoded).is_err());
     }
     Ok(())

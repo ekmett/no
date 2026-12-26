@@ -10,10 +10,47 @@ use winterfell::math::{
     ExtensionOf, FieldElement,
 };
 
+// Natural twiddles for the forward butterflies. Both the four trace
+// lanes and the cubic public column start in bit-reversed order.
+pub(super) struct Forward(Vec<G>);
+
+impl Forward {
+    pub(super) fn new(n: usize) -> Self {
+        let g = root(n);
+        let mut powers = Vec::with_capacity(n / 2);
+        let mut power = G::ONE;
+        for _ in 0..n / 2 {
+            powers.push(power);
+            power *= g;
+        }
+        Self(powers)
+    }
+
+    pub(super) fn evaluate<F: FieldElement<BaseField = G>, T>(&self, rows: &mut [T])
+    where
+        [T]: FftInputs<F>,
+    {
+        let n = rows.len();
+        assert_eq!(n, 2 * self.0.len());
+        // A butterfly span of length m uses every (n/m)-th power.
+        let mut half = 1;
+        while half < n {
+            let stride = n / (2 * half);
+            for chunk in rows.chunks_exact_mut(2 * half) {
+                chunk.butterfly(0, half);
+                for (j, &tw) in self.0.iter().step_by(stride).enumerate().skip(1) {
+                    chunk.butterfly_twiddle(tw, j, half);
+                }
+            }
+            half *= 2;
+        }
+    }
+}
+
 pub(super) struct Domain {
     n: usize,
     inverse: Vec<G>,
-    forward: Vec<G>,
+    forward: Forward,
     powers: Vec<[G; 4]>,
 }
 
@@ -34,18 +71,10 @@ impl Domain {
             }
         }
         let g = root(n);
-        // Natural powers for the forward pass. A butterfly span of
-        // length m uses every (n/m)-th power of this root.
-        let mut forward = Vec::with_capacity(n / 2);
-        let mut power = G::ONE;
-        for _ in 0..n / 2 {
-            forward.push(power);
-            power *= g;
-        }
         Self {
             n,
             inverse: twiddles(g.inv(), n),
-            forward,
+            forward: Forward::new(n),
             powers,
         }
     }
@@ -61,19 +90,7 @@ impl Domain {
             .zip(column)
             .map(|(powers, x)| powers.map(|y| x * y))
             .collect();
-        // The forward butterflies consume this same bit-reversed order.
-        // All four lanes share each twiddle and finish in natural order.
-        let mut half = 1;
-        while half < self.n {
-            let stride = self.n / (2 * half);
-            for chunk in rows.chunks_exact_mut(2 * half) {
-                chunk.butterfly(0, half);
-                for (j, &tw) in self.forward.iter().step_by(stride).enumerate().skip(1) {
-                    chunk.butterfly_twiddle(tw, j, half);
-                }
-            }
-            half *= 2;
-        }
+        self.forward.evaluate(&mut rows);
         rows.into_flattened()
     }
 

@@ -14,10 +14,18 @@ use std::{collections::HashMap, fmt::Write};
 /// statement for binding. This is an exact integer encoding and does not
 /// establish comparisons by reducing operands modulo a prime.
 pub struct RingPlan<'a> {
-    source: &'a Plan,
+    source: Source<'a>,
     compiled: Plan,
     caps: Vec<u32>,
     scratch: Vec<Gate>,
+}
+
+// A one-shot caller borrows its input. Padded Gold admission owns
+// the checked source and its comparison recipe for later use.
+enum Source<'a> {
+    Borrowed(&'a Plan),
+    #[cfg(feature = "experimental-gold")]
+    Owned(Box<Plan>),
 }
 
 #[derive(Default)]
@@ -128,7 +136,7 @@ impl Plan {
         let text = render(self, caps.len() - first, &gates)?;
         let compiled = Plan::parse(&text)?;
         Ok(RingPlan {
-            source: self,
+            source: Source::Borrowed(self),
             compiled,
             caps,
             scratch,
@@ -179,7 +187,33 @@ pub(crate) fn render_slots(
     Ok(text)
 }
 
+#[cfg(feature = "experimental-gold")]
+impl Plan {
+    pub(crate) fn into_ring(self) -> Result<RingPlan<'static>, String> {
+        let RingPlan {
+            compiled,
+            caps,
+            scratch,
+            ..
+        } = self.compile_ring()?;
+        Ok(RingPlan {
+            source: Source::Owned(Box::new(self)),
+            compiled,
+            caps,
+            scratch,
+        })
+    }
+}
+
 impl RingPlan<'_> {
+    pub(crate) fn source(&self) -> &Plan {
+        match &self.source {
+            Source::Borrowed(p) => p,
+            #[cfg(feature = "experimental-gold")]
+            Source::Owned(p) => p,
+        }
+    }
+
     /// The ordinary compiled integer plan. Calling Plan::retained directly
     /// on it loses bounds established by comparisons on the source.
     pub fn plan(&self) -> &Plan {
@@ -200,8 +234,8 @@ impl RingPlan<'_> {
     }
 
     pub(crate) fn lift(&self, input: &str) -> Result<Vec<u16>, String> {
-        let source = self.source.words(full_line(input)?)?;
-        self.source.check_words(&source, |_| true)?;
+        let source = self.source().words(full_line(input)?)?;
+        self.source().check_words(&source, |_| true)?;
         let n = self.compiled.bits / 16;
         let mut words = vec![0u16; n * self.caps.len()];
         for (dst, &digit) in words.iter_mut().zip(source.iter().flatten()) {

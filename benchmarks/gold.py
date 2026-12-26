@@ -36,6 +36,28 @@ def schedule(n):
             " =>\n  " + " &\n  ".join(checks) + "\n%query plan" + " _" * len(args) + "\n")
 
 
+def affine(leaves, fresh=False):
+    """One residual equality after a balanced tree of 64-bit additions."""
+    if not 16 <= leaves <= 2048 or leaves & (leaves - 1):
+        raise ValueError("expected a power of two from 16 through 2048 leaves")
+    # The final literal bounds every leaf. Reading one wire twice in
+    # each bottom pair tightens that bound by one bit for the shared case.
+    count = leaves if fresh else 1
+    words = [23 if fresh else 33] * count
+    plan = ["NO-NAT-1 64"] + ["v"] * count
+    layer = list(range(leaves)) if fresh else [0] * leaves
+    while len(layer) > 1:
+        parents = []
+        for x, y in zip(layer[::2], layer[1::2]):
+            parents.append(len(words))
+            plan.extend(["v", f"add {x} {y} {len(words)}"])
+            words.append(words[x] + words[y])
+        layer = parents
+    plan.extend([f"k {words[-1]}", f"eq {layer[0]} {len(words)}"])
+    record = "$values " + " ".join(map(str, words)) + "\n"
+    return ("\n".join(plan) + "\n").encode(), record.encode()
+
+
 def cases():
     triangle = ROOT / "tests/fixtures/triangle-locals.no"
     overlap = ROOT / "examples/overlap.no"
@@ -105,6 +127,34 @@ def child_ms():
     import resource
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
     return 1000 * (usage.ru_utime + usage.ru_stime)
+
+
+def verify_affine(readers, leaves, fresh=False, samples=7):
+    """Median CLI CPU milliseconds per reader on the same packet, POSIX only."""
+    if os.name != "posix":
+        raise ValueError("verifier timing needs POSIX child CPU accounting")
+    if not readers or len(set(readers)) != len(readers) or samples < 1:
+        raise ValueError("supply distinct readers and a positive sample count")
+    public, record = affine(leaves, fresh)
+    args = argparse.Namespace(timeout=30)
+    result = {}
+    with TemporaryDirectory() as tmp:
+        plan, values = (Path(tmp) / p for p in ("plan", "values"))
+        plan.write_bytes(public)
+        for mode in ("plain", "padded"):
+            proof = Path(tmp) / mode
+            values.write_bytes(record)
+            run(args, readers[0], "prove", mode, plan, values, proof)
+            values.unlink()
+            times = {exe: [] for exe in readers}
+            for i in range(samples + 1):
+                order = readers if i % 2 == 0 else reversed(readers)
+                for exe in order:
+                    start = child_ms()
+                    run(args, exe, "verify", mode, plan, proof)
+                    times[exe].append(child_ms() - start)
+            result[mode] = {exe: round(median(t[1:]), 3) for exe, t in times.items()}
+    return result
 
 
 def phase(args, row, name, *cmd):

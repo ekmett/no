@@ -136,7 +136,9 @@ pub(super) fn decode(source: &Plan, mode: Mode, bytes: &[u8]) -> Result<([u8; 32
 pub fn prove(source: &Plan, mode: Mode, values: &str) -> Result<Vec<u8>, String> {
     // Draws already arrive in bounded chunks. Read directly so the
     // OS cursor cannot advance beyond the last permitted request.
-    prove_using(source, mode, values, || File::open("/dev/urandom"))
+    prove_using(&source.compile_ring()?, mode, values, || {
+        File::open("/dev/urandom")
+    })
 }
 
 // Keep replay inside unit tests. The caller's reader observes exactly
@@ -148,19 +150,19 @@ pub(crate) fn prove_with_reader(
     values: &str,
     rng: &mut impl Read,
 ) -> Result<Vec<u8>, String> {
-    prove_using(source, mode, values, || Ok(rng))
+    prove_using(&source.compile_ring()?, mode, values, || Ok(rng))
 }
 
-fn prove_using<R: Read>(
-    source: &Plan,
+pub(super) fn prove_using<R: Read>(
+    ring: &crate::RingPlan<'_>,
     mode: Mode,
     values: &str,
     open: impl FnOnce() -> io::Result<R>,
 ) -> Result<Vec<u8>, String> {
-    let ring = source.compile_ring()?;
-    let shape = Instance::new(source, &ring, mode)?;
+    let source = ring.source();
+    let shape = Instance::new(source, ring, mode)?;
     let count = members(&shape)?;
-    let mut body = ring.pack(values)?;
+    let mut body = shape.layout.pack_words(&ring.lift(values)?)?;
     let start = body.len();
     body.resize(shape.bytes, 0);
     let limit = match mode {
@@ -194,8 +196,15 @@ pub fn verify(source: &Plan, mode: Mode, bytes: &[u8]) -> Result<(), String> {
 /// A single member retains its original framing, including the plain v1
 /// magic. A wider plain proof has no count field or outer header.
 pub fn verify_reader(source: &Plan, mode: Mode, reader: impl Read) -> Result<(), String> {
-    let ring = source.compile_ring()?;
-    let shape = Instance::new(source, &ring, mode)?;
+    verify_ring(&source.compile_ring()?, mode, reader)
+}
+
+pub(super) fn verify_ring(
+    ring: &crate::RingPlan<'_>,
+    mode: Mode,
+    reader: impl Read,
+) -> Result<(), String> {
+    let shape = Instance::new(ring.source(), ring, mode)?;
     let count = members(&shape)?;
     let limit = if count == 1 {
         MAX_PROOF_BYTES
@@ -225,7 +234,7 @@ pub fn verify_reader(source: &Plan, mode: Mode, reader: impl Read) -> Result<(),
                 .read_exact(&mut raw)
                 .map_err(|_| "truncated projection")?;
         }
-        let (nonce, proof) = decode(source, mode, &raw)?;
+        let (nonce, proof) = decode(shape.source, mode, &raw)?;
         if *early.get_or_insert(proof.early) != proof.early {
             return Err("different early root".into());
         }

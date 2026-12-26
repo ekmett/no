@@ -218,6 +218,10 @@ impl Builder {
 
 pub(crate) struct Lowered {
     pub(crate) plan: Plan,
+    pub(crate) encoder: Encoder,
+}
+
+pub(crate) struct Encoder {
     cells: Vec<Cell>,
 }
 
@@ -241,10 +245,12 @@ impl Lowered {
         let plan = Plan::parse(&text)?;
         Ok(Self {
             plan,
-            cells: b.cells,
+            encoder: Encoder { cells: b.cells },
         })
     }
+}
 
+impl Encoder {
     pub(crate) fn encode(&self, bits: usize, source: &[u16]) -> Result<String, String> {
         let mut words: Vec<Word> = Vec::with_capacity(self.cells.len());
         let mut record = String::from("$values");

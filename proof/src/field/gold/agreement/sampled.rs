@@ -2,11 +2,15 @@
 use super::{
     super::{
         cyclic::{byte, twiddles},
+        domain::Forward,
         request::{Public, B, C},
     },
     root, ExtensionOf, FieldElement, Mix, Params, Row, E, G, HELP, SHIFT,
 };
-use winterfell::math::{batch_inversion, fft};
+use winterfell::math::{
+    batch_inversion,
+    fft::{self, fft_inputs::FftInputs},
+};
 
 // L_j(offset * omega^k) = L_0(offset * omega^(k-j)) on each coset.
 // Prefix sums of L_0 therefore give every contiguous selector, including
@@ -65,24 +69,30 @@ impl Mix {
                 }
             }
         }
+        // Keep the unnormalized inverse transforms in bit-reversed order.
+        // The four forward passes can consume those coefficients directly.
         let inverse = twiddles(root(n).inv(), n);
-        fft::interpolate_poly(&mut a, &inverse);
-        fft::interpolate_poly(&mut b, &inverse);
+        a.fft_in_place(&inverse);
+        b.fft_in_place(&inverse);
+        drop(inverse);
+        let normalize = G::new(n as u64).inv();
 
         let bytes = p.coeff.len();
         let live = bytes.max(HELP);
-        let trace = twiddles(root(n), n);
+        let forward = Forward::new(n);
         let mut values = vec![E::ZERO; n];
         let mut offset = SHIFT;
         for phase in 0..4 {
             let xn = offset.exp(n as u64);
-            let inv = (xn - G::ONE).inv();
-            let mut power = inv;
-            for ((value, &a), &b) in values.iter_mut().zip(&a).zip(&b) {
-                *value = (a + b.mul_base(xn)).mul_base(power);
+            // Apply the inverse length and coset shift in one pass. The
+            // exponent is i, while the storage position is its reversal.
+            let mut power = (xn - G::ONE).inv() * normalize;
+            for i in 0..n {
+                let j = fft::permute_index(n, i);
+                values[j] = (a[j] + b[j].mul_base(xn)).mul_base(power);
                 power *= offset;
             }
-            fft::evaluate_poly(&mut values, &trace);
+            forward.evaluate(&mut values);
 
             let basis = lagrange(n, offset, xn);
             let quotient = quotient_weights(&basis);
@@ -159,9 +169,14 @@ mod tests {
         let u = std::array::from_fn(|i| G::new(31 * i as u64 + 1));
         let v = std::array::from_fn(|i| G::new(37 * i as u64 + 2));
         let mask = E::new(G::ONE, G::new(2), G::new(3));
-        let mut expected = vec![([G::ZERO; 13], E::ZERO); 4 * n];
+        let mut expected = vec![([G::ZERO; 13], E::ZERO, E::ZERO); 4 * n];
         Domain::new(n).visit(&p, |i, s| {
-            expected[i] = (s[..13].try_into().unwrap(), mix.at(i, u, v, s, mask));
+            let factors = &mix.factors[i % 4];
+            let digit = factors[factors.len() - mix.digits.len()..]
+                .iter()
+                .zip(&s[13..])
+                .fold(E::ZERO, |acc, (a, &d)| acc + a.mul_base(d));
+            expected[i] = (s[..13].try_into().unwrap(), mix.at(i, u, v, s, mask), digit);
         });
         let mut checked = 0;
         mix.visit_public(
@@ -169,6 +184,8 @@ mod tests {
             &p,
             |phase| (phase..4 * n).step_by(4),
             |i, s, digit| {
+                assert_eq!(i, 4 * (checked % n) + checked / n);
+                assert_eq!(expected[i].2, digit, "coefficient at {i}");
                 assert_eq!(expected[i].0, s[..13], "selectors or corrections at {i}");
                 assert_eq!(
                     expected[i].1,

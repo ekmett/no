@@ -119,11 +119,11 @@ fn expanded_limits() -> Result<(), String> {
 // Count only fresh private slots. A folded basis may have no suffix.
 fn rendered(ring: &RingPlan<'_>) -> Result<String, String> {
     let compiled = ring.plan();
-    let extra = compiled.wires[ring.source.wires.len()..]
+    let extra = compiled.wires[ring.source().wires.len()..]
         .iter()
         .filter(|w| w.is_none())
         .count();
-    render(ring.source, extra, &compiled.gates)
+    render(ring.source(), extra, &compiled.gates)
 }
 
 // Print from the actual reconstructed payload, omitting only literal slots.
