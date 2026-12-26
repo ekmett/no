@@ -52,6 +52,23 @@ include front
 private theorem label : GoldModules.classify t = .refined :=
   (GoldModules.classify_refined t).mpr ⟨r,front⟩
 
+-- A successful original candidate fixes the whole program, including
+-- the inverse that recovers an assignment from an LF caller.
+theorem preserved {previous : ModuleApplications.Candidate snap r.request r.certificate}
+    (ok : ModuleApplications.candidate snap r.request r.certificate .original = some previous) :
+    r.program = previous.typed.q ∧ t.tape = previous.output.tape ∧ t.text = previous.output.text := by
+  have picked := r.selection
+  rw [ModuleApplications.selectInventory,ModuleApplications.original_preserved ok,
+    Option.map_some] at picked
+  obtain ⟨inv,program,compiled,out⟩ := previous
+  change some inv = some r.inventory at picked
+  cases Option.some.inj picked.symm
+  cases Option.some.inj (r.built.symm.trans compiled)
+  have same : t.tape = out.tape := by
+    rw [t.tagged,front,out.tagged]
+    rfl
+  exact ⟨rfl,same,t.rendered.trans ((congrArg Compare.render same).trans out.rendered.symm)⟩
+
 -- Identify the existential claim's entire registration with the one
 -- recovered from these public files, including its transition table.
 theorem holds_iff : Holds snap .refined ↔ Realized r := by
@@ -61,7 +78,7 @@ theorem holds_iff : Holds snap .refined ↔ Realized r := by
     cases Option.some.inj (t.resolved.symm.trans origin.resolved)
     cases Option.some.inj (r.parsed.symm.trans origin.parsed)
     cases Option.some.inj (r.prepared.symm.trans origin.prepared)
-    cases Option.some.inj (r.inventoried.symm.trans origin.inventoried)
+    cases Option.some.inj (r.selection.symm.trans origin.selection)
     exact ⟨e,f,valid.sequence origin,valid.computed,valid,typed⟩
   · rintro ⟨e,f,solution⟩
     have source := GoldModules.admissible t
@@ -126,16 +143,36 @@ def TypedInput (t : Target snap) (r : RefinedProgram snap t.src) (graph : ByteAr
     valuesText dag snap = some full ∧ RefineClosed.check t.src dag = true ∧
     Projection dag full t words ∧ TypedOpening t r dag words
 
+-- The original candidate includes the frame, tag and final decoder.
+-- Every reader is prepared for its selected text before it sees proof
+-- bytes. Every graph the writer accepts opens that same typed program.
+theorem public_choice :
+    (r.inventory.policy = .tight ↔
+      ModuleApplications.candidate snap r.request r.certificate .original = none) ∧
+    (∀ hash fuel mode, GoldModules.prepareClaim hash fuel mode snap =
+      .ok (.refined,GoldVerifierInput.reader hash fuel mode t.text)) ∧
+    ∀ graph text full, GoldModulesWriter.project snap graph = some (text,full) →
+      text = t.text ∧ ∃ dag words, GoldSpine.Original graph dag ∧
+        valuesText dag snap = some full ∧ RefineClosed.check t.src dag = true ∧
+        Projection dag full t words ∧ TypedOpening t r dag words := by
+  refine ⟨ModuleApplications.policy_iff r.selection,?_,?_⟩
+  · intro hash fuel mode
+    exact GoldModules.prepareClaim_iff.mpr ⟨t,built,(label front).symm,rfl⟩
+  intro graph text full made
+  obtain ⟨dag,raw,same,values,checked⟩ :=
+    GoldModulesWriter.project_direct built (label front) made
+  obtain ⟨_,words,p⟩ := GoldModules.projected values
+  cases Option.some.inj (built.symm.trans p.built)
+  exact ⟨same,dag,words,raw,values,checked,p,p.typing front⟩
+
 theorem projected (graph : ByteArray) :
     (GoldModulesWriter.project snap graph).isSome = true ↔ TypedInput t r graph := by
   constructor
   · intro ok
     obtain ⟨⟨text,full⟩,made⟩ := Option.isSome_iff_exists.mp ok
-    obtain ⟨dag,raw,_,values,checked⟩ :=
-      GoldModulesWriter.project_direct built (label front) made
-    obtain ⟨_,words,p⟩ := GoldModules.projected values
-    cases Option.some.inj (built.symm.trans p.built)
-    exact ⟨_,_,_,raw,values,checked,p,p.typing front⟩
+    obtain ⟨_,dag,words,raw,values,checked,p,typed⟩ :=
+      (public_choice built front).2.2 graph text full made
+    exact ⟨dag,full,words,raw,values,checked,p,typed⟩
   · rintro ⟨dag,full,_,raw,values,_,p,_⟩
     exact Option.isSome_iff_exists.mpr
       ⟨(t.text,full),GoldModulesWriter.project_iff.mpr ⟨dag,raw,p.plan,values⟩⟩
@@ -294,11 +331,13 @@ theorem batch {A B : Type} (attempts : Nat) (before : Program B)
   · intro typed out hit left file right atFile
     exact (projected built front _).mpr (typed out hit left file right atFile)
 
+#print axioms preserved
 #print axioms holds_iff
 #print axioms established_iff
 #print axioms reachable_iff
 #print axioms unreachable
 #print axioms reports
+#print axioms public_choice
 #print axioms projected
 #print axioms recovered
 #print axioms prepared

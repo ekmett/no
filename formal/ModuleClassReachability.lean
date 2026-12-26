@@ -36,9 +36,10 @@ theorem shorten {xs : List Nat} (positive : xs ≠ [])
       ys.head? = xs.head? ∧ ∀ p ∈ inv.samples.pairs, Path inv.edges p.1 ys p.2 := by
   obtain ⟨p,mem⟩ := List.exists_mem_of_ne_nil _ inv.nonempty
   have used := labels_used (inv:=inv) (paths p mem)
-  exact ObservationHorizon.joint (fun _ _ => inv.deterministic)
-    (fun e hit => (inv.bounds e hit).2) (fun _ h _ ha => inv.total h (used ha))
-    (fun p hit => (inv.limits p hit).1) positive paths
+  obtain ⟨ys,sub,ne,len,first,joint⟩ := ObservationHorizon.joint_tight
+    (fun _ _ => inv.deterministic) (fun e hit => (inv.bounds e hit).2)
+    (fun _ h _ ha => inv.total h (used ha)) (fun p hit => (inv.limits p hit).1) positive paths
+  exact ⟨ys,sub,ne,Nat.le_trans len inv.tight_le,first,joint⟩
 
 #print axioms shorten
 

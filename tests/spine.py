@@ -2671,4 +2671,75 @@ with tempfile.TemporaryDirectory() as tmp:
     cross(low[1], low[2])
     cross(low[2], low[1])
 
+    # A common rotation must restore all observed positions. The proof
+    # tree follows the left association of the public observations.
+    source = root / "restore.no"
+
+    def wheel(states, inputs, *, idle=False, outputs=None):
+        lines = ["%use foundation", "%data dial : type where"]
+        lines.extend(f"  {x} : dial" for x in states)
+        lines.extend(["%class motion a where", "  turn : a -o a"])
+        if idle:
+            lines.append("  rest : a -o a")
+        lines.extend(["%instance motion dial where", "  turn x = case x of"])
+        for a, b in zip(states, states[1:] + states[:1], strict=True):
+            lines.append(f"    {a} => {b}")
+        if idle:
+            lines.append("  rest x = x")
+        pairs = zip(inputs, inputs if outputs is None else outputs, strict=True)
+        tests = " & ".join(f"eq dial (f {a}) {b}" for a, b in pairs)
+        lines.append(f"%synth restore : refine (dial -o dial) (f => {tests})")
+        return "\n".join(lines) + "\n"
+
+    def rotation(inputs, turns):
+        body = "turn (" * turns + "x" + ")" * turns
+        tests = " & ".join(f"eq dial (f {x}) {x}" for x in inputs)
+        evidence = f"refl dial {inputs[0]}"
+        for x in inputs[1:]:
+            evidence = f"<{evidence}, refl dial {x}>"
+        return f"pack (dial -o dial) (f => {tests}) (x => {body}) ({evidence})"
+
+    def project_rotation(text, witness):
+        plan_for(text)
+        graph, values = encode(witness, "restore")
+        dag.write_text(graph)
+        run(lean, "--verify-closed", source, dag)
+        run(lean, "--link-spine", source, plan, full, dag)
+        run(replay, "--boundary", plan, full)
+        return graph, values
+
+    compass = ("north", "east", "south", "west")
+    repeated = compass + compass[:1]
+    project_rotation(wheel(compass, repeated), rotation(repeated, len(compass)))
+    graph, values = project_rotation(wheel(compass, compass), rotation(compass, len(compass)))
+    crossed = (compass[1], compass[0], *compass[2:])
+    plan_for(wheel(compass, compass, outputs=crossed))
+    reject_graph(graph)
+    run(lean, "--verify-closed", source, dag, reject=True)
+    refute(values)
+
+    # The original plan fits with all n^2 steps. Its final complete
+    # revolution would be lost if we always used the n*(n-1) bound.
+    days = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+    inputs = days[:2]
+    text = wheel(days, inputs, idle=True)
+    _, values = project_rotation(text, rotation(inputs, len(days) ** len(inputs)))
+    _, slots, _ = cells_and_rows(values)
+
+    # The public frame uses up to 31 source bytes per slot. Add enough
+    # to exhaust the original plan's remaining room without changing LF.
+    slot_limit, bytes_per_word = 4096, 31
+    room = slot_limit - len(slots)
+    padded = "#" + "x" * (bytes_per_word * (room + 1)) + "\n" + text
+    plan_for(padded)
+    run(lean, "--verify-closed", source, dag)
+    run(lean, "--spine-values", dag, source, reject=True)
+    project_rotation(padded, rotation(inputs, len(days)))
+
+    # Public words alone can exhaust the slot limit without affecting LF.
+    source.write_text("#" + "x" * (bytes_per_word * slot_limit) + "\n" + text)
+    run(check, "--verify-proof", dag, source)
+    run(lean, "--verify-closed", source, dag)
+    run(lean, "--spine-plan", source, reject=True)
+
 print("Application proofs: routing, projections, grades, additive usage and bounded plans")

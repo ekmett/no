@@ -356,17 +356,18 @@ Try replacing `twice` in the proof with `(x => step (step x))`. This
 changes the assignment under the same public plan. Use a fresh proof
 path for each run.
 
-With `n` constructors and `d` distinct starting positions, the plan
-allows one to `n^d` calls. Here the maximum is four, and `twice`
-counts as one. All positions follow the same calls and stop together.
-If a chain works in the compiled transition table, one fits this
-bound. The writer checks the exact chain supplied. The direct checker
-can accept longer chains within its graph and evaluation budgets.
+With `n` constructors and `d` distinct starting positions, the planner
+first allows up to `n^d` calls. The barrier plan allows four, and
+`twice` counts as one. If the original plan fails to compile, the planner
+uses [distinct requested outputs](../../formal/README.md#class-functions-on-finite-data)
+to try a tighter bound. The source alone determines the plan. If any
+nonempty chain works in the compiled table, one fits the chosen bound.
+The writer checks the exact chain supplied. The direct checker can
+accept longer chains within its own budgets.
 
-The planner refuses `n^d` above 4096. Even smaller problems can exceed
-the [limits](../../formal/README.md#class-functions-on-finite-data)
-of 4096 slots or 16384 gates. Repeated observations still count
-toward evaluation work. A refusal leaves existence open.
+The bound cannot exceed 4,096 calls. The entire plan must fit
+4,096 slots, 16,384 gates and 256 KiB. Repeated observations still
+count toward evaluation work. A refusal leaves existence open.
 Successfully compiled refinements pass padded writer preflight.
 To use that mode, select `padded` at both ends.
 

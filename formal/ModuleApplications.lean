@@ -101,6 +101,123 @@ structure ClassProgram (snap : Snapshot) (src : EventText.ModuleSource.Source)
 
 abbrev ClassProgram.program {snap src} (c : ClassProgram snap src) := c.typed.q
 
+-- Admission includes the two public literals and a complete round trip
+-- through the text decoder. Keep the successful tape and its exact bytes.
+structure Emission (snap : Snapshot) (p : Plan) where
+  tape : Plan
+  valid : ModuleTag.Valid p (size snap)
+  tagged : tape = ModuleTag.tag p (size snap)
+  text : String
+  rendered : text = Compare.render tape
+  decoded : TextRecord.decodePlan text = some tape
+
+private def emit (snap : Snapshot) (p : Plan) : Option (Emission snap p) := do
+  let n := size snap
+  let tape := ModuleTag.tag p n
+  let text := Compare.render tape
+  if pass : ModuleTag.Valid p n ∧ TextRecord.decodePlan text = some tape then
+    return ⟨tape,pass.1,rfl,text,rfl,pass.2⟩
+  failure
+
+open RefineSource (Request)
+open ModuleClassDeclarations (Certificate)
+open ModuleClassTransitions (Inventory Policy)
+
+variable {src : EventText.ModuleSource.Source}
+
+structure Candidate (snap : Snapshot) (q : Request src) (c : Certificate q.assembly.probe) where
+  inventory : Inventory q.assembly c
+  typed : ModuleClassPath.Program q.assembly c inventory
+  built : ModuleClassPath.compile q.assembly c inventory = some typed
+  output : Emission snap (typed.q.plan (ModuleFrame.frame snap))
+
+private def assemble (snap : Snapshot) (q : Request src) (c : Certificate q.assembly.probe)
+    (inv : Inventory q.assembly c) : Option (Candidate snap q c) := do
+  let ⟨p,built⟩ ← (ModuleClassPath.compile q.assembly c inv).attach
+  return ⟨inv,p,built,← emit snap (p.q.plan (ModuleFrame.frame snap))⟩
+
+-- A policy describes one attempt. Both attempts in select share the
+-- source registration and transition table.
+def candidate (snap : Snapshot) (q : Request src) (c : Certificate q.assembly.probe)
+    (policy : Policy) : Option (Candidate snap q c) :=
+  (ModuleClassTransitions.build q c policy).bind (assemble snap q c)
+
+def select (snap : Snapshot) (q : Request src) (c : Certificate q.assembly.probe) :
+    Option (Candidate snap q c) := do
+  let b ← ModuleClassTransitions.prepare q c
+  let attempt := fun policy => (b.select policy).bind (assemble snap q c)
+  attempt .original <|> attempt .tight
+
+def selectInventory (snap : Snapshot) (q : Request src) (c : Certificate q.assembly.probe) :=
+  (select snap q c).map Candidate.inventory
+
+section
+variable {snap : Snapshot} {q : Request src} {c : Certificate q.assembly.probe}
+    {policy : Policy} {v : Candidate snap q c} {inv : Inventory q.assembly c}
+
+theorem select_eq (snap : Snapshot) (q : Request src) (c : Certificate q.assembly.probe) :
+    select snap q c = (candidate snap q c .original <|> candidate snap q c .tight) := by
+  unfold select candidate ModuleClassTransitions.build
+  cases ModuleClassTransitions.prepare q c <;> rfl
+
+theorem original_preserved (hit : candidate snap q c .original = some v) :
+    select snap q c = some v := by
+  rw [select_eq,hit]
+  rfl
+
+-- A previously compiled and decoded plan fixes the whole candidate.
+-- No new condition is imposed on the old successful path.
+theorem candidate_iff :
+    candidate snap q c policy = some v ↔
+    ModuleClassTransitions.build q c policy = some v.inventory := by
+  constructor
+  · intro ok
+    obtain ⟨inv,built,hit⟩ := Option.bind_eq_some_iff.mp ok
+    simp only [assemble,Option.bind_eq_bind,Option.bind_eq_some_iff] at hit
+    obtain ⟨⟨p,compiled⟩,_,_,_,done⟩ := hit
+    cases done
+    exact built
+  · obtain ⟨inv,p,compiled,tape,valid,rfl,text,rfl,decoded⟩ := v
+    intro built
+    unfold candidate
+    rw [built,Option.bind_some]
+    unfold assemble
+    rw [Option.attach_eq_some _ ⟨p,compiled⟩]
+    simp [emit,valid,decoded]
+
+private theorem candidate_ok (ok : candidate snap q c policy = some v) :
+    v.inventory.policy = policy ∧
+    ModuleClassTransitions.build q c v.inventory.policy = some v.inventory := by
+  obtain ⟨b,ready,picked⟩ := Option.bind_eq_some_iff.mp (candidate_iff.mp ok)
+  exact ⟨ModuleClassTransitions.chosen picked,ModuleClassTransitions.selection ready picked⟩
+
+theorem selected (ok : selectInventory snap q c = some inv) :
+    ModuleClassTransitions.build q c inv.policy = some inv ∧
+    (inv.policy = .tight ↔ candidate snap q c .original = none) := by
+  obtain ⟨v,hit,rfl⟩ := Option.map_eq_some_iff.mp ok
+  rw [select_eq] at hit
+  cases attempt : candidate snap q c .original with
+  | none =>
+    rw [attempt] at hit
+    have proof := candidate_ok (policy:=.tight) hit
+    exact ⟨proof.2,iff_of_true proof.1 rfl⟩
+  | some old =>
+    rw [attempt] at hit
+    cases Option.some.inj hit
+    obtain ⟨mode,built⟩ := candidate_ok attempt
+    exact ⟨built,by simp [mode]⟩
+
+theorem policy_iff (ok : selectInventory snap q c = some inv) :
+    inv.policy = .tight ↔ candidate snap q c .original = none :=
+  (selected ok).2
+
+end
+
+#print axioms candidate_iff
+#print axioms select_eq
+#print axioms original_preserved
+#print axioms policy_iff
+
 structure RefinedProgram (snap : Snapshot) (src : EventText.ModuleSource.Source)
     extends ClassScope snap src where
   marked : usesRefinement src = true
@@ -109,7 +226,8 @@ structure RefinedProgram (snap : Snapshot) (src : EventText.ModuleSource.Source)
   certificate : ModuleClassDeclarations.Certificate request.assembly.probe
   prepared : ModuleClassDeclarations.prepare request.assembly.probe = some certificate
   inventory : ModuleClassTransitions.Inventory request.assembly certificate
-  inventoried : ModuleClassTransitions.build request certificate = some inventory
+  inventoried : ModuleClassTransitions.build request certificate inventory.policy = some inventory
+  selection : selectInventory snap request certificate = some inventory
   typed : ModuleClassPath.Program request.assembly certificate inventory
   built : ModuleClassPath.compile request.assembly certificate inventory = some typed
 
@@ -125,7 +243,7 @@ inductive Front (snap : Snapshot) (src : EventText.ModuleSource.Source) where
   | classes (c : ClassProgram snap src)
   | refined (r : RefinedProgram snap src)
 
-variable {snap : Snapshot} {src : EventText.ModuleSource.Source}
+variable {snap : Snapshot}
 
 def Front.header : Front snap src → EventText.Header
   | .ordinary o => o.assembly.header
@@ -137,31 +255,6 @@ def Front.program (f : Front snap src) : Applications.Program (ModuleFrame.frame
   | .ordinary o => o.program
   | .classes c => .mixed c.program
   | .refined r => .mixed r.program
-
-private def classes (scope : ClassScope snap src) : Option (Front snap src) := do
-  if marked : usesRefinement src then
-    let ⟨q,parsed⟩ ← (RefineSource.read src).attach
-    let ⟨c,prepared⟩ ← (ModuleClassDeclarations.prepare q.assembly.probe).attach
-    let ⟨inv,inventoried⟩ ← (ModuleClassTransitions.build q c).attach
-    let ⟨p,built⟩ ← (ModuleClassPath.compile q.assembly c inv).attach
-    return .refined ⟨scope,marked,q,parsed,c,prepared,inv,inventoried,p,built⟩
-  else
-    let ⟨a,assembled⟩ ← (EventText.ModuleClassAssembly.assemble src).attach
-    let ⟨c,prepared⟩ ← (ModuleClassDeclarations.prepare a.probe).attach
-    let ⟨p,built⟩ ← (ModuleClassPlan.compile a c).attach
-    return .classes ⟨scope,Bool.eq_false_iff.mpr marked,a,assembled,c,prepared,p,built⟩
-
-private def compile (snap : Snapshot) (src : EventText.ModuleSource.Source) :
-    Option (Front snap src) := do
-  if selected : usesClasses src then
-    match absent : EventText.ModuleAssembly.assemble src with
-    | some _ => failure
-    | none =>
-      if route : !src.entry.imports.isEmpty || (snap.files.isEmpty &&
-          (Applications.headerAt snap.entry.path snap.entry.text).isNone) then
-        classes ⟨selected,absent,by simpa [ClassRoute] using route⟩
-      else failure
-  else return .ordinary (← ordinary snap src (Bool.eq_false_iff.mpr selected))
 
 structure Target (snap : Snapshot) where
   src : EventText.ModuleSource.Source
@@ -177,22 +270,97 @@ structure Target (snap : Snapshot) where
 
 abbrev Target.program (t : Target snap) := t.front.program
 
--- Every branch shares the same frame, public tag and canonical decoding.
+private def finish (resolved : EventText.ModuleSnapshot.resolve snap = some src)
+    (f : Front snap src) (out : Emission snap f.program.tape) : Target snap :=
+  ⟨src,resolved,f,out.tape,out.valid,out.tagged,
+    by
+      obtain ⟨front,h⟩ := f.program.bound
+      rw [out.tagged,ModuleTag.slots,h]
+      exact ModuleFrame.recover_tagged front snap,
+    out.text,out.rendered,out.decoded⟩
+
+private def publish (resolved : EventText.ModuleSnapshot.resolve snap = some src)
+    (f : Front snap src) : Option (Target snap) :=
+  (emit snap f.program.tape).map (finish resolved f)
+
+private def classes (scope : ClassScope snap src)
+    (resolved : EventText.ModuleSnapshot.resolve snap = some src) : Option (Target snap) := do
+  if marked : usesRefinement src then
+    let ⟨q,parsed⟩ ← (RefineSource.read src).attach
+    let ⟨c,prepared⟩ ← (ModuleClassDeclarations.prepare q.assembly.probe).attach
+    let ⟨v,won⟩ ← (select snap q c).attach
+    have picked : selectInventory snap q c = some v.inventory :=
+      Option.map_eq_some_iff.mpr ⟨v,won,rfl⟩
+    let r : RefinedProgram snap src := ⟨scope,marked,q,parsed,c,prepared,
+      v.inventory,(selected picked).1,picked,v.typed,v.built⟩
+    return finish resolved (.refined r) v.output
+  else
+    let ⟨a,assembled⟩ ← (EventText.ModuleClassAssembly.assemble src).attach
+    let ⟨c,prepared⟩ ← (ModuleClassDeclarations.prepare a.probe).attach
+    let ⟨p,built⟩ ← (ModuleClassPlan.compile a c).attach
+    publish resolved (.classes ⟨scope,Bool.eq_false_iff.mpr marked,a,assembled,c,prepared,p,built⟩)
+
+-- All decisions, including the choice of horizon, are fixed before
+-- accepting a graph, an assignment or a proof.
 def target (snap : Snapshot) : Option (Target snap) := do
   let ⟨src,resolved⟩ ← (EventText.ModuleSnapshot.resolve snap).attach
-  let f ← compile snap src
-  let n := size snap
-  let tape := ModuleTag.tag f.program.tape n
-  let text := Compare.render tape
-  if pass : ModuleTag.Valid f.program.tape n ∧ TextRecord.decodePlan text = some tape then
-    have recovered : ModuleFrame.recover tape.slots = some snap := by
-      obtain ⟨front,h⟩ := f.program.bound
-      rw [ModuleTag.slots,h]
-      exact ModuleFrame.recover_tagged front snap
-    return ⟨src,resolved,f,tape,pass.1,rfl,recovered,text,rfl,pass.2⟩
-  failure
+  if selected : usesClasses src then
+    match absent : EventText.ModuleAssembly.assemble src with
+    | some _ => failure
+    | none =>
+      if route : !src.entry.imports.isEmpty || (snap.files.isEmpty &&
+          (Applications.headerAt snap.entry.path snap.entry.text).isNone) then
+        classes ⟨selected,absent,by simpa [ClassRoute] using route⟩ resolved
+      else failure
+  else publish resolved (.ordinary (← ordinary snap src (Bool.eq_false_iff.mpr selected)))
 
 def planText (snap : Snapshot) := (target snap).map Target.text
+
+-- Fix the source, its checked class scope and its declaration table.
+-- A failed original attempt and its replacement never coexist as plans.
+theorem plan_selected {q : Request src} {c : Certificate q.assembly.probe}
+    (resolved : EventText.ModuleSnapshot.resolve snap = some src)
+    (scope : ClassScope snap src) (marked : usesRefinement src = true)
+    (parsed : RefineSource.read src = some q)
+    (prepared : ModuleClassDeclarations.prepare q.assembly.probe = some c) :
+    planText snap = (select snap q c).map fun v => v.output.text := by
+  have route : (!src.entry.imports.isEmpty || (snap.files.isEmpty &&
+      (Applications.headerAt snap.entry.path snap.entry.text).isNone)) = true := by
+    simpa [ClassRoute] using scope.route
+  unfold planText target
+  rw [Option.attach_eq_some _ ⟨src,resolved⟩]
+  simp only [Option.bind_eq_bind,Option.bind_some,dif_pos scope.selected]
+  split
+  · rename_i a overlap
+    rw [scope.ordinary] at overlap
+    contradiction
+  rw [dif_pos route]
+  unfold classes
+  rw [dif_pos marked,Option.attach_eq_some _ ⟨q,parsed⟩]
+  simp only [Option.bind_eq_bind,Option.bind_some]
+  rw [Option.attach_eq_some _ ⟨c,prepared⟩]
+  simp only [Option.bind_some]
+  cases hit : (select snap q c).attach with
+  | none =>
+    conv => rhs; rw [Option.attach_eq_none_iff.mp hit]
+    rfl
+  | some v =>
+    conv => rhs; rw [v.property]
+    rfl
+
+theorem plan_original {q : Request src} {c : Certificate q.assembly.probe}
+    {v : Candidate snap q c}
+    (resolved : EventText.ModuleSnapshot.resolve snap = some src)
+    (scope : ClassScope snap src) (marked : usesRefinement src = true)
+    (parsed : RefineSource.read src = some q)
+    (prepared : ModuleClassDeclarations.prepare q.assembly.probe = some c)
+    (hit : candidate snap q c .original = some v) :
+    planText snap = some v.output.text := by
+  rw [plan_selected resolved scope marked parsed prepared,original_preserved hit]
+  rfl
+
+#print axioms plan_selected
+#print axioms plan_original
 
 private theorem no_plan {snap : Snapshot}
     (header : Applications.headerAt snap.entry.path snap.entry.text = none) :

@@ -107,66 +107,151 @@ private theorem lower_pow {d n r k : Nat} (hn : r ≤ n) (hd : k ≤ d) (pos : 0
     r^k ≤ n^d :=
   Nat.le_trans (Nat.pow_le_pow_left hn _) (Nat.pow_le_pow_right pos hd)
 
--- Beyond the short horizons, the power law leaves only three possible
--- state counts. Bound these by monotonicity of the physical slot cost.
-private theorem long {p d n m : Nat} (pp : 2 ≤ p) (valid : d ≤ n) (lanes : d ≤ p)
-    (states : 0 < n) (labels : 0 < m) (fit : minimum p (n^d) n m ≤ 4096)
-    (large : 38 ≤ n^d) :
-    (n = 7 ∧ n^d = 49 ∧ m ≤ 2) ∨ (n^d = 64 ∧ n*m ≤ 8) := by
-  have powers (k r : Nat) (a : k ≤ d) (b : r ≤ n) := lower_pow b a states
-  have small (k r : Nat) (a : d ≤ k) (b : n ≤ r) :
-      38 ≤ r^k := Nat.le_trans large (lower_pow b a (Nat.le_trans states b))
-  by_cases four : 4 ≤ d
-  · have base := Nat.le_trans four valid
-    exact False.elim (excludes fit pp (powers 4 4 four base) base labels (by decide))
-  by_cases three : d = 3
-  · by_cases many : 5 ≤ n
-    · have lp : 3 ≤ p := by omega
-      exact False.elim (excludes fit lp (powers 3 5 (by omega) many) many labels (by decide))
+open ObservationHorizon (falling falling_le)
+
+private theorem falling_mono {r b n d : Nat} (low : r ≤ n) (many : b ≤ d) (size : d ≤ n) :
+    falling r b ≤ falling n d := by
+  induction d generalizing r b n with
+  | zero => simp [show b = 0 by omega,falling]
+  | succ d ih =>
+    rw [falling]
+    cases b with
+    | zero =>
+      have pos := ih (r:=0) (n:=n-1) (b:=0) (by omega) (by omega) (by omega)
+      rw [falling] at pos ⊢
+      exact Nat.le_trans pos (Nat.le_mul_of_pos_left _ (by omega))
+    | succ b =>
+      rw [falling]
+      exact Nat.mul_le_mul low (ih (Nat.sub_le_sub_right low 1) (by omega) (by omega))
+
+-- The full horizon has k=0. Requiring k distinguished coordinates to
+-- remain distinct replaces k factors of n by the falling product.
+private theorem distinguished {n d k : Nat} (within : k ≤ d) :
+    falling n d ≤ n^(d-k) * falling n k := by
+  induction k generalizing n d with
+  | zero => simpa [falling] using falling_le n d
+  | succ k ih =>
+    cases d with
+    | zero => omega
+    | succ d =>
+      rw [falling,falling,Nat.succ_sub_succ_eq_sub,Nat.mul_left_comm _ n]
+      exact Nat.mul_le_mul_left _ (Nat.le_trans (ih (by omega))
+        (Nat.mul_le_mul_right _ (Nat.pow_le_pow_left (by omega) _)))
+
+private theorem falling_bounds {n d k h : Nat} (within : k ≤ d)
+    (height : h = n^(d-k) * falling n k) :
+    falling n d ≤ h ∧ h ≤ n^d ∧ (h = falling n d ∨ n * falling n (d-1) ≤ h) := by
+  subst h
+  refine ⟨distinguished within,?_,?_⟩
+  · exact Nat.le_trans (Nat.mul_le_mul_left _ (falling_le n k))
+      (by rw [← Nat.pow_add,Nat.sub_add_cancel within]; exact Nat.le_refl _)
+  by_cases all : k = d
+  · exact .inl (by simp [all])
+  right
+  rw [show d-k = (d-1-k)+1 by omega,Nat.pow_succ',Nat.mul_assoc]
+  exact Nat.mul_le_mul_left _ (distinguished (by omega))
+
+-- For a long path, count the physical lanes and shared label sums.
+-- The discrete gap rules out intermediate heights at four and five
+-- states that would otherwise waste an entire depth level.
+private theorem long {p d n m h : Nat} (pp : 2 ≤ p) (valid : d ≤ n) (lanes : d ≤ p)
+    (states : 0 < n) (labels : 0 < m) (fit : minimum p h n m ≤ 4096)
+    (low : falling n d ≤ h) (high : h ≤ n^d)
+    (gap : h = falling n d ∨ n * falling n (d-1) ≤ h) (large : 38 ≤ h) :
+    (h ≤ 45 ∧ n*m ≤ 32) ∨ (h ≤ 58 ∧ n*m ≤ 16) ∨ (h ≤ 78 ∧ n*m ≤ 8) := by
+  have upper (k r : Nat) (a : d ≤ k) (b : n ≤ r) :
+      h ≤ r^k := Nat.le_trans high (lower_pow b a (Nat.le_trans states b))
+  have lower (k r : Nat) (a : k ≤ d) (b : r ≤ n) :
+      falling r k ≤ h := Nat.le_trans (falling_mono b a valid) low
+  by_cases many : 3 ≤ d
+  · have lp : 3 ≤ p := by omega
     have lo : 4 ≤ n := by
       apply Nat.le_of_not_gt
-      intro lt
-      exact absurd (small 3 3 (by omega) (by omega)) (by decide)
+      intro small
+      have := upper 3 3 (by omega) (by omega)
+      omega
+    have hi : n ≤ 5 := by
+      apply Nat.le_of_not_gt
+      intro gt
+      exact excludes fit lp (lower 3 6 many gt) gt labels (by decide)
+    by_cases five : n = 5
+    · subst n
+      have bound : d ≤ 3 := by
+        apply Nat.le_of_not_gt
+        intro gt
+        exact excludes fit lp (lower 4 5 gt (by decide)) (Nat.le_refl _) labels (by decide)
+      have three : d = 3 := by omega
+      subst d
+      have few : m ≤ 1 := by
+        apply Nat.le_of_not_gt
+        intro gt
+        exact excludes fit lp low (Nat.le_refl _) gt (by decide)
+      rcases gap with eq|big
+      · have size : h = 60 := eq
+        exact .inr (.inr ⟨by omega,by omega⟩)
+      · exact False.elim (excludes fit lp big (Nat.le_refl _) labels (by decide))
+    have four : n = 4 := by omega
+    subst n
+    have small : h ≤ 64 := by
+      by_cases three : d ≤ 3
+      · exact upper 3 4 three (by decide)
+      rw [show d = 4 by omega] at gap
+      rcases gap with eq|big
+      · rw [eq]; decide
+      · exact False.elim (excludes fit (show 4 ≤ p by omega) big (Nat.le_refl _) labels (by decide))
+    by_cases mid : h ≤ 58
+    · have few : m ≤ 4 := by
+        apply Nat.le_of_not_gt
+        intro gt
+        exact excludes fit lp large (Nat.le_refl _) gt (by decide)
+      exact .inr (.inl ⟨mid,by omega⟩)
     have few : m ≤ 2 := by
       apply Nat.le_of_not_gt
       intro gt
-      exact excludes fit (show 3 ≤ p by omega) (powers 3 4 (by omega) lo) lo
-        (show 3 ≤ m by omega) (by decide)
-    subst d
-    rw [show n = 4 by omega]
-    exact .inr ⟨rfl,by omega⟩
+      exact excludes fit lp (show 59 ≤ h by omega) (Nat.le_refl _) gt (by decide)
+    exact .inr (.inr ⟨by omega,by omega⟩)
   by_cases tiny : d ≤ 1
-  · have many : 38 ≤ n := by simpa using small 1 n tiny (Nat.le_refl _)
+  · have many : 38 ≤ n := by simpa using Nat.le_trans large (upper 1 n tiny (Nat.le_refl _))
     exact False.elim (excludes fit pp large many labels (by decide))
   have two : d = 2 := by omega
-  have low : 7 ≤ n := by
+  subst d
+  have lo : 7 ≤ n := by
     apply Nat.le_of_not_gt
     intro lt
-    exact absurd (small 2 6 (by omega) (by omega)) (by decide)
-  have high : n ≤ 8 := by
+    have := upper 2 6 (by decide) (by omega)
+    omega
+  have hi : n ≤ 8 := by
     apply Nat.le_of_not_gt
     intro gt
-    have many : 9 ≤ n := by omega
-    exact excludes fit pp (powers 2 9 (by omega) many) many labels (by decide)
-  by_cases least : n = 7
-  · have few : m ≤ 2 := by
+    exact excludes fit pp (lower 2 9 (by decide) gt) gt labels (by decide)
+  by_cases seven : n = 7
+  · subst n
+    by_cases short : h ≤ 45
+    · have few : m ≤ 3 := by
+        apply Nat.le_of_not_gt
+        intro gt
+        exact excludes fit pp low (Nat.le_refl _) gt (by decide)
+      exact .inl ⟨short,by omega⟩
+    have few : m ≤ 2 := by
       apply Nat.le_of_not_gt
       intro gt
-      exact excludes fit pp (powers 2 7 (by omega) low) low (show 3 ≤ m by omega) (by decide)
-    exact .inl ⟨least,by rw [least,two],few⟩
-  have eight : 8 ≤ n := by omega
+      exact excludes fit pp (show 46 ≤ h by omega) (Nat.le_refl _) gt (by decide)
+    exact .inr (.inl ⟨by omega,by omega⟩)
+  have eight : n = 8 := by omega
+  subst n
   have few : m ≤ 1 := by
     apply Nat.le_of_not_gt
     intro gt
-    exact excludes fit pp (powers 2 8 (by omega) eight) eight (show 2 ≤ m by omega) (by decide)
-  rw [show n = 8 by omega,two]
-  exact .inr ⟨rfl,by omega⟩
+    exact excludes fit pp low (Nat.le_refl _) gt (by decide)
+  exact .inr (.inr ⟨by omega,by omega⟩)
 
 private theorem multi {p h n m d : Nat} (pp : 2 ≤ p) (valid : d ≤ n) (lanes : d ≤ p)
-    (states : 0 < n) (labels : 0 < m) (power : h = n^d) (fit : minimum p h n m ≤ 4096) :
+    (states : 0 < n) (labels : 0 < m) (pos : 0 < h)
+    (choice : ∃ k, k ≤ d ∧ h = n^(d-k) * falling n k) (fit : minimum p h n m ≤ 4096) :
     ∃ D : Nat, 1 ≤ D ∧ m + 1 ≤ 2^D ∧ n*m ≤ 2^D ∧ n ≤ 2^D ∧
       1+(h+1)*D+D+7+D+1 ≤ 253 := by
-  have pos : 0 < h := by rw [power]; exact Nat.pow_pos states
+  obtain ⟨k,within,height⟩ := choice
+  obtain ⟨bottom,top,gap⟩ := falling_bounds within height
   have m_le := Nat.le_mul_of_pos_left m states
   have n_le := Nat.le_mul_of_pos_right n labels
   have base : p*(h*(n*m)) + h*m*(1+p*(n-2)) ≤ 4096 := by
@@ -195,20 +280,20 @@ private theorem multi {p h n m d : Nat} (pp : 2 ≤ p) (valid : d ≤ n) (lanes 
     rw [Nat.mul_assoc h m n,Nat.mul_comm m n] at extra
     have count := Nat.mul_le_mul_right (n*m) (show 28 ≤ h by omega)
     exact ⟨6,by decide,by omega,by omega,by omega,by omega⟩
-  subst h
-  rcases long pp valid lanes states labels fit (by omega) with
-    ⟨seven,height,few⟩ | ⟨height,few⟩
-  · subst n
-    exact ⟨4,by decide,by omega,by omega,by omega,by omega⟩
-  · have two : 2 ≤ n := by
-      by_cases one : n = 1
-      · simp [one] at height
+  have two : 2 ≤ n := by
+    by_cases one : n = 1
+    · simp [one] at top
       omega
-    have atLeast := Nat.mul_le_mul_right m two
-    exact ⟨3,by decide,by omega,by omega,by omega,by omega⟩
+    omega
+  have atLeast := Nat.mul_le_mul_right m two
+  rcases long pp valid lanes states labels fit bottom top gap (by omega) with
+    ⟨len,few⟩ | ⟨len,few⟩ | ⟨len,few⟩
+  · exact ⟨5,by decide,by omega,by omega,by omega,by omega⟩
+  · exact ⟨4,by decide,by omega,by omega,by omega,by omega⟩
+  · exact ⟨3,by decide,by omega,by omega,by omega,by omega⟩
 
 -- The number of physical lanes can be smaller than the number of
--- written samples. Only distinct starting states contribute to H.
+-- written samples. Either exact horizon obeys the same replay budget.
 theorem multi_depth (inv : Inventory a c) {p : Nat} (pp : 2 ≤ p)
     (fit : p*((inv.horizon+2)*(inv.d.ctors.length+1) + inv.horizon*inv.edges.length +
         2*inv.horizon) +
@@ -224,7 +309,7 @@ theorem multi_depth (inv : Inventory a c) {p : Nat} (pp : 2 ≤ p)
   rw [inv.edge_count] at fit
   obtain ⟨D,pos,labels,edges,states,budget⟩ :=
     multi pp valid lanes inv.states (List.length_pos_iff.mpr inv.active)
-      (show inv.horizon = _ from rfl) fit
+      inv.positive inv.horizon_formula fit
   refine ⟨D,pos,fun k => Nat.le_trans (Nat.succ_le_succ (inv.source_count k)) labels,?_,
     states,budget⟩
   intro k

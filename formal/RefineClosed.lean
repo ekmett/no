@@ -312,7 +312,7 @@ private theorem dispatched {s : PlanTree.Scope} {m d : Nat}
   · simp [specialized,erase,stateTy,command]
 
 private theorem observed {apply : Nat → Raw → Option Raw}
-    (built : ModuleClassTransitions.build q c = some inv)
+    (built : ModuleClassTransitions.build q c inv.policy = some inv)
     (each : ∀ p ∈ inv.samples.pairs, apply (fuelPerAction (n * inv.samples.pairs.length))
       (state inv.d p.1) = some (state inv.d p.2)) :
     observe q n apply = true := by
@@ -349,7 +349,7 @@ private theorem evaluated_bare {m d : Nat}
 -- of its labels and carry the direct evaluation's budget unchanged.
 private theorem run_path {u v : Nat} {js : List Nat} {x : Raw}
     (path : PathTape.Path inv.edges u js v)
-    (built : ModuleClassTransitions.build q c = some inv)
+    (built : ModuleClassTransitions.build q c inv.policy = some inv)
     (seen : ModuleClassHeads.inventory q.assembly c = some i)
     (pos : 0 < n) (size : n ≤ inv.horizon)
     (known : (recognize q c i t).isSome)
@@ -383,7 +383,7 @@ private theorem run_path {u v : Nat} {js : List Nat} {x : Raw}
     exact ⟨by simpa [next,length,Nat.add_assoc,Nat.add_comm,Nat.add_left_comm] using len,more,done⟩
 
 theorem evaluates {e : Proof} {f : Raw}
-    (built : ModuleClassTransitions.build q c = some inv)
+    (built : ModuleClassTransitions.build q c inv.policy = some inv)
     (valid : ModuleClassPath.Valid inv e f) :
     (evaluate q c e).isSome := by
   obtain ⟨i,seen⟩ : ∃ i, ModuleClassHeads.inventory q.assembly c = some i := ⟨_,rfl⟩
@@ -421,7 +421,7 @@ theorem evaluates {e : Proof} {f : Raw}
 theorem accepts {dag : String} {r : Reading q c}
     (parsed : RefineSource.read src = some q)
     (prepared : ModuleClassDeclarations.prepare q.assembly.probe = some c)
-    (built : ModuleClassTransitions.build q c = some inv)
+    (built : ModuleClassTransitions.build q c inv.policy = some inv)
     (valid : r.Valid dag)
     (path : ModuleClassPath.Valid inv r.view.checked.caller.term r.body) :
     check src dag = true := by

@@ -142,17 +142,22 @@ private def terminal (p : Prefix) : Raw → Bool
   | .atom i => (p.body i).isNone
   | _ => false
 
-private def run (p : Prefix) : Nat → (t : Raw) → Option {u // Forward p t u}
+-- Include the terminal test in the charge. The same traversal supplies
+-- an exact cost for the compiler and the original value for direct replay.
+private def run (p : Prefix) : Nat → (t : Raw) → Option {v : Raw × Nat // Forward p t v.1}
   | 0,_ => none
   | fuel+1,t => do
     guard (fits t)
-    if terminal p t then return ⟨t,.refl⟩
+    if terminal p t then return ⟨(t,1),.refl⟩
     let ⟨u,first⟩ ← next p [] t
     let ⟨v,more⟩ ← run p fuel u
-    return ⟨v,.trans first more⟩
+    return ⟨(v.1,v.2+1),.trans first more⟩
+
+def measure (p : Prefix) (fuel : Nat) (t : Raw) : Option (Raw × Nat) :=
+  (run p fuel t).map Subtype.val
 
 def reduce (p : Prefix) (fuel : Nat) (t : Raw) : Option Raw :=
-  (run p fuel t).map Subtype.val
+  (run p fuel t).map fun x => x.val.1
 
 -- Fuel limits the number of steps. Neither the next redex nor the
 -- stopping test depends on how many steps remain.
@@ -179,6 +184,64 @@ theorem reduce_mono {p : Prefix} {fuel more : Nat} {t u : Raw}
   exact Option.map_eq_some_iff.mpr ⟨x,run_mono hit le,rfl⟩
 
 #print axioms reduce_mono
+
+private theorem consumed {p : Prefix} {fuel : Nat} {t : Raw} {x}
+    (ok : run p fuel t = some x) :
+    x.val.2 ≤ fuel ∧ run p x.val.2 t = some x := by
+  induction fuel generalizing t with
+  | zero => contradiction
+  | succ n ih =>
+    simp [run,guard,Option.bind_eq_some_iff] at ok
+    obtain ⟨size,hit⟩ := ok
+    split at hit
+    · rename_i stopped
+      cases hit
+      exact ⟨by simp,by simp [run,guard,size,stopped]⟩
+    · rename_i step
+      simp only [Option.bind_eq_some_iff,Option.some.injEq] at hit
+      obtain ⟨u,moved,v,done,rfl⟩ := hit
+      obtain ⟨bound,paid⟩ := ih done
+      refine ⟨Nat.succ_le_succ bound,?_⟩
+      simp [run,guard,size,step,moved,paid]
+
+theorem measured {p : Prefix} {fuel used : Nat} {t u : Raw}
+    (hit : measure p fuel t = some (u,used)) :
+    used ≤ fuel ∧ ∀ n, reduce p n t = some u ↔ used ≤ n := by
+  obtain ⟨⟨⟨v,cost⟩,proof⟩,ok,eq⟩ := Option.map_eq_some_iff.mp hit
+  cases eq
+  obtain ⟨le,paid⟩ := consumed ok
+  refine ⟨le,fun n => ⟨?_,?_⟩⟩
+  · intro found
+    obtain ⟨y,hy,_⟩ := Option.map_eq_some_iff.mp found
+    rcases Nat.le_total fuel n with large | small
+    · exact Nat.le_trans le large
+    have same := Option.some.inj ((run_mono hy small).symm.trans ok)
+    cases same
+    exact (consumed hy).1
+  · intro enough
+    exact Option.map_eq_some_iff.mpr ⟨_,run_mono paid enough,rfl⟩
+
+theorem measure_value (p : Prefix) (fuel : Nat) (t : Raw) :
+    (measure p fuel t).map Prod.fst = reduce p fuel t := by
+  simp [measure,reduce,Function.comp_def]
+
+-- Eligibility at a smaller allowance agrees exactly with rerunning
+-- the original evaluator there, including refusals at the boundary.
+theorem afford_iff {p : Prefix} {budget n : Nat} {t u : Raw} (le : n ≤ budget) :
+    reduce p n t = some u ↔
+      ∃ used, measure p budget t = some (u,used) ∧ used ≤ n := by
+  constructor
+  · intro ok
+    have found := reduce_mono ok le
+    rw [← measure_value] at found
+    obtain ⟨⟨_,used⟩,hit,rfl⟩ := Option.map_eq_some_iff.mp found
+    exact ⟨used,hit,((measured hit).2 n).mp ok⟩
+  · rintro ⟨used,hit,fits⟩
+    exact ((measured hit).2 n).mpr fits
+
+#print axioms measured
+#print axioms measure_value
+#print axioms afford_iff
 
 theorem forward {p : Prefix} {fuel : Nat} {t u : Raw}
     (ok : reduce p fuel t = some u) : Forward p t u := by
@@ -289,7 +352,7 @@ theorem finished {p : Prefix} {fuel : Nat} {t u : Raw}
       cases hit
       exact ⟨_,rfl,stopped⟩
     simp [Option.bind_eq_some_iff] at hit
-    obtain ⟨_,_,_,_,_,done,rfl⟩ := hit
+    obtain ⟨_,_,_,_,_,_,done,rfl⟩ := hit
     have arrived := ih _ done
     exact arrived
 

@@ -1862,10 +1862,24 @@ bounds the depth by `D` exactly when the row has at most `2^D` inputs.
 For one distinct pair, [single](SyncPath.lean) recovers the original
 [PathTape](PathTape.lean) block. Multiple pairs add the shared sums.
 
-For `n` constructors and `d` distinct inputs the planner allows up to
-`H = n^d` calls. [joint](ObservationHorizon.lean) keeps the first call
-and removes cycles in the sequence of simultaneous states. The proof
-uses the finite product of states. The planner builds only the lanes.
+For `n` constructors and `d` distinct inputs the planner first tries
+`H = n^d` calls. [original_preserved](ModuleApplications.lean) keeps
+the exact tagged bytes whenever this succeeds. If compilation fails,
+[select](ModuleApplications.lean) reuses the transition table and
+tries the following bound when it is smaller. Let `k` be the lesser
+of `d` and the number of distinct requested outputs.
+
+```
+H = n^(d-k) × n × (n-1) × … × (n-k+1)
+```
+
+Pick one input for each distinct output of a successful chain.
+Those inputs must remain distinct at every step, as in the
+[compass example](../LF.md#restoring-four-headings). The remaining
+inputs can each occupy any state. [joint_tight](ObservationHorizon.lean)
+keeps the first call and removes loops from this simultaneous run.
+The planner builds only the lanes. It skips bounds above 4,096.
+
 After successful compilation, [snapshot_iff](ModuleClassReachability.lean)
 proves that the tagged plan has a passing assignment exactly when
 one nonempty sequence of calls meets every equation. Graph projection
@@ -1883,10 +1897,11 @@ p * ((H + 2) * (n + 1) + H * n * m + 2 * H)
 [capacity](SyncPath.lean) checks this lower bound before allocating
 the lanes. The [final reader](PlanText.lean) checks the entire tagged
 plan against 4,096 slots, 16,384 gates and 262,144 bytes.
-[Evaluation](ModuleClassTransitions.lean) allows at most 256 steps
-per action and splits a 16,384-step budget over the larger of the
-transition count and `H` times the number of written equations,
-including repeats.
+[Evaluation](ModuleClassTransitions.lean) measures each transition
+once. Each candidate checks the [measured costs](ClassEvaluation.lean)
+against its per-action allowance. This is at most 256 steps and
+must fit a 16,384-step budget split over the larger of the transition
+count and `H` times the number of written equations, including repeats.
 
 Every successfully compiled refinement passes padded writer preflight
 for the public source. [refined_sizes](RefinedAdmission.lean) proves the

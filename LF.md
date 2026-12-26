@@ -2446,6 +2446,27 @@ unconstrained. The [`barrierLaw` example](examples/action.no) instead
 proves a dependent statement about the named function `twice` by
 case analysis on a variable.
 
+### Restoring four headings
+
+In the [compass example](tests/spine.py), the only method on `dial` is
+`turn`. It rotates a pointer one quarter turn clockwise.
+
+```no
+%synth restore : refine (dial -o dial)
+  (f => eq dial (f north) north & eq dial (f east) east &
+        eq dial (f south) south & eq dial (f west) west)
+```
+
+The routine `x => turn (turn (turn (turn x)))` restores all four
+headings. Two different starting headings must stay distinct after
+every call. If they ever coincide, the remaining calls give them
+the same final heading.
+
+The [Gold planner](proof/lean/README.md#checking-one-function-on-several-inputs)
+cannot fit a plan for `4^4 = 256` calls here. Distinct headings give at
+most `4 × 3 × 2 × 1 = 24` simultaneous arrangements. A plan allowing up
+to 24 calls fits and covers the four-turn routine.
+
 ### Erased evidence
 
 The entire quantity-zero argument is checked with usage tracking disabled.

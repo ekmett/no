@@ -127,7 +127,8 @@ structure RefinedAdmissible (snap : Snapshot) (src : ModuleSource.Source)
   route : ModuleApplications.ClassRoute snap src
   parsed : RefineSource.read src = some q
   prepared : ModuleClassDeclarations.prepare q.assembly.probe = some c
-  inventoried : ModuleClassTransitions.build q c = some inv
+  inventoried : ModuleClassTransitions.build q c inv.policy = some inv
+  selection : ModuleApplications.selectInventory snap q c = some inv
   visible : ∀ x ∈ q.assembly.visible, ModuleClassAssembly.Visible q.caller x
   imports : q.assembly.imports = src.entry.imports
   endpoints : inv.k = q.atom ∧ inv.d = q.data ∧ inv.samples = q.samples
@@ -136,8 +137,23 @@ private theorem refined_admissible {src : ModuleSource.Source}
     (resolved : ModuleSnapshot.resolve snap = some src) (r : RefinedProgram snap src) :
     RefinedAdmissible snap src r.request r.certificate r.inventory :=
   ⟨resolved,ModuleSnapshot.resolved resolved,r.ordinary,r.route,r.parsed,r.prepared,
-    r.inventoried,ModuleClassAssembly.assembled r.request.assembled,
+    r.inventoried,r.selection,ModuleClassAssembly.assembled r.request.assembled,
     (ModuleClassAssembly.imports r.request.assembled).trans r.request.imports,r.endpoints⟩
+
+-- Both derivations must pass the selector on the entire public
+-- snapshot, including the final checks on the framed plan.
+theorem RefinedAdmissible.unique {src src' : ModuleSource.Source}
+    {q : Request src} {q' : Request src'}
+    {c : Certificate q.assembly.probe} {c' : Certificate q'.assembly.probe}
+    {inv : Inventory q.assembly c} {inv' : Inventory q'.assembly c'}
+    (left : RefinedAdmissible snap src q c inv)
+    (right : RefinedAdmissible snap src' q' c' inv') :
+    inv.policy = inv'.policy ∧ inv.horizon = inv'.horizon ∧ HEq inv inv' := by
+  cases Option.some.inj (left.resolved.symm.trans right.resolved)
+  cases Option.some.inj (left.parsed.symm.trans right.parsed)
+  cases Option.some.inj (left.prepared.symm.trans right.prepared)
+  cases Option.some.inj (left.selection.symm.trans right.selection)
+  exact ⟨rfl,rfl,HEq.rfl⟩
 
 -- Every observation retains its own two source names and constructor
 -- positions. Installing the dictionary definitions preserves these slots.
@@ -535,6 +551,7 @@ theorem wire {s : NativeRaw.Support} {h Q G : Nat}
 #print axioms RefinedEvidence.observed
 #print axioms RefinedEvidence.sequence
 #print axioms RefinedEvidence.bare
+#print axioms RefinedAdmissible.unique
 #print axioms RefinedAdmissible.binding
 #print axioms RefinedAdmissible.action
 #print axioms class_evidence
