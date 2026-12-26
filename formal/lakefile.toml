@@ -660,6 +660,7 @@ roots = [
   "NativeSearch",
   "NativeHistory",
   "NativeJournal",
+  "NativeCalls",
   "NativeJoint",
   "NativeRelation",
   "Limbs",

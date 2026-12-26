@@ -67,7 +67,7 @@ inductive Error where
   | inconsistent
   deriving DecidableEq
 
-private def requireSome {A : Type} : Option A → Except Error A
+def requireSome {A : Type} : Option A → Except Error A
   | none => .error .malformed
   | some x => .ok x
 

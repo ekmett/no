@@ -34,7 +34,7 @@ def candidate (hash : Suite) (pin : Bytes) (i : Nat) : Option (Nat × Nat) := do
   guard (digest.length = 32)
   return (CandidateMask.key (decode (digest.take 16)),decode (digest.drop 16))
 
-private def search (draw : Nat → Option (Nat × Nat)) : Nat → Nat → Option Selection
+def search (draw : Nat → Option (Nat × Nat)) : Nat → Nat → Option Selection
   | 0,_ => none
   | fuel+1,i =>
     match draw i with
