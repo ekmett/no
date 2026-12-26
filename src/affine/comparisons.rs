@@ -55,12 +55,14 @@ impl<'a> Comparison<'a> {
 impl State {
     // Ordinary search also accepts comparisons written with reversed
     // operators. Keep the census grammar unchanged.
-    fn comparison_frontier(&self) -> bool {
+    fn comparison_frontier(&self, report: Option<Id>) -> bool {
         self.delayed.iter().all(|job| {
             let Goal::Run(i) = *job else { return false };
+            // The first-row observer may wait for every input. Its
+            // presence does not block arithmetic on the scalar goals.
             self.scalar_goal(i)
                 || matches!(&self.heap[i], Term::Call(op, xs)
-                    if matches!(op.as_str(), ">" | ">=") && xs.len() == 2
+                    if (report == Some(i) || matches!(op.as_str(), ">" | ">=") && xs.len() == 2)
                     && xs.iter().all(|&x| matches!(self.heap[self.get(x)], Term::Free | Term::Num(_))))
         })
     }
@@ -304,7 +306,7 @@ impl Projection {
         &mut self,
         s: &State,
         p: &mut Pool,
-        start: usize,
+        (start, report): (usize, Option<Id>),
         bounds: &Domains,
         choice: &mut Option<(Id, Window)>,
         left: &mut usize,
@@ -347,7 +349,7 @@ impl Projection {
                 continue;
             };
             if !checked {
-                if !s.comparison_frontier() {
+                if !s.comparison_frontier(report) {
                     return Ok(());
                 }
                 checked = true;
@@ -396,7 +398,7 @@ impl Projection {
                     .any(|d| d.bounded_below() || d.bounded_above())
         };
         if (transfer || opposed || (paired && constrained()))
-            && (checked || s.comparison_frontier())
+            && (checked || s.comparison_frontier(report))
         {
             let mark = p.mark();
             let gaps = self.forest.gaps(s, p, start);
@@ -435,4 +437,23 @@ impl Projection {
         }
         Ok(())
     }
+}
+
+#[test]
+fn only_the_selected_root_is_an_observer() {
+    use crate::frontend::Query;
+    let marker = Term::Call(crate::scalar::VALUES.into(), vec![0]);
+    let q = Query::new(vec![Term::Free, marker.clone(), marker], vec![], 1, false);
+    let mut s = State {
+        heap: q.instantiate().0,
+        delayed: vec![Goal::Run(q.root)],
+        ..State::default()
+    };
+    let report = s.report_root(&q);
+    assert!(s.comparison_frontier(report));
+    assert!(!s.comparison_frontier(None));
+    s.delayed.push(Goal::Run(2));
+    assert!(!s.comparison_frontier(report));
+    s.heap[q.root] = Term::Call("values".into(), vec![0]);
+    assert!(s.report_root(&q).is_none());
 }

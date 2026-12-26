@@ -733,7 +733,7 @@ impl Piece {
             nodes.push(term);
         }
         let root = nodes.len();
-        nodes.push(Term::Call("$values".into(), all));
+        nodes.push(Term::Call(VALUES.into(), all));
         Self {
             query: Query::new(nodes, setup, root, true),
             cut: local.get(&cut).copied(),

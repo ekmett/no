@@ -1168,6 +1168,15 @@ impl State {
         true
     }
 
+    // The generated root observes a completed row. It remains an
+    // executable goal, including all its natural-number checks.
+    fn report_root(&self, query: &Query) -> Option<Id> {
+        match self.heap.get(query.root) {
+            Some(Term::Call(name, _)) if name == crate::scalar::VALUES => Some(query.root),
+            _ => None,
+        }
+    }
+
     fn call(
         &mut self,
         goal: Goal,
@@ -1278,7 +1287,7 @@ impl State {
                 _ => return Step::Wait,
             }
         }
-        if name == "$values" {
+        if name == crate::scalar::VALUES {
             for &v in &args {
                 if let Some(n) = self.num(v, p) {
                     if p.negative(n) {
@@ -2685,7 +2694,7 @@ impl State {
         &mut self,
         mut c: Constraints,
         p: &mut Pool,
-        (prog, query): (&Program, &Query),
+        (prog, query, report): (&Program, &Query, Option<Id>),
         (try_cover, complete): (bool, bool),
         cache: Option<&mut Cache>,
         left: &mut usize,
@@ -2881,7 +2890,7 @@ impl State {
                     &mut alternate
                 };
                 if let Err(error) =
-                    joined.check_comparisons(self, p, start, &c.bounds, target, left)
+                    joined.check_comparisons(self, p, (start, report), &c.bounds, target, left)
                 {
                     return match error {
                         ComparisonError::Impossible => Step::Fail,
@@ -3339,11 +3348,16 @@ fn drive(
             Output::Census(..) | Output::Assignment(_) | Output::Certify(_)
         );
     let complete = try_cover && reconstruct && !run.incomplete;
-    let natural = complete
-        || matches!(
-            output,
-            Output::Assignment(AssignmentSearch { first: true, .. })
-        );
+    let first_row = matches!(
+        output,
+        Output::Assignment(AssignmentSearch { first: true, .. })
+    );
+    let natural = complete || first_row;
+    let report = if first_row {
+        s.report_root(query)
+    } else {
+        None
+    };
     let mut retry = false;
     let mut replay = Replay {
         pool: p,
@@ -3620,7 +3634,7 @@ fn drive(
                     s.choose(
                         constraints,
                         p,
-                        (prog, query),
+                        (prog, query, report),
                         (std::mem::take(&mut try_cover), complete && fresh),
                         decoder.as_mut().map(|(_, cache)| &mut **cache),
                         budget,

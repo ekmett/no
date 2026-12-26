@@ -35,6 +35,7 @@ pub(super) fn propose(
     pool: &mut Pool,
     left: &mut usize,
 ) -> Option<Vec<(Id, Word)>> {
+    let report = s.report_root(q);
     let mut scan = Scan::new(s, left);
     let mut graph = BTreeMap::<Id, Wire>::new();
     let mut ordered = false;
@@ -54,7 +55,7 @@ pub(super) fn propose(
                 pinned |= matches!(s.heap[out], Term::Num(_));
                 (out, Lower::Formula(eq.op, scan.root(x)?, scan.root(y)?))
             }
-            Term::Call(name, _) if id == q.root && name == "$values" => continue,
+            Term::Call(..) if report == Some(id) => continue,
             Term::Call(name, args) => match Relation::guard(name, args)? {
                 Relation::Domain(Sort::Nat, _) => continue,
                 Relation::Different(Sort::Nat, [a, b]) => {

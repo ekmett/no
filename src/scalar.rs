@@ -13,6 +13,10 @@ use crate::frontend::{builtin, Clause, Id, Program, Query, Term};
 use crate::number::{zero, Pool, Word};
 use std::collections::HashMap;
 
+// Internal observation of a complete choice tuple, shared by scalar
+// statement lowering and separator subqueries.
+pub(crate) const VALUES: &str = "$values";
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Op {
     Add,
@@ -415,7 +419,7 @@ impl<'a> Graph<'a> {
             nodes.push(goal);
         }
         let root = nodes.len();
-        nodes.push(Term::Call("$values".into(), self.choices()));
+        nodes.push(Term::Call(VALUES.into(), self.choices()));
         Query::new(nodes, setup, root, false)
     }
 
@@ -686,6 +690,33 @@ mod tests {
         parser.run(&mut kernel, false).unwrap();
         let graph = Graph::lower(&parser.program, &parser.program.queries[0], 1000).unwrap();
         run(&graph, &mut kernel.pool().clone())
+    }
+
+    #[test]
+    fn first_row_transfers_the_lower_bound_to_the_observed_wire() {
+        // Y has a wide window until the comparison transfers X's
+        // lower endpoint. The only answer fits a 16-bit statement.
+        let mut source = String::from("values : nat -> nat -> type = x y => ");
+        for n in 59_970..=60_000 {
+            source.push_str(&format!("lt {n} x & "));
+        }
+        source.push_str("lt x y & lt y 60003\n%query values X Y");
+        with_graph(&source, |graph, pool| {
+            let mut found = None;
+            let mut budget = crate::DEFAULT_STEPS;
+            crate::solver::first_assignment(&graph.query(), pool, &mut budget, |p, row| {
+                found = graph.reconstruct(p, row.iter().copied(), 16);
+                found.is_some()
+            })
+            .unwrap();
+            let cells = found.unwrap();
+            let answer = graph
+                .boundary
+                .iter()
+                .map(|&i| pool.show(cells[i]))
+                .collect::<Vec<_>>();
+            assert_eq!(answer, ["60001", "60002"]);
+        });
     }
 
     #[test]
