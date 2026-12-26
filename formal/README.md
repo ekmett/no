@@ -1511,8 +1511,11 @@ and local type variables. `natural_exact` and `atNat_exact` recover the
 ordered variable, numeral, addition and multiplication trees through
 `IndexEvents.readIx`. Each occurrence includes both applications of a
 binary primitive and its head. The syntax reader checks closed
-intermediates before accepting an expression. Display can still decline
-data eliminators, motives and ambiguous partial applications.
+intermediates before accepting an expression. The planner counts an
+index as a field of `atNat`, with its own size and height bounds.
+The expanded graph and display each have separate syntax limits.
+Display can still decline data eliminators, motives and ambiguous
+partial applications.
 A linked assignment can therefore exist without a printable caller.
 This does not extend `--verify-relative` or close opaque assumptions.
 
@@ -3519,8 +3522,8 @@ and `move_undo` prove that the two operations are inverse.
 A linear natural premise in this exchange must pass
 [strengthening](IndexEvents.lean) on every later premise and the result.
 A [dependent natural](../BACKEND.md#dependent-natural-arguments)
-specializes the remaining telescope at a live variable or a literal
-forced by the result or a rigid local premise. The declaration can place this slot
+specializes the remaining telescope at a live variable, a forced
+literal or a calculation fixed by the result. The declaration can place this slot
 before, between or after ordinary inputs. The same applies to
 erased natural and type arguments.
 
@@ -3532,12 +3535,20 @@ compatible row after mixed substitution and normalization.
 with its optional linear level when intersecting compatible rows.
 `remaining_iff` characterizes which variables survive a selection.
 Only a charged read removes a level, and a reusable site accepts only
-uncharged candidates. [`origin_iff`](PlanApplication.lean) checks an
-uncharged live specialization against the actual mixed context. It
-must be a literal or a variable whose lexical lookup yields `skip`.
-`literal_forced` proves that an emitted numeral agrees with every such
-witness. The planner follows linked slot numbers before constructing
-the telescope, so search order need not match declaration order.
+uncharged candidates. `literal_forced` proves that an emitted numeral
+agrees with every such witness. The planner follows linked slot numbers
+before constructing the telescope, so search order need not match
+declaration order.
+
+When neither the ordinary nor the expanded pass forms a program, the
+[compiler](PlanTree.lean) can spend the remaining work on live index
+calculations encountered in result matching. A serialization or
+projection failure cannot request that pass. [`indexLevels_append`](PlanTelescope.lean)
+preserves every occurrence in order. [`origin_ok`](PlanApplication.lean)
+relates the levels to the actual graded flow, splitting the address
+list between the operands of each `add` and `mul`. The permutation
+still requires distinct linear addresses. Reusable arguments may read
+only uncharged inputs, and erased arguments consume no addresses.
 
 For [arithmetic at a closed target](../BACKEND.md#inferring-a-literal-from-arithmetic),
 [IndexInverse.lean](IndexInverse.lean) proves that a natural expression

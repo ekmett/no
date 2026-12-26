@@ -2253,14 +2253,88 @@ with tempfile.TemporaryDirectory() as tmp:
         assert encode(f"n x y => f {i} {j} x y")[1] == record("nxy", (4, 2, 1))
 
     # An erased or reusable index cannot discharge a required linear
-    # address, and an open arithmetic expression is not a live variable.
+    # address. A required linear use may occur beneath arithmetic.
     for clause in [
         "(0 i : nat, 1 j : nat) -> p i",
         "(i : nat, 1 j : nat) -> p i",
-        "(1 i : nat) -> p (add i 1)",
     ]:
         source.write_text(families + "f : (1 n : nat) -> p n\n%synth use : " + clause)
         run(lean, "--spine-plan", source, reject=True)
+
+    plan_for(families + "f : (1 n : nat) -> p n\n%synth use : (1 i : nat) -> p (add i 1)")
+    graph, row = encode("i => f (add i 1)")
+    readback(row, expected_graph=graph, opaque=True)
+
+    # The result fixes the expression. Its live leaves reserve their
+    # own addresses in expression order, even in a product with zero.
+    def live_index(binders, expr, grade="1 "):
+        return (families + f"seal : {grade}k : nat. p k -o q k\n"
+                f"%synth use : {binders}, 1 x : p {expr}. q {expr}")
+
+    nested = "(add (mul i 2) j)"
+    for binders, names, expr, labels, weights in [
+        ("1 i j : nat", "i j", nested, "ijx", (4, 2, 1)),
+        ("1 i j : nat", "i j", "(add (mul j 2) i)", "ijx", (2, 4, 1)),
+        ("1 i : nat, j : nat", "i j", nested, "ix", (2, 1)),
+        ("1 i : nat", "i", "(mul i 0)", "ix", (2, 1)),
+        ("i : nat", "i", "(add i i)", "x", (1,)),
+    ]:
+        plan_for(live_index(binders, expr))
+        graph, row = encode(f"{names} x => seal {expr} x")
+        assert row == record(labels, weights)
+        assert readback(opaque=True) == readback(row, expected_graph=graph, opaque=True)
+
+    plan_for(live_index("i j : nat", nested, ""))
+    graph, row = encode(f"i j x => seal {nested} x")
+    readback(row, expected_graph=graph, opaque=True)
+
+    # A legal independent computation still cannot stand in for the
+    # single lexical natural that this earlier plan actually selected.
+    plan_for("o : nat -> type\ntake : nat -o o 0\n%synth use : nat -o o 0")
+    encode("i => take i")
+    compile_term("i => take (add i 1)")
+    run(lean, "--spine-values", dag, source, reject=True)
+
+    # Closed subtrees are folded at planning time. A convertible
+    # argument with a different tree cannot replace the recorded one.
+    plan_for(live_index("1 i : nat", "(add i (add 1 1))"))
+    encode("i x => seal (add i 2) x")
+    compile_term("i x => seal (add i (add 1 1)) x")
+    run(lean, "--spine-values", dag, source, reject=True)
+
+    live = live_index("1 i j : nat", nested)
+    plan_for(live)
+    refute(record("ijx", (2, 4, 1)), ["eq", "eq"])
+    # An existing direct plan keeps its caller family. A second legal
+    # proof cannot enlarge the plan during projection.
+    direct = f"direct : 1 i j : nat. p {nested} -o q {nested}\n"
+    plan_for(live.replace("%synth", direct + "%synth"))
+    encode("i j x => direct i j x")
+    compile_term(f"i j x => seal {nested} x")
+    run(lean, "--spine-values", dag, source, reject=True)
+
+    for sig in [live_index("0 i : nat, 1 j : nat", nested),
+                live_index("1 i : nat", "(add i i)"),
+                live_index("1 i j : nat", "(add i 2)"),
+                live_index("1 i : nat, j : nat", nested, "")]:
+        source.write_text(sig)
+        run(lean, "--spine-plan", source, reject=True)
+
+    # Two computed arguments must also be disjoint from each other.
+    pair = (families + "r : nat -> nat -> type\n"
+            "take : 1 k l : nat. p k -o q l -o r k l\n"
+            "%synth use : 1 i j : nat, 1 x : p (add i 1), 1 y : q (mul j 2). "
+            "r (add i 1) (mul j 2)")
+    plan_for(pair)
+    encode("i j x y => take (add i 1) (mul j 2) x y")
+    source.write_text(pair.replace("mul j 2", "mul i j"))
+    run(lean, "--spine-plan", source, reject=True)
+
+    # Even an exact premise does not authorize inventing syntax for
+    # a live index left open by the result.
+    source.write_text(live.replace("q k", "q 0").replace(f"q {nested}", "q 0"))
+    compile_term(f"i j x => seal {nested} x")
+    run(lean, "--spine-plan", source, reject=True)
 
     # Reusable naturals may specialize dependent products repeatedly.
     # Their lexical indices still cross erased binders. The sole

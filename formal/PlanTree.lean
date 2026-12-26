@@ -960,18 +960,40 @@ private def attempt (h : EventText.Header) (expanded : Bool) (budget : Budget) :
         t.draft,t.valid,rfl⟩),done)
     else (none,budget)
 
--- The first pass observes possible subjects. If one was in scope,
--- spend the remaining budget on a combined plan and look for actual
--- uses of the suffix. Keep the ordinary solution available through
--- final serialization, since extra choices can exceed the text bound.
+-- Form both subject policies in their existing order. Carry all
+-- unused work and any live expression request to the end of the pass.
+private def form (h : EventText.Header) (remaining : Nat) (mode : Computed) :
+    Option (Offered h) × Option (Offered h) × Budget :=
+  let (ordinary,first) := attempt h false ⟨remaining,watch h,false,mode⟩
+  if first.observed && first.remaining > 0 then
+    let (combined,last) := attempt h true {first with watch := fun _ => false, observed := false}
+    (if last.observed then combined else none,ordinary,last)
+  else (none,ordinary,first)
+
+-- Enable live arithmetic only when no previous program was formed.
+-- This decision precedes serialization and cannot observe an opening.
+private def offers (h : EventText.Header) : Option (Offered h) × Option (Offered h) :=
+  let (combined,ordinary,last) := form h 16384 .scan
+  match combined,ordinary,last.computed with
+  | none,none,.needed =>
+    if last.remaining > 0 then
+      let (more,plain,_) := form h last.remaining .active
+      (more,plain)
+    else (none,none)
+  | _,_,_ => (combined,ordinary)
+
+private theorem formed {h : EventText.Header} {combined ordinary last}
+    (old : form h 16384 .scan = (combined,ordinary,last))
+    (available : combined.isSome ∨ ordinary.isSome) :
+    offers h = (combined,ordinary) := by
+  rw [offers,old]
+  cases combined <;> cases ordinary <;> first | rfl | simp at available
+
 def compileWith {α : Type} (h : EventText.Header)
     (finish : (p : Program h) → (pick : Picker) → Origin p pick → Option α) : Option α := do
   let emit := fun c : Offered h => finish c.program c.pick c.origin
-  let (ordinary,first) := attempt h false ⟨16384,watch h,false⟩
-  if first.observed && first.remaining > 0 then
-    let (combined,last) := attempt h true ⟨first.remaining,fun _ => false,false⟩
-    if last.observed then
-      if let some result := combined.bind emit then return result
+  let (combined,ordinary) := offers h
+  if let some result := combined.bind emit then return result
   ordinary.bind emit
 
 def compile {α : Type} (h : EventText.Header) (finish : Program h → Option α) : Option α :=
@@ -992,8 +1014,6 @@ theorem compile_map {α β : Type} {h : EventText.Header}
     | some c => exact (same _ _ _).symm
   unfold compile compileWith
   simp only [atOffer]
-  split <;> try rfl
-  split <;> try rfl
   split
   · rename_i h; rw [h]; rfl
   · rename_i fail
@@ -1001,6 +1021,7 @@ theorem compile_map {α β : Type} {h : EventText.Header}
     rw [no]
     rfl
 
+#print axioms formed
 #print axioms compile_map
 
 variable {h : EventText.Header}

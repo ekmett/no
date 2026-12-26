@@ -122,6 +122,21 @@ with tempfile.TemporaryDirectory() as tmp:
     entry.write_text(standalone.replace("x => x", "x => low"))
     replay(direct, reject=True)
 
+    # The independent natural argument uses its actual arithmetic
+    # tree in both a reached definition and an omitted definition.
+    arithmetic = """%data box : type where
+  wrap : nat -o box
+pack : nat -o box = i => wrap (add i 1)
+%synth use : nat -o box
+"""
+    entry.write_text(arithmetic)
+    reached = compile_graph("pack")
+    missing = compile_graph("i => wrap (add i 1)")
+    entry.write_text(arithmetic.replace("add i 1", "add i 2"))
+    replay(reached, reject=True)
+    entry.write_text(arithmetic.replace("add i 1", "add i i"))
+    replay(missing, reject=True)
+
     # Grouping a function preserves the position of its implicit argument.
     # Check both a local function and a definition against the same graph.
     indexed = """%data packet : nat -> type where

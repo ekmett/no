@@ -160,9 +160,10 @@ visibility of each binder. Only `x` and `xs` are consumed. Taking
 `n = 0` gives `vec 1 a`. With a bound `n`, the checker compares the
 open expression `add n 1` structurally. It folds closed subexpressions
 of `add` and `mul`. Every literal and intermediate result must fit in
-256 bits. These operations are supported in indices and erased
-natural arguments. When the result depends on a live natural input,
-supply a variable or literal.
+256 bits. Event rows support these operations in indices and erased
+natural arguments. A live `narg` row still expects a variable or
+literal. The [application planner](#dependent-natural-arguments)
+can also check a live calculation directly from the graph.
 
 Natural domains bind indices with grades `0`, `1` or `w`. A type
 argument can contain free indices. Substituting `vec n a` under a
@@ -1231,6 +1232,23 @@ In `build n p q`, the result determines `n`. Applying `build` spends that
 linear input before checking the remaining two premises at the chosen
 index. References to `n` in their types have no additional cost in
 linear inputs.
+
+A result can also determine a whole expression.
+
+```no
+p : nat -> type
+q : nat -> type
+seal : 1 k : nat. p k -o q k
+%synth use : 1 i j : nat, 1 x : p (add (mul i 2) j). q (add (mul i 2) j)
+```
+
+In `i j x => seal (add (mul i 2) j) x`, the first argument consumes
+`i` and `j` in order. The final argument consumes `x`. Even `mul i 0`
+reads `i`. The planner only tries such live expressions when the result
+fixes their syntax and the earlier search formed no plan. For example,
+adding `direct : 1 i j : nat. p (add (mul i 2) j) -o q (add (mul i 2) j)`
+before the request keeps the plan for `direct i j x`. A graph for
+`seal` cannot add an alternative to that plan.
 
 The same natural can occur repeatedly at reusable sites.
 

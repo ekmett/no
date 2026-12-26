@@ -336,11 +336,8 @@ private theorem annotate_fits {g fuel ks widths Γ i want out}
         split at next
         · rename_i x read
           have fits := arg_scoped read
-          have instantiated : ∃ c, specializeNat b x = some c ∧ out.ty = c ∧
-              out.term = .atNat q (normal b) f.term x := by
-            cases x <;> simp [guard,Option.bind_eq_some_iff] at next <;> grind
-          obtain ⟨c,spec,ty,tm⟩ := instantiated
-          rw [ty,tm]
+          obtain ⟨_,spec,done⟩ := Option.bind_eq_some_iff.mp next
+          cases done
           exact ⟨natFits spec body fits,Bool.and_eq_true_iff.mpr
             ⟨Bool.and_eq_true_iff.mpr ⟨normal_fits body,ft⟩,fits⟩⟩
         · simp [Option.bind_eq_some_iff] at next

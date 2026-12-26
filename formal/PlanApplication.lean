@@ -69,39 +69,75 @@ private structure Operand (s : Scope) where
 
 private def Operand.port (a : Operand s) := a.arg.1
 
+-- Recover the lexical level of each live occurrence independently
+-- of the planner's available-variable table. A reusable variable has
+-- no charge. An erased variable has no live reading.
+private def readLevel (s : Scope) (i : Nat) : Option (Option Nat) :=
+  match Index.use .index s.grades i 0 with
+  | .read _ => some (some (s.indices-i-1))
+  | .skip => some none
+  | _ => none
+
+def origin (s : Scope) (q : Kernel.Grade) (x : Ix) (ls : List Nat) : Bool :=
+  match q with
+  | .zero => ls.isEmpty
+  | .one => indexLevels (readLevel s) x [] == some ls
+  | .many => ls.isEmpty && indexLevels (readLevel s) x [] == some []
+
+-- Split the supplied addresses in expression order. The linear case
+-- identifies the very same de Bruijn read under all intervening binders.
+private theorem index_ok {s : Scope} {x : Ix} {ls js : List Nat}
+    (fit : x.fits s.indices) (shape : indexLevels (readLevel s) x [] = some ls)
+    (reads : Permutation.Matches s.supply (ls.map Label.index) js) :
+    UseCount.Cert (x.flow s.grades) ⟨Permutation.powerSum js,js.length⟩ := by
+  induction x generalizing ls js with
+  | lit =>
+    cases shape
+    cases reads
+    exact .skip
+  | var i =>
+    cases h : Index.use .index s.grades i 0 <;> simp [indexLevels,readLevel,h] at shape
+    · subst ls
+      cases reads
+      rw [Ix.flow,h]
+      exact .skip
+    · subst ls
+      cases reads with
+      | cons hit tail =>
+        cases tail
+        have typed := (typed_port (s:=s) hit).1
+        have bound : i < s.indices := by simpa [Ix.fits] using fit
+        rw [(index_hit hit).2,show s.indices - (s.indices-i-1) - 1 = i by omega] at typed
+        simpa [Proof.flow,Permutation.powerSum] using typed.2.2
+  | add x y left right | mul x y left right =>
+    obtain ⟨xf,yf⟩ := Bool.and_eq_true_iff.mp fit
+    rw [indexLevels] at shape
+    obtain ⟨ys,ry,eq⟩ := Option.bind_eq_some_iff.mp shape
+    rw [indexLevels_append] at eq
+    obtain ⟨xs,lx,rfl⟩ := Option.map_eq_some_iff.mp eq
+    rw [List.map_append,Permutation.Matches.append_iff] at reads
+    obtain ⟨u,v,rfl,l,r⟩ := reads
+    simpa [Ix.flow,Permutation.powerSum] using UseCount.Cert.seq (left xf lx l) (right yf ry r)
+
+theorem origin_ok {s : Scope} {q x ls js} (fit : x.fits s.indices)
+    (valid : origin s q x ls)
+    (reads : Permutation.Matches s.supply (ls.map Label.index) js) :
+    UseCount.Cert (Quantitative.arg q (x.flow s.grades)) ⟨Permutation.powerSum js,js.length⟩ := by
+  cases q with
+  | zero =>
+    simp [origin] at valid
+    subst ls; cases reads
+    exact .erased
+  | one => exact index_ok fit (beq_iff_eq.mp valid) reads
+  | many =>
+    simp [origin] at valid
+    obtain ⟨rfl,shape⟩ := valid
+    cases reads
+    exact .many (index_ok fit shape .nil)
+
 -- Check the transitions in declaration order. An ordinary input
 -- contributes an arrow. Every fixed step keeps its actual binder body
 -- and the next request must be exactly the specialized codomain.
--- The lexical argument is either erased, a literal, a reusable
--- variable, or a paid linear read. A compound expression never has
--- skip as its syntactic flow, even if both operands are closed.
-def origin (s : Scope) (q : Kernel.Grade) (x : Ix) : Option Nat → Bool
-  | none => q == .zero || match x.flow s.grades with
-    | .skip => true
-    | _ => false
-  | some l => decide (q = .one ∧ x = .var (s.indices-l-1))
-
-theorem origin_iff {s : Scope} {q : Kernel.Grade} (live : q ≠ .zero) (x : Ix) :
-    origin s q x none = true ↔
-      (∃ n, x = .lit n) ∨ ∃ i, x = .var i ∧ Index.use .index s.grades i 0 = .skip := by
-  cases x with
-  | var i => cases use : Index.use .index s.grades i 0 <;> simp [origin,live,Ix.flow,use]
-  | _ => simp [origin,live,Ix.flow]
-
-private theorem free {s : Scope} {q x} (valid : origin s q x none) :
-    UseCount.Cert (Quantitative.arg q (x.flow s.grades)) ⟨0,0⟩ := by
-  by_cases zero : q = .zero
-  · subst q; exact .erased
-  have skip : x.flow s.grades = .skip := by
-    rcases (origin_iff zero x).mp valid with ⟨n,rfl⟩ | ⟨i,rfl,eq⟩
-    · rfl
-    · exact eq
-  rw [skip]
-  cases q with
-  | zero => contradiction
-  | one => exact .skip
-  | many => exact .many .skip
-
 def coherent (s : Scope) (goal : Ty) : List Step → Bool
   | [] => decide (Ready s goal)
   | .input a::ts => decide (Ready s a.ty) && coherent s goal ts
@@ -160,8 +196,8 @@ private theorem atNat_ok {s goal q b e w c x u v} (ready : Ready s (.pi q b))
     Bool.and_eq_true_iff.mpr ⟨decide_eq_true next,fn.2.1⟩,.seq fn.2.2 arg⟩
 
 -- The two lists count separate resources. Ordinary arguments carry
--- their recursive footprints. A live variable consumes exactly one
--- distinguished rank, wherever it occurs among the other operands.
+-- their recursive footprints. Each fixed argument consumes its own
+-- ordered prefix of the remaining distinguished index ranks.
 private theorem apply_ok {s goal ts e w c js} (args : List (Operand s))
     (ok : coherent s goal ts) (ds : args.map Operand.port = inputs ts)
     (reads : Permutation.Matches s.supply ((levels ts).map Label.index) js)
@@ -189,18 +225,11 @@ private theorem apply_ok {s goal ts e w c js} (args : List (Operand s))
     | atNat q b x slot =>
       simp only [coherent,Bool.and_eq_true,decide_eq_true_eq] at ok
       obtain ⟨⟨ready,fits,next,position⟩,rest⟩ := ok
-      cases slot with
-      | none =>
-        exact ih args rest ds reads (atNat_ok ready fits next fn (free position))
-      | some l =>
-        obtain ⟨rfl,rfl⟩ := of_decide_eq_true position
-        cases reads with
-        | cons hit tail =>
-          have typed := (typed_port (s:=s) hit).1
-          rw [(index_hit hit).2] at typed
-          have step := atNat_ok ready fits next fn typed.2.2
-          simpa [applyArgs,Permutation.powerSum,Nat.add_assoc,Nat.add_comm,Nat.add_left_comm]
-            using ih args rest ds tail step
+      rw [levels,List.map_append,Permutation.Matches.append_iff] at reads
+      obtain ⟨js,tail,rfl,here,later⟩ := reads
+      have step := atNat_ok ready fits next fn (origin_ok fits position here)
+      simpa [applyArgs,Permutation.powerSum,Nat.add_assoc,Nat.add_comm,Nat.add_left_comm]
+        using ih args rest ds later step
     | typeArg b x =>
       simp only [coherent,Bool.and_eq_true,decide_eq_true_eq] at ok
       obtain ⟨⟨ready,fits,next⟩,rest⟩ := ok
@@ -513,7 +542,7 @@ def variables (s : Scope) (a : Ty) (ids : List Nat) : Option (Formed s a) :=
           applyArgs,bare]⟩
   else none
 
-#print axioms origin_iff
+#print axioms origin_ok
 #print axioms appendInputs
 #print axioms reusable_iff
 #print axioms prepend_iff

@@ -48,7 +48,7 @@ private structure Answers where
   equations : List Rigid.Equation
   -- Save each charge at its declaration position even when the
   -- solver visits these slots in a different order.
-  charged : Array (Option Nat)
+  charged : Array (List Nat)
 
 private def assign {α : Type} [DecidableEq α] (xs : Array (Option α)) (i : Nat)
     (a : α) : Option (Array (Option α)) := do
@@ -257,6 +257,14 @@ private def Scheme.resolved (t : Scheme) (s : Answers) := t.assigned s none
 structure Refine where
   levels : Nat
 
+-- Retain the first formation policy until it actually encounters a
+-- fixed arithmetic operand. An exhausted pass cannot start another.
+inductive Computed where
+  | scan
+  | needed
+  | active
+  | short
+
 -- An ordinary pass can notice that a projected signature might add
 -- alternatives. Defer generating that signature until a matching
 -- subject is actually in scope at an application site.
@@ -264,6 +272,7 @@ structure Budget where
   remaining : Nat
   watch : List Ty → Bool
   observed : Bool := false
+  computed : Computed := .scan
 
 abbrev Work := OptionT (ExceptT Refine (StateM Budget))
 
@@ -273,7 +282,10 @@ def run {α : Type} (job : Work α) (budget : Budget) : Option α × Budget :=
 
 def spend (cost := 1) : Work Unit := do
   let st ← get
-  guard (cost ≤ st.remaining)
+  if cost > st.remaining then
+    if let .active := st.computed then failure
+    set {st with computed := .short}
+    failure
   set {st with remaining := st.remaining-cost}
 
 -- The occurrence selects *lexical* variables, in argument order.
@@ -388,7 +400,7 @@ def assumptions (objects : List Ty) (grades : List Kernel.Grade) : List Declarat
 def Declaration.leaf (d : Declaration) := d.scheme.leaf
 
 private def Scheme.empty (sc : Scheme) : Answers :=
-  ⟨Array.replicate sc.indices none,Array.replicate sc.types none,[],Array.replicate sc.indices none⟩
+  ⟨Array.replicate sc.indices none,Array.replicate sc.types none,[],Array.replicate sc.indices []⟩
 
 -- A rigid domain can require a local label only when no producer
 -- can supply its head. Cache the conservative set once per scope.
@@ -705,15 +717,32 @@ private def propagate (tables : Tables) (s : Answers) : Work (Option Answers) :=
   return some {s with indices := known}
 
 -- A fixed observation and a support intersection use the same
--- eligibility test. This prevents a directly matched erased index
--- from becoming a live operand by virtue of the type match alone.
+-- eligibility test. A live expression must already be determined by
+-- the result. Never generate arithmetic syntax for an open slot.
 private def candidates (vars : Rigid.Variables) (known : Rigid.Known)
-    (tables : Tables) (slot : Nat) (q : Kernel.Grade) : Work (List (Ix × Option Nat)) := do
+    (tables : Tables) (slot : Nat) (q : Kernel.Grade) : Work (List (Ix × List Nat)) := do
   let available := Rigid.eligible q vars
+  let simple := fun d => (Rigid.choices available d).map fun (x,l) => (x,l.toList)
   match known[slot]?.join with
-  | some (.lit n) => return [(.lit n,none)]
-  | some x => return Rigid.choices available (some [x])
-  | none => return Rigid.choices available (← restrict tables known slot)
+  | some (.lit n) => return [(.lit n,[])]
+  | some x@(.var _) => return simple (some [x])
+  | none => return simple (← restrict tables known slot)
+  | some x => do
+    match (← get).computed with
+    | .scan =>
+      modify fun st => {st with computed := .needed}
+      return []
+    | .needed | .short => return []
+    | .active =>
+      -- Bound variable lookups, duplicate detection and reservation
+      -- before processing this tree. Reusable leaves require no level.
+      spend ((vars.length+1)*x.dimensions.1)
+      let resolve := fun i => (available.find? (·.1 == i)).map Prod.snd
+      let some paid := indexLevels resolve x [] | return []
+      if paid.length > vars.length then return []
+      spend ((vars.length+1)*paid.length)
+      if !paid.Nodup then return []
+      return [(x,paid)]
 
 structure Head where
   id : Nat
@@ -837,7 +866,7 @@ private def replay (a : Ty) (sites : List Site) (s : Answers)
       if q = .zero then spend x.dimensions.1
       let some next := IndexEvents.specializeNat b x | failure
       spend (dimensions next).1
-      steps := .atNat q b x (s.charged[i]?.join) :: steps
+      steps := .atNat q b x (s.charged[i]?.getD []) :: steps
       t := normal next
     | .motiveArg i,.allMotive k b =>
       let some p := bodies[i]?.join | failure
@@ -855,8 +884,8 @@ private def replay (a : Ty) (sites : List Site) (s : Answers)
     | _,_ => failure
   return (t,steps.reverse)
 
--- Depth-first search keeps one partial assignment per depth. Only a
--- paid linear read removes a level from the remaining domains.
+-- Depth-first search keeps one partial assignment per depth. Only
+-- paid linear reads remove levels from the remaining domains.
 private def search (a goal : Ty) (id : Nat) (sites : List Site) (tables : Tables)
     (allow : List Nat → List Ty → Bool) :
     List (Nat × Kernel.Grade) → Answers → Rigid.Variables → List Heads → Work (List Heads)
@@ -869,12 +898,13 @@ private def search (a goal : Ty) (id : Nat) (sites : List Site) (tables : Tables
     group pins ds ⟨id,steps⟩ found
   | (slot,q)::rest,s,vars,found => do
     let mut found := found
-    for (x,level) in ← candidates vars s.indices tables slot q do
+    for (x,levels) in ← candidates vars s.indices tables slot q do
       spend
       let next := {s with
         indices := s.indices.setIfInBounds slot (some x)
-        charged := s.charged.setIfInBounds slot level}
-      found ← search a goal id sites tables allow rest next (Rigid.consume vars level) found
+        charged := s.charged.setIfInBounds slot levels}
+      let available := if levels.isEmpty then vars else Rigid.reserve vars levels
+      found ← search a goal id sites tables allow rest next available found
     return found
 
 -- A direct value or saturated leaf can discharge a handler. This
@@ -1209,7 +1239,7 @@ private def prepareFanout (slots refs : Nat) (rows : PinRows.Rows) :
 #guard Id.run do
   let rows := (List.range 3).map fun i => [PinRows.entry [(0,i)],PinRows.entry [(1,i)]]
   let some bill := fanoutWork 3 3 16384 rows | return false
-  let attempt := fun fuel => run (prepareFanout 3 3 rows) ⟨fuel,fun _ => false,false⟩
+  let attempt := fun fuel => run (prepareFanout 3 3 rows) ⟨fuel,fun _ => false,false,.scan⟩
   let (miss,short) := attempt (bill-1)
   let (hit,paid) := attempt bill
   return miss.isSome && miss.join.isNone && short.remaining == bill-1 &&

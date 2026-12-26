@@ -213,7 +213,7 @@ inductive Operand {g : Graph} (v : Schedule g) (ks : Roles) (widths : List Nat)
       Operand v ks widths Γ i j f (.arr q a b) b (.app q (normal a) f x)
   | valueApp : Checks v ks widths Γ j (.base .nat) x → q ≠ .zero → g.index j = none → strengthen? b = some c →
       Operand v ks widths Γ i j f (.pi q b) c (.app q (.base .nat) f x)
-  | atNat : argument g ks j = some n → Admissible q n → specializeNat b n = some c →
+  | atNat : argument g ks j = some n → specializeNat b n = some c →
       Operand v ks widths Γ i j f (.pi q b) c (.atNat q (normal b) f n)
   | atTy : typeArg g ks j = some a → matchesWidths widths a = true →
       specializeTy b a = some c →
@@ -255,13 +255,11 @@ theorem Agrees.application {t result : Ty} {f e : Proof} (src : g.code k = some 
       split <;> rename_i found <;> simp [arg] at found
       subst_vars
       simp [checked,guard,inst]
-    | @atNat x _ _ _ arg allowed inst =>
+    | atNat arg inst =>
       dsimp only
       split <;> rename_i found <;> simp [arg] at found
-      subst_vars; rename_i ix
-      cases ix with
-      | var | lit => simp [inst]
-      | add | mul => simp [Admissible] at allowed; simp [inst,guard,allowed]
+      subst_vars
+      simp [inst]
 
 #print axioms Agrees.abstraction
 #print axioms Agrees.cases

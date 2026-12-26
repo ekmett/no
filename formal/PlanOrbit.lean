@@ -12,7 +12,7 @@ namespace Symbolic
 
 private def erased : List Nat → Ty → List Step
   | [], _ => []
-  | i::is, .pi .zero b => .atNat .zero b (.var i) none :: erased is (normal (inst b (.var i)))
+  | i::is, .pi .zero b => .atNat .zero b (.var i) [] :: erased is (normal (inst b (.var i)))
   | _, _ => []
 
 private def steps (o : Orbit) (goal : Ty) (xs : List Nat) : List Step :=

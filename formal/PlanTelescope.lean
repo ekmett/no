@@ -25,9 +25,32 @@ def Port.demand : List Port → List Ty :=
 
 abbrev Arg := Port × Proof
 
+-- A dependent natural argument has one syntax tree, but may read
+-- several binders. Return the paid levels in left-to-right occurrence
+-- order, skipping reusable variables and rejecting unavailable ones.
+def indexLevels (resolve : Nat → Option (Option Nat)) : Ix → List Nat → Option (List Nat)
+  | .lit _, tail => some tail
+  | .var i, tail => return (← resolve i).toList ++ tail
+  | .add x y, tail | .mul x y, tail => do indexLevels resolve x (← indexLevels resolve y tail)
+
+theorem indexLevels_append (resolve : Nat → Option (Option Nat)) (x : Ix) (tail : List Nat) :
+    indexLevels resolve x tail = (indexLevels resolve x []).map (· ++ tail) := by
+  induction x generalizing tail with
+  | lit => rfl
+  | var i => cases hit : resolve i <;> simp [indexLevels,hit]
+  | add x y l r | mul x y l r =>
+    simp only [indexLevels,Option.bind_eq_bind]
+    rw [r tail]
+    cases eq : indexLevels resolve y [] with
+    | none => rfl
+    | some ys =>
+      simp only [Option.map_some,Option.bind_some]
+      rw [l (ys ++ tail),l ys]
+      simp [Function.comp_def]
+
 inductive Step where
   | input (a : Port)
-  | atNat (q : Kernel.Grade) (body : Ty) (x : Ix) (level : Option Nat)
+  | atNat (q : Kernel.Grade) (body : Ty) (x : Ix) (levels : List Nat)
   | typeArg (body a : Ty)
   | motiveArg (arity : Nat) (body p : Ty)
 
@@ -40,7 +63,7 @@ def inputs : List Step → List Port
 
 def levels : List Step → List Nat
   | [] => []
-  | .atNat _ _ _ (some l) :: ts => l :: levels ts
+  | .atNat _ _ _ ls :: ts => ls ++ levels ts
   | _ :: ts => levels ts
 
 def required (goal : Ty) : List Step → Ty
@@ -234,6 +257,7 @@ theorem apply_stamp {goal : Ty} {ts : List Step} {args : List Arg} {id : Nat}
     stamp (applyArgs goal ts args (.localVar id)) = tag id ts :=
   apply_marks _ ok
 
+#print axioms indexLevels_append
 #print axioms leading_motive
 #print axioms indices_tag
 #print axioms peel_apply

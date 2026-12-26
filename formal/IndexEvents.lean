@@ -319,9 +319,8 @@ def annotate (g : Graph) : Nat → (ks : Roles) → List Nat → List Ty → (id
       | .pi q b =>
         match hx : argument g ks j with
         | some x =>
-          match x with
-          | .add .. | .mul .. => guard (q = .zero)
-          | _ => pure ()
+          -- Preserve a computed argument, including every live
+          -- occurrence. Proof.flow and the projected caller must agree.
           return ⟨← specializeNat b x,.atNat q (normal b) f.term x,.atNat h f.source hx⟩
         | none =>
           guard (q ≠ .zero)

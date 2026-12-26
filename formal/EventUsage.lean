@@ -527,9 +527,9 @@ private theorem step_valid (graph : Public s) (good : Good s v db)
     split at more <;> try contradiction
     simp [Option.bind_eq_some_iff] at more
     obtain ⟨⟨rfl,rfl,src⟩,_,instantiated,_,join,save⟩ := more
-    obtain ⟨arg,allowed,used⟩ := good hit
+    obtain ⟨arg,_,used⟩ := good hit
     refine saved save ⟨.atNat q (normal b) f _,.atNat src sf arg,?_,joined uf used join,
-      Agrees.application src af (.atNat arg allowed instantiated) flags⟩
+      Agrees.application src af (.atNat arg instantiated) flags⟩
     simp [specializeNat,guard,Option.bind_eq_some_iff] at instantiated
     obtain ⟨_,_,rfl⟩ := instantiated
     exact Bool.and_eq_true_iff.mpr ⟨by simp [normal_inst],tf⟩
