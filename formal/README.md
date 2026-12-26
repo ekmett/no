@@ -1204,6 +1204,76 @@ vacuous. Even with a model, an [assumed rule](LFRelativeExamples.lean)
 that proves every predicate at a token's index forces all such tokens
 to be absent. Choose the constantly false predicate. In the receipt
 example, `pass : ticket home` requires a ticket at `home`.
+These declarations satisfy [`Supports`](LFRelativeExamples.lean)
+with populated families, giving a model with two stations.
+
+#### Plans for relative LF proofs
+
+For a single file the [selector](LFRelativeRoute.lean) keeps any plan
+returned by `Applications.target`, including its projection and link
+checks. Only if that planner returns no target does it try the relative
+signature. A rejected graph or proof cannot change the route. On this
+second route the [public suffix](LFRelativeRouteSound.lean) recovers
+the exact source bytes and whether the file uses literate syntax.
+
+After introducing the goal's outer lambdas, each [branch](LFRelativeCatalog.lean)
+applies one declared object or `of_nat` to all its arguments. Operands
+can be locals, globals, primitives or a unary call `f x` on such names
+when its result type ignores its input. The planner can widen a
+natural to an integer, including the result of such a call. With
+`inc : nat -o nat`,
+the [receipt example](../LF.md#one-plan-for-both-receipt-proofs)
+can pass `inc coins` to `pay`. The deeper `inc (inc coins)` passes
+`--verify-relative` but falls outside these alternatives.
+
+The planner specializes a branch at an argument only when a later
+domain or the result depends on it. A [rigid result](LFRelativeForced.lean)
+can force a choice. For `receipt s`, another station of the right sort
+cannot replace `s`. When an erased family heads the result, the planner
+can form both a constant motive and one that [abstracts](LFRelativeAbstract.lean)
+the matching variables, global atoms and `nat` from the goal.
+
+A local or declared family in an erased position can share a row
+with its [full eta expansion](LFRelativeEta.lean). The expansion must
+fit the depth limit and every use in later types must supply all the
+family's arguments. Both expressions are checked separately and remain
+distinct choices. Beta reduction at those uses suffices for agreement.
+This gives no general eta rule.
+
+Independent arguments, **erased or live**, each get a row of checked
+alternatives. The [equations](LFRelativeSelect.lean) select one branch
+and make each row sum to its branch bit. This covers repeated
+[choices](../tests/spine.py) without enumerating their Cartesian
+product. Erased choices consume no linear inputs. Reusable arguments
+cannot capture outer linear inputs. The [planner](LFRelativeSupport.lean)
+discards a branch if no argument can read a linear input or two rows
+must both read it. [Call.accounting](LFRelativeCall.lean) proves that
+the usage check succeeds exactly when the selected operands together
+read each linear input once.
+
+[Target.represented](LFRelativeTapeSound.lean) equates existence of an
+accepted record with existence of a well-typed caller among these
+choices satisfying the usage check. It covers only generated choices.
+A [graph link](LFRelativeOpening.lean) additionally requires direct
+verification and recovers the exact decoded term, including erased
+arguments. The [size and depth bounds](LFRelativeEnvelope.lean) take
+separate maxima before filtering by linear use. A represented term
+can exceed the graph depth limit of 256. A supplied graph must also
+meet the separate byte and work limits.
+
+The receipt plan also passes [`uniformSorted`](LFRelativeTapeMeaning.lean).
+This sufficient condition on the alternatives implies `sorted` for
+every term they generate. The [model theorem](#what-follows-in-a-model)
+therefore applies to every accepted record for this plan. The CLI
+does not run this additional check.
+
+Candidate generation and branch checking each have the same work
+allowance as the direct checker. A [type mismatch](LFRelativeBounds.lean)
+skips a candidate and still costs work. Exhausting the allowance
+stops planning and leaves inhabitation open. The 256-bit plan must fit
+4,096 slots, 16,384 gates and 256 KiB of text. [Select.admission](LFRelativeLimits.lean)
+gives a zero cap for padded proofs independently of whether any
+assignment satisfies the plan.
 
 ### LF events against a source signature
 

@@ -135,6 +135,18 @@ def encode(body, query="use"):
     return graph, values
 
 
+def distinguish_callers(*bodies):
+    # All callers share a plan. Each record must identify exactly its
+    # own graph, including the syntax of erased family arguments.
+    calls = [encode(body) for body in bodies]
+    for i, (graph, _) in enumerate(calls):
+        dag.write_text(graph)
+        run(lean, "--verify-relative", source, dag)
+        for j, (_, values) in enumerate(calls):
+            full.write_text(values)
+            run(lean, "--link-spine", source, plan, full, dag, reject=i != j)
+
+
 def boundary(body):
     encode(body)
     return run(replay, "--boundary", plan, full).split()
@@ -851,9 +863,11 @@ with tempfile.TemporaryDirectory() as tmp:
     plan_for(symmetric_head + "out : nat -> type\nuseBoth : (0 j : nat) -> o -o tag j -o out j\n"
              "%synth use : (0 n m c : nat) -> tag n -o tag m -o tag c -o p n m -o out c")
     encode("n m c x y u z => useBoth c (sink (i j => p j i) m n y x z) u")
-    source.write_text(symmetric_head + "%synth use : (0 n : nat) -> tag n -o tag n -o p n n -o o")
-    compile_term("n x y z => sink (i j => p i j) n n x y z")
-    run(lean, "--spine-plan", source, reject=True)
+    # The repeated index does not determine an abstraction. Both
+    # the explicit family and its eta expansion are legal callers.
+    plan_for(symmetric_head + "%synth use : (0 n : nat) -> tag n -o tag n -o p n n -o o")
+    distinguish_callers("n x y z => sink p n n x y z",
+                        "n x y z => sink (i j => p i j) n n x y z")
 
     def check_marker_producers():
         # A generated proof and a local read can trade places. Even
@@ -1432,12 +1446,16 @@ with tempfile.TemporaryDirectory() as tmp:
     methods = " ".join(f"(j => p{i} j)" for i in range(n))
     encode(f"n {actuals} e {fields} y => k n {methods} e {fields} y")
 
-    # No specialization is guessed for a family with no observation.
-    source.write_text("tag : nat -> type\no : type\nk : (0 i : nat, "
-                      "0 f g : nat -> type) -> tag i -o f i -o o\n"
-                      "%synth use : (0 n : nat, 0 p q : nat -> type) -> tag n -o p n -o o")
-    compile_term("n p q e x => k n (i => p i) (i => q i) e x")
-    run(lean, "--spine-plan", source, reject=True)
+    # Even the unobserved family g contributes to the caller. The
+    # two local families can be eta expanded independently.
+    plan_for("tag : nat -> type\no : type\nk : (0 i : nat, "
+             "0 f g : nat -> type) -> tag i -o f i -o o\n"
+             "%synth use : (0 n : nat, 0 p q : nat -> type) -> tag n -o p n -o o")
+    distinguish_callers("n p q e x => k n p p e x",
+                        "n p q e x => k n p q e x",
+                        "n p q e x => k n (i => p i) q e x",
+                        "n p q e x => k n p (i => q i) e x",
+                        "n p q e x => k n (i => p i) (i => q i) e x")
 
     # The method and the subject can use distinct copies of one label.
     # The same search must still reject a repeated address.
@@ -2829,5 +2847,137 @@ with tempfile.TemporaryDirectory() as tmp:
         plan_for(imports + opened + "%import provider\n%use foundation\n" + goal)
         _, manual = encode(body.replace("k (x a)", "ops::k (ops::x a)"), "show")
         assert readback() == readback(manual)
+
+    # The station parameter is erased, but ticket s and
+    # receipt s still share it. Each integer argument can independently
+    # select an integer or a widened natural.
+    source = root / "purchase.no"
+    shop = """station : type
+ticket : station -> type
+receipt : station -> type
+home : station
+pass : ticket home
+coins : nat
+credit : int
+pay : {0 s : station} -> ticket s -o int -o receipt s
+%synth purchase : (0 s : station) -> ticket s -o receipt s
+"""
+    plan_for(shop)
+    original = plan.read_bytes()
+    paid = {}
+    for bit in ("0", "1"):
+        graph = run(no, "--proof-graph", "--bits", bit, source)
+        dag.write_text(graph)
+        run(check, "--verify-proof", dag, source)
+        run(lean, "--verify-relative", source, dag)
+        run(lean, "--verify-closed", source, dag, reject=True)
+        row = run(lean, "--spine-values", dag, source)
+        full.write_text(row)
+        run(lean, "--link-spine", source, plan, full, dag)
+        compact = root / "purchase.boundary"
+        compact.write_text(run(replay, "--boundary", plan, full))
+        run(lean, "--link-spine", source, plan, compact, dag)
+        paid["\nconst of_nat " in graph] = (graph, row)
+    natural, direct = paid[True], paid[False]
+    assert natural[1] != direct[1]
+    assert run(lean, "--spine-plan", source).encode() == original
+    for actual, other in ((natural, direct), (direct, natural)):
+        dag.write_text(actual[0])
+        full.write_text(other[1])
+        run(lean, "--link-spine", source, plan, full)
+        run(lean, "--link-spine", source, plan, full, dag, reject=True)
+    # Prose is public, even though it does not change the graph.
+    source = source.with_suffix(".lno")
+    bird = "Two fares\n\n" + "".join("> " + line for line in shop.splitlines(True))
+    plan_for(bird)
+    full.write_text(run(lean, "--spine-values", dag, source))
+    run(lean, "--link-spine", source, plan, full, dag)
+    source.write_text(bird.replace("Two", "Any"))
+    run(lean, "--link-spine", source, plan, full, dag, reject=True)
+    source = source.with_suffix(".no")
+    source.write_text(shop.replace("pass : ticket home", "pass : ticket station"))
+    run(lean, "--spine-plan", source, reject=True)
+
+    # Both the erased and the live version have 2^32 possible calls.
+    # Change just one operand in three different positions.
+    count = 32
+    seals = "seal : type\nfirst : seal\nsecond : seal\n"
+    erased = "".join(f"(0 mark{i} : seal) -> " for i in range(count))
+    positions = (0, count // 2, count - 1)
+    for ports, normal, alternate in ((erased, "first", "second"),
+                                     ("int -o " * count, "credit", "coins")):
+        many = shop.replace("int -o receipt", ports + "receipt")
+        plan_for(seals + many)
+        openings = []
+        for at in positions:
+            choices = [normal] * count
+            choices[at] = alternate
+            graph, row = encode("s t => pay t " + " ".join(choices), "purchase")
+            dag.write_text(graph)
+            run(lean, "--verify-relative", source, dag)
+            run(lean, "--link-spine", source, plan, full, dag)
+            openings.append(row)
+        assert len(set(openings)) == len(positions)
+        full.write_text(openings[0])
+        run(lean, "--link-spine", source, plan, full, dag, reject=True)
+
+    # The individual options alone now exceed the 4096-slot limit.
+    # The same supplied graph is still valid against the declarations.
+    extra = "".join(f"charge{i} : int\n" for i in range(4096 // count + 1))
+    source.write_text(seals + extra + many)
+    run(check, "--verify-proof", dag, source)
+    run(lean, "--verify-relative", source, dag)
+    run(lean, "--spine-plan", source, reject=True)
+    run(lean, "--spine-values", dag, source, reject=True)
+
+    # Spend the one linear amount at either argument. Splicing the
+    # selections keeps each individual choice legal but drops or
+    # duplicates that amount across the call.
+    two = shop.replace("coins : nat\n", "").replace("int -o receipt", "int -o int -o receipt")
+    plan_for(two.replace("ticket s -o receipt", "ticket s -o int -o receipt"))
+    rows = [encode("s t x => pay t " + args, "purchase")[1].split()
+            for args in ("x credit", "credit x")]
+    for left, right in permutations(rows):
+        refute(" ".join(splice_reads(left, right)) + "\n")
+
+    # The motive can abstract the index or capture it directly.
+    # Both agree at s, but their callers must remain distinguishable.
+    motive = shop.replace("int -o receipt s", "(0 p : station -> type) -> int -o p s")
+    plan_for(motive)
+    family = encode("s t => pay t (i => receipt i) coins", "purchase")[1]
+    captured = encode("s t => pay t (i => receipt s) coins", "purchase")[1]
+    assert family != captured
+
+    # Abstracting s alone would leave t at the wrong index. Failure
+    # of that candidate must not discard the valid constant motive.
+    plan_for("idx : type\ntok : idx -> type\nreceipt : (0 i : idx) -> tok i -> type\n"
+             "pay : {0 s : idx} -> (0 p : idx -> type) -> p s\n"
+             "%synth use : (0 s : idx) -> (0 t : tok s) -> receipt s t\n")
+    graph, _ = encode("s t => pay {s} (j => receipt s t)")
+    dag.write_text(graph)
+    run(lean, "--verify-relative", source, dag)
+
+    # fresh has the right named sort but cannot replace the live index i.
+    for extra in ("", "fresh : idx\n"):
+        plan_for("idx : type\ncode : idx -> type\n" + extra +
+                 "make : (1 i : idx) -> int -o code i\n"
+                 "%synth use : (1 i : idx) -> nat -o code i\n")
+        encode("i x => make i x")
+
+    # One unary application can be widened. A deeper argument is still
+    # legal LF, outside the alternatives of this public plan.
+    plan_for("inc : nat -o nat\n" + shop)
+    encode("s t => pay t (inc coins)", "purchase")
+    compile_term("s t => pay t (inc (inc coins))", "purchase")
+    run(lean, "--verify-relative", source, dag)
+    run(lean, "--spine-values", dag, source, reject=True)
+
+    # On an overlap the original routing plan still carries its
+    # untagged source words.
+    plan_for("a : type\nb : type\nf : a -o a -o b\n%synth use : a -o a -o b\n")
+    graph, values = encode("x y => f x y")
+    dag.write_text(graph)
+    run(lean, "--verify-relative", source, dag)
+    rank_layout(values)
 
 print("Application proofs: routing, projections, grades, additive usage and bounded plans")

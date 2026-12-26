@@ -146,7 +146,7 @@ theorem Certificate.registered (c : Certificate src dag s g u) :
   have member := c.graph.registered d present
   exact ⟨member,derive (s.symbol_at member)⟩
 
-private theorem all_formed {rows ds start fuel remaining}
+theorem all_formed {rows ds start fuel remaining}
     (hit : formation rows ds start fuel = some remaining) :
     ∀ {j d}, ds[j]? = some d → InScope (start+j) d.ty ∧
       ∃ sort, (arrayPrefix rows (start+j)).formed d.ty = some sort := by
@@ -173,11 +173,9 @@ private theorem formation_le {rows ds start fuel remaining}
     obtain ⟨⟨_,_⟩,ok,rest⟩ := Option.bind_eq_some_iff.mp hit
     exact Nat.le_trans (ih rest) (Nat.le_of_lt (formed_less ok))
 
-theorem accepted {left} (ok : assess src dag = .ok left) :
-    left < allowance ∧ ∃ s g u, Certificate src dag s g u := by
-  unfold assess at ok
-  split at ok <;> try contradiction
-  rename_i s parsed
+private theorem publicValid {left} (ok : sourceMeter s = .ok left) :
+    left < allowance ∧ ValidSource s := by
+  unfold sourceMeter at ok
   simp only [List.size_toArray] at ok
   split at ok <;> try contradiction
   rename_i fuel prefixOk
@@ -188,24 +186,47 @@ theorem accepted {left} (ok : assess src dag = .ok left) :
   split at ok <;> try contradiction
   rename_i sort
   subst c
-  split at ok <;> try contradiction
-  rename_i g decoded
-  split at ok <;> try contradiction
-  rename_i termScope
-  split at ok <;> try contradiction
-  rename_i u rest checked
-  split at ok <;> try contradiction
-  rename_i usage
-  have pass : s.signature.check s.goal g.term = some u := by
-    simpa only [Source.signature,List.size_toArray,Source.array_eq] using check_eq checked
-  change Except.ok rest = (Except.ok left : Except Failure Nat) at ok
+  change Except.ok fuel' = (Except.ok left : Except Failure Nat) at ok
   cases ok
-  refine ⟨Nat.lt_of_lt_of_le (Nat.lt_trans (check_less checked) (formed_less target))
-    (formation_le prefixOk),s,g,u,parse_iff.mp parsed,⟨builtins s,?_,inScope_iff.mp scope,?_⟩,
-    decoded,authenticated decoded,inScope_iff.mp termScope,pass,derive pass,usage⟩
+  refine ⟨Nat.lt_of_lt_of_le (formed_less target) (formation_le prefixOk),
+    builtins s,?_,inScope_iff.mp scope,?_⟩
   · intro i d hit
     simpa only [Nat.zero_add,Source.array_eq] using all_formed prefixOk hit
   · simpa only [Source.signature,Source.array_eq] using formed_eq target
+
+theorem validSource {left} (ok : sourceMeter s = .ok left) : ValidSource s :=
+  (publicValid ok).2
+
+theorem accepted {left} (ok : assess src dag = .ok left) :
+    left < allowance ∧ ∃ s g u, Certificate src dag s g u := by
+  unfold assess at ok
+  split at ok <;> try contradiction
+  rename_i s parsed
+  cases ready : sourceMeter s with
+  | error => rw [ready] at ok; contradiction
+  | ok budget =>
+    obtain ⟨less,valid⟩ := publicValid ready
+    simp only [ready,bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    rename_i pair checkedGraph
+    obtain ⟨out,rem⟩ := pair
+    cases ok
+    have ok := checkedGraph
+    unfold checkGraph at ok
+    simp only [List.size_toArray] at ok
+    split at ok <;> try contradiction
+    rename_i g decoded
+    split at ok <;> try contradiction
+    rename_i termScope
+    split at ok <;> try contradiction
+    rename_i u rest checked
+    split at ok <;> try contradiction
+    rename_i usage
+    have pass : s.signature.check s.goal g.term = some u := by
+      simpa only [Source.signature,List.size_toArray,Source.array_eq] using check_eq checked
+    cases ok
+    exact ⟨Nat.lt_trans (check_less checked) less,s,out,u,parse_iff.mp parsed,valid,
+      decoded,authenticated decoded,inScope_iff.mp termScope,pass,derive pass,usage⟩
 
 theorem sound_left {left} (ok : assess src dag = .ok left) :
     ∃ s g u, Certificate src dag s g u := (accepted ok).2
@@ -238,6 +259,8 @@ theorem file_sound {path raw : String} {remaining : Nat}
       obtain ⟨s,g,u,cert⟩ := sound_left checked
       exact ⟨code,s,g,u,rfl,(Literate.source_size input).symm,cert⟩
 
+#print axioms all_formed
+#print axioms validSource
 #print axioms accepted
 #print axioms sound
 #print axioms file_sound

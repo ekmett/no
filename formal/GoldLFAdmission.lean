@@ -1,6 +1,6 @@
 import GoldAdmission
 import GoldModulesWriter
-import GoldSpineWriter
+import GoldRelative
 
 /- The public source determines both the LF claim and the arithmetic
    statement. Graphs supply assignments only for the writer. -/
@@ -19,11 +19,11 @@ inductive Source where
   | modules (snap : Snapshot)
 
 def compile : Source → Option (Claim × String)
-  | .file path input => (GoldSpine.plan input path).map (.relative, ·)
+  | .file path input => (GoldRelative.plan input path).map (.relative, ·)
   | .modules snap => (ModuleApplications.target snap).map fun t => (GoldModules.classify t,t.text)
 
 def project : Source → ByteArray → Option (String × String)
-  | .file path input => GoldSpineWriter.project path input
+  | .file path input => GoldRelative.project path input
   | .modules snap => GoldModulesWriter.project snap
 
 private def invalid (s : Source) (writing : Bool) :=
@@ -61,9 +61,7 @@ theorem associated (h : project s graph = some (text,full)) :
     ∃ claim, compile s = some (claim,text) := by
   cases s with
   | file path input =>
-    obtain ⟨source,_,original,_,plan,_⟩ := GoldSpineWriter.project_iff.mp h
-    exact ⟨.relative, by simp [compile,GoldSpine.plan,GoldSpine.decode_iff.mpr original,
-      Applications.planFile,plan]⟩
+    exact ⟨.relative,by rw [compile,GoldRelative.associated h]; rfl⟩
   | modules snap =>
     obtain ⟨_,_,plan,_⟩ := GoldModulesWriter.project_iff.mp h
     obtain ⟨t,built,rfl⟩ := GoldModules.plan_iff.mp plan

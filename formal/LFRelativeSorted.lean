@@ -14,13 +14,13 @@ open Usage (Flow)
 
 -- A model may interpret an opaque function by a total relation.
 -- Using its output as a dependent index requires more than existence.
-private def concrete : Raw → Bool
+def concrete : Raw → Bool
   | .atom _ | .var _ | .num _ | .nat | .lam _ => true
   | .app f x => decide (f = widen) && concrete x
   | _ => false
 
 mutual
-  private def inspect (σ : Signature) : Raw → Option Raw
+  def inspect (σ : Signature) : Raw → Option Raw
     | .atom i => σ.globals i
     | .var i => σ.locals[i]?.map fun p => lift (i+1) 0 p.2
     | .num _ => some .nat

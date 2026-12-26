@@ -2207,6 +2207,48 @@ accepts one file of explicit declarations and one final `%synth`.
 Imports, user definitions, data blocks and classes are outside this
 fragment.
 
+#### One plan for both receipt proofs
+
+Continue with the original `use.no` and both graphs from the
+[preceding example](#checking-a-proof-relative-to-declarations).
+Both terms call `pay` at the supplied station and use the ticket once.
+Their records select different final arguments, `credit` and `of_nat coins`.
+
+```sh
+s="$d/use.no"
+"$lean" --spine-plan "$s" > "$d/plan"
+for bit in 0 1; do
+  "$lean" --spine-values "$d/$bit" "$s" > "$d/values-$bit"
+  "$lean" --link-spine "$s" "$d/plan" "$d/values-$bit" "$d/$bit"
+done
+```
+
+Each link prints `accept spine link`. Try passing `"$d/1"` with
+`"$d/values-0"`. The link fails because the record selects a different
+argument. Omit the graph to check just the plan and record.
+
+After [building the projection tool](proof/lean/README.md#checking-integer-openings-and-native-projections-in-lean),
+use either graph to produce a proof for a reader who has the source.
+
+```sh
+k=proof/lean/.lake/build/bin/no-lean-projection
+"$k" --prove-gold-spine plain "$s" "$d/0" "$d/receipt.gold"
+"$k" --verify-gold-spine plain "$s" "$d/receipt.gold"
+```
+
+Under the [Gold assumptions](SOUNDNESS.md#lf-inhabitation-from-the-source-alone),
+the verifier establishes that some term has the requested type
+relative to the declarations. It leaves the choice of argument open.
+**Proofs can disclose witness data**, even in `padded` mode.
+The [planner](formal/README.md#plans-for-relative-lf-proofs) can
+reject graphs accepted by `--verify-relative`.
+
+Even an erased choice can distinguish two records. Replace `pay` and
+the goal with `redeem : (0 p : station -> type) -> p home -o receipt home`
+and `%synth use : receipt home`. Both `redeem ticket pass` and
+`redeem (i => ticket i) pass` work because either family applied to
+`home` gives `ticket home`. The records preserve the two expressions.
+
 ### Checking a closed chain of definitions
 
 `no-lean --verify-closed SOURCE DAG` checks one final `%synth` goal and

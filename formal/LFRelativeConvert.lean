@@ -9,7 +9,7 @@ open Explicit (Raw)
 open Eliminators (lift instantiate aliases contract expose)
 
 -- Replacing an index by its token preserves uses in argument position.
-private def indexUse (i : Nat) : Raw → Bool
+def indexUse (i : Nat) : Raw → Bool
   | .var j => i != j
   | .app f x => indexUse i f && (x == .var i || indexUse i x)
   | .lam b => indexUse (i+1) b
@@ -18,13 +18,13 @@ private def indexUse (i : Nat) : Raw → Bool
 -- After supplying any prefix of a motive's arguments, the result
 -- remains a motive or a plain type. A bare variable at the result
 -- must come from outside this chain of index binders.
-private def motive (depth : Nat) : Raw → Bool
+def motive (depth : Nat) : Raw → Bool
   | .lam b => indexUse 0 b && motive (depth+1) b
   | .pi .. | .universe => false
   | .var i => decide (depth ≤ i)
   | _ => true
 
-private def safeEval : Raw → Bool
+def safeEval : Raw → Bool
   | .lam b => motive 0 (.lam b)
   | .app f x => safeEval f && safeEval x
   | _ => true

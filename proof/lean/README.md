@@ -156,6 +156,12 @@ reader reports `inhabitation relative to the declared globals`. See
 [the route example](../../BACKEND.md#linear-applications-from-the-source-alone)
 for graph generation and separate graph attribution.
 
+The [receipt example](../../LF.md#one-plan-for-both-receipt-proofs)
+shows two terms at the same station-indexed type sharing one plan.
+For single files the [relative planner](../../formal/README.md#plans-for-relative-lf-proofs)
+runs only when the ordinary application planner finds no plan.
+A rejected graph never changes that selection.
+
 For a declaration-only signature split across siblings, import every
 module that declares a global directly in the entry file. For example,
 from the checkout root, this proof applies a linear operation to two

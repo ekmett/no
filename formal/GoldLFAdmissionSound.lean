@@ -1,6 +1,7 @@
 import GoldLFAdmission
 import GoldAdmissionSound
 import RefinedCorrect
+import GoldRelativeSound
 
 /- Admission changes the physical arithmetic statement. The public LF
    claim, target, and typing judgment still come from the original source. -/
@@ -15,11 +16,11 @@ open NativeWorld (Tape hashes)
 open Encoding (Bytes)
 
 def Established : Source → Prop
-  | .file path input => GoldSpine.Established input path
+  | .file path input => GoldRelative.Established input path
   | .modules snap => GoldModules.Established snap
 
 def Holds : Source → Claim → Prop
-  | .file path input, c => c = .relative ∧ GoldSpine.InhabitedSource input path
+  | .file path input, c => c = .relative ∧ GoldRelative.InhabitedSource input path
   | .modules snap, c => GoldModules.Holds snap c
 
 def statement (s : Source) (mode : Mode) : Option String :=
@@ -42,9 +43,9 @@ theorem source (compiled : compile s = some (claim,text)) :
   | file path input =>
     obtain ⟨_,chosen,eq⟩ := Option.map_eq_some_iff.mp compiled
     cases eq
-    obtain ⟨_,bounded,t,built,rfl⟩ := GoldSpine.plan_iff.mp chosen
-    exact ⟨fun yes => ⟨rfl,GoldSpine.Established.inhabited yes⟩,
-      _,t.decoded,GoldSpine.established_iff bounded built⟩
+    obtain ⟨_,bounded,t,built,rfl⟩ := GoldRelative.plan_iff.mp chosen
+    exact ⟨fun yes => ⟨rfl,GoldRelative.inhabited yes⟩,
+      _,t.decoded,GoldRelative.established_iff bounded built⟩
   | modules snap =>
     obtain ⟨t,built,eq⟩ := Option.map_eq_some_iff.mp compiled
     cases eq
@@ -93,6 +94,30 @@ theorem claim_sound (s : Source) (mode : Mode) (obs : Observer) :
   obtain ⟨_,compiled,_⟩ := prepare_iff.mp ready
   exact ⟨⟨b,sent,by rw [read,ready]; exact pass⟩,fun ok => no ((source compiled).1 ok)⟩
 
+-- The observer's arithmetic target for an admitted relative file is
+-- precisely its public tape, for either proof mode.
+theorem relative_statement {path src : String} {input : ByteArray}
+    {u : LFRelative.Target src path} (raw : GoldSpine.Original input src)
+    (built : LFRelativeRoute.select path src = some (.relative u)) (mode : Mode) :
+    statement (.file path input) mode = some u.text := by
+  have plan : GoldRelative.plan input path = some u.text :=
+    GoldRelative.plan_iff.mpr ⟨_,raw,_,built,rfl⟩
+  obtain ⟨r,chosen,native⟩ := GoldRelative.admitted u mode
+  simp [statement,compile,plan,chosen,r.native native]
+
+theorem relative_reports {path src : String} {input : ByteArray}
+    {u : LFRelative.Target src path} (raw : GoldSpine.Original input src)
+    (built : LFRelativeRoute.select path src = some (.relative u)) (mode : Mode) (obs : Observer) :
+    GoldSpine.ObserverBound (GoldSpine.monitorPlan (some u.text) mode obs) (fun ω =>
+      ∃ b ∈ obs.value (hashes ω), ∃ c reader,
+        prepare (hashes ω) 256 mode (.file path input) = .ok (c,reader) ∧
+        reader.run b = true ∧ ¬ (c = .relative ∧ GoldRelative.Claim input (.relative u))) := by
+  simpa only [monitor,relative_statement raw built,Holds,GoldRelative.fixed raw built]
+    using claim_sound (.file path input) mode obs
+
+#print axioms relative_statement
+#print axioms relative_reports
+
 -- Previously accepted proofs and prepared jobs keep their original route.
 theorem read_preserved (pass : (match s with
     | .file path input => GoldSpine.read input mode hash proof path
@@ -102,7 +127,7 @@ theorem read_preserved (pass : (match s with
     cases s with
     | file path input =>
       obtain ⟨txt,plan,ok⟩ := GoldSpine.verify_iff.mp pass
-      exact ⟨.relative,txt,by simp [compile,plan],ok⟩
+      exact ⟨.relative,txt,by simp [compile,(GoldRelative.previous plan).1],ok⟩
     | modules snap =>
       obtain ⟨txt,plan,ok⟩ := GoldModules.verify_iff.mp pass
       obtain ⟨u,built,rfl⟩ := GoldModules.plan_iff.mp plan
@@ -120,13 +145,23 @@ theorem writer_preserved {fuel : Nat} {graph : ByteArray} {job : GoldWriterInput
       | .file path input => GoldSpineWriter.prepare hash fuel mode path input graph
       | .modules snap => GoldModulesWriter.prepare hash fuel mode snap graph) = .ok job) :
     writer hash fuel mode s graph = .ok job := by
-  cases s <;> simp only [GoldSpineWriter.prepare,GoldModulesWriter.prepare,writer,project] at *
-  all_goals
+  cases s with
+  | file path input =>
+    change GoldSpineWriter.prepare hash fuel mode path input graph = .ok job at ready
+    unfold GoldSpineWriter.prepare at ready
     split at ready
     · contradiction
-    rename_i hit
-    rw [hit]
-    exact GoldAdmission.writer_preserved ready
+    next hit =>
+      rw [writer,project,GoldRelative.previous_project hit]
+      exact GoldAdmission.writer_preserved ready
+  | modules snap =>
+    change GoldModulesWriter.prepare hash fuel mode snap graph = .ok job at ready
+    unfold GoldModulesWriter.prepare at ready
+    split at ready
+    · contradiction
+    next hit =>
+      rw [writer,project,hit]
+      exact GoldAdmission.writer_preserved ready
 
 #print axioms read_preserved
 #print axioms writer_preserved

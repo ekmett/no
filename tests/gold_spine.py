@@ -694,7 +694,18 @@ with tempfile.TemporaryDirectory() as public:
 >g : a -o b
 >%synth use : 1 x y : a. b & b
 """)
+    purchase = Path(public) / "purchase.no"
+    purchase.write_text("""station : type
+ticket : station -> type
+receipt : station -> type
+coins : nat
+credit : int
+pay : {0 s : station} -> ticket s -o int -o receipt s
+%synth purchase : (0 s : station) -> ticket s -o receipt s
+""")
     for case in [
+        (purchase, "plain", "s t => pay t coins", "s t => pay t credit",
+         b"receipt s", b"receipt (s)"),
         (pair, "padded", "x y => <f x y, f x y>", "x y => <f y x, f x y>",
          b"b & b", b"b"),
         (examples / "route.no", "plain",

@@ -129,6 +129,16 @@ private theorem Placed.sub (p : Placed rs aux k ids a) :
   rw [emit_append,emit]
   exact fun _ mem => List.mem_append_right _ (List.mem_append_left _ mem)
 
+-- Expose one complete row and its own scratch interval, including
+-- when the emitter shares its destination with further equations.
+theorem emit_row (mem : (k,ids) ∈ rs) (t base aux : Nat) :
+    ∃ a, aux ≤ a ∧ a + (ids.length-2) ≤ aux + cost rs ∧
+      equation (t+k) a (ids.map (base+·)) ⊆ emit t base aux rs := by
+  obtain ⟨a,p⟩ := placed aux mem
+  exact ⟨a,p.range.1,p.range.2,p.sub⟩
+
+#print axioms emit_row
+
 private theorem Placed.leaf (p : Placed (rows n keys) aux k ids a)
     (x : Nat) (mem : x ∈ ids.map (base+·)) : base ≤ x ∧ x < base+keys.length := by
   obtain ⟨l,hl,rfl⟩ := List.mem_map.mp mem

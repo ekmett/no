@@ -1,6 +1,6 @@
 import GoldAdmissionRelease
 import GoldLFAdmission
-import GoldSpineProducer
+import GoldRelativeSound
 import GoldModulesProducer
 
 /- The graph supplies the original assignment, before any conversion
@@ -27,8 +27,9 @@ def Origin (s : Source) (graph : ByteArray) (text full : String) (p : Record.Pla
   ∃ dag, Original graph dag ∧
   match s with
   | .file path input =>
-    ∃ src, Original input src ∧ ∃ t : Applications.Target src path,
-      t.text = text ∧ t.program.tape = p ∧ GoldSpine.Projection dag full t xs
+    ∃ src, Original input src ∧ ∃ t : LFRelativeRoute.Selection path src,
+      LFRelativeRoute.select path src = some t ∧
+      t.text = text ∧ t.tape = p ∧ GoldRelative.Projection dag full t xs
   | .modules snap =>
     ∃ t : ModuleApplications.Target snap,
       t.text = text ∧ t.tape = p ∧ GoldModules.Projection dag full t xs
@@ -37,10 +38,9 @@ theorem origin (ok : project s graph = some (text,full)) :
     ∃ p xs, Origin s graph text full p xs := by
   cases s with
   | file path input =>
-    obtain ⟨src,dag,original,raw,plan,values⟩ := GoldSpineWriter.project_iff.mp ok
-    obtain ⟨t,words,checked⟩ := GoldSpine.projected values
-    exact ⟨_,words,dag,raw,src,original,t,by simpa [Applications.planText,checked.built] using plan,
-      rfl,checked⟩
+    obtain ⟨src,dag,original,raw,t,built,rfl,record⟩ := GoldRelative.project_iff.mp ok
+    obtain ⟨words,checked⟩ := GoldRelative.projected built record
+    exact ⟨_,words,dag,raw,src,original,t,built,rfl,rfl,checked⟩
   | modules snap =>
     obtain ⟨dag,raw,plan,values⟩ := GoldModulesWriter.project_iff.mp ok
     obtain ⟨t,words,checked⟩ := GoldModules.projected values
@@ -54,8 +54,8 @@ theorem Origin.checked (o : Origin s graph text full p xs) :
   obtain ⟨dag,_,cert⟩ := o
   cases s with
   | file path input =>
-    obtain ⟨_,_,t,rfl,rfl,c⟩ := cert
-    exact ⟨t.decoded,c.parsed,c.checked⟩
+    obtain ⟨_,_,t,_,rfl,rfl,c⟩ := cert
+    exact ⟨t.decoded,c.checked⟩
   | modules snap =>
     obtain ⟨t,rfl,rfl,c⟩ := cert
     exact ⟨t.decoded,c.parsed,c.checked⟩
@@ -101,6 +101,23 @@ theorem issue_origin (hit : issue hash mode s graph tape = some proof) :
       rw [GoldAdmission.issue_eq selected rfl parsed valid mapped] at hit
       exact ⟨label,text,full,r,words,ys,built,rfl,selected,attributed h r.parsed parsed,
         mapped,checked,hit⟩
+
+-- Issuance for a symbolic relative plan certifies the actual submitted
+-- graph, including its checked caller and the exact projected record.
+theorem issue_relative {path src : String} {input : ByteArray} {t : LFRelative.Target src path}
+    (raw : Original input src) (built : LFRelativeRoute.select path src = some (.relative t))
+    (hit : issue hash mode (.file path input) graph tape = some proof) :
+    ∃ dag full xs, Original graph dag ∧ t.record dag = some full ∧
+      full = GoldValues.render xs ∧ Record.check t.tape xs = true ∧
+      t.link t.text full (some dag) = true ∧ LFRelative.verify t.code dag = true ∧
+      ∃ g, LFRelative.read t.s dag = some g ∧ t.read xs = some g.term ∧
+        LFRelative.Solution t g.term := by
+  obtain ⟨_,_,_,_,_,_,_,_,_,⟨dag,bytes,_,source,_,chosen,_,_,cert⟩,_⟩ := issue_origin hit
+  cases Option.some.inj (source.1.2.symm.trans raw.1.2)
+  cases Option.some.inj (chosen.symm.trans built)
+  exact ⟨dag,_,_,bytes,cert⟩
+
+#print axioms issue_relative
 
 -- For a refined statement the same private graph also passes direct
 -- replay of every public observation, in either issuance mode.

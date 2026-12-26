@@ -1306,7 +1306,7 @@ guarantees.
 
 For `--verify-gold-spine (plain|padded) SOURCE PROOF`, fix the public
 source, mode and observer before sampling the ideal oracle. Both the
-[ordinary reader](formal/GoldSpine.lean) and the
+[single-file reader](formal/GoldRelative.lean) and the
 [snapshot reader](formal/GoldModules.lean) derive the plan produced by
 `--spine-plan`. [GoldLFAdmission](formal/GoldLFAdmission.lean) then selects
 the effective plan for that mode. No prover-supplied graph or assignment
@@ -1343,6 +1343,13 @@ reader requests proof bytes.
   quantitative checking and its erasure must have the target type.
   Mixed evidence must pass indexed checking with empty final usage and
   establish truth in every valid interpretation of the selected profile.
+  When the [single-file selector](formal/LFRelativeRoute.lean) finds no
+  ordinary plan, it can instead compile a [relative LF application](formal/README.md#plans-for-relative-lf-proofs).
+  The [claim](formal/GoldRelativeSound.lean) then requires a derivation
+  at the decoded goal with empty final usage under those assumptions.
+  The verdict leaves the term open. It does not guarantee that a
+  graph fits the separate replay limits. The [model theorem](formal/README.md#what-follows-in-a-model)
+  needs an additional premise, which the public verifier does not test.
 * **Derived.** A nonempty definition list requires the mixed planner.
   [Declaration checking](formal/ModuleDeclarations.lean) accounts for
   every object by generated data followed by definitions in source order.
@@ -1394,7 +1401,7 @@ lambda. The public verdict leaves those choices open.
 successfully compiled class refinement keeps the original plan in
 both modes. These plans already meet the padded limits with cap zero.
 
-For `plain`, the [single-file](formal/GoldSpineProducer.lean) and
+For `plain`, the [ordinary application](formal/GoldSpineProducer.lean) and
 [module](formal/GoldModulesProducer.lean) `plain_rate` bounds still
 apply within the writer's limits. For `padded`,
 [GoldLFAdmission.release](formal/GoldLFRelease.lean) covers one

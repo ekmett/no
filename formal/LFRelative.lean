@@ -50,19 +50,31 @@ def Failure.message : Failure → String
   | .proof => "unsupported or ill-typed relative LF proof, or work limit exceeded"
   | .usage => "invalid linear usage in relative LF proof"
 
--- Return the unused allowance for a successful check only. Failure
--- never selects an alternative source grammar or an unbounded checker.
-def assess (src dag : String) : Except Failure Nat := do
-  let some s := parse src | throw .source
+-- Check the public prefix once. The remaining allowance, including
+-- the charge for the target, is shared with the graph checker.
+def sourceMeter (s : Source) : Except Failure Nat := do
   let rows := s.decls.toArray
   let some available := formation rows s.decls 0 allowance | throw .declarations
   unless inScope rows.size s.goal do throw .goal
   let some (sort,left) := formed rows rows.size s.goal available | throw .goal
   unless sort = .object do throw .kind
+  return left
+
+-- Retain the exact graph for callers that project an assignment.
+-- A failing check never supplies a graph or a fresh allowance.
+def checkGraph (s : Source) (dag : String) (left : Nat) :
+    Except Failure (EventText.Subject.Graph × Nat) := do
+  let rows := s.decls.toArray
   let some g := read s dag | throw .graph
   unless inScope rows.size g.term do throw .graph
   let some (u,rest) := check rows s.goal g.term left | throw .proof
   unless Usage.run u [] = some [] do throw .usage
+  return (g,rest)
+
+def assess (src dag : String) : Except Failure Nat := do
+  let some s := parse src | throw .source
+  let left ← sourceMeter s
+  let (_,rest) ← checkGraph s dag left
   return rest
 
 def verify (src dag : String) : Bool := (assess src dag).isOk
@@ -71,6 +83,24 @@ def file (path src dag : String) : Except String Nat := do
   let code ← Literate.source path src
   (assess code dag).mapError Failure.message
 
+variable {src dag : String} {s : Source} {left rest : Nat} {g : EventText.Subject.Graph}
+
+theorem checkGraph_read (pass : checkGraph s dag left = .ok (g,rest)) :
+    read s dag = some g := by
+  unfold checkGraph at pass
+  simp only [List.size_toArray] at pass
+  repeat' (split at pass <;> try contradiction)
+  cases pass
+  assumption
+
+theorem verify_iff (parsed : parse src = some s) (available : sourceMeter s = .ok left) :
+    verify src dag = true ↔ ∃ out, checkGraph s dag left = .ok out := by
+  rw [verify,assess,parsed]
+  simp only [available,bind,Except.bind]
+  cases checkGraph s dag left <;> simp [Except.isOk] <;> rfl
+
 #print axioms inScope_iff
 #print axioms assess
+#print axioms checkGraph_read
+#print axioms verify_iff
 end No.LFRelative

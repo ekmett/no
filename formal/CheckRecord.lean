@@ -5,7 +5,7 @@ import ModuleClosed
 import ModuleFiles
 import ModuleClassClosed
 import SubjectTagSource
-import Applications
+import LFRelativeRoute
 import RefinedProof
 import Literate
 import LinkedText
@@ -356,7 +356,7 @@ private def spineValues : List String → IO UInt32
     | .ok s => IO.print s.text; return 0
   | [dag,source] => do
     let values := match ← No.EventText.ModuleFiles.readSpine source with
-      | .inl raw => fun text => No.Applications.valuesFile text source raw
+      | .inl raw => fun text => No.LFRelativeRoute.valuesFile text source raw
       | .inr snap => fun text => No.ModuleApplications.valuesText text snap
     output (values (← read dag)) "rejected linear application assignment" IO.print
   | _ => pure 2
@@ -383,7 +383,7 @@ private def linkSpine (args : List String) : IO UInt32 := do
   let some graph := optionalGraph rest | return 2
   let link : String → String → Option String → Bool :=
     match ← No.EventText.ModuleFiles.readSpine source with
-    | .inl raw => fun plan values dag => No.Applications.linkFile source raw plan values dag
+    | .inl raw => fun plan values dag => No.LFRelativeRoute.linkFile source raw plan values dag
     | .inr snap => fun plan values dag => No.ModuleApplications.linkText snap plan values dag
   let ok := link (← read tape) (← read record) (← graph.mapM read)
   verdict ok "accept spine link" "rejected linear application link"
@@ -463,7 +463,7 @@ private def commands : List Command := [
   positional "--spine-plan" "SOURCE" fun args => do
     let [source] := args | return 2
     let plan := match ← No.EventText.ModuleFiles.readSpine source with
-      | .inl raw => No.Applications.planFile source raw
+      | .inl raw => No.LFRelativeRoute.planFile source raw
       | .inr snap => No.ModuleApplications.planText snap
     output plan "invalid linear application source or plan" IO.print,
   positional "--spine-values" "[DAG] SOURCE" spineValues,

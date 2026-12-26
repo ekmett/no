@@ -400,19 +400,22 @@ def Target.record {source path : String} (t : Target source path) (dag : String)
 def valuesText (dag source : String) (path : String := "") : Option String := do
   (← target source path).record dag
 
+-- Use an already selected target when several source grammars share
+-- a driver. No graph or record participates in the selection.
+def Target.checkLink {source path} (t : Target source path) (tape record : String)
+    (dag : Option String) : Option Bool := do
+  guard (tape = t.text)
+  let inputs ← Boundary.record t.program.tape record
+  match dag with
+  | none => return Record.check t.program.tape inputs
+  | some text =>
+    let g ← EventText.readGraph t.header text
+    let projected ← t.program.openGraph g
+    return decide (inputs = projected.words)
+
 def linkText (source tape record : String) (dag : Option String := none)
     (path : String := "") : Bool :=
-  let result : Option Bool := do
-    let t ← target source path
-    guard (tape = t.text)
-    let inputs ← Boundary.record t.program.tape record
-    match dag with
-    | none => return Record.check t.program.tape inputs
-    | some text =>
-      let g ← EventText.readGraph t.header text
-      let projected ← t.program.openGraph g
-      return decide (inputs = projected.words)
-  result == some true
+  ((target source path).bind fun t => t.checkLink tape record dag) == some true
 
 def planFile (path source : String) := planText source path
 def valuesFile (dag path source : String) := valuesText dag source path
@@ -429,7 +432,7 @@ theorem graph_iff {source tape record dag} :
       ∃ g, EventText.readGraph t.header dag = some g ∧
         ∃ o, t.program.openGraph g = some o ∧
           Boundary.record t.program.tape record = some o.words := by
-  simp [linkText,guard,Option.bind_eq_some_iff]
+  simp [linkText,Target.checkLink,guard,Option.bind_eq_some_iff]
   constructor
   · rintro ⟨t,built,eq,_,read,g,graph,o,projected,rfl⟩
     exact ⟨t,built,eq,g,graph,o,projected,read⟩
@@ -446,7 +449,7 @@ theorem graph_readback {source tape record dag}
       t.program.Valid (values xs) ∧ linkText source tape record none path = true := by
   obtain ⟨t,built,rfl,g,graph,o,projected,read⟩ := graph_iff.mp ok
   exact ⟨t,g,o.words,o.xs,built,rfl,graph,read,o.ready,t.program.annotation projected,
-    o.origin,t.program.sound o.ready o.checked,by simp [linkText,built,guard,read,o.checked]⟩
+    o.origin,t.program.sound o.ready o.checked,by simp [linkText,Target.checkLink,built,guard,read,o.checked]⟩
 
 theorem graph_record {source dag full} (ok : valuesText dag source path = some full) :
     ∃ t : Target source path, ∃ words, target source path = some t ∧
@@ -471,7 +474,7 @@ theorem readback {source dag record} (ok : valuesText dag source path = some rec
   simp [valuesText,Target.record,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨t,ht,g,graph,result,_,read,rfl⟩ := ok
   exact ⟨t,g,result.words,result.xs,ht,graph,read,result.ready,result.origin,
-    t.program.sound result.ready result.checked,by simp [linkText,ht,read,result.checked,guard]⟩
+    t.program.sound result.ready result.checked,by simp [linkText,Target.checkLink,ht,read,result.checked,guard]⟩
 
 theorem produced {dag source record} (ok : valuesText dag source path = some record) :
     ∃ tape, planText source path = some tape ∧ linkText source tape record none path = true := by
@@ -485,7 +488,7 @@ theorem text_evidence {source tape record} (ok : linkText source tape record non
       Boundary.record p.tape record = some inputs ∧
       prepare p.tape inputs = some xs ∧
       p.Valid (values xs) := by
-  simp [linkText,guard,Option.bind_eq_some_iff] at ok
+  simp [linkText,Target.checkLink,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨t,_,rfl,inputs,data,checked⟩ := ok
   obtain ⟨xs,bind,ran,_⟩ := check_iff.mp checked
   have ready := prepare_iff.mpr (And.intro bind ran)
@@ -515,7 +518,7 @@ theorem frequent_link {source tape record p inputs xs qs}
     intro g _
     cases g <;> simp [Bridge.exponent]
   have checked := Residual.frequent ready exactDefs sep large passes (by omega)
-  simp [linkText,ht,opening,checked,guard]
+  simp [linkText,Target.checkLink,ht,opening,checked,guard]
 
 #print axioms header_code
 #print axioms Program.bound
