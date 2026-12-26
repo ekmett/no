@@ -343,31 +343,39 @@ pub(super) fn recover_with<T: Copy, const W: usize>(
         return Err("incorrect disclosed salt count".into());
     }
     let mut leaves = Leaves::new::<T>(field, n, W, salts);
-    let mut nodes: BTreeMap<_, _> = rows
+    // Rows are sorted and distinct. Siblings present together must
+    // be adjacent, with the even index first. Compact their parents
+    // in place, consuming missing siblings in the same left-to-right
+    // order as open_path. Each write follows one or two reads.
+    let mut nodes: Vec<_> = rows
         .iter()
         .enumerate()
         .map(|(rank, (&i, row))| (i, leaves.leaf(i, rank, row.iter().copied())))
         .collect();
     for _ in 0..n.ilog2() {
-        let mut upper = BTreeMap::new();
-        for (&i, &value) in &nodes {
-            if i & 1 == 1 && nodes.contains_key(&(i ^ 1)) {
-                continue;
-            }
-            let other = match nodes.get(&(i ^ 1)) {
-                Some(&x) => x,
-                None => Hash::from_bytes(take(input)?),
+        let mut read = 0;
+        let mut written = 0;
+        while read < nodes.len() {
+            let (i, value) = nodes[read];
+            read += 1;
+            let other = match nodes.get(read) {
+                Some(&(j, sibling)) if j == (i ^ 1) => {
+                    read += 1;
+                    sibling
+                }
+                _ => Hash::from_bytes(take(input)?),
             };
             let digest = if i & 1 == 0 {
                 salts.tag.parent(value, other)
             } else {
                 salts.tag.parent(other, value)
             };
-            upper.insert(i / 2, digest);
+            nodes[written] = (i / 2, digest);
+            written += 1;
         }
-        nodes = upper;
+        nodes.truncate(written);
     }
-    Ok(nodes[&0])
+    Ok(nodes[0].1)
 }
 
 // Reference path scans every pair left to right, including unrequested
@@ -468,6 +476,11 @@ fn canonical_paths_for_complete_and_sparse_batches() {
             assert_eq!(input, &[42]);
             proof.pop();
             if !proof.is_empty() {
+                let mut short = &proof[..proof.len() - 1];
+                assert_eq!(
+                    field.recover_root(n, &rows, &mut short).unwrap_err(),
+                    "truncated opening"
+                );
                 proof[0] ^= 1;
                 assert!(field
                     .authenticate(n, root, &rows, &mut proof.as_slice())
@@ -484,6 +497,8 @@ fn canonical_paths_for_complete_and_sparse_batches() {
                 check((0..n).filter(|i| mask & (1 << i) != 0).collect());
             }
         } else {
+            // Repeated draws of one pair, including the last odd leaf.
+            check(super::fri::paired(&[n - 1; super::fri::DRAWS], n));
             check([0, 1, 4, 6, n / 2, n - 1].into_iter().collect());
             check((0..n).step_by(4).collect());
             check((0..n).collect());
@@ -561,6 +576,7 @@ fn private_batch_only_discloses_requested_salts() -> Result<(), String> {
         Ok(())
     };
     read(tag, &proof)?;
+    assert!(read(tag, &proof[..proof.len() - 1]).is_err());
     for wrong in [
         Tag::named([9; 32], 1, 0),
         Tag::named(nonce, 2, 0),
