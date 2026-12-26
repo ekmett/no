@@ -531,6 +531,7 @@ roots = [
   "GoldRun",
   "LinkedTrial",
   "GoldTrial",
+  "GoldPlain",
   "GoldRate",
   "GoldPublic",
   "GoldWindows",
