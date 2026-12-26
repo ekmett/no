@@ -1173,6 +1173,98 @@ pick : hidden = i x => red
     source.write_text(returned + "%query " + found.replace(" item)", " {item})"))
     run(no, source, reject=True)
 
+    # The LF result matcher can supply the entire implicit tail.
+    # Preserve earlier implicit slots and independently align the child.
+    final = returned + """selected : type = {0 i : nat}. tag 2 i
+pickIndex : selected
+tail : tag 2 1 -> type
+endProof : tail (pickIndex {1})
+zero : tag 2 0
+child : {0 i : nat}. tag 2 i -> tag 2 i = i x => x
+keep2 : {0 a : type}, {0 i : nat}. tag 2 i -> a -> a = a i y x => x
+unused : type = {0 i : nat}. color
+constant : unused = i => red
+"""
+    for short, full in [
+        ("keep {selected}", "keep {selected}"),
+        ("keep2 {selected} zero", "keep2 {selected} {0} zero"),
+        ("keep2 {selected} (child zero)", "keep2 {selected} {0} (child {0} zero)"),
+    ]:
+        for last in ("", " {1}"):
+            query = f"tail ({short} pickIndex{last})"
+            source.write_text(final + f"%query {query}")
+            expected = f"tail ({full} pickIndex {{1}})"
+            graph = compile_proof(source, f"%check endProof : {query}")
+            assert run(no, source).strip() == expected
+            assert compile_proof(source, f"%check endProof : {expected}") == graph
+            assert run(no, "--proof-graph", source) == graph
+            verify(source, f"%check endProof : tail ({full} pickIndex {{0}})", reject=True)
+    source.write_text(final + "%query test (keep {unused} constant)")
+    run(no, source, reject=True)
+    verify(source, "%check yes : test (keep {unused} constant {1})", reject=True)
+
+    # Distinct declarations can require the same written call to stop
+    # at the function or consume its hidden tail. Keep both proofs.
+    calls = final + """keep3 : {0 a : type}. tag 2 0 -> a -> a = a y x => x
+joined : 0 t : type. t -> type
+given : joined (tag 2 1) (pickIndex {1})
+second : joined selected pickIndex
+"""
+    query = "joined T (keep3 {selected} (child zero) pickIndex)"
+    applied = "joined (tag 2 1) (keep3 {selected} (child {0} zero) pickIndex {1})"
+    partial = "joined selected (keep3 {selected} (child {0} zero) pickIndex)"
+    source.write_text(calls + "%query " + query)
+    first = compile_proof(source, f"%check given : {applied}")
+    other = compile_proof(source, f"%check second : {partial}")
+    assert first != other and run(no, "--proof-graph", source) == first
+    source.write_text(calls + "%query all " + query)
+    assert run(no, source).splitlines() == [applied, partial, "unresolved"]
+
+    # Even a determined type may lack a first-order representation.
+    # The proof cannot pick an alias to use in place of a function type.
+    source.write_text(poly + """group : type -> type
+box : type -> type
+t : type = box (nat -> nat)
+fnAlias : type = nat -> nat
+selected : type = {0 a : type}. group (box a)
+pickIndex : selected
+tail : group t -> type
+endProof : tail (pickIndex {fnAlias})
+%query tail (keep {selected} pickIndex)""")
+    run(no, source, reject=True)
+    verify(source, "%check endProof : tail (keep {selected} pickIndex {fnAlias})", reject=True)
+
+    # Match a complete returned telescope over closed rigid domains,
+    # including an indexed sort. The clause cannot supply a missing
+    # index when only the other one occurs in the result type.
+    rigid = higher + """swatch : nat -> type
+hex : swatch 2
+indexed : color -> swatch 2 -> type
+chosen : type = {0 c : color}, {0 i : swatch 2}. indexed c i
+pickIndex : chosen
+op : {0 a : type}. a -> a
+tail : indexed red hex -> type
+hit : tail (op {chosen} pickIndex {red} {hex})
+%query tail (op {chosen} pickIndex)"""
+    # The return type parameter can itself be explicit. Changing
+    # its visibility changes the graph, even with the same hidden tail.
+    previous = None
+    explicit_type = rigid.replace("op : {0 a : type}.", "op : 0 a : type.").replace("op {chosen}", "op chosen")
+    for original, call in [(rigid, "op {chosen}"), (explicit_type, "op chosen")]:
+        source.write_text(original)
+        expected = f"tail ({call} pickIndex {{red}} {{hex}})"
+        graph = compile_proof(source, f"%check hit : {expected}")
+        assert compile_proof(source, f"%check hit : tail ({call} pickIndex)") == graph
+        assert run(no, source).strip() == expected
+        assert run(no, "--proof-graph", source) == graph
+        if previous is not None:
+            verify(source, previous, reject=True)
+        previous = graph
+        verify(source, f"%check hit : {expected.replace('{red}', '{blue}')}", reject=True)
+        source.write_text(original.replace("indexed c i", "indexed red i"))
+        run(no, source, reject=True)
+        verify(source, f"%check hit : {expected}", reject=True)
+
     # Both calls share the case subject. Only one returned function
     # takes a hidden index. The first paid choice fails, the next must
     # retain its own alignment, including the earlier delayed field.

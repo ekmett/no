@@ -5,6 +5,7 @@ use super::{
     Binder, FieldConstraint, Frame, HashMap, HashSet, HeadIndex, Id, Kernel, Node, Program, Query,
     Site, Term,
 };
+use crate::elab::ResultTelescope;
 use crate::lf::{MAX_CHECK_DEPTH, NAT, TYPE};
 use crate::scope::{visible, Scope};
 use crate::usage::Qty;
@@ -40,6 +41,7 @@ fn element(k: &mut Kernel, mut ty: Id, depth: usize) -> Result<Element, String> 
 #[derive(Default)]
 struct Signature {
     implicit: Vec<bool>,
+    result_parameter: Option<usize>,
     domains: Vec<Element>,
     value: Element,
     natural: bool,
@@ -71,6 +73,9 @@ impl Signatures {
             }
             sig.implicit.push(binder == Binder::Implicit);
             ty = body;
+        }
+        if let Node::Var(i) = k.node(ty) {
+            sig.result_parameter = sig.implicit.len().checked_sub(i + 1);
         }
         Ok((sig, ty))
     }
@@ -303,6 +308,7 @@ impl Projection<'_, '_> {
     fn result_fields(
         &mut self,
         head: Id,
+        source: ResultTelescope,
         count: usize,
         expected: Option<Id>,
         lists: usize,
@@ -314,7 +320,7 @@ impl Projection<'_, '_> {
             return Ok(Vec::new());
         }
         let mark = self.k.mark();
-        match crate::elab::result_fields(self.k, self.scope, head, count, goal) {
+        match crate::elab::result_fields(self.k, self.scope, head, source, count, goal) {
             Ok(fields) => Ok(fields),
             Err(_) => {
                 // A failed inference probe leaves the original search
@@ -357,23 +363,77 @@ impl Projection<'_, '_> {
         Ok(Some(Field::Call(name, args)))
     }
 
-    // A written, closed type can be compared before search. Keep the
-    // caller's own syntax when the two types agree by conversion.
-    fn check_type(&mut self, x: Id, expected: Id) -> Result<bool, String> {
+    // Preserve a closed type argument when it agrees by conversion.
+    // Some carries any extra hidden arguments determined by LF. None
+    // leaves an open argument for the ordinary field equations.
+    fn check_type(
+        &mut self,
+        x: Id,
+        expected: Id,
+        whole: Option<Id>,
+        required: bool,
+    ) -> Result<Option<Vec<Id>>, String> {
         let mut written = HashSet::new();
         let Some(raw) = self.syntax(x, 1, &mut written)? else {
-            return Ok(false);
+            return Ok(None);
         };
-        let actual = crate::elab::in_source(self.k, &written, raw, Some(TYPE), self.scope)?;
-        self.k.check_closed(actual, TYPE, false)?;
-        if !self.k.equal(actual, expected)? {
-            if self.conditional {
-                self.result.conflict = true;
-                return Ok(true);
+        let mark = self.k.mark();
+        let actual = crate::elab::in_source(self.k, &written, raw, Some(TYPE), self.scope)
+            .and_then(|v| self.k.check_closed(v, TYPE, false).map(|_| v));
+        let actual = match actual {
+            Ok(v) => v,
+            Err(e) if required => return Err(e),
+            Err(_) => {
+                self.k.discard_failed(mark);
+                self.k.tick()?;
+                return Ok(None);
             }
-            return Err("type mismatch in an erased query argument".into());
+        };
+        if self.k.equal(actual, expected)? {
+            return Ok(Some(Vec::new()));
         }
-        Ok(true)
+        // A supplied type can be the whole result of the declaration.
+        // Solve only its own implicit telescope. The parent arguments
+        // (including short child applications) keep their alignment.
+        if let Some(head) = whole {
+            let (sig, _) = Signatures::telescope(self.k, actual)?;
+            let n = sig.implicit.len();
+            if n == 0 || sig.implicit.iter().any(|&b| !b) {
+                // No missing implicit tail. Preserve ordinary matching
+                // for supplied fields outside the partial result matcher.
+                if !required {
+                    return Ok(None);
+                }
+            } else {
+                let extra = self.result_fields(
+                    head,
+                    ResultTelescope::Returned(actual),
+                    n,
+                    Some(expected),
+                    0,
+                )?;
+                // No partial match may leave a fresh slot for a later
+                // clause to fill. Each solution needs a public field.
+                let mut values = Vec::new();
+                for (i, value) in extra {
+                    if i != values.len()
+                        || !self.k.fixed_under(value, 0)
+                        || self.field(value, 0)?.is_none()
+                    {
+                        break;
+                    }
+                    values.push(value);
+                }
+                if values.len() == n {
+                    return Ok(Some(values));
+                }
+            }
+        }
+        if self.conditional {
+            self.result.conflict = true;
+            return Ok(None);
+        }
+        Err("type mismatch in an erased query argument".into())
     }
     fn domain(&mut self, expected: Option<Id>, lists: usize) -> Result<Option<Id>, String> {
         let mut domain = expected.map(|ty| self.shape(ty)).transpose()?;
@@ -413,18 +473,20 @@ impl Projection<'_, '_> {
         if marked.is_none() && !short {
             return Ok(None);
         }
-        // A supplied type may expose more arrows after the declared
-        // telescope. Keep the complete prefix in its original positions.
+        // Complete prefixes are common. If the marks disagree, a
+        // skipped implicit may have moved a later argument past this
+        // telescope. Follow the same cursor as for a short spine.
         if let Some(xs) = marked.filter(|_| args.len() >= fields.len()) {
-            if fields.is_empty()
-                || fields
-                    .iter()
-                    .enumerate()
-                    .any(|(i, &implicit)| implicit != xs.contains(&(start + i)))
-            {
+            if fields.is_empty() {
                 return Err(format!("incorrect braced argument for {name}"));
             }
-            return Ok(None);
+            if fields
+                .iter()
+                .enumerate()
+                .all(|(i, &implicit)| implicit == xs.contains(&(start + i)))
+            {
+                return Ok(None);
+            }
         }
         let domain = self.domain(expected, lists)?;
         let saturated = domain.is_some_and(|ty| self.k.rigid_head(ty).is_some() || ty == TYPE);
@@ -461,11 +523,9 @@ impl Projection<'_, '_> {
             expanded.push(Some(arg));
             pos += 1;
         }
-        if pos != args.len() {
-            return Err(format!(
-                "unexpected braced argument or wrong arity for {name}"
-            ));
-        }
+        // Preserve the unconsumed suffix until the earlier domains
+        // have been instantiated and the next telescope is known.
+        expanded.extend(args[pos..].iter().copied().map(Some));
         Ok((expanded.len() != args.len()).then_some(expanded))
     }
 
@@ -899,7 +959,13 @@ impl Projection<'_, '_> {
                             fields.len() == count && fields.contains(&true)
                         }
                     }) {
-                        for (i, value) in self.result_fields(id, count, expected, lists)? {
+                        for (i, value) in self.result_fields(
+                            id,
+                            ResultTelescope::Declared,
+                            count,
+                            expected,
+                            lists,
+                        )? {
                             determined.insert((slot, i), value);
                         }
                     }
@@ -910,8 +976,11 @@ impl Projection<'_, '_> {
                     }
                     let ty = head.map(|h| self.k.constant_type(h));
                     let goal = if slot != root && head.is_some() {
-                        let implicit = &self.signatures.fields[name].implicit;
-                        let indices = !self.erased.is_empty() || implicit.contains(&true);
+                        let sig = &self.signatures.fields[name];
+                        let implicit = &sig.implicit;
+                        let indices = !self.erased.is_empty()
+                            || implicit.contains(&true)
+                            || sig.result_parameter.is_some() && implicit.len() == count;
                         let callback = !self.omitted_types.is_empty() && implicit.len() > count;
                         if indices || callback {
                             self.domain(expected, lists)?
@@ -933,9 +1002,11 @@ impl Projection<'_, '_> {
             let Term::Call(name, args) = &self.frame.nodes[slot] else {
                 unreachable!()
             };
-            if let Some(s) = suffix.as_mut().filter(|s| s.start == i && i < args.len()) {
-                // An over-application supplied the entire earlier telescope.
-                // Reuse the same alignment rules for the next visible group.
+            let aligned = self.result.fields.get(&slot).map_or(args.len(), Vec::len);
+            if let Some(s) = suffix.as_mut().filter(|s| s.start == i && i < aligned) {
+                // The pending suffix still contains only written slots.
+                // Earlier fields may include omitted implicit arguments.
+                let start = args.len() - (aligned - i);
                 let shape = self.shape(ty.ok_or("expected a function result")?)?;
                 let (sig, _) = Signatures::telescope(self.k, shape)?;
                 if sig.implicit.is_empty() {
@@ -955,15 +1026,18 @@ impl Projection<'_, '_> {
                     if let Some(fields) = self.align(
                         slot,
                         name,
-                        &args[i..],
+                        &args[start..],
                         s.expected,
                         0,
-                        Some((i, &sig.implicit)),
+                        Some((start, &sig.implicit)),
                     )? {
-                        self.result.fields.insert(
-                            slot,
-                            args[..i].iter().copied().map(Some).chain(fields).collect(),
-                        );
+                        let prefix = self
+                            .result
+                            .fields
+                            .entry(slot)
+                            .or_insert_with(|| args[..i].iter().copied().map(Some).collect());
+                        prefix.truncate(i);
+                        prefix.extend(fields);
                     }
                     s.start += sig.implicit.len();
                 }
@@ -1015,15 +1089,45 @@ impl Projection<'_, '_> {
                     inferred = Some(value);
                 }
             }
-            if let Some(value) = inferred {
+            // A supplied erased type can be the whole result whether or
+            // not its binder has braces. An explicit field never acquires
+            // a value from this check: only its return telescope may grow.
+            let sig = &self.signatures.fields[name];
+            let whole = grade == Qty::Zero
+                && domain == TYPE
+                && sig.result_parameter == Some(i)
+                && count == sig.implicit.len();
+            let target = if whole && binder != Binder::Implicit {
+                goal
+            } else {
+                inferred
+            };
+            if let Some(value) = target {
                 if let Some(field) = self.field(value, 0)? {
                     let checked = match supplied {
                         Some(x) if domain == TYPE && self.k.fixed_under(value, 0) => {
-                            self.check_type(x, value)?
+                            let whole = whole.then(|| self.k.lookup(name)).transpose()?;
+                            self.check_type(x, value, whole, inferred.is_some())?
                         }
-                        _ => false,
+                        _ => None,
                     };
-                    if !checked {
+                    if let Some(extra) = checked {
+                        if !extra.is_empty() {
+                            let expanded = self
+                                .result
+                                .fields
+                                .entry(slot)
+                                .or_insert_with(|| args.iter().copied().map(Some).collect());
+                            for v in extra {
+                                determined.insert((slot, expanded.len()), v);
+                                expanded.push(None);
+                            }
+                            suffix = Some(Suffix {
+                                start: expanded.len(),
+                                expected: Some(value),
+                            });
+                        }
+                    } else if inferred.is_some() {
                         self.result.inferred.push((slot, i, field));
                     }
                 }

@@ -87,20 +87,32 @@ pub fn matching<T>(k: &mut Kernel, run: impl FnOnce(&mut Matcher<'_>) -> T) -> T
     run(&mut Matcher(Elab::new(k, &written, &[], None), Vec::new()))
 }
 
+// A declaration can supply partial equations while its other fields
+// remain open. A returned telescope must be determined in full.
+pub(crate) enum ResultTelescope {
+    Declared,
+    Returned(Id),
+}
+
 // Find erased parameters determined by a saturated application's result
 // alone. Unknown source arguments are rigid markers, distinct from the
-// fresh holes for this application. No equation may survive the match.
+// fresh holes for this application. Start at the declaration or its
+// checked return type. No equation may survive the match.
 pub(crate) fn result_fields(
     k: &mut Kernel,
     names: &Scope,
     head: Id,
+    source: ResultTelescope,
     arity: usize,
     expected: Id,
 ) -> Result<Vec<(usize, Id)>, String> {
     let written = HashSet::new();
     let mut e = Elab::new(k, &written, &[], None);
     e.names = Some(names);
-    let mut ty = e.k.constant_type(head);
+    let (mut ty, complete) = match source {
+        ResultTelescope::Declared => (e.k.constant_type(head), false),
+        ResultTelescope::Returned(t) => (t, true),
+    };
     let mut holes = Vec::new();
     for i in 0..arity {
         ty = e.k.whnf(ty)?;
@@ -114,11 +126,16 @@ pub(crate) fn result_fields(
         let hole = e.fresh(head, i + 1);
         if q == Qty::Zero && vis == Binder::Implicit {
             let domain = e.k.whnf(dom)?;
-            if matches!(domain, TYPE | NAT) {
+            if matches!(domain, TYPE | NAT)
+                || complete && e.k.fixed_under(domain, 0) && e.k.rigid_head(domain).is_some()
+            {
                 holes.push((i, hole, domain));
             }
         }
         ty = e.k.subst(body, hole)?;
+    }
+    if complete && holes.len() != arity {
+        return Ok(Vec::new());
     }
     match_fields(e, ty, expected, holes)
 }
