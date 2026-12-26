@@ -7154,6 +7154,22 @@ evaluation from their replay. Under the one-input selection hypothesis,
 coins on that branch. Neither result simulates commitments, opening
 evidence or the prior view itself.
 
+[TraceRounds.joined](TraceRounds.lean) simulates the earlier
+[masked trace view](MaskedView.lean) and one masked quartic packet
+together for an honest retained input. The view includes the mixed
+vector, ordered query points, rows, masked replies and sampled mask
+values. The first reply sets the packet target. The packet reveals the
+masked coefficients, the logical table evaluation and the mask scalar.
+The reference uses no private record. The independent polynomial and
+round masks add no loss to the single `K*q/2^512` error for the shared
+selector input on a nonempty branch.
+
+This fixes the script, including all sixteen weights and a path with
+nonzero weight on the last supported lane. Query locations may still
+depend on the mixed vector and preceding rows. Commitments, opening
+proofs, authentication paths, selector replies and repeated packets
+are excluded. The result assumes the one-input selector law.
+
 [WireMatrix.lean](WireMatrix.lean) gives a sufficient opening interface
 for the full-slot variant. Exclude the header from the matrix, keeping
 the binding to the entire prior message. Use one row per declaration,

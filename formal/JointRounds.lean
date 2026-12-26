@@ -74,11 +74,11 @@ theorem conditional [DecidableEq F] {auth : Authenticator F K B} {key : K}
 
 -- Replace the chunks and mask scalar separately for each fixed matrix.
 -- The original tape of chunks may depend on the entire private input.
-theorem replace [DecidableEq F] {C : Type} {auth : Authenticator F K B} {key : K}
+theorem replaceAt [DecidableEq F] {C : Type} {auth : Authenticator F K B} {key : C → K}
     (odd : (2:F) ≠ 0) (all : List (Tape F D z.length))
     (once : all.Nodup) (full : ∀ m, m ∈ all)
     (cs : List C) (pair : C → A × F) (coeff : C → Tape F D z.length)
-    (ok : ∀ c ∈ cs, Accepted p z auth key (pair c) (coeff c)) :
+    (ok : ∀ c ∈ cs, Accepted p z auth (key c) (pair c) (coeff c)) :
     (FrameView.withMask all (observe z pair coeff) cs).Perm
       (FrameView.withMask all (simulate p z) (cs.map pair)) := by
   unfold FrameView.withMask
@@ -90,6 +90,15 @@ theorem replace [DecidableEq F] {C : Type} {auth : Authenticator F K B} {key : K
   | cons c cs ih =>
     obtain ⟨first,rest⟩ := List.forall_mem_cons.mp ok
     exact (conditional p z odd all once full first).append (ih rest)
+
+theorem replace [DecidableEq F] {C : Type} {auth : Authenticator F K B} {key : K}
+    (odd : (2:F) ≠ 0) (all : List (Tape F D z.length))
+    (once : all.Nodup) (full : ∀ m, m ∈ all)
+    (cs : List C) (pair : C → A × F) (coeff : C → Tape F D z.length)
+    (ok : ∀ c ∈ cs, Accepted p z auth key (pair c) (coeff c)) :
+    (FrameView.withMask all (observe z pair coeff) cs).Perm
+      (FrameView.withMask all (simulate p z) (cs.map pair)) :=
+  replaceAt p z (key:=fun _ => key) odd all once full cs pair coeff ok
 
 open LateMask (Close ideal)
 open Encoding (Bytes)

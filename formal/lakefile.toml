@@ -812,6 +812,7 @@ roots = [
   "TerminalWeights",
   "TerminalBatch",
   "JointRounds",
+  "TraceRounds",
   "ByteImage",
   "Sudoku",
   "Board",
