@@ -13,7 +13,7 @@ private def digest (hash : NativeFri.Suite) (msg : Bytes) :=
   ((if (hash.b3 msg 32).length = 32 then Except.ok (hash.b3 msg 32)
     else Except.error NativeFri.Error.badLength).toOption).getD []
 
-private def fri (msg : Bytes) := tag "No/fri/radix2/half/v4" <+: msg
+def fri (msg : Bytes) := tag "No/fri/radix2/half/v4" <+: msg
 
 private theorem start (p : Modulus) (pin : Bytes) (head : NativeFri.Public)
     (s : Residue p) (a : Air.Row (Residue p)) :
@@ -58,6 +58,19 @@ theorem scheme (p : Modulus) (pin table : Bytes) (l : Nat) :
     GoldLateHonest.scheme full p pin table l = GoldLateHonest.scheme base p pin table l := by
   simp only [GoldLateHonest.scheme,CausalFri.hashes,NativeFri.commitments,header,eq.digests]
 
+-- Native draws only read their own tagged streams and scalar tree.
+-- This also permits changes to the early cubic challenges.
+def FixedFRI (base full : NativeFri.Suite) :=
+  ∀ m, fri m → ∀ n, full.b3 m n = base.b3 m n
+
+theorem fixed : FixedFRI base full :=
+  fun _ => eq.preserve "No/fri/radix2/half/v4" (by unfold Reserved; decide)
+
+section
+omit eq
+variable (same : FixedFRI base full)
+include same
+
 private theorem play {p : Modulus} (fuel : Nat) (h : HonestFri.Hashes (Residue p))
     (g s : Residue p) (msg : Bytes) (prior : fri msg)
     {r : Nat} {v : Residue p → Residue p} (strategy : CausalFri.Strategy (Residue p) r v) :
@@ -70,11 +83,10 @@ private theorem play {p : Modulus} (fuel : Nat) (h : HonestFri.Hashes (Residue p
   | @step r v _ _ more ih =>
     let d := HonestFri.root (h.scalar (r+2)) (HonestFri.atIndex g s v) (r+2)
     have first := append prior d
-    have same := NativeFri.challenge_eq (eq.preserve "No/fri/radix2/half/v4"
-      (by unfold Reserved; decide) first) fuel p
+    have draw_eq := NativeFri.challenge_eq (same _ first) fuel p
     rw [CausalFri.play,CausalFri.play]
     dsimp only
-    rw [same]
+    rw [draw_eq]
     cases draw : NativeFri.challenge base fuel p (msg ++ d) with
     | error e =>
       exact ⟨rfl,fun _ _ hit => by contradiction⟩
@@ -98,6 +110,10 @@ private theorem play {p : Modulus} (fuel : Nat) (h : HonestFri.Hashes (Residue p
         cases hit
         exact tagged _ _ ran
 
+variable (tree : ∀ p pin table l, GoldLateHonest.scheme full p pin table l =
+  GoldLateHonest.scheme base p pin table l)
+include tree
+
 private theorem run_spec (fuel : Nat) (sel : Selection) (pin table : Bytes) (l : Nat)
     (g shift : Residue sel.field) (claim : Air.Row (Residue sel.field))
     (V : Residue sel.field → Residue sel.field) :
@@ -106,41 +122,50 @@ private theorem run_spec (fuel : Nat) (sel : Selection) (pin table : Bytes) (l :
     ∀ t final, GoldLateHonest.run base fuel sel pin table l g shift claim V =
       some (t,final) → fri final := by
   unfold GoldLateHonest.run
-  rw [eq.scheme]
+  rw [tree]
   split
   · rename_i fit
     let plan := Classical.choice (CausalFri.strategy (r:=l+1)
       (checked_odd sel.passed) fit.choose_spec.1)
     let h := GoldLateHonest.scheme base sel.field pin table l
-    obtain ⟨same,tagged⟩ := eq.play fuel h g shift _ (start _ pin (header table l) shift claim) plan
-    refine ⟨congrArg Except.toOption same,fun t final ok => tagged t final ?_⟩
+    obtain ⟨played,tagged⟩ := play same fuel h g shift _ (start _ pin (header table l) shift claim) plan
+    refine ⟨congrArg Except.toOption played,fun t final ok => tagged t final ?_⟩
     have success {A B : Type} {v : Except B A} {a : A} (hit : v.toOption = some a) :
         v = .ok a := by cases v <;> simp_all [Except.toOption]
     exact success ok
   · exact ⟨rfl,fun _ _ hit => by contradiction⟩
 
-theorem run (fuel : Nat) (sel : Selection) (pin table : Bytes) (l : Nat)
-    (g shift : Residue sel.field) (claim : Air.Row (Residue sel.field))
-    (V : Residue sel.field → Residue sel.field) :
-    GoldLateHonest.run full fuel sel pin table l g shift claim V =
-      GoldLateHonest.run base fuel sel pin table l g shift claim V :=
-  (eq.run_spec fuel sel pin table l g shift claim V).1
-
-theorem draw (fuel : Nat) (sel : Selection) (pin table : Bytes) (l : Nat)
+theorem draw_of (fuel : Nat) (sel : Selection) (pin table : Bytes) (l : Nat)
     (g shift : Residue sel.field) (claim : Air.Row (Residue sel.field))
     (V : Residue sel.field → Residue sel.field) :
     GoldLateHonest.draw full fuel sel pin table l g shift claim V =
       GoldLateHonest.draw base fuel sel pin table l g shift claim V := by
-  obtain ⟨same,tagged⟩ := eq.run_spec fuel sel pin table l g shift claim V
+  obtain ⟨stable,tagged⟩ := run_spec same tree fuel sel pin table l g shift claim V
   unfold GoldLateHonest.draw
-  rw [same]
+  rw [stable]
   cases hit : GoldLateHonest.run base fuel sel pin table l g shift claim V with
   | none => rfl
   | some pair =>
     obtain ⟨t,seed⟩ := pair
     have final := append (tagged _ _ hit) (CausalFri.emit sel.field (HonestFri.terminal t))
     simp only [Option.bind_eq_bind,Option.bind_some]
-    rw [eq.preserve "No/fri/radix2/half/v4" (by unfold Reserved; decide) final]
+    rw [same _ final]
+
+end
+
+theorem run (fuel : Nat) (sel : Selection) (pin table : Bytes) (l : Nat)
+    (g shift : Residue sel.field) (claim : Air.Row (Residue sel.field))
+    (V : Residue sel.field → Residue sel.field) :
+    GoldLateHonest.run full fuel sel pin table l g shift claim V =
+      GoldLateHonest.run base fuel sel pin table l g shift claim V :=
+  (run_spec eq.fixed eq.scheme fuel sel pin table l g shift claim V).1
+
+theorem draw (fuel : Nat) (sel : Selection) (pin table : Bytes) (l : Nat)
+    (g shift : Residue sel.field) (claim : Air.Row (Residue sel.field))
+    (V : Residue sel.field → Residue sel.field) :
+    GoldLateHonest.draw full fuel sel pin table l g shift claim V =
+      GoldLateHonest.draw base fuel sel pin table l g shift claim V :=
+  draw_of eq.fixed eq.scheme fuel sel pin table l g shift claim V
 
 omit eq in
 private theorem tagged_fold {A : Type} (add : A → Bytes) (xs : List A) (msg : Bytes)
@@ -150,17 +175,24 @@ private theorem tagged_fold {A : Type} (add : A → Bytes) (xs : List A) (msg : 
   | nil => exact tagged
   | cons x xs ih => exact ih _ (append tagged _)
 
-theorem draw_message {p : Modulus} (pin : Bytes) (t : NativeFri.Transcript p)
+omit eq in
+theorem draw_message_of (same : FixedFRI base full) {p : Modulus} (pin : Bytes) (t : NativeFri.Transcript p)
     (suffix : Bytes) (n : Nat) :
     full.b3 (GoldRotatedLate.drawMessage pin t ++ suffix) n =
       base.b3 (GoldRotatedLate.drawMessage pin t ++ suffix) n := by
-  apply eq.preserve "No/fri/radix2/half/v4" (by unfold Reserved; decide)
+  apply same
   apply append
   unfold GoldRotatedLate.drawMessage
   apply append
   simp only [List.append_assoc]
   exact tagged_fold (fun b : Bytes × Residue p => b.1 ++ CausalFri.emit p b.2)
     _ _ (start _ _ _ _ _)
+
+theorem draw_message {p : Modulus} (pin : Bytes) (t : NativeFri.Transcript p)
+    (suffix : Bytes) (n : Nat) :
+    full.b3 (GoldRotatedLate.drawMessage pin t ++ suffix) n =
+      base.b3 (GoldRotatedLate.drawMessage pin t ++ suffix) n :=
+  draw_message_of eq.fixed pin t suffix n
 
 theorem query {p : Modulus} (pin : Bytes) (t : NativeFri.Transcript p) :
     GoldLateHonest.query full pin t = GoldLateHonest.query base pin t := by
@@ -219,6 +251,8 @@ theorem scalar (fuel : Nat) (sel : Selection) (pin table : Bytes) (l : Nat)
   rw [layers,eq.scheme,eq.draw,GoldLateHonest.draw_congr same]
 
 #print axioms scheme
+#print axioms draw_of
+#print axioms draw_message_of
 #print axioms run
 #print axioms draw
 #print axioms draw_message

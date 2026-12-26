@@ -91,7 +91,7 @@ variable {tapes : List Tape}
 
 -- A refusal on word j only reads up to the end of that word, so the
 -- same blind-prefix hypothesis applies to j+1 on the refusing branch.
-private theorem blocks {j k : Nat} (allowed : (.blake,msg) ∈ support)
+theorem blocks {j k : Nat} (allowed : (.blake,msg) ∈ support)
     (room : j+k ≤ max horizon 64)
     (base : Blind NativeWorld.hashes (pool support horizon) tapes .blake msg j) :
     Words NativeWorld.hashes sel.field msg j k tapes := by

@@ -64,7 +64,7 @@ theorem member (i : Nat) (hi : i < 128) :
     (Engine.blake,(Address.outside (scope pin head shift) i).bytes) ∈ group pin head shift :=
   List.mem_map.mpr ⟨_,List.mem_map.mpr ⟨i,List.mem_range.mpr hi,rfl⟩,rfl⟩
 
-private theorem counters (law : Laws hashes pool fuel support) (n : Nat)
+theorem counters (law : Laws hashes pool fuel support) (n : Nat)
     (sel : Selection) (msg : Bytes) (shift : FieldOf sel) (is : List Nat)
     (sep : (is.map fun i => msg ++ little 4 i).Nodup)
     (free : ∀ b ∈ is.map (fun i => msg ++ little 4 i),
