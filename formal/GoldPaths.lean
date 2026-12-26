@@ -124,6 +124,24 @@ theorem shape
   · unfold LinkedComplete.rounds at small
     omega
 
+theorem Shape.checked (geo : Shape P h res) (same : p.late = rows P h)
+    {mask : Batch.Col (FieldOf res.sel)} {ws : List (Batch.Col (FieldOf res.sel) × FieldOf res.sel)}
+    {cols : List (Batch.Col (FieldOf res.sel))} {f : Sampling.Transcript (FieldOf res.sel)}
+    (layout : ws.map Prod.fst = cols) (rate : Sampling.bound f = 2*p.late-1)
+    (pass : ∀ i ∈ res.transcript.ids, Combined.Checked f (Batch.sum mask ws)
+      (res.transcript.shift*res.transcript.g^i))
+    (calls : GoldIssued.Calls log .late (pairs p.late res) res.transcript.g
+      res.transcript.shift mask ws f (starts res)) :
+    Checked log .late (pairs p.late res) mask cols := by
+  have cert : res.transcript.g^(2*p.late) = -1 := same.symm ▸ geo.degree
+  refine GoldIssued.checked (i:=.late) (n:=p.late) (PrimeField.checked_odd res.sel.passed)
+    geo.nonzero cert (same.symm ▸ geo.domain.size) rfl layout rate ?_ ?_ calls
+  · rw [same]
+    exact geo.supported
+  · intro x mem
+    obtain ⟨i,hit,rfl⟩ := List.mem_map.mp mem
+    exact pass i hit
+
 theorem late (proper : NativeMerkle.Proper hash) (safe : MerklePrefix.Safe hist)
     (ok : GoldLate.verify hash fuel raw compiled pin (active P) h nbytes packet = some res)
     (logged : GoldLate.Logged proper hist packet res)
@@ -137,14 +155,7 @@ theorem late (proper : NativeMerkle.Proper hash) (safe : MerklePrefix.Safe hist)
   have len := geo.height.trans same.symm
   rw [len] at cols rate
   obtain rfl := List.zip_of_prod cols weights
-  have cert : res.transcript.g^(2*p.late) = -1 := same.symm ▸ geo.degree
-  refine GoldIssued.checked (i:=.late) (n:=p.late) (PrimeField.checked_odd res.sel.passed)
-    geo.nonzero cert (same.symm ▸ geo.domain.size) rfl cols rate ?_ ?_ (calls _ weight)
-  · rw [same]
-    exact geo.supported
-  · intro x mem
-    obtain ⟨i,hit,rfl⟩ := List.mem_map.mp mem
-    exact pass i hit
+  exact geo.checked same cols rate pass (calls _ weight)
 
 end Late
 #print axioms shape

@@ -83,7 +83,6 @@ fn plain_packet() {
 }
 
 #[test]
-#[ignore = "full 2^18-row padded prover and verifier"]
 fn padded_packet() {
     independent_reader("padded");
 }
@@ -96,6 +95,31 @@ fn unsupported_projection() -> Result<(), String> {
         let error = gold::prove(&source, mode, "$values 3 9").unwrap_err();
         assert!(error.contains("divisor cap"));
         assert_eq!(gold::verify(&source, mode, &[]).unwrap_err(), error);
+    }
+    Ok(())
+}
+
+#[test]
+fn canonical_versions_and_layouts() -> Result<(), String> {
+    let cases = [
+        // No active row or retained byte. The keys still occupy one row.
+        ("NO-NAT-1 16\nk 1\nv\nadd 0 0 1\n","$values 2"),
+        // A zero-width variable and duplicate equalities.
+        ("NO-NAT-1 16\nk 0\nv\neq 0 1\neq 0 1\n","$values 0"),
+        // Omitted scale and addition, nonlinear cut and comparison scratch.
+        ("NO-NAT-1 32\nk 3\nv\nv\nv\nv\nv\nmul 0 1 2\nadd 2 0 3\nmul 3 1 4\neq 4 5\neq 3 3\nlt 1 4\n","$values 7 21 24 168 168"),
+    ];
+    for (text, values) in cases {
+        let source = Plan::parse(text)?;
+        for (mode, version) in [(Mode::Plain, b'1'), (Mode::Padded, b'2')] {
+            let mut packet = gold::prove(&source, mode, values)?;
+            gold::verify(&source, mode, &packet)?;
+            let index = b"NO-GOLD-EXPERIMENT-".len();
+            assert_eq!(packet[index], version);
+            packet[index] = if version == b'1' { b'2' } else { b'1' };
+            let error = gold::verify(&source, mode, &packet).unwrap_err();
+            assert!(error.contains("version"));
+        }
     }
     Ok(())
 }

@@ -5,6 +5,7 @@ mod agreement;
 mod cyclic;
 mod domain;
 mod fri;
+pub(super) mod layout;
 mod merkle;
 #[cfg(feature = "experimental-gold")]
 pub mod protocol;

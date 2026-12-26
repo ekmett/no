@@ -6313,9 +6313,14 @@ and late proof.
 [byte verifier](GoldVerifier.lean) on a decoded public plan. It
 identifies the canonical frame, recomputed pin and first passing
 candidate. [GoldPaths](GoldPaths.lean) derives the two sampled checks
-on the actual ordered query lists, including repeats. On safe histories
-the eight columns fixed by the early root determine a source assignment
-and the exact comparison scratch, with common answers across retries.
+on the actual ordered query lists, including repeats. Plain files use
+sixteen late weights. For padded files [GoldRotation](GoldRotation.lean)
+derives the second coset, the nine additional weights and both point
+exclusions. It uses the actual trace, mask and three rotated columns
+at the recorded roots. The reduced claims determine the same early
+request as the verifier. On safe histories the eight columns fixed by
+the early root determine a source assignment and the exact comparison
+scratch, with common answers across retries.
 
 `GoldLink.sound` combines the semantic retry and Merkle log bounds for
 all submitted files on one population. Its coverage premise connects

@@ -1,0 +1,139 @@
+//! Reconstruct both domains from the source and the caller's mode.
+//! The proof carries no sizes, reserve counts or rotation parameters.
+use super::{cyclic::HELP, root, SHIFT};
+use crate::{field::fri::DRAWS, plan::MAX_GATES, Plan, Retained, RingPlan};
+use blake3::{Hash, Hasher};
+
+/// The verifier supplies this choice independently of the proof file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Mode {
+    /// Version 1, no reserve rows, free random cells or additive masks.
+    Plain = 0,
+    /// Version 2, one prior key per column and a rotated late reserve.
+    Padded = 1,
+}
+
+impl Mode {
+    fn spare(self) -> usize {
+        match self {
+            Self::Plain => 0,
+            Self::Padded => 2048,
+        }
+    }
+
+    fn dimensions(self, active: usize, payload: usize) -> Result<(usize, usize, usize), String> {
+        if active > MAX_GATES {
+            return Err("oversized late trace".into());
+        }
+        let (used, extra) = match self {
+            Self::Plain => (active.max(2), 0),
+            // Two signed batches of 512 pairs plus the outside point.
+            Self::Padded => (active + 4 * DRAWS + 1, 3 * 64),
+        };
+        let late = used.next_power_of_two();
+        if late > 1 << 15 {
+            return Err("experimental proof exceeds late domain limit".into());
+        }
+        let bytes = payload.checked_add(extra).ok_or("oversized early input")?;
+        let rows = bytes
+            .max(HELP)
+            .checked_add(self.spare())
+            .filter(|&n| n < 1 << 18)
+            .ok_or("experimental proof exceeds early domain limit")?;
+        Ok((late, bytes, (rows + 1).next_power_of_two()))
+    }
+}
+
+pub(in crate::field) struct Instance<'a> {
+    pub(in crate::field) mode: Mode,
+    pub(in crate::field) source: &'a Plan,
+    pub(in crate::field) ring: &'a Plan,
+    pub(in crate::field) layout: Retained<'a>,
+    pub(in crate::field) active: usize,
+    pub(in crate::field) late: usize,
+    pub(in crate::field) bytes: usize,
+    pub(super) n: usize,
+}
+
+impl<'a> Instance<'a> {
+    pub(in crate::field) fn new(
+        source: &'a Plan,
+        ring: &'a RingPlan<'_>,
+        mode: Mode,
+    ) -> Result<Self, String> {
+        let layout = ring.retained()?;
+        let active = layout.ring_rows().count();
+        let (late, bytes, n) = mode.dimensions(active, layout.payload_bytes())?;
+        Ok(Self {
+            source,
+            ring: ring.plan(),
+            layout,
+            mode,
+            active,
+            late,
+            bytes,
+            n,
+        })
+    }
+
+    pub(in crate::field) fn reserved(&self) -> usize {
+        match self.mode {
+            Mode::Plain => 0,
+            Mode::Padded => self.late - self.active,
+        }
+    }
+
+    pub(super) fn pin(&self, nonce: [u8; 32], early: Hash) -> [u8; 32] {
+        let mut context = Hasher::new();
+        context.update(match self.mode {
+            Mode::Plain => b"No/gold/early-masked/v1",
+            Mode::Padded => b"No/gold/early-masked/v2",
+        });
+        context.update(&self.source.digest());
+        context.update(&self.ring.digest());
+        context.update(&nonce);
+        for x in [
+            self.reserved(),
+            self.mode.spare(),
+            self.bytes,
+            self.n,
+            4 * self.n,
+            HELP,
+            8,
+            27,
+            177,
+            DRAWS,
+            self.active,
+            self.layout.coordinates().count(),
+        ] {
+            context.update(&(x as u64).to_le_bytes());
+        }
+        for (id, width) in self.layout.coordinates() {
+            context.update(&(id as u64).to_le_bytes());
+            context.update(&(width as u64).to_le_bytes());
+        }
+        for x in [root(4 * self.n), SHIFT] {
+            context.update(&x.as_int().to_le_bytes());
+        }
+        *context.update(early.as_bytes()).finalize().as_bytes()
+    }
+}
+
+#[test]
+fn bounds() {
+    assert_eq!(Mode::Plain.dimensions(0, 0), Ok((2, 0, 256)));
+    assert_eq!(Mode::Padded.dimensions(0, 0), Ok((4096, 192, 4096)));
+    for active in [0, 1, 7, 2047, 2048, 2049, MAX_GATES] {
+        let (late, _, _) = Mode::Padded.dimensions(active, 0).unwrap();
+        assert!(late.is_power_of_two() && late <= 1 << 15);
+        assert!(late - active >= 2049 && late / 2 < active + 2049);
+    }
+    for mode in [Mode::Plain, Mode::Padded] {
+        let limit = (1 << 18) - mode.spare() - if mode == Mode::Padded { 192 } else { 0 };
+        assert_eq!(mode.dimensions(0, limit - 1).unwrap().2, 1 << 18);
+        assert!(mode.dimensions(0, limit).is_err());
+        assert!(mode.dimensions(0, usize::MAX).is_err());
+        assert!(mode.dimensions(MAX_GATES + 1, 0).is_err());
+    }
+}

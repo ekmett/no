@@ -19,7 +19,11 @@ def roots (r : Result) : Option GoldTables.Roots := do
   return ⟨first,last,mask⟩
 
 def request (m : Mode) (r : Result) :=
-  GoldRequest.derive r.plan m.h r.late.sel r.late.transcript
+  match m, r.values with
+  | .plain, none => GoldRequest.derive r.plan 0 r.late.sel r.late.transcript
+  | .padded, some v =>
+    GoldRequest.deriveScalar r.plan (m.h r.plan) r.late.sel r.late.transcript v
+  | _, _ => none
 
 def shape (m : Mode) (r : Result) (s : GoldMix.Spec) : Bool :=
   s.bytes == total r.plan m && r.n == 2^EarlyGeometry.depth (GoldMix.width m.r s)

@@ -2,14 +2,14 @@
 //! Only the prover constructs and checks the full arithmetic rows.
 #[cfg(test)]
 use crate::field::padding::masked::TRIANGLE;
+use crate::field::{Element, Field};
 #[cfg(test)]
 use crate::Plan;
-use crate::{
-    field::{Element, Field},
-    Retained,
-};
 
-use super::G;
+use super::{
+    layout::{Instance, Mode},
+    G,
+};
 #[cfg(test)]
 use std::time::Instant;
 use winterfell::math::FieldElement;
@@ -38,16 +38,16 @@ pub(in crate::field) struct Public {
 // Reserve bytes run low to high within each X, Y, then Z word.
 pub(in crate::field) fn request(
     f: &Field,
-    l: &Retained<'_>,
-    h: usize,
+    shape: &Instance<'_>,
     x: Element,
     claim: [Element; 5],
 ) -> Result<Public, String> {
-    let rows = l.ring_rows().count();
-    let live = rows + h;
-    let mut w: Vec<_> = f
-        .reverse_lagrange(live.next_power_of_two().max(2), live, x)
-        .collect();
+    let l = &shape.layout;
+    let rows = shape.active;
+    // Only the first spare root has a key. The other spare roots
+    // affect the interpolation domain, never the size of the byte body.
+    let live = rows + usize::from(shape.mode == Mode::Padded);
+    let mut w: Vec<_> = f.reverse_lagrange(shape.late, live, x).collect();
     w.reverse();
     let (w, reserve) = w.split_at(rows);
     let opening = l.opening(f, w)?;
@@ -57,7 +57,7 @@ pub(in crate::field) fn request(
     }
     let chunks = |a| digits(f.canonical(a));
     let y = std::array::from_fn(|i| chunks(f.sub(claim[i], bias[i])));
-    let mut coeff = Vec::with_capacity(l.payload_bytes() + 192 * h);
+    let mut coeff = Vec::with_capacity(shape.bytes);
     coeff.extend(opening.byte_weights().map(|v| v.map(chunks)));
     let radix = f.encode(256);
     for c in 0..3 {
@@ -178,13 +178,13 @@ pub(super) fn check(p: &Public, early: &[[G; 8]], late: &Late) -> Option<()> {
 }
 
 #[cfg(test)]
-fn round_trip(plan: &Plan, h: usize, r: usize, body: &[u8]) -> Result<(usize, usize), String> {
+fn round_trip(shape: &Instance<'_>, body: &[u8]) -> Result<(usize, usize), String> {
     let nonce = [55; 32];
     let t = std::time::Instant::now();
-    let proof: Proof = prove(plan, h, r, nonce, body)?;
+    let proof: Proof = prove(shape, nonce, body)?;
     let prover = t.elapsed();
     let t = std::time::Instant::now();
-    verify(plan, h, r, nonce, &proof)?;
+    verify(shape, nonce, &proof)?;
     eprintln!("prover={prover:?} verifier={:?}", t.elapsed());
     Ok((
         proof.late.proof.len() + 96,
@@ -193,21 +193,23 @@ fn round_trip(plan: &Plan, h: usize, r: usize, body: &[u8]) -> Result<(usize, us
 }
 
 #[cfg(test)]
-fn audit(source: &str, values: &str, h: usize, r: usize) -> Result<(), String> {
+fn audit(source: &str, values: &str, mode: Mode) -> Result<(), String> {
     let plan = Plan::parse(source)?;
-    let mut body = plan.compile_ring()?.pack(values)?;
+    let ring = plan.compile_ring()?;
+    let shape = Instance::new(&plan, &ring, mode)?;
+    let mut body = ring.pack(values)?;
     let bytes = body.len();
-    body.resize(bytes + 192 * h, 0);
-    if h != 0 {
+    body.resize(shape.bytes, 0);
+    if mode == Mode::Padded {
         use std::io::Read;
         std::fs::File::open("/dev/urandom")
             .and_then(|mut file| file.read_exact(&mut body[bytes..]))
             .map_err(|e| e.to_string())?;
     }
     let start = Instant::now();
-    let (native, early) = round_trip(&plan, h, r, &body)?;
+    let (native, early) = round_trip(&shape, &body)?;
     eprintln!(
-        "bytes={} h={h} r={r} native={native} agreement={early} total={:?}",
+        "bytes={} mode={mode:?} native={native} agreement={early} total={:?}",
         body.len(),
         start.elapsed()
     );
@@ -215,17 +217,11 @@ fn audit(source: &str, values: &str, h: usize, r: usize) -> Result<(), String> {
 }
 
 #[test]
-#[ignore = "large 35-column agreement control"]
-fn large_agreement() -> Result<(), String> {
-    audit(TRIANGLE, "$values 7 24 625 49 576 625", 1025, 2048)
-}
-
-#[test]
 fn full_rows() -> Result<(), String> {
     assert_eq!(G::MODULUS, u64::MAX - (1 << 32) + 2);
-    audit(TRIANGLE, "$values 7 24 625 49 576 625", 0, 0)?;
-    audit(TRIANGLE, "$values 7 24 625 49 576 625", 2, 24)?;
-    audit(TRIANGLE, "$values 15 20 625 225 400 625", 0, 0)?;
+    audit(TRIANGLE, "$values 7 24 625 49 576 625", Mode::Plain)?;
+    audit(TRIANGLE, "$values 7 24 625 49 576 625", Mode::Padded)?;
+    audit(TRIANGLE, "$values 15 20 625 225 400 625", Mode::Plain)?;
     // (2^256 - 1)^2 has a nonzero low limb and all high bits set.
     let x = no_numbers::decimal_limbs(vec![u32::MAX; 8]);
     let mut square = vec![u32::MAX; 16];
@@ -234,6 +230,6 @@ fn full_rows() -> Result<(), String> {
     square[8] -= 1;
     let y = no_numbers::decimal_limbs(square);
     let plan = "NO-NAT-1 512\nv\nv\nmul 0 0 1\neq 1 1\n";
-    audit(plan, &format!("$values {x} {y}"), 0, 0)?;
-    audit(plan, &format!("$values {x} {y}"), 0, 24)
+    audit(plan, &format!("$values {x} {y}"), Mode::Plain)?;
+    audit(plan, &format!("$values {x} {y}"), Mode::Padded)
 }

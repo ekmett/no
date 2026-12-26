@@ -7,17 +7,12 @@ use super::{
     cyclic::{bias, residual, Bias, Params, Row, Trace, HELP},
     domain::Domain,
     fri,
+    layout::{Instance, Mode},
     merkle::{read_rows, Tree},
     request::{bits, build, check},
     root, E, G, SHIFT,
 };
-use crate::{
-    field::{
-        fri::{paired, DRAWS},
-        padding::packet,
-    },
-    Plan,
-};
+use crate::field::{fri::paired, padding::packet};
 use blake3::{Hash, Hasher};
 use std::{collections::BTreeSet, io::Read};
 use winterfell::math::{ExtensionOf, FieldElement};
@@ -31,68 +26,6 @@ pub(super) struct Proof {
     pub(super) helper: Hash,
     pub(super) mask: Option<Hash>,
     pub(super) opening: Vec<u8>,
-}
-
-struct Shape {
-    context: Hasher,
-    bytes: usize,
-    n: usize,
-}
-
-impl Shape {
-    fn new(source: &Plan, h: usize, r: usize, nonce: [u8; 32]) -> Result<Self, String> {
-        let ring = source.compile_ring()?;
-        let layout = ring.retained()?;
-        let bytes = h
-            .checked_mul(192)
-            .and_then(|n| n.checked_add(layout.payload_bytes()))
-            .filter(|&n| n <= 1 << 20)
-            .ok_or("oversized early input")?;
-        let n = (bytes
-            .max(HELP)
-            .checked_add(r)
-            .filter(|&n| n < 1 << 18)
-            .ok_or("oversized early reserve")?
-            + 1)
-        .next_power_of_two();
-        let mut context = Hasher::new();
-        context.update(b"No/gold/early-masked/v1");
-        context.update(&source.digest());
-        context.update(&ring.plan().digest());
-        context.update(&nonce);
-        for x in [
-            h,
-            r,
-            bytes,
-            n,
-            4 * n,
-            HELP,
-            8,
-            27,
-            177,
-            DRAWS,
-            layout.ring_rows().count(),
-            layout.coordinates().count(),
-        ] {
-            context.update(&(x as u64).to_le_bytes());
-        }
-        for (id, width) in layout.coordinates() {
-            context.update(&(id as u64).to_le_bytes());
-            context.update(&(width as u64).to_le_bytes());
-        }
-        for x in [root(4 * n), SHIFT] {
-            context.update(&x.as_int().to_le_bytes());
-        }
-        Ok(Self { context, bytes, n })
-    }
-    fn pin(&self, early: Hash) -> [u8; 32] {
-        *self
-            .context
-            .clone()
-            .update(early.as_bytes())
-            .finalize()
-            .as_bytes()
-    }
 }
 
 // EarlyAgreement.columnsFor. First 35 trace columns paired with x^n
@@ -177,20 +110,13 @@ fn fresh(rng: &mut impl Read) -> Result<G, String> {
     }
 }
 
-pub(super) fn prove(
-    source: &Plan,
-    h: usize,
-    r: usize,
-    nonce: [u8; 32],
-    body: &[u8],
-) -> Result<Proof, String> {
-    let shape = Shape::new(source, h, r, nonce)?;
+pub(super) fn prove(shape: &Instance<'_>, nonce: [u8; 32], body: &[u8]) -> Result<Proof, String> {
     let n = shape.n;
     if body.len() != shape.bytes {
         return Err("wrong early body length".into());
     }
     let domain = Domain::new(n);
-    let mut rng = if r > 0 {
+    let mut rng = if shape.mode == Mode::Padded {
         Some(std::io::BufReader::new(
             std::fs::File::open("/dev/urandom").map_err(|e| e.to_string())?,
         ))
@@ -208,8 +134,8 @@ pub(super) fn prove(
         domain.extend(bits.iter().map(|row| row[i]).collect())
     }))?;
     let early = first.root();
-    let pin = shape.pin(early);
-    let (late, p) = packet::prove(source, h, pin, body)?;
+    let pin = shape.pin(nonce, early);
+    let (late, p) = packet::prove(shape, pin, body)?;
     let private = build(body, &p);
     check(&p, &bits[..shape.bytes], &private).ok_or("invalid local early witness")?;
 
@@ -292,20 +218,13 @@ pub(super) fn prove(
     })
 }
 
-pub(super) fn verify(
-    source: &Plan,
-    h: usize,
-    r: usize,
-    nonce: [u8; 32],
-    proof: &Proof,
-) -> Result<(), String> {
-    let shape = Shape::new(source, h, r, nonce)?;
-    if proof.mask.is_some() != (r > 0) {
+pub(super) fn verify(shape: &Instance<'_>, nonce: [u8; 32], proof: &Proof) -> Result<(), String> {
+    if proof.mask.is_some() != (shape.mode == Mode::Padded) {
         return Err("wrong Goldilocks mask mode".into());
     }
     let n = shape.n;
-    let pin = shape.pin(proof.early);
-    let p = packet::verify(source, h, pin, &proof.late)?;
+    let pin = shape.pin(nonce, proof.early);
+    let p = packet::verify(shape, pin, &proof.late)?;
     let mix = Mix::new(
         n,
         proof.late.context(pin),

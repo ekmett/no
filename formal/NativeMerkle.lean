@@ -39,7 +39,7 @@ private theorem digest_eq (valid : Proper hash) (m : Bytes) :
   rw [if_pos (valid m)]
   rfl
 
-private theorem framing {A : Type} (valid : Proper hash)
+theorem framing {A : Type} (valid : Proper hash)
     (f : Format A) (p : Modulus) (eq : f.header = nativeHeader p.q f.height f.width)
     (sz : f.limbs = 16) (emit : A → Bytes)
     (cells : ∀ x, emit x = Encoding.cells 16 (f.repr x)) :
@@ -297,7 +297,7 @@ theorem many_length {F : Type} {read : BatchBytes.Reader F} {n b xs tail}
     obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj done)
     rw [List.length_cons,ih parsed]
 
-private theorem fold_length {p : Modulus} {fuel msg roots betas rest}
+theorem fold_length {p : Modulus} {fuel msg roots betas rest}
     (ok : folds hash fuel p msg roots = .ok (betas,rest)) : betas.length = roots.length := by
   induction roots generalizing msg betas with
   | nil =>
@@ -347,14 +347,16 @@ def Decodes (pass : PrimeCheck.test k a = some w) (r : Transcript (checked pass)
 
 -- The two passes over the bytes read the same proof prefix. In
 -- particular the roots, weights' claim and terminal are not free choices.
-theorem agree_prefix {decoded tail}
-    (ok : derive hash fuel passed integer statement proof = .ok r)
+theorem agree_cells {decoded tail b d e ds}
+    (same : r.betas.length = r.roots.length) (len : r.roots.length = r.header.size.log2-1)
+    (row : BatchBytes.readRow (checked passed).q (encoding (checked passed)).cast proof = some (r.claim,b))
+    (blocks : BatchBytes.many BatchBytes.block (r.header.size.log2-1-1) b = some (ds,d))
+    (roots : r.roots = r.header.initial :: ds)
+    (term : BatchBytes.readCell (checked passed).q (encoding (checked passed)).cast d = some (r.terminal,e))
     (parsed : BatchBytes.proof (checked passed).q (encoding (checked passed)).cast
       r.header.initial r.betas r.ids proof = some (decoded,tail)) :
     decoded.claim = r.claim ∧ schedule decoded.layers = r.roots.zip r.betas ∧
       terminal decoded.layers = r.terminal ∧ decoded.layers.rounds = r.header.size.log2-1 := by
-  obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,row,blocks,roots,term,_⟩ := sources ok
-  obtain ⟨same,len⟩ := derived_lengths ok
   obtain ⟨_,_,more⟩ := Option.bind_eq_some_iff.mp parsed
   obtain ⟨⟨claim,rest⟩,read,more⟩ := Option.bind_eq_some_iff.mp more
   obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj (row.symm.trans read))
@@ -371,6 +373,16 @@ theorem agree_prefix {decoded tail}
   refine ⟨rfl,steps,final,?_⟩
   change ls.rounds = _
   rw [← (sizes ls r.ids).1,steps,List.length_zip,same,Nat.min_self,len]
+
+theorem agree_prefix {decoded tail}
+    (ok : derive hash fuel passed integer statement proof = .ok r)
+    (parsed : BatchBytes.proof (checked passed).q (encoding (checked passed)).cast
+      r.header.initial r.betas r.ids proof = some (decoded,tail)) :
+    decoded.claim = r.claim ∧ schedule decoded.layers = r.roots.zip r.betas ∧
+      terminal decoded.layers = r.terminal ∧ decoded.layers.rounds = r.header.size.log2-1 := by
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,row,blocks,roots,term,_⟩ := sources ok
+  obtain ⟨same,len⟩ := derived_lengths ok
+  exact agree_cells same len row blocks roots term parsed
 
 theorem agree {decoded}
     (ok : derive hash fuel passed integer statement proof = .ok r)

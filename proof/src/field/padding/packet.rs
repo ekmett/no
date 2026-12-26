@@ -6,6 +6,11 @@ use crate::field::{fri::Statement, padding::Blend, Public, Table, Trace};
 use blake3::{Hash, Hasher};
 use std::collections::BTreeMap;
 
+mod rotated;
+#[cfg(feature = "comparison")]
+use crate::field::gold::layout::Mode;
+use rotated::{Reserve, Rotation};
+
 #[cfg(feature = "comparison")]
 mod retained;
 #[cfg(feature = "comparison")]
@@ -41,7 +46,7 @@ pub(super) enum Profile {
     #[cfg(test)]
     Audit,
     #[cfg(feature = "comparison")]
-    Agreement(Hash),
+    Agreement(Hash, Mode),
 }
 
 pub(super) struct Shape {
@@ -99,8 +104,11 @@ impl Shape {
         let mut h = Hasher::new();
         match &self.profile {
             #[cfg(feature = "comparison")]
-            Profile::Agreement(profile) => {
-                h.update(b"No/gold/masked-pair/v1");
+            Profile::Agreement(profile, mode) => {
+                h.update(match mode {
+                    Mode::Plain => b"No/gold/masked-pair/v1",
+                    Mode::Padded => b"No/gold/masked-pair/v2",
+                });
                 h.update(profile.as_bytes());
             }
             #[cfg(test)]
@@ -129,15 +137,39 @@ impl Shape {
         }
     }
 
-    pub(super) fn produce(&self, f: &Field, mut trace: Table) -> Result<(Packet, Opening), String> {
+    fn rotated(&self) -> bool {
+        match self.profile {
+            #[cfg(feature = "comparison")]
+            Profile::Agreement(_, mode) => mode == Mode::Padded,
+            #[cfg(test)]
+            Profile::Audit => false,
+        }
+    }
+
+    pub(super) fn produce(&self, f: &Field, trace: Table) -> Result<(Packet, Opening), String> {
+        if self.rotated() {
+            self.produce_with::<4>(f, trace)
+        } else {
+            self.produce_with::<1>(f, trace)
+        }
+    }
+
+    // W=1 authenticates just the mask. W=4 adds three rotated columns.
+    fn produce_with<const W: usize>(
+        &self,
+        f: &Field,
+        mut trace: Table,
+    ) -> Result<(Packet, Opening), String> {
         let size = self.size();
         let n = size / 4;
         if trace.iter().any(|col| col.len() != n) {
             return Err("wrong masked trace length".into());
         }
         let shift = f.coset_shift(size);
-        // Independent of the three reserve blocks in the early table.
-        // The unblinded control fixes this entire oracle to zero.
+        // Independent of the early keys. The unblinded control fixes
+        // this entire oracle to zero.
+        let mut aux: [Vec<Element>; W] = std::array::from_fn(|_| Vec::new());
+        let mut reserve = None;
         let mut mask = vec![ZERO; 2 * n];
         if self.reserved != 0 {
             let mut rng = std::io::BufReader::new(
@@ -146,12 +178,23 @@ impl Shape {
             for coefficient in &mut mask {
                 *coefficient = f.random(&mut rng)?;
             }
+            if W == 4 {
+                reserve = Some(Reserve::prepare(
+                    f,
+                    self,
+                    shift,
+                    &mut trace,
+                    &mut aux[1..],
+                    &mut rng,
+                )?);
+            }
         }
         // Even positions of the 8n-point extension give the 4n-point coset.
         let check = horner(f, &mask, shift);
         f.extend_coefficients(&mut mask, shift);
-        let masks = f.tree([mask.into_iter().step_by(2).collect()]);
-        debug_assert_eq!(masks.row(0), [check]);
+        aux[0] = mask.into_iter().step_by(2).collect();
+        let masks = f.tree(aux);
+        debug_assert_eq!(masks.row(0)[0], check);
         let mut direct = trace.clone();
         f.extend(&mut trace, shift)?;
         let tree = f.tree(trace);
@@ -162,14 +205,24 @@ impl Shape {
             f.fft(col, true);
             horner(f, col, point)
         });
-        let opening = Opening {
+        let mut opening = Opening {
             table,
             point,
             claim,
         };
+        let mut proof = Vec::new();
+        let rotation = if let Some(reserve) = reserve {
+            let (lambda, r) = reserve.claims(f, point);
+            for x in r {
+                proof.extend(f.bytes(x));
+            }
+            Some(Rotation::bind(f, &mut opening, lambda, r, size, shift)?)
+        } else {
+            None
+        };
         // Add M + (c-1)Q to the native Q + fifteen terms.
         let adjustment = f.sub(opening.quotient_weight(f), f.one);
-        let mix = f.mix_parameters(self.integer, table, size, shift, claim);
+        let mix = f.mix_parameters(self.integer, opening.table, size, shift, claim);
         let mut quotient = Vec::new();
         let mut values = Blend {
             field: f,
@@ -183,6 +236,23 @@ impl Shape {
         for (i, v) in values.iter_mut().enumerate() {
             *v = f.add(masks.row(i)[0], f.add(*v, f.mul(adjustment, quotient[i])));
         }
+        if let Some(rotation) = &rotation {
+            let mut inv: Vec<_> = f
+                .points(size, shift)
+                .map(|x| f.sub(x, rotation.at))
+                .collect();
+            f.invert_all(&mut inv)?;
+            let power = (2 * n - self.reserved) as u128;
+            let mut xn = f.pow(shift, n as u128);
+            let mut high = f.pow(shift, power);
+            let fourth = f.generator(4);
+            let step = f.pow(f.generator(size), power);
+            for (i, (v, d)) in values.iter_mut().zip(inv).enumerate() {
+                *v = f.add(*v, rotation.mix(f, &masks.row(i)[1..], d, xn, high));
+                xn = f.mul(xn, fourth);
+                high = f.mul(high, step);
+            }
+        }
         #[cfg(test)]
         if matches!(self.profile, Profile::Audit) {
             let mut coefficients = values.clone();
@@ -191,7 +261,11 @@ impl Shape {
         }
         let initial = f.tree([values]);
         let statement = self.statement(shift, &opening, initial.root());
-        let (mut proof, indices) = f.prove_fri(statement, initial)?;
+        let (native, indices) = f.prove_fri(statement, initial)?;
+        proof.extend(native);
+        if let Some(rotation) = rotation {
+            rotation.reduce(f, self, &mut opening);
+        }
         tree.open(indices.clone(), &mut proof);
         masks.open(indices, &mut proof);
         Ok((
@@ -206,69 +280,88 @@ impl Shape {
     }
 
     pub(super) fn check(&self, f: &Field, packet: &Packet) -> Result<Opening, String> {
+        if self.rotated() {
+            self.check_with::<4>(f, packet)
+        } else {
+            self.check_with::<1>(f, packet)
+        }
+    }
+
+    fn check_with<const W: usize>(&self, f: &Field, packet: &Packet) -> Result<Opening, String> {
         let size = self.size();
         let n = size / 4;
         let shift = f.coset_shift(size);
         let table = self.binding(packet.trace, packet.mask);
         let point = f.outside_point(self.integer, table, size, shift)?;
         let mut input = packet.proof.as_slice();
+        let mut r = [ZERO; 3];
+        if W == 4 {
+            for x in &mut r {
+                *x = f.read_cell(&mut input)?;
+            }
+        }
         let mut claim = [ZERO; 5];
         for x in &mut claim {
             *x = f.read_cell(&mut input)?;
         }
-        let opening = Opening {
+        let mut opening = Opening {
             table,
             point,
             claim,
+        };
+        let rotation = if W == 4 {
+            let lambda = rotated::rotation(f, size, shift)?;
+            Some(Rotation::bind(f, &mut opening, lambda, r, size, shift)?)
+        } else {
+            None
         };
         let statement = self.statement(shift, &opening, packet.initial);
         let domain = f.query_domain(size);
         let cells = f.verify_layers(statement, &domain, &mut input)?;
         let rows = batch::<5>(f, size, packet.trace, &cells, &mut input)?;
-        let blind = batch::<1>(f, size, packet.mask, &cells, &mut input)?;
+        let blind = batch::<W>(f, size, packet.mask, &cells, &mut input)?;
         if !input.is_empty() {
             return Err("trailing masked proof bytes".into());
         }
 
-        // Independent equation on both signs of each authenticated pair.
-        let c = opening.quotient_weight(f);
-        let weights = f
-            .mix_parameters(self.integer, table, size, shift, claim)
-            .weights;
+        // Use the same native quotient and fifteen terms at both signs.
+        let adjustment = f.sub(opening.quotient_weight(f), f.one);
+        let mix = f.mix_parameters(self.integer, opening.table, size, shift, claim);
         let mut at = domain.ordered_points(size, shift);
-        let mut powers = Vec::with_capacity(cells.len());
-        let mut denominators = Vec::with_capacity(2 * cells.len());
+        let mut denominators = Vec::with_capacity(cells.len());
+        let mut extra = Vec::new();
+        let mut powers = Vec::new();
         for &i in cells.keys() {
             let x = at(i)?;
-            let xn = f.pow(x, n as u128);
-            powers.push(xn);
-            denominators.extend([f.sub(x, point), f.sub(xn, f.one)]);
+            denominators.push(f.sub(x, point));
+            if let Some(rotation) = &rotation {
+                extra.push(f.sub(x, rotation.at));
+                powers.push(f.pow(x, (2 * n - self.reserved) as u128));
+            }
         }
         f.invert_all(&mut denominators)?;
-        for (((i, [value]), xn), inv) in cells
-            .into_iter()
-            .zip(powers)
-            .zip(denominators.chunks_exact(2))
-        {
-            let row @ [a, b, d, add, mul] = rows[&i];
-            let numerator = f.add(
-                f.mul(add, f.sub(f.add(a, b), d)),
-                f.mul(mul, f.sub(f.mul(a, b), d)),
-            );
-            let q = f.mul(numerator, inv[1]);
-            let mask = blind[&i][0];
-            if self.reserved == 0 && mask != ZERO {
+        if rotation.is_some() {
+            f.invert_all(&mut extra)?;
+        }
+        for (j, ((i, [value]), inv)) in cells.into_iter().zip(denominators).enumerate() {
+            let (q, base) = f.compose_row(&mix, i, rows[&i], inv);
+            let aux = &blind[&i];
+            if self.reserved == 0 && aux[0] != ZERO {
                 return Err("nonzero unblinded mask".into());
             }
-            let mut total = f.add(mask, f.mul(c, q));
-            for ((v, at_u), [r, s, t]) in row.into_iter().zip(claim).zip(weights) {
-                total = f.add(total, f.mul(r, v));
-                total = f.add(total, f.mul(s, f.mul(xn, v)));
-                total = f.add(total, f.mul(t, f.mul(f.sub(v, at_u), inv[0])));
+            let mut total = f.add(aux[0], f.add(base, f.mul(adjustment, q)));
+            if let Some(rotation) = &rotation {
+                total = f.add(
+                    total,
+                    rotation.mix(f, &aux[1..], extra[j], mix.powers[i % 4], powers[j]),
+                );
             }
             if total != value {
                 return Err("masked composition mismatch".into());
             }
+        }
+        if let Some(rotation) = rotation {
+            rotation.reduce(f, self, &mut opening);
         }
         Ok(opening)
     }

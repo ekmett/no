@@ -6,12 +6,20 @@
 //! challenge sampling and the agreement and FRI hypotheses. Proofs can
 //! disclose witness data in either mode. No zero-knowledge claim.
 use super::agreement::{self, Proof};
+use super::layout::Instance;
+pub use super::layout::Mode;
 use crate::field::padding::packet::Packet;
-use crate::{Plan, RingPlan};
+use crate::Plan;
 use blake3::Hash;
 use std::{fs::File, io::Read};
 
-const MAGIC: &[u8] = b"NO-GOLD-EXPERIMENT-1";
+fn magic(mode: Mode) -> &'static [u8] {
+    match mode {
+        Mode::Plain => b"NO-GOLD-EXPERIMENT-1",
+        Mode::Padded => b"NO-GOLD-EXPERIMENT-2",
+    }
+}
+
 const MAX_LATE_BYTES: usize = 3 << 20;
 
 /// The largest late and early cosets have 2^17 and 2^20 rows.
@@ -20,38 +28,11 @@ const MAX_LATE_BYTES: usize = 3 << 20;
 /// sibling per opened index, capped by its width.
 pub const MAX_PROOF_BYTES: usize = 8 << 20;
 
-/// The verifier supplies this choice independently of the proof file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum Mode {
-    /// No reserve rows, free random cells or additive masks.
-    Plain = 0,
-    /// 1025 late reserve rows, 2048 early spare rows and independent masks.
-    Padded = 1,
-}
-
-impl Mode {
-    fn parameters(self) -> (usize, usize) {
-        match self {
-            Self::Plain => (0, 0),
-            Self::Padded => (1025, 2048),
-        }
+fn supported(shape: &Instance<'_>) -> Result<(), String> {
+    if shape.layout.divisor_cap()? != 0 {
+        return Err("experimental proof requires zero retained divisor cap".into());
     }
-
-    fn supported(self, source: &Plan) -> Result<RingPlan<'_>, String> {
-        let ring = source.compile_ring()?;
-        let layout = ring.retained()?;
-        if layout.divisor_cap()? != 0 {
-            return Err("experimental proof requires zero retained divisor cap".into());
-        }
-        // Both profiles leave room for the 231 helper rows and a final
-        // accumulator. Cap the early domain at 2^18 before allocating.
-        let (h, r) = self.parameters();
-        if layout.payload_bytes() + 192 * h + r >= 1 << 18 {
-            return Err("experimental proof exceeds early domain limit".into());
-        }
-        Ok(ring)
-    }
+    Ok(())
 }
 
 // Fixed fields in transcript order. Only the late batch needs a length
@@ -61,7 +42,7 @@ fn encode(source: &Plan, mode: Mode, nonce: [u8; 32], proof: Proof) -> Result<Ve
     if late.proof.len() > MAX_LATE_BYTES || proof.mask.is_some() != (mode == Mode::Padded) {
         return Err("invalid experimental prover output".into());
     }
-    let mut out = MAGIC.to_vec();
+    let mut out = magic(mode).to_vec();
     out.push(mode as u8);
     out.extend(source.digest());
     out.extend(nonce);
@@ -98,8 +79,8 @@ fn decode(source: &Plan, mode: Mode, bytes: &[u8]) -> Result<([u8; 32], Proof), 
         return Err("oversized experimental proof".into());
     }
     let mut input = bytes
-        .strip_prefix(MAGIC)
-        .ok_or("invalid experimental proof tag")?;
+        .strip_prefix(magic(mode))
+        .ok_or("unsupported experimental proof version for requested mode")?;
     if take::<1>(&mut input)? != [mode as u8] || take(&mut input)? != source.digest() {
         return Err("experimental proof statement mismatch".into());
     }
@@ -109,7 +90,10 @@ fn decode(source: &Plan, mode: Mode, bytes: &[u8]) -> Result<([u8; 32], Proof), 
     let mask = root(&mut input)?;
     let initial = root(&mut input)?;
     let length = u32::from_le_bytes(take(&mut input)?) as usize;
-    if length > MAX_LATE_BYTES || !length.is_multiple_of(32) {
+    // At least five trace claims, the three extra padded claims if any,
+    // and one native terminal. Decoders check exact lengths after draws.
+    let minimum = if mode == Mode::Padded { 9 * 32 } else { 6 * 32 };
+    if !(minimum..=MAX_LATE_BYTES).contains(&length) || !length.is_multiple_of(32) {
         return Err("invalid late proof length".into());
     }
     let (payload, tail) = input
@@ -120,6 +104,9 @@ fn decode(source: &Plan, mode: Mode, bytes: &[u8]) -> Result<([u8; 32], Proof), 
     let blind = (mode == Mode::Padded)
         .then(|| root(&mut input))
         .transpose()?;
+    if input.is_empty() || !input.len().is_multiple_of(8) {
+        return Err("invalid early proof length".into());
+    }
     let late = Packet {
         trace,
         mask,
@@ -140,13 +127,14 @@ fn decode(source: &Plan, mode: Mode, bytes: &[u8]) -> Result<([u8; 32], Proof), 
 
 /// Check one full source `$values` assignment, then prove existence.
 /// Fresh randomness includes a public nonce and, in padded mode, three
-/// blocks of reserve words drawn before selecting the late field.
+/// independent 64-byte keys drawn before selecting the late field.
 pub fn prove(source: &Plan, mode: Mode, values: &str) -> Result<Vec<u8>, String> {
-    let ring = mode.supported(source)?;
+    let ring = source.compile_ring()?;
+    let shape = Instance::new(source, &ring, mode)?;
+    supported(&shape)?;
     let mut body = ring.pack(values)?;
-    let (h, r) = mode.parameters();
     let start = body.len();
-    body.resize(start + 192 * h, 0);
+    body.resize(shape.bytes, 0);
     let mut nonce = [0; 32];
     File::open("/dev/urandom")
         .and_then(|mut rng| {
@@ -154,17 +142,18 @@ pub fn prove(source: &Plan, mode: Mode, values: &str) -> Result<Vec<u8>, String>
             rng.read_exact(&mut body[start..])
         })
         .map_err(|e| e.to_string())?;
-    let proof = agreement::prove(source, h, r, nonce, &body)?;
+    let proof = agreement::prove(&shape, nonce, &body)?;
     encode(source, mode, nonce, proof)
 }
 
 /// Check a sampled existence proof. This authenticates neither a specific
 /// assignment nor a source-language derivation. See the module caveats.
 pub fn verify(source: &Plan, mode: Mode, bytes: &[u8]) -> Result<(), String> {
-    mode.supported(source)?;
+    let ring = source.compile_ring()?;
+    let shape = Instance::new(source, &ring, mode)?;
+    supported(&shape)?;
     let (nonce, proof) = decode(source, mode, bytes)?;
-    let (h, r) = mode.parameters();
-    agreement::verify(source, h, r, nonce, &proof)
+    agreement::verify(&shape, nonce, &proof)
 }
 
 #[test]
@@ -183,9 +172,9 @@ fn framing_and_cross_binding() -> Result<(), String> {
     spliced.opening = other.opening;
     assert!(verify(&source, mode, &encode(&source, mode, nonce, spliced)?).is_err());
 
-    let digest = MAGIC.len() + 1;
+    let digest = magic(mode).len() + 1;
     let lengths = digest + 6 * 32;
-    for len in [0, MAGIC.len(), digest, lengths, lengths + 3] {
+    for len in [0, magic(mode).len(), digest, lengths, lengths + 3] {
         assert!(decode(&source, mode, &bytes[..len]).is_err());
     }
     // Even rewriting the cleartext statement digest cannot substitute
@@ -205,4 +194,25 @@ fn framing_and_cross_binding() -> Result<(), String> {
     }
     assert!(decode(&source, mode, &vec![0; MAX_PROOF_BYTES + 1]).is_err());
     Ok(())
+}
+
+#[test]
+fn certificate_limits() {
+    use crate::field::fri::DRAWS;
+    // A batch with k queried rows needs at most one sibling per row
+    // per level, also bounded by the number of parent nodes there.
+    fn batch(depth: usize, k: usize, row: usize) -> usize {
+        let siblings: usize = (0..depth).map(|d| k.min(1 << d)).sum();
+        k.min(1 << depth) * row + 32 * siblings
+    }
+    let k = 2 * DRAWS;
+    let fri = |depth, cell| (2..=depth).map(|d| 32 + batch(d, k, cell)).sum::<usize>();
+    // Native FRI's first root is in the envelope, leaving one 32-byte
+    // terminal in its place. Gold FRI includes its own root and terminal.
+    let late = 8 * 32 + fri(17, 32) + batch(17, k, 5 * 32) + batch(17, k, 4 * 32);
+    let early =
+        fri(20, 24) + 24 + batch(20, 2 * k, 8 * 8) + batch(20, 2 * k, 27 * 8) + batch(20, k, 24);
+    let framing = magic(Mode::Padded).len() + 1 + 8 * 32 + 4;
+    assert!(late <= MAX_LATE_BYTES);
+    assert!(framing + late + early <= MAX_PROOF_BYTES);
 }

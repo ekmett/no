@@ -1,7 +1,7 @@
 import GoldVerifier
 import RuntimeHash
 
-open No No.Encoding No.MerklePrefix No.GoldMerkle
+open No No.Encoding
 
 private def nibble (x : UInt8) : Option UInt8 :=
   if 48 ≤ x && x ≤ 57 then some (x-48)
@@ -18,27 +18,9 @@ private def bytes (s : String) : Option Bytes := do
     out := out.push (16*a+b)
   return out.data.toList
 
-private def digest (text : String) : Option Pin := do
-  let b ← NativeFri.parseDigest text
-  if h : b.length = 32 then return ⟨b,h⟩ else failure
-
--- A small internal profile covers the optional mask and rotated row
--- queries without allocating the full padded domain on every CI run.
-private def sampled (fields : List String) : Option Unit := do
-  let [size,context,first,last,mask,draws,mixed,proof] := fields | failure
-  let n ← size.toNat?
-  let m := some (← digest mask)
-  let roots : GoldTables.Roots := ⟨← digest first, ← digest last, m⟩
-  let pkt ← GoldTables.readChecked RuntimeHash.blake3 n (← NativeFri.parseDigest context)
-    roots (← bytes proof)
-  guard (pkt.fri.draws = (← (draws.splitOn ",").mapM String.toNat?))
-  let cells := pkt.fri.mixed.flatMap fun (i,x) => little 4 i ++ cubic.emit x
-  guard (RuntimeHash.blake3 cells 32 = (← NativeFri.parseDigest mixed))
-
 -- The production case takes only the plan, public mode and proof.
 private def check (line : String) : Option Unit := do
   match line.splitOn " " with
-  | "mask" :: fields => sampled fields
   | [source,mode,proof] =>
     let plan ← String.fromUTF8? ⟨(← bytes source).toArray⟩
     let profile ← match mode with

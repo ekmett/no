@@ -1,5 +1,5 @@
 import CompareText
-import GoldLate
+import GoldRotatedLate
 import GoldRequest
 import Goldilocks
 
@@ -14,7 +14,10 @@ inductive Mode where
   | padded
   deriving DecidableEq
 
-def Mode.h : Mode → Nat | .plain => 0 | .padded => 1025
+-- The padded profile commits to three 64-byte keys. The number of
+-- spare roots in the late trace is derived from the active row count.
+def Mode.h (m : Mode) (p : Record.Plan) :=
+  match m with | .plain => 0 | .padded => spares p
 def Mode.r : Mode → Nat | .plain => 0 | .padded => 2048
 private def Mode.byte : Mode → UInt8 | .plain => 0 | .padded => 1
 
@@ -27,7 +30,10 @@ structure Frame where
   opening : Bytes
 
 private def header (m : Mode) (sourceDigest : Bytes) :=
-  "NO-GOLD-EXPERIMENT-1".toUTF8.data.toList ++ m.byte :: sourceDigest
+  let magic := match m with
+    | .plain => "NO-GOLD-EXPERIMENT-1"
+    | .padded => "NO-GOLD-EXPERIMENT-2"
+  magic.toUTF8.data.toList ++ m.byte :: sourceDigest
 
 private def split (n : Nat) : BatchBytes.Reader Bytes := fun b => do
   let x := b.take n
@@ -58,7 +64,8 @@ def parse (m : Mode) (sourceDigest proof : Bytes) : Option Frame := do
   let (blind,opening) ← blind m b
   return ⟨nonce,early,⟨trace,mask,initial,late⟩,helper,blind,opening⟩
 
-def total (p : Record.Plan) (m : Mode) := payload p + 192*m.h
+def total (p : Record.Plan) (m : Mode) :=
+  match m with | .plain => payload p | .padded => scalarBytes p
 def depth (p : Record.Plan) (m : Mode) := (max (total p m) 231 + m.r).log2 + 1
 
 -- All quantities here are public. Retain zero-width coordinates in order.
@@ -66,22 +73,74 @@ def preimage (m : Mode) (p : Record.Plan) (sourceDigest compiledDigest nonce ear
   let d := depth p m
   let n := 2^d
   let coords := coordinates p
-  let metadata := [m.h,m.r,total p m,n,4*n,231,8,27,177,512,active p,coords.length]
+  let metadata := [m.h p,m.r,total p m,n,4*n,231,8,27,177,512,active p,coords.length]
   let root := PrimeField.val Goldilocks.modulus (Goldilocks.radix (d+1))
-  "No/gold/early-masked/v1".toUTF8.data.toList ++ sourceDigest ++ compiledDigest ++ nonce ++
+  let tag := match m with
+    | .plain => "No/gold/early-masked/v1"
+    | .padded => "No/gold/early-masked/v2"
+  tag.toUTF8.data.toList ++ sourceDigest ++ compiledDigest ++ nonce ++
     metadata.flatMap (little 8) ++
     coords.flatMap (fun (i,w) => little 8 i ++ little 8 w) ++
     little 8 root ++ little 8 (2^32-1) ++ early
+
+abbrev Reply := (late : GoldLate.Result) ×
+  Option (PaddingMask.Column → PrimeField.Residue late.sel.field)
+
+def Reply.late (r : Reply) := r.1
+def Reply.values (r : Reply) : Option (PaddingMask.Column → PrimeField.Residue r.late.sel.field) :=
+  r.2
+
+def route (hash : NativeFri.Suite) (fuel : Nat) (m : Mode) (p : Record.Plan)
+    (raw compiled pin : Bytes) (packet : GoldLate.Packet) : Option Reply := do
+  match m with
+  | .plain =>
+    let late ← GoldLate.verify hash fuel raw compiled pin (active p) 0 (payload p) packet
+    return ⟨late,none⟩
+  | .padded =>
+    let h := spares p
+    guard (active p + h ≤ 32768)
+    let late ← GoldRotatedLate.verify hash fuel raw compiled pin (active p) h (scalarBytes p) packet
+    return ⟨late.late,some late.values⟩
+
+theorem plain {hash fuel p raw compiled pin packet r}
+    (ok : route hash fuel .plain p raw compiled pin packet = some r) :
+    GoldLate.verify hash fuel raw compiled pin (active p) 0 (payload p) packet = some r.late ∧
+      r.values = none := by
+  obtain ⟨late,valid,eq⟩ := Option.bind_eq_some_iff.mp ok
+  cases eq
+  exact ⟨valid,rfl⟩
+
+theorem padded {hash fuel p raw compiled pin packet r}
+    (ok : route hash fuel .padded p raw compiled pin packet = some r) :
+    ∃ v, GoldRotatedLate.verify hash fuel raw compiled pin (active p) (spares p)
+      (scalarBytes p) packet = some ⟨r.late,v⟩ ∧ r.values = some v := by
+  obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨⟨late,v⟩,valid,eq⟩ := Option.bind_eq_some_iff.mp ok
+  cases eq
+  exact ⟨v,valid,rfl⟩
+
+theorem pinned {hash fuel m p raw compiled pin packet r}
+    (ok : route hash fuel m p raw compiled pin packet = some r) :
+    NativeProjection.select hash pin = some r.late.sel ∧
+      packet.context hash pin = some r.late.context := by
+  cases m with
+  | plain => exact GoldLate.pinned (plain ok).1
+  | padded =>
+    obtain ⟨v,valid,_⟩ := padded ok
+    exact GoldRotatedLate.pinned valid
 
 structure Result where
   plan : Record.Plan
   n : Nat
   pin : Bytes
-  late : GoldLate.Result
+  reply : Reply
   early : Bytes
   helper : Bytes
   mask : Option Bytes
   opening : Bytes
+
+def Result.late (r : Result) := r.reply.late
+def Result.values (r : Result) := r.reply.values
 
 def readChecked (hash : NativeFri.Suite) (fuel : Nat) (m : Mode)
     (source : String) (proof : Bytes) : Option Result := do
@@ -92,9 +151,8 @@ def readChecked (hash : NativeFri.Suite) (fuel : Nat) (m : Mode)
   guard (total p m + m.r < 2^18)
   let compiled := NativeProjection.digest hash (Compare.render (ring p))
   let pin := hash.b3 (preimage m p raw compiled f.nonce f.early) 32
-  let late ← GoldLate.verify hash fuel raw compiled pin (active p) m.h (total p m) f.late
-  return ⟨p,2^depth p m,pin,late,f.early,f.helper,f.mask,f.opening⟩
-
+  let result ← route hash fuel m p raw compiled pin f.late
+  return ⟨p,2^depth p m,pin,result,f.early,f.helper,f.mask,f.opening⟩
 
 def emit (m : Mode) (raw : Bytes) (f : Frame) :=
   header m raw ++ f.nonce ++ f.early ++ f.late.trace ++ f.late.mask ++
@@ -168,8 +226,8 @@ theorem linked {hash fuel m source proof r}
     NativeProjection.First hash r.pin r.late.sel ∧
     ∃ f, parse m raw proof = some f ∧ proof = emit m raw f ∧
       r.pin = hash.b3 (preimage m r.plan raw compiled f.nonce f.early) 32 ∧
-      GoldLate.verify hash fuel raw compiled r.pin (active r.plan) m.h (total r.plan m)
-        f.late = some r.late ∧ f.late.context hash r.pin = some r.late.context ∧
+      route hash fuel m r.plan raw compiled r.pin f.late = some r.reply ∧
+      f.late.context hash r.pin = some r.late.context ∧
       f.early = r.early ∧ f.helper = r.helper ∧ f.mask = r.mask ∧ f.opening = r.opening := by
   obtain ⟨p,decoded,ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨f,read,ok⟩ := Option.bind_eq_some_iff.mp ok
@@ -178,10 +236,12 @@ theorem linked {hash fuel m source proof r}
   obtain ⟨late,verified,ok⟩ := Option.bind_eq_some_iff.mp ok
   cases ok
   simp [guard] at supported bound
-  obtain ⟨chosen,ctx⟩ := GoldLate.pinned verified
+  obtain ⟨chosen,ctx⟩ := pinned verified
   exact ⟨decoded,supported.1,supported.2,bound,rfl,NativeProjection.first chosen,
     f,read,(canonical read).1,rfl,verified,ctx,rfl,rfl,rfl,rfl⟩
 
+#print axioms plain
+#print axioms padded
 #print axioms canonical
 #print axioms linked
 end No.GoldProtocol
