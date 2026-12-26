@@ -8143,6 +8143,17 @@ queries. Every emitted frame verifies under the corresponding suite.
 This uses coherent public XOF replies of the requested lengths. Nonce
 freshness is a premise, and the equality concerns the ideal oracle.
 
+[ProtectedNonce.replay_bound](ProtectedNonce.lean) fixes an adaptive
+byte program and its earlier oracle history before drawing a fresh
+uniform 32-byte nonce. For `h` prior nonces and `q` earlier BLAKE3
+calls carrying a protected row or node tag and a full nonce,
+the probability of reuse or overlap is at most `(h+q)/2^256`.
+The count includes malformed requests with those prefixes. Outside
+this event, the installed leaf oracle preserves every previous reply
+at every width and replays the program with the same result. The
+`keys_nonce` lemma allows the history to depend on the preceding
+three 64-byte words. The bound includes refused attempts.
+
 [OrdinaryPrivacy.experiment](OrdinaryPrivacy.lean) samples a common
 prover tape, independent salts and an ordinary finite leaf oracle.
 The same populations work for every assignment passing `Record.check`
