@@ -7,7 +7,7 @@ import InterleavedView
    Authentication of the combined terminal value remains an interface. -/
 namespace No.PublicOpening
 open WireOpening WireSumcheck PaddingMask Wiring InterleavedView
-variable {F Ω : Type} [Lean.Grind.Field F] {d q : Nat} {p : Record.Plan}
+variable {F Ω : Type} [Lean.Grind.Field F] {d q : Nat} {p : Rows}
 
 def blockLength (d : Nat) := 2^d
 
@@ -96,21 +96,21 @@ private theorem reserved (valid : s.Valid) (coins : s.Coins) (j : Column)
 
 -- The same four blocks occur on both sides, in order. Neither the
 -- batching scalars nor the outside point enter the committed vector.
-def data (p : Record.Plan) (cast : Nat → F) (d : Nat) (m : Encoding.Bytes)
+def data (_p : Rows) (cast : Nat → F) (d : Nat) (m : Nat → Encoding.Bytes)
     (coins : s.Coins) : Cells F (d+2) := fun i =>
   let reserve := fun j => sample s.reserve (s.noise coins j)
-  four d (words p cast m) (reserve .x) (reserve .y) (reserve .z) i.val
+  four d (cast ∘ Encoding.decode ∘ m) (reserve .x) (reserve .y) (reserve .z) i.val
 
-def coefficients (p : Record.Plan) (cast : Nat → F) (d : Nat) (u : F) : Requests F :=
+def coefficients (p : Rows) (cast : Nat → F) (d : Nat) (u : F) : Requests F :=
   fun a b =>
     let reserve := fun c => sample s.reserve (fun x => c * weight s.n u x)
-    four d (wordWeights cast p s.n s.active u a b) (reserve 1) (reserve a) (reserve b)
+    four d (Rows.weights cast p s.n s.active u a b) (reserve 1) (reserve a) (reserve b)
 
-structure Layout (p : Record.Plan) (d : Nat) (u : F) : Prop where
+structure Layout (p : Rows) (d : Nat) (u : F) : Prop where
   valid : s.Valid
   order : s.active.map s.selectors = MaskedWire.selectors p
   opening : u ∈ s.points
-  slots : p.slots.length ≤ blockLength d
+  slots : p.plan.slots.length ≤ blockLength d
   reserve : s.reserve.length ≤ blockLength d
 
 omit [DecidableEq F] in
@@ -120,9 +120,9 @@ private theorem trim (v w : Vector F) (k : Nat) (fit : k ≤ 2^d) :
   | zero => rfl
   | succ k ih => rw [dot,dot,ih (by omega),cells,dif_pos (show k < 2^d from fit)]
 
-theorem combined {u : F} (layout : Layout s p d u) (r : Fixed p)
+theorem combined {u : F} (layout : Layout s p d u) (r : Rows.Witness p)
     (e : Air.Encoding F q) (coins : s.Coins) (a b : F) :
-    dot (cells (data s p e.cast d r.bytes coins)) (coefficients s p e.cast d u a b)
+    dot (cells (data s p e.cast d r.block coins)) (coefficients s p e.cast d u a b)
       (2^(d+2)) = combine a b (MaskedWire.respond s r e.cast coins u) := by
   unfold data coefficients
   dsimp only
@@ -132,8 +132,8 @@ theorem combined {u : F} (layout : Layout s p d u) (r : Fixed p)
   have away := layout.valid.outside u layout.opening
   rw [reserved s layout.valid coins .x u 1 away layout.reserve,
     reserved s layout.valid coins .y u a away layout.reserve,
-    reserved s layout.valid coins .z u b away layout.reserve,blockLength,word_batch r e layout.slots]
-  simp only [combine,MaskedWire.respond,direct]
+    reserved s layout.valid coins .z u b away layout.reserve,blockLength,Rows.combined p e.cast r.block layout.slots]
+  simp only [combine,MaskedWire.respond,Reply.get]
   grind
 
 -- Only the polynomials on the chosen path are sent. No part of the
@@ -166,11 +166,11 @@ private theorem observed (prove : Prover F) (auth : WireSumcheck.Opening F)
 -- The lane challenge is the first sumcheck draw after a and b.
 -- Refuse zero without retrying. Authentication here is a public
 -- relation for the joint commitment and proposed terminal value.
-def Accept (p : Record.Plan) (cast : Nat → F) (d : Nat) (u : F)
+def Accept (p : Rows) (cast : Nat → F) (d : Nat) (u : F)
     (claim : Extraction.Slot → F) (reply : Reply F) (auth : WireSumcheck.Opening F)
     (proof : Proof F) : List F → Prop
   | a :: b :: x :: xs =>
-      Layout s p d u ∧ claim = claims cast p s.n s.active u reply ∧
+      Layout s p d u ∧ claim = Rows.claims cast p s.n s.active u reply ∧
       x ≠ 0 ∧ xs.length = d+2 ∧ auth (x::xs) proof.terminal ∧
       checks proof.terminal (publicWeights (coefficients s p cast d u a b))
         (combine a b reply) proof.rounds (x::xs)
@@ -178,11 +178,11 @@ def Accept (p : Record.Plan) (cast : Nat → F) (d : Nat) (u : F)
 
 -- The public statement is correct at all five columns for one masked
 -- table. Its active rows follow the residual plan in the given order.
-theorem five {u : F} (layout : Layout s p d u) (r : Fixed p) (e : Air.Encoding F q) :
+theorem five {u : F} (layout : Layout s p d u) (r : Rows.Witness p) (e : Air.Encoding F q) :
     ∃ source : Schedule.Data F, ∀ coins : s.Coins,
       s.active.map (s.table source coins) =
-        (Residual.active (Boundary.residuals p)).map (Wiring.gather (e.cast ∘ Record.values r.words)) ∧
-      ∀ j, claims e.cast p s.n s.active u (MaskedWire.respond s r e.cast coins u) j =
+        (Residual.active p.residuals).map (Wiring.gather (e.cast ∘ Record.values r.words)) ∧
+      ∀ j, Rows.claims e.cast p s.n s.active u (MaskedWire.respond s r e.cast coins u) j =
         Extraction.column (s.extend source coins) j u := by
   obtain ⟨source,ok⟩ := MaskedWire.bridge s layout.valid layout.order r e
   exact ⟨source,fun coins => ⟨(ok coins).1,(ok coins).2.2.2 u (layout.valid.outside u layout.opening)⟩⟩
@@ -191,18 +191,18 @@ def transcript (M R : Cells F (d+2)) (W : Vector F) (path : List F) : Proof F :=
   let v := lanes (cells M) (cells R)
   ⟨messages (honest v (publicWeights W) (d+3)) path,evaluate v path⟩
 
-theorem complete {u : F} (layout : Layout s p d u) (r : Fixed p)
+theorem complete {u : F} (layout : Layout s p d u) (r : Rows.Witness p)
     (e : Air.Encoding F q) (coins : s.Coins) (R : Cells F (d+2))
     {auth : WireSumcheck.Opening F}
     (opens : ∀ zs, zs.length = d+3 →
-      auth zs (evaluate (lanes (cells (data s p e.cast d r.bytes coins)) (cells R)) zs))
+      auth zs (evaluate (lanes (cells (data s p e.cast d r.block coins)) (cells R)) zs))
     (a b x : F) (nz : x ≠ 0) (xs : List F) (len : xs.length = d+2) :
     let reply := MaskedWire.respond s r e.cast coins u
-    let claim := claims e.cast p s.n s.active u reply
-    let proof := transcript (data s p e.cast d r.bytes coins) R
+    let claim := Rows.claims e.cast p s.n s.active u reply
+    let proof := transcript (data s p e.cast d r.block coins) R
       (coefficients s p e.cast d u a b) (x::xs)
     Accept s p e.cast d u claim reply auth proof (a::b::x::xs) := by
-  let M := data s p e.cast d r.bytes coins
+  let M := data s p e.cast d r.block coins
   let v := lanes (cells M) (cells R)
   let W := coefficients s p e.cast d u a b
   have length : (x::xs).length = d+3 := by simp [len]
@@ -227,7 +227,7 @@ def Causal (prove : Strategy F) (proof : Proof F) : List F → Prop
 -- reserve and random lane are fixed in the selected field before this
 -- game. A single terminal opening must bind them across both stages.
 theorem sound {u : F} (layout : Layout s p d u)
-    (prior : Encoding.Bytes → Prop) (r : Fixed p) (fixed : prior r.bytes)
+    (prior : (Nat → Encoding.Bytes) → Prop) (r : Rows.Witness p) (fixed : prior r.block)
     (e : Air.Encoding F q) (pos : 0 < q)
     (held : s.Coins → Cells F (d+2) → Prop) (coins : s.Coins) (R : Cells F (d+2))
     (later : held coins R) {auth : WireSumcheck.Opening F}
@@ -244,7 +244,7 @@ theorem sound {u : F} (layout : Layout s p d u)
   let bound := fun (V S : Vector F) => ∃ m c z, prior m ∧ held c z ∧
     V = cells (data s p e.cast d m c) ∧ S = cells z
   apply InterleavedView.sound (auth:=auth) (prove:=prove) bound _ (cells R)
-    ⟨r.bytes,coins,R,fixed,later,rfl,rfl⟩ _ (combined s layout r e coins) _ wrong pos draws
+    ⟨r.block,coins,R,fixed,later,rfl,rfl⟩ _ (combined s layout r e coins) _ wrong pos draws
   · intro ω mem ok
     have yes := accept ω mem ok
     have play := causal ω mem
@@ -261,20 +261,20 @@ theorem sound {u : F} (layout : Layout s p d u)
 -- Simulate the path messages and combined terminal value using only
 -- the public masked reply and independent uniform cells. No commitment
 -- or authentication proof is in the simulated view.
-def simulate (p : Record.Plan) (cast : Nat → F) (d : Nat) (u : F)
+def simulate (p : Rows) (cast : Nat → F) (d : Nat) (u : F)
     (reply : Reply F) (a b x : F) (xs : List F) (U : Cells F (d+2)) : Proof F :=
   let view := InterleavedView.simulate (combine a b reply)
     (coefficients s p cast d u a b) x xs U
   ⟨view.2.2.1,view.2.2.2⟩
 
-theorem uniform {u : F} (layout : Layout s p d u) (r : Fixed p) (e : Air.Encoding F q)
+theorem uniform {u : F} (layout : Layout s p d u) (r : Rows.Witness p) (e : Air.Encoding F q)
     (coins : s.Coins) (a b x : F) (nz : x ≠ 0) (xs : List F) (len : xs.length = d+2)
     (all : List (Cells F (d+2))) (once : all.Nodup) (full : ∀ R, R ∈ all) :
     let reply := MaskedWire.respond s r e.cast coins u
-    (all.map fun R => transcript (data s p e.cast d r.bytes coins) R
+    (all.map fun R => transcript (data s p e.cast d r.block coins) R
       (coefficients s p e.cast d u a b) (x::xs)).Perm
       (all.map (simulate s p e.cast d u reply a b x xs)) := by
-  have perm := InterleavedView.uniform (data s p e.cast d r.bytes coins)
+  have perm := InterleavedView.uniform (data s p e.cast d r.block coins)
     (coefficients s p e.cast d u a b) nz xs len all once full
   rw [combined s layout r e coins] at perm
   have proofs := perm.map (fun v => Proof.mk v.2.2.1 v.2.2.2)
@@ -283,10 +283,10 @@ theorem uniform {u : F} (layout : Layout s p d u) (r : Fixed p) (e : Air.Encodin
 
 -- An accepted path with the correct masked reply gives the claimed
 -- evaluation at the scheduled point, including both public selectors.
-theorem verified {u : F} (layout : Layout s p d u) (r : Fixed p) (e : Air.Encoding F q) :
+theorem verified {u : F} (layout : Layout s p d u) (r : Rows.Witness p) (e : Air.Encoding F q) :
     ∃ source : Schedule.Data F, ∀ coins : s.Coins,
       s.active.map (s.table source coins) =
-        (Residual.active (Boundary.residuals p)).map (Wiring.gather (e.cast ∘ Record.values r.words)) ∧
+        (Residual.active p.residuals).map (Wiring.gather (e.cast ∘ Record.values r.words)) ∧
       ∀ claim auth proof path,
         Accept s p e.cast d u claim (MaskedWire.respond s r e.cast coins u) auth proof path →
         ∀ j, claim j = Extraction.column (s.extend source coins) j u := by
@@ -300,10 +300,10 @@ theorem verified {u : F} (layout : Layout s p d u) (r : Fixed p) (e : Air.Encodi
 -- Include the masked reply and all five public claims. Enumerating
 -- one independent lane vector per reserve choice gives the product
 -- distribution. Commitments and their opening proofs are excluded.
-def visible (p : Record.Plan) (cast : Nat → F) (u : F) (reply : Reply F) (proof : Proof F) :=
-  (reply,claims cast p s.n s.active u reply,proof)
+def visible (p : Rows) (cast : Nat → F) (u : F) (reply : Reply F) (proof : Proof F) :=
+  (reply,Rows.claims cast p s.n s.active u reply,proof)
 
-def publicReply (p : Record.Plan) (cast : Nat → F) (index : Nat) (coins : s.Coins) :=
+def publicReply (p : Rows) (cast : Nat → F) (index : Nat) (coins : s.Coins) :=
   let v := s.adaptiveSim (fun _ _ => none) 0 coins
   (MaskedWire.joint s cast p v).2[index]?.getD ⟨0,0,0⟩
 
@@ -314,14 +314,14 @@ private theorem each {A B : Type} (xs : List A) {f g : A → List B}
   | nil => exact .nil
   | cons a xs ih => exact (same a).append ih
 
-theorem joint {u : F} (layout : Layout s p d u) (r : Fixed p) (e : Air.Encoding F q)
+theorem joint {u : F} (layout : Layout s p d u) (r : Rows.Witness p) (e : Air.Encoding F q)
     {index} (atIndex : s.points[index]? = some u)
     (a b x : F) (nz : x ≠ 0) (xs : List F) (len : xs.length = d+2)
     (reserves : List s.Coins) (distinct : reserves.Nodup) (eachReserve : ∀ c, c ∈ reserves)
     (all : List (Cells F (d+2))) (once : all.Nodup) (full : ∀ R, R ∈ all) :
     (reserves.flatMap fun c => all.map fun R =>
       visible s p e.cast u (MaskedWire.respond s r e.cast c u)
-        (transcript (data s p e.cast d r.bytes c) R (coefficients s p e.cast d u a b) (x::xs))).Perm
+        (transcript (data s p e.cast d r.block c) R (coefficients s p e.cast d u a b) (x::xs))).Perm
     (reserves.flatMap fun c => all.map fun U =>
       let reply := publicReply s p e.cast index c
       visible s p e.cast u reply (simulate s p e.cast d u reply a b x xs U)) := by

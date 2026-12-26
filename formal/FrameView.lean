@@ -12,36 +12,32 @@ open LateMask (Coin Close B ideal)
 noncomputable section
 set_option exponentiation.threshold 520
 
-variable {p : Record.Plan} {h : Nat}
+variable {p : Rows} {h : Nat}
 
 def count (p : Record.Plan) (h : Nat) := 3*h + 2^(depth p h+2)
 
 theorem count_eq (p : Record.Plan) (h : Nat) : count p h = 3*h + 4*span p h := by
   rw [count,Nat.pow_add,span,Nat.mul_comm 4]
 
-def start (h : Nat) : Column → Nat
-  | .x => 0
-  | .y => h
-  | .z => 2*h
+abbrev start := PublicMatrix.start
 
--- The independent string is in X, Y, Z order, then one coin for
--- every odd slot in order, including those opposite padded positions.
-def witness (r : Fixed p) (h : Nat) (bs : List Coin) : Witness p h where
-  record := r
-  reserve j i := bs[start h j + i.val]?.getD 0
-  lane i := bs[3*h + i.val]?.getD 0
+-- Fix the header and the record before drawing the coins. The same
+-- X, Y, Z and lane order is used for either representation.
+variable (header : Encoding.Bytes)
 
-def input (r : Fixed p) (h : Nat) : LateMask.Input := fun bs =>
-  let f := PublicMatrix.frame (witness r h bs)
-  f.header ++ List.ofFn f.body
+abbrev witness (header : Encoding.Bytes) (r : Rows.Witness p) (h : Nat) (bs : List Coin) :=
+  PublicMatrix.fromCoins header r h bs
 
-theorem positions (r : Fixed p) (bs : List Coin) (j : Column) (i : Fin h)
-    (k : Fin (2^(depth p h+2))) :
-    PublicMatrix.slot (witness r h bs) (2*(PublicMatrix.offset p h j + i.val)) =
+def input (r : Rows.Witness p) (h : Nat) : LateMask.Input := fun bs =>
+  PublicMatrix.message (witness header r h bs)
+
+theorem positions (r : Rows.Witness p) (bs : List Coin) (j : Column) (i : Fin h)
+    (k : Fin (2^(depth p.plan h+2))) :
+    PublicMatrix.slot (witness header r h bs) (2*(PublicMatrix.offset p.plan h j + i.val)) =
       Encoding.little 64 (bs[start h j+i.val]?.getD 0).val ∧
-    PublicMatrix.slot (witness r h bs) (2*k.val+1) =
+    PublicMatrix.slot (witness header r h bs) (2*k.val+1) =
       Encoding.little 64 (bs[3*h+k.val]?.getD 0).val := by
-  rw [PublicMatrix.reserve_slot _ _ _ (Nat.lt_of_lt_of_le i.isLt (PublicMatrix.fits p h).2),
+  rw [PublicMatrix.reserve_slot _ _ _ (Nat.lt_of_lt_of_le i.isLt (PublicMatrix.fits p.plan h).2),
     PublicMatrix.reserveBlock,dif_pos i.isLt,PublicMatrix.lane_slot]
   exact ⟨rfl,rfl⟩
 
@@ -66,10 +62,10 @@ private theorem project (bs : List Coin) (i : Nat) :
   | none => exact (zero_cast (encoding P)).symm
   | some => rfl
 
-theorem reduced (r : Fixed p) (size : s.reserve.length = h) (bs : List Coin) :
-    unpack s p h (LateMask.reduce P bs) =
-      (PublicMatrix.coins (witness r h bs) s (encoding P).cast size,
-        PublicMatrix.lane (witness r h bs) (encoding P).cast) := by
+theorem reduced (r : Rows.Witness p) (size : s.reserve.length = h) (bs : List Coin) :
+    unpack s p.plan h (LateMask.reduce P bs) =
+      (PublicMatrix.coins (witness header r h bs) s (encoding P).cast size,
+        PublicMatrix.lane (witness header r h bs) (encoding P).cast) := by
   apply Prod.ext
   · funext x
     exact project bs _
@@ -108,7 +104,7 @@ private theorem index_bound (size : s.reserve.length = h)
   have bound := List.idxOf_lt_length_of_mem x.2.property
   rw [size] at bound
   unfold index
-  cases x.1 <;> simp [start] <;> omega
+  cases x.1 <;> simp [start,PublicMatrix.start] <;> omega
 
 private theorem index_exact (valid : s.Valid) (size : s.reserve.length = h) :
     (∀ i < 3*h, ∃ x, index s h x = i) ∧
@@ -127,13 +123,13 @@ private theorem index_exact (valid : s.Valid) (size : s.reserve.length = h) :
     by_cases x : i < h
     · exact slot .x i x (Nat.zero_add _)
     by_cases y : i < 2*h
-    · exact slot .y (i-h) (by omega) (by simp [start]; omega)
-    exact slot .z (i-2*h) (by omega) (by simp [start]; omega)
+    · exact slot .y (i-h) (by omega) (by simp [start,PublicMatrix.start]; omega)
+    exact slot .z (i-2*h) (by omega) (by simp [start,PublicMatrix.start]; omega)
   · rintro ⟨j,x,hx⟩ ⟨k,y,hy⟩ eq
     have xi := List.idxOf_lt_length_of_mem hx
     have yi := List.idxOf_lt_length_of_mem hy
     have same : j = k ∧ s.reserve.idxOf x = s.reserve.idxOf y := by
-      cases j <;> cases k <;> simp [index,start] at * <;> omega
+      cases j <;> cases k <;> simp [index,start,PublicMatrix.start] at * <;> omega
     obtain ⟨rfl,id⟩ := same
     have atX : s.reserve[s.reserve.idxOf x]? = some x :=
       (List.getElem?_eq_getElem xi).trans
@@ -229,27 +225,27 @@ private theorem permute {ws : List A} (near : Close k q us vs) (perm : vs.Perm w
 
 -- The same sumcheck evaluation is obtained from the single byte frame
 -- by prefixing its six low coordinates and scaling the result.
-theorem terminal {source : String} (parsed : TextRecord.decodePlan source = some p)
+theorem terminal (ok : RetainedRecord.Valid p.plan)
     (sel : NativeProjection.Selection) (s : Schedule (Residue sel.field))
-    (valid : s.Valid) (size : s.reserve.length = h) (r : Fixed p)
+    (valid : s.Valid) (size : s.reserve.length = h) (r : Rows.Witness p)
     (bs : List Coin) (u a b x : Residue sel.field) (tail : List (Residue sel.field)) :
     let cast := (encoding sel.field).cast
-    let w := witness r h bs
+    let w := witness header r h bs
     let c := PublicMatrix.coins w s cast size
     let R := PublicMatrix.lane w cast
-    (PublicOpening.transcript (PublicOpening.data s p cast (depth p h) r.bytes c) R
-      (PublicOpening.coefficients s p cast (depth p h) u a b) (x::tail)).terminal =
+    (PublicOpening.transcript (PublicOpening.data s p cast (depth p.plan h) r.block c) R
+      (PublicOpening.coefficients s p cast (depth p.plan h) u a b) (x::tail)).terminal =
       No.scale 6 (cast 256) * WireSumcheck.evaluate
         (PublicMatrix.matrix cast (PublicMatrix.frame w))
         (WireMatrix.point 6 (cast 256) ++ x::tail) :=
-  (PublicMatrix.compatibility (witness r h bs) s parsed sel.passed (encoding sel.field)
+  (PublicMatrix.compatibility (witness header r h bs) s ok sel.passed (encoding sel.field)
     valid size (x::tail)).symm
 
 open JointOpening Extraction
 
 -- A single public script for a selected field. The FRI observer may
 -- adapt to the mixed vector and earlier rows within the reserve bound.
-structure Script (p : Record.Plan) (h : Nat) (s : Schedule (Residue P)) where
+structure Script (p : Rows) (h : Nat) (s : Schedule (Residue P)) where
   u : Residue P
   weights : List (Residue P)
   ask : MaskedView.Ask (Residue P)
@@ -264,44 +260,44 @@ structure Script (p : Record.Plan) (h : Nat) (s : Schedule (Residue P)) where
   opening : ∃ ks, s.points = u::ks
   width : weights.length = 16
   nz : x ≠ 0
-  len : tail.length = depth p h+2
+  len : tail.length = depth p.plan h+2
 
 variable {s} {xs : List (Residue P)}
-  (script : Script p h s) (dom : Domain s.n xs) (r : Fixed p)
+  (script : Script p h s) (dom : Domain s.n xs) (r : Rows.Witness p)
 
-def actual (script : Script p h s) (r : Fixed p) (m : MaskedView.Space s.n xs)
-    (c : s.Coins) (R : Cells (Residue P) (depth p h+2)) :=
+def actual (script : Script p h s) (r : Rows.Witness p) (m : MaskedView.Space s.n xs)
+    (c : s.Coins) (R : Cells (Residue P) (depth p.plan h+2)) :=
   encodedView (real s r (encoding P) xs script.u script.weights script.ask script.steps
-    (depth p h) script.a script.b script.x script.tail c m R)
+    (depth p.plan h) script.a script.b script.x script.tail c m R)
 
 def reference (script : Script p h s) (dom : Domain s.n xs) :=
   (MaskSampler.vectors P dom).flatMap fun v =>
     (reserves s h).flatMap fun c =>
-      (lanes P p h).map fun U =>
-        encodedView (appendProof s p (encoding P).cast script.u (depth p h)
+      (lanes P p.plan h).map fun U =>
+        encodedView (appendProof s p (encoding P).cast script.u (depth p.plan h)
           script.a script.b script.x script.tail
           (MaskedView.simulate s (encoding P) p xs script.u script.weights
             script.ask script.steps v c) U)
 
-private theorem simulated (honest : Record.check p r.inputs = true)
+private theorem simulated (honest : Record.check p.plan r.inputs = true)
     (outside : ∀ z ∈ xs, z ≠ script.u) :
     (withMask (MaskSampler.vectors P dom)
       (fun m pair => actual script r m pair.1 pair.2)
-      ((ideal P (count p h)).map (unpack s p h))).Perm (reference script dom) := by
+      ((ideal P (count p.plan h)).map (unpack s p.plan h))).Perm (reference script dom) := by
   obtain ⟨ks,start⟩ := script.opening
   have layout := PublicMatrix.layout s script.valid script.order
     (u:=script.u) (by rw [start]; simp) script.size
   obtain ⟨sep,all⟩ := reserves_uniform s script.valid script.size
   obtain ⟨_,uniq,cover⟩ := MaskSampler.exact_space P dom
-  obtain ⟨nd,full⟩ := lanes_uniform P p h
+  obtain ⟨nd,full⟩ := lanes_uniform P p.plan h
   have perm := JointOpening.encoded s r (encoding P) layout start honest dom outside script.width
     script.ask script.steps script.a script.b script.x script.nz script.tail script.len
-    _ sep all _ uniq cover _ nd full (fun _ _ => lanes P p h) (fun _ _ => .refl _)
+    _ sep all _ uniq cover _ nd full (fun _ _ => lanes P p.plan h) (fun _ _ => .refl _)
   simp only [List.map_flatMap,List.map_map,Function.comp_def] at perm
   apply List.Perm.trans _ perm
-  rw [ideal_order s p script.size]
+  rw [ideal_order s p.plan script.size]
   have swap := (MaskedView.swap (MaskSampler.vectors P dom) (reserves s h)
-    (fun m c => (lanes P p h).map (actual script r m c))).flatMap_right id
+    (fun m c => (lanes P p.plan h).map (actual script r m c))).flatMap_right id
   simp only [List.flatMap_assoc,List.flatMap_map,id_eq] at swap
   simpa only [withMask,List.map_flatMap,List.map_map,Function.comp_def] using swap
 
@@ -309,8 +305,8 @@ private theorem simulated (honest : Record.check p r.inputs = true)
 -- terminal scalar. No byte of the frame or opening evidence is released.
 def transmitted (sel : NativeProjection.Selection) {s : Schedule (Residue sel.field)}
     {xs : List (Residue sel.field)} (script : Script p h s)
-    (r : Fixed p) (m : MaskedView.Space s.n xs) (bs : List Coin) :=
-  let w := witness r h bs
+    (r : Rows.Witness p) (m : MaskedView.Space s.n xs) (bs : List Coin) :=
+  let w := witness header r h bs
   let cast := (encoding sel.field).cast
   let (v,reply,claims,pairs,_) :=
     actual script r m (PublicMatrix.coins w s cast script.size) (PublicMatrix.lane w cast)
@@ -319,14 +315,14 @@ def transmitted (sel : NativeProjection.Selection) {s : Schedule (Residue sel.fi
     (PublicMatrix.matrix cast (PublicMatrix.frame w)) point
   (v,reply,claims,pairs,y)
 
-theorem transmitted_eq {source : String} (parsed : TextRecord.decodePlan source = some p)
+theorem transmitted_eq (ok : RetainedRecord.Valid p.plan)
     (sel : NativeProjection.Selection) {s : Schedule (Residue sel.field)}
     {xs : List (Residue sel.field)} (script : Script p h s)
-    (r : Fixed p) (m : MaskedView.Space s.n xs) (bs : List Coin) :
-    transmitted sel script r m bs =
-      actual script r m (PublicMatrix.coins (witness r h bs) s (encoding sel.field).cast script.size)
-        (PublicMatrix.lane (witness r h bs) (encoding sel.field).cast) := by
-  have eq := terminal parsed sel s script.valid script.size r bs
+    (r : Rows.Witness p) (m : MaskedView.Space s.n xs) (bs : List Coin) :
+    transmitted header sel script r m bs =
+      actual script r m (PublicMatrix.coins (witness header r h bs) s (encoding sel.field).cast script.size)
+        (PublicMatrix.lane (witness header r h bs) (encoding sel.field).cast) := by
+  have eq := terminal header ok sel s script.valid script.size r bs
     script.u script.a script.b script.x script.tail
   dsimp only [transmitted] at *
   rw [← eq]
@@ -337,36 +333,106 @@ theorem transmitted_eq {source : String} (parsed : TextRecord.decodePlan source 
 -- PublicMatrix's reduction of the original preselection witness.
 def population (sel : NativeProjection.Selection) {s : Schedule (Residue sel.field)}
     {xs : List (Residue sel.field)} (script : Script p h s) (dom : Domain s.n xs)
-    (r : Fixed p) (worlds : LateMask.Worlds) :=
-  let prior := LateMask.branch (count p h) (input r h) worlds (some sel)
+    (r : Rows.Witness p) (worlds : LateMask.Worlds) :=
+  let prior := LateMask.branch (count p.plan h) (input header r h) worlds (some sel)
   (MaskSampler.vectors sel.field dom).flatMap fun m =>
-    prior.map (transmitted sel script r m)
+    prior.map (transmitted header sel script r m)
 
 /-- Conditional on one complete honest selector outcome, including
     counter and witness, every event in the encoded joint view has
     probability error at most (3h + 4·span)·q / 2^512 on a nonempty
     branch. The count inequalities also hold on empty branches. This
     does not cover searches or reusing coins across characteristics. -/
-theorem selected {source : String} (parsed : TextRecord.decodePlan source = some p)
+theorem selected (ok : RetainedRecord.Valid p.plan)
     (sel : NativeProjection.Selection) {s : Schedule (Residue sel.field)}
     {xs : List (Residue sel.field)} (script : Script p h s) (dom : Domain s.n xs)
-    (r : Fixed p) (honest : Record.check p r.inputs = true)
+    (r : Rows.Witness p) (honest : Record.check p.plan r.inputs = true)
     (outside : ∀ z ∈ xs, z ≠ script.u)
     {copies : Nat} {worlds : LateMask.Worlds}
-    (selector : LateMask.Joint (count p h) copies (input r h) worlds) :
-    let real := population sel script dom r worlds
+    (selector : LateMask.Joint (count p.plan h) copies (input header r h) worlds) :
+    let real := population header sel script dom r worlds
     let sim := reference script dom
-    sel.field.q < 2^254 ∧ Close (count p h) sel.field.q real sim ∧
-      Close (count p h) sel.field.q sim real := by
-  obtain ⟨short,forward,_⟩ := LateMask.selected selector sel (unpack s p h)
+    sel.field.q < 2^254 ∧ Close (count p.plan h) sel.field.q real sim ∧
+      Close (count p.plan h) sel.field.q sim real := by
+  obtain ⟨short,forward,_⟩ := LateMask.selected selector sel (unpack s p.plan h)
   have near := product forward (MaskSampler.vectors sel.field dom)
     (fun m pair => actual script r m pair.1 pair.2)
   have close := permute near (simulated script dom r honest outside)
-  simp only [population,show transmitted sel script r = _ from
-    funext (fun m => funext (transmitted_eq parsed sel script r m))]
-  simp only [withMask,List.map_map,Function.comp_def,reduced s r script.size] at close
+  simp only [population,show transmitted header sel script r = _ from
+    funext (fun m => funext (transmitted_eq header ok sel script r m))]
+  simp only [withMask,List.map_map,Function.comp_def,reduced header s r script.size] at close
   exact ⟨short,close,close.symm⟩
 
+variable {plan : Record.Plan} {c : RetainedRecord.Profile plan}
+  {payload : Encoding.Bytes} {ins words : List Nat}
+
+/-- The full-record specialization still sends the original integer
+    header and all indexed matrix cells to the selector. -/
+theorem input_full (r : Fixed plan) (h : Nat) (bs : List Coin) :
+    let w := PublicMatrix.ofFixed r h
+      (fun j i => bs[start h j+i.val]?.getD 0) (fun i => bs[3*h+i.val]?.getD 0)
+    let f := PublicMatrix.frame w
+    input (Encoding.message r.limbs r.planHash r.nonce []) (.ofFixed r) h bs =
+      f.header ++ List.ofFn f.body := rfl
+
+/-- For a retained record the selector sees the very bytes decoded by
+    the verifier, then X, Y, Z and the odd lane. The virtual matrix's
+    zero padding and omitted slots contribute no bytes to this input. -/
+theorem input_retained
+    (read : RetainedRecord.reconstructWith plan c payload = some (ins,words))
+    {bs : List Coin} (len : bs.length = count plan h) :
+    input header (.ofRead read) h bs =
+      header ++ payload ++ bs.flatMap (fun r => Encoding.little 64 r.val) := by
+  let w := witness header (.ofRead read) h bs
+  change header ++ PublicMatrix.compactBody w = _
+  have order : PublicMatrix.coinList w = bs :=
+    PublicMatrix.coinList_fromCoins header (.ofRead read) h bs len
+  rw [PublicMatrix.compact_eq,order,show w.record.words = words from rfl,
+    (RetainedRecord.priorWith read).2.2.1,List.append_assoc]
+
+/-- Original full-record experiment with its parsed plan and fixed header. -/
+theorem selected_full {source : String} (parsed : TextRecord.decodePlan source = some plan)
+    (sel : NativeProjection.Selection) {s : Schedule (Residue sel.field)}
+    {xs : List (Residue sel.field)} (script : Script (.full plan) h s) (dom : Domain s.n xs)
+    (r : Fixed plan) (honest : Record.check plan r.inputs = true)
+    (outside : ∀ z ∈ xs, z ≠ script.u)
+    {copies : Nat} {worlds : LateMask.Worlds}
+    (selector : LateMask.Joint (count plan h) copies
+      (input (Encoding.message r.limbs r.planHash r.nonce []) (.ofFixed r) h) worlds) :
+    let real := population (Encoding.message r.limbs r.planHash r.nonce []) sel script dom
+      (.ofFixed r) worlds
+    let sim := reference script dom
+    sel.field.q < 2^254 ∧ Close (count plan h) sel.field.q real sim ∧
+      Close (count plan h) sel.field.q sim real :=
+  selected _ (RetainedRecord.valid parsed) sel script dom (.ofFixed r) honest outside selector
+
+/-- Fix the public header, plan and profile independently. Condition on
+    the selector for exactly this retained encoding and these coin draws.
+    The visible observations exclude the frame and authentication evidence. -/
+theorem selected_retained
+    (read : RetainedRecord.reconstructWith plan c payload = some (ins,words))
+    (sel : NativeProjection.Selection) {s : Schedule (Residue sel.field)}
+    {xs : List (Residue sel.field)} (script : Script (.retained plan c) h s)
+    (dom : Domain s.n xs) (honest : Record.check plan ins = true)
+    (outside : ∀ z ∈ xs, z ≠ script.u)
+    {copies : Nat} {worlds : LateMask.Worlds}
+    (selector : LateMask.Joint (count plan h) copies
+      (fun bs => header ++ payload ++ bs.flatMap (fun r => Encoding.little 64 r.val)) worlds) :
+    let real := population header sel script dom (.ofRead read) worlds
+    let sim := reference script dom
+    sel.field.q < 2^254 ∧ Close (count plan h) sel.field.q real sim ∧
+      Close (count plan h) sel.field.q sim real := by
+  apply selected header (RetainedRecord.priorWith read).1 sel script dom (.ofRead read)
+    honest outside (copies := copies)
+  refine ⟨selector.positive,?_⟩
+  intro bs hit
+  rw [input_retained header read (LateMask.draw_length hit)]
+  exact selector.fresh bs hit
+
+#print axioms input_full
+#print axioms input_retained
+#print axioms selected_full
+#print axioms selected_retained
 #print axioms positions
 #print axioms reduced
 #print axioms reserves_uniform

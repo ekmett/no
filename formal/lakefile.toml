@@ -773,6 +773,7 @@ roots = [
   "MerkleBatch",
   "PaddingMask",
   "AdaptiveMask",
+  "OpeningRows",
   "MaskedWire",
   "MaskedMix",
   "MaskedView",

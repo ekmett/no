@@ -12,7 +12,7 @@ abbrev Observation (F : Type) :=
   View F × Reply F × (Extraction.Slot → F) × PublicOpening.Proof F
 
 variable {F : Type} [Lean.Grind.Field F] [DecidableEq F]
-  {p : Record.Plan} {q d : Nat} (s : Schedule F) (r : Fixed p) (e : Air.Encoding F q)
+  {p : Rows} {q d : Nat} (s : Schedule F) (r : Rows.Witness p) (e : Air.Encoding F q)
 
 def first (v : View F) := v.wires.2.headD ⟨0,0,0⟩
 
@@ -22,13 +22,13 @@ def real (xs : List F) (u : F) (weights : List F) (ask : Ask F) (steps : Nat)
     (R : Cells F (d+2)) : Observation F :=
   let v := MaskedView.actual s r e xs u weights ask steps c m
   let reply := MaskedWire.respond s r e.cast c u
-  let proof := PublicOpening.transcript (PublicOpening.data s p e.cast d r.bytes c) R
+  let proof := PublicOpening.transcript (PublicOpening.data s p e.cast d r.block c) R
     (PublicOpening.coefficients s p e.cast d u a b) (x::tail)
   (v,PublicOpening.visible s p e.cast u reply proof)
 
 -- Extend a simulated FRI view using only its first masked reply.
 -- The simulator never recomputes the opening from a second reserve.
-def appendProof (p : Record.Plan) (cast : Nat → F) (u : F) (d : Nat)
+def appendProof (p : Rows) (cast : Nat → F) (u : F) (d : Nat)
     (a b x : F) (tail : List F) (v : View F) (U : Cells F (d+2)) : Observation F :=
   let reply := first v
   let proof := PublicOpening.simulate s p cast d u reply a b x tail U
@@ -88,7 +88,7 @@ theorem condition (layout : PublicOpening.Layout s p d u) (opening : s.points = 
     For each reserve and mask, the conditional lane distribution must
     still be uniform. Its enumeration may be permuted independently. -/
 theorem uniform (layout : PublicOpening.Layout s p d u) (opening : s.points = u::ks)
-    (honest : Record.check p r.inputs = true) (dom : Extraction.Domain s.n xs)
+    (honest : Record.check p.plan r.inputs = true) (dom : Extraction.Domain s.n xs)
     (outside : ∀ z ∈ xs, z ≠ u) (width : weights.length = 16)
     (ask : Ask F) (steps : Nat) (a b x : F) (nz : x ≠ 0)
     (tail : List F) (len : tail.length = d+2)
@@ -120,10 +120,10 @@ open PrimeField
 /-- Specialize both polynomial choices to independent coefficient draws
     in the certified field. Any deterministic encoding or processing of
     the entire observation preserves this equality of counts. -/
-theorem coefficients {P : Modulus} (s : Schedule (Residue P)) (r : Fixed p)
+theorem coefficients {P : Modulus} (s : Schedule (Residue P)) (r : Rows.Witness p)
     {u : Residue P} {ks xs weights : List (Residue P)}
     (layout : PublicOpening.Layout s p d u) (opening : s.points = u::ks)
-    (honest : Record.check p r.inputs = true) (dom : Extraction.Domain s.n xs)
+    (honest : Record.check p.plan r.inputs = true) (dom : Extraction.Domain s.n xs)
     (outside : ∀ z ∈ xs, z ≠ u) (width : weights.length = 16)
     (ask : Ask (Residue P)) (steps : Nat) (a b x : Residue P) (nz : x ≠ 0)
     (tail : List (Residue P)) (len : tail.length = d+2)
@@ -151,7 +151,7 @@ def encodedView (o : Observation F) :=
   (view,reply,claim,packet.coefficients,packet.terminal)
 
 theorem encoded (layout : PublicOpening.Layout s p d u) (opening : s.points = u::ks)
-    (honest : Record.check p r.inputs = true) (dom : Extraction.Domain s.n xs)
+    (honest : Record.check p.plan r.inputs = true) (dom : Extraction.Domain s.n xs)
     (outside : ∀ z ∈ xs, z ≠ u) (width : weights.length = 16)
     (ask : Ask F) (steps : Nat) (a b x : F) (nz : x ≠ 0)
     (tail : List F) (len : tail.length = d+2)

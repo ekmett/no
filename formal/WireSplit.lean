@@ -136,8 +136,9 @@ def masked (cast : Nat → F) (p : Record.Plan) (known : Known)
 theorem restored (e : Air.Encoding F q) (bound : Agrees r known)
     {read : Nat → F} (agree : Reads e.cast r known read) (coins : s.Coins) (u : F) :
     restore s e.cast p known u (masked s e.cast p known read coins u) =
-      MaskedWire.respond s r e.cast coins u := by
-  simp only [restore,masked,MaskedWire.respond,remaining_eq s e agree,request]
+      MaskedWire.respond s (Rows.Witness.ofFixed r) e.cast coins u := by
+  simp only [restore,masked,MaskedWire.respond,Rows.direct_full,direct,Reply.get,
+    remaining_eq s e agree,request]
   have eq (j) := splitKnown e r bound (query e.cast p s.n s.active u j)
   rw [eq .x,eq .y,eq .z]
   simp only [parts,Lean.Grind.Semiring.add_assoc]
@@ -148,7 +149,7 @@ theorem restored (e : Air.Encoding F q) (bound : Agrees r known)
 theorem reply_iff (e : Air.Encoding F q) (bound : Agrees r known)
     {read : Nat → F} (agree : Reads e.cast r known read) (coins : s.Coins) (u : F)
     (reply : Reply F) :
-    restore s e.cast p known u reply = MaskedWire.respond s r e.cast coins u ↔
+    restore s e.cast p known u reply = MaskedWire.respond s (Rows.Witness.ofFixed r) e.cast coins u ↔
       reply = masked s e.cast p known read coins u := by
   rw [← restored s e bound agree]
   generalize masked s e.cast p known read coins u = other
@@ -161,11 +162,14 @@ theorem check (e : Air.Encoding F q) (bound : Agrees r known)
     (auth : PublicCheck.Authenticator F K A) (key : K) (h : Nat) (claim : Extraction.Slot → F)
     (packet : PublicCheck.Packet F A) (path : List F) :
     let restoredReply := restore s e.cast p known u (masked s e.cast p known read coins u)
-    let ordinary := MaskedWire.respond s r e.cast coins u
-    PublicCheck.verify s auth key p e.cast (PublicMatrix.depth p h) u claim restoredReply packet path =
-      PublicCheck.verify s auth key p e.cast (PublicMatrix.depth p h) u claim ordinary packet path ∧
-    MatrixCheck.verify s auth key p h e.cast u claim restoredReply packet path =
-      MatrixCheck.verify s auth key p h e.cast u claim ordinary packet path := by
+    let ordinary := MaskedWire.respond s (Rows.Witness.ofFixed r) e.cast coins u
+    let rowPlan := Rows.full p
+    PublicCheck.verify s auth key rowPlan e.cast (PublicMatrix.depth p h) u claim
+        restoredReply packet path =
+      PublicCheck.verify s auth key rowPlan e.cast (PublicMatrix.depth p h) u claim
+        ordinary packet path ∧
+    MatrixCheck.verify s auth key rowPlan h e.cast u claim restoredReply packet path =
+      MatrixCheck.verify s auth key rowPlan h e.cast u claim ordinary packet path := by
   rw [restored s e bound agree]
   exact ⟨rfl,rfl⟩
 

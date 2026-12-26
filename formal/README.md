@@ -7089,18 +7089,33 @@ fixed before the first round. An opening protocol must reveal only
 the combined evaluation. The simulator excludes commitments and
 opening proofs. The public total must already be safe to disclose.
 
-[PublicMatrix.lean](PublicMatrix.lean) reduces the joint terminal
-authentication to one evaluation of a larger byte matrix fixed before
-field selection. The public plan and reserve count determine the least
-power of two `K = 2^d` covering all original slots and the reserve.
-A frame retains the original opening header, including the plan digest
-and nonce, plus `512 K` bytes. The even slots hold four blocks of length
-`K` in declaration, X, Y and Z order. Each declaration uses its original
-little-endian bytes extended with zeros to 64 bytes. Reserve coins are
-512-bit unsigned integers in row order. Unused even slots are zero.
-Every odd slot has its own 512-bit coin, including opposite padding.
-Thus the witness has `3h + 4K` coin positions for reserve count `h`.
-`unique` proves that equal frames determine the same record and coins.
+[OpeningRows.lean](OpeningRows.lean) supplies one public descriptor
+for the masked trace and opening. `Rows.full` uses all eligible affine
+definitions and stores every word. `Rows.retained` uses the specified
+profile for both the ordered residual gates and the transposed queries.
+`direct_full` and `direct_retained` identify the three word sums with
+the respective byte requests. This needs no truth assumption on residual
+equations. `Witness.active` separately derives trace validity for honest
+records.
+
+[PublicMatrix.lean](PublicMatrix.lean) reduces terminal authentication
+to one evaluation of a byte matrix fixed before field selection.
+The plan and reserve count `h` determine the least power of two
+`K = 2^d` covering both the slot count and `h`. The matrix has `512 K`
+bytes. Even slots hold four blocks of length `K` in declaration, X, Y
+and Z order. A declaration uses its assigned bytes extended with zeros
+to 64 bytes. Unused positions are zero. Every odd slot holds a 512-bit
+coin, including opposite padding. `unique` proves that equal frames
+determine the same witness.
+
+The full message keeps the original header and rectangular body.
+For a retained profile `compactBody` stores only the retained bytes
+followed by `3h + 4K` little-endian 64-byte coins in X, Y, Z and odd
+lane order. `decodeCompact` takes the header separately. For a valid
+plan, `exact_length` and `compact_iff` prove that every body of the
+prescribed length decodes and re-encodes exactly.
+The derived matrix scatters retained variables to original indices,
+leaving literals, omitted destinations and zero-width slots empty.
 
 The header stays outside the multilinear evaluation. Six fixed low
 coordinates evaluate the bytes within each slot. The next coordinate
@@ -7110,12 +7125,10 @@ the scaled matrix evaluation with the combined terminal. `complete` and
 `sound` transfer the honest result and wrong-reply bound with this one
 opening, under the same public layout and challenge assumptions.
 
-This prospective interface requires prior fixation of a correctly
-framed input, authentication of the indexed matrix and a `WireOpening.Fixed`
-witness for the plan. Literal, range, comparison and omitted-equation
-obligations remain external. The theorem supplies no commitment scheme,
-hidden range check, coin distribution or privacy guarantee. The running
-verifier still receives the integer opening.
+The key must bind the public plan, profile, reserve count, header
+and private message before selection. The authenticator must bind
+the matrix derived from that same message. These are assumptions.
+The running verifier still receives the integer opening.
 
 [PublicOpening.lean](PublicOpening.lean) combines the masked tape
 replies with one interleaved sumcheck in the selected field. The public
@@ -7136,9 +7149,10 @@ fresh draws, `sound` bounds acceptance of a wrong triple by
 `(1 + 2(d+3)) / q`, including both block bits and the lane bit. It
 allows refusal at zero without conditioning on success.
 
-The terminal authentication is a substantial open requirement. It must
-bind the original integer message fixed before field selection together
-with the reserve and random lane fixed later in that field. The opening
+Terminal authentication must bind the integer blocks fixed before
+field selection together with the reserve and lane. The general theorem
+allows fixing those cells later in the selected field. The matrix
+specialization fixes their bytes before selection. The opening
 must disclose only the combined evaluation. `joint` simulates the
 masked triple, five claims, round functions and terminal value for a
 scheduled point under fixed public challenges, a nonzero lane challenge
@@ -7175,13 +7189,11 @@ coins. `complete` accepts an honest packet with an authentic token.
 `sound` gives the same wrong-reply bound under the conditional draw
 and message-order premises.
 
-The verifier must separately establish that the key binds the public
-plan, reserve count, header and indexed matrix of a valid frame fixed
-before field selection. The `WireOpening.Fixed` premise includes
-matching constants, bounded words, exact comparisons and exact omitted
-definitions. The authenticator must bind every value it accepts at
-the requested coordinates to the evaluation of that matrix. This
-evaluation alone proves none of the frame or range obligations.
+`matched` identifies the five claims with the selected partition's
+public offsets and masked replies. Reconstruction enforces bounds and
+omitted equations. Checking the terminal alone leaves residual equations
+unverified. On a comparison-compiled plan these include the constraints
+on the comparison scratch.
 
 [RetainedOpening.lean](RetainedOpening.lean) pulls the five residual
 columns back to a payload of retained variables in declaration order.
@@ -7720,7 +7732,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.PaddingMask.Schedule.observe_lift and constraints](PaddingMask.lean) | Interpolating a correction that vanishes on active and alignment rows gives a right inverse at fixed outside points. Reserved rows keep both selectors zero. | [Padding diagnostic](../proof/src/field/padding.rs) |
 | [No.PaddingMask.Schedule.simulator, uniform and growth](PaddingMask.lean) | With enough reserved rows, translating independent mask choices preserves the ordered five-column observations. A full domain must grow for a nonempty observation list. | [Observation model](../RESEARCH.md#6-state-a-separate-hiding-theorem) |
 | [No.PaddingMask.Schedule.coupled, inverse and adaptive_uniform](AdaptiveMask.lean) | An observer may choose later points from earlier replies. Equal transcript counts hold when the distinct points on each branch fit in the reserve. | [Adaptive observations](../RESEARCH.md#6-state-a-separate-hiding-theorem) |
-| [No.MaskedWire.bridge and uniform](MaskedWire.lean) | The three masked byte replies give the five masked residual columns. A bounded adaptive observer sees the same joint counts with the public simulator. | [Tape queries](WireOpening.lean) and [adaptive simulation](AdaptiveMask.lean) |
+| [No.Rows.direct_full, direct_retained and replies](OpeningRows.lean) | The public partition determines both the trace and the three word sums for full and retained records. | [Retained byte requests](RetainedOpening.lean) |
+| [No.MaskedWire.bridge and uniform](MaskedWire.lean) | The three masked byte replies give the five masked residual columns. A bounded adaptive observer sees the same joint counts with the public simulator. | [Tape queries](OpeningRows.lean) and [adaptive simulation](AdaptiveMask.lean) |
 | [No.MaskedMix.honest, extracted, constraints and exceptional](MaskedMix.lean) | Using a fixed mask as the base and weighting the quotient first preserves the degree bound and trace extraction. The ideal weight budget covers sixteen draws. | Prospective [batching](Batch.lean) and [sampled path checks](Combined.lean) |
 | [No.MaskedView.uniform and paired](MaskedView.lean) | Joint simulation of the full mixed vector, adaptive rows, masked tape replies and requested mask values at fixed public challenges. | Prospective [masked batch](MaskedMix.lean) |
 | [No.MaskSampler.exact_space, certified and uniform](MaskSampler.lean) | Sampling 2n independent field coefficients gives every allowed mask vector exactly once across all coefficient strings. The in-place FFT agrees with direct evaluation. | [Joint simulation](MaskedView.lean) |
@@ -7974,9 +7987,9 @@ values at every sampled pair, and checks tying those openings to the
 same FRI vector.
 
 [MaskedWire.lean](MaskedWire.lean) applies this observation model to
-the three [reverse tape requests](WireOpening.lean). For a valid schedule
+the three [reverse tape requests](OpeningRows.lean). For a valid schedule
 with the plan's ordered selector pairs, `bridge` constructs the active
-rows from one `WireOpening.Fixed` record. Each reply adds the interpolated
+rows from one `Rows.Witness`. Each reply adds the interpolated
 reserve contribution to the byte sum before release. The verifier adds
 the public affine biases and supplies the two selector values. At every
 outside point the five results equal the masked column evaluations.
@@ -8035,6 +8048,9 @@ order. The remaining coins fill every odd slot. `ideal_order` proves
 that this indexing gives the independent uniform reserve and lane
 functions after ideal sampling. `transmitted_eq` identifies the combined
 terminal scalar with the scaled evaluation of the prior byte matrix.
+`selected_full` specializes the result to the full frame. For a retained
+profile, `input_retained` and `selected_retained` use the header, retained
+bytes and coin string directly, with no padding in the selector input.
 
 Under the single-input selector law, every event on a nonempty branch
 differs from its simulated probability by at most `K*q/2^512`. The

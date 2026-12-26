@@ -164,11 +164,11 @@ theorem certified {a b w k : Nat} (pass : PrimeCheck.test a b = some w)
 
 -- Only the original reserve coins still need an enumeration. Real M
 -- and simulated V each use 2n independent uniform field coefficients.
-theorem uniform {plan : Record.Plan} (s : PaddingMask.Schedule (Residue p))
-    (r : WireOpening.Fixed plan) {u : Residue p} {weights ks : List (Residue p)}
+theorem uniform {plan : Rows} (s : PaddingMask.Schedule (Residue p))
+    (r : Rows.Witness plan) {u : Residue p} {weights ks : List (Residue p)}
     (valid : s.Valid) (opening : s.points = u::ks)
     (layout : s.active.map s.selectors = MaskedWire.selectors plan)
-    (honest : Record.check plan r.inputs = true) (dom : Domain s.n ys)
+    (honest : Record.check plan.plan r.inputs = true) (dom : Domain s.n ys)
     (outside : ∀ x ∈ ys, x ≠ u) (width : weights.length = 16)
     (ask : Ask (Residue p)) (steps : Nat)
     (coins : List s.Coins) (once : coins.Nodup) (full : ∀ c, c ∈ coins) :

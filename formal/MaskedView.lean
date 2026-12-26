@@ -8,7 +8,7 @@ import MaskedWire
 namespace No.MaskedView
 open PaddingMask Extraction WireOpening
 variable {F : Type} [Lean.Grind.Field F] [DecidableEq F]
-  {p : Record.Plan} {q n : Nat} {xs : List F}
+  {p : Rows} {q n : Nat} {xs : List F}
 
 -- The same finite polynomial evaluation space for M and V. Zeros
 -- away from xs remove any choice of representation off the domain.
@@ -72,29 +72,14 @@ theorem local_eq (n : Nat) (u : F) (weights : List F) (t : F → Air.Row F) (x :
   rw [eval,eval]
   rfl
 
-variable (s : Schedule F) (r : Fixed p) (e : Air.Encoding F q) {u : F} {weights : List F}
+variable (s : Schedule F) (r : Rows.Witness p) (e : Air.Encoding F q) {u : F} {weights : List F}
 
 def read (c : s.Coins) (x : F) := MaskedWire.row s e.cast p x (MaskedWire.respond s r e.cast c x)
 
--- Derive validity of the randomized trace from the exact record. The
--- inactive reserves leave every constraint zero for every coin choice.
-omit [DecidableEq F] in
-private theorem active (honest : Record.check p r.inputs = true) :
-    Air.Valid ((Residual.active (Boundary.residuals p)).map
-      (Wiring.gather (e.cast ∘ Record.values r.words))) := by
-  obtain ⟨ys,b,range,accept⟩ := Record.check_iff.mp honest
-  have eq := Option.some.inj (r.ready.symm.trans (Record.prepare_iff.mpr ⟨b,range⟩))
-  subst ys
-  let w := Record.values r.words
-  let f := fun i => w i % q
-  have link : Bridge.Linked p.gates w f q := fun _ _ _ _ => rfl
-  have ok := ((Residual.table_iff e r.omitted link 0).mp (Bridge.complete accept link)).2
-  have same : e.cast ∘ f = e.cast ∘ w := funext fun i => (e.eq _ _).mpr (Nat.mod_mod _ _)
-  rw [same] at ok
-  exact fun x h => ok x (List.mem_append_left _ h)
-
+-- The row layout supplies exact active rows from the same checked
+-- assignment. Inactive reserves preserve validity for every coin choice.
 theorem low (valid : s.Valid) (plan : s.active.map s.selectors = MaskedWire.selectors p)
-    (honest : Record.check p r.inputs = true) (dom : Domain s.n xs)
+    (honest : Record.check p.plan r.inputs = true) (dom : Domain s.n xs)
     (away : u^s.n ≠ 1) (outside : ∀ x ∈ xs, x ≠ u) (width : weights.length = 16)
     (c : s.Coins) :
     Composition.Fits xs (2*s.n-1)
@@ -110,7 +95,7 @@ theorem low (valid : s.Valid) (plan : s.active.map s.selectors = MaskedWire.sele
     apply (s.constraints valid data c).mpr
     intro x hx
     rw [← s.real_row valid data c hx]
-    have ok := active r e honest
+    have ok := r.active e honest
     rw [← order] at ok
     exact ok _ (List.mem_map_of_mem hx)
   have deg : Air.TraceDegree t s.n :=
@@ -149,7 +134,7 @@ def release (xs : List F) (u : F) (weights : List F) (v : F → F) (wires : Wire
   ⟨v,wires,samples.map fun (x,b) =>
     (x,v x - localValue wires.1.1.n u weights opened x b)⟩
 
-def simulate (p : Record.Plan) (xs : List F) (u : F) (weights : List F)
+def simulate (p : Rows) (xs : List F) (u : F) (weights : List F)
     (ask : Ask F) (steps : Nat) (v : Space s.n xs) (c : s.Coins) : View F :=
   release xs u weights v.val (MaskedWire.joint s e.cast p (s.adaptiveSim (ask v.val) steps c))
 
@@ -225,7 +210,7 @@ theorem swap {A B C : Type} (as : List A) (bs : List B) (f : A → B → C) :
     observing V. In the simulated experiment, sample V directly. -/
 theorem uniform {ks : List F} (valid : s.Valid) (opening : s.points = u::ks)
     (plan : s.active.map s.selectors = MaskedWire.selectors p)
-    (honest : Record.check p r.inputs = true) (dom : Domain s.n xs)
+    (honest : Record.check p.plan r.inputs = true) (dom : Domain s.n xs)
     (outside : ∀ x ∈ xs, x ≠ u) (width : weights.length = 16)
     (ask : Ask F) (steps : Nat)
     (coins : List s.Coins) (once : coins.Nodup) (full : ∀ c, c ∈ coins)
@@ -284,7 +269,7 @@ def pairedView (xs : List F) (u : F) (weights : List F) (g shift : F)
 theorem paired {k : Nat} {g shift : F} {draws : List Nat}
     (valid : s.Valid) (opening : s.points = u :: samples g shift k draws)
     (plan : s.active.map s.selectors = MaskedWire.selectors p)
-    (honest : Record.check p r.inputs = true) (dom : Domain s.n xs)
+    (honest : Record.check p.plan r.inputs = true) (dom : Domain s.n xs)
     (coset : xs = Coset.points (2^(k+1)) g shift) (cert : g^(2^k : Nat) = -1)
     (outside : ∀ x ∈ xs, x ≠ u) (width : weights.length = 16)
     (coins : List s.Coins) (once : coins.Nodup) (full : ∀ c, c ∈ coins)

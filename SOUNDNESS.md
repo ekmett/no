@@ -1033,6 +1033,22 @@ before selection, authenticate the openings against that same record,
 and enforce the remaining equations. The decoder proves none of those
 steps and defines no released proof format.
 
+[OpeningRows](formal/OpeningRows.lean) uses the same public affine
+partition for residual rows, selector order and the three masked requests.
+The [compact body](formal/PublicMatrix.lean) appends `3h + 4L` independent
+64-byte coins to the retained bytes in the honest experiment, with `h`
+reserve rows and `L` the least power of two covering the declaration
+count and `h`. Every correctly sized body for a valid plan determines
+a bounded record and coin values. Public zero padding places the retained
+bytes back at their original declaration indices in the matrix.
+
+[MatrixCheck](formal/MatrixCheck.lean) checks one combined terminal
+in the selected field. Its bound assumes a key binding the plan, profile,
+header, reserve count and private body before selection, and one
+authenticator for the resulting matrix. The unmasked frequency premise
+in [RetainedSound](formal/RetainedSound.lean) does not follow from a
+masked opening. No commitment or hiding implementation is supplied.
+
 For the prospective [sixteen-weight composition](formal/MaskedMix.lean),
 [MaskedView.uniform](formal/MaskedView.lean) simulates the mixed vector,
 ordered rows, masked tape replies and opened mask values together.
@@ -1048,9 +1064,8 @@ and the proof of the terminal evaluation. These results give no privacy
 guarantee for the current verifier.
 
 [FrameView.selected](formal/FrameView.lean) considers one honest
-[byte matrix](formal/PublicMatrix.lean) fixed before selection. For
-`h` reserve rows and block length `L`, it uses `K = 3h + 4L` independent
-512-bit coins. Under [LateMask.Joint](formal/LateMask.lean), fix a
+[byte matrix](formal/PublicMatrix.lean) fixed before selection.
+Put `K = 3h + 4L`. Under [LateMask.Joint](formal/LateMask.lean), fix a
 selector outcome of positive probability, including its counter and
 witness. Draw the polynomial mask independently in that field. With
 the public challenges fixed as above, every event in the encoded joint

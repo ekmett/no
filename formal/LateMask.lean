@@ -410,7 +410,7 @@ private theorem replay (input : Bytes) (xs : List NativeWorld.Block)
     rw [List.getElem?_eq_getElem (by omega : i < ds.length)]
     rfl
 
-private theorem draw_length {xs : List C} {n : Nat} {ys : List C} (hit : ys ∈ draws xs n) :
+theorem draw_length {xs : List C} {n : Nat} {ys : List C} (hit : ys ∈ draws xs n) :
     ys.length = n := by
   induction n generalizing ys with
   | zero => simp [draws] at hit; rw [hit]; rfl

@@ -5,7 +5,7 @@ import PublicOpening
    never supplied by the prover. No such primitive is installed here. -/
 namespace No.PublicCheck
 open WireSumcheck WireOpening PublicOpening InterleavedView PaddingMask
-variable {F K A Ω : Type} [Lean.Grind.Field F] {p : Record.Plan} {d q : Nat}
+variable {F K A Ω : Type} [Lean.Grind.Field F] {p : Rows} {d q : Nat}
 
 -- g(0) = a and g(0) + g(1) = target determine the linear coefficient
 -- once the quadratic coefficient c is known.
@@ -89,16 +89,16 @@ theorem encode_ok (odd : (2:F) ≠ 0) {target y : F} {w : Vector F}
 
 variable [DecidableEq F] (s : Schedule F)
 
--- Check the public root certificate and schedule on the supplied
--- lists, including reserve capacity and ordered selector pairs.
-def layout (p : Record.Plan) (d : Nat) (u : F) : Bool :=
+-- Both profiles use the original declaration addresses. Only the
+-- public row schedule determines the selector order and affine bias.
+def layout (p : Rows) (d : Nat) (u : F) : Bool :=
   decide (s.roots.length = s.n ∧ s.roots.Nodup ∧
     (∀ x ∈ s.roots, x^s.n = 1) ∧ (No.Opening.count s.n : F) ≠ 0 ∧
     (∀ x ∈ s.points, x^s.n ≠ 1) ∧ s.points.eraseDups.length ≤ s.reserve.length ∧
     s.active.map s.selectors = MaskedWire.selectors p ∧ u ∈ s.points ∧
-    p.slots.length ≤ blockLength d ∧ s.reserve.length ≤ blockLength d)
+    p.plan.slots.length ≤ blockLength d ∧ s.reserve.length ≤ blockLength d)
 
-theorem layout_iff (p : Record.Plan) (d : Nat) (u : F) :
+theorem layout_iff (p : Rows) (d : Nat) (u : F) :
     layout s p d u = true ↔ Layout s p d u := by
   rw [layout,decide_eq_true_eq]
   constructor
@@ -109,12 +109,12 @@ theorem layout_iff (p : Record.Plan) (d : Nat) (u : F) :
 
 abbrev Authenticator (F K A : Type) := K → List F → F → A → Bool
 
-def verify (auth : Authenticator F K A) (key : K) (p : Record.Plan) (cast : Nat → F)
+def verify (auth : Authenticator F K A) (key : K) (p : Rows) (cast : Nat → F)
     (d : Nat) (u : F) (claim : Extraction.Slot → F) (reply : Reply F)
     (packet : Packet F A) : List F → Bool
   | a::b::x::xs =>
     decide (x ≠ 0 ∧ xs.length = d+2) && layout s p d u &&
-    Extraction.slots.all (fun j => decide (claim j = claims cast p s.n s.active u reply j)) &&
+    Extraction.slots.all (fun j => decide (claim j = Rows.claims cast p s.n s.active u reply j)) &&
     packet.opening.any (auth key (x::xs) packet.terminal) &&
     decide (replay (combine a b reply) packet.coefficients (x::xs) =
       some (evaluate (publicWeights (coefficients s p cast d u a b)) (x::xs) * packet.terminal))
@@ -251,14 +251,14 @@ def authenticated : WireSumcheck.Opening F :=
 
 -- The evidence may depend on the completed challenge path. Choose it
 -- only after the honest sumcheck has fixed its terminal value.
-theorem honest (lay : Layout s p d u) (r : Fixed p) (e : Air.Encoding F q)
+theorem honest (lay : Layout s p d u) (r : Rows.Witness p) (e : Air.Encoding F q)
     (odd : (2:F) ≠ 0) (coins : s.Coins) (R : Cells F (d+2))
     (opens : ∀ zs, zs.length = d+3 → authenticated auth key zs
-      (evaluate (lanes (cells (data s p e.cast d r.bytes coins)) (cells R)) zs))
+      (evaluate (lanes (cells (data s p e.cast d r.block coins)) (cells R)) zs))
     (a b x : F) (nz : x ≠ 0) (xs : List F) (len : xs.length = d+2) :
     let reply := MaskedWire.respond s r e.cast coins u
-    let claim := claims e.cast p s.n s.active u reply
-    let proof := transcript (data s p e.cast d r.bytes coins) R
+    let claim := Rows.claims e.cast p s.n s.active u reply
+    let proof := transcript (data s p e.cast d r.block coins) R
       (coefficients s p e.cast d u a b) (x::xs)
     ∃ token, verify s auth key p e.cast d u claim reply (encode proof (some token)) (a::b::x::xs) = true := by
   have ok := PublicOpening.complete s lay r e coins R opens a b x nz xs len
@@ -282,7 +282,7 @@ private theorem promote {issue : Issue F} (sentOk : issued issue packet path)
   | some t => exact ⟨t,by simpa [opening,h] using validated⟩
 
 theorem sound (lay : Layout s p d u)
-    (prior : Encoding.Bytes → Prop) (r : Fixed p) (fixed : prior r.bytes)
+    (prior : (Nat → Encoding.Bytes) → Prop) (r : Rows.Witness p) (fixed : prior r.block)
     (e : Air.Encoding F q) (pos : 0 < q)
     (held : s.Coins → Cells F (d+2) → Prop) (coins : s.Coins) (R : Cells F (d+2))
     (later : held coins R)
