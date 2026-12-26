@@ -7791,6 +7791,16 @@ coset points, extended by zero elsewhere, enumerate every allowed mask
 exactly once. These populations are symbolic. The verifier never
 materializes them.
 
+[ProtectedTape.uniform](ProtectedTape.lean) connects these populations
+to the order of the [early prover's field draws](../proof/src/field/gold/agreement.rs).
+For a body of `b` bytes, the three row-major regions consume
+`8(n − b)`, `3(n − 231)` and `24(n − max(b, 231))` base-field elements.
+The last `6n` elements form adjacent triples for the cubic coefficients.
+The [index map](ProtectedIndices.lean) covers every free cell exactly
+once. Decoding the resulting tape gives a permutation of the joint
+coin and mask population. Extra elements after this prefix do not
+affect the result. This statement starts with uniform field elements.
+
 [AdaptiveScaled.lean](AdaptiveScaled.lean) allows the 25 late weights to
 depend on the outside openings `X(u), R(u)`. A query rule may then use
 these openings and the entire mixed vector `V`. For each reserve tape,
@@ -7889,6 +7899,35 @@ labels, salts, free cells and masks are independent draws in the ideal
 model. The public suite, parent oracle and background replies are fixed.
 The result does not assert equality in law with the native RNG or
 privacy of a concrete hash implementation.
+
+[ProtectedPrivacy.jointWith](ProtectedPrivacy.lean) lets the observer
+choose up to `n` protected-leaf queries after receiving the frame or
+failure. Each query may depend on all previous replies. Equal serialized
+outputs give the same query program. The event bound becomes
+`3·2^254/2^512 + n/2^256`. Field and outside-point failures use the
+same background oracle in both populations. A failed renderer inside
+an established branch uses that branch's ideal experiment.
+
+[ProtectedPrivacy.jointInterrupted](ProtectedAbort.lean) also allows the
+real oracle to retain the bits tree on field failure, or that tree and
+the two native trees on outside-point failure. No openings are released
+in those cases. At fixed labels the interrupted row population may
+depend on the witness but must be independent of the salt tape. The
+same event bound applies. These results concern queries after the
+release or failure. They do not model direct access to the prover's
+internal calls, arbitrary interruptions during a script or repeated runs.
+
+[GoldEnvelope.emits_iff](GoldEmission.lean) characterizes emission
+after the selector and outside-point checks. With the public row
+limits, correct XOF lengths, a nonzero shift, a 32-byte nonce, the
+[degree and claim conditions](GoldAvailable.lean) and five matching
+bounded openings, the writer emits exactly when the
+[weight and fold samplers](GoldRefusals.lean) avoid refusal on that
+branch. Successful emission alone rules out those refusals.
+[Scalar layer bounds](GoldSizes.lean) and [protected opening
+bounds](GoldParts.lean) give [limits](GoldReady.lean) of 2,392,000
+late bytes and 4,923,096 early bytes. The 281 framing bytes bring
+the maximum to 7,315,377 bytes, within the 8 MiB cap.
 
 [GoldView.lean](GoldView.lean) couples the two masked views on one
 fixed late schedule beginning at the outside point. Draw `3h`

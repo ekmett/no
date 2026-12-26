@@ -88,7 +88,7 @@ private def coins : Population p.Draws :=
 
 -- Only the inclusion laws in the script are needed. In particular
 -- the embedded coset has 4n distinct nonzero points.
-private theorem domain : Extraction.Domain (2^depth p.w)
+theorem domain : Extraction.Domain (2^depth p.w)
     ((EarlyRows.points p.base p.w).map p.inclusion.up) := by
   let e := p.inclusion
   have base := EarlyGeometry.domain p.base p.w ((EarlyGeometry.fits p.w).mpr p.room)

@@ -24,7 +24,7 @@ theorem columns (len : t.weights.length = 15) :
     List.map_snd_zip (by rw [len]; exact Nat.le_refl 15)]
   exact ⟨rfl,rfl⟩
 
-private theorem equation (len : t.weights.length = 15) (x : Residue p) :
+theorem equation (len : t.weights.length = 15) (x : Residue p) :
     M x + (compose (t.header.size/4) t.outside t.claimAt t.weights x (a x) +
       (c-1)*quotient (t.header.size/4) a x) = Batch.sum M (terms t a c) x := by
   let n := t.header.size/4
