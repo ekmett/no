@@ -893,6 +893,7 @@ roots = [
   "FrameView",
   "SaltedBatch",
   "AdaptiveBatch",
+  "SaltedOracle",
   "ScalarMerkle",
   "ProtectedBatch",
   "ProtectedWire",
