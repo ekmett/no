@@ -667,6 +667,7 @@ roots = [
   "NativeFile",
   "NativeJoint",
   "NativeNormalize",
+  "NativeRaw",
   "NativeRelation",
   "NativeReplay",
   "Limbs",
