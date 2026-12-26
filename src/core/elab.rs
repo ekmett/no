@@ -411,6 +411,63 @@ impl Matcher<'_> {
     }
 }
 
+// A checked operand resumes the exact application that asked for it.
+// No LF data or mutable elaborator state is copied across the descent.
+struct Application {
+    head: Id,
+    args: Vec<(Id, bool)>,
+    f: Id,
+    pos: usize,
+    local: bool,
+    expected: Option<Id>,
+    want: Option<Id>,
+}
+
+struct Operand {
+    grade: Qty,
+    domain: Id,
+    body: Id,
+}
+
+// Infer the two arguments before choosing the existing arithmetic
+// operator. Only arguments that need a domain wait for that choice.
+struct Arithmetic {
+    head: Id,
+    signed: Id,
+    args: [Id; 2],
+    types: [Option<Id>; 2],
+    next: usize,
+    expected: Option<Id>,
+    want: Option<Id>,
+}
+
+enum Resume<'a> {
+    Annotation(local_defs::Definitions<'a>, &'a LocalDef),
+    Value(local_defs::Definitions<'a>, Id, Option<Id>),
+    Apply(Application, Operand),
+    Infer(Arithmetic),
+    Head(Application),
+    Project(bool),
+    Left {
+        right: Id,
+        right_ty: Option<Id>,
+        expected: Option<Id>,
+        want: Option<Id>,
+    },
+    Right {
+        left: Id,
+        left_ty: Id,
+        expected: Option<Id>,
+        want: Option<Id>,
+    },
+}
+
+enum Step {
+    Spine(Id, Option<Id>, Option<Id>, Vec<(Id, bool)>),
+    Enter(Id, Option<Id>),
+    Done((Id, Id)),
+}
+
 struct Elab<'a> {
     dictionaries: Dictionaries,
     expansion: Option<Box<Expansion<'a>>>,
@@ -643,7 +700,7 @@ pub fn inspect(
     Ok(g)
 }
 
-impl Elab<'_> {
+impl<'a> Elab<'a> {
     // A fresh inference hole is always a Symbol. A caller supplying
     // marker IDs for substitution can also name other syntax.
     fn marker(&mut self, id: Id, hole: Hole) {
@@ -1381,6 +1438,105 @@ impl Elab<'_> {
         }
     }
     fn term(&mut self, t: Id, expected: Option<Id>) -> Result<(Id, Id), String> {
+        let mut pending = Vec::new();
+        self.drive(Step::Enter(t, expected), &mut pending)
+            .map_err(|mut error| {
+                // Preserve the original diagnostic nesting. An annotation
+                // failure belongs to the surrounding RHS, not the new one.
+                for frame in pending.into_iter().rev() {
+                    if let Resume::Value(_, key, _) = frame {
+                        error = format!("local definition {}: {error}", self.k.render(key, 1));
+                    }
+                }
+                error
+            })
+    }
+
+    fn drive(&mut self, mut step: Step, pending: &mut Vec<Resume<'a>>) -> Result<(Id, Id), String> {
+        loop {
+            step = match step {
+                Step::Enter(x, goal) => self.enter_term(x, goal, pending)?,
+                Step::Spine(head, expected, want, args) => {
+                    self.spine(head, expected, want, args, pending)?
+                }
+                Step::Done(value) => {
+                    let Some(frame) = pending.pop() else {
+                        return Ok(value);
+                    };
+                    self.resume(frame, value, pending)?
+                }
+            };
+        }
+    }
+
+    fn resume(
+        &mut self,
+        frame: Resume<'a>,
+        value: (Id, Id),
+        pending: &mut Vec<Resume<'a>>,
+    ) -> Result<Step, String> {
+        Ok(match frame {
+            Resume::Annotation(defs, def) => {
+                pending.push(Resume::Value(defs, def.key, Some(value.0)));
+                Step::Enter(def.value, Some(value.0))
+            }
+            Resume::Value(defs, key, annotation) => {
+                self.install_local(key, annotation, value)?;
+                self.next_local(defs, pending)
+            }
+            Resume::Head(mut call) => {
+                call.f = value.0;
+                self.advance(call, value.1, pending)?
+            }
+            Resume::Project(l) => {
+                let w = self.normal(value.1, self.locals.len())?;
+                let With(left, right) = self.k.node(w) else {
+                    return Err("projection expects an additive pair".to_string());
+                };
+                Step::Done((self.k.push(Proj(l, value.0)), if l { left } else { right }))
+            }
+            Resume::Left {
+                right,
+                right_ty,
+                expected,
+                want,
+            } => {
+                pending.push(Resume::Right {
+                    left: value.0,
+                    left_ty: value.1,
+                    expected,
+                    want,
+                });
+                Step::Enter(right, right_ty)
+            }
+            Resume::Right {
+                left,
+                left_ty,
+                expected,
+                want,
+            } => {
+                let term = self.k.push(Pair(left, value.0));
+                let ty = self.k.push(With(left_ty, value.1));
+                Step::Done(self.finish(term, ty, expected, want)?)
+            }
+            Resume::Apply(mut call, arg) => {
+                let ty = self.attach(&mut call, arg, value.0)?;
+                self.advance(call, ty, pending)?
+            }
+            Resume::Infer(mut op) => {
+                op.args[op.next - 1] = value.0;
+                op.types[op.next - 1] = Some(value.1);
+                self.numeric(op, pending)?
+            }
+        })
+    }
+
+    fn enter_term(
+        &mut self,
+        t: Id,
+        expected: Option<Id>,
+        pending: &mut Vec<Resume<'a>>,
+    ) -> Result<Step, String> {
         self.k.tick()?;
         let d = self.locals.len();
         let want = match expected {
@@ -1407,23 +1563,25 @@ impl Elab<'_> {
                 grades,
                 domains: self.locals.clone(),
             });
-            return Ok((t, ty));
+            return Ok(Step::Done((t, ty)));
         }
         if matches!(self.k.node(t), Symbol(_)) {
             if let Some(group) = self.expansion.as_ref().and_then(|e| e.group(t)) {
-                self.elaborate_defs(group)?;
-                return self.term(group.body, expected);
+                return self.start_locals(group, Step::Enter(group.body, expected), pending);
             }
             if let Some(&(_, replacement)) = self.slots.iter().find(|&&(id, _)| id == t) {
                 return match replacement {
-                    Some(value) => self.term(value, expected),
-                    None => Ok((t, want.ok_or("hole needs an expected type".to_string())?)),
+                    Some(value) => Ok(Step::Enter(value, expected)),
+                    None => Ok(Step::Done((
+                        t,
+                        want.ok_or("hole needs an expected type".to_string())?,
+                    ))),
                 };
             }
         }
         let (v, ty) = match self.k.node(t) {
             Symbol(_) if self.expansion.as_ref().is_some_and(|e| e.contains(t)) => {
-                self.spine(t, want)?
+                return self.spine(t, expected, want, Vec::new(), pending)
             }
             Symbol(_) if self.parameters.contains_key(&t) => (t, self.parameters[&t]),
             Const if t == self.k.one && want.is_some_and(|a| a != TYPE && a != KIND) => {
@@ -1434,8 +1592,12 @@ impl Elab<'_> {
             // expected type drive the same insertion as for a named head.
             // The head itself is inferred below with no expectation, so
             // written arguments and partial projections remain intact.
-            Proj(..) if want.is_some() => self.spine(t, want)?,
-            App(_, _) | Var(_) | Const => self.spine(t, want)?,
+            Proj(..) if want.is_some() => {
+                return self.spine(t, expected, want, Vec::new(), pending)
+            }
+            App(_, _) | Var(_) | Const => {
+                return self.spine(t, expected, want, Vec::new(), pending)
+            }
             Lam(..) | Pi(..) => {
                 let scope = self.scope.len();
                 let outer = self.dictionaries.current;
@@ -1443,16 +1605,20 @@ impl Elab<'_> {
                 self.dictionaries.current = outer;
                 self.locals.truncate(d);
                 self.scope.truncate(scope);
-                return result;
+                return result.map(Step::Done);
             }
             Pair(a, b) => {
                 let (l, r) = match want.map(|x| self.k.node(x)) {
                     Some(With(x, y)) => (Some(x), Some(y)),
                     _ => (None, None),
                 };
-                let (x, s) = self.term(a, l)?;
-                let (y, u) = self.term(b, r)?;
-                (self.k.push(Pair(x, y)), self.k.push(With(s, u)))
+                pending.push(Resume::Left {
+                    right: b,
+                    right_ty: r,
+                    expected,
+                    want,
+                });
+                return Ok(Step::Enter(a, l));
             }
             With(a, b) => {
                 let (x, _) = self.term(a, Some(TYPE))?;
@@ -1514,12 +1680,10 @@ impl Elab<'_> {
                 (self.k.push(Cases(v, f, g)), a)
             }
             Proj(l, x) => {
-                let (v, a) = self.term(x, None)?;
-                let w = self.normal(a, d)?;
-                let With(left, right) = self.k.node(w) else {
-                    return Err("projection expects an additive pair".to_string());
-                };
-                (self.k.push(Proj(l, v)), if l { left } else { right })
+                // A projection with an expectation entered the application
+                // reader above. This step only infers its neutral head.
+                pending.push(Resume::Project(l));
+                return Ok(Step::Enter(x, None));
             }
             Decide => (
                 t,
@@ -1530,7 +1694,7 @@ impl Elab<'_> {
             Integer(_) => (t, INT),
             _ => return Err("invalid LF term".to_string()),
         };
-        self.finish(v, ty, expected, want)
+        self.finish(v, ty, expected, want).map(Step::Done)
     }
 
     fn finish(
@@ -1738,30 +1902,42 @@ impl Elab<'_> {
     // A saturated arithmetic head selects its domain from its inputs.
     // Bare/partial heads keep their declared type. The final LF graph
     // contains a specific operator and every widening is explicit.
-    fn numeric(&mut self, head: Id, signed: Id, x: Id, y: Id) -> Result<(Id, Id), String> {
+    fn numeric(
+        &mut self,
+        mut op: Arithmetic,
+        pending: &mut Vec<Resume<'a>>,
+    ) -> Result<Step, String> {
         let d = self.locals.len();
-        let mut args = [x, y];
-        let mut types = [None, None];
-        for (i, a) in args.iter_mut().enumerate() {
-            if matches!(self.k.node(*a), Cases(..) | Unpack(..))
-                || self.focus == Some(*a)
-                || self.slots.iter().any(|&(id, v)| id == *a && v.is_none())
+        while op.next < 2 {
+            let a = op.args[op.next];
+            op.next += 1;
+            if matches!(self.k.node(a), Cases(..) | Unpack(..))
+                || self.focus == Some(a)
+                || self.slots.iter().any(|&(id, v)| id == a && v.is_none())
             {
                 continue;
             }
             // Infer a generalized head's telescope on its first occurrence,
             // even when the next operand needs that telescope. Its numeric
             // result hole must live at the parameter's own binding depth.
-            let expected = self.parameter_meta(*a).and_then(|m| {
+            let expected = self.parameter_meta(a).and_then(|m| {
                 let h = self.holes[&m];
                 h.solution
                     .is_none()
-                    .then(|| self.fresh_at(head, i + 1, h.depth))
+                    .then(|| self.fresh_at(op.head, op.next, h.depth))
             });
-            let (t, ty) = self.term(*a, expected)?;
-            *a = t;
-            types[i] = Some(ty);
+            pending.push(Resume::Infer(op));
+            return Ok(Step::Enter(a, expected));
         }
+        let Arithmetic {
+            head,
+            signed,
+            args,
+            mut types,
+            expected,
+            want,
+            ..
+        } = op;
         // Either operand may have solved a hole shared with the other.
         // A known integer selects int. Otherwise use the natural domain.
         for ty in types.iter_mut().flatten() {
@@ -1788,27 +1964,43 @@ impl Elab<'_> {
             }
             ty = cod;
         }
-        Ok((f, ty))
+        self.finish(f, ty, expected, want).map(Step::Done)
     }
-    fn spine(&mut self, mut head: Id, want: Option<Id>) -> Result<(Id, Id), String> {
-        let mut args = Vec::new();
-        loop {
-            while let App(f, x) = self.k.node(head) {
-                args.push((x, self.written.contains(&head)));
-                head = f;
-            }
-            // A group in function position does not end the application.
-            // Keep outer braces and operands before inserting implicits
-            // or selecting a numeric operator.
-            let Some(group) = self.expansion.as_ref().and_then(|e| e.group(head)) else {
-                break;
-            };
-            self.elaborate_defs(group)?;
-            head = group.body;
+    fn spine(
+        &mut self,
+        mut head: Id,
+        expected: Option<Id>,
+        want: Option<Id>,
+        mut args: Vec<(Id, bool)>,
+        pending: &mut Vec<Resume<'a>>,
+    ) -> Result<Step, String> {
+        while let App(f, x) = self.k.node(head) {
+            args.push((x, self.written.contains(&head)));
+            head = f;
+        }
+        // A group in function position does not end the application.
+        // Preserve outer operands, including their brace marks.
+        if let Some(group) = self.expansion.as_ref().and_then(|e| e.group(head)) {
+            return self.start_locals(
+                group,
+                Step::Spine(group.body, expected, want, args),
+                pending,
+            );
         }
         if self.k.signed {
             if let (Some(op), [(y, false), (x, false)]) = (self.k.promoted(head), args.as_slice()) {
-                return self.numeric(head, op, *x, *y);
+                return self.numeric(
+                    Arithmetic {
+                        head,
+                        signed: op,
+                        args: [*x, *y],
+                        types: [None, None],
+                        next: 0,
+                        expected,
+                        want,
+                    },
+                    pending,
+                );
             }
         }
         if !args.is_empty() && !self.parameters.is_empty() {
@@ -1819,87 +2011,113 @@ impl Elab<'_> {
                 let ty = want.ok_or_else(|| {
                     format!("cannot infer result type of {}", self.k.render(head, 1))
                 })?;
-                return self.parameter_spine(head, meta, args, ty);
+                let (f, actual) = self.parameter_spine(head, meta, args, ty)?;
+                return self.finish(f, actual, expected, want).map(Step::Done);
             }
         }
         let d = self.locals.len();
-        let mut f = head;
-        let local = self.expansion.as_ref().is_some_and(|e| e.contains(head));
-        let mut ty = match self.k.node(head) {
+        let mut call = Application {
+            head,
+            args,
+            f: head,
+            pos: 0,
+            local: self.expansion.as_ref().is_some_and(|e| e.contains(head)),
+            expected,
+            want,
+        };
+        let ty = match self.k.node(head) {
             Var(i) => self.k.weaken(self.locals[d - 1 - i], i + 1)?,
-            Symbol(_) if local => {
+            Symbol(_) if call.local => {
                 let (value, ty) = self.local_value(head, d)?;
-                f = value;
+                call.f = value;
                 ty
             }
             Const => self.k.constant_type(head),
             _ => {
-                let (g, a) = self.term(head, None)?;
-                f = g;
-                a
+                pending.push(Resume::Head(call));
+                return Ok(Step::Enter(head, None));
             }
         };
-        let mut pos = 0;
+        self.advance(call, ty, pending)
+    }
+
+    fn advance(
+        &mut self,
+        mut call: Application,
+        mut ty: Id,
+        pending: &mut Vec<Resume<'a>>,
+    ) -> Result<Step, String> {
+        let d = self.locals.len();
         loop {
             let mut t = self.normal(ty, d)?;
-            if !args.is_empty() && matches!(self.k.node(t), With(..)) {
-                (f, ty) = self.project(f, ty, None)?;
+            if !call.args.is_empty() && matches!(self.k.node(t), With(..)) {
+                (call.f, ty) = self.project(call.f, ty, None)?;
                 t = self.normal(ty, d)?;
             }
             let Pi(q, dom, cod, vis) = self.k.node(t) else {
-                if !args.is_empty() {
+                if !call.args.is_empty() {
                     return Err("application expects a function".to_string());
                 }
                 break;
             };
             let implicit = vis == Binder::Implicit;
-            if args.is_empty()
+            if call.args.is_empty()
                 && (!implicit
                     || matches!(
-                        want.map(|a| self.k.node(a)),
+                        call.want.map(|a| self.k.node(a)),
                         Some(Pi(_, _, _, Binder::Implicit))
                     ))
             {
                 break;
             }
-            pos += 1;
-            let x = match args.last().copied() {
+            call.pos += 1;
+            let operand = Operand {
+                grade: q,
+                domain: dom,
+                body: cod,
+            };
+            match call.args.last().copied() {
                 Some((_, true)) if !implicit => {
                     return Err("braced argument supplied to an explicit parameter".to_string())
                 }
                 Some((a, written)) if !implicit || written => {
                     self.reject_dictionary(q, dom)?;
-                    args.pop();
-                    self.term(a, Some(dom))?.0
+                    call.args.pop();
+                    pending.push(Resume::Apply(call, operand));
+                    return Ok(Step::Enter(a, Some(dom)));
                 }
                 _ => {
-                    let hole = self.fresh(head, pos);
+                    let hole = self.fresh(call.head, call.pos);
                     self.request_dictionary(hole, q, dom)?;
-                    hole
+                    ty = self.attach(&mut call, operand, hole)?;
                 }
-            };
-            if let (true, Lam(_, body)) = (local, self.k.node(f)) {
-                // Type-family lambdas cannot be ascribed at object type.
-                // Validate the argument even if the body ignores it.
-                self.family_argument(x, dom);
-                f = if matches!(self.k.node(x), Lam(..)) {
-                    // Preserve the origin of this argument so copying
-                    // contracts only applications it puts in head position.
-                    let marker = self.k.symbol("family argument".into());
-                    let open = self.k.subst(body, marker)?;
-                    instantiate_at(self.k, open, &[(marker, x)], d)?
-                } else {
-                    self.k.subst(body, x)?
-                };
-            } else {
-                f = self.k.push(App(f, x));
             }
-            if self.focus.is_some() {
-                self.weights.insert(f, q);
-            }
-            ty = self.k.subst(cod, x)?;
         }
-        Ok((f, ty))
+        self.finish(call.f, ty, call.expected, call.want)
+            .map(Step::Done)
+    }
+
+    fn attach(&mut self, call: &mut Application, arg: Operand, x: Id) -> Result<Id, String> {
+        if let (true, Lam(_, body)) = (call.local, self.k.node(call.f)) {
+            // Type-family lambdas cannot be ascribed at object type.
+            // Validate the argument even if the body ignores it.
+            self.family_argument(x, arg.domain);
+            call.f = if matches!(self.k.node(x), Lam(..)) {
+                // Preserve the origin of this argument so copying
+                // contracts only applications it puts in head position.
+                let marker = self.k.symbol("family argument".into());
+                let open = self.k.subst(body, marker)?;
+                instantiate_at(self.k, open, &[(marker, x)], self.locals.len())?
+            } else {
+                self.k.subst(body, x)?
+            };
+        } else {
+            call.f = self.k.push(App(call.f, x));
+        }
+        if self.focus.is_some() {
+            self.weights.insert(call.f, arg.grade);
+        }
+        self.k.subst(arg.body, x)
     }
 }
 
@@ -2240,6 +2458,104 @@ pub fn match_block(
     } else {
         Err("context mismatch".into())
     }
+}
+
+#[test]
+fn projected_heads_resume_after_both_pair_fields() -> Result<(), String> {
+    let mut k = Kernel::new(300_000);
+    let n = k.push(Num(zero()));
+    let ty = k.arrow(NAT, INT)?;
+    let op = k.declare("op", ty, None)?;
+    let mut raw = n;
+    for i in 0..2048 {
+        let left = i % 2 == 0;
+        let fields = if left { Pair(op, raw) } else { Pair(raw, op) };
+        let pair = k.push(fields);
+        let head = k.push(Proj(left, pair));
+        raw = k.push(App(head, n));
+    }
+    let written = HashSet::new();
+    let mut e = Elab::new(&mut k, &written, &[], None);
+    let (_, ty) = e.term(raw, Some(INT))?;
+    assert_eq!(ty, INT);
+    Ok(())
+}
+
+#[test]
+fn promoted_spine_preserves_widenings() -> Result<(), String> {
+    let mut k = Kernel::new(500_000);
+    k.signed = true;
+    let add = k.lookup("add")?;
+    let signed = k.promoted(add).unwrap();
+    let z = k.push(Num(zero()));
+    let first = k.push(App(add, z));
+    let base = k.push(Integer(zero()));
+    let mut raw = base;
+    for _ in 0..2048 {
+        raw = k.push(App(first, raw));
+    }
+    let mut term = elaborate(&mut k, &HashSet::new(), raw, Some(INT))?;
+    for _ in 0..2048 {
+        let App(f, next) = k.node(term) else { panic!() };
+        let App(op, x) = k.node(f) else { panic!() };
+        assert_eq!(op, signed);
+        assert!(matches!(k.node(x), App(widen, y) if widen == k.of_nat && y == z));
+        term = next;
+    }
+    assert_eq!(term, base);
+    Ok(())
+}
+
+#[test]
+fn nested_operands_keep_order_grades_and_cost() -> Result<(), String> {
+    // The first operand is itself an application. Each suspended call
+    // must resume with its own second field and original application grade.
+    let mut k = Kernel::new(100_000);
+    let next = k.arrow(NAT, NAT)?;
+    let ty = k.push(Pi(Qty::Zero, NAT, next, Binder::Arrow));
+    let op = k.declare("step", ty, None)?;
+    let hole = k.symbol("_".into());
+    let mut raw = hole;
+    let mut right = Vec::new();
+    let written = HashSet::new();
+    let measure = |k: &mut Kernel, raw, right: &[Id]| -> Result<usize, String> {
+        let mut left = 200_000;
+        k.isolated(&mut left, |k| -> Result<(), String> {
+            let mut e = Elab::new(k, &written, &[], Some(hole));
+            let (mut value, ty) = e.term(raw, Some(NAT))?;
+            assert_eq!(ty, NAT);
+            assert_eq!(e.goal.unwrap().ty, NAT);
+            for &arg in right.iter().rev() {
+                assert!(e.weights[&value] == Qty::One);
+                let App(prefix, y) = e.k.node(value) else {
+                    panic!()
+                };
+                assert_eq!(arg, y);
+                assert!(e.weights[&prefix] == Qty::Zero);
+                let App(head, x) = e.k.node(prefix) else {
+                    panic!()
+                };
+                assert_eq!(head, op);
+                value = x;
+            }
+            assert_eq!(value, hole);
+            Ok(())
+        })?;
+        Ok(200_000 - left)
+    };
+    let base = measure(&mut k, hole, &[])?;
+    let mut unit = 0;
+    for i in 0..4096 {
+        let arg = k.push(Num(Word::small(i)));
+        right.push(arg);
+        let prefix = k.push(App(op, raw));
+        raw = k.push(App(prefix, arg));
+        if i == 0 {
+            unit = measure(&mut k, raw, &right)? - base;
+        }
+    }
+    assert_eq!(measure(&mut k, raw, &right)?, base + unit * right.len());
+    Ok(())
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! Transparent aliases live only during source elaboration. A fresh
 //! symbol identifies each declaration, even under name shadowing.
-use super::{Elab, HashMap, HashSet, Id, Kernel, Qty, TYPE};
+use super::{Elab, HashMap, HashSet, Id, Kernel, Qty, Resume, Step, TYPE};
 use crate::lf::Node::*;
 
 pub struct LocalDef {
@@ -102,6 +102,12 @@ impl Locals {
     }
 }
 
+pub(super) struct Definitions<'a> {
+    defs: &'a [LocalDef],
+    order: std::vec::IntoIter<usize>,
+    after: Step,
+}
+
 struct Check {
     givens: Option<usize>,
     name: Option<Id>,
@@ -158,37 +164,66 @@ impl<'a> Elab<'a> {
         }
     }
 
-    pub(super) fn elaborate_defs(&mut self, g: &Group) -> Result<(), String> {
+    pub(super) fn start_locals(
+        &mut self,
+        g: &'a Group,
+        after: Step,
+        pending: &mut Vec<Resume<'a>>,
+    ) -> Result<Step, String> {
         let order = self.expansion.as_ref().unwrap().syntax.order(self.k, g)?;
-        let depth = self.locals.len();
-        for i in order {
-            let def = &g.defs[i];
-            let annotation = def
-                .ty
-                .map(|t| self.term(t, self.parameter_sort(t)).map(|(a, _)| a))
-                .transpose()?;
-            let (value, inferred) = self
-                .term(def.value, annotation)
-                .map_err(|e| format!("local definition {}: {e}", self.k.render(def.key, 1)))?;
-            let ty = annotation.unwrap_or(inferred);
-            let term = self.ascribe(value, ty)?;
-            let e = self.expansion.as_mut().unwrap();
-            e.depth.insert(def.key, depth);
-            e.values.insert((def.key, depth), (term, ty));
-            e.checks.push(Check {
-                name: Some(def.key),
-                givens: self.dictionaries.current,
-                domains: self.locals.clone(),
-                value,
-                // Keep the signature when an inferred alias returns a
-                // local family lambda. Ordinary values synthesize afresh.
-                ty: if matches!(self.k.node(value), Lam(..)) {
-                    Some(ty)
-                } else {
-                    annotation
-                },
-            });
+        Ok(self.next_local(
+            Definitions {
+                defs: &g.defs,
+                order: order.into_iter(),
+                after,
+            },
+            pending,
+        ))
+    }
+
+    pub(super) fn next_local(
+        &self,
+        mut defs: Definitions<'a>,
+        pending: &mut Vec<Resume<'a>>,
+    ) -> Step {
+        let Some(i) = defs.order.next() else {
+            return defs.after;
+        };
+        let def = &defs.defs[i];
+        if let Some(t) = def.ty {
+            pending.push(Resume::Annotation(defs, def));
+            Step::Enter(t, self.parameter_sort(t))
+        } else {
+            pending.push(Resume::Value(defs, def.key, None));
+            Step::Enter(def.value, None)
         }
+    }
+
+    pub(super) fn install_local(
+        &mut self,
+        key: Id,
+        annotation: Option<Id>,
+        (value, inferred): (Id, Id),
+    ) -> Result<(), String> {
+        let depth = self.locals.len();
+        let ty = annotation.unwrap_or(inferred);
+        let term = self.ascribe(value, ty)?;
+        let e = self.expansion.as_mut().unwrap();
+        e.depth.insert(key, depth);
+        e.values.insert((key, depth), (term, ty));
+        e.checks.push(Check {
+            name: Some(key),
+            givens: self.dictionaries.current,
+            domains: self.locals.clone(),
+            value,
+            // Keep the signature when an inferred alias returns a
+            // local family lambda. Ordinary values synthesize afresh.
+            ty: if matches!(self.k.node(value), Lam(..)) {
+                Some(ty)
+            } else {
+                annotation
+            },
+        });
         Ok(())
     }
 
@@ -355,6 +390,45 @@ mod tests {
     fn elaborate(k: &mut Kernel, syntax: &Locals, raw: Id, ty: Option<Id>) -> Result<Id, String> {
         super::super::in_bindings(k, &HashSet::new(), raw, ty, &Scope::default(), syntax)
             .map(|(v, _)| v)
+    }
+
+    #[test]
+    fn nested_local_values_restore_annotations_and_diagnostics() -> Result<(), String> {
+        let mut k = Kernel::new(500_000);
+        let n = k.push(Num(crate::number::zero()));
+        let mut locals = Locals::default();
+        let mut rhs = n;
+        for i in 0..crate::lf::MAX_CHECK_DEPTH {
+            let key = k.symbol("x".into());
+            let ty = (i % 2 == 0).then_some(NAT);
+            rhs = locals.group(
+                &mut k,
+                vec![LocalDef {
+                    key,
+                    ty,
+                    value: rhs,
+                }],
+                key,
+            );
+        }
+        assert_eq!(elaborate(&mut k, &locals, rhs, Some(NAT))?, n);
+
+        use crate::lf_parse::Parser;
+        for (inner, expected) in [
+            (
+                "let y = fst 0 in y",
+                "local definition x: local definition y: projection expects an additive pair",
+            ),
+            (
+                "let y : fst 0 = 0 in y",
+                "local definition x: projection expects an additive pair",
+            ),
+        ] {
+            let source = format!("bad : nat = let x = {inner} in x");
+            let err = Parser::new(&source)?.run(&mut k, false).unwrap_err();
+            assert!(err.ends_with(expected), "{err}");
+        }
+        Ok(())
     }
 
     #[test]
