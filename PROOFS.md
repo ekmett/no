@@ -996,6 +996,13 @@ on disclosed records. Run it with
 cargo test --release --locked --manifest-path proof/Cargo.toml --lib masked_tape_and_mixed_pairs
 ```
 
+Before selecting the field the audit hashes a separate test tag, reserve
+count, block length and the complete [byte frame](formal/PublicMatrix.lean).
+The original header binds the plan digest and nonce. The body interleaves
+declarations and reserve blocks with an independent odd lane. The audit
+reduces the reserve bytes in the selected field and samples the polynomial
+mask separately. This test digest has no role in the public proof format.
+
 The reverse tape accumulates the reserved rows first. Its three sums
 plus the public biases and selectors must agree with independent Horner
 evaluation of the same padded trace. The audit binds the trace and a

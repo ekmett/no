@@ -124,6 +124,11 @@ impl<'a> Record<'a> {
         bytes
     }
 
+    #[cfg(test)]
+    pub(crate) fn checked_tape(self) -> Result<(Tape<'a>, Vec<u64>), String> {
+        self.into_tape(None)
+    }
+
     fn into_tape(self, hash: Option<&mut blake3::Hasher>) -> Result<(Tape<'a>, Vec<u64>), String> {
         match self.payload {
             Payload::Compact(b) => Ok(match hash {
