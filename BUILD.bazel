@@ -3,6 +3,7 @@ load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_library")
 # Search-only changes must not invalidate the checker proof.
 rattle_library(
     name = "no_core",
+    const_eval = True,  # The LF graph depth assertion needs the core string layout.
     root = "src/core/lib.rs",
     srcs = glob(["src/core/**"]),
     deps = ["//numbers:no_numbers", "@rattle//library/std"],
