@@ -106,16 +106,25 @@ theorem carry_sound (term : ∀ j < 8, v j = e.cast (s j))
   have hd : ∀ j ≤ 8, value e (w.d j) 29 = e.cast (d j) := fun j hj => (readBits e (bd j hj)).2
   exact ⟨_,lt,d,(equations e term hk hd lim).mp h⟩
 
+def carryWitness (e : Air.Encoding G gold) (T : Nat → Nat → G) (k : Nat) (d : Nat → Nat) :
+    Witness G :=
+  ⟨T,represent e k,fun i => represent e (d i)⟩
+
+theorem carry_bits (term : ∀ j < 8, v j = e.cast (s j)) (T : Nat → Nat → G)
+    {k : Nat} {d : Nat → Nat} (lt : k < C)
+    (h : BoundedCarry.Check B C gold 8 s (rhs q y k) d) :
+    Constraint e v q y (carryWitness e T k d) := by
+  have lim := h.2.2.1
+  have digits (i : Nat) (hi : i ≤ 8) :=
+    writeBits e (n:=29) (a:=d i) (lim i hi)
+  obtain ⟨bk,hk⟩ := writeBits e (n:=28) (a:=k) lt
+  exact ⟨bk,fun j hj => (digits j hj).1,
+    (equations e (w:=carryWitness e T k d) term hk (fun j hj => (digits j hj).2) lim).mpr h⟩
+
 theorem carry_complete (term : ∀ j < 8, v j = e.cast (s j)) (T : Nat → Nat → G)
     (ok : Rows s q y) : ∃ w : Witness G, w.T = T ∧ Constraint e v q y w := by
   obtain ⟨k,lt,d,h⟩ := ok
-  have lim := h.2.2.1
-  have bits (i : Nat) (hi : i ≤ 8) :=
-    writeBits e (n:=29) (a:=d i) (lim i hi)
-  obtain ⟨bk,hk⟩ := writeBits e (n:=28) (a:=k) lt
-  let w : Witness G := ⟨T,represent e k,fun i => represent e (d i)⟩
-  exact ⟨w,rfl,bk,fun j hj => (bits j hj).1,
-    (equations e (w:=w) term hk (fun j hj => (bits j hj).2) lim).mpr h⟩
+  exact ⟨_,rfl,carry_bits term T lt h⟩
 
 -- The same committed bits feed each column. The verifier need not
 -- know the bytes. Only the first P + 1 rows and eight limbs are read.

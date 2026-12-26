@@ -1,5 +1,4 @@
-import GoldPlainFits
-import GoldPlain
+import GoldPlainCarry
 import GoldPlainEarlySize
 
 /- One byte-column commitment serves every selected field of a plain
@@ -30,9 +29,14 @@ theorem room : GoldMix.width 0 (d.spec sel u) < 2^18 := by
   have := d.small
   omega
 
-def trace (away : u^(GoldRequest.schedule P 0 sel).n ≠ 1) : Trace :=
-  let t := (d.early sel u (by rwa [d.sized sel] at away)).choose
-  fun x c => t c x
+def trace (_away : u^(GoldRequest.schedule P 0 sel).n ≠ 1) : Trace :=
+  GoldPlainCarry.trace d.bytes (d.spec sel u)
+
+theorem trace_bits (away : u^(GoldRequest.schedule P 0 sel).n ≠ 1) :
+    bits (width P) (trace d sel u away) =
+      fun i j => d.first j (ProtectedBatch.goldPoint (width P) i) := by
+  funext i j
+  exact congrFun (GoldPlainCarry.bit d.bytes (d.spec sel u) d.length j) _
 
 theorem columns (away : u^(GoldRequest.schedule P 0 sel).n ≠ 1) :
     let t := trace d sel u away
@@ -40,15 +44,9 @@ theorem columns (away : u^(GoldRequest.schedule P 0 sel).n ≠ 1) :
       GoldPlainMix.keys hash (GoldMix.width 0 (d.spec sel u)) t =
         ⟨first hash d,GoldPlainMix.last hash (width P) (helpers (width P) t),none,none⟩ := by
   intro t
-  obtain ⟨original,degree,valid,_⟩ :=
-    (d.early sel u (by rwa [d.sized sel] at away)).choose_spec
-  have same : bits (width P) t =
-      fun i j => d.first j (ProtectedBatch.goldPoint (width P) i) := by
-    funext i j
-    exact congrFun (original j) _
-  refine ⟨⟨degree,valid⟩,?_⟩
+  refine ⟨(GoldPlainCarry.answers d sel u away).valid (room d sel u),?_⟩
   change GoldPlainMix.keys hash (width P) t = _
-  rw [GoldPlainMix.keys,same]
+  rw [GoldPlainMix.keys,trace_bits]
   rfl
 
 -- Only the challenge inputs reached for this field and point need

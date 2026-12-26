@@ -26,7 +26,7 @@ theorem power (g : F) {n j : Nat} (hj : j < n) :
     (powers g n 1 #[])[j]?.getD 0 = g^j := by
   simp [powers_eq,hj,Lean.Grind.Semiring.one_mul]
 
-private def transform : Nat → F → (Nat → F) → Array F
+def transform : Nat → F → (Nat → F) → Array F
   | 0, _, v => #[v 0]
   | k+1, g, v =>
     let even := transform k (g*g) (fun r => v (2*r))
@@ -39,7 +39,7 @@ private def transform : Nat → F → (Nat → F) → Array F
       let b := weights[j]?.getD 0 * odd[j]?.getD 0
       if i.val < n then a+b else a-b
 
-private theorem transform_eq (k : Nat) (g : F) (v : Nat → F) {i : Nat} (hi : i < 2^k) :
+theorem transform_eq (k : Nat) (g : F) (v : Nat → F) {i : Nat} (hi : i < 2^k) :
     (transform k g v)[i]?.getD 0 = FFT.fft k g v i := by
   induction k generalizing g v i with
   | zero =>
@@ -52,7 +52,7 @@ private theorem transform_eq (k : Nat) (g : F) (v : Nat → F) {i : Nat} (hi : i
 
 attribute [local instance] Lean.Grind.Semiring.natCast
 
-private theorem count (n : Nat) : (n : F) = Opening.count n := by
+theorem count (n : Nat) : (n : F) = Opening.count n := by
   induction n with
   | zero => exact Lean.Grind.Semiring.natCast_zero
   | succ n ih => rw [Lean.Grind.Semiring.natCast_succ,ih,Opening.count]

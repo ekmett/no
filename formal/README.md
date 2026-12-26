@@ -8480,6 +8480,13 @@ fold samplers. No acceptance or hash binding premise is needed.
 This is conditional completeness for the Lean reader. It gives no
 termination or privacy guarantee for plain issuance.
 
+[GoldPlainTrace](GoldPlainTrace.lean) builds the native trace array from
+the expanded record words. Its five columns use radix-two transforms
+on the active rows and idle padding. `tabulated` identifies all fourfold
+coset rows with evaluations of the honest trace. `initial_eq` gives the
+trace and zero-mask roots, and `claim_eq` verifies Horner evaluation at
+any outside point from the normalized inverse transform.
+
 [GoldCRTFiles.false_iff](GoldCRTFiles.lean) identifies the failure
 event at positive cap. The plain verifier accepts a stream and the
 table fixed by its early root fails to yield a source assignment

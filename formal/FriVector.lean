@@ -144,14 +144,17 @@ theorem roots (h : Hashes F) (t : Transcript F) (g s : F) :
     simp only [capture,Layers.roots,challenges,root_eq,ih,HonestFri.roots,
       HonestFri.commitment,betas,List.length_cons,values]
 
-private theorem opened (h : Hashes F) (k : Nat) (g s : F) (v : F → F) (ids : List Nat) :
-    HonestFri.opened (h.scalar (k+1)) (lookup (tabulate k g s v)) (k+1) (paired k ids) =
-    HonestFri.opened (h.scalar (k+1)) (atIndex g s v) (k+1) (paired k ids) := by
+-- A paired opening reads only the finite table, both for rows and
+-- for the siblings on the authentication frontier.
+theorem opened_eq {A : Type} (h : Merkle.Batch.Digests A Bytes)
+    (k : Nat) (ids : List Nat) {a b : Nat → A} (agree : ∀ i < 2^(k+1), a i = b i) :
+    HonestFri.opened h a (k+1) (paired k ids) =
+    HonestFri.opened h b (k+1) (paired k ids) := by
   have inside : Merkle.Batch.InRange (k+1) (Merkle.Batch.ordered (paired k ids)) :=
     fun i mem => Merkle.Batch.paired_range k ids i (Merkle.Batch.mem_ordered.mp mem)
   simp only [HonestFri.opened,HonestFri.packetFor,BatchBytes.Batch.mk.injEq]
   constructor
-  · exact List.map_congr_left (fun i mem => lookup_tabulate _ _ _ (inside i mem))
+  · exact List.map_congr_left (fun i mem => agree i (inside i mem))
   · apply List.map_congr_left
     intro a mem
     obtain ⟨low,lt⟩ := Merkle.Batch.route_range inside 0 a mem
@@ -160,11 +163,16 @@ private theorem opened (h : Hashes F) (k : Nat) (g s : F) (v : F → F) (ids : L
     apply congrArg (Merkle.root _)
     apply GoldLateHonest.segment_eq
     intro i _ hi
-    apply lookup_tabulate
+    apply agree
     rw [Nat.shiftLeft_eq,← Nat.succ_mul] at hi
     have size := Nat.mul_le_mul_right (2^a.1) lt
     rw [← Nat.pow_add,Nat.sub_add_cancel (Nat.le_of_lt low)] at size
     exact Nat.lt_of_lt_of_le hi size
+
+private theorem opened (h : Hashes F) (k : Nat) (g s : F) (v : F → F) (ids : List Nat) :
+    HonestFri.opened (h.scalar (k+1)) (lookup (tabulate k g s v)) (k+1) (paired k ids) =
+    HonestFri.opened (h.scalar (k+1)) (atIndex g s v) (k+1) (paired k ids) := by
+  exact opened_eq _ _ _ (fun _ hi => lookup_tabulate _ _ _ hi)
 
 theorem scalar (h : Hashes F) (ids : List Nat) (t : Transcript F) (g s : F) :
     (capture g s t).scalar h ids = HonestFri.scalar h ids g s t := by

@@ -131,7 +131,7 @@ def Success (hash : NativeFri.Suite) (fuel : Nat) (pin raw compiled : Bytes)
 
 variable {P : Record.Plan}
 
-private theorem shape (d : Data P) (s : Selection) :
+theorem shape (d : Data P) (s : Selection) :
     1 ≤ height P ∧ height P ≤ 15 ∧ 2^height P = rows P ∧
     gen s P = radix s.passed (height P + 1) ∧ gen s P ^ (2*2^height P) = -1 ∧
     NativeFri.cosetShift s.field (4*2^height P) = some (shift P s) ∧ shift P s ≠ 0 := by
