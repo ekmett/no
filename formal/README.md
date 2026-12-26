@@ -7629,6 +7629,25 @@ projection cap the assignment passes the original source check with
 exact comparison scratch. `base_one` specializes the zero-cap result
 to plain rows over Goldilocks itself.
 
+[ScalarReserve.lean](ScalarReserve.lean) uses one early 64-byte word
+per wire, for 192 reserve bytes in all. Fix one reserve root `b`.
+Each wire has the form `X = A + K L_b + D`, with active interpolant
+`A`, reduced word `K`, Lagrange basis polynomial `L_b` and independent
+late noise `D = Z R`. The polynomial `Z` vanishes on every active and
+alignment root. Subtracting `Z(u) R(u)` at one outside point recovers
+the [three masked AD answers](ReserveView.lean) after removing the public
+affine offsets.
+
+[SplitReserve.lean](SplitReserve.lean) proves an exact joint simulation
+for independent uniform field seeds and late free cells at fixed sample
+points. A query at `x` reveals `X(x)` and `R(λx)`. The two sample sets
+must be disjoint and avoid both the trace roots and `u`. At `u` the
+verifier sees both `X(u)` and `R(u)`. For 512 signed pairs, 2049 free
+cells per wire suffice. Under the one-input selection hypothesis,
+`ReserveView.selected` bounds the joint event error from reducing the
+three raw words by `3q/2^512`. This statement excludes extra openings,
+commitment evidence, adaptive hashing and reuse across outside points.
+
 [GoldView.lean](GoldView.lean) couples the two masked views on one
 fixed late schedule beginning at the outside point. Draw `3h`
 independent 512-bit reserve words before selection and append their
@@ -7682,6 +7701,29 @@ length. Following that strategy gives a transcript checking both signs
 of every query. This is conditional arithmetic completeness. It makes
 no claim that prime or point sampling succeeds or that a concrete
 packet is authenticated or hidden.
+
+[ScalarOpening.reply](ScalarOpening.lean) uses only the retained
+payload and three 64-byte reserve words. Their weights are the Lagrange
+weight of the first reserve root expanded in radix 256. The late table
+can still have `h` reserve roots. [ReserveFactor](ReserveFactor.lean)
+factors each honest late correction as `Z R`, where `Z` vanishes on
+active and alignment roots and `R` has degree below `h`.
+
+[ScaledMix.recover](ScaledMix.lean) adds three tests per wire to the
+sixteen late columns. For `U(x) = R(λx)` and claimed `r = R(u)` these
+are `(U(x)−r)/(x−u/λ)`, `x^n U(x)` and `x^(2n−h) U(x)`. There are
+strictly more than `3n` jointly agreeing points. The first quotient
+gives a candidate of degree at most `2n`. The shifts force degree
+below `n` and then below `h`. The decoded polynomial is unique across
+outside points. Only the outside calculation needs `Z(u)`.
+
+[ScalarSound.accepted](ScalarSound.lean) uses the early checks on
+the replies after subtracting `Z(u)r` and the public biases. At least
+`n` distinct qualifying points pin the trace to the decoded record on
+every active row. The same projection cap then gives source acceptance
+and exact comparison scratch. The triangle uses 202 prior bytes in this
+layout. Authentication of the oracles and the probability of obtaining
+the required frequencies remain separate obligations.
 
 [GoldTrial.sound](GoldTrial.lean) bounds false acceptance in one
 [linked trial](LinkedTrial.lean). The eight early columns stay fixed
@@ -8171,6 +8213,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.CandidateMask.pack_unpack, unpack_pack and same_iff](CandidateMask.lean) | The first 128-bit word splits into a 124-bit candidate index and four discarded bits, with equal indices precisely for equal candidate moduli. | [Transcript experiment](../tests/late.py) |
 | [No.Candidates.first and ring_evidence](Candidates.lean) | The chosen pair is the first success. Distinct accepted moduli supply the size and coprimality hypotheses of the projection bound. | [Differential test](../tests/late.py) |
 | [No.FieldDraw.Challenge.bound, Attempts.bound and outside](FieldDraw.lean) | With fresh ideal 256-bit words, the low 254 bits and rejection tests give the field and outside-point mass bounds. The denominator for heavy points includes tapes that exhaust 128 attempts or remain unfinished at a finite prefix of the inner loop. | [Field challenge](../proof/src/field/fold.rs) and [outside point](../proof/src/field/deep.rs) |
+| [No.TwoCoset.geometry, reserve, excluded and point](TwoCoset.lean) | A larger radix separates two fourfold cosets from each other and the trace roots. If the shift raised to the power `4n` is `−1`, the construction uses a radix of order `16n` in place of `8n`. A fresh outside draw excludes at most `1 + 9n` values. | [Paired samples](MaskedView.lean) and [reserve geometry](SplitReserve.lean) |
 | [No.HonestRate.selected_rate, no_candidate and total](HonestRate.lean) | The honest causal prover reaches linked acceptance except for candidate search failure and at most 33 · 2⁻²⁵⁶ of selected tapes under the conditional sampling laws. | [Linked proof](NativeHeader.lean) |
 | [No.NativeRefusal.challenge, outside_errors and runtime](NativeRefusal.lean) | Given a certified field and fresh ideal blocks of the requested size, one outside-point call fails with probability at most 3 · 2⁻²⁵⁶ at the runtime budget. | [Field and outside draws](NativeFri.lean) |
 | [No.Compare.compile_iff](Compare.lean) | Every prepared satisfying record has exactly one bounded extension satisfying the ring equations. | [Width and mutation tests](../tests/ring.py) |
@@ -8395,6 +8438,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SingleRun.sound and uniform](SingleRun.lean) | False acceptance bound for one full-layout oracle interaction, including candidate exhaustion, outside openings, mixing, folds and path checks. | [Ideal verifier](../SOUNDNESS.md#one-full-layout-oracle-interaction) |
 | [No.CheckedPaths.check_iff, queries and dominated](CheckedPaths.lean) | The batched arithmetic verdict matches every original path. Masking ideal words preserves the ordered draw law. | [Layer checks](../proof/src/field/fri.rs) |
 | [No.HonestFri.composition, roundtrip and complete](HonestFri.lean) | Valid trace polynomials yield a low-degree composition. The byte verifier accepts the encoded transcript for every draw sequence. | [FRI prover](../proof/src/field/fri.rs) |
+| [No.ScaledComplete.payload, honest and complete](ScaledComplete.lean) | All 25 columns fit degree `2n − 1` on the extension domain. For every list of 25 weights and every fold sequence of the required length, an honest transcript passes every paired path. Subtracting the three reserve contributions gives the claims from the scalar byte requests. | [Scaled batch](ScaledMix.lean) and [scalar openings](ScalarOpening.lean) |
 | [No.BatchBytes.honest, parsed_lookup and observed](BatchBytes.lean) | Decoding an honest batch preserves the suffix. Local binding authenticates the parsed maps used by the arithmetic checks. | [Proof reader](../proof/src/field/fri.rs) and [batch format](../proof/src/field/merkle.rs) |
 | [No.NativeFri.sources, domain and observed](NativeFri.lean) | Derive the FRI transcript and query indices from the statement, integer root and proof, then authenticate the opened maps. | [FRI verifier](../proof/src/field/fri.rs) |
 | [No.CausalFri.prepare, replay and complete](CausalFri.lean) | One honest strategy commits each layer before drawing its challenge. Successful native sampling yields accepted proof bytes. | [Transcript order](../proof/src/field/fri.rs) |

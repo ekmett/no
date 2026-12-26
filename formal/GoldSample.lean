@@ -48,15 +48,36 @@ def statement (P : Plan) (c : Profile P) (h : Nat)
   EarlyRows.statement (size P c h) sel.field (GoldSound.weights P c h sel s u)
     (fun j => a.get (MaskedAD.slot j))
 
+def Checked (e : Air.Encoding F Goldilocks.p) (mode : Mode) (n : Nat)
+    (first : First F) (st : EarlyRows.Statement Column) :=
+  let w := mode.width n
+  ∃ late acc, EarlyAgreement.HeavyFor (2^EarlyGeometry.depth w) (EarlyGeometry.pairs e w)
+    (EarlyGeometry.g e w) (mode.residual e n st)
+    (columns first late acc) mode.localOnly
+
+theorem extract {mode : Mode} {n : Nat} {first : First F}
+    (sel : NativeProjection.Selection) (cs : Column → List (Residue sel.field))
+    (ys : Column → Residue sel.field)
+    (limit : n ≤ 2^20) (room : mode.width n < 2^30) (len : ∀ j, (cs j).length = n)
+    (proof : Checked e mode n first (EarlyRows.statement n sel.field cs ys)) :
+    ∃ b : Encoding.Bytes, b.length = n ∧
+      GoldTrace.Reads e b (EarlyRows.prior e (mode.width n) first) ∧
+      ∀ j, WireOpening.linear (encoding sel.field).cast (cs j) b = ys j := by
+  have short : sel.field.q < 2^254 := (PrimeCheck.range (PrimeCheck.test_iff.mp sel.passed).1).2.1
+  obtain ⟨late,acc,heavy⟩ := proof
+  cases mode with
+  | plain =>
+    exact EarlyRows.extract e n sel.field cs ys limit short len first
+      (columns first late acc) (fun _ _ _ => rfl) heavy
+  | masked r =>
+    exact EarlyMasked.extract e n r sel.field cs ys limit room short len first
+      (columns first late acc) (fun _ _ _ => rfl) heavy
+
 def Sampled (e : Air.Encoding F Goldilocks.p) (mode : Mode)
     (P : Plan) (c : Profile P) (h : Nat) (first : First F)
     (sel : NativeProjection.Selection) (s : Schedule (Residue sel.field))
     (u : Residue sel.field) (a : Reply (Residue sel.field)) :=
-  let n := size P c h
-  let w := mode.width n
-  ∃ late acc, EarlyAgreement.HeavyFor (2^EarlyGeometry.depth w) (EarlyGeometry.pairs e w)
-    (EarlyGeometry.g e w) (mode.residual e n (statement P c h sel s u a))
-    (columns first late acc) mode.localOnly
+  Checked e mode (size P c h) first (statement P c h sel s u a)
 
 variable {P : Plan} {c : Profile P} {h : Nat} {first : First F} {mode : Mode}
   {sel : NativeProjection.Selection} {s : Schedule (Residue sel.field)}
@@ -72,15 +93,8 @@ theorem answers (limit : size P c h ≤ 2^20) (room : mode.width (size P c h) < 
   have len (j) : (cs j).length = n :=
     (GoldOpening.shape P c count (encoding sel.field).cast u j).1
   have short : sel.field.q < 2^254 := (PrimeCheck.range (PrimeCheck.test_iff.mp sel.passed).1).2.1
-  obtain ⟨late,acc,heavy⟩ := proof
   apply (EarlyTrace.batch_iff e n _ cs ys short (by unfold n; omega) len).mpr
-  cases mode with
-  | plain =>
-    exact EarlyRows.extract e n sel.field cs ys limit short len first
-      (columns first late acc) (fun _ _ _ => rfl) heavy
-  | masked r =>
-    exact EarlyMasked.extract e n r sel.field cs ys limit room short len first
-      (columns first late acc) (fun _ _ _ => rfl) heavy
+  exact extract sel cs ys limit room len proof
 
 abbrev bytes (P : Plan) (h : Nat) :=
   size (Compare.compile P) (CompareWidths.profile P) h

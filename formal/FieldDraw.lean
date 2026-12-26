@@ -56,7 +56,7 @@ private theorem partition (s : List Ω) (ok : Ω → Prop) :
 
 -- At most r representatives fail the test. Keep the original
 -- population for the refusal bound before restricting the next law.
-private theorem restrict {read : Ω → α} {d r : Nat} (pos : 0 < d)
+theorem restrict {read : Ω → α} {d r : Nat} (pos : 0 < d)
     (law : Fresh s read d) (ok : Ω → Prop)
     (refuse : d * count s (fun ω => ¬ok ω) ≤ r * s.length) :
     Fresh (keep s ok) read (d-r) := by
@@ -119,7 +119,7 @@ theorem challenge (e : Air.Encoding F q) (cap : q ≤ 2^254)
 def eligible (n : Nat) (shift u : F) :=
   u ≠ 0 ∧ u^n ≠ 1 ∧ u^(4*n) ≠ shift^(4*n)
 
-private theorem powers {read : Ω → F} (law : Fresh s read q) (c : F) (pos : 0 < n) :
+theorem powers {read : Ω → F} (law : Fresh s read q) (c : F) (pos : 0 < n) :
     q * count s (fun ω => (read ω)^n = c) ≤ n * s.length := by
   apply rare (bad:=fun a => a^n = c) law
   intro xs nd yes

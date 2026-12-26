@@ -59,20 +59,23 @@ theorem honest (mask : Degree (2*n-1) M) (deg : Air.TraceDegree t n) (roots : Ro
 
 -- The mask M is arbitrary on the soundness side. Regularity covers
 -- the first draw against M and Q, then the fifteen remaining draws.
-def Heavy (M : Col F) (n : Nat) (pairs : List F) (t : F → Air.Row F) (u : F)
-    (claim : Slot → F) :=
+def HeavyFor (M : Col F) (n : Nat) (pairs : List F) (cols : List (Col F)) :=
   ∃ (ws : List (Col F × F)) (folds : Sampling.Transcript F) (ok : F → Bool),
-    ws.map Prod.fst = columns n u t claim ∧
+    ws.map Prod.fst = cols ∧
     Sampling.bound folds = 2*n-1 ∧
     regular (Combined.domain pairs) (2*n-1) (lost n) M ws ∧
     Proximity.Clean pairs folds (pairs.length/6) ∧
     (∀ x ∈ pairs, ok x = true → Combined.Checked folds (sum M ws) x) ∧
     pairs.length^512 < 2^134 * ((Sampling.draws pairs 512).filter (fun v => v.all ok)).length
 
+def Heavy (M : Col F) (n : Nat) (pairs : List F) (t : F → Air.Row F) (u : F)
+    (claim : Slot → F) :=
+  HeavyFor M n pairs (columns n u t claim)
+
 set_option exponentiation.threshold 520 in
-theorem joint (arity : pairs.length = 2*n) (odd : (2:F) ≠ 0)
-    (heavy : Heavy M n pairs t u claim) :
-    Joint (Combined.domain pairs) (2*n-1) (lost n) M (columns n u t claim) := by
+theorem joint_for {cols : List (Col F)} (arity : pairs.length = 2*n) (odd : (2:F) ≠ 0)
+    (heavy : HeavyFor M n pairs cols) :
+    Joint (Combined.domain pairs) (2*n-1) (lost n) M cols := by
   obtain ⟨ws,folds,ok,cols,rate,reg,clean,checked,many⟩ := heavy
   apply Classical.byContradiction
   intro far
@@ -82,6 +85,11 @@ theorem joint (arity : pairs.length = 2*n) (odd : (2:F) ≠ 0)
     exact reg
   · rw [rate,arity,cols]
     exact far
+
+theorem joint (arity : pairs.length = 2*n) (odd : (2:F) ≠ 0)
+    (heavy : Heavy M n pairs t u claim) :
+    Joint (Combined.domain pairs) (2*n-1) (lost n) M (columns n u t claim) :=
+  joint_for arity odd heavy
 
 -- Forget only the mask approximation. The quotient and every trace
 -- component still use the very same exceptional positions.

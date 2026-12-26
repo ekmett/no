@@ -35,9 +35,9 @@ theorem extract {xs : List F} {d : Nat} {v w : F → F} {a b : F}
 
 /-- Peel k leading zero coefficients. Use only nonzero evaluation points
     for cancellation. Each step recovers the constant term by interpolation. -/
-theorem deshift {xs : List F} {p g : F → F} {d k : Nat}
-    (sep : xs.Nodup) (nz : ∀ x ∈ xs, x ≠ 0) (enough : k+d < xs.length)
-    (hp : Degree d p) (hg : Degree d g)
+theorem deshift_from {xs : List F} {p g : F → F} {m d k : Nat}
+    (sep : xs.Nodup) (nz : ∀ x ∈ xs, x ≠ 0) (enough : max (k+m) d < xs.length)
+    (hp : Degree m p) (hg : Degree d g)
     (agree : ∀ x ∈ xs, g x = x^k * p x) :
     Fits xs (d-k) p := by
   have aux : ∀ (j : Nat) (r : F → F), j ≤ k → Degree (d-(k-j)) r →
@@ -52,8 +52,8 @@ theorem deshift {xs : List F} {p g : F → F} {d k : Nat}
       grind
     | succ j ih =>
       intro r le hr eq
-      have vanish := ((hr.weaken (by omega : d-(k-(j+1)) ≤ (j+1)+d)).sub
-        ((power (j+1)).mul hp)).zeros xs sep (by omega) (by
+      have vanish := ((hr.weaken (by omega : d-(k-(j+1)) ≤ max (k+m) d)).sub
+        (((power (j+1)).mul hp).weaken (by omega))).zeros xs sep (by omega) (by
           intro x hx
           have := eq x hx
           grind)
@@ -69,6 +69,13 @@ theorem deshift {xs : List F} {p g : F → F} {d k : Nat}
       have := nz x hx
       grind
   exact aux k g (by omega) (hg.weaken (by omega)) agree
+
+theorem deshift {xs : List F} {p g : F → F} {d k : Nat}
+    (sep : xs.Nodup) (nz : ∀ x ∈ xs, x ≠ 0) (enough : k+d < xs.length)
+    (hp : Degree d p) (hg : Degree d g)
+    (agree : ∀ x ∈ xs, g x = x^k * p x) :
+    Fits xs (d-k) p :=
+  deshift_from sep nz (by omega) hp hg agree
 
 /-- Plain and shifted degree tests at the common exclusive bound 2n
     force the actual trace column to have degree strictly below n. -/

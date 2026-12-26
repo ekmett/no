@@ -1,4 +1,5 @@
 import BatchBytes
+import Streaming
 
 /- Completeness of the native FRI byte verifier. First construct the
    low-degree composition and its honest sequence of polynomials. Then
@@ -8,17 +9,13 @@ open Polynomial Composition Extraction Sampling CheckedPaths Encoding BatchBytes
 
 variable {F : Type} [Lean.Grind.Field F]
 
-private def product : List F → F → F
-  | [], _ => 1
-  | a::rs, x => (x-a) * product rs x
-
 -- Divide out the same distinct trace roots from the numerator and
 -- from X^n-1. Only polynomial functions are required.
-private theorem factor {n : Nat} {v : F → F} {rs : List F} (deg : Degree n v)
+theorem factor {n : Nat} {v : F → F} {rs : List F} (deg : Degree n v)
     (sep : rs.Nodup) (zero : ∀ x ∈ rs, v x = 0) :
-    ∃ p, Degree (n-rs.length) p ∧ ∀ x, v x = product rs x * p x := by
+    ∃ p, Degree (n-rs.length) p ∧ ∀ x, v x = Streaming.factors rs x * p x := by
   induction rs generalizing n v with
-  | nil => exact ⟨_,deg,by intro; rw [product]; grind⟩
+  | nil => exact ⟨_,deg,by intro; rw [Streaming.factors]; grind⟩
   | cons a rs ih =>
     obtain ⟨p,hp,split⟩ := deg.split a
     obtain ⟨fresh,sep⟩ := List.nodup_cons.mp sep
@@ -31,7 +28,7 @@ private theorem factor {n : Nat} {v : F → F} {rs : List F} (deg : Degree n v)
       grind
     obtain ⟨q,hq,eq⟩ := ih hp sep zeros
     rw [List.length_cons,Nat.add_comm,← Nat.sub_sub]
-    exact ⟨q,hq,by intro x; rw [split,atA,eq,product]; grind⟩
+    exact ⟨q,hq,by intro x; rw [split,atA,eq,Streaming.factors]; grind⟩
 
 variable {n : Nat} {rs xs : List F} {a : F → Air.Row F} {u : F}
 
@@ -64,7 +61,7 @@ theorem quotient_degree (deg : Air.TraceDegree a n) (roots : Roots n rs)
 
 def claims (a : F → Air.Row F) (u : F) := fun j => column a j u
 
-private theorem parts_degree (deg : Air.TraceDegree a n) (dom : Domain n xs)
+theorem parts_degree (deg : Air.TraceDegree a n) (dom : Domain n xs)
     (outside : ∀ x ∈ xs, x ≠ u) (j : Slot) :
     ∀ v ∈ parts n u a (claims a u) j, Fits xs (2*n-1) v := by
   have low : Degree (n-1) (column a j) := by
