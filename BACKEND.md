@@ -1566,8 +1566,11 @@ The design target is to choose the characteristic **after** committing
 to the exact integer data and **before** constructing the field trace.
 [Zinc+'s projection step](https://github.com/mariari/zinc-plus/blob/55bf1150c9df471ddba4b53db27ee0a38c9d70e4/protocol/src/prover.rs#L355-L425)
 shows the distinction between a transcript draw and a pinned prime.
-The current Winterfell and CUDA experiments use a fixed Goldilocks field.
+The Winterfell experiments use a fixed Goldilocks field.
 A cubic extension increases the challenge space and retains its characteristic.
+The [CUDA residual prover](proof/bench/residual.cu) takes the late
+prime at runtime. The [host](PERFORMANCE.md#residual-proofs-on-cpu-and-gpu)
+still commits to the columns and runs the reverse tape and FRI.
 
 The default `no-replay` executable uses [runtime field arithmetic](proof/src/field.rs)
 with 254-bit test primes. See [the integrated path](PROOFS.md#parallel-replay-and-narrow-arithmetic-proofs).
@@ -1880,8 +1883,10 @@ input contributing to it. The normal verifier keeps the forward path.
    A checkpoint can regenerate a committed column exactly. It cannot choose
    new values after seeing a challenge.
 4. Interpolate columns over the trace subgroup, extend onto a larger coset,
-   evaluate constraints, commit and run the low-degree protocol. Masking
-   and private witness handling require an additional design.
+   evaluate constraints, commit and run the low-degree protocol. The
+   [padded Gold experiment](SOUNDNESS.md#repeated-attempts-on-one-plan)
+   models masking for a fixed public statement. Hiding arbitrary LF
+   execution and its control flow remains a separate research goal.
 
 Residue replay preserves ring operations. It cannot establish arbitrary
 natural equality, order or a memory address by itself. Keep limb witnesses

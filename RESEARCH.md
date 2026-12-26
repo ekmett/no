@@ -15,8 +15,8 @@ replay supplied evidence without search. For a fresh opening,
 processes every integer in the disclosed assignment.
 
 The experimental [`no-gold` verifier](PROOFS.md#experimental-assignment-proofs-with-no-gold)
-checks whether a public plan has a bounded solution without receiving
-the assignment file. In each selected field the verifier samples the
+checks a proof that the public plan has a bounded solution.
+It needs no assignment file. In each selected field it samples the
 arithmetic trace and runs the AD tape backward to derive three linear
 requests on the committed bytes. A Goldilocks proof checks the replies
 against the input committed before prime selection. The
@@ -87,8 +87,9 @@ live.
 [Reordering destinations](PROOFS.md#ordering-destinations-by-definition)
 cut peak integer scratch from 197 words to three in one signed example.
 Total proof time and peak process memory barely changed. The default
-keeps the original order. Can the verifier authenticate just the required
-linear combinations?
+keeps the original order. The [Gold agreement proof](formal/GoldOpening.lean)
+checks the linear replies against an earlier commitment. How much of
+the verifier's work still grows with the affine prefix?
 
 [Signed scaling](examples/signed.no) uses the same proof machinery.
 Bias and wider arithmetic scratch let the natural ring plan express
@@ -151,8 +152,8 @@ reduce the work of preparing the two endpoints for this sweep?
 
 | Tension | Current decision | Test that could change it |
 | --- | --- | --- |
-| Exact `nat` semantics and a late prime | Resolve control, reads, ordering and bounds over integers. Project ring operations only. | Replay the same frozen data over independent primes, checking each residue and each exact comparison. Require a proved bridge to the integer commitment before relying on one projected proof. |
-| Small, regular GPU arithmetic and a large choice of characteristic | Keep Goldilocks as a measured control. Explore runtime Montgomery arithmetic separately. | Match domains and security requirements before comparing 64-bit repetitions and a 254-bit field. An extension field retains the base characteristic. |
+| Exact `nat` semantics and a late prime | Resolve control and addresses over integers. Gold proofs lower comparisons to checked ring equations before projection. | Compare [plain batches and padded digit plans](PROOFS.md#padded-proofs-for-wide-arithmetic) on the same inputs, including products just outside the original width. |
+| Small, regular GPU arithmetic and a large choice of characteristic | Use Goldilocks for early agreement and a runtime prime for late arithmetic. | Match domains and security requirements before comparing 64-bit repetitions and a 254-bit field. An extension field retains the base characteristic. |
 | A compressed tape and low-degree extension | Keep linear forms symbolic. Introduce a new degree-bounded column or explicitly account for the quotient at nonlinear cuts. | Check off-domain evaluations against interpolation. The [four-root example](formal/DeltaTape.lean) gives a nonzero quotient for `X³ · X³` even though it agrees with `X²` on the trace. |
 | Narrow tables and a small verifier | First verify multiple narrow proofs with explicit shared integers. | Measure total proof bytes and verification as the number of cuts grows. Replace public cuts with authenticated links and aggregation if verification grows with the workload. |
 | Skipping work and trusting the prover | Reuse local results only after validating dependencies. A remote checkpoint is a claim to discharge. | Alter an input, substitute an individually valid child from another run, omit an opening and append unused data. Each inconsistent run must fail. |
@@ -322,9 +323,11 @@ generated data declarations. Other opaque objects still need an
 interpretation. [Definition-chain replay](formal/DefinitionChain.lean)
 now applies the ordered interpretation to one source and its original
 dependency graph. It checks each visible body in the prefix before
-its declaration and excludes the expanded empty type. All definitions
-in the supported signature must occur in the graph. Extending this
-result to general elaboration and module imports remains open.
+its declaration and excludes the expanded empty type. The
+[closed module checker](LF.md#checking-a-closed-proof-across-modules)
+also checks unused source bodies omitted from the graph. The
+[import tests](tests/closed_modules.py) exercise changes to visibility
+and dependencies. General elaboration remains open.
 
 The [quotient representative law](formal/Quotient.lean) now starts from
 a definition in a [source-authenticated graph](formal/EliminatorGraph.lean).
@@ -383,8 +386,8 @@ For the [supported fragment](BACKEND.md#fixed-width-events),
 [Lean replay](formal/EventUsage.lean) derives a scoped, typed reading
 of the decoded graph and its exact resource use from the rows. The
 arithmetic planner still annotates the graph to build its equations.
-Next connect the declarations to a versioned module interface and prove
-agreement with Rust parsing, elaboration and traversal. Keep parameter
+Next prove agreement with Rust parsing, elaboration and traversal,
+including after [import revisions](LF.md#revising-imports). Keep parameter
 inference, hole filling, renaming and branch heuristics outside the
 trusted core.
 
@@ -574,7 +577,7 @@ checks a commitment to the five columns against the complete record at
 an outside point. Keep the [compiled Lean checker](formal/Record.lean)
 as an independent reference.
 
-Two obligations govern the next implementation steps.
+The next steps connect these checks to the source judgment.
 
 - **Checking.** A [public graph](BACKEND.md#proving-typing-and-linear-usage)
   fixes the term and the lexical reads in its typing and usage equations.
@@ -602,9 +605,11 @@ Two obligations govern the next implementation steps.
   Both check every integer equation. Changing the order of alternatives
   can change which term the opening represents even with the same plan.
   [`--verify-gold-spine`](SOUNDNESS.md#lf-inhabitation-from-the-source-alone)
-  rebuilds the plan from a supported source and checks inhabitation under
-  the declared assumptions. It leaves the term unspecified. A planning
-  failure leaves inhabitation open.
+  rebuilds the plan from public sources. Declaration-only goals are
+  relative to the globals. For [derived goals](formal/ModuleDeclarations.lean)
+  Lean checks the data and definitions in declaration order.
+  The verdict leaves the choice of term open. A planning failure
+  settles nothing about inhabitation.
   A [family argument](BACKEND.md#inferring-a-family-argument-from-a-premise)
   can occur between other operands when independent inputs fix its
   formal indices. [Several families](BACKEND.md#checking-interacting-family-arguments)
@@ -630,16 +635,22 @@ Two obligations govern the next implementation steps.
   the work.
   Conversion and inference without an independent index observation
   remain open.
+- **Class functions.** A method reference alone says little about
+  behavior. The [barrier example](LF.md#one-function-for-both-barrier-positions)
+  asks one function to restore both positions. In the supported
+  finite fragment, [each checked assignment](formal/RefinedModel.lean)
+  determines a total function on the constructors. Two witnesses may
+  disagree on unlisted inputs. Extend this link to richer data while
+  retaining the [checks on shared calls](tests/gold_spine.py).
 - **Projection.** The [reverse pass](formal/WireOpening.lean) reduces
-  residual column openings to
-  [three linear requests](BACKEND.md#three-requests-on-the-integer-opening)
-  on the committed bytes. Bind all three replies to the same bounded
-  integers fixed before field selection. Measure verifier reads as the
-  affine prefix grows at fixed residual size. Preserve exact side checks
-  or discharge them with their own range proofs. Refine the
-  [sampled oracle theorem](formal/SampledTrace.lean) to the concrete verifier and
-  account for all transcript retries. The [candidate bound](SOUNDNESS.md)
-  isolates the error from selecting the characteristic.
+  the residual data columns to [three requests](BACKEND.md#three-requests-on-the-integer-opening)
+  on retained bytes. The [two-stage proof](SOUNDNESS.md#linked-goldilocks-trial)
+  checks all three against the same bit columns committed before prime
+  selection. The [Lean bound](SOUNDNESS.md#raw-byte-observers) covers
+  adaptive submissions on a fixed statement in a finite ideal model.
+  The [source checks](tests/gold_relation.py) exercise agreement with
+  Rust. Proving that agreement and justifying concrete transcript
+  assumptions remain open.
 
 **Exit test.** Change one address, branch guard, carry, reduction, lookup
 multiplicity or field challenge. Require rejection. Account for all
@@ -664,11 +675,14 @@ round-trip traffic and peak memory separately.
 
 ### 6. State a separate hiding theorem
 
-The current replay inputs, integer digest and public cut interface are
-intended for public data. A zero-knowledge variant needs hiding at each
-boundary. The integer commitment must hide low-entropy inputs. The
-arithmetic trace and auxiliary columns need fresh blinding. Every linkage
-and query transcript must be included in the leakage analysis.
+Keep disclosed openings and cut values public. For the experimental
+`padded` writer, Lean now compares [adaptive releases](SOUNDNESS.md#repeated-attempts-on-one-plan)
+with a witness-free byte simulator. Fix one public statement, caller
+and attempt cap before sampling. The policy can choose a different
+eligible witness after each public history. The comparison includes
+the visible calls, proofs, refusals, verdicts and stopping behavior.
+It assumes independent uniform tapes and a sufficiently large common
+finite ideal oracle. Both CLI modes can disclose witness information.
 
 The [padding experiment](PROOFS.md#padding-experiment) checks the row layout and quotient identity.
 Padding and blinding have different jobs. Repeating a legal transition
@@ -703,14 +717,14 @@ the same observer and fresh coins. It matches the joint counts of
 the point sequence, the replies and the stopping length.
 
 An exactly full domain has no reserved rows, so the observer receives
-no samples. Reserving for any sample at that boundary at least doubles
-the padded size. A joint simulator including commitments, public links
-and the rest of the transcript remains open.
+no samples in that experiment. Reserving for any sample at that
+boundary at least doubles the padded size.
 
-**Exit test.** Specify the public observation and simulator, including
-lengths and transcript challenges. Include the exactly-full trace case.
-Different proof bytes on two runs are useful for debugging randomness,
-but cannot establish zero knowledge.
+**Exit test.** Exercise [repeated nonces, refusals and early stops](formal/SimulationBatchCases.lean).
+Account for the cost of preparing all attempts even when the caller
+stops early. Extend the observation model to timing and implementation
+leakage. Concrete hash and randomness assumptions still need independent
+justification.
 
 ### 7. Formalize the connected path
 

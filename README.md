@@ -187,12 +187,20 @@ compact opening and processes every integer.
 in `plain` and `padded` modes. The `no-gold` verifier needs only the mode,
 public plan and proof. Under the [binding and sampling assumptions](SOUNDNESS.md#linked-goldilocks-trial),
 acceptance supports the existence of a bounded solution. Either (7, 24)
-or (15, 20) suffices. Set [`NO_LEAN_PROJECTION`](#independent-verification)
+or (15, 20) suffices. For each selected prime the verifier runs the
+AD tape backward to derive [three requests](BACKEND.md#three-requests-on-the-integer-opening)
+on the bytes committed before selection.
+Set [`NO_LEAN_PROJECTION`](#independent-verification)
 to check both proofs against the [original query](examples/pythagoras.no).
-The pinned compact opening identifies the exact LF answer.
+The [pinned source check](proof/lean/README.md#pinned-exact-replay)
+recovers the particular answer from the opening.
 
 **Use public data.** The demo prints the assignment and both modes can
-reveal witness information. The [proof benchmark](benchmarks/README.md#experimental-goldilocks-proof-costs)
+reveal witness information. For `padded` proofs of one fixed statement,
+Lean bounds what an adaptive observer can distinguish in a
+[finite ideal model](SOUNDNESS.md#repeated-attempts-on-one-plan).
+The result gives no concrete privacy guarantee.
+The [proof benchmark](benchmarks/README.md#experimental-goldilocks-proof-costs)
 times solving, proving and verification separately.
 
 With Lean 4.24.0 installed, use `no-lean` to check the source statements.
@@ -217,6 +225,13 @@ order works. For [transpose](examples/transpose.no), the plan depends
 on **the term No found**. Lean checks its dimensions and linear matrix
 use. [Element order](LF.md#element-order-in-transpose) also requires
 the recognized fold and the vector library laws.
+
+Try [one function for both barrier positions](proof/lean/README.md#checking-one-function-on-several-inputs).
+`--verify-closed` checks the supplied function. Under the
+[Gold assumptions](SOUNDNESS.md#lf-inhabitation-from-the-source-alone),
+`--verify-gold-spine` checks that **some** supported function restores
+both positions. Lean checks the helper and instance bodies in this
+example. In a declaration-only signature, the globals remain assumptions.
 
 Even identical answers can have
 [different witnesses](PROOFS.md#two-witnesses-for-one-displayed-answer).

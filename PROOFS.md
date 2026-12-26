@@ -26,6 +26,7 @@
 | `no-replay --verify-link` | Full or compact opening and canonical wire column | The externally pinned root matches this plan, nonce and assignment. Every field cell is its prescribed reduction and all integer gates hold. |
 | `no-replay --verify-projection` | Plan, full or compact opening, nonce, root, FRI statement and proof | The opening matches the pinned root. The five outside evaluations match the projected rows and the sampled FRI checks pass. Side comparisons and omitted definitions are exact. Compact decoding checks every integer gate. |
 | [`no-gold verify`](#experimental-assignment-proofs-with-no-gold) or [`no-lean-projection --verify-gold`](proof/lean/README.md#experimental-goldilocks-proofs) | Public plan, mode and proof | Under the experimental binding and sampling assumptions, a bounded assignment satisfies the plan. |
+| [`no-lean-projection --verify-gold-spine`](proof/lean/README.md#lf-proofs-from-public-sources) | Mode, LF source with its imports, and proof | Under the [Gold assumptions](SOUNDNESS.md#lf-inhabitation-from-the-source-alone), some term meets the supported source goal. Declared globals are assumptions in a declaration-only signature. The verdict leaves the term open. |
 | `prove-tiles` | Bundle of Winterfell proofs | The arithmetic relation holds with one public integer per shared variable. |
 | Ordered synthesis | Winterfell proof | Every earlier short candidate fails and the indicated candidate succeeds. |
 | Sudoku uniqueness | Exact-cover tree | All completions agree, all are impossible, or two explicit grids differ. |
@@ -1621,9 +1622,12 @@ also permits stopping, interleaving oracle reads and privately choosing
 the next checked assignment from public history. For that interaction,
 [GoldWriterBatch.adaptive](formal/GoldWriterBatch.lean) uses an independent
 uniform finite byte tape per writer attempt. With an attempt cap of `r`,
-scan exhaustion adds at most `3r/2^256` to the event bound. These results
-do not establish zero knowledge for either CLI mode or certify its
-randomness source.
+writer scan exhaustion adds at most `3r/2^256` to the event bound.
+Comparison with the [adaptive byte simulator](SOUNDNESS.md#repeated-attempts-on-one-plan)
+at scan allowance 256 adds at most `2r/2^256` for its own field scans.
+The bound comparing two real policies is unchanged. These finite ideal
+results give no concrete zero-knowledge guarantee for either mode
+and leave OS randomness outside the model.
 
 See [which plans need new proofs](#updating-proofs-after-comparison-lowering)
 when updating the comparison compiler.
