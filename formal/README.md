@@ -1548,10 +1548,19 @@ application domains and projection types before choosing between arms.
 This keeps an earlier arm with mismatched annotations from hiding a
 later match.
 
-Starting from a [recovered record](RoutingRecord.lean), this gives
-a checked assignment when gathering and allocation have enough
-fuel. The proposal may differ from the supplied caller. Translation to
-a source graph, its occurrence limits and display remain separate.
+Every proposal for a supported visible Core target [projects and
+recovers](CoreGraphOpen.lean) with the same annotations. The compiler's
+[search and depth checks](CoreGraphBound.lean) bound the caller at
+16,384 occurrences and depth 256. The [walk](CoreGraphWalk.lean)
+therefore fits the graph budget. The [source graph](CoreGraphCode.lean)
+and its [annotation](CoreGraphAnnotation.lean) preserve the term in
+the original header.
+
+When relative preflight declines and this route is selected,
+`covered_values` starts from any checked record in the fragment above.
+If gathering finishes and there is enough fuel for the first recipe,
+`--spine-values SOURCE` succeeds. The proposal may differ from the
+supplied caller. Printing the term as LF text has a separate byte limit.
 
 For an explicit record only the source preflight and the record’s own
 checks are needed. [Readback](LFProducerRecoverySound.lean) handles

@@ -661,7 +661,7 @@ private inductive Piece where
 
 -- Keep the two facts needed across views of a cell. The proof fields
 -- erase when compiled and impose no additional checks on input.
-private inductive Decl where
+protected inductive Decl where
   | universe
   | piece (part : Piece) (ordinary : Option Form)
   | projected (p : Projection)
@@ -674,7 +674,9 @@ private inductive Decl where
   | code (node : Node)
   | ambiguous (node : Node) (candidate : Form) (app : ∃ i j, node = .app i j)
 
-private structure Cell where
+open No.EventText (Decl)
+
+structure Cell where
   decl : Decl
   refs : List Nat := []
   size : Nat := 1
@@ -698,7 +700,7 @@ private def Cell.index : Cell → Option Index.Ix
   | ⟨.code (.var i),_,_,_⟩ => some (.var i)
   | _ => none
 
-private def Cell.term : Cell → Bool
+def Cell.term : Cell → Bool
   | ⟨.code _,_,_,_⟩ | ⟨.ambiguous ..,_,_,_⟩ | ⟨.natural (.lit _) _,_,_,_⟩ => true
   | _ => false
 
@@ -797,7 +799,7 @@ private def motiveApp : Decl → Option Index.Ix → Option Form
 
 -- An application of a family is a type only after exhausting the
 -- declared telescope. No bare kind or unsaturated prefix is an object.
-private def apply (a b : Cell) (i j : Nat) : Option Decl := do
+protected def apply (a b : Cell) (i j : Nat) : Option Decl := do
   match a.decl with
   | .pending f (arg::rest) =>
     let t ← match arg with
@@ -818,6 +820,8 @@ private def apply (a b : Cell) (i j : Nat) : Option Decl := do
     return .code (.app i j)
   | _ => failure
 
+open No.EventText (apply)
+
 -- Only the source supplies constructor order, count and generated arity.
 -- Compare the exact suffix, including its absence on an ordinary declaration.
 def Header.metadata (s : Header) : Std.HashMap String (List String) := Id.run do
@@ -834,7 +838,7 @@ def Header.metadata (s : Header) : Std.HashMap String (List String) := Id.run do
 private abbrev CellReader := Header → Std.HashMap String (List String) →
   Array Cell → List String → Option Cell
 
-private def cell (s : Header) (metadata : Std.HashMap String (List String))
+def cell (s : Header) (metadata : Std.HashMap String (List String))
     (cells : Array Cell) (fields : List String) : Option Cell := do
   let get := fun x => do
     let i ← number x
@@ -969,21 +973,21 @@ private def readCells (s : Header) (text : String) (decode : CellReader := cell)
 
 -- The graph addresses are one-based. Both projections read the same
 -- declaration, even when a row has more than one interpretation.
-private def atCell (cells : Array Cell) (i : Nat) : Option Cell := do
+def atCell (cells : Array Cell) (i : Nat) : Option Cell := do
   guard (0 < i)
   cells[i-1]?
 
-private def Cell.code (c : Cell) : Option Node :=
+def Cell.code (c : Cell) : Option Node :=
   match c.decl with
   | .code n | .ambiguous n .. => some n
   | .projected p => some (.global p.slot)
   | _ => none
 
-private def Cell.object? (c : Cell) : Option Nat := do
+def Cell.object? (c : Cell) : Option Nat := do
   let .global i ← c.code | failure
   return i
 
-private def project (cells : Array Cell) (t : Nat) (indexed : Bool) : Graph :=
+protected def project (cells : Array Cell) (t : Nat) (indexed : Bool) : Graph :=
   let code i := (atCell cells i).bind Cell.code
   let atom := fun i => do
     let .ty (.atom n) := (← atCell cells i).decl | failure
@@ -1000,6 +1004,8 @@ private def project (cells : Array Cell) (t : Nat) (indexed : Bool) : Graph :=
     let .projected p := (← atCell cells i).decl | failure
     return p
   ⟨code,atom,typeForm,family,index,t+1,indexed,cells.toList.filterMap Cell.object?,projection⟩
+
+open No.EventText (project)
 
 def readGraph (s : Header) (text : String) : Option Graph :=
   (readCells s text).map fun (cells,t,indexed) => project cells t indexed

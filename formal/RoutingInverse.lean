@@ -138,11 +138,11 @@ private theorem choose {f g : Rule Γ a} (left : Inverts f n) (right : Inverts g
       exact choose_right hit lo (right (by omega) (.live exactRight use))
 
 -- Keep the grade index abstract when inverting the lambda rule.
-private def Body : {Γ : Scope} → {a : Ty} → Rule Γ a → Evidence → Prop
+def Body : {Γ : Scope} → {a : Ty} → Rule Γ a → Evidence → Prop
   | _,_,.lam _ t,e => ∃ x, e = .lam x ∧ Member t x
   | _,_,_,_ => True
 
-private theorem body_of {r : Rule Γ a} {e} (h : Member r e) : Body r e := by
+theorem body_of {r : Rule Γ a} {e} (h : Member r e) : Body r e := by
   cases h with
   | lam member => exact ⟨_,rfl,member⟩
   | _ => trivial

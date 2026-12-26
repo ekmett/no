@@ -7,13 +7,13 @@ open Explicit (Raw)
 -- Index its source expression separately for the same bounded term
 -- reader. Resolve objects by their existing slots, sharing references.
 -- Positions in TermRow syntax are zero-based, graph roots one-based.
-private structure Rows where
+structure Rows where
   terms : Array TermRow := #[]
   shared : Std.HashMap (Option Nat × List String) Nat := ∅
 
-private abbrev Build := StateT Rows Option
+abbrev Build := StateT Rows Option
 
-private def emit (row : TermRow) : Build Nat := do
+def emit (row : TermRow) : Build Nat := do
   let key ← match row with
     | .object k => pure (some k,[])
     | .syntaxRow tokens => pure (none,tokens)
@@ -34,7 +34,7 @@ private def primitive (name : String) : Build Nat := do
   let ty ← emit (.syntaxRow ["arrow","1",n,toString step])
   emit (.syntaxRow ["const",name,toString ty])
 
-private def indexBody (h : Header) : Nat → Raw → Build Nat
+def indexBody (h : Header) : Nat → Raw → Build Nat
   | 0,_ => failure
   | _+1,.atom key => do
     let k := key / 3

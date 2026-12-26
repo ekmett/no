@@ -14,14 +14,14 @@ open Core Record Routing
 
 deriving instance Hashable for Kernel.Grade, Ty
 
-private abbrev Work := StateT Nat Option
+abbrev Work := StateT Nat Option
 
-private def spend (n := 1) : Work Unit := do
+def spend (n := 1) : Work Unit := do
   let fuel ← get
   guard (n ≤ fuel)
   set (fuel-n)
 
-private def alternatives {Γ a} : Option (Rule Γ a) → Option (Rule Γ a) → Option (Rule Γ a)
+def alternatives {Γ a} : Option (Rule Γ a) → Option (Rule Γ a) → Option (Rule Γ a)
   | none,y => y
   | x,none => x
   | some l,some r => some (.choice l r)
@@ -37,7 +37,7 @@ private def reaches (goal : Ty) (allowCases : Bool) (a : Ty) : Bool :=
 
 -- A case consumes the whole neutral subject, including its applications
 -- and projections. The handler pair starts after that subject.
-private def handlers {Γ : Scope} (goal : Ty)
+def handlers {Γ : Scope} (goal : Ty)
     (sub : (a : Ty) → Work (Option (Rule Γ a))) :
     (subject : Ty) → Rule Γ subject → Work (Option (Rule Γ goal))
   | .neg (.both (.neg a) (.neg b)), s => do
@@ -46,7 +46,7 @@ private def handlers {Γ : Scope} (goal : Ty)
     return some (.cases s l r)
   | _,_ => pure none
 
-private def eliminate {Γ : Scope} (goal : Ty)
+def eliminate {Γ : Scope} (goal : Ty)
     (premise : (a : Ty) → Work (Option (Rule Γ a)))
     (arms : Option ((a : Ty) → Work (Option (Rule Γ a))))
     (a : Ty) (head : Rule Γ a) :
@@ -75,7 +75,7 @@ private def eliminate {Γ : Scope} (goal : Ty)
     | .zero => return none
   | _ => return branch
 
-private def introduce {Γ : Scope}
+def introduce {Γ : Scope}
     (sub : (Δ : Scope) → (a : Ty) → Work (Option (Rule Δ a))) :
     (goal : Ty) → Work (Option (Rule Γ goal))
   | .arr a b .one => do return (← sub ((a,true)::Γ) b).map (Rule.lam true)
@@ -94,7 +94,7 @@ private def introduce {Γ : Scope}
 -- spend another level for each sibling argument. At the frontier we
 -- still allow introductions, variables and projections. Exhausting the
 -- separate work budget aborts the plan instead of fabricating a failure.
-private def search : Nat → Nat → List Ty → (Γ : Scope) → (goal : Ty) → Work (Option (Rule Γ goal))
+def search : Nat → Nat → List Ty → (Γ : Scope) → (goal : Ty) → Work (Option (Rule Γ goal))
   | 0, _, _, _, _ => failure
   | depth+1, rounds, spent, Γ, goal => do
     spend
@@ -247,7 +247,7 @@ structure Opening (tape : Plan) (reads : Values → Prop) where
   checked : Record.check tape words = true
   origin : reads (values xs)
 
-private def project {α : Type} [DecidableEq α] (p : Plan)
+def project {α : Type} [DecidableEq α] (p : Plan)
     (encode : α → Option (List Nat)) (decode : Values → α)
     {reads : α → Prop} (term : α) (origin : reads term) :
     Option (Opening p (fun v => reads (decode v))) := do

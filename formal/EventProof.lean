@@ -13,14 +13,14 @@ import UseCount
 namespace No.EventProof
 open Core Usage CheckEvents Record
 
-private structure Fragment (s : Statement) (ctx : Explicit.Ctx) (id : Nat) where
+structure Fragment (s : Statement) (ctx : Explicit.Ctx) (id : Nat) where
   ty : Ty
   term : Evidence
   source : CheckEvents.Reads s ctx id term
 
 -- An expected type supplies annotations for introductions. Application
 -- heads, projections and case subjects must synthesize their own type.
-private def annotate (s : Statement) : Nat → (ctx : Explicit.Ctx) → (id : Nat) → Option Ty →
+def annotate (s : Statement) : Nat → (ctx : Explicit.Ctx) → (id : Nat) → Option Ty →
     Option (Fragment s ctx id)
   | 0, _, _, _ => none
   | fuel+1, ctx, id, expected => do
