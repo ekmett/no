@@ -2381,8 +2381,8 @@ A candidate that fails tagging, rendering or decoding cannot authorize
 the additional search. `class_preserved` retains the exact original
 target on every prior success. In the extended single-class case
 `GroupedProgram.direct` requires an additional replay of the same
-input graph by the original closed checker. It shares [Bundle.valid](ClassBundleSound.lean) with
-the direct checker. [Grouped calls](ModuleGroupedPlan.lean) specialize
+input graph by the original closed checker. Both declaration checks
+use [Bundle.valid](ClassBundleSound.lean) for the ordered assembly. [Grouped calls](ModuleGroupedPlan.lean) specialize
 one visible carrier with every requested dictionary in source order.
 [Certificate.demand](ModuleClassValidity.lean) traces each position
 to a checked instance from the entry or a direct import. The goal
@@ -2413,6 +2413,19 @@ even if a helper discards the result of a call.
 combines this requirement with the indexed judgment on the same term.
 See [the swatch commands](../proof/lean/README.md#checked-class-dispatch)
 and the [ideal oracle assumptions](../SOUNDNESS.md#lf-inhabitation-from-the-source-alone).
+
+[ModuleSearch.dispatch](ModuleSearchSound.lean) gets a checked assignment
+for every published class dispatch plan. [ClassAssignment](ClassAssignmentSound.lean)
+chooses ordinal zero at each decision in the emitted tree. Its inverse
+recovers those same words from the resulting term. `Solution.unary`
+and `Solution.grouped` identify the original typed caller.
+This already proves existence for these plans. A supplied graph
+must project to the same words to link to that assignment.
+
+[The Gold writer](GoldLFSearchSound.lean) uses the plan's original
+claim and checks arithmetic admission separately in each mode.
+`refined_ready_iff` retains the stronger preparation guarantee for
+reachable class-function refinements.
 
 ### Class functions on finite data
 

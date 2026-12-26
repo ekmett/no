@@ -12,7 +12,7 @@ inductive Failure where
   | unreachable
 
 def Failure.message : Failure → String
-  | .unsupported => "unsupported source for class-function refinement search"
+  | .unsupported => "unsupported source for class dispatch or refinement search"
   | .unreachable => "no permitted nonempty class-function path matches the observations"
 
 structure Solution (snap : Snapshot) where
@@ -25,16 +25,19 @@ structure Solution (snap : Snapshot) where
 
 def Solution.text {snap : Snapshot} (s : Solution snap) := Compare.words s.words ++ "\n"
 
-def solve (snap : Snapshot) : Except Failure (Solution snap) :=
-  match (target snap).attach with
-  | none => .error .unsupported
-  | some ⟨t,built⟩ =>
+def solveAt {snap : Snapshot} (t : Target snap) (built : target snap = some t) :
+    Except Failure (Solution snap) :=
     match front : t.front with
     | .refined r =>
       match (RefinedAssignment.solve r).attach with
       | none => .error .unreachable
       | some ⟨words,ok⟩ => .ok ⟨t,built,r,front,words,ok⟩
     | _ => .error .unsupported
+
+def solve (snap : Snapshot) : Except Failure (Solution snap) :=
+  match (target snap).attach with
+  | none => .error .unsupported
+  | some ⟨t,built⟩ => solveAt t built
 
 #print axioms solve
 end No.RefinedSourceSolve

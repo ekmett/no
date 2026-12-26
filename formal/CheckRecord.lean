@@ -5,6 +5,7 @@ import ModuleFiles
 import SubjectTagSource
 import LFRelativeDiagnostic
 import RefinedProof
+import ModuleSearch
 import Literate
 import LinkedText
 import ArithmeticText
@@ -358,7 +359,7 @@ private def spineValues : List String → IO UInt32
         (No.LFRelativeDiagnostic.values source raw)
     | .inr snap =>
       writeSpine No.RefinedSourceSolve.Failure.message
-        ((No.RefinedSourceSolve.solve snap).map No.RefinedSourceSolve.Solution.text)
+        ((No.ModuleSearch.solve snap).map No.ModuleSearch.Solution.text)
   | [dag,source] => do
     let values := match ← No.EventText.ModuleFiles.readSpine source with
       | .inl raw => fun text => No.LFRelativeRoute.valuesFile text source raw
@@ -610,8 +611,8 @@ private def dispatch (args : List String) : IO UInt32 := do
     IO.println "       no-lean -h | --help"
     for c in commands do IO.println s!"       {c.usage}"
     IO.println "--verify-relative assumes the opaque declarations in SOURCE."
-    IO.println "Without a DAG, --spine-values searches admitted relative LF applications and class-function refinements."
-    IO.println "--spine-proof reads a full or compact record for these plans, or searches without one."
+    IO.println "Without a DAG, --spine-values solves admitted relative LF, class dispatch and refinement plans."
+    IO.println "--spine-proof supports relative LF and refinements, with or without a record."
     IO.println "SOURCE paths and batch %find sources ending in .lno use literate No."
     IO.println "Use -- before a batch or ./ before a filename beginning with a dash."
     return 0

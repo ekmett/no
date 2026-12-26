@@ -23,7 +23,7 @@ private def usage :=
   "  CASE uses one-based ARG=VALUE or natural NAME=VALUE. Omit outputs when no equations remain.\n" ++
   "no-lean-projection --prove-gold (plain|padded) PLAN VALUES NEW_PROOF\n" ++
   "no-lean-projection --prove-gold-spine (plain|padded) SOURCE [DAG] NEW_PROOF\n" ++
-  "  Omit DAG to search a supported relative LF application or class-function refinement.\n" ++
+  "  Omit DAG for a supported relative LF application, class dispatch or refinement.\n" ++
   "no-lean-projection --prove-gold-public (plain|padded) natural SOURCE PLAN VALUES NEW_PROOF\n" ++
   "no-lean-projection --prove-gold-public (plain|padded) signed BITS SOURCE PLAN VALUES NEW_PROOF\n" ++
   "  Print the --publish line only after storing the proof for the marked case.\n" ++

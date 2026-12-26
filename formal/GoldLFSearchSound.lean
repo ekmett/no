@@ -1,6 +1,6 @@
 import GoldLFSearch
 import LFRelativeSearchSound
-import RefinedSourceSolveSound
+import ModuleSearchSound
 import GoldLFAdmissionSound
 import GoldAdmissionRelease
 import BoundedRead
@@ -11,7 +11,7 @@ import BoundedRead
 namespace No.GoldLFSearch
 set_option autoImplicit false
 open GoldLFAdmission (Source)
-open RefinedSourceSolve (solve Solution)
+open RefinedSourceSolve (Solution)
 open NativeFri (Suite)
 open GoldProtocol (Mode)
 open GoldWriterInput (Job)
@@ -29,7 +29,7 @@ theorem native (s : Solution snap) (hash : Suite) (mode : Mode) :
     writer hash mode (.modules snap) =
       GoldWriterInput.prepare hash 256 mode s.t.text.toUTF8 (GoldValues.encode s.words) := by
   obtain ⟨_,selected,orig⟩ := GoldLFAdmission.refined_route (label s) mode
-  rw [writer_eq hash mode s.chosen]
+  rw [writer_eq hash mode (ModuleSearch.preserved s)]
   exact GoldAdmission.writer_native (GoldWire.canonical s.t.decoded).1 selected orig hash 256 _
 
 theorem reader (s : Solution snap) (hash : Suite) (mode : Mode) :
@@ -51,7 +51,7 @@ theorem same_job (s : Solution snap) {graph : ByteArray}
     (hash : Suite) (mode : Mode) :
     GoldLFAdmission.writer hash 256 mode (.modules snap) graph =
       writer hash mode (.modules snap) := by
-  rw [GoldLFAdmission.writer,same,writer_eq hash mode s.chosen]
+  rw [GoldLFAdmission.writer,same,writer_eq hash mode (ModuleSearch.preserved s)]
   rfl
 
 private theorem ready {p : Record.Plan} {text : String} {xs : List Nat}
@@ -78,34 +78,31 @@ private theorem ready {p : Record.Plan} {text : String} {xs : List Nat}
     have read : GoldPaddedWriter.source 256 text = some ⟨p,src⟩ := GoldPaddedWriter.source_ok src
     simp [GoldWriterInput.prepare,parsed,read]
 
--- This is reachability by one nonempty word, without a length
--- premise. Preparation is deterministic. Issuance can still refuse.
-theorem ready_iff (hash : Suite) (mode : Mode) :
-    (∃ job, writer hash mode (.modules snap) = .ok job) ↔
-      ∃ t : ModuleApplications.Target snap, ModuleApplications.target snap = some t ∧
-        ∃ r, t.front = .refined r ∧ RefinedCorrect.Reachable r := by
-  cases step : solve snap with
+-- A refinement still prepares in either mode exactly when its
+-- observations are reachable by a nonempty word.
+theorem refined_ready_iff {t : ModuleApplications.Target snap} {r}
+    (built : ModuleApplications.target snap = some t) (front : t.front = .refined r)
+    (hash : Suite) (mode : Mode) :
+    (∃ job, writer hash mode (.modules snap) = .ok job) ↔ RefinedCorrect.Reachable r := by
+  rw [← RefinedSourceSolve.solved_iff built front]
+  cases step : RefinedSourceSolve.solve snap with
   | error reason =>
-    rw [(refused hash mode step).1]
-    constructor
-    · rintro ⟨_,bad⟩
-      contradiction
-    rintro ⟨t,built,r,front,path⟩
-    cases reason with
-    | unsupported =>
-      exact (RefinedSourceSolve.unsupported_iff.mp step ⟨t,built,r,front⟩).elim
-    | unreachable =>
-      exact ((RefinedSourceSolve.unreachable_iff built front).mp step path).elim
+    have failed : ModuleSearch.solve snap = .error reason := by
+      rw [ModuleSearch.refined built front,step]; rfl
+    simp [(refused hash mode failed).1]
   | ok s =>
-    rw [native s]
-    constructor
-    · intro _
-      exact ⟨s.t,s.compiled,s.r,s.front,(RefinedCorrect.reachable_iff s.compiled s.front).mpr
-        ((RefinedCorrect.holds_iff s.front).mp s.established)⟩
-    intro _
     obtain ⟨supported,limits⟩ := FlowBound.refined_sizes s.t s.r s.front
-    exact ready s.t.decoded s.checked supported limits
-      (FlowBound.refined_cap s.t s.r s.front) hash mode
+    rw [native s]
+    exact iff_of_true (ready s.t.decoded s.checked supported limits
+      (FlowBound.refined_cap s.t s.r s.front) hash mode) ⟨s,rfl⟩
+
+theorem module_same_job (s : ModuleSearch.Solution snap) {graph : ByteArray}
+    (same : GoldLFAdmission.project (.modules snap) graph = some (s.t.text,s.text))
+    (hash : Suite) (mode : Mode) :
+    GoldLFAdmission.writer hash 256 mode (.modules snap) graph =
+      writer hash mode (.modules snap) := by
+  rw [GoldLFAdmission.writer,same,writer_eq hash mode s.chosen]
+  rfl
 
 -- The prepared cells determine the same typed LF caller and raw
 -- computation on every written input. Public replay does not require
@@ -122,6 +119,54 @@ theorem meaning (s : Solution snap) :
   exact ⟨by simp [GoldLFAdmission.compile,s.compiled,label s],
     s.established,s.t.recovered,s.parsed,cells,ready,
     RefinedCorrect.assignment s.front s.checked ready⟩
+
+-- For ordinary application and class plans a search success can precede a
+-- deterministic refusal by the requested arithmetic backend.
+def Available (mode : Mode) (text : String) : Prop :=
+  match mode with
+  | .plain => (GoldPlainPrior.source text).isSome
+  | .padded => (GoldAdmission.select .padded text).isSome
+
+private theorem admitted_iff {text : String} {p : Record.Plan} {words : List Nat}
+    (decoded : TextRecord.decodePlan text = some p)
+    (checked : Record.check p words = true)
+    (hash : Suite) (mode : Mode) :
+    (∃ job, GoldAdmission.prepareWriter hash 256 mode text.toUTF8 (GoldValues.encode words) = .ok job) ↔
+      Available mode text := by
+  have parsed := GoldValues.accepted (GoldValues.plan_size decoded) (Utf8.roundtrip _) decoded checked
+  have bound := (GoldWire.canonical decoded).1
+  cases mode with
+  | plain =>
+    obtain ⟨r,chosen,native⟩ := GoldAdmission.select_plain decoded
+    rw [GoldAdmission.writer_native bound chosen native]
+    cases hit : GoldPlainPrior.source text with
+    | none => simp [GoldWriterInput.prepare,parsed,hit,Available]
+    | some pair =>
+      obtain ⟨_,_⟩ := pair
+      simp [GoldWriterInput.prepare,parsed,hit,Available]
+  | padded =>
+    cases hit : GoldAdmission.select .padded text with
+    | none =>
+      simp [GoldAdmission.prepareWriter,GoldVerifierInput.decode_iff.mpr bound,
+        GoldAdmission.routeBytes,hit,Available]
+    | some r =>
+      have same := Option.some.inj (decoded.symm.trans r.parsed)
+      have checked : Record.check r.original words := by rw [← same]; exact checked
+      obtain ⟨_,_,cross⟩ := GoldAdmission.crossing hit ⟨_,parsed,checked⟩
+      exact iff_of_true ⟨_,GoldAdmission.Crossing.prepared hit cross hash⟩ (by simp [Available,hit])
+
+-- The ordinary and ordered class plans use the same arithmetic
+-- admission checks as a graph projected onto that plan.
+theorem ready_iff (hash : Suite) (mode : Mode) :
+    (∃ job, writer hash mode (.modules snap) = .ok job) ↔
+      ∃ s, ModuleSearch.solve snap = .ok s ∧ Available mode s.t.text := by
+  cases step : ModuleSearch.solve snap with
+  | error reason =>
+    rw [(refused hash mode step).1]
+    simp
+  | ok s =>
+    rw [writer_eq hash mode step]
+    simpa using admitted_iff s.t.decoded s.checked hash mode
 
 section Relative
 variable {path src : String} {bytes : ByteArray} (raw : GoldSpine.Original bytes src)
@@ -263,37 +308,6 @@ theorem relative_reader (prior : Applications.target src path = none)
   exact GoldLFAdmission.prepare_iff.mpr ⟨_,(relative_meaning raw s).1,
     (GoldAdmission.reader_native selected orig ..).symm⟩
 
--- For arbitrary application plans a search success can precede a
--- deterministic refusal by the requested arithmetic backend.
-def Available (mode : Mode) (text : String) : Prop :=
-  match mode with
-  | .plain => (GoldPlainPrior.source text).isSome
-  | .padded => (GoldAdmission.select .padded text).isSome
-
-private theorem admitted_iff (hash : Suite) (mode : Mode) :
-    (∃ job, writer hash mode (.file path bytes) = .ok job) ↔ Available mode s.t.text := by
-  rw [relative_writer_eq hash mode raw s.chosen]
-  have bound := (GoldWire.canonical s.t.decoded).1
-  cases mode with
-  | plain =>
-    obtain ⟨r,chosen,native⟩ := GoldAdmission.select_plain s.t.decoded
-    rw [GoldAdmission.writer_native bound chosen native]
-    cases hit : GoldPlainPrior.source s.t.text with
-    | none => simp [GoldWriterInput.prepare,s.parsed,hit,Available]
-    | some pair =>
-      obtain ⟨_,_⟩ := pair
-      simp [GoldWriterInput.prepare,s.parsed,hit,Available]
-  | padded =>
-    cases hit : GoldAdmission.select .padded s.t.text with
-    | none =>
-      simp [GoldAdmission.prepareWriter,GoldVerifierInput.decode_iff.mpr bound,
-        GoldAdmission.routeBytes,hit,Available]
-    | some r =>
-      have same := Option.some.inj (s.t.decoded.symm.trans r.parsed)
-      have checked : Record.check r.original s.words := by rw [← same]; exact s.checked
-      obtain ⟨_,_,cross⟩ := GoldAdmission.crossing hit ⟨_,s.parsed,checked⟩
-      exact iff_of_true ⟨_,GoldAdmission.Crossing.prepared hit cross hash⟩ (by simp [Available,hit])
-
 theorem file_ready_iff (hash : Suite) (mode : Mode) (path : String) :
     (∃ job, writer hash mode (.file path bytes) = .ok job) ↔
       ∃ s, LFRelativeSearch.solve path src = .ok s ∧ Available mode s.t.text := by
@@ -301,7 +315,9 @@ theorem file_ready_iff (hash : Suite) (mode : Mode) (path : String) :
   | error reason =>
     rw [(relative_refused hash mode raw step).1]
     simp
-  | ok result => simp [admitted_iff raw result hash mode]
+  | ok result =>
+    rw [relative_writer_eq hash mode raw step]
+    simpa using admitted_iff result.t.decoded result.checked hash mode
 
 #print axioms file_ready_iff
 
@@ -329,15 +345,15 @@ theorem relative_ready_iff (hash : Suite) (mode : Mode) (path : String)
 end Relative
 
 -- Successful search on a file establishes only a relative judgment.
--- Module search still selects exclusively the checked refinement branch.
+-- Module claims come from the same public compiler used by the reader.
 def searchClaim : Source → GoldModules.Claim
   | .file .. => .relative
-  | .modules .. => .refined
+  | .modules snap => ((ModuleApplications.target snap).map GoldModules.classify).getD .refined
 
 inductive Origin : Source → String → List Nat → Prop where
   | file {path src : String} {bytes : ByteArray} (raw : GoldSpine.Original bytes src)
       (s : LFRelativeSearch.Solution path src) : Origin (.file path bytes) s.t.text s.words
-  | modules {snap} (s : Solution snap) : Origin (.modules snap) s.t.text s.words
+  | modules {snap} (s : ModuleSearch.Solution snap) : Origin (.modules snap) s.t.text s.words
 
 theorem Origin.public {text words} (found : Origin input text words) :
     GoldLFAdmission.compile input = some (searchClaim input,text) ∧
@@ -348,8 +364,8 @@ theorem Origin.public {text words} (found : Origin input text words) :
     obtain ⟨compiled,holds,_⟩ := relative_meaning raw s
     exact ⟨compiled,holds,_,s.t.decoded,s.checked⟩
   | modules s =>
-    obtain ⟨compiled,holds,_⟩ := meaning s
-    exact ⟨compiled,holds,_,s.t.decoded,s.checked⟩
+    simp only [GoldLFAdmission.compile,searchClaim,s.compiled,Option.map_some,Option.getD_some]
+    exact ⟨trivial,s.established,_,s.t.decoded,s.checked⟩
 
 theorem Origin.reader_eq {text words} (found : Origin input text words)
     (hash : Suite) (mode : Mode) :
@@ -383,7 +399,7 @@ theorem origin (sent : issue hash mode input tape = some proof) :
         | error reason => rw [(relative_refused hash mode raw step).2] at sent; contradiction
         | ok s => exact ⟨_,_,.file raw s⟩
     | modules snap =>
-      cases found : solve snap with
+      cases found : ModuleSearch.solve snap with
       | error reason => rw [(refused hash mode found).2] at sent; contradiction
       | ok s => exact ⟨_,_,.modules s⟩
   obtain ⟨text,words,source⟩ := solved
@@ -442,6 +458,8 @@ theorem streamed {ε σ δ τ : Type}
 #print axioms reader
 #print axioms issue_eq
 #print axioms same_job
+#print axioms refined_ready_iff
+#print axioms module_same_job
 #print axioms ready_iff
 #print axioms meaning
 #print axioms Origin.job_eq

@@ -162,7 +162,8 @@ causes rejection.
 "$k" --verify-gold-spine plain "$source" "$proof"
 ```
 
-You can omit the graph for [single-file relative LF plans](../../LF.md#one-plan-for-both-receipt-proofs)
+You can omit the graph for [single-file relative LF plans](../../LF.md#one-plan-for-both-receipt-proofs),
+[checked class dispatch](#checked-class-dispatch)
 and [class-function refinements](#checking-one-function-on-several-inputs).
 In `--prove-gold-spine MODE SOURCE NEW_PROOF` the writer searches for
 one satisfying assignment. It can work even if `--spine-proof` cannot
@@ -286,8 +287,8 @@ The two initial single-class searches specialize a call when its
 final result determines the carrier. If neither builds a candidate,
 the ordered dictionary planner also considers visible carriers whose
 calls return another type. A supplied graph then passes both checks.
-An existing plan always wins, even when it excludes the supplied graph. It supports local
-variables, visible nullary constructors, applications, linear and
+An existing plan always wins, even when it excludes the supplied graph.
+The planner supports local variables, visible nullary constructors, applications, linear and
 unrestricted lambdas, and additive pairs.
 The planner can miss valid graphs. The plan format requires at least
 one private slot and one gate. A refusal leaves inhabitation open.
@@ -310,11 +311,25 @@ done
 
 Both report
 `proof of inhabitation from checked class instances with ordered dictionary dispatch`.
-The writer requires a graph. The reader rebuilds the plan from the
+The reader rebuilds the plan from the
 source before reading the proof. The direct call needs only `panel`.
 `afterFeed` needs `feeder` followed by `panel`. The grouped planner
 requires a visible carrier and a local or directly imported instance
 for each constraint. The verdict leaves the caller and lamp color open.
+
+Omit the graph to take the first alternative at each decision in
+the plan. This may choose another caller. To inspect the assignment
+or run the writer directly, use the same `s`, `d` and `k` as above.
+
+```sh
+formal/.lake/build/bin/no-lean --spine-values "$s"
+"$k" --prove-gold-spine padded "$s" "$d/chosen.gold"
+"$k" --verify-gold-spine padded "$s" "$d/chosen.gold"
+```
+
+A published class dispatch plan already has such an assignment.
+Gold admission and sampling can still fail. Among class goals,
+`--spine-proof` currently prints callers only for function refinements.
 
 ### Checking a class function on one input
 

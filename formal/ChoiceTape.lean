@@ -357,6 +357,34 @@ theorem local_addresses (emitted : build sizes i = some b) :
   obtain ⟨_,ok,rfl⟩ := built emitted
   exact (shape ok i).2.2.2
 
+-- Choose ordinal zero at every row, including forced rows. On an
+-- emitted block the encoder below avoids constructing any proof term.
+-- Its input is only the block, before framing or public extension.
+def first (slots : Slots) : List Nat :=
+  slots.flatMap fun
+    | some last => [0,last]
+    | none => []
+
+def zeros (sizes : List Nat) : List Nat := List.replicate sizes.length 0
+
+theorem first_ok (emitted : build sizes i = some b) :
+    Within sizes (zeros sizes) ∧ b.inputs (zeros sizes) = some (first b.slots) := by
+  obtain ⟨room,ok,rfl⟩ := built emitted
+  clear emitted room
+  induction sizes generalizing i with
+  | nil => exact ⟨.nil,rfl⟩
+  | cons n ns ih =>
+    obtain ⟨⟨positive,_⟩,tail⟩ := List.forall_mem_cons.mp ok
+    rw [show zeros (n::ns) = 0::zeros ns by simp [zeros,List.replicate_succ]]
+    refine ⟨.cons positive (ih (i:=i) tail).1,?_⟩
+    match n with
+    | 0 => contradiction
+    | 1 => exact (ih (i:=i) tail).2
+    | n+2 =>
+      simp [emit,guard,(ih (i:=i+3) tail).2,first]
+
+#print axioms first_ok
+
 -- A reusable read is a single choice with a possible activation.
 -- De Bruijn ranks need not be consecutive. Rank zero within the table
 -- refers to the nearest eligible binder, wherever that binder occurs.

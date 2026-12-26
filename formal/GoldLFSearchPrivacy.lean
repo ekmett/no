@@ -27,7 +27,7 @@ def prepare (input : Source) : Request → Option (String × String)
   | some graph => GoldLFAdmission.project input graph
   | none =>
     match input with
-    | .modules snap => (RefinedSourceSolve.solve snap).toOption.map fun s => (s.t.text,s.text)
+    | .modules snap => (ModuleSearch.solve snap).toOption.map fun s => (s.t.text,s.text)
     | .file path raw => do
       let text ← GoldSpine.decode raw
       let s ← (LFRelativeSearch.solve path text).toOption
@@ -56,7 +56,7 @@ theorem early (miss : prepare input req = none) :
   | none =>
     cases input with
     | modules snap =>
-      cases solved : RefinedSourceSolve.solve snap with
+      cases solved : ModuleSearch.solve snap with
       | error why => exact ⟨⟨_,fun h => (GoldLFSearch.refused h .padded solved).1⟩,
           fun h => (GoldLFSearch.refused h .padded solved).2⟩
       | ok s => simp [prepare,solved,Except.toOption] at miss
@@ -140,7 +140,7 @@ theorem projected (yes : prepare input req = some (text,full)) :
   | none =>
     cases input with
     | modules snap =>
-      cases found : RefinedSourceSolve.solve snap with
+      cases found : ModuleSearch.solve snap with
       | error => simp [prepare,found,Except.toOption] at yes
       | ok s =>
         simp [prepare,found,Except.toOption] at yes
@@ -208,7 +208,7 @@ theorem ready_iff (h : Suite) :
 -- The two compiler families that guarantee native admission retain
 -- their stronger preparation guarantee.
 def NativeInput : Source → Prop
-  | .modules _ => True
+  | .modules snap => ∀ t, ModuleApplications.target snap = some t → ClassAssignment.words t = none
   | .file path raw => ∀ src, GoldSpine.Original raw src → Applications.target src path = none
 
 theorem source_case (prior : NativeInput input) (ok : (prepare input none).isSome) :
@@ -220,11 +220,14 @@ theorem source_case (prior : NativeInput input) (ok : (prepare input none).isSom
     exact ⟨d,rfl,d.roundtrip,native,claim⟩
   cases input with
   | modules snap =>
-    cases found : RefinedSourceSolve.solve snap with
+    cases found : ModuleSearch.solve snap with
     | error => simp [prepare,found,Except.toOption] at ok
     | ok s =>
-      have label : GoldModules.classify s.t = .refined :=
-        (GoldModules.classify_refined s.t).mpr ⟨s.r,s.front⟩
+      have label : GoldModules.classify s.t = .refined := by
+        rcases s.origin with yes | ⟨r,front,_⟩
+        · rw [prior _ s.compiled] at yes
+          contradiction
+        · exact (GoldModules.classify_refined s.t).mpr ⟨r,front⟩
       have built : GoldLFAdmission.compile (.modules snap) = some (.refined,s.t.text) := by
         simp [GoldLFAdmission.compile,s.compiled,label]
       obtain ⟨r,selected,native⟩ := GoldLFAdmission.refined_route label .padded
@@ -245,7 +248,7 @@ theorem source_case (prior : NativeInput input) (ok : (prepare input none).isSom
         exact ⟨⟨_,_,_,built,r,selected⟩,rfl,native,.inr rfl⟩
 
 -- Source solving and padded admission are independent for ordinary
--- application plans. A deterministic refusal by either stage is
+-- application and class plans. A deterministic refusal by either stage is
 -- outside the requests admitted to a mixed policy.
 theorem search_iff (h : Suite) :
     (prepare input none).isSome ∧ (Case.fromSource input).isSome ↔

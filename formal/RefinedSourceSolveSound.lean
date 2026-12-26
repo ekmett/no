@@ -15,7 +15,7 @@ variable {snap : Snapshot} {t : Target snap} {r : RefinedProgram snap t.src}
 theorem unsupported_iff :
     solve snap = .error .unsupported ↔
       ¬ ∃ t : Target snap, target snap = some t ∧ ∃ r, t.front = .refined r := by
-  unfold solve
+  unfold solve solveAt
   cases hit : (target snap).attach with
   | none =>
     simp [Option.attach_eq_none_iff.mp hit]
@@ -31,7 +31,7 @@ theorem unsupported_iff :
 theorem unreachable_iff (built : target snap = some t) (front : t.front = .refined r) :
     solve snap = .error .unreachable ↔ ¬ Reachable r := by
   rw [← RefinedAssignment.none_iff front,solve,Option.attach_eq_some _ ⟨t,built⟩]
-  simp only
+  simp only [solveAt]
   split
   · rename_i s h
     cases ModuleApplications.Front.refined.inj (front.symm.trans h)
@@ -44,7 +44,7 @@ theorem unreachable_iff (built : target snap = some t) (front : t.front = .refin
 theorem Solution.chosen (s : Solution snap) : solve snap = .ok s := by
   obtain ⟨t,built,r,front,words,solved⟩ := s
   rw [solve,Option.attach_eq_some _ ⟨t,built⟩]
-  simp only
+  simp only [solveAt]
   split
   · rename_i other h
     cases ModuleApplications.Front.refined.inj (front.symm.trans h)

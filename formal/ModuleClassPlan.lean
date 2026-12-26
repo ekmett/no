@@ -103,15 +103,22 @@ theorem Program.replay (p : Program a c mode) {frame : String} {words xs : List 
     Permitted a c mode 0 true (p.q.evidence (Record.values xs)) :=
   ModuleClassPlan.replay p.q (G:=Permitted a c mode 0 true) p.legal ready checked
 
+-- The class compiler emits a typed choice block. A Program alone
+-- need not have this form, since refinement uses a path tape.
+def Emitted {s : Scope} {t : Ty} (b : PlanTree.Block s t 0) :=
+  ∃ (G : Proof → Prop) (r : Route s t (TypedPlan.full s) G) (out : TypedPlan.Block s t 0 G),
+    TypedPlan.emit r 0 = some out ∧ out.toBlock = b
+
 private def initial (c : Certificate a.probe) :=
   PlanTree.outer (c.declarations.map normal) c.registration.header.objects.length
 
 private def assemble (a : Assembly) (c : Certificate a.probe)
     (r : Route (initial c) (normal c.target) (TypedPlan.full (initial c)) (Permitted a c mode 0 true)) :
-    Option (Program a c mode) := do
+    Option {p : Program a c mode // Emitted p.q.tree} := do
   if fits : (c.declarations.map normal).all (Ty.fits 0) && (normal c.target).fits 0 then
-    let tree ← TypedPlan.emit r 0
-    return ⟨⟨c.declarations,c.target,false,c.profile,fits,tree.toBlock⟩,rfl,rfl,rfl,tree.good⟩
+    let ⟨tree,built⟩ ← (TypedPlan.emit r 0).attach
+    return ⟨⟨⟨c.declarations,c.target,false,c.profile,fits,tree.toBlock⟩,rfl,rfl,rfl,tree.good⟩,
+      _,r,tree,built,rfl⟩
   failure
 
 -- The inventory supplies typed leaves and the closure laws for
@@ -519,10 +526,17 @@ def solve {P : Type} (inv : Inventory d) (s : Scope) (goal : Ty)
     if !b.frontier then break
   best
 
-def compileWith (a : Assembly) (c : Certificate a.probe) (mode : Bool) :
-    Option (Program a c mode) := do
+private def certified (a : Assembly) (c : Certificate a.probe) (mode : Bool) :
+    Option {p : Program a c mode // Emitted p.q.tree} := do
   let inv ← ModuleClassHeads.inventory a c
   solve (inventory inv mode) (initial c) (normal c.target) (assemble (mode:=mode) a c)
+
+def compileWith (a : Assembly) (c : Certificate a.probe) (mode : Bool) :
+    Option (Program a c mode) := (certified a c mode).map Subtype.val
+
+theorem emitted {p : Program a c mode} (ok : compileWith a c mode = some p) : Emitted p.q.tree := by
+  obtain ⟨v,_,rfl⟩ := Option.map_eq_some_iff.mp ok
+  exact v.property
 
 def compile (a : Assembly) (c : Certificate a.probe) : Option (Program a c) :=
   compileWith a c false
@@ -532,5 +546,6 @@ def compile (a : Assembly) (c : Certificate a.probe) : Option (Program a c) :=
 #print axioms Permitted.coherent
 #print axioms solve
 #print axioms compileWith
+#print axioms emitted
 #print axioms compile
 end No.ModuleClassPlan

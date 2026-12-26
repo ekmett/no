@@ -1,13 +1,14 @@
 import GoldLFAdmission
 import LFRelativeSearch
-import RefinedSourceSolve
+import ModuleSearch
 
 /- The source-only producer passes a checked solution directly to the
    existing writer. No graph reader or verifier calls this search. -/
 namespace No.GoldLFSearch
 set_option autoImplicit false
 open GoldLFAdmission (Source)
-open RefinedSourceSolve (solve Failure Solution)
+open ModuleSearch (solve Solution)
+open RefinedSourceSolve (Failure)
 open NativeFri (Suite)
 open GoldProtocol (Mode)
 open GoldWriterInput (Job)

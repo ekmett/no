@@ -1414,6 +1414,11 @@ ties a successful source-only proposal to checked words for that
 same program. The verifier keeps its original Core or mixed claim.
 The [source writer's `origin`](formal/GoldLFSearchSound.lean) relates
 those words to the actual encoding selected by Gold admission.
+For a published class dispatch plan, [the first choices](formal/ClassAssignmentSound.lean)
+already give a checked assignment. Thus the plan itself establishes
+existence. [ModuleSearch](formal/ModuleSearchSound.lean) relates this
+specific caller to the original typed evidence. Issuance still requires
+arithmetic admission and successful sampling.
 [Projection.classes](formal/GoldModulesProducer.lean) and
 [Projection.grouped](formal/GoldModulesProducer.lean) identify the
 term recovered from the assignment with the checked caller in the
@@ -1651,7 +1656,7 @@ earlier refusals.
   verifier rebuilds the plan from the public source alone.
   [Mixed LF policies](formal/GoldLFSearchPrivacy.lean) can switch
   between a supplied graph and source-only search for a relative
-  application or a class function under the same ideal assumptions.
+  application, class dispatch or refinement under the same ideal assumptions.
   The observer sees releases and verifier traffic. The interface
   omits input choices and search time. Each reached request must
   prepare a job. Search failure or budget exhaustion is ineligible.

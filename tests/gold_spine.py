@@ -365,11 +365,16 @@ spare : [action A]. A = start
     source.write_text(imports + goal)
     public = run(lean, "--spine-plan", source)
     plan.write_bytes(public)
-    # The ordinary class goal has a plan and supports explicit graphs.
-    # Search without a graph is restricted to function observations.
-    run(lean, "--spine-values", source, reject=True)
-    run(projection, "--prove-gold-spine", "plain", source, proof, reject=True)
-    assert not proof.exists()
+    # A caller can be read from the selected class plan itself.
+    record.write_bytes(run(lean, "--spine-values", source))
+    run(lean, "--link-spine", source, plan, record)
+    record.unlink()
+    run(projection, "--prove-gold-spine", "plain", source, proof)
+    verify(source, "plain", claim=b"inhabitation from checked class instances with coherent dispatch")
+    proof.unlink()
+    plan.write_bytes(public)
+
+    # A supplied identity still fails without selecting another caller.
     compile_graph(source, "x => x")
     run(lean, "--spine-values", dag, source, reject=True)
     issue(source, "plain", reject=True)
@@ -521,6 +526,13 @@ def grouped_dispatch(directory):
     dag.unlink()
     record.unlink()
     verify(source, "plain", claim=b"inhabitation from checked class instances with ordered dictionary dispatch")
+    proof.unlink()
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    record.write_bytes(run(lean, "--spine-values", source))
+    run(lean, "--link-spine", source, plan, record)
+    record.unlink()
+    run(projection, "--prove-gold-spine", "padded", source, proof)
+    verify(source, "padded", claim=b"inhabitation from checked class instances with ordered dictionary dispatch")
 
     # Removing a direct edge leaves the provider reachable through
     # catalog. The initial class still supplies two public choices.
@@ -576,6 +588,7 @@ seed a = step start
     imports = "%import ops\n%import catalog\n"
     source.write_text(imports + "%synth use : ops::text\n")
     run(lean, "--spine-plan", source, reject=True)
+    run(lean, "--spine-values", source, reject=True)
     visible = imports + "%import show\n"
     source.write_text(visible + "%synth use : ops::text\n")
     plan.write_bytes(run(lean, "--spine-plan", source))

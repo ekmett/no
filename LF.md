@@ -2822,9 +2822,10 @@ on a linear function.
 For [the ticket dispenser](examples/dispenser.lno), both
 `inspect = x => readLamp x` and `inspect = x => afterFeed x`
 fit the same plan. The second caller supplies the feeder and panel
-dictionaries in that order. The [writer](proof/lean/README.md#checked-class-dispatch)
-needs the chosen graph. Verification establishes that a permitted
-caller exists. It leaves open whether the panel measures the supply
+dictionaries in that order. Give the [writer](proof/lean/README.md#checked-class-dispatch)
+a graph to use a particular caller. Without one, it takes the first
+choice at each decision in the plan. `--spine-values SOURCE` prints
+that assignment. Verification establishes that a permitted caller exists. It leaves open whether the panel measures the supply
 before or after feeding a ticket.
 
 For a source handled by the single-class reader, `--spine-plan` first
