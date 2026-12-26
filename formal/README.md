@@ -6869,6 +6869,15 @@ triple by `(1 + 2d) / q`. The term `1/q` pays for batching, and each
 round adds at most `2/q`. Correct replies with matching public offsets
 imply the five comparisons in `NativeProjection.link` by `native`.
 
+The full-slot variant `word_batch` decodes each word at its original
+offset in those same committed bytes before casting it into the selected
+field. Literal and omitted affine slots have zero request coefficients
+but retain their original indices. A parsed plan has at most 4096 slots,
+so depth 12 suffices and `word_sound` gives the bound `25/q` at that
+depth. Its terminal check must authenticate the multilinear evaluation
+of the decoded words against the prior message. A single opening of the
+byte table does not by itself authenticate that different evaluation.
+
 This reduction supplies neither an opening scheme nor a proof that the
 public coefficient calculation is sublinear. Authentication errors and
 transcript retries need separate accounting. Replies, partial sums and

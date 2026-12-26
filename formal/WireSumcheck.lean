@@ -370,6 +370,81 @@ theorem native (r : Fixed p) (sel : Selection) (t : NativeFri.Transcript sel.fie
   rw [printed]
   simp
 
+-- Same prior bytes, now addressed by declaration. Decode each original
+-- little-endian block before casting it into the selected field.
+def words (p : Record.Plan) (cast : Nat → F) (m : Encoding.Bytes) : Vector F :=
+  fun i => if i < p.slots.length then cast (PreparedProjection.word p m i) else 0
+
+def wordWeights (cast : Nat → F) (p : Record.Plan) (n : Nat) (rs : List F) (u : F) :
+    Requests F := fun a b i =>
+  let c := fun j => (query cast p n rs u j).coeff i
+  if i < p.slots.length then c .x + a*c .y + b*c .z else 0
+
+-- No compaction or relabeling. Even at omitted destinations and
+-- literal slots the authenticated vector retains the original word.
+theorem zero_weight (cast : Nat → F) (n : Nat) (rs : List F) (u a b : F) (i : Nat)
+    (off : WireOpening.fixed p i ∨ i ∈ (Boundary.definitions .affine p).map AffineTape.Def.z) :
+    wordWeights cast p n rs u a b i = 0 := by
+  simp only [wordWeights,support cast p n rs u _ i off]
+  split <;> grind
+
+theorem word_batch (r : Fixed p) (e : Air.Encoding F q) (fit : p.slots.length ≤ 2^d)
+    (n : Nat) (rs : List F) (u a b : F) :
+    dot (words p e.cast r.bytes) (wordWeights e.cast p n rs u a b) (2^d) =
+      combine a b (direct e.cast p n rs u r.bytes) := by
+  let v := e.cast ∘ Record.values r.words
+  let w := fun j => (query e.cast p n rs u j).coeff
+  have eq (k) : dot (words p e.cast r.bytes) (wordWeights e.cast p n rs u a b) k =
+      let l := min k p.slots.length
+      dot v (w .x) l + a * dot v (w .y) l + b * dot v (w .z) l := by
+    induction k with
+    | zero => simp only [Nat.zero_min,dot]; grind
+    | succ k ih =>
+      rw [dot,ih]
+      by_cases live : k < p.slots.length
+      · simp only [Nat.min_eq_left (Nat.le_of_lt live),Nat.min_eq_left live,
+          words,wordWeights,if_pos live,PreparedProjection.word_eq _ live,dot,
+          v,w,Function.comp_apply]
+        grind
+      · have hi : p.slots.length ≤ k := by omega
+        simp only [Nat.min_eq_right hi,Nat.min_eq_right (Nat.le_succ_of_le hi),
+          wordWeights,if_neg live]
+        grind
+  rw [eq]
+  simp only [Nat.min_eq_right fit,direct,combine,request,bytes_dot]
+  rfl
+
+theorem word_complete {auth : Opening F} (r : Fixed p) (e : Air.Encoding F q)
+    (fit : p.slots.length ≤ 2^d) (n : Nat) (rs : List F) (u : F)
+    (opens : ∀ xs, xs.length = d → auth xs (evaluate (words p e.cast r.bytes) xs)) :
+    ∃ prove, ∀ path, path.length = d+2 → Verify auth (wordWeights e.cast p n rs u)
+      (direct e.cast p n rs u r.bytes) prove path := by
+  refine ⟨fun a c => honest (words p e.cast r.bytes) (wordWeights e.cast p n rs u a c) d,?_⟩
+  rintro (_|⟨a,_|⟨c,xs⟩⟩) len <;> simp at len
+  rw [Verify,← word_batch r e fit]
+  exact honest_check _ _ opens _ len
+
+-- A terminal byte-MLE interface alone does not imply this binding
+-- premise. Authenticate the folded decoded words of that same message.
+theorem word_sound (prior : Encoding.Bytes → Prop) (r : Fixed p) (fixed : prior r.bytes)
+    (e : Air.Encoding F q) (fit : p.slots.length ≤ 2^d) {auth : Opening F}
+    (binding : ∀ m, prior m → ∀ xs y, xs.length = d → auth xs y →
+      y = evaluate (words p e.cast m) xs)
+    {reply : Reply F} {prove : Strategy F}
+    (wrong : ¬Answers r e.cast n rs u reply)
+    (pos : 0 < q) (draws : Draws q (d+2) s path)
+    (accept : ∀ ω ∈ s, out ω = true →
+      Verify auth (wordWeights e.cast p n rs u) reply prove (path ω)) :
+    q * Distance.count s (fun ω => out ω = true) ≤ (1+2*d) * s.length := by
+  apply reduction (word_batch r e fit n rs u) _ (binding _ fixed) pos draws accept
+  rintro rfl
+  exact wrong (direct_answers r e.cast n rs u)
+
+#print axioms zero_weight
+#print axioms word_batch
+#print axioms word_complete
+#print axioms word_sound
+
 -- Low bit first, including the first padded address.
 #guard
   let v := vector ([3,7,11] : List Rat)
