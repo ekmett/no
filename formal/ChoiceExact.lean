@@ -13,7 +13,7 @@ open Compare (Stores)
 variable {ns js words cells : List Nat} {ts : List Observation} {v : Values}
     {b : Marginal.Block} {p : Tape}
 
-private theorem range_iff : inRange ns js ↔ Within ns js := by
+theorem range_iff : inRange ns js ↔ Within ns js := by
   induction ns generalizing js with
   | nil =>
     cases js <;> constructor <;> intro h <;> cases h <;> constructor
@@ -24,7 +24,7 @@ private theorem range_iff : inRange ns js ↔ Within ns js := by
       rw [inRange,Bool.and_eq_true,decide_eq_true_eq,ih]
       exact ⟨fun h => .cons h.1 h.2,fun h => by cases h; exact ⟨by assumption,by assumption⟩⟩
 
-private theorem agrees_iff (t : Observation) :
+theorem agrees_iff (t : Observation) :
     agrees js.toArray t ↔ t.Agrees js := by
   have eq (x : Endpoint) : x.index js.toArray = x.lookup js := by
     simp [Endpoint.index,Endpoint.lookup]

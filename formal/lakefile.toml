@@ -688,6 +688,8 @@ roots = [
   "ChoiceBanks",
   "ChoiceFit",
   "ChoiceExact",
+  "ChoicePropagation",
+  "ChoicePropagationTests",
   "ChoiceCompact",
   "ChoiceExamples",
   "ChoiceFrame",
