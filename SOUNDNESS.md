@@ -1233,6 +1233,15 @@ also requires the public source file to fit 256 KiB. The result covers
 the pure read transitions. It assumes that file operations supply the
 requested bytes or report end of file faithfully.
 
+[PublicGold.correct](formal/PublicGold.lean) covers displayed argument
+values in both query formats. Fix the original public plan, source and
+claims before sampling. The verifier [derives the specialized
+plan](formal/PublicStatement.lean) from those inputs. The same bounds
+then apply to that one plan, subject to its writer limits. They do not
+sum over different choices of displayed values. If the substitution
+leaves no input slots, the empty assignment is checked exactly and the
+proof reader refuses.
+
 ### Raw byte observers
 
 [GoldCorrect.raw](formal/GoldCorrect.lean) assumes the public plan parses

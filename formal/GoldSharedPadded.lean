@@ -56,13 +56,13 @@ theorem simulated_rate {issued sim : List (View B A)} {e W : Nat}
 variable (src : Source P) (prior : List Bytes) (before : Program B)
     (probe : List Entry × B → RawPrivacy.Observer A)
 
-def Replayed (q : Query) (v : View B A) :=
+def Replayed (q : Option Query) (v : View B A) :=
   ∃ h, NativeJoint.Xof h ∧ v.2.2 = (after src probe v.1 v.2.1).run h ∧
-    accepted v = (v.2.1.map (verify q h 256 .padded src.text)).getD false
+    accepted v = (v.2.1.map (GoldVerifierInput.verdict h 256 .padded src.text q)).getD false
 
-def PaddedVerified (q : Query) (xs : List Nat) (z : Tape × Bytes) :=
+def PaddedVerified (q : Option Query) (xs : List Nat) (z : Tape × Bytes) :=
   ∃ b rest, GoldPaddedStream.replay (GoldPaddedStream.program (hashes z.1) src xs) z.2 =
-    some (b,rest) ∧ verify q (hashes z.1) 256 .padded src.text b = true
+    some (b,rest) ∧ GoldVerifierInput.verdict (hashes z.1) 256 .padded src.text q b = true
 
 def Padded (f : RawManifest.Profile before (after src probe))
     (support : Support) (horizon : Nat) :=
@@ -72,7 +72,7 @@ def Padded (f : RawManifest.Profile before (after src probe))
     let sim := SimulationDemand.ideal f.N before (after src probe) src s
     let err := cost prior f 256
     let refuse := price worlds.length (2^20+68)
-    ∀ q, Agrees q src.text P → Satisfied q src.text →
+    ∀ q, Linked q src.text P → Holds q src.text P →
       0 < sim.length ∧
       (∀ v ∈ sim, Replayed src probe q v) ∧
       2^512 * worlds.length * count sim (fun v => accepted v = false) ≤
@@ -120,8 +120,8 @@ theorem padded (fuel : src.fuel = 256)
   intro worlds trials sim err refuse q agree sat
   obtain ⟨x,checked⟩ := agree.exact.mp sat
   obtain ⟨pos,live,close⟩ := GoldWriterRelease.production src prior f law checked
-  have vd (hash : NativeFri.Suite) : verify q hash src.fuel .padded src.text =
-      GoldCRTReader.verify hash src.fuel .padded src.text := funext fun _ => agree.verify_eq
+  have vd (hash : NativeFri.Suite) : GoldVerifierInput.verdict hash src.fuel .padded src.text q =
+      GoldCRTReader.verify hash src.fuel .padded src.text := funext fun _ => agree.verdict_eq
   have writer := GoldPaddedRate.streamed (s:=t) localSpace shake src fuel checked before probe
   refine ⟨SimulationDemand.ideal_live _ src t,?_,
     simulated_rate pos writer (SimulationDemand.replace live close same),?_⟩
@@ -134,7 +134,7 @@ theorem padded (fuel : src.fuel = 256)
   have counts := GoldPaddedRate.count_eq src fuel before probe t xs
   obtain ⟨issuedLive,_,near⟩ := GoldWriterRelease.production src prior f law valid
   refine ⟨issuedLive,counts.1,?_,SimulationDemand.replace live near same,?_⟩
-  · simp only [PaddedVerified,agree.verify_eq]
+  · simp only [PaddedVerified,agree.verdict_eq]
     exact GoldPaddedRate.bound localSpace shake src fuel valid
   · intro v hit
     refine ⟨?_,GoldWriterRelease.honest src t before probe xs hit⟩

@@ -42,7 +42,7 @@ def Plain (plan : ByteArray) (src : GoldPlain.Source P) (s : Support) (h : Nat) 
   let r := GoldTrial.cap P + 1
   let trials := GoldPlainRate.worlds r (pool s h)
   0 < trials.length ∧
-  ∀ rel q, Decoded rel (some q) → Agrees q src.text P →
+  ∀ rel q, Decoded rel q → GoldShared.Linked q src.text P →
     ∀ values, Assignment plan src.text P values →
     count trials (fun z =>
       ¬ Issued plan values rel .plain (hashes z.2) z.1.flatten) ≤
@@ -72,7 +72,7 @@ def Padded (plan : ByteArray) (f : RawManifest.Profile before (after src probe))
     let sim := SimulationDemand.ideal f.N before (after src probe) src space
     let err := GoldWriterRelease.cost history f 256
     let refuse := GoldPaddedRate.price worlds.length (2^20+68)
-    ∀ rel q, Decoded rel (some q) → Agrees q src.text P → Satisfied q src.text →
+    ∀ rel q, Decoded rel q → GoldShared.Linked q src.text P → GoldShared.Holds q src.text P →
       0 < sim.length ∧
       (∀ v ∈ sim, Replayed src probe plan rel v) ∧
       2^512 * worlds.length * count sim (fun v => accepted v = false) ≤
@@ -97,7 +97,7 @@ theorem padded_bound (fuel : src.fuel = 256)
   have trace {v} (yes : GoldShared.Replayed src probe q v) : Replayed src probe plan rel v := by
     obtain ⟨hash,xof,run,verdict⟩ := yes
     refine ⟨hash,xof,run,?_⟩
-    rw [funext (linked exactPlan source hash .padded)]
+    rw [funext (GoldWire.verdict exactPlan source hash .padded)]
     exact verdict
   obtain ⟨live,reached,simulated,honest⟩ := law q agree sat
   refine ⟨live,fun v mem => trace (reached v mem),simulated,?_⟩

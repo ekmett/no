@@ -102,8 +102,15 @@ theorem same (exactPlan : Bounded plan text) (parsed : TextRecord.decodePlan tex
   rw [GoldProducer.issue,GoldProducer.issue,GoldWriterInput.prepare,GoldWriterInput.prepare,
     accepted,GoldValues.accepted exactPlan.1 exactPlan.2 parsed valid]
 
+variable {q : Option Query}
+
+theorem verdict (exactPlan : Bounded plan text) (source : Decoded rel q)
+    (h : Suite) (m : Mode) (b : Bytes) :
+    read plan rel m h b = GoldVerifierInput.verdict h 256 m text q b :=
+  GoldVerifierInput.verify_eq exactPlan source
+
 theorem plain {src : GoldPlain.Source P} (exactPlan : Bounded plan src.text)
-    (source : Decoded rel (some q)) (valid : Record.check P xs = true)
+    (source : Decoded rel q) (valid : Record.check P xs = true)
     (accepted : GoldWriterInput.parse plan values = .ok (src.text,xs))
     {z : List Bytes × Tape} {worlds : List Tape}
     (mem : z ∈ GoldPlainRate.worlds (GoldTrial.cap P + 1) worlds) :
@@ -113,10 +120,10 @@ theorem plain {src : GoldPlain.Source P} (exactPlan : Bounded plan src.text)
   obtain ⟨x,_,rfl⟩ := List.mem_map.mp h
   simp only [Issued,same exactPlan src.parsed valid accepted,
     GoldProducer.plain _ exactPlan.1 src exactPlan.2 valid hb,
-    linked exactPlan source,GoldShared.PlainVerified]
+    verdict exactPlan source,GoldShared.PlainVerified]
 
 theorem padded {src : SingleRelease.Source P} (fuel : src.fuel = 256)
-    (exactPlan : Bounded plan src.text) (source : Decoded rel (some q))
+    (exactPlan : Bounded plan src.text) (source : Decoded rel q)
     (valid : Record.check P xs = true)
     (accepted : GoldWriterInput.parse plan values = .ok (src.text,xs)) {z : Tape × Bytes} {worlds : List Tape}
     (mem : z ∈ GoldPaddedRate.population P worlds) :
@@ -127,7 +134,7 @@ theorem padded {src : SingleRelease.Source P} (fuel : src.fuel = 256)
   have room : bs.length ≤ GoldPaddedStream.limit P := Nat.le_of_eq (LateMask.draw_length hb)
   simp only [Issued,same exactPlan src.parsed valid accepted,
     GoldProducer.padded _ exactPlan.1 src fuel exactPlan.2 valid room,
-    linked exactPlan source,GoldShared.PaddedVerified,Option.map_eq_some_iff]
+    verdict exactPlan source,GoldShared.PaddedVerified,Option.map_eq_some_iff]
   constructor
   · rintro ⟨_,⟨⟨b,r⟩,hit,rfl⟩,pass⟩
     exact ⟨b,r,hit,pass⟩
@@ -151,7 +158,7 @@ def observations (plan values : ByteArray) (rel : Option (Relation ByteArray))
   (GoldPaddedRate.population P s.suites).map (observe src before probe plan values rel)
 
 theorem replay (fuel : src.fuel = 256) (exactPlan : Bounded plan src.text)
-    (source : Decoded rel (some q)) (agree : Agrees q src.text P)
+    (source : Decoded rel q) (agree : GoldShared.Linked q src.text P)
     (valid : Record.check P xs = true)
     (accepted : GoldWriterInput.parse plan values = .ok (src.text,xs)) (s : Space P) :
     observations src before probe plan values rel s =
@@ -159,7 +166,7 @@ theorem replay (fuel : src.fuel = 256) (exactPlan : Bounded plan src.text)
   have eq (h : Suite) : read plan rel .padded h =
       GoldCRTReader.verify h src.fuel .padded src.text := by
     rw [fuel]
-    exact funext fun b => (linked exactPlan source h .padded b).trans agree.verify_eq
+    exact funext fun b => (verdict exactPlan source h .padded b).trans agree.verdict_eq
   rw [observations,GoldPaddedRate.population,List.map_flatMap,GoldWriterRelease.streamed]
   apply congrArg List.flatten
   apply List.map_congr_left

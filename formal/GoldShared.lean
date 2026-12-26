@@ -1,3 +1,4 @@
+import GoldVerifierInput
 import GoldClaim
 import GoldPlainRate
 import SimulationVerify
@@ -88,15 +89,41 @@ theorem soundness (parsed : TextRecord.decodePlan text = some P) (obs : Observer
     · exact (ready sub room).1
     · exact (ready sub room).2⟩
 
-def PlainVerified (src : GoldPlain.Source P) (q : Query) (xs : List Nat) (z : List Bytes × Tape) :=
+-- A specialized plan is checked directly. For a relation file the
+-- source reader also certifies the link to that plan.
+def Linked (query : Option Query) (text : String) (P : Record.Plan) :=
+  match query with
+  | none => TextRecord.decodePlan text = some P
+  | some q => Agrees q text P
+
+def Holds (query : Option Query) (text : String) (P : Record.Plan) :=
+  match query with
+  | none => ∃ inputs, Record.check P inputs = true
+  | some q => Satisfied q text
+
+theorem Linked.exact {query : Option Query} (ok : Linked query text P) :
+    Holds query text P ↔ ∃ inputs, Record.check P inputs = true := by
+  cases query with
+  | none => rfl
+  | some q => exact GoldClaim.Agrees.exact ok
+
+theorem Linked.verdict_eq {query : Option Query} (ok : Linked query text P)
+    {hash : NativeFri.Suite} {fuel : Nat} {m : Mode} {b : Bytes} :
+    GoldVerifierInput.verdict hash fuel m text query b =
+      GoldCRTReader.verify hash fuel m text b := by
+  cases query with
+  | none => rfl
+  | some q => exact GoldClaim.Agrees.verify_eq ok
+
+def PlainVerified (src : GoldPlain.Source P) (q : Option Query) (xs : List Nat) (z : List Bytes × Tape) :=
   ∃ b, GoldPlainWriter.file (hashes z.2) 256 src xs (GoldPlainRate.names z.1) = some b ∧
-    verify q (hashes z.2) 256 .plain src.text b = true
+    GoldVerifierInput.verdict (hashes z.2) 256 .plain src.text q b = true
 
 def Plain (src : GoldPlain.Source P) (support : Support) (horizon : Nat) :=
   let r := GoldTrial.cap P + 1
   let trials := GoldPlainRate.worlds r (pool support horizon)
   0 < trials.length ∧
-  ∀ q, Agrees q src.text P → ∀ xs, Record.check P xs = true →
+  ∀ q, Linked q src.text P → ∀ xs, Record.check P xs = true →
     count trials (fun z => ¬ PlainVerified src q xs z) ≤
       r * GoldSelection.misses^NativeProjection.limit * trials.length /
         (2^256)^NativeProjection.limit +
@@ -113,11 +140,13 @@ theorem plain (src : GoldPlain.Source P) : Eventually (Plain src) := by
     rw [List.length_map]
     exact NativeWorld.live ..
   intro q agree xs valid
-  simp only [PlainVerified,agree.verify_eq]
+  simp only [PlainVerified,agree.verdict_eq]
   exact GoldPlainRate.honest space src valid (fun _ hit => sub (List.mem_append_right _ hit))
 
 #print axioms automatic
 #print axioms soundness
+#print axioms Linked.exact
+#print axioms Linked.verdict_eq
 #print axioms plain
 end
 end No.GoldShared

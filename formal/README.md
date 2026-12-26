@@ -6547,6 +6547,23 @@ from an accepted signed declaration. The natural source case retains
 the explicit size check. `GoldWire.too_long` proves that an oversized
 source fails at the reader boundary.
 
+[PublicGold.correct](PublicGold.lean) starts from the original plan,
+a natural or signed source and explicit displayed arguments. The
+[statement reader](PublicStatement.lean) derives the specialized
+plan before any oracle draw. The verifier derives it independently
+of the proof. `PublicGold.source` equates satisfaction of the original
+query with those public arguments to existence of a successful
+assignment conversion for that plan.
+
+If every input is public, the empty assignment is checked exactly
+and the proof reader refuses. Otherwise the derived plan and its
+comparison expansion must fit their respective readers. For one
+fixed derived plan, `Fixed.receivers` bounds false acceptance in
+either mode. `Fixed.plain` and `Fixed.padded` transfer availability
+to the enabled writers. The padded result includes the same
+observation and simulation bounds for the remaining private inputs.
+Choosing new claims after oracle calls falls outside this theorem.
+
 [GoldCorrect.raw](GoldCorrect.lean) bounds acceptance by the actual
 Lean byte verifier [GoldCRTReader.verify](GoldCRTReader.lean) for
 **any finite adaptive byte observer**. Fix a source that decodes to a

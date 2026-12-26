@@ -29,7 +29,7 @@ theorem Padded.bytes (law : Padded src prior before probe f support horizon)
       let worlds := NativeWorld.pool support horizon
       let sim := distribution src s f.N 256 before (after src probe)
       let err := error prior f 256
-      ∀ q, Agrees q src.text P → Satisfied q src.text →
+      ∀ q, Linked q src.text P → Holds q src.text P →
         0 < sim.length ∧ (∀ v ∈ sim, Replayed src probe q v) ∧
         2^512 * worlds.length * count sim (fun v => accepted v = false) ≤
           (2^256 * price worlds.length (2^20+68) + err * worlds.length) * sim.length ∧
@@ -50,8 +50,8 @@ theorem Padded.bytes (law : Padded src prior before probe f support horizon)
   · intro v hit
     obtain ⟨x,_,inside⟩ := List.mem_flatMap.mp hit
     obtain ⟨_,_,rfl⟩ := List.mem_map.mp inside
-    have vd (h : NativeFri.Suite) : verify q h src.fuel .padded src.text =
-        GoldCRTReader.verify h src.fuel .padded src.text := funext fun _ => agree.verify_eq
+    have vd (h : NativeFri.Suite) : GoldVerifierInput.verdict h src.fuel .padded src.text q =
+        GoldCRTReader.verify h src.fuel .padded src.text := funext fun _ => agree.verdict_eq
     rw [Replayed,← fuel]
     simp only [vd,SimulationBytes.replay]
     exact SimulationBytes.verdict src _ _ _ before probe f (NativeWorld.xof x) _ _
@@ -61,7 +61,7 @@ theorem Padded.bytes (law : Padded src prior before probe f support horizon)
     obtain ⟨_,_,bound,_,_⟩ := writers xs valid
     obtain ⟨size,_,refusals⟩ := GoldPaddedRate.count_eq src fuel before probe s xs
     rw [size,refusals]
-    simpa only [PaddedVerified,agree.verify_eq,GoldPaddedRate.Verified] using bound
+    simpa only [PaddedVerified,agree.verdict_eq,GoldPaddedRate.Verified] using bound
 
 #print axioms Padded.bytes
 end

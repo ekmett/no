@@ -136,7 +136,7 @@ theorem exact (hit : read plan relation claims = some s) :
     exact sat
   · exact fun sat => ⟨q,t,cs,src,sat⟩
 
-private theorem variable_slot {P : Plan} (parsed : TextRecord.decodePlan text = some P) :
+theorem variable_slot {P : Plan} (parsed : TextRecord.decodePlan text = some P) :
     P.slots.any Option.isNone = true := by
   unfold TextRecord.decodePlan at parsed
   obtain ⟨_,_,body⟩ := Option.bind_eq_some_iff.mp parsed
