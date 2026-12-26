@@ -8341,6 +8341,25 @@ mass of each branch even when selected fields have different sizes.
 budget. The finite populations and the inferred worst-case budget
 are symbolic. The sampler assumes access to the stated ideal draws.
 
+[GoldPaddedWriter.prove](GoldPaddedWriter.lean) consumes one finite
+random byte tape and returns a v3 frame with the unused suffix. The
+[source and first commitment](GoldPaddedStart.lean) fix the retained
+bytes and the padded bit tree before field selection. Native trace
+and auxiliary roots precede the outside draw. The native fold must
+succeed before the writer reads helper pads and cubic coefficients.
+
+[GoldPaddedWriter.sound](GoldPaddedReceipt.lean) proves that every
+successful call starts from a checked assignment and its output passes
+the public padded reader on that source. Replacing the unused suffix
+preserves the proof and returns the new suffix. The
+[read relation](GoldPaddedCursor.lean) accounts for rejected words.
+`complete` assumes enough bytes and successful public draws on the
+actual branch. The [table identities](GoldPaddedBindings.lean) and
+[frame equality](GoldPaddedProof.lean) connect the executable arrays
+to the honest arithmetic and all five protected openings. These claims
+require coherent XOF outputs and make no assumption of prior verifier
+acceptance. They do not establish freshness of a supplied tape.
+
 [GoldEnvelope.emits_iff](GoldEmission.lean) characterizes emission
 after the selector and outside-point checks. With the public row
 limits, correct XOF lengths, a nonzero shift, a 32-byte nonce, the
