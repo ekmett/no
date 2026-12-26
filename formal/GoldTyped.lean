@@ -237,6 +237,54 @@ theorem sound (parsed : TextRecord.decodePlan source = some P)
   exact GoldRelease.sound (parser m P) (script (rules m P) cmd z) parsed fit room
     (fun a h => (issued a h).1) (fun a h => (issued a h).2)
 
+
+-- The descriptor list comes from an ordinary verifier replay.
+-- Refusal contributes no obligations to the terminal audit.
+def manifest (parsed : TextRecord.decodePlan source = some P)
+    (hash : NativeFri.Suite) (fuel : Nat) (m : Mode) (b : Bytes) : List (Request m P) :=
+  match result : GoldReplay.replay hash fuel m source b with
+  | none => []
+  | some _ => requests parsed (GoldReplay.replay_iff.mp result)
+
+theorem manifest_eq (parsed : TextRecord.decodePlan source = some P)
+    (read : GoldLink.Decoded hash fuel m source proof v) :
+    manifest parsed hash fuel m proof = requests parsed read := by
+  rw [manifest]
+  split
+  · rename_i absent
+    rw [GoldReplay.replay_iff.mpr read] at absent
+    contradiction
+  · rename_i computed
+    obtain rfl := Option.some.inj (computed.symm.trans (GoldReplay.replay_iff.mpr read))
+    rfl
+
+theorem registered_iff (parsed : TextRecord.decodePlan source = some P)
+    (cmd : Plan m P) (fuel : Nat) (z : List Stage) (ω : Tape) :
+    let route := script (rules m P) cmd z
+    Registered parsed cmd fuel z ω ↔
+      ∀ b ∈ offers ω cmd,
+        (GoldReplay.required (NativeJoint.proper xof ω) fuel m P source b []).roots ⊆
+          events (registry m P) ω route [] ∧
+        manifest parsed (hashes ω) fuel m b ⊆ registered (registry m P) ω route := by
+  intro route
+  constructor
+  · intro released b mem
+    cases hit : GoldReplay.replay (hashes ω) fuel m source b with
+    | none =>
+      rw [manifest,GoldReplay.required,dif_pos parsed]
+      split <;> split <;> simp_all
+    | some v =>
+      have read := GoldReplay.replay_iff.mp hit
+      rw [manifest_eq parsed read,GoldRelease.calls _ _ parsed read]
+      exact released b mem v read
+  · intro check b mem v read
+    have hit := check b mem
+    rw [manifest_eq parsed read,GoldRelease.calls _ _ parsed read] at hit
+    exact hit
+
+#print axioms manifest_eq
+#print axioms registered_iff
+
 #print axioms late_covered
 #print axioms serves
 #print axioms files_eq
