@@ -473,6 +473,7 @@ roots = [
   "FriSize",
   "NativeHeader",
   "ResidualRun",
+  "FirstFailure",
   "Retry",
   "NativeAddress",
   "NativeRetry",

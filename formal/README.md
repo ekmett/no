@@ -7051,6 +7051,23 @@ for opening the integer vector.
 
 ### Full-domain arithmetic theorem
 
+[FirstFailure.lean](FirstFailure.lean) computes a public exponent from
+the plan and layout. It uses literal bit lengths, declared widths and
+earlier exact comparisons with literals. It prices each retained
+equation using the previous bound on its destination. Only subsequent
+equations may use a tighter bound obtained from that equation. An
+omitted affine definition still updates later bounds and must hold
+exactly. This rule covers repeated destinations and self-references.
+
+For one fixed, bounded, rejected assignment, every passing modulus
+divides the same nonzero residual at the first failed gate. Thus
+`accepted_count` and `frequent_count` use the maximum public exponent
+without a gate-count factor. `cap_le` compares the result to the
+uniform-width cap for the same layout. `trial_rate` gives the
+conditional charge for one candidate draw. The estimate assumes ranges
+and public constants on the fixed assignment. It supplies no verification
+of hidden ranges and does not change verifier acceptance.
+
 [Bridge.lean](Bridge.lean) connects each exact gate to modular checks on
 a single linked column. [Air.lean](Air.lean) lowers those gates to five
 columns and applies [the polynomial root bound](Polynomial.lean).
@@ -7379,6 +7396,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Counters.accepted](Counters.lean) | With injective counts through 65,535, a valid compact trace produces an accepted witness. | [Compact counter layout](../proof/src/comparison/search/term.rs) |
 | [No.Record.check_iff and rejected_count](Record.lean) | Exact checking is equivalent to the decoded relation. For a prepared record that fails, the full-domain trace theorem bounds accepting characteristics. | [Independent reader](CheckRecord.lean) and [runtime](../proof/src/record.rs) |
 | [No.Bridge.complete, accepted_count and enough](Bridge.lean) | Exact acceptance implies linked modular acceptance. A fixed false assignment passes at most the public divisor bound, so exceeding it gives deterministic acceptance of the integer statement. | [Replay](../proof/src/record.rs) and [bounds](../proof/src/opening.rs) |
+| [No.FirstFailure.first, cap_le and trial_rate](FirstFailure.lean) | Price the first failed equation of a fixed assignment using only public widths and earlier gates. | [Plan magnitudes](../proof/src/tape/magnitude.rs) |
 | [No.Polynomial.Degree.zeros](Polynomial.lean) | A polynomial of degree at most d vanishing at more than d distinct points vanishes everywhere. | [Quotient check](../proof/src/field/padding.rs) |
 | [No.Air.trace_iff](Air.lean) | Arithmetic constraints on the lowered rows and exact side conditions are equivalent to the linked modular check, including arbitrary inactive payloads. | [Selectors](../proof/src/field/padding.rs) |
 | [No.Air.false_trace_count](Air.lean) | The full-domain quotient check on linked, covered, degree-bounded traces inherits the public bound on accepting characteristics. | [Projection soundness](../SOUNDNESS.md) |
