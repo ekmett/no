@@ -7,6 +7,8 @@ pub(crate) mod answer_trace;
 #[cfg(all(test, feature = "bench"))]
 #[path = "../../tests/bench/bench_nbe.rs"]
 mod bench_nbe;
+#[path = "checking.rs"]
+mod checking;
 #[path = "classes.rs"]
 mod classes;
 #[path = "coherence.rs"]
@@ -297,6 +299,38 @@ impl CheckedArguments {
             _ => None,
         }
     }
+}
+
+// A checked argument either consumes the incoming residual (linear)
+// or borrows a fresh phase and returns the original residual.
+enum Argument {
+    Cached(Residual),
+    Check(Residual, Return),
+}
+
+struct Return {
+    saved: Option<Residual>,
+    memo: Memo,
+}
+
+enum Memo {
+    None,
+    Lambda {
+        key: (Id, Id, bool),
+        before: usize,
+        arena: (usize, usize),
+    },
+    Application(CheckedArgument, usize),
+}
+
+// The declared type and its weak head serve different purposes during
+// readback. Keep both until the body has checked under these binders.
+struct Target {
+    term: Id,
+    ty: Id,
+    expected: Id,
+    base: usize,
+    binders: Vec<(Id, Id, usize)>,
 }
 
 enum Annotations<'a> {
@@ -2028,14 +2062,14 @@ impl Kernel {
     // Only a linear argument inherits its caller's linear resources.
     // An unrestricted argument can still introduce its own local linear
     // binders. An erased argument cannot consume any computational input.
-    fn argument(
+    fn begin_argument(
         &mut self,
         t: Id,
         ty: Id,
         q: Qty,
         env: Residual,
         ann: &mut Annotations,
-    ) -> Result<Residual, String> {
+    ) -> Result<Argument, String> {
         if let Annotations::Shared(cache) = ann {
             // A closed lambda at a closed product cannot read outer
             // variables. Moving its check under binders only shifts local
@@ -2060,43 +2094,96 @@ impl Kernel {
                     self.check_budget()?;
                     if self.fuel >= cost {
                         self.fuel -= cost;
-                        return Ok(env);
+                        return Ok(Argument::Cached(env));
                     }
                 }
-                let before = self.fuel;
-                let arena = (self.nodes.len(), self.pool.mark());
-                let rest = self.check_target::<true>(t, ty, Residual::new(live), ann)?;
-                if rest.empty() && arena == (self.nodes.len(), self.pool.mark()) {
-                    if let Annotations::Shared(cache) = ann {
-                        cache.lambdas.insert(key, before - self.fuel);
-                    }
-                }
-                return Ok(env);
+                return Ok(Argument::Check(
+                    Residual::new(live),
+                    Return {
+                        saved: Some(env),
+                        memo: Memo::Lambda {
+                            key,
+                            before: self.fuel,
+                            arena: (self.nodes.len(), self.pool.mark()),
+                        },
+                    },
+                ));
             }
             if let Some(key) = cache.key(self, t, ty, q, &env) {
                 if cache.verified.contains(&key) {
                     // Every incoming edge is charged, including a reuse.
                     // Reading the graph already checked its longest path.
                     self.tick()?;
-                    return Ok(env);
+                    return Ok(Argument::Cached(env));
                 }
-                let pool = self.pool.mark();
                 let live = env.live && q != Qty::Zero;
-                let checked = self.check_target::<true>(t, ty, Residual::new(live), ann)?;
-                if checked.empty() && pool == self.pool.mark() {
-                    if let Annotations::Shared(cache) = ann {
-                        cache.verified.insert(key);
-                    }
-                }
-                return Ok(if q == Qty::One { checked } else { env });
+                return Ok(Argument::Check(
+                    Residual::new(live),
+                    Return {
+                        saved: (q != Qty::One).then_some(env),
+                        memo: Memo::Application(key, self.pool.mark()),
+                    },
+                ));
             }
         }
-        if q == Qty::One {
-            return self.check_target::<true>(t, ty, env, ann);
-        }
         let live = env.live && q == Qty::Many;
-        self.check_target::<true>(t, ty, Residual::new(live), ann)?;
-        Ok(env)
+        let (input, saved) = if q == Qty::One {
+            (env, None)
+        } else {
+            (Residual::new(live), Some(env))
+        };
+        Ok(Argument::Check(
+            input,
+            Return {
+                saved,
+                memo: Memo::None,
+            },
+        ))
+    }
+
+    // Publish a cache entry only after the entire judgment, including
+    // conversion, class coherence and every binder discharge, succeeds.
+    fn finish_argument(&self, ret: Return, rest: Residual, ann: &mut Annotations) -> Residual {
+        if let Annotations::Shared(cache) = ann {
+            match ret.memo {
+                Memo::Lambda { key, before, arena }
+                    if rest.empty() && arena == (self.nodes.len(), self.pool.mark()) =>
+                {
+                    cache.lambdas.insert(key, before - self.fuel);
+                }
+                Memo::Application(key, pool) if rest.empty() && pool == self.pool.mark() => {
+                    cache.verified.insert(key);
+                }
+                _ => (),
+            }
+        }
+        ret.saved.unwrap_or(rest)
+    }
+
+    fn argument(
+        &mut self,
+        t: Id,
+        ty: Id,
+        q: Qty,
+        env: Residual,
+        ann: &mut Annotations,
+    ) -> Result<Residual, String> {
+        // The two caches apply only to lambdas and applications.
+        // A direct leaf needs neither a memo nor a suspended residual.
+        if !matches!(ann, Annotations::Shared(_)) || !matches!(self.node(t), App(..) | Lam(..)) {
+            if q == Qty::One {
+                return self.check_target::<true>(t, ty, env, ann);
+            }
+            self.check_target::<true>(t, ty, Residual::new(env.live && q == Qty::Many), ann)?;
+            return Ok(env);
+        }
+        match self.begin_argument(t, ty, q, env, ann)? {
+            Argument::Cached(rest) => Ok(rest),
+            Argument::Check(input, ret) => {
+                let rest = self.check_target::<true>(t, ty, input, ann)?;
+                Ok(self.finish_argument(ret, rest, ann))
+            }
+        }
     }
 
     /// Check one elaborated derivation with ordinary tree accounting.
@@ -2295,27 +2382,48 @@ impl Kernel {
 
     fn check_target<const ARGUMENT: bool>(
         &mut self,
-        mut t: Id,
-        mut a: Id,
+        t: Id,
+        a: Id,
         mut env: Residual,
         ann: &mut Annotations,
     ) -> Result<Residual, String> {
+        if !matches!(self.node(t), Lam(..)) {
+            let base = self.context.len();
+            self.tick()?;
+            let expected = self.whnf(a)?;
+            let body = self.check_body(t, a, expected, env, ann);
+            self.context.truncate(base);
+            let rest = body?;
+            if ARGUMENT && self.has_classes() {
+                self.coherent(t, expected)?;
+            }
+            return Ok(rest);
+        }
+        let target = self.begin_target(t, a, &mut env)?;
+        let body = self.check_body(target.term, target.ty, target.expected, env, ann);
+        self.finish_target::<ARGUMENT>(target, body, ann)
+    }
+
+    fn begin_target(&mut self, mut t: Id, mut a: Id, env: &mut Residual) -> Result<Target, String> {
         let base = self.context.len();
         let mut binders = Vec::new();
-        let body = loop {
+        loop {
             let expected = match self.tick().and_then(|_| self.whnf(a)) {
                 Ok(ty) => ty,
-                Err(e) => break Err(e),
+                Err(e) => {
+                    self.context.truncate(base);
+                    return Err(e);
+                }
             };
             let (Lam(name, b), Pi(q, dom, cod, binder)) = (self.node(t), self.node(expected))
             else {
-                let checked = self.check_body(t, a, expected, env, ann);
-                // Reuse the checked argument's weak head. A lambda
-                // introduction means the argument was a function.
-                if ARGUMENT && self.has_classes() && binders.is_empty() && checked.is_ok() {
-                    break self.coherent(t, expected).and(checked);
-                }
-                break checked;
+                return Ok(Target {
+                    term: t,
+                    ty: a,
+                    expected,
+                    base,
+                    binders,
+                });
             };
             if env.live && q == Qty::One {
                 env.linear.insert(self.context.len());
@@ -2329,7 +2437,26 @@ impl Kernel {
             binders.push((t, a, name));
             t = b;
             a = cod;
-        };
+        }
+    }
+
+    fn finish_target<const ARGUMENT: bool>(
+        &mut self,
+        target: Target,
+        mut body: Result<Residual, String>,
+        ann: &mut Annotations,
+    ) -> Result<Residual, String> {
+        let Target {
+            term,
+            expected,
+            base,
+            binders,
+            ..
+        } = target;
+        // A lambda introduction means the argument was a function.
+        if ARGUMENT && self.has_classes() && binders.is_empty() && body.is_ok() {
+            body = self.coherent(term, expected).and(body);
+        }
         self.context.truncate(base);
         let rest = body?;
         // Discharge the innermost binder first, retaining the original
@@ -2353,61 +2480,22 @@ impl Kernel {
         env: Residual,
         ann: &mut Annotations,
     ) -> Result<Residual, String> {
-        let rest = match (self.nodes[t], self.nodes[expected]) {
-            (Inj(left, x), _) => {
-                let (a, b) = self.sum_parts(expected)?;
-                self.check(x, if left { a } else { b }, env, ann)
+        let rest = match self.nodes[t] {
+            node if node.check_only(self.node(expected)) => {
+                self.check_composite(t, expected, env, ann)
             }
-            (Cases(x, l, r), _) => {
-                self.object_type(expected, ann)?;
-                let (ty, rest) = self.infer(x, env, ann)?;
-                let (a, b) = self.sum_parts(ty)?;
-                let lt = self.arrow(a, expected)?;
-                let rt = self.arrow(b, expected)?;
-                let left = self.check(l, lt, rest.clone(), ann)?;
-                let right = self.check(r, rt, rest, ann)?;
-                self.agree(left, right)
-            }
-            (Decide, _) => {
+            Decide => {
                 if self.decide(expected)? {
                     Ok(env)
                 } else {
                     Err("arithmetic evidence has the wrong polarity".to_string())
                 }
             }
-            (Unpack(s, h), _) => {
-                let (ty, rest) = self.infer(s, env, ann)?;
-                self.object_type(expected, ann)?;
-                let handler = self.unpack_handler(ty, expected)?;
-                self.check(h, handler, rest, ann)
-            }
-            (Counter(x, n), _) => {
-                let (q, dom, cod) = self.negative_product(expected)?;
-                let rest = self.argument(x, dom, q, env, ann)?;
-                let instance = self.subst(cod, x)?;
-                let negative = self.push(Not(instance));
-                self.check(n, negative, rest, ann)
-            }
-            (Pair(x, y), With(left, right)) => {
-                let rest = self.check(x, left, env.clone(), ann)?;
-                let other = self.check(y, right, env, ann)?;
-                self.agree(rest, other)
-            }
             _ => {
                 // Checking an ascribed term may not use that same
                 // ascription as the reason it has the requested type.
                 let (actual, rest) = self.synthesize(t, env, ann)?;
-                let scratch = match ann {
-                    Annotations::Shared(c) => Some(&mut c.conversion),
-                    _ => None,
-                };
-                if !self.equal_using(actual, expected, self.context.len(), scratch)? {
-                    return Err(format!(
-                        "type mismatch: expected {}, inferred {}",
-                        self.render(expected, 10),
-                        self.render(actual, 10)
-                    ));
-                }
+                self.compare_target(actual, expected, ann)?;
                 Ok(rest)
             }
         }?;
@@ -2415,6 +2503,25 @@ impl Kernel {
         // after substitution, including in generated case handlers.
         ann.record(t, a);
         Ok(rest)
+    }
+    fn compare_target(
+        &mut self,
+        actual: Id,
+        expected: Id,
+        ann: &mut Annotations,
+    ) -> Result<(), String> {
+        let scratch = match ann {
+            Annotations::Shared(c) => Some(&mut c.conversion),
+            _ => None,
+        };
+        if !self.equal_using(actual, expected, self.context.len(), scratch)? {
+            return Err(format!(
+                "type mismatch: expected {}, inferred {}",
+                self.render(expected, 10),
+                self.render(actual, 10)
+            ));
+        }
+        Ok(())
     }
     fn infer(
         &mut self,
@@ -2429,64 +2536,6 @@ impl Kernel {
         let (ty, rest) = self.synthesize(t, env, ann)?;
         ann.record(t, ty);
         Ok((ty, rest))
-    }
-    // Descend through function positions, stopping at an ascription.
-    // Consume each argument in source order, just as in a single App
-    // judgment, and record the type of every inferred prefix.
-    fn infer_application(
-        &mut self,
-        t: Id,
-        mut f: Id,
-        mut x: Id,
-        env: Residual,
-        ann: &mut Annotations,
-    ) -> Result<(Id, Residual), String> {
-        // Keep the outermost pending application in this call frame.
-        // Spill only deeper prefixes, in the same LIFO order.
-        let mut outer = None;
-        let mut later = Vec::new();
-        while let App(head, arg) = self.node(f) {
-            if ann.lookup(f).is_some() {
-                break;
-            }
-            self.tick()?;
-            if outer.is_none() {
-                outer = Some((f, x));
-            } else {
-                later.push((f, x));
-            }
-            f = head;
-            x = arg;
-        }
-        let (mut ty, mut rest) = self.infer(f, env, ann)?;
-        loop {
-            ty = self.whnf(ty)?;
-            let Pi(q, dom, cod, binder) = self.node(ty) else {
-                return Err(format!(
-                    "application expects a function, found {}",
-                    self.render(ty, 6)
-                ));
-            };
-            rest = self.argument(x, dom, q, rest, ann)?;
-            let pending = later.pop().or_else(|| outer.take());
-            // A neutral function can itself be a bound variable. Remember
-            // its hidden dictionaries while the actual domain is available.
-            if let Annotations::Recheck(nf) = ann {
-                if binder == Binder::Implicit && self.class_application(dom).is_some() {
-                    nf.dictionaries
-                        .insert(pending.map_or(t, |(prefix, _)| prefix));
-                }
-            }
-            ty = match ann {
-                Annotations::Shared(c) => self.rewrite_in(cod, 0, Some(x), 0, &mut c.parents)?,
-                _ => self.subst(cod, x)?,
-            };
-            let Some((prefix, next)) = pending else {
-                return Ok((ty, rest));
-            };
-            ann.record(prefix, ty);
-            x = next;
-        }
     }
     fn synthesize(
         &mut self,
@@ -2539,39 +2588,16 @@ impl Kernel {
                 self.context.truncate(base);
                 Ok((sort?, env))
             }
-            App(f, x) => self.infer_application(t, f, x, env, ann),
+            App(..) | Pair(..) | Proj(..) | Cut(..) => self.infer_composite(t, env, ann),
             Lam(_, _) => Err("lambda requires an expected pi type".to_string()),
             With(a, b) => {
                 self.judgment(a, TYPE, false, ann)?;
                 self.judgment(b, TYPE, false, ann)?;
                 Ok((TYPE, env))
             }
-            Pair(a, b) => {
-                let (x, left) = self.infer(a, env.clone(), ann)?;
-                let (y, right) = self.infer(b, env, ann)?;
-                self.object_type(x, ann)?;
-                self.object_type(y, ann)?;
-                let rest = self.agree(left, right)?;
-                Ok((self.push(With(x, y)), rest))
-            }
-            Proj(l, a) => {
-                let (ty, rest) = self.infer(a, env, ann)?;
-                let p = self.whnf(ty)?;
-                if let With(x, y) = self.nodes[p] {
-                    Ok((if l { x } else { y }, rest))
-                } else {
-                    Err("projection expects an additive pair".to_string())
-                }
-            }
             Not(a) => {
                 self.judgment(a, TYPE, false, ann)?;
                 Ok((TYPE, env))
-            }
-            Cut(a, b) => {
-                let (ty, rest) = self.infer(a, env, ann)?;
-                self.object_type(ty, ann)?;
-                let dual = self.push(Not(ty));
-                Ok((self.void, self.check(b, dual, rest, ann)?))
             }
         }
     }
@@ -3331,6 +3357,62 @@ fn shared_arguments_remain_typed_and_charged() -> Result<(), String> {
         .unwrap()
         .contains("cancelled"));
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn nested_applications_preserve_scope_on_a_small_stack() -> Result<(), String> {
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            let mut k = Kernel::new(100_000);
+            crate::lf_parse::Parser::new(
+                "a : type\nstep : a -o a\nshare : a -o (a & a)\n\
+                 join : (a & a) -o a\ntake : (a + a) -o a\nerase : (0 u : a) -> a",
+            )?
+            .run(&mut k, false)?;
+            let a = k.lookup("a")?;
+            let ty = k.arrow(a, a)?;
+            let x = k.push(Var(0));
+            let step = k.lookup("step")?;
+            let mut chain = x;
+            for _ in 0..240 {
+                chain = k.push(App(step, chain));
+            }
+            let good = k.lambda("x".into(), chain);
+            k.check_graph_proof(good, ty)?;
+
+            // Both arms must consume x. An enclosing erased argument
+            // suspends all linear use, so its lambda must fail at exit.
+            let take = k.lookup("take")?;
+            let join = k.lookup("join")?;
+            let share = k.lookup("share")?;
+            let mut term = x;
+            for _ in 0..40 {
+                let pair = k.push(Pair(term, x));
+                let result = k.push(App(join, pair));
+                let left = k.push(Inj(true, result));
+                let next = k.push(App(take, left));
+                let both = k.push(App(share, next));
+                term = k.push(Proj(true, both));
+            }
+            let erased = k.push(App(k.lookup("erase")?, term));
+            let bad = k.lambda("x".into(), erased);
+            assert!(k
+                .check_graph_proof(bad, ty)
+                .unwrap_err()
+                .contains("unused at scope exit"));
+            assert!(k.context.is_empty());
+            let good = k.lambda("x".into(), term);
+            let mut types = HashMap::new();
+            k.judgment(good, ty, true, &mut Annotations::Record(&mut types))?;
+            assert_eq!(types[&term], Some(a));
+            assert_eq!(types[&good], Some(ty));
+            k.check_graph_proof(good, ty)
+        })
+        .unwrap()
+        .join()
+        .unwrap()
 }
 
 #[cfg(test)]
