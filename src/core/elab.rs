@@ -323,6 +323,7 @@ struct Alternative {
     mark: crate::lf::Mark,
     trail: usize,
     solved: usize,
+    hole_depth: usize,
     pending: DeferredQueue,
 }
 
@@ -342,10 +343,16 @@ impl Matcher<'_> {
     /// Reject rigid clashes early. A successful match can still have
     /// equations to discharge by subsequent matches and final checking.
     pub fn constrain(&mut self, lhs: Id, rhs: Id, depth: usize) -> Result<bool, String> {
-        if !self.0.compatible(lhs, rhs, depth)? {
+        let e = &mut self.0;
+        let Some(pair) = e.compatible_pair(lhs, rhs, depth)? else {
             return Ok(false);
-        }
-        self.0.constrain(lhs, rhs, depth)?;
+        };
+        // Compatibility reads the substitution without solving holes.
+        // Reuse these heads only for this first equation, leaving the
+        // original syntax in place for deferral and error reporting.
+        let before = e.solved;
+        e.unify_pair(lhs, rhs, depth, Some(pair))?;
+        e.retry(before)?;
         Ok(true)
     }
 
@@ -371,6 +378,7 @@ impl Matcher<'_> {
             trail: e.trail.get_or_insert_with(Vec::new).len(),
             pending: e.pending.clone(),
             solved: e.solved,
+            hole_depth: e.hole_depth,
         });
     }
 
@@ -411,6 +419,7 @@ impl Matcher<'_> {
         e.k.discard_failed(saved.mark);
         e.pending = saved.pending;
         e.solved = saved.solved;
+        e.hole_depth = saved.hole_depth;
     }
 
     /// Commit on Some. On rejection or error the next alternative sees the
@@ -524,6 +533,8 @@ struct Elab<'a> {
     holes: HashMap<Id, Hole>,
     widen: Widening,
     external_markers: bool,
+    // Maximum lexical depth of a fresh symbol in this substitution.
+    hole_depth: usize,
     trail: Option<Vec<(Id, Option<Hole>)>>,
     pending: DeferredQueue,
     solved: usize,
@@ -545,6 +556,7 @@ impl<'a> Elab<'a> {
             holes: HashMap::new(),
             widen: Widening::default(),
             external_markers: false,
+            hole_depth: 0,
             trail: None,
             pending: DeferredQueue::default(),
             solved: 0,
@@ -852,6 +864,7 @@ impl<'a> Elab<'a> {
     fn fresh_at(&mut self, head: Id, pos: usize, depth: usize) -> Id {
         let name = format!("argument {} of {}", pos, self.k.render(head, 4));
         let id = self.k.symbol(name);
+        self.hole_depth = self.hole_depth.max(depth);
         if let Some(log) = &mut self.trail {
             log.push((id, None));
         }
@@ -998,6 +1011,17 @@ impl<'a> Elab<'a> {
                         Var(i + map.to + map.params.len() - map.from)
                     }
                 }
+                // A function fixed beneath these binders needs neither a
+                // copy nor a suspended application. It cannot be a flexible
+                // marker, and the enclosing application already paid for
+                // inspection. Preserve occurs checks and external markers.
+                App(f, x)
+                    if !self.external_markers
+                        && map.avoid != Some(f)
+                        && self.k.fixed_under(f, under) =>
+                {
+                    App(f, self.copy_at(x, under, map)?)
+                }
                 App(f, x) => {
                     frames.push(Frame::Apply(f, x));
                     t = f;
@@ -1057,13 +1081,32 @@ impl<'a> Elab<'a> {
     // A constructor clash cannot disappear after solving another hole.
     // Keep stuck computations and unsolved applications for the final check.
     fn compatible(&mut self, x: Id, y: Id, d: usize) -> Result<bool, String> {
+        Ok(self.compatible_pair(x, y, d)?.is_some())
+    }
+
+    fn compatible_pair(&mut self, x: Id, y: Id, d: usize) -> Result<Option<(Id, Id)>, String> {
         // Shared syntax is reflexive in one telescope. A symbol can
         // still refer to a younger local, so check its scope as usual.
         if x == y && self.k.fixed_under(x, d) {
-            return Ok(true);
+            return Ok(Some((x, y)));
         }
         let x = self.normal(x, d)?;
         let y = self.normal(y, d)?;
+        Ok(self.compatible_heads(x, y, d)?.then_some((x, y)))
+    }
+
+    // The parent already followed every solution. The read-only
+    // compatibility pass still reduces each operand at its own head.
+    fn compatible_child(&mut self, x: Id, y: Id, d: usize) -> Result<bool, String> {
+        if x == y && self.k.fixed_under(x, d) {
+            return Ok(true);
+        }
+        let x = self.k.whnf(x)?;
+        let y = self.k.whnf(y)?;
+        self.compatible_heads(x, y, d)
+    }
+
+    fn compatible_heads(&mut self, x: Id, y: Id, d: usize) -> Result<bool, String> {
         if let (Num(m), Num(n)) | (Integer(m), Integer(n)) = (self.k.node(x), self.k.node(y)) {
             return Ok(m.same(n));
         }
@@ -1082,10 +1125,55 @@ impl<'a> Elab<'a> {
                 return Ok(false);
             }
             if let (App(f, u), App(g, v)) = (self.k.node(x), self.k.node(y)) {
+                if self.peel(a, d) {
+                    let mut pairs = Vec::new();
+                    self.prefixes::<true>(f, g, d, &mut pairs)?;
+                    for (l, r, d) in pairs.into_iter().rev() {
+                        if !self.compatible_child(l, r, d)? {
+                            return Ok(false);
+                        }
+                    }
+                    return self.compatible_child(u, v, d);
+                }
                 return Ok(self.compatible(f, g, d)? && self.compatible(u, v, d)?);
             }
         }
         Ok(true)
+    }
+
+    // Fresh markers can only be symbols. Exclude caller-provided
+    // markers and any younger hole, since crossing a binder can expose
+    // a symbol that needs its depth checked again.
+    fn peel(&self, head: Id, d: usize) -> bool {
+        !self.external_markers && self.hole_depth <= d && self.k.inert_constant(head)
+    }
+
+    // Both sides just passed normal at this depth. No solution changes
+    // until the first operand, no function prefix can compute, and all
+    // holes remain in scope. Process the operands in their original order.
+    fn prefixes<const MATCH: bool>(
+        &mut self,
+        mut l: Id,
+        mut r: Id,
+        d: usize,
+        work: &mut Vec<(Id, Id, usize)>,
+    ) -> Result<(), String> {
+        while let (App(f, x), App(g, y)) = (self.k.node(l), self.k.node(r)) {
+            // Respect the original reflexive and ground stopping rules.
+            if (l == r && (!MATCH || self.k.fixed_under(l, d)))
+                || (!MATCH && self.k.fixed_under(l, d) && self.k.fixed_under(r, d))
+            {
+                return Ok(());
+            }
+            self.k.tick()?;
+            work.push((x, y, d));
+            l = f;
+            r = g;
+        }
+        if l != r {
+            work.push((l, r, d));
+        }
+        Ok(())
     }
 
     fn bind(&mut self, m: Id, t: Id, d: usize) -> Result<(), String> {
@@ -1346,6 +1434,16 @@ impl<'a> Elab<'a> {
         Ok(())
     }
     fn unify(&mut self, l: Id, r: Id, d: usize) -> Result<(), String> {
+        self.unify_pair(l, r, d, None)
+    }
+
+    fn unify_pair(
+        &mut self,
+        l: Id,
+        r: Id,
+        d: usize,
+        mut prepared: Option<(Id, Id)>,
+    ) -> Result<(), String> {
         // A solution for a domain or function can constrain the next
         // equation. Visit children in source order at their own depth.
         let mut work = Vec::new();
@@ -1362,7 +1460,7 @@ impl<'a> Elab<'a> {
                 && !self.holes.is_empty()
                 && !(self.k.fixed_under(l, d) && self.k.fixed_under(r, d))
             {
-                match self.try_unify(l, r, d, &mut work, &mut names) {
+                match self.try_unify(l, r, d, &mut work, &mut names, prepared.take()) {
                     // A younger hole can still become a closed term.
                     // Defer only the equation that would capture it.
                     Err(e) if e == YOUNGER_HOLE => self.pending.push(Deferred::new(l, r, d)),
@@ -1381,6 +1479,7 @@ impl<'a> Elab<'a> {
         d: usize,
         work: &mut Vec<(Id, Id, usize)>,
         candidates: &mut TypeNames,
+        prepared: Option<(Id, Id)>,
     ) -> Result<(), String> {
         // Keep a source-visible name when a closed type solves a bare
         // implicit. Unfolding can expose a private dependency during
@@ -1409,8 +1508,10 @@ impl<'a> Elab<'a> {
                 }
             }
         }
-        let a = self.normal(l, d)?;
-        let b = self.normal(r, d)?;
+        let (a, b) = match prepared {
+            Some(pair) => pair,
+            None => (self.normal(l, d)?, self.normal(r, d)?),
+        };
         if a == b {
             return Ok(());
         }
@@ -1482,7 +1583,11 @@ impl<'a> Elab<'a> {
                 if let Some(head) = self.k.rigid_head(a) {
                     if self.k.rigid_head(b) == Some(head) {
                         work.push((x, y, d));
-                        work.push((f, g, d));
+                        if self.peel(head, d) {
+                            self.prefixes::<false>(f, g, d, work)?;
+                        } else {
+                            work.push((f, g, d));
+                        }
                     }
                 }
                 Ok(())
@@ -3229,6 +3334,47 @@ fn matching_a_shared_hole_still_checks_its_scope() -> Result<(), String> {
         let local = m.fresh(TYPE, 1, 1);
         assert!(m.constrain(local, local, 1)?);
         assert_eq!(m.constrain(local, local, 0).unwrap_err(), YOUNGER_HOLE);
+        Ok(())
+    })
+}
+
+#[test]
+fn checked_spines_preserve_scope_and_occurs_checks() -> Result<(), String> {
+    let mut k = Kernel::new(20_000);
+    let ty = k.arrow(NAT, NAT)?;
+    let f = k.declare("f", ty, None)?;
+    let ty = k.arrow(NAT, ty)?;
+    let pair = k.declare("op", ty, None)?;
+    let z = k.push(Num(zero()));
+    matching(&mut k, |m| {
+        let x = m.fresh(f, 1, 0);
+        let call = |k: &mut Kernel, a| {
+            let prefix = k.push(App(pair, a));
+            k.push(App(prefix, z))
+        };
+        let left = call(m.kernel(), x);
+        let bad = m.kernel().push(Var(0));
+        let escaped = call(m.kernel(), bad);
+        assert!(m
+            .constrain(left, escaped, 0)
+            .unwrap_err()
+            .contains("unbound index"));
+        m.attempt(|m| {
+            let younger = m.fresh(f, 2, 1);
+            let nested = call(m.kernel(), younger);
+            assert_eq!(m.constrain(left, nested, 0).unwrap_err(), YOUNGER_HOLE);
+            Ok(None::<()>)
+        })?;
+        assert!(m.0.peel(pair, 0));
+        let fx = m.kernel().push(App(f, x));
+        let cycle = call(m.kernel(), fx);
+        assert!(m
+            .constrain(left, cycle, 0)
+            .unwrap_err()
+            .contains("occurs check"));
+        let valid = call(m.kernel(), z);
+        assert!(m.constrain(left, valid, 0)?);
+        assert_eq!(m.finish(x)?, z);
         Ok(())
     })
 }

@@ -1785,6 +1785,13 @@ impl Kernel {
         })
     }
 
+    pub(crate) fn inert_constant(&self, id: Id) -> bool {
+        matches!(
+            self.rigid_constant(id),
+            Some(Rigid::Parameter | Rigid::Constructor)
+        )
+    }
+
     pub fn rigid_head(&self, mut t: Id) -> Option<Id> {
         while let App(f, _) = self.node(t) {
             t = f;
@@ -1814,13 +1821,7 @@ impl Kernel {
             // allocating a conversion environment. All other forms retain
             // ordinary reduction, including explicit integer widening.
             (App(f, x), App(g, y))
-                if f == g
-                    && x == y
-                    && self.fixed_under(x, 0)
-                    && matches!(
-                        self.rigid_constant(f),
-                        Some(Rigid::Parameter | Rigid::Constructor)
-                    ) =>
+                if f == g && x == y && self.fixed_under(x, 0) && self.inert_constant(f) =>
             {
                 self.tick()?;
                 return Ok(true);

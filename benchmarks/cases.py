@@ -67,7 +67,7 @@ def hoas_cases():
     literals = ("(lit z)", "(lit (s z))", "(lit (s (s z)))")
     cases = {}
     rotate, identity = "rotate", "id"
-    for n in (1, 2, 4, 8, 16, 32, 64):
+    for n in (1, 2, 4, 8, 16, 32, 64, 128):
         # Applying rotate to f maps (a,b,c) to f(b,c,a). The Church
         # selector first therefore picks argument n modulo three.
         term = f"(apply {rotate} first)"
