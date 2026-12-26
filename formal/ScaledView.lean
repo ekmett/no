@@ -144,7 +144,7 @@ def localValue (a : Air.Row F) (r : Column → F) (x : F)
   Batch.sum (fun _ => 0) (cols.zip p.weights) x
 
 omit [DecidableEq F] in
-private theorem eval (x : F) (base : Batch.Col F) (vs : List (Batch.Col F)) (weights : List F) :
+theorem eval (x : F) (base : Batch.Col F) (vs : List (Batch.Col F)) (weights : List F) :
     Batch.sum base (vs.zip weights) x =
       ((vs.map (· x)).zip weights).foldl (fun z e => z + e.2*e.1) (base x) := by
   induction vs generalizing base weights with

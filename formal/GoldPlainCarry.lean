@@ -88,9 +88,15 @@ theorem Answers.wrap (yes : Answers b s) {n : Nat} (space : max s.bytes 231 ≤ 
   rw [rows,EarlyRows.table,EarlyRows.finish encoding s space,EarlyRows.table,EarlyRows.start]
   exact (yes.carry a).2 _ j.isLt
 
-theorem Answers.valid (yes : Answers b s) (room : GoldMix.width 0 s < 2^18) :
-    GoldPlainEarly.Valid s (trace b s) := by
-  let w := GoldMix.width 0 s
+theorem Answers.padded (yes : Answers b s) (reserve : Nat)
+    (pad : Nat → Column Axis → F) (fit : depth (GoldMix.width reserve s) ≤ 30) :
+    let w := GoldMix.width reserve s
+    let k := depth w
+    let h := EarlyGeometry.h encoding w
+    EarlyAgreement.Valid (2^k) (EarlyGeometry.g encoding w)
+      (EarlyMasked.residual encoding s k h)
+      (EarlyRows.interpolate k h (EarlyMasked.fill s.bytes (rows b s) pad)) := by
+  intro w
   let k := depth w
   let n : Nat := 2^k
   have space : max s.bytes 231 ≤ n := by
@@ -110,20 +116,22 @@ theorem Answers.valid (yes : Answers b s) (room : GoldMix.width 0 s < 2^18) :
     rw [show z i = rows b s i from if_pos hi]
     obtain ⟨a,b1,c,d⟩ := yes.row i
     exact ⟨a,b1,c,fun l j => (nxt l j).trans (d l j)⟩
-  have same : cells b s = EarlyMasked.fill s.bytes z (fun _ _ => 0) := by
+  have same : EarlyMasked.fill s.bytes (rows b s) pad = EarlyMasked.fill s.bytes z pad := by
     funext i c
-    simp only [cells,EarlyMasked.fill,z]
+    simp only [EarlyMasked.fill,z]
     split
     · next live =>
         have : i < n := by cases c <;> simp only [EarlyMasked.count] at live <;> omega
         rw [if_pos this]
     · rfl
-  have fit : depth w ≤ 30 := Nat.le_trans (GoldPlainEarly.depths room).2 (by decide)
-  refine ⟨fun _ => FFT.polynomial_degree ..,?_⟩
-  unfold trace
   rw [same]
   exact EarlyMasked.lift encoding s (EarlyGeometry.root encoding w fit)
     (EarlyGeometry.inv encoding w fit) (EarlyGeometry.odd encoding) space z _ good wrap
+
+theorem Answers.valid (yes : Answers b s) (room : GoldMix.width 0 s < 2^18) :
+    GoldPlainEarly.Valid s (trace b s) :=
+  ⟨fun _ => FFT.polynomial_degree ..,
+    yes.padded 0 (fun _ _ => 0) (Nat.le_trans (GoldPlainEarly.depths room).2 (by decide))⟩
 
 theorem bit (b : Bytes) (s : Spec) (len : b.length = s.bytes) (j : Fin 8) :
     (fun x => trace b s x (.bit j)) =

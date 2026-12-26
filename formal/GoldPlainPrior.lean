@@ -45,15 +45,18 @@ def source (text : String) : Option ((p : Record.Plan) × Source p) :=
       some ⟨p, text,parsed,ok.1,ok.2.1,ok.2.2⟩
     else none
 
-private def column (bytes : Array UInt8) (j : Fin 8) (i : Nat) :=
+private def column (bytes : Array UInt8) (pad : Nat → Fin 8 → F) (j : Fin 8) (i : Nat) :=
   if i < bytes.size then
     encoding.cast (PayloadBits.digit (bytes[i]?.getD 0).toNat j.val)
-  else 0
+  else pad i j
 
-def extend (w : Nat) (bytes : Bytes) : Array (Array F) :=
+def extendWith (w : Nat) (bytes : Bytes) (pad : Nat → Fin 8 → F) : Array (Array F) :=
   let data := bytes.toArray
   Array.ofFn fun j : Fin 8 =>
-    FastExtend.table (depth w) (h encoding w) (outer encoding w) (shift encoding) (column data j)
+    FastExtend.table (depth w) (h encoding w) (outer encoding w) (shift encoding) (column data pad j)
+
+def extend (w : Nat) (bytes : Bytes) : Array (Array F) :=
+  extendWith w bytes (fun _ _ => 0)
 
 def prepare (hash : Suite) (_src : Source P) (xs : List Nat) : Option Prior := do
   let full ← Compare.expand P xs
@@ -115,24 +118,32 @@ theorem checked {src : Source P} {xs : List Nat} (hit : prepare hash src xs = so
   obtain ⟨full,expanded,_⟩ := Option.bind_eq_some_iff.mp hit
   exact (Compare.expand_iff.mp expanded).choose_spec.2.2.1
 
-private theorem column_eq (b : Bytes) (j : Fin 8) :
-    column b.toArray j = fun i => if i < b.length then
-        encoding.cast (PayloadBits.bits b (8*i+j)) else 0 := by
+private theorem column_eq (b : Bytes) (pad : Nat → Fin 8 → F) (j : Fin 8) :
+    column b.toArray pad j = fun i => if i < b.length then
+        encoding.cast (PayloadBits.bits b (8*i+j)) else pad i j := by
   funext i
   have lt := j.isLt
   simp [column,PayloadBits.bits,show (8*i+j.val)/8 = i by omega,
     show (8*i+j.val)%8 = j.val by omega]
+
+theorem lookupWith {w : Nat} (fit : depth w ≤ 30) (b : Bytes) (pad : Nat → Fin 8 → F)
+    (i : Nat) (hi : i < 2^(depth w+2)) :
+    row (extendWith w b pad) i =
+      fun j => EarlyMasked.first encoding (depth w) (h encoding w) b pad j
+        (ProtectedBatch.goldPoint w i) := by
+  funext j
+  simp only [row,extendWith,Array.getElem?_ofFn,dif_pos j.isLt,Option.getD_some]
+  rw [FastExtend.lookup _ _ _ _ _ hi,FFT.extended _ _ _ _ (EarlyGeometry.outer_ok _ _ fit) hi,
+    column_eq]
+  rfl
 
 theorem lookup (d : Data P) (i : Nat) (hi : i < 2^(depth (width P)+2)) :
     row (extend (width P) d.bytes) i =
       fun j => d.first j (ProtectedBatch.goldPoint (width P) i) := by
   have fit : depth (width P) ≤ 30 := (EarlyGeometry.fits _).mpr
     (by have := d.small; unfold width EarlyMasked.width; omega)
-  funext j
-  simp only [row,extend,Array.getElem?_ofFn,dif_pos j.isLt,Option.getD_some]
-  rw [FastExtend.lookup _ _ _ _ _ hi,FFT.extended _ _ _ _ (EarlyGeometry.outer_ok _ _ fit) hi]
-  simp only [GoldPlain.Data.first,GoldSample.inputs,GoldSample.Mode.width,
-    EarlyMasked.first,column_eq,d.length]
+  simp only [extend,lookupWith fit _ _ i hi,GoldPlain.Data.first,GoldSample.inputs,
+    GoldSample.Mode.width,d.length]
   rfl
 
 theorem prepare_eq (hash : Suite) (src : Source P) {xs : List Nat}

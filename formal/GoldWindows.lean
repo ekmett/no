@@ -72,6 +72,27 @@ private theorem inverse_ok (n : Nat) (d : Nat → F) (nz : ∀ j, j < n → d j 
   have := ok i (by omega)
   grind
 
+def geometric (n : Nat) (g shift : F) : Array F := scan n shift (fun _ x => x*g)
+
+theorem geometric_eq (n : Nat) (g shift : F) {i : Nat} (hi : i < n) :
+    (geometric n g shift)[i]?.getD 0 = shift*g^i :=
+  get (fun j => shift*g^j) hi (by simp only [Lean.Grind.Semiring.pow_zero,Lean.Grind.Semiring.mul_one])
+    (fun j _ => by simp only [Lean.Grind.Semiring.pow_succ,Lean.Grind.Semiring.mul_assoc])
+
+-- Ignore zero factors in the shared product and restore those entries
+-- afterwards. This matches field inversion even on a zero denominator.
+def batch [DecidableEq F] (n : Nat) (d : Nat → F) : Array F :=
+  let xs := inverses n (fun i => if d i = 0 then 1 else d i)
+  Array.ofFn fun i : Fin n => if d i.val = 0 then 0 else xs[i.val]?.getD 0
+
+theorem batch_eq [DecidableEq F] (n : Nat) (d : Nat → F) {i : Nat} (hi : i < n) :
+    (batch n d)[i]?.getD 0 = (d i)⁻¹ := by
+  rw [batch,Array.getElem?_ofFn,dif_pos hi,Option.getD_some]
+  split
+  · grind
+  · rw [inverse_ok _ _ (by intro j _; split <;> grind) _ hi]
+    rw [if_neg (by assumption)]
+
 attribute [local instance] Lean.Grind.Semiring.natCast
 
 private theorem count_eq (n : Nat) : (n : F) = Opening.count n := by
@@ -188,4 +209,6 @@ theorem correct {n : Nat} (pos : 0 < n) {g x : F}
     simpa only [Nat.sub_sub_self hi] using eq
 
 #print axioms correct
+#print axioms geometric_eq
+#print axioms batch_eq
 end No.GoldWindows

@@ -1,6 +1,7 @@
 import FriVector
 import GoldPlainLate
 import GoldPlainTrace
+import GoldWindows
 
 /- Executable native writer for one plain member. The roots bind both
    tables before the outside point. All folds and all five-column
@@ -29,6 +30,39 @@ def vector (P : Record.Plan) (sel : Selection) (a : Table sel)
     let x := t.shift * t.g^i.val
     let q := Air.constraint row / (x^n - 1)
     CheckedPaths.compose n t.outside t.claimAt t.weights x row + (c - 1)*q
+
+-- Share the two geometric progressions and inverse tables across
+-- the whole coset. Both arrays are materialized before visiting rows.
+def vectorFast (P : Record.Plan) (sel : Selection) (a : Table sel)
+    (t : NativeFri.Transcript sel.field) (c : Field sel) : Array (Field sel) :=
+  let n := t.header.size / 4
+  let size := 2^(height P+2)
+  let points := GoldWindows.geometric size t.g t.shift
+  let powers := GoldWindows.geometric size (t.g^n) (t.shift^n)
+  let ex := GoldWindows.batch size fun i => points[i]?.getD 0 - t.outside
+  let van := GoldWindows.batch size fun i => powers[i]?.getD 0 - 1
+  Array.ofFn fun i : Fin size =>
+    let row := read a i.val
+    let x := points[i.val]?.getD 0
+    let xn := powers[i.val]?.getD 0
+    let inv := ex[i.val]?.getD 0
+    let q := Air.constraint row * van[i.val]?.getD 0
+    let terms := Extraction.slots.flatMap fun j =>
+      let v := Extraction.column (fun _ => row) j x
+      [v, xn*v, (v-t.claimAt j)*inv]
+    (terms.zip t.weights).foldl (fun acc pair => acc + pair.2*pair.1) q + (c-1)*q
+
+@[csimp] theorem vectorFast_eq : @vector = @vectorFast := by
+  funext P sel a t c
+  unfold vector vectorFast
+  dsimp only
+  apply congrArg Array.ofFn
+  funext i
+  have powers : (t.shift*t.g^i.val)^(t.header.size / 4) =
+      t.shift^(t.header.size / 4) * (t.g^(t.header.size / 4))^i.val := by
+    rw [Coset.product_power,Coset.power_power,Coset.power_power,Nat.mul_comm i.val]
+  simp only [CheckedPaths.compose,GoldWindows.batch_eq _ _ i.isLt,
+    GoldWindows.geometric_eq _ _ _ i.isLt,powers,Lean.Grind.Field.div_eq_mul_inv]
 
 def packet (hash : NativeFri.Suite) (pin : Bytes) (P : Record.Plan) (sel : Selection)
     (a : Table sel) (prior : GoldLate.Packet) (t : NativeFri.Transcript sel.field)
@@ -181,4 +215,5 @@ theorem native_iff (hash : NativeFri.Suite) (fuel : Nat) (pin raw compiled : Byt
 
 #print axioms spec_eq
 #print axioms native_iff
+#print axioms vectorFast_eq
 end No.GoldPlainNative

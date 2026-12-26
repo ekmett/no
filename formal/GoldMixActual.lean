@@ -35,6 +35,23 @@ private theorem emit (p : ScalarView.Script P sel F E)
     let t := EarlyView.read p.base (GoldSample.bytes P 1) p.reserve (z bs) draw
     o.2.2.2.1 = MaskedView.mix a.xs m.val (a.weighted t) := rfl
 
+theorem release (p : Prefix) (lim : Limits P) (ok : Chosen P sel u)
+    (z : List LateMask.Coin → ScalarView.Script.Data F)
+    (data : PaddingMask.Schedule.Data (Field sel)) (rs : Roots) (x : (script lim ok).Input) :
+    let c := (ProtectedPrivacy.run p lim ok).c
+    let o := AdaptiveMerkle.emit c.p c.policy c.early c.ask z data rs x
+      let s := spec P sel u o
+    let ws := ProtectedWeights.early p P sel u rs o.1
+    let t := EarlyView.read Goldilocks.encoding (GoldSample.bytes P 1) 2048 (z x.2.1) x.2.2.2.1
+    o.2.2.2.1 = vector s ws t x.2.2.2.2.val := by
+  obtain ⟨d,bs,N,draw,m⟩ := x
+  intro c o s ws t
+  let a := c.p.early (AdaptiveMerkle.choices c.p c.policy c.early) rs o.1
+  have e : a = plan s ws := by rfl
+  refine (emit c.p c.policy c.early c.ask z data rs d bs N draw m).trans ?_
+  exact congrArg (fun q : EarlyMixedView.Plan F E GoldRate.Axis =>
+    MaskedView.mix q.xs m.val (q.weighted t)) e
+
 theorem actual (p : Prefix) (lim : Limits P) (ok : Chosen P sel u)
     (z : List LateMask.Coin → ScalarView.Script.Data F)
     (data : PaddingMask.Schedule.Data (Field sel)) (rs : Roots) (x : (script lim ok).Input) :
@@ -52,11 +69,7 @@ theorem actual (p : Prefix) (lim : Limits P) (ok : Chosen P sel u)
   intro c o s w ws committed
   let t := EarlyView.read Goldilocks.encoding (GoldSample.bytes P 1) 2048 (z bs) draw
   refine ⟨t,m.val,?_,?_,?_,?_⟩
-  · let a := c.p.early (AdaptiveMerkle.choices c.p c.policy c.early) rs o.1
-    have e : a = plan s ws := by rfl
-    refine (emit c.p c.policy c.early c.ask z data rs d bs N draw m).trans ?_
-    exact congrArg (fun q : EarlyMixedView.Plan F E GoldRate.Axis =>
-      MaskedView.mix q.xs m.val (q.weighted t)) e
+  · exact release p lim ok z data rs (d,bs,N,draw,m)
   · intro i; rfl
   · intro i; rfl
   · intro i
