@@ -6296,14 +6296,33 @@ deterministic replay result and supplies no draw law.
 [GoldMix.readChecked](GoldMix.lean) checks the complete early proof
 against a supplied arithmetic statement, late packet context and
 table roots. It derives the 177 weights and the FRI context from
-separate hash inputs. [FastExtend](FastExtend.lean) evaluates the
-five selectors, eight carry corrections and 24 coefficient columns
-on the coset. The same masked equations apply with zero reserve and
-no composition mask. The `checked` theorem connects all 512 paired
-queries to the ordered [GoldRate](GoldRate.lean) mixture under the
-recorded Merkle history assumptions. The caller still has to derive
-the statement and context from the public plan and late proof.
-The Lean checker materializes all 37 public columns.
+separate hash inputs. The [public polynomials](GoldPublic.lean) are
+defined by interpolation. [GoldWindows](GoldWindows.lean) computes
+the Lagrange basis with one batch inversion per coset. Four cached
+[selector scans](GoldSelectors.lean) recover the five selectors and
+eight carry corrections, including wraparound to row zero. The 24
+coefficient columns contribute two [weighted sums](GoldCompress.lean)
+before [extension](GoldExtend.lean). The same masked equations apply
+with zero reserve and no composition mask. The `checked` theorem
+connects all 512 paired queries to the ordered [GoldRate](GoldRate.lean)
+mixture under the recorded Merkle history assumptions. The caller
+still has to derive the statement and context from the public plan
+and late proof.
+
+[GoldLink.coherent](GoldLink.lean) starts from a successful
+[byte verifier](GoldVerifier.lean) on a decoded public plan. It
+identifies the canonical frame, recomputed pin and first passing
+candidate. [GoldPaths](GoldPaths.lean) derives the two sampled checks
+on the actual ordered query lists, including repeats. On safe histories
+the eight columns fixed by the early root determine a source assignment
+and the exact comparison scratch, with common answers across retries.
+
+`GoldLink.sound` combines the semantic retry and Merkle log bounds for
+all submitted files on one population. Its coverage premise connects
+the concrete verifier reads to the [first-issuance history](GoldIssued.lean).
+It requires a shared hash log and the conditional draw laws, including
+discarded attempts. The theorem does not construct those histories from
+a real hash function or prove correspondence to a Rust decoder.
 
 [CheckedPaths.lean](CheckedPaths.lean) checks finite maps of opened rows.
 For a fixed transcript and certified coset, `check_iff` equates the
@@ -7648,6 +7667,44 @@ cells per wire suffice. Under the one-input selection hypothesis,
 three raw words by `3q/2^512`. This statement excludes extra openings,
 commitment evidence, adaptive hashing and reuse across outside points.
 
+[ScaledView.lean](ScaledView.lean) includes an independent uniform
+degree-below-`2n` polynomial mask in that same experiment. The simulator
+draws the entire mixed evaluation vector directly. The outside row,
+the three values `R(u)`, and each sampled row with its three shifted
+values suffice to recompute all 25 weighted terms at the sample.
+Subtracting their sum recovers the mask only at the disclosed points.
+
+[ScalarView.lean](ScalarView.lean) joins this late view to the early
+proof of the same three scalar requests. `Script.observed` recovers
+the AD reply and all five reduced claims from the late view. The early
+simulator uses that reply and independent free cells and polynomial
+mask. For a checked record and one fixed public schedule and weights,
+`Script.selected` keeps the joint event error at `3q/2^512` on a
+nonempty selection branch under the one-input hypothesis. The early
+observer may use the late view to choose its queries. No part of this
+argument hides Merkle openings or justifies adaptive transcript hashing,
+conditioning on retries or multiple outside openings.
+
+[AdaptiveScaled.lean](AdaptiveScaled.lean) allows the 25 late weights to
+depend on the outside openings `X(u), R(u)`. A query rule may then use
+these openings and the entire mixed vector `V`. For each reserve tape,
+translation makes `V` uniform. At fixed `V`, each possible output fixes
+its own query list through the outside openings. The fixed-list
+interpolation argument therefore gives equal output counts even when
+the lists differ across tapes. The ideal equality and the
+`3q/2^512` bound for three reduced words use independent uniform late
+reserve cells and a uniform polynomial mask of degree below `2n`.
+
+[FoldedScaled.lean](FoldedScaled.lean) includes all honest folds in
+the published view. Their challenges may depend on the outside
+openings and `V`. The rule may inspect every folded layer before
+choosing indices. For `m` indices, including repetitions, the schedule
+requires `1 + 4m` reserve roots. The [two-coset construction](TwoCoset.lean)
+separates every signed sample from its scaled domain. These theorems
+fix one outside point. Public parameters may enter both rules.
+Any dependence of public roots on secret draws requires a separate
+argument.
+
 [GoldView.lean](GoldView.lean) couples the two masked views on one
 fixed late schedule beginning at the outside point. Draw `3h`
 independent 512-bit reserve words before selection and append their
@@ -7757,6 +7814,17 @@ plain mode. For n ≤ 2¹⁵ and k ≤ 2³⁰ the bound is 2⁻¹³⁴ + 2⁻¹�
 For k ≤ 2¹⁸ the second term falls to 2⁻¹⁶⁷. These rates require
 the conditional challenge law, including for extension-field draws.
 
+[ReserveTrial.sound](ReserveTrial.lean) uses the same proof for
+the scalar reserve. Use 25 late weights and replace the outside
+denominator with `2^253−1−9*n`. Here k depends on the early body
+with one scalar per wire, even when the late reserve has h rows.
+The outside draw fixes one u. The three additional openings use
+`u/λ` on the auxiliary oracles that were fixed with λ before the
+draw. The same reduced claims feed the early check. `outside`
+derives the conditional law from a uniform canonical field draw
+filtered by the [two-coset tests](TwoCoset.lean). `cubic` gives
+the same two numerical bounds above for this layout.
+
 [GoldRetry.sound](GoldRetry.lean) covers adaptive retries in a
 [single cache](LinkedRetry.lean). A pin denotes one fixed tuple of
 eight early columns. Multiple pins and interleaved attempts may occur.
@@ -7786,6 +7854,28 @@ The conditional laws in `Query.law` apply at first issue after all
 prior observations. No independence across attempts is needed.
 Binding roots to oracles, matching concrete transcript addresses to
 these requests and realizing the conditional laws remain separate.
+
+[GoldCRT.sound](GoldCRT.lean) lets the verifier require several
+distinct certified primes for one plain early pin. The arithmetic
+threshold is more than the public cap, or a nonempty list with
+product at least `2^B`. Here B is the smaller of the retained
+residual and expanded first-failure bit bounds. The count test
+implies the product test. For a lone multiplication with three
+free slots, the count test needs three primes at width 256 and
+nine at width 1024.
+
+The primes may be chosen deterministically or adaptively. Each must
+pass the two linked checks for the same eight prior columns. The
+cache budget has no candidate requests, so set A to zero in the
+retry formula. Count all other first issues across every prime and
+attempt. The result concerns ideal soundness only.
+
+[ReserveRetry.sound](ReserveRetry.lean) uses the same eight budgets
+for the scalar reserve. Replace the outside denominator by
+`2^253−1−9*n` and count all 25 late weights when first issued.
+The decoded record for an accepted pin explains every passing early
+reply with its three stored scalar coins. This consistency result
+provides no hiding guarantee for repeated openings.
 
 [LinkedDraw.Block.early and Block.late](LinkedDraw.lean) derive the
 path laws for the two evaluation cosets from a conditionally uniform

@@ -11,47 +11,64 @@ open NativeProjection (Selection)
 open PaddingMask (Schedule Column)
 
 def params (mode : Mode) (P : Record.Plan) (h N : Nat) : Parameters :=
-  ⟨cap P,rows P h,2^EarlyGeometry.depth (mode.width (bytes P h)),N⟩
+  ⟨cap P,rows P h,2^EarlyGeometry.depth (mode.width (bytes P h)),N,5⟩
 
 variable {Ω F : Type} [Lean.Grind.Field F] {e : Air.Encoding F Goldilocks.p}
   {mode : Mode} {P : Record.Plan} {h N : Nat} {first : First F}
   {sel : Selection} {s : Schedule (FieldOf sel)} {u : FieldOf sel}
   {a : WireOpening.Reply (FieldOf sel)} {log : History (params mode P h N)}
 
-def Early (e : Air.Encoding F Goldilocks.p) (mode : Mode) (P : Record.Plan) (h N : Nat)
-    (log : History (params mode P h N)) (first : First F)
-    (sel : Selection) (s : Schedule (FieldOf sel)) (u : FieldOf sel)
-    (a : WireOpening.Reply (FieldOf sel)) (m : Nat) :=
-  let n := bytes P h
+def EarlyFor (e : Air.Encoding F Goldilocks.p) (mode : Mode) (n : Nat)
+    {p : Parameters} (log : History p) (first : First F) (st : EarlyRows.Statement Column)
+    (m : Nat) :=
   let w := mode.width n
-  let st := statement (Compare.compile P) (CompareWidths.profile P) h sel s u a
   ∃ late acc M, ∃ (is : List (EarlyRows.Column Column)) (js : List (EarlyRows.Rule Column)),
     (∀ i, i ∈ is) ∧ (∀ j, j ∈ js) ∧ EarlyRun.weightsCount mode.localOnly is js = m ∧
-    Checked log .early (EarlyGeometry.pairs e w) (mode.start M)
+    LinkedRetry.Checked log .early (EarlyGeometry.pairs e w) (mode.start M)
       (EarlyAgreement.columnsFor (2^EarlyGeometry.depth w) (EarlyGeometry.g e w)
         (mode.residual e n st) (columns first late acc) mode.localOnly is js)
 
 set_option exponentiation.threshold 520 in
+theorem checked {p : Parameters} {log : History p} {n m : Nat} {st : EarlyRows.Statement Column}
+    (size : p.early = 2^EarlyGeometry.depth (mode.width n)) (safe : Safe log)
+    (game : EarlyFor e mode n log first st m) :
+    GoldSample.Checked e mode n first st := by
+  obtain ⟨late,acc,M,is,js,allI,allJ,_,play⟩ := game
+  change p.rows .early = _ at size
+  obtain ⟨ws,f,ok,cols,rate,reg,clean,checked,many⟩ := safe.heavy (i:=.early)
+    (by rw [size]; exact EarlyGeometry.arity ..) (by rw [size]; exact Nat.two_pow_pos _) play
+  rw [size] at rate reg
+  exact ⟨late,acc,mode.start M,is,js,ws,f,ok,allI,allJ,cols,rate,reg,clean,checked,many⟩
+
+def Early (e : Air.Encoding F Goldilocks.p) (mode : Mode) (P : Record.Plan) (h N : Nat)
+    (log : History (params mode P h N)) (first : First F)
+    (sel : Selection) (s : Schedule (FieldOf sel)) (u : FieldOf sel)
+    (a : WireOpening.Reply (FieldOf sel)) (m : Nat) :=
+  EarlyFor e mode (bytes P h) log first (statement (Compare.compile P) (CompareWidths.profile P)
+    h sel s u a) m
+
 theorem sampled {m : Nat} (safe : Safe log)
     (game : Early e mode P h N log first sel s u a m) :
-    Sampled e mode (Compare.compile P) (CompareWidths.profile P) h first sel s u a := by
-  obtain ⟨late,acc,M,is,js,allI,allJ,_,play⟩ := game
-  obtain ⟨ws,f,ok,hit⟩ := safe.heavy (i:=.early)
-    (EarlyGeometry.arity e (mode.width (bytes P h))) (Nat.two_pow_pos _) play
-  exact ⟨late,acc,mode.start M,is,js,ws,f,ok,allI,allJ,hit⟩
+    Sampled e mode (Compare.compile P) (CompareWidths.profile P) h first sel s u a :=
+  checked (n:=bytes P h) rfl safe game
 
 -- The same public reply determines both the early residuals and the
 -- late claims. The masks, extension table and schedule precede u.
-def Accepted (e : Air.Encoding F Goldilocks.p) (mode : Mode) (P : Record.Plan) (h N : Nat)
-    (log : History (params mode P h N)) (first : First F) :=
+def AcceptedWith (e : Air.Encoding F Goldilocks.p) (mode : Mode) (P : Record.Plan) (h N : Nat)
+    (log : History (params mode P h N)) (first : First F)
+    (choose : Experiment Unit → Selection → Prop) :=
   ∃ (m : Nat) (sel : Selection),
     let E := experiment (Ω:=Unit) e mode P h first N m
-    ∃ (L : Late E (rows P h) sel) (u : FieldOf sel) (msg : Message sel),
-      LinkedRetry.Selected log E sel ∧ Seen log (.outside L) u ∧ Eligible L u ∧
+    ∃ (L : Late E (rows P h) sel) (u : FieldOf sel) (msg : E.Reply sel),
+      choose E sel ∧ Seen log (.outside L) u ∧ Eligible L u ∧
       msg.1 = Rows.claims (encoding sel.field).cast (MaskedSound.layout P) L.sched.n
         L.sched.active u msg.2 ∧
-      Checked log .late L.pairs L.mask (MaskedMix.columns (rows P h) u L.table msg.1) ∧
+      LinkedRetry.Checked log .late L.pairs L.mask (Columns L u msg) ∧
       Early e mode P h N log first sel L.sched u msg.2 m
+
+def Accepted (e : Air.Encoding F Goldilocks.p) (mode : Mode) (P : Record.Plan) (h N : Nat)
+    (log : History (params mode P h N)) (first : First F) :=
+  AcceptedWith e mode P h N log first (LinkedRetry.Selected log)
 
 theorem source (ok : RetainedRecord.Valid P) (header : Encoding.Bytes) (limit : bytes P h ≤ 2^20)
     (room : mode.width (bytes P h) < 2^30) (safe : Safe log)
@@ -60,7 +77,7 @@ theorem source (ok : RetainedRecord.Valid P) (header : Encoding.Bytes) (limit : 
   obtain ⟨m,sel,L,u,msg,chosen,point,eligible,eq,late,early⟩ := game
   apply Classical.byContradiction
   intro bad
-  exact safe.excludes (scarce ok header limit room bad) chosen point eligible late
+  exact safe.excludes (msg:=msg) (scarce ok header limit room bad) chosen point eligible late
     ⟨msg.2,sampled safe early,eq⟩
 
 -- One witness answers every passing early check for this pin, even
@@ -125,6 +142,7 @@ theorem false_accept (e : Air.Encoding F Goldilocks.p)
   exact bad ⟨b,x,bits,hit,valid,witness⟩
 
 #print axioms false_accept
+#print axioms checked
 #print axioms sampled
 #print axioms source
 #print axioms coherent

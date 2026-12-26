@@ -1,0 +1,270 @@
+import GoldPaths
+
+/- Semantic reads of the 16-weight verifier. Both physical modes use
+   the masked early equations. In plain mode the early reserve is zero
+   and the authenticated mask is the zero column. -/
+namespace No.GoldLink
+open Encoding LinkedRetry LinkedTrial GoldPaths GoldProtocol
+open GoldMerkle (enc)
+open GoldCubic (E)
+
+abbrev mode (m : Mode) := GoldSample.Mode.masked m.r
+abbrev params (m : Mode) (P : Record.Plan) :=
+  GoldRetry.params (mode m) P m.h GoldRate.N
+abbrev Log (m : Mode) (P : Record.Plan) := History (params m P)
+abbrev width (m : Mode) (P : Record.Plan) :=
+  (mode m).width (GoldSample.bytes P m.h)
+abbrev Fit (m : Mode) (P : Record.Plan) := EarlyGeometry.depth (width m P) ≤ 30
+
+-- Use the profile, the prefix at the declaration of the first root
+-- and the actual root bytes from the public proof frame.
+noncomputable def oracle (m : Mode) (P : Record.Plan) (fit : Fit m P)
+    (pre : GoldTables.Prefixes) (f : Frame) : GoldSample.First E :=
+  fun i x => GoldCubic.embed
+    (GoldMerkle.fixed GoldMerkle.early (width m P) fit pre.first (NativeMerkle.pin f.early) x i)
+
+abbrev exp (m : Mode) (P : Record.Plan) (first : GoldSample.First E) :=
+  GoldTrial.experiment (Ω:=Unit) enc (mode m) P m.h first GoldRate.N 177
+
+variable {P : Record.Plan} {m : Mode} {r : GoldLate.Result}
+  {hist : MerklePrefix.History} {f : Frame}
+
+noncomputable def late (first : GoldSample.First E) (hist : MerklePrefix.History)
+    (f : Frame) (r : GoldLate.Result)
+    (geo : Shape P m.h r)
+    (room : GoldRequest.active P + m.h ≤ NativeProjection.size (GoldRequest.active P + m.h)) :
+    Late (exp m P first) (GoldTrial.rows P m.h) r.sel where
+  sched := GoldRequest.schedule P m.h r.sel
+  aux := ()
+  ready := trivial
+  size := (GoldRequest.schedule_spec P m.h r.sel room geo.small).2.2.1
+  valid := (GoldRequest.schedule_spec P m.h r.sel room geo.small).1
+  reserve := (GoldRequest.lengths P m.h r.sel room).2
+  order := (GoldRequest.schedule_spec P m.h r.sel room geo.small).2.1
+  pairs := GoldPaths.pairs (GoldTrial.rows P m.h) r
+  arity := Coset.length ..
+  dom := geo.domain
+  depth := r.transcript.header.size.log2-1
+  radix := geo.radix
+  mask := GoldLate.mask hist f.late r
+  table := GoldLate.rows hist f.late r
+
+theorem length (P : Record.Plan) (m : Mode) :
+    GoldProtocol.total P m = GoldSample.bytes P m.h := by
+  change GoldRequest.payload P + 192*m.h =
+    GoldRequest.payload P + 3*m.h*64
+  omega
+
+theorem root_eq {run : Result} {keys : GoldTables.Roots}
+    (ok : GoldVerifier.roots run = some keys) :
+    keys.first = NativeMerkle.pin run.early := by
+  obtain ⟨p,hp,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  change (if fit : run.early.length = 32 then some (⟨run.early,fit⟩ : MerklePrefix.Pin)
+    else none) = some p at hp
+  split at hp
+  · rename_i fit
+    cases hp
+    split at ok <;> simp only [pure,Option.bind_eq_bind,
+      Option.bind_eq_some_iff,Option.some.injEq] at ok <;> simp [NativeMerkle.pin,fit] <;> grind
+  · contradiction
+
+structure View where
+  frame : Frame
+  run : Result
+  keys : GoldTables.Roots
+  spec : GoldMix.Spec
+  packet : GoldTables.Packet
+
+variable {hash : NativeFri.Suite} {fuel : Nat} {source : String} {proof : Bytes}
+  {pre : GoldTables.Prefixes} {log : Log m P} {v : View}
+
+def Decoded (hash : NativeFri.Suite) (fuel : Nat) (m : Mode)
+    (source : String) (proof : Bytes) (v : View) :=
+  GoldProtocol.parse m (NativeProjection.digest hash source) proof = some v.frame ∧
+  GoldProtocol.readChecked hash fuel m source proof = some v.run ∧
+  GoldVerifier.roots v.run = some v.keys ∧
+  GoldVerifier.request m v.run = some v.spec ∧
+  GoldMix.readChecked hash.b3 m.r v.spec v.run.late.context v.keys v.run.opening = some v.packet
+
+theorem decoded (passed : GoldVerifier.verify hash fuel m source proof = true) :
+    ∃ v, Decoded hash fuel m source proof v := by
+  obtain ⟨run,keys,st,pkt,h,k,r,_,early⟩ := GoldVerifier.verify_iff.mp passed
+  obtain ⟨_,_,_,_,_,_,frame,parsed,_⟩ := linked h
+  exact ⟨⟨frame,run,keys,st,pkt⟩,parsed,h,k,r,early⟩
+
+-- One hash log, one typed first-issuance history. The outside query
+-- is indexed by the trace and mask selected by the hash log. The
+-- candidate entries refer only to the original pin and prior oracle.
+structure Coverage (proper : NativeMerkle.Proper hash) (fuel : Nat)
+    (pre : GoldTables.Prefixes) (hist : MerklePrefix.History)
+    (log : Log m P) (v : View) : Prop where
+  earlyRoots : GoldTables.Logged v.keys pre hist v.packet
+  lateRoots : GoldLate.Logged proper hist v.frame.late v.run.late
+  early : EarlyCalls hash log pre v.keys v.packet v.run.late.context m.r v.spec
+  lateProof : LateCalls hash fuel log hist v.frame.late v.run.late
+  candidates : ∀ (fit : Fit m P) (i : PriorFixation.Counter), i.val ≤ v.run.late.sel.counter →
+    Seen log (.candidate (exp m P (oracle m P fit pre v.frame)))
+      (NativeRetry.pair (hash.shake (PriorFixation.projection (NativeMerkle.pin v.run.pin) i) 32))
+  point : ∀ (fit : Fit m P) (geo : Shape P m.h v.run.late)
+      (room : GoldRequest.active P + m.h ≤ NativeProjection.size (GoldRequest.active P + m.h)),
+    Seen log (.outside (late (m:=m) (oracle m P fit pre v.frame) hist v.frame v.run.late geo room))
+      v.run.late.transcript.outside
+
+def preimageFor (hash : NativeFri.Suite) (m : Mode) (P : Record.Plan) (source : String)
+    (frame : Frame) :=
+  preimage m P (NativeProjection.digest hash source)
+    (NativeProjection.digest hash (Compare.render (GoldRequest.ring P))) frame.nonce frame.early
+
+theorem properties (parsed : TextRecord.decodePlan source = some P)
+    (read : Decoded hash fuel m source proof v) :
+    v.run.pin = hash.b3 (preimageFor hash m P source v.frame) 32 ∧
+    GoldSample.bytes P m.h ≤ 2^20 ∧ width m P < 2^30 ∧ Fit m P ∧
+    GoldTrial.cap P = 0 ∧ 0 < outsideSize (GoldTrial.rows P m.h) := by
+  obtain ⟨found,checked,_⟩ := read
+  obtain ⟨plan,_,cap,limit,_,_,f,hit,_,pin,lateOk,_⟩ := linked checked
+  obtain rfl : P = v.run.plan := Option.some.inj (parsed.symm.trans plan)
+  have same := Option.some.inj (hit.symm.trans found)
+  subst f
+  rw [length] at limit
+  have room : width m v.run.plan < 2^30 := by
+    simp only [width,GoldSample.Mode.width,EarlyMasked.width]
+    omega
+  have header : v.run.late.transcript.header.size = 4*GoldTrial.rows v.run.plan m.h :=
+    GoldLate.header_size lateOk
+  obtain ⟨_,_,_,_,_,derive⟩ := GoldLate.sources lateOk
+  have size := (NativeFri.parse_size (NativeFri.sources derive).2.1).2.1
+  exact ⟨pin,by omega,room,(EarlyGeometry.fits _).mpr room,eq_of_beq cap,
+    by unfold outsideSize; omega⟩
+
+theorem accepted (proper : NativeMerkle.Proper hash)
+    (parsed : TextRecord.decodePlan source = some P)
+    (read : Decoded hash fuel m source proof v)
+    (safe : MerklePrefix.Safe hist) (logged : Coverage proper fuel pre hist log v)
+    (fit : Fit m P) :
+    GoldRetry.Accepted enc (mode m) P m.h GoldRate.N log (oracle m P fit pre v.frame) := by
+  obtain ⟨found,checked,keys,request,earlyRead⟩ := read
+  obtain ⟨plan,_,_,_,_,chosen,f,hit,_,pin,lateOk,_,root,_⟩ := linked checked
+  obtain rfl : P = v.run.plan := Option.some.inj (parsed.symm.trans plan)
+  have same := Option.some.inj (hit.symm.trans found)
+  subst f
+  obtain ⟨room,reply,agree,spec⟩ := (GoldRequest.derive_iff ..).mp request
+  have geo := shape lateOk
+  let A := oracle m v.run.plan fit pre v.frame
+  let L := late (m:=m) A hist v.frame v.run.late geo room
+  refine ⟨177,v.run.late.sel,L,v.run.late.transcript.outside,
+    (v.run.late.transcript.claimAt,reply),?_,logged.point fit geo room,?_,agree,?_,?_⟩
+  · have len : v.run.pin.length = 32 := by rw [pin]; exact proper _
+    have drew : NativeProjection.First hash (NativeMerkle.pin v.run.pin).val v.run.late.sel := by
+      simpa [NativeMerkle.pin,len] using chosen
+    have eq := NativeRetry.first_pair drew
+    exact ⟨_,logged.candidates fit drew.counter (Nat.le_refl _),
+      congrArg Prod.fst eq,congrArg Prod.snd eq⟩
+  · exact geo.outside
+  · exact GoldPaths.late proper safe lateOk logged.lateRoots rfl logged.lateProof
+  · have calls := logged.early
+    rw [spec] at calls earlyRead
+    have proof := GoldPaths.early proper safe logged.earlyRoots earlyRead calls fit rfl
+    have sameFirst : v.keys.first = NativeMerkle.pin v.frame.early := by rw [root]; exact root_eq keys
+    unfold GoldPaths.first at proof
+    rw [sameFirst] at proof
+    exact proof
+
+-- After a declaration the rest of the history cannot change the first
+-- oracle. Express the conclusion without choosing any log cut.
+noncomputable def prior (m : Mode) (P : Record.Plan) (fit : Fit m P)
+    (hist : MerklePrefix.History) (f : Frame) : GoldSample.First E :=
+  fun i x => GoldCubic.embed
+    (GoldMerkle.fixed GoldMerkle.early (width m P) fit hist (NativeMerkle.pin f.early) x i)
+
+theorem unchanged (fit : Fit m P) (root : v.keys.first = NativeMerkle.pin v.frame.early)
+    (logged : GoldTables.Logged v.keys pre hist v.packet) :
+    prior m P fit hist v.frame = oracle m P fit pre v.frame := by
+  obtain ⟨⟨later,rfl⟩,decl⟩ := logged.first
+  have pin : NativeMerkle.pin v.keys.first.val = v.keys.first := by
+    have len := v.keys.first.property
+    simp [NativeMerkle.pin,len]
+  rw [← pin] at decl
+  funext i x
+  simp only [prior,oracle,GoldMerkle.fixed,GoldMerkle.oracle,← root]
+  rw [NativeMerkle.stable decl later]
+
+def Covered (proper : NativeMerkle.Proper hash) (fuel : Nat)
+    (source : String) (proof : Bytes) (hist : MerklePrefix.History) (log : Log m P) :=
+  ∀ v, Decoded hash fuel m source proof v → ∃ pre, Coverage proper fuel pre hist log v
+
+def Meaning (hash : NativeFri.Suite) (fuel : Nat) (source : String) (proof : Bytes)
+    (hist : MerklePrefix.History) (log : Log m P) :=
+  ∃ (v : View) (fit : Fit m P), Decoded hash fuel m source proof v ∧
+    v.run.plan = P ∧ proof = emit m (NativeProjection.digest hash source) v.frame ∧
+    v.run.pin = hash.b3 (preimageFor hash m P source v.frame) 32 ∧
+    NativeProjection.First hash v.run.pin v.run.late.sel ∧
+    GoldRetry.Agrees enc (mode m) P m.h GoldRate.N log (preimageFor hash m P source v.frame)
+      (prior m P fit hist v.frame)
+
+theorem coherent (proper : NativeMerkle.Proper hash)
+    (parsed : TextRecord.decodePlan source = some P)
+    (rootsSafe : MerklePrefix.Safe hist) (safe : Safe log)
+    (coverage : Covered proper fuel source proof hist log)
+    (passed : GoldVerifier.verify hash fuel m source proof = true) :
+    Meaning hash fuel source proof hist log := by
+  obtain ⟨v,read⟩ := decoded passed
+  obtain ⟨pre,logged⟩ := coverage v read
+  obtain ⟨pin,limit,room,fit,_⟩ := properties parsed read
+  have evidence := accepted proper parsed read rootsSafe logged fit
+  obtain ⟨plan,_,_,_,_,selected,f,parsedFrame,canonical,_,_,_,early,_⟩ := linked read.2.1
+  have same := Option.some.inj (parsedFrame.symm.trans read.1)
+  subst f
+  refine ⟨v,fit,read,Option.some.inj (plan.symm.trans parsed),canonical,pin,selected,?_⟩
+  rw [unchanged fit (by rw [early]; exact root_eq read.2.2.1) logged.earlyRoots]
+  exact GoldRetry.coherent (RetainedRecord.valid parsed) _ limit room safe evidence
+
+-- First-issuance laws hold on the full population, including rejected
+-- attempts. A tape can submit many files. We charge it only once.
+theorem sound {Ω : Type} {suite : Ω → NativeFri.Suite} {files : Ω → List Bytes}
+    {tapes : List Ω} {z : List Stage} {result : Ω → Log m P}
+    {digests : Ω → MerklePrefix.History} {D R : Nat}
+    (proper : ∀ ω, NativeMerkle.Proper (suite ω))
+    (parsed : TextRecord.decodePlan source = some P)
+    (coverage : ∀ ω ∈ tapes, ∀ b ∈ files ω,
+      Covered (proper ω) fuel source b (digests ω) (result ω))
+    (roots : MerklePrefix.Run (fun msg ω => NativeMerkle.digest (proper ω) msg)
+      digests tapes [] D R)
+    (search : Search z tapes result) :
+    let p := params m P
+    let bad := fun ω => ∃ b ∈ files ω, GoldVerifier.verify (suite ω) fuel m source b = true ∧
+      ¬Meaning (suite ω) fuel source b (digests ω) (result ω)
+    2^256 * p.den * Distance.count tapes bad ≤
+      (p.den * (D*R + 3*(D*(D-1)/2)) + 2^256 * LinkedRetry.total p z) * tapes.length := by
+  intro p bad
+  have cost := MerklePrefix.bound roots
+  by_cases live : ∃ ω ∈ tapes, bad ω
+  · obtain ⟨ω,_,b,_,hit,_⟩ := live
+    obtain ⟨v,read⟩ := decoded hit
+    have room := (properties parsed read).2.2.2.2.2
+    have risky := unsafe_bound (p:=p) (by exact Nat.pow_pos (by decide : 0 < Goldilocks.p))
+      room search
+    have both := Distance.union tapes (P:=fun ω => ¬MerklePrefix.Safe (digests ω))
+      (Q:=fun ω => ¬Safe (result ω))
+    apply Nat.le_trans (Nat.mul_le_mul_left _ (Nat.le_trans (Distance.mono _) both))
+    · rw [Nat.mul_add,Nat.add_mul]
+      apply Nat.add_le_add
+      · rw [Nat.mul_comm (2^256),Nat.mul_assoc,Nat.mul_assoc]
+        exact Nat.mul_le_mul_left _ cost
+      · rw [Nat.mul_assoc,Nat.mul_assoc]
+        exact Nat.mul_le_mul_left _ risky
+    · rintro t mem ⟨file,submitted,pass,wrong⟩
+      apply Classical.or_iff_not_imp_left.mpr
+      intro ok
+      exact fun safe => wrong
+        (coherent _ parsed (Classical.byContradiction ok) safe (coverage t mem file submitted) pass)
+  · rw [Distance.count_zero (fun ω mem hit => live ⟨ω,mem,hit⟩),Nat.mul_zero]
+    exact Nat.zero_le _
+
+#print axioms decoded
+#print axioms properties
+#print axioms accepted
+#print axioms unchanged
+#print axioms coherent
+#print axioms sound
+end No.GoldLink

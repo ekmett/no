@@ -32,7 +32,7 @@ private theorem zeros (m : Nat) :
 
 -- The existing reader appends an internal zero lane. This lane is
 -- absent from the actual prior body and from the random experiment.
-private theorem parse (valid : Valid P) (header : Bytes) (bs : List Coin)
+theorem parse (valid : Valid P) (header : Bytes) (bs : List Coin)
     (len : bs.length = 3*h) :
     let extra := (SupportOpening.live (.retained P c)).length + 3*h
     GoldOpening.read P c h header (body r bs) =
@@ -246,7 +246,7 @@ theorem conditional {bs : List Coin} {z : Data F} (good : p.Honest r bs z)
 
 -- Add an independent draw to both populations before deterministic
 -- processing, reordering products without changing the error budget.
-private theorem product {X Y Z : Type} {k q : Nat} {xs ys : List X}
+theorem product {X Y Z : Type} {k q : Nat} {xs ys : List X}
     (near : Close k q xs ys) (ms : List Y) (emit : X → Y → Z) :
     Close k q (xs.flatMap fun x => ms.map (emit x)) (ys.flatMap fun y => ms.map (emit y)) := by
   let f := fun m x => emit x m
@@ -254,7 +254,7 @@ private theorem product {X Y Z : Type} {k q : Nat} {xs ys : List X}
   have right := FrameView.permute step (MaskedView.swap ms ys f)
   exact (FrameView.permute right.symm (MaskedView.swap ms xs f)).symm
 
-private theorem groups {X Y : Type} (xs : List X) (a b : X → List Y)
+theorem groups {X Y : Type} (xs : List X) (a b : X → List Y)
     (each : ∀ x ∈ xs, (a x).Perm (b x)) : (xs.flatMap a).Perm (xs.flatMap b) := by
   induction xs with
   | nil => exact .nil

@@ -24,31 +24,43 @@ def Mode.start (mode : Mode) (M : Batch.Col F) : Batch.Col F :=
   | .plain => fun _ => 0
   | .masked _ => M
 
-def Game (e : Air.Encoding F Goldilocks.p) (mode : Mode)
-    (P : Plan) (c : Profile P) (h : Nat) (first : First F)
-    (sel : NativeProjection.Selection) (s : Schedule (Residue sel.field))
-    (u : Residue sel.field) (a : Reply (Residue sel.field))
+def ProtocolGame (e : Air.Encoding F Goldilocks.p) (mode : Mode)
+    (n : Nat) (first : First F) (st : EarlyRows.Statement Column)
     (N m : Nat) (tapes : List Ω) (out : Ω → Bool) :=
-  let n := size P c h
   let w := mode.width n
   let k := EarlyGeometry.depth w
   ∃ late acc M, ∃ (is : List (EarlyRows.Column Column)) (js : List (EarlyRows.Rule Column)),
     EarlyRun.weightsCount mode.localOnly is js = m ∧
     EarlyRun.Run N (2^k) (k+1) (EarlyGeometry.pairs e w) (EarlyGeometry.g e w)
-      (mode.residual e n (statement P c h sel s u a)) (columns first late acc)
+      (mode.residual e n st) (columns first late acc)
       mode.localOnly (mode.start M) is js tapes out
 
-theorem heavy_of_game (positive : 0 < N) (room : mode.width (size P c h) < 2^30)
-    (game : Game e mode P c h first sel s u a N m tapes out)
-    (many : EarlyRun.cost N (2^EarlyGeometry.depth (mode.width (size P c h))) m * tapes.length <
+theorem checked_of_game {n : Nat} {st : EarlyRows.Statement Column}
+    (positive : 0 < N) (room : mode.width n < 2^30)
+    (game : ProtocolGame e mode n first st N m tapes out)
+    (many : EarlyRun.cost N (2^EarlyGeometry.depth (mode.width n)) m * tapes.length <
       N * 2^134 * Distance.count tapes (fun ω => out ω = true)) :
-    Sampled e mode P c h first sel s u a := by
-  let w := mode.width (size P c h)
+    Checked e mode n first st := by
+  let w := mode.width n
   have fit := (EarlyGeometry.fits w).mpr room
   have arity := EarlyGeometry.arity e w
   obtain ⟨late,acc,M,is,js,rfl,play⟩ := game
   exact ⟨late,acc,EarlyRun.heavy positive arity (by rwa [Nat.pow_succ'])
     (EarlyGeometry.odd e) (EarlyGeometry.domain e w fit) play many⟩
+
+def Game (e : Air.Encoding F Goldilocks.p) (mode : Mode)
+    (P : Plan) (c : Profile P) (h : Nat) (first : First F)
+    (sel : NativeProjection.Selection) (s : Schedule (Residue sel.field))
+    (u : Residue sel.field) (a : Reply (Residue sel.field))
+    (N m : Nat) (tapes : List Ω) (out : Ω → Bool) :=
+  ProtocolGame e mode (size P c h) first (statement P c h sel s u a) N m tapes out
+
+theorem heavy_of_game (positive : 0 < N) (room : mode.width (size P c h) < 2^30)
+    (game : Game e mode P c h first sel s u a N m tapes out)
+    (many : EarlyRun.cost N (2^EarlyGeometry.depth (mode.width (size P c h))) m * tapes.length <
+      N * 2^134 * Distance.count tapes (fun ω => out ω = true)) :
+    Sampled e mode P c h first sel s u a :=
+  checked_of_game positive room game many
 
 -- The early tapes are conditional on this field, outside point and
 -- public reply. The batch size is counted from the supplied lists,
@@ -132,6 +144,7 @@ theorem ready (e : Air.Encoding F Goldilocks.p) {header b}
   exact EarlyComplete.gold e w ((EarlyGeometry.fits w).mpr room)
     (mode.bound e n _) degree good (fun _ _ _ => rfl) cols mask
 
+#print axioms checked_of_game
 #print axioms heavy_of_game
 #print axioms trials_of_ideal
 #print axioms accepted_ideal

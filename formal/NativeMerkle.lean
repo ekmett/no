@@ -347,14 +347,15 @@ def Decodes (pass : PrimeCheck.test k a = some w) (r : Transcript (checked pass)
 
 -- The two passes over the bytes read the same proof prefix. In
 -- particular the roots, weights' claim and terminal are not free choices.
-theorem agree {decoded}
+theorem agree_prefix {decoded tail}
     (ok : derive hash fuel passed integer statement proof = .ok r)
-    (parsed : Decodes passed r proof decoded) :
+    (parsed : BatchBytes.proof (checked passed).q (encoding (checked passed)).cast
+      r.header.initial r.betas r.ids proof = some (decoded,tail)) :
     decoded.claim = r.claim ∧ schedule decoded.layers = r.roots.zip r.betas ∧
       terminal decoded.layers = r.terminal ∧ decoded.layers.rounds = r.header.size.log2-1 := by
   obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,row,blocks,roots,term,_⟩ := sources ok
   obtain ⟨same,len⟩ := derived_lengths ok
-  obtain ⟨_,_,more⟩ := Option.bind_eq_some_iff.mp (BatchBytes.exact_iff.mp parsed)
+  obtain ⟨_,_,more⟩ := Option.bind_eq_some_iff.mp parsed
   obtain ⟨⟨claim,rest⟩,read,more⟩ := Option.bind_eq_some_iff.mp more
   obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj (row.symm.trans read))
   obtain ⟨⟨ds,rest⟩,read,more⟩ := Option.bind_eq_some_iff.mp more
@@ -370,6 +371,13 @@ theorem agree {decoded}
   refine ⟨rfl,steps,final,?_⟩
   change ls.rounds = _
   rw [← (sizes ls r.ids).1,steps,List.length_zip,same,Nat.min_self,len]
+
+theorem agree {decoded}
+    (ok : derive hash fuel passed integer statement proof = .ok r)
+    (parsed : Decodes passed r proof decoded) :
+    decoded.claim = r.claim ∧ schedule decoded.layers = r.roots.zip r.betas ∧
+      terminal decoded.layers = r.terminal ∧ decoded.layers.rounds = r.header.size.log2-1 :=
+  agree_prefix ok (BatchBytes.exact_iff.mp parsed)
 
 -- Include every hash call of the decoded batches. Declarations in the
 -- complete history must be made before the corresponding challenges.

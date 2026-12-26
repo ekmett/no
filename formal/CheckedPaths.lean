@@ -141,7 +141,7 @@ variable {n : Nat} {u : F} {claim : Slot → F} {table : Rows (Air.Row F)}
     {a : F → Air.Row F} {ws : List (Batch.Col F × F)}
 
 omit [DecidableEq F] in
-private theorem compose_eq (cols : ws.map Prod.fst = components n u a claim) (x : F) :
+theorem compose_eq (cols : ws.map Prod.fst = components n u a claim) (x : F) :
     compose n u claim (ws.map Prod.snd) x (a x) = Batch.sum (quotient n a) ws x := by
   have same : (ws.map Prod.fst).map (· x) = slots.flatMap fun j =>
       let v := column (fun _ => a x) j x

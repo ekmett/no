@@ -1,3 +1,4 @@
+import GoldVerifier
 import NativeExact
 import NativeRelation
 import RuntimeHash
@@ -7,7 +8,8 @@ open No
 private def usage :=
   "no-lean-projection --verify-exact ROOT PLAN RECORD NONCE\n" ++
   "no-lean-projection --verify-projection ROOT PLAN RECORD NONCE STATEMENT PROOF\n" ++
-  "no-lean-projection --verify-relation ROOT SOURCE PLAN RECORD NONCE STATEMENT PROOF"
+  "no-lean-projection --verify-relation ROOT SOURCE PLAN RECORD NONCE STATEMENT PROOF\n" ++
+  "no-lean-projection --verify-gold (plain|padded) PLAN PROOF"
 
 private def reject (reason : String) : IO UInt32 := do
   IO.eprintln s!"rejected: {reason}"
@@ -69,8 +71,27 @@ private def check (relation : Option String) (root plan record nonce statement p
     IO.println answer
   return 0
 
+-- The plan and mode come from the caller. There is no assignment,
+-- expected root, transmitted lookup table or supplied challenge stream.
+private def checkGold (profile plan proof : String) : IO UInt32 := do
+  let mode ← match profile with
+    | "plain" => pure GoldProtocol.Mode.plain
+    | "padded" => pure GoldProtocol.Mode.padded
+    | _ => return ← reject "expected plain or padded"
+  let raw ← readBytes plan (256*1024)
+  let some source := String.fromUTF8? ⟨raw.toArray⟩ | reject "invalid UTF-8 plan"
+  let bytes ← readBytes proof (8*2^20)
+  let hashes : NativeFri.Suite := ⟨RuntimeHash.blake3, RuntimeHash.shake256⟩
+  unless GoldVerifier.verify hashes 256 mode source bytes do
+    return ← reject "experimental Goldilocks proof failed"
+  IO.println s!"accepted experimental {profile} assignment existence proof under hash binding and sampling assumptions"
+  return 0
+
 def main (args : List String) : IO UInt32 := do
   match args with
+  | ["--verify-gold", profile, plan, proof] =>
+    try checkGold profile plan proof
+    catch e => reject e.toString
   | ["--verify-exact", root, plan, record, nonce] =>
     try checkExact root plan record nonce
     catch e => reject e.toString

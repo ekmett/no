@@ -354,11 +354,11 @@ theorem parse_widths {header : Public} (ok : parse statement = some header) :
     obtain rfl := Option.some.inj ok
     exact ⟨digest_length tableOk,digest_length initialOk⟩
 
-theorem domain (ok : readChecked hash fuel passed integer statement proof = some r) :
+theorem derived_domain (ok : derive hash fuel passed integer statement proof = .ok r) :
     let n := r.header.size/4
     2 ≤ n ∧ r.header.size = 4*n ∧ 2^(r.header.size.log2-1) = 2*n ∧
     r.g^(2*n) = -1 ∧ r.shift ≠ 0 ∧ r.shift^(4*n) ≠ 1 := by
-  obtain ⟨_,head,gen,shift,nz,_⟩ := sources (checked_iff.mp ok).1
+  obtain ⟨_,head,gen,shift,nz,_⟩ := sources ok
   obtain ⟨lo,hi,power⟩ := parse_size head
   have min : 3 ≤ r.header.size.log2 := (Nat.le_log2 (by omega)).mpr lo
   have max : r.header.size.log2 < 18 := by
@@ -383,6 +383,12 @@ theorem domain (ok : readChecked hash fuel passed integer statement proof = some
     split at good
     · contradiction
     · rw [← Option.some.inj good]; assumption
+
+theorem domain (ok : readChecked hash fuel passed integer statement proof = some r) :
+    let n := r.header.size/4
+    2 ≤ n ∧ r.header.size = 4*n ∧ 2^(r.header.size.log2-1) = 2*n ∧
+    r.g^(2*n) = -1 ∧ r.shift ≠ 0 ∧ r.shift^(4*n) ≠ 1 :=
+  derived_domain (checked_iff.mp ok).1
 
 -- The full proof reader and the preliminary transcript reader agree
 -- on all five claims because both start at the very first proof byte.

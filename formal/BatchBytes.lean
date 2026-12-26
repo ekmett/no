@@ -135,7 +135,7 @@ def Batch.root (p : Batch A) (h : Digests A Bytes) (height : Nat) (ids : List Na
   let (r,rest) ← recover h height ids p.rows p.path
   if rest.isEmpty then some r else none
 
-private theorem root_iff {p : Batch A} {h : Digests A Bytes} {height ids d} :
+theorem root_iff {p : Batch A} {h : Digests A Bytes} {height ids d} :
     p.root h height ids = some d ↔ recover h height ids p.rows p.path = some (d,[]) := by
   cases e : recover h height ids p.rows p.path with
   | none => simp [Batch.root,e]
@@ -255,7 +255,7 @@ inductive Fixed (h : Nat → Digests F Bytes) (ids : List Nat) :
       Fixed h ids g s (.step v beta t) (.step d beta p tail)
 
 omit [Lean.Grind.Field F] in
-private theorem depth_eq (ids : List Nat) (ls : Layers F) :
+theorem depth_eq (ids : List Nat) (ls : Layers F) :
     depth (ls.openings ids) = ls.rounds := by
   induction ls with
   | last => rfl

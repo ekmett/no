@@ -24,6 +24,7 @@ structure Parameters where
   late : Nat
   early : Nat
   N : Nat
+  exclusions : Nat
 
 def Parameters.rows (p : Parameters) : Side → Nat
   | .late => p.late
@@ -33,17 +34,17 @@ def Parameters.draw (p : Parameters) : Side → Nat
   | .late => 2^253
   | .early => p.N
 
-def Parameters.den (p : Parameters) := 2^253*(outsideSize p.late*p.N)
+def Parameters.den (p : Parameters) := 2^253*(outsideSize p.late p.exclusions*p.N)
 def unitCost (p : Parameters) : Side → Nat
-  | .late => outsideSize p.late*p.N
-  | .early => 2^253*outsideSize p.late
+  | .late => outsideSize p.late p.exclusions*p.N
+  | .early => 2^253*outsideSize p.late p.exclusions
 
 def price (p : Parameters) : Stage → Nat
-  | .candidate => 2^129*(outsideSize p.late*p.N)*p.cap
+  | .candidate => 2^129*(outsideSize p.late p.exclusions*p.N)*p.cap
   | .outside => 2^253*(p.late-1)*p.N
   | .weight i => (lost (p.rows i)+1)*unitCost p i
   | .fold i => ((2*p.rows i)/6+1)*unitCost p i
-  | .paths _ => 2^119*(outsideSize p.late*p.N)
+  | .paths _ => 2^119*(outsideSize p.late p.exclusions*p.N)
 
 -- E fixes the early oracles for a pin. Candidate requests may use
 -- different pins on different branches or even within one history.
@@ -75,7 +76,7 @@ def Query.bad : {α : Type} → {j : Stage} → Query p α j → α → Prop
 def Query.law (s : List Ω) :
     {α : Type} → {j : Stage} → Query p α j → (Ω → α) → Prop
   | _, _, .candidate .., read => Fresh s (fun ω => (CandidateMask.unpack (read ω).1).1) (2^124)
-  | _, _, .outside .., read => Fresh s read (outsideSize p.late)
+  | _, _, .outside .., read => Fresh s read (outsideSize p.late p.exclusions)
   | _, _, @weight _ _ _ i xs _ _ _, read =>
     Extraction.Domain (p.rows i) xs ∧ Fresh s read (p.draw i)
   | _, _, @fold _ F _ i xs _ d, read =>
@@ -105,7 +106,7 @@ private theorem scalar {i : Side} {event : Ω → Prop} {c : Nat}
 
 set_option exponentiation.threshold 520 in
 theorem charge {request : Query p α j} {read : Ω → α}
-    (positive : 0 < p.N) (room : 0 < outsideSize p.late)
+    (positive : 0 < p.N) (room : 0 < outsideSize p.late p.exclusions)
     (law : request.law s read) :
     Charge p.den s (fun ω => request.bad (read ω)) (price p j) := by
   cases request with
@@ -251,7 +252,7 @@ private theorem debit {left : List Stage} (spent : z.Perm (j :: left)) :
   exact (same (spent.map (price p))).trans (List.sum_cons ..)
 
 private theorem account {fuel : Nat}
-    (positive : 0 < p.N) (room : 0 < outsideSize p.late)
+    (positive : 0 < p.N) (room : 0 < outsideSize p.late p.exclusions)
     (game : Play result fuel h z s) (prior : Safe h) :
     Covered (LinkedTrial.standard p.cap positive room)
       (fun ω => decide (¬Safe (result ω))) s (total p z) := by
@@ -279,7 +280,7 @@ private theorem account {fuel : Nat}
       · subst e; exact ordinary
       · exact prior e tail
 
-theorem unsafe_bound (positive : 0 < p.N) (room : 0 < outsideSize p.late)
+theorem unsafe_bound (positive : 0 < p.N) (room : 0 < outsideSize p.late p.exclusions)
     (search : Search z s result) :
     p.den * Distance.count s (fun ω => ¬Safe (result ω)) ≤ total p z * s.length := by
   obtain ⟨_,game⟩ := search
@@ -363,13 +364,13 @@ theorem Safe.ordinary {E : Experiment Unit} {sel : Selection}
   exact fun often => safe.read seen ⟨scarce,eq.symm ▸ often⟩
 
 theorem Safe.excludes {E : Experiment Unit} {sel : Selection}
-    {L : Late E p.late sel} {u : FieldOf sel} {claim : Claim sel}
+    {L : Late E p.late sel} {u : FieldOf sel} {msg : E.Reply sel}
     (safe : Safe h) (scarce : Scarce E p.cap) (chosen : Selected h E sel)
     (point : Seen h (.outside L) u) (ok : Eligible L u)
-    (late : Checked h .late L.pairs L.mask (MaskedMix.columns p.late u L.table claim)) :
-    ¬ E.evidence sel L.sched u claim := by
+    (late : Checked h .late L.pairs L.mask (Columns L u msg)) :
+    ¬ E.evidence sel L.sched L.aux u msg := by
   intro early
-  exact safe.read point ⟨safe.ordinary scarce chosen,ok,claim,early,
+  exact safe.read point ⟨safe.ordinary scarce chosen,ok,msg,early,
     safe.heavy (i:=.late) L.arity (Nat.lt_of_lt_of_le (by decide : 0 < 2) L.dom.size) late⟩
 
 #print axioms charge

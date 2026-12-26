@@ -45,17 +45,18 @@ private abbrev D := N*2^134
 private def upper (size den r k : Nat) :=
   2^253*r*den +
   max (2^253*2^253*EarlyRun.cost size k 188)
-    (16*((lost (r)+1)*(2^253*den)) + (2*r*(2^253*den)+2^119*(2^253*den)))
+    (25*((lost r+1)*(2^253*den)) + (2*r*(2^253*den)+2^119*(2^253*den)))
 
-private def lower := 2^253 * (outsideSize (2^15)*D)
+private def lower := 2^253 * (outsideSize (2^15) 9*D)
 
-variable {n k w m A : Nat}
+variable {n k w m A cols ex : Nat}
 
 private theorem monotone (le : k ≤ w) : lost k ≤ lost w := by unfold lost; omega
 
-private theorem charge {size den r : Nat} (late : n ≤ r) (early : k ≤ w) (count : m ≤ 188) :
-    cost A 0 n den (EarlyRun.cost size k m) ≤ upper size den r w := by
-  have u : outsideSize n ≤ 2^253 := by unfold outsideSize; omega
+private theorem charge {size den r : Nat} (width : cols ≤ 25)
+    (late : n ≤ r) (early : k ≤ w) (count : m ≤ 188) :
+    cost A 0 n den (EarlyRun.cost size k m) cols ex ≤ upper size den r w := by
+  have u : outsideSize n ex ≤ 2^253 := by unfold outsideSize; omega
   have frac := Nat.mul_le_mul_right den u
   have left : EarlyRun.cost size k m ≤ EarlyRun.cost size w 188 := by
     unfold EarlyRun.cost
@@ -68,7 +69,7 @@ private theorem charge {size den r : Nat} (late : n ≤ r) (early : k ≤ w) (co
   refine Nat.max_le.mpr ⟨Nat.le_trans (Nat.mul_le_mul (Nat.mul_le_mul_left _ u) left) (Nat.le_max_left ..),
     Nat.le_trans ?_ (Nat.le_max_right ..)⟩
   exact Nat.add_le_add
-    (Nat.mul_le_mul_left _ (Nat.mul_le_mul (Nat.add_le_add_right (monotone late) _) frac))
+    (Nat.mul_le_mul width (Nat.mul_le_mul (Nat.add_le_add_right (monotone late) _) frac))
     (Nat.add_le_add (Nat.mul_le_mul (Nat.mul_le_mul_left _ late) frac)
       (Nat.mul_le_mul_left _ frac))
 
@@ -76,20 +77,32 @@ private theorem general : 2^155 * upper N D (2^15) (2^30) ≤ (2^21+1) * lower :
 private theorem smaller : 2^167 * upper N D (2^15) (2^18) ≤ (2^33+1) * lower := by decide
 
 private theorem estimate {f r successes total : Nat}
+    (width : cols ≤ 25) (avoid : ex ≤ 9)
     (late : n ≤ 2^15) (early : k ≤ w) (count : m ≤ 188)
     (numeric : f * upper N D (2^15) w ≤ r * lower)
-    (le : 2^253*(outsideSize n*D)*successes ≤ cost A 0 n D (EarlyRun.cost N k m)*total) :
+    (le : 2^253*(outsideSize n ex*D)*successes ≤ cost A 0 n D (EarlyRun.cost N k m) cols ex*total) :
     f*successes ≤ r*total := by
-  have den : lower ≤ 2^253*(outsideSize n*D) :=
+  have small := Nat.mul_le_mul avoid late
+  have den : lower ≤ 2^253*(outsideSize n ex*D) :=
     Nat.mul_le_mul_left _ (Nat.mul_le_mul_right _ (by unfold outsideSize; omega))
   have h : lower*successes ≤ upper N D (2^15) w * total :=
     Nat.le_trans (Nat.mul_le_mul_right _ den)
-      (Nat.le_trans le (Nat.mul_le_mul_right _ (charge late early count)))
+      (Nat.le_trans le (Nat.mul_le_mul_right _ (charge width late early count)))
   apply Nat.le_of_mul_le_mul_left _ (by decide : 0 < lower)
   rw [Nat.mul_left_comm lower f, Nat.mul_left_comm lower r]
   apply Nat.le_trans (Nat.mul_le_mul_left f h)
   rw [← Nat.mul_assoc, ← Nat.mul_assoc]
   exact Nat.mul_le_mul_right _ numeric
+
+-- A shared upper bound covers both the 16-column and 25-column
+-- checks, even with both extension cosets excluded.
+theorem rates {successes total : Nat} (width : cols ≤ 25) (avoid : ex ≤ 9)
+    (late : n ≤ 2^15) (early : k ≤ 2^30) (count : m ≤ 188)
+    (le : 2^253*(outsideSize n ex*D)*successes ≤ cost A 0 n D (EarlyRun.cost N k m) cols ex*total) :
+    2^155 * successes ≤ (2^21+1)*total ∧
+      (k ≤ 2^18 → 2^167 * successes ≤ (2^33+1)*total) :=
+  ⟨estimate width avoid late early count general le,
+    fun tiny => estimate width avoid late tiny count smaller le⟩
 
 variable {F Ω : Type} [Lean.Grind.Field F] {e : Air.Encoding F Goldilocks.p}
   {mode : Mode} {P : Record.Plan} {h : Nat} {first : First F}
@@ -111,10 +124,12 @@ theorem cubic (ok : RetainedRecord.Valid P) (header : Encoding.Bytes)
     (by unfold outsideSize; omega) bad game
   rw [exactProjection] at le
   have bound := (EarlyGeometry.fits _).mpr room
-  exact ⟨estimate small (Nat.pow_le_pow_right (by decide) bound) count general le,
-    fun tiny => estimate small (Nat.pow_le_pow_right (by decide) tiny) count smaller le⟩
+  have both := rates (cols:=16) (ex:=5) (by decide) (by decide) small
+    (Nat.pow_le_pow_right (by decide) bound) count le
+  exact ⟨both.1,fun tiny => both.2 (Nat.pow_le_pow_right (by decide) tiny)⟩
 
 #print axioms complete
 #print axioms sizes
+#print axioms rates
 #print axioms cubic
 end No.GoldRate

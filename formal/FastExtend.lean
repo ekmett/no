@@ -5,7 +5,7 @@ import FFT
 namespace No.FastExtend
 variable {F : Type} [Lean.Grind.Field F]
 
-private def powers (g : F) : Nat → F → Array F → Array F
+def powers (g : F) : Nat → F → Array F → Array F
   | 0, _, a => a
   | n+1, w, a => powers g n (w*g) (a.push w)
 
@@ -22,7 +22,7 @@ private theorem powers_eq (g : F) (n : Nat) (w : F) (a : Array F) :
       grind
     simp only [step]
 
-private theorem power (g : F) {n j : Nat} (hj : j < n) :
+theorem power (g : F) {n j : Nat} (hj : j < n) :
     (powers g n 1 #[])[j]?.getD 0 = g^j := by
   simp [powers_eq,hj,Lean.Grind.Semiring.one_mul]
 

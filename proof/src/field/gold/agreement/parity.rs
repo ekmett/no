@@ -1,12 +1,32 @@
-//! Cross-check the Goldilocks prefix and table batches of a verified
-//! triangle. Only proof data and verifier outputs cross the pipe.
+//! Replay the public triangle from its exact plan, mode and proof.
+//! A second internal case checks the masked rows and ordered draws.
 use super::{bias, fri, packet, prove, verify, Hash, Hasher, Mix, Plan, Shape, DRAWS};
-use crate::field::padding::masked::TRIANGLE;
+use crate::{field::padding::masked::TRIANGLE, gold};
 use std::{
     io::Write,
     process::{Command, Output, Stdio},
 };
 
+const VALUES: &str = "$values 7 24 625 49 576 625";
+
+fn hex(out: &mut Vec<u8>, bytes: &[u8]) {
+    for byte in bytes {
+        write!(out, "{byte:02x}").unwrap();
+    }
+}
+
+// A production frame, checked from the verifier's source and chosen mode.
+fn packet(plan: &str, mode: gold::Mode, bytes: &[u8]) -> Vec<u8> {
+    let mut line = Vec::new();
+    hex(&mut line, plan.as_bytes());
+    write!(line, " {} ", mode as u8).unwrap();
+    hex(&mut line, bytes);
+    line.push(b'\n');
+    line
+}
+
+// Small internal reserve to exercise the cubic mask without allocating
+// the full padded profile. This tests FRI and authentication alone.
 struct Batch {
     header: String,
     draws: [usize; DRAWS],
@@ -14,11 +34,12 @@ struct Batch {
     proof: Vec<u8>,
 }
 
-fn fixture(h: usize, r: usize) -> Result<Batch, String> {
+fn fixture() -> Result<Batch, String> {
+    let (h, r) = (2, 24);
     let source = Plan::parse(TRIANGLE)?;
     let nonce = [55; 32];
     let shape = Shape::new(&source, h, r, nonce)?;
-    let mut body = source.compile_ring()?.pack("$values 7 24 625 49 576 625")?;
+    let mut body = source.compile_ring()?.pack(VALUES)?;
     body.resize(shape.bytes, 0);
     let proof = prove(&source, h, r, nonce, &body)?;
     verify(&source, h, r, nonce, &proof)?;
@@ -42,12 +63,10 @@ fn fixture(h: usize, r: usize) -> Result<Batch, String> {
             mixed.update(&limb.as_int().to_le_bytes());
         }
     }
-    let mask = proof
-        .mask
-        .map_or_else(|| "-".to_owned(), |root| root.to_string());
+    let mask = proof.mask.unwrap();
     Ok(Batch {
         header: format!(
-            "{} {} {} {} {mask}",
+            "mask {} {} {} {} {mask}",
             shape.n, mix.context, proof.early, proof.helper
         ),
         draws: checked.draws,
@@ -56,32 +75,34 @@ fn fixture(h: usize, r: usize) -> Result<Batch, String> {
     })
 }
 
-fn check(batches: &[&Batch]) -> std::io::Result<Output> {
-    let mut lines = Vec::new();
-    for batch in batches {
-        write!(lines, "{} {}", batch.header, batch.draws[0])?;
-        for draw in &batch.draws[1..] {
-            write!(lines, ",{draw}")?;
+impl Batch {
+    fn line(&self) -> Vec<u8> {
+        let mut line = Vec::new();
+        write!(line, "{} {}", self.header, self.draws[0]).unwrap();
+        for draw in &self.draws[1..] {
+            write!(line, ",{draw}").unwrap();
         }
-        write!(lines, " {} ", Hash::from_bytes(batch.mixed))?;
-        for byte in &batch.proof {
-            write!(lines, "{byte:02x}")?;
-        }
-        lines.push(b'\n');
+        write!(line, " {} ", Hash::from_bytes(self.mixed)).unwrap();
+        hex(&mut line, &self.proof);
+        line.push(b'\n');
+        line
     }
+}
+
+fn check(lines: &[u8]) -> std::io::Result<Output> {
     let mut child = Command::new("lean/.lake/build/bin/gold-merkle-cases")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let sent = child.stdin.take().unwrap().write_all(&lines);
+    let sent = child.stdin.take().unwrap().write_all(lines);
     let result = child.wait_with_output()?;
     sent?;
     Ok(result)
 }
 
-fn reject(batch: &Batch) {
-    let result = check(&[batch]).unwrap();
+fn reject(line: Vec<u8>) {
+    let result = check(&line).unwrap();
     assert_eq!(result.status.code(), Some(1));
     assert_eq!(result.stderr, b"rejected Goldilocks batch\n");
 }
@@ -89,11 +110,14 @@ fn reject(batch: &Batch) {
 #[test]
 #[ignore = "requires the Lean gold-merkle-cases checker"]
 fn authenticated_batches() -> Result<(), String> {
-    let mut plain = fixture(0, 0)?;
-    // Small internal reserve to exercise the cubic mask without allocating
-    // the full padded profile in this conformance test.
-    let mut masked = fixture(2, 24)?;
-    let out = check(&[&plain, &masked]).unwrap();
+    let source = Plan::parse(TRIANGLE)?;
+    let mode = gold::Mode::Plain;
+    let mut proof = gold::prove(&source, mode, VALUES)?;
+    gold::verify(&source, mode, &proof)?;
+    let mut masked = fixture()?;
+    let mut lines = packet(TRIANGLE, mode, &proof);
+    lines.extend(masked.line());
+    let out = check(&lines).unwrap();
     assert!(
         out.status.success(),
         "{}",
@@ -101,21 +125,35 @@ fn authenticated_batches() -> Result<(), String> {
     );
     assert_eq!(out.stdout, b"verified 2 batches\n");
 
+    reject(packet(TRIANGLE, gold::Mode::Padded, &proof));
+    proof.push(0);
+    reject(packet(TRIANGLE, mode, &proof));
+    proof.pop();
+
+    // Same lowered plan, different source. Rewriting even the header's
+    // source digest must fail when the verifier reconstructs the pin.
+    let changed = TRIANGLE.replace("k 25", "k 025");
+    reject(packet(&changed, mode, &proof));
+    let offset = proof
+        .windows(32)
+        .position(|d| d == source.digest())
+        .unwrap();
+    proof[offset..offset + 32].copy_from_slice(&Plan::parse(&changed)?.digest());
+    reject(packet(&changed, mode, &proof));
+
     // Reordering draws leaves the exact same Merkle index sets.
-    plain.draws.rotate_left(1);
-    reject(&plain);
-    plain.draws.rotate_right(1);
-    plain.mixed[0] ^= 1;
-    reject(&plain);
-    plain.mixed[0] ^= 1;
-    plain.proof.push(0);
-    reject(&plain);
+    masked.draws.rotate_left(1);
+    reject(masked.line());
+    masked.draws.rotate_right(1);
+    masked.mixed[0] ^= 1;
+    reject(masked.line());
+    masked.mixed[0] ^= 1;
 
     // First FRI root, then the last mask opening.
     masked.proof[0] ^= 1;
-    reject(&masked);
+    reject(masked.line());
     masked.proof[0] ^= 1;
     *masked.proof.last_mut().unwrap() ^= 1;
-    reject(&masked);
+    reject(masked.line());
     Ok(())
 }

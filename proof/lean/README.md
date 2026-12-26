@@ -14,6 +14,29 @@ python3 tests/lean_projection.py "$r" "$k"
 The test compares exact checks in Rust and Lean, then checks fresh
 native proofs for both layouts and both opening encodings.
 
+## Experimental Goldilocks proofs
+
+Check a proof written by `no-gold prove` with the original public
+`NO-NAT-1` plan and the mode you expect. Choose one command according
+to that mode. Neither command reads a values file.
+
+```sh
+"$k" --verify-gold plain "$plan" "$proof"
+"$k" --verify-gold padded "$plan" "$proof"
+```
+
+[GoldVerifier.verify](../../formal/GoldVerifier.lean) derives the ring
+layout, checks the selected-prime packet, recomputes the public byte
+request and checks the Goldilocks FRI and sampled compositions through
+the end of the proof. Use the canonical plan text emitted by No. The
+driver rejects plans above 256 KiB, proofs above 8 MiB and exhausted
+field draws. Padded verification can take minutes on a single core.
+
+Acceptance concerns existence of an assignment to the public plan.
+It relies on hash binding and the challenge, agreement and FRI sampling
+hypotheses. Neither mode proves a source-language judgment or guarantees
+witness privacy. The same runtime and hash trust boundary applies.
+
 ## Pinned exact replay
 
 Pin the root and the original plan independently. Use a full `$values`
