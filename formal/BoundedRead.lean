@@ -249,6 +249,101 @@ decreasing_by exact less eq _
 #print axioms accepted_end
 #print axioms issue_ok
 
+-- A successful bounded job ended before the allowance stopped it.
+-- The padded writer therefore returns the very same unread suffix
+-- on the full tape, including bytes beyond the allowance.
+private theorem padded_run {p : GoldPaddedStream.Program} {bs proof : Bytes} {limit : Nat}
+    (sent : GoldWriterInput.run (.padded limit p) bs = some proof) :
+    GoldPaddedStream.replay p bs =
+      some (proof,(leftover (.padded limit p) bs).getD []) := by
+  rw [GoldWriterInput.run,GoldWriterInput.Job.step] at sent
+  rw [GoldPaddedStream.replay,leftover,GoldWriterInput.Job.step]
+  cases step : p.step with
+  | done result =>
+    rw [step] at sent
+    dsimp only at sent
+    rw [sent]
+    rfl
+  | read n width next =>
+    by_cases room : n ≤ limit
+    · by_cases enough : n ≤ bs.length
+      · simp only [step,if_pos room,if_pos enough] at sent
+        simp only [if_pos room,if_pos enough]
+        exact padded_run sent
+      · simp [step,room,enough] at sent
+    · simp [step,room] at sent
+termination_by bs.length
+decreasing_by rw [List.length_drop]; omega
+
+private theorem short_input {p : GoldPaddedStream.Program} {bs : Bytes} {limit : Nat}
+    (miss : leftover (.padded limit p) bs = none) : bs.length < limit := by
+  rw [leftover,GoldWriterInput.Job.step] at miss
+  cases step : p.step with
+  | done => simp [step] at miss
+  | read n width next =>
+    by_cases room : n ≤ limit
+    · by_cases enough : n ≤ bs.length
+      · simp only [step,if_pos room,if_pos enough] at miss
+        have less := short_input miss
+        rw [List.length_drop] at less
+        omega
+      · omega
+    · simp [step,room] at miss
+termination_by bs.length
+decreasing_by rw [List.length_drop]; omega
+
+-- The semantic writer sees at most the allowed bytes on failure.
+-- In particular, exhausting that allowance need not exhaust the tape.
+theorem padded_cases {s : σ} {bs : Bytes} {P : Record.Plan}
+    {src : SingleRelease.Source P} {hash : NativeFri.Suite} {xs : List Nat}
+    {result : Except Unit (Option Bytes)}
+    (law : Law read cursor) (start : cursor s bs)
+    (hit : issue read (GoldWriterInput.paddedJob hash src xs) s = .ok result t) :
+    let limit := GoldPaddedStream.limit P
+    let tail := leftover (GoldWriterInput.paddedJob hash src xs) bs
+    let prove := GoldPaddedWriter.prove hash src.fuel src.text xs
+    match result with
+    | .error () => tail = none ∧ cursor t [] ∧ bs.length < limit ∧ prove bs = none
+    | .ok none => ∃ rest, tail = some rest ∧ cursor t rest ∧ prove (bs.take limit) = none
+    | .ok (some proof) => ∃ rest, tail = some rest ∧ cursor t rest ∧ prove bs = some (proof,rest) := by
+  obtain ⟨sent,short,after⟩ := issue_ok law start hit
+  have bounded := sent.trans (GoldWriterInput.padded_eq hash src xs bs)
+  dsimp only
+  cases result with
+  | error e =>
+    have miss := short.mp rfl
+    have lt := short_input miss
+    rw [miss] at after
+    rw [List.take_of_length_le (Nat.le_of_lt lt)] at bounded
+    exact ⟨miss,after,lt,Option.map_eq_none_iff.mp bounded.symm⟩
+  | ok output =>
+    obtain ⟨rest,tail⟩ := Option.ne_none_iff_exists'.mp (fun h => by cases short.mpr h)
+    rw [tail] at after
+    cases output with
+    | none => exact ⟨rest,tail,after,Option.map_eq_none_iff.mp bounded.symm⟩
+    | some proof =>
+      have out := padded_run sent.symm
+      rw [GoldPaddedStream.exact] at out
+      unfold GoldWriterInput.paddedJob at tail
+      rw [tail] at out
+      exact ⟨rest,tail,after,out⟩
+
+#print axioms padded_cases
+
+-- Replay on the consumed prefix followed by any suffix gives the
+-- same proof under the same ideal suite.
+theorem padded_suffix {s : σ} {bs proof : Bytes} {P : Record.Plan}
+    {src : SingleRelease.Source P} {hash : NativeFri.Suite} {xs : List Nat}
+    (xof : NativeJoint.Xof hash) (law : Law read cursor) (start : cursor s bs)
+    (hit : issue read (GoldWriterInput.paddedJob hash src xs) s = .ok (.ok (some proof)) t) :
+    ∃ used rest, bs = used ++ rest ∧ cursor t rest ∧
+      ∀ tail, GoldPaddedWriter.prove hash src.fuel src.text xs (used ++ tail) = some (proof,tail) := by
+  obtain ⟨rest,_,unread,replayed⟩ := padded_cases law start hit
+  obtain ⟨_,_,used,eq,repeatable⟩ := GoldPaddedWriter.sound xof replayed
+  exact ⟨used,rest,eq,unread,repeatable⟩
+
+#print axioms padded_suffix
+
 -- Single-byte reads split even the length prefix. The first member is
 -- empty, so a zero body must leave the next length prefix untouched.
 #guard Id.run do

@@ -66,8 +66,13 @@ loop to that interpreter, including the exact unread entropy suffix.
 It distinguishes a short entropy tape from an ordinary writer refusal.
 The OS entropy distribution and primitive filesystem operations remain
 external assumptions.
-The [test harness](GoldMerkleCases.lean) compares plain Lean and Rust
-proofs byte for byte with a test-only nonce tape.
+The [test harness](GoldMerkleCases.lean) compares plain and padded
+proofs byte for byte on shared test tapes. For padded issuance it
+also checks the consumed length and distinguishes short reads from
+refusals. After success, [`padded_suffix`](../../formal/BoundedRead.lean)
+shows that changing the unread suffix preserves the Lean proof
+under the XOF law. These tests exercise interoperability on fixed
+inputs. The privacy experiment requires independent uniform tapes.
 
 For plan verification, supply the exact public plan used by the Lean producer or
 [`no-gold prove`](../../PROOFS.md#experimental-assignment-proofs-with-no-gold).

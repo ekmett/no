@@ -7393,8 +7393,14 @@ and report zero only at EOF, `readUpTo_ok` recovers the exact prefix
 and remaining cursor. `verifier` identifies the verdict with the CRT
 reader and `accepted_end` proves exhaustion on acceptance. `issue_ok`
 identifies the writer result and distinguishes short entropy from a
-normal refusal. These results concern runs without primitive I/O errors.
-The OS read implementation and entropy law remain external.
+normal refusal. For a padded job, `padded_cases` identifies the exact
+unread suffix returned by the semantic writer on success. A short
+read exhausts the supplied tape before the byte limit. A refusal
+can leave bytes unread and entails failure on the capped prefix only.
+Under the XOF law, `padded_suffix` lets the semantic writer replace
+the unused suffix of a successful run by any bytes and return those
+bytes unchanged with the same proof. These results assume no primitive
+I/O errors. The OS read implementation and entropy law remain external.
 
 [GoldValues.encoded](GoldValues.lean) gives every checked assignment a
 full UTF-8 `$values` line. The header and final LF take eight bytes.

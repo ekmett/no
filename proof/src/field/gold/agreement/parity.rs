@@ -128,6 +128,7 @@ fn authenticated_batches() -> Result<(), String> {
     masked[start] ^= 1;
     *masked.last_mut().unwrap() ^= 1;
     reject(packet(TRIANGLE, padded, &masked));
+    padded_batches()?;
     plain_batches()?;
     // Reproduce every byte from one shared tape, including CRT framing.
     same_receipt(TRIANGLE, VALUES)?;
@@ -185,4 +186,106 @@ fn plain_batches() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+// Keep the multi-megabyte inputs binary. The Lean harness checks the
+// consumed position before comparing the packet and verifying it.
+fn padded_frame(
+    source: &str,
+    values: &str,
+    used: usize,
+    outcome: impl std::fmt::Display,
+) -> Vec<u8> {
+    let mut line = b"padded ".to_vec();
+    hex(&mut line, source.as_bytes());
+    line.push(b' ');
+    hex(&mut line, values.as_bytes());
+    writeln!(line, " {used} {outcome}").unwrap();
+    line
+}
+
+fn compare_padded(batch: &[u8]) {
+    let out = check(batch).unwrap();
+    assert!(
+        out.status.success(),
+        "padded replay failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, b"verified 1 batches\n");
+}
+
+fn same_padded(text: &str, values: &str) -> Result<(), String> {
+    let statement = crate::GoldAdmission::new(gold::Mode::Padded, text)?;
+    // Size the fixture from the actual Rust draws, including discarded
+    // field candidates. Replaying the same prefix leaves one unread byte.
+    struct Tape(blake3::OutputReader, Vec<u8>);
+    impl std::io::Read for Tape {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0.fill(buf);
+            self.1.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+    }
+    let mut tape = Tape(
+        blake3::Hasher::new().update(text.as_bytes()).finalize_xof(),
+        Vec::new(),
+    );
+    let proof = statement.prove_with_reader(values, &mut tape)?;
+    statement.verify_reader(proof.as_slice())?;
+    assert!(proof.starts_with(b"NO-GOLD-EXPERIMENT-3"));
+    let mut frame = padded_frame(text, values, tape.1.len(), proof.len());
+    let start = frame.len();
+    frame.append(&mut tape.1);
+    frame.push(0xa5);
+    let mut input = &frame[start..];
+    assert!(statement.prove_with_reader(values, &mut input)? == proof);
+    assert_eq!(input, &[0xa5]);
+    frame.extend_from_slice(&proof);
+    compare_padded(&frame);
+    Ok(())
+}
+
+fn padded_batches() -> Result<(), String> {
+    let text = "NO-NAT-1 16\nv\nv\neq 0 1\n";
+    let statement = crate::GoldAdmission::new(gold::Mode::Padded, text)?;
+    // Stop one byte before completing the nonce, after three keys.
+    let mut short = padded_frame(text, "$values 2 2", 3 * 64 + 31, "short");
+    let start = short.len();
+    short.extend([7; 3 * 64 + 31]);
+    let mut input = &short[start..];
+    assert!(statement
+        .prove_with_reader("$values 2 2", &mut input)
+        .is_err());
+    assert!(input.is_empty());
+    compare_padded(&short);
+
+    // A false assignment fails before it can consume any tape.
+    let mut bad = padded_frame(text, "$values 2 3", 0, "refused");
+    bad.push(0xa5);
+    let mut input = &bad[bad.len() - 1..];
+    assert!(statement
+        .prove_with_reader("$values 2 3", &mut input)
+        .is_err());
+    assert_eq!(input, &[0xa5]);
+    compare_padded(&bad);
+
+    same_padded(TRIANGLE, VALUES)?;
+    // The original wide plan requires lowering. Exercise the boundary
+    // (2^128 - 1) * (2^128 + 1) = 2^256 - 1 in both admission paths.
+    let wide = "NO-NAT-1 256\nv\nv\nv\nmul 0 1 2\n";
+    assert!(
+        Plan::parse(wide)?
+            .compile_ring()?
+            .retained()?
+            .divisor_cap()?
+            > 0
+    );
+    same_padded(
+        wide,
+        concat!(
+            "$values 340282366920938463463374607431768211455 ",
+            "340282366920938463463374607431768211457 ",
+            "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+        ),
+    )
 }

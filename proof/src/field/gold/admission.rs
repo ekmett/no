@@ -43,13 +43,32 @@ impl GoldAdmission {
     }
 
     pub fn prove(&self, values: &str) -> Result<Vec<u8>, String> {
+        self.prove_using(values, protocol::prove)
+    }
+
+    #[cfg(test)]
+    pub(super) fn prove_with_reader(
+        &self,
+        values: &str,
+        rng: &mut impl Read,
+    ) -> Result<Vec<u8>, String> {
+        self.prove_using(values, |source, mode, record| {
+            protocol::prove_with_reader(source, mode, record, rng)
+        })
+    }
+
+    fn prove_using(
+        &self,
+        values: &str,
+        issue: impl FnOnce(&Plan, Mode, &str) -> Result<Vec<u8>, String>,
+    ) -> Result<Vec<u8>, String> {
         if let Some(lowered) = &self.lowered {
             let ring = self.source.compile_ring()?;
             let words = ring.lift(values)?;
             let record = lowered.encode(ring.plan().bits, &words)?;
-            protocol::prove(&lowered.plan, self.mode, &record)
+            issue(&lowered.plan, self.mode, &record)
         } else {
-            protocol::prove(&self.source, self.mode, values)
+            issue(&self.source, self.mode, values)
         }
     }
 
