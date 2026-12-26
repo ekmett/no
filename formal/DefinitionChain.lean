@@ -43,14 +43,13 @@ private theorem body_ok (closed : s.globals.all (Ty.fits 0))
 -- Sorting the graph references by source slot can change their order.
 -- It cannot reuse or discard a declaration. Bodies themselves may share
 -- an address, as two definitions may have identical syntax.
-structure Certificate (source dag : String) where
+structure HeaderCertificate (dag : String) where
   header : Header
   defs : List SourceBody
   sites : List BodySite
   state : Statement
   caller : Program state
   entries : List (SourceBody × BodySite)
-  sourceRead : definedHeader source = some (header,defs)
   graphRead : definedGraph header defs dag = some (state.graph,sites)
   profile : IndexEvents.model header state.graph = some state
   leading : dataBefore header (header.objects.length - defs.length)
@@ -62,13 +61,14 @@ structure Certificate (source dag : String) where
   annotated : program state = some caller
   verified : Index.verify state.globals state.goal caller.term
 
-variable {source dag : String} {t : Ty}
+variable {source dag : String} {t : Ty} {defs : List SourceBody}
 
-theorem certificate (accepted : check source dag = some t) :
-    ∃ c : Certificate source dag, c.state.goal = t := by
-  unfold check at accepted
-  obtain ⟨⟨h,defs⟩,real,accepted⟩ := Option.bind_eq_some_iff.mp accepted
+theorem headerCertificate (accepted : checkHeader h defs dag = some t) :
+    ∃ c : HeaderCertificate dag, c.header = h ∧ c.defs = defs ∧ c.state.goal = t := by
+  unfold checkHeader at accepted
   obtain ⟨⟨g,sites⟩,graph,accepted⟩ := Option.bind_eq_some_iff.mp accepted
+  change checkGraph h defs g sites = some t at accepted
+  unfold checkGraph at accepted
   obtain ⟨s,model,accepted⟩ := Option.bind_eq_some_iff.mp accepted
   obtain ⟨p,found,accepted⟩ := Option.bind_eq_some_iff.mp accepted
   have same : s.graph = g := by
@@ -81,17 +81,17 @@ theorem certificate (accepted : check source dag = some t) :
   obtain ⟨_,caller,_,lengths,_,order,_,bodies,rfl⟩ := accepted
   simp [Bool.and_eq_true] at caller lengths order bodies
   have len : defs.length = (ordered sites).length := by simpa [ordered] using lengths.2
-  refine ⟨⟨h,defs,sites,s,p,defs.zip (ordered sites),real,graph,model,order.1,lengths.1,
-    order.2,List.map_fst_zip (Nat.le_of_eq len),?_,?_,found,caller⟩,rfl⟩
+  refine ⟨⟨h,defs,sites,s,p,defs.zip (ordered sites),graph,model,order.1,lengths.1,
+    order.2,List.map_fst_zip (Nat.le_of_eq len),?_,?_,found,caller⟩,rfl,rfl,rfl⟩
   · rw [List.map_snd_zip (Nat.le_of_eq len.symm)]
     exact List.mergeSort_perm ..
   · intro e mem
     exact body_ok ((Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp p.fits).1).1)
       (Option.isSome_iff_ne_none.mpr (bodies e.1 e.2 mem))
 
-namespace Certificate
+namespace HeaderCertificate
 
-variable (c : Certificate source dag)
+variable (c : HeaderCertificate dag)
 
 theorem declared (mem : d ∈ c.defs) :
     ∃ k ∈ c.sites, Nonempty (Body c.header c.state d k) := by
@@ -121,6 +121,42 @@ theorem not_blocked : blocked c.header c.state.goal = false :=
   Bool.eq_false_iff.mpr fun bad => no_blocked bad
     (c.meaning (fun _ => False) (fun _ _ => False) (fun _ => 0) (fun _ => False) noMotives)
 
+end HeaderCertificate
+
+-- Source recognition and scope are the caller's responsibility here.
+-- The graph, each strict prefix and the final program still check together.
+theorem checkedHeader (ok : checkHeader h defs dag = some t) :
+    ∃ c : HeaderCertificate dag, c.header = h ∧ c.defs = defs ∧ c.state.goal = t ∧
+      Usage.run c.caller.flow [] = some [] ∧
+      (∀ v R ρ δ μ, Meaning h v R ρ t δ μ) ∧ blocked h t = false := by
+  obtain ⟨c,rfl,rfl,rfl⟩ := headerCertificate ok
+  exact ⟨c,rfl,rfl,rfl,(Index.verifiedIn c.verified).2,c.meaning,c.not_blocked⟩
+
+structure Certificate (source dag : String) extends HeaderCertificate dag where
+  sourceRead : definedHeader source = some (header,defs)
+
+theorem certificate (accepted : check source dag = some t) :
+    ∃ c : Certificate source dag, c.state.goal = t := by
+  unfold check at accepted
+  obtain ⟨⟨h,ds⟩,real,accepted⟩ := Option.bind_eq_some_iff.mp accepted
+  obtain ⟨c,rfl,rfl,eq⟩ := headerCertificate accepted
+  exact ⟨⟨c,real⟩,eq⟩
+
+namespace Certificate
+
+variable (c : Certificate source dag)
+
+theorem declared (mem : d ∈ c.defs) :
+    ∃ k ∈ c.sites, Nonempty (Body c.header c.state d k) :=
+  c.toHeaderCertificate.declared mem
+
+theorem meaning (v R ρ δ μ) :
+    Meaning c.header v R ρ c.state.goal δ μ :=
+  c.toHeaderCertificate.meaning v R ρ δ μ
+
+theorem not_blocked : blocked c.header c.state.goal = false :=
+  c.toHeaderCertificate.not_blocked
+
 end Certificate
 
 theorem checked (ok : check source dag = some t) :
@@ -135,6 +171,7 @@ theorem reject_void : check source dag ≠ some (.allTy (.tvar 0)) := by
   obtain ⟨_,_,_,meaning,_⟩ := checked ok
   exact meaning (fun _ => False) (fun _ _ => False) (fun _ => 0) (fun _ => False) noMotives False
 
+#print axioms checkedHeader
 #print axioms certificate
 #print axioms Certificate.declared
 #print axioms Certificate.meaning

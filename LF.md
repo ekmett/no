@@ -2090,11 +2090,11 @@ target/release/no-check --compile-proof "$d/proof" "$d/flag.no" > "$d/flag.dag"
 formal/.lake/build/bin/no-lean --verify-closed "$d/flag.no" "$d/flag.dag"
 ```
 
-Use one source file without imports and a graph with a single
-`bind` for the goal. Only the [source](#literate-source-files)
-can be literate. Generated constructors and case operators must
-precede any defined objects. Each definition needs a declared type
-and a matching `def` node, even if two definitions share a body.
+This example uses a single source file and one `bind` for the goal.
+The [source](#literate-source-files) can be literate. The graph always
+uses raw `NO-LF-1` syntax. Generated constructors and case operators
+must precede any defined objects. Each definition needs a declared
+type and a matching `def` node, even if two definitions share a body.
 The body reader accepts names, numerals and applications with an
 optional lambda prefix. Supply hidden arguments explicitly in braces.
 Changing `high` to `low` in `first` invalidates this graph even though
@@ -2108,6 +2108,34 @@ final resource usage and establishes the normalized goal in Lean’s
 the remaining type and family symbols. The model interprets positive
 data families by least fixed points. The judgment covers the fragment
 decoded by these Lean readers.
+
+### Checking a closed proof across modules
+
+Pass the entry file to both checkers. Lean follows its [imports](#modules)
+in the same directory, including literate siblings. This check supports
+a closed chain of typed definitions without classes. Data declarations
+come first in dependency order. Every definition must occur in the
+graph. Only the entry file has a final `%synth` goal.
+Lean accepts up to 4,096 imported files and 256 KiB of UTF-8 source
+in total, counting the entry, each distinct sibling and all prose.
+
+```sh
+d=$(mktemp -d)
+printf '%s\n' '%data flag : type where' '  high : flag' '  low : flag' > "$d/flags.no"
+printf '%s\n' 'The private choice' '' '> %import flags' '> %open flags' \
+  '> chosen : flag = high' > "$d/secret.lno"
+printf '%s\n' '%import flags' '%import secret' \
+  'relay : flags::flag = secret::chosen' > "$d/bridge.no"
+printf '%s\n' '%import flags' '%open flags' '%import bridge' \
+  '%synth use : flag' > "$d/main.no"
+printf '%s\n' 'use = bridge::relay' > "$d/proof"
+target/release/no-check --compile-proof "$d/proof" "$d/main.no" > "$d/graph"
+formal/.lake/build/bin/no-lean --verify-closed "$d/main.no" "$d/graph"
+```
+
+The graph records `secret::chosen` in the body of `bridge::relay`.
+Changing the choice to `low` invalidates that graph. The caller still
+needs its own `%import secret` to use `secret::chosen` directly.
 
 ### Checking class methods in a closed proof
 

@@ -83,7 +83,7 @@ private structure Discovery where
 private abbrev Parse := StateT (Option Discovery) Option
 
 private def inferred (x : String) : Parse Bool := do
-  return (← get).any (fun d => x.front.isUpper || d.listed.contains x)
+  return (← get).any (fun d => !(x.contains ':') && (x.front.isUpper || d.listed.contains x))
 
 private def unbound (names : Names) (x : String) : Parse Bool := do
   return (names.lookup x).isNone && !(← inferred x)
@@ -176,8 +176,14 @@ theorem DataBlock.erased_child {d : DataBlock} {a : Form} (proof : a ≠ .atom 0
   refine ⟨xs,natSpine_eq hit,len,?_⟩
   simp [natSpine_raw d.checkedCase.1 hit,Eliminators.direct,Eliminators.spine_apps,Eliminators.spine]
 
+-- The module reader resolves only free names. The lexical binder lookup
+-- below still takes priority, even when the binder shadows an open name.
+private structure GlobalNames where
+  names : List String
+  resolve : String → Option String := some
+
 mutual
-private def leaf (owner : Option (Form × Nat)) (atoms : List String) (families : Families) (names : Names) :
+private def leaf (owner : Option (Form × Nat)) (atoms : GlobalNames) (families : Families) (names : Names) :
     Nat → List String → Parse (Form × List String)
   | 0, _ | _, [] => failure
   | n+1, "(" :: rest => do
@@ -198,6 +204,7 @@ private def leaf (owner : Option (Form × Nat)) (atoms : List String) (families 
     if ← inferred s then
       discover s (.parameter 0)
       return (.bound names.length,rest)
+    let some s := atoms.resolve s | failure
     let key := (families.map Prod.fst).idxOf s
     if let some (_,params) := families[key]? then
       let mut app := Form.head key
@@ -213,16 +220,16 @@ private def leaf (owner : Option (Form × Nat)) (atoms : List String) (families 
           let hd :: _ := tail | failure
           let localHead := names.lookup hd
           if let some (.parameter (_+1)) := localHead then failure
-          if localHead.isNone && (families.map Prod.fst).contains hd then
+          if localHead.isNone && (atoms.resolve hd).any (families.map Prod.fst).contains then
             guard (← inferred hd)
           let (t,more) ← leaf none atoms families names n tail
           app := .tyArg app t
           tail := more
       return (app,tail)
-    guard (s ∈ atoms)
-    return (.atom (atoms.idxOf s), rest)
+    guard (s ∈ atoms.names)
+    return (.atom (atoms.names.idxOf s), rest)
 
-private def form (owner : Option (Form × Nat)) (atoms : List String) (families : Families) (scope : Names) :
+private def form (owner : Option (Form × Nat)) (atoms : GlobalNames) (families : Families) (scope : Names) :
     Nat → List String → Parse (Form × List String)
   | 0, _ => failure
   | n+1, "{" :: "0" :: rest => do
@@ -308,7 +315,7 @@ private def leading (input : List String) : Option (List String × List String) 
 -- Only independent nat and type parameters are inferred. Require each
 -- listed parameter to occur and append unlisted names by first use.
 -- Replay with the complete telescope to obtain actual de Bruijn indices.
-private def signatureForm (atoms : List String) (families : Families)
+private def signatureForm (atoms : GlobalNames) (families : Families)
     (infer : Bool) (ty : List String) (owner : Option (Form × Nat) := none)
     (definitions : Bool := false) :
     Option (Form × List String × List Nat) := do
@@ -341,24 +348,47 @@ structure SourceBody where
   name : String
   tokens : List String
 
-private def declarations (subject definitions dataOnly : Bool) (tokens : List String) :
-    Option ((Header × Marks × List SourceBody) × Std.HashSet String × Nat) := do
+-- Keep the source budget and the generated data history across files.
+-- Names and written bodies below belong to the current file only.
+structure SignaturePrefix where
+  atoms : List String := ["int","nat"]
+  families : Families := []
+  registry : Registry := Registry.empty
+  budget : Nat := 32768
+  count : Nat := 0
+
+def SignaturePrefix.header (p : SignaturePrefix) (name : String) (goal : Form) : Header :=
+  ⟨p.atoms.reverse,p.families.reverse,p.registry.objects.reverse,name,goal,
+    p.registry.blocks.reverse,p.registry.history⟩
+
+structure Segment where
+  state : SignaturePrefix
+  names : Std.HashSet String
+  defs : List SourceBody
+  marks : List (Nat × List Nat)
+  target : Option (String × Form)
+
+def readSegment (subject definitions dataOnly : Bool) (tokens : List String)
+    (prior : SignaturePrefix := {}) (qualifier : String := "")
+    (resolve : String → Option String := some) : Option Segment := do
+  let mut target := none
   let mut marks : Marks := []
   let mut bodies := []
   let mut input := tokens
   let mut names : Std.HashSet String := ∅
-  let mut atoms := ["int","nat"]
-  let mut registry := Registry.empty
-  let mut families := []
-  let mut budget := 32768
+  let mut atoms := prior.atoms
+  let mut registry := prior.registry
+  let mut families := prior.families
+  let mut budget := prior.budget
   for _ in [:4096] do
-    let s :: rest := input | failure
+    let s :: rest := input | break
     let goal := s == "%synth"
     let block := s == "%data"
     guard (!dataOnly || block || goal)
-    let name :: ":" :: ty := if goal || block then rest else input | failure
-    guard (names.size < 4096 && LFSyntax.constantName name && !(names.contains name))
-    names := names.insert name
+    let short :: ":" :: ty := if goal || block then rest else input | failure
+    guard (prior.count + names.size < 4096 && LFSyntax.constantName short && !(names.contains short))
+    names := names.insert short
+    let name := qualifier ++ short
     if let some (params,sep :: tail) := kind 256 ty then
       guard (sep = if block then "where" else ";")
       guard (!goal)
@@ -370,21 +400,21 @@ private def declarations (subject definitions dataOnly : Bool) (tokens : List St
         -- Reserve all three names. The ordinary product is a source
         -- object. Only a checked use can activate a projected case.
         for mode in Eliminators.Rule.simple :: indexedModes do
-          let generated := name ++ operatorSuffix mode
-          guard (names.size < 4096 ∧ generated ∉ names)
+          let generated := short ++ operatorSuffix mode
+          guard (prior.count + names.size < 4096 ∧ generated ∉ names)
           names := names.insert generated
         let mut ctors := []
         for _ in [:256] do
           if input.head? == some "<dedent>" then break
           let ctor :: ":" :: fields := input | failure
-          guard (names.size < 4096 && LFSyntax.constantName ctor && !(names.contains ctor))
+          guard (prior.count + names.size < 4096 && LFSyntax.constantName ctor && !(names.contains ctor))
           names := names.insert ctor
           let owner := if subject then some (head,params.length) else none
-          let (t,";" :: after,hidden) ← signatureForm atoms.reverse families.reverse true fields owner | failure
+          let (t,";" :: after,hidden) ← signatureForm ⟨atoms.reverse,resolve⟩ families.reverse true fields owner | failure
           if !hidden.isEmpty then
             marks := (registry.objects.length + ctors.length,hidden) :: marks
           budget ← remaining 256 t budget
-          ctors := (ctor,t) :: ctors
+          ctors := (qualifier ++ ctor,t) :: ctors
           input := after
         let "<dedent>" :: ";" :: after := input | failure
         let d ← dataBlock name head params ctors.reverse
@@ -393,13 +423,14 @@ private def declarations (subject definitions dataOnly : Bool) (tokens : List St
         input := after
     else
       guard (!block)
-      let (a,tail,_) ← signatureForm atoms.reverse families.reverse (!goal && !definitions) ty
+      let (a,tail,_) ← signatureForm ⟨atoms.reverse,resolve⟩ families.reverse (!goal && !definitions) ty
         (definitions:=definitions && !goal)
       budget ← remaining 256 a budget
       if goal then
         guard (tail == [";"])
-        return ((⟨atoms.reverse,families.reverse,registry.objects.reverse,name,a,
-          registry.blocks.reverse,registry.history⟩,marks,bodies.reverse),names,budget)
+        target := some (name,a)
+        input := []
+        break
       match tail with
       | "=" :: rhs =>
         guard definitions
@@ -411,7 +442,14 @@ private def declarations (subject definitions dataOnly : Bool) (tokens : List St
       | ";" :: after => input := after
       | _ => failure
       registry := registry.declare name a
-  failure
+  guard input.isEmpty
+  return ⟨⟨atoms,families,registry,budget,prior.count+names.size⟩,names,bodies.reverse,marks,target⟩
+
+private def declarations (subject definitions dataOnly : Bool) (tokens : List String) :
+    Option ((Header × Marks × List SourceBody) × Std.HashSet String × Nat) := do
+  let r ← readSegment subject definitions dataOnly tokens
+  let some (name,goal) := r.target | failure
+  return ((r.state.header name goal,r.marks,r.defs),r.names,r.state.budget)
 
 private def parseHeader (subject definitions : Bool) (src : String) :
     Option (Header × Marks × List SourceBody) := do
@@ -429,7 +467,7 @@ def dataGoal (tokens : List String) : Option (Header × Std.HashSet String × Na
 def classField (h : Header) (param : String) (tokens : List String) :
     Option (Form × List String) := do
   let ((t,";" :: rest),_) ←
-    (form none h.atoms h.families [(param,.parameter 0)] 260 tokens).run none | failure
+    (form none ⟨h.atoms,some⟩ h.families [(param,.parameter 0)] 260 tokens).run none | failure
   return (t,rest)
 
 def header (src : String) : Option Header := (parseHeader false false src).map Prod.fst

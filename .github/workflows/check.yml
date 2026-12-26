@@ -193,6 +193,7 @@ jobs:
         run: |
           python3 tests/core.py target/release/no formal/.lake/build/bin/no-lean
           python3 tests/closed_classes.py target/release/no-check formal/.lake/build/bin/no-lean
+          python3 tests/closed_modules.py target/release/no-check formal/.lake/build/bin/no-lean
           python3 tests/indexed.py target/release/no formal/.lake/build/bin/no-lean
           python3 tests/separator.py target/release/no formal/.lake/build/bin/no-lean
           python3 tests/pair_compile.py target/release/no

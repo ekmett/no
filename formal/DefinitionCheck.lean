@@ -3,7 +3,7 @@ import IndexEvents
 import DataStep
 import Literate
 
-/- One plain source and one dependency graph. The declarations belong
+/- One ordered header and one dependency graph. The declarations belong
    to the source order even when the graph visits them out of order or
    two definitions share a body. Every body is annotated and verified
    before its own slot, with the original graph and visible binders. -/
@@ -58,9 +58,10 @@ def ordered (sites : List BodySite) :=
 
 -- The ordinary data objects form the prefix. The named definitions
 -- occupy every later source slot and must all occur in the graph.
-def check (source dag : String) : Option Ty := do
-  let (h,defs) ← definedHeader source
-  let (g,sites) ← definedGraph h defs dag
+-- Callers inspecting the decoded graph can share the same read. Use
+-- checkHeader_of_graph to link the result to the original graph text.
+def checkGraph (h : Header) (defs : List SourceBody) (g : Graph) (sites : List BodySite) :
+    Option Ty := do
   let s ← IndexEvents.model h g
   let goal ← IndexEvents.program s
   let globals := s.globals
@@ -72,6 +73,20 @@ def check (source dag : String) : Option Ty := do
   let types := (h.objects.map Prod.snd).toArray
   guard ((defs.zip (ordered sites)).all fun (d,k) => (checkBody s names types globals d k).isSome)
   return s.goal
+
+def checkHeader (h : Header) (defs : List SourceBody) (dag : String) : Option Ty := do
+  let (g,sites) ← definedGraph h defs dag
+  checkGraph h defs g sites
+
+theorem checkHeader_of_graph {h : Header} {defs : List SourceBody} {dag : String}
+    {g : Graph} {sites : List BodySite} {t : Ty}
+    (read : definedGraph h defs dag = some (g,sites)) (ok : checkGraph h defs g sites = some t) :
+    checkHeader h defs dag = some t := by
+  simp [checkHeader,read,ok]
+
+def check (source dag : String) : Option Ty := do
+  let (h,defs) ← definedHeader source
+  checkHeader h defs dag
 
 -- Only the caller's source path can select literate preprocessing.
 def file (path text dag : String) : Option Ty := do

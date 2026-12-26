@@ -221,26 +221,32 @@ structure Scope where
   opened : List Qualified
   deriving DecidableEq, Repr
 
-def expose (ready : Exports) (ids : List Id) :=
+-- A concrete source reader uses exact spellings instead of interned IDs.
+section
+variable {α : Type} [DecidableEq α]
+
+def exposeNames (ready : List (α × List α)) (ids : List α) :=
   ids.flatMap fun i => ((ready.lookup i).getD []).map (i,·)
 
-def bind (ready : Exports) (reserved : List Id) (h : Header) : Option Scope := do
-  guard (h.imports.Nodup ∧ h.opens.Nodup)
-  guard (h.imports.all (fun i => (ready.lookup i).isSome) ∧ h.opens.all (· ∈ h.imports))
-  let short := expose ready h.opens
+def bindNames (ready : List (α × List α)) (reserved imports opens : List α) :
+    Option (List (α × α) × List (α × α)) := do
+  guard (imports.Nodup ∧ opens.Nodup)
+  guard (imports.all (fun i => (ready.lookup i).isSome) ∧ opens.all (· ∈ imports))
+  let short := exposeNames ready opens
   guard ((short.map Prod.snd).Nodup ∧ short.all fun x => x.2 ∉ reserved)
-  return ⟨expose ready h.imports,short⟩
+  return ⟨exposeNames ready imports,short⟩
 
-private theorem exposed (ready ids i n) :
-    (i,n) ∈ expose ready ids ↔ i ∈ ids ∧ n ∈ (ready.lookup i).getD [] := by
-  simp [expose]
+private theorem exposed (ready : List (α × List α)) (ids i n) :
+    (i,n) ∈ exposeNames ready ids ↔ i ∈ ids ∧ n ∈ (ready.lookup i).getD [] := by
+  simp [exposeNames]
 
-theorem visible {ready reserved h scope} (accepted : bind ready reserved h = some scope) :
-    (∀ i n, (i,n) ∈ scope.qualified ↔ i ∈ h.imports ∧ n ∈ (ready.lookup i).getD []) ∧
-    (∀ i n, (i,n) ∈ scope.opened ↔ i ∈ h.opens ∧ n ∈ (ready.lookup i).getD []) ∧
-    scope.opened ⊆ scope.qualified ∧ (scope.opened.map Prod.snd).Nodup ∧
-    (∀ x ∈ scope.opened, x.2 ∉ reserved) := by
-  simp [bind,guard,Option.bind_eq_some_iff,List.all_eq_true] at accepted
+theorem boundNames {ready : List (α × List α)} {reserved imports opens scope}
+    (accepted : bindNames ready reserved imports opens = some scope) :
+    (∀ i n, (i,n) ∈ scope.1 ↔ i ∈ imports ∧ n ∈ (ready.lookup i).getD []) ∧
+    (∀ i n, (i,n) ∈ scope.2 ↔ i ∈ opens ∧ n ∈ (ready.lookup i).getD []) ∧
+    scope.2 ⊆ scope.1 ∧ (scope.2.map Prod.snd).Nodup ∧
+    (∀ x ∈ scope.2, x.2 ∉ reserved) := by
+  simp [bindNames,guard,Option.bind_eq_some_iff,List.all_eq_true] at accepted
   obtain ⟨_,⟨_,direct⟩,⟨separate,safe⟩,rfl⟩ := accepted
   refine ⟨exposed _ _,exposed _ _,?_,separate,?_⟩
   · intro x mem
@@ -248,6 +254,21 @@ theorem visible {ready reserved h scope} (accepted : bind ready reserved h = som
     obtain ⟨op,has⟩ := (exposed ..).mp mem
     exact (exposed ..).mpr ⟨direct i op,has⟩
   · simpa using safe
+
+end
+
+def expose (ready : Exports) (ids : List Id) := exposeNames ready ids
+
+def bind (ready : Exports) (reserved : List Id) (h : Header) : Option Scope :=
+  (bindNames ready reserved h.imports h.opens).map (fun q => ⟨q.1,q.2⟩)
+
+theorem visible {ready reserved h scope} (accepted : bind ready reserved h = some scope) :
+    (∀ i n, (i,n) ∈ scope.qualified ↔ i ∈ h.imports ∧ n ∈ (ready.lookup i).getD []) ∧
+    (∀ i n, (i,n) ∈ scope.opened ↔ i ∈ h.opens ∧ n ∈ (ready.lookup i).getD []) ∧
+    scope.opened ⊆ scope.qualified ∧ (scope.opened.map Prod.snd).Nodup ∧
+    (∀ x ∈ scope.opened, x.2 ∉ reserved) := by
+  obtain ⟨_,ok,rfl⟩ := Option.map_eq_some_iff.mp accepted
+  exact boundNames ok
 
 #print axioms visible
 

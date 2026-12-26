@@ -1,5 +1,6 @@
 import EventProof
 import ClassCheck
+import ModuleClosed
 import SubjectTagSource
 import Applications
 import Literate
@@ -188,6 +189,114 @@ private def output (text : Option String) (reason : String)
 private def verdict (ok : Bool) (success reason : String) :=
   output (if ok then some success else none) reason
 
+namespace ClosedFiles
+open No.EventText No.Revision.Overlay
+open System (FilePath)
+
+-- Permission and inspection errors must not turn an ambiguous request
+-- into a unique one. As in the sibling loader, metadata follows symlinks.
+private def inspect (path : FilePath) : IO (Option IO.FS.Metadata) := do
+  match ← path.metadata.toBaseIO with
+  | .ok info => return some info
+  | .error (.noFileOrDirectory ..) => return none
+  | .error err => throw err
+
+-- Caller-supplied operands may be streams. A short read does not mark
+-- EOF. At the exact limit, request one more byte to distinguish overflow.
+private def bounded (path : FilePath) (limit : Nat) : IO String := do
+  IO.FS.withFile path .read fun h => do
+    let mut bytes := ByteArray.empty
+    while bytes.size ≤ limit do
+      let chunk ← h.read (min 65536 (limit + 1 - bytes.size)).toUSize
+      if chunk.isEmpty then break
+      bytes := bytes ++ chunk
+    if bytes.size > limit then throw (IO.userError s!"{path} exceeds the remaining {limit} bytes")
+    let some text := String.fromUTF8? bytes | throw (IO.userError s!"invalid UTF-8 in {path}")
+    unless text.toUTF8 == bytes do throw (IO.userError s!"invalid UTF-8 in {path}")
+    return text
+
+private def sibling (entry : FilePath) (name : String) (left : Nat) :
+    IO (ModuleSource.Unit × Nat) := do
+  unless No.LFSyntax.identifier name do throw (IO.userError "invalid module name")
+  let plain := entry.withFileName (name ++ ".no")
+  let lit := entry.withFileName (name ++ ".lno")
+  let a ← inspect plain
+  let b ← inspect lit
+  let (path, info) ← match choose (if a.isSome then .present else .missing)
+      (if b.isSome then .present else .missing), a, b with
+    | .ok .plain, some m, _ => pure (plain, m)
+    | .ok .literate, _, some m => pure (lit, m)
+    | .error .ambiguous, _, _ => throw (IO.userError s!"ambiguous module {name}: both {plain} and {lit} exist")
+    | .error .missing, _, _ => throw (IO.userError s!"missing module {name}: expected {plain} or {lit}")
+    | _, _, _ => throw (IO.userError s!"cannot inspect module {name}")
+  unless info.type == .file do throw (IO.userError s!"{path} is not a regular file")
+  let size := info.byteSize.toNat
+  if size > left then throw (IO.userError s!"{path} exceeds the remaining {left} bytes")
+  let text ← bounded path size
+  unless text.utf8ByteSize == size do throw (IO.userError s!"size changed while reading {path}")
+  match ModuleSource.read (some name) path.toString text with
+  | .ok file => return (file, left - text.utf8ByteSize)
+  | .error cause => throw (IO.userError s!"{path}: {cause}")
+
+private inductive Task where
+  | visit (name : String)
+  | finish (name : String)
+
+-- Left-to-right DFS with a shared completed set. Each import consumes
+-- source bytes and each distinct sibling schedules one finish. The pure
+-- resolver independently checks and orders the resulting snapshot.
+private def load (path : FilePath) (code : String) : IO ModuleSource.Source := do
+  let entry ← match ModuleSource.parse none code with
+    | .ok file => pure file
+    | .error cause => throw (IO.userError s!"{path}: {cause}")
+  let root := path.fileStem.getD ""
+  -- The root is active throughout, outside the count of sibling files.
+  let mut seen := ({} : Std.HashMap String Bool).insert root false
+  let mut tasks := entry.imports.map Task.visit
+  let mut files := []
+  let mut left := ModuleSource.maxBytes - code.utf8ByteSize
+  for _ in [:ModuleSource.maxBytes + ModuleSource.maxFiles + 1] do
+    let task :: tail := tasks | do
+      let some src := ModuleSource.assemble root entry files.reverse
+        | throw (IO.userError "invalid module graph")
+      return src
+    tasks := tail
+    match task with
+    | .finish name => seen := seen.insert name true
+    | .visit name =>
+      match seen[name]? with
+      | some true => continue
+      | some false => throw (IO.userError s!"import cycle through {name}")
+      | none =>
+        if seen.size > ModuleSource.maxFiles then throw (IO.userError "too many imported modules")
+        let (file, rest) ← sibling path name left
+        left := rest
+        seen := seen.insert name false
+        files := file :: files
+        tasks := file.imports.map Task.visit ++ .finish name :: tasks
+  throw (IO.userError "module work limit exceeded")
+
+private def imported (code : String) : Bool := Id.run do
+  for line in code.splitOn "\n" do
+    let body := line.dropWhile No.LFSyntax.Layout.space
+    if body.isEmpty || body.front == '#' then continue
+    if !body.startsWith "%import" then return false
+    return (No.LFSyntax.Lexer.scan body.data "" [] false).head? == some "%import"
+  return false
+
+def check (file graph : System.FilePath) : IO Bool := do
+  let raw ← bounded file ModuleSource.maxBytes
+  let .ok code := No.Literate.source file.toString raw | return false
+  -- Decide the source route before opening the evidence. The graph
+  -- never contributes a path, module name, declaration or import.
+  let src ← if imported code then some <$> load file code else pure none
+  let dag ← bounded graph 262144
+  return match src with
+    | some resolved => ModuleClosed.check resolved dag
+    | none => (Closed.check code dag).isSome
+
+end ClosedFiles
+
 -- A raw plan keeps its own grammar under any filename. In a literate
 -- source either header might be prose, so check the plan itself before
 -- choosing its record reader. The record never selects the grammar.
@@ -375,8 +484,8 @@ private def commands : List Command := [
     verdict (No.Explicit.acceptText graph) "accept core" "rejected explicit core",
   positional "--verify-closed" "SOURCE DAG" fun args => do
     let [source,dag] := args | return 2
-    let goal := No.EventText.Closed.file source (← read source) (← read dag)
-    verdict goal.isSome "accept closed LF graph" "rejected closed LF graph or unsupported source",
+    let ok ← ClosedFiles.check source dag
+    verdict ok "accept closed LF graph" "rejected closed LF graph or unsupported source",
   singleFile "--chu" "GRAPH" fun graph => do
     let some o := No.Chu.Reader.read graph
       | reject "unsupported or ill-typed linear arithmetic reader offer"
