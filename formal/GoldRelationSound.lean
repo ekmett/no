@@ -29,17 +29,21 @@ theorem rejected (parsed : TextRecord.decodePlan planText = some P)
   exact ⟨⟨b,sent,accepted⟩,fun xs => Bool.eq_false_iff.mpr fun yes =>
     no ⟨d,a,a.exact.mpr ⟨xs,yes⟩⟩⟩
 
-private theorem transfer (parsed : TextRecord.decodePlan planText = some P)
+-- Reuse the plan bound for any source interpretation whose failure
+-- implies a passing file on a plan without a satisfying assignment.
+theorem transfer {event : Tape → Prop}
+    (reject : ∀ {ω}, event ω → GoldCorrect.Accepts planText m fuel obs ω ∧
+      ∀ xs, Record.check P xs = false)
     {n : Nat} {tapes : List Tape}
     (bound : (∀ xs, Record.check P xs = false) →
       2^256 * Distance.count tapes (GoldCorrect.Accepts planText m fuel obs) ≤ n) :
-    2^256 * Distance.count tapes (FalseQuery planText m fuel obs) ≤ n := by
+    2^256 * Distance.count tapes event ≤ n := by
   by_cases no : ∀ xs, Record.check P xs = false
   · exact Nat.le_trans (Nat.mul_le_mul_left _ (Distance.mono fun _ _ bad =>
-      (rejected parsed bad).1)) (bound no)
+      (reject bad).1)) (bound no)
   · rw [Distance.count_zero,Nat.mul_zero]
     · exact Nat.zero_le _
-    exact fun _ _ bad => no (rejected parsed bad).2
+    exact fun _ _ bad => no (reject bad).2
 
 theorem raw (parsed : TextRecord.decodePlan planText = some P)
     (budget : NativeIdeal.Budget (completed P m fuel planText obs) Q)
@@ -48,7 +52,7 @@ theorem raw (parsed : TextRecord.decodePlan planText = some P)
     let tapes := world (completed P m fuel planText obs) fuel
     2^256 * Distance.count tapes (FalseQuery planText m fuel obs) ≤
       error Q G * tapes.length :=
-  transfer parsed fun no => GoldCorrect.raw parsed no budget spent
+  transfer (rejected parsed) fun no => GoldCorrect.raw parsed no budget spent
 
 theorem every_observer (parsed : TextRecord.decodePlan planText = some P)
     (m : Mode) (fuel : Nat) (obs : Observer) :
@@ -58,9 +62,10 @@ theorem every_observer (parsed : TextRecord.decodePlan planText = some P)
     0 < tapes.length ∧
     2^256 * Distance.count tapes (FalseQuery planText m fuel obs) ≤
       error q (q*maxWindows prog) * tapes.length :=
-  ⟨GoldRawSound.live ..,transfer parsed fun no =>
+  ⟨GoldRawSound.live ..,transfer (rejected parsed) fun no =>
     (GoldCorrect.every_observer parsed no m fuel obs).2⟩
 
+#print axioms transfer
 #print axioms rejected
 #print axioms raw
 #print axioms every_observer

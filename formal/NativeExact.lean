@@ -2,6 +2,7 @@ import PlanLayout
 import RevisionText
 import WireOpening
 import NativeRelation
+import SignedAir
 
 /- Pinned public replay. A full record and a reconstructed boundary
    have the same range, gate and declaration-order hashing obligations.
@@ -101,6 +102,57 @@ theorem relation_ground {hash source planText text nonce pin answer}
   exact ⟨len,{d with inputs := r.inputs},r,SourceText.problemWith_replace read _,cert,
     opened,valid,digest,salt,pinned,rfl,NativeRelation.Ground.of_checked cert valid⟩
 
+-- Recover the signed tuple from the same declaration vector checked
+-- against the pin. Its private prefix includes computed query inputs.
+def verifySigned (hash : Bytes → Bytes) (width source planText text : String) (nonce pin : Bytes) :
+    Option String := do
+  let d ← SignedAir.read width source planText
+  let p := SignedPlan.compile d.plan
+  let words ← checkedWords hash p planText text nonce pin
+  return SignedText.certificate d (← SignedText.recover d (Boundary.collect p.slots words))
+
+private theorem collect_inputs {slots ins words} (b : Record.Binds slots ins words) :
+    Boundary.collect slots words = ins := by
+  induction b <;> simp_all [Boundary.collect]
+
+theorem signed_ground {hash width source planText text nonce pin answer}
+    (ok : verifySigned hash width source planText text nonce pin = some answer) :
+    pin.length = 32 ∧ ∃ (d : SignedText.Problem)
+      (r : Bounded (SignedPlan.compile d.plan)) (a : Array Int),
+      SignedAir.Agrees width source planText d ∧
+      inputs (SignedPlan.compile d.plan) text = some r.inputs ∧
+      Record.check (SignedPlan.compile d.plan) r.inputs = true ∧
+      r.planHash = hash planText.toUTF8.data.toList ∧ r.nonce = nonce ∧ hash r.bytes = pin ∧
+      SignedText.recover d r.inputs = some a ∧ d.call.Realizes a ∧
+      SignedText.Fits d.plan.k d.query a ∧ answer = SignedText.certificate d a := by
+  simp [verifySigned,Option.bind_eq_some_iff] at ok
+  obtain ⟨d,read,words,checked,a,back,rfl⟩ := ok
+  have link := SignedAir.read_iff.mp read
+  obtain ⟨len,r,opened,valid,digest,salt,pinned,rfl⟩ := (checked_iff link.decoded).mp checked
+  rw [collect_inputs (Record.prepare_iff.mp r.ready).1] at back
+  obtain ⟨_,found,holds,fit⟩ := SignedAir.readback link.parsed valid
+  obtain rfl := Option.some.inj (found.symm.trans back)
+  exact ⟨len,d,r,_,link,opened,valid,digest,salt,pinned,back,holds,fit,rfl⟩
+
+theorem signed_iff {hash width source planText text nonce pin} :
+    (verifySigned hash width source planText text nonce pin).isSome = true ↔
+      verify hash planText text nonce pin = true ∧
+      ∃ d, SignedAir.Agrees width source planText d := by
+  rw [Option.isSome_iff_exists]
+  constructor
+  · rintro ⟨_,ok⟩
+    obtain ⟨len,d,r,_,link,opened,valid,digest,salt,pinned,_⟩ := signed_ground ok
+    exact ⟨verify_iff.mpr ⟨len,_,link.decoded,r,opened,valid,digest,salt,pinned⟩,d,link⟩
+  · rintro ⟨ok,d,link⟩
+    simp [verify,link.decoded,Option.isSome_iff_exists] at ok
+    obtain ⟨words,checked⟩ := ok
+    obtain ⟨_,r,_,valid,_,_,_,rfl⟩ := (checked_iff link.decoded).mp checked
+    obtain ⟨a,back,_⟩ := SignedAir.readback link.parsed valid
+    simp [verifySigned,SignedAir.read_iff.mpr link,checked,
+      collect_inputs (Record.prepare_iff.mp r.ready).1,back]
+
+#print axioms signed_iff
+#print axioms signed_ground
 #print axioms verify_iff
 #print axioms relation_iff
 #print axioms relation_ground

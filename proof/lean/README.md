@@ -95,6 +95,41 @@ literals and reconstructed intermediates. Keep the root check when
 passing the result to another reader. The certificate alone carries no
 commitment.
 
+## Signed queries
+
+For the [signed fragment](../../formal/README.md#checking-a-signed-relation),
+fix the source width and use the exact `--signed-air` output, including
+its final newline. This plan retains comparisons. The older `--signed-plan`
+emits the expanded ring for `--link-signed`. At eight bits, signed source
+values and intermediates must fit −128 through 127. The 16-bit natural
+plan allows room for scratch values.
+
+After the [signed build](../../PROOFS.md#signed-arithmetic) and the
+[Gold build](../../PROOFS.md#experimental-assignment-proofs-with-no-gold),
+try the same assignment both ways.
+
+```sh
+d=$(mktemp -d)
+s=formal/.lake/build/bin/no-lean
+k=proof/lean/.lake/build/bin/no-lean-projection
+r=proof/target/release/no-replay
+source=examples/signed.no
+"$s" --signed-air 8 "$source" > "$d/plan"
+echo '$values -3 -5 2 -7' > "$d/answer"
+"$s" --signed-air-values 8 "$source" "$d/answer" > "$d/record"
+proof/target/release/no-gold prove plain "$d/plan" "$d/record" "$d/proof"
+"$k" --verify-gold-signed plain 8 "$source" "$d/plan" "$d/proof"
+root=$("$r" --commit "$d/plan" "$d/record" "$d/nonce")
+"$k" --verify-exact-signed "$root" 8 "$source" "$d/plan" "$d/record" "$d/nonce"
+```
+
+[Gold verification](../../formal/GoldSignedSound.lean) checks existence
+under the same ideal assumptions and mode limits as above. It reads no
+record. [Exact verification](../../formal/NativeExact.lean) checks a full
+or compact opening against the independently pinned root and prints the
+ground answer, including any `%inputs`. For `(X*X)`, those inputs distinguish
+`-2` from `2` even when both display `4`.
+
 ## Linked projections
 
 Both linked checks require the proof, a full `$values` or compact

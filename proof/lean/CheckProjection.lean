@@ -1,4 +1,5 @@
 import GoldRelation
+import GoldSigned
 import NativeExact
 import NativeRelation
 import RuntimeHash
@@ -8,10 +9,12 @@ open No
 private def usage :=
   "no-lean-projection --verify-exact ROOT PLAN RECORD NONCE\n" ++
   "no-lean-projection --verify-exact-relation ROOT SOURCE PLAN RECORD NONCE\n" ++
+  "no-lean-projection --verify-exact-signed ROOT BITS SOURCE PLAN RECORD NONCE\n" ++
   "no-lean-projection --verify-projection ROOT PLAN RECORD NONCE STATEMENT PROOF\n" ++
   "no-lean-projection --verify-relation ROOT SOURCE PLAN RECORD NONCE STATEMENT PROOF\n" ++
   "no-lean-projection --verify-gold (plain|padded) PLAN PROOF\n" ++
-  "no-lean-projection --verify-gold-relation (plain|padded) SOURCE PLAN PROOF"
+  "no-lean-projection --verify-gold-relation (plain|padded) SOURCE PLAN PROOF\n" ++
+  "no-lean-projection --verify-gold-signed (plain|padded) BITS SOURCE PLAN PROOF"
 
 private def reject (reason : String) : IO UInt32 := do
   IO.eprintln s!"rejected: {reason}"
@@ -44,7 +47,11 @@ private def stream (h : IO.FS.Handle) : GoldCRTReader.Reader → IO Bool
     unless raw.size == n do return false
     stream h (next raw.data.toList)
 
-private def checkExact (relation : Option String) (root plan record nonce : String) : IO UInt32 := do
+private inductive Relation where
+  | natural (source : String)
+  | signed (width source : String)
+
+private def checkExact (relation : Option Relation) (root plan record nonce : String) : IO UInt32 := do
   let some pin := NativeFri.parseDigest root | reject "invalid integer commitment"
   let salt ← readBytes nonce 32
   unless salt.length == 32 do return ← reject "expected 32 nonce bytes"
@@ -56,9 +63,11 @@ private def checkExact (relation : Option String) (root plan record nonce : Stri
     unless NativeExact.verify hash planText opening salt pin do
       return ← reject "exact integer opening check failed"
     IO.println "verified pinned integer opening, all integer gates checked exactly"
-  | some path =>
-    let source ← IO.FS.readFile path
-    let some answer := NativeExact.verifyRelation hash source planText opening salt pin
+  | some query =>
+    let (verify,path) := match query with
+      | .natural src => (NativeExact.verifyRelation hash,src)
+      | .signed width src => (NativeExact.verifySigned hash width,src)
+    let some answer := verify (← IO.FS.readFile path) planText opening salt pin
       | return ← reject "relation or exact integer opening check failed"
     IO.println answer
   return 0
@@ -104,14 +113,17 @@ private def goldText (path kind : String) : IO String := do
 
 -- The plan and mode come from the caller. There is no assignment,
 -- expected root, transmitted lookup table or supplied challenge stream.
-private def checkGold (relation : Option String) (profile plan proof : String) : IO UInt32 := do
+private def checkGold (relation : Option Relation) (profile plan proof : String) : IO UInt32 := do
   let mode ← match profile with
     | "plain" => pure GoldProtocol.Mode.plain
     | "padded" => pure GoldProtocol.Mode.padded
     | _ => return ← reject "expected plain or padded"
   let planText ← goldText plan "plan"
-  if let some path := relation then
-    unless GoldRelation.check (← goldText path "source") planText do
+  if let some query := relation then
+    let (checkSource,path) := match query with
+      | .natural src => (GoldRelation.check,src)
+      | .signed width src => (GoldSigned.check width,src)
+    unless checkSource (← goldText path "source") planText do
       return ← reject "unsupported source query or mismatched plan"
   let some (p,cap) := GoldCRTReader.prepare mode planText
     | reject "unsupported Goldilocks plan or mode"
@@ -134,13 +146,19 @@ def main (args : List String) : IO UInt32 := do
     try checkGold none profile plan proof
     catch e => reject e.toString
   | ["--verify-gold-relation", profile, source, plan, proof] =>
-    try checkGold (some source) profile plan proof
+    try checkGold (some (.natural source)) profile plan proof
+    catch e => reject e.toString
+  | ["--verify-gold-signed", profile, width, source, plan, proof] =>
+    try checkGold (some (.signed width source)) profile plan proof
     catch e => reject e.toString
   | ["--verify-exact", root, plan, record, nonce] =>
     try checkExact none root plan record nonce
     catch e => reject e.toString
   | ["--verify-exact-relation", root, source, plan, record, nonce] =>
-    try checkExact (some source) root plan record nonce
+    try checkExact (some (.natural source)) root plan record nonce
+    catch e => reject e.toString
+  | ["--verify-exact-signed", root, width, source, plan, record, nonce] =>
+    try checkExact (some (.signed width source)) root plan record nonce
     catch e => reject e.toString
   | ["--verify-projection", root, plan, record, nonce, statement, proof] =>
     try check none root plan record nonce statement proof

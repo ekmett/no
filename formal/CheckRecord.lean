@@ -13,6 +13,7 @@ import CompareText
 import AnswerOutput
 import CheckedNaturalLink
 import Candidates
+import SignedAir
 
 -- Exercise the actual source readers at layout boundaries. These tokens
 -- are independent of the line-oriented graph and plan formats below.
@@ -225,6 +226,20 @@ private def singleFile (flag operand : String) (check : String → IO UInt32) : 
     | [file] => do check (← read file)
     | _ => pure 2
 
+-- Both exports start with the same width-checked assignment. The AIR
+-- record stops before lowering comparisons into ring equations.
+private def signedValues (project : No.SignedText.Problem → List Nat → List Nat)
+    (args : List String) : IO UInt32 := do
+  let [width,source,answer] := args | return 2
+  let some d := No.SignedText.problem width (← read source) | reject "invalid signed width or relation"
+  let row ← read answer
+  let values := if row.startsWith "NO-LF-1\n" then do
+      let (g,shown) ← No.SignedGraph.readGraph d.call row
+      No.SignedText.build d (shown ++ g.inputs)
+    else No.SignedText.answerValues d row
+  output (values.map fun xs => No.Compare.words (project d xs) ++ "\n")
+    "rejected signed assignment" IO.print
+
 private def commands : List Command := [
   singleFile "--core" "GRAPH" fun graph => do
     verdict (No.Explicit.acceptText graph) "accept core" "rejected explicit core",
@@ -271,14 +286,11 @@ private def commands : List Command := [
   positional "--signed-plan" "BITS SOURCE" fun args => do
     let [width,source] := args | return 2
     output (No.SignedText.planText width (← read source)) "invalid signed width, relation or plan" IO.print,
-  positional "--signed-values" "BITS SOURCE ANSWER" fun args => do
-    let [width,source,answer] := args | return 2
-    let src ← read source
-    let row ← read answer
-    let values := if row.startsWith "NO-LF-1\n" then
-      (No.SignedGraph.graphValues width src row).map fun xs => No.Compare.words xs ++ "\n"
-    else No.SignedText.valuesText width src row
-    output values "rejected signed assignment" IO.print,
+  positional "--signed-values" "BITS SOURCE ANSWER" (signedValues fun _ => id),
+  positional "--signed-air" "BITS SOURCE" fun args => do
+    let [width,source] := args | return 2
+    output (No.SignedAir.planText width (← read source)) "invalid signed width, relation or plan" IO.print,
+  positional "--signed-air-values" "BITS SOURCE ANSWER" (signedValues No.SignedRetained.middle),
   positional "--link-signed" "BITS SOURCE RING RECORD [GRAPH]" linkSigned,
   singleFile "--candidates" "DIGESTS" fun stream => do
     let some c := (No.Candidates.parse stream).bind No.Candidates.select

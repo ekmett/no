@@ -895,11 +895,13 @@ def build (d : Problem) (answer : Array Int) : Option (List Nat) := do
 def planText (width source : String) : Option String := do
   return Compare.render (← problem width source).ring
 
-def valuesText (width source answer : String) : Option String := do
-  let d ← problem width source
+def answerValues (d : Problem) (answer : String) : Option (List Nat) := do
   let [line] := TextRecord.lines answer | failure
   let "$values" :: args := line.splitOn " " | failure
-  let full ← build d (← args.mapM integer).toArray
+  build d (← args.mapM integer).toArray
+
+def valuesText (width source answer : String) : Option String := do
+  let full ← answerValues (← problem width source) answer
   return Compare.words full ++ "\n"
 
 def link (width source ring record : String) : Option (Problem × Array Int) := do
