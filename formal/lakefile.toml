@@ -677,6 +677,7 @@ roots = [
   "NativeRaw",
   "NativeLift",
   "NativeWorld",
+  "NativeExact",
   "NativeRelation",
   "NativeReplay",
   "NativeDriver",

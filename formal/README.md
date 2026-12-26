@@ -6911,6 +6911,15 @@ the fourfold payload ratio. It excludes allocator and replay costs.
 those on a full assignment in each layout. `in_bounds` covers all five
 addresses in every selected row.
 
+[NativeExact.lean](NativeExact.lean) checks a disclosed assignment
+against a pinned root with no field selection. It accepts a single
+full record or reconstructs a canonical compact boundary. `verify_iff`
+characterizes acceptance by `Record.check` and the hash of the original
+plan digest, nonce and all declaration-order words in the
+[integer message](Encoding.lean). Comparison-only plans need no active row.
+The [Lean driver](../proof/lean/README.md#pinned-exact-replay) supplies
+BLAKE3. The theorem treats the hash as a parameter.
+
 [NativeProjection.lean](NativeProjection.lean) checks a single full or
 compact opening against a public plan, layout, nonce and pinned root.
 It uses the existing Lean text readers and hashes the original plan
@@ -7717,6 +7726,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.NativeWorld.live, independent, joint and laws](NativeWorld.lean) | A finite product of 256-bit words supplies conditional block and whole-path sampling laws. | [Raw stream laws](NativeRaw.lean) |
 | [No.NativeCalls.select_eq, derive_eq, groups and declarations](NativeCalls.lean) | Replay exact selector and FRI requests, retaining failed reads and repeated XOF prefixes. | [Native transcript](NativeFri.lean) |
 | [No.NativeFile.erase and coverage](NativeFile.lean) | Instrumentation preserves the local verifier result and recovers the candidate, challenge and Merkle read premises for accepted files. | [Batch call interpreter](NativeBatchCalls.lean) |
+| [No.NativeExact.verify_iff](NativeExact.lean) | Pinned replay accepts exactly the checked full or reconstructed assignment with a matching canonical preimage hash. | [Lean and Rust checks](../tests/lean_projection.py) |
 | [No.NativeRelation.accepted, compact, rejected and sound](NativeRelation.lean) | Recover the displayed grounded scalar claim. A false answer implies a false full record in the native experiment. | [Source semantics](Source.lean) and [LF evidence](Certification.lean) |
 | [No.NativeReplay.verify_iff, coverage, sound and relation](NativeReplay.lean) | Replay recovers the original verdict and establishes read coverage on completed accepting checks. | [Replay theorem](../SOUNDNESS.md#completed-native-file-checks) |
 | [No.NativeDriver.execute, completed, sound and relation](NativeDriver.lean) | All actual submissions of an adaptive driver replay in the same normalized history, including failed checks. | [Driver theorem](../SOUNDNESS.md#adaptive-file-submissions) |

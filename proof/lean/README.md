@@ -1,4 +1,4 @@
-# Checking a native projection in Lean
+# Checking integer openings and native projections in Lean
 
 Build this optional executable with the project's Rust and Lean toolchains
 and a C compiler. From the checkout root, run
@@ -11,8 +11,28 @@ k=proof/lean/.lake/build/bin/no-lean-projection
 python3 tests/lean_projection.py "$r" "$k"
 ```
 
-The test creates fresh native proofs, runs the compiled Lean verifier for
-both layouts and both opening encodings, then changes individual inputs.
+The test compares exact checks in Rust and Lean, then checks fresh
+native proofs for both layouts and both opening encodings.
+
+## Pinned exact replay
+
+Pin the root and the original plan independently. Use a full `$values`
+record or its canonical `$boundary` and the same 32-byte nonce.
+
+```sh
+"$k" --verify-exact "$root" "$plan" "$record" "$nonce"
+```
+
+[NativeExact](../../formal/NativeExact.lean) checks all integer gates
+and the pinned digest of the expanded assignment. This works for
+comparison-only plans too. It discloses the record and checks no LF
+source judgment. It needs no field, trace, proof or layout. Use the
+canonical exported plan syntax accepted by the Lean plan reader.
+The digest covers the exact plan bytes, including the final newline
+when present.
+
+## Linked projections
+
 For an existing proof, supply the same arguments as for the linked Rust
 check. Pin the root, plan and complete public statement independently.
 

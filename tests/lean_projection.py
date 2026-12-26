@@ -15,6 +15,17 @@ def produce(*args):
     return subprocess.check_output([replay, *args], text=True, timeout=30).strip()
 
 
+def exact(pin, plan, record, nonce, *, reject=False):
+    expected = "verified pinned integer opening, all integer gates checked exactly\n"
+    for checker in (replay, lean):
+        p = subprocess.run([checker, "--verify-exact", pin, plan, record, nonce],
+                           env={"PATH": ""}, capture_output=True, text=True, timeout=30)
+        if reject:
+            assert p.returncode == 1 and not p.stdout, p
+        else:
+            assert p.returncode == 0 and p.stdout == expected, p
+
+
 def verify(pin, *args, relation=None, reject=False):
     # No producer or verification utility is available on the search path.
     mode = ["--verify-projection", pin] if relation is None else ["--verify-relation", pin, relation]
@@ -37,6 +48,20 @@ with tempfile.TemporaryDirectory() as tmp:
     full.write_text("$values 2 4 8\n")
     compact.write_text(produce("--boundary", plan, full) + "\n")
     pin = produce("--commit", plan, full, nonce)
+    for opening in (full, compact):
+        exact(pin, plan, opening, nonce)
+    other.write_text(" $values\t02\u200304 008\r\n")
+    exact(pin, plan, other, nonce)
+    for invalid in ("$boundary 02", "$values 2 4 8\n$values 2 4 8", "$values 65536 4 8"):
+        other.write_text(invalid)
+        exact(pin, plan, other, nonce, reject=True)
+    # A full record can have a valid pin despite a false product.
+    other.write_text("$values 2 5 10\n")
+    bad_nonce = folder / "bad-nonce"
+    bad_pin = produce("--commit", plan, other, bad_nonce)
+    exact(bad_pin, plan, other, bad_nonce, reject=True)
+    exact(pin[:-1], plan, full, nonce, reject=True)
+    exact(("1" if pin[0] == "0" else "0") + pin[1:], plan, compact, nonce, reject=True)
     claims = []
     for name, flags in [("residual", []), ("expanded", ["--expanded"])]:
         proof = folder / name
@@ -64,10 +89,33 @@ with tempfile.TemporaryDirectory() as tmp:
     # under this plan. The integer commitment still distinguishes them.
     other.write_text(source.replace("lt", "le"))
     verify(pin, other, full, nonce, public, proof, reject=True)
+    exact(pin, other, compact, nonce, reject=True)
     other.write_text("$values 3 9 18\n")
     verify(pin, plan, other, nonce, public, proof, reject=True)
-    other.write_bytes(nonce.read_bytes() + b"\0")
-    verify(pin, plan, full, other, public, proof, reject=True)
+    exact(pin, plan, other, nonce, reject=True)
+    raw = nonce.read_bytes()
+    for bad in (raw[:-1], bytes([raw[0] ^ 1]) + raw[1:], raw + b"\0"):
+        other.write_bytes(bad)
+        exact(pin, plan, full, other, reject=True)
+        verify(pin, plan, full, other, public, proof, reject=True)
+
+    # Exact checking has no active-row requirement.
+    plan.write_text("NO-NAT-1 16\nv\nk 7\nlt 0 1\nne 0 1\n")
+    full.write_text("$values 6")
+    compact.write_text(produce("--boundary", plan, full))
+    order_nonce = folder / "order-nonce"
+    order_pin = produce("--commit", plan, full, order_nonce)
+    for opening in (full, compact):
+        exact(order_pin, plan, opening, order_nonce)
+
+    # Even an empty compact payload reconstructs the hashed declaration.
+    plan.write_text("NO-NAT-1 16\nk 7\nv\nadd 0 0 1\n")
+    full.write_text("$values 14")
+    compact.write_text("$boundary")
+    empty_nonce = folder / "empty-nonce"
+    empty_pin = produce("--commit", plan, compact, empty_nonce)
+    for opening in (full, compact):
+        exact(empty_pin, plan, opening, empty_nonce)
 
     # Same arithmetic plan, two different public answers. The source may rename
     # the relation, but reversing its strict order makes both answers false.
@@ -85,6 +133,7 @@ with tempfile.TemporaryDirectory() as tmp:
         public = produce("--prove-fri", *flags, pin, plan, full, nonce, proof)
         for opening, scope in [(full, "sampled FRI checks for retained ring gates"),
                                (compact, "all integer gates checked exactly")]:
+            exact(pin, plan, opening, nonce)
             linked = pin, plan, opening, nonce, public, proof
             verify(*linked)
             answer = verify(*linked, relation=triangle)
@@ -95,4 +144,4 @@ with tempfile.TemporaryDirectory() as tmp:
         damaged.write_bytes(proof.read_bytes()[:-1])
         verify(pin, plan, compact, nonce, public, damaged, relation=triangle, reject=True)
 
-print("Lean checked native projections and grounded triangle queries and rejected changed inputs")
+print("Lean checked pinned integer records, native projections and grounded triangle queries")

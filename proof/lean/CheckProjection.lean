@@ -1,9 +1,11 @@
+import NativeExact
 import NativeRelation
 import RuntimeHash
 
 open No
 
 private def usage :=
+  "no-lean-projection --verify-exact ROOT PLAN RECORD NONCE\n" ++
   "no-lean-projection --verify-projection ROOT PLAN RECORD NONCE STATEMENT PROOF\n" ++
   "no-lean-projection --verify-relation ROOT SOURCE PLAN RECORD NONCE STATEMENT PROOF"
 
@@ -22,6 +24,17 @@ private def readBytes (path : String) (limit : Nat) : IO Encoding.Bytes := do
       bytes := bytes ++ chunk
       if bytes.size > limit then throw (IO.userError s!"input exceeds {limit} bytes")
     return bytes.data.toList
+
+private def checkExact (root plan record nonce : String) : IO UInt32 := do
+  let some pin := NativeFri.parseDigest root | reject "invalid integer commitment"
+  let salt ← readBytes nonce 32
+  unless salt.length == 32 do return ← reject "expected 32 nonce bytes"
+  let source ← IO.FS.readFile plan
+  let opening ← IO.FS.readFile record
+  unless NativeExact.verify (fun bs => RuntimeHash.blake3 bs 32) source opening salt pin do
+    return ← reject "exact integer opening check failed"
+  IO.println "verified pinned integer opening, all integer gates checked exactly"
+  return 0
 
 private def check (relation : Option String) (root plan record nonce statement proof : String) :
     IO UInt32 := do
@@ -58,6 +71,9 @@ private def check (relation : Option String) (root plan record nonce statement p
 
 def main (args : List String) : IO UInt32 := do
   match args with
+  | ["--verify-exact", root, plan, record, nonce] =>
+    try checkExact root plan record nonce
+    catch e => reject e.toString
   | ["--verify-projection", root, plan, record, nonce, statement, proof] =>
     try check none root plan record nonce statement proof
     catch e => reject e.toString
