@@ -72,6 +72,13 @@ impl GoldAdmission {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn padded_limit(&self) -> Result<u64, String> {
+        let target = self.lowered.as_ref().map_or(&self.source, |l| &l.plan);
+        let ring = target.compile_ring()?;
+        Instance::new(target, &ring, self.mode)?.padded_limit()
+    }
+
     pub fn verify_reader(&self, input: impl Read) -> Result<(), String> {
         let target = self.lowered.as_ref().map_or(&self.source, |l| &l.plan);
         protocol::verify_reader(target, self.mode, input)

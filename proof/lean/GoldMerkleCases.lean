@@ -74,7 +74,7 @@ private def hashes : NativeFri.Suite := ⟨RuntimeHash.blake3,RuntimeHash.shake2
 -- The header gives the consumed prefix length and either a packet
 -- length, a normal refusal, or an entropy short read. Only the latter
 -- omits the sentinel. Read the large fields as raw bytes, not hex.
-private def padded (stdin : IO.FS.Stream) (source values count outcome : String) : IO Bool := do
+private def padded (stdin : IO.FS.Stream) (source values count allowance outcome : String) : IO Bool := do
   unless source.utf8ByteSize ≤ 2*GoldWriterInput.planLimit &&
       values.utf8ByteSize ≤ 2*GoldWriterInput.recordLimit do return false
   let some plan := bytes source | return false
@@ -82,7 +82,7 @@ private def padded (stdin : IO.FS.Stream) (source values count outcome : String)
   let some used := count.toNat? | return false
   let .ok job := GoldAdmission.prepareWriter hashes 256 .padded plan inputs | return false
   let .padded cap _ := job | return false
-  unless used ≤ cap do return false
+  unless allowance == toString cap && used ≤ cap do return false
   let short := outcome == "short"
   let refused := outcome == "refused"
   let some n := (if short || refused then some 0 else outcome.toNat?) | return false
@@ -124,7 +124,7 @@ def main : IO UInt32 := do
     let line ← stdin.getLine
     if line.isEmpty then break
     let valid ← match line.trim.splitOn " " with
-      | ["padded",src,values,used,outcome] => padded stdin src values used outcome
+      | ["padded",src,values,used,cap,outcome] => padded stdin src values used cap outcome
       | fields => pure (check fields).isSome
     unless valid do
       IO.eprintln "rejected Goldilocks batch"

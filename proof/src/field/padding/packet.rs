@@ -2,7 +2,9 @@
 //! and returns a *request* that still needs an early agreement proof.
 //! No wire format, privacy guarantee or frequency claim.
 use super::{horner, Element, Field, RATE, ZERO};
-use crate::field::{fold::Sampler, fri::Statement, padding::Blend, Public, Table, Trace};
+use crate::field::{
+    entropy::draws, fold::Sampler, fri::Statement, padding::Blend, Public, Table, Trace,
+};
 use blake3::{Hash, Hasher};
 use std::collections::BTreeMap;
 
@@ -187,9 +189,11 @@ impl Shape {
         if self.reserved == 0 {
             aux[0] = vec![ZERO; size];
         } else {
+            let count = 2 * n + (W - 1) * self.reserved;
+            let mut draw = draws(rng, count, |word| f.candidate(word));
             let mut mask = vec![ZERO; 2 * n];
             for coefficient in &mut mask {
-                *coefficient = f.random(rng)?;
+                *coefficient = draw()?;
             }
             if W == 4 {
                 reserve = Some(Reserve::prepare(
@@ -198,7 +202,7 @@ impl Shape {
                     shift,
                     &mut trace,
                     &mut aux[1..],
-                    rng,
+                    draw,
                 )?);
             }
             // The mask has 2n coefficients but uses the same 4n coset

@@ -12,7 +12,7 @@ use super::{
     request::{bits, build, check},
     root, E, G, SHIFT,
 };
-use crate::field::{fri::paired, merkle::Salts, padding::packet};
+use crate::field::{entropy, fri::paired, merkle::Salts, padding::packet};
 use blake3::{Hash, Hasher};
 use std::{collections::BTreeSet, io::Read};
 use winterfell::math::{ExtensionOf, FieldElement};
@@ -104,14 +104,8 @@ fn join(first: [G; 8], last: [G; 27]) -> Row {
 fn rotations(signs: &BTreeSet<usize>, size: usize) -> BTreeSet<usize> {
     signs.iter().flat_map(|&i| [i, (i + 4) % size]).collect()
 }
-fn fresh(rng: &mut impl Read) -> Result<G, String> {
-    loop {
-        let mut b = [0; 8];
-        rng.read_exact(&mut b).map_err(|e| e.to_string())?;
-        if let Ok(x) = G::try_from(b) {
-            return Ok(x);
-        }
-    }
+fn gold(word: [u8; 8]) -> Option<G> {
+    G::try_from(word).ok()
 }
 
 // Commit the prior exactly once. Each member has its own nonce, selected
@@ -149,8 +143,9 @@ pub(super) fn issue(
     let mut bits: Vec<[G; 8]> = body.iter().map(|&x| bits(x.into())).collect();
     bits.resize(n, [G::ZERO; 8]);
     if padded {
+        let mut draw = entropy::draws(rng, 8 * (n - body.len()), gold);
         for x in bits[body.len()..].iter_mut().flatten() {
-            *x = fresh(rng)?;
+            *x = draw()?;
         }
     }
     let first = Tree::<G, 8>::with_salts(
@@ -200,7 +195,7 @@ impl Prior<'_> {
         late: packet::Packet,
         bound: packet::Bound,
         [last_salts, mask_salts]: [Salts; 2],
-        mut rng: Option<&mut impl Read>,
+        rng: Option<&mut impl Read>,
     ) -> Result<Proof, String> {
         let Self {
             domain,
@@ -213,11 +208,12 @@ impl Prior<'_> {
         let private = build(body, &p);
         check(&p, &bits[..body.len()], &private).ok_or("invalid local early witness")?;
 
-        let count = 3 * (n - HELP) + 24 * (n - body.len().max(HELP));
+        let count = super::layout::helper_count(n, body.len());
+        let mut draws = rng.map(|r| entropy::draws(r, count + 6 * n, gold));
         let mut blinders = vec![G::ZERO; count];
-        if let Some(rng) = rng.as_mut() {
+        if let Some(draw) = draws.as_mut() {
             for x in &mut blinders {
-                *x = fresh(rng)?;
+                *x = draw()?;
             }
         }
         let mut pads = blinders.into_iter();
@@ -248,10 +244,10 @@ impl Prior<'_> {
         drop(trace);
         drop(pads);
         let helper = last.root();
-        let blind = if let Some(rng) = rng.as_mut() {
+        let blind = if let Some(draw) = draws.as_mut() {
             let mut coefficients = Vec::with_capacity(4 * n);
             for _ in 0..2 * n {
-                coefficients.push(E::new(fresh(rng)?, fresh(rng)?, fresh(rng)?));
+                coefficients.push(E::new(draw()?, draw()?, draw()?));
             }
             Some(Tree::<E, 1>::with_salts(
                 [domain.mask(coefficients)],

@@ -1,7 +1,7 @@
 //! Replay both wire formats from just the public plan, mode and proof.
 use crate::{field::padding::masked::TRIANGLE, gold, Plan};
 use std::{
-    io::Write,
+    io::{Read, Write},
     process::{Command, Output, Stdio},
 };
 
@@ -194,13 +194,14 @@ fn padded_frame(
     source: &str,
     values: &str,
     used: usize,
+    cap: u64,
     outcome: impl std::fmt::Display,
 ) -> Vec<u8> {
     let mut line = b"padded ".to_vec();
     hex(&mut line, source.as_bytes());
     line.push(b' ');
     hex(&mut line, values.as_bytes());
-    writeln!(line, " {used} {outcome}").unwrap();
+    writeln!(line, " {used} {cap} {outcome}").unwrap();
     line
 }
 
@@ -233,7 +234,13 @@ fn same_padded(text: &str, values: &str) -> Result<(), String> {
     let proof = statement.prove_with_reader(values, &mut tape)?;
     statement.verify_reader(proof.as_slice())?;
     assert!(proof.starts_with(b"NO-GOLD-EXPERIMENT-3"));
-    let mut frame = padded_frame(text, values, tape.1.len(), proof.len());
+    let mut frame = padded_frame(
+        text,
+        values,
+        tape.1.len(),
+        statement.padded_limit()?,
+        proof.len(),
+    );
     let start = frame.len();
     frame.append(&mut tape.1);
     frame.push(0xa5);
@@ -245,11 +252,40 @@ fn same_padded(text: &str, values: &str) -> Result<(), String> {
     Ok(())
 }
 
+// Change each domain independently. An empty tape exercises admission
+// and the budget without constructing another packet.
+fn padded_size(text: &str, values: &str) -> Result<(usize, usize), String> {
+    let plan = Plan::parse(text)?;
+    let ring = plan.compile_ring()?;
+    let mode = gold::Mode::Padded;
+    let shape = super::Instance::new(&plan, &ring, mode)?;
+    assert_eq!(shape.layout.divisor_cap()?, 0);
+    let cap = crate::GoldAdmission::new(mode, text)?.padded_limit()?;
+    compare_padded(&padded_frame(text, values, 0, cap, "short"));
+    Ok((shape.n, shape.late))
+}
+
+fn padded_sizes() -> Result<(), String> {
+    use std::fmt::Write as _;
+    let small = padded_size("NO-NAT-1 64\nv\nv\neq 0 1\n", "$values 0 0")?;
+    let mut columns = format!("NO-NAT-1 64\n{}", "v\n".repeat(512));
+    for i in (0..512).step_by(2) {
+        writeln!(columns, "eq {i} {}", i + 1).unwrap();
+    }
+    let early = padded_size(&columns, &format!("$values{}", " 0".repeat(512)))?;
+    let rows = format!("NO-NAT-1 64\nv\nv\n{}", "eq 0 1\n".repeat(2048));
+    let late = padded_size(&rows, "$values 0 0")?;
+    assert!(early.0 > small.0 && early.1 == small.1);
+    assert!(late.0 == small.0 && late.1 > small.1);
+    Ok(())
+}
+
 fn padded_batches() -> Result<(), String> {
     let text = "NO-NAT-1 16\nv\nv\neq 0 1\n";
     let statement = crate::GoldAdmission::new(gold::Mode::Padded, text)?;
+    let cap = statement.padded_limit()?;
     // Stop one byte before completing the nonce, after three keys.
-    let mut short = padded_frame(text, "$values 2 2", 3 * 64 + 31, "short");
+    let mut short = padded_frame(text, "$values 2 2", 3 * 64 + 31, cap, "short");
     let start = short.len();
     short.extend([7; 3 * 64 + 31]);
     let mut input = &short[start..];
@@ -260,7 +296,7 @@ fn padded_batches() -> Result<(), String> {
     compare_padded(&short);
 
     // A false assignment fails before it can consume any tape.
-    let mut bad = padded_frame(text, "$values 2 3", 0, "refused");
+    let mut bad = padded_frame(text, "$values 2 3", 0, cap, "refused");
     bad.push(0xa5);
     let mut input = &bad[bad.len() - 1..];
     assert!(statement
@@ -269,6 +305,24 @@ fn padded_batches() -> Result<(), String> {
     assert_eq!(input, &[0xa5]);
     compare_padded(&bad);
 
+    // All-ones words are rejected by the first Goldilocks scan.
+    // Both writers must stop before the first oversized chunk, even
+    // though some complete words would still fit.
+    let mut tape = std::io::repeat(0xff).take(cap + 1);
+    assert_eq!(
+        statement
+            .prove_with_reader("$values 2 2", &mut tape)
+            .unwrap_err(),
+        "proof entropy limit exhausted"
+    );
+    let used = cap + 1 - tape.limit();
+    assert!((1..8 * 1024).contains(&(cap - used)));
+    let mut denied = padded_frame(text, "$values 2 2", used as usize, cap, "refused");
+    denied.resize(denied.len() + used as usize, 0xff);
+    denied.push(0xa5);
+    compare_padded(&denied);
+    reject(padded_frame(text, "$values 2 2", 0, cap + 1, "short"));
+    padded_sizes()?;
     same_padded(TRIANGLE, VALUES)?;
     // The original wide plan requires lowering. Exercise the boundary
     // (2^128 - 1) * (2^128 + 1) = 2^256 - 1 in both admission paths.

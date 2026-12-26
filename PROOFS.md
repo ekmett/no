@@ -1607,6 +1607,14 @@ proof/lean/.lake/build/bin/no-lean-projection --prove-gold padded "$d/plan" "$d/
 "$gold" verify padded "$d/plan" "$d/padded"
 ```
 
+For each padded attempt Rust and Lean derive the same
+[byte limit](formal/GoldPaddedStream.lean) from the plan after any
+digit expansion. The [Rust writer](proof/src/field/entropy.rs) reads
+fresh OS randomness in chunks of at most 1,024 words. Rejected field
+candidates count toward the limit. If the next chunk would exceed it,
+issuance stops before reading any part of that chunk. Neither producer
+automatically retries the attempt.
+
 The [padded layout](proof/src/field/gold/layout.rs) uses random spare
 rows and polynomial masks. Lean compares adaptive
 observations of [one padded proof or refusal](SOUNDNESS.md#padded-proof-observations)

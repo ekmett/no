@@ -68,8 +68,10 @@ The OS entropy distribution and primitive filesystem operations remain
 external assumptions.
 The [test harness](GoldMerkleCases.lean) compares plain and padded
 proofs byte for byte on shared test tapes. For padded issuance it
-also checks the consumed length and distinguishes short reads from
-refusals. After success, [`padded_suffix`](../../formal/BoundedRead.lean)
+also checks that the two writers agree on the byte limit after any
+lowering and on the consumed length. A tape of rejected field words
+tests refusal with too little budget left for a full chunk. A separate
+short tape tests an incomplete read. After success, [`padded_suffix`](../../formal/BoundedRead.lean)
 shows that changing the unread suffix preserves the Lean proof
 under the XOF law. These tests exercise interoperability on fixed
 inputs. The privacy experiment requires independent uniform tapes.

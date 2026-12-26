@@ -5,6 +5,10 @@ use crate::field::merkle::Tag;
 use crate::{field::fri::DRAWS, plan::MAX_GATES, Plan, Retained, RingPlan};
 use blake3::{Hash, Hasher};
 
+const LATE_LIMIT: usize = 1 << 15;
+const EARLY_LIMIT: usize = 1 << 18;
+const PADDED_KEYS: usize = 3 * 64;
+
 /// The verifier supplies this choice independently of the proof file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -30,20 +34,24 @@ impl Mode {
         let (used, extra) = match self {
             Self::Plain => (active.max(2), 0),
             // Two signed batches of 512 pairs plus the outside point.
-            Self::Padded => (active + 4 * DRAWS + 1, 3 * 64),
+            Self::Padded => (active + 4 * DRAWS + 1, PADDED_KEYS),
         };
         let late = used.next_power_of_two();
-        if late > 1 << 15 {
+        if late > LATE_LIMIT {
             return Err("experimental proof exceeds late domain limit".into());
         }
         let bytes = payload.checked_add(extra).ok_or("oversized early input")?;
         let rows = bytes
             .max(HELP)
             .checked_add(self.spare())
-            .filter(|&n| n < 1 << 18)
+            .filter(|&n| n < EARLY_LIMIT)
             .ok_or("experimental proof exceeds early domain limit")?;
         Ok((late, bytes, (rows + 1).next_power_of_two()))
     }
+}
+
+pub(super) fn helper_count(n: usize, bytes: usize) -> usize {
+    3 * (n - HELP) + 24 * (n - bytes.max(HELP))
 }
 
 pub(in crate::field) struct Instance<'a> {
@@ -83,6 +91,35 @@ impl<'a> Instance<'a> {
             Mode::Plain => 0,
             Mode::Padded => self.late - self.active,
         }
+    }
+
+    /// GoldPaddedStream.limit on the effective plan. All scans share
+    /// the same byte allowance, including rejected field candidates.
+    #[cfg(feature = "experimental-gold")]
+    pub(super) fn padded_limit(&self) -> Result<u64, String> {
+        let n = self.n;
+        let late = self.late;
+        if self.mode != Mode::Padded
+            || late > LATE_LIMIT
+            || self.active > late
+            || n > EARLY_LIMIT
+            || self.bytes.max(HELP) > n
+        {
+            return Err("invalid padded entropy dimensions".into());
+        }
+        // With n <= 2^18 and late <= 2^15, every count fits 32 bits
+        // and the combined byte bound is below 2^29.
+        let salts = 4 * (3 * n + 2 * late);
+        let bits = 8 * (n - self.bytes);
+        let native = 2 * late + 3 * self.reserved();
+        let remaining = helper_count(n, self.bytes) + 3 * (2 * n);
+        let words = |k: usize| 3 * (k as u64 + 256);
+        Ok(PADDED_KEYS as u64
+            + 32
+            + 32 * salts as u64
+            + 8 * words(bits)
+            + 32 * words(native)
+            + 8 * words(remaining))
     }
 
     pub(in crate::field) fn native_tags(&self, nonce: [u8; 32]) -> [Tag; 2] {

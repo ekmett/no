@@ -60,9 +60,11 @@ impl Salts {
         reader: &mut impl std::io::Read,
     ) -> Result<Self, String> {
         let mut words = vec![[0; 32]; if tag.0.is_some() { n } else { 0 }];
-        reader
-            .read_exact(words.as_flattened_mut())
-            .map_err(|e| e.to_string())?;
+        for chunk in words.chunks_mut(super::entropy::WORDS) {
+            reader
+                .read_exact(chunk.as_flattened_mut())
+                .map_err(|e| e.to_string())?;
+        }
         Ok(Self { tag, words })
     }
 

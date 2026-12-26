@@ -12,6 +12,8 @@ pub mod bench;
 mod composition;
 mod deep;
 pub(crate) use deep::Projection;
+#[cfg(any(test, feature = "experimental-gold"))]
+mod entropy;
 mod fold;
 mod fri;
 #[cfg(any(feature = "experimental-gold", all(test, feature = "comparison")))]

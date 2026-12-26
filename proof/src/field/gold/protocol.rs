@@ -11,7 +11,11 @@ pub use super::layout::Mode;
 use crate::field::padding::packet::Packet;
 use crate::Plan;
 use blake3::Hash;
-use std::{collections::BTreeSet, fs::File, io::Read};
+use std::{
+    collections::BTreeSet,
+    fs::File,
+    io::{self, Read},
+};
 
 fn magic(mode: Mode) -> &'static [u8] {
     match mode {
@@ -130,13 +134,9 @@ pub(super) fn decode(source: &Plan, mode: Mode, bytes: &[u8]) -> Result<([u8; 32
 /// across exactly cap+1 independently pinned projections. A repeated
 /// certified modulus aborts the entire attempt, with no automatic retry.
 pub fn prove(source: &Plan, mode: Mode, values: &str) -> Result<Vec<u8>, String> {
-    prove_using(source, mode, values, || {
-        File::open("/dev/urandom").map(|file| match mode {
-            // Plain needs just one nonce per projection.
-            Mode::Plain => std::io::BufReader::with_capacity(32, file),
-            Mode::Padded => std::io::BufReader::new(file),
-        })
-    })
+    // Draws already arrive in bounded chunks. Read directly so the
+    // OS cursor cannot advance beyond the last permitted request.
+    prove_using(source, mode, values, || File::open("/dev/urandom"))
 }
 
 // Keep replay inside unit tests. The caller's reader observes exactly
@@ -155,7 +155,7 @@ fn prove_using<R: Read>(
     source: &Plan,
     mode: Mode,
     values: &str,
-    open: impl FnOnce() -> std::io::Result<R>,
+    open: impl FnOnce() -> io::Result<R>,
 ) -> Result<Vec<u8>, String> {
     let ring = source.compile_ring()?;
     let shape = Instance::new(source, &ring, mode)?;
@@ -163,7 +163,11 @@ fn prove_using<R: Read>(
     let mut body = ring.pack(values)?;
     let start = body.len();
     body.resize(shape.bytes, 0);
-    let mut rng = open().map_err(|e| e.to_string())?;
+    let limit = match mode {
+        Mode::Plain => 32 * count as u64,
+        Mode::Padded => shape.padded_limit()?,
+    };
+    let mut rng = crate::field::entropy::bounded(open().map_err(|e| e.to_string())?, limit);
     rng.read_exact(&mut body[start..])
         .map_err(|e| e.to_string())?;
     let mut output = Vec::new();
@@ -332,6 +336,7 @@ fn replay_random_tape() -> Result<(), String> {
     struct Record(blake3::OutputReader, Vec<u8>);
     impl Read for Record {
         fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            assert!(out.len() <= 32 * 1024);
             let n = out.len().min(1021);
             self.0.fill(&mut out[..n]);
             self.1.extend_from_slice(&out[..n]);
@@ -366,5 +371,32 @@ fn replay_random_tape() -> Result<(), String> {
             "randomness unavailable"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn padded_entropy_budget() -> Result<(), String> {
+    use crate::field::padding::masked::TRIANGLE;
+
+    // The real sampler rejects every all-ones Goldilocks word. This
+    // exercises the limit without committing the first tree.
+    let statement = crate::GoldAdmission::new(Mode::Padded, TRIANGLE)?;
+    let limit = statement.padded_limit()?;
+    let mut tape = io::repeat(0xff).take(limit + 1);
+    assert!(statement
+        .prove_with_reader("$values 7 24 625 49 576 625", &mut tape)
+        .is_err());
+    // Each refused chunk leaves its entire remainder unread. Ending
+    // the tape at that position must also encounter the cap before EOF.
+    let used = limit + 1 - tape.limit();
+    assert!((1..8 * 1024).contains(&(limit - used)));
+    let mut exact = io::repeat(0xff).take(used);
+    assert_eq!(
+        statement
+            .prove_with_reader("$values 7 24 625 49 576 625", &mut exact)
+            .unwrap_err(),
+        "proof entropy limit exhausted"
+    );
+    assert_eq!(exact.limit(), 0);
     Ok(())
 }

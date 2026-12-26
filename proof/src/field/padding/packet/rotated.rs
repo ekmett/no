@@ -1,7 +1,6 @@
 //! On the spare roots the trace includes ZR. Open R only through a
 //! separate rotated column U(x)=R(lambda*x) committed before u.
 use super::{horner, Element as F, Field, Hasher, Opening, Shape, Table, ZERO};
-use std::io::Read;
 
 pub(super) fn rotation(f: &Field, size: usize, shift: F) -> Result<F, String> {
     let h = f.pow(shift, size as u128);
@@ -63,7 +62,7 @@ impl Reserve {
         shift: F,
         trace: &mut Table,
         aux: &mut [Vec<F>],
-        rng: &mut impl Read,
+        mut draw: impl FnMut() -> Result<F, String>,
     ) -> Result<Self, String> {
         let n = s.size() / 4;
         let lambda = rotation(f, s.size(), shift)?;
@@ -71,7 +70,7 @@ impl Reserve {
         let mut polynomials: [Vec<F>; 3] = std::array::from_fn(|_| Vec::with_capacity(n));
         for ((col, r), rotated) in trace[..3].iter_mut().zip(&mut polynomials).zip(aux) {
             for _ in 0..s.reserved {
-                r.push(f.random(rng)?);
+                r.push(draw()?);
             }
             let mut evals = r.clone();
             evals.resize(n, ZERO);
