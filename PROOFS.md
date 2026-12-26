@@ -21,6 +21,7 @@
 | [`no-lean`](formal/README.md#executable-integer-checker) | Full integer record | Every decoded assignment respects the plan constants, width and all six arithmetic gate kinds. |
 | `no-replay` | Full integer record | All natural gates agree with the supplied assignment, and ring operations agree under a late test prime. |
 | [`no-replay --audit-delta`](#checking-changes-across-products) | Two or more full revisions | Pulling the change back through shared sums and products gives the same fingerprint difference as evaluating both assignments. |
+| `no-replay --verify-exact` | Root, plan, full or compact opening and nonce | The disclosed assignment matches the pinned commitment and satisfies every integer gate. |
 | `no-replay --verify-fri` | Root, FRI statement and proof | Transcript only. Authenticated samples agree with the quotient composition, folds and terminal value. The plan and integer opening are unchecked. |
 | `no-replay --verify-link` | Full or compact opening and canonical wire column | The externally pinned root matches this plan, nonce and assignment. Every field cell is its prescribed reduction and all integer gates hold. |
 | `no-replay --verify-projection` | Plan, full or compact opening, nonce, root, FRI statement and proof | The opening matches the pinned root. The five outside evaluations match the projected rows and the sampled FRI checks pass. Side comparisons and omitted definitions are exact. Compact decoding checks every integer gate. |
@@ -742,6 +743,7 @@ target/release/no --air 256 examples/pythagoras.no > "$d/plan"
 target/release/no --air-witness 256 examples/pythagoras.no > "$d/record"
 "$replay" --bounds "$d/plan" 1
 root=$("$replay" --commit "$d/plan" "$d/record" "$d/nonce")
+"$replay" --verify-exact "$root" "$d/plan" "$d/record" "$d/nonce"
 "$replay" --trace "$d/plan" "$d/record" "$d/nonce" > "$d/column"
 "$replay" --verify-link "$root" "$d/plan" "$d/record" "$d/nonce" "$d/column"
 ```
@@ -758,6 +760,13 @@ passes its checks does the command create the nonce file exclusively.
 for a fixed plan. The deterministic
 multi-revision diagnostic uses a separate domain. Repeating a commitment
 with a fresh nonce spends another trial.
+
+`--verify-exact` checks one public assignment against the independently
+pinned root and the supplied arithmetic plan. It accepts `$values` or
+`$boundary` and checks every gate over the original integers. Both forms
+disclose the full assignment. No field selection, trace or FRI proof is
+needed. Checking the source LF judgment requires a separate source link.
+The library entry point is `plan.opening(input)?.verify_exact(root, &nonce)?`.
 
 `--trace` derives the prime and emits `NO-TRACE-1`, the root, modulus and
 wire count, followed by one 64-digit lowercase hexadecimal residue per
@@ -1148,7 +1157,7 @@ claimed security level or privacy guarantee.
 
 `plan.opening(input)?` parses all supplied words and checks their widths.
 It returns an [unvalidated opening](proof/src/opening/fresh.rs). Consume
-it with `commitment`, `record_and_commitment`, `prove` or
+it with `commitment`, `record_and_commitment`, `verify_exact`, `prove` or
 `verify_projection`. For compact input, commitment and tape proving
 check each gate and hash the declaration sequence in one walk. The
 prover checks the root before choosing the field. The full and Horner

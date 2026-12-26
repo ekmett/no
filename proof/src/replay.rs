@@ -1,4 +1,4 @@
-//! Public, full-data replay at a characteristic selected after the record.
+//! Public integer replay and late-field proof experiments.
 use no_proof::{verify_fri, Layout, Plan, Producer, VerificationOrder, MAX_PROOF_BYTES};
 use std::{
     fs::{self, File, OpenOptions},
@@ -11,6 +11,7 @@ no-replay --bounds PLAN [ROOT_BUDGET]
 no-replay --magnitudes PLAN
 no-replay --boundary PLAN RECORD
 no-replay --commit PLAN RECORD NEW_NONCE
+no-replay --verify-exact ROOT PLAN RECORD NONCE
 no-replay --trace PLAN RECORD NONCE
 no-replay --verify-link ROOT PLAN RECORD NONCE TRACE
 no-replay --prove-fri [--stats] [--expanded] ROOT PLAN RECORD NONCE NEW_PROOF
@@ -21,6 +22,8 @@ no-replay --verify-projection ROOT PLAN RECORD NONCE STATEMENT PROOF
 Fresh products are reconstructed. Products of two witnesses keep their rows.
 Commit, trace, proof and linked verification accept full or compact openings.
 Both reveal the whole record.
+--verify-exact checks the independently pinned ROOT and every integer gate.
+It needs no field, trace or FRI proof. The source LF judgment is unchecked.
 The default layout commits residual rows. --expanded commits all ring gates.
 Pin ROOT and STATEMENT independently for both FRI checks.
 --verify-fri checks the FRI transcript only (sampled composition, folds and
@@ -129,6 +132,13 @@ fn run(args: &[String]) -> Result<(), String> {
         )?,
         [op, path, record] if op == "--boundary" => plan(path)?.boundary(&read(record)?)?,
         [op, path, record, secret] if op == "--commit" => commit(path, record, secret)?,
+        [op, root, path, record, secret] if op == "--verify-exact" => {
+            let root = pin(root)?;
+            plan(path)?
+                .opening(&read(record)?)?
+                .verify_exact(root, &nonce(secret)?)?;
+            "verified pinned integer opening, all integer gates checked exactly".into()
+        }
         [op, path, record, secret] if op == "--trace" => plan(path)?
             .record(&read(record)?)?
             .trace(&nonce(secret)?, None)?,

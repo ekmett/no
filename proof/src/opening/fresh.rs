@@ -88,6 +88,18 @@ impl<'a> Opening<'a> {
         Ok((record, *hash.finalize().as_bytes()))
     }
 
+    /// Verify one disclosed assignment against an independently pinned
+    /// integer commitment. Check every gate without selecting a field.
+    pub fn verify_exact(self, pin: [u8; 32], nonce: &[u8; 32]) -> Result<(), String> {
+        let (record, actual) = self.record_and_commitment(nonce)?;
+        if actual != pin {
+            return Err("integer commitment mismatch".into());
+        }
+        // Compact decoding already checked every gate while hashing.
+        // Record::check visits only full assignments.
+        record.check(|_| true)
+    }
+
     /// Collect nonlinear cuts as checked words enter the hash.
     pub fn prove(
         self,

@@ -50,6 +50,7 @@ fi
 "$NO_REPLAY" --bounds "$out/triangle.air"
 root=$("$NO_REPLAY" --commit "$out/triangle.air" "$out/first.values" "$out/nonce")
 printf '%s\n' "$root" > "$out/root"
+"$NO_REPLAY" --verify-exact "$root" "$out/triangle.air" "$out/first.values" "$out/nonce"
 "$NO_REPLAY" --trace "$out/triangle.air" "$out/first.values" "$out/nonce" > "$out/column"
 "$NO_REPLAY" --verify-link "$root" "$out/triangle.air" "$out/first.values" "$out/nonce" "$out/column" > "$out/opening.log"
 cut -d' ' -f1-5 "$out/opening.log"

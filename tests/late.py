@@ -139,6 +139,22 @@ with tempfile.TemporaryDirectory() as tmp:
     root=command("--commit",plan,records,nonce).strip()
     assert len(root)==64 and nonce.stat().st_size==32 and nonce.stat().st_mode & 0o077 == 0
     command("--commit",plan,records,nonce,error="cannot create fresh")
+
+    # Public integer verification needs only the pinned opening. Neither
+    # a field column nor a proof exists yet.
+    boundary=Path(tmp)/"exact-boundary"
+    boundary.write_text(command("--boundary",plan,records))
+    for record in [records,boundary]:
+        report=command("--verify-exact",root,plan,record,nonce)
+        assert report=="verified pinned integer opening, all integer gates checked exactly\n"
+        command("--verify-exact","0"*64,plan,record,nonce,error="commitment mismatch")
+    command("--verify-exact","A"*64,plan,records,nonce,error="noncanonical integer commitment")
+    boundary.write_text("$boundary 07 24\n")
+    command("--verify-exact",root,plan,boundary,nonce,error="noncanonical boundary value")
+    short_nonce=Path(tmp)/"short-nonce"
+    short_nonce.write_bytes(nonce.read_bytes()[:-1])
+    command("--verify-exact",root,plan,records,short_nonce,error="expected 32 nonce bytes")
+
     def export(secret):
         data=command("--trace",plan,records,secret)
         trace.write_text(data)
@@ -161,6 +177,7 @@ with tempfile.TemporaryDirectory() as tmp:
         alternate=Path(tmp)/"alternate-plan"
         alternate.write_text(plan.read_text().replace("lt 0 1","le 0 1"))
         run(alternate,records)
+        command("--verify-exact",root,alternate,records,nonce,error="commitment mismatch")
         command("--verify-projection",root,alternate,records,nonce,public,fri,
                 error="integer commitment mismatch")
         # Four live rows fit exactly the same padded domain as three.
@@ -229,12 +246,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert root!=root2
     assert export(nonce2)!=data
     verify("mismatched wire column")
+    command("--verify-exact",root,plan,records,nonce2,error="commitment mismatch")
     command("--verify-link",root,plan,records,nonce2,trace,error="commitment mismatch")
     command("--verify-link",root2,plan,records,nonce2,trace)
     records.write_bytes(other)
     export(nonce)
     verify("commitment mismatch")
     records.write_bytes(first+other)
+    command("--verify-exact",root,plan,records,nonce,error="exactly one revision")
     command("--trace",plan,records,nonce,error="exactly one revision")
     records.write_bytes(first)
     trace.write_text(data)
@@ -247,6 +266,7 @@ with tempfile.TemporaryDirectory() as tmp:
         records.write_text("$values 4 4 17\n")
         fresh=Path(tmp)/op[:2]
         bad=command("--commit",plan,records,fresh).strip()
+        command("--verify-exact",bad,plan,records,fresh,error="incorrect "+op.split()[0])
         export(fresh)
         command("--verify-link",bad,plan,records,fresh,trace,error="incorrect")
     # The combined verifier checks comparisons separately from ring rows.

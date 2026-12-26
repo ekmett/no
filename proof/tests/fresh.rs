@@ -100,6 +100,23 @@ fn checked_rows_cannot_hide_late_failures() -> Result<(), String> {
 }
 
 #[test]
+fn exact_verification_needs_no_ring_rows() -> Result<(), String> {
+    let plan = Plan::parse("NO-NAT-1 16\nv\nv\nlt 0 1\n")?;
+    let nonce = [7; 32];
+    let root = plan.record("$values 1 2")?.root(&nonce);
+    for input in ["$values 1 2", "$boundary 1 2"] {
+        plan.opening(input)?.verify_exact(root, &nonce)?;
+        assert_eq!(
+            plan.opening(input)?
+                .verify_exact(root, &[8; 32])
+                .unwrap_err(),
+            "integer commitment mismatch"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn proposed_values_still_require_validation() -> Result<(), String> {
     let plan = Plan::parse("NO-NAT-1 16\nv\nv\nv\nlt 0 2\nmul 0 1 2\n")?;
     let nonce = [13; 32];
@@ -127,6 +144,12 @@ fn proposed_values_still_require_validation() -> Result<(), String> {
         .is_err());
     assert!(plan.opening(bad)?.record_and_commitment(&nonce).is_err());
     for text in [bad, "$values 2 3 7"] {
+        assert_eq!(
+            plan.opening(text)?
+                .verify_exact(invalid_pin, &nonce)
+                .unwrap_err(),
+            "incorrect mul at [0, 1, 2]"
+        );
         for producer in [Producer::Tape { stats: false }, Producer::Horner] {
             assert!(plan
                 .opening(text)?
