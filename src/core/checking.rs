@@ -12,7 +12,7 @@ struct Spine {
     term: Id,
     arg: Id,
     outer: Option<(Id, Id)>,
-    later: Vec<(Id, Id)>,
+    base: usize,
 }
 
 struct Applied {
@@ -116,14 +116,23 @@ impl Kernel {
     // Inspect one prefix only after its operand succeeds. In particular
     // dictionary annotations precede substitution and apply at the
     // original prefix address, even when the head is a local variable.
-    fn advance(&mut self, app: Applied, ann: &mut Annotations) -> Result<Step, String> {
+    fn advance(
+        &mut self,
+        app: Applied,
+        ann: &mut Annotations,
+        prefixes: &mut Vec<(Id, Id)>,
+    ) -> Result<Step, String> {
         let Applied {
             mut spine,
             domain,
             codomain,
             binder,
         } = app;
-        let pending = spine.later.pop().or_else(|| spine.outer.take());
+        let pending = if prefixes.len() == spine.base {
+            spine.outer.take()
+        } else {
+            prefixes.pop()
+        };
         if let Annotations::Recheck(nf) = ann {
             if binder == Binder::Implicit && self.class_application(domain).is_some() {
                 nf.dictionaries
@@ -168,6 +177,9 @@ impl Kernel {
         mut env: Residual,
         ann: &mut Annotations,
     ) -> Result<(Id, Residual), String> {
+        // The active spine owns the suffix beginning at its saved base.
+        // Finish each nested prefix before returning to the parent.
+        let mut prefixes = Vec::new();
         let mut stack = Vec::new();
         loop {
             step = match step {
@@ -191,7 +203,7 @@ impl Kernel {
                             term: t,
                             arg: x,
                             outer: None,
-                            later: Vec::new(),
+                            base: prefixes.len(),
                         };
                         while let App(head, arg) = self.node(f) {
                             if ann.lookup(f).is_some() {
@@ -201,7 +213,7 @@ impl Kernel {
                             if spine.outer.is_none() {
                                 spine.outer = Some((f, spine.arg));
                             } else {
-                                spine.later.push((f, spine.arg));
+                                prefixes.push((f, spine.arg));
                             }
                             f = head;
                             spine.arg = arg;
@@ -245,7 +257,7 @@ impl Kernel {
                         match self.begin_argument(x, domain, q, env, ann)? {
                             Argument::Cached(rest) => {
                                 env = rest;
-                                self.advance(app, ann)?
+                                self.advance(app, ann, &mut prefixes)?
                             }
                             Argument::Check(input, ret) => {
                                 env = input;
@@ -255,7 +267,7 @@ impl Kernel {
                         }
                     } else {
                         env = self.argument(x, domain, q, env, ann)?;
-                        self.advance(app, ann)?
+                        self.advance(app, ann, &mut prefixes)?
                     }
                 }
                 Step::Check(t, a, ret) => {
@@ -329,7 +341,7 @@ impl Kernel {
                         Step::Done(outer)
                     }
                     Some(Resume::Function(spine)) => Step::Apply(spine, ty),
-                    Some(Resume::Operand(app)) => self.advance(app, ann)?,
+                    Some(Resume::Operand(app)) => self.advance(app, ann, &mut prefixes)?,
                     Some(Resume::Project(left)) => {
                         let wh = self.whnf(ty)?;
                         let With(x, y) = self.node(wh) else {
