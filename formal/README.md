@@ -7192,6 +7192,23 @@ and the two selector sums give the same outside values as interpolation
 of the ordered, zero-padded rows. This holds even for a false retained
 equation. Authentication and checking those equations remain separate.
 
+[RetainedSound.lean](RetainedSound.lean) fixes one byte string of the
+public length for a comparison-compiled plan. Reconstruction supplies
+the slot bounds and omitted equations. The retained rows enforce the
+remaining arithmetic, including equations for the comparison slacks.
+For each qualifying characteristic, a single oracle must meet
+`SampledTrace.Heavy` at enough distinct outside points with the three
+linear answers on those bytes. If the recovered source assignment fails
+or its scratch is wrong, the number of distinct certified characteristics
+meeting this condition is at most `FirstFailure.cap .expanded` on the
+compiled plan. This charges all compiled gates because the policy may
+retain affine definitions.
+For the 256-bit triangle the payload has ten bytes. The conservative
+512-bit projection bound gives a cap of two characteristics. It measures
+the size of a possible integer residual. Authentication, subproof and FRI
+errors, and retries require separate accounting. One observed transcript
+does not establish the frequency premise.
+
 [WireSplit.lean](WireSplit.lean) specializes the reverse tape at
 known integers indexed by their original declaration numbers.
 A slot can be known through disclosure or a public computation whose

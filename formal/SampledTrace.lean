@@ -44,12 +44,14 @@ def Frequent (F : Type) [Lean.Grind.Field F] (gs : List Gate) (v : Values) (q : 
     (∀ u ∈ us, u^n ≠ 1 ∧ ∀ x ∈ Combined.domain pairs, x ≠ u) ∧
     ∀ u ∈ us, Heavy n pairs t u (expected n rs prescribed u)
 
-theorem frequent_pass {gs : List Gate} {v : Values} {q : Nat}
-    (h : Frequent F gs v q) : ∃ f, Pass gs v f q := by
-  obtain ⟨e,f,tail,n,rs,pairs,us,w,t,odd,link,checks,order,off,
-    roots,arity,dom,sep,many,away,heavy⟩ := h
-  refine ⟨f,(trace_iff e link tail off).mpr ⟨checks,?_⟩⟩
-  rw [← order]
+-- This part needs only the prescribed rows and observed opening values.
+-- The origin of the trace and any integer side checks are separate.
+theorem valid_of_heavy {n : Nat} {rs pairs us : List F} {w t : F → Row F}
+    (odd : (2:F) ≠ 0) (roots : Roots n rs) (arity : pairs.length = 2*n)
+    (dom : Domain n (Combined.domain pairs)) (sep : us.Nodup) (many : n ≤ us.length)
+    (away : ∀ u ∈ us, u^n ≠ 1 ∧ ∀ x ∈ Combined.domain pairs, x ≠ u)
+    (heavy : ∀ u ∈ us, Heavy n pairs t u (expected n rs w u)) :
+    Valid (rs.map w) := by
   intro r hr
   obtain ⟨x,hx,rfl⟩ := List.mem_map.mp hr
   apply Classical.byContradiction
@@ -57,6 +59,14 @@ theorem frequent_pass {gs : List Gate} {v : Values} {q : Nat}
   have few := outside_count (t:=t) (v:=w) dom roots ⟨x,hx,wrong⟩ sep away
     (fun u hu => heavy_joint arity odd (heavy u hu))
   exact Nat.not_lt_of_ge many few
+
+theorem frequent_pass {gs : List Gate} {v : Values} {q : Nat}
+    (h : Frequent F gs v q) : ∃ f, Pass gs v f q := by
+  obtain ⟨e,f,tail,n,rs,pairs,us,w,t,odd,link,checks,order,off,
+    roots,arity,dom,sep,many,away,heavy⟩ := h
+  refine ⟨f,(trace_iff e link tail off).mpr ⟨checks,?_⟩⟩
+  rw [← order]
+  exact valid_of_heavy odd roots arity dom sep many away heavy
 
 def FrequentAt (gs : List Gate) (v : Values) (q : Nat) :=
   ∃ (K : Type) (field : Lean.Grind.Field K), @Frequent K field gs v q
@@ -101,6 +111,7 @@ theorem triangle {a b h x y s : Nat} {xs qs}
       _ _ _ _ _ _).mp sat).1)
   exact invalid (Triangle.resolved 256) bad prepared sep large passes
 
+#print axioms valid_of_heavy
 #print axioms frequent_pass
 #print axioms rejected
 #print axioms invalid

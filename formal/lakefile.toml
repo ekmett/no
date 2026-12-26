@@ -417,6 +417,7 @@ roots = [
   "CorrectionRepair",
   "WireOpening",
   "RetainedOpening",
+  "RetainedSound",
   "PriorFixation",
   "WireStream",
   "WireReads",
