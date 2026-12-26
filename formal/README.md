@@ -6393,6 +6393,13 @@ the read and answer conditions for each original entry. The deterministic
 history alone cannot establish the conditional sampling laws required
 for a `NativeJoint.Execution` across tapes.
 
+[NativeReplay.lean](NativeReplay.lean) runs the instrumented file
+program using only replies in a joint journal. Missing calls or an
+absent FRI group return `none`. Completed checks return `some false` or
+`some true` in agreement with the ordinary verifier. `sound` and
+`relation` derive file and source bounds for those completed checks
+without separate per-file read assumptions. See the [execution scope](../SOUNDNESS.md#completed-native-file-checks).
+
 [NativeRelation.lean](NativeRelation.lean) links the public opening to
 one transparent natural-number family and one query accepted by
 [SourceText](SourceText.lean). It checks the public wire annotations
@@ -7503,6 +7510,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.NativeCalls.select_eq, derive_eq, groups and declarations](NativeCalls.lean) | Replay exact selector and FRI requests, retaining failed reads and repeated XOF prefixes. | [Native transcript](NativeFri.lean) |
 | [No.NativeFile.erase and coverage](NativeFile.lean) | Instrumentation preserves the local verifier result and recovers the candidate, challenge and Merkle read premises for accepted files. | [Batch call interpreter](NativeBatchCalls.lean) |
 | [No.NativeRelation.accepted, compact, rejected and sound](NativeRelation.lean) | Recover the displayed grounded scalar claim. A false answer implies a false full record in the native experiment. | [Source semantics](Source.lean) and [LF evidence](Certification.lean) |
+| [No.NativeReplay.verify_iff, coverage, sound and relation](NativeReplay.lean) | Replay recovers the original verdict and establishes read coverage on completed accepting checks. | [Replay theorem](../SOUNDNESS.md#completed-native-file-checks) |
 | [No.Coset.distinct, extension and clean](Coset.lean) | A certified half-power and noncolliding shift provide distinct extension points and the required opposite-pair order at every fold. The nonexceptional challenges remain a premise. | [Domain construction](../proof/src/field/deep.rs) |
 | [No.Coset.indexed_iff](Coset.lean) | Reducing the original query index modulo each current half length implements the repeated-squaring path, including changes of sign. | [Physical pair indices](../proof/src/field/fri.rs) |
 | [No.Montgomery.four_limbs, multiply and block_step](Montgomery.lean) | Low-limb cancellation, canonical reduction, encoded products and raw-block projection, including unreduced blocks below 2²⁵⁶. | [Field operations](../proof/src/field.rs) |

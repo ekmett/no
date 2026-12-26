@@ -766,6 +766,31 @@ The theorem does not construct a normalized execution for every
 concrete adversary, justify the ideal laws for BLAKE3 or SHAKE256,
 or prove correspondence with Rust.
 
+### Completed native file checks
+
+[No.NativeReplay.sound](formal/NativeReplay.lean) gives the same bound
+for files actually checked using the [joint journal](#one-chronological-oracle-history).
+It needs no separate assumptions about which calls those files made.
+The [instrumented program](formal/NativeFile.lean) asks for each
+reply as needed and stops at the verifier's early exits. Its ordinary
+interpreter preserves the original Boolean verdict on all files under
+the 32-byte digest interface.
+
+The journal interpreter has no hash function. It reuses recorded
+candidate and digest replies and looks up longer XOF observations
+at the requested input and length. It also checks that each admitted
+FRI frame has its group reservation. A missing reply or reservation
+returns `none`. A completed rejection returns `some false`, and an
+accepted check returns `some true`. No declaration is added by replay.
+
+`completed` retains checks at the public fuel limit that return either
+verdict. Accepted checks supply the integer, counter, FRI and Merkle
+read facts needed above. The [source corollary](formal/NativeReplay.lean)
+uses `NativeRelation.transfer` to bound false grounded answers on that
+same set of checks. A file lacking a completed replay is outside these
+two events. Both theorems still require the normalized execution and
+its conditional oracle laws.
+
 ### Consequences for arithmetic evidence
 
 [No.ResidualRun.compiled](formal/ResidualRun.lean) covers a decoded,

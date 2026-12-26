@@ -238,9 +238,18 @@ theorem Served.grouped (served : Served j es) (sync : Consistent hash j)
     grind
   exact congrArg NativeAddress.Address.bytes ident
 
+def Authorized (j : Journal) (es : List Entry) :=
+  ∀ n, NativeOwnership.Size n → GroupedAt (NativeJoint.groups j) es n
+
+theorem Authorized.sub {small : List Entry} (guarded : Authorized j es) (sub : small ⊆ es) :
+    Authorized j small := by
+  rintro n size sc c ps z len width valid ⟨e,mem,eq⟩
+  exact guarded n size sc c ps z len width valid ⟨e,sub mem,eq⟩
+
 theorem Served.logs {j : Journal} (sync : Consistent hash j)
-    (complete : NativeOwnership.Complete j) (valid : NativeMerkle.Proper hash)
+    (valid : NativeMerkle.Proper hash)
     (read : readChecked hash file.fuel s.passed file.pin file.statement file.proof = some t)
+    (guarded : Authorized j (NativeCalls.derive hash file.fuel s.passed file.pin file.statement file.proof).1)
     (rest : Served j ((NativeCalls.derive hash file.fuel s.passed file.pin file.statement file.proof).1 ++
       ((authenticate s.passed file.pin t file.proof).run hash).1)) :
     NativeMerkle.Logged (passed:=s.passed) valid (tree j) t file.pin file.proof ∧
@@ -249,8 +258,7 @@ theorem Served.logs {j : Journal} (sync : Consistent hash j)
     NativeExposure.Issued (NativeJoint.groups j) (NativeAddress.paths file.pin t).bytes := by
   obtain ⟨derived,verified⟩ := checked_iff.mp read
   obtain ⟨_,header,_⟩ := sources derived
-  have issued := Served.grouped (fun _ mem => rest _ (List.mem_append_left _ mem))
-    sync complete (NativeOwnership.parsed_size header)
+  have issued := guarded _ (NativeOwnership.parsed_size header)
   obtain ⟨e,mem,_,decl,roots⟩ := NativeCalls.declarations_at read sync.order issued
   obtain ⟨_,later,eq⟩ := sync.order.roots e mem
   have earlier : Roots (tree j) t := by
@@ -269,9 +277,10 @@ private theorem bytes_eq {u : WireOpening.Bounded p}
 
 -- Accepted files supply both projections. In particular no Merkle
 -- logging condition or semantic cache hit is an input to the proof.
-theorem coverage (parsed : TextRecord.decodePlan source = some p)
+theorem coverageAt (parsed : TextRecord.decodePlan source = some p)
     (valid : NativeMerkle.Proper hash)
-    (sync : Consistent hash j) (complete : NativeOwnership.Complete j)
+    (sync : Consistent hash j)
+    (guarded : Authorized j (collect hash source m file).1)
     (served : Served j (collect hash source m file).1)
     (accepted : (collect hash source m file).2 = true) :
     NativePrior.Reads source p file hash (raw j) ∧
@@ -282,7 +291,7 @@ theorem coverage (parsed : TextRecord.decodePlan source = some p)
   obtain rfl := Option.some.inj (declared.symm.trans parsed)
   have nonempty := ((PreparedProjection.prepare_iff declared r.hashSize
     (by rw [← nonce]; exact r.nonceSize)).mp ready).1
-  rw [trace declared opened d nonce width widths nonempty pin selected read] at served
+  rw [trace declared opened d nonce width widths nonempty pin selected read] at served guarded
   unfold Served at served
   rw [List.forall_mem_cons,List.forall_mem_cons,List.forall_mem_append] at served
   obtain ⟨_,sealRead,selCalls,rest⟩ := served
@@ -298,7 +307,18 @@ theorem coverage (parsed : TextRecord.decodePlan source = some p)
     intro other transcript' same hit
     obtain rfl := Option.some.inj (selected.symm.trans same)
     obtain rfl := Option.some.inj (read.symm.trans hit)
-    exact Served.logs sync complete valid read rest
+    apply Served.logs sync valid read _ rest
+    exact guarded.sub (fun _ h => List.mem_cons_of_mem _ (List.mem_cons_of_mem _
+      (List.mem_append_right _ (List.mem_append_left _ h))))
+
+theorem coverage (parsed : TextRecord.decodePlan source = some p)
+    (valid : NativeMerkle.Proper hash)
+    (sync : Consistent hash j) (complete : NativeOwnership.Complete j)
+    (served : Served j (collect hash source m file).1)
+    (accepted : (collect hash source m file).2 = true) :
+    NativePrior.Reads source p file hash (raw j) ∧
+    NativeExposure.Reads valid file.fuel (tree j) (NativeJoint.groups j) file :=
+  coverageAt parsed valid sync (fun _ => served.grouped sync complete) served accepted
 
 #print axioms erase
 #print axioms Served.logs
