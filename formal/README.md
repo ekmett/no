@@ -1138,6 +1138,47 @@ Run from the repository root with
 cargo test --locked --release --features bench -p no --lib lf_parse::modules::tests::checked_revision_cases -- --exact --ignored
 ```
 
+### LF proofs relative to declarations
+
+The [indexed example](../LF.md#checking-a-proof-relative-to-declarations)
+checks an ordinary graph and two addressed choices with
+`no-lean --verify-relative SOURCE DAG`. For an accepted pair,
+the [certificate](LFRelativeSound.lean) gives a derivation for the
+decoded term at the source goal under the declared signature.
+`Certificate.typed` gives `Subject.Replay.Has`, with the same usage
+flow `u` that satisfies `Usage.run u [] = some []`. Opaque globals
+remain assumptions. This judgment concerns the supplied graph and
+Lean's reading of the source. It makes no claim about search order
+or general agreement with Rust elaboration.
+
+The [source reader](LFRelativeSource.lean) accepts one explicit
+signature followed by a single `%synth` at an object type. Declare
+sorts, indexed families and objects in order. Even an unused
+declaration must have a well-formed type in the preceding context.
+Write binders explicitly, including grades on implicit groups. Use
+braces for hidden arguments in source types. Bind type and family
+parameters at grade zero. The reader excludes inferred binders,
+aliases, additive pairs and arithmetic expressions in the source.
+
+The [graph reader](LFRelativeGraph.lean) checks postorder, the final
+`bind` name and type, and the declared type of every referenced global.
+Grades and the distinction between `pi`, `implicit` and `arrow` must
+match, including inside domains. The term may contain lambdas but
+cannot introduce its own product types. Of the [built-ins](LFRelativeBuiltins.lean)
+`nat`, `int`, `of_nat` and `void`, only `void` unfolds. A reference to it
+requires its exact definition with an erased result parameter.
+
+Each input must be UTF-8 and at most 256 KiB. A `.lno` source uses
+literate extraction. The graph uses raw `NO-LF-1` with a final newline.
+Use at most 4,096 declarations and 32,768 expanded nodes across the
+signature and goal. The graph admits up to 16,384 rows between the
+header and `bind`. Each expanded graph subtree and each
+[substitution result](LFRelativeSubst.lean) must fit 32,768 nodes.
+Depth is limited to 256. Declaration formation, the goal and the
+term share [32,768 × 256 work units](LFRelativeBounds.lean) for
+traversals, comparisons and copying. This budget is independent of
+Rust's `--steps`. Exceeding it leaves the judgment open.
+
 ### LF events against a source signature
 
 To check the [seven-field events](../BACKEND.md#fixed-width-events) against

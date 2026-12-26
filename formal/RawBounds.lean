@@ -29,7 +29,7 @@ open Eliminators (apps instantiate lift)
 -- A local under the handler body still occupies one variable node.
 open Index.Dimensions (Dim next join)
 
-private def extent (weights : List Dim) (d : Nat) : Raw → Dim
+def extent (weights : List Dim) (d : Nat) : Raw → Dim
   | .var i => if i < d then (1,1) else weights[i-d]?.getD (1,1)
   | .pi _ a b => join (extent weights d a) (extent weights (d+1) b)
   | .lam b => next (extent weights (d+1) b)
@@ -52,7 +52,7 @@ private theorem lift_size (x : Raw) (n d k) : extent [] k (lift n d x) = dimensi
   | var i => by_cases low : i < d <;> simp [lift,low,extent]
   | _ => simp_all [extent,lift,show ∀ i, i+k+1=i+1+k by omega]
 
-private theorem size_exact (env : List Raw) (b : Raw) (d k) :
+theorem size_exact (env : List Raw) (b : Raw) (d k) :
     extent [] k (instantiate env d b) = extent (env.map dimensions) d b := by
   induction b generalizing d k with
   | var i =>

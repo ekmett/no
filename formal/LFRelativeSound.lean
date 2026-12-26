@@ -1,0 +1,247 @@
+import CallerSpine
+import LFRelative
+import LFRelativeBuiltins
+
+/- Decompose every application. Variables retain their lexical slots
+   and the original LF grade on their use. -/
+namespace No.LFRelative
+set_option autoImplicit false
+open Explicit (Raw)
+open Eliminators
+open Usage (Flow)
+open EventText.Subject.Replay (Has instantiate_prepend)
+
+set_option autoImplicit true in
+inductive Derives : Signature → Raw → Raw → Flow → Prop where
+  | global : σ.globals i = some a → Derives σ (.atom i) a .skip
+  | localVar : σ.locals[i]? = some (q,a) →
+      Derives σ (.var i) (lift (i+1) 0 a) (Quantitative.lookup (σ.locals.map Prod.fst) i)
+  | nat : Derives σ .nat .universe .skip
+  | numeral : Derives σ (.num n) .nat .skip
+  | add : Derives σ .add (.pi .one .nat (.pi .one .nat .nat)) .skip
+  | mul : Derives σ .mul (.pi .one .nat (.pi .one .nat .nat)) .skip
+  | app : Derives σ f (.pi q a b) u → Derives σ x a v →
+      Derives σ (.app f x) (instantiate [x] 0 b) (.seq u (Quantitative.arg q v))
+  | lam : Derives {σ with locals := (q,a)::σ.locals} t b u →
+      Derives σ (.lam t) (.pi q a b) (Quantitative.scope q u)
+  | convert : Derives σ t a u → EventText.Join σ.env a b → Derives σ t b u
+
+variable {σ : Signature} {a t : Raw} {u : Flow}
+
+theorem Derives.has (typed : Derives σ t a u) : Has σ t a u := by
+  induction typed with
+  | app _ _ f x => exact .app f x
+  | lam _ b => exact .lam b
+  | convert _ eq h => exact .convert h eq
+  | _ =>
+    apply Has.spine
+    simp [Signature.check,Signature.infer,Signature.fit,Signature.agrees,Spine.ty,
+      ← serial_parallel [],serial, *]
+
+private def Inferred (e : Raw) :=
+  ∀ (s : Signature) (p : Spine), s.infer e = some p → Derives s e p.ty p.flow
+
+private def Checked (e : Raw) :=
+  ∀ (s : Signature) (b v), s.check b e = some v → Derives s e b v
+
+private theorem neutral {e : Raw} (ok : Inferred e) (plain : ∀ b, e ≠ .lam b) :
+    Checked e := by
+  intro s b v yes
+  rw [Signature.check.eq_2 _ _ _ plain] at yes
+  obtain ⟨p,read,accept⟩ := Option.bind_eq_some_iff.mp yes
+  unfold Signature.fit at accept
+  split at accept
+  · rename_i same
+    cases accept
+    exact .convert (ok _ _ read) (Signature.common same)
+  · contradiction
+
+private theorem app {f x : Raw} (fn : Inferred f) (arg : Checked x) :
+    Inferred (.app f x) := by
+  intro s p hit
+  rw [Signature.infer] at hit
+  obtain ⟨⟨ty,xs,v⟩,found,more⟩ := Option.bind_eq_some_iff.mp hit
+  have known := fn _ _ found
+  unfold Signature.push at more
+  dsimp only at more
+  split at more <;> try contradiction
+  next q a b =>
+    obtain ⟨w,checked,last⟩ := Option.bind_eq_some_iff.mp more
+    cases last
+    simp only [Spine.ty,instantiate] at known
+    have combined := Derives.app known (arg _ _ _ checked)
+    rw [instantiate_prepend] at combined
+    exact combined
+
+private theorem base {e : Raw} (plain : ∀ b, e ≠ .lam b) (ok : Inferred e) : Inferred e ∧ Checked e :=
+  ⟨ok,neutral ok plain⟩
+
+private theorem decompose (e : Raw) : Inferred e ∧ Checked e := by
+  induction e with
+  | lam t ht =>
+    refine ⟨by intro s p hit; simp [Signature.infer] at hit,?_⟩
+    intro s b v hit
+    obtain ⟨q,dom,cod,w,same,body,rfl⟩ := Signature.lambda hit
+    exact .convert (.lam (ht.2 _ _ _ body)) ⟨_,.refl,same ▸ aliases_forward _ _ _⟩
+  | app f x hf hx =>
+    have yes := app hf.1 hx.2
+    exact ⟨yes,neutral yes (by simp)⟩
+  | atom i =>
+    apply base (by simp)
+    intro s p hit
+    simp [Signature.infer,Option.bind_eq_some_iff] at hit
+    obtain ⟨_,read,rfl⟩ := hit
+    simp only [Spine.ty,← serial_parallel [],serial]
+    exact .global read
+  | var i =>
+    apply base (by simp)
+    intro s p hit
+    simp [Signature.infer,Option.bind_eq_some_iff] at hit
+    obtain ⟨_,_,read,rfl⟩ := hit
+    simp only [Spine.ty,← serial_parallel [],serial]
+    exact .localVar read
+  | _ =>
+    apply base (by simp)
+    intro s p hit
+    simp [Signature.infer] at hit
+    all_goals cases hit; simp only [Spine.ty,← serial_parallel [],serial]; constructor
+
+theorem derive (ok : σ.check a t = some u) : Derives σ t a u := (decompose t).2 _ _ _ ok
+
+#print axioms derive
+#print axioms Derives.has
+
+open EventText.Subject (Graph)
+
+-- Formation is checked even when a declaration has no occurrence
+-- in the submitted graph. No user symbol is its own premise.
+structure ValidSource (s : Source) : Prop where
+  initial : ∀ i, Builtins (s.prefixAt i)
+  declarations : ∀ {i d}, s.decls[i]? = some d →
+    InScope i d.ty ∧ ∃ sort, (s.prefixAt i).formed d.ty = some sort
+  scope : InScope s.decls.length s.goal
+  target : s.signature.formed s.goal = some .object
+
+structure Certificate (src dag : String) (s : Source) (g : Graph) (u : Flow) : Prop where
+  parsed : Parsed src s
+  valid : ValidSource s
+  decoded : read s dag = some g
+  graph : Authenticated s dag g
+  scope : InScope s.decls.length g.term
+  checked : s.signature.check s.goal g.term = some u
+  derivation : Derives s.signature g.term s.goal u
+  usage : Usage.run u [] = some []
+
+variable {s : Source} {g : Graph} {src dag : String} {u : Flow}
+
+theorem Certificate.typed (c : Certificate src dag s g u) :
+    EventText.Subject.Replay.Has s.signature g.term g.goal u := by
+  rw [c.graph.goal]
+  exact c.derivation.has
+
+theorem Certificate.registered (c : Certificate src dag s g u) :
+    ∀ d ∈ g.declarations, (d.name,d.symbol) ∈ s.symbols ∧
+      Derives s.signature d.symbol.head d.symbol.ty .skip := by
+  intro d present
+  have member := c.graph.registered d present
+  exact ⟨member,derive (s.symbol_at member)⟩
+
+private theorem all_formed {rows ds start fuel remaining}
+    (hit : formation rows ds start fuel = some remaining) :
+    ∀ {j d}, ds[j]? = some d → InScope (start+j) d.ty ∧
+      ∃ sort, (arrayPrefix rows (start+j)).formed d.ty = some sort := by
+  induction ds generalizing start fuel with
+  | nil => simp
+  | cons x xs ih =>
+    rw [formation] at hit
+    obtain ⟨_,scope,hit⟩ := Option.bind_eq_some_iff.mp hit
+    obtain ⟨⟨k,f⟩,ok,rest⟩ := Option.bind_eq_some_iff.mp hit
+    rintro (_|j) d mem
+    · simp only [List.getElem?_cons_zero,Option.some.injEq] at mem
+      subst d
+      exact ⟨inScope_iff.mp (by simpa [guard] using scope),k,formed_eq ok⟩
+    · rw [List.getElem?_cons_succ] at mem
+      simpa only [show start+1+j=start+j.succ by omega] using ih rest mem
+
+private theorem formation_le {rows ds start fuel remaining}
+    (hit : formation rows ds start fuel = some remaining) : remaining ≤ fuel := by
+  induction ds generalizing start fuel with
+  | nil => cases hit; exact Nat.le_refl _
+  | cons x xs ih =>
+    rw [formation] at hit
+    obtain ⟨_,_,hit⟩ := Option.bind_eq_some_iff.mp hit
+    obtain ⟨⟨_,_⟩,ok,rest⟩ := Option.bind_eq_some_iff.mp hit
+    exact Nat.le_trans (ih rest) (Nat.le_of_lt (formed_less ok))
+
+theorem accepted {left} (ok : assess src dag = .ok left) :
+    left < allowance ∧ ∃ s g u, Certificate src dag s g u := by
+  unfold assess at ok
+  split at ok <;> try contradiction
+  rename_i s parsed
+  simp only [List.size_toArray] at ok
+  split at ok <;> try contradiction
+  rename_i fuel prefixOk
+  split at ok <;> try contradiction
+  rename_i scope
+  split at ok <;> try contradiction
+  rename_i c fuel' target
+  split at ok <;> try contradiction
+  rename_i sort
+  subst c
+  split at ok <;> try contradiction
+  rename_i g decoded
+  split at ok <;> try contradiction
+  rename_i termScope
+  split at ok <;> try contradiction
+  rename_i u rest checked
+  split at ok <;> try contradiction
+  rename_i usage
+  have pass : s.signature.check s.goal g.term = some u := by
+    simpa only [Source.signature,List.size_toArray,Source.array_eq] using check_eq checked
+  change Except.ok rest = (Except.ok left : Except Failure Nat) at ok
+  cases ok
+  refine ⟨Nat.lt_of_lt_of_le (Nat.lt_trans (check_less checked) (formed_less target))
+    (formation_le prefixOk),s,g,u,parse_iff.mp parsed,⟨builtins s,?_,inScope_iff.mp scope,?_⟩,
+    decoded,authenticated decoded,inScope_iff.mp termScope,pass,derive pass,usage⟩
+  · intro i d hit
+    simpa only [Nat.zero_add,Source.array_eq] using all_formed prefixOk hit
+  · simpa only [Source.signature,Source.array_eq] using formed_eq target
+
+theorem sound_left {left} (ok : assess src dag = .ok left) :
+    ∃ s g u, Certificate src dag s g u := (accepted ok).2
+
+theorem sound (ok : verify src dag = true) : ∃ s g u, Certificate src dag s g u := by
+  unfold verify at ok
+  cases eq : assess src dag with
+  | ok left => exact sound_left eq
+  | error => rw [eq] at ok; contradiction
+
+theorem Certificate.closed (proof : Certificate src dag s g u)
+    (i : Nat) (d : Entry) (lookup : s.decls[i]? = some d) : Scoped 0 d.ty := by
+  intro j mem
+  obtain ⟨_,absurd,_⟩ := (proof.valid.declarations lookup).1 _ mem
+  contradiction
+
+theorem file_sound {path raw : String} {remaining : Nat}
+    (ok : file path raw dag = .ok remaining) :
+    ∃ code s g u, Literate.source path raw = .ok code ∧
+      raw.utf8ByteSize = code.utf8ByteSize ∧ Certificate code dag s g u := by
+  unfold file at ok
+  cases input : Literate.source path raw with
+  | error => rw [input] at ok; contradiction
+  | ok code =>
+    rw [input] at ok
+    change (assess code dag).mapError Failure.message = .ok remaining at ok
+    cases checked : assess code dag with
+    | error => rw [checked] at ok; contradiction
+    | ok left =>
+      obtain ⟨s,g,u,cert⟩ := sound_left checked
+      exact ⟨code,s,g,u,rfl,(Literate.source_size input).symm,cert⟩
+
+#print axioms accepted
+#print axioms sound
+#print axioms file_sound
+#print axioms Certificate.typed
+#print axioms Certificate.registered
+#print axioms Certificate.closed
+end No.LFRelative

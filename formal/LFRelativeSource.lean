@@ -1,0 +1,445 @@
+import LFRelativeSignature
+
+/- Read explicit LF signatures from the public source alone. Resolve
+   names in one mixed telescope and preserve product visibility before
+   passing the resulting terms to the independent sort checker. -/
+namespace No.LFRelative
+set_option autoImplicit false
+open Explicit (Raw)
+open Kernel (Grade)
+
+namespace Syntax
+
+-- Keep the outer parameter visibility of each name. Written applications
+-- must match it, even when the argument is erased. The sort checker
+-- separately verifies domains, saturation and the final result.
+abbrev Parameters := List Bool
+abbrev Globals := Std.HashMap String (Nat × Parameters)
+abbrev Locals := List (String × Parameters)
+
+structure Term where
+  raw : Raw
+  binders : List String := []
+  params : Parameters := []
+  pending : Parameters := []
+  depth : Nat := 1
+  nodes : Nat := 1
+
+def lookup (g : Globals) (locals : Locals) (name : String) : Option Term := do
+  if let some i := (locals.map Prod.fst).idxOf? name then
+    return {raw := .var i, pending := (← locals[i]?).2}
+  if name = "type" then return {raw := .universe}
+  if let some b := builtinSymbols.lookup name then
+    return {raw := b.head, pending := b.binders.map (· == "implicit")}
+  let (i,args) ← g[name]?
+  return {raw := .atom (i+3), pending := args}
+
+private def applyArg (f x : Term) (hidden : Bool) : Option Term := do
+  let expected :: tail := f.pending | failure
+  guard (expected = hidden)
+  let depth := max f.depth x.depth + 1
+  let nodes := f.nodes + x.nodes + 1
+  guard (depth ≤ 256 ∧ nodes ≤ 32768)
+  return {raw := .app f.raw x.raw,binders := f.binders ++ x.binders,pending := tail,depth,nodes}
+
+private def product (kind : String) (q : Grade) (n : Nat) (a b : Term) : Option Term := do
+  let depth := max a.depth b.depth + n
+  let nodes := n*(1+a.nodes) + b.nodes
+  guard (depth ≤ 256 ∧ nodes ≤ 32768)
+  if let .universe := a.raw then guard (q = .zero)
+  let raw := (List.range n).foldr (fun i t =>
+    Raw.pi q (if i = 0 then a.raw else Eliminators.lift i 0 a.raw) t) b.raw
+  let binders := (List.replicate n (kind :: a.binders)).flatten ++ b.binders
+  return {raw,binders,params := List.replicate n (kind == "implicit") ++ b.params,depth,nodes}
+
+private def atom (g : Globals) (locals : Locals)
+    (nested : List String → Option (Term × List String)) :
+    List String → Option (Term × List String)
+  | "(" :: more => do
+    let (t,")" :: tail) ← nested more | failure
+    return (t,tail)
+  | name :: tail => do return (← lookup g locals name,tail)
+  | [] => none
+
+private def application (g : Globals) (locals : Locals)
+    (nested : List String → Option (Term × List String)) (ts : List String) :
+    Option (Term × List String) := do
+  let (first,tail) ← atom g locals nested ts
+  let mut current := first
+  let mut rest := tail
+  for _ in [:256] do
+    match rest with
+    | "{" :: more =>
+      let (x,"}" :: after) ← nested more | failure
+      current ← applyArg current x true
+      rest := after
+    | t :: _ =>
+      if t != "(" && !LFSyntax.identifier t then break
+      let (x,after) ← atom g locals nested rest
+      current ← applyArg current x false
+      rest := after
+    | [] => break
+  return (current,rest)
+
+private def implicitEnd : List String → Option (List String)
+  | "," :: q :: tokens => some ("{" :: q :: tokens)
+  | tail => LFSyntax.implicitTail tail
+
+private def parameter : List String → Option (Grade × List String)
+  | "0" :: ts => some (.zero,ts)
+  | "1" :: ts => some (.one,ts)
+  | "w" :: ts => some (.many,ts)
+  | _ => none
+
+def expression (g : Globals) (locals : Locals) : Nat → List String → Option (Term × List String)
+  | 0,_ => failure
+  | n+1,tokens => do
+    let bind (tag : String) (q : Grade) (names fields : List String)
+        (finish : List String → Option (List String)) := do
+      guard (!names.isEmpty && locals.length + names.length ≤ 256 && names.all LFSyntax.identifier)
+      let (domain,after) ← expression g locals n fields
+      let tail ← finish after
+      let scope := names.reverse.map (·,domain.params)
+      let (body,rest) ← expression g (scope ++ locals) n tail
+      return (← product tag q names.length domain body,rest)
+    if let "{" :: rest := tokens then
+      let (q,slots) ← parameter rest
+      let (names,":" :: fields) := slots.span LFSyntax.identifier | failure
+      return ← bind "implicit" q names fields implicitEnd
+    if let some (stop,q,names,fields) := LFSyntax.namedBinder tokens then
+      return ← bind "pi" q names fields (LFSyntax.binderTail stop)
+    let (dom,tail) ← application g locals (expression g locals n) tokens
+    let op :: more := tail | failure
+    if op != "->" && op != "-o" then return (dom,tail)
+    let q := if op == "-o" then Grade.one else
+      match dom.raw with | .universe => .zero | _ => .many
+    let (body,rest) ← expression g (("",dom.params)::locals) n more
+    return (← product "arrow" q 1 dom body,rest)
+
+end Syntax
+
+structure Context where
+  decls : Array Entry := #[]
+  names : Syntax.Globals := ∅
+  budget : Nat := 32768
+
+def Context.add (c : Context) (name : String) (t : Syntax.Term) : Context :=
+  ⟨c.decls.push ⟨name,t.raw,t.binders⟩,
+    c.names.insert name (c.decls.size,t.params),c.budget-t.nodes⟩
+
+-- Check one complete statement at a time. The terminal goal uses the
+-- same prefix checks as a declaration but never extends the signature.
+def Context.row (c : Context) (name : String) (tokens : List String) :
+    Option (Syntax.Term × List String) := do
+  guard (LFSyntax.constantName name && c.names[name]?.isNone)
+  let (fields,";" :: tail) := tokens.span (· != ";") | failure
+  let (t,[";"]) ← Syntax.expression c.names [] 257 (fields ++ [";"]) | failure
+  guard (t.nodes ≤ c.budget)
+  return (t,tail)
+
+def declarations : Nat → Context → List String → Option Source
+  | _+1,c,"%synth" :: name :: ":" :: fields => do
+    let (t,[]) ← c.row name fields | failure
+    return ⟨c.decls.toList,name,t.raw,t.binders⟩
+  | n+1,c,name :: ":" :: fields => do
+    let (t,tail) ← c.row name fields
+    declarations n (c.add name t) tail
+  | _,_,_ => none
+
+def parse (src : String) : Option Source := do
+  guard (src.utf8ByteSize ≤ 262144)
+  declarations 4097 {} (LFSyntax.tokens src)
+
+-- The row records the lexical context at its own colon. In particular
+-- a later declaration cannot fill a forward reference.
+structure Written (c : Context) (name : String) (fields : List String) (t : Syntax.Term) : Prop where
+  legal : LFSyntax.constantName name = true
+  fresh : c.names[name]? = none
+  line : ";" ∉ fields
+  syntaxRead : Syntax.expression c.names [] 257 (fields ++ [";"]) = some (t,[";"])
+  budget : t.nodes ≤ c.budget
+
+private theorem split_line (ts : List String) :
+    let pair := ts.span (· != ";")
+    ts = pair.1 ++ pair.2 ∧ ";" ∉ pair.1 := by
+  suffices ∀ acc : List String, ";" ∉ acc →
+      let pair := List.span.loop (· != ";") ts acc
+      acc.reverse ++ ts = pair.1 ++ pair.2 ∧ ";" ∉ pair.1 by
+    simpa [List.span] using this [] (by simp)
+  induction ts with
+  | nil => intro acc h; simp [List.span.loop,h]
+  | cons x ts ih =>
+    intro acc h
+    by_cases eq : x = ";"
+    · simp [List.span.loop,eq,h]
+    · simpa [List.span.loop,show (x != ";") = true by simp [eq]] using ih (x::acc) (by simp [h,Ne.symm eq])
+
+private theorem split_prefix (xs tail : List String) (h : ";" ∉ xs) :
+    (xs ++ ";" :: tail).span (· != ";") = (xs,";" :: tail) := by
+  suffices ∀ acc, List.span.loop (· != ";") (xs ++ ";" :: tail) acc =
+      (acc.reverse ++ xs,";" :: tail) by
+    simpa [List.span] using this []
+  induction xs with
+  | nil => simp [List.span.loop]
+  | cons x xs ih =>
+    simp only [List.mem_cons,not_or] at h
+    intro acc
+    simp [List.span.loop,show (x != ";") = true by simp [Ne.symm h.1],ih h.2]
+
+variable {c : Context} {name : String} {fields tail : List String} {t : Syntax.Term}
+
+theorem row_iff : c.row name fields = some (t,tail) ↔
+    ∃ body, fields = body ++ ";" :: tail ∧ Written c name body t := by
+  constructor
+  · intro ok
+    unfold Context.row at ok
+    obtain ⟨_,fresh,ok⟩ := Option.bind_eq_some_iff.mp ok
+    simp [guard] at fresh
+    split at ok
+    · rename_i body rest atRow
+      have spec := split_line fields
+      rw [atRow] at spec
+      obtain ⟨⟨term,more⟩,found,ok⟩ := Option.bind_eq_some_iff.mp ok
+      split at ok
+      · simp [guard,Option.bind_eq_some_iff] at ok
+        rename_i _ _ pair
+        cases pair
+        obtain ⟨budget,rfl,rfl⟩ := ok
+        exact ⟨body,spec.1,fresh.1,Std.HashMap.getElem?_eq_none fresh.2,spec.2,found,budget⟩
+      contradiction
+    contradiction
+  · rintro ⟨body,rfl,legal,fresh,line,read,budget⟩
+    simp [Context.row,legal,fresh,split_prefix _ _ line,read,budget,guard]
+
+inductive Ordered : Nat → Context → List String → Source → Prop where
+  | goal {n c name body t} (row : Written c name body t) :
+      Ordered (n+1) c ("%synth" :: name :: ":" :: (body ++ [";"]))
+        ⟨c.decls.toList,name,t.raw,t.binders⟩
+  | decl {n c name body t tail s} (row : Written c name body t)
+      (next : Ordered n (c.add name t) tail s) :
+      Ordered (n+1) c (name :: ":" :: (body ++ ";" :: tail)) s
+
+variable {n : Nat} {s : Source}
+
+theorem ordered_iff : declarations n c fields = some s ↔ Ordered n c fields s := by
+  constructor
+  · intro ok
+    induction n,c,fields using declarations.induct with
+    | case1 n c name fields =>
+      rw [declarations.eq_1] at ok
+      obtain ⟨⟨t,tail⟩,read,done⟩ := Option.bind_eq_some_iff.mp ok
+      cases tail with
+      | nil =>
+        obtain ⟨_,rfl,row⟩ := row_iff.mp read
+        cases done
+        exact .goal row
+      | cons => contradiction
+    | case2 n c name fields notGoal ih =>
+      rw [declarations.eq_2 _ _ _ _ notGoal] at ok
+      obtain ⟨⟨t,tail⟩,read,next⟩ := Option.bind_eq_some_iff.mp ok
+      obtain ⟨_,rfl,row⟩ := row_iff.mp read
+      exact .decl row (ih _ _ next)
+    | case3 _ _ _ notGoal notDecl =>
+      rw [declarations.eq_3 _ _ _ notGoal notDecl] at ok
+      contradiction
+  · intro ok
+    induction ok with
+    | goal row =>
+      rw [declarations.eq_1,row_iff.mpr ⟨_,rfl,row⟩]
+      rfl
+    | decl row _ ih =>
+      have legal := row.legal
+      rw [declarations.eq_2 _ _ _ _ (by rintro _ rfl _; contradiction),
+        row_iff.mpr ⟨_,rfl,row⟩]
+      exact ih
+
+structure Parsed (src : String) (s : Source) : Prop where
+  bounded : src.utf8ByteSize ≤ 262144
+  ordered : Ordered 4097 {} (LFSyntax.tokens src) s
+
+theorem parse_iff {src : String} : parse src = some s ↔ Parsed src s := by
+  simp [parse,guard,Option.bind_eq_some_iff,ordered_iff]
+  exact ⟨fun h => ⟨h.1,h.2⟩,fun h => ⟨h.bounded,h.ordered⟩⟩
+
+#print axioms row_iff
+#print axioms ordered_iff
+#print axioms parse_iff
+
+-- Relate the lookup index to physical declaration order in both
+-- directions. A source name never denotes a graph position.
+def Context.Indexed (c : Context) :=
+  ∀ i x, c.names[x]?.map Prod.fst = some i ↔ c.decls[i]?.map Entry.name = some x
+
+private theorem initial : Context.Indexed {} := by simp [Context.Indexed]
+
+theorem Context.Indexed.add (ok : c.Indexed) (row : Written c name fields t) :
+    (c.add name t).Indexed := by
+  intro i x
+  simp only [Context.add,Std.HashMap.getElem?_insert,beq_iff_eq,Array.getElem?_push]
+  by_cases fresh : name = x
+  · subst x
+    have missing : c.decls[i]?.map Entry.name ≠ some name := by
+      intro hit
+      have prev := (ok i name).mpr hit
+      rw [row.fresh] at prev
+      contradiction
+    by_cases h : i = c.decls.size <;> simp [h,missing,Ne.symm]
+  · by_cases h : i = c.decls.size
+    · subst i
+      simpa [fresh] using ok c.decls.size x
+    · simpa [h,fresh] using ok i x
+
+theorem Ordered.target (ok : Ordered n c fields s) (indexed : c.Indexed) :
+    ∃ before body last t, fields = before ++ "%synth" :: s.name :: ":" :: (body ++ [";"]) ∧
+      last.decls.toList = s.decls ∧ last.Indexed ∧ Written last s.name body t ∧
+      t.raw = s.goal ∧ t.binders = s.binders ∧ s.decls.length < c.decls.size+n := by
+  induction ok with
+  | goal row => exact ⟨[],_,_,_,rfl,rfl,indexed,row,rfl,rfl,by simp⟩
+  | @decl n c x xs t ts s row _ ih =>
+    obtain ⟨before,body,last,a,eq,decls,scope,found,raw,tags,lt⟩ := ih (indexed.add row)
+    refine ⟨x :: ":" :: (xs ++ ";" :: before),body,last,a,by simp [eq],
+      decls,scope,found,raw,tags,?_⟩
+    simp only [Context.add,Array.size_push] at lt
+    omega
+
+variable {src : String}
+
+theorem Parsed.goal (ok : Parsed src s) :
+    ∃ before body last t, LFSyntax.tokens src =
+        before ++ "%synth" :: s.name :: ":" :: (body ++ [";"]) ∧
+      last.decls.toList = s.decls ∧ last.Indexed ∧ Written last s.name body t ∧
+      t.raw = s.goal ∧ t.binders = s.binders ∧ s.decls.length ≤ 4096 :=
+  by simpa [Nat.lt_succ_iff] using ok.ordered.target initial
+
+theorem Parsed.names (ok : Parsed src s) :
+    (s.name :: s.decls.map Entry.name).Nodup := by
+  obtain ⟨_,_,last,_,_,decls,scope,row,_⟩ := ok.goal
+  rw [← decls,List.nodup_cons]
+  have hit {i : Nat} {x : String} (mem : (last.decls.toList.map Entry.name)[i]? = some x) :
+      last.names[x]?.map Prod.fst = some i := by
+    rw [List.getElem?_map,Array.getElem?_toList] at mem
+    exact (scope i x).mpr mem
+  constructor
+  · intro present
+    obtain ⟨_,h⟩ := List.mem_iff_getElem?.mp present
+    have found := hit h
+    rw [row.fresh] at found
+    contradiction
+  · apply List.pairwise_iff_getElem.mpr
+    intro i j hi hj lt eq
+    have x := hit (List.getElem?_eq_getElem hi)
+    have y := hit (List.getElem?_eq_getElem hj)
+    rw [eq] at x
+    exact (Nat.ne_of_lt lt) (Option.some.inj (x.symm.trans y))
+
+private theorem extends_decls (ok : Ordered n c fields s) :
+    ∃ rest, s.decls = c.decls.toList ++ rest := by
+  induction ok with
+  | goal => exact ⟨[],by simp⟩
+  | decl _ _ ih =>
+    obtain ⟨rest,eq⟩ := ih
+    simp only [Context.add,Array.toList_push,List.append_assoc,List.singleton_append] at eq
+    exact ⟨_,eq⟩
+
+-- Each object type and its visibility trace are read under exactly
+-- the earlier entries, including declarations unused by the proof.
+private theorem locate (ok : Ordered n c fields s) (indexed : c.Indexed)
+    {i : Nat} {d : Entry} (entry : s.decls[i]? = some d) (before : c.decls.size ≤ i) :
+    ∃ prior body tail scope t, fields = prior ++ d.name :: ":" :: (body ++ ";" :: tail) ∧
+      scope.decls.toList = s.decls.take i ∧ scope.Indexed ∧ Written scope d.name body t ∧
+      t.raw = d.ty ∧ t.binders = d.binders := by
+  induction ok with
+  | @goal n c name body t row =>
+    simp [Array.getElem?_eq_none before] at entry
+  | @decl n c name body t tail s row next ih =>
+    by_cases here : i = c.decls.size
+    · subst i
+      obtain ⟨rest,eq⟩ := extends_decls next
+      simp only [Context.add,Array.toList_push,List.append_assoc,List.singleton_append] at eq
+      rw [eq,← Array.length_toList,List.getElem?_append_right (Nat.le_refl _)] at entry
+      simp at entry
+      subst d
+      exact ⟨[],body,tail,c,t,rfl,by rw [eq,← Array.length_toList,List.take_left],
+        indexed,row,rfl,rfl⟩
+    have lt : (c.add name t).decls.size ≤ i := by simp [Context.add]; omega
+    obtain ⟨p,b,ts,a,w,eq,exact⟩ := ih (indexed.add row) entry lt
+    exact ⟨name :: ":" :: (body ++ ";" :: p),b,ts,a,w,by simp [eq],exact⟩
+
+theorem Parsed.declaration (ok : Parsed src s) {i : Nat} {d : Entry} (entry : s.decls[i]? = some d) :
+    ∃ prior body tail scope t, LFSyntax.tokens src = prior ++ d.name :: ":" :: (body ++ ";" :: tail) ∧
+      scope.decls.toList = s.decls.take i ∧ scope.Indexed ∧ Written scope d.name body t ∧
+      t.raw = d.ty ∧ t.binders = d.binders :=
+  locate ok.ordered initial entry (Nat.zero_le _)
+
+#print axioms Context.Indexed.add
+#print axioms Parsed.goal
+#print axioms Parsed.names
+#print axioms Parsed.declaration
+
+open Syntax
+
+-- A nearer binder wins even over a primitive. Anonymous arrows add
+-- unnamed positions to this same telescope.
+theorem Syntax.nearest (g : Globals) (left right : Locals) (params : Parameters)
+    (clear : name ∉ left.map Prod.fst) :
+    lookup g (left ++ (name,params)::right) name =
+      some {raw := .var left.length,pending := params} := by
+  have index : ((left ++ (name,params)::right).map Prod.fst).idxOf? name = some left.length := by
+    induction left with
+    | nil => simp [List.idxOf?_cons]
+    | cons p left ih =>
+      rw [List.map_cons,List.mem_cons,not_or] at clear
+      rw [List.cons_append,List.map_cons,List.idxOf?_cons,if_neg (by simpa using Ne.symm clear.1),
+        ih clear.2]
+      rfl
+  rw [lookup,index]
+  simp
+
+theorem Context.Indexed.global (ok : c.Indexed) (locals : Locals)
+    (free : name ∉ locals.map Prod.fst) (legal : LFSyntax.constantName name) (i : Nat) :
+    (lookup c.names locals name).map Term.raw = some (.atom (i+3)) ↔
+      c.decls[i]?.map Entry.name = some name := by
+  have primitive : builtinSymbols.lookup name = none := by
+    have diff (x : String) (bad : LFSyntax.constantName x = false) : (name == x) = false := by
+      rw [beq_eq_false_iff_ne]
+      rintro rfl
+      rw [bad] at legal; contradiction
+    simp [builtinSymbols,List.lookup,diff "nat" (by decide),diff "int" (by decide),
+      diff "void" (by decide),diff "of_nat" (by decide)]
+  have key : name ≠ "type" := by rintro rfl; contradiction
+  rw [← ok,Syntax.lookup,List.idxOf?_eq_none_iff.mpr free]
+  cases entry : c.names[name]? <;> simp [key,primitive]
+
+#print axioms Syntax.nearest
+#print axioms Context.Indexed.global
+
+-- The second shared domain shifts past its first sibling. Both of
+-- those fields also shift the index in the codomain.
+#guard Id.run do
+  let some s := parse "a : type\np : a -> type\n%synth use : {0 x : a} -> (1 u v : p x) -> p x"
+    | return false
+  let p := fun i => Raw.app (.atom 4) (.var i)
+  return s.name == "use" && s.binders == ["implicit","pi","pi"] &&
+    s.goal == .pi .zero (.atom 3) (.pi .one (p 0) (.pi .one (p 1) (p 2)))
+
+-- A local can shadow a primitive. An anonymous arrow still occupies
+-- a lexical slot even though no source name can select it.
+#guard Id.run do
+  let some s := parse "a : type\np : a -> type\n%synth use : 0 int : a. a -o p int"
+    | return false
+  return s.binders == ["pi","arrow"] &&
+    s.goal == .pi .zero (.atom 3) (.pi .one (.atom 3) (.app (.atom 4) (.var 1)))
+
+#guard Id.run do
+  let header := "a : type\np : {0 x : a} -> type\n"
+  return (parse (header ++ "%synth use : (0 x : a) -> p {x}")).isSome &&
+    (parse (header ++ "%synth use : (0 x : a) -> p x")).isNone &&
+    (parse (header ++ "%synth use : (0 x : a) -> p {missing}")).isNone
+
+#guard ["x : y\ny : type\n%synth go : y", "x : x\n%synth go : nat",
+  "a : type\na : type\n%synth go : a", "a : type\n%synth a : a",
+  "%synth go : nat\nx : type", "%synth go : nat\n%synth next : nat",
+  "of_nat : type\n%synth go : nat", "%synth go : (1 p : type) -> p",
+  "x : type = nat\n%synth go : x", "%synth go : Missing"].all fun src => (parse src).isNone
+
+end No.LFRelative

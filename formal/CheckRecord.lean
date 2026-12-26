@@ -1,3 +1,4 @@
+import LFRelative
 import EventProof
 import ClassCheck
 import ModuleClosed
@@ -441,6 +442,13 @@ private def signedValues (project : No.SignedText.Problem → List Nat → List 
 private def commands : List Command := [
   singleFile "--core" "GRAPH" fun graph => do
     verdict (No.Explicit.acceptText graph) "accept core" "rejected explicit core",
+  positional "--verify-relative" "SOURCE DAG" fun args => do
+    let [source,dag] := args | return 2
+    let raw ← No.EventText.ModuleFiles.bounded source 262144
+    let graph ← No.EventText.ModuleFiles.bounded dag 262144
+    match No.LFRelative.file source raw graph with
+    | .error reason => reject reason
+    | .ok _ => IO.println "accept relative LF graph"; return 0,
   positional "--verify-closed" "SOURCE DAG" fun args => do
     let [source,dag] := args | return 2
     let ok ← ClosedFiles.check source dag
@@ -590,6 +598,7 @@ private def dispatch (args : List String) : IO UInt32 := do
     IO.println s!"usage: {batchUsage}"
     IO.println "       no-lean -h | --help"
     for c in commands do IO.println s!"       {c.usage}"
+    IO.println "--verify-relative assumes the opaque declarations in SOURCE."
     IO.println "Without a DAG, --spine-values searches only admitted class-function refinements."
     IO.println "--spine-proof prints a class-function proof from a full or compact record, or searches without one."
     IO.println "SOURCE paths and batch %find sources ending in .lno use literate No."

@@ -9,6 +9,7 @@
 | `--certify` | LF check commands | Each proposed term has the accompanying type in the given signature. Check that the displayed goal is the one you intended. |
 | `--jit-proof` | Pair of linear maps | The source family and the propagation plan's logical specification imply each other. |
 | Bounded arithmetic | Winterfell proof | There is an assignment of bounded naturals satisfying the compiled constraints. |
+| [`no-lean --verify-relative`](LF.md#checking-a-proof-relative-to-declarations) | Explicit signature with a `%synth` goal and its LF graph | The supplied term has the goal type and respects the binder grades under the declared assumptions. |
 | `no-lean --sudoku` | Public 9×9 clues and solution | Every clue agrees and all 27 groups are permutations. |
 | `no-lean --board` | LF certificate | The supplied grid satisfies the list-based Sudoku judgment and agrees with the clues. |
 | Inhabitation | Winterfell proof | An application and additive tree has the goal type in the supplied simple signature. |

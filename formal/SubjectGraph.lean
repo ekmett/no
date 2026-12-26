@@ -372,7 +372,7 @@ def ordinary (nodes : Array Entry) (tags : Array Tags) (fields : List String) :
   let binder := fun xs => pre ++ children.foldr (fun f ys => f ys) xs
   return (← Explicit.node nodes [] (fun _ _ => none) fs,binder,refs)
 
-private structure State where
+structure State where
   seen : Std.HashSet String := ∅
   labels : Std.HashSet String := ∅
   nodes : Array Entry := #[]
@@ -380,28 +380,37 @@ private structure State where
   order : Array Visit := #[]
   decls : List Declaration := []
 
-private def State.inspect (s : State) (i : Nat) : Option (Raw × List String) := do
+def State.inspect (s : State) (i : Nat) : Option (Raw × List String) := do
   return ((← s.nodes[i]?).raw,(← s.tags[i]?) [])
+
+-- Declaration and ordinary rows share one postorder table. A global
+-- stays a leaf in the expanded syntax. A definition also depends on
+-- the earlier address of its body.
+def State.declare (s : State) (table : Std.HashMap String Symbol)
+    (text name : String) (j : Nat) (info : List String) (extra : List Nat) : Option State := do
+  guard (!s.labels.contains name)
+  let symbol ← table[name]?
+  guard (j < s.nodes.size ∧ s.inspect j = some (symbol.ty,symbol.binders))
+  let d : Declaration := ⟨s.nodes.size,name,j,symbol,info⟩
+  return ⟨s.seen.insert text,s.labels.insert name,s.nodes.push ⟨symbol.head,1,1⟩,s.tags.push id,
+    s.order.push ⟨(j+1)::extra,true⟩,d::s.decls⟩
+
+def State.syntaxRow (s : State) (text : String) (fields : List String) : Option State := do
+  let (node,tag,refs) ← ordinary s.nodes s.tags fields
+  guard (node.size ≤ 32768 ∧ node.depth ≤ 256)
+  return ⟨s.seen.insert text,s.labels,s.nodes.push node,s.tags.push tag,
+    s.order.push ⟨refs.map (·+1),true⟩,s.decls⟩
 
 private def line (metadata : Std.HashMap String (List String)) (table : Table) (s : State) (text : String) : Option State := do
   guard (!s.seen.contains text)
-  let seen := s.seen.insert text
   let fields := text.splitOn " "
   match fields with
   | "const" :: name :: x :: info =>
-    guard (!s.labels.contains name)
-    let symbol ← table[name]?
     let j ← number x
-    guard (j < s.nodes.size ∧ info = metadata.getD name [] ∧
-      text = String.intercalate " " (["const",name,toString j] ++ info) ∧
-      s.inspect j = some (symbol.ty,symbol.binders))
-    let d : Declaration := ⟨s.nodes.size,name,j,symbol,info⟩
-    return ⟨seen,s.labels.insert name,s.nodes.push ⟨symbol.head,1,1⟩,s.tags.push id,
-      s.order.push ⟨[j+1],true⟩,d::s.decls⟩
-  | _ =>
-    let (node,tag,refs) ← ordinary s.nodes s.tags fields
-    guard (node.size ≤ 32768 ∧ node.depth ≤ 256)
-    return ⟨seen,s.labels,s.nodes.push node,s.tags.push tag,s.order.push ⟨refs.map (·+1),true⟩,s.decls⟩
+    guard (info = metadata.getD name [] ∧
+      text = String.intercalate " " (["const",name,toString j] ++ info))
+    s.declare table text name j info []
+  | _ => s.syntaxRow text fields
 
 private def scan (h : Header) (table : Table) (rows : List String) :=
   rows.foldlM (line h.metadata table) {}
@@ -559,6 +568,24 @@ def Checked (h : SubjectHeader) (extra : List Global) (text : String) (g : Graph
   ∃ rows a b, split text = some (rows,["bind",g.name,a,b]) ∧
     ∀ d ∈ g.declarations, Declared h extra rows d
 
+theorem State.declare_ok {s : State} {table text name j info extra out}
+    (hit : s.declare table text name j info extra = some out) :
+    out.nodes.size = s.nodes.size+1 ∧ name ∉ s.labels ∧ out.labels = s.labels.insert name ∧
+    ∃ symbol, table[name]? = some symbol ∧ j < s.nodes.size ∧
+      s.inspect j = some (symbol.ty,symbol.binders) ∧
+      out.decls = ⟨s.nodes.size,name,j,symbol,info⟩ :: s.decls := by
+  simp [State.declare,guard,Option.bind_eq_some_iff] at hit
+  obtain ⟨fresh,symbol,reg,⟨lt,ty⟩,rfl⟩ := hit
+  exact ⟨Array.size_push _,fresh,rfl,symbol,reg,lt,ty,rfl⟩
+
+theorem State.syntax_ok {s : State} {text fields out}
+    (hit : s.syntaxRow text fields = some out) :
+    out.nodes.size = s.nodes.size+1 ∧ out.labels = s.labels ∧ out.decls = s.decls := by
+  obtain ⟨⟨node,tag,refs⟩,_,hit⟩ := Option.bind_eq_some_iff.mp hit
+  obtain ⟨_,_,done⟩ := Option.bind_eq_some_iff.mp hit
+  obtain rfl := Option.some.inj done
+  exact ⟨Array.size_push _,rfl,rfl⟩
+
 private theorem line_ok {metadata table s row out} (hit : line metadata table s row = some out) :
     out.nodes.size = s.nodes.size+1 ∧ ∀ d ∈ out.decls, d ∈ s.decls ∨
       (d.address = s.nodes.size ∧
@@ -569,20 +596,18 @@ private theorem line_ok {metadata table s row out} (hit : line metadata table s 
   obtain ⟨_,_,hit⟩ := Option.bind_eq_some_iff.mp hit
   dsimp only at hit
   split at hit
-  · simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at hit
-    obtain ⟨_,_,sym,reg,j,_,_,good,done⟩ := hit
-    obtain rfl := Option.some.inj done
-    simp only [Array.size_push,true_and]
+  · obtain ⟨j,_,hit⟩ := Option.bind_eq_some_iff.mp hit
+    obtain ⟨_,good,done⟩ := Option.bind_eq_some_iff.mp hit
+    obtain ⟨size,_,_,symbol,reg,lt,ty,decls⟩ := State.declare_ok done
+    simp [guard] at good
+    refine ⟨size,?_⟩
     intro d mem
+    rw [decls] at mem
     rcases List.mem_cons.mp mem with rfl | old
-    · simp [guard] at good
-      obtain ⟨lt,metaEq,same,ty⟩ := good
-      exact .inr ⟨rfl,same,lt,metaEq,ty,reg⟩
+    · exact .inr ⟨rfl,good.2,lt,good.1,ty,reg⟩
     · exact .inl old
-  · obtain ⟨⟨node,tag,refs⟩,_,hit⟩ := Option.bind_eq_some_iff.mp hit
-    obtain ⟨_,_,done⟩ := Option.bind_eq_some_iff.mp hit
-    obtain rfl := Option.some.inj done
-    exact ⟨Array.size_push _,fun _ old => .inl old⟩
+  · obtain ⟨size,_,decls⟩ := State.syntax_ok hit
+    exact ⟨size,fun _ mem => .inl (decls ▸ mem)⟩
 
 private theorem scan_ok {h extra table rows s} (lookup : dictionary h extra = some table)
     (hit : scan h table rows = some s) :
@@ -761,6 +786,8 @@ theorem read_registered {h extra dag g name} (hit : read h extra dag = some g)
   obtain ⟨d,mem,rfl⟩ := List.mem_map.mp used
   exact ⟨rows,a,b,d,full,mem,rfl,all d mem⟩
 
+#print axioms State.declare_ok
+#print axioms State.syntax_ok
 #print axioms generated_exact
 #print axioms checked
 #print axioms read_roots

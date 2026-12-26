@@ -2155,6 +2155,58 @@ families and opaque object assumptions.
 For an exported pair of linear arithmetic readers, `no-lean --chu GRAPH`
 checks the [cut equation](#checking-arithmetic-reader-offers).
 
+### Checking a proof relative to declarations
+
+Use `no-lean --verify-relative SOURCE DAG` when the source **assumes**
+the operations used by a proof. Lean checks the supplied term against
+the named `%synth` goal, including its linear use of arguments. It checks
+each declaration's type but takes the declaration itself as given.
+
+Assume `pay` consumes one ticket and an integer and returns a receipt
+for the same station. The station `s` has grade `0`. It is erased but
+still determines which ticket and receipt types must match. Run from
+the repository root after [building the checker](formal/README.md#checked-specifications).
+
+```sh
+d=$(mktemp -d)
+cat > "$d/use.no" <<'NO'
+station : type
+ticket : station -> type
+receipt : station -> type
+home : station
+pass : ticket home
+coins : nat
+credit : int
+pay : {0 s : station} -> ticket s -o int -o receipt s
+%synth purchase : (0 s : station) -> ticket s -o receipt s
+NO
+lean=formal/.lake/build/bin/no-lean
+target/release/no --proof-graph "$d/use.no" > "$d/ordinary"
+"$lean" --verify-relative "$d/use.no" "$d/ordinary"
+for bit in 0 1; do
+  target/release/no --proof-graph --bits "$bit" "$d/use.no" > "$d/$bit"
+  "$lean" --verify-relative "$d/use.no" "$d/$bit"
+  grep -E '^const (coins|credit|of_nat) ' "$d/$bit"
+done
+```
+
+Expect `accept relative LF graph` for the ordinary proof and both
+[addressed choices](#addressing-synthesis-choices). One uses `credit`
+directly. The other widens `coins` with `of_nat : nat -o int`.
+The graph records this application even when `--proof` prints just
+`coins` at that position. Lean needs no search address.
+
+These graphs omit `pass`. Change its declaration to `pass : ticket station`
+and rerun the Lean check. Even this unused declaration fails because
+`ticket` expects a station such as `home` and `station` is the type itself.
+
+[`--verify-closed`](#checking-a-closed-chain-of-definitions) rejects
+this source because `pay` and the values are opaque.
+The [relative checker](formal/README.md#lf-proofs-relative-to-declarations)
+accepts one file of explicit declarations and one final `%synth`.
+Imports, user definitions, data blocks and classes are outside this
+fragment.
+
 ### Checking a closed chain of definitions
 
 `no-lean --verify-closed SOURCE DAG` checks one final `%synth` goal and
