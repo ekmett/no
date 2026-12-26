@@ -7935,6 +7935,14 @@ one eight-byte encoding per value. Clearing two high bits gives four
 of stopping times, every ordered field tuple occurs equally often and
 the unread suffix stays independent.
 
+[ProtectedCounts.lean](ProtectedCounts.lean) transfers event bounds
+when a decoder produces the same positive number of copies of every
+outcome. This remains true after each outcome expands into a list.
+If every real branch has the same size, concatenation gives equal
+weight to each branch. The [dependent mixture](DependentMixture.lean)
+keeps those weights on the simulator side even when its branch sizes
+differ. Both sides require nonempty populations on the chosen branches.
+
 [ProtectedBytes.prior](ProtectedBytes.lean) gives the salt and bit
 population before field selection. `full` resumes the same handle for
 helpers and cubic coefficients. `native_draws` uses a separate handle
@@ -8134,6 +8142,28 @@ the frame or refusal and the entire finite leaf oracle as ordinary
 queries. Every emitted frame verifies under the corresponding suite.
 This uses coherent public XOF replies of the requested lengths. Nonce
 freshness is a premise, and the equality concerns the ideal oracle.
+
+[OrdinaryPrivacy.experiment](OrdinaryPrivacy.lean) samples a common
+prover tape, independent salts and an ordinary finite leaf oracle.
+The same populations work for every assignment passing `Record.check`
+on the compiled plan. Each reachable field receives its prescribed
+coin distribution, even when the number of tapes depends on the
+field. The witness-free model receives only the public setup, observer
+and oracle support. For any event after up to `n` adaptive typed leaf
+queries, the probability difference is at most
+`3·2^254/2^512 + n/2^256`, including refusals at every stage.
+`OrdinaryPrivacy.observed` chooses support for a fixed observer before
+the witness, covering every continuation after a refusal or any frame
+within the 8 MiB limit. The lists establish finite probability laws
+for one fresh nonce. This theorem makes no claim about concrete hash
+functions or the implementation of the random tapes.
+
+[OrdinaryPrivacy.source](OrdinarySource.lean) starts with any assignment
+accepted by the decoded plan. The compiled input preserves those values
+in order and appends the canonical comparison witnesses. The same public
+model covers refusal and bounded adaptive leaf queries. Every emitted
+padded frame passes [GoldCRTReader.verify](GoldCRTReader.lean) with the
+same installed oracle.
 
 [GoldEnvelope.emits_iff](GoldEmission.lean) characterizes emission
 after the selector and outside-point checks. With the public row
