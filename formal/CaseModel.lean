@@ -1,3 +1,4 @@
+import DefinitionSource
 import InductionArm
 import CaseHead
 import CaseMotive
@@ -397,12 +398,6 @@ theorem Realizes.empty (ok : Realizes W ds) (mem : d ∈ ds)
   rintro addr ⟨j,name,f,a,ρ,δ,μ,row,read,ready⟩
   have req := List.all_eq_true.mp blocked _ (List.mem_of_getElem? row)
   exact no_layer (by simpa [read] using req) ready
-
-private def covers (d : DataBlock) (j : Nat) : Bool :=
-  decide (d.first ≤ j ∧ j ≤ d.caseSlot)
-
-def dataBefore (h : Header) (stop : Nat) : Bool :=
-  (List.range stop).all fun j => h.data.any fun d => covers d j
 
 def dataOnly (h : Header) : Bool := dataBefore h h.objects.length
 

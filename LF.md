@@ -1930,6 +1930,46 @@ families and opaque object assumptions.
 For an exported pair of linear arithmetic readers, `no-lean --chu GRAPH`
 checks the [cut equation](#checking-arithmetic-reader-offers).
 
+### Checking a closed chain of definitions
+
+`no-lean --verify-closed SOURCE DAG` checks one final `%synth` goal and
+the definitions its `NO-LF-1` graph uses. For example, compile a proof
+that returns a flag through two names.
+
+```sh
+d=$(mktemp -d)
+cat > "$d/flag.no" <<'NO'
+%data flag : type where
+  high : flag
+  low : flag
+first : flag = high
+relay : flag = first
+%synth use : flag
+NO
+printf '%s\n' 'use = relay' > "$d/proof"
+target/release/no-check --compile-proof "$d/proof" "$d/flag.no" > "$d/flag.dag"
+formal/.lake/build/bin/no-lean --verify-closed "$d/flag.no" "$d/flag.dag"
+```
+
+Use one source file without imports and a graph with a single
+`bind` for the goal. Only the [source](#literate-source-files)
+can be literate. Generated constructors and case operators must
+precede any defined objects. Each definition needs a declared type
+and a matching `def` node, even if two definitions share a body.
+The body reader accepts names, numerals and applications with an
+optional lambda prefix. Supply hidden arguments explicitly in braces.
+Changing `high` to `low` in `first` invalidates this graph even though
+both have type `flag`. An unused object postulate also prevents acceptance.
+
+The [Lean reader](formal/DefinitionCheck.lean) applies `Index.verify`
+to the caller and checks each body against the earlier declarations.
+[DefinitionChain.checked](formal/DefinitionChain.lean) gives empty
+final resource usage and establishes the normalized goal in Lean’s
+[indexed model](formal/CaseModel.lean) for every interpretation of
+the remaining type and family symbols. The model interprets positive
+data families by least fixed points. The judgment covers the fragment
+decoded by these Lean readers.
+
 ## Producing certificates
 
 Use the relational solver to produce an LF term and its expected type.

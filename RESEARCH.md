@@ -319,8 +319,12 @@ before its own slot, with unchanged resource flow.
 [Closed replay](formal/DefinitionMeaning.lean) uses that fact to
 rule out the expansion of `void` with one final definition over
 generated data declarations. Other opaque objects still need an
-interpretation. The semantic rule admits successive prefix checks.
-The source link currently authenticates one final definition.
+interpretation. [Definition-chain replay](formal/DefinitionChain.lean)
+now applies the ordered interpretation to one source and its original
+dependency graph. It checks each visible body in the prefix before
+its declaration and excludes the expanded empty type. All definitions
+in the supported signature must occur in the graph. Extending this
+result to general elaboration and module imports remains open.
 
 The [quotient representative law](formal/Quotient.lean) now starts from
 a definition in a [source-authenticated graph](formal/EliminatorGraph.lean).

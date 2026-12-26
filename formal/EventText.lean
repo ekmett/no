@@ -309,17 +309,19 @@ private def leading (input : List String) : Option (List String × List String) 
 -- listed parameter to occur and append unlisted names by first use.
 -- Replay with the complete telescope to obtain actual de Bruijn indices.
 private def signatureForm (atoms : List String) (families : Families)
-    (infer : Bool) (ty : List String) (owner : Option (Form × Nat) := none) :
+    (infer : Bool) (ty : List String) (owner : Option (Form × Nat) := none)
+    (definitions : Bool := false) :
     Option (Form × List String × List Nat) := do
   let (listed,body) ← if infer then leading ty else some ([],ty)
-  let ((a,";" :: tail),found) ← (form owner atoms families [] 260 body).run
-    (if infer then some { listed } else none) | failure
+  let ((a,tail),found) ← (form owner atoms families [] 260 body).run
+    (if infer then some { listed } else none)
+  guard (tail.head? == some ";" || (definitions && tail.head? == some "="))
   let some d := found | return (a,tail,[])
   let ordered ← listed.mapM fun x => do return (x,← d.found.lookup x)
   let params := d.found.filter (fun entry => !listed.contains entry.1) ++ ordered
   if params.isEmpty then return (a,tail,d.children)
   let _ ← remaining 256 a 32768
-  let ((b,";" :: rest),_) ← (form owner atoms families params 260 body).run none | failure
+  let ((b,rest),_) ← (form owner atoms families params 260 body).run none
   let closed := params.foldl (fun body slot =>
     if slot.2 = .index then Form.implicitNat body else Form.all true body) b
   return (closed,rest,d.children.map (params.length + ·))
@@ -332,8 +334,17 @@ private def dataBlock (name : String) (head : Form) (params : List Parameter)
 
 private abbrev Marks := List (Nat × List Nat)
 
-private def parseHeader (subject : Bool) (src : String) : Option (Header × Marks) := do
+-- The slot is assigned before declaring this name. Keep the written
+-- body separate from the header's type and declaration history.
+structure SourceBody where
+  slot : Nat
+  name : String
+  tokens : List String
+
+private def parseHeader (subject definitions : Bool) (src : String) :
+    Option (Header × Marks × List SourceBody) := do
   let mut marks : Marks := []
+  let mut bodies := []
   guard (src.utf8ByteSize ≤ 262144)
   let mut input := LFSyntax.tokens src
   let mut names : Std.HashSet String := ∅
@@ -369,7 +380,7 @@ private def parseHeader (subject : Bool) (src : String) : Option (Header × Mark
           guard (names.size < 4096 && LFSyntax.constantName ctor && !(names.contains ctor))
           names := names.insert ctor
           let owner := if subject then some (head,params.length) else none
-          let (t,after,hidden) ← signatureForm atoms.reverse families.reverse true fields owner
+          let (t,";" :: after,hidden) ← signatureForm atoms.reverse families.reverse true fields owner | failure
           if !hidden.isEmpty then
             marks := (registry.objects.length + ctors.length,hidden) :: marks
           budget ← remaining 256 t budget
@@ -382,17 +393,31 @@ private def parseHeader (subject : Bool) (src : String) : Option (Header × Mark
         input := after
     else
       guard (!block)
-      let (a,tail,_) ← signatureForm atoms.reverse families.reverse (!goal) ty
+      let (a,tail,_) ← signatureForm atoms.reverse families.reverse (!goal && !definitions) ty
+        (definitions:=definitions && !goal)
       budget ← remaining 256 a budget
       if goal then
-        guard tail.isEmpty
+        guard (tail == [";"])
         return (⟨atoms.reverse,families.reverse,registry.objects.reverse,name,a,
-          registry.blocks.reverse,registry.history⟩,marks)
+          registry.blocks.reverse,registry.history⟩,marks,bodies.reverse)
+      match tail with
+      | "=" :: rhs =>
+        guard definitions
+        let tokens := rhs.takeWhile (· != ";")
+        let ";" :: after := rhs.drop tokens.length | failure
+        guard (!tokens.isEmpty && !tokens.contains "=")
+        bodies := ⟨registry.objects.length,name,tokens⟩ :: bodies
+        input := after
+      | ";" :: after => input := after
+      | _ => failure
       registry := registry.declare name a
-      input := tail
   failure
 
-def header (src : String) : Option Header := (parseHeader false src).map Prod.fst
+def header (src : String) : Option Header := (parseHeader false false src).map Prod.fst
+
+def definedHeader (src : String) : Option (Header × List SourceBody) := do
+  let (h,_,bodies) ← parseHeader false true src
+  return (h,bodies)
 
 -- In a full LF graph the constructor type distinguishes an implicit
 -- object from a named erased one. Validate each recorded offset at
@@ -437,7 +462,7 @@ theorem SubjectHeader.at_slot {h : SubjectHeader} {slot i}
     exact bound ▸ h.valid e (List.mem_of_find?_eq_some eq) i (by simpa [eq] using hit)
 
 def subjectHeader (src : String) : Option SubjectHeader := do
-  let (h,marks) ← parseHeader true src
+  let (h,marks,_) ← parseHeader true false src
   if ok : marks.all (fun r => r.2.all (marked h r.1)) then
     return ⟨h,marks,fun r atRow i atField =>
       marked_ok (List.all_eq_true.mp (List.all_eq_true.mp ok r atRow) i atField)⟩
@@ -876,6 +901,34 @@ private def definitionCell (name : String) (slot : Nat) : CellReader := fun s me
     guard (who ≠ name)
     cell s metadata cells row
   | _ => cell s metadata cells row
+
+-- Each named definition gets its original graph address and the
+-- separate edge to its body. A const cannot stand for a definition.
+structure BodySite where
+  slot : Nat
+  node : Nat
+  body : Nat
+
+private def definedCell (defs : Std.HashMap String Nat) : CellReader := fun s metadata cells row =>
+  match row with
+  | "def" :: name :: _ => do
+    definitionCell name (← defs[name]?) s metadata cells row
+  | "const" :: name :: _ => do
+    guard (!defs.contains name)
+    cell s metadata cells row
+  | _ => cell s metadata cells row
+
+def definedGraph (s : Header) (defs : List SourceBody) (text : String) :
+    Option (Graph × List BodySite) := do
+  let table := Std.HashMap.ofList (defs.map fun d => (d.name,d.slot))
+  let (cells,t,indexed) ← readCells s text (definedCell table)
+  let g := project cells t indexed
+  guard g.objects.Nodup
+  let sites := cells.toList.zipIdx.filterMap fun (c,i) => do
+    let slot ← c.object?
+    let [_,body] := c.refs | failure
+    return BodySite.mk slot (i+1) body
+  return (g,sites)
 
 private theorem object_iff (c : Cell) (k : Nat) :
     c.object? = some k ↔ c.code = some (.global k) := by

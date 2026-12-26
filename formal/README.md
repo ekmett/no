@@ -1676,6 +1676,50 @@ when their graph addresses change. Replacing it with an opaque constant
 or changing only its body fails even if the expanded result term stays
 the same.
 
+### Checking a chain of definitions
+
+[DefinitionCheck.lean](DefinitionCheck.lean) takes the original LF
+source and one `NO-LF-1` dependency graph. Its ordinary input is plain
+code. `DefinitionChain.file_iff` specifies [literate preprocessing](Literate.lean)
+at the source path only. The graph needs no auxiliary sources, event
+tables or record per definition.
+
+For example, the [Rust comparison](../tests/bench/method.rs) checks
+the following source.
+
+```text
+%data packet : nat -> type where
+  seed : packet 0
+  send : (0 i : nat) -> packet i -o packet i
+step : (0 i : nat) -> packet i -o packet i = i x => send i x
+second : (0 i : nat) -> packet i -o packet i = i x => send i x
+twice : (0 i : nat) -> packet i -o packet i = i x => step i (step i x)
+%synth use : packet 0 & packet 0
+```
+
+With `use = <twice 0 seed, second 0 seed>`, the graph visits `step`,
+`twice`, then `second`. `step` and `second` share a body node. The
+reader matches each definition to its source slot, checks the actual
+body edge against the written term, and annotates that node using
+only earlier declarations. It checks the body and caller with their
+original grades. [DefinitionChain.checked](DefinitionChain.lean)
+recovers these annotations and the caller's empty residual. The
+ordered interpretation proves the normalized goal for every
+interpretation of the atomic sorts and families. Unseeded targets
+and the expansion of `void` are excluded.
+
+Only generated data objects may precede the definitions. Write each
+definition as `name : type = body` with explicit parameters, followed
+by one final `%synth` request. A body may have a leading group of
+lambdas followed by an application tree. Supply implicit operands
+in braces, including on local functions. This reader does not
+generalize definition headers or infer missing arguments. Every
+definition must occur in the dependency closure of the goal and
+evidence roots, including dependencies through earlier bodies.
+An omitted or opaque definition fails even if the caller alone
+would check. Signatures with imports, arbitrary postulates and the
+trusted quotient primitives remain outside this check.
+
 ### Selecting a defined handler
 
 An inner case can select `make` itself as the method. For a first
@@ -9270,6 +9314,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.observed_selection and observed_beta](MethodSelection.lean) | The original link checks the selected handler with unchanged operands and resource run. Core handles a visible lambda for each field. Indexed beta consumes recognized natural, object and [erased type and motive fields](ParameterMethod.lean) and retains later arguments and caller frames. | [Handler traces](../tests/bench/method.rs) |
 | [No.EventText.observed_resume](CaseResume.lean) | One application exposed by an indexed handler reaches the waiting constructor under the same caller frames, goal and resource run. | [Nested cases](../tests/bench/method.rs) |
 | [No.EventText.MixedReduct.Readback.verify_before](DefinitionPrefix.lean) and [No.EventText.Delta.checked, reject_void](DefinitionMeaning.lean) | Earlier references preserve the same indexed proof and flow in the shorter signature. A linked final definition over generated data cannot establish the empty type. | [Opaque and closed callers](CaseMethodCases.lean) |
+| [No.EventText.DefinitionChain.checked and reject_void](DefinitionChain.lean) | One source and one graph supply the caller and every definition checked in its own strict prefix. The closed goal holds in the ordered model and cannot be the empty type. | [Shared bodies, changed visibility, forward references and unused linear arguments](../tests/bench/method.rs) |
 | [No.EventText.observed_definition](DefinitionCase.lean) | Two linked openings agree with the actual declaration and caller graph. Unfolding and applying the checked body reaches a registered constructor with unchanged resource use. | [Definition and alias comparisons](../tests/bench/method.rs) |
 | [No.EventText.observed_handler](DefinitionHandler.lean) | Dispatch, projection and unfolding in one registry take the original caller to the waiting constructor, preserving goal, usage and the definition at every retained occurrence. | [Defined handler comparisons](../tests/bench/method.rs) |
 | [No.EventText.observed_chain](CaseChain.lean) | A later dispatch resumes at the exact computed caller with the same checked definition, goal and usage. | [Repeated calls](../tests/bench/method.rs) |

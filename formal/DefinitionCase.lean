@@ -64,11 +64,6 @@ theorem Input.checked (i : Input source dag) (link : EventProof.linkText dag sou
   obtain ⟨_,rfl⟩ := i.interpreted built
   exact valid.2.1
 
-def earlier (slot : Nat) (body : Raw) : Bool :=
-  (Eliminators.refs 0 body).all fun
-    | .global i => decide (i < objectKey slot)
-    | .bound _ => false
-
 structure Declaration (real raw source dag bodySource bodyDag : String) where
   caller : Input source dag
   callee : Input bodySource bodyDag

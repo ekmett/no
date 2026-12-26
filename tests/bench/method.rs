@@ -1466,6 +1466,100 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
     Ok(())
 }
 
+// Two definitions share a body. The caller reaches the last definition
+// first, and it refers twice to an earlier one. One graph covers all uses.
+fn definition_chain(input: &mut Batch) -> Result<(), String> {
+    let modules = Modules::default();
+    let data = "%data packet : nat -> type where
+          seed : packet 0
+          send : (0 i : nat) -> packet i -o packet i";
+    let ty = "(0 i : nat) -> packet i -o packet i";
+    let first = format!("step : {ty} = i x => send i x");
+    let second = format!("second : {ty} = i x => send i x");
+    let last = format!("twice : {ty} = i x => step i (step i x)");
+    let goal = "%synth use : packet 0 & packet 0";
+    let source = format!("{data}\n{first}\n{second}\n{last}\n{goal}");
+    let other = source.replace("step i (step i x)", "step i x");
+    let call = "use = <twice 0 seed, second 0 seed>";
+    let compile = |src: &str, proof: &str| -> Result<String, String> {
+        let mut claim = modules.statement(src, BUDGET)?;
+        let dag = claim.compile_proof(proof)?;
+        assert_eq!(claim.replay(&dag)?, 1);
+        Ok(dag)
+    };
+    let dag = compile(&source, call)?;
+    let changed = compile(&other, call)?;
+    let omitted = compile(&source, "use = <step 0 seed, second 0 seed>")?;
+    let opaque = compile(&source.replace(&second, &format!("second : {ty}")), call)?;
+    let forward = format!("{data}\n{last}\n{first}\n{second}\n{goal}");
+    assert!(modules.statement(&forward, BUDGET).is_err());
+    let assumed = format!("{data}\nbad : (0 a : type) -> a\n{first}\n{second}\n{last}\n{goal}");
+    assert_eq!(compile(&assumed, call)?, dag);
+
+    // Braces follow both global and locally bound functions. Visibility
+    // is lost in the raw application, so cross the same graph with a
+    // different source. An inferred parameter would add its own lambda.
+    let hidden = "{0 i : nat} -> packet i -o packet i";
+    let global = format!("{data}\nmap : {hidden} = i x => x\nsample : packet 0 = map {{0}} seed\n%synth use : packet 0");
+    let local = format!("{data}\nrun : ({hidden}) -o packet 0 = f => f {{0}} seed\n%synth use : ({hidden}) -o packet 0");
+    let global_dag = compile(&global, "use = sample")?;
+    let local_dag = compile(&local, "use = run")?;
+    let bare = global.replace("map {0}", "map 0");
+    let naked = local.replace("f {0}", "f 0");
+    let inferred = global.replace(hidden, "packet I -o packet I");
+    for bad in [&bare, &naked, &inferred] {
+        assert!(modules.statement(bad, BUDGET).is_err());
+    }
+
+    // Change the binder in both the source and its graph. The term
+    // still has the right result but leaves its linear argument unused.
+    let drop = format!("{data}\ndrop : packet 0 -> packet 0 = x => seed\n%synth use : packet 0");
+    let drop_dag = compile(&drop, "use = drop seed")?;
+    let linear = drop.replace("packet 0 ->", "packet 0 -o");
+    assert!(modules.statement(&linear, BUDGET).is_err());
+    let ty_id: usize = drop_dag
+        .lines()
+        .find_map(|line| line.strip_prefix("def drop "))
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let ty_row = drop_dag.lines().nth(ty_id + 1).unwrap();
+    assert!(ty_row.starts_with("arrow w "));
+    let unpaid = drop_dag.replace(ty_row, &ty_row.replace("arrow w ", "arrow 1 "));
+    let right = [
+        (&other, &changed),
+        (&global, &global_dag),
+        (&local, &local_dag),
+        (&drop, &drop_dag),
+    ];
+    let wrong = [
+        (&source, &changed),
+        (&other, &dag),
+        (&source, &omitted),
+        (&source, &opaque),
+        (&forward, &dag),
+        (&assumed, &dag),
+        (&bare, &global_dag),
+        (&naked, &local_dag),
+        (&inferred, &global_dag),
+        (&linear, &unpaid),
+    ];
+    input.push(
+        "definitions",
+        wrong.len(),
+        &source,
+        &dag,
+        &format!("{}\n", right.len()),
+    );
+    for (src, graph) in right.into_iter().chain(wrong) {
+        writeln!(input.data, "{src}\n\n{graph}").unwrap();
+    }
+    Ok(())
+}
+
 // All three bodies replay in the opaque context. The source binds one
 // of them. An extra postulate lets a caller reach the empty type, and
 // must exclude that otherwise valid linked example from closed mode.
@@ -3338,6 +3432,7 @@ fn case_steps() -> Result<(), String> {
     resume_cases(&mut input)?;
     definition_cases(&mut input)?;
     closed_definition(&mut input)?;
+    definition_chain(&mut input)?;
     named_cases(&mut input)?;
     named_definition(&mut input)?;
     direct_definition(&mut input)?;

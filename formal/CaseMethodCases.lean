@@ -1,4 +1,4 @@
-import DefinitionMeaning
+import DefinitionChain
 import CaseChain
 import MethodContinuation
 
@@ -639,11 +639,29 @@ private def directFollow (src dag current : String) : Reader Unit := do
 
 end
 
+-- The shared graph orders declarations by first use. Two distinct
+-- source slots may have the same checked body node.
+private def definitions (source dag : String) (n : Nat) : Reader Unit := do
+  let some (h,defs) := EventText.definedHeader source | failure
+  let some (_,sites) := EventText.definedGraph h defs dag | failure
+  guard ((EventText.header source).isNone && (EventText.readGraph h dag).isNone)
+  guard (defs.map EventText.SourceBody.slot != sites.map EventText.BodySite.slot)
+  guard (¬ (sites.map EventText.BodySite.body).Nodup)
+  guard (EventText.DefinitionChain.check source dag).isSome
+  let some accepted := (← takeBlock).toNat? | failure
+  for _ in [:accepted] do
+    guard (EventText.DefinitionChain.check (← takeBlock) (← graph)).isSome
+  for _ in [:n] do
+    guard (EventText.DefinitionChain.check (← takeBlock) (← graph)).isNone
+
 private def comparison : Reader Nat := do
   let [kind,count] := (← takeBlock).splitOn " " | failure
   let some n := count.toNat? | failure
   let src ← takeBlock
   let dag ← graph
+  if kind == "definitions" then
+    definitions src dag n
+    return n
   if kind == "direct-follow" then
     guard (n = 5)
     directFollow src dag (← graph)

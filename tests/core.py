@@ -46,7 +46,39 @@ def chu(text, *, accept=False):
     return p.stderr
 
 
+def closed_chain(folder):
+    source, proof, graph = (folder / name for name in ("chain.no", "proof", "graph.lno"))
+    chain = """%data flag : type where
+  high : flag
+  low : flag
+first : flag = high
+relay : flag = first
+%synth use : flag
+"""
+    source.write_text(chain)
+    proof.write_text("use = relay\n")
+    graph.write_bytes(subprocess.check_output([no, "--compile-proof", proof, source], timeout=10))
+
+    def verify(path, good):
+        result = subprocess.run([lean, "--verify-closed", path, graph],
+                                text=True, capture_output=True, timeout=10)
+        assert result.returncode == (0 if good else 1), result
+        assert result.stdout == ("accept closed LF graph\n" if good else ""), result
+
+    verify(source, True)
+    article = source.with_suffix(".lno")
+    article.write_text("Two definitions\n\n" + "".join(">" + line for line in chain.splitlines(True)))
+    verify(article, True)
+    # Both choices have the declared type. Only one matches the graph.
+    source.write_text(chain.replace("= high", "= low"))
+    verify(source, False)
+    # An unused object assumption is absent from the dependency graph.
+    source.write_text(chain.replace("first :", "unused : flag\nfirst :"))
+    verify(source, False)
+
+
 with tempfile.TemporaryDirectory() as tmp:
+    closed_chain(Path(tmp))
     graph = Path(tmp)/"claim.core"
     source = Path(tmp)/"term.no"
     stock = {}
