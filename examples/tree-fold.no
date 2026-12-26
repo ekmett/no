@@ -15,7 +15,7 @@ fold : tree -> shape -> type
 atRed : fold red left
 atBlue : fold blue right
 atWrap : 0 x : tree, 0 y : shape. fold x y -> fold (wrap x) y
-atFork : {0 x y : tree} -> {0 l r : shape} ->
+atFork : {0 x y : tree, 0 l r : shape}.
   fold x l -> fold y r -> fold (fork x y) (pair r l)
 
 %worlds () (fold _ _)

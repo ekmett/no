@@ -152,7 +152,7 @@ arguments. It must be fully applied wherever a type is required.
 In [push.no](examples/push.no), the constructor has type
 
 ```no
-cons : {0 n : nat} -> {0 a : type} -> a -o vec n a -o vec (add n 1) a
+cons : {0 n : nat, 0 a : type}. a -o vec n a -o vec (add n 1) a
 ```
 
 The graph records both inferred arguments to `cons x xs` and the
@@ -1102,7 +1102,7 @@ counts can still exhaust the work budget.
 Insert these lines before `%synth` in [Route](examples/route.no).
 
 ```no
-collect : {0 a : type} -> {0 n : nat} -> vec n a -o vec n a -o chunk n a
+collect : {0 a : type, 0 n : nat}. vec n a -o vec n a -o chunk n a
 seal : 0 a : type, 0 n : nat. vec n a -o chunk n a -o out n a
 glue : 0 n : nat, 0 a : type. vec n a -o vec n a -o chunk n a
 ```

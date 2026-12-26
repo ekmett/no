@@ -1141,6 +1141,49 @@ impl Parser {
         }
     }
 
+    // Each comma starts a fresh typed group. Only its visibility is
+    // shared with other groups inside the same braces.
+    fn parameter_group(
+        &mut self,
+        k: &mut Kernel,
+        implicit: bool,
+        pending: &mut Vec<PendingBinder>,
+    ) -> Result<(), String> {
+        let q = if self.eat("0") {
+            Qty::Zero
+        } else if self.eat("1") {
+            Qty::One
+        } else if implicit {
+            if self.peek() != "w" || self.tokens[self.at + 1].text == ":" {
+                return Err("expected quantity 0, 1 or w".to_string());
+            }
+            self.at += 1;
+            Qty::Many
+        } else if ident(self.peek()) {
+            Qty::Many
+        } else {
+            return Err("expected quantity 0, 1 or a binder name".to_string());
+        };
+        let mut names = vec![(self.at, self.name()?)];
+        while ident(self.peek()) {
+            names.push((self.at, self.name()?));
+        }
+        self.expect(":")?;
+        let ty = self.expr(k)?;
+        // The shared domain was parsed before any sibling was in scope.
+        for (i, (at, name)) in names.into_iter().enumerate() {
+            self.tokens[at].local = Some(at);
+            self.locals.push((name, Some(at)));
+            let dom = k.weaken(ty, i)?;
+            pending.push(if implicit {
+                PendingBinder::Implicit(q, dom)
+            } else {
+                PendingBinder::Named(q, dom)
+            });
+        }
+        Ok(())
+    }
+
     fn parameters(
         &mut self,
         k: &mut Kernel,
@@ -1153,41 +1196,14 @@ impl Parser {
         let mut first = true;
         loop {
             let implicit = form == Telescope::Open && self.eat("{");
-            let q = if self.eat("0") {
-                Qty::Zero
-            } else if self.eat("1") {
-                Qty::One
-            } else if implicit {
-                if self.peek() != "w" || self.tokens[self.at + 1].text == ":" {
-                    return Err("expected quantity 0, 1 or w".to_string());
-                }
-                self.at += 1;
-                Qty::Many
-            } else if ident(self.peek()) {
-                Qty::Many
-            } else {
-                return Err("expected quantity 0, 1 or a binder name".to_string());
-            };
-            let mut names = vec![(self.at, self.name()?)];
-            while ident(self.peek()) {
-                names.push((self.at, self.name()?));
-            }
-            self.expect(":")?;
-            let ty = self.expr(k)?;
+            self.parameter_group(k, implicit, pending)?;
             if implicit {
+                while self.eat(",") {
+                    k.tick()?;
+                    self.parameter_group(k, true, pending)?;
+                }
                 self.expect("}")?;
                 k.has_implicits = true;
-            }
-            // The shared domain was parsed before any sibling was in scope.
-            for (i, (at, name)) in names.into_iter().enumerate() {
-                self.tokens[at].local = Some(at);
-                self.locals.push((name, Some(at)));
-                let dom = k.weaken(ty, i)?;
-                pending.push(if implicit {
-                    PendingBinder::Implicit(q, dom)
-                } else {
-                    PendingBinder::Named(q, dom)
-                });
             }
             if first && implicit && self.eat("->") {
                 return Ok(());
@@ -3031,7 +3047,7 @@ mod tests {
             (
                 "vec : nat -> type\np : 0 n : nat. vec n -> vec n -> type\nboth : p N V W",
                 "both",
-                "{0 N : nat}, {0 V W : (vec N)}. ",
+                "{0 N : nat, 0 V W : (vec N)}. ",
                 "p N V W",
             ),
         ] {
@@ -3077,7 +3093,7 @@ mod tests {
             ("use", "f : ({0 x1 : type}, x : x1. x1)"),
             ("same", "family {2}"),
             ("mix", "x : nat, {0 x1 : nat}, h :"),
-            ("alt", "{0 x0 : type}, {w x1 x2 : x0}. x0"),
+            ("alt", "{0 x0 : type, w x1 x2 : x0}. x0"),
         ] {
             let ty = k.constant_type(k.lookup(name)?);
             let text = k.pretty(ty, &mut Vec::new(), 64);
@@ -3094,6 +3110,91 @@ mod tests {
             "bad : {Y X}. family {Y}",
         ] {
             assert!(Parser::new(bad)?.run(&mut k, false).is_err(), "{bad}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn grouped_implicit_products_preserve_scope_and_quantity() -> Result<(), String> {
+        let mut k = Kernel::new(200_000);
+        let source = "action : type -> type
+token : action nat
+use : {0 a : type, w d : action a} -> action a = a d => d
+%check use {nat} {token} : action nat
+link : {
+  0 a : type, # earlier groups are in scope inside these braces
+  0 p : (x : a. type),
+  w x : a,
+  1 y : p x
+}. p x = a p x y => y
+%check link : {0 a : type} -> {0 p : a -> type} -> {w x : a} -> {1 y : p x} -> p x
+mixed : n : nat, {0 a : type, w x : a}, 1 y : a, {0 p : a -> type, w z : p x}. a =
+  n a x y p z => y
+later : {0 a : type, 0 b : type}. a -> {0 n : nat, w x : b}. b
+pair : {1 x : nat, w y : nat}, z : nat. nat =
+  x y z => add x (add y (add z z))
+%check pair {1} {2} 3 : nat
+named : {0 a : type, w x : a}, w : a. a = a x w => w";
+        Parser::new(source)?.run(&mut k, false)?;
+        for (name, part) in [
+            (
+                "link",
+                "{0 x0 : type, 0 x1 : (x : x0. type), w x2 : x0, 1 x3 : (x1 x2)}.",
+            ),
+            (
+                "mixed",
+                "n : nat, {0 x1 : type, w x2 : x1}, 1 y : x1, {0 x4 :",
+            ),
+            (
+                "later",
+                "{0 x0 x1 : type}. (x0 -> ({0 x3 : nat, w x4 : x1}. x1))",
+            ),
+            ("named", "{0 x0 : type, w x1 : x0}, w : x0. x0"),
+        ] {
+            let ty = k.constant_type(k.lookup(name)?);
+            let text = k.pretty(ty, &mut Vec::new(), 64);
+            assert!(text.contains(part), "{name}: {text}");
+            Parser::new(&format!("%check {name} : {text}"))?.run(&mut k, false)?;
+        }
+        for bad in [
+            "bad : {0 a : type, x : a}. a",
+            "bad : {0 a : type, 0 x : a,}. a",
+            "bad : {0 a : type, {1 x : a}}. a",
+            "bad : {0 x : nat, 1 y : nat}. nat = x y => x",
+            "bad : {w x : nat, 1 y : nat}. nat = x y => x",
+            "bad : {0 a : type, w x : a}, y : a -> a",
+        ] {
+            assert!(Parser::new(bad)?.run(&mut k, false).is_err(), "{bad}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn grouped_push_preserves_graph() -> Result<(), String> {
+        let source = |binder: &str| {
+            format!(
+                "vec : nat -> type -> type\n\
+             cons : {binder} a -o vec n a -o vec (add n 1) a\n\
+             %synth push : 0 n : nat, 0 a : type. a -o vec n a -o vec (add n 1) a"
+            )
+        };
+        let modules = Modules::default();
+        let compile = |s: &str| {
+            compile_proof(
+                &modules,
+                &source(s),
+                "push = n a x xs => cons x xs",
+                100_000,
+            )
+        };
+        let graph = compile("{0 n : nat} -> {0 a : type} ->")?;
+        for binder in [
+            "{0 n : nat}, {0 a : type}.",
+            "{0 n : nat, 0 a : type}.",
+            "{0 n : nat, 0 a : type} ->",
+        ] {
+            assert_eq!(compile(binder)?, graph);
+            assert_eq!(replay(&modules, &source(binder), &graph, 100_000)?, 1);
         }
         Ok(())
     }

@@ -230,7 +230,7 @@ private def form (owner : Option (Form × Nat)) (atoms : List String) (families 
     let ":" :: fields := rest.drop names.length | failure
     -- Retain the written visibility separately. The generated arm
     -- exposes every implicit constructor argument as a named field.
-    let natural := (LFSyntax.natDomain fields).filter (fun tail => tail.head? == some "}")
+    let natural := (LFSyntax.natDomain fields).bind LFSyntax.implicitTail
     if owner.isSome && natural.isNone && (erasedDomain fields).isNone then
       guard (!names.isEmpty && names.length ≤ 256 && names.all LFSyntax.identifier)
       let (a,more) ← form none atoms families scope n fields
@@ -245,15 +245,15 @@ private def form (owner : Option (Form × Nat)) (atoms : List String) (families 
       let t := (List.range names.length).foldr (fun k t =>
         Form.arr true .zero (if k = 0 then a else a.lift k 0) t) b
       return (t,after)
-    let (role,bind,more) ← match natural with
-      | some more => do
+    let (role,bind,tail) ← match natural with
+      | some tail => do
         guard (← unbound scope "nat")
-        pure (NameRole.index, Form.implicitNat,more)
+        pure (NameRole.index, Form.implicitNat,tail)
       | none => do
         let (arity,more) ← erasedDomain fields
         if arity > 0 then guard (← unbound scope "nat")
-        pure (NameRole.parameter arity,bindKind true arity,more)
-    let tail ← LFSyntax.implicitTail more
+        let tail ← LFSyntax.implicitTail more
+        pure (NameRole.parameter arity,bindKind true arity,tail)
     guard (!names.isEmpty && names.length ≤ 256 && names.all LFSyntax.identifier)
     let (b,after) ← form owner atoms families (names.reverse.map (·,role) ++ scope) n tail
     return (names.foldl (fun v _ => bind v) b,after)

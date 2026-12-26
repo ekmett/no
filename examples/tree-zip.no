@@ -17,8 +17,8 @@ join : pairs L -> pairs R -> pairs (fork L R)
 zip : {0 s : shape} -> tree s -> tree s -> pairs s -> type
 %mode zip +X +Y -Z
 zipLeaf : {0 x y : color} -> zip (leaf x) (leaf y) (cell x y)
-zipBranch : {0 l r : shape} -> {0 x u : tree l} -> {0 y v : tree r} ->
-  {0 a : pairs l} -> {0 b : pairs r} ->
+zipBranch : {0 l r : shape, 0 x u : tree l, 0 y v : tree r,
+  0 a : pairs l, 0 b : pairs r}.
   zip x u a -> zip y v b ->
   zip (branch x y) (branch u v) (join a b)
 %worlds () (zip _ _ _)

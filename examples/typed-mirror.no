@@ -8,12 +8,12 @@ of : tm -> tp -> type
 typed : of lit base
 
 tree : type
-leaf : {0 x : tm} -> {0 a : tp} -> of x a -o tree
+leaf : {0 x : tm, 0 a : tp}. of x a -o tree
 node : tree -o tree -o tree
 
 mirror : tree -> tree -> type
 %mode mirror +X -Y
-mirLeaf : {0 x : tm} -> {0 a : tp} -> {0 h : of x a} -> mirror (leaf h) (leaf h)
+mirLeaf : {0 x : tm, 0 a : tp, 0 h : of x a}. mirror (leaf h) (leaf h)
 mirNode : {0 a b c d : tree} -> mirror a c -> mirror b d ->
   mirror (node a b) (node d c)
 

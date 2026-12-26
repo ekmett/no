@@ -1,13 +1,13 @@
 # Term search over an abstract vector library. The outer vector is linear.
 vec : nat -> type -> type
 nil : {0 a : type} -> vec 0 a
-cons : {0 n : nat} -> {0 a : type} -> a -o vec n a -o vec (add n 1) a
+cons : {0 n : nat, 0 a : type}. a -o vec n a -o vec (add n 1) a
 
 replicate : n : nat. {0 a : type} -> a -> vec n a
-zipWith : {0 n : nat} -> {0 a b c : type} ->
+zipWith : {0 n : nat, 0 a b c : type}.
     (a -o b -o c) -> vec n a -o vec n b -o vec n c
 
-fold : {0 n : nat} -> {0 a : type} ->
+fold : {0 n : nat, 0 a : type}.
     vec n a -o 0 p : nat -> type.
     p 0 -o (0 k : nat. a -o p k -o p (add k 1)) -> p n
 

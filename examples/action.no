@@ -5,9 +5,9 @@
   start : a
   step : a -o a
 
-advance : {0 a : type}, {w d : action a}. a =
+advance : {0 a : type, w d : action a}. a =
   a d => step start
-twice : {0 a : type}, {w d : action a}. a -o a =
+twice : {0 a : type, w d : action a}. a -o a =
   a d x => step (step x)
 
 %data barrier : type where

@@ -12,7 +12,7 @@ chain = linked (x p => p) (y q => q) (z r => r)
 %check chain : family (x => x)
 
 # The second argument of g is independent of the first side.
-wider : {0 f : tm -> tm} -> {0 g : tm -> tm -> tm} ->
+wider : {0 f : tm -> tm, 0 g : tm -> tm -> tm}.
   (0 x y : tm. of (f x) -o of (g x y)) -o
   (0 z : tm. of z -o of (f z)) -o family (x => g x x)
 wide = wider (x y p => p) (z r => r)

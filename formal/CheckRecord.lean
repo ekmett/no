@@ -74,8 +74,23 @@ import SignedAir
     | return false
   return decide (h.target = c.target) &&
     ["(x : nat,) -> nat","(x : nat,, y : nat) -> nat","(x : nat, y) -> nat",
-     "(x : nat, nat -> nat) -> nat","{0 x : nat, 0 y : nat} -> nat"].all
+     "(x : nat, nat -> nat) -> nat","{0 x : nat, y : nat} -> nat"].all
       (fun ty => (read ty).isNone)
+
+-- A comma inside braces keeps each domain implicit. A comma outside
+-- returns to the open telescope. Both readers retain the binder tags.
+#guard Id.run do
+  let read := fun ty => No.EventText.subjectHeader ("p : nat -> nat -> type\n%synth goal : " ++ ty)
+  let ty := "{0 n : nat, 0 m : nat}, 1 h : p n m. p n m"
+  let some h := read ty | return false
+  let some c := read "{0 n : nat} -> {0 m : nat} -> (1 h : p n m) -> p n m" | return false
+  let some table := No.EventText.Subject.dictionary h [] | return false
+  let some (row,[]) := No.EventText.Subject.declaration h table []
+    (No.LFSyntax.tokens ("goal : " ++ ty)) | return false
+  return decide (h.target = c.target ∧ row.ty = h.target.dataRaw ∧
+    row.binders = ["implicit","implicit","pi"]) &&
+    ["{0 n : nat,} -> nat","{0 n : nat,, 0 m : nat}. nat","{0 n : nat, 0 m} -> nat",
+     "0 i : nat, {0 n : nat, 0 m : nat} -> nat"].all fun bad => (read bad).isNone
 
 -- An order-only prefix belongs to a declaration. Typed braces and
 -- anonymous arrows keep their distinct visibility and grade.

@@ -644,7 +644,7 @@ board : {Rows Cols Blocks} ->
 The three named parameters infer as `grid`. They are implicit and erased.
 Here `{Rows Cols Blocks} ->` can be left out because the first occurrence
 order is the same. The constructor also accepts the fully written
-telescope `{0 Rows : grid} -> {0 Cols : grid} -> {0 Blocks : grid} ->`.
+telescope `{0 Rows : grid, 0 Cols : grid, 0 Blocks : grid}` before the dot.
 To inhabit `sudoku rows`, instantiate `board` with the three grids and
 supply five derivations. Search runs that rule backwards. It uses
 `columnCons` nine times, `boxes3` once and `eachCons` 27 times. The 27

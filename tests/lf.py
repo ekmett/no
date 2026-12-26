@@ -1257,7 +1257,9 @@ escape = bad (x y p => p) (x y p => p)
 """
 run(capture,"younger binder")
 run(capture.replace("of y -o","of x -o"))
-run(deferred.replace("{0 g : tm -> tm -> tm}", "{1 g : tm -o tm -o tm}"),"inferred 0")
+linear_g = deferred.replace("0 g : tm -> tm -> tm", "1 g : tm -o tm -o tm")
+assert linear_g != deferred
+run(linear_g,"inferred 0")
 # In both variants only y survives the first equation. The composite
 # argument in the second equation is outside the pattern fragment until
 # pruning discards that position. Permuting the other spine preserves y.

@@ -120,6 +120,10 @@ fn variants(
     } = observed(source, entry)?;
     write!(input, "yes\n{base}\n{schedule}\n").unwrap();
     for &(from, to) in edits {
+        assert!(
+            source.contains(from),
+            "missing {entry} fixture text {from:?}"
+        );
         let Snapshot {
             frozen: actual,
             plan: typed,
@@ -232,10 +236,10 @@ fn resources(input: &mut String) -> Result<(), String> {
 #[ignore = "compare checked indexed declarations and schedule rows with Lean"]
 fn checked_schedules() -> Result<(), String> {
     let source = include_str!("../../examples/lamp-echo.no");
-    let explicit = ("echoStep : {0 n : depth} ->", "echoStep : (0 n : depth) ->");
+    let explicit = ("echoStep : {0 n : depth, ", "echoStep : (0 n : depth) -> {");
     let across = (
-        "{0 t : lamp n} ->\n  pulse x p y ->",
-        "pulse x p y ->\n  {0 t : lamp n} ->",
+        ", 0 t : lamp n}.\n  pulse x p y ->",
+        "}.\n  pulse x p y ->\n  {0 t : lamp n} ->",
     );
     let mut input = String::new();
     contexts(&mut input)?;

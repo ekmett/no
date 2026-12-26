@@ -1484,9 +1484,9 @@ with tempfile.TemporaryDirectory() as tmp:
 
         # Parameter declarations can be interleaved with proof arguments.
         interleaved = replace(original,
-            "{0 dv : of v a} -> {0 dw : of w b} ->\n"
+            ",\n  0 dv : of v a, 0 dw : of w b}.\n"
             "  pres e1 d1 (ofLam db) ->\n  pres e2 d2 dv ->",
-            "pres e1 d1 (ofLam db) ->\n  (0 dv : of v a) -> pres e2 d2 dv ->\n"
+            "}.\n  pres e1 d1 (ofLam db) ->\n  (0 dv : of v a) -> pres e2 d2 dv ->\n"
             "  {0 dw : of w b} ->")
         source.write_text(interleaved)
         assert partial(source) == (inputs, outputs)
@@ -1494,7 +1494,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert moved != schedule
         canonical(validate(moved))
         validate(moved, mode="--normalized")
-        reordered = replace(interleaved, "{0 m n v w : tm}", "{0 w n m v : tm}")
+        reordered = replace(interleaved, "0 m n v w : tm", "0 w n m v : tm")
         source.write_text(reordered)
         reordered_plan = project(source)
         canonical(validate(reordered_plan))

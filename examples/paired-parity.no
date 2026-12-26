@@ -24,17 +24,17 @@ right : {0 n : length} -> clock -> path n -> side -> type
 %mode right +C +P -S
 
 leftStop : {0 c : clock} -> left stop c alice
-leftIdle : {0 n : length} -> {0 p : path n} -> left (step p) idle alice
-leftPause : {0 n : length} -> {0 p : path n} -> {0 c : clock} ->
+leftIdle : {0 n : length, 0 p : path n}. left (step p) idle alice
+leftPause : {0 n : length, 0 p : path n, 0 c : clock}.
   left (step p) (pause c) alice
-leftStep : {0 n : length} -> {0 p : path n} -> {0 c : clock} -> {0 s : side} ->
+leftStep : {0 n : length, 0 p : path n, 0 c : clock, 0 s : side}.
   right c p s -> left (step p) (tick c) s
 
-rightIdle : {0 n : length} -> {0 p : path n} -> right idle p bob
+rightIdle : {0 n : length, 0 p : path n}. right idle p bob
 rightStop : {0 c : clock} -> right (tick c) stop bob
-rightPause : {0 n : length} -> {0 p : path n} -> {0 c : clock} ->
+rightPause : {0 n : length, 0 p : path n, 0 c : clock}.
   right (pause c) p bob
-rightStep : {0 n : length} -> {0 p : path n} -> {0 c : clock} -> {0 s : side} ->
+rightStep : {0 n : length, 0 p : path n, 0 c : clock, 0 s : side}.
   left p c s -> right (tick c) (step p) s
 
 %worlds () (left _ _ _) (right _ _ _)

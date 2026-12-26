@@ -411,6 +411,11 @@ combine : (0 i : nat, 0 x y : tree i{ih}) -> {result}
             term = f"tree_{mode} (j v => {at('j', 'v')}) {{1}} (fork {{0}} {children}) <ay,<an,combine>>"
             sources.append(text)
             graphs.append(sample(mode, text, term, expected))
+            if fields.startswith("{"):
+                # The second implicit group depends on the first.
+                grouped = text.replace("{0 i : nat} -> {0 x : tree i}",
+                                       "{0 i : nat, 0 x : tree i}")
+                assert sample(mode, grouped, term, expected) == graphs[-1]
         inspect_pair(mode, computed, sources, graphs)
         wrong(mode, sources[0], graphs[1])
         wrong(mode, sources[1], graphs[0])

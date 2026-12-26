@@ -683,7 +683,7 @@ def run():
     # Free uppercase identifiers are declaration-local implicit binders.
     generalized="vec : nat -> type -> type\ncons : A -o vec N A -o vec (add N 1) A\nid : A -o A = x => x\nuse = id 3"
     assert open_doc(generalized)==[]
-    assert doc("hover",position=pos(1,1))["contents"]["value"]=="cons : {0 A : type}, {0 N : nat}. A -o vec N A -o vec (add N 1) A"
+    assert doc("hover",position=pos(1,1))["contents"]["value"]=="cons : {0 A : type, 0 N : nat}. A -o vec N A -o vec (add N 1) A"
     assert "N : nat" in doc("hover",position=pos(1,16))["contents"]["value"]
     assert doc("hover",position=pos(3,7))["contents"]["value"]=="id : {0 A : type}. A -o A"
     assert len(doc("documentHighlight",position=pos(1,7)))==3
@@ -713,7 +713,7 @@ def run():
     assert open_doc(data)==[]
     syms={s["name"]:s["detail"] for s in doc("documentSymbol")}
     assert syms["bit"]=="bit : type" and syms["off"]=="off : bit",syms
-    assert syms["cons"].startswith("cons : {0 A : type}, {0 N : nat}."),syms
+    assert syms["cons"].startswith("cons : {0 A : type, 0 N : nat}."),syms
     lines=data.splitlines()
     arm=next(i for i,line in enumerate(lines) if line.strip()=="off => on")
     lhs,rhs=lines[arm].index("off"),lines[arm].index("on")

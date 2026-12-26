@@ -196,7 +196,8 @@ when the query uses the qualified name. Collisions are errors. Imports are direc
 Dependencies shared by several modules have one identity per kernel.
 The loader rejects cycles and checks modules before checking the entry
 file. Imported files can use `%use`, LF declarations, definitions, data
-blocks and `%check`. Keep search commands in the entry file.
+blocks, [classes and instances](#type-classes) and `%check`. Keep search
+commands in the entry file.
 
 Each invocation checks the dependency graph from the original source.
 `no --proof` checks the imports once, then starts discovery and replay
@@ -680,7 +681,7 @@ cons : A -o vec N A -o vec (add N 1) A
 id : A -o A = x => x
 ```
 
-Here `cons` starts with `{0 A : type} -> {0 N : nat} ->`. The body of
+The implicit parameters of `cons` are `{0 A : type, 0 N : nat}`. The body of
 `id` receives an implicit outer lambda for `A`. Explicit braced arguments
 use this order. Write a binder explicitly for a different quantity.
 Lowercase free names require declarations. In a standalone `%check` the
@@ -872,19 +873,32 @@ pairWith : nat -> {0 b : type}. b -> nat & b = n b x => <n, x>
 %norm snd (pairWith 5 {nat} 3) : nat
 ```
 
+Group consecutive implicit parameters inside one pair of braces.
+Separate the typed groups with commas and place the dot after the
+closing brace. Give each group its own grade. A later group may refer
+to an earlier one, as in `{0 n : nat, 0 xs : vec n nat}`.
+
 In the [vector example](examples/implicit.no), both the length and the
 element type can be implicit.
 
 ```
 vec : nat -> type -> type
 nil : {0 a : type} -> vec 0 a
-cons : {0 n : nat} -> {0 a : type} -> a -o vec n a -o vec (add n 1) a
+cons : {0 n : nat, 0 a : type}. a -o vec n a -o vec (add n 1) a
 
 two = cons 17 (cons 42 nil)
 %check two : vec 2 nat
 %check nil : vec 0 nat
 one = cons {0} {nat} 17 (nil {nat})
 ```
+
+The [push example](examples/push.no) uses this same constructor. No also
+accepts `{0 n : nat} -> {0 a : type} ->` and
+`{0 n : nat}, {0 a : type}.` for the same parameters. At a call site,
+supply each argument in its own braces, in order, as in
+`cons {0} {nat}` above. The
+[untyped form](#named-inferred-parameters) `{X Y} ->` still asks No
+to infer the parameter types.
 
 The [elaborator](src/core/elab.rs) inserts fresh holes at omitted positions
 and matches argument types and the expected result against dependent
@@ -927,17 +941,21 @@ lets us write the programs that use these operations once.
   start : a
   step : a -o a
 
-advance : {0 a : type}, {w d : action a}. a =
+advance : {0 a : type, w d : action a}. a =
   a d => step start
-twice : {0 a : type}, {w d : action a}. a -o a =
+twice : {0 a : type, w d : action a}. a -o a =
   a d x => step (step x)
 ```
 
-The erased argument `a` is the state type. The constraint
-`{w d : action a}` gives the function evidence `d` that `a` supports the
-methods. No passes `d` to `start` and `step` automatically.
-The quantity `w` allows reuse. In `twice`, both calls to `step` use
-the same evidence while the linear state `x` is consumed exactly once.
+The erased argument `a` is the state type. The second implicit parameter
+`w d : action a` gives the function evidence that `a` supports the methods.
+No passes this evidence to `start` and `step` automatically. The quantity
+`w` allows reuse. In `twice`, both calls to `step` use the same evidence
+while the linear state `x` is consumed exactly once.
+
+`action a` is a constraint. Use it in an unrestricted implicit binder
+on the abstract type `a`. You cannot pass an implementation as a value,
+alias the class or name a particular instance at a call site.
 
 ```no
 %data color : type where
@@ -971,11 +989,29 @@ like other LF declarations. An instance supplies exactly one equation
 per method, in any order. Give the class and a closed, named type in
 the instance head. Instances themselves have no names.
 
-Each class has at most one instance per type. For example, after
-`lamp : type = color`, `%norm advance : lamp` still gives `green`.
-A second instance for `action lamp` would be a duplicate. To give
-the same data a different behavior, wrap it in a distinct
-single-constructor `%data` type.
+Import the module defining an instance directly to use it. Each class
+has at most one instance per type across the entire import graph.
+Two definitions conflict even if both arrive through indirect imports.
+
+A type alias shares the original instance. To give the same data a
+different behavior, wrap it in a distinct single-constructor type.
+
+```no
+lamp : type = color
+%norm advance : lamp
+
+%data beacon : type where
+  steady : color -o beacon
+
+%instance action beacon where
+  start = steady red
+  step b = b
+
+%norm advance : beacon
+```
+
+The lamp advances to `green`. A separate instance for `action lamp`
+would duplicate `action color`. The beacon stays at `steady red`.
 
 Run `no examples/action.no` for the [full example](examples/action.no).
 There `%norm advance : barrier` gives `raised`. The proof `barrierLaw`

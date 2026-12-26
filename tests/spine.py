@@ -168,6 +168,29 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, term, dag, plan, weakened, full = (
         root / path for path in ("goal.no", "term", "graph", "plan", "weakened", "values"))
+    # A comma inside braces preserves implicit visibility. Reusing the
+    # graph should not let a plan cross a change of source bytes.
+    push = ("vec : nat -> type -> type\n"
+            "cons : {0 n : nat} -> {0 a : type} -> a -o vec n a -o vec (add n 1) a\n"
+            "%synth push : 0 n : nat, 0 a : type. a -o vec n a -o vec (add n 1) a")
+    plan_for(push)
+    original = plan.read_bytes()
+    reference = encode("n a x xs => cons x xs", "push")
+    for sep in (".", " ->"):
+        plan_for(push.replace("{0 n : nat} -> {0 a : type} ->", "{0 n : nat, 0 a : type}" + sep))
+        graph, row = encode("n a x xs => cons {n} {a} x xs", "push")
+        assert (graph, row) == reference
+        weakened.write_bytes(original)
+        run(lean, "--link-spine", source, weakened, full, reject=True)
+        reject_graph(graph.replace("implicit 0 ", "pi 0 ", 1))
+    mixed = ("vec : nat -> type -> type\n"
+             "cons : 0 n : nat, {0 a : type}, {0 b : type}, 1 x : a, 1 xs : vec n b. vec (add n 1) a\n"
+             "%synth push : 0 n : nat, 0 a b : type, 1 x : a, 1 xs : vec n b. vec (add n 1) a")
+    plan_for(mixed)
+    reference = encode("n a b x xs => cons n {a} {b} x xs", "push")
+    plan_for(mixed.replace("type}, {0 b", "type, 0 b"))
+    assert encode("n a b x xs => cons n {a} {b} x xs", "push") == reference
+
     goal = ("a : type\nb : type\n%synth use : "
             "(1 f : a -o b -o a -o b, 1 x : a, 1 y : b, 1 z : a) -> b")
     plan_for(goal)

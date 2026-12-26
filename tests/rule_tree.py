@@ -241,9 +241,10 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # A plan identifies free constructors and clause arguments, independent
     # of the arena and the spelling of bound variables.
-    source.write_text("unused : type\nnoise : unused\n" + base.replace(
-        "{0 l r : shape}", "{0 a b : shape}").replace(
-        "fold x l -> fold y r", "fold x a -> fold y b").replace("pair r l", "pair b a"))
+    renamed = change(base, "0 l r : shape", "0 a b : shape")
+    renamed = change(renamed, "fold x l -> fold y r", "fold x a -> fold y b")
+    renamed = change(renamed, "pair r l", "pair b a")
+    source.write_text("unused : type\nnoise : unused\n" + renamed)
     assert accept(source) == claim
 
     # A valid plan for another declaration is not evidence for this one.
@@ -268,8 +269,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # A premise is a binder too. Later parameters retain their original
     # levels, and both calls read only their own prefix of the telescope.
     interleaved = change(base,
-        "{0 x y : tree} -> {0 l r : shape} ->\n  fold x l -> fold y r",
-        "{0 x : tree} -> {0 l : shape} -> fold x l ->\n"
+        "{0 x y : tree, 0 l r : shape}.\n  fold x l -> fold y r",
+        "{0 x : tree, 0 l : shape}. fold x l ->\n"
         "  (0 y : tree, 0 r : shape) -> fold y r")
     source.write_text(interleaved)
     assert run(no, source) == run(no, example)
@@ -411,7 +412,7 @@ again : {0 x : loop} -> (0 y : answer) -> fold x y -> fold (turn x) y
     for text in [
         change(base, "atBlue : fold blue right", ""),
         change(base, "tree : type", "tree : type\nextra : tree"),
-        change(base, "{0 l r : shape}", "{0 l : shape}").replace(
+        change(change(base, "0 l r : shape", "0 l : shape"),
             "fold y r -> fold (fork x y) (pair r l)", "fold y l -> fold (fork x y) (pair l l)"),
     ]:
         source.write_text(text)

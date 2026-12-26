@@ -15,7 +15,7 @@ each : {0 a : type} -> 0 xs : list a, 0 p : a -> type. type
 eachNil : each {A} [] P
 eachCons : P X -o each {A} Xs P -o each {A} [X | Xs] P
 
-map : {0 a : type} -> {0 b : type} ->
+map : {0 a : type, 0 b : type}.
       0 xs : list a, 0 p : a -> b -> type, 0 ys : list b. type
 mapNil : map {A} {B} [] P []
 mapCons : P X Y -o map {A} {B} Xs P Ys -o map {A} {B} [X | Xs] P [Y | Ys]

@@ -156,7 +156,11 @@ def binderTail (stop : BinderEnd) : List String → Option (List String)
     return next
   | tail => stop.close tail
 
+-- A comma before the closing brace keeps the next group implicit.
+-- Resume at the same binder reader to check the next grade and domain
+-- in the extended scope. A comma after the brace stays outside.
 def implicitTail : List String → Option (List String)
+  | "," :: "0" :: fields => some ("{" :: "0" :: fields)
   | "}" :: "->" :: tail => some tail
   | "}" :: rest => binderTail .period rest
   | _ => none

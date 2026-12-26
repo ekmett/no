@@ -103,6 +103,33 @@ shadow : color -o color = start => start
         "ok %norm = red", "ok %norm = blue", "ok %norm = red", "ok %norm = blue"]
     assert "@class::" not in report and "@instance::" not in report
 
+    # Both start at red. An alias inherits the flip, while a wrapper can stay put.
+    tone = base + "tone : type = color\n"
+    run(tone + "%instance action tone where\n  start = red\n  step x = x\n", reject=True)
+    wrapped = tone + """%data beacon : type where
+  steady : color -o beacon
+%instance action beacon where
+  start = steady red
+  step b = b
+%norm <step start, step start> : tone & beacon
+"""
+    assert run(wrapped).endswith("ok %norm = <blue, (steady red)>\n")
+    law = "%synth contrast : eq (tone & beacon) <step start, step start> <blue, steady red>\n"
+    compile_proof(wrapped + law, "contrast = refl (tone & beacon) <blue, steady red>")
+
+    # No global instance is available. Both calls to f and the call to
+    # step must reuse d, while the linear input x is consumed just once.
+    grouped = signature + """%synth transport : {0 a : type, w d : action a},
+  f : ({0 b : type, w e : action b}. b -o b), 1 x : a. a
+"""
+    split = signature + """%synth transport : {0 a : type}, {w d : action a},
+  f : ({0 b : type} -> {w e : action b} -> b -o b), 1 x : a. a
+"""
+    transport = "transport = a d f x => f (step (f x))"
+    evidence = compile_proof(grouped, transport)
+    assert compile_proof(split, transport) == evidence
+    reject_proof(grouped.replace("f : (", "1 f : ("), evidence)
+
     # Equal method types do not identify different classes. Both local
     # dictionaries must be available when projecting the two branches.
     separate = base + """%class other a where

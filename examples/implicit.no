@@ -1,6 +1,6 @@
 vec : nat -> type -> type
 nil : {0 a : type} -> vec 0 a
-cons : {0 n : nat} -> {0 a : type} -> a -o vec n a -o vec (add n 1) a
+cons : {0 n : nat, 0 a : type}. a -o vec n a -o vec (add n 1) a
 
 two = cons 17 (cons 42 nil)
 %check two : vec 2 nat

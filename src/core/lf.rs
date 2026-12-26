@@ -205,17 +205,27 @@ impl PrintedDomains {
     }
 
     fn finish(self) -> String {
-        self.groups
-            .into_iter()
-            .map(|(names, domain, hidden)| {
-                if hidden {
-                    format!("{{{names} : {domain}}}")
-                } else {
-                    format!("{names} : {domain}")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
+        let mut out = String::new();
+        let mut braced = false;
+        for (names, domain, hidden) in self.groups {
+            if braced && !hidden {
+                out.push('}');
+            }
+            if !out.is_empty() {
+                out.push_str(", ");
+            }
+            if hidden && !braced {
+                out.push('{');
+            }
+            out.push_str(&names);
+            out.push_str(" : ");
+            out.push_str(&domain);
+            braced = hidden;
+        }
+        if braced {
+            out.push('}');
+        }
+        out
     }
 }
 

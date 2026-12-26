@@ -27,17 +27,17 @@ input : tm = app id (lit 42)
 # The first two derivations are inputs. The last is the output.
 # In the application case db is the typing proof under a hypothesis.
 # Applying db to v and dv performs substitution in that derivation.
-pres : {0 m v : tm} -> {0 a : tp} -> eval m v -> of m a -> of v a -> type
+pres : {0 m v : tm, 0 a : tp}. eval m v -> of m a -> of v a -> type
 %mode pres +E +D -Result
 presLit : {0 n : nat} -> pres (evLit {n}) (ofLit {n}) (ofLit {n})
-presLam : {0 f : tm -> tm} -> {0 a b : tp} ->
-  {0 d : (0 x : tm. of x a -> of (f x) b)} ->
+presLam : {0 f : tm -> tm, 0 a b : tp,
+  0 d : (0 x : tm. of x a -> of (f x) b)}.
   pres (evLam {f}) (ofLam d) (ofLam d)
-presApp : {0 m n v w : tm} -> {0 f : tm -> tm} -> {0 a b : tp} ->
-  {0 e1 : eval m (lam f)} -> {0 e2 : eval n v} -> {0 e3 : eval (f v) w} ->
-  {0 d1 : of m (arr a b)} -> {0 d2 : of n a} ->
-  {0 db : (0 x : tm. of x a -> of (f x) b)} ->
-  {0 dv : of v a} -> {0 dw : of w b} ->
+presApp : {0 m n v w : tm, 0 f : tm -> tm, 0 a b : tp,
+  0 e1 : eval m (lam f), 0 e2 : eval n v, 0 e3 : eval (f v) w,
+  0 d1 : of m (arr a b), 0 d2 : of n a,
+  0 db : (0 x : tm. of x a -> of (f x) b),
+  0 dv : of v a, 0 dw : of w b}.
   pres e1 d1 (ofLam db) ->
   pres e2 d2 dv ->
   pres e3 (db v dv) dw ->

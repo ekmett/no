@@ -42,9 +42,10 @@ a refund. [Literate No](LF.md#literate-source-files) accepts Bird-style
 `>` lines and LaTeX code blocks.
 
 Run `"$no" examples/action.no` to try [type classes](LF.md#type-classes).
-The same `twice` program takes two steps on a barrier or a traffic signal.
-The [example](examples/action.no) proves that the barrier returns to its
-starting position and shows why the signal doesn't.
+The [example](examples/action.no) proves that two steps restore a barrier
+and shows why they change a traffic signal. Both use the same `twice`
+function. Its [implicit arguments](LF.md#implicit-arguments)
+`{0 a : type, w d : action a}` supply the state type and its operations.
 
 Check the proofs for two choices of observable behavior.
 
