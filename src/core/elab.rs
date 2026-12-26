@@ -422,10 +422,32 @@ struct Application {
     // Original Pi at the current operand of an inspected run. Its
     // domain retains the holes shared by repeated fields.
     inspected: Option<Id>,
-    // Remaining fields with checked type arguments marked for lookahead.
+    // Original remaining product and checked substitutions by position.
+    // Apply them only to fields consulted by signed lookahead.
     marked: Option<Id>,
+    marks: Vec<(usize, Id)>,
     expected: Option<Id>,
     want: Option<Id>,
+}
+
+impl Application {
+    fn marked_field(&self, k: &mut Kernel) -> Result<Option<Id>, String> {
+        let Some(Pi(_, original, _, _)) = self.marked.map(|t| k.node(t)) else {
+            return Ok(None);
+        };
+        let mut field = original;
+        // Marks are closed names or inert symbols. Remove the newest
+        // binders first, counting unmarked intervening fields as usual.
+        // Test the original scope: an inserted symbol is always open.
+        for (removed, &(pos, value)) in self.marks.iter().rev().enumerate() {
+            let depth = self.pos - 1 - pos;
+            if k.fixed_under(original, depth) {
+                break;
+            }
+            field = k.subst_under(field, depth - removed, value)?;
+        }
+        Ok(Some(field))
+    }
 }
 
 // Only an operand can supply a signed name. An expected result
@@ -2287,6 +2309,7 @@ impl<'a> Elab<'a> {
             pos: 0,
             inspected: None,
             marked: None,
+            marks: Vec::new(),
             local: self.expansion.as_ref().is_some_and(|e| e.contains(head)),
             expected,
             want,
@@ -2607,11 +2630,16 @@ impl<'a> Elab<'a> {
                 // Earlier elements can solve a shared index. The
                 // original field still records where it came from.
                 if let Some(Resume::Apply(parent, _)) = parent {
-                    for t in [parent.inspected, parent.marked].into_iter().flatten() {
-                        if let Pi(_, original, _, _) = self.k.node(t) {
-                            if original != expected && !self.k.fixed_under(original, 0) {
-                                self.integer_indices(result, original, None)?;
-                            }
+                    let original = parent.inspected.and_then(|t| match self.k.node(t) {
+                        Pi(_, field, _, _) => Some(field),
+                        _ => None,
+                    });
+                    for field in [original, parent.marked_field(self.k)?]
+                        .into_iter()
+                        .flatten()
+                    {
+                        if field != expected && !self.k.fixed_under(field, 0) {
+                            self.integer_indices(result, field, None)?;
                         }
                     }
                 }
@@ -2750,8 +2778,8 @@ impl<'a> Elab<'a> {
     }
 
     // Ordinary substitution makes a supplied index indistinguishable
-    // from an unrelated constant. Retain its occurrences in a separate
-    // view of the telescope. Markers never enter the term or its type.
+    // from an unrelated constant. Record its position without copying
+    // the telescope. Markers never enter the term or its type.
     fn mark_argument(
         &mut self,
         call: &mut Application,
@@ -2763,6 +2791,9 @@ impl<'a> Elab<'a> {
             _ => None,
         });
         let body = prior.unwrap_or(arg.body);
+        if prior.is_none() {
+            call.marks.clear();
+        }
         if self.k.fixed_under(body, 0) {
             return Ok(());
         }
@@ -2790,19 +2821,17 @@ impl<'a> Elab<'a> {
             if let Some(hint) = hint {
                 let key = self.k.symbol("written type".into());
                 self.widen.insert(key, Hints::new(hint));
-                call.marked = Some(self.k.subst(body, key)?);
+                call.marks.push((call.pos, key));
+                call.marked = Some(body);
                 return Ok(());
             }
         }
         if prior.is_some() {
             // A checked family can reveal another rigid head.
-            call.marked = Some(
-                if matches!(self.k.node(arg.domain), Pi(..)) && matches!(self.k.node(x), Const) {
-                    self.k.subst(body, x)?
-                } else {
-                    body
-                },
-            );
+            if matches!(self.k.node(arg.domain), Pi(..)) && matches!(self.k.node(x), Const) {
+                call.marks.push((call.pos, x));
+            }
+            call.marked = Some(body);
         }
         Ok(())
     }

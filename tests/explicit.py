@@ -2116,6 +2116,18 @@ place : permutation 2 Xs -o tasks Xs""")
         source, "result = take {int} (put {box int} (put {int} (of_nat n))) {i}")
     verify(source, "result = take (put (put n))", reject=True)
 
+    # Marked carriers straddle a non-type operand. A later family
+    # exposes the fields in reverse order, reusing the first index.
+    source.write_text(tags + box + "s : type = int\n"
+                      "use : {0 a : type} -> (0 gap : nat) -> (0 b : type) -> "
+                      "(0 f : type -> type) -> f b -o f a -o f b -o nat\n%synth result : nat")
+    for b, leaf in (("nat", "n"), ("int", "(of_nat n)")):
+        call = f"result = use {{s}} 0 {b} box"
+        branch = f"(put {{{b}}} {leaf})"
+        assert compile_proof(source, call + " (put n) (put (id n)) (put n)") == compile_proof(
+            source, f"{call} {branch} (put {{s}} (of_nat (id {{nat}} n))) {branch}")
+    verify(source, "result = use {s} 0 nat box (put n) (put n) (put (-0))", reject=True)
+
     # The preceding family argument can expose a rigid field head.
     source.write_text(tags + box +
                       "use : {0 a b : type} -> b -o (0 f : type -> type) -> f a -o tag a -o nat\n"

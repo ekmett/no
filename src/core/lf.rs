@@ -1321,7 +1321,11 @@ impl Kernel {
         self.rewrite(t, 0, None, by)
     }
     pub fn subst(&mut self, t: Id, a: Id) -> Result<Id, String> {
-        self.rewrite(t, 0, Some(a), 0)
+        self.subst_under(t, 0, a)
+    }
+    // Remove a binder beneath a prefix of newer binders.
+    pub(crate) fn subst_under(&mut self, t: Id, depth: usize, a: Id) -> Result<Id, String> {
+        self.rewrite(t, depth, Some(a), 0)
     }
     // Remove the innermost hypothesis if it does not occur, including
     // in erased positions. Older free indices still have to move down.
