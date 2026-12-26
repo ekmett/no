@@ -6329,6 +6329,25 @@ It requires a shared hash log and the conditional draw laws, including
 discarded attempts. The theorem does not construct those histories from
 a real hash function or prove correspondence to a Rust decoder.
 
+[GoldFiles.sound](GoldFiles.lean) derives that coverage from one
+[chronological experiment](GoldJournal.lean). The scheduler reserves
+an untouched group of streams, decodes the challenges and branches on
+the complete replies. Every BLAKE3 input contributes its first 32
+bytes to the Merkle history, including inputs first read as longer
+streams. Both projections start on the population **before** exposing
+that group. A rejected sampler branch can finish without issuing a
+challenge. The conditional laws apply at each successful first issue.
+
+For every submitted file, [GoldReplay.required](GoldReplay.lean)
+replays the verifier and computes the declarations, digest events
+and keyed challenges to read back. Each challenge lookup uses the
+engine, serialized input and scalar index. A release must also match
+the original fixed semantic request and answer. This last equality
+involves function-valued oracles and is an ideal hypothesis.
+`GoldFiles.finite` derives the digest law in the finite product world.
+The experiment still needs a supported schedule and the conditional
+sampler laws for its decoders.
+
 [CheckedPaths.lean](CheckedPaths.lean) checks finite maps of opened rows.
 For a fixed transcript and certified coset, `check_iff` equates the
 coalesced fold and composition checks with every original path, including
