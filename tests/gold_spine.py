@@ -1199,6 +1199,17 @@ def legacy_choice(directory):
     plan.write_bytes(public)
     verify(source, "padded")
 
+    # A literal index is enough for a checked assignment. The writer
+    # must not depend on spelling its caller in the display grammar.
+    proof.unlink()
+    source = directory / "literal.no"
+    source.write_text("p : nat -> type\nq : nat -> type\nf : 1 n : nat. p n\n"
+                      "k : {0 i : nat}. p i -o p i -o q i\n%synth use : p 3 -o q 3\n")
+    public = run(lean, "--spine-plan", source)
+    run(projection, "--prove-gold-spine", "plain", source, proof)
+    plan.write_bytes(public)
+    verify(source, "plain")
+
 
 def wide_choice(directory):
     # Eight choices at each of 85 positions give 2^255 drawings,

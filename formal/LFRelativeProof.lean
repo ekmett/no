@@ -49,7 +49,7 @@ def Failure.message : Failure → String
   | .source .proposal => "search did not find a caller for this plan. Supply a checked record."
   | .source reason => reason.message
   | .invalid => "invalid relative LF application record"
-  | .display => "checked relative LF caller cannot be displayed within the supported syntax or limits"
+  | .display => "checked LF caller cannot be displayed within the supported syntax or limits"
 
 def showWords {source path : String} (t : LFRelativeSearch.Target source path)
     (words : List Nat) : Except Failure String :=

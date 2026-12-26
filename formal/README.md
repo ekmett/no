@@ -1469,7 +1469,15 @@ relative preflight keeps the [existing bridge](LFProducerBridgeSound.lean)
 and its [declaration names](LFProducerNames.lean). Outside that grammar,
 a declaration-only Core header with atoms, visible products of grade
 one or many, and additive pairs can use the selected rule directly.
-Compact permutation and mixed plans retain their existing scope.
+The compact permutation compiler retains its existing scope.
+
+For an ordinary mixed plan, [mixed_solved](LFRelativeSearchSound.lean)
+proves that the selected plan has a source-only opening. An earlier
+successful bridge proposal keeps priority. Otherwise the compiler's
+[retained assignment](ApplicationAssignment.lean) supplies checked
+indexed evidence and maps back to the same words. This result needs
+neither graph reconstruction nor a printable term. It does not imply
+that either arithmetic mode admits the plan.
 
 For [swap](../examples/swap.no), the [Core caller](CoreCaller.lean)
 uses the original object slots. The producer opens a bounded graph

@@ -3,6 +3,7 @@ import LFRelativeSolveSound
 import LFProducerBridgeSound
 import CoreCallerSound
 import IndexedCallerSound
+import ApplicationAssignment
 import LFRelativeRouteSound
 
 /- Every search answer is a checked opening of the existing public
@@ -69,12 +70,20 @@ private theorem mapped {x : Except LFRelative.SolveFailure (List Nat)}
   cases x <;> cases ok
   rfl
 
+theorem first_ok {old : Applications.Target source path} {miss ws} :
+    Target.first old miss = .ok ws ↔ old.first () = some ws := by
+  cases h : old.first () <;> simp [Target.first,h]
+
+-- The prior proposal wins even if the compiler retains a different
+-- opening. The fallback is available only for a mixed program.
 theorem bridge_ok {old : Applications.Target source path} {p : LFRelative.Preflight source path}
     {ready ws} :
-    (Target.bridge old p ready).solve = .ok ws ↔ LFProducer.solve old p = some ws := by
+    (Target.bridge old p ready).solve = .ok ws ↔
+      LFProducer.solve old p = some ws ∨
+        (LFProducer.solve old p = none ∧ old.first () = some ws) := by
   rw [Target.solve]
   cases h : LFProducer.solve old p with
-  | none => split <;> simp
+  | none => split <;> simp [first_ok]
   | some ws => simp [LFProducer.solved_eligible h]
 
 -- The proposed evidence must be the one recovered from the original
@@ -92,31 +101,51 @@ theorem ordinary_ok {old : Applications.Target source path} {off ok ws}
 theorem Solution.checked (s : Solution path source) : Record.check s.t.tape s.words = true := by
   obtain ⟨t,_,_,hit⟩ := s
   cases t with
-  | indexed _ _ _ => cases hit
+  | indexed old _ _ => exact (old.first_checked (first_ok.mp hit)).1
   | relative t | ground t =>
     rw [Target.solve] at hit
     exact t.solved (mapped hit)
-  | bridge old p _ => exact (LFProducer.solve_ok (bridge_ok.mp hit)).1
+  | bridge old p _ =>
+    rcases bridge_ok.mp hit with h|⟨_,h⟩
+    · exact (LFProducer.solve_ok h).1
+    · exact (old.first_checked h).1
   | ordinary old off ok =>
     obtain ⟨_,_,projected⟩ := ordinary_ok hit
     exact (LFProducer.CoreCaller.project_ok projected).1
 
--- Legacy validity alone does not promise that a raw LF term can be
--- recovered. The producer checks the round trip before returning words.
-theorem Solution.decodedTerm (s : Solution path source) :
-    ∃ e, s.t.read s.words = some e ∧ s.t.Solution e := by
+-- Normalized Index evidence and its exact inverse suffice for the
+-- writer even if there is no spelling in the bounded caller grammar.
+def Retained (old : Applications.Target source path) (ws : List Nat) : Prop :=
+  old.first () = some ws ∧ ∃ p xs, old.program = .mixed p ∧
+    Record.prepare old.program.tape ws = some xs ∧ old.program.Valid (Record.values xs) ∧
+    p.tree.inputs (p.evidence (Record.values xs)) = some ws
+
+theorem retained {old : Applications.Target source path} {ws}
+    (hit : old.first () = some ws) : Retained old ws := by
+  obtain ⟨p,mixed⟩ := old.first_iff.mp (Option.isSome_iff_exists.mpr ⟨ws,hit⟩)
+  obtain ⟨_,xs,same,checked,ready,_,back⟩ := old.first_ok mixed
+  cases Option.some.inj (same.symm.trans hit)
+  exact ⟨hit,p,xs,mixed,ready,old.program.sound ready checked,back⟩
+
+def Solution.Evidence (s : Solution path source) : Prop :=
+  (∃ e, s.t.read s.words = some e ∧ s.t.Solution e) ∨
+  ∃ old, s.t.selection = .legacy old ∧ Retained old s.words
+
+theorem Solution.evidence (s : Solution path source) : s.Evidence := by
   have checked := s.checked
   obtain ⟨t,_,_,hit⟩ := s
   cases t with
-  | indexed _ _ _ => cases hit
-  | relative t | ground t => exact t.extract checked
+  | indexed old _ _ => exact .inr ⟨old,rfl,retained (first_ok.mp hit)⟩
+  | relative t | ground t => exact .inl (t.extract checked)
   | bridge old p _ =>
-    obtain ⟨e,seen⟩ := Option.isSome_iff_exists.mp (LFProducer.solve_ok (bridge_ok.mp hit)).2
-    exact ⟨e,by simp [Target.read,seen],.inl (LFProducer.recovered checked seen)⟩
+    rcases bridge_ok.mp hit with h|⟨_,h⟩
+    · obtain ⟨e,seen⟩ := Option.isSome_iff_exists.mp (LFProducer.solve_ok h).2
+      exact .inl ⟨e,by simp [Target.read,seen],.inl (LFProducer.recovered checked seen)⟩
+    · exact .inr ⟨old,rfl,retained h⟩
   | ordinary old off ok =>
     obtain ⟨e,_,projected⟩ := ordinary_ok hit
     obtain ⟨term,read,exactTerm⟩ := LFProducer.CoreCaller.project_exact projected
-    exact ⟨term,read,_,e,exactTerm,projected⟩
+    exact .inl ⟨term,read,_,e,exactTerm,projected⟩
 
 private theorem printed (s : Solution path source) :
     Boundary.record s.t.tape s.text = some s.words ∧
@@ -141,8 +170,11 @@ theorem legacy_result {a : Applications.Target source path}
     (old : Applications.target source path = some a)
     (pre : LFRelative.preflight source path = some p) :
     (solve path source).map Solution.words =
-      if LFProducer.eligible a p then (LFProducer.solve a p).elim (.error .proposal) .ok
-      else .error .legacy := by
+      if LFProducer.eligible a p then
+        match LFProducer.solve a p with
+        | some ws => .ok ws
+        | none => Target.first a .proposal
+      else Target.first a .legacy := by
   have chosen : select path source = some (Target.bridge a p pre).selection :=
     LFRelativeRoute.legacy_iff.mpr old
   rw [solve_at chosen]
@@ -151,6 +183,35 @@ theorem legacy_result {a : Applications.Target source path}
   · next why fail => rw [Target.solve] at fail; exact fail.symm
   · next ws hit => rw [Target.solve] at hit; exact hit.symm
 
+-- Every ordinary mixed plan has a source-only opening. An earlier
+-- successful bridge still determines the words. No display hypothesis
+-- or assumption about arithmetic admission is needed here.
+theorem mixed_solved {a : Applications.Target source path} {p : PlanTree.Program a.header}
+    (found : Applications.target source path = some a) (mixed : a.program = .mixed p) :
+    ∃ s, solve path source = .ok s ∧ s.t.selection = .legacy a ∧
+      Record.check a.program.tape s.words = true := by
+  obtain ⟨ws,_,hit,_⟩ := a.first_ok mixed
+  have route : ∃ t : Target source path, t.selection = .legacy a ∧ ∃ ys, t.solve = .ok ys := by
+    cases pre : LFRelative.preflight source path with
+    | none =>
+      have active : (LFProducer.IndexedCaller.decoder a.program).isSome = true := by
+        rw [mixed]; rfl
+      exact ⟨.indexed a pre active,rfl,ws,first_ok.mpr hit⟩
+    | some view =>
+      refine ⟨.bridge a view pre,rfl,?_⟩
+      cases earlier : LFProducer.solve a view with
+      | some ys => exact ⟨ys,bridge_ok.mpr (.inl earlier)⟩
+      | none => exact ⟨ws,bridge_ok.mpr (.inr ⟨earlier,hit⟩)⟩
+  obtain ⟨t,same,ys,yes⟩ := route
+  have selected : select path source = some t.selection := by
+    rw [same]; exact LFRelativeRoute.legacy_iff.mpr found
+  let s : Solution path source := ⟨t,selected,ys,yes⟩
+  refine ⟨s,s.chosen,same,?_⟩
+  have checked : Record.check t.selection.tape s.words = true := s.checked
+  rw [same] at checked
+  exact checked
+
+#print axioms mixed_solved
 #print axioms legacy_result
 
 -- A missed legacy proposal leaves all other evidence open. Only the
@@ -176,9 +237,15 @@ theorem Target.refusal {message : Failure} (miss : t.solve = .error message) :
       cases why <;> cases miss
       · exact .inl ⟨h,rfl⟩
       · exact .inr ⟨h,rfl⟩
-  | indexed _ _ _ =>
-    cases miss
-    exact .inr (.inr (.inr rfl))
+  | indexed old _ mixed =>
+    obtain ⟨p,eq⟩ : ∃ p, old.program = .mixed p := by
+      cases h : old.program with
+      | core => rw [h] at mixed; cases mixed
+      | mixed p => exact ⟨p,rfl⟩
+    obtain ⟨_,_,hit,_⟩ := old.first_ok eq
+    have yes := (first_ok (miss:=.legacy)).mpr hit
+    rw [Target.solve,yes] at miss
+    contradiction
   | ordinary old _ _ =>
     rw [Target.solve] at miss
     cases h : LFProducer.CoreCaller.solve old <;> rw [h] at miss <;> cases miss
@@ -186,9 +253,13 @@ theorem Target.refusal {message : Failure} (miss : t.solve = .error message) :
   | bridge old p _ =>
     rw [Target.solve] at miss
     split at miss
-    · cases h : LFProducer.solve old p <;> rw [h] at miss <;> cases miss
-      exact .inr (.inr (.inl rfl))
-    · cases miss
+    · split at miss
+      · contradiction
+      · unfold Target.first at miss
+        cases h : old.first () <;> rw [h] at miss <;> cases miss
+        exact .inr (.inr (.inl rfl))
+    · unfold Target.first at miss
+      cases h : old.first () <;> rw [h] at miss <;> cases miss
       exact .inr (.inr (.inr rfl))
 
 theorem absent (no : solve path source = .error (.search .absent)) :
@@ -235,7 +306,8 @@ theorem exhausted_iff :
 #print axioms Target.refusal
 #print axioms bounded
 #print axioms exhausted_iff
-#print axioms Solution.decodedTerm
+#print axioms Solution.evidence
+#print axioms retained
 #print axioms bridge_ok
 #print axioms legacy
 #print axioms failure_iff

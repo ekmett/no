@@ -296,22 +296,39 @@ theorem relative_meaning :
     GoldLFAdmission.Holds (.file path bytes) .relative ∧
     Framed s.t ∧
     GoldWriterInput.parse s.t.text.toUTF8 (GoldValues.encode s.words) = .ok (s.t.text,s.words) ∧
-    ∃ e, s.t.read s.words = some e ∧ s.t.Solution e := by
+    s.Evidence := by
   have plan : GoldRelative.plan bytes path = some s.t.text :=
     GoldRelative.plan_iff.mpr ⟨_,raw,_,s.selected,rfl⟩
   have ok := (GoldRelative.established_iff raw s.selected).mpr ⟨_,s.checked⟩
   exact ⟨by rw [GoldLFAdmission.compile,plan]; rfl,
-    ⟨rfl,GoldRelative.inhabited ok⟩,recovered s.t,s.parsed,s.decodedTerm⟩
+    ⟨rfl,GoldRelative.inhabited ok⟩,recovered s.t,s.parsed,s.evidence⟩
 
--- A successful bridge supplies an opening for the selected legacy
--- program. The LF caller is producer evidence for those original words.
+-- A prior proposal supplies an LF caller. If unavailable, the original
+-- mixed compiler supplies checked evidence on the same public tape.
 theorem bridge_meaning {old : Applications.Target src path}
     {p : LFRelative.Preflight src path} {parsed}
     (chosen : s.t = .bridge old p parsed) :
     GoldLFAdmission.compile (.file path bytes) = some (.relative,old.text) ∧
     GoldSpine.Established bytes path ∧ Record.check old.program.tape s.words = true ∧
-      ∃ e, LFProducer.recover old p s.words = some e ∧ LFProducer.Proposed old p e ∧
-        ∃ u, p.s.signature.check p.s.goal e = some u ∧ Usage.run u [] = some [] := by
+      ((∃ e, LFProducer.recover old p s.words = some e ∧ LFProducer.Proposed old p e ∧
+        ∃ u, p.s.signature.check p.s.goal e = some u ∧ Usage.run u [] = some []) ∨
+        (LFProducer.solve old p = none ∧ LFRelativeSearch.Retained old s.words)) := by
+  have compiled := (relative_meaning raw s).1
+  have selected := s.selected
+  have checked := s.checked
+  have solved := s.solved
+  rw [chosen] at compiled selected checked solved
+  have built := (LFRelativeRoute.legacy_iff (t := old)).mp selected
+  refine ⟨compiled,(GoldSpine.established_iff raw built).mpr ⟨_,checked⟩,checked,?_⟩
+  rcases LFRelativeSearch.bridge_ok.mp solved with h|⟨miss,h⟩
+  · exact .inl (LFProducer.solved_caller h)
+  · exact .inr ⟨miss,LFRelativeSearch.retained h⟩
+
+theorem indexed_meaning {old : Applications.Target src path} {off mixed}
+    (chosen : s.t = .indexed old off mixed) :
+    GoldLFAdmission.compile (.file path bytes) = some (.relative,old.text) ∧
+    GoldSpine.Established bytes path ∧ Record.check old.program.tape s.words = true ∧
+    LFRelativeSearch.Retained old s.words := by
   have compiled := (relative_meaning raw s).1
   have selected := s.selected
   have checked := s.checked
@@ -319,7 +336,9 @@ theorem bridge_meaning {old : Applications.Target src path}
   rw [chosen] at compiled selected checked solved
   have built := (LFRelativeRoute.legacy_iff (t := old)).mp selected
   exact ⟨compiled,(GoldSpine.established_iff raw built).mpr ⟨_,checked⟩,checked,
-    LFProducer.solved_caller (LFRelativeSearch.bridge_ok.mp solved)⟩
+    LFRelativeSearch.retained (LFRelativeSearch.first_ok.mp solved)⟩
+
+#print axioms indexed_meaning
 
 #print axioms bridge_meaning
 

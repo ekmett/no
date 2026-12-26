@@ -78,6 +78,12 @@ def read : Target source path → List Nat → Option Explicit.Raw
   | .indexed old _ _ => LFProducer.IndexedCaller.recover old
   | .ordinary old _ _ => LFProducer.CoreCaller.recover old
 
+-- Only source-only search forces this thunk. Core plans have no
+-- retained assignment and keep the original diagnostic on a miss.
+def first (old : Applications.Target source path) (miss : Failure) :
+    Except Failure (List Nat) :=
+  (old.first ()).elim (.error miss) .ok
+
 -- A missed proposal does not exclude other callers of the legacy
 -- program. Only exact search on the selected layout reports absence.
 def solve : Target source path → Except Failure (List Nat)
@@ -86,9 +92,12 @@ def solve : Target source path → Except Failure (List Nat)
     | .absent => .bounded (LFRelative.Ground.height t.ss)
     | .exhausted => .search .exhausted
   | .bridge old p _ =>
-    if LFProducer.eligible old p then (LFProducer.solve old p).elim (.error .proposal) .ok
-    else .error .legacy
-  | .indexed .. => .error .legacy
+    if LFProducer.eligible old p then
+      match LFProducer.solve old p with
+      | some ws => .ok ws
+      | none => first old .proposal
+    else first old .legacy
+  | .indexed old _ _ => first old .legacy
   | .ordinary old _ _ =>
     (LFProducer.CoreCaller.solve old).elim (.error .proposal) .ok
 

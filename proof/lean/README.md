@@ -189,6 +189,11 @@ graph form available. For
 original plan and checks the function and both arguments.
 [Swap](../../examples/swap.no) also permits either form. Its two
 projections consume the same linear pair in separate alternatives.
+
+For an ordinary indexed plan such as [route](../../examples/route.no),
+the writer can use the assignment retained by the mixed compiler.
+It needs no caller text. Supplying a graph still selects exactly its
+own assignment, and a rejected graph ends that request.
 The source verifier still checks inhabitation relative to the declared
 globals.
 [Gold admission](#which-plan-does-the-verifier-use) is separate from

@@ -221,7 +221,7 @@ with tempfile.TemporaryDirectory() as tmp:
     plan_for(push)
     original = plan.read_bytes()
     reference = encode("n a x xs => cons x xs", "push")
-    readback(reference[1], expected_graph=reference[0], opaque=True)
+    assert readback(opaque=True) == readback(reference[1], expected_graph=reference[0], opaque=True)
     for sep in (".", " ->"):
         plan_for(push.replace("{0 n : nat} -> {0 a : type} ->", "{0 n : nat, 0 a : type}" + sep))
         graph, row = encode("n a x xs => cons {n} {a} x xs", "push")
@@ -2165,7 +2165,7 @@ with tempfile.TemporaryDirectory() as tmp:
     plan_for(dependent.read_text())
     graph, short, _ = prove("dependent", "n p q => build n p q", "intro")
     assert short.read_text() == record("npq", (4, 2, 1), compact=True)
-    readback(full.read_text(), relative=True, expected_graph=graph)
+    assert readback(relative=True) == readback(full.read_text(), relative=True, expected_graph=graph)
     dag.write_text(graph)
     trace.write_text(run(check, "--events", dag, source))
     run(lean, "--verify-events", trace, dag, source)
@@ -2179,7 +2179,7 @@ with tempfile.TemporaryDirectory() as tmp:
     plan_for(later)
     graph, vals = encode("i j a x m k => f i x k")
     assert vals == record("ixk", (4, 2, 1))
-    readback(vals, expected_graph=graph, opaque=True)
+    assert readback(opaque=True) == readback(vals, expected_graph=graph, opaque=True)
     reject_graph(swap_arguments(graph, 0, 2))
     refute(record("ixk", (1, 2, 4)), ["eq", "eq"])
 
@@ -2190,7 +2190,10 @@ with tempfile.TemporaryDirectory() as tmp:
     plan_for(joint + "(1 i : nat, 1 x : p i) -> q i")
     assert boundary("i x => k x (f i)") != boundary("i x => k (f i) x")
     plan_for(joint + "p 3 -o q 3")
-    assert boundary("x => k x (f 3)") != boundary("x => k (f 3) x")
+    literals = [boundary(body) for body in ("x => k x (f 3)", "x => k (f 3) x")]
+    assert literals[0] != literals[1]
+    full.write_text(run(lean, "--spine-values", source))
+    assert run(replay, "--boundary", plan, full).split() in literals
 
     # One head and the same set of addresses. The dependency still
     # distinguishes these two applications before the last operand.
@@ -2501,11 +2504,15 @@ with tempfile.TemporaryDirectory() as tmp:
     opening = root / "route.boundary"
     arms = {f"finish (pack {x} {y}) {z}": tuple(1 << "zyx".index(v) for v in (x, y, z))
             for x, y, z in permutations("xyz")}
+    choices = {}
     for left, right in product(arms, repeat=2):
-        _, values = encode(f"n a x y z => <{left}, {right}>", "route")
+        graph, values = encode(f"n a x y z => <{left}, {right}>", "route")
+        choices[values] = graph
         assert values == record("aaa", arms[left], arms[right])
         opening.write_text(record("aaa", arms[left], arms[right], compact=True))
         run(lean, "--link-spine", source, plan, opening)
+    chosen = run(lean, "--spine-values", source)
+    readback(opaque=True, expected_graph=choices[chosen])
     # Totals of six and eight compensate globally. Each arm needs seven.
     refute(record("aaa", (1, 1, 4), (2, 2, 4)), ["add", "add"])
     graph, _, _ = prove("route", "n a x y z => <finish (pack x y) z, finish (pack z y) x>", "route")
