@@ -751,6 +751,16 @@ fresh 32-byte digest prefixes in the group's internal address order.
 The permanence of prior replies follows from the history. The raw laws
 remain assumptions.
 
+[NativeNormalize.run](formal/NativeNormalize.lean) constructs the
+deterministic journal on one suite with consistent XOF prefixes for
+any adaptive [byte-call program](formal/NativeCalls.lean). The observer
+receives the exact original replies and result. For a prior limit of Q
+external requests, `bounds` gives at most `100000 Q` new candidates,
+`144 Q` digest reservations, `17 Q` root declarations and Q issues of
+each field stage, including discarded work. The expansion adds no
+verifier rejection condition. Lifting it to the probabilistic execution
+above still requires the raw laws on each internal branch.
+
 The verifier's relevant byte calls must be covered by this execution.
 The theorem does not construct a normalized execution for every
 concrete adversary, justify the ideal laws for BLAKE3 or SHAKE256,

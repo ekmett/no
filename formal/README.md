@@ -6327,8 +6327,7 @@ to its group. When reserving a new group, `fresh_at` proves the next
 input remains unread after the earlier reservations. Including the
 outside and weight prerequisites, a terminal request can require up to
 144 BLAKE3 inputs. Candidate scans and declarations cost separately.
-These are deterministic facts. Conditional sampling laws and a complete
-normalization of arbitrary observer histories remain separate obligations.
+These are deterministic facts about the inputs to the normalizer.
 
 [NativeDraw.lean](NativeDraw.lean) derives the candidate and path laws
 for a fresh request from conditional uniformity of the raw XOF response.
@@ -6384,6 +6383,15 @@ bytes through the opening link. Under the 32-byte digest interface,
 acceptance, `coverage` recovers the two file-read premises from a
 consistent, group-complete journal serving the requests. Declarations
 come from the prefix preceding the terminal exposure.
+
+[NativeNormalize.run](NativeNormalize.lean) expands any adaptive
+`NativeCalls.Program` on one prefix-consistent suite. It inserts the
+candidate scan, root declarations, missing prerequisite groups and
+digest reservations before returning each requested prefix. Erasure
+gives the original chronological replies and result. `served` supplies
+the read and answer conditions for each original entry. The deterministic
+history alone cannot establish the conditional sampling laws required
+for a `NativeJoint.Execution` across tapes.
 
 [NativeRelation.lean](NativeRelation.lean) links the public opening to
 one transparent natural-number family and one query accepted by
@@ -7469,6 +7477,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.NativeSearch.charge, counts, witness and sound](NativeSearch.lean) | Bound false acceptance across attempts from raw conditional laws. Refusals consume a fresh address and repeats use the existing reply. | [Grouped search](../SOUNDNESS.md#adaptive-search-with-raw-replies-and-refusals) |
 | [No.NativeHistory.selection, derive, play and sound](NativeHistory.lean) | Earlier raw replies determine the prerequisite results on each branch, including refusals. | [Grouped raw laws](../SOUNDNESS.md#adaptive-search-with-raw-replies-and-refusals) |
 | [No.NativeJoint.projections, repeat_read, counts and sound](NativeJoint.lean) | One chronological execution supplies the three histories, preserves repeated prefixes and charges each message once. | [Shared oracle history](../SOUNDNESS.md#one-chronological-oracle-history) |
+| [No.NativeNormalize.run, served and bounds](NativeNormalize.lean) | Expand chronological requests, including repeats and refusals, with explicit issue limits and exact erasure. | [Shared oracle history](../SOUNDNESS.md#one-chronological-oracle-history) |
 | [No.NativeCalls.select_eq, derive_eq, groups and declarations](NativeCalls.lean) | Replay exact selector and FRI requests, retaining failed reads and repeated XOF prefixes. | [Native transcript](NativeFri.lean) |
 | [No.NativeFile.erase and coverage](NativeFile.lean) | Instrumentation preserves the local verifier result and recovers the candidate, challenge and Merkle read premises for accepted files. | [Batch call interpreter](NativeBatchCalls.lean) |
 | [No.NativeRelation.accepted, compact, rejected and sound](NativeRelation.lean) | Recover the displayed grounded scalar claim. A false answer implies a false full record in the native experiment. | [Source semantics](Source.lean) and [LF evidence](Certification.lean) |

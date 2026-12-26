@@ -665,6 +665,7 @@ roots = [
   "NativeBatchCalls",
   "NativeFile",
   "NativeJoint",
+  "NativeNormalize",
   "NativeRelation",
   "Limbs",
   "LimbOrder",
