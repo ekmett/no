@@ -5,7 +5,7 @@ import ModuleFiles
 import ModuleClassClosed
 import SubjectTagSource
 import Applications
-import RefinedSourceSolve
+import RefinedProof
 import Literate
 import LinkedText
 import ArithmeticText
@@ -360,6 +360,23 @@ private def spineValues : List String → IO UInt32
     output (values (← read dag)) "rejected linear application assignment" IO.print
   | _ => pure 2
 
+private def spineProof (args : List String) : IO UInt32 := do
+  let (record,source) ← match args with
+    | [source] => pure (none,source)
+    | [record,source] => pure (some record,source)
+    | _ => return 2
+  let .inr snap ← No.EventText.ModuleFiles.readSpine source
+    | return ← reject (No.RefinedProof.Failure.source .unsupported).message
+  let result ← match record with
+    | none => pure (No.RefinedProof.fromSource snap)
+    | some path => do
+      -- At most 4096 cells of at most 160 decimal digits apiece.
+      let text ← No.EventText.ModuleFiles.bounded path (2^20)
+      pure (No.RefinedProof.fromRecord snap text)
+  match result with
+  | .error reason => reject reason.message
+  | .ok proof => IO.print proof; return 0
+
 private def linkSpine (args : List String) : IO UInt32 := do
   let source :: tape :: record :: rest := args | return 2
   let some graph := optionalGraph rest | return 2
@@ -442,6 +459,7 @@ private def commands : List Command := [
       | .inr snap => No.ModuleApplications.planText snap
     output plan "invalid linear application source or plan" IO.print,
   positional "--spine-values" "[DAG] SOURCE" spineValues,
+  positional "--spine-proof" "[RECORD] SOURCE" spineProof,
   positional "--link-spine" "SOURCE PLAN RECORD [DAG]" linkSpine,
   positional "--inspect-subject" "DAG SOURCE" fun args => do
     let [dag,source] := args | return 2
@@ -573,6 +591,7 @@ private def dispatch (args : List String) : IO UInt32 := do
     IO.println "       no-lean -h | --help"
     for c in commands do IO.println s!"       {c.usage}"
     IO.println "Without a DAG, --spine-values searches only admitted class-function refinements."
+    IO.println "--spine-proof prints a class-function proof from a full or compact record, or searches without one."
     IO.println "SOURCE paths and batch %find sources ending in .lno use literate No."
     IO.println "Use -- before a batch or ./ before a filename beginning with a dash."
     return 0

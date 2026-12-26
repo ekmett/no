@@ -50,7 +50,9 @@ theorem Binds.unique {ws inputs xs ys}
     (hx : Binds ws inputs xs) (hy : Binds ws inputs ys) : xs = ys := by
   exact Option.some.inj (fill_iff.mpr hx |>.symm.trans (fill_iff.mpr hy))
 
-def values (xs : List Nat) : Values :=
+-- Expand before partial application so the lookup closure captures
+-- the array. Ordinary inlining can rebuild it on every gate operand.
+@[macro_inline] def values (xs : List Nat) : Values :=
   let cells := xs.toArray
   fun i => cells[i]?.getD 0
 
@@ -92,8 +94,11 @@ def InRange (p : Plan) (xs : List Nat) :=
 
 def prepare (p : Plan) (inputs : List Nat) : Option (List Nat) := do
   let xs ← fill p.slots inputs
-  guard (xs.all fun x => decide (x < 2^p.width))
-  guard (p.gates.all fun g => g.reads.all fun i => decide (i < xs.length))
+  -- Empty rows never need the width, even on unvalidated plans.
+  guard (xs.isEmpty || (let limit := 2^p.width
+                        xs.all fun x => decide (x < limit)))
+  let count := xs.length
+  guard (p.gates.all fun g => g.reads.all fun i => decide (i < count))
   return xs
 
 def check (p : Plan) (inputs : List Nat) : Bool :=
@@ -101,9 +106,24 @@ def check (p : Plan) (inputs : List Nat) : Bool :=
   | none => false
   | some xs => p.gates.all (test (values xs))
 
+/-- Return the exact checked cells, in physical slot order. -/
+def checkedValues (p : Plan) (words : List Nat) : Option (Array Nat) := do
+  let xs ← prepare p words
+  let cells := xs.toArray
+  guard (p.gates.all (test fun i => cells[i]?.getD 0))
+  return cells
+
+theorem checkedValues_iff {p : Plan} {words : List Nat} {a : Array Nat} :
+    checkedValues p words = some a ↔
+      ∃ xs, prepare p words = some xs ∧ check p words = true ∧ xs.toArray = a := by
+  cases h : prepare p words <;> simp [checkedValues,check,h,guard,values,Option.bind_eq_some_iff]
+
 theorem prepare_iff {p : Plan} {inputs xs} :
     prepare p inputs = some xs ↔ Binds p.slots inputs xs ∧ InRange p xs := by
   unfold prepare InRange
+  have vacant (xs : List Nat) (f : Nat → Bool) : (xs.isEmpty || xs.all f) = xs.all f := by
+    cases xs <;> rfl
+  simp only [vacant]
   simp [guard, Option.bind_eq_some_iff, fill_iff, List.all_eq_true]
   <;> grind
 
@@ -150,6 +170,7 @@ theorem rejected_count {p : Plan} {inputs xs qs}
   rw [rejected] at success
   contradiction
 
+#print axioms checkedValues_iff
 #print axioms fill_iff
 #print axioms Binds.unique
 #print axioms prepare_iff

@@ -2006,6 +2006,49 @@ an unsupported source from an admitted plan with no permitted path.
 The latter rules out every nonempty sequence of the available actions,
 even beyond the plan horizon. It leaves other LF proofs open.
 
+#### Reading the caller as LF text
+
+`--spine-proof SOURCE` prints an LF certificate for the shortest
+sequence found by the same search. Pass a full `$values` or compact
+`$boundary` record before the source to print its own caller instead.
+With the files above, try both forms.
+
+```sh
+"$lean" --spine-proof "$d/find.no" > "$d/found.term"
+target/release/no-check --verify-proof "$d/found.term" "$d/find.no"
+"$lean" --spine-proof "$d/written" "$d/find.no" > "$d/read.term"
+target/release/no-check --compile-proof "$d/read.term" "$d/find.no" > "$d/read.dag"
+"$lean" --link-spine "$d/find.no" "$d/plan" "$d/written" "$d/read.dag"
+```
+
+The first file uses `twice`. The second keeps `X => step (step X)`.
+Both use the Church introduction `R K => K F E`. The caller `F` comes
+from the plan. The printer supplies the erased proof `E` in the order
+and grouping of the equations. For a longer example,
+`"$lean" --spine-proof examples/relays.lno` prints all fourteen pulses
+that align the [two clocks](../examples/relays.lno).
+
+[RefinedProof.linked_iff](RefinedProofSound.lean) relates successful
+readback to the three-file link for the admitted plan.
+[record_exact](RefinedProofSound.lean) recovers the original calls and
+the choice between a bare function and a lambda. The CLI reads up to
+1 MiB for a record. An invalid record fails without starting a search.
+
+[RefinedReadback.layout](RefinedReadbackText.lean) proves that the LF
+tokenizer with angle brackets enabled reads exactly the script’s tokens
+and one virtual stop. The [named script](RefinedReadbackSemantics.lean)
+resolves each method or helper in the entry scope, recovers its anonymous
+dictionary and yields a typed package with empty final usage. For a fixed
+compiled refinement, [render_unique](RefinedReadbackUnique.lean) shows
+that identical output implies identical assignment words. Full and
+compact records can encode those same words.
+
+Equivalence with Rust parsing and elaboration remains unproved.
+The Rust checker has a separate step budget. For deeply nested
+predicates `--verify-proof` can require a larger `--steps` value.
+Even a checked term may exceed the graph depth limit when re-encoded
+by `--compile-proof`.
+
 ### Typing the complete refinement package
 
 [RefineClosed.typed](RefinementTyping.lean) reads the goal and term

@@ -167,6 +167,57 @@ def Visible (src : ModuleSource.Source) (x : String) : Prop :=
 def Declared (src : ModuleSource.Source) (c : ClassDecl) : Prop :=
   ∃ u st s f, Origin src u st s f ∧ f.declared = some c
 
+private theorem preamble_read {u : ModuleSource.Unit} {st : State} {s : Scope} {f : File}
+    (checked : read st u s = some f) : preamble st u s = some f.toPreamble := by
+  obtain ⟨head,_,last⟩ := Option.bind_eq_some_iff.mp checked
+  split at last
+  · obtain ⟨_,_,last⟩ := Option.bind_eq_some_iff.mp last
+    cases last
+    assumption
+  simp [guard,Option.bind_eq_some_iff] at last
+  obtain ⟨_,_,_,_,rfl⟩ := last
+  assumption
+
+private structure Lexical (u : ModuleSource.Unit) (s : Scope) (f : Preamble) : Prop where
+  constant : ∀ x ∈ f.names, LFSyntax.constantName x = true
+  target : ∀ x t, f.target = some (x,t) → ∃ y, LFSyntax.constantName y = true ∧
+    x = qualifier u ++ y
+  fresh : ∀ p ∈ s.2, p.2 ∉ f.names
+  declared : ∀ c, f.declared = some c →
+    ∃ h tokens lookup body budget left rest,
+      Classes.readClass h tokens (qualifier u) lookup body budget = some (c,left,rest)
+
+private theorem lexical {u : ModuleSource.Unit} {st : State} {s : Scope} {f : File}
+    (checked : read st u s = some f) : Lexical u s f.toPreamble := by
+  have result := preamble_read checked
+  simp only [preamble,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def] at result
+  obtain ⟨data,segment,last⟩ := result
+  obtain ⟨names,target⟩ := readSegment_names segment
+  split at last <;> simp only [Option.bind_eq_some_iff,Option.some.injEq] at last
+  · obtain ⟨_,_,⟨d,left,rest⟩,cls,_,_,_,_,_,rfl,_,opened,last⟩ := last
+    rw [← last]
+    refine ⟨?_,target,?_,?_⟩
+    · intro x hit
+      rcases Std.HashSet.mem_insertMany_list.mp hit with localName|member
+      · exact names _ localName
+      · exact (Classes.readClass_names cls).1 x (List.contains_iff_mem.mp member)
+    · simpa [guard,Bool.eq_false_iff,← Std.HashSet.mem_iff_contains] using opened
+    · intro c same
+      cases same
+      exact ⟨_,_,_,_,_,_,_,cls⟩
+  · obtain ⟨_,rfl,_,opened,last⟩ := last
+    rw [← last]
+    refine ⟨names,target,?_,by simp⟩
+    simpa [guard,Bool.eq_false_iff,← Std.HashSet.mem_iff_contains] using opened
+
+theorem Declared.readClass {c : ClassDecl} (ok : Declared src c) :
+    ∃ u h tokens lookup body budget left rest,
+      Classes.readClass h tokens (qualifier u) lookup body budget = some (c,left,rest) := by
+  obtain ⟨u,st,s,f,origin,decl⟩ := ok
+  exact ⟨u,(lexical origin.2.2.2).declared c decl⟩
+
+#print axioms Declared.readClass
+
 def ProvidedFor (src : ModuleSource.Source) (c : ClassDecl) (p : Provider) : Prop :=
   ∃ u st s f, Origin src u st s f ∧ p.owner = u.owner ∧ p.inst ∈ f.instances ∧
     st.decl.or f.declared = some c ∧
@@ -198,7 +249,8 @@ private theorem origin_instance {u : ModuleSource.Unit} {st : State} {s : Scope}
     List.mem_reverse.mp prior,valid⟩
 
 private structure Loaded (src : ModuleSource.Source) (st : State) : Prop where
-  exported : ∀ m n, n ∈ (st.exports.lookup m).getD [] → Exported src m n
+  exported : ∀ m n, n ∈ (st.exports.lookup m).getD [] →
+    LFSyntax.identifier m = true ∧ Exported src m n
   declared : ∀ c, st.decl = some c → Declared src c
   provided : ∀ p ∈ st.reversed, ∃ c, st.decl = some c ∧ ProvidedFor src c p
 
@@ -231,7 +283,7 @@ private theorem installed {files after : List ModuleSource.Unit} {st : State}
     split at last <;> try contradiction
     rename_i owner who
     simp [guard,Option.bind_eq_some_iff] at last
-    obtain ⟨_,q,o,linked,file,checked,done,rfl⟩ := last
+    obtain ⟨valid,q,o,linked,file,checked,done,rfl⟩ := last
     simp only [List.reverse_cons,List.append_assoc,List.singleton_append] at cut
     have prior := ih before cut
     have origin : Origin src unit pre (q,o) file :=
@@ -240,7 +292,7 @@ private theorem installed {files after : List ModuleSource.Unit} {st : State}
     · intro m n hit
       by_cases eq : m = owner
       · subst m
-        exact ⟨unit,pre,(q,o),file,origin,who,by simpa using hit⟩
+        exact ⟨valid.1,unit,pre,(q,o),file,origin,who,by simpa using hit⟩
       have ne : (m == owner) = false := by simp [eq]
       exact prior.exported m n (by simpa [List.lookup_cons,ne] using hit)
     · exact fun _ eq => declared_at prior origin eq
@@ -249,6 +301,48 @@ private theorem installed {files after : List ModuleSource.Unit} {st : State}
       · exact origin_instance origin (List.mem_reverse.mp here)
       obtain ⟨c,eq,orig⟩ := prior.provided p earlier
       exact ⟨c,by simp [eq],orig⟩
+
+-- A visible declaration can be written canonically in the anonymous
+-- entry. Local names cannot collide with an open. A foreign canonical
+-- name is checked against the actual list of direct qualifications.
+theorem names {st : State} {s : Scope} (checked : assemble src = some a)
+    (files : src.files.foldlM install {} = some st)
+    (scope : bind st.exports src.entry = some s) :
+    LFSyntax.constantName a.probe.header.name = true ∧
+    ∀ x ∈ a.visible, x ∉ ["nat","int","add","mul"] →
+      LFReference.Valid x ∧ resolve s (qualifier src.entry) x = some x := by
+  obtain ⟨ctx,sc,f,name,goal,_,loaded,anon,linked,readFile,target,_,visible,_,probe,_⟩ :=
+    final_read checked
+  cases Option.some.inj (files.symm.trans loaded)
+  cases Option.some.inj (scope.symm.trans linked)
+  have pre : qualifier src.entry = "" := by simp [qualifier,anon]
+  have file := lexical readFile
+  constructor
+  · obtain ⟨short,ok,eq⟩ := file.target _ _ target
+    rw [probe]
+    change LFSyntax.constantName name = true
+    simpa [eq,pre] using ok
+  rw [visible]
+  intro x mem external
+  rcases List.mem_append.mp mem with own|foreign
+  · have here : x ∈ f.names := by
+      have localName := (List.mem_append.mp own).resolve_left external
+      exact (Std.HashSet.mem_erase.mp (Std.HashSet.mem_toList.mp localName)).2
+    have clean := file.constant x here
+    have closed : s.2.find? (·.2 == x) = none := by
+      apply List.find?_eq_none.mpr
+      intro p hit eq
+      exact file.fresh p hit (beq_iff_eq.mp eq ▸ here)
+    exact ⟨.inl clean,by simp [resolve,LFReference.single clean,pre,closed]⟩
+  · obtain ⟨⟨m,n⟩,hit,rfl⟩ := List.mem_map.mp foreign
+    have prior := installed (src:=src) (after:=[]) (List.append_nil _).symm files
+    have available := (((Revision.boundNames scope).1 m n).mp hit).2
+    obtain ⟨owner,_,_,_,_,origin,_,localName⟩ := prior.exported m n available
+    have clean := (lexical origin.2.2.2).constant n localName
+    exact ⟨.inr ⟨m,n,rfl,owner,clean⟩,
+      by simp [resolve,qualify,LFReference.split owner clean,hit]⟩
+
+#print axioms names
 
 theorem assembled (ok : assemble src = some a) : ∀ x ∈ a.visible, Visible src x := by
   obtain ⟨st,s,f,name,goal,_,loaded,anon,linked,checked,target,_,visible,_⟩ := final_read ok
@@ -263,7 +357,7 @@ theorem assembled (ok : assemble src = some a) : ∀ x ∈ a.visible, Visible sr
   obtain ⟨⟨m,n⟩,present,rfl⟩ := List.mem_map.mp imported
   obtain ⟨direct,decl⟩ := ((Revision.boundNames linked).1 m n).mp present
   have prior := installed (src := src) (after := []) (List.append_nil _).symm loaded
-  exact .inr (.inr ⟨m,n,direct,prior.exported m n decl,rfl⟩)
+  exact .inr (.inr ⟨m,n,direct,(prior.exported m n decl).2,rfl⟩)
 
 -- Every dictionary used the same class and the very same method order
 -- as the final probe, even if the unit supplied no public names.

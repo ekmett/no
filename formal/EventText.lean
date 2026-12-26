@@ -1,5 +1,6 @@
 import CheckEvents
 import LFSyntax
+import LFReference
 import GraphRows
 import DataOrder
 import CaseProjection
@@ -368,14 +369,44 @@ structure Segment where
   marks : List (Nat × List Nat)
   target : Option (String × Form)
 
-def readSegment (subject definitions dataOnly : Bool) (tokens : List String)
-    (prior : SignaturePrefix := {}) (qualifier : String := "")
-    (resolve : String → Option String := some) : Option Segment := do
-  let mut target := none
+-- The source reader already checks every declaration as a local
+-- constant. Keep those facts through the two loops for name readback.
+private abbrev FileNames := {ns : Std.HashSet String //
+  ∀ x ∈ ns, LFSyntax.constantName x = true}
+
+private def FileNames.add (names : FileNames) (x : String)
+    (ok : LFSyntax.constantName x = true) : FileNames :=
+  ⟨names.val.insert x,by
+    intro y hit
+    rcases Std.HashSet.mem_insert.mp hit with new|old
+    · exact beq_iff_eq.mp new ▸ ok
+    · exact names.property y old⟩
+
+@[inline] private def localName (count : Nat) (names : FileNames) (x : String) :
+    Option (PLift (LFSyntax.constantName x = true)) := do
+  guard (count + names.val.size < 4096)
+  if h : LFSyntax.constantName x then
+    guard (!names.val.contains x)
+    return ⟨h⟩
+  failure
+
+private theorem generatedName {x : String} (ok : LFSyntax.constantName x = true)
+    (mode : Eliminators.Rule) : LFSyntax.constantName (x ++ operatorSuffix mode) = true := by
+  obtain ⟨a,b,c⟩ := LFReference.generated ok
+  cases mode <;> assumption
+
+private def NamedTarget (qualifier : String) (target : Option (String × Form)) :=
+  ∀ x t, target = some (x,t) → ∃ y, LFSyntax.constantName y = true ∧ x = qualifier ++ y
+
+private def scanSegment (subject definitions dataOnly : Bool) (tokens : List String)
+    (prior : SignaturePrefix) (qualifier : String) (resolve : String → Option String) :
+    Option {r : Segment // (∀ x ∈ r.names, LFSyntax.constantName x = true) ∧
+      NamedTarget qualifier r.target} := do
+  let mut target : {t : Option (String × Form) // NamedTarget qualifier t} := ⟨none,by simp [NamedTarget]⟩
   let mut marks : Marks := []
   let mut bodies := []
   let mut input := tokens
-  let mut names : Std.HashSet String := ∅
+  let mut names : FileNames := ⟨∅,by simp⟩
   let mut atoms := prior.atoms
   let mut registry := prior.registry
   let mut families := prior.families
@@ -386,8 +417,8 @@ def readSegment (subject definitions dataOnly : Bool) (tokens : List String)
     let block := s == "%data"
     guard (!dataOnly || block || goal)
     let short :: ":" :: ty := if goal || block then rest else input | failure
-    guard (prior.count + names.size < 4096 && LFSyntax.constantName short && !(names.contains short))
-    names := names.insert short
+    let ⟨shortOK⟩ ← localName prior.count names short
+    names := names.add short shortOK
     let name := qualifier ++ short
     if let some (params,sep :: tail) := kind 256 ty then
       guard (sep = if block then "where" else ";")
@@ -401,14 +432,14 @@ def readSegment (subject definitions dataOnly : Bool) (tokens : List String)
         -- object. Only a checked use can activate a projected case.
         for mode in Eliminators.Rule.simple :: indexedModes do
           let generated := short ++ operatorSuffix mode
-          guard (prior.count + names.size < 4096 ∧ generated ∉ names)
-          names := names.insert generated
+          guard (prior.count + names.val.size < 4096 ∧ generated ∉ names.val)
+          names := names.add generated (generatedName shortOK mode)
         let mut ctors := []
         for _ in [:256] do
           if input.head? == some "<dedent>" then break
           let ctor :: ":" :: fields := input | failure
-          guard (prior.count + names.size < 4096 && LFSyntax.constantName ctor && !(names.contains ctor))
-          names := names.insert ctor
+          let ⟨ctorOK⟩ ← localName prior.count names ctor
+          names := names.add ctor ctorOK
           let owner := if subject then some (head,params.length) else none
           let (t,";" :: after,hidden) ← signatureForm ⟨atoms.reverse,resolve⟩ families.reverse true fields owner | failure
           if !hidden.isEmpty then
@@ -428,7 +459,10 @@ def readSegment (subject definitions dataOnly : Bool) (tokens : List String)
       budget ← remaining 256 a budget
       if goal then
         guard (tail == [";"])
-        target := some (name,a)
+        target := ⟨some (name,a),by
+          intro x t found
+          cases found
+          exact ⟨short,shortOK,rfl⟩⟩
         input := []
         break
       match tail with
@@ -443,7 +477,29 @@ def readSegment (subject definitions dataOnly : Bool) (tokens : List String)
       | _ => failure
       registry := registry.declare name a
   guard input.isEmpty
-  return ⟨⟨atoms,families,registry,budget,prior.count+names.size⟩,names,bodies.reverse,marks,target⟩
+  return ⟨⟨⟨atoms,families,registry,budget,prior.count+names.val.size⟩,names.val,bodies.reverse,
+    marks,target.val⟩,names.property,target.property⟩
+
+def readSegment (subject definitions dataOnly : Bool) (tokens : List String)
+    (prior : SignaturePrefix := {}) (qualifier : String := "")
+    (resolve : String → Option String := some) : Option Segment :=
+  (scanSegment subject definitions dataOnly tokens prior qualifier resolve).map Subtype.val
+
+theorem readSegment_names {subject definitions dataOnly tokens prior qualifier resolve r}
+    (hit : readSegment subject definitions dataOnly tokens prior qualifier resolve = some r) :
+    (∀ x ∈ r.names, LFSyntax.constantName x = true) ∧
+    ∀ x t, r.target = some (x,t) → ∃ y, LFSyntax.constantName y = true ∧ x = qualifier ++ y := by
+  obtain ⟨p,_,rfl⟩ := Option.map_eq_some_iff.mp hit
+  exact p.property
+
+#print axioms readSegment_names
+
+theorem readSegment_empty : readSegment false false false [] =
+    some ⟨{},∅,[],[],none⟩ := by
+  unfold readSegment scanSegment
+  dsimp only
+  rw [Std.Range.forIn_eq_forIn_range']
+  rfl
 
 private def declarations (subject definitions dataOnly : Bool) (tokens : List String) :
     Option ((Header × Marks × List SourceBody) × Std.HashSet String × Nat) := do

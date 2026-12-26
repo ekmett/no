@@ -49,6 +49,25 @@ def raw (inv : Inventory a c) (labels : List Nat) (short := false) : Raw :=
   | true, [j] => inv.raw j
   | _, _ => .lam (expression inv (.var 0) labels)
 
+-- The labels run from the innermost application outwards. The printed
+-- chain starts with the outermost application.
+theorem raw_fold (inv : Inventory a c) (js : List Nat) (short : Bool) :
+    raw inv js short =
+      match short,js with
+      | true,[j] => inv.raw j
+      | _,_ => .lam (js.reverse.foldr (fun j arg => .app (inv.raw j) arg) (.var 0)) := by
+  have fold (xs : List Nat) (t : Raw) :
+      expression inv t xs = xs.foldl (fun arg j => .app (inv.raw j) arg) t := by
+    induction xs generalizing t with
+    | nil => rfl
+    | cons j ys ih => exact ih _
+  unfold raw
+  split
+  · rfl
+  · simp only [List.foldr_reverse,fold]
+
+#print axioms raw_fold
+
 -- Recover the labels in the reverse of their execution order. Check
 -- the whole specialized head, including its carrier and dictionary.
 private def peel (inv : Inventory a c) : Proof → Option (List Nat)

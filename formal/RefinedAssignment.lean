@@ -68,6 +68,24 @@ theorem solution : RefinedCorrect.Solution r (typed r.inventory js short)
   have valid := RefinedCorrect.assignment ok.front ok.checked ready
   rwa [proof,body] at valid
 
+-- Recover authority for this decoded sequence, even when a shorter
+-- caller would have met the same predicate.
+theorem calls : Paths r.inventory js ∧ js ≠ [] ∧ js.length ≤ r.inventory.horizon ∧
+    (short = true → js.length = 1) ∧
+    ∀ j ∈ js, GoldModules.Authorized r.request r.certificate r.inventory.dict j := by
+  obtain ⟨ys,tag,path,ne,len,form,typedEq,_,auth⟩ := ok.solution.path
+  rw [← r.endpoints.2.2] at path
+  have recovered := (ModuleClassPath.realize path ne len tag form).2.2.2
+  rw [← typedEq,ok.decoded] at recovered
+  cases Option.some.inj recovered
+  exact ⟨path,ne,len,form,auth⟩
+
+theorem authorized : ∀ j ∈ js, GoldModules.Authorized r.request r.certificate r.inventory.dict j :=
+  ok.calls.2.2.2.2
+
+#print axioms calls
+#print axioms authorized
+
 -- The decoded word determines the result on every constructor, even
 -- when only some inputs are constrained by the written predicate.
 theorem denotes : ∃ g,

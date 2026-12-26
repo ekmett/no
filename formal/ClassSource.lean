@@ -37,24 +37,67 @@ structure Probe where
   helpers : List Helper
   instances : List Instance
 
+-- Carry the existing name checks through the two loops. Only the
+-- hash set and the reversed rows survive proof erasure.
+private structure Collected {α : Type} (label : α → String) (pre : String)
+    (prior : List String) where
+  used : Std.HashSet String
+  rev : List α
+  lexical : ∀ x ∈ used, LFSyntax.constantName x = true
+  source : ∀ n ∈ prior ++ rev.reverse.map label, ∃ x ∈ used, n = pre ++ x
+  unique : (prior ++ rev.reverse.map label).Nodup
+
+private theorem cancel_name {pre x y : String} (eq : pre ++ x = pre ++ y) : x = y := by
+  have h := congrArg String.toList eq
+  cases x; cases y; simpa using h
+
+private def Collected.push {α : Type} {label : α → String} {pre : String} {prior : List String}
+    (acc : Collected label pre prior) (x : String) (row : α)
+    (legal : LFSyntax.constantName x = true) (free : x ∉ acc.used)
+    (name : label row = pre ++ x) : Collected label pre prior :=
+  ⟨acc.used.insert x,row::acc.rev,by
+    intro y hit
+    rcases Std.HashSet.mem_insert.mp hit with eq|old
+    · exact eq_of_beq eq ▸ legal
+    · exact acc.lexical _ old,by
+    rw [List.reverse_cons,List.map_append,← List.append_assoc,List.forall_mem_append]
+    constructor
+    · intro n hit
+      obtain ⟨y,inSet,eq⟩ := acc.source _ hit
+      exact ⟨y,Std.HashSet.mem_insert.mpr (.inr inSet),eq⟩
+    · intro n hit
+      cases List.mem_singleton.mp hit
+      exact ⟨x,by simp,name⟩,by
+    rw [List.reverse_cons,List.map_append,← List.append_assoc]
+    refine List.nodup_append.mpr ⟨acc.unique,by simp,?_⟩
+    intro n hit m last eq
+    obtain ⟨y,inSet,atName⟩ := acc.source _ hit
+    cases List.mem_singleton.mp last
+    exact free (cancel_name (atName.symm.trans (eq.trans name)) ▸ inSet)⟩
+
 -- A class block fixes the order of the fields. An instance may supply
 -- those fields in any order, but must supply exactly one of each.
 private def block {α : Type} (entry : List String → Option (α × List String))
-    (tokens : List String) : Option (List (String × α) × List String) := do
-  let mut seen : Std.HashSet String := ∅
-  let mut fields := []
+    (tokens : List String) :
+    Option ({xs : List (String × α) // (xs.map Prod.fst).Nodup ∧
+      ∀ n ∈ xs.map Prod.fst, LFSyntax.constantName n = true} × List String) := do
+  let mut fields : Collected (α:=String × α) Prod.fst "" [] :=
+    ⟨∅,[],by simp,by simp,by simp⟩
   let mut input := tokens
   for _ in [:256] do
     if input.head? == some "<dedent>" then break
     let name :: rhs := input | failure
-    guard (LFSyntax.constantName name && !seen.contains name)
+    let ⟨_,ok⟩ ← (guard (LFSyntax.constantName name && !fields.used.contains name) : Option Unit).attach
+    have good : LFSyntax.constantName name ∧ name ∉ fields.used := by simpa [guard] using ok
     let (value,tail) ← entry rhs
-    seen := seen.insert name
-    fields := (name,value) :: fields
+    fields := fields.push name (name,value) good.1 good.2 (by simp)
     input := tail
   let "<dedent>" :: ";" :: tail := input | failure
-  guard (!fields.isEmpty)
-  return (fields.reverse,tail)
+  guard (!fields.rev.isEmpty)
+  return (⟨fields.rev.reverse,fields.unique,by
+    intro n h
+    obtain ⟨x,seen,eq⟩ := fields.source n h
+    simpa [eq] using fields.lexical _ seen⟩,tail)
 
 private def signature (h : Header) (param : String) (resolve : String → Option String)
     (tokens : List String) :
@@ -165,36 +208,80 @@ def readClass (h : Header) (tokens : List String) (pre : String)
     (resolve : String → Option String) (body : Field → Option Field) (budget : Nat) :
     Option (ClassDecl × Nat × List String) := do
   let "%class" :: name :: param :: "where" :: members := tokens | failure
-  guard (LFSyntax.constantName name && LFSyntax.identifier param && param != "_")
-  let (methods,tail) ← block (signature h param resolve) members
+  let ⟨_,ok⟩ ← (guard (LFSyntax.constantName name && LFSyntax.identifier param && param != "_")
+    : Option Unit).attach
+  have className : LFSyntax.constantName name := by
+    simp [guard] at ok
+    exact ok.1
+  let (rows,tail) ← block (signature h param resolve) members
+  let methods := rows.val
   let labels := methods.map Prod.fst
   guard (name ∉ labels)
   let mut left := budget
   for (_,ty) in methods do
     left ← remaining 256 ty left
-  let mut helpers := []
-  let mut used := Std.HashSet.ofList (name::labels)
+  let mut helpers : Collected Helper.name pre (labels.map (pre ++ ·)) :=
+    ⟨Std.HashSet.ofList (name::labels),[],by
+      intro x hit
+      simp only [Std.HashSet.mem_ofList,List.contains_iff_mem,List.mem_cons] at hit
+      exact hit.elim (fun eq => eq ▸ className) (rows.property.2 x),by
+      simp only [List.reverse_nil,List.map_nil,List.append_nil]
+      intro n hit
+      obtain ⟨x,hx,rfl⟩ := List.mem_map.mp hit
+      exact ⟨x,by simp [Std.HashSet.mem_ofList,hx],rfl⟩,by
+      simp only [List.reverse_nil,List.map_nil,List.append_nil]
+      exact List.pairwise_map.mpr (rows.property.1.imp (fun ne eq => ne (cancel_name eq)))⟩
   let mut input := tail
   for _ in [:4096] do
     let who :: ":" :: more := input | break
-    guard (used.size < 4096 && LFSyntax.constantName who && !used.contains who)
+    let ⟨_,fresh⟩ ← (guard (helpers.used.size < 4096 && LFSyntax.constantName who &&
+      !helpers.used.contains who) : Option Unit).attach
+    have good : helpers.used.size < 4096 ∧ LFSyntax.constantName who ∧ who ∉ helpers.used := by
+      simpa [guard,and_assoc] using fresh
     let (item,after) ← helper h name who resolve more
     left ← remaining 256 item.result left
-    helpers := { item with name := pre ++ who, rhs := ← body item.rhs } :: helpers
-    used := used.insert who
+    let rhs ← body item.rhs
+    helpers := helpers.push who { item with name := pre ++ who, rhs } good.2.1 good.2.2 rfl
     input := after
   let slots := methods.map fun (label,ty) => (pre ++ label,ty)
-  return (⟨pre ++ name,param,labels,slots,helpers.reverse,used.toList⟩,left,input)
+  return (⟨pre ++ name,param,labels,slots,helpers.rev.reverse,helpers.used.toList⟩,left,input)
 
-theorem readClass_methods {h tokens pre resolve body budget decl left tail}
+private theorem readClass_checked {h tokens pre resolve body budget decl left tail}
     (ok : readClass h tokens pre resolve body budget = some (decl,left,tail)) :
-    decl.methods.map Prod.fst = decl.labels.map (pre ++ ·) := by
+    decl.methods.map Prod.fst = decl.labels.map (pre ++ ·) ∧
+    (decl.methods.map Prod.fst ++ decl.helpers.map Helper.name).Nodup ∧
+    (∀ x ∈ decl.names, LFSyntax.constantName x = true) ∧
+    (∀ n ∈ decl.methods.map Prod.fst ++ decl.helpers.map Helper.name,
+      ∃ x, LFSyntax.constantName x = true ∧ n = pre ++ x) := by
   unfold readClass at ok
   split at ok <;> try contradiction
   simp only [Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,Option.some.injEq] at ok
-  obtain ⟨_,_,_,_,_,_,_,_,_,_,eq⟩ := ok
+  obtain ⟨_,_,_,_,_,_,_,_,final,_,eq⟩ := ok
   cases eq
-  simp [Function.comp_def]
+  have nd := final.fst.unique
+  have origin := final.fst.source
+  simp only [List.map_map,Function.comp_def,Std.HashSet.mem_toList] at nd origin ⊢
+  refine ⟨trivial,nd,final.fst.lexical,?_⟩
+  intro n hit
+  obtain ⟨x,mem,name⟩ := origin n hit
+  exact ⟨x,final.fst.lexical _ mem,name⟩
+
+theorem readClass_methods {h tokens pre resolve body budget decl left tail}
+    (ok : readClass h tokens pre resolve body budget = some (decl,left,tail)) :
+    decl.methods.map Prod.fst = decl.labels.map (pre ++ ·) :=
+  (readClass_checked ok).1
+
+theorem readClass_nodup {h tokens pre resolve body budget decl left tail}
+    (ok : readClass h tokens pre resolve body budget = some (decl,left,tail)) :
+    (decl.methods.map Prod.fst ++ decl.helpers.map Helper.name).Nodup :=
+  (readClass_checked ok).2.1
+
+theorem readClass_names {h tokens pre resolve body budget decl left tail}
+    (ok : readClass h tokens pre resolve body budget = some (decl,left,tail)) :
+    (∀ x ∈ decl.names, LFSyntax.constantName x = true) ∧
+    (∀ n ∈ decl.methods.map Prod.fst ++ decl.helpers.map Helper.name,
+      ∃ x, LFSyntax.constantName x = true ∧ n = pre ++ x) :=
+  (readClass_checked ok).2.2
 
 structure WrittenInstance where
   owner : String
@@ -208,7 +295,7 @@ def instanceBlocks (tokens : List String) : Option (List WrittenInstance × List
     if input.head? != some "%instance" then break
     let "%instance" :: owner :: carrier :: "where" :: more := input | failure
     let (rows,after) ← block (equation true) more
-    blocks := (⟨owner,carrier,rows⟩ : WrittenInstance) :: blocks
+    blocks := (⟨owner,carrier,rows.val⟩ : WrittenInstance) :: blocks
     input := after
   guard (input.head? != some "%instance")
   return (blocks.reverse,input)
@@ -275,6 +362,8 @@ theorem readInstances_ok {h decl tokens resolve body instances rest inst}
   exact ⟨_,_,owner,carrier,data⟩
 
 #print axioms readClass_methods
+#print axioms readClass_nodup
+#print axioms readClass_names
 #print axioms readInstances_fields
 #print axioms readInstances_ok
 

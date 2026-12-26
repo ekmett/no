@@ -1,6 +1,6 @@
 import Std
 
-/- One separator character, with positions measured in UTF-8 bytes. -/
+/- Scan to the first character of a separator, measuring positions in UTF-8 bytes. -/
 namespace No.CharSplit
 abbrev width := String.utf8ByteSize.go
 def pos (xs : List Char) : String.Pos := ⟨width xs⟩
@@ -58,7 +58,7 @@ private theorem collect {xs ys : List Char} {i j : String.Pos}
     simp only
     omega
 
-private theorem extract (pre xs rest : List Char) :
+theorem extract (pre xs rest : List Char) :
     (String.mk (pre ++ (xs ++ rest))).extract (pos pre) (pos (pre ++ xs)) = String.mk xs := by
   rw [String.extract]
   split
@@ -83,10 +83,10 @@ theorem reads (pre : List Char) (x : Char) (xs : List Char) :
   have := x.utf8Size_pos
   omega
 
-private theorem scan (sep : Char) (s : String) (pre xs rest : List Char) (b : String.Pos) (acc : List String)
-    (eq : s = String.mk (pre ++ (xs ++ rest))) (clean : sep ∉ xs) :
-    s.splitOnAux (String.mk [sep]) b (pos pre) 0 acc =
-      s.splitOnAux (String.mk [sep]) b (pos (pre ++ xs)) 0 acc := by
+theorem scan (sep : Char) (tail : List Char) (s : String) (pre xs rest : List Char)
+    (b : String.Pos) (acc : List String) (eq : s = String.mk (pre ++ (xs ++ rest))) (clean : sep ∉ xs) :
+    s.splitOnAux (String.mk (sep::tail)) b (pos pre) 0 acc =
+      s.splitOnAux (String.mk (sep::tail)) b (pos (pre ++ xs)) 0 acc := by
   induction xs generalizing pre with
   | nil => simp
   | cons x xs ih =>
@@ -95,7 +95,7 @@ private theorem scan (sep : Char) (s : String) (pre xs rest : List Char) (b : St
     obtain ⟨more,get,next⟩ := reads pre x (xs ++ rest)
     subst s
     rw [List.cons_append,String.splitOnAux,more,if_neg (by decide),get,
-      show (String.mk [sep]).get 0 = sep from rfl,if_neg (by simpa using Ne.symm ne),
+      show (String.mk (sep::tail)).get 0 = sep from rfl,if_neg (by simpa using Ne.symm ne),
       show pos pre - 0 = pos pre from rfl,next]
     simpa using ih (pre ++ [x]) (by simp) ok
 
@@ -116,7 +116,7 @@ private theorem split_aux (sep : Char) (x : String) (xs : List String) (pre : Li
   induction xs generalizing x pre acc with
   | nil =>
     rw [join]
-    have skip := scan sep (String.mk (pre ++ x.data)) pre x.data [] (pos pre) acc (by simp)
+    have skip := scan sep [] (String.mk (pre ++ x.data)) pre x.data [] (pos pre) acc (by simp)
       (clean x (by simp))
     rw [skip,String.splitOnAux,if_pos (show (String.mk (pre ++ x.data)).atEnd (pos (pre ++ x.data)) = true from decide_eq_true
       (Nat.le_refl _))]
@@ -125,7 +125,7 @@ private theorem split_aux (sep : Char) (x : String) (xs : List String) (pre : Li
     rw [last,List.reverse_cons]
   | cons y ys ih =>
     obtain ⟨here,tail⟩ := List.forall_mem_cons.mp clean
-    rw [join,scan sep _ pre x.data (sep::join sep (y::ys)) (pos pre) acc rfl here]
+    rw [join,scan sep [] _ pre x.data (sep::join sep (y::ys)) (pos pre) acc rfl here]
     obtain ⟨more,get,next⟩ := reads (pre ++ x.data) sep (join sep (y::ys))
     rw [← List.append_assoc,String.splitOnAux,more,if_neg (by decide),get,
       if_pos (by exact beq_self_eq_true sep : (sep == (String.mk [sep]).get 0) = true),next,if_pos (done sep)]

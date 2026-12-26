@@ -2469,6 +2469,35 @@ with tempfile.TemporaryDirectory() as tmp:
     compile_term("f => f high low")
     run(lean, "--spine-values", dag, source, reject=True)
 
+    def readback(values=None):
+        # Compile exactly what Lean printed, including the goal name.
+        # Verify the resulting graph and recover the complete assignment.
+        if values is None:
+            values = run(lean, "--spine-values", source)
+            arguments = [()]
+        else:
+            record, compact = root / "input", root / "compact"
+            record.write_text(values)
+            compact.write_text(run(replay, "--boundary", plan, record))
+            arguments = [(record,), (compact,)]
+        rebuilt = root / "readback.graph"
+        texts = []
+        for args in arguments:
+            text = run(lean, "--spine-proof", *args, source)
+            term.write_text(text)
+            rebuilt.write_text(run(check, "--compile-proof", term, source))
+            term.unlink()
+            run(check, "--verify-proof", rebuilt, source)
+            run(lean, "--verify-closed", source, rebuilt)
+            assert run(lean, "--spine-values", rebuilt, source) == values
+            if args:
+                run(lean, "--link-spine", source, plan, *args, rebuilt)
+            texts.append(text)
+        assert len(set(texts)) == 1
+        return texts[0]
+
+    run(lean, "--spine-proof", source, reject=True)
+
     # Only step is available. Compute its positive paths from red
     # independently of the planner. Returning to red takes all three
     # steps in the first system. In the second, amber is unreachable.
@@ -2565,12 +2594,17 @@ with tempfile.TemporaryDirectory() as tmp:
         assert records.setdefault(call, values) == values
     short, long, chain = records.values()
     assert len({short, long, chain}) == 3
+    assert len({readback(v) for v in (short, long, chain)}) == 3
 
     # Transfer just the differences between bare and applied twice
     # onto a two-call path. No short function can encode that path.
     mixed = [s if s != l else c for s, l, c in
              zip(short.split(), long.split(), chain.split(), strict=True)]
     refute(" ".join(mixed) + "\n")
+    run(lean, "--spine-proof", full, source, reject=True)
+    for bad in (b"\xff", b"$boundary\n", short.rstrip().encode() + b" 0\n"):
+        full.write_bytes(bad)
+        run(lean, "--spine-proof", full, source, reject=True)
     graph, _ = encode("b k => k (x => twice x) (p h => h)", "findAction")
     dag.write_text(graph)
     full.write_text(short)
@@ -2718,6 +2752,7 @@ with tempfile.TemporaryDirectory() as tmp:
     crossed = (compass[1], compass[0], *compass[2:])
     assert run(lean, "--spine-values", source) == values
     plan_for(wheel(compass, compass, outputs=crossed))
+    run(lean, "--spine-proof", source, reject=True)
     run(lean, "--spine-values", source, reject=True)
     reject_graph(graph)
     run(lean, "--verify-closed", source, dag, reject=True)
@@ -2729,6 +2764,8 @@ with tempfile.TemporaryDirectory() as tmp:
     inputs = days[:2]
     text = wheel(days, inputs, idle=True)
     _, values = project_rotation(text, rotation(inputs, len(days) ** len(inputs)))
+    # A supplied record retains every turn even when rest alone would work.
+    readback(values)
     _, slots, _ = cells_and_rows(values)
 
     # The public frame uses up to 31 source bytes per slot. Add enough
@@ -2760,5 +2797,37 @@ with tempfile.TemporaryDirectory() as tmp:
         for path in (dag, full, plan):
             path.unlink()
         assert run(lean, "--spine-values", source) == manual
+
+    # These transpositions do not commute. The three observations
+    # require x first and k last. Exercise local names that might be
+    # shadowed by generated binders, then move the methods to a sibling.
+    source = root / "show.no"
+    colors = "%data color : type where\n  r : color\n  p : color\n  z : color\n"
+    ops = "%class move a where\n  x : a -o a\n  k : a -o a\n"
+    implementation = """%instance move color where
+  x a = case a of
+    r => p
+    p => r
+    z => z
+  k a = case a of
+    r => r
+    p => z
+    z => p
+"""
+    goal = ("%synth show : refine (color -o color)\n"
+            "  (f => eq color (f r) z & (eq color (f p) r & eq color (f z) p))\n")
+    body = "b h => h (a => k (x a)) <refl color z, <refl color r, refl color p>>"
+    plan_for("%use foundation\n" + colors + ops + implementation + goal)
+    _, manual = encode(body, "show")
+    assert readback() == readback(manual)
+
+    (root / "colors.no").write_text(colors)
+    (root / "ops.no").write_text(ops)
+    imports = "%import colors\n%open colors\n%import ops\n"
+    (root / "provider.no").write_text(imports + "%open ops\n" + implementation)
+    for opened in ("", "%open ops\n"):
+        plan_for(imports + opened + "%import provider\n%use foundation\n" + goal)
+        _, manual = encode(body.replace("k (x a)", "ops::k (ops::x a)"), "show")
+        assert readback() == readback(manual)
 
 print("Application proofs: routing, projections, grades, additive usage and bounded plans")

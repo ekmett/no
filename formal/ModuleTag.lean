@@ -89,13 +89,6 @@ private theorem empty (s : String) (h : s.utf8ByteSize = 0) : s = "" := by
 -- Even a literate file must have at least one byte to supply its target.
 open EventText (readSegment)
 
-private theorem segmentEmpty : readSegment false false false [] =
-    some ⟨{},∅,[],[],none⟩ := by
-  unfold readSegment
-  dsimp only
-  rw [Std.Range.forIn_eq_forIn_range']
-  rfl
-
 private theorem emptyHeader : EventText.header "" = none := by
   change Option.map Prod.fst (do
     let result ← (do
@@ -103,7 +96,7 @@ private theorem emptyHeader : EventText.header "" = none := by
       let some (name,goal) := r.target | failure
       return ((r.state.header name goal,r.marks,r.defs),r.names,r.state.budget))
     return result.1) = none
-  rw [segmentEmpty]
+  rw [EventText.readSegment_empty]
   rfl
 
 theorem target_last {source path} (t : Applications.Target source path) :
