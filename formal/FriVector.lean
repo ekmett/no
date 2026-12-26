@@ -1,5 +1,6 @@
 import GoldLateHonest
 import GoldFriRead
+import GoldWindows
 
 /- Choice-free FRI on a supplied evaluation vector. Store the values
    on the actual coset at each round. Off-domain function values never
@@ -35,6 +36,34 @@ def tabulate (k : Nat) (g s : F) (v : F → F) : Array F :=
 def next (k : Nat) (g s beta : F) (a : Array F) : Array F :=
   Array.ofFn fun i : Fin (2^k) =>
     Fri.pair beta (s*g^i.val) (lookup a i.val) (lookup a (2^k+i.val))
+
+-- The coefficient of the difference is geometric. Compute its initial
+-- value and ratio once per round. Inversion is total, so this also
+-- covers a zero generator or shift and fields of characteristic two.
+private def nextFast (k : Nat) (g s beta : F) (a : Array F) : Array F :=
+  let n := 2^k
+  let half := (2 : F)⁻¹
+  let weights := GoldWindows.geometric n g⁻¹ (beta * half * s⁻¹)
+  Array.ofFn fun i : Fin n =>
+    let x := lookup a i.val
+    let y := lookup a (n+i.val)
+    (x+y)*half + (x-y)*lookup weights i.val
+
+@[csimp] private theorem next_fast : @next = @nextFast := by
+  funext F inst k g s beta a
+  unfold next nextFast
+  congr 1
+  funext i
+  have inverse (j : Nat) : (g^j)⁻¹ = g⁻¹^j := by
+    induction j with
+    | zero => simp only [Lean.Grind.Semiring.pow_zero,Lean.Grind.Field.inv_one]
+    | succ j ih =>
+      rw [Lean.Grind.Semiring.pow_succ,Lean.Grind.Field.inv_mul,ih,Lean.Grind.Semiring.pow_succ]
+  simp only [lookup,GoldWindows.geometric_eq _ _ _ i.isLt,Fri.pair,
+    Lean.Grind.Field.div_eq_mul_inv,Lean.Grind.Field.inv_mul,inverse]
+  grind
+
+#print axioms next_fast
 
 def capture (g s : F) : Transcript F → Layers F
   | .constant c => .last c

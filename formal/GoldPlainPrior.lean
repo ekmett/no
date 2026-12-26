@@ -1,3 +1,4 @@
+import GoldTransform
 import FriVector
 import GoldPlainEarly
 import GoldPlainFrame
@@ -53,7 +54,7 @@ private def column (bytes : Array UInt8) (pad : Nat → Fin 8 → F) (j : Fin 8)
 def extendWith (w : Nat) (bytes : Bytes) (pad : Nat → Fin 8 → F) : Array (Array F) :=
   let data := bytes.toArray
   Array.ofFn fun j : Fin 8 =>
-    FastExtend.table (depth w) (h encoding w) (outer encoding w) (shift encoding) (column data pad j)
+    GoldTransform.table (depth w) (h encoding w) (outer encoding w) (shift encoding) (column data pad j)
 
 def extend (w : Nat) (bytes : Bytes) : Array (Array F) :=
   extendWith w bytes (fun _ _ => 0)
@@ -133,7 +134,7 @@ theorem lookupWith {w : Nat} (fit : depth w ≤ 30) (b : Bytes) (pad : Nat → F
         (ProtectedBatch.goldPoint w i) := by
   funext j
   simp only [row,extendWith,Array.getElem?_ofFn,dif_pos j.isLt,Option.getD_some]
-  rw [FastExtend.lookup _ _ _ _ _ hi,FFT.extended _ _ _ _ (EarlyGeometry.outer_ok _ _ fit) hi,
+  rw [GoldTransform.table_eq,FastExtend.lookup _ _ _ _ _ hi,FFT.extended _ _ _ _ (EarlyGeometry.outer_ok _ _ fit) hi,
     column_eq]
   rfl
 

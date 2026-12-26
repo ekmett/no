@@ -235,6 +235,28 @@ private theorem correction_ok {t : Table E} {w : Nat → E} {d n : Nat}
   rw [carry_ok ok room hd,carry_ok ok room hd,val_eq,Nat.add_zero,correction,ok.q d (by omega)]
   grind
 
+-- Adjacent digits use the same carry on opposite sides. Compute all
+-- seven nonzero positions once, with zero at either endpoint.
+@[noinline] private def carries (t : Table E) (d : Nat) :=
+  Vector.ofFn fun j : Fin 9 =>
+    if 0 < j.val ∧ j.val < 8 then
+      let i := d + CarryBits.start j
+      GoldExtend.plusE (t.q i) (GoldExtend.scale (t.lagrange (i+28)) (encoding.cast BoundedCarry.C))
+    else 0
+
+private def adjust (xs : Vector E 9) (w : E) (q : Nat) (j : Fin 8) :=
+  let digit := encoding.cast (DigitAgreement.digit DigitAgreement.B q j)
+  GoldExtend.minusE (GoldExtend.minusE xs[j.val] (GoldExtend.scale w digit))
+    (GoldExtend.scale xs[j.val+1] (encoding.cast DigitAgreement.B))
+
+private theorem adjust_eq (t : Table E) (q d : Nat) (j : Fin 8) :
+    adjust (carries t d) (t.q d) q j = correction t q d j := by
+  have cast (n : Nat) : embed (encoding.cast n) = enc.cast n := rfl
+  simp only [adjust,carries,Vector.getElem_ofFn,GoldExtend.plusE_eq,GoldExtend.minusE_eq,
+    GoldExtend.scale_eq,cast,correction,carry]
+  have comm (x y : E) : x * y = y * x := by grind
+  rw [comm (t.q d),comm (enc.cast DigitAgreement.B)]
+
 structure Cache where
   n : Nat
   bytes : Nat
@@ -249,7 +271,7 @@ def lookup (c : Cache) (i : Nat) : Public E :=
   let d := c.n - i/4
   let live := max c.bytes 231
   ⟨t.select d c.bytes,t.select d 231,t.select d 1,t.select d live,
-    t.select d (live-1) + t.lagrange (d+(c.n-1)),fun j => correction t c.modulus d j,
+    t.select d (live-1) + t.lagrange (d+(c.n-1)),adjust (carries t d) (t.q d) c.modulus,
     fun _ _ => 0⟩
 
 def build (P : Nat) (s : Spec) (i : Nat) : Public E := lookup (cache P s) i
@@ -290,8 +312,9 @@ theorem correct {P : Nat} {s : Spec} (fit : depth P ≤ 30)
   · change t.select d _ + t.lagrange _ = FFT.polynomial _ _ _ _
     rw [interp,rotated w d (by omega) bound,ok.select d _ (by omega),ok.base]
   · funext j
-    rw [GoldMix.publicCols_adjust,interp]
+    rw [adjust_eq,GoldMix.publicCols_adjust,interp]
     exact (correction_ok ok (by omega) hd _ _).symm
 
+#print axioms adjust_eq
 #print axioms correct
 end No.GoldSelectors

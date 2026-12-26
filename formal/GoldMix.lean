@@ -1,3 +1,4 @@
+import GoldExtend
 import GoldCompress
 import GoldSelectors
 
@@ -19,15 +20,29 @@ def cachedMix (P : Nat) (s : Spec) (ws : List E) (c : GoldSelectors.Cache)
 -- Scale the other operand directly in this common case.
 private def scaled (x y : E) : E :=
   if y.c1 = 0 ∧ y.c2 = 0 then
-    if x.c1 = 0 ∧ x.c2 = 0 then ⟨x.c0*y.c0,0,0⟩
-    else ⟨x.c0*y.c0,x.c1*y.c0,x.c2*y.c0⟩
-  else if x.c1 = 0 ∧ x.c2 = 0 then ⟨x.c0*y.c0,x.c0*y.c1,x.c0*y.c2⟩
+    if x.c1 = 0 ∧ x.c2 = 0 then
+      embed (GoldWord.unpack (GoldWord.mul (GoldWord.pack x.c0) (GoldWord.pack y.c0)))
+    else GoldExtend.scale x y.c0
+  else if x.c1 = 0 ∧ x.c2 = 0 then GoldExtend.scale y x.c0
   else x*y
 
 private theorem scaled_eq (x y : E) : scaled x y = x*y := by
-  change scaled x y = GoldCubic.mul x y
+  have base (z : E) (h : z.c1 = 0 ∧ z.c2 = 0) : embed z.c0 = z := by
+    cases z
+    exact GoldCubic.E.mk.injEq .. |>.mpr ⟨rfl,h.1.symm,h.2.symm⟩
   unfold scaled
-  split <;> split <;> first | rfl | (simp only [GoldCubic.mul,E.mk.injEq]; grind)
+  split
+  · rename_i hy
+    split
+    · rename_i hx
+      rw [GoldWord.unpack_mul,GoldWord.unpack_pack,GoldWord.unpack_pack,
+        ← GoldCubic.embed_mul,base _ hx,base _ hy]
+    · rw [GoldExtend.scale_eq,base _ hy]
+  · split
+    · rename_i hx
+      rw [GoldExtend.scale_eq,base _ hx]
+      grind
+    · rfl
 
 -- The 24 carry biases depend on the statement alone.
 private structure Bias where
@@ -55,50 +70,49 @@ private theorem biases_eq (s : Spec) (a : Axis) (j : Fin 8) :
 @[macro_inline] private def stripped (bias : Axis → Fin 8 → E) (p : Public E) (u v : Row) : Rules :=
   let adjust := Vector.ofFn p.adjust
   fun
-  | .bit b => scaled p.bits (scaled (u (.bit b)) (u (.bit b) - 1))
-  | .late a => scaled p.helper (scaled (u (.late a)) (u (.late a) - 1))
+  | .bit b => scaled p.bits (scaled (u (.bit b)) (GoldExtend.minusE (u (.bit b)) 1))
+  | .late a => scaled p.helper (scaled (u (.late a)) (GoldExtend.minusE (u (.late a)) 1))
   | .init a j => scaled p.initial (u (.acc a j))
   | .step a j =>
-    scaled p.next (v (.acc a j)) - (scaled p.live (u (.acc a j)) +
-      scaled (u (.late a)) adjust[j.val] + scaled (bias a j) p.initial)
+    let here := scaled p.live (u (.acc a j))
+    let delta := scaled (u (.late a)) adjust[j.val]
+    let rhs := GoldExtend.plusE (GoldExtend.plusE here delta) (scaled (bias a j) p.initial)
+    GoldExtend.minusE (scaled p.next (v (.acc a j))) rhs
 
 private theorem stripped_eq (s : Spec) (c : GoldSelectors.Cache) (i : Nat) (u v : Row) :
     stripped (biases s).read (GoldSelectors.lookup c i) u v =
       evaluate s (GoldSelectors.lookup c i) u v := by
   funext j
-  cases j <;> simp only [stripped,biases_eq,evaluate,scaled_eq,Vector.getElem_ofFn]
+  cases j <;> simp only [stripped,biases_eq,evaluate,scaled_eq,
+    GoldExtend.plusE_eq,GoldExtend.minusE_eq,Vector.getElem_ofFn]
   simp only [GoldSelectors.lookup,Lean.Grind.Semiring.mul_zero,Lean.Grind.AddCommMonoid.add_zero]
 
--- The extension values in the ordinary evaluation rows are base-field
--- elements. Accumulate each coefficient over naturals and reduce once
--- at the end. The general path still handles arbitrary cubic arguments.
-private abbrev Total := Nat × Nat × Nat
+open GoldExtend (Total pack unpack unpack_pack)
 
+-- Authenticated base rows use a scalar multiply per coordinate.
+-- Arbitrary cubic arguments still use the full product.
 private def accumulate (s : Total) (pair : E × E) : Total :=
   let (x,w) := pair
   if x.c1 = 0 ∧ x.c2 = 0 then
-    let a := PrimeField.val Goldilocks.modulus x.c0
-    let v := GoldCubic.val w
-    (s.1+v.1*a,s.2.1+v.2.1*a,s.2.2+v.2.2*a)
-  else GoldCubic.val (GoldCubic.ofTriple s + scaled w x)
+    Total.plus s (Total.scale (GoldWord.pack x.c0) (pack w))
+  else pack (unpack s + scaled w x)
 
 private theorem accumulate_eq (s : Total) (pair : E × E) :
-    GoldCubic.ofTriple (accumulate s pair) = GoldCubic.ofTriple s + scaled pair.2 pair.1 := by
+    unpack (accumulate s pair) = unpack s + scaled pair.2 pair.1 := by
   rcases pair with ⟨⟨a,b,c⟩,w⟩
   simp only [accumulate]
   split
   · rename_i h
     obtain ⟨rfl,rfl⟩ := h
     rw [scaled_eq,show (⟨a,0,0⟩ : E) = embed a from rfl,GoldCubic.mul_base]
-    simp only [GoldCubic.ofTriple,GoldCubic.val,Goldilocks.encoding.add,Goldilocks.encoding.mul,
-      show ∀ x, Goldilocks.encoding.cast (PrimeField.val Goldilocks.modulus x) = x from
-        PrimeField.cast_val _]
+    simp only [unpack,Total.plus,Total.scale,pack,GoldWord.unpack_add,GoldWord.unpack_mul,
+      GoldWord.unpack_pack]
     rfl
-  · exact GoldCubic.of_val _
+  · exact unpack_pack _
 
 private theorem total_eq (xs : List (E × E)) (s : Total) :
-    GoldCubic.ofTriple (xs.foldl accumulate s) =
-      xs.foldl (fun z pair => z + scaled pair.2 pair.1) (GoldCubic.ofTriple s) := by
+    unpack (xs.foldl accumulate s) =
+      xs.foldl (fun z pair => z + scaled pair.2 pair.1) (unpack s) := by
   induction xs generalizing s with
   | nil => rfl
   | cons p ps ih => rw [List.foldl_cons,List.foldl_cons,ih,accumulate_eq]
@@ -114,7 +128,7 @@ private def mixRows (P : Nat) (correction : Bias) (ws : List E)
       GoldRate.rules.flatMap fun j =>
         let q := scaled (r j) inv
         if EarlyMasked.localOnly j then [q] else [q,scaled xn q]
-    let value := GoldCubic.ofTriple ((terms.zip ws).foldl accumulate (GoldCubic.val mask))
+    let value := unpack ((terms.zip ws).foldl accumulate (pack mask))
     let pair := ab.get i
     value - scaled (scaled (EarlyRows.chunk u) (pair.1 + scaled xn pair.2)) inv
 
@@ -124,7 +138,7 @@ def mixFast (P : Nat) (s : Spec) (ws : List E)
 
 @[csimp] theorem mixFast_eq : cachedMix = mixFast := by
   funext P s ws c ab i x first last next more mask
-  simp only [mixFast,mixRows,total_eq,GoldCubic.of_val,stripped_eq,scaled_eq,cachedMix,
+  simp only [mixFast,mixRows,total_eq,unpack_pack,stripped_eq,scaled_eq,cachedMix,
     GoldCompress.atRow,GoldCompress.corrected,mixAt,values]
 
 -- On each of the four cosets the value xn = x^N is constant.
@@ -159,8 +173,8 @@ private def addSlot (f : Slot → E) (s : Total) (p : Slot × E) :=
 
 -- Match zip even if the weights end partway through a pair.
 private theorem combine_eq (xn inv : E) (f : Slot → E) (js : List Slot) (ws : List E) (s : Total) :
-    GoldCubic.ofTriple ((combine xn inv js ws).foldl (addSlot f) s) =
-    ((js.flatMap (expanded xn inv f)).zip ws).foldl (fun t p => t+p.2*p.1) (GoldCubic.ofTriple s) := by
+    unpack ((combine xn inv js ws).foldl (addSlot f) s) =
+    ((js.flatMap (expanded xn inv f)).zip ws).foldl (fun t p => t+p.2*p.1) (unpack s) := by
   induction js generalizing s ws with
   | nil => simp [combine]
   | cons j js ih =>
@@ -224,9 +238,9 @@ private def tabulateFast (P : Nat) (s : Spec) (ws : List E) (c : GoldSelectors.C
       let d := table[i.val % 4]'(Nat.mod_lt _ (by decide))
       let u := join (bits i.val) (helpers i.val)
       let r := stripped bias.read (GoldSelectors.lookup c i.val) u (join (bits j) (helpers j))
-      let sum := d.weights.foldl (addSlot (atSlot u r)) (GoldCubic.val (mask i.val))
+      let sum := d.weights.foldl (addSlot (atSlot u r)) (pack (mask i.val))
       let pair := ab.get i.val
-      GoldCubic.ofTriple sum -
+      unpack sum -
         scaled (scaled (EarlyRows.chunk u) (pair.1 + scaled d.xn pair.2)) d.inv
   else tabulate P s ws c ab bits helpers mask
 
@@ -237,7 +251,7 @@ private def tabulateFast (P : Nat) (s : Spec) (ws : List E) (c : GoldSelectors.C
   · rename_i fit
     apply congrArg Array.ofFn
     funext i
-    simp only [phases,Vector.getElem_ofFn,period fit,combine_eq,terms_eq,GoldCubic.of_val,
+    simp only [phases,Vector.getElem_ofFn,period fit,combine_eq,terms_eq,unpack_pack,
       stripped_eq,scaled_eq,cachedMix,GoldCompress.atRow,GoldCompress.corrected,mixAt]
   · rfl
 

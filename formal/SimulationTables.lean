@@ -82,16 +82,114 @@ theorem selectors_eq (P : Nat) (s : Spec) :
 #print axioms selectors_eq
 
 open SimulationTransform (Work goldTable tableProfile)
-open GoldCompress (collect keys Key)
+open GoldCompress (keys Key Total addDigit totals paired rows readRow)
 
 def compressionProfile (P : Nat) :=
   tableProfile (depth P) + tableProfile (depth P)
 
-def row (s : Spec) (ws : List E) (i : Nat) :=
-  collect keys ws (fun d => EarlyRows.weight GoldMerkle.enc s d.1 d.2 i)
+/- Count one coefficient digit for a pair of scalars. The last key
+   may supply just the first contribution on a short scalar list. -/
+def measuredTotals (f : Key → Nat) : List Key → List E → (Total × Total) × Nat
+  | [],_ | _,[] => (((0,0,0),(0,0,0)),0)
+  | d::_,[a] => ((addDigit a (f d) (0,0,0),(0,0,0)),1)
+  | d::ds,a::b::ws =>
+    let (rest,n) := measuredTotals f ds ws
+    let x := f d
+    ((addDigit a x rest.1,addDigit b x rest.2),n+1)
+
+theorem measuredTotals_eq (f : Key → Nat) (ds : List Key) (ws : List E) :
+    measuredTotals f ds ws = (totals f ds ws,min ds.length ((ws.length+1)/2)) := by
+  induction ds generalizing ws with
+  | nil => simp [measuredTotals,totals]
+  | cons d ds ih =>
+    match ws with
+    | [] => simp [measuredTotals,totals]
+    | [a] =>
+      simp only [measuredTotals,totals,List.length_cons,List.length_nil,Prod.mk.injEq,true_and]
+      omega
+    | a::b::ws =>
+      simp only [measuredTotals,totals,ih,List.length_cons,Prod.mk.injEq,true_and]
+      omega
+
+def measuredRow (s : Spec) (ws : List E) (i : Nat) : (E × E) × Nat :=
+  if i < s.bytes then
+    let (ab,n) := measuredTotals
+      (fun d => DigitAgreement.digit DigitAgreement.B (s.coeff d.1 i) d.2) keys ws
+    ((GoldCubic.ofTriple ab.1,GoldCubic.ofTriple ab.2),n)
+  else ((0,0),0)
+
+def weightCalls (ws : List E) := min 24 ((ws.length+1)/2)
+
+theorem measuredRow_eq (s : Spec) (ws : List E) (i : Nat) :
+    measuredRow s ws i = (paired s ws i,if i < s.bytes then weightCalls ws else 0) := by
+  unfold measuredRow paired
+  split <;> simp only [measuredTotals_eq] <;> rfl
+
+def measuredRead (s : Spec) (ws : List E) (xs : Array (E × E)) (i : Nat) :=
+  if h : i < xs.size then (xs[i],0) else measuredRow s ws i
+
+theorem measuredRead_eq (P : Nat) (s : Spec) (ws : List E) {i : Nat} (hi : i < 2^depth P) :
+    let xs := rows P s ws
+    measuredRead s ws xs i = (readRow s ws xs i,0) := by
+  simp only [measuredRead,readRow]
+  split
+  · rfl
+  · rename_i miss
+    simp only [rows,Array.size_ofFn] at miss
+    rw [measuredRow_eq,if_neg (by omega)]
+
+/-- Charge the supplied input function at the leaves visited by
+    SimulationTransform.run, with its even and odd starting indices. -/
+def leafCalls (cost : Nat → Nat) : FastExtend.Plan F → Nat → Nat → Nat
+  | .leaf,i,_ => cost i
+  | .stage _ _ child,i,d => leafCalls cost child i (2*d) + leafCalls cost child (i+d) (2*d)
+
+private theorem freeLeaves {cost : Nat → Nat} {k : Nat} {i d : Nat} (g : F)
+    (free : ∀ j < 2^k, cost (i + d*j) = 0) :
+    leafCalls cost (FastExtend.plan k g) i d = 0 := by
+  induction k generalizing g i d with
+  | zero => simpa [FastExtend.plan,leafCalls] using free 0 (by decide)
+  | succ k ih =>
+    rw [FastExtend.plan,leafCalls,Nat.add_eq_zero_iff]
+    rw [Nat.pow_succ] at free
+    constructor
+    · apply ih
+      intro j hj
+      simpa only [Nat.mul_left_comm d 2,Nat.mul_assoc] using free (2*j) (by omega)
+    · apply ih
+      intro j hj
+      simpa only [Nat.mul_add,Nat.mul_left_comm d 2,Nat.mul_assoc,Nat.mul_one,
+        Nat.add_assoc,Nat.add_comm d] using free (2*j+1) (by omega)
+
+def fallbackCalls (P : Nat) (s : Spec) (ws : List E) (xs : Array (E × E)) :=
+  leafCalls (fun i => (measuredRead s ws xs i).2)
+    (GoldExtend.plan (depth P) (EarlyGeometry.h encoding P)) 0 1
+
+theorem fallback_free (P : Nat) (s : Spec) (ws : List E) :
+    fallbackCalls P s ws (rows P s ws) = 0 := by
+  apply freeLeaves
+  intro i hi
+  simp only [Nat.zero_add,Nat.one_mul,measuredRead_eq P s ws hi]
+
+/-- Both inverse transforms share the same array of active rows.
+    Only cache construction can request coefficient digits. -/
+theorem weight_bound (P : Nat) (s : Spec) (ws : List E) :
+    let coeff := ws.drop 129
+    let xs := rows P s coeff
+    (∀ i, (h : i < xs.size) → measuredRow s coeff i = (xs[i]'h,weightCalls coeff)) ∧
+    xs.size * weightCalls coeff + 2*fallbackCalls P s coeff xs ≤
+      min s.bytes (2^depth P) * 24 := by
+  simp only [fallback_free,Nat.mul_zero,Nat.add_zero]
+  simp only [rows,Array.size_ofFn,Array.getElem_ofFn]
+  constructor
+  · intro i hi
+    rw [measuredRow_eq,if_pos (Nat.lt_of_lt_of_le hi (Nat.min_le_left ..))]
+  · exact Nat.mul_le_mul_left _ (Nat.min_le_left ..)
 
 def compress (P : Nat) (s : Spec) (ws : List E) : GoldCompress.Tables × Work :=
-  let read := row s (ws.drop 129)
+  let coeff := ws.drop 129
+  let table := rows P s coeff
+  let read := readRow s coeff table
   let (plain,a) := goldTable P (fun i => (read i).1)
   let (shifted,b) := goldTable P (fun i => (read i).2)
   (⟨plain,shifted⟩,a+b)
@@ -102,53 +200,9 @@ theorem compress_eq (P : Nat) (s : Spec) (ws : List E) :
   rfl
 
 #print axioms compress_eq
-
-/- The row callback is applied once at each leaf of the first transform
-   in each table. Count the weight calls in collect, including its odd
-   final scalar. A weight may skip the digit when the row is padding. -/
-def measuredCollect : List Key → List E → (Key → E) → (E × E) × Nat
-  | [],_,_ | _,[],_ => ((0,0),0)
-  | d::_,[a],f => ((a*f d,0),1)
-  | d::ds,a::b::ws,f =>
-    let (rest,n) := measuredCollect ds ws f
-    ((a*f d+rest.1,b*f d+rest.2),2+n)
-
-theorem measuredCollect_eq (ds : List Key) (ws : List E) (f : Key → E) :
-    measuredCollect ds ws f = (collect ds ws f,min (2*ds.length) ws.length) := by
-  induction ds generalizing ws with
-  | nil => simp [measuredCollect,collect]
-  | cons d ds ih =>
-    match ws with
-    | [] => simp [measuredCollect,collect]
-    | [a] =>
-      simp only [measuredCollect,collect,List.length_cons,List.length_nil,Prod.mk.injEq,true_and]
-      omega
-    | a::b::ws =>
-      simp only [measuredCollect,collect,ih,List.length_cons,Prod.mk.injEq,true_and]
-      omega
-
-def weightCalls (ws : List E) := min 48 (ws.drop 129).length
-
-def inputLeaves (P : Nat) (v : Nat → E) :=
-  (SimulationTransform.run GoldExtend.scale GoldExtend.plusE GoldExtend.minusE v
-    (GoldExtend.plan (depth P) (EarlyGeometry.h encoding P)) 0 1).2.leaves
-
-/-- Each inverse-transform leaf pays the same number of weight calls.
-    Count both visits to each row, one per projection of collect. -/
-theorem weight_bound (P : Nat) (s : Spec) (ws : List E) :
-    let read := row s (ws.drop 129)
-    (∀ i, measuredCollect keys (ws.drop 129)
-      (fun d => EarlyRows.weight GoldMerkle.enc s d.1 d.2 i) = (read i,weightCalls ws)) ∧
-    weightCalls ws * (inputLeaves P (fun i => (read i).1) +
-      inputLeaves P (fun i => (read i).2)) ≤ 96 * 2^depth P := by
-  constructor
-  · intro i
-    rw [measuredCollect_eq]
-    rfl
-  · simp only [inputLeaves,GoldExtend.plan,SimulationTransform.run_eq,SimulationTransform.profile]
-    exact Nat.le_trans (Nat.mul_le_mul_right _ (show weightCalls ws ≤ 48 from Nat.min_le_left ..))
-      (by omega)
-
-#print axioms measuredCollect_eq
+#print axioms measuredTotals_eq
+#print axioms measuredRow_eq
+#print axioms measuredRead_eq
+#print axioms fallback_free
 #print axioms weight_bound
 end No.SimulationTables

@@ -93,7 +93,8 @@ theorem run_eq (scale : E → F → E) (plus minus : E → E → E) (v : Nat →
   induction k generalizing g i d with
   | zero => rfl
   | succ k ih =>
-    rw [FastExtend.plan,run,ih,ih,FastExtend.run]
+    unfold FastExtend.run at ih ⊢
+    rw [FastExtend.plan,run,ih,ih,FastExtend.runWith]
     simp only [Prod.mk.injEq,true_and,profile,Work.mk.injEq,Array.size_ofFn]
     have tw : (FastExtend.powers g (2^k) 1 #[]).size = 2^k := by
       simp [size]
@@ -113,7 +114,7 @@ theorem table_eq (k : Nat) (h G s : F) (v : Nat → F) :
 
 theorem goldTable_eq (P : Nat) (v : Nat → GoldCubic.E) :
     goldTable P v = (GoldExtend.table P v,tableProfile (depth P)) := by
-  simp only [goldTable,GoldExtend.plan,run_eq]
+  simp only [goldTable,GoldExtend.plan,run_eq,GoldExtend.table,GoldExtend.transform_eq]
   rfl
 
 #print axioms size

@@ -1,3 +1,4 @@
+import GoldTransform
 import GoldPlainEarly
 import FriVector
 
@@ -13,14 +14,14 @@ open GoldMix (Spec)
 open GoldMixHonest (Trace)
 
 private def extend (w : Nat) (v : Nat → F) :=
-  FastExtend.table (depth w) (EarlyGeometry.h encoding w)
+  GoldTransform.table (depth w) (EarlyGeometry.h encoding w)
     (EarlyGeometry.outer encoding w) (EarlyGeometry.shift encoding) v
 
 private theorem extended {w i : Nat} (v : Nat → F) (fit : depth w ≤ 30)
     (live : i < 2^(depth w+2)) :
     ((extend w v)[i]?).getD 0 =
       FFT.polynomial (depth w) (EarlyGeometry.h encoding w) v (ProtectedBatch.goldPoint w i) := by
-  rw [extend,FastExtend.lookup _ _ _ _ _ live,
+  rw [extend,GoldTransform.table_eq,FastExtend.lookup _ _ _ _ _ live,
     FFT.extended _ _ _ _ (EarlyGeometry.outer_ok encoding w fit) live]
   rfl
 

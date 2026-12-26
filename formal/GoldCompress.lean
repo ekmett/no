@@ -178,13 +178,96 @@ private def digit (s : Spec) (d : Key) : Nat → E :=
 private def aggregate (s : Spec) (ws : List E) (i : Nat) :=
   collect keys ws (fun d => digit s d i)
 
+-- Each statement digit is an embedded scalar. Accumulate its two
+-- weighted contributions in natural coordinates, reducing once per
+-- component after all 24 digits. Short lists retain collect's tail rule.
+abbrev Total := Nat × Nat × Nat
+
+def addDigit (w : E) (x : Nat) (s : Total) : Total :=
+  let v := GoldCubic.val w
+  (v.1*x+s.1,v.2.1*x+s.2.1,v.2.2*x+s.2.2)
+
+private theorem addDigit_eq (w : E) (x : Nat) (s : Total) :
+    GoldCubic.ofTriple (addDigit w x s) = w * enc.cast x + GoldCubic.ofTriple s := by
+  change _ = w * GoldCubic.embed (Goldilocks.encoding.cast x) + _
+  rw [GoldCubic.mul_base]
+  simp only [addDigit,GoldCubic.ofTriple,GoldCubic.val,Goldilocks.encoding.add,
+    Goldilocks.encoding.mul,show ∀ a, Goldilocks.encoding.cast
+      (PrimeField.val Goldilocks.modulus a) = a from PrimeField.cast_val _]
+  rfl
+
+def totals (f : Key → Nat) : List Key → List E → Total × Total
+  | [],_ | _,[] => ((0,0,0),(0,0,0))
+  | d::_,[a] => (addDigit a (f d) (0,0,0),(0,0,0))
+  | d::ds,a::b::ws =>
+    let rest := totals f ds ws
+    let x := f d
+    (addDigit a x rest.1,addDigit b x rest.2)
+
+private def reduce (p : Total × Total) :=
+  (GoldCubic.ofTriple p.1,GoldCubic.ofTriple p.2)
+
+private theorem totals_eq (f : Key → Nat) (ds : List Key) (ws : List E) :
+    reduce (totals f ds ws) = collect ds ws (fun d => enc.cast (f d)) := by
+  induction ds generalizing ws with
+  | nil => simp only [totals,collect]; rfl
+  | cons d ds ih =>
+    cases ws with
+    | nil => rfl
+    | cons a ws =>
+      have z : GoldCubic.ofTriple (0,0,0) = 0 := rfl
+      cases ws with
+      | nil => simp only [reduce,totals,collect,addDigit_eq,z,Lean.Grind.AddCommMonoid.add_zero]
+      | cons b ws =>
+        rw [collect,← ih]
+        simp only [reduce,totals,addDigit_eq]
+
+def paired (s : Spec) (ws : List E) (i : Nat) :=
+  if i < s.bytes then
+    reduce (totals (fun d => DigitAgreement.digit DigitAgreement.B (s.coeff d.1 i) d.2)
+      keys ws)
+  else (0,0)
+
+private theorem paired_eq (s : Spec) (ws : List E) (i : Nat) :
+    paired s ws i = aggregate s ws i := by
+  unfold paired aggregate digit EarlyRows.weight
+  split
+  · exact totals_eq _ _ _
+  · have zero (ds : List Key) (xs : List E) :
+        collect ds xs (fun _ => (0 : E)) = (0,0) := by
+      induction ds generalizing xs with
+      | nil => simp only [collect]
+      | cons d ds ih =>
+        cases xs with
+        | nil => rfl
+        | cons a xs =>
+          cases xs <;> simp [collect,ih,Lean.Grind.Semiring.mul_zero,
+            Lean.Grind.AddCommMonoid.add_zero]
+    exact (zero keys ws).symm
+
+-- Share the pair of aggregates between the two transforms. At most
+-- one entry per input row, even for an oversized byte count.
+@[noinline] def rows (P : Nat) (s : Spec) (ws : List E) :=
+  Array.ofFn fun i : Fin (min s.bytes (2^depth P)) => paired s ws i
+
+def readRow (s : Spec) (ws : List E) (xs : Array (E × E)) : Nat → E × E :=
+  fun i : Nat => if h : i < xs.size then xs[i] else paired s ws i
+
+private theorem rows_eq (P : Nat) (s : Spec) (ws : List E) :
+    readRow s ws (rows P s ws) = aggregate s ws := by
+  funext i
+  unfold readRow rows
+  split <;> simp only [Array.getElem_ofFn,paired_eq]
+
 structure Tables where
   plain : Array E
   shifted : Array E
 
 -- Bind the list of 48 scalars before visiting any input rows.
 @[noinline] def build (P : Nat) (s : Spec) (ws : List E) : Tables :=
-  let row := aggregate s (ws.drop 129)
+  let coeff := ws.drop 129
+  let table := rows P s coeff
+  let row := readRow s coeff table
   ⟨GoldExtend.table P (fun i => (row i).1),GoldExtend.table P (fun i => (row i).2)⟩
 
 def Tables.get (t : Tables) (i : Nat) :=
@@ -196,7 +279,7 @@ abbrev expected (P : Nat) (s : Spec) (i : Nat) :=
 theorem lookup {P : Nat} (fit : depth P ≤ 30) (s : Spec) (ws : List E)
     (i : Nat) (hi : i < 2^(depth P+2)) :
     (build P s ws).get i = amount (expected P s i) ws := by
-  simp only [build,Tables.get,GoldExtend.lookup _ fit hi,amount,expected,publicCols_weight]
+  simp only [build,rows_eq,Tables.get,GoldExtend.lookup _ fit hi,amount,expected,publicCols_weight]
   exact interpolate (depth P) (h enc P) (point P i) keys (ws.drop 129) (digit s)
 
 def atRow (P : Nat) (s : Spec) (ws : List E) (pub : Public E)
@@ -213,6 +296,7 @@ theorem agree {P : Nat} (fit : depth P ≤ 30) (s : Spec) (ws : List E)
   funext first last next more mask
   exact corrected_eq s (expected P s i) _ _ _ _ _
 
+#print axioms rows_eq
 #print axioms interpolate
 #print axioms corrected_eq
 #print axioms agree

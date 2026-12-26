@@ -6768,14 +6768,33 @@ separate hash inputs. The [public polynomials](GoldPublic.lean) are
 defined by interpolation. [GoldWindows](GoldWindows.lean) computes
 the Lagrange basis with one batch inversion per coset. Four cached
 [selector scans](GoldSelectors.lean) recover the five selectors and
-eight carry corrections, including wraparound to row zero. The 24
-coefficient columns contribute two [weighted sums](GoldCompress.lean)
-before [extension](GoldExtend.lean). The same masked equations apply
+eight carry corrections, including wraparound to row zero. Adjacent
+digits share a carry by `adjust_eq`. The same masked equations apply
 with zero reserve and no composition mask. The `checked` theorem
 connects all 512 paired queries to the ordered [GoldRate](GoldRate.lean)
 mixture under the recorded Merkle history assumptions. The caller
 still has to derive the statement and context from the public plan
 and late proof.
+
+[GoldCompress](GoldCompress.lean) forms both weighted sums in one
+traversal of a row's coefficient digits. The two inverse transforms
+read the resulting pairs from a shared array. For `N` input rows and
+public byte count `b`, [weight_bound](SimulationTables.lean) limits
+the array to `min(b,N)` pairs and the work to `24 · min(b,N)` digit
+requests. [fallback_free](SimulationTables.lean) proves that neither
+transform requests any further digits, including on padding rows.
+The bound excludes storage for the extended tables and the cost of
+arithmetic within each digit.
+
+[GoldWord](GoldWord.lean) represents a canonical Goldilocks residue
+in one `UInt64`. Its addition, subtraction and multiplication decode
+to the corresponding field operations. The base and cubic transforms
+share a [strided traversal](FastExtend.lean) that computes each scaled
+odd term once for both outputs. [GoldTransform.table_eq](GoldTransform.lean)
+and [GoldExtend.transform_eq](GoldExtend.lean) recover the field arrays
+for the same inputs and twiddles. [GoldMix.mixFast_eq](GoldMix.lean)
+preserves the mixture on the same public inputs, including when the
+accumulator scales by an embedded base element.
 
 When the [prover](GoldPlainHelpers.lean) needs the whole table,
 `GoldMix.tabulate_eq` justifies combining the 177 weights once per
@@ -8702,8 +8721,11 @@ renderer must preserve the failure outcome.
 [FriVector](FriVector.lean) computes both sets of FRI layers directly
 from arrays of evaluations in coset order. It pairs opposite entries,
 commits the current array before the draw and squares the generator
-and shift for the next round. On fitted mixed vectors, `late_eq` and
-`native_eq` recover the late tape, transcript and scalar batches.
+and shift for the next round. The compiled fold builds a geometric
+sequence of weights once per round. `next_fast` proves equality with
+the pointwise pair formula for the same challenge and input vector.
+On fitted mixed vectors, `late_eq` and `native_eq` recover the late
+tape, transcript and scalar batches.
 `early_eq` compares all early layers on their domains and `early_stream`
 covers their serialized bytes. These equalities preserve sampler
 failures and all 512 ordered queries. With N input cells the retained

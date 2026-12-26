@@ -37,29 +37,33 @@ def plan : Nat → F → Plan F
   | 0, _ => .leaf
   | k+1, g => .stage (2^k) (powers g (2^k) 1 #[]) (plan k (g*g))
 
-variable {E : Type} [Lean.Grind.Field E]
-
 -- Share the traversal between a field and extensions of that field.
 -- Materialize each scaled odd term once for both outputs.
 @[specialize scale plus minus]
-def run (scale : E → F → E) (plus minus : E → E → E) (v : Nat → E) :
+def runWith {E : Type} (zero : E) (scale : E → F → E) (plus minus : E → E → E) (v : Nat → E) :
     Plan F → Nat → Nat → Array E
   | .leaf, i, _ => #[v i]
   | .stage n weights child, i, stride =>
-      let even := run scale plus minus v child i (2*stride)
-      let odd := run scale plus minus v child (i+stride) (2*stride)
+      let even := runWith zero scale plus minus v child i (2*stride)
+      let odd := runWith zero scale plus minus v child (i+stride) (2*stride)
       let terms := Array.ofFn fun j : Fin n =>
-        scale (odd[j.val]?.getD 0) (weights[j.val]?.getD 0)
+        scale (odd[j.val]?.getD zero) (weights[j.val]?.getD 0)
       Array.ofFn fun r : Fin (n*2) =>
         let j := r.val % n
-        let a := even[j]?.getD 0
-        let b := terms[j]?.getD 0
+        let a := even[j]?.getD zero
+        let b := terms[j]?.getD zero
         if r.val < n then plus a b else minus a b
+
+variable {E : Type} [Lean.Grind.Field E]
+
+@[inline] def run (scale : E → F → E) (plus minus : E → E → E) (v : Nat → E)
+    (p : Plan F) (i stride : Nat) :=
+  runWith 0 scale plus minus v p i stride
 
 theorem run_size (scale : E → F → E) (plus minus : E → E → E) (v : Nat → E)
     (k : Nat) (g : F) (a d : Nat) :
     (run scale plus minus v (plan k g) a d).size = 2^k := by
-  cases k <;> simp [plan,run,Nat.pow_succ]
+  cases k <;> simp [plan,run,runWith,Nat.pow_succ]
 
 -- Agreement with the recursive butterfly equations needs no root
 -- condition. The polynomial evaluation theorem supplies that separately.
@@ -75,10 +79,11 @@ theorem run_eq (embed : F → E) (scale : E → F → E) (plus minus : E → E �
   induction k generalizing g a d i with
   | zero =>
     have : i = 0 := by simpa using hi
-    simp [this,plan,run,FFT.fft]
+    simp [this,plan,run,runWith,FFT.fft]
   | succ k ih =>
     have hj := Nat.mod_lt i (Nat.two_pow_pos k)
-    rw [plan,run,Array.getElem?_ofFn,← Nat.pow_succ,dif_pos hi,Option.getD_some,FFT.fft]
+    unfold run at ih ⊢
+    rw [plan,runWith,Array.getElem?_ofFn,← Nat.pow_succ,dif_pos hi,Option.getD_some,FFT.fft]
     have even (r : Nat) : a+d*(2*r) = a+2*d*r := by rw [← Nat.mul_assoc,Nat.mul_comm d]
     have odd (r : Nat) : a+d*(2*r+1) = a+d+2*d*r := by
       rw [Nat.mul_succ,← Nat.mul_assoc,Nat.mul_comm d 2]; omega

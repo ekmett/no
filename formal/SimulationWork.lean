@@ -118,11 +118,13 @@ theorem masks (t : SimulationTape.Tape (script lim ok)) :
   obtain ⟨a,b,c,weights⟩ := native_exact (l+2) g v.read
   obtain ⟨d,e,f,h⟩ := cubic_exact (k+2) (Goldilocks.radix (k+1)) w.read 0 1
   change i.late.size = 2^(l+2) at a
-  change i.early.size = 2^(k+2) at d
+  have early : i.early.size = 2^(k+2) := by
+    dsimp only [i,SimulationMasks.prepare,SimulationMasks.cubic,GoldExtend.forward]
+    exact d
   have eq : gold P = k := ProtectedDraws.Profile.depth (ProtectedPrivacy.run p lim ok)
   have left : 2^l = L P := GoldLateAccept.rows_eq lim.native
   have right : 2^k = N P := by rw [← eq]
-  rw [a,d,eq]
+  rw [a,early,eq]
   exact ⟨by rw [Nat.pow_add,left,Nat.mul_comm],by rw [Nat.pow_add,right,Nat.mul_comm],b,c,e,f,h,weights⟩
 
 section Commitments
