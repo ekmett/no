@@ -1,4 +1,4 @@
-import RawSpine
+import RawFormation
 import SubjectSource
 
 /- Read the actual LF products and the application spine, including
@@ -49,6 +49,11 @@ private theorem key_forward (σ : Eliminators.Signature) (a : Raw) :
 -- Additional rules carry the actual grade through every application.
 inductive Has : Eliminators.Signature → Raw → Raw → Flow → Prop where
   | spine : σ.check a t = some u → Has σ t a u
+  -- A small product can instantiate a type parameter. Formation checks
+  -- both sides in erased mode. The product is never a live term.
+  | productArg : Has σ f (.pi .zero .universe b) u →
+      σ.formed (.pi q a c) = some .object →
+      Has σ (.app f (.pi q a c)) (instantiate [.pi q a c] 0 b) (.seq u (.erased .skip))
   | pair : Has σ l a u → Has σ r b v → Has σ (.pair l r) (.both a b) (.alt u v)
   | project : Has σ t (.both a b) u →
       Has σ (.proj side t) (if side then a else b) u

@@ -1893,6 +1893,44 @@ projection of a class refinement passes this direct check on the same
 source and graph. [GoldModulesWriter.prepare_direct](GoldModulesProducer.lean)
 ties that result to the bytes supplied to the writer before proof generation.
 
+### Typing the complete refinement package
+
+[RefineClosed.typed](RefinementTyping.lean) reads the goal and term
+named by the final `bind` row. In the [source signature](RefinementSignature.lean)
+it derives `Subject.Replay.Has` for the goal at `type` and for the
+submitted term at that goal. Both usage checks finish with an empty
+context. The method and dictionary types come from their
+[registered slots](RefinementLookup.lean). The [payload check](RefinementPayload.lean)
+also works under the two extra binders of a Church introduction.
+
+The first erased argument to `refine` is itself a type, such as `color -o color`.
+[Has.productArg](SubjectFlow.lean) allows a product in an application
+when the function expects an erased argument of type `type` and
+[formation](RawFormation.lean) classifies the product as an object.
+The rule substitutes the product into the codomain without consuming a
+resource. Formation checks the domain in the original context and the
+codomain under the binder. If the domain classifies as a kind, the
+binder must have grade zero.
+The [introduction proof](FoundationTyping.lean) uses conversion in the
+same declaration environment to discharge the equality premise.
+
+`Subject.Replay.Has` treats classes as ordinary LF families. The
+[Rust kernel](../src/core/lf.rs) also requires implicit, unrestricted
+binders for registered class constraints. Here `Has.productArg` applies
+only to the public data carrier's linear endomorphism type `A -o A`.
+[Class checking](ModuleClassHeads.lean) separately validates the
+dictionary and its provider. The proofs connect these judgments for
+accepted packages. General Rust kernel equivalence remains unproved.
+
+[Holds.refinement](GoldRefinementTyping.lean) gives one function usable
+in all four package presentations. [Projection.typing](GoldRefinementTyping.lean)
+and [issue_typing](GoldRefinementTyping.lean) identify the presentation
+and function actually supplied to the writer. The public claim leaves
+those choices open. The raw typing judgments cover the goal and the
+package in the source signature. Class declaration bodies retain their
+indexed checks. General LF elaboration and equality on other inputs
+remain outside the theorem.
+
 ### Selecting a defined handler
 
 An inner case can select `make` itself as the method. For a first

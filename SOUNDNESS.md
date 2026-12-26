@@ -1333,6 +1333,9 @@ reader requests proof bytes.
   to the named input reduces to the requested constructor in the
   [source environment](formal/ClassEvaluation.lean). This discharges
   the erased equality in [the package](formal/FoundationSound.lean).
+  [Holds.refinement](formal/GoldRefinementTyping.lean) derives the
+  [mixed LF judgments](formal/README.md#typing-the-complete-refinement-package)
+  for the goal and the complete package, both with empty final usage.
   The predicate constrains only the named input.
 
 [GoldSpine.inhabitation](formal/GoldSpineSound.lean) and

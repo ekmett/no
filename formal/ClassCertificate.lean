@@ -123,7 +123,7 @@ private theorem slot {xs : List Entry} {k i e} (before after : Objects)
 
 -- The source fixes both the declaration name and its exact definition
 -- row, even when the graph reaches declarations in a different order.
-private theorem Lowered.recorded {source fields helpers dicts}
+theorem Lowered.recorded {source fields helpers dicts}
     (reg : Lowered source r fields helpers dicts) {entry : Entry} {i}
     (hit : (entry,i) ∈ (accessors source r.unpack).zipIdx (r.unpack+1) ∨
       (entry,i) ∈ helpers.zipIdx (r.unpack+1+r.methods.length)) :

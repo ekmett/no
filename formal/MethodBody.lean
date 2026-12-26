@@ -76,11 +76,22 @@ private theorem weaken (σ : Eliminators.Signature) (tail : Telescope) (t : Raw)
     · apply both _ _ (by simp)
       simp only [Signature.infer]; exact fun _ h => h
 
+private theorem weaken_formed {t c} (ok : σ.formed t = some c) (tail : Telescope)
+    {more} (add : Extends σ.globals more) :
+    {σ with locals := σ.locals ++ tail, globals := more}.formed t = some c := by
+  refine Signature.formed_induction (P := fun s x d => Extends s.globals more →
+    {s with locals := s.locals ++ tail, globals := more}.formed x = some d) ?_ ?_ ?_ ok add
+  · exact fun _ _ => rfl
+  · exact fun s x _ hit keep => Signature.formed_of_check ((weaken s tail x keep).2 _ _ hit)
+  · exact fun _ _ _ _ _ _ grade dom body keep =>
+      Signature.formed_pi.mpr ⟨⟨_,dom keep,grade⟩,body keep⟩
+
 theorem weaken_has {t a u} (ok : Has σ t a u) (tail : Telescope)
     {more} (add : Extends σ.globals more) :
     Has {σ with locals := σ.locals ++ tail, globals := more} t a u := by
   induction ok with
   | spine hit => exact .spine ((weaken _ tail _ add).2 _ _ hit)
+  | productArg _ formed fn => exact .productArg (fn add) (weaken_formed formed tail add)
   | lam _ ih => exact .lam (ih add)
   | project _ ih => exact .project (ih add)
   | pair _ _ l r => exact .pair (l add) (r add)

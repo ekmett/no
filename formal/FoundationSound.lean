@@ -1,4 +1,5 @@
 import Foundation
+import RawFormation
 
 /- Compute in a prefix containing the checked definitions. The erased
    obligation is validated by actual directed reduction of the same
@@ -47,20 +48,7 @@ private theorem reduce (p : Prefix) (xs : List Raw) (b : Raw) :
     rw [instantiate_last] at tail
     simpa using tail
 
--- Sort checking for just the two type families. An atomic object
--- must check against type in the actual mixed telescope. Products
--- have Kernel's restriction on the domain of a live binder.
-private def shape (s : Signature) : Raw → Option Kernel.Ty
-  | .universe => some .sortTy
-  | .pi q a b => do
-    let dom ← shape s a
-    let body ← shape {s with locals := (q,a) :: s.locals} b
-    return .pi q dom body
-  | t => do
-    let _ ← s.check .universe t
-    return .atom
-
-def formed (s : Signature) (a : Raw) := (shape s a).bind Kernel.classify
+abbrev formed := Signature.formed
 
 def family (s : Signature) : Raw → Raw → Bool
   | .pi q a b,.lam t => family {s with locals := (q,a) :: s.locals} b t
@@ -74,7 +62,7 @@ theorem formation (k : Keys) :
       formed initial (decl k op).1.1 = some .kind ∧
       family initial (decl k op).1.1 (decl k op).2.1 = true) := by
   rintro op (rfl | rfl) <;>
-    simp [formed,family,shape,Signature.check,Signature.infer,Signature.fit,Signature.agrees,
+    simp [formed,Signature.formed,family,Signature.shape,Signature.check,Signature.infer,Signature.fit,Signature.agrees,
       Signature.push,initial,decl,refineBody,refineTy,Quotient.expected,Kernel.classify,
       aliases,apps,Spine.ty,instantiate,Eliminators.read,lift]
 
@@ -86,7 +74,7 @@ def prior (k : Keys) (op : Op) : Signature :=
 theorem products (k : Keys) :
     formed (prior k .eq) (reflTy k) = some .object ∧
     formed (prior k .refine) (packTy k) = some .object := by
-  simp [prior,formed,shape,Signature.check,Signature.infer,Signature.fit,Signature.agrees,
+  simp [prior,formed,Signature.formed,Signature.shape,Signature.check,Signature.infer,Signature.fit,Signature.agrees,
     Signature.push,initial,decl,Keys.key,reflTy,packTy,refineTy,Quotient.expected,Kernel.classify,
     aliases,equal,refined,apps,Spine.ty,instantiate,Eliminators.read,lift]
 

@@ -508,9 +508,21 @@ private theorem scope_spine (σ : Eliminators.Signature) (t : Raw) :
     exact ⟨inside,neutral _ _ (by simp) inside⟩
   | _ => simp [Signature.check,Signature.infer,Scoped,refs]
 
+private theorem scope_formed {s : Eliminators.Signature} {x : Raw} {c : Kernel.Class}
+    (ok : s.formed x = some c) : Scoped s.locals.length x := by
+  refine Signature.formed_induction (P := fun σ t _ => Scoped σ.locals.length t) ?_ ?_ ?_ ok
+  · intro s
+    simp [Scoped,refs]
+  · exact fun _ _ _ h => (scope_spine ..).2 _ _ h
+  · intro s q a b _ _ _ dom body i mem
+    rcases List.mem_append.mp mem with left | right
+    · exact dom i left
+    exact Nat.lt_of_succ_lt_succ (body _ ((refs_step ..).mp right))
+
 theorem Has.closed_at (typed : Has σ t a u) : Scoped σ.locals.length t := by
   induction typed with
   | spine ok => exact (scope_spine ..).2 _ _ ok
+  | productArg _ formed fn => exact scope_app fn (scope_formed formed)
   | lam _ ih => exact scope_lam ih
   | app _ _ l r => exact scope_app l r
   | project _ ih | convert _ _ ih => exact ih
