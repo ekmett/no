@@ -74,7 +74,7 @@ private def verify (σ : Signature) (a : Claim) (budget : Budget) :
   let ⟨y,hy⟩ ← (ClassEvaluation.reach σ.env (min 256 (budget.steps-x)) a.rhs a.witness).attach
   if ok : σ.globals keys.refl = some (Foundation.reflTy keys) ∧ ∀ b ∈ h.domains, b.1 = .zero then
     return ⟨⟨h.remaining,budget.steps-x-y⟩,h.domains,ok.1,ok.2,h.expanded,h.length,
-      h.carrier,h.lhs,h.rhs,h.proof,(ClassEvaluation.reached hx).1,(ClassEvaluation.reached hy).1⟩
+      h.carrier,h.lhs,h.rhs,h.proof,.direct (ClassEvaluation.reached hx).1 (ClassEvaluation.reached hy).1⟩
   failure
 
 def run (σ : Signature) (laws : List Claim) (start : Budget) :=

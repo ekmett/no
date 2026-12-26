@@ -29,8 +29,9 @@ theorem Proven.goalUnder (h : Proven σ k l)
   simp [instantiate,instantiate_lift] at second
   exact ⟨_,Has.app second right,fun _ => rfl⟩
 
--- Substituting the witness cancels the lift of the open carrier. Both
--- sides of the requested equality reduce forward to this same witness.
+-- Substituting the witness cancels the lift of the open carrier.
+-- Both copies of that witness and the requested equality use the
+-- same reduct. This argument needs no confluence assumption.
 private theorem reflUnder (h : Proven σ k l) :
     ∃ u, Has (l.locals σ) (witness k l.carrier l.witness)
       (equal k l.carrier l.lhs l.rhs) u ∧ ∀ rest, run u rest = some rest := by
@@ -41,8 +42,9 @@ private theorem reflUnder (h : Proven σ k l) :
   simp [equal,apps,instantiate,Eliminators.read] at first
   have second := Has.app first typed
   simp [instantiate,instantiate_lift,Eliminators.read] at second
-  refine ⟨_,Has.convert second ⟨_,.refl,?_⟩,fun _ => rfl⟩
-  exact .app (.app .refl h.toLeft) h.toRight
+  obtain ⟨z,left,right,toZ⟩ := h.common
+  exact ⟨_,Has.convert second ⟨equal k l.carrier z z,
+    .app (.app .refl toZ) toZ,.app (.app .refl left) right⟩,fun _ => rfl⟩
 
 private theorem uncharged {bs : Telescope} (zero : ∀ b ∈ bs, b.1 = .zero) (u : Usage.Flow) :
     Replay.wrap bs u = u := by

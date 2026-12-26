@@ -83,12 +83,11 @@ theorem extend (fresh : σ.env.body callerKey = none) {x y : Raw} (h : Forward �
   have miss : j ≠ callerKey := by rintro rfl; rw [fresh] at declared; contradiction
   simp [install,miss,declared]
 
-theorem Prepared.installed (h : Prepared (declare σ target) a)
+theorem Prepared.installed_common (h : Prepared (declare σ target) a)
     (zero : σ.fuel = 0) (fresh : σ.env.body callerKey = none)
     (library : σ.globals keys.refl = some (Foundation.reflTy keys))
     (erased : ∀ b ∈ h.domains, b.1 = .zero)
-    (left : Forward (install σ target body).env a.lhs a.witness)
-    (right : Forward (install σ target body).env a.rhs a.witness) :
+    (common : Common (install σ target body).env a.lhs a.rhs a.witness) :
     Proven (install σ target body) keys (a.equation h.domains) := by
   have steps := fun {x y : Raw} (step : Forward σ.env x y) =>
     extend (target:=target) (body:=body) fresh step
@@ -96,7 +95,7 @@ theorem Prepared.installed (h : Prepared (declare σ target) a)
   let p := (install σ target body).env
   have checked := (strict ((a.equation h.domains).locals (declare σ target)) p a.carrier zero).2
   refine ⟨library,erased,fun goal => steps (h.expanded goal),h.length,⟨u,(checked _).trans carrier⟩,
-    ?_,?_,?_,left,right⟩
+    ?_,?_,?_,common⟩
   · obtain ⟨_,typed⟩ := h.lhs
     exact ⟨_,carry typed p zero steps⟩
   · obtain ⟨_,typed⟩ := h.rhs
@@ -104,6 +103,16 @@ theorem Prepared.installed (h : Prepared (declare σ target) a)
   · obtain ⟨_,typed⟩ := h.proof
     exact ⟨_,carry typed p zero steps⟩
 
+theorem Prepared.installed (h : Prepared (declare σ target) a)
+    (zero : σ.fuel = 0) (fresh : σ.env.body callerKey = none)
+    (library : σ.globals keys.refl = some (Foundation.reflTy keys))
+    (erased : ∀ b ∈ h.domains, b.1 = .zero)
+    (left : Forward (install σ target body).env a.lhs a.witness)
+    (right : Forward (install σ target body).env a.rhs a.witness) :
+    Proven (install σ target body) keys (a.equation h.domains) := by
+  exact h.installed_common zero fresh library erased (.direct left right)
+
+#print axioms Prepared.installed_common
 #print axioms extend
 #print axioms Prepared.installed
 end No.OpenLaw
