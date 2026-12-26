@@ -105,8 +105,8 @@ impl Decision {
     }
 }
 
-// Bound paths in submitted syntax. Terminal evidence can count the
-// steps handled by kernel loops separately (see evidence::Depth).
+// Bound paths in submitted syntax. Inert terminal evidence checks
+// each suspended operand independently (see evidence::Depth).
 // This is neither a host-stack bound for dependent conversion nor
 // a substitute for the independent visit budget.
 pub const MAX_CHECK_DEPTH: usize = 256;
@@ -329,9 +329,10 @@ struct CheckedArguments {
     // conversion carries any term or result into the next operation.
     parents: Vec<(Node, usize, usize)>,
     conversion: nbe::Scratch,
-    // Unlike shared application edges, these always pay the full
-    // logical cost of checking the argument in this judgment.
+    // A live lambda pays its stable check cost on reuse. An
+    // erased lambda pays one step for each further incoming edge.
     lambdas: HashMap<(Id, Id, bool), usize>,
+    erased_count: usize,
     verified: HashSet<CheckedArgument>,
 }
 
@@ -378,6 +379,7 @@ enum Memo {
     Lambda {
         key: (Id, Id, bool),
         before: usize,
+        erased_count: usize,
         arena: (usize, usize),
     },
     Application(CheckedArgument, usize),
@@ -2179,9 +2181,16 @@ impl Kernel {
             {
                 let live = env.live && q == Qty::Many;
                 let key = (t, ty, live);
-                // With insufficient fuel, follow the original check all
-                // the way to its exact error and residual budget.
                 if let Some(&cost) = cache.lambdas.get(&key) {
+                    // In the erased phase no surrounding resource can be
+                    // read. Charge the incoming edge of this already checked
+                    // closure, including when supplied as an implicit index.
+                    if !live {
+                        self.tick()?;
+                        return Ok(Argument::Cached(env));
+                    }
+                    // For live lambdas retain the original charge. With
+                    // insufficient fuel repeat the check to its exact error.
                     self.check_budget()?;
                     if self.fuel >= cost {
                         self.fuel -= cost;
@@ -2195,6 +2204,7 @@ impl Kernel {
                         memo: Memo::Lambda {
                             key,
                             before: self.fuel,
+                            erased_count: cache.erased_count,
                             arena: (self.nodes.len(), self.pool.mark()),
                         },
                     },
@@ -2237,10 +2247,21 @@ impl Kernel {
     fn finish_argument(&self, ret: Return, rest: Residual, ann: &mut Annotations) -> Residual {
         if let Annotations::Shared(cache) = ann {
             match ret.memo {
-                Memo::Lambda { key, before, arena }
-                    if rest.empty() && arena == (self.nodes.len(), self.pool.mark()) =>
-                {
-                    cache.lambdas.insert(key, before - self.fuel);
+                Memo::Lambda {
+                    key,
+                    before,
+                    erased_count,
+                    arena,
+                } if rest.empty() && arena == (self.nodes.len(), self.pool.mark()) => {
+                    // Publishing a nested erased closure changes the cost
+                    // of a later traversal. Only cache a live charge once
+                    // that cost is stable, even on the insufficient-fuel path.
+                    if !key.2 {
+                        cache.erased_count += 1;
+                        cache.lambdas.insert(key, 1);
+                    } else if erased_count == cache.erased_count {
+                        cache.lambdas.insert(key, before - self.fuel);
+                    }
                 }
                 Memo::Application(key, pool) if rest.empty() && pool == self.pool.mark() => {
                     cache.verified.insert(key);
@@ -2277,7 +2298,7 @@ impl Kernel {
         }
     }
 
-    /// Check one elaborated derivation with ordinary tree accounting.
+    /// Check one elaborated derivation, sharing closed erased lambdas.
     /// Reuse is local to this judgment and cannot introduce ascriptions.
     pub fn check_derivation(&mut self, t: Id, goal: Id) -> Result<(), String> {
         self.check_proof(t, goal, true)
@@ -3184,6 +3205,12 @@ fn repeated_lambdas_preserve_usage_and_budget() -> Result<(), String> {
         )
     };
     check(&mut k, linear, Qty::Zero)?;
+    let spare = k.fuel;
+    k.fuel = 1;
+    check(&mut k, linear, Qty::Zero)?;
+    assert_eq!(k.fuel, 0);
+    assert!(check(&mut k, linear, Qty::Zero).is_err());
+    k.fuel = spare;
     assert!(check(&mut k, changed, Qty::Zero).is_err());
     assert!(check(&mut k, linear, Qty::Many).is_err());
     assert!(check(&mut k, linear, Qty::One).is_err());
@@ -3195,6 +3222,44 @@ fn repeated_lambdas_preserve_usage_and_budget() -> Result<(), String> {
         .unwrap()
         .contains("cancelled"));
     assert!(cache.lambdas.contains_key(&(discard, linear, false)));
+    Ok(())
+}
+
+#[test]
+fn nested_erased_argument_keeps_live_charges_exact() -> Result<(), String> {
+    let mut k = Kernel::new(10_000);
+    let unary = k.push(Pi(Qty::Many, NAT, NAT, Binder::Arrow));
+    let ty = k.push(Pi(Qty::Zero, unary, NAT, Binder::Arrow));
+    let ignore = k.declare("ignore", ty, None)?;
+    let x = k.push(Var(0));
+    let id = k.lambda("x".into(), x);
+    let body = k.push(App(ignore, id));
+    let outer = k.lambda("y".into(), body);
+    for tree_cost in [false, true] {
+        let mut cache = CheckedArguments {
+            end: k.nodes.len(),
+            tree_cost,
+            ..Default::default()
+        };
+        let mut check = |budget| {
+            let mut left = budget;
+            let result = k.isolated(&mut left, |k| {
+                k.argument(
+                    outer,
+                    unary,
+                    Qty::Many,
+                    Residual::new(true),
+                    &mut Annotations::Shared(&mut cache),
+                )
+            });
+            (result.is_ok(), budget - left)
+        };
+        let (cold_ok, cold) = check(1000);
+        let (warm_ok, warm) = check(1000);
+        assert!(cold_ok && warm_ok && cold > warm && warm > 1);
+        assert_eq!(check(warm), (true, warm));
+        assert_eq!(check(warm - 1), (false, warm - 1));
+    }
     Ok(())
 }
 

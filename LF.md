@@ -1163,7 +1163,11 @@ defer the equation with its lexical depth. For example, the result type of
 `eachCons` can determine the predicate `P` after seeing a premise of type
 `P X`. Once `P` is `permutation 9`, the elaborator can recover the omitted
 digits of `perm9_intro decide` from the row `X`. Each new solution retries
-pending equations until a round solves no new holes. In
+pending equations in order until a round solves no new holes. If every
+equation is blocked on a particular unsolved head, solving an unrelated
+hole costs one step for the queue check. Solving any of those heads
+resumes the ordered pass. Backtracking restores the queue and its
+dependencies together. In
 [deferred inference](examples/deferred.no) the last premise fixes
 `f`. Earlier premises then determine `g` and `h`. The equations may have
 different binder depths. Readback of an inferred type uses the original
@@ -2214,7 +2218,7 @@ unchanged. A callback checked in an erased position still needs a live
 check when used computationally. Each hit consumes a step and checks
 for cancellation. The kernel drops the table after each judgment.
 This rule applies to explicit evidence graphs and in-memory graph
-proposals. Textual proof checking retains its original accounting.
+proposals. Textual proofs still pay per application occurrence.
 
 Higher-order derivations can repeat a closed lambda at a closed product
 type. Within one judgment the kernel can reuse a successful check at the
@@ -2225,23 +2229,37 @@ reuse also works under binders because neither term refers to the surrounding
 context. With classes the context must be empty, since checking dictionary
 coherence can inspect surrounding givens.
 
-Each reuse checks cancellation and pays the full original cost. If fuel
-is short the kernel repeats the check to preserve the failure point.
-Instrumented traces still observe every visit.
+For both text and graph proofs each additional reference to a checked
+erased lambda costs one step, including a cancellation check. This can
+reduce the fuel needed when elaboration shares an inferred function.
+A live lambda still pays its full check cost. The kernel records that
+cost only when the check adds no erased lambda to the table, so a
+nested erased argument cannot make the next traversal cheaper than
+the recorded cost. With insufficient fuel the kernel repeats the live
+check to preserve the failure point. Instrumented traces still observe
+every visit.
 
 The [reader](src/core/evidence.rs) requires references to earlier nodes.
 The syntax depth limit is 256, counting global references as leaves.
 Chains of declarations can be longer. Goals and named bindings always
 use this bound because other operations can reuse them.
 
-For a query proof made of variables, lambdas, inert constants and
-applications headed by inert constants, the kernel counts two depths
-on each path. One counts argument descents. The other counts the
-function positions and lambda bodies visited in loops. Each count
-includes the leaf and must be at most 256. Definitions, generated
-constructors, quotient classes, arithmetic, widening and eliminators
-require the ordinary syntax bound. These limits measure submitted
-syntax. Host stack use during dependent conversion can differ.
+A terminal query proof can nest independently checked arguments more
+deeply. This applies only to variables, lambdas, inert constants and
+applications headed by inert constants. A variable or lambda cannot
+head such an application. Starting at the root and again at each
+argument, count lambda bodies and function positions down to the head,
+including the leaf. Each of these paths must fit 256 nodes. Keeping
+application prefixes bounded limits the work of testing for an eliminator.
+
+The [kernel](src/core/checking.rs) suspends a pending application on
+the heap while it checks a compound operand. Each argument still pays
+for a check or a cache hit, including each repeated use of a shared
+node. Definitions, generated constructors, quotient classes, arithmetic,
+widening and eliminators require the ordinary syntax bound. Reusing a
+proof as a goal or named binding also requires its full ordinary depth
+to fit. These checks bound submitted syntax. Dependent conversion can
+still perform computations from the checked signature.
 
 The `--steps` budget applies separately. Replay regenerates the graph
 from the checked terms and requires a [byte-for-byte match](tests/explicit.py),

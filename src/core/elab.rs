@@ -133,6 +133,28 @@ impl Deferred {
     }
 }
 
+// Some equations cannot make progress until one particular head
+// is solved. When they are the only work, keep the original queue
+// intact across unrelated assignments. A waking pass still resolves
+// equations in source order, including those woken within the pass.
+#[derive(Default, Clone)]
+struct DeferredQueue {
+    jobs: Vec<Deferred>,
+    waiting: HashSet<Id>,
+    ready: bool,
+}
+
+impl DeferredQueue {
+    fn push(&mut self, job: Deferred) {
+        if let Some(head) = job.head {
+            self.waiting.insert(head);
+        } else {
+            self.ready = true;
+        }
+        self.jobs.push(job);
+    }
+}
+
 // Free variables in the right hand side that become parameters are
 // listed innermost first. Further binders inside it are left untouched.
 struct Rebase<'a> {
@@ -301,7 +323,7 @@ struct Alternative {
     mark: crate::lf::Mark,
     trail: usize,
     solved: usize,
-    pending: Vec<Deferred>,
+    pending: DeferredQueue,
 }
 
 impl Matcher<'_> {
@@ -331,7 +353,7 @@ impl Matcher<'_> {
     /// one match. Only a fixed goal and a complete substitution permit
     /// the second rigid-head comparison at the original binder depth.
     pub fn solved_clash(&mut self, lhs: Id, rhs: Id, depth: usize) -> Result<bool, String> {
-        Ok(self.0.pending.is_empty()
+        Ok(self.0.pending.jobs.is_empty()
             && self.0.solved == self.0.holes.len()
             && self.0.k.fixed_under(rhs, depth)
             && !self.0.compatible(lhs, rhs, depth)?)
@@ -359,7 +381,7 @@ impl Matcher<'_> {
         if self.1.is_empty() {
             return Err("matcher alternative outside an attempt".into());
         }
-        for _ in 0..self.0.pending.len() {
+        for _ in 0..self.0.pending.jobs.len() {
             self.0.k.tick()?;
         }
         self.push(false);
@@ -503,7 +525,7 @@ struct Elab<'a> {
     widen: Widening,
     external_markers: bool,
     trail: Option<Vec<(Id, Option<Hole>)>>,
-    pending: Vec<Deferred>,
+    pending: DeferredQueue,
     solved: usize,
     parameters: HashMap<Id, Id>,
 }
@@ -524,7 +546,7 @@ impl<'a> Elab<'a> {
             widen: Widening::default(),
             external_markers: false,
             trail: None,
-            pending: Vec::new(),
+            pending: DeferredQueue::default(),
             solved: 0,
             parameters: HashMap::new(),
             scope: Vec::new(),
@@ -1128,6 +1150,9 @@ impl<'a> Elab<'a> {
         // only the first assignment can make progress on pending work.
         if hole.solution.replace(sol).is_none() {
             self.solved += 1;
+            if self.pending.waiting.contains(&m) {
+                self.pending.ready = true;
+            }
         }
         Ok(())
     }
@@ -1202,7 +1227,8 @@ impl<'a> Elab<'a> {
             // At the original depth there is no such variable, and a
             // rigid opposite head cannot turn into a solvable hole.
             let mut deferred = Deferred::new(lhs, rhs, d);
-            if self.holes[&m].depth == d && self.k.rigid_head(rhs).is_some() {
+            let head = self.holes[&m];
+            if head.depth == d && head.solution.is_none() && self.k.rigid_head(rhs).is_some() {
                 deferred.head = Some(m);
             }
             self.pending.push(deferred);
@@ -1245,9 +1271,14 @@ impl<'a> Elab<'a> {
         // Revisit the equation at the depth where its indices were valid.
         // Each additional round requires a previously unsolved hole to
         // have acquired a solution. Ambiguity remains an error at readback.
-        while self.solved != before && !self.pending.is_empty() {
+        while self.solved != before && !self.pending.jobs.is_empty() {
+            if !self.pending.ready {
+                // All equations are blocked. Pay for the queue test,
+                // including cancellation, without visiting each job.
+                return self.k.tick();
+            }
             before = self.solved;
-            for job in std::mem::take(&mut self.pending) {
+            for job in std::mem::take(&mut self.pending).jobs {
                 if job.head.is_some_and(|m| self.holes[&m].solution.is_none()) {
                     self.k.tick()?;
                     self.pending.push(job);
@@ -1572,7 +1603,7 @@ impl<'a> Elab<'a> {
                 // demand-directed introductions adds no new equation.
                 // Keep the inferred product without copying open subterms
                 // at every ancestor. Deferred work takes the ordinary path.
-                if first && introduced && self.pending.is_empty() {
+                if first && introduced && self.pending.jobs.is_empty() {
                     debug_assert!(matches!(want.map(|a| self.k.node(a)), Some(With(..))));
                     Step::Introduced((term, ty))
                 } else {
@@ -3150,17 +3181,22 @@ fn waiting_for_a_flexible_head_survives_rollback() -> Result<(), String> {
         let application = m.kernel().push(App(f, x));
         let v = m.kernel().push(Var(0));
         let id = m.kernel().lambda("x".into(), v);
+        let y = m.fresh(TYPE, 4, 0);
+        let another = m.kernel().push(App(f, y));
         assert!(m.constrain(application, NAT, 0)?);
+        assert!(m.constrain(another, INT, 0)?);
         assert!(m.constrain(unrelated, INT, 0)?);
-        assert_eq!(m.0.pending[0].head, Some(f));
+        assert_eq!(m.0.pending.jobs.len(), 2);
+        assert!(!m.0.pending.ready);
         // Once f is identity, the deferred equation determines x.
         for commit in [false, true] {
             m.attempt(|m| {
-                assert_eq!(m.0.pending[0].head, Some(f));
-                assert!(m.finish(x).is_err());
+                assert_eq!(m.0.pending.jobs[0].head, Some(f));
+                assert!(m.finish(x).is_err() && m.finish(y).is_err());
                 assert!(m.constrain(f, id, 0)?);
-                assert!(m.0.pending.is_empty());
+                assert!(m.0.pending.jobs.is_empty());
                 assert_eq!(m.finish(x)?, NAT);
+                assert_eq!(m.finish(y)?, INT);
                 Ok(commit.then_some(()))
             })?;
         }
@@ -3176,10 +3212,10 @@ fn younger_local_can_make_an_application_a_pattern() -> Result<(), String> {
         let x = m.fresh(TYPE, 2, 1);
         let application = m.kernel().push(App(f, x));
         assert!(m.constrain(application, NAT, 1)?);
-        assert_eq!(m.0.pending[0].head, None);
+        assert_eq!(m.0.pending.jobs[0].head, None);
         let v = m.kernel().push(Var(0));
         assert!(m.constrain(x, v, 1)?);
-        assert!(m.0.pending.is_empty());
+        assert!(m.0.pending.jobs.is_empty());
         let solution = m.finish(f)?;
         assert!(matches!(m.kernel().node(solution), Lam(_, NAT)));
         Ok(())

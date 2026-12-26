@@ -54,12 +54,13 @@ with tempfile.TemporaryDirectory() as tmp:
     # Extend an independently compiled application by its own constructor.
     # Only graph replay sees the deep syntax, so no textual parse limit can
     # account for a refusal.
-    signature = ("o : type\nyes : o\nstep : o -> o\n"
+    signature = ("o : type\nyes : o\nstep : o -> o\nfork : o -> o -> o\n"
                  "wrap : (o -> o) -> o -> o\nalias : o = yes\n")
     source.write_text(signature + "%query o")
 
     def nested(head, count, leaf="yes"):
-        seed = f"wrap (x => {leaf}) yes" if head == "wrap" else f"step {leaf}"
+        seed = {"wrap": f"wrap (x => {leaf}) yes",
+                "fork": "fork yes yes", "step": f"step {leaf}"}[head]
         header, *rows, query, check = compile_proof(source, f"%check {seed} : o").splitlines()
         _, goal, term = check.split()
         refs = {r.split()[1]: i for i, r in enumerate(rows) if r.startswith("const ")}
@@ -73,6 +74,9 @@ with tempfile.TemporaryDirectory() as tmp:
                 term = emit(f"lam {term}")
                 term = emit(f"app {refs['wrap']} {term}")
                 term = emit(f"app {term} {refs['yes']}")
+            elif head == "fork":
+                left = emit(f"app {refs['fork']} {term}")
+                term = emit(f"app {left} {term}")
             else:
                 term = emit(f"app {refs['step']} {term}")
         return "\n".join([header, *rows, query, f"check {goal} {term}", ""])
@@ -82,18 +86,32 @@ with tempfile.TemporaryDirectory() as tmp:
         p = invoke(checker, "--verify-proof", cert, source)
         assert p.returncode == 2 and not p.stdout and "too deep" in p.stderr, p.stderr
 
-    # Each step adds one checked argument. Each wrap adds one argument
-    # and two iterations (a function position and a lambda body).
+    # Operand checks suspend their parent. Repeated applications and
+    # lambda arguments both cross the former cumulative depth limits.
     verify(source, nested("step", 255))
-    too_deep(nested("step", 256))
-    deep = nested("wrap", 127)
+    verify(source, nested("step", 1024))
+    deep = nested("wrap", 512)
     verify(source, deep)
-    too_deep(nested("wrap", 128))
     too_deep(nested("wrap", 127, "alias"))
 
-    # The same deep term cannot become a goal or an installed binding.
+    # A shared diamond has exponential tree size. Every incoming edge
+    # still pays, including the second lookup of a checked argument.
+    verify(source, nested("fork", 1024))
+    short = invoke(checker, "--verify-proof", cert, "--steps", "4096", source)
+    assert short.returncode == 2 and not short.stdout and "budget" in short.stderr
+
+    # A long prefix without an operand suspension stays bounded.
     body, check = deep.split("query (o)\n")
     _, goal, term = check.split()
+    start = int(term) + 1
+    prefix = "".join(f"lam {j}\n" for j in range(start - 1, start + 255))
+    too_deep(body + prefix + f"query (o)\ncheck {goal} {start + 255}\n")
+
+    # A variable or a lambda cannot head a deep application.
+    for head in ("var 0", f"lam {term}"):
+        too_deep(body + f"{head}\napp {start} {term}\nquery (o)\ncheck {goal} {start + 1}\n")
+
+    # The same deep term cannot become a goal or an installed binding.
     too_deep(body + f"query (o)\ncheck {term} {term}\n")
     source.write_text(signature + "%synth term : o")
     too_deep(body + f"bind term {goal} {term}\n")

@@ -148,22 +148,20 @@ impl Kernel {
     }
 }
 
-// The syntax bound protects all consumers of a reconstructed judgment.
-// In a terminal proof checked by check_graph_proof, the kernel walks
-// application spines and lambda introductions in loops. For inert terms
-// count these steps separately from nested argument checks, bounding
-// both along *every* path. No edge is free. Keep the full syntax bound
-// for terms that can compute, be installed or enter source matching.
+// The ordinary bound applies to all reusable terms. In a terminal query
+// proof only, a rigid application can suspend an inert argument in the
+// kernel's heap work list (checking::drive). Each such edge pays for the
+// operand check or cache hit. Keep a bound on each uninterrupted prefix:
+// even a neutral function may be scanned for an eliminator on every apply.
 #[derive(Clone, Copy)]
 struct Depth {
     syntax: u16,
-    proof: Option<Layers>,
+    proof: Option<Prefix>,
 }
 
 #[derive(Clone, Copy)]
-struct Layers {
-    calls: u16,
-    loops: u16,
+struct Prefix {
+    length: u16,
     head: bool,
 }
 
@@ -177,44 +175,43 @@ impl Depth {
         let inert = matches!(k.rigid_constant(id), Some(Rigid::Parameter));
         Self {
             syntax: 1,
-            proof: inert.then_some(Layers {
-                calls: 1,
-                loops: 1,
+            proof: inert.then_some(Prefix {
+                length: 1,
                 head: true,
             }),
         }
     }
 
     fn node(node: super::Node, children: &[Self]) -> Result<Self, String> {
-        // Each edge contributes to one counter, so even their sum
-        // plus the next candidate edge must fit in the depth record.
+        // A long proof can be shared by a later judgment. Its ordinary
+        // depth must stay over the limit even after it outgrows a u16.
         const {
-            assert!(MAX_CHECK_DEPTH < u16::MAX as usize / 2);
+            assert!(MAX_CHECK_DEPTH < u16::MAX as usize);
         }
-        let syntax = 1 + children.iter().map(|d| d.syntax).max().unwrap_or(0);
+        let syntax = children
+            .iter()
+            .map(|d| d.syntax)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
         let proof = match node {
-            Var(_) => Some(Layers {
-                calls: 1,
-                loops: 1,
+            Var(_) => Some(Prefix {
+                length: 1,
                 head: false,
             }),
-            Lam(..) => children[0].proof.map(|b| Layers {
-                calls: b.calls,
-                loops: b.loops + 1,
+            Lam(..) => children[0].proof.map(|b| Prefix {
+                length: b.length + 1,
                 head: false,
             }),
-            App(..) => children[0]
-                .proof
-                .filter(|f| f.head)
-                .zip(children[1].proof)
-                .map(|(f, x)| Layers {
-                    calls: f.calls.max(x.calls + 1),
-                    loops: (f.loops + 1).max(x.loops),
+            App(..) if children[1].proof.is_some() => {
+                children[0].proof.filter(|f| f.head).map(|f| Prefix {
+                    length: f.length + 1,
                     head: true,
-                }),
+                })
+            }
             _ => None,
         }
-        .filter(|l| usize::from(l.calls.max(l.loops)) <= MAX_CHECK_DEPTH);
+        .filter(|p| usize::from(p.length) <= MAX_CHECK_DEPTH);
         if usize::from(syntax) > MAX_CHECK_DEPTH && proof.is_none() {
             return Err("LF graph too deep".into());
         }
@@ -684,4 +681,44 @@ impl<'a> Reader<'a> {
         }
         Err("missing LF graph judgment".into())
     }
+}
+
+#[test]
+fn terminal_operands_on_a_small_stack() -> Result<(), String> {
+    use crate::lf_parse::{compile_proof, replay, Modules};
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            let modules = Modules::default();
+            let source = "o : type\nz : o\nother : o\nstep : o -> o\n\
+                same : o -> o -> type\nr : (x : o) -> same x x\n\
+                use : (f : o -> o) -> same (f z) (f z) -> o\n\
+                wrap : (o -o o) -> o\nerase : (0 x : o) -> (0 y : o) -> o\n%query o";
+            let budget = 1_000_000;
+            let depth = 8 * MAX_CHECK_DEPTH;
+            let steps = |x| format!("{}{x}{}", "step (".repeat(depth), ")".repeat(depth));
+
+            // The domain applies the submitted lambda. Conversion must see
+            // the argument at the very bottom, even on a failing comparison.
+            let term = format!("%check use (x => {}) (r ({})) : o", steps("x"), steps("z"));
+            let graph = compile_proof(&modules, source, &term, budget)?;
+            assert_eq!(compile_proof(&modules, source, &graph, budget)?, graph);
+            let wrong = source.replace("(f z)", "(f other)");
+            let err = replay(&modules, &wrong, &graph, budget).unwrap_err();
+            assert!(err.contains("type mismatch"), "{err}");
+
+            // The same graph edge is legal erased, but cannot discard
+            // a linear binder when its second occurrence is live.
+            let wrapped = format!("(wrap (x => {}))", steps("z"));
+            let term = format!("%check erase {wrapped} {wrapped} : o");
+            let graph = compile_proof(&modules, source, &term, budget)?;
+            assert_eq!(replay(&modules, source, &graph, budget)?, 1);
+            let live = source.replace("(0 y : o)", "o");
+            let err = replay(&modules, &live, &graph, budget).unwrap_err();
+            assert!(err.contains("unused at scope exit"), "{err}");
+            Ok(())
+        })
+        .unwrap()
+        .join()
+        .unwrap()
 }
