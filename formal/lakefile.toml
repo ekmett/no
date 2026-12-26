@@ -378,6 +378,7 @@ roots = [
   "ModuleDeclarations",
   "ModuleDefinitionValidity",
   "ModuleClassDeclarations",
+  "ModuleClassValidity",
   "RefineSource",
   "ClassEvaluation",
   "FoundationClass",

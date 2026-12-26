@@ -1,5 +1,6 @@
 import RefinementSignature
 import RefineClosed
+import ClassCertificate
 
 /- The method and its dictionary are real globals of the same public
    registration. Recover their declared types before specializing them. -/

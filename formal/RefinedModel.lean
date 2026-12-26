@@ -1,6 +1,7 @@
 import RefinedCorrect
 import RefinedTable
 import SubjectModel
+import ModuleClassValidity
 
 /- The proposition-valued model forgets which constructor was returned.
    For a checked finite refinement retain the exact constructor trees,

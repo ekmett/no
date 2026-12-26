@@ -1,6 +1,7 @@
 import GoldModules
 import GoldSpineSound
 import ModuleDefinitionValidity
+import ModuleClassValidity
 import FoundationSamplesSound
 
 /- The source determines the kind of claim before proof input begins.
