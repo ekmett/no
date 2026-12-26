@@ -147,6 +147,7 @@ pub struct Clause {
     pub head: Vec<Id>,
     // Sorted field occurrences in both heads and premises.
     pub indices: Vec<(Id, HeadIndex)>,
+    pub returned: Returned,
     pub body: Vec<Id>,
     pub nodes: Vec<Term>,
     pub line: usize,
@@ -306,7 +307,13 @@ struct Site {
     layers: usize,
 }
 
+// Only binders exposed after substituting a supplied argument can vary
+// between occurrences of the same head. Keep sorted pairs of application
+// slot and argument position, never references to a temporary LF arena.
+pub type Returned = Vec<(Id, usize)>;
+
 pub struct Query {
+    pub returned: Returned,
     checked_head: bool,
     pub bindings: Vec<(String, Id)>,
     pub setup: Vec<Id>,
@@ -528,6 +535,7 @@ pub fn negated_conjunction(
 #[derive(Default)]
 struct Frame<'a> {
     checked: bool,
+    checked_calls: Vec<(Id, Id)>,
     named_field: bool,
     vars: HashMap<String, Id>,
     binders: Vec<Option<Id>>,
@@ -581,6 +589,12 @@ impl Frame<'_> {
         }
         Ok(signed)
     }
+    fn truncate(&mut self, mark: usize) {
+        self.nodes.truncate(mark);
+        while self.checked_calls.last().is_some_and(|&(i, _)| i >= mark) {
+            self.checked_calls.pop();
+        }
+    }
     fn put(&mut self, term: Term) -> Id {
         let id = self.nodes.len();
         self.nodes.push(term);
@@ -609,7 +623,7 @@ impl Frame<'_> {
                 return ListIndex::Checked(i);
             }
         }
-        self.nodes.truncate(mark);
+        self.truncate(mark);
         ListIndex::Unsupported
     }
     // The parser builds a flat literal as a chain of (::) applications.
@@ -642,6 +656,7 @@ impl Frame<'_> {
                 return self.operand(k, t);
             }
         }
+        let original = t;
         let mut args = Vec::new();
         let mut marked = Vec::new();
         while let Node::App(f, x) = k.node(t) {
@@ -699,6 +714,16 @@ impl Frame<'_> {
                             *position = args.len() - 1 - *position;
                         }
                         self.braced.insert(self.nodes.len(), marked);
+                    }
+                    if self.checked && matches!(k.node(t), Node::Const) && !args.is_empty() {
+                        let mut ty = k.constant_type(t);
+                        for _ in &args {
+                            let Node::Pi(_, _, body, _) = k.node(ty) else {
+                                self.checked_calls.push((self.nodes.len(), original));
+                                break;
+                            };
+                            ty = body;
+                        }
                     }
                     let name = match s {
                         "[]" if args.is_empty() => {
@@ -982,7 +1007,7 @@ impl Program {
                 let g = match premise {
                     Some(g) => g,
                     None if typed => {
-                        f.nodes.truncate(mark);
+                        f.truncate(mark);
                         partial = true;
                         f.put(Term::Pending)
                     }
@@ -1010,7 +1035,7 @@ impl Program {
             // A connective or higher-order argument can hide every
             // first-order coordinate. Project the checked conclusion
             // from the original binder slots in the stable arena.
-            f.nodes.truncate(mark);
+            f.truncate(mark);
             let mut fields = Vec::new();
             for i in (0..f.binders.len()).rev() {
                 fields.push(f.binders[i].unwrap_or_else(|| f.put(Term::Pending)));
@@ -1022,7 +1047,7 @@ impl Program {
         let head_id = match head {
             Some(h) => h,
             None if typed => {
-                f.nodes.truncate(mark);
+                f.truncate(mark);
                 let Some(h) = f.scalar_head(k, t)? else {
                     return Ok(false);
                 };
@@ -1034,7 +1059,7 @@ impl Program {
         let Term::Call(name, mut head) = f.nodes[head_id].clone() else {
             return Ok(false);
         };
-        f.nodes.pop();
+        f.truncate(head_id);
         for (guard, v) in guards {
             body.push(f.put(Term::Call(guard.to_string(), vec![v])));
         }
@@ -1043,7 +1068,9 @@ impl Program {
             *arg = arg.map(|id| ids[id]);
         }
         lower_casts(&mut f.nodes, &mut body);
+        let returned = f.checked_positions(k, &ids)?;
         self.clauses.push(Clause {
+            returned,
             label: label.to_string(),
             constructor: typed.then(|| label.to_string()),
             spine,
@@ -1171,6 +1198,7 @@ impl Query {
             nodes,
             pattern: None,
             checked_head: false,
+            returned: Returned::default(),
             public: Vec::new(),
             lists: Vec::new(),
             fields: Vec::new(),

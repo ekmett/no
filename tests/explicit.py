@@ -1147,6 +1147,71 @@ left : pairFn = x y => x
         run(no, source, reject=True)
         verify(source, "%check yes : test red", reject=True)
 
+    # Returned binders belong to the particular checked application.
+    # A positional query and an omitted index must both print the same
+    # re-readable spine, preserving the caller's alias.
+    indexed_type = """tag : nat -> nat -> type
+item : tag 2 1
+family : nat -> type = n => {0 i : nat}. tag n i -> color
+hidden : type = family 2
+pick : hidden = i x => red
+"""
+    returned = poly + indexed_type
+    found = "test (keep {family 2} pick {1} item)"
+    for call in ["keep (family 2) pick 1 item", "keep {family 2} pick {1} item",
+                 "keep {family 2} pick item"]:
+        source.write_text(returned + f"%query test ({call})")
+        graph = compile_proof(source, f"%check yes : {found}")
+        assert run(no, source).strip() == found
+        assert compile_proof(source, run(no, "--proof", source)) == graph
+        assert run(no, "--proof-graph", source) == graph
+        source.write_text(returned + "%query " + found)
+        assert run(no, source).strip() == found
+        graph = compile_proof(source, f"%check yes : {found}")
+        source.write_text(returned + "%query " + found.replace("{family 2}", "{hidden}"))
+        verify(source, graph, reject=True)
+    source.write_text(returned + "%query " + found.replace(" item)", " {item})"))
+    run(no, source, reject=True)
+
+    # Both calls share the case subject. Only one returned function
+    # takes a hidden index. The first paid choice fails, the next must
+    # retain its own alignment, including the earlier delayed field.
+    mixed = types + indexed_type + """plain : type = nat -> tag 2 1 -> color
+hiddenArms : hidden & hidden = <i x => blue, i x => red>
+plainArms : plain & plain = <i x => blue, i x => red>
+pair : color -> color -> type
+both : pair red red
+joined : 0 t : type. t -> color -> color -> type
+joinedYes : joined color (pack {1} 3) red red
+"""
+    a = "(color_case {hidden} X hiddenArms item)"
+    b = "(color_case {plain} X plainArms 1 item)"
+    for goal, checked, witness in [("pair", "pair", "both"),
+                                   ("joined T (pack 3)", "joined color (pack {1} 3)", "joinedYes")]:
+        source.write_text(mixed + f"%query {goal} {a} {b}")
+        expected = f"{checked} {a} {b}".replace(" X ", " blue ").replace("hiddenArms item", "hiddenArms {1} item")
+        graph = compile_proof(source, f"%check {witness} : {expected}")
+        assert run(no, source).strip() == expected
+        assert run(no, "--bits", "0", source).strip().endswith(" no_answer")
+        assert run(no, "--bits", "1", "--proof-graph", source) == graph
+        assert run(no, "--draw", source) == run(no, "--draw", "--cold", source)
+
+    # Clause-supplied calls have the same requirement. On backtracking
+    # the next clause can reuse the very same heap addresses.
+    facts = mixed + """opaque : {0 a : type}. a -> a
+single : plain = i x => red
+fact : color -> type
+"""
+    a = "opaque {hidden} pick {1} item"
+    b = "opaque {plain} single 1 item"
+    for failed, value in [(a, b), (b, a)]:
+        source.write_text(facts + f"bad : lt 3 0 -> fact ({failed})\ngood : fact ({value})\n%query fact _")
+        expected = f"fact ({value})"
+        graph = compile_proof(source, f"%check good : {expected}")
+        assert run(no, source).strip() == expected
+        assert run(no, "--proof-graph", source) == graph
+        assert compile_proof(source, run(no, "--proof", source)) == graph
+
     # Substitute into the whole predicate tuple while retaining the
     # caller's spelling and the constructor's declaration identity.
     colors = """%data color : type where

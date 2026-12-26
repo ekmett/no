@@ -79,6 +79,7 @@ pub struct Alignment {
     edits: Vec<(Id, Term)>,
     pub setup: Vec<Id>,
     pub fields: Vec<FieldConstraint>,
+    pub returned: super::Returned,
 }
 
 impl Alignment {
@@ -95,6 +96,7 @@ impl Alignment {
             edits,
             setup,
             fields: q.fields,
+            returned: q.returned,
         }
     }
 
@@ -217,6 +219,7 @@ impl Delayed {
         setup.push(base.len());
         edits.push((base.len(), Term::Pending));
         let pending = Alignment {
+            returned: source.returned.clone(),
             len: base.len() + 1,
             edits,
             setup,

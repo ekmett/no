@@ -163,11 +163,50 @@ pub(super) struct Expansions {
     inferred: Vec<(Id, usize, Field)>,
     indices: Vec<(Id, usize, Field)>,
     domains: Vec<Site>,
+    returned: Vec<(Id, usize)>,
     pub(super) neutral: Vec<Id>,
     pub(super) conflict: bool,
 }
 
 impl Frame<'_> {
+    // A checked clause has every argument, including inferred ones.
+    // Follow only applications beyond the syntactic telescope, using the
+    // original LF arguments before ANF has erased their types.
+    pub(super) fn checked_positions(
+        &self,
+        k: &mut Kernel,
+        ids: &[Id],
+    ) -> Result<super::Returned, String> {
+        let mut positions = Vec::new();
+        for &(slot, term) in &self.checked_calls {
+            let mark = k.mark();
+            let result = (|| {
+                let mut args = Vec::new();
+                let head = k.read_spine(term, &mut args)?;
+                let mut ty = k.constant_type(head);
+                for (i, &x) in args.iter().enumerate() {
+                    k.tick()?;
+                    let shape = k.whnf(ty)?;
+                    let Node::Pi(_, _, body, binder) = k.node(shape) else {
+                        break;
+                    };
+                    if binder == Binder::Implicit {
+                        positions.push((ids[slot], i));
+                    }
+                    if i + 1 < args.len() && !k.fixed_under(body, 0) {
+                        ty = k.subst(body, x)?;
+                    } else {
+                        ty = body;
+                    }
+                }
+                Ok::<_, String>(())
+            })();
+            k.discard_failed(mark);
+            result?;
+        }
+        Ok(positions)
+    }
+
     pub(super) fn expansions(
         &self,
         k: &mut Kernel,
@@ -362,8 +401,12 @@ impl Projection<'_, '_> {
         args: &[Id],
         expected: Option<Id>,
         lists: usize,
+        suffix: Option<(usize, &[bool])>,
     ) -> Result<Option<Vec<Option<Id>>>, String> {
-        let fields = self.signatures.parameters(self.k, name)?;
+        let (start, fields) = match suffix {
+            Some(part) => part,
+            None => (0, self.signatures.parameters(self.k, name)?),
+        };
         let marked = self.frame.braced.get(&slot);
         let short = fields.len() > args.len()
             && fields.iter().filter(|&&implicit| !implicit).count() == args.len();
@@ -373,11 +416,11 @@ impl Projection<'_, '_> {
         // A supplied type may expose more arrows after the declared
         // telescope. Keep the complete prefix in its original positions.
         if let Some(xs) = marked.filter(|_| args.len() >= fields.len()) {
-            if xs.iter().any(|&i| i >= fields.len())
+            if fields.is_empty()
                 || fields
                     .iter()
                     .enumerate()
-                    .any(|(i, &implicit)| implicit != xs.contains(&i))
+                    .any(|(i, &implicit)| implicit != xs.contains(&(start + i)))
             {
                 return Err(format!("incorrect braced argument for {name}"));
             }
@@ -388,14 +431,17 @@ impl Projection<'_, '_> {
         if marked.is_none() && !saturated {
             return Ok(None);
         }
-        let fields = self.signatures.parameters(self.k, name)?;
+        let fields = match suffix {
+            Some((_, fields)) => fields,
+            None => self.signatures.parameters(self.k, name)?,
+        };
         let mut expanded = Vec::new();
         let mut pos = 0;
         for &implicit in fields {
             if !saturated && pos == args.len() {
                 break;
             }
-            let written = marked.is_some_and(|xs| xs.contains(&pos));
+            let written = marked.is_some_and(|xs| xs.contains(&(start + pos)));
             if implicit && !written {
                 expanded.push(None);
                 continue;
@@ -705,7 +751,7 @@ impl Projection<'_, '_> {
 
     fn visit(&mut self, root: Id) -> Result<(), String> {
         // The static signature cannot describe a returned function.
-        // Its explicit suffix must follow the checked, substituted type.
+        // Each suffix must follow the checked, substituted type.
         struct Suffix {
             start: usize,
             expected: Option<Id>,
@@ -722,7 +768,7 @@ impl Projection<'_, '_> {
             if self.result.conflict {
                 return Ok(());
             }
-            let (slot, i, ty, goal, suffix) = match task {
+            let (slot, i, ty, goal, mut suffix) = match task {
                 Enter(slot, expected, lists, parent, pos) => {
                     // A named scalar can constrain a selected type just
                     // like a signed literal or a computed expression.
@@ -812,14 +858,13 @@ impl Projection<'_, '_> {
                             continue;
                         }
                     }
-                    if let Some(fields) = self.align(slot, name, args, expected, lists)? {
+                    if let Some(fields) = self.align(slot, name, args, expected, lists, None)? {
                         self.result.fields.insert(slot, fields);
                     }
                     let head = self.k.lookup(name).ok();
                     let count = self.result.fields.get(&slot).map_or(args.len(), Vec::len);
-                    let suffix = if (self.conditional && slot != root
-                        || self.frame.braced.contains_key(&slot))
-                        && head.is_some()
+                    let suffix = if head.is_some()
+                        && (slot != root || self.frame.braced.contains_key(&slot))
                         && count > self.signatures.fields[name].implicit.len()
                     {
                         Some(Suffix {
@@ -888,6 +933,41 @@ impl Projection<'_, '_> {
             let Term::Call(name, args) = &self.frame.nodes[slot] else {
                 unreachable!()
             };
+            if let Some(s) = suffix.as_mut().filter(|s| s.start == i && i < args.len()) {
+                // An over-application supplied the entire earlier telescope.
+                // Reuse the same alignment rules for the next visible group.
+                let shape = self.shape(ty.ok_or("expected a function result")?)?;
+                let (sig, _) = Signatures::telescope(self.k, shape)?;
+                if sig.implicit.is_empty() {
+                    if self.conditional {
+                        self.result.conflict = true;
+                        return Ok(());
+                    }
+                    if self.frame.braced.contains_key(&slot) {
+                        return Err(format!(
+                            "unexpected braced argument or wrong arity for {name}"
+                        ));
+                    }
+                    // Opaque positional applications can still fail by
+                    // ordinary matching against a checked declaration.
+                    suffix = None;
+                } else {
+                    if let Some(fields) = self.align(
+                        slot,
+                        name,
+                        &args[i..],
+                        s.expected,
+                        0,
+                        Some((i, &sig.implicit)),
+                    )? {
+                        self.result.fields.insert(
+                            slot,
+                            args[..i].iter().copied().map(Some).chain(fields).collect(),
+                        );
+                    }
+                    s.start += sig.implicit.len();
+                }
+            }
             let fields = self.result.fields.get(&slot);
             let count = fields.map_or(args.len(), Vec::len);
             if i == count {
@@ -916,16 +996,10 @@ impl Projection<'_, '_> {
             }
             let shape = ty.map(|t| self.shape(t)).transpose()?;
             let binder = shape.map(|t| self.k.node(t));
-            if suffix.as_ref().is_some_and(|s| i >= s.start) {
+            if suffix.is_some() && i >= self.signatures.fields[name].implicit.len() {
                 self.k.tick()?;
-                if !matches!(binder, Some(Node::Pi(_,_,_,b)) if b != Binder::Implicit) {
-                    if self.conditional {
-                        self.result.conflict = true;
-                        return Ok(());
-                    }
-                    return Err(format!(
-                        "unexpected braced argument or wrong arity for {name}"
-                    ));
+                if matches!(binder, Some(Node::Pi(_, _, _, Binder::Implicit))) {
+                    self.result.returned.push((slot, i));
                 }
             }
             let Some(Node::Pi(grade, domain, body, binder)) = binder else {
@@ -1040,6 +1114,15 @@ impl Query {
         signed: &[bool],
     ) -> Result<(), String> {
         self.lists = expansions.lists.into_iter().map(|i| ids[i]).collect();
+        if !expansions.returned.is_empty() {
+            let mut positions: Vec<_> = expansions
+                .returned
+                .into_iter()
+                .map(|(slot, i)| (ids[slot], i))
+                .collect();
+            positions.sort_unstable();
+            self.returned = positions;
+        }
         if !expansions.fields.is_empty() {
             let mut pattern = self.nodes.clone();
             // Source applications are numbered children first. Allocate

@@ -857,10 +857,20 @@ Hover shows the fully inferred type and the editor can expand the telescope.
 
 ## Implicit arguments
 
-[The implicit vector example](examples/implicit.no) separates visibility
-from quantity. A brace binder allows the caller to omit an argument.
-A zero quantity permits its use in types and other erased positions.
-A lambda names the explicit and explicitly declared implicit binders in sequence.
+An implicit argument can sit between two explicit arguments. The braces
+let the caller omit `b`, and quantity `0` restricts its use to erased
+positions such as types. The lambda binds all three arguments in order.
+The additive product `nat & b` offers the projections `fst` and `snd`.
+
+```no
+pairWith : nat -> {0 b : type}. b -> nat & b = n b x => <n, x>
+
+%norm fst (pairWith 5 3) : nat
+%norm snd (pairWith 5 {nat} 3) : nat
+```
+
+In the [vector example](examples/implicit.no), both the length and the
+element type can be implicit.
 
 ```
 vec : nat -> type -> type

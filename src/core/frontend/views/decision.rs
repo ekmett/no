@@ -559,6 +559,7 @@ impl Program {
                 head: vec![0, 1],
                 nodes: vec![Term::Free, Term::Free, Term::Call(name, vec![0, 1])],
                 indices: Vec::new(),
+                returned: Vec::new(),
                 body: vec![2],
                 spine: Vec::new(),
             });
@@ -623,6 +624,7 @@ fn compound(
         head: (0..arity).collect(),
         nodes: f.nodes,
         indices: Vec::new(),
+        returned: Vec::new(),
         body,
         spine: Vec::new(),
     };
@@ -941,6 +943,7 @@ impl Program {
                         name: name.clone(),
                         head: (0..width).collect(),
                         indices: Vec::new(),
+                        returned: Vec::new(),
                         body,
                         nodes,
                         line: 0,

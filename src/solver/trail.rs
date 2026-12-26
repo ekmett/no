@@ -54,6 +54,7 @@ pub(super) enum Branch {
         edits: usize,
         heap: usize,
         indices: usize,
+        returned: usize,
         calls: usize,
         proofs: usize,
         pending_proofs: Option<std::sync::Arc<[usize]>>,
@@ -87,6 +88,7 @@ impl Branch {
                 edits: log.edits.len(),
                 heap,
                 indices: s.indices.len(),
+                returned: s.returned.len(),
                 calls: s.calls.len(),
                 proofs: s.proofs.len(),
                 pending_proofs: s.pending_proofs.clone(),
@@ -107,6 +109,7 @@ impl Branch {
                 edits,
                 heap,
                 indices,
+                returned,
                 calls,
                 proofs,
                 pending_proofs,
@@ -123,6 +126,7 @@ impl Branch {
                 log.boundary = boundary;
                 s.heap.truncate(heap);
                 s.indices.truncate(indices);
+                s.returned.truncate(returned);
                 s.calls.truncate(calls);
                 s.proofs.truncate(proofs);
                 s.pending_proofs = pending_proofs;

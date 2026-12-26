@@ -83,6 +83,7 @@ impl Snapshot {
     pub(super) fn remaining(state: &State, left: usize) -> Option<usize> {
         let State {
             plans: _,
+            returned,
             pending_proofs,
             heap,
             history: _,
@@ -96,6 +97,7 @@ impl Snapshot {
         } = state;
         let mut left = left.checked_sub(
             super::super::pending_bytes(pending_proofs)
+                + copied_bytes(returned)
                 + copied_bytes(heap)
                 + copied_bytes(indices)
                 + copied_bytes(goals)
@@ -134,6 +136,7 @@ impl Snapshot {
             proofs: state.proofs.clone(),
             changed: state.changed,
             reconstruct: state.reconstruct,
+            returned: state.returned.clone(),
         })
     }
     pub(super) fn restore(&self, prog: &Program) -> State {
@@ -158,6 +161,7 @@ fn shifted_templates_and_rewritten_slots_round_trip() {
         name: "f".into(),
         head: vec![],
         indices: vec![(0, HeadIndex::NatType)],
+        returned: Vec::new(),
         body: vec![],
         nodes: vec![
             Term::Atom(0, "n".repeat(8192)),

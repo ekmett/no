@@ -159,6 +159,7 @@ pub fn lower(
         line,
         head: (0..arity).collect(),
         indices: Vec::new(),
+        returned: Vec::new(),
         body: Vec::new(),
         constructor: Some("decide".to_string()),
         spine: Vec::new(),

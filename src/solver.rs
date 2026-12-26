@@ -98,6 +98,7 @@ fn pending_bytes(pending: &Option<std::sync::Arc<[usize]>>) -> usize {
 
 #[derive(Clone, Default)]
 struct State {
+    returned: crate::frontend::Returned,
     plans: Option<std::sync::Arc<crate::frontend::Plans>>,
     // Sorted rule indices shared only while building a private proof.
     pending_proofs: Option<std::sync::Arc<[usize]>>,
@@ -1473,6 +1474,7 @@ impl State {
                 return;
             };
             plan.apply(&mut self.heap);
+            self.returned.clone_from(&plan.returned);
             self.goals
                 .extend(plan.fields.iter().rev().copied().map(Goal::Field));
             // Applying a plan replaces the heap. Project the realigned
@@ -1507,6 +1509,8 @@ impl State {
             }
             self.heap.push(t.shift(off));
         }
+        self.returned
+            .extend(c.returned.iter().map(|&(slot, i)| (off + slot, i)));
         self.indices
             .extend(c.indices.iter().map(|&(i, n)| (off + i, n)));
         // The continuation below a private premise owns its depth.
@@ -1579,6 +1583,11 @@ impl State {
             };
         }
         false
+    }
+
+    fn implicit(&self, id: Id, head: &str, i: usize, prog: &Program) -> bool {
+        self.reconstruct
+            && (prog.implicit(head, i) || self.returned.binary_search(&(id, i)).is_ok())
     }
 
     fn presentation(&self, id: Id) -> Id {
@@ -1727,7 +1736,7 @@ impl State {
         let mut out = format!("({}", name);
         let mut omitted = false;
         for (i, &arg) in args.iter().enumerate() {
-            let implicit = self.reconstruct && prog.implicit(f, i);
+            let implicit = self.implicit(if shown.is_some() { slot } else { id }, f, i, prog);
             // Preserve any actual assignment. Leave an inserted open
             // parameter to the same LF inference as the source.
             if implicit && source.is_some_and(|q| q.inserted_implicit(arg)) && self.free(arg) {
@@ -2110,12 +2119,13 @@ impl State {
                         format!("(of_nat ({item}))")
                     });
                 }
+                let slot = self.presentation(id);
                 let mut s = builtin::spelling(f).to_owned();
                 for (i, &j) in args.iter().enumerate() {
                     let signed = self.integer_list(prog, f, i, j, |k| args.get(k).copied());
                     let a = self.render_value(j, p, depth + 1, prog, signed)?;
                     s.push(' ');
-                    if self.reconstruct && prog.implicit(f, i) {
+                    if self.implicit(slot, f, i, prog) {
                         s.push('{');
                         s.push_str(&a);
                         s.push('}');
@@ -3178,6 +3188,7 @@ fn drive(
         goals.extend(setup.into_iter().rev().map(Goal::Run));
         State {
             heap,
+            returned: query.returned.clone(),
             indices: query.application_indices().to_vec(),
             goals,
             reconstruct,
