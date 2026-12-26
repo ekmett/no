@@ -2453,8 +2453,32 @@ The equation must be the next aligned declaration and repeat the name.
 Supply all arguments as distinct names before `=`, or use an explicit
 lambda as in `below = x y => lt x y`. A signature alone supplies no body.
 [The reader](ScalarNames.lean) passes the original body tokens on for
-checking. Local `let … in …` and `where` definitions are outside these
-independent scalar readers, even when accepted by No.
+checking.
+
+For natural families, [LocalLayout](LocalLayout.lean) reads one trailing
+`where` group and `let … in …` groups at the start of the proposition
+or inside arithmetic terms. Values may omit their `nat` annotation.
+Functions require a signature of the form `nat -> … -> nat` and a
+fully applied call. A `where` group sees the equation head. A lambda
+written after `=` binds its arguments only inside its body. Forward
+references work in either kind of group. Every definition must resolve
+and typecheck, even if unused. Cyclic groups fail.
+
+[NaturalBody](NaturalBody.lean) expands the helpers to natural indices,
+preserving the source order of family arguments. The [substitution
+proof](LocalNatural.lean) relates evaluation after expansion to evaluating
+the helper in its captured scope with the supplied arguments. The
+[local triangle](../tests/fixtures/triangle-locals.no) uses the same
+plan and answer records as the [inline version](../examples/pythagoras.no).
+The reader checks the proposed plan and assignment as usual.
+
+The local fragment allows 256 KiB of source, nesting up to 256 for
+arithmetic terms, and at most 32768 nodes in each expanded helper or
+operand. A shared budget of 32768 also charges for reading terms,
+attempting bindings and expanding calls, including retries on forward
+references. Exceeding a limit rejects the input. The signed reader,
+linear and higher-order helpers, and nested trailing `where` blocks are
+outside this extension.
 
 The natural reader accepts `lt` and `ne` comparisons, their atomic
 negations, conjunctions and parenthesized binary applications of
@@ -7520,6 +7544,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Index.accept_sound and accepts_first](Counterexample.lean) | A passing answer has the requested name and refutes the fiber within the bound. The least false instance always gives such an answer for a well-scoped query. | [Counterexample reader](FindText.lean) |
 | [No.CheckedNaturalLink.linked and fixed_inputs](CheckedNaturalLink.lean) | A decoded natural ring opening fixes the hidden inputs of every linked LF proof, even at the same displayed answer. | [Projection replay](../tests/judgment.py) |
 | [No.Source.exact, certify and frequent](Source.lean) | The checked wire annotations describe the input proposition. Accepted answers carry evidence for the actual vector of natural arguments. | [Source comparison](SourceText.lean) |
+| [No.LocalNatural.applied, defined and charged](LocalNatural.lean) | Instantiation preserves the outer slots, substitutes arguments in order and agrees with evaluating the body in the extended environment. The size check counts repeated uses. | [Local arithmetic reader](NaturalBody.lean) and [triangle replay](../tests/judgment.py) |
 | [No.SourceText.relationValues_ok](SourceText.lean) | Reconstruction checks the visible answer and the separate input suffix against the prepared record and proves the relation on the visible arguments. | [Independent witnesses](../tests/judgment.py) |
 | [No.Scalar.validated_iff and frequent_decide](Scalar.lean) | For a checked lowering and a prepared assignment, exact replay is equivalent to intermediate coherence and ground LF inhabitation. The nested counting criterion implies `decide`. | [Scalar compilation](../src/jit.rs) |
 | [No.Judgment.iff_record and frequent_to_decide](Judgment.lean) | Logical inhabitation coincides with a bounded completion for the specific triangle family. The sampled counting criterion implies a checked ground decision in the core. | [One source definition](../examples/pythagoras.no) |

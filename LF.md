@@ -98,8 +98,12 @@ No counts resource use where each local name occurs. Here each
 consume the linear price twice in one branch.
 
 The [independent Lean checker](formal/README.md#checking-a-source-relation)
-accepts separate signatures and equations for scalar families. Local
-`let` and `where` definitions fall outside its scalar source syntax.
+accepts separate signatures and equations for scalar families. Its
+natural reader also checks first-order `nat` helpers, including forward
+references and nested `let` groups. See the [triangle with local
+equations](tests/fixtures/triangle-locals.no). Linear helpers such as
+the branches of `quote`, higher-order definitions and signed local
+arithmetic remain outside this independent fragment.
 
 ## Modules
 

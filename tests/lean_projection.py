@@ -120,6 +120,9 @@ with tempfile.TemporaryDirectory() as tmp:
     # Same arithmetic plan, two different public answers. The source may rename
     # the relation, but reversing its strict order makes both answers false.
     triangle = Path(__file__).resolve().parents[1] / "examples" / "pythagoras.no"
+    helpers = Path(__file__).resolve().parent / "fixtures" / "triangle-locals.no"
+    altered = folder / "altered.no"
+    altered.write_text(helpers.read_text().replace("mul n n", "add n n"))
     alias, false = folder / "alias.no", folder / "false.no"
     alias.write_text(triangle.read_text().replace("triple", "triangle"))
     false.write_text(triangle.read_text().replace("lt a b", "lt b a"))
@@ -139,6 +142,10 @@ with tempfile.TemporaryDirectory() as tmp:
             answer = verify(*linked, relation=triangle)
             expected = f"%check decide : (triple {a} {b} 25)"
             assert expected in answer.splitlines() and scope in answer, answer
+            # An independent source read must reconstruct the same normalized
+            # family under the local equations and reject a changed helper.
+            assert verify(*linked, relation=helpers) == answer
+            verify(*linked, relation=altered, reject=True)
             verify(*linked, relation=false, reject=True)
             assert expected.replace("triple", "triangle") in verify(*linked, relation=alias)
         damaged.write_bytes(proof.read_bytes()[:-1])

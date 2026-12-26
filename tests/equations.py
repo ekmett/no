@@ -136,18 +136,7 @@ identity a x = pass x
     plan = run(no, "--air", "256")
     alternate = "%check decide : (triple 15 20 25)\n"
     compile_proof(alternate)
-    triangle = """triple : nat -> nat -> nat -> type
-triple a b c =
-  not (lt a 1) & not (lt 24 a) &
-  not (lt b 1) & not (lt 24 b) &
-  lt a b & not (ne sum (square c))
-  where
-    sum = let left = square a in add left (square b)
-    square : nat -> nat
-    square n = mul n n
-
-%query triple _ _ 25
-"""
+    triangle = (Path(__file__).resolve().parent / "fixtures" / "triangle-locals.no").read_text()
     source.write_text(triangle)
     assert run(no, "--proof") == expected
     assert run(no, "--air", "256") == plan

@@ -1,5 +1,5 @@
 import Source
-import FindText
+import NaturalBody
 import PlanText
 import SignedQuery
 
@@ -125,12 +125,22 @@ theorem computed_order {arity words args slots hidden}
   rwa [← SignedText.QueryRows.resolve_eq n fields support]
 
 def parse (src : String) : Option (String × Source.Query × Record.Slots × List Nat) := do
-  let name :: ":" :: hs := tokens src | failure
+  let name :: ":" :: hs := LocalLayout.tokens src | failure
   guard (constantName name)
   let (arity, rest) ← header hs
   guard (0 < arity)
   let (vars,body) ← familyBody name arity rest
-  let (ty,";" :: "%query" :: relation :: args) ← formula (positions vars) (body.length*3+4) body | failure
+  let (ty,goal) ← if body.contains "let" || body.contains "where" then do
+    guard (src.utf8ByteSize ≤ 262144)
+    let parts ← LocalLayout.body body
+    let lhs := match rest with
+      | ";" :: _ :: first :: _ => first != "="
+      | _ => false
+    pure (← NaturalBody.read vars lhs parts,parts.goal)
+  else do
+    let (value,";"::goal) ← formula (positions vars) (body.length*3+4) body | failure
+    pure (value,goal)
+  let "%query" :: relation :: args := goal | failure
   guard (relation ≠ "all" ∧ name = relation)
   if args.contains "(" then
     let (params,slots,hidden) ← computed arity args
@@ -157,8 +167,41 @@ def parse (src : String) : Option (String × Source.Query × Record.Slots × Lis
 
 #guard (parse "p : nat -> type\n%query p 1").isNone
 #guard ["q x =", "p =", "p x y =", "p : nat -> type", "other : type\np x =",
-        "p x = let y = x in", "p x = lt x 1 where\n  y ="].all fun line =>
+        "p x = let y = y in", "p x = lt x 1 where\n  y ="].all fun line =>
   (parse ("p : nat -> type\n" ++ line ++ " lt x 2\n%query p 1")).isNone
+
+-- A forward reference captures the outer x, even though the helper
+-- takes its own x. The two declarations in the let are mutually visible.
+#guard Id.run do
+  let read := fun body => parse ("p : nat -> nat -> type\np x y = " ++ body ++ "\n%query p _ _")
+  let some (_,plain,slots,_) := read "lt (add (mul y x) x) 20" | return false
+  let some (_,localQuery,other,_) := read "let
+    total = f 3 y operand
+    operand = x
+  in lt total 20
+  where
+    f : nat -> nat -> nat -> nat
+    f x a b = add (mul a b) saved
+    saved = x
+    unused : nat = 3" | return false
+  return decide (plain.body = localQuery.body) && plain.args == localQuery.args && slots == other
+
+-- Unused bindings still undergo expansion and type checking. Where
+-- sees the equation head, while let also sees a right-hand lambda.
+#guard Id.run do
+  let read := fun rhs => parse ("p : nat -> type\n" ++ rhs ++ "\n%query p _")
+  return (read "p = x => let y = x in lt y 2").isSome &&
+    ["p = x => lt y 2 where y = x",
+     "p x = lt x 2 where x = x",
+     "p x = lt x 2 where bad = missing",
+     "p x = lt x 2 where bad = lt x 1",
+     "p x = lt x 2 where\n  a = b\n  b = a",
+     "p x = lt x 2 where f : nat -> nat = y => let z = f y in x",
+     "p x = lt x 2 where f : nat -> nat = y => add y",
+     "p x = lt (add x 1) 2 where add = x",
+     "p x = lt x 2 where lt = x",
+     "p nat = lt nat 2 where bad : nat = 3",
+     "p x = lt x 2 where\n  nat = x\n  bad : nat = 3"].all fun line => (read line).isNone
 
 private def output (p : Record.Plan) (mul : Bool) (a b : Nat) : Option Nat :=
   p.gates.findSome? fun gate =>

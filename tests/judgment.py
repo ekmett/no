@@ -258,6 +258,22 @@ exercise(examples / "overlap.no", [
     for i, u, j, v, w in product(range(4), repeat=5)
     if v + w == 3 and 8*i + u == 8*j + w + 3
 ], "overlap 0 0 0 0 0 3 0")
+# Local arithmetic has no extra public slots. Check both solutions on
+# the plan emitted directly from the equations, then cross the witnesses.
+with tempfile.TemporaryDirectory() as tmp:
+    source = Path(__file__).resolve().parent / "fixtures" / "triangle-locals.no"
+    plan = Path(tmp) / "triangle.air"
+    plan.write_text(run(no, "--air", "256", source))
+    assert plan.read_text() == run(no, "--air", "256", examples / "pythagoras.no")
+    for answer in ("7 24 25", "15 20 25"):
+        row = reconstruct(source, plan, answer)
+        assert row == reconstruct(examples / "pythagoras.no", plan, answer)
+        record = plan.with_suffix(".record")
+        record.write_text(row)
+        assert run(lean, "--relation", source, plan, record).strip() == f"%check decide : (triple {answer})"
+    reconstruct(source, plan, "24 7 25", reject=True)
+
+
 exercise(examples / "pythagoras.no", [
     f"triple {a} {b} 25"
     for a, b in combinations(range(1, 25), 2)
