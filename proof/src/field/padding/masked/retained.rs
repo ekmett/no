@@ -5,6 +5,8 @@ use super::{frame, paired, Answers, Element, Field, Plan, TRIANGLE, ZERO};
 use crate::{Retained, RetainedWidths};
 use std::io::Read;
 
+mod prefix;
+
 // Fixed tag, two 32-byte digests, 32-byte test nonce, then little-endian
 // u32s. Both variable tables carry entry counts. Widths and h determine
 // the exact physical payload length. No field, value or reply enters here.
@@ -84,6 +86,7 @@ fn requests(
     body: &[u8],
     n: usize,
     point: Element,
+    binding: (&[u8], [u8; 32], blake3::Hash),
 ) -> Result<Answers, String> {
     let active = layout.ring_rows().count();
     let live = active + matrix.h;
@@ -113,6 +116,9 @@ fn requests(
         }
     }
     assert_eq!(direct, matrix.reply(f, &request));
+    let (context, integer, table) = binding;
+    let start = || prefix::Check::new(f, integer, table, point, &opening, reserve, direct);
+    prefix::audit(start, context, integer, body)?;
     Ok((opening.bias(), request, direct))
 }
 
@@ -152,8 +158,16 @@ fn audit(source: &Plan, values: &str, lower: bool, h: usize) -> Result<(), Strin
         f.trace_row(plan.gates[i], |id| f.project_digits(&words[id * n..][..n]))
             .expect("ring row")
     });
-    paired(f, integer, rows, &matrix, |n, point| {
-        requests(f, &layout, &matrix, &body, n, point)
+    paired(f, integer, rows, &matrix, |n, point, table| {
+        requests(
+            f,
+            &layout,
+            &matrix,
+            &body,
+            n,
+            point,
+            (&context, integer, table),
+        )
     })
 }
 

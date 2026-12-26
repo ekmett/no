@@ -63,7 +63,7 @@ fn audit(source: &str, full: &str, nonce: [u8; 32], reserved: usize) -> Result<(
     let f = &Field::select(&integer)?;
     let rows = tape.rows(Layout::Residual, f, &inputs)?;
     let matrix = frame.matrix();
-    paired(f, integer, rows, &matrix, |n, point| {
+    paired(f, integer, rows, &matrix, |n, point, _| {
         let (bias, request) = frame::requests(&tape, f, reserved, n, point)?;
         let reply = matrix.reply(f, &request);
         Ok((bias, request, reply))
@@ -77,7 +77,7 @@ fn paired(
     integer: [u8; 32],
     rows: impl Iterator<Item = [Element; 5]>,
     matrix: &frame::Matrix<'_>,
-    requests: impl FnOnce(usize, Element) -> Result<Answers, String>,
+    requests: impl FnOnce(usize, Element, blake3::Hash) -> Result<Answers, String>,
 ) -> Result<(), String> {
     let reserved = matrix.h;
     let reserve = matrix.reserve(f);
@@ -117,7 +117,7 @@ fn paired(
 
     // The verifier computes both public selectors and the affine
     // offsets without reading any private input. Only three sums cross.
-    let (mut openings, request, reply) = requests(n, point)?;
+    let (mut openings, request, reply) = requests(n, point, table)?;
     for (x, answer) in openings.iter_mut().zip(reply) {
         *x = f.add(*x, answer);
     }

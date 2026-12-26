@@ -121,7 +121,7 @@ impl Query<'_> {
 
 // Independent of the prover's low-bit adjacent pairs. Interpolate
 // between the lower and upper halves, starting with the high bit.
-fn evaluate(f: &Field, mut v: Vec<Element>, path: &[Element]) -> Element {
+pub(super) fn evaluate(f: &Field, mut v: Vec<Element>, path: &[Element]) -> Element {
     assert_eq!(v.len(), 1 << path.len());
     for &r in path.iter().rev() {
         let mid = v.len() / 2;
