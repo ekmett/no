@@ -4,10 +4,11 @@ import subprocess
 import sys
 import tempfile
 
-if not __debug__ or len(sys.argv) != 3:
-    raise SystemExit("usage: lean_projection.py NO_REPLAY NO_LEAN_PROJECTION")
+if not __debug__ or len(sys.argv) not in (3, 4):
+    raise SystemExit("usage: lean_projection.py NO_REPLAY NO_LEAN_PROJECTION [FILE_REPLAY_CASES]")
 
-replay, lean = (Path(arg).resolve() for arg in sys.argv[1:])
+replay, lean = (Path(arg).resolve() for arg in sys.argv[1:3])
+cases = Path(sys.argv[3]).resolve() if len(sys.argv) == 4 else None
 
 
 def produce(*args):
@@ -42,7 +43,11 @@ with tempfile.TemporaryDirectory() as tmp:
         public = produce("--prove-fri", *flags, pin, plan, full, nonce, proof)
         claims.append((public, proof))
         for opening in [full, compact]:
-            verify(pin, plan, opening, nonce, public, proof)
+            inputs = pin, plan, opening, nonce, public, proof
+            verify(*inputs)
+            if cases is not None:
+                run = subprocess.run([cases, *inputs], env={"PATH": ""}, timeout=30)
+                assert run.returncode == 0, "native call replay failed"
         data = proof.read_bytes()
         for bad in [data[:-1], data + b"\0", data[:-1] + bytes([data[-1] ^ 1])]:
             damaged.write_bytes(bad)

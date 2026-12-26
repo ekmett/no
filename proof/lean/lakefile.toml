@@ -24,3 +24,7 @@ root = "HashCases"
 [[lean_exe]]
 name = "no-lean-projection"
 root = "CheckProjection"
+
+[[lean_exe]]
+name = "file-replay-cases"
+root = "FileCases"
