@@ -51,6 +51,10 @@ fn params(p: &Public, n: usize, i: usize) -> Params {
     row
 }
 
+fn byte(u: &Row) -> G {
+    u[..8].iter().rev().fold(G::ZERO, |a, &x| a + a + x)
+}
+
 // The same equations work on roots and the extended coset. Off-grid
 // the interpolated selectors are field elements, never branching flags.
 fn residual(u: &Row, v: &Row, s: &Params, b: &Bias) -> Rules {
@@ -58,7 +62,7 @@ fn residual(u: &Row, v: &Row, s: &Params, b: &Bias) -> Rules {
     for k in 0..11 {
         out[k] = s[usize::from(k >= 8)] * u[k] * (u[k] - G::ONE);
     }
-    let byte = u[..8].iter().rev().fold(G::ZERO, |a, &x| a + a + x);
+    let byte = byte(u);
     for k in 0..24 {
         out[11 + k] = s[2] * u[11 + k];
         out[35 + k] = s[4] * v[11 + k]

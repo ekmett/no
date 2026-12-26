@@ -1,5 +1,7 @@
 //! Bind the early rows before q and batch the 177 tests only after
 //! the complete native packet and every later oracle have been fixed.
+mod sampled;
+
 use super::{
     super::{bits, build, check},
     bias,
@@ -97,6 +99,7 @@ impl Shape {
 struct Mix {
     context: Hash,
     factors: [[E; 94]; 4],
+    digits: [(E, E); 24],
     bias: Bias,
 }
 
@@ -131,6 +134,10 @@ impl Mix {
         Self {
             context: h.update(b"fri").finalize(),
             factors,
+            digits: std::array::from_fn(|k| {
+                let i = weights.len() - 2 * 24 + 2 * k;
+                (weights[i], weights[i + 1])
+            }),
             bias,
         }
     }
@@ -246,10 +253,21 @@ pub(in crate::field) fn prove(
     let mix = Mix::new(n, late.context(pin), helper, mask, bias(&p));
     let mut mixed = vec![E::ZERO; 4 * n];
     let row = |i| join(first.row(i), last.row(i));
-    domain.visit(&p, |i, x| {
-        let m = blind.as_ref().map_or(E::ZERO, |t| t.row(i)[0]);
-        mixed[i] = mix.at(i, row(i), row((i + 4) % (4 * n)), x, m);
-    });
+    // Visit each coset in rotation order. Reuse the previously read
+    // successor when it becomes the current row.
+    let mut previous = None;
+    mix.visit_public(
+        n,
+        &p,
+        |phase| (phase..4 * n).step_by(4),
+        |i, s, digit| {
+            let mask = blind.as_ref().map_or(E::ZERO, |t| t.row(i)[0]);
+            let u = if i < 4 { row(i) } else { previous.unwrap() };
+            let v = row((i + 4) % (4 * n));
+            mixed[i] = mix.at_public(i, u, v, s, digit, mask);
+            previous = Some(v);
+        },
+    );
     let mut opening = Vec::new();
     let draws = fri::prove(mix.context, n, mixed, &mut opening)?;
     let signs = paired(&draws, 4 * n);
@@ -304,14 +322,19 @@ pub(in crate::field) fn verify(
     }
     let row = |i| join(first[&i], last[&i]);
     let mut checked = 0;
-    Domain::new(n).visit(&p, |i, x| {
-        if let Some(&value) = fri.mixed.get(&i) {
-            let m = blind.as_ref().map_or(E::ZERO, |t| t[&i][0]);
-            if mix.at(i, row(i), row((i + 4) % (4 * n)), x, m) == value {
-                checked += 1;
+    mix.visit_public(
+        n,
+        &p,
+        |phase| signs.iter().copied().filter(move |i| i % 4 == phase),
+        |i, x, digit| {
+            if let Some(&value) = fri.mixed.get(&i) {
+                let m = blind.as_ref().map_or(E::ZERO, |t| t[&i][0]);
+                if mix.at_public(i, row(i), row((i + 4) % (4 * n)), x, digit, m) == value {
+                    checked += 1;
+                }
             }
-        }
-    });
+        },
+    );
     if checked != signs.len() {
         return Err("wrong Goldilocks composition".into());
     }

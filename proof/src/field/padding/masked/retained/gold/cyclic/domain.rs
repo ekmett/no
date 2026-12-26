@@ -1,11 +1,14 @@
 //! Trace interpolation and fourfold extension in EarlyGeometry order.
-use super::{fft, params, root, twiddles, Params, Public, G, SHIFT};
+use super::{fft, root, twiddles, G, SHIFT};
+#[cfg(test)]
+use super::{params, Params, Public};
 use crate::field::gold::E;
 use winterfell::math::{ExtensionOf, FieldElement};
 
 pub(super) struct Domain {
     n: usize,
     inverse: Vec<G>,
+    #[cfg(test)]
     trace: Vec<G>,
     outer: Vec<G>,
 }
@@ -15,6 +18,7 @@ impl Domain {
         Self {
             n,
             inverse: twiddles(root(n).inv(), n),
+            #[cfg(test)]
             trace: twiddles(root(n), n),
             outer: twiddles(root(4 * n), 4 * n),
         }
@@ -45,6 +49,7 @@ impl Domain {
     }
 
     // Stream the four cosets separately. No materialized 4n x 37 table.
+    #[cfg(test)]
     pub(super) fn visit(&self, p: &Public, mut visit: impl FnMut(usize, &Params)) {
         let n = self.n;
         let mut polys: [Vec<G>; 37] = std::array::from_fn(|_| Vec::with_capacity(n));
