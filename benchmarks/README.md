@@ -96,22 +96,28 @@ release mode and uses `formal/.lake/build/bin/no-lean`.
 python3 benchmarks/gold.py --projection --samples 9 --json comparison.json
 ```
 
-The ring row uses `--ring-plan` and `--ring-values` on the exact Gold
-inputs. Lean checks the original and expanded records once outside
-proof timing. Each sample runs a fresh `--commit`, the default residual
-`--prove-fri` and `--verify-projection` on that full ring record. The
-last step checks one projection with a disclosed witness. Gold verifies
-every required packet using the source plan and proof alone. The two
-checks provide different guarantees.
+Lean checks the original and lowered assignments once outside timing.
+Each disclosed row gets a fresh commitment. The source plan can use FRI
+directly when it has an addition, multiplication or equality gate.
 
-The harness sets `NO_JOBS=1`, reverses the proof order each round and
-reports median wall and child CPU milliseconds including CLI startup.
-CPU time is user plus system time from `RUSAGE_CHILDREN`. Total takes
-the median of the paired commit and prove sums. Gold combines those
-operations. Side bytes count the expanded values file, nonce file,
-hex root and statement arguments, excluding public plans and shell
-syntax. JSON includes samples, side lengths, hashes and ratios of Gold
-to ring medians for total, verification and proof-file size.
+| Row | Public plan and record | Verification |
+| --- | --- | --- |
+| `exact`, `exact-compact` | Source plan with full or compact record | `--verify-exact` checks every integer gate and the pinned commitment. There is no proof file. |
+| `fri-compact` | Source plan with compact record | `--verify-projection` checks the exact reconstruction and sampled FRI proof. |
+| `ring`, `ring-compact` | Comparison-lowered plan with full or compact record | Linked FRI check. The full record relies on sampled checks for retained ring gates. Compact replay checks every gate exactly. |
+| `plain`, `padded` | Source plan, no record at verification | Gold checks all packets for the existence of an assignment. |
+
+`extract` times checked `--boundary` conversion from full values. Full
+`--commit` checks spelling and width. Compact commitment also checks
+the reconstructed assignment. `total` starts with the indicated record
+and adds commitment and proving where applicable. `from-full` includes
+extraction. Both are medians of paired sums. Side bytes count the record,
+nonce, hex root and any statement, excluding the public plan.
+
+The harness sets `NO_JOBS=1`, reverses the order each round and reports
+median wall and child CPU milliseconds including startup. Child CPU is
+user plus system time from `RUSAGE_CHILDREN`. JSON includes samples,
+input sizes, hashes and ratios of Gold to full ring medians.
 
 ## Scaling across limits
 

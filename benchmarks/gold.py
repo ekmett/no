@@ -127,22 +127,34 @@ def lower(args, plan, values, record, ring):
     return expanded
 
 
-def projection(args, ring, expanded, proof):
-    values = ring.with_suffix(".values")
-    nonce = ring.with_suffix(".nonce")
-    values.write_bytes(expanded)
+def disclosed(args, plan, record, proof, *, compact, fri):
+    """Check a fresh pin and disclosed opening, optionally with a linked proof."""
+    data = plan.with_suffix(".record")
+    nonce = plan.with_suffix(".nonce")
+    data.write_bytes(record)
     row = {}
-    root = phase(args, row, "commit", args.replay, "--commit", ring, values, nonce).strip()
-    opening = (root, ring, values, nonce)
-    statement = phase(args, row, "prove", args.replay, "--prove-fri", *opening, proof).strip()
-    phase(args, row, "verify", args.replay, "--verify-projection", *opening, statement, proof)
-    for suffix in ("_ms", "_cpu_ms"):
-        row["total" + suffix] = row["commit" + suffix] + row["prove" + suffix]
-    side = dict(root_hex=len(root), statement=len(statement), nonce=nonce.stat().st_size,
-                values=len(expanded))
-    row.update(proof_bytes=proof.stat().st_size, side_bytes=sum(side.values()), side=side)
-    for file in (nonce, values, proof):
-        file.unlink()
+    if compact:
+        boundary = phase(args, row, "extract", args.replay, "--boundary", plan, data)
+        data.write_bytes(boundary)
+    root = phase(args, row, "commit", args.replay, "--commit", plan, data, nonce).strip()
+    opening = (root, plan, data, nonce)
+    side = dict(root_hex=len(root), nonce=nonce.stat().st_size)
+    side["boundary" if compact else "values"] = data.stat().st_size
+    if fri:
+        statement = phase(args, row, "prove", args.replay, "--prove-fri", *opening, proof).strip()
+        phase(args, row, "verify", args.replay, "--verify-projection", *opening, statement, proof)
+        side["statement"] = len(statement)
+        row["proof_bytes"] = proof.stat().st_size
+        proof.unlink()
+    else:
+        phase(args, row, "verify", args.replay, "--verify-exact", *opening)
+        row["proof_bytes"] = 0
+    for unit in ("_ms", "_cpu_ms"):
+        row["total" + unit] = row["commit" + unit] + row.get("prove" + unit, 0)
+        row["from_full" + unit] = row["total" + unit] + row.get("extract" + unit, 0)
+    row.update(side_bytes=sum(side.values()), side=side)
+    data.unlink()
+    nonce.unlink()
     return row
 
 
@@ -172,16 +184,26 @@ def measure(args, name, bits, source, work):
             shape = Counter(line.split()[0] for line in public.decode().splitlines()[1:])
             if args.projection:
                 expanded = lower(args, plan, values, record, ring)
+                # Comparison-only plans support exact replay but have no FRI rows.
+                baselines = {
+                    "exact": (plan, record, dict(compact=False, fri=False)),
+                    "exact-compact": (plan, record, dict(compact=True, fri=False)),
+                }
+                if any(shape[op] for op in ("add", "mul", "eq")):
+                    baselines["fri-compact"] = (plan, record, dict(compact=True, fri=True))
+                baselines["ring"] = (ring, expanded, dict(compact=False, fri=True))
+                baselines["ring-compact"] = (ring, expanded, dict(compact=True, fri=True))
         elif public != plan.read_bytes() or record != expected:
             raise ValueError(f"{name}: input changed across rounds")
         # First run plain to discover the packet count. A multi-prime
         # proof means the public plan is ineligible for padded mode.
         order = ("padded", "plain") if i % 2 else ("plain", "padded")
         if args.projection:
-            order = (*order, "ring") if i % 2 else ("ring", *order)
+            order = (*order, *reversed(baselines)) if i % 2 else (*baselines, *order)
         for mode in order:
-            if mode == "ring":
-                row[mode] = projection(args, ring, expanded, proof)
+            if args.projection and mode in baselines:
+                statement, assignment, options = baselines[mode]
+                row[mode] = disclosed(args, statement, assignment, proof, **options)
                 continue
             if mode == "padded" and count != 1:
                 continue
@@ -199,6 +221,7 @@ def measure(args, name, bits, source, work):
                 raise ValueError(f"{name}: inconsistent packet count")
             if args.projection:
                 timings.update(total_ms=timings["prove_ms"], total_cpu_ms=timings["prove_cpu_ms"],
+                               from_full_ms=timings["prove_ms"], from_full_cpu_ms=timings["prove_cpu_ms"],
                                side_bytes=0)
             row[mode] = dict(timings, proof_bytes=len(data))
         if i >= args.warmups:
@@ -214,23 +237,23 @@ def measure(args, name, bits, source, work):
         medians = result["medians"] = {
             mode: {k: median(run[mode][k] for run in samples)
                    for k in samples[0][mode] if k != "side"}
-            for mode in ("ring", "plain", "padded") if mode in samples[0]}
+            for mode in (*baselines, "plain", "padded") if mode in samples[0]}
         result["relative_to_ring"] = {
             mode: {k: row[k] / medians["ring"][k]
                    for k in ("total_ms", "total_cpu_ms", "verify_ms", "verify_cpu_ms", "proof_bytes")
                    if medians["ring"][k]}
-            for mode, row in medians.items() if mode != "ring"}
+            for mode, row in medians.items() if mode in ("plain", "padded")}
     return result
 
 
 def display(name, result):
     if "medians" in result:
         for mode, row in result["medians"].items():
-            packet_count = "-" if mode == "ring" else result["packets"]
+            packet_count = result["packets"] if mode in ("plain", "padded") else "-"
             for clock, suffix in (("wall", "_ms"), ("cpu", "_cpu_ms")):
                 times = " ".join(f"{row[k + suffix]:9.3f}" if k + suffix in row else "        -"
-                                 for k in ("commit", "prove", "total", "verify"))
-                print(f"{name:12} {mode:6} {packet_count:7} {clock:4} {times} "
+                                 for k in ("extract", "commit", "prove", "total", "from_full", "verify"))
+                print(f"{name:12} {mode:13} {packet_count:7} {clock:4} {times} "
                       f"{row['proof_bytes']:10} {row['side_bytes']:8}")
         return
     runs = result["samples"]
@@ -261,7 +284,7 @@ def main():
     parser.add_argument("--no", type=Path, help="use an existing no binary")
     parser.add_argument("--gold", type=Path, help="use an existing no-gold binary")
     parser.add_argument("--projection", action="store_true",
-                        help="compare disclosed projection after lowering comparisons to ring gates")
+                        help="compare disclosed exact replay and linked FRI checks")
     parser.add_argument("--lean", type=Path, help="no-lean executable for --projection")
     parser.add_argument("--replay", type=Path, help="existing no-replay executable for --projection")
     parser.add_argument("--samples", type=int, default=5)
@@ -299,14 +322,15 @@ def main():
                           for k, p in (("no", args.no), ("gold", args.gold))})
     if args.projection:
         os.environ["NO_JOBS"] = "1"
-        report.update(version=2, cpu_clock="RUSAGE_CHILDREN user + system", no_jobs=1,
-                      order="ring, plain, padded then reverse on alternate rounds")
+        report.update(version=3, cpu_clock="RUSAGE_CHILDREN user + system", no_jobs=1,
+                      order="disclosed baselines, plain, padded then reverse on alternate rounds")
         for name in ("lean", "replay"):
             report["sha256"][name] = sha256(getattr(args, name).read_bytes()).hexdigest()
-        print("Median ms including startup. Total includes commitment. Gold combines both stages.")
-        print("Ring verifies one projection with a disclosed record. Gold verifies all its packets.")
-        print("Side bytes count the full record, nonce, hex root and statement. Public plans excluded.")
-        print("case         mode   packets time    commit     prove     total    verify      proof     side")
+        print("Median ms including startup. Total includes commit and prove. From-full adds extraction.")
+        print("Exact and compact checks verify every integer gate. Ring modes use a lowered plan.")
+        print("Side bytes count opening, nonce, hex root and any statement. Public plans excluded.")
+        print("case         mode          packets time   extract    commit     prove     total from-full"
+              "    verify      proof     side")
     else:
         for option in ("projection", "lean", "replay"):
             del report["config"][option]
