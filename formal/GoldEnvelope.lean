@@ -176,6 +176,79 @@ theorem replay (width : NativeMerkle.Proper p.hash) (cap : rows P ≤ 2^15)
   refine ⟨n,ctx,out,pkt,parsed,native_layers p P sel u roots _ width cap nz hit _,eq,got,hdr,?_,auth⟩
   exact (congrArg GoldFri.Header.draws hdr).trans ids.symm
 
+open SaltedBatch
+
+private theorem packet_roots (s : Schedule) (c : Coins) (w : SaltedBatch.Rows) (u : Salts) :
+    (s.packets c w u).map (Option.map Prod.fst) =
+      (s.roots c.labels c.node).map some := by
+  rw [← s.commit_eq c w u]
+  unfold Schedule.packets Schedule.commit
+  rw [List.map_map,List.map_map]
+  apply List.map_congr_left
+  intro t ht
+  dsimp only [Function.comp_def]
+  rw [Merkle.Batch.packet _ _ _ _ (s.bounded _ ht)]
+  rfl
+
+private theorem peel {packets : Schedule.View} {r : Word} {rs : List (Option Word)}
+    (aligned : packets.map (Option.map Prod.fst) = some r :: rs) :
+    ∃ b tail, packets = some (r,b) :: tail ∧ tail.map (Option.map Prod.fst) = rs := by
+  rcases packets with _|⟨_|⟨x,b⟩,tail⟩ <;> simp at aligned
+  exact ⟨_,_,by rw [aligned.1],aligned.2⟩
+
+private theorem aligned {packets : Schedule.View} {rs : Roots}
+    (five : rs.length = 5)
+    (same : packets.map (Option.map Prod.fst) = rs.map some) :
+    ∃ a, serialize packets = some a ∧ a.roots = rs.map word := by
+  rcases rs with _|⟨b,_|⟨t,_|⟨a,_|⟨h,_|⟨m,_|more⟩⟩⟩⟩⟩ <;> try simp at five
+  obtain ⟨_,_,rfl,s1⟩ := peel same
+  obtain ⟨_,_,rfl,s2⟩ := peel s1
+  obtain ⟨_,_,rfl,s3⟩ := peel s2
+  obtain ⟨_,_,rfl,s4⟩ := peel s3
+  obtain ⟨_,_,rfl,s5⟩ := peel s4
+  simp only [List.map_nil,List.map_eq_nil_iff] at s5
+  subst_vars
+  exact ⟨_,rfl,rfl⟩
+
+-- The emitter's root consistency test cannot reject honest or
+-- simulated packets, regardless of the chosen sets of row indices.
+theorem actual_parts (s : Schedule) (five : s.trees.length = 5) (a : s.Choice)
+    (c : Coins) (w : SaltedBatch.Rows) (salts : Salts) :
+    ∃ b, serialize ((s.select a).packets c w salts) = some b ∧
+      b.roots = (s.commit c w salts).map word := by
+  rw [s.commit_eq c w salts]
+  apply aligned
+  · simpa [Schedule.roots] using five
+  · exact packet_roots (s.select a) c w salts
+
+theorem simulated_parts (s : Schedule) (five : s.trees.length = 5) (a : s.Choice)
+    (c : Coins) (w : SaltedBatch.Rows) :
+    ∃ b, serialize ((s.select a).simulate c w) = some b ∧
+      b.roots = (s.roots c.labels c.node).map word := by
+  rw [← (s.select a).packets_eq c w w c.opened (fun _ _ _ => rfl),← s.commit_eq c w c.opened]
+  exact actual_parts s five a c w c.opened
+
+def Ready :=
+  ∃ n ctx out,
+    native p P sel u roots o.1 = some n ∧
+    context p P sel u roots o.1 = some ctx ∧
+    GoldFriBuild.build p.hash.b3 (2^gold P) ctx o.2.2.2.1 = some out ∧
+    (assemble p P sel roots parts n out).Fits .padded (raw p)
+
+theorem success (five : roots.length = 5) (matchRoots : parts.roots = roots.map word) :
+    (render p P sel u roots o (some parts)).isSome = true ↔ Ready p P sel u roots o parts := by
+  rw [Option.isSome_iff_exists]
+  constructor
+  · rintro ⟨b,ok⟩
+    obtain ⟨_,n,ctx,out,first,c,last,frame⟩ := (render_iff p P sel u roots o parts).mp ok
+    exact ⟨n,ctx,out,first,c,last,(GoldProtocol.parse_iff.mp frame).2⟩
+  · rintro ⟨n,ctx,out,first,c,last,fit⟩
+    exact ⟨_,(render_iff p P sel u roots o parts).mpr
+      ⟨⟨five,matchRoots⟩,n,ctx,out,first,c,last,GoldProtocol.parse_emit fit⟩⟩
+
+#print axioms actual_parts
+#print axioms simulated_parts
+#print axioms success
 #print axioms native_layers
 #print axioms render_iff
 #print axioms context_eq

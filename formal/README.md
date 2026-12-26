@@ -7873,6 +7873,23 @@ context. Dummy paths keep the arithmetic simulation total on sampler
 failure. Only successful draws identify the wire indices, so a
 renderer must preserve the failure outcome.
 
+[ProtectedPrivacy.joint](ProtectedPrivacy.lean) specializes the ideal
+experiment to one padded frame or an explicit failure. The
+[setup](ProtectedSetup.lean) builds the schedules from the public plan,
+field and point. It requires at most `2^15` late rows and
+`scalarBytes + 2048 < 2^18`. [ProtectedWeights.lean](ProtectedWeights.lean)
+uses the 25 native and 177 early weights and rejects either sampler's
+failure before invoking the [envelope renderer](GoldEnvelope.lean).
+Both generated views use exactly the five trees' draw-derived openings.
+
+For a valid checked record, every event on this byte output differs
+from the public simulation by at most `3·2^254/2^512`. This comparison
+retains aborts and uses zero additional leaf queries. Its occupied
+labels, salts, free cells and masks are independent draws in the ideal
+model. The public suite, parent oracle and background replies are fixed.
+The result does not assert equality in law with the native RNG or
+privacy of a concrete hash implementation.
+
 [GoldView.lean](GoldView.lean) couples the two masked views on one
 fixed late schedule beginning at the outside point. Draw `3h`
 independent 512-bit reserve words before selection and append their
