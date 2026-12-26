@@ -212,6 +212,34 @@ private theorem set (k : Key) (m : Cache) (new : m[address k]? = none) (o : Orac
   · have neq := Ne.symm equal
     simp [overlay,put,Std.HashMap.getElem?_insert,injective,neq,equal]
 
+-- A single realized adaptive path has consistent replies, regardless
+-- of how the input words were obtained. Extend the cache at each miss.
+private theorem realizes (q : Schedule.Reads A n) (draw : Nat → Word) (m : Cache) (i : Nat) :
+    ∃ o, (visit draw q m i).value = q.run (overlay m o) := by
+  induction q generalizing m i with
+  | done => exact ⟨fun _ => 0,rfl⟩
+  | ask k next ih =>
+    rw [visit]
+    dsimp only
+    cases h : m[address k]? with
+    | some w =>
+      obtain ⟨o,eq⟩ := ih w m (i+1)
+      refine ⟨o,?_⟩
+      rw [Schedule.Reads.run,show overlay m o k = w by simp [overlay,h]]
+      exact eq
+    | none =>
+      let w := draw m.size
+      obtain ⟨o,eq⟩ := ih w (m.insert (address k) w) (i+1)
+      refine ⟨put o k w,?_⟩
+      rw [Schedule.Reads.run,show overlay m (put o k w) k = w by simp [overlay,put,h]]
+      rw [set k m h] at eq
+      exact eq
+
+theorem realized (q : Schedule.Reads A n) (draw : Nat → Word) :
+    ∃ o, run q draw = q.run o := by
+  obtain ⟨o,eq⟩ := realizes q draw {} 0
+  exact ⟨_,eq⟩
+
 private theorem expose {ks : List Key} {k : Key} (nd : ks.Nodup) (hit : k ∈ ks)
     (next : Word → Schedule.Reads A n) (m : Cache) (new : m[address k]? = none) :
     (alphabet.flatMap fun w => (backgrounds ks).map fun o =>
@@ -287,6 +315,7 @@ end
   let out := measure q (fun j => Fin.ofNat _ (10+j))
   out.value == [10,10,11,12,10] && out.reads == 5 && out.draws == 3
 
+#print axioms realized
 #print axioms work
 #print axioms prefix_eq
 #print axioms length

@@ -94,7 +94,7 @@ open SingleRelease (Source Space Index Observation)
 variable {P : Record.Plan} {p : Prefix} (d : OrdinaryPrivacy.Setup p P)
     (observe : ProtectedPrivacy.Observer A n)
 
-private def branch (labels : SaltedBatch.Salts) (roots : Schedule.Roots) :
+def branch (labels : SaltedBatch.Salts) (roots : Schedule.Roots) :
     Action d (Schedule.Reads A n) :=
   let bits := roots[0]?.getD 0
   match field p P bits with
@@ -106,7 +106,7 @@ private def branch (labels : SaltedBatch.Salts) (roots : Schedule.Roots) :
       let ok := ProtectedSetup.accepted p h
       .draw ⟨_,_,ok⟩ (SimulationBranch.requests d observe labels ok roots)
 
-private def requests (xs : List Word) :=
+def requests (xs : List Word) :=
   let labels := table P xs
   branch d observe labels ((reductions (parents p) labels P).map Prod.fst)
 

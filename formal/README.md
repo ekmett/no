@@ -8405,6 +8405,60 @@ suite and ideal randomness assumptions, `SimulationDemand.ideal_eq`
 gives identical event probabilities for the two simulators and
 `SimulationDemand.complete` transfers the single-release bound.
 
+[SimulationBytes.run](SimulationBytes.lean) takes a checked public
+source, a supplied XOF suite, both programs, a protected-read budget
+and five independent byte blocks. In order these hold the 32-byte
+nonce, leaf labels, deferred background replies, salts and field
+draws. The [selector](SimulationIndexed.lean) computes the five roots
+from labels. Only a successful selection and outside draw trigger
+the [field sampler](SimulationFields.lean). One native rejection scan
+fills the mixed mask, three seeds and reserve values. A second scan
+takes Goldilocks elements from the unread suffix. Exhaustion runs
+the continuation on refusal and retains the prelude log and result.
+
+The equivalent contiguous layout in `SimulationBytes.replay` uses
+`32·(1 + 2S + N) + 96·(u + L) + 24·(v + L)` bytes, where
+`S` is the number of sites, `N` the later query allowance,
+`u = nativeCount P` and `v = earlyCount P` from
+[SimulationCost](SimulationCost.lean). For `L = 256` the allowance
+is at most `491,813,184 + 32N` bytes. Resident memory also includes
+intermediate arrays, logs and proof bytes. The [indexed block
+reader](SimulationWords.lean) decodes 32 bytes per lookup.
+[SimulationBytes.access](SimulationByteRun.lean) proves that at most
+7,168 salt positions can matter on a run. These positions are fixed
+before any salt or background answer. The background needs only the
+prefix used by the distinct keys reached, at most `N` words.
+
+[SimulationWork.branch](SimulationWork.lean) counts a selected
+execution with the existing vector folds. The two mixed mask
+transforms produce at most 1,179,648 table entries and 23,199,744
+butterfly output cells. The two FRI plays use at most 35 challenge
+invocations and 2,359,288 commitment leaf calls. Including native
+replay gives at most 1,310,714 fold pair evaluations. The initial
+five root reductions and missing sibling subtrees have the separate
+`SimulationStep.parents` and `batch_work` bounds. Scalar opening paths
+are covered by `SimulationWork.open_bound`. These counts exclude
+arithmetic inside a cell, retries inside a challenge, dictionary
+collision costs, XOF internals and observer computation. Request
+and reply sizes also matter. Execution uses a supplied numeric
+budget and does not construct the symbolic manifest or suite product.
+
+[SimulationBytes.approximates](SimulationByteLaw.lean) bounds the
+difference in event probabilities from the ideal conditional draws
+by `2/2^L` for `L ≤ 512`. [SimulationBytes.production](SimulationBytePrivacy.lean)
+compares the streaming v3 writer and the finite simulator on every
+sufficiently large common ideal XOF allocation. With `L = 256`, `Q`
+earlier calls, `N` later calls and `h` prior nonces the total bound is
+`3·2^254/2^512 + (Q + N + h + 5)/2^256`. The five units cover three
+writer scans and two simulator scans. The audit adds the reader's
+`GoldFinish.perFile` allowance to the later probe budget.
+`SimulationBytes.verdict` identifies the reader's result on the
+continuation's coherent suite. [GoldShared.Padded.bytes](GoldSharedBytes.lean)
+transfers the shared experiment's acceptance estimate on the same
+support and horizon, including signed and unsigned claims and all
+refusals. These laws assume independent uniform bytes and ideal
+streams. They imply no privacy guarantee for a concrete hash or RNG.
+
 [GoldPaddedWriter.prove](GoldPaddedWriter.lean) consumes one finite
 random byte tape and returns a v3 frame with the unused suffix. The
 [source and first commitment](GoldPaddedStart.lean) fix the retained

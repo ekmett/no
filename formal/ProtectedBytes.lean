@@ -61,7 +61,7 @@ theorem keys_nonce :
 def salts (s : Schedule) (bs : Bytes) : SaltedBatch.Salts :=
   fun a => Fin.ofNat (2^256) (decode ((bs.drop (32*s.sites.idxOf a)).take 32))
 
-private theorem at_word (xs : List Word) (i : Nat) :
+theorem at_word (xs : List Word) (i : Nat) :
     Fin.ofNat (2^256) (decode (((encode 32 xs).drop (32*i)).take 32)) = xs[i]?.getD 0 := by
   induction xs generalizing i with
   | nil => simp [encode,decode]

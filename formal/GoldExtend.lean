@@ -53,15 +53,15 @@ private theorem minusE_eq (x y : E) : minusE x y = x-y := by
 
 -- Build just one table of powers per level. Both strided calls
 -- use the same child transform.
-private inductive Plan where
+inductive Plan where
   | leaf
   | stage (n : Nat) (weights : Array F) (child : Plan)
 
-private def plan : Nat → F → Plan
+def plan : Nat → F → Plan
   | 0, _ => .leaf
   | k+1, g => .stage (2^k) (powers g (2^k) 1 #[]) (plan k (g*g))
 
-private def transform (v : Nat → E) : Plan → Nat → Nat → Array E
+def transform (v : Nat → E) : Plan → Nat → Nat → Array E
   | .leaf, i, _ => #[v i]
   | .stage n weights child, i, stride =>
       let even := transform v child i (2*stride)

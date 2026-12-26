@@ -7,7 +7,7 @@ import Std.Data.HashMap.Lemmas
 namespace No.FastMask
 variable {F K V : Type} [Lean.Grind.Field F] [BEq K] [Hashable K]
 
-private def fill (key : F → K) (g : F) (a : Array V) (zero : V) :
+def fill (key : F → K) (g : F) (a : Array V) (zero : V) :
     Nat → Nat → F → Std.HashMap K V → Std.HashMap K V
   | 0, _, _, t => t
   | n+1, i, s, t =>

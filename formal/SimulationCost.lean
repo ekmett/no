@@ -49,7 +49,7 @@ theorem word_count {xs : List Word} (mem : xs ∈ words P) : xs.length = sites P
     obtain ⟨ys,h,rfl⟩ := List.mem_map.mp hit
     rw [List.length_cons,ih h]
 
-private theorem lengths :
+theorem tape_shape :
     let a := script lim ok
     2*a.late.s.n + 3 + 3*a.late.s.reserve.length = nativeCount P ∧
     ProtectedTape.count a = earlyCount P := by
@@ -74,7 +74,7 @@ theorem suffix {t : Tape (script lim ok)} (mem : t ∈ population (script lim ok
     t.early.length = earlyCount P := by
   obtain ⟨native,keys,reserve,early⟩ := tape_lengths _ mem
   rw [native,keys,reserve,early]
-  exact lengths lim ok
+  exact tape_shape lim ok
 
 include lim in
 theorem limits :
@@ -109,7 +109,7 @@ theorem parents (node : Parents) (labels : Labels) :
 -- fewer parent call, and distinct missing subtrees never require more
 -- leaves than the complement of the opened positions.
 open Merkle.Batch in
-private theorem path {h : Nat} {ids : List Nat} (range : InRange h ids)
+theorem path {h : Nat} {ids : List Nat} (range : InRange h ids)
     (unique : ids.Nodup) (k : Nat) :
     ids.length * 2^k + ((route k h ids).map (fun p => 2^p.1)).sum ≤ 2^h * 2^k := by
   induction h generalizing k ids with
@@ -210,7 +210,7 @@ theorem budget (p : Prefix) (node : Parents) (xs : List Word) :
   · exact .inl rfl
   rename_i _ sel _ u h
   right
-  have eq := lengths lim (ProtectedSetup.accepted p h)
+  have eq := tape_shape lim (ProtectedSetup.accepted p h)
   simp only [Action.budget,eq.1,eq.2]
 
 -- Distinct cell payloads needed for all five trees. Repeated addresses
