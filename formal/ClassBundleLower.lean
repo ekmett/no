@@ -135,15 +135,30 @@ def finish (h : Header) (s : State) : Bundle :=
     h.name,h.target,r.blocks.reverse,r.history⟩
   ⟨header,h.objects.length,s.blocks.reverse,s.actions.reverse,s.evidence.reverse⟩
 
-def lower (src : Source) (budget : Nat) : Option Bundle := do
-  guard (2 ≤ src.classes.length && !src.instances.isEmpty)
-  let start ← prefixRegistry src.header
-  let st ← src.classes.foldlM install ⟨start,src.header.families.reverse,∅,{},[],[],[],budget,32768⟩
-  let ds ← src.instances.foldlM (bindInstance src.header) st
-  let endState ← src.helpers.foldlM bindHelper ds
-  let b := finish src.header endState
+-- One declaration stream for plain files and resolved imports. Allocate
+-- a slot only at the declaration, never at an occurrence in the caller.
+inductive Decl where
+  | operation (d : ClassDecl)
+  | instanceRow (p : Provider)
+  | helperRow (g : Given)
+
+def step (h : Header) (s : State) : Decl → Option State
+  | .operation d => install s d
+  | .instanceRow p => bindInstance h s p
+  | .helperRow g => bindHelper s g
+
+def register (h : Header) (budget : Nat) (decls : List Decl) : Option Bundle := do
+  let start ← prefixRegistry h
+  let last ← decls.foldlM (step h) ⟨start,h.families.reverse,∅,{},[],[],[],budget,32768⟩
+  let b := finish h last
   let _ ← ClassDispatch.Catalog.make b.first b.calls b.providers
   return b
 
+def lower (src : Source) (budget : Nat) : Option Bundle := do
+  guard (2 ≤ src.classes.length && !src.instances.isEmpty)
+  register src.header budget (src.classes.map Decl.operation ++
+    src.instances.map Decl.instanceRow ++ src.helpers.map Decl.helperRow)
+
+#print axioms register
 #print axioms lower
 end No.EventText.Classes.Grouped

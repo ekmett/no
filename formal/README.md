@@ -2284,8 +2284,20 @@ row to its source prefix, including definitions absent from the graph.
 `View.coherent` checks the caller against the [dispatch table](ClassDispatch.lean)
 and `View.judgment` gives the same closed judgment through
 [ClosedDispatch.sound](ClosedDispatchSound.lean). This extension is
-limited to ordinary `--verify-closed` goals. Imports, foundation
-equalities and proof plans retain their single-class scope.
+limited to ordinary `--verify-closed` goals. Foundation equalities
+and proof plans retain their single-class scope.
+
+For imports, [checkClasses_prior](ClosedDispatch.lean) preserves
+every graph verdict for an existing assembly. When the source needs
+[ordered assembly](ModuleClassBundle.lean), all data declarations
+must precede the first class in dependency order. Each subsequent
+class, instance or helper takes its slot where declared. A helper
+can precede an instance and use methods from direct imports.
+[Scoped.ordered](ModuleClassScopeSound.lean) identifies each dictionary
+argument in the original caller, including under lambdas.
+[Supplied.registered](ModuleClassBundleSound.lean) links it to the
+same source provider, direct import and checked definition site.
+A graph refusal never changes the assembly.
 
 ### Checking a closed class equality
 

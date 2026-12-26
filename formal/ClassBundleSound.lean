@@ -11,10 +11,11 @@ variable {b : Bundle} {g : Graph} {sites : List BodySite}
 
 theorem View.site (c : View b g sites) (mem : e ∈ b.live sites) :
     ∃ site ∈ sites, Nonempty (Body c.state e site) := by
-  have len : (b.live sites).length = (DefinitionChain.ordered sites).length := by
+  have seen : e ∈ b.ordered sites := (List.mergeSort_perm _ _).mem_iff.mpr mem
+  have len : (b.ordered sites).length = (DefinitionChain.ordered sites).length := by
     simpa [DefinitionChain.ordered] using c.checked.count
-  rw [← List.map_fst_zip (Nat.le_of_eq len)] at mem
-  obtain ⟨⟨_,site⟩,hit,rfl⟩ := List.mem_map.mp mem
+  rw [← List.map_fst_zip (Nat.le_of_eq len)] at seen
+  obtain ⟨⟨_,site⟩,hit,rfl⟩ := List.mem_map.mp seen
   exact ⟨site,(List.mergeSort_perm sites _).mem_iff.mp (List.of_mem_zip hit).2,
     c.checked.bodies _ hit⟩
 
@@ -180,9 +181,10 @@ def Registered (src : Source) (budget : Nat) (b : Bundle) :=
 
 theorem registered {src : Source} {budget : Nat} {b : Bundle}
     (ok : lower src budget = some b) : Registered src budget b := by
-  simp only [lower,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
+  simp only [lower,register,List.foldlM_map,List.foldlM_append,
+    Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
     Option.some.injEq] at ok
-  obtain ⟨_,_,start,data,st,cls,ds,inst,last,body,cat,built,rfl⟩ := ok
+  obtain ⟨_,_,start,data,last,⟨ds,⟨st,cls,inst⟩,body⟩,cat,built,rfl⟩ := ok
   obtain ⟨cs,ec,oc⟩ := ordered (get:=State.blocks) (fun hit => by
     obtain ⟨e,add,_⟩ := (install_ok hit).1
     exact ⟨e,add⟩) cls

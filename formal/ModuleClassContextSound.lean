@@ -30,7 +30,7 @@ def Declared {p : Probe} (c : Certificate p) (m given j extra k : Nat) : Prop :=
   ∃ parent child left right,
     c.registration.header.objects[m]? = some (parent,left) ∧
     c.registration.header.objects[j]? = some (child,right) ∧
-    Fixes left right given extra k
+    Fixes left right given extra k 1
 
 theorem permitted_sound {p : Probe} {c : Certificate p} {m given j extra k : Nat}
     (ok : permitted c (.privateCall j extra k) (some (m,given))) :

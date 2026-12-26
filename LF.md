@@ -2620,7 +2620,7 @@ including `relay : flag = first`, against the earlier declarations.
 
 Pass the entry file to both checkers. Lean follows its [imports](#modules)
 in the same directory, including literate siblings. This check supports
-a closed chain of typed definitions or [one class](#checking-class-methods-in-a-closed-proof).
+a closed chain of typed definitions or [class methods](#checking-class-methods-in-a-closed-proof).
 For definitions, put data declarations first in dependency order. Only
 the entry file has a final `%synth` goal.
 Lean accepts up to 4,096 imported files and 256 KiB of UTF-8 source
@@ -2669,9 +2669,9 @@ Exchanging the two instance equations preserves the graph. Changing
 `foreground = black` to `foreground = white` invalidates it, even though
 the proof text still checks.
 
-For imports, use one class with one type parameter. Keep its helpers in
-the same file. Data declarations come first in each file. Instances
-on parameterless data types can live in separate [modules](#modules).
+Each class has one type parameter. Instances on parameterless data
+types can live in separate [modules](#modules). For several classes,
+put all data declarations before the first class in dependency order.
 
 Suppose `colors.no` declares `color`, `action.lno` declares the class and
 helpers below, and `provide.no` defines the instance for `color`. To prove
@@ -2746,6 +2746,13 @@ next a x = display (step x)
 Supply `use = next red` as the proof. The order inside the brackets
 fixes the order of the implicit arguments. Changing it requires a
 new graph even when the proof text stays the same.
+
+Across modules, a helper can precede the concrete instances. In
+[the imported example](tests/classes.py), `colors` defines the data,
+`ops` defines the classes and `next`, and `moves` and `labels` provide
+the two instances. To use `ops::next colors::red`, import all four
+directly. Importing `catalog`, which imports both providers, gives
+access to neither instance.
 
 With one class and `%use foundation`, the final goal can also check
 a specific call.

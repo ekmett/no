@@ -24,7 +24,9 @@ def Allowed (a : Assembly) (r : Registration) (sites : List BodySite) (key : Nat
   else n ∈ a.visible
 
 def table (a : Assembly) (r : Registration) : Forcing.Table :=
-  ⟨r.header.objects.toArray,r.header.atoms.toArray,.ofList a.visible,r.unpack,first r⟩
+  ⟨r.header.objects.toArray,r.header.atoms.toArray,.ofList a.visible,
+    fun j => decide (j < r.unpack),
+    fun j => if r.unpack < j ∧ j < first r then some 1 else none⟩
 
 def Scoped (a : Assembly) (r : Registration) (g : Graph) (sites : List BodySite) (body : Raw) :=
   ∀ ref ∈ Forcing.required (table a r) 0 false body, ∃ key n,

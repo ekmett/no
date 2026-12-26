@@ -26,7 +26,7 @@ private def arm (scope : Scope) (pre : String) (args : List String) (a : Arm) : 
   let body ← ModuleAssembly.resolveTerms scope pre (a.vars ++ args) a.body
   return ⟨name,a.vars,body⟩
 
-private def field (scope : Scope) (pre : String) (f : Field) : Option Field := do
+def field (scope : Scope) (pre : String) (f : Field) : Option Field := do
   match f.caseBody with
   | some c =>
     let arms ← c.arms.mapM (arm scope pre f.args)

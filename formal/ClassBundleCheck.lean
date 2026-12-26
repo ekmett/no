@@ -30,6 +30,11 @@ def Bundle.catalog (b : Bundle) (sites : List BodySite) :=
   ClassDispatch.Catalog.make b.first (b.calls.filter fun a => actual.contains a.1)
     (b.providers.filter fun d => actual.contains d.2)
 
+-- In imports, a helper in the class file can precede dictionaries
+-- in other files. Match both sides by declaration slot.
+def Bundle.ordered (b : Bundle) (sites : List BodySite) :=
+  (b.live sites).mergeSort fun x y => decide (x.1 ≤ y.1)
+
 structure View (b : Bundle) (g : Graph) (sites : List BodySite) where
   state : Statement
   graph : state.graph = g
@@ -37,7 +42,7 @@ structure View (b : Bundle) (g : Graph) (sites : List BodySite) where
   coverage : b.positions.mergeSort = List.range b.header.objects.length
   unpack : ∀ d ∈ b.classes, validUnpack b.header d.block d.unpack
   reached : b.active sites
-  checked : Verified b.header state sites (b.live sites) (b.missing sites) (b.catalog sites)
+  checked : Verified b.header state sites (b.ordered sites) (b.missing sites) (b.catalog sites)
 
 def view (b : Bundle) (g : Graph) (sites : List BodySite) :
     Option (View b g sites) := do
@@ -49,7 +54,7 @@ def view (b : Bundle) (g : Graph) (sites : List BodySite) :
           simp [model,Option.bind_eq_some_iff] at profile
           obtain ⟨_,_,_,rfl⟩ := profile
           rfl
-        let checked ← verifyEntries b.header s sites (b.live sites) (b.missing sites) (b.catalog sites)
+        let checked ← verifyEntries b.header s sites (b.ordered sites) (b.missing sites) (b.catalog sites)
         return ⟨s,same,profile,coverage,List.all_eq_true.mp unpack,reached,checked⟩
   failure
 

@@ -1,4 +1,4 @@
-import ModuleClassClosed
+import ModuleClassScope
 import RefineClosed
 import ClassEqualityClosed
 import ClassBundleCheck
@@ -63,16 +63,32 @@ def select : Input → Route
     else if usesClasses src then .classes src
     else .definitions src
 
+-- Preserve a previously assembled probe, including all of its graph
+-- refusals. Only a source assembly miss can select the ordered stream.
+def checkClasses (src : ModuleSource.Source) : String → Bool :=
+  match ModuleClassAssembly.assemble src with
+  | some a => fun dag => (ModuleClassClosed.verify a dag).isSome
+  | none =>
+    match ModuleClassAssembly.Grouped.assemble src with
+    | some a => fun dag => (ModuleClassClosed.Grouped.verify a dag).isSome
+    | none => fun _ => false
+
+theorem checkClasses_prior {src a} (prior : ModuleClassAssembly.assemble src = some a) :
+    checkClasses src = ModuleClassClosed.check src := by
+  funext dag
+  simp [checkClasses,ModuleClassClosed.check,prior]
+
 def check (input : Input) : String → Bool :=
   match select input with
   | .grouped req => fun dag => (Classes.Grouped.verify req dag).isSome
   | .file code => fun dag => (Closed.check code dag).isSome
   | .definitions src => ModuleClosed.check src
-  | .classes src => ModuleClassClosed.check src
+  | .classes src => checkClasses src
   | .refinement src => RefineClosed.check src
   | .equality src => ClassEqualityClosed.check src
   | .reject => fun _ => false
 
 #print axioms foundation_refinement
+#print axioms checkClasses_prior
 #print axioms check
 end No.EventText.ClosedDispatch

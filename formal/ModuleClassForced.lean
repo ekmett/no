@@ -23,14 +23,19 @@ def after : Nat → Form → Option Form
   | n+1,.arr _ _ _ b | n+1,.all _ b | n+1,.allMotive _ _ b | n+1,.implicitNat b => after n b
   | _,_ => none
 
--- Count the parent's supplied arguments including any hidden ones.
--- The child has its carrier and dictionary, then extra operands.
-def atArg (parent child : Form) (given extra carrier : Nat) : Bool :=
+-- An action has one carrier followed by its entire evidence telescope.
+-- No visible operand may stand in for one of these hidden binders.
+def dictionaries : Nat → Form → Option Form
+  | 0,f => some f
+  | n+1,.arr true .many _ b => dictionaries n b
+  | _,_ => none
+
+def atArg (parent child : Form) (given extra carrier : Nat) (arity : Nat := 1) : Bool :=
   match after given parent,child with
-  | some (.arr _ _ domain _),.all true (.arr true .many _ body) =>
-    match after extra body with
-    | some result => (result == .bound (extra+1) && domain == .atom carrier) ||
-        (aligned (extra+1) carrier result domain).getD false
+  | some (.arr _ _ domain _),.all true rest =>
+    match (dictionaries arity rest).bind (after extra) with
+    | some result => (result == .bound (extra+arity) && domain == .atom carrier) ||
+        (aligned (extra+arity) carrier result domain).getD false
     | none => false
   | _,_ => false
 
@@ -49,20 +54,23 @@ structure Table where
   decls : Array (String × Form)
   atoms : Array String
   names : Std.HashSet String
-  unpack : Nat
-  first : Nat
+  ordinary : Nat → Bool
+  arity : Nat → Option Nat
+
+-- A constrained parent must already have all its hidden operands.
+def parentAllowed (t : Table) (slot n : Nat) : Bool :=
+  t.ordinary slot || (t.arity slot).any fun q => decide (q + 1 ≤ n)
 
 def permitted (t : Table) (f x : Raw) : Bool :=
   match outer f,inner x with
   | some (p,n),some (k,c,_,m) =>
-    match t.decls[p/3]?,t.decls[k/3]?,t.atoms[c/3]? with
-    | some (parent,a),some (child,b),some carrier =>
+    match t.decls[p/3]?,t.decls[k/3]?,t.atoms[c/3]?,t.arity (k/3) with
+    | some (parent,a),some (child,b),some carrier,some (q+1) =>
       p % 3 == 2 && k % 3 == 2 && c % 3 == 0 && 2 ≤ c/3 &&
-      (p/3 < t.unpack || (t.unpack < p/3 && p/3 < t.first && 2 ≤ n)) &&
-      t.unpack < k/3 && k/3 < t.first &&
+      parentAllowed t (p/3) n && q ≤ m &&
       t.names.contains parent && t.names.contains child && !t.names.contains carrier &&
-      atArg a b n m (c/3)
-    | _,_,_ => false
+      atArg a b n (m-q) (c/3) (q+1)
+    | _,_,_,_ => false
   | _,_ => false
 
 -- The exemption follows the left spine to the carrier. A head whose

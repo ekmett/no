@@ -147,6 +147,12 @@ private theorem index_eq {α β : Type} [BEq α] [LawfulBEq α] [Hashable α]
     · simp [same]
     · simpa [beq_eq_false_iff_ne.mpr (Ne.symm same),same,index] using ih
 
+-- Use the same source-order lookup for role and provider tables.
+def slotIndex {α : Type} (xs : List (Nat × α)) := index xs
+
+theorem slotIndex_eq {α : Type} (xs : List (Nat × α)) (slot : Nat) :
+    (slotIndex xs)[slot]? = xs.lookup slot := index_eq xs slot
+
 variable {first : Nat} {calls : Calls} {providers : Providers} {c : Catalog}
 
 theorem made (hit : make first calls providers = some c) :

@@ -1,0 +1,248 @@
+import ModuleClassScopeSound
+
+namespace No.EventText.ModuleClassAssembly.Grouped
+set_option autoImplicit false
+open ModuleAssembly (Scope qualifier qualify resolve bind Allowed resolved)
+open Classes.Grouped (Decl Sequence)
+variable {src : ModuleSource.Source} {a : Assembly}
+
+-- Each declaration is tied to its own source position, the data
+-- available there, and the exact scope of its direct imports.
+def Origin (src : ModuleSource.Source) (u : ModuleSource.Unit) (st : State) (s : Scope)
+    (f : File) : Prop :=
+  (∃ before, before.foldlM install {} = some st ∧
+    ((∃ m after, src.files = before ++ u :: after ∧ u.owner = some m ∧ f.target = none) ∨
+      (before = src.files ∧ u = src.entry ∧ u.owner = none ∧ f.target.isSome))) ∧
+  bind st.exports u = some s ∧
+  (∀ x y, resolve s (qualifier u) x = some y → Allowed st.exports u x y) ∧
+  read st u s = some f
+
+def Exported (src : ModuleSource.Source) (m n : String) : Prop :=
+  ∃ u st s f, Origin src u st s f ∧ u.owner = some m ∧ n ∈ f.names
+
+def Visible (src : ModuleSource.Source) (x : String) : Prop :=
+  x ∈ ["nat","int","add","mul"] ∨
+  (∃ st s f name goal, Origin src src.entry st s f ∧ f.target = some (name,goal) ∧
+    x ≠ name ∧ x ∈ f.names) ∨
+  ∃ m n, m ∈ src.entry.imports ∧ Exported src m n ∧ x = qualify (m,n)
+
+def Written (src : ModuleSource.Source) (row : Option String × Decl) :=
+  ∃ u st s f, Origin src u st s f ∧ row.1 = u.owner ∧ row.2 ∈ f.decls
+
+private theorem loaded {files after : List ModuleSource.Unit} {st : State}
+    (cut : src.files = files ++ after) (built : files.foldlM install {} = some st) :
+    (∀ m n, n ∈ (st.exports.lookup m).getD [] → Exported src m n) ∧
+    ∀ row ∈ st.reversed, Written src row := by
+  rw [← List.reverse_reverse files] at built cut
+  generalize files.reverse = rev at built cut
+  induction rev generalizing st after with
+  | nil =>
+    cases built
+    constructor <;> simp
+  | cons unit rev ih =>
+    rw [List.reverse_cons,List.foldlM_append] at built
+    obtain ⟨pre,before,last⟩ := Option.bind_eq_some_iff.mp built
+    simp only [List.foldlM_cons,List.foldlM_nil,bind_pure] at last
+    unfold install at last
+    split at last <;> try contradiction
+    rename_i owner who
+    simp [guard,Option.bind_eq_some_iff] at last
+    obtain ⟨valid,q,o,linked,file,checked,done,rfl⟩ := last
+    simp only [List.reverse_cons,List.append_assoc,List.singleton_append] at cut
+    obtain ⟨names,rows⟩ := ih before cut
+    have origin : Origin src unit pre (q,o) file :=
+      ⟨⟨rev.reverse,before,.inl ⟨owner,after,cut,who,done⟩⟩,linked,fun _ _ => resolved linked,checked⟩
+    constructor
+    · intro m n hit
+      by_cases eq : m = owner
+      · subst m
+        exact ⟨unit,pre,(q,o),file,origin,who,by simpa using hit⟩
+      have ne : (m == owner) = false := by simp [eq]
+      exact names m n (by simpa [List.lookup_cons,ne] using hit)
+    · intro row hit
+      rcases List.mem_append.mp hit with here | earlier
+      · obtain ⟨d,mem,rfl⟩ := List.mem_map.mp (List.mem_reverse.mp here)
+        exact ⟨unit,pre,(q,o),file,origin,rfl,mem⟩
+      · exact rows row earlier
+
+theorem assembled (ok : assemble src = some a) :
+    a.imports = src.entry.imports ∧ (∀ x ∈ a.visible, Visible src x) ∧
+    ∃ (rows : List (Option String × Decl)) (budget : Nat), (∀ row ∈ rows, Written src row) ∧
+      a.providers = rows.filterMap provider ∧
+      Classes.Grouped.register a.header budget (rows.map Prod.snd) = some a.bundle := by
+  obtain ⟨st,before,after⟩ := Option.bind_eq_some_iff.mp ok
+  unfold finish at after
+  simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at after
+  obtain ⟨_,anon,⟨q,o⟩,linked,file,checked,last⟩ := after
+  simp [guard] at anon
+  split at last <;> try contradiction
+  rename_i name goal target
+  simp only [Option.bind_eq_some_iff,Option.pure_def,Option.some.injEq] at last
+  obtain ⟨_,_,b,compiled,rfl⟩ := last
+  have origin : Origin src src.entry st (q,o) file :=
+    ⟨⟨src.files,before,.inr ⟨rfl,rfl,anon,by simp [target]⟩⟩,linked,fun _ _ => resolved linked,checked⟩
+  obtain ⟨names,rows⟩ := loaded (src:=src) (after:=[]) (List.append_nil _).symm before
+  refine ⟨rfl,?_,_,_,?_,rfl,compiled⟩
+  · intro x hit
+    rcases List.mem_append.mp hit with own|foreign
+    · rcases List.mem_append.mp own with builtin|localName
+      · exact .inl builtin
+      · exact .inr (.inl ⟨st,_,file,_,_,origin,target,by simpa [ne_comm] using localName⟩)
+    obtain ⟨⟨m,n⟩,present,rfl⟩ := List.mem_map.mp foreign
+    obtain ⟨direct,decl⟩ := ((Revision.boundNames linked).1 m n).mp present
+    exact .inr (.inr ⟨m,n,direct,names m n decl,rfl⟩)
+  · intro row hit
+    rcases List.mem_append.mp hit with earlier | here
+    · exact rows row (List.mem_reverse.mp earlier)
+    obtain ⟨d,mem,rfl⟩ := List.mem_map.mp here
+    exact ⟨src.entry,st,_,file,origin,rfl,mem⟩
+
+-- A class key must come from a preceding class declaration. This
+-- invariant tracks the map used by registration, independently of
+-- instance declarations and helpers occupying other object slots.
+private def Known (src : ModuleSource.Source) (s : Classes.Grouped.State) :=
+  ∀ (name : String) (info : Classes.Grouped.ClassSlot), s.byName[name]? = some info →
+    info.decl.name = name ∧ info.block.name = name ∧
+      ∃ owner, Written src (owner,.operation info.decl)
+
+def Registered (src : ModuleSource.Source) (h : Header)
+    (p : Provider) (d : Classes.Grouped.Evidence) :=
+  Written src (p.unit,.instanceRow p.row) ∧
+  ∃ owner, ∃ info : Classes.Grouped.ClassSlot, ∃ e, Written src (owner,.operation info.decl) ∧
+    info.decl.name = p.row.owner ∧ info.block.name = p.row.owner ∧
+    d.family = info.block.key ∧
+    Classes.dictionaryAt info.block.block.head info.block.block.first
+      ⟨h,p.row.owner,info.decl.param,info.decl.methods,[],[]⟩ p.row.inst = some (d.carrier,e) ∧
+    e.2 = d.body
+
+private theorem aligned {h : Header} {s t : Classes.Grouped.State}
+    {rows : List (Option String × Decl)}
+    (known : Known src s) (written : ∀ r ∈ rows, Written src r)
+    (done : (rows.map Prod.snd).foldlM (Classes.Grouped.step h) s = some t) :
+    ∃ es : List Classes.Grouped.Evidence, t.evidence = es.reverse ++ s.evidence ∧ es.length = (rows.filterMap provider).length ∧
+      ∀ (i : Nat) p, (rows.filterMap provider)[i]? = some p →
+        ∃ d, es[i]? = some d ∧ Registered src h p d := by
+  induction rows generalizing s with
+  | nil => cases done; exact ⟨[],rfl,rfl,by simp⟩
+  | cons row rows ih =>
+    obtain ⟨u,hit,tail⟩ := Option.bind_eq_some_iff.mp done
+    have current := written row (.head _)
+    have future := fun r mem => written r (.tail _ mem)
+    rcases row with ⟨unit,c|p|g⟩
+    · obtain ⟨⟨_,_,name,added,_⟩,eq,_⟩ := Classes.Grouped.install_ok hit
+      have nextKnown : Known src u := by
+        intro k d found
+        rw [added,Std.HashMap.getElem?_insert] at found
+        split at found
+        · next test =>
+          cases found
+          have same := beq_iff_eq.mp test
+          exact ⟨same,name.trans same,unit,current⟩
+        · exact known _ _ found
+      obtain ⟨es,entries,more⟩ := ih nextKnown future tail
+      exact ⟨es,eq ▸ entries,more⟩
+    · obtain ⟨info,k,e,slot,term,added⟩ := (Classes.Grouped.instance_ok hit).1
+      obtain ⟨label,name,owner,declared⟩ := known _ _ slot
+      have same : u.byName = s.byName := by
+        change Classes.Grouped.bindInstance h s p = some u at hit
+        simp only [Classes.Grouped.bindInstance,Option.bind_eq_bind,Option.bind_eq_some_iff,
+          Option.pure_def,Option.some.injEq] at hit
+        obtain ⟨_,_,_,_,⟨_,_⟩,_,_,_,rfl⟩ := hit
+        rfl
+      have nextKnown : Known src u := by simpa [Known,same] using known
+      obtain ⟨es,entries,len,point⟩ := ih nextKnown future tail
+      let d : Classes.Grouped.Evidence := ⟨info.block.key,k,s.registry.objects.length,e.2⟩
+      refine ⟨d :: es,by simp [entries,added,d],by simp [provider,len],?_⟩
+      simp only [List.filterMap_cons,provider]
+      rintro (_|i) x atIndex
+      · cases atIndex
+        rw [label] at term
+        exact ⟨d,rfl,current,owner,info,e,declared,label,name,rfl,term,rfl⟩
+      · exact point i x atIndex
+    · have eq := (Classes.Grouped.helper_ok hit).2.2
+      have same : u.byName = s.byName := by
+        change Classes.Grouped.bindHelper s g = some u at hit
+        simp only [Classes.Grouped.bindHelper,Option.bind_eq_bind,Option.bind_eq_some_iff,
+          Option.pure_def,Option.some.injEq] at hit
+        obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,rfl⟩ := hit
+        rfl
+      have nextKnown : Known src u := by simpa [Known,same] using known
+      obtain ⟨es,entries,more⟩ := ih nextKnown future tail
+      exact ⟨es,eq ▸ entries,more⟩
+
+theorem providers (ok : assemble src = some a) :
+    a.bundle.instances.length = a.providers.length ∧
+    ∀ (i : Nat) p, a.providers[i]? = some p →
+      ∃ d, a.bundle.instances[i]? = some d ∧ Registered src a.header p d := by
+  obtain ⟨_,_,rows,_,written,order,built⟩ := assembled ok
+  simp only [Classes.Grouped.register,Option.bind_eq_bind,Option.bind_eq_some_iff,
+    Option.pure_def,Option.some.injEq] at built
+  obtain ⟨_,_,_,done,_,_,finished⟩ := built
+  obtain ⟨es,eq,len,points⟩ := aligned (by simp [Known]) written done
+  rw [← finished,order]
+  simpa [Classes.Grouped.finish,eq] using And.intro len points
+
+
+private theorem occurrence {h : Header} {pre s l rows r d}
+    (seq : Sequence (next h pre s) l rows r) (member : d ∈ rows) :
+    ∃ input output, next h pre s input = some (d,output) := by
+  induction seq with
+  | nil => contradiction
+  | cons a _ ih =>
+    rcases List.mem_cons.mp member with rfl|later
+    · exact ⟨_,_,a⟩
+    · exact ih later
+
+theorem Written.spelling {unit d} (written : Written src (unit,d)) :
+    ∃ u st s f h input output, Origin src u st s f ∧ unit = u.owner ∧
+      next h (qualifier u) s input = some (d,output) := by
+  obtain ⟨u,st,s,f,origin,owner,member⟩ := written
+  have parsed := origin.2.2.2
+  simp only [read,Option.bind_eq_bind,Option.bind_eq_some_iff,
+    Option.pure_def,Option.some.injEq] at parsed
+  obtain ⟨_,_,rows,_,_,_,_,_,rfl⟩ := parsed
+  obtain ⟨input,output,step⟩ := occurrence rows.property member
+  exact ⟨u,st,s,_,_,input,output,origin,owner,step⟩
+
+-- Source spelling is checked in the providing module. Its class and
+-- carrier can be imported, but each must be visible to that module.
+theorem Registered.written {h p d} (ok : Registered src h p d) :
+    ∃ u st s f ts w rest, Origin src u st s f ∧ p.unit = u.owner ∧
+      Classes.instanceBlock ts = some (w,rest) ∧
+      Allowed st.exports u w.owner p.row.owner ∧
+      Allowed st.exports u w.carrier p.row.inst.carrier := by
+  obtain ⟨u,st,s,f,h,ctx,_,origin,owner,hit⟩ := ok.1.spelling
+  rcases ctx with ⟨⟨ts,budget,count⟩,names,classes⟩
+  simp only [next] at hit
+  split at hit <;> simp [Option.bind_eq_some_iff] at hit
+  obtain ⟨_,w,tail,parsed,_,_,decl,_,inst,instanceAt,eq,_⟩ := hit
+  simp [Classes.instanceAt,guard,Option.bind_eq_some_iff] at instanceAt
+  obtain ⟨name,carrier,lookup,_,_,_,_,rfl⟩ := instanceAt
+  rw [← eq]
+  exact ⟨u,st,s,f,_,w,tail,origin,owner,parsed,resolved origin.2.1 name,resolved origin.2.1 lookup⟩
+#print axioms Written.spelling
+#print axioms Registered.written
+#print axioms providers
+#print axioms assembled
+end No.EventText.ModuleClassAssembly.Grouped
+
+namespace No.EventText.ModuleClassClosed.Grouped
+set_option autoImplicit false
+
+-- Combine each checked occurrence in Scoped.ordered with exactly the
+-- source provider at its ordinal. Import visibility uses the entry.
+theorem Supplied.registered {src : ModuleSource.Source} {a : ModuleClassAssembly.Grouped.Assembly}
+    {g sites} {v : Classes.Grouped.View a.bundle g sites} {i : Nat} {d : Classes.Grouped.Evidence}
+    (used : Supplied a v i d) (built : ModuleClassAssembly.Grouped.assemble src = some a)
+    (slot : a.bundle.instances[i]? = some d) :
+    ∃ p, a.providers[i]? = some p ∧ Direct src.entry.imports p ∧
+      ModuleClassAssembly.Grouped.Registered src a.header p d ∧
+      ∃ site ∈ sites, Nonempty (Classes.Body v.state (d.slot,d.body) site) := by
+  obtain ⟨p,found,direct,_,typed⟩ := used
+  obtain ⟨_,same,checked⟩ := (ModuleClassAssembly.Grouped.providers built).2 i p found
+  cases Option.some.inj (slot.symm.trans same)
+  rw [(ModuleClassAssembly.Grouped.assembled built).1] at direct
+  exact ⟨p,found,direct,checked,typed⟩
+
+#print axioms Supplied.registered
+end No.EventText.ModuleClassClosed.Grouped

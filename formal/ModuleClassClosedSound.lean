@@ -43,19 +43,22 @@ private theorem rigid {i k : Nat} {f g : Form} {b : Bool}
         · simpa using Rigid.nested prior (right h)
   | case5 f g h1 h2 h3 => rw [aligned.eq_4 _ _ _ _ h1 h2 h3] at ok; contradiction
 
-def Fixes (parent child : Form) (n m k : Nat) : Prop :=
-  ∃ named q domain tail dict body result,
+def Fixes (parent child : Form) (n m k arity : Nat) : Prop :=
+  ∃ named q domain tail rest body result,
     after n parent = some (.arr named q domain tail) ∧
-    child = .all true (.arr true .many dict body) ∧ after m body = some result ∧
-    ((result = .bound (m+1) ∧ domain = .atom k) ∨ Rigid (m+1) k result domain true)
+    child = .all true rest ∧ dictionaries arity rest = some body ∧
+    after m body = some result ∧
+    ((result = .bound (m+arity) ∧ domain = .atom k) ∨ Rigid (m+arity) k result domain true)
 
-theorem atArg_ok {a b : Form} {n m k : Nat} (ok : atArg a b n m k) : Fixes a b n m k := by
+theorem atArg_ok {a b : Form} {n m k arity : Nat} (ok : atArg a b n m k arity) :
+    Fixes a b n m k arity := by
   unfold atArg at ok
   split at ok <;> try contradiction
-  next domain body outer =>
+  next domain rest outer =>
     split at ok <;> try contradiction
     rename_i result inner
-    exact ⟨_,_,_,_,_,_,_,outer,rfl,inner,(Bool.or_eq_true_iff.mp ok).imp
+    obtain ⟨body,hidden,visible⟩ := Option.bind_eq_some_iff.mp inner
+    exact ⟨_,_,_,_,_,_,_,outer,rfl,hidden,visible,(Bool.or_eq_true_iff.mp ok).imp
       (fun eq => by simpa using eq)
       (fun h => rigid ((Option.getD_eq_iff.mp h).resolve_right (by simp)))⟩
 
@@ -85,28 +88,29 @@ private theorem applied {x : Raw} {k c d m : Nat} (ok : inner x = some (k,c,d,m)
 /-- The carrier is authorized at exactly the first inner argument.
     The declared domain and result are compared before substitutions. -/
 def Forced (t : Table) (f x : Raw) : Prop :=
-  ∃ parent child carrier dict xs ys pn cn name a b,
+  ∃ parent child carrier dict xs ys pn cn name a b q,
     f = apps (.atom (objectKey parent)) xs ∧
     x = apps (.app (.app (.atom (objectKey child)) (.atom (3*carrier))) (.atom dict)) ys ∧
     t.decls[parent]? = some (pn,a) ∧ t.decls[child]? = some (cn,b) ∧
     t.atoms[carrier]? = some name ∧ 2 ≤ carrier ∧
-    (parent < t.unpack ∨ (t.unpack < parent ∧ parent < t.first ∧ 2 ≤ xs.length)) ∧
-    t.unpack < child ∧ child < t.first ∧ pn ∈ t.names ∧ cn ∈ t.names ∧ name ∉ t.names ∧
-    Fixes a b xs.length ys.length carrier
+    (t.ordinary parent ∨ ∃ n, t.arity parent = some n ∧ n + 1 ≤ xs.length) ∧
+    t.arity child = some (q+1) ∧ q ≤ ys.length ∧
+    pn ∈ t.names ∧ cn ∈ t.names ∧ name ∉ t.names ∧
+    Fixes a b xs.length (ys.length-q) carrier (q+1)
 
 theorem permitted_ok {t : Table} {f x : Raw} (hit : permitted t f x) : Forced t f x := by
   unfold permitted at hit
   split at hit <;> try contradiction
   rename_i p n k c d m left right
   split at hit <;> try contradiction
-  rename_i pn a cn b name parent child atom
-  simp only [Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq,Bool.or_eq_true,
+  rename_i pn a cn b name q parent child atom role
+  simp only [parentAllowed,Option.any_eq_true,Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq,Bool.or_eq_true,
     Std.HashSet.contains_iff_mem,and_assoc] at hit
-  obtain ⟨pkey,ckey,carrier,size,pos,lo,hi,vis,seen,hidden,forced⟩ := hit
+  obtain ⟨pkey,ckey,carrier,size,pos,enough,vis,seen,hidden,forced⟩ := hit
   obtain ⟨xs,exactF,rfl⟩ := supplied left
   obtain ⟨ys,exactX,rfl⟩ := applied right
-  refine ⟨p/3,k/3,c/3,d,xs,ys,pn,cn,name,a,b,?_,?_,parent,child,atom,
-    size,pos,lo,hi,vis,seen,?_,atArg_ok forced⟩
+  refine ⟨p/3,k/3,c/3,d,xs,ys,pn,cn,name,a,b,q,?_,?_,parent,child,atom,
+    size,pos,role,enough,vis,seen,?_,atArg_ok forced⟩
   · rwa [show objectKey (p/3) = p by unfold objectKey; omega]
   · rwa [show objectKey (k/3) = k by unfold objectKey; omega,show 3*(c/3) = c by omega]
   · simpa [← Std.HashSet.contains_iff_mem] using hidden

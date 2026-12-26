@@ -227,7 +227,8 @@ structure ClassDecl where
 -- Read one class and its optional constrained helpers. The enclosing
 -- reader accounts for the other declarations in the unit and its opens.
 def readClass (h : Header) (tokens : List String) (pre : String)
-    (resolve : String → Option String) (body : Field → Option Field) (budget : Nat) :
+    (resolve : String → Option String) (body : Field → Option Field) (budget : Nat)
+    (withHelpers : Bool := true) :
     Option (ClassDecl × Nat × List String) := do
   let "%class" :: name :: param :: "where" :: members := tokens | failure
   let ⟨_,ok⟩ ← (guard (LFSyntax.constantName name && LFSyntax.identifier param && param != "_")
@@ -254,7 +255,7 @@ def readClass (h : Header) (tokens : List String) (pre : String)
       simp only [List.reverse_nil,List.map_nil,List.append_nil]
       exact List.pairwise_map.mpr (rows.property.1.imp (fun ne eq => ne (cancel_name eq)))⟩
   let mut input := tail
-  for _ in [:4096] do
+  for _ in [:(if withHelpers then 4096 else 0)] do
     let who :: ":" :: more := input | break
     let ⟨_,fresh⟩ ← (guard (helpers.used.size < 4096 && LFSyntax.constantName who &&
       !helpers.used.contains who) : Option Unit).attach
@@ -310,19 +311,23 @@ structure WrittenInstance where
   carrier : String
   rows : List (String × Field)
 
+def instanceBlock (tokens : List String) : Option (WrittenInstance × List String) := do
+  let "%instance" :: owner :: carrier :: "where" :: more := tokens | failure
+  let (rows,after) ← block (equation true) more
+  return (⟨owner,carrier,rows.val⟩,after)
+
 def instanceBlocks (tokens : List String) : Option (List WrittenInstance × List String) := do
   let mut blocks := []
   let mut input := tokens
   for _ in [:4096] do
     if input.head? != some "%instance" then break
-    let "%instance" :: owner :: carrier :: "where" :: more := input | failure
-    let (rows,after) ← block (equation true) more
-    blocks := (⟨owner,carrier,rows.val⟩ : WrittenInstance) :: blocks
+    let (item,after) ← instanceBlock input
+    blocks := item :: blocks
     input := after
   guard (input.head? != some "%instance")
   return (blocks.reverse,input)
 
-private def instanceAt (h : Header) (decl : ClassDecl) (resolve : String → Option String)
+def instanceAt (h : Header) (decl : ClassDecl) (resolve : String → Option String)
     (body : Field → Option Field) (written : WrittenInstance) : Option Instance := do
   guard (resolve written.owner = some decl.name)
   let carrier ← resolve written.carrier
@@ -484,28 +489,29 @@ structure Source where
 -- nodes, plus one for its arrow. The shared carrier costs one more.
 abbrev Cursor := List String × Nat × Nat
 
-inductive Sequence {α : Type} (step : Cursor → Option (α × Cursor)) :
-    Cursor → List α → Cursor → Prop where
+inductive Sequence {α σ : Type} (step : σ → Option (α × σ)) :
+    σ → List α → σ → Prop where
   | nil : Sequence step input [] input
   | cons : step input = some (row,next) → Sequence step next rows rest →
       Sequence step input (row :: rows) rest
 
-private def collect {α : Type} (step : Cursor → Option (α × Cursor))
-    (more : List String → Bool) (start : Cursor) :
-    Option {r : List α × Cursor // Sequence step start r.1 r.2} := do
-  let mut acc : {r : List α × Cursor // ∀ (tail : List α) stop,
+def collect {α σ : Type} (step : σ → Option (α × σ))
+    (more : σ → Bool) (start : σ) :
+    Option {r : List α × σ // Sequence step start r.1 r.2} := do
+  let mut acc : {r : List α × σ // ∀ (tail : List α) stop,
       Sequence step r.2 tail stop → Sequence step start (r.1.reverse ++ tail) stop} :=
     ⟨([],start),by simp⟩
   for _ in [:4096] do
-    if !more acc.val.2.1 then break
+    if !more acc.val.2 then break
     let ⟨(row,next),ok⟩ ← (step acc.val.2).attach
     acc := ⟨(row :: acc.val.1,next),by
       intro tail stop rest
       simpa using acc.property _ _ (.cons ok rest)⟩
   return ⟨(acc.val.1.reverse,acc.val.2),by simpa using acc.property [] _ .nil⟩
 
-def classAt (h : Header) (input : Cursor) : Option (ClassDecl × Cursor) := do
-  let (decl,left,tail) ← readClass h input.1 "" some some input.2.1
+def classAtIn (h : Header) (pre : String) (resolve : String → Option String)
+    (input : Cursor) : Option (ClassDecl × Cursor) := do
+  let (decl,left,tail) ← readClass h input.1 pre resolve some input.2.1 false
   guard decl.helpers.isEmpty
   -- Class, constructor, case operator, unpacker, then one accessor
   -- per method. Registration has the other three generated types.
@@ -513,6 +519,8 @@ def classAt (h : Header) (input : Cursor) : Option (ClassDecl × Cursor) := do
   let hidden := 5 * decl.labels.length
   guard (used ≤ 4096 ∧ hidden ≤ left)
   return (decl,tail,left - hidden,used)
+
+def classAt (h : Header) := classAtIn h "" some
 
 -- A comma can continue this bracket or start a sibling group in
 -- the same dotted telescope. Both use one carrier and binder budget.
@@ -530,7 +538,7 @@ private def constraints (a : String) (ts : List String) :
     | _ => failure
   failure
 
-def helperAt (h : Header) (input : Cursor) : Option (Given × Cursor) := do
+def helperAtIn (h : Header) (resolve : String → Option String) (input : Cursor) : Option (Given × Cursor) := do
   guard (input.2.2 < 4096)
   let name :: ":" :: ts := input.1 | failure
   guard (LFSyntax.constantName name)
@@ -539,11 +547,13 @@ def helperAt (h : Header) (input : Cursor) : Option (Given × Cursor) := do
   let _ :: a :: _ := tail | failure
   carrierName written a
   let (owners,result) ← constraints a tail
-  let (item,rest) ← helperBody h name a written.isSome owners.length some result more
+  let (item,rest) ← helperBody h name a written.isSome owners.length resolve result more
   let hidden := 1 + 4 * owners.length
   guard (hidden ≤ input.2.1)
   let left ← remaining (255 - owners.length) item.result (input.2.1 - hidden)
   return (⟨owners,item⟩,rest,left,input.2.2 + 1)
+
+def helperAt (h : Header) := helperAtIn h some
 
 def providerAt (h : Header) (classes : List ClassDecl) (w : WrittenInstance) :
     Option Provider := do
@@ -596,14 +606,14 @@ def readBudget (src : String) : Option (Source × Nat) := do
   let (members,goal) := rest.span (· != "%synth")
   guard (prior.getLast? == some ";" && goal.head? == some "%synth")
   let (h,names,left) ← dataGoal (prior ++ goal)
-  let classes ← collect (classAt h) (·.head? == some "%class") (members,left,names.size)
+  let classes ← collect (classAt h) (·.1.head? == some "%class") (members,left,names.size)
   let (before,budget,count) := classes.val.2
   let (written,tail) ← instanceBlocks before
   -- One generated dictionary per provider, even if unused. Check the
   -- cumulative cost before resolving or reordering any equations.
   guard (count + written.length ≤ 4096 ∧ 3 * written.length ≤ budget)
   let providers ← written.mapM (providerAt h classes.val.1)
-  let helpers ← collect (helperAt h) (!·.isEmpty)
+  let helpers ← collect (helperAt h) (!·.1.isEmpty)
     (tail,budget - 3 * written.length,count + written.length)
   guard helpers.val.2.1.isEmpty
   let s := Source.mk h classes.val.1 helpers.val.1 providers

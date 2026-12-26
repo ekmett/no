@@ -60,6 +60,15 @@ inductive Accepted (input : Input) (dag : String) :
       (probe : c.input = a.probe) (expanded : c.graph.expand 256 c.graph.root = some body)
       (scope : ModuleClassClosed.Scoped a c.registration c.graph c.sites body) :
       Accepted input dag c.registration.header c.verified.state c.verified.checked.caller
+  | moduleGrouped {src : ModuleSource.Source} {a : ModuleClassAssembly.Grouped.Assembly}
+      {g : Graph} {sites : List BodySite} {body : Explicit.Raw} (route : select input = .classes src)
+      (prior : ModuleClassAssembly.assemble src = none)
+      (built : ModuleClassAssembly.Grouped.assemble src = some a)
+      (graph : Classes.Grouped.Generated a.bundle dag g sites)
+      (expanded : g.expand 256 g.root = some body)
+      (scope : ModuleClassClosed.Grouped.Scoped a g sites body)
+      (v : Classes.Grouped.View a.bundle g sites) :
+      Accepted input dag a.bundle.header v.state v.checked.caller
   | refinement {src : ModuleSource.Source} (route : select input = .refinement src)
       (q : RefineSource.Request src) (c : ModuleClassDeclarations.Certificate q.assembly.probe)
       (r : RefineClosed.Reading q c) (parsed : RefineSource.read src = some q)
@@ -100,10 +109,23 @@ theorem sound {input : Input} {dag : String} (ok : check input dag = true) :
   case definitions =>
     obtain ⟨_,c,_,built,header,defs,expanded,scope,_⟩ := ModuleClosed.checked ok
     exact ⟨_,_,_,.moduleDefinitions route built c header defs expanded scope,c.judgment⟩
-  case classes =>
-    obtain ⟨_,built,_,pass⟩ := ModuleClassClosed.check_iff.mp ok
-    obtain ⟨c,_,probe,_,expanded,scope,_⟩ := ModuleClassClosed.verified pass
-    exact ⟨_,_,_,.moduleClasses route built c probe expanded scope,c.verified.judgment⟩
+  case classes src =>
+    change checkClasses src dag = true at ok
+    cases built : ModuleClassAssembly.assemble src with
+    | some a =>
+      simp only [checkClasses,built] at ok
+      obtain ⟨_,pass⟩ := Option.isSome_iff_exists.mp ok
+      obtain ⟨c,_,probe,_,expanded,scope,_⟩ := ModuleClassClosed.verified pass
+      exact ⟨_,_,_,.moduleClasses route built c probe expanded scope,c.verified.judgment⟩
+    | none =>
+      cases loaded : ModuleClassAssembly.Grouped.assemble src with
+      | some a =>
+        simp only [checkClasses,built,loaded] at ok
+        obtain ⟨_,pass⟩ := Option.isSome_iff_exists.mp ok
+        obtain ⟨_,_,_,graph,expanded,scope,⟨v⟩⟩ := ModuleClassClosed.Grouped.verified pass
+        exact ⟨_,_,_,.moduleGrouped route built loaded (Classes.Grouped.generated graph)
+          expanded scope v,v.judgment⟩
+      | none => simp [checkClasses,built,loaded] at ok
   case refinement =>
     obtain ⟨q,c,r,parsed,prepared,valid,_,action,_,_,_,obs⟩ := RefineClosed.checked ok
     exact ⟨_,_,_,.refinement route q c r parsed prepared valid action

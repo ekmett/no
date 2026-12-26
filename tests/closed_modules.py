@@ -484,4 +484,57 @@ with tempfile.TemporaryDirectory() as tmp:
     replay(shared)
     replay(local, reject=True)
 
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    proof, graph, entry = (root / name for name in ("proof", "graph", "main.no"))
+    (root / "flags.no").write_text("%data flag : type where\n  high : flag\n")
+    (root / "shades.no").write_text("%data hue : type where\n  red : hue\n")
+    (root / "ops.no").write_text("""%import shades
+%class action a where
+  start : a
+  emit : shades::hue -> a
+%class show a where
+  step : a ⊸ a
+seed : {0 a : type}, [action a, show a]. a
+seed a = step start
+outer : {0 a : type}, [action a, show a]. shades::hue -> a
+outer a x = step (emit x)
+""")
+    common = "%import flags\n%import shades\n%import ops\n"
+    (root / "paint.no").write_text(common + """%instance ops::action shades::hue where
+  start = shades::red
+  emit t = shades::red
+%instance ops::action flags::flag where
+  start = flags::high
+  emit t = flags::high
+""")
+    (root / "moves.no").write_text(common + """%instance ops::show flags::flag where
+  step x = x
+%instance ops::show shades::hue where
+  step x = x
+""")
+    # Removing a direct import keeps every declaration reachable through
+    # catalog. A caller must import each provider whose evidence it uses.
+    (root / "catalog.no").write_text("%import paint\n%import moves\n")
+    imports = "%import catalog\n%import flags\n%import ops\n%import moves\n%import paint\n"
+    goal = "%synth use : flags::flag\n"
+    entry.write_text(imports + goal)
+    seed = compile_graph("ops::seed")
+    start = compile_graph("ops::start")
+    for missing in ("paint", "moves", "ops"):
+        entry.write_text(imports.replace(f"%import {missing}\n", "") + goal)
+        replay(seed, reject=True)
+        replay(start, reject=missing != "moves")
+
+    # Both functions have two evidence binders. Only the immediate
+    # carrier of seed is determined by outer's visible operand domain.
+    entry.write_text(imports + "%import shades\n" + goal)
+    forced = compile_graph("ops::outer (ops::seed {shades::hue})")
+    nested = compile_graph("ops::outer (ops::outer ops::seed)")
+    named = compile_graph("ops::outer shades::red")
+    entry.write_text(imports + goal)
+    assert compile_graph("ops::outer ops::seed") == forced
+    replay(nested, reject=True)
+    replay(named, reject=True)
+
 print("Closed sibling modules passed source replay, private dependency and scope checks")
