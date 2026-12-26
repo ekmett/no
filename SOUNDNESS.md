@@ -1101,8 +1101,10 @@ for that proof, or correspondence to a released verifier.
 sampled rows for up to `2^20` bytes. The [ideal-draw version](formal/GoldRun.lean)
 uses the actual early weight count and conditional challenge mass.
 The early field may be an extension of Goldilocks. Its public layout
-and eight input oracles are fixed across all late fields and requests. The arithmetic
-trace and its carry columns can vary with the request. Each qualifying
+and eight input oracles are fixed across all late fields and requests.
+The arithmetic trace and its carry columns can vary with the request.
+In the masked game one initial composition column must also be fixed
+before drawing the early batching weights. Each qualifying
 outside point needs the early and late frequency conditions on the same
 masked reply. These hypotheses concern fixed oracles and alternative
 runs. Authenticating those oracles, bounding the probability of errors

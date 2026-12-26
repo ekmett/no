@@ -1,6 +1,7 @@
 import EarlyAgreement
 import EarlyGeometry
 import CausalFri
+import MaskedMix
 
 /- Honest early tables for the exact mixed composition. The table on
    the coset need only agree there with the interpolated columns.
@@ -11,7 +12,7 @@ open Extraction (Domain Roots)
 variable {F I J : Type} [Lean.Grind.Field F]
   {n : Nat} {rs xs pairs : List F} {g : F} {R : J → Residual F I}
   {a t : I → Col F} {localOnly : J → Bool} {is : List I} {js : List J}
-  {ws : List (Col F × F)}
+  {ws : List (Col F × F)} {M : Col F}
 
 private theorem both {v : Col F} (pos : 2 ≤ n) (fit : Fits xs (n-1) v) :
     ∀ w ∈ tests n v, Fits xs (2*n-1) w := by
@@ -24,15 +25,13 @@ private theorem both {v : Col F} (pos : 2 ≤ n) (fit : Fits xs (n-1) v) :
 
 -- A rotated equation has numerator degree ≤ 2n−1 and a quotient of
 -- degree ≤ n−1. The extra factor Xⁿ is safe only on those quotients.
-theorem composition (roots : Roots n rs) (dom : Domain n xs)
+theorem column_fits (roots : Roots n rs) (dom : Domain n xs)
     (perm : (xs.map (g*·)).Perm xs) (bound : BoundFor n R localOnly)
     (deg : ∀ i, Degree (n-1) (a i)) (valid : Valid n g R a)
     (same : ∀ i x, x ∈ xs → a i x = t i x)
-    (cols : ws.map Prod.fst = columnsFor n g R t localOnly is js) :
-    Fits xs (2*n-1) (Batch.sum (fun _ => 0) ws) := by
-  apply HonestFri.mix_degree ⟨_,const _ 0,fun _ _ => rfl⟩
-  intro w hw
-  rw [cols,columnsFor,List.mem_append] at hw
+    (w : Col F) (hw : w ∈ columnsFor n g R t localOnly is js) :
+    Fits xs (2*n-1) w := by
+  rw [columnsFor,List.mem_append] at hw
   rcases hw with trace | equations
   · obtain ⟨i,_,mem⟩ := List.mem_flatMap.mp trace
     exact both dom.size ⟨a i,deg i,same i⟩ _ mem
@@ -62,6 +61,25 @@ theorem composition (roots : Roots n rs) (dom : Domain n xs)
     apply both dom.size _ _ mem
     simpa only [show 2*n-1-n = n-1 by omega] using fit limit
 
+theorem composition (roots : Roots n rs) (dom : Domain n xs)
+    (perm : (xs.map (g*·)).Perm xs) (bound : BoundFor n R localOnly)
+    (deg : ∀ i, Degree (n-1) (a i)) (valid : Valid n g R a)
+    (same : ∀ i x, x ∈ xs → a i x = t i x)
+    (cols : ws.map Prod.fst = columnsFor n g R t localOnly is js) :
+    Fits xs (2*n-1) (Batch.sum (fun _ => 0) ws) := by
+  apply HonestFri.mix_degree ⟨_,const _ 0,fun _ _ => rfl⟩
+  rw [cols]
+  exact column_fits roots dom perm bound deg valid same
+
+theorem masked_composition (roots : Roots n rs) (dom : Domain n xs)
+    (perm : (xs.map (g*·)).Perm xs) (bound : BoundFor n R localOnly)
+    (deg : ∀ i, Degree (n-1) (a i)) (valid : Valid n g R a)
+    (same : ∀ i x, x ∈ xs → a i x = t i x)
+    (cols : ws.map Prod.fst = columnsFor n g R t localOnly is js) (mask : Degree (2*n-1) M) :
+    Fits xs (2*n-1) (Batch.sum M ws) := by
+  rw [MaskedMix.sum_eq]
+  exact Fits.add ⟨M,mask,fun _ _ => rfl⟩ (composition roots dom perm bound deg valid same cols)
+
 omit [Lean.Grind.Field F] in
 private theorem rate (t : Sampling.Transcript F) :
     Sampling.bound t + 1 = 2^(HonestFri.betas t).length := by
@@ -84,9 +102,9 @@ theorem ready {d : Nat} (odd : (2:F) ≠ 0) (size : 2^d = 2*n)
     (perm : ((Combined.domain pairs).map (g*·)).Perm (Combined.domain pairs))
     (bound : BoundFor n R localOnly) (deg : ∀ i, Degree (n-1) (a i))
     (valid : Valid n g R a) (same : ∀ i x, x ∈ Combined.domain pairs → a i x = t i x)
-    (cols : ws.map Prod.fst = columnsFor n g R t localOnly is js) :
-    Ready d pairs (Batch.sum (fun _ => 0) ws) := by
-  obtain ⟨p,hp,agree⟩ := composition roots dom perm bound deg valid same cols
+    (cols : ws.map Prod.fst = columnsFor n g R t localOnly is js) (mask : Degree (2*n-1) M) :
+    Ready d pairs (Batch.sum M ws) := by
+  obtain ⟨p,hp,agree⟩ := masked_composition roots dom perm bound deg valid same cols mask
   rw [← size] at hp
   refine ⟨p,hp,agree,CausalFri.strategy odd hp,?_⟩
   intro bs len
@@ -110,12 +128,15 @@ theorem gold (e : Air.Encoding F Goldilocks.p) (P : Nat) (fit : EarlyGeometry.de
     (valid : Valid (2^EarlyGeometry.depth P) (EarlyGeometry.g e P) R a)
     (same : ∀ i x, x ∈ Combined.domain (EarlyGeometry.pairs e P) → a i x = t i x)
     (cols : ws.map Prod.fst = columnsFor (2^EarlyGeometry.depth P)
-      (EarlyGeometry.g e P) R t localOnly is js) :
-    Ready (EarlyGeometry.depth P+1) (EarlyGeometry.pairs e P) (Batch.sum (fun _ => 0) ws) :=
+      (EarlyGeometry.g e P) R t localOnly is js)
+    (mask : Degree (2*2^EarlyGeometry.depth P-1) M) :
+    Ready (EarlyGeometry.depth P+1) (EarlyGeometry.pairs e P) (Batch.sum M ws) :=
   ready (EarlyGeometry.odd e) Nat.pow_succ' (EarlyGeometry.roots e P fit)
-    (EarlyGeometry.domain e P fit) (EarlyGeometry.perm e P fit) bound deg valid same cols
+    (EarlyGeometry.domain e P fit) (EarlyGeometry.perm e P fit) bound deg valid same cols mask
 
+#print axioms column_fits
 #print axioms composition
+#print axioms masked_composition
 #print axioms ready
 #print axioms gold
 end No.EarlyComplete

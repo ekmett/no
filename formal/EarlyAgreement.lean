@@ -66,19 +66,19 @@ def columnsFor (n : Nat) (g : F) (R : J → Residual F I) (t : I → Col F)
 abbrev columns (n : Nat) (g : F) (R : J → Residual F I) (t : I → Col F) :=
   columnsFor n g R t (fun _ => false)
 
--- The table and the public constraints are fixed before the batching
+-- The table, M and public constraints are fixed before the batching
 -- coefficients. Both signs of each checked pair evaluate this same sum.
 -- The frequency is over query sequences after fixing the fold layers.
 def HeavyFor (n : Nat) (pairs : List F) (g : F) (R : J → Residual F I) (t : I → Col F)
     (localOnly : J → Bool) :=
-  ∃ (is : List I) (js : List J) (ws : List (Col F × F))
+  ∃ (M : Col F) (is : List I) (js : List J) (ws : List (Col F × F))
     (folds : Sampling.Transcript F) (ok : F → Bool),
     (∀ i, i ∈ is) ∧ (∀ j, j ∈ js) ∧
     ws.map Prod.fst = columnsFor n g R t localOnly is js ∧
     Sampling.bound folds = 2*n-1 ∧
-    Batch.regular (Combined.domain pairs) (2*n-1) (lost n) (fun _ => 0) ws ∧
+    Batch.regular (Combined.domain pairs) (2*n-1) (lost n) M ws ∧
     Proximity.Clean pairs folds (pairs.length/6) ∧
-    (∀ x ∈ pairs, ok x = true → Combined.Checked folds (Batch.sum (fun _ => 0) ws) x) ∧
+    (∀ x ∈ pairs, ok x = true → Combined.Checked folds (Batch.sum M ws) x) ∧
     pairs.length^512 < 2^134 * ((Sampling.draws pairs 512).filter (fun v => v.all ok)).length
 
 abbrev Heavy (n : Nat) (pairs : List F) (g : F) (R : J → Residual F I) (t : I → Col F) :=
@@ -86,11 +86,11 @@ abbrev Heavy (n : Nat) (pairs : List F) (g : F) (R : J → Residual F I) (t : I 
 
 set_option exponentiation.threshold 520 in
 theorem joint (arity : pairs.length = 2*n) (odd : (2:F) ≠ 0) (heavy : HeavyFor n pairs g R t localOnly) :
-    ∃ (is : List I) (js : List J), (∀ i, i ∈ is) ∧ (∀ j, j ∈ js) ∧
-      Batch.Joint (Combined.domain pairs) (2*n-1) (lost n) (fun _ => 0)
+    ∃ (M : Col F) (is : List I) (js : List J), (∀ i, i ∈ is) ∧ (∀ j, j ∈ js) ∧
+      Batch.Joint (Combined.domain pairs) (2*n-1) (lost n) M
         (columnsFor n g R t localOnly is js) := by
-  obtain ⟨is,js,ws,folds,ok,allI,allJ,cols,rate,reg,clean,checked,many⟩ := heavy
-  refine ⟨is,js,allI,allJ,?_⟩
+  obtain ⟨M,is,js,ws,folds,ok,allI,allJ,cols,rate,reg,clean,checked,many⟩ := heavy
+  refine ⟨M,is,js,allI,allJ,?_⟩
   rw [← cols,← rate,lost,← arity]
   rw [← rate,lost,← arity] at reg
   exact Classical.byContradiction fun far =>
@@ -145,10 +145,10 @@ private theorem low {bad : F → Prop} (dom : Domain n xs) (few : count xs bad �
 -- The same decoded polynomial must work in every execution that
 -- authenticates this column. A rotation loses at most one more copy
 -- of the common exceptional set, regardless of the number of columns.
-theorem extract {is : List I} {js : List J} (dom : Domain n xs)
+theorem extract {M : Col F} {is : List I} {js : List J} (dom : Domain n xs)
     (perm : (xs.map (g*·)).Perm xs) (bound : BoundFor n R localOnly)
     (allI : ∀ i, i ∈ is) (allJ : ∀ j, j ∈ js)
-    (jointly : Batch.Joint xs (2*n-1) (lost n) (fun _ => 0) (columnsFor n g R t localOnly is js)) :
+    (jointly : Batch.Joint xs (2*n-1) (lost n) M (columnsFor n g R t localOnly is js)) :
     (∀ i, Near n xs (t i) (decode n xs (t i))) ∧
     Valid n g R (fun i => decode n xs (t i)) := by
   obtain ⟨bad,few,_,all⟩ := jointly
@@ -220,7 +220,7 @@ theorem valid (arity : pairs.length = 2*n) (odd : (2:F) ≠ 0)
     (perm : ((Combined.domain pairs).map (g*·)).Perm (Combined.domain pairs))
     (bound : BoundFor n R localOnly) (heavy : HeavyFor n pairs g R t localOnly) :
     Valid n g R (fun i => decode n (Combined.domain pairs) (t i)) := by
-  obtain ⟨_,_,allI,allJ,hit⟩ := joint arity odd heavy
+  obtain ⟨_,_,_,allI,allJ,hit⟩ := joint arity odd heavy
   exact (extract dom perm bound allI allJ hit).2
 
 -- On-domain equality suffices. In particular an early commitment need
@@ -232,7 +232,7 @@ theorem fixed {E : Type} (slot : E → I) (early : E → Col F)
     (perm : ((Combined.domain pairs).map (g*·)).Perm (Combined.domain pairs))
     (bound : BoundFor n R localOnly) (heavy : HeavyFor n pairs g R t localOnly) :
     ∃ a, Valid n g R a ∧ ∀ i, a (slot i) = decode n (Combined.domain pairs) (early i) := by
-  obtain ⟨_,_,allI,allJ,hit⟩ := joint arity odd heavy
+  obtain ⟨_,_,_,allI,allJ,hit⟩ := joint arity odd heavy
   obtain ⟨near,ok⟩ := extract dom perm bound allI allJ hit
   refine ⟨_,ok,fun i => Eq.symm (canonical dom ?_)⟩
   obtain ⟨deg,bad,few,agree⟩ := near (slot i)

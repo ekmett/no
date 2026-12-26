@@ -1,4 +1,5 @@
 import GoldSample
+import EarlyComplete
 import EarlyRun
 
 /- A sufficient ideal-draw threshold for the three actual requests.
@@ -16,6 +17,13 @@ variable {F Ω : Type} [Lean.Grind.Field F] {e : Air.Encoding F Goldilocks.p}
   {u : Residue sel.field} {a : Reply (Residue sel.field)}
   {tapes : List Ω} {out : Ω → Bool}
 
+-- Masking can use an arbitrary fixed first column in the soundness
+-- argument. Honest provers additionally supply a degree bound below.
+def Mode.start (mode : Mode) (M : Batch.Col F) : Batch.Col F :=
+  match mode with
+  | .plain => fun _ => 0
+  | .masked _ => M
+
 def Game (e : Air.Encoding F Goldilocks.p) (mode : Mode)
     (P : Plan) (c : Profile P) (h : Nat) (first : First F)
     (sel : NativeProjection.Selection) (s : Schedule (Residue sel.field))
@@ -24,11 +32,11 @@ def Game (e : Air.Encoding F Goldilocks.p) (mode : Mode)
   let n := size P c h
   let w := mode.width n
   let k := EarlyGeometry.depth w
-  ∃ late acc, ∃ (is : List (EarlyRows.Column Column)) (js : List (EarlyRows.Rule Column)),
+  ∃ late acc M, ∃ (is : List (EarlyRows.Column Column)) (js : List (EarlyRows.Rule Column)),
     EarlyRun.weightsCount mode.localOnly is js = m ∧
     EarlyRun.Run N (2^k) (k+1) (EarlyGeometry.pairs e w) (EarlyGeometry.g e w)
       (mode.residual e n (statement P c h sel s u a)) (columns first late acc)
-      mode.localOnly is js tapes out
+      mode.localOnly (mode.start M) is js tapes out
 
 theorem heavy_of_game (positive : 0 < N) (room : mode.width (size P c h) < 2^30)
     (game : Game e mode P c h first sel s u a N m tapes out)
@@ -38,7 +46,7 @@ theorem heavy_of_game (positive : 0 < N) (room : mode.width (size P c h) < 2^30)
   let w := mode.width (size P c h)
   have fit := (EarlyGeometry.fits w).mpr room
   have arity := EarlyGeometry.arity e w
-  obtain ⟨late,acc,is,js,rfl,play⟩ := game
+  obtain ⟨late,acc,M,is,js,rfl,play⟩ := game
   exact ⟨late,acc,EarlyRun.heavy positive arity (by rwa [Nat.pow_succ'])
     (EarlyGeometry.odd e) (EarlyGeometry.domain e w fit) play many⟩
 
@@ -82,8 +90,43 @@ theorem accepted_ideal_one (positive : 0 < N) (ok : Valid P) (header : Encoding.
     GoldSound.Source e P h header (prior e mode P h first) :=
   accepted_one ok header limit room zero (trials_of_ideal positive room game)
 
+theorem Mode.bound (mode : Mode) (e : Air.Encoding F Goldilocks.p)
+    (n : Nat) (st : EarlyRows.Statement Column) :
+    EarlyAgreement.BoundFor (2^EarlyGeometry.depth (mode.width n))
+      (mode.residual e n st) mode.localOnly := by
+  cases mode with
+  | plain => exact EarlyRows.bound e st _ _
+  | masked _ => exact EarlyMasked.bound e st _ _
+
+-- Construct the actual trace before choosing any mixing weights.
+-- The strategy is causal for all fold draws. This is completeness
+-- of the arithmetic and folds, independent of authentication.
+theorem ready (e : Air.Encoding F Goldilocks.p) {header b}
+    {x : PublicMatrix.Witness (.retained P c) h}
+    (hit : GoldOpening.read P c h header b = some x) (pad : Nat → EarlyRows.Column Column → F)
+    (limit : size P c h ≤ 2^20) (room : mode.width (size P c h) < 2^30)
+    (valid : s.Valid) (count : s.reserve.length = h) (away : u^s.n ≠ 1) :
+    let n := size P c h
+    let w := mode.width n
+    let k := EarlyGeometry.depth w
+    let cast := (encoding sel.field).cast
+    let a := MaskedWire.respond s x.record cast (PublicMatrix.coins x s cast count) u
+    let R := mode.residual e n (statement P c h sel s u a)
+    ∃ t, (∀ j, t (EarlyRows.Column.bit j) = inputs e mode b (fun i l => pad i (.bit l)) j) ∧
+      ∀ (M : Batch.Col F), Polynomial.Degree (2*2^k-1) (mode.start M) →
+      ∀ is js (ws : List (Batch.Col F × F)), ws.map Prod.fst =
+        EarlyAgreement.columnsFor (2^k) (EarlyGeometry.g e w) R t mode.localOnly is js →
+        EarlyComplete.Ready (k+1) (EarlyGeometry.pairs e w) (Batch.sum (mode.start M) ws) := by
+  intro n w k cast a R
+  obtain ⟨t,ordered,degree,good⟩ := honest e hit pad limit room valid count away
+  refine ⟨t,ordered,?_⟩
+  intro M mask is js ws cols
+  exact EarlyComplete.gold e w ((EarlyGeometry.fits w).mpr room)
+    (mode.bound e n _) degree good (fun _ _ _ => rfl) cols mask
+
 #print axioms heavy_of_game
 #print axioms trials_of_ideal
 #print axioms accepted_ideal
 #print axioms accepted_ideal_one
+#print axioms ready
 end No.GoldSample

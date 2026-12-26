@@ -6237,7 +6237,10 @@ The proof passes through the following steps.
 [EarlyAgreement](EarlyAgreement.lean) considers a separate sampled
 table with arbitrary columns and equations. Each query uses the same
 authenticated columns at both signs and their rotations. The verifier
-computes the quotients from those readings. One batch tests each column
+computes the quotients from those readings. The initial mask column is
+fixed before the weights. Soundness allows arbitrary mask values and
+uses the same exceptional positions for the mask and all tests.
+One batch tests each column
 and its multiple by Xⁿ, fixing a unique polynomial of degree below n.
 Equations using a rotated row have degree at most 2n−1 and test both
 quotient terms. A local equation may have degree up to 3n−1 and use
@@ -6376,8 +6379,8 @@ and choice. Rust prover equivalence remains separate.
 to the early table. Assume valid degree-below-n columns on the trace
 subgroup and their evaluations on the fourfold coset. For every choice
 of batching coefficients, dividing each numerator by Xⁿ−1 gives the
-required quotient degree on that coset. The resulting mixture has
-degree at most 2n−1. It admits an ordered folding strategy and a
+required quotient degree on that coset. An initial mask polynomial
+of degree below 2n keeps the resulting mixture at degree at most 2n−1. It admits an ordered folding strategy and a
 transcript passing both signs of every query for every fold challenge
 sequence of the prescribed length. `gold` uses the Goldilocks coset and
 its row rotation from [EarlyGeometry](EarlyGeometry.lean). This proves
@@ -7557,6 +7560,22 @@ evidence, and gives no guarantee for requests derived from such data.
 The proof requires uniform masks in the field of those evaluations.
 It supplies no sampler or extension-field implementation.
 
+[EarlyMixedView.lean](EarlyMixedView.lean) adds an independent uniform
+mask `M` of degree below `2n` to the weighted composition. The rows
+can stay in Goldilocks. An inclusion lifts their tests to the field
+of the weights and mask. The full mixed vector `V` on the embedded
+coset determines its polynomial uniquely. For fixed weights the
+simulator samples `V` directly. At each query it subtracts the local
+composition computed from the simulated rows to recover just `M(x)`
+and `M(−x)`. Queries may depend on `V` and earlier row replies.
+
+`Plan.honest512` proves equality of joint multiplicities with the
+same row budget. This includes deterministic functions of the mixed
+polynomial and fixed public coins. It does not simulate commitments,
+authentication proofs or any further disclosure of `M`. The argument
+assumes independent draws over the two specified spaces. It gives no
+privacy guarantee for weights chosen from a mask-dependent transcript.
+
 [GoldOpening.lean](GoldOpening.lean) takes the retained bytes followed
 by the X, Y and Z reserve columns, in order. Each of the `3h` reserve
 entries occupies 64 little-endian bytes. The proof discards exactly the
@@ -7594,6 +7613,42 @@ weights, the required acceptance rate is strictly greater than
 mass must be at most `1/N`. Using an extension field permits larger
 `N` when justified by the sampling law. The late frequency, commitment
 binding and transcript assumptions remain separate.
+`GoldSample.ready` gives the honest folding strategy for the actual
+three requests. The plain game starts from zero. The masked game fixes
+one initial column before drawing the weights. The weight count is
+unchanged, and the degree condition applies only to honest completeness.
+
+[GoldTrial.sound](GoldTrial.lean) bounds false acceptance in one
+[linked trial](LinkedTrial.lean). The eight early columns stay fixed
+through at most A candidate draws. The first passing candidate ends
+selection. Exhaustion rejects. The late table and mask precede the
+outside point. The claims and replies precede both batches. Each
+completed late FRI history may choose different early helpers and
+masks. All these branches reuse the same committed early columns.
+
+Let n and k be the late and early row counts, C the retained projection
+cap, m the early weight count, and N the early challenge denominator.
+Write `L(x) = 2*⌊2x/6⌋`. The false acceptance fraction is at most
+
+```
+A*C/2^124 + (n−1)/(2^253−1−5*n)
++ max((16*(L(n)+1)+2*n)/2^253, (m*(L(k)+1)+2*k)/N) + 2^-134.
+```
+
+Both proof checks bound the same final acceptance event. When a
+point lacks joint evidence, the proof charges either the late check on
+that branch or the early check on its disjoint refinements. The
+maximum needs no independence between the two checks. The theorem
+assumes authenticated prior oracles and the stated conditional
+sampling laws. It excludes binding failures, retries of the entire
+trial and any replacement of ideal draws by transcript hashes.
+
+[GoldRate.cubic](GoldRate.lean) specializes to zero projection cap
+and N equal to the cube of the Goldilocks characteristic. The 35
+columns and 59 rules cost 177 weights in masked mode and 188 in
+plain mode. For n ≤ 2¹⁵ and k ≤ 2³⁰ the bound is 2⁻¹³⁴ + 2⁻¹⁵⁵.
+For k ≤ 2¹⁸ the second term falls to 2⁻¹⁶⁷. These rates require
+the conditional challenge law, including for extension-field draws.
 
 [WordOpening.lean](WordOpening.lean) uses the same degree-four
 checker with one field coordinate per coin. For `P` payload bytes and
