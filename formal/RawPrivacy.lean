@@ -20,7 +20,7 @@ abbrev Result (A : Type) := Option Bytes × List Entry × A
 
 variable {A B : Type} (p : Prefix) (P : Record.Plan)
 
-private def identify (l g : Nat) (q : Request) : Option Key :=
+def identify (l g : Nat) (q : Request) : Option Key :=
   match q.engine with
   | .shake => none
   | .blake => if q.width = 0 then none else

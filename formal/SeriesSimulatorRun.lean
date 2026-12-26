@@ -21,6 +21,16 @@ def translate (h : Suite) (vs : List Tagged) :
     Program A → (n : Nat) → Schedule.Reads A n :=
   translateWith h (fun q => answer h vs.length 0 q vs)
 
+private def cached (h : Suite) (vs : List Tagged) :=
+  SimulationBatch.prepared (A:=A) Prod.fst Prod.snd h vs
+
+@[csimp] theorem translate_prepared : @translate = @cached := by
+  funext A h vs
+  rw [cached,SimulationBatch.prepared_eq]
+  rfl
+
+#print axioms translate_prepared
+
 def run (h : Suite) (n : Nat) (pre : Program B) (k : Strategy B A)
     (vs : List Tagged) (draw : Nat → Word) : Output B A :=
   SimulationBackground.run (translate h vs (join pre k (vs.map Prod.snd)) n) draw

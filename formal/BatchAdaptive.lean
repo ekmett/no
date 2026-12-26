@@ -42,6 +42,51 @@ def compile : Observer A → List (Option Bytes) → Program (Transcript A)
   | .attempt next, f::fs =>
       (compile (next f) fs) >>= fun out => .done (record (.release f) out)
 
+-- Keep the prefix in reverse order. Wrapping the remaining program
+-- in a new bind per event revisits every earlier bind at each request.
+private def gather : Observer A → List (Option Bytes) → List Event → Program (Transcript A)
+  | .stop a, _, rev => .done (rev.reverse,some a)
+  | .ask q next, fs, rev => .ask q fun b => gather (next b) fs (.read ⟨q,b⟩::rev)
+  | .attempt _, [], rev => .done (rev.reverse,none)
+  | .attempt next, f::fs, rev => gather (next f) fs (.release f :: rev)
+
+private def prepend (rev : List Event) (p : Program (Transcript A)) :=
+  p.bind fun out => .done (rev.reverse ++ out.1,out.2)
+
+private theorem prepend_record (p : Program (Transcript A)) (rev : List Event) (e : Event) :
+    prepend rev (p.bind fun out => .done (record e out)) = prepend (e::rev) p := by
+  induction p with
+  | done x => simp [prepend,Program.bind,record]
+  | ask q k ih => exact congrArg (Program.ask q) (funext ih)
+
+private theorem gather_eq (o : Observer A) (fs : List (Option Bytes)) (rev : List Event) :
+    gather o fs rev = prepend rev (compile o fs) := by
+  induction o generalizing rev fs with
+  | stop => simp [prepend,Program.bind,gather,compile]
+  | ask q k ih =>
+    rw [gather,compile]
+    apply congrArg (Program.ask q)
+    funext b
+    exact (ih b _ _).trans (prepend_record ..).symm
+  | attempt k ih =>
+    cases fs with
+    | nil => simp [prepend,Program.bind,gather,compile]
+    | cons f fs =>
+      rw [gather,compile]
+      exact (ih f _ _).trans (prepend_record ..).symm
+
+private def chronological (o : Observer A) (fs : List (Option Bytes)) := gather o fs []
+
+@[csimp] theorem compile_eq : @compile = @chronological := by
+  funext A o fs
+  rw [chronological,gather_eq]
+  generalize compile o fs = p
+  induction p with
+  | done => rfl
+  | ask q k ih => exact congrArg (Program.ask q) (funext ih)
+
+#print axioms compile_eq
+
 def post (k : Strategy B A) : After B (Transcript A) := fun first => compile (k first)
 
 noncomputable section

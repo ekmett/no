@@ -106,6 +106,60 @@ def translate (P : Record.Plan) (h : Suite) (vs : List Slot) :
     Program A → (n : Nat) → Schedule.Reads A n :=
   translateWith h (fun q => answer P h vs.length 0 q vs)
 
+-- Prepare each plan's query recognizer before entering the request
+-- loop. A local miss belongs to the first matching slot, even if a
+-- later slot recognizes the same nonce.
+private abbrev Prepared := Slot × (Request → Option Key)
+
+private def prepare (h : Suite) (p : Record.Plan) (v : Slot) : Prepared :=
+  (v,RawPrivacy.identify (scope h v) (height p) (gold p))
+
+private def lookup (h : Suite) (r : Nat) (q : Request) : Nat → List Prepared →
+    Sum Bytes (Key × (Word → Bytes))
+  | _,[] => .inl (q.answer h)
+  | i,v::vs =>
+    match v.2 q with
+    | none => lookup h r q (i+1) vs
+    | some k =>
+      let reply := RawPrivacy.answer (scope h v.1) q
+      match v.1.localWord k with
+      | some w => .inl (reply w)
+      | none => .inr (stamp r i k,reply)
+
+private theorem lookup_eq {I : Type} (plan : I → Record.Plan) (slot : I → Slot)
+    (h : Suite) (r : Nat) (q : Request) (i : Nat) (vs : List I) :
+    lookup h r q i (vs.map fun v => prepare h (plan v) (slot v)) =
+      answerWith plan slot h r i q vs := by
+  induction vs generalizing i with
+  | nil => rfl
+  | cons v vs ih =>
+    rw [List.map_cons,lookup,ih]
+    conv => rhs; rw [answerWith]
+    rfl
+
+def prepared {I : Type} (plan : I → Record.Plan) (slot : I → Slot)
+    (h : Suite) (vs : List I) : Program A → (n : Nat) → Schedule.Reads A n :=
+  let table := vs.map fun v => prepare h (plan v) (slot v)
+  let r := vs.length
+  translateWith h (fun q => lookup h r q 0 table)
+
+theorem prepared_eq {I : Type} (plan : I → Record.Plan) (slot : I → Slot)
+    (h : Suite) (vs : List I) :
+    prepared (A:=A) plan slot h vs =
+      translateWith h (fun q => answerWith plan slot h vs.length 0 q vs) := by
+  simp only [prepared,lookup_eq]
+
+private def cached (P : Record.Plan) (h : Suite) (vs : List Slot) :=
+  prepared (A:=A) (fun _ : Slot => P) id h vs
+
+@[csimp] theorem translate_prepared : @translate = @cached := by
+  funext A P h vs
+  rw [cached,prepared_eq]
+  rfl
+
+#print axioms prepared_eq
+#print axioms translate_prepared
+
 def run (P : Record.Plan) (h : Suite) (n : Nat) (pre : Program B) (k : Strategy B A)
     (vs : List Slot) (draw : Nat → Word) : Output B A :=
   SimulationBackground.run (translate P h vs (join pre k vs) n) draw
