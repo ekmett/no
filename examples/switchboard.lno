@@ -1,0 +1,67 @@
+Four channels, eight radios
+===========================
+
+Pair each transmitter with one receiver to bring all four channels
+online. Each radio can join just one pair.
+
+> tx0 : type
+> tx1 : type
+> tx2 : type
+> tx3 : type
+> rx0 : type
+> rx1 : type
+> rx2 : type
+> rx3 : type
+> ch0 : type
+> ch1 : type
+> ch2 : type
+> ch3 : type
+
+The two digits of `tune23` identify transmitter 2 and receiver 3.
+Their bitwise XOR is 1, so this pair opens channel 1. Here are all
+sixteen pairings, grouped by transmitter.
+
+> tune00 : tx0 -o rx0 -o ch0
+> tune01 : tx0 -o rx1 -o ch1
+> tune02 : tx0 -o rx2 -o ch2
+> tune03 : tx0 -o rx3 -o ch3
+
+> tune10 : tx1 -o rx0 -o ch1
+> tune11 : tx1 -o rx1 -o ch0
+> tune12 : tx1 -o rx2 -o ch3
+> tune13 : tx1 -o rx3 -o ch2
+
+> tune20 : tx2 -o rx0 -o ch2
+> tune21 : tx2 -o rx1 -o ch3
+> tune22 : tx2 -o rx2 -o ch0
+> tune23 : tx2 -o rx3 -o ch1
+
+> tune30 : tx3 -o rx0 -o ch3
+> tune31 : tx3 -o rx1 -o ch2
+> tune32 : tx3 -o rx2 -o ch1
+> tune33 : tx3 -o rx3 -o ch0
+
+Wire the panel from left to right. Each new patch extends the
+assembly by one channel. The eight linear inputs to
+`switchboard` ensure that every radio is used exactly once.
+
+> wired1 : type
+> wired2 : type
+> wired3 : type
+> online : type
+
+> patch0 : ch0 -o wired1
+> patch1 : wired1 -o ch1 -o wired2
+> patch2 : wired2 -o ch2 -o wired3
+> patch3 : wired3 -o ch3 -o online
+>
+> %synth switchboard : tx0 -o tx1 -o tx2 -o tx3 -o rx0 -o rx1 -o rx2 -o rx3 -o online
+
+Run `no-lean --spine-proof examples/switchboard.lno`. Read the four
+`tune` calls from left to right to find the pair on each channel.
+
+Try changing the channel rule to addition modulo four. Change the
+result of `tune11` and `tune33` to `ch2`, and of `tune13` and `tune31`
+to `ch0`. Every channel still has four options, yet no pairing works.
+The radio numbers sum to 12 and the channels sum to 6. Those totals
+would have to agree modulo four.

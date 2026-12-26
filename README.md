@@ -246,6 +246,12 @@ with four amounts. Use each exactly once. Run
 to see one pairing. The example also shows how to prove from the
 source alone that a pairing exists relative to the declared operations.
 
+In the [switchboard puzzle](examples/switchboard.lno), pair four
+transmitters with four receivers to open four different channels.
+Run `formal/.lake/build/bin/no-lean --spine-proof examples/switchboard.lno`
+to see the wiring. Changing just four pairings makes the puzzle
+impossible even though each channel still has four options.
+
 Even identical answers can have
 [different witnesses](PROOFS.md#two-witnesses-for-one-displayed-answer).
 Both 2 and −2 give 4. For a [signed square](examples/signed-square.no)
