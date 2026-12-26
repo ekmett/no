@@ -1,4 +1,5 @@
-"""Check fresh Goldilocks proofs in Lean with only the three public files."""
+"""Cross-check Rust and Lean Goldilocks writers using only public files at verification."""
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -24,6 +25,45 @@ def prove(folder, mode, query, values):
     return source, plan, proof
 
 
+def prove_in_lean(folder, proof):
+    def issue(mode, *, reject=False):
+        run = subprocess.run([lean, "--prove-gold", mode, "plan", "values", "proof"],
+                             cwd=folder, env={"PATH": ""}, stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, timeout=120, umask=0)
+        if reject:
+            assert run.returncode > 0 and not run.stdout, run
+        else:
+            assert run.returncode == 0 and not run.stderr, run
+
+    # A valid second witness must never replace the first proof.
+    record = folder / "values"
+    witness = "$values 15 20 625 225 400 625\n"
+    record.write_text(witness)
+    original = proof.read_bytes()
+    issue("plain", reject=True)
+    assert proof.read_bytes() == original
+    proof.unlink()
+    if os.name == "posix":
+        proof.symlink_to("absent")
+        issue("plain", reject=True)
+        assert proof.is_symlink() and not proof.exists()
+        proof.unlink()
+    # Refusals must leave the destination free for a valid proof.
+    issue("padded", reject=True)
+    assert not proof.exists()
+    record.write_text("$values 15 20 625 225 400 624\n")
+    issue("plain", reject=True)
+    assert not proof.exists()
+    record.write_text(witness)
+    issue("plain")
+    if os.name == "posix":
+        assert proof.stat().st_mode & 0o077 == 0
+    # Remove the witness before checking the new proof in either reader.
+    record.unlink()
+    subprocess.run([gold, "verify", "plain", "plan", "proof"], cwd=folder, check=True,
+                   stdin=subprocess.DEVNULL, timeout=120)
+
+
 def verify(folder, mode, *, reject=False):
     assert sorted(p.name for p in folder.iterdir()) == ["plan", "proof", "source"]
     run = subprocess.run([lean, "--verify-gold-relation", mode, "source", "plan", "proof"],
@@ -46,8 +86,7 @@ for mode in ("plain", "padded"):
         verify(folder, "padded" if mode == "plain" else "plain", reject=True)
         if mode == "plain":
             # The verifier reports the same claim for either pair of legs.
-            proof.unlink()
-            prove(folder, mode, local, "$values 15 20 625 225 400 625\n")
+            prove_in_lean(folder, proof)
             assert verify(folder, mode) == status
             # Same plan after expanding where and let. Literal and helper changes
             # must be rejected even with a valid proof of the supplied plan.

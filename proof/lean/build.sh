@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the optional native driver and check the two foreign functions.
+# Build the optional native driver and check the two hash functions.
 set -euo pipefail
 cd "$(dirname "$0")"/../..
 target=${CARGO_TARGET_DIR:-proof/target}

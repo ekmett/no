@@ -128,7 +128,29 @@ fn authenticated_batches() -> Result<(), String> {
     masked[start] ^= 1;
     *masked.last_mut().unwrap() ^= 1;
     reject(packet(TRIANGLE, padded, &masked));
-    plain_batches()
+    plain_batches()?;
+    // Reproduce every byte from one shared tape, including CRT framing.
+    same_receipt(TRIANGLE, VALUES)?;
+    same_receipt("NO-NAT-1 256\nv\nv\nv\nmul 0 1 2\n", "$values 2 3 6")
+}
+
+fn same_receipt(text: &str, values: &str) -> Result<(), String> {
+    let source = Plan::parse(text)?;
+    let count = source.compile_ring()?.retained()?.divisor_cap()? + 1;
+    let tape: Vec<_> = (0..32 * count).map(|i| i as u8).collect();
+    let mut input = tape.as_slice();
+    let proof = gold::prove_with_reader(&source, gold::Mode::Plain, values, &mut input)?;
+    assert!(input.is_empty());
+    let mut line = b"issue".to_vec();
+    for bytes in [text.as_bytes(), values.as_bytes(), &tape, &proof] {
+        line.push(b' ');
+        hex(&mut line, bytes);
+    }
+    line.push(b'\n');
+    let out = check(&line).unwrap();
+    assert!(out.status.success(), "different Lean and Rust proof bytes");
+    assert_eq!(out.stdout, b"verified 1 batches\n");
+    Ok(())
 }
 
 // These are packet checks under the compiled Lean verifier. Individual

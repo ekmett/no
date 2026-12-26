@@ -16,7 +16,23 @@ native proofs for both layouts and both opening encodings.
 
 ## Experimental Goldilocks proofs
 
-Supply the exact public `NO-NAT-1` plan used by
+**Proofs can disclose witness data.** To produce a plain proof in Lean,
+use a public `NO-NAT-1` plan (at most 256 KiB), a full `$values` record
+(at most 1 MiB) and a new output path.
+
+```sh
+"$k" --prove-gold plain "$plan" "$values" "$proof"
+```
+
+The producer reads one fresh 32-byte nonce per packet from `/dev/urandom`.
+It accepts no seed or nonce argument. It creates the file exclusively with
+Unix mode `0600` after proof generation succeeds. Under the XOF law,
+[GoldPlainReceipt.raw_verified](../../formal/GoldPlainReceipt.lean) proves
+that the assignment checks and the Lean reader accepts the returned bytes.
+The [test harness](GoldMerkleCases.lean) compares exact Lean and Rust output
+bytes on identical inputs with a test-only nonce tape.
+
+To verify a proof, supply the exact public plan used by the Lean producer or
 [`no-gold prove`](../../PROOFS.md#experimental-assignment-proofs-with-no-gold).
 Choose the command for the mode you expect. The verifier needs only
 the mode, plan and proof file.
@@ -180,7 +196,8 @@ The [C shim](hash.c) borrows a Lean byte array and allocates a fresh output.
 The [Rust archive](hash.rs) fills it using only unkeyed BLAKE3 XOF and
 SHAKE256 from the existing [locked dependencies](../Cargo.lock). The input
 is a byte string and the count is in bytes. No statement, transcript,
-challenge selection or acceptance logic is delegated to Rust.
+challenge selection or acceptance logic is delegated to Rust. The shim also
+creates the new proof file and writes the bytes returned by Lean.
 
 The checker trusts the compiler, runtime and these hash implementations.
 The build runs vectors covering empty and multi-block input, partial output
