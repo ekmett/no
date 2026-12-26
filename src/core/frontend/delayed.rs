@@ -51,13 +51,8 @@ fn prefix(k: &mut Kernel, term: Id, exact: bool, depth: usize) -> Result<Prefix,
     if depth >= MAX_CHECK_DEPTH {
         return Ok(Prefix::Exact(term));
     }
-    let mut head = term;
     let mut args = Vec::new();
-    while let Node::App(f, x) = k.node(head) {
-        k.tick()?;
-        head = f;
-        args.push(x);
-    }
+    let head = k.read_spine(term, &mut args)?;
     if args.is_empty() || !matches!(k.node(head), Node::Const) {
         return Ok(if exact {
             Prefix::Exact(term)
@@ -67,7 +62,7 @@ fn prefix(k: &mut Kernel, term: Id, exact: bool, depth: usize) -> Result<Prefix,
     }
     let mut ty = k.constant_type(head);
     let mut fields = Vec::new();
-    for x in args.into_iter().rev() {
+    for x in args {
         let Node::Pi(_, domain, body, _) = k.node(ty) else {
             return Ok(Prefix::Exact(term));
         };

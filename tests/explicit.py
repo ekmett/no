@@ -1064,6 +1064,42 @@ pick : (0 i : nat) -> shade i -> color -> color = i x => shade_case {color -> co
     source.write_text(blocked + "%query test (color_ind m X handlers red)")
     assert run(no, source).strip() == "unresolved"
 
+    # The result argument follows the checked instantiated type, even
+    # when another field needs a delayed implicit alignment.
+    types = higher + """fn : type = color -> color
+alias : type = fn
+pack : {0 i : nat} -> nat -> color
+agree : (0 t : type) -> t -> color -> type
+hit : agree color (pack {1} 3) red
+"""
+    for prefix, goal, name in [("test", "test", "yes"),
+                               ("agree T (pack 3)", "agree color (pack {1} 3)", "hit")]:
+        expr = "color_case {alias} X handlers red"
+        source.write_text(types + f"%query {prefix} ({expr})")
+        found = f"{goal} ({expr.replace('X', 'blue')})"
+        graph = compile_proof(source, f"%check {name} : {found}")
+        assert run(no, source).strip() == run(no, "--no-jit", source).strip() == found
+        assert run(no, "--bits", "0", source).strip().endswith(" no_answer")
+        assert run(no, "--bits", "1", "--proof-graph", source) == graph
+        assert run(no, "--draw", source) == run(no, "--draw", "--cold", source)
+        source.write_text(types + f"%query {prefix} ({expr.replace('{alias}', '{fn}')})")
+        verify(source, graph, reject=True)
+
+    # This is an application rule, independent of generated cases.
+    poly = types + """keep : {0 a : type} -> a -> a = a x => x
+id : fn = x => x
+pairFn : type = color -> color -> color
+left : pairFn = x y => x
+"""
+    for call in ["keep {fn} id red", "keep {alias} id red", "keep {pairFn} left red blue"]:
+        source.write_text(poly + f"%query test ({call})")
+        assert run(no, source).strip() == f"test ({call})"
+        assert compile_proof(source, f"%check yes : test ({call})") == run(no, "--proof-graph", source)
+    for bad in ["keep {color} red blue", "keep {fn} id {red}", "keep {fn} id red blue"]:
+        source.write_text(poly + f"%query test ({bad})")
+        run(no, source, reject=True)
+        verify(source, "%check yes : test red", reject=True)
+
     # Substitute into the whole predicate tuple while retaining the
     # caller's spelling and the constructor's declaration identity.
     colors = """%data color : type where

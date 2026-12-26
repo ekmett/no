@@ -241,6 +241,10 @@ impl Projection<'_, '_> {
             let marker = self.k.symbol("_".into());
             ty = self.k.subst(body, marker)?;
         }
+        self.compatible_result(ty, expected)
+    }
+
+    fn compatible_result(&mut self, ty: Id, expected: Id) -> Result<bool, String> {
         let ty = self.k.whnf(ty)?;
         if ty == NAT && expected == crate::lf::INT {
             return Ok(true);
@@ -366,11 +370,14 @@ impl Projection<'_, '_> {
         if marked.is_none() && !short {
             return Ok(None);
         }
-        if let Some(xs) = marked.filter(|_| args.len() == fields.len()) {
-            if fields
-                .iter()
-                .enumerate()
-                .any(|(i, &implicit)| implicit != xs.contains(&i))
+        // A supplied type may expose more arrows after the declared
+        // telescope. Keep the complete prefix in its original positions.
+        if let Some(xs) = marked.filter(|_| args.len() >= fields.len()) {
+            if xs.iter().any(|&i| i >= fields.len())
+                || fields
+                    .iter()
+                    .enumerate()
+                    .any(|(i, &implicit)| implicit != xs.contains(&i))
             {
                 return Err(format!("incorrect braced argument for {name}"));
             }
@@ -697,9 +704,15 @@ impl Projection<'_, '_> {
     }
 
     fn visit(&mut self, root: Id) -> Result<(), String> {
+        // The static signature cannot describe a returned function.
+        // Its explicit suffix must follow the checked, substituted type.
+        struct Suffix {
+            start: usize,
+            expected: Option<Id>,
+        }
         enum Work {
             Enter(Id, Option<Id>, usize, Id, usize),
-            Spine(Id, usize, Option<Id>, Option<Id>),
+            Spine(Id, usize, Option<Id>, Option<Id>, Option<Suffix>),
         }
         use Work::*;
         let mut pending = vec![Enter(root, Some(TYPE), 0, root, 0)];
@@ -709,7 +722,7 @@ impl Projection<'_, '_> {
             if self.result.conflict {
                 return Ok(());
             }
-            let (slot, i, ty, goal) = match task {
+            let (slot, i, ty, goal, suffix) = match task {
                 Enter(slot, expected, lists, parent, pos) => {
                     // A named scalar can constrain a selected type just
                     // like a signed literal or a computed expression.
@@ -804,7 +817,21 @@ impl Projection<'_, '_> {
                     }
                     let head = self.k.lookup(name).ok();
                     let count = self.result.fields.get(&slot).map_or(args.len(), Vec::len);
-                    if let Some(id) = head.filter(|_| self.conditional && slot != root) {
+                    let suffix = if (self.conditional && slot != root
+                        || self.frame.braced.contains_key(&slot))
+                        && head.is_some()
+                        && count > self.signatures.fields[name].implicit.len()
+                    {
+                        Some(Suffix {
+                            start: self.signatures.fields[name].implicit.len(),
+                            expected: self.domain(expected, lists)?,
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(id) =
+                        head.filter(|_| self.conditional && slot != root && suffix.is_none())
+                    {
                         if let Some(goal) = self.domain(expected, lists)? {
                             if !self.compatible(id, count, goal)? {
                                 self.result.conflict = true;
@@ -812,14 +839,11 @@ impl Projection<'_, '_> {
                             }
                         }
                     }
-                    if let Some(mut term) = self.actual.remove(&slot) {
+                    if let Some(term) = self.actual.remove(&slot) {
                         let mut spine = Vec::new();
-                        while let Node::App(f, x) = self.k.node(term) {
-                            spine.push(x);
-                            term = f;
-                        }
+                        let term = self.k.read_spine(term, &mut spine)?;
                         if Some(term) == head && spine.len() == count {
-                            for (i, x) in spine.into_iter().rev().enumerate() {
+                            for (i, x) in spine.into_iter().enumerate() {
                                 self.observed.insert((slot, i), x);
                             }
                         }
@@ -857,16 +881,25 @@ impl Projection<'_, '_> {
                     } else {
                         None
                     };
-                    (slot, 0, ty, goal)
+                    (slot, 0, ty, goal, suffix)
                 }
-                Spine(slot, i, ty, goal) => (slot, i, ty, goal),
+                Spine(slot, i, ty, goal, suffix) => (slot, i, ty, goal, suffix),
             };
-            let Term::Call(_, args) = &self.frame.nodes[slot] else {
+            let Term::Call(name, args) = &self.frame.nodes[slot] else {
                 unreachable!()
             };
             let fields = self.result.fields.get(&slot);
             let count = fields.map_or(args.len(), Vec::len);
             if i == count {
+                if let Some(expected) = suffix.and_then(|s| s.expected) {
+                    if !self.compatible_result(ty.ok_or("expected a function result")?, expected)? {
+                        if self.conditional {
+                            self.result.conflict = true;
+                            return Ok(());
+                        }
+                        return Err(format!("type mismatch in query application of {name}"));
+                    }
+                }
                 if let (Some(result), Some(expected)) = (ty, goal) {
                     if matches!(self.k.node(expected), Node::Pi(..)) {
                         self.callback(result, expected)?;
@@ -882,8 +915,21 @@ impl Projection<'_, '_> {
                 self.actual.insert(x, value);
             }
             let shape = ty.map(|t| self.shape(t)).transpose()?;
-            let Some(Node::Pi(grade, domain, body, binder)) = shape.map(|t| self.k.node(t)) else {
-                pending.push(Spine(slot, i + 1, None, None));
+            let binder = shape.map(|t| self.k.node(t));
+            if suffix.as_ref().is_some_and(|s| i >= s.start) {
+                self.k.tick()?;
+                if !matches!(binder, Some(Node::Pi(_,_,_,b)) if b != Binder::Implicit) {
+                    if self.conditional {
+                        self.result.conflict = true;
+                        return Ok(());
+                    }
+                    return Err(format!(
+                        "unexpected braced argument or wrong arity for {name}"
+                    ));
+                }
+            }
+            let Some(Node::Pi(grade, domain, body, binder)) = binder else {
+                pending.push(Spine(slot, i + 1, None, None, suffix));
                 if let Some(x) = supplied {
                     pending.push(Enter(x, None, 0, slot, 0));
                 }
@@ -908,7 +954,7 @@ impl Projection<'_, '_> {
                     }
                 }
             }
-            if i + 1 < count || goal.is_some() {
+            if i + 1 < count || goal.is_some() || suffix.is_some() {
                 let rest = if let Some(item) = inferred.filter(|_| supplied.is_none()) {
                     self.k.subst(body, item)?
                 } else if self.k.fixed_under(body, 0) {
@@ -945,7 +991,7 @@ impl Projection<'_, '_> {
                     }
                     self.k.subst(body, marker)?
                 };
-                pending.push(Spine(slot, i + 1, Some(rest), goal));
+                pending.push(Spine(slot, i + 1, Some(rest), goal, suffix));
             }
             if let Some(x) = supplied {
                 pending.push(Enter(x, Some(domain), 0, slot, i));

@@ -239,6 +239,19 @@ impl Kernel {
         (self.eliminators.get(&head) == Some(&params.len())).then_some((head, params))
     }
 
+    // Checked projection traverses the supplied arguments in application
+    // order. Charge each edge before extending the scratch buffer.
+    pub(crate) fn read_spine(&mut self, mut t: Id, args: &mut Vec<Id>) -> Result<Id, String> {
+        args.clear();
+        while let App(f, x) = self.node(t) {
+            self.tick()?;
+            args.push(x);
+            t = f;
+        }
+        args.reverse();
+        Ok(t)
+    }
+
     // The subject follows the motive and family indices, with at least
     // one argument (the handlers) to its right.
     pub(crate) fn subject_slot(&self, head: Id, arity: usize) -> Option<usize> {
@@ -254,17 +267,11 @@ impl Kernel {
         while let App(..) = self.node(term) {
             // The registered prefix fixes the subject slot. An eliminator
             // returning a function may be applied again after its handlers.
-            let mut head = term;
-            args.clear();
-            while let App(f, x) = self.node(head) {
-                self.tick()?;
-                args.push(x);
-                head = f;
-            }
+            let head = self.read_spine(term, &mut args)?;
             let Some(slot) = self.subject_slot(head, args.len()) else {
                 break;
             };
-            term = self.whnf(args[args.len() - slot - 1])?;
+            term = self.whnf(args[slot])?;
             if let Var(slot) = self.node(term) {
                 return Ok(Some((head, slot)));
             }
