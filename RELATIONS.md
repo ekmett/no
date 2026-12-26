@@ -5,11 +5,11 @@
 A `.no` file can mix LF declarations, definitions and commands.
 
 ```
-square : nat -> nat -> type.
-sq : pi (0 n : nat). square n (mul n n).
-twelve = sq 12.
-%check twelve : square 12 144.
-%query square _ 144.
+square : nat -> nat -> type
+sq : pi (0 n : nat). square n (mul n n)
+twelve = sq 12
+%check twelve : square 12 144
+%query square _ 144
 ```
 
 The query prints `square 12 144`. Ordinary search on a declared LF
@@ -19,7 +19,7 @@ the evidence and replay it against the original source in a fresh kernel. A succ
 declarations.
 
 ```
-%check (sq 12) : (square 12 144).
+%check (sq 12) : (square 12 144)
 ```
 
 The solver indexes first-order constructor types by their conclusion. A
@@ -37,7 +37,7 @@ An output of 44 has no integral preimage.
 The same file defines Euclidean division by ordinary LF comparisons.
 In `divide n d q r` the dividend and quotient are signed. The divisor and
 remainder are natural, with `d > 0`, `r < d` and `q·d + r = n`. For example,
-`%query divide (-7) 3 _ _.` returns `divide (-7) 3 (-3) 2`.
+`%query divide (-7) 3 _ _` returns `divide (-7) 3 (-3) 2`.
 
 For known `n` and `d > 1`, ordinary search sees that `n − r` must be a
 multiple of `d`. The [product check](src/affine.rs) finds the unique
@@ -51,11 +51,13 @@ comparisons and equation in either case.
 An erased parameter can still be required by the evidence. For example,
 
 ```
-token : type. tick : token. tock : token.
-p : nat -> type.
-yes : p 1.
-hidden : pi (0 x : token). p 2.
-%query all p _.
+token : type
+tick : token
+tock : token
+p : nat -> type
+yes : p 1
+hidden : pi (0 x : token). p 2
+%query all p _
 ```
 
 Search returns `p 1` once and `p 2` twice, with proofs `hidden tick`
@@ -100,7 +102,7 @@ a fresh `_`. For example, use the [tree zip signature](examples/tree-zip.no)
 with the following query.
 
 ```
-%query zip (branch (leaf red) (leaf blue)) (branch (leaf blue) (leaf red)) _.
+%query zip (branch (leaf red) (leaf blue)) (branch (leaf blue) (leaf red)) _
 ```
 
 The result contains `join {tip} {tip} (cell red blue) (cell blue red)`.
@@ -159,11 +161,17 @@ intact. A call that still needs a subject can remain unresolved.
 If a case still needs a subject, search can sometimes infer it.
 
 ```
-%data color : type where red : color. blue : color. %end.
-swap : color -> color = x => case x of red => blue | blue => red end.
-gate : color -> type.
-ok : gate red.
-%query all gate (swap X).
+%data color : type where
+  red : color
+  blue : color
+
+swap : color -> color = x => case x of
+  red => blue
+  blue => red
+
+gate : color -> type
+ok : gate red
+%query all gate (swap X)
 ```
 
 The answer is `gate (swap blue)`. The case must compute to match
@@ -193,13 +201,15 @@ the chosen subject. For example, these three positions occupy equal
 intervals.
 
 ```
-zero : nat = add 0 0.
+zero : nat = add 0 0
 %data pair : nat -> nat -> type where
-  xx : pair 0 zero. xy : pair 0 1. yy : pair 1 1.
-%end.
-methods : nat & (nat & nat) = <7,<7,7>>.
-ask : nat -> type. valid : ask 7.
-%query all ask (pair_case {nat} {I} {I} X methods).
+  xx : pair 0 zero
+  xy : pair 0 1
+  yy : pair 1 1
+methods : nat & (nat & nat) = <7,<7,7>>
+ask : nat -> type
+valid : ask 7
+%query all ask (pair_case {nat} {I} {I} X methods)
 ```
 
 The shared index admits `xx` at zero and `yy` at one. The middle
@@ -221,12 +231,12 @@ literal passes the expected element type to each item, including through
 type aliases and nested lists.
 
 ```
-%use lists.
-box : type.
-pack : {0 i : nat} -> nat -> box.
-p : pi (0 a : type). list a -> type.
-ok : p box [pack {1} 3].
-%query p box [pack 3].
+%use lists
+box : type
+pack : {0 i : nat} -> nat -> box
+p : pi (0 a : type). list a -> type
+ok : p box [pack {1} 3]
+%query p box [pack 3]
 ```
 
 The first argument fixes the element type to `box`, so `pack 3` matches
@@ -241,10 +251,10 @@ retain their original positional syntax.
 A named callback can also determine omitted type arguments. For example,
 
 ```
-%use relations.
-plus : nat -> nat -> nat -> type.
-plusI : pi (0 k x : nat). plus k x (add k x).
-%query map [1,2,3] (plus 10) _.
+%use relations
+plus : nat -> nat -> nat -> type
+plusI : pi (0 k x : nat). plus k x (add k x)
+%query map [1,2,3] (plus 10) _
 ```
 
 The remaining type of `plus 10` is `nat -> nat -> type`. Matching it
@@ -262,13 +272,14 @@ A checked predicate can fix, reorder or repeat arguments of a rigid
 relation. For example, both queries below find `1` and `2` in that order.
 
 ```
-color : type. red : color.
-gate : color -> nat -> type.
-take : nat -> type = n => gate red n.
-one : gate red 1.
-two : take 2.
-%query all take _.
-%query all gate red _.
+color : type
+red : color
+gate : color -> nat -> type
+take : nat -> type = n => gate red n
+one : gate red 1
+two : take 2
+%query all take _
+%query all gate red _
 ```
 
 Both spellings use one list of active constructors in source order.
@@ -299,8 +310,8 @@ an erased input or a missing per-clause alignment can leave search
 
 ### Scalar arguments
 
-Direct scalar indices can be bare names. For `one = 1.` and
-`a : p one 1.`, both `%query p 1 1.` and `%query p X X.` can use `a`.
+Direct scalar indices can be bare names. For `one = 1` and
+`a : p one 1`, both `%query p 1 1` and `%query p X X` can use `a`.
 Search compares closed values in the checked signature. It can display
 a visible name for a free coordinate and supply a numeral in the proof.
 An opaque constant supplies no numeral.
@@ -319,26 +330,26 @@ carry no proof claim.
 
 For a direct scalar family, first-order enumeration keeps the known
 indices of a clause even if it cannot run every premise. For example,
-given `ok : p 1.` and `other : (nat -o nat) -> p 2.`, the query
-`%query all p 1.` excludes the second clause by its index. For
-`%query all p _.` the same clause remains possible. Enumeration prints
+given `ok : p 1` and `other : (nat -o nat) -> p 2`, the query
+`%query all p 1` excludes the second clause by its index. For
+`%query all p _` the same clause remains possible. Enumeration prints
 `p 1` and `unresolved`, and `--draw-answers` cannot return a draw.
-The LF checker can still verify `%check other (x => x) : p 2.`.
+The LF checker can still verify `%check other (x => x) : p 2`.
 
 ### Checking computed arguments
 
 ```
-p : nat -> nat -> type.
-a : p 3 4.
-%query p (X+1) (X*X).
+p : nat -> nat -> type
+a : p 3 4
+%query p (X+1) (X*X)
 ```
 
 The ground LF judgment alone would lose the connection between the two
 arguments. For this query `--proof` supplies the following certificate.
 
 ```
-%check a : (p 3 4).
-%inputs 2.
+%check a : (p 3 4)
+%inputs 2
 ```
 
 `%inputs` belongs to the preceding query certificate. It gives one
@@ -360,10 +371,10 @@ be a natural or widen to an integer with `of_nat`. A comparison such as
 
 A fully applied visible definition with explicit, independent scalar
 parameters can contribute a number too. For example, with
-[Arithmetic](examples/Arithmetic.no) open, `%query square (double 8).`
+[Arithmetic](examples/Arithmetic.no) open, `%query square (double 8)`
 matches `sixteen : square 16`. The answer displays the application.
 Replay accepts either that application or its checked value and binds
-the graph to the original query. This also works with `double = mul 2.`
+the graph to the original query. This also works with `double = mul 2`.
 The checker uses the document budget to reduce a closed call.
 
 When a scalar definition on formal arguments reduces to arithmetic,
@@ -445,7 +456,7 @@ the checked graph.
 
 ## Global constraints on lists
 
-[`%use constraints.`](src/core/constraints.no) opens the checked list
+[`%use constraints`](src/core/constraints.no) opens the checked list
 library and adds ordinary LF judgments on lists of natural numbers.
 A variable can occur in different constraints and in arithmetic guards.
 For example, [three tasks](examples/assignment.no) need different machines.
@@ -453,12 +464,12 @@ The second task cannot use machine 2, and the first needs a lower machine
 number than the third.
 
 ```no
-%use constraints.
-assignment : list nat -> type.
+%use constraints
+assignment : list nat -> type
 schedule : inDomain 1 4 [X,Y,Z] -o allDifferent [X,Y,Z] -o
-  ne Y 2 -o lt X Z -o assignment [X,Y,Z].
+  ne Y 2 -o lt X Z -o assignment [X,Y,Z]
 
-%query all assignment [_,_,_].
+%query all assignment [_,_,_]
 ```
 
 There are nine assignments. Run `no --proof examples/assignment.no`
@@ -482,7 +493,7 @@ Neither judgment restricts the range of dates. Use `inDomain` to do so.
 `permutation` combines `cardinality`, `inDomain` and `allDifferent`.
 The cardinality proof counts up from zero and
 checks the upper bound before recurring. A known size can thus fill an
-open tail. For example, `%query all permutation 3 [2|Xs].` gives
+open tail. For example, `%query all permutation 3 [2|Xs]` gives
 `[2,1,3]` and `[2,3,1]`. With both the size and tail open the search
 can be unbounded.
 
@@ -495,7 +506,7 @@ Open the library explicitly in each file that needs its names.
 
 When finite choices run out, ordinary typed search can try fresh dates
 for the remaining variables in closed, specialized `allDifferent` and
-`atMost` lists. For example, `%query atMost 2 [X,X,7,7].` can use
+`atMost` lists. For example, `%query atMost 2 [X,X,7,7]` can use
 one date other than 7 for both occurrences of `X`. The trial accepts
 natural guards, literal lower bounds and exclusions on those variables.
 It needs a known capacity and every other argument must already close.
@@ -553,12 +564,12 @@ In the following edge colouring, each variable names an edge and each
 permutation lists the edges meeting at one vertex.
 
 ```no
-%use constraints.
-colours : list nat -> type.
+%use constraints
+colours : list nat -> type
 paint : permutation 3 [A,B,C] -o permutation 3 [A,D,E] -o
         permutation 3 [B,D,F] -o permutation 3 [C,E,F] -o
-        colours [A,B,C,D,E,F].
-%query colours _.
+        colours [A,B,C,D,E,F]
+%query colours _
 ```
 
 Ordinary first-answer search can try [exact cover](src/solver/cover.rs)
@@ -617,7 +628,7 @@ Each example solves the same 17-clue puzzle.
 | [Vectors](examples/vector-sudoku.no) | One board of type `vec 9 (vec 9 nat)` | `no --proof examples/vector-sudoku.no` |
 
 All three can emit replayable LF certificates. The list example uses
-`%use lists.` and ordinary LF declarations for the layout, permutation
+`%use lists` and ordinary LF declarations for the layout, permutation
 and traversal judgments. Its final constructor reads
 
 ```
@@ -627,7 +638,7 @@ board : pi {Rows Cols Blocks}.
   each Rows (permutation 9) ->
   each Cols (permutation 9) ->
   each Blocks (permutation 9) ->
-  sudoku Rows.
+  sudoku Rows
 ```
 
 The three named parameters infer as `grid`. They are implicit and erased.
@@ -653,7 +664,7 @@ the given clues match. Clues constrain the query separately from `board`.
 
 The [layout example](examples/layout.no) imports the checked
 [GridLayout relations](examples/GridLayout.no). It opens the module and
-activates `%use relations.` for its callbacks. Answers display qualified
+activates `%use relations` for its callbacks. Answers display qualified
 names such as `GridLayout::columns`. The polymorphic `transpose` relation
 peels one cell from every row until all rows are empty. A ragged matrix
 cannot reach that base case. Empty input and a list of empty rows both
@@ -685,7 +696,7 @@ These are ordinary LF premises. Adding a proof of `allDifferent`
 can change which boards the signature accepts.
 
 To enumerate all 288 boards, replace the example’s final query with
-`%query all sudoku _ 2.` Each answer gets its own check. For a
+`%query all sudoku _ 2`. Each answer gets its own check. For a
 larger puzzle, supply the clues in `Rows` and leave gaps as `_`.
 The [grid measurements](benchmarks/README.md#checked-grids) cover
 the cost of enumeration and the limits on larger proofs.
@@ -700,8 +711,8 @@ works for a smaller row.
 ```
 triple : nat -> nat -> nat -> type = a b c =>
   lt 0 a & lt a 4 & lt 0 b & lt b 4 & lt 0 c & lt c 4 &
-  ne a b & ne a c & ne b c.
-%query triple 1 _ 3.
+  ne a b & ne a c & ne b c
+%query triple 1 _ 3
 ```
 
 The solver returns `triple 1 2 3`. The LF checker unfolds the definition
@@ -724,12 +735,12 @@ The ground decision procedure checks these claims against exact naturals.
 triple : nat -> nat -> nat -> type = a b c =>
   not (lt a 1) & not (lt 24 a) &
   not (lt b 1) & not (lt 24 b) &
-  lt a b & not (ne (add (mul a a) (mul b b)) (mul c c)).
+  lt a b & not (ne (add (mul a a) (mul b b)) (mul c c))
 
-%query triple _ _ 25.
+%query triple _ _ 25
 ```
 
-`--proof` emits `%check decide : (triple 7 24 25).`. Asking for all
+`--proof` emits `%check decide : (triple 7 24 25)`. Asking for all
 answers also gives `triple 15 20 25`. The same definition exports a
 [bounded arithmetic plan](PROOFS.md#supported-arithmetic). The LF claim
 uses unrestricted naturals and the exported claim bounds every wire.
@@ -740,10 +751,10 @@ Typed constructors can use the same arithmetic comparisons as premises.
 For example,
 
 ```
-square : nat -> type.
+square : nat -> type
 make : pi (0 x : nat) (0 y : nat).
-  (lt x 4 & not (ne (mul x x) y)) -> square y.
-%query all square _.
+  (lt x 4 & not (ne (mul x x) y)) -> square y
+%query all square _
 ```
 
 The answers are the squares of 0 through 3. Each proof supplies one
@@ -759,10 +770,10 @@ proposition supplies no evidence for its negation.
 An arithmetic definition can be used before its input is known.
 
 ```
-inc = add 1.
-small : nat -> type.
-intro : lt (inc X) 3 -o small X.
-%query all small _.
+inc = add 1
+small : nat -> type
+intro : lt (inc X) 3 -o small X
+%query all small _
 ```
 
 The answers are `small 0` and `small 1`, just as for `lt (add 1 X) 3`.
@@ -775,21 +786,21 @@ An opaque or unsupported computation can still leave a branch unresolved.
 
 Inside a decision, search can unfold a transparent predicate applied
 to its arguments, including a predicate with no arguments.
-For `small : nat -> type = x => lt x 2.`, the guard `small x & lt 0 1`
+For `small : nat -> type = x => lt x 2`, the guard `small x & lt 0 1`
 uses the bound on `x` and takes a single `decide` proof. A direct premise
 `small x -> p x` still calls `small` and can also use named proofs.
-Aliases such as `p : nat -> type = small.` use the same decision when
+Aliases such as `p : nat -> type = small` use the same decision when
 fully applied. Opaque predicates and unsupported higher-order arguments
 can leave a guard unresolved.
 
 Two active decisions can share named proofs. For example,
 
 ```
-a : nat -> type = x => lt x 2.
-one : a 1.
-b : nat -> type = a.
-two : b 5.
-%query all b _.
+a : nat -> type = x => lt x 2
+one : a 1
+b : nat -> type = a
+two : b 5
+%query all b _
 ```
 
 The answers are `b 1`, `b 0`, `b 1` and `b 5` in declaration order.
@@ -802,11 +813,11 @@ ordered structure of their conjunctions and negations. It compares
 the corresponding operands of the two checked judgments. For example,
 
 ```
-a : nat -> type = x => lt x 3.
-b : nat -> type = y => lt 5 y.
-first : lt 5 3.
-second : b 3.
-%query all a _.
+a : nat -> type = x => lt x 3
+b : nat -> type = y => lt 5 y
+first : lt 5 3
+second : b 3
+%query all a _
 ```
 
 The last two answers are both `a 5`. They use `first` and `second`
@@ -821,16 +832,16 @@ A constructor premise written as a conjunction or a negation can also
 use a named proof of that entire judgment. For example,
 
 ```
-p : nat -> type.
-hit : (lt X 2 & ne X 4) -> p X.
-pass : lt 3 2 & ne 3 4.
-%query all p _.
+p : nat -> type
+hit : (lt X 2 & ne X 4) -> p X
+pass : lt 3 2 & ne 3 4
+%query all p _
 ```
 
 The decision gives `p 0` and `p 1`. The proof `hit {3} pass` gives
 `p 3`. Search tries one decision, then named proofs in declaration
 order. A positive conjunction also admits pairs. If the signature
-contains `left : lt 3 2.`, the proof `hit {3} <left, decide>` gives
+contains `left : lt 3 2`, the proof `hit {3} <left, decide>` gives
 another path to `p 3`. An assumption about the first component alone
 cannot establish the second.
 
@@ -846,9 +857,9 @@ An active declaration of an additive conjunction can also supply
 either component. For example,
 
 ```
-p : nat -> type = x => lt x 2.
-both : lt 3 2 & ne 3 4.
-%query all p _.
+p : nat -> type = x => lt x 2
+both : lt 3 2 & ne 3 4
+%query all p _
 ```
 
 The answers are `p 0`, `p 1` and `p 3`. The last proof is `fst both`.
@@ -858,7 +869,7 @@ applies the declaration first, while `(fst both) key` applies its selected
 component. An [application shorthand](LF.md) for the latter elaborates
 to the same proof and adds no choice.
 
-Each selection inherits its declaration's weight. If `both : p 3 & p 3.`,
+Each selection inherits its declaration's weight. If `both : p 3 & p 3`,
 `--weight both=3` gives weight 3 to each of `fst both` and `snd both`.
 Both paths count toward the same visible key under `--draw-answers`.
 Search only projects named declarations. A pair assembled during search
@@ -866,13 +877,13 @@ never generates another projection. An opaque operand in a newly
 available branch can still leave an arithmetic decision unresolved.
 
 A named proof can expose a whole result by reduction. For example,
-`allow : not (not (p 3)).` proves `p 3`. A type alias can hide earlier
+`allow : not (not (p 3))` proves `p 3`. A type alias can hide earlier
 arguments of the proof or take the target family as a parameter.
 Selection keeps the original name and weight. Two ways of exposing
 the same application or projection still give one choice.
 
 A type parameter can stand for an entire result. For example,
-`any : pi (0 a : type). a.` can prove `p 3` by `any (p 3)`.
+`any : pi (0 a : type). a` can prove `p 3` by `any (p 3)`.
 Such a result can also occur in a projected component. Search can
 still return checked witnesses, but reports incomplete coverage and
 declines a finite arithmetic export. A type parameter in an index
@@ -885,10 +896,10 @@ double negation, so `not (not (lt X 2))` has the proof choices and
 weights of `lt X 2`. For example,
 
 ```
-p : nat -> type = x => lt x 5 & not (lt 0 x & ne x 0).
-left : not (lt 0 3).
-right : not (ne 3 0).
-%query all p _.
+p : nat -> type = x => lt x 5 & not (lt 0 x & ne x 0)
+left : not (lt 0 3)
+right : not (ne 3 0)
+%query all p _
 ```
 
 The decision proves `p 0` once. Both `<decide, inl left>` and
@@ -908,16 +919,16 @@ Bounded arithmetic export declines a predicate when a visible proof
 could change its answers, including through a component of a pair.
 A literal clash with all visible producers can exclude that component.
 
-A definition such as `b : type = lt 0 1.` has one `decide` branch
+A definition such as `b : type = lt 0 1` has one `decide` branch
 even though it has no parameters. Other decisions can take data as
 inputs. Suppose `cost red` computes to 2 and `p` is defined by
-`p : color -> type = x => lt (cost x) 1.` Then `hit : p red.`
+`p : color -> type = x => lt (cost x) 1`. Then `hit : p red`
 can supply a proof of `lt 2 1` or of `p blue` if `cost blue` also
 computes to 2. The input colors need not be equal. A later premise
 can supply the color needed for the computation.
 
-If `u : color.` is opaque, `cost u` can remain stuck. An assumption
-`h : p u.` still proves `lt (cost u) 1`, and a proof declared at that
+If `u : color` is opaque, `cost u` can remain stuck. An assumption
+`h : p u` still proves `lt (cost u) 1`, and a proof declared at that
 comparison also proves `p u`. Matching checks the types and compares the
 operands by conversion. The separate `decide` branch needs numerical
 evidence and can remain unresolved.
@@ -968,9 +979,9 @@ An [`int` parameter](LF.md#experimental-signed-integers) can range
 across zero. Give it lower and upper bounds to enumerate a finite interval.
 
 ```
-near : int -> type.
-point : pi (0 x : int). lt -3 x -> lt x 2 -> ne x 0 -> near x.
-%query all near _.
+near : int -> type
+point : pi (0 x : int). lt -3 x -> lt x 2 -> ne x 0 -> near x
+%query all near _
 ```
 
 The answers are `near (-2)`, `near (-1)` and `near 1`. Shifting both
@@ -978,7 +989,7 @@ bounds and the excluded value by the same amount shifts every answer
 by that amount. For both `nat` and `int`, the [domain](src/integer_domain.rs)
 intersects exact bounds and combines exclusions at each shared variable.
 Only offsets from the lower bound need to fit in a machine word. Even
-`%query all between 18446744073709551615 18446744073709551616 _.`
+`%query all between 18446744073709551615 18446744073709551616 _`
 has just two candidates. Enumeration currently requires
 `high - low ≤ 100,000` on the inclusive interval before exclusions.
 
@@ -988,7 +999,7 @@ returns `unresolved`. A `nat` parameter retains its lower bound of zero
 even when used in signed arithmetic.
 
 To relate a natural and its signed image, write the conversion explicitly.
-For `both : nat -> int -> type.`, the pattern `%query both X (of_nat X).`
+For `both : nat -> int -> type`, the pattern `%query both X (of_nat X)`
 uses one natural argument and its widening. Repeating `X` alone would
 ask the checker to match a single LF term at two different types.
 The [natural `--air` exporter](PROOFS.md#supported-arithmetic) can encode
@@ -998,8 +1009,8 @@ operation such as `sub X Y` even when its result is positive.
 ## Querying an equation
 
 ```
-%query Y = 0 - 1.
-%query [Y,X] = [3,4].
+%query Y = 0 - 1
+%query [Y,X] = [3,4]
 ```
 
 The answers are `Y = -1` and `Y = 3, X = 4`. A top-level equality
@@ -1017,18 +1028,18 @@ Use a plain declaration when a rule has an LF type. The declaration
 becomes available to search and can appear in a checked derivation.
 
 ```
-pick : nat -> type.
-small : pick 10.
-%query pick _.
+pick : nat -> type
+small : pick 10
+%query pick _
 ```
 
-Here `--proof` emits `%check small : (pick 10).`. This is a signature
+Here `--proof` emits `%check small : (pick 10)`. This is a signature
 with a new assumption. The following separate program makes the same
 choice during search.
 
 ```
-%rule small : pick 10.
-%query pick _.
+%rule small : pick 10
+%query pick _
 ```
 
 Here `pick` is a solver predicate. The query matches `pick 10` and
@@ -1050,14 +1061,15 @@ This search program cannot extend the signature it is checking against.
 `%rule` adds a search clause. It has a label, zero or more premises, and a
 conclusion. `X` is a named logic variable. Each `_` is fresh. Lowercase names
 refer to constants or predicates. Reusing a variable within one rule or
-query requires both occurrences to agree. Its scope ends at the period. Use parentheses for nested applications
-and arithmetic arguments. `#` starts a comment.
+query requires both occurrences to agree. The next
+[aligned declaration](LF.md#layout) starts a fresh scope. Use parentheses
+for nested applications and arithmetic arguments. `#` starts a comment.
 
 ```
 %rule bounds :
   between 1 4 A -> between 1 4 B ->
-  A + B = 5 -> A < B -> pair A B.
-%query all pair _ _.
+  A + B = 5 -> A < B -> pair A B
+%query all pair _ _
 ```
 
 This yields `pair 1 4` and `pair 2 3`. Search clauses have no authority to
@@ -1116,8 +1128,8 @@ the choices in another order yields the same record. The proof plan and
 record use declaration order, independent of the solver's representatives.
 
 ```
-%rule step : between 0 1 X -> (65535 + (1-X)) - (1-X) = Y -> step X Y.
-%query step _ _.
+%rule step : between 0 1 X -> (65535 + (1-X)) - (1-X) = Y -> step X Y
+%query step _ _
 ```
 
 Both choices give `Y = 65535`. For `X = 0` the intermediate sum reaches
@@ -1517,8 +1529,8 @@ cycles. An unfinished search cannot justify rejection.
 ```
 %rule q : between 0 15 S -> between 0 15 X -> between 0 15 Y ->
           S=X+Y -> between 0 15 I -> between 0 15 J -> S=I+J ->
-          U=U+1 -> join S.
-%query join _.
+          U=U+1 -> join S
+%query join _
 ```
 
 At 16 bits with `auto`, this query took 65,545 projection visits on
@@ -1537,8 +1549,8 @@ operands of a product. Consider this query with `H` pinned in each case.
 
 ```
 %rule t : between 0 15 X -> X < H -> S=X*(X+1) ->
-          between 0 255 Y -> S=Y -> join S H X.
-%query join _ _ _.
+          between 0 255 Y -> S=Y -> join S H X
+%query join _ _ _
 ```
 
 At the first argument, rejecting one choice of `X` says little about
@@ -1607,8 +1619,8 @@ bounds, so the planner can choose `S` before learning them.
 %rule f : between 0 65535 S ->
           between x A X -> between y B Z -> S=X*Z ->
           between u C K -> between v D L -> S=L*K ->
-          cell S A B C D X Z K L.
-%query cell _ _ _ _ _ _ _ _ _.
+          cell S A B C D X Z K L
+%query cell _ _ _ _ _ _ _ _ _
 ```
 
 For each row below write `r` case lines, starting with `i = 0`.
@@ -1778,8 +1790,8 @@ ends. The alternating row repeats the pair nine times.
 ```
 %rule p : between a b S -> between l u X -> between l u Y ->
           GUARD -> S=X*Y -> between l u U -> between l u V ->
-          S=U*V -> work S H X Y U V.
-%query work _ _ _ _ _ _.
+          S=U*V -> work S H X Y U V
+%query work _ _ _ _ _ _
 ```
 
 | a,b | l,u | Guard | H | Searches | Evictions | CPU ms | Direct ms |
@@ -1998,8 +2010,8 @@ through 0. For a refusal control, use [choices.no](examples/choices.no)
 with the last query replaced by the following lines.
 
 ```
-%rule p : r A B C D -> D=K -> between 1 4 K -> pick D A B C K.
-%query pick _ _ _ _ _.
+%rule p : r A B C D -> D=K -> between 1 4 K -> pick D A B C K
+%query pick _ _ _ _ _
 ```
 
 Repeat `2=1`, `2=2`, `2=3`, `2=4`, `2=3 3=1`, `2=2 3=1` ten
@@ -2022,8 +2034,8 @@ sets `2=60`. Use no further pins, then `3=0`, then `3=0 4=14`, then
 
 ```
 %rule p : between 0 1 X -> between 11 100 Y -> Y<H -> between 11 40 Z ->
-          S=X+Y*Z -> between 168 168 K -> S=K -> line S H X Y Z K.
-%query line _ _ _ _ _ _.
+          S=X+Y*Z -> between 168 168 K -> S=K -> line S H X Y Z K
+%query line _ _ _ _ _ _
 ```
 
 Filtering newly pinned columns reduced fresh component searches from
@@ -2049,8 +2061,8 @@ model uses H from 110 down to 20. For the square, change the guard to
 
 ```
 %rule p : between 11 120 Y -> between 11 120 Z -> Y+Z<H -> S=Y*Z ->
-          between 168 168 K -> S=K -> pair S H Y Z K.
-%query pair _ _ _ _ _.
+          between 168 168 K -> S=K -> pair S H Y Z K
+%query pair _ _ _ _ _
 ```
 
 The last row instead bounds both Y and Z from 0 through 24, with
@@ -2091,8 +2103,8 @@ The factor model uses each H from 110 down to 20.
 
 ```
 %rule p : between 0 1 X -> between 11 200 Y -> Y<H -> between 11 120 Z ->
-          S=X+Y*Z -> between 168 168 K -> S=K -> pair S H X Y Z K.
-%query pair _ _ _ _ _ _.
+          S=X+Y*Z -> between 168 168 K -> S=K -> pair S H X Y Z K
+%query pair _ _ _ _ _ _
 ```
 
 The remaining models use the [small and partial controls](tests/separator.py).
@@ -2140,8 +2152,8 @@ times. For the last batch repeat 78, 72, 50 twice with this model.
 ```
 %rule p : between 0 120 Y -> Y<H -> between 0 80 Z ->
           between 2 3 ((Y+Z+1)+1) -> between 0 18 X -> between 0 20 V ->
-          S=Y+Z+X+V -> between 9 9 K -> S=K -> pair S H X Y Z K.
-%query pair _ _ _ _ _ _.
+          S=Y+Z+X+V -> between 9 9 K -> S=K -> pair S H X Y Z K
+%query pair _ _ _ _ _ _
 ```
 
 #### Cost of checking the first split
@@ -2152,8 +2164,8 @@ each case line.
 
 ```
 %rule p : between s s S -> between l m X -> between l n Y ->
-          X<H -> S=X*Y -> between s s K -> S=K -> pair S H X Y K.
-%query pair _ _ _ _ _.
+          X<H -> S=X*Y -> between s s K -> S=K -> pair S H X Y K
+%query pair _ _ _ _ _
 ```
 
 The historical table compares `974853b` with first-split checks alone. Steps are minimum
@@ -2197,9 +2209,9 @@ was unchanged in each pair.
 Two unbounded intervals can determine a finite choice together.
 
 ```
-pair : int -> int -> int -> type.
-step : pi (0 x : int) (0 y : int). lt -3 x -> lt y 7 -> pair x y (int_add x 5).
-%query all pair _ Y Y.
+pair : int -> int -> int -> type
+step : pi (0 x : int) (0 y : int). lt -3 x -> lt y 7 -> pair x y (int_add x 5)
+%query all pair _ Y Y
 ```
 
 Repeating `Y` imposes `y = x + 5`. The upper bound on `y` becomes
@@ -2396,8 +2408,8 @@ offset and a band whose two bounds coincide on a pair only after linking.
 ### Recovering a unique multiple
 
 ```
-%rule q : between 0 300000 Y -> 1000000*X + Y = 7000007 -> split X Y.
-%query split _ _.
+%rule q : between 0 300000 Y -> 1000000*X + Y = 7000007 -> split X Y
+%query split _ _
 ```
 
 The product lies between 6700007 and 7000007. The only multiple of
@@ -2420,8 +2432,8 @@ skips it to preserve addresses.
 ### Recovering suspended products
 
 ```
-p : int -> type = z => not (ne z 6).
-%query all p (int_mul X Y).
+p : int -> type = z => not (ne z 6)
+%query all p (int_mul X Y)
 ```
 
 Neither input has a declared interval. Because the product is nonzero,
@@ -2539,8 +2551,8 @@ a case where the remaining search stays open.
 ```
 p : int -> int -> type = x y =>
   not (ne (int_mul x y) 3000003) &
-  not (ne (int_mul x (int_add y 2)) 3000009).
-%query all p _ _.
+  not (ne (int_mul x (int_add y 2)) 3000009)
+%query all p _ _
 ```
 
 Each product alone admits an interval too wide to enumerate. Their
@@ -2642,8 +2654,8 @@ p : int -> int -> int -> int -> type = b a v u =>
   lt 54000005799997 (mul 2 (mul a (add b 1))) &
   lt (mul 2 (mul a (add b 1))) 54000006200003 &
   not (ne a (mul u v)) &
-  not (ne (mul u (add v 1000000)) 13000000).
-%query all p _ _ _ _.
+  not (ne (mul u (add v 1000000)) 13000000)
+%query all p _ _ _ _
 ```
 
 At commit `3043410`, `no --bits - bands.no` requested one of
@@ -2667,8 +2679,8 @@ independent input. Consider this example.
 ```
 p : int -> int -> int -> type = x y k =>
   lt (int_mul (int_add x x) (int_add x k)) 30 &
-  lt (int_mul (int_add y y) (int_add y k)) 30.
-%query all p (sub 1 X) (int_add Y 2) 2.
+  lt (int_mul (int_add y y) (int_add y k)) 30
+%query all p (sub 1 X) (int_add Y 2) 2
 ```
 
 With `k = 2`, both public coordinates range from −4 to 2. The original
@@ -2742,9 +2754,9 @@ inputs and seven possible constructor arguments, hence fourteen
 paths and just one answer key.
 
 ```
-p : int -> type.
-c : pi (0 h : int). lt (int_mul (int_add h h) (int_add h 2)) 30 -> p 4.
-%query all p (int_mul X X).
+p : int -> type
+c : pi (0 h : int). lt (int_mul (int_add h h) (int_add h 2)) 30 -> p 4
+%query all p (int_mul X X)
 ```
 
 ### Following integer scales across a suspended component
@@ -3332,13 +3344,13 @@ proving a nogood that survives reorderings.
 query with `nat` or `int` arguments. Consider this program.
 
 ```
-p : nat -> type.
-alias = 1.
-a : p alias.
-b : pi (0 i : nat). lt i 3 -> p 1.
-c : p 2.
-bad : lt 1 0 -> p 0.
-%query all p _.
+p : nat -> type
+alias = 1
+a : p alias
+b : pi (0 i : nat). lt i 3 -> p 1
+c : p 2
+bad : lt 1 0 -> p 0
+%query all p _
 ```
 
 With `--weight a=2 --weight b=4`, ordinary `--draw` prints five successful
@@ -3425,9 +3437,9 @@ as a [Cartesian product](formal/README.md#ranking-independent-scalar-fields).
 For example,
 
 ```
-p : nat -> type.
-c : pi (0 x h : nat). lt x 64 -> lt h 64 -> p x.
-%query p _.
+p : nat -> type
+c : pi (0 x h : nat). lt x 64 -> lt h 64 -> p x
+%query p _
 ```
 
 Here the 64 visible keys each have 64 witnesses. The greatest private
@@ -3491,8 +3503,8 @@ For example,
 
 ```
 p : int -> int -> type = x y =>
-  lt -2049 x & lt x 2048 & not (ne (int_add x y) 8) & ne y 2.
-%query p _ _.
+  lt -2049 x & lt x 2048 & not (ne (int_add x y) 8) & ne y 2
+%query p _ _
 ```
 
 Here `y = 8 - x` and excluding `y = 2` removes `x = 6`, leaving 4,095
@@ -3521,8 +3533,8 @@ different LF domains when each use checks independently.
 
 ```
 p : int -> int -> type = a b =>
-  lt -99 a & lt a 253 & not (ne (int_add a b) 203).
-%query p (int_add X 1) (int_add Y 1).
+  lt -99 a & lt a 253 & not (ne (int_add a b) 203)
+%query p (int_add X 1) (int_add Y 1)
 ```
 
 Here `X + Y = 201`. Checking the private `%inputs` trailer costs one
@@ -3556,8 +3568,8 @@ Several bounded roots can share one public tuple. For example,
 ```
 p : int -> int -> int -> int -> type = a b c d =>
   lt -33 a & lt a 32 & lt -33 b & lt b 33 & ne b 1 &
-  not (ne (int_add a c) 9) & not (ne (sub b d) 4).
-%query p (sub 1 X) (int_add Y 2) (int_add U 3) (sub 2 V).
+  not (ne (int_add a c) 9) & not (ne (sub b d) 4)
+%query p (sub 1 X) (int_add Y 2) (int_add U 3) (sub 2 V)
 ```
 
 Here `a` and `b` contribute the two digits of a 64 × 64 product. Reading
@@ -3607,8 +3619,8 @@ In this example the first public field orders 19 keys.
 
 ```
 p : int -> int -> type = x y =>
-  lt 11 x & lt x 31 & not (ne y (int_mul x (sub 42 x))).
-%query p (int_add X 1) (int_add Y 341).
+  lt 11 x & lt x 31 & not (ne y (int_mul x (sub 42 x)))
+%query p (int_add X 1) (int_add Y 341)
 ```
 
 The [producer pass](src/solver/origins.rs) starts at the first
@@ -3651,8 +3663,8 @@ A pin can separate two products that would otherwise share an input.
 ```
 p : int -> int -> int -> int -> int -> type = a b x y z =>
   not (ne x (int_mul a (sub a z))) &
-  not (ne y (int_mul b (sub b z))) & lt x 8 & lt y 15.
-%query p (sub 1 A) (int_add B 1) (sub 2 X) (int_add Y 4) 2.
+  not (ne y (int_mul b (sub b z))) & lt x 8 & lt y 15
+%query p (sub 1 A) (int_add B 1) (sub 2 X) (int_add Y 4) 2
 ```
 
 With `z = 2`, the five values `−1 ≤ a ≤ 3` and seven values
@@ -3818,7 +3830,7 @@ the initial bounds from solver state remain separate obligations.
 
 The [decoder regression](tests/decoder.py) runs the
 [native grid fixture](tests/fixtures/native-grids.no) with
-`%query all sudoku _ 2.` and `--draw --adaptive`. It compares the
+`%query all sudoku _ 2` and `--draw --adaptive`. It compares the
 complete output including every address against cold replay, then
 compares the 288 solutions with ordinary depth-first search.
 The [checked board](examples/grids.no) uses different clauses and can
@@ -3889,10 +3901,10 @@ Both `--proof` and `--proof-graph` export only verified evidence.
 ## Arithmetic sharing
 
 ```
-%rule shift : between 2 4 (X + 1) -> shifted X.
-%rule square : (X + 1) * (X + 1) = 9 -> square_after_shift X.
-%query all shifted _.
-%query square_after_shift _.
+%rule shift : between 2 4 (X + 1) -> shifted X
+%rule square : (X + 1) * (X + 1) = 9 -> square_after_shift X
+%query all shifted _
+%query square_after_shift _
 ```
 
 The first query returns 1, 2 and 3. The second returns 2. Use `--anf` to

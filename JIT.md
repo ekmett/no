@@ -22,7 +22,7 @@ no replay.no
 
 ## Checked list constraints
 
-`%use constraints.` supplies ordinary LF constructors. With specialization
+`%use constraints` supplies ordinary LF constructors. With specialization
 enabled, a known list spine can suspend as one `allDifferent`, `atMost`
 or `permutation` goal. The selector starts at the checked declaration and
 follows its premise families through the projected library clauses. An

@@ -1074,7 +1074,7 @@ neutral call. With 2,048 arguments and a common opaque head this spent
 At 51,215 the checker still reports exhaustion.
 
 ```sh
-python3 -c 'print("f : " + "nat -> " * 2048 + "nat. %norm f" + " 0" * 2048 + " : nat.")' > call.no
+python3 -c 'print("f : " + "nat -> " * 2048 + "nat\n%norm f" + " 0" * 2048 + " : nat")' > call.no
 target/release/no --steps 51216 call.no
 ```
 
@@ -1270,9 +1270,9 @@ all seven seeds.
 | Signed and natural fields, one hole | 15.66 | 1.45 | 24,778 | 20 |
 | Negative interval, 271-bit magnitude | 10.97 | 1.43 | 6,156 | 12 |
 
-Use `p : nat -> type = n => lt n 4096. %query p _.` for one
-coordinate, and `p : nat -> nat -> type = x y => lt x 64 & lt y 64.
-%query p _ _.` for two. The private case is the constructor in the
+For one coordinate use `p : nat -> type = n => lt n 4096` followed by
+`%query p _`. For two use `p : nat -> nat -> type = x y => lt x 64 & lt y 64`
+followed by `%query p _ _`. The private case is the constructor in the
 [rank example](RELATIONS.md#independent-scalar-fields). The signed
 pair uses `lt -65 x & lt x 0 & lt y 64 & ne y 1`. The wide interval
 is `−2²⁷⁰−1024 < x < −2²⁷⁰+1` with decimal endpoints.
@@ -1301,9 +1301,9 @@ at seed zero. Every sampled key agreed.
 | Second field private | 4,095 | 25.98 | 0.88 | 40,967 | 86 |
 | Both visible, smaller interval | 63 | 1.16 | 0.87 | 652 | 99 |
 
-The private case uses `p : int -> type.` with
-`c : pi (0 y x : int). lt -2049 x -> lt x 2048 -> not (ne (int_add x y) 8) -> ne y 2 -> p x.`
-and `%query p _.` The smaller interval uses `-33 < x < 32`.
+The private case uses `p : int -> type` with
+`c : pi (0 y x : int). lt -2049 x -> lt x 2048 -> not (ne (int_add x y) 8) -> ne y 2 -> p x`
+and `%query p _`. The smaller interval uses `-33 < x < 32`.
 When checking every sign pattern and the final choice would cost
 at least one LF replay per key, the solver keeps the ordinary walk.
 
@@ -1405,7 +1405,7 @@ Use seeds 0 through 6 and `--steps 5000000`.
 | Two private completions | 512 | 10.39 | 10.48 |
 
 The interval is `x < 4096`. The private cases use a constructor
-`c : pi (0 h : int) (0 x : nat). lt 0 h -> lt h 3 -> ne h 2 -> lt x 1024 -> p x.`
+`c : pi (0 h : int) (0 x : nat). lt 0 h -> lt h 3 -> ne h 2 -> lt x 1024 -> p x`.
 With `−1 < h` and `x < 512`, either 0 or 1 can fill the private field.
 Both builds follow the original decoder in this last case. The four
 computed fields use the [interleaved example](RELATIONS.md#independent-affine-classes)
@@ -1427,8 +1427,8 @@ Kernel setup and parsing cost another 0.10–0.17 ms for these sources.
 | 2²⁰ < x² < 2²² | 2,046 | 10,283 | 24 | 10.44 | 6.62 |
 | Two distant bands | 397 | 5,104 | 265 | 5.26 | 4.80 |
 
-Use `p : int -> type` with the guard as a decision and `%query p _.`
-or `%query all p _.` The third row also excludes `x² = 100` and
+Use `p : int -> type` with the guard as a decision and `%query p _`
+or `%query all p _`. The third row also excludes `x² = 100` and
 `x = 99`, both already outside the band. The last row takes
 `H = 2²⁷⁰ + 1`, `−100·H < x·(x−H) < 100·H`, excluding product zero
 and `x = 1`, and queries `(sub 0 X)` to reconstruct the hidden input.
@@ -1553,10 +1553,11 @@ prefix after a zero-bit draw still follows the previous schedule.
 For example, this query has 4,095 paths and one visible key.
 
 ```
-tag : type. t : tag.
-p : nat -> type.
-c : pi (0 h : nat). lt h 4095 -> tag -> p 0.
-%query all p _.
+tag : type
+t : tag
+p : nat -> type
+c : pi (0 h : nat). lt h 4095 -> tag -> p 0
+%query all p _
 ```
 
 With 1,023 in place of 4,095, the old `--draw-answers` walk made 1,023
@@ -1580,7 +1581,7 @@ bound. After one warmup, alternate binary order for seeds 0 through
 
 Changing the conclusion to `p h` at 2,047 witnesses gave 2,047
 different keys and took 347.15 and 58.18 ms. As a control, the
-ranked query `p : int -> type = x => lt -1 x & lt x 2047. %query all p _.`
+ranked query `%query all p _` for `p : int -> type = x => lt -1 x & lt x 2047`
 already bypassed this scan and took 5.86 and 5.84 ms.
 
 Local restarts can use [two ordered neighbors](formal/LivePrefix.lean)
@@ -1632,7 +1633,13 @@ out of the timings.
 | Constructor with 16 witnesses per key | 32 | 5.498 | 5.436 |
 
 Use an underscore per argument. For example, the factor source is
-`p : nat -> nat -> type = x y => lt x 4096 & lt y 4096 & not (ne (mul x y) 720720). %query all p _ _.`
+
+```no
+p : nat -> nat -> type = x y =>
+  lt x 4096 & lt y 4096 & not (ne (mul x y) 720720)
+%query all p _ _
+```
+
 The singleton and empty examples give little room to save search work.
 The last row uses [the hidden witness example](src/solver/ambient.rs)
 with `%query all`. Both revisions used the interval decoder for constructors.
@@ -1657,14 +1664,14 @@ through 48. The last two rows use the following separate sources.
 
 ```
 p : int -> int -> type = a z =>
-  lt -7 a & lt a 9 & ne a 1 & lt -16 z & lt z 16.
-%query all p (int_add X 1) (int_mul X Y).
+  lt -7 a & lt a 9 & ne a 1 & lt -16 z & lt z 16
+%query all p (int_add X 1) (int_mul X Y)
 ```
 
 ```
-p : nat -> type.
-c : pi (0 x : nat) (0 h : nat). lt x 64 -> lt h 32 -> p x.
-%query all p _.
+p : nat -> type
+c : pi (0 x : nat) (0 h : nat). lt x 64 -> lt h 32 -> p x
+%query all p _
 ```
 
 ### Collecting shared coefficients

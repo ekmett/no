@@ -505,11 +505,15 @@ for typing, conversion and resource usage.
 (cd formal && lake build no-lean)
 d=$(mktemp -d)
 cat > "$d/hue.no" <<'LF'
-%data hue : type where green : hue. red : hue. %end.
-q : hue -> type. light : q green. dark : q red.
-%synth use : pi (1 x : hue). q x.
+%data hue : type where
+  green : hue
+  red : hue
+q : hue -> type
+light : q green
+dark : q red
+%synth use : pi (1 x : hue). q x
 LF
-echo 'use = x => hue_caseDep (v => q v) x <light,dark>.' > "$d/witness"
+echo 'use = x => hue_caseDep (v => q v) x <light,dark>' > "$d/witness"
 target/release/no-check --compile-proof "$d/witness" "$d/hue.no" > "$d/graph"
 formal/.lake/build/bin/no-lean --inspect-subject "$d/graph" "$d/hue.no"
 target/release/no-check --verify-proof "$d/graph" "$d/hue.no"
@@ -1614,7 +1618,7 @@ substitution that needs an arithmetic reading.
 ### Opening a definition in a case subject
 
 For a final declaration `make : pi (0 i : nat). a -o a -o packet i =
-i x y => send i y x.`, a case on `make i x y` reaches `send i y x`.
+i x y => send i y x`, a case on `make i x y` reaches `send i y x`.
 The [Rust comparison](../tests/bench/method.rs) checks the real LF
 source and its graph and observes the constructor before dispatch.
 Changing the declaration to `send i x y` also typechecks. Keeping the
@@ -2388,7 +2392,7 @@ formal/.lake/build/bin/no-lean examples/counterexample.no counter.proof
 ```
 
 The [reader](FindText.lean) accepts a single `%find` with an explicit
-natural `pi` and a proof of the form `name = counter N decide.`.
+natural `pi` and a proof of the form `name = counter N decide`.
 Use `lt`, `ne`, `&`, parenthesized negation and parenthesized binary
 `add` or `mul` applications. Definitions, aliases and extra material
 are outside this reader. Its [soundness result](Counterexample.lean)
@@ -2448,14 +2452,14 @@ To supply an answer without choosing wire positions, use
 `no-lean --relation-values SOURCE PLAN ANSWER`. Write one `$values`
 line with all the query arguments in order, including literals and
 each occurrence of a repeated variable. For example, `$values 7 24 25`
-answers `%query triple _ _ 25.`. The command reconstructs the arithmetic
+answers `%query triple _ _ 25`. The command reconstructs the arithmetic
 intermediates and checks that the certified answer agrees with the input.
 Its output is a record for `--relation` or `--ring-values`.
 
 For a computed query, follow the displayed arguments on that line with
 the variables inside arithmetic expressions, once each in order of first
 occurrence in the query. A variable that also appears directly must agree
-in both places. For example, `%query pair (X+Y) (J+(K*2)) X.` takes
+in both places. For example, `%query pair (X+Y) (J+(K*2)) X` takes
 `$values 1 2 0 0 1 2 0` for the answer `pair 1 2 0` with inputs
 `X Y J K = 0 1 2 0`. The final four numbers can also be `0 1 0 1`.
 The two records are distinct. `--relation` emits the same claim for
@@ -2664,7 +2668,7 @@ positions, pins and aliases used by the arithmetic proofs.
 The `$values` line starts with every displayed argument in order, including
 pins, repeated positions and arithmetic results. Append each variable
 used in arithmetic once in order of first appearance in the entire query.
-Each underscore names a fresh variable. In `%query p A (Y+Z) (sub Z A).`,
+Each underscore names a fresh variable. In `%query p A (Y+Z) (sub Z A)`,
 append the values of `A Y Z`. The first and fourth values must agree.
 The link prints the appended values on a separate `%inputs` line.
 
@@ -2676,8 +2680,8 @@ d=$(mktemp -d)
 k=formal/.lake/build/bin/no-lean
 c=target/release/no-check
 cat > "$d/square.no" <<'EOF'
-square : int -> type = z => lt z 10.
-%query square (int_mul X X).
+square : int -> type = z => lt z 10
+%query square (int_mul X X)
 EOF
 "$k" --signed-plan 8 "$d/square.no" > "$d/ring"
 for x in 2 -2; do
@@ -2689,7 +2693,7 @@ for x in 2 -2; do
 done
 ```
 
-Both `$values 4 2` and `$values 4 -2` produce `%check decide : (square 4).`
+Both `$values 4 2` and `$values 4 -2` produce `%check decide : (square 4)`
 at eight bits. They have different `%inputs` and different compact payloads.
 `SignedText.payload_iff` proves that equal payloads require agreement on
 both parts of the tuple, and conversely.
@@ -2889,7 +2893,7 @@ certificate word within the limit and each reads back exactly.
 The link checks the source query rows and tracks each `input` row
 back to its signed graph symbol and original variable position.
 For example, the query `mix X (int_mul X X) (int_mul Y Y)` can
-display `mix 2 4 4` with either `%inputs 2 2.` or `%inputs 2 -2.`.
+display `mix 2 4 4` with either `%inputs 2 2` or `%inputs 2 -2`.
 If `X` is directly bound at `int`, it keeps that sort even at
 positive two. The private `Y` is interpreted as natural at two and
 signed at minus two. The [signed checks](../tests/signed.py)
@@ -2897,19 +2901,21 @@ exercise altered input rows and changed operand order.
 
 [InputCharge.lean](InputCharge.lean) separates the emitted
 `%inputs` suffix from the checked claim. The [LF lexer](LFSyntax.lean)
-recognizes a directive at the start of a file or after a period.
+recognizes the next aligned directive as a new declaration. End of file
+closes the last declaration.
 [LFFields.lean](LFFields.lean) recovers the printed fields and leaves
 the following directive intact. `whole` locates that boundary in the complete generated certificate
 using the parsed family name. `complete` recovers the original
 private values in input order from the tokens after the claim.
-`checked` locates the first period and reads the input count from
+`checked` locates the end of the claim and reads the input count from
 the source declaration, independently of the proposed values.
 For a [linked opening](SignedCertificate.lean), `charged` traces
 each paid or interrupted position back to its input row, graph
 symbol, original variable ordinal and source binding. Repeated values can share one graph
 symbol while still incurring separate charges. This lexical
 result assumes a checked claim and leaves elaboration separate.
-The suffix byte length includes the directive, spaces, minus signs and period.
+The suffix byte length includes the leading newline, directive, spaces,
+minus signs and digits.
 The [answer reader](../src/core/lf_parse.rs) charges one tick per
 magnitude digit. With no inputs, the suffix and charge are empty.
 
@@ -3082,8 +3088,8 @@ The checker can recover a private pair for replay with `%inputs` from
 each key. The command prints only the keys.
 
 ```no
-p : nat -> type = z => lt z 4.
-%query all p (X+Y).
+p : nat -> type = z => lt z 4
+%query all p (X+Y)
 ```
 
 Key listing and witness recovery choose the same plan. A public box
@@ -3488,8 +3494,8 @@ and `Y = y − 2`.
 ```no
 p : int -> int -> int -> type = x y k =>
   lt (int_mul (int_add x x) (int_add x k)) 30 &
-  lt (int_mul (int_add y y) (int_add y k)) 30.
-%query all p (sub 1 X) (int_add Y 2) 2.
+  lt (int_mul (int_add y y) (int_add y k)) 30
+%query all p (sub 1 X) (int_add Y 2) 2
 ```
 
 The full row width includes the hidden inputs. Each inspected component
@@ -3568,8 +3574,8 @@ decoded statement. Completeness of Rust search remains open.
 p : nat -> nat -> nat -> type = s x y =>
   lt s 2 & lt x 200 & lt y 200 &
   lt (mul x (mul x x)) (add 1000 s) &
-  lt (mul y (mul y y)) (add 1000 s).
-%query all p _ _ _.
+  lt (mul y (mul y y)) (add 1000 s)
+%query all p _ _ _
 ```
 
 Pinning `s` leaves 200 × 200 possible pairs by interval bounds.
@@ -6465,7 +6471,7 @@ binder spellings can share a plan and proof. The commitment covers
 the plan bytes, so this check does not authenticate the source text.
 
 For [pythagoras.no](../examples/pythagoras.no), the answer for legs
-7 and 24 is `%check decide : (triple 7 24 25).` The corresponding
+7 and 24 is `%check decide : (triple 7 24 25)`. The corresponding
 judgment is `Core.Has [] .decide (Judgment.triple 7 24 25)`.
 `Public.iff_ground` fixes the actual opened values and parsed query.
 `compact` derives the judgment directly after exact reconstruction.

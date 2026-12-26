@@ -33,9 +33,9 @@ derivations.
 
 ```no
 pres e1 d1 (ofLam db) ->
-pres e2 d2 dv ->
-pres e3 (db v dv) dw ->
-pres (evApp e1 e2 e3) (ofApp d1 d2) dw.
+  pres e2 d2 dv ->
+  pres e3 (db v dv) dw ->
+  pres (evApp e1 e2 e3) (ofApp d1 d2) dw
 ```
 
 The first call exposes the hypothetical derivation `db`. The second
@@ -263,8 +263,8 @@ branch. Ordinary predicate callbacks still use first-order application.
 Both examples now include the short declarations
 
 ```no
-%mode eval +M -V.
-%mode pres +E +D -Result.
+%mode eval +M -V
+%mode pres +E +D -Result
 ```
 
 [Mode checking](src/core/modes.rs) treats `+` as known on entry, `-` as
@@ -287,7 +287,7 @@ A premise must have its inputs before the checker credits any of its
 outputs. Reversing the order of the three calls to `pres` fails because
 `db` and `dv` have not been produced yet. Modes do not control search
 order or change the grade of a binder. In particular,
-`%mode eval +M -V.` does not promise that every term evaluates.
+`%mode eval +M -V` does not promise that every term evaluates.
 
 [The Lean data-flow theorem](formal/Modes.lean) considers two assignments
 that agree on the observed inputs. They must agree up to conversion on
@@ -311,9 +311,9 @@ use a mode declaration to justify a theorem.
 a typing judgment with a [block](https://twelf.org/wiki/percent-block/).
 
 ```no
-%block bind : some {A : tp} block {0 x : tm} {1 h : of x A}.
-%worlds (bind) (of _ _).
-%worlds () (eval _ _) (pres _ _ _).
+%block bind : some {A : tp} block {0 x : tm} {1 h : of x A}
+%worlds (bind) (of _ _)
+%worlds () (eval _ _) (pres _ _ _)
 ```
 
 The typing context can grow by any number of these blocks.
@@ -326,7 +326,7 @@ evidence to the global signature.
 [World checking](src/core/worlds.rs) walks the direct arrow premises of
 constructors. The callee must admit the caller's block names and the
 hypothetical extension must split into complete permitted blocks.
-`%worlds (a | b) (p _).` admits mixtures of the two blocks. The
+`%worlds (a | b) (p _)` admits mixtures of the two blocks. The
 algorithm retains every reachable field boundary, since a short
 matching block may prevent a match later. At each boundary it
 reconstructs the `some` arguments, checks them in the preceding
@@ -347,7 +347,7 @@ uses the same signatures in open contexts.
 The examples also check a simple [termination order](https://twelf.org/wiki/percent-terminates/).
 
 ```no
-%terminates E (pres E _ _).
+%terminates E (pres E _ _)
 ```
 
 This selects the first explicit argument. It must be an input.
@@ -358,7 +358,7 @@ de Bruijn indices on the two sides. No rechecks the order on later
 clauses.
 
 A single directive can group several relations, as in
-[`%terminates N (even N _) (odd N _).`](#mutually-recursive-rule-trees).
+[`%terminates N (even N _) (odd N _)`](#mutually-recursive-rule-trees).
 Each relation selects a position in its own explicit arguments.
 No checks the caller's selected input against the callee's selected
 input, including when those positions differ. Every call must stay
@@ -369,7 +369,7 @@ cycle remains outside this check.
 In `presApp`, the measures are `e1`, `e2` and `e3`, each a subtree
 of `evApp e1 e2 e3`. Choosing the second input instead fails on the
 third premise. The proof `db v dv` is constructed by substitution.
-Likewise `%terminates M (eval M _).` fails on the new object term
+Likewise `%terminates M (eval M _)` fails on the new object term
 `F V`. This test cannot decide termination in general.
 
 [The Lean theorem](formal/Descent.lean) proves the recursive call
@@ -386,7 +386,7 @@ coordinate fails as a structural measure. The first premise of
 second input from `z` to `s z`. The pair works in this order.
 
 ```no
-%terminates {M N} (ack M N _).
+%terminates {M N} (ack M N _)
 ```
 
 Every named coordinate selects a distinct explicit input in each
@@ -428,7 +428,7 @@ also allow lexicographic descent across families.
 
 ## Stable families
 
-The examples use `%freeze tp tm of eval pres.` after the rules. Like
+The examples use `%freeze tp tm of eval pres` after the rules. Like
 [Twelf's freeze directive](https://twelf.org/wiki/percent-freeze/),
 the [checker](src/core/freeze.rs) prevents a subsequent signature from adding
 a constructor to a frozen family. A checked definition can still name
@@ -450,7 +450,7 @@ the permitted fragment.
 
 ## Input coverage
 
-In both examples, `%covers pres +E +D -Result.` checks one layer of
+In both examples, `%covers pres +E +D -Result` checks one layer of
 [constructor coverage](https://twelf.org/wiki/percent-covers/). No splits
 the two explicit inputs on the heads of their frozen families. They
 share a source term index. This leaves the following cases.
@@ -828,7 +828,7 @@ checking the certificate.
 d=$(mktemp -d)
 p=examples/paired-parity.no
 sed '/^%query/,$d' "$p" > "$d/one.no"
-echo '%query left (more (more zero)) (step (step stop)) (tick (pause idle)) bob.' >> "$d/one.no"
+echo '%query left (more (more zero)) (step (step stop)) (tick (pause idle)) bob' >> "$d/one.no"
 target/release/no --schedule left "$d/one.no" > "$d/plan"
 formal/.lake/build/bin/no-lean --schedule "$d/plan" --recursive \
   '(more (more zero))' '(step {(more zero)} (step {zero} stop))' \
@@ -931,8 +931,8 @@ each leaf. Its first-order signature uses the same binding pattern as the
 linear STLC example.
 
 ```no
-%block bind : some {A : tp} block {0 x : tm} {1 h : of x A}.
-%block shared : some {A : tp} block {0 x : tm} {w h : of x (arr A A)}.
+%block bind : some {A : tp} block {0 x : tm} {1 h : of x A}
+%block shared : some {A : tp} block {0 x : tm} {w h : of x (arr A A)}
 ```
 
 Each occurrence introduces two fields. The erased parameter `A` comes
@@ -1037,7 +1037,7 @@ p=examples/linked-continuation.no
 target/release/no --schedule tag "$p" > "$d/plan"
 formal/.lake/build/bin/no-lean --schedule "$d/plan"
 for v in mark other; do
-  echo "take = c k => k (make {c}) ($v c)." > "$d/proof"
+  echo "take = c k => k (make {c}) ($v c)" > "$d/proof"
   target/release/no-check --compile-proof "$d/proof" "$p" > "$d/$v.dag"
   target/release/no-check --verify-schedule tag "$d/plan" --evidence "$d/$v.dag" "$p"
 done
@@ -1306,9 +1306,9 @@ world declarations. Keep the declaration for `of` before its constructors
 and the second declaration after the preservation clauses.
 
 ```no
-%block shared : some {B : tp} block {0 v : tm} {w d : of v B}.
-%worlds (bind | shared) (of _ _).
-%worlds (shared | bind) (eval _ _) (pres _ _ _).
+%block shared : some {B : tp} block {0 v : tm} {w d : of v B}
+%worlds (bind | shared) (of _ _)
+%worlds (shared | bind) (eval _ _) (pres _ _ _)
 ```
 
 To restrict reusable evidence, replace `shared` by a more specific
@@ -1316,7 +1316,7 @@ alternative. For example, this block permits functions whose argument
 and result have the same type.
 
 ```no
-%block shared : some {B : tp} block {0 v : tm} {w d : of v (arr B B)}.
+%block shared : some {B : tp} block {0 v : tm} {w d : of v (arr B B)}
 ```
 
 [OpenBlocks.lean](formal/OpenBlocks.lean) checks each telescope against
@@ -1376,8 +1376,8 @@ declarations and `%covers`. Insert the following before `%terminates`.
 
 ```no
 %block value : some {A : tp} block
-  {0 x : tm} {1 d : of x A} {w e : eval x x} {w h : pres e d d}.
-%worlds (bind | value) (of _ _) (eval _ _) (pres _ _ _).
+  {0 x : tm} {1 d : of x A} {w e : eval x x} {w h : pres e d d}
+%worlds (bind | value) (of _ _) (eval _ _) (pres _ _ _)
 ```
 
 The new block can refer to `pres` because it follows the declaration
@@ -1408,8 +1408,8 @@ must then be reusable. Replace the `value` block and the world above by
 ```no
 %block step : some {A : tp} block
   {0 x : tm} {w dx : of x A} {0 y : tm} {w dy : of y A}
-  {w e : eval x y} {w h : pres e dx dy}.
-%worlds (bind | step) (of _ _) (eval _ _) (pres _ _ _).
+  {w e : eval x y} {w h : pres e dx dy}
+%worlds (bind | step) (of _ _) (eval _ _) (pres _ _ _)
 ```
 
 [The lexical read law](formal/HoasSubstitution.lean) is exact. Given a
@@ -1509,8 +1509,8 @@ it computes. For example, consider these two functions in the linear
 signature.
 
 ```no
-through : pi (0 x : tm) (0 a : tp). of x a -o of x a = x a t => t.
-reuse : pi (0 x : tm) (0 a : tp). of x a -> of x a = x a t => t.
+through : pi (0 x : tm) (0 a : tp). of x a -o of x a = x a t => t
+reuse : pi (0 x : tm) (0 a : tp). of x a -> of x a = x a t => t
 ```
 
 For a linear hypothesis `d : of x base`, the live argument
@@ -1578,7 +1578,7 @@ formal/.lake/build/bin/no-lean --rule-tree "$d/fold"
 ```
 
 The [Rust projection](src/core/rule_tree.rs) requires an empty world,
-`%mode R +X -Y.`, descent on `X` and frozen families `R : I -> O -> type`,
+`%mode R +X -Y`, descent on `X` and frozen families `R : I -> O -> type`,
 `I : type` and `O : type`. The two sorts may coincide. Each constructor
 takes zero or more unrestricted arguments of its own sort. The plan
 records the complete constructor lists, clause names and telescope levels,
@@ -1610,7 +1610,7 @@ The [parity example](examples/parity.no) makes the input smaller on
 every call and switches the relation. Its termination order is
 
 ```no
-%terminates N (even N _) (odd N _).
+%terminates N (even N _) (odd N _)
 ```
 
 Both relations have mode `+N -B`, input sort `unary` and output sort

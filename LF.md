@@ -1,41 +1,62 @@
 # Quantitative LF in No
 
-Run `no examples/linear.no`. Each declaration or command ends in a
-period. Use `#` for comments.
+Run `no examples/linear.no`.
+
+## Layout
+
+No uses Haskell-style layout. The first token sets the column for top-level
+declarations and commands. Start each on a new line in that column.
+Indent continuation lines further. A `#` starts a line comment. Blank
+lines and comments do not affect layout. Tab stops are eight columns
+apart. End of file closes the last declaration.
+
+After `where` in a `%data` declaration or `of` in a `case`, indent the
+[first constructor or arm](#data-declarations-and-case-analysis) beyond
+the enclosing declaration or arm. Align the rest with the first. Moving
+left of that column closes the block. Parentheses, brackets, braces
+and additive pairs suspend the surrounding layout until the closing
+delimiter. A nested `case` still has its own arm layout.
+
+Omit declaration periods. Keep the dot separating `pi` binders from the
+body, as in `pi (1 x : A). B x`. The same layout applies to
+[text certificates](#replaying-compiled-lf-evidence).
+
+## Declarations and commands
 
 | Form | Meaning |
 | --- | --- |
-| `x : A.` | Introduce a constant, assumption or family |
-| `x : A = t.` | Check a transparent definition at the given type |
-| `x = t.` | Infer a type and check a transparent definition |
-| `%contra g = f.` | Derive a structural refutation map and validate its cut equation |
-| `%synth f : A.` | Find a checked definition for the goal type |
-| `%use lists.` | Load the checked polymorphic list declaration and enable bracket notation in LF terms |
-| `%use constraints.` | Open lists and the [checked global constraints](RELATIONS.md#global-constraints-on-lists) for natural numbers |
-| `%use foundation.` | Load the bundled equality, refinement and quotient interface |
-| `%check t : A.` | Check an explicit term |
-| `%norm t : A.` | Check a term and read back its normal form |
-| `%find h through n : A.` | Search for and check a natural counterexample |
-| `%block b : block {1 h : a}.` | Declare a graded block of local hypotheses |
-| `%worlds (b) (p _ _).` | Check hypothetical extensions against a family’s context schema |
-| `%covers p +X -Y.` | Check one layer of frozen constructor inputs in the empty world |
-| `%freeze p q.` | Reject new constructors and incoming product dependencies for these families |
-| `%terminates X (p X _).` | Check direct recursive descent on a known input |
-| `%mode p +X -Y.` | Check input and output dependencies in direct LF clauses |
-| `%query goal.` | Search the executable fragment |
-| `%query all goal.` | Enumerate ground answers |
-| `%rule label : premises -> goal.` | Install a [search-only clause](RELATIONS.md#constraint-rules) for a predicate outside the LF signature |
+| `x : A` | Introduce a constant, assumption or family |
+| `x : A = t` | Check a transparent definition at the given type |
+| `x = t` | Infer a type and check a transparent definition |
+| `%contra g = f` | Derive a structural refutation map and validate its cut equation |
+| `%synth f : A` | Find a checked definition for the goal type |
+| `%use lists` | Load the checked polymorphic list declaration and enable bracket notation in LF terms |
+| `%use constraints` | Open lists and the [checked global constraints](RELATIONS.md#global-constraints-on-lists) for natural numbers |
+| `%use foundation` | Load the bundled equality, refinement and quotient interface |
+| `%check t : A` | Check an explicit term |
+| `%norm t : A` | Check a term and read back its normal form |
+| `%find h through n : A` | Search for and check a natural counterexample |
+| `%block b : block {1 h : a}` | Declare a graded block of local hypotheses |
+| `%worlds (b) (p _ _)` | Check hypothetical extensions against a family’s context schema |
+| `%covers p +X -Y` | Check one layer of frozen constructor inputs in the empty world |
+| `%freeze p q` | Reject new constructors and incoming product dependencies for these families |
+| `%terminates X (p X _)` | Check direct recursive descent on a known input |
+| `%mode p +X -Y` | Check input and output dependencies in direct LF clauses |
+| `%query goal` | Search the executable fragment |
+| `%query all goal` | Enumerate ground answers |
+| `%rule label : premises -> goal` | Install a [search-only clause](RELATIONS.md#constraint-rules) for a predicate outside the LF signature |
 
 Definitions are nonrecursive. Lambdas and evidence such as `decide` require
 an expected type. See [search](RELATIONS.md) for typed proof reconstruction.
 
 ```
-alpha : type.
-beta : type.
-f : alpha -o beta.
-g : alpha -o beta.
-both : alpha -o beta & beta = x => <f x, g x>.
-%check (x => fst (both x)) : alpha -o beta.
+alpha : type
+beta : type
+f : alpha -o beta
+g : alpha -o beta
+both : alpha -o beta & beta =
+  x => <f x, g x>
+%check (x => fst (both x)) : alpha -o beta
 ```
 
 ## Modules
@@ -44,18 +65,18 @@ both : alpha -o beta & beta = x => <f x, g x>.
 [Arithmetic.no](examples/Arithmetic.no). Directives precede declarations.
 
 ```
-%import Arithmetic.
-%open Arithmetic.
-%check Arithmetic::double 21 : nat.
-%synth exact : square 9.
-%query square 16.
+%import Arithmetic
+%open Arithmetic
+%check Arithmetic::double 21 : nat
+%synth exact : square 9
+%query square 16
 ```
 
 Importing exposes qualified names. Opening also introduces short names,
 adds object declarations to synthesis, and activates typed relational
 clauses in opening order. For example, a proof of a query about
 `Arithmetic::square` can name `Arithmetic::nine` with just the import.
-Searching with those clauses also requires `%open Arithmetic.`, even
+Searching with those clauses also requires `%open Arithmetic`, even
 when the query uses the qualified name. Collisions are errors. Imports are direct.
 Dependencies shared by several modules have one identity per kernel.
 The loader rejects cycles and checks modules before checking the entry
@@ -76,15 +97,15 @@ against the primitive kernel before the entry file's budget starts.
 Each `%use` directive checks its bundled declarations
 once in the shared kernel, using the caller's budget. Within a file,
 `%use` makes the bundle's names available from that point on. Include
-`%use lists.` or `%use constraints.` in each file that needs LF list literals. For example,
-if `Rows.no` uses lists and defines `empty : list nat = [].`, a client
+`%use lists` or `%use constraints` in each file that needs LF list literals. For example,
+if `Rows.no` uses lists and defines `empty : list nat = []`, a client
 can write
 
 ```no
-%import Rows.
-%open Rows.
-%use lists.
-%check empty : list nat.
+%import Rows
+%open Rows
+%use lists
+%check empty : list nat
 ```
 
 Opening `Rows` exposes `empty`. Only the client's own `%use` exposes
@@ -155,7 +176,7 @@ with the old revision. The shared prefix and successful moves supply
 these directly.
 
 A fresh check can also restore this correspondence for later importers.
-Suppose `Bridge` imports `Secret`, exports `n = 3.` and checks a fact
+Suppose `Bridge` imports `Secret`, exports `n = 3` and checks a fact
 about `Secret` afterwards. An edit to that fact can leave every export
 unchanged. The checker runs the new check in full and retains its actual
 cost, declarations and settings. It compares the syntax through the last
@@ -163,7 +184,7 @@ declaration, including binder names, argument grades, complete integer
 values, declaration roots and editor objects. Only the matching ranges
 can be used by later files. Trailing checks grant no addresses.
 
-If `Bridge` instead exports `n = Secret::value.`, changing `value`
+If `Bridge` instead exports `n = Secret::value`, changing `value`
 can leave every address in `Bridge` unchanged. References into earlier
 files must translate through verified ranges even when the old and new
 addresses coincide. Without a match the importer is checked afresh.
@@ -198,7 +219,7 @@ compares concrete LF revisions of numeric modules with the Lean model.
 
 The [revision benchmark](tests/bench/bench_statement.rs) resolves a
 diamond with 1,000 definitions in one branch. In a separate run using
-`use = Big::answer.` as the proof, changing the small module before the
+`use = Big::answer` as the proof, changing the small module before the
 large one took 1.33 ms with prefix reuse alone and 0.39 ms with sibling
 reuse. Reordering the imports took 1.29 ms and 0.26 ms. A change to
 the shared private dependency still rechecks both branches and took
@@ -214,8 +235,7 @@ cargo test --release --locked -p no --lib --features bench revision_cost -- --ig
 An LF name begins with an ASCII letter or `_`. Later characters may also
 be digits or apostrophes. New constants start with a lowercase letter.
 The syntax words `type`, `pi`, `not`, `case`, `cases`, `inl`, `inr`, `fst`,
-`snd`, `counter`, `unpack`, `cut` and `decide` are reserved. A word such as
-`end` closes a case expression in context and can name a constructor elsewhere.
+`snd`, `counter`, `unpack`, `cut` and `decide` are reserved.
 The prelude already declares `nat`, `add` and other primitives. A local
 binder can shadow a global, so `pi (0 add : nat). vec add A` uses that
 index wherever `add` occurs in the body.
@@ -292,9 +312,9 @@ an argument of type `int` is expected. A signed result stays signed even
 when its value happens to be positive.
 
 ```
-shift : nat -o int -o int = n i => add n i.
-%norm shift 3 -4 : int.
-%check decide : lt (sub 3 8) 0.
+shift : nat -o int -o int = n i => add n i
+%norm shift 3 -4 : int
+%check decide : lt (sub 3 8) 0
 ```
 
 Here `shift 3 -4` computes `-1`. Fully applied `add`, `mul`, `lt` and
@@ -303,7 +323,7 @@ natural operands retain the natural operation. Subtraction with `sub`
 returns an integer. The choice of widening rules is experimental.
 
 The Rust LF checkers support signed conversion and closed comparisons.
-Use parentheses around negative query arguments, as in `%query reading (-3).`
+Use parentheses around negative query arguments, as in `%query reading (-3)`.
 See [signed search](RELATIONS.md#signed-search) for bounded enumeration.
 `%find` still enumerates naturals. A signed LF calculation can check
 successfully even when it lies outside the
@@ -349,7 +369,7 @@ Level identity survives entry into a deeper scope. The evaluator has no
 linear budget. Quantities are checked on the original syntax.
 
 Run `no examples/levels.no` to see readback. The directive
-`%norm (x => constant x) : nat -> nat -> nat.` prints
+`%norm (x => constant x) : nat -> nat -> nat` prints
 `(_ => (_ => #1))`. Quotation converts the captured level zero to
 index one at depth two. This diagnostic displays explicit core syntax
 with a depth limit of 128. It checks the input and the quoted result
@@ -371,9 +391,9 @@ Unfolding can leave a term that needs an expected type where the
 surrounding operation needs to infer one. For example, run
 
 ```
-p : type = nat & nat.
-choose : p + p -o p = d => cases d (x => x) (y => y).
-%norm (d => snd (choose d)) : (p + p) -o nat.
+p : type = nat & nat
+choose : p + p -o p = d => cases d (x => x) (y => y)
+%norm (d => snd (choose d)) : (p + p) -o nat
 ```
 
 The result is `(_ => snd (cases #0 (_ => #0) (_ => #0) : (nat & nat)))`.
@@ -394,7 +414,7 @@ type survives for a shared or generated occurrence.
 an indexed vector. Each constructor is an LF signature. Its result must
 be a saturated application of the declared family. The checker permits a
 recursive occurrence as a direct field and rejects nested or negative
-occurrences. The block ends with `%end.`
+occurrences. Start each case arm with its constructor pattern.
 
 The check sees the declaration after implicit arguments are inserted,
 including erased indices. It tests that syntax without reducing it.
@@ -410,14 +430,12 @@ creates no induction hypothesis for the input.
 
 ```
 %data expr : type where
-  lit : nat -o expr.
-  plus : expr -o expr -o expr.
-%end.
+  lit : nat -o expr
+  plus : expr -o expr -o expr
 
 mirror : expr -o expr = e => case e of
-  | lit n => lit n
-  | plus l r => plus r l
-end.
+  lit n => lit n
+  plus l r => plus r l
 ```
 
 The generated `expr_case` takes an implicit result type, a linear scrutinee
@@ -432,15 +450,13 @@ Both conversion and the substitution reducer implement this computation.
 
 ```
 %data vec : nat -> type -> type where
-  nil : vec 0 A.
-  cons : A -o vec N A -o vec (add N 1) A.
-%end.
+  nil : vec 0 A
+  cons : A -o vec N A -o vec (add N 1) A
 
 rebuild : vec N A -o vec N A = xs =>
   case xs return (n a original => vec n a) of
-    | nil => nil
-    | cons x rest => cons x rest
-  end.
+    nil => nil
+    cons x rest => cons x rest
 ```
 
 The `return` form calls `vec_caseDep` with a motive over the family indices
@@ -450,6 +466,7 @@ for example `cons {T} {K} x rest`. Every field keeps its declared grade.
 Each branch receives the same residual after consuming the scrutinee.
 A case must cover every constructor exactly once, including at a
 specialized index. Parenthesize compound scrutinees and motives.
+
 ### Structural induction
 
 Each family also gets a structural eliminator. The [compiler example](examples/induction.no)
@@ -457,13 +474,12 @@ uses these signatures, with the following generated type for `expr_ind`.
 
 ```
 %data expr : type where
-  num : nat -> expr.
-  sum : expr -o expr -o expr.
-%end.
+  num : nat -> expr
+  sum : expr -o expr -o expr
 
 expr_ind : pi (0 p : pi (0 x : expr). type) (1 e : expr).
   ((pi (w n : nat). p (num n)) &
-   (pi (0 x y : expr). p x -o p y -o p (sum x y))) -> p e.
+   (pi (0 x y : expr). p x -o p y -o p (sum x y))) -> p e
 ```
 
 The signature for `expr_ind` is shown for reference. The declaration
@@ -499,7 +515,7 @@ Deriving these premises from general LF typing and conversion remains open.
 ```
 eval : expr -o nat = e =>
   expr_ind (t => nat) e
-    <n => n, x y left right => add left right>.
+    <n => n, x y left right => add left right>
 ```
 
 With a constant motive this is a fold. With `correct` as the motive it
@@ -518,10 +534,10 @@ binders take precedence. The elaborator infers the types from
 use, orders dependencies before dependents and otherwise uses first occurrence.
 
 ```
-vec : nat -> type -> type.
-nil : vec 0 A.
-cons : A -o vec N A -o vec (add N 1) A.
-id : A -o A = x => x.
+vec : nat -> type -> type
+nil : vec 0 A
+cons : A -o vec N A -o vec (add N 1) A
+id : A -o A = x => x
 ```
 
 Here `cons` starts with `{0 A : type} -> {0 N : nat} ->`. The body of
@@ -532,8 +548,8 @@ checker uses the existing signature. To inspect the elaborated parameters,
 hover over a declaration or one of its uses in the editor.
 
 An uppercase head can also stand for a function. For example, given
-`indexed : pi (0 x : tm). of x -> type.`, the declaration
-`applyAt : pi (0 x : tm). indexed x (H x).` infers the outer argument
+`indexed : pi (0 x : tm). of x -> type`, the declaration
+`applyAt : pi (0 x : tm). indexed x (H x)` infers the outer argument
 `{0 H : pi (w y : tm). of y}`. The argument names are abstracted at
 their original depths. An inferred function uses ordinary arrows by
 default, with erased arguments for type parameters. Declare its type
@@ -546,16 +562,16 @@ younger local that is missing from the function's argument list.
 by a length, then by an element type.
 
 ```
-vec : nat -> type -> type.
-nil : pi (0 a : type). vec 0 a.
-cons : pi (0 n : nat) (0 a : type). a -o vec n a -o vec (add n 1) a.
+vec : nat -> type -> type
+nil : pi (0 a : type). vec 0 a
+cons : pi (0 n : nat) (0 a : type). a -o vec n a -o vec (add n 1) a
 singleton : pi (0 a : type). a -o vec 1 a =
-  a x => cons 0 a x (nil a).
+  a x => cons 0 a x (nil a)
 
-row_type = vec 9 nat.
-board = vec 9 row_type.
-%check singleton nat 42 : vec 1 nat.
-%check board : type.
+row_type = vec 9 nat
+board = vec 9 row_type
+%check singleton nat 42 : vec 1 nat
+%check board : type
 ```
 
 This extends LF with erased type parameters. The arrow `type -> B` means
@@ -603,16 +619,16 @@ The model starts with classified shapes after substitution and conversion.
 
 ## List judgments
 
-`%use lists.` checks [an ordinary data declaration](src/core/lists.no).
+`%use lists` checks [an ordinary data declaration](src/core/lists.no).
 `[a,b]` expands to `cons a (cons b nil)`. A pattern such as `[X|Xs]`
 uses the same constructor, with an explicit tail. The expected type
 can supply the element type of an empty list.
 
 ```
-%use lists.
-head : list nat -> nat -> type.
-first : head [X|Xs] X.
-%query head [20,22] _.
+%use lists
+head : list nat -> nat -> type
+first : head [X|Xs] X
+%query head [20,22] _
 ```
 
 `--proof` reconstructs a term headed by `first`. Query replay compares
@@ -622,31 +638,31 @@ uses nested lists, with `board` taking five derivations.
 
 Use lowercase names for constants. An uppercase initial introduces an
 inferred parameter in a signature and a logic variable in a search goal.
-In `%query pair X X.` both arguments must agree in type and value
+In `%query pair X X` both arguments must agree in type and value
 up to LF conversion. Earlier arguments can determine the type of a later
 field. For example, `decide` can prove both `lt 0 1` and `ne 0 1`, but
 a single `X` cannot stand for proofs at those two different types.
-In `%query pair _ _.` the two arguments are independent. A qualified name such as `Arithmetic::square` names a
+In `%query pair _ _` the two arguments are independent. A qualified name such as `Arithmetic::square` names a
 module member. Ordinary LF relations
 called `column`, `boxes` or `permutation` select their own constructors
 before native solver operations of the same name.
 
 ### Polymorphic list relations
 
-`%use relations.` opens lists and checks the [relation declarations](src/core/relations.no).
+`%use relations` opens lists and checks the [relation declarations](src/core/relations.no).
 `append` concatenates two lists. `concat` flattens a list of lists.
 `each` requires a proof of the supplied predicate for every element.
 `map` relates lists of equal length by applying its binary relation
 to corresponding elements. The two element types can differ.
 
 ```no
-%use relations.
-plus : nat -> nat -> nat -> type.
-addTo : pi (0 k x : nat). plus k x (add k x).
-shift : list nat -> list nat -> type.
-byTwo : map Xs (plus 2) Ys -o shift Xs Ys.
-%query shift [3,4] _.
-%query all append {nat} _ _ [1,2].
+%use relations
+plus : nat -> nat -> nat -> type
+addTo : pi (0 k x : nat). plus k x (add k x)
+shift : list nat -> list nat -> type
+byTwo : map Xs (plus 2) Ys -o shift Xs Ys
+%query shift [3,4] _
+%query all append {nat} _ _ [1,2]
 ```
 
 The first query gives `shift [3, 4] [5, 6]`. Checking `byTwo`
@@ -668,8 +684,8 @@ index beyond the end. The proof counts up from one and never passes
 a supplied index, even when the rest of the list is unknown.
 
 ```no
-%use relations.
-%query all element {nat} _ [5,7,5] 5.
+%use relations
+%query all element {nat} _ [5,7,5] 5
 ```
 
 The two answers have indices 1 and 3. The [crew dispatch example](examples/dispatch.no)
@@ -688,11 +704,11 @@ the parameters are inserted around a definition body automatically,
 just like free uppercase parameters.
 
 ```
-p : nat -> nat -> type.
-r : pi {Y X}. p X Y.
-%check r {2} {3} : p 3 2.
-id : pi {a}. a -o a = x => x.
-%check id 5 : nat.
+p : nat -> nat -> type
+r : pi {Y X}. p X Y
+%check r {2} {3} : p 3 2
+id : pi {a}. a -o a = x => x
+%check id 5 : nat
 ```
 
 The order in `r` is intentional. Without the telescope, first occurrence
@@ -710,14 +726,14 @@ A zero quantity permits its use in types and other erased positions.
 A lambda names the explicit and explicitly declared implicit binders in sequence.
 
 ```
-vec : nat -> type -> type.
-nil : {0 a : type} -> vec 0 a.
-cons : {0 n : nat} -> {0 a : type} -> a -o vec n a -o vec (add n 1) a.
+vec : nat -> type -> type
+nil : {0 a : type} -> vec 0 a
+cons : {0 n : nat} -> {0 a : type} -> a -o vec n a -o vec (add n 1) a
 
-two = cons 17 (cons 42 nil).
-%check two : vec 2 nat.
-%check nil : vec 0 nat.
-one = cons {0} {nat} 17 (nil {nat}).
+two = cons 17 (cons 42 nil)
+%check two : vec 2 nat
+%check nil : vec 0 nat
+one = cons {0} {nat} 17 (nil {nat})
 ```
 
 The [elaborator](src/core/elab.rs) inserts fresh holes at omitted positions
@@ -734,8 +750,8 @@ checker. A clash test can also stop at a shared fixed subterm. These
 rules keep an unrelated hole from forcing repeated expansion of a
 [shared definition](tests/lf.py).
 
-A bare `empty = nil.` leaves the element type unknown. Write
-`empty = nil {nat}.` or `empty : vec 0 nat = nil.` to supply it.
+A bare `empty = nil` leaves the element type unknown. Write
+`empty = nil {nat}` or `empty : vec 0 nat = nil` to supply it.
 The elaborator uses structural matching, higher-order patterns and
 exact inverses for natural indices. For example, matching `vec (add n 1) a`
 against `vec 1 a` determines `n = 0`. The same rule lets synthesis
@@ -756,14 +772,14 @@ In [the HOAS example](examples/patterns.no), the argument `body` is
 implicit. Its value can be recovered from an equation under a binder.
 
 ```
-tm : type.
-lam : (tm -o tm) -o tm.
-of : tm -> type.
+tm : type
+lam : (tm -o tm) -o tm
+of : tm -> type
 intro : {0 body : tm -o tm} ->
-  (pi (0 x : tm). of x -o of (body x)) -o of (lam body).
+  (pi (0 x : tm). of x -o of (body x)) -o of (lam body)
 
-typedId = intro (x h => h).
-%check typedId : of (lam (x => x)).
+typedId = intro (x h => h)
+%check typedId : of (lam (x => x))
 ```
 
 The assumption `h` has type `of x`. Using it where `of (body x)` is
@@ -807,7 +823,7 @@ command supplies only a name and type.
 
 ```
 %synth transpose : pi (0 n : nat) (w m : nat) (0 a : type).
-  vec n (vec m a) -o vec m (vec n a).
+  vec n (vec m a) -o vec m (vec n a)
 ```
 
 The [search procedure](src/synth.rs) constructs the following term.
@@ -927,23 +943,23 @@ for the scope of the preservation example and the extra checks required
 for a metatheorem over all contexts.
 
 The short [mode declaration](TWELF.md#modes) checks the order in which
-an LF rule can determine its parameters. `%mode eval +M -V.` requires
+an LF rule can determine its parameters. `%mode eval +M -V` requires
 a known term `M` and a determined output value `V`. The argument names
 must be distinct. A star means the mode imposes no requirement on
 that argument. Modes and grades are separate. A successful check leaves
 coverage, context and termination obligations open.
 
 [Graded blocks](TWELF.md#graded-context-blocks) describe the local
-hypotheses that a premise may introduce. Write `%worlds () (p _).` for
-the empty world or `%worlds (a | b) (p _).` for repeated blocks chosen
+hypotheses that a premise may introduce. Write `%worlds () (p _)` for
+the empty world or `%worlds (a | b) (p _)` for repeated blocks chosen
 from `a` and `b`. Fields have quantity `w` by default. A `some`
 parameter belongs to the context preceding its block.
 
 [A termination order](TWELF.md#descent-on-derivations) selects one
-explicit input, as in `%terminates E (pres E _ _).`. In the supported
+explicit input, as in `%terminates E (pres E _ _)`. In the supported
 fragment each recursive call must take a strict constructor subterm in
 the selected position. [Mutual calls](TWELF.md#mutually-recursive-rule-trees)
-share one directive, as in `%terminates N (even N _) (odd N _).`.
+share one directive, as in `%terminates N (even N _) (odd N _)`.
 A terminating relation can still fail to produce an answer.
 
 No can export the unsplit [input coverage matrix](TWELF.md#input-coverage)
@@ -957,7 +973,7 @@ A named parameter can be determined by the conclusion.
 [An indexed rule](examples/dependent.no) has the following type.
 
 ```
-build : pi (1 n : nat). P n -o Q n -o R n.
+build : pi (1 n : nat). P n -o Q n -o R n
 ```
 
 Given the goal `R n`, search supplies the explicit argument `n` and
@@ -970,7 +986,7 @@ witnesses even when they leave the same residual.
 erased `x`. Both `a` and `b` are available, but only `b` leads to a proof.
 Try `no --bits 0 examples/choose.no` and
 `no --proof --bits 1 examples/choose.no`. The former fails and the
-latter returns `example = mk b pb qb.` The checker validates the entire
+latter returns `example = mk b pb qb`. The checker validates the entire
 application after substitution.
 
 Witnesses can be local assumptions, declared objects, projections of
@@ -1027,11 +1043,11 @@ no --proof --bits 1 examples/exchange.no
 The first asks for a bit. The second lists both orders.
 
 ```
-0 [0b0, 0b0.1) exchange = f => x => y => f y x.
-1 [0b0.1, 0b1) exchange = f => x => y => f x y.
+1 [0b0.1, 0b1) exchange = f x y => f x y
+0 [0b0, 0b0.1) exchange = f x y => f y x
 ```
 
-The third exports just the second assignment for independent LF replay.
+The third exports the assignment at bit `1` for independent LF replay.
 With `--bit-depth`, proof mode returns the first checked assignment.
 Ordinary interval output lists all reached successes. A failed premise
 closes that path. Failure of this bounded strategy carries no logical
@@ -1060,9 +1076,9 @@ at the declared grade, substitutes the witness into the result type and
 searches for an inhabitant of the resulting refutation type.
 
 ```
-five = 5.
-fifteen = 15.
-%synth large : not (pi (w n : nat). lt n 10).
+five = 5
+fifteen = 15
+%synth large : not (pi (w n : nat). lt n 10)
 ```
 
 Choosing `five` leaves the uninhabited arithmetic goal `not (lt 5 10)`.
@@ -1075,9 +1091,9 @@ an inhabitant of `A` never supplies a term of `not A`.
 [An example](examples/refute.no) finds, checks and consumes a counterexample.
 
 ```
-small : type = pi (w n : nat). lt n 10.
-%find bad through 20 : not small.
-exclude : small -o void = all => cut all bad.
+small : type = pi (w n : nat). lt n 10
+%find bad through 20 : not small
+exclude : small -o void = all => cut all bad
 ```
 
 For a single explicit product, the independent [Lean verifier](formal/README.md#natural-quantification)
@@ -1085,7 +1101,7 @@ can check the certificate against the original query. Try
 [the square-bound example](examples/counterexample.no).
 
 The returned term for `small` is `counter 10 decide`. Replace the find command with
-`bad : not small = counter 10 decide.` to replay it without search.
+`bad : not small = counter 10 decide` to replay it without search.
 The checker instantiates the body at 10 and checks negative evidence for
 `lt 10 10`. The witness field inherits the product's quantity. `decide`
 checks closed `lt` and `ne` comparisons, their conjunctions and their refutations
@@ -1115,11 +1131,11 @@ synthesize its type, so a bare counterexample needs a typed binding.
 [Tensor](examples/tensor.no) defines the multiplicative pair in No.
 
 ```
-tensor_type : type -> type -> type = a b => not (a -o not b).
+tensor_type : type -> type -> type = a b => not (a -o not b)
 tensor : {0 a b : type} -> a -o b -o tensor_type a b =
-  a b x y => counter x y.
-fold : tensor_type nat nat -o nat = p => unpack p add.
-%norm fold (tensor 20 22) : nat.
+  a b x y => counter x y
+fold : tensor_type nat nat -o nat = p => unpack p add
+%norm fold (tensor 20 22) : nat
 ```
 
 The result is 42. Both components are consumed once. For a dependent
@@ -1180,8 +1196,8 @@ can hold a linear input. For example, `x => <x, toTop x>`
 checks at `A -o A & top`. Both branches consume `x` exactly once.
 
 ```
-absurd : void -o R = v => v R.
-contradict : A -o not A -o R = x n => absurd (cut x n).
+absurd : void -o R = v => v R
+contradict : A -o not A -o R = x n => absurd (cut x n)
 ```
 
 These definitions take implicit erased type arguments. The second gives
@@ -1206,10 +1222,9 @@ Run `no examples/modalities.no` to check the [examples](examples/modalities.no).
 
 ```
 %data bang : type -> type where
-  ur : A -> bang A.
-%end.
-whyNot : type -> type = a => pi (0 r : type). not a -> r.
-par : type -> type -> type = a b => (not b -o a) & (not a -o b).
+  ur : A -> bang A
+whyNot : type -> type = a => pi (0 r : type). not a -> r
+par : type -> type -> type = a b => (not b -o a) & (not a -o b)
 ```
 
 `ur` requires a reusable input. Opening the box consumes it once and makes
@@ -1277,7 +1292,7 @@ A variable `p : tensor a b` does not expose its fields. For any linear
 consumer `f`, define
 
 ```
-through a b c f p = unpack p (x y => f (tensorI x y)).
+through a b c f p = unpack p (x y => f (tensorI x y))
 ```
 
 Opening the package first makes a second opening redundant. In
@@ -1291,9 +1306,9 @@ For a direct application the caller can instead supply a constructor
 view for this one value. The second field can depend on the first.
 
 ```
-indexed a b = not (pi (1 x : a). not (b x)).
+indexed a b = not (pi (1 x : a). not (b x))
 view a b p = pi (0 pred : indexed a b -> type).
-  (pi (0 x : a) (0 y : b x). pred (counter x y)) -o pred p.
+  (pi (0 x : a) (0 y : b x). pred (counter x y)) -o pred p
 ```
 
 A view proves any predicate at `p` given a proof at every constructor.
@@ -1368,10 +1383,10 @@ graph. It does not construct an LF equality proof.
 as ordinary additive products.
 
 ```
-lol : type -> type -> type = a b => par (not a) b.
-%apply lol = snd.
-iso : type -> type -> type = a b => lol b a & lol a b.
-%apply iso = snd snd.
+lol : type -> type -> type = a b => par (not a) b
+%apply lol = snd
+iso : type -> type -> type = a b => lol b a & lol a b
+%apply iso = snd snd
 ```
 
 `%apply` gives a local type family one path through additive projections.
@@ -1386,10 +1401,10 @@ For example, `inv` is itself an isomorphism. All three checks below
 use the same declaration in [Modal.no](examples/Modal.no).
 
 ```
-inv : iso (iso A B) (iso B A) = swap_with {lol B A} {lol A B}.
-%check inv : iso (iso nat ()) (iso () nat).
-%check inv : lol (iso nat ()) (iso () nat).
-%check inv : iso nat () -o iso () nat.
+inv : iso (iso A B) (iso B A) = swap_with {lol B A} {lol A B}
+%check inv : iso (iso nat ()) (iso () nat)
+%check inv : lol (iso nat ()) (iso () nat)
+%check inv : iso nat () -o iso () nat
 ```
 
 The corresponding [higher-order calls](examples/modalities.no) pass
@@ -1471,11 +1486,11 @@ each arm against the same outer linear budget. In search constraints,
 `+` retains its arithmetic meaning.
 
 ```
-alpha : type.
-beta : type.
-select : alpha & beta -o alpha = x => fst x.
-%contra reject = select.
-%check reject : not alpha -o not alpha + not beta.
+alpha : type
+beta : type
+select : alpha & beta -o alpha = x => fst x
+%contra reject = select
+%check reject : not alpha -o not alpha + not beta
 ```
 
 The result is `negative => inl negative`. Given a closed transparent
@@ -1513,11 +1528,11 @@ the ordinary arrow rule. The test is syntactic, so an occurrence inside
 an application of a constant family still counts.
 
 ```
-at : nat -> type.
-table : type = pi (0 i : nat). at i.
+at : nat -> type
+table : type = pi (0 i : nat). at i
 lookup : pi (0 chooseAt : table -> nat) (1 t : table). at (chooseAt t) =
-  chooseAt t => t (chooseAt t).
-%contra challenge = lookup.
+  chooseAt t => t (chooseAt t)
+%contra challenge = lookup
 ```
 
 The resulting term is `chooseAt t n => counter (chooseAt t) n`.
@@ -1565,13 +1580,16 @@ readback can print the matching projections on the right.
 The [application example](examples/apply.no) asks for a term that uses
 both a function and its argument exactly once. The candidate can come
 from [`no --proof`](PROOFS.md#replaying-a-synthesis-result) or from a
-person. Try a handwritten proof with the standalone Rust checker.
+person. Align assignments (`name = term`), `%check` commands and any
+[`%inputs` lines](RELATIONS.md#checking-computed-arguments) in a text
+certificate. Compiled graphs keep their own wire format. Try a handwritten
+proof with the standalone Rust checker.
 
 ```sh
 cargo build --release --locked --bin no-check
 d=$(mktemp -d)
 src=examples/apply.no
-printf '%s\n' 'apply = f x => f x.' > "$d/apply.proof"
+printf '%s\n' 'apply = f x => f x' > "$d/apply.proof"
 target/release/no-check --compile-proof "$d/apply.proof" "$src" > "$d/apply.dag"
 target/release/no-check --verify-proof "$d/apply.dag" "$src"
 ```
@@ -1727,9 +1745,9 @@ d=$(mktemp -d)
 cp examples/Caller.no "$d/"
 no --certify examples/compiler.no examples/certify.no > "$d/claims.no"
 cat examples/compiler.no - > "$d/expected.no" <<'EOF'
-%query compiled (bin (num 20) (num 22)) C N.
-%query compiled (bin (bin (num 1) (num 2)) (num 3)) C N.
-%query certified (bin (var 1) (var 3)) C F H.
+%query compiled (bin (num 20) (num 22)) C N
+%query compiled (bin (bin (num 1) (num 2)) (num 3)) C N
+%query certified (bin (var 1) (var 3)) C F H
 EOF
 no-check --verify-proof "$d/claims.no" "$d/expected.no"
 ```
@@ -1762,7 +1780,7 @@ an additive pair. The first claim is
 
 ```
 %check (certificate (bin (num 20) (num 22))) :
-  (compiled (bin (num 20) (num 22)) (push_op 20 (push_op 22 (add_op halt))) 42).
+  (compiled (bin (num 20) (num 22)) (push_op 20 (push_op 22 (add_op halt))) 42)
 ```
 
 `certificate` instantiates a [compiler theorem](#compiler-experiment)
@@ -1781,7 +1799,7 @@ the corresponding behavioral property `agrees` but fails `compiled`.
 
 ## Refinement and behavioral quotients
 
-`%use foundation.` checks the bundled [foundation](src/core/foundation.no).
+`%use foundation` checks the bundled [foundation](src/core/foundation.no).
 `eq` is Leibniz equality with linear transport. `refine` packages a value
 with an erased obligation by quantifying over result types. [Digits](examples/refinement.no)
 demonstrates construction and consumption.
@@ -1795,11 +1813,11 @@ dropped or repeated. The argument still has to typecheck, including its
 sorts. Its occurrences leave the caller's residual environment unchanged.
 
 ```
-%use foundation.
+%use foundation
 copy : nat -o refine nat (y => nat) =
-  x => pack nat (y => nat) x (add x x).
+  x => pack nat (y => nat) x (add x x)
 drop : nat -o refine nat (y => nat -o nat) =
-  x => pack nat (y => nat -o nat) x (z => 0).
+  x => pack nat (y => nat -o nat) x (z => 0)
 ```
 
 Here `pack` consumes the first `x` as its live payload. The two references

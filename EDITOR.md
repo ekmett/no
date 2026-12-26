@@ -50,8 +50,8 @@ elaborates the printed term again in the context preceding the command.
 Alternatively, put the following in a new buffer.
 
 ```
-alpha : type.
-identity : alpha -o alpha = _.
+alpha : type
+identity : alpha -o alpha = _
 ```
 
 The underscore here marks an unfinished definition. A quick fix there
@@ -62,8 +62,8 @@ before it can accept the definition. An unresolved goal has no quick fix.
 A hole may also sit under binders or in an application. For example,
 
 ```
-sum : nat -o nat -o nat = x y => add x _.
-both : nat -o nat & nat = x => <x, _>.
+sum : nat -o nat -o nat = x y => add x _
+both : nat -o nat & nat = x => <x, _>
 ```
 
 The first edit proposes `y`. The other branch in `both` uses `x`, so the
@@ -76,8 +76,8 @@ For several holes in a single typed definition, request the quick fix at
 the first underscore. The server proposes all replacements together.
 
 ```
-plus : nat -o nat -o nat = x y => add _ _.
-both : nat -o nat & nat = x => <_, _>.
+plus : nat -o nat -o nat = x y => add _ _
+both : nat -o nat & nat = x => <_, _>
 ```
 
 Here the two arguments of `add` must be different and each alternative

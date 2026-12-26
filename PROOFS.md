@@ -91,7 +91,8 @@ The arithmetic, inhabitation and ordered-search plans start with
 uses `NO-COLUMNS-1`. Regenerate previous plans **and their proofs** from
 the original source. The header is part of the public transcript, so
 editing a header alone cannot migrate a proof. Source-level LF
-certificates should be replayed with the updated checker.
+certificates use the same [layout](LF.md#layout) as the source. Convert
+both files to that syntax before replaying older text certificates.
 
 ## Replaying a synthesis result
 
@@ -770,7 +771,7 @@ The library entry point is `plan.opening(input)?.verify_exact(root, &nonce)?`.
 
 To reuse public arithmetic across openings, choose supplied variables by
 their original wire IDs. For example, with the query in
-[pythagoras.no](examples/pythagoras.no) changed to `%query triple _ _ _.`,
+[pythagoras.no](examples/pythagoras.no) changed to `%query triple _ _ _`,
 wire 2 is the hypotenuse.
 
 ```rust
@@ -1376,7 +1377,7 @@ echo '$values 7 24 25' > "$d/triangle"
 "$r" --boundary "$d/ring" "$d/full" > "$d/boundary"
 wc -c "$d/full" "$d/boundary"
 sed '/^%query/,$d' "$p" > "$d/answer.no"
-echo 'result : triple 7 24 25 = decide.' >> "$d/answer.no"
+echo 'result : triple 7 24 25 = decide' >> "$d/answer.no"
 "$c" --core result "$d/answer.no" > "$d/answer.core"
 root=$("$r" --commit "$d/ring" "$d/full" "$d/nonce")
 public=$("$r" --prove-fri --stats "$root" "$d/ring" "$d/boundary" "$d/nonce" "$d/proof")
@@ -1421,8 +1422,8 @@ k=formal/.lake/build/bin/no-lean
 r=proof/target/release/no-replay
 cat > "$p" <<'EOF'
 pair : nat -> nat -> nat -> type = s t x =>
-  lt s 4 & lt t 4 & lt x 4 & not (ne (add s t) 3).
-%query pair (X+Y) (J+(K*2)) X.
+  lt s 4 & lt t 4 & lt x 4 & not (ne (add s t) 3)
+%query pair (X+Y) (J+(K*2)) X
 EOF
 "$c" --draw-answers --seed 3 --proof "$p" > "$d/claim"
 "$check" --compile-proof "$d/claim" "$p" > "$d/graph"
@@ -1488,7 +1489,7 @@ The wider 16-bit ring accommodates the compiler's scratch values. Rust's
 
 The verifier supplies the width and source independently. Use the same
 ring bytes and opening in both checks. `--link-signed` accepts either
-`$values` or `$boundary` and emits `%check decide : (scale -3 -5 2 -7).`
+`$values` or `$boundary` and emits `%check decide : (scale -3 -5 2 -7)`.
 If the claim requires a particular answer, compare the recovered arguments
 with that answer as well. [Tests](tests/signed.py) exercise two valid
 answers to one query and reject mismatched openings and overflow.
@@ -1508,8 +1509,8 @@ r=proof/target/release/no-replay
 c=target/release/no-check
 cat > "$p" <<'EOF'
 p : int -> int -> type = a b =>
-  lt (int_mul a a) 2 & lt (int_mul b b) 5.
-%query p (int_add X 1) (sub 1 Y).
+  lt (int_mul a a) 2 & lt (int_mul b b) 5
+%query p (int_add X 1) (sub 1 Y)
 EOF
 "$k" --answer-support "$p"
 "$k" --signed-plan 8 "$p" > "$d/plan"
@@ -1948,7 +1949,7 @@ inconclusive.
 
 In a typed LF query, a visible definition of a closed natural can stand
 for its value, directly or inside a supported calculation. For example,
-with `n : nat = add 2 1.`, the query argument `n` contributes the same
+with `n : nat = add 2 1`, the query argument `n` contributes the same
 public constant as `3` in `--air`, `--air-witness` and `--separator`.
 The numeric statement binds the value. LF replay separately checks the
 source and import scope. Opaque names and signed values, even signed

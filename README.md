@@ -21,8 +21,8 @@ check=target/release/no-check
 d=$(mktemp -d)
 
 cat examples/Caller.no - > "$d/reads.no" <<'NO'
-%norm run (i => 21) (compile (twoReads 1 3) halt) empty start : state.
-%norm run (i => 21) (compile (twoReads 3 1) halt) empty start : state.
+%norm run (i => 21) (compile (twoReads 1 3) halt) empty start : state
+%norm run (i => 21) (compile (twoReads 3 1) halt) empty start : state
 NO
 "$no" "$d/reads.no"
 ```
@@ -30,6 +30,10 @@ NO
 Both runs leave 42 on the stack. The final two lines show different
 read histories, `[1, 3]` and `[3, 1]`. A caller who sees the history can
 tell the programs apart.
+
+No uses [indentation](LF.md#layout) to separate declarations. Start each
+command in the same column, as with the two `%norm` lines above. Indent
+continuation lines and leave off trailing periods.
 
 Check the proofs for two choices of observable behavior.
 
@@ -40,7 +44,7 @@ Check the proofs for two choices of observable behavior.
 
 ### What can a caller observe?
 
-The [stack compiler](examples/compiler.no#L102-L127) preserves and
+The [stack compiler](examples/compiler.no#L102-L126) preserves and
 reflects behavior. Source expressions agree when they compute the same
 value and extend the read history identically in every environment.
 Compiled blocks agree when every caller sees the same final machine
@@ -52,12 +56,12 @@ resulting state exposes both source observations.
 
 ```no
 reflects : pi (1 x y : expr). equivalent (compile x) (compile y) -o same x y =
-  x y proof rho h => distinguishes x y rho h (proof rho halt empty h).
+  x y proof rho h => distinguishes x y rho h (proof rho halt empty h)
 ```
 
 Here `pi` quantifies over expressions, `1` marks a linear parameter
 and `-o` a linear arrow. The proof uses its hypothesis once.
-[`swapReads`](examples/compiler.no#L138-L146) uses this result to
+[`swapReads`](examples/compiler.no#L136-L144) uses this result to
 show that exchanging two reads preserves behavior **exactly when the
 addresses coincide**.
 
@@ -68,12 +72,12 @@ literals and addition. Observe just the value, and `20 + 22` and `42`
 belong to the same equivalence class.
 
 ```no
-same : expr -> expr -> type = x y => eq nat (eval x) (eval y).
-behavior = quot expr same.
+same : expr -> expr -> type = x y => eq nat (eval x) (eval y)
+behavior = quot expr same
 
 reflect : behavior -o nat =
-  lift expr same nat eval (x y h => h).
-reify : nat -o behavior = n => classOf expr same (num n).
+  lift expr same nat eval (x y h => h)
+reify : nat -o behavior = n => classOf expr same (num n)
 ```
 
 To [lift a function](LF.md#quotients) to the quotient, prove that it
@@ -90,7 +94,7 @@ with any linear continuation agrees with handing it the value directly.
 ```no
 correct : expr -> type = e =>
   pi (0 r : type) (0 k : nat -o r).
-    eq r (compile e r k) (k (eval e)).
+    eq r (compile e r k) (k (eval e))
 ```
 
 `compilerOK` proves this by induction for expressions built from the
@@ -106,9 +110,9 @@ evaluate `(λf. f 0) (λx. x)`, then find a proof that the result has
 the original type.
 
 ```no
-%synth typed : of input base.
-%synth result : eval input (lit 0).
-%query pres input (lit 0) base result typed _.
+%synth typed : of input base
+%synth result : eval input (lit 0)
+%query pres input (lit 0) base result typed _
 ```
 
 The [application case](examples/linear-stlc.no#L37-L45) does substitution
@@ -137,8 +141,8 @@ supply. When both fields have the same type, which field should a
 refutation of the result challenge?
 
 ```no
-first : alpha & alpha -o alpha = x => fst x.
-%contra handmade = first by n => inl n.
+first : alpha & alpha -o alpha = x => fst x
+%contra handmade = first by n => inl n
 ```
 
 ```sh
@@ -212,7 +216,7 @@ reconstructs the arithmetic and checks the plan against the query. The
 result is an LF certificate that `no-check` can replay.
 
 ```no
-%check decide : (triple 15 20 25).
+%check decide : (triple 15 20 25)
 ```
 
 The optional [Lean projection verifier](proof/lean/README.md) checks the

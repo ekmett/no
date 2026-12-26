@@ -152,7 +152,7 @@ arguments. It must be fully applied wherever a type is required.
 In [push.no](examples/push.no), the constructor has type
 
 ```no
-cons : {0 n : nat} -> {0 a : type} -> a -o vec n a -o vec (add n 1) a.
+cons : {0 n : nat} -> {0 a : type} -> a -o vec n a -o vec (add n 1) a
 ```
 
 The graph records both inferred arguments to `cons x xs` and the
@@ -194,16 +194,17 @@ the checker a single goal.
 
 ```no
 %data expr : type where
-  lit : nat -o expr.
-  plus : expr -o expr -o expr.
-%end.
-%synth mirror : expr -o expr.
+  lit : nat -o expr
+  plus : expr -o expr -o expr
+%synth mirror : expr -o expr
 ```
 
 Use the following witness as the input to `--compile-proof`.
 
 ```no
-mirror = e => case e of | lit n => lit n | plus l r => plus r l end.
+mirror = e => case e of
+  lit n => lit n
+  plus l r => plus r l
 ```
 
 The compiler elaborates the body to
@@ -222,7 +223,7 @@ parameters `A` then `N` for `cons`. A
 [named order](LF.md#named-inferred-parameters) puts the length first.
 
 ```no
-cons : pi {N A}. A -o vec N A -o vec (add N 1) A.
+cons : pi {N A}. A -o vec N A -o vec (add N 1) A
 ```
 
 The event reader infers independent natural and type parameters in
@@ -237,20 +238,19 @@ return a type that varies with those indices. For example, use this source
 with the [event commands](#fixed-width-events).
 
 ```no
-p : nat -> type.
-z : p 0.
-step : pi (0 k : nat). p k -o p (add k 1).
+p : nat -> type
+z : p 0
+step : pi (0 k : nat). p k -o p (add k 1)
 %data box : nat -> type where
-  empty : box 0.
-  seal : pi (0 i : nat). p i -o box (add i 1).
-%end.
-%synth use : pi (0 n : nat). box n -o p n.
+  empty : box 0
+  seal : pi (0 i : nat). p i -o box (add i 1)
+%synth use : pi (0 n : nat). box n -o p n
 ```
 
 The proof can name the generated operator directly.
 
 ```no
-use = n x => box_caseDep (i b => p i) {n} x <z,step>.
+use = n x => box_caseDep (i b => p i) {n} x <z,step>
 ```
 
 The body of the motive ignores the erased subject `b`. The two arms
@@ -265,16 +265,15 @@ The same projection supports induction. For example, replace the
 
 ```no
 %data chain : nat -> type where
-  end0 : chain 0.
-  more : pi (0 i : nat). chain i -o chain (add i 1).
-%end.
-%synth follow : pi (0 n : nat). chain n -o p n.
+  end0 : chain 0
+  more : pi (0 i : nat). chain i -o chain (add i 1)
+%synth follow : pi (0 n : nat). chain n -o p n
 ```
 
 Use this witness with the original `p`, `z` and `step` declarations.
 
 ```no
-follow = n s => chain_ind (i x => p i) {n} s <z,i child ih => step i ih>.
+follow = n s => chain_ind (i x => p i) {n} s <z,i child ih => step i ih>
 ```
 
 The method receives the child at grade zero and the hypothesis `ih`
@@ -309,7 +308,7 @@ library's indexed fold.
 
 ```no
 transpose = n m a x =>
-  fold x (i => vec m (vec i a)) (replicate m nil) (k => zipWith cons).
+  fold x (i => vec m (vec i a)) (replicate m nil) (k => zipWith cons)
 ```
 
 The checker specializes `pi (0 p : nat -> type)` at the supplied
@@ -330,11 +329,11 @@ within the graph and event limits. For example, a binary motive can
 exchange the indices of an outer family.
 
 ```no
-k : pi (0 p : nat -> nat -> type) (0 n m : nat). p m n.
-%synth use : pi (0 f : nat -> nat -> type) (0 a b : nat). f a b.
+k : pi (0 p : nat -> nat -> type) (0 n m : nat). p m n
+%synth use : pi (0 f : nat -> nat -> type) (0 a b : nat). f a b
 ```
 
-The assignment `use = f a b => k (i j => f j i) a b.` supplies one
+The assignment `use = f a b => k (i j => f j i) a b` supplies one
 lambda per index. The [checkers](tests/events.py) check every occurrence
 against its own binder, even in an argument the callee discards. A
 `type` parameter remains a type variable. Only the generated operators
@@ -462,7 +461,7 @@ Use the tools and temporary directory above.
 ```sh
 p=examples/route.no
 "$lean" --spine-plan "$p" > "$d/plan"
-echo 'route = n a x y z => <finish (pack x y) z, finish (pack z y) x>.' > "$d/term"
+echo 'route = n a x y z => <finish (pack x y) z, finish (pack z y) x>' > "$d/term"
 "$check" --compile-proof "$d/term" "$p" > "$d/graph"
 "$check" --verify-proof "$d/graph" "$p"
 "$lean" --spine-values "$d/graph" "$p" > "$d/values"
@@ -585,15 +584,14 @@ conversion but falls outside this plan.
 #### Planning an ordinary generated case
 
 ```no
-a : type.
-q : nat -> type.
+a : type
+q : nat -> type
 %data box : nat -> type where
-  wrap : a -o box 3.
-%end.
-%synth use : box 3 -o (a -o q 5) -o q 5.
+  wrap : a -o box 3
+%synth use : box 3 -o (a -o q 5) -o q 5
 ```
 
-The opening for `use = x h => box_case {q 5} {3} x h.` supplies
+The opening for `use = x h => box_case {q 5} {3} x h` supplies
 the addresses of `x` and `h`. The goal fixes the result type `q 5`.
 The type `box 3` of the subject fixes the index `3`, which does not
 appear in the goal. The [source declaration](formal/DataSignature.lean)
@@ -613,13 +611,12 @@ recovers the original addresses independently.
 #### Opening a polymorphic method
 
 ```no
-o : type.
-sink : pi (0 a b : type). a -o b -o o.
+o : type
+sink : pi (0 a b : type). a -o b -o o
 %data packet : nat -> type -> type where
   pack : pi (0 t : type) (0 i : nat) (0 p : nat -> type).
-         p i -o t -o packet i t.
-%end.
-%synth use : pi (0 n : nat) (0 b : type). packet n b -o o.
+         p i -o t -o packet i t
+%synth use : pi (0 n : nat) (0 b : type). packet n b -o o
 ```
 
 The subject determines the two erased family parameters. The method
@@ -627,8 +624,8 @@ can introduce a fresh type, a natural and a family before binding the
 two fields. Both terms open the same plan.
 
 ```no
-use = n b x => packet_case {o} {n} {b} x (t i p u v => sink (p i) t u v).
-use = n b x => packet_case {o} {n} {b} x (t i p u v => sink t (p i) v u).
+use = n b x => packet_case {o} {n} {b} x (t i p u v => sink (p i) t u v)
+use = n b x => packet_case {o} {n} {b} x (t i p u v => sink t (p i) v u)
 ```
 
 Each opening fixes the type arguments of `sink` and the corresponding
@@ -651,12 +648,12 @@ An ordinary input can fix the indices of a family argument further
 along the telescope.
 
 ```no
-o : type.
-tag : nat -> type.
+o : type
+tag : nat -> type
 sink : pi (0 i : nat) (1 e : tag i) (0 f : nat -> type) (0 t : type).
-       f i -o t -o o.
+       f i -o t -o o
 %synth use : pi (0 n : nat) (0 p q : nat -> type).
-             tag n -o p n -o q n -o o.
+             tag n -o p n -o q n -o o
 ```
 
 The input `e : tag n` determines `i`. Two choices remain for the
@@ -664,8 +661,8 @@ family application `f i`. Each choice fixes the remaining type `t`
 and the order of the fields.
 
 ```no
-use = n p q e x y => sink n e (j => p j) (q n) x y.
-use = n p q e x y => sink n e (j => q j) (p n) y x.
+use = n p q e x y => sink n e (j => p j) (q n) x y
+use = n p q e x y => sink n e (j => q j) (p n) y x
 ```
 
 The opening records which specialization was used. Readback
@@ -682,19 +679,19 @@ index is inside the family application, the planner leaves it unresolved.
 #### Checking interacting family arguments
 
 ```no
-pair : nat -> nat -> type.
-tie : type -> type -> type.
-o : type.
+pair : nat -> nat -> type
+tie : type -> type -> type
+o : type
 k : pi (0 i j : nat) (0 f : nat -> type) (1 x : f i) (0 g : nat -> type).
-    pair i j -o g j -o tie (f j) (g i) -o o.
+    pair i j -o g j -o tie (f j) (g i) -o o
 %synth use : pi (0 n m : nat) (0 p q : nat -> type).
-             p n -o pair n m -o q m -o tie (p m) (q n) -o o.
+             p n -o pair n m -o q m -o tie (p m) (q n) -o o
 ```
 
 The proof can pass both families in one application.
 
 ```no
-use = n m p q u e v z => k n m (i => p i) u (j => q j) e v z.
+use = n m p q u e v z => k n m (i => p i) u (j => q j) e v z
 ```
 
 The input `e` fixes the ordered indices. The type of `z` constrains
@@ -711,19 +708,19 @@ A family application can depend on the order of a whole class of
 linear inputs.
 
 ```no
-tag : nat -> type.
-o : type.
+tag : nat -> type
+o : type
 sink : pi (0 f : nat -> nat -> nat -> type) (0 i j k : nat).
-       tag i -o tag j -o tag k -o f i j k -o o.
+       tag i -o tag j -o tag k -o f i j k -o o
 %synth use : pi (0 n m l : nat) (0 p : nat -> nat -> nat -> type).
-             tag n -o tag m -o tag l -o p n m l -o o.
+             tag n -o tag m -o tag l -o p n m l -o o
 ```
 
 The final input `w` keeps its type `p n m l` in both proofs.
 
 ```no
-use = n m l p x y z w => sink (i j k => p i j k) n m l x y z w.
-use = n m l p x y z w => sink (i j k => p k i j) m l n y z x w.
+use = n m l p x y z w => sink (i j k => p i j k) n m l x y z w
+use = n m l p x y z w => sink (i j k => p k i j) m l n y z x w
 ```
 
 With `k` distinct marker indices, one operand plan can cover all
@@ -740,7 +737,7 @@ multiset of marker families attached to each one. For example, in
 sink : pi (0 f : nat -> nat -> nat -> nat -> nat -> type)
           (0 i j k l m : nat).
        flag m -o tag j -o tag l -o flag k -o tag k -o tag i -o
-       flag l -o tag m -o f i j k l m -o o.
+       flag l -o tag m -o f i j k l m -o o
 ```
 
 `i` and `j` carry just `tag`. The last three indices also carry
@@ -941,15 +938,15 @@ candidate payload. The following query uses the three-index `sink`
 above with a closed producer for each `tag`.
 
 ```no
-fresh : pi (0 i : nat). tag i.
-%synth choose : pi (0 n m l : nat). tag n -o tag m -o tag l -o o.
+fresh : pi (0 i : nat). tag i
+%synth choose : pi (0 n m l : nat). tag n -o tag m -o tag l -o o
 ```
 
 Both terms use the same order and the same family body.
 
 ```no
-choose = n m l x y z => sink (i j k => tag i) n m l x y z (fresh n).
-choose = n m l x y z => sink (i j k => tag i) n m l (fresh n) y z x.
+choose = n m l x y z => sink (i j k => tag i) n m l x y z (fresh n)
+choose = n m l x y z => sink (i j k => tag i) n m l (fresh n) y z x
 ```
 
 There are 36 choices across the six orders, three payloads and two
@@ -962,17 +959,16 @@ matching rules and their usual limits.
 #### Inferring a dependent case motive
 
 ```no
-p : nat -> nat -> nat -> type.
+p : nat -> nat -> nat -> type
 %data point : nat -> nat -> type where
-  origin : point 0 1.
-%end.
-%synth use : pi (0 m a b : nat). point a b -o p m 1 0 -o p m b a.
+  origin : point 0 1
+%synth use : pi (0 m a b : nat). point a b -o p m 1 0 -o p m b a
 ```
 
 The producer can supply the following proof.
 
 ```no
-use = m a b x h => point_caseDep (i j s => p m j i) {a} {b} x h.
+use = m a b x h => point_caseDep (i j s => p m j i) {a} {b} x h
 ```
 
 The subject `x` exposes `a` and `b` in declaration order. Abstracting
@@ -980,7 +976,7 @@ both variables in `p m b a` gives `p m j i`, with `m` still referring
 to the outer binder. The motive ignores the erased subject `s`.
 At `origin` it demands `p m 1 0`, exactly the type of `h`. A handler
 can also be a fully applied constant with erased arguments fixed by
-its type, such as `mark m` for `mark : pi (0 m : nat). p m 1 0.`
+its type, such as `mark m` for `mark : pi (0 m : nat). p m 1 0`.
 
 The source independently generates the projected declarations.
 They can enter a plan only through a checked motive application.
@@ -999,22 +995,21 @@ source-only rule does not infer subject-dependent bodies.
 #### Reusable operands and induction
 
 ```no
-p : nat -> type.
-z : p 0.
-join : pi (0 i j : nat). p i -o p (add j 1) -> p (add i j).
+p : nat -> type
+z : p 0
+join : pi (0 i j : nat). p i -o p (add j 1) -> p (add i j)
 %data tree : nat -> type where
-  leaf : tree 0.
+  leaf : tree 0
   fork : pi (0 i : nat) (1 l : tree i) (0 j : nat) (w r : tree (add j 1)).
-          tree (add i j).
-%end.
-%synth use : pi (0 n : nat). tree n -o p n.
+          tree (add i j)
+%synth use : pi (0 n : nat). tree n -o p n
 ```
 
 The same source-only planner can check the following induction.
 
 ```no
 use = n x => tree_ind (i b => p i) {n} x
-  <z, i l j r a b => join i j a b>.
+  <z, i l j r a b => join i j a b>
 ```
 
 The subject spends `x`. The handler bundle is reusable, so it must
@@ -1034,11 +1029,11 @@ keeps its original position in the telescope.
 #### Sharing sites between locals and constants
 
 ```no
-p : nat -> type.
-q : nat -> type.
-c : p 3.
-k : p 3 -o p 3 -o q 3.
-%synth use : p 3 -o q 3.
+p : nat -> type
+q : nat -> type
+c : p 3
+k : p 3 -o p 3 -o q 3
+%synth use : p 3 -o q 3
 ```
 
 Both `x => k x c` and `x => k c x` spend `x` once. The opening selects
@@ -1078,9 +1073,9 @@ counts can still exhaust the work budget.
 Insert these lines before `%synth` in [Route](examples/route.no).
 
 ```no
-collect : {0 a : type} -> {0 n : nat} -> vec n a -o vec n a -o chunk n a.
-seal : pi (0 a : type) (0 n : nat). vec n a -o chunk n a -o out n a.
-glue : pi (0 n : nat) (0 a : type). vec n a -o vec n a -o chunk n a.
+collect : {0 a : type} -> {0 n : nat} -> vec n a -o vec n a -o chunk n a
+seal : pi (0 a : type) (0 n : nat). vec n a -o chunk n a -o out n a
+glue : pi (0 n : nat) (0 a : type). vec n a -o vec n a -o chunk n a
 ```
 
 Each arm can now choose `finish` or `seal`, then `pack`, `collect`
@@ -1089,7 +1084,7 @@ in different orders. With six ways to order the inputs, the two arms give
 `(2 × 3 × 6)² = 1,296` choices. The [test](tests/spine.py) uses
 
 ```no
-route = n a x y z => <seal a n z (collect x y), finish (glue n a z y) x>.
+route = n a x y z => <seal a n z (collect x y), finish (glue n a z y) x>
 ```
 
 Here the shared input order follows `finish`, with the chunk before the
@@ -1117,13 +1112,13 @@ linear read to produce an integer equation.
 Consider two ways to consume the same inputs.
 
 ```no
-p : nat -> type.
-q : nat -> type.
-d : nat -> type.
-f : p 1 -o p 2 -o q 3.
-g : pi (0 n : nat). d n -o q n.
-make : p 2 -o p 1 -o d 3.
-%synth use : p 1 -o p 2 -o q 3.
+p : nat -> type
+q : nat -> type
+d : nat -> type
+f : p 1 -o p 2 -o q 3
+g : pi (0 n : nat). d n -o q n
+make : p 2 -o p 1 -o d 3
+%synth use : p 1 -o p 2 -o q 3
 ```
 
 The terms `x y => f x y` and `x y => g 3 (make y x)` use different
@@ -1156,12 +1151,12 @@ a linear object or natural binder and solve the body in the extended
 scope.
 
 ```no
-a : type.
-b : type.
-p : nat -> type.
-pair : a -o a -o b.
-k : {0 n : nat} -> (a -o b) -o p n.
-%synth use : a -o p 3.
+a : type
+b : type
+p : nat -> type
+pair : a -o a -o b
+k : {0 n : nat} -> (a -o b) -o p n
+%synth use : a -o p 3
 ```
 
 The two terms `x => k (u => pair u x)` and `x => k (u => pair x u)`
@@ -1186,10 +1181,10 @@ Linear naturals and objects share one list of addresses. A natural
 binder also shifts the natural variables in earlier types. For example,
 
 ```no
-a : type.
-p : nat -> type.
-k : {0 n : nat} -> nat -o a -o nat -o p n.
-%synth use : pi (1 i : nat) (0 n : nat) (1 x : a) (1 j : nat). p n.
+a : type
+p : nat -> type
+k : {0 n : nat} -> nat -o a -o nat -o p n
+%synth use : pi (1 i : nat) (0 n : nat) (1 x : a) (1 j : nat). p n
 ```
 
 In `i n x j => k i x j` the three reads have ranks 2, 1 and 0.
@@ -1211,13 +1206,13 @@ linear inputs.
 The same natural can occur repeatedly at reusable sites.
 
 ```no
-a : type.
-p : nat -> type.
-f : pi (w i j : nat). a -o p (add i j).
-%synth use : pi (w n : nat) (0 z : nat). a -o p (add n n).
+a : type
+p : nat -> type
+f : pi (w i j : nat). a -o p (add i j)
+%synth use : pi (w n : nat) (0 z : nat). a -o p (add n n)
 ```
 
-For `use = n z x => f n n x.`, the result fixes both arguments at
+For `use = n z x => f n n x`, the result fixes both arguments at
 `n`. The plan retains both lexical reads across the erased binder
 `z`. Only `x` needs a linear address. A grade-one argument may also
 take a reusable variable. An erased variable cannot supply either
@@ -1226,10 +1221,10 @@ kind of live argument.
 A later premise can also determine the index.
 
 ```no
-p : nat -> type.
-q : nat -> type.
-f : pi (1 n : nat). p n -o nat -o q 3.
-%synth use : pi (1 i : nat) (0 j : nat) (1 x : p i) (1 k : nat). q 3.
+p : nat -> type
+q : nat -> type
+f : pi (1 n : nat). p n -o nat -o q 3
+%synth use : pi (1 i : nat) (0 j : nat) (1 x : p i) (1 k : nat). q 3
 ```
 
 Here the result leaves `n` open. No declaration produces `p`, so the
@@ -1244,12 +1239,12 @@ The declaration order can differ even when two heads use exactly the
 same inputs.
 
 ```no
-a : type.
-p : nat -> type.
-q : nat -> type.
-f : a -o (pi (1 n : nat). p n -o q n).
-g : pi (1 n : nat). p n -o a -o q n.
-%synth use : pi (1 i : nat) (1 u : a) (1 x : p i). q i.
+a : type
+p : nat -> type
+q : nat -> type
+f : a -o (pi (1 n : nat). p n -o q n)
+g : pi (1 n : nat). p n -o a -o q n
+%synth use : pi (1 i : nat) (1 u : a) (1 x : p i). q i
 ```
 
 The openings for `i u x => f u i x` and `i u x => g i x u` share
@@ -1289,10 +1284,10 @@ share the work budget. A failed plan leaves inhabitation open.
 #### Inferring a literal from arithmetic
 
 ```no
-p : nat -> type.
-q : nat -> type.
-g : pi (1 i : nat). p (add i 1) -o q 0.
-%synth use : p 4 -o q 0.
+p : nat -> type
+q : nat -> type
+g : pi (1 i : nat). p (add i 1) -o q 0
+%synth use : p 4 -o q 0
 ```
 
 Here the only input has type `p 4`. The equation `i + 1 = 4` fixes
@@ -1320,10 +1315,10 @@ A required input and the result can determine two live indices
 together.
 
 ```no
-p : nat -> type.
-q : nat -> type.
-g : pi (1 i j : nat). p (add i j) -o q (add i (mul 2 j)).
-%synth use : p 7 -o q 10.
+p : nat -> type
+q : nat -> type
+g : pi (1 i j : nat). p (add i j) -o q (add i (mul 2 j))
+%synth use : p 7 -o q 10
 ```
 
 The only available proof of `p (add i j)` has type `p 7`. The result
@@ -1353,14 +1348,14 @@ capture exactly the same addresses, even when part of the ambient
 context belongs to a sibling.
 
 ```no
-a : type.
-b : type.
-c : type.
-p : nat -> type.
-f : a -o a -o b.
-g : a -o a -o c.
-k : {0 n : nat} -> (a -o (b & c)) -o a -o p n.
-%synth use : a -o a -o p 3.
+a : type
+b : type
+c : type
+p : nat -> type
+f : a -o a -o b
+g : a -o a -o c
+k : {0 n : nat} -> (a -o (b & c)) -o a -o p n
+%synth use : a -o a -o p 3
 ```
 
 In `x y => k (u => <f u x, g x u>) y`, both arms use the fresh `u`
