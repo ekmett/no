@@ -22,28 +22,43 @@ abbrev Reader := Suite → Except String GoldVerifierInput.Read
 variable {A B : Type} (c : Link) (writer : Writer B) (reader : Reader)
     (entropy file : Input)
 
-private def verdict (h : Suite) : Option Bytes → Option Bool
+def verdict (h : Suite) : Option Bytes → Option Bool
   | none => some false
   | some b => verify file (reader h) b
 
--- Outer none denotes a preparation/read error. A sampler refusal
--- records a release of none and false, without a proof handle.
--- The audit log uses the same public check as LinkedBatch.online.
-def run (h : Suite) (first : Prelude B) :
-    Client A → List Event → List Bytes → List Bool → Option (Transcript (Result A))
-  | .stop a, _, _, rev => some ([],some (rev.reverse,some a))
-  | .ask q next, es, tapes, rev =>
+structure Slot (B : Type) where
+  link : Link
+  writer : Writer B
+  reader : Reader
+  entropy : Input
+  file : Input
+
+-- A refusal records a release of none and false without a proof
+-- handle. Outer none denotes a preparation or read error. An attempt
+-- with no tape left for a scheduled slot has no transcript result,
+-- as in Series.online. Reaching the cap preserves prior verdicts.
+def schedule (h : Suite) (first : Prelude B) :
+    Client A → List Event → List (Slot B) → List Bytes → List Bool →
+      Option (Transcript (Result A))
+  | .stop a, _, _, _, rev => some ([],some (rev.reverse,some a))
+  | .ask q next, es, slots, tapes, rev =>
     let b := q.answer h
     let e := Event.read ⟨q,b⟩
-    (run h first (next b) (es ++ [e]) tapes rev).map (GoldWriterBatch.prepend e)
-  | .attempt _, _, [], rev => some ([],some (rev.reverse,none))
-  | .attempt next, es, tape::tapes, rev => do
-    let out ← issue entropy (writer (first,es) h) tape
-    let ok ← verdict reader file h out
-    let log := ((SimulationVerify.check c.src.val out).run h).1.map Event.read
+    (schedule h first (next b) (es ++ [e]) slots tapes rev).map (GoldWriterBatch.prepend e)
+  | .attempt _, _, [], _, rev => some ([],some (rev.reverse,none))
+  | .attempt _, _, _::_, [], _ => some ([],none)
+  | .attempt next, es, s::slots, tape::tapes, rev => do
+    let out ← issue s.entropy (s.writer (first,es) h) tape
+    let ok ← verdict s.reader s.file h out
+    let log := ((SimulationVerify.check s.link.src.val out).run h).1.map Event.read
     let events := Event.release out :: log
-    let rest ← run h first (next out ok) (es ++ events) tapes (ok::rev)
+    let rest ← schedule h first (next out ok) (es ++ events) slots tapes (ok::rev)
     return (events ++ rest.1,rest.2)
+
+-- On a single plan the number of supplied tapes is the cap.
+def run (h : Suite) (first : Prelude B) (client : Client A) (es : List Event)
+    (ts : List Bytes) (rev : List Bool) :=
+  schedule h first client es (List.replicate ts.length ⟨c,writer,reader,entropy,file⟩) ts rev
 
 variable (act : Suite → Bytes → Act B)
 
@@ -81,11 +96,12 @@ theorem run_eq (h : Suite) (first : Prelude B) (client : Client A)
       (LinkedBatch.online c h first client es (ts.map (act h)) rev).1) :
     run c writer reader entropy file h first client es ts rev =
       some (LinkedBatch.online c h first client es (ts.map (act h)) rev) := by
+  unfold run
   induction client generalizing es ts rev with
   | stop => rfl
   | ask q next ih =>
     rw [LinkedBatch.online] at ok
-    rw [run,LinkedBatch.online,ih _ _ _ _ room (advance c writer reader act (added:=[_]) ok)]
+    rw [schedule,LinkedBatch.online,ih _ _ _ _ room (advance c writer reader act (added:=[_]) ok)]
     rfl
   | attempt next ih =>
     cases ts with
@@ -97,7 +113,7 @@ theorem run_eq (h : Suite) (first : Prelude B) (client : Client A)
       simp only [List.append_nil] at atStart
       obtain ⟨v,prepared,same⟩ := atStart
       obtain ⟨written,checked⟩ := attempt c writer reader entropy file act prepared same h full
-      rw [run,List.map_cons,LinkedBatch.online]
+      rw [List.length_cons,List.replicate_succ,schedule,List.map_cons,LinkedBatch.online]
       simp only [written,checked,Option.bind_eq_bind,Option.bind_some]
       rw [ih _ _ _ _ _ other (advance c writer reader act ok)]
       rfl
@@ -116,8 +132,8 @@ theorem stop_refusal (h : Suite) (first : Prelude B) (q : NativeCalls.Request)
   intro client
   have done := issued entropy prepared h full []
   rw [List.append_nil,refused] at done
-  simp only [client,run,List.nil_append,done,Option.bind_eq_bind,Option.bind_some,verdict,
-    Option.isNone_none,Bool.not_false,Bool.and_self,if_true]
+  simp only [client,run,List.length_cons,List.replicate_succ,schedule,List.nil_append,done,
+    Option.bind_eq_bind,Option.bind_some,verdict,Option.isNone_none,Bool.not_false,Bool.and_self,if_true]
   rfl
 
 noncomputable section

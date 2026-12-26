@@ -1,4 +1,5 @@
-import SeriesAdaptiveRelease
+import SeriesCommands
+import SeriesStreamRelease
 import SimulationSlotArray
 import GoldLFAdaptive
 import ModuleFiles
@@ -68,6 +69,81 @@ theorem after_receipt (c d : Link) (v : ByteArray) (choose : Bytes → ByteArray
   exact ⟨(adaptive.1 _ ready).2,(adaptive.2 ⟨_,issued⟩).1 _ ready⟩
 
 #print axioms after_receipt
+
+section
+open GoldAdmissionStream (Input)
+open GoldLFSearchPrivacy (pack)
+open Series.Adaptive (following)
+open Series.Adaptive.Stream (Command spine arithmetic observations)
+variable (lf : GoldLFAdaptive.Case) (seats : GoldAdmissionBatch.Case)
+  (req : GoldLFSearchPrivacy.Request) (select : Bytes → ByteArray)
+  (lfEntropy lfFile seatsEntropy seatsFile : Input)
+
+-- A missing graph requests the source-only solver. The private record
+-- indexes the experiment. The first writer runs the original LF job.
+def commands : List (Command Bytes) :=
+  [spine lf (fun _ => req) lfEntropy lfFile,
+   arithmetic seats (following (pack lf.source req) (fun f => select (f.getD [])))
+     seatsEntropy seatsFile]
+
+theorem handles
+    (ready : (GoldLFSearchPrivacy.prepare lf.source req).isSome)
+    (dormant : ∃ v, seats.source.ready v)
+    (valid : ∀ h, NativeJoint.Xof h → ∀ t ∈ GoldWriterBatch.byteTapes lf.route.plan,
+      ∀ b, GoldLFSearchPrivacy.attempt lf.source h t req = some b → seats.source.ready (select b)) :
+    GoldShared.Eventually fun support horizon =>
+      let cmds := commands lf seats req select lfEntropy lfFile seatsEntropy seatsFile
+      let links := [lf.link,seats.source.link]
+      let real := observations cmds pre caller support horizon
+      let sim := distribution links support horizon budget 256 pre (Series.strategy links caller)
+      let visible := Series.disclose (A:=Bool) (B:=Bytes) links
+      none ∉ real ∧
+      LateMask.Close 1 (Series.Adaptive.charge 2 1 (1 + 2*GoldFinish.perFile 256) 0 256)
+        (real.map (Option.map visible)) ((sim.map visible).map some) := by
+  let c := GoldLFSearchPrivacy.link lf
+  let v := pack lf.source req
+  have first : c.ready v := (GoldLFSearchPrivacy.usable lf).mpr ready
+  have next : ∀ h, NativeJoint.Xof h → ∀ t ∈ GoldWriterBatch.byteTapes c.P,
+      ∀ b, c.issue v h t = some b → seats.source.link.ready (select b) := by
+    intro h law t ht b issued
+    exact valid h law t ht b ((GoldLFSearchPrivacy.issue_eq lf h t req).trans issued)
+  obtain ⟨names,width,large⟩ := after_receipt c seats.source.link v select first dormant next
+  refine ⟨names,width,?_⟩
+  intro s k sub size cmds links real sim visible
+  let choose := following (B:=Bytes) v (fun f => select (f.getD []))
+  have allowed : Series.Adaptive.Allowed [c,seats.source.link] pre caller s k choose :=
+    Series.Adaptive.on_issue (fun _ => ⟨_,false,rfl,rfl⟩) first next
+  have same : real =
+      (Series.Adaptive.publication [c,seats.source.link] pre caller s k choose).map some :=
+    Series.Adaptive.Stream.following_eq (one:=spine lf (fun _ => req) lfEntropy lfFile)
+      (two:=arithmetic seats choose seatsEntropy seatsFile) rfl rfl allowed
+  obtain ⟨_,near⟩ := large sub size
+  have eq := Series.Adaptive.Stream.simulation_same lf [seats.source.link] pre caller s k budget 256
+  simp only [c] at near
+  rw [eq] at near
+  exact ⟨by rw [same]; simp,Series.Adaptive.Stream.transport links same near⟩
+
+#print axioms handles
+
+-- Even an absent second tape is harmless on this branch.
+theorem stop_refusal (h : NativeFri.Suite) (t : Bytes)
+    (ready : (GoldLFSearchPrivacy.prepare lf.source req).isSome)
+    (full : t.length = GoldPaddedStream.limit lf.route.plan)
+    (refused : GoldLFSearchPrivacy.attempt lf.source h t req = none) :
+    Series.Adaptive.Stream.run
+      (commands lf seats req select lfEntropy lfFile seatsEntropy seatsFile)
+      pre caller h [t] =
+    some (pre.run h,[.release none],some ([false],some false)) := by
+  dsimp only [Series.Adaptive.Stream.run,commands,caller]
+  rw [Series.Adaptive.Stream.refusal (result:=false) _ _ _ _]
+  · rfl
+  · exact (GoldLFSearchPrivacy.usable lf).mpr ready
+  · exact full
+  · exact (GoldLFSearchPrivacy.issue_eq lf h t req).symm.trans refused
+  · rfl
+
+#print axioms stop_refusal
+end
 
 private def slot (h : NativeFri.Suite) (c : Link) (a : ByteArray) : Tagged :=
   (c.P,SimulationSlotArray.replay c.src.val h a)

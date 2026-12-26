@@ -10165,6 +10165,21 @@ stay unchanged. [fixed_eq](SeriesAssignment.lean) recovers the exact
 original publication distribution for fixed inputs, preserving its
 sharper [bound](../SOUNDNESS.md#different-statements-on-one-suite).
 
+[SeriesCommands](SeriesCommands.lean) prepares each position using
+the arithmetic, marked, LF graph or LF search interface. The
+[handle runner](SeriesStream.lean) distinguishes a preparation or
+read error from a sampler refusal. A refusal records no file and a
+false verdict. A request beyond the schedule keeps earlier verdicts
+and returns no client result. A request with a scheduled position
+but no tape has no transcript result.
+
+For eligible requests with full tapes and reliable handles,
+[observations_by](SeriesStream.lean) rules out these preparation,
+read and missing-tape failures and preserves every outcome with its
+multiplicity. The [transfer](SeriesStreamRelease.lean) adds no error.
+Each writer may read less than its tape allowance. The public log
+records verifier traffic, excluding entropy reads and file read sizes.
+
 [GoldEnvelope.emits_iff](GoldEmission.lean) characterizes emission
 after the selector and outside-point checks. With the public row
 limits, correct XOF lengths, a nonzero shift, a 32-byte nonce, the

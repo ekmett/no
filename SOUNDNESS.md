@@ -1786,6 +1786,16 @@ above. The comparison includes the disclosed public data and effective
 plan bytes. Timing, private computation and concrete hash security
 remain outside this model.
 
+The same bounds apply to the [prepared handle loops](formal/SeriesStream.lean)
+for these [commands](formal/SeriesCommands.lean). Every requested
+writer has its full plan-sized tape available. It can stop reading
+early. A submitted graph or source-only search must prepare successfully
+before the draw. Each reader receives exactly the emitted file.
+[SeriesSample.handles](proof/lean/SeriesSample.lean) specializes this
+comparison to a receipt followed by a seating record. The proof assumes
+reliable reads. It makes no claim about filesystem failures or privacy
+of the read schedule.
+
 ### Plain proofs over several primes
 
 For a positive retained divisor cap `C`,

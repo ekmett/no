@@ -92,7 +92,7 @@ abbrev link (c : Case) := (records c).link
 
 -- Invalid requests have no private record. Even the total policy on
 -- histories never visited cannot substitute a successful assignment.
-private def pack (input : Source) (req : Request) :=
+def pack (input : Source) (req : Request) :=
   ((prepare input req).map (fun p => p.2.toUTF8)).getD ByteArray.empty
 
 variable (c : Case)
@@ -290,7 +290,7 @@ theorem native_search_iff (h : Suite) (prior : NativeInput input) :
   obtain ⟨d,_,built,_⟩ := source_case prior ok
   exact Option.isSome_iff_exists.mpr ⟨d,built⟩
 
-private theorem usable :
+theorem usable :
     (link c).ready (pack c.source req) ↔ (prepare c.source req).isSome := by
   unfold pack
   cases hit : prepare c.source req with
@@ -304,7 +304,7 @@ private theorem usable :
     rw [empty_parse] at read
     contradiction
 
-private theorem issue_eq (h : Suite) (tape : Bytes) (req : Request) :
+theorem issue_eq (h : Suite) (tape : Bytes) (req : Request) :
     attempt c.source h tape req = (link c).issue (pack c.source req) h tape := by
   unfold pack
   cases hit : prepare c.source req with
@@ -461,6 +461,8 @@ end
 #print axioms early
 #print axioms projected
 #print axioms prepared
+#print axioms usable
+#print axioms issue_eq
 #print axioms ready_iff
 #print axioms source_case
 #print axioms search_iff

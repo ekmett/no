@@ -685,6 +685,12 @@ still requires an eligible seating input to exist. It covers public
 statements, files, refusals, verdicts and oracle traffic. The deterministic
 run gives no estimate of that bound or privacy guarantee for real files.
 
+[SeriesSample.handles](SeriesSample.lean) preserves that bound for the
+prepared writer and reader loops. The first writer can use a graph or
+a successful source-only search. [stop_refusal](SeriesSample.lean)
+shows that a refused receipt needs no second tape. These statements
+assume reliable handles and the same ideal sampling model.
+
 ## Pinned exact replay
 
 Pin the root and the original plan independently. Use a full `$values`
