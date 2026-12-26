@@ -2,8 +2,9 @@
 
 Configure the client for language ID `no`, file patterns `*.no` and `*.lno`, command
 `no` and arguments `["--lsp"]`. Both builds serve the same stdio protocol.
-The process reads unsaved buffers from the editor. It never opens a URI as a
-filesystem path. Exit using the LSP shutdown request and exit notification.
+The server uses the editor's text for open documents and can read imported
+siblings from disk for local files. Exit using the LSP shutdown request
+and exit notification.
 
 For example, a Neovim client with the built-in LSP client can start No
 on the current buffer with the following Lua configuration.
@@ -36,15 +37,30 @@ markers and LaTeX delimiters, even across a multiline signature.
 
 ## Working across modules
 
-Open the entry file and its sibling dependencies in the same server
-session. The server resolves `%import` against open buffers, including
-unsaved changes. For `%import lib`, open either `lib.no` or `lib.lno`.
-Opening both makes the import ambiguous until one closes.
-Opening, editing or closing a dependency rechecks the
-affected buffers. Qualified and opened uses share a declaration for
-navigation, highlighting and rename. A multi-file rename checks the
-proposed buffers together and preserves local shadowing. The edit covers
-open files only.
+Open the entry file. For a local `file:` URI, `%import lib` looks for
+`lib.no` and `lib.lno` beside the importing file. You can leave imported
+files closed. The server follows transitive imports the same way and
+does no workspace scan. Non-file buffers and remote URIs use only
+documents supplied by the editor.
+
+The server uses unsaved edits from an open buffer in place of its
+disk contents. Closing the buffer restores the disk version if another
+open document still imports it. Having both `lib.no` and `lib.lno` is
+ambiguous even if only one is open. Remove or rename the extra file
+and close any buffer still using its old name.
+
+Saving an open local document or receiving a watched-file notification
+for a closed sibling refreshes imports. The server also checks for
+changes on the next editor request or edit, including creation of a
+missing file or the alternative extension. It does no background
+polling. For diagnostics while the editor is idle, the client must
+send a notification. Saving the entry file forces a refresh even if
+file timestamps did not change.
+
+Navigation, references, workspace symbols and rename cover open
+documents and their loaded dependencies. A multi-file rename checks
+the proposed documents together and preserves local shadowing. The
+server returns edits for the client to apply and never writes to disk.
 
 ## Inferred parameters
 
@@ -106,18 +122,23 @@ hole needs a checkable position. Missing suggestions are inconclusive.
 ## Protocol coverage
 
 - Initialization, shutdown, exit and UTF-8 JSON-RPC framing over stdio.
-- Open, incremental or full text changes, versioned diagnostics and close.
-  Changes within a batch use consecutive UTF-16 coordinates. A stale
-  document version is ignored.
+- Open, incremental or full text changes, save and close. Changes within
+  a batch use consecutive UTF-16 coordinates. A stale document version
+  is ignored. Diagnostics include the version for open documents.
+- `textDocument/didSave` and `workspace/didChangeWatchedFiles` trigger
+  refreshes. The server does not register directory watchers. It uses
+  `didOpen` and `didChange` for editor text, ignoring optional save text.
 - Hover, completion, definition, references, document highlights, folding,
-  document symbols and workspace symbol search over open documents.
+  document symbols and workspace symbol search.
 - Rename preparation and rename. The server parses the proposed result
   and compares binding identities to guard against accidental capture.
 - Full and range semantic tokens, whole-document and range formatting.
   Formatting adjusts spaces between tokens and checks that tokenization
   is unchanged. It preserves comments, line breaks and indentation.
 - Code actions for contextual holes, `%synth` and `%find`. Versioned edits
-  are used when the client advertises `documentChanges`.
+  are used when the client advertises `documentChanges`. A rename uses
+  `null` for the version of a closed file. Other clients receive a
+  `changes` map.
 
 ### Progress and cancellation
 
@@ -128,11 +149,12 @@ request's single final response. Cancel with `$/cancelRequest` and the
 **request ID** in `params.id`. A cancellation received before completion
 yields `RequestCancelled` (`-32800`). Cancellation after completion is ignored.
 
-The input reader can accept edits during a check. An accepted edit invalidates
-outstanding workspace-dependent requests, which return `ContentModified`
-(`-32801`). Retry against the new workspace. A stale version or invalid edit
-leaves in-flight work unchanged. Checking stops cooperatively at declaration
-or kernel step boundaries. Superseded analyses publish no results. Every
+The input reader can accept edits during a check. An accepted edit or
+refresh notification invalidates outstanding workspace-dependent
+requests, which return `ContentModified` (`-32801`). Retry against the
+new workspace. A stale version or invalid edit leaves in-flight work
+unchanged. Checking stops cooperatively at declaration or kernel step
+boundaries. Superseded analyses publish no results. Every
 accepted edit still contributes to subsequent UTF-16 positions, including
 when several changes arrive before the first check completes.
 
@@ -145,16 +167,16 @@ An edit discards the old suffix and rechecks from that boundary. Name
 links and UTF-16 ranges are rebuilt for the current text. A whitespace
 or comment change can move a definition without invalidating its typing.
 
-An edited workspace should give the same answers as a fresh check of the
-open buffers. The server records which buffers it read while resolving
-each import, including transitive imports and missing files. It reuses the
-checked header and local prefix while the header and these inputs have
-the same LF tokens. Changing the body of a private dependency can affect
-checking even when its exported names and types stay the same. Moving a
-definition updates navigation through the owning buffer. If an import
-failed, moving its declarations also refreshes diagnostic line numbers.
+An edited workspace should give the same answers as a fresh check of
+the open documents and their current disk dependencies. The server
+tracks both candidate paths for each import, including transitive
+imports and missing files. A change to a private dependency can
+affect checking even if its exported names and types stay the same.
+Moving a definition updates navigation through its source file. If an
+import failed, moving its declarations also refreshes diagnostic line
+numbers.
 
-When an import changes, the editor resolves the current buffers again
+When an import changes, the server resolves the current sources again
 and discards local declarations. It can still reuse the [unchanged
 module prefix](LF.md#revising-imports) in dependency order. It restores
 the current opened objects and remaining checking budget, and attaches

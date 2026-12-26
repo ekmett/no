@@ -5,6 +5,7 @@ mod cli;
 mod decoder;
 mod discovery;
 mod editor;
+mod file_uri;
 mod jit;
 mod json;
 mod linear;

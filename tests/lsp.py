@@ -1,4 +1,4 @@
-"""A wire-level client. Never touches the buffer's URI on disk."""
+"""A wire-level client. Disk imports live in a private temporary directory."""
 from pathlib import Path
 import json
 import os
@@ -436,12 +436,166 @@ def literate():
     uri, td = previous
 
 
+def opening(path,text):
+    send("textDocument/didOpen",{"textDocument":{"uri":path,"version":1,"languageId":"no","text":text}})
+
+
+def message(path,expected_version):
+    msg = receive()
+    assert msg.get("method") == "textDocument/publishDiagnostics", msg
+    event = msg["params"]
+    assert event["uri"]==path and event["version"]==expected_version,event
+    return event["diagnostics"]
+
+
+def at(path,method,line,col,**opts):
+    return request("textDocument/"+method,{"textDocument":{"uri":path},"position":pos(line,col),**opts})
+
+
+def edited(path,version,body):
+    send("textDocument/didChange",{"textDocument":{"uri":path,"version":version},
+                                   "contentChanges":[{"text":body}]})
+    return message(path,version)
+
+
+def disk_modules():
+    root = Path(cwd) / "local 🦀 λ"
+    root.mkdir()
+    book = root / "book.lno"
+    plain = root / "book.no"
+    bridge = root / "bridge.no"
+    main = (root / "main.no").as_uri()
+    leaf, mid = book.as_uri(), bridge.as_uri()
+    text = "seed in prose 🦀\n\n> seed : nat = 13\n"
+    link = "%import book\nresult : nat = book::seed\n"
+    client = "%import bridge\n%import book\n%open book\nx = add bridge::result seed\n"
+    book.write_text(text)
+    bridge.write_text(link)
+    (root / "unrelated.no").write_text("seed = 99\n")
+
+    def definition(path, row, start):
+        assert at(mid, "definition", 1, 22) == [{"uri": path, "range": span(row, start, start + 4)}]
+
+    def watched(path, event):
+        send("workspace/didChangeWatchedFiles", {"changes": [{"uri": path.as_uri(), "type": event}]})
+
+    def refreshed(issue):
+        # The open importer keeps its version. Its dependency on disk
+        # has none. Await both before any request can refresh them.
+        reports = {}
+        for _ in range(2):
+            msg = receive()
+            assert msg.get("method") == "textDocument/publishDiagnostics", msg
+            p = msg["params"]
+            if p["uri"] == mid:
+                assert "version" not in p, msg
+            key = (p["uri"], p.get("version"))
+            assert key not in reports, msg
+            reports[key] = p["diagnostics"]
+        assert set(reports) == {(main, 2), (mid, None)}, reports
+        for ds in reports.values():
+            if issue:
+                assert any(issue in d["message"] for d in ds), ds
+            else:
+                assert ds == []
+
+    # Only the importer is open. Both dependencies participate in the
+    # same reference set, including the qualified use in a closed file.
+    opening(main, client)
+    assert message(main, 1) == []
+    definition(leaf, 2, 2)
+    assert at(main, "definition", 3, 24) == [{"uri": leaf, "range": span(2, 2, 6)}]
+    assert at(main, "hover", 3, 24)["contents"]["value"] == "book::seed : nat"
+    refs = at(main, "references", 3, 24, context={"includeDeclaration": True})
+    locations = {leaf: span(2, 2, 6), mid: span(1, 15, 25), main: span(3, 23, 27)}
+    assert len(refs) == 3 and {r["uri"]: r["range"] for r in refs} == locations, refs
+    symbol, = request("workspace/symbol", {"query": "seed"})
+    assert symbol["location"] == {"uri": leaf, "range": locations[leaf]}
+    changes = at(main, "rename", 3, 24, newName="key")["documentChanges"]
+    assert len(changes) == 3 and {p["textDocument"]["uri"] for p in changes} == set(locations)
+    for p in changes:
+        path = p["textDocument"]["uri"]
+        assert p["textDocument"]["version"] == (1 if path == main else None)
+        name = "book::key" if path == mid else "key"
+        assert p["edits"] == [{"range": locations[path], "newText": name}], p
+    assert book.read_text() == text and bridge.read_text() == link
+
+    # Leave only the transitive path open. A local URI alias overlays
+    # the disk file, and closing it reveals the latest disk revision.
+    assert edited(main, 2, "%import bridge\nx = bridge::result\n") == []
+    overlay = leaf.replace("file:///", "file://localhost/")
+    opening(overlay, "Overlay\n" + text)
+    assert message(overlay, 1) == []
+    definition(overlay, 3, 2)
+    book.write_text("Disk\nrevision\n" + text)
+    watched(book, 2)
+    definition(overlay, 3, 2)
+    send("textDocument/didClose", {"textDocument": {"uri": overlay}})
+    assert message(overlay, 1) == []
+    definition(leaf, 4, 2)
+    # A query alone also notices the change in size.
+    book.write_text(text)
+    definition(leaf, 2, 2)
+
+    # Equal-length replacements can have the same modification time.
+    # Watch and save notifications must still invalidate both importers.
+    stamp = book.stat()
+    book.write_text(text.replace("nat = 13", "int = -1"))
+    os.utime(book, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    watched(book, 2)
+    refreshed("type mismatch")
+    book.write_text(text)
+    os.utime(book, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    send("textDocument/didSave", {"textDocument": {"uri": main}})
+    refreshed(None)
+
+    # An unsaved alternative is still a second spelling of the module.
+    opening(plain.as_uri(), "seed = 5")
+    assert message(plain.as_uri(), 1) == []
+    refreshed("ambiguous")
+    send("textDocument/didClose", {"textDocument": {"uri": plain.as_uri()}})
+    assert message(plain.as_uri(), 1) == []
+    refreshed(None)
+
+    book.unlink()
+    watched(book, 3)
+    refreshed("book")
+    plain.write_text("seed : nat = 21\n")
+    watched(plain, 1)
+    refreshed(None)
+    definition(plain.as_uri(), 0, 0)
+    book.write_text(text)
+    watched(book, 1)
+    refreshed("ambiguous")
+    plain.unlink()
+    send("textDocument/didSave", {"textDocument": {"uri": main}})
+    refreshed(None)
+    definition(leaf, 2, 2)
+    send("textDocument/didClose", {"textDocument": {"uri": main}})
+    assert message(main, 2) == []
+    assert request("workspace/symbol", {"query": "seed"}) == []
+
+    # The same path under a non-file scheme cannot inherit the real
+    # file. Only a sibling buffer can satisfy the import.
+    virtual = main.replace("file:", "untitled:")
+    buffer = leaf.replace("file:", "untitled:")
+    opening(virtual, "%import book\nx = book::seed")
+    assert "book" in message(virtual, 1)[0]["message"]
+    opening(buffer, text)
+    assert message(buffer, 1) == [] and message(virtual, 1) == []
+    assert at(virtual, "definition", 1, 11) == [{"uri": buffer, "range": span(2, 2, 6)}]
+    for path in (virtual, buffer):
+        send("textDocument/didClose", {"textDocument": {"uri": path}})
+        assert message(path, 1) == []
+
+
 def run():
     request("workspace/symbol",{},-32002)
     frame(b'{"jsonrpc":"2.0",}')
     assert receive()["error"]["code"]==-32700
     init=request("initialize",{"capabilities":{"workspace":{"workspaceEdit":{"documentChanges":True}}},"trace":"off","processId":None})
     assert init["capabilities"]["textDocumentSync"]["change"]==2
+    assert init["capabilities"]["textDocumentSync"]["save"] is True
     assert init["capabilities"]["codeActionProvider"]["workDoneProgress"]
     send("initialized",{})
     request("initialize",{},-32600)
@@ -833,20 +987,13 @@ def run():
     assert replace(3,cover+cases+test)==[]
     close(3)
     # All imported text comes from unsaved sibling buffers.
-    lib="file:///private/project/lib.no"
-    client="file:///private/project/main.no"
-    def opening(path,text):
-        send("textDocument/didOpen",{"textDocument":{"uri":path,"version":1,"languageId":"no","text":text}})
-    def message(path,expected_version):
-        event=receive()["params"]
-        assert event["uri"]==path and event["version"]==expected_version,event
-        return event["diagnostics"]
-    def at(path,method,line,col,**opts):
-        return request("textDocument/"+method,{"textDocument":{"uri":path},"position":pos(line,col),**opts})
+    buffers = Path(cwd).as_uri()
+    lib = buffers + "/lib.no"
+    client = buffers + "/main.no"
     consumer=("%import lib\n%open lib\na = lib::id 1\nb = id 2\nc : nat -o nat = id => id\n"
               "d : nat = let id = 0 in id\nitem : nat -> type\n%mode item +id")
     opening(client,consumer)
-    assert "Open lib.no" in message(client,1)[0]["message"]
+    assert "cannot find lib.no" in message(client,1)[0]["message"]
     opening(lib,"id : A -o A\nid x = x")
     assert message(lib,1)==[]
     assert message(client,1)==[]
@@ -878,16 +1025,12 @@ def run():
     send("textDocument/didChange",{"textDocument":{"uri":lib,"version":4},"contentChanges":[{"text":"id : nat -o nat = x => x"}]})
     assert message(lib,4)==[] and message(client,1)==[]
     send("textDocument/didClose",{"textDocument":{"uri":lib}})
-    assert message(lib,4)==[] and "Open lib.no" in message(client,1)[0]["message"]
+    assert message(lib,4)==[] and "cannot find lib.no" in message(client,1)[0]["message"]
     send("textDocument/didClose",{"textDocument":{"uri":client}})
     assert message(client,1)==[]
     # A bundled signature is shared, but its names are local to each
     # file. Rewind a failed installation in the client, then edit the
     # provider without touching the client's text.
-    def edited(path,version,body):
-        send("textDocument/didChange",{"textDocument":{"uri":path,"version":version},
-                                       "contentChanges":[{"text":body}]})
-        return message(path,version)
     rows="%use lists\nrow : list nat = [7]"
     header="%import lib\n%open lib\n"
     checked=header+"%use lists\n%check row : list nat"
@@ -908,7 +1051,7 @@ def run():
     assert message(lib,3)==[]
     # A qualified class head owns the bare implementation labels. Names
     # on the right of '=' still resolve in the implementing module.
-    book = "file:///private/project/lib.lno"
+    book = buffers + "/lib.lno"
     provider = ("Methods 🦀\n\n> %class action a where\n>   start : a\n>   step : a -o a")
     opening(book, provider)
     assert message(book, 1) == []
@@ -939,7 +1082,7 @@ def run():
 
     # An instance-only import has no named export. Its body can still
     # affect conversion in an unchanged client.
-    instances = "file:///private/project/instances.lno"
+    instances = buffers + "/instances.lno"
     signature = ("color : type\nred : color\nblue : color\nexpected : color -> type\n"
                  "given : expected red\n%class action a where\n  start : a\n  step : a -o a")
     chosen = ("> %import lib\n> %instance lib::action lib::color where\n"
@@ -960,7 +1103,7 @@ def run():
 
     # A literate provider and an ordinary consumer share the same
     # stem-based namespace. Both extensions remain dependencies.
-    book = "file:///private/project/lib.lno"
+    book = buffers + "/lib.lno"
     provider = "id in prose 🦀\n\n> id : A -o A\n> id x = x"
     opening(book, provider)
     assert message(book, 1) == []
@@ -986,7 +1129,7 @@ def run():
 
     # The opposite import direction, including a literate buffer
     # with a fake directive in prose and a local shadow of id.
-    article = "file:///private/project/main.lno"
+    article = buffers + "/main.lno"
     opening(article, "%import nonexistent\n\n> %import lib\n> %open lib\n"
                      "> y = lib::id 2\n> z = let id = 3 in id")
     assert message(article, 1) == []
@@ -997,11 +1140,12 @@ def run():
     for filename in (article, lib):
         send("textDocument/didClose", {"textDocument": {"uri": filename}})
         assert message(filename, 1) == []
+    disk_modules()
     assert request("shutdown",None) is None
     request("textDocument/hover",{},-32600)
     send("exit",None)
     assert server.wait(timeout=4)==0
-    print(f"LSP: {checks} replies, UTF-16 edits, shadowing, diagnostics and checked code actions passed")
+    print(f"LSP: {checks} replies, UTF-16 edits, disk imports, shadowing, diagnostics and checked code actions passed")
 
 
 with tempfile.TemporaryDirectory() as cwd:

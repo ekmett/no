@@ -1,10 +1,48 @@
-//! Workspace resolution operates only on the buffers the client opened.
+//! Resolve against one snapshot of open buffers and their reachable modules.
 //! A binding is identified by its owning URI and declaration token.
 use super::*;
+use crate::file_uri;
 use crate::lf_parse::Modules;
 
 type Docs = HashMap<String, Document>;
-type Binding = (String, usize);
+type Binding<'a> = (&'a str, usize);
+
+// Compare file URIs by path, but return the client's original spelling for
+// all locations and edits. Two open aliases have no unique owner.
+pub(crate) struct UriIndex<'a>(HashMap<String, Option<&'a str>>);
+
+impl<'a> UriIndex<'a> {
+    pub(crate) fn new(uris: impl Iterator<Item = &'a str>) -> Self {
+        let mut names = HashMap::new();
+        for uri in uris {
+            names
+                .entry(file_uri::normalize(uri))
+                .and_modify(|v| *v = None)
+                .or_insert(Some(uri));
+        }
+        Self(names)
+    }
+
+    pub(crate) fn get(&self, key: &str) -> Result<Option<&'a str>, String> {
+        match self.0.get(key) {
+            None => Ok(None),
+            Some(Some(uri)) => Ok(Some(uri)),
+            Some(None) => Err(format!("Multiple open buffers for {key}")),
+        }
+    }
+
+    fn module(&self, owner: &Document, uri: &str, name: &str) -> Option<&'a str> {
+        // Resolution has already checked both suffixes against the same
+        // snapshot and recorded only a uniquely selected sibling.
+        for suffix in ["no", "lno"] {
+            let file = sibling(uri, name, suffix);
+            if owner.resolved.contains(&file) {
+                return self.get(&file).ok()?;
+            }
+        }
+        None
+    }
+}
 
 // Resolve sibling buffers relative to the document path. Preserve
 // schemes such as untitled: even when the URI contains no slash.
@@ -18,15 +56,16 @@ fn location(uri: &str) -> (&str, &str) {
 }
 
 fn sibling(uri: &str, module: &str, suffix: &str) -> String {
-    format!("{}{module}.{suffix}", location(uri).0)
+    file_uri::sibling(uri, module, suffix)
+        .unwrap_or_else(|| format!("{}{module}.{suffix}", location(uri).0))
 }
 
-fn module_uri(uri: &str, module: &str, docs: &Docs) -> Option<String> {
-    let open = |suffix| {
-        let file = sibling(uri, module, suffix);
-        docs.contains_key(&file).then_some(file)
-    };
-    Modules::choose_module(module, open("no"), open("lno")).ok()?
+// Probe both representations before opening either file, as in
+// Modules::load. An inspection failure or a duplicate open URI is
+// an error, not evidence that another representation exists.
+pub(crate) enum Source {
+    Text(String),
+    Disk(crate::file_uri::Body),
 }
 
 fn resolve(
@@ -34,9 +73,14 @@ fn resolve(
     text: &str,
     previous: Option<&Document>,
     stop: &Interrupt,
-    mut read: impl FnMut(&str) -> Option<String>,
+    resolved: &mut Vec<String>,
+    mut read: impl FnMut(&str) -> Result<Option<Source>, String>,
 ) -> Result<Modules, String> {
-    let base = location(uri).1;
+    let local = file_uri::path(uri);
+    let base = local
+        .as_ref()
+        .and_then(|p| p.file_name()?.to_str())
+        .unwrap_or_else(|| location(uri).1);
     let stem = base
         .strip_suffix(".no")
         .or_else(|| base.strip_suffix(".lno"))
@@ -51,10 +95,21 @@ fn resolve(
                 return Err("LF check cancelled".into());
             }
             let file = sibling(uri, name, suffix);
-            Ok(read(&file).map(|body| (file, body)))
+            Ok(read(&file)?.map(|body| (file, body)))
         };
         let (file, body) = Modules::choose_module(name, candidate("no")?, candidate("lno")?)?
-            .ok_or_else(|| format!("Open {name}.no or {name}.lno to resolve this import"))?;
+            .ok_or_else(|| {
+                if local.is_some() {
+                    format!("cannot find {name}.no or {name}.lno beside {uri}")
+                } else {
+                    format!("Open {name}.no or {name}.lno to resolve this import")
+                }
+            })?;
+        let body = match body {
+            Source::Text(text) => text,
+            Source::Disk(cached) => cached.read(&file)?.to_string(),
+        };
+        resolved.push(file.clone());
         literate::prepare(&file, body).map_err(|e| format!("{file}: {e}"))
     })
 }
@@ -63,13 +118,13 @@ impl Analysis {
     pub fn resolve(
         self,
         uri: &str,
-        mut read: impl FnMut(&str) -> Option<String>,
+        mut read: impl FnMut(&str) -> Result<Option<Source>, String>,
         stop: &Interrupt,
         previous: Option<&Document>,
     ) -> Document {
         self.check(
-            |text, dependencies| {
-                resolve(uri, text, previous, stop, |file| {
+            |text, dependencies, resolved| {
+                resolve(uri, text, previous, stop, resolved, |file| {
                     // Record even a failed lookup. Opening a missing sibling
                     // can expose further imports on the next check.
                     dependencies.push(file.to_owned());
@@ -99,13 +154,22 @@ impl Document {
         }
         self.imports.get(&t.text)?.split_once("::")
     }
-    fn binding(&self, uri: &str, i: usize, docs: &Docs) -> Option<Binding> {
+    fn binding<'a>(
+        &self,
+        uri: &'a str,
+        i: usize,
+        docs: &Docs,
+        index: &UriIndex<'a>,
+    ) -> Option<Binding<'a>> {
         if let Some(j) = self.tokens[i].local {
-            return Some((uri.to_string(), j));
+            return Some((uri, j));
         }
         let (module, name) = self.external(i)?;
-        let file = module_uri(uri, module, docs)?;
-        let owner = docs.get(&file)?;
+        let file = index.module(self, uri, module)?;
+        let owner = docs.get(file)?;
+        if owner.version.is_none() && file_uri::path(uri).is_none() {
+            return None;
+        }
         let site = owner
             .decls
             .iter()
@@ -116,8 +180,9 @@ impl Document {
     pub fn hover_at(&self, uri: &str, docs: &Docs, msg: &Json, p: usize) -> Option<String> {
         let i = self.at(msg, p)?;
         if let Some((module, _)) = self.external(i) {
-            let (file, site) = self.binding(uri, i, docs)?;
-            let d = docs.get(&file)?.decls.iter().find(|d| d.name == site)?;
+            let index = UriIndex::new(docs.keys().map(String::as_str));
+            let (file, site) = self.binding(uri, i, docs, &index)?;
+            let d = docs.get(file)?.decls.iter().find(|d| d.name == site)?;
             let detail = match d.detail.strip_prefix("%class ") {
                 Some(class) => format!("%class {module}::{class}"),
                 None => format!("{module}::{}", d.detail),
@@ -132,7 +197,11 @@ impl Document {
     }
 
     pub fn locations(&self, uri: &str, docs: &Docs, msg: &Json, p: usize, refs: bool) -> String {
-        let Some(binding) = self.at(msg, p).and_then(|i| self.binding(uri, i, docs)) else {
+        let index = UriIndex::new(docs.keys().map(String::as_str));
+        let Some(binding) = self
+            .at(msg, p)
+            .and_then(|i| self.binding(uri, i, docs, &index))
+        else {
             return if refs {
                 "[]".to_string()
             } else {
@@ -143,9 +212,10 @@ impl Document {
         let mut items = Vec::new();
         for (file, doc) in docs {
             for i in 0..doc.tokens.len() {
-                let def = file == &binding.0 && i == binding.1;
+                let def = file == binding.0 && i == binding.1;
                 let show = if refs {
-                    (!def || include) && doc.binding(file, i, docs).as_ref() == Some(&binding)
+                    (!def || include)
+                        && doc.binding(file, i, docs, &index).as_ref() == Some(&binding)
                 } else {
                     def
                 };
@@ -171,11 +241,14 @@ impl Document {
         versioned: bool,
         stop: &Interrupt,
     ) -> Result<String, String> {
+        let index = UriIndex::new(docs.keys().map(String::as_str));
         let binding = self
             .at(j, p)
-            .and_then(|i| self.binding(uri, i, docs))
+            .and_then(|i| self.binding(uri, i, docs, &index))
             .ok_or("No binder here".to_string())?;
-        let owner = &docs[&binding.0];
+        let key = file_uri::normalize(binding.0);
+        index.get(&key)?;
+        let owner = &docs[binding.0];
         if !owner.globals.contains(&binding.1) || docs.len() == 1 {
             return self.rename(uri, j, p, versioned, stop);
         }
@@ -190,7 +263,7 @@ impl Document {
             let mut edits = Vec::new();
             let mut cursor = 0;
             for (i, t) in d.tokens.iter().enumerate() {
-                if d.binding(file, i, docs).as_ref() != Some(&binding) {
+                if d.binding(file, i, docs, &index).as_ref() != Some(&binding) {
                     continue;
                 }
                 let value = if let Some((module, _)) = t.text.split_once("::") {
@@ -210,16 +283,12 @@ impl Document {
             if edits.is_empty() {
                 continue;
             }
+            index.get(&file_uri::normalize(file))?;
             edited.push_str(&d.text[cursor..]);
             changes.insert(file.clone(), edited);
             let edits = edits.join(",");
             patches.push(if versioned {
-                format!(
-                    r#"{{"textDocument":{{"uri":{},"version":{}}},"edits":[{}]}}"#,
-                    quote(file),
-                    d.version,
-                    edits
-                )
+                d.document_change(file, &edits)
             } else {
                 format!(r#"{}:[{}]"#, quote(file), edits)
             });
@@ -227,13 +296,7 @@ impl Document {
         // Recheck even importers that mention no renamed token. A new
         // short name could mask a formerly inferred parameter there.
         for (file, d) in docs {
-            if !changes.contains_key(file)
-                && !d.imports.values().any(|q| {
-                    q.split_once("::").is_some_and(|(m, _)| {
-                        module_uri(file, m, docs).as_ref() == Some(&binding.0)
-                    })
-                })
-            {
+            if !changes.contains_key(file) && !d.dependencies.contains(&key) {
                 continue;
             }
             if d.diagnostics != "[]" {
@@ -243,10 +306,12 @@ impl Document {
             let check = Analysis::new(file, text.clone(), d.version).resolve(
                 file,
                 |name| {
-                    changes
-                        .get(name)
-                        .cloned()
-                        .or_else(|| docs.get(name).map(|other| other.text.clone()))
+                    let target = index.get(name)?.filter(|uri| {
+                        docs[*uri].version.is_some() || file_uri::path(file).is_some()
+                    });
+                    Ok(target.map(|uri| {
+                        Source::Text(changes.get(uri).unwrap_or(&docs[uri].text).clone())
+                    }))
                 },
                 stop,
                 Some(d),
@@ -256,7 +321,7 @@ impl Document {
             }
             for i in 0..d.tokens.len() {
                 let expected = d.external(i).map(|(m, s)| {
-                    let label = if d.binding(file, i, docs).as_ref() == Some(&binding) {
+                    let label = if d.binding(file, i, docs, &index).as_ref() == Some(&binding) {
                         new
                     } else {
                         s

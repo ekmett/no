@@ -1,13 +1,15 @@
-//! Stdio server with ordered analysis and independent input processing. Only open buffers are analyzed. No query runs,
-//! workspace reads, or ordinary CLI text go to the protocol stream.
+//! Stdio server with ordered analysis of open buffers and their
+//! file-backed import closures. Never run a query on the protocol stream.
+mod imports;
 use crate::editor::{Analysis, Change, Document};
+use crate::file_uri::path;
 use crate::json::{quote, Json};
 use crate::lf::Interrupt;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::sync::{mpsc, Arc, Mutex};
 
-const CAPABILITIES: &str = r#"{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2},"hoverProvider":true,"definitionProvider":true,"renameProvider":{"prepareProvider":true,"workDoneProgress":true},"documentHighlightProvider":true,"foldingRangeProvider":true,"workspaceSymbolProvider":{"workDoneProgress":true},"semanticTokensProvider":{"legend":{"tokenTypes":["keyword","type","parameter","variable","function","number","string","operator","macro"],"tokenModifiers":["declaration"]},"full":true,"range":true},"referencesProvider":true,"completionProvider":{"triggerCharacters":["%"]},"documentSymbolProvider":true,"documentFormattingProvider":true,"documentRangeFormattingProvider":true,"codeActionProvider":{"workDoneProgress":true,"codeActionKinds":["quickfix","refactor.rewrite"]}},"serverInfo":{"name":"no","version":"0.1.0"}}"#;
+const CAPABILITIES: &str = r#"{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2,"save":true},"hoverProvider":true,"definitionProvider":true,"renameProvider":{"prepareProvider":true,"workDoneProgress":true},"documentHighlightProvider":true,"foldingRangeProvider":true,"workspaceSymbolProvider":{"workDoneProgress":true},"semanticTokensProvider":{"legend":{"tokenTypes":["keyword","type","parameter","variable","function","number","string","operator","macro"],"tokenModifiers":["declaration"]},"full":true,"range":true},"referencesProvider":true,"completionProvider":{"triggerCharacters":["%"]},"documentSymbolProvider":true,"documentFormattingProvider":true,"documentRangeFormattingProvider":true,"codeActionProvider":{"workDoneProgress":true,"codeActionKinds":["quickfix","refactor.rewrite"]}},"serverInfo":{"name":"no","version":"0.1.0"}}"#;
 
 fn read(reader: &mut impl BufRead) -> Result<Option<String>, String> {
     let mut length = None;
@@ -86,6 +88,7 @@ enum Job {
         text: Option<String>,
         stop: Interrupt,
     },
+    Refresh(Interrupt),
     Request(Request),
 }
 
@@ -176,6 +179,37 @@ impl Client {
         })
     }
 
+    // Notifications are invalidations only. In particular, a save cannot
+    // replace an editor-owned version with event text or filesystem data.
+    fn refresh(&self) -> Job {
+        Job::Refresh(self.pending.lock().unwrap().change())
+    }
+
+    fn watched(&self, msg: &Json, params: usize) -> Option<Job> {
+        let changes = msg.list(msg.key(params, "changes"))?;
+        let open: HashSet<_> = self.buffers.keys().filter_map(|uri| path(uri)).collect();
+        let dirs: HashSet<_> = open.iter().filter_map(|p| p.parent()).collect();
+        // An event can announce a previously missing or alternative
+        // extension. Its path never authorizes a new filesystem read.
+        for &change in changes {
+            if !matches!(msg.int(msg.key(change, "type")), Some(1..=3)) {
+                continue;
+            }
+            let Some(file) = msg.field(change, "uri").and_then(path) else {
+                continue;
+            };
+            if matches!(
+                file.extension().and_then(|e| e.to_str()),
+                Some("no" | "lno")
+            ) && !open.contains(&file)
+                && file.parent().is_some_and(|p| dirs.contains(p))
+            {
+                return Some(self.refresh());
+            }
+        }
+        None
+    }
+
     fn accept(&mut self, msg: Json) -> Option<Job> {
         let r = msg.root;
         let id_field = msg.key(r, "id");
@@ -202,6 +236,11 @@ impl Client {
                 "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didClose" => {
                     self.edit(method, &msg, p)
                 }
+                "textDocument/didSave" => {
+                    let uri = msg.field(msg.key(p, "textDocument"), "uri")?;
+                    (self.buffers.contains_key(uri) && path(uri).is_some()).then(|| self.refresh())
+                }
+                "workspace/didChangeWatchedFiles" => self.watched(&msg, p),
                 _ => None,
             };
         };
@@ -269,112 +308,23 @@ impl Client {
 #[derive(Default)]
 struct Server {
     docs: HashMap<String, Document>,
+    disk: HashMap<String, imports::File>,
+    force: bool,
     // All edits since the last published revision, including closes.
     changes: HashMap<String, (i32, Option<String>)>,
 }
 
-fn diagnostics(uri: &str, version: i32, items: &str) -> String {
+fn diagnostics(uri: &str, version: impl Into<Option<i32>>, items: &str) -> String {
+    let revision = version
+        .into()
+        .map_or_else(String::new, |v| format!(r#","version":{v}"#));
     format!(
-        r#"{{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{{"uri":{},"version":{},"diagnostics":{}}}}}"#,
-        quote(uri),
-        version,
-        items
+        r#"{{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{{"uri":{}{revision},"diagnostics":{items}}}}}"#,
+        quote(uri)
     )
 }
 
 impl Server {
-    fn source(&self, uri: &str) -> Option<(i32, &str)> {
-        match self.changes.get(uri) {
-            Some((v, source)) => source.as_deref().map(|s| (*v, s)),
-            None => self.docs.get(uri).map(|d| (d.version, d.text.as_str())),
-        }
-    }
-
-    fn update(
-        &mut self,
-        uri: String,
-        version: i32,
-        text: Option<String>,
-        stop: &Interrupt,
-    ) -> Vec<String> {
-        self.changes.insert(uri, (version, text));
-        self.publish(stop, |s, file| s.source(file).map(|(_, t)| t.to_owned()))
-    }
-
-    fn publish(
-        &mut self,
-        stop: &Interrupt,
-        mut read: impl FnMut(&Self, &str) -> Option<String>,
-    ) -> Vec<String> {
-        // Compare each changed input once against the published snapshot.
-        // A cancelled batch can edit both an importer and a dependency.
-        let mut parsed = HashMap::new();
-        let mut changes = HashMap::new();
-        for (file, (version, source)) in &self.changes {
-            if stop.cancelled() {
-                return vec![];
-            }
-            let old = self.docs.get(file);
-            let change = match source {
-                Some(text) => {
-                    let input = Analysis::new(file, text.clone(), *version);
-                    let change = old.map_or(Change::Tokens, |d| input.change(d));
-                    parsed.insert(file.as_str(), input);
-                    change
-                }
-                None if old.is_none() => Change::Same,
-                None => Change::Tokens,
-            };
-            changes.insert(file.as_str(), change);
-        }
-        let mut batch = Vec::new();
-        let mut notices = Vec::new();
-        let mut affected: Vec<_> = self.changes.keys().cloned().collect();
-        let mut imports: Vec<_> = self
-            .docs
-            .iter()
-            .filter(|(uri, d)| !self.changes.contains_key(*uri) && d.invalidated(&changes))
-            .map(|(uri, _)| uri.clone())
-            .collect();
-        affected.sort();
-        imports.sort();
-        for uri in affected.into_iter().chain(imports) {
-            if stop.cancelled() {
-                return vec![];
-            }
-            let Some((v, text)) = self.source(&uri) else {
-                notices.push(diagnostics(&uri, self.changes[&uri].0, "[]"));
-                continue;
-            };
-            let changed = self.changes.contains_key(&uri);
-            let mut input = parsed
-                .remove(uri.as_str())
-                .unwrap_or_else(|| Analysis::new(&uri, text.to_owned(), v));
-            // Only the reusable prefix can move out of the previous snapshot.
-            // Losing that cache on cancellation never changes a checked result.
-            if let Some(old) = self.docs.get_mut(&uri).filter(|_| changed) {
-                input.resume(old, &changes);
-            }
-            let doc = input.resolve(&uri, |file| read(self, file), stop, self.docs.get(&uri));
-            if changed || self.docs[&uri].diagnostics != doc.diagnostics {
-                notices.push(diagnostics(&uri, v, &doc.diagnostics));
-            }
-            batch.push((uri, doc));
-        }
-        // Commit checked buffers and the matching diagnostics as one batch.
-        // If superseded, even the edits to other files remain pending.
-        if stop.cancelled() {
-            return vec![];
-        }
-        for (uri, (_, text)) in self.changes.drain() {
-            if text.is_none() {
-                self.docs.remove(&uri);
-            }
-        }
-        self.docs.extend(batch);
-        notices
-    }
-
     fn query(
         &self,
         method: &str,
@@ -396,6 +346,14 @@ impl Server {
             return Ok(format!("[{}]", items.join(",")));
         }
         let uri = j.field(j.key(p, "textDocument"), "uri").unwrap_or("");
+        let uri = if self.docs.contains_key(uri) {
+            uri
+        } else {
+            crate::editor::UriIndex::new(self.docs.keys().map(String::as_str))
+                .get(&crate::file_uri::normalize(uri))
+                .map_err(|e| (-32602, e))?
+                .unwrap_or(uri)
+        };
         let Some(doc) = self.docs.get(uri) else {
             if method.starts_with("textDocument/") {
                 return Err((-32602, "Expected open document".into()));
@@ -435,6 +393,12 @@ impl Server {
     ) -> Result<(), String> {
         match job {
             Job::Send(body) => emit(&body),
+            Job::Refresh(stop) => {
+                for body in self.refresh(&stop, true) {
+                    emit(&body)?;
+                }
+                Ok(())
+            }
             Job::Update {
                 uri,
                 version,
@@ -460,6 +424,9 @@ impl Server {
                         t,
                         r#"{"kind":"begin","title":"Checking No","cancellable":true}"#,
                     ))?;
+                }
+                for body in self.refresh(&stop, false) {
+                    emit(&body)?;
                 }
                 let result = if stop.cancelled() {
                     Err((-32800, "Request cancelled".into()))
@@ -551,7 +518,7 @@ mod tests {
         let mut cold = Server::default();
         for (uri, d) in &s.docs {
             cold.changes
-                .insert(uri.clone(), (d.version, Some(d.text.clone())));
+                .insert(uri.clone(), (d.version.unwrap(), Some(d.text.clone())));
         }
         let stop = Interrupt::default();
         cold.publish(&stop, |s, file| s.source(file).map(|(_, t)| t.to_owned()));
@@ -752,7 +719,7 @@ mod tests {
             s.source(file).map(|(_, t)| t.to_owned())
         });
         assert!(stop.cancelled() && notices.is_empty());
-        assert_eq!(s.docs["lib.no"].version, 1);
+        assert_eq!(s.docs["lib.no"].version, Some(1));
         assert_cold(&s);
         // The new batch now contains a dirty importer and a dirty
         // transitive input. No old declarations can be retained in `main`.
@@ -767,7 +734,7 @@ mod tests {
             &Interrupt::default(),
         );
         assert_eq!(notices.len(), 3);
-        assert_eq!(s.docs["lib.no"].version, 2);
+        assert_eq!(s.docs["lib.no"].version, Some(2));
         assert_ne!(s.docs["main.no"].diagnostics, "[]");
         assert_cold(&s);
         s.update(
@@ -822,6 +789,45 @@ mod tests {
         );
         s.update("base.no".into(), 2, Some("v : type".into()), &live);
         assert_eq!(actions(&s, &live).unwrap(), "[]");
+    }
+
+    #[test]
+    fn filesystem_notifications_preserve_open_buffers() {
+        let mut c = Client::default();
+        input(&mut c, r#""method":"initialize","id":1"#).unwrap();
+        let uri = "file:///C:/my%20project/main.no";
+        c.buffers.insert(uri.into(), (2, "unsaved".into()));
+        let watch = |file: &str, kind| {
+            format!(
+                r#""method":"workspace/didChangeWatchedFiles","params":{{"changes":[{{"uri":"{file}","type":{kind}}}]}}"#
+            )
+        };
+        let mut prior = c.pending.lock().unwrap().analysis.clone();
+        for file in [
+            "untitled:lib.no",
+            "file://remote/C:/my%20project/lib.no",
+            "file:///C:/other/lib.no",
+            "file:///C:/my%20project/lib.txt",
+            "file:///C:/my%20project/%6dain.no",
+        ] {
+            assert!(input(&mut c, &watch(file, 2)).is_none());
+        }
+        let sibling = "file:///C:/my%20project/lib.lno";
+        assert!(input(&mut c, &watch(sibling, 4)).is_none());
+        assert!(!prior.cancelled());
+        for kind in 1..=3 {
+            let Some(Job::Refresh(next)) = input(&mut c, &watch(sibling, kind)) else {
+                panic!("missing refresh");
+            };
+            assert!(prior.cancelled());
+            prior = next;
+        }
+        let save = format!(
+            r#""method":"textDocument/didSave","params":{{"textDocument":{{"uri":"{uri}"}},"text":"stale"}}"#
+        );
+        assert!(matches!(input(&mut c, &save), Some(Job::Refresh(_))));
+        assert!(prior.cancelled());
+        assert_eq!(c.buffers[uri], (2, "unsaved".into()));
     }
 
     #[test]

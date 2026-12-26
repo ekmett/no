@@ -29,7 +29,7 @@ fn preview_cost() {
         }
         let stop = Interrupt::default();
         let mut doc =
-            Analysis::new("entry.no", text, 1).check(|_, _| Ok(Rc::default()), &stop, None);
+            Analysis::new("entry.no", text, 1).check(|_, _, _| Ok(Rc::default()), &stop, None);
         let msg=Json::parse(&format!(r#"{{"range":{{"start":{{"line":{},"character":0}},"end":{{"line":{},"character":0}}}}}}"#,before+2,before+count+2)).unwrap();
         let run = |d: &Document| d.actions("entry.no", &msg, msg.root, true, &stop).unwrap();
         let expected = run(&doc);

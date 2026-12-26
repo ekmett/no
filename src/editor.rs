@@ -10,6 +10,7 @@ use no_core::literate;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
+pub(crate) use workspace::{Source, UriIndex};
 
 // Called only for a successfully checked signature. A written inferred
 // telescope is replaced by its elaboration in hovers and refactorings.
@@ -130,11 +131,15 @@ struct Methods {
 
 pub struct Document {
     prefix: Option<Prefix>,
-    pub version: i32,
+    // Only open buffers have a client version.
+    pub version: Option<i32>,
     pub text: String,
     literate: Option<Literate>,
     modules: Rc<Modules>,
-    dependencies: Vec<String>,
+    // Invalidation tracks both suffixes. Only selected sources can
+    // contribute declarations to the workspace.
+    pub dependencies: Vec<String>,
+    pub resolved: Vec<String>,
     imports: Scope,
     body_start: usize,
     starts: Vec<usize>,
@@ -242,7 +247,7 @@ impl Document {
 
     fn analyze(&self, uri: &str, text: String, stop: &Interrupt) -> Self {
         Analysis::new(uri, text, self.version).check(
-            |_, _| Ok(self.modules.clone()),
+            |_, _, _| Ok(self.modules.clone()),
             stop,
             Some(self),
         )
@@ -268,10 +273,11 @@ pub struct Analysis {
     parser: Result<Parser, String>,
 }
 impl Analysis {
-    pub fn new(uri: &str, text: String, version: i32) -> Self {
+    pub fn new(uri: &str, text: String, version: impl Into<Option<i32>>) -> Self {
         let mut literate = None;
-        let parser = if literate::is_literate(uri) {
-            match literate::unlit_with_ranges(uri, &text) {
+        let key = crate::file_uri::normalize(uri);
+        let parser = if literate::is_literate(&key) {
+            match literate::unlit_with_ranges(&key, &text) {
                 Ok((source, ranges)) => {
                     let parser = crate::discovery::parser(&source);
                     literate = Some(Literate {
@@ -294,12 +300,13 @@ impl Analysis {
                 prefix: None,
                 modules: Rc::default(),
                 dependencies: Vec::new(),
+                resolved: Vec::new(),
                 imports: Scope::default(),
                 body_start: 0,
                 starts: offsets(&text),
                 literate,
                 text,
-                version,
+                version: version.into(),
                 tokens: Vec::new(),
                 decls: Vec::new(),
                 diagnostics: "[]".to_string(),
@@ -357,12 +364,13 @@ impl Analysis {
         parser.scope.clone_from(&prev.imports);
         self.doc.modules = prev.modules.clone();
         self.doc.dependencies.clone_from(&prev.dependencies);
+        self.doc.resolved.clone_from(&prev.resolved);
         self.doc.prefix = Some(prefix.resume(parser, shared));
     }
 
     fn check(
         self,
-        load: impl FnOnce(&str, &mut Vec<String>) -> Result<Rc<Modules>, String>,
+        load: impl FnOnce(&str, &mut Vec<String>, &mut Vec<String>) -> Result<Rc<Modules>, String>,
         stop: &Interrupt,
         previous: Option<&Document>,
     ) -> Document {
@@ -400,6 +408,7 @@ impl Analysis {
             None => load(
                 doc.literate.as_ref().map_or(&doc.text, |l| &l.source),
                 &mut doc.dependencies,
+                &mut doc.resolved,
             )
             .and_then(|graph| {
                 doc.modules = graph;
@@ -1126,13 +1135,20 @@ impl Document {
 }
 
 impl Document {
+    fn document_change(&self, uri: &str, edits: &str) -> String {
+        let version = self
+            .version
+            .map_or_else(|| "null".to_string(), |v| v.to_string());
+        format!(
+            r#"{{"textDocument":{{"uri":{},"version":{version}}},"edits":[{edits}]}}"#,
+            quote(uri)
+        )
+    }
     fn workspace_edit(&self, uri: &str, edits: &str, versioned: bool) -> String {
         if versioned {
             format!(
-                r#"{{"documentChanges":[{{"textDocument":{{"uri":{},"version":{}}},"edits":[{}]}}]}}"#,
-                quote(uri),
-                self.version,
-                edits
+                r#"{{"documentChanges":[{}]}}"#,
+                self.document_change(uri, edits)
             )
         } else {
             format!(r#"{{"changes":{{{}:[{}]}}}}"#, quote(uri), edits)
