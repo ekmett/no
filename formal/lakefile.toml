@@ -416,6 +416,7 @@ roots = [
   "PreparedProjection",
   "NativeProjection",
   "WireSumcheck",
+  "PublicMatrix",
   "WireMatrix",
   "InterleavedView",
   "PublicOpening",

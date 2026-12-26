@@ -209,10 +209,23 @@ private theorem scaled (path : List F) (v : WireSumcheck.Vector F) (c : F) :
     unfold No.interpolate
     grind
 
-private theorem horner_block {q} (e : Air.Encoding F q) (m : Bytes) (i : Nat)
-    (fit : p.width/8 ≤ 2^bits p) :
-    horner (2^bits p) (fun j => matrix p e.cast m (2^bits p*i+j)) (e.cast 256) =
-      words p e.cast m i := by
+-- Any indexed byte view with b low address coordinates and canonical
+-- zero extension. The caller proves the indexing for its own layout.
+theorem blocks (passed : PrimeCheck.test k a = some w)
+    (e : Air.Encoding F (PrimeCheck.modulus k)) (cap : b ≤ 6)
+    (v : WireSumcheck.Vector F) (rows : Nat → Bytes)
+    (fit : ∀ i, (rows i).length ≤ 2^b)
+    (atCell : ∀ i j, j < 2^b → v (2^b*i+j) = digit e.cast (rows i) j) (xs : List F) :
+    scale b (e.cast 256) * evaluate v (point b (e.cast 256) ++ xs) =
+      evaluate (fun i => e.cast (decode (rows i))) xs := by
+  unfold evaluate
+  rw [List.foldl_append]
+  change scale _ _ * evaluate ((point b (e.cast 256)).foldl No.interpolate v) xs =
+    evaluate (fun i => e.cast (decode (rows i))) xs
+  rw [scaled]
+  congr 1
+  funext i
+  rw [folded,column_link _ _ _ (away passed e cap)]
   have same (v w : Nat → F) (z : F) (n : Nat) (eq : ∀ j < n, v j = w j) :
       horner n v z = horner n w z := by
     induction n generalizing v w with
@@ -220,14 +233,7 @@ private theorem horner_block {q} (e : Air.Encoding F q) (m : Bytes) (i : Nat)
     | succ n ih =>
       rw [horner,horner,eq 0 (by omega)]
       rw [ih _ _ (fun j h => eq (j+1) (by omega))]
-  rw [same _ (digit e.cast (block p m i)) _ _ (fun j h => at_cell _ _ i h)]
-  have enough : (block p m i).length ≤ 2^bits p := by
-    unfold block
-    split <;> simp <;> omega
-  rw [decode_block e _ _ enough,words,block]
-  split
-  · rfl
-  · exact zero_cast e
+  rw [same _ (digit e.cast (rows i)) _ _ (atCell i),decode_block e _ _ (fit i)]
 
 -- The gain is No.scale, the product of all the public denominators.
 -- All byte coordinates are fixed by the modulus and plan width.
@@ -238,13 +244,16 @@ theorem compatibility {source} (parsed : TextRecord.decodePlan source = some p)
       evaluate (matrix p e.cast m) (point (bits p) (e.cast 256) ++ xs) =
       evaluate (words p e.cast m) xs := by
   have ⟨fit,_,cap,_⟩ := dimensions parsed
-  unfold evaluate
-  rw [List.foldl_append]
-  change scale _ _ * evaluate ((point (bits p) (e.cast 256)).foldl No.interpolate (matrix p e.cast m)) xs = evaluate (words p e.cast m) xs
-  rw [scaled]
+  have enough (i) : (block p m i).length ≤ 2^bits p := by
+    unfold block
+    split <;> simp <;> omega
+  rw [blocks passed e cap _ _ enough (fun i _ h => at_cell _ _ i h)]
   congr 1
   funext i
-  rw [folded,column_link _ _ _ (away passed e cap),horner_block e m i fit]
+  rw [words,block]
+  split
+  · rfl
+  · exact zero_cast e
 
 def opened (p : Record.Plan) (cast : Nat → F) (auth : WireSumcheck.Opening F) :
     WireSumcheck.Opening F := fun xs y =>
@@ -298,6 +307,7 @@ theorem sound {Ω : Type} {s : List Ω} {path : Ω → List F} {out : Ω → Boo
 #print axioms address
 #print axioms padding
 #print axioms coordinate
+#print axioms blocks
 #print axioms compatibility
 #print axioms complete
 #print axioms sound

@@ -7025,6 +7025,34 @@ fixed before the first round. An opening protocol must reveal only
 the combined evaluation. The simulator excludes commitments and
 opening proofs. The public total must already be safe to disclose.
 
+[PublicMatrix.lean](PublicMatrix.lean) reduces the joint terminal
+authentication to one evaluation of a larger byte matrix fixed before
+field selection. The public plan and reserve count determine the least
+power of two `K = 2^d` covering all original slots and the reserve.
+A frame retains the original opening header, including the plan digest
+and nonce, plus `512 K` bytes. The even slots hold four blocks of length
+`K` in declaration, X, Y and Z order. Each declaration uses its original
+little-endian bytes extended with zeros to 64 bytes. Reserve coins are
+512-bit unsigned integers in row order. Unused even slots are zero.
+Every odd slot has its own 512-bit coin, including opposite padding.
+Thus the witness has `3h + 4K` coin positions for reserve count `h`.
+`unique` proves that equal frames determine the same record and coins.
+
+The header stays outside the multilinear evaluation. Six fixed low
+coordinates evaluate the bytes within each slot. The next coordinate
+mixes the lanes. After field selection, reserve positions map to the
+ordered roots and all coins reduce in that field. `compatibility` identifies
+the scaled matrix evaluation with the combined terminal. `complete` and
+`sound` transfer the honest result and wrong-reply bound with this one
+opening, under the same public layout and challenge assumptions.
+
+This prospective interface requires prior fixation of a correctly
+framed input, authentication of the indexed matrix and a `WireOpening.Fixed`
+witness for the plan. Literal, range, comparison and omitted-equation
+obligations remain external. The theorem supplies no commitment scheme,
+hidden range check, coin distribution or privacy guarantee. The running
+verifier still receives the integer opening.
+
 [PublicOpening.lean](PublicOpening.lean) combines the masked tape
 replies with one interleaved sumcheck in the selected field. The public
 block length `2^d` covers both the declaration count and the reserve
@@ -7578,6 +7606,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.ExactSweep.gate_order and monitor_eq](ExactSweep.lean) | Observing each checked gate and each declaration in one pass agrees with separate folds over the fully checked assignment, including rejection. | [Checked rows](../proof/src/tape/boundary.rs) |
 | [No.WireOpening.bytes_dot, replies and disclosed](WireOpening.lean) | Three linear forms on the exact preimage bytes plus public offsets and selectors give the five ordered residual openings. A disclosed compact replay agrees. | [Byte requests](../BACKEND.md#three-requests-on-the-integer-opening) |
 | [No.WireSumcheck.complete, sound and native](WireSumcheck.lean) | A degree-two sumcheck reduces the three byte replies to one authenticated evaluation, with conditional error at most (1 + 2d)/q. Correct replies give the native residual comparison. | [Byte requests](WireOpening.lean) and [residual comparison](NativeProjection.lean) |
+| [No.PublicMatrix.unique, compatibility, complete and sound](PublicMatrix.lean) | A single framed byte matrix fixed before field selection supplies the combined terminal through one authenticated evaluation. | [Byte folding](WireMatrix.lean) and [masked opening](PublicOpening.lean) |
 | [No.WireMatrix.address, compatibility and sound](WireMatrix.lean) | A fixed prefix of at most six coordinates converts a single authenticated payload matrix evaluation into the required word evaluation in the selected field. | [Word sumcheck](WireSumcheck.lean) and [column identity](Link.lean) |
 | [No.InterleavedView.uniform, sound and zero_challenge](InterleavedView.lean) | For a fixed nonzero lane challenge, the honest round functions and combined terminal evaluation admit simulation given the public total and weights. Verification separately assumes prior binding. | [Sumcheck](WireSumcheck.lean) |
 | [No.PublicOpening.combined, verified, complete, sound and joint](PublicOpening.lean) | One sumcheck covers both word and reserve contributions. Its public verification predicate assumes authentication of one combined terminal value. | [Masked replies](MaskedWire.lean) and [interleaved sumcheck](InterleavedView.lean) |
