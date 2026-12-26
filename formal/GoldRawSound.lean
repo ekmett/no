@@ -106,23 +106,24 @@ def Bound (parsed : TextRecord.decodePlan source = some P)
 
 -- Both verification formats reduce their file event to exactly the
 -- same two exceptional cases on the completed byte program.
-theorem account (parsed : TextRecord.decodePlan source = some P)
+theorem account_on {support : NativeRaw.Support} {horizon : Nat}
+    (parsed : TextRecord.decodePlan source = some P)
     (m : Mode) (fuel : Nat) (prog : Observer) (bad : Tape → Prop)
+    (sub : (NativeManifest.plan prog).support ⊆ support)
+    (room : 256 ≤ horizon) (fit : fuel ≤ horizon)
     (budget : NativeIdeal.Budget prog Q)
-    (spent : ∀ ω ∈ world prog fuel, GoldRawWindows.charge (prog.run (hashes ω)).1 ≤ G)
+    (spent : ∀ ω ∈ pool support horizon, GoldRawWindows.charge (prog.run (hashes ω)).1 ≤ G)
     (failure : ∀ ω, bad ω → ¬MerklePrefix.Safe (full prog ω) ∨ SomeRisk prog parsed fuel m Q ω) :
     let p := params m P
-    let tapes := world prog fuel
+    let tapes := pool support horizon
     2^256 * p.den * Distance.count tapes bad ≤
       (p.den * (Q*G + 3*(Q*(Q-1)/2)) + 2^256 * (Q * GoldCharge.rate p)) * tapes.length := by
   let plan := NativeManifest.plan prog
-  let horizon := max (max 256 fuel) plan.blocks
-  let tapes := world prog fuel
-  have room : 256 ≤ horizon := Nat.le_trans (Nat.le_max_left ..) (Nat.le_max_left ..)
-  have fit : fuel ≤ horizon := Nat.le_trans (Nat.le_max_right ..) (Nat.le_max_left ..)
-  have merkle := GoldRawWindows.budget prog (support:=plan.support) room
-    (fun ω _ e hit => ((plan.covered.2 _ (xof ω)).2 e hit).1) budget spent
-  have groups := GoldPosition.total prog parsed m Q fit room plan.covered.1
+  let tapes := pool support horizon
+  have merkle := GoldRawWindows.budget prog (support:=support) room
+    (fun ω _ e hit => sub (((plan.covered.2 _ (xof ω)).2 e hit).1)) budget spent
+  have groups := GoldPosition.total prog parsed m Q fit room
+    (NativeManifest.extend plan.covered.1 sub)
   have cover := Distance.union tapes (P:=fun ω => ¬MerklePrefix.Safe (full prog ω))
     (Q:=SomeRisk prog parsed fuel m Q)
   intro p population
@@ -135,6 +136,19 @@ theorem account (parsed : TextRecord.decodePlan source = some P)
   · rw [Nat.mul_assoc,Nat.mul_assoc]
     exact Nat.mul_le_mul_left _ groups
 
+theorem account (parsed : TextRecord.decodePlan source = some P)
+    (m : Mode) (fuel : Nat) (prog : Observer) (bad : Tape → Prop)
+    (budget : NativeIdeal.Budget prog Q)
+    (spent : ∀ ω ∈ world prog fuel, GoldRawWindows.charge (prog.run (hashes ω)).1 ≤ G)
+    (failure : ∀ ω, bad ω → ¬MerklePrefix.Safe (full prog ω) ∨ SomeRisk prog parsed fuel m Q ω) :
+    let p := params m P
+    let tapes := world prog fuel
+    2^256 * p.den * Distance.count tapes bad ≤
+      (p.den * (Q*G + 3*(Q*(Q-1)/2)) + 2^256 * (Q * GoldCharge.rate p)) * tapes.length := by
+  exact account_on parsed m fuel prog bad (List.Subset.refl _)
+    (Nat.le_trans (Nat.le_max_left ..) (Nat.le_max_left ..))
+    (Nat.le_trans (Nat.le_max_right ..) (Nat.le_max_left ..)) budget spent failure
+
 -- Q counts all calls, G counts 32-byte windows on BLAKE3 inputs.
 -- Repetition is allowed. The monitor pays for a group only once.
 theorem sound (parsed : TextRecord.decodePlan source = some P)
@@ -145,6 +159,7 @@ theorem sound (parsed : TextRecord.decodePlan source = some P)
   account parsed m fuel _ _ budget spent (fun _ => failure parsed budget)
 
 #print axioms traffic_of_calls
+#print axioms account_on
 #print axioms account
 #print axioms traffic
 #print axioms failure

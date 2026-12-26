@@ -157,6 +157,65 @@ def completed (P : Record.Plan) (m : Mode) (fuel : Nat) (source : String) (obs :
 def Accepts (source : String) (m : Mode) (fuel : Nat) (obs : Observer) (ω : Tape) :=
   ∃ b ∈ obs.value (hashes ω), GoldCRTReader.verify (hashes ω) fuel m source b = true
 
+private theorem failure (parsed : TextRecord.decodePlan source = some P)
+    (unsat : ∀ xs, Record.check P xs = false)
+    (budget : NativeIdeal.Budget (completed P m fuel source obs) Q)
+    {ω : Tape} (bad : Accepts source m fuel obs ω) :
+    let prog := completed P m fuel source obs
+    (∃ b v, GoldLink.General (hashes ω) fuel m source b v) ∧
+      (¬MerklePrefix.Safe (GoldFreeze.full prog ω) ∨ GoldPosition.SomeRisk prog parsed fuel m Q ω) := by
+  have none : ¬∃ xs, Record.check P xs = true := by simp [unsat]
+  obtain ⟨b,sent,pass⟩ := bad
+  unfold completed at *
+  split
+  · rename_i one
+    rw [if_pos one] at budget
+    have single : m = .padded ∨ ∀ p, TextRecord.decodePlan source = some p →
+        GoldTrial.cap p = 0 := one.imp_right fun zero p same =>
+      (Option.some.inj (parsed.symm.trans same)) ▸ zero
+    rw [GoldCRTReader.raw m single] at pass
+    obtain ⟨v,read⟩ := GoldLink.decoded pass
+    exact ⟨⟨b,v,read.general⟩,GoldRawSound.failure parsed budget
+      ⟨b,sent,pass,fun ok => none (GoldFinalLog.assignment ok)⟩⟩
+  · rename_i wide
+    rw [if_neg wide] at budget
+    obtain rfl : m = .plain := by cases m <;> simp_all
+    rw [GoldCRTReader.positive parsed (Nat.pos_of_ne_zero (fun z => wide (.inr z)))] at pass
+    obtain ⟨root,checked⟩ := Option.isSome_iff_exists.mp pass
+    obtain ⟨_,es,size,batch⟩ := GoldCRTReader.exact_count parsed checked
+    obtain ⟨entry,hit⟩ := es.exists_mem_of_ne_nil
+      (fun nil => Nat.succ_ne_zero _ (size.symm.trans (by rw [nil]; rfl)))
+    exact ⟨⟨_,_,(batch.checked entry hit).1.general⟩,
+      GoldCRTRaw.failure parsed budget
+        ⟨b,sent,root,checked,fun ok => none (GoldCRTFinalLog.assignment ok)⟩⟩
+
+/-- The byte observer may share the table with other programs.
+    Additional streams or blocks need no change to the call budget. -/
+theorem raw_on (parsed : TextRecord.decodePlan source = some P)
+    (unsat : ∀ xs, Record.check P xs = false)
+    (sub : (NativeManifest.plan (completed P m fuel source obs)).support ⊆ support)
+    (room : 256 ≤ horizon) (fit : fuel ≤ horizon)
+    (budget : NativeIdeal.Budget (completed P m fuel source obs) Q)
+    (spent : ∀ ω ∈ pool support horizon,
+      GoldRawWindows.charge ((completed P m fuel source obs).run (hashes ω)).1 ≤ G) :
+    let tapes := pool support horizon
+    2^256 * Distance.count tapes (Accepts source m fuel obs) ≤
+      error Q G * tapes.length := by
+  intro tapes
+  by_cases yes : ∃ ω ∈ tapes, Accepts source m fuel obs ω
+  · obtain ⟨ω,_,bad⟩ := yes
+    obtain ⟨_,_,read⟩ := (failure parsed unsat budget bad).1
+    obtain ⟨_,_,_,early,enough⟩ := GoldLink.facts parsed read
+    have pos : 0 < (GoldLink.params m P).den :=
+      Nat.mul_pos (Nat.two_pow_pos _) (Nat.mul_pos enough (by exact (by decide : 0 < GoldRate.N)))
+    exact GoldRawRate.scale_rate pos
+      (GoldRawRate.step (GoldRawRate.late_size parsed read)
+        (Nat.pow_le_pow_right (by decide) early) rfl (by cases m <;> simp))
+      (GoldRawSound.account_on parsed m fuel _ _ sub room fit budget spent
+        (fun _ hit => (failure parsed unsat budget hit).2))
+  rw [Distance.count_zero (fun ω mem h => yes ⟨ω,mem,h⟩),Nat.mul_zero]
+  exact Nat.zero_le _
+
 /-- Raw ideal byte observers. Q counts all calls, including verifier
     and audit reads, G the total number of 32-byte windows on BLAKE3
     inputs. Neither choices of primes nor typed schedules are premises. -/
@@ -168,22 +227,9 @@ theorem raw (parsed : TextRecord.decodePlan source = some P)
     let tapes := world (completed P m fuel source obs) fuel
     2^256 * Distance.count tapes (Accepts source m fuel obs) ≤
       (Q*G + 3*(Q*(Q-1)/2) + Q*2^122) * tapes.length := by
-  have no : ¬∃ xs, Record.check P xs = true := by simp [unsat]
-  unfold completed at *
-  split
-  · rename_i one
-    rw [if_pos one] at budget spent
-    have single : m = .padded ∨ ∀ p, TextRecord.decodePlan source = some p →
-        GoldTrial.cap p = 0 := one.imp_right fun zero p same =>
-      (Option.some.inj (parsed.symm.trans same)) ▸ zero
-    unfold Accepts
-    simp only [GoldCRTReader.raw m single]
-    exact GoldRawRate.unsatisfiable parsed no budget spent
-  · rename_i wide
-    rw [if_neg wide] at budget spent
-    obtain rfl : m = .plain := by cases m <;> simp_all
-    exact GoldCRTRaw.unsatisfiable parsed (Nat.pos_of_ne_zero (fun z => wide (.inr z)))
-      no budget spent
+  exact raw_on parsed unsat (List.Subset.refl _)
+    (Nat.le_trans (Nat.le_max_left ..) (Nat.le_max_left ..))
+    (Nat.le_trans (Nat.le_max_right ..) (Nat.le_max_left ..)) budget spent
 
 /-- Automatic finite budgets for every fixed observer. -/
 theorem every_observer (parsed : TextRecord.decodePlan source = some P)
@@ -220,6 +266,7 @@ theorem at_256 (parsed : TextRecord.decodePlan source = some P) (m : Mode) :
 
 #print axioms counted
 #print axioms at_256
+#print axioms raw_on
 #print axioms raw
 #print axioms every_observer
 #print axioms unsupported

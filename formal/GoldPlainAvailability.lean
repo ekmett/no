@@ -120,6 +120,42 @@ def Issued (plan values : String) (tape : Bytes) (fuel : Nat) (w : Tape) :=
   ∃ bytes, receipt (hashes w) fuel plan values tape = some bytes ∧
     GoldCRTReader.verify (hashes w) fuel .plain plan bytes = true
 
+-- The writer receives the checked assignment and ordered nonce list
+-- directly. Parsing is needed only to relate it to a text receipt.
+def Written (xs : List Nat) (fuel : Nat) (w : Tape) :=
+  ∃ bytes, GoldPlainWriter.file (hashes w) fuel src xs ns = some bytes ∧
+    GoldCRTReader.verify (hashes w) fuel .plain src.text bytes = true
+
+include read in
+theorem issued_iff (w : Tape) :
+    Issued plan values tape fuel w ↔ Written i.src i.ns i.xs fuel w := by
+  have text := (GoldPlainReceipt.parse_iff.mp read).1
+  simp only [Issued,receipt,read,Option.bind_eq_bind,Option.bind_some,Written,text]
+
+theorem explain_writer {xs : List Nat} (size : ns.length = GoldTrial.cap P + 1)
+    (expanded : Compare.expand P xs = some d.x.record.inputs)
+    (packed : d.bytes = GoldOpening.pack P d.x.record.words []) (w : Tape) :
+    let ps := pins src d ns w
+    Written src ns xs fuel w ∨ LocalStop src d ns fuel w ∨
+      Exhausted ps w ∨ Repeated ps w := by
+  intro ps
+  by_cases fail : Exhausted ps w
+  · exact .inr (.inr (.inl fail))
+  rcases members src d ns fuel w fail with stop | ⟨ds,order,fields,good⟩
+  · exact .inr (.inl stop)
+  by_cases again : Repeated ps w
+  · exact .inr (.inr (.inr again))
+  have distinct : GoldPlain.Distinct P ds := by
+    intro _
+    rw [← fields]
+    exact Classical.byContradiction again
+  have amount : ds.length = GoldTrial.cap P + 1 := by rw [← size,← order,List.length_map]
+  obtain ⟨bytes,done,_,_,_,_,accepted,_⟩ :=
+    GoldPlainWriter.file_of (hashes w) fuel src xs (NativeWorld.xof w)
+      expanded packed ds amount distinct good
+  rw [order] at done
+  exact .inl ⟨bytes,done,accepted⟩
+
 include read in
 theorem explain (d : Data i.plan)
     (expanded : Compare.expand i.plan i.xs = some d.x.record.inputs)
@@ -127,20 +163,10 @@ theorem explain (d : Data i.plan)
     let ps := pins i.src d i.ns w
     Issued plan values tape fuel w ∨ LocalStop i.src d i.ns fuel w ∨
       Exhausted ps w ∨ Repeated ps w := by
-  intro ps
-  by_cases fail : Exhausted ps w
-  · exact .inr (.inr (.inl fail))
-  rcases members i.src d i.ns fuel w fail with stop | ⟨ds,order,fields,good⟩
-  · exact .inr (.inl stop)
-  by_cases again : Repeated ps w
-  · exact .inr (.inr (.inr again))
-  have distinct : GoldPlain.Distinct i.plan ds := by
-    intro _
-    rw [← fields]
-    exact Classical.byContradiction again
-  obtain ⟨bytes,done,_⟩ := GoldPlainReceipt.complete (NativeWorld.xof w) read
-    (d:=d) (draws:=ds) (fuel:=fuel) ⟨expanded,packed,order,distinct,good⟩
-  exact .inl ⟨bytes,done,(GoldPlainReceipt.verified (NativeWorld.xof w) done).1⟩
+  dsimp only
+  rw [issued_iff read fuel]
+  exact explain_writer i.src d i.ns fuel (GoldPlainReceipt.parse_iff.mp read).2.2.1
+    expanded packed w
 
 private theorem divide {n k d : Nat} (pos : 0 < d) (le : d*n ≤ k) : n ≤ k / d :=
   (Nat.le_div_iff_mul_le pos).mpr (by rw [Nat.mul_comm]; exact le)
@@ -216,6 +242,8 @@ theorem availability (valid : Record.check i.plan i.xs = true) (distinct : i.ns.
 
 #print axioms exhaustion
 #print axioms repeats
+#print axioms issued_iff
+#print axioms explain_writer
 #print axioms explain
 #print axioms stopped
 #print axioms availability

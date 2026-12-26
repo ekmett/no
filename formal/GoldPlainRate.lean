@@ -12,7 +12,7 @@ open Encoding (Bytes)
 open NativeWorld (Tape hashes pool)
 open NativeRaw (Support)
 open GoldPlain (Source Data)
-open GoldPlainAvailability (LocalStop Issued)
+open GoldPlainAvailability (LocalStop Issued Written)
 open GoldPlainReceipt (Input parse)
 open GoldLocal (Space Native Cubic)
 open MerklePrefix (Pin)
@@ -69,6 +69,29 @@ def exhausted (src : Source P) (d : Data P) (ns : List Pin) (w : Tape) :=
   GoldSelection.Exhausted (GoldPlainPins.pins src d ns w) w
 
 include space in
+private theorem fixed_writer {xs : List Nat} (size : ns.length = GoldTrial.cap P + 1)
+    (distinct : ns.Nodup) (sub : GoldPlainPins.manifest src ⊆ support)
+    (expanded : Compare.expand P xs = some d.x.record.inputs)
+    (packed : d.bytes = GoldOpening.pack P d.x.record.words []) :
+    let s := pool support horizon
+    2^256 * count s (fun w => ¬Written src ns xs 256 w ∧ ¬exhausted src d ns w) ≤
+      memberLoss ns.length * s.length := by
+  intro s
+  have first := refusal space src d ns
+  have second := GoldPlainPins.bound src d ns (support:=support) (horizon:=horizon)
+    distinct (fun x _ b _ => sub (GoldPlainPins.included src d b x))
+  have third := GoldPlainAvailability.repeats src d ns sub horizon
+  refine scale ?_ first second third
+  apply Nat.le_trans _ (Nat.add_le_add_right (Distance.union _) _)
+  apply Nat.le_trans _ (Distance.union _)
+  apply Distance.mono
+  intro w _ h
+  have e := GoldPlainAvailability.explain_writer src d ns 256 size expanded packed w
+  unfold exhausted at h
+  dsimp only at e
+  grind
+
+include space in
 theorem fixed (read : parse plan values tape = some i)
     (distinct : i.ns.Nodup) (sub : GoldPlainPins.manifest i.src ⊆ support)
     (d : Data i.plan) (expanded : Compare.expand i.plan i.xs = some d.x.record.inputs)
@@ -76,20 +99,9 @@ theorem fixed (read : parse plan values tape = some i)
     let s := pool support horizon
     2^256 * count s (fun w => ¬Issued plan values tape 256 w ∧ ¬exhausted i.src d i.ns w) ≤
       memberLoss i.ns.length * s.length := by
-  intro s
-  have first := refusal space i.src d i.ns
-  have second := GoldPlainPins.bound i.src d i.ns (support:=support) (horizon:=horizon)
-    distinct (fun x _ b _ => sub (GoldPlainPins.included i.src d b x))
-  have third := GoldPlainAvailability.repeats i.src d i.ns sub horizon
-  refine scale ?_ first second third
-  apply Nat.le_trans _ (Nat.add_le_add_right (Distance.union _) _)
-  apply Nat.le_trans _ (Distance.union _)
-  apply Distance.mono
-  intro w _ h
-  have e := GoldPlainAvailability.explain read 256 d expanded packed w
-  unfold exhausted at h
-  dsimp only at e
-  grind
+  simp only [GoldPlainAvailability.issued_iff read 256]
+  exact fixed_writer space i.src d i.ns (GoldPlainReceipt.parse_iff.mp read).2.2.1
+    distinct sub expanded packed
 
 private theorem small {r : Nat} (le : r ≤ 5) : pairs r + memberLoss r < 2^152 := by
   have pair : pairs r ≤ 10 :=
@@ -101,6 +113,9 @@ def worlds (r : Nat) (s : List Tape) :=
   (BatchNonce.draws r).flatMap fun bs => s.map (bs,·)
 
 def names (bs : List Bytes) := bs.map NativeMerkle.pin
+
+def IssuedAt (xs : List Nat) (z : List Bytes × Tape) :=
+  Written src (names z.1) xs 256 z.2
 
 private theorem names_eq {r : Nat} {bs : List Bytes} (mem : bs ∈ BatchNonce.draws r) :
     (names bs).map Subtype.val = bs := by
@@ -123,13 +138,13 @@ private theorem parsed {r : Nat} (cnt : r = GoldTrial.cap P + 1)
 -- Sample the entire ordered nonce list before the first attempt.
 -- Count every branch with a repeated nonce at full cost.
 include space in
-private theorem after {xs : List Nat} (ok : GoldPlainReceipt.assignment values = some xs)
+private theorem after {xs : List Nat}
     (expanded : Compare.expand P xs = some d.x.record.inputs)
     (packed : d.bytes = GoldOpening.pack P d.x.record.words [])
     (sub : GoldPlainPins.manifest src ⊆ support) :
     let r := GoldTrial.cap P + 1
     let all := worlds r (pool support horizon)
-    2^256 * count all (fun w => ¬Issued src.text values w.1.flatten 256 w.2 ∧
+    2^256 * count all (fun w => ¬IssuedAt src xs w ∧
       ¬exhausted src d (names w.1) w.2) ≤ (pairs r + memberLoss r) * all.length := by
   intro r all
   have nonce : 2^256 * count (BatchNonce.draws r) (fun bs => ¬BatchNonce.Good [] [] bs) ≤
@@ -142,10 +157,9 @@ private theorem after {xs : List Nat} (ok : GoldPlainReceipt.assignment values =
   have no : (names bs).Nodup :=
     (List.pairwise_map.mp (show ((names bs).map Subtype.val).Nodup by rw [names_eq mem]; exact nd)).imp
       (fun h e => h (congrArg Subtype.val e))
-  have read := parsed src (r:=r) rfl mem ok
-  have cost := fixed space read no sub d expanded packed
   have len : (names bs).length = r := by
     rw [names,List.length_map,BatchNonce.draws_length mem]
+  have cost := fixed_writer space src d (names bs) (xs:=xs) len no sub expanded packed
   rw [len] at cost
   exact cost
 
@@ -174,6 +188,24 @@ def Verified (plan values : ByteArray) (text : String) (z : List Bytes × Tape) 
 private theorem divide {n k d : Nat} (pos : 0 < d) (le : d*n ≤ k) : n ≤ k/d :=
   (Nat.le_div_iff_mul_le pos).mpr (by rw [Nat.mul_comm]; exact le)
 
+-- No record-text premise is needed at the executable writer boundary.
+include space in
+theorem honest {xs : List Nat} (valid : Record.check P xs = true)
+    (sub : GoldPlainPins.manifest src ⊆ support) :
+    let r := GoldTrial.cap P + 1
+    let all := worlds r (pool support horizon)
+    count all (fun z => ¬IssuedAt src xs z) ≤
+      r * GoldSelection.misses^NativeProjection.limit * all.length /
+        (2^256)^NativeProjection.limit + (pairs r + memberLoss r) * all.length / 2^256 := by
+  intro r all
+  obtain ⟨d,expanded,packed⟩ := GoldPlain.prepare src xs valid
+  have noField := before src d r horizon sub
+  have rest := after space src d (xs:=xs) expanded packed sub
+  apply Nat.le_trans _ (Nat.add_le_add
+    (divide (Nat.pow_pos (by decide)) noField) (divide (by decide) rest))
+  apply Nat.le_trans _ (Distance.union _)
+  exact Distance.mono fun _ _ fail => Classical.or_iff_not_imp_left.mpr fun seen => ⟨fail,seen⟩
+
 include space in
 theorem bound {planBytes valueBytes : ByteArray} {xs : List Nat}
     (planLimit : planBytes.size ≤ 2^18) (valueLimit : valueBytes.size ≤ 2^20)
@@ -187,19 +219,14 @@ theorem bound {planBytes valueBytes : ByteArray} {xs : List Nat}
       r * GoldSelection.misses^NativeProjection.limit * all.length /
         (2^256)^NativeProjection.limit + (pairs r + memberLoss r) * all.length / 2^256 := by
   intro r all
-  obtain ⟨d,expanded,packed⟩ := GoldPlain.prepare src xs valid
-  have noField := before src d r horizon sub
-  have rest := after space src d assignment expanded packed sub
-  apply Nat.le_trans _ (Nat.add_le_add
-    (divide (Nat.pow_pos (by decide)) noField) (divide (by decide) rest))
-  apply Nat.le_trans _ (Distance.union _)
+  apply Nat.le_trans _ (honest space src valid sub)
   apply Distance.mono
-  intro z _ fail
-  apply Classical.or_iff_not_imp_left.mpr
-  intro seen
-  refine ⟨?_,seen⟩
-  rintro ⟨b,issued,verified⟩
-  exact fail ⟨b,GoldPlainReceipt.raw_iff.mpr
+  intro z mem fail written
+  obtain ⟨bs,inside,h⟩ := List.mem_flatMap.mp mem
+  obtain ⟨w,_,rfl⟩ := List.mem_map.mp h
+  have read := parsed src (r:=r) rfl inside assignment
+  obtain ⟨bytes,issued,verified⟩ := (GoldPlainAvailability.issued_iff read 256 w).mpr written
+  exact fail ⟨bytes,GoldPlainReceipt.raw_iff.mpr
     ⟨planLimit,valueLimit,src.text,values,planText,valueText,issued⟩,verified⟩
 
 include src in
@@ -248,6 +275,7 @@ theorem complete {planBytes valueBytes : ByteArray} {xs : List Nat}
 
 #print axioms refusal
 #print axioms fixed
+#print axioms honest
 #print axioms bound
 #print axioms remainder
 #print axioms live
