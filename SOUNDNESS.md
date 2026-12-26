@@ -10,6 +10,9 @@ inputs. A bad residue test cannot cause it to accept a failed integer
 equation. The bound below is for replacing those exact ring checks in a
 future verifier. It does not give a security level for No, LF or a STARK.
 
+For the checked result across adaptive file submissions, see the
+[finite ideal experiment](#finite-ideal-experiment-for-every-driver).
+
 ## What has to be fixed
 
 1. The verifier fixes the version, plan bytes, wiring, constants, widths,
@@ -832,6 +835,31 @@ for the actual submissions. Both probability theorems require an ideal
 joint execution for the normalized program with the stated prior
 budgets and conditional laws. They make no claim about unsubmitted
 files, concrete hash security or equivalence with Rust.
+
+### Finite ideal experiment for every driver
+
+[No.NativeIdeal.driver](formal/NativeIdeal.lean) takes a fixed adaptive
+driver with a public sampler fuel, a layout and a decoded plan. It
+bounds two events over the same nonempty finite experiment. One is
+acceptance of any submitted false integer record. The other is a false
+grounded answer for a supported scalar LF query.
+
+Before sampling, [the manifest proof](formal/NativeManifest.lean)
+considers all replies of each requested length. It bounds the call count,
+the longest visible reply and all inputs, including forced requests.
+`every_program` uses one [ideal table](formal/NativeWorld.lean) for this
+whole set. Each distinct engine, input and block index has its own
+independent uniform 256-bit word. The horizon covers every observable
+byte. Repeated requests share their prefixes. The verifier never
+enumerates this proof-only table.
+
+For a prior bound Q on byte calls, use the [joint bound](#one-chronological-oracle-history)
+with `H = 144Q`, `R = 17Q`, `C = 100000Q` and `O = W = F = P = Q`.
+`sound` and `relation` accept any Q proved for all width-correct,
+prefix-consistent suites. `driver` supplies an automatic cap which can
+give a vacuous bound. The ideal-table proof derives the sampling and
+history premises. Concrete hash security and equivalence with Rust
+remain separate.
 
 ### Consequences for arithmetic evidence
 

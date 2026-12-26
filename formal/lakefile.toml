@@ -673,6 +673,8 @@ roots = [
   "NativeRelation",
   "NativeReplay",
   "NativeDriver",
+  "NativeManifest",
+  "NativeIdeal",
   "Limbs",
   "LimbOrder",
   "Borrow",

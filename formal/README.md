@@ -6428,6 +6428,14 @@ results. `execute` and `replay` preserve the results when a complete
 journal is extended. `completed` proves that every reached submission
 remains available for the [adaptive bound](../SOUNDNESS.md#adaptive-file-submissions).
 
+[NativeManifest.finite](NativeManifest.lean) bounds the addresses,
+request count and reply widths of every fixed observer before sampling.
+[NativeIdeal.driver](NativeIdeal.lean) proves both false-file and
+false-answer bounds in the resulting nonempty finite ideal experiment.
+`sound` and `relation` allow a tighter prior call budget. The
+[ideal-world theorem](../SOUNDNESS.md#finite-ideal-experiment-for-every-driver)
+uses no external log or sampling hypotheses.
+
 [NativeRelation.lean](NativeRelation.lean) links the public opening to
 one transparent natural-number family and one query accepted by
 [SourceText](SourceText.lean). It checks the public wire annotations
@@ -7543,6 +7551,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.NativeRelation.accepted, compact, rejected and sound](NativeRelation.lean) | Recover the displayed grounded scalar claim. A false answer implies a false full record in the native experiment. | [Source semantics](Source.lean) and [LF evidence](Certification.lean) |
 | [No.NativeReplay.verify_iff, coverage, sound and relation](NativeReplay.lean) | Replay recovers the original verdict and establishes read coverage on completed accepting checks. | [Replay theorem](../SOUNDNESS.md#completed-native-file-checks) |
 | [No.NativeDriver.execute, completed, sound and relation](NativeDriver.lean) | All actual submissions of an adaptive driver replay in the same normalized history, including failed checks. | [Driver theorem](../SOUNDNESS.md#adaptive-file-submissions) |
+| [No.NativeIdeal.every_program, sound, relation and driver](NativeIdeal.lean) | One finite ideal table covers all possible observer requests and verifier retries for a fixed program. | [Prior bounds](NativeManifest.lean) |
 | [No.Coset.distinct, extension and clean](Coset.lean) | A certified half-power and noncolliding shift provide distinct extension points and the required opposite-pair order at every fold. The nonexceptional challenges remain a premise. | [Domain construction](../proof/src/field/deep.rs) |
 | [No.Coset.indexed_iff](Coset.lean) | Reducing the original query index modulo each current half length implements the repeated-squaring path, including changes of sign. | [Physical pair indices](../proof/src/field/fri.rs) |
 | [No.Montgomery.four_limbs, multiply and block_step](Montgomery.lean) | Low-limb cancellation, canonical reduction, encoded products and raw-block projection, including unreduced blocks below 2²⁵⁶. | [Field operations](../proof/src/field.rs) |
