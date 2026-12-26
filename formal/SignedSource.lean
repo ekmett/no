@@ -108,10 +108,9 @@ def declaration (source : String) (allowAll : Bool := false) : Option Declaratio
     guard (sort == "int" || sort == "nat")
     nat := nat.push (sort == "nat")
     rest := tail
-  let "type" :: "=" :: binder := rest | failure
-  let vars := binder.take nat.size
-  guard (!nat.isEmpty && vars.length == nat.size && vars.all identifier)
-  let "=>" :: body := binder.drop nat.size | failure
+  let "type" :: binder := rest | failure
+  guard (!nat.isEmpty)
+  let (vars,body) ← familyBody name nat.size binder
   let scope := positions vars
   let mut atoms := #[]
   rest := body
@@ -125,6 +124,20 @@ def declaration (source : String) (allowAll : Bool := false) : Option Declaratio
   let rel :: tail := if allowAll && goal.head? == some "all" then goal.drop 1 else goal | failure
   guard (name == rel && (allowAll || rel != "all"))
   return ⟨name,nat,atoms,tail⟩
+
+#guard Id.run do
+  let read := fun sep => declaration
+    ("step : int -> nat -> type" ++ sep ++ " int_lt i (of_nat n)\n%query step (-1) 0")
+  let some d := read " = i n =>" | return false
+  return ["\nstep i n =", "\nstep = i n =>"].all fun sep =>
+    match read sep with
+    | some e => e.name == d.name && e.sorts == d.sorts &&
+        e.atoms == d.atoms && e.fields == d.fields
+    | none => false
+
+-- Only the names before the equation's equals sign must be distinct.
+#guard (declaration "f : int -> int -> type\nf x x = int_lt x 2\n%query f 0 1").isNone
+#guard (declaration "f : int -> int -> type\nf = x x => int_lt x 2\n%query f 0 1").isSome
 
 -- Static domains for the family evaluator. Natural addition and
 -- multiplication retain natural operands. Subtraction always widens.
@@ -178,9 +191,6 @@ private def Unsigned (xs : List String) :=
 
 private theorem Unsigned.next {x xs} (ok : Unsigned (x::xs)) : Unsigned xs :=
   (List.forall_mem_cons.mp ok).2
-
-private theorem Unsigned.drop {xs} (ok : Unsigned xs) (n) : Unsigned (xs.drop n) :=
-  fun x mem => ok x (List.mem_of_mem_drop mem)
 
 -- The source parser consumes its minus as a separate token. This
 -- nonnegativity fact need not hold for an arbitrary raw token list.
@@ -322,8 +332,7 @@ private theorem declaration_body {source allowAll d} (ok : declaration source al
   dsimp only at ok
   split at ok <;> try contradiction
   obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
-  split at ok <;> try contradiction
-  rename_i marker
+  obtain ⟨⟨vars,body⟩,marker,ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨⟨atoms,rest⟩,run,ok⟩ := Option.bind_eq_some_iff.mp ok
   have typed : (∀ t ∈ atoms, t.Typed nat) ∧ atoms.toList ≠ [] := by
     rw [Std.Range.forIn_eq_forIn_range'] at run
@@ -332,9 +341,7 @@ private theorem declaration_body {source allowAll d} (ok : declaration source al
     apply forIn_ok run (fun left state => (∀ t ∈ state.fst, t.Typed nat) ∧ Unsigned state.snd ∧
       (0 < left ∨ state.fst.toList ≠ []))
     · refine ⟨by simp,?_,.inl (by simp [Std.Range.size])⟩
-      have dropped := clean.next.next.drop nat.size
-      rw [marker] at dropped
-      exact dropped.next
+      exact fun x mem => clean.next x ((familyBody_suffix marker).subset mem)
     rintro _ ⟨seen,words⟩ _ out ⟨valid,more,_⟩ step
     obtain ⟨⟨t,tail⟩,hit,h⟩ := Option.bind_eq_some_iff.mp step
     obtain ⟨terms,rest⟩ := atom_typed more hit

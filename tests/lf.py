@@ -318,6 +318,20 @@ assert run(shared,flags=("--proof",)) == ["%check decide : (same 6 72)"]
 public=run(shared,flags=("--air","32"))
 assert sum(line.startswith("mul ") for line in public)==1
 assert sum(line.startswith("add ") for line in public)==1
+
+# Even with a literal argument, a local helper must preserve the public
+# multiplication gate that the direct expression produces.
+literal = """small : nat -> type
+small x = lt x 4 & lt (square 3) 10
+  where
+    square : nat -> nat
+    square n = mul n n
+%query small _"""
+direct = "small : nat -> type = x => lt x 4 & lt (mul 3 3) 10\n%query small _"
+plan = run(direct, flags=("--air", "32"))
+assert any(line.startswith("mul ") for line in plan)
+assert run(literal, flags=("--air", "32")) == plan
+
 assert run("r : nat -> type = x => not (lt x 3) & not (lt 4 x)\n%query all r _") == ["r 3","r 4"]
 assert run("r : nat -> type = x => not (lt x 4) & not (lt 3 x)\n%query r _") == ["no_answer"]
 
@@ -998,7 +1012,8 @@ assert run("sig : type\ndef : sig\nquery = def\n%check query : sig")[-1] == "ok 
 run("bad = x => x", "expected pi type")
 run("bad = type", "kind cannot")
 run("bad : nat = type", "type mismatch")
-run("alpha : type\nalpha = nat", "duplicate")
+assert run("alpha : type\nalpha = nat\n%check 1 : alpha")[-1] == "ok %check"
+run("alpha : type\nx : alpha\nalpha = nat", "duplicate")
 run("k : (nat -o nat) -o nat\nleak = k (x => 0)", "requires 1")
 run("bad : nat = bad", "unknown LF")
 run("bad : nat. next : nat", "unexpected explicit '.'")

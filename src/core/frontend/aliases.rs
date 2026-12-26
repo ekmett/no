@@ -44,53 +44,80 @@ impl Arithmetic<'_> {
     }
 }
 
-fn binary(k: &mut Kernel, t: Id, op: Id, a: Id, b: Id, depth: usize) -> Result<Id, String> {
-    let x = operand(k, a, depth + 1)?;
-    let y = operand(k, b, depth + 1)?;
+fn binary(k: &mut Kernel, t: Id, op: Id, a: Id, b: Id, depth: usize) -> Result<(Id, bool), String> {
+    let (x, left) = operand(k, a, depth + 1)?;
+    let (y, right) = operand(k, b, depth + 1)?;
     if x == a && y == b {
-        return Ok(t);
+        return Ok((t, left && right));
     }
     let f = k.push(Node::App(op, x));
-    Ok(k.push(Node::App(f, y)))
+    Ok((k.push(Node::App(f, y)), left && right))
 }
 
-// The comparison's operands were checked in the declaration. Reduce
-// only a closed expression that had no scalar projection, retaining
-// every primitive operation and binder around it.
-fn operand(k: &mut Kernel, t: Id, depth: usize) -> Result<Id, String> {
+// Keep the lowered syntax and whether the entire operand is arithmetic.
+// Even under a primitive operation a neutral eliminator needs its named
+// call, so a later premise can pin the missing constructor.
+fn operand(k: &mut Kernel, t: Id, depth: usize) -> Result<(Id, bool), String> {
     if depth > MAX_CHECK_DEPTH {
         return Err("arithmetic operand too deep".into());
     }
     k.tick()?;
     match Operand::read(k, t) {
-        Some(Operand::Binary(op, _, a, b)) => return binary(k, t, op, a, b, depth),
+        Some(Operand::Binary(op, _, a, b)) => binary(k, t, op, a, b, depth),
         Some(Operand::Widen(a)) => {
-            let x = operand(k, a, depth + 1)?;
-            if x != a {
-                return Ok(k.push(Node::App(k.of_nat, x)));
-            }
+            let (x, numeric) = operand(k, a, depth + 1)?;
+            let term = if x == a {
+                t
+            } else {
+                k.push(Node::App(k.of_nat, x))
+            };
+            Ok((term, numeric))
         }
-        None if k.fixed_under(t, 0) => return Ok(super::computed::numeral(k, t)?.unwrap_or(t)),
         None => {
+            // Checked helpers can hide a lambda behind further applications.
+            // Reduce only the operator, then substitute under the original
+            // binders. Normalizing the whole application can fold arithmetic.
+            if let Node::App(f, x) = k.node(t) {
+                let head = k.whnf(f)?;
+                let candidate = match k.node(head) {
+                    Node::Lam(_, body) => Some(k.subst(body, x)?),
+                    _ if head != f => {
+                        let app = k.push(Node::App(head, x));
+                        Operand::read(k, app).is_some().then_some(app)
+                    }
+                    _ => None,
+                };
+                if let Some(value) = candidate {
+                    let (projected, numeric) = operand(k, value, depth + 1)?;
+                    return Ok((if numeric { projected } else { t }, numeric));
+                }
+            }
+            if k.fixed_under(t, 0) {
+                let value = super::computed::numeral(k, t)?;
+                return Ok((value.unwrap_or(t), value.is_some()));
+            }
             // A closed child may occur inside an open definition. Resolve
             // it in this stable arena without substituting into the body.
             if let Some((head, mut args)) = Operand::open_application(k, t) {
                 if super::computed::signature(k, head, args.len())?.is_some() {
                     let mut changed = false;
                     for x in &mut args {
-                        let y = operand(k, *x, depth + 1)?;
+                        let (y, _) = operand(k, *x, depth + 1)?;
                         changed |= *x != y;
                         *x = y;
                     }
                     if changed {
-                        return Ok(args.into_iter().fold(head, |f, x| k.push(Node::App(f, x))));
+                        return Ok((
+                            args.into_iter().fold(head, |f, x| k.push(Node::App(f, x))),
+                            false,
+                        ));
                     }
                 }
             }
+            Ok((t, false))
         }
-        _ => (),
+        _ => Ok((t, true)),
     }
-    Ok(t)
 }
 
 // Follow only references in the checked expression, including when
@@ -127,7 +154,7 @@ fn guard(k: &mut Kernel, t: Id, depth: usize) -> Result<Id, String> {
             if !k.comparison_head(op) {
                 return Ok(t);
             }
-            binary(k, t, op, a, b, depth)
+            Ok(binary(k, t, op, a, b, depth)?.0)
         }
         _ => Ok(t),
     }
@@ -246,8 +273,13 @@ impl Program {
             let Some(constructor) = &c.constructor else {
                 continue;
             };
-            if !c.nodes.iter().any(|x| matches!(x, Term::Pending))
-                || !visible(&self.scope, &c.label)
+            // A saturated named scalar can also hide primitive operations.
+            // Keep predicate calls and constructor heads in their original form.
+            if !c.nodes.iter().any(|x| {
+                matches!(x, Term::Pending)
+                    || constructor == "decide"
+                        && matches!(x, Term::Scalar(_, args) if !args.is_empty())
+            }) || !visible(&self.scope, &c.label)
             {
                 continue;
             }

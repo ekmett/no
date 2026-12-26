@@ -12,6 +12,8 @@ use crate::usage::Qty;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::sync::Arc;
+#[path = "equations.rs"]
+mod equations;
 #[path = "events.rs"]
 pub mod events;
 #[path = "layout.rs"]
@@ -51,6 +53,7 @@ pub struct Incomplete<'a> {
     pub ty: Id,
     pub markers: Vec<(usize, Id)>,
     pub written: &'a HashSet<Id>,
+    pub bindings: &'a crate::elab::Locals,
     pub objects: &'a [Id],
     pub end: usize,
 }
@@ -67,6 +70,7 @@ pub struct Token {
     pub start: usize,
     pub end: usize,
     separator: Option<layout::Separator>,
+    case_keyword: bool,
     // References point to a declaration or a binder token in this document.
     pub local: Option<usize>,
 }
@@ -75,8 +79,15 @@ impl Token {
         self.separator.is_some()
     }
 
+    // "of" and "return" can also be user-defined names.
+    pub fn is_case_keyword(&self) -> bool {
+        self.case_keyword
+    }
+
     pub fn same_syntax(&self, other: &Self) -> bool {
-        self.separator == other.separator && self.text == other.text
+        self.separator == other.separator
+            && self.case_keyword == other.case_keyword
+            && self.text == other.text
     }
 
     pub fn ends_declaration(&self) -> bool {
@@ -160,6 +171,15 @@ impl Prefix {
     pub fn resume(mut self, parser: &mut Parser, shared: usize) -> Self {
         let n = self.declarations.partition_point(|d| d.end <= shared);
         self.declarations.truncate(n);
+        // An appended equation turns the preceding standalone signature
+        // into a definition. Never keep that signature in its own scope.
+        if self
+            .declarations
+            .last()
+            .is_some_and(|d| parser.continues_signature(d.end - d.binders.len(), d.end))
+        {
+            self.declarations.pop();
+        }
         // Editing the first local declaration keeps the exact imported
         // signature, opened synthesis objects and remaining step budget.
         let (mark, objects) = self
@@ -196,7 +216,8 @@ impl Prefix {
                 self.valid = false;
                 self.kernel.discard_failed(mark);
                 parser.locals.clear();
-                parser.before_where = false;
+                parser.blocks.clear_scopes();
+                parser.bindings.clear();
                 parser.search = false;
                 parser.written.clear();
                 return Err(e);
@@ -337,7 +358,6 @@ pub struct Parser {
     discovery: Option<Discovery>,
     projection: usize,
     pub members: Vec<Member>,
-    before_where: bool,
     prefix: String,
     free: Option<Vec<(Id, usize)>>,
     pub inferred: Vec<(usize, Id)>,
@@ -345,6 +365,8 @@ pub struct Parser {
     pub tokens: Vec<Token>,
     pub at: usize,
     locals: Vec<(String, Option<usize>)>,
+    blocks: equations::Blocks,
+    bindings: crate::elab::Locals,
     search: bool,
     query: bool,
     markers: Option<Vec<(usize, Id)>>,
@@ -364,15 +386,21 @@ pub struct Parser {
 pub fn variable(s: &str) -> bool {
     s.as_bytes().first().is_some_and(u8::is_ascii_uppercase) && !s.contains("::")
 }
-pub fn ident(s: &str) -> bool {
+// Mode, coverage and termination labels refer to coordinates. They
+// do not bind LF terms and can use words such as +in and -out.
+fn label(s: &str) -> bool {
     let b = s.as_bytes();
-    !b.is_empty()
-        && !s.contains("::")
-        && (b[0].is_ascii_alphabetic() || b[0] == b'_')
+    !b.is_empty() && !s.contains("::") && (b[0].is_ascii_alphabetic() || b[0] == b'_')
+}
+pub fn ident(s: &str) -> bool {
+    label(s)
         && !matches!(
             s,
             "type"
                 | "pi"
+                | "let"
+                | "in"
+                | "where"
                 | "not"
                 | "inl"
                 | "inr"
@@ -429,6 +457,14 @@ impl Parser {
         for (offset, s) in src.split('\n').enumerate() {
             line = offset + 1;
             let bytes = s.as_bytes();
+            let name_end = |mut i: usize| {
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | 39))
+                {
+                    i += 1;
+                }
+                i
+            };
             let mut i = 0;
             let mut column = 0;
             while i < bytes.len() {
@@ -442,7 +478,6 @@ impl Parser {
                     column += if c == b'\t' { 8 - column % 8 } else { 1 };
                     continue;
                 }
-                let first = layout.before(&mut tokens, line, column, c)?;
                 if c == b'?' {
                     return Err(format!(
                         "line {}: use an uppercase variable such as X, or _ for a fresh variable",
@@ -457,30 +492,16 @@ impl Parser {
                         return Err(format!("line {}: unterminated string", line));
                     }
                     i += 1;
-                } else if c.is_ascii_alphanumeric() || c == b'_' || c == b'%' && first {
-                    while i < bytes.len()
-                        && (bytes[i].is_ascii_alphanumeric()
-                            || bytes[i] == b'_'
-                            || bytes[i] == b'\'')
-                    {
-                        i += 1;
-                    }
+                } else if c.is_ascii_alphanumeric() || c == b'_' {
+                    i = name_end(i);
                     if s[i..].starts_with("::") && (c.is_ascii_alphabetic() || c == b'_') {
-                        i += 2;
-                        while i < bytes.len()
-                            && (bytes[i].is_ascii_alphanumeric()
-                                || bytes[i] == b'_'
-                                || bytes[i] == 39)
-                        {
-                            i += 1;
-                        }
+                        i = name_end(i + 2);
                         let (module, item) = s[start..i].split_once("::").unwrap();
                         if !ident(module) || !ident(item) {
                             return Err(format!("line {}: invalid qualified name", line));
                         }
                     }
                 } else if s[start..].starts_with("->")
-                    || (!layout.labels && s[start..].starts_with("-o"))
                     || s[start..].starts_with("=>")
                     || s[start..].starts_with("**")
                     || s[start..].starts_with("!=")
@@ -491,22 +512,32 @@ impl Parser {
                 } else if !b"(){}:&<>,.=[]|+-*/%".contains(&c) {
                     return Err(format!("line {}: invalid LF character at byte {}", line, i));
                 }
-                let text = &s[start..i];
-                layout.token(text, first, tokens.len());
-                column += text.len();
-                tokens.push(Token {
+                // Scan complete names before layout. Only directives
+                // and the linear arrow depend on declaration context.
+                let first = layout.before(&mut tokens, line, column, &s[start..i])?;
+                if c == b'%' && first {
+                    i = name_end(i);
+                } else if !layout.labels() && s[start..].starts_with("-o") {
+                    i += 1;
+                }
+                column += i - start;
+                let mut token = Token {
+                    case_keyword: false,
                     start: base + start,
                     end: base + i,
                     separator: None,
                     local: None,
                     text: s[start..i].to_string(),
                     line,
-                });
+                };
+                layout.token(&mut token, first);
+                tokens.push(token);
             }
             base += s.len() + 1;
         }
         layout.finish(&mut tokens);
         tokens.push(Token {
+            case_keyword: false,
             start: src.len(),
             end: src.len(),
             separator: None,
@@ -518,10 +549,11 @@ impl Parser {
     }
     fn from_tokens(tokens: Vec<Token>) -> Self {
         Self {
+            blocks: equations::Blocks::index(&tokens),
+            bindings: crate::elab::Locals::default(),
             discovery: None,
             projection: 0,
             members: Vec::new(),
-            before_where: false,
             prefix: String::new(),
             free: None,
             inferred: Vec::new(),
@@ -545,10 +577,18 @@ impl Parser {
     }
     // Skip the whole declaration, including any constructor rows.
     pub fn recover(&mut self, first: usize) {
-        self.at = self.tokens[first..]
-            .iter()
-            .position(Token::ends_declaration)
-            .map_or(self.tokens.len() - 1, |i| first + i + 1);
+        let after = |start: usize| {
+            self.tokens[start..]
+                .iter()
+                .position(Token::ends_declaration)
+                .map_or(self.tokens.len() - 1, |i| start + i + 1)
+        };
+        let next = after(first);
+        self.at = if self.continues_signature(first, next) {
+            after(next)
+        } else {
+            next
+        };
     }
     pub fn has_queries(&self) -> bool {
         self.tokens.iter().any(|t| t.text == "%query")
@@ -620,7 +660,10 @@ impl Parser {
         self.name()
     }
     fn name(&mut self) -> Result<String, String> {
-        if self.tokens[self.at].is_virtual() || !ident(self.peek()) {
+        self.name_if(ident)
+    }
+    fn name_if(&mut self, allowed: fn(&str) -> bool) -> Result<String, String> {
+        if self.tokens[self.at].is_virtual() || !allowed(self.peek()) {
             return Err(format!(
                 "expected name, found {}",
                 self.tokens[self.at].describe()
@@ -769,6 +812,10 @@ impl Parser {
             return Ok(k.push(Node::Num(n)));
         }
         let name = self.reference()?;
+        if let Some((site, key)) = self.alias(&name) {
+            self.tokens[self.at - 1].local = Some(site);
+            return Ok(key);
+        }
         for (i, (n, location)) in self.locals.iter().rev().enumerate() {
             if *n == name {
                 self.tokens[self.at - 1].local = *location;
@@ -841,7 +888,7 @@ impl Parser {
             self.peek(),
             "" | "}" | "]" | "|" | ":" | "." | "," | ">" | ")" | "->" | "-o" | "&" | "=" | "=>"
         ) {
-            if self.before_where && self.peek() == "where" || self.tokens[self.at].is_virtual() {
+            if self.peek() == "where" || self.tokens[self.at].is_virtual() {
                 break;
             }
             if self.peek() == "+" || self.search && self.precedence() > 0 {
@@ -936,6 +983,9 @@ impl Parser {
         let mut pending = Vec::new();
         let mut body = loop {
             k.tick()?;
+            if !self.search && self.peek() == "let" && self.tokens[self.at + 1].starts_locals() {
+                break self.local_group(k, self.at)?;
+            }
             let lambda = self.lambda_head();
             if self.search && (self.peek() == "pi" || lambda) {
                 return Err("use a typed declaration for explicit LF binders".to_string());
@@ -1016,10 +1066,8 @@ impl Parser {
     fn data(&mut self, k: &mut Kernel) -> Result<String, String> {
         let name = self.constant_name()?;
         self.expect(":")?;
-        self.before_where = true;
-        let kind = self.expr(k);
-        self.before_where = false;
-        let kind = self.elaborate(k, kind?, None)?;
+        let kind = self.expr(k)?;
+        let kind = self.elaborate(k, kind, None)?;
         if k.classify(kind)? != KIND {
             return Err("expected data family kind".to_string());
         }
@@ -1178,29 +1226,31 @@ impl Parser {
         if free.is_empty() {
             return self.elaborate(k, t, None);
         }
-        let (ty, inferred) =
-            crate::elab::generalize(k, &self.written, t, &free, ordered, &self.scope)?;
+        let (ty, inferred) = crate::elab::generalize(
+            k,
+            &self.written,
+            t,
+            &free,
+            ordered,
+            &self.scope,
+            &self.bindings,
+        )?;
         self.inferred = inferred;
         Ok(ty)
     }
-    fn rhs(&mut self, k: &mut Kernel) -> Result<Id, String> {
-        let base = self.locals.len();
-        for &(token, _) in &self.inferred {
-            self.locals
-                .push((self.tokens[token].text.clone(), Some(token)));
-        }
-        let mut t = self.expr(k)?;
-        while self.locals.len() > base {
-            let (name, _) = self.locals.pop().unwrap();
-            t = k.lambda(name, t);
-        }
-        Ok(t)
-    }
     fn elaborate(&self, k: &mut Kernel, t: Id, expected: Option<Id>) -> Result<Id, String> {
-        if !k.has_implicits && !k.signed && self.written.is_empty() {
-            return Ok(t);
+        self.elaborate_with_kind(k, t, expected).map(|(v, _)| v)
+    }
+    fn elaborate_with_kind(
+        &self,
+        k: &mut Kernel,
+        t: Id,
+        expected: Option<Id>,
+    ) -> Result<(Id, Option<Id>), String> {
+        if !k.has_implicits && !k.signed && self.written.is_empty() && self.bindings.is_empty() {
+            return Ok((t, None));
         }
-        crate::elab::in_source(k, &self.written, t, expected, &self.scope)
+        crate::elab::in_bindings(k, &self.written, t, expected, &self.scope, &self.bindings)
     }
     pub fn objects(&self) -> &[Id] {
         &self.objects
@@ -1237,11 +1287,14 @@ impl Parser {
         self.name()?;
         self.expect(":")?;
         self.inferred.clear();
+        self.bindings.clear();
         let ty = self.signature(k)?;
         k.check_closed(ty, TYPE, false)?;
-        self.expect("=")?;
+        let Some(args) = self.equation(first)? else {
+            return Ok(None);
+        };
         self.markers = Some(Vec::new());
-        let raw = self.rhs(k)?;
+        let raw = self.rhs(k, args)?;
         self.expect(".")?;
         let end = self.tokens[self.at - 1].end;
         let markers = self.markers.take().unwrap();
@@ -1254,6 +1307,7 @@ impl Parser {
             markers,
             end,
             written: &self.written,
+            bindings: &self.bindings,
             objects: &self.objects,
         }))
     }
@@ -1331,9 +1385,10 @@ impl Parser {
     // Read only the proposed right hand side. The binding, expected type
     // and initial signature come from the verifier's source, never the proof.
     fn assignment(&mut self, k: &mut Kernel, name: &str, ty: Id) -> Result<Id, String> {
+        self.bindings.clear();
         self.expect(name)?;
         self.expect("=")?;
-        let t = self.expr(k)?;
+        let t = self.equation_body(k)?;
         self.expect(".")?;
         let v = self.elaborate(k, t, Some(ty))?;
         k.check_closed(v, ty, true)?;
@@ -1448,6 +1503,7 @@ impl Parser {
     }
 
     fn start(&mut self, k: &mut Kernel) -> Result<Declaration, String> {
+        self.bindings.clear();
         self.inferred.clear();
         self.members.clear();
         let line = self.tokens[self.at].line;
@@ -1587,7 +1643,7 @@ impl Parser {
         let mut keys = HashMap::new();
         while !tuple || !self.eat("}") {
             let site = self.at;
-            let key = self.name()?;
+            let key = self.name_if(label)?;
             if key == "_" {
                 return Err("expected a named termination argument".into());
             }
@@ -1610,7 +1666,7 @@ impl Parser {
             let mut arity = 0;
             while !self.eat(")") {
                 let site = self.at;
-                let arg = self.name()?;
+                let arg = self.name_if(label)?;
                 if arg != "_" {
                     let &(index, key) = keys.get(&arg).ok_or("unknown termination argument")?;
                     if positions[index].replace(arity).is_some() {
@@ -1728,7 +1784,7 @@ impl Parser {
                 } else {
                     return Err("expected +, - or * in mode".into());
                 };
-                let label = self.name()?;
+                let label = self.name_if(label)?;
                 if !labels.insert(label) {
                     return Err("mode argument names must be distinct".into());
                 }
@@ -1808,6 +1864,7 @@ impl Parser {
             k.check_closed(v, a, sort != KIND)?;
             return Ok("%check".to_string());
         }
+        let site = self.at;
         let name = self.constant_name()?;
         if self.scope.contains_key(&name) || self.rules.contains(&name) {
             return Err(format!("duplicate LF name {}", name));
@@ -1815,8 +1872,8 @@ impl Parser {
         let (a, sort, value) = if self.eat(":") {
             let a = self.signature(k)?;
             let sort = k.classify(a)?;
-            let value = if self.eat("=") {
-                let v = self.rhs(k)?;
+            let value = if let Some(args) = self.equation(site)? {
+                let v = self.rhs(k, args)?;
                 let v = self.elaborate(k, v, Some(a))?;
                 k.check_closed(v, a, sort != KIND)?;
                 Some(v)
@@ -1826,9 +1883,17 @@ impl Parser {
             (a, sort, value)
         } else {
             self.expect("=")?;
-            let v = self.expr(k)?;
-            let v = self.elaborate(k, v, None)?;
-            let (a, sort) = k.infer_definition(v)?;
+            let v = self.equation_body(k)?;
+            let (v, family) = self.elaborate_with_kind(k, v, None)?;
+            let (a, sort) = if let Some(kind) = family {
+                if !k.fixed_under(kind, 0) || k.classify(kind)? != KIND {
+                    return Err("expected a local type family".into());
+                }
+                k.check_closed(v, kind, false)?;
+                (kind, KIND)
+            } else {
+                k.infer_definition(v)?
+            };
             (a, sort, Some(v))
         };
         self.expect(".")?;
@@ -2487,6 +2552,35 @@ pub fn compile_proof(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_keywords_are_reserved_in_terms_and_binders_only() -> Result<(), String> {
+        assert!(ident("of"));
+        for word in ["let", "in", "where"] {
+            assert!(!ident(word));
+            let src = format!(
+                "r : nat -> nat -> type\n%mode r +{word} -out\n%terminates {word} (r {word} _)\n\
+                 same : r X X\ncolor : type\nred : color\nof : color -> type\n%mode of +{word}\n\
+                 %worlds () (of _)\nproof : of red\n%freeze of color\n%covers of +{word}"
+            );
+            Parser::new(&src)?.run(&mut Kernel::new(100_000), false)?;
+            for bad in [
+                format!("{word} = 0"),
+                format!("f : nat -> nat\nf {word} = 1"),
+                format!("f : nat -> nat = {word} => 1"),
+                format!("p : pi ({word} : nat). type"),
+                format!("%query {word} 0"),
+            ] {
+                assert!(
+                    Parser::new(&bad)
+                        .and_then(|mut p| p.run(&mut Kernel::new(10_000), false))
+                        .is_err(),
+                    "{bad}"
+                );
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn long_dependent_telescope() {

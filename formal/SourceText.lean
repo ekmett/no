@@ -13,7 +13,7 @@ private def header : List String → Option (Nat × List String)
   | "nat" :: "->" :: rest => do
     let (n,tail) ← header rest
     return (n+1,tail)
-  | "type" :: "=" :: rest => some (0,rest)
+  | "type" :: rest => some (0,rest)
   | _ => none
 
 private def inputs (words : List String) : Option (List Ix × Record.Slots) := do
@@ -129,9 +129,7 @@ def parse (src : String) : Option (String × Source.Query × Record.Slots × Lis
   guard (constantName name)
   let (arity, rest) ← header hs
   guard (0 < arity)
-  let vars := rest.take arity
-  guard (vars.all identifier && vars.length = arity)
-  let "=>" :: body := rest.drop arity | failure
+  let (vars,body) ← familyBody name arity rest
   let (ty,";" :: "%query" :: relation :: args) ← formula (positions vars) (body.length*3+4) body | failure
   guard (relation ≠ "all" ∧ name = relation)
   if args.contains "(" then
@@ -140,6 +138,27 @@ def parse (src : String) : Option (String × Source.Query × Record.Slots × Lis
   guard (args.length = arity+1 ∧ args.getLast? = some ";")
   let (params,slots) ← inputs (args.take arity)
   return (name,⟨ty,params⟩,slots,[])
+
+-- Same ordered arguments, slots and proposition in each spelling.
+#guard Id.run do
+  let head := "triple : nat -> nat -> nat -> type"
+  let body := "
+  not (lt a 1) & not (lt 24 a) &
+  not (lt b 1) & not (lt 24 b) &
+  lt a b & not (ne (add (mul a a) (mul b b)) (mul c c))
+%query triple _ _ 25"
+  let view := fun sep => parse (head ++ sep ++ body)
+  let some (name,q,slots,hidden) := view " = a b c =>" | return false
+  return ["\n# aligned equation\ntriple a b c =", "\ntriple = a b c =>"].all fun sep =>
+    match view sep with
+    | some (n,r,ss,hs) => n == name && decide (r.body = q.body) && r.args == q.args &&
+        ss == slots && hs == hidden
+    | none => false
+
+#guard (parse "p : nat -> type\n%query p 1").isNone
+#guard ["q x =", "p =", "p x y =", "p : nat -> type", "other : type\np x =",
+        "p x = let y = x in", "p x = lt x 1 where\n  y ="].all fun line =>
+  (parse ("p : nat -> type\n" ++ line ++ " lt x 2\n%query p 1")).isNone
 
 private def output (p : Record.Plan) (mul : Bool) (a b : Nat) : Option Nat :=
   p.gates.findSome? fun gate =>

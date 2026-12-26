@@ -25,11 +25,18 @@ import Candidates
         (No.SignedText.Application.parse (body ++ tail)).isNone)
 
 #guard
-  let data := "\t%data where : type where\r\n\t  leaf : where"
-  let goal := "\n\t%synth ask : where"
+  let data := "\t%data of : type where\r\n\t  leaf : of"
+  let goal := "\n\t%synth ask : of"
   (No.EventText.header (data ++ goal)).isSome &&
-    [".", "\n\t%end", "\n\t<dedent>", "\n\t other : where"].all
+    [".", "\n\t%end", "\n\t<dedent>", "\n\t other : of"].all
       (fun extra => (No.EventText.header (data ++ extra ++ goal)).isNone)
+
+#guard ["let","in","where"].all fun name =>
+  let source := "p : nat -> type\np " ++ name ++ " = lt " ++ name ++ " 2\n%query p _"
+  (No.SourceText.parse source).isNone && (No.SignedText.Application.parse source).isNone &&
+    (No.EventText.header (name ++ " : nat\n%synth ask : nat")).isNone &&
+    (No.FindText.query ("%find answer through 3 : not (pi (" ++ name ++
+      " : nat). lt " ++ name ++ " 2)")).isNone
 
 #guard
   let src := "%find answer through 3 : not (pi (n : nat). lt n 2)"

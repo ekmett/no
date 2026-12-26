@@ -46,7 +46,7 @@ open Lexer
 def identifier (s : String) : Bool :=
   !s.isEmpty && (s.front.isAlpha || s.front == '_') && s.toList.all part &&
     !["type","pi","not","inl","inr","case","cases","cut","fst","snd",
-      "counter","unpack","decide"].contains s
+      "counter","unpack","decide","let","in","where"].contains s
 
 -- Kernel.primitives and units.no occupy the initial global scope.
 def constantName (s : String) : Bool :=
@@ -180,10 +180,12 @@ def tokens (src : String) := tokensWith marks src
 -> nat)
 y : nat" == ["x",":","(","nat","->","nat",")",";","y",":","nat",";"]
 #guard tokens "x : nat; y : nat" == ["<invalid>",";"]
-#guard tokens "%data where : type where
-  w : where
+#guard ["let","in","where"].all fun s => !identifier s && !constantName s
+#guard ["of","inside","letter","wherever"].all constantName
+#guard tokens "%data of : type where
+  w : of
 z : nat" ==
-  ["%data","where",":","type","where","w",":","where",";","<dedent>",";","z",":","nat",";"]
+  ["%data","of",":","type","where","w",":","of",";","<dedent>",";","z",":","nat",";"]
 
 #print axioms tokens
 #print axioms identifier

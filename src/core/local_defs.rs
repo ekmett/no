@@ -1,0 +1,556 @@
+//! Transparent aliases live only during source elaboration. A fresh
+//! symbol identifies each declaration, even under name shadowing.
+use super::{Elab, HashMap, HashSet, Id, Kernel, Qty, TYPE};
+use crate::lf::Node::*;
+
+pub struct LocalDef {
+    pub key: Id,
+    pub ty: Option<Id>,
+    pub value: Id,
+}
+pub(super) struct Group {
+    defs: Vec<LocalDef>,
+    pub(super) body: Id,
+}
+
+#[derive(Default)]
+pub struct Locals {
+    groups: HashMap<Id, Group>,
+}
+
+impl Locals {
+    pub fn group(&mut self, k: &mut Kernel, defs: Vec<LocalDef>, body: Id) -> Id {
+        let key = k.symbol("local definitions".into());
+        self.groups.insert(key, Group { defs, body });
+        key
+    }
+    pub fn is_empty(&self) -> bool {
+        self.groups.is_empty()
+    }
+    pub fn clear(&mut self) {
+        self.groups.clear();
+    }
+
+    // Include annotations and captures inside nested groups, including
+    // unused definitions. Both traversals use explicit stacks.
+    fn order(&self, k: &mut Kernel, g: &Group) -> Result<Vec<usize>, String> {
+        let index: HashMap<_, _> = g
+            .defs
+            .iter()
+            .enumerate()
+            .map(|(i, def)| (def.key, i))
+            .collect();
+        let mut deps = vec![Vec::new(); g.defs.len()];
+        for (i, def) in g.defs.iter().enumerate() {
+            let mut work = vec![def.value];
+            work.extend(def.ty);
+            let mut seen = HashSet::new();
+            while let Some(t) = work.pop() {
+                k.tick()?;
+                if !seen.insert(t) || k.fixed_under(t, 0) {
+                    continue;
+                }
+                if let Some(&j) = index.get(&t) {
+                    deps[i].push(j);
+                } else if let Some(nested) = self.groups.get(&t) {
+                    work.push(nested.body);
+                    for inner in &nested.defs {
+                        work.extend(inner.ty);
+                        work.push(inner.value);
+                    }
+                } else {
+                    let mut node = k.node(t);
+                    let mut field = 0;
+                    while let Some((child, _)) = node.child(field) {
+                        work.push(*child);
+                        field += 1;
+                    }
+                }
+            }
+        }
+        let mut active = vec![false; g.defs.len()];
+        let mut done = vec![false; g.defs.len()];
+        let mut sorted = Vec::new();
+        for start in 0..g.defs.len() {
+            let mut stack = vec![start];
+            while let Some(&i) = stack.last() {
+                k.tick()?;
+                if done[i] {
+                    stack.pop();
+                } else if let Some(j) = deps[i].pop() {
+                    active[i] = true;
+                    if active[j] {
+                        return Err(format!(
+                            "cyclic local definition {}",
+                            k.render(g.defs[j].key, 1)
+                        ));
+                    }
+                    stack.push(j);
+                } else {
+                    active[i] = false;
+                    done[i] = true;
+                    sorted.push(i);
+                    stack.pop();
+                }
+            }
+        }
+        Ok(sorted)
+    }
+}
+
+struct Check {
+    name: Option<Id>,
+    domains: Vec<Id>,
+    value: Id,
+    ty: Option<Id>,
+}
+
+pub(super) struct Expansion<'a> {
+    syntax: &'a Locals,
+    depth: HashMap<Id, usize>,
+    values: HashMap<(Id, usize), (Id, Id)>,
+    checks: Vec<Check>,
+    shifted: HashMap<(Id, usize, usize), Id>,
+    pub(super) solved: HashMap<(Id, usize, usize, usize), Id>,
+}
+
+impl<'a> Expansion<'a> {
+    pub(super) fn group(&self, key: Id) -> Option<&'a Group> {
+        self.syntax.groups.get(&key)
+    }
+    pub(super) fn contains(&self, key: Id) -> bool {
+        self.depth.contains_key(&key)
+    }
+}
+
+impl<'a> Elab<'a> {
+    pub(super) fn use_bindings(&mut self, syntax: &'a Locals) {
+        if !syntax.is_empty() {
+            self.expansion = Some(Box::new(Expansion {
+                syntax,
+                depth: HashMap::new(),
+                values: HashMap::new(),
+                checks: Vec::new(),
+                shifted: HashMap::new(),
+                solved: HashMap::new(),
+            }));
+        }
+    }
+
+    // A transparent alias of an inferred parameter shares its type hole.
+    // Only follow the exact parameter and hole, never a declared local
+    // type or a structurally similar solution.
+    pub(super) fn parameter_head(&self, t: Id) -> Id {
+        let Some(e) = &self.expansion else { return t };
+        let Some(&base) = e.depth.get(&t) else {
+            return t;
+        };
+        let (value, ty) = e.values[&(t, base)];
+        if self.parameters.get(&value) == Some(&ty) {
+            value
+        } else {
+            t
+        }
+    }
+
+    pub(super) fn elaborate_defs(&mut self, g: &Group) -> Result<(), String> {
+        let order = self.expansion.as_ref().unwrap().syntax.order(self.k, g)?;
+        let depth = self.locals.len();
+        for i in order {
+            let def = &g.defs[i];
+            let annotation = def
+                .ty
+                .map(|t| self.term(t, self.parameter_sort(t)).map(|(a, _)| a))
+                .transpose()?;
+            let (value, inferred) = self
+                .term(def.value, annotation)
+                .map_err(|e| format!("local definition {}: {e}", self.k.render(def.key, 1)))?;
+            let ty = annotation.unwrap_or(inferred);
+            let term = self.ascribe(value, ty)?;
+            let e = self.expansion.as_mut().unwrap();
+            e.depth.insert(def.key, depth);
+            e.values.insert((def.key, depth), (term, ty));
+            e.checks.push(Check {
+                name: Some(def.key),
+                domains: self.locals.clone(),
+                value,
+                // Keep the signature when an inferred alias returns a
+                // local family lambda. Ordinary values synthesize afresh.
+                ty: if matches!(self.k.node(value), Lam(..)) {
+                    Some(ty)
+                } else {
+                    annotation
+                },
+            });
+        }
+        Ok(())
+    }
+
+    // An introduction requiring an expected type cannot synthesize as
+    // the head of an elimination. The checked polymorphic identity
+    // unit : pi (0 a : type). a -o a carries that type through ordinary
+    // LF checking and graph replay, preserving demand on the payload.
+    fn ascribe(&mut self, value: Id, ty: Id) -> Result<Id, String> {
+        if !matches!(
+            self.k.node(value),
+            Lam(..) | Pair(..) | Cases(..) | Counter(..) | Unpack(..) | Decide | Inj(..)
+        ) {
+            return Ok(value);
+        }
+        if matches!(self.k.node(value), Lam(..)) {
+            let mut result = ty;
+            let mut d = self.locals.len();
+            loop {
+                result = self.normal(result, d)?;
+                if result == TYPE {
+                    return Ok(value);
+                }
+                let Pi(_, _, cod, _) = self.k.node(result) else {
+                    break;
+                };
+                result = cod;
+                d += 1;
+            }
+        }
+        let identity = self.k.lookup("unit")?;
+        let typed = self.k.push(App(identity, ty));
+        let result = self.k.push(App(typed, value));
+        if self.focus.is_some() {
+            self.weights.insert(typed, Qty::Zero);
+            self.weights.insert(result, Qty::One);
+        }
+        Ok(result)
+    }
+
+    pub(super) fn family_argument(&mut self, value: Id, ty: Id) {
+        self.expansion.as_mut().unwrap().checks.push(Check {
+            name: None,
+            domains: self.locals.clone(),
+            value,
+            ty: Some(ty),
+        });
+    }
+
+    pub(super) fn local_value(&mut self, key: Id, depth: usize) -> Result<(Id, Id), String> {
+        let e = self.expansion.as_mut().unwrap();
+        if let Some(&result) = e.values.get(&(key, depth)) {
+            return Ok(result);
+        }
+        let base = e.depth[&key];
+        let (value, ty) = e.values[&(key, base)];
+        let by = depth
+            .checked_sub(base)
+            .ok_or("local definition escaped its scope")?;
+        let result = (self.shift_local(value, by)?, self.shift_local(ty, by)?);
+        self.expansion
+            .as_mut()
+            .unwrap()
+            .values
+            .insert((key, depth), result);
+        Ok(result)
+    }
+
+    // Weaken a shared graph once per depth. A hole is still identified
+    // by its original symbol; its solution is rebased during final copying.
+    fn shift_local(&mut self, root: Id, by: usize) -> Result<Id, String> {
+        let memo = &mut self.expansion.as_mut().unwrap().shifted;
+        let mut work = vec![(root, 0, false)];
+        while let Some((t, under, visited)) = work.pop() {
+            self.k.tick()?;
+            let key = (t, by, under);
+            if memo.contains_key(&key) {
+                continue;
+            }
+            let mut node = self.k.node(t);
+            if self.k.fixed_under(t, under) || matches!(node, Symbol(_)) {
+                memo.insert(key, t);
+                continue;
+            }
+            if let Var(i) = node {
+                node = Var(i + by);
+            } else {
+                if !visited {
+                    work.push((t, under, true));
+                }
+                let mut field = 0;
+                while let Some((child, binders)) = node.child(field) {
+                    if visited {
+                        *child = memo[&(*child, by, under + binders)];
+                    } else {
+                        work.push((*child, under + binders, false));
+                    }
+                    field += 1;
+                }
+                if !visited {
+                    continue;
+                }
+            }
+            let out = self.k.push(node);
+            if let Some(&weight) = self.weights.get(&t) {
+                self.weights.insert(out, weight);
+            }
+            memo.insert(key, out);
+        }
+        Ok(memo[&(root, by, 0)])
+    }
+
+    // Implicit arguments may become known only after checking a later
+    // sibling. Revisit each saved judgment once solutions are available,
+    // including aliases discarded by expansion.
+    pub(super) fn validate_locals(&mut self, params: &[(usize, Id)]) -> Result<(), String> {
+        let Some(e) = self.expansion.as_mut() else {
+            return Ok(());
+        };
+        for check in std::mem::take(&mut e.checks) {
+            let mut domains: Vec<_> = params.iter().map(|&(_, t)| t).collect();
+            let d = check.domains.len();
+            let mut value = check.value;
+            let mut ty = check.ty;
+            if self.holes.is_empty() {
+                domains.extend(check.domains);
+            } else {
+                for (i, t) in check.domains.into_iter().enumerate() {
+                    domains.push(self.copy(t, i, i + params.len(), None, true)?);
+                }
+                value = self.copy(value, d, d + params.len(), None, true)?;
+                ty = ty
+                    .map(|a| self.copy(a, d, d + params.len(), None, true))
+                    .transpose()?;
+            }
+            self.k
+                .check_local(&domains, value, ty, check.name.is_none())
+                .map_err(|e| match check.name {
+                    Some(name) => format!("local definition {}: {e}", self.k.render(name, 1)),
+                    None => e,
+                })?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lf::{Binder, NAT};
+    use crate::scope::Scope;
+
+    fn elaborate(k: &mut Kernel, syntax: &Locals, raw: Id, ty: Option<Id>) -> Result<Id, String> {
+        super::super::in_bindings(k, &HashSet::new(), raw, ty, &Scope::default(), syntax)
+            .map(|(v, _)| v)
+    }
+
+    #[test]
+    fn family_reduction_checks_discarded_arguments() -> Result<(), String> {
+        let mut k = Kernel::new(50_000);
+        let mut locals = Locals::default();
+        let n = k.push(Num(crate::number::Word::small(7)));
+        let value = k.lambda("n".into(), NAT);
+        let ty = k.push(Pi(Qty::Many, NAT, TYPE, Binder::Arrow));
+        let key = k.symbol("family".into());
+        for arg in [n, k.lookup("unit")?] {
+            let body = k.push(App(key, arg));
+            let raw = locals.group(
+                &mut k,
+                vec![LocalDef {
+                    key,
+                    ty: Some(ty),
+                    value,
+                }],
+                body,
+            );
+            let out = elaborate(&mut k, &locals, raw, None);
+            if arg == n {
+                assert_eq!(out?, NAT);
+            } else {
+                assert!(out.is_err());
+            }
+        }
+        let plain = k.push(App(value, n));
+        assert!(elaborate(&mut k, &locals, plain, None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn sharing_survives_weakening_and_preserves_demand() -> Result<(), String> {
+        let mut k = Kernel::new(50_000);
+        let mut locals = Locals::default();
+        let x = k.push(Var(0));
+        let add = k.lookup("add")?;
+        let plus_x = k.push(App(add, x));
+        let one = k.push(Num(crate::number::Word::small(1)));
+        let value = k.push(App(plus_x, one));
+        let key = k.symbol("next".into());
+        let choice = k.push(Pair(key, key));
+        let body = k.lambda("x".into(), choice);
+        let group = locals.group(
+            &mut k,
+            vec![LocalDef {
+                key,
+                ty: None,
+                value,
+            }],
+            body,
+        );
+        let raw = k.lambda("x".into(), group);
+        let both = k.push(With(NAT, NAT));
+        let result = k.push(Pi(Qty::Many, NAT, both, Binder::Arrow));
+        let ty = k.arrow(NAT, result)?;
+        let checked = elaborate(&mut k, &locals, raw, Some(ty))?;
+        k.check_closed(checked, ty, true)?;
+        let Lam(_, inner) = k.node(checked) else {
+            unreachable!()
+        };
+        let Lam(_, body) = k.node(inner) else {
+            unreachable!()
+        };
+        let Pair(l, r) = k.node(body) else {
+            unreachable!()
+        };
+        assert_eq!(l, r);
+        let plus_l = k.push(App(add, l));
+        let twice = k.push(App(plus_l, r));
+        let inner = k.lambda("x".into(), twice);
+        let raw = k.lambda("x".into(), inner);
+        let result = k.push(Pi(Qty::Many, NAT, NAT, Binder::Arrow));
+        let ty = k.arrow(NAT, result)?;
+        assert!(k
+            .check_closed(raw, ty, true)
+            .unwrap_err()
+            .contains("inferred many"));
+        Ok(())
+    }
+
+    #[test]
+    fn both_readers_recheck_local_eliminations() -> Result<(), String> {
+        let source = "%synth bump : nat -o nat";
+        let certificate = "bump = n => let f : nat -o nat = x => add x 1 in f n";
+        let mut statement = crate::lf_parse::Modules::default().statement(source, 100_000)?;
+        assert_eq!(statement.replay(certificate)?, 1);
+        let graph = statement.compile_proof(certificate)?;
+        assert_eq!(statement.replay(&graph)?, 1);
+        assert!(statement
+            .replay(&certificate.replace("add x 1", "add x n"))
+            .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn shared_expansion_still_charges_each_use() -> Result<(), String> {
+        use std::fmt::Write;
+        let mut source = "f : nat -> nat\nf x = t1000\n  where\n    t0 = x".to_string();
+        for i in 0..1000 {
+            write!(source, "\n    t{} = add t{i} t{i}", i + 1).unwrap();
+        }
+        let mut k = Kernel::new(100_000);
+        let failure = crate::lf_parse::Parser::new(&source)?
+            .run(&mut k, false)
+            .unwrap_err();
+        assert!(failure.contains("step budget exhausted"), "{failure}");
+        assert!(!k.declared("f"));
+        Ok(())
+    }
+
+    #[test]
+    fn returned_local_families_use_checked_kinds() -> Result<(), String> {
+        use crate::lf_parse::Parser;
+        let mut k = Kernel::new(100_000);
+        let source = "family = let f : nat -> type = n => nat in f\n\
+            %check 1 : family 2\n\
+            partial = let f : nat -> nat -> type = m n => lt m n in f 1\n\
+            %check decide : partial 2";
+        Parser::new(source)?.run(&mut k, false)?;
+        for source in [
+            "bad = x => nat",
+            "bad = let f = n => nat in f",
+            "bad = let f : nat -> type = n => 1 in f",
+            "bad = let f : nat -> type = n => nat in x => f x",
+            "bad = let f : nat -> type = n => nat in (x => nat) 1",
+            "bad = let f : nat -> nat -> type = m n => nat in f unit",
+        ] {
+            assert!(Parser::new(source)?.run(&mut k, false).is_err(), "{source}");
+            assert!(!k.declared("bad"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn derived_types_and_written_signatures_remain_distinct() -> Result<(), String> {
+        use crate::lf_parse::Parser;
+        let mut k = Kernel::new(100_000);
+        let source = "pick : pi (0 p : nat -> type). p 0\n\
+            used : nat = let v = pick (n => nat) in v\n\
+            unused = let v = pick (n => nat) in 1\n\
+            family = let f : pi (0 p : nat -> type). p 0 -> type = p n => nat in f (m => nat) 1";
+        Parser::new(source)?.run(&mut k, false)?;
+        for source in [
+            "bad = let v : (n => nat) 0 = 1 in 1",
+            "bad = let v = pick (n => 1) in 1",
+            "bad = let f : pi (0 p : nat -> type). p 0 -> type = p n => nat in f (m => nat) unit",
+        ] {
+            assert!(Parser::new(source)?.run(&mut k, false).is_err(), "{source}");
+            assert!(!k.declared("bad"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn local_family_can_apply_a_lambda_argument() -> Result<(), String> {
+        use crate::lf_parse::Parser;
+        let mut k = Kernel::new(100_000);
+        let source = "f : type = let fam : pi (0 g : nat -> nat). type = g => lt (g 1) 2 in fam (x => x)\n\
+            %check decide : f\n\
+            g : type = let fam : pi (0 g : nat -> type). type = g => g 3 in fam (n => nat)\n\
+            %check 1 : g\n\
+            h : nat -> type = n => let fam : pi (0 g : nat -> type). type = g => pi (0 n : nat). g n in fam (m => lt n m)\n\
+            %check (n x => x) : pi (0 n : nat). h n -o h n";
+        Parser::new(source)?.run(&mut k, false)?;
+        for source in [
+            "bad : type = let fam : pi (0 g : nat -> type). type = g => g 3 in fam (n => n)",
+            "bad : type = let fam : pi (0 g : nat -> type). type = g => nat in fam (n => n)",
+            "bad : type = let fam : pi (0 g : nat -> type). type = g => (x => nat) 3 in fam (n => nat)",
+        ] {
+            assert!(Parser::new(source)?.run(&mut k, false).is_err(), "{source}");
+            assert!(!k.declared("bad"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn group_heads_retain_explicit_and_numeric_arguments() -> Result<(), String> {
+        use crate::lf_parse::Parser;
+        let mut k = Kernel::new(100_000);
+        let source = "id : {0 a : type} -> a -o a = a x => x\n\
+            x : nat = (let other = 0 in id) {nat} 3\n\
+            y : int = (let other = 0 in add) 1 (-2)\n\
+            z : int = (let one = 1 in add one) (-2)";
+        Parser::new(source)?.run(&mut k, false)?;
+        for source in [
+            "bad = (let v : nat = unit in id) {nat} 1",
+            "bad = (let v = 3 in id) {nat} v",
+            "bad = (let v = 0 in x => x) 1",
+        ] {
+            assert!(Parser::new(source)?.run(&mut k, false).is_err(), "{source}");
+            assert!(!k.declared("bad"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn aliases_propagate_parameter_constraints() -> Result<(), String> {
+        use crate::lf_parse::Parser;
+        let mut k = Kernel::new(100_000);
+        let source = "f : let t = A in t -o t\nf x = x\n%check f 8 : nat\n\
+            g : let t = A in let u = t in u -o u\ng x = x\n%check g 9 : nat\n\
+            h : let t = F in t 0 -o t 0\nh x = x\n%check h {n => nat} 9 : nat";
+        Parser::new(source)?.run(&mut k, false)?;
+        for source in [
+            "bad : let t = A in nat",
+            "bad : let t : nat = A in t -o t",
+            "bad : let t = A in lt t 1 -o t",
+        ] {
+            assert!(Parser::new(source)?.run(&mut k, false).is_err(), "{source}");
+            assert!(!k.declared("bad"));
+        }
+        Ok(())
+    }
+}

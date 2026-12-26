@@ -1,4 +1,4 @@
-//! Offside rule for LF declarations, data constructors and case arms.
+//! Offside rule for LF declarations, constructors, case arms and local definitions.
 //! Work on the lexer's real tokens, keeping source addresses untouched.
 use super::{search_symbol, AtomOp, Token};
 
@@ -9,6 +9,9 @@ pub(super) enum Separator {
     Data,
     Arm,
     Case,
+    Open,
+    Local,
+    Close,
 }
 
 impl Separator {
@@ -19,6 +22,9 @@ impl Separator {
             Self::Data => "end of data declaration",
             Self::Arm => "next case arm",
             Self::Case => "end of case",
+            Self::Open => "start of local declarations",
+            Self::Local => "end of local declaration",
+            Self::Close => "end of local declarations",
         }
     }
 }
@@ -29,6 +35,8 @@ enum Block {
     Data,
     Arms,
     Group(u8),
+    Let,
+    Where,
 }
 
 struct Frame {
@@ -39,13 +47,21 @@ struct Frame {
     heads: Vec<usize>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Header {
+    #[default]
+    Ordinary,
+    Data,
+    Search,
+    Mode,
+    Termination,
+}
+
 #[derive(Default)]
 pub(super) struct Layout {
     stack: Vec<Frame>,
     pending: Option<Block>,
-    kind: Option<usize>,
-    search: bool,
-    pub(super) labels: bool,
+    header: Header,
 }
 
 fn insert(tokens: &mut Vec<Token>, separator: Separator) {
@@ -53,10 +69,13 @@ fn insert(tokens: &mut Vec<Token>, separator: Separator) {
         Separator::Case => "end",
         Separator::Data => "%end",
         Separator::Arm => "|",
-        Separator::Constructor | Separator::Declaration => ".",
+        Separator::Open => "%locals",
+        Separator::Close => "%done",
+        Separator::Constructor | Separator::Declaration | Separator::Local => ".",
     };
     let last = tokens.last().unwrap();
     tokens.push(Token {
+        case_keyword: false,
         text: text.into(),
         start: last.end,
         end: last.end,
@@ -67,12 +86,20 @@ fn insert(tokens: &mut Vec<Token>, separator: Separator) {
 }
 
 impl Layout {
+    pub(super) fn labels(&self) -> bool {
+        self.header == Header::Mode
+    }
+
     fn close(&mut self, tokens: &mut Vec<Token>) {
         match self.stack.pop().unwrap().block {
             Block::Arms => insert(tokens, Separator::Case),
             Block::Data => {
                 insert(tokens, Separator::Constructor);
                 insert(tokens, Separator::Data);
+            }
+            Block::Let | Block::Where => {
+                insert(tokens, Separator::Local);
+                insert(tokens, Separator::Close);
             }
             Block::File => insert(tokens, Separator::Declaration),
             Block::Group(_) => (),
@@ -87,7 +114,7 @@ impl Layout {
         tokens: &mut Vec<Token>,
         line: usize,
         column: usize,
-        first: u8,
+        text: &str,
     ) -> Result<bool, String> {
         if self.stack.is_empty() {
             self.stack.push(Frame {
@@ -101,6 +128,9 @@ impl Layout {
             if column <= self.stack.last().unwrap().column {
                 return Err(format!("line {line}: expected an indented block"));
             }
+            if matches!(block, Block::Let | Block::Where) {
+                insert(tokens, Separator::Open);
+            }
             self.stack.push(Frame {
                 block,
                 column,
@@ -108,9 +138,21 @@ impl Layout {
             });
             return Ok(false);
         }
-        // A case expression can be the last argument in a group, a
-        // pair component, or the proof in a checked judgment.
-        if matches!(first, b')' | b']' | b'}' | b',' | b':' | b'|') || first == b'>' && !self.search
+        // An in closes the innermost let including any trailing case
+        // or where, without crossing an enclosing delimiter.
+        if text == "in" && matches!(self.header, Header::Ordinary | Header::Data) {
+            while matches!(self.stack.last().unwrap().block, Block::Arms | Block::Where) {
+                self.close(tokens);
+            }
+            if self.stack.last().unwrap().block == Block::Let {
+                self.close(tokens);
+                return Ok(false);
+            }
+        }
+        // A case can end before a closing delimiter, a sibling field,
+        // the type of a checked judgment, or the equation's where.
+        if matches!(text, ")" | "]" | "}" | "," | ":" | "|" | "where")
+            || text == ">" && self.header != Header::Search
         {
             while self.stack.last().unwrap().block == Block::Arms {
                 self.close(tokens);
@@ -132,11 +174,12 @@ impl Layout {
                         Block::Arms => Separator::Arm,
                         Block::File => Separator::Declaration,
                         Block::Data => Separator::Constructor,
+                        Block::Let | Block::Where => Separator::Local,
                         Block::Group(_) => unreachable!(),
                     },
                 );
                 if frame.block == Block::File {
-                    self.labels = false;
+                    self.header = Header::Ordinary;
                     return Ok(true);
                 }
                 return Ok(false);
@@ -150,29 +193,54 @@ impl Layout {
         }
     }
 
-    pub(super) fn token(&mut self, text: &str, first: bool, index: usize) {
+    pub(super) fn token(&mut self, token: &mut Token, first: bool) {
+        let text = token.text.as_str();
         if first {
-            // Pass the family name, colon and at least one kind atom.
-            self.kind = (text == "%data").then_some(index + 4);
-            self.search = matches!(text, "%rule" | "%query");
-            self.labels = matches!(text, "%mode" | "%covers");
+            self.header = match text {
+                "%data" => Header::Data,
+                "%mode" | "%covers" => Header::Mode,
+                "%terminates" => Header::Termination,
+                "%rule" | "%query" => Header::Search,
+                _ => Header::Ordinary,
+            };
+        }
+        // Mode and termination labels can have the same spelling as
+        // keywords, including in, let and where.
+        if !matches!(
+            self.header,
+            Header::Mode | Header::Termination | Header::Search
+        ) {
+            match text {
+                "where"
+                    if self.header == Header::Data
+                        && self.stack.last().unwrap().block == Block::File =>
+                {
+                    self.pending = Some(Block::Data);
+                    self.header = Header::Ordinary;
+                    return;
+                }
+                "let" | "where" => {
+                    self.pending = Some(if text == "let" {
+                        Block::Let
+                    } else {
+                        Block::Where
+                    });
+                    return;
+                }
+                _ => (),
+            }
         }
         let frame = self.stack.last_mut().unwrap();
-        if frame.block == Block::File && text == "where" && self.kind.is_some_and(|at| index >= at)
-        {
-            self.kind = None;
-            self.pending = Some(Block::Data);
-            return;
-        }
-
         if let Some(need) = frame.heads.last_mut() {
             if *need == 0 {
                 if text == "of" {
+                    token.case_keyword = true;
                     self.pending = Some(Block::Arms);
                     frame.heads.pop();
                     return;
                 }
                 if text == "return" {
+                    token.case_keyword = true;
                     *need = 1;
                     return;
                 }
@@ -183,7 +251,7 @@ impl Layout {
                 *need -= 1;
                 if text == "-" {
                     *need += 1;
-                } else if !self.search || !search_symbol(text) {
+                } else if self.header != Header::Search || !search_symbol(text) {
                     *need += match AtomOp::read(text) {
                         Some(AtomOp::One(_)) => 1,
                         Some(AtomOp::Two(_)) => 2,
@@ -197,8 +265,8 @@ impl Layout {
             "(" => b')',
             "[" => b']',
             "{" => b'}',
-            "<" if !self.search => b'>',
-            "case" => {
+            "<" if self.header != Header::Search => b'>',
+            "case" if !matches!(self.header, Header::Mode | Header::Termination) => {
                 frame.heads.push(1);
                 return;
             }
@@ -263,18 +331,18 @@ mod tests {
     fn nested_case_heads_and_contextual_names() -> Result<(), String> {
         let src = r#"
             %use lists
-            %data where : type where
-              on : where
-              off : where
-            of : where = on
+            %data flag : type where
+              on : flag
+              off : flag
+            of : flag = on
             end = 1
-            nested : where = case case of of
+            nested : flag = case case of of
                 on => off
                 off => on
               of
                 off => on
                 on => off
-            pair : where & where = <case of of
+            pair : flag & flag = <case of of
               on => on
               off => off, nested>
             value : nat = case fst pair of
@@ -305,6 +373,45 @@ mod tests {
                 "{src}"
             );
         }
+    }
+
+    #[test]
+    fn local_boundaries_are_not_declarations() -> Result<(), String> {
+        let p = Parser::new(
+            "f x = let\n  y = case of return of of\n    red => of\n    blue => z\n    where z = of\n in y\nnext = 1",
+        )?;
+        let keywords: Vec<_> = p
+            .tokens
+            .iter()
+            .filter(|t| t.is_case_keyword())
+            .map(|t| t.text.as_str())
+            .collect();
+        assert_eq!(keywords, ["return", "of"]);
+        let markers: Vec<_> = p
+            .tokens
+            .iter()
+            .filter(|t| t.is_virtual())
+            .map(|t| t.text.as_str())
+            .collect();
+        assert_eq!(
+            markers,
+            ["%locals", "|", "end", "%locals", ".", "%done", ".", "%done", ".", "."]
+        );
+        assert_eq!(p.tokens.iter().filter(|t| t.ends_declaration()).count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn kinds_allow_local_definitions_and_labels_do_not_open_cases() -> Result<(), String> {
+        let src = r#"
+            %data d : let a = t where t = nat in a -> type where
+              z : d 0
+            r : nat -> nat -> nat -> type
+            %mode r +case +x +of
+            %terminates {case x of} (r case x of)
+            same : r X X X"#;
+        Parser::new(src)?.run(&mut Kernel::new(100_000), false)?;
+        Ok(())
     }
 
     #[test]

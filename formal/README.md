@@ -2439,9 +2439,26 @@ overflow, invalid addresses and multi-revision records.
 over natural arguments, one `%query`, an exported arithmetic plan and
 one assignment. On success it prints a closed `%check decide` command
 for replay with `no --verify-proof`. See the [worked run](../README.md#independent-verification).
-The reader accepts an explicit `nat -> ... -> type = ... => ...`
-signature, `lt` and `ne` comparisons, their atomic negations, conjunctions
-and parenthesized binary applications of `add` and `mul`. Arguments may
+The natural and signed scalar readers accept a typed family with an
+inline lambda or a separate equation. For example, the following
+definition can also be written as `below : nat -> nat -> type = x y => lt x y`.
+
+```text
+below : nat -> nat -> type
+below x y = lt x y
+%query below _ 4
+```
+
+The equation must be the next aligned declaration and repeat the name.
+Supply all arguments as distinct names before `=`, or use an explicit
+lambda as in `below = x y => lt x y`. A signature alone supplies no body.
+[The reader](ScalarNames.lean) passes the original body tokens on for
+checking. Local `let … in …` and `where` definitions are outside these
+independent scalar readers, even when accepted by No.
+
+The natural reader accepts `lt` and `ne` comparisons, their atomic
+negations, conjunctions and parenthesized binary applications of
+`add` and `mul`. Arguments may
 be literal naturals, `_`, named logic variables or parenthesized queries
 using natural addition and multiplication. The single-answer reader
 rejects `%query all`, signed operations and subtraction. Every query

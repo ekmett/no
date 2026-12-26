@@ -59,6 +59,48 @@ both : alpha -o beta & beta =
 %check (x => fst (both x)) : alpha -o beta
 ```
 
+## Equations and local definitions
+
+Put a signature immediately before the equation for the same name.
+Together they form one definition. A function with named arguments to
+the left of `=` requires an explicit signature. Give the arguments
+distinct names in binder order. A top-level signature on its own
+declares a constant.
+
+Run `no examples/quote.no` for a [choice of pickup or delivery](examples/quote.no).
+The two projections give 42 and 47.
+
+```no
+quote : nat -o nat -> nat & nat
+quote price = postage =>
+  let delivered = add pickup postage
+  in <pickup, delivered>
+  where
+    pickup = add price handling
+    handling = 2
+
+%norm fst (quote 40 5) : nat
+%norm snd (quote 40 5) : nat
+```
+
+The `where` block belongs to the equation. Its definitions can see
+`price` on the left of `=`. The lambda on the right binds `postage` only
+in its body, so define `delivered` there with `let … in …`.
+
+Align the definitions in a `where` or `let` block. Every local signature
+needs a definition. Forward references such as `handling` are allowed.
+No checks even unused definitions and rejects cycles, including through
+type annotations and implicit arguments.
+
+No counts resource use where each local name occurs. Here each
+[alternative](#terms-types-and-quantities) uses `price` once through
+`pickup`. Changing the delivery calculation to `add pickup pickup` would
+consume the linear price twice in one branch.
+
+The [independent Lean checker](formal/README.md#checking-a-source-relation)
+accepts separate signatures and equations for scalar families. Local
+`let` and `where` definitions fall outside its scalar source syntax.
+
 ## Modules
 
 [imports.no](examples/imports.no) loads the sibling file
@@ -235,7 +277,9 @@ cargo test --release --locked -p no --lib --features bench revision_cost -- --ig
 An LF name begins with an ASCII letter or `_`. Later characters may also
 be digits or apostrophes. New constants start with a lowercase letter.
 The syntax words `type`, `pi`, `not`, `case`, `cases`, `inl`, `inr`, `fst`,
-`snd`, `counter`, `unpack`, `cut` and `decide` are reserved.
+`snd`, `counter`, `unpack`, `cut`, `decide`, `let`, `in` and `where` are
+reserved in terms and binders. You can still use `+in` as a `%mode`
+label and `of` as a family name.
 The prelude already declares `nat`, `add` and other primitives. A local
 binder can shadow a global, so `pi (0 add : nat). vec add A` uses that
 index wherever `add` occurs in the body.

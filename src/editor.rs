@@ -24,7 +24,25 @@ fn signature_body(tokens: &[Token], mut at: usize, end: usize) -> usize {
 // A rename may change a written name. It must preserve all layout
 // delimiters and the identity of every binder.
 fn same_binding(a: &Token, b: &Token) -> bool {
-    a.local == b.local && (!(a.is_virtual() || b.is_virtual()) || a.same_syntax(b))
+    a.local == b.local
+        && a.is_case_keyword() == b.is_case_keyword()
+        && (!(a.is_virtual() || b.is_virtual()) || a.same_syntax(b))
+}
+
+// Local and workspace renames follow the parser's identifier rules.
+fn rename_name(j: &Json, p: usize) -> Result<&str, String> {
+    let new = j
+        .field(p, "newName")
+        .ok_or("Expected newName".to_string())?;
+    if !ident(new)
+        || new == "_"
+        || !new
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'\'')
+    {
+        return Err("Invalid or reserved name".to_string());
+    }
+    Ok(new)
 }
 
 fn units(s: &str) -> usize {
@@ -73,6 +91,7 @@ struct Decl {
     name: usize,
     first: usize,
     last: usize,
+    signature_end: usize,
     detail: String,
     suggested: Option<String>,
     parameters: Vec<(usize, String)>,
@@ -91,6 +110,7 @@ pub struct Document {
     decls: Vec<Decl>,
     pub diagnostics: String,
     globals: HashSet<usize>,
+    labels: HashSet<usize>,
     hole: Option<(usize, usize)>,
 }
 
@@ -209,6 +229,7 @@ impl Analysis {
                 decls: Vec::new(),
                 diagnostics: "[]".to_string(),
                 globals: HashSet::new(),
+                labels: HashSet::new(),
                 hole: None,
             },
         }
@@ -381,7 +402,15 @@ impl Analysis {
                 }
             }
             for i in first..next {
-                if (matches!(tag.as_str(), "%mode" | "%covers") && i > name)
+                // A mode label is not a reference, even if it also names
+                // a declaration in an open module.
+                if matches!(tag.as_str(), "%mode" | "%covers") && i > name {
+                    if matches!(parser.tokens[i - 1].text.as_str(), "+" | "-" | "*") {
+                        doc.labels.insert(i);
+                    }
+                    continue;
+                }
+                if parser.tokens[i].is_case_keyword()
                     || (tag == "%terminates" && (i == first || parser.tokens[i - 1].text != "("))
                 {
                     continue;
@@ -406,6 +435,7 @@ impl Analysis {
                         i = name;
                     } else if !e.starts_with("expected '")
                         && !e.starts_with("expected name")
+                        && !e.starts_with("expected a local name")
                         && !e.starts_with("expected end of")
                         && !e.starts_with("unexpected explicit")
                     {
@@ -477,10 +507,21 @@ impl Analysis {
                 )
             {
                 let token = &parser.tokens[name];
+                // A type may contain its own let equations. Stop only at
+                // the outer binding, or at the signature's layout boundary.
+                let mut depth = 0;
                 let stop = (name + 1..last)
                     .find(|&j| {
-                        parser.tokens[j].text == "="
-                            || (first != name && tag == "%data" && parser.tokens[j].text == "where")
+                        let t = &parser.tokens[j];
+                        if t.starts_locals() {
+                            depth += 1;
+                        } else if t.ends_locals() {
+                            depth -= 1;
+                        }
+                        depth == 0
+                            && (t.ends_declaration()
+                                || t.text == "="
+                                || (first != name && tag == "%data" && t.text == "where"))
                     })
                     .unwrap_or(last);
                 let mut parameters = Vec::new();
@@ -527,6 +568,7 @@ impl Analysis {
                     name,
                     first,
                     last,
+                    signature_end: stop,
                     detail,
                     suggested,
                 });
@@ -534,7 +576,12 @@ impl Analysis {
         }
         for (first, next) in search_ranges {
             for t in &mut parser.tokens[first..next] {
-                if !t.is_virtual() && t.local.is_none() && ident(&t.text) && t.text != "_" {
+                if !t.is_virtual()
+                    && !t.is_case_keyword()
+                    && t.local.is_none()
+                    && ident(&t.text)
+                    && t.text != "_"
+                {
                     t.local = predicates
                         .get(&t.text)
                         .or_else(|| globals.get(&t.text))
@@ -568,6 +615,9 @@ impl Document {
     }
     pub fn hover(&self, msg: &Json, p: usize) -> Option<String> {
         let at = self.at(msg, p)?;
+        if self.labels.contains(&at) {
+            return None;
+        }
         let t = &self.tokens[at];
         let detail = if let Some(i) = t.local {
             if let Some(d) = self.decls.iter().find(|x| x.name == i) {
@@ -708,6 +758,8 @@ impl Document {
             "case",
             "of",
             "return",
+            "let",
+            "in",
             "where",
             "%import",
             "%open",
@@ -802,17 +854,23 @@ impl Document {
                     d.prefix.trim_end().to_string()
                 };
                 let mut insertions = vec![(begin, end_of_prefix, prefix)];
-                if let Some(eq) = (colon + 1..d.last).find(|&t| self.tokens[t].text == "=") {
-                    let vars: Vec<_> = d
+                if d.signature_end < d.last {
+                    let vars = d
                         .parameters
                         .iter()
                         .map(|(site, _)| self.tokens[*site].text.as_str())
-                        .collect();
-                    insertions.push((
-                        self.tokens[eq + 1].start,
-                        self.tokens[eq + 1].start,
-                        format!("{} => ", vars.join(" ")),
-                    ));
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    // Equation arguments bind outside any lambda written
+                    // on the right of a split definition.
+                    let eq = d.signature_end;
+                    if self.tokens[eq].ends_declaration() {
+                        let at = self.end(eq + 1);
+                        insertions.push((at, at, format!(" {vars}")));
+                    } else if self.tokens[eq].text == "=" {
+                        let at = self.tokens[eq + 1].start;
+                        insertions.push((at, at, format!("{vars} => ")));
+                    }
                 }
                 let start = self.tokens[d.owner.0].start;
                 let mut preview = self.text[start..self.end(d.owner.1)].to_string();
@@ -901,17 +959,7 @@ impl Document {
             return Err("Resolve diagnostics before renaming".to_string());
         }
         let target = self.target(j, p).ok_or("No binder here".to_string())?;
-        let new = j
-            .field(p, "newName")
-            .ok_or("Expected newName".to_string())?;
-        if !ident(new)
-            || new == "_"
-            || !new
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'\'')
-        {
-            return Err("Invalid or reserved name".to_string());
-        }
+        let new = rename_name(j, p)?;
         let mut edits = Vec::new();
         let mut candidate = String::new();
         let mut last = 0;
@@ -1009,7 +1057,9 @@ impl Document {
             }
             col += units(&self.text[cursor..t.start]);
             let s = t.text.as_str();
-            let kind = if s.starts_with('%') && s.len() > 1 {
+            let kind = if self.labels.contains(&i) {
+                2
+            } else if s.starts_with('%') && s.len() > 1 {
                 8
             } else if s.starts_with('"') {
                 6
@@ -1020,22 +1070,24 @@ impl Document {
                 "type" | "nat" | "int" | "void" | "top" | "bot" | "lt" | "ne"
             ) {
                 1
-            } else if matches!(
-                s,
-                "pi" | "not"
-                    | "decide"
-                    | "fst"
-                    | "snd"
-                    | "cut"
-                    | "counter"
-                    | "unpack"
-                    | "case"
-                    | "cases"
-                    | "where"
-                    | "return"
-                    | "of"
-                    | "all"
-            ) {
+            } else if t.is_case_keyword()
+                || matches!(
+                    s,
+                    "pi" | "not"
+                        | "decide"
+                        | "fst"
+                        | "snd"
+                        | "cut"
+                        | "counter"
+                        | "unpack"
+                        | "case"
+                        | "cases"
+                        | "let"
+                        | "in"
+                        | "where"
+                        | "all"
+                )
+            {
                 0
             } else if s == "_"
                 || (variable(s) && t.local.is_some_and(|i| !self.globals.contains(&i)))

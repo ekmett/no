@@ -57,7 +57,12 @@ impl Analysis {
 impl Document {
     pub(super) fn external(&self, i: usize) -> Option<(&str, &str)> {
         let t = &self.tokens[i];
-        if t.is_virtual() || t.local.is_some() || i < self.body_start {
+        if t.is_virtual()
+            || t.is_case_keyword()
+            || t.local.is_some()
+            || i < self.body_start
+            || self.labels.contains(&i)
+        {
             return None;
         }
         self.imports.get(&t.text)?.split_once("::")
@@ -139,17 +144,7 @@ impl Document {
         if !owner.globals.contains(&binding.1) || docs.len() == 1 {
             return self.rename(uri, j, p, versioned, stop);
         }
-        let new = j
-            .field(p, "newName")
-            .ok_or("Expected newName".to_string())?;
-        if !ident(new)
-            || new == "_"
-            || !new
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == 39)
-        {
-            return Err("Invalid or reserved name".to_string());
-        }
+        let new = rename_name(j, p)?;
         let mut changes = HashMap::new();
         let mut patches = Vec::new();
         for (file, d) in docs {

@@ -129,7 +129,7 @@ use Node::*;
 impl Node {
     // Substitution visits fields in syntax order. Only a lambda body
     // and the codomain of a product cross a binder.
-    fn child(&mut self, index: usize) -> Option<(&mut Id, usize)> {
+    pub(crate) fn child(&mut self, index: usize) -> Option<(&mut Id, usize)> {
         match (self, index) {
             (Lam(_, b), 0) | (Pi(_, _, b, _), 1) => Some((b, 1)),
             (Pi(_, a, _, _) | Not(a) | Inj(_, a) | Proj(_, a) | Cases(a, _, _), 0)
@@ -1939,6 +1939,37 @@ impl Kernel {
             Err("type mismatch: expected an object type".to_string())
         }
     }
+    // Validate a transparent alias even if it has no uses. Its captures
+    // consume resources at each actual occurrence, in the final judgment.
+    // Linear binders introduced inside the alias still have to check here.
+    pub(crate) fn check_local(
+        &mut self,
+        domains: &[Id],
+        value: Id,
+        ty: Option<Id>,
+        erased: bool,
+    ) -> Result<(), String> {
+        let base = self.context.len();
+        self.context.extend(domains.iter().map(|&ty| Local {
+            ty,
+            grade: Qty::Many,
+            name: None,
+        }));
+        let result = match ty {
+            // A substituted family domain can contain a beta redex even
+            // though its original signature was well formed.
+            Some(dom) if erased => self
+                .inferred_sort(dom, &mut Annotations::None)
+                .and_then(|_| self.check_closed(value, dom, false)),
+            Some(ty) => self
+                .classify(ty)
+                .and_then(|sort| self.check_closed(value, ty, sort == TYPE)),
+            None => self.infer_definition(value).map(|_| ()),
+        };
+        self.context.truncate(base);
+        result
+    }
+
     pub fn infer_definition(&mut self, t: Id) -> Result<(Id, Id), String> {
         // Infer in the erased phase to discover the sort, then enforce all
         // local usage obligations when defining a computational object.

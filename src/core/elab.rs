@@ -3,10 +3,14 @@
 //! A hole is an opaque symbol during conversion. The kernel rejects symbols.
 #[path = "coverage.rs"]
 pub mod coverage;
+#[path = "local_defs.rs"]
+mod local_defs;
 use crate::lf::{Binder, Id, Kernel, NaturalOp, Node::*, INT, KIND, NAT, TYPE};
 use crate::number::{zero, Word};
 use crate::scope::{visible, Scope};
 use crate::usage::{Qty, Tape, Use};
+use local_defs::Expansion;
+pub use local_defs::{LocalDef, Locals};
 use std::collections::{HashMap, HashSet};
 
 const YOUNGER_HOLE: &str = "implicit argument escapes its scope";
@@ -297,6 +301,7 @@ impl Matcher<'_> {
 }
 
 struct Elab<'a> {
+    expansion: Option<Box<Expansion<'a>>>,
     names: Option<&'a Scope>,
     focus: Option<Id>,
     slots: &'a [(Id, Option<Id>)],
@@ -319,6 +324,7 @@ impl<'a> Elab<'a> {
         Self {
             k,
             written,
+            expansion: None,
             names: None,
             focus,
             slots: &[],
@@ -352,7 +358,9 @@ pub fn in_context(
     expected: Option<Id>,
     locals: &[Id],
 ) -> Result<Id, String> {
-    Elab::new(k, written, locals, None).elaborate(term, expected)
+    Elab::new(k, written, locals, None)
+        .elaborate(term, expected)
+        .map(|(v, _)| v)
 }
 
 pub(crate) fn in_source(
@@ -362,19 +370,39 @@ pub(crate) fn in_source(
     expected: Option<Id>,
     names: &Scope,
 ) -> Result<Id, String> {
+    in_bindings(k, written, term, expected, names, &Locals::default()).map(|(v, _)| v)
+}
+
+pub(crate) fn in_bindings(
+    k: &mut Kernel,
+    written: &HashSet<Id>,
+    term: Id,
+    expected: Option<Id>,
+    names: &Scope,
+    bindings: &Locals,
+) -> Result<(Id, Option<Id>), String> {
     let mut e = Elab::new(k, written, &[], None);
     e.names = Some(names);
+    e.use_bindings(bindings);
     e.elaborate(term, expected)
 }
 
 impl Elab<'_> {
-    fn elaborate(mut self, term: Id, expected: Option<Id>) -> Result<Id, String> {
-        let d = self.locals.len();
-        let (v, _) = self.term(term, expected)?;
+    fn elaborate(mut self, term: Id, expected: Option<Id>) -> Result<(Id, Option<Id>), String> {
+        let (v, ty) = self.term(term, expected)?;
+        self.validate_locals(&[])?;
+        // Only a typed local family can expose a lambda without an
+        // expected type. Its proposed kind must be rechecked at the
+        // definition boundary just like an explicit signature.
+        let kind =
+            (self.expansion.is_some() && expected.is_none() && matches!(self.k.node(v), Lam(..)))
+                .then_some(ty);
         if self.holes.is_empty() {
-            return Ok(v);
+            return Ok((v, kind));
         }
-        self.copy(v, d, d, None, true)
+        let d = self.locals.len();
+        let mut close = |t| self.copy(t, d, d, None, true);
+        Ok((close(v)?, kind.map(close).transpose()?))
     }
 }
 
@@ -384,10 +412,13 @@ pub fn filled(
     t: Id,
     ty: Id,
     slots: &[(Id, Option<Id>)],
+    bindings: &Locals,
 ) -> Result<(), String> {
     let mut e = Elab::new(k, written, &[], None);
     e.slots = slots;
+    e.use_bindings(bindings);
     let (v, _) = e.term(t, Some(ty))?;
+    e.validate_locals(&[])?;
     let term = e.copy(v, 0, 0, None, true)?;
     e.k.check_closed(term, ty, true)
 }
@@ -401,9 +432,11 @@ pub fn inspect(
     ty: Id,
     marker: Id,
     slots: &[(Id, Option<Id>)],
+    bindings: &Locals,
 ) -> Result<Goal, String> {
     let mut e = Elab::new(k, written, &[], Some(marker));
     e.slots = slots;
+    e.use_bindings(bindings);
     let (term, _) = e.term(t, Some(ty))?;
     let mut g = e
         .goal
@@ -578,7 +611,25 @@ impl Elab<'_> {
         )
     }
 
-    fn copy_at(&mut self, mut t: Id, mut under: usize, map: &Rebase<'_>) -> Result<Id, String> {
+    fn copy_at(&mut self, t: Id, under: usize, map: &Rebase<'_>) -> Result<Id, String> {
+        // Only final copies can reuse results. During unification a hole
+        // can still change its solution, and an occurs check must run.
+        if map.finish && map.params.is_empty() && map.avoid.is_none() {
+            if let Some(e) = &self.expansion {
+                let key = (t, under, map.from, map.to);
+                if let Some(&v) = e.solved.get(&key) {
+                    self.k.tick()?;
+                    return Ok(v);
+                }
+                let v = self.rebase(t, under, map)?;
+                self.expansion.as_mut().unwrap().solved.insert(key, v);
+                return Ok(v);
+            }
+        }
+        self.rebase(t, under, map)
+    }
+
+    fn rebase(&mut self, mut t: Id, mut under: usize, map: &Rebase<'_>) -> Result<Id, String> {
         enum Frame {
             Bind(Layer),
             Apply(Id, Id),
@@ -1155,6 +1206,10 @@ impl Elab<'_> {
             return Ok((t, ty));
         }
         if matches!(self.k.node(t), Symbol(_)) {
+            if let Some(group) = self.expansion.as_ref().and_then(|e| e.group(t)) {
+                self.elaborate_defs(group)?;
+                return self.term(group.body, expected);
+            }
             if let Some(&(_, replacement)) = self.slots.iter().find(|&&(id, _)| id == t) {
                 return match replacement {
                     Some(value) => self.term(value, expected),
@@ -1163,6 +1218,9 @@ impl Elab<'_> {
             }
         }
         let (v, ty) = match self.k.node(t) {
+            Symbol(_) if self.expansion.as_ref().is_some_and(|e| e.contains(t)) => {
+                self.spine(t, want)?
+            }
             Symbol(_) if self.parameters.contains_key(&t) => (t, self.parameters[&t]),
             Const if t == self.k.one && want.is_some_and(|a| a != TYPE && a != KIND) => {
                 let unit = self.k.lookup("unit")?;
@@ -1368,7 +1426,7 @@ impl Elab<'_> {
         while let App(f, _) = self.k.node(t) {
             t = f;
         }
-        self.parameters.get(&t).copied()
+        self.parameters.get(&self.parameter_head(t)).copied()
     }
     // An undeclared head in a signature can stand for a type family.
     fn parameter_sort(&self, t: Id) -> Option<Id> {
@@ -1519,14 +1577,27 @@ impl Elab<'_> {
     }
     fn spine(&mut self, mut head: Id, want: Option<Id>) -> Result<(Id, Id), String> {
         let mut args = Vec::new();
-        while let App(f, x) = self.k.node(head) {
-            args.push((x, self.written.contains(&head)));
-            head = f;
+        loop {
+            while let App(f, x) = self.k.node(head) {
+                args.push((x, self.written.contains(&head)));
+                head = f;
+            }
+            // A group in function position does not end the application.
+            // Keep outer braces and operands before inserting implicits
+            // or selecting a numeric operator.
+            let Some(group) = self.expansion.as_ref().and_then(|e| e.group(head)) else {
+                break;
+            };
+            self.elaborate_defs(group)?;
+            head = group.body;
         }
         if self.k.signed {
             if let (Some(op), [(y, false), (x, false)]) = (self.k.promoted(head), args.as_slice()) {
                 return self.numeric(head, op, *x, *y);
             }
+        }
+        if !args.is_empty() && !self.parameters.is_empty() {
+            head = self.parameter_head(head);
         }
         if let Some(&meta) = self.parameters.get(&head) {
             if self.holes[&meta].solution.is_none() {
@@ -1538,8 +1609,14 @@ impl Elab<'_> {
         }
         let d = self.locals.len();
         let mut f = head;
+        let local = self.expansion.as_ref().is_some_and(|e| e.contains(head));
         let mut ty = match self.k.node(head) {
             Var(i) => self.k.weaken(self.locals[d - 1 - i], i + 1)?,
+            Symbol(_) if local => {
+                let (value, ty) = self.local_value(head, d)?;
+                f = value;
+                ty
+            }
             Const => self.k.constant_type(head),
             _ => {
                 let (g, a) = self.term(head, None)?;
@@ -1581,7 +1658,22 @@ impl Elab<'_> {
                 }
                 _ => self.fresh(head, pos),
             };
-            f = self.k.push(App(f, x));
+            if let (true, Lam(_, body)) = (local, self.k.node(f)) {
+                // Type-family lambdas cannot be ascribed at object type.
+                // Validate the argument even if the body ignores it.
+                self.family_argument(x, dom);
+                f = if matches!(self.k.node(x), Lam(..)) {
+                    // Preserve the origin of this argument so copying
+                    // contracts only applications it puts in head position.
+                    let marker = self.k.symbol("family argument".into());
+                    let open = self.k.subst(body, marker)?;
+                    instantiate_at(self.k, open, &[(marker, x)], d)?
+                } else {
+                    self.k.subst(body, x)?
+                };
+            } else {
+                f = self.k.push(App(f, x));
+            }
             if self.focus.is_some() {
                 self.weights.insert(f, q);
             }
@@ -1719,18 +1811,27 @@ pub(crate) fn instantiate_domain(
     domain: Id,
     values: &[(Id, Id)],
 ) -> Result<Id, String> {
+    instantiate_at(k, domain, values, 0)
+}
+
+fn instantiate_at(
+    k: &mut Kernel,
+    domain: Id,
+    values: &[(Id, Id)],
+    depth: usize,
+) -> Result<Id, String> {
     let written = HashSet::new();
     let mut e = Elab::new(k, &written, &[], None);
     for &(marker, value) in values {
         e.holes.insert(
             marker,
             Hole {
-                depth: 0,
+                depth,
                 solution: Some(value),
             },
         );
     }
-    e.copy(domain, 0, 0, None, true)
+    e.copy(domain, depth, depth, None, true)
 }
 
 // Use the same capture-avoiding substitution as implicit elaboration.
@@ -1770,9 +1871,11 @@ pub fn generalize(
     free: &[(Id, usize)],
     mut ordered: usize,
     names: &Scope,
+    bindings: &Locals,
 ) -> Result<(Id, Vec<(usize, Id)>), String> {
     let mut e = Elab::new(k, written, &[], None);
     e.names = Some(names);
+    e.use_bindings(bindings);
     for &(m, _) in free {
         let ty = e.fresh(m, 1);
         e.parameters.insert(m, ty);
@@ -1788,7 +1891,10 @@ pub fn generalize(
         pending.push((m, token, e.copy(ty, 0, 0, None, true)?));
     }
     let t = e.copy(t, 0, 0, None, true)?;
-    e.holes.clear();
+    // Saved definitions may still refer to solved implicit arguments.
+    if e.expansion.is_none() {
+        e.holes.clear();
+    }
     let mut params = Vec::new();
     while !pending.is_empty() {
         let mut pick = None;
@@ -1820,6 +1926,9 @@ pub fn generalize(
         let d = params.len();
         params.push((token, e.copy(domain, 0, d, None, true)?));
         let var = e.k.push(Var(0));
+        if let Some(expansion) = &mut e.expansion {
+            expansion.solved.clear();
+        }
         e.holes.insert(
             m,
             Hole {
@@ -1828,6 +1937,7 @@ pub fn generalize(
             },
         );
     }
+    e.validate_locals(&params)?;
     let mut body = e.copy(t, 0, params.len(), None, true)?;
     for &(_, ty) in params.iter().rev() {
         body = e.k.push(Pi(Qty::Zero, ty, body, Binder::Implicit));
@@ -1896,6 +2006,7 @@ fn generalization_crosses_the_whole_telescope() -> Result<(), String> {
         &[(parameter, 0)],
         0,
         &Scope::default(),
+        &Locals::default(),
     )?;
     let Pi(Qty::Zero, TYPE, mut t, Binder::Implicit) = k.node(ty) else {
         panic!("missing inferred type parameter");

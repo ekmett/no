@@ -1,0 +1,11 @@
+# Choose pickup or delivery. Both prices include the handling fee.
+quote : nat -o nat -> nat & nat
+quote price = postage =>
+  let delivered = add pickup postage
+  in <pickup, delivered>
+  where
+    pickup = add price handling
+    handling = 2
+
+%norm fst (quote 40 5) : nat
+%norm snd (quote 40 5) : nat

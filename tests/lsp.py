@@ -161,6 +161,104 @@ def layout():
     close(10)
 
 
+def equations():
+    # Extending a checked signature must rewind that signature, including
+    # its inferred binders. A signature and its equation form one symbol.
+    sig="copy : A -o A"
+    equation="copy x = x"
+    source=sig+"\n"+equation
+    assert open_doc(sig)==[]
+    assert change(2,[{"range":span(0,len(sig),len(sig)),"text":"\n"+equation}])==[]
+    sym,=doc("documentSymbol")
+    assert sym["range"]=={"start":pos(0,0),"end":pos(1,len(equation))}
+    assert doc("hover",position=pos(1,0))["contents"]["value"]=="copy : {0 A : type} -> A -o A"
+    assert doc("definition",position=pos(1,1))[0]["range"]==span(0,0,4)
+    assert doc("definition",position=pos(1,len(equation)))[0]["range"]==span(1,5,6)
+    action,=doc("codeAction",range=span(1,0,4),context={"diagnostics":[]})
+    edits=action["edit"]["documentChanges"][0]["edits"]
+    assert change(3,[{"range":e["range"],"text":e["newText"]} for e in edits])==[]
+    assert doc("definition",position=pos(1,len("copy A x = x")))[0]["range"]==span(1,7,8)
+    assert replace(4,sig)==[]
+    assert replace(5,source+"\nuse = copy 3")==[]
+    edits=doc("rename",position=pos(1,1),newName="identity")["documentChanges"][0]["edits"]
+    assert [e["range"] for e in edits]==[span(0,0,4),span(1,0,4),span(2,6,10)]
+    # A rejected signature cannot leave its equation as a fresh definition.
+    assert replace(6,"bad : missing\nbad = 1\nok = 2")
+    assert [s["name"] for s in doc("documentSymbol")]==["ok"]
+    ds=replace(7,"same : nat -o nat\nsame x = _")
+    assert ds[0]["range"]==span(1,9,10)
+    fix,=doc("codeAction",range=ds[0]["range"],context={"diagnostics":ds})
+    edit,=fix["edit"]["documentChanges"][0]["edits"]
+    assert edit=={"range":span(1,9,10),"newText":"x"}
+    assert change(8,[{"range":edit["range"],"text":"x"}])==[]
+    close(8)
+
+
+def local_bindings():
+    # A local definition shadows a global. Renaming it to x would still
+    # typecheck but capture the use of the equation argument.
+    body="f x = let y = 2 in add x y"
+    text="y = 0\nf : nat -> nat\n"+body+"\nz = y"
+    assert open_doc(text)==[]
+    local=body.index("y")
+    last=body.rindex("y")
+    assert doc("definition",position=pos(2,last))[0]["range"]==span(2,local,local+1)
+    assert doc("definition",position=pos(3,5))[0]["range"]==span(0,0,1)
+    assert len(doc("documentHighlight",position=pos(2,2)))==2
+    request("textDocument/rename",{"textDocument":td,"position":pos(2,local),"newName":"x"},-32602)
+    edits=doc("rename",position=pos(2,last),newName="step")["documentChanges"][0]["edits"]
+    assert [e["range"] for e in edits]==[span(2,i,i+1) for i in (local,last)]
+    assert change(2,[{"range":e["range"],"text":e["newText"]} for e in reversed(edits)])==[]
+    assert [s["name"] for s in doc("documentSymbol")]==["y","f","z"]
+    # The where group sees the equation parameter a and the global x.
+    # The lambda's x is private to the right-hand side.
+    scoped=("x = 7\ng : nat -> nat -> nat\n"
+            "g a = x => add x saved\n"
+            "  where\n"
+            "    saved = plus x\n"
+            "    plus : nat -> nat\n"
+            "    plus b = add a b")
+    assert replace(3,scoped)==[]
+    assert doc("definition",position=pos(2,15))[0]["range"]==span(2,6,7)
+    assert doc("definition",position=pos(4,17))[0]["range"]==span(0,0,1)
+    assert doc("definition",position=pos(6,17))[0]["range"]==span(2,2,3)
+    assert doc("definition",position=pos(6,20))[0]["range"]==span(6,9,10)
+    assert doc("definition",position=pos(2,18))[0]["range"]==span(4,4,9)
+    assert doc("definition",position=pos(4,12))[0]["range"]==span(5,4,8)
+    edits=doc("rename",position=pos(6,5),newName="increase")["documentChanges"][0]["edits"]
+    assert [e["range"] for e in edits]==[span(4,12,16),span(5,4,8),span(6,4,8)]
+    assert change(4,[{"range":e["range"],"text":e["newText"]} for e in reversed(edits)])==[]
+    assert doc("definition",position=pos(6,21))[0]["range"]==span(2,2,3)
+    broken=scoped.split("\n",1)[1]+"\nlater = 0"
+    ds=replace(5,broken)
+    assert len(ds)==1 and "unknown LF name x" in ds[0]["message"],ds
+    assert ds[0]["range"]==span(3,17,18)
+    assert [s["name"] for s in doc("documentSymbol")]==["later"]
+    assert replace(6,scoped)==[]
+    assert doc("definition",position=pos(4,17))[0]["range"]==span(0,0,1)
+    ds=replace(7,scoped+"\n    saved = 3")
+    assert ds[0]["range"]==span(7,4,9),ds
+    sig="f : let t = nat in t -> t"
+    assert replace(8,sig+"\nf b = q\n  where\n    q = b")==[]
+    assert doc("hover",position=pos(1,0))["contents"]["value"]==sig
+    for word in ["let","in","where"]:
+        request("textDocument/rename",{"textDocument":td,"position":pos(1,2),"newName":word},-32602)
+    # Only the second 'of' introduces the arms. Renaming the first must
+    # preserve it, and a mode label may still spell a reserved word.
+    case="pick : bit = case of of"
+    src=("%data bit : type where\n  off : bit\n  on : bit\nof = off\n"
+         +case+"\n  off => of\n  on => off\nrel : nat -> nat -> type\n%mode rel +in -out")
+    assert replace(9,src)==[]
+    assert doc("definition",position=pos(4,case.index("of")))[0]["range"]==span(3,0,2)
+    assert doc("prepareRename",position=pos(4,case.rindex("of"))) is None
+    # The +in label remains a parameter in semantic highlighting.
+    assert doc("semanticTokens/range",range=span(8,11,13))["data"][3]==2
+    edits=doc("rename",position=pos(3,0),newName="chosen")["documentChanges"][0]["edits"]
+    assert len(edits)==3
+    assert change(10,[{"range":e["range"],"text":e["newText"]} for e in reversed(edits)])==[]
+    close(10)
+
+
 def run():
     request("workspace/symbol",{},-32002)
     frame(b'{"jsonrpc":"2.0",}')
@@ -193,7 +291,7 @@ def run():
     assert len(refs)==5,refs
     assert doc("definition",position=pos(1,19))[0]["range"]==span(1,14,15)
     labels={e["label"] for e in doc("completion",position=pos(3,0))}
-    assert labels>={"u","id","%check"}
+    assert labels>={"u","id","%check","let","in","where"}
     assert labels.isdisjoint({"end","%end"})
     ds=change(3,[{"range":span(1,19,20),"text":"bad"}])
     assert len(ds)==1 and "unknown LF name bad" in ds[0]["message"],ds
@@ -237,6 +335,8 @@ def run():
     assert doc("semanticTokens/range",range=span(1,0,6))["data"][:4]==[1,0,6,8]
     close(12)
     layout()
+    equations()
+    local_bindings()
     transpose=(examples/"transpose.no").read_text()
     assert open_doc(transpose)==[]
     row=next(i for i,line in enumerate(transpose.splitlines()) if "%synth" in line)
@@ -281,6 +381,7 @@ def run():
     close(10)
     for body,proposed in [
         ("id : nat -o nat = x => _","x"),
+        ("f : nat -o nat\nf a = let v : nat = _ in v","a"),
         ("use : pi (1 a b c d e f g h : nat). nat = a b c d e f g h => add (add (add a b) (add c d)) (add (add e f) (add g _))","h"),
         ("p : nat -> nat\nb : nat -o nat = x => p _",None),
         ("p : pi (0 n : nat). nat\nok : nat -o nat = x => add x (p _)","x"),
@@ -562,31 +663,35 @@ def run():
         return event["diagnostics"]
     def at(path,method,line,col,**opts):
         return request("textDocument/"+method,{"textDocument":{"uri":path},"position":pos(line,col),**opts})
-    consumer="%import Lib\n%open Lib\na = Lib::id 1\nb = id 2\nc : nat -o nat = id => id"
+    consumer=("%import Lib\n%open Lib\na = Lib::id 1\nb = id 2\nc : nat -o nat = id => id\n"
+              "d : nat = let id = 0 in id\nitem : nat -> type\n%mode item +id")
     opening(client,consumer)
     assert "Open Lib.no" in message(client,1)[0]["message"]
-    opening(lib,"id : A -o A = x => x")
+    opening(lib,"id : A -o A\nid x = x")
     assert message(lib,1)==[]
     assert message(client,1)==[]
     assert at(client,"definition",2,9)==[{"uri":lib,"range":span(0,0,2)}]
     assert at(client,"definition",3,4)==[{"uri":lib,"range":span(0,0,2)}]
     assert at(client,"hover",2,8)["contents"]["value"]=="Lib::id : {0 A : type} -> A -o A"
     assert len(at(client,"documentHighlight",3,4))==2
+    assert at(client,"definition",5,26)==[{"uri":client,"range":span(5,14,16)}]
+    assert at(client,"prepareRename",7,12) is None
     refs=at(lib,"references",0,0,context={"includeDeclaration":True})
-    assert len(refs)==3,refs
+    assert len(refs)==4,refs
     edits=at(client,"rename",3,4,newName="identity")["documentChanges"]
     assert len(edits)==2 and all(e["textDocument"]["version"]==1 for e in edits)
-    assert sorted(e["newText"] for patch in edits for e in patch["edits"])==["Lib::identity","identity","identity"]
-    request("textDocument/rename",{"textDocument":{"uri":lib},"position":pos(0,0),"newName":"a"},-32602)
+    assert sorted(e["newText"] for patch in edits for e in patch["edits"])==["Lib::identity","identity","identity","identity"]
+    for word in ["a","let","in","where"]:
+        request("textDocument/rename",{"textDocument":{"uri":lib},"position":pos(0,0),"newName":word},-32602)
     # An unchanged imported signature can move. The cached uses must
     # still point at the current document, range and rename version.
-    send("textDocument/didChange",{"textDocument":{"uri":lib,"version":2},"contentChanges":[{"text":"# 🦀\n  id : A -o A = x => x"}]})
+    send("textDocument/didChange",{"textDocument":{"uri":lib,"version":2},"contentChanges":[{"text":"# 🦀\n  id : A -o A\n  id x = x"}]})
     assert message(lib,2)==[]
     assert at(client,"definition",2,9)==[{"uri":lib,"range":span(1,2,4)}]
     edits=at(client,"rename",3,4,newName="identity")["documentChanges"]
     owner,=[patch for patch in edits if patch["textDocument"]["uri"]==lib]
     assert owner["textDocument"]["version"]==2
-    assert owner["edits"]==[{"range":span(1,2,4),"newText":"identity"}]
+    assert owner["edits"]==[{"range":span(i,2,4),"newText":"identity"} for i in [1,2]]
     send("textDocument/didChange",{"textDocument":{"uri":lib,"version":3},"contentChanges":[{"text":"id : type"}]})
     assert message(lib,3)==[]
     assert message(client,1)

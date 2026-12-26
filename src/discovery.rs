@@ -85,6 +85,7 @@ fn suggest(
         raw,
         ty,
         markers,
+        bindings,
         written,
         objects,
         end,
@@ -98,7 +99,7 @@ fn suggest(
         let mut slots: Vec<_> = markers.iter().map(|&(_, m)| (m, None)).collect();
         let mut terms = Vec::new();
         for (i, &(token, m)) in markers.iter().enumerate() {
-            let goal = crate::elab::inspect(k, written, raw, ty, m, &slots)?;
+            let goal = crate::elab::inspect(k, written, raw, ty, m, &slots, bindings)?;
             let draw = address.as_mut().map(|(d, p)| (&mut **d, &mut **p));
             let Some(solution) = crate::synth::fill(k, objects, goal, draw, i + 1 < markers.len())?
             else {
@@ -107,7 +108,7 @@ fn suggest(
             slots[i].1 = Some(solution.term);
             terms.push((token, solution.text));
         }
-        crate::elab::filled(k, written, raw, ty, &slots)?;
+        crate::elab::filled(k, written, raw, ty, &slots, bindings)?;
         Ok(Some(HoleEdits { terms, end }))
     };
     if markers.len() == 1 {
