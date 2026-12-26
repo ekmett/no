@@ -105,6 +105,7 @@ pub(in crate::field) fn prove(
     pin: [u8; 32],
     witness: &Witness<'_>,
     salts: [super::Salts; 2],
+    rng: &mut impl std::io::Read,
 ) -> Result<(Packet, Bound), String> {
     let Witness { words, coins } = witness;
     let layout = &instance.layout;
@@ -126,7 +127,7 @@ pub(in crate::field) fn prove(
             col[instance.active] = f.project_bytes(key);
         }
     }
-    let (packet, opening, draw) = profile(instance, pin).produce(f, table, salts)?;
+    let (packet, opening, draw) = profile(instance, pin).produce(f, table, salts, rng)?;
     let query = bind(instance, pin, f, &packet, opening, draw)?;
     Ok((packet, query))
 }
@@ -163,6 +164,7 @@ mod tests {
             pin,
             &super::Witness::read(instance, body)?,
             [Salts::draw(a, n, &mut rng)?, Salts::draw(b, n, &mut rng)?],
+            &mut rng,
         )?;
         Ok((packet, bound.request))
     }
@@ -303,7 +305,7 @@ mod tests {
         let shape = profile(&instance, pin);
         let f = &Field::select(&pin)?;
         let trace = std::array::from_fn(|_| vec![ZERO; shape.size() / 4]);
-        let (packet, _, _) = shape.produce(f, trace, Default::default())?;
+        let (packet, _, _) = shape.produce(f, trace, Default::default(), &mut std::io::empty())?;
         assert_eq!(
             verify(&instance, pin, &packet).err().as_deref(),
             Some("selector mismatch")

@@ -18,7 +18,7 @@ fn audit(source: &str, full: &str, nonce: [u8; 32], reserved: usize) -> Result<(
     let f = &Field::select(&integer)?;
     let rows = tape.rows(Layout::Residual, f, &inputs)?;
     let matrix = frame.matrix();
-    paired(f, integer, rows, &matrix, |n, point, _| {
+    paired(f, integer, rows, &matrix, &mut coins, |n, point, _| {
         let (bias, request) = frame::requests(&tape, f, reserved, n, point)?;
         let reply = matrix.reply(f, &request);
         Ok((bias, request, reply))
@@ -32,6 +32,7 @@ fn paired(
     integer: [u8; 32],
     rows: impl Iterator<Item = [Element; 5]>,
     matrix: &frame::Matrix<'_>,
+    rng: &mut impl std::io::Read,
     requests: impl FnOnce(usize, Element, blake3::Hash) -> Result<Answers, String>,
 ) -> Result<(), String> {
     let reserved = matrix.h;
@@ -51,7 +52,7 @@ fn paired(
         reserved,
         profile: packet::Profile::Audit,
     };
-    let (packet, direct, draw) = shape.produce(f, trace, Default::default())?;
+    let (packet, direct, draw) = shape.produce(f, trace, Default::default(), rng)?;
     let (checked, seen) = shape.check(f, &packet, Default::default())?;
     assert_eq!(draw.finalize(), seen.finalize());
     assert_eq!(checked, direct);

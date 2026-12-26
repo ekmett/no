@@ -149,8 +149,9 @@ fn run(
     let words = layout.reconstruct(&body)?;
     let size = layout.payload_bytes();
     body.resize(frame_bytes(&layout, h, span), 0);
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut rng| rng.read_exact(&mut body[size..]))
+    let mut rng =
+        std::io::BufReader::new(std::fs::File::open("/dev/urandom").map_err(|e| e.to_string())?);
+    rng.read_exact(&mut body[size..])
         .map_err(|e| e.to_string())?;
     let integer = pin(&context, &body);
     let f = &Field::select(&integer)?;
@@ -166,7 +167,7 @@ fn run(
         f.trace_row(plan.gates[i], |id| f.project_digits(&words[id * n..][..n]))
             .expect("ring row")
     });
-    paired(f, integer, rows, &matrix, |n, point, table| {
+    paired(f, integer, rows, &matrix, &mut rng, |n, point, table| {
         requests(
             f,
             &layout,

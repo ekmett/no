@@ -7944,13 +7944,15 @@ keeps those weights on the simulator side even when its branch sizes
 differ. Both sides require nonempty populations on the chosen branches.
 
 [ProtectedBytes.prior](ProtectedBytes.lean) gives the salt and bit
-population before field selection. `full` resumes the same handle for
-helpers and cubic coefficients. `native_draws` uses a separate handle
-for each selected field’s distribution. `keys_nonce` accounts for the
-three 64-byte keys followed by the 32-byte nonce. These ideal byte
-laws give no guarantee about the OS source or I/O success. A late
-stopping time may depend on the selected modulus. Use its law within
-that branch, preserving the original field-selection probabilities.
+population before field selection. The padded prover reads a single
+stream. `keys_nonce` accounts for three 64-byte keys and the nonce.
+After the salts and first bit padding, `native_draws` describes the
+native mask and reserve coefficients for the selected field. `full`
+counts both Goldilocks segments together, omitting the intervening
+native segment. The second segment supplies the helpers and cubic
+mask. A native stopping time can depend on the selected modulus, so
+its law applies within that branch. These ideal byte laws give no
+guarantee about the OS source or I/O success.
 
 [AdaptiveScaled.lean](AdaptiveScaled.lean) allows the 25 late weights to
 depend on the outside openings `X(u), R(u)`. A query rule may then use

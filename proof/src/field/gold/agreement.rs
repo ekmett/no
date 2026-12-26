@@ -120,42 +120,35 @@ pub(super) fn issue(
     shape: &Instance<'_>,
     body: &[u8],
     members: usize,
-    nonces: &mut impl Read,
+    rng: &mut impl Read,
     mut emit: impl FnMut([u8; 32], Proof) -> Result<(), String>,
 ) -> Result<(), String> {
     if members == 0 || (shape.mode == Mode::Padded && members != 1) {
         return Err("invalid Goldilocks member count".into());
     }
     let mut nonce = [0; 32];
-    nonces.read_exact(&mut nonce).map_err(|e| e.to_string())?;
+    rng.read_exact(&mut nonce).map_err(|e| e.to_string())?;
     let witness = packet::Witness::read(shape, body)?;
     let n = shape.n;
     let domain = Domain::new(n);
-    let mut rng = if shape.mode == Mode::Padded {
-        Some(std::io::BufReader::new(
-            std::fs::File::open("/dev/urandom").map_err(|e| e.to_string())?,
-        ))
-    } else {
-        None
-    };
+    let padded = shape.mode == Mode::Padded;
     // Allocate the entire independent tape before committing any root.
-    let [first_salts, trace_salts, aux_salts, last_salts, mask_salts] =
-        if let Some(rng) = rng.as_mut() {
-            let [bits, helpers, mask] = shape.gold_tags(nonce);
-            let [trace, aux] = shape.native_tags(nonce);
-            [
-                Salts::draw(bits, 4 * n, rng)?,
-                Salts::draw(trace, 4 * shape.late, rng)?,
-                Salts::draw(aux, 4 * shape.late, rng)?,
-                Salts::draw(helpers, 4 * n, rng)?,
-                Salts::draw(mask, 4 * n, rng)?,
-            ]
-        } else {
-            Default::default()
-        };
+    let [first_salts, trace_salts, aux_salts, last_salts, mask_salts] = if padded {
+        let [bits, helpers, mask] = shape.gold_tags(nonce);
+        let [trace, aux] = shape.native_tags(nonce);
+        [
+            Salts::draw(bits, 4 * n, rng)?,
+            Salts::draw(trace, 4 * shape.late, rng)?,
+            Salts::draw(aux, 4 * shape.late, rng)?,
+            Salts::draw(helpers, 4 * n, rng)?,
+            Salts::draw(mask, 4 * n, rng)?,
+        ]
+    } else {
+        Default::default()
+    };
     let mut bits: Vec<[G; 8]> = body.iter().map(|&x| bits(x.into())).collect();
     bits.resize(n, [G::ZERO; 8]);
-    if let Some(rng) = rng.as_mut() {
+    if padded {
         for x in bits[body.len()..].iter_mut().flatten() {
             *x = fresh(rng)?;
         }
@@ -174,16 +167,21 @@ pub(super) fn issue(
     let mut fields = BTreeSet::new();
     for member in 0..members {
         if member != 0 {
-            nonces.read_exact(&mut nonce).map_err(|e| e.to_string())?;
+            rng.read_exact(&mut nonce).map_err(|e| e.to_string())?;
         }
         // The only salted profile has a single member.
         let [trace_salts, aux_salts, last_salts, mask_salts] = std::mem::take(&mut salts);
         let pin = shape.pin(nonce, prior.first.root());
-        let (late, bound) = packet::prove(shape, pin, &witness, [trace_salts, aux_salts])?;
+        let (late, bound) = packet::prove(shape, pin, &witness, [trace_salts, aux_salts], rng)?;
         if !fields.insert(bound.request.q) {
             return Err("repeated certified modulus".into());
         }
-        let proof = prior.open(late, bound, [last_salts, mask_salts], rng.as_mut())?;
+        let proof = prior.open(
+            late,
+            bound,
+            [last_salts, mask_salts],
+            padded.then_some(&mut *rng),
+        )?;
         emit(nonce, proof)?;
     }
     Ok(())

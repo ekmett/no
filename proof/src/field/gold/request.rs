@@ -11,7 +11,7 @@ use super::{
     G,
 };
 #[cfg(test)]
-use std::time::Instant;
+use std::{io::Read, time::Instant};
 use winterfell::math::FieldElement;
 #[cfg(test)]
 use winterfell::math::StarkField;
@@ -178,11 +178,16 @@ pub(super) fn check(p: &Public, early: &[[G; 8]], late: &Late) -> Option<()> {
 }
 
 #[cfg(test)]
-fn round_trip(shape: &Instance<'_>, body: &[u8]) -> Result<(usize, usize), String> {
+fn round_trip(
+    shape: &Instance<'_>,
+    body: &[u8],
+    rng: &mut impl std::io::Read,
+) -> Result<(usize, usize), String> {
     let nonce = [55; 32];
     let t = std::time::Instant::now();
     let mut result = None;
-    issue(shape, body, 1, &mut nonce.as_slice(), |_, proof| {
+    let mut tape = nonce.as_slice().chain(rng);
+    issue(shape, body, 1, &mut tape, |_, proof| {
         result = Some(proof);
         Ok(())
     })?;
@@ -205,14 +210,12 @@ fn audit(source: &str, values: &str, mode: Mode) -> Result<(), String> {
     let mut body = ring.pack(values)?;
     let bytes = body.len();
     body.resize(shape.bytes, 0);
-    if mode == Mode::Padded {
-        use std::io::Read;
-        std::fs::File::open("/dev/urandom")
-            .and_then(|mut file| file.read_exact(&mut body[bytes..]))
-            .map_err(|e| e.to_string())?;
-    }
+    let mut rng =
+        std::io::BufReader::new(std::fs::File::open("/dev/urandom").map_err(|e| e.to_string())?);
+    rng.read_exact(&mut body[bytes..])
+        .map_err(|e| e.to_string())?;
     let start = Instant::now();
-    let (native, early) = round_trip(&shape, &body)?;
+    let (native, early) = round_trip(&shape, &body, &mut rng)?;
     eprintln!(
         "bytes={} mode={mode:?} native={native} agreement={early} total={:?}",
         body.len(),

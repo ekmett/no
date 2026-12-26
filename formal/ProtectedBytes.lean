@@ -3,7 +3,7 @@ import ProtectedTape
 import GoldLateCoins
 import ProtectedSamples
 
-/- One padded proof under independent ideal byte sources. The prefix
+/- One padded proof under independent ideal byte draws. The prefix
    lengths are public. None of the equalities conditions on successful
    field selection, an eligible point or a completed proof. -/
 namespace No.ProtectedBytes
@@ -48,8 +48,8 @@ theorem encoded (w n : Nat) :
     simpa only [List.map_map,Function.comp_def,encode,List.flatMap_cons] using
       ih.map (little w x.val ++ ·)
 
--- The three 64-byte keys come from the same handle as the fresh
--- 32-byte nonce. The field and row-salt sources are separate.
+-- The prover consumes three 64-byte keys and a fresh 32-byte nonce
+-- before the row salts and rejection-sampled field elements.
 theorem keys_nonce :
     ((LateMask.raw 3).flatMap fun keys => (tape 32).map (encode 64 keys ++ ·)).Perm
       (tape (3*64+32)) := by
@@ -165,8 +165,8 @@ theorem early_count :
   rw [ProtectedTape.count_eq,remaining,firstCount,eq]
   omega
 
--- The first stop precedes the first commitment. The remaining words
--- are read after the native prover finishes on its independent handle.
+-- These are the two Goldilocks segments. The prover consumes the
+-- native segment between them, after committing the first tree.
 theorem full (m r tail : Nat) :
     let p := a.c.p
     let rand := ProtectedRandom.draws p
@@ -197,8 +197,8 @@ theorem late_count :
   change 2*NativeProjection.size ((layout P).used sel) + _ = _
   rw [sz.1,eq,(GoldRequest.spares_spec P).2]
 
--- This handle is opened only after the field has been selected.
--- Its table is uniform for each selected field separately.
+-- The native segment begins after field selection. Its table is
+-- uniform for each selected field separately.
 theorem native_draws (m tail : Nat) :
     let p := a.c.p
     let k := GoldLateCoins.count p

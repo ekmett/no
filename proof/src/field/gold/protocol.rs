@@ -130,13 +130,40 @@ pub(super) fn decode(source: &Plan, mode: Mode, bytes: &[u8]) -> Result<([u8; 32
 /// across exactly cap+1 independently pinned projections. A repeated
 /// certified modulus aborts the entire attempt, with no automatic retry.
 pub fn prove(source: &Plan, mode: Mode, values: &str) -> Result<Vec<u8>, String> {
+    prove_using(source, mode, values, || {
+        File::open("/dev/urandom").map(|file| match mode {
+            // Plain needs just one nonce per projection.
+            Mode::Plain => std::io::BufReader::with_capacity(32, file),
+            Mode::Padded => std::io::BufReader::new(file),
+        })
+    })
+}
+
+// Keep replay inside unit tests. The caller's reader observes exactly
+// the bytes consumed by issuance, including every rejected field word.
+#[cfg(test)]
+pub(crate) fn prove_with_reader(
+    source: &Plan,
+    mode: Mode,
+    values: &str,
+    rng: &mut impl Read,
+) -> Result<Vec<u8>, String> {
+    prove_using(source, mode, values, || Ok(rng))
+}
+
+fn prove_using<R: Read>(
+    source: &Plan,
+    mode: Mode,
+    values: &str,
+    open: impl FnOnce() -> std::io::Result<R>,
+) -> Result<Vec<u8>, String> {
     let ring = source.compile_ring()?;
     let shape = Instance::new(source, &ring, mode)?;
     let count = members(&shape)?;
     let mut body = ring.pack(values)?;
     let start = body.len();
     body.resize(shape.bytes, 0);
-    let mut rng = File::open("/dev/urandom").map_err(|e| e.to_string())?;
+    let mut rng = open().map_err(|e| e.to_string())?;
     rng.read_exact(&mut body[start..])
         .map_err(|e| e.to_string())?;
     let mut output = Vec::new();
@@ -292,5 +319,52 @@ fn repeated_modulus_aborts_without_retry() -> Result<(), String> {
     .unwrap_err();
     assert_eq!(error, "repeated certified modulus");
     assert_eq!(emitted, 1);
+    Ok(())
+}
+
+#[test]
+fn replay_random_tape() -> Result<(), String> {
+    use crate::field::padding::masked::TRIANGLE;
+    use std::io;
+
+    // Record only what the real samplers consume, allowing short reads.
+    // Replay that exact prefix without fixing a draw count or proof digest.
+    struct Record(blake3::OutputReader, Vec<u8>);
+    impl Read for Record {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            let n = out.len().min(1021);
+            self.0.fill(&mut out[..n]);
+            self.1.extend_from_slice(&out[..n]);
+            Ok(n)
+        }
+    }
+    struct Failed;
+    impl Read for Failed {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("randomness unavailable"))
+        }
+    }
+
+    for (mode, plan, values) in [
+        (Mode::Plain, TRIANGLE, "$values 7 24 625 49 576 625"),
+        (Mode::Padded, TRIANGLE, "$values 7 24 625 49 576 625"),
+        (Mode::Plain, "NO-NAT-1 256\nv\nv\neq 0 1\n", "$values 2 2"),
+    ] {
+        let source = Plan::parse(plan)?;
+        let mut record = Record(blake3::Hasher::new().finalize_xof(), Vec::new());
+        let proof = prove_with_reader(&source, mode, values, &mut record)?;
+        verify(&source, mode, &proof)?;
+        let mut exact = record.1.as_slice();
+        assert!(proof == prove_with_reader(&source, mode, values, &mut exact)?);
+        assert!(exact.is_empty());
+
+        let short = &record.1[..record.1.len() - 1];
+        assert!(prove_with_reader(&source, mode, values, &mut io::empty()).is_err());
+        assert!(prove_with_reader(&source, mode, values, &mut &short[..1]).is_err());
+        assert_eq!(
+            prove_with_reader(&source, mode, values, &mut short.chain(Failed)).unwrap_err(),
+            "randomness unavailable"
+        );
+    }
     Ok(())
 }

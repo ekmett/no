@@ -156,11 +156,12 @@ impl Shape {
         f: &Field,
         trace: Table,
         salts: [Salts; 2],
+        rng: &mut impl std::io::Read,
     ) -> Result<(Packet, Opening, Hasher), String> {
         if self.rotated() {
-            self.produce_with::<4>(f, trace, salts)
+            self.produce_with::<4>(f, trace, salts, rng)
         } else {
-            self.produce_with::<1>(f, trace, salts)
+            self.produce_with::<1>(f, trace, salts, rng)
         }
     }
 
@@ -170,6 +171,7 @@ impl Shape {
         f: &Field,
         mut trace: Table,
         [trace_salts, aux_salts]: [Salts; 2],
+        rng: &mut impl std::io::Read,
     ) -> Result<(Packet, Opening, Hasher), String> {
         let size = self.size();
         let n = size / 4;
@@ -185,11 +187,8 @@ impl Shape {
             aux[0] = vec![ZERO; size];
         } else {
             let mut mask = vec![ZERO; 2 * n];
-            let mut rng = std::io::BufReader::new(
-                std::fs::File::open("/dev/urandom").map_err(|e| e.to_string())?,
-            );
             for coefficient in &mut mask {
-                *coefficient = f.random(&mut rng)?;
+                *coefficient = f.random(rng)?;
             }
             if W == 4 {
                 reserve = Some(Reserve::prepare(
@@ -198,7 +197,7 @@ impl Shape {
                     shift,
                     &mut trace,
                     &mut aux[1..],
-                    &mut rng,
+                    rng,
                 )?);
             }
             // The mask has 2n coefficients but uses the same 4n coset
