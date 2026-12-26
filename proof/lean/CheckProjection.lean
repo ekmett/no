@@ -7,6 +7,7 @@ open No
 
 private def usage :=
   "no-lean-projection --verify-exact ROOT PLAN RECORD NONCE\n" ++
+  "no-lean-projection --verify-exact-relation ROOT SOURCE PLAN RECORD NONCE\n" ++
   "no-lean-projection --verify-projection ROOT PLAN RECORD NONCE STATEMENT PROOF\n" ++
   "no-lean-projection --verify-relation ROOT SOURCE PLAN RECORD NONCE STATEMENT PROOF\n" ++
   "no-lean-projection --verify-gold (plain|padded) PLAN PROOF\n" ++
@@ -43,15 +44,23 @@ private def stream (h : IO.FS.Handle) : GoldCRTReader.Reader → IO Bool
     unless raw.size == n do return false
     stream h (next raw.data.toList)
 
-private def checkExact (root plan record nonce : String) : IO UInt32 := do
+private def checkExact (relation : Option String) (root plan record nonce : String) : IO UInt32 := do
   let some pin := NativeFri.parseDigest root | reject "invalid integer commitment"
   let salt ← readBytes nonce 32
   unless salt.length == 32 do return ← reject "expected 32 nonce bytes"
-  let source ← IO.FS.readFile plan
+  let planText ← IO.FS.readFile plan
   let opening ← IO.FS.readFile record
-  unless NativeExact.verify (fun bs => RuntimeHash.blake3 bs 32) source opening salt pin do
-    return ← reject "exact integer opening check failed"
-  IO.println "verified pinned integer opening, all integer gates checked exactly"
+  let hash := fun bs => RuntimeHash.blake3 bs 32
+  match relation with
+  | none =>
+    unless NativeExact.verify hash planText opening salt pin do
+      return ← reject "exact integer opening check failed"
+    IO.println "verified pinned integer opening, all integer gates checked exactly"
+  | some path =>
+    let source ← IO.FS.readFile path
+    let some answer := NativeExact.verifyRelation hash source planText opening salt pin
+      | return ← reject "relation or exact integer opening check failed"
+    IO.println answer
   return 0
 
 private def check (relation : Option String) (root plan record nonce statement proof : String) :
@@ -128,7 +137,10 @@ def main (args : List String) : IO UInt32 := do
     try checkGold (some source) profile plan proof
     catch e => reject e.toString
   | ["--verify-exact", root, plan, record, nonce] =>
-    try checkExact root plan record nonce
+    try checkExact none root plan record nonce
+    catch e => reject e.toString
+  | ["--verify-exact-relation", root, source, plan, record, nonce] =>
+    try checkExact (some source) root plan record nonce
     catch e => reject e.toString
   | ["--verify-projection", root, plan, record, nonce, statement, proof] =>
     try check none root plan record nonce statement proof

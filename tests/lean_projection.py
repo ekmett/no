@@ -4,11 +4,12 @@ import subprocess
 import sys
 import tempfile
 
-if not __debug__ or len(sys.argv) not in (3, 4):
-    raise SystemExit("usage: lean_projection.py NO_REPLAY NO_LEAN_PROJECTION [FILE_REPLAY_CASES]")
+if not __debug__ or len(sys.argv) not in (3, 4, 5):
+    raise SystemExit("usage: lean_projection.py NO_REPLAY NO_LEAN_PROJECTION [FILE_REPLAY_CASES [NO_CHECK]]")
 
 replay, lean = (Path(arg).resolve() for arg in sys.argv[1:3])
-cases = Path(sys.argv[3]).resolve() if len(sys.argv) == 4 else None
+cases = Path(sys.argv[3]).resolve() if len(sys.argv) >= 4 else None
+checker = Path(sys.argv[4]).resolve() if len(sys.argv) == 5 else None
 
 
 def produce(*args):
@@ -24,6 +25,20 @@ def exact(pin, plan, record, nonce, *, reject=False):
             assert p.returncode == 1 and not p.stdout, p
         else:
             assert p.returncode == 0 and p.stdout == expected, p
+
+
+def exact_relation(pin, source, plan, record, nonce, expected=None):
+    p = subprocess.run([lean, "--verify-exact-relation", pin, source, plan, record, nonce],
+                       env={"PATH": ""}, capture_output=True, text=True, timeout=30)
+    if expected is None:
+        assert p.returncode == 1 and not p.stdout, p
+        return
+    assert p.returncode == 0 and not p.stderr and p.stdout == expected + "\n", p
+    if checker is not None:
+        cert = plan.with_name("answer.proof")
+        cert.write_text(p.stdout)
+        subprocess.run([checker, "--verify-proof", cert, source], check=True,
+                       capture_output=True, timeout=30)
 
 
 def verify(pin, *args, relation=None, reject=False):
@@ -126,6 +141,8 @@ with tempfile.TemporaryDirectory() as tmp:
     alias, false = folder / "alias.no", folder / "false.no"
     alias.write_text(triangle.read_text().replace("triple", "triangle"))
     false.write_text(triangle.read_text().replace("lt a b", "lt b a"))
+    changed = folder / "literal.no"
+    changed.write_text(triangle.read_text().replace("_ _ 25", "_ _ 26"))
     plan.write_text("NO-NAT-1 256\nv\nv\nk 25\nk 1\nk 24\nle 3 0\nle 0 4\nle 3 1\nle 1 4\nlt 0 1\n"
                     "v\nmul 2 2 5\nv\nmul 0 0 6\nv\nmul 1 1 7\nv\nadd 6 7 8\neq 8 5\n")
     for a, b, flags in [(7, 24, []), (15, 20, ["--expanded"])]:
@@ -133,6 +150,14 @@ with tempfile.TemporaryDirectory() as tmp:
         full.write_text(f"$values {a} {b} 625 {a*a} {b*b} 625\n")
         compact.write_text(produce("--boundary", plan, full) + "\n")
         pin = produce("--commit", plan, full, nonce)
+        expected = f"%check decide : (triple {a} {b} 25)"
+        wrong = ("1" if pin[0] == "0" else "0") + pin[1:]
+        for opening in (full, compact):
+            exact_relation(pin, triangle, plan, opening, nonce, expected)
+            exact_relation(pin, helpers, plan, opening, nonce, expected)
+            exact_relation(wrong, triangle, plan, opening, nonce)
+            for mismatch in (changed, altered, false):
+                exact_relation(pin, mismatch, plan, opening, nonce)
         public = produce("--prove-fri", *flags, pin, plan, full, nonce, proof)
         for opening, scope in [(full, "sampled FRI checks for retained ring gates"),
                                (compact, "all integer gates checked exactly")]:
@@ -140,7 +165,6 @@ with tempfile.TemporaryDirectory() as tmp:
             linked = pin, plan, opening, nonce, public, proof
             verify(*linked)
             answer = verify(*linked, relation=triangle)
-            expected = f"%check decide : (triple {a} {b} 25)"
             assert expected in answer.splitlines() and scope in answer, answer
             # An independent source read must reconstruct the same normalized
             # family under the local equations and reject a changed helper.
@@ -150,5 +174,19 @@ with tempfile.TemporaryDirectory() as tmp:
             assert expected.replace("triple", "triangle") in verify(*linked, relation=alias)
         damaged.write_bytes(proof.read_bytes()[:-1])
         verify(pin, plan, compact, nonce, public, damaged, relation=triangle, reject=True)
+
+    # The public tuple alone omits X and Y. Check their source order and
+    # reject a separately pinned record with a false intermediate.
+    pair = folder / "pair.no"
+    pair.write_text("pair : nat -> nat -> type = s t => not (ne s t)\n%query pair (X+Y) 3\n")
+    plan.write_text("NO-NAT-1 16\nv\nv\nv\nadd 0 2 1\nk 3\neq 1 3\n")
+    nonce = folder / "pair-nonce"
+    compact.write_text("$boundary 1 2\n")
+    pin = produce("--commit", plan, compact, nonce)
+    exact_relation(pin, pair, plan, compact, nonce, "%check decide : (pair 3 3)\n%inputs 1 2")
+    full.write_text("$values 1 3 1\n")
+    nonce = folder / "false-nonce"
+    pin = produce("--commit", plan, full, nonce)
+    exact_relation(pin, pair, plan, full, nonce)
 
 print("Lean checked pinned integer records, native projections and grounded triangle queries")

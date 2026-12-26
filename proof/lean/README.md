@@ -78,6 +78,23 @@ canonical exported plan syntax accepted by the Lean plan reader.
 The digest covers the exact plan bytes, including the final newline
 when present.
 
+To recover the grounded answer from that same pinned opening, supply a
+[supported natural query](../../formal/README.md#checking-a-source-relation).
+Both record formats work. No FRI proof or statement is needed.
+
+```sh
+"$k" --verify-exact-relation "$root" "$source" "$plan" "$record" "$nonce" > answer.proof &&
+  target/release/no-check --verify-proof answer.proof "$source"
+```
+
+On success stdout contains only the `%check decide` command and any
+`%inputs` line needed for computed arguments. This discloses the answer
+and those inputs. [NativeExact.relation_ground](../../formal/NativeExact.lean)
+ties the result to the exact words checked against the pin, including
+literals and reconstructed intermediates. Keep the root check when
+passing the result to another reader. The certificate alone carries no
+commitment.
+
 ## Linked projections
 
 Both linked checks require the proof, a full `$values` or compact

@@ -47,15 +47,19 @@ structure Ground (d : Problem) (xs : List Nat) : Prop where
   closed : Quantitative.closed (Scalar.claim (Record.values xs) d.formula) .decide = true
   judgment : Core.Has [] .decide (Scalar.claim (Record.values xs) d.formula)
 
-theorem Public.ground (pub : Public source planText opening answer m d input r)
+theorem Ground.of_checked (cert : Source.certified d.query p d.formula = true)
     (ok : Record.check p r.inputs = true) : Ground d r.words := by
-  have stmt := fun v R => ((Source.exact pub.certified r.ready v R).mp ok).2
+  have stmt := fun v R => ((Source.exact cert r.ready v R).mp ok).2
   have closed := ((Certification.checked_iff r.ready
-    (Bool.and_eq_true_iff.mp pub.certified).2).mp ok).2
+    (Bool.and_eq_true_iff.mp cert).2).mp ok).2
   exact ⟨stmt,fun v R => by rw [Source.quoted]; exact stmt v R,
     closed, Quantitative.derives closed⟩
 
-private theorem decoded {values : List Nat}
+theorem Public.ground (pub : Public source planText opening answer m d input r)
+    (ok : Record.check p r.inputs = true) : Ground d r.words :=
+  Ground.of_checked pub.certified ok
+
+theorem decoded {values : List Nat}
     (src : SourceText.problemWith source planText values = some d) :
     TextRecord.decodePlan planText = some d.plan := by
   simp [SourceText.problemWith,guard,Option.bind_eq_some_iff] at src
@@ -208,6 +212,7 @@ theorem sound {D R : Nat} {merkle : Ω → MerklePrefix.History}
 end
 
 #print axioms accepted
+#print axioms Ground.of_checked
 #print axioms Public.ground
 #print axioms Public.iff_ground
 #print axioms Public.triangle

@@ -1,6 +1,7 @@
 import PlanLayout
 import RevisionText
 import WireOpening
+import NativeRelation
 
 /- Pinned public replay. A full record and a reconstructed boundary
    have the same range, gate and declaration-order hashing obligations.
@@ -13,35 +14,94 @@ def inputs (p : Record.Plan) (text : String) : Option (List Nat) := do
   if compact text then Boundary.record p text
   else (← fullFields text).mapM TextRecord.number
 
--- Prepare once. Reuse the complete checked vector for the pin.
+-- Both entry points take p from decoding exactly planText. Reuse the
+-- same declaration vector for all gates, the pin and any public answer.
+private def checkedWords (hash : Bytes → Bytes) (p : Record.Plan) (planText text : String)
+    (nonce pin : Bytes) : Option (List Nat) := do
+  guard (nonce.length = 32 ∧ pin.length = 32)
+  let full ← inputs p text
+  let words ← Record.prepare p full
+  guard (p.gates.all (Record.test (Record.values words)))
+  let digest := hash planText.toUTF8.data.toList
+  guard (digest.length = 32)
+  guard (hash (message (p.width/16) digest nonce words) = pin)
+  return words
+
 def verify (hash : Bytes → Bytes) (source text : String) (nonce pin : Bytes) : Bool :=
-  (do
-    guard (nonce.length = 32 ∧ pin.length = 32)
-    let p ← TextRecord.decodePlan source
-    let full ← inputs p text
-    let words ← Record.prepare p full
-    guard (p.gates.all (Record.test (Record.values words)))
-    let digest := hash source.toUTF8.data.toList
-    guard (digest.length = 32)
-    guard (hash (message (p.width/16) digest nonce words) = pin) : Option Unit).isSome
+  ((TextRecord.decodePlan source).bind fun p => checkedWords hash p source text nonce pin).isSome
+
+def verifyRelation (hash : Bytes → Bytes) (source planText text : String) (nonce pin : Bytes) :
+    Option String := do
+  let d ← SourceText.problemWith source planText []
+  guard (Source.certified d.query d.plan d.formula)
+  let words ← checkedWords hash d.plan planText text nonce pin
+  return NativeRelation.display d words
+
+private theorem checked_iff {hash p planText text nonce pin words}
+    (parsed : TextRecord.decodePlan planText = some p) :
+    checkedWords hash p planText text nonce pin = some words ↔
+      pin.length = 32 ∧ ∃ r : Bounded p, inputs p text = some r.inputs ∧
+        Record.check p r.inputs = true ∧ r.planHash = hash planText.toUTF8.data.toList ∧
+        r.nonce = nonce ∧ hash r.bytes = pin ∧ r.words = words := by
+  simp [checkedWords,guard,Option.bind_eq_some_iff]
+  constructor
+  · rintro ⟨⟨salt,len⟩,full,read,ws,ready,gates,digest,pinned,rfl⟩
+    obtain ⟨k,width,_⟩ := TextRecord.decoded_layout parsed
+    let r : Bounded p := ⟨full,ws,p.width/16,_,nonce,digest,salt,by omega,ready⟩
+    exact ⟨len,r,read,by simpa [r,Record.check,ready] using gates,rfl,rfl,pinned,rfl⟩
+  · rintro ⟨len,r,read,valid,digest,rfl,pinned,rfl⟩
+    have size : p.width/16 = r.limbs := by have := r.width; omega
+    refine ⟨⟨r.nonceSize,len⟩,r.inputs,read,r.words,r.ready,?_,?_,?_,rfl⟩
+    · simpa [Record.check,r.ready] using valid
+    · rw [← digest]; exact r.hashSize
+    · rw [← digest,size]; exact pinned
 
 theorem verify_iff {hash source text nonce pin} :
     verify hash source text nonce pin = true ↔
       pin.length = 32 ∧ ∃ p, TextRecord.decodePlan source = some p ∧
         ∃ r : Bounded p, inputs p text = some r.inputs ∧ Record.check p r.inputs = true ∧
           r.planHash = hash source.toUTF8.data.toList ∧ r.nonce = nonce ∧ hash r.bytes = pin := by
-  simp [verify,guard,Option.bind_eq_some_iff,Option.isSome_iff_exists]
+  rw [verify,Option.isSome_iff_exists]
   constructor
-  · rintro ⟨⟨salt,len⟩,p,parsed,full,read,words,ready,gates,digest,pinned⟩
-    obtain ⟨k,width,_⟩ := TextRecord.decoded_layout parsed
-    let r : Bounded p := ⟨full,words,p.width/16,_,nonce,digest,salt,by omega,ready⟩
-    exact ⟨len,p,parsed,r,read,by simpa [r,Record.check,ready] using gates,rfl,rfl,pinned⟩
-  · rintro ⟨len,p,parsed,r,read,valid,digest,rfl,pinned⟩
-    have size : p.width/16 = r.limbs := by have := r.width; omega
-    refine ⟨⟨r.nonceSize,len⟩,p,parsed,r.inputs,read,r.words,r.ready,?_,?_,?_⟩
-    · simpa [Record.check,r.ready] using valid
-    · rw [← digest]; exact r.hashSize
-    · rw [← digest,size]; exact pinned
+  · rintro ⟨words,ok⟩
+    obtain ⟨p,parsed,checked⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨len,r,read,valid,digest,salt,pinned,_⟩ := (checked_iff parsed).mp checked
+    exact ⟨len,p,parsed,r,read,valid,digest,salt,pinned⟩
+  · rintro ⟨len,p,parsed,r,read,valid,digest,salt,pinned⟩
+    exact ⟨r.words,Option.bind_eq_some_iff.mpr ⟨p,parsed,(checked_iff parsed).mpr
+      ⟨len,r,read,valid,digest,salt,pinned,rfl⟩⟩⟩
+
+theorem relation_iff {hash source planText text nonce pin} :
+    (verifyRelation hash source planText text nonce pin).isSome = true ↔
+      verify hash planText text nonce pin = true ∧
+      ∃ d, SourceText.problemWith source planText [] = some d ∧
+        Source.certified d.query d.plan d.formula = true := by
+  simp [verifyRelation,guard,Option.isSome_iff_exists,Option.bind_eq_some_iff]
+  constructor
+  · rintro ⟨_,d,read,cert,words,checked,_⟩
+    exact ⟨by simp [verify,NativeRelation.decoded read,checked],d,read,cert⟩
+  · rintro ⟨ok,d,read,cert⟩
+    simp [verify,NativeRelation.decoded read,Option.isSome_iff_exists] at ok
+    obtain ⟨words,checked⟩ := ok
+    exact ⟨_,d,read,cert,words,checked,rfl⟩
+
+-- The public answer comes from the very words checked and hashed.
+theorem relation_ground {hash source planText text nonce pin answer}
+    (ok : verifyRelation hash source planText text nonce pin = some answer) :
+    pin.length = 32 ∧ ∃ (d : SourceText.Problem) (r : Bounded d.plan),
+      SourceText.problemWith source planText r.inputs = some d ∧
+      Source.certified d.query d.plan d.formula = true ∧
+      inputs d.plan text = some r.inputs ∧ Record.check d.plan r.inputs = true ∧
+      r.planHash = hash planText.toUTF8.data.toList ∧ r.nonce = nonce ∧ hash r.bytes = pin ∧
+      answer = NativeRelation.display d r.words ∧ NativeRelation.Ground d r.words := by
+  simp [verifyRelation,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨d,read,cert,words,checked,rfl⟩ := ok
+  obtain ⟨len,r,opened,valid,digest,salt,pinned,rfl⟩ :=
+    (checked_iff (NativeRelation.decoded read)).mp checked
+  exact ⟨len,{d with inputs := r.inputs},r,SourceText.problemWith_replace read _,cert,
+    opened,valid,digest,salt,pinned,rfl,NativeRelation.Ground.of_checked cert valid⟩
 
 #print axioms verify_iff
+#print axioms relation_iff
+#print axioms relation_ground
 end No.NativeExact

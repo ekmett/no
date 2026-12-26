@@ -62,6 +62,12 @@ cut -d' ' -f1-5 "$out/opening.log"
 "$NO_REPLAY" --boundary "$out/triangle.air" "$out/first.values" > "$out/triangle.boundary"
 echo "The compact opening sends the two legs. Both witness squares still have proof rows."
 cat "$out/first.values" "$out/triangle.boundary"
+if [[ -n ${NO_LEAN_PROJECTION:-} ]]; then
+  echo "Recover the grounded query from the pinned boundary in Lean"
+  "$NO_LEAN_PROJECTION" --verify-exact-relation "$root" "$source" "$out/triangle.air" \
+    "$out/triangle.boundary" "$out/nonce" > "$out/pinned.proof"
+  "$NO_CHECK" --verify-proof "$out/pinned.proof" "$source"
+fi
 
 prove_layout() {
   # Pass an empty source for an arithmetic projection alone.
