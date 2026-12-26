@@ -8709,6 +8709,46 @@ simulated outcomes. Refusals remain visible and consume a position.
 `GoldWriterBatch.verified` proves every actual receipt verifies on
 the suite that answered all the observer’s reads.
 
+[PublicBatch.adaptive](PublicBatch.lean) covers repeated publication
+and padded issuance for one fixed case. `Case.fromFiles` takes the
+original plan, relation and canonical case bytes and checks that
+specialization produces a plan the padded writer admits. Fix these
+files, the attempt cap `r`, the observer programs and the prior nonce
+history before drawing a suite or running the prelude. At least one
+original record must publish that exact case. The same simulator and
+suite allocation then cover every allowed private assignment policy.
+
+At a request, the policy sees the prelude log and result, followed by
+the earlier reads, proof bytes or refusals, and reader traffic in order.
+It supplies a full original record and has no additional oracle access.
+`Allowed` requires the policy to publish the same case at every actual
+request, including requests whose proof tape will fail. It imposes no
+condition on histories that are never reached. `linked` proves that
+the actual byte projection is checked and restores that original
+assignment. The proof uses a checked fallback only to extend the
+policy to other histories. `adapt` proves that this substitution leaves
+the entire real transcript unchanged.
+
+The visible output includes the case and residual plan bytes, prelude,
+chronological events, ordered reader decisions and optional caller
+result. The caller can branch on the file and the reader’s decision.
+`audit_eq` connects each executed reader to the public-case verifier.
+A refusal consumes one attempt, reports false and makes no verifier
+reads. A request exceeding the cap stops with no caller result and
+preserves earlier verdicts. It selects no record and makes no reader
+calls. `honest` and `simulated` recover a single coherent suite for each
+run. The real writer always verifies when it emits.
+
+Use the `GoldWriterBatch` event bound above, counting all reader and
+audit traffic in `N`. With an explicit bound of `M` caller requests
+after the prelude, `PublicBatch.audited` permits
+`N = M + r·23,212,055`. The same bound covers any simulated rejection
+of an emitted file. Twice the bound compares any pair of allowed
+policies. These statements include unsuccessful attempts. They
+assume independent uniform writer tapes and ideal XOFs. The batch
+simulator is a probability model. The result excludes the private
+inputs, timing, operating-system failures and concrete hash security.
+
 [GoldEnvelope.emits_iff](GoldEmission.lean) characterizes emission
 after the selector and outside-point checks. With the public row
 limits, correct XOF lengths, a nonzero shift, a 32-byte nonce, the

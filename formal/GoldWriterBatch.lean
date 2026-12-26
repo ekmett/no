@@ -122,7 +122,7 @@ private theorem success {h : Suite} (law : NativeJoint.Xof h) {xs : List Nat} {t
   obtain ⟨⟨_,_⟩,made,rfl⟩ := Option.map_eq_some_iff.mp hit
   exact (GoldPaddedWriter.file_ok law made).2.1
 
-private theorem consistent (c : Source P) (inputs : History B → List Nat)
+theorem consistent (c : Source P) (inputs : History B → List Nat)
     {h : Suite} (law : NativeJoint.Xof h) (first : Prelude B)
     (p : Observer A) (es : List Event) (ts : List Bytes) :
     ∀ e ∈ (play h first p es (ts.map (raw c inputs h))).1, Correct c h e := by

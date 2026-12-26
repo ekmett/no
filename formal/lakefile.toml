@@ -1181,6 +1181,7 @@ roots = [
   "GoldPublicationMarks",
   "PublicGold",
   "PublicDisclosure",
+  "PublicBatch",
   "SimulationWork",
   "SimulationTraffic",
   "SimulationSetup",

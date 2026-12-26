@@ -1433,6 +1433,23 @@ The extra `3r/2^256` covers scan exhaustion. The same caller may read,
 request an attempt or stop. A refusal consumes an attempt and remains
 visible. Every emitted proof verifies on the suite answering the reads.
 
+[PublicBatch.adaptive](formal/PublicBatch.lean) applies this bound to
+`--publish`, specialization and padded issuance for **one fixed
+canonical case**. The relation, original plan and published bytes
+must be fixed before the prelude and all draws. At each reached
+request a private policy may select a different full record using
+the public history, provided it actually publishes those same bytes.
+The caller can inspect the proof and branch on its verified result.
+A refusal reports false and consumes an attempt. Going over cap stops
+before choosing another record or running another check.
+
+The same simulator covers all such policies. Count the reader and
+audit calls in `Qpost`. With at most `M` other calls after the prelude,
+`PublicBatch.audited` allows `Qpost = M + r·23,212,055`. Twice the
+displayed bound compares two policies, including the case and
+residual plan, ordered logs, optional files and verdicts. This does
+not cover changing the disclosure or hiding the public values.
+
 These theorems give no simulator efficiency bound and exclude internal
 prover observations. Concrete hashes, randomness sources and equivalence
 to the full Rust prover remain unproved. **Use public data.**
