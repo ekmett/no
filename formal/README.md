@@ -6280,6 +6280,19 @@ side comparisons, outside openings and the actual path equations.
 It assumes the conditional laws and authenticated, prior-fixed oracles.
 The executable verifier requires a separate implementation argument.
 
+[GoldFri.readChecked](GoldFri.lean) reads the early cubic FRI prefix.
+Given a public trace size and a 32-byte context, it derives each fold
+challenge with a limit of 256 little-endian words, rejecting exhaustion.
+The terminal constant precedes the 512 ordered query draws. The checker
+authenticates the paired batches and checks every fold. It returns the
+mixed rows and the unconsumed suffix. The `accepted` theorem connects
+these rows to the oracles at root declaration under the recorded
+[Merkle calls](GoldMerkle.lean) and safe history assumptions.
+The caller still supplies the context, checks the composition at both
+signs and checks the remaining batches through EOF. Given composition
+agreement, `checked` recovers the sampled equations. This is a
+deterministic replay result and supplies no draw law.
+
 [CheckedPaths.lean](CheckedPaths.lean) checks finite maps of opened rows.
 For a fixed transcript and certified coset, `check_iff` equates the
 coalesced fold and composition checks with every original path, including
@@ -7719,6 +7732,17 @@ The conditional laws in `Query.law` apply at first issue after all
 prior observations. No independence across attempts is needed.
 Binding roots to oracles, matching concrete transcript addresses to
 these requests and realizing the conditional laws remain separate.
+
+[LinkedDraw.Block.early and Block.late](LinkedDraw.lean) derive the
+path laws for the two evaluation cosets from a conditionally uniform
+2048-byte block at first issue. The decoder reads 512 little-endian
+32-bit words and masks each to the required width, at most 32 bits.
+`Series.joint` also handles individual draws that are conditionally
+fresh after each prefix. [FreshDraw.supported](FreshExact.lean)
+recovers exact counts for arbitrary events on the ordered lists.
+In particular, if a fixed path test passes on a fraction f of the
+pair starts, all 512 pass with probability `f^512`, including repeated
+indices. This statement precedes any sorting or deduplication.
 
 [WordOpening.lean](WordOpening.lean) uses the same degree-four
 checker with one field coordinate per coin. For `P` payload bytes and

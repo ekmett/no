@@ -108,7 +108,7 @@ private theorem child {i k : Nat} (hit : i ∈ ids) :
   · rw [Nat.mod_eq_sub_mod (Nat.le_of_not_gt low),Nat.mod_eq_of_lt (by omega)] at small
     exact Or.inr (by omega)
 
-private theorem layers_iff (h : Auth ids g s t p) :
+theorem layers_iff (h : Auth ids g s t p) :
     layers ids g s p = true ↔ ∀ i ∈ ids, Coset.indexed g s i t := by
   induction h with
   | last => simp [layers,Coset.indexed]
@@ -274,7 +274,7 @@ theorem forget {read : Ω → α} {low : Ω → β} {high : Ω → γ}
       | cons ω _ => exact False.elim (size (List.length_pos_of_mem (covered ω (by simp))))
     simp [empty,Distance.count,Distance.total]
 
-private theorem sampled {l : Nat} {xs ys : List α} (len : ys.length = l)
+theorem sampled {l : Nat} {xs ys : List α} (len : ys.length = l)
     (sub : ys ⊆ xs) : ys ∈ draws xs l := by
   subst l
   induction ys with
