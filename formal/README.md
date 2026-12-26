@@ -7668,7 +7668,9 @@ resulting opening from children to parent and records each 32-byte
 BLAKE3 request and reply, including the residual wrapper when needed.
 `erase` preserves the original batch result on every input. A malformed
 route can fail before hashing. An unused path suffix rejects the root
-before wrapping it.
+before wrapping it. `count` bounds the requests by 2^(height+1) on
+every input, including rejected batches. This covers a full binary
+tree and one optional wrapper. Supplied siblings cost no requests.
 
 `collected` proves that the generated calls cover the indexed leaves
 and ordered child pairs of a successful recovery. The collector emits

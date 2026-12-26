@@ -345,4 +345,40 @@ private def sample : Format (Fin 17) where
 #print axioms Program.self
 #print axioms Program.reverse
 #print axioms replay_calls
+
+-- A symbolic branch issues at most one request after both children.
+-- Invalid digest widths suppress this last request.
+private theorem branch_count (f : Format A) (hash : Bytes → Pin) (x y : Shape A) :
+    ((evaluate f (.branch x y)).run hash).1.length ≤
+      ((evaluate f x).run hash).1.length + ((evaluate f y).run hash).1.length + 1 := by
+  simp only [evaluate,Program.sequence,List.length_append]
+  split <;> simp [read,Program.run] <;> omega
+
+-- Even for rejected inputs, structural failure costs no requests,
+-- recovered openings fit a full binary tree, and wrapping costs at most one.
+theorem count (f : Format A) (hash : Bytes → Pin) (kind : Kind)
+    (ids : List Nat) (p : BatchBytes.Batch A) :
+    (collect f hash kind ids p).1.length ≤ 2^(f.height+1) := by
+  unfold collect program
+  cases ok : recover (symbolic A) f.height ids p.rows (p.path.map .closed) with
+  | none => exact Nat.zero_le _
+  | some pair =>
+    obtain ⟨shape,tail⟩ := pair
+    let cost (x : Shape A) := ((evaluate f x).run hash).1.length
+    have width := recover_cost (h:=symbolic A) cost (branch_count f hash)
+      (by rintro ⟨i,x⟩; exact Nat.le_refl _) (by
+        intro x hit
+        obtain ⟨_,_,rfl⟩ := List.mem_map.mp hit
+        rfl) ok
+    rw [Program.sequence,List.length_append]
+    apply Nat.le_trans _ width
+    apply Nat.add_le_add_left
+    split
+    · rw [Program.sequence,List.length_append,Program.run,List.length_nil,Nat.add_zero]
+      cases kind with
+      | raw => exact Nat.zero_le _
+      | residual => simp only [wrap]; split <;> simp [read,Program.run]
+    · exact Nat.zero_le _
+
+#print axioms count
 end No.MerkleCalls

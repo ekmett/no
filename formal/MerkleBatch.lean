@@ -1091,4 +1091,95 @@ theorem logged_map {L : Nat → A → Prop}
 #print axioms map_recover
 #print axioms logged_map
 end Map
+
+-- Bound the cost of evaluating a recovered digest. The sibling
+-- supplied by the path is opaque. A parent can at most double the
+-- current cost plus one, even when the batch leaves a path suffix.
+section Cost
+variable {h : Digests A H} (cost : H → Nat)
+  (node : ∀ x y, cost (h.node x y) ≤ cost x + cost y + 1)
+
+include node in
+private theorem cost_level {v upper : Nat → Option H} {ids bs tail limit}
+    (values : ∀ i x, v i = some x → cost x + 1 ≤ limit)
+    (pos : 0 < limit) (closed : ∀ x ∈ bs, cost x = 0)
+    (ok : recoverLevel h v ids bs = some (upper,tail)) :
+    (∀ k x, upper k = some x → cost x + 1 ≤ 2*limit) ∧
+    (∀ x ∈ tail, cost x = 0) := by
+  induction ids generalizing upper bs with
+  | nil =>
+    rw [recoverLevel] at ok
+    cases ok
+    exact ⟨by simp,closed⟩
+  | cons i is ih =>
+    rw [recoverLevel] at ok
+    obtain ⟨x,here,ok⟩ := Option.bind_eq_some_iff.mp ok
+    dsimp only at ok
+    split at ok
+    · exact ih closed ok
+    obtain ⟨⟨y,rest⟩,sib,more⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨⟨next,bytes⟩,read,done⟩ := Option.bind_eq_some_iff.mp more
+    obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj done)
+    have side : cost y + 1 ≤ limit ∧ ∀ x ∈ rest, cost x = 0 := by
+      cases s : v (i ^^^ 1) with
+      | some z =>
+        rw [s,other] at sib
+        cases sib
+        exact ⟨values _ _ s,closed⟩
+      | none =>
+        cases bs with
+        | nil => rw [s,other] at sib; contradiction
+        | cons z zs =>
+          rw [s,other] at sib
+          cases sib
+          obtain ⟨zero,tail⟩ := List.forall_mem_cons.mp closed
+          exact ⟨by omega,tail⟩
+    obtain ⟨below,left⟩ := ih side.2 read
+    refine ⟨?_,left⟩
+    intro k z found
+    dsimp only at found
+    split at found
+    · cases found
+      have := values _ _ here
+      unfold combine
+      split
+      · have := node x y; omega
+      · have := node y x; omega
+    · exact below _ _ found
+
+include node in
+private theorem cost_path {v : Nat → Option H} {n ids bs result tail level}
+    (values : ∀ i x, v i = some x → cost x + 1 ≤ 2^(level+1))
+    (closed : ∀ x ∈ bs, cost x = 0)
+    (ok : recoverPath h n ids v bs = some (result,tail)) :
+    cost result + 1 ≤ 2^(level+n+1) := by
+  induction n generalizing v ids bs level with
+  | zero =>
+    rw [recoverPath] at ok
+    obtain ⟨_,hit,eq⟩ := Option.map_eq_some_iff.mp ok
+    cases eq
+    exact values _ _ hit
+  | succ n ih =>
+    rw [recoverPath] at ok
+    obtain ⟨⟨next,rest⟩,step,read⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨upper,suffix⟩ := cost_level cost node values (Nat.two_pow_pos _) closed step
+    rw [show level+n.succ = level+1+n by omega]
+    exact ih (level := level+1) (by rw [Nat.pow_succ']; exact upper) suffix read
+
+include node in
+theorem recover_cost (leaf : ∀ x, cost (h.leaf x) ≤ 1)
+    {height ids rows bs result tail}
+    (closed : ∀ x ∈ bs, cost x = 0)
+    (ok : recover h height ids rows bs = some (result,tail)) :
+    cost result + 1 ≤ 2^(height+1) := by
+  obtain ⟨_,_,after⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_,_,read⟩ := Option.bind_eq_some_iff.mp after
+  rw [← Nat.zero_add height]
+  apply cost_path cost node _ closed read
+  intro i x hit
+  obtain ⟨_,_,rfl⟩ := Option.map_eq_some_iff.mp hit
+  exact Nat.succ_le_succ (leaf _)
+
+#print axioms recover_cost
+end Cost
 end No.Merkle.Batch
