@@ -147,8 +147,8 @@ private theorem exchange (xs : List Overlay) :
 
 -- Install the last release first and average over the very same base
 -- suite for every release. No condition on the sampled suite is needed.
-private theorem combine (xs : Bytes → List Overlay)
-    (law : ∀ b ∈ nonces, Uniform s (xs b)) {bs : List Bytes} (sub : bs ⊆ nonces) :
+theorem combine {I : Type} (xs : I → List Overlay) {bs : List I}
+    (law : ∀ b ∈ bs, Uniform s (xs b)) :
     ((product (bs.map xs)).flatMap fun os =>
       s.suites.map fun x => install P (NativeWorld.hashes x) os).Perm
         (copiesOf (product (bs.map xs)).length (s.suites.map NativeWorld.hashes)) := by
@@ -158,8 +158,8 @@ private theorem combine (xs : Bytes → List Overlay)
       install,List.length_cons,List.length_nil,copiesOf,Nat.zero_add,List.replicate_one,List.flatten_singleton]
     exact .refl _
   | cons b bs ih =>
-    have earlier := ih (fun _ h => sub (.tail _ h))
-    have single := (exchange _).symm.trans (law b (sub List.mem_cons_self))
+    have earlier := ih (fun _ h => law _ (.tail _ h))
+    have single := (exchange _).symm.trans (law b List.mem_cons_self)
     let os := product (bs.map xs)
     let suites := os.flatMap fun ys => s.suites.map fun x => install P (NativeWorld.hashes x) ys
     let add := fun (x : Overlay) (h : Suite) => install P h [x]
@@ -179,7 +179,7 @@ theorem uniform {bs : List Bytes} (sub : bs ⊆ nonces) :
     ((product (bs.map (coins s))).flatMap fun os =>
       s.suites.map fun x => install P (NativeWorld.hashes x) os).Perm
         (copiesOf (product (bs.map (coins s))).length (s.suites.map NativeWorld.hashes)) :=
-  combine _ (fun _ h => (exchange _).trans (one ok h)) sub
+  combine _ (fun _ h => (exchange _).trans (one ok (sub h)))
 
 def draws (s : Space P) (b : Bytes) :=
   s.tapes.flatMap fun _ => (ProtectedCausal.base P).independent.flatMap fun _ => coins s b
@@ -190,11 +190,15 @@ private theorem independent {A : Type} (xs : List A) {ys : List Overlay} (law : 
   simpa only [List.flatMap_def,List.map_const',copiesOf] using copies law xs.length
 
 include ok in
+theorem uniform_draws {b : Bytes} (mem : b ∈ nonces) : Uniform s (draws s b) :=
+  independent _ (independent _ ((exchange _).trans (one ok mem)))
+
+include ok in
 theorem uniform_ordinary {bs : List Bytes} (sub : bs ⊆ nonces) :
     ((product (bs.map (draws s))).flatMap fun os =>
       s.suites.map fun x => install P (NativeWorld.hashes x) os).Perm
         (copiesOf (product (bs.map (draws s))).length (s.suites.map NativeWorld.hashes)) :=
-  combine _ (fun _ h => independent _ (independent _ ((exchange _).trans (one ok h)))) sub
+  combine _ (fun _ h => uniform_draws ok (sub h))
 
 #print axioms xof
 #print axioms append

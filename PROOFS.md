@@ -1560,7 +1560,10 @@ observations of [one padded proof or refusal](SOUNDNESS.md#padded-proof-observat
 with a witness-free model under finite ideal laws. The
 [batch theorem](formal/BatchRelease.lean) covers a fixed list of checked
 assignments on one plan, with fresh draws and the same ideal oracle for
-every attempt. Neither CLI mode guarantees zero knowledge.
+every attempt. A [separate bound](formal/BatchPolicyBound.lean) also
+permits stopping, interleaving oracle reads and privately choosing the
+next checked assignment from public history on that plan. Neither CLI
+mode guarantees zero knowledge.
 
 **Regenerate v1 and v2 padded proofs.** Rust and Lean accept only
 `NO-GOLD-EXPERIMENT-3` for `padded`. Each `plain` packet uses

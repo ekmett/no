@@ -8308,6 +8308,25 @@ prelude against `N`, including reads between attempts. Both the
 actual interaction and its witness-free model are projections of the
 corresponding batch experiments with fixed assignments.
 
+[BatchPolicy.adaptive](BatchPolicyBound.lean) allows a private
+[policy](BatchPolicy.lean) to choose the next checked assignment
+from the first program’s log and result and the public events so far.
+The observer sees the same chronological transcript as before. The
+choice itself stays private. The policy has no separate oracle access.
+`BatchPolicy.checked` lifts original assignments passing `Record.check`
+at every history to the compiled plan.
+
+For the same cap and call bounds, the event difference from one
+policy-independent model is at most
+`3r·2^254/2^512 + r·(Q+2N+h+(r−1))/2^256`.
+[BatchPolicy.focus](BatchPolicyReplay.lean) determines the earlier
+history with the current table omitted. A fresh nonce can overlap
+one of the `Q+N` earlier reads, the prior list or any of the other
+`r−1` positions. Outside this event, installing the table preserves
+all earlier choices and fixes the current input before its draws.
+The proof charges another `N` reads for the continuation. Refusals
+and overlap events retain their original probabilities.
+
 [SimulationRelease.run](SimulationRelease.lean) takes the public
 prefix, both programs, a query budget, ideal leaf labels and a
 background oracle. It passes the first log and result to the second

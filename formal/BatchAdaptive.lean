@@ -90,7 +90,7 @@ theorem projection (P : Record.Plan) (x : NativeWorld.Tape) (vs : List Slot) :
   congrArg (fun out => (pre.run (full P x vs),out))
     (compiled (full P x vs) (layers vs) (k (pre.run (full P x vs))) vs)
 
-private theorem map_mix {I X Y : Type} (is : List I) (f : I → List X) (g : X → Y) :
+theorem map_mix {I X Y : Type} (is : List I) (f : I → List X) (g : X → Y) :
     (mix is f).map g = mix is (fun i => (f i).map g) := by
   have same : width is (fun i => (f i).map g) = width is f := by
     induction is with

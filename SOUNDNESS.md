@@ -1271,6 +1271,23 @@ corresponding event bound is
 failed attempts. The [real writers](formal/BatchRows.lean) agree on
 the table at any repeated nonce. Every emitted proof verifies.
 
+[BatchAdaptive.adaptive](formal/BatchAdaptive.lean) permits interleaved
+oracle reads and early stopping under the same bound. Use the attempt
+cap for `r` and count every read after the prelude against `Qpost`.
+[BatchPolicy.adaptive](formal/BatchPolicyBound.lean) also permits a
+private choice of the next checked assignment from the public history
+on the same plan. The policy has no additional oracle access. Its
+choice is hidden from the observer. The corresponding bound is
+
+```
+3r·2^254 / 2^512 + r·(Qpre + 2·Qpost + h + (r−1)) / 2^256
+```
+
+[The replay proof](formal/BatchPolicyReplay.lean) counts the reads
+between attempts both for possible earlier nonce exposure and for
+observations after a release. It charges each nonce against all other
+attempts, including those that would refuse.
+
 These theorems give no simulator efficiency bound and exclude internal
 prover observations. Concrete hashes, randomness sources and equivalence
 to the full Rust prover remain unproved. **Use public data.**
