@@ -198,7 +198,7 @@ set_option exponentiation.threshold 512 in
 private theorem coin_decode (c : Coin) : decode (little 64 c.val) = c.val :=
   roundtrip (by rw [show (256:Nat) = 2^8 from rfl, ← Nat.pow_mul]; exact c.isLt)
 
-private theorem sample (e : Air.Encoding F q) (valid : s.Valid)
+theorem reserve_value (e : Air.Encoding F q) (valid : s.Valid)
     (count : s.reserve.length = h) (j : Column) (i : Nat) :
     e.cast (decode (reserveBlock x j i)) =
       (s.reserve[i]?.map (s.noise (coins x s e.cast count) j)).getD 0 := by
@@ -228,7 +228,7 @@ private theorem data_cell (e : Air.Encoding F q) (valid : s.Valid)
   simp only [even]
   split <;> split
   · rfl
-  all_goals exact sample x s e valid count _ _
+  all_goals exact reserve_value x s e valid count _ _
 
 def matrix (cast : Nat → F) (m : Frame p h) : WireSumcheck.Vector F :=
   fun i => cast (m.read i).toNat

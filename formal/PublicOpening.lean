@@ -68,11 +68,12 @@ private theorem sampled (n : Nat) (u scale : F) (v : F → F) (xs : List F)
 
 variable [DecidableEq F] (s : Schedule F)
 
-private theorem reserved (valid : s.Valid) (coins : s.Coins) (j : Column)
-    (u scale : F) (away : u^s.n ≠ 1) (fit : s.reserve.length ≤ blockLength d) :
-    dot (sample s.reserve (s.noise coins j)) (sample s.reserve (fun x => scale * weight s.n u x))
-      (blockLength d) =
-      scale * No.Opening.interpolate s.n (s.noise coins j) s.roots u := by
+-- The committed reserve occupies one contiguous sublist of roots.
+-- Its public weights depend on the full interpolation domain.
+theorem reserve_sum (valid : s.Valid) (coins : s.Coins) (j : Column)
+    (u : F) (away : u^s.n ≠ 1) :
+    No.Opening.barycentric s.n (s.noise coins j) s.reserve u =
+      No.Opening.interpolate s.n (s.noise coins j) s.roots u := by
   have filtered : s.roots.filter s.reserve.contains = s.reserve := by
     have sep := List.nodup_append.mp valid.domain.distinct
     have pre := (List.nodup_append.mp sep.1).2.2
@@ -92,7 +93,14 @@ private theorem reserved (valid : s.Valid) (coins : s.Coins) (j : Column)
       by_cases hit : x ∈ s.reserve
       · simp [No.Opening.barycentric,ih,hit]
       · simp [No.Opening.barycentric,ih,Schedule.noise,hit] <;> grind
-  rw [sampled _ _ _ _ _ _ fit,← No.Opening.eval _ _ valid.domain.roots away,only s.roots,filtered]
+  rw [← No.Opening.eval _ _ valid.domain.roots away,only s.roots,filtered]
+
+private theorem reserved (valid : s.Valid) (coins : s.Coins) (j : Column)
+    (u scale : F) (away : u^s.n ≠ 1) (fit : s.reserve.length ≤ blockLength d) :
+    dot (sample s.reserve (s.noise coins j)) (sample s.reserve (fun x => scale * weight s.n u x))
+      (blockLength d) =
+      scale * No.Opening.interpolate s.n (s.noise coins j) s.roots u := by
+  rw [sampled _ _ _ _ _ _ fit,reserve_sum s valid coins j u away]
 
 -- The same four blocks occur on both sides, in order. Neither the
 -- batching scalars nor the outside point enter the committed vector.

@@ -146,7 +146,7 @@ def Draws (q : Nat) : Nat → List Ω → (Ω → List F) → Prop
 variable {s : List Ω} {path : Ω → List F} {out : Ω → Bool} {b : Prices}
 
 omit [Lean.Grind.Field F] in
-private theorem reveal {x : Ω → F} {next : List Ω → F → Prop} {k : Nat}
+theorem reveal {x : Ω → F} {next : List Ω → F → Prop} {k : Nat}
     (tree : Reveal x next s) (rest : ∀ h a, next h a → Covered b out h k) :
     Covered b out s k := by
   induction tree with
@@ -160,57 +160,100 @@ private theorem charged {x : Ω → F} {bad : F → Prop} {k : Nat}
     Charge b.N s (fun ω => bad (x ω)) k :=
   ⟨k,q,pos,by rw [price,Nat.mul_comm]; exact Nat.le_refl _,rare fresh few⟩
 
-private theorem game (v w : Vector F) (prove : Prover F) {auth : Opening F}
-    {target : F} (wrong : target ≠ dot v w (2^d))
-    (bound : ∀ xs y, xs.length = d → auth xs y → y = evaluate v xs)
+-- A degree-bounded path whose final equation is public once the
+-- authenticated terminal opening is supplied.
+def PathCheck (D : Nat) (finish : Opening F) (prove : Prover F) (target : F) :
+    List F → Prop
+  | [] => finish [] target
+  | x :: xs =>
+    Degree D (prove []) ∧ target = prove [] 0 + prove [] 1 ∧
+    PathCheck D (fun path => finish (x :: path)) (fun path => prove (x :: path))
+      (prove [] x) xs
+
+-- The state computes the honest sum after each folded coordinate.
+theorem path_game {S : Type} {D : Nat} (step : S → F → S) (total : S → Nat → F)
+    (degree : ∀ s d, Degree D (fun x => total (step s x) d))
+    (endpoints : ∀ s d, total (step s 0) d + total (step s 1) d = total s (d+1))
+    (init : S) (prove : Prover F) {finish : Opening F}
+    {target : F} (wrong : target ≠ total init d)
+    (bound : ∀ xs y, xs.length = d → finish xs y → y = total (xs.foldl step init) 0)
     (draws : Draws q d s path) (pos : 0 < q) (price : b.N = q)
-    (accept : ∀ ω ∈ s, out ω = true → Check auth prove w target (path ω)) :
-    Covered b out s (2*d) := by
-  induction d generalizing v w prove auth s path target with
+    (accept : ∀ ω ∈ s, out ω = true → PathCheck D finish prove target (path ω)) :
+    Covered b out s (D*d) := by
+  induction d generalizing init prove finish s path target with
   | zero =>
     apply Account.stop
     intro ω mem yes
     have ok := accept ω mem yes
-    rw [draws ω mem,Check] at ok
-    obtain ⟨y,hit,eq⟩ := ok
-    rw [bound _ _ rfl hit] at eq
-    apply wrong
-    simp [dot,evaluate] at eq ⊢
-    grind
+    rw [draws ω mem,PathCheck] at ok
+    exact wrong (bound _ _ rfl ok)
   | succ d ih =>
     obtain ⟨x,fresh,tree⟩ := draws
-    by_cases legal : Degree 2 (prove []) ∧ target = prove [] 0 + prove [] 1
+    by_cases legal : Degree D (prove []) ∧ target = prove [] 0 + prove [] 1
     case neg =>
       apply reveal tree
       intro h a move
       apply Account.stop
       intro ω mem yes
       have ok := accept ω (move.1 mem) yes
-      rw [move.2.1 ω mem,Check] at ok
+      rw [move.2.1 ω mem,PathCheck] at ok
       exact legal ⟨ok.1,ok.2.1⟩
-    let bad := fun a => prove [] a = round v w d a
-    have few : ∀ xs : List F, xs.Nodup → (∀ a ∈ xs, bad a) → xs.length ≤ 2 := by
+    let bad := fun a => prove [] a = total (step init a) d
+    have few : ∀ xs : List F, xs.Nodup → (∀ a ∈ xs, bad a) → xs.length ≤ D := by
       intro xs nd all
       apply Nat.le_of_not_gt
       intro many
-      have eq := (legal.1.sub (degree v w d)).zeros xs nd many
+      have eq := (legal.1.sub (degree init d)).zeros xs nd many
         (fun a h => by rw [show prove [] a = _ from all a h]; grind)
       apply wrong
-      rw [legal.2,← endpoints]
+      rw [legal.2,← endpoints init d]
       have := eq 0
       have := eq 1
       grind
     rw [Nat.mul_succ,Nat.add_comm]
     apply branch tree bad (charged fresh pos price few)
     intro h a move safe
-    apply ih (No.interpolate v a) (No.interpolate w a) (fun xs => prove (a::xs))
-      (auth:=fun xs => auth (a::xs)) (target:=prove [] a) safe _ move.2.2
+    apply ih (step init a) (fun xs => prove (a::xs))
+      (finish:=fun xs => finish (a::xs)) (target:=prove [] a) safe _ move.2.2
     · intro ω mem yes
       have ok := accept ω (move.1 mem) yes
-      rw [move.2.1 ω mem,Check] at ok
+      rw [move.2.1 ω mem,PathCheck] at ok
       exact ok.2.2
     · intro xs y len ok
       exact bound (a::xs) y (by simp [len]) ok
+
+private theorem path_check {w : Vector F} {prove : Prover F} {auth : Opening F}
+    {target : F} {xs : List F} (ok : Check auth prove w target xs) :
+    PathCheck 2 (fun path y => ∃ z, auth path z ∧ y = evaluate w path * z) prove target xs := by
+  induction xs generalizing w prove auth target with
+  | nil => exact ok
+  | cons x xs ih =>
+    rw [Check] at ok
+    exact ⟨ok.1,ok.2.1,ih ok.2.2⟩
+
+private theorem fold_pair (xs : List F) (v w : Vector F) :
+    xs.foldl (fun (s : Vector F × Vector F) x =>
+      (No.interpolate s.1 x,No.interpolate s.2 x)) (v,w) =
+      (xs.foldl No.interpolate v,xs.foldl No.interpolate w) := by
+  induction xs generalizing v w with
+  | nil => rfl
+  | cons _ _ ih => exact ih _ _
+
+private theorem game (v w : Vector F) (prove : Prover F) {auth : Opening F}
+    {target : F} (wrong : target ≠ dot v w (2^d))
+    (bound : ∀ xs y, xs.length = d → auth xs y → y = evaluate v xs)
+    (draws : Draws q d s path) (pos : 0 < q) (price : b.N = q)
+    (accept : ∀ ω ∈ s, out ω = true → Check auth prove w target (path ω)) :
+    Covered b out s (2*d) := by
+  apply path_game (S:=Vector F × Vector F)
+    (fun s x => (No.interpolate s.1 x,No.interpolate s.2 x)) (fun s k => dot s.1 s.2 (2^k))
+    (fun a => degree a.1 a.2) (fun a => endpoints a.1 a.2)
+    (v,w) prove (finish:=fun xs y => ∃ z, auth xs z ∧ y = evaluate w xs * z)
+    wrong _ draws pos price (fun ω mem yes => path_check (accept ω mem yes))
+  rintro xs y len ⟨z,hit,rfl⟩
+  rw [fold_pair,bound _ _ len hit]
+  simp only [dot,evaluate]
+  grind
 
 abbrev Requests (F : Type) := F → F → Vector F
 abbrev Strategy (F : Type) := F → F → Prover F
@@ -241,7 +284,7 @@ theorem complete {auth : Opening F} (r : Fixed p) (e : Air.Encoding F q)
   exact honest_check _ _ opens _ len
 
 omit [Lean.Grind.Field F] in
-private theorem one {pred : F → Prop} {x : Ω → F}
+theorem one {pred : F → Prop} {x : Ω → F}
     (fresh : Fresh s x q) (pos : 0 < q) (price : b.N = q)
     (unique : ∀ a c, pred a → pred c → a = c) :
     Charge b.N s (fun ω => pred (x ω)) 1 := by
@@ -251,6 +294,43 @@ private theorem one {pred : F → Prop} {x : Ω → F}
   · simp
   have eq := unique a c (all a (by simp)) (all c (by simp))
   simp [eq] at sep
+
+-- A false triple can collapse to the correct linear combination at
+-- one of the two draws. Subsequent checks receive the remaining budget.
+theorem batch_game {k : Nat} {reply correct : Reply F} (wrong : reply ≠ correct)
+    (pos : 0 < q) (price : b.N = q) (draws : Draws q (d+2) s path)
+    (rest : ∀ h a c, h ⊆ s →
+      (∀ ω ∈ h, path ω = a :: c :: (path ω).tail.tail) →
+      Draws q d h (fun ω => (path ω).tail.tail) →
+      combine a c reply ≠ combine a c correct → Covered b out h k) :
+    Covered b out s (1+k) := by
+  obtain ⟨x,fresh,tree⟩ := draws
+  by_cases last : reply.z = correct.z
+  · let hit := fun a => reply.x + a*reply.y = correct.x + a*correct.y
+    have unique : ∀ a c, hit a → hit c → a = c := by
+      unfold hit
+      cases reply; cases correct
+      simp at last wrong ⊢
+      grind
+    apply branch tree hit (one fresh pos price unique)
+    rintro h a ⟨sub,start,y,_,next⟩ safe
+    apply reveal next
+    rintro t c ⟨inside,more,tail⟩
+    apply rest t a c (fun _ mem => sub (inside mem)) _ tail
+    · unfold combine
+      unfold hit at safe
+      grind
+    intro ω mem
+    exact (start ω (inside mem)).trans (congrArg (a :: ·) (more ω mem))
+  · apply reveal tree
+    rintro h a ⟨sub,start,y,fresh,next⟩
+    let hit := fun c => combine a c reply = combine a c correct
+    have unique : ∀ x y, hit x → hit y → x = y := by unfold hit combine; grind
+    apply branch next hit (one fresh pos price unique)
+    rintro t c ⟨inside,more,tail⟩ safe
+    apply rest t a c (fun _ mem => sub (inside mem)) _ tail safe
+    intro ω mem
+    exact (start ω (inside mem)).trans (congrArg (a :: ·) (more ω mem))
 
 -- If the third coordinate differs, charge only the second draw.
 -- Otherwise the first draw alone can cancel the discrepancy. Each
@@ -275,33 +355,7 @@ theorem reduction {auth : Opening F} {v : Vector F} {request : Requests F}
     have ok := accept ω (sub mem) yes
     rw [start ω mem,Verify] at ok
     exact ok
-  obtain ⟨x,fresh,tree⟩ := draws
-  by_cases last : reply.z = correct.z
-  · let hit := fun a => reply.x + a*reply.y = correct.x + a*correct.y
-    have unique : ∀ a c, hit a → hit c → a = c := by
-      unfold hit
-      cases reply; cases correct
-      simp at last wrong ⊢
-      grind
-    apply branch tree hit (one fresh pos rfl unique)
-    rintro h a ⟨sub,start,y,_,next⟩ safe
-    apply reveal next
-    rintro t c ⟨inside,more,tail⟩
-    apply rest t a c (fun _ mem => sub (inside mem)) _ tail
-    · unfold combine
-      unfold hit at safe
-      grind
-    intro ω mem
-    exact (start ω (inside mem)).trans (congrArg (a :: ·) (more ω mem))
-  · apply reveal tree
-    rintro h a ⟨sub,start,y,fresh,next⟩
-    let hit := fun c => combine a c reply = combine a c correct
-    have unique : ∀ x y, hit x → hit y → x = y := by unfold hit combine; grind
-    apply branch next hit (one fresh pos rfl unique)
-    rintro t c ⟨inside,more,tail⟩ safe
-    apply rest t a c (fun _ mem => sub (inside mem)) _ tail safe
-    intro ω mem
-    exact (start ω (inside mem)).trans (congrArg (a :: ·) (more ω mem))
+  exact batch_game wrong pos rfl draws rest
 
 -- Prior names the exact bytes bound by the trusted commitment before
 -- field selection. A terminal check must authenticate their evaluation
@@ -454,6 +508,8 @@ theorem word_sound (prior : Encoding.Bytes → Prop) (r : Fixed p) (fixed : prio
 #print axioms degree
 #print axioms endpoints
 #print axioms complete
+#print axioms path_game
+#print axioms batch_game
 #print axioms reduction
 #print axioms sound
 #print axioms native

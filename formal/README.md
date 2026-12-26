@@ -7062,6 +7062,31 @@ depth. Its terminal check must authenticate the multilinear evaluation
 of the decoded words against the prior message. A single opening of the
 byte table does not by itself authenticate that different evaluation.
 
+[CombinedCheck.lean](CombinedCheck.lean) checks a linear claim and
+pointwise constraints on the same field matrix `M` using one sumcheck.
+Fix the matrix, public support `S`, request and claimed answer first.
+For three replies, draw fresh `a,b` to combine them into one target and
+request `W`. A single fixed dot product skips these two draws. Next draw
+`d` fresh equality coordinates `r`, then an independent scalar `λ`.
+The checked sum over the Boolean cube has summand
+`M(x) W(x) + λ eq(r,x) G(M(x),S(x))`. Each round polynomial is fixed
+before drawing that round's coordinate. The final equation uses one
+authenticated evaluation of `M` at all `d` fresh sumcheck coordinates.
+
+Under the conditional draw and terminal binding premises, acceptance
+of an invalid matrix or wrong reply has probability at most
+`((D+1)d+1)/q`. A nonzero constraint table can disappear at one value
+of each equality coordinate. One scalar can then cancel the remaining
+discrepancy. On a valid table the only initial charge is for batching
+a false reply. Each sumcheck round adds at most `D/q`. The active-byte
+and zero-padding rule uses `D = 257`. The prefix rule uses `D = 258` and
+leaves the suffix unconstrained by byte membership.
+
+This bound excludes terminal authentication error and transcript
+retries. It gives no Fiat–Shamir reduction. The conditional simulation
+for the earlier interleaved linear protocol omits these nonlinear
+rounds and their terminal value. Privacy of the combined check is open.
+
 [WireMatrix.lean](WireMatrix.lean) gives a sufficient opening interface
 for the full-slot variant. Exclude the header from the matrix, keeping
 the binding to the entire prior message. Use one row per declaration,
@@ -7266,6 +7291,31 @@ actual masked evaluations. Then `active` establishes the residual
 constraints and `pass` covers the whole compiled ring. When the cap
 is zero, `accepted_one` needs one characteristic satisfying these
 frequency conditions. One accepting packet gives no such guarantee.
+
+[MaskedAD.lean](MaskedAD.lean) expresses each masked reply as a
+linear request on the physical [compact body](SupportBody.lean).
+The retained-byte request comes first. Each reserve column uses
+64-byte little-endian weights in root order. The other two columns,
+odd lane and final padding have zero weight for this request. The
+header has no coordinates. The identity holds even for false records.
+
+[MaskedCheck.lean](MaskedCheck.lean) applies the [joint sumcheck](CombinedCheck.lean)
+to this request and the [byte constraints](CompactBytes.lean).
+An acceptance frequency above the bound forces both valid coordinates
+under the chosen rule and the three correct sums on the binding field
+vector. The full rule checks every body byte and requires zero padding.
+The prefix rule checks only the retained arithmetic bytes.
+[MaskedSuffix.realize](MaskedSuffix.lean) interprets the remaining
+reserve blocks by their radix-256 field sums. One representative in
+that field works across all legal schedules and outside points.
+
+`prior` additionally assumes that each arithmetic coordinate comes
+from a fixed integer at most `2^253`. It identifies those integers
+with the recovered bytes. No earlier choice of suffix is recovered.
+The terminal evaluation must bind the original field vector at the
+actual path, including any unconstrained coordinates. These results
+establish neither validity of the remaining equations nor privacy
+of the joint sumcheck.
 
 [WireSplit.lean](WireSplit.lean) specializes the reverse tape at
 known integers indexed by their original declaration numbers.
@@ -7789,6 +7839,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.PaddingMask.Schedule.observe_lift and constraints](PaddingMask.lean) | Interpolating a correction that vanishes on active and alignment rows gives a right inverse at fixed outside points. Reserved rows keep both selectors zero. | [Padding diagnostic](../proof/src/field/padding.rs) |
 | [No.PaddingMask.Schedule.simulator, uniform and growth](PaddingMask.lean) | With enough reserved rows, translating independent mask choices preserves the ordered five-column observations. A full domain must grow for a nonempty observation list. | [Observation model](../RESEARCH.md#6-state-a-separate-hiding-theorem) |
 | [No.PaddingMask.Schedule.coupled, inverse and adaptive_uniform](AdaptiveMask.lean) | An observer may choose later points from earlier replies. Equal transcript counts hold when the distinct points on each branch fit in the reserve. | [Adaptive observations](../RESEARCH.md#6-state-a-separate-hiding-theorem) |
+| [No.MaskedAD.reply and dots](MaskedAD.lean) | The three requests in physical byte order include the reserve terms before batching. | [Residual requests](RetainedOpening.lean) and [public layout](SupportBytes.lean) |
+| [No.MaskedCheck.full, retained and prior](MaskedCheck.lean) | Frequent joint checks give a common interpretation of the masked replies in the selected field. | [Byte constraints](CompactBytes.lean) and [suffix interpretation](MaskedSuffix.lean) |
 | [No.Rows.direct_full, direct_retained and replies](OpeningRows.lean) | The public partition determines both the trace and the three word sums for full and retained records. | [Retained byte requests](RetainedOpening.lean) |
 | [No.MaskedWire.bridge and uniform](MaskedWire.lean) | The three masked byte replies give the five masked residual columns. A bounded adaptive observer sees the same joint counts with the public simulator. | [Tape queries](OpeningRows.lean) and [adaptive simulation](AdaptiveMask.lean) |
 | [No.MaskedMix.honest, extracted, constraints and exceptional](MaskedMix.lean) | Using a fixed mask as the base and weighting the quotient first preserves the degree bound and trace extraction. The ideal weight budget covers sixteen draws. | Prospective [batching](Batch.lean) and [sampled path checks](Combined.lean) |
