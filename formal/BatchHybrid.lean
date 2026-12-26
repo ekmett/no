@@ -57,7 +57,7 @@ theorem map_product (rows : I → List A) (f : A → B) (is : List I) :
 
 set_option exponentiation.threshold 520
 
-private theorem chain {us vs ws : List A} {q t : Nat} (mid : 0 < vs.length)
+theorem chain {us vs ws : List A} {q t : Nat} (mid : 0 < vs.length)
     (first : Close 1 q us vs) (second : Close 1 t vs ws) : Close 1 (q+t) us ws := by
   intro P
   apply Nat.le_of_mul_le_mul_left _ mid

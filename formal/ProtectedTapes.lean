@@ -38,7 +38,7 @@ private theorem other (f : ∀ i, B i) {i j : I} (x : B i) (ne : i ≠ j) : set 
 
 -- Extend a table by an independent draw. A projection onto a different
 -- coordinate gains exactly one copy for every value of that draw.
-private theorem tables (xs : ∀ i, List (B i)) (positive : ∀ i, 0 < (xs i).length)
+theorem tables (xs : ∀ i, List (B i)) (positive : ∀ i, 0 < (xs i).length)
     (fields : List I) :
     ∃ ts : List (∀ i, B i), 0 < ts.length ∧ ∀ j ∈ fields, ∃ m, 0 < m ∧
       (ts.map (fun f => f j)).Perm (copiesOf m (xs j)) := by
@@ -134,7 +134,7 @@ private def join (ok : Chosen P sel u) (n : Native P sel) (z : Common P) :
 
 -- Swap the native mask and the three-word draw to match exactly the
 -- order of the original input population.
-private theorem shuffle {D B M C E : Type}
+theorem shuffle {D B M C E : Type}
     (ds : List D) (bs : List B) (ms : List M) (cs : List C) (es : List E) :
     ((ds.flatMap fun d => ms.map (d,·)).flatMap fun n =>
       (bs.attach.flatMap fun b => cs.flatMap fun c => es.map fun e => (b,c,e)).map
@@ -177,7 +177,7 @@ private theorem selected (ok : Chosen P sel u) :
   rw [choices,dif_pos (show ∃ v, Chosen P sel v from ⟨u,ok⟩)]
   exact same_native lim _ ok
 
-private theorem repeat_same {A : Type} {xs ys : List A} (m : Nat) (h : xs.Perm ys) :
+theorem repeat_same {A : Type} {xs ys : List A} (m : Nat) (h : xs.Perm ys) :
     (copiesOf m xs).Perm (copiesOf m ys) := by
   apply List.perm_iff_count.mpr
   intro a
