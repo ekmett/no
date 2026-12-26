@@ -1958,7 +1958,9 @@ count the reads and add their power-of-two weights. The sum must be
 the mask of the original binder ranks in that class. With exactly
 as many reads as set bits, a carry is impossible.
 [PermutationTape.lean](PermutationTape.lean) checks each weight by
-factoring `2^255` and computes a separate total for each class.
+factoring `2^(n-1)` for a nonempty block of `n` reads and computes a
+separate total for each class. The highest legal rank is `n-1`, so
+every original rank still has a unique complementary factor.
 `PermutationTape.record_iff` proves the converse for the arithmetic
 block. An order produces an accepted standalone record exactly when
 it assigns each supplied position once at the required type and there

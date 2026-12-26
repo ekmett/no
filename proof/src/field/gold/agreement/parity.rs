@@ -131,6 +131,11 @@ fn authenticated_batches() -> Result<(), String> {
     plain_batches()?;
     // Reproduce every byte from one shared tape, including CRT framing.
     same_receipt(TRIANGLE, VALUES)?;
+    // Both writers must infer the shorter factors and omit the earlier sum.
+    same_receipt(
+        "NO-NAT-1 256\nv\nv\nv\nk 256\nadd 0 1 2\nmul 0 1 3\n",
+        "$values 1 256 257",
+    )?;
     same_receipt("NO-NAT-1 256\nv\nv\nv\nmul 0 1 2\n", "$values 2 3 6")
 }
 

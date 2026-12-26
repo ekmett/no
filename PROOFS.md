@@ -1497,6 +1497,12 @@ loses those bounds and takes 352 bytes.
 [CompareWidths.lean](formal/CompareWidths.lean) proves that the transferred
 widths fit every satisfying compiled assignment.
 
+The [width pass](formal/HonestWidths.lean) also uses a positive literal
+product. If `mul x y k` has a literal result `k > 0`, each natural factor
+is at most `k`, even at an earlier use. For example, a result of 256
+requires room for the factor 256, so each unconstrained factor gets two
+bytes. A product of zero gives no such bound.
+
 The verifier derives the [recipe](proof/src/tape/retained.rs) from its
 own source plan. `ring.pack` checks the source assignment and its extension.
 `reconstruct` checks the exact length, restores literals, recomputes affine
@@ -1584,6 +1590,12 @@ randomness source.
 **Regenerate v1 and v2 padded proofs.** Rust and Lean accept only
 `NO-GOLD-EXPERIMENT-3` for `padded`. Each `plain` packet uses
 `NO-GOLD-EXPERIMENT-1`.
+
+**Regenerate plain and padded proofs if the positive literal product
+rule changes the retained layout.** The [early commitment](proof/src/field/gold/layout.rs)
+binds the derived coordinates and widths. Both readers derive one layout
+from the plan, with the existing version tags. A smaller layout can also
+reduce the number of plain packets or make a plan eligible for padding.
 
 Each [selected-prime challenge](proof/src/field/fold.rs) in a Goldilocks
 proof has a fresh budget of 256 draws in Rust and Lean. Both reject on

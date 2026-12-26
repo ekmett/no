@@ -139,8 +139,8 @@ impl Plan {
         Ok(bound)
     }
 
-    // Only valid assignments satisfy every comparison. Thus a late
-    // literal bound can constrain even the first use of a word.
+    // No.HonestWidths.caps starts from facts true of every accepted
+    // assignment, even when the gate appears after an operand's first use.
     pub(crate) fn honest_widths(&self) -> Result<Vec<u32>, String> {
         let literals = self.literal_widths()?;
         let mut widths: Vec<_> = literals
@@ -150,6 +150,16 @@ impl Plan {
         for &op in &self.gates {
             if let Some((x, bits)) = comparison_limit(op, &literals) {
                 widths[x] = widths[x].min(bits);
+            } else if let Gate::Mul([x, y, z]) = op {
+                // A positive literal product bounds both natural factors.
+                // A zero product leaves either factor unrestricted.
+                if let Some(k) = literals[z].filter(|k| k.bits != 0) {
+                    for i in [x, y] {
+                        if literals[i].is_none() {
+                            widths[i] = widths[i].min(k.bits);
+                        }
+                    }
+                }
             }
         }
         for &op in &self.gates {

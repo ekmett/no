@@ -1058,6 +1058,10 @@ a mathematical payload for a fixed public [width policy](formal/AffineWidth.lean
 Retained variables appear in original slot order. The full profile uses
 `width/8` little-endian bytes for each. The [short profile](formal/HonestWidths.lean)
 rounds each honest bound up to whole bytes. A zero-byte word means zero.
+A positive literal product bounds both natural factors on satisfying
+assignments. This implication sizes their encoded slots. The residual
+bound still uses the full byte capacities, including for the product
+equation itself.
 Literals and admitted affine results have no payload coordinate.
 Nonlinear cuts and declined results retain their coordinates.
 Only retained words must fit their assigned byte counts. Replay uses

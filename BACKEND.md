@@ -511,11 +511,11 @@ planner and source.
 For a fixed tree of premises, group the required arguments and supplied
 linear variables by type. Each group must have the same number of
 arguments as variables. Number variables from zero, nearest first,
-keeping their ranks across groups. A read of rank `j` supplies
-`z = 2^j` and its complementary factor `w`. The equations are
+keeping their ranks across groups. In a block of `n > 0` reads,
+rank `j` supplies `z = 2^j` and `w = 2^(n-1-j)`. The equations are
 
 ```
-z * w = 2^255                                      per read
+z * w = 2^(n-1)                                    per read
 sum of z for type A = sum of 2^j for inputs of A    per type
 ```
 
@@ -527,6 +527,12 @@ groups. For inputs of types `a, b, a`, the two sums must be 5 and 2.
 Checking only a grand total of 7 would allow a read of the wrong type.
 Pooling additive arms would likewise let totals of 6 and 8 compensate.
 [Permutation.lean](formal/Permutation.lean) proves the criterion.
+
+The public product is the largest possible rank weight. Each arm of
+[Route](examples/route.no) has three reads, so its factor pairs are
+`(1,4)`, `(2,2)` and `(4,1)` in some order. Regenerate plans and
+openings made with the old fixed product of `2^255`. The source
+encoding and the 256-bit arithmetic limit are unchanged.
 
 [PermutationTape.lean](formal/PermutationTape.lean) writes factor pairs
 in the plan's argument order. A singleton compares its weight with

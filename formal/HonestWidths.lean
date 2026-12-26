@@ -9,11 +9,21 @@ def comparisons : Gate → Bool
   | .le .. | .lt .. => true
   | _ => false
 
--- Start with all literal upper comparisons, including those appearing
--- after their uses. Then propagate through the original gates in order.
+-- Seed the forward pass with all literal upper comparisons and both
+-- factors of a positive literal product. These implications only size
+-- honest records. They never enter the plan or its residual scan.
+def seed (slots : Cells) (b : Widths) (g : Gate) : Widths :=
+  if comparisons g then next slots b g else
+  match g with
+  | .mul x y z =>
+    match slots[z]? with
+    | some (some (_+1)) => next slots (next slots b (.le x z)) (.le y z)
+    | _ => b
+  | _ => b
+
 def caps (p : Plan) : Widths :=
   let slots := p.slots.toArray
-  let start := (p.gates.filter comparisons).foldl (next slots) (initial p.width slots)
+  let start := p.gates.foldl (seed slots) (initial p.width slots)
   p.gates.foldl (next slots) start
 
 @[macro_inline] def bytes (p : Plan) : Nat → Nat :=
@@ -22,22 +32,46 @@ def caps (p : Plan) : Widths :=
 
 variable {p : Plan} {inputs xs : List Nat}
 
-private theorem transfer (binding : Binds p.slots inputs xs) (gs : List Gate)
+theorem factors {v : Values} {x y z : Nat} (ok : (Gate.mul x y z).holds v)
+    (positive : 0 < v z) : v x ≤ v z ∧ v y ≤ v z := by
+  change v x * v y = v z at ok
+  rw [← ok] at positive ⊢
+  exact ⟨Nat.le_of_dvd positive (Nat.dvd_mul_right ..),
+    Nat.le_of_dvd positive (Nat.dvd_mul_left ..)⟩
+
+private theorem seed_ok (binding : Binds p.slots inputs xs) {g : Gate} {b : Widths}
+    (h : Bounded (values xs) b) (ok : g.holds (values xs)) :
+    Bounded (values xs) (seed p.slots.toArray b g) := by
+  unfold seed
+  split
+  · exact next_ok (p:=p) binding h ok
+  split
+  · simp only [List.getElem?_toArray]
+    split
+    · rename_i x y z k eq
+      obtain ⟨left,right⟩ := factors ok (by rw [binding.literal eq]; exact Nat.succ_pos k)
+      exact next_ok (p:=p) binding (next_ok (p:=p) binding h left) right
+    · exact h
+  · exact h
+
+private theorem transfer (step : Widths → Gate → Widths)
+    (safe : ∀ {b : Widths} {g : Gate}, Bounded (values xs) b →
+      g.holds (values xs) → Bounded (values xs) (step b g)) (gs : List Gate)
     (ok : Accept gs (values xs)) (t : Widths) (bounded : Bounded (values xs) t) :
-    Bounded (values xs) (gs.foldl (next p.slots.toArray) t) := by
+    Bounded (values xs) (gs.foldl step t) := by
   induction gs generalizing t with
   | nil => exact bounded
   | cons g gs ih =>
     obtain ⟨head,tail⟩ := List.forall_mem_cons.mp ok
-    exact ih tail _ (next_ok (p := p) binding bounded head)
+    exact ih tail _ (safe bounded head)
 
 theorem exponents (ready : prepare p inputs = some xs) (valid : check p inputs = true) :
     ∀ i, values xs i < 2^get (caps p) i := by
   obtain ⟨binding,_⟩ := prepare_iff.mp ready
   obtain ⟨ys,other,_,ok⟩ := check_iff.mp valid
   rw [← binding.unique other] at ok
-  exact transfer (p := p) binding p.gates ok _ (transfer (p := p) binding
-    (p.gates.filter comparisons) (fun g hg => ok g (List.mem_filter.mp hg).1) _ (initial_ok ready))
+  exact transfer (next _) (next_ok (p:=p) binding) _ ok _
+    (transfer (seed _) (seed_ok (p:=p) binding) _ ok _ (initial_ok ready))
 
 theorem honest (ready : prepare p inputs = some xs) (valid : check p inputs = true) :
     ∀ i, values xs i < 2^(8 * bytes p i) := by
@@ -47,17 +81,29 @@ theorem honest (ready : prepare p inputs = some xs) (valid : check p inputs = tr
   unfold bytes
   omega
 
-private theorem shrinks (slots : Cells) (gs : List Gate) (t : Widths) (i : Nat) :
-    get (gs.foldl (next slots) t) i ≤ get t i := by
+private theorem seed_le (slots : Cells) (b : Widths) (g : Gate) (i : Nat) :
+    get (seed slots b g) i ≤ get b i := by
+  unfold seed
+  split
+  · exact next_le ..
+  split
+  · split
+    · exact Nat.le_trans (next_le ..) (next_le ..)
+    · exact Nat.le_refl _
+  · exact Nat.le_refl _
+
+private theorem shrinks (step : Widths → Gate → Widths)
+    (le : ∀ b g i, get (step b g) i ≤ get b i) (gs : List Gate) (t : Widths) (i : Nat) :
+    get (gs.foldl step t) i ≤ get t i := by
   induction gs generalizing t with
   | nil => exact Nat.le_refl _
-  | cons g gs ih => exact Nat.le_trans (ih _) (next_le slots t g i)
+  | cons g gs ih => exact Nat.le_trans (ih _) (le t g i)
 
 theorem capped (p : Plan) (i : Nat) : bytes p i ≤ (p.width + 7) / 8 := by
   have upper : get (caps p) i ≤ p.width := by
     unfold caps
-    apply Nat.le_trans (shrinks ..)
-    apply Nat.le_trans (shrinks ..)
+    apply Nat.le_trans (shrinks _ (next_le _) ..)
+    apply Nat.le_trans (shrinks _ (seed_le _) ..)
     simp only [FirstFailure.get,initial,Array.getElem?_map]
     cases p.slots.toArray[i]? with
     | none => exact Nat.zero_le _
@@ -137,6 +183,25 @@ private def late : Plan :=
     (AffineWidth.omitted p).map AffineTape.Def.z == [5] &&
     (omitted p).map AffineTape.Def.z == [5,8]
 
+-- A later product constrains the earlier sum. Neither operand is
+-- privileged, and repeated factors can update the same wire twice.
+#guard
+  let p : Plan := ⟨256,[none,none,none,some 256],[.add 0 1 2,.mul 0 1 3]⟩
+  check p [1,256,257] && check p [256,1,257] && caps p == #[9,9,10,9]
+
+#guard
+  let p : Plan := ⟨256,[none,some 4],[.mul 0 0 1]⟩
+  check p [2] && caps p == #[3,3]
+
+-- A zero product allows either input to be arbitrarily wide.
+-- A variable result supplies no literal bound.
+#guard
+  let p : Plan := ⟨256,[none,none,some 0],[.mul 0 1 2]⟩
+  let big := 2^256 - 1
+  check p [big,0] && check p [0,big] && caps p == #[256,256,0] &&
+    caps {p with slots := [none,none,none]} == #[256,256,256]
+
+#print axioms factors
 #print axioms exponents
 #print axioms honest
 #print axioms capped

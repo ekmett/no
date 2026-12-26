@@ -4,8 +4,8 @@ import ReadMask
 import Scalar
 
 /- Every supplied linear position must be used exactly once. A read
-   chooses a power of two by factoring the public 2^255. One sum per
-   label checks all its reads against a single sparse public mask. -/
+   chooses a power of two by factoring the largest rank weight. One
+   sum per label checks its reads against a sparse public mask. -/
 namespace No.PermutationTape
 open Record Permutation
 
@@ -47,7 +47,7 @@ private def totals (i : Nat) : Nat → List Group → List Gate
     rows ++ totals i (j+g.slots.length) gs
 
 private def prefixSlots (n : Nat) : Slots :=
-  if n = 0 then [] else some (2^255) :: List.replicate (2*n) none
+  if n = 0 then [] else some (2^(n-1)) :: List.replicate (2*n) none
 
 private def factors (i n : Nat) : List Gate :=
   (List.range n).map fun j => .mul (address i j) (address i j + 1) i
@@ -60,10 +60,14 @@ private def sums (order : List Nat) (g : Group) :=
   | [] => []
   | z::zs => partials z zs
 
+-- The exponent belongs to the whole block. Its largest possible
+-- rank in a nonempty block of n positions is n-1.
+private def pairs (d : Nat) (order : List Nat) :=
+  order.flatMap fun j => [2^j,2^(d-j)]
+
 private def encode (n : Nat) (gs : List Group) (order : List Nat) : Option (List Nat) := do
   guard (order.length = n ∧ ∀ j ∈ order, j < n)
-  let pairs := order.flatMap fun j => [2^j, 2^(255-j)]
-  return pairs ++ gs.flatMap (sums order)
+  return pairs (n-1) order ++ gs.flatMap (sums order)
 
 private def emit (n i : Nat) (gs : List Group) : Block :=
   ⟨prefixSlots n ++ gs.flatMap Group.slots,
@@ -149,17 +153,15 @@ private theorem factor {v : Values} {n i j} (within : j < n)
     (fixed : ∀ l k, (prefixSlots n)[l]? = some (some k) → v (i+l) = k)
     (pass : Accept (factors i n) v) :
     let r := (decode n i v)[j]?.getD 0
-    r ≤ 255 ∧ v (address i j) = 2^r ∧ v (address i j+1) = 2^(255-r) := by
-  have cap : v i = 2^255 := fixed 0 _ (by simp [prefixSlots,Nat.ne_of_gt (Nat.zero_lt_of_lt within)])
-  have product : v (address i j) * v (address i j+1) = 2^255 := by
+    r ≤ n-1 ∧ v (address i j) = 2^r ∧ v (address i j+1) = 2^(n-1-r) := by
+  have cap : v i = 2^(n-1) := fixed 0 _ (by simp [prefixSlots,Nat.ne_of_gt (Nat.zero_lt_of_lt within)])
+  have product : v (address i j) * v (address i j+1) = 2^(n-1) := by
     rw [← cap]
     exact pass _ (List.mem_map.mpr ⟨j,List.mem_range.mpr within,rfl⟩)
-  obtain ⟨r,le,h⟩ := ReadMask.divisor product
+  obtain ⟨r,le,h,other⟩ := (ReadMask.factors ..).mp product
   simp only [decode,List.getElem?_map,List.getElem?_range within,Option.map_some,Option.getD_some,
     h,Nat.log2_two_pow]
-  refine ⟨le,trivial,?_⟩
-  apply Nat.mul_left_cancel (Nat.two_pow_pos r)
-  rw [← h,product,h,Nat.mul_comm,Nat.pow_sub_mul_pow _ le]
+  exact ⟨le,trivial,other⟩
 
 theorem sound {v : Values} (emitted : build supply demand i = some b)
     (fixed : ∀ j k, b.slots[j]? = some (some k) → v (i+j) = k)
@@ -245,7 +247,7 @@ theorem limits (emitted : build supply demand i = some b) :
     · contradiction
     · simp at pre
       subst x
-      decide
+      exact Nat.pow_lt_pow_right (by decide) (by omega)
   · obtain ⟨a,_,rfl⟩ := List.mem_map.mp mg
     simp [Group.slots,group] at here
     subst x
@@ -266,22 +268,22 @@ theorem payload_append (v i xs ys) :
   | cons x xs ih =>
     cases x <;> simp [payload,ih,Nat.add_assoc,Nat.add_comm 1]
 
-private theorem pair_values {v : Values} {i : Nat} (order : List Nat)
-    (pairs : ∀ j, j < order.length →
+private theorem pair_values {v : Values} {i d : Nat} (order : List Nat)
+    (placed : ∀ j, j < order.length →
       let r := order[j]?.getD 0
-      v (address i j) = 2^r ∧ v (address i j + 1) = 2^(255-r)) :
+      v (address i j) = 2^r ∧ v (address i j + 1) = 2^(d-r)) :
     payload v (i+1) (List.replicate (2*order.length) none) =
-      order.flatMap (fun j => [2^j,2^(255-j)]) := by
+      pairs d order := by
   induction order generalizing i with
   | nil => rfl
   | cons r rs ih =>
-    obtain ⟨z,w⟩ := pairs 0 (by simp)
+    obtain ⟨z,w⟩ := placed 0 (by simp)
     have more := ih (i:=i+2) (by
       intro j hj
       simpa [address,Nat.mul_add,show i+1+(2*j+2) = i+2+1+2*j by omega]
-        using pairs (j+1) (by simpa using hj))
+        using placed (j+1) (by simpa using hj))
     change v (i+1) = 2^r at z
-    change v (i+1+1) = 2^(255-r) at w
+    change v (i+1+1) = 2^(d-r) at w
     simp only [List.length_cons,Nat.mul_succ,List.replicate_succ,payload,z,w,more]
     rfl
 
@@ -340,14 +342,16 @@ theorem canonical {v : Values} (emitted : build supply demand i = some b)
   have bounded : ∀ j ∈ order, j < demand.length :=
     fun j hj => len ▸ List.mem_range.mp (perm.subset hj)
   have init : payload v i (prefixSlots demand.length) =
-      order.flatMap (fun j => [2^j,2^(255-j)]) := by
+      pairs (demand.length-1) order := by
     rw [prefixSlots]
     split
     · rename_i zero
       have : order = [] := List.length_eq_zero_iff.mp (count.trans zero)
       rw [this]; rfl
     · rw [payload,← count]
-      exact pair_values order (fun j hj => (factor (count ▸ hj) cap ok.1).2)
+      apply pair_values
+      rw [count]
+      exact fun j hj => (factor hj cap ok.1).2
   have later := totals_values (order:=order) (by
     intro g mem x inGroup
     obtain ⟨a,_,rfl⟩ := List.mem_map.mp mem
@@ -521,10 +525,8 @@ theorem capacity (h : Assigned supply demand order) :
     rw [← space supply demand i] at room
     simp [build,guard,classes,guardLen.1,guardLen.2,room]
 
-private def pairs (order : List Nat) := order.flatMap fun j => [2^j,2^(255-j)]
-
 private def initial (order : List Nat) : List Nat :=
-  if order.length = 0 then [] else 2^255 :: pairs order
+  if order.length = 0 then [] else 2^(order.length-1) :: pairs (order.length-1) order
 
 private def placed (order : List Nat) (g : Group) :=
   mask g.supply :: sums order g
@@ -543,19 +545,19 @@ private theorem variableCells (xs : List Nat) :
   | cons _ _ ih => exact .variableSlot ih
 
 private theorem initial_bind (order : List Nat) :
-    Binds (prefixSlots order.length) (pairs order) (initial order) := by
-  have len : (pairs order).length = 2*order.length := by
+    Binds (prefixSlots order.length) (pairs (order.length-1) order) (initial order) := by
+  have len (d : Nat) : (pairs d order).length = 2*order.length := by
     induction order with
     | nil => rfl
     | cons x xs ih =>
-      change (pairs xs).length + 2 = _
+      change (pairs d xs).length + 2 = _
       rw [List.length_cons,Nat.mul_succ,ih]
   unfold initial prefixSlots
   split
   · rename_i h
     rw [List.length_eq_zero_iff.mp h]
     exact .nil
-  · rw [←len]
+  · rw [←len (order.length-1)]
     exact .constant (variableCells _)
 
 private theorem partial_count (z : Nat) (xs : List Nat) :
@@ -607,17 +609,17 @@ private theorem sums_bound (g : Group) :
   · simp
   · rw [List.sum_cons]; exact partial_bound _ _
 
-private theorem initial_range (short : ∀ j ∈ order, j < 256) :
+private theorem initial_range (width : order.length ≤ 256) (short : ∀ j ∈ order, j < order.length) :
     ∀ y ∈ initial order, y < 2^256 := by
   unfold initial
   split
   · simp
   rw [List.forall_mem_cons,pairs,List.forall_mem_flatMap]
-  refine ⟨by decide,?_⟩
+  refine ⟨Nat.pow_lt_pow_right (by decide) (by omega),?_⟩
   intro j hj
   rw [List.forall_mem_cons,List.forall_mem_cons]
   refine ⟨?_,?_,by simp⟩
-  · exact Nat.pow_lt_pow_right (by decide) (short _ hj)
+  · exact Nat.pow_lt_pow_right (by decide) (Nat.lt_of_lt_of_le (short _ hj) width)
   · exact Nat.pow_lt_pow_right (by decide) (by omega)
 
 private theorem totals_range (h : Assigned supply demand order) (width : supply.length ≤ 256) :
@@ -629,21 +631,21 @@ private theorem totals_range (h : Assigned supply demand order) (width : supply.
   refine ⟨cap,fun y hy => Nat.lt_of_le_of_lt (sums_bound g y hy) ?_⟩
   rwa [sum]
 
-private theorem at_pair {v : Values} (store : Compare.Stores v (i+1) (pairs order)) :
+private theorem at_pair {v : Values} {d : Nat} (store : Compare.Stores v (i+1) (pairs d order)) :
     ∀ j < order.length, let r := order[j]?.getD 0
-    v (address i j) = 2^r ∧ v (address i j+1) = 2^(255-r) := by
+    v (address i j) = 2^r ∧ v (address i j+1) = 2^(d-r) := by
   induction order generalizing i with
   | nil => simp
   | cons r rs ih =>
-    change v (i+1) = 2^r ∧ v (i+1+1) = 2^(255-r) ∧
-        Compare.Stores v (i+2+1) (pairs rs) at store
+    change v (i+1) = 2^r ∧ v (i+1+1) = 2^(d-r) ∧
+        Compare.Stores v (i+2+1) (pairs d rs) at store
     rintro (_|j) hj
     · exact ⟨store.1,store.2.1⟩
     · simpa [address,Nat.mul_add,show i+1+(2*j+2) = i+2+1+2*j by omega] using
         ih store.2.2 j (by simpa using hj)
 
 private theorem initial_correct {v : Values}
-    (short : ∀ j ∈ order, j < 256) (store : Compare.Stores v i (initial order)) :
+    (short : ∀ j ∈ order, j < order.length) (store : Compare.Stores v i (initial order)) :
     Accept (factors i order.length) v ∧ decode order.length i v = order ∧
       ∀ j < order.length, v (address i j) = 2^(order[j]?.getD 0) := by
   unfold initial at store
@@ -657,9 +659,10 @@ private theorem initial_correct {v : Values}
   · intro g used
     obtain ⟨j,hj,rfl⟩ := List.mem_map.mp used
     have inside := List.mem_range.mp hj
-    have le : order[j]?.getD 0 ≤ 255 := by
+    have le : order[j]?.getD 0 ≤ order.length-1 := by
       rw [List.getElem?_eq_getElem inside,Option.getD_some]
-      exact Nat.le_of_lt_succ (short _ (List.getElem_mem inside))
+      have := short _ (List.getElem_mem inside)
+      omega
     simp only [Gate.holds,(placed j inside).1,(placed j inside).2,store.1]
     rw [Nat.mul_comm,Nat.pow_sub_mul_pow _ le]
   · apply List.ext_getElem (by simp [decode])
@@ -725,8 +728,8 @@ theorem complete (emitted : build supply demand i = some b)
   have small : supply.length ≤ 256 := same.symm ▸ width
   have inside : ∀ j ∈ order, j < demand.length :=
     fun j mem => same ▸ List.mem_range.mp (h.2.subset mem)
-  have short : ∀ j ∈ order, j < 256 := fun j mem => Nat.lt_of_lt_of_le (inside j mem) width
-  refine ⟨pairs order ++ gs.flatMap (sums order), initial order ++ gs.flatMap (placed order),
+  have short : ∀ j ∈ order, j < order.length := len.symm ▸ inside
+  refine ⟨pairs (demand.length-1) order ++ gs.flatMap (sums order), initial order ++ gs.flatMap (placed order),
     ?_,?_,?_,?_⟩
   · change encode demand.length gs order = _
     simp [encode,guard,len]
@@ -735,7 +738,7 @@ theorem complete (emitted : build supply demand i = some b)
   · have init := initial_bind order
     rw [len] at init
     exact bind_append init (classes_bind gs order)
-  · exact List.forall_mem_append.mpr ⟨initial_range short,totals_range h small⟩
+  · exact List.forall_mem_append.mpr ⟨initial_range (len.symm ▸ width) short,totals_range h small⟩
   · intro v store
     obtain ⟨init,later⟩ := (Compare.stores_append ..).mp store
     obtain ⟨mul,decoded,weights⟩ := initial_correct short init
@@ -834,8 +837,8 @@ theorem record {pre post : List Nat}
 
 -- Factor pairs precede every class sum. Their exponents can be
 -- recovered even before the totals have been checked.
-private theorem pairs_injective {a b left right : List Nat} (len : a.length = b.length)
-    (eq : pairs a ++ left = pairs b ++ right) : a = b := by
+private theorem pairs_injective {d : Nat} {a b left right : List Nat} (len : a.length = b.length)
+    (eq : pairs d a ++ left = pairs d b ++ right) : a = b := by
   induction a generalizing b with
   | nil => exact (List.length_eq_zero_iff.mp len.symm).symm
   | cons j js ih =>
@@ -900,9 +903,15 @@ private def dense (n : Nat) : Option Nat := do
   guard (Boundary.reconstruct p data == some full)
   return data.length
 
+#guard dense 0 == some 0 && dense 1 == some 2
 #guard dense 256 == some 512
 #guard (dense 257).isNone
 #guard (build [false,true] [true,true] 0).isNone
+
+-- All labels in a sparse permutation use the same block exponent.
+#guard Id.run do
+  let some b := build [1,2,1] [1,1,2] 0 | return false
+  return b.slots.head? == some (some 4) && b.inputs [2,0,1] == some [4,1,1,4,2,2]
 
 -- End at the last legal slot, then shift the entire block one slot
 -- right. Exercise both a single read and ranks sharing a sparse mask.

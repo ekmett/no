@@ -66,9 +66,10 @@ def record(labels, *arms, compact=False):
     # In these examples the locals and demands have the same type order.
     # Derive the record from the chosen weights, independently of the plan.
     words = []
+    cap = 1 << (len(labels) - 1) if labels else 0
     for weights in arms:
         for z in weights:
-            words.extend([z, (1 << 255) // z])
+            words.extend([z, cap // z])
         if compact:
             continue
         for label in dict.fromkeys(reversed(labels)):
@@ -222,9 +223,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert shifted.count(" 4 1 8 ") == 1
     refute(shifted.replace(" 4 1 8 ", " 1 4 8 "), ["mul"])
 
-    # 5 + 1 + 1 = 7. Only divisibility excludes the non-power 5.
+    # 3 + 2 + 2 = 7. Every weight is at most four, but three cannot divide four.
     plan_for("a : type\n%synth use : (a -o a -o a -o a) -o a -o a -o a -o a")
-    refute(record("aaa", (5, 1, 1)), ["mul"])
+    refute(record("aaa", (3, 2, 2)), ["mul"])
 
     # Two sparse classes have independent intermediate sums. The
     # nearest binder is a b, although the first argument asks for a.
@@ -2145,7 +2146,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert boundary(f"{inputs} => f {reverse}") == plain
     plan_for(families + f"f : (1 i : nat) -> {tail}q i\n"
              f"%synth use : (1 j : nat) -> {tail}q j")
-    assert boundary(f"j {inputs} => f j {reverse}")[3:] == plain[1:]
+    # Adding one outer rank doubles the product. Existing ranks stay
+    # put and their complementary factors double.
+    extended = boundary(f"j {inputs} => f j {reverse}")
+    assert extended[1:3] == [str(1 << len(names)), "1"]
+    assert extended[3::2] == plain[1::2]
+    assert extended[4::2] == [str(2 * int(w)) for w in plain[2::2]]
 
     # Ordinary arguments can precede the dependent one. The selected
     # declaration restores its own order without another permutation.

@@ -379,6 +379,32 @@ mod tests {
     }
 
     #[test]
+    fn positive_literal_products_bound_both_factors() -> Result<(), String> {
+        // The later product bounds both inputs even for the earlier sum.
+        let p = Plan::parse("NO-NAT-1 256\nv\nv\nv\nk 256\nadd 0 1 2\nmul 0 1 3\n")?;
+        assert_eq!(p.honest_widths()?, [9, 9, 10, 9]);
+        assert_eq!(p.first_failure_bits(crate::Layout::Expanded)?, 512);
+        let ring = p.compile_ring()?;
+        let layout = ring.retained()?;
+        assert_eq!(layout.coordinates().collect::<Vec<_>>(), [(0, 2), (1, 2)]);
+        assert!(layout.ring_rows().eq([1]));
+        assert_eq!(layout.residual_bits(), 32);
+        assert_eq!(layout.divisor_cap()?, 0);
+        assert_eq!(ring.pack("$values 1 256 257")?, [1, 0, 0, 1]);
+        assert_eq!(ring.pack("$values 256 1 257")?, [0, 1, 1, 0]);
+        assert!(layout.reconstruct(&[1, 0, 1, 1]).is_err());
+
+        // A stronger literal comparison still wins, even for a square.
+        let p = Plan::parse("NO-NAT-1 256\nv\nk 256\nlt 0 1\nmul 0 0 1\n")?;
+        assert_eq!(p.honest_widths()?, [8, 9]);
+        let zero = Plan::parse("NO-NAT-1 256\nv\nv\nk 0\nmul 0 1 2\n")?;
+        assert_eq!(zero.honest_widths()?, [256, 256, 0]);
+        let unknown = Plan::parse("NO-NAT-1 256\nv\nv\nv\nmul 0 1 2\n")?;
+        assert_eq!(unknown.honest_widths()?, [256; 3]);
+        Ok(())
+    }
+
+    #[test]
     fn rounded_capacities_drive_replay() -> Result<(), String> {
         // Honest y=x+1 is at most 1. An arbitrary one-byte x can make
         // y=256, so replay must not attempt the subsequent 256*y.
