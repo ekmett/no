@@ -1425,8 +1425,19 @@ impl Parser {
         &mut self,
         k: &mut Kernel,
         syntax: Signature,
-        mut declarations: Option<&mut Vec<Id>>,
+        declarations: Option<&mut Vec<Id>>,
     ) -> Result<(String, Id), String> {
+        let binding = self.read_synthesis_binding(k, syntax, declarations, true)?;
+        Ok((binding.name, binding.ty))
+    }
+
+    fn read_synthesis_binding(
+        &mut self,
+        k: &mut Kernel,
+        syntax: Signature,
+        mut declarations: Option<&mut Vec<Id>>,
+        final_only: bool,
+    ) -> Result<Binding, String> {
         let simple = matches!(syntax, Signature::Opaque);
         while self.peek() != "%synth" {
             if self.tokens[self.at].public_marker && self.tokens[self.at + 1].text == "%synth" {
@@ -1442,7 +1453,7 @@ impl Parser {
                     self.peek(),
                     "%data" | "%use" | "%check" | "%class" | "%instance"
                 ) {
-                    return Err("bit search expects one query or a single final %synth".to_string());
+                    return Err("bit search expects one query or a single %synth".to_string());
                 }
             }
             let start = self.at;
@@ -1456,6 +1467,7 @@ impl Parser {
                 }
             }
         }
+        let line = self.tokens[self.at].line;
         self.expect("%synth")?;
         let name = self.constant_name()?;
         if self.scope.contains_key(&name) || k.lookup(&name).is_ok() {
@@ -1468,11 +1480,16 @@ impl Parser {
             self.signature(k)?
         };
         self.expect(".")?;
-        if !self.peek().is_empty() {
+        if final_only && !self.peek().is_empty() {
             return Err("expected a single final synthesis directive".to_string());
         }
         k.check_closed(goal, TYPE, false)?;
-        Ok((name, goal))
+        Ok(Binding {
+            name,
+            ty: goal,
+            request: Request::Synthesize(goal),
+            line,
+        })
     }
 
     pub fn witness(&self, k: &mut Kernel, name: &str, goal: Id, text: &str) -> Result<Id, String> {
@@ -2751,7 +2768,7 @@ fn write_query(
 
 #[path = "statement.rs"]
 mod statement;
-pub use statement::CheckedStatement;
+pub use statement::{CheckedStatement, Synthesis};
 
 pub fn replay(
     modules: &Modules,

@@ -4,8 +4,7 @@ use crate::lf_parse::{replay, Signature};
 
 fn paid(text: &str, depth: Depth, bits: &str, steps: usize) -> Result<String, String> {
     let mut k = Kernel::new(crate::DEFAULT_STEPS);
-    let mut p = crate::discovery::parser(text)?;
-    let (name, ty) = p.synthesis_goal(&mut k, Signature::General)?;
+    let p = crate::discovery::parser(text)?;
     let mode = Walk {
         mode: Mode::Address(bits.into()),
         finite: false,
@@ -16,15 +15,7 @@ fn paid(text: &str, depth: Depth, bits: &str, steps: usize) -> Result<String, St
         log: false,
         cold: false,
     };
-    walk(
-        &mut k,
-        p.candidates(),
-        (&name, ty),
-        &mode,
-        steps,
-        false,
-        depth,
-    )
+    crate::discovery::bit_synthesis(p, &mut k, &mode, steps, false, depth)
 }
 
 // There is exactly one head at each unfinished node. Exhaustion reaches

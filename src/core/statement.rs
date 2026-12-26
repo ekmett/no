@@ -2,8 +2,8 @@
 //! later declaration. Check the preceding declarations once, then suspend
 //! at the already typed request. Query-only entries can freeze all goals.
 use super::{
-    evidence, Binding, Certificate, CheckedImports, Declaration, Input, Kernel, Modules, Parser,
-    Scope, Search, Token,
+    evidence, Binding, Candidates, Certificate, CheckedImports, Declaration, Input, Kernel,
+    Modules, Parser, Scope, Search, Signature, Token,
 };
 use crate::frontend::{Id, Query};
 use std::collections::HashSet;
@@ -50,6 +50,67 @@ impl Tail {
         input.search_heads = self.search_heads.clone();
         input.pending_search = self.pending.clone();
         input
+    }
+}
+
+/// The checked request and its continuation. Only the prefix contributes
+/// candidates. Every assignment gets the same untouched source tail.
+pub struct Synthesis {
+    binding: Binding,
+    scope: Scope,
+    objects: Vec<Id>,
+    tail: Option<Box<Tail>>,
+}
+
+impl Parser {
+    pub fn synthesis(mut self, k: &mut Kernel) -> Result<Synthesis, String> {
+        let binding = self.read_synthesis_binding(k, Signature::General, None, false)?;
+        let scope = std::mem::take(&mut self.scope);
+        let objects = std::mem::take(&mut self.objects);
+        let tail = (!self.peek().is_empty()).then(|| Box::new(Tail::capture(self)));
+        Ok(Synthesis {
+            binding,
+            scope,
+            objects,
+            tail,
+        })
+    }
+}
+
+impl Synthesis {
+    pub fn goal(&self) -> (&str, Id, Candidates<'_>) {
+        (
+            &self.binding.name,
+            self.binding.ty,
+            Candidates {
+                objects: &self.objects,
+                scope: &self.scope,
+            },
+        )
+    }
+
+    pub fn has_tail(&self) -> bool {
+        self.tail.is_some()
+    }
+
+    /// Inside a kernel trial, supply the exact rendered assignment. Only a
+    /// failed continuation is retryable. Cancellation and exhaustion take
+    /// precedence over a rejection, even on the very last paid step.
+    pub fn check_tail(&self, k: &mut Kernel, text: &str) -> Result<Option<String>, String> {
+        let Some(tail) = &self.tail else {
+            return Ok(None);
+        };
+        let mut input = tail.resume(&self.scope);
+        let mut proof = Certificate::new(text, &self.scope, false)?;
+        input.supply(k, &mut proof, &self.binding)?;
+        proof.finish(text)?;
+        let result = input.next_binding(k);
+        k.check_budget()?;
+        match result {
+            Ok(None) => Ok(None),
+            Ok(Some(b)) => Err(at(b.line, "bit search expects a single %synth".into())),
+            Err(reason) => Ok(Some(reason)),
+        }
     }
 }
 

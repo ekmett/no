@@ -1,10 +1,10 @@
 //! Bounded, type-directed synthesis over a document's object declarations.
 //! All candidates are ordinary LF syntax, checked by the same elaborator and
 //! kernel as handwritten definitions. Failure is inconclusive.
-use crate::decoder::{Decoder, Walk};
+use crate::decoder::{Completion, Decoder, Mode, Walk};
 use crate::elab::{Argument, Hypotheses, Premise, Premises};
 use crate::lf::{Binder, BinderName, Id, Kernel, Node::*, Residual, SpineSet, INT, NAT, TYPE};
-use crate::lf_parse::Candidates;
+use crate::lf_parse::{Candidates, Synthesis};
 use crate::number::Pool;
 use crate::usage::Qty;
 use std::rc::Rc;
@@ -361,20 +361,22 @@ pub fn search(
 // by supplying a different prefix, never by restoring a spent hypothesis.
 pub fn walk(
     k: &mut Kernel,
-    source: Candidates<'_>,
-    (name, ty): (&str, Id),
+    request: &Synthesis,
     mode: &Walk,
     budget: usize,
     proof: bool,
     depth: Depth,
 ) -> Result<String, String> {
     let mut pool = Pool::new();
+    let (name, ty, source) = request.goal();
     let header = format!("{} = ", name);
-    let result = crate::decoder::explore(
+    let mut rejected = None;
+    let mut accepted = false;
+    let (result, completion) = crate::decoder::explore(
         mode,
         &mut pool,
         budget,
-        !proof && matches!(mode.mode, crate::decoder::Mode::Tree(_)),
+        !proof && matches!(mode.mode, Mode::Tree(_)),
         proof.then_some(header.as_str()),
         |d, p, left| {
             k.trial(left, |k| {
@@ -406,10 +408,39 @@ pub fn walk(
                 };
                 let term = s.elaborate(raw, ty)?;
                 s.k.check_closed(term, ty, true)?;
-                Ok(format!("{}{}\n", header, s.display(raw)?))
+                let assignment = format!("{}{}\n", header, s.display(raw)?);
+                if let Some(reason) = request.check_tail(s.k, &assignment)? {
+                    let first = rejected.get_or_insert(reason);
+                    // Report the consumed interval on an explicit address.
+                    // A scheduler instead tries the remaining intervals.
+                    if matches!(mode.mode, Mode::Address(_)) {
+                        return Ok(format!("rejected: {first}\n"));
+                    }
+                    return Ok("no_answer\n".into());
+                }
+                accepted = true;
+                Ok(assignment)
             })
         },
     )?;
+    // Only a completed search can report a rejection in place of absence.
+    // In particular a previous rejection cannot hide a resource cutoff.
+    if !accepted && request.has_tail() {
+        match (completion, rejected) {
+            (Completion::Empty, reason) => {
+                return Err(reason.unwrap_or_else(|| {
+                    "no candidate reached the declarations after %synth".into()
+                }));
+            }
+            (Completion::Reported, Some(reason)) => {
+                if matches!(mode.mode, Mode::Address(_)) {
+                    return Err(result.trim().into());
+                }
+                return Err(format!("{}\n{reason}", result.trim()));
+            }
+            _ => (),
+        }
+    }
     if proof && !result.starts_with(&header) {
         return Err(result.trim().to_string());
     }

@@ -235,7 +235,7 @@ fn program(
     if let Output::Decode { walk, .. } = &output {
         if !queries {
             let result = discovery::bit_synthesis(
-                &mut parser,
+                parser,
                 &mut kernel,
                 walk,
                 budget,

@@ -175,23 +175,15 @@ fn suggest(
 }
 
 pub fn bit_synthesis(
-    input: &mut Parser,
+    input: Parser,
     k: &mut Kernel,
     mode: &crate::decoder::Walk,
     budget: usize,
     proof: bool,
     depth: Depth,
 ) -> Result<String, String> {
-    let (name, a) = input.synthesis_goal(k, Signature::General)?;
-    crate::synth::walk(
-        k,
-        input.candidates(),
-        (&name, a),
-        mode,
-        budget,
-        proof,
-        depth,
-    )
+    let request = input.synthesis(k)?;
+    crate::synth::walk(k, &request, mode, budget, proof, depth)
 }
 
 pub fn short_problem(input: &mut Parser, k: &mut Kernel, mode: Export) -> Result<String, String> {

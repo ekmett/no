@@ -1475,7 +1475,7 @@ saturated applications and can miss a partial application.
 
 ## Addressing synthesis choices
 
-A file ending in one `%synth` after declarations can also use the
+A file with one `%synth` and no queries can also use the
 [arithmetic decoder](RELATIONS.md#arithmetic-decoding-of-search-paths).
 The default strategy remains depth first. Try the following commands.
 
@@ -1498,6 +1498,36 @@ Ordinary interval output lists all reached successes. A failed premise
 closes that path. For a [nondefault synthesis depth](#choosing-a-synthesis-depth),
 a detected cutoff can give `unresolved` where the default reports
 `no_answer`. Neither result rules out a proof.
+
+Declarations after `%synth` can constrain the choice. For example,
+
+```
+%use foundation
+a : type
+x : a
+y : a
+%synth pick : a
+alias : a = pick
+needs : eq a alias x = refl a x
+```
+
+Here `--bit-depth 1` keeps only `0 [0b0, 0b0.1) pick = x`. The declarations
+before `%synth` determine the candidates and their addresses. For each
+candidate, the checker binds the proposed assignment and checks the
+remaining declarations in order, including unused ones. These checks
+take no address bits. Failed attempts spend steps from the same walk
+budget and leave no declarations behind.
+
+With `--bits 1`, the checker reports the rejected address and the type
+mismatch in `needs`. An address that fails before producing a candidate
+can still give `no_answer`. With `--draw` or `--bit-depth`, search continues
+past a rejection. If the walk runs out of paths without a success, it
+reports the first rejection or, if there were no candidates, that it
+never reached the later declarations. A resource cutoff still reports
+the cutoff. Both `--proof` and `--proof-graph` check the selected answer
+against the whole source. Without an address or walk option, ordinary
+synthesis commits to a candidate at its declared type and a later
+declaration can fail.
 
 The interpreter introduces products and selects among matching atoms,
 backward rules, indexed eliminators and additive introduction. It commits

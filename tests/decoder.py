@@ -1709,7 +1709,60 @@ later : (0 x y : int) ->
         assert run(exchange,"--proof","--bits",str(i))==[bounded(line)[-1]]
     assert run(exchange,"--proof","--bit-depth","1")==[bounded(leaves[0])[-1]]
     assert "need_bit" in run(exchange,"--proof","--bits","-",error=True)
-    assert "single final" in run(exchange+"%synth extra : alpha","--bits","0",error=True)
+    # A checked continuation restricts the original leaves in place. A
+    # failed alias and its declarations must not survive into the next trial.
+    prefix="%use foundation\na : type\nx : a\ny : a\n%synth pick : a\n"
+    both=run(prefix,"--bit-depth","1")
+    suffix_graph=Path(directory)/"suffix.proof"
+    for chosen in ("x","y"):
+        suffix=f"alias : a = pick\nneeds : eq a alias {chosen} = refl a {chosen}\n"
+        src=prefix+suffix
+        good,bad=sorted(both,key=lambda line:not line.endswith(" = "+chosen))
+        assert run(src,"--bit-depth","1")==[good]
+        address,_,_,answer=bounded(good)
+        assert run(src,"--bits",address)==run(prefix,"--bits",address)
+        assert run(src,"--draw","--proof")==[answer]
+        graph=run(src,"--bit-depth","1","--proof-graph")
+        suffix_graph.write_text("\n".join(graph)+"\n")
+        assert run(src,"--verify-proof",suffix_graph)==["verified 1 LF obligation"]
+        wrong=bounded(bad)[0]
+        for flag in ([],["--proof"],["--proof-graph"]):
+            error=run(src,"--bits",wrong,*flag,error=True)
+            assert "type mismatch" in error and wrong+" [" in error
+    # Measure each address in isolation. Stopping one step before the
+    # successful check still leaves enough to check the preceding alias.
+    rejected_leaf,accepted_leaf=map(bounded,both)
+    chosen=accepted_leaf[-1].split()[-1]
+    alias=prefix+"alias : a = pick\n"
+    limited=alias+f"needs : eq a alias {chosen} = refl a {chosen}\n"
+    def allowance(bits,reject):
+        def fits(steps):
+            flags=("--bits",bits,"--steps",str(steps))
+            if reject:
+                return "type mismatch" in run(limited,*flags,"--proof",error=True)
+            return run(limited,*flags)[0].endswith(accepted_leaf[-1])
+        lo,hi=0,1
+        while not fits(hi):
+            lo,hi=hi,2*hi
+        while hi-lo>1:
+            mid=(lo+hi)//2
+            if fits(mid):
+                hi=mid
+            else:
+                lo=mid
+        return hi
+    denied=allowance(rejected_leaf[0],True)
+    accepted=allowance(accepted_leaf[0],False)
+    short=("--bits",accepted_leaf[0],"--steps",str(accepted-1))
+    assert run(alias,*short)[0].endswith(accepted_leaf[-1])
+    assert run(limited,*short)[0].endswith("budget_exhausted")
+    shared=str(max(denied,accepted))
+    assert run(limited,"--bit-depth","1","--steps",shared)==["budget_exhausted"]
+    failed=prefix+"unused : missing"
+    assert "missing" in run(failed,"--bit-depth","1",error=True)
+    trace=run(failed,"--draw","--trace-draws","--proof",error=True)
+    assert "draw=" in trace and "unknown LF name missing" in trace
+    assert "single %synth" in run(exchange+"%synth extra : alpha","--bits","0",error=True)
     assert run(exchange,"--steps","1","--bit-depth","4")==["budget_exhausted"]
     # The choice is between first-premise rules, before solving the second.
     route=("alpha : type\nbeta : type\ngamma : type\nepsilon : type\nf : alpha -o beta\ng : gamma -o beta\n"

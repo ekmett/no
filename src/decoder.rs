@@ -443,7 +443,8 @@ pub fn walk(
             }
             Ok(path)
         },
-    );
+    )
+    .map(|(output, _)| output);
     if mode.log {
         let (support_hits, support_checked, backdated) = cache.counts();
         eprintln!(
@@ -464,6 +465,15 @@ pub fn walk(
     }
 }
 
+/// Whether the scheduler produced a report, ran out of paths without a
+/// report, or stopped short. Partial output may accompany a cutoff.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Completion {
+    Reported,
+    Empty,
+    Cutoff,
+}
+
 // The solver may retain deterministic states between paths. The frontier
 // and sampler always describe the current draw, independent of the cache.
 pub fn explore(
@@ -473,7 +483,7 @@ pub fn explore(
     all: bool,
     certificate: Option<&str>,
     mut probe: impl FnMut(&mut Decoder, &mut Pool, &mut usize) -> Result<String, String>,
-) -> Result<String, String> {
+) -> Result<(String, Completion), String> {
     // LF synthesis runs as an isolated trial. Its slice starts at the
     // root. Relational search starts its own slice at the first choice.
     scheduled(mode, p, budget, all, certificate, |d, p, left| {
@@ -489,7 +499,7 @@ fn scheduled(
     all: bool,
     certificate: Option<&str>,
     mut probe: impl FnMut(&mut Decoder, &mut Pool, &mut usize) -> Result<String, String>,
-) -> Result<String, String> {
+) -> Result<(String, Completion), String> {
     let mut checked = |d: &mut Decoder, p: &mut Pool, left: &mut usize| {
         let result = probe(d, p, left)?;
         if d.too_wide {
@@ -503,11 +513,11 @@ fn scheduled(
             let result = checked(&mut d, p, &mut budget)?;
             if let Some(prefix) = certificate {
                 if result.starts_with(prefix) {
-                    return Ok(result);
+                    return Ok((result, Completion::Reported));
                 }
                 return Err(d.report(p, &result).trim().to_string());
             }
-            Ok(d.report(p, &result))
+            Ok((d.report(p, &result), Completion::Reported))
         }
         _ => {
             // For a finite census the seed belongs to the later permutation.
@@ -527,15 +537,18 @@ fn scheduled(
             let mut shot = 0;
             loop {
                 if frontier.empty() {
-                    if !census && out.is_empty() {
-                        out.push_str("no_answer\n");
+                    if out.is_empty() {
+                        if !census {
+                            out.push_str("no_answer\n");
+                        }
+                        return Ok((out, Completion::Empty));
                     }
-                    return Ok(out);
+                    return Ok((out, Completion::Reported));
                 }
                 if active.empty() {
                     let Some(next) = retry.take() else {
                         out.push_str("depth_exhausted\n");
-                        return Ok(out);
+                        return Ok((out, Completion::Cutoff));
                     };
                     quantum = next;
                     active = frontier.clone();
@@ -544,7 +557,7 @@ fn scheduled(
                 }
                 if budget == 0 {
                     out.push_str("budget_exhausted\n");
-                    return Ok(out);
+                    return Ok((out, Completion::Cutoff));
                 }
                 let mut rng = Draw(seeds.word());
                 let root = remaining == 0;
@@ -588,7 +601,7 @@ fn scheduled(
                 if answer == "budget_exhausted\n" {
                     if left != 0 {
                         out.push_str("resource_limit\n");
-                        return Ok(out);
+                        return Ok((out, Completion::Cutoff));
                     }
                     // A watchdog yield is not a failure. Park this subtree
                     // for the current round only, retaining its live mass.
@@ -646,12 +659,12 @@ fn scheduled(
                         shot,at,keep_probability,old[0]-new[0],conditional,new[0],frontier.len(),trace.used,changed,d.report(p,&answer).trim());
                 }
                 if proved {
-                    return Ok(answer);
+                    return Ok((answer, Completion::Reported));
                 }
                 if report {
                     out.push_str(&d.report(p, &answer));
                     if done {
-                        return Ok(out);
+                        return Ok((out, Completion::Reported));
                     }
                 }
                 let mut retained = 0;
