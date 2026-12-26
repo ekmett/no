@@ -20,11 +20,13 @@ abbrev Result (A : Type) := Option Bytes × List Entry × A
 
 variable {A B : Type} (p : Prefix) (P : Record.Plan)
 
-def key (q : Request) : Option Key :=
+private def identify (l g : Nat) (q : Request) : Option Key :=
   match q.engine with
   | .shake => none
   | .blake => if q.width = 0 then none else
-      ProtectedOverlay.lookup p.nonce (height P) (gold P) q.input
+      ProtectedOverlay.lookup p.nonce l g q.input
+
+def key (q : Request) : Option Key := identify p (height P) (gold P) q
 
 def answer (q : Request) (w : Word) :=
   (ProtectedWire.Shape.word w ++ (p.hash.b3 q.input q.width).drop 32).take q.width
@@ -37,7 +39,7 @@ theorem lookup (law : NativeJoint.Xof p.hash) (o : Oracle) (q : Request) :
   cases q with
   | mk engine input width =>
     cases engine
-    · simp only [Request.answer,NativeJoint.stream,Instance.install,ProtectedOverlay.install,key,answer]
+    · simp only [Request.answer,NativeJoint.stream,Instance.install,ProtectedOverlay.install,key,identify,answer]
       by_cases zero : width = 0
       · subst width
         have nil : p.hash.b3 input 0 = [] := List.eq_nil_of_length_eq_zero (law.size .blake input 0)
@@ -87,6 +89,64 @@ def translate : Program A → (n : Nat) → Schedule.Reads (List Entry × A) n
       | n+1 => .ask k fun w =>
         let b := answer p q w
         post (record q b) (translate (next b) n)
+
+-- Accumulate entries before the next protected read. Each response
+-- extends the reversed log once. The budget and all decision branches
+-- are the same as in translate, including the public fallback at zero.
+private def prepend (rev : List Entry) (tail : List Entry × A) :=
+  (rev.reverse ++ tail.1,tail.2)
+
+private theorem prepend_record {n : Nat} (rev : List Entry) (q : Request) (b : Bytes)
+    (t : Schedule.Reads (List Entry × A) n) :
+    post (prepend rev) (post (record q b) t) = post (prepend (⟨q,b⟩ :: rev)) t := by
+  induction t with
+  | done => simp [post,prepend,record]
+  | ask k next ih => exact congrArg (Schedule.Reads.ask k) (funext ih)
+
+private def collect (which : Request → Option Key) :
+    Program A → (n : Nat) → List Entry → Schedule.Reads (List Entry × A) n
+  | .done x, _, rev => .done (rev.reverse,x)
+  | .ask q next, n, rev =>
+    match which q with
+    | none =>
+      let b := q.answer p.hash
+      collect which (next b) n (⟨q,b⟩ :: rev)
+    | some k =>
+      match n with
+      | 0 => .done (prepend rev ((Program.ask q next).run p.hash))
+      | n+1 => .ask k fun w =>
+        let b := answer p q w
+        collect which (next b) n (⟨q,b⟩ :: rev)
+
+private theorem collect_eq (t : Program A) (n : Nat) (rev : List Entry) :
+    collect p (key p P) t n rev = post (prepend rev) (translate p P t n) := by
+  induction t generalizing n rev with
+  | done => simp [translate,post,collect,prepend]
+  | ask q next ih =>
+    rw [translate,collect]
+    cases key p P q with
+    | none => exact (ih _ _ _).trans (prepend_record ..).symm
+    | some k =>
+      cases n with
+      | zero => rfl
+      | succ n =>
+        apply congrArg (Schedule.Reads.ask k)
+        funext w
+        exact (ih _ _ _).trans (prepend_record ..).symm
+
+private theorem prepend_empty {n : Nat} (t : Schedule.Reads (List Entry × A) n) :
+    post (prepend []) t = t := by
+  induction t with
+  | done => rfl
+  | ask k next ih => exact congrArg (Schedule.Reads.ask k) (funext ih)
+
+private def chronological (t : Program A) (n : Nat) :=
+  collect p (identify p (height P) (gold P)) t n []
+
+@[csimp] theorem translate_eq : @translate = @chronological := by
+  funext A p P t n
+  change translate p P t n = collect p (key p P) t n []
+  rw [collect_eq,prepend_empty]
 
 theorem translated (law : NativeJoint.Xof p.hash) (o : Oracle) (q : Program A) {n : Nat}
     (short : spent p P (q.run (Instance.install p P o).hash).1 ≤ n) :
@@ -285,6 +345,7 @@ theorem supported (d : Setup p P) (bound : Bounded p P obs n)
   rw [compile,post_queries]
   exact visits d.xof o (obs v) (bound v short o) e asked selected
 
+#print axioms translate_eq
 #print axioms translated
 #print axioms compiled
 #print axioms bounded
