@@ -13,7 +13,9 @@ abbrev B : Nat := 2^512
 abbrev Coin := Fin B
 
 -- All lists below describe finite populations symbolically.
-def raw (k : Nat) := draws (List.finRange B) k
+-- Exclude the two symbolic populations from code generation. Hoisting
+-- their closed alphabets would enumerate them at module initialization.
+noncomputable def raw (k : Nat) := draws (List.finRange B) k
 def reduce (p : Modulus) (xs : List Coin) := xs.map (fun x => (encoding p).cast x.val)
 def actual (p : Modulus) (k : Nat) := (raw k).map (reduce p)
 def ideal (p : Modulus) (k : Nat) : List (List (Residue p)) := draws (List.finRange p.q) k
@@ -230,7 +232,7 @@ theorem select (h : NativeFri.Suite) (input : Bytes) :
 -- A fixed positive multiplicity allows tapes with additional unused
 -- randomness. The entire exposure must have the product law of
 -- independent 32-byte blocks for each possible prior preimage.
-private def packets (copies : Nat) :=
+private noncomputable def packets (copies : Nat) :=
   let letters := List.finRange (2^256)
   (List.replicate copies (draws letters (NativeProjection.limit+1))).flatten
 

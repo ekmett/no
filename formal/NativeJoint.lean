@@ -459,7 +459,8 @@ private theorem sampleLaw (x : Nat) : Xof (suite x) := by
   · intro alg msg k n le
     cases alg <;> exact take n k x le
 
-private def tapes := List.range (256^32)
+-- Symbolic example only. Never enumerate the digest space at startup.
+private noncomputable def tapes := List.range (256^32)
 
 private theorem fresh (msg : Bytes) : FreshDraw.Fresh tapes (digest sampleLaw msg) (2^256) := by
   intro d
