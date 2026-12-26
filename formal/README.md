@@ -4053,13 +4053,15 @@ Let `P` be the decoded input and `R = Compare.compile P`. For width
 digits in base `B = 2^117`. The top digit has `r = w − 117(m − 1)`
 bits. [LimbLayout](LimbLayout.lean) places six public constants before
 the digits of each retained slot of `R`. The full bank always takes
-precedence when it fits. Only if the expansion exceeds 4,096 slots
-and fits the gate limit does [LimbPrefix](LimbPrefix.lean) omit digit
+precedence when it fits. If the expansion exceeds 4,096 slots or
+16,384 gates, [LimbPrefix](LimbPrefix.lean) omits digit
 copies of trailing literals beyond the last private slot and every
 gate address, including destinations.
 
-If that prefix still exceeds the slot limit, [width selection](LimbWidthChoice.lean)
-takes the maximum of the retained byte capacities in bits and every
+If that prefix still exceeds either limit, the compiler first checks
+that even a single digit per retained slot plus complements, the fixed
+pool and the entire public binding could fit. [Width selection](LimbWidthChoice.lean)
+then takes the maximum of the retained byte capacities in bits and every
 literal bit length. It rounds the common width up to a positive multiple
 of 16 bits. Those capacities bound checked assignments. The emitted
 plan independently enforces the new width on every private word.

@@ -89,14 +89,30 @@ theorem cost_iff (text : String) (r : Record.Plan) (s g : Nat)
     (by unfold count at *; omega),LimbSuffix.effective_gates]
   rfl
 
+-- A failed one-digit preflight rules out every positive width, including
+-- the previously selected narrower banks.
+theorem room_of_fits {text : String} {r : Record.Plan} (pos : 0 < r.width)
+    (fits : (rawLayout text r).slots.length ≤ 4096) :
+    LimbSuffix.room text r = true := by
+  simp only [rawLayout,List.length_append,List.length_replicate,LimbSuffix.length,
+    LimbLayout.front_length] at fits
+  have digits := LimbDigits.positive pos
+  have all := Nat.mul_le_mul_left r.slots.length digits
+  have priv := Nat.mul_le_mul_left (r.slots.count none) digits
+  unfold LimbSuffix.room
+  exact decide_eq_true (by omega)
+
+#print axioms room_of_fits
+
 theorem layout_preserved {text : String} {r : Record.Plan}
     (size : 1 ≤ count r.width ∧ count r.width ≤ 5)
     (ring : ∀ op ∈ r.gates, Compare.Ring op)
-    (fits : (rawLayout text r).slots.length ≤ 4096) :
+    (fits : (rawLayout text r).slots.length ≤ 4096)
+    (few : (rawLayout text r).gates.length ≤ 16384) :
     layout text r = rawLayout text r := by
   have hit := (fullCost_iff text r _ _ size).mpr ⟨ring,rfl,rfl⟩
-  have same := LimbSuffix.preferred hit fits
-  rw [layout,LimbSuffix.prefix_preferred (by rw [same]; exact hit) fits,same]
+  have same := LimbSuffix.preferred hit fits few
+  rw [layout,LimbSuffix.prefix_preferred (by rw [same]; exact hit) fits few,same]
 
 #print axioms layout_preserved
 

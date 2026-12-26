@@ -161,7 +161,7 @@ fn narrow_product_bank() -> Result<(), String> {
 }
 
 #[test]
-fn narrow_only_on_slot_overflow() -> Result<(), String> {
+fn narrow_only_on_structural_overflow() -> Result<(), String> {
     let small = "NO-NAT-1 256\nk 0\nv\neq 0 1\n";
     for tail in [String::new(), "k 0\n".repeat(1300)] {
         let text = format!("{small}{tail}");
@@ -175,8 +175,46 @@ fn narrow_only_on_slot_overflow() -> Result<(), String> {
     // Forced zeros still need the minimum physical width.
     let q = Lowered::build(&Plan::parse(&text)?, text.as_bytes())?;
     assert_eq!(q.encoder.limbs, 1);
-    // Exceeding the original gate budget precludes narrowing.
+    // Overflowing both limits still leaves room for one digit.
     text.push_str(&"eq 0 1\n".repeat(4100));
+    let p = Plan::parse(&text)?;
+    let q = Lowered::build(&p, text.as_bytes())?;
+    let row = p
+        .compile_ring()?
+        .lift(&format!("$values{}", " 0".repeat(700)))?;
+    q.plan
+        .compile_ring()?
+        .pack(&q.encoder.encode(p.bits, &row)?)?;
+    Ok(())
+}
+
+#[test]
+fn gate_capacity() -> Result<(), String> {
+    let eqs = "eq 0 1\n".repeat(MAX_GATES / 3 + 1);
+    for end in ["", "eq 1 2\n"] {
+        let text = format!("NO-NAT-1 256\nk 0\nv\nk 1\n{eqs}{end}");
+        let p = Plan::parse(&text)?;
+        let (slots, gates) = Builder::cost(&p, text.len(), p.wires.len(), 3, 1)?;
+        assert!(slots <= MAX_WIRES && gates > MAX_GATES);
+        let q = Lowered::build(&p, text.as_bytes())?;
+        for x in [0, 1] {
+            let valid = x == 0 && end.is_empty();
+            let ring = p.compile_ring()?;
+            assert_eq!(ring.lift(&format!("$values {x}")).is_ok(), valid);
+            // Check the lowered equations independently of the source check.
+            let mut cells = vec![0; 3 * (p.bits / 16)];
+            cells[p.bits / 16] = x;
+            cells[2 * (p.bits / 16)] = 1;
+            let encoded = q.encoder.encode(p.bits, &cells)?;
+            assert_eq!(q.plan.compile_ring()?.pack(&encoded).is_ok(), valid);
+        }
+    }
+    // A pinned product still needs two digits, too many for these rows.
+    let text = format!(
+        "NO-NAT-1 256\nv\nv\nk {}\nmul 0 1 2\n{}",
+        ones(121),
+        "eq 0 1\n".repeat(MAX_GATES / 2)
+    );
     assert!(Lowered::build(&Plan::parse(&text)?, text.as_bytes()).is_err());
     Ok(())
 }

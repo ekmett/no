@@ -56,11 +56,13 @@ def fullCost (text : String) (r : Record.Plan) : Option (Nat × Nat) :=
   let initial := (6 + m*r.slots.length + priv + 2*((text.utf8ByteSize + 30)/31) + 2, priv)
   r.gates.foldlM (init := initial) (charge m)
 
--- Always prefer the original layout. Only structural slot overflow
--- with an otherwise legal gate count permits a shorter literal bank.
+private def overflow (sizes : Option (Nat × Nat)) : Bool :=
+  sizes.any fun (s,g) => decide (4096 < s ∨ 16384 < g)
+
+-- Missing prices (non-ring gates) are never grounds for a retry.
 def choose (text : String) (r : Record.Plan) : Record.Plan × Option (Nat × Nat) :=
   let sizes := fullCost text r
-  if sizes.any (fun (s,g) => decide (4096 < s ∧ g ≤ 16384)) then
+  if overflow sizes then
     let q := LimbPrefix.trim r
     (q,fullCost text q)
   else (r,sizes)
@@ -80,10 +82,14 @@ theorem selected_width (text : String) (r : Record.Plan) :
 theorem selected_count (text : String) (r : Record.Plan) :
     (selected text r).slots.count none = r.slots.count none := (selected_keeps text r).count
 
--- Only repeated slot overflow can justify scanning the prefix.
+-- Even one digit needs the fixed pool, retained cells, complements and
+-- the whole binding. Rule out impossible banks before width propagation.
+def room (text : String) (q : Record.Plan) : Bool :=
+  decide (6 + q.slots.length + q.slots.count none + 2*((text.utf8ByteSize+30)/31) + 2 ≤ 4096)
+
 private def resize (text : String) (q : Record.Plan) (sizes : Option (Nat × Nat)) :
     Nat × Option (Nat × Nat) :=
-  if sizes.any (fun (s,g) => decide (4096 < s ∧ g ≤ 16384)) then
+  if overflow sizes && room text q then
     let w := LimbWidthChoice.width q
     if w < q.width then (w,fullCost text {q with width := w}) else (q.width,sizes)
   else (q.width,sizes)
@@ -155,19 +161,19 @@ theorem effective_literals (text : String) {r : Record.Plan}
   · rw [eq]; exact LimbWidthChoice.literals _
 
 theorem prefix_preferred {text : String} {r : Record.Plan} {s g : Nat}
-    (hit : fullCost text (selected text r) = some (s,g)) (small : s ≤ 4096) :
+    (hit : fullCost text (selected text r) = some (s,g)) (small : s ≤ 4096) (few : g ≤ 16384) :
     effective text r = selected text r := by
-  simp only [effective,resolve,prefix_cost,resize,hit,Option.any_some]
-  rw [if_neg (by simp [Nat.not_lt.mpr small])]
+  simp only [effective,resolve,prefix_cost,resize,hit]
+  rw [if_neg (by simp [overflow,Nat.not_lt.mpr small,Nat.not_lt.mpr few])]
   rfl
 
 #print axioms effective_check
 #print axioms prefix_preferred
 
 theorem preferred {text : String} {r : Record.Plan} {s g : Nat}
-    (hit : fullCost text r = some (s,g)) (small : s ≤ 4096) :
+    (hit : fullCost text r = some (s,g)) (small : s ≤ 4096) (few : g ≤ 16384) :
     selected text r = r := by
-  simp [selected,choose,hit,Nat.not_lt.mpr small]
+  simp [selected,choose,overflow,hit,Nat.not_lt.mpr small,Nat.not_lt.mpr few]
 
 #print axioms selected_keeps
 #print axioms preferred

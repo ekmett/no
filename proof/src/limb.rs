@@ -86,12 +86,12 @@ impl Builder {
         let mut bits = p.bits;
         let mut m = bits.div_ceil(DIGIT);
         let inputs = p.wires.iter().filter(|x| x.is_none()).count();
-        // Prefer the full bank. Only slot overflow can omit arithmetic
+        // Prefer the full bank. Only structural overflow can omit
         // copies of trailing literals. The checked ring and exact source
         // suffix remain whole. Gate::reads includes destinations.
         let mut end = p.wires.len();
         let (mut slots, mut gates) = Self::cost(p, bytes, end, m, inputs)?;
-        if slots > MAX_WIRES && gates <= MAX_GATES {
+        if slots > MAX_WIRES || gates > MAX_GATES {
             end = p
                 .wires
                 .iter()
@@ -102,9 +102,10 @@ impl Builder {
             }
             slots -= m * (p.wires.len() - end);
 
-            // Only a second slot overflow can change digit geometry.
-            // Include every retained literal as well as free wires.
-            if slots > MAX_WIRES {
+            // Even one digit needs the pool, retained cells, complements
+            // and full public binding. Skip width inference if those cannot fit.
+            let minimum = POOL + end + inputs + 2 * bytes.div_ceil(31) + 2;
+            if (slots > MAX_WIRES || gates > MAX_GATES) && minimum <= MAX_WIRES {
                 let widths = p.honest_widths()?;
                 let peak = widths[..end].iter().copied().max().unwrap_or(0) as usize;
                 bits = peak.max(1).next_multiple_of(16).min(p.bits);
