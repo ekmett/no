@@ -1170,6 +1170,8 @@ roots = [
   "GoldSpineWriter",
   "GoldSpineSound",
   "GoldSpineProducer",
+  "LinkedBatch",
+  "GoldSpineBatch",
   "SimulationBackground",
   "SimulationCoverage",
   "SimulationDemand",

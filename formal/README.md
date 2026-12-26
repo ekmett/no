@@ -8732,45 +8732,62 @@ simulated outcomes. Refusals remain visible and consume a position.
 `GoldWriterBatch.verified` proves every actual receipt verifies on
 the suite that answered all the observer’s reads.
 
-[PublicBatch.adaptive](PublicBatch.lean) covers repeated publication
-and padded issuance for one fixed case. `Case.fromFiles` takes the
-original plan, relation and canonical case bytes and checks that
-specialization produces a plan the padded writer admits. Fix these
-files, the attempt cap `r`, the observer programs and the prior nonce
-history before drawing a suite or running the prelude. At least one
-original record must publish that exact case. The same simulator and
-suite allocation then cover every allowed private assignment policy.
+[LinkedBatch.adaptive](LinkedBatch.lean) lifts the same result to a
+byte writer and its public reader. Each interface proves two equalities.
+Every eligible private file computes a checked physical assignment
+whose canonical encoding gives the same writer output on every suite
+and tape. On every proof the public verifier returns the physical
+reader’s decision. Both applications fix the statement, padded plan,
+attempt cap `r`, observer programs and prior nonce history before
+drawing a suite or running the prelude. Each needs one eligible input.
+One simulator and suite allocation then cover all allowed private
+policies for those public parameters.
 
-At a request, the policy sees the prelude log and result, followed by
-the earlier reads, proof bytes or refusals, and reader traffic in order.
-It supplies a full original record and has no additional oracle access.
-`Allowed` requires the policy to publish the same case at every actual
-request, including requests whose proof tape will fail. It imposes no
-condition on histories that are never reached. `linked` proves that
-the actual byte projection is checked and restores that original
-assignment. The proof uses a checked fallback only to extend the
-policy to other histories. `adapt` proves that this substitution leaves
-the entire real transcript unchanged.
+* [PublicBatch.adaptive](PublicBatch.lean) covers repeated publication
+  and padded issuance for one canonical case. `Case.fromFiles` checks
+  that specialization of the original plan and relation at those case
+  bytes produces a plan the padded writer admits. Every selected full
+  original record must publish that exact case. `PublicBatch.linked`
+  proves that byte specialization yields checked values and restores
+  the original assignment. The public output includes the case and
+  residual plan bytes.
+* [GoldSpineBatch.adaptive](GoldSpineBatch.lean) covers
+  `--prove-gold-spine padded` and `--verify-gold-spine padded`.
+  `Case.fromFile` checks the exact source bytes, the source compiler
+  at the given path and padded admission. The public output includes
+  the path, original source bytes including literate prose, and plan
+  bytes. Each selected raw graph must pass `GoldSpineWriter.project`
+  on this source. [The graph projection](GoldSpineProducer.lean)
+  supplies the checked reading and assignment for that target.
+  The reader receives no graph. Ordinary LF replay alone can accept
+  graphs outside the compiler’s supported projection.
 
-The visible output includes the case and residual plan bytes, prelude,
-chronological events, ordered reader decisions and optional caller
-result. The caller can branch on the file and the reader’s decision.
-`audit_eq` connects each executed reader to the public-case verifier.
-A refusal consumes one attempt, reports false and makes no verifier
-reads. A request exceeding the cap stops with no caller result and
-preserves earlier verdicts. It selects no record and makes no reader
-calls. `honest` and `simulated` recover a single coherent suite for each
-run. The real writer always verifies when it emits.
+At a request the policy sees the prelude log and result, followed by
+earlier reads, proof bytes or refusals, and reader traffic in order.
+It has no additional oracle access. `LinkedBatch.Allowed` imposes
+eligibility only at actual requests, including requests whose writer
+tape will fail. The proof uses a checked fallback to extend the
+policy to unused histories. `LinkedBatch.adapt` proves that this
+extension leaves every real transcript unchanged.
 
-Use the `GoldWriterBatch` event bound above, counting all reader and
-audit traffic in `N`. With an explicit bound of `M` caller requests
-after the prelude, `PublicBatch.audited` permits
+Both outputs include the prelude, chronological events, ordered reader
+decisions and optional caller result. A caller may branch on the file
+and decision. `audit_eq` connects each executed check to the public
+verifier. A refusal consumes one attempt, reports false and makes no
+verifier reads. A request exceeding the cap stops without a caller
+result and preserves earlier verdicts. It selects no private input
+and makes no reader calls. `honest` and `simulated` recover one
+coherent suite for each run. Every actual emission verifies.
+
+Use the `GoldWriterBatch` event bound above, counting reader and audit
+traffic in `N`. With at most `M` other calls after the prelude,
+`PublicBatch.audited` and `GoldSpineBatch.audited` permit
 `N = M + r·23,212,055`. The same bound covers any simulated rejection
-of an emitted file. Twice the bound compares any pair of allowed
-policies. These statements include unsuccessful attempts. They
-assume independent uniform writer tapes and ideal XOFs. The batch
-simulator is a probability model. The result excludes the private
-inputs, timing, operating-system failures and concrete hash security.
+of an emitted file. Twice the bound compares two allowed policies.
+These statements include unsuccessful attempts. They assume independent
+uniform writer tapes and ideal XOFs. The batch simulator is a probability
+model. The result excludes private inputs, changing statements, timing,
+operating-system failures and concrete hash security.
 
 [GoldEnvelope.emits_iff](GoldEmission.lean) characterizes emission
 after the selector and outside-point checks. With the public row

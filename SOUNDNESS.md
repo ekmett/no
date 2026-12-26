@@ -1433,22 +1433,30 @@ The extra `3r/2^256` covers scan exhaustion. The same caller may read,
 request an attempt or stop. A refusal consumes an attempt and remains
 visible. Every emitted proof verifies on the suite answering the reads.
 
-[PublicBatch.adaptive](formal/PublicBatch.lean) applies this bound to
-`--publish`, specialization and padded issuance for **one fixed
-canonical case**. The relation, original plan and published bytes
-must be fixed before the prelude and all draws. At each reached
-request a private policy may select a different full record using
-the public history, provided it actually publishes those same bytes.
-The caller can inspect the proof and branch on its verified result.
-A refusal reports false and consumes an attempt. Going over cap stops
-before choosing another record or running another check.
+[LinkedBatch.adaptive](formal/LinkedBatch.lean) applies this bound
+to two padded byte interfaces. Fix all public inputs before the prelude
+and all draws. Each requires one eligible private file. At every
+reached request, including those that refuse, the policy may select a
+different eligible file from the public history.
 
-The same simulator covers all such policies. Count the reader and
-audit calls in `Qpost`. With at most `M` other calls after the prelude,
-`PublicBatch.audited` allows `Qpost = M + r·23,212,055`. Twice the
-displayed bound compares two policies, including the case and
-residual plan, ordered logs, optional files and verdicts. This does
-not cover changing the disclosure or hiding the public values.
+* [Arithmetic publication](formal/PublicBatch.lean) fixes the relation,
+  original plan and canonical case bytes. The full record must actually
+  publish that same case. The case and residual plan remain public.
+* [LF issuance](formal/GoldSpineBatch.lean) fixes the source path and
+  original bytes including prose, and hence the padded plan. The graph
+  must pass the projection used by `--prove-gold-spine padded` for
+  that source. Each emitted file is checked by the source-only
+  `--verify-gold-spine padded` reader. Path, source and plan remain public.
+
+One simulator for each fixed statement and caller covers all such
+policies. The caller can inspect the proof and branch on its verified
+result. A refusal reports false and consumes an attempt. Going over cap
+stops before choosing another input or running another check. Count all
+reader and audit calls in `Qpost`. With at most `M` other calls after the
+prelude, both `audited` results allow `Qpost = M + r·23,212,055`.
+Twice the displayed bound compares two policies including ordered logs,
+optional files and verdicts. Changing the statement or concealing its
+public data is outside the claim.
 
 These theorems give no simulator efficiency bound and exclude internal
 prover observations. Concrete hashes, randomness sources and equivalence
