@@ -3,20 +3,18 @@
 mod sampled;
 
 use super::{
-    super::{bits, build, check},
-    bias,
+    challenges,
+    cyclic::{bias, residual, Bias, Params, Row, Trace, HELP},
     domain::Domain,
-    residual, Bias, Params, Row, Trace, HELP,
+    fri,
+    merkle::{read_rows, Tree},
+    request::{bits, build, check},
+    root, E, G, SHIFT,
 };
 use crate::{
     field::{
         fri::{paired, DRAWS},
-        gold::{
-            challenge, fri,
-            merkle::{read_rows, Tree},
-            root, E, G, SHIFT,
-        },
-        padding::masked::packet,
+        padding::packet,
     },
     Plan,
 };
@@ -24,12 +22,15 @@ use blake3::{Hash, Hasher};
 use std::{collections::BTreeSet, io::Read};
 use winterfell::math::{ExtensionOf, FieldElement};
 
-pub(in crate::field) struct Proof {
-    pub(in crate::field) early: Hash,
-    pub(in crate::field) late: packet::Packet,
-    pub(in crate::field) helper: Hash,
-    pub(in crate::field) mask: Option<Hash>,
-    pub(in crate::field) opening: Vec<u8>,
+#[cfg(all(test, feature = "experimental-gold"))]
+mod parity;
+
+pub(super) struct Proof {
+    pub(super) early: Hash,
+    pub(super) late: packet::Packet,
+    pub(super) helper: Hash,
+    pub(super) mask: Option<Hash>,
+    pub(super) opening: Vec<u8>,
 }
 
 struct Shape {
@@ -104,7 +105,13 @@ struct Mix {
 }
 
 impl Mix {
-    fn new(n: usize, late: [u8; 32], helper: Hash, mask: Option<Hash>, bias: Bias) -> Self {
+    fn new(
+        n: usize,
+        late: [u8; 32],
+        helper: Hash,
+        mask: Option<Hash>,
+        bias: Bias,
+    ) -> Result<Self, String> {
         let mut h = Hasher::new();
         h.update(b"No/gold/agreement/v1");
         h.update(&late);
@@ -113,8 +120,7 @@ impl Mix {
         if let Some(m) = mask {
             h.update(m.as_bytes());
         }
-        let mut stream = h.clone().update(b"weights").finalize_xof();
-        let weights: [E; 177] = std::array::from_fn(|_| challenge(&mut stream));
+        let weights = challenges::<177>(h.clone().update(b"weights").finalize_xof(), 1024)?;
         let factors = std::array::from_fn(|phase| {
             let xn = (SHIFT * root(4 * n).exp(phase as u64)).exp(n as u64);
             let inv = (xn - G::ONE).inv();
@@ -131,7 +137,7 @@ impl Mix {
                 }
             })
         });
-        Self {
+        Ok(Self {
             context: h.update(b"fri").finalize(),
             factors,
             digits: std::array::from_fn(|k| {
@@ -139,7 +145,7 @@ impl Mix {
                 (weights[i], weights[i + 1])
             }),
             bias,
-        }
+        })
     }
 
     fn at(&self, i: usize, u: Row, v: Row, p: &Params, mask: E) -> E {
@@ -171,7 +177,7 @@ fn fresh(rng: &mut impl Read) -> Result<G, String> {
     }
 }
 
-pub(in crate::field) fn prove(
+pub(super) fn prove(
     source: &Plan,
     h: usize,
     r: usize,
@@ -221,7 +227,7 @@ pub(in crate::field) fn prove(
     }
     #[cfg(test)]
     if n == 256 {
-        super::off_grid(&trace, &p);
+        super::cyclic::off_grid(&trace, &p);
     }
     let last = Tree::<G, 27>::new(std::array::from_fn(|j| {
         domain.extend(
@@ -250,7 +256,7 @@ pub(in crate::field) fn prove(
         None
     };
     let mask = blind.as_ref().map(|tree| tree.root());
-    let mix = Mix::new(n, late.context(pin), helper, mask, bias(&p));
+    let mix = Mix::new(n, late.context(pin), helper, mask, bias(&p))?;
     let mut mixed = vec![E::ZERO; 4 * n];
     let row = |i| join(first.row(i), last.row(i));
     // Visit each coset in rotation order. Reuse the previously read
@@ -286,7 +292,7 @@ pub(in crate::field) fn prove(
     })
 }
 
-pub(in crate::field) fn verify(
+pub(super) fn verify(
     source: &Plan,
     h: usize,
     r: usize,
@@ -306,7 +312,7 @@ pub(in crate::field) fn verify(
         proof.helper,
         proof.mask,
         bias(&p),
-    );
+    )?;
     let mut input = &proof.opening[..];
     let fri = fri::verify(mix.context, n, &mut input)?;
     let signs = paired(&fri.draws, 4 * n);

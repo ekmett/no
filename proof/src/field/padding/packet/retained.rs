@@ -1,7 +1,7 @@
 //! GoldSample uses one early pin and the same three replies as MaskedMix.
 //! Only the prover receives the retained payload followed by X/Y/Z coins.
-use super::super::retained::gold::{request, Public as Request};
 use super::{Field, Hasher, Packet, Shape, ZERO};
+use crate::field::gold::request::{request, Public as Request};
 use crate::{Plan, Retained};
 
 fn profile(
@@ -27,7 +27,7 @@ fn profile(
             integer: pin,
             active: layout.ring_rows().count(),
             reserved: h,
-            profile: Some(digest),
+            profile: super::Profile::Agreement(digest),
         },
         bytes,
     ))
@@ -87,9 +87,9 @@ pub(in crate::field) fn verify(
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::TRIANGLE;
     use super::super::{prove, verify, Packet};
     use super::{profile, Field, Plan, ZERO};
+    use crate::field::padding::masked::TRIANGLE;
     use std::io::Read;
 
     fn triangle(h: usize) -> Result<(Plan, Vec<u8>), String> {

@@ -1,9 +1,12 @@
 //! Evaluate the public contribution at authenticated rows.
 use super::{
-    super::{byte, fft, twiddles, Public, B, C},
+    super::{
+        cyclic::{byte, twiddles},
+        request::{Public, B, C},
+    },
     root, ExtensionOf, FieldElement, Mix, Params, Row, E, G, HELP, SHIFT,
 };
-use winterfell::math::batch_inversion;
+use winterfell::math::{batch_inversion, fft};
 
 // L_j(offset * omega^k) = L_0(offset * omega^(k-j)) on each coset.
 // Prefix sums of L_0 therefore give every contiguous selector, including
@@ -151,7 +154,7 @@ mod tests {
                 })
                 .collect(),
         };
-        let mix = Mix::new(n, [42; 32], blake3::hash(b"helper"), None, bias(&p));
+        let mix = Mix::new(n, [42; 32], blake3::hash(b"helper"), None, bias(&p)).unwrap();
         // Arbitrary off-domain rows, without any witness relations.
         let u = std::array::from_fn(|i| G::new(31 * i as u64 + 1));
         let v = std::array::from_fn(|i| G::new(37 * i as u64 + 2));

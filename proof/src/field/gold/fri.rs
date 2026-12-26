@@ -3,7 +3,7 @@
 //! context, checks both signs of each mixed pair against authenticated rows,
 //! and checks for trailing bytes after reading the table openings.
 use super::{
-    challenge,
+    challenges,
     merkle::{read, read_rows, Gold, Tree},
     root, E, G, SHIFT,
 };
@@ -42,11 +42,11 @@ fn absorb(h: &mut Hasher, value: E) {
     }
 }
 
-fn commit(h: &mut Hasher, digest: Hash) -> E {
+fn commit(h: &mut Hasher, digest: Hash) -> Result<E, String> {
     h.update(digest.as_bytes());
-    let beta = challenge(&mut h.finalize_xof());
+    let [beta] = challenges(h.finalize_xof(), 256)?;
     absorb(h, beta);
-    beta
+    Ok(beta)
 }
 
 // For f(x) = a, f(-x) = b, return even(x²) + beta * odd(x²).
@@ -70,7 +70,7 @@ pub(in crate::field) fn prove(
     let mut step = root(size).inv();
     while mixed.len() > 2 {
         let tree = Tree::new([mixed])?;
-        let beta = commit(&mut h, tree.root());
+        let beta = commit(&mut h, tree.root())?;
         let values = tree.evals();
         let (left, right) = values.split_at(values.len() / 2);
         let mut inv_x = inv_shift;
@@ -114,7 +114,7 @@ pub(in crate::field) fn verify(
     let mut len = size;
     while len > 2 {
         let digest = Hash::from_bytes(take(input)?);
-        rounds.push((len, digest, commit(&mut h, digest)));
+        rounds.push((len, digest, commit(&mut h, digest)?));
         len /= 2;
     }
     let terminal = read(input)?;
@@ -157,12 +157,7 @@ fn degree_boundary_and_ordered_draws() {
     let context = blake3::hash(b"committed early and late tables");
     let (mut transcript, size) = start(context, n).unwrap();
     let point = |i: usize| SHIFT * G::new(7).exp((G::MODULUS - 1) / size as u64 * i as u64);
-    let mut stream = Hasher::new().finalize_xof();
-    let (a, b, c) = (
-        challenge(&mut stream),
-        challenge(&mut stream),
-        challenge(&mut stream),
-    );
+    let [a, b, c] = challenges(Hasher::new().finalize_xof(), 256).unwrap();
     let polynomial = |degree: usize| {
         (0..size)
             .map(|i| {
@@ -193,7 +188,7 @@ fn degree_boundary_and_ordered_draws() {
     let mut constant = a;
     let mut top = c;
     for round in 0..(2 * n).ilog2() {
-        let beta = commit(&mut transcript, Hash::from_bytes(take(&mut input).unwrap()));
+        let beta = commit(&mut transcript, Hash::from_bytes(take(&mut input).unwrap())).unwrap();
         if round == 0 {
             constant += beta * b;
         }
@@ -253,7 +248,7 @@ fn authenticated_but_inconsistent_layers() {
             let value = if len > bad_len { E::ZERO } else { E::ONE };
             let tree = Tree::new([vec![value; len]]).unwrap();
             proof.extend(tree.root().as_bytes());
-            commit(&mut h, tree.root());
+            commit(&mut h, tree.root()).unwrap();
             layers.push(tree);
             len /= 2;
         }

@@ -103,10 +103,18 @@ jobs:
         if: env.FULL == 'true'
         run: |
           proof/lean/build.sh
-          (cd proof/lean && lake --wfail build file-replay-cases combined-packet-cases)
+          (cd proof/lean && lake --wfail build file-replay-cases combined-packet-cases gold-merkle-cases)
           python3 tests/lean_projection.py proof/target/release/no-replay \
             proof/lean/.lake/build/bin/no-lean-projection \
             proof/lean/.lake/build/bin/file-replay-cases
+      - name: Check Goldilocks FRI and table openings against Lean
+        if: env.FULL == 'true'
+        run: |
+          law=field::gold::agreement::parity::authenticated_batches
+          check=(cargo test --locked --release --manifest-path proof/Cargo.toml
+                 --features experimental-gold --lib "$law" -- --exact --ignored)
+          "${check[@]}" --list | grep -Fx "$law: test"
+          "${check[@]}"
       - name: Compare Lean usage decisions to checking and proof replay
         if: env.FULL == 'true'
         run: |

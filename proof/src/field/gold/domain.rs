@@ -1,9 +1,11 @@
 //! Trace interpolation and fourfold extension in EarlyGeometry order.
-use super::{fft, root, twiddles, G, SHIFT};
+use super::{cyclic::twiddles, root, E, G, SHIFT};
 #[cfg(test)]
-use super::{params, Params, Public};
-use crate::field::gold::E;
-use winterfell::math::{ExtensionOf, FieldElement};
+use super::{
+    cyclic::{params, Params},
+    request::Public,
+};
+use winterfell::math::{fft, ExtensionOf, FieldElement};
 
 pub(super) struct Domain {
     n: usize,

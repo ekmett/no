@@ -5,10 +5,8 @@
 //! divisor cap. Soundness remains conditional on transcript binding,
 //! challenge sampling and the agreement and FRI hypotheses. Proofs can
 //! disclose witness data in either mode. No zero-knowledge claim.
-use super::{
-    packet::Packet,
-    retained::gold::{self, Proof},
-};
+use super::agreement::{self, Proof};
+use crate::field::padding::packet::Packet;
 use crate::{Plan, RingPlan};
 use blake3::Hash;
 use std::{fs::File, io::Read};
@@ -156,7 +154,7 @@ pub fn prove(source: &Plan, mode: Mode, values: &str) -> Result<Vec<u8>, String>
             rng.read_exact(&mut body[start..])
         })
         .map_err(|e| e.to_string())?;
-    let proof = gold::prove(source, h, r, nonce, &body)?;
+    let proof = agreement::prove(source, h, r, nonce, &body)?;
     encode(source, mode, nonce, proof)
 }
 
@@ -166,12 +164,12 @@ pub fn verify(source: &Plan, mode: Mode, bytes: &[u8]) -> Result<(), String> {
     mode.supported(source)?;
     let (nonce, proof) = decode(source, mode, bytes)?;
     let (h, r) = mode.parameters();
-    gold::verify(source, h, r, nonce, &proof)
+    agreement::verify(source, h, r, nonce, &proof)
 }
 
 #[test]
 fn framing_and_cross_binding() -> Result<(), String> {
-    use super::TRIANGLE;
+    use crate::field::padding::masked::TRIANGLE;
     let source = Plan::parse(TRIANGLE)?;
     let mode = Mode::Plain;
     let values = "$values 7 24 625 49 576 625";

@@ -1,7 +1,7 @@
 //! Internal late proof. Verifying it authenticates the sampled equations
 //! and returns a *request* that still needs an early agreement proof.
 //! No wire format, privacy guarantee or frequency claim.
-use super::{horner, Element, Field, ZERO};
+use super::{horner, Element, Field, RATE, ZERO};
 use crate::field::{fri::Statement, padding::Blend, Public, Table, Trace};
 use blake3::{Hash, Hasher};
 use std::collections::BTreeMap;
@@ -37,12 +37,18 @@ impl Packet {
     }
 }
 
+pub(super) enum Profile {
+    #[cfg(test)]
+    Audit,
+    #[cfg(feature = "comparison")]
+    Agreement(Hash),
+}
+
 pub(super) struct Shape {
     pub(super) integer: [u8; 32],
     pub(super) active: usize,
     pub(super) reserved: usize,
-    // None preserves the original disclosed audit transcript.
-    pub(super) profile: Option<Hash>,
+    pub(super) profile: Profile,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -86,16 +92,21 @@ fn batch<const W: usize>(
 
 impl Shape {
     fn size(&self) -> usize {
-        super::super::RATE * (self.active + self.reserved).next_power_of_two().max(2)
+        RATE * (self.active + self.reserved).next_power_of_two().max(2)
     }
 
     fn binding(&self, trace: Hash, mask: Hash) -> Hash {
         let mut h = Hasher::new();
-        if let Some(profile) = self.profile {
-            h.update(b"No/gold/masked-pair/v1");
-            h.update(profile.as_bytes());
-        } else {
-            h.update(b"No/audit/masked-pair/v1");
+        match &self.profile {
+            #[cfg(feature = "comparison")]
+            Profile::Agreement(profile) => {
+                h.update(b"No/gold/masked-pair/v1");
+                h.update(profile.as_bytes());
+            }
+            #[cfg(test)]
+            Profile::Audit => {
+                h.update(b"No/audit/masked-pair/v1");
+            }
         }
         let layout = Trace::Residual(self.active);
         h.update(layout.commitment(self.integer, trace).as_bytes());
@@ -172,7 +183,8 @@ impl Shape {
         for (i, v) in values.iter_mut().enumerate() {
             *v = f.add(masks.row(i)[0], f.add(*v, f.mul(adjustment, quotient[i])));
         }
-        if self.profile.is_none() {
+        #[cfg(test)]
+        if matches!(self.profile, Profile::Audit) {
             let mut coefficients = values.clone();
             f.fft(&mut coefficients, true);
             assert!(coefficients[2 * n..].iter().all(|&x| x == ZERO));
@@ -269,7 +281,7 @@ fn unrelated_low_degree_layer() -> Result<(), String> {
         integer,
         active: 2,
         reserved: 0,
-        profile: None,
+        profile: Profile::Audit,
     };
     let f = &Field::select(&integer)?;
     let size = shape.size();

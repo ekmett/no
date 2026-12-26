@@ -5,8 +5,6 @@ use super::{frame, paired, Answers, Element, Field, Plan, TRIANGLE, ZERO};
 use crate::{Retained, RetainedWidths};
 use std::io::Read;
 
-#[cfg(feature = "comparison")]
-pub(in crate::field) mod gold;
 mod prefix;
 
 // Fixed tag, two 32-byte digests, 32-byte test nonce, then little-endian

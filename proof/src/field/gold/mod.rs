@@ -1,8 +1,14 @@
 //! Early Goldilocks domain and its cubic challenge field.
 use winterfell::math::{fields::CubeExtension, FieldElement};
 
-pub(super) mod fri;
-pub(super) mod merkle;
+mod agreement;
+mod cyclic;
+mod domain;
+mod fri;
+mod merkle;
+#[cfg(feature = "experimental-gold")]
+pub mod protocol;
+pub(super) mod request;
 
 pub(super) use winterfell::math::fields::f64::BaseElement as G;
 pub(super) type E = CubeExtension<G>;
@@ -16,19 +22,47 @@ pub(super) fn root(size: usize) -> G {
     W.exp(1 << (32 - size.ilog2()))
 }
 
-pub(super) fn sample(stream: &mut blake3::OutputReader) -> G {
-    loop {
+// GoldSampler.challenges. Each XOF has a finite budget of 64-bit words.
+// Keep accepted coordinates across retries, including at triple boundaries.
+pub(super) fn challenges<const N: usize>(
+    mut stream: blake3::OutputReader,
+    budget: usize,
+) -> Result<[E; N], String> {
+    triples((0..budget).map(|_| {
         let mut word = [0; 8];
         stream.fill(&mut word);
-        if let Ok(value) = G::try_from(word) {
-            break value;
-        }
-    }
+        u64::from_le_bytes(word)
+    }))
 }
 
-// Sample each coordinate separately, in the basis 1, u, u² (u³ = u + 1).
-pub(super) fn challenge(stream: &mut blake3::OutputReader) -> E {
-    E::new(sample(stream), sample(stream), sample(stream))
+fn triples<const N: usize>(words: impl IntoIterator<Item = u64>) -> Result<[E; N], String> {
+    let mut canonical = words.into_iter().filter_map(|x| G::try_from(x).ok());
+    let mut draw = || {
+        canonical
+            .next()
+            .ok_or("exhausted Goldilocks challenge stream")
+    };
+    let mut out = [E::ZERO; N];
+    for x in &mut out {
+        *x = E::new(draw()?, draw()?, draw()?);
+    }
+    Ok(out)
+}
+
+#[test]
+fn contiguous_rejection_and_exhaustion() {
+    use winterfell::math::StarkField;
+    let p = G::MODULUS;
+    let words = [p, 0, p - 1, u64::MAX, 2, p, 3, 4, p, 5];
+    assert!(triples::<2>(words.into_iter().take(9)).is_err());
+    assert_eq!(
+        triples(words).unwrap(),
+        [
+            E::new(G::ZERO, -G::ONE, G::new(2)),
+            E::new(G::new(3), G::new(4), G::new(5)),
+        ]
+    );
+    assert!(challenges::<1>(blake3::Hasher::new().finalize_xof(), 2).is_err());
 }
 
 #[test]

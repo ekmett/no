@@ -1020,7 +1020,7 @@ field selection. The original audit retains its dense lanes as a
 separate arithmetic control. The terminal oracle reads the disclosed
 view and provides no authentication or privacy guarantee.
 
-The [Goldilocks agreement proof](proof/src/field/padding/masked/retained/gold/cyclic/agreement.rs)
+The [Goldilocks agreement proof](proof/src/field/gold/agreement.rs)
 used by [`no-gold`](#experimental-assignment-proofs-with-no-gold)
 commits to eight bit columns for the retained payload and three reserve
 columns before prime selection. It uses no odd lanes. The late proof
@@ -1519,7 +1519,7 @@ path. To try `padded`, rerun both commands with that mode and a new proof
 path. Padding adds random spare rows and polynomial masks. Neither mode
 provides a zero-knowledge guarantee.
 
-The [implementation](proof/src/field/padding/masked/protocol.rs) lowers
+The [implementation](proof/src/field/gold/protocol.rs) lowers
 comparisons and requires a zero retained divisor cap and at most `2^18`
 early rows. Acceptance depends on [oracle binding and sampling
 assumptions](SOUNDNESS.md#linked-goldilocks-trial).

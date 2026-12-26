@@ -69,11 +69,10 @@ pub(in crate::field) fn read_rows<T: FieldElement<BaseField = G>, const W: usize
 
 #[test]
 fn canonical_openings_and_paths() {
-    use super::{challenge, E};
+    use super::{challenges, E};
     use winterfell::math::StarkField;
 
-    let mut stream = blake3::Hasher::new().finalize_xof();
-    let values: Vec<_> = (0..16).map(|_| challenge(&mut stream)).collect();
+    let values = challenges::<16>(blake3::Hasher::new().finalize_xof(), 256).unwrap();
     let columns =
         std::array::from_fn::<_, 3, _>(|j| values.iter().map(|v| v.base_element(j)).collect());
     let tree = Tree::new(columns).unwrap();
@@ -88,7 +87,7 @@ fn canonical_openings_and_paths() {
         &proof[..8],
         &values[0].base_element(0).as_int().to_le_bytes()
     );
-    assert!(verify(Tree::new([values]).unwrap().root(), &proof).is_err());
+    assert!(verify(Tree::new([values.to_vec()]).unwrap().root(), &proof).is_err());
     assert!(read_rows::<E, 1>(16, root, indices.clone(), &mut proof.as_slice()).is_err());
     assert!(verify(root, &proof[..proof.len() - 1]).is_err());
     for i in [0, proof.len() - 1] {

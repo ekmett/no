@@ -450,6 +450,7 @@ roots = [
   "MerkleCalls",
   "GoldMerkle",
   "GoldFri",
+  "GoldTables",
   "WireBlocks",
   "LiveTape",
   "Streaming",

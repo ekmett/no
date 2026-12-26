@@ -1,19 +1,20 @@
-//! EarlyMasked over the same retained requests. Eight early, three
-//! helper and 24 accumulator columns. The off-domain check below is
-//! exhaustive on a small domain, with no FRI or sampling.
-use super::{Columns, FieldElement, Late, Public, B, C, G};
-use crate::field::gold::{root, SHIFT};
-use winterfell::math::fft;
-pub(super) mod agreement;
-mod domain;
+//! EarlyMasked packs eight prior columns, three helper columns and
+//! 24 accumulator columns. Only tests evaluate the entire coset directly.
+use super::{
+    request::{Columns, Late, Public, B, C},
+    G,
+};
+#[cfg(test)]
+use super::{root, SHIFT};
+use winterfell::math::{fft, FieldElement};
 
-const HELP: usize = 28 + 7 * 29;
-type Row = [G; 35];
-type Params = [G; 37];
-type Bias = [G; 24];
+pub(super) const HELP: usize = 28 + 7 * 29;
+pub(super) type Row = [G; 35];
+pub(super) type Params = [G; 37];
+pub(super) type Bias = [G; 24];
 type Rules = [G; 59];
 
-fn bias(p: &Public) -> Bias {
+pub(super) fn bias(p: &Public) -> Bias {
     std::array::from_fn(|k| {
         let j = k % 8;
         let end = |i| if i == 0 || i == 8 { G::new(C) } else { G::ZERO };
@@ -23,7 +24,7 @@ fn bias(p: &Public) -> Bias {
 
 // active bytes, active helpers, first, live, next live, eight public
 // carry corrections and 24 canonical late coefficient digits.
-fn params(p: &Public, n: usize, i: usize) -> Params {
+pub(super) fn params(p: &Public, n: usize, i: usize) -> Params {
     let bytes = p.coeff.len();
     let live = bytes.max(HELP);
     let mut row = [G::ZERO; 37];
@@ -51,13 +52,13 @@ fn params(p: &Public, n: usize, i: usize) -> Params {
     row
 }
 
-fn byte(u: &Row) -> G {
+pub(super) fn byte(u: &Row) -> G {
     u[..8].iter().rev().fold(G::ZERO, |a, &x| a + a + x)
 }
 
 // The same equations work on roots and the extended coset. Off-grid
 // the interpolated selectors are field elements, never branching flags.
-fn residual(u: &Row, v: &Row, s: &Params, b: &Bias) -> Rules {
+pub(super) fn residual(u: &Row, v: &Row, s: &Params, b: &Bias) -> Rules {
     let mut out = [G::ZERO; 59];
     for k in 0..11 {
         out[k] = s[usize::from(k >= 8)] * u[k] * (u[k] - G::ONE);
@@ -71,14 +72,19 @@ fn residual(u: &Row, v: &Row, s: &Params, b: &Bias) -> Rules {
     out
 }
 
-struct Trace<'a> {
+pub(super) struct Trace<'a> {
     early: &'a [[G; 8]],
-    helper: Vec<[G; 3]>,
-    sums: Vec<Columns<G>>,
+    pub(super) helper: Vec<[G; 3]>,
+    pub(super) sums: Vec<Columns<G>>,
 }
 
 impl<'a> Trace<'a> {
-    fn pack(early: &'a [[G; 8]], p: &Public, late: Late, mut pad: impl FnMut() -> G) -> Self {
+    pub(super) fn pack(
+        early: &'a [[G; 8]],
+        p: &Public,
+        late: Late,
+        mut pad: impl FnMut() -> G,
+    ) -> Self {
         let n = early.len();
         let bytes = p.coeff.len();
         let live = bytes.max(HELP);
@@ -130,7 +136,7 @@ impl<'a> Trace<'a> {
         row
     }
 
-    fn valid(&self, p: &Public) -> bool {
+    pub(super) fn valid(&self, p: &Public) -> bool {
         let n = self.early.len();
         let b = bias(p);
         let mut u = self.row(0);
@@ -146,7 +152,7 @@ impl<'a> Trace<'a> {
 }
 
 // Supply EarlyGeometry's root explicitly, in Winterfell bit-reversed order.
-fn twiddles(root: G, n: usize) -> Vec<G> {
+pub(super) fn twiddles(root: G, n: usize) -> Vec<G> {
     let mut w = vec![G::ONE; n / 2];
     let mut x = G::ONE;
     for i in 0..n / 2 {
@@ -185,7 +191,7 @@ fn extend<const W: usize>(
 }
 
 #[cfg(test)]
-fn off_grid(t: &Trace, p: &Public) {
+pub(super) fn off_grid(t: &Trace, p: &Public) {
     let n = t.early.len();
     let size = 4 * n;
     let omega = root(size);

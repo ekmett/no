@@ -1,11 +1,21 @@
-//! Algebraic control for hiding rows on the runtime field.
-//! Public diagnostic only. Full input records and their digests are exposed.
+//! Runtime-field trace extension, composition and padding. The disclosed
+//! diagnostic uses full records. The experimental packet verifies samples.
 use super::{canonical, mont, Element, Field, Public, Table, Trace, ZERO};
 use crate::plan::{Gate, Row};
 use std::io::Read;
 
+#[cfg(test)]
+pub(super) mod masked;
 #[cfg(any(test, feature = "experimental-gold"))]
-pub(crate) mod masked;
+pub(super) mod packet;
+
+#[cfg(any(test, feature = "experimental-gold"))]
+fn horner(f: &Field, coefficients: &[Element], x: Element) -> Element {
+    coefficients
+        .iter()
+        .rev()
+        .fold(ZERO, |v, &a| f.add(f.mul(v, x), a))
+}
 
 pub(super) const RATE: usize = 4;
 

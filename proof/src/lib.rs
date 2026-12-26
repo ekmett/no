@@ -15,7 +15,7 @@ mod ring;
 mod tape;
 
 #[cfg(feature = "experimental-gold")]
-pub use field::padding::masked::protocol as gold;
+pub use field::gold::protocol as gold;
 pub use opening::{
     verify_fri, Opening, PreparedProjection, Producer, Proof, Record, VerificationOrder,
     MAX_PROOF_BYTES,

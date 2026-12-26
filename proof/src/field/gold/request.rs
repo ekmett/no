@@ -1,7 +1,7 @@
-//! Internal sampled agreement test over the same requests as the late proof.
-//! The full-row arithmetic check below stays local to the prover.
+//! Derive all public byte weights and replies from one late opening.
+//! Only the prover constructs and checks the full arithmetic rows.
 #[cfg(test)]
-use super::TRIANGLE;
+use crate::field::padding::masked::TRIANGLE;
 #[cfg(test)]
 use crate::Plan;
 use crate::{
@@ -9,19 +9,20 @@ use crate::{
     Retained,
 };
 
+use super::G;
 #[cfg(test)]
 use std::time::Instant;
+use winterfell::math::FieldElement;
 #[cfg(test)]
 use winterfell::math::StarkField;
-use winterfell::math::{fields::f64::BaseElement as G, FieldElement};
 
-mod cyclic;
-pub(in crate::field) use cyclic::agreement::{prove, verify, Proof};
+#[cfg(test)]
+use super::agreement::{prove, verify, Proof};
 
-const B: u64 = 1 << 32;
-const C: u64 = 1 << 28;
+pub(super) const B: u64 = 1 << 32;
+pub(super) const C: u64 = 1 << 28;
 type Digits = [u32; 8];
-type Columns<T> = [[T; 8]; 3];
+pub(super) type Columns<T> = [[T; 8]; 3];
 
 fn digits(x: [u64; 4]) -> Digits {
     std::array::from_fn(|i| (x[i / 2] >> (32 * (i % 2))) as u32)
@@ -77,22 +78,22 @@ pub(in crate::field) fn request(
     })
 }
 
-struct Tail {
-    quotient: [G; 28],
-    carry: [[G; 29]; 9],
+pub(super) struct Tail {
+    pub(super) quotient: [G; 28],
+    pub(super) carry: [[G; 29]; 9],
 }
-struct Late {
-    sums: Vec<Columns<G>>,
-    end: [Tail; 3],
+pub(super) struct Late {
+    pub(super) sums: Vec<Columns<G>>,
+    pub(super) end: [Tail; 3],
 }
 
-fn bits<const N: usize>(x: u64) -> [G; N] {
+pub(super) fn bits<const N: usize>(x: u64) -> [G; N] {
     assert!(x < 1 << N);
     std::array::from_fn(|i| G::new((x >> i) & 1))
 }
 
 // Witness generation uses ordinary nonnegative integer arithmetic.
-fn build(b: &[u8], p: &Public) -> Late {
+pub(super) fn build(b: &[u8], p: &Public) -> Late {
     assert_eq!(b.len(), p.coeff.len());
     assert!(255 * (b.len() as u64) < C);
     let mut acc = [[0u64; 8]; 3];
@@ -132,7 +133,7 @@ fn value(v: &[G]) -> Option<G> {
     })
 }
 
-fn check(p: &Public, early: &[[G; 8]], late: &Late) -> Option<()> {
+pub(super) fn check(p: &Public, early: &[[G; 8]], late: &Late) -> Option<()> {
     let n = p.coeff.len();
     if n > (C as usize - 1) / 255
         || early.len() != n
