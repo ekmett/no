@@ -39,9 +39,9 @@ private theorem transfer {d : Nat} {read : Ω → α} {f : α → β}
 
 private theorem half {bs : Bytes} (len : bs.length = 16) :
     little 16 (Fin.ofNat (2^128) (decode bs)).val = bs := by
-  have small := CausalFri.decode_lt bs
+  have small := Encoding.decode_lt bs
   rw [len] at small
-  rw [Fin.val_ofNat,Nat.mod_eq_of_lt small,← len,BatchBytes.canonical]
+  rw [Fin.val_ofNat,Nat.mod_eq_of_lt small,← len,Encoding.little_decode]
 
 theorem pair_inverse {bs : Bytes} (len : bs.length = 32) :
     little 16 (NativeRetry.pair bs).1.val ++ little 16 (NativeRetry.pair bs).2.val = bs := by
@@ -104,7 +104,7 @@ private theorem word_inverse {bs tail : Bytes} {x : CheckedPaths.Word32}
   dsimp only at read
   split at read
   · cases read
-    have eq := BatchBytes.canonical (bs.take 4)
+    have eq := Encoding.little_decode (bs.take 4)
     rw [width] at eq
     exact (congrArg (· ++ bs.drop 4) eq).trans (List.take_append_drop 4 bs)
   · contradiction

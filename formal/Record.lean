@@ -54,6 +54,21 @@ def values (xs : List Nat) : Values :=
   let cells := xs.toArray
   fun i => cells[i]?.getD 0
 
+theorem Binds.literal {slots inputs xs i n} (binding : Binds slots inputs xs)
+    (fixed : slots[i]? = some (some n)) : values xs i = n := by
+  have hit : xs[i]? = some n := by
+    induction binding generalizing i with
+    | nil => simp at fixed
+    | constant _ ih =>
+      cases i with
+      | zero => simpa using fixed
+      | succ i => exact ih fixed
+    | variableSlot _ ih =>
+      cases i with
+      | zero => simp at fixed
+      | succ i => exact ih fixed
+  simp [values,hit]
+
 def test (v : Values) : Gate → Bool
   | .add x y z => v x + v y == v z
   | .mul x y z => v x * v y == v z

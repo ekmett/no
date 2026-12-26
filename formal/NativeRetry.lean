@@ -55,14 +55,6 @@ theorem eligible {M : Modulus} {header : Public} {shift u : Residue M}
   | none => contradiction
   | some z => cases last; exact good _ rfl
 
-private theorem fits (bs : Bytes) : decode bs < 256^bs.length := by
-  induction bs with
-  | nil => decide
-  | cons b bs ih =>
-    rw [List.length_cons,Nat.pow_succ,decode]
-    have := b.toNat_lt
-    omega
-
 def pair (bs : Bytes) : FreshDraw.Word × FreshDraw.Word :=
   (Fin.ofNat _ (decode (bs.take 16)),Fin.ofNat _ (decode (bs.drop 16)))
 
@@ -70,11 +62,11 @@ theorem pair_eq {bs : Bytes} (len : bs.length = 32) :
     Retry.decode (pair bs) =
       (CandidateMask.key (decode (bs.take 16)),decode (bs.drop 16)) := by
   have lo : decode (bs.take 16) < 2^128 := by
-    have l := fits (bs.take 16)
+    have l := decode_lt (bs.take 16)
     rw [List.length_take,len] at l
     exact l
   have hi : decode (bs.drop 16) < 2^128 := by
-    have l := fits (bs.drop 16)
+    have l := decode_lt (bs.drop 16)
     rw [List.length_drop,len] at l
     exact l
   simp only [Retry.decode,pair,Fin.val_ofNat,Nat.mod_eq_of_lt lo,Nat.mod_eq_of_lt hi]

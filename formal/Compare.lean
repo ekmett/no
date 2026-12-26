@@ -282,6 +282,42 @@ theorem expand_iff {p inputs full} :
     · simp [expand,h,pos,compile_iff h pos]; intro _; exact eq_comm
     · simp [expand,h,pos]
 
+-- The public slot prefix determines both the number of inputs and
+-- the number of cells belonging to the original plan.
+theorem take_binding {slots more : Slots} {data cells}
+    (h : Binds (slots ++ more) data cells) :
+    Binds slots (data.take (slots.count none)) (cells.take slots.length) := by
+  induction slots generalizing data cells with
+  | nil => simp; exact .nil
+  | cons slot slots ih =>
+    cases slot <;> cases h
+    · simp
+      exact .variableSlot (ih ‹_›)
+    · simp
+      exact .constant (ih ‹_›)
+
+theorem prepared_prefix {p : Plan} {full ys}
+    (scope : ∀ g ∈ p.gates, ∀ i ∈ g.reads, i < p.slots.length)
+    (ready : prepare (compile p) full = some ys) :
+    prepare p (full.take (p.slots.count none)) = some (ys.take p.slots.length) := by
+  obtain ⟨assigned,fit,_⟩ := prepare_iff.mp ready
+  have b := take_binding (slots := p.slots) assigned
+  exact prepare_iff.mpr
+    ⟨b,fun _ h => fit _ (List.mem_of_mem_take h),by rw [b.width]; exact scope⟩
+
+theorem recover_expansion {p : Plan} {full}
+    (scope : ∀ g ∈ p.gates, ∀ i ∈ g.reads, i < p.slots.length) (positive : 0 < p.width)
+    (checked : check (compile p) full = true) :
+    expand p (full.take (p.slots.count none)) = some full := by
+  obtain ⟨ys,assigned,fit,_⟩ := check_iff.mp checked
+  have ready := prepared_prefix scope (prepare_iff.mpr ⟨assigned,fit⟩)
+  have ok := (compile_iff ready positive (full.drop (p.slots.count none))).mp
+    (by rwa [List.take_append_drop])
+  exact expand_iff.mpr ⟨_,ready,positive,ok.1,by rw [← ok.2,List.take_append_drop]⟩
+
+#print axioms take_binding
+#print axioms prepared_prefix
+#print axioms recover_expansion
 #print axioms ne_iff
 #print axioms emit_iff
 #print axioms lower_iff

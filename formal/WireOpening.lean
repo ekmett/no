@@ -66,7 +66,7 @@ theorem block_eval {q} (e : Air.Encoding F q) (w : F) (bs tail : Bytes)
     simp only [List.length_cons,block,List.cons_append,linear,decode,ih,e.add,e.mul]
     grind
 
-private theorem dot_first (w c : Nat → F) (n : Nat) :
+theorem dot_first (w c : Nat → F) (n : Nat) :
     dot w c (n+1) = c 0*w 0 + dot (fun i => w (i+1)) (fun i => c (i+1)) n := by
   induction n with
   | zero => simp [dot] <;> grind
@@ -117,11 +117,12 @@ private theorem constant_sum (xs : List Nat) (k : Nat) :
     (xs.map fun _ => k).sum = xs.length*k := by
   induction xs <;> simp_all [Nat.succ_mul,Nat.add_comm]
 
+theorem block_length (cast : Nat → F) (k) (a : F) : (block cast k a).length = k := by
+  induction k generalizing a <;> simp_all [block]
+
 private theorem length_weights (cast : Nat → F) (bytes n : Nat) (c : Nat → F) :
     (weights cast bytes n c).length = n * bytes := by
-  have size (k) (a : F) : (block cast k a).length = k := by
-    induction k generalizing a <;> simp_all [block]
-  simp [weights,List.length_flatMap,size,constant_sum]
+  simp [weights,List.length_flatMap,block_length,constant_sum]
 
 theorem message_size (r : Bounded p) :
     r.bytes.length = headerSize + p.slots.length * (p.width / 8) := by
@@ -145,9 +146,12 @@ theorem bytes_dot {q} (r : Bounded p) (e : Air.Encoding F q) (a : Form F) :
 
 -- Only the public row sequence and the field-dependent interpolation
 -- weights enter the transposed gather.
-def scatter (p : Plan) (n : Nat) (rs : List F) (u : F) (j : Extraction.Slot) : Form F :=
+def scatterRows (gs : List Gate) (n : Nat) (rs : List F) (u : F) (j : Extraction.Slot) : Form F :=
   Wiring.pull (fun t => ResidualSweep.column j t.2) (fun t => weight n u t.1)
-    (rs.zip (Residual.active (Boundary.residuals p))) ⟨0,fun _ => 0⟩
+    (rs.zip (Residual.active gs)) ⟨0,fun _ => 0⟩
+
+def scatter (p : Plan) (n : Nat) (rs : List F) (u : F) (j : Extraction.Slot) : Form F :=
+  scatterRows (Boundary.residuals p) n rs u j
 
 def fixed (p : Plan) (i : Nat) := (p.slots[i]?.join).isSome
 
@@ -205,13 +209,43 @@ private theorem gather_weights (width n : Nat) (w : Nat → F) (u : F) (j : Extr
       rw [here]
       grind
 
-private theorem eval_zero (width : Nat) (w : Nat → F) (a : Form F)
+theorem eval_zero (width : Nat) (w : Nat → F) (a : Form F)
     (zero : ∀ i, a.coeff i = 0) : eval width w a = a.bias := by
   have gone (n : Nat) : dot w a.coeff n = 0 := by
     induction n with
     | zero => rfl
     | succ n ih => rw [dot,ih,zero]; grind
   rw [eval,gone]; grind
+
+-- Only the ordered rows, their scope and zero padding enter this step.
+theorem scatter_expected {n width : Nat} (gs : List Gate) (w : Nat → F)
+    (bound : ∀ g ∈ gs, ∀ i ∈ g.reads, i < width)
+    {rs pad : List F} (count : rs.length = (Residual.active gs).length)
+    (length : (rs ++ pad).length = n) (table : F → Air.Row F)
+    (rows : (rs ++ pad).map table = (Residual.active gs).map (Wiring.gather w) ++
+      List.replicate (n - (Residual.active gs).length) (Air.idle 0 0 0))
+    (u : F) (j : Extraction.Slot) :
+    eval width w (scatterRows gs n rs u j) =
+      Extraction.expected n (rs ++ pad) table u j := by
+  have room : n - (Residual.active gs).length = pad.length := by
+    rw [List.length_append] at length
+    omega
+  rw [List.map_append,room] at rows
+  obtain ⟨body,zeros⟩ := List.append_inj rows (by simp [count])
+  have padding : pad.map (Extraction.column table j) = List.replicate pad.length 0 := by
+    have h := congrArg (List.map fun r => Extraction.column (fun _ => r) j 0) zeros
+    cases j <;> simpa [Extraction.column,List.map_map] using h
+  have good (row) (hr : row ∈ Residual.active gs) :
+      inScope width (ResidualSweep.column j row) := by
+    obtain ⟨g,hg,lay⟩ := List.mem_filterMap.mp hr
+    cases eq : ResidualSweep.column j row with
+    | wire i =>
+      exact bound g hg i (ResidualSweep.operand j lay eq)
+    | _ => trivial
+  rw [scatterRows,gather_weights _ _ _ _ _ _ table _ _ good body,
+    eval_zero _ _ _ (fun _ => rfl),Extraction.expected,ResidualSweep.pad_zero _ _ _ _ _ padding]
+  dsimp
+  grind
 
 theorem expected {q n} (r : Fixed p) (e : Air.Encoding F q)
     {rs pad : List F} (count : rs.length = (Residual.active (Boundary.residuals p)).length)
@@ -220,26 +254,10 @@ theorem expected {q n} (r : Fixed p) (e : Air.Encoding F q)
     (u : F) (j : Extraction.Slot) :
     eval p.slots.length (e.cast ∘ values r.words) (query e.cast p n rs u j) =
       Extraction.expected n (rs ++ pad) table u j := by
-  have room : n - (Residual.active (Boundary.residuals p)).length = pad.length := by
-    rw [List.length_append] at length
-    omega
-  rw [List.map_append,Residual.table,List.length_map,room] at rows
-  obtain ⟨body,zeros⟩ := List.append_inj rows (by simp [count])
-  have padding : pad.map (Extraction.column table j) = List.replicate pad.length 0 := by
-    have h := congrArg (List.map fun r => Extraction.column (fun _ => r) j 0) zeros
-    cases j <;> simpa [Extraction.column,List.map_map] using h
-  have good (row) (hr : row ∈ Residual.active (Boundary.residuals p)) :
-      inScope p.slots.length (ResidualSweep.column j row) := by
-    obtain ⟨g,hg,lay⟩ := List.mem_filterMap.mp hr
-    cases eq : ResidualSweep.column j row with
-    | wire i =>
-      exact scope r _ ((Residual.covers (Boundary.partition .affine p) g).mpr (.inr hg))
-        i (ResidualSweep.operand j lay eq)
-    | _ => trivial
-  rw [eval_query r,scatter,gather_weights _ _ _ _ _ _ table _ _ good body,
-    eval_zero _ _ _ (fun _ => rfl),Extraction.expected,ResidualSweep.pad_zero _ _ _ _ _ padding]
-  dsimp
-  grind
+  rw [eval_query r]
+  exact scatter_expected (Boundary.residuals p) _
+    (fun g hg => scope r g ((Residual.covers (Boundary.partition .affine p) g).mpr (.inr hg)))
+    count length table (by simpa only [Residual.table,List.length_map] using rows) u j
 
 private theorem public_scatter (rows : List (Air.Row Source)) (rs : List F)
     (n : Nat) (u : F) (j : Extraction.Slot) (a : Form F)
@@ -263,24 +281,31 @@ private theorem public_scatter (rows : List (Air.Row Source)) (rs : List F)
       | wire v => exact (fixed v h).elim
       | _ => exact zero k
 
-theorem selector (cast : Nat → F) (p : Plan) (n) (rs : List F) (u j)
+theorem selector_for (gs : List Gate) (ds : List Def) (cast : Nat → F)
+    (p : Plan) (n) (rs : List F) (u j)
     (isSelector : j = Extraction.Slot.add ∨ j = .mul) (i) :
-    (query cast p n rs u j).coeff i = 0 := by
-  have initial : ∀ k, (scatter p n rs u j).coeff k = 0 := by
+    (pullback p.slots.length (fixed p) (fun k => cast (p.slots[k]?.join.getD 0))
+      ds (scatterRows gs n rs u j)).coeff i = 0 := by
+  have initial : ∀ k, (scatterRows gs n rs u j).coeff k = 0 := by
     apply public_scatter _ _ _ _ _ _ _ (fun _ => rfl)
     intro r hr k
     obtain ⟨g,_,lay⟩ := List.mem_filterMap.mp hr
     cases g <;> simp [layout] at lay
     all_goals subst r; rcases isSelector with rfl|rfl <;> simp [ResidualSweep.column,Extraction.column]
   have back_zero (params : Nat → F) (ds : List Def) :
-      ∀ k, (reversePass params ds (scatter p n rs u j)).coeff k = 0 := by
+      ∀ k, (reversePass params ds (scatterRows gs n rs u j)).coeff k = 0 := by
     unfold reversePass
     induction ds with
     | nil => exact initial
     | cons d ds ih =>
       intro k
       cases op : d.op <;> simp [back,op,step,bump,ih] <;> grind
-  simp [query,pullback,specialize,back_zero]
+  simp [pullback,specialize,back_zero]
+
+theorem selector (cast : Nat → F) (p : Plan) (n) (rs : List F) (u j)
+    (isSelector : j = Extraction.Slot.add ∨ j = .mul) (i) :
+    (query cast p n rs u j).coeff i = 0 :=
+  selector_for _ _ cast p n rs u j isSelector i
 
 -- Only three scalar replies are private. The verifier computes the
 -- affine bias of each data column and both selector sums itself.
@@ -516,7 +541,9 @@ private def sample (xs : List Nat) (u : Rat) :=
 #print axioms size
 #print axioms bytes_dot
 #print axioms support
+#print axioms scatter_expected
 #print axioms expected
+#print axioms selector_for
 #print axioms selector
 #print axioms direct_answers
 #print axioms replies

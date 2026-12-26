@@ -150,14 +150,6 @@ theorem replay {h : Hashes (Residue p)} {g s : Residue p} {msg final : Bytes}
           rw [ok]
           rfl
 
-theorem decode_lt (b : Bytes) : decode b < 256^b.length := by
-  induction b with
-  | nil => decide
-  | cons x xs ih =>
-    have : x.toNat < 256 := x.toNat_lt
-    rw [decode,List.length_cons,Nat.pow_succ]
-    omega
-
 -- Every 2048-byte response yields 512 words. Repetition places no
 -- restriction on the contents of that response.
 theorem query_words {b : Bytes} {m : Nat} (len : b.length = m*4) :

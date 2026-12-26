@@ -126,6 +126,28 @@ private theorem run_complete {ds : List Def} {cells : Array Nat} {limit : Nat}
     obtain ⟨out,ran,same⟩ := ih (cells := c) ord.2.2.2 (by simpa [later,c] using tail)
     exact ⟨out, by rw [run,dif_pos ⟨first.1,fits⟩]; exact ran, by simpa [c] using same⟩
 
+-- A caller with a stricter omission policy can use the same bounded
+-- forward loop without testing any remaining row.
+def materialize (limit : Nat) (ds : List Def) (seed : List Nat) :=
+  (run limit ds seed.toArray).map Array.toList
+
+theorem materialize_eq {limit ds seed} (ord : Ordered ds)
+    (bound : ∀ d ∈ ds, d.z < List.length seed ∧ replay ds (values seed) d.z < limit) :
+    materialize limit ds seed = some ((List.range seed.length).map (replay ds (values seed))) := by
+  obtain ⟨out,ran,same⟩ := run_complete (cells:=seed.toArray) (limit:=limit) ord
+    (by simpa only [read,values,List.size_toArray] using bound)
+  rw [materialize,ran,Option.map_some]
+  apply congrArg some
+  apply List.ext_getElem
+  · simp [same]
+  · intro i hi hj
+    have h := congrFun (run_replay ran) i
+    rw [List.getElem_map,List.getElem_range]
+    simp at hi
+    change out[i] = _
+    change read out i = replay ds (values seed) i at h
+    simpa [read,hi] using h
+
 -- Every accepted assignment can be sent using just its retained slots.
 theorem roundtrip {p : Plan} {full xs} (prepared : prepare p full = some xs)
     (valid : check p full = true) :
@@ -294,6 +316,7 @@ def record (p : Plan) (text : String) : Option (List Nat) := do
 #print axioms compactFields_eq
 #print axioms reconstructed
 #print axioms restored
+#print axioms materialize_eq
 #print axioms roundtrip
 #print axioms unique_payload
 end No.Boundary

@@ -1016,6 +1016,23 @@ initial commitment. Either opening format discloses the entire witness.
 A private protocol also needs hiding openings, a masked trace and a
 simulation argument for the joint transcript.
 
+[RetainedRecord.reconstructWith_iff](formal/RetainedRecord.lean) gives
+a mathematical payload for a fixed public [width policy](formal/AffineWidth.lean).
+Retained variables appear in original slot order. The full profile uses
+`width/8` little-endian bytes for each. The [short profile](formal/HonestWidths.lean)
+rounds each honest bound up to whole bytes. A zero-byte word means zero.
+Literals and admitted affine results have no payload coordinate.
+Nonlinear cuts and declined results retain their coordinates.
+Only retained words must fit their assigned byte counts. Replay uses
+the original plan width for every omitted result.
+Every correctly sized payload for a valid plan fixes a bounded record
+and satisfies the omitted equations, even when retained equations fail.
+On a compiled ring plan the remaining equations also enforce the exact
+comparison scratch. A masked verifier still needs to bind this payload
+before selection, authenticate the openings against that same record,
+and enforce the remaining equations. The decoder proves none of those
+steps and defines no released proof format.
+
 For the prospective [sixteen-weight composition](formal/MaskedMix.lean),
 [MaskedView.uniform](formal/MaskedView.lean) simulates the mixed vector,
 ordered rows, masked tape replies and opened mask values together.

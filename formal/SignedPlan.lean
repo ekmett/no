@@ -323,18 +323,6 @@ theorem expand_iff {p : Plan} {inputs full} (wf : p.WellFormed) :
   · rintro ⟨xs,h,fit,holdsAll,rfl⟩
     exact ⟨xs,h,(compile_iff wf h _).mpr ⟨fit,holdsAll,rfl⟩,rfl⟩
 
-private theorem take_binding {slots more : Slots} {data cells}
-    (h : Binds (slots ++ more) data cells) :
-    Binds slots (data.take (slots.count none)) (cells.take slots.length) := by
-  induction slots generalizing data cells with
-  | nil => simp; exact .nil
-  | cons slot slots ih =>
-    cases slot <;> cases h
-    · simp
-      exact .variableSlot (ih ‹_›)
-    · simp
-      exact .constant (ih ‹_›)
-
 -- No split point is supplied by the sender. Both boundaries are read
 -- from the public ownership of the slots in the two successive plans.
 theorem recover {p : Plan} {full} (wf : p.WellFormed) :
@@ -344,7 +332,7 @@ theorem recover {p : Plan} {full} (wf : p.WellFormed) :
   constructor
   · intro accepted
     obtain ⟨ys,h,_⟩ := check_iff.mp accepted
-    have b := take_binding (slots := p.slots) h
+    have b := Compare.take_binding (slots := p.slots) h
     let n := p.slots.count none
     have ok := (compile_iff wf b (full.drop n)).mp (by
       change check _ (full.take n ++ full.drop n) = true
@@ -361,20 +349,11 @@ theorem scope {p : Plan} (wf : p.WellFormed) :
   simp [guards,Gate.reads]
   omega
 
-private theorem uncompare {p : Record.Plan} {full}
+theorem uncompare {p : Record.Plan} {full}
     (scopeOK : ∀ g ∈ p.gates, ∀ i ∈ g.reads, i < p.slots.length) (positive : 0 < p.width)
     (checked : check (Compare.compile p) full = true) :
-    Compare.expand p (full.take (p.slots.count none)) = some full := by
-  obtain ⟨ys,assigned,fit,_⟩ := check_iff.mp checked
-  have b := take_binding (slots := p.slots) assigned
-  have ready : prepare p (full.take (p.slots.count none)) = some (ys.take p.slots.length) := by
-    apply prepare_iff.mpr
-    refine ⟨b,fun u h => fit.1 _ (List.mem_of_mem_take h),?_⟩
-    rw [b.width]
-    exact scopeOK
-  have ok := (Compare.compile_iff ready positive (full.drop (p.slots.count none))).mp
-    (by rwa [List.take_append_drop])
-  exact Compare.expand_iff.mpr ⟨_,ready,positive,ok.1,by rw [← ok.2,List.take_append_drop]⟩
+    Compare.expand p (full.take (p.slots.count none)) = some full :=
+  Compare.recover_expansion scopeOK positive checked
 
 theorem ring_iff {p : Plan} {full} (wf : p.WellFormed) :
     check (Compare.compile (compile p)) full = true ↔

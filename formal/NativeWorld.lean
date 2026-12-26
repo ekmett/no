@@ -314,11 +314,11 @@ theorem uniform {horizon n : Nat} (allowed : (g,m) ∈ support) (bound : n ≤ h
     exact joint allowed (Nat.le_max_left ..) branch
   · intro x _
     apply List.mem_range.mpr
-    simpa only [size] using CausalFri.decode_lt (suffixBytes x)
+    simpa only [size] using Encoding.decode_lt (suffixBytes x)
   · intro x y front back
     have tail : suffixBytes x = suffixBytes y := by
-      have a := BatchBytes.canonical (suffixBytes x)
-      have b := BatchBytes.canonical (suffixBytes y)
+      have a := Encoding.little_decode (suffixBytes x)
+      have b := Encoding.little_decode (suffixBytes y)
       rw [size,back] at a
       rw [size] at b
       exact a.symm.trans b

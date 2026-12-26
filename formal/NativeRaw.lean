@@ -73,9 +73,9 @@ theorem Laws.digest (law : Laws hashes pool fuel support) (allowed : (.blake,msg
 
 private theorem decoded (bs : Bytes) (size : bs.length = 32) :
     little 32 (Fin.ofNat (2^256) (decode bs)).val = bs := by
-  have small := CausalFri.decode_lt bs
+  have small := Encoding.decode_lt bs
   rw [size] at small
-  rw [Fin.val_ofNat,Nat.mod_eq_of_lt small,← size,BatchBytes.canonical]
+  rw [Fin.val_ofNat,Nat.mod_eq_of_lt small,← size,Encoding.little_decode]
 
 private theorem Laws.word (law : Laws hashes pool fuel support)
     (allowed : (.blake,msg) ∈ support) (grouped : (owner .blake msg).isSome)

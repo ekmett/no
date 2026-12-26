@@ -18,6 +18,25 @@ def decode : Bytes → Nat
 theorem little_length (n x) : (little n x).length = n := by
   induction n generalizing x <;> simp_all [little]
 
+theorem decode_lt (b : Bytes) : decode b < 256^b.length := by
+  induction b with
+  | nil => decide
+  | cons x xs ih =>
+    have : x.toNat < 256 := x.toNat_lt
+    rw [decode,List.length_cons,Nat.pow_succ]
+    omega
+
+theorem little_decode (b : Bytes) : little b.length (decode b) = b := by
+  induction b with
+  | nil => rfl
+  | cons x xs ih =>
+    have lt : x.toNat < 256 := x.toNat_lt
+    have low (n : Nat) : (x.toNat+256*n).toUInt8 = x := by
+      apply UInt8.toNat_inj.mp
+      exact (Nat.add_mul_mod_self_left _ _ _).trans (Nat.mod_eq_of_lt lt)
+    rw [List.length_cons,decode,little,low,Nat.add_mul_div_left _ _ (by decide),
+      Nat.div_eq_of_lt lt,Nat.zero_add,ih]
+
 theorem roundtrip {n x : Nat} (fit : x < 256^n) : decode (little n x) = x := by
   induction n generalizing x with
   | zero =>
@@ -99,6 +118,8 @@ theorem unique_opening {p : Plan} {n : Nat} {inputs other xs ys : List Nat}
   subst ys
   exact ⟨same,rfl,inputs_unique ba bb⟩
 
+#print axioms decode_lt
+#print axioms little_decode
 #print axioms roundtrip
 #print axioms two_bytes
 #print axioms cells_injective

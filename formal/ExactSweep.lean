@@ -216,42 +216,50 @@ private theorem bind_exists {slots : Slots} {xs : List Nat}
 private theorem index {p : Plan} {i} (hidden : i ∈ (definitions .opening p).map Def.z) :
     i < p.slots.length := (List.getElem?_eq_some_iff.mp (private_slot .opening p i hidden)).choose
 
-theorem readback {p : Plan} {payload seed w}
-    (init : Binds (mask p.slots (definitions .opening p)) payload seed)
-    (agree : AffineTape.Boundary (definitions .opening p) (values seed) w) :
-    let xs := (List.range p.slots.length).map w
-    values xs = w ∧ (∃ full, Binds p.slots full xs) ∧ payload = pack p xs := by
-  let xs := (List.range p.slots.length).map w
-  have len : seed.length = p.slots.length := by simpa [mask] using init.width
+theorem readback_for {slots : Slots} {ds : List Def} {payload seed w}
+    (hidden : ∀ i ∈ ds.map Def.z, slots[i]? = some none)
+    (init : Binds (mask slots ds) payload seed)
+    (agree : AffineTape.Boundary ds (values seed) w) :
+    let xs := (List.range slots.length).map w
+    values xs = w ∧ (∃ full, Binds slots full xs) ∧ payload = collect (mask slots ds) xs := by
+  let xs := (List.range slots.length).map w
+  have len : seed.length = slots.length := by simpa [mask] using init.width
   have vals : values xs = w := by
     funext i
-    by_cases hi : i < p.slots.length
+    by_cases hi : i < slots.length
     · simp [values,xs,List.getElem?_range hi]
-    · have miss : i ∉ (definitions .opening p).map Def.z := fun h => hi (index h)
+    · have miss : i ∉ ds.map Def.z := fun h => hi (List.getElem?_eq_some_iff.mp (hidden i h)).choose
       have hs : seed.length ≤ i := by omega
       have hx : xs.length ≤ i := by simp [xs]; omega
       simp [values,agree _ miss,List.getElem?_eq_none hx,List.getElem?_eq_none hs]
-  obtain ⟨full,bind⟩ := bind_exists (slots := p.slots) (xs := xs) (by simp [xs]) (by
+  obtain ⟨full,bind⟩ := bind_exists (slots := slots) (xs := xs) (by simp [xs]) (by
     intro i x literal
     have hi := (List.getElem?_eq_some_iff.mp literal).choose
-    have miss : i ∉ (definitions .opening p).map Def.z := by
+    have miss : i ∉ ds.map Def.z := by
       intro h
-      rw [private_slot .opening p i h] at literal
+      rw [hidden i h] at literal
       simp at literal
-    have fixed : (mask p.slots (definitions .opening p))[i]? = some (some x) := by
+    have fixed : (mask slots ds)[i]? = some (some x) := by
       simp [mask,literal]
       exact fun d hd e => (miss (List.mem_map.mpr ⟨d,hd,e⟩)).elim
     simp [xs,List.getElem?_range hi,agree _ miss,Scalar.constant init fixed])
   refine ⟨vals,⟨full,bind⟩,?_⟩
-  obtain ⟨prior,b,kept⟩ := seed_exists .opening bind
+  obtain ⟨prior,b,kept⟩ := seed_for ds bind
   apply inputs_eq init b
   intro i hi
-  have miss : i ∉ (definitions .opening p).map Def.z := by
+  have miss : i ∉ ds.map Def.z := by
     intro h
-    simp [mask,private_slot .opening p i h] at hi
+    simp [mask,hidden i h] at hi
     obtain ⟨d,hd,rfl⟩ := List.mem_map.mp h
     exact hi d hd rfl
   rw [← kept i miss,vals,agree i miss]
+
+theorem readback {p : Plan} {payload seed w}
+    (init : Binds (mask p.slots (definitions .opening p)) payload seed)
+    (agree : AffineTape.Boundary (definitions .opening p) (values seed) w) :
+    let xs := (List.range p.slots.length).map w
+    values xs = w ∧ (∃ full, Binds p.slots full xs) ∧ payload = pack p xs :=
+  readback_for (private_slot .opening p) init agree
 
 -- The boundary vector fills only permanent input positions. The zero
 -- placeholders in the seed are inaccessible to physical reads.
@@ -386,6 +394,7 @@ theorem seed_bound {p c data seed xs} (safe : validate p c = true)
       exact range i (by omega)
   simpa [values,hi] using bounded
 
+#print axioms readback_for
 #print axioms address
 #print axioms seed_bound
 

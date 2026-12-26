@@ -7183,6 +7183,15 @@ definitions. The authenticator must bind every value it accepts at
 the requested coordinates to the evaluation of that matrix. This
 evaluation alone proves none of the frame or range obligations.
 
+[RetainedOpening.lean](RetainedOpening.lean) pulls the five residual
+columns back to a payload of retained variables in declaration order.
+Each slot has a public byte count. Literals and omitted destinations
+take no space. A zero-width variable contributes only its forced value
+of zero. Three linear evaluations on these bytes, the public offsets
+and the two selector sums give the same outside values as interpolation
+of the ordered, zero-padded rows. This holds even for a false retained
+equation. Authentication and checking those equations remain separate.
+
 [WireSplit.lean](WireSplit.lean) specializes the reverse tape at
 known integers indexed by their original declaration numbers.
 A slot can be known through disclosure or a public computation whose

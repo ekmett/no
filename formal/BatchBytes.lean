@@ -33,17 +33,6 @@ def readCell (q : Nat) (cast : Nat → F) : Reader F := fun b => do
   let x := decode bytes
   if x < q then some (cast x,tail) else none
 
-theorem canonical (b : Bytes) : little b.length (decode b) = b := by
-  induction b with
-  | nil => rfl
-  | cons x xs ih =>
-    have lt : x.toNat < 256 := x.toNat_lt
-    have low (n : Nat) : (x.toNat+256*n).toUInt8 = x := by
-      apply UInt8.toNat_inj.mp
-      exact (Nat.add_mul_mod_self_left _ _ _).trans (Nat.mod_eq_of_lt lt)
-    rw [List.length_cons,decode,little,low,Nat.add_mul_div_left _ _ (by decide),
-      Nat.div_eq_of_lt lt,Nat.zero_add,ih]
-
 theorem cell_iff {q : Nat} (fit : q ≤ 256^32) {cast : Nat → F} {b y tail} :
     readCell q cast b = some (y,tail) ↔
       ∃ x < q, y = cast x ∧ b = little 32 x ++ tail := by
@@ -54,7 +43,7 @@ theorem cell_iff {q : Nat} (fit : q ≤ 256^32) {cast : Nat → F} {b y tail} :
     dsimp only at success
     split at success
     · obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj success)
-      exact ⟨decode head,by assumption,rfl,by rw [← len,canonical]⟩
+      exact ⟨decode head,by assumption,rfl,by rw [← len,little_decode]⟩
     · contradiction
   · rintro ⟨x,lt,rfl,rfl⟩
     have read : block (little 32 x ++ tail) = some (little 32 x,tail) :=

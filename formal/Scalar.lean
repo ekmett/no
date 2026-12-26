@@ -47,19 +47,8 @@ theorem value_of {w : Values} {a : Expr} (ok : coherent w a) :
   | add | mul => exact ok.2.2
 
 theorem constant {slots inputs xs i n} (binding : Binds slots inputs xs)
-    (fixed : slots[i]? = some (some n)) : values xs i = n := by
-  have hit : xs[i]? = some n := by
-    induction binding generalizing i with
-    | nil => simp at fixed
-    | constant _ ih =>
-      cases i with
-      | zero => simpa using fixed
-      | succ i => exact ih fixed
-    | variableSlot _ ih =>
-      cases i with
-      | zero => simp at fixed
-      | succ i => exact ih fixed
-  simp [values,hit]
+    (fixed : slots[i]? = some (some n)) : values xs i = n :=
+  binding.literal fixed
 
 theorem definitions_iff {slots inputs xs} (binding : Binds slots inputs xs)
     {a : Expr} (scope : allocated slots a) :
