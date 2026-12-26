@@ -6,7 +6,7 @@ import GoldAdmissionRelease
 import BoundedRead
 
 /- For both modes, the original public target selects the verifier.
-   A checked solution always gives a job. The sampler may still refuse.
+   Admission of a checked solution gives a job. The sampler may still refuse.
    Relate the actual writer stream to replay on the same source. -/
 namespace No.GoldLFSearch
 set_option autoImplicit false
@@ -54,6 +54,20 @@ theorem same_job (s : Solution snap) {graph : ByteArray}
   rw [GoldLFAdmission.writer,same,writer_eq hash mode (ModuleSearch.preserved s)]
   rfl
 
+theorem plain_source {p : Record.Plan} {text : String}
+    (decoded : TextRecord.decodePlan text = some p) (supported : Compare.supported p = true)
+    (limits : ProtectedSetup.Limits p) :
+    ∃ src : GoldPlain.Source p, GoldPlainPrior.source text = some ⟨p,src⟩ := by
+  have room := limits.early
+  unfold GoldRequest.scalarBytes at room
+  have active : GoldRequest.active p ≤ 16384 := by
+    simp only [Compare.supported,Bool.and_eq_true,decide_eq_true_eq] at supported
+    exact Nat.le_trans (AffinePartition.active_order (Compare.compile p)
+      (CompareWidths.profile p).allow).1.length_le
+        (Nat.le_trans (List.length_filterMap_le ..) supported.1.2)
+  let src : GoldPlain.Source p := ⟨text,decoded,supported,active,by omega⟩
+  exact ⟨src,GoldPlainPrior.source_ok src⟩
+
 private theorem ready {p : Record.Plan} {text : String} {xs : List Nat}
     (decoded : TextRecord.decodePlan text = some p)
     (checked : Record.check p xs = true) (supported : Compare.supported p = true)
@@ -63,15 +77,7 @@ private theorem ready {p : Record.Plan} {text : String} {xs : List Nat}
   have parsed := GoldValues.accepted (GoldValues.plan_size decoded) (Utf8.roundtrip _) decoded checked
   cases mode with
   | plain =>
-    have room := limits.early
-    unfold GoldRequest.scalarBytes at room
-    have active : GoldRequest.active p ≤ 16384 := by
-      simp only [Compare.supported,Bool.and_eq_true,decide_eq_true_eq] at supported
-      exact Nat.le_trans (AffinePartition.active_order (Compare.compile p)
-        (CompareWidths.profile p).allow).1.length_le
-          (Nat.le_trans (List.length_filterMap_le ..) supported.1.2)
-    let src : GoldPlain.Source p := ⟨text,decoded,supported,active,by omega⟩
-    have read : GoldPlainPrior.source text = some ⟨p,src⟩ := GoldPlainPrior.source_ok src
+    obtain ⟨_,read⟩ := plain_source decoded supported limits
     simp [GoldWriterInput.prepare,parsed,read]
   | padded =>
     let src : SingleRelease.Source p := ⟨text,256,decoded,supported,beq_iff_eq.mpr zero,limits⟩
@@ -171,14 +177,13 @@ theorem meaning (s : Solution snap) :
     s.established,s.t.recovered,s.parsed,cells,ready,
     RefinedCorrect.assignment s.front s.checked ready⟩
 
--- For ordinary application and class plans a search success can precede a
--- deterministic refusal by the requested arithmetic backend.
+-- A source-only assignment still needs admission by the requested backend.
 def Available (mode : Mode) (text : String) : Prop :=
   match mode with
   | .plain => (GoldPlainPrior.source text).isSome
   | .padded => (GoldAdmission.select .padded text).isSome
 
-private theorem admitted_iff {text : String} {p : Record.Plan} {words : List Nat}
+theorem admitted_iff {text : String} {p : Record.Plan} {words : List Nat}
     (decoded : TextRecord.decodePlan text = some p)
     (checked : Record.check p words = true)
     (hash : Suite) (mode : Mode) :
@@ -514,6 +519,8 @@ theorem streamed {ε σ δ τ : Type}
 #print axioms mixed_ready_iff
 #print axioms mixed_graph_iff
 #print axioms module_same_job
+#print axioms plain_source
+#print axioms admitted_iff
 #print axioms ready_iff
 #print axioms meaning
 #print axioms Origin.job_eq

@@ -291,14 +291,26 @@ theorem fits_of_supported (ok : Compare.supported p = true)
         (Nat.le_trans (List.length_filterMap_le ..) ok.1.2)
   exact ⟨(FriSize.padded_to (k:=15) (by decide) (GoldRequest.active p + 2049) (by omega)).2,small⟩
 
--- A record occupying at most 4096 words of up to 256 bits has room
--- for both the packed scalars and the padded writer's fixed overhead.
--- The source occupies at most one such word per emitted digit, and
--- each physical target slot needs just one.
+-- Masking affine destinations can only remove private positions.
+private theorem retained_count (q : Plan) (c : RetainedRecord.Profile q) :
+    (RetainedRecord.widths q c).length ≤ q.slots.count none := by
+  let ds := AffinePartition.definitions q c.allow
+  have size : (Boundary.mask q.slots ds).length = q.slots.length := by simp [Boundary.mask]
+  rw [RetainedRecord.widths,List.length_map,← RetainedRecord.counts]
+  change (RetainedRecord.indices (Boundary.mask q.slots ds)).length ≤ _
+  simp only [RetainedRecord.indices,size,← List.countP_eq_length_filter]
+  apply List.countP_mono_left
+  intro i mem kept
+  have hit : i ∈ RetainedRecord.indices (Boundary.mask q.slots ds) :=
+    List.mem_filter.mpr ⟨by rwa [size],kept⟩
+  exact beq_iff_eq.mpr (RetainedRecord.mask_index_iff.mp hit).1
+
+-- At most 4096 private words of up to 256 bits leave room for both
+-- the packed scalars and the padded writer's fixed overhead.
 private theorem fits_packed {m : Nat} {source : String}
     (parsed : TextRecord.decodePlan source = some p)
     (ok : Compare.supported p = true) (width : p.width ≤ 256*m)
-    (size : (Compare.compile p).slots.length*m ≤ 4096) : fits p := by
+    (size : (Compare.compile p).slots.count none*m ≤ 4096) : fits p := by
   obtain ⟨_,w,lo,_,_⟩ := TextRecord.decoded_layout parsed
   apply fits_of_supported ok
   let widths := RetainedRecord.widths (Compare.compile p) (CompareWidths.profile p)
@@ -317,10 +329,8 @@ private theorem fits_packed {m : Nat} {source : String}
     change 8 * CompareWidths.compiled p i ≤ p.width at bound
     change CompareWidths.compiled p i ≤ 32*m
     omega
-  have len : widths.length ≤ (Compare.compile p).slots.length := by
-    simp only [widths,RetainedRecord.widths,List.length_map,RetainedRecord.idsFor,RetainedRecord.indices]
-    apply Nat.le_trans (List.length_filter_le ..)
-    simp [Boundary.mask]
+  have len : widths.length ≤ (Compare.compile p).slots.count none :=
+    retained_count _ (CompareWidths.profile p)
   have slots := Nat.le_trans (Nat.mul_le_mul_right m len) size
   have bytes := packed widths small
   change widths.sum + 192 + 2048 < 2^18
@@ -335,17 +345,21 @@ theorem fits_target (parsed : TextRecord.decodePlan text = some p)
     exact ⟨t.lengths,decoded⟩
   apply fits_packed (m:=1) decoded ok
   · rw [t.built]; exact (by decide : 240 ≤ 256*1)
-  · rw [ring,Nat.mul_one]; exact t.lengths.1
+  · rw [ring,Nat.mul_one]
+    exact Nat.le_trans List.count_le_length t.lengths.1
 
 theorem fits_original (parsed : TextRecord.decodePlan text = some p)
     (t : LimbCompiler.Target text p) : fits p := by
   apply fits_packed (m:=LimbDigits.count p.width) parsed (LimbSuffix.admit_supported t.admitted)
   · unfold LimbDigits.count
     omega
-  · have room := t.lengths.1
+  · -- The front reserves a complement per private digit. Dropping trailing
+    -- fixed literals preserves the count of these reserved cells.
+    have room := t.lengths.1
     rw [t.built] at room
-    simp only [LimbCompiler.layout,List.length_append,LimbLayout.front_length] at room
-    change (Compare.compile p).slots.length * LimbDigits.count (Compare.compile p).width ≤ 4096
+    simp only [LimbCompiler.layout,LimbCompiler.rawLayout,List.length_append,
+      LimbLayout.front_length,LimbSuffix.selected_count,LimbSuffix.selected_width] at room
+    change (Compare.compile p).slots.count none * LimbDigits.count (Compare.compile p).width ≤ 4096
     omega
 
 theorem select_lowered (parsed : TextRecord.decodePlan text = some p)

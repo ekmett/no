@@ -73,14 +73,31 @@ impl Builder {
             slots += space;
             gates += rows;
         }
+        // Prefer the full bank. Only slot overflow can omit arithmetic
+        // copies of trailing literals. The checked ring and exact source
+        // suffix remain whole. Gate::reads includes destinations.
+        let mut end = p.wires.len();
+        if slots > MAX_WIRES && gates <= MAX_GATES {
+            end = p
+                .wires
+                .iter()
+                .rposition(Option::is_none)
+                .map_or(0, |i| i + 1);
+            for &i in p.gates.iter().flat_map(Gate::reads) {
+                end = end.max(i + 1);
+            }
+            slots -= m * (p.wires.len() - end);
+        }
         if slots > MAX_WIRES || gates > MAX_GATES {
             return Err("limb expansion exceeds plan capacity".into());
         }
-        Ok(Self {
+        let mut builder = Self {
             m,
             cells: Vec::with_capacity(slots),
             gates: Vec::with_capacity(gates),
-        })
+        };
+        builder.inputs(p, end)?;
+        Ok(builder)
     }
 
     fn push(&mut self, cell: Cell) -> usize {
@@ -116,7 +133,7 @@ impl Builder {
     // digit maxima, and the uniform multiplication carry maximum.
     // Digit cells keep their original physical order. All complements
     // follow them, so no multiplication operand is a destination.
-    fn inputs(&mut self, p: &Plan) -> Result<(), String> {
+    fn inputs(&mut self, p: &Plan, end: usize) -> Result<(), String> {
         let top = p.bits - DIGIT * (self.m - 1);
         for k in [
             0,
@@ -128,7 +145,7 @@ impl Builder {
         ] {
             self.push(Cell::Literal(word(k)));
         }
-        for (i, slot) in p.wires.iter().enumerate() {
+        for (i, slot) in p.wires[..end].iter().enumerate() {
             let digits = slot
                 .as_ref()
                 .map(|text| record::digits(text, p.bits / 16))
@@ -140,7 +157,7 @@ impl Builder {
                 });
             }
         }
-        for (i, slot) in p.wires.iter().enumerate() {
+        for (i, slot) in p.wires[..end].iter().enumerate() {
             if slot.is_none() {
                 for j in 0..self.m {
                     self.bound(POOL + self.m * i + j, if j + 1 == self.m { 4 } else { 3 });
@@ -228,7 +245,6 @@ pub(crate) struct Encoder {
 impl Lowered {
     pub(crate) fn build(p: &Plan, source: &[u8]) -> Result<Self, String> {
         let mut b = Builder::new(p, source.len())?;
-        b.inputs(p)?;
         for &g in &p.gates {
             b.gate(g);
         }

@@ -1428,8 +1428,16 @@ Every published class dispatch plan has a checked assignment, including
 the one choosing ordinal zero throughout. The source-only producer
 [selects a caller of minimum size](formal/ClassAssignmentSound.lean)
 among assignments accepted by that plan. [ModuleSearch](formal/ModuleSearchSound.lean)
-ties the selected record to the original typed evidence. Issuance still requires
-arithmetic admission and successful sampling.
+ties the selected record to the original typed evidence.
+For either ordinary class dispatch route, [plain writer preparation](formal/ClassAdmission.lean)
+always succeeds from the source alone. With a supplied graph, it succeeds
+exactly when the graph projects. [Each nontrivial choice](formal/ChoiceAdmission.lean)
+emits a row whose ordinal and slack sum to the largest valid ordinal.
+Forced choices emit no row. The original plan has cap zero and
+[`padded` keeps it unchanged](formal/ClassAdmission.lean) exactly when
+every row has at most `2^248` alternatives. Both inputs then fit in
+31 bytes. A wider row gives cap one and requires successful limb
+lowering for padded preparation. Sampling can still refuse in either mode.
 [Projection.classes](formal/GoldModulesProducer.lean) and
 [Projection.grouped](formal/GoldModulesProducer.lean) identify the
 term recovered from the assignment with the checked caller in the

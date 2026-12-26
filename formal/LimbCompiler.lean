@@ -18,11 +18,14 @@ def blocks (m i : Nat) : List Gate → List Gate
 
 def scratch (m : Nat) (w : Values) (gs : List Gate) := gs.flatMap (LimbEmit.aux m w)
 
-def layout (text : String) (r : Plan) : Plan :=
+def rawLayout (text : String) (r : Plan) : Plan :=
   let m := count r.width
   let bank := front r.width r.slots
   ⟨240,bank ++ List.replicate (cost m r.gates) none ++ LimbSuffix.slots text,
     boundGates r.width r.slots ++ blocks m bank.length r.gates⟩
+
+@[inline] def layout (text : String) (r : Plan) : Plan :=
+  rawLayout text (LimbSuffix.selected text r)
 
 structure Target (text : String) (p : Plan) where
   plan : Plan

@@ -3939,7 +3939,13 @@ Let `P` be the decoded input and `R = Compare.compile P`. For width
 `w`, [LimbDigits](LimbDigits.lean) uses `m = ⌈w/117⌉` little-endian
 digits in base `B = 2^117`. The top digit has `r = w − 117(m − 1)`
 bits. [LimbLayout](LimbLayout.lean) places six public constants before
-the digits of every slot of `R`, preserving literal and private slots.
+the digits of each retained slot of `R`. The full bank always takes
+precedence when it fits. Only if the expansion exceeds 4,096 slots
+and fits the gate limit does [LimbPrefix](LimbPrefix.lean) omit digit
+copies of trailing literals beyond the last private slot and every
+gate address, including destinations. The original ring still passes
+all width and scope checks. The input order, gate operands and exact
+public text suffix are unchanged. There is no retry on later failure.
 Each private digit plus its own complement must equal `B − 1`, or
 `2^r − 1` at the top. The [binding proof](LimbLayoutSound.lean)
 recovers the original bounded words, including the comparison witnesses.

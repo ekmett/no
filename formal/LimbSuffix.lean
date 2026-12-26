@@ -1,3 +1,4 @@
+import LimbPrefix
 import ModuleFrameRound
 
 /- Preserve the original plan text, including whitespace and the final
@@ -49,11 +50,50 @@ def charge (m : Nat) : Nat × Nat → Gate → Option (Nat × Nat) :=
     | .mul .. => some (s+(m*m+4*m-4),g+(m*m+m*(m+1)/2+3*m-3))
     | _ => none
 
-def cost (text : String) (r : Record.Plan) : Option (Nat × Nat) :=
+def fullCost (text : String) (r : Record.Plan) : Option (Nat × Nat) :=
   let m := (r.width + 116)/117
   let priv := m * r.slots.count none
   let initial := (6 + m*r.slots.length + priv + 2*((text.utf8ByteSize + 30)/31) + 2, priv)
   r.gates.foldlM (init := initial) (charge m)
+
+-- Always prefer the original layout. Only structural slot overflow
+-- with an otherwise legal gate count permits a shorter literal bank.
+def choose (text : String) (r : Record.Plan) : Record.Plan × Option (Nat × Nat) :=
+  let sizes := fullCost text r
+  if sizes.any (fun (s,g) => decide (4096 < s ∧ g ≤ 16384)) then
+    let q := LimbPrefix.trim r
+    (q,fullCost text q)
+  else (r,sizes)
+
+@[inline] def cost (text : String) (r : Record.Plan) := (choose text r).2
+
+@[inline] def selected (text : String) (r : Record.Plan) := (choose text r).1
+
+theorem selected_keeps (text : String) (r : Record.Plan) :
+    LimbPrefix.Keeps r (selected text r) := by
+  simp only [selected,choose]
+  split
+  · exact LimbPrefix.trim_keeps _
+  · exact LimbPrefix.Keeps.refl _
+
+theorem selected_width (text : String) (r : Record.Plan) :
+    (selected text r).width = r.width := (selected_keeps text r).w
+
+theorem selected_count (text : String) (r : Record.Plan) :
+    (selected text r).slots.count none = r.slots.count none := (selected_keeps text r).count
+
+theorem cost_selected (text : String) (r : Record.Plan) :
+    cost text r = fullCost text (selected text r) := by
+  simp only [selected,cost,choose]
+  split <;> rfl
+
+theorem preferred {text : String} {r : Record.Plan} {s g : Nat}
+    (hit : fullCost text r = some (s,g)) (small : s ≤ 4096) :
+    selected text r = r := by
+  simp [selected,choose,hit,Nat.not_lt.mpr small]
+
+#print axioms selected_keeps
+#print axioms preferred
 
 -- Compare.supported on the already compiled ring plan. Check the
 -- cheap size limits before rendering and parsing the intermediate.
@@ -64,7 +104,7 @@ def supported (r : Record.Plan) : Bool :=
 theorem supported_compile (p : Record.Plan) :
     supported (Compare.compile p) = Compare.supported p := rfl
 
-def admit (text : String) (r : Record.Plan) : Bool :=
+@[inline] def admit (text : String) (r : Record.Plan) : Bool :=
   decide (text.utf8ByteSize ≤ 262144 ∧ 0 < r.width ∧ r.width ≤ 512) &&
     (((cost text r).any fun (s,g) => decide (s ≤ 4096 ∧ g ≤ 16384)) && supported r)
 
@@ -176,5 +216,16 @@ theorem admit_cost {text r} (ok : admit text r = true) :
     !admit "x" { r with gates := [.lt 0 1] } &&
     !admit "x" { r with width := 513 } &&
     !admit "x" { r with slots := List.replicate 700 none }
+
+-- Selection can shorten the arithmetic bank, never the scope or
+-- width checks on the original ring.
+#guard Id.run do
+  let bank := [none, some 3, none, some 6]
+  let r : Record.Plan := ⟨512,bank ++ List.replicate 850 (some 9),[.mul 0 1 3]⟩
+  let late := { r with slots := r.slots ++ [none] }
+  let wide := { r with slots := r.slots ++ [some (2^512)] }
+  return (selected "x" r).slots == bank && admit "x" r &&
+    !admit "x" late && !admit "x" wide &&
+    !admit "x" { r with gates := [.add 0 1 (r.slots.length - 1)] }
 
 end No.LimbSuffix

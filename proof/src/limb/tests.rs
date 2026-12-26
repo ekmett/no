@@ -94,3 +94,34 @@ fn ceiling_and_exact_source() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn literal_tail() -> Result<(), String> {
+    // An intervening literal, an unused private input, and a literal
+    // destination must all keep their addresses.
+    let prefix = "NO-NAT-1 512\nv\nk 3\nv\nk 6\n";
+    let tail = "k 9\n".repeat(850);
+    let build = |suffix: &str| {
+        let text = format!("{prefix}mul 0 1 3\n{suffix}");
+        let p = Plan::parse(&text)?;
+        let q = Lowered::build(&p, text.as_bytes())?;
+        Ok::<_, String>((p, q))
+    };
+    let (p, q) = build(&tail)?;
+    let (_, bare) = build("")?;
+    assert_eq!(q.plan.gates, bare.plan.gates);
+    let ring = p.compile_ring()?;
+    let data = q.encoder.encode(p.bits, &ring.lift("$values 2 7")?)?;
+    q.plan.compile_ring()?.pack(&data)?;
+    assert!(ring.lift("$values 3 7").is_err());
+    assert!(ring.lift("$values 2").is_err());
+    assert!(build(&format!("{tail}k {}\n", ones(513))).is_err());
+    assert!(build(&format!("{tail}v\n")).is_err());
+    assert!(build(&format!("{tail}add 0 1 {}\n", p.wires.len() - 1)).is_err());
+    let (_, changed) = build(&tail.replacen('9', "8", 1))?;
+    assert_ne!(q.plan.digest(), changed.plan.digest());
+    // No compaction when the complete layout fits.
+    let (_, extra) = build("k 9\n")?;
+    assert!(extra.plan.wires.len() >= bare.plan.wires.len() + 512_usize.div_ceil(DIGIT));
+    Ok(())
+}

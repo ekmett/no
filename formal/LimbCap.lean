@@ -44,13 +44,13 @@ private theorem blocks_safe {gs : List Gate} (ring : ∀ g ∈ gs, Compare.Ring 
     exact (LimbEmit.block ring.1 start scope.1).append (ih ring.2 (by omega) scope.2)
 
 private theorem pin (text : String) (p : Plan) (size : count p.width ≤ 5)
-    (hi : i < 6) : Limit (layout text p) i := by
+    (hi : i < 6) : Limit (rawLayout text p) i := by
   have max := Nat.pow_le_pow_right (by decide : 0 < 2) (LimbDigits.top_le p.width)
   have bound := Nat.mul_le_mul_right base size
   have small : 5 * base < 2^120 := by decide
   have exponent : base = 2^117 := rfl
-  have slot : (layout text p).slots[i]? = ((constants p.width).map some)[i]? := by
-    simp only [layout,front]
+  have slot : (rawLayout text p).slots[i]? = ((constants p.width).map some)[i]? := by
+    simp only [rawLayout,front]
     repeat rw [List.getElem?_append_left (by simp [constants];omega)]
   unfold Limit
   rw [slot]
@@ -92,15 +92,15 @@ private theorem protected_factor {w : Nat} {slots : Slots} {gs : List Gate}
       List.getElem?_append_right fromBank]
     simp [show i-(front w slots).length < n by omega]
 
-private theorem layout_ring_bits (text : String) (width : p.width ≤ 512)
+private theorem rawLayout_ring_bits (text : String) (width : p.width ≤ 512)
     (ring : ∀ g ∈ p.gates, Compare.Ring g)
     (scope : ∀ g ∈ p.gates, ∀ j ∈ g.reads, j < p.slots.length) :
-    let q := layout text p
+    let q := rawLayout text p
     (∀ g ∈ q.gates, Compare.Ring g) ∧
     RetainedBound.bits (Compare.compile q) (CompareWidths.profile q) ≤ 241 := by
   let m := count p.width
   let bank := front p.width p.slots
-  let plan := layout text p
+  let plan := rawLayout text p
   have size : m ≤ 5 := LimbDigits.count_le width
   have start : 6+p.slots.length*m ≤ bank.length := by
     unfold bank
@@ -110,7 +110,7 @@ private theorem layout_ring_bits (text : String) (width : p.width ≤ 512)
       (bank.length+cost m p.gates) plan.gates :=
     (bounds_safe _ _ _ _ (by omega)).append (blocks_safe ring start scope)
   refine ⟨safe.ring,?_⟩
-  apply LimbWidth.retained_bits rfl safe.ring (layout_scope text ring scope)
+  apply LimbWidth.retained_bits rfl safe.ring (rawLayout_scope text ring scope)
   intro x y z mem
   have pair := safe.safe _ mem
   have get {i} (arg : LimbEmit.Factor (6+p.slots.length*m) bank.length
@@ -118,6 +118,16 @@ private theorem layout_ring_bits (text : String) (width : p.width ≤ 512)
     protected_factor (text:=text) (gs:=blocks m bank.length p.gates) rfl
       (fun _ => pin text p size) safe arg
   exact ⟨get pair.1,get pair.2.1⟩
+
+private theorem layout_ring_bits (text : String) (width : p.width ≤ 512)
+    (ring : ∀ g ∈ p.gates, Compare.Ring g)
+    (scope : ∀ g ∈ p.gates, ∀ j ∈ g.reads, j < p.slots.length) :
+    let q := layout text p
+    (∀ g ∈ q.gates, Compare.Ring g) ∧
+    RetainedBound.bits (Compare.compile q) (CompareWidths.profile q) ≤ 241 := by
+  have h := LimbSuffix.selected_keeps text p
+  exact rawLayout_ring_bits text (by rw [h.w]; exact width)
+    (by rw [h.gates]; exact ring) (h.scope scope)
 
 theorem layout_bits (text : String) (width : p.width ≤ 512)
     (ring : ∀ g ∈ p.gates, Compare.Ring g)

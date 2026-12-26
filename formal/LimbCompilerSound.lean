@@ -110,14 +110,14 @@ private theorem stores {xs ys zs : List Nat} :
   rw [Compare.stores_append,Compare.stores_append,Nat.zero_add] at all
   exact all.1
 
-theorem layout_scope {r : Plan} (text : String)
+theorem rawLayout_scope {r : Plan} (text : String)
     (ring : ∀ g ∈ r.gates, Compare.Ring g)
     (scope : ∀ g ∈ r.gates, ∀ j ∈ g.reads, j < r.slots.length) :
-    ∀ g ∈ (layout text r).gates, ∀ i ∈ g.reads, i < (layout text r).slots.length := by
+    ∀ g ∈ (rawLayout text r).gates, ∀ i ∈ g.reads, i < (rawLayout text r).slots.length := by
   have start : 6+r.slots.length * count r.width ≤ (front r.width r.slots).length := by
     rw [front_length]
     exact Nat.le_add_right _ _
-  simp only [layout,List.length_append,List.length_replicate]
+  simp only [rawLayout,List.length_append,List.length_replicate]
   intro g mem i hit
   rcases List.mem_append.mp mem with head | tail
   · have := boundGates_inside _ _ g head i hit
@@ -127,11 +127,11 @@ theorem layout_scope {r : Plan} (text : String)
 
 open PermutationTape (bind_append variableCells public_bind)
 
-theorem layout_forward {text : String} {r : Plan} {ins xs : List Nat}
+theorem rawLayout_forward {text : String} {r : Plan} {ins xs : List Nat}
     (bound : text.utf8ByteSize ≤ 262144) (size : 0 < r.width ∧ r.width ≤ 512)
     (ring : ∀ g ∈ r.gates, Compare.Ring g)
     (bind : Binds r.slots ins xs) (fit : Record.InRange r xs) (ok : Accept r.gates (values xs)) :
-    Record.check (layout text r)
+    Record.check (rawLayout text r)
       (inputs r.width ins ++ scratch (count r.width) (values xs) r.gates) = true := by
   obtain ⟨bank,small,read⟩ := open_forward size bind fit.1
   let aux := scratch (count r.width) (values xs) r.gates
@@ -142,18 +142,18 @@ theorem layout_forward {text : String} {r : Plan} {ins xs : List Nat}
   · rw [List.forall_mem_append,List.forall_mem_append]
     exact ⟨⟨small,scratch_fits (limbs size) ring⟩,LimbSuffix.words_bound bound⟩
   · rw [placement.width]
-    exact layout_scope text ring (by rw [← bind.width]; exact fit.2)
+    exact rawLayout_scope text ring (by rw [← bind.width]; exact fit.2)
   · obtain ⟨A,B⟩ := stores (xs := cells r.width xs ins) (ys := aux)
       (zs := LimbSuffix.words text)
     obtain ⟨protection,agree⟩ := read _ A
     rw [bank.width] at B
     exact (independent _).mpr ⟨protection,(blocks_exact size ring fit.2 fit.1 agree _).mpr ⟨ok,B⟩⟩
 
-theorem layout_backward {text : String} {r : Plan} {data : List Nat}
+theorem rawLayout_backward {text : String} {r : Plan} {data : List Nat}
     (size : 0 < r.width ∧ r.width ≤ 512) (ring : ∀ g ∈ r.gates, Compare.Ring g)
     (scope : ∀ g ∈ r.gates, ∀ j ∈ g.reads, j < r.slots.length)
     (literals : ∀ k, some k ∈ r.slots → k < 2^r.width)
-    (ok : Record.check (layout text r) data = true) :
+    (ok : Record.check (rawLayout text r) data = true) :
     ∃ ins xs, Binds r.slots ins xs ∧ Record.check r ins = true ∧
       data = inputs r.width ins ++ scratch (count r.width) (values xs) r.gates := by
   obtain ⟨ys,bind,_,accepted⟩ := Record.check_iff.mp ok
@@ -163,10 +163,10 @@ theorem layout_backward {text : String} {r : Plan} {data : List Nat}
   have len : aux.length = cost (count r.width) r.gates := by
     have total := Compare.count bind
     have zero : (LimbSuffix.slots text).count none = 0 := (Compare.count fixed).symm
-    simp only [layout,List.count_append,zero,List.count_replicate] at total
+    simp only [rawLayout,List.count_append,zero,List.count_replicate] at total
     simp [aux,List.length_drop,ws,total]
   have bank : Binds ws (data.take (ws.count none)) (ys.take ws.length) := by
-    simp only [layout,List.append_assoc] at bind
+    simp only [rawLayout,List.append_assoc] at bind
     exact Compare.take_binding bind
   have placement := bind_append (bind_append bank (variableCells aux)) fixed
   rw [List.append_nil,len,show data.take (ws.count none) ++ aux = data from
@@ -183,6 +183,53 @@ theorem layout_backward {text : String} {r : Plan} {data : List Nat}
   refine ⟨ins,xs,bound,Record.check_iff.mpr ⟨_,bound,⟨fit,reads⟩,good⟩,?_⟩
   rw [← original,← unique]
   exact (List.take_append_drop ..).symm
+
+private theorem scratch_eq {x y : Values} {gs : List Gate} (m : Nat)
+    (eq : ∀ g ∈ gs, ∀ j ∈ g.reads, x j = y j) :
+    scratch m x gs = scratch m y gs := by
+  unfold scratch
+  induction gs with
+  | nil => rfl
+  | cons g gs ih =>
+    obtain ⟨here,tail⟩ := List.forall_mem_cons.mp eq
+    rw [List.flatMap_cons,List.flatMap_cons,ih tail]
+    cases g <;> simp [Gate.reads] at here <;> simp [LimbEmit.aux] <;> rw [here.1,here.2.1]
+
+theorem layout_scope {r : Plan} (text : String)
+    (ring : ∀ g ∈ r.gates, Compare.Ring g)
+    (scope : ∀ g ∈ r.gates, ∀ j ∈ g.reads, j < r.slots.length) :
+    ∀ g ∈ (layout text r).gates, ∀ i ∈ g.reads, i < (layout text r).slots.length := by
+  have h := LimbSuffix.selected_keeps text r
+  exact rawLayout_scope text (by rw [h.gates]; exact ring) (h.scope scope)
+
+theorem layout_forward {text : String} {r : Plan} {ins xs : List Nat}
+    (bound : text.utf8ByteSize ≤ 262144) (size : 0 < r.width ∧ r.width ≤ 512)
+    (ring : ∀ g ∈ r.gates, Compare.Ring g)
+    (bind : Binds r.slots ins xs) (fit : Record.InRange r xs) (ok : Accept r.gates (values xs)) :
+    Record.check (layout text r)
+      (inputs r.width ins ++ scratch (count r.width) (values xs) r.gates) = true := by
+  have h := LimbSuffix.selected_keeps text r
+  have short := h.take bind
+  have pass := rawLayout_forward (r := LimbSuffix.selected text r) bound
+    (by rw [h.w]; exact size) (by rw [h.gates]; exact ring) short
+    (h.range bind fit) (h.accept bind fit ok)
+  rw [h.w,h.gates,← scratch_eq _ (h.reads (bind.width ▸ fit.2) bind short)] at pass
+  exact pass
+
+theorem layout_backward {text : String} {r : Plan} {data : List Nat}
+    (size : 0 < r.width ∧ r.width ≤ 512) (ring : ∀ g ∈ r.gates, Compare.Ring g)
+    (scope : ∀ g ∈ r.gates, ∀ j ∈ g.reads, j < r.slots.length)
+    (literals : ∀ k, some k ∈ r.slots → k < 2^r.width)
+    (ok : Record.check (layout text r) data = true) :
+    ∃ ins xs, Binds r.slots ins xs ∧ Record.check r ins = true ∧
+      data = inputs r.width ins ++ scratch (count r.width) (values xs) r.gates := by
+  have h := LimbSuffix.selected_keeps text r
+  obtain ⟨ins,ys,short,checked,eq⟩ := rawLayout_backward (r := LimbSuffix.selected text r)
+    (text := text) (by rw [h.w]; exact size) (by rw [h.gates]; exact ring)
+    (h.scope scope) (h.literals literals) ok
+  obtain ⟨xs,full⟩ := h.extend short
+  refine ⟨ins,xs,full,(h.check_iff scope literals).mpr checked,?_⟩
+  rw [eq,h.w,h.gates,scratch_eq _ (h.reads scope full short)]
 
 variable {text : String} {p : Plan}
 

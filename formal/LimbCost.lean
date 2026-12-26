@@ -63,20 +63,39 @@ private theorem fold_iff (size : 1 ≤ m ∧ m ≤ 5) (gs : List Gate) (i s g u 
       simp [cost,Nat.add_assoc]
     · cases op <;> simp [Compare.Ring] at ring <;> simp [charge,Compare.Ring]
 
-theorem cost_iff (text : String) (r : Record.Plan) (s g : Nat)
+theorem fullCost_iff (text : String) (r : Record.Plan) (s g : Nat)
     (size : 1 ≤ count r.width ∧ count r.width ≤ 5) :
-    LimbSuffix.cost text r = some (s,g) ↔
+    LimbSuffix.fullCost text r = some (s,g) ↔
       (∀ op ∈ r.gates, Compare.Ring op) ∧
-      (layout text r).slots.length = s ∧ (layout text r).gates.length = g := by
-  dsimp only [LimbSuffix.cost]
+      (rawLayout text r).slots.length = s ∧ (rawLayout text r).gates.length = g := by
+  dsimp only [LimbSuffix.fullCost]
   rw [← show count r.width = (r.width+116)/117 by rfl]
   rw [fold_iff size r.gates (LimbLayout.front r.width r.slots).length]
-  simp only [layout,LimbLayout.boundGates,List.length_append,bounds_length,
+  simp only [rawLayout,LimbLayout.boundGates,List.length_append,bounds_length,
     List.length_replicate,LimbSuffix.length,LimbLayout.front_length]
   rw [Nat.mul_comm r.slots.length,Nat.mul_comm (r.slots.count none)]
   simp only [and_congr_right_iff]
   intro _
   omega
+
+theorem cost_iff (text : String) (r : Record.Plan) (s g : Nat)
+    (size : 1 ≤ count r.width ∧ count r.width ≤ 5) :
+    LimbSuffix.cost text r = some (s,g) ↔
+      (∀ op ∈ r.gates, Compare.Ring op) ∧
+      (layout text r).slots.length = s ∧ (layout text r).gates.length = g := by
+  have h := LimbSuffix.selected_keeps text r
+  rw [LimbSuffix.cost_selected,fullCost_iff _ _ _ _ (by rw [h.w]; exact size),h.gates]
+  rfl
+
+theorem layout_preserved {text : String} {r : Record.Plan}
+    (size : 1 ≤ count r.width ∧ count r.width ≤ 5)
+    (ring : ∀ op ∈ r.gates, Compare.Ring op)
+    (fits : (rawLayout text r).slots.length ≤ 4096) :
+    layout text r = rawLayout text r := by
+  have hit := (fullCost_iff text r _ _ size).mpr ⟨ring,rfl,rfl⟩
+  rw [layout,LimbSuffix.preferred hit fits]
+
+#print axioms layout_preserved
 
 theorem admitted_lengths {text : String} {r : Record.Plan}
     (ok : LimbSuffix.admit text r = true) :
