@@ -1,5 +1,5 @@
 import NativeWorld
-import AnswerSupport
+import CoverPermutation
 
 /- An exact finite-coordinate representation of the manifest product.
    Its public joint law bounds every complete stream after conditioning

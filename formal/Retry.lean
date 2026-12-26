@@ -1,4 +1,4 @@
-import ResidualRun
+import ResidualCore
 
 /- An adaptive search over the native verifier's ideal challenges.
    A query address has one immutable interpretation and one answer.

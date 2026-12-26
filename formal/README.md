@@ -7002,12 +7002,13 @@ reconstruction, checking the residual gates is equivalent to checking
 the original plan. The reverse request reads only retained variables.
 Slot bounds and payload authentication are separate obligations.
 
-[ResidualRun.lean](ResidualRun.lean) transfers the one-run bound using
+[ResidualCore.lean](ResidualCore.lean) transfers the one-run bound using
 the exact omitted equations and the original slot bounds. `prepared`
 recovers the matching record from accepted residual preparation.
 `table` constructs its prescribed rows and proves that the resident
-evaluation gives all five expected openings. `compiled` handles the
-comparison plan of a decoded and certified scalar query. `triangle`
+evaluation gives all five expected openings.
+[`compiled`](ResidualRun.lean) handles the comparison plan of a decoded
+and certified scalar query. `triangle`
 handles the normalized LF judgment for the two input legs. All use
 the same prior fixation, authentication and conditional sampling
 assumptions as the full-layout game.
@@ -9872,7 +9873,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.LinkedComplete.trace and complete](LinkedComplete.lean) | A satisfying integer record supplies a valid polynomial trace and all five matching claims. The linked verifier accepts its honest proof under the sampling and format premises. | [Linked verification](NativeProjection.lean) |
 | [No.FriSize.write_limit and layout](FriSize.lean) | All honest unmasked native proofs with 512 draws fit the byte cap. The plan decoder also bounds both padded trace layouts. | [Proof file limit](../proof/lean/CheckProjection.lean) |
 | [No.NativeHeader.parse_render, shift_exists and complete](NativeHeader.lean) | The linked completeness proof constructs a parseable statement and obtains a valid shift from the native search. | [Statement parser](NativeFri.lean) |
-| [No.ResidualRun.fixed, prepared, table, compiled and triangle](ResidualRun.lean) | One-run bound on the public residual gate list, including comparison compilation and the triangle judgment. | [Residual verifier](../SOUNDNESS.md#one-residual-layout-oracle-interaction) |
+| [No.ResidualRun.fixed, prepared, table and triangle](ResidualCore.lean) and [compiled](ResidualRun.lean) | One-run bound on the public residual gate list, including comparison compilation and the triangle judgment. | [Residual verifier](../SOUNDNESS.md#one-residual-layout-oracle-interaction) |
 | [No.Retry.coverage, counts, sound and residual](Retry.lean) | Adaptive search can reuse the same typed answers and choose a complete transcript after all replies. Each fresh address consumes its own stage budget. | [Retry assumptions](../SOUNDNESS.md#adaptive-retries-across-commitments) |
 | [No.NativeAddress.injective, key_eq, candidates and framed](NativeAddress.lean) | Serialized requests distinguish all five retry stages and bind each ordered fold prefix. | [Native transcript](NativeFri.lean) |
 | [No.NativeOwnership.parse_iff, blake_iff, shake_iff and Complete.fresh_at](NativeOwnership.lean) | Classify native request groups and prove freshness of each reservation at a new group. | [Journal](NativeJournal.lean) |

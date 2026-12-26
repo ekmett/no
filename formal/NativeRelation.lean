@@ -1,4 +1,5 @@
 import NativeSearch
+import SourceText
 
 /- Public transparent natural-number queries over the supplied plan.
    Reconstruct the displayed answer from the opened declarations.

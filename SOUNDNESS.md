@@ -552,7 +552,7 @@ no Fiat–Shamir reduction for the concrete hash transcript.
 
 ### One residual-layout oracle interaction
 
-[No.ResidualRun.fixed](formal/ResidualRun.lean) proves the same
+[No.ResidualRun.fixed](formal/ResidualCore.lean) proves the same
 `SingleRun.Bound` with B computed on `Boundary.residuals p` and n taken
 from the padded residual rows. `restrict` keeps all original slots and
 bounds. Exact omitted equations make the reduced and original integer

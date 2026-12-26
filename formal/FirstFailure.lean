@@ -1,5 +1,5 @@
 import GateWidths
-import ResidualRun
+import ResidualCore
 
 /- A public residual bound for one fixed, bounded assignment. The scan
    assumes a gate holds only when computing bounds for later gates.

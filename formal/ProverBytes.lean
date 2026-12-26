@@ -1,7 +1,7 @@
 import FrameView
 import GoldSampler
 import FieldDraw
-import AnswerSupport
+import CoverPermutation
 
 /- Exact stopping prefixes for independent byte tapes. The natural
    number m records the word that produced the kth accepted field

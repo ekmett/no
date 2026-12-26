@@ -1,5 +1,5 @@
 import ScalarView
-import AnswerSupport
+import CoverPermutation
 
 /- The native prover draws 2n coefficients of the composition mask,
    then h coefficients apiece for R_X, R_Y and R_Z. In the arithmetic

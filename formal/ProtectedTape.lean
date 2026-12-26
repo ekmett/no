@@ -1,5 +1,5 @@
 import ProtectedIndices
-import AnswerSupport
+import CoverPermutation
 
 /- One tape of canonical Goldilocks elements in the order consumed by
    agreement.rs. The exact-length population excludes missing reads. -/

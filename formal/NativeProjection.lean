@@ -1,5 +1,5 @@
 import NativeFri
-import ResidualRun
+import ResidualCore
 import PriorFixation
 
 /- Local linked verification. Pin exactly the expanded opening before

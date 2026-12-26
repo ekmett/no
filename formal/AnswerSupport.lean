@@ -1,3 +1,4 @@
+import CoverPermutation
 import SignedQuery
 import OrderedSecants
 import FactorDifference
@@ -1180,21 +1181,6 @@ private theorem rank_exists {bs r} (hit : r ∈ product bs) :
     · simp [digits,radix,Nat.add_mul_mod_self_left,Nat.mod_eq_of_lt hj,
         Nat.add_mul_div_left _ _ (Nat.zero_lt_of_lt hj),Nat.div_eq_of_lt hj]
 
--- A cover of a distinct list with the same size has neither omissions
--- nor extra ranks. The independent enumerator may use a different order.
-theorem perm_of_cover [DecidableEq α] {xs ys : List α}
-    (nd : xs.Nodup) (len : xs.length = ys.length) (cover : xs ⊆ ys) : xs.Perm ys := by
-  induction xs generalizing ys with
-  | nil => simp [List.length_eq_zero_iff.mp len.symm]
-  | cons x xs ih =>
-    obtain ⟨fresh,tail⟩ := List.nodup_cons.mp nd
-    have h : x ∈ ys := cover (by simp)
-    apply List.cons_perm_iff_perm_erase.mpr
-    refine ⟨h,ih tail (by simp [List.length_erase_of_mem h,← len]) ?_⟩
-    intro y hy
-    have ne : y ≠ x := fun eq => fresh (eq ▸ hy)
-    exact (List.mem_erase_of_ne ne).mpr (cover (by simp [hy]))
-
 private theorem ranks {cs pub bs} (found : (roots pub).mapM (box cs) = some bs) :
     let read := restore pub ∘ values
     ((product bs).map read).Perm ((List.range (count bs)).map (read ∘ digits bs)) := by
@@ -1555,7 +1541,6 @@ def Projection.index (ks : Array (List Int)) (witness : List Int → Option (Lis
 #print axioms grid_ready
 #print axioms grid_wide
 #print axioms Projection.keys_index
-#print axioms perm_of_cover
 #print axioms Projection.key_eq
 #print axioms same_ranks
 #print axioms rank_bound
