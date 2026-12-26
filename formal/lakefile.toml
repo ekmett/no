@@ -261,6 +261,8 @@ roots = [
   "ClassLower",
   "ClassGraph",
   "ClassShape",
+  "ClassDispatch",
+  "ClassDispatchOrder",
   "ClassCheck",
   "ClassMeaning",
   "ClassCertificate",

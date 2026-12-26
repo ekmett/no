@@ -1,6 +1,7 @@
 import DefinitionCheck
 import ClassGraph
 import ClassShape
+import ClassDispatch
 
 /- A closed class application has two hidden arguments. Check their
    identity on the actual caller after decoding it, including underneath
@@ -37,19 +38,6 @@ inductive Coherent (r : Registration) : Nat → Proof → Prop where
   | pair : Coherent r n x → Coherent r n y → Coherent r n (.pair x y)
   | fst : Coherent r n x → Coherent r n (.fst b x)
   | snd : Coherent r n x → Coherent r n (.snd a x)
-
-private def coherent (r : Registration) (n : Nat) :
-    (e : Proof) → Option (PLift (Coherent r n e))
-  | .localVar i => if h : i < n + r.block.first then some ⟨.atom h⟩ else none
-  | .app .many _ (.atTy _ (.base (.atom c)) (.localVar m)) (.localVar d) =>
-    if h : Selected r n m c d then some ⟨.method h⟩
-    else if h : Called r n m c d then some ⟨.helper h⟩ else none
-  | .lam _ t => return ⟨.lam (← coherent r (n+1) t).down⟩
-  | .app _ _ f x => return ⟨.app (← coherent r n f).down (← coherent r n x).down⟩
-  | .pair x y => return ⟨.pair (← coherent r n x).down (← coherent r n y).down⟩
-  | .fst _ x => return ⟨.fst (← coherent r n x).down⟩
-  | .snd _ x => return ⟨.snd (← coherent r n x).down⟩
-  | _ => none
 
 -- Independently check every local call against its exact raw binders.
 -- Visible operands are below the dictionary. Only a previous method
@@ -237,6 +225,148 @@ structure Layout (r : Registration) : Prop where
   extent : r.unpack + 1 + r.entries.length = r.header.objects.length
   helpers : ∀ e ∈ r.helpers, Forwarded r e
 
+section
+open ClassDispatch (Catalog Contract)
+
+-- Methods and forwarding helpers of this registration each take one
+-- carrier. The class family selects its dictionary at position zero.
+private def unary (r : Registration) : Contract := ⟨1,[(r.block.family.id,0)]⟩
+
+private def functions (r : Registration) : Catalog.Calls :=
+  (r.methods ++ r.helpers).map fun e => (e.1,unary r)
+
+private def providers (r : Registration) : Catalog.Providers :=
+  r.instances.map fun e => ((r.block.family.id,e.1),e.2.1)
+
+def Registration.catalog (r : Registration) : Option Catalog :=
+  Catalog.make r.block.first (functions r) (providers r)
+
+private theorem projects (cls k : Nat) (xs : List (Nat × Nat × Raw)) :
+    (xs.map fun e => ((cls,e.1),e.2.1)).lookup (cls,k) = (xs.lookup k).map Prod.fst := by
+  induction xs with
+  | nil => rfl
+  | cons e xs ih =>
+    rcases e with ⟨j,d,t⟩
+    by_cases h : k = j
+    · simp [h]
+    · have ne : (cls,k) ≠ (cls,j) := by simp [h]
+      simp [List.lookup_cons,beq_eq_false_iff_ne.mpr h,beq_eq_false_iff_ne.mpr ne,ih]
+
+private theorem mapped {α : Type} (tag : α) (m : Nat) (xs : List (Nat × Raw)) (d : α) :
+    (xs.map fun e => (e.1,tag)).lookup m = some d ↔
+      (∃ e ∈ xs, m = e.1) ∧ d = tag := by
+  induction xs with
+  | nil => simp
+  | cons e xs ih =>
+    rcases e with ⟨j,t⟩
+    by_cases h : m = j
+    · simp [h,eq_comm]
+    simp [List.lookup_cons,h,beq_eq_false_iff_ne.mpr h,ih]
+
+variable {r : Registration} {c : Catalog} {n : Nat} {e : Proof}
+
+private theorem calls (made : r.catalog = some c) :
+    ClassDispatch.Call c n e ↔ ∃ m k d a b,
+      e = .app .many a (.atTy b (.base (.atom k)) (.localVar m)) (.localVar d) ∧
+      (Selected r n m k d ∨ Called r n m k d) := by
+  obtain ⟨_,head,evidence⟩ := Catalog.made made
+  have lookup (k) : c.evidence r.block.family.id k = (r.instances.lookup k).map Prod.fst :=
+    (evidence _ _).trans (projects _ _ _)
+  have union (m k d) : Selected r n m k d ∨ Called r n m k d ↔
+      Selects r (r.methods ++ r.helpers) n m k d := by
+    simp only [Selected,Called,Selects,List.mem_append,or_and_right,exists_or]
+  simp only [union]
+  constructor
+  · rintro ⟨m,ts,ds,f,trace,slot,len,args⟩
+    rw [head,functions,mapped] at slot
+    obtain ⟨⟨row,mem,rfl⟩,rfl⟩ := slot
+    obtain ⟨k,rfl⟩ := List.length_eq_one_iff.mp len
+    rw [unary,ClassDispatch.expected_one,lookup,Option.map_map] at args
+    obtain ⟨pair,hit,rfl⟩ := Option.map_eq_some_iff.mp args
+    obtain ⟨a,b,shape⟩ := ClassDispatch.trace_singleton_iff.mp trace
+    exact ⟨_,_,_,a,b,shape,⟨row,mem,rfl⟩,by simp [hit]⟩
+  · rintro ⟨m,k,d,a,b,rfl,⟨row,mem,rfl⟩,slot⟩
+    obtain ⟨pair,hit,rfl⟩ := Option.map_eq_some_iff.mp slot
+    refine ⟨row.1,[k],_,unary r,ClassDispatch.trace_singleton_iff.mpr ⟨_,_,rfl⟩,?_,rfl,?_⟩
+    · rw [head,functions,mapped]
+      exact ⟨⟨row,mem,rfl⟩,rfl⟩
+    · simp [unary,ClassDispatch.expected_one,lookup,hit]
+
+theorem coherent_iff (made : r.catalog = some c) :
+    ClassDispatch.OK c n e ↔ Coherent r n e := by
+  have first := (Catalog.made made).1
+  constructor
+  · intro ok
+    induction ok with
+    | atom h => exact .atom (by rwa [first] at h)
+    | call hit =>
+      obtain ⟨_,_,_,_,_,rfl,method|helper⟩ := (calls made).mp hit
+      · exact .method method
+      · exact .helper helper
+    | lam _ h => exact .lam h
+    | app _ _ f x => exact .app f x
+    | pair _ _ x y => exact .pair x y
+    | fst _ h => exact .fst h
+    | snd _ h => exact .snd h
+  · intro ok
+    induction ok with
+    | atom h => exact .atom (by rwa [first])
+    | method h => exact .call ((calls made).mpr ⟨_,_,_,_,_,rfl,.inl h⟩)
+    | helper h => exact .call ((calls made).mpr ⟨_,_,_,_,_,rfl,.inr h⟩)
+    | lam _ h => exact .lam h
+    | app _ _ f x => exact .app f x
+    | pair _ _ x y => exact .pair x y
+    | fst _ h => exact .fst h
+    | snd _ h => exact .snd h
+
+#print axioms coherent_iff
+
+-- Filtering by graph sites preserves registration order and key
+-- uniqueness. In particular, omissions cannot make the catalog fail.
+theorem Layout.catalog (l : Layout r) (unpack : validUnpack r.header r.block r.unpack)
+    (sites : List BodySite) : (r.reached sites).catalog.isSome := by
+  let live := r.reached sites
+  have slots : (functions live).map Prod.fst ++ (providers live).map Prod.snd =
+      live.entries.map Prod.fst := by
+    simp [functions,providers,Registration.entries,Function.comp_def]
+  have sub : (live.entries.map Prod.fst).Sublist (List.range' (r.unpack+1) r.entries.length) := by
+    rw [← l.order]
+    apply List.Sublist.map
+    exact (List.filter_sublist.append List.filter_sublist).append
+      (List.filter_sublist.map Prod.snd)
+  unfold Registration.catalog
+  apply Catalog.make_isSome
+  · rw [slots]
+    exact (List.nodup_range' ..).sublist sub
+  · rw [slots]
+    intro j mem
+    obtain ⟨i,_,eq⟩ := List.mem_range'.mp (sub.subset mem)
+    have pos : r.unpack = r.block.first + 2 := by
+      unfold validUnpack at unpack
+      split at unpack <;> try contradiction
+      split at unpack <;> try contradiction
+      exact (of_decide_eq_true (Bool.and_eq_true_iff.mp unpack).1).1
+    change r.block.first ≤ j
+    omega
+  · have unique : (live.instances.map Prod.fst).Nodup :=
+      l.keys.sublist (List.filter_sublist.map Prod.fst)
+    simpa [providers,List.Nodup,List.pairwise_map,Function.comp_def] using unique
+  · intro f mem
+    obtain ⟨_,_,rfl⟩ := List.mem_map.mp mem
+    simp [Contract.Valid,unary]
+
+theorem Layout.check_iff (l : Layout r) (unpack : validUnpack r.header r.block r.unpack)
+    (sites : List BodySite) :
+    (r.reached sites).catalog.any (fun c => ClassDispatch.check c n e) ↔
+      Coherent (r.reached sites) n e := by
+  obtain ⟨c,made⟩ := Option.isSome_iff_exists.mp (l.catalog unpack sites)
+  rw [made,Option.any,ClassDispatch.check_iff,coherent_iff made]
+
+#print axioms Layout.catalog
+#print axioms Layout.check_iff
+
+end
+
 -- All reached definitions require original sites. Only unreached
 -- declarations may use the separate source check.
 structure Checked (r : Registration) (s : Statement) (sites : List BodySite)
@@ -267,7 +397,8 @@ def checkLayout (r : Registration) : Option (PLift (Layout r)) := do
         fun e mem => by obtain ⟨ok⟩ := helpers.down e mem; exact ok.down⟩
   failure
 
-private def checkViews (r : Registration) (s : Statement) (sites : List BodySite) :
+private def checkViews (r : Registration) (s : Statement) (sites : List BodySite)
+    (unpack : validUnpack r.header r.block r.unpack) :
     Option (Checked r s sites) := do
   let live := r.reached sites
   if shape : live.methods ≠ [] ∧ live.entries.length = sites.length then
@@ -279,9 +410,10 @@ private def checkViews (r : Registration) (s : Statement) (sites : List BodySite
     match parsed : program s with
     | none => failure
     | some caller =>
-      let selected ← coherent live 0 caller.term
-      if valid : Index.verify s.globals s.goal caller.term then
-        return ⟨layout.down,caller,parsed,valid,selected.down,shape.1,shape.2,bodies.down,others.down⟩
+      if selected : live.catalog.any (fun c => ClassDispatch.check c 0 caller.term) then
+        if valid : Index.verify s.globals s.goal caller.term then
+          return ⟨layout.down,caller,parsed,valid,(layout.down.check_iff unpack sites).mp selected,
+            shape.1,shape.2,bodies.down,others.down⟩
   failure
 
 -- This proof-relevant result keeps the registration and the Program
@@ -303,7 +435,7 @@ def view (r : Registration) (g : Graph) (sites : List BodySite) :
         simp [IndexEvents.model,Option.bind_eq_some_iff] at built
         obtain ⟨_,_,_,rfl⟩ := built
         rfl
-      return ⟨s,same,built,ok,← checkViews r s sites⟩
+      return ⟨s,same,built,ok,← checkViews r s sites ok⟩
   failure
 
 -- Both readers supply the same class probe. Registration and verification
@@ -315,6 +447,33 @@ def checkProbe (probe : Probe) (dag : String) : Option Ty := do
 
 def check (src dag : String) : Option Ty := do
   checkProbe (← read src) dag
+
+-- Both paper witnesses check at the same type. Only the selected
+-- one may fill the second position of the mixed application.
+#guard Id.run do
+  let some h := EventText.header "hue : type
+ink : type -> type
+paper : type -> type
+paint : {0 a : type}. ink a -> paper a -> a
+tint : ink hue
+sheet : paper hue
+alternate : paper hue
+%synth use : hue" | return false
+  let some k := h.atoms.findIdx? (· == "hue") | return false
+  let some [ink,paper] := ["ink","paper"].mapM (fun name =>
+    h.families.findIdx? (·.1 == name)) | return false
+  let some [paint,tint,sheet,other] := ["paint","tint","sheet","alternate"].mapM (fun name =>
+    h.objects.findIdx? (·.1 == name)) | return false
+  let some c := ClassDispatch.Catalog.make paint [(paint,⟨1,[(ink,0),(paper,0)]⟩)]
+    [((ink,k),tint),((paper,k),sheet)] | return false
+  let call (d : Nat) : Option Bool := do
+    let ref := fun i => Raw.atom (objectKey i)
+    let e := Eliminators.apps (ref paint) [(Form.atom k).dataRaw,ref tint,ref d]
+    let s ← model h (← sourceGraph h e)
+    let p ← program s
+    guard (Index.verify s.globals s.goal p.term)
+    return ClassDispatch.check c 0 p.term
+  return call sheet == some true && call other == some false
 
 end No.EventText.Classes
 
