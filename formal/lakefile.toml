@@ -1404,6 +1404,7 @@ roots = [
   "LFExactDispatchSound",
   "LFRelativeSolveSound",
   "LFRelativeSearchSound",
+  "LFRelativeArity",
   "LFRelativeGrammar",
   "LFRelativeReadbackSound",
   "LFRelativeProofSound",

@@ -57,18 +57,19 @@ def globals (s : Source) : Option (Array Global) := do
 def reference (rows : Array Global) (ctx : List Shape) :
     Raw → Option (String × Shape)
   | .var i => return (binder (ctx.length-1-i),← ctx[i]?)
-  | .nat => return ("nat",.leaf)
+  | .nat => return ("nat",.rigid)
   | .atom i => do
     let g ← rows[i+1]?
     guard (g.head = .atom i)
     return (g.name,g.form)
   | _ => none
 
--- In argument position an unapplied implicit binder would cause the
--- reader to add an argument unless the expected product is implicit.
+-- With no written operands left, a rigid result bounds the number
+-- of remaining products. Inserting an implicit would leave too few.
 def compatible : Option Shape → Shape → Bool
-  | none,_ | some (.pi true ..),_ => true
-  | _,.pi true .. => false
+  | some (.pi false _ expected),.pi true _ actual =>
+    actual.fixed && decide (actual.arity ≤ expected.arity)
+  | some .leaf,.pi true .. | some .rigid,.pi true .. => false
   | _,_ => true
 
 structure Part where
@@ -97,7 +98,7 @@ def spell (rows : Array Global) : Nat → Nat → List Shape → Option Shape �
 
 def render (s : Source) (term : Raw) : Option String := do
   let rows ← globals s
-  let goal ← shape s.goal s.binders
+  let goal ← goalShape s
   let p ← spell rows 256 32768 [] (some goal) term
   let ts := s.name :: "=" :: p.expr.tokens
   guard ((ts.map String.utf8ByteSize).sum + ts.length + 1 ≤ 262144)

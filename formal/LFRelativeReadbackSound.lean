@@ -51,7 +51,7 @@ def readProof (s : Source) (out : String) : Option Raw := do
   let name :: "=" :: rest := LFSyntax.tokens out | failure
   guard (name = s.name ∧ rest.getLast? = some ";")
   let syntaxTree ← Surface.parse rest.dropLast
-  let goal ← shape s.goal s.binders
+  let goal ← goalShape s
   return (← syntaxTree.interpret s [] (some goal)).1
 
 variable {s : Source} {src : String} {rows : Array Global} {ctx : List Shape}

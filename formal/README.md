@@ -1350,10 +1350,23 @@ choices, implicit arguments, lambdas and `of_nat`. Binder names follow
 lexical depth. For a fixed plan, identical output implies identical
 assignment words. The original spelling and graph sharing may differ.
 
-Display can fail even for a checked record. The [printer](LFRelativeReadback.lean)
-can refuse a partially applied function when its next implicit argument
-might be inserted unintentionally. It allows 32,768 nodes, depth 256
-and a conservative 256 KiB text budget.
+The [arity check](LFRelativeArity.lean) covers a trailing implicit
+binder where the caller expects an explicit function. For the
+[bare family](../LF.md#passing-a-function-with-implicit-parameters)
+`tag`, the result is rigid and every remaining parameter is needed.
+`room_stable` and `no_insertion` prove that inserting even one argument
+would leave too few parameters after substitution and the relative
+checker's conversion step.
+For a local function such as `k`, `ambient_no_insertion` applies when
+the result refers to a goal binder outside the function's entire
+parameter list.
+
+Display can still fail for a checked record. If it selects the bare
+`any : {0 a : type} -> a` where an explicit function is expected,
+printing `any` could insert the function type as an argument. The
+[printer](LFRelativeReadback.lean) refuses this [case](../tests/spine.py)
+to preserve the caller. It allows 32,768 nodes, depth 256 and a
+conservative 256 KiB text budget.
 The [Gold writer](GoldLFSearch.lean) uses the solved record directly,
 so it needs neither printable text nor a serialized graph.
 

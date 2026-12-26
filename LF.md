@@ -933,6 +933,42 @@ Signed operations and general higher-order equations still require
 independent constraints or explicit arguments. See also
 [implicit arguments in typed queries](RELATIONS.md#implicit-arguments-in-typed-queries).
 
+### Passing a function with implicit parameters
+
+The expected type can tell No to leave an implicit parameter for
+the receiving function. Here `pack` needs a family with one parameter.
+Inserting an argument for `tag` would leave only its result, `type`.
+
+```no
+r : type
+idx : type
+tag : {0 x : idx} -> type
+pack : (0 f : (0 x : idx) -> type) -> int -o r
+%check pack tag 4 : r
+%check pack (i => tag {i}) 4 : r
+```
+
+Both checks succeed. In the second call the lambda takes the argument
+and supplies it in braces. The [relative LF planner](formal/README.md#plans-for-relative-lf-proofs)
+keeps these two callers distinct.
+
+After consuming the written arguments, No counts how many parameters
+the expected function still needs. If the actual result cannot become
+another function by substitution, No inserts at most the surplus
+implicit arguments. An earlier local type can fix the result too.
+For example, `k` below returns the surrounding `a` for every `n`.
+
+```no
+r : type
+use : (0 a : type) -> ((0 n : nat) -> a) -> r
+%check a k => use a k : (0 a : type, k : {0 n : nat} -> a) -> r
+```
+
+In `any : {0 a : type} -> a`, the result is the very parameter
+No is trying to infer. It can itself be a function type. When an
+explicit function type is expected, No can supply that type as the
+implicit argument to `any`.
+
 ## Type classes
 
 A barrier toggles between two positions. A signal cycles through three

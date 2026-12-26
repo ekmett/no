@@ -165,10 +165,10 @@ def readback(values=None, *, relative=False):
     return texts[0]
 
 
-def distinguish_callers(*bodies):
+def distinguish_callers(*bodies, query="use"):
     # All callers share a plan. Each record must identify exactly its
     # own graph, including the syntax of erased family arguments.
-    calls = [encode(body) for body in bodies]
+    calls = [encode(body, query) for body in bodies]
     for i, (graph, row) in enumerate(calls):
         readback(row, relative=True)
         dag.write_text(graph)
@@ -3026,6 +3026,30 @@ pay : {0 s : station} -> ticket s -o int -o receipt s
              "%synth use : ({1 x : nat} -> nat) -o nat -o r\n")
     _, manual = encode("f a => pack (f {a})")
     assert readback(relative=True) == readback(manual, relative=True)
+
+    # A trailing hidden binder belongs to the function expected by pack.
+    # Passing the family and passing its lambda have different records.
+    plan_for("r : type\nidx : type\ntag : {0 x : idx} -> type\n"
+             "pack : (0 f : (0 x : idx) -> type) -> int -o r\n%synth go : nat -o r\n")
+    distinguish_callers("a => pack tag a", "a => pack (i => tag {i}) a", query="go")
+
+    # The result of k is fixed by an earlier goal binder.
+    plan_for("r : type\nuse : (0 a : type) -> ((0 n : nat) -> a) -> r\n"
+             "%synth go : (0 a : type, k : {0 n : nat} -> a) -> r\n")
+    _, row = encode("a k => use a k", "go")
+    assert readback(row, relative=True) == readback(relative=True)
+
+    # The result of any is its own parameter, which can become a product.
+    # A local annotation keeps any bare. Printing it at use would insert
+    # a type argument and change the caller.
+    plan_for("any : {0 a : type} -> a\nr : type\n"
+             "use : (0 f : (0 a : type) -> a) -> r\n%synth go : r\n")
+    applied = compile_term("use any", "go")
+    assert applied == compile_term("use (any {(0 x : type) -> x})", "go")
+    bare, _ = encode("\n  let pass : (0 f : {0 a : type} -> a) -> r\n"
+                     "      pass = use\n  in pass any", "go")
+    assert bare != applied
+    run(lean, "--spine-proof", full, source, reject=True, reason="cannot be displayed")
 
     # On an overlap the original routing plan still carries its
     # untagged source words.

@@ -10,8 +10,26 @@ open Explicit (Raw)
 
 inductive Shape where
   | leaf
+  | rigid
   | pi (hidden : Bool) (domain body : Shape)
   deriving DecidableEq, Repr
+
+-- A variable can be replaced by a product. The primitive void
+-- unfolds to one. Other globals in this signature are opaque.
+def Shape.global (i : Nat) : Shape := if i = 1 then .leaf else .rigid
+
+def Shape.applied : Shape → Shape
+  | .rigid => .rigid
+  | _ => .leaf
+
+def Shape.arity : Shape → Nat
+  | .pi _ _ b => b.arity + 1
+  | _ => 0
+
+def Shape.fixed : Shape → Bool
+  | .pi _ _ b => b.fixed
+  | .rigid => true
+  | .leaf => false
 
 def split : Raw → List String → Option (Shape × List String)
   | .pi _ a b, tag :: ts => do
@@ -20,15 +38,42 @@ def split : Raw → List String → Option (Shape × List String)
     let (y,ts) ← split b ts
     return (.pi (tag == "implicit") x y,ts)
   | .app f x,ts => do
-    let (_,ts) ← split f ts
+    let (fn,ts) ← split f ts
     let (_,ts) ← split x ts
-    return (.leaf,ts)
-  | .atom _,ts | .var _,ts | .nat,ts | .universe,ts => some (.leaf,ts)
+    return (fn.applied,ts)
+  | .atom i,ts => some (.global i,ts)
+  | .var _,ts => some (.leaf,ts)
+  | .nat,ts | .universe,ts => some (.rigid,ts)
   | _,_ => none
 
 def shape (ty : Raw) (binders : List String) : Option Shape := do
   let (s,[]) ← split ty binders | failure
   return s
+
+-- A result headed by a variable is fixed only if the head refers
+-- past all parameters of the local function to an earlier goal binder.
+def ambientHead (depth outer : Nat) : Raw → Bool
+  | .var i => decide (depth ≤ i ∧ i < depth + outer)
+  | .app f _ => ambientHead depth outer f
+  | _ => false
+
+def ambient (outer : Nat) (t : Raw) :=
+  let (bs,result) := Eliminators.telescope t
+  ambientHead bs.length outer result
+
+def Shape.pin : Shape → Shape
+  | .pi h a b => .pi h a b.pin
+  | _ => .rigid
+
+-- Check the entire type at the introduction of each goal binder.
+-- A residual codomain of a partial application never gains a pin.
+def localShapes (outer : Nat) : Raw → Shape → Shape
+  | .pi _ a b,.pi h x y =>
+    .pi h (if ambient outer a then x.pin else x) (localShapes (outer+1) b y)
+  | _,v => v
+
+def goalShape (s : Source) :=
+  (shape s.goal s.binders).map (localShapes 0 s.goal)
 
 -- The source may repeat or shadow a binder. Use the depth of its
 -- introduction, independent of the spelling in the source declaration.
@@ -134,15 +179,15 @@ theorem symbols_unique {src : String} {s : Source} (ok : parse src = some s) :
     then those of the body. Applications have no product to offer, but
     the markers of both children still belong to this subtree. -/
 inductive Marked : Raw → List String → Shape → Prop where
-  | atom (i) : Marked (.atom i) [] .leaf
+  | atom (i) : Marked (.atom i) [] (.global i)
   | var (i) : Marked (.var i) [] .leaf
-  | nat : Marked .nat [] .leaf
-  | universe : Marked .universe [] .leaf
+  | nat : Marked .nat [] .rigid
+  | universe : Marked .universe [] .rigid
   | pi {q a b tag xs ys x y} (valid : tag ∈ ["arrow","pi","implicit"])
       (dom : Marked a xs x) (body : Marked b ys y) :
       Marked (.pi q a b) (tag :: (xs ++ ys)) (.pi (tag == "implicit") x y)
   | app {f a xs ys x y} (fn : Marked f xs x) (arg : Marked a ys y) :
-      Marked (.app f a) (xs ++ ys) .leaf
+      Marked (.app f a) (xs ++ ys) x.applied
 
 variable {t : Raw} {ts rest : List String} {v : Shape}
 
@@ -213,7 +258,7 @@ theorem split_lift (n d : Nat) (a : Raw) (tags : List String) :
 #guard Id.run do
   let some s := parse "p' : {0 n : nat} -> type\n%synth g : (0 f : {0 x : nat} -> type, 0 int : nat) -> f {int}"
     | return false
-  let expected := Shape.pi false (.pi true .leaf .leaf) (.pi false .leaf .leaf)
+  let expected := Shape.pi false (.pi true .rigid .rigid) (.pi false .rigid .leaf)
   return shape s.goal s.binders == some expected &&
     (shape s.goal s.binders.tail).isNone && (shape s.goal ("pi" :: s.binders)).isNone
 

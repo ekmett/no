@@ -2062,6 +2062,36 @@ impl<'a> Elab<'a> {
         self.advance(call, ty, pending)
     }
 
+    // A rigid result cannot become another product after substitution.
+    // Reserve the products demanded by the expected type before inserting
+    // omitted arguments. A flexible result such as {0 a : type} -> a
+    // has no such bound: a itself can be solved by a function type.
+    fn insertion_room(&mut self, mut ty: Id, mut want: Id) -> Result<Option<usize>, String> {
+        let mut room = 0;
+        let mut arity = 0;
+        while let Pi(_, _, body, _) = self.k.node(ty) {
+            self.k.tick()?;
+            arity += 1;
+            ty = body;
+            if let Pi(_, _, next, _) = self.k.node(want) {
+                want = next;
+            } else {
+                room += 1;
+            }
+        }
+        while let App(f, _) = self.k.node(ty) {
+            self.k.tick()?;
+            ty = f;
+        }
+        let rigid = match self.k.node(ty) {
+            Type => true,
+            // Only a surrounding local survives every substitution.
+            Var(i) => i >= arity && i - arity < self.locals.len(),
+            _ => self.k.rigid_head(ty).is_some(),
+        };
+        Ok(rigid.then_some(room))
+    }
+
     fn advance(
         &mut self,
         mut call: Application,
@@ -2069,6 +2099,8 @@ impl<'a> Elab<'a> {
         pending: &mut Vec<Resume<'a>>,
     ) -> Result<Step, String> {
         let d = self.locals.len();
+        let mut expected = call.want;
+        let mut stop = None;
         loop {
             let mut t = self.normal(ty, d)?;
             if !call.args.is_empty() && matches!(self.k.node(t), With(..)) {
@@ -2082,14 +2114,22 @@ impl<'a> Elab<'a> {
                 break;
             };
             let implicit = vis == Binder::Implicit;
-            if call.args.is_empty()
-                && (!implicit
-                    || matches!(
-                        call.want.map(|a| self.k.node(a)),
-                        Some(Pi(_, _, _, Binder::Implicit))
-                    ))
-            {
-                break;
+            if call.args.is_empty() {
+                if !implicit {
+                    break;
+                }
+                // One scan per trailing run. Written operands, including
+                // braces, always consume their declared positions first.
+                if let Some(want) = expected.take() {
+                    match self.k.node(want) {
+                        Pi(_, _, _, Binder::Implicit) => break,
+                        Pi(..) => stop = self.insertion_room(t, want)?.map(|n| call.pos + n),
+                        _ => (),
+                    }
+                }
+                if stop == Some(call.pos) {
+                    break;
+                }
             }
             call.pos += 1;
             let operand = Operand {
@@ -2855,4 +2895,71 @@ fn expected_result_instantiates_a_projected_implicit_telescope() -> Result<(), S
         .is_err());
     Parser::new("%instance action color where\n  start = red\n%check fst offer : result 9")?
         .run(&mut k, false)
+}
+
+#[test]
+fn expected_products_reserve_implicit_arguments() -> Result<(), String> {
+    use crate::lf_parse::{compile_proof, Modules};
+
+    let modules = Modules::default();
+    let check = |src: &str, proof: &str| compile_proof(&modules, src, proof, 100_000);
+    let src = "r : type\nidx : type\ntag : {0 x : idx} -> type\n\
+               pack : (0 f : (0 x : idx) -> type) -> int -o r\n%synth go : nat -o r";
+    let bare = check(src, "go = a => pack tag a")?;
+    let alias = "go = a =>\n  let post : (0 f : {0 x : idx} -> type) -> int -o r\n      post = pack\n  in post tag a";
+    assert_eq!(bare, check(src, alias)?);
+    assert_ne!(bare, check(src, "go = a => pack (i => tag {i}) a")?);
+    assert!(check(src, "go = a => pack {tag} a").is_err());
+
+    // The first field may still be inferred or supplied. The second
+    // must be kept for the consumer, and its domain must match.
+    let src = "r : type\nt : type -> type\nentry : {0 a : type, 0 i : a} -> t a\n\
+               use : (0 f : (0 i : nat) -> t nat) -> r\n%synth go : r";
+    assert_eq!(
+        check(src, "go = use entry")?,
+        check(src, "go = use (entry {nat})")?
+    );
+    assert!(check(src, "go = use (entry {int})").is_err());
+    assert!(check(src, "go = use (entry {nat} {0})").is_err());
+
+    // Unlike an ambient variable, the bound result may itself become
+    // the expected product. Retain the original explicit application.
+    let src = "any : {0 a : type} -> a\n%synth go : (0 a : type) -> a";
+    assert_eq!(
+        check(src, "go = any")?,
+        check(src, "go = any {(0 x : type) -> x}")?
+    );
+    Ok(())
+}
+
+#[test]
+fn hidden_products_after_methods_locals_and_projections() -> Result<(), String> {
+    use crate::lf_parse::Parser;
+
+    let mut k = Kernel::new(200_000);
+    Parser::new(
+        r#"
+        r : type
+        t : type -> type
+        %class action a where
+          step : {0 i : nat} -> t a
+        %data color : type where
+          red : color
+        sample : t color
+        %instance action color where
+          step i = sample
+        use : ((0 i : nat) -> t color) -> r
+        %check use step : r
+        %check use (step {color}) : r
+
+        offer : ({0 x : nat} -> nat) & int
+        %check fst offer : (0 x : nat) -> nat
+        field : nat -> {0 n : nat} -> nat
+        %check field 2 : (0 x : nat) -> nat
+        keep : (0 a : type, k : {0 n : nat} -> a) -> (0 n : nat) -> a = a k => k
+        pass : (0 g : (0 f : nat -> type) -> type) -> r
+        higher : (0 k : {0 f : nat -> type} -> type) -> r = k => pass k
+        "#,
+    )?
+    .run(&mut k, false)
 }
