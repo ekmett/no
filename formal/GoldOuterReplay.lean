@@ -16,13 +16,7 @@ abbrev word (n : Nat) : Block 8 := ⟨little 8 n,little_length ..⟩
 
 -- Keep the whole coordinate list including zero-width entries.
 def metadata (m : Mode) (P : Record.Plan) : Bytes :=
-  let d := depth P m
-  let n := 2^d
-  let coords := GoldRequest.coordinates P
-  let fields := [m.h P,m.r,total P m,n,4*n,231,8,27,177,512,active P,coords.length]
-  let g := PrimeField.val Goldilocks.modulus (Goldilocks.radix (d+1))
-  fields.flatMap (little 8) ++ coords.flatMap (fun (i,w) => little 8 i ++ little 8 w) ++
-    little 8 g ++ little 8 (2^32-1)
+  (GoldVerifier.geometry m P).metadata m
 
 variable {hash : NativeFri.Suite} {fuel : Nat} {source : String} {m : Mode}
     {proof : Bytes} {v : View} {P : Record.Plan}
@@ -58,7 +52,7 @@ theorem selected (proper : Proper hash) (parsed : TextRecord.decodePlan source =
   have same : (selector proper m P source v.frame).bytes = preimageFor hash m P source v.frame := by
     cases m <;>
       simp only [selector,Role.bytes,Role.kind,Kind.prefix,Role.body,cat,endWith,bytes nonce,
-        bytes early,metadata,preimageFor,preimage,List.append_assoc] <;> rfl
+        bytes early,metadata,GoldVerifier.Geometry.metadata,preimageFor,preimage,List.append_assoc] <;> rfl
   have h := (facts parsed read).1
   refine ⟨same,?_⟩
   rw [same,h]
