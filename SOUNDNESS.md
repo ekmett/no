@@ -1091,64 +1091,83 @@ the same three replies. [LinkedTrial.Run](formal/LinkedTrial.lean)
 fixes the following order.
 
 1. Fix the source plan, comparison lowering, mode, dimensions and nonce.
-   Commit to eight Goldilocks bit columns encoding the retained bytes
-   and three reserve columns, including any early padding, before drawing
-   the late prime `q`. The first successful candidate ends selection.
-   Exhaustion rejects.
-2. Fix the late trace and mask before the outside point. Fix the five
-   claims and corresponding replies before either batch of weights.
-   Complete the late FRI check.
-3. The early proof can now use helpers and running sums specific to that
-   request. Commit to them and any early composition mask before the
-   early weights. The eight original columns stay fixed.
+   Commit to eight Goldilocks bit columns before selecting the late
+   prime `q`. They encode the retained payload and, for `padded`, three
+   64-byte reserve keys. Fix the early padding at the same time.
+   The first successful candidate ends selection. Exhaustion rejects.
+2. Fix the late trace, mask and any auxiliary columns before drawing
+   the outside point `u`. Fix the claims and corresponding replies
+   before either batch of weights. Complete the late FRI check.
+3. Commit to the request-specific helpers, running sums and any early
+   composition mask before the early weights. The original bit columns
+   stay fixed.
 
-[GoldComplete.complete](formal/GoldComplete.lean) proves arithmetic
-completeness for both layers. Given a checked source assignment and
-compatible public sizes, the same early inputs work for every certified
-field, eligible outside point and correctly sized challenge list.
-Honest responses and causal folds cover both signs at every query.
-Prime search exhaustion and failed challenge sampling remain outside
-this result.
+In `padded` mode a public scale `λ` separates the [two cosets](formal/TwoCoset.lean)
+used for trace and reserve samples. The outside point must avoid both.
+Alongside the five trace claims at `u`, the late batch checks three
+rotated columns `R(λx)` at `u/λ`. Only the early agreement check subtracts
+`Z(u)R(u)` from each wire claim, where `Z` vanishes on the active roots.
+This keeps one key per wire column even as the late reserve grows.
 
-[GoldSample.accepted](formal/GoldSample.lean) recovers one byte
-string, a valid source assignment and the exact comparison witnesses
-when the number of qualifying primes exceeds the retained projection
-cap. At zero cap one qualifying prime suffices. Qualification requires
-frequent early and late checks of the same replies at enough distinct
-outside points. One successful file cannot establish those frequencies.
+[GoldComplete.complete](formal/GoldComplete.lean) gives the original
+honest construction used for `plain`. [ScaledComplete.complete](formal/ScaledComplete.lean)
+checks the padded late construction and the corresponding early
+requests. Arithmetic completeness assumes eligible draws and compatible
+sizes. Sampler exhaustion still rejects.
 
-[GoldTrial.sound](formal/GoldTrial.lean) bounds false acceptance in
-one ideal trial. It adds the candidate and outside-point errors to the
-larger of the two sampled proof bounds. Both checks concern the same
+[GoldSample.accepted](formal/GoldSample.lean) for `plain` and
+[ScalarSound.accepted](formal/ScalarSound.lean) for `padded` recover a
+valid source assignment and exact comparison witnesses when the number
+of qualifying primes exceeds the retained projection cap.
+At zero cap one qualifying prime suffices. Qualification requires frequent
+success at enough distinct outside points across alternative runs.
+One successful file cannot establish those frequencies.
+
+[GoldTrial.sound](formal/GoldTrial.lean) and
+[ReserveTrial.sound](formal/ReserveTrial.lean) bound false acceptance in
+one ideal trial. Each bound adds the candidate and outside-point errors
+to the larger of the two sampled proof bounds. Both checks concern the same
 acceptance event. The bound assumes authenticated oracles and the
 specified conditional sampling laws at each stage, including the FRI
 paths, given all prior replies.
 
 At zero cap with at most `2^15` late rows, `2^18` early rows and 188 early
-weights, [GoldRate.cubic](formal/GoldRate.lean) gives at most
+weights, [GoldRate.cubic](formal/GoldRate.lean) and
+[ReserveTrial.cubic](formal/ReserveTrial.lean) both give at most
 `2^-134 + 2^-167` per ideal trial. Each early scalar challenge must have
 conditional point mass at most `1/p³` for the Goldilocks prime `p`.
 [GoldCubic.fresh](formal/GoldCubicDraws.lean) transfers that law from
 an ideal uniform index.
 
-[GoldRetry.sound](formal/GoldRetry.lean) separately bounds adaptive
-reuse. [LinkedRetry.total_eq](formal/LinkedRetry.lean) charges first
-requests across both proofs, including abandoned attempts. Reuse is free
-only for an identical request. Outside the charged events,
-[GoldRetry.coherent](formal/GoldRetry.lean) gives one record explaining
-every passing early check for a pin with a linked acceptance.
+[GoldRetry.sound](formal/GoldRetry.lean) covers adaptive reuse in `plain`.
+[ReserveRetry.sound](formal/ReserveRetry.lean) accounts for both cosets and
+the additional late weights in `padded`. [LinkedRetry.total_eq](formal/LinkedRetry.lean)
+charges first requests across both proofs, including abandoned attempts.
+Outside the charged events, one record explains every passing early
+check for a pin with a linked acceptance.
 
-[GoldMerkle.authenticated](formal/GoldMerkle.lean) links accepted
-early rows to a fixed oracle given a safe hash history covering the
-receiver calls. Applying the bounds to actual files still requires
-justifying the oracle bindings, request identities and conditional
-sampling laws for the complete hash transcript.
+[GoldLink.sound](formal/GoldLink.lean) applies to the
+[Lean byte verifier](formal/GoldVerifier.lean) for a fixed decoded plan,
+mode and sampler fuel. It bounds the chance that **any** submitted file
+passes without the canonical frame, recomputed pin, first passing prime
+and common assignment above. It adds the
+[Merkle history bound](#field-tables-fixed-by-earlier-merkle-queries)
+to the retry bound on the same population of tapes.
 
-[EarlyMixedView.Plan.honest512](formal/EarlyMixedView.lean) simulates the
-early mixed polynomial, queried rows and corresponding mask values for
-fixed weights, sufficient spare rows and independent uniform masks.
-It excludes commitments, authentication paths and weights chosen from
-a mask-dependent transcript. Both modes may disclose witness data.
+The theorem requires 32-byte digests and coverage of the verifier’s root
+declarations, Merkle reads and [challenge requests](formal/GoldIssued.lean)
+in shared histories. This includes the [rotated openings](formal/GoldRotation.lean)
+and nine extra batching weights for `padded`. The budgets and conditional
+laws must cover all attempts, including rejected ones. Deriving these
+histories and laws for the actual hashes and proving equivalence with
+Rust remain open.
+
+[ScalarView.Script.selected](formal/ScalarView.lean) joins the padded
+late observation to the [early simulation](formal/EarlyMixedView.lean)
+for the same replies. It assumes a checked record, fixed schedule and
+weights, independent masking and the stated selection law for one
+input. It excludes Merkle evidence, adaptive transcript hashing and
+conditioning on retries. Both modes may disclose witness data.
 
 ### Earlier matrix opening experiment
 

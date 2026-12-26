@@ -1022,9 +1022,9 @@ view and provides no authentication or privacy guarantee.
 
 The [Goldilocks agreement proof](proof/src/field/gold/agreement.rs)
 used by [`no-gold`](#experimental-assignment-proofs-with-no-gold)
-commits to eight bit columns for the retained payload and three reserve
-columns before prime selection. It uses no odd lanes. The late proof
-determines three requests. The prover then commits to the carry and
+commits to eight bit columns before prime selection. These encode the
+retained payload and, in `padded` mode, three 64-byte reserve keys.
+The late proof determines three requests. The prover then commits to the carry and
 running-sum columns and any early composition mask before drawing the
 weights. The verifier checks sampled rows at both signs and their
 rotations against the FRI values. Only the prover checks every row.
@@ -1514,10 +1514,24 @@ target/release/no --air-witness 256 "$src" > "$d/values"
 "$gold" verify plain "$d/plan" "$d/proof"
 ```
 
+Check the same file with the [independent Lean reader](proof/lean/README.md#experimental-goldilocks-proofs).
+It derives the public requests from the plan and late proof, then checks
+the Goldilocks proof through the end of the file.
+
+```sh
+proof/lean/build.sh
+proof/lean/.lake/build/bin/no-lean-projection --verify-gold plain "$d/plan" "$d/proof"
+```
+
 `prove` checks the full `$values` assignment and requires a fresh output
-path. To try `padded`, rerun both commands with that mode and a new proof
-path. Padding adds random spare rows and polynomial masks. Neither mode
-provides a zero-knowledge guarantee.
+path. To try `padded`, use that mode and a new proof path for the prover
+and both verifiers. The [padded layout](proof/src/field/gold/layout.rs)
+uses random spare rows and polynomial masks. Neither mode provides a
+zero-knowledge guarantee.
+
+**Regenerate older padded proofs.** Both readers require
+`NO-GOLD-EXPERIMENT-2` for `padded`. There is no fallback to v1.
+Existing `plain` files keep the `NO-GOLD-EXPERIMENT-1` format.
 
 The [implementation](proof/src/field/gold/protocol.rs) lowers
 comparisons and requires a zero retained divisor cap and at most `2^18`

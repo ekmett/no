@@ -16,21 +16,27 @@ native proofs for both layouts and both opening encodings.
 
 ## Experimental Goldilocks proofs
 
-Check a proof written by `no-gold prove` with the original public
-`NO-NAT-1` plan and the mode you expect. Choose one command according
-to that mode. Neither command reads a values file.
+Supply the exact public `NO-NAT-1` plan used by
+[`no-gold prove`](../../PROOFS.md#experimental-assignment-proofs-with-no-gold).
+Choose the command for the mode you expect. The verifier needs only
+the mode, plan and proof file.
 
 ```sh
 "$k" --verify-gold plain "$plan" "$proof"
 "$k" --verify-gold padded "$plan" "$proof"
 ```
 
+The [proof format](../../formal/GoldProtocol.lean) depends on the mode.
+`plain` keeps `NO-GOLD-EXPERIMENT-1`. The reader accepts only
+`NO-GOLD-EXPERIMENT-2` for `padded`. Regenerate any v1 padded proof
+with `no-gold prove padded` and a fresh output path.
+
 [GoldVerifier.verify](../../formal/GoldVerifier.lean) derives the ring
 layout, checks the selected-prime packet, recomputes the public byte
 request and checks the Goldilocks FRI and sampled compositions through
 the end of the proof. Use the canonical plan text emitted by No. The
 driver rejects plans above 256 KiB, proofs above 8 MiB and exhausted
-field draws. Padded verification can take minutes on a single core.
+field draws.
 
 Acceptance concerns existence of an assignment to the public plan.
 It relies on hash binding and the challenge, agreement and FRI sampling
@@ -56,17 +62,19 @@ when present.
 
 ## Linked projections
 
-For an existing proof, supply the same arguments as for the linked Rust
-check. Pin the root, plan and complete public statement independently.
+Both linked checks require the proof, a full `$values` or compact
+`$boundary` record and its nonce. Pin the root, plan and complete public
+FRI statement independently.
 
 ```sh
 "$k" --verify-projection "$root" "$plan" "$record" "$nonce" "$statement" "$proof"
 ```
 
-`--verify-projection` checks the arithmetic plan and proof alone. For a
+`--verify-projection` links the proof to the plan and opened assignment.
+`--verify-relation` also checks a
 [supported natural-number query](../../formal/README.md#checking-a-source-relation)
-such as `examples/pythagoras.no`, use `--verify-relation` to check the
-source against that plan and proof. Unsupported LF sources are rejected.
+such as `examples/pythagoras.no` against the plan. Unsupported LF sources
+are rejected.
 
 ```sh
 "$k" --verify-relation "$root" "$source" "$plan" "$record" "$nonce" "$statement" "$proof"
