@@ -2289,7 +2289,7 @@ impl Kernel {
                 // ascription as the reason it has the requested type.
                 let (actual, rest) = self.synthesize(t, env, ann)?;
                 let scratch = match ann {
-                    Annotations::Shared(c) if !c.tree_cost => Some(&mut c.conversion),
+                    Annotations::Shared(c) => Some(&mut c.conversion),
                     _ => None,
                 };
                 if !self.equal_using(actual, expected, self.context.len(), scratch)? {
@@ -2332,13 +2332,20 @@ impl Kernel {
         env: Residual,
         ann: &mut Annotations,
     ) -> Result<(Id, Residual), String> {
+        // Keep the outermost pending application in this call frame.
+        // Spill only deeper prefixes, in the same LIFO order.
+        let mut outer = None;
         let mut later = Vec::new();
         while let App(head, arg) = self.node(f) {
             if ann.lookup(f).is_some() {
                 break;
             }
             self.tick()?;
-            later.push((f, x));
+            if outer.is_none() {
+                outer = Some((f, x));
+            } else {
+                later.push((f, x));
+            }
             f = head;
             x = arg;
         }
@@ -2352,21 +2359,20 @@ impl Kernel {
                 ));
             };
             rest = self.argument(x, dom, q, rest, ann)?;
+            let pending = later.pop().or_else(|| outer.take());
             // A neutral function can itself be a bound variable. Remember
             // its hidden dictionaries while the actual domain is available.
             if let Annotations::Recheck(nf) = ann {
                 if binder == Binder::Implicit && self.class_application(dom).is_some() {
                     nf.dictionaries
-                        .insert(later.last().map_or(t, |&(prefix, _)| prefix));
+                        .insert(pending.map_or(t, |(prefix, _)| prefix));
                 }
             }
             ty = match ann {
-                Annotations::Shared(c) if !c.tree_cost => {
-                    self.rewrite_in(cod, 0, Some(x), 0, &mut c.parents)?
-                }
+                Annotations::Shared(c) => self.rewrite_in(cod, 0, Some(x), 0, &mut c.parents)?,
                 _ => self.subst(cod, x)?,
             };
-            let Some((prefix, next)) = later.pop() else {
+            let Some((prefix, next)) = pending else {
                 return Ok((ty, rest));
             };
             ann.record(prefix, ty);
@@ -2828,7 +2834,7 @@ fn repeated_lambdas_preserve_usage_and_budget() -> Result<(), String> {
 }
 
 #[test]
-fn graph_scratch_preserves_errors_and_fuel() -> Result<(), String> {
+fn proof_scratch_preserves_errors_and_fuel() -> Result<(), String> {
     let mut k = Kernel::new(10_000);
     crate::lf_parse::Parser::new(
         "ix : nat -> type\nid : nat -o nat = x => x\nmk : (0 n : nat) -> ix (id n)",
@@ -2859,13 +2865,31 @@ fn graph_scratch_preserves_errors_and_fuel() -> Result<(), String> {
                 let term = k.push(App(mk, value));
                 k.check_closed(term, goal, true)
             });
-            let mut shared = fuel;
-            let result = k.isolated(&mut shared, |k| {
-                let term = k.push(App(mk, value));
-                k.judgment(term, goal, true, &mut Annotations::Shared(&mut work))
-            });
-            assert_eq!((result, shared), (expected, ordinary));
+            for tree_cost in [false, true] {
+                work.tree_cost = tree_cost;
+                let mut shared = fuel;
+                let result = k.isolated(&mut shared, |k| {
+                    let term = k.push(App(mk, value));
+                    k.judgment(term, goal, true, &mut Annotations::Shared(&mut work))
+                });
+                assert_eq!((&result, shared), (&expected, ordinary));
+            }
         }
+    }
+    // A cancelled call must still observe the interrupt before spending
+    // any fuel, even with both scratch buffers already populated.
+    let stop = Interrupt::default();
+    k.set_interrupt(&stop);
+    stop.cancel();
+    for tree_cost in [false, true] {
+        work.tree_cost = tree_cost;
+        let mut left = 100;
+        let error = k.isolated(&mut left, |k| {
+            let term = k.push(App(mk, zero));
+            k.judgment(term, goal, true, &mut Annotations::Shared(&mut work))
+        });
+        assert!(error.unwrap_err().contains("cancelled"));
+        assert_eq!(left, 100);
     }
     Ok(())
 }

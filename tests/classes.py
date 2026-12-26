@@ -195,11 +195,16 @@ both a d e = <next initial, set>
     assert "fst effects::pair" in reported
     assert "@class::" not in reported and "@instance::" not in reported
     # A bound higher-order function can be applied to concrete evidence
-    # even when the function itself stays neutral.
+    # even when the function itself stays neutral. Leave zero, one and
+    # two ordinary arguments after the hidden dictionary.
     reported = run(base + """%norm (a d => start) : {0 a : type, w d : action a}. a
 %norm (f => f) : ({0 a : type, w d : action a}. a) -o color
+%norm (f => f red) : ({0 a : type, w d : action a}. a -o a) -o color
+%norm (f => f red blue) : ({0 a : type, w d : action a}. a -o a -o a) -o color
 """)
     assert "=> start)" in reported
+    assert "=> ((#0 color) red))" in reported
+    assert "=> (((#0 color) red) blue))" in reported
     assert "@class::" not in reported and "@instance::" not in reported
 
 print("Class methods, implicit evidence, source-bound graph replay and rejection passed")
