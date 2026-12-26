@@ -1137,6 +1137,14 @@ Unrestricted premises can use unrestricted assumptions. Additive
 alternatives start with identical contexts and must agree on the residual.
 The checker validates the assembled term again.
 
+Before trying one or two arguments, ordinary search checks whether a
+head can accept that many arguments and return the required type. For
+example, a method with type `{0 a : type, w d : action a}. a -o a`
+returns a named carrier or a local type parameter, so search can skip
+all two-argument calls to it. An unconstrained `a` might itself be a
+function. Search still probes those calls in order. Inspecting a
+telescope costs steps, so the minimum `--steps` budget can change.
+
 ### Choosing a synthesis depth
 
 `no --synth-depth N` allows up to `N` backward steps per path in each
@@ -1379,6 +1387,11 @@ eliminator uses shortest applications up to two arguments and decodes ties.
 As with queries, the scheduler restarts from prefixes, increasing the step
 allowance when a probe times out. Changing the declaration order or search
 strategy may change addresses. Certificates contain ordinary No terms.
+
+Earlier builds could omit a valid indexed-eliminator premise when a
+natural number widened to an integer or the expected type was `void`.
+If the restored choice changes a shortest application or adds a tie,
+redraw the affected addresses. Existing proof terms still replay.
 
 A hidden type or index can depend on an operand alone. For example,
 `read : {0 a : type}. token a -o nat` learns `a` from a supplied token.

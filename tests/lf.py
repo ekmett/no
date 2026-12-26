@@ -1380,6 +1380,17 @@ alternatives = ("p : nat -> type\nshift : (0 n : nat) -> p (add 2 n)\n"
                 "scale : (0 n : nat) -> p (mul n 2)\n%synth hit : p 8")
 answers = run(alternatives, flags=("--bit-depth", "1"))
 assert sorted(row.split("hit = ")[1] for row in answers) == ["scale 4", "shift 6"]
+# Indexed elimination has one forced branch. Its short premise must
+# elaborate to the same graph with or without an address, including
+# widening after application and projection through an additive pair.
+for required, available in (("int", "(a -o nat) -o a"), ("void", "void"),
+                            ("int", "(b & (a -o nat)) -o a")):
+    claim = ("idx : type\na : type\nb : type\ntoken : idx -> type\nresult : idx -> type\n"
+             f"elim : {{0 n : idx}} -> token n -o (0 p : idx -> type) -> {required} -o p n\n"
+             f"%synth go : (0 n : idx) -> token n -o {available} -o result n")
+    graph = run(claim, flags=("--proof-graph",))
+    assert run(claim, flags=("--proof-graph", "--bits", "-")) == graph
+
 # A left-over choice of erased argument has identical resources in
 # both branches, but only one choice makes the rest of the type work.
 exists=(examples/"choose.no").read_text()

@@ -759,38 +759,86 @@ impl Search<'_> {
         }
         Ok(ok)
     }
-    // Discard impossible indexed-tactic spines before enumerating all
-    // argument tuples. Instantiation can expose a product under a stuck
-    // head, so only rigid heads and known product grades may rule one out.
+    // An omitted dictionary for C a constrains the type variable a.
+    // Only record a direct reference, with no unfolding or inference.
+    fn carrier_var(&self, dom: Id) -> Option<usize> {
+        let App(class, a) = self.k.node(dom) else {
+            return None;
+        };
+        let Var(i) = self.k.node(a) else {
+            return None;
+        };
+        self.k.class_methods(class).map(|_| i)
+    }
+
+    // Discard impossible short spines before enumerating their arguments.
+    // Addressed search unfolds aliases to avoid probing extra tuples.
+    // In ordinary search inspect only the visible telescope. A reducible
+    // result, an offer with a %apply path or a flexible head can still
+    // become a function, so leave these to the full probe.
     fn possible(&mut self, head: Id, mut arity: usize, goal: Id) -> Result<bool, String> {
         let mut ty = match self.k.node(head) {
             Var(i) => self.domains[self.domains.len() - 1 - i],
             Const => self.k.constant_type(head),
             _ => return Ok(true),
         };
+        let paid = self.address.is_some();
         let want = self.k.node(goal);
+        let mut depth = 0usize;
+        // Track one carrier by binder level. Forgetting an earlier
+        // constraint only sends more tuples to the full probe.
+        let mut carrier = None;
         loop {
-            ty = self.k.whnf(ty)?;
+            if paid {
+                ty = self.k.whnf(ty)?;
+            } else {
+                self.k.tick()?;
+            }
             match self.k.node(ty) {
-                Pi(_, _, b, Binder::Implicit)
+                Pi(q, dom, b, Binder::Implicit)
                     if arity != 0 || !matches!(want, Pi(_, _, _, Binder::Implicit)) =>
                 {
-                    ty = b
+                    if !paid && q == Qty::Many {
+                        if let Some(i) = self.carrier_var(dom) {
+                            carrier = depth.checked_sub(i);
+                        }
+                    }
+                    ty = b;
                 }
                 Pi(_, _, b, _) if arity > 0 => {
                     arity -= 1;
                     ty = b;
                 }
                 Pi(q, _, _, _) => return Ok(matches!(want,Pi(r,_,_,_) if r==q)),
+                Var(i) if !paid && i < depth && carrier == Some(depth - i) => {
+                    // A resolved implicit dictionary requires a named
+                    // carrier or a local type parameter. Neither can
+                    // accept an argument or expose an additive offer.
+                    return Ok(arity == 0
+                        && match want {
+                            Pi(..) | With(..) => false,
+                            Var(_) => !self.givens.is_empty(),
+                            App(f, _) => !matches!(self.k.node(f), Var(_)),
+                            _ => true,
+                        });
+                }
+                Var(i) if !paid && i >= depth => return Ok(arity == 0),
+                App(f, _) if !paid && matches!(self.k.node(f), Var(i) if i >= depth) => {
+                    return Ok(arity == 0);
+                }
                 _ => {
                     let Some(c) = self.k.rigid_head(ty) else {
                         return Ok(true);
                     };
                     return Ok(arity == 0
                         && !matches!(want, Pi(..))
-                        && self.k.rigid_head(goal).is_none_or(|d| d == c));
+                        && self
+                            .k
+                            .rigid_head(goal)
+                            .is_none_or(|d| d == c || (c == NAT && d == INT)));
                 }
             }
+            depth += 1;
         }
     }
     // Stream short applications in the same order for both searches.
@@ -825,8 +873,12 @@ impl Search<'_> {
     fn short(&mut self, goal: Id, atoms: &[Id]) -> Result<Option<Id>, String> {
         let mut hits = Vec::new();
         for size in 0..=2 {
+            // The short trace must retain every trial. Only void can
+            // arrive here without the driver reducing its target first.
+            let filter = goal != self.k.void()
+                && (self.address.is_some() || (self.trace.is_none() && size != 0));
             for (h, &head) in atoms.iter().enumerate() {
-                if self.address.is_some() && !self.possible(head, size, goal)? {
+                if filter && !self.possible(head, size, goal)? {
                     continue;
                 }
                 let first = self.spines(head, size, [atoms, atoms], |s, t, x, y| {

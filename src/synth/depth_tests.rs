@@ -1,6 +1,6 @@
 use super::*;
 use crate::decoder::Mode;
-use crate::lf_parse::Signature;
+use crate::lf_parse::{replay, Signature};
 
 fn paid(text: &str, depth: Depth, bits: &str, steps: usize) -> Result<String, String> {
     let mut k = Kernel::new(crate::DEFAULT_STEPS);
@@ -134,5 +134,72 @@ fn depth_selects_one_fixed_paid_tree() -> Result<(), String> {
     let deep = paid(text, Depth(5), "11111", fuel)?;
     assert!(deep.starts_with("11111 [31/32, 32/32) go = "));
     assert_eq!(deep.matches("again").count(), 5);
+    Ok(())
+}
+
+#[test]
+fn ordinary_short_keeps_flexible_results_and_local_givens() -> Result<(), String> {
+    let fuel = crate::DEFAULT_STEPS;
+    for (f, target) in [
+        ("value : token -o nat", "int"),
+        ("alias : type = token -o answer\nvalue : alias", "answer"),
+        ("value : {0 a : type}. a -o answer", "answer"),
+        (
+            "offer : type = token & (token -o answer)\n%apply offer = snd\nvalue : offer",
+            "answer",
+        ),
+    ] {
+        let text = format!("token : type\nz : token\nanswer : type\n{f}\n%synth go : {target}");
+        let mut parser = crate::discovery::parser(&text)?;
+        crate::discovery::run(&mut parser, &mut Kernel::new(fuel), false, Some(Depth(0)))?;
+        assert_eq!(parser.certificates, "go = value z\n");
+    }
+    let given = "token : type\n%class action a where\n  step : token -o token -o a\n\
+        %synth go : {0 a : type, w d : action a}. token -o token -o a";
+    let term = ordinary(given, Depth(0), fuel)?.0;
+    assert!(term.split_whitespace().any(|word| word == "step"));
+    let proof = format!("go = {term}\n");
+    assert_eq!(replay(&Default::default(), given, &proof, fuel)?, 1);
+    Ok(())
+}
+
+#[test]
+fn short_indexed_premises_keep_widening_and_void() -> Result<(), String> {
+    let depth = Depth::default();
+    let fuel = crate::DEFAULT_STEPS;
+    let prefix = "idx : type\ntoken : idx -> type\nresult : idx -> type\n";
+    let elim = "elim : {0 n : idx} -> token n -o (0 p : idx -> type) ->";
+    for (want, have) in [("int", "nat"), ("void", "void")] {
+        let text = format!(
+            "{prefix}{elim} {want} -o p n\n\
+             %synth go : (0 n : idx) -> token n -o {have} -o result n"
+        );
+        let term = ordinary(&text, depth, fuel)?.0;
+        let proof = format!("go = {term}\n");
+        assert_eq!(replay(&Default::default(), &text, &proof, fuel)?, 1);
+        assert_eq!(
+            paid(&text, depth, "-", fuel)?,
+            format!("- [0/1, 1/1) {proof}")
+        );
+    }
+
+    // Both values work, in declaration order. The natural uses an
+    // inferred widening. Neither hit may bypass the decoder.
+    let text = format!(
+        "{prefix}small : nat\nlarge : int\n{elim} int -o p n\n\
+         %synth go : (0 n : idx) -> token n -o result n"
+    );
+    assert_eq!(paid(&text, depth, "-", fuel)?, "- [0/1, 1/1) need_bit 2\n");
+    let first = ordinary(&text, depth, fuel)?.0;
+    for (i, name) in ["small", "large"].into_iter().enumerate() {
+        let answer = paid(&text, depth, &i.to_string(), fuel)?;
+        let interval = format!("{i} [{i}/2, {}/2) ", i + 1);
+        let proof = answer.strip_prefix(&interval).expect("one half per choice");
+        assert_eq!(proof.split_whitespace().last(), Some(name));
+        assert_eq!(replay(&Default::default(), &text, proof, fuel)?, 1);
+        if i == 0 {
+            assert_eq!(proof, format!("go = {first}\n"));
+        }
+    }
     Ok(())
 }
