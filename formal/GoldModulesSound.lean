@@ -266,7 +266,7 @@ structure MixedAdmissible (snap : Snapshot) (src : ModuleSource.Source)
   route : ModuleApplications.ClassRoute snap src
   parsed : MixedSource.select src = some (.inr q)
   prepared : ModuleClassDeclarations.Grouped.prepare q.assembly = some c
-  inventoried : MixedTransitions.prepare q c = some inv
+  inventoried : MixedTransitions.framed q c (ModuleApplications.size snap + 2) = some inv
   heads : MixedHead.Prepared inv.table
   originalHeads : MixedHead.Prepared inv.original
 

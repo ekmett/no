@@ -1,3 +1,4 @@
+import PlanLayout
 import Applications
 import ClosedDispatch
 import ModuleClassPlan
@@ -47,6 +48,52 @@ private theorem routed_iff {snap src a} : routed snap src a = true ↔ Route sna
   simp [routed,Route,and_assoc]
 
 def size (snap : Snapshot) := (Compare.publicWords (ModuleFrame.frame snap)).length
+section
+open EventText.ModuleSnapshot (File)
+open CharSplit (width)
+
+private def numberBytes (n : Nat) := (toString n).utf8ByteSize + 1
+private def fieldBytes (s : String) := numberBytes s.utf8ByteSize + s.utf8ByteSize
+private def fileBytes (f : File) := 2 + fieldBytes f.stem + fieldBytes f.text
+
+private theorem number_bytes (n : Nat) :
+    width (ModuleFrame.number n) = numberBytes n := by
+  rw [ModuleFrame.number,CharSplit.append]
+  rfl
+
+private theorem field_bytes (s : String) :
+    width (ModuleFrame.field s) = fieldBytes s := by
+  rw [ModuleFrame.field,CharSplit.append,number_bytes]
+  rfl
+
+private theorem file_bytes (r : ModuleFrame.Role) (f : File) :
+    width (ModuleFrame.file r f) = fileBytes f := by
+  have cons (x : Char) (xs : List Char) : width (x::xs) = width xs + x.utf8Size := rfl
+  rw [ModuleFrame.file,cons,cons,CharSplit.append,field_bytes,field_bytes]
+  have role : r.tag.utf8Size = 1 := by cases r <;> rfl
+  have mark : (if f.literate then 'L' else 'P').utf8Size = 1 := by split <;> rfl
+  rw [role,mark,fileBytes]
+  omega
+
+private theorem sibling_bytes (fs : List File) :
+    width (fs.flatMap (ModuleFrame.file .sibling)) = (fs.map fileBytes).sum := by
+  induction fs with
+  | nil => rfl
+  | cons f fs ih => rw [List.flatMap_cons,CharSplit.append,file_bytes,ih,List.map_cons,List.sum_cons]
+
+-- Only the decimal lengths and byte counts are needed before emission.
+private def packedSize (snap : Snapshot) :=
+  (numberBytes snap.files.length + fileBytes snap.entry + (snap.files.map fileBytes).sum + 30) / 31
+
+@[csimp] private theorem size_fast : size = packedSize := by
+  funext snap
+  rw [size,Compare.publicWords,List.length_map,ModuleFrame.public_length]
+  change (width _ + 30)/31 = _
+  rw [CharSplit.append,CharSplit.append,number_bytes,file_bytes,sibling_bytes]
+  rfl
+
+#print axioms size_fast
+end
 
 structure Ordinary (snap : Snapshot) (src : EventText.ModuleSource.Source) where
   selected : usesClasses src = false
@@ -134,6 +181,13 @@ structure Emission (snap : Snapshot) (p : Plan) where
   text : String
   rendered : text = Compare.render tape
   decoded : TextRecord.decodePlan text = some tape
+
+theorem Emission.slots {snap : Snapshot} {p : Record.Plan} (out : Emission snap p) :
+    p.slots.length + 2 ≤ 4096 := by
+  obtain ⟨_,_,_,_,slots,_⟩ := TextRecord.decoded_layout out.decoded
+  simpa only [out.tagged,ModuleTag.slots,List.length_append,List.length_cons,List.length_nil] using slots
+
+#print axioms Emission.slots
 
 private def emit (snap : Snapshot) (p : Plan) : Option (Emission snap p) := do
   let n := size snap
@@ -273,7 +327,7 @@ structure MixedProgram (snap : Snapshot) (src : EventText.ModuleSource.Source)
   certificate : ModuleClassDeclarations.Grouped.Certificate request.assembly
   prepared : ModuleClassDeclarations.Grouped.prepare request.assembly = some certificate
   inventory : MixedTransitions.Inventory request certificate
-  inventoried : MixedTransitions.prepare request certificate = some inventory
+  inventoried : MixedTransitions.framed request certificate (size snap + 2) = some inventory
   heads : MixedHead.Prepared inventory.table
   originalHeads : MixedHead.Prepared inventory.original
   typed : MixedPath.Program request certificate inventory
@@ -363,6 +417,17 @@ private def chooseClass (resolved : EventText.ModuleSnapshot.resolve snap = some
         (.wider input.assembled input.certificate input.prepared
           (Option.attach_eq_none_iff.mp first) (Option.attach_eq_none_iff.mp second))
 
+private theorem room {q : MixedSource.Request src}
+    {c : ModuleClassDeclarations.Grouped.Certificate q.assembly}
+    {inv : MixedTransitions.Inventory q c} {p : MixedPath.Program q c inv}
+    (built : MixedPath.compile q c inv = some p)
+    (out : Emission snap (p.q.plan (ModuleFrame.frame snap))) :
+    inv.minimumSlots + (size snap + 2) ≤ 4096 := by
+  obtain ⟨f,compiled,slots,_⟩ := MixedPath.compile_ok built
+  have fits := out.slots
+  simp only [PlanTree.Program.plan,List.length_append,slots,Nat.add_assoc] at fits
+  exact Nat.le_trans (Nat.add_le_add_right (MixedTransitions.minimum_le compiled) _) fits
+
 -- The two readers differ only in which layouts they admit. Both must
 -- validate every original LF head, use the same program builder and
 -- pass the ordinary frame and final publication checks.
@@ -373,11 +438,14 @@ private def publishMixed {q : MixedSource.Request src}
     (parsed : MixedSource.select src = some (.inr q))
     (prepared : ModuleClassDeclarations.Grouped.prepare q.assembly = some c)
     (inv : MixedTransitions.Inventory q c)
-    (built : MixedTransitions.prepare q c = some inv)
+    (built : inv.minimumSlots + (size snap + 2) ≤ 4096 →
+      MixedTransitions.framed q c (size snap + 2) = some inv)
     (heads : MixedHead.Prepared inv.table) (original : MixedHead.Prepared inv.original) :
     Option (Target snap) := do
   let ⟨p,checked⟩ ← (MixedPath.compile q c inv).attach
-  publish resolved (.mixed ⟨scope,marked,q,parsed,c,prepared,inv,built,heads,original,p,checked⟩)
+  let out ← emit snap (p.q.plan (ModuleFrame.frame snap))
+  return finish resolved (.mixed ⟨scope,marked,q,parsed,c,prepared,inv,
+    built (room checked out),heads,original,p,checked⟩) out
 
 def fullMixed {q : MixedSource.Request src}
     {c : ModuleClassDeclarations.Grouped.Certificate q.assembly}
@@ -388,7 +456,21 @@ def fullMixed {q : MixedSource.Request src}
     Option (Target snap) := do
   let ⟨inv,ok⟩ ← MixedHead.full q c
   publishMixed resolved scope marked parsed prepared inv
-    (MixedTransitions.full_preserved ok.1) ok.2 (by rw [MixedTransitions.original_of_full ok.1]; exact ok.2)
+    (MixedTransitions.framed_preserved (MixedTransitions.full_preserved ok.1))
+    ok.2 (by rw [MixedTransitions.original_of_full ok.1]; exact ok.2)
+
+-- The first compression pass did not price the source suffix. Retain
+-- it as a specification for the same compatibility law.
+def priorMixed {q : MixedSource.Request src}
+    {c : ModuleClassDeclarations.Grouped.Certificate q.assembly}
+    (resolved : EventText.ModuleSnapshot.resolve snap = some src)
+    (scope : ClassScope snap src) (marked : usesRefinement src = true)
+    (parsed : MixedSource.select src = some (.inr q))
+    (prepared : ModuleClassDeclarations.Grouped.prepare q.assembly = some c) :
+    Option (Target snap) := do
+  let ⟨v,hit⟩ ← (MixedHead.prepare q c).attach
+  publishMixed resolved scope marked parsed prepared v.val
+    (MixedTransitions.framed_preserved v.property.1) v.property.2 (MixedHead.original_prepared hit)
 
 private def classes (scope : ClassScope snap src)
     (resolved : EventText.ModuleSnapshot.resolve snap = some src) : Option (Target snap) := do
@@ -406,9 +488,9 @@ private def classes (scope : ClassScope snap src)
       return finish resolved (.refined r) v.output
     | .inr q =>
       let ⟨c,prepared⟩ ← (ModuleClassDeclarations.Grouped.prepare q.assembly).attach
-      let ⟨v,hit⟩ ← (MixedHead.prepare q c).attach
-      publishMixed resolved scope marked parsed prepared v.val v.property.1 v.property.2
-        (MixedHead.original_prepared hit)
+      let ⟨v,hit⟩ ← (MixedHead.framed q c (size snap + 2)).attach
+      publishMixed resolved scope marked parsed prepared v.val (fun _ => v.property.1)
+        v.property.2 (MixedHead.framed_heads hit)
   else
     match prior : EventText.ModuleClassAssembly.assemble src with
     | some a =>
@@ -457,7 +539,7 @@ theorem target_full {q : MixedSource.Request src}
     (scope : ClassScope snap src) (marked : usesRefinement src = true)
     (parsed : MixedSource.select src = some (.inr q))
     (prepared : ModuleClassDeclarations.Grouped.prepare q.assembly = some c)
-    (same : MixedTransitions.prepare q c = MixedTransitions.full q c) :
+    (same : MixedTransitions.framed q c (size snap + 2) = MixedTransitions.full q c) :
     target snap = fullMixed resolved scope marked parsed prepared := by
   rw [target_scope resolved scope]
   unfold classes
@@ -466,22 +548,19 @@ theorem target_full {q : MixedSource.Request src}
   rw [Option.attach_eq_some _ ⟨c,prepared⟩]
   simp only [Option.bind_some]
   unfold fullMixed
+  have agreed := MixedHead.agreement same
   cases hit : MixedHead.full q c with
   | some v =>
-    obtain ⟨w,chosen,eq⟩ := MixedHead.full_preserved hit
+    rw [hit,Option.map_some] at agreed
+    obtain ⟨w,chosen,eq⟩ := Option.map_eq_some_iff.mp agreed
     rw [Option.attach_eq_some _ ⟨w,chosen⟩]
     obtain ⟨_,_⟩ := w
     obtain ⟨_,_⟩ := v
     cases eq
     rfl
   | none =>
-    have fail : MixedHead.prepare q c = none := by
-      cases now : MixedHead.prepare q c with
-      | none => rfl
-      | some v =>
-        have pass := MixedHead.agree (same.symm.trans v.property.1)
-        rw [now,hit] at pass
-        contradiction
+    have fail : MixedHead.framed q c (size snap + 2) = none := by
+      simpa [hit] using agreed
     rw [Option.attach_eq_none_iff.mpr fail]
     rfl
 
@@ -495,12 +574,45 @@ theorem full_preserved {q : MixedSource.Request src}
     {prepared : ModuleClassDeclarations.Grouped.prepare q.assembly = some c}
     {t : Target snap} (ok : fullMixed resolved scope marked parsed prepared = some t) :
     target snap = some t := by
-  obtain ⟨v,_,_⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨v,_,hit⟩ := Option.bind_eq_some_iff.mp ok
+  have fits : v.val.minimumSlots + (size snap + 2) ≤ 4096 := by
+    obtain ⟨⟨_,compiled⟩,_,body⟩ := Option.bind_eq_some_iff.mp hit
+    obtain ⟨out,_,_⟩ := Option.bind_eq_some_iff.mp body
+    exact room compiled out
   rw [target_full resolved scope marked parsed prepared
-    ((MixedTransitions.full_preserved v.property.1).trans v.property.1.symm)]
+    ((MixedTransitions.framed_preserved (MixedTransitions.full_preserved v.property.1) fits).trans
+      v.property.1.symm)]
   exact ok
 
 #print axioms full_preserved
+
+theorem prior_preserved {q : MixedSource.Request src}
+    {c : ModuleClassDeclarations.Grouped.Certificate q.assembly}
+    {resolved : EventText.ModuleSnapshot.resolve snap = some src}
+    {scope : ClassScope snap src} {marked : usesRefinement src = true}
+    {parsed : MixedSource.select src = some (.inr q)}
+    {prepared : ModuleClassDeclarations.Grouped.prepare q.assembly = some c}
+    {t : Target snap} (ok : priorMixed resolved scope marked parsed prepared = some t) :
+    target snap = some t := by
+  obtain ⟨⟨v,old⟩,_,hit⟩ := Option.bind_eq_some_iff.mp ok
+  have fits : v.val.minimumSlots + (size snap + 2) ≤ 4096 := by
+    obtain ⟨⟨_,compiled⟩,_,body⟩ := Option.bind_eq_some_iff.mp hit
+    obtain ⟨out,_,_⟩ := Option.bind_eq_some_iff.mp body
+    exact room compiled out
+  obtain ⟨w,chosen,eq⟩ := MixedHead.preserved old fits
+  rw [target_scope resolved scope]
+  unfold classes
+  rw [dif_pos marked,Option.attach_eq_some _ ⟨.inr q,parsed⟩]
+  simp only [Option.bind_eq_bind,Option.bind_some]
+  rw [Option.attach_eq_some _ ⟨c,prepared⟩]
+  simp only [Option.bind_some]
+  rw [Option.attach_eq_some _ ⟨w,chosen⟩]
+  obtain ⟨_,_⟩ := w
+  obtain ⟨_,_⟩ := v
+  cases eq
+  exact hit
+
+#print axioms prior_preserved
 
 theorem target_classes (resolved : EventText.ModuleSnapshot.resolve snap = some src)
     (input : ClassInput snap src)

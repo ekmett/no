@@ -17,6 +17,32 @@ open Index (Proof)
 variable {src : Source} {q : Request src} {c : Certificate q.assembly}
     {a : Assembly} {t u : Table q c} {xs : List Nat}
 
+-- Follow the actual selected layout back to the complete source
+-- table. A different outcome from full placement needs a public
+-- obstruction, independent of the chosen label sequence and graph.
+theorem framed_origin {inv : Inventory q c} {reserve}
+    (hit : framed q c reserve = some inv) :
+    ∃ m, initial q c = some m ∧ inv.original = m.table ∧
+      inv.space.blocks.Sublist m.space.blocks ∧
+      ((inv.space = m.space ∧ inv.table = m.table) ∨ Filtered m inv.space inv.table) ∧
+      (full q c = some inv ∨ Oversized m ∨ ∃ p, budget m = some p ∧
+        4096 < minimum m.space.n p.horizon p.lanes m.table.ids.length p.keys + reserve) := by
+  obtain ⟨m,start,rest⟩ := Option.bind_eq_some_iff.mp hit
+  obtain ⟨pick,_,done⟩ := Option.bind_eq_some_iff.mp rest
+  iterate 4 obtain ⟨_,_,done⟩ := Option.bind_eq_some_iff.mp done
+  dsimp only at done
+  split at done <;> try contradiction
+  cases done
+  refine ⟨m,start,rfl,pick.ordered,?_,?_⟩
+  · rcases pick.cause with ⟨same,_⟩ | trimmed
+    · exact .inl ⟨congrArg Layout.space same,congrArg Layout.table same⟩
+    exact .inr trimmed
+  · by_cases same : framed q c reserve = full q c
+    · exact .inl (same.symm.trans hit)
+    exact .inr (barrier start same)
+
+#print axioms framed_origin
+
 def Table.run (t : Table q c) (fuel : Nat) (arg : Raw) (xs : List Nat) :=
   xs.foldlM (fun x j => ClassEvaluation.reduce (Env q) fuel (.app (t.get j).raw x)) arg
 

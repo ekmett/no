@@ -321,6 +321,49 @@ def initial (q : Request src) (c : Certificate q.assembly) : Option (Layout q c)
   let t ← table (← labels q c s all)
   place q c s t (fun j _ => by rw [all]; exact (t.get j).domain)
 
+-- Count the outgoing additions from source keys before reducing any
+-- edge. The destination additions can only increase the final size.
+def minimum (n h p labels : Nat) (keys : List (Nat × Nat)) :=
+  let sums := UnitFlow.cost (UnitFlow.rows (n+1) (keys.map Prod.fst))
+  p * ((h+2)*(n+1) + h*(keys.length + 2 + sums)) +
+    (if p ≤ 1 then 0 else h * labels) + 2
+
+private theorem lanes_min {n h rows points i ls}
+    (built : SyncPath.buildLanes n h rows points i = some ls) :
+    points.length * ((h+2)*(n+1) + h*(rows.length + 2 +
+      UnitFlow.cost (UnitFlow.rows (n+1) (rows.map Edge.src)))) ≤
+      (SyncPath.slots ls).length := by
+  induction points generalizing i ls with
+  | nil => simp
+  | cons pt rest ih =>
+    rw [SyncPath.buildLanes] at built
+    obtain ⟨l,head,rest⟩ := Option.bind_eq_some_iff.mp built
+    obtain ⟨ls,tail,eq⟩ := Option.bind_eq_some_iff.mp rest
+    cases eq
+    rw [List.length_cons,Nat.succ_mul,Nat.add_comm]
+    exact Nat.le_trans (Nat.add_le_add (PathTape.lowerLane head) (ih tail))
+      (by simp [SyncPath.slots])
+
+theorem minimum_le {n h points rows labels form}
+    (built : SyncPath.buildForm n h points rows labels 0 = some form) :
+    minimum n h points.eraseDups.length labels.length (rows.map (fun e => (e.src,e.label))) ≤
+      form.slots.length := by
+  unfold minimum
+  simp only [List.map_map,Function.comp_def,List.length_map]
+  rcases SyncPath.built built with ⟨pt,one,rfl,single⟩|⟨two,_,_,l,ls,b,lanes,marked,rfl,_⟩
+  · simpa only [one,List.length_cons,List.length_nil,Nat.zero_add,Nat.le_refl,ite_true,
+      Nat.one_mul,Nat.add_zero] using PathTape.lowerForm single
+  have heads := lanes_min lanes
+  have banks := (Marginal.emitted marked).2.1
+  have count : (SyncPath.banks h labels (l::ls)).length = h * labels.length := by
+    simp [SyncPath.banks,List.length_flatMap,List.map_const']
+  have shared : h * labels.length ≤ b.slots.length := by omega
+  rw [if_neg (by omega)]
+  simpa only [SyncPath.finish,SyncPath.bundle,PathTape.form,List.length_append,
+    List.length_cons,List.length_nil] using Nat.add_le_add_right (Nat.add_le_add heads shared) 2
+
+#print axioms minimum_le
+
 structure Budget (m : Layout q c) where
   horizon : Nat
   count : Nat
@@ -329,14 +372,26 @@ structure Budget (m : Layout q c) where
   extent : count = applications m.space m.table
   shared : lanes = m.points.eraseDups.length
   fits : Fits m.space.n horizon lanes count m.table.ids.length
+  keys : List (Nat × Nat)
+  ordered : keys = required m.space m.table
 
 def budget (m : Layout q c) : Option (Budget m) := do
   let ⟨h,bounded⟩ ← (ObservationHorizon.boundedSorted 4096 m.space.widths m.points).attach
   let count := applications m.space m.table
   let p := (Std.HashSet.ofList m.points).size
   if ok : count ≤ 4096 ∧ Fits m.space.n h p count m.table.ids.length then
-    return ⟨h,count,p,bounded,rfl,lanes _,ok.2⟩
+    return ⟨h,count,p,bounded,rfl,lanes _,ok.2,required m.space m.table,rfl⟩
   failure
+
+
+-- The two final tags and packed source are independent of the graph.
+-- Zero reserve is the previous, unframed admission policy.
+def Budget.fitsFrame {m : Layout q c} (b : Budget m) (reserve : Nat) : Bool :=
+  reserve == 0 ||
+    decide (minimum m.space.n b.horizon b.lanes m.table.ids.length b.keys + reserve ≤ 4096)
+
+def Room (m : Layout q c) (reserve : Nat) :=
+  ∃ b, budget m = some b ∧ b.fitsFrame reserve
 
 def Oversized (m : Layout q c) :=
   let h := ObservationHorizon.sortedTight m.space.widths m.points
@@ -386,23 +441,26 @@ theorem closed (t : Table q c) (f : Forward t) (r : Backward t) :
   · intro j mem known
     exact (r.exact _).mpr (.step ((r.exact _).mp known) (List.mem_map_of_mem mem))
 
-def Trimmed (m : Layout q c) (s : Space q.assembly) (t : Table q c) :=
-  Oversized m ∧ ∃ (f : Forward m.table) (r : Backward m.table),
+def Filtered (m : Layout q c) (s : Space q.assembly) (t : Table q c) :=
+  ∃ (f : Forward m.table) (r : Backward m.table),
     s.blocks = m.space.blocks.filter (fun d => SortTrim.retain f.seen r.seen
       q.input.atom q.output.atom d.atom) ∧
     t.ids = m.table.ids.filter (SortTrim.keep f.seen r.seen m.table.dom m.table.cod)
 
+
+def Trimmed (m : Layout q c) (s : Space q.assembly) (t : Table q c) :=
+  Oversized m ∧ Filtered m s t
 
 structure Selection (m : Layout q c) where
   active : Layout q c
   priced : Budget active
   kept : Restriction m.table active.table
   ordered : active.space.blocks.Sublist m.space.blocks
-  cause : (active = m ∧ (budget m).isSome) ∨ Trimmed m active.space active.table
+  cause : (active = m ∧ (budget m).isSome) ∨ Filtered m active.space active.table
 
 -- Keep the original order and lookup function. In particular the
 -- assigned IDs, declaration slots and dictionary order cannot change.
-private def trim (m : Layout q c) (over : Oversized m)
+private def trim (m : Layout q c)
     (front : Forward m.table) (back : Backward m.table) : Option (Selection m) := do
   let f := front.seen
   let r := back.seen
@@ -430,21 +488,26 @@ private def trim (m : Layout q c) (over : Oversized m)
     rw [actual.2]
     exact ⟨List.filter_sublist,rfl,closed.path⟩
   return ⟨picked,price,kept,by rw [actual.1,filtered]; exact List.filter_sublist,
-    .inr ⟨over,front,back,actual.1 ▸ filtered,by rw [actual.2]⟩⟩
+    .inr ⟨front,back,actual.1 ▸ filtered,by rw [actual.2]⟩⟩
 
 private def unchanged (m : Layout q c) (p : Budget m) (ok : budget m = some p) : Selection m :=
   ⟨m,p,⟨.refl _,rfl,fun _ => Iff.rfl⟩,.refl _,.inl ⟨rfl,Option.isSome_of_eq_some ok⟩⟩
 
--- Only an oversized public layout starts reachability. No transition
--- or graph has been read at this point. Evaluation has no fallback.
-private def select (allow : Bool) (m : Layout q c) : Option (Selection m) :=
+private def compact (allow : Bool) (m : Layout q c) (reserve : Nat) : Option (Selection m) := do
+  guard allow
+  let f := SortReach.close m.table.arcs q.input.atom
+  let r := SortReach.close m.table.backward q.output.atom
+  let out ← trim m f r
+  guard (out.priced.fitsFrame reserve)
+  return out
+
+-- Only a structural shortfall can reach compact. Both layouts are
+-- priced before any transition is evaluated.
+private def select (allow : Bool) (m : Layout q c) (reserve : Nat := 0) : Option (Selection m) :=
   match priced : budget m with
-  | some p => some (unchanged m p priced)
-  | none => do
-    guard allow
-    let f := SortReach.close m.table.arcs q.input.atom
-    let r := SortReach.close m.table.backward q.output.atom
-    trim m (budget_none priced) f r
+  | some p => if p.fitsFrame reserve then some (unchanged m p priced)
+              else compact allow m reserve
+  | none => compact allow m reserve
 
 structure Inventory (q : Request src) (c : Certificate q.assembly) where
   space : Space q.assembly
@@ -516,19 +579,19 @@ private def finish (m : Layout q c) (pick : Selection m)
   guard (0 < count ∧ (b.lanes ≤ 1 → h = s.n))
   let fuel := fuelPerAction (max count (a.points.length * h))
   guard (0 < fuel)
-  let keys := required s t
+  let keys := b.keys
   let rows ← keys.mapM (evaluate s t env fuel a.position)
   let edges := rows.map Row.edge
   let actual := edges.map fun e => (e.src,e.label)
   if good : actual = keys ∧ distinct actual then
     have len : count = edges.length :=
       b.extent.trans ((applications_eq s t).trans
-        (by simpa only [actual,List.length_map] using congrArg List.length good.1.symm))
+        (by simpa only [actual,List.length_map] using congrArg List.length (good.1.trans b.ordered).symm))
     return ⟨s,t,m.table,pick.kept,a.points,h,edges,a.goal,a.mapped,a.endpoints,
       by
         rw [← b.shared]
         exact probes (Nat.pos_of_ne_zero (by simpa [guard] using positive)) (by rw [b.extent]; exact actions_le s t a.domains) b.fits,
-      b.bounded,good.1,(distinct_iff _).mp good.2,by
+      b.bounded,good.1.trans b.ordered,(distinct_iff _).mp good.2,by
         intro e hit
         obtain ⟨r,_,rfl⟩ := List.mem_map.mp hit
         exact r.sorted,by
@@ -539,9 +602,9 @@ private def finish (m : Layout q c) (pick : Selection m)
   failure
 
 def build (allow : Bool) (q : Request src) (c : Certificate q.assembly)
-    (env : Eliminators.Prefix) (same : env = Env q) : Option (Inventory q c) := do
+    (env : Eliminators.Prefix) (same : env = Env q) (reserve : Nat := 0) : Option (Inventory q c) := do
   let m ← initial q c
-  let chosen ← select allow m
+  let chosen ← select allow m reserve
   finish m chosen env same
 
 def prepareUsing (q : Request src) (c : Certificate q.assembly)
@@ -565,7 +628,7 @@ theorem stable {m : Layout q c} (first : initial q c = some m)
   rw [first]
   simp only [Option.bind_eq_bind,Option.bind_some,select]
   split
-  · rfl
+  · simp [Budget.fitsFrame]
   · rename_i bad; rw [ok] at bad; contradiction
 
 private theorem full_layout (hit : full q c = some inv) :
@@ -577,6 +640,7 @@ private theorem full_layout (hit : full q c = some inv) :
   unfold select at ok
   split at ok
   · rename_i p found
+    simp only [Budget.fitsFrame,beq_self_eq_true,Bool.true_or,↓reduceIte] at ok
     cases ok
     refine ⟨m,start,Option.isSome_of_eq_some found,?_⟩
     simp only [finish,Option.bind_eq_bind,Option.bind_eq_some_iff] at done
@@ -584,7 +648,7 @@ private theorem full_layout (hit : full q c = some inv) :
     split at done <;> try contradiction
     cases done
     rfl
-  · contradiction
+  · simp [compact,guard] at ok; contradiction
 
 theorem original_of_full (hit : full q c = some inv) : inv.original = inv.table := by
   obtain ⟨_,_,_,same⟩ := full_layout hit
@@ -608,7 +672,91 @@ theorem compacted (miss : full q c = none) (hit : prepare q c = some inv) :
   obtain ⟨_,_,_,_,_,_,_,_,done⟩ := done
   split at done <;> try contradiction
   cases done
-  exact ⟨m,start,rfl,pick.ordered,compact⟩
+  have over : budget m = none := by
+    cases found : budget m with
+    | none => rfl
+    | some p =>
+      have hit' := (stable start (Option.isSome_of_eq_some found)).symm.trans hit
+      rw [miss] at hit'; contradiction
+  exact ⟨m,start,rfl,pick.ordered,budget_none over,compact⟩
+
+-- A positive reserve prices the actual source and both public tags.
+def framed (q : Request src) (c : Certificate q.assembly) (reserve : Nat) :=
+  build true q c (Env q) rfl reserve
+
+def Inventory.minimumSlots (i : Inventory q c) :=
+  minimum i.space.n i.horizon i.points.eraseDups.length i.table.ids.length
+    (i.edges.map fun e => (e.src,e.label))
+
+private theorem charged {m : Layout q c} {pick : Selection m}
+    (done : finish m pick (Env q) rfl = some inv) {reserve}
+    (fits : inv.minimumSlots + reserve ≤ 4096) : pick.priced.fitsFrame reserve := by
+  simp only [finish,Option.bind_eq_bind,Option.bind_eq_some_iff] at done
+  obtain ⟨_,_,_,_,_,_,_,_,done⟩ := done
+  split at done <;> try contradiction
+  rename_i good
+  cases done
+  simp only [Budget.fitsFrame,Bool.or_eq_true,decide_eq_true_eq]
+  right
+  unfold Inventory.minimumSlots at fits
+  rw [pick.priced.shared]
+  simpa only [good.1] using fits
+
+private theorem reselect {m : Layout q c} {pick : Selection m} {reserve}
+    (hit : select true m = some pick) (fits : pick.priced.fitsFrame reserve) :
+    select true m reserve = some pick := by
+  unfold select at hit ⊢
+  split at hit
+  · rename_i p ok
+    simp only [Budget.fitsFrame,beq_self_eq_true,Bool.true_or,↓reduceIte] at hit
+    cases hit
+    exact if_pos fits
+  · simp only [compact,Option.bind_eq_bind,Option.bind_eq_some_iff] at hit
+    obtain ⟨_,allowed,p,trimmed,_,_,eq⟩ := hit
+    cases eq
+    simp [compact,trimmed,guard,fits]
+
+theorem framed_preserved {reserve} (hit : prepare q c = some inv)
+    (fits : inv.minimumSlots + reserve ≤ 4096) : framed q c reserve = some inv := by
+  obtain ⟨m,start,rest⟩ := Option.bind_eq_some_iff.mp hit
+  obtain ⟨pick,chosen,done⟩ := Option.bind_eq_some_iff.mp rest
+  have kept := reselect chosen (charged done fits)
+  simp only [framed,build,start,Option.bind_eq_bind,Option.bind_some,kept,done]
+
+
+-- When the old public layout clears the new arithmetic guard, the
+-- result is unchanged even for later evaluation failures.
+theorem within {m : Layout q c} {reserve}
+    (start : initial q c = some m) (room : Room m reserve) :
+    framed q c reserve = full q c := by
+  obtain ⟨p,priced,fits⟩ := room
+  unfold framed full build
+  rw [start]
+  simp only [Option.bind_eq_bind,Option.bind_some,select]
+  split
+  · rename_i b same
+    cases Option.some.inj (priced.symm.trans same)
+    rw [if_pos fits,if_pos (by simp [Budget.fitsFrame])]
+  · rename_i absent
+    rw [priced] at absent
+    contradiction
+
+theorem barrier {m : Layout q c} {reserve}
+    (start : initial q c = some m) (changed : framed q c reserve ≠ full q c) :
+    Oversized m ∨ ∃ p, budget m = some p ∧
+      4096 < minimum m.space.n p.horizon p.lanes m.table.ids.length p.keys + reserve := by
+  cases priced : budget m with
+  | none => exact .inl (budget_none priced)
+  | some p =>
+    by_cases fits : p.fitsFrame reserve = true
+    · exact (changed (within start ⟨p,priced,fits⟩)).elim
+    refine .inr ⟨p,rfl,Nat.lt_of_not_ge ?_⟩
+    intro small
+    exact fits (by simp [Budget.fitsFrame,small])
+
+#print axioms within
+#print axioms barrier
+#print axioms framed_preserved
 
 #print axioms budget_none
 #print axioms compacted

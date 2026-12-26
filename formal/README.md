@@ -2713,6 +2713,14 @@ instead keep the endpoints and the types reachable from the input
 that can also reach the output. It checks the compact layout against
 the same limits before evaluating the remaining transitions.
 
+The [slot lower bound](MixedTransitions.lean) includes the exact
+packed source, both module tags and both function-form cells. It also
+counts the mandatory state vectors, edge indicators and outgoing
+addition cells in each observation lane. For multiple lanes it adds
+the shared label cells. This can detect overflow when only the
+source text grows. Incoming sums can still require more space once
+the outputs are known. Final publication checks the actual layout.
+
 [The selection proof](ModuleApplications.lean) preserves every previously
 published target, including plan bytes and caller records. The
 [original label sequence](MixedSemantics.lean) retains its declaration

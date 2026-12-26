@@ -778,6 +778,32 @@ afterFeed a x = readLamp (feed x)
     run(lean, "--spine-plan", source)
     run(lean, "--spine-values", source, reject=True, reason=b"no permitted nonempty class-function path")
 
+    # With a single observation the full state table fits by itself.
+    # Only the longer public frame makes its outgoing sums too large.
+    def wheel(name, stem):
+        return (f"%data {name} : type where\n" +
+                "".join(f"  {stem}{i} : {name}\n" for i in range(18)))
+
+    spare.write_text(wheel("dial", "d") + wheel("reading", "v") +
+                     "%class wheel a where\n  hold : a ⊸ a\n  tell : a ⊸ reading\n"
+                     "%instance wheel dial where\n  hold x = x\n  tell x = case x of\n" +
+                     "".join(f"    d{i} => v{i}\n" for i in range(18)))
+    single = added + claim.replace(" & eq lamp (f spare) amber", "")
+    source.write_text(single)
+    full = run(lean, "--spine-plan", source)
+    plan.write_bytes(full)
+    caller = "r k => k afterFeed (p h => h)"
+    opening(source, caller)
+    original = dag.read_bytes()
+    source.write_text(single + "# " + "⚙" * 600 + "\n")
+    compact = run(lean, "--spine-plan", source)
+    assert len(compact) < len(full)
+    run(lean, "--link-spine", source, plan, record, dag, reject=True)
+    plan.write_bytes(compact)
+    opening(source, caller)
+    assert dag.read_bytes() == original
+    run(lean, "--verify-closed", source, dag)
+
 
 def constrained(directory):
     source = directory / "findAction.no"

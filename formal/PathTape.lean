@@ -708,20 +708,26 @@ theorem form_layout (ok : buildForm n s t rows i = some f) :
 #print axioms limitsForm
 #print axioms built_boundsForm
 
--- Every optional step carries all real edges, plus two stops. Repeating
--- one high-degree row also repeats the cost of its internal additions.
-private theorem tail_minimum_degree {r : Nat}
+-- A scratch lower bound for the real edges must also hold when a
+-- layer appends its stops. The final layer has only those two stops.
+private def Scratch (n : Nat) (rows : List Edge) (extra : Nat) : Prop :=
+  ∀ (pad : List Edge) {base i : Nat} {b : Record.Plan},
+    UnitFlow.build (n+1) (rows ++ pad) base i = some b →
+    n+1 + (rows.length + pad.length) + extra ≤ b.slots.length
+
+private theorem tail_minimum {r extra : Nat}
     (built : chain (n+1) base i (tailStages n t rows r) = some c)
-    (side : Edge → Nat) (which : side = Edge.src ∨ side = Edge.dst) (inside : k < n) :
-    (r+1)*(n+1+2) + r*(rows.length + ((rows.map side).count k-2)) ≤ c.slots.length := by
+    (scratch : Scratch n rows extra) :
+    r*(n+1) + r*(rows.length + 2 + extra) + (n+1+2) ≤ c.slots.length := by
   induction r generalizing base i c with
   | zero =>
     simp only [tailStages,List.replicate_zero,List.nil_append,chain,Option.bind_eq_bind,
       Option.bind_eq_some_iff,Option.pure_def,Option.some.injEq] at built
     obtain ⟨b,first,_,rfl,rfl⟩ := built
-    have bound := UnitFlow.minimum_degree first side which k (Nat.lt_succ_of_lt inside)
+    have bound := (UnitFlow.banks first).2.1
     simp only [List.length_cons,List.length_nil] at bound
-    simpa using Nat.le_trans (Nat.le_add_right _ _) bound
+    simp only [Nat.zero_mul,Nat.zero_add,List.length_append,List.length_nil]
+    omega
   | succ r ih =>
     rw [show tailStages n t rows (r+1) =
         (rows ++ [stop n t,stop n n]) :: tailStages n t rows r by
@@ -729,32 +735,84 @@ private theorem tail_minimum_degree {r : Nat}
     simp only [chain,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
       Option.some.injEq] at built
     obtain ⟨b,first,tail,more,rfl⟩ := built
-    have bound := UnitFlow.minimum_degree first side which k (Nat.lt_succ_of_lt inside)
+    have bound := scratch _ first
     have rest := ih more
-    simp only [List.length_append,List.length_cons,List.length_nil,List.map_append,
-      List.count_append] at bound
-    rw [List.length_append,Nat.succ_mul (r+1),Nat.succ_mul r (rows.length + ((rows.map side).count k-2))]
+    simp only [List.length_cons,List.length_nil] at bound
+    rw [List.length_append,Nat.succ_mul,Nat.succ_mul]
     omega
 
+private theorem lane_minimum {extra : Nat} (ok : buildLane n s t H rows i = some l)
+    (scratch : Scratch n rows extra) :
+    (H+2)*(n+1) + H*(rows.length + 2 + extra) ≤ l.slots.length := by
+  obtain ⟨pos,_,_,_,c,compiled,rfl,_⟩ := lane_ok ok
+  cases H with
+  | zero => contradiction
+  | succ H =>
+    simp only [stages,Nat.add_sub_cancel,chain,Option.bind_eq_bind,Option.bind_eq_some_iff,
+      Option.pure_def,Option.some.injEq] at compiled
+    obtain ⟨b,first,tail,more,rfl⟩ := compiled
+    rw [← List.append_nil rows] at first
+    have head := scratch [] first
+    have rest := tail_minimum more scratch
+    simp only [initial,List.length_append,List.length_map,List.length_range,Nat.succ_mul]
+    simp only [List.length_nil] at head
+    omega
+
+private theorem cost_append (n : Nat) (xs ys : List Nat) :
+    UnitFlow.cost (UnitFlow.rows n xs) ≤ UnitFlow.cost (UnitFlow.rows n (xs ++ ys)) := by
+  have counts (keys : List Nat) :
+      UnitFlow.cost (UnitFlow.rows n keys) =
+        ((List.range n).map fun k => keys.count k - 2).sum := by
+    have eq : UnitFlow.rows n keys =
+        (List.range n).map fun k => (k,UnitFlow.indices keys k) := by
+      simp [UnitFlow.rows,Grouped.lookup,UnitFlow.indices]
+    simp [eq,UnitFlow.cost,List.map_map,Function.comp_def,UnitFlow.indices_length]
+  rw [counts,counts]
+  generalize List.range n = ks
+  induction ks with
+  | nil => exact Nat.le_refl _
+  | cons k ks ih =>
+    simp only [List.map_cons,List.sum_cons,List.count_append] at ih ⊢
+    exact Nat.add_le_add (Nat.sub_le_sub_right (Nat.le_add_right ..) _) ih
+
+theorem lowerLane {n start target H : Nat} {rows : List Edge} {i : Nat} {l : Lane}
+    (ok : buildLane n start target H rows i = some l) :
+    (H+2)*(n+1) + H*(rows.length + 2 + UnitFlow.cost (UnitFlow.rows (n+1) (rows.map Edge.src)))
+      ≤ l.slots.length := by
+  apply lane_minimum ok
+  intro pad base i b hit
+  have bound := (UnitFlow.banks hit).2.1
+  rw [List.length_append,List.map_append] at bound
+  have mono := cost_append (n+1) (rows.map Edge.src) (pad.map Edge.src)
+  omega
+
+theorem lowerForm {n start target : Nat} {rows : List Edge} {f : FormBlock}
+    (ok : buildForm n start target rows 0 = some f) :
+    (n+2)*(n+1) + n*(rows.length + 2 + UnitFlow.cost (UnitFlow.rows (n+1) (rows.map Edge.src)))
+      + 2 ≤ f.slots.length := by
+  obtain ⟨_,_,_,built,rfl,_⟩ := builtForm ok
+  obtain ⟨l,hit,rfl⟩ := as_lane built
+  simpa [form] using Nat.add_le_add_right (lowerLane hit) 2
+
+-- Repeating one high-degree row repeats the cost of its internal additions.
 theorem form_cost (ok : buildForm n s t rows 0 = some f) (side : Edge → Nat)
     (which : side = Edge.src ∨ side = Edge.dst) (k : Nat) (inside : k < n) :
     (n+2)*(n+1) + n*rows.length + 2*n + n*((rows.map side).count k-2) ≤ 4096 := by
-  obtain ⟨_,_,_,base,_⟩ := builtForm ok
-  obtain ⟨_,_,_,c,compiled,rfl,limit,_⟩ := built_ok base
-  simp only [stages,chain,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
-    Option.some.injEq] at compiled
-  obtain ⟨b,first,tail,more,rfl⟩ := compiled
-  have head := UnitFlow.minimum_degree first side which k (Nat.lt_succ_of_lt inside)
-  have rest := tail_minimum_degree more side which inside
-  simp only [List.length_append,List.length_map,initial,List.length_range] at limit
-  have eq : n-1+1 = n := by omega
-  rw [eq] at rest
-  have total := Nat.succ_mul (n-1) (rows.length + ((rows.map side).count k-2))
-  rw [Nat.succ_eq_add_one,eq,Nat.mul_add n] at total
-  rw [Nat.mul_add n (n+1) 2] at rest
-  rw [Nat.add_mul]
+  obtain ⟨_,_,_,built,_⟩ := builtForm ok
+  obtain ⟨l,hit,_⟩ := as_lane built
+  have scratch : Scratch n rows ((rows.map side).count k-2) := by
+    intro pad base i b pass
+    have bound := UnitFlow.minimum_degree pass side which k (Nat.lt_succ_of_lt inside)
+    rw [List.length_append,List.map_append,List.count_append] at bound
+    omega
+  have total := lane_minimum hit scratch
+  obtain ⟨_,_,_,_,_,_,_,⟨limit,_⟩,_⟩ := lane_ok hit
+  rw [Nat.mul_add n (rows.length + 2),Nat.mul_add n rows.length 2] at total
+  rw [Nat.mul_comm 2 n]
   omega
 
+#print axioms lowerLane
+#print axioms lowerForm
 #print axioms form_cost
 
 open FlowBound

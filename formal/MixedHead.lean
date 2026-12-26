@@ -86,6 +86,35 @@ theorem original_prepared {v} (hit : prepare q c = some v) : Prepared v.val.orig
   obtain ⟨⟨_,_⟩,_,p,_,rfl⟩ := hit
   exact p.down
 
+def framed (q : Request src) (c : Certificate q.assembly) (reserve : Nat) :
+    Option {inv : MixedTransitions.Inventory q c //
+      MixedTransitions.framed q c reserve = some inv ∧ Prepared inv.table} :=
+  let env := MixedTransitions.Env q
+  validate env rfl (MixedTransitions.build true q c env rfl reserve)
+
+theorem agreement {reserve} (same : MixedTransitions.framed q c reserve = MixedTransitions.full q c) :
+    (framed q c reserve).map Subtype.val = (full q c).map Subtype.val :=
+  congrArg (fun result => (validate (q:=q) (c:=c) (MixedTransitions.Env q) rfl result).map Subtype.val) same
+
+theorem framed_heads {reserve v} (hit : framed q c reserve = some v) :
+    Prepared v.val.original := by
+  simp only [framed,validate,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
+    Option.some.injEq] at hit
+  obtain ⟨⟨_,_⟩,_,p,_,rfl⟩ := hit
+  exact p.down
+
+theorem preserved {reserve v} (hit : prepare q c = some v)
+    (fits : v.val.minimumSlots + reserve ≤ 4096) :
+    ∃ w, framed q c reserve = some w ∧ w.val = v.val := by
+  apply Option.map_eq_some_iff.mp
+  have same := (MixedTransitions.framed_preserved v.property.1 fits).trans v.property.1.symm
+  have eq : (framed q c reserve).map Subtype.val = (prepare q c).map Subtype.val :=
+    congrArg (fun result => (validate (q:=q) (c:=c) (MixedTransitions.Env q) rfl result).map Subtype.val) same
+  rw [eq,hit]; rfl
+
+#print axioms framed_heads
+#print axioms preserved
+
 #print axioms check
 #print axioms prepare
 #print axioms agree
