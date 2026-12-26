@@ -130,7 +130,7 @@ private def layout (Γ : Scope) (a : Ty) (lin conditional : Bool) :=
 
 -- A projection may repeat a previously assembled prefix in both arms.
 -- Charge unfolded blocks before allocating any plan slots.
-private def measure {Γ a} (r : Rule Γ a) (conditional : Bool) (depth : Nat) : Work Unit := do
+def measure {Γ a} (r : Rule Γ a) (conditional : Bool) (depth : Nat) : Work Unit := do
   guard (0 < depth)
   match r with
   | .read lin => spend (layout Γ a lin conditional).slots.length

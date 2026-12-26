@@ -221,6 +221,7 @@ with tempfile.TemporaryDirectory() as tmp:
     plan_for(push)
     original = plan.read_bytes()
     reference = encode("n a x xs => cons x xs", "push")
+    readback(reference[1], expected_graph=reference[0], opaque=True)
     for sep in (".", " ->"):
         plan_for(push.replace("{0 n : nat} -> {0 a : type} ->", "{0 n : nat, 0 a : type}" + sep))
         graph, row = encode("n a x xs => cons {n} {a} x xs", "push")
@@ -233,6 +234,8 @@ with tempfile.TemporaryDirectory() as tmp:
              "%synth push : 0 n : nat, 0 a b : type, 1 x : a, 1 xs : vec n b. vec (add n 1) a")
     plan_for(mixed)
     reference = encode("n a b x xs => cons n {a} {b} x xs", "push")
+    # The erased natural stays visible. Both erased type arguments are hidden.
+    readback(reference[1], expected_graph=reference[0], opaque=True)
     plan_for(mixed.replace("type}, {0 b", "type, 0 b"))
     assert encode("n a b x xs => cons n {a} {b} x xs", "push") == reference
 
@@ -2162,6 +2165,7 @@ with tempfile.TemporaryDirectory() as tmp:
     plan_for(dependent.read_text())
     graph, short, _ = prove("dependent", "n p q => build n p q", "intro")
     assert short.read_text() == record("npq", (4, 2, 1), compact=True)
+    readback(full.read_text(), relative=True, expected_graph=graph)
     dag.write_text(graph)
     trace.write_text(run(check, "--events", dag, source))
     run(lean, "--verify-events", trace, dag, source)
@@ -2175,6 +2179,7 @@ with tempfile.TemporaryDirectory() as tmp:
     plan_for(later)
     graph, vals = encode("i j a x m k => f i x k")
     assert vals == record("ixk", (4, 2, 1))
+    readback(vals, expected_graph=graph, opaque=True)
     reject_graph(swap_arguments(graph, 0, 2))
     refute(record("ixk", (1, 2, 4)), ["eq", "eq"])
 
@@ -2479,7 +2484,8 @@ with tempfile.TemporaryDirectory() as tmp:
              "glue : (0 n : nat, 0 a : type) -> vec n a -o vec n a -o chunk n a\n")
     plan_for(route.read_text().replace("%synth", extra + "%synth"))
     body = "n a x y z => <seal a n z (collect x y), finish (glue n a z y) x>"
-    _, short, _ = prove("choices", body, "route")
+    graph, short, _ = prove("choices", body, "route")
+    readback(full.read_text(), expected_graph=graph, opaque=True)
     for path, compact in ((full, False), (short, True)):
         left = record("aaa", (4, 2, 1), compact=compact).split()[1:]
         right = record("aaa", (1, 2, 4), compact=compact).split()[1:]
@@ -2502,7 +2508,16 @@ with tempfile.TemporaryDirectory() as tmp:
         run(lean, "--link-spine", source, plan, opening)
     # Totals of six and eight compensate globally. Each arm needs seven.
     refute(record("aaa", (1, 1, 4), (2, 2, 4)), ["add", "add"])
-    prove("route", "n a x y z => <finish (pack x y) z, finish (pack z y) x>", "route")
+    graph, _, _ = prove("route", "n a x y z => <finish (pack x y) z, finish (pack z y) x>", "route")
+    readback(full.read_text(), expected_graph=graph, opaque=True)
+    # A different choice in only one arm must survive compact expansion.
+    other, values = encode("n a x y z => <finish (pack y x) z, finish (pack z y) x>", "route")
+    readback(values, expected_graph=other, opaque=True)
+    dag.write_text(graph)
+    run(lean, "--link-spine", source, plan, full, dag, reject=True)
+    for bad in (values + " 0", values.rsplit(" ", 1)[0]):
+        full.write_text(bad)
+        run(lean, "--spine-proof", full, source, reject=True)
 
     # Read the original literate file. Swapping methods changes the
     # opening even though the result type and public plan stay fixed.
@@ -3331,6 +3346,7 @@ finish : bundle -o void
     graph, _ = encode("draw seed", "tag")
     dag.write_text(graph)
     run(lean, "--link-spine", source, plan, full, dag)
-    run(lean, "--spine-proof", full, source, reject=True, reason="unsupported")
+    readback(full.read_text(), expected_graph=graph, opaque=True)
+    run(lean, "--verify-relative", source, dag, reject=True)
 
 print("Application proofs: routing, projections, grades, additive usage and bounded plans")

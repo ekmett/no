@@ -2,6 +2,7 @@ import LFRelativeSearch
 import LFRelativeSolveSound
 import LFProducerBridgeSound
 import CoreCallerSound
+import IndexedCallerSound
 import LFRelativeRouteSound
 
 /- Every search answer is a checked opening of the existing public
@@ -57,7 +58,9 @@ theorem Solution.chosen (s : Solution path source) : solve path source = .ok s :
 def Target.Solution : Target source path → Explicit.Raw → Prop
   | .relative t => LFRelative.Solution t
   | .ground t => LFRelative.Ground.Solution t
-  | .bridge old p _ => LFProducer.Solution old p
+  | .bridge old p _ => fun term => LFProducer.Solution old p term ∨
+    ∃ ws, LFProducer.recover old p ws = none ∧ LFProducer.IndexedCaller.Origin old ws term
+  | .indexed old _ _ => fun term => ∃ ws, LFProducer.IndexedCaller.Origin old ws term
   | .ordinary old _ _ => fun term => ∃ ws, LFProducer.CoreCaller.Origin old ws term
 
 private theorem mapped {x : Except LFRelative.SolveFailure (List Nat)}
@@ -89,6 +92,7 @@ theorem ordinary_ok {old : Applications.Target source path} {off ok ws}
 theorem Solution.checked (s : Solution path source) : Record.check s.t.tape s.words = true := by
   obtain ⟨t,_,_,hit⟩ := s
   cases t with
+  | indexed _ _ _ => cases hit
   | relative t | ground t =>
     rw [Target.solve] at hit
     exact t.solved (mapped hit)
@@ -104,10 +108,11 @@ theorem Solution.decodedTerm (s : Solution path source) :
   have checked := s.checked
   obtain ⟨t,_,_,hit⟩ := s
   cases t with
+  | indexed _ _ _ => cases hit
   | relative t | ground t => exact t.extract checked
   | bridge old p _ =>
     obtain ⟨e,seen⟩ := Option.isSome_iff_exists.mp (LFProducer.solve_ok (bridge_ok.mp hit)).2
-    exact ⟨e,seen,LFProducer.recovered checked seen⟩
+    exact ⟨e,by simp [Target.read,seen],.inl (LFProducer.recovered checked seen)⟩
   | ordinary old off ok =>
     obtain ⟨e,_,projected⟩ := ordinary_ok hit
     obtain ⟨term,read,exactTerm⟩ := LFProducer.CoreCaller.project_exact projected
@@ -171,6 +176,9 @@ theorem Target.refusal {message : Failure} (miss : t.solve = .error message) :
       cases why <;> cases miss
       · exact .inl ⟨h,rfl⟩
       · exact .inr ⟨h,rfl⟩
+  | indexed _ _ _ =>
+    cases miss
+    exact .inr (.inr (.inr rfl))
   | ordinary old _ _ =>
     rw [Target.solve] at miss
     cases h : LFProducer.CoreCaller.solve old <;> rw [h] at miss <;> cases miss

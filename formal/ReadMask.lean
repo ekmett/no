@@ -278,6 +278,194 @@ theorem sparse_exact {v : Values} {one cap mask i d}
   rw [exact_read unit power]
   exact exists_congr fun j => ⟨And.right,fun ok => ⟨covers sparse fit ok.1,ok⟩⟩
 
+-- A valid selected rank or an inactive read fixes the private words.
+-- Supplying the corresponding physical cells suffices at any offset.
+private def Complete {m on i : Nat} (q : Lookup m on i) : Prop :=
+  ∀ {d : Nat} {rank : Option Nat}, m < 2^256 → d < 256 → bits m ≤ d+1 →
+    (rank = none → on ≠ 1) → (∀ j, rank = some j → m.testBit j = true) →
+    ∃ cells, Binds q.slots (q.inputs d rank) cells ∧
+      (∀ n ∈ cells, n < 2^256) ∧
+      ∀ v : Values, v 1 = 1 → (0 < bits m → v 2 = 2^d) →
+        v on = (if rank.isSome then 1 else 0) → Compare.Stores v i cells →
+        Accept q.rows v ∧ v q.weight = (rank.map (fun j => 2^j)).getD 0
+
+private theorem variables (xs : List Nat) :
+    Binds (List.replicate xs.length none) xs xs := by
+  induction xs with
+  | nil => exact .nil
+  | cons _ _ ih => exact .variableSlot ih
+
+private theorem variables_at {n : Nat} (xs : List Nat) (eq : xs.length = n) :
+    Binds (List.replicate n none) xs xs := eq ▸ variables xs
+
+private theorem power_fit {j : Nat} (h : j < 256) : 2^j < 2^256 :=
+  Nat.pow_lt_pow_right (by decide) h
+
+private theorem interval_bound {lo w : Nat} (small : interval lo w < 2^256) :
+    lo+w < 256 := by
+  have hit : (interval lo w).testBit (lo+w) = true := (interval_iff ..).mpr (by omega)
+  apply Nat.lt_of_not_ge
+  intro outside
+  have lt := Nat.lt_of_lt_of_le small (Nat.pow_le_pow_right (by decide) outside)
+  rw [Nat.testBit_lt_two_pow lt] at hit
+  contradiction
+
+private theorem witness_fit {m j d : Nat} (small : m < 2^256) (exp : d < 256) (le : j ≤ d) :
+    ∀ n ∈ witness d m j, n < 2^256 := by
+  have := power_fit (show j < 256 by omega)
+  have := power_fit (show d-j < 256 by omega)
+  have := Nat.mod_lt m (Nat.two_pow_pos j)
+  have := Nat.div_le_self m (2^j)
+  have := Nat.div_mul_le_self m (2^j)
+  simp [witness]
+  omega
+
+private theorem witness_ok {m j d mask i : Nat} {v : Values} (le : j ≤ d)
+    (hit : m.testBit j = true) (unit : v 1 = 1) (power : v 2 = 2^d) (fixed : v mask = m)
+    (cells : Compare.Stores v i (witness d m j)) :
+    Accept (gates 1 2 mask i) v ∧ v i = 2^j := by
+  refine ⟨(exact_read unit power).mpr ?_,cells.1⟩
+  rw [fixed]
+  exact ⟨j,le,hit,cells⟩
+
+private theorem singleton_complete (lo on i : Nat) : Complete (singleton lo on i) := by
+  intro d rank small _ _ off pick
+  have scale := power_fit (show lo < 256 from interval_bound small)
+  cases rank with
+  | none =>
+    rw [singleton,dif_neg (off rfl)]
+    refine ⟨[2^lo,0],.constant (.variableSlot .nil),by simp [scale],?_⟩
+    intro v _ _ active cells
+    simp [Compare.Stores] at cells
+    simp [Accept,Gate.holds,active,cells]
+  | some j =>
+    have eq := (interval_iff ..).mp (pick j rfl)
+    obtain rfl : j = lo := by omega
+    rw [singleton]
+    split
+    · refine ⟨[2^j],.constant .nil,by simp [scale],?_⟩
+      intro v _ _ _ cells
+      exact ⟨by simp [Accept],cells.1⟩
+    · refine ⟨[2^j,2^j],.constant (.variableSlot .nil),by simp [scale],?_⟩
+      intro v _ _ active cells
+      simp [Compare.Stores] at cells
+      simp [Accept,Gate.holds,active,cells]
+
+private theorem run_complete (lo w on i : Nat) : Complete (run lo w on i) := by
+  intro d rank small _ _ off pick
+  have top := interval_bound small
+  have scale := power_fit (show lo < 256 by omega)
+  have cap := power_fit (show w < 256 by omega)
+  have reduced : 2^w-1 < 2^256 := by omega
+  cases rank with
+  | none =>
+    rw [run,dif_neg (off rfl)]
+    refine ⟨[2^w-1,2^lo,0,1,1,1,0,0],.constant (.constant (variables [0,1,1,1,0,0])),
+      by simp [reduced,scale],?_⟩
+    intro v unit _ active cells
+    simp [Compare.Stores] at cells
+    simp [Accept,Gate.holds,active,unit,cells]
+  | some j =>
+    obtain ⟨lower,upper⟩ := (interval_iff ..).mp (pick j rfl)
+    have left := power_fit (show j-lo < 256 by omega)
+    have right := power_fit (show lo+w-j < 256 by omega)
+    have select := power_fit (show j < 256 by omega)
+    have mul : 2^(j-lo)*2^(lo+w-j) = 2^w := by
+      rw [← Nat.pow_add,show j-lo+(lo+w-j) = w by omega]
+    have lift : 2^lo*2^(j-lo) = 2^j := by
+      rw [Nat.mul_comm,Nat.pow_sub_mul_pow _ lower]
+    rw [run]
+    split
+    · refine ⟨[2^w,2^lo,2^(j-lo),2^(lo+w-j),2^j],
+        .constant (.constant (variables [2^(j-lo),2^(lo+w-j),2^j])),
+        by simp [cap,scale,left,right,select],?_⟩
+      intro v _ _ _ cells
+      simp [Compare.Stores] at cells
+      simp [Accept,Gate.holds,cells,mul,lift]
+    · refine ⟨[2^w-1,2^lo,2^w-1,2^w,2^(j-lo),2^(lo+w-j),2^lo,2^j],
+        .constant (.constant (variables [2^w-1,2^w,2^(j-lo),2^(lo+w-j),2^lo,2^j])),
+        by simp [reduced,cap,scale,left,right,select],?_⟩
+      intro v unit _ active cells
+      have one : 1+(2^w-1) = 2^w := by have := Nat.two_pow_pos w; omega
+      simp [Compare.Stores] at cells
+      simp [Accept,Gate.holds,cells,active,unit,mul,lift,one]
+
+private theorem sparse_complete (m on i : Nat) (need : 0 < bits m) :
+    Complete (sparse m on i need) := by
+  intro d rank small exp fit off pick
+  cases rank with
+  | none =>
+    rw [sparse,dif_neg (off rfl)]
+    have fits := witness_fit (m:=1) (j:=0) (by decide) exp (Nat.zero_le d)
+    refine ⟨m :: ([1,0,1] ++ witness d 1 0 ++ [0]),
+      .constant (variables_at ([1,0,1] ++ witness d 1 0 ++ [0]) (by simp [witness])),?_,?_⟩
+    · simp only [List.forall_mem_cons,List.forall_mem_append]
+      exact ⟨small,⟨by decide,fits⟩,by decide⟩
+    intro v unit power active cells
+    change Compare.Stores v i (m::1::0::1::(witness d 1 0 ++ [0])) at cells
+    simp only [Compare.Stores,Compare.stores_append] at cells
+    obtain ⟨mask,x,y,z,ws,last,_⟩ := cells
+    have ok := witness_ok (Nat.zero_le d) (by decide) unit (power need) z ws
+    change v (i+13) = 0 at last
+    simp only [independent]
+    exact ⟨⟨⟨by simp [Accept,Gate.holds,unit,active,x,y,z],ok.1⟩,
+      by simp [Accept,Gate.holds,active,last]⟩,last⟩
+  | some j =>
+    have hit := pick j rfl
+    have le : j ≤ d := by simpa using covers need fit hit
+    have fits := witness_fit small exp le
+    rw [sparse]
+    split
+    · refine ⟨m :: witness d m j,.constant (variables_at (witness d m j) (by simp [witness])),
+        List.forall_mem_cons.mpr ⟨small,fits⟩,?_⟩
+      intro v unit power _ cells
+      exact witness_ok le hit unit (power need) cells.1 cells.2
+    · refine ⟨m :: ([0,m,m] ++ witness d m j ++ [2^j]),
+        .constant (variables_at ([0,m,m] ++ witness d m j ++ [2^j]) (by simp [witness])),?_,?_⟩
+      · have bound := power_fit (show j < 256 by omega)
+        simp only [List.forall_mem_cons,List.forall_mem_append]
+        exact ⟨small,⟨by simp [small],fits⟩,by simp [bound]⟩
+      intro v unit power active cells
+      change Compare.Stores v i (m::0::m::m::(witness d m j ++ [2^j])) at cells
+      simp only [Compare.Stores,Compare.stores_append] at cells
+      obtain ⟨mask,x,y,z,ws,last,_⟩ := cells
+      have ok := witness_ok le hit unit (power need) z ws
+      change v (i+13) = 2^j at last
+      simp only [independent]
+      exact ⟨⟨⟨by simp [Accept,Gate.holds,unit,active,mask,x,y,z],ok.1⟩,
+        by simp [Accept,Gate.holds,active,ok.2,last]⟩,last⟩
+
+private theorem transport {m n on i : Nat} {q : Lookup n on i}
+    (eq : m = n) (ok : Complete q) : Complete (eq.symm ▸ q : Lookup m on i) := by
+  subst n
+  exact ok
+
+private theorem complete (m on i : Nat) : Complete (lookup m on i) := by
+  unfold lookup
+  dsimp only
+  split
+  · rename_i valid
+    split
+    · rename_i eq
+      exact transport (valid.trans (congrArg (interval (low m)) eq)) (singleton_complete _ _ _)
+    · rename_i _ eq
+      exact transport (valid.trans (congrArg (interval (low m)) eq)) (run_complete _ _ _ _)
+  · exact sparse_complete _ _ _ _
+
+theorem lookup_complete {m on i d : Nat} {rank : Option Nat}
+    (small : m < 2^256) (exp : d < 256) (fit : bits m ≤ d+1)
+    (off : rank = none → on ≠ 1)
+    (pick : ∀ j, rank = some j → m.testBit j = true) :
+    let q := lookup m on i
+    ∃ cells, Record.Binds q.slots (q.inputs d rank) cells ∧
+      (∀ n ∈ cells, n < 2^256) ∧
+      ∀ v : Values, v 1 = 1 → (0 < bits m → v 2 = 2^d) →
+        v on = (if rank.isSome then 1 else 0) → Compare.Stores v i cells →
+        Accept q.rows v ∧ v q.weight = (rank.map (fun j => 2^j)).getD 0 :=
+  complete m on i small exp fit off pick
+
+#print axioms lookup_complete
+
 private def checked (m on d : Nat) (rank : Option Nat) : Bool :=
   let q := lookup m on 3
   let p : Plan := ⟨256,some 0 :: some 1 :: some (2^d) :: q.slots,q.rows⟩

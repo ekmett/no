@@ -1481,6 +1481,19 @@ resolves its output again under the original header.
 [`ordinary_unique`](LFRelativeProofSound.lean) shows that identical
 displayed callers on this route imply identical assignment words.
 
+For [dependent](../examples/dependent.no), [push](../examples/push.no)
+and [route](../examples/route.no), the [indexed reader](IndexedCaller.lean)
+maps the separate natural, type and object ranks back to one telescope.
+The relative reader keeps priority when it recovers a term. Otherwise
+a mixed plan can display the supplied full or compact record using the
+original declaration header. [Reopening](IndexedCallerSound.lean) checks
+the exact words and the annotations selected by the graph checker.
+The shared printer follows declared visibility, including hidden
+natural and type arguments supplied by local variables. It can decline
+data eliminators, computed arguments and ambiguous partial applications.
+A linked assignment can therefore exist without a printable caller.
+This does not extend `--verify-relative` or close opaque assumptions.
+
 [Allocation](RoutingAllocation.lean) consumes the innermost requested
 binders of each type. Two recipes with the same demand leave the
 [identical concrete addresses](RoutingDemand.lean) available, given

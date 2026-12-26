@@ -4,6 +4,14 @@ import CoreCallerText
 
 /- A supplied record fixes the caller to print. A failed decoding,
    check or display cannot request another caller from search. -/
+namespace No.LFProducer.IndexedCaller
+set_option autoImplicit false
+
+def display {source path : String} (old : Applications.Target source path) (ws : List Nat) :=
+  (recover old ws).bind (render old.header)
+
+end No.LFProducer.IndexedCaller
+
 namespace No.LFRelativeSearch.Target
 set_option autoImplicit false
 variable {source path : String}
@@ -11,7 +19,13 @@ variable {source path : String}
 def display : Target source path → List Nat → Option String
   | .relative t => t.display
   | .ground t => t.display
-  | .bridge old p _ => LFProducer.display old p
+  | .bridge old p _ => fun ws =>
+    -- Preserve the original reader and its visibility policy whenever
+    -- it recovers a term. Both decoders use only the supplied words.
+    match LFProducer.recover old p ws with
+    | some e => LFRelative.Readback.render p.s e
+    | none => LFProducer.IndexedCaller.display old ws
+  | .indexed old _ _ => LFProducer.IndexedCaller.display old
   | .ordinary old _ _ => fun ws =>
     (LFProducer.CoreCaller.recover old ws).bind (LFProducer.CoreCaller.render old.header)
 

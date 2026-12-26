@@ -172,6 +172,8 @@ private def select (l r : Block) (e : Option Evidence) : Option Output := do
   let result := left.sequence right
   return { result with cells := chosen ++ result.cells }
 
+-- A choice commits to its first match. Check hidden type annotations
+-- here so an incompatible arm cannot preempt a later exact match.
 def build (exponent : Nat) {Γ a} (r : Rule Γ a) (on i : Nat) : Block :=
   match r with
   | .read lin => read exponent Γ a lin on i
@@ -189,19 +191,21 @@ def build (exponent : Nat) {Γ a} (r : Rule Γ a) (on i : Nat) : Block :=
     let l := build exponent f on (i+2)
     let r := build exponent x on (i+2+l.slots.length)
     sequence i l r (fun v => .app .one d (l.term v) (r.term v))
-      fun | .app .one _ f x => some (f,x) | _ => none
+      fun | .app .one a f x => if a = d then some (f,x) else none | _ => none
   | .app false (a := d) f x =>
     let l := build exponent f on i
     let r := build exponent x on (i+l.slots.length)
     ⟨l.slots ++ r.slots,l.gates ++ r.gates ++ [.eq r.w 0,.eq r.c 0],
       l.w,l.c,fun v => .app .many d (l.term v) (r.term v),
-      two l r Output.paired fun | .app .many _ f x => some (f,x) | _ => none⟩
+      two l r Output.paired fun | .app .many a f x => if a = d then some (f,x) else none | _ => none⟩
   | .pair x y =>
     let l := build exponent x on i
     let r := build exponent y on (i+l.slots.length)
     paired l r
-  | .fst (b := d) p => wrap (build exponent p on i) (.fst d) fun | .fst _ x => some x | _ => none
-  | .snd (a := d) p => wrap (build exponent p on i) (.snd d) fun | .snd _ x => some x | _ => none
+  | .fst (b := d) p =>
+    wrap (build exponent p on i) (.fst d) fun | .fst t x => if t = d then some x else none | _ => none
+  | .snd (a := d) p =>
+    wrap (build exponent p on i) (.snd d) fun | .snd t x => if t = d then some x else none | _ => none
   | .inl x => wrap (build exponent x on i) .inl fun | .inl t => some t | _ => none
   | .inr y => wrap (build exponent y on i) .inr fun | .inr t => some t | _ => none
   | .cases (a:=x) (b:=y) subject left right =>
@@ -209,13 +213,45 @@ def build (exponent : Nat) {Γ a} (r : Rule Γ a) (on i : Nat) : Block :=
     let l := build exponent left on (i+2+s.slots.length)
     let r := build exponent right on (i+2+s.slots.length+l.slots.length)
     sequence i s (paired l r) (fun v => .cases x y (s.term v) (l.term v) (r.term v))
-      fun | .cases _ _ t x y => some (t,.pair x y) | _ => none
+      fun
+      | .cases a b t l r => if a = x ∧ b = y then some (t,.pair l r) else none
+      | _ => none
   | .choice x y =>
     let l := build exponent x i (i+4)
     let r := build exponent y (i+1) (i+4+l.slots.length)
     ⟨List.replicate 4 none ++ (l.slots ++ r.slots),
       l.gates ++ r.gates ++ [.add i (i+1) on,.add l.w r.w (i+2),.add l.c r.c (i+3)],
       i+2,i+3,(fun v => if v i = 1 then l.term v else r.term v),select l r⟩
+
+-- Inverting an elimination must match all its annotations as well
+-- as its syntax. These checks precede any attempt to fill its children.
+section
+variable {d on i : Nat} {Γ : Scope} {a b c : Ty} {q : Bool} {out : Output}
+  {t u w : Evidence} {x y : Ty}
+
+theorem app_domain {g} {f : Rule Γ (.arr a b (grade q))} {r : Rule Γ a}
+    (hit : (build d (.app q f r) on i).inputs (some (.app g x t u)) = some out) :
+    g = grade q ∧ x = a := by
+  cases q <;> cases g <;>
+    simp [build,sequence,two,Option.mapM,grade,Option.bind_eq_some_iff] at hit ⊢
+  all_goals exact hit.choose_spec.1.1
+
+theorem projection_sibling {r : Rule Γ (.both a b)} :
+    ((build d (.fst r) on i).inputs (some (.fst x t)) = some out → x = b) ∧
+    ((build d (.snd r) on i).inputs (some (.snd x t)) = some out → x = a) := by
+  constructor <;> intro hit <;> simp [build,wrap,Option.mapM,Option.bind_eq_some_iff] at hit <;>
+    exact hit.choose_spec.1.1
+
+theorem cases_types {r : Rule Γ (either a b)} {l : Rule Γ (.arr a c)} {h : Rule Γ (.arr b c)}
+    (hit : (build d (.cases r l h) on i).inputs (some (.cases x y t u w)) = some out) :
+    x = a ∧ y = b := by
+  simp [build,sequence,two,Option.mapM,Option.bind_eq_some_iff] at hit
+  exact hit.choose_spec.1.1
+
+#print axioms app_domain
+#print axioms projection_sibling
+#print axioms cases_types
+end
 
 def Fixed (v : Values) (i : Nat) (xs : Slots) : Prop :=
   ∀ j k, xs[j]? = some (some k) → v (i+j) = k

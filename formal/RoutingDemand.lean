@@ -105,6 +105,27 @@ structure Good (s : Supply) (Γ : Scope) (a : Ty) (row : Demand × Pick) : Prop 
 
 def Valid (s : Supply) (Γ : Scope) (a : Ty) (t : Table) := ∀ r ∈ t, Good s Γ a r
 
+-- Retain the branch that contributed the actual recipe. The demand
+-- alone does not identify the head or the projection selected there.
+inductive FitsRule : {Γ : Scope} → {a : Ty} → Rule Γ a → Pick → Prop where
+  | many {Γ a j} : FitsRule (Γ:=Γ) (a:=a) (.read false) (.unrestricted j)
+  | linear {Γ a j} : FitsRule (Γ:=Γ) (a:=a) (.read true) (.linear j)
+  | lam {Γ : Scope} {a b p} {r : Rule ((a,false)::Γ) b} :
+      FitsRule r p → FitsRule (.lam false r) (.lam none p)
+  | bind {Γ : Scope} {a b p k} {r : Rule ((a,true)::Γ) b} :
+      FitsRule r p → FitsRule (.lam true r) (.lam (some k) p)
+  | app {Γ a b q p t} {f : Rule Γ (.arr a b (grade q))} {x : Rule Γ a} :
+      FitsRule f p → FitsRule x t → FitsRule (.app q f x) (.app q a p t)
+  | pair {Γ a b p t} {l : Rule Γ a} {r : Rule Γ b} :
+      FitsRule l p → FitsRule r t → FitsRule (.pair l r) (.pair p t)
+  | fst {Γ a b p} {r : Rule Γ (.both a b)} : FitsRule r p → FitsRule (.fst r) (.fst b p)
+  | snd {Γ a b p} {r : Rule Γ (.both a b)} : FitsRule r p → FitsRule (.snd r) (.snd a p)
+  | left {Γ a p} {l r : Rule Γ a} : FitsRule l p → FitsRule (.choice l r) p
+  | right {Γ a p} {l r : Rule Γ a} : FitsRule r p → FitsRule (.choice l r) p
+
+private def Kept (s : Supply) {Γ a} (r : Rule Γ a) (rows : Table) :=
+  ∀ row ∈ rows, Good s Γ a row ∧ FitsRule r row.2
+
 variable {s t : Supply} {Γ : Scope} {a b : Ty} {k fuel left : Nat} {p : Pick} {d : Demand}
 
 private theorem fact {xs : List (Ty × Bool)} {j : Nat}
@@ -207,23 +228,25 @@ private theorem discharge (up : put s a = (k,t))
   · rw [count] at child
     exact child
 
-private theorem push {table : Table} (ok : Valid s Γ a table) (row : Good s Γ a (d,p)) :
-    Valid s Γ a (table.push (d,p)) := by
+private theorem push {r : Rule Γ a} {table : Table} (ok : Kept s r table)
+    (row : Good s Γ a (d,p)) (origin : FitsRule r p) :
+    Kept s r (table.push (d,p)) := by
   intro y hy
   rcases Array.mem_push.mp hy with mem|rfl
   · exact ok _ mem
-  exact row
+  exact ⟨row,origin⟩
 
-private theorem insert {acc : Acc} (ok : Valid s Γ a acc.table) (row : Good s Γ a (d,p)) :
-    Valid s Γ a (acc.add d p).table := by
+private theorem insert {r : Rule Γ a} {acc : Acc} (ok : Kept s r acc.table)
+    (row : Good s Γ a (d,p)) (origin : FitsRule r p) :
+    Kept s r (acc.add d p).table := by
   unfold Acc.add
   generalize acc.seen.containsThenInsert d = b
   obtain ⟨b,_⟩ := b
   cases b
-  · exact push ok row
+  · exact push ok row origin
   · exact ok
 
-private theorem empty (s : Supply) (Γ : Scope) (a : Ty) : Valid s Γ a #[] :=
+private theorem empty (s : Supply) {Γ a} (r : Rule Γ a) : Kept s r #[] :=
   fun _ h => by simp at h
 
 private theorem reusable {ds f x}
@@ -262,9 +285,9 @@ private theorem unlimited_ok {i : Nat} (found : Γ.findIdx? (· == (a,false)) = 
   refine ⟨by simp,?_,by rw [eq]; exact .unrestricted i,.many (fact found)⟩
   intro j _; rw [eq]; exact Nat.zero_le _
 
-theorem gathered {r : Rule Γ a} {rows : Table}
+private theorem gathered_rows {r : Rule Γ a} {rows : Table}
     (pos : Positive s) (hit : (gather s r).run fuel = some (rows,left)) :
-    Valid s Γ a rows := by
+    Kept s r rows := by
   induction r generalizing s rows fuel left with
   | @read Γ a lin =>
     cases lin <;> simp only [gather,StateT.run_bind,StateT.run_pure,Option.pure_def,
@@ -273,13 +296,13 @@ theorem gathered {r : Rule Γ a} {rows : Table}
       split at rest
       · rename_i i yes
         cases rest
-        exact push (empty s Γ a) (unlimited_ok yes)
-      cases rest; exact empty _ _ _
+        exact push (empty s _) (unlimited_ok yes) .many
+      cases rest; exact empty _ _
     obtain ⟨_,_,rest⟩ := hit
     split at rest
     · rename_i i yes
-      cases rest; exact push (empty s Γ a) (variable_ok pos yes)
-    cases rest; exact empty _ _ _
+      cases rest; exact push (empty s _) (variable_ok pos yes) .linear
+    cases rest; exact empty _ _
   | @lam a Γ b q body ih =>
     rw [gather] at hit
     cases growAt : put s a with
@@ -289,42 +312,44 @@ theorem gathered {r : Rule Γ a} {rows : Table}
         Option.bind_eq_some_iff,Option.some.injEq,Prod.mk.injEq] at hit
       all_goals
         obtain ⟨_,_,⟨bs,_⟩,g,_,_,⟨out,_⟩,iter,rfl,_⟩ := hit
-        refine loop (Valid s Γ _) (empty _ _ _) ?_ iter
+        refine loop (Kept s _) (empty _ _) ?_ iter
         rintro ⟨d,p⟩ mem table valid fuel z j done
       · cases done
-        have prior := ih pos g _ mem
-        exact ⟨_,rfl,push valid ⟨prior.size,prior.fits, .many prior.needs,.lam prior.typed⟩⟩
-      have prior := ih (extend pos growAt) g _ mem
+        obtain ⟨prior,fit⟩ := ih pos g _ mem
+        exact ⟨_,rfl,push valid ⟨prior.size,prior.fits, .many prior.needs,.lam prior.typed⟩ (.lam fit)⟩
+      obtain ⟨prior,fit⟩ := ih (extend pos growAt) g _ mem
       split at done
       · cases done; exact ⟨_,rfl,valid⟩
       rename_i live
       cases done
       exact ⟨_,rfl,push valid (discharge growAt prior
-        (Nat.pos_of_ne_zero (by simpa [need] using live)))⟩
+        (Nat.pos_of_ne_zero (by simpa [need] using live))) (.bind fit)⟩
   | @choice Γ a l r ihl ihr =>
     simp only [gather,StateT.run_bind,StateT.run_pure,Option.pure_def,Option.bind_eq_bind,
       Option.bind_eq_some_iff,Option.some.injEq,Prod.mk.injEq] at hit
     obtain ⟨_,_,⟨xs,_⟩,lh,⟨ys,_⟩,rh,_,_,⟨m,_⟩,first,⟨out,_⟩,second,rfl,_⟩ := hit
-    have start : Valid s Γ a m.table := by
-      refine loop (fun acc : Acc => Valid s Γ a acc.table) (empty _ _ _) ?_ first
+    have start : Kept s (.choice l r) m.table := by
+      refine loop (fun acc : Acc => Kept s (.choice l r) acc.table) (empty _ _) ?_ first
       rintro ⟨d,p⟩ mem _ ok _ _ _ done
       cases done
-      exact ⟨_,rfl,insert ok (ihl pos lh _ mem)⟩
-    refine loop (fun acc : Acc => Valid s Γ a acc.table) start ?_ second
+      obtain ⟨row,fit⟩ := ihl pos lh _ mem
+      exact ⟨_,rfl,insert ok row (.left fit)⟩
+    refine loop (fun acc : Acc => Kept s (.choice l r) acc.table) start ?_ second
     rintro ⟨d,p⟩ mem _ ok _ _ _ done
     cases done
-    exact ⟨_,rfl,insert ok (ihr pos rh _ mem)⟩
+    obtain ⟨row,fit⟩ := ihr pos rh _ mem
+    exact ⟨_,rfl,insert ok row (.right fit)⟩
   | @app Γ a b q fn x f arg =>
     rw [gather] at hit
     simp only [StateT.run_bind,Option.bind_eq_bind,Option.bind_eq_some_iff] at hit
     obtain ⟨_,_,⟨fs,_⟩,fh,more⟩ := hit
     split at more
-    · cases more; exact empty _ _ _
+    · cases more; exact empty _ _
     simp only [StateT.run_bind,StateT.run_pure,Option.bind_eq_bind,Option.pure_def,
       Option.bind_some,Option.bind_eq_some_iff] at more
     obtain ⟨⟨xs,_⟩,xh,more⟩ := more
     split at more
-    · cases more; exact empty _ _ _
+    · cases more; exact empty _ _
     cases q <;> simp only [Bool.not_false,Bool.not_true,if_true,Bool.false_eq_true,if_false,
       StateT.run_bind,StateT.run_pure,Option.pure_def,Option.bind_eq_bind,Option.bind_some,
       Option.bind_eq_some_iff,Option.some.injEq,Prod.mk.injEq] at more
@@ -334,24 +359,26 @@ theorem gathered {r : Rule Γ a} {rows : Table}
         cases last
         intro w mem
         obtain ⟨⟨l,f'⟩,fm,rfl⟩ := Array.mem_map.mp mem
-        exact reusable (f pos fh _ fm) (arg pos xh _ (Array.mem_of_find?_eq_some found))
-          (Array.find?_some (p:=fun x : Demand × Pick => x.1.all (· == 0)) found)
-      cases last; exact empty _ _ _
+        obtain ⟨left,fp⟩ := f pos fh _ fm
+        obtain ⟨right,xp⟩ := arg pos xh _ (Array.mem_of_find?_eq_some found)
+        exact ⟨reusable left right
+          (Array.find?_some (p:=fun x : Demand × Pick => x.1.all (· == 0)) found),.app fp xp⟩
+      cases last; exact empty _ _
     obtain ⟨_,_,⟨out,_⟩,outer,rfl,_⟩ := more
-    refine loop (fun acc : Acc => Valid s Γ b acc.table) (empty _ _ _) ?_ outer
+    refine loop (fun acc : Acc => Kept s (.app true fn x) acc.table) (empty _ _) ?_ outer
     rintro ⟨l,p⟩ lm acc ok _ _ _ step
     simp only [StateT.run_bind,StateT.run_pure,Option.pure_def,Option.bind_eq_bind,Option.bind_some,
       Option.bind_eq_some_iff,Option.some.injEq,Prod.mk.injEq] at step
     obtain ⟨⟨next,_⟩,inner,rfl,_⟩ := step
-    refine ⟨_,rfl,loop (fun acc : Acc => Valid s Γ b acc.table) ok ?_ inner⟩
+    refine ⟨_,rfl,loop (fun acc : Acc => Kept s (.app true fn x) acc.table) ok ?_ inner⟩
     rintro ⟨r,t⟩ rm _ prior _ _ _ done
     split at done
     · rename_i d eq
       cases done
-      have lhs := f pos fh _ lm
-      have rhs := arg pos xh _ rm
+      obtain ⟨lhs,fp⟩ := f pos fh _ lm
+      obtain ⟨rhs,xp⟩ := arg pos xh _ rm
       obtain ⟨size,plus',limit⟩ := plus_ok lhs.size rhs.size eq
-      refine ⟨_,rfl,insert prior ⟨size,limit,?_,.app lhs.typed rhs.typed⟩⟩
+      refine ⟨_,rfl,insert prior ⟨size,limit,?_,.app lhs.typed rhs.typed⟩ (.app fp xp)⟩
       rw [plus']
       exact .app lhs.needs rhs.needs (by simp)
     cases done
@@ -361,31 +388,41 @@ theorem gathered {r : Rule Γ a} {rows : Table}
     simp only [StateT.run_bind,Option.bind_eq_bind,Option.bind_eq_some_iff] at hit
     obtain ⟨_,_,⟨ls,_⟩,lh,more⟩ := hit
     split at more
-    · cases more; exact empty _ _ _
+    · cases more; exact empty _ _
     simp only [StateT.run_bind,StateT.run_pure,Option.bind_eq_bind,Option.pure_def,
       Option.bind_some,Option.bind_eq_some_iff,Option.some.injEq,Prod.mk.injEq] at more
     obtain ⟨⟨rs,_⟩,rh,_,_,rfl,_⟩ := more
     rintro ⟨d,p⟩ mem
     obtain ⟨_,_,eq,lm,rm⟩ := agree_mem mem
     cases eq
-    have x := leftOk pos lh _ lm
-    have y := rightOk pos rh _ rm
-    exact ⟨x.size,x.fits,.pair x.needs y.needs,.pair x.typed y.typed⟩
+    obtain ⟨x,fx⟩ := leftOk pos lh _ lm
+    obtain ⟨y,fy⟩ := rightOk pos rh _ rm
+    exact ⟨⟨x.size,x.fits,.pair x.needs y.needs,.pair x.typed y.typed⟩,.pair fx fy⟩
   | fst t ih | snd t ih =>
     simp only [gather,StateT.run_bind,StateT.run_pure,Option.pure_def,Option.bind_eq_bind,
       Option.bind_eq_some_iff,Option.some.injEq,Prod.mk.injEq] at hit
     obtain ⟨_,_,⟨ts,_⟩,th,_,_,rfl,_⟩ := hit
     intro row mem
     obtain ⟨⟨d,p⟩,m,rfl⟩ := Array.mem_map.mp mem
-    have x := ih pos th _ m
+    obtain ⟨x,fit⟩ := ih pos th _ m
     first
-    | exact ⟨x.size,x.fits,.fst x.needs,.fst x.typed⟩
-    | exact ⟨x.size,x.fits,.snd x.needs,.snd x.typed⟩
+    | exact ⟨⟨x.size,x.fits,.fst x.needs,.fst x.typed⟩,.fst fit⟩
+    | exact ⟨⟨x.size,x.fits,.snd x.needs,.snd x.typed⟩,.snd fit⟩
   | _ =>
     simp only [gather,StateT.run_bind,StateT.run_pure,Option.bind_eq_bind,Option.pure_def,
       Option.bind_eq_some_iff,Option.some.injEq,Prod.mk.injEq] at hit
     obtain ⟨_,_,rfl,_⟩ := hit
-    exact empty _ _ _
+    exact empty _ _
+
+theorem gathered {r : Rule Γ a} {rows : Table}
+    (pos : Positive s) (hit : (gather s r).run fuel = some (rows,left)) :
+    Valid s Γ a rows :=
+  fun row mem => (gathered_rows pos hit row mem).1
+
+theorem gathered_fits {r : Rule Γ a} {rows : Table}
+    (pos : Positive s) (hit : (gather s r).run fuel = some (rows,left))
+    (kept : (d,p) ∈ rows) : FitsRule r p :=
+  (gathered_rows pos hit _ kept).2
 
 -- The empty root has distinct tokens. A linear binder introduces a
 -- fresh level and either side of an application retains a sublist.
@@ -443,6 +480,7 @@ theorem closed {globals : Ctx} {r : Rule (outer globals) a} {rows : Table}
   rfl
 
 #print axioms gathered
+#print axioms gathered_fits
 #print axioms gather_allocates
 #print axioms exchange
 #print axioms closed

@@ -1,7 +1,7 @@
 import LFRelativeRoute
 import LFRelativeSolve
 import LFProducerBridge
-import CoreCaller
+import IndexedCaller
 
 namespace No.LFProducer.CoreCaller
 set_option autoImplicit false
@@ -54,6 +54,9 @@ inductive Target (source path : String) where
   | ordinary (old : Applications.Target source path)
       (prior : LFRelative.preflight source path = none)
       (supported : LFProducer.CoreCaller.supported old = true)
+  | indexed (old : Applications.Target source path)
+      (prior : LFRelative.preflight source path = none)
+      (mixed : (LFProducer.IndexedCaller.decoder old.program).isSome = true)
 
 namespace Target
 variable {source path : String}
@@ -61,7 +64,7 @@ variable {source path : String}
 def selection : Target source path → LFRelativeRoute.Selection path source
   | .relative t => .relative t
   | .ground t => .ground t
-  | .bridge old _ _ | .ordinary old _ _ => .legacy old
+  | .bridge old _ _ | .ordinary old _ _ | .indexed old _ _ => .legacy old
 
 abbrev text (t : Target source path) := t.selection.text
 abbrev tape (t : Target source path) := t.selection.tape
@@ -70,7 +73,9 @@ abbrev record (t : Target source path) := t.selection.record
 def read : Target source path → List Nat → Option Explicit.Raw
   | .relative t => t.read
   | .ground t => t.read
-  | .bridge old p _ => LFProducer.recover old p
+  | .bridge old p _ => fun ws =>
+    LFProducer.recover old p ws <|> LFProducer.IndexedCaller.recover old ws
+  | .indexed old _ _ => LFProducer.IndexedCaller.recover old
   | .ordinary old _ _ => LFProducer.CoreCaller.recover old
 
 -- A missed proposal does not exclude other callers of the legacy
@@ -83,6 +88,7 @@ def solve : Target source path → Except Failure (List Nat)
   | .bridge old p _ =>
     if LFProducer.eligible old p then (LFProducer.solve old p).elim (.error .proposal) .ok
     else .error .legacy
+  | .indexed .. => .error .legacy
   | .ordinary old _ _ =>
     (LFProducer.CoreCaller.solve old).elim (.error .proposal) .ok
 
@@ -96,7 +102,7 @@ end Target
 
 variable {path source : String} {t : Target source path}
 
--- Preserve every relative preflight. Inspect the original Core header
+-- Preserve every relative preflight. Inspect the ordinary plan
 -- only outside that grammar. Neither path runs search.
 def available : Selection path source → Option (Target source path)
   | .relative t => some (.relative t)
@@ -106,6 +112,8 @@ def available : Selection path source → Option (Target source path)
     | some p => some (.bridge old p ready)
     | none =>
       if ok : LFProducer.CoreCaller.supported old then some (.ordinary old ready ok)
+      else if mixed : (LFProducer.IndexedCaller.decoder old.program).isSome then
+        some (.indexed old ready mixed)
       else none
 
 theorem available_iff {a : Selection path source} :
@@ -118,7 +126,9 @@ theorem available_iff {a : Selection path source} :
       rw [available] at hit
       split at hit
       · cases hit; rfl
-      · split at hit <;> cases hit; rfl
+      · split at hit
+        · cases hit; rfl
+        · split at hit <;> cases hit; rfl
   · rintro rfl
     cases t with
     | relative _ | ground _ => rfl
@@ -132,6 +142,14 @@ theorem available_iff {a : Selection path source} :
       split
       · rename_i _ eq; cases prior.symm.trans eq
       · rw [dif_pos ok]
+    | indexed old prior mixed =>
+      have off : LFProducer.CoreCaller.supported old ≠ true := by
+        unfold LFProducer.CoreCaller.supported
+        cases h : old.program <;> rw [h] at mixed <;> simp_all [LFProducer.CoreCaller.decoder,LFProducer.IndexedCaller.decoder]
+      rw [Target.selection,available]
+      split
+      · rename_i _ eq; cases prior.symm.trans eq
+      · rw [dif_neg off,dif_pos mixed]
 
 def lookup (path source : String) : Except Failure (Target source path) :=
   match select path source with

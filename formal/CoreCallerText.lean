@@ -1,20 +1,29 @@
 import CoreCaller
 import LFRelativeVisibility
 
-/- Visible ordinary callers use the header's object slots. The syntax
+/- Core and indexed callers use the header's object slots. The syntax
    reader resolves names afresh, without the plan or its chosen record. -/
-namespace No.LFProducer.CoreCaller
+namespace No.LFProducer
 set_option autoImplicit false
 open Explicit (Raw)
-open EventText (Header objectKey)
+open EventText (Form Header objectKey)
 open LFRelative.Readback (binder)
+
+private def printable : Form → Bool
+  | .atom _ | .bound _ | .head _ => true
+  | .all _ b | .implicitNat b | .natArg b _ => printable b
+  | .both a b | .arr _ _ a b | .tyArg a b => printable a && printable b
+  | .allMotive .. | .motive .. | .neg _ => false
+
+def IndexedCaller.supportedHeader (h : Header) : Bool :=
+  h.data.isEmpty && printable h.target && h.objects.all (printable ∘ Prod.snd)
 
 private structure Scope where
   globals : Std.HashMap String Nat
   reserved : Std.HashSet String
 
 private def scope (h : Header) : Option Scope := do
-  guard (visibleHeader h && LFSyntax.constantName h.name && h.objects.length ≤ 4096)
+  guard (LFSyntax.constantName h.name && h.objects.length ≤ 4096)
   let reserved := Std.HashSet.ofList (h.name :: h.atoms ++ h.families.map Prod.fst)
   let mut globals : Std.HashMap String Nat := {}
   for (x,_) in h.objects do
@@ -22,15 +31,21 @@ private def scope (h : Header) : Option Scope := do
     globals := globals.insert x (objectKey globals.size)
   return ⟨globals,reserved⟩
 
-private abbrev Reader := StateT Nat Option
+-- Read and write each application mark in function-then-argument order.
+-- The reader does not insert missing arguments or consult a chosen record.
+private structure Input where
+  left : Nat := 32768
+  marks : List Bool := []
+
+private abbrev Reader := StateT Input Option
 private abbrev Parsed := Raw × Nat × List String
 
 -- Parentheses contribute to syntax nesting. Applications and grouped
 -- lambdas also count against the height and occurrence limits of the AST.
 private def node (t : Raw) (height : Nat) (tail : List String) (cost := 1) : Reader Parsed := do
-  let left ← get
-  guard (height ≤ 256 ∧ cost ≤ left)
-  set (left-cost)
+  let st ← get
+  guard (height ≤ 256 ∧ cost ≤ st.left)
+  set {st with left := st.left-cost}
   return (t,height,tail)
 
 private def operand (s : Scope) (locals : List String)
@@ -73,24 +88,21 @@ private def expression (s : Scope) : Nat → List String → Bool → List Strin
     for _ in [:256] do
       let (f,d,tail) := current
       match tail with
-      | ")" :: _ | "," :: _ | ">" :: _ | ";" :: _ => return current
+      | "}" :: _ | ")" :: _ | "," :: _ | ">" :: _ | ";" :: _ => return current
+      | "{" :: args =>
+        modify fun st => {st with marks := true :: st.marks}
+        let (a,e,"}" :: more) ← expression s n locals false args | failure
+        current ← node (.app f a) (max d e + 1) more
       | _ =>
+        modify fun st => {st with marks := false :: st.marks}
         let (a,e,more) ← atom tail
         current ← node (.app f a) (max d e + 1) more
     failure
 
-def readProof (h : Header) (out : String) : Option Raw := do
-  guard (out.utf8ByteSize ≤ 262144)
-  let goal :: "=" :: ts := LFSyntax.tokensWith (LFSyntax.Lexer.marks ++ "<>") out | failure
-  guard (goal == h.name)
-  let s ← scope h
-  -- One delimiter layer per printed projection in addition to the node.
-  let ((t,_,[";"]),_) ← (expression s 512 [] false ts).run 32768 | failure
-  return t
-
 private structure Output where
   text : String
   left : Nat := 32768
+  marks : List Bool := []
 
 private abbrev Writer := StateT Output Option
 
@@ -102,11 +114,39 @@ private def emit (word : String) : Writer Unit := do
 private inductive Position where
   | top | fn | arg
 
+-- Read only the outer constructor. No substitution is needed to follow
+-- fixed products. A bound type never licenses another application.
+private def product (indexed : Bool) (ty : Option Form) :
+    Option (Bool × Option Form × Option Form) :=
+  if !indexed then some (false,none,none)
+  else match ty with
+  | some (.arr _ _ a b) => some (false,some a,some b)
+  | some (.all hidden b) => some (hidden,none,some b)
+  | some (.implicitNat b) => some (true,some (.atom 0),some b)
+  | _ => none
+
+private def sides (indexed : Bool) (ty : Option Form) : Option (Option Form × Option Form) :=
+  if !indexed then some (none,none)
+  else match ty with
+  | some (.both a b) => some (some a,some b)
+  | _ => none
+
+-- A partial application ending before another implicit could cause
+-- elaboration to insert it. Require the same hidden binder in the goal.
+private def stops (actual want : Option Form) : Bool :=
+  match actual,want with
+  | some (.all true _), some (.all true _) | some (.implicitNat _), some (.implicitNat _) => true
+  | some (.all true _), _ | some (.implicitNat _), _ => false
+  | _,_ => true
+
 -- Share both budgets between children and charge a repeated occurrence
 -- before descending into it, even if the input has shared subtrees.
-private def write (names : Array String) : Nat → Nat → Position → Raw → Writer Unit
-  | 0,_,_,_ => failure
-  | n+1,depth,pos,t => do
+private def write (indexed : Bool) (objects : Array (String × Form)) :
+    Nat → List (Option Form) → Option Form → Position → Raw → Writer (Option Form)
+  | 0,_,_,_,_ => failure
+  | n+1,locals,want,pos,t => do
+    let depth := locals.length
+    let child := write indexed objects n
     let out ← get
     guard (0 < out.left)
     set {out with left := out.left-1}
@@ -114,49 +154,93 @@ private def write (names : Array String) : Nat → Nat → Position → Raw → 
       | .fn,.proj .. | .arg,.proj .. | .arg,.app .. | .fn,.lam .. | .arg,.lam .. => true
       | _,_ => false
     if parens then emit "("
-    match t with
-    | .var i =>
-      guard (i < depth)
-      emit (binder (depth-1-i))
-    | .atom k =>
-      guard (k = objectKey (k/3))
-      let some name := names[k/3]? | failure
-      emit name
-    | .lam body =>
-      emit (binder depth)
-      emit (match body with | .lam _ => " " | _ => " => ")
-      write names n (depth+1) .top body
-    | .app f a =>
-      write names n depth .fn f
-      emit " "
-      write names n depth .arg a
-    | .pair l r =>
-      emit "<"
-      write names n depth .top l
-      emit ", "
-      write names n depth .top r
-      emit ">"
-    | .proj left x =>
-      emit (if left then "fst " else "snd ")
-      write names n depth .arg x
-    | _ => failure
+    let actual ← match t with
+      | .var i => do
+        let some a := locals[i]? | failure
+        emit (binder (depth-1-i))
+        pure a
+      | .atom k => do
+        guard (k = objectKey (k/3))
+        let some (name,a) := objects[k/3]? | failure
+        emit name
+        pure (some a)
+      | .lam body => do
+        let some (_,a,b) := product indexed want | failure
+        emit (binder depth)
+        emit (match body with | .lam _ => " " | _ => " => ")
+        let _ ← child (a::locals) b .top body
+        pure want
+      | .app f a => do
+        let fn ← child locals none .fn f
+        let some (hidden,dom,cod) := product indexed fn | failure
+        modify fun st => {st with marks := hidden :: st.marks}
+        emit (if hidden then " {" else " ")
+        let _ ← child locals dom (if hidden then .top else .arg) a
+        if hidden then emit "}"
+        pure cod
+      | .pair l r => do
+        let some (a,b) := sides indexed want | failure
+        emit "<"
+        let _ ← child locals a .top l
+        emit ", "
+        let _ ← child locals b .top r
+        emit ">"
+        pure want
+      | .proj left x => do
+        emit (if left then "fst " else "snd ")
+        let pair ← child locals none .arg x
+        let some (a,b) := sides indexed pair | failure
+        pure (if left then a else b)
+      | _ => failure
     if parens then emit ")"
+    if indexed then
+      match pos with
+      | .fn => pure ()
+      | _ => guard (stops actual want)
+    return actual
 
-def render (h : Header) (t : Raw) : Option String := do
+private def printTerm (indexed : Bool) (h : Header) (t : Raw) : Option Output := do
   guard (h.objects.length ≤ 4096)
   let program : Writer Unit := do
     emit " = "
-    write (h.objects.map Prod.fst).toArray 256 0 .top t
+    let _ ← write indexed h.objects.toArray 256 [] (some h.target) .top t
     emit "\n"
   let (_,result) ← program.run {text := h.name}
-  guard (readProof h result.text = some t ∧ result.text.utf8ByteSize ≤ 262144)
+  return result
+
+private def read (indexed : Bool) (h : Header) (out : String) : Option Raw := do
+  guard (out.utf8ByteSize ≤ 262144)
+  let goal :: "=" :: ts := LFSyntax.tokensWith (LFSyntax.Lexer.marks ++ "<>") out | failure
+  guard (goal == h.name)
+  guard (if indexed then IndexedCaller.supportedHeader h else CoreCaller.visibleHeader h)
+  let s ← scope h
+  -- One delimiter layer per printed projection in addition to the node.
+  let ((t,_,[";"]),st) ← (expression s 512 [] false ts).run {} | failure
+  if indexed then
+    let result ← printTerm true h t
+    guard (st.marks == result.marks)
+  else guard (!st.marks.contains true)
+  return t
+
+private def checked (indexed : Bool) (h : Header) (t : Raw) : Option String := do
+  let result ← printTerm indexed h t
+  guard (read indexed h result.text = some t ∧ result.text.utf8ByteSize ≤ 262144)
   return result.text
 
-theorem read_render {h : Header} {t : Raw} {out : String} (hit : render h t = some out) :
-    readProof h out = some t ∧ out.utf8ByteSize ≤ 262144 := by
-  simp [render,guard,Option.bind_eq_some_iff] at hit
-  obtain ⟨_,_,_,_,ok,rfl⟩ := hit
+private theorem checked_ok {indexed : Bool} {h : Header} {t : Raw} {out : String}
+    (hit : checked indexed h t = some out) :
+    read indexed h out = some t ∧ out.utf8ByteSize ≤ 262144 := by
+  simp [checked,guard,Option.bind_eq_some_iff] at hit
+  obtain ⟨_,_,ok,rfl⟩ := hit
   exact ok
+
+namespace CoreCaller
+
+def readProof (h : Header) (out : String) : Option Raw := read false h out
+def render (h : Header) (t : Raw) : Option String := checked false h t
+
+theorem read_render {h : Header} {t : Raw} {out : String} (hit : render h t = some out) :
+    readProof h out = some t ∧ out.utf8ByteSize ≤ 262144 := checked_ok hit
 
 #print axioms read_render
 
@@ -174,4 +258,37 @@ theorem read_render {h : Header} {t : Raw} {out : String} (hit : render h t = so
   guard ([Raw.var 0,.atom 0,.atom (objectKey 2),.universe].all
       fun t => (render h t).isNone) : Option Unit).isSome
 
-end No.LFProducer.CoreCaller
+end CoreCaller
+
+namespace IndexedCaller
+
+def readProof (h : Header) (out : String) : Option Raw := read true h out
+def render (h : Header) (t : Raw) : Option String := checked true h t
+
+theorem read_render {h : Header} {t : Raw} {out : String} (hit : render h t = some out) :
+    readProof h out = some t ∧ out.utf8ByteSize ≤ 262144 := checked_ok hit
+
+#print axioms read_render
+
+-- The ordinary erased natural stays visible. Moving the same pair of
+-- braces one position in either direction changes the application.
+#guard (do
+  let h ← EventText.header ("v : nat -> type -> type\n" ++
+    "f : 0 n : nat, {0 a : type}. v n a -o v n a\n" ++
+    "%synth use : 0 a : type, 0 n : nat, 1 x : v n a. v n a")
+  let lhs := "use = a n x => f "
+  let t ← readProof h (lhs ++ "n {a} x")
+  guard (render h t == some "use = X0 X1 X2 => f X1 {X0} X2\n")
+  guard ((CoreCaller.render h t).isNone)
+  guard (["{n} a x","n a {x}","n a x","n {} x","n {{a}} x","n"].all
+    fun args => (readProof h (lhs ++ args)).isNone) : Option Unit).isSome
+
+#guard (do
+  let h ← EventText.header ("p : nat -> type\n%synth use : 0 n : nat, " ++
+    "1 f : (({0 m : nat}. p m -o p m) & p n), 1 x : p n. p n")
+  let t ← readProof h "use = n f x => (fst f) {n} x"
+  guard (render h t == some "use = X0 X1 X2 => (fst X1) {X0} X2\n")
+  guard ((readProof h "use = n f x => (fst f) n x").isNone) : Option Unit).isSome
+
+end IndexedCaller
+end No.LFProducer

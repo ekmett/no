@@ -1343,6 +1343,11 @@ reader requests proof bytes.
   quantitative checking and its erasure must have the target type.
   Mixed evidence must pass indexed checking with empty final usage and
   establish truth in every valid interpretation of the selected profile.
+  For an ordinary single file where `Applications.compile` returns
+  `some (.mixed p)`, [`mixed_inhabited`](formal/ApplicationAssignment.lean)
+  shows that compilation alone suffices to construct a checked assignment
+  whose decoded evidence meets these conditions. A separate existence
+  verdict cannot select an operand ordering.
   When the [single-file selector](formal/LFRelativeRoute.lean) finds no
   ordinary plan, it can instead compile a [relative LF application](formal/README.md#plans-for-relative-lf-proofs).
   The [claim](formal/GoldRelativeSound.lean) then requires a derivation

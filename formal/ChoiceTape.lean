@@ -465,6 +465,69 @@ theorem lookup_exact {row on i} {v : Values} (nd : List.Nodup row)
         simp only [hit,Option.getD_some]
         simp [rank nd hit,payload,slack,← cap,List.getElem_mem bound]
 
+-- A selected rank names an entry, not its ordinal in the row. The
+-- ordinal and slack always fit even when the rank itself is large.
+theorem lookup_complete {row : List Nat} {on i : Nat} {rank : Option Nat}
+    (nd : row.Nodup) (small : row.length ≤ 2^256)
+    (off : rank = none → on ≠ 1) (pick : ∀ j, rank = some j → j ∈ row) :
+    let q := lookup row on i
+    ∃ words cells, q.inputs rank = some words ∧ Binds q.slots words cells ∧
+      (∀ n ∈ cells, n < 2^256) ∧
+      ∀ v : Values, v 0 = 0 → v 1 = 1 → v on = (if rank.isSome then 1 else 0) →
+        Compare.Stores v i cells → Accept q.gates v ∧ (∀ j, rank = some j → q.pick v = j) := by
+  match row with
+  | [] =>
+    cases rank with
+    | some j => exact False.elim (List.not_mem_nil (pick j rfl))
+    | none =>
+      refine ⟨[],[],rfl,.nil,by simp,?_⟩
+      intro v zero _ inactive _
+      simp [lookup,Accept,Gate.holds,zero,inactive]
+  | [x] =>
+    refine ⟨[],[],?_,.nil,by simp,?_⟩
+    · cases rank with
+      | none => simp [lookup]
+      | some j => simp [lookup,List.mem_singleton.mp (pick j rfl)]
+    · intro v _ _ _ _
+      exact ⟨by simp [Accept,lookup],fun j h => (List.mem_singleton.mp (pick j h)).symm⟩
+  | x::y::xs =>
+    let last := xs.length+1
+    have cap : last < 2^256 := small
+    cases rank with
+    | none =>
+      simp only [lookup,if_neg (off rfl)]
+      refine ⟨[0,0,0],[last,0,0,0],rfl,
+        .constant (.variableSlot (.variableSlot (.variableSlot .nil))),?_,?_⟩
+      · simp [cap]
+      · intro v _ _ inactive stored
+        obtain ⟨_,a,b,c,_⟩ := stored
+        simp [Accept,Gate.holds,inactive,a,b,c]
+    | some z =>
+      obtain ⟨k,hit⟩ := List.mem_iff_getElem?.mp (pick z rfl)
+      have lt := (List.getElem?_eq_some_iff.mp hit).choose
+      have found := ChoiceTape.rank nd hit
+      by_cases active : on = 1
+      · obtain ⟨words,cells,enc,bind,ranges,read⟩ :=
+          realize (selected := [k]) (.cons lt .nil)
+            (List.forall_mem_singleton.mpr
+              (show valid (x::y::xs).length from ⟨by simp,small⟩)) i
+        simp only [lookup,if_pos active]
+        refine ⟨words,cells,by simp [found]; exact enc,bind,ranges,?_⟩
+        intro v _ _ _ stored
+        obtain ⟨pass,recovered⟩ := read v stored
+        exact ⟨pass,by rw [recovered]; simp [hit]⟩
+      · simp only [lookup,if_neg active]
+        have bound : k ≤ last := Nat.le_of_lt_succ lt
+        refine ⟨[last,k,last-k],[last,last,k,last-k],by simp [found,last],
+          .constant (.variableSlot (.variableSlot (.variableSlot .nil))),?_,?_⟩
+        · simp only [List.forall_mem_cons]
+          exact ⟨cap,cap,Nat.lt_of_le_of_lt bound cap,
+            Nat.lt_of_le_of_lt (Nat.sub_le last k) cap,by simp⟩
+        · intro v _ _ enabled stored
+          obtain ⟨pin,a,b,c,_⟩ := stored
+          simp [Accept,Gate.holds,enabled,pin,a,b,c,hit,Nat.add_sub_of_le bound]
+
+#print axioms lookup_complete
 #print axioms activated
 #print axioms lookup_exact
 

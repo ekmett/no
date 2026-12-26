@@ -1,3 +1,4 @@
+import RoutingMember
 import RoutingDemand
 
 /- Tokens store binder levels in the full context. Kernel usage
@@ -128,6 +129,49 @@ private theorem Assigned.sub (h : Assigned d env p e rest) : rest.Sublist env :=
     · exact yes
     exact (Nat.lt_irrefl _ (before _ List.mem_cons_self)).elim
 
+-- Allocation replaces an abstract linear key by the nearest available
+-- binder. Link the resulting variable to its actual grade and type.
+private theorem Linked.read {x : Nat × Nat} {n}
+    (valid : Linked s Γ d env) (key : s[k]? = some (a,n))
+    (found : env.find? (·.1 == k) = some x) : Γ[d-1-x.2]? = some (a,true) := by
+  obtain ⟨_,_,slot,atX⟩ := valid.aligned x (List.mem_of_find?_eq_some found)
+  have xk : x.1 == k := List.find?_some (p:=fun t : Nat × Nat => t.1 == k) found
+  rw [beq_iff_eq.mp xk] at slot
+  cases Option.some.inj (key.symm.trans slot)
+  exact atX
+
+theorem FitsRule.member {r : Rule Γ a} (fit : FitsRule r p)
+    (h : Assigned d env p e rest) (valid : Linked s Γ d env)
+    (auth : Scoped s Γ a p) : Member r e := by
+  induction fit generalizing s d env e rest with
+  | many =>
+    cases h
+    cases auth with | many hit => exact .read hit
+  | linear =>
+    cases h with
+    | linear found => cases auth with | linear key => exact .read (valid.read key found)
+  | lam _ ih =>
+    cases h with
+    | many inner => cases auth with | lam child => exact .lam (ih inner valid.many child)
+  | bind _ ih =>
+    cases h with
+    | bind inner _ =>
+      cases auth with | bind up child => exact .lam (ih inner (valid.bind up) child)
+  | app _ _ left right =>
+    cases h with
+    | app fn sub arg _ =>
+      cases auth with
+      | app fs xs => exact .app (left fn valid fs) (right arg (valid.sub sub) xs)
+  | pair _ _ l r =>
+    cases h with
+    | pair hl hr => cases auth with | pair x y => exact .pair (l hl valid x) (r hr valid y)
+  | fst _ ih => cases h with
+    | fst inner => cases auth with | fst child => exact .fst (ih inner valid child)
+  | snd _ ih => cases h with
+    | snd inner => cases auth with | snd child => exact .snd (ih inner valid child)
+  | left _ ih => exact .left (ih h valid auth)
+  | right _ ih => exact .right (ih h valid auth)
+
 theorem Assigned.checked (h : Assigned d env p e rest) (valid : Linked s Γ d env)
     (auth : Scoped s Γ a p) :
     Core.check (types Γ) a e = true ∧
@@ -144,10 +188,7 @@ theorem Assigned.checked (h : Assigned d env p e rest) (valid : Linked s Γ d en
     cases auth with
     | linear key =>
       have mem := List.mem_of_find?_eq_some found
-      obtain ⟨_,_,slot,atX⟩ := valid.aligned x mem
-      have xk : x.1 == k := List.find?_some (p:=fun t : Nat × Nat => t.1 == k) found
-      rw [beq_iff_eq.mp xk] at slot
-      cases Option.some.inj (key.symm.trans slot)
+      have atX := valid.read key found
       refine ⟨by simp [Core.check,types,atX],singleton (rank Γ d x),?_,?_⟩
       · simp [Quantitative.flow,Quantitative.lookup,grades,atX,rank,grade]
         exact .read
@@ -218,11 +259,11 @@ theorem Assigned.checked (h : Assigned d env p e rest) (valid : Linked s Γ d en
 
 -- The actual first root, with no runtime validation premise. This
 -- precedes source naming, event graph recovery and LF projection.
-theorem checked_root {globals : Ctx} {r : Rule (outer globals) a} {rows : Table}
+theorem member_root {globals : Ctx} {r : Rule (outer globals) a} {rows : Table}
     {fuel left : Nat} {row : Demand}
     (hit : (gather #[] r).run fuel = some (rows,left))
     (kept : rows[0]? = some (row,p)) (room : cost 0 p ≤ left) :
-    ∃ e, propose r fuel = some e ∧
+    ∃ e, propose r fuel = some e ∧ Member r e ∧
       Quantitative.verify globals (List.replicate globals.length .many) a e [] = some [] := by
   obtain ⟨e,selected,auth,assigned⟩ := closed hit kept room
   have linked : Linked #[] (outer globals) 0 [] := by
@@ -238,9 +279,21 @@ theorem checked_root {globals : Ctx} {r : Rule (outer globals) a} {rows : Table}
     simp [grades,outer,Function.comp_def,grade,List.map_const']
   rw [ty] at ok
   rw [qs] at proof
-  refine ⟨e,selected,?_⟩
+  have fit := gathered_fits (by simp [Positive]) hit (Array.mem_of_getElem? kept)
+  refine ⟨e,selected,fit.member assigned linked auth,?_⟩
   simpa [Quantitative.verify,ok,List.countP_replicate,Quantitative.linear] using proof
 
+theorem checked_root {globals : Ctx} {r : Rule (outer globals) a} {rows : Table}
+    {fuel left : Nat} {row : Demand}
+    (hit : (gather #[] r).run fuel = some (rows,left))
+    (kept : rows[0]? = some (row,p)) (room : cost 0 p ≤ left) :
+    ∃ e, propose r fuel = some e ∧
+      Quantitative.verify globals (List.replicate globals.length .many) a e [] = some [] := by
+  obtain ⟨e,selected,_,checked⟩ := member_root hit kept room
+  exact ⟨e,selected,checked⟩
+
+#print axioms FitsRule.member
+#print axioms member_root
 #print axioms Assigned.checked
 #print axioms checked_root
 end No.Routing.Proposal

@@ -2590,6 +2590,21 @@ Search has a work budget. A miss leaves other callers open. Supply a graph with
 `--spine-values DAG SOURCE` to check that caller. A supplied graph or
 record never triggers a search for a replacement.
 
+An indexed caller also preserves its erased arguments. Recover a
+particular [push](examples/push.no) from the graph that chose it.
+
+```sh
+s=examples/push.no
+target/release/no --proof-graph "$s" > "$d/push.graph"
+"$lean" --spine-values "$d/push.graph" "$s" > "$d/push.values"
+"$lean" --spine-proof "$d/push.values" "$s" > "$d/push.term"
+target/release/no-check --compile-proof "$d/push.term" "$s" | cmp - "$d/push.graph"
+```
+
+The caller writes `cons {X0} {X1} X2 X3`. The first two arguments supply
+the length and element type. Braces follow the declaration of `cons`.
+An explicit argument of grade zero stays visible.
+
 #### Calling a linear function
 
 In [exchange](examples/exchange.no), the caller receives a function

@@ -238,7 +238,7 @@ theorem file_bounds (t : LFRelativeSearch.Target src path)
   cases t with
   | relative u => exact GoldRelative.relative_bounds u
   | ground u => exact u.admission
-  | bridge old _ _ | ordinary old _ _ =>
+  | bridge old _ _ | ordinary old _ _ | indexed old _ _ =>
     have found := (LFRelativeRoute.legacy_iff (t := old)).mp selected
     rw [prior] at found
     contradiction
@@ -259,7 +259,7 @@ def Framed (t : LFRelativeSearch.Target src path) : Prop :=
 
 theorem recovered (t : LFRelativeSearch.Target src path) : Framed t := by
   cases t with
-  | bridge old _ _ | ordinary old _ _ => exact old.program.bound
+  | bridge old _ _ | ordinary old _ _ | indexed old _ _ => exact old.program.bound
   | relative u => exact LFRelativeRoute.relative_source u
   | ground u => exact LFRelativeRoute.ground_source u
 
