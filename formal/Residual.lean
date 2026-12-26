@@ -50,19 +50,26 @@ theorem active_order {gs ds rs} (split : Split gs ds rs) :
 
 -- The full vector is prepared with the original width and addresses.
 -- Even a wire which disappears entirely from the reduced trace is bounded.
+theorem split_check_iff {p : Plan} {inputs xs ds rs} (ready : prepare p inputs = some xs)
+    (split : Split p.gates ds rs) :
+    check p inputs = true ↔ Accept (ds.map Def.gate) (values xs) ∧ Accept rs (values xs) := by
+  obtain ⟨binding,range⟩ := prepare_iff.mp ready
+  have cover := covers split
+  constructor
+  · intro ok
+    obtain ⟨ys,other,_,valid⟩ := Record.check_iff.mp ok
+    rw [← binding.unique other] at valid
+    exact ⟨fun g h => valid g ((cover g).mpr (.inl h)),
+      fun g h => valid g ((cover g).mpr (.inr h))⟩
+  · rintro ⟨defs,rest⟩
+    exact Record.check_iff.mpr ⟨xs,binding,range,
+      fun g h => ((cover g).mp h).elim (defs g) (rest g)⟩
+
 theorem check_iff (mode : Purpose) {p : Plan} {inputs xs} (ready : prepare p inputs = some xs) :
     check p inputs = true ↔
       Accept ((definitions mode p).map Def.gate) (values xs) ∧
-      Accept (remaining mode p) (values xs) := by
-  have eq := record_iff ready (ordered mode p) (covers (partition mode p))
-    (b := values xs) (fun _ _ => rfl)
-  have fixed : values xs = replay (definitions mode p) (values xs) ↔
-      Accept ((definitions mode p).map Def.gate) (values xs) := by
-    rw [← replay_iff (ordered mode p)]
-    exact and_iff_right (fun _ _ => rfl)
-  rw [eq]
-  exact ⟨fun ⟨same,ok⟩ => ⟨fixed.mp same, same.symm ▸ ok⟩,
-    fun ⟨defs,ok⟩ => ⟨fixed.mpr defs, (fixed.mpr defs) ▸ ok⟩⟩
+      Accept (remaining mode p) (values xs) :=
+  split_check_iff ready (partition mode p)
 
 -- The compact payload deterministically reconstructs a superset of
 -- the equations omitted from the trace. Both ways of partitioning the
@@ -85,15 +92,20 @@ theorem bits_le (p : Plan) :
   intro g hg
   exact bits_least.mp (Nat.le_refl _) g ((covers (partition .affine p) g).mpr (.inr hg))
 
+theorem split_pass_iff {gs ds rs v f q} (split : Split gs ds rs)
+    (exactDefs : Accept (ds.map Def.gate) v) (link : Linked gs v f q) :
+    Pass gs v f q ↔ Pass rs v f q := by
+  have cover := covers split
+  have omitted := complete (q := q) (f := f) exactDefs (fun g h => link g ((cover g).mpr (.inl h)))
+  have sub : ∀ g ∈ rs, g ∈ gs := fun g h => (cover g).mpr (.inr h)
+  exact ⟨fun h => ⟨fun g hg => link g (sub g hg),fun g hg => h.2 g (sub g hg)⟩,
+    fun h => ⟨link, fun g hg => ((cover g).mp hg).elim (omitted.2 g) (h.2 g)⟩⟩
+
 theorem pass_iff {p : Plan} {v f q}
     (exactDefs : Accept ((definitions .affine p).map Def.gate) v)
     (link : Linked p.gates v f q) :
-    Pass p.gates v f q ↔ Pass (residuals p) v f q := by
-  have cover := covers (partition .affine p)
-  have omitted := complete (q := q) (f := f) exactDefs (fun g h => link g (included .affine p g h))
-  have sub : ∀ g ∈ residuals p, g ∈ p.gates := fun g h => (cover g).mpr (.inr h)
-  exact ⟨fun h => ⟨fun g hg => link g (sub g hg),fun g hg => h.2 g (sub g hg)⟩,
-    fun h => ⟨link, fun g hg => ((cover g).mp hg).elim (omitted.2 g) (h.2 g)⟩⟩
+    Pass p.gates v f q ↔ Pass (residuals p) v f q :=
+  split_pass_iff (partition .affine p) exactDefs link
 
 variable {F : Type} [Lean.Grind.Field F]
 
@@ -181,9 +193,11 @@ theorem frequent_evidence {p inputs xs scratch ys qs query formula}
 
 #print axioms covers
 #print axioms active_order
+#print axioms split_check_iff
 #print axioms check_iff
 #print axioms compact_iff
 #print axioms bits_le
+#print axioms split_pass_iff
 #print axioms pass_iff
 #print axioms empty_table
 #print axioms table_size

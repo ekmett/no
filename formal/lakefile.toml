@@ -353,6 +353,7 @@ roots = [
   "ProductCut",
   "BoundaryText",
   "Residual",
+  "AffinePartition",
   "ResidualSweep",
   "DeltaSweep",
   "FusedSweep",

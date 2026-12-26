@@ -374,14 +374,20 @@ private theorem seed_mask {ws full xs} (ok : Binds ws full xs) (hide : Nat → B
       · simp [hi]
       · exact agree i hi
 
-theorem seed_exists (mode : Purpose) {p : Plan} {full xs} (ok : Binds p.slots full xs) :
-    ∃ seed, Binds (mask p.slots (definitions mode p)) (inputs mode p xs) seed ∧
-      AffineTape.Boundary (definitions mode p) (values seed) (values xs) := by
-  obtain ⟨ys,bound,agree⟩ := seed_mask ok ((Std.HashSet.ofList ((definitions mode p).map Def.z)).contains)
-  refine ⟨ys, bound, ?_⟩
+-- Any subset of omitted destinations can use the same packed format.
+theorem seed_for (ds : List Def) {ws full xs} (ok : Binds ws full xs) :
+    ∃ seed, Binds (mask ws ds) (collect (mask ws ds) xs) seed ∧
+      AffineTape.Boundary ds (values seed) (values xs) := by
+  obtain ⟨ys,bound,agree⟩ := seed_mask ok ((Std.HashSet.ofList (ds.map Def.z)).contains)
+  refine ⟨ys,bound,?_⟩
   intro i hi
   have h := agree i (by simp [hi])
   simp [values,h]
+
+theorem seed_exists (mode : Purpose) {p : Plan} {full xs} (ok : Binds p.slots full xs) :
+    ∃ seed, Binds (mask p.slots (definitions mode p)) (inputs mode p xs) seed ∧
+      AffineTape.Boundary (definitions mode p) (values seed) (values xs) :=
+  seed_for (definitions mode p) ok
 
 #print axioms project_collect
 #print axioms affine_sublist
@@ -391,6 +397,7 @@ theorem seed_exists (mode : Purpose) {p : Plan} {full xs} (ok : Binds p.slots fu
 #print axioms included
 #print axioms private_slot
 #print axioms region
+#print axioms seed_for
 #print axioms seed_exists
 #print axioms tape_fill
 

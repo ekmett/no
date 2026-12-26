@@ -6352,6 +6352,14 @@ and side checks to the full gate list. The reduced domain has its own
 interpolation and degree hypotheses. An omitted definition still
 propagates weights from later uses in the [reverse sweep](ResidualSweep.lean).
 
+[AffinePartition.lean](AffinePartition.lean) lets a public predicate on
+destination addresses choose which eligible definitions to omit. A
+declined equation stays in its original position and its result becomes
+a boundary input. Later occurrences stay in the trace. For a bounded
+reconstruction, checking the residual gates is equivalent to checking
+the original plan. The reverse request reads only retained variables.
+Slot bounds and payload authentication are separate obligations.
+
 [ResidualRun.lean](ResidualRun.lean) transfers the one-run bound using
 the exact omitted equations and the original slot bounds. `prepared`
 recovers the matching record from accepted residual preparation.
