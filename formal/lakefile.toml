@@ -421,6 +421,7 @@ roots = [
   "InterleavedView",
   "PublicOpening",
   "PublicCheck",
+  "MatrixCheck",
   "MerklePrefix",
   "NativeMerkle",
   "MerkleCalls",

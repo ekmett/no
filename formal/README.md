@@ -7101,6 +7101,24 @@ premises. The verifier must supply a trusted terminal authenticator and
 public key. The packet carries evidence only. This module defines no
 authenticator, byte format, challenge generator or verification command.
 
+[MatrixCheck.verify](MatrixCheck.lean) uses that packet unchanged.
+It checks the public reserve count and computes the depth from the
+plan and that count. The verifier divides the terminal scalar by the
+nonzero public gain, obtaining the unique proposed matrix value. It
+checks the token at the six byte coordinates followed by the lane
+and slot challenges. It receives no integer assignment or private
+coins. `complete` accepts an honest packet with an authentic token.
+`sound` gives the same wrong-reply bound under the conditional draw
+and message-order premises.
+
+The verifier must separately establish that the key binds the public
+plan, reserve count, header and indexed matrix of a valid frame fixed
+before field selection. The `WireOpening.Fixed` premise includes
+matching constants, bounded words, exact comparisons and exact omitted
+definitions. The authenticator must bind every value it accepts at
+the requested coordinates to the evaluation of that matrix. This
+evaluation alone proves none of the frame or range obligations.
+
 [JointOpening.uniform](JointOpening.lean) covers the same sumcheck path
 together with the complete [masked FRI view](MaskedView.lean).
 The first scheduled point is `u`. The trace and the sumcheck data
@@ -7612,6 +7630,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.InterleavedView.uniform, sound and zero_challenge](InterleavedView.lean) | For a fixed nonzero lane challenge, the honest round functions and combined terminal evaluation admit simulation given the public total and weights. Verification separately assumes prior binding. | [Sumcheck](WireSumcheck.lean) |
 | [No.PublicOpening.combined, verified, complete, sound and joint](PublicOpening.lean) | One sumcheck covers both word and reserve contributions. Its public verification predicate assumes authentication of one combined terminal value. | [Masked replies](MaskedWire.lean) and [interleaved sumcheck](InterleavedView.lean) |
 | [No.PublicCheck.verify_iff, honest, required and sound](PublicCheck.lean) | The public field checker consumes one coefficient pair per round and requires accepted evidence for the combined terminal value. | [Conditional verifier](PublicOpening.lean) |
+| [No.MatrixCheck.verify_iff, required, complete and sound](MatrixCheck.lean) | Derive the unique matrix evaluation from the terminal scalar and check one token on the extended path. | [Byte matrix](PublicMatrix.lean) and [public packet](PublicCheck.lean) |
 | [No.JointOpening.uniform, coefficients and encoded](JointOpening.lean) | Joint simulation of the masked FRI observations and one complete sumcheck path sharing the same reserve cells. | [Masked view](MaskedView.lean) and [public opening](PublicOpening.lean) |
 | [No.WireStream.basis, coefficients and provenance](WireStream.lean) | A checked physical reverse pass emits the exact affine offsets and private coefficients. Every active private input retires once by logical address, including aliased inputs and product cuts. | [Word coefficient comparison](../proof/src/field/wire_tests.rs) |
 | [No.WireStream.displacement and bytes](WireStream.lean) | The original declaration index locates the little-endian block. Evaluating only emitted blocks gives the dense reply on a disclosed record. | [Bridge](WireCases.lean) and [construction cost](../proof/bench/coefficients.rs) |
