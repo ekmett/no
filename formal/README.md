@@ -6395,12 +6395,15 @@ for a `NativeJoint.Execution` across tapes.
 
 [NativeWorld.laws](NativeWorld.lean) constructs a nonempty finite model
 of [NativeRaw.Laws](NativeRaw.lean) for any fixed finite input list and
-fuel. Each distinct engine and message gets `max fuel 64` independent
-32-byte blocks. Repeated reads share prefixes. Later blocks and all
-unsupported streams are zero. A filter may see every other stream and
-all earlier blocks of this one. The full 2,048-byte path law applies
-before revealing any part of that stream. This symbolic product makes
-no claim about concrete hash implementations.
+fuel. Choose a block horizon covering both verifier fuel and the longest
+observer request rounded up to 32-byte blocks. Each supported engine and
+message gets `max horizon 64` independent blocks, followed by zeros.
+Unsupported streams are zero. Repeated reads share prefixes. A filter
+may see every other stream and all earlier blocks of this one.
+`laws_of_le` permits a smaller verifier budget. Before any part of a
+stream is revealed, `uniform` applies to every prefix up to the horizon,
+including partial blocks. This symbolic product makes no claim about
+concrete hash implementations.
 
 [NativeReplay.lean](NativeReplay.lean) runs the instrumented file
 program using only replies in a joint journal. Missing calls or an

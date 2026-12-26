@@ -290,11 +290,52 @@ theorem laws (support : Support) (fuel : Nat) :
       rw [show 512*4 = 32*64 from rfl,Nat.pow_mul]]
     exact h
 
+-- The verifier's rejection budget does not limit observer reads.
+-- Reserve enough blocks for both before fixing the experiment.
+theorem laws_of_le (support : Support) {fuel horizon : Nat} (le : fuel ≤ horizon) :
+    Laws hashes (pool support horizon) fuel support := by
+  have raw := laws support horizon
+  refine ⟨raw.xof,?_,raw.paths⟩
+  intro s g m j allowed bound branch
+  apply raw.block allowed _ branch
+  exact bound.imp_right fun h => ⟨h.1,Nat.lt_of_lt_of_le h.2.1 le,h.2.2⟩
+
+-- Projection onto an arbitrary byte prefix forgets precisely the
+-- suffix. Its fixed length matters when the suffix has trailing zeros.
+theorem uniform {horizon n : Nat} (allowed : (g,m) ∈ support) (bound : n ≤ horizon*32)
+    (branch : Blind hashes (pool support horizon) s g m 0) :
+    Fresh s (fun x => stream (hashes x) g m n) (256^n) := by
+  let suffixBytes := fun x => (blocks x g m horizon).drop n
+  have size (x : Tape) : (suffixBytes x).length = horizon*32-n := by
+    simp only [suffixBytes,List.length_drop,length]
+  apply CheckedPaths.forget (read:=fun x => blocks x g m horizon)
+    (high:=fun x => decode (suffixBytes x)) (tags:=List.range (256^(horizon*32-n)))
+  · rw [List.length_range,← Nat.pow_add,Nat.sub_add_cancel bound,Nat.mul_comm horizon,Nat.pow_mul]
+    exact joint allowed (Nat.le_max_left ..) branch
+  · intro x _
+    apply List.mem_range.mpr
+    simpa only [size] using CausalFri.decode_lt (suffixBytes x)
+  · intro x y front back
+    have tail : suffixBytes x = suffixBytes y := by
+      have a := BatchBytes.canonical (suffixBytes x)
+      have b := BatchBytes.canonical (suffixBytes y)
+      rw [size,back] at a
+      rw [size] at b
+      exact a.symm.trans b
+    rw [read x g m bound,read y g m bound] at front
+    calc
+      blocks x g m horizon = (blocks x g m horizon).take n ++ suffixBytes x :=
+        (List.take_append_drop n _).symm
+      _ = (blocks y g m horizon).take n ++ suffixBytes y := by rw [front,tail]
+      _ = blocks y g m horizon := List.take_append_drop n _
+
 #print axioms size
 #print axioms live
 #print axioms tail_zero
 #print axioms independent
 #print axioms joint
 #print axioms laws
+#print axioms laws_of_le
+#print axioms uniform
 end
 end No.NativeWorld
