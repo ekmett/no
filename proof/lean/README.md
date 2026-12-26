@@ -138,6 +138,17 @@ only at EOF. Under that assumption, `chunking` and `verifier` prove
 that any fragmentation gives the in-memory verdict when I/O succeeds.
 `accepted_end` proves that acceptance leaves no unread bytes.
 
+For one admitted `padded` attempt, [streamed](../../formal/GoldAdmissionStream.lean)
+proves that the writer and any requested reader complete when each read
+succeeds as above and the entropy source supplies at least the
+effective allowance. Under the XOF law every emitted proof, read back
+unchanged, verifies through EOF. A sampler refusal produces no file.
+This covers the arithmetic, [marked and LF](../../formal/GoldSourceStream.lean)
+preparations after the input bytes or snapshot are available. The
+[ideal privacy bound](../../SOUNDNESS.md#one-sequential-byte-stream)
+assumes independent uniform entropy and excludes filesystem failures,
+diagnostics and timing.
+
 ### LF proofs from public sources
 
 For a supported `%synth` application goal, the [writer](../../formal/GoldLFAdmission.lean)

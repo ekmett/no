@@ -1551,6 +1551,24 @@ it. Bounding all false verdicts adds the writer's refusal bound.
 The theorem requires successful admission and a checked input. It
 excludes the direct public check with no proof file.
 
+[GoldAdmissionStream.release](formal/GoldAdmissionStream.lean) carries
+the same bound to the entropy and proof read loops in
+[CheckProjection](proof/lean/CheckProjection.lean). It covers one
+admitted `padded` attempt on arithmetic files, a fixed marked case,
+or a fixed LF source with a [checked graph or successful search](formal/GoldSourceStream.lean).
+Each primitive read must succeed, return a prefix within its request,
+advance by that length and report zero only at EOF. The entropy
+handle supplies an independent uniform prefix of the effective
+allowance. Both handles may split reads arbitrarily.
+
+The writer then finishes on every draw. On refusal the caller sees
+no proof. On emission the reader must receive the exact output bytes.
+These assumptions exclude short entropy, file errors and partial writes.
+The view omits timing, read sizes, command diagnostics and internal
+call traces. The result assumes the same finite ideal suite and proves
+no guarantee about
+[RuntimeHash](proof/lean/RuntimeHash.lean) or the OS randomness source.
+
 #### Repeated attempts on one plan
 
 [BatchRelease.batch](formal/BatchRelease.lean) uses the typed prover

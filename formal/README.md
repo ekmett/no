@@ -9737,6 +9737,27 @@ view has a bounded run and a replay of the continuation and outer
 reader on a common suite. The bound on emitting a rejected proof is
 separate from the bound on all false verdicts, which includes refusals.
 
+[GoldAdmissionStream.observations_eq](GoldAdmissionStream.lean)
+identifies the entire ordered list of observations from the two
+handle loops with this population, including multiplicities. An outer
+`none` would mean a preparation or read failure. Every entry is
+`some`, even when the inner proof is absent. The audit still comes
+from the existing verifier program. The last bit comes from running
+the prepared reader on the delivered bytes, or is false on refusal.
+`release` uses the same simulator and error for all eligible calls.
+
+[BoundedRead.Reliable](BoundedRead.lean) requires a successful result
+for each legal primitive read as well as the cursor law. Under that
+assumption, `padded_full` rules out a short read given the full
+allowance, with any further suffix. Under the XOF law, `streamed`
+also gives acceptance and EOF for any handle opened on the exact
+returned bytes. [arithmetic](GoldAdmissionStream.lean) discharges
+preparation for plan-only and unmarked queries. [marked and spine](GoldSourceStream.lean)
+preserve the disclosed case bytes and LF claim respectively. Supplied
+graphs and source-only search use the same LF record link after
+successful preparation. OS entropy, hash implementations and storage
+remain external.
+
 [GoldPaddedWriter.prove](GoldPaddedWriter.lean) consumes one finite
 random byte tape and returns a v3 frame with the unused suffix. The
 [source and first commitment](GoldPaddedStart.lean) fix the retained

@@ -344,6 +344,97 @@ theorem padded_suffix {s : σ} {bs proof : Bytes} {P : Record.Plan}
 
 #print axioms padded_suffix
 
+-- Progress is a separate assumption on the primitive. Law alone
+-- permits a handle that always throws. Require progress only on
+-- reachable cursors and requests within the primitive size bound.
+structure Reliable (read : Pull ε σ) (cursor : σ → Bytes → Prop) : Prop where
+  law : Law read cursor
+  total : ∀ {s bs} (n : USize), cursor s bs → 0 < n.toNat → n.toNat ≤ 65536 →
+    ∃ chunk t, read n s = .ok chunk t
+
+private theorem bind_step {α β : Type} {x : EStateM ε σ α} (f : α → EStateM ε σ β)
+    {a : α} (hit : x s = .ok a t) : (x >>= f) s = f a t := by
+  change EStateM.bind x f s = _
+  simp only [EStateM.bind,hit]
+
+private theorem fill_total {s : σ} {bs : Bytes} (ok : Reliable read cursor) (acc : ByteArray)
+    (start : cursor s bs) (n : Nat) : ∃ out t, fill read n acc s = .ok out t := by
+  rw [fill]
+  split
+  · exact ⟨_,_,rfl⟩
+  rename_i more
+  obtain ⟨lo,hi,_⟩ := request_bounds (Nat.pos_of_ne_zero more)
+  obtain ⟨chunk,u,got⟩ := ok.total _ start lo hi
+  obtain ⟨_,_,rest,_,after⟩ := ok.law start lo hi got
+  rw [bind_step _ got]
+  split
+  · exact ⟨_,_,rfl⟩
+  · exact fill_total ok _ after _
+termination_by n
+decreasing_by omega
+
+theorem readUpTo_total (ok : Reliable read cursor) (start : cursor s bs) (n : Nat) :
+    ∃ t, readUpTo read n s = .ok ⟨(bs.take n).toArray⟩ t ∧ cursor t (bs.drop n) := by
+  obtain ⟨out,t,got⟩ := fill_total ok ByteArray.empty start n
+  obtain ⟨rfl,tail⟩ := readUpTo_ok ok.law start got
+  exact ⟨t,got,tail⟩
+
+theorem stream_total (ok : Reliable read cursor) (start : cursor s bs) (r : Read) :
+    ∃ t, stream read r s = .ok (r.run bs) t ∧ cursor t (remaining r bs) := by
+  induction r generalizing s bs with
+  | done => exact ⟨s,rfl,start⟩
+  | ask n _ next ih =>
+    obtain ⟨u,got,after⟩ := readUpTo_total ok start n
+    rw [stream,bind_step _ got]
+    exact ih _ after
+
+-- Preserve the short-input error as well as both normal outcomes.
+theorem issue_total {s : σ} {bs : Bytes} (ok : Reliable read cursor) (start : cursor s bs) (j : Job) :
+    ∃ result t, issue read j s = .ok result t := by
+  rw [issue]
+  cases step : j.step with
+  | done => exact ⟨_,_,rfl⟩
+  | read n pos next =>
+    obtain ⟨u,got,after⟩ := readUpTo_total ok start n
+    dsimp only
+    rw [bind_step _ got]
+    split
+    · exact ⟨_,_,rfl⟩
+    · exact issue_total ok after _
+termination_by budget j
+decreasing_by exact less step _
+
+-- The unread suffix can extend arbitrarily beyond the writer's
+-- allowance. Even on refusal no short-entropy error is possible.
+theorem padded_full (ok : Reliable read cursor) {tape tail : Bytes}
+    (start : cursor s (tape ++ tail)) (p : GoldPaddedStream.Program) :
+    let j := Job.padded tape.length p
+    ∃ t rest, issue read j s = .ok (.ok (GoldWriterInput.run j tape)) t ∧
+      leftover j (tape ++ tail) = some rest ∧ cursor t rest := by
+  intro j
+  obtain ⟨out,t,hit⟩ := issue_total ok start j
+  obtain ⟨sent,short,after⟩ := issue_ok ok.law start hit
+  have enough : leftover j (tape ++ tail) ≠ none := by
+    intro miss
+    have lt := short_input miss
+    rw [List.length_append] at lt
+    omega
+  obtain ⟨rest,eq⟩ := Option.ne_none_iff_exists'.mp enough
+  rw [eq] at after
+  refine ⟨t,rest,?_,eq,after⟩
+  cases out with
+  | error => exact False.elim (enough (short.mp rfl))
+  | ok output =>
+    have same : GoldWriterInput.run j (tape ++ tail) = GoldWriterInput.run j tape := by
+      simp [j,GoldWriterInput.padded]
+    have eq' : output = GoldWriterInput.run j tape := sent.trans same
+    rwa [← eq']
+
+#print axioms readUpTo_total
+#print axioms stream_total
+#print axioms issue_total
+#print axioms padded_full
+
 -- Single-byte reads split even the length prefix. The first member is
 -- empty, so a zero body must leave the next length prefix untouched.
 #guard Id.run do

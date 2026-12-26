@@ -1493,6 +1493,8 @@ roots = [
   "SeriesSimulatorPrivacy",
   "SeriesRelease",
   "GoldLFSearchPrivacy",
+  "GoldAdmissionStream",
+  "GoldSourceStream",
   "SupportFrame",
   "SupportBody",
   "WordTerminal",
