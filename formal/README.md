@@ -10142,6 +10142,29 @@ blocks sized at `L`.
 This covers the visible transcript and public statements. It gives no
 time or memory bound for the caller or the simulator.
 
+[Series.Adaptive.audited](SeriesAdaptiveRelease.lean) keeps the
+public schedule and lets the writer select private bytes at each
+attempt. The [policy](SeriesPolicy.lean) sees the prelude and the
+prior public events. For example, [following_allowed](SeriesAssignment.lean)
+lets the first file or refusal determine the second input on another
+link. The caller still decides whether to request that second proof.
+
+[recorded](SeriesOnline.lean) ties every requested frame to the
+physical writer on that link’s tape. For a prefix of `m` attempts,
+including refusals, [tape_bytes](SeriesOnline.lean) counts the sum of
+`GoldPaddedStream.limit Pᵢ` over those positions. A stop leaves the
+remaining inputs unqueried. The comparison requires an eligible
+input to exist for each link. The actual policy needs to supply one
+only at reached requests. [adapt](SeriesAssignment.lean) proves the
+values used to complete other histories have no effect on real outputs.
+
+The [adaptive comparison](SeriesAdaptivePrivacy.lean) charges the
+postlude allowance twice, once for the preceding history and once for
+the full observation. The public byte simulator and its tape length
+stay unchanged. [fixed_eq](SeriesAssignment.lean) recovers the exact
+original publication distribution for fixed inputs, preserving its
+sharper [bound](../SOUNDNESS.md#different-statements-on-one-suite).
+
 [GoldEnvelope.emits_iff](GoldEmission.lean) characterizes emission
 after the selector and outside-point checks. With the public row
 limits, correct XOF lengths, a nonzero shift, a 32-byte nonce, the

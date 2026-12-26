@@ -25,8 +25,8 @@ private def pick (x : Tape) (p : Position) (v : Draw) : Slot :=
 private def atPlan (p : Position) (v : Draw) := (p.1.P,GoldWriterBatch.layer v)
 private def emit (f : Suite) (p : Position) (a : Seed) := issue p.1.src f p.1.assigned a
 
-private theorem map_rows {A B : Type} (ps : List Position) (rows : Position → List A)
-    (f : Position → A → B) :
+theorem map_rows {I A B : Type} (ps : List I) (rows : I → List A)
+    (f : I → A → B) :
     (product (ps.map rows)).map (List.zipWith f ps) =
       product (ps.map fun p => (rows p).map (f p)) := by
   induction ps with
@@ -81,6 +81,25 @@ private theorem many
     exact GoldWriterBatch.prepend_projection
       (GoldWriterBatch.at_nonce ok.2.2.1 p.1.supply nonce)
       (shared ps) (shared (p::ps)) (fun _ _ _ => rfl) perm
+
+-- The projection of seeds and suites is independent of every
+-- assignment. It also applies to assignments selected after a prelude.
+theorem tables {I : Type} (rs : List I) (atRow : I → Position)
+    (ready : ∀ i ∈ rs, Row.Ready support h (atRow i).1 ∧ (atRow i).2 ∈ nonces) :
+    ∃ m, 0 < m ∧ ((product (rs.map fun i =>
+        fiber (atRow i).1.space (atRow i).1.supply (atRow i).2)).flatMap fun vs =>
+      (pool support h).map fun x => (vs.map Prod.fst,
+        install (hashes x) (rs.zipWith (fun i v => ((atRow i).1.P,GoldWriterBatch.layer v)) vs))).Perm
+      (copiesOf m ((product (rs.map fun i => seeds (atRow i).1.supply (atRow i).2)).flatMap
+        fun ys => (pool support h).map fun x => (ys,hashes x))) := by
+  have law := many (support:=support) (h:=h) (ps:=rs.map atRow) (by
+    intro p hp
+    obtain ⟨i,hit,rfl⟩ := List.mem_map.mp hp
+    exact ready i hit)
+  simpa only [choices,inputs,shared,atPlan,List.map_map,Function.comp_def,List.zipWith_map_left] using law
+
+#print axioms map_rows
+#print axioms tables
 
 -- Advance the prefix while keeping the same ordered installation
 -- for every component of the output, including a refused attempt.

@@ -675,7 +675,14 @@ establish neither claim and supply no files for external verification.
 [SeriesSample.audited](SeriesSample.lean) compares transcript distributions
 under the [ideal model](../../SOUNDNESS.md#different-statements-on-one-suite).
 It assumes a sufficiently large finite ideal oracle, independent uniform
-tapes and eligible inputs fixed before the first query. The deterministic
+tapes and eligible inputs fixed before the first query.
+
+[SeriesSample.after_receipt](SeriesSample.lean) also allows the seating
+input to depend on the issued receipt bytes. That choice must be eligible
+for every receipt the first writer can issue. A refusal stops the caller
+before it selects a seating input. The [comparison](../../SOUNDNESS.md#choosing-each-private-input-from-the-public-history)
+still requires an eligible seating input to exist. It covers public
+statements, files, refusals, verdicts and oracle traffic. The deterministic
 run gives no estimate of that bound or privacy guarantee for real files.
 
 ## Pinned exact replay

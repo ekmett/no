@@ -1,4 +1,4 @@
-import SeriesRelease
+import SeriesAdaptiveRelease
 import SimulationSlotArray
 import GoldLFAdaptive
 import ModuleFiles
@@ -40,6 +40,34 @@ theorem audited (c d : Link) :
   (Release.audited [c,d] pre caller [] early later).2
 
 private def budget := 1 + (1 + 2 * GoldFinish.perFile 256)
+
+-- The caller stops on a refused receipt. Its second private input
+-- can be any function of the actual receipt bytes. The comparison
+-- needs one eligible input to exist even if the second link is dormant.
+theorem after_receipt (c d : Link) (v : ByteArray) (choose : Bytes → ByteArray)
+    (first : c.ready v) (dormant : ∃ u, d.ready u)
+    (valid : ∀ h, NativeJoint.Xof h → ∀ t ∈ GoldWriterBatch.byteTapes c.P,
+      ∀ b, c.issue v h t = some b → d.ready (choose b)) :
+    GoldShared.Eventually fun support horizon =>
+      let links := [c,d]
+      let select := Series.Adaptive.following (B:=Bytes) v (fun file => choose (file.getD []))
+      let real := Series.Adaptive.publication links pre caller support horizon select
+      let sim := distribution links support horizon budget 256 pre (Series.strategy links caller)
+      let visible := Series.disclose (A:=Bool) (B:=Bytes) links
+      (∀ out ∈ real, Series.Adaptive.Honest links pre caller support horizon select out) ∧
+      LateMask.Close 1 (Series.Adaptive.charge 2 1 (1 + 2*GoldFinish.perFile 256) 0 256)
+        (real.map visible) (sim.map visible) := by
+  obtain ⟨u,second⟩ := dormant
+  obtain ⟨names,width,large⟩ := (Series.Adaptive.audited [c,d] pre caller [] early later).2
+  refine ⟨names,width,?_⟩
+  intro support horizon includeAll enough links select real sim visible
+  have ready : Series.Adaptive.Allowed links pre caller support horizon select :=
+    Series.Adaptive.on_issue (fun _ => ⟨_,false,rfl,rfl⟩) first valid
+  have adaptive := (large includeAll enough).2.2
+  have issued : Series.Issued links [v,u] := .cons first (.cons second .nil)
+  exact ⟨(adaptive.1 _ ready).2,(adaptive.2 ⟨_,issued⟩).1 _ ready⟩
+
+#print axioms after_receipt
 
 private def slot (h : NativeFri.Suite) (c : Link) (a : ByteArray) : Tagged :=
   (c.P,SimulationSlotArray.replay c.src.val h a)

@@ -1741,9 +1741,7 @@ and the disclosed public statements, the probability difference is at most
 
 Here `h` counts prior nonces. With at most `Qpre` prelude calls and
 `M` other caller queries afterwards, use `Qpost = M + r·23,212,055`
-including the readers. History-dependent input selection in the
-[one-plan theorem](#repeated-attempts-on-one-plan) remains restricted
-to repeated attempts on one statement.
+including the readers.
 
 [SeriesSimulator.Release.audited](formal/SeriesRelease.lean) compares
 each eligible list with one byte simulator for that public schedule
@@ -1759,6 +1757,34 @@ the simulated verdicts disagree with which requests returned files.
 A refusal paired with false counts as agreement. The two extra scans
 per position affect only the simulator comparison. The statement order
 and all private inputs remain fixed before the prelude.
+
+#### Choosing each private input from the public history
+
+[Series.Adaptive.audited](formal/SeriesAdaptiveRelease.lean) lets the
+writer choose each input after observing the prelude, earlier files
+or refusals, and intervening calls and replies including reader traffic.
+Fix the public statement order and the caller in advance.
+For example, after a receipt is issued the writer can choose a seating
+assignment based on that file. A refusal can select a different assignment
+if the caller continues. Stopping or asking beyond the list triggers no
+further private choice.
+
+Each link must have an eligible input. The policy need only supply one
+at actual requests. Under the same ideal-suite and independent-tape
+assumptions, define
+
+```
+D = 3r·2^254 / 2^512 + (r·(Qpre + 2·Qpost + h + 3) + r·(r−1)/2) / 2^256
+```
+
+The event bound is `2·D` between any two eligible policies and
+`D + 2r/2^256` against the same public byte simulator at scan allowance
+256. Choosing an input may depend on prior queries, so the proof
+charges `Qpost` both for that history and for the observed continuation.
+[Fixed inputs](formal/SeriesAssignment.lean) keep the smaller bounds
+above. The comparison includes the disclosed public data and effective
+plan bytes. Timing, private computation and concrete hash security
+remain outside this model.
 
 ### Plain proofs over several primes
 

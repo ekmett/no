@@ -82,7 +82,7 @@ theorem interact (x : Tape) {s : Space P} {supply : Supply P} {r : Nat} {vs : Li
 -- Hold all other actions fixed. The history that chooses this private
 -- input depends only on prior actions and the shared oracle, so the
 -- one-action law applies before revealing the next tape.
-private theorem vary {xs ys : List (Act B)} {q : Nat}
+theorem vary {xs ys : List (Act B)} {q : Nat}
     (step : ∀ past, Close 1 q (xs.map fun a => a past) (ys.map fun a => a past))
     (first : Prelude B) (p : Observer A) (es : List Event) (l rest : List (Act B)) :
     Close 1 q (xs.map fun a => play h first p es (l ++ a::rest))
@@ -150,6 +150,7 @@ theorem fixed (supply : Supply P) (r : Nat)
   rw [← left,← right,List.map_map,List.map_map] at law
   exact law
 
+#print axioms vary
 #print axioms interact
 #print axioms fixed
 end
