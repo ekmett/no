@@ -1416,9 +1416,9 @@ theorem graph_depth {h dag g} (ok : readGraph h dag = some g) :
 
 -- Collect exactly the object references in the decoded DAG. Syntax
 -- sharing affects multiplicity, never which declarations are referenced.
-theorem read_global_iff {h dag g k} (ok : readGraph h dag = some g) :
-    k ∈ g.objects ↔ ∃ id, g.code id = some (.global k) := by
-  obtain ⟨⟨cells,t,indexed⟩,_,rfl⟩ := Option.map_eq_some_iff.mp ok
+private theorem project_global_iff {cells t indexed k} :
+    k ∈ (project cells t indexed).objects ↔
+      ∃ id, (project cells t indexed).code id = some (.global k) := by
   change k ∈ cells.toList.filterMap Cell.object? ↔
     ∃ id, (atCell cells id).bind Cell.code = some (.global k)
   simp only [List.mem_filterMap,object_iff,Option.bind_eq_some_iff]
@@ -1431,9 +1431,67 @@ theorem read_global_iff {h dag g k} (ok : readGraph h dag = some g) :
     | zero => change none = some c at found; contradiction
     | succ i => exact ⟨c,List.mem_iff_getElem?.mpr ⟨i,by simpa [atCell,guard] using found⟩,code⟩
 
+theorem read_global_iff {h dag g k} (ok : readGraph h dag = some g) :
+    k ∈ g.objects ↔ ∃ id, g.code id = some (.global k) := by
+  obtain ⟨⟨cells,t,indexed⟩,_,rfl⟩ := Option.map_eq_some_iff.mp ok
+  exact project_global_iff
+
 theorem read_global {h dag g id k} (ok : readGraph h dag = some g)
     (hit : g.code id = some (.global k)) : k ∈ g.objects :=
   (read_global_iff ok).mpr ⟨id,hit⟩
+
+theorem defined_global_iff {h defs dag g sites k} (ok : definedGraph h defs dag = some (g,sites)) :
+    k ∈ g.objects ↔ ∃ id, g.code id = some (.global k) := by
+  obtain ⟨⟨cells,t,indexed⟩,_,done⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_,_,result⟩ := Option.bind_eq_some_iff.mp done
+  obtain ⟨rfl,_⟩ := Prod.mk.inj (Option.some.inj result)
+  exact project_global_iff
+
+private theorem loop_all {α β : Type} {P : α → Prop}
+    {xs : List α} {start out : β} {step : α → β → Option (ForInStep β)}
+    (ok : forIn xs start step = some out)
+    (each : ∀ x s t, step x s = some t → P x ∧ ∃ y, t = .yield y) :
+    ∀ x ∈ xs, P x := by
+  induction xs generalizing start with
+  | nil => simp
+  | cons x xs ih =>
+    rw [List.forIn_cons] at ok
+    obtain ⟨t,hit,ok⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨head,y,rfl⟩ := each x start t hit
+    exact List.forall_mem_cons.mpr ⟨head,ih ok⟩
+
+-- This property concerns the supplied rows themselves, including rows
+-- that may be shared between a definition and the caller.
+theorem defined_no_const {h defs dag g sites} (ok : definedGraph h defs dag = some (g,sites)) :
+    ∃ lines, tableBody "NO-LF-1" dag 262144 = some lines ∧
+      ∀ line ∈ lines, ∀ d ∈ defs, ∀ rest, line.splitOn " " ≠ "const" :: d.name :: rest := by
+  obtain ⟨⟨cells,t,indexed⟩,read,_⟩ := Option.bind_eq_some_iff.mp ok
+  unfold readCells at read
+  obtain ⟨lines,rows,read⟩ := Option.bind_eq_some_iff.mp read
+  split at read <;> try contradiction
+  rename_i footer body back
+  split at read <;> try contradiction
+  rename_i goal term root last
+  obtain ⟨_,_,read⟩ := Option.bind_eq_some_iff.mp read
+  obtain ⟨_,run,_⟩ := Option.bind_eq_some_iff.mp read
+  refine ⟨lines,rows,?_⟩
+  rw [← List.reverse_reverse lines,back,List.reverse_cons,List.forall_mem_append]
+  refine ⟨?_,by simp [last]⟩
+  refine loop_all run ?_
+  intro line s out step
+  obtain ⟨_,_,step⟩ := Option.bind_eq_some_iff.mp step
+  obtain ⟨c,hit,step⟩ := Option.bind_eq_some_iff.mp step
+  obtain ⟨_,_,step⟩ := Option.bind_eq_some_iff.mp step
+  constructor
+  · intro d mem rest same
+    have seen : (Std.HashMap.ofList (defs.map fun d => (d.name,d.slot))).contains d.name := by
+      rw [Std.HashMap.contains_ofList,List.contains_iff_mem,List.map_map]
+      exact List.mem_map_of_mem mem
+    simp [same,definedCell,seen,guard] at hit
+    contradiction
+  · dsimp only at step
+    split at step <;> try split at step
+    all_goals exact ⟨_,(Option.some.inj step).symm⟩
 
 private theorem project_registered {s cells t flag i p} (ready : Ranked s cells)
     (hit : (project cells t flag).projection i = some p) :
@@ -1936,6 +1994,8 @@ theorem events_recorded {text rs} (ok : events text = some rs) :
 
 #print axioms events_recorded
 #print axioms read_global_iff
+#print axioms defined_global_iff
+#print axioms defined_no_const
 #print axioms index_code
 #print axioms type_code
 #print axioms core_slot

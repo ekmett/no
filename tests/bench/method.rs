@@ -1489,7 +1489,10 @@ fn definition_chain(input: &mut Batch) -> Result<(), String> {
     };
     let dag = compile(&source, call)?;
     let changed = compile(&other, call)?;
-    let omitted = compile(&source, "use = <step 0 seed, second 0 seed>")?;
+    // Both versions of twice check in their prefix. Neither is reached.
+    let short = "use = <step 0 seed, second 0 seed>";
+    let omitted = compile(&source, short)?;
+    assert_eq!(compile(&other, short)?, omitted);
     let opaque = compile(&source.replace(&second, &format!("second : {ty}")), call)?;
     let forward = format!("{data}\n{last}\n{first}\n{second}\n{goal}");
     assert!(modules.statement(&forward, BUDGET).is_err());
@@ -1515,6 +1518,7 @@ fn definition_chain(input: &mut Batch) -> Result<(), String> {
     // still has the right result but leaves its linear argument unused.
     let drop = format!("{data}\ndrop : packet 0 -> packet 0 = x => seed\n%synth use : packet 0");
     let drop_dag = compile(&drop, "use = drop seed")?;
+    let seed = compile(&drop, "use = seed")?;
     let linear = drop.replace("packet 0 ->", "packet 0 -o");
     assert!(modules.statement(&linear, BUDGET).is_err());
     let ty_id: usize = drop_dag
@@ -1531,14 +1535,16 @@ fn definition_chain(input: &mut Batch) -> Result<(), String> {
     let unpaid = drop_dag.replace(ty_row, &ty_row.replace("arrow w ", "arrow 1 "));
     let right = [
         (&other, &changed),
+        (&source, &omitted),
+        (&other, &omitted),
         (&global, &global_dag),
         (&local, &local_dag),
         (&drop, &drop_dag),
+        (&drop, &seed),
     ];
     let wrong = [
         (&source, &changed),
         (&other, &dag),
-        (&source, &omitted),
         (&source, &opaque),
         (&forward, &dag),
         (&assumed, &dag),
@@ -1546,6 +1552,7 @@ fn definition_chain(input: &mut Batch) -> Result<(), String> {
         (&naked, &local_dag),
         (&inferred, &global_dag),
         (&linear, &unpaid),
+        (&linear, &seed),
     ];
     input.push(
         "definitions",

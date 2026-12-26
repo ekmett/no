@@ -60,8 +60,16 @@ theorem checked {src : ModuleSource.Source} (ok : check src dag = true) :
   obtain ⟨c,body,h,defs,rfl,yes⟩ := verified pass
   exact ⟨a,c,body,assembled,h,defs,yes⟩
 
--- Start with the supplied units. The declaration sites and the terminal
--- below are all addresses in the same graph decoded by the certificate.
+-- This applies both to the terminal and to the expansion of any body
+-- in the caller's graph. Even an erased occurrence requires its site.
+theorem referenced (c : HeaderCertificate dag) {d : SourceBody} {fuel root depth : Nat}
+    (mem : d ∈ c.defs) (expanded : c.state.graph.expand fuel root = some body)
+    (hit : Ref.global (objectKey d.slot) ∈ refs depth body) :
+    ∃ site ∈ c.sites, Nonempty (DefinitionChain.Body c.header c.state d site) :=
+  c.reached mem ((defined_global_iff c.graphRead).mpr (Graph.origin expanded hit))
+
+-- Unreferenced declarations still require a checked source body. Every
+-- site is accounted for, and every definition used by the caller has one.
 theorem checkedSource {stem : String} {entry : ModuleSource.Unit} {files : List ModuleSource.Unit}
     (ok : (ModuleSource.assemble stem entry files).any (fun src => check src dag) = true) :
     ∃ (src : ModuleSource.Source) (a : Assembly) (c : HeaderCertificate dag) (body : Raw),
@@ -70,8 +78,12 @@ theorem checkedSource {stem : String} {entry : ModuleSource.Unit} {files : List 
       ModuleAssembly.assemble src = some a ∧
       c.header = a.header ∧ c.defs = a.defs ∧
       (∀ d ∈ c.defs, ModuleAssembly.Declared src d ∧
-        ∃ site ∈ c.sites, Nonempty (DefinitionChain.Body c.header c.state d site)) ∧
+        ((∃ site ∈ c.sites, Nonempty (DefinitionChain.Body c.header c.state d site)) ∨
+          (d.slot ∉ c.state.graph.objects ∧ Nonempty (DefinitionChain.Unused c.header c.state d)))) ∧
+      (∀ site ∈ c.sites, ∃ d ∈ c.defs, Nonempty (DefinitionChain.Body c.header c.state d site)) ∧
       c.state.graph.expand 256 c.state.graph.root = some body ∧
+      (∀ d ∈ c.defs, Ref.global (objectKey d.slot) ∈ refs 0 body →
+        ∃ site ∈ c.sites, Nonempty (DefinitionChain.Body c.header c.state d site)) ∧
       (∀ ref ∈ refs 0 body, ∃ key n, ref = Ref.global key ∧
         name c.header c.state.graph key = some n ∧ ModuleAssembly.Visible src n) ∧
       Usage.run c.caller.flow [] = some [] ∧
@@ -80,7 +92,8 @@ theorem checkedSource {stem : String} {entry : ModuleSource.Unit} {files : List 
   obtain ⟨src,read,pass⟩ := (Option.any_eq_true _ _).mp ok
   have order := ModuleSource.ordered read
   obtain ⟨a,c,body,assembled,h,defs,expanded,scope,usage,meaning,clear⟩ := checked pass
-  refine ⟨src,a,c,body,read,order,order.perm,assembled,h,defs,?_,expanded,?_,usage,?_⟩
+  refine ⟨src,a,c,body,read,order,order.perm,assembled,h,defs,?_,fun _ => c.registeredBody,
+    expanded,fun _ mem => referenced c mem expanded,?_,usage,?_⟩
   · intro d mem
     exact ⟨ModuleAssembly.assembled_body assembled d (defs ▸ mem),c.declared mem⟩
   · intro ref hit
@@ -90,6 +103,7 @@ theorem checkedSource {stem : String} {entry : ModuleSource.Unit} {files : List 
   · rw [h]
     exact ⟨meaning,clear⟩
 
+#print axioms referenced
 #print axioms checkedSource
 #print axioms checked
 #print axioms Scoped.atom

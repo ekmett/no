@@ -32,11 +32,16 @@ def replay(dag, reject=False):
         assert closed == "accept closed LF graph\n", closed
 
 
-def compile_graph(body):
+def emit_graph(body):
     proof.write_text("use = " + body + "\n")
     dag = run(rust, "--compile-proof", proof, entry)
     proof.unlink()
     assert dag.startswith("NO-LF-1\n"), dag
+    return dag
+
+
+def compile_graph(body):
+    dag = emit_graph(body)
     replay(dag)
     return dag
 
@@ -71,6 +76,52 @@ with tempfile.TemporaryDirectory() as tmp:
     assert low != high
     secret.write_text(bird(original))
     replay(low, reject=True)
+
+    # Omitted definitions before, between and after the two live ones
+    # form their own chain across the same diamond.
+    keep = "keep : flag -o flag = x => x\n"
+    spare = "spare : flag = keep low\n"
+    library = original.replace("chosen :", keep + "chosen :") + spare
+    secret.write_text(bird(library))
+    bridge.write_text(indirect.replace("relay :", "saved : flag = spare\nrelay :"))
+    entry.write_text(imports + "copy : flag = bridge::saved\n" + goal)
+    assert compile_graph("bridge::relay") == high
+    secret.write_text(bird(library.replace("keep low", "keep chosen")))
+    replay(high)
+    for bad in (library.replace("keep low", "keep 0"),
+                library.replace("x => x", "x => low"),
+                library.replace("keep low", "next") + "next : flag = low\n",
+                library.replace("= high", "= low")):
+        secret.write_text(bird(bad))
+        replay(high, reject=True)
+    secret.write_text(bird(library))
+    entry.write_text(imports + "copy : flag = secret::spare\n" + goal)
+    replay(high, reject=True)
+    entry.write_text(imports + goal)
+    bridge.write_text(indirect)
+
+    # Rust allows postulates. Closed replay rejects even an unused one.
+    # A reachable postulate's graph cannot stand in for a definition.
+    secret.write_text(bird(original + "assumed : flag\n"))
+    graph.write_text(high)
+    run(rust, "--verify-proof", graph, entry)
+    run(lean, "--verify-closed", entry, graph, reject=True)
+    secret.write_text(bird(library.replace(" = high", "")))
+    opaque = emit_graph("bridge::relay")
+    graph.write_text(opaque)
+    run(rust, "--verify-proof", graph, entry)
+    secret.write_text(bird(library))
+    replay(opaque, reject=True)
+    secret.write_text(bird(original))
+
+    # With no imports and no reached definitions the same checks apply.
+    standalone = flags.read_text() + keep + spare + goal
+    entry.write_text(standalone)
+    direct = compile_graph("high")
+    assert "\ndef " not in direct
+    entry.write_text(standalone.replace("x => x", "x => low"))
+    replay(direct, reject=True)
+    entry.write_text(imports + goal)
 
     # A sibling in the process directory cannot repair a missing import.
     secret.rename(root / secret.name)

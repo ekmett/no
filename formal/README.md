@@ -1724,7 +1724,7 @@ twice : (0 i : nat) -> packet i -o packet i = i x => step i (step i x)
 
 With `use = <twice 0 seed, second 0 seed>`, the graph visits `step`,
 `twice`, then `second`. `step` and `second` share a body node. The
-reader matches each definition to its source slot, checks the actual
+reader matches each reached definition to its source slot, checks the actual
 body edge against the written term, and annotates that node using
 only earlier declarations. It checks the body and caller with their
 original grades. [DefinitionChain.checked](DefinitionChain.lean)
@@ -1738,12 +1738,13 @@ definition as `name : type = body` with explicit parameters, followed
 by one final `%synth` request. A body may have a leading group of
 lambdas followed by an application tree. Supply implicit operands
 in braces, including on local functions. This reader does not
-generalize definition headers or infer missing arguments. Every
-definition must occur in the dependency closure of the goal and
-evidence roots, including dependencies through earlier bodies.
-An omitted or opaque definition fails even if the caller alone
-would check. Signatures with imports, arbitrary postulates and the
-trusted quotient primitives remain outside this check.
+generalize definition headers or infer missing arguments. With
+`use = <step 0 seed, second 0 seed>`, the graph omits `twice`. Lean
+indexes its source body separately and checks it against the same
+strict prefix as before. Every definition the graph references still
+needs a matching `def` row. Arbitrary postulates and the trusted
+quotient primitives remain outside this check. For sibling imports,
+see [closed proofs across modules](../LF.md#checking-a-closed-proof-across-modules).
 
 ### Checking anonymous class evidence
 

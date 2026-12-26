@@ -9,28 +9,37 @@ open Explicit (Raw)
 
 variable {s : Statement} {h : Header} {d : SourceBody} {site : BodySite}
 
-structure Body (h : Header) (s : Statement) (d : SourceBody) (site : BodySite) where
+structure Definition (h : Header) (s : Statement) (d : SourceBody) (g : Graph) (root : Nat) where
   raw : Raw
   target : Ty
-  term : Fragment s.graph [] site.body
-  slot : d.slot = site.slot
-  edge : 0 < site.body ∧ site.body < site.node
+  term : Fragment g [] root
   named : (h.objects.map Prod.fst)[d.slot]? = some d.name
-  bound : s.graph.code site.node = some (.global d.slot)
   written : readBody (h.objects.map Prod.fst) ((h.objects.map Prod.snd).toArray) d = some raw
-  actual : s.graph.expand 256 site.body = some raw
+  actual : g.expand 256 root = some raw
   prior : Delta.earlier d.slot raw
   declared : s.declarations[d.slot]? = some target
-  annotated : annotate s.graph 256 [] [] (s.declarations.take d.slot) site.body (some target) = some term
+  annotated : annotate g 256 [] [] (s.declarations.take d.slot) root (some target) = some term
   verified : Index.verify (s.globals.take d.slot) (normal target) term.term
 
-private theorem body_ok (closed : s.globals.all (Ty.fits 0))
-    (ok : (checkBody s (h.objects.map Prod.fst) ((h.objects.map Prod.snd).toArray) s.globals d site).isSome) :
-    Nonempty (Body h s d site) := by
-  obtain ⟨_,read⟩ := Option.isSome_iff_exists.mp ok
-  simp [checkBody,guard,Option.bind_eq_some_iff] at read
-  obtain ⟨⟨slot,edge⟩,⟨named,bound⟩,raw,written,⟨actual,prior⟩,ty,declared,e,parsed,⟨fit,typed⟩,run⟩ := read
-  refine ⟨⟨raw,ty,e,slot,edge,?_,bound,written,actual,prior,declared,parsed,?_⟩⟩
+structure Body (h : Header) (s : Statement) (d : SourceBody) (site : BodySite)
+    extends Definition h s d s.graph site.body where
+  slot : d.slot = site.slot
+  edge : 0 < site.body ∧ site.body < site.node
+  bound : s.graph.code site.node = some (.global d.slot)
+
+structure Unused (h : Header) (s : Statement) (d : SourceBody) where
+  graph : Graph
+  checked : Definition h s d graph graph.root
+  indexed : sourceGraph h checked.raw = some graph
+
+private theorem definition_ok {raw : Raw} {g : Graph} {root : Nat} {result : Unit}
+    (closed : s.globals.all (Ty.fits 0))
+    (written : readBody (h.objects.map Prod.fst) ((h.objects.map Prod.snd).toArray) d = some raw)
+    (ok : checkDefinition s (h.objects.map Prod.fst) s.globals d raw g root = some result) :
+    ∃ b : Definition h s d g root, b.raw = raw := by
+  simp [checkDefinition,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨named,⟨actual,prior⟩,ty,declared,e,parsed,⟨fit,typed⟩,run⟩ := ok
+  refine ⟨⟨raw,ty,e,?_,written,actual,prior,declared,parsed,?_⟩,rfl⟩
   · simpa using named
   have target : s.globals[d.slot]? = some (normal ty) := by
     simp [Statement.globals,declared]
@@ -39,9 +48,26 @@ private theorem body_ok (closed : s.globals.all (Ty.fits 0))
     List.all_eq_true.mpr fun _ m => List.all_eq_true.mp closed _ (List.mem_of_mem_take m)
   simp [Index.verify,prefixOK,small,fit,typed,run]
 
+private theorem body_ok (closed : s.globals.all (Ty.fits 0))
+    (ok : (checkBody s (h.objects.map Prod.fst) ((h.objects.map Prod.snd).toArray) s.globals d site).isSome) :
+    Nonempty (Body h s d site) := by
+  obtain ⟨_,read⟩ := Option.isSome_iff_exists.mp ok
+  simp [checkBody,guard,Option.bind_eq_some_iff] at read
+  obtain ⟨⟨slot,edge⟩,bound,raw,written,checked⟩ := read
+  obtain ⟨b,_⟩ := definition_ok closed written checked
+  exact ⟨⟨b,slot,edge,bound⟩⟩
+
+private theorem unused_ok (closed : s.globals.all (Ty.fits 0))
+    (ok : (checkUnused h s (h.objects.map Prod.fst) ((h.objects.map Prod.snd).toArray) s.globals d).isSome) :
+    Nonempty (Unused h s d) := by
+  obtain ⟨_,read⟩ := Option.isSome_iff_exists.mp ok
+  simp [checkUnused,Option.bind_eq_some_iff] at read
+  obtain ⟨raw,written,g,indexed,checked⟩ := read
+  obtain ⟨b,eq⟩ := definition_ok closed written checked
+  exact ⟨⟨g,b,by rw [eq]; exact indexed⟩⟩
 
 -- Sorting the graph references by source slot can change their order.
--- It cannot reuse or discard a declaration. Bodies themselves may share
+-- It cannot reuse or discard a reached declaration. Bodies themselves may share
 -- an address, as two definitions may have identical syntax.
 structure HeaderCertificate (dag : String) where
   header : Header
@@ -55,9 +81,10 @@ structure HeaderCertificate (dag : String) where
   leading : dataBefore header (header.objects.length - defs.length)
   extent : defs.length ≤ header.objects.length
   order : defs.map SourceBody.slot = List.range' (header.objects.length - defs.length) defs.length
-  written : entries.map Prod.fst = defs
+  written : entries.map Prod.fst = defs.filter fun d => decide (d.slot ∈ state.graph.objects)
   registered : (entries.map Prod.snd).Perm sites
   bound : ∀ e ∈ entries, Nonempty (Body header state e.1 e.2)
+  omitted : ∀ d ∈ defs, d.slot ∉ state.graph.objects → Nonempty (Unused header state d)
   annotated : program state = some caller
   verified : Index.verify state.globals state.goal caller.term
 
@@ -78,26 +105,50 @@ theorem headerCertificate (accepted : checkHeader h defs dag = some t) :
   rw [← same] at graph model
   simp only [guard,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
     Option.some.injEq] at accepted
-  obtain ⟨_,caller,_,lengths,_,order,_,bodies,rfl⟩ := accepted
-  simp [Bool.and_eq_true] at caller lengths order bodies
-  have len : defs.length = (ordered sites).length := by simpa [ordered] using lengths.2
-  refine ⟨⟨h,defs,sites,s,p,defs.zip (ordered sites),graph,model,order.1,lengths.1,
-    order.2,List.map_fst_zip (Nat.le_of_eq len),?_,?_,found,caller⟩,rfl,rfl,rfl⟩
+  obtain ⟨_,caller,_,extent,_,order,_,count,_,bodies,_,others,rfl⟩ := accepted
+  rw [← same] at count bodies others
+  simp [List.partition_eq_filter_filter,Std.HashSet.contains_ofList] at caller extent order count bodies others
+  let live := defs.filter fun d => decide (d.slot ∈ s.graph.objects)
+  have len : live.length = (ordered sites).length := by simpa [live,ordered] using count
+  have closed := ((Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp p.fits).1).1)
+  refine ⟨⟨h,defs,sites,s,p,live.zip (ordered sites),graph,model,order.1,extent,
+    order.2,List.map_fst_zip (Nat.le_of_eq len),?_,?_,?_,found,caller⟩,rfl,rfl,rfl⟩
   · rw [List.map_snd_zip (Nat.le_of_eq len.symm)]
     exact List.mergeSort_perm ..
   · intro e mem
-    exact body_ok ((Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp p.fits).1).1)
-      (Option.isSome_iff_ne_none.mpr (bodies e.1 e.2 mem))
+    exact body_ok closed (Option.isSome_iff_ne_none.mpr (bodies e.1 e.2 mem))
+  · intro d mem absent
+    exact unused_ok closed (Option.isSome_iff_ne_none.mpr (others d mem absent))
 
 namespace HeaderCertificate
 
 variable (c : HeaderCertificate dag)
 
-theorem declared (mem : d ∈ c.defs) :
+theorem reached (mem : d ∈ c.defs) (live : d.slot ∈ c.state.graph.objects) :
     ∃ k ∈ c.sites, Nonempty (Body c.header c.state d k) := by
-  rw [← c.written] at mem
-  obtain ⟨⟨_,k⟩,hit,rfl⟩ := List.mem_map.mp mem
+  have used : d ∈ c.entries.map Prod.fst := by simp [c.written,mem,live]
+  obtain ⟨⟨_,k⟩,hit,rfl⟩ := List.mem_map.mp used
   exact ⟨k,c.registered.mem_iff.mp (List.mem_map_of_mem hit),c.bound _ hit⟩
+
+theorem registeredBody {k : BodySite} (mem : k ∈ c.sites) :
+    ∃ d ∈ c.defs, Nonempty (Body c.header c.state d k) := by
+  obtain ⟨⟨d,_⟩,hit,rfl⟩ := List.mem_map.mp (c.registered.mem_iff.mpr mem)
+  have used := List.mem_map_of_mem (f := Prod.fst) hit
+  rw [c.written] at used
+  exact ⟨d,(List.mem_filter.mp used).1,c.bound _ hit⟩
+
+theorem declared (mem : d ∈ c.defs) :
+    (∃ k ∈ c.sites, Nonempty (Body c.header c.state d k)) ∨
+    (d.slot ∉ c.state.graph.objects ∧ Nonempty (Unused c.header c.state d)) := by
+  by_cases live : d.slot ∈ c.state.graph.objects
+  · exact .inl (c.reached mem live)
+  exact .inr ⟨live,c.omitted d mem live⟩
+
+theorem definition (mem : d ∈ c.defs) :
+    ∃ g root, Nonempty (Definition c.header c.state d g root) := by
+  rcases c.declared mem with ⟨k,_,⟨b⟩⟩ | ⟨_,⟨b⟩⟩
+  · exact ⟨_,_,⟨b.toDefinition⟩⟩
+  exact ⟨_,_,⟨b.checked⟩⟩
 
 theorem meaning (v R ρ δ μ) :
     Meaning c.header v R ρ c.state.goal δ μ := by
@@ -111,7 +162,7 @@ theorem meaning (v R ρ δ μ) :
     rw [c.order,List.mem_range']
     exact ⟨j - (c.header.objects.length - c.defs.length),by omega,by simp; omega⟩
   obtain ⟨d,found,rfl⟩ := List.mem_map.mp mem
-  obtain ⟨_,_,⟨b⟩⟩ := c.declared found
+  obtain ⟨_,_,⟨b⟩⟩ := c.definition found
   have same : a = normal b.target := Option.some.inj (slot.symm.trans (by
     simp [Statement.globals,b.declared]))
   subst a
@@ -147,7 +198,8 @@ namespace Certificate
 variable (c : Certificate source dag)
 
 theorem declared (mem : d ∈ c.defs) :
-    ∃ k ∈ c.sites, Nonempty (Body c.header c.state d k) :=
+    (∃ k ∈ c.sites, Nonempty (Body c.header c.state d k)) ∨
+    (d.slot ∉ c.state.graph.objects ∧ Nonempty (Unused c.header c.state d)) :=
   c.toHeaderCertificate.declared mem
 
 theorem meaning (v R ρ δ μ) :
@@ -171,6 +223,9 @@ theorem reject_void : check source dag ≠ some (.allTy (.tvar 0)) := by
   obtain ⟨_,_,_,meaning,_⟩ := checked ok
   exact meaning (fun _ => False) (fun _ _ => False) (fun _ => 0) (fun _ => False) noMotives False
 
+#print axioms HeaderCertificate.reached
+#print axioms HeaderCertificate.registeredBody
+#print axioms HeaderCertificate.definition
 #print axioms checkedHeader
 #print axioms certificate
 #print axioms Certificate.declared
