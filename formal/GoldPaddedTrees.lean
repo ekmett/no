@@ -172,6 +172,191 @@ private def packetBytes (rs : Roots) (late early : List Nat) : View :=
 #print axioms reduce_eq
 #print axioms packetsAt_fast
 
+-- Cache a single level while visiting children in the usual order.
+-- Each subtree contributes one packed digest. No rows or messages
+-- are saved in the array. All references belong to this one proof.
+namespace Frontier
+
+variable (tag : Bytes) (leaf : Nat → Bytes) (cut : Nat)
+
+private def block (i : Nat) := foldBytes p tag leaf (i <<< cut) cut
+
+private def collect : Nat → Array ByteArray → Bytes × Array ByteArray
+  | 0, saved =>
+    let b := block p tag leaf cut saved.size
+    (b,saved.push ⟨b.toArray⟩)
+  | m+1, saved =>
+    let (x,saved) := collect m saved
+    let (y,saved) := collect m saved
+    (digestBytes p (tag ++ (x ++ y)),saved)
+
+private def Valid (saved : Array ByteArray) :=
+  ∀ i b, saved[i]? = some b → b.data.toList = block p tag leaf cut i
+
+private theorem advance (i m k : Nat) :
+    (i + 2^m) <<< k = (i <<< k) + 2^(k+m) := by
+  rw [Nat.shiftLeft_eq,Nat.shiftLeft_eq,Nat.add_mul,Nat.pow_add,Nat.mul_comm (2^m)]
+
+private theorem collected (m : Nat) (saved : Array ByteArray)
+    (valid : Valid p tag leaf cut saved) :
+    let (root,more) := collect p tag leaf cut m saved
+    root = foldBytes p tag leaf (saved.size <<< cut) (cut+m) ∧
+    more.size = saved.size + 2^m ∧ Valid p tag leaf cut more := by
+  induction m generalizing saved with
+  | zero =>
+    simp only [collect,Array.size_push,Nat.pow_zero]
+    refine ⟨rfl,trivial,?_⟩
+    intro i b hit
+    rw [Array.getElem?_push] at hit
+    split at hit
+    · rename_i eq
+      cases hit
+      simp [eq]
+    exact valid _ _ hit
+  | succ m ih =>
+    obtain ⟨left,len,ok⟩ := ih saved valid
+    obtain ⟨right,size,done⟩ := ih _ ok
+    rw [collect]
+    refine ⟨?_,?_,done⟩
+    · rw [Nat.add_succ,foldBytes,left,right,len,advance]
+    · rw [size,len,Nat.pow_succ]; omega
+
+-- Look up only complete aligned subtrees. The fallback also covers
+-- any out-of-range query, independently of the schedule's range proof.
+private def load (saved : Array ByteArray) (i : Nat) :=
+  match saved[i]? with
+  | some b => b.data.toList
+  | none => block p tag leaf cut i
+
+private theorem above (s : Array ByteArray) (valid : Valid p tag leaf cut s) (i m : Nat) :
+    foldBytes p tag (load p tag leaf cut s) i m =
+      foldBytes p tag leaf (i <<< cut) (cut+m) := by
+  induction m generalizing i with
+  | zero =>
+    rw [foldBytes,load]
+    split
+    · exact valid _ _ (by assumption)
+    · rfl
+  | succ m ih =>
+    simp only [foldBytes]
+    rw [ih,ih,advance]
+    rfl
+
+private def lookup (s : Array ByteArray) (k i : Nat) : Bytes :=
+  if cut ≤ k then foldBytes p tag (load p tag leaf cut s) (i <<< (k-cut)) (k-cut)
+  else foldBytes p tag leaf (i <<< k) k
+
+private theorem lookup_eq (s : Array ByteArray) (valid : Valid p tag leaf cut s) (k i : Nat) :
+    lookup p tag leaf cut s k i = foldBytes p tag leaf (i <<< k) k := by
+  unfold lookup
+  split
+  · rename_i le
+    rw [above _ _ _ _ _ valid,Nat.add_sub_of_le le,Nat.shiftLeft_eq,Nat.shiftLeft_eq,
+      Nat.mul_assoc,← Nat.pow_add,Nat.sub_add_cancel le,Nat.shiftLeft_eq]
+  · rfl
+
+abbrev Nodes := Nat → Nat → Bytes
+
+-- The policy is a payload budget, independent of the proof laws.
+-- One level per tree, with at most a MiB of digests across all trees.
+private def levels := (2^20 / (ProtectedWire.order.length * 32) : Nat).log2
+
+theorem capacity (m : Nat) (fit : m ≤ levels) :
+    ProtectedWire.order.length * 32 * 2^m ≤ 2^20 :=
+  Nat.le_trans (Nat.mul_le_mul_left _ (Nat.pow_le_pow_right (by decide) fit)) (by decide)
+
+-- A stored digest is always exactly one word, including a result
+-- produced by the fallback for an irregular hash implementation.
+private theorem packed (q h : Nat) :
+    let m := min h levels
+    let k := h - m
+    let source := leafBytes p salts t row q h
+    let cells := (collect p (nodePrefix p t.tag) source k m #[]).2
+    ProtectedWire.order.length * 32 * cells.size ≤ 2^20 ∧
+      ∀ b ∈ cells, b.size = 32 := by
+  intro m k source cells
+  obtain ⟨_,count,valid⟩ := collected p (nodePrefix p t.tag) source k m #[] (by simp [Valid])
+  constructor
+  · unfold cells
+    rw [count,Array.size_empty,Nat.zero_add]
+    exact capacity m (Nat.min_le_right ..)
+  intro b mem
+  obtain ⟨i,hit⟩ := Array.mem_iff_getElem?.mp mem
+  have eq := valid i b hit
+  have size := foldBytes_eq p (fun a => label p q h salts t row a.2) t.tag source
+    (leafBytes_eq p salts t row q h) (i <<< k) k
+  rw [block,size] at eq
+  simpa [ByteArray.size,word,little_length] using congrArg List.length eq
+
+private def make (limit height : Nat) : Word × Nodes :=
+  let m := min height limit
+  let k := height - m
+  let (b,s) := collect p tag leaf k m #[]
+  (Fin.ofNat (2^256) (decode b),lookup p tag leaf k s)
+
+private theorem make_eq (limit height : Nat) :
+    make p tag leaf limit height =
+      (Fin.ofNat (2^256) (decode (foldBytes p tag leaf 0 height)),
+        fun k i => foldBytes p tag leaf (i <<< k) k) := by
+  let m := min height limit
+  obtain ⟨root,_,ok⟩ := collected p tag leaf (height-m) m #[] (by simp [Valid])
+  simp only [Array.size_empty,Nat.zero_shiftLeft,Nat.sub_add_cancel (show m ≤ height from Nat.min_le_left ..)] at root
+  unfold make
+  apply Prod.ext
+  · dsimp only
+    rw [root]
+  · funext k i
+    exact lookup_eq _ _ _ _ _ ok k i
+
+def nodes (q : Nat) : Nodes :=
+  let leaf := leafBytes p salts t row q ((base P).height t.tag)
+  fun k i => foldBytes p (nodePrefix p t.tag) leaf (i <<< k) k
+
+-- Both implementations use the same suite, ordered rows and salts.
+abbrev Commit := Prefix → Record.Plan → Salts → Tree → (Nat → Bytes) → Nat → Word × Nodes
+
+def direct (q : Nat) : Word × Nodes :=
+  (reduce p salts t row q ((base P).height t.tag),nodes p P salts t row q)
+
+def save (q : Nat) : Word × Nodes :=
+  let h := (base P).height t.tag
+  make p (nodePrefix p t.tag) (leafBytes p salts t row q h) levels h
+
+theorem save_eq : save = direct := by
+  funext p P salts t row q
+  rw [save,make_eq,direct,reduce_eq]
+  rfl
+
+def openings (rs : Roots) (late early : List Nat) (get : Tree → Nodes) : View :=
+  let picks := ProtectedBatch.choice (height P) (gold P) late early
+  let s := (base P).select picks
+  (ProtectedWire.order.zip rs).map fun (tree,digest) =>
+    let tag := tree.tag
+    let ids := Merkle.Batch.ordered (s.ids tag)
+    let path := Merkle.Batch.route 0 (s.height tag) ids
+    let payload := ids.flatMap fun i => word (salts (tag,i)) ++ rows (tag,i)
+    some (digest,payload ++ path.flatMap fun (k,i) => get tree k i)
+
+theorem openings_eq (rs : Roots) (late early : List Nat) :
+    openings P salts rows rs late early
+      (fun t => nodes p P salts t (fun i => rows (t.tag,i)) sel.field.q) =
+      packetsAt p P sel salts rows rs late early := by
+  rw [packetsAt_fast]
+  dsimp only [openings,packetBytes,SaltedBatch.Schedule.select]
+  have ids : (base P).trees = ProtectedWire.order.map Tree.tag := rfl
+  rw [ids,List.zip_map_left,List.map_map]
+  apply List.map_congr_left
+  rintro ⟨t,d⟩ _
+  cases t <;> rfl
+
+#print axioms collected
+#print axioms lookup_eq
+#print axioms packed
+#print axioms capacity
+#print axioms save_eq
+#print axioms openings_eq
+end Frontier
+
 def packets (late early : List Nat) : View :=
   packetsAt p P sel salts rows (roots p P sel salts rows) late early
 

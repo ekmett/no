@@ -111,10 +111,79 @@ private def prior (P : Record.Plan) (next : Prior → Program) : Program :=
   .draw ProverBytes.gold (by decide) ⟨ProtectedBytes.firstCount P,[]⟩ fun bits =>
   next ⟨keys,nonce,SimulationStep.table P salts,bits⟩
 
-private def finish (p : Prefix) (P : Record.Plan) (words : List Nat) (t : Prior)
-    (z : First) (sel : Selection) : Program :=
-  .draw (ProtectedBytes.native sel) (by decide : 0 < 32 ∧ 32 ≤ 64) ⟨2*rows P + 3*GoldRequest.spares P,[]⟩ fun cs =>
-  let n := native p P t words sel cs
+-- Carry each level only from its original commitment to this proof's
+-- openings. The stream still branches on the same checked values.
+open GoldPaddedTrees.Frontier
+open SaltedMerkle (Tree)
+
+private def beginAt (commit : Commit) (p : Prefix) (P : Record.Plan) (words : List Nat) (t : Prior) :
+    First × Nodes :=
+  let b := GoldPaddedPrior.payload P words t.keys
+  let bits := GoldPaddedPrior.bits P b t.bits
+  let (root,nodes) := commit p P t.salts .bits (GoldMerkle.early.emit ∘ bits) 0
+  (⟨b,bits,root⟩,nodes)
+
+private def nativeAt (commit : Commit) (p : Prefix) (P : Record.Plan) (t : Prior) (words : List Nat)
+    (sel : Selection) (cs : List (Field sel)) : Native sel × Nodes × Nodes :=
+  let a := GoldPaddedTrace.build P words sel t.keys cs
+  let (trace,first) := commit p P t.salts .trace (GoldRotatedLate.rowBytes ∘ a.trace) sel.field.q
+  let (aux,last) := commit p P t.salts .aux (GoldRotatedLate.auxBytes ∘ a.aux) sel.field.q
+  (⟨a,trace,aux⟩,first,last)
+
+private def earlyAt (commit : Commit) (p : Prefix) (P : Record.Plan) (sel : Selection) (t : Prior) (z : First)
+    (spec : GoldMix.Spec) (tail : List Goldilocks.F) : Early × Nodes × Nodes :=
+  let pads := t.bits ++ tail
+  let h := GoldPaddedHelpers.make z.body spec pads
+  let m := GoldPaddedHelpers.mask P pads
+  let (last,first) := commit p P t.salts .helper (GoldMerkle.late.emit ∘ h) sel.field.q
+  let (blind,next) := commit p P t.salts .mask (GoldMerkle.cubic.emit ∘ m) sel.field.q
+  (⟨h,m,last,blind⟩,first,next)
+
+private def join (a b c d e : Nodes) : Tree → Nodes
+  | .bits => a
+  | .trace => b
+  | .aux => c
+  | .helper => d
+  | .mask => e
+
+private def sendAt (p : Prefix) (P : Record.Plan) (t : Prior) (z : First)
+    {sel : Selection} (n : Native sel) (e : Early) (spec : GoldMix.Spec)
+    (st : GoldPaddedVector.Start P sel) (get : Tree → Nodes) : Option Bytes :=
+  let rs := roots z n e
+  let ready := GoldPaddedVector.resume p P sel rs st
+  let ws := ready.goldWeights.getD []
+  let v := GoldPaddedHelpers.mixed spec ws z.bits e.helpers e.mask
+  let pass := GoldPaddedVector.finish p P sel rs ready v
+  let ids := pass.ids P sel
+  let batches := openings P t.salts (GoldPaddedWriter.rows z n e) rs ids.1 ids.2 get
+  pass.emit p P sel rs batches
+
+private theorem sendAt_eq (p : Prefix) (P : Record.Plan) (t : Prior) (z : First)
+    {sel : Selection} (n : Native sel) (e : Early) (spec : GoldMix.Spec)
+    (st : GoldPaddedVector.Start P sel) :
+    sendAt p P t z n e spec st
+      (join (nodes p P t.salts .bits (GoldMerkle.early.emit ∘ z.bits) 0)
+        (nodes p P t.salts .trace (GoldRotatedLate.rowBytes ∘ n.table.trace) sel.field.q)
+        (nodes p P t.salts .aux (GoldRotatedLate.auxBytes ∘ n.table.aux) sel.field.q)
+        (nodes p P t.salts .helper (GoldMerkle.late.emit ∘ e.helpers) sel.field.q)
+        (nodes p P t.salts .mask (GoldMerkle.cubic.emit ∘ e.mask) sel.field.q)) =
+      send p P t z n e spec st := by
+  have replace : join (nodes p P t.salts .bits (GoldMerkle.early.emit ∘ z.bits) 0)
+        (nodes p P t.salts .trace (GoldRotatedLate.rowBytes ∘ n.table.trace) sel.field.q)
+        (nodes p P t.salts .aux (GoldRotatedLate.auxBytes ∘ n.table.aux) sel.field.q)
+        (nodes p P t.salts .helper (GoldMerkle.late.emit ∘ e.helpers) sel.field.q)
+        (nodes p P t.salts .mask (GoldMerkle.cubic.emit ∘ e.mask) sel.field.q) =
+      (fun tree => nodes p P t.salts tree
+        (fun i => GoldPaddedWriter.rows z n e (tree.tag,i)) sel.field.q) := by
+    funext tree
+    cases tree <;> rfl
+  simp only [sendAt,send,replace,openings_eq]
+
+private def finishAt (commit : Commit) (p : Prefix) (P : Record.Plan) (words : List Nat) (t : Prior)
+    (z : First) (sel : Selection) (bits : Nodes) : Program :=
+  .draw (ProtectedBytes.native sel) (by decide : 0 < 32 ∧ 32 ≤ 64)
+    ⟨2*rows P + 3*GoldRequest.spares P,[]⟩ fun cs =>
+  let (n,trace,aux) := nativeAt commit p P t words sel cs
   match ProtectedPrefix.outside p P sel z.root n.trace n.aux with
   | none => .done none
   | some u =>
@@ -125,20 +194,52 @@ private def finish (p : Prefix) (P : Record.Plan) (words : List Nat) (t : Prior)
       | none => .done none
       | some spec =>
         .draw ProverBytes.gold (by decide) ⟨ProtectedBytes.remaining P,[]⟩ fun pads =>
-        let e := early p P sel t z spec pads
-        .done (send p P t z n e spec st)
+        let (e,helper,mask) := earlyAt commit p P sel t z spec pads
+        .done (sendAt p P t z n e spec st (join bits trace aux helper mask))
     else .done none
 
-def program (hash : Suite) (src : Source P) (xs : List Nat) : Program :=
+private def issue (commit : Commit) (hash : Suite) (src : Source P) (xs : List Nat) : Program :=
   match GoldPaddedPrior.prepare P xs with
   | none => .done none
   | some words =>
     prior P fun t =>
       let p := context hash src t
-      let z := start p P words t
+      let (z,bits) := beginAt commit p P words t
       match ProtectedPrefix.field p P z.root with
       | none => .done none
-      | some sel => finish p P words t z sel
+      | some sel => finishAt commit p P words t z sel bits
+
+def program (hash : Suite) (src : Source P) (xs : List Nat) : Program :=
+  issue direct hash src xs
+
+private def cached (hash : Suite) (src : Source P) (xs : List Nat) : Program :=
+  issue save hash src xs
+
+@[csimp] private theorem cached_eq : @program = @cached := by
+  funext P hash src xs
+  rw [program,cached,save_eq]
+
+#print axioms cached_eq
+
+private theorem beginAt_eq (p : Prefix) (words : List Nat) (t : Prior) :
+    beginAt direct p P words t =
+      let z := start p P words t
+      (z,nodes p P t.salts .bits (GoldMerkle.early.emit ∘ z.bits) 0) := rfl
+
+private theorem nativeAt_eq (p : Prefix) (t : Prior) (words : List Nat)
+    (sel : Selection) (cs : List (Field sel)) :
+    nativeAt direct p P t words sel cs =
+      let n := native p P t words sel cs
+      (n,nodes p P t.salts .trace (GoldRotatedLate.rowBytes ∘ n.table.trace) sel.field.q,
+        nodes p P t.salts .aux (GoldRotatedLate.auxBytes ∘ n.table.aux) sel.field.q) := rfl
+
+private theorem earlyAt_eq (p : Prefix) (sel : Selection) (t : Prior) (z : First)
+    (spec : GoldMix.Spec) (pads : List Goldilocks.F) :
+    earlyAt direct p P sel t z spec pads =
+      let e := early p P sel t z spec pads
+      (e,nodes p P t.salts .helper (GoldMerkle.late.emit ∘ e.helpers) sel.field.q,
+        nodes p P t.salts .mask (GoldMerkle.cubic.emit ∘ e.mask) sel.field.q) := by
+  simp only [earlyAt,direct,early,GoldPaddedTrees.root]
 
 private theorem prior_eq (next : Prior → Program) (tape : Bytes) :
     (prior P next).run tape =
@@ -156,9 +257,10 @@ private theorem prior_eq (next : Prior → Program) (tape : Bytes) :
 
 private theorem finish_eq (p : Prefix) (words : List Nat) (t : Prior)
     (z : First) (sel : Selection) (tape : Bytes) :
-    (finish p P words t z sel).run tape =
+    (finishAt direct p P words t z sel
+      (nodes p P t.salts .bits (GoldMerkle.early.emit ∘ z.bits) 0)).run tape =
       GoldPaddedWriter.finish p P words t z sel tape := by
-  simp only [finish,Program.run,GoldPaddedChunks.start,GoldPaddedWriter.finish,
+  simp only [finishAt,nativeAt_eq,earlyAt_eq,sendAt_eq,Program.run,GoldPaddedChunks.start,GoldPaddedWriter.finish,
     GoldPaddedTape.native,GoldPaddedTape.early,Option.bind_eq_bind]
   congr 1
   funext ⟨cs,next⟩
@@ -182,7 +284,7 @@ private theorem finish_eq (p : Prefix) (words : List Nat) (t : Prior)
 
 theorem program_eq (hash : Suite) (src : Source P) (xs : List Nat) (tape : Bytes) :
     (program hash src xs).run tape = file hash src xs tape := by
-  simp only [program,file,beginProof,Option.bind_eq_bind,Option.bind_assoc]
+  simp only [program,issue,beginAt_eq,file,beginProof,Option.bind_eq_bind,Option.bind_assoc]
   cases GoldPaddedPrior.prepare P xs
   · rfl
   · rename_i words
