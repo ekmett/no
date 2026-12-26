@@ -39,10 +39,27 @@ selected-prime proof and Goldilocks proof. The driver rejects plans
 above 256 KiB, packets above 8 MiB, trailing bytes and exhausted field
 draws.
 
-Acceptance concerns existence of an assignment to the public plan.
-It relies on hash binding and the challenge, agreement and FRI sampling
-hypotheses. Neither mode proves a source-language judgment or guarantees
-witness privacy. The same runtime and hash trust boundary applies.
+`--verify-gold` checks existence of an assignment to the public plan.
+To check the [transparent natural query](../../formal/README.md#checking-a-source-relation)
+as well, supply its source file (UTF-8, at most 256 KiB).
+
+```sh
+"$k" --verify-gold-relation plain "$source" "$plan" "$proof"
+"$k" --verify-gold-relation padded "$source" "$plan" "$proof"
+```
+
+[GoldRelation.check](../../formal/GoldRelation.lean) checks one family
+and one `%query` against the same plan before reading the proof. It
+resolves supported `where` and `let` helpers, checks literal arguments
+and preserves shared variables. Success means **some assignment within
+the plan bounds satisfies the query**. The verifier needs no values
+file and prints no grounded answer. This covers only the supported
+natural fragment.
+
+Both commands rely on hash binding and the challenge, agreement and FRI
+sampling hypotheses. The [formal bound](../../formal/GoldRelationSound.lean)
+for false queries uses an ideal oracle. The runtime and hash trust
+boundary still applies. Proofs can disclose witness information.
 
 ## Pinned exact replay
 

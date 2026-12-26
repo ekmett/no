@@ -1,0 +1,92 @@
+"""Check fresh Goldilocks proofs in Lean with only the three public files."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+if not __debug__ or len(sys.argv) != 4:
+    raise SystemExit("usage: gold_relation.py NO NO_GOLD NO_LEAN_PROJECTION")
+
+no, gold, lean = (Path(arg).resolve() for arg in sys.argv[1:])
+repo = Path(__file__).resolve().parents[1]
+triangle = (repo / "examples/pythagoras.no").read_text()
+local = (repo / "tests/fixtures/triangle-locals.no").read_text()
+
+
+def prove(folder, mode, query, values):
+    source, plan, record, proof = (folder / name for name in ("source", "plan", "values", "proof"))
+    source.write_text(query)
+    plan.write_bytes(subprocess.check_output([no, "--air", "256", source], timeout=30))
+    record.write_text(values)
+    subprocess.run([gold, "prove", mode, plan, record, proof], check=True, timeout=120)
+    record.unlink()
+    return source, plan, proof
+
+
+def verify(folder, mode, *, reject=False):
+    assert sorted(p.name for p in folder.iterdir()) == ["plan", "proof", "source"]
+    run = subprocess.run([lean, "--verify-gold-relation", mode, "source", "plan", "proof"],
+                         cwd=folder, env={"PATH": ""}, stdin=subprocess.DEVNULL,
+                         capture_output=True, text=True, timeout=120)
+    if reject:
+        assert run.returncode == 1 and not run.stdout, run
+    else:
+        assert run.returncode == 0 and not run.stderr, run
+        assert "some assignment" in run.stdout and "bounded source query" in run.stdout, run
+        assert "%check" not in run.stdout and "$values" not in run.stdout, run
+        return run.stdout
+
+
+for mode in ("plain", "padded"):
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        source, plan, proof = prove(folder, mode, local, "$values 7 24 625 49 576 625\n")
+        status = verify(folder, mode)
+        verify(folder, "padded" if mode == "plain" else "plain", reject=True)
+        if mode == "plain":
+            # The verifier reports the same claim for either pair of legs.
+            proof.unlink()
+            prove(folder, mode, local, "$values 15 20 625 225 400 625\n")
+            assert verify(folder, mode) == status
+            # Same plan after expanding where and let. Literal and helper changes
+            # must be rejected even with a valid proof of the supplied plan.
+            source.write_text(triangle)
+            verify(folder, mode)
+            for changed in (triangle.replace("_ _ 25", "_ _ 26"),
+                            local.replace("mul n n", "add n n"), "%query triple _ _ 25\n"):
+                source.write_text(changed)
+                verify(folder, mode, reject=True)
+            for malformed in (b"\xff", local.encode() + b" " * (256 * 1024)):
+                source.write_bytes(malformed)
+                verify(folder, mode, reject=True)
+            source.write_text(local)
+            # The same query can have a different bit bound. The proof pins it.
+            raw = plan.read_text()
+            plan.write_text(raw.replace("NO-NAT-1 256", "NO-NAT-1 128"))
+            verify(folder, mode, reject=True)
+            plan.write_text(raw)
+        proof.write_bytes(proof.read_bytes()[:-1])
+        verify(folder, mode, reject=True)
+
+# An unrestricted 256-bit product needs multiple primes. Both aliases
+# hold at 1 * 1 = 1, but they compare the product with different wires.
+with tempfile.TemporaryDirectory() as tmp:
+    folder = Path(tmp)
+    query = """product : nat -> nat -> nat -> type = a b c => not (ne (mul a b) c)
+%query product X Y X
+"""
+    source, plan, proof = prove(folder, "plain", query, "$values 1 1 1\n")
+    verify(folder, "plain")
+    verify(folder, "padded", reject=True)
+    source.write_text(query.replace("X Y X", "X Y Y"))
+    verify(folder, "plain", reject=True)
+    source.write_text(query)
+    batch = proof.read_bytes()
+    first = 4 + int.from_bytes(batch[:4], "little")
+    assert 4 < first < len(batch)
+    for changed in (batch[:first], batch + b"\0"):
+        proof.write_bytes(changed)
+        verify(folder, "plain", reject=True)
+
+print("Lean checked bounded source queries against plain, CRT and padded assignment proofs")

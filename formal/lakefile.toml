@@ -637,6 +637,8 @@ roots = [
   "GoldCRTFinish",
   "GoldCRTFinalLog",
   "GoldCorrect",
+  "GoldRelation",
+  "GoldRelationSound",
   "FreshExact",
   "LinkedDraw",
   "Candidates",

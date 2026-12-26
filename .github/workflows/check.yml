@@ -120,6 +120,13 @@ jobs:
                  --features experimental-gold --lib "$law" -- --exact --ignored)
           "${check[@]}" --list | grep -Fx "$law: test"
           "${check[@]}"
+      - name: Check bounded source queries against Goldilocks proofs
+        if: env.FULL == 'true'
+        run: |
+          cargo build --locked --release --manifest-path proof/Cargo.toml \
+            --features experimental-gold --bin no-gold
+          python3 tests/gold_relation.py target/release/no proof/target/release/no-gold \
+            proof/lean/.lake/build/bin/no-lean-projection
       - name: Compare Lean usage decisions to checking and proof replay
         if: env.FULL == 'true'
         run: |

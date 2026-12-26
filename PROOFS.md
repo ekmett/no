@@ -1503,8 +1503,8 @@ has a solution without receiving a values file? The experimental
 [`no-gold` verifier](proof/src/gold.rs) takes the exact public plan, a
 mode chosen by the verifier and the proof. Its claim is that **some
 bounded assignment satisfies the plan**. Either pair of legs, (7, 24)
-or (15, 20), suffices. Checking a particular answer or linking the plan
-to the LF source takes a separate step.
+or (15, 20), suffices. The Lean reader can also check the link to the
+source query. Checking a particular answer takes a separate step.
 
 **Use public data.** Both modes can disclose witness information.
 From the repository root, try the unmasked `plain` mode.
@@ -1529,6 +1529,14 @@ prover stores each random 32-byte public nonce in the proof file.
 ```sh
 proof/lean/build.sh
 proof/lean/.lake/build/bin/no-lean-projection --verify-gold plain "$d/plan" "$d/proof"
+```
+
+For the [transparent natural fragment](formal/README.md#checking-a-source-relation),
+add the source to check that some bounded assignment satisfies the query.
+This uses the same proof. No values file or claimed answer is needed.
+
+```sh
+proof/lean/.lake/build/bin/no-lean-projection --verify-gold-relation plain "$src" "$d/plan" "$d/proof"
 ```
 
 `prove` checks one full `$values` record (up to 1 MiB) and requires a

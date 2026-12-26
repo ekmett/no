@@ -1,4 +1,4 @@
-import GoldCRTReader
+import GoldRelation
 import NativeExact
 import NativeRelation
 import RuntimeHash
@@ -9,7 +9,8 @@ private def usage :=
   "no-lean-projection --verify-exact ROOT PLAN RECORD NONCE\n" ++
   "no-lean-projection --verify-projection ROOT PLAN RECORD NONCE STATEMENT PROOF\n" ++
   "no-lean-projection --verify-relation ROOT SOURCE PLAN RECORD NONCE STATEMENT PROOF\n" ++
-  "no-lean-projection --verify-gold (plain|padded) PLAN PROOF"
+  "no-lean-projection --verify-gold (plain|padded) PLAN PROOF\n" ++
+  "no-lean-projection --verify-gold-relation (plain|padded) SOURCE PLAN PROOF"
 
 private def reject (reason : String) : IO UInt32 := do
   IO.eprintln s!"rejected: {reason}"
@@ -86,31 +87,45 @@ private def check (relation : Option String) (root plan record nonce statement p
     IO.println answer
   return 0
 
+private def goldText (path kind : String) : IO String := do
+  let raw ← readBytes path (256*1024)
+  let some text := String.fromUTF8? ⟨raw.toArray⟩
+    | throw (IO.userError s!"invalid UTF-8 {kind}")
+  return text
+
 -- The plan and mode come from the caller. There is no assignment,
 -- expected root, transmitted lookup table or supplied challenge stream.
-private def checkGold (profile plan proof : String) : IO UInt32 := do
+private def checkGold (relation : Option String) (profile plan proof : String) : IO UInt32 := do
   let mode ← match profile with
     | "plain" => pure GoldProtocol.Mode.plain
     | "padded" => pure GoldProtocol.Mode.padded
     | _ => return ← reject "expected plain or padded"
-  let raw ← readBytes plan (256*1024)
-  let some source := String.fromUTF8? ⟨raw.toArray⟩ | reject "invalid UTF-8 plan"
-  let some (p,cap) := GoldCRTReader.prepare mode source | reject "unsupported Goldilocks plan or mode"
+  let planText ← goldText plan "plan"
+  if let some path := relation then
+    unless GoldRelation.check (← goldText path "source") planText do
+      return ← reject "unsupported source query or mismatched plan"
+  let some (p,cap) := GoldCRTReader.prepare mode planText
+    | reject "unsupported Goldilocks plan or mode"
   let hashes : NativeFri.Suite := ⟨RuntimeHash.blake3, RuntimeHash.shake256⟩
   let passed ← if cap = 0 then do
       let bytes ← readBytes proof GoldCRTReader.limit
-      pure (GoldVerifier.verify hashes 256 mode source bytes)
+      pure (GoldVerifier.verify hashes 256 mode planText bytes)
     else
       IO.FS.withFile proof .read fun h =>
-        stream h (GoldCRTReader.scan hashes 256 p source (cap+1) none [])
+        stream h (GoldCRTReader.scan hashes 256 p planText (cap+1) none [])
   unless passed do return ← reject "experimental Goldilocks proof failed"
-  IO.println s!"accepted experimental {profile} assignment existence proof under hash binding and sampling assumptions"
+  let claim := if relation.isSome then "proof that some assignment satisfies the bounded source query"
+    else "assignment existence proof"
+  IO.println s!"accepted experimental {profile} {claim} under hash binding and sampling assumptions"
   return 0
 
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["--verify-gold", profile, plan, proof] =>
-    try checkGold profile plan proof
+    try checkGold none profile plan proof
+    catch e => reject e.toString
+  | ["--verify-gold-relation", profile, source, plan, proof] =>
+    try checkGold (some source) profile plan proof
     catch e => reject e.toString
   | ["--verify-exact", root, plan, record, nonce] =>
     try checkExact root plan record nonce
