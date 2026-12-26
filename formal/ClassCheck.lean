@@ -213,11 +213,15 @@ def view (r : Registration) (g : Graph) (sites : List BodySite) :
       return ⟨s,same,built,ok,← checkViews r s sites⟩
   failure
 
-def check (src dag : String) : Option Ty := do
-  let probe ← read src
+-- Both readers supply the same class probe. Registration and verification
+-- still use the actual graph, including its declaration sites.
+def checkProbe (probe : Probe) (dag : String) : Option Ty := do
   let r ← lower probe
   let (g,sites) ← readGraph r dag
   return (← view r g sites).state.goal
+
+def check (src dag : String) : Option Ty := do
+  checkProbe (← read src) dag
 
 end No.EventText.Classes
 

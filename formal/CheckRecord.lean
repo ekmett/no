@@ -1,6 +1,7 @@
 import EventProof
 import ClassCheck
 import ModuleClosed
+import ModuleClassClosed
 import SubjectTagSource
 import Applications
 import Literate
@@ -284,16 +285,25 @@ private def imported (code : String) : Bool := Id.run do
     return (No.LFSyntax.Lexer.scan body.data "" [] false).head? == some "%import"
   return false
 
+-- These tokens already exclude comments and literate prose. A class
+-- directive, even an orphan instance, commits the entire snapshot to
+-- the class checker. A rejected graph cannot select another reader.
+private def moduleChecker (src : ModuleSource.Source) : String → Bool :=
+  let usesClasses (u : ModuleSource.Unit) :=
+    u.tokens.any fun token => token == "%class" || token == "%instance"
+  if usesClasses src.entry || src.files.any usesClasses then
+    ModuleClassClosed.check src
+  else ModuleClosed.check src
+
 def check (file graph : System.FilePath) : IO Bool := do
   let raw ← bounded file ModuleSource.maxBytes
   let .ok code := No.Literate.source file.toString raw | return false
   -- Decide the source route before opening the evidence. The graph
   -- never contributes a path, module name, declaration or import.
-  let src ← if imported code then some <$> load file code else pure none
-  let dag ← bounded graph 262144
-  return match src with
-    | some resolved => ModuleClosed.check resolved dag
-    | none => (Closed.check code dag).isSome
+  let verify ← if imported code then
+      moduleChecker <$> load file code
+    else pure (fun dag => (Closed.check code dag).isSome)
+  return verify (← bounded graph 262144)
 
 end ClosedFiles
 

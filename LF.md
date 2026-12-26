@@ -2114,9 +2114,9 @@ decoded by these Lean readers.
 
 Pass the entry file to both checkers. Lean follows its [imports](#modules)
 in the same directory, including literate siblings. This check supports
-a closed chain of typed definitions without classes. Data declarations
-come first in dependency order. Only the entry file has a final
-`%synth` goal.
+a closed chain of typed definitions or [one class](#checking-class-methods-in-a-closed-proof).
+For definitions, put data declarations first in dependency order. Only
+the entry file has a final `%synth` goal.
 Lean accepts up to 4,096 imported files and 256 KiB of UTF-8 source
 in total, counting the entry, each distinct sibling and all prose.
 
@@ -2163,8 +2163,17 @@ Exchanging the two instance equations preserves the graph. Changing
 `foreground = black` to `foreground = white` invalidates it, even though
 the proof text still checks.
 
-Use one file with data declarations first, one class, optional helpers,
-instances on parameterless data types and a final `%synth` goal.
+Use one class with one type parameter. Keep its optional helpers in
+the same file. Data declarations come first in each file. Instances
+on parameterless data types can live in separate [modules](#modules).
+
+Suppose `colors.no` declares `color`, `action.lno` declares the class and
+helpers below, and `provide.no` defines the instance for `color`. To prove
+`%synth use : colors::color` with `action::twice action::start`, import
+`colors`, `action` and `provide` directly. A module that imports `provide`
+cannot pass the instance on to its callers. Add `%open action` to use
+`twice start` in the proof.
+
 The proof must reach at least one class method, directly or through
 a helper. Lean checks all helpers and instances, including those omitted
 from the graph. For each instance the proof uses, the graph must match
@@ -2199,7 +2208,7 @@ produces the same graph as `relay {flag} high red`. Replacing `sink x`
 with `sink start` leaves the carrier unresolved because `start` itself
 needs an expected type.
 
-Imports, local `let` bindings and the case analysis and equality goal in
+Local `let` bindings and the case analysis and equality goal in
 [the barrier example](examples/action.no) fall outside this fragment.
 
 ## Producing certificates

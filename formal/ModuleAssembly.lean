@@ -19,7 +19,7 @@ def bind (ready : Exports) (u : ModuleSource.Unit) :=
 
 def qualify (p : String × String) := p.1 ++ "::" ++ p.2
 
-private def qualifier (u : ModuleSource.Unit) :=
+def qualifier (u : ModuleSource.Unit) :=
   u.owner.elim "" (· ++ "::")
 
 -- The lexical reader resolves bound variables first. A free unqualified
@@ -35,18 +35,26 @@ def resolve (s : Scope) (pre x : String) : Option String :=
     | none => some (pre ++ x)
   | _ => none
 
-private def body (s : Scope) (pre : String) (d : SourceBody) : Option SourceBody := do
-  let vars := d.tokens.takeWhile (· != "=>")
-  let (locals,terms) ← match d.tokens.drop vars.length with
-    | [] => some ([],d.tokens)
+-- Equation binders can precede "=" or occur in a lambda at the
+-- beginning of the body. They shadow opens by the same lexical rule.
+def resolveTerms (s : Scope) (pre : String) (locals terms : List String) : Option (List String) :=
+  terms.mapM fun x =>
+    if locals.contains x || x.front.isDigit || ["(",")","{","}"].contains x
+    then some x else resolve s pre x
+
+def resolveBody (s : Scope) (pre : String) (tokens : List String) : Option (List String) := do
+  let vars := tokens.takeWhile (· != "=>")
+  let (locals,terms) ← match tokens.drop vars.length with
+    | [] => some ([],tokens)
     | "=>" :: rest => do
       guard (!vars.isEmpty && vars.all LFSyntax.identifier)
       some (vars,rest)
     | _ => none
-  let args ← terms.mapM fun x =>
-    if locals.contains x || x.front.isDigit || ["(",")","{","}"].contains x
-    then some x else resolve s pre x
-  return { d with tokens := if locals.isEmpty then args else locals ++ "=>" :: args }
+  let args ← resolveTerms s pre locals terms
+  return if locals.isEmpty then args else locals ++ "=>" :: args
+
+private def body (s : Scope) (pre : String) (d : SourceBody) : Option SourceBody := do
+  return { d with tokens := ← resolveBody s pre d.tokens }
 
 structure State where
   prior : SignaturePrefix := {}
@@ -213,10 +221,9 @@ private theorem body_origin {s : Scope} {pre : String} {raw defs : List SourceBo
     obtain ⟨x,first,xs,rest,rfl⟩ := ok
     rcases List.mem_cons.mp hit with rfl | tail
     · refine ⟨b,List.mem_cons_self,first,?_⟩
-      simp [body] at first
-      split at first <;> simp [Option.bind_eq_some_iff] at first
-      · obtain ⟨_,_,rfl⟩ := first; exact ⟨rfl,rfl⟩
-      · obtain ⟨_,_,_,rfl⟩ := first; exact ⟨rfl,rfl⟩
+      simp [body,Option.bind_eq_some_iff] at first
+      obtain ⟨_,_,rfl⟩ := first
+      exact ⟨rfl,rfl⟩
     obtain ⟨a,mem,origin⟩ := ih rest tail
     exact ⟨a,List.mem_cons_of_mem _ mem,origin⟩
 

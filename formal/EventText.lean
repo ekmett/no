@@ -464,10 +464,11 @@ def dataGoal (tokens : List String) : Option (Header × Std.HashSet String × Na
 
 -- A method signature is open in exactly one type variable. This is
 -- the same domain reader as for declarations, without generalization.
-def classField (h : Header) (param : String) (tokens : List String) :
+def classField (h : Header) (param : String) (tokens : List String)
+    (resolve : String → Option String := some) :
     Option (Form × List String) := do
   let ((t,";" :: rest),_) ←
-    (form none ⟨h.atoms,some⟩ h.families [(param,.parameter 0)] 260 tokens).run none | failure
+    (form none ⟨h.atoms,resolve⟩ h.families [(param,.parameter 0)] 260 tokens).run none | failure
   return (t,rest)
 
 def header (src : String) : Option Header := (parseHeader false false src).map Prod.fst

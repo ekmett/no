@@ -81,38 +81,27 @@ theorem View.meaning (c : View r g sites) (v R ρ δ μ) :
 #print axioms Checked.definition
 #print axioms View.meaning
 
-structure Certificate (src dag : String) where
+-- Both class readers check this exact probe against the supplied graph.
+-- Only the single-file reader must also exhibit a successful read.
+structure ProbeCertificate (dag : String) where
   input : Probe
   registration : Registration
   graph : Graph
   sites : List BodySite
-  source : read src = some input
   registered : lower input = some registration
   decoded : readGraph registration dag = some (graph,sites)
   verified : View registration graph sites
   ordered : ∃ fields helpers dicts, Lowered input registration fields helpers dicts
   privateRows : Generated registration dag graph sites
 
-variable {src dag : String} {t : Ty}
+variable {src dag : String} {p : Probe} {t : Ty}
 
-theorem certificate (ok : check src dag = some t) :
-    ∃ c : Certificate src dag, c.verified.state.goal = t := by
-  simp only [check,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,Option.some.injEq] at ok
-  obtain ⟨p,source,r,registered,⟨g,sites⟩,graph,c,valid,rfl⟩ := ok
-  exact ⟨⟨p,r,g,sites,source,registered,graph,c,
-    lowered registered,generated graph⟩,rfl⟩
-
-private theorem origin {α β : Type} {xs : List α} {ys : List β} {f : α → Option β} {b : β}
-    (ok : xs.mapM f = some ys) (hit : b ∈ ys) : ∃ a ∈ xs, f a = some b := by
-  induction xs generalizing ys with
-  | nil => cases ok; contradiction
-  | cons x xs ih =>
-    simp [Option.bind_eq_some_iff] at ok
-    obtain ⟨y,first,_,rest,rfl⟩ := ok
-    rcases List.mem_cons.mp hit with rfl | later
-    · exact ⟨x,List.mem_cons_self,first⟩
-    obtain ⟨a,mem,h⟩ := ih rest later
-    exact ⟨a,List.mem_cons_of_mem _ mem,h⟩
+theorem probeCertificate (ok : checkProbe p dag = some t) :
+    ∃ c : ProbeCertificate dag, c.input = p ∧ c.verified.state.goal = t := by
+  simp only [checkProbe,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
+    Option.some.injEq] at ok
+  obtain ⟨r,registered,⟨g,sites⟩,graph,c,_,rfl⟩ := ok
+  exact ⟨⟨p,r,g,sites,registered,graph,c,lowered registered,generated graph⟩,rfl,rfl⟩
 
 private theorem slot {xs : List Entry} {k i e} (before after : Objects)
     (width : before.length = k) (hit : (e,i) ∈ xs.zipIdx k) :
@@ -144,11 +133,11 @@ private theorem Lowered.recorded {source fields helpers dicts}
     exact slot (before ++ getters) tail
       (by simp [getters,width,reg.getters]) helper
 
-def Certificate.Named (c : Certificate src dag) (site : BodySite) (name : String) :=
+def ProbeCertificate.Named (c : ProbeCertificate dag) (site : BodySite) (name : String) :=
   ∃ rows, rawRows c.registration dag = some rows ∧
     ∃ kind : Nat, rows.source[site.node-1]? = some s!"def {name} {kind} {site.body-1}"
 
-private theorem Certificate.named (c : Certificate src dag)
+private theorem ProbeCertificate.named (c : ProbeCertificate dag)
     {site : BodySite} (mem : site ∈ c.sites) {e : String × Form}
     (head : c.registration.header.objects[site.slot]? = some e) : c.Named site e.1 := by
   obtain ⟨rows,_,_,_,_,_,_,_,_,raw,_,registered,_⟩ := c.privateRows
@@ -156,7 +145,7 @@ private theorem Certificate.named (c : Certificate src dag)
   cases Option.some.inj (head.symm.trans owner)
   exact ⟨rows,raw,kind,line⟩
 
-private theorem Certificate.instanceBody (c : Certificate src dag) {targets n m key d}
+private theorem ProbeCertificate.instanceBody (c : ProbeCertificate dag) {targets n m key d}
     (hit : Selects (c.registration.reached c.sites) targets n m key d) :
     ∃ inst ∈ c.input.instances, ∃ dict, dictionary c.input inst = some (key,dict) ∧
       ∃ site ∈ c.sites, Nonempty (Body c.verified.state (d-n,dict.2) site) := by
@@ -168,13 +157,13 @@ private theorem Certificate.instanceBody (c : Certificate src dag) {targets n m 
   rw [reg.terms] at registered
   obtain ⟨⟨⟨carrier,e⟩,pos⟩,atInstance,eq⟩ := List.mem_map.mp registered
   cases eq
-  obtain ⟨inst,mem,decl⟩ := origin reg.instances (List.fst_mem_of_mem_zipIdx atInstance)
+  obtain ⟨inst,mem,decl⟩ := mapped_origin reg.instances (List.fst_mem_of_mem_zipIdx atInstance)
   exact ⟨inst,mem,_,decl,by simpa using instanceSite⟩
 
 -- A closed call uses the concrete instance for its carrier. The helper
 -- is checked once at its polymorphic type. Every nested call in its
 -- source and graph uses the abstract carrier and the local given.
-theorem Certificate.invoke (c : Certificate src dag) {n m key d}
+theorem ProbeCertificate.invoke (c : ProbeCertificate dag) {n m key d}
     (hit : Called (c.registration.reached c.sites) n m key d) :
     ∃ i helper entry inst dict,
       c.input.helpers[i]? = some helper ∧
@@ -204,7 +193,7 @@ theorem Certificate.invoke (c : Certificate src dag) {n m key d}
   rw [reg.helpersAt] at helper
   obtain ⟨⟨entry,position⟩,slot,eq⟩ := List.mem_map.mp helper
   cases eq
-  obtain ⟨⟨h,i⟩,idx,built⟩ := origin reg.functions (List.fst_mem_of_mem_zipIdx slot)
+  obtain ⟨⟨h,i⟩,idx,built⟩ := mapped_origin reg.functions (List.fst_mem_of_mem_zipIdx slot)
   have row := reg.recorded (.inr slot)
   rw [show k = site.slot from body.slot] at row
   have named := c.named member row
@@ -215,12 +204,12 @@ theorem Certificate.invoke (c : Certificate src dag) {n m key d}
   · simpa using given
   · simpa using Nonempty.intro body
 
-#print axioms Certificate.invoke
+#print axioms ProbeCertificate.invoke
 
 -- The getter uses the class position even when earlier accessors were
 -- absent from the graph. The evidence in the caller selects the body
 -- of the equation at that position in the matching source instance.
-theorem Certificate.dispatch (c : Certificate src dag) {n m key d}
+theorem ProbeCertificate.dispatch (c : ProbeCertificate dag) {n m key d}
     (hit : Selected (c.registration.reached c.sites) n m key d) :
     ∃ i method inst f field payload,
       c.input.methods[i]? = some method ∧
@@ -252,6 +241,64 @@ theorem Certificate.dispatch (c : Certificate src dag) {n m key d}
     exact ⟨site,member,named,by simpa using Nonempty.intro body⟩
   · simpa [built] using instanceSite
 
+#print axioms ProbeCertificate.dispatch
+
+theorem checkedProbe (ok : checkProbe p dag = some t) :
+    ∃ c : ProbeCertificate dag, c.input = p ∧ c.verified.state.goal = t ∧
+      Coherent (c.registration.reached c.sites) 0 c.verified.checked.caller.term ∧
+      Usage.run c.verified.checked.caller.flow [] = some [] ∧
+      (∀ v R ρ δ μ, Meaning c.registration.header v R ρ t δ μ) ∧
+      blocked c.registration.header t = false := by
+  obtain ⟨c,rfl,rfl⟩ := probeCertificate ok
+  refine ⟨c,rfl,rfl,c.verified.checked.canonical,
+    (Index.verifiedIn c.verified.checked.verified).2,c.verified.meaning,?_⟩
+  exact Bool.eq_false_iff.mpr fun bad => no_blocked bad
+    (c.verified.meaning (fun _ => False) (fun _ _ => False) (fun _ => 0) (fun _ => False) noMotives)
+
+#print axioms checkedProbe
+
+structure Certificate (src dag : String) extends ProbeCertificate dag where
+  source : read src = some input
+
+theorem certificate (ok : check src dag = some t) :
+    ∃ c : Certificate src dag, c.verified.state.goal = t := by
+  obtain ⟨p,source,result⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨c,rfl,goal⟩ := probeCertificate result
+  exact ⟨⟨c,source⟩,goal⟩
+
+abbrev Certificate.Named (c : Certificate src dag) := c.toProbeCertificate.Named
+
+theorem Certificate.invoke (c : Certificate src dag) {n m key d}
+    (hit : Called (c.registration.reached c.sites) n m key d) :
+    ∃ i helper entry inst dict,
+      c.input.helpers[i]? = some helper ∧
+      helperEntry c.input c.registration.unpack (helper,i) = some entry ∧
+      Inferred c.input c.registration.unpack (helper,i) entry ∧
+      Forwarded c.registration (m-n,entry.2) ∧
+      (∃ site ∈ c.sites, c.Named site helper.name ∧
+        Nonempty (Body c.verified.state (m-n,entry.2) site)) ∧
+      inst ∈ c.input.instances ∧ c.input.header.atoms[key]? = some inst.carrier ∧
+      dictionary c.input inst = some (key,dict) ∧
+      ∃ site ∈ c.sites, Nonempty (Body c.verified.state (d-n,dict.2) site) :=
+  c.toProbeCertificate.invoke hit
+
+theorem Certificate.dispatch (c : Certificate src dag) {n m key d}
+    (hit : Selected (c.registration.reached c.sites) n m key d) :
+    ∃ i method inst f field payload,
+      c.input.methods[i]? = some method ∧
+      inst ∈ c.input.instances ∧
+      c.input.header.atoms[key]? = some inst.carrier ∧ inst.fields[i]? = some f ∧
+      fieldBody (c.input.header.objects.map Prod.fst)
+        (c.input.header.objects.map Prod.snd).toArray method f = some field ∧
+      (∃ site ∈ c.sites, c.Named site method.1 ∧ Nonempty (Body c.verified.state
+        (m-n,getter c.registration.unpack c.input.methods.length i) site)) ∧
+      (∃ site ∈ c.sites, Nonempty (Body c.verified.state
+        (d-n,.app (.app (.atom (objectKey c.input.header.objects.length))
+          (Form.atom key).dataRaw) payload) site)) ∧
+      ∀ p : Eliminators.Prefix, Eliminators.Forward p (project c.input.methods.length i payload) field :=
+  c.toProbeCertificate.dispatch hit
+
+#print axioms Certificate.invoke
 #print axioms Certificate.dispatch
 
 theorem checked (ok : check src dag = some t) :
@@ -260,11 +307,9 @@ theorem checked (ok : check src dag = some t) :
       Usage.run c.verified.checked.caller.flow [] = some [] ∧
       (∀ v R ρ δ μ, Meaning c.registration.header v R ρ t δ μ) ∧
       blocked c.registration.header t = false := by
-  obtain ⟨c,rfl⟩ := certificate ok
-  refine ⟨c,rfl,c.verified.checked.canonical,
-    (Index.verifiedIn c.verified.checked.verified).2,c.verified.meaning,?_⟩
-  exact Bool.eq_false_iff.mpr fun bad => no_blocked bad
-    (c.verified.meaning (fun _ => False) (fun _ _ => False) (fun _ => 0) (fun _ => False) noMotives)
+  obtain ⟨p,source,result⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨c,rfl,goal,facts⟩ := checkedProbe result
+  exact ⟨⟨c,source⟩,goal,facts⟩
 
 #print axioms checked
 end No.EventText.Classes

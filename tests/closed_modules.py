@@ -206,4 +206,128 @@ with tempfile.TemporaryDirectory() as tmp:
         entry.write_text(bird(lamp.replace("Flags::flag", unknown) + use))
         replay(unused, reject=True)
 
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    proof, graph = root / "proof", root / "graph"
+    entry, colors, action, provider = (root / name for name in
+                                       ("main.no", "colors.no", "action.lno", "provide.no"))
+    data = "%data color : type where\n  red : color\n  blue : color\n"
+    methods = """%class action a where
+  start : a
+  step : a -o a
+twice : {0 a : type, w d : action a}. a -o a = a d x => step (step x)
+"""
+    imports = "%import colors\n%import action\n"
+    instance = "%instance action::action colors::color where\n  start = colors::red\n  step x = x\n"
+    use = "%import provide\n"
+    goal = "%synth use : colors::color\n"
+    colors.write_text(data)
+    action.write_text(bird(methods))
+    provider.write_text(imports + instance)
+    entry.write_text(imports + use + goal)
+    call = "action::twice action::start"
+    method = compile_graph("action::start")
+    initial = compile_graph(call)
+    literal = compile_graph("action::twice colors::red")
+    assert initial != literal
+
+    # Only the class and carrier give the instance its identity.
+    entry.write_text(use + "%import action\n%import colors\n%open action\n%open colors\n"
+                     "%synth use : color\n")
+    assert compile_graph("twice start") == initial
+    assert compile_graph("start") == method
+    local = instance.replace("action::", "").replace("colors::", "")
+    provider.write_text("%import action\n%import colors\n%open colors\n%open action\n" + local)
+    assert compile_graph("twice red") == literal
+    entry.write_text(imports + instance + goal)
+    assert compile_graph(call) == initial
+    provider.write_text(imports + instance)
+
+    # Two paths to the same provider are harmless. Neither grants
+    # access to its instance without a direct import by the caller.
+    left, right = root / "left.no", root / "right.no"
+    left.write_text(use)
+    right.write_text(use)
+    diamond = "%import left\n%import right\n"
+    entry.write_text(imports + diamond + use + goal)
+    assert compile_graph(call) == initial
+    for indirect in ("%import left\n", diamond):
+        entry.write_text(imports + indirect + goal)
+        replay(initial, reject=True)
+    entry.write_text("%import colors\n" + use + goal)
+    replay(method, reject=True)
+    replay(literal, reject=True)
+    entry.write_text(imports + diamond + use + goal)
+    right.write_text(imports + instance)
+    replay(initial, reject=True)
+    right.write_text(use)
+
+    # Even a call without start commits to the whole instance.
+    entry.write_text(imports + use + goal)
+    provider.write_text(imports + instance.replace("red", "blue"))
+    for term, old in [(call, initial), ("action::twice colors::red", literal)]:
+        replay(old, reject=True)
+        assert compile_graph(term) != old
+    provider.write_text(imports + instance)
+
+    # A second provider is checked even when its instance is unused.
+    other, spare = root / "other.no", root / "spare.lno"
+    other.write_text(data)
+    second = "%import other\n" + imports + instance.replace("colors::", "other::")
+    spare.write_text(bird(second))
+    entry.write_text(imports + use + "%import spare\n" + goal)
+    assert compile_graph(call) == initial
+    spare.write_text(bird(second.replace("red", "blue")))
+    replay(initial)
+    both = imports + use + "%import other\n%import spare\n"
+    pair = "%synth use : colors::color & other::color\n"
+    entry.write_text(both + pair)
+    mixed = compile_graph("<action::start, action::start>")
+    left.write_text("%import spare\n")
+    entry.write_text(both.replace("%import spare", "%import left") + pair)
+    replay(mixed, reject=True)
+
+    # The same indirect provider is harmless when unused, but its
+    # equations must still type check against the right nominal carrier.
+    entry.write_text(imports + use + "%import left\n" + goal)
+    replay(initial)
+    for invalid in (second.replace("other::red", "colors::red"),
+                    second.replace("  start = other::red\n", ""),
+                    second.replace("step x = x", "step x = other::red")):
+        spare.write_text(bird(invalid))
+        replay(initial, reject=True)
+    spare.unlink()
+    replay(initial, reject=True)
+
+    # A constructor used by the provider can be private to the proof's
+    # caller. Naming it in a proof requires its own direct import.
+    (root / "tones.no").write_text("%data tone : type where\n  light : tone\n")
+    tones = "%import tones\n"
+    colors.write_text(tones + data + "  tint : tones::tone -o color\n")
+    tinted = instance.replace("colors::red", "colors::tint tones::light")
+    provider.write_text(imports + tones + tinted)
+    entry.write_text(imports + use + goal)
+    private = compile_graph(call)
+    entry.write_text(imports + use + tones + goal)
+    exposed = compile_graph("action::twice (colors::tint tones::light)")
+    entry.write_text(imports + use + goal)
+    replay(exposed, reject=True)
+    replay(private)
+    provider.write_text(imports + tinted)
+    replay(private, reject=True)
+
+    # The class and helper can also be local to the caller.
+    colors.write_text(data)
+    entry.write_text("%import colors\n%open colors\n" + methods + local + goal)
+    compile_graph("twice start")
+
+    # The class, data and instance may share one sibling.
+    (root / "signals.no").write_text(data + methods + local)
+    entry.unlink()
+    entry = entry.with_suffix(".lno")
+    entry.write_text(bird("%import signals\n%synth use : signals::color\n"))
+    bundled = compile_graph("signals::twice signals::start")
+    entry.write_text(bird("%import signals\n%open signals\n%synth use : color\n"))
+    assert compile_graph("twice start") == bundled
+
 print("Closed sibling modules passed source replay, private dependency and scope checks")

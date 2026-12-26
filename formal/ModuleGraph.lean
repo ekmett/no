@@ -81,6 +81,117 @@ decreasing_by
 def resolve (parse : Parser) (old : List File) (m : Manifest) :=
   visit (load parse old m) ((m.files.map Prod.fst).filter (· != m.root)) m.entry.imports []
 
+-- A deep path retains every caller's free set until the child returns.
+-- Erase persistently so these versions share their unchanged subtrees.
+-- Completed names, unlike the path, grow monotonically across siblings.
+private abbrev Ready := List File × Std.HashSet Id
+
+private def walk (read : Loader) (free : Std.TreeSet Id) (todo : List Id) (done : Ready) :
+    Option Ready :=
+  match todo with
+  | [] => some done
+  | i::is =>
+    if i ∈ done.2 then walk read free is done
+    else if _h : i ∈ free then do
+      let f ← read i
+      let next ← walk read (free.erase i) f.header.imports done
+      walk read free is ((i,f)::next.1,next.2.insert i)
+    else none
+termination_by (free.size, todo.length)
+decreasing_by
+  all_goals simp_wf
+  all_goals try exact Prod.Lex.right _ (Nat.lt_succ_self _)
+  apply Prod.Lex.left
+  have h := Std.TreeSet.isEmpty_eq_false_iff_exists_mem.mpr ⟨i,_h⟩
+  rw [Std.TreeSet.isEmpty_eq_size_eq_zero] at h
+  rw [Std.TreeSet.size_erase,if_pos (Std.TreeSet.mem_iff_contains.mp _h)]
+  simp at h
+  omega
+
+-- A completed walk records exactly the reversed postorder and its names.
+-- Failures agree even for duplicate entries and invalid source graphs.
+private inductive Same : Option (List File) → Option Ready → Prop where
+  | none : Same none none
+  | some (fs : List File) (seen : Std.HashSet Id) (ok : ∀ i, i ∈ seen ↔ i ∈ names fs) :
+      Same (some fs) (some (fs.reverse,seen))
+
+private theorem walk_ok (read : Loader) (free todo : List Id) (done : List File)
+    (path : Std.TreeSet Id) (seen : Std.HashSet Id)
+    (avail : ∀ i, i ∈ path ↔ i ∈ free) (known : ∀ i, i ∈ seen ↔ i ∈ names done) :
+    Same (visit read free todo done) (walk read path todo (done.reverse,seen)) := by
+  fun_induction visit read free todo done generalizing path seen with
+  | case1 => rw [walk]; exact .some _ _ known
+  | case2 free start i is old rest =>
+    rw [walk,if_pos ((known i).mpr old)]
+    exact rest _ _ avail known
+  | case3 free start i is absent yes children siblings =>
+    rw [walk,if_neg (mt (known i).mp absent),dif_pos ((avail i).mpr yes)]
+    cases read i with
+    | none => exact .none
+    | some f =>
+      have child := children f (path.erase i) seen (by
+        intro j
+        simp [Std.TreeSet.mem_erase,avail,without,ne_comm,and_comm]) known
+      simp only [Bind.bind,Option.bind]
+      generalize visit read _ _ _ = slow, walk read _ _ _ = fast at child ⊢
+      cases child with
+      | none => exact .none
+      | some fs checked mem =>
+        have next := siblings f fs path (checked.insert i) avail (by
+          intro j
+          rw [Std.HashSet.mem_insert,mem]
+          simp [names,or_comm,eq_comm (a:=i)])
+        simpa using next
+  | case4 free start i is absent no =>
+    rw [walk,if_neg (mt (known i).mp absent),dif_neg (mt (avail i).mp no)]
+    exact .none
+
+private def indexedVisit (read : Loader) (free todo : List Id) (done : List File) :=
+  (walk read (.ofList free) todo (done.reverse,.ofList (names done))).map (·.1.reverse)
+
+private theorem visit_eq : visit = indexedVisit := by
+  funext read free todo done
+  unfold indexedVisit
+  have same := walk_ok read free todo done (.ofList free) (.ofList (names done))
+    (by simp [Std.TreeSet.mem_ofList]) (by simp [Std.HashSet.mem_ofList])
+  generalize visit read _ _ _ = slow, walk read _ _ _ = fast at same ⊢
+  cases same <;> simp
+
+-- A manifest may contain duplicate keys. Inserting earlier rows last
+-- preserves the leftmost match, including in a stale header cache.
+private def lookupTable {α : Type} (xs : List (Id × α)) : Std.HashMap Id α :=
+  xs.foldr (fun row m => m.insert row.1 row.2) {}
+
+private theorem table_eq {α : Type} (xs : List (Id × α)) (i : Id) :
+    (lookupTable xs)[i]? = xs.lookup i := by
+  induction xs with
+  | nil => simp [lookupTable]
+  | cons row xs ih =>
+    obtain ⟨j,v⟩ := row
+    change ((lookupTable xs).insert j v)[i]? = _
+    rw [Std.HashMap.getElem?_insert,List.lookup_cons,ih]
+    rw [BEq.comm (a:=j)]
+    cases (i == j) <;> rfl
+
+-- Build both indexes once per resolution, outside the loader closure.
+private def indexedResolve (parse : Parser) (old : List File) (m : Manifest) :=
+  let files := lookupTable m.files
+  let prior := lookupTable old
+  let read : Loader := fun i => do
+    let src ← files[i]?
+    if let some f := prior[i]? then
+      if f.text = src then return f
+    return ⟨src,← parse i src⟩
+  indexedVisit read ((m.files.map Prod.fst).filter (· != m.root)) m.entry.imports []
+
+@[csimp] private theorem resolve_indexed : resolve = indexedResolve := by
+  funext parse old m
+  rw [resolve,visit_eq]
+  simp only [indexedResolve,table_eq]
+  rfl
+
+#print axioms resolve_indexed
+
 theorem resolve_eq {parse old} (ok : Parsed parse old) (m : Manifest) :
     resolve parse old m = resolve parse [] m := by rw [resolve,load_eq ok]; rfl
 
