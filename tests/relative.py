@@ -135,13 +135,23 @@ elim : {0 n : idx} -> token n -o (0 p : idx -> type) -> int -o p n
               "post : {0 k : key} -> ticket k -o " + "box -o " * n + "rare -o " * n + "receipt k\n"
               "%synth use : (0 k : key) -> ticket k -o " + "plain -o " * n + "rare -o " * n + "receipt k\n")
 
+    # Both heads have enough positions in total. transport can use
+    # only a beta, so the first head leaves one alpha without a place.
+    n = 6
+    alpha, beta = "alpha -o " * n, "beta -o " * n
+    shortage = ("key : type\nstamp : key -> type\ndone : key -> type\n"
+                "alpha : type\nbeta : type\nwrapped : type\ntransport : beta -o wrapped\n"
+                "short : {0 k : key} -> stamp k -o " + "alpha -o " * (n - 1) + beta + "wrapped -o done k\n"
+                "post : {0 k : key} -> stamp k -o " + alpha + beta + "done k\n"
+                "%synth use : (0 k : key) -> stamp k -o " + alpha + beta + "done k\n")
+
     # Each successful operand here consumes a function and an amount.
     # subtotal has space for only four of the five pairs.
     n = 5
     ledger = ("ledger : type\nsubtotal : " + "int -o " * (n - 1) + "ledger\n"
               "post : " + "int -o " * n + "ledger\n"
               "%synth use : " + "(nat -o nat) -o " * n + "nat -o " * n + "ledger\n")
-    for text in (scarce, ledger):
+    for text in (scarce, shortage, ledger):
         source.write_text(text)
         assert "unresolved" in run(no, "--synth-depth", "0", "--proof-graph", source, reject=True)
         for flags in ((), ("--synth-depth", "1")):
