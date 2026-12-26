@@ -53,27 +53,31 @@ jobs:
           "$HOME/.elan/bin/lake" --version
       # Restore only Lake's content-addressed store. Every build starts
       # with an empty workspace and asks Lake to check all its targets.
-      # Each verified source tree gets one immutable key. A new tree
-      # can still reuse matching modules from the latest compatible run.
+      # Only clean full runs publish the original key. A main push may
+      # save a separate incremental checkpoint under the same prefix.
       - name: Identify the Lean sources and compatible snapshots
         id: snapshot
         run: |
           prefix="no-lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lake-manifest.json') }}-"
           sources="${{ hashFiles('formal/**/*.lean', 'formal/lakefile.toml', 'formal/check.sh', '!formal/.lake/**') }}"
           echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+          echo "quick=${prefix}push-$sources" >> "$GITHUB_OUTPUT"
           echo "key=$prefix$sources" >> "$GITHUB_OUTPUT"
-      - name: Restore verified modules on pushes and pull requests
+      - name: Restore Lean modules on pushes and pull requests
         id: modules
         continue-on-error: true
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/lean-modules
           key: ${{ steps.snapshot.outputs.key }}
-          restore-keys: ${{ steps.snapshot.outputs.prefix }}
+          restore-keys: |
+            ${{ steps.snapshot.outputs.quick }}
+            ${{ steps.snapshot.outputs.prefix }}
           lookup-only: ${{ env.FULL == 'true' }}
       - name: Build Rust tools and check Lean with warnings fatal
+        id: build
         env:
-          LAKE_ARTIFACT_CACHE: ${{ env.FULL == 'false' && steps.modules.outcome == 'success' && steps.modules.outputs.cache-matched-key != '' }}
+          LAKE_ARTIFACT_CACHE: ${{ env.FULL == 'false' && steps.modules.outcome == 'success' }}
           LAKE_CACHE_DIR: ${{ runner.temp }}/lean-modules
         run: |
           config=lakefile.toml
@@ -90,6 +94,7 @@ jobs:
           rust=$!
           status=0
           (cd formal && lake -f "$config" --wfail build) || status=$?
+          echo "lean_seconds=$SECONDS" >> "$GITHUB_OUTPUT"
           wait "$rust" || status=$?
           exit "$status"
       - name: Check supplied LF witnesses and compare full and compact openings
@@ -199,13 +204,24 @@ jobs:
         if: env.FULL == 'true' && github.ref == 'refs/heads/main' && steps.modules.outcome == 'success' && steps.modules.outputs.cache-hit != 'true'
         working-directory: formal
         run: LAKE_ARTIFACT_CACHE=true LAKE_CACHE_DIR="$RUNNER_TEMP/lean-modules" lake --wfail build No
-      - name: Save the verified snapshot
-        if: steps.collect.outcome == 'success'
+      # Refresh after a cold start or a build over the six-minute goal.
+      # Fast pushes share a checkpoint. No PR or cancelled run publishes.
+      - name: Stage incremental modules from a successful main push
+        id: checkpoint
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.modules.outcome == 'success' && steps.modules.outputs.cache-hit != 'true' &&
+          steps.modules.outputs.cache-matched-key != steps.snapshot.outputs.quick &&
+          (steps.modules.outputs.cache-matched-key == '' || steps.build.outputs.lean_seconds >= 360)
+        continue-on-error: true
+        run: python3 .github/lean-snapshot.py
+      - name: Save the Lean module snapshot
+        if: steps.collect.outcome == 'success' || steps.checkpoint.outcome == 'success'
         continue-on-error: true
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/lean-modules
-          key: ${{ steps.snapshot.outputs.key }}
+          key: ${{ steps.collect.outcome == 'success' && steps.snapshot.outputs.key || steps.snapshot.outputs.quick }}
 
   rust:
     runs-on: ubuntu-24.04
