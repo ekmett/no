@@ -6848,6 +6848,32 @@ visitor used by verification. The theorems assume a pin test on the
 given plan digest, nonce and bounded words. A different plan needs its
 own preparation.
 
+[WireSumcheck.lean](WireSumcheck.lean) gives a conditional reduction
+for the three residual byte requests in the selected field. The trusted
+commitment must already bind the canonical integer message. This includes
+the header, plan digest, nonce and little-endian words in declaration
+order. The public coefficient lists assign zero weight to the header.
+Both sides extend by zeros to `2^d` bytes and fold the low address bit
+first. The bounded record, omitted affine equations and exact comparisons
+remain premises of `WireOpening.Fixed`.
+
+Fix the reply triple before drawing two fresh batching scalars. The
+verifier combines the three requests as `X + aY + bZ`. In each of `d`
+rounds the prover fixes a polynomial of degree at most two before the
+next challenge. The verifier checks its endpoint sum and finally needs
+one authenticated multilinear evaluation of the same bytes, multiplied
+by the evaluation of the public coefficients. `complete` covers every
+challenge sequence given honest openings. Under conditional fresh draws
+and binding at the final point, `sound` bounds acceptance of a wrong
+triple by `(1 + 2d) / q`. The term `1/q` pays for batching, and each
+round adds at most `2/q`. Correct replies with matching public offsets
+imply the five comparisons in `NativeProjection.link` by `native`.
+
+This reduction supplies neither an opening scheme nor a proof that the
+public coefficient calculation is sublinear. Authentication errors and
+transcript retries need separate accounting. Replies, partial sums and
+the final evaluation can reveal private data.
+
 [WireBlocks.lean](WireBlocks.lean) packs the private words requested by
 the residual reverse tape in declaration order. Slot zero is reserved
 for absent words. `placement` identifies each retained slot by its
@@ -7312,6 +7338,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Boundary.emitted](BoundaryWriter.lean) and [No.Ascii.roundtrip](Ascii.lean) | Printing any checked assignment produces a compact UTF-8 file whose exact replay recovers every declaration. | [Rust emission](../proof/src/tape.rs) and [opening comparison](SignedOpeningCases.lean) |
 | [No.ExactSweep.gate_order and monitor_eq](ExactSweep.lean) | Observing each checked gate and each declaration in one pass agrees with separate folds over the fully checked assignment, including rejection. | [Checked rows](../proof/src/tape/boundary.rs) |
 | [No.WireOpening.bytes_dot, replies and disclosed](WireOpening.lean) | Three linear forms on the exact preimage bytes plus public offsets and selectors give the five ordered residual openings. A disclosed compact replay agrees. | [Byte requests](../BACKEND.md#three-requests-on-the-integer-opening) |
+| [No.WireSumcheck.complete, sound and native](WireSumcheck.lean) | A degree-two sumcheck reduces the three byte replies to one authenticated evaluation, with conditional error at most (1 + 2d)/q. Correct replies give the native residual comparison. | [Byte requests](WireOpening.lean) and [residual comparison](NativeProjection.lean) |
 | [No.WireStream.basis, coefficients and provenance](WireStream.lean) | A checked physical reverse pass emits the exact affine offsets and private coefficients. Every active private input retires once by logical address, including aliased inputs and product cuts. | [Word coefficient comparison](../proof/src/field/wire_tests.rs) |
 | [No.WireStream.displacement and bytes](WireStream.lean) | The original declaration index locates the little-endian block. Evaluating only emitted blocks gives the dense reply on a disclosed record. | [Bridge](WireCases.lean) and [construction cost](../proof/bench/coefficients.rs) |
 | [No.WireReads.partition, byte_count and block_bytes](WireReads.lean) | A single duplicate-free list of byte ranges covers used supplied inputs and all reconstructed nonlinear cuts. Each block is the original little-endian word. | [Read counts](../BACKEND.md#what-the-compact-verifier-reads) |

@@ -415,6 +415,7 @@ roots = [
   "WireReads",
   "PreparedProjection",
   "NativeProjection",
+  "WireSumcheck",
   "MerklePrefix",
   "NativeMerkle",
   "WireBlocks",
