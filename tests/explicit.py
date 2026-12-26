@@ -925,6 +925,43 @@ use : lt X 8 -o b X -o p X
     source.write_text(neutral + rule.replace("pin X -> ", "pin X -> " + check) + goal)
     assert run(no, source).strip() == "unresolved"
 
+    # A finite decision trace is sufficient for one natural witness,
+    # even when neither summand nor the comparison bound has a ceiling.
+    below = """below : nat -> nat -> nat -> type
+below x y bound = lt total bound
+  where
+    public total = add x y
+%query below X Y public B
+"""
+    for text in (below, below.replace("public ", "")):
+        source.write_text(text)
+        for flags in [(), ("--no-jit",)]:
+            assert run(no, *flags, source).strip() == "below 0 0 1"
+            proof = run(no, *flags, "--proof", source)
+            assert proof.strip() == "%check decide : (below 0 0 1)"
+            assert compile_proof(source, proof) == run(no, *flags, "--proof-graph", source)
+        verify(source, "%check decide : below 3 4 10")
+        verify(source, "%check decide : below 3 4 7", reject=True)
+        assert run(no, "--air-witness", "16", source).strip() == "$values 0 0 1 0"
+        assert run(no, "--steps", "0", source).strip() == "budget_exhausted"
+        run(no, "--separator", "16", "auto", source, reject=True)
+        source.write_text(text.replace("%query ", "%query all "))
+        assert run(no, source).strip() == "unresolved"
+        assert run(no, "--bits", "-", source).strip().endswith(" unresolved")
+
+    # A failed proposal must leave the next proof or the original
+    # suspension intact. AIR also checks the result against its width.
+    partial = "p : nat -> type\nbad : (0 x : nat) -> lt 100 (add x x) -> p x\n"
+    source.write_text(partial + "%query p X")
+    assert run(no, source).strip() == "unresolved"
+    source.write_text(partial + "ok : p 7\n%query p X")
+    proof = run(no, "--proof", source)
+    assert proof.strip() == "%check ok : (p 7)"
+    compile_proof(source, proof)
+    source.write_text("%query lt 65535 X")
+    run(no, "--air-witness", "16", source, reject=True)
+    assert run(no, "--air-witness", "32", source).strip() == "$values 65536"
+
     # An opaque function still denotes a checked natural after a pin.
     source.write_text("f : nat -> nat\npin : nat -> type\ntwo : pin 2\n"
                       "hit : pin X -> lt (add (f X) 1) 4\n"

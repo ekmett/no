@@ -18,6 +18,7 @@ mod db;
 #[path = "integer_domain.rs"]
 mod integer_domain;
 mod matching;
+mod natural;
 mod occurrence;
 mod operands;
 mod progression;
@@ -2929,6 +2930,34 @@ pub fn assignments(
     })
 }
 
+// The AIR witness writer can accept one reconstructed record. Ordered
+// visitors and separator counts retain the original traversal.
+pub(crate) fn first_assignment(
+    query: &Query,
+    p: &mut Pool,
+    budget: &mut usize,
+    mut accept: impl FnMut(&mut Pool, &[(Id, Word)]) -> bool,
+) -> Result<(), String> {
+    let mut visit = |pool: &mut Pool, event: Assignment<'_>, _: &mut usize| {
+        Ok(match event {
+            Assignment::Row(row) if accept(pool, row) => std::ops::ControlFlow::Break(()),
+            _ => std::ops::ControlFlow::Continue(()),
+        })
+    };
+    solve(
+        &Program::default(),
+        query,
+        p,
+        false,
+        Output::Assignment(AssignmentSearch {
+            visit: &mut visit,
+            first: true,
+        }),
+        budget,
+    )?;
+    Ok(())
+}
+
 // A split probe can discharge this subtree or follow only the
 // children whose complete witness rows still need ordering. With no
 // such request, continuing resumes this same unmodified traversal.
@@ -2947,10 +2976,18 @@ pub(crate) fn inspect_assignments(
         query,
         p,
         false,
-        Output::Assignment(&mut visit),
+        Output::Assignment(AssignmentSearch {
+            visit: &mut visit,
+            first: false,
+        }),
         budget,
     )?;
     Ok(())
+}
+
+pub struct AssignmentSearch<'a> {
+    visit: &'a mut Visit<'a>,
+    first: bool,
 }
 
 pub enum Output<'a> {
@@ -2958,7 +2995,7 @@ pub enum Output<'a> {
         &'a mut Kernel,
         &'a mut dyn FnMut(&mut Kernel, &str) -> Result<(), String>,
     ),
-    Assignment(&'a mut Visit<'a>),
+    Assignment(AssignmentSearch<'a>),
     Search(&'a mut Kernel),
     Checked(&'a mut Kernel),
     Graph(&'a mut Kernel, &'a mut crate::lf_parse::QueryGraph),
@@ -3053,7 +3090,7 @@ struct Trial {
 impl Trial {
     fn save(
         s: &mut State,
-        p: &Pool,
+        mark: usize,
         readers: &wake::Watch,
         unresolved: bool,
         depth: Option<usize>,
@@ -3063,7 +3100,7 @@ impl Trial {
             branch: Branch::save(s),
             readers: readers.clone(),
             unresolved,
-            mark: p.mark(),
+            mark,
         }
     }
 }
@@ -3174,6 +3211,11 @@ fn drive(
             Output::Census(..) | Output::Assignment(_) | Output::Certify(_)
         );
     let complete = try_cover && reconstruct && !run.incomplete;
+    let natural = complete
+        || matches!(
+            output,
+            Output::Assignment(AssignmentSearch { first: true, .. })
+        );
     let mut retry = false;
     let mut replay = Replay {
         pool: p,
@@ -3238,6 +3280,7 @@ fn drive(
             }
             let conversion = convert.then_some((prog, &mut *budget));
             let mut erased = None;
+            let mut propose = false;
             let step = match job {
                 Some(Goal::Conflict) => Step::Fail,
                 Some(Goal::Unresolved) => {
@@ -3431,14 +3474,13 @@ fn drive(
                     };
                     let constraints = Constraints::collect_for(&s, p, prog, mode);
                     erased = constraints.erased;
+                    let fresh = !std::mem::take(&mut retry);
+                    propose = fresh && natural;
                     s.choose(
                         constraints,
                         p,
                         (prog, query),
-                        (
-                            std::mem::take(&mut try_cover),
-                            complete && !std::mem::take(&mut retry),
-                        ),
+                        (std::mem::take(&mut try_cover), complete && fresh),
                         decoder.as_mut().map(|(_, cache)| &mut **cache),
                         budget,
                     )
@@ -3456,7 +3498,8 @@ fn drive(
                     }
                 }
                 None => {
-                    if let Output::Assignment(accept) = &mut output {
+                    if let Output::Assignment(AssignmentSearch { visit: accept, .. }) = &mut output
+                    {
                         let Term::Call(_, ids) = &query.nodes[query.root] else {
                             return Err("expected scalar choices".into());
                         };
@@ -3663,6 +3706,25 @@ fn drive(
                             _ => g,
                         });
                     } else {
+                        // All ordinary alternatives have stalled. Enter a single
+                        // speculative row and rerun every delayed obligation.
+                        if propose {
+                            let mark = p.mark();
+                            if let Some(row) = natural::propose(&s, query, p, budget) {
+                                *trial = Some(Trial::save(
+                                    &mut s,
+                                    mark,
+                                    &watched,
+                                    unresolved,
+                                    Some(stack.len()),
+                                ));
+                                for (wire, value) in row {
+                                    s.assign(wire, value);
+                                }
+                                continue;
+                            }
+                            p.rewind(mark);
+                        }
                         unresolved = true;
                         break None;
                     }
@@ -3670,7 +3732,7 @@ fn drive(
                 Step::Complete(mut high, roots) => {
                     *trial = Some(Trial::save(
                         &mut s,
-                        p,
+                        p.mark(),
                         &watched,
                         unresolved,
                         Some(stack.len()),
@@ -3683,7 +3745,7 @@ fn drive(
                 Step::Cover(row, nested) => {
                     *trial = Some(Trial::save(
                         &mut s,
-                        p,
+                        p.mark(),
                         &watched,
                         unresolved,
                         nested.then_some(stack.len()),
@@ -3700,7 +3762,9 @@ fn drive(
                     }
                     if probe && values.len() > 1 {
                         probe = false;
-                        if let Output::Assignment(accept) = &mut output {
+                        if let Output::Assignment(AssignmentSearch { visit: accept, .. }) =
+                            &mut output
+                        {
                             if lookup.is_none() {
                                 let mut tied = Vec::new();
                                 let split = Split {

@@ -137,12 +137,12 @@ pub fn compile(
         Mode::Statement => Ok(graph.statement(pool, bits)),
         Mode::Witness => {
             let mut result = String::new();
-            solver::assignments(&graph.query(), pool, &mut budget, |p, choices, _| {
+            solver::first_assignment(&graph.query(), pool, &mut budget, |p, choices| {
                 if let Some(cells) = graph.reconstruct(p, choices.iter().copied(), bits) {
                     graph.record(p, &cells, &mut result);
-                    return Ok(std::ops::ControlFlow::Break(()));
+                    return true;
                 }
-                Ok(std::ops::ControlFlow::Continue(()))
+                false
             })?;
             if result.is_empty() {
                 Err("AIR witness: no_answer".into())

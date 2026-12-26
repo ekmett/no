@@ -361,7 +361,21 @@ with tempfile.TemporaryDirectory() as directory:
     evidence = Path(directory) / "guarded.proof"
     evidence.write_text(proof + "\n")
     assert run(guarded, "--verify-proof", evidence) == ["verified 1 LF obligation"]
-assert run(guarded.replace("lt X 3", "lt X Y")) == ["unresolved"]
+# Without a price ceiling, one answer must also supply the private Y
+# in its checked proof. The cover alone cannot settle enumeration.
+unbounded = guarded.replace("lt X 3", "lt X Y")
+answer, = run(unbounded)
+colours, price = answer.removeprefix("colours ").rsplit(" ", 1)
+row = ast.literal_eval(colours)
+assert row[0] != forbidden and int(price) > 0
+assert all(sorted(row[i] for i in group) == [1, 2, 3] for group in colouring(4)[1])
+with tempfile.TemporaryDirectory() as directory:
+    evidence = Path(directory) / "unbounded.proof"
+    proof, = run(unbounded, "--proof")
+    assert proof.endswith(f" : ({answer})")
+    evidence.write_text(proof + "\n")
+    assert run(unbounded, "--verify-proof", evidence) == ["verified 1 LF obligation"]
+assert run(unbounded.replace("%query", "%query all")) == ["unresolved"]
 pair = ("%use constraints\nchain : nat -> nat -> nat -> type\n"
         "both : permutation 3 [3,A,B] -o permutation 2 [B,C] -o ")
 assert run(pair + "chain A B C\n%query chain X Y X")[0] in ("chain 1 2 1", "chain 2 1 2")
