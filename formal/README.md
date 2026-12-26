@@ -1841,14 +1841,22 @@ or over-budget evaluation rejects the plan.
 Outgoing edge indicators sum to the current state vector. Incoming
 indicators sum to the next one. Over natural numbers this forces a
 single edge at each layer, including when several operations have the
-same result. [PathTape.sound](PathTape.lean) recovers a nonempty path from the
-input to the requested output and reconstructs the private words
-from its labels. The path can stop only at that output. The remaining
-edges loop at the padding state.
+same result. The path can stop only at the requested output. The
+remaining edges loop at the padding state.
+
+For one call the graph can supply `twice` or `x => twice x`.
+[PathTape.form_layout](PathTape.lean) describes two private cells
+whose sum equals the second layer's padding bit. This bit is one
+exactly when the path stops after one call. The pair is `(1,0)` for
+the bare function and `(0,1)` for a one-call lambda. A longer chain
+forces `(0,0)` and requires a lambda. [soundForm](PathTape.lean)
+reconstructs the private words from the action labels and the form
+bit. [decode_exact](ModuleClassPath.lean) recovers the original typed
+function without an eta conversion.
 
 For `n` constructors the tape holds up to `n` calls. After a successful
-build, [complete_bits](PathTape.lean) encodes every such nonempty
-path using bits. [Path.shorten](PathShortening.lean) keeps the first
+build, [completeForm_bits](PathTape.lean) encodes each permitted
+path and form using bits. [Path.shorten](PathShortening.lean) keeps the first
 call and removes cycles from the tail of a longer path. The bound
 preserves reachability even when input and output coincide. Returning
 to the start of a directed cycle can require all `n` calls.
@@ -1859,20 +1867,24 @@ when some nonempty path connects the two named constructors. This
 allows a shorter chain when asking about existence. Graph projection
 still requires the exact submitted chain.
 
-[ModuleClassPath.realize](ModuleClassPath.lean) builds the typed lambda
-and proves that its erasure computes the requested result. The
-[foundation definitions](Foundation.lean) give the goal and package
-shapes checked by [readFoundation](ClassGraph.lean). With these
-definitions [installed](FoundationClass.lean), [Realizes](FoundationSound.lean)
-relates the predicate to the type of the reflexivity witness and shows
-that projecting the function and applying it to the input gives the
-same result. This covers the displayed form of `pack` and `refl`.
-General equality proofs and quotient operations are outside the fragment.
+[ModuleClassPath.realize](ModuleClassPath.lean) proves that the
+erased function computes the requested result. [readFoundation](ClassGraph.lean)
+checks the goal and the two independent choices in [Intro.term](Foundation.lean).
+A package can use `pack` or its Church expansion `b k => k F E`.
+The erased evidence `E` can use `refl` or its expansion `p z => z`.
+
+[Intro.expand](FoundationSound.lean) derives these forms by unfolding
+the [installed definitions](FoundationClass.lean) and reducing their
+applications. Both arguments move under the two new binders.
+[Intro.opened](FoundationSound.lean) recovers the same function and
+evidence when the package is consumed. These checks cover the stated
+expansions. General conversion, other equality proofs and quotient
+operations are outside the fragment.
 
 For a [supplied graph](../LF.md#refinement-and-behavioral-quotients),
 `--verify-closed` checks the package and evaluates only the calls
-in the given lambda. [Runs.forward](RefineClosed.lean) composes
-their reductions from the named input. The checker still validates
+in the supplied function. [Witness.forward](RefineClosed.lean)
+proves the reduction for both forms. The checker still validates
 unused declarations. It limits graph size and evaluation work but
 allows a chain longer than the number of constructors.
 

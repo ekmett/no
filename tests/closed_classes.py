@@ -371,6 +371,16 @@ twice : {0 a : type, w d : action a}. a -o a = a d x => step (step x)
         graph.write_text(accepted)
         run(lean, "--spine-values", graph, source)
 
+    # Preserve the exact specialized head under either introduction.
+    # Lambda application and the bare helper occupy different graph roots.
+    introductions = (f"pack (color -o color) {predicate}", "b k => k")
+    for intro in introductions:
+        for evidence in ("refl color amber", "p h => h"):
+            bare = compile_graph(target, f"{intro} twice ({evidence})")
+            expanded = compile_graph(target, f"{intro} (x => twice x) ({evidence})")
+            assert bare != expanded
+            verify(target.replace("f red", "f green"), bare, accept=False)
+
     # Change only the outcome of the transition from green. The
     # source and dictionary still agree, but step (step red) is red.
     rows = repeated.splitlines()

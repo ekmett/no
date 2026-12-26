@@ -6,9 +6,9 @@ import subprocess
 import sys
 import tempfile
 
-if not __debug__ or len(sys.argv) != 4:
-    raise SystemExit("Usage: python3 tests/spine.py NO_CHECK NO_LEAN NO_REPLAY")
-check, lean, replay = (Path(arg).resolve() for arg in sys.argv[1:])
+if not __debug__ or len(sys.argv) != 5:
+    raise SystemExit("Usage: python3 tests/spine.py NO NO_CHECK NO_LEAN NO_REPLAY")
+no, check, lean, replay = (Path(arg).resolve() for arg in sys.argv[1:])
 
 
 def run(tool, *args, reject=False):
@@ -2512,6 +2512,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert len({values for _, values in traces}) == len(states)
 
         if successor == cycle:
+            twice = "twice : {0 a : type, w d : action a}. a -o a = a d x => step (step x)\n"
+            observation = plans["amber"][0].replace("%instance", twice + "%instance")
             # The identity reaches red without calling a class method.
             compile_term(package.replace(body, "x"), "findAction")
             run(lean, "--spine-values", dag, source, reject=True)
@@ -2539,5 +2541,62 @@ with tempfile.TemporaryDirectory() as tmp:
             for actual, values in traces:
                 if actual != target:
                     refute(values)
+
+    # Project search output unchanged. Different choices of term are
+    # allowed, including short functions and expanded package arguments.
+    plan_for(observation)
+    graph = run(no, "--proof-graph", source)
+    dag.write_text(graph)
+    run(check, "--verify-proof", dag, source)
+    full.write_text(run(lean, "--spine-values", dag, source))
+    run(lean, "--link-spine", source, plan, full, dag)
+    run(replay, "--boundary", plan, full)
+
+    # For any given payload, expanding pack or refl never changes its
+    # opening. Eta-expanding the payload does change the checked caller.
+    packed = "pack (color -o color) (f => eq color (f red) amber)"
+    intro = "b k => k"
+    calls = ("twice", "x => twice x", "x => step (step x)")
+    records = {}
+    for head, proof, call in product((packed, intro), ("refl color amber", "p h => h"), calls):
+        graph, values = encode(f"{head} ({call}) ({proof})", "findAction")
+        dag.write_text(graph)
+        run(lean, "--link-spine", source, plan, full, dag)
+        assert records.setdefault(call, values) == values
+    short, long, chain = records.values()
+    assert len({short, long, chain}) == 3
+
+    # Transfer just the differences between bare and applied twice
+    # onto a two-call path. No short function can encode that path.
+    mixed = [s if s != l else c for s, l, c in
+             zip(short.split(), long.split(), chain.split(), strict=True)]
+    refute(" ".join(mixed) + "\n")
+    graph, _ = encode("b k => k (x => twice x) (p h => h)", "findAction")
+    dag.write_text(graph)
+    full.write_text(short)
+    run(lean, "--link-spine", source, plan, full, dag, reject=True)
+
+    # Under b, k and x the argument to twice must be x. Neither the
+    # continuation nor its result type may escape into the function.
+    header, *nodes, binding = graph.splitlines()
+
+    def left_child(node):
+        return int(nodes[node].split()[1])
+
+    body = left_child(left_child(int(binding.split()[-1])))
+    caller = int(nodes[left_child(body)].split()[2])
+    arg = left_child(caller)
+    for depth in (1, 2):
+        changed = nodes.copy()
+        changed[arg] = f"app {left_child(arg)} {nodes.index(f'var {depth}')}"
+        reject_graph("\n".join([header, *changed, binding, ""]))
+
+    # Change only the erased identity to p h => p. Rebuild these nodes
+    # separately because the original identity can be shared in the DAG.
+    prefix = nodes[:body]
+    prefix.extend([f"lam {nodes.index('var 1')}", f"lam {body}",
+                   f"app {left_child(body)} {body + 1}", f"lam {body + 2}", f"lam {body + 3}"])
+    wrong = binding.rsplit(" ", 1)[0] + f" {body + 4}"
+    reject_graph("\n".join([header, *prefix, wrong, ""]))
 
 print("Application proofs: routing, projections, grades, additive usage and bounded plans")

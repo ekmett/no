@@ -2318,9 +2318,15 @@ write a goal such as
 
 The [Gold example](proof/lean/README.md#checking-a-class-function-on-one-input)
 uses a class method that cycles through `red`, `green` and `amber`.
-The function `x => twice x` sends `red` to `amber`, so `refl color amber`
+The helper `twice` sends `red` to `amber`, so `refl color amber`
 discharges the erased equality by conversion. The predicate says
 nothing about other inputs.
+
+A single call can appear as `twice` or `x => twice x`. The graph
+checker accepts the explicit package
+`pack (color -o color) (f => eq color (f red) amber) twice (refl color amber)`
+and its Church encoding `b k => k twice (refl color amber)`.
+In either form the erased equality proof can also be written `p z => z`.
 
 After [building `no-lean`](formal/README.md#checked-specifications),
 check the supplied function directly with the source and graph from
@@ -2330,8 +2336,9 @@ that example.
 formal/.lake/build/bin/no-lean --verify-closed "$d/find.no" "$d/find.dag"
 ```
 
-Try replacing `twice x` with `twice (twice (twice (twice x)))` in
-the proof and recompiling the graph. Four calls to `twice` move eight
+In the manually written proof in that example, replace `twice x`
+with `twice (twice (twice (twice x)))` and recompile the graph.
+Run `--verify-closed` on `$d/written.dag`. Four calls to `twice` move eight
 steps around the cycle, ending at `amber` again. The [direct checker](formal/RefineClosed.lean)
 accepts this longer chain. The Gold plan for three colors has room
 for only three calls.

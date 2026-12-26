@@ -94,4 +94,31 @@ theorem authorized (op : Op) : op.name ∈ reserved := by
 
 #print axioms parse_name
 #print axioms authorized
+-- Each introduction may be written with its checked definition or
+-- with that definition applied and reduced. The two choices are independent.
+structure Intro where
+  church : Bool
+  identity : Bool
+  deriving DecidableEq, Repr
+
+def Intro.required (i : Intro) : Op → Bool
+  | .eq | .refine => true
+  | .pack => !i.church
+  | .refl => !i.identity
+
+def Intro.proof (i : Intro) (k : Keys) (a y : Raw) : Raw :=
+  if i.identity then .lam (.lam (.var 0)) else witness k a y
+
+-- Both live and erased arguments move under b and the continuation.
+-- In particular, the index zero below names only the continuation.
+def Intro.term (i : Intro) (k : Keys) (a x y f : Raw) : Inspected :=
+  let proof := i.proof k a y
+  if i.church then
+    (.lam (.lam (.app (.app (.var 0) (Eliminators.lift 2 0 f)) (Eliminators.lift 2 0 proof))),[])
+  else (apps (.atom k.pack) [action a,predicate k a x y,f,proof],["arrow"])
+
+theorem packaged_eq (k : Keys) (a x y f : Raw) :
+    (Intro.mk false false).term k a x y f = packaged k a x y f := rfl
+
+#print axioms packaged_eq
 end No.Foundation

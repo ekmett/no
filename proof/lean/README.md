@@ -4,7 +4,7 @@ Build this optional executable with the project's Rust and Lean toolchains
 and a C compiler. From the checkout root, run
 
 ```sh
-cargo build --release --locked --bin no-check
+cargo build --release --locked --bin no --bin no-check
 proof/lean/build.sh
 cargo build --release --locked --manifest-path proof/Cargo.toml --bin no-replay
 r=${CARGO_TARGET_DIR:-proof/target}/release/no-replay
@@ -246,11 +246,9 @@ twice : {0 a : type, w d : action a}. a -o a =
     amber => red
 %synth findAction : refine (color -o color) (f => eq color (f red) amber)
 NO
-cat > "$d/term" <<'NO'
-findAction = pack (color -o color) (f => eq color (f red) amber)
-  (x => twice x) (refl color amber)
-NO
-target/release/no-check --compile-proof "$d/term" "$d/find.no" > "$d/find.dag"
+target/release/no --proof "$d/find.no"
+target/release/no --proof-graph "$d/find.no" > "$d/find.dag"
+target/release/no-check --verify-proof "$d/find.dag" "$d/find.no"
 "$k" --prove-gold-spine plain "$d/find.no" "$d/find.dag" "$d/find.gold"
 "$k" --verify-gold-spine plain "$d/find.no" "$d/find.gold"
 ```
@@ -264,15 +262,35 @@ disclose witness data.**
 Put `%use foundation` in the entry alone, after imports and opens and
 before declarations. Use the same parameterless data type throughout
 the goal. All its constructors must be visible and take no arguments.
-Supply a lambda that applies a nonempty chain of visible linear methods
-or helpers to its argument. Each helper in the chain must refer to a
-method, possibly through earlier helpers.
 
-With `n` constructors the writer accepts chains of up to `n` calls,
-including repeats. The example uses one call to `twice`. Replacing
-`twice x` with `step (step x)` uses two. The writer checks the chain
-as supplied. The [planner](../../formal/README.md#class-functions-on-finite-data)
-can refuse a valid proof if evaluation or the plan exceeds its limits.
+The solver can return `findAction = b x => x twice (p x' => x')`.
+Here `x` is the continuation that receives the function `twice` and
+its erased equality proof. To supply a lambda yourself, compile
+an explicit package and use a fresh output path.
+
+```sh
+cat > "$d/term" <<'NO'
+findAction = pack (color -o color) (f => eq color (f red) amber)
+  (x => twice x) (refl color amber)
+NO
+target/release/no-check --compile-proof "$d/term" "$d/find.no" > "$d/written.dag"
+"$k" --prove-gold-spine plain "$d/find.no" "$d/written.dag" "$d/written.gold"
+"$k" --verify-gold-spine plain "$d/find.no" "$d/written.gold"
+```
+
+For a single call, `twice` and `x => twice x` give distinct assignments.
+Use a lambda for a longer chain such as `x => step (step x)`. Each
+call must use a visible linear method or a visible helper that refers
+to a method, possibly through earlier helpers.
+
+With `n` constructors the plan allows one to `n` calls, including
+repeats. Each helper counts as one call. A successful search can
+still yield a graph outside this fragment or exceed the
+[planner's limits](../../formal/README.md#class-functions-on-finite-data).
+
+**Compatibility.** The plan now records the form of the function.
+Regenerate plans, assignments and Gold proofs for these class
+refinements. Plans for all other goals are unchanged.
 
 ### Natural relation proofs
 

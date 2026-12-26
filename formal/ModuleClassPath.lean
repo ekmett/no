@@ -11,7 +11,7 @@ open EventText (objectKey Form)
 open EventText.ModuleClassAssembly (Assembly)
 open ModuleClassDeclarations (Certificate)
 open ModuleClassHeads (Legal)
-open ModuleClassTransitions (Inventory stateTy scope)
+open ModuleClassTransitions (Inventory stateTy scope outer)
 open Index (Ty Proof normal)
 open Explicit (Raw)
 open Eliminators (Forward Scoped instantiate refs)
@@ -33,13 +33,21 @@ private def body (inv : Inventory a c) (t : Proof) : List Nat → Proof
   | [] => t
   | j::js => body inv (.app .one (stateTy inv.k) (inv.head j) t) js
 
-def typed (inv : Inventory a c) (labels : List Nat) := Proof.lam .one (body inv (.localVar 0) labels)
+-- A single call may be written as the specialized head itself. Its
+-- method and dictionary have their original slots outside the lambda.
+def typed (inv : Inventory a c) (labels : List Nat) (short := false) : Proof :=
+  match short, labels with
+  | true, [j] => inv.closedHead j
+  | _, _ => .lam .one (body inv (.localVar 0) labels)
 
 private def expression (inv : Inventory a c) (t : Raw) : List Nat → Raw
   | [] => t
   | j::js => expression inv (.app (inv.raw j) t) js
 
-def raw (inv : Inventory a c) (labels : List Nat) := Raw.lam (expression inv (.var 0) labels)
+def raw (inv : Inventory a c) (labels : List Nat) (short := false) : Raw :=
+  match short, labels with
+  | true, [j] => inv.raw j
+  | _, _ => .lam (expression inv (.var 0) labels)
 
 -- Recover the labels in the reverse of their execution order. Check
 -- the whole specialized head, including its carrier and dictionary.
@@ -55,6 +63,12 @@ private def peel (inv : Inventory a c) : Proof → Option (List Nat)
 def labels (inv : Inventory a c) : Proof → Option (List Nat)
   | .lam .one t => (peel inv t).map List.reverse
   | _ => none
+
+def decode (inv : Inventory a c) (e : Proof) : Option (List Nat × Bool) :=
+  match e with
+  | .app .many _ (.atTy _ _ (.localVar j)) _ =>
+    if e = inv.closedHead j then some ([j],true) else none
+  | _ => (labels inv e).map (·,false)
 
 variable {inv : Inventory a c} {xs : List Nat} {src dst : Nat}
 
@@ -135,13 +149,11 @@ structure Valid (inv : Inventory a c) (e : Proof) (f : Raw) : Prop where
   closed : Scoped 0 f
   forward : Forward (environment c.registration)
     (.app f (state inv.d inv.start)) (state inv.d inv.target)
-  path : ∃ js, PathTape.Path inv.edges inv.start js inv.target ∧
-    js ≠ [] ∧ js.length ≤ inv.d.ctors.length ∧ e = typed inv js ∧ f = raw inv js
+  path : ∃ js short, PathTape.Path inv.edges inv.start js inv.target ∧
+    js ≠ [] ∧ js.length ≤ inv.d.ctors.length ∧ (short = true → js.length = 1) ∧
+    e = typed inv js short ∧ f = raw inv js short
 
-private def outer (c : Certificate a.probe) :=
-  PlanTree.outer (c.declarations.map normal) c.registration.header.objects.length
-
-theorem realize (h : PathTape.Path inv.edges inv.start xs inv.target)
+private theorem wrapped (h : PathTape.Path inv.edges inv.start xs inv.target)
     (nonempty : xs ≠ []) (size : xs.length ≤ inv.d.ctors.length) :
     PlanTree.Complete (outer c) (normal c.target) (typed inv xs) ∧
     Valid inv (typed inv xs) (erase 0 (typed inv xs)) ∧
@@ -153,12 +165,51 @@ theorem realize (h : PathTape.Path inv.edges inv.start xs inv.target)
   rw [active] at legal
   obtain ⟨erased,back⟩ := syntax_ok h (.localVar 0)
   have eq : erase 0 (typed inv xs) = raw inv xs := congrArg Raw.lam erased
-  refine ⟨?_,⟨.lam legal,rfl,eq.symm ▸ closed inv xs,?_,xs,h,nonempty,size,rfl,eq⟩,?_⟩
+  refine ⟨?_,⟨.lam legal,rfl,eq.symm ▸ closed inv xs,?_,xs,false,h,nonempty,size,by simp,rfl,eq⟩,?_⟩
   · rw [inv.goal]
     exact PlanTree.closeObject checked
   · rw [eq]
     exact .trans .beta (compute h _ (.var 0) .refl)
   · simp [typed,labels,back,peel]
+
+private theorem singleton (h : PathTape.Path inv.edges src xs dst) (one : xs.length = 1) :
+    ∃ e ∈ inv.edges, xs = [e.label] ∧ src = e.src ∧ dst = e.dst := by
+  cases h with
+  | nil => contradiction
+  | @cons e actions t mem tail =>
+    have empty : actions = [] := by simpa using one
+    subst actions
+    have last (i j : Nat) (p : PathTape.Path inv.edges i [] j) : j = i := by cases p; rfl
+    exact ⟨e,mem,rfl,rfl,last _ _ tail⟩
+
+theorem realize (h : PathTape.Path inv.edges inv.start xs inv.target)
+    (nonempty : xs ≠ []) (size : xs.length ≤ inv.d.ctors.length)
+    (short : Bool) (allowed : short = true → xs.length = 1) :
+    PlanTree.Complete (outer c) (normal c.target) (typed inv xs short) ∧
+    Valid inv (typed inv xs short) (erase 0 (typed inv xs short)) ∧
+    erase 0 (typed inv xs short) = raw inv xs short ∧
+    decode inv (typed inv xs short) = some (xs,short) := by
+  cases short with
+  | false =>
+    obtain ⟨checked,valid,back⟩ := wrapped h nonempty size
+    exact ⟨checked,valid,congrArg Raw.lam (syntax_ok h (.localVar 0)).1,
+      congrArg (Option.map (·,false)) back⟩
+  | true =>
+    obtain ⟨e,mem,rfl,start,stop⟩ := singleton h (allowed rfl)
+    obtain ⟨dom,b,shape⟩ := inv.closedShape mem
+    have erased : erase 0 (inv.closedHead e.label) = inv.raw e.label := by
+      simp [shape,stateTy,erase,Inventory.raw,ModuleClassTransitions.command]
+    refine ⟨?_,⟨inv.closedLegal mem,rfl,?_,?_,_,true,h,nonempty,size,allowed,rfl,erased⟩,erased,?_⟩
+    · rw [inv.goal]
+      exact inv.closedTyped mem
+    · change Scoped 0 (erase 0 (inv.closedHead e.label))
+      rw [erased]
+      cases eq : inv.k <;> simp [Scoped,Inventory.raw,ModuleClassTransitions.command,eq,Form.dataRaw,refs]
+    · change Forward _ (.app (erase 0 (inv.closedHead e.label)) _) _
+      rw [erased,start,stop]
+      exact inv.step mem
+    · change decode inv (inv.closedHead e.label) = _
+      simp [shape,decode]
 
 structure Program (a : Assembly) (c : Certificate a.probe) (inv : Inventory a c)
     extends ModuleClassPlan.Program a c where
@@ -204,44 +255,58 @@ theorem labels_exact {e : Proof} (ok : labels inv e = some xs) : e = typed inv x
   obtain ⟨ys,read,rfl⟩ := Option.map_eq_some_iff.mp ok
   have same := peel_exact read []
   simp [body] at same
-  rw [typed,same]
+  simp [typed,same]
 
-#print axioms labels_exact
+theorem decode_exact {e : Proof} {short : Bool} (ok : decode inv e = some (xs,short)) :
+    e = typed inv xs short ∧ (short = true → xs.length = 1) := by
+  unfold decode at ok
+  split at ok
+  · split at ok <;> try contradiction
+    rename_i hit
+    cases ok
+    exact ⟨hit,fun _ => rfl⟩
+  · obtain ⟨_,read,eq⟩ := Option.map_eq_some_iff.mp ok
+    cases eq
+    exact ⟨labels_exact read,by simp⟩
 
-private def assemble (inv : Inventory a c) (b : PathTape.Block)
+#print axioms decode_exact
+
+private def assemble (inv : Inventory a c) (b : PathTape.FormBlock)
     (read : ∀ {v}, PlanTree.Pinned v 0 b.slots → Accept b.gates v →
       PathTape.Path inv.edges inv.start (b.choices v) inv.target ∧
       b.choices v ≠ [] ∧ (b.choices v).length ≤ inv.d.ctors.length ∧
-      b.inputs (b.choices v) = some (PermutationTape.payload v 0 b.slots))
+      (b.short v = true → (b.choices v).length = 1) ∧
+      b.formInputs (b.short v) (b.choices v) = some (PermutationTape.payload v 0 b.slots))
     (fits : (c.declarations.map normal).all (Ty.fits 0) && (normal c.target).fits 0) :
     Program a c inv :=
   let tree : PlanTree.Block (outer c) (normal c.target) 0 :=
-    ⟨b.slots,b.gates,fun v => typed inv (b.choices v),fun e => (labels inv e).bind b.inputs,by
+    ⟨b.slots,b.gates,fun v => typed inv (b.choices v) (b.short v),
+      fun e => (decode inv e).bind (fun pair => b.formInputs pair.2 pair.1),by
       intro v pins ok
-      obtain ⟨path,nonempty,bound,words⟩ := read pins ok
-      obtain ⟨checked,_,back⟩ := realize path nonempty bound
+      obtain ⟨path,nonempty,bound,shape,words⟩ := read pins ok
+      obtain ⟨checked,_,_,back⟩ := realize path nonempty bound _ shape
       exact ⟨checked,by simp [back,words]⟩⟩
   let q : PlanTree.Program c.registration.header :=
     ⟨c.declarations,c.target,false,c.profile,fits,tree⟩
   have good {v : Values} (pins : PlanTree.Pinned v 0 b.slots) (ok : Accept b.gates v) :
       Valid inv (q.evidence v) (erase 0 (q.evidence v)) := by
-    obtain ⟨path,nonempty,bound,_⟩ := read pins ok
-    exact (realize path nonempty bound).2.1
+    obtain ⟨path,nonempty,bound,shape,_⟩ := read pins ok
+    exact (realize path nonempty bound _ shape).2.1
   ⟨⟨q,rfl,rfl,rfl,fun pins ok => (good pins ok).legal⟩,good⟩
 
 def compile (a : Assembly) (c : Certificate a.probe) (inv : Inventory a c) :
     Option (Program a c inv) := do
-  let ⟨b,built⟩ ← (PathTape.build inv.d.ctors.length inv.start inv.target inv.edges 0).attach
+  let ⟨b,built⟩ ← (PathTape.buildForm inv.d.ctors.length inv.start inv.target inv.edges 0).attach
   if fits : (c.declarations.map normal).all (Ty.fits 0) && (normal c.target).fits 0 then
-    return assemble inv b (fun pins ok => PathTape.sound built pins ok) fits
+    return assemble inv b (fun pins ok => PathTape.soundForm built pins ok) fits
   failure
 
 #print axioms compile
 
 theorem compile_ok {p : Program a c inv} (built : compile a c inv = some p) :
-    ∃ b, PathTape.build inv.d.ctors.length inv.start inv.target inv.edges 0 = some b ∧
+    ∃ b, PathTape.buildForm inv.d.ctors.length inv.start inv.target inv.edges 0 = some b ∧
       p.q.tree.slots = b.slots ∧ p.q.tree.gates = b.gates ∧
-      ∀ v, p.q.evidence v = typed inv (b.choices v) := by
+      ∀ v, p.q.evidence v = typed inv (b.choices v) (b.short v) := by
   unfold compile at built
   obtain ⟨⟨b,hit⟩,_,eq⟩ := Option.bind_eq_some_iff.mp built
   dsimp only at eq
@@ -255,28 +320,52 @@ theorem compile_ok {p : Program a c inv} (built : compile a c inv = some p) :
 -- source suffix can be placed after this block without changing it.
 theorem complete {p : Program a c inv} (built : compile a c inv = some p)
     (path : PathTape.Path inv.edges inv.start xs inv.target)
-    (nonempty : xs ≠ []) (size : xs.length ≤ inv.d.ctors.length) :
-    ∃ words cells, p.q.tree.inputs (typed inv xs) = some words ∧
+    (nonempty : xs ≠ []) (size : xs.length ≤ inv.d.ctors.length)
+    (short : Bool) (allowed : short = true → xs.length = 1) :
+    ∃ words cells, p.q.tree.inputs (typed inv xs short) = some words ∧
       Record.Binds p.q.tree.slots words cells ∧ (∀ x ∈ cells, x ≤ 1) ∧
       ∀ v, Compare.Stores v 0 cells → Accept p.q.tree.gates v ∧
-        p.q.evidence v = typed inv xs ∧ p.rawF v = raw inv xs := by
+        p.q.evidence v = typed inv xs short ∧ p.rawF v = raw inv xs short := by
   unfold compile at built
   obtain ⟨⟨b,hit⟩,_,eq⟩ := Option.bind_eq_some_iff.mp built
   dsimp only at eq
   split at eq <;> try contradiction
   cases eq
   obtain ⟨words,cells,input,bound,small,present⟩ :=
-    PathTape.complete_bits hit path nonempty size
-  obtain ⟨_,_,read⟩ := realize path nonempty size
+    PathTape.completeForm_bits hit path nonempty size short allowed
+  obtain ⟨_,_,eq,read⟩ := realize path nonempty size short allowed
   refine ⟨words,cells,?_,bound,small,?_⟩
-  · change (labels inv (typed inv xs)).bind b.inputs = _
-    rw [read,Option.bind_some,input]
+  · simp [assemble,read,input]
   · intro v stored
-    obtain ⟨accepted,chosen⟩ := present v stored
-    refine ⟨accepted,congrArg (typed inv) chosen,?_⟩
-    change erase 0 (typed inv (b.choices v)) = raw inv xs
-    rw [chosen]
-    exact congrArg Raw.lam (syntax_ok path (.localVar 0)).1
+    obtain ⟨accepted,chosen,form⟩ := present v stored
+    refine ⟨accepted,?_,?_⟩
+    · change typed inv (b.choices v) (b.short v) = _
+      rw [chosen,form]
+    · change erase 0 (typed inv (b.choices v) (b.short v)) = raw inv xs short
+      rw [chosen,form]
+      exact eq
 
 #print axioms complete
+
+-- A closed head and its explicit one-argument lambda traverse the same
+-- edge, yet the decoder must reconstruct different supplied terms.
+theorem distinct {p : Program a c inv} (built : compile a c inv = some p)
+    {j : Nat} (path : PathTape.Path inv.edges inv.start [j] inv.target) :
+    ∃ bare wrapped, p.q.tree.inputs (typed inv [j] true) = some bare ∧
+      p.q.tree.inputs (typed inv [j] false) = some wrapped ∧ bare ≠ wrapped := by
+  have bound : [j].length ≤ inv.d.ctors.length := Nat.zero_lt_of_lt inv.first
+  obtain ⟨l,xs,left,leftBound,_,readLeft⟩ := complete built path (by simp) bound true (by simp)
+  obtain ⟨r,ys,right,rightBound,_,readRight⟩ := complete built path (by simp) bound false (by simp)
+  refine ⟨l,r,left,right,?_⟩
+  intro same
+  subst r
+  obtain rfl := leftBound.unique rightBound
+  have stored : Compare.Stores (Record.values xs) 0 xs := by
+    apply (Compare.stores_values ..).mpr
+    intro i hi
+    simp [Record.values,hi]
+  have shape := (readLeft _ stored).2.2.symm.trans (readRight _ stored).2.2
+  contradiction
+
+#print axioms distinct
 end No.ModuleClassPath

@@ -328,17 +328,30 @@ structure FoundationRows where
   rows : RawRows
   goal : Nat
   term : Nat
+  inner : Option Nat
+  body : Nat
   packed : Nat
   args : Nat
   caller : Nat
   witness : Nat
-  atOp : Foundation.Op → FoundationSite
+  identity : Bool
+  atOp : Foundation.Op → Option FoundationSite
 
--- The terminal is the application of the partially applied package
--- to its proof. The previous application's right child is the caller.
+def FoundationRows.intro (p : FoundationRows) : Foundation.Intro :=
+  ⟨p.inner.isSome,p.identity⟩
+
+-- In both presentations the last two applications supply the payload
+-- and its erased proof. The Church presentation puts them under the
+-- result type and continuation binders. Retain every original edge.
 private def application (rows : Array String) (i : Nat) : Option (Nat × Nat) := do
   let ["app",a,b] := (← rows[i]?).splitOn " " | failure
   return (← number a,← number b)
+
+private def packageBody (rows : Array String) (term : Nat) : Option (Option Nat × Nat) := do
+  let ["lam",arg] := (← rows[term]?).splitOn " " | return (none,term)
+  let inner ← number arg
+  let ["lam",body] := (← rows[inner]?).splitOn " " | failure
+  return (some inner,← number body)
 
 private def scanFoundation (r : Registration) (dag : String) : Option (Parsed × FoundationRows) := do
   let (lines,["bind",name,a,t]) ← Subject.split dag | failure
@@ -349,32 +362,27 @@ private def scanFoundation (r : Registration) (dag : String) : Option (Parsed ×
   let term ← number t
   guard (postorder s.order [goal+1,term+1])
   let rows := lines.toArray
-  let (packed,witness) ← application rows term
+  let (inner,body) ← packageBody rows term
+  let (packed,witness) ← application rows body
   let (args,caller) ← application rows packed
-  let eq ← sites.lookup .eq
-  let refl ← sites.lookup .refl
-  let refine ← sites.lookup .refine
-  let pack ← sites.lookup .pack
-  let atOp : Foundation.Op → FoundationSite
-    | .eq => eq
-    | .refl => refl
-    | .refine => refine
-    | .pack => pack
+  let identity := s.inspect witness == some (.lam (.lam (.var 0)),[])
   let p : Parsed := ⟨rows,caller,s⟩
-  return (p,⟨p.raw,goal,term,packed,args,caller,witness,atOp⟩)
+  return (p,⟨p.raw,goal,term,inner,body,packed,args,caller,witness,identity,fun op => sites.lookup op⟩)
 
 def FoundationRows.definition (p : FoundationRows) (k : Foundation.Keys)
     (g : Graph) (op : Foundation.Op) : Prop :=
-  let s := p.atOp op
-  s.ty < s.node ∧ s.body < s.node ∧
-  p.rows.source[s.node]? = some s!"def {op.name} {s.ty} {s.body}" ∧
-  p.rows.inspect s.ty = some (Foundation.decl k op).1 ∧
-  p.rows.inspect s.body = some (Foundation.decl k op).2 ∧
-  p.rows.inspect s.node = some (.atom (k.key op),[]) ∧ Isolated g (s.node+1)
+  match p.atOp op with
+  | none => p.intro.required op = false
+  | some s =>
+    p.intro.required op = true ∧ s.ty < s.node ∧ s.body < s.node ∧
+    p.rows.source[s.node]? = some s!"def {op.name} {s.ty} {s.body}" ∧
+    p.rows.inspect s.ty = some (Foundation.decl k op).1 ∧
+    p.rows.inspect s.body = some (Foundation.decl k op).2 ∧
+    p.rows.inspect s.node = some (.atom (k.key op),[]) ∧ Isolated g (s.node+1)
 
 instance (p k g op) : Decidable (FoundationRows.definition p k g op) := by
   unfold FoundationRows.definition
-  infer_instance
+  split <;> infer_instance
 
 private instance (p k g) : Decidable (∀ op, FoundationRows.definition p k g op) := by
   let valid := FoundationRows.definition p k g
@@ -384,24 +392,71 @@ private instance (p k g) : Decidable (∀ op, FoundationRows.definition p k g op
     cases op <;> assumption
   · exact fun h => ⟨h _,h _,h _,h _⟩
 
--- Check both the actual root edges and the entire dependent application.
--- The predicate in the pack must agree with the public one, including
--- the erased probe argument and result. The proof must be refl at y.
+def FoundationRows.binders (p : FoundationRows) : Prop :=
+  match p.inner with
+  | none => p.term = p.body
+  | some i =>
+    p.body < i ∧ i < p.term ∧
+    p.rows.source[p.term]? = some s!"lam {i}" ∧
+    p.rows.source[i]? = some s!"lam {p.body}" ∧
+    p.rows.source[p.args]? = some "var 0"
+
+private instance (p : FoundationRows) : Decidable p.binders := by
+  unfold FoundationRows.binders
+  split <;> infer_instance
+
+-- Rechecking the payload outside the two lambda binders must never
+-- capture a reference to the result type or its continuation.
+open Eliminators in
+private instance (f : Raw) : Decidable (Scoped 0 f) := by
+  apply decidable_of_iff ((refs 0 f).all (fun r => match r with
+    | .global _ => true
+    | .bound _ => false) = true)
+  rw [List.all_eq_true]
+  constructor
+  · intro ok i hit
+    exact False.elim (Bool.false_ne_true (ok (.bound i) hit))
+  · intro ok r hit
+    cases r with
+    | global => rfl
+    | bound i => exact False.elim (Nat.not_lt_zero i (ok i hit))
+
+-- Presence of pack and refl follows from the original introduction.
+-- No declaration may be missing or retained under another spelling.
 def FoundationRows.packedAt (p : FoundationRows) (k : Foundation.Keys)
     (color x y f : Raw) (g : Graph) : Prop :=
-  g.root = p.caller+1 ∧ p.caller < p.packed ∧ p.packed < p.term ∧ p.witness < p.term ∧
-  p.rows.source[p.term]? = some s!"app {p.packed} {p.witness}" ∧
+  g.root = p.caller+1 ∧ p.binders ∧ p.args < p.packed ∧
+  p.caller < p.packed ∧ p.packed < p.body ∧ p.witness < p.body ∧
+  p.rows.source[p.body]? = some s!"app {p.packed} {p.witness}" ∧
   p.rows.source[p.packed]? = some s!"app {p.args} {p.caller}" ∧
   p.rows.inspect p.goal = some (Foundation.goal k color x y) ∧
-  p.rows.inspect p.term = some (Foundation.packaged k color x y f) ∧
-  p.rows.inspect p.caller = some (f,[]) ∧
-  p.rows.inspect p.witness = some (Foundation.witness k color y,[]) ∧
+  p.rows.inspect p.term = some (p.intro.term k color x y f) ∧
+  p.rows.inspect p.caller = some (f,[]) ∧ Eliminators.Scoped 0 f ∧
+  p.rows.inspect p.witness = some (p.intro.proof k color y,[]) ∧
   ∀ op, p.definition k g op
 
 private instance (p k color x y f g) :
     Decidable (FoundationRows.packedAt p k color x y f g) := by
   unfold FoundationRows.packedAt
   infer_instance
+
+-- Recover the introduction from the submitted rows. A missing helper
+-- is justified only by its corresponding expansion.
+theorem FoundationRows.packedAt.selected {p : FoundationRows} {k color x y f g}
+    (ok : p.packedAt k color x y f g) :
+    Eliminators.Scoped 0 f ∧ p.rows.inspect p.term = some (p.intro.term k color x y f) ∧
+      p.rows.inspect p.caller = some (f,[]) ∧
+      ∀ op, (p.atOp op).isSome = p.intro.required op := by
+  obtain ⟨_,_,_,_,_,_,_,_,_,term,caller,closed,_,sites⟩ := ok
+  refine ⟨closed,term,caller,?_⟩
+  intro op
+  have site := sites op
+  unfold FoundationRows.definition at site
+  cases hit : p.atOp op <;> rw [hit] at site
+  · exact site.symm
+  · exact site.1.symm
+
+#print axioms FoundationRows.packedAt.selected
 
 def foundationGraph (r : Registration) (dag : String) :
     Option (FoundationRows × Graph × List BodySite) := do
@@ -436,7 +491,7 @@ private theorem foundation_rows {r dag p g sites} (ok : foundationGraph r dag = 
   split at rest <;> try contradiction
   rename_i lines name a t fields
   simp [guard,Option.bind_eq_some_iff] at rest
-  obtain ⟨rfl,_,_,_,_,_,goal,aRead,term,tRead,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,rfl,rfl⟩ := rest
+  obtain ⟨rfl,_,_,_,_,_,goal,aRead,term,tRead,_,_,_,_,_,_,_,_,_,_,rfl,rfl⟩ := rest
   rw [numeral aRead,numeral tRead] at fields
   exact ⟨by simpa [Parsed.raw] using splitAt.trans (congrArg some fields),projected checked⟩
 

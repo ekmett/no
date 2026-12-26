@@ -17,8 +17,11 @@ open UnitFlow (Edge)
 open Explicit (Raw)
 
 def stateTy (k : Nat) : Ty := .base (.atom k)
+def outer {a : Assembly} (c : Certificate a.probe) :=
+  PlanTree.outer (c.declarations.map normal) c.registration.header.objects.length
+
 def scope {a : Assembly} (c : Certificate a.probe) (k : Nat) :=
-  (PlanTree.outer (c.declarations.map normal) c.registration.header.objects.length).obj (stateTy k)
+  (outer c).obj (stateTy k)
 
 def command (k dict label : Nat) : Raw :=
   .app (.app (.atom (objectKey label)) (Form.atom k).dataRaw) (.atom (objectKey dict))
@@ -86,6 +89,42 @@ theorem call (h : e ∈ inv.edges) : Call a c e.label inv.k inv.dict := by
   apply (inv.legal h).calls (depth:=1)
   rw [eq]
   exact .call rfl rfl
+
+-- A bare action lives outside the path's lambda. Lower exactly the
+-- two global addresses, keeping the original domain and specialization.
+def closedHead (j : Nat) : Proof :=
+  match inv.head j with
+  | .app .many dom (.atTy b ty (.localVar i)) (.localVar d) =>
+    .app .many dom (.atTy b ty (.localVar (i-1))) (.localVar (d-1))
+  | t => t
+
+theorem closedShape (h : e ∈ inv.edges) :
+    ∃ dom b, inv.closedHead e.label =
+      .app .many dom (.atTy b (stateTy inv.k) (.localVar e.label)) (.localVar inv.dict) := by
+  obtain ⟨dom,b,eq⟩ := inv.shape h
+  exact ⟨dom,b,by simp [closedHead,eq]⟩
+
+theorem closedLegal (h : e ∈ inv.edges) : Legal a c 0 true (inv.closedHead e.label) := by
+  obtain ⟨dom,b,eq⟩ := inv.closedShape h
+  rw [eq]
+  simpa only [Nat.zero_add] using
+    Legal.call (n:=0) (dom:=dom) (b:=b) (inv.call h)
+
+theorem closedTyped (h : e ∈ inv.edges) :
+    PlanTree.Result (outer c) (.arr .one (stateTy inv.k) (stateTy inv.k))
+      (inv.closedHead e.label) ⟨0,0⟩ := by
+  obtain ⟨dom,b,eq⟩ := inv.shape h
+  have checked := inv.typed h
+  rw [eq] at checked
+  simp only [closedHead,eq,Nat.add_sub_cancel_left]
+  have slots := checked.2.1
+  simp only [scope,outer,PlanTree.outer,PlanTree.Scope.obj,PlanTree.Scope.context,
+    Index.check,List.nil_append,List.cons_append,Nat.one_add,List.getElem?_cons_succ] at slots
+  refine ⟨checked.1,?_,?_⟩
+  · simpa only [outer,PlanTree.outer,PlanTree.Scope.context,Index.check,List.nil_append] using slots
+  · simp only [Bool.and_eq_true,decide_eq_true_eq] at slots
+    simp only [outer,PlanTree.outer,Proof.flow,CaseFlow.lookup slots.1.2,CaseFlow.lookup slots.2]
+    exact .seq .skip (.many .skip)
 
 theorem step (h : e ∈ inv.edges) :
     Eliminators.Forward (ClassEvaluation.environment c.registration)
@@ -268,6 +307,9 @@ theorem build_ok {q : RefineSource.Request src} {c : Certificate q.assembly.prob
 #print axioms build
 #print axioms build_ok
 #print axioms Inventory.call
+#print axioms Inventory.closedShape
+#print axioms Inventory.closedLegal
+#print axioms Inventory.closedTyped
 #print axioms Inventory.step
 #print axioms Inventory.total
 #print axioms Inventory.deterministic

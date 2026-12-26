@@ -201,9 +201,8 @@ theorem classes {a : ModuleApplications.ClassProgram snap t.src}
   rw [front] at ready pass
   exact class_evidence (frame := ModuleFrame.frame snap) a.typed ready pass
 
--- The graph contains the full refinement package. Its payload is both
--- the original argument to pack and the erasure of the very caller
--- recovered from the submitted assignment.
+-- The payload of the original refinement package is the erasure of
+-- the checked caller recovered from the submitted assignment.
 open EventText in
 theorem refined {r : ModuleApplications.RefinedProgram snap t.src}
     (front : t.front = .refined r) :
@@ -246,6 +245,33 @@ theorem refined {r : ModuleApplications.RefinedProgram snap t.src}
   unfold Target.program at ready pass
   rw [front] at ready pass
   exact refined_evidence (frame := ModuleFrame.frame snap) r ready pass
+
+-- Inspect the actual root of the graph in addition to the inner caller.
+-- A Church introduction and an identity proof can be chosen separately.
+-- Both choices use the payload reconstructed from this assignment.
+open EventText in
+theorem introduction {r : ModuleApplications.RefinedProgram snap t.src}
+    (front : t.front = .refined r) :
+    let k := Classes.foundationKeys r.certificate.registration
+    let q := r.request
+    ∃ (g : Graph) (sites : List BodySite) (v : Classes.View r.certificate.registration g sites)
+      (rows : Classes.FoundationRows) (xs : List Nat) (f : Explicit.Raw),
+      Record.prepare t.program.tape words = some xs ∧
+      Classes.foundationGraph r.certificate.registration dag = some (rows,g,sites) ∧
+      Classes.view r.certificate.registration g sites = some v ∧
+      rows.rows.inspect rows.term = some (rows.intro.term k q.color q.x q.y f) ∧
+      rows.rows.inspect rows.caller = some (f,[]) ∧
+      (∀ op, (rows.atOp op).isSome = rows.intro.required op) ∧
+      r.program.evidence (Record.values xs) = v.checked.caller.term ∧
+      r.typed.rawF (Record.values xs) = f ∧
+      RefinedEvidence q r.certificate r.inventory v.checked.caller.term f ∧
+      Introduces q r.certificate rows.intro v.checked.caller.term f := by
+  obtain ⟨g,sites,v,xs,f,_,_,package,view,_,_,ready,_,_,_,_,term,arg,evidence⟩ :=
+    p.refined front
+  obtain ⟨rows,graph,_,_,packed⟩ := package
+  obtain ⟨_,written,caller,required⟩ := packed.selected
+  exact ⟨g,sites,v,rows,xs,f,ready,graph,view,written,caller,required,term,arg,evidence,
+    evidence.intro rows.intro⟩
 
 theorem plain (src : PlainSource t.tape t.text) (law : NativeJoint.Xof hash) :
     GoldProjection.Plain (read snap) full words src hash :=
@@ -291,6 +317,7 @@ theorem padded_rate {A B : Type} (src : PaddedSource t.tape t.text)
 #print axioms Projection.derived
 #print axioms Projection.classes
 #print axioms Projection.refined
+#print axioms Projection.introduction
 #print axioms Projection.plain
 #print axioms Projection.padded
 #print axioms Projection.established

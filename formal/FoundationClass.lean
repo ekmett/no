@@ -35,4 +35,10 @@ theorem observable {r : Registration} {a x y : Nat} {f : Raw}
 #print axioms fresh
 #print axioms installed
 #print axioms observable
+theorem Intro.observable (i : Intro) {r : Registration} {a x y : Nat} {f : Raw}
+    (closed : Scoped 0 f) (computed : Forward (environment r) (.app f (.atom x)) (.atom y)) :
+    CorrectIntro i (foundationKeys r) (environment r) a x y f :=
+  (Foundation.observable (a := a) closed computed).intro i
+
+#print axioms Intro.observable
 end No.Foundation

@@ -6,10 +6,10 @@ import sys
 import tempfile
 
 
-if not __debug__ or len(sys.argv) != 5:
-    raise SystemExit("Usage: gold_spine.py NO_CHECK NO_LEAN NO_GOLD NO_LEAN_PROJECTION")
+if not __debug__ or len(sys.argv) != 6:
+    raise SystemExit("Usage: gold_spine.py NO NO_CHECK NO_LEAN NO_GOLD NO_LEAN_PROJECTION")
 
-check, lean, gold, projection = (Path(arg).resolve() for arg in sys.argv[1:])
+no, check, lean, gold, projection = (Path(arg).resolve() for arg in sys.argv[1:])
 examples = Path(__file__).resolve().parents[1] / "examples"
 
 
@@ -505,6 +505,26 @@ twice : {0 a : type, w d : action a}. a -o a = a d x => step (step x)
         source.write_text(text.replace(predicate, other))
         assert run(lean, "--spine-plan", source) != public
         run(projection, "--verify-gold-spine", "plain", source, proof, reject=True)
+
+    # Prove the graph emitted by search itself. Keep the solver's
+    # spelling of the function and both erased and visible operands.
+    standalone = ("%use foundation\n" + (directory / "colors.no").read_text() +
+                  (directory / "actions.no").read_text() + implementation.removeprefix(imports) +
+                  text.split("%use foundation\n")[1])
+    source.write_text(standalone)
+    proof.unlink()
+    public = run(lean, "--spine-plan", source)
+    dag.write_bytes(run(no, "--proof-graph", source))
+    run(check, "--verify-proof", dag, source)
+    plan.write_bytes(public)
+    record.write_bytes(run(lean, "--spine-values", dag, source))
+    run(lean, "--link-spine", source, plan, record, dag)
+    plan.unlink()
+    record.unlink()
+    issue(source, "plain")
+    dag.unlink()
+    plan.write_bytes(public)
+    verify(source, "plain", claim=claim)
 
 
 with tempfile.TemporaryDirectory() as public:

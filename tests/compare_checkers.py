@@ -11,7 +11,7 @@ no, checker, lean, replay = sys.argv[1:]
 
 # Start the longest suite first. Either worker can take the next suite.
 suites = [
-    ("spine", checker, lean, replay),
+    ("spine", no, checker, lean, replay),
     ("events", no, checker, lean),
     ("event_proofs", no, replay, lean, checker),
     ("schedule", no, lean, checker),

@@ -352,19 +352,42 @@ theorem refined_evidence {src : ModuleSource.Source} (r : RefinedProgram snap sr
   rw [color]
   exact Foundation.observable path.closed step
 
+-- Both introductions use the checked caller at its original linear type.
+-- The erased equality argument cannot change the caller's resource use.
+def Introduces {src : ModuleSource.Source} (q : Request src)
+    (c : Certificate q.assembly.probe) (i : Foundation.Intro) (e : Index.Proof)
+    (f : Explicit.Raw) : Prop :=
+  let k := Classes.foundationKeys c.registration
+  Foundation.CorrectIntro i k (ClassEvaluation.environment c.registration) q.data.family.id
+    (objectKey (q.data.first + q.input)) (objectKey (q.data.first + q.output)) f ∧
+    Usage.run (i.flow k (e.flow (Index.signature (c.declarations.map Index.normal)))) [] = some []
+
+theorem RefinedEvidence.intro {src : ModuleSource.Source} {q : Request src}
+    {c : Certificate q.assembly.probe} {inv : Inventory q.assembly c} {e f}
+    (witness : RefinedEvidence q c inv e f) (i : Foundation.Intro) :
+    Introduces q c i e f := by
+  have valid := witness.realizes
+  obtain ⟨_,_,_,_,_,_,color,_⟩ := q.origin
+  rw [color] at valid
+  unfold Request.x Request.y at valid
+  have intro := valid.intro i
+  exact ⟨intro,(congrFun (i.usage _ _ witness.caller.usage) []).trans witness.caller.usage⟩
+
 -- Read the path in evaluation order, directly between the ordinals
--- resolved from the predicate. The same labels give both terms.
+-- resolved from the predicate. The same labels and choice of bare
+-- or lambda form give both the typed and raw terms.
 theorem RefinedEvidence.sequence {src : ModuleSource.Source} {q : Request src}
     {c : Certificate q.assembly.probe} {inv : Inventory q.assembly c} {e f}
     (witness : RefinedEvidence q c inv e f) (source : RefinedAdmissible snap src q c inv) :
-    ∃ js, PathTape.Path inv.edges q.input js q.output ∧ js ≠ [] ∧
-      js.length ≤ q.data.ctors.length ∧ e = ModuleClassPath.typed inv js ∧
-      f = ModuleClassPath.raw inv js ∧ ∀ j ∈ js, Authorized q c inv.dict j := by
-  obtain ⟨js,path,active,bound,typed,raw⟩ := witness.path.path
+    ∃ js short, PathTape.Path inv.edges q.input js q.output ∧ js ≠ [] ∧
+      js.length ≤ q.data.ctors.length ∧ (short = true → js.length = 1) ∧
+      e = ModuleClassPath.typed inv js short ∧ f = ModuleClassPath.raw inv js short ∧
+      ∀ j ∈ js, Authorized q c inv.dict j := by
+  obtain ⟨js,short,path,active,bound,one,typed,raw⟩ := witness.path.path
   obtain ⟨_,data,start,finish⟩ := source.endpoints
   rw [data] at bound
   rw [start,finish] at path
-  refine ⟨js,path,active,bound,typed,raw,?_⟩
+  refine ⟨js,short,path,active,bound,one,typed,raw,?_⟩
   suffices ∀ {i xs k}, PathTape.Path inv.edges i xs k →
       ∀ j ∈ xs, Authorized q c inv.dict j from this path
   intro i xs k route
@@ -375,6 +398,21 @@ theorem RefinedEvidence.sequence {src : ModuleSource.Source} {q : Request src}
     rcases List.mem_cons.mp hit with rfl | rest
     · exact source.action edge
     exact ih j rest
+
+-- A function written directly as a specialized method or helper
+-- determines a singleton path. Its graph retains the unshifted head.
+theorem RefinedEvidence.bare {src : ModuleSource.Source} {q : Request src}
+    {c : Certificate q.assembly.probe} {inv : Inventory q.assembly c} {e f}
+    (witness : RefinedEvidence q c inv e f) (source : RefinedAdmissible snap src q c inv)
+    (bare : ∀ b, e ≠ .lam .one b) :
+    ∃ j, PathTape.Path inv.edges q.input [j] q.output ∧ Authorized q c inv.dict j ∧
+      e = inv.closedHead j ∧ f = inv.raw j := by
+  obtain ⟨js,short,path,_,_,one,typed,raw,allowed⟩ := witness.sequence source
+  cases short with
+  | false => exact (bare _ typed).elim
+  | true =>
+    obtain ⟨j,rfl⟩ := List.length_eq_one_iff.mp (one rfl)
+    exact ⟨j,path,allowed _ List.mem_cons_self,typed,raw⟩
 
 def Holds (snap : Snapshot) : Claim → Prop
   | .classes => ∃ src a c e, ClassAdmissible snap src a c ∧ ClassEvidence a c e
@@ -472,7 +510,9 @@ theorem wire {s : NativeRaw.Support} {h Q G : Nat}
 #print axioms same_snapshot
 #print axioms admissible
 #print axioms refined_evidence
+#print axioms RefinedEvidence.intro
 #print axioms RefinedEvidence.sequence
+#print axioms RefinedEvidence.bare
 #print axioms RefinedAdmissible.binding
 #print axioms RefinedAdmissible.action
 #print axioms class_evidence

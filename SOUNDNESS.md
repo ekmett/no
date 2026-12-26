@@ -1342,8 +1342,9 @@ for a false claim. These are existence claims under the same ideal
 oracle assumptions. On the producer side,
 [Projection.classes](formal/GoldModulesProducer.lean) identifies the
 term recovered from the assignment with the checked caller in the
-supplied graph. For a refinement, [Projection.refined](formal/GoldModulesProducer.lean)
-also identifies the function with the payload of `pack` in the graph.
+supplied graph. For a refinement, [Projection.introduction](formal/GoldModulesProducer.lean)
+identifies the exact function in the explicit or expanded package,
+including the distinction between a bare method or helper and a lambda.
 The public verdict leaves that choice of term open.
 
 For each successful `--spine-values` projection within the writer's
