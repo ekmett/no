@@ -204,8 +204,8 @@ elim : {0 n : idx} -> token n -o (0 p : idx -> type) -> int -o p n
     text = ("relay : {0 t : type} -> {1 x : t} -> t\n"
             "%synth use : (0 u : type) -> void -o u\n")
     graph = compile_graph(text, "u v => relay {void} {relay {void} {v} void} u")
-    for q in ("0", "w"):
-        changed = text.replace("{1 x", "{" + q + " x")
+    for q, binder in (("0", "{0 x"), ("w", "{x")):
+        changed = text.replace("{1 x", binder)
         wrong = graph.replace("implicit 1 ", f"implicit {q} ")
         assert "invalid linear usage" in verify(changed, wrong, reject=True)
 
@@ -293,8 +293,26 @@ take : {0 n : idx, 0 j : tag}. key n j -o (0 m : tag -> idx -> type) -> int -o m
     run(lean, "--verify-relative", source, dag, reject=True)
     source = source.with_suffix(".no")
 
+    # Both unrestricted names are bound, including the literal w.
+    grouped = "a : type\n%synth use : {w d : a} -> a\n"
+    first = compile_graph(grouped, "w d => w")
+    last = compile_graph(grouped, "w d => d")
+    prefixed = grouped.replace("{w d : a} ->", "Π {w d : a}.")
+    assert compile_graph(prefixed, "λ w d => w") == first
+    assert first != last and first.count("\nimplicit w ") == 2
+    verify(grouped.replace("{w d : a}", "{w : a} -> {d : a}"), first)
+
+    # Linear arrows have one graph tag and one printed spelling.
+    ascii_arrow = "a : type\n%synth use : a -o a\n"
+    linear = compile_graph(ascii_arrow, "x => x")
+    assert compile_graph(ascii_arrow.replace("-o", "⊸"), "x => x") == linear
+    assert "\narrow 1 " in linear
+    for arrow in ("-o", "⊸"):
+        source.write_text(f"a : type\n%norm (a {arrow} a) : type\n")
+        assert run(no, source).splitlines()[-1] == "ok %norm = (a ⊸ a)"
+
     # Conversion of products alone cannot license a changed binder tag.
-    for ty in ("a -o a", "(1 x : a) -> a", "{1 x : a} -> a", "{w x : a} -> a"):
+    for ty in ("a -o a", "(1 x : a) -> a", "{1 x : a} -> a", "{x : a} -> a"):
         text = f"a : type\n%synth use : {ty}\n"
         graph = compile_graph(text, "x => x")
         tag = next(line.split()[0] for line in graph.splitlines()
@@ -409,7 +427,7 @@ deny : a -o void
 bundle : type
 wrap : tag -o tag
 pair : tag -o tag -o bundle
-swap : {0 x : tag} -> {w y : tag} -> bundle
+swap : {0 x : tag} -> {y : tag} -> bundle
 finish : bundle -o void
 low : tag
 high : tag

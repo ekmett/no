@@ -15,15 +15,15 @@
 # the untouched suffix, which may be empty or supplied by the caller.
 %data pathCount : path -> bits -> type where
   atSlice : 0 c : code, 0 b : bits.
-    sized c b -o pathCount (stored c) b
-  atOperand : {w x : expr, w k : path, w a b : bits, 0 p : depth}.
-    labeled x a p -o pathCount k b -o
+    sized c b ⊸ pathCount (stored c) b
+  atOperand : {x : expr, k : path, a b : bits, 0 p : depth}.
+    labeled x a p ⊸ pathCount k b ⊸
     pathCount (pendingExpr x k) (plusBits a off b)
-  atAdd : {w k : path, w b : bits}.
-    pathCount k b -o pathCount (addLater k) (withCarry on b)
+  atAdd : {k : path, b : bits}.
+    pathCount k b ⊸ pathCount (addLater k) (withCarry on b)
 
 remainingSize : 0 k : path, 0 b : bits.
-    pathCount k b -o sized (flatten k) b =
+    pathCount k b ⊸ sized (flatten k) b =
   k b witness => pathCount_ind (t n u => sized (flatten t) n) witness
     <c n proof => proof,
     <x t m n p l tail ih =>

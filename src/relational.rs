@@ -808,8 +808,8 @@ fn claim_text(
             return Err("bad answer spine".into());
         };
         if vis == Binder::Implicit && k.has_classes() && k.class_goal(dom)?.is_some() {
+            // Automatic evidence does not occupy a source brace.
             *hidden = true;
-            omitted = true;
             ty = k.subst(body, x)?;
             continue;
         }

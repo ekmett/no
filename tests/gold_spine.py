@@ -339,8 +339,8 @@ def class_spine(directory):
     signature = """%class action a where
   start : a
   step : a -o a
-twice : {0 a : type, w d : action a}. a -o a = a d x => step (step x)
-spare : {0 a : type, w d : action a}. a = a d => start
+twice : [action A]. A ⊸ A = x => step (step x)
+spare : [action A]. A = start
 """
     implementation = """%import colors
 %open colors
@@ -407,7 +407,7 @@ spare : {0 a : type, w d : action a}. a = a d => start
     dag.write_bytes(called)
     provider.write_text(implementation)
     for bad in (signature.replace("step (step x)", "step start"),
-                signature.replace("a d => start", "a d => twice")):
+                signature.replace("A = start", "A = twice")):
         methods.write_text(bad)
         run(lean, "--spine-plan", source, reject=True)
     methods.write_text(signature)
@@ -419,16 +419,19 @@ spare : {0 a : type, w d : action a}. a = a d => start
     plan.write_bytes(public)
     verify(source, "plain", claim=b"inhabitation from checked class instances with coherent dispatch")
 
-    # Editing spare leaves the graph intact but changes the public claim.
-    methods.write_text(signature.replace("a d => start", "a d => step start"))
-    revised = run(lean, "--spine-plan", source)
-    assert revised != public
-    plan.write_bytes(revised)
-    opening(source, "x => actions::twice x")
-    assert dag.read_bytes() == called
-    for path in (plan, record, dag):
-        path.unlink()
-    run(projection, "--verify-gold-spine", "plain", source, proof, reject=True)
+    # Both arrow spellings compile to the same graph. The proof
+    # still commits to the exact source, including the unused helper.
+    for changed in (signature.replace("A ⊸ A", "A -o A"),
+                    signature.replace("A = start", "A = step start")):
+        methods.write_text(changed)
+        revised = run(lean, "--spine-plan", source)
+        assert revised != public
+        plan.write_bytes(revised)
+        opening(source, "x => actions::twice x")
+        assert dag.read_bytes() == called
+        for path in (plan, record, dag):
+            path.unlink()
+        run(projection, "--verify-gold-spine", "plain", source, proof, reject=True)
 
 
 def contextual_dispatch(directory):
@@ -508,7 +511,7 @@ def constrained(directory):
     (directory / "actions.no").write_text("""%class action a where
   start : a
   step : a -o a
-twice : {0 a : type, w d : action a}. a -o a = a d x => step (step x)
+twice : [action A]. A ⊸ A = x => step (step x)
 """)
     imports = "%import colors\n%open colors\n%import actions\n%open actions\n"
     provider = directory / "provider.no"
@@ -633,7 +636,7 @@ def restore(directory):
   raised : gate
 %class motion a where
   toggle : a -o a
-twice : {0 a : type, w d : motion a}. a -o a = a d x => toggle (toggle x)
+twice : [motion A]. A ⊸ A = x => toggle (toggle x)
 %instance motion gate where
   toggle x = case x of
     lowered => raised

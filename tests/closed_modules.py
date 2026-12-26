@@ -233,7 +233,7 @@ with tempfile.TemporaryDirectory() as tmp:
     methods = """%class action a where
   start : a
   step : a -o a
-twice : {0 a : type, w d : action a}. a -o a = a d x => step (step x)
+twice : [action A]. A ⊸ A = x => step (step x)
 """
     imports = "%import colors\n%import action\n"
     instance = "%instance action::action colors::color where\n  start = colors::red\n  step x = x\n"

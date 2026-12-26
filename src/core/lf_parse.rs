@@ -438,9 +438,18 @@ enum Telescope {
     Arrow,
 }
 
+// A bare square group can start a dotted telescope at a written dot.
+// At a comma, a surrounding sequence gets priority. Explicit Π already
+// commits to a telescope and never needs this disambiguation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Comma {
+    Free,
+    Reserved,
+}
+
 pub struct Parser {
-    // A positive offset is a matched dot or the first blocker.
-    dots: Vec<usize>,
+    // For [ its matching ]. For binder candidates the matched dot or first blocker.
+    ends: Vec<usize>,
     #[cfg(test)]
     scanned: usize,
     discovery: Option<Discovery>,
@@ -460,6 +469,7 @@ pub struct Parser {
     // Application nodes marked at the source, before ANF or insertion.
     query: Option<(usize, Vec<Id>)>,
     markers: Option<Vec<(usize, Id)>>,
+    // Explicit brace applications and anonymous constraint products.
     written: HashSet<Id>,
     rules: HashSet<String>,
     search_heads: HashSet<String>,
@@ -587,7 +597,10 @@ impl Parser {
                 let glyph = if c.is_ascii() {
                     None
                 } else {
-                    s[start..].chars().next().filter(|&ch| ch == '⊸')
+                    s[start..]
+                        .chars()
+                        .next()
+                        .filter(|&ch| matches!(ch, '⊸' | 'Π' | 'λ'))
                 };
                 if let Some(ch) = glyph {
                     i = start + ch.len_utf8();
@@ -665,13 +678,18 @@ impl Parser {
         });
         Ok(Self::from_tokens(tokens))
     }
+    fn group_continues(&self, close: usize, comma: Comma) -> bool {
+        let next = &self.tokens[close + 1];
+        !next.is_virtual() && (next.text == "." || (next.text == "," && comma == Comma::Free))
+    }
+
     // Probe with a local cursor. Memoize the end offset of each
     // outstanding candidate, on both a dot and a failed checkpoint.
     // Nested candidates already inspected can be jumped over.
     fn closes(&mut self, colon: usize) -> bool {
         use layout::Separator;
         let dot = |t: &Token| t.text == "." && !t.is_virtual();
-        let stop = self.dots[colon];
+        let stop = self.ends[colon];
         if stop != 0 {
             return dot(&self.tokens[stop]);
         }
@@ -689,7 +707,7 @@ impl Parser {
             let text = t.text.as_str();
             if t.ends_declaration() || text.is_empty() {
                 for (c, _) in opens {
-                    self.dots[c] = i;
+                    self.ends[c] = i;
                 }
                 return false;
             }
@@ -697,18 +715,36 @@ impl Parser {
                 || t.starts_locals()
                 || (text == "of" && t.is_case_keyword())
             {
-                frames.push((floor, group));
+                // Within a domain, only an explicit Π or a sibling
+                // binder can take a comma. A list argument f [x]
+                // cannot take the domain's dot either.
+                let bracket = if text == "[" {
+                    match self.tokens[i - 1].text.as_str() {
+                        "Π" => Some(Comma::Free),
+                        "," if group => Some(Comma::Free),
+                        ":" | "." | "->" | "-o" | "=>" | "in" => Some(Comma::Reserved),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                frames.push((floor, group, bracket));
                 floor = opens.len();
                 group = false;
             } else if t.is_virtual() || matches!(text, ")" | "}" | "]" | ">" | "=") {
                 // A colon left open in braces starts an implicit group.
                 // A bare application argument such as f {x} cannot
                 // absorb the enclosing telescope's dot.
-                let implicit = text == "}"
-                    && opens.len() > floor
-                    && (self.tokens[i + 1].text == "," || dot(&self.tokens[i + 1]));
+                let implicit = match text {
+                    "}" if opens.len() > floor => self.group_continues(i, Comma::Free),
+                    "]" => frames
+                        .last()
+                        .and_then(|f| f.2)
+                        .is_some_and(|comma| self.group_continues(i, comma)),
+                    _ => false,
+                };
                 for (c, _) in opens.drain(floor..) {
-                    self.dots[c] = i;
+                    self.ends[c] = i;
                 }
                 if opens.is_empty() {
                     return false;
@@ -718,14 +754,14 @@ impl Parser {
                     || t.ends_locals()
                     || t.separator == Some(Separator::Case)
                 {
-                    (floor, group) = frames.pop().unwrap();
+                    (floor, group, _) = frames.pop().unwrap();
                     if implicit {
                         opens.push((i, group));
                         group = false;
                     }
                 }
             } else if text == ":" {
-                let stop = self.dots[i];
+                let stop = self.ends[i];
                 if stop != 0 {
                     if !dot(&self.tokens[stop]) {
                         opens.push((i, group));
@@ -741,7 +777,7 @@ impl Parser {
             } else if dot(t) && opens.len() > floor {
                 loop {
                     let (at, sibling) = opens.pop().unwrap();
-                    self.dots[at] = i;
+                    self.ends[at] = i;
                     if !sibling {
                         break;
                     }
@@ -756,8 +792,23 @@ impl Parser {
     }
 
     fn from_tokens(mut tokens: Vec<Token>) -> Self {
+        // Index nested list delimiters once so expression heads can
+        // inspect their continuation without rescanning list contents.
+        let mut ends = vec![0; tokens.len()];
+        let mut brackets = Vec::new();
+        for (i, token) in tokens.iter().enumerate() {
+            match token.text.as_str() {
+                "[" => brackets.push(i),
+                "]" => {
+                    if let Some(open) = brackets.pop() {
+                        ends[open] = i;
+                    }
+                }
+                _ => {}
+            }
+        }
         Self {
-            dots: vec![0; tokens.len()],
+            ends,
             #[cfg(test)]
             scanned: 0,
             blocks: equations::Blocks::index(&mut tokens),
@@ -1673,9 +1724,6 @@ impl Parser {
                 } else if self.eat("1") {
                     Qty::One
                 } else {
-                    if self.peek() == "w" && self.tokens[self.at + 1].text != ":" {
-                        self.at += 1;
-                    }
                     Qty::Many
                 };
                 let at = self.at;
@@ -2843,6 +2891,74 @@ mod tests {
     }
 
     #[test]
+    fn constraints_are_anonymous_telescope_members() -> Result<(), String> {
+        let classes = "%class action a where\n  step : a ⊸ a\n\
+                       %class show a where\n  display : a ⊸ nat\n";
+        let source = format!(
+            "{classes}use : {{0 a : type}}, [action a, show a]. a ⊸ nat\n\
+            use a x = display (step x)\n\
+            %check use : Π{{0 a : type}}, [action a], [show a]. a ⊸ nat\n\
+            %check use : {{0 a : type}}. [action a]. [show a]. a ⊸ nat\n\
+            twice : [action A]. A ⊸ A\ntwice x = step (step x)\n\
+            higher : 0 a : type, f g : ([action a]. a ⊸ a). a ⊸ a\n\
+            nested : 0 a : type. (f : [action a]. a ⊸ a) -> a ⊸ a\n\
+            %use lists\nfamily : list nat -> type\n\
+            same : x : family [1]. family [1] = x => x"
+        );
+        let mut k = Kernel::new(100_000);
+        Parser::new(&source)?.run(&mut k, false)?;
+        for ty in [
+            "[]. nat",
+            "[action nat,]. nat",
+            "[nat]. nat",
+            "{d : action nat}. nat",
+            "[action nat]. nat = d => 0",
+        ] {
+            assert!(
+                Parser::new(&format!("bad : {ty}"))?
+                    .run(&mut k, false)
+                    .is_err(),
+                "{ty}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn binder_prefixes_preserve_the_same_core() -> Result<(), String> {
+        let graph = |src: &str| -> Result<String, String> {
+            let mut k = Kernel::new(10_000);
+            Parser::new(src)?.run(&mut k, false)?;
+            k.core_text("use")
+        };
+        let ty = "1 f : nat ⊸ nat, 1 x : nat. nat";
+        assert_eq!(
+            graph(&format!("use : Π{ty} = λf x => f x"))?,
+            graph(&format!("use : {ty} = f x => f x"))?
+        );
+        assert_eq!(
+            graph("use : Π{0 a : type}. a ⊸ a = λ a => λx => x")?,
+            graph("use : {0 a : type}. a ⊸ a = a x => x")?
+        );
+        assert_eq!(
+            graph("use : Πx : nat. nat = λx => x")?,
+            graph("use : x : nat. nat = x => x")?
+        );
+        for bad in [
+            "use : Πx : nat -> nat",
+            "use : Π{0 a : type} -> a",
+            "use : Π. nat",
+            "use : nat = λ => 0",
+            "use : nat -> nat = λx. x",
+        ] {
+            assert!(Parser::new(bad)?
+                .run(&mut Kernel::new(1000), false)
+                .is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn nested_probe_remembers_both_outcomes() -> Result<(), String> {
         // Stress just the token probe, independently of the LF depth limit.
         let n = 1024;
@@ -2922,7 +3038,7 @@ mod tests {
             same : h : family {2}. family {2} = h => h\n\
             mix : x : nat, {0 i : nat}, h : lt x i. nat = x i h => x\n\
             %check mix 1 {2} decide : nat\n\
-            alt : {0 a : type}, {w x y : a}. a = a x y => x\n\
+            alt : {0 a : type}, {x y : a}. a = a x y => x\n\
             %check alt {nat} {3} {4} : nat";
         Parser::new(source)?.run(&mut k, false)?;
         for (name, part) in [
@@ -2931,7 +3047,7 @@ mod tests {
             ("use", "f : ({0 x1 : type}, x : x1. x1)"),
             ("same", "family {2}"),
             ("mix", "x : nat, {0 x1 : nat}, h :"),
-            ("alt", "{0 x0 : type, w x1 x2 : x0}. x0"),
+            ("alt", "{0 x0 : type, x1 x2 : x0}. x0"),
         ] {
             let ty = k.constant_type(k.lookup(name)?);
             let text = k.pretty(ty, &mut Vec::new(), 64);
@@ -2942,7 +3058,6 @@ mod tests {
             Parser::new(&format!("%check {name} : {text}"))?.run(&mut k, false)?;
         }
         for bad in [
-            "bad : {n : nat}. nat",
             "bad : {0 a : type}, x : a -> a",
             "bad : x : nat, {0 y : nat} -> nat",
             "bad : {Y X}. family {Y}",
@@ -2957,37 +3072,37 @@ mod tests {
         let mut k = Kernel::new(200_000);
         let source = "action : type -> type
 token : action nat
-use : {0 a : type, w d : action a} -> action a = a d => d
+use : {0 a : type, d : action a} -> action a = a d => d
 %check use {nat} {token} : action nat
 link : {
   0 a : type, # earlier groups are in scope inside these braces
   0 p : (x : a. type),
-  w x : a,
+  x : a,
   1 y : p x
 }. p x = a p x y => y
-%check link : {0 a : type} -> {0 p : a -> type} -> {w x : a} -> {1 y : p x} -> p x
-mixed : n : nat, {0 a : type, w x : a}, 1 y : a, {0 p : a -> type, w z : p x}. a =
+%check link : {0 a : type} -> {0 p : a -> type} -> {x : a} -> {1 y : p x} -> p x
+mixed : n : nat, {0 a : type, x : a}, 1 y : a, {0 p : a -> type, z : p x}. a =
   n a x y p z => y
-later : {0 a : type, 0 b : type}. a -> {0 n : nat, w x : b}. b
-pair : {1 x : nat, w y : nat}, z : nat. nat =
+later : {0 a : type, 0 b : type}. a -> {0 n : nat, x : b}. b
+pair : {1 x : nat, y : nat}, z : nat. nat =
   x y z => add x (add y (add z z))
 %check pair {1} {2} 3 : nat
-named : {0 a : type, w x : a}, w : a. a = a x w => w";
+named : {0 a : type, x : a}, w : a. a = a x w => w";
         Parser::new(source)?.run(&mut k, false)?;
         for (name, part) in [
             (
                 "link",
-                "{0 x0 : type, 0 x1 : (x : x0. type), w x2 : x0, 1 x3 : (x1 x2)}.",
+                "{0 x0 : type, 0 x1 : (x : x0. type), x2 : x0, 1 x3 : (x1 x2)}.",
             ),
             (
                 "mixed",
-                "n : nat, {0 x1 : type, w x2 : x1}, 1 y : x1, {0 x4 :",
+                "n : nat, {0 x1 : type, x2 : x1}, 1 y : x1, {0 x4 :",
             ),
             (
                 "later",
-                "{0 x0 x1 : type}. (x0 -> ({0 x3 : nat, w x4 : x1}. x1))",
+                "{0 x0 x1 : type}. (x0 -> ({0 x3 : nat, x4 : x1}. x1))",
             ),
-            ("named", "{0 x0 : type, w x1 : x0}, w : x0. x0"),
+            ("named", "{0 x0 : type, x1 : x0}, w : x0. x0"),
         ] {
             let ty = k.constant_type(k.lookup(name)?);
             let text = k.pretty(ty, &mut Vec::new(), 64);
@@ -2995,12 +3110,11 @@ named : {0 a : type, w x : a}, w : a. a = a x w => w";
             Parser::new(&format!("%check {name} : {text}"))?.run(&mut k, false)?;
         }
         for bad in [
-            "bad : {0 a : type, x : a}. a",
             "bad : {0 a : type, 0 x : a,}. a",
             "bad : {0 a : type, {1 x : a}}. a",
             "bad : {0 x : nat, 1 y : nat}. nat = x y => x",
-            "bad : {w x : nat, 1 y : nat}. nat = x y => x",
-            "bad : {0 a : type, w x : a}, y : a -> a",
+            "bad : {x : nat, 1 y : nat}. nat = x y => x",
+            "bad : {0 a : type, x : a}, y : a -> a",
         ] {
             assert!(Parser::new(bad)?.run(&mut k, false).is_err(), "{bad}");
         }
@@ -3088,9 +3202,13 @@ named : {0 a : type, w x : a}, w : a. a = a x w => w";
             next : (x : nat) -> (w rho : nat) -> nat = x w rho => add x (add w rho)\n\
             %check next : nat -> nat -> nat -> nat\n\
             bounds : (0 w rho : nat) -> (1 x : nat) -> lt w rho\n\
-            brace : {w x : nat} -> nat\n\
-            %block b : block {w x : nat}";
+            brace : {w x : nat} -> nat = w x => add w x\n\
+            %check brace {2} {3} : nat\n\
+            %block b : block {w : nat}";
         Parser::new(source)?.run(&mut k, false)?;
+        assert!(Parser::new("%block bad : block {w x : nat}")?
+            .run(&mut k, false)
+            .is_err());
         for name in ["both", "next", "bounds", "brace"] {
             let ty = k.constant_type(k.lookup(name)?);
             let text = k.pretty(ty, &mut Vec::new(), 64);

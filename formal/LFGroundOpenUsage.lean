@@ -107,7 +107,7 @@ theorem replay {s : Source} (ok : extract s = some p)
 -- reusable call. Direct reuse and missing the linear read must fail.
 #guard Id.run do
   let src := "a : type\nb : type\nbase : a\nforget : {0 z : a} -> a\n" ++
-    "send : {0 e : a} -> (1 x : a) -> {w y : a} -> b\n%synth go : a -o b\n"
+    "send : {0 e : a} -> (1 x : a) -> {y : a} -> b\n%synth go : a -o b\n"
   let some s := parse src | return false
   let some p := extract s | return false
   let x : Raw := .atom p.cut

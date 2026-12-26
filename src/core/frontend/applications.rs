@@ -542,50 +542,63 @@ impl Projection<'_, '_> {
         args: &[Id],
         expected: Option<Id>,
         lists: usize,
-        suffix: Option<(usize, &[bool])>,
+        suffix: Option<(usize, &Signature)>,
     ) -> Result<Option<Vec<Option<Id>>>, String> {
-        let (start, fields) = match suffix {
+        let (start, sig) = match suffix {
             Some(part) => part,
-            None => (0, self.signatures.parameters(self.k, name)?),
+            None => {
+                self.signatures.parameters(self.k, name)?;
+                let Some(sig) = self.signatures.fields.get(name) else {
+                    if self.frame.braced.contains_key(&slot) {
+                        return Err(format!("incorrect braced argument for {name}"));
+                    }
+                    return Ok(None);
+                };
+                (0, sig)
+            }
         };
+        let fields = &sig.implicit;
         let marked = self.frame.braced.get(&slot);
         let short = fields.len() > args.len()
             && fields.iter().filter(|&&implicit| !implicit).count() == args.len();
-        if marked.is_none() && !short {
+        let has_evidence = !sig.dictionaries.is_empty();
+        if marked.is_none() && !short && !has_evidence {
             return Ok(None);
         }
-        // Complete prefixes are common. If the marks disagree, a
-        // skipped implicit may have moved a later argument past this
-        // telescope. Follow the same cursor as for a short spine.
+        // Braces at a dictionary position belong to an ordinary field
+        // farther along, possibly in the returned telescope.
         if let Some(xs) = marked.filter(|_| args.len() >= fields.len()) {
             if fields.is_empty() {
                 return Err(format!("incorrect braced argument for {name}"));
             }
-            if fields
-                .iter()
-                .enumerate()
-                .all(|(i, &implicit)| implicit == xs.contains(&(start + i)))
+            if sig.dictionaries.is_empty()
+                && fields
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &implicit)| implicit == xs.contains(&(start + i)))
             {
                 return Ok(None);
             }
         }
         let domain = self.domain(expected, lists)?;
         let saturated = domain.is_some_and(|ty| self.k.rigid_head(ty).is_some() || ty == TYPE);
-        if marked.is_none() && !saturated {
+        // At a function-valued field, stop before the remaining ordinary
+        // parameters, consuming only evidence absent from the target.
+        let ordinary = matches!(domain.map(|ty| self.k.node(ty)),
+            Some(Node::Pi(q, a, _, vis)) if !self.k.constraint_binder(q, a, vis));
+        if marked.is_none() && !(short && saturated || has_evidence && ordinary) {
             return Ok(None);
         }
-        let fields = match suffix {
-            Some((_, fields)) => fields,
-            None => self.signatures.parameters(self.k, name)?,
-        };
+        let sig = suffix.map_or_else(|| &self.signatures.fields[name], |(_, sig)| sig);
         let mut expanded = Vec::new();
         let mut pos = 0;
-        for &implicit in fields {
-            if !saturated && pos == args.len() {
+        for (i, &implicit) in sig.implicit.iter().enumerate() {
+            let evidence = implicit && sig.dictionaries.binary_search(&i).is_ok();
+            if !saturated && pos == args.len() && !(evidence && ordinary) {
                 break;
             }
             let written = marked.is_some_and(|xs| xs.contains(&(start + pos)));
-            if implicit && !written {
+            if implicit && (!written || evidence) {
                 expanded.push(None);
                 continue;
             }
@@ -1162,7 +1175,7 @@ impl Projection<'_, '_> {
                         &args[start..],
                         s.expected,
                         0,
-                        Some((start, &sig.implicit)),
+                        Some((start, &sig)),
                     )? {
                         let prefix = self
                             .result

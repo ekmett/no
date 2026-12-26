@@ -4,7 +4,7 @@ use super::witness::Witnesses;
 use super::{
     Argument, Candidate, Evidence, Id, Intro, Plan, Qty, Request, Search, Target, WitnessGoal,
 };
-use crate::lf::{Node::*, Residual};
+use crate::lf::{BinderName, Node::*, Residual};
 
 enum Step {
     Solve(Id, bool, bool, usize),
@@ -52,7 +52,7 @@ enum Consumer {
 
 enum Frame {
     RestoreWatch,
-    Close(String),
+    Close(BinderName),
     Right(Box<PairGoal>),
     Join(Box<PairGoal>, Id, Residual),
     Next(Alternatives),
@@ -434,7 +434,7 @@ impl Search<'_> {
             }
             Frame::Close(name) => {
                 self.leave(self.domains.len() - 1);
-                Step::Return(result.map(|term| self.k.lambda(name, term)))
+                Step::Return(result.map(|term| self.k.bind(name, term)))
             }
             Frame::Right(pair) => {
                 if let Some(left) = result {

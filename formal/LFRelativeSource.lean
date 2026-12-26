@@ -85,12 +85,6 @@ private def implicitEnd : List String → Option (List String)
   | "," :: q :: tokens => some ("{" :: q :: tokens)
   | tail => LFSyntax.implicitTail tail
 
-private def parameter : List String → Option (Grade × List String)
-  | "0" :: ts => some (.zero,ts)
-  | "1" :: ts => some (.one,ts)
-  | "w" :: ts => some (.many,ts)
-  | _ => none
-
 def expression (g : Globals) (locals : Locals) : Nat → List String → Option (Term × List String)
   | 0,_ => failure
   | n+1,tokens => do
@@ -102,8 +96,9 @@ def expression (g : Globals) (locals : Locals) : Nat → List String → Option 
       let scope := names.reverse.map (·,domain.params)
       let (body,rest) ← expression g (scope ++ locals) n tail
       return (← product tag q names.length domain body,rest)
+    let tokens ← LFSyntax.telescope tokens
     if let "{" :: rest := tokens then
-      let (q,slots) ← parameter rest
+      let (q,slots) := LFSyntax.binderGrade rest
       let (names,":" :: fields) := slots.span LFSyntax.identifier | failure
       return ← bind "implicit" q names fields implicitEnd
     if let some (stop,q,names,fields) := LFSyntax.namedBinder tokens then
@@ -421,6 +416,18 @@ theorem Context.Indexed.global (ok : c.Indexed) (locals : Locals)
   let p := fun i => Raw.app (.atom 4) (.var i)
   return s.name == "use" && s.binders == ["implicit","pi","pi"] &&
     s.goal == .pi .zero (.atom 3) (.pi .one (p 0) (.pi .one (p 1) (p 2)))
+
+-- A braced group has the same grades and names as a named product.
+-- The comma inside the braces starts a new implicit group.
+#guard Id.run do
+  let head := "a : type\np : a -> a -> type\n%synth go : "
+  let some s := parse (head ++ "{0 f : a, w d : a, 1 x : a}. p w d") | return false
+  let some e := parse (head ++ "0 f : a, w d : a, 1 x : a. p w d") | return false
+  let some t := parse (head ++ "{w : a} -> {y : a} -> p w y") | return false
+  return s.goal == e.goal && s.binders == List.replicate 4 "implicit" &&
+    t.goal == .pi .many (.atom 3) (.pi .many (.atom 3)
+      (.app (.app (.atom 4) (.var 1)) (.var 0))) &&
+    (parse (head ++ "{2 x : a}. a")).isNone
 
 -- A local can shadow a primitive. An anonymous arrow still occupies
 -- a lexical slot even though no source name can select it.

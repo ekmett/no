@@ -97,7 +97,7 @@ run("f : (m : nat) -> nat = x => x\n%check f : nat -o nat","type mismatch")
 run("bad : (2 n : nat) -> nat","expected quantity")
 run("bad : (1 n : nat) -> nat = x => add x x","unavailable")
 run("bad : (0 n : nat) -> nat = x => x","erased variable")
-run("bad : {n : nat} -> nat","expected quantity")
+run("bad : {2 n : nat} -> nat","expected quantity")
 
 # Linear units, their duals and the small elimination boundary.
 units=(examples/"units.no").read_text()
@@ -276,6 +276,14 @@ keep : claim [1,2]
 assert run(lists+"%query claim [1,_]", flags=("--proof",)) == ["%check keep : (claim [1, 2])"]
 run(lists+"%check [1,2] : list nat")
 run(lists+"%check [[1,2], []] : list (list nat)")
+# A let body inherits the surrounding comma, even through a lambda
+# or another let. The brackets still introduce ordinary list values.
+run(lists+"%check [let x = 1 in let y = 2 in [x,y], []] : list (list nat)")
+run(lists+"%check <let x = 1 in y => [x,y], [3]> : (nat ⊸ list nat) & list nat")
+# The two names before => bind ordinary variables even when one
+# shadows a class. The application in the list is an ordinary call.
+run(lists+"%class action a where\n  step : a ⊸ a\n"
+    "%check (action A => [action A]) : (nat ⊸ nat) ⊸ nat ⊸ list nat")
 run(lists+"%check [1,nat] : list nat", "type mismatch")
 run(lists+"%check [1|2] : list nat", "type mismatch")
 run("nil : nat\n%use lists", "duplicate")
@@ -1069,16 +1077,39 @@ keep : {0 a : type}, x y : a, {1 h : eq a x y}. eq a x y = a x y h => h
 %check keep : {0 a : type} -> (x y : a) -> {1 h : eq a x y} -> eq a x y
 %check keep 2 2 {refl nat 2} : eq nat 2 2
 %check keep {nat} 2 2 {refl nat 2} : eq nat 2 2""")
-assert run("f : 1 n : nat, {w x : nat}. nat = n x => add n (add x x)\n"
+assert run("f : 1 n : nat, {x : nat}. nat = n x => add n (add x x)\n"
            "%norm f 2 {20} : nat")[-1] == "ok %norm = 42"
 # A closed codomain lets the normalized type be read back literally.
-printed, = run("%norm ({0 i : nat} -> (x : nat) -> {w y : nat} -> nat) : type")
-assert printed == "ok %norm = {0 _ : nat}, _ : nat, {w _ : nat}. nat"
+printed, = run("%norm ({0 i : nat} -> (x : nat) -> {y : nat} -> nat) : type")
+assert printed == "ok %norm = {0 _ : nat}, _ : nat, {_ : nat}. nat"
 assert run(f"%norm ({printed.removeprefix('ok %norm = ')}) : type") == [printed]
 run(implicit + "f : {1 x : nat}. nat = x => x\ngood = f {7}")
 run(implicit + "f : {1 x : nat} -> nat = x => 1", "requires 1")
 run(implicit + "f : {0 x : nat} -> nat = x => x", "requires 0")
-run(implicit + "f : {w x : nat} -> nat = x => add x x\ngood = f {2}")
+# Implicit groups default to unrestricted. A name spelled w contributes
+# its own parameter, including when it precedes another name.
+assert run("dup : {w : nat} -> nat = w => add w w\n%norm dup {21} : nat")[-1] == "ok %norm = 42"
+assert run("sum : {w x : nat} -> nat = w x => add w x\n%norm sum {19} {23} : nat")[-1] == "ok %norm = 42"
+run("f : {0 i : nat, x : nat, 1 y : nat} -> nat = i x y => add y (add x x)")
+run("bad : {w x : nat} -> nat = x => add x x", "type mismatch")
+
+# Both spellings parse in tight syntax. Render the linear arrow
+# canonically, then reparse the displayed type and replay the proof.
+printed, = run("%norm ((nat -o nat)⊸nat⊸nat) : type")
+assert printed == "ok %norm = ((nat ⊸ nat) ⊸ (nat ⊸ nat))"
+assert run(f"%norm ({printed.removeprefix('ok %norm = ')}) : type") == [printed]
+# Π and λ prefix the same binders. Inferred {x} keeps its own syntax.
+run("id : Π1 x : nat. nat = λx => x\n%check id : nat ⊸ nat")
+run("take : Π{0 a : type}, 1 x : a. a = λ a => λx => x\n%check take 2 : nat")
+run("id : {x} -> x⊸x = y => y\n%check id {nat} 5 : nat")
+linear = "a : type\n%synth use : (a -o a) -o a -o a"
+compact = linear.replace(" -o ", "⊸")
+graph = run(compact, flags=("--proof-graph",))
+assert graph == run(linear, flags=("--proof-graph",))
+with tempfile.TemporaryDirectory() as directory:
+    proof = Path(directory) / "linear.dag"
+    proof.write_text("\n".join(graph) + "\n")
+    assert run(linear, flags=("--verify-proof", proof)) == ["verified 1 LF obligation"]
 run(implicit + "f : {1 a : type} -> a -o a", "quantity 0")
 run(implicit + "bad : token -o vec 2 token = x => cons x (cons x nil)", "inferred many")
 run(implicit + "alias : {0 a : type} -> a -o vec 1 a = singleton")

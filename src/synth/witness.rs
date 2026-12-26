@@ -168,7 +168,7 @@ impl Search<'_> {
                             }
                             Resume::Close(local) => {
                                 self.leave(parent.grades.len());
-                                Step::Check(parent, self.k.lambda(local.name, term))
+                                Step::Check(parent, self.k.bind(local.name, term))
                             }
                             Resume::Right(right) => {
                                 let mut child = parent.clone();

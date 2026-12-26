@@ -48,14 +48,18 @@ private def arguments (arity : Nat) (lhs : Bool) (xs : List String) :
   guard (sep = if lhs then "=" else "=>")
   return (vars,rest)
 
+-- Only an explicit RHS binder group admits the optional marker.
+private def lambdaArguments (arity : Nat) (xs : List String) :=
+  (lambdaBody xs).bind (arguments arity false)
+
 def familyBody (name : String) (arity : Nat) (input : List String) :
     Option (List String × List String) :=
   match input with
-  | "=" :: xs => arguments arity false xs
+  | "=" :: xs => lambdaArguments arity xs
   | ";" :: other :: xs => do
     guard (other = name)
     match xs with
-    | "=" :: rest => arguments arity false rest
+    | "=" :: rest => lambdaArguments arity rest
     | _ => arguments arity true xs
   | _ => none
 
@@ -75,31 +79,62 @@ private theorem arguments_exact {n lhs xs vars body}
   exact ⟨validated.1,validated.2.1,validated.2.2,by
     rw [← same,← drop,List.take_append_drop]⟩
 
+private theorem lambdaArguments_exact {n xs vars body}
+    (ok : lambdaArguments n xs = some (vars,body)) :
+    vars.length = n ∧ vars.all identifier ∧
+    ∃ marker, (marker = [] ∨ marker = ["λ"] ∧ 0 < n) ∧
+      xs = marker ++ vars ++ "=>" :: body := by
+  obtain ⟨ts,read,hit⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨size,ids,_,rfl⟩ := arguments_exact hit
+  refine ⟨size,ids,?_⟩
+  rcases lambdaBody_eq read with rfl | rfl
+  · exact ⟨[],.inl rfl,rfl⟩
+  · refine ⟨["λ"],.inr ⟨rfl,?_⟩,rfl⟩
+    rw [← size]
+    cases vars with
+    | nil => cases body <;> cases read
+    | cons => simp
+
 theorem familyBody_exact {name n xs vars body}
     (ok : familyBody name n xs = some (vars,body)) :
     vars.length = n ∧ vars.all identifier ∧
-    (xs = "=" :: vars ++ "=>" :: body ∨
-     xs = ";" :: name :: "=" :: vars ++ "=>" :: body ∨
+    ((∃ marker, (marker = [] ∨ marker = ["λ"] ∧ 0 < n) ∧
+       (xs = "=" :: marker ++ vars ++ "=>" :: body ∨
+        xs = ";" :: name :: "=" :: marker ++ vars ++ "=>" :: body)) ∨
      xs = ";" :: name :: vars ++ "=" :: body ∧ vars.Nodup) := by
   unfold familyBody at ok
   split at ok <;> try contradiction
-  · obtain ⟨size,ids,_,rfl⟩ := arguments_exact ok
-    exact ⟨size,ids,.inl rfl⟩
+  · obtain ⟨size,ids,m,mark,rfl⟩ := lambdaArguments_exact ok
+    exact ⟨size,ids,.inl ⟨m,mark,.inl rfl⟩⟩
   obtain ⟨_,head,tail⟩ := Option.bind_eq_some_iff.mp ok
   simp [guard] at head
   subst_vars
   split at tail
-  · obtain ⟨size,ids,_,rfl⟩ := arguments_exact tail
-    exact ⟨size,ids,.inr (.inl rfl)⟩
+  · obtain ⟨size,ids,m,mark,rfl⟩ := lambdaArguments_exact tail
+    exact ⟨size,ids,.inl ⟨m,mark,.inr rfl⟩⟩
   · obtain ⟨size,ids,unique,eq⟩ := arguments_exact tail
-    exact ⟨size,ids,.inr (.inr ⟨by rw [eq]; rfl,unique rfl⟩)⟩
+    exact ⟨size,ids,.inr ⟨by rw [eq]; rfl,unique rfl⟩⟩
 
 theorem familyBody_suffix {name n xs vars body}
     (ok : familyBody name n xs = some (vars,body)) : body <:+ xs := by
-  rcases (familyBody_exact ok).2.2 with rfl | rfl | ⟨rfl,_⟩
-  · exact ⟨"=" :: vars ++ ["=>"],by simp [List.append_assoc]⟩
-  · exact ⟨";" :: name :: "=" :: vars ++ ["=>"],by simp [List.append_assoc]⟩
+  rcases (familyBody_exact ok).2.2 with ⟨m,_,rfl | rfl⟩ | ⟨rfl,_⟩
+  · exact ⟨"=" :: m ++ vars ++ ["=>"],by simp [List.append_assoc]⟩
+  · exact ⟨";" :: name :: "=" :: m ++ vars ++ ["=>"],by simp [List.append_assoc]⟩
   · exact ⟨";" :: name :: vars ++ ["="],by simp [List.append_assoc]⟩
+
+-- Both forms of RHS can shadow, while equation parameters must
+-- still be distinct and cannot begin with a lambda marker.
+#guard Id.run do
+  let rhs := ["x","x","=>","x"]
+  let want := some (["x","x"],["x"])
+  for head in [["="],[";","f","="]] do
+    unless familyBody "f" 2 (head ++ rhs) == want &&
+      familyBody "f" 2 (head ++ "λ" :: rhs) == want do return false
+  return (familyBody "f" 2 [";","f","λ","x","y","=","x"]).isNone &&
+    (familyBody "f" 2 [";","f","x","x","=","x"]).isNone &&
+    (familyBody "f" 0 ["=","λ","=>","x"]).isNone &&
+    (familyBody "f" 1 ["=","λ","λ","x","=>","x"]).isNone &&
+    (familyBody "f" 1 ["=","λ","x","=>"]).isNone
 
 #print axioms familyBody_exact
 #print axioms familyBody_suffix

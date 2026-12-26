@@ -365,7 +365,63 @@ def classes():
         spaces = doc("rangeFormatting", range=where(0,7,10),
                      options={"tabSize":2,"insertSpaces":True})
         assert spaces == [{"range":where(0,i,i), "newText":" "} for i in (8,9)]
-        close(v+4)
+        # Only the inferred carrier gets a new lambda. The class names
+        # resolve at their written sites, even beside a literal list.
+        constrained = (base + "\ntwice : [action A]. A ⊸ A\ntwice x = step (step x)\n"
+                       "once : {A} -> [action A]. A ⊸ A = x => step x\n"
+                       "order : {w d : nat}. lt w d -> lt w d\n"
+                       "%class show a where\n  display : a ⊸ nat\n"
+                       "mixed : {0 a : type}, [action a, show a]. a ⊸ nat\n"
+                       "mixed a x = display (step x)\n%use lists\n"
+                       "many : [action A]. A -> list A = x => [step x, step x]\n"
+                       "call : color = twice red")
+        ds = replace(v+5, code(constrained))
+        assert ds == [], ds
+        detail = "twice : {0 A : type}. [action A]. A ⊸ A"
+        assert doc("hover", position=point(11,1))["contents"]["value"] == detail
+        assert doc("hover", position=point(20,15))["contents"]["value"] == detail
+        assert doc("definition", position=point(10,9))[0]["range"] == where(4,7,13)
+        assert doc("definition", position=point(11,21))[0]["range"] == where(11,6,7)
+        assert doc("prepareRename", position=point(10,8)) is None
+        assert doc("definition", position=point(13,24))[0]["range"] == where(13,9,10)
+        assert doc("definition", position=point(13,26))[0]["range"] == where(13,11,12)
+        assert doc("definition", position=point(16,33))[0]["range"] == where(14,7,11)
+        assert doc("definition", position=point(16,38))[0]["range"] == where(16,11,12)
+        assert doc("definition", position=point(19,52))[0]["range"] == where(19,33,34)
+        steps = doc("references", position=point(11,16), context={"includeDeclaration":True})
+        assert len(steps) == 8 and all(r["uri"] == uri for r in steps), steps
+        refs = doc("rename", position=point(10,24), newName="Element")["documentChanges"][0]
+        assert [e["range"] for e in refs["edits"]] == [where(10,i,i+1) for i in (16,20,24)]
+        completions = doc("completion", position=point(13,0))
+        assert next(i for i in completions if i["label"]=="twice")["detail"] == detail
+        assert not any(i["label"].startswith("@") for i in completions)
+        for version, row, text, prefix in [(v+6,10," A","{0 A : type}. "),
+                                           (v+7,12,"A => ","{0 A : type}.")]:
+            action, = doc("codeAction", range=where(row,0,2), context={"diagnostics":[]})
+            edits = action["edit"]["documentChanges"][0]["edits"]
+            assert [e["newText"] for e in edits] == [text, prefix]
+            assert change(version, [{"range":e["range"], "text":e["newText"]} for e in edits]) == []
+        prefixed = "relay : Πx : A. A = λx => x # λx Πx"
+        ds = replace(v+8, code(prefixed))
+        assert ds == [], ds
+        for i in (8,20):
+            keyword = point(0,i)
+            data = doc("semanticTokens/range", range=where(0,i,i+2))["data"]
+            assert data == [keyword["line"],keyword["character"],1,0,0, 0,1,1,2,1], data
+            assert doc("prepareRename", position=keyword) is None
+        assert doc("semanticTokens/range", range=where(0,28,len(prefixed)))["data"] == []
+        assert doc("definition", position=point(0,26))[0]["range"] == where(0,21,22)
+        refs = doc("rename", position=point(0,21), newName="arg")["documentChanges"][0]
+        assert [e["range"] for e in refs["edits"]] == [where(0,i,i+1) for i in (21,26)]
+        assert doc("formatting", options={"tabSize":2,"insertSpaces":True}) == []
+        synthesis = "%class make a where\n  seed : a\n%synth give : [make A]. A"
+        assert replace(v+9, code(synthesis)) == []
+        actions = doc("codeAction", range=where(2,0,6), context={"diagnostics":[]})
+        definition, = [a for a in actions if "checked definition" in a["title"]]
+        edit, = definition["edit"]["documentChanges"][0]["edits"]
+        assert edit["newText"] == "give : {0 A : type}. [make A]. A = x => seed", edit
+        assert change(v+10, [{"range":edit["range"], "text":edit["newText"]}]) == []
+        close(v+10)
     uri, td = previous
 
 
@@ -735,7 +791,7 @@ def run():
     assert len(refs)==5,refs
     assert doc("definition",position=pos(1,19))[0]["range"]==span(1,14,15)
     labels={e["label"] for e in doc("completion",position=pos(3,0))}
-    assert labels>={"u","id","%check","let","in","where"}
+    assert labels>={"u","id","%check","let","in","where","Π","λ"}
     assert labels.isdisjoint({"end","%end"})
     ds=change(3,[{"range":span(1,19,20),"text":"bad"}])
     assert len(ds)==1 and "unknown LF name bad" in ds[0]["message"],ds
@@ -829,10 +885,12 @@ def run():
     assert scoped and all(e["range"]["start"]["line"]==1 for e in scoped)
     close(10)
     for body,proposed in [
-        ("%class make a where\n  seed : a\nuse : {0 a : type, w d : make a}. a = a d => _","seed"),
-        ("%class make a where\n  seed : a\nuse : {0 a b : type, w d : make a}. b = a b d => _",None),
-        ("%class make a where\n  seed : a\nuse : {0 a : type, w d e : make a}. a = a d e => _",None),
-        ("%class make a where\n  seed : a\nuse : {0 a : type, w d : make a}. a = a seed => _",None),
+        ("%class make a where\n  seed : a\nuse : [make A]. A = _","seed"),
+        ("%class make a where\n  seed : a\nuse : [make A]. B = _",None),
+        ("%class make a where\n  seed : a\nuse : [make A, make A]. A = _",None),
+        ("%class make a where\n  seed : a\nuse : [make A]. nat -> A = seed => _",None),
+        ("%class make a where\n  seed : a\nlate : 1 x : A, [make A]. A = x => _","x"),
+        ("first : {d : nat}. nat = d => _","d"),
         ("id : nat -o nat = x => _","x"),
         ("f : nat -o nat\nf a = let v : nat = _ in v","a"),
         ("use : (1 a b c d e f g h : nat) -> nat = a b c d e f g h => add (add (add a b) (add c d)) (add (add e f) (add g _))","h"),
@@ -1088,7 +1146,7 @@ def run():
     use="under : (a -o p) -> p"
     assert open_doc(blocks+use)==[]
     assert doc("definition",position=pos(3,10))[0]["range"]==span(2,7,12)
-    assert "inadmissible context" in replace(2,blocks.replace("1 u","w u")+use)[0]["message"]
+    assert "inadmissible context" in replace(2,blocks.replace("1 u","u")+use)[0]["message"]
     assert replace(3,blocks+use)==[]
     close(3)
     frozen="p : type\n%freeze p\n"

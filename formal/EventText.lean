@@ -230,7 +230,12 @@ private def leaf (owner : Option (Form × Nat)) (atoms : GlobalNames) (families 
     guard (s ∈ atoms.names)
     return (.atom (atoms.names.idxOf s), rest)
 
-private def form (owner : Option (Form × Nat)) (atoms : GlobalNames) (families : Families) (scope : Names) :
+private def form (owner : Option (Form × Nat)) (atoms : GlobalNames) (families : Families) (scope : Names)
+    (fuel : Nat) (tokens : List String) : Parse (Form × List String) := do
+  let some input := LFSyntax.telescope tokens | failure
+  formCore owner atoms families scope fuel input
+
+private def formCore (owner : Option (Form × Nat)) (atoms : GlobalNames) (families : Families) (scope : Names) :
     Nat → List String → Parse (Form × List String)
   | 0, _ => failure
   | n+1, "{" :: "0" :: rest => do

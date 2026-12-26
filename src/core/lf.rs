@@ -62,6 +62,23 @@ pub const TYPE: Id = 1;
 pub const NAT: Id = 2;
 pub const INT: Id = 3;
 
+/// Names are presentation metadata. Anonymous evidence keeps its own
+/// lexical slot through substitution, readback and arena relocation.
+#[derive(Clone, PartialEq, Eq)]
+pub enum BinderName {
+    Named(String),
+    Evidence,
+}
+
+impl BinderName {
+    pub fn hint(&self) -> &str {
+        match self {
+            Self::Named(name) => name,
+            Self::Evidence => "_",
+        }
+    }
+}
+
 // A reader supplies the next connective or the value of a ground
 // comparison. Both children must be decidable, in either polarity.
 pub enum Decision {
@@ -196,7 +213,14 @@ struct Pretty<'a> {
 #[derive(Default)]
 struct PrintedDomains {
     previous: Option<(Qty, Id, bool)>,
-    groups: Vec<(String, String, bool)>,
+    groups: Vec<PrintedGroup>,
+}
+
+struct PrintedGroup {
+    // Anonymous constraints share brackets, never binder names.
+    names: Option<String>,
+    domain: String,
+    hidden: bool,
 }
 
 impl PrintedDomains {
@@ -211,26 +235,49 @@ impl PrintedDomains {
         if self.previous.is_some_and(|(r, old, implicit)| {
             r == q && hidden == implicit && k.same_domain(old, ty, 0, depth)
         }) {
-            let group = &mut self.groups.last_mut().unwrap().0;
+            let group = self.groups.last_mut().unwrap().names.as_mut().unwrap();
             group.push(' ');
             group.push_str(name);
         } else {
-            let grade = if hidden && q == Qty::Many {
-                "w "
-            } else {
-                Kernel::grade(q)
-            };
-            self.groups
-                .push((format!("{grade}{name}"), domain(), hidden));
+            self.groups.push(PrintedGroup {
+                names: Some(format!("{}{name}", Kernel::grade(q))),
+                domain: domain(),
+                hidden,
+            });
         }
         self.previous = Some((q, ty, hidden));
-        &self.groups.last().unwrap().1
+        &self.groups.last().unwrap().domain
+    }
+
+    // Consecutive constraints share one bracketed group. Each
+    // entry is a class application with its own carrier.
+    fn constraint(&mut self, domain: &str) {
+        self.previous = None;
+        let text = domain
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .unwrap_or(domain);
+        if let Some(group) = self.groups.last_mut().filter(|g| g.names.is_none()) {
+            group.domain.push_str(", ");
+            group.domain.push_str(text);
+        } else {
+            self.groups.push(PrintedGroup {
+                names: None,
+                domain: text.to_owned(),
+                hidden: false,
+            });
+        }
     }
 
     fn finish(self) -> String {
         let mut out = String::new();
         let mut braced = false;
-        for (names, domain, hidden) in self.groups {
+        for PrintedGroup {
+            names,
+            domain,
+            hidden,
+        } in self.groups
+        {
             if braced && !hidden {
                 out.push('}');
             }
@@ -240,9 +287,15 @@ impl PrintedDomains {
             if hidden && !braced {
                 out.push('{');
             }
-            out.push_str(&names);
-            out.push_str(" : ");
-            out.push_str(&domain);
+            if let Some(names) = names {
+                out.push_str(&names);
+                out.push_str(" : ");
+                out.push_str(&domain);
+            } else {
+                out.push('[');
+                out.push_str(&domain);
+                out.push(']');
+            }
             braced = hidden;
         }
         if braced {
@@ -552,7 +605,7 @@ pub struct Kernel {
     int_sub: Id,
     int_lt: Id,
     int_ne: Id,
-    names: Vec<String>,
+    names: Vec<BinderName>,
     globals: HashMap<Arc<str>, Id>,
     decls: Vec<Declaration>,
     context: Vec<Local>,
@@ -1022,8 +1075,7 @@ impl Kernel {
         id
     }
     pub fn symbol(&mut self, name: String) -> Id {
-        let i = self.names.len();
-        self.names.push(name);
+        let i = self.remember_name(name);
         self.push(Symbol(i))
     }
     pub fn node(&self, id: Id) -> Node {
@@ -1051,7 +1103,7 @@ impl Kernel {
 
     fn spelling_at(&self, id: Id, scope: PrintScope) -> Option<&str> {
         match self.nodes[id] {
-            Symbol(i) => Some(&self.names[i]),
+            Symbol(i) => Some(self.binder_name(i)),
             Const => {
                 let name = &self.find_decl(id)?.name;
                 if name.starts_with('@') {
@@ -1066,18 +1118,26 @@ impl Kernel {
             _ => None,
         }
     }
-    pub fn remember_name(&mut self, name: String) -> usize {
+    pub(crate) fn remember_binder(&mut self, name: BinderName) -> usize {
         let i = self.names.len();
         self.names.push(name);
         i
     }
-    pub fn binder_name(&self, index: usize) -> &str {
+    pub fn remember_name(&mut self, name: String) -> usize {
+        self.remember_binder(BinderName::Named(name))
+    }
+    pub fn binder(&self, index: usize) -> &BinderName {
         &self.names[index]
     }
-    pub fn lambda(&mut self, name: String, body: Id) -> Id {
-        let i = self.names.len();
-        self.names.push(name);
+    pub fn binder_name(&self, index: usize) -> &str {
+        self.binder(index).hint()
+    }
+    pub fn bind(&mut self, name: BinderName, body: Id) -> Id {
+        let i = self.remember_binder(name);
         self.push(Lam(i, body))
+    }
+    pub fn lambda(&mut self, name: String, body: Id) -> Id {
+        self.bind(BinderName::Named(name), body)
     }
     // Compare a previously checked declaration identity without resolving
     // a private name or shortening a library alias in the current scope.
@@ -2045,7 +2105,7 @@ impl Kernel {
 
     fn label(&self, level: usize) -> &str {
         match self.context[level].name {
-            Some(i) => self.names[i].as_str(),
+            Some(i) => self.binder_name(i),
             None => "local",
         }
     }
@@ -2344,7 +2404,7 @@ impl Kernel {
             } else if let Some((_, carrier)) = self.class_application(dom) {
                 if q != Qty::Many || binder != Binder::Implicit {
                     return Err(
-                        "a class constraint requires an implicit unrestricted binder".into(),
+                        "write a class constraint in brackets, for example [action A]".into(),
                     );
                 }
                 self.judgment(carrier, TYPE, false, ann)?;
@@ -2478,7 +2538,7 @@ impl Kernel {
             if rest.available(base + index) {
                 return Err(format!(
                     "binder {} requires 1, inferred 0: unused at scope exit",
-                    self.names[name]
+                    self.binder_name(name)
                 ));
             }
             ann.record(term, ty);
@@ -2666,6 +2726,10 @@ impl Kernel {
         }
     }
 
+    pub fn constraint_binder(&self, q: Qty, domain: Id, vis: Binder) -> bool {
+        q == Qty::Many && vis == Binder::Implicit && self.class_application(domain).is_some()
+    }
+
     // Stop at an ordinary arrow. Render a shared
     // domain in the scope preceding the first name in its group.
     fn telescope(
@@ -2674,11 +2738,14 @@ impl Kernel {
         mut d: usize,
         mut names: Option<&mut Pretty>,
         module: Module<'_>,
+        types: Option<&Readback>,
+        hidden: &mut Vec<bool>,
     ) -> String {
         let (start, level) = names
             .as_ref()
             .map_or((0, 0), |v| (v.names.len(), v.domains.len()));
         let mut groups = PrintedDomains::default();
+        let base = hidden.len();
         while d != 0 {
             let Pi(q, a, b, vis) = self.node(t) else {
                 break;
@@ -2688,6 +2755,20 @@ impl Kernel {
             }
             let implicit = vis == Binder::Implicit;
             d -= 1;
+            if self.constraint_binder(q, a, vis) {
+                let domain = match &mut names {
+                    Some(ns) => self.pretty_at(a, ns, d, module),
+                    None => self.render_at(a, d, types, module, hidden),
+                };
+                groups.constraint(&domain);
+                if let Some(ns) = &mut names {
+                    ns.names.push(String::new());
+                    ns.domains.push(a);
+                }
+                hidden.push(true);
+                t = b;
+                continue;
+            }
             let name = match &names {
                 Some(ns) => {
                     let label = match vis {
@@ -2700,8 +2781,9 @@ impl Kernel {
             };
             groups.append(self, (q, a, implicit), &name, d, || match &mut names {
                 Some(ns) => self.pretty_at(a, ns, d, module),
-                None => self.render_at(a, d, None, module),
+                None => self.render_at(a, d, types, module, hidden),
             });
+            hidden.push(false);
             if let Some(ns) = &mut names {
                 ns.names.push(name);
                 ns.domains.push(a);
@@ -2715,8 +2797,9 @@ impl Kernel {
                 ns.names.truncate(start);
                 body
             }
-            None => self.render_at(t, d, None, module),
+            None => self.render_at(t, d, types, module, hidden),
         };
+        hidden.truncate(base);
         format!("{}. {body}", groups.finish())
     }
 
@@ -2770,7 +2853,7 @@ impl Kernel {
                 Pi(_, _, _, Binder::Named(_) | Binder::Implicit)
             )
         {
-            self.telescope(t, d, Some(&mut env), module)
+            self.telescope(t, d, Some(&mut env), module, None, &mut Vec::new())
         } else {
             self.pretty_at(t, &mut env, d, module)
         }
@@ -2820,7 +2903,10 @@ impl Kernel {
         match self.node(t) {
             Var(i) if i < env.names.len() => env.names[env.names.len() - 1 - i].clone(),
             Pi(_, _, _, Binder::Named(_) | Binder::Implicit) => {
-                format!("({})", self.telescope(t, d, Some(env), module))
+                format!(
+                    "({})",
+                    self.telescope(t, d, Some(env), module, None, &mut Vec::new())
+                )
             }
             Pi(q, a, b, Binder::Arrow) => {
                 let domain = self.pretty_at(a, env, d - 1, module);
@@ -2860,7 +2946,7 @@ impl Kernel {
                 self.pretty_at(l, env, d - 1, module),
                 self.pretty_at(r, env, d - 1, module)
             ),
-            _ => self.render_at(t, d, None, module),
+            _ => self.render_at(t, d, None, module, &mut Vec::new()),
         }
     }
     pub fn render(&self, t: Id, d: usize) -> String {
@@ -2870,23 +2956,30 @@ impl Kernel {
                 Pi(_, _, _, Binder::Named(_) | Binder::Implicit)
             )
         {
-            self.telescope(t, d, None, None)
+            self.telescope(t, d, None, None, None, &mut Vec::new())
         } else {
-            self.render_at(t, d, None, None)
+            self.render_at(t, d, None, None, &mut Vec::new())
         }
     }
     pub fn render_normal(&self, nf: &Readback, d: usize) -> String {
         if nf.ascriptions.is_empty() && nf.dictionaries.is_empty() {
             self.render(nf.term, d)
         } else {
-            self.render_at(nf.term, d, Some(nf), None)
+            self.render_at(nf.term, d, Some(nf), None, &mut Vec::new())
         }
     }
-    fn render_at(&self, t: Id, d: usize, types: Option<&Readback>, module: Module<'_>) -> String {
+    fn render_at(
+        &self,
+        t: Id,
+        d: usize,
+        types: Option<&Readback>,
+        module: Module<'_>,
+        hidden: &mut Vec<bool>,
+    ) -> String {
         if d == 0 {
             return "...".to_string();
         }
-        let sub = |i| self.render_at(i, d - 1, types, module);
+        let mut sub = |i| self.render_at(i, d - 1, types, module, hidden);
         if let Some(name) = self.neutral_method(t) {
             return local_name(&name, module).to_owned();
         }
@@ -2895,14 +2988,17 @@ impl Kernel {
             Unpack(s, h) => format!("unpack ({}) ({})", sub(s), sub(h)),
             Counter(x, n) => format!("counter {} {}", sub(x), sub(n)),
             Type => "type".to_string(),
-            Symbol(i) => self.names[i].clone(),
+            Symbol(i) => self.binder_name(i).to_owned(),
             Kind => "kind".to_string(),
             Const => {
                 let scope = module.map_or_else(|| self.print_scope(), |(_, scope)| scope);
                 local_name(self.spelling_at(t, scope).unwrap(), module).to_owned()
             }
             Num(n) | Integer(n) => self.pool.show(n),
-            Var(i) => format!("#{}", i),
+            Var(i) => {
+                let skipped = hidden.iter().rev().take(i).filter(|&&hide| hide).count();
+                format!("#{}", i - skipped)
+            }
             // Applying a lambda can hide its original implicit telescope.
             // A registered dictionary is still evidence, even in errors
             // rendered before a normal-form annotation is available.
@@ -2922,26 +3018,32 @@ impl Kernel {
                 }
             }
             App(f, x) => format!("({} {})", sub(f), sub(x)),
-            Pi(_, _, _, Binder::Named(_) | Binder::Implicit) if types.is_none() => {
-                format!("({})", self.telescope(t, d, None, module))
+            Pi(_, _, _, Binder::Named(_) | Binder::Implicit) => {
+                format!("({})", self.telescope(t, d, None, module, types, hidden))
             }
-            Pi(Qty::Zero, a, b, Binder::Arrow) if a != TYPE => {
-                format!("(0 _ : {}. {})", sub(a), sub(b))
+            Pi(q, a, b, Binder::Arrow) => {
+                let domain = sub(a);
+                hidden.push(false);
+                let body = self.render_at(b, d - 1, types, module, hidden);
+                hidden.pop();
+                if q == Qty::Zero && a != TYPE {
+                    format!("(0 _ : {domain}. {body})")
+                } else {
+                    let arrow = if q == Qty::One { "⊸" } else { "->" };
+                    format!("({domain} {arrow} {body})")
+                }
             }
-            Pi(q, a, b, Binder::Arrow) => format!(
-                "({} {} {})",
-                sub(a),
-                if q == Qty::One { "⊸" } else { "->" },
-                sub(b)
-            ),
-            Pi(q, a, b, Binder::Implicit) => {
-                let grade = if q == Qty::Many { "w" } else { q.name() };
-                format!("({{{grade} _ : {}}}. {})", sub(a), sub(b))
+            Lam(i, b) => {
+                let constraint = matches!(self.binder(i), BinderName::Evidence);
+                hidden.push(constraint);
+                let body = self.render_at(b, d - 1, types, module, hidden);
+                hidden.pop();
+                if constraint {
+                    body
+                } else {
+                    format!("(_ => {body})")
+                }
             }
-            Pi(q, a, b, Binder::Named(_)) => {
-                format!("({}_ : {}. {})", Self::grade(q), sub(a), sub(b))
-            }
-            Lam(_, b) => format!("(_ => {})", sub(b)),
             Not(a) => format!("not {}", sub(a)),
             Pair(x, y) => format!("<{}, {}>", sub(x), sub(y)),
             With(x, y) => format!("({} & {})", sub(x), sub(y)),
@@ -2951,10 +3053,37 @@ impl Kernel {
             Cut(x, y) => format!("cut {} {}", sub(x), sub(y)),
         };
         match types.and_then(|nf| nf.ascriptions.get(&t)) {
-            Some(&ty) => format!("({text} : {})", sub(ty)),
+            Some(&ty) => format!(
+                "({text} : {})",
+                self.render_at(ty, d - 1, types, module, hidden)
+            ),
             None => text,
         }
     }
+}
+
+#[test]
+fn anonymous_binders_survive_relocation_but_not_rollback() {
+    let mut original = Kernel::new(10_000);
+    let shared = original.mark();
+    let hidden = original.bind(BinderName::Evidence, NAT);
+    let end = original.mark();
+
+    // Reuse the same name slot and the same display hint for an
+    // ordinary binder. Neither gives it the status of evidence.
+    let mut fork = original.fork_at(end, None);
+    assert_eq!(fork.render(hidden, 4), "nat");
+    fork.rewind(shared);
+    let named = fork.lambda(BinderName::Evidence.hint().to_owned(), NAT);
+    assert_eq!(fork.render(named, 4), "(_ => nat)");
+
+    // The copied evidence now follows the ordinary binder.
+    let mut moved = Relocation::new(shared);
+    let imported = fork
+        .relocate(&original, &mut moved, shared, end, [hidden].into_iter())
+        .unwrap();
+    assert_eq!(fork.render(imported[0], 4), "nat");
+    assert_eq!(fork.render(named, 4), "(_ => nat)");
 }
 
 #[test]

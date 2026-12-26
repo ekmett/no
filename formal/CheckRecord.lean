@@ -100,9 +100,10 @@ import SignedAir
 #guard Id.run do
   let read := fun ty => No.EventText.header ("pi : " ++ ty ++ "\n%synth goal : (nat -> nat) -o nat")
   let some h := read "{Y X} -> X -o Y" | return false
+  let some lower := read "{w x} -> x ⊸ w" | return false
   let some b := read "{0 Y X : type} -> X -o Y" | return false
   let some c := read "X -o Y" | return false
-  return decide (h.objects = b.objects ∧ h.objects ≠ c.objects ∧
+  return decide (h.objects = b.objects ∧ h.objects = lower.objects ∧ h.objects ≠ c.objects ∧
     h.target = .arr false .one (.arr false .many (.atom 0) (.atom 0)) (.atom 0)) &&
     ["(w, x : nat) -> nat","(1 x : nat) -o nat","(x : nat) (y : nat) -> nat",
       "(x : nat). nat","pi (x : nat). nat","pi {Y X}. X -o Y"].all (fun bad => (read bad).isNone)
@@ -144,6 +145,23 @@ import SignedAir
     (No.LFSyntax.tokens ("goal : " ++ ty)) | return false
   return decide (h.target = c.target ∧ row.ty = h.target.dataRaw ∧
     row.binders = ["pi","implicit","pi","pi","pi"])
+
+-- Π introduces the whole dotted telescope. All three LF readers
+-- must agree about the grades and the scope of the implicit index.
+#guard Id.run do
+  let header := "p : nat -> type\n%synth use : "
+  let ty := "Π{0 n : nat}, 1 h : p n. p n"
+  let some h := No.EventText.subjectHeader (header ++ ty) | return false
+  let some table := No.EventText.Subject.dictionary h [] | return false
+  let some (row,[]) := No.EventText.Subject.declaration h table []
+    (No.LFSyntax.tokens ("use : " ++ ty)) | return false
+  let read := fun t => (No.LFRelative.parse (header ++ t)).map (fun s => (s.goal,s.binders))
+  return row.binders == ["implicit","pi"] && row.ty == h.target.dataRaw &&
+    (read ty).isSome && read ty == read "{0 n : nat} -> (1 h : p n) -> p n" &&
+    No.FindText.validate "%find answer through 3 : not (Πx : nat. lt x 2)" "answer = counter 2 decide" &&
+    ["Π", "Πnat", "Π x : nat -> nat", "Π(x : nat) -> nat", "Π{0 x : nat} -> nat",
+     "ΠΠ x : nat. nat", "x : nat, Πy : nat. nat", "λx : nat. nat"].all fun bad =>
+      (read bad).isNone && (No.EventText.header (header ++ bad)).isNone
 
 -- A grouped open product retains its own scope, including when the
 -- outer domain is also a product. Explicit parentheses are optional

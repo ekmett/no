@@ -76,8 +76,33 @@ references, highlighting and rename. The action **Make inferred parameters
 explicit** inserts the corresponding products and any outer lambdas.
 Formatting preserves the choice of implicit or explicit syntax.
 
+For example, consider this definition.
+
+```
+%class action a where
+  step : a ⊸ a
+
+twice : [action A]. A ⊸ A
+twice x = step (step x)
+```
+
+Hovering over `twice` shows `twice : {0 A : type}. [action A]. A ⊸ A`.
+Making the inferred parameter explicit changes the equation to
+`twice A x = step (step x)`. The class evidence stays anonymous. You
+can navigate to `action` and `step` and rename their written uses.
+Several classes can share a group, as in
+`{0 a : type}, [action a, show a]. a ⊸ nat`. A term such as
+`[step x, step x]` still denotes a list when `%use lists` is in scope.
+
+In typed braces, `{d : T}` binds an unrestricted parameter. Writing
+`{w d : T}` binds two unrestricted parameters named `w` and `d`.
+Use `{0 d : T}` for an erased parameter and `{1 d : T}` for a linear one.
+
 The server accepts both `-o` and `⊸` for a linear arrow. Hovers and
 generated signatures use `⊸`. Formatting preserves the spelling you wrote.
+The optional `Π` and `λ` prefixes are separate keywords even when they
+touch a name. In `relay : Πx : A. A = λx => x`, renaming the argument
+of the lambda leaves the product binder alone.
 
 ## Checked edits
 

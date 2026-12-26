@@ -125,6 +125,7 @@ def readApplication (resolve : String → Option Raw) (hidden : Raw → Bool)
 -- applicative body. Types and linear uses are checked independently.
 def readBodyIn (names tokens : List String)
     (hidden : Nat → Raw → Bool := fun _ _ => false) : Option Raw := do
+  let tokens ← LFSyntax.lambdaBody tokens
   let vars := tokens.takeWhile (· != "=>")
   let (binders,spine) ← match tokens.drop vars.length with
     | [] => pure ([],tokens)

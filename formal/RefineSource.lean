@@ -35,7 +35,7 @@ private def product (prev : Option Expr) (term : Expr) : Expr :=
 def expression : Nat → List String → Option (Expr × List String)
   | 0,_ => none
   | n+1,ts => do
-    if let x :: "=>" :: rest := ts then
+    if let x :: "=>" :: rest := ← LFSyntax.lambdaBody ts then
       guard (LFSyntax.identifier x)
       let (body,tail) ← expression n rest
       return (.lam x body,tail)

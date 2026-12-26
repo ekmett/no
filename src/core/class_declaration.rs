@@ -130,12 +130,7 @@ impl Parser {
             let result = k.weaken(field, 1)?;
             let tail = k.push(Node::Pi(Qty::Many, dictionary, result, Binder::Implicit));
             let ty = k.push(Node::Pi(Qty::Zero, TYPE, tail, Binder::Implicit));
-            let binder = if carrier == "dict" {
-                "instance"
-            } else {
-                "dict"
-            };
-            let get = k.lambda(binder.into(), value);
+            let get = k.bind(crate::lf::BinderName::Evidence, value);
             let get = k.lambda(carrier.clone(), get);
             k.check_closed(ty, TYPE, false)?;
             k.check_closed(get, ty, true)?;

@@ -43,9 +43,15 @@ a refund. [Literate No](LF.md#literate-source-files) accepts Bird-style
 
 Run `"$no" examples/action.no` to try [type classes](LF.md#type-classes).
 The [example](examples/action.no) proves that two steps restore a barrier
-and shows why they change a traffic signal. Both use the same `twice`
-function. Its [implicit arguments](LF.md#implicit-arguments)
-`{0 a : type, w d : action a}` supply the state type and its operations.
+and shows why they change a traffic signal. Both use the same function.
+
+```no
+twice : [action A]. A ⊸ A
+twice x = step (step x)
+```
+
+No infers the state type `A` and supplies the same `action` instance to
+both calls of `step`.
 
 Check the proofs for two choices of observable behavior.
 

@@ -2,10 +2,10 @@
 coin : type
 bill : coin
 tree : type
-leaf : coin -o tree
-tag : {0 label : coin}. coin -o tree
+leaf : coin ⊸ tree
+tag : {0 label : coin}. coin ⊸ tree
 shared : coin -> tree
-node : tree -o tree -o tree
+node : tree ⊸ tree ⊸ tree
 
 mirror : tree -> tree -> type
 %mode mirror +X -Y
@@ -16,7 +16,7 @@ mirNode : {0 a b c d : tree}. mirror a c -> mirror b d ->
   mirror (node a b) (node d c)
 
 %block owns : block {1 x : coin}
-%block borrow : block {w x : coin}
+%block borrow : block {x : coin}
 %block label : block {0 x : coin}
 %worlds (owns | borrow | label) (coin) (tree) (mirror _ _)
 %terminates X (mirror X _)

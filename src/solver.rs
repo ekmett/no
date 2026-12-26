@@ -1667,14 +1667,15 @@ impl State {
             && (prog.implicit(head, i) || self.returned.binary_search(&(id, i)).is_ok())
     }
 
-    // Braces select the next implicit binder. After an omitted field,
-    // the reader must infer the rest of that implicit run as well.
-    fn hidden_argument(&self, arg: Id, implicit: bool, gap: bool) -> bool {
-        match self.heap[self.get(arg)] {
-            Term::Dictionary(_) => true,
-            Term::Forced(_) => implicit,
-            _ => gap && implicit,
+    // Evidence never consumes a brace. An omitted private type still
+    // requires inference of the rest of that implicit run.
+    fn hidden_argument(&self, arg: Id, implicit: bool, gap: &mut bool) -> bool {
+        let term = &self.heap[self.get(arg)];
+        if matches!(term, Term::Dictionary(_)) {
+            return true;
         }
+        *gap = implicit && (*gap || matches!(term, Term::Forced(_)));
+        *gap
     }
 
     fn presentation(&self, id: Id) -> Id {
@@ -1831,8 +1832,7 @@ impl State {
         let mut gap = false;
         for (i, &arg) in args.iter().enumerate() {
             let implicit = self.implicit(if shown.is_some() { slot } else { id }, f, i, prog);
-            gap = self.hidden_argument(arg, implicit, gap);
-            if gap {
+            if self.hidden_argument(arg, implicit, &mut gap) {
                 continue;
             }
             // Preserve any actual assignment. Leave an inserted open
@@ -2008,22 +2008,19 @@ impl State {
         let mut s = projection.map_or(name, |p| p.source.as_str()).to_owned();
         let mut steps = projection.into_iter().flat_map(|p| &p.steps).peekable();
         let mut applied = false;
-        let mut gap = false;
         for i in 0..=arity {
             while let Some(&(_, first)) = steps.next_if(|(at, _)| *at == i) {
                 if applied {
                     s = format!("({s})");
                 }
                 applied = false;
-                gap = false;
                 let select = if first { "fst" } else { "snd" };
                 s = format!("({select} {s})");
             }
             if i == arity {
                 break;
             }
-            gap = prog.dictionary(name, i) || gap && prog.implicit(name, i);
-            if gap {
+            if prog.dictionary(name, i) {
                 continue;
             }
             s.push(' ');
@@ -2244,8 +2241,7 @@ impl State {
                 let mut gap = false;
                 for (i, &j) in args.iter().enumerate() {
                     let implicit = self.implicit(slot, f, i, prog);
-                    gap = self.hidden_argument(j, implicit, gap);
-                    if gap {
+                    if self.hidden_argument(j, implicit, &mut gap) {
                         continue;
                     }
                     let signed = self.integer_list(prog, f, i, j, |k| args.get(k).copied());

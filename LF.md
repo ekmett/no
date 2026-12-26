@@ -371,8 +371,8 @@ The binder dot works with or without spaces. `x : A.foo` and `x : A. foo`
 have the same meaning. Write `A::foo` to name a member of module `A`,
 even when a local type parameter is also called `A`.
 
-Write `x y => body` for `x => (y => body)`. At the start of an expression,
-every name before `=>` is a binder. In `k x => x`, even `k` is bound.
+Write `x y => body` for `x => (y => body)`. You can prefix a lambda with
+`λ`, as in `λx y => body`. In `k x => x`, even `k` is bound.
 To pass a lambda to a function, write `k (x => x)`. Within a case arm the
 first `=>` separates the pattern from the expression. The name `fn` is
 available like any other identifier.
@@ -392,7 +392,9 @@ available like any other identifier.
   Use `0` for erased arguments, `1` for linear arguments and omit the
   grade for unrestricted arguments. Above, `a` is erased and `x`, `y`
   and `p` are unrestricted. In `w x : nat. T w x`, both `w` and `x` are
-  names. Implicit brace binders retain their explicit grades.
+  names. Inside typed braces, `w` is now a name too. If older code uses
+  `{w x : nat}` for one unrestricted argument, change it to `{x : nat}`.
+  The old spelling now binds two names.
 - For object arguments `A ⊸ B` and `A -> B` abbreviate linear and
   unrestricted products. Application associates left, arrows associate
   right, and `&` binds tighter than arrows. Lambda terms check against
@@ -412,15 +414,16 @@ available like any other identifier.
   The LF step budget covers one file. In a file with queries, LF checking uses the default budget and `--steps` applies to each search. Use trusted input. Very deep terms can
   exhaust the native stack.
 
-The dot belongs to the binder group even inside a `%check`. The first
-command below checks a dependent type against `type`. The second checks
+You can prefix a dotted telescope with `Π`. The dot separates the binders
+from the result even inside a `%check`. The first command below checks
+a dependent type against `type`. The second checks
 a function against a dependent type. Parenthesize a dependent type passed
 as an argument, as in `not (1 x : int. lt 0 x)`. Parentheses also clarify
 nested domains such as `0 p : (i : nat. type). p 0 -o p 0`.
 
 ```no
 %check 0 n : nat. lt n 2 : type
-%check (a x => x) : 0 a : type, 1 x : a. a
+%check (λa x => x) : Π 0 a : type, 1 x : a. a
 ```
 
 [Bidirectional checking](src/core/lf.rs) keeps a lexical telescope and a
@@ -882,7 +885,8 @@ pairWith : nat -> {0 b : type}. b -> nat & b = n b x => <n, x>
 
 End the telescope with a dot, even for one implicit parameter.
 Group consecutive implicit parameters inside one pair of braces.
-Separate typed groups with commas and give each group its own grade.
+Separate typed groups with commas. Each group defaults to unrestricted
+use. Write `{0 x : T}` for an erased argument or `{1 x : T}` for a linear one.
 A later group can refer to an earlier one, as in
 `{0 n : nat, 0 xs : vec n nat}. nat`. Keep explicit parameters outside
 the braces, as in `n : nat, {0 a : type}. a -> vec n a` in
@@ -907,8 +911,8 @@ accepts `{0 n : nat} -> {0 a : type} ->` and
 `{0 n : nat}, {0 a : type}.` for the same parameters. At a call site,
 supply each argument in its own braces, in order, as in
 `cons {0} {nat}` above. The
-[untyped form](#named-inferred-parameters) `{X Y} ->` still asks No
-to infer the parameter types.
+[untyped form](#named-inferred-parameters) `{x} ->` asks No to infer the
+type of `x` and binds it at grade zero.
 
 The [elaborator](src/core/elab.rs) inserts fresh holes at omitted positions
 and matches argument types and the expected result against dependent
@@ -985,23 +989,33 @@ lets us write the programs that use these operations once.
 ```no
 %class action a where
   start : a
-  step : a -o a
+  step : a ⊸ a
 
-advance : {0 a : type, w d : action a}. a =
-  a d => step start
-twice : {0 a : type, w d : action a}. a -o a =
-  a d x => step (step x)
+advance : [action A]. A = step start
+
+twice : [action A]. A ⊸ A
+twice x = step (step x)
 ```
 
-The erased argument `a` is the state type. The second implicit parameter
-`w d : action a` gives the function evidence that `a` supports the methods.
-No passes this evidence to `start` and `step` automatically. The quantity
-`w` allows reuse. In `twice`, both calls to `step` use the same evidence
-while the linear state `x` is consumed exactly once.
+`[action A]` requires an instance of `action` for the state type `A`.
+No [generalizes the uppercase name](#inferred-lf-parameters) and supplies
+the same instance to both calls of `step`. The inner call consumes the
+linear state `x`. The outer call consumes the result.
 
-`action a` is a constraint. Use it in an unrestricted implicit binder
-on the abstract type `a`. You cannot pass an implementation as a value,
-alias the class or name a particular instance at a call site.
+To bind the type yourself, use an explicit type parameter.
+
+```no
+twice : {0 a : type}, [action a]. a ⊸ a
+twice a x = step (step x)
+```
+
+The equation now binds `a` as well as `x`. The bracketed constraint
+introduces no name. You cannot supply an implementation at a call site.
+No resolves the methods from the constraints in scope and the available
+instances.
+
+For several constraints, write `{0 a : type}, [action a, show a]. T`.
+Each constraint must follow the parameters it uses.
 
 ```no
 %data color : type where
@@ -1022,13 +1036,33 @@ alias the class or name a particular instance at a call site.
 
 The expected type `color` supplies the missing state type in `advance`.
 The signal starts at `red`, so the first result is `green`. In `twice red`,
-the argument already determines the state type. The second result is
-`amber`.
+the argument already determines the state type. Both `twice red` and
+`twice {color} red` give `amber`. The braces supply the type. They cannot
+select an instance.
 
 A bare definition `next = advance` leaves the state type unknown. Write
 `next : color = advance` to fix it. No resolves method calls during
 elaboration and checks the resulting LF term with the usual type and
 usage rules.
+
+A constraint can also follow an ordinary argument. Here `move color`
+still expects a linear state before it needs the `action color` instance.
+
+```no
+move : 0 a : type, 1 x : a, [action a]. a
+move a x = step x
+fromRed : (color ⊸ color) ⊸ color
+fromRed f = f red
+
+%norm fromRed (move color) : color
+```
+
+`fromRed` expects a `color ⊸ color` function. No checks `move color` here
+as `x => move color x`, so the result is `green`. This η-expansion preserves
+the order, grades and visibility of ordinary arguments. The instance
+must be in scope. If the expected type is already
+`1 x : color, [action color]. color`, No passes `move color` through
+unchanged and leaves instance resolution to the caller.
 
 Declare one method signature per line. The method names enter scope
 like other LF declarations. An instance supplies exactly one equation
@@ -1182,9 +1216,9 @@ The checker validates the assembled term again.
 
 Before trying one or two arguments, ordinary search checks whether a
 head can accept that many arguments and return the required type. For
-example, a method with type `{0 a : type, w d : action a}. a -o a`
+example, a method with type `[action A]. A ⊸ A`
 returns a named carrier or a local type parameter, so search can skip
-all two-argument calls to it. An unconstrained `a` might itself be a
+all two-argument calls to it. An unconstrained `A` might itself be a
 function. Search still probes those calls in order. Inspecting a
 telescope costs steps, so the minimum `--steps` budget can change.
 
@@ -2206,6 +2240,8 @@ The `--steps` budget applies separately. Replay regenerates the graph
 from the checked terms and requires a [byte-for-byte match](tests/explicit.py),
 including binder forms (anonymous, named or implicit), grades and the
 final newline. Both spellings of a named binder produce the same graph.
+The graph still records an unrestricted implicit binder as `implicit w`.
+In source, omit its grade.
 
 The graph also records the bound for `%find`, the forward map for
 `%contra` and the pattern and ground answer for each `%query`. A single
@@ -2659,27 +2695,26 @@ to a function that ignores its argument. Lean checks all helpers and
 instances, including those omitted from the graph. For each instance
 the proof uses, the graph must match all its methods.
 
-For a class `action a` with methods `start : a` and `step : a -o a`, these
+For a class `action a` with methods `start : a` and `step : a ⊸ a`, these
 helpers can appear between the class and its instances.
 
 ```no
-twice : {0 a : type, w d : action a}. a -o a
-twice a d x = step (step x)
-advance : {0 a : type, w d : action a}. a = a d => twice start
+twice : [action A]. A ⊸ A
+twice x = step (step x)
+advance : {0 a : type}, [action a]. a = a => twice start
 ```
 
-The `w` binder lets both calls to `step` use the same dictionary.
-The linear argument `x` is still used exactly once. With `red : color`
-and an instance for `color`, a proof can use `twice red` or `x => twice x`.
+The explicitly bound `a` appears in the lambda. With `red : color` and
+an instance for `color`, a proof can use `twice red` or `x => twice x`.
 
-The helper fragment supports one implicit type and its class constraint.
+The Lean helper fragment supports one implicit type and one constraint.
 A call to a method or an earlier helper can infer the carrier from the
 expected result, as in `twice start`. An argument whose type is already
 known can also determine the carrier. For example, add the method
-`sink : a -> color -o color` to `action` and define this helper.
+`sink : a -> color ⊸ color` to `action` and define this helper.
 
 ```no
-relay : {0 a : type, w d : action a}. a -> color -o color = a d x => sink x
+relay : {0 a : type}, [action a]. a -> color ⊸ color = a x => sink x
 ```
 
 Here `x : a` determines the carrier of `sink`. With `high : flag` and

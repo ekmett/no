@@ -60,7 +60,7 @@ def formula (binders : Slots) := formulaWith binders.contains (ix binders)
 def query (src : String) : Option Query := do
   let "%find" :: name :: "through" :: limit :: ":" :: "not" :: "(" :: fields :=
     tokens src | failure
-  let (stop,q,[binder],domain) ← namedBinder fields | failure
+  let (stop,q,[binder],domain) ← namedBinder (← telescope fields) | failure
   let rest ← stop.close (← natDomain domain)
   guard (constantName name)
   let bound ← limit.toNat?

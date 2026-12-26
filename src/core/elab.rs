@@ -7,7 +7,7 @@ pub mod coverage;
 mod dictionaries;
 #[path = "local_defs.rs"]
 mod local_defs;
-use crate::lf::{Binder, Id, Kernel, NaturalOp, Node::*, INT, KIND, NAT, TYPE};
+use crate::lf::{Binder, BinderName, Id, Kernel, NaturalOp, Node::*, INT, KIND, NAT, TYPE};
 use crate::number::{zero, Word};
 use crate::scope::{visible, Scope};
 use crate::usage::{Qty, Tape, Use};
@@ -442,6 +442,7 @@ struct Arithmetic {
 }
 
 enum Resume<'a> {
+    Replacement(Vec<usize>),
     Annotation(local_defs::Definitions<'a>, &'a LocalDef),
     Value(local_defs::Definitions<'a>, Id, Option<Id>),
     Apply(Application, Operand),
@@ -474,6 +475,9 @@ enum Step {
 
 struct Elab<'a> {
     dictionaries: Dictionaries,
+    // Hidden lambda levels absent from the source term. Candidate
+    // syntax from search already counts every kernel binder.
+    inserted: Option<Vec<usize>>,
     expansion: Option<Box<Expansion<'a>>>,
     names: Option<&'a Scope>,
     focus: Option<Id>,
@@ -499,6 +503,7 @@ impl<'a> Elab<'a> {
             k,
             written,
             dictionaries: Dictionaries::default(),
+            inserted: None,
             expansion: None,
             names: None,
             focus,
@@ -515,6 +520,20 @@ impl<'a> Elab<'a> {
             enclosing: Vec::new(),
             goal: None,
         }
+    }
+
+    fn source(
+        k: &'a mut Kernel,
+        written: &'a HashSet<Id>,
+        names: &'a Scope,
+        bindings: &'a Locals,
+        focus: Option<Id>,
+    ) -> Self {
+        let mut e = Self::new(k, written, &[], focus);
+        e.names = Some(names);
+        e.inserted = Some(Vec::new());
+        e.use_bindings(bindings);
+        e
     }
 }
 
@@ -596,10 +615,7 @@ pub(crate) fn in_bindings(
     names: &Scope,
     bindings: &Locals,
 ) -> Result<(Id, Option<Id>), String> {
-    let mut e = Elab::new(k, written, &[], None);
-    e.names = Some(names);
-    e.use_bindings(bindings);
-    e.elaborate(term, expected)
+    Elab::source(k, written, names, bindings, None).elaborate(term, expected)
 }
 
 impl Elab<'_> {
@@ -627,10 +643,14 @@ pub fn filled(
     input: &crate::lf_parse::Incomplete<'_>,
     slots: &[(Id, Option<Id>)],
 ) -> Result<(), String> {
-    let mut e = Elab::new(k, input.written, &[], None);
-    e.names = Some(input.candidates.scope);
+    let mut e = Elab::source(
+        k,
+        input.written,
+        input.candidates.scope,
+        input.bindings,
+        None,
+    );
     e.slots = slots;
-    e.use_bindings(input.bindings);
     let (v, _) = e.term(input.raw, Some(input.ty))?;
     e.resolve_dictionaries(0, true)?;
     e.validate_locals(&[])?;
@@ -646,10 +666,14 @@ pub fn inspect(
     marker: Id,
     slots: &[(Id, Option<Id>)],
 ) -> Result<Goal, String> {
-    let mut e = Elab::new(k, input.written, &[], Some(marker));
-    e.names = Some(input.candidates.scope);
+    let mut e = Elab::source(
+        k,
+        input.written,
+        input.candidates.scope,
+        input.bindings,
+        Some(marker),
+    );
     e.slots = slots;
-    e.use_bindings(input.bindings);
     let (term, _) = e.term(input.raw, Some(input.ty))?;
     e.resolve_dictionaries(0, true)?;
     let mut g = e
@@ -1481,6 +1505,14 @@ impl<'a> Elab<'a> {
         pending: &mut Vec<Resume<'a>>,
     ) -> Result<Step, String> {
         Ok(match frame {
+            Resume::Replacement(levels) => {
+                self.inserted = Some(levels);
+                if introduced {
+                    Step::Introduced(value)
+                } else {
+                    Step::Done(value)
+                }
+            }
             Resume::Annotation(defs, def) => {
                 pending.push(Resume::Value(defs, def.key, Some(value.0)));
                 Step::Enter(def.value, Some(value.0))
@@ -1559,6 +1591,26 @@ impl<'a> Elab<'a> {
             Some(a) => Some(self.normal(a, d)?),
             None => None,
         };
+        if matches!(self.k.node(t), Lam(..) | Pi(..))
+            || (self.introduces(want) && !self.forwarded(t, want.unwrap())?)
+        {
+            let scope = self.scope.len();
+            let depth = self.inserted.as_ref().map_or(0, Vec::len);
+            let outer = self.dictionaries.current;
+            let result = self.telescope(t, expected, want);
+            self.dictionaries.current = outer;
+            self.locals.truncate(d);
+            self.scope.truncate(scope);
+            if let Some(levels) = &mut self.inserted {
+                levels.truncate(depth);
+            }
+            let value = result?;
+            return Ok(if want == Some(value.1) {
+                Step::Introduced(value)
+            } else {
+                Step::Done(value)
+            });
+        }
         if self.focus == Some(t) {
             let ty = want.ok_or("hole needs an expected type".to_string())?;
             if self.scope.len() != self.locals.len() {
@@ -1587,7 +1639,12 @@ impl<'a> Elab<'a> {
             }
             if let Some(&(_, replacement)) = self.slots.iter().find(|&&(id, _)| id == t) {
                 return match replacement {
-                    Some(value) => Ok(Step::Enter(value, expected)),
+                    Some(value) => {
+                        if let Some(levels) = self.inserted.take() {
+                            pending.push(Resume::Replacement(levels));
+                        }
+                        Ok(Step::Enter(value, expected))
+                    }
                     None => Ok(Step::Done((
                         t,
                         want.ok_or("hole needs an expected type".to_string())?,
@@ -1613,20 +1670,6 @@ impl<'a> Elab<'a> {
             }
             App(_, _) | Var(_) | Const => {
                 return self.spine(t, expected, want, Vec::new(), pending)
-            }
-            Lam(..) | Pi(..) => {
-                let scope = self.scope.len();
-                let outer = self.dictionaries.current;
-                let result = self.telescope(t, expected, want);
-                self.dictionaries.current = outer;
-                self.locals.truncate(d);
-                self.scope.truncate(scope);
-                let value = result?;
-                return Ok(if want == Some(value.1) {
-                    Step::Introduced(value)
-                } else {
-                    Step::Done(value)
-                });
             }
             Pair(a, b) => {
                 let (l, r) = match want.map(|x| self.k.node(x)) {
@@ -1755,6 +1798,88 @@ impl<'a> Elab<'a> {
         Ok((v, ty))
     }
 
+    fn introduces(&self, expected: Option<Id>) -> bool {
+        self.inserted.is_some()
+            && matches!(expected.map(|t| self.k.node(t)), Some(Pi(q, dom, _, vis))
+                if self.k.constraint_binder(q, dom, vis))
+    }
+
+    fn source_index(&mut self, mut i: usize) -> Result<usize, String> {
+        if let Some(levels) = &self.inserted {
+            for &level in levels.iter().rev() {
+                if i < self.locals.len() - level - 1 {
+                    break;
+                }
+                self.k.tick()?;
+                i += 1;
+            }
+        }
+        if i >= self.locals.len() {
+            return Err("unbound local argument".into());
+        }
+        Ok(i)
+    }
+
+    // A reference or projection already at the demanded constrained
+    // product needs no dictionary application. This matters when
+    // forwarding a concrete function before any instance is available.
+    fn forwarded(&mut self, mut term: Id, expected: Id) -> Result<bool, String> {
+        let mut path = Vec::new();
+        while let Proj(_, base) | App(base, _) = self.k.node(term) {
+            self.k.tick()?;
+            path.push(term);
+            term = base;
+        }
+        let d = self.locals.len();
+        let mut ty = match self.k.node(term) {
+            Const => self.k.constant_type(term),
+            Var(i) => {
+                let j = self.source_index(i)?;
+                self.k.weaken(self.locals[d - j - 1], j + 1)?
+            }
+            Symbol(_) if self.expansion.as_ref().is_some_and(|e| e.contains(term)) => {
+                self.local_value(term, d)?.1
+            }
+            _ => return Ok(false),
+        };
+        // Follow the supplied fields without substituting raw syntax.
+        // A dependent result remains under the corresponding binders
+        // until ordinary application elaboration checks the operands.
+        let mut depth = d;
+        for node in path.into_iter().rev() {
+            let at = self.normal(ty, depth)?;
+            ty = match (self.k.node(node), self.k.node(at)) {
+                (Proj(true, _), With(a, _)) => a,
+                (Proj(false, _), With(_, b)) => b,
+                (App(..), Pi(q, dom, body, vis))
+                    if self.written.contains(&node) == (vis == Binder::Implicit)
+                        && !self.k.constraint_binder(q, dom, vis) =>
+                {
+                    depth += 1;
+                    body
+                }
+                _ => return Ok(false),
+            }
+        }
+        let actual = self.normal(ty, depth)?;
+        if !self.introduces(Some(actual)) {
+            return Ok(false);
+        }
+        if depth == d {
+            return self.k.equal_at(actual, expected, d);
+        }
+        // Only a matching declared requirement can be forwarded. The
+        // actual carrier and result must still unify after application.
+        let family = |ty| match self.k.node(ty) {
+            Pi(_, dom, _, _) => match self.k.node(dom) {
+                App(head, _) => Some(head),
+                _ => None,
+            },
+            _ => None,
+        };
+        Ok(family(actual) == family(expected))
+    }
+
     // Visit each domain under the preceding binders. Compute the
     // expected type on entry and apply the usual constraints on exit,
     // with the same budget and scope as an individual term.
@@ -1766,9 +1891,10 @@ impl<'a> Elab<'a> {
     ) -> Result<(Id, Id), String> {
         let first = self.dictionaries.pending();
         let mut frames = Vec::new();
-        while let Some((mut layer, body)) = Layer::open(self.k, t) {
+        loop {
+            let written = Layer::open(self.k, t);
             if !frames.is_empty() {
-                if self.focus == Some(t) {
+                if (written.is_none() || self.focus == Some(t)) && !self.introduces(expected) {
                     break;
                 }
                 self.k.tick()?;
@@ -1777,9 +1903,28 @@ impl<'a> Elab<'a> {
                     None => None,
                 };
             }
+            let (mut layer, body) = if self.introduces(want) {
+                if !frames.is_empty() && written.is_none() && self.forwarded(t, want.unwrap())? {
+                    break;
+                }
+                // Consume the expected constraint without consuming a written lambda.
+                self.inserted.as_mut().unwrap().push(self.locals.len());
+                let name = self.k.remember_binder(BinderName::Evidence);
+                (Layer::Lambda(name), t)
+            } else {
+                let Some(layer) = written else { break };
+                layer
+            };
             let next = match &mut layer {
                 Layer::Product(q, a, vis) => {
                     *a = self.term(*a, self.parameter_sort(*a))?.0;
+                    // The source parser marks anonymous products just as
+                    // it marks explicitly supplied application arguments.
+                    if self.inserted.is_some()
+                        && self.k.constraint_binder(*q, *a, *vis) != self.written.contains(&t)
+                    {
+                        return Err("expected an anonymous class constraint".into());
+                    }
                     self.enter(*q, *a, *vis)?;
                     self.parameter_sort(body)
                 }
@@ -2037,6 +2182,14 @@ impl<'a> Elab<'a> {
             }
         }
         let d = self.locals.len();
+        // The parser sees every source binder but not the dictionary
+        // lambdas introduced above. Resolve only original syntax here.
+        if let Var(i) = self.k.node(head) {
+            let j = self.source_index(i)?;
+            if i != j {
+                head = self.k.push(Var(j));
+            }
+        }
         let mut call = Application {
             head,
             args,
@@ -2092,6 +2245,115 @@ impl<'a> Elab<'a> {
         Ok(rigid.then_some(room))
     }
 
+    // Only a displaced class binder justifies expansion. All ordinary
+    // products in the prefix retain their quantity and visibility.
+    fn eta_prefix(&mut self, mut ty: Id, mut want: Id) -> Result<Option<(usize, usize)>, String> {
+        let (mut src, mut dst) = (0, 0);
+        let mut prefix = None;
+        loop {
+            let (left, right) = (self.k.node(ty), self.k.node(want));
+            let given = |p| match p {
+                Pi(q, a, _, v) if self.k.constraint_binder(q, a, v) => match self.k.node(a) {
+                    App(class, _) => Some(class),
+                    _ => unreachable!(),
+                },
+                _ => None,
+            };
+            let (first, second) = (given(left), given(right));
+            let (constraint, other) = (first.is_some(), second.is_some());
+            // An open result can still stand for the whole constrained type.
+            if (constraint && self.flexible(want).is_some())
+                || (other && self.flexible(ty).is_some())
+            {
+                break;
+            }
+            if !constraint && !other {
+                let (Pi(q, _, _, v), Pi(r, _, _, u)) = (left, right) else {
+                    break;
+                };
+                if q != r || (v == Binder::Implicit) != (u == Binder::Implicit) {
+                    break;
+                }
+            }
+            self.k.tick()?;
+            if constraint || !other {
+                let Pi(_, _, b, _) = left else { unreachable!() };
+                src += 1;
+                ty = self.k.whnf(b)?;
+            }
+            if other || !constraint {
+                let Pi(_, _, y, _) = right else {
+                    unreachable!()
+                };
+                dst += 1;
+                want = self.k.whnf(y)?;
+            }
+            if first != second && dst != 0 {
+                prefix = Some((src, dst));
+            }
+        }
+        Ok(prefix)
+    }
+
+    // Open the requested telescope, then apply the original neutral
+    // once, threading its actual codomain through every substitution.
+    fn adapt(
+        &mut self,
+        call: &Application,
+        ty: Id,
+        mut want: Id,
+        src: usize,
+        dst: usize,
+    ) -> Result<Id, String> {
+        let base = self.locals.len();
+        let mut names = Vec::new();
+        let mut ordinary = Vec::new();
+        for i in 0..dst {
+            let Pi(q, dom, body, vis) = self.k.node(want) else {
+                unreachable!()
+            };
+            let name = if self.k.constraint_binder(q, dom, vis) {
+                BinderName::Evidence
+            } else {
+                ordinary.push((dst - 1 - i, dom));
+                BinderName::Named("x".into())
+            };
+            names.push(name);
+            self.enter(q, dom, vis)?;
+            want = self.k.whnf(body)?;
+        }
+        let mut f = self.shift_local(call.f, dst)?;
+        let depth = base + dst;
+        let mut actual = self.copy(ty, base, depth, None, false)?;
+        let mut arguments = ordinary.into_iter();
+        for pos in 0..src {
+            let exposed = self.normal(actual, depth)?;
+            let Pi(q, dom, body, vis) = self.k.node(exposed) else {
+                return Err("expected product in constrained application".into());
+            };
+            let x = if self.k.constraint_binder(q, dom, vis) {
+                let hole = self.fresh(call.head, call.pos + pos + 1);
+                self.request_dictionary(hole, q, dom)?;
+                hole
+            } else {
+                let (index, a) = arguments.next().ok_or("expected ordinary argument")?;
+                let expected = self.copy(a, depth - 1 - index, depth, None, false)?;
+                self.constrain(dom, expected, depth)?;
+                self.k.push(Var(index))
+            };
+            f = self.k.push(App(f, x));
+            if self.focus.is_some() {
+                self.weights.insert(f, q);
+            }
+            actual = self.k.subst(body, x)?;
+        }
+        self.constrain(actual, want, depth)?;
+        for name in names.into_iter().rev() {
+            f = self.k.bind(name, f);
+        }
+        Ok(f)
+    }
+
     fn advance(
         &mut self,
         mut call: Application,
@@ -2115,6 +2377,18 @@ impl<'a> Elab<'a> {
             };
             let implicit = vis == Binder::Implicit;
             if call.args.is_empty() {
+                if let Some(goal) = call
+                    .want
+                    .filter(|&goal| self.k.has_classes() && matches!(self.k.node(goal), Pi(..)))
+                {
+                    if let Some((src, dst)) = self.eta_prefix(t, goal)? {
+                        let outer = self.dictionaries.current;
+                        let adapted = self.adapt(&call, t, goal, src, dst);
+                        self.dictionaries.current = outer;
+                        self.locals.truncate(d);
+                        return Ok(Step::Introduced((adapted?, goal)));
+                    }
+                }
                 if !implicit {
                     break;
                 }
@@ -2122,6 +2396,12 @@ impl<'a> Elab<'a> {
                 // braces, always consume their declared positions first.
                 if let Some(want) = expected.take() {
                     match self.k.node(want) {
+                        Pi(g, a, _, Binder::Implicit)
+                            if self.k.constraint_binder(q, dom, vis)
+                                && !self.k.constraint_binder(g, a, Binder::Implicit) =>
+                        {
+                            expected = Some(want)
+                        }
                         Pi(_, _, _, Binder::Implicit) => break,
                         Pi(..) => stop = self.insertion_room(t, want)?.map(|n| call.pos + n),
                         _ => (),
@@ -2141,7 +2421,11 @@ impl<'a> Elab<'a> {
                 Some((_, true)) if !implicit => {
                     return Err("braced argument supplied to an explicit parameter".to_string())
                 }
-                Some((a, written)) if !implicit || written => {
+                // Class evidence never takes a surface argument. A written
+                // brace belongs to the next ordinary implicit parameter.
+                Some((a, written))
+                    if !implicit || (written && !self.k.constraint_binder(q, dom, vis)) =>
+                {
                     self.reject_dictionary(q, dom)?;
                     call.args.pop();
                     pending.push(Resume::Apply(call, operand));
@@ -2410,9 +2694,7 @@ pub fn generalize(
     names: &Scope,
     bindings: &Locals,
 ) -> Result<(Id, Vec<(usize, Id)>), String> {
-    let mut e = Elab::new(k, written, &[], None);
-    e.names = Some(names);
-    e.use_bindings(bindings);
+    let mut e = Elab::source(k, written, names, bindings, None);
     for &(m, _) in free {
         let ty = e.fresh(m, 1);
         e.parameters.insert(m, ty);
@@ -2885,8 +3167,8 @@ fn expected_result_instantiates_a_projected_implicit_telescope() -> Result<(), S
         red : color
         %class action a where
           start : a
-        offer : ({w d : action color}. result 9) & color
-        %check fst offer : {w d : action color}. result 9
+        offer : ([action color]. result 9) & color
+        %check fst offer : [action color]. result 9
         "#,
     )?
     .run(&mut k, false)?;
@@ -2895,6 +3177,69 @@ fn expected_result_instantiates_a_projected_implicit_telescope() -> Result<(), S
         .is_err());
     Parser::new("%instance action color where\n  start = red\n%check fst offer : result 9")?
         .run(&mut k, false)
+}
+
+#[test]
+fn eta_preserves_the_constrained_suffix() -> Result<(), String> {
+    use crate::lf_parse::Parser;
+    let mut k = Kernel::new(200_000);
+    // A flexible result may be the entire constrained product. Nor
+    // does supplying an earlier instance require opening the suffix.
+    Parser::new(
+        r#"
+        color : type
+        red : color
+        %class action a where
+          step : a ⊸ a
+        late : 1 x : color, [action color]. color
+        store : {0 a : type}. (color ⊸ a) ⊸ color
+        %check store late : color
+        %class other a where
+          start : a
+        %instance other color where
+          start = red
+        both : [other color], 1 x : color, [action color]. color
+        %check both : 1 x : color, [action color]. color
+        "#,
+    )?
+    .run(&mut k, false)?;
+    assert!(Parser::new("%check late : color ⊸ color")?
+        .run(&mut k, false)
+        .is_err());
+    Parser::new("%instance action color where\n  step x = x\n%check late : color ⊸ color")?
+        .run(&mut k, false)
+}
+
+#[test]
+fn anonymous_slots_preserve_source_scope() -> Result<(), String> {
+    use crate::lf_parse::Parser;
+
+    let mut k = Kernel::new(200_000);
+    Parser::new(
+        r#"
+        color : type
+        red : color
+        label : color -> type
+        %class action a where
+          step : a ⊸ a
+        early : {0 a : type}, [action a], 1 d : a. a
+        early a d = step d
+        late : {0 a : type}, 1 d : a, [action a]. a
+        late a d = step {a} d
+        offer : 0 x : color, [action color]. label x
+        %check offer red : [action color]. label red
+        "#,
+    )?
+    .run(&mut k, false)?;
+    // Forwarding a constrained value needs no instance. Using it does.
+    assert!(Parser::new("%check offer red : label red")?
+        .run(&mut k, false)
+        .is_err());
+    Parser::new(
+        "%instance action color where\n  step x = x\n\
+         %check early red : color\n%check late red : color\n%check offer red : label red",
+    )?
+    .run(&mut k, false)
 }
 
 #[test]

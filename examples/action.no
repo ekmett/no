@@ -3,12 +3,12 @@
 # An action has a starting state and consumes one state per step.
 %class action a where
   start : a
-  step : a -o a
+  step : a ⊸ a
 
-advance : {0 a : type, w d : action a}. a =
-  a d => step start
-twice : {0 a : type, w d : action a}. a -o a =
-  a d x => step (step x)
+advance : [action A]. A = step start
+
+twice : [action A]. A ⊸ A
+twice x = step (step x)
 
 %data barrier : type where
   lowered : barrier

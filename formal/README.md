@@ -2230,10 +2230,12 @@ without adding a row to the caller.
 checked usage in the strict prefix for every registered accessor,
 helper and instance.
 
-A generic helper has one erased type parameter and one unrestricted
-dictionary for that parameter. Write an inline lambda or an adjacent
-named equation. Its application tree can use visible arguments, methods
-and earlier helpers. Local arguments take precedence. Inside a helper,
+Here a [generic helper](../LF.md#type-classes) takes one erased type and
+one anonymous constraint. With `[action A]. A ⊸ A`, bind just the value
+in the equation. With `{0 a : type}, [action a]. a ⊸ a`, bind the type
+first. Both forms elaborate to a type parameter followed by an unrestricted
+dictionary. The body can use visible arguments, methods and earlier
+helpers. Local arguments take precedence. Inside a helper,
 [Helper.Infers.origin](ClassLower.lean) traces independent inference
 back to a local argument. A pending call can also use an expected
 result that mentions the carrier.
@@ -2457,21 +2459,21 @@ cat > "$d/find.no" <<'NO'
   green : color
   amber : color
 %class action a where
-  step : a -o a
-twice : {0 a : type, w d : action a}. a -o a =
-  a d x => step (step x)
+  step : a ⊸ a
+twice : [action A]. A ⊸ A
+twice x = step (step x)
 %instance action color where
   step c = case c of
     red => green
     green => amber
     amber => red
-%synth findAction : refine (color -o color) (f => eq color (f red) amber)
+%synth findAction : refine (color ⊸ color) (f => eq color (f red) amber)
 NO
 "$lean" --spine-plan "$d/find.no" > "$d/plan"
 "$lean" --spine-values "$d/find.no" > "$d/short"
 "$lean" --link-spine "$d/find.no" "$d/plan" "$d/short"
 cat > "$d/term" <<'NO'
-findAction = pack (color -o color) (f => eq color (f red) amber)
+findAction = pack (color ⊸ color) (f => eq color (f red) amber)
   (x => step (step x)) (refl color amber)
 NO
 target/release/no-check --compile-proof "$d/term" "$d/find.no" > "$d/dag"

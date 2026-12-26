@@ -305,16 +305,16 @@ cat > "$d/find.no" <<'NO'
   amber : color
 %class action a where
   start : a
-  step : a -o a
-twice : {0 a : type, w d : action a}. a -o a =
-  a d x => step (step x)
+  step : a ⊸ a
+twice : [action A]. A ⊸ A
+twice x = step (step x)
 %instance action color where
   start = red
   step c = case c of
     red => green
     green => amber
     amber => red
-%synth findAction : refine (color -o color) (f => eq color (f red) amber)
+%synth findAction : refine (color ⊸ color) (f => eq color (f red) amber)
 NO
 target/release/no --proof "$d/find.no"
 target/release/no --proof-graph "$d/find.no" > "$d/find.dag"
@@ -340,7 +340,7 @@ an explicit package and use a fresh output path.
 
 ```sh
 cat > "$d/term" <<'NO'
-findAction = pack (color -o color) (f => eq color (f red) amber)
+findAction = pack (color ⊸ color) (f => eq color (f red) amber)
   (x => twice x) (refl color amber)
 NO
 target/release/no-check --compile-proof "$d/term" "$d/find.no" > "$d/written.dag"
@@ -358,8 +358,10 @@ repeats. Each helper counts as one call. The ordinary `no` solver can
 still return a graph outside this fragment or exceed the
 [planner's limits](../../formal/README.md#class-functions-on-finite-data).
 
-**Compatibility.** Regenerate plans, assignments and proofs that
-predate the function form bit. If you already have that bit, the
+**Compatibility.** The plan binds the exact source bytes. Regenerate the
+plan, assignment and proof after rewriting a helper with bracketed
+constraints. Do the same for plans that predate the function form bit.
+If you already have that bit, the
 [balanced sums](../../formal/README.md#class-functions-on-finite-data)
 change the plan when any incoming or outgoing row has at least four
 edges, counting stop edges. Rerun `--spine-plan` and `--spine-values`
@@ -383,14 +385,14 @@ cat > "$d/restore.no" <<'NO'
   lowered : barrier
   raised : barrier
 %class action a where
-  step : a -o a
-twice : {0 a : type, w d : action a}. a -o a =
-  a d x => step (step x)
+  step : a ⊸ a
+twice : [action A]. A ⊸ A
+twice x = step (step x)
 %instance action barrier where
   step b = case b of
     lowered => raised
     raised => lowered
-%synth restore : refine (barrier -o barrier)
+%synth restore : refine (barrier ⊸ barrier)
   (f => eq barrier (f lowered) lowered & eq barrier (f raised) raised)
 NO
 lean=formal/.lake/build/bin/no-lean

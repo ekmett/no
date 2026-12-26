@@ -338,13 +338,33 @@ mod tests {
     use crate::lf_parse::Parser;
 
     #[test]
+    fn constraint_groups_round_trip_without_evidence_slots() -> Result<(), String> {
+        let mut k = Kernel::new(200_000);
+        Parser::new(
+            "%class action a where\n  step : a ⊸ a\n\
+             %class show a where\n  display : a ⊸ nat\n\
+             both : {0 a : type}. [action a]. [show a]. a ⊸ nat\n\
+             mixed : {0 a : type}, [action a], {w d : nat}, [show a]. a ⊸ nat",
+        )?
+        .run(&mut k, false)?;
+        for (name, groups) in [("both", 1), ("mixed", 2)] {
+            let ty = k.constant_type(k.lookup(name)?);
+            let text = k.pretty(ty, &mut Vec::new(), 64);
+            assert_eq!(text.matches('[').count(), groups);
+            assert!(text.contains("action ") && text.contains("show ") && text.contains('⊸'));
+            Parser::new(&format!("%check {name} : {text}"))?.run(&mut k, false)?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn printed_constraints_keep_the_carrier_and_reinfer_the_dictionary() -> Result<(), String> {
         let mut k = Kernel::new(200_000);
         Parser::new(
             "color : type\nred : color\n\
              %class action a where\n  start : a\n\
              %instance action color where\n  start = red\n\
-             apply : {0 a : type, w d : action a}. a -o a\n\
+             apply : {0 a : type}, [action a]. a -o a\n\
              applied : color = apply start",
         )?
         .run(&mut k, false)?;

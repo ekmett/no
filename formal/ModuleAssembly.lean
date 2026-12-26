@@ -43,6 +43,7 @@ def resolveTerms (s : Scope) (pre : String) (locals terms : List String) : Optio
     then some x else resolve s pre x
 
 def resolveBody (s : Scope) (pre : String) (tokens : List String) : Option (List String) := do
+  let tokens ← LFSyntax.lambdaBody tokens
   let vars := tokens.takeWhile (· != "=>")
   let (locals,terms) ← match tokens.drop vars.length with
     | [] => some ([],tokens)

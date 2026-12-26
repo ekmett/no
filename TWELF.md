@@ -319,9 +319,10 @@ a typing judgment with a [block](https://twelf.org/wiki/percent-block/).
 The typing context can grow by any number of these blocks.
 The erased parameter `A` must be well typed before the block starts.
 The variable `x` may occur in types. The evidence `h` must be used
-once in a live derivation. In the unrestricted version the last field
-instead has grade `w`. A block supplies a schema only. It adds no
-evidence to the global signature.
+once in a live derivation. Write `{h : of x A}` for unrestricted use.
+Each brace group in a block binds one name. The `some` parameters are
+erased, and the `block` fields default to unrestricted. A block supplies
+a schema only. It adds no evidence to the global signature.
 
 [World checking](src/core/worlds.rs) walks the direct arrow premises of
 constructors. The callee must admit the caller's block names and the
@@ -887,7 +888,7 @@ run the following after building both binaries.
 ```sh
 d=$(mktemp -d)
 p=examples/linear-mirror.no
-sed 's/^leaf : coin -o/leaf : coin ->/' "$p" > "$d/reusable.no"
+sed 's/^leaf : coin ⊸/leaf : coin ->/' "$p" > "$d/reusable.no"
 target/release/no --schedule mirror "$p" > "$d/one"
 target/release/no --schedule mirror "$d/reusable.no" > "$d/many"
 target/release/no-check --verify-schedule mirror "$d/one" "$p"
@@ -932,7 +933,7 @@ linear STLC example.
 
 ```no
 %block bind : some {A : tp} block {0 x : tm} {1 h : of x A}
-%block shared : some {A : tp} block {0 x : tm} {w h : of x (arr A A)}
+%block shared : some {A : tp} block {0 x : tm} {h : of x (arr A A)}
 ```
 
 Each occurrence introduces two fields. The erased parameter `A` comes
@@ -958,7 +959,7 @@ The [full comparison](tests/bench/schedule.rs) retains the actual graph
 address and grade of every block domain, including the parameter prefix.
 The signature in `no --schedule mirror examples/typed-mirror.no` records
 two erased arguments of `leaf` before its live field. Replacing
-`of x a -o tree` by `of x a -> tree` changes that third grade and
+`of x a ⊸ tree` by `of x a -> tree` changes that third grade and
 invalidates the prior plan. Higher-order rules continue to use their
 existing projection.
 
@@ -1306,7 +1307,7 @@ world declarations. Keep the declaration for `of` before its constructors
 and the second declaration after the preservation clauses.
 
 ```no
-%block shared : some {B : tp} block {0 v : tm} {w d : of v B}
+%block shared : some {B : tp} block {0 v : tm} {d : of v B}
 %worlds (bind | shared) (of _ _)
 %worlds (shared | bind) (eval _ _) (pres _ _ _)
 ```
@@ -1316,7 +1317,7 @@ alternative. For example, this block permits functions whose argument
 and result have the same type.
 
 ```no
-%block shared : some {B : tp} block {0 v : tm} {w d : of v (arr B B)}
+%block shared : some {B : tp} block {0 v : tm} {d : of v (arr B B)}
 ```
 
 [OpenBlocks.lean](formal/OpenBlocks.lean) checks each telescope against
@@ -1376,7 +1377,7 @@ declarations and `%covers`. Insert the following before `%terminates`.
 
 ```no
 %block value : some {A : tp} block
-  {0 x : tm} {1 d : of x A} {w e : eval x x} {w h : pres e d d}
+  {0 x : tm} {1 d : of x A} {e : eval x x} {h : pres e d d}
 %worlds (bind | value) (of _ _) (eval _ _) (pres _ _ _)
 ```
 
@@ -1407,8 +1408,8 @@ must then be reusable. Replace the `value` block and the world above by
 
 ```no
 %block step : some {A : tp} block
-  {0 x : tm} {w dx : of x A} {0 y : tm} {w dy : of y A}
-  {w e : eval x y} {w h : pres e dx dy}
+  {0 x : tm} {dx : of x A} {0 y : tm} {dy : of y A}
+  {e : eval x y} {h : pres e dx dy}
 %worlds (bind | step) (of _ _) (eval _ _) (pres _ _ _)
 ```
 

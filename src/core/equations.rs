@@ -1,5 +1,5 @@
 //! Adjacent equations and lexically scoped, transparent local definitions.
-use super::{ident, HashMap, HashSet, Id, Kernel, Parser, Token};
+use super::{ident, Comma, HashMap, HashSet, Id, Kernel, Parser, Token};
 use std::ops::Range;
 
 impl Parser {
@@ -169,7 +169,7 @@ impl Parser {
 
     pub(super) fn equation_body(&mut self, k: &mut Kernel, outer: bool) -> Result<Id, String> {
         match self.blocks.clauses.get(&(self.at - 1)) {
-            Some(&keyword) => self.local_group(k, keyword, outer),
+            Some(&keyword) => self.local_group(k, keyword, outer, Comma::Free),
             None => self.expr(k),
         }
     }
@@ -179,6 +179,7 @@ impl Parser {
         k: &mut Kernel,
         keyword: usize,
         outer: bool,
+        enclosing: Comma,
     ) -> Result<Id, String> {
         if self.blocks.scopes.len() >= crate::lf::MAX_CHECK_DEPTH {
             return Err("local definitions nested too deeply".into());
@@ -292,7 +293,9 @@ impl Parser {
             Some(value) => value,
             None => {
                 self.expect("in")?;
-                self.expr(k)?
+                // The body continues the enclosing expression. Definitions
+                // above are separate statements with their own boundaries.
+                self.expr_until(k, enclosing)?
             }
         };
         self.blocks.scopes.pop();

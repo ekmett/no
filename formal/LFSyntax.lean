@@ -12,7 +12,7 @@ def part (c : Char) := c.isAlphanum || c == '_' || c == '\''
 def flush (word : String) (out : List String) :=
   if word.isEmpty then out else word :: out
 
-abbrev marks := "(){}:=&+-*,."
+abbrev marks := "(){}:=&+-*,.Πλ[]"
 
 -- Punctuation terminates a word even without whitespace. Each arrow is
 -- one token. A space or comment inside it must not join its two halves.
@@ -61,6 +61,28 @@ def identifier (s : String) : Bool :=
     !["type","not","inl","inr","case","cases","cut","fst","snd",
       "counter","unpack","decide","let","in","where"].contains s
 
+-- At a lambda position the optional marker commits to a nonempty
+-- binder group. Case arms have their own pattern grammar.
+def lambdaBody : List String → Option (List String)
+  | "λ" :: ts => do
+    let (xs,"=>" :: _ :: _) := ts.span identifier | failure
+    guard (!xs.isEmpty)
+    return ts
+  | ts => some ts
+
+theorem lambdaBody_eq {ts body : List String} (ok : lambdaBody ts = some body) :
+    ts = body ∨ ts = "λ" :: body := by
+  unfold lambdaBody at ok
+  split at ok
+  · split at ok <;> try contradiction
+    obtain ⟨_,_,hit⟩ := Option.bind_eq_some_iff.mp ok
+    cases hit
+    exact .inr rfl
+  · cases ok
+    exact .inl rfl
+
+#print axioms lambdaBody_eq
+
 -- Kernel.primitives and units.no occupy the initial global scope.
 def constantName (s : String) : Bool :=
   identifier s && s.front.isLower &&
@@ -91,11 +113,11 @@ private def period (tail : List String) : Bool := Id.run do
     rest := rest.tail
     match t with
     | ";" | "<dedent>" | "=" => return false
-    | "(" | "{" | "<" =>
+    | "(" | "{" | "[" | "<" =>
       frames := (pending,sibling) :: frames
       pending := 0
       sibling := false
-    | ")" | "}" | ">" =>
+    | ")" | "}" | "]" | ">" =>
       let (outer,group) :: stack := frames | return false
       frames := stack
       -- A braced annotation can start an open telescope. A braced
@@ -123,6 +145,13 @@ inductive BinderEnd where
   | arrow
   deriving DecidableEq, Repr
 
+-- Named and typed implicit groups share this prefix. In particular,
+-- an initial w belongs to the names, just like any other identifier.
+def binderGrade : List String → Kernel.Grade × List String
+  | "0" :: xs => (.zero,xs)
+  | "1" :: xs => (.one,xs)
+  | xs => (.many,xs)
+
 -- A parenthesized open product (x : A. B) is an ordinary grouped
 -- expression. Only (x : A) -> B consumes its opening parenthesis here.
 def namedBinder (input : List String) :
@@ -130,10 +159,7 @@ def namedBinder (input : List String) :
   let (stop,rest) := match input with
     | "(" :: xs => (BinderEnd.arrow,xs)
     | xs => (.period,xs)
-  let (q,fields) := match rest with
-    | "0" :: xs => (Kernel.Grade.zero,xs)
-    | "1" :: xs => (.one,xs)
-    | _ => (.many,rest)
+  let (q,fields) := binderGrade rest
   let (slots,tail) ← names 256 fields
   guard (period tail = decide (stop = .period))
   return (stop,q,slots,tail)
@@ -157,6 +183,17 @@ private def implicitGroup (xs : List String) : Bool := Id.run do
       depth := depth-1
       if depth == 0 then return rest.head?.any (fun u => u == "." || u == ",")
   return false
+
+-- Only the start of a dotted telescope admits Π. The normal binder
+-- readers still check every name, sibling group, domain and delimiter.
+def telescope : List String → Option (List String)
+  | "Π" :: fields => do
+    if fields.head? == some "{" then guard (implicitGroup fields)
+    else
+      let (.period,_,_,_) ← namedBinder fields | failure
+      pure ()
+    return fields
+  | fields => some fields
 
 def binderTail (stop : BinderEnd) : List String → Option (List String)
   | "," :: fields => do
@@ -260,8 +297,8 @@ structure State where
 private def groupDepth (n : Nat) (ts : List String) :=
   ts.foldl (fun k t =>
     match t with
-    | "(" | "{" | "<" => k+1
-    | ")" | "}" | ">" => k-1
+    | "(" | "{" | "[" | "<" => k+1
+    | ")" | "}" | "]" | ">" => k-1
     | _ => k) n
 
 private def depth (n : Nat) (cs : List Char) :=
@@ -367,6 +404,12 @@ def tokensWith (allowed : String) (src : String) :=
 
 def tokens (src : String) := tokensWith marks src
 
+#guard tokens "f : Π{0 a : type}, [action a,
+show a]. a⊸a" ==
+  ["f",":","Π","{","0","a",":","type","}",",","[","action","a",",","show","a","]",
+   ".","a","-o","a",";"]
+#guard tokens "f : Πx : a. a = λx y=>x" ==
+  ["f",":","Π","x",":","a",".","a","=","λ","x","y","=>","x",";"]
 #guard tokens "f : A⊸A ⊸ B" == ["f",":","A","-o","A","-o","B",";"]
 #guard tokens "x : (nat
 -> nat)

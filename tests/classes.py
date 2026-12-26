@@ -67,8 +67,9 @@ with tempfile.TemporaryDirectory() as tmp:
 %check start : tone
 %check step : color -o color
 %check step start : color
-advance : {0 a : type}, {w d : action a}. a = a d => step start
-twice : {0 a : type}, {w d : action a}. a -o a = a d x => step (step x)
+advance : {0 a : type}, [action a]. a = a => step start
+twice : [action A]. A ⊸ A
+twice x = step (step x)
 shadow : color -o color = start => start
 %norm start : tone
 %norm advance : color
@@ -79,6 +80,94 @@ shadow : color -o color = start => start
     assert [line for line in report.splitlines() if line.startswith("ok %norm")] == [
         "ok %norm = red", "ok %norm = blue", "ok %norm = red", "ok %norm = blue"]
     assert "@class::" not in report and "@instance::" not in report
+
+    # Generalization introduces the carrier. Writing it explicitly
+    # adds one source parameter. The same implicit evidence travels
+    # through both calls, regardless of the user's binder names.
+    helpers = ("twice : [action A]. A ⊸ A\ntwice x = step (step x)",
+               "twice : [action A]. A -o A = x => step (step x)",
+               "twice : [action A]. A⊸A = λd => step (step d)",
+               "twice : [action A]. A⊸A\ntwice A = step (step A)",
+               "twice : Π{0 a : type}, [action a]. a -o a = a x => step (step x)",
+               "twice : {0 a : type}, [action a]. a⊸a\ntwice a x = step (step x)")
+    callers = set()
+    for helper in helpers:
+        problem = base + helper + "\n%synth call : color⊸color\n"
+        graph = compile_proof(problem, "call = x => twice x")
+        assert "\nimplicit w " in graph
+        callers.add(graph)
+    assert len(callers) == 1
+    reject_proof(problem, "call = x => twice {color} {x} x")
+    reject_proof(problem, "call = x => twice color x")
+    for bad in ("bad : {0 a : type}. {d : action a} -> a = a d => start",
+                "bad : {0 a : type, w d : action a}. a = a d => start",
+                "bad : [action a]. a -o a = x => step x",
+                "bad : [action A]. A -o A = d x => step x",
+                "bad : {0 a : type}, [action a]. a -o a = a d x => step x",
+                "bad : [action A]. A ⊸ A = x => start",
+                "bad : [action A]. A ⊸ A = x => step d"):
+        run(base + bad, reject=True)
+
+    # Older binders stay in scope when evidence occurs after a
+    # linear input. A constrained function can also be used partially.
+    forwarded = base + helpers[0] + """
+late : {0 a : type}, 1 x : a, [action a]. a
+late a x = step x
+partial : {0 a : type}, [action a]. a ⊸ a = a => twice {a}
+%norm late {color} red : color
+%norm partial red : color
+"""
+    assert run(forwarded).endswith("ok %norm = blue\nok %norm = red\n")
+    problem = forwarded + "%synth result : color ⊸ color\n"
+    assert compile_proof(problem, "result = partial") == compile_proof(problem, "result = partial {color}")
+
+    # An ordinary consumer can take a partially applied function in
+    # either order. The carrier remains explicit. For the late instance,
+    # the checked term is the one obtained by writing the lambda.
+    lifting = base + """before : 0 a : type, [action a], 1 x : a. a
+before a x = step x
+after : 0 a : type, 1 x : a, [action a]. a
+after a x = step x
+feed : 0 a : type, 1 f : (a ⊸ a), 1 x : a. a
+feed a f x = f x
+%norm feed color (before color) red : color
+%norm feed color (after color) red : color
+"""
+    assert run(lifting).endswith("ok %norm = blue\nok %norm = blue\n")
+    target = "0 a : type, [action a], 1 x : a. a"
+    transfer = "use = a x => feed a (after a) x"
+    typed = lifting + "%synth use : " + target + "\n"
+    explicit = "use = a x => feed a (y => after a y) x"
+    assert compile_proof(typed, transfer) == compile_proof(typed, explicit)
+    reject_proof(lifting + "%synth use : 0 a : type. a ⊸ a\n", transfer)
+    reject_proof(typed, "use = a x => after a x {a}")
+
+    # A function passed to an unrestricted consumer cannot close over x.
+    captured = base + """pairing : 1 x y : color, [action color]. color
+feed : (color ⊸ color) -> color
+%synth use : color ⊸ color
+"""
+    body = "use = x => feed (pairing x)"
+    compile_proof(captured.replace(") -> color", ") ⊸ color"), body)
+    reject_proof(captured, body)
+
+    # A bracketed value is still a list. A bracketed constraint in
+    # the telescope contributes no source parameter, including in a let.
+    lists = "%use lists\n" + base + """items : [action A]. list A
+items = [start, step start]
+local : [action A]. A ⊸ A
+local x =
+  let once : A ⊸ A
+      once y = step y
+  in once (once x)
+%check items : list color
+%check [local red, start] : list color
+%check [] : list color
+"""
+    run(lists)
+    for bad in ("bad : action A => A ⊸ A", "bad : []. color", "bad : [color]. color",
+                "bad : [action A,]. A", "bad : [d : action A]. A"):
+        run(base + bad, reject=True)
 
     # Both start at red. An alias inherits the flip, while a wrapper can stay put.
     tone = base + "tone : type = color\n"
@@ -115,10 +204,34 @@ shadow : color -o color = start => start
     assert run(reverse, "--proof") == term
     assert "@instance::" not in run(reverse, "--anf")
 
+    # Only the dictionary is anonymous. Keep the type and index
+    # arguments in the answer, even when they surround the constraint.
+    tagged = base + """key : {0 a : type}, [action a], {i : nat}. a ⊸ a
+observe : color -> type
+first : observe (key {color} {9} red)
+%query observe (key {color} {9} red)
+"""
+    answer = "observe (key {color} {9} red)"
+    assert run(tagged).strip() == answer
+    graph = compile_proof(tagged, run(tagged, "--proof"))
+    assert run(tagged, "--proof-graph") == graph
+    reject_proof(tagged, "%check first : " + answer.replace("{9}", "{7}"))
+
+    # Stop after the carrier and its evidence. The remaining implicit
+    # parameter belongs to the function expected by the predicate.
+    passed = base + """take : ({1 x : color}. color) -> type
+foo : {0 a : type}, [action a], {1 x : a}. a
+hit : take (foo {color})
+%query take (foo {color})
+"""
+    assert run(passed).strip() == "take (foo {color})"
+    graph = compile_proof(passed, run(passed, "--proof"))
+    assert run(passed, "--proof-graph") == graph
+
     # A projection can apply the class-constrained constructor before
     # selecting evidence. Its dictionary stays implicit in both places.
     projected = base + """seen : {0 a : type}. a -> type
-offers : {0 a : type, w d : action a}. seen {a} start & color
+offers : {0 a : type}, [action a]. seen {a} start & color
 %query seen {color} X
 """
     certificate = run(projected, "--proof")
@@ -139,14 +252,14 @@ offers : {0 a : type, w d : action a}. seen {a} start & color
         reject_proof(supplied, term)
 
     # No global instance is available. Both calls to f and the call to
-    # step must reuse d, while the linear input x is consumed just once.
-    grouped = signature + """%synth transport : {0 a : type, w d : action a},
-  f : ({0 b : type, w e : action b}. b -o b), 1 x : a. a
+    # step must reuse the given, while the linear input x is consumed just once.
+    grouped = signature + """%synth transport : {0 a : type}, [action a],
+  f : ({0 b : type}, [action b]. b ⊸ b), 1 x : a. a
 """
-    split = signature + """%synth transport : {0 a : type}, {w d : action a},
-  f : ({0 b : type} -> {w e : action b} -> b -o b), 1 x : a. a
+    split = signature + """%synth transport : {0 a : type}. [action a].
+  f : ({0 b : type}. [action b]. b -o b), 1 x : a. a
 """
-    transport = "transport = a d f x => f (step (f x))"
+    transport = "transport = a f x => f (step (f x))"
     evidence = compile_proof(grouped, transport)
     assert compile_proof(split, transport) == evidence
     reject_proof(grouped.replace("f : (", "1 f : ("), evidence)
@@ -159,14 +272,14 @@ offers : {0 a : type, w d : action a}. seen {a} start & color
 %instance other color where
   initial = blue
   next x = x
-both : {0 a : type}, {w d : action a}, {w e : other a}. a & a = a d e => <start, initial>
+both : {0 a : type}, [action a, other a]. a & a = a => <start, initial>
 %norm both : color & color
 """
     assert run(separate).endswith("ok %norm = <red, blue>\n")
     run(base + "bad = start", reject=True)
     run(base + "bad : action color", reject=True)
     run(base + "bad : color = start {color} {<blue, x => x>}", reject=True)
-    run(base + "bad : {0 a : type}, {w d e : action a}. a = a d e => start", reject=True)
+    run(base + "bad : {0 a : type}, [action a, action a]. a = a => start", reject=True)
 
     # The type of the obligation itself uses anonymous evidence.
     goal = "%synth observed : eq color (step start) blue\n"
@@ -200,25 +313,28 @@ both : {0 a : type}, {w d : action a}, {w e : other a}. a & a = a d e => <start,
     # The expected abstract carrier selects an implicit unrestricted
     # dictionary at its original level, even beneath a linear binder.
     make = "%class make a where\n  seed : a\n"
-    given = "{0 a : type, w d : make a}. "
+    given = "{0 a : type}, [make a]. "
     for ty, body in [
-        (given + "a", "a d => seed"),
-        (given + "(a -o a) -o a", "a d f => f seed"),
-        ("{0 a b : type, w d : make a, w e : make b}. a & b", "a b d e => <seed, seed>"),
-        ("{0 a : type}. ({w d : make a} -> a) & ({w e : make a} -> a)",
-         "a => <d => seed, e => seed>"),
+        (given + "a", "a => seed"),
+        (given + "(a -o a) -o a", "a f => f seed"),
+        ("{0 a b : type}, [make a, make b]. a & b", "a b => <seed, seed>"),
+        ("{0 a : type}. ([make a]. a) & ([make a]. a)",
+         "a => <seed, seed>"),
     ]:
         text = make + "%synth use : " + ty
         graph = compile_proof(text, "use = " + body)
         assert run(text, "--proof-graph") == graph
     text = make + "%synth use : " + given + "a"
-    assert run(text, "--bits", "0", "--proof-graph") == compile_proof(text, "use = a d => seed")
+    expected = compile_proof(text, "use = a => seed")
+    assert run(text, "--bits", "0", "--proof-graph") == expected
+    assert compile_proof(text, run(text, "--proof")) == expected
+    reject_proof(text, "use = a d => seed")
     # Here the conclusion alone cannot determine the carrier. The
     # first operand can even need the carrier fixed by the second.
     inspect = "%class inspect a where\n  observe : a -o result\n"
-    goal = "{0 a : type, w d : inspect a}. a -o result"
+    goal = "{0 a : type}, [inspect a]. a ⊸ result"
     text = "result : type\n" + inspect + "%synth use : " + goal
-    graph = compile_proof(text, "use = a d x => observe x")
+    graph = compile_proof(text, "use = a x => observe x")
     assert run(text, "--proof-graph") == run(text, "--bits", "-", "--proof-graph") == graph
     deferred = """item : type
 token : type -> type
@@ -241,11 +357,11 @@ read : {0 a : type}. token a -o token a -o nat
     assert run(text, "--proof-graph") == compile_proof(text, run(text, "--proof"))
 
     for ty in [
-        "{0 a b : type, w d : make a}. b",
-        "{0 a : type, w d e : make a}. a",
-        "{0 a : type}. ({w d : make a} -> a) & a",
+        "{0 a b : type}, [make a]. b",
+        "{0 a : type}, [make a, make a]. a",
+        "{0 a : type}. ([make a]. a) & a",
         "{0 a : type}. make a -> a",
-        "{w d : make color}. color",
+        "[make color]. color",
     ]:
         run("color : type\n" + make + "%synth use : " + ty, "--proof", reject=True)
 
@@ -253,11 +369,11 @@ read : {0 a : type}. token a -o token a -o nat
     # explicit arguments exceed the short-search frontier.
     triple = """%class triple a where
   op : a -o a -o a -o a
-%synth use : {0 a : type, w d : triple a}. a -o a -o a -o a
+%synth use : {0 a : type}, [triple a]. a -o a -o a -o a
 """
     text = run(triple, "--proof")
     assert run(triple, "--proof-graph") == compile_proof(triple, text)
-    run(triple.replace("w d :", "w d e :"), "--proof", reject=True)
+    run(triple.replace("[triple a]", "[triple a, triple a]"), "--proof", reject=True)
 
     # A failed equality premise cannot use a method at an abstract
     # predicate application. Neither declaration order should have to
@@ -329,7 +445,7 @@ read : {0 a : type}. token a -o token a -o nat
 %instance make color where
   wrong = blue
   ok = red
-%synth use : refine ({0 a : type, w d : make a}. a & a) (f => eq color (fst (f {color})) red)
+%synth use : refine ({0 a : type}, [make a]. a & a) (f => eq color (fst (f {color})) red)
 """
     proof_text = run(retry, "--proof")
     assert "ok" in proof_text and "@" not in proof_text
@@ -344,12 +460,12 @@ read : {0 a : type}. token a -o token a -o nat
   pair : a & a
 %class sole a where
   set : a
-both : {0 a : type, w d : action a, w e : sole a}. a & a
-both a d e = <next initial, set>
+both : {0 a : type}, [action a, sole a]. a & a
+both a = <next initial, set>
 """)
     reported = run("""%import effects
-%norm (a d e => effects::both) : {0 a : type, w d : effects::action a, w e : effects::sole a}. a & a
-%norm (a d => fst effects::pair) : {0 a : type, w d : effects::action a}. a
+%norm (a => effects::both) : {0 a : type}, [effects::action a, effects::sole a]. a & a
+%norm (a => fst effects::pair) : {0 a : type}, [effects::action a]. a
 """)
     assert "<(effects::next effects::initial), effects::set>" in reported
     assert "fst effects::pair" in reported
@@ -357,10 +473,10 @@ both a d e = <next initial, set>
     # A bound higher-order function can be applied to concrete evidence
     # even when the function itself stays neutral. Leave zero, one and
     # two ordinary arguments after the hidden dictionary.
-    reported = run(base + """%norm (a d => start) : {0 a : type, w d : action a}. a
-%norm (f => f) : ({0 a : type, w d : action a}. a) -o color
-%norm (f => f red) : ({0 a : type, w d : action a}. a -o a) -o color
-%norm (f => f red blue) : ({0 a : type, w d : action a}. a -o a -o a) -o color
+    reported = run(base + """%norm (a => start) : {0 a : type}, [action a]. a
+%norm (f => f) : ({0 a : type}, [action a]. a) -o color
+%norm (f => f red) : ({0 a : type}, [action a]. a -o a) -o color
+%norm (f => f red blue) : ({0 a : type}, [action a]. a -o a -o a) -o color
 """)
     assert "=> start)" in reported
     assert "=> ((#0 color) red))" in reported
@@ -400,7 +516,7 @@ red : color = shades::red
     # The chosen argument enters the equality premise under new binders.
     (root / "steps.no").write_text("""%class action a where
   step : a -o a
-twice : {0 a : type, w d : action a}. a -o a = a d x => step (step x)
+twice : [action A]. A -o A = x => step (step x)
 """)
     (root / "signal.no").write_text("""%data state : type where
   red : state

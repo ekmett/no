@@ -3,7 +3,7 @@
 //! kernel as handwritten definitions. Failure is inconclusive.
 use crate::decoder::{Decoder, Walk};
 use crate::elab::{Argument, Hypotheses, Premise, Premises};
-use crate::lf::{Binder, Id, Kernel, Node::*, Residual, SpineSet, INT, NAT, TYPE};
+use crate::lf::{Binder, BinderName, Id, Kernel, Node::*, Residual, SpineSet, INT, NAT, TYPE};
 use crate::lf_parse::Candidates;
 use crate::number::Pool;
 use crate::usage::Qty;
@@ -136,10 +136,9 @@ impl Plan {
 
 #[derive(Clone)]
 struct Local {
-    given: bool,
     grade: Qty,
     domain: Id,
-    name: String,
+    name: BinderName,
 }
 
 // Only an ordinary arrow premise may merge equal residuals. A witness
@@ -600,16 +599,26 @@ impl Search<'_> {
                     Lam(..) => {
                         let start = self.names.len();
                         let mut body = t;
+                        let mut written = false;
                         while let Lam(i, b) = self.k.node(body) {
+                            let BinderName::Named(hint) = self.k.binder(i) else {
+                                // Keep the lexical slot while eliding its binder.
+                                self.names.push(String::new());
+                                body = b;
+                                continue;
+                            };
+                            written = true;
                             // Moving a witness under fresh evidence binders can
                             // bring independently chosen names into scope.
-                            let name = self.fresh(self.k.binder_name(i));
+                            let name = self.fresh(hint);
                             out.push_str(&name);
                             out.push(' ');
                             self.names.push(name);
                             body = b;
                         }
-                        out.push_str("=> ");
+                        if written {
+                            out.push_str("=> ");
+                        }
                         pending.extend([Leave(start), Term(body)]);
                     }
                     App(f, x) => {
@@ -678,10 +687,13 @@ impl Search<'_> {
                     _ => "x",
                 };
                 let local = Local {
-                    given: grade == Qty::Many && binder == Binder::Implicit && self.k.has_classes(),
                     grade,
                     domain,
-                    name: self.fresh(hint),
+                    name: if self.k.constraint_binder(grade, domain, binder) {
+                        BinderName::Evidence
+                    } else {
+                        BinderName::Named(self.fresh(hint))
+                    },
                 };
                 Some(Intro::Lambda(local, body))
             }
@@ -691,12 +703,12 @@ impl Search<'_> {
     }
 
     fn enter(&mut self, local: &Local) {
-        if local.given {
+        if matches!(local.name, BinderName::Evidence) {
             self.givens.push(self.domains.len());
         }
         self.domains.push(local.domain);
         self.grades.push(local.grade);
-        self.names.push(local.name.clone());
+        self.names.push(local.name.hint().to_owned());
     }
 
     fn leave(&mut self, depth: usize) {

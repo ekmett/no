@@ -8,8 +8,8 @@ of : tm -> tp -> type
 typed : of lit base
 
 tree : type
-leaf : {0 x : tm, 0 a : tp}. of x a -o tree
-node : tree -o tree -o tree
+leaf : {0 x : tm, 0 a : tp}. of x a ⊸ tree
+node : tree ⊸ tree ⊸ tree
 
 mirror : tree -> tree -> type
 %mode mirror +X -Y
@@ -21,7 +21,7 @@ mirNode : {0 a b c d : tree}. mirror a c -> mirror b d ->
 # of A in a shared block must resolve to the same type.
 %block ambient : block {0 a : tp}
 %block bind : some {A : tp} block {0 x : tm} {1 h : of x A}
-%block shared : some {A : tp} block {0 x : tm} {w h : of x (arr A A)}
+%block shared : some {A : tp} block {0 x : tm} {h : of x (arr A A)}
 %worlds (bind | shared | ambient) (tp) (tm) (of _ _) (tree) (mirror _ _)
 %terminates X (mirror X _)
 %freeze tp tm of tree mirror

@@ -113,7 +113,7 @@ fn deepen_after_rejected_continuations() -> Result<(), String> {
 #[test]
 fn deepening_preserves_a_local_given() -> Result<(), String> {
     let text = "%use foundation\n%class action a where\n  seed : a\n  step : a -o a\n\
-        %synth go : {0 a : type, w d : action a}. refine a (x => eq a x (step (step (step (step seed)))))";
+        %synth go : {0 a : type}, [action a]. refine a (x => eq a x (step (step (step (step seed)))))";
     let fuel = crate::DEFAULT_STEPS;
     assert!(ordinary(text, Depth::default(), fuel)?
         .0
@@ -155,7 +155,7 @@ fn ordinary_short_keeps_flexible_results_and_local_givens() -> Result<(), String
         assert_eq!(parser.certificates, "go = value z\n");
     }
     let given = "token : type\n%class action a where\n  step : token -o token -o a\n\
-        %synth go : {0 a : type, w d : action a}. token -o token -o a";
+        %synth go : {0 a : type}, [action a]. token -o token -o a";
     let term = ordinary(given, Depth(0), fuel)?.0;
     assert!(term.split_whitespace().any(|word| word == "step"));
     let proof = format!("go = {term}\n");

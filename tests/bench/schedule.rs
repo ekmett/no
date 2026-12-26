@@ -143,10 +143,10 @@ fn resources(input: &mut String) -> Result<(), String> {
     let original = observed(source, "mirror")?;
     write!(input, "linear\n{}\n{}\n", original.frozen, original.plan).unwrap();
     for (status, change) in [
-        ("reuse", source.replace("leaf : coin -o", "leaf : coin ->")),
+        ("reuse", source.replace("leaf : coin ⊸", "leaf : coin ->")),
         (
             "erased",
-            source.replace("leaf : coin -o", "leaf : (0 c : coin) ->"),
+            source.replace("leaf : coin ⊸", "leaf : (0 c : coin) ->"),
         ),
     ] {
         let altered = observed(&change, "mirror")?;
@@ -158,7 +158,7 @@ fn resources(input: &mut String) -> Result<(), String> {
         .unwrap();
     }
     let changed = observed(
-        &source.replace("borrow : block {w", "borrow : block {1"),
+        &source.replace("borrow : block {x : coin}", "borrow : block {1 x : coin}"),
         "mirror",
     )?;
     write!(input, "stale\n{}\n{}\n", original.frozen, changed.plan).unwrap();
@@ -210,7 +210,7 @@ fn resources(input: &mut String) -> Result<(), String> {
     for (status, change) in [
         (
             "bind-many",
-            typed.replace("of x a -o tree", "of x a -> tree"),
+            typed.replace("of x a ⊸ tree", "of x a -> tree"),
         ),
         (
             "unknown",
@@ -218,7 +218,7 @@ fn resources(input: &mut String) -> Result<(), String> {
         ),
         (
             "bind-reusable",
-            typed.replace("{1 h : of x A}", "{w h : of x A}"),
+            typed.replace("{1 h : of x A}", "{h : of x A}"),
         ),
     ] {
         let alt = observed(&change, "mirror")?;
@@ -290,7 +290,7 @@ fn checked_schedules() -> Result<(), String> {
     // Changing just one constructor field's visibility keeps all application
     // nodes, grades and names. Only the checked product row distinguishes it.
     let hidden = zip
-        .replace("leaf : color ->", "leaf : {w x : color} ->")
+        .replace("leaf : color ->", "leaf : {x : color} ->")
         .replace("leaf x", "leaf {x}")
         .replace("leaf y", "leaf {y}");
     let original = observed(zip, "zip")?.frozen;
@@ -630,7 +630,7 @@ fn contexts(input: &mut String) -> Result<(), String> {
         write!(input, "context {tag}\n\n{graph}\n{plan}\n").unwrap();
         Ok(plan)
     };
-    let local = prefix("{0 x : tm} {1 d : of x A} {w e : eval x x} {w h : pres e d d}")
+    let local = prefix("{0 x : tm} {1 d : of x A} {e : eval x x} {h : pres e d d}")
         + "\nproofId : of id (arr base base) = ofLam (x dx => dx)\n\
             %synth under : (0 x : tm, 1 d : of x base, e : eval x x, h : pres e d d,
               1 k : pres (evApp (evLam {(z => z)}) e e) (ofApp proofId d) d -> of x base -o of x base) ->
@@ -688,8 +688,8 @@ fn contexts(input: &mut String) -> Result<(), String> {
     let sibling = local
         .replace(
             "%worlds (bind | route)",
-            "\n%block sibling : some {T : tp} block {0 u : tm} {w v : of u T}
-              {w se : eval u u} {w sh : pres se v v}\n\
+            "\n%block sibling : some {T : tp} block {0 u : tm} {v : of u T}
+              {se : eval u u} {sh : pres se v v}\n\
             %worlds (bind | route | sibling)",
         )
         .replace(
@@ -790,8 +790,8 @@ fn contexts(input: &mut String) -> Result<(), String> {
     // The step x -> y is inside a distinct binding for f. Its two
     // reusable facts separate the physical and semantic addresses.
     let directed = prefix(
-        "{0 x : tm} {w dx : of x A} {0 y : tm} {w dy : of y A}
-          {w e : eval x y} {w h : pres e dx dy}",
+        "{0 x : tm} {dx : of x A} {0 y : tm} {dy : of y A}
+          {e : eval x y} {h : pres e dx dy}",
     ) + "\n%synth under : (0 f : tm, 1 df : of f (arr base base),
           0 x : tm, dx : of x (arr base base), 0 y : tm, dy : of y (arr base base),
           e : eval x y, h : pres e dx dy,

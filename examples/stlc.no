@@ -9,7 +9,7 @@ lam : (tm -> tm) -> tm
 app : tm -> tm -> tm
 
 of : tm -> tp -> type
-%block bind : some {A : tp} block {0 x : tm} {w h : of x A}
+%block bind : some {A : tp} block {0 x : tm} {h : of x A}
 %worlds (bind) (of _ _)
 ofLit : of (lit N) base
 ofLam : (0 x : tm. of x A -> of (F x) B) -> of (lam F) (arr A B)

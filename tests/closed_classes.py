@@ -169,10 +169,10 @@ with tempfile.TemporaryDirectory() as tmp:
 %synth use : color & color
 """, "<hold begin, finish>")
 
-    # The same unrestricted dictionary serves both calls to step.
-    hidden = "{0 a : type, w d : action a}."
-    twice = f"twice : {hidden} a -o a\ntwice a d x = step (step x)\n"
-    advance = f"advance : {hidden} a = a d => twice start\n"
+    # Both calls to step use the anonymous evidence for A.
+    constraint = "{0 a : type}, [action a]."
+    twice = "twice : [action A]. A ⊸ A\ntwice x = step (step x)\n"
+    advance = "advance : [action A]. A = twice start\n"
     helpers = prefix + twice + advance + second + instance
     direct = helpers + "%synth use : color\n"
     call = compile_graph(direct, "twice red")
@@ -181,10 +181,33 @@ with tempfile.TemporaryDirectory() as tmp:
     compile_graph(helpers + "%synth use : color & (flag -o flag)\n", "<advance, x => twice x>")
 
     # A local argument can shadow a method without selecting it.
-    shadow = direct.replace("a d x = step (step x)", "a d start = step (step start)")
+    shadow = direct.replace("twice x = step (step x)", "twice start = step (step start)")
     assert compile_graph(shadow, "twice red") == call
-    for spelling in ("{0 a : type}, {w d : action a}.", "{0 a : type} -> {w d : action a} ->"):
-        verify(direct.replace(hidden, spelling), call)
+
+    # Spelling the arrow differently or explicitly binding the erased
+    # type changes neither the graph nor the hidden dictionary grade.
+    for same in (
+        "twice : [action A]. A -o A = x => step (step x)\n",
+        f"twice : {constraint} a -o a\ntwice a x = step (step x)\n",
+        "twice : Π {0 a : type}, [action a]. a ⊸ a = λ a x => step (step x)\n",
+    ):
+        assert compile_graph(direct.replace(twice, same), "twice red") == call
+    rows = call.splitlines()[1:]
+    head = next(row for row in rows if row.startswith("def twice "))
+    binder = rows[int(head.split()[2])]
+    assert binder.startswith("implicit 0 ")
+    assert rows[int(binder.split()[-1])].startswith("implicit w ")
+
+    # A declaration cannot name the dictionary or bind it in an equation.
+    for invalid in (
+        "twice : action A => A -o A = x => step (step x)\n",
+        "twice : {0 a : type}, [d : action a]. a -o a = a x => step (step x)\n",
+        "twice : {0 a : type, w d : action a}. a -o a = a d x => step (step x)\n",
+        "twice : {0 a : type} -> {d : action a} -> a -o a = a d x => step (step x)\n",
+        f"twice : {constraint} a -o a = a d x => step (step x)\n",
+        "twice : [action A]. A -o A\ntwice d x = step (step x)\n",
+    ):
+        verify(direct.replace(twice, invalid), call, accept=False)
     once = direct.replace("step (step x)", "step x")
     changed = compile_graph(once, "twice red")
     verify(once, call, accept=False)
@@ -199,9 +222,8 @@ with tempfile.TemporaryDirectory() as tmp:
     for old, bad in [
         ("step (step x)", "step start"),
         ("twice start", "red"),
-        ("step (step x)", "step {a} {d} x"),
+        ("step (step x)", "step {A} {d} x"),
         ("step (step x)", "twice x"),
-        ("w d : action", "1 d : action"),
         (twice + advance, advance + twice),
     ]:
         verify(unused.replace(old, bad), one, accept=False)
@@ -211,7 +233,7 @@ with tempfile.TemporaryDirectory() as tmp:
     fixed = prefix.replace("start : a", "start : color")
     tail = second.replace("high", "red") + instance + "%synth use : color\n"
     explicit = compile_graph(fixed + tail, "start {flag}")
-    bad = f"bad : {hidden} color = a d => start\n"
+    bad = f"bad : {constraint} color = a => start\n"
     verify(fixed + bad + tail, explicit, accept=False)
 
     # A concrete operand determines the carrier of sink. In the partial
@@ -220,12 +242,12 @@ with tempfile.TemporaryDirectory() as tmp:
     body = "  sink x y = y\n"
     tail = second + body + instance + body + "%synth use : color\n"
     applied = compile_graph(sink + tail, "sink high red")
-    bad = f"bad : {hidden} color -o color = a d => sink start\n"
+    bad = f"bad : {constraint} color -o color = a => sink start\n"
     verify(sink + bad + tail, applied, accept=False)
 
     # The result is color, but high selects the flag dictionary. Changing
     # even an unused field of that dictionary invalidates the old graph.
-    relay = f"relay : {hidden} a -> color -o color = a d x => sink x\n"
+    relay = f"relay : {constraint} a -> color -o color = a x => sink x\n"
     relayed = sink + relay + tail
     through = compile_graph(relayed, "relay high red")
     assert through.count("\ndef @instance::") == 1
@@ -235,7 +257,7 @@ with tempfile.TemporaryDirectory() as tmp:
     changed = relayed.replace("start = high", "start = low")
     assert compile_graph(changed, "relay high red") != through
     verify(changed, through, accept=False)
-    via = f"via : {hidden} a -> color -o color = a d x => relay x\n"
+    via = f"via : {constraint} a -> color -o color = a x => relay x\n"
     compile_graph(sink + relay + via + tail, "via high red")
 
     # An unused helper must still resolve its calls and respect grades.
@@ -247,7 +269,7 @@ with tempfile.TemporaryDirectory() as tmp:
     shadow = stepped.replace("x", "start")
     assert compile_graph(sink + shadow + tail, "relay high red") == nested
     verify(sink + stepped.replace("step x", "step start") + tail, applied, accept=False)
-    local = f"relay : {hidden} (a -> a) -> color -o color = a d k => sink (k start)\n"
+    local = f"relay : {constraint} (a -> a) -> color -o color = a k => sink (k start)\n"
     compile_graph(sink + local + tail, "relay {flag} (x => x) red")
 
     # Either carrier argument can determine the type of start. A local
@@ -261,12 +283,12 @@ with tempfile.TemporaryDirectory() as tmp:
         helper = relay.replace("sink x", expr)
         compile_graph(extra + helper + rest, "relay high red")
         verify(extra + helper + rest, unused)
-    partial = f"relay : {hidden} a -> color -o color = a d => combine start\n"
+    partial = f"relay : {constraint} a -> color -o color = a => combine start\n"
     compile_graph(extra + partial + rest, "relay high red")
-    wipe = f"relay : {hidden} color -> a -> color -o color = a d x y => wipe x y\n"
+    wipe = f"relay : {constraint} color -> a -> color -o color = a x y => wipe x y\n"
     compile_graph(extra + wipe + rest, "relay red high red")
     for helper in (relay.replace("sink x", "combine start start"),
-                   f"bad : {hidden} color -> color -o color = a d x => wipe x start\n"):
+                   f"bad : {constraint} color -> color -o color = a x => wipe x start\n"):
         verify(extra + helper + rest, unused, accept=False)
 
     # Rust expands the let away. A matching graph alone cannot make
@@ -360,7 +382,7 @@ with tempfile.TemporaryDirectory() as tmp:
 %class action a where
   start : a
   step : a -o a
-twice : {0 a : type, w d : action a}. a -o a = a d x => step (step x)
+twice : [action A]. A ⊸ A = x => step (step x)
 %instance action color where
   start = red
   step c = case c of

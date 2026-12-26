@@ -143,25 +143,35 @@ private def equation (allowCase : Bool) (tokens : List String) :
   let (args,"=" :: rhs) := tokens.span LFSyntax.identifier | failure
   guard (args.length < 256 ∧ args.Nodup)
   let (body,";" :: rest) := rhs.span (· != ";") | failure
+  let body ← LFSyntax.lambdaBody body
   if allowCase && body.head? == some "case" then
     return (⟨args,[],some (← terminal args body)⟩,rest)
   guard (!body.isEmpty && !body.contains "=" && !body.contains "case")
   return (⟨args,body,none⟩,rest)
 
--- One erased carrier followed immediately by its unrestricted class
--- constraint. A comma inside the braces shares them. A comma between
--- two braced groups needs a period after the second group.
+-- One unary class and one anonymous constraint. A written type
+-- parameter binds the first argument of the equation. Otherwise
+-- the uppercase carrier is generalized over the whole signature.
 private def constrained (owner : String) (tokens : List String) :
-    Option (String × String × List String) := do
-  let "{" :: "0" :: a :: ":" :: "type" :: more := tokens | failure
-  let (period,tail) ← match more with
-    | "," :: tail | "}" :: "->" :: "{" :: tail => pure (false,tail)
-    | "}" :: "," :: "{" :: tail => pure (true,tail)
-    | _ => failure
-  let "w" :: d :: ":" :: cls :: ty :: "}" :: stop :: result := tail | failure
-  guard (LFSyntax.identifier a && LFSyntax.identifier d && a != "_" && d != "_" &&
-    a != d && a != owner && cls == owner && ty == a && (stop == "." || (!period && stop == "->")))
-  return (a,d,result)
+    Option (String × Bool × List String) := do
+  let telescope := fun ts => match ts with
+    | "Π" :: rest => rest
+    | _ => ts
+  let (written,tail) ← match telescope tokens with
+    | "{" :: "0" :: name :: ":" :: "type" :: "}" :: sep :: rest => do
+      -- A comma continues this telescope. A nested one can have
+      -- its own Π, but a marked group cannot end in an arrow.
+      if sep == "," then pure (some name,rest)
+      else do
+        guard (sep == "." || (sep == "->" && tokens.head? != some "Π"))
+        pure (some name,telescope rest)
+    | ts => pure (none,ts)
+  let "[" :: cls :: a :: "]" :: "." :: result := tail | failure
+  guard (cls == owner && LFSyntax.identifier a && a != "_" && a != owner)
+  match written with
+  | some name => guard (a == name)
+  | none => guard a.front.isUpper
+  return (a,written.isSome,result)
 
 -- Beyond the two hidden binders the helper fragment uses ordinary
 -- object arrows and additive products. No further implicit arguments
@@ -174,23 +184,29 @@ def ordinary : Form → Bool
 private def helper (h : Header) (owner name : String) (resolve : String → Option String)
     (tokens : List String) :
     Option (Helper × List String) := do
-  let (a,d,result) ← constrained owner tokens
-  let (sig,more) := result.span (fun x => x != ";" && x != "=")
-  guard (!sig.contains d)
-  let (ty,[]) ← classField h a (sig ++ [";"]) resolve | failure
+  let (sig,more) := tokens.span (fun x => x != ";" && x != "=")
+  let (a,written,result) ← constrained owner sig
+  let (ty,[]) ← classField h a (result ++ [";"]) resolve | failure
   guard (ordinary ty)
   let (rhs,after) ← match more with
-    | "=" :: ts => do
-      let (args,"=>" :: rest) := ts.span LFSyntax.identifier | failure
-      let (body,";" :: tail) := rest.span (· != ";") | failure
-      pure (Field.mk args body none,tail)
+    | "=" :: _ => equation false more
     | ";" :: who :: ts => do
       guard (who == name)
       equation false ts
     | _ => failure
-  guard (2 ≤ rhs.args.length ∧ rhs.args.length < 256 ∧ rhs.args.Nodup ∧
-    "_" ∉ rhs.args ∧ !rhs.body.isEmpty)
-  return (⟨name,ty,rhs⟩,after)
+  let (args,body) ← match rhs.body.span LFSyntax.identifier with
+    | (xs,"=>" :: rest) => do
+      guard (!xs.isEmpty)
+      pure (rhs.args ++ xs,rest)
+    | _ => pure (rhs.args,rhs.body)
+  guard (args.length < 256 && args.Nodup && !args.contains "_" && !body.isEmpty)
+  let visible ← if written then do
+      let carrier :: tail := args | failure
+      guard (!body.contains carrier)
+      pure tail
+    else pure args
+  guard (visible.length + 2 < 256)
+  return (⟨name,ty,⟨visible,body,none⟩⟩,after)
 
 -- Keep the short labels for matching instance equations. Object slots
 -- and helper calls use the canonical names from the defining scope.

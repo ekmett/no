@@ -267,6 +267,7 @@ def declaration (h : SubjectHeader) (syms : Symbols) (pred : List String)
   let mut tags : List String := []
   let mut used := 0
   for _ in [:256] do
+    rest ← LFSyntax.telescope rest
     let named := LFSyntax.namedBinder rest
     let implicitArg := rest.head? == some "{"
     if named.isSome || implicitArg then

@@ -2565,7 +2565,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert len({values for _, values in traces}) == len(states)
 
         if successor == cycle:
-            twice = "twice : {0 a : type, w d : action a}. a -o a = a d x => step (step x)\n"
+            twice = "twice : [action A]. A ⊸ A = x => step (step x)\n"
             observation = plans["amber"][0].replace("%instance", twice + "%instance")
             # The identity reaches red without calling a class method.
             compile_term(package.replace(body, "x"), "findAction")
@@ -3220,7 +3220,7 @@ finish : bundle -o void
     # parameter. The live call must use seed there and spend x once.
     plan_for("a : type\nb : type\nseed : a\nknown : b\n"
              "finish : {0 ghost : b} -> b -> b -o void\n"
-             "%synth use : ({0 ghost : a} -> {w note : a} -> a -o b) -o a -o void\n")
+             "%synth use : ({0 ghost : a} -> {note : a} -> a -o b) -o a -o void\n")
     distinguish_callers("f x => finish {f {x} {x} x} known (f {x} {seed} x)",
                         "f x => finish {known} known (f {seed} {seed} x)")
     readback(relative=True)

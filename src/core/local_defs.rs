@@ -294,8 +294,14 @@ impl<'a> Elab<'a> {
 
     // Weaken a shared graph once per depth. A hole is still identified
     // by its original symbol; its solution is rebased during final copying.
-    fn shift_local(&mut self, root: Id, by: usize) -> Result<Id, String> {
-        let memo = &mut self.expansion.as_mut().unwrap().shifted;
+    pub(super) fn shift_local(&mut self, root: Id, by: usize) -> Result<Id, String> {
+        let mut once;
+        let memo = if let Some(e) = &mut self.expansion {
+            &mut e.shifted
+        } else {
+            once = HashMap::new();
+            &mut once
+        };
         let mut work = vec![(root, 0, false)];
         while let Some((t, under, visited)) = work.pop() {
             self.k.tick()?;

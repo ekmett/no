@@ -197,7 +197,7 @@ private def infer (first : Nat) (scope : Array (String × Form)) (locals : List 
 
 def Determined (first : Nat) (scope : Array (String × Form)) (h : Helper) (e : Raw) : Prop :=
   ∃ ty locals target known, signature h.result = some ty ∧
-    telescope (h.rhs.args.length-2) ty [] = some (locals,target) ∧
+    telescope h.rhs.args.length ty [] = some (locals,target) ∧
     Infers first scope locals e target known ∧
     ((known = true ∧ FromLocal first scope locals e target) ∨ mentions target = true)
 
@@ -206,7 +206,7 @@ private def determine (first : Nat) (scope : Array (String × Form)) (h : Helper
   match read : signature h.result with
   | none => failure
   | some ty =>
-    match binders : telescope (h.rhs.args.length-2) ty [] with
+    match binders : telescope h.rhs.args.length ty [] with
     | none => failure
     | some (locals,target) =>
       let r ← infer first scope locals e
@@ -224,9 +224,8 @@ end Helper
 -- available through the unique local dictionary.
 private def resolve (args : List String) (scope : Std.HashMap String Nat)
     (first : Nat) (x : String) : Option Raw := do
-  let depth := args.length - 2
+  let depth := args.length
   if let some i := args.idxOf? x then
-    guard (i < depth)
     return .var i
   let i ← scope[x]?
   return .app (.app (.atom (objectKey (first+i))) (.var (depth+1))) (.var depth)
@@ -241,15 +240,20 @@ private def helperBody (names : Std.HashMap String Nat) (first : Nat) (h : Helpe
   guard h.rhs.caseBody.isNone
   let call := resolve h.rhs.args.reverse names first
   let (body,depth,[]) ← SourceOverlay.readApplication call (fun _ => false) [] h.rhs.body | failure
-  guard (depth + h.rhs.args.length ≤ 256)
+  guard (depth + h.rhs.args.length + 2 ≤ 256)
   return body
+
+-- Only the ordinary argument names are available to the resolver.
+-- Restore the erased carrier and reusable evidence outside those lambdas.
+def Helper.close (h : Helper) (body : Raw) : Raw :=
+  .lam (.lam (h.rhs.args.foldr (fun _ t => .lam t) body))
 
 private def buildHelper (src : Probe) (unpack : Nat) (scope : Array (String × Form))
     (names : Std.HashMap String Nat) (h : Helper) : Option Entry := do
   let body ← helperBody names (unpack+1) h
   let _ ← Helper.determine (unpack+1) scope h body
   let ty := methodTy (.head src.header.families.length) h.result
-  return ((h.name,ty),h.rhs.args.foldr (fun _ t => .lam t) body)
+  return ((h.name,ty),h.close body)
 
 def helperEntry (src : Probe) (unpack : Nat) (p : Helper × Nat) : Option Entry :=
   let scope := helperScope src p.2
@@ -258,7 +262,7 @@ def helperEntry (src : Probe) (unpack : Nat) (p : Helper × Nat) : Option Entry 
 def Inferred (src : Probe) (unpack : Nat) (p : Helper × Nat) (e : Entry) : Prop :=
   ∃ body, helperBody (helperNames (helperScope src p.2)) (unpack+1) p.1 = some body ∧
     Helper.Determined (unpack+1) (helperScope src p.2).toArray p.1 body ∧
-    e.2 = p.1.rhs.args.foldr (fun _ t => .lam t) body
+    e.2 = p.1.close body
 
 theorem helperEntry_ok {src unpack p e} (built : helperEntry src unpack p = some e) :
     e.1 = (p.1.name,methodTy (.head src.header.families.length) p.1.result) ∧
@@ -609,4 +613,28 @@ theorem registered_data {src : Probe} {r : Registration} (ok : lower src = some 
   simp [assemble,(extend_ok _ _).2,blocks,same.2,Registry.empty]
 
 #print axioms registered_data
+
+-- Both source forms restore exactly the same two hidden lambdas.
+-- The occurrence of step under x uses the same carrier and dictionary.
+#guard Id.run do
+  let lowerHelper := fun text => do
+    let p ← read ("%data flag : type where on : flag\n" ++
+      "%class action a where step : a -o a\n" ++ text ++
+      "\n%instance action flag where step x = x\n%synth use : flag -o flag\n")
+    let r ← lower p
+    let [(method,_)] := r.methods | failure
+    let [(_,body)] := r.helpers | failure
+    let call := Raw.app (.app (.atom (objectKey method)) (.var 2)) (.var 1)
+    guard (body = Raw.lam (.lam (.lam (.app call (.app call (.var 0))))))
+    return body
+  let short := "twice : [action A]. A ⊸ A\ntwice x = step (step x)"
+  let marked := "twice : Π[action A]. A ⊸ A = λx => step (step x)"
+  let explicit := "twice : Π {0 a : type}, [action a]. a -o a = λa x => step (step x)"
+  let good := lowerHelper short
+  return good.isSome && good == lowerHelper explicit && good == lowerHelper marked &&
+    (lowerHelper "twice : [action A, action A]. A -o A = x => step (step x)").isNone &&
+    (lowerHelper "twice : action A => A -o A = x => step (step x)").isNone &&
+    (lowerHelper "twice : {0 a : type, w d : action a}. a -o a = a d x => step (step x)").isNone &&
+    (lowerHelper "twice : {0 a : type}. {d : action a}. a -o a = a d x => step (step x)").isNone
+
 end No.EventText.Classes

@@ -194,7 +194,7 @@ def mixed_world(original, demand):
     # object, with the declared evidence grade. Keep the outer linear
     # hypothesis for later use and capture the inner reusable one twice.
     other = "1" if demand == "ordinary" else "w"
-    extra = f"%block other : some {{B : tp}} block {{0 v : tm}} {{{other} d : of v B}}"
+    extra = f"%block other : some {{B : tp}} block {{0 v : tm}} {{{pi_grade(other)}d : of v B}}"
     source_text = replace(original, "%worlds (bind) (of", extra + "\n%worlds (bind | other) (of")
     source_text = replace(source_text, "%worlds () (eval", "%worlds (other | bind) (eval")
     source_text = replace(source_text, "%covers pres +E +D -Result", "")
@@ -251,11 +251,11 @@ def specialized_world(original, demand):
     grade = "1" if demand == "linear" else "w"
     other = "w" if grade == "1" else "1"
     blocks = f"""
-%block atomic : block {{0 x : tm}} {{{grade} d : of x base}}
+%block atomic : block {{0 x : tm}} {{{pi_grade(grade)}d : of x base}}
 %block maps : some {{A : tp}} {{B : tp}}
-  block {{0 x : tm}} {{{grade} d : of x (arr A B)}}
+  block {{0 x : tm}} {{{pi_grade(grade)}d : of x (arr A B)}}
 %block same : some {{A : tp}}
-  block {{0 x : tm}} {{{other} d : of x (arr A A)}}
+  block {{0 x : tm}} {{{pi_grade(other)}d : of x (arr A A)}}
 """
     world = "(bind | atomic | maps | same)"
     text = replace(original, "%worlds (bind) (of", blocks + "%worlds " + world + " (of")
@@ -295,8 +295,8 @@ def contextual(original, demand):
     # A bare variable evaluates by a local premise. Its local preservation
     # proof is used at both the argument and the substituted body of id.
     grade = "1" if demand == "linear" else "w"
-    block = (f"%block value : some {{B : tp}} block {{0 x : tm}} {{{grade} d : of x B}} "
-             "{w e : eval x x} {w h : pres e d d}")
+    block = (f"%block value : some {{B : tp}} block {{0 x : tm}} {{{pi_grade(grade)}d : of x B}} "
+             "{e : eval x x} {h : pres e d d}")
     source_text = replace(original, "%worlds (bind) (of _ _)", "")
     source_text = replace(source_text, "%covers pres +E +D -Result", "")
     source_text = replace(source_text, "%worlds () (eval",
@@ -341,7 +341,7 @@ localApp : (0 x : tm, {pi_grade(grade)}d : of x base, e : eval x x, h : pres e d
     # matching local clause also fail to establish the indexed rule.
     unrelated = replace(block, "eval x x", "eval (lit 0) (lit 0)")
     unrelated = replace(unrelated, "pres e d d", "pres e (ofLit {0}) (ofLit {0})")
-    for changed in (replace(block, " {w h : pres e d d}", ""), unrelated):
+    for changed in (replace(block, " {h : pres e d d}", ""), unrelated):
         source.write_text(replace(source_text, block, changed))
         validate(run(no, "--schedule", "pres", source), reject=True, mode="--normalized")
     source.write_text(source_text + replace(consume, ", h :", ", 1 h :"))
@@ -363,8 +363,8 @@ def local_result(original, demand):
     # The substituted third typing uses dy. Both live typings use df.
     grade = "1" if demand == "linear" else "w"
     block = ("%block step : some {B : tp} block "
-             "{0 x : tm} {w d : of x B} {0 y : tm} {w dy : of y B} "
-             "{w e : eval x y} {w h : pres e d dy}")
+             "{0 x : tm} {d : of x B} {0 y : tm} {dy : of y B} "
+             "{e : eval x y} {h : pres e d dy}")
     text = replace(original, "%worlds (bind) (of _ _)", "")
     text = replace(text, "%covers pres +E +D -Result", "")
     text = replace(text, "%worlds () (eval", block + "\n%worlds (bind | step) (of _ _) (eval")
@@ -396,7 +396,7 @@ routed : (0 f : tm, {pi_grade(grade)}df : of f {domain},
     # Raw LF can declare either grade. Different addresses cannot
     # preserve an observable linear read in the normalized schedule.
     for g, h in [("1", "1"), ("w", "1"), ("1", "w")]:
-        changed = block.replace("{w d :", f"{{{g} d :").replace("{w dy :", f"{{{h} dy :")
+        changed = block.replace("{d :", f"{{{pi_grade(g)}d :").replace("{dy :", f"{{{pi_grade(h)}dy :")
         source.write_text(replace(text, block, changed))
         validate(run(no, "--schedule", "pres", source), reject=True, mode="--normalized")
 
@@ -1194,7 +1194,7 @@ def live_blocks():
         field = f"constructor {leaf} {tree}\nbind 0 1 visible {coin}"
         plan.write_text(linear)
         run(checker, *verify, source)
-        source.write_text(replace(declarations, "leaf : coin -o", "leaf : coin ->"))
+        source.write_text(replace(declarations, "leaf : coin ⊸", "leaf : coin ->"))
         reusable = run(no, "--schedule", "mirror", source)
         assert reusable == replace(linear, field, replace(field, "0 1 visible", "0 many visible"))
         run(checker, *verify, source, reject=True)
@@ -1227,12 +1227,12 @@ def live_blocks():
     plan.write_text(linear)
 
     # The block field has its own grade even when no clause mentions it.
-    source.write_text(replace(text, "borrow : block {w", "borrow : block {1"))
+    source.write_text(replace(text, "borrow : block {x", "borrow : block {1 x"))
     borrowed = "world borrow 0\nlocal 0 many "
     changed = replace(linear, borrowed, replace(borrowed, "many", "1"))
     assert run(no, "--schedule", "mirror", source) == changed
     run(checker, *verify, source, reject=True)
-    spare = "spare : type\n" + replace(text, "{w x : coin}", "{w x : spare}")
+    spare = "spare : type\n" + replace(text, "{x : coin}", "{x : spare}")
     source.write_text(spare)
     run(checker, *verify, source, reject=True)
     open_plan = run(no, "--schedule", "mirror", source)
@@ -1341,7 +1341,7 @@ def typed_blocks():
     alias = replace(text, "%block bind", "via : tm -> tp -> type = x a => of x a\n%block bind")
     source.write_text(replace(alias, "{1 h : of x A}", "{1 h : via x A}"))
     run(checker, *verify, source)
-    many = replace(text, "of x a -o tree", "of x a -> tree")
+    many = replace(text, "of x a ⊸ tree", "of x a -> tree")
     source.write_text(many)
     changed = run(no, "--schedule", "mirror", source)
     assert changed == replace(original, "bind 2 1 visible", "bind 2 many visible")
@@ -1407,7 +1407,7 @@ fs : {0 n : tree} -> fold (s n) z
     normal = run(no, "--schedule", "fold", source)
     assert "\nsignature\n" not in normal
     proof = replay(normal, source, "(s z)")
-    hidden = replace(visible, "s : tree ->", "s : {w n : tree} ->")
+    hidden = replace(visible, "s : tree ->", "s : {n : tree} ->")
     source.write_text(hidden.replace("(s n)", "(s {n})").replace("(s z)", "(s {z})"))
     run(checker, "--verify-schedule", "fold", plan, source, reject=True)
     run(checker, "--verify-proof", proof, source, reject=True)

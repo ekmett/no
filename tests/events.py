@@ -984,7 +984,7 @@ lam 7 0 2 4 9 0
     # A constant family still needs a supported type argument.
     source.write_text("b : type\nk : (0 t : type) -> b\n%synth use : b")
     trace(source, "use = k ({0 t : type} -> t -o t)")
-    for unsupported in ("not b", "{1 x : b} -> b", "{w x : b} -> b", "type -> b"):
+    for unsupported in ("not b", "{1 x : b} -> b", "{x : b} -> b", "type -> b"):
         outside_fragment(f"use = k ({unsupported})")
     source.write_text("a : type\n%synth ident : (0 i : a) -> a -o a")
     outside_fragment("ident = i x => x")

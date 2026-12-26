@@ -239,8 +239,8 @@ fn forced_global_keeps_its_declaration() -> Result<(), String> {
           point : a
         %instance pointed color where
           point = red
-        seen : {0 a : type, w d : pointed a}. a -> type
-        one : {0 a : type, w d : pointed a}, 0 x : a. seen x
+        seen : {0 a : type}, [pointed a]. a -> type
+        one : {0 a : type}, [pointed a], 0 x : a. seen x
         %check (x => one x) : 0 x : color. seen x
         "#,
     )?

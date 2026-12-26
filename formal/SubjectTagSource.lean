@@ -42,6 +42,7 @@ def tokens (text : String) :=
 
 private def branch (leaf : String → Option Raw) (arity : Nat)
     (xs : List String) : Option (Nat × List String) := do
+  let xs ← LFSyntax.lambdaBody xs
   let names := xs.take arity
   guard (names.length = arity ∧ names.all LFSyntax.identifier)
   let rest := xs.drop arity

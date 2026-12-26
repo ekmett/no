@@ -1,7 +1,7 @@
 //! Expression parser. Grouping, arguments and binders suspend only the
 //! enclosing production. A flat application uses no continuation frames.
 use super::{
-    ident, precedence, search_symbol, zero, AtomOp, Binder, Id, Kernel, Node, Parser, Qty,
+    ident, precedence, search_symbol, zero, AtomOp, Binder, Comma, Id, Kernel, Node, Parser, Qty,
     Telescope, TYPE,
 };
 
@@ -9,6 +9,7 @@ use super::{
 // Named binders acquire their LF names only when the body is complete.
 enum PendingBinder {
     Lambda,
+    Constraint(Id),
     Named(Qty, Id),
     Implicit(Qty, Id),
     Arrow(Qty, Id),
@@ -58,6 +59,7 @@ enum Frame {
     Paren,
     Written(Id),
     Domain(Domain),
+    Constraint,
     Left,
     Right(Id),
     Item(List),
@@ -86,12 +88,23 @@ enum Step {
 }
 
 struct State {
+    enclosing: Comma,
     here: Context,
     frames: Vec<(Context, Frame)>,
     pending: Vec<PendingBinder>,
 }
 
 impl State {
+    fn comma(&self) -> Comma {
+        match self.frames.last() {
+            Some((_, Frame::Item(_) | Frame::Left | Frame::Domain(_) | Frame::Constraint)) => {
+                Comma::Reserved
+            }
+            Some(_) => Comma::Free,
+            None => self.enclosing,
+        }
+    }
+
     fn enter(&mut self, part: Part, frame: Frame) -> Step {
         let context = Context {
             part,
@@ -113,7 +126,12 @@ impl State {
 
 impl Parser {
     pub(super) fn expr(&mut self, k: &mut Kernel) -> Result<Id, String> {
+        self.expr_until(k, Comma::Free)
+    }
+
+    pub(super) fn expr_until(&mut self, k: &mut Kernel, enclosing: Comma) -> Result<Id, String> {
         let mut state = State {
+            enclosing,
             here: Context {
                 part: Part::Expr(0),
                 function: None,
@@ -144,9 +162,32 @@ impl Parser {
     fn expression_head(&mut self, k: &mut Kernel, state: &mut State) -> Result<Step, String> {
         k.tick()?;
         if !self.search && self.peek() == "let" && self.tokens[self.at + 1].starts_locals() {
-            return Ok(Step::Done(self.local_group(k, self.at, false)?));
+            return Ok(Step::Done(self.local_group(
+                k,
+                self.at,
+                false,
+                state.comma(),
+            )?));
         }
+        if !self.search && self.eat("Π") {
+            // Commit to a dotted telescope. Disable the arrow shorthand
+            // after a leading group of implicit parameters.
+            let implicit = self.eat("{");
+            return self.parameter_group(state, Telescope::Open, false, implicit);
+        }
+        if !self.search
+            && self.peek() == "["
+            && self.ends[self.at] != 0
+            && self.group_continues(self.ends[self.at], state.comma())
+        {
+            self.at += 1;
+            return self.constraint(state);
+        }
+        let explicit = !self.search && self.eat("λ");
         let lambda = self.lambda_head();
+        if explicit && !lambda {
+            return Err("expected lambda binders followed by '=>'".into());
+        }
         if self.search && lambda {
             return Err("use a typed declaration for explicit LF binders".to_string());
         }
@@ -180,16 +221,13 @@ impl Parser {
         first: bool,
         implicit: bool,
     ) -> Result<Step, String> {
+        if form == Telescope::Open && !implicit && self.eat("[") {
+            return self.constraint(state);
+        }
         let q = if self.eat("0") {
             Qty::Zero
         } else if self.eat("1") {
             Qty::One
-        } else if implicit {
-            if self.peek() != "w" || self.tokens[self.at + 1].text == ":" {
-                return Err("expected quantity 0, 1 or w".to_string());
-            }
-            self.at += 1;
-            Qty::Many
         } else if ident(self.peek()) {
             Qty::Many
         } else {
@@ -207,6 +245,39 @@ impl Parser {
             q,
             names,
         })))
+    }
+
+    fn constraint(&self, state: &mut State) -> Result<Step, String> {
+        if matches!(self.peek(), "]" | ",") {
+            return Err("expected a class constraint".into());
+        }
+        Ok(state.nested(Frame::Constraint))
+    }
+
+    // Weakening can copy a constraint product or a written application.
+    // Transfer each mark to exactly its corresponding node. Shared
+    // subtrees keep their original IDs and need no further traversal.
+    fn group_domain(&mut self, k: &mut Kernel, domain: Id, by: usize) -> Result<Id, String> {
+        let shifted = k.weaken(domain, by)?;
+        if domain != shifted && !self.written.is_empty() {
+            let mut stack = vec![(domain, shifted)];
+            while let Some((old, new)) = stack.pop() {
+                if old == new {
+                    continue;
+                }
+                k.tick()?;
+                if self.written.contains(&old) {
+                    self.written.insert(new);
+                }
+                let (mut x, mut y) = (k.node(old), k.node(new));
+                let mut i = 0;
+                while let (Some((left, _)), Some((right, _))) = (x.child(i), y.child(i)) {
+                    stack.push((*left, *right));
+                    i += 1;
+                }
+            }
+        }
+        Ok(shifted)
     }
 
     fn add_parameters(
@@ -227,7 +298,7 @@ impl Parser {
         for (i, (at, name)) in names.into_iter().enumerate() {
             self.tokens[at].local = Some(at);
             self.locals.push((name, Some(at)));
-            let dom = k.weaken(ty, i)?;
+            let dom = self.group_domain(k, ty, i)?;
             state.pending.push(if implicit {
                 PendingBinder::Implicit(q, dom)
             } else {
@@ -235,6 +306,17 @@ impl Parser {
             });
         }
 
+        self.after_group(k, state, form, first, implicit)
+    }
+
+    fn after_group(
+        &mut self,
+        k: &mut Kernel,
+        state: &mut State,
+        form: Telescope,
+        first: bool,
+        implicit: bool,
+    ) -> Result<Step, String> {
         if implicit {
             if self.eat(",") {
                 k.tick()?;
@@ -276,6 +358,11 @@ impl Parser {
             let (q, dom, binder) = match prefix {
                 PendingBinder::Lambda => {
                     body = k.lambda(name, body);
+                    continue;
+                }
+                PendingBinder::Constraint(dom) => {
+                    body = k.push(Node::Pi(Qty::Many, dom, body, Binder::Implicit));
+                    self.written.insert(body);
                     continue;
                 }
                 PendingBinder::Named(q, dom) => (q, dom, Binder::Named(k.remember_name(name))),
@@ -439,6 +526,19 @@ impl Parser {
                 Step::Value(app)
             }
             Frame::Domain(group) => self.add_parameters(k, state, group, x)?,
+            Frame::Constraint => {
+                // The next constraint or domain sees this slot, but no
+                // spelling can resolve to an anonymous dictionary.
+                self.locals.push((String::new(), None));
+                state.pending.push(PendingBinder::Constraint(x));
+                if self.eat(",") {
+                    self.constraint(state)?
+                } else {
+                    self.expect("]")?;
+                    k.has_implicits = true;
+                    self.after_group(k, state, Telescope::Open, false, false)?
+                }
+            }
             Frame::Left => {
                 self.expect(",")?;
                 state.nested(Frame::Right(x))
@@ -627,6 +727,54 @@ mod tests {
             term = x;
         }
         assert!(matches!(k.node(term), Node::Var(0)));
+        Ok(())
+    }
+
+    #[test]
+    fn square_groups_respect_enclosing_delimiters() -> Result<(), String> {
+        let mut k = Kernel::new(100_000);
+        Parser::new("%use lists\nf : nat -> nat")?.run(&mut k, false)?;
+        // Inspect the tree before the heterogeneous items are type checked.
+        let (nil, _) = k.list_ops().unwrap();
+        for (text, count) in [
+            ("[[f 1], y : nat. nat]", 2),
+            ("[Π[f 1], y : nat. nat]", 1),
+            ("[([f 1], y : nat. nat)]", 1),
+            ("[[f 1]. nat, [f 2]]", 2),
+        ] {
+            let mut p = Parser::new(text)?;
+            let mut tail = p.expr(&mut k)?;
+            for _ in 0..count {
+                let Node::App(_, next) = k.node(tail) else {
+                    panic!("short list in {text}");
+                };
+                tail = next;
+            }
+            assert_eq!(tail, nil, "{text}");
+            assert!(p.locals.is_empty() && p.eat(".") && p.peek().is_empty());
+        }
+        let pair = Parser::new("<[f 1], y : nat. nat>")?.expr(&mut k)?;
+        assert!(matches!(k.node(pair), Node::Pair(_, _)));
+        Ok(())
+    }
+
+    #[test]
+    fn let_bodies_keep_their_delimiter() -> Result<(), String> {
+        let src = "%use lists
+%class action a where
+  step : a ⊸ a
+%check <let x = 1 in let y = 2 in [x,y], [3]> : list nat & list nat
+%check [let x = 1 in [x | []], [2]] : list (list nat)
+%check <let x = 1 in λy => [x,y], []> : (nat ⊸ list nat) & list nat
+%check [let f : [action nat], n : nat. nat = n => n in [1], [2]] : list (list nat)
+inner : (x : let y = 1 in [action nat]. nat) -> nat
+mixed : 0 a : type, f : let y = 1 in Π[action a], n : nat. nat, x : a. a";
+        Parser::new(src)?.run(&mut Kernel::new(100_000), false)?;
+
+        // The probe must leave the comma and the dot to the outer binder,
+        // even when its domain will subsequently fail kind checking.
+        let mut p = Parser::new("x : nat -> [1], y : nat. nat")?;
+        assert!(matches!(p.binder_head(), Some(Telescope::Open)));
         Ok(())
     }
 

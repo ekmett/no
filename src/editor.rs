@@ -850,6 +850,8 @@ impl Document {
                 "int_add" | "int_mul" | "sub" => "int ⊸ int ⊸ int",
                 "int_lt" | "int_ne" => "int -> int -> type",
                 "type" => "Classifier of object types",
+                "Π" => "Dependent product, as in Πx : nat. p x",
+                "λ" => "Lambda abstraction, as in λx => x",
                 "-o" => "Linear function type, as in A ⊸ B",
                 "void" => "void : type",
                 "top" => "top : type = not void",
@@ -953,6 +955,8 @@ impl Document {
             "runBot",
             "contradict",
             "type",
+            "Π",
+            "λ",
             "not",
             "absurd",
             "decide",
@@ -1363,7 +1367,8 @@ impl Document {
             } else if t.is_contextual_keyword()
                 || matches!(
                     s,
-                    "not"
+                    "Π" | "λ"
+                        | "not"
                         | "decide"
                         | "fst"
                         | "snd"
@@ -1510,6 +1515,7 @@ impl Document {
             }
             let space = if matches!(l.text.as_str(), "(" | "[" | "{")
                 || matches!(r.text.as_str(), ")" | "]" | "}" | "," | ".")
+                || (matches!(l.text.as_str(), "Π" | "λ") && gap.is_empty())
                 || (l.text == "-"
                     && i >= 2
                     && matches!(self.tokens[i - 2].text.as_str(), "(" | "[" | ","))
