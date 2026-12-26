@@ -4,6 +4,10 @@
 
 use crate::record::digits;
 
+pub(crate) const MAX_WIRES: usize = 4096;
+pub(crate) const MAX_GATES: usize = 16384;
+pub(crate) const MAX_PLAN_BYTES: usize = 262144;
+
 /// Select the committed rows of an exact arithmetic plan. Both layouts
 /// retain the same private inputs, wire addresses and integer commitment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,7 +108,7 @@ pub(crate) enum Instruction<'a> {
 pub(crate) fn instructions(
     source: &str,
 ) -> Result<(usize, impl Iterator<Item = Result<Instruction<'_>, String>>), String> {
-    if source.len() > 262144 {
+    if source.len() > MAX_PLAN_BYTES {
         return Err("statement exceeds 256 KiB".into());
     }
     let mut lines = source.lines();
@@ -146,7 +150,7 @@ pub(crate) fn instructions(
             Instruction::Wire(_) => wires += 1,
             Instruction::Gate(_) => gates += 1,
         }
-        if wires > 4096 || gates > 16384 {
+        if wires > MAX_WIRES || gates > MAX_GATES {
             return Err("tape too large".into());
         }
         Ok(event)

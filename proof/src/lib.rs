@@ -11,6 +11,7 @@ pub mod field;
 mod opening;
 mod plan;
 mod record;
+mod ring;
 mod tape;
 
 pub use opening::{
@@ -18,7 +19,8 @@ pub use opening::{
     MAX_PROOF_BYTES,
 };
 pub use plan::{Layout, Plan};
+pub use ring::RingPlan;
 pub use tape::{
-    Disclosure, GateDisclosure, Magnitude, MagnitudeSource, PublicEvaluation, RangeLimit,
-    RevisionProver,
+    Disclosure, GateDisclosure, Magnitude, MagnitudeSource, PublicEvaluation, RangeLimit, Retained,
+    RetainedWidths, RevisionProver,
 };

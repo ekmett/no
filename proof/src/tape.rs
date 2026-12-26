@@ -70,6 +70,8 @@ pub use magnitude::{Magnitude, MagnitudeSource, RangeLimit};
 #[cfg(test)]
 pub(crate) mod pressure;
 pub(crate) use boundary::{Boundary, Pending};
+mod retained;
+pub use retained::{Retained, RetainedWidths};
 mod revisions;
 pub use revisions::RevisionProver;
 mod changes;

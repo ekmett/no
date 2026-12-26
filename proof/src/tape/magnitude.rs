@@ -1,5 +1,5 @@
 //! Forward widths for exact expressions and the first failed equation.
-use super::{record, Gate, Layout, Plan};
+use super::{record, Gate, Layout, Plan, Tape};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MagnitudeSource {
@@ -54,6 +54,13 @@ struct LiteralWidth {
     power_of_two: bool,
 }
 
+fn bitlen(digits: &[u64]) -> u32 {
+    digits
+        .iter()
+        .rposition(|&d| d != 0)
+        .map_or(0, |i| 16 * i as u32 + digits[i].ilog2() + 1)
+}
+
 fn comparison_limit(op: Gate, literals: &[Option<LiteralWidth>]) -> Option<(usize, u32)> {
     let (Gate::Lt([x, k]) | Gate::Le([x, k])) = op else {
         return None;
@@ -68,16 +75,36 @@ fn comparison_limit(op: Gate, literals: &[Option<LiteralWidth>]) -> Option<(usiz
     Some((x, k.bits - u32::from(strict && k.power_of_two)))
 }
 
+// Price the current equation before installing any tighter destination
+// bound. Only a true gate justifies using that bound at subsequent gates.
+fn advance(op: Gate, widths: &mut [u32], literals: &[Option<LiteralWidth>]) -> Result<u32, String> {
+    match op {
+        Gate::Eq([x, y]) => Ok(widths[x].max(widths[y])),
+        Gate::Add([x, y, z]) | Gate::Mul([x, y, z]) => {
+            let rhs = combine(matches!(op, Gate::Mul(_)), widths[x], widths[y])
+                .ok_or("magnitude exponent overflow")?;
+            let cost = rhs.max(widths[z]);
+            if literals[z].is_none() {
+                widths[z] = widths[z].min(rhs);
+            }
+            Ok(cost)
+        }
+        Gate::Lt(_) | Gate::Le(_) | Gate::Ne(_) => {
+            if let Some((x, bits)) = comparison_limit(op, literals) {
+                widths[x] = widths[x].min(bits);
+            }
+            Ok(0)
+        }
+    }
+}
+
 impl Plan {
     fn literal_widths(&self) -> Result<Vec<Option<LiteralWidth>>, String> {
         let mut literals = Vec::with_capacity(self.wires.len());
         for wire in &self.wires {
             literals.push(if let Some(text) = wire {
                 let digits = record::digits(text, self.bits / 16)?;
-                let bits = digits
-                    .iter()
-                    .rposition(|&d| d != 0)
-                    .map_or(0, |i| 16 * i as u32 + digits[i].ilog2() + 1);
+                let bits = bitlen(&digits);
                 let power_of_two = digits.iter().map(|d| d.count_ones()).sum::<u32>() == 1;
                 Some(LiteralWidth { bits, power_of_two })
             } else {
@@ -104,31 +131,31 @@ impl Plan {
             .collect();
         let mut bound = 0;
         for (&op, definition) in self.instructions() {
-            match op {
-                Gate::Eq([x, y]) => bound = bound.max(widths[x]).max(widths[y]),
-                Gate::Add([x, y, z]) | Gate::Mul([x, y, z]) => {
-                    let rhs = combine(matches!(op, Gate::Mul(_)), widths[x], widths[y])
-                        .ok_or("magnitude exponent overflow")?;
-                    // A retained row needs the old destination bound even
-                    // when its output is fresh.
-                    let affine = definition.is_some_and(|d| !d.product_cut(self));
-                    if layout == Layout::Expanded || !affine {
-                        bound = bound.max(rhs).max(widths[z]);
-                    }
-                    // At any later first failure this gate held exactly,
-                    // even for an alias or a repeated destination.
-                    if literals[z].is_none() {
-                        widths[z] = widths[z].min(rhs);
-                    }
-                }
-                Gate::Lt(_) | Gate::Le(_) | Gate::Ne(_) => {
-                    if let Some((x, bits)) = comparison_limit(op, &literals) {
-                        widths[x] = widths[x].min(bits);
-                    }
-                }
+            let cost = advance(op, &mut widths, &literals)?;
+            if layout == Layout::Expanded || definition.is_none_or(|d| d.product_cut(self)) {
+                bound = bound.max(cost);
             }
         }
         Ok(bound)
+    }
+
+    // Only valid assignments satisfy every comparison. Thus a late
+    // literal bound can constrain even the first use of a word.
+    pub(crate) fn honest_widths(&self) -> Result<Vec<u32>, String> {
+        let literals = self.literal_widths()?;
+        let mut widths: Vec<_> = literals
+            .iter()
+            .map(|k| k.map_or(self.bits as u32, |k| k.bits))
+            .collect();
+        for &op in &self.gates {
+            if let Some((x, bits)) = comparison_limit(op, &literals) {
+                widths[x] = widths[x].min(bits);
+            }
+        }
+        for &op in &self.gates {
+            advance(op, &mut widths, &literals)?;
+        }
+        Ok(widths)
     }
 
     /// Scan exact expressions in gate order and return bounds in declaration
@@ -181,6 +208,43 @@ impl Plan {
             }
         }
         Ok(wires)
+    }
+}
+
+impl Tape<'_> {
+    // Restart from what the bytes enforce on any payload. Recompute
+    // literals from the plan even for transported variable caps.
+    pub(super) fn retained_lengths(&self, caps: &[u32]) -> Result<Box<[Option<u8>]>, String> {
+        if caps.len() != self.wires.len() || caps.iter().any(|&n| n > self.graph.bits as u32) {
+            return Err("invalid retained widths".into());
+        }
+        let mut widths = caps.to_vec();
+        let mut lengths = vec![None; self.wires.len()];
+        for (i, bits) in widths.iter_mut().enumerate() {
+            if self.graph.wires[i].is_some() {
+                *bits = bitlen(&self.literals[self.limbs(i)]);
+            } else {
+                let bytes = bits.div_ceil(8);
+                lengths[i] = Some(bytes as u8);
+                *bits = 8 * bytes;
+            }
+        }
+        for d in self
+            .graph
+            .definitions()
+            .filter(|d| !d.product_cut(self.graph))
+        {
+            let [x, y] = d.inputs;
+            let rhs =
+                combine(d.product, widths[x], widths[y]).ok_or("magnitude exponent overflow")?;
+            if rhs <= self.graph.bits as u32 {
+                // Replay needs the full computed bound, even if this
+                // destination had a tighter bound on honest records.
+                lengths[d.output] = None;
+                widths[d.output] = rhs;
+            }
+        }
+        Ok(lengths.into_boxed_slice())
     }
 }
 

@@ -1400,6 +1400,48 @@ The file limits of 4,096 wires, 16,384 operations and
 256 KiB apply after expansion. The record command accepts one assignment.
 Recompute the projection bound on the new plan.
 
+### Retained integer payloads
+
+For the [triangle with local definitions](tests/fixtures/triangle-locals.no),
+pass the plan text from `no --air 256 tests/fixtures/triangle-locals.no`
+to this `no-proof` example. The `$values` line supplies the full source
+assignment for legs 7 and 24.
+
+```rust
+use no_proof::{Plan, RetainedWidths::Derived};
+
+fn triangle(plan_text: &str) -> Result<Vec<u16>, String> {
+    let plan = Plan::parse(plan_text)?;
+    let values = "$values 7 24 625 49 576 625";
+    assert_eq!(plan.retained(Derived)?.pack(values)?.len(), 6);
+
+    let ring = plan.compile_ring()?;
+    let payload = ring.pack(values)?;
+    assert_eq!(payload.len(), 10);
+    ring.retained()?.reconstruct(&payload)
+}
+```
+
+The six source bytes store the legs (one byte each) and their squares
+(two bytes each). The ten ring bytes store the same squares and six
+one-byte comparison witnesses. The [compiler](proof/src/ring.rs)
+derives widths before lowering, when both legs have an explicit upper
+bound of 24. Sizing the ring alone with `ring.plan().retained(Derived)?`
+loses those bounds and takes 352 bytes.
+[CompareWidths.lean](formal/CompareWidths.lean) proves that the transferred
+widths fit every satisfying compiled assignment.
+
+The verifier derives the [recipe](proof/src/tape/retained.rs) from its
+own source plan. `ring.pack` checks the source assignment and its extension.
+`reconstruct` checks the exact length, restores literals, recomputes affine
+outputs that fit for every payload of those widths and checks every
+remaining equation over the integers. It returns all wires as little-endian
+16-bit limbs.
+
+These sizes count only the headerless payload. It discloses the assignment.
+Checking it against a pinned commitment requires a separate verification
+step. The proof and opening formats are unchanged.
+
 ### Two witnesses for one displayed answer
 
 The query below adds four private naturals in two expressions. It also
