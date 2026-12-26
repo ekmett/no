@@ -779,7 +779,7 @@ afterFeed a x = readLamp (feed x)
     run(lean, "--spine-values", source, reject=True, reason=b"no permitted nonempty class-function path")
 
     # With a single observation the full state table fits by itself.
-    # Only the longer public frame makes its outgoing sums too large.
+    # A longer public frame can rule it out before evaluation.
     def wheel(name, stem):
         return (f"%data {name} : type where\n" +
                 "".join(f"  {stem}{i} : {name}\n" for i in range(18)))
@@ -793,8 +793,26 @@ afterFeed a x = readLamp (feed x)
     full = run(lean, "--spine-plan", source)
     plan.write_bytes(full)
     caller = "r k => k afterFeed (p h => h)"
-    opening(source, caller)
+    initial = opening(source, caller)
     original = dag.read_bytes()
+
+    # The same incoming edge count can need more addition cells when
+    # several dial positions give one reading. Only the results change.
+    wheel_code = spare.read_text()
+    shared = wheel_code.replace("d1 => v1", "d1 => v0").replace("d2 => v2", "d2 => v0")
+    assert len(shared.encode()) == len(wheel_code.encode())
+    spare.write_text(shared)
+    folded = run(lean, "--spine-plan", source)
+    assert len(folded) < len(full)
+    run(lean, "--link-spine", source, plan, record, dag, reject=True)
+    plan.write_bytes(folded)
+    opening(source, caller)
+    assert dag.read_bytes() == original
+    run(lean, "--verify-closed", source, dag)
+    spare.write_text(wheel_code)
+    plan.write_bytes(full)
+    record.write_bytes(initial)
+
     source.write_text(single + "# " + "⚙" * 600 + "\n")
     compact = run(lean, "--spine-plan", source)
     assert len(compact) < len(full)

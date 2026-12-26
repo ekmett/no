@@ -112,6 +112,20 @@ theorem preserved {reserve v} (hit : prepare q c = some v)
     congrArg (fun result => (validate (q:=q) (c:=c) (MixedTransitions.Env q) rfl result).map Subtype.val) same
   rw [eq,hit]; rfl
 
+-- A caller can supply the computed placement and the same reduction
+-- environment without rebuilding either. Preserve the original table.
+def checked {q : Request src} {c : Certificate q.assembly}
+    (env : Eliminators.Prefix) (same : env = MixedTransitions.Env q)
+    (result : Option (MixedTransitions.Inventory q c)) :
+    Option {inv // result = some inv ∧ Prepared inv.table ∧ Prepared inv.original} := do
+  let ⟨v,hit⟩ ← (validate env same result).attach
+  return ⟨v.val,v.property.1,v.property.2,by
+    simp only [validate,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,Option.some.injEq] at hit
+    obtain ⟨⟨_,_⟩,_,p,_,rfl⟩ := hit
+    exact p.down⟩
+
+#print axioms checked
+
 #print axioms framed_heads
 #print axioms preserved
 

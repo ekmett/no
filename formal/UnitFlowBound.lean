@@ -279,9 +279,12 @@ private theorem Placed.own {x y z limit : Nat} (p : Placed rs aux k ids a)
   · have := target low.2.2 late; omega
 
 -- Restrict the origin law to the scratch interval of each row in turn.
-theorem emit_driven {R : Nat} (degree : ∀ row ∈ rs, row.2.length ≤ 2^d)
+private theorem emit_bound {R : Nat} (degree : ∀ row ∈ rs, row.2.length ≤ 2^d)
     (low : ∀ row ∈ rs, t+row.1 < aux)
-    (small : ∀ j, aux ≤ j → j < aux+cost rs → h j+7 ≤ R)
+    (small : (∀ j, aux ≤ j → j < aux+cost rs → h j+7 ≤ R) ∨
+      ∃ free, Closed (emit t base aux rs) h free ∧
+        (∀ j, aux ≤ j → j < aux+cost rs → free j) ∧
+        ∀ row ∈ rs, ∀ x ∈ row.2.map (base+·), h x + 7 ≤ R)
     (seed : ∀ row ∈ rs, ∀ x ∈ row.2.map (base+·), r x ≤ R)
     (origin : Origin (emit t base aux rs) h r aux (aux+cost rs)) :
     Driven (emit t base aux rs) r (R+d) := by
@@ -295,34 +298,59 @@ theorem emit_driven {R : Nat} (degree : ∀ row ∈ rs, row.2.length ≤ 2^d)
     rcases origin j (by omega) (by omega) with raw | ⟨u,v,found,more⟩
     · exact .inl raw
     · exact .inr ⟨u,v,p.own low (Nat.le_refl _) lo hi found,more⟩
-  have checked := BalancedSum.driven (h:=h) (xs:=ids.map (base+·)) (seed _ p.mem)
-    (fun j lo hi => by rw [List.length_map] at hi; exact small j (by omega) (by omega))
-    (by rw [List.length_map]; exact own) targetLt
-  exact Nat.le_trans (checked.1 _ _ _ part left right) (by omega)
+  rw [← List.length_map (f:=fun x => base+x) (as:=ids)] at own
+  rcases small with bound | ⟨free,closed,room,known⟩
+  · have checked := BalancedSum.driven (h:=h) (xs:=ids.map (base+·)) (seed _ p.mem)
+      (fun j lo hi => by rw [List.length_map] at hi; exact bound j (by omega) (by omega))
+      own targetLt
+    exact Nat.le_trans (checked.1 _ _ _ part left right) (by omega)
+  · have checked := (BalancedSum.layout (t+k) a (ids.map (base+·))).joint (B:=R)
+      (closed.mono p.sub)
+      (fun j lo hi => by rw [List.length_map] at hi; exact room j (by omega) (by omega))
+      own targetLt (fun j mem => ⟨known _ p.mem j mem,seed _ p.mem j mem⟩)
+    exact Nat.le_trans (checked.1 _ _ _ part left right) (by omega)
+
+theorem emit_driven {R : Nat} (degree : ∀ row ∈ rs, row.2.length ≤ 2^d)
+    (low : ∀ row ∈ rs, t+row.1 < aux)
+    (small : ∀ j, aux ≤ j → j < aux+cost rs → h j+7 ≤ R)
+    (seed : ∀ row ∈ rs, ∀ x ∈ row.2.map (base+·), r x ≤ R)
+    (origin : Origin (emit t base aux rs) h r aux (aux+cost rs)) :
+    Driven (emit t base aux rs) r (R+d) :=
+  emit_bound degree low (.inl small) seed origin
 
 private theorem drive_bank {H : Nat} (degree : ∀ k, keys.count k ≤ 2^d)
     (prior : t+n ≤ base) (before : base+keys.length ≤ aux)
-    (small : Span h aux (aux+cost (rows n keys)) H)
+    (small : Span h aux (aux+cost (rows n keys)) H ∨
+      ∃ free, Closed (emit t base aux (rows n keys)) h free ∧
+        (∀ j, aux ≤ j → j < aux+cost (rows n keys) → free j) ∧
+        Span h base (base+keys.length) H)
     (seed : Span r base (base+keys.length) (H+7))
     (origin : Origin (emit t base aux (rows n keys)) h r aux (aux+cost (rows n keys))) :
     Driven (emit t base aux (rows n keys)) r (H+7+d) := by
-  refine emit_driven (bank_depth n degree) (prior_targets (by omega))
-    (fun j lo hi => Nat.add_le_add_right (small j lo hi) 7) ?_ origin
-  rintro ⟨_,_⟩ mem x hx
-  obtain ⟨_,p⟩ := placed aux mem
-  exact seed x (p.leaf x hx).1 (p.leaf x hx).2
+  refine emit_bound (bank_depth n degree) (prior_targets (by omega)) ?_ ?_ origin
+  · rcases small with bound | ⟨free,closed,room,known⟩
+    · exact .inl (fun j lo hi => Nat.add_le_add_right (bound j lo hi) 7)
+    refine .inr ⟨free,closed,room,?_⟩
+    rintro ⟨_,_⟩ mem x hx
+    obtain ⟨_,p⟩ := placed aux mem
+    exact Nat.add_le_add_right (known x (p.leaf x hx).1 (p.leaf x hx).2) _
+  · rintro ⟨_,_⟩ mem x hx
+    obtain ⟨_,p⟩ := placed aux mem
+    exact seed x (p.leaf x hx).1 (p.leaf x hx).2
 
 -- The layer's state cells can also be destinations in the next layer.
 -- Restrict origins to indicators and scratch, where no such alias exists.
-theorem driven {H : Nat} (pass : build n edges input i = some b)
-    (small : Span h i (i+b.slots.length) H)
+private theorem drive_layer {H : Nat} (pass : build n edges input i = some b)
+    (small : Span h (i+n) (i+n+edges.length+cost (rows n (edges.map Edge.src))) H)
+    (last : Span h i (i+b.slots.length) H ∨
+      ∃ free, Closed b.gates h free ∧ ∀ j, i ≤ j → j < i+b.slots.length → free j)
     (origin : Origin b.gates h r (i+n) (i+b.slots.length))
     (outgoing : ∀ k, (edges.map Edge.src).count k ≤ 2^d)
     (incoming : ∀ k, (edges.map Edge.dst).count k ≤ 2^d) :
     Driven b.gates r (H+7+d) := by
   obtain ⟨_,total,eq⟩ := banks pass
   have before := prior_bound pass
-  rw [eq] at origin ⊢
+  rw [eq] at last origin ⊢
   have source := prior_targets (keys:=edges.map Edge.src) (Nat.le_trans before (Nat.le_add_right i n))
   have dest := prior_targets (keys:=edges.map Edge.dst) (Nat.le_refl (i+n))
   have seed : Span r (i+n) (i+n+edges.length) (H+7) := by
@@ -336,7 +364,7 @@ theorem driven {H : Nat} (pass : build n edges input i = some b)
   intro x y z hit lne rne
   rcases List.mem_append.mp hit with src | dst
   · refine drive_bank (h:=h) outgoing (by omega) (by simp) ?_ ?_ ?_ x y z src lne rne
-    · exact fun j lo hi => small j (by omega) (by omega)
+    · exact .inl (fun j lo hi => small j (by omega) (by omega))
     · simpa using seed
     · intro j lo hi
       rcases origin j (by omega) (by omega) with raw | ⟨u,v,mem,rest⟩
@@ -345,7 +373,11 @@ theorem driven {H : Nat} (pass : build n edges input i = some b)
       · exact .inr ⟨u,v,localGate,rest⟩
       · have := target dest other; omega
   · refine drive_bank (h:=h) incoming (by omega) (by simp) ?_ ?_ ?_ x y z dst lne rne
-    · exact fun j lo hi => small j (by omega) (by omega)
+    · rcases last with full | ⟨free,closed,room⟩
+      · exact .inl (fun j lo hi => full j (by omega) (by omega))
+      exact .inr ⟨free,closed.mono (List.subset_append_right ..),
+        fun j lo hi => room j (by omega) (by omega),
+        fun j lo hi => small j lo (by rw [List.length_map] at hi; omega)⟩
     · simpa using seed
     · intro j lo hi
       rcases origin j (by omega) (by omega) with raw | ⟨u,v,mem,rest⟩
@@ -354,6 +386,32 @@ theorem driven {H : Nat} (pass : build n edges input i = some b)
       · have := target source other; omega
       · exact .inr ⟨u,v,localGate,rest⟩
 
+theorem driven {H : Nat} (pass : build n edges input i = some b)
+    (small : Span h i (i+b.slots.length) H)
+    (origin : Origin b.gates h r (i+n) (i+b.slots.length))
+    (outgoing : ∀ k, (edges.map Edge.src).count k ≤ 2^d)
+    (incoming : ∀ k, (edges.map Edge.dst).count k ≤ 2^d) :
+    Driven b.gates r (H+7+d) := by
+  have total := (banks pass).2.1
+  exact drive_layer pass (fun j lo hi => small j (by omega) (by omega)) (.inl small)
+    origin outgoing incoming
+
+-- Charge only one sum depth beyond the prior state's honest width.
+theorem joint (pass : build n edges input i = some b) (closed : Closed b.gates h free)
+    (prior : Span h input (input+n) B)
+    (room : ∀ j, i ≤ j → j < i+b.slots.length → free j)
+    (origin : Origin b.gates h r (i+n) (i+b.slots.length))
+    (src : ∀ k, (edges.map Edge.src).count k ≤ 2^d)
+    (dst : ∀ k, (edges.map Edge.dst).count k ≤ 2^d) :
+    Driven b.gates r (B+7+d) := by
+  obtain ⟨valid,total,eq⟩ := banks pass
+  refine drive_layer pass ?_ (.inr ⟨free,closed,room⟩) origin src dst
+  rw [eq] at closed
+  exact outgoing (closed.mono (List.subset_append_left ..)) prior
+    (by simpa using fun e he => (valid e he).1) (by simp)
+    (fun j lo hi => room j (by omega) (by omega))
+
+#print axioms joint
 #print axioms shape
 #print axioms regions
 #print axioms honest

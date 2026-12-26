@@ -1,6 +1,7 @@
 import GoldLFAdmission
 import GoldAdmissionSound
 import RefinedCorrect
+import MixedAdmission
 import GoldRelativeSound
 
 /- Admission changes the physical arithmetic statement. The public LF
@@ -217,18 +218,25 @@ theorem writer_preserved {fuel : Nat} {graph : ByteArray} {job : GoldWriterInput
 #print axioms read_preserved
 #print axioms writer_preserved
 
--- The existing source-only width certificate makes lowering unnecessary
--- for every compiled refinement, including synchronized observations.
-theorem refined_route (label : GoldModules.classify t = .refined) (mode : Mode) :
+-- Admission of the framed plan alone suffices for both writer modes.
+private theorem native_route (h : FlowBound.Admission t) (mode : Mode) :
     ∃ route, GoldAdmission.select mode t.text = some route ∧ route.lowered = false := by
   cases mode with
   | plain => exact GoldAdmission.select_plain t.decoded
   | padded =>
-    obtain ⟨r,hit⟩ := (GoldModules.classify_refined t).mp label
-    obtain ⟨ok,size⟩ := FlowBound.refined_sizes t r hit
+    obtain ⟨ok,size⟩ := h.sizes
     exact GoldAdmission.select_zero t.decoded
-      (Bool.and_eq_true_iff.mpr ⟨ok,decide_eq_true ⟨size.native,size.early⟩⟩)
-      (FlowBound.refined_cap t r hit)
+      (Bool.and_eq_true_iff.mpr ⟨ok,decide_eq_true ⟨size.native,size.early⟩⟩) h.cap
+
+theorem refined_route (label : GoldModules.classify t = .refined) (mode : Mode) :
+    ∃ route, GoldAdmission.select mode t.text = some route ∧ route.lowered = false := by
+  obtain ⟨r,hit⟩ := (GoldModules.classify_refined t).mp label
+  exact native_route (FlowBound.refined_admission t r hit) mode
+
+theorem mixed_route (label : GoldModules.classify t = .mixed) (mode : Mode) :
+    ∃ route, GoldAdmission.select mode t.text = some route ∧ route.lowered = false := by
+  obtain ⟨m,hit⟩ := (GoldModules.classify_mixed t).mp label
+  exact native_route (FlowBound.mixed_admission t m hit) mode
 
 theorem refined_reader (built : ModuleApplications.target snap = some t)
     (label : GoldModules.classify t = .refined) (hash : Suite) (fuel : Nat) (mode : Mode) :
@@ -236,18 +244,34 @@ theorem refined_reader (built : ModuleApplications.target snap = some t)
   obtain ⟨_,sel,orig⟩ := refined_route label mode
   simp [prepare,compile,GoldModules.prepareClaim,built,GoldAdmission.reader_native sel orig]
 
-theorem refined_writer (built : ModuleApplications.target snap = some t)
-    (label : GoldModules.classify t = .refined) (graph : ByteArray) (hash : Suite)
+private theorem native_writer (built : ModuleApplications.target snap = some t)
+    (h : FlowBound.Admission t) (graph : ByteArray) (hash : Suite)
     (fuel : Nat) (mode : Mode) :
     writer hash fuel mode (.modules snap) graph = GoldModulesWriter.prepare hash fuel mode snap graph := by
-  obtain ⟨_,sel,orig⟩ := refined_route label mode
+  obtain ⟨_,sel,orig⟩ := native_route h mode
   cases ok : GoldModulesWriter.project snap graph with
   | none => rw [writer,project,GoldModulesWriter.prepare,ok]; rfl
   | some pair =>
     obtain ⟨txt,full⟩ := pair
-    obtain ⟨_,_,rfl,_,_⟩ := GoldModulesWriter.project_direct built label ok
+    obtain ⟨_,_,plan,_⟩ := GoldModulesWriter.project_iff.mp ok
+    have eq : txt = t.text := by simpa [ModuleApplications.planText,built,eq_comm] using plan
+    subst txt
     rw [writer,project,GoldModulesWriter.prepare,ok]
     exact GoldAdmission.writer_native (GoldWire.canonical t.decoded).1 sel orig hash fuel _
+
+theorem refined_writer (built : ModuleApplications.target snap = some t)
+    (label : GoldModules.classify t = .refined) (graph : ByteArray) (hash : Suite)
+    (fuel : Nat) (mode : Mode) :
+    writer hash fuel mode (.modules snap) graph = GoldModulesWriter.prepare hash fuel mode snap graph := by
+  obtain ⟨r,hit⟩ := (GoldModules.classify_refined t).mp label
+  exact native_writer built (FlowBound.refined_admission t r hit) graph hash fuel mode
+
+theorem mixed_writer (built : ModuleApplications.target snap = some t)
+    (label : GoldModules.classify t = .mixed) (graph : ByteArray) (hash : Suite)
+    (fuel : Nat) (mode : Mode) :
+    writer hash fuel mode (.modules snap) graph = GoldModulesWriter.prepare hash fuel mode snap graph := by
+  obtain ⟨r,hit⟩ := (GoldModules.classify_mixed t).mp label
+  exact native_writer built (FlowBound.mixed_admission t r hit) graph hash fuel mode
 
 theorem refined_monitor (built : ModuleApplications.target snap = some t)
     (label : GoldModules.classify t = .refined) (mode : Mode) (obs : Observer) :
@@ -267,6 +291,8 @@ theorem refined_reports {r : ModuleApplications.RefinedProgram snap t.src}
   simpa only [refined_monitor built label,refined_reader built label]
     using RefinedCorrect.reports built front mode obs
 
+#print axioms mixed_route
+#print axioms mixed_writer
 #print axioms refined_route
 #print axioms refined_monitor
 #print axioms refined_reports

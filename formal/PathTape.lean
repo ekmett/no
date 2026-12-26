@@ -708,108 +708,137 @@ theorem form_layout (ok : buildForm n s t rows i = some f) :
 #print axioms limitsForm
 #print axioms built_boundsForm
 
--- A scratch lower bound for the real edges must also hold when a
--- layer appends its stops. The final layer has only those two stops.
-private def Scratch (n : Nat) (rows : List Edge) (extra : Nat) : Prop :=
-  ∀ (pad : List Edge) {base i : Nat} {b : Record.Plan},
-    UnitFlow.build (n+1) (rows ++ pad) base i = some b →
-    n+1 + (rows.length + pad.length) + extra ≤ b.slots.length
+theorem cost_counts (n : Nat) (keys : List Nat) :
+    UnitFlow.cost (UnitFlow.rows n keys) =
+      ((List.range n).map fun k => keys.count k - 2).sum := by
+  have eq : UnitFlow.rows n keys =
+      (List.range n).map fun k => (k,UnitFlow.indices keys k) := by
+    simp [UnitFlow.rows,Grouped.lookup,UnitFlow.indices]
+  simp [eq,UnitFlow.cost,List.map_map,Function.comp_def,UnitFlow.indices_length]
 
-private theorem tail_minimum {r extra : Nat}
-    (built : chain (n+1) base i (tailStages n t rows r) = some c)
-    (scratch : Scratch n rows extra) :
-    r*(n+1) + r*(rows.length + 2 + extra) + (n+1+2) ≤ c.slots.length := by
-  induction r generalizing base i c with
-  | zero =>
-    simp only [tailStages,List.replicate_zero,List.nil_append,chain,Option.bind_eq_bind,
-      Option.bind_eq_some_iff,Option.pure_def,Option.some.injEq] at built
-    obtain ⟨b,first,_,rfl,rfl⟩ := built
-    have bound := (UnitFlow.banks first).2.1
-    simp only [List.length_cons,List.length_nil] at bound
-    simp only [Nat.zero_mul,Nat.zero_add,List.length_append,List.length_nil]
-    omega
-  | succ r ih =>
-    rw [show tailStages n t rows (r+1) =
-        (rows ++ [stop n t,stop n n]) :: tailStages n t rows r by
-          simp [tailStages,List.replicate_succ]] at built
+-- A new indicator contributes one internal sum exactly when it joins
+-- at least two indicators at the same key.
+private theorem cost_single {w j : Nat} (inside : j < w) (xs : List Nat) :
+    UnitFlow.cost (UnitFlow.rows w (xs ++ [j])) =
+      UnitFlow.cost (UnitFlow.rows w xs) + (if 2 ≤ xs.count j then 1 else 0) := by
+  rw [cost_counts,cost_counts]
+  suffices ∀ ks : List Nat, ks.Nodup →
+      (ks.map fun k => (xs ++ [j]).count k - 2).sum =
+        (ks.map fun k => xs.count k - 2).sum +
+          (if j ∈ ks ∧ 2 ≤ xs.count j then 1 else 0) by
+    simpa [inside] using this (List.range w) List.nodup_range
+  intro ks nd
+  induction ks with
+  | nil => simp
+  | cons k ks ih =>
+    obtain ⟨miss,rest⟩ := List.nodup_cons.mp nd
+    rw [List.map_cons,List.map_cons,List.sum_cons,List.sum_cons,ih rest,List.count_append]
+    by_cases eq : k = j
+    · subst k
+      simp [miss]
+      split <;> omega
+    · simp [Ne.symm eq,Nat.add_assoc]
+
+-- Both stops lead to the fresh sink. Only the first, from the
+-- real target, can increase a bank's scratch cost.
+private theorem cost_stops {j : Nat} (inside : j ≤ n) {xs : List Nat} (absent : n ∉ xs) :
+    UnitFlow.cost (UnitFlow.rows (n+1) (xs ++ [j,n])) =
+      UnitFlow.cost (UnitFlow.rows (n+1) xs) + (if 2 ≤ xs.count j then 1 else 0) := by
+  rw [show xs ++ [j,n] = (xs ++ [j]) ++ [n] by simp,
+    cost_single (Nat.lt_succ_self n),cost_single (Nat.lt_succ_of_le inside)]
+  have few : (xs ++ [j]).count n < 2 := by
+    rw [List.count_append,List.count_eq_zero_of_not_mem absent]
+    have := List.count_le_length (l:=[j]) (a:=n)
+    simpa using Nat.lt_succ_of_le this
+  rw [if_neg (Nat.not_le_of_lt few),Nat.add_zero]
+
+private theorem chain_length (ok : chain w base i layers = some c) :
+    c.slots.length = (layers.map fun row => w + row.length +
+      UnitFlow.cost (UnitFlow.rows w (row.map Edge.src)) +
+      UnitFlow.cost (UnitFlow.rows w (row.map Edge.dst))).sum := by
+  induction layers generalizing base i c with
+  | nil => cases ok; rfl
+  | cons row layers ih =>
     simp only [chain,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
-      Option.some.injEq] at built
-    obtain ⟨b,first,tail,more,rfl⟩ := built
-    have bound := scratch _ first
-    have rest := ih more
-    simp only [List.length_cons,List.length_nil] at bound
-    rw [List.length_append,Nat.succ_mul,Nat.succ_mul]
+      Option.some.injEq] at ok
+    obtain ⟨b,first,tail,more,rfl⟩ := ok
+    have total := (UnitFlow.banks first).2.1
+    rw [List.length_append,ih more,List.map_cons,List.sum_cons]
     omega
 
-private theorem lane_minimum {extra : Nat} (ok : buildLane n s t H rows i = some l)
-    (scratch : Scratch n rows extra) :
-    (H+2)*(n+1) + H*(rows.length + 2 + extra) ≤ l.slots.length := by
-  obtain ⟨pos,_,_,_,c,compiled,rfl,_⟩ := lane_ok ok
+theorem exactLane (ok : buildLane n s t H rows i = some l) :
+    l.slots.length = (H+2)*(n+1) + H*(rows.length+2+
+      UnitFlow.cost (UnitFlow.rows (n+1) (rows.map Edge.src)) +
+      UnitFlow.cost (UnitFlow.rows (n+1) (rows.map Edge.dst))) +
+      (if 2 ≤ (rows.map Edge.src).count t then H-1 else 0) := by
+  obtain ⟨pos,_,target,valid,c,tape,rfl,_⟩ := lane_ok ok
+  have fresh (key : Edge → Nat) (which : key = Edge.src ∨ key = Edge.dst) :
+      n ∉ rows.map key := by
+    intro hit
+    obtain ⟨e,mem,eq⟩ := List.mem_map.mp hit
+    rcases which with rfl|rfl
+    · exact Nat.ne_of_lt (valid e mem).1 eq
+    · exact Nat.ne_of_lt (valid e mem).2.1 eq
+  have src := cost_stops (Nat.le_of_lt target) (fresh _ (.inl rfl))
+  have dst := cost_stops (Nat.le_refl n) (fresh _ (.inr rfl))
+  rw [List.count_eq_zero_of_not_mem (fresh _ (.inr rfl)),if_neg (by decide),Nat.add_zero] at dst
+  have terminal (j) (le : j ≤ n) : UnitFlow.cost (UnitFlow.rows (n+1) [j,n]) = 0 := by
+    have empty : UnitFlow.cost (UnitFlow.rows (n+1) []) = 0 := by
+      simp [cost_counts,List.map_const',List.sum_replicate_nat]
+    simpa [empty] using cost_stops le (xs:=[]) (by simp)
   cases H with
   | zero => contradiction
   | succ H =>
-    simp only [stages,Nat.add_sub_cancel,chain,Option.bind_eq_bind,Option.bind_eq_some_iff,
-      Option.pure_def,Option.some.injEq] at compiled
-    obtain ⟨b,first,tail,more,rfl⟩ := compiled
-    rw [← List.append_nil rows] at first
-    have head := scratch [] first
-    have rest := tail_minimum more scratch
-    simp only [initial,List.length_append,List.length_map,List.length_range,Nat.succ_mul]
-    simp only [List.length_nil] at head
-    omega
+    rw [List.length_append,chain_length tape]
+    simp only [initial,List.length_map,List.length_range,stages,tailStages,Nat.add_sub_cancel,
+      List.map_cons,List.map_append,List.map_replicate,List.sum_cons,List.sum_append_nat,
+      List.sum_replicate_nat,List.map_nil,List.sum_nil,List.length_append,List.length_cons,
+      List.length_nil,stop,src,dst,terminal _ (Nat.le_of_lt target),terminal n (Nat.le_refl _)]
+    split <;> simp only [Nat.succ_mul,Nat.mul_add,Nat.mul_one,Nat.mul_zero] <;> omega
 
-private theorem cost_append (n : Nat) (xs ys : List Nat) :
-    UnitFlow.cost (UnitFlow.rows n xs) ≤ UnitFlow.cost (UnitFlow.rows n (xs ++ ys)) := by
-  have counts (keys : List Nat) :
-      UnitFlow.cost (UnitFlow.rows n keys) =
-        ((List.range n).map fun k => keys.count k - 2).sum := by
-    have eq : UnitFlow.rows n keys =
-        (List.range n).map fun k => (k,UnitFlow.indices keys k) := by
-      simp [UnitFlow.rows,Grouped.lookup,UnitFlow.indices]
-    simp [eq,UnitFlow.cost,List.map_map,Function.comp_def,UnitFlow.indices_length]
-  rw [counts,counts]
-  generalize List.range n = ks
-  induction ks with
-  | nil => exact Nat.le_refl _
-  | cons k ks ih =>
-    simp only [List.map_cons,List.sum_cons,List.count_append] at ih ⊢
-    exact Nat.add_le_add (Nat.sub_le_sub_right (Nat.le_add_right ..) _) ih
+theorem exactForm (ok : buildForm n s t rows 0 = some f) :
+    f.slots.length = (n+2)*(n+1) + n*(rows.length+2+
+      UnitFlow.cost (UnitFlow.rows (n+1) (rows.map Edge.src)) +
+      UnitFlow.cost (UnitFlow.rows (n+1) (rows.map Edge.dst))) +
+      (if 2 ≤ (rows.map Edge.src).count t then n-1 else 0) + 2 := by
+  obtain ⟨_,_,_,built,rfl,_⟩ := builtForm ok
+  obtain ⟨l,hit,rfl⟩ := as_lane built
+  simp [form,exactLane hit]
+
+#print axioms exactLane
+#print axioms exactForm
 
 theorem lowerLane {n start target H : Nat} {rows : List Edge} {i : Nat} {l : Lane}
     (ok : buildLane n start target H rows i = some l) :
     (H+2)*(n+1) + H*(rows.length + 2 + UnitFlow.cost (UnitFlow.rows (n+1) (rows.map Edge.src)))
       ≤ l.slots.length := by
-  apply lane_minimum ok
-  intro pad base i b hit
-  have bound := (UnitFlow.banks hit).2.1
-  rw [List.length_append,List.map_append] at bound
-  have mono := cost_append (n+1) (rows.map Edge.src) (pad.map Edge.src)
+  simp only [exactLane ok,Nat.mul_add]
   omega
 
 theorem lowerForm {n start target : Nat} {rows : List Edge} {f : FormBlock}
     (ok : buildForm n start target rows 0 = some f) :
     (n+2)*(n+1) + n*(rows.length + 2 + UnitFlow.cost (UnitFlow.rows (n+1) (rows.map Edge.src)))
       + 2 ≤ f.slots.length := by
-  obtain ⟨_,_,_,built,rfl,_⟩ := builtForm ok
-  obtain ⟨l,hit,rfl⟩ := as_lane built
-  simpa [form] using Nat.add_le_add_right (lowerLane hit) 2
+  simp only [exactForm ok,Nat.mul_add]
+  omega
 
 -- Repeating one high-degree row repeats the cost of its internal additions.
 theorem form_cost (ok : buildForm n s t rows 0 = some f) (side : Edge → Nat)
     (which : side = Edge.src ∨ side = Edge.dst) (k : Nat) (inside : k < n) :
     (n+2)*(n+1) + n*rows.length + 2*n + n*((rows.map side).count k-2) ≤ 4096 := by
-  obtain ⟨_,_,_,built,_⟩ := builtForm ok
-  obtain ⟨l,hit,_⟩ := as_lane built
-  have scratch : Scratch n rows ((rows.map side).count k-2) := by
-    intro pad base i b pass
-    have bound := UnitFlow.minimum_degree pass side which k (Nat.lt_succ_of_lt inside)
-    rw [List.length_append,List.map_append,List.count_append] at bound
+  have bound : (rows.map side).count k - 2 ≤
+      UnitFlow.cost (UnitFlow.rows (n+1) (rows.map side)) := by
+    rw [cost_counts]
+    obtain ⟨pre,post,eq⟩ := List.mem_iff_append.mp
+      (List.mem_range.mpr (Nat.lt_succ_of_lt inside))
+    rw [eq,List.map_append,List.sum_append_nat,List.map_cons,List.sum_cons]
     omega
-  have total := lane_minimum hit scratch
-  obtain ⟨_,_,_,_,_,_,_,⟨limit,_⟩,_⟩ := lane_ok hit
-  rw [Nat.mul_add n (rows.length + 2),Nat.mul_add n rows.length 2] at total
+  have total := (limitsForm ok).1
+  rw [exactForm ok] at total
+  simp only [Nat.mul_add] at total ⊢
   rw [Nat.mul_comm 2 n]
-  omega
+  have := Nat.mul_le_mul_left n bound
+  rcases which with rfl|rfl <;> omega
 
 #print axioms lowerLane
 #print axioms lowerForm
@@ -906,65 +935,6 @@ private theorem chain_span (built : chain w base i layers = some c)
     · have := last j (by omega) (by omega)
       omega
 
-private theorem stage_count (start : s < n) : (stages n t rows n).length = n+1 := by
-  simp [stages,tailStages]
-  omega
-
-theorem spanForm (built : buildForm n s t rows 0 = some f)
-    (_depth : 1 ≤ D)
-    (_outgoing : ∀ k, (rows.map Edge.src).count k + 2 ≤ 2^D)
-    (incoming : ∀ k, (rows.map Edge.dst).count k + 2 ≤ 2^D)
-    (closed : Closed f.gates h free)
-    (fixed : ∀ (j k : Nat), f.slots[j]? = some (some k) → h j ≤ 1)
-    (room : ∀ (j : Nat), f.slots[j]? = some none → free j) :
-    Span h 0 f.slots.length (1+(n+1)*D) := by
-  obtain ⟨b,sink,hit,_,rfl,_,inside,_⟩ := builtForm built
-  obtain ⟨start,_,_,c,tape,rfl,_⟩ := compiled hit
-  let init := (initial n s).map some
-  have len : init.length = n+1 := by simp [init,initial]
-  have input : Span h 0 (0+(n+1)) 1 := by
-    intro j _ small
-    have bound : j < (initial n s).length := by simp [initial]; omega
-    apply fixed j ((initial n s)[j])
-    change (init ++ c.slots ++ [none,none])[j]? = _
-    rw [List.append_assoc,List.getElem?_append_left (by omega)]
-    unfold init
-    rw [List.getElem?_map,List.getElem?_eq_getElem bound]
-    rfl
-  have width : (initial n s).length = n+1 := by simp [initial]
-  have fresh : ∀ j, n+1 ≤ j → j < n+1+c.slots.length+2 → free j := by
-    intro j lo hi
-    apply room
-    change (init ++ c.slots ++ [none,none])[j]? = _
-    rw [List.append_assoc,List.getElem?_append_right (by omega),len]
-    by_cases sub : j-(n+1) < c.slots.length
-    · rw [List.getElem?_append_left sub,List.getElem?_eq_getElem sub]
-      exact congrArg some (chain_slots tape _ (List.getElem_mem sub))
-    rw [List.getElem?_append_right (by omega)]
-    have : j-(n+1)-c.slots.length = 0 ∨ j-(n+1)-c.slots.length = 1 := by omega
-    rcases this with a|a <;> rw [a] <;> rfl
-  rw [width] at tape
-  have cells := chain_span tape (closed.mono (List.subset_append_left _ _)) input
-    (fun j lo hi => fresh j (by omega) (by omega)) (stage_degree Edge.dst incoming)
-  rw [stage_count start] at cells
-  simp only [form,List.length_append,List.length_map,List.length_cons,List.length_nil,
-    width,Nat.zero_add] at inside ⊢
-  have prior : ∀ j, j < n+1+c.slots.length → h j ≤ 1+(n+1)*D := by
-    intro j small
-    by_cases initial : j < n+1
-    · exact Nat.le_trans (input j (by omega) (by omega)) (Nat.le_add_right ..)
-    exact cells j (by omega) (by omega)
-  have gate : Gate.add (n+1+c.slots.length) (n+1+c.slots.length+1) sink ∈
-      c.gates ++ [.add (n+1+c.slots.length) (n+1+c.slots.length+1) sink] := by simp
-  simp only [form,List.length_append,List.length_map,width,Nat.zero_add] at closed
-  intro j _ hi
-  have marker := prior sink inside
-  rcases Nat.lt_or_ge j (n+1+c.slots.length) with low|high
-  · exact prior j low
-  have left := closed.addL _ _ _ gate (fresh _ (by omega) (by omega))
-  have right := closed.addR _ _ _ gate (fresh _ (by omega) (by omega))
-  rcases (show j = n+1+c.slots.length ∨ j = n+1+c.slots.length+1 by omega) with rfl|rfl <;> omega
-
 -- After each state vector there is a private region containing edge
 -- indicators and sums. The next layer never touches that region.
 private theorem chain_gap (built : chain w base i layers = some c) :
@@ -979,6 +949,89 @@ private theorem chain_gap (built : chain w base i layers = some c) :
     rcases List.mem_append.mp mem with here|later
     · exact (UnitFlow.regions first g here j read).imp And.right And.left
     exact .inr (chain_addresses more (Nat.le_add_right ..) g later j read).1
+
+private theorem split_origin {row : List Edge} {b : Record.Plan} {tail : Chain}
+    {x y sink : Nat} (first : UnitFlow.build w row base i = some b)
+    (more : chain w i (i+b.slots.length) layers = some tail)
+    (marker : sink < i+w ∨ i+b.slots.length ≤ sink ∧ sink < i+b.slots.length+w)
+    (source : Origin (b.gates ++ tail.gates ++ [.add x y sink]) h r
+      (i+w) (i+(b.slots.length+tail.slots.length))) :
+    Origin b.gates h r (i+w) (i+b.slots.length) ∧
+    Origin (tail.gates ++ [.add x y sink]) h r (i+b.slots.length+w)
+      (i+b.slots.length+tail.slots.length) := by
+  have front : Origin b.gates h r (i+w) (i+b.slots.length) := by
+    intro j lo hi
+    apply (source j lo (by omega)).imp_right
+    rintro ⟨u,v,mem,hu,hv,ok⟩
+    refine ⟨u,v,?_,hu,hv,ok⟩
+    rcases List.mem_append.mp mem with both|shape
+    · rcases List.mem_append.mp both with here|later
+      · exact here
+      have gap := chain_gap more _ later j (by simp [Gate.reads])
+      omega
+    have eq := List.mem_singleton.mp shape
+    cases eq
+    omega
+  have rest : Origin (tail.gates ++ [.add x y sink]) h r
+      (i+b.slots.length+w) (i+b.slots.length+tail.slots.length) := by
+    intro j lo hi
+    apply (source j (by omega) (by omega)).imp_right
+    rintro ⟨u,v,mem,hu,hv,ok⟩
+    refine ⟨u,v,?_,hu,hv,ok⟩
+    rcases List.mem_append.mp mem with both|shape
+    · rcases List.mem_append.mp both with here|later
+      · have := UnitFlow.local_addresses first _ here j (by simp [Gate.reads])
+        omega
+      exact List.mem_append_left _ later
+    exact List.mem_append_right _ shape
+  exact ⟨front,rest⟩
+
+-- A per-layer depth lets the terminal layer pay just for its two stops.
+-- The replay estimate uses the same inductive input as the honest bound.
+private theorem chain_joint (built : chain w base i layers = some c)
+    (closed : Closed c.gates h free) (prior : Span h base (base+w) B)
+    (room : ∀ j, i ≤ j → j < i+c.slots.length → free j)
+    (depth : List Edge → Nat)
+    (degree : ∀ layer ∈ layers, ∀ k,
+      (layer.map Edge.src).count k ≤ 2^(depth layer) ∧
+      (layer.map Edge.dst).count k ≤ 2^(depth layer)) :
+    let cap := B + (layers.map depth).sum
+    Span h i (i+c.slots.length) cap ∧
+      ∀ {x y sink r}, (sink < i+w ∨ (c.next ≤ sink ∧ sink < c.next+w)) →
+        Origin (c.gates ++ [.add x y sink]) h r (i+w) (i+c.slots.length) →
+        Driven c.gates r (cap+7) := by
+  induction layers generalizing base i c B with
+  | nil =>
+    cases built
+    exact ⟨by simp [Span]; omega,by simp [Driven]⟩
+  | cons row layers ih =>
+    simp only [chain,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
+      Option.some.injEq] at built
+    obtain ⟨b,first,tail,more,rfl⟩ := built
+    obtain ⟨here,later⟩ := List.forall_mem_cons.mp degree
+    simp only [List.length_append,List.map_cons,List.sum_cons] at room ⊢
+    have short := UnitFlow.minimum first
+    have left := closed.mono (List.subset_append_left b.gates tail.gates)
+    have fresh : ∀ j, i ≤ j → j < i+b.slots.length → free j :=
+      fun j lo hi => room j lo (by omega)
+    have front := UnitFlow.honest first left prior fresh (fun k => (here k).2)
+    have next : Span h i (i+w) (B+depth row) := fun j lo hi => front j lo (by omega)
+    obtain ⟨span,drive⟩ := ih more (closed.mono (List.subset_append_right ..)) next
+      (fun j lo hi => room j (by omega) (by omega)) later
+    constructor
+    · intro j lo hi
+      by_cases early : j < i+b.slots.length
+      · have := front j lo early; omega
+      · have := span j (by omega) (by omega); omega
+    · intro x y sink r marker source
+      obtain ⟨head,rest⟩ := split_origin first more marker source
+      have ready := UnitFlow.joint first left prior fresh head
+        (fun k => (here k).1) (fun k => (here k).2)
+      have after := drive (.inl (by omega)) rest
+      intro u v z hit ne neq
+      rcases List.mem_append.mp hit with l|r
+      · exact Nat.le_trans (ready u v z l ne neq) (by omega)
+      · exact Nat.le_trans (after u v z r ne neq) (by omega)
 
 private theorem chain_driven (built : chain w base i layers = some c)
     {x y sink : Nat} (marker : sink < i+w ∨ (c.next ≤ sink ∧ sink < c.next+w))
@@ -997,31 +1050,7 @@ private theorem chain_driven (built : chain w base i layers = some c)
     obtain ⟨dst,right⟩ := List.forall_mem_cons.mp incoming
     simp only [List.length_append] at small source
     change sink < i+w ∨ i+b.slots.length ≤ sink ∧ sink < i+b.slots.length+w at marker
-    have front : Origin b.gates h r (i+w) (i+b.slots.length) := by
-      intro j lo hi
-      apply (source j lo (by omega)).imp_right
-      rintro ⟨u,v,mem,hu,hv,ok⟩
-      refine ⟨u,v,?_,hu,hv,ok⟩
-      rcases List.mem_append.mp mem with both|shape
-      · rcases List.mem_append.mp both with here|later
-        · exact here
-        have gap := chain_gap more _ later j (by simp [Gate.reads])
-        omega
-      have eq := List.mem_singleton.mp shape
-      cases eq
-      omega
-    have rest : Origin (tail.gates ++ [.add x y sink]) h r
-        (i+b.slots.length+w) (i+b.slots.length+tail.slots.length) := by
-      intro j lo hi
-      apply (source j (by omega) (by omega)).imp_right
-      rintro ⟨u,v,mem,hu,hv,ok⟩
-      refine ⟨u,v,?_,hu,hv,ok⟩
-      rcases List.mem_append.mp mem with both|shape
-      · rcases List.mem_append.mp both with here|later
-        · have := UnitFlow.local_addresses first _ here j (by simp [Gate.reads])
-          omega
-        exact List.mem_append_left _ later
-      exact List.mem_append_right _ shape
+    obtain ⟨front,rest⟩ := split_origin first more marker source
     have firstBound := UnitFlow.driven first (fun j lo hi => small j lo (by omega))
       front src dst
     have next := ih more (.inl (by omega)) (fun j lo hi => small j (by omega) (by omega))
@@ -1031,14 +1060,13 @@ private theorem chain_driven (built : chain w base i layers = some c)
 
 -- The final addition targets the second state vector, never an edge
 -- indicator or internal sum. Its two inputs have no defining gate.
-theorem drivenForm (built : buildForm n s t rows 0 = some f)
-    (depth : 1 ≤ D)
-    (outgoing : ∀ k, (rows.map Edge.src).count k + 2 ≤ 2^D)
-    (incoming : ∀ k, (rows.map Edge.dst).count k + 2 ≤ 2^D)
-    (small : Span h 0 f.slots.length B)
-    (source : Origin f.gates h r 0 f.slots.length) :
-    Driven f.gates r (B+7+D) := by
-  obtain ⟨b,sink,hit,base,rfl,_,inside,_⟩ := builtForm built
+private theorem form_drive {sink : Nat} (base : build n s t rows 0 = some b)
+    (inside : sink < 0+b.slots.length) (depth : 1 ≤ D)
+    (small : Span h 0 (form b (0+b.slots.length) sink).slots.length B)
+    (source : Origin (form b (0+b.slots.length) sink).gates h r 0
+      (form b (0+b.slots.length) sink).slots.length)
+    (core : Driven b.gates r (B+7+D)) :
+    Driven (form b (0+b.slots.length) sink).gates r (B+7+D) := by
   have fresh : ∀ j, b.slots.length ≤ j → j < b.slots.length+2 → r j ≤ B+7 := by
     intro j lo hi
     have room : j < (b.slots ++ [none,none]).length := by simpa using hi
@@ -1052,16 +1080,7 @@ theorem drivenForm (built : buildForm n s t rows 0 = some f)
     omega
   intro x y z gate
   rcases List.mem_append.mp gate with prior|last
-  · obtain ⟨_,_,_,c,tape,rfl,_,_,eq⟩ := compiled hit
-    simp only [form,List.length_append,List.length_map,List.length_cons,List.length_nil,
-      Nat.zero_add] at small source
-    have ready := chain_driven tape (x:=(initial n s).length+c.slots.length)
-      (y:=(initial n s).length+c.slots.length+1) (sink:=sink) (B:=B) (h:=h) (r:=r)
-      (.inr ⟨by omega,by omega⟩)
-      (fun j _ hi => small j (by omega) (by omega))
-      (fun j _ hi => source j (by omega) (by omega))
-      (stage_degree Edge.src outgoing) (stage_degree Edge.dst incoming)
-    exact ready x y z prior
+  · exact core x y z prior
   · have eq := List.mem_singleton.mp last
     cases eq
     intro _ _
@@ -1070,9 +1089,28 @@ theorem drivenForm (built : buildForm n s t rows 0 = some f)
     simp only [Nat.zero_add]
     omega
 
+theorem drivenForm (built : buildForm n s t rows 0 = some f)
+    (depth : 1 ≤ D)
+    (outgoing : ∀ k, (rows.map Edge.src).count k + 2 ≤ 2^D)
+    (incoming : ∀ k, (rows.map Edge.dst).count k + 2 ≤ 2^D)
+    (small : Span h 0 f.slots.length B)
+    (source : Origin f.gates h r 0 f.slots.length) :
+    Driven f.gates r (B+7+D) := by
+  obtain ⟨b,sink,hit,base,rfl,_,inside,_⟩ := builtForm built
+  apply form_drive base inside depth small source
+  obtain ⟨_,_,_,c,tape,rfl,_,_,eq⟩ := compiled hit
+  simp only [form,List.length_append,List.length_map,List.length_cons,List.length_nil,
+    Nat.zero_add] at small source
+  have ready := chain_driven tape (x:=(initial n s).length+c.slots.length)
+    (y:=(initial n s).length+c.slots.length+1) (sink:=sink) (B:=B) (h:=h) (r:=r)
+    (.inr ⟨by omega,by omega⟩)
+    (fun j _ hi => small j (by omega) (by omega))
+    (fun j _ hi => source j (by omega) (by omega))
+    (stage_degree Edge.src outgoing) (stage_degree Edge.dst incoming)
+  exact ready
+
 #print axioms pinsForm
 #print axioms simpleForm
-#print axioms spanForm
 #print axioms drivenForm
 
 theorem addressesLane (built : buildLane n s t H rows i = some l) :
@@ -1160,13 +1198,18 @@ private theorem chain_at {row : List Edge}
       obtain ⟨front,last⟩ := (independent v).mp pass
       exact act v _ (UnitFlow.canonical first prior front).2.2.1 last
 
+theorem bank_length_eq (built : buildLane n s t H rows i = some l) (hit : k < H) (label : Nat) :
+    (l.bank k label).length = (rows.map Edge.label).count label := by
+  obtain ⟨_,_,_,_,c,compiled,rfl,_⟩ := lane_ok built
+  obtain ⟨_,atK,_⟩ := stage_at t n rows hit
+  obtain ⟨_,offset,_⟩ := chain_at compiled atK
+  simp [indicators_eq hit offset,UnitFlow.indices_length]
+
 theorem bank_length (built : buildLane n s t H rows i = some l) (k label : Nat) :
     (l.bank k label).length ≤ (rows.map Edge.label).count label := by
-  obtain ⟨_,_,_,_,c,compiled,rfl,_⟩ := lane_ok built
   by_cases hit : k < H
-  · obtain ⟨_,atK,_⟩ := stage_at t n rows hit
-    obtain ⟨_,offset,_⟩ := chain_at compiled atK
-    simp [indicators_eq hit offset,UnitFlow.indices_length]
+  · exact Nat.le_of_eq (bank_length_eq built hit label)
+  obtain ⟨_,_,_,_,c,compiled,rfl,_⟩ := lane_ok built
   simp [indicators,hit]
 
 theorem regionsLane (built : buildLane n s t H rows i = some l) (k label : Nat) :
@@ -1327,6 +1370,127 @@ private theorem incoming_degree (valid : Valid n rows next) (depth : 1 ≤ D)
     · subst k; omega
     · omega
   · rw [pad]; split <;> omega
+
+theorem form_rows (ok : buildForm n s t rows 0 = some f) :
+    0 < n ∧ 0 < rows.length ∧ ∀ e ∈ rows, e.src < n ∧ e.dst < n := by
+  obtain ⟨_,_,_,built,_⟩ := builtForm ok
+  obtain ⟨pos,_,valid,_⟩ := built_ok built
+  refine ⟨by omega,List.length_pos_iff.mpr ?_,fun e mem =>
+    ⟨(valid e mem).1,(valid e mem).2.1⟩⟩
+  obtain ⟨_,hit,_⟩ := as_lane built
+  rintro rfl
+  simp [buildLane,guard,Option.bind_eq_some_iff] at hit
+
+#print axioms form_rows
+
+theorem jointForm (built : buildForm n s t rows 0 = some f)
+    (depth : 1 ≤ D)
+    (outgoing : ∀ k, (rows.map Edge.src).count k + 1 ≤ 2^D)
+    (incoming : ∀ k, (rows.map Edge.dst).count k ≤ 2^D)
+    (closed : Closed f.gates h free)
+    (fixed : ∀ (j k : Nat), f.slots[j]? = some (some k) → h j ≤ 1)
+    (room : ∀ (j : Nat), f.slots[j]? = some none → free j) :
+    Span h 0 f.slots.length (1+n*D+1) ∧
+      ∀ r, Origin f.gates h r 0 f.slots.length → Driven f.gates r (1+n*D+1+7+1) := by
+  obtain ⟨b,sink,hit,base,rfl,_,inside,_⟩ := builtForm built
+  obtain ⟨start,target,valid,c,tape,rfl,_,_,sinkEq⟩ := compiled hit
+  let init := (initial n s).map some
+  have len : init.length = n+1 := by simp [init,initial]
+  have input : Span h 0 (0+(n+1)) 1 := by
+    intro j _ small
+    have bound : j < (initial n s).length := by simp [initial]; omega
+    apply fixed j ((initial n s)[j])
+    change (init ++ c.slots ++ [none,none])[j]? = _
+    rw [List.append_assoc,List.getElem?_append_left (by omega)]
+    unfold init
+    rw [List.getElem?_map,List.getElem?_eq_getElem bound]
+    rfl
+  have width : (initial n s).length = n+1 := by simp [initial]
+  have fresh : ∀ j, n+1 ≤ j → j < n+1+c.slots.length+2 → free j := by
+    intro j lo hi
+    apply room
+    change (init ++ c.slots ++ [none,none])[j]? = _
+    rw [List.append_assoc,List.getElem?_append_right (by omega),len]
+    by_cases sub : j-(n+1) < c.slots.length
+    · rw [List.getElem?_append_left sub,List.getElem?_eq_getElem sub]
+      exact congrArg some (chain_slots tape _ (List.getElem_mem sub))
+    rw [List.getElem?_append_right (by omega)]
+    have : j-(n+1)-c.slots.length = 0 ∨ j-(n+1)-c.slots.length = 1 := by omega
+    rcases this with a|a <;> rw [a] <;> rfl
+  rw [width] at tape
+  let charge (layer : List Edge) := if layer.length ≤ 2 then 1 else D
+  have cost : ((stages n t rows n).map charge).sum ≤ n*D+1 := by
+    have le (layer) : charge layer ≤ D := by unfold charge; split <;> omega
+    let pad := [stop n t,stop n n]
+    have last : charge pad = 1 := by simp [charge,pad]
+    have tail := Nat.mul_le_mul_left (n-1) (le (rows ++ pad))
+    have total := Nat.succ_mul (n-1) D
+    rw [show (n-1).succ = n by omega] at total
+    change ((rows :: (List.replicate (n-1) (rows ++ pad) ++ [pad])).map charge).sum ≤ _
+    simp only [List.map_cons,List.map_append,List.map_replicate,List.sum_cons,
+      List.sum_append_nat,List.sum_replicate_nat,List.map_nil,List.sum_nil,last]
+    have := le rows
+    omega
+  have degree : ∀ layer ∈ stages n t rows n, ∀ k,
+      (layer.map Edge.src).count k ≤ 2^(charge layer) ∧
+      (layer.map Edge.dst).count k ≤ 2^(charge layer) := by
+    intro layer mem k
+    unfold charge
+    split
+    · constructor <;> exact Nat.le_trans List.count_le_length (by rw [List.length_map]; omega)
+    exact ⟨outgoing_degree target outgoing layer mem k,incoming_degree valid depth incoming layer mem k⟩
+  obtain ⟨cells,drive⟩ := chain_joint tape (closed.mono (List.subset_append_left ..)) input
+    (fun j lo hi => fresh j (by omega) (by omega)) charge degree
+  simp only [List.length_append,List.length_map,width,Nat.zero_add] at inside
+  have prior : ∀ j, j < n+1+c.slots.length → h j ≤ 1+n*D+1 := by
+    intro j small
+    by_cases initial : j < n+1
+    · exact Nat.le_trans (input j (by omega) (by omega)) (by omega)
+    exact Nat.le_trans (cells j (by omega) (by omega)) (by omega)
+  have gate : Gate.add (n+1+c.slots.length) (n+1+c.slots.length+1) sink ∈
+      c.gates ++ [.add (n+1+c.slots.length) (n+1+c.slots.length+1) sink] := by simp
+  have span : Span h 0 (n+1+c.slots.length+2) (1+n*D+1) := by
+    simp only [form,List.length_append,List.length_map,width,Nat.zero_add] at closed
+    intro j _ hi
+    have marker := prior sink inside
+    rcases Nat.lt_or_ge j (n+1+c.slots.length) with low|high
+    · exact prior j low
+    have left := closed.addL _ _ _ gate (fresh _ (by omega) (by omega))
+    have right := closed.addR _ _ _ gate (fresh _ (by omega) (by omega))
+    rcases (show j = n+1+c.slots.length ∨ j = n+1+c.slots.length+1 by omega) with rfl|rfl <;> omega
+  have finish : ∀ {b : Block}, b.slots.length = n+1+c.slots.length →
+      Span h 0 (form b (0+b.slots.length) sink).slots.length (1+n*D+1) := by
+    intro b len
+    simpa [form,len] using span
+  have lengthEq : (init ++ c.slots).length = n+1+c.slots.length := by simp [len]
+  refine ⟨finish lengthEq,fun r origin => ?_⟩
+  apply form_drive base (by simpa [width] using inside) (Nat.le_refl 1) (finish lengthEq) origin
+  simp only [form,List.length_append,List.length_map,width,Nat.zero_add,List.length_cons,
+    List.length_nil] at origin
+  have replay := drive (x:=n+1+c.slots.length) (y:=n+1+c.slots.length+1)
+    (sink:=sink) (r:=r) (.inr ⟨by omega,by omega⟩)
+    (fun j lo hi => origin j (by omega) (by omega))
+  intro x y z hit ne neq
+  exact Nat.le_trans (replay x y z hit ne neq) (by omega)
+
+theorem spanForm (built : buildForm n s t rows 0 = some f)
+    (_depth : 1 ≤ D)
+    (_outgoing : ∀ k, (rows.map Edge.src).count k + 2 ≤ 2^D)
+    (incoming : ∀ k, (rows.map Edge.dst).count k + 2 ≤ 2^D)
+    (closed : Closed f.gates h free)
+    (fixed : ∀ (j k : Nat), f.slots[j]? = some (some k) → h j ≤ 1)
+    (room : ∀ (j : Nat), f.slots[j]? = some none → free j) :
+    Span h 0 f.slots.length (1+(n+1)*D) := by
+  have span := (jointForm built _depth
+    (fun k => by have := _outgoing k; omega)
+    (fun k => by have := incoming k; omega) closed fixed room).1
+  intro j lo hi
+  have := span j lo hi
+  rw [Nat.succ_mul]
+  omega
+
+#print axioms jointForm
+#print axioms spanForm
 
 theorem spanLane (built : buildLane n s t H rows i = some l)
     (depth : 1 ≤ D)

@@ -96,6 +96,57 @@ theorem refined_ready_iff {t : ModuleApplications.Target snap} {r}
     exact iff_of_true (ready s.t.decoded s.checked supported limits
       (FlowBound.refined_cap s.t s.r s.front) hash mode) ⟨s,rfl⟩
 
+-- On a compiled mixed request the selected plan is already admissible.
+-- Search forwards the original assignment, with no auxiliary record.
+theorem mixed_native {t : ModuleApplications.Target snap} {m ws}
+    (built : ModuleApplications.target snap = some t) (front : t.front = .mixed m)
+    (found : MixedAssignment.solve m = some ws) (hash : Suite) (mode : Mode) :
+    writer hash mode (.modules snap) =
+      GoldWriterInput.prepare hash 256 mode t.text.toUTF8 (GoldValues.encode ws) := by
+  have mixed := (GoldModules.classify_mixed t).mpr ⟨m,front⟩
+  obtain ⟨_,selected,orig⟩ := GoldLFAdmission.mixed_route mixed mode
+  rw [writer_eq hash mode (ModuleSearch.selected built front found)]
+  exact GoldAdmission.writer_native (GoldWire.canonical t.decoded).1 selected orig hash 256 _
+
+/-- After compilation, preparation in either mode is equivalent to one
+    nonempty common word on the selected table. Sampling is separate. -/
+theorem mixed_ready_iff {t : ModuleApplications.Target snap} {m}
+    (built : ModuleApplications.target snap = some t) (front : t.front = .mixed m)
+    (hash : Suite) (mode : Mode) :
+    (∃ job, writer hash mode (.modules snap) = .ok job) ↔ ∃ js, m.inventory.Reaches js := by
+  cases hit : MixedAssignment.solve m with
+  | none =>
+    have no := (MixedAssignment.none_iff front).mp hit
+    have failed := (ModuleSearch.mixed_none built front).mpr
+      (fun record => no ((MixedAssignment.record_iff front).mp record))
+    simp [(refused hash mode failed).1,no]
+  | some ws =>
+    obtain ⟨js,witness,_⟩ := MixedAssignment.solved front hit
+    have h := FlowBound.mixed_admission t m front
+    rw [mixed_native built front hit]
+    exact iff_of_true (ready t.decoded witness.checked h.sizes.1 h.sizes.2 h.cap hash mode)
+      ⟨js,witness.path⟩
+
+-- A graph may project to a different record than the search chooses.
+theorem mixed_graph_iff {t : ModuleApplications.Target snap} {m}
+    (built : ModuleApplications.target snap = some t) (front : t.front = .mixed m)
+    (graph : ByteArray) (hash : Suite) (mode : Mode) :
+    (∃ job, GoldLFAdmission.writer hash 256 mode (.modules snap) graph = .ok job) ↔
+      ∃ text full, GoldLFAdmission.project (.modules snap) graph = some (text,full) := by
+  have label := (GoldModules.classify_mixed t).mpr ⟨m,front⟩
+  rw [GoldLFAdmission.mixed_writer built label,GoldLFAdmission.project]
+  cases projected : GoldModulesWriter.project snap graph with
+  | none => simp [GoldModulesWriter.prepare,projected]
+  | some pair =>
+    obtain ⟨text,full⟩ := pair
+    obtain ⟨_,_,rfl,values,_⟩ := GoldModulesWriter.project_mixed built label projected
+    obtain ⟨_,_,p⟩ := GoldModules.projected values
+    cases Option.some.inj (built.symm.trans p.built)
+    have h := FlowBound.mixed_admission t m front
+    simp only [GoldModulesWriter.prepare,projected,p.spelling]
+    exact iff_of_true (ready t.decoded p.checked h.sizes.1 h.sizes.2 h.cap hash mode)
+      ⟨_,_,rfl⟩
+
 theorem module_same_job (s : ModuleSearch.Solution snap) {graph : ByteArray}
     (same : GoldLFAdmission.project (.modules snap) graph = some (s.t.text,s.text))
     (hash : Suite) (mode : Mode) :
@@ -459,6 +510,9 @@ theorem streamed {ε σ δ τ : Type}
 #print axioms issue_eq
 #print axioms same_job
 #print axioms refined_ready_iff
+#print axioms mixed_native
+#print axioms mixed_ready_iff
+#print axioms mixed_graph_iff
 #print axioms module_same_job
 #print axioms ready_iff
 #print axioms meaning

@@ -283,4 +283,50 @@ theorem driven (leaves : ∀ i ∈ xs, r i ≤ R)
   (layout t aux xs).driven leaves small origin target
 
 #print axioms driven
+
+-- A sharpened incoming sum. Only internal scratch requires a unique
+-- defining gate. No uniqueness or freshness of its final target is used
+-- beyond disjointness of that target from the row's scratch interval.
+theorem Row.joint {t aux hi d B : Nat} {xs : List Nat} {gs : List Gate}
+    {h r : Nat → Nat} {free : Nat → Prop} (p : Row t aux hi xs d gs)
+    (closed : Closed gs h free)
+    (scratch : ∀ j, aux ≤ j → j < hi → free j)
+    (origin : Origin gs h r aux hi) (target : t < aux)
+    (seed : ∀ i ∈ xs, h i + 7 ≤ B ∧ r i ≤ B) :
+    Driven gs r (B+d) ∧ Span r aux hi (B+d) := by
+  let g i := max (h i + 7) (r i)
+  have leaves : ∀ i ∈ xs, g i ≤ B := fun i hi => Nat.max_le.mpr (seed i hi)
+  cases p with
+  | empty => exact ⟨by simp [Driven]; grind, by intro j l u; omega⟩
+  | single x => exact ⟨by simp [Driven], by intro j l u; omega⟩
+  | @join mid hi x y l u a b gl gr left right =>
+    have lh := left.range
+    have rh := right.range
+    have same : Unique (gl++gr++[.add x y t]) :=
+      unique_join left right left.unique right.unique (Or.inl target)
+    have step : Forward (gl++gr) g B := by
+      intro i j z hit
+      have pos : aux ≤ z ∧ z < hi := by
+        rcases List.mem_append.mp hit with row | row
+        · have := left.dest row; omega
+        · have := right.dest row; omega
+      have upper := closed.add i j z (List.mem_append_left _ hit) (scratch z pos.1 pos.2)
+      unfold g
+      rcases origin z pos.1 pos.2 with leaf | ⟨i',j',op,_,_,bound⟩
+      · omega
+      · obtain ⟨rfl,rfl⟩ := same (List.mem_append_left _ hit) op
+        omega
+    obtain ⟨largs,rargs⟩ := List.forall_mem_append.mp leaves
+    obtain ⟨_,span,result⟩ := forward_join
+      (left.forward (step.mono (List.subset_append_left ..)) largs)
+      (right.forward (step.mono (List.subset_append_right ..)) rargs) t
+    constructor
+    · intro i j z mem ne neq
+      have := result i j z mem ne neq
+      unfold g at this
+      omega
+    · intro j lo top
+      exact Nat.le_trans (Nat.le_max_right ..) (span j lo top)
+
+#print axioms Row.joint
 end No.BalancedSum

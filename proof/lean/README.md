@@ -569,6 +569,13 @@ It preserves the selected function, including a bare method or a
 lambda. The writer uses the assignment directly and can work even
 when the displayed text would be too large.
 
+When the full table exceeds a planning limit, the source alone can
+select a smaller layout that keeps the types on possible routes from
+input to output. With either layout, a successful search or graph
+projection [prepares the writer](../../formal/GoldLFSearchSound.lean)
+in both modes. To try `padded`, use it for both proving and verification.
+Sampling can still fail.
+
 ### Natural relation proofs
 
 `--verify-gold` checks existence of an assignment to the public plan.

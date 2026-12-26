@@ -452,6 +452,7 @@ def Trimmed (m : Layout q c) (s : Space q.assembly) (t : Table q c) :=
   Oversized m ∧ Filtered m s t
 
 structure Selection (m : Layout q c) where
+  full : Bool
   active : Layout q c
   priced : Budget active
   kept : Restriction m.table active.table
@@ -487,11 +488,11 @@ private def trim (m : Layout q c)
   have kept : Restriction m.table picked.table := by
     rw [actual.2]
     exact ⟨List.filter_sublist,rfl,closed.path⟩
-  return ⟨picked,price,kept,by rw [actual.1,filtered]; exact List.filter_sublist,
+  return ⟨false,picked,price,kept,by rw [actual.1,filtered]; exact List.filter_sublist,
     .inr ⟨front,back,actual.1 ▸ filtered,by rw [actual.2]⟩⟩
 
 private def unchanged (m : Layout q c) (p : Budget m) (ok : budget m = some p) : Selection m :=
-  ⟨m,p,⟨.refl _,rfl,fun _ => Iff.rfl⟩,.refl _,.inl ⟨rfl,Option.isSome_of_eq_some ok⟩⟩
+  ⟨true,m,p,⟨.refl _,rfl,fun _ => Iff.rfl⟩,.refl _,.inl ⟨rfl,Option.isSome_of_eq_some ok⟩⟩
 
 private def compact (allow : Bool) (m : Layout q c) (reserve : Nat) : Option (Selection m) := do
   guard allow
@@ -567,8 +568,50 @@ private def evaluate (s : Space q.assembly) (t : Table q c)
     return ⟨edge,ok.1,reduced.trans (congrArg some ok.2)⟩
   failure
 
+-- Dense state ordinals may change. Index evaluated edges by original
+-- label and source constructor, retaining actual edge membership.
+private abbrev allowance (old : Inventory q c) :=
+  fuelPerAction (max old.edges.length (old.points.length * old.horizon))
+
+private structure Cache (old : Inventory q c) where
+  fuel : Nat
+  exact : fuel = allowance old
+  index : Std.HashMap (Nat × Nat) {e // e ∈ old.edges}
+
+private def memo (old : Inventory q c) : Cache old :=
+  ⟨allowance old,rfl,Std.HashMap.ofList (old.edges.attach.map fun e =>
+    ((e.val.label,old.space.key e.val.src),e))⟩
+
+def Origin (old : Inventory q c) (s : Space q.assembly) (e : Edge) :=
+  ∃ prev ∈ old.edges, prev.label = e.label ∧ old.space.key prev.src = s.key e.src ∧
+    old.space.key prev.dst = s.key e.dst
+
+private def restore (m : Layout q c) (pick : Selection m)
+    (old : Inventory q c) (origin : old.original = m.table) (cache : Cache old)
+    (fuel : Nat) (key : Nat × Nat) :
+    Option (Row pick.active.space pick.active.table (Env q) fuel) := do
+  let s := pick.active.space
+  let src := s.key key.1
+  let ⟨e,member⟩ ← cache.index[(key.2,src)]?
+  let out := old.space.key e.dst
+  let dst ← pick.active.position out
+  let edge : Edge := ⟨key.2,key.1,dst⟩
+  if ok : e.label = key.2 ∧ old.space.key e.src = src ∧ out = s.key dst ∧
+      cache.fuel ≤ fuel ∧ Sorted s pick.active.table edge then
+    return ⟨edge,ok.2.2.2.2,by
+      have le : allowance old ≤ fuel := cache.exact ▸ ok.2.2.2.1
+      have known := ClassEvaluation.reduce_mono (old.computed e member) le
+      unfold Input Space.state at known ⊢
+      rw [ok.1,ok.2.1,show old.space.key e.dst = s.key dst from ok.2.2.1,old.kept.get,origin] at known
+      rw [pick.kept.get]
+      exact known⟩
+  failure
+
 private def finish (m : Layout q c) (pick : Selection m)
-    (env : Eliminators.Prefix) (same : env = Env q) : Option (Inventory q c) := do
+    (env : Eliminators.Prefix) (same : env = Env q)
+    (load : (fuel : Nat) → Nat × Nat → Option (Row pick.active.space pick.active.table env fuel) :=
+      fun fuel => evaluate pick.active.space pick.active.table env fuel pick.active.position) :
+    Option (Inventory q c) := do
   let a := pick.active
   let b := pick.priced
   let h := b.horizon
@@ -580,7 +623,7 @@ private def finish (m : Layout q c) (pick : Selection m)
   let fuel := fuelPerAction (max count (a.points.length * h))
   guard (0 < fuel)
   let keys := b.keys
-  let rows ← keys.mapM (evaluate s t env fuel a.position)
+  let rows ← keys.mapM (load fuel)
   let edges := rows.map Row.edge
   let actual := edges.map fun e => (e.src,e.label)
   if good : actual = keys ∧ distinct actual then
@@ -753,6 +796,136 @@ theorem barrier {m : Layout q c} {reserve}
     refine .inr ⟨p,rfl,Nat.lt_of_not_ge ?_⟩
     intro small
     exact fits (by simp [Budget.fitsFrame,small])
+
+
+def Inventory.slots (inv : Inventory q c) :=
+  SyncPath.exactSlots inv.space.n inv.horizon inv.points inv.edges inv.table.ids
+
+private theorem source_table {m : Layout q c} {pick : Selection m}
+    {env : Eliminators.Prefix} {same : env = Env q}
+    (done : finish m pick env same = some inv) : inv.original = m.table := by
+  simp only [finish,Option.bind_eq_bind,Option.bind_eq_some_iff] at done
+  obtain ⟨_,_,_,_,_,_,_,_,done⟩ := done
+  split at done <;> try contradiction
+  cases done
+  rfl
+
+-- Reuse each retained row by original label and constructor. This
+-- branch has no evaluator. Only the two dense positions are new.
+private def reuse (m : Layout q c) (old : Inventory q c)
+    (origin : old.original = m.table) (reserve : Nat) : Option (Inventory q c) := do
+  let pick ← compact true m reserve
+  finish m pick (Env q) rfl (restore m pick old origin (memo old))
+
+-- A full evaluation must succeed before its destinations can affect
+-- placement. A layout already trimmed by the cheap guard is final.
+def placeUsing (q : Request src) (c : Certificate q.assembly)
+    (env : Eliminators.Prefix) (same : env = Env q) (reserve : Nat) :
+    Option (Inventory q c) := do
+  let m ← initial q c
+  let pick ← select true m reserve
+  let ⟨old,done⟩ ← (finish m pick env same).attach
+  if pick.full && decide (4096 < old.slots + reserve) then
+    reuse m old (source_table done) reserve
+  else return old
+
+def placed (q : Request src) (c : Certificate q.assembly) (reserve : Nat) :=
+  placeUsing q c (Env q) rfl reserve
+
+theorem placed_preserved {reserve} (hit : framed q c reserve = some inv)
+    (fits : inv.slots + reserve ≤ 4096) : placed q c reserve = some inv := by
+  obtain ⟨m,start,rest⟩ := Option.bind_eq_some_iff.mp hit
+  obtain ⟨pick,chosen,done⟩ := Option.bind_eq_some_iff.mp rest
+  simp only [placed,placeUsing,start,Option.bind_eq_bind,Option.bind_some,chosen]
+  rw [Option.attach_eq_some _ ⟨inv,done⟩]
+  simp [Nat.not_lt.mpr fits]
+
+#print axioms placed_preserved
+
+private theorem origin_of_restore {m : Layout q c} {pick : Selection m}
+    {old : Inventory q c} {origin : old.original = m.table}
+    {cache : Cache old} {fuel key result}
+    (hit : restore m pick old origin cache fuel key = some result) :
+    Origin old pick.active.space result.edge := by
+  simp only [restore,Option.bind_eq_bind,Option.bind_eq_some_iff] at hit
+  obtain ⟨⟨e,mem⟩,_,dst,_,done⟩ := hit
+  split at done <;> try contradiction
+  rename_i guard
+  cases done
+  exact ⟨e,mem,guard.1,guard.2.1,guard.2.2.1⟩
+
+private theorem from_map {α β : Type} {xs : List α} {ys : List β} {f : α → Option β}
+    (hit : xs.mapM f = some ys) {y} (hy : y ∈ ys) : ∃ x, f x = some y := by
+  induction xs generalizing ys with
+  | nil => cases hit; contradiction
+  | cons x xs ih =>
+    simp only [List.mapM_cons,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def] at hit
+    obtain ⟨u,first,v,tail,eq⟩ := hit
+    cases eq
+    rcases List.mem_cons.mp hy with rfl|later
+    · exact ⟨_,first⟩
+    exact ih tail later
+
+private theorem reused {m : Layout q c} {old : Inventory q c} {origin : old.original = m.table}
+    {reserve} (hit : reuse m old origin reserve = some inv) :
+    inv.original = old.original ∧ inv.space.blocks.Sublist m.space.blocks ∧
+      ∀ e ∈ inv.edges, Origin old inv.space e := by
+  obtain ⟨pick,_,done⟩ := Option.bind_eq_some_iff.mp hit
+  simp only [finish,Option.bind_eq_bind,Option.bind_eq_some_iff] at done
+  obtain ⟨_,_,_,_,_,_,rows,found,done⟩ := done
+  split at done <;> try contradiction
+  cases done
+  refine ⟨origin.symm,pick.ordered,?_⟩
+  intro e he
+  obtain ⟨row,mem,rfl⟩ := List.mem_map.mp he
+  obtain ⟨key,kept⟩ := from_map found mem
+  exact origin_of_restore kept
+
+private theorem compressed {m : Layout q c} {reserve} {pick : Selection m}
+    (hit : compact true m reserve = some pick) : pick.full = false := by
+  simp only [compact,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def] at hit
+  obtain ⟨_,_,_,trimmed,_,_,eq⟩ := hit
+  cases eq
+  simp only [trim,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def] at trimmed
+  obtain ⟨_,_,_,_,_,_,eq⟩ := trimmed
+  cases eq
+  rfl
+
+private theorem original {m : Layout q c} {reserve} {pick : Selection m}
+    (chosen : select true m reserve = some pick) (was : pick.full) : Room m reserve := by
+  unfold select at chosen
+  split at chosen
+  · rename_i p priced
+    split at chosen
+    · exact ⟨p,priced,by assumption⟩
+    rw [compressed chosen] at was
+    contradiction
+  rw [compressed chosen] at was
+  contradiction
+
+-- A changed placement needs a successful full evaluation and an
+-- exact public slot overflow. Each retained edge had both original
+-- constructor keys and the same dispatch label in that evaluation.
+theorem placed_origin {reserve} (hit : placed q c reserve = some inv) :
+    ∃ old, framed q c reserve = some old ∧
+      (old = inv ∨ full q c = some old ∧ 4096 < old.slots + reserve ∧
+        inv.original = old.original ∧ ∀ e ∈ inv.edges, Origin old inv.space e) := by
+  simp only [placed,placeUsing,Option.bind_eq_bind,Option.bind_eq_some_iff] at hit
+  obtain ⟨m,start,pick,chosen,⟨old,done⟩,_,last⟩ := hit
+  have earlier : framed q c reserve = some old := by
+    simp only [framed,build,start,Option.bind_eq_bind,Option.bind_some,chosen,done]
+  refine ⟨old,earlier,?_⟩
+  dsimp only at last
+  split at last
+  · rename_i changed
+    simp only [Bool.and_eq_true,decide_eq_true_eq] at changed
+    have eq := within start (original chosen changed.1)
+    obtain ⟨source,_,prior⟩ := reused last
+    exact .inr ⟨eq.symm.trans earlier,changed.2,source,prior⟩
+  cases last
+  exact .inl rfl
+
+#print axioms placed_origin
 
 #print axioms within
 #print axioms barrier

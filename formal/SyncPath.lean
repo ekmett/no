@@ -21,7 +21,7 @@ private def collect (seen : Std.HashSet (Nat × Nat)) (out : Points) : Points �
   | p::ps => if seen.contains p then collect seen out ps
              else collect (seen.insert p) (p::out) ps
 
-private theorem collect_eq (ps : Points) : collect ∅ [] ps = ps.eraseDups := by
+theorem collect_eq (ps : Points) : collect ∅ [] ps = ps.eraseDups := by
   suffices ∀ seen out, (∀ p, p ∈ seen ↔ p ∈ out) →
       collect seen out ps = List.eraseDupsBy.loop (· == ·) ps out from
     this ∅ [] (by simp)
@@ -55,6 +55,24 @@ def banks (H : Nat) (labels : List Nat) (ls : List Lane) : Marginal.Banks :=
 
 def capacity (n H p e m : Nat) :=
   p*((H+2)*(n+1)+H*e+2*H) + H*m*(1+p*(n-2)) + 2
+
+-- Each optional layer adds one outgoing edge at the target. It needs
+-- a new internal sum when at least two real edges already leave there.
+-- Count each degree once, including when several pairs share a target.
+def exactSlots (n H : Nat) (pairs : Points) (rows : List Edge) (labels : List Nat) : Nat :=
+  let ps := collect ∅ [] pairs
+  let counts := fun (xs : List Nat) => (xs.groupByKey id).map fun _ ys => ys.length
+  let outgoing := counts (rows.map Edge.src)
+  let degree := fun k => outgoing[k]?.getD 0
+  let src := ((List.range (n+1)).map fun k => degree k - 2).sum
+  let dst := UnitFlow.cost (UnitFlow.rows (n+1) (rows.map Edge.dst))
+  let base := (H+2)*(n+1) + H*(rows.length + 2 + src + dst)
+  let lanes := (ps.map fun p => base + (if 2 ≤ degree p.2 then H-1 else 0)).sum
+  let shared := if ps.length ≤ 1 then 0 else
+    let groups := counts (rows.map Edge.label)
+    let sums := (labels.map fun j => (groups[j]?.getD 0) - 2).sum
+    H * (labels.length + ps.length * sums)
+  lanes + shared + 2
 
 private def inputs (xs : List Nat) : List Lane → Option (List Nat)
   | [] => some []

@@ -198,6 +198,21 @@ open ModuleApplications (Target MixedProgram)
 variable {snap : Snapshot} {t : Target snap} {m : MixedProgram snap t.src}
     {xs words : List Nat} {short : Bool}
 
+-- Even after an exact-size adjustment, the head checks and word
+-- semantics concern the complete label table of this source.
+theorem original_table {src} (m : MixedProgram snap src) :
+    ∃ layout, MixedTransitions.initial m.request m.certificate = some layout ∧
+      m.inventory.original = layout.table ∧ MixedHead.Prepared layout.table := by
+  obtain ⟨old,hit,cause⟩ := MixedTransitions.placed_origin m.inventoried
+  obtain ⟨layout,loaded,eq,_⟩ := MixedTransitions.framed_origin hit
+  have same : m.inventory.original = layout.table := by
+    rcases cause with rfl|⟨_,_,retained,_⟩
+    · exact eq
+    exact retained.trans eq
+  exact ⟨layout,loaded,same,same ▸ m.originalHeads⟩
+
+#print axioms original_table
+
 -- Every valid original word inside the plan horizon still has
 -- exactly its requested form and inverse, including a bare call.
 theorem original_exact (front : t.front = .mixed m)

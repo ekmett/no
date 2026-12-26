@@ -2436,8 +2436,10 @@ a particular record.
 
 [The Gold writer](GoldLFSearchSound.lean) uses the plan's original
 claim and checks arithmetic admission separately in each mode.
-`refined_ready_iff` retains the stronger preparation guarantee for
-reachable class-function refinements.
+For compiled behavioral refinements, `refined_ready_iff` and
+`mixed_ready_iff` characterize preparation in both modes by reachability
+on the selected table. Ordinary class callers still need a separate
+arithmetic admission check.
 
 #### Reading class callers
 
@@ -2718,8 +2720,17 @@ packed source, both module tags and both function-form cells. It also
 counts the mandatory state vectors, edge indicators and outgoing
 addition cells in each observation lane. For multiple lanes it adds
 the shared label cells. This can detect overflow when only the
-source text grows. Incoming sums can still require more space once
-the outputs are known. Final publication checks the actual layout.
+source text grows.
+
+Once every transition has evaluated, the [exact slot count](SyncSlots.lean)
+also includes incoming sums, stopping at a target and the internal
+sums for shared choices. For example, several wheel positions giving
+the same reading can require more incoming additions. A full layout
+that now exceeds the slot limit can still compact once.
+[The compiler](MixedTransitions.lean) reuses each retained transition
+by its original label and source constructor and checks its destination
+against the new dense numbering. It never evaluates that transition
+again. Final publication checks the actual layout.
 
 [The selection proof](ModuleApplications.lean) preserves every previously
 published target, including plan bytes and caller records. The
@@ -2740,6 +2751,15 @@ sequence of calls on the admitted table. [The assignment proof](MixedAssignmentS
 shows that failure excludes such a sequence even beyond the plan's
 horizon. This conclusion excludes no other LF proof forms. A planning
 or writer refusal carries no such conclusion.
+
+For either layout, [mixed admission](MixedAdmission.lean) proves the
+size bounds and zero cap from the compiled plan. The [writer](GoldLFAdmissionSound.lean)
+uses that same plan in plain and padded modes. For a submitted graph,
+[job preparation](GoldLFSearchSound.lean) succeeds exactly when the graph
+projects to a record. The record can differ from the one search selects.
+[NativeInputWithMixed](GoldLFSearchPrivacy.lean) includes these refinements
+in the padded readiness guarantee. A prepared job can still fail during
+sampling.
 
 For [the winch](../examples/winch.lno), `--spine-proof` can print
 either the source-only solution or the caller in a full or compact

@@ -1440,11 +1440,14 @@ and package, including the choice of introduction at each proof leaf.
 It preserves the distinction between a bare method or helper and a
 lambda. The public verdict leaves those choices open.
 
-[refined_route](formal/GoldLFAdmissionSound.lean) shows that a
-successfully compiled single-class endomorphism refinement keeps the
-original plan in both modes. These plans already meet the padded
-limits with cap zero. Ordered refinements go through the ordinary
-arithmetic admission checks.
+For a compiled behavioral refinement, [`refined_route` and
+`mixed_route`](formal/GoldLFAdmissionSound.lean) keep the selected plan
+in both modes. The [mixed width proof](formal/MixedAdmission.lean)
+covers the full table and the smaller layout selected from the source.
+Both meet the padded limits with cap zero. [Writer preparation](formal/GoldLFSearchSound.lean)
+for a mixed request succeeds exactly when a nonempty sequence of calls
+meets every observation on that table, or, for a submitted graph, when
+the graph projects successfully. Sampling can still fail.
 
 For `plain`, the [ordinary application](formal/GoldSpineProducer.lean) and
 [module](formal/GoldModulesProducer.lean) `plain_rate` bounds still

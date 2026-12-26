@@ -212,28 +212,48 @@ def NativeInput : Source → Prop
       ClassAssignment.words t = none ∧ ∀ m, t.front ≠ .mixed m
   | .file path raw => ∀ src, GoldSpine.Original raw src → Applications.target src path = none
 
-theorem source_case (prior : NativeInput input) (ok : (prepare input none).isSome) :
-    ∃ d : Case, d.source = input ∧ Case.fromSource input = some d ∧
-      d.route.lowered = false ∧ (d.claim = .refined ∨ d.claim = .relative) := by
-  suffices ∃ d : Case, d.source = input ∧ d.route.lowered = false ∧
-      (d.claim = .refined ∨ d.claim = .relative) by
-    obtain ⟨d,rfl,native,claim⟩ := this
-    exact ⟨d,rfl,d.roundtrip,native,claim⟩
+-- Both behavioral module compilers select the original plan. Ordinary
+-- class assignments and legacy files still use the separate route check.
+def NativeInputWithMixed : Source → Prop
+  | .modules snap => ∀ t, ModuleApplications.target snap = some t → ClassAssignment.words t = none
+  | .file path raw => NativeInput (.file path raw)
+
+theorem NativeInput.withMixed (prior : NativeInput input) : NativeInputWithMixed input := by
+  cases input with
+  | modules => exact fun t built => (prior t built).1
+  | file => exact prior
+
+theorem NativeInputWithMixed.mixed {snap : EventText.ModuleSnapshot.Snapshot}
+    {t : ModuleApplications.Target snap} {m}
+    (built : ModuleApplications.target snap = some t) (front : t.front = .mixed m) :
+    NativeInputWithMixed (.modules snap) := by
+  intro t' selected
+  cases Option.some.inj (built.symm.trans selected)
+  rw [ClassAssignment.words,front]
+
+-- Only the mixed arm is excluded by the original premise. Remember that
+-- exclusion here so both public conclusions use the same selection proof.
+private theorem native_case (prior : NativeInputWithMixed input) (ok : (prepare input none).isSome) :
+    ∃ d : Case, d.source = input ∧ d.route.lowered = false ∧
+      (d.claim = .refined ∨ d.claim = .relative ∨ d.claim = .mixed ∧ ¬ NativeInput input) := by
   cases input with
   | modules snap =>
     cases found : ModuleSearch.solve snap with
     | error => simp [prepare,found,Except.toOption] at ok
     | ok s =>
-      have label : GoldModules.classify s.t = .refined := by
-        rcases s.origin with yes | ⟨r,front,_⟩ | ⟨m,front,_⟩
-        · rw [(prior _ s.compiled).1] at yes
-          contradiction
-        · exact (GoldModules.classify_refined s.t).mpr ⟨r,front⟩
-        · exact ((prior _ s.compiled).2 m front).elim
-      have built : GoldLFAdmission.compile (.modules snap) = some (.refined,s.t.text) := by
-        simp [GoldLFAdmission.compile,s.compiled,label]
-      obtain ⟨r,selected,native⟩ := GoldLFAdmission.refined_route label .padded
-      exact ⟨⟨_,_,_,built,r,selected⟩,rfl,native,.inl rfl⟩
+      have built : GoldLFAdmission.compile (.modules snap) =
+          some (GoldModules.classify s.t,s.t.text) := by
+        rw [GoldLFAdmission.compile,s.compiled,Option.map_some]
+      rcases s.origin with yes | ⟨r,front,_⟩ | ⟨m,front,_⟩
+      · rw [prior _ s.compiled] at yes
+        contradiction
+      · have label := (GoldModules.classify_refined s.t).mpr ⟨r,front⟩
+        obtain ⟨route,selected,native⟩ := GoldLFAdmission.refined_route label .padded
+        exact ⟨⟨_,_,_,built,route,selected⟩,rfl,native,.inl label⟩
+      · have label := (GoldModules.classify_mixed s.t).mpr ⟨m,front⟩
+        obtain ⟨route,selected,native⟩ := GoldLFAdmission.mixed_route label .padded
+        exact ⟨⟨_,_,_,built,route,selected⟩,rfl,native,
+          .inr (.inr ⟨label,fun old => (old _ s.compiled).2 m front⟩)⟩
   | file path raw =>
     cases decoded : GoldSpine.decode raw with
     | none => simp [prepare,decoded] at ok
@@ -247,7 +267,19 @@ theorem source_case (prior : NativeInput input) (ok : (prepare input none).isSom
           rw [GoldLFAdmission.compile,plan,Option.map_some]
         obtain ⟨r,selected,native⟩ := GoldLFSearch.file_admitted s.t s.selected
           (prior src (GoldSpine.decode_iff.mp decoded)) .padded
-        exact ⟨⟨_,_,_,built,r,selected⟩,rfl,native,.inr rfl⟩
+        exact ⟨⟨_,_,_,built,r,selected⟩,rfl,native,.inr (.inl rfl)⟩
+
+theorem source_case_with_mixed (prior : NativeInputWithMixed input) (ok : (prepare input none).isSome) :
+    ∃ d : Case, d.source = input ∧ Case.fromSource input = some d ∧
+      d.route.lowered = false ∧ (d.claim = .refined ∨ d.claim = .relative ∨ d.claim = .mixed) := by
+  obtain ⟨d,rfl,native,claim⟩ := native_case prior ok
+  exact ⟨d,rfl,d.roundtrip,native,claim.imp_right (Or.imp_right And.left)⟩
+
+theorem source_case (prior : NativeInput input) (ok : (prepare input none).isSome) :
+    ∃ d : Case, d.source = input ∧ Case.fromSource input = some d ∧
+      d.route.lowered = false ∧ (d.claim = .refined ∨ d.claim = .relative) := by
+  obtain ⟨d,rfl,native,claim⟩ := native_case prior.withMixed ok
+  exact ⟨d,rfl,d.roundtrip,native,claim.imp_right fun h => h.resolve_right fun mix => mix.2 prior⟩
 
 -- Source solving and padded admission are independent for ordinary
 -- application and class plans. A deterministic refusal by either stage is
@@ -288,12 +320,16 @@ theorem search_iff (h : Suite) :
         let d : Case := ⟨input,claim,text,built,r,selected⟩
         exact Option.isSome_iff_exists.mpr ⟨d,d.roundtrip⟩
 
-theorem native_search_iff (h : Suite) (prior : NativeInput input) :
+theorem native_search_iff_with_mixed (h : Suite) (prior : NativeInputWithMixed input) :
     (prepare input none).isSome ↔ ∃ j, GoldLFSearch.writer h .padded input = .ok j := by
   rw [← search_iff]
   refine ⟨fun ok => ⟨ok,?_⟩,And.left⟩
-  obtain ⟨d,_,built,_⟩ := source_case prior ok
+  obtain ⟨d,_,built,_⟩ := source_case_with_mixed prior ok
   exact Option.isSome_iff_exists.mpr ⟨d,built⟩
+
+theorem native_search_iff (h : Suite) (prior : NativeInput input) :
+    (prepare input none).isSome ↔ ∃ j, GoldLFSearch.writer h .padded input = .ok j :=
+  native_search_iff_with_mixed h prior.withMixed
 
 theorem usable :
     (link c).ready (pack c.source req) ↔ (prepare c.source req).isSome := by
@@ -469,8 +505,12 @@ end
 #print axioms usable
 #print axioms issue_eq
 #print axioms ready_iff
+#print axioms NativeInput.withMixed
+#print axioms NativeInputWithMixed.mixed
+#print axioms source_case_with_mixed
 #print axioms source_case
 #print axioms search_iff
+#print axioms native_search_iff_with_mixed
 #print axioms native_search_iff
 #print axioms strategy_same
 #print axioms all_graphs
