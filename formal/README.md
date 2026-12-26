@@ -7087,6 +7087,21 @@ retries. It gives no Fiat–Shamir reduction. The conditional simulation
 for the earlier interleaved linear protocol omits these nonlinear
 rounds and their terminal value. Privacy of the combined check is open.
 
+[CombinedPacket.lean](CombinedPacket.lean) checks the corresponding
+stream of field elements. For degree bound `D ≥ 2`, each round sends
+`c₀,c₂,…,c_D`. The running target determines `c₁` by subtracting the
+constant twice and each higher coefficient once. The prefix-bit rule
+uses four coefficients per round and one terminal value for a total
+of `4d+1` field elements. The verifier requires a separate opening token
+accepted under its own key at the final `d` coordinates.
+
+`decoded_iff` relates a single packet to the polynomial check.
+`ordered` uses a common issuer across tapes, with each chunk fixed
+before its challenge. Honest coefficients exist for every legal round.
+`quadratic` proves agreement with the earlier two-coefficient replay.
+These are field-level results. Scalar byte parsing, challenge generation
+and the terminal authenticator remain separate obligations.
+
 [WireMatrix.lean](WireMatrix.lean) gives a sufficient opening interface
 for the full-slot variant. Exclude the header from the matrix, keeping
 the binding to the entire prior message. Use one row per declaration,
@@ -7316,6 +7331,36 @@ The terminal evaluation must bind the original field vector at the
 actual path, including any unconstrained coordinates. These results
 establish neither validity of the remaining equations nor privacy
 of the joint sumcheck.
+
+[PayloadBits.lean](PayloadBits.lean) expands a prefix of `P` arithmetic
+bytes and leaves `S` field entries in their original order. Bit `k`
+of byte `j` occupies position `8j+k`, low bit first. The suffix starts
+at `8P`. The least power of two covering `8P+S` positions determines
+the padded domain. A request gives that bit weight `2^k` times the byte
+weight, keeps each suffix weight and assigns zero to the padding.
+`transpose` proves the dot identity for arbitrary field entries.
+The degree-four weighted prefix rule with two roots checks the bits.
+`recover` and `unique` identify the byte string when the field separates
+zero and one. Replacing a suffix for a particular family of requests
+still requires a separate proof for that family.
+
+[BitOpening.lean](BitOpening.lean) specializes the masked requests
+to this layout and the [four-coefficient packets](CombinedPacket.lean).
+The degree-four rule checks the bit prefix and leaves all later
+coordinates unrestricted. `complete` constructs honest packets for
+every decoded body given a terminal opening. This includes records
+with false residual equations.
+
+Fix one selected field, a vector bound to the path authenticator
+and a claimed reply. Under the fresh-draw and message-order premises,
+acceptance above `(5d+1)/q` forces every arithmetic bit and the correct
+three masked sums. If the bit coordinates are linked to bounded prior
+[rational slots](RationalDigits.lean), `prior` reconstructs the same
+arithmetic bytes independently of the selected field. The suffix
+representative may depend on that field. `five` connects the recomputed
+claims at all qualifying outside points to one masked trace with the
+prescribed selector order. The argument assumes terminal binding and
+does not cover transcript generation, retries or privacy.
 
 [WireSplit.lean](WireSplit.lean) specializes the reverse tape at
 known integers indexed by their original declaration numbers.

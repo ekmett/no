@@ -7,7 +7,7 @@ import CompactBytes
    The commitment and privacy of the nonlinear rounds remain external. -/
 namespace No.MaskedCheck
 open RetainedRecord PaddingMask PrimeField
-open WireSumcheck (Opening Vector evaluate Draws Requests)
+open WireSumcheck (Opening Vector evaluate Draws Requests combine)
 open WireOpening (Reply)
 open PublicMatrix (Witness coins)
 open SupportDot (bytes depth)
@@ -30,17 +30,22 @@ def Often (q d : Nat) (L : ByteRound.Rule F D) (auth : Opening F) (a : Vector F)
     (∀ ω ∈ tapes, out ω = true → CombinedCheck.Verify L d auth a request reply issue (path ω)) ∧
     ((D+1)*d+1) * tapes.length < q * Distance.count tapes (fun ω => out ω = true)
 
+theorem Often.forced {req : Requests F} {correct : Reply F}
+    (hit : Often q d L auth a req reply) (bound : Binding d auth v)
+    (dots : ∀ x y, Wiring.dot v (req x y) (2^d) = combine x y correct) :
+    (∀ i < 2^d, L.gate (v i) (a i) = 0) ∧ reply = correct := by
+  obtain ⟨Ω,tapes,path,issue,out,draws,accept,many⟩ := hit
+  have pos : 0 < q := Nat.pos_of_ne_zero (by intro eq; rw [eq,Nat.zero_mul] at many; omega)
+  have good := fun bad => Nat.not_le.mpr many
+    (CombinedCheck.sound dots (L:=L) (a:=a) (reply:=reply) bad bound pos draws accept)
+  exact ⟨fun i hi => Classical.byContradiction fun ne => good (.inl ⟨i,hi,ne⟩),
+    Classical.byContradiction fun ne => good (.inr ne)⟩
+
 theorem forced (e : Air.Encoding F q) (bound : Binding (depth P c h) auth v)
     (hit : Often q (depth P c h) L auth a (MaskedAD.requests P c h s e.cast u) reply) :
     (∀ i < 2^depth P c h, L.gate (v i) (a i) = 0) ∧
-      reply = MaskedAD.response P c h s e.cast u v := by
-  obtain ⟨Ω,tapes,path,issue,out,draws,accept,many⟩ := hit
-  have pos : 0 < q := Nat.pos_of_ne_zero (by intro eq; rw [eq,Nat.zero_mul] at many; omega)
-  have correct := MaskedAD.combined P c h s e.cast u v
-  have good := fun bad => Nat.not_le.mpr many
-    (CombinedCheck.sound correct (L:=L) (a:=a) (reply:=reply) bad bound pos draws accept)
-  exact ⟨fun i hi => Classical.byContradiction fun ne => good (.inl ⟨i,hi,ne⟩),
-    Classical.byContradiction fun ne => good (.inr ne)⟩
+      reply = MaskedAD.response P c h s e.cast u v :=
+  hit.forced bound (MaskedAD.combined P c h s e.cast u v)
 
 variable [DecidableEq F]
 

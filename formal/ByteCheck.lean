@@ -78,27 +78,37 @@ theorem natural (e : Air.Encoding F q) {n : Nat} (large : n ≤ q) (active : Boo
 def signed (cast : Nat → F) (x : Int) : F :=
   if x < 0 then -cast x.natAbs else cast x.toNat
 
--- A negative representative cannot coincide with any of the
--- nonnegative roots if the sum of their magnitudes is below q.
+-- The sum of the magnitudes rules out wraparound, including when
+-- the representative is negative.
+theorem signed_eq (e : Air.Encoding F q) {x : Int} {j : Nat}
+    (small : x.natAbs + j < q) :
+    signed e.cast x = e.cast j ↔ x = (j : Int) := by
+  rw [signed]
+  split
+  · constructor
+    · intro eq
+      have zero : e.cast (x.natAbs + j) = e.cast 0 := by
+        rw [e.add,WireOpening.zero_cast e]; grind
+      rw [e.eq,Nat.mod_eq_of_lt small,Nat.zero_mod] at zero
+      omega
+    · intro h; omega
+  · rw [e.eq,Nat.mod_eq_of_lt (by omega : x.toNat < q),Nat.mod_eq_of_lt (by omega)]
+    omega
+
 theorem integer (e : Air.Encoding F q) {n : Nat} (large : n ≤ q) (active : Bool)
     {x : Int} (small : x.natAbs + (n-1) < q) :
     factors e.cast (signed e.cast x) (selector active) n = 0 ↔
       0 ≤ x ∧ Legal n active x.toNat := by
-  rw [signed]
-  split
-  · rename_i neg
-    rw [roots]
-    constructor
-    · rintro ⟨j,ok,eq⟩
-      have bound := ok.1
-      have lt : x.natAbs + j < q := by omega
-      have zero : e.cast (x.natAbs + j) = e.cast 0 := by
-        rw [e.add,WireOpening.zero_cast e]; grind
-      rw [e.eq,Nat.mod_eq_of_lt lt,Nat.zero_mod] at zero
-      omega
-    · intro h; omega
-  · rw [natural e large active (by omega)]
-    exact (and_iff_right (by omega)).symm
+  constructor
+  · rw [roots]
+    rintro ⟨j,ok,eq⟩
+    have := ok.1
+    rw [signed_eq e (by omega)] at eq
+    subst x
+    exact ⟨by omega,by simpa using ok⟩
+  · rintro ⟨pos,ok⟩
+    rw [signed,if_neg (by omega),natural e large active (by omega)]
+    exact ok
 
 theorem lower (sel : NativeProjection.Selection) : 2^253 < sel.field.q :=
   (PrimeCheck.range (PrimeCheck.test_iff.mp sel.passed).1).1
@@ -128,6 +138,7 @@ theorem native_signed (sel : NativeProjection.Selection) (active : Bool) {x : In
 #print axioms factors_degree
 #print axioms degree
 #print axioms natural
+#print axioms signed_eq
 #print axioms integer
 #print axioms native
 #print axioms native_signed

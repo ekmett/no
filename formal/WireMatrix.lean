@@ -196,7 +196,7 @@ private theorem folded (b : Nat) (v : WireSumcheck.Vector F) (z : F) (i : Nat) :
     funext j
     simp only [No.interpolate,Nat.pow_succ',Nat.mul_add,Nat.mul_assoc,Nat.add_assoc]
 
-private theorem scaled (path : List F) (v : WireSumcheck.Vector F) (c : F) :
+theorem scaled (path : List F) (v : WireSumcheck.Vector F) (c : F) :
     c * evaluate v path = evaluate (fun j => c*v j) path := by
   induction path generalizing v with
   | nil => rfl
