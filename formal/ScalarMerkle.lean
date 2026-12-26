@@ -186,8 +186,7 @@ def reached (o : Observation sel F E) (site : SaltedBatch.Site) :=
   | .bits a | .helpers a => a ∈ points
   | .mask a => a ∈ paired points
 
-open Classical in
-def read (o : Observation sel F E) : SaltedBatch.Rows := fun site =>
+def readWith [DecidableEq F] (o : Observation sel F E) : SaltedBatch.Rows := fun site =>
   let late := o.1
   let gold := o.2.2.2
   let xs := gold.2.1.1
@@ -203,6 +202,17 @@ def read (o : Observation sel F E) : SaltedBatch.Rows := fun site =>
       codec.helpers (fun j => row (.late j)) (fun j i => row (.acc j i))
     | .mask a => ((paired xs).zip gold.2.2).lookup a |>.map codec.mask
   cell.getD []
+
+-- Abstract scripts need no decision instance on F. A concrete field can
+-- supply its own equality test without changing any addressed payload.
+open Classical in
+def read (o : Observation sel F E) : SaltedBatch.Rows := readWith codec o
+
+omit [Lean.Grind.Field F] [Lean.Grind.Field E] [DecidableEq E] in
+theorem readWith_eq [DecidableEq F] (o : Observation sel F E) :
+    readWith codec o = read codec o := by
+  unfold read
+  congr 1
 
 private theorem found {U V : Type} [DecidableEq U] {a : U} {xs : List U}
     (f : U → V) (mem : a ∈ xs) :
@@ -249,7 +259,7 @@ theorem point (roots : Roots) (x : p.Input) (a : SaltedBatch.Site)
   have aux : (p.emit w ask z data roots (d,bs,M,draw,m)).1.2.2 =
       p.late.samples.map (fun a => (a,M.val a)) := rfl
   have rows : (p.emit w ask z data roots (d,bs,M,draw,m)).2.2.2.2.1.2 = points.map t := rfl
-  cases site : codec.locate a <;> simp only [committed,read,reached,site] at ok ⊢
+  cases site : codec.locate a <;> simp only [committed,read,readWith,reached,site] at ok ⊢
   · rw [trace,found _ ok]; rfl
   · rw [trace,aux,found _ ok]
     simp [found _ ok]
@@ -314,6 +324,7 @@ theorem salted_selected
   obtain ⟨_,_,rfl⟩ := List.mem_map.mp hit
   exact good _ (LateMask.draw_length draw)
 
+#print axioms readWith_eq
 #print axioms point
 #print axioms conditional_weights
 #print axioms chosen_weights

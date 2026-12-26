@@ -8098,6 +8098,23 @@ missing siblings total at most `S`. These are counts in the ideal field
 and label model. The arithmetic and FRI functions retain their formal
 specifications. No concrete RNG or end-to-end runtime bound is assumed.
 
+[SimulationBranch.one](SimulationBranch.lean) implements a selected
+branch on one finite tape. It uses [SimulationDrive](SimulationDrive.lean)
+to take both mixed arrays directly from the independent masks.
+[SimulationVector](SimulationVector.lean) runs the native and early
+vector folds and retains the challenges, row indices and frame data.
+The same indices select both the serialized rows and the ideal leaf
+oracle used by the continuation. A sampler refusal still runs the
+observer with no frame.
+
+The pointwise equalities cover both masked functions, the opening
+addresses, the optional serialized bytes and the typed observer's
+result. `SimulationBranch.branch_perm` identifies the resulting
+symbolic population with `OrdinaryPrivacy.branchModel`. One branch
+does not enumerate that population or select an off-domain polynomial
+extension. These results assume the ideal inputs and public setup.
+They give no concrete entropy, privacy or running-time guarantee.
+
 [ProtectedPrivacy.jointWith](ProtectedPrivacy.lean) lets the observer
 choose up to `n` protected-leaf queries after receiving the frame or
 failure. Each query may depend on all previous replies. Equal serialized
@@ -8226,6 +8243,20 @@ coordinates gives the same two logs, results and optional frame.
 This includes field, outside-point and later sampler failures. The
 argument establishes dependence of the observation on a finite set
 of bytes. It does not enumerate an internal call trace.
+
+[SimulationRelease.run](SimulationRelease.lean) takes the public
+prefix, both programs, a query budget, ideal leaf labels and a
+background oracle. It passes the first log and result to the second
+program. A field or point failure still runs that program on a refusal.
+Otherwise the selected continuation takes one salt tape and one typed
+arithmetic tape. Neither step enumerates observer histories or tapes.
+
+`SimulationRelease.finite` transfers the same event bound to this
+sampler on the same finite space. Its proof preserves the conditional
+mass of each branch even when selected fields have different sizes.
+`SimulationRelease.complete` also accepts a separately justified
+budget. The finite populations and the inferred worst-case budget
+are symbolic. The sampler assumes access to the stated ideal draws.
 
 [GoldEnvelope.emits_iff](GoldEmission.lean) characterizes emission
 after the selector and outside-point checks. With the public row

@@ -245,7 +245,7 @@ theorem start_perm :
 -- Branch sizes depend on the selected field. Reindexing the sampler
 -- must preserve each conditional probability, including point failures.
 open DependentMixture in
-private theorem mixture {I J X Y : Type} (is : List I) (index : I → J) (f : I → List X)
+theorem mixture {I J X Y : Type} (is : List I) (index : I → J) (f : I → List X)
     (g : J → List Y) (read : Y → X)
     (eq : ∀ i, (f i).Perm ((g (index i)).map read)) :
     (mix is f).Perm ((mix (is.map index) g).map read) := by
