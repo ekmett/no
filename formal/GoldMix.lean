@@ -15,6 +15,58 @@ def cachedMix (P : Nat) (s : Spec) (ws : List E) (c : GoldSelectors.Cache)
     (ab : GoldCompress.Tables) : Mix :=
   fun i => GoldCompress.atRow P s ws (GoldSelectors.lookup c i) (ab.get i)
 
+-- The authenticated trace cells are embedded base-field elements.
+-- Scale the other operand directly in this common case.
+private def scaled (x y : E) : E :=
+  if y.c1 = 0 ∧ y.c2 = 0 then
+    if x.c1 = 0 ∧ x.c2 = 0 then ⟨x.c0*y.c0,0,0⟩
+    else ⟨x.c0*y.c0,x.c1*y.c0,x.c2*y.c0⟩
+  else if x.c1 = 0 ∧ x.c2 = 0 then ⟨x.c0*y.c0,x.c0*y.c1,x.c0*y.c2⟩
+  else x*y
+
+private theorem scaled_eq (x y : E) : scaled x y = x*y := by
+  change scaled x y = GoldCubic.mul x y
+  unfold scaled
+  split <;> split <;> first | rfl | (simp only [GoldCubic.mul,E.mk.injEq]; grind)
+
+-- The compressed public columns have zero digit weights. Avoid
+-- recomputing the same byte for all 24 zero-weight terms. Each
+-- adjustment is shared by the three coordinates of the late claim.
+@[macro_inline] private def stripped (s : Spec) (p : Public E) (u v : Row) : Rules :=
+  let adjust := Vector.ofFn p.adjust
+  fun
+  | .bit b => scaled p.bits (scaled (u (.bit b)) (u (.bit b) - 1))
+  | .late a => scaled p.helper (scaled (u (.late a)) (u (.late a) - 1))
+  | .init a j => scaled p.initial (u (.acc a j))
+  | .step a j =>
+    scaled p.next (v (.acc a j)) - (scaled p.live (u (.acc a j)) +
+      scaled (u (.late a)) adjust[j.val] + scaled (CarryBits.bias enc s.q (s.reply a) j) p.initial)
+
+private theorem stripped_eq (s : Spec) (c : GoldSelectors.Cache) (i : Nat) (u v : Row) :
+    stripped s (GoldSelectors.lookup c i) u v = evaluate s (GoldSelectors.lookup c i) u v := by
+  funext j
+  cases j <;> simp only [stripped,evaluate,scaled_eq,Vector.getElem_ofFn]
+  simp only [GoldSelectors.lookup,Lean.Grind.Semiring.mul_zero,Lean.Grind.AddCommMonoid.add_zero]
+
+def mixFast (P : Nat) (s : Spec) (ws : List E)
+    (c : GoldSelectors.Cache) (ab : GoldCompress.Tables) : Mix :=
+  fun i x first last next more mask =>
+    let u := join first last
+    let r := stripped s (GoldSelectors.lookup c i) u (join next more)
+    let xn := x^(2^depth P : Nat)
+    let inv := (xn-1)⁻¹
+    let terms := GoldRate.columns.flatMap (fun j => [u j,scaled xn (u j)]) ++
+      GoldRate.rules.flatMap fun j =>
+        let q := scaled (r j) inv
+        if EarlyMasked.localOnly j then [q] else [q,scaled xn q]
+    let value := (terms.zip ws).foldl (fun z pair => z + scaled pair.2 pair.1) mask
+    let pair := ab.get i
+    value - scaled (scaled (EarlyRows.chunk u) (pair.1 + scaled xn pair.2)) inv
+
+@[csimp] theorem mixFast_eq : cachedMix = mixFast := by
+  funext P s ws c ab i x first last next more mask
+  simp only [mixFast,stripped_eq,scaled_eq,cachedMix,GoldCompress.atRow,GoldCompress.corrected,mixAt,values]
+
 def mix (P : Nat) (s : Spec) (ws : List E) : Mix :=
   cachedMix P s ws (GoldSelectors.cache P s) (GoldCompress.build P s ws)
 
@@ -187,4 +239,5 @@ theorem checked (valid : NativeMerkle.Proper suite)
 #print axioms table_eq
 #print axioms composition_eq
 #print axioms checked
+#print axioms mixFast_eq
 end No.GoldMix

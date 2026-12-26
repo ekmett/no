@@ -79,7 +79,7 @@ def build (P : Record.Plan) (words : List Nat) (sel : Selection)
    fun i => (m[i]?.getD 0,fun j => (rotated j)[i]?.getD 0),
    fun t =>
      let c := fun v => SimulationLate.evaluate v t
-     (⟨c cols.x,c cols.y,c cols.z,c cols.add,c cols.mul⟩,fun j => MaskSampler.eval (r j) t)⟩
+     (⟨c cols.x,c cols.y,c cols.z,c cols.add,c cols.mul⟩,three fun j => MaskSampler.eval (r j) t)⟩
 
 section TransformProof
 variable {A : Type} [Lean.Grind.Field A]
