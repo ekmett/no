@@ -1019,6 +1019,27 @@ field selection. The original audit retains its dense lanes as a
 separate arithmetic control. The terminal oracle reads the disclosed
 view and provides no authentication or privacy guarantee.
 
+The [quartic packet audit](proof/src/field/padding/masked/retained/prefix/rounds.rs)
+uses one logical position per retained bit and one per projected coin.
+After field selection it samples four fresh field coefficients per round
+and hashes the entire tape with its shape and the table digest before
+batching the three replies. Each mask polynomial sums to zero at the two
+Boolean endpoints. [RoundMask](formal/RoundMask.lean) propagates the
+earlier evaluations into the constant coefficient. Replay checks the
+matrix scalar and the sum of mask evaluations on the same path against
+the disclosed bytes and tape.
+
+[RoundTransfer](formal/RoundTransfer.lean) requires a binding matrix
+opening, one fixed mask tape behind all accepted openings, ordered
+messages and fresh draws. [JointRounds](formal/JointRounds.lean) compares
+the joint distribution of a prior view, the matrix scalar, the masked
+chunks and the mask scalar on a fixed path. The prior view must leave
+the last supported lane unused and its interpolation weight must be
+nonzero. The selected-field comparison also assumes the stated joint
+sampling law and independent uniform round masks. The observation
+excludes commitments and opening evidence. The audit discloses both
+inputs and makes no hiding claim for the hash transcript.
+
 The reverse tape accumulates the reserved rows first. Its three sums
 plus the public biases and selectors must agree with independent Horner
 evaluation of the same padded trace. The audit binds the trace and a

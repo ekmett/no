@@ -175,8 +175,12 @@ fn run(
             n,
             point,
             |opening, reserve, reply| {
-                let start =
-                    || prefix::Check::new(f, integer, table, point, opening, reserve, reply);
+                let query =
+                    |bound| prefix::Check::new(f, integer, bound, point, opening, reserve, reply);
+                let coins = 3 * h + lanes(&layout, h, span).count();
+                let d = (8 * size + coins).next_power_of_two().ilog2() as usize;
+                prefix::rounds::audit(f, table, d, query, (&context, integer), &body)?;
+                let start = || query(table);
                 let proof = prefix::audit(start, &context, integer, &body)?;
                 if let Some(out) = fixture {
                     *out = prefix::parity::fixture(

@@ -1,6 +1,6 @@
 //! Disclosed arithmetic audit of CombinedCheck with the prefix bit rule.
-//! The quartics and terminal are unmasked. Nothing here authenticates a
-//! hidden input or changes the native proof or transcript.
+//! Plain and masked packets share the same quartic loop. Both controls
+//! disclose their inputs and leave the native proof and transcript alone.
 use super::{
     super::{horner, terminal::evaluate},
     pin, Element as E, Field, ZERO,
@@ -9,6 +9,7 @@ use crate::RetainedOpening;
 use blake3::{Hash, Hasher};
 
 pub(super) mod parity;
+pub(super) mod rounds;
 
 pub(super) struct Check<'a> {
     f: &'a Field,
@@ -104,7 +105,16 @@ impl<'a> Check<'a> {
 
     // Low address first. Only pairs entirely beyond the public
     // selector can skip the quartic term, even after partial folds.
-    fn prove(self, mut v: Vec<E>) -> Vec<u8> {
+    fn prove(self, v: Vec<E>) -> Vec<u8> {
+        self.emit(v, None)
+    }
+
+    fn emit(self, mut v: Vec<E>, masks: Option<&[[E; 4]]>) -> Vec<u8> {
+        if let Some(m) = masks {
+            assert_eq!(m.len(), self.r.len());
+        }
+        let mut carry = ZERO;
+        let mut index = 0;
         let (f, mut h, mut w) = (self.f, self.h, self.weights);
         assert_eq!(w.len(), v.len());
         let mut s = vec![f.one; self.bits];
@@ -150,12 +160,21 @@ impl<'a> Check<'a> {
                     }
                 }
             }
+            // Sum over the still-free coordinates before drawing z.
+            let mask = masks.map(|tape| tape[index]);
+            if let Some(m) = mask {
+                c = rounds::send(f, c, carry, m, v.len() / 2);
+            }
             for x in c {
                 let bytes = f.bytes(x);
                 h.update(&bytes);
                 proof.extend(bytes);
             }
             let z = f.challenge(&h);
+            if let Some(m) = mask {
+                carry = f.add(carry, rounds::centered(f, m, z));
+            }
+            index += 1;
             for col in [&mut v, &mut w, &mut e, &mut s] {
                 for i in 0..col.len() / 2 {
                     let left = col[2 * i];
@@ -165,6 +184,9 @@ impl<'a> Check<'a> {
             }
         }
         proof.extend(f.bytes(v[0]));
+        if masks.is_some() {
+            proof.extend(f.bytes(carry));
+        }
         proof
     }
 
@@ -172,9 +194,19 @@ impl<'a> Check<'a> {
     // one private matrix evaluation for this exact pin and path.
     fn replay<T>(
         self,
+        proof: &[u8],
+        token: Option<&T>,
+        check: impl FnOnce(&T, &[E], E) -> bool,
+    ) -> Result<(), String> {
+        self.finish(proof, token, check, |_| Ok(ZERO))
+    }
+
+    fn finish<T>(
+        self,
         mut proof: &[u8],
         token: Option<&T>,
         check: impl FnOnce(&T, &[E], E) -> bool,
+        correction: impl FnOnce(&[E]) -> Result<E, String>,
     ) -> Result<(), String> {
         let (f, mut h) = (self.f, self.h);
         let (mut target, mut scale) = (self.target, self.scale);
@@ -211,7 +243,7 @@ impl<'a> Check<'a> {
             return Err("terminal opening rejected".into());
         }
         let gate = f.mul(support, f.mul(y, f.sub(y, f.one)));
-        if target
+        if f.sub(target, correction(&path)?)
             != f.add(
                 f.mul(evaluate(f, self.weights, &path), y),
                 f.mul(scale, gate),
@@ -299,6 +331,15 @@ fn bit_equation_and_framing() -> Result<(), String> {
         let check = |token: &[u8; 32], path: &[E], y: E| {
             pin(tag, &raw) == *token && evaluate(f, cells(), path) == y
         };
+        rounds::controls(
+            f,
+            table,
+            |bound| Check::new(f, integer, bound, f.one, &opening, &[ZERO], reply),
+            &integer,
+            cells(),
+            check,
+            x[0] == 2,
+        )?;
         let prover = start(reply);
         let dot = cells()
             .into_iter()
