@@ -28,3 +28,7 @@ root = "CheckProjection"
 [[lean_exe]]
 name = "file-replay-cases"
 root = "FileCases"
+
+[[lean_exe]]
+name = "combined-packet-cases"
+root = "CombinedPacketCases"

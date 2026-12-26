@@ -7102,11 +7102,13 @@ before its challenge. Honest coefficients exist for every legal round.
 [CombinedPacketBytes.lean](CombinedPacketBytes.lean) proves that the
 scalar reader accepts exactly this sequence in canonical 32-byte
 little-endian cells, with no trailer and a separate token. The internal
-[quartic fixture](CombinedPacketCases.lean) checks a Rust triangle
-packet against Lean's independently computed weights, round evaluations
-and disclosed terminal. It checks the supplied prime candidate and takes
-the transcript challenges as inputs. It does not reproduce hash draws
-or authenticate a hidden matrix.
+[quartic fixture](../proof/lean/CombinedPacketCases.lean) checks the
+disclosed Rust triangle against Lean's weights, round evaluations and
+terminal value. It recomputes the retained pin and selects the first
+passing prime candidate. Given the public table digest it replays the
+outside point and every batching, equality, scale and round draw from
+the transcript bytes. This tests the unmasked packet. It neither
+verifies the table commitment nor authenticates a hidden matrix.
 
 [RoundMask.lean](RoundMask.lean) adds a separate mask to these nonlinear
 rounds. Each coordinate gets an independent degree-at-most-`D` polynomial

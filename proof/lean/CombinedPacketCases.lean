@@ -2,10 +2,13 @@ import CombinedPacketBytes
 import PayloadBits
 import SupportOpening
 import CompareWidths
+import CompareText
+import PublicMatrix
+import RuntimeHash
 
-/- Internal Rust parity fixture for the small triangle. Check the supplied
-   Proth candidate and replay the emitted field cells. The draws are inputs.
-   This does not rerun hash selection or authenticate an undisclosed matrix. -/
+/- Internal Rust parity fixture for the small disclosed triangle.
+   The trace table digest is public input. The pin, field, point and
+   challenges are recomputed here. No hidden opening is authenticated. -/
 open No No.PrimeField No.Encoding No.RetainedRecord
 open No.WireSumcheck (Vector evaluate combine vector)
 
@@ -62,11 +65,50 @@ private def matrix (p : Modulus) (body : Bytes) (m count : Nat) : Vector (Residu
     (encoding p).cast (decode ((body.drop (m+64*j)).take 64))
   PayloadBits.encode (encoding p).cast (body.take m) count (vector coins)
 
-private def runCase {k a w} (passed : PrimeCheck.test k a = some w)
-    (lines : List String) : Option Unit := do
-  let [bits,coins,body,ab,reply,target,point,n,weights,r,scale,z,proof,badz,badproof] :=
-    lines | failure
-  let p := checked passed
+private def hashes : NativeFri.Suite := ⟨RuntimeHash.blake3, RuntimeHash.shake256⟩
+
+private def utf8 (s : String) := s.toUTF8.data.toList
+
+-- The exact exported plan interleaves declarations and gates. Its
+-- compiled ring, in contrast, uses the canonical slots-first spelling.
+private def source :=
+  "NO-NAT-1 256\nv\nv\nk 25\nk 1\nk 24\nle 3 0\nle 0 4\nle 3 1\nle 1 4\nlt 0 1\n" ++
+  "v\nmul 2 2 5\nv\nmul 0 0 6\nv\nmul 1 1 7\nv\nadd 6 7 8\neq 8 5\n"
+
+private def pinOf (h : Nat) (nonce : UInt8) (data : Bytes) : Bytes :=
+  let ids := idsFor ring profile.allow
+  let keep := Boundary.collectGates .affine ring.slots.toArray
+    (fun _ d => some (!(d.any fun a => profile.allow a.z))) ring.gates ∅
+  let gates := keep.zipIdx.filterMap fun (live,i) => if live then some i else none
+  let header := utf8 "No/audit/retained-support/v1" ++ hashes.b3 (utf8 source) 32 ++
+    hashes.b3 (utf8 (Compare.render ring)) 32 ++ List.replicate 32 nonce ++
+    little 4 h ++ little 4 (PublicMatrix.span ring h) ++ little 4 ids.length ++
+    ids.flatMap (fun i => little 4 i ++ little 4 (profile.bytes i)) ++
+    little 4 gates.length ++ gates.flatMap (little 4)
+  hashes.b3 (header ++ data) 32
+
+private def selectFirst (pin : Bytes) :
+    Option {s : NativeProjection.Selection // NativeProjection.First hashes pin s} :=
+  match hit : NativeProjection.select hashes pin with
+  | none => none
+  | some s => some ⟨s, NativeProjection.first hit⟩
+
+-- Append one zero before each initial draw, then one complete
+-- quartic coefficient chunk before each round draw. Neither sampler
+-- output nor the terminal evaluation is fed back into the transcript.
+private def draws (p : Modulus) (start : Bytes) (chunks : List Bytes) :
+    Option (Bytes × List (Residue p)) := do
+  let mut state := start
+  let mut values := #[]
+  for chunk in chunks do
+    state := state ++ chunk
+    values := values.push (← (NativeFri.challenge hashes 256 p state).toOption)
+  return (state,values.toList)
+
+private def checkCase (s : String) (nonce : UInt8) (changeTable : Bool) : Option Unit := do
+  let [modulus,base,bits,coins,body,pinRow,tableRow,ab,reply,target,point,nRow,
+    weights,rRow,scale,zRow,proof,badRow,badproof] := s.trim.splitOn "\n" | failure
+  guard (TextRecord.decodePlan source = some triangle)
   let m := (widths ring profile).sum
   let h := 2
   let count := SupportOpening.draws (.retained ring profile) h
@@ -77,31 +119,50 @@ private def runCase {k a w} (passed : PrimeCheck.test k a = some w)
   let data ← bytes "body" body (m+64*count)
   let some (inputs,_) := reconstructWith ring profile (data.take m) | failure
   guard (Record.check ring inputs)
-  let [x,y] ← fields p "ab" ab 2 | failure
-  let [cx,cy,cz] ← fields p "reply" reply 3 | failure
-  let ans : WireOpening.Reply (Residue p) := ⟨cx,cy,cz⟩
-  let [t] ← fields p "target" target 1 | failure
-  let [u] ← fields p "point" point 1 | failure
-  let n ← number "n" n
+  let pin := pinOf h nonce data
+  guard ((← bytes "pin" pinRow 32) = pin)
+  let sel := (← selectFirst pin).val
+  let p := sel.field
+  guard ((← number "q" modulus) = p.q ∧ (← number "base" base) = sel.a)
   let active := (Residual.active (AffinePartition.residuals ring profile.allow)).length
-  guard (n = NativeProjection.size (active+h) ∧ u^n ≠ 1)
-  let roots := Coset.points n (radix passed (NativeProjection.depth (active+h))) 1
+  let n := NativeProjection.size (active+h)
+  guard ((← number "n" nRow) = n)
+  let raw ← bytes "table" tableRow 32
+  let table := if changeTable then raw.modify 0 (· + 1) else raw
+  let shift ← NativeFri.cosetShift p (4*n)
+  -- Only size and table enter this draw. No FRI root is needed here.
+  let hdr : NativeFri.Public := ⟨some active,4*n,table,[]⟩
+  let u ← (NativeFri.outsidePoint hashes 256 p pin hdr shift).toOption
+  guard ((← fields p "point" point 1) = [u])
+  let roots := Coset.points n (radix sel.passed (NativeProjection.depth (active+h))) 1
   let req := requests p n roots u
-  let ws ← fields p "weights" weights (2^d)
-  guard (ws = (List.range (2^d)).map (req x y) ∧ combine x y ans = t)
-  let r ← fields p "r" r d
-  let [mix] ← fields p "scale" scale 1 | failure
-  let z ← fields p "z" z d
-  let badz ← fields p "badz" badz d
+  let v := matrix p data m count
+  let dot := fun s t => Wiring.dot v (req s t) (2^d)
+  let cx := dot 0 0
+  let cy := dot 1 0 - cx
+  let cz := dot 0 1 - cx
+  let ans : WireOpening.Reply (Residue p) := ⟨cx,cy,cz⟩
+  guard ((← fields p "reply" reply 3) = [cx,cy,cz])
+  let start := utf8 "No/audit/prefix-bit-coins/v1" ++ pin ++ table ++
+    [u,cx,cy,cz].flatMap (CombinedPacketBytes.cell p)
+  let (state,x::y::rest) ← draws p start (List.replicate (d+3) [0]) | failure
+  let r := rest.take d
+  let [mix] := rest.drop d | failure
+  guard ((← fields p "ab" ab 2) = [x,y] ∧ (← fields p "r" rRow d) = r ∧
+    (← fields p "scale" scale 1) = [mix])
+  let t := combine x y ans
+  let ws := (List.range (2^d)).map (req x y)
+  guard ((← fields p "target" target 1) = [t] ∧ (← fields p "weights" weights (2^d)) = ws)
   let stream ← bytes "proof" proof (32*(4*d+1))
   let badStream ← bytes "badproof" badproof (32*(4*d+1))
-  let v := matrix p data m count
+  let path := fun (packet : Bytes) => draws p state <|
+    (List.range d).map fun j => (packet.drop (128*j)).take 128
+  let (_,z) ← path stream
+  let (_,badz) ← path badStream
+  guard ((← fields p "z" zRow d) = z ∧ (← fields p "badz" badRow d) = badz)
   guard (v 0 = 1 ∧ v 1 = 0)
   let other := fun i => if i = 0 then -1 else if i = 1 then 1 else v i
   let read := CombinedPacketBytes.parse p 4 d (some ())
-  -- Recover the three linear replies separately from the same matrix.
-  let dot := fun s t => Wiring.dot v (req s t) (2^d)
-  guard (dot 0 0 = cx ∧ dot 1 0 = cx + cy ∧ dot 0 1 = cx + cz)
   let pkt ← read stream
   let bad ← read badStream
   let verify := fun (v : Vector (Residue p)) tail =>
@@ -130,24 +191,17 @@ private def runCase {k a w} (passed : PrimeCheck.test k a = some w)
   guard ((read stream.dropLast).isNone && (read (stream ++ [0])).isNone)
   guard ((read (little 32 p.q ++ stream.drop 32)).isNone)
   guard (!verify v z {pkt with opening := none})
-  let rejected := fun changed => !(read changed).any (verify v z)
+  let rejected := fun changed => !(read changed).any fun packet =>
+    verify v z packet || (path changed).any fun (_,tail) => verify v tail packet
   let c0 := stream.take 32
   let c2 := (stream.drop 32).take 32
   guard (rejected (c2 ++ c0 ++ stream.drop 64))
   guard (rejected (c0.reverse ++ stream.drop 32))
 
-private def checkCase (s : String) : Option Unit := do
-  let modulus :: base :: rows := s.trim.splitOn "\n" | failure
-  let q ← number "q" modulus
-  let a ← number "base" base
-  let k := q / 2^128
-  guard (q = PrimeCheck.modulus k)
-  match passed : PrimeCheck.test k a with
-  | none => failure
-  | some _ => runCase passed rows
-
 def main (args : List String) : IO Unit := do
   let [file] := args | throw (IO.userError "expected a quartic fixture path")
-  let source ← IO.FS.readFile file
-  unless (checkCase source).isSome do throw (IO.userError "invalid retained quartic fixture")
+  let fixture ← IO.FS.readFile file
+  unless (checkCase fixture 55 false).isSome do throw (IO.userError "invalid retained quartic fixture")
+  unless (checkCase fixture 54 false).isNone do throw (IO.userError "changed nonce accepted")
+  unless (checkCase fixture 55 true).isNone do throw (IO.userError "changed table accepted")
   IO.println "Retained quartic scalar replay and mutation checks passed"

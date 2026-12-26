@@ -73,7 +73,8 @@ would have succeeded. The Rust sampler has no corresponding inner limit.
 
 The optional Lake package imports the formal verifier. Its hash functions
 are parameters in the formal library. [RuntimeHash](RuntimeHash.lean) supplies
-them only to this executable and its [known-answer checks](HashCases.lean).
+them to this executable and the optional test targets, including the
+[known-answer checks](HashCases.lean).
 The [C shim](hash.c) borrows a Lean byte array and allocates a fresh output.
 The [Rust archive](hash.rs) fills it using only unkeyed BLAKE3 XOF and
 SHAKE256 from the existing [locked dependencies](../Cargo.lock). The input
@@ -86,3 +87,16 @@ and multiple output blocks. These are interoperability checks. The library
 axiom audit covers the parameterized Lean definitions and theorems. It does
 not prove the linked hash implementations or the executable correct. The
 ordinary `no-lean` and formal audit builds are unchanged.
+
+## Disclosed quartic test
+
+The FULL suite builds the separate [combined-packet-cases](CombinedPacketCases.lean)
+target. For one triangle it rebuilds the retained header and hashes the
+physical body before field selection. It takes the public table digest
+as input, computes the outside point and linear replies, then derives
+the challenges for both the honest and non-Boolean packet. Each round
+draw absorbs the four canonical coefficients in the Rust byte stream.
+The recorded field and draws serve as cross-checks. Changing the test
+nonce or table digest must invalidate the fixture. This internal test
+uses the unmasked rounds and checks the terminal by direct evaluation
+on disclosed data. It does not verify the table or any FRI proof.

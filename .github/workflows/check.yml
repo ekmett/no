@@ -103,7 +103,7 @@ jobs:
         if: env.FULL == 'true'
         run: |
           proof/lean/build.sh
-          (cd proof/lean && lake --wfail build file-replay-cases)
+          (cd proof/lean && lake --wfail build file-replay-cases combined-packet-cases)
           python3 tests/lean_projection.py proof/target/release/no-replay \
             proof/lean/.lake/build/bin/no-lean-projection \
             proof/lean/.lake/build/bin/file-replay-cases

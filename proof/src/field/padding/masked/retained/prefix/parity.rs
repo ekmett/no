@@ -1,6 +1,6 @@
-//! One public triangle for CombinedPacketCases. Supply actual challenges
-//! and disclosed data. Lean checks the arithmetic independently of Rust,
-//! starting after the hash draws.
+//! One public triangle for CombinedPacketCases. The paired-table digest
+//! is a public input. Lean hashes the disclosed frame and checks each
+//! recorded challenge against its own draw before arithmetic replay.
 use super::{evaluate, schedule, Check, Hash, E, ZERO};
 use sha3::{
     digest::{ExtendableOutput, Update, XofReader},
@@ -48,6 +48,8 @@ pub(in super::super) fn fixture<'a>(
         q.coins,
         hex(body),
     );
+    writeln!(out, "pin {}", hex(&pin)).unwrap();
+    writeln!(out, "table {}", hex(table.as_bytes())).unwrap();
     let row = |name: &str, xs: &[E]| {
         let mut s = name.to_owned();
         for &x in xs {
@@ -113,16 +115,7 @@ fn combined_packet() -> Result<(), String> {
     let path = std::env::temp_dir().join(format!("no-combined-{}", process::id()));
     let mut file = fs::File::create_new(&path).unwrap();
     let checked = file.write_all(out.as_bytes()).and_then(|()| {
-        Command::new("lake")
-            .current_dir("../formal")
-            .args([
-                "env",
-                "lean",
-                "-j1",
-                "-DwarningAsError=true",
-                "--run",
-                "CombinedPacketCases.lean",
-            ])
+        Command::new("lean/.lake/build/bin/combined-packet-cases")
             .arg(&path)
             .output()
     });
