@@ -1720,6 +1720,42 @@ An omitted or opaque definition fails even if the caller alone
 would check. Signatures with imports, arbitrary postulates and the
 trusted quotient primitives remain outside this check.
 
+### Checking anonymous class evidence
+
+`--verify-closed SOURCE DAG` also accepts a data prefix, one unary
+`%class`, one or more anonymous `%instance` blocks for distinct named
+nullary data types and a final `%synth` goal over the prefix.
+[ClassSource](ClassSource.lean) matches each equation by label.
+[ClassLower](ClassLower.lean) registers the nominal family, its
+single constructor and a balanced additive bundle in class order.
+Method bodies use the same application fragment as ordinary definitions
+and may bind arguments to the left of `=`.
+
+[ClassGraph](ClassGraph.lean) checks the original `NO-LF-1` rows,
+including the type-indexed dependent eliminator and the exact private
+unpacker. The caller cannot use the private eliminator. Every instance
+must occur in the graph, with all its fields. Only reached accessors
+need definition rows. For example, checking `x => step x` still rejects
+a changed `start` in the same dictionary. The [comparison tests](../tests/closed_classes.py)
+also select two carriers in the same proof.
+
+[ClassCheck](ClassCheck.lean) requires each method application to supply
+the concrete carrier and its registered evidence slot. `Selected.unique`
+identifies that slot even under different numbers of binders. The
+accessors and instances pass the indexed type and usage checker in
+their strict prefixes. [ClassMeaning](ClassMeaning.lean) derives the
+unpacker's meaning from the constructor image at that same type index.
+[Closed.sound](ClassCertificate.lean) recovers the source and graph
+certificate, empty residual usage and validity of the checked goal in
+the ordered model for either reader.
+
+The class fragment excludes local dictionary parameters, aliases,
+imports and case expressions in method bodies. It checks elaborated
+evidence without proving inference or general type-indexed elimination.
+The full [action example](../examples/action.no) uses additional LF
+features. This check concerns LF graphs only and leaves Gold arithmetic
+source support unchanged.
+
 ### Selecting a defined handler
 
 An inner case can select `make` itself as the method. For a first

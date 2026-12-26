@@ -2077,6 +2077,35 @@ the remaining type and family symbols. The model interprets positive
 data families by least fixed points. The judgment covers the fragment
 decoded by these Lean readers.
 
+### Checking class methods in a closed proof
+
+In [the theme example](examples/theme.lno), both `foreground` and
+`background` return ink. The goal `ink & ink` also admits
+`<black, black>`. Supply a proof that uses the two methods so the
+graph records which instance and definitions it needs.
+
+```sh
+d=$(mktemp -d)
+s=examples/theme.lno
+printf '%s\n' 'swatch = <foreground, background>' > "$d/proof"
+target/release/no-check --compile-proof "$d/proof" "$s" > "$d/theme.dag"
+target/release/no-check --verify-proof "$d/theme.dag" "$s"
+formal/.lake/build/bin/no-lean --verify-closed "$s" "$d/theme.dag"
+```
+
+Lean prints `accept closed LF graph`. The [class reader](formal/ClassCheck.lean)
+checks the implicit arguments and method definitions against the source.
+Exchanging the two instance equations preserves the graph. Changing
+`foreground = black` to `foreground = white` invalidates it, even though
+the proof text still checks.
+
+Use one file with data declarations first, one class, instances on
+those parameterless data types and a final `%synth` goal. The proof
+must use the instances. A method can return a constructor or pass its
+argument through, as in `step x = x`. The [barrier example](examples/action.no)
+also uses a library, generic helpers, case analysis and an equality
+goal that calls a helper. These fall outside this closed class check.
+
 ## Producing certificates
 
 Use the relational solver to produce an LF term and its expected type.

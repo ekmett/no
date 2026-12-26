@@ -1,5 +1,5 @@
 import EventProof
-import DefinitionCheck
+import ClassCheck
 import SubjectTagSource
 import Applications
 import Literate
@@ -375,7 +375,7 @@ private def commands : List Command := [
     verdict (No.Explicit.acceptText graph) "accept core" "rejected explicit core",
   positional "--verify-closed" "SOURCE DAG" fun args => do
     let [source,dag] := args | return 2
-    let goal := No.EventText.DefinitionChain.file source (← read source) (← read dag)
+    let goal := No.EventText.Closed.file source (← read source) (← read dag)
     verdict goal.isSome "accept closed LF graph" "rejected closed LF graph or unsupported source",
   singleFile "--chu" "GRAPH" fun graph => do
     let some o := No.Chu.Reader.read graph

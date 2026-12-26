@@ -150,7 +150,7 @@ private def kind : List Parameter → Raw
   | .nat::ps => .pi .many .nat (kind ps)
   | .ty::ps => .pi .zero .universe (kind ps)
 
-private def insert (table : Std.HashMap String Symbol) (name : String) (s : Symbol) :
+def insert (table : Std.HashMap String Symbol) (name : String) (s : Symbol) :
     Option (Std.HashMap String Symbol) := do
   guard (!table.contains name)
   return table.insert name s
@@ -175,7 +175,7 @@ theorem generated_exact {d m k symbol} (ok : generatedSymbol d m k = some symbol
 
 private abbrev Table := Std.HashMap String Symbol
 
-private def types (h : Header) : Option Table := do
+def types (h : Header) : Option Table := do
   let mut table := ∅
   let arith := Raw.pi .one .nat (.pi .one .nat .nat)
   table ← insert table "add" ⟨.add,arith,["arrow","arrow"]⟩
@@ -345,9 +345,9 @@ def split (text : String) : Option (List String × List String) := do
 
 -- Each syntax node carries a difference list of product tags.
 -- A shared global is a leaf here, its type is checked separately.
-private abbrev Tags := List String → List String
+abbrev Tags := List String → List String
 
-private def ordinary (nodes : Array Entry) (tags : Array Tags) (fields : List String) :
+def ordinary (nodes : Array Entry) (tags : Array Tags) (fields : List String) :
     Option (Entry × Tags × List Nat) := do
   let (fs,edges,pre) ← match fields with
     | ["type"] => pure (fields,[],[])

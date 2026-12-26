@@ -234,8 +234,8 @@ def finish (st : State) : List Piece :=
   | .ctors _ => .stop :: .close :: .stop :: st.rev
   | _ => .stop :: st.rev
 
--- Only %data opens a nested layout in these typed source readers.
--- The first constructor can also follow "where" on the same line.
+-- Constructors and methods share the layout introduced by "where".
+-- The first member can follow the keyword on the same line.
 private def first (st : State) (col : Nat) (cs : List Char) : Option State := do
   guard (st.top < col)
   return { st with block := .ctors col, rev := .line cs :: st.rev, depth := depth 0 cs }
@@ -264,6 +264,8 @@ private def header (st : State) (typed : Bool) (col : Nat) (cs : List Char) : Op
 
 def start (col : Nat) (cs : List Char) (rev : List Piece) : Option State :=
   if "%data".data.isPrefixOf cs then header ⟨col,.header false,rev,0⟩ false col cs
+  else if "%class".data.isPrefixOf cs || "%instance".data.isPrefixOf cs then
+    header ⟨col,.header true,rev,0⟩ true col cs
   else some ⟨col,.plain,.line cs :: rev,depth 0 cs⟩
 
 def step (prior : Option State) (cs : List Char) : Option (Option State) := do

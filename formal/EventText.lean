@@ -341,12 +341,11 @@ structure SourceBody where
   name : String
   tokens : List String
 
-private def parseHeader (subject definitions : Bool) (src : String) :
-    Option (Header × Marks × List SourceBody) := do
+private def declarations (subject definitions dataOnly : Bool) (tokens : List String) :
+    Option ((Header × Marks × List SourceBody) × Std.HashSet String × Nat) := do
   let mut marks : Marks := []
   let mut bodies := []
-  guard (src.utf8ByteSize ≤ 262144)
-  let mut input := LFSyntax.tokens src
+  let mut input := tokens
   let mut names : Std.HashSet String := ∅
   let mut atoms := ["int","nat"]
   let mut registry := Registry.empty
@@ -356,6 +355,7 @@ private def parseHeader (subject definitions : Bool) (src : String) :
     let s :: rest := input | failure
     let goal := s == "%synth"
     let block := s == "%data"
+    guard (!dataOnly || block || goal)
     let name :: ":" :: ty := if goal || block then rest else input | failure
     guard (names.size < 4096 && LFSyntax.constantName name && !(names.contains name))
     names := names.insert name
@@ -398,8 +398,8 @@ private def parseHeader (subject definitions : Bool) (src : String) :
       budget ← remaining 256 a budget
       if goal then
         guard (tail == [";"])
-        return (⟨atoms.reverse,families.reverse,registry.objects.reverse,name,a,
-          registry.blocks.reverse,registry.history⟩,marks,bodies.reverse)
+        return ((⟨atoms.reverse,families.reverse,registry.objects.reverse,name,a,
+          registry.blocks.reverse,registry.history⟩,marks,bodies.reverse),names,budget)
       match tail with
       | "=" :: rhs =>
         guard definitions
@@ -412,6 +412,25 @@ private def parseHeader (subject definitions : Bool) (src : String) :
       | _ => failure
       registry := registry.declare name a
   failure
+
+private def parseHeader (subject definitions : Bool) (src : String) :
+    Option (Header × Marks × List SourceBody) := do
+  guard (src.utf8ByteSize ≤ 262144)
+  return (← declarations subject definitions false (LFSyntax.tokens src)).1
+
+-- Reuse the ordinary data and goal reader, including the generated
+-- operator names and the budget already charged for their types.
+def dataGoal (tokens : List String) : Option (Header × Std.HashSet String × Nat) := do
+  let ((h,_,_),names,budget) ← declarations false false true tokens
+  return (h,names,budget)
+
+-- A method signature is open in exactly one type variable. This is
+-- the same domain reader as for declarations, without generalization.
+def classField (h : Header) (param : String) (tokens : List String) :
+    Option (Form × List String) := do
+  let ((t,";" :: rest),_) ←
+    (form none h.atoms h.families [(param,.parameter 0)] 260 tokens).run none | failure
+  return (t,rest)
 
 def header (src : String) : Option Header := (parseHeader false false src).map Prod.fst
 
@@ -929,6 +948,40 @@ def definedGraph (s : Header) (defs : List SourceBody) (text : String) :
     let [_,body] := c.refs | failure
     return BodySite.mk slot (i+1) body
   return (g,sites)
+
+-- A declaration-aware reader can retain the original graph addresses
+-- while exposing only its checked term subgraphs. An omitted row has
+-- no code, object, type, family or index in the result. Reject every
+-- ordinary edge into omitted syntax, including erased arguments.
+inductive TermRow where
+  | omitted
+  | object (slot : Nat)
+  | syntaxRow (fields : List String)
+
+def termGraph (s : Header) (rows : Array TermRow) (roots : List Nat) (t : Nat) :
+    Option Graph := do
+  let metadata := s.metadata
+  let live := fun i => match rows[i-1]? with
+    | some (.syntaxRow _) | some (.object _) => i > 0
+    | _ => false
+  guard ((t::roots).all live)
+  let mut cells := #[]
+  for r in rows do
+    let c ← match r with
+      | .omitted => pure ({decl := .universe} : Cell)
+      | .object k => do
+        guard (k < s.objects.length)
+        pure {decl := .code (.global k)}
+      | .syntaxRow fields => do
+        let c ← cell s metadata cells fields
+        guard (c.refs.all live)
+        pure c
+    guard (c.depth ≤ 256 ∧ c.size ≤ 32768)
+    cells := cells.push c
+  for i in t::roots do guard (← atCell cells i).term
+  let g := project cells (t-1) true
+  guard g.objects.Nodup
+  return g
 
 private theorem object_iff (c : Cell) (k : Nat) :
     c.object? = some k ↔ c.code = some (.global k) := by

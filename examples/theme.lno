@@ -1,0 +1,28 @@
+Which ink goes where?
+=====================
+
+A theme supplies two colors. Since both methods have the same type,
+type checking the result alone cannot tell us which ink the author
+chose for each role.
+
+> %data ink : type where
+>   black : ink
+>   white : ink
+>
+> %class theme a where
+>   foreground : a
+>   background : a
+
+The equations appear in the opposite order. Their names tell No
+which method each one implements.
+
+> %instance theme ink where
+>   background = white
+>   foreground = black
+>
+> %synth swatch : ink & ink
+
+Give the proof `swatch = <foreground, background>`. The left projection
+selects black and the right selects white. Try changing just the
+foreground to white. The same proof text still type checks. The graph
+compiled for the black foreground no longer matches this instance.

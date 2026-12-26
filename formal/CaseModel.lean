@@ -48,7 +48,7 @@ private theorem odd {α : Type} (a b : Nat → α) :
 
 -- A constructor is closed. Its witnesses can be replayed in the
 -- environment extended by the result type, indices and subject.
-private theorem rebase {f} (read : readTy [] f = some a) (h : Produces k W i ρ δ μ a)
+theorem rebase {f} (read : readTy [] f = some a) (h : Produces k W i ρ δ μ a)
     (ρ' δ' μ') : Produces k W i ρ' δ' μ' a := by
   have law (ν : Nat → Nat) :=
     produces_ren (k:=k) (W:=W) (i:=i) a ν ν ν

@@ -85,9 +85,10 @@ private theorem fields (xs : List (Bool × String))
     · simp only [if_true,List.cons_append,minus t.2 full digits,ih more _ full]
       simp
 
--- An optional following directive starts at the same column.
+-- The optional suffix starts with the actual %inputs directive.
+-- The shorter %i prefix also admits %instance, which opens a block.
 def Following (s : String) := s.data = [] ∨
-  ∃ cs, s.data = '\n'::'%'::'i'::cs ∧ '\n' ∉ cs
+  ∃ cs, s.data = '\n'::("%inputs".data ++ cs) ∧ '\n' ∉ cs
 
 theorem after_empty : Following "" := .inl rfl
 
@@ -132,7 +133,7 @@ theorem signed_directive (xs : List (Bool × String))
     xs.flatMap (fun t => ' ' :: (if t.1 then '-'::t.2.data else t.2.data)))
   have clean : '\n' ∉ line := by simp [line,no_break xs valid]
   intro s
-  refine ⟨?_,.inr ⟨line.tail.tail,rfl,fun h => clean (List.mem_of_mem_tail (List.mem_of_mem_tail h))⟩⟩
+  refine ⟨?_,.inr ⟨_,rfl,no_break xs valid⟩⟩
   have normalized : tokens s = Layout.read marks (.line line) ++ [";"] := by
     change (Layout.pieces ([] ++ '\n'::line)).flatMap _ = _
     rw [Layout.pieces,two (by simp) clean]
@@ -191,9 +192,9 @@ theorem check_fields (head : String) (ok : identifier head)
     change (Layout.pieces (line ++ suffix.data)).flatMap _ = _ ++ (Layout.pieces suffix.data).flatMap _
     rcases boundary with h | ⟨tail,h,rest⟩
     · rw [h,List.append_nil,Layout.pieces,single clean]; rw [show Layout.pieces [] = [] by rfl,List.flatMap_nil,List.append_nil]; rfl
-    · have last : '\n' ∉ '%'::'i'::tail := by simp [rest]
+    · have last : '\n' ∉ ("%inputs".data ++ tail) := by simp [rest]
       rw [h,Layout.pieces,two clean last,Layout.pieces,
-        show Layout.lines ('\n'::'%'::'i'::tail) = [[], '%'::'i'::tail] from two (a:=[]) (by simp) last]
+        show Layout.lines ('\n'::("%inputs".data ++ tail)) = [[], ("%inputs".data ++ tail)] from two (a:=[]) (by simp) last]
       simp only [List.append_assoc]
       rfl
   have raw : scan line "" [] false =
