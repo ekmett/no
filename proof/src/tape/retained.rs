@@ -4,6 +4,9 @@ use super::{record, Plan, Tape};
 use crate::opening::full_line;
 use record::Digits;
 
+mod opening;
+pub use opening::RetainedOpening;
+
 /// Public size rule for a retained payload. Choose this before any
 /// values are supplied. Only exact reconstruction validates an assignment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,7 +194,111 @@ fn store(dst: &mut [u16], src: &[u64]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Plan, RetainedWidths::*};
+    use super::{Plan, Retained, RetainedWidths::*};
+    use crate::field::{Field, ZERO};
+
+    fn compare(layout: &Retained<'_>, f: &Field, bytes: &[u8]) -> Result<(), String> {
+        let positions = layout.ring_rows().collect::<Vec<_>>();
+        let mut weights = positions
+            .iter()
+            .map(|&i| f.project(&[(i + 1) as u64]))
+            .collect::<Vec<_>>();
+        let opening = layout.opening(f, &weights)?;
+        let mut answers = opening.bias();
+        let replies = opening.replies(bytes)?;
+        for (a, b) in answers.iter_mut().zip(replies) {
+            *a = f.add(*a, b);
+        }
+
+        // The reference gathers the actual five cells of each retained
+        // row, including a supplied destination even when its gate is false.
+        let full = layout.expand(bytes)?;
+        let n = layout.limbs();
+        let mut expected = [ZERO; 5];
+        for (&i, &weight) in positions.iter().zip(&weights) {
+            let row = layout.tape.graph.gates[i].row().unwrap();
+            let cells = f.gather(row, |id| f.project_digits(&full[id * n..][..n]));
+            for (a, x) in expected.iter_mut().zip(cells) {
+                *a = f.add(*a, f.mul(x, weight));
+            }
+        }
+        assert_eq!(answers, expected);
+
+        let mut end = 0;
+        assert!(opening
+            .requests()
+            .map(|(id, range, _)| {
+                assert_eq!(range.start, end);
+                end = range.end;
+                (id, range.len())
+            })
+            .eq(layout.coordinates()));
+        assert_eq!(end, bytes.len());
+        let mut direct = [ZERO; 3];
+        let mut coefficients = opening.byte_weights();
+        for &b in bytes {
+            let x = f.project(&[u64::from(b)]);
+            for (a, w) in direct.iter_mut().zip(coefficients.next().unwrap()) {
+                *a = f.add(*a, f.mul(w, x));
+            }
+        }
+        assert!(coefficients.next().is_none());
+        assert_eq!(replies, direct);
+        if !bytes.is_empty() {
+            assert!(opening.replies(&bytes[1..]).is_err());
+        }
+        assert!(opening.replies(&vec![0; bytes.len() + 1]).is_err());
+        if !weights.is_empty() {
+            assert!(layout.opening(f, &weights[1..]).is_err());
+        }
+        weights.push(ZERO);
+        assert!(layout.opening(f, &weights).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn retained_requests_follow_the_public_policy() -> Result<(), String> {
+        // Slot 0 is declared before its operand and is a risky result
+        // only under Full. Slot 3 is safely replayed in both layouts.
+        // The second writer to slot 0 and the self-update remain rows.
+        let p = Plan::parse(
+            "NO-NAT-1 16\nv\nv\nv\nv\nk 0\nv\nk 256\n\
+             add 2 2 0\nmul 0 2 1\nadd 1 4 3\nadd 2 2 0\nadd 0 4 0\neq 1 3\nlt 2 6\n",
+        )?;
+        let f = Field::select(&[96; 32])?;
+        for (policy, start) in [(Full, 0), (Derived, 1)] {
+            let layout = p.retained(policy)?;
+            let rows = [0, 1, 3, 4, 5];
+            assert!(layout.ring_rows().eq(rows[start..].iter().copied()));
+            let mut bytes = layout.pack("$values 6 18 3 18 42")?;
+            compare(&layout, &f, &bytes)?;
+            bytes[0] ^= 1;
+            assert!(layout.reconstruct(&bytes).is_err());
+            compare(&layout, &f, &bytes)?;
+            let zero = vec![ZERO; layout.ring_rows().count()];
+            let q = layout.opening(&f, &zero)?;
+            assert_eq!(q.bias(), [ZERO; 5]);
+            assert!(q.requests().all(|(_, _, c)| c == [ZERO; 3]));
+        }
+
+        // Zero-byte cuts still occupy coordinates. No variable gets
+        // promoted to a public literal by a zero capacity.
+        let p = Plan::parse("NO-NAT-1 16\nv\nk 0\nv\nv\nmul 0 0 2\nle 0 1\nadd 0 2 3\n")?;
+        let layout = p.retained(Derived)?;
+        compare(&layout, &f, &[])?;
+        let w = f.project(&[7]);
+        let q = layout.opening(&f, &[w])?;
+        assert_eq!(
+            q.requests().collect::<Vec<_>>(),
+            [(0, 0..0, [w, w, ZERO]), (2, 0..0, [ZERO, ZERO, w])]
+        );
+
+        let wide = Plan::parse("NO-NAT-1 512\nv\nk 65536\nv\nle 0 1\nmul 0 2 2\n")?;
+        let wide = wide.retained(Derived)?;
+        compare(&wide, &f, &vec![0xf3; wide.payload_bytes()])?;
+        let p = Plan::parse("NO-NAT-1 16\nv\nk 7\nk 0\nadd 1 2 0\n")?;
+        compare(&p.retained(Full)?, &f, &[])
+    }
 
     // RetainedRecord.sample: zero-add and scaling by one are safe,
     // while a nonlinear square and a risky double must be supplied.
@@ -319,6 +426,9 @@ mod tests {
         ))?;
         let record = "$values 7 24 625 49 576 625";
         let extended = format!("{record} 6 17 23 0 17 16");
+        let f = Field::select(&original.record(record)?.root(&[73; 32]))?;
+        let compiled = original.compile_ring()?;
+        compare(&compiled.retained()?, &f, &compiled.pack(record)?)?;
         assert_eq!(
             original.retained(Derived)?.pack(record)?,
             [7, 24, 49, 0, 64, 2]
@@ -332,6 +442,7 @@ mod tests {
                 let data = layout.pack(text)?;
                 assert_eq!(layout.payload_bytes(), bytes);
                 assert_eq!(data.len(), bytes);
+                compare(&layout, &f, &data)?;
                 let words = layout.reconstruct(&data)?;
                 assert_eq!(layout.expanded_bytes(), size_of_val(words.as_slice()));
                 assert_eq!(words.len(), p.wires.len() * layout.limbs());

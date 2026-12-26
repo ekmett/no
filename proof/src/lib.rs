@@ -22,5 +22,5 @@ pub use plan::{Layout, Plan};
 pub use ring::RingPlan;
 pub use tape::{
     Disclosure, GateDisclosure, Magnitude, MagnitudeSource, PublicEvaluation, RangeLimit, Retained,
-    RetainedWidths, RevisionProver,
+    RetainedOpening, RetainedWidths, RevisionProver,
 };

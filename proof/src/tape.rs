@@ -71,7 +71,7 @@ pub use magnitude::{Magnitude, MagnitudeSource, RangeLimit};
 pub(crate) mod pressure;
 pub(crate) use boundary::{Boundary, Pending};
 mod retained;
-pub use retained::{Retained, RetainedWidths};
+pub use retained::{Retained, RetainedOpening, RetainedWidths};
 mod revisions;
 pub use revisions::RevisionProver;
 mod changes;
@@ -640,6 +640,18 @@ impl<'a> Tape<'a> {
         &self,
         layout: Layout,
         f: &Field,
+        weights: impl Iterator<Item = Element>,
+        products: &[changes::Product],
+        private: impl FnMut(usize, [Element; 3]) -> Option<Element>,
+    ) -> Result<([Element; 5], usize), String> {
+        self.pullback_with(layout, f, |_| true, weights, products, private)
+    }
+
+    fn pullback_with(
+        &self,
+        layout: Layout,
+        f: &Field,
+        eliminate: impl Fn(usize) -> bool,
         mut weights: impl Iterator<Item = Element>,
         mut products: &[changes::Product],
         mut private: impl FnMut(usize, [Element; 3]) -> Option<Element>,
@@ -656,8 +668,14 @@ impl<'a> Tape<'a> {
         let _lifetime = pressure::hold(&adj);
         let slot = |id: usize| usize::from(self.wires[id].slot);
         let mut out = [ZERO; 5];
-        for step in self.steps(layout).rev() {
+        for mut step in self.steps(layout).rev() {
             let e = step.gate;
+            // A declined affine candidate becomes an ordinary input and
+            // consumes its own row at the original gate occurrence.
+            if step.affine && !eliminate(e.reads()[2]) {
+                step.affine = false;
+                step.row = e.row();
+            }
             if let Some(row) = step.row {
                 let weight = weights.next().ok_or("missing tape row weight")?;
                 out[3 + row.selector] = f.add(out[3 + row.selector], weight);
@@ -702,7 +720,8 @@ impl<'a> Tape<'a> {
             }
             for (j, &id) in e.reads().iter().enumerate() {
                 let wire = self.wires[id];
-                if wire.input == NONE || !wire.starts(step.index, e.reads(), j) {
+                // Transposition has already consumed this destination.
+                if !wire.starts(step.index, e.reads(), j) || (step.affine && id == e.reads()[2]) {
                     continue;
                 }
                 let seed = std::mem::replace(&mut adj[slot(id)], [ZERO; 3]);
