@@ -218,7 +218,7 @@ private def spineSource (source : String) : IO GoldSpineDispatch.Route := do
 private def proveSpine (mode : GoldProtocol.Mode) (source graph output : String) : IO UInt32 :=
   writeGold mode output do
     let input ← spineSource source
-    if let .direct := input then return .error OpenLawRoute.determined
+    if let some reason := input.stop then return .error reason
     let dag ← readLimited graph GoldWriterInput.planLimit
     return (input.writer hashes mode (some dag)).map (input.notice mode, ·)
 

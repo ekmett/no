@@ -2803,11 +2803,42 @@ the equation fixes the log order. Two orders remain for the difference.
 Supply either graph with `--spine-values DAG SOURCE` to select its exact
 caller. A record for the other order fails `--link-spine` with that graph.
 
-Compilation already constructs an inhabitant. For each free component,
-bounded search tries local variables, projections and applications under
-the original binders. Each component must use every linear input exactly
+For these independent choices, compilation already constructs an
+inhabitant. For each free component, bounded search tries local
+variables, projections and applications under the original binders.
+Each component must use every linear input exactly
 once. The search can miss other legal callers, including ones needing
 a fresh lambda as an operand. A failed search leaves the question open.
+
+In [Which lead is positive?](examples/polarity.lno), both displays
+must use the same convention. Either lead can come first, but a
+caller that swaps the leads on just one display fails the equation.
+List both answers, then check one exact wiring.
+
+```sh
+d=$(mktemp -d)
+s=examples/polarity.lno
+lean=formal/.lake/build/bin/no-lean
+target/release/no --bit-depth 2 "$s"
+target/release/no --proof-graph "$s" > "$d/meter.dag"
+"$lean" --spine-plan "$s" > "$d/meter.plan"
+"$lean" --spine-values "$d/meter.dag" "$s" > "$d/meter.values"
+"$lean" --link-spine "$s" "$d/meter.plan" "$d/meter.values" "$d/meter.dag"
+"$lean" --spine-proof "$d/meter.values" "$s"
+```
+
+A comparison can call the service on a permutation of its original
+binders, provided the call still typechecks and pays for each live
+input. Each side selects one result leaf or gives a checked expression
+over the binders. At least one side must select a leaf. Write `refl`
+with either side. Every comparison constrains the same caller.
+
+The comparison plan can exist even when no caller in its finite
+catalogs satisfies all the equations. It must fit 4,096 slots including
+the source and 16,384 gates. Run `"$lean" --spine-proof "$s"` to ask
+for a caller without a graph. Only an explicit conflict rules out every
+choice in this plan. If search runs out of work or cannot propagate a
+comparison, you can still supply a graph.
 
 ### Checking a closed proof across modules
 

@@ -21,29 +21,38 @@ def Selected.header : EventText.Header :=
 def Selected.showSource : Option String :=
   v.exampleCaller.bind (render v.header)
 
+-- Both formats of law comparison use the same checked text boundary.
+def openRecord (h : EventText.Header) (tape : Record.Plan)
+    (decode : List Nat → Option Explicit.Raw) (record : String) : Option String := do
+  let ws ← Boundary.record tape record
+  render h (← decode ws)
+
+def writeRecord (tape : Record.Plan) (words : List Nat) : Option String := do
+  let text := Compare.words words ++ "\n"
+  guard (Boundary.record tape text = some words)
+  return text
+
+def linkRecord (tape : Record.Plan) (text : String) (project : String → Option (List Nat))
+    (plan record : String) (graph : Option String) : Option Bool := do
+  guard (plan = text)
+  let ws ← Boundary.record tape record
+  match graph with
+  | none => return Record.check tape ws
+  | some dag => return decide (project dag = some ws)
+
 def Selected.showRecord (record : String) : Option String := do
   let t ← v.target
-  let ws ← Boundary.record t.tape record
-  render v.header (← t.decode ws)
+  openRecord v.header t.tape t.decode record
 
 def Selected.values (graph : Option String) : Option String := do
   let t ← v.target
   let words ← match graph with
     | none => some t.first
     | some dag => v.project dag
-  let text := Compare.words words ++ "\n"
-  guard (Boundary.record t.tape text = some words)
-  return text
+  writeRecord t.tape words
 
 def Selected.link (plan record : String) (graph : Option String) : Bool :=
-  let result : Option Bool := do
-    let t ← v.target
-    guard (plan = t.text)
-    let ws ← Boundary.record t.tape record
-    match graph with
-    | none => return Record.check t.tape ws
-    | some dag => return decide (v.project dag = some ws)
-  result == some true
+  v.target.bind (fun t => linkRecord t.tape t.text v.project plan record graph) == some true
 
 #print axioms Selected.values
 #print axioms Selected.showRecord

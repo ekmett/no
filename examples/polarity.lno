@@ -1,0 +1,27 @@
+Which lead is positive?
+=======================
+
+A voltmeter can send a reading to its front panel or to a remote
+display. Swapping the leads reverses the sign. The installer can
+choose either convention, but switching displays must preserve it.
+
+> %use foundation
+>
+> lead : type
+> voltage : type
+> %synth meter : 1 read : lead ⊸ lead ⊸ voltage, 1 x y : lead. voltage & voltage
+
+The two displays use the same measurement function. Ask for agreement
+for every such function and every pair of leads. Neither display gets
+to prescribe the order.
+
+> agree : 0 read : lead ⊸ lead ⊸ voltage, 0 x y : lead.
+>   eq voltage (fst (meter read x y)) (snd (meter read x y)) =
+>     read x y => refl voltage (snd (meter read x y))
+
+Run `no --bit-depth 2 examples/polarity.lno` to see both callers.
+
+    meter = read x y => <read x y, read x y>
+    meter = read x y => <read y x, read y x>
+
+The crossed wirings fail because the two calls can disagree.

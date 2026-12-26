@@ -26,14 +26,19 @@ structure Selected (snap : Snapshot) where
   result : Result snap recipe
   issued : emit resolved recipe = some result
 
+def finish {snap : Snapshot} (prior : ModuleApplications.target snap = none)
+    (one : snap.files = []) {src} (resolved : resolve snap = some src) (c : Constraints src)
+    (checked : constraints src = some c) : Option (Selected snap) := do
+  let ⟨p,built⟩ ← (plan c (supply c.frame)).attach
+  let ⟨out,issued⟩ ← (emit resolved p).attach
+  return ⟨prior,one,src,resolved,c,checked,p,built,out,issued⟩
+
 def fallback {snap : Snapshot} (prior : ModuleApplications.target snap = none) :
     Option (Selected snap) := do
   if one : snap.files = [] then
     let ⟨src,resolved⟩ ← (resolve snap).attach
     let ⟨c,checked⟩ ← (constraints src).attach
-    let ⟨p,built⟩ ← (plan c (supply c.frame)).attach
-    let ⟨out,issued⟩ ← (emit resolved p).attach
-    return ⟨prior,one,src,resolved,c,checked,p,built,out,issued⟩
+    return ← finish prior one resolved c checked
   failure
 
 def select (snap : Snapshot) : Option (Selected snap) :=
@@ -42,6 +47,16 @@ def select (snap : Snapshot) : Option (Selected snap) :=
   | none => fallback prior
 
 variable {snap : Snapshot}
+
+theorem Selected.chosen (v : Selected snap) : select snap = some v := by
+  rcases v with ⟨prior,one,src,resolved,c,checked,p,built,r,issued⟩
+  unfold select
+  split
+  · rename_i _ ok; rw [prior] at ok; contradiction
+  simp only [fallback,finish,dif_pos one,Option.attach_eq_some _ ⟨_,resolved⟩,Option.bind_eq_bind,
+    Option.bind_some,Option.attach_eq_some _ ⟨_,checked⟩,Option.attach_eq_some _ ⟨_,built⟩,
+    Option.attach_eq_some _ ⟨_,issued⟩]
+  rfl
 
 inductive Front (snap : Snapshot) where
   | ordinary (t : ModuleApplications.Target snap)

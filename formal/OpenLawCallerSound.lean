@@ -24,7 +24,7 @@ theorem Selected.record_caller (issued : v.target = some t) (hit : v.showRecord 
       t.decode ws = some (closeLams v.laws.frame.binders.length body) ∧
       readProof v.header text = some (closeLams v.laws.frame.binders.length body) ∧
       Certified v.laws body := by
-  simp only [showRecord,issued,Option.bind_eq_bind,Option.bind_some,
+  simp only [showRecord,openRecord,issued,Option.bind_eq_bind,Option.bind_some,
     Option.bind_eq_some_iff] at hit
   obtain ⟨ws,h,raw,dec,shown⟩ := hit
   obtain ⟨_,values,_⟩ := Option.bind_eq_some_iff.mp dec
@@ -35,12 +35,12 @@ theorem Selected.record_caller (issued : v.target = some t) (hit : v.showRecord 
 theorem Selected.link_iff (issued : v.target = some t) :
     v.link plan record none = true ↔ plan = t.text ∧
       ∃ ws, Boundary.record t.tape record = some ws ∧ Record.check t.tape ws = true := by
-  simp [link,issued,guard,Option.bind_eq_some_iff]
+  simp [link,linkRecord,issued,guard,Option.bind_eq_some_iff]
 
 theorem Selected.graph_iff (issued : v.target = some t) :
     v.link plan record (some dag) = true ↔ plan = t.text ∧
       ∃ ws, Boundary.record t.tape record = some ws ∧ v.project dag = some ws := by
-  simp [link,issued,guard,Option.bind_eq_some_iff]
+  simp [link,linkRecord,issued,guard,Option.bind_eq_some_iff]
 
 -- Even when observations leave a choice, agreeing on the observed
 -- projections alone is insufficient for this record-and-graph check.
@@ -57,7 +57,7 @@ theorem Selected.exact (issued : v.target = some t) (linked : v.link plan record
 theorem Selected.produced {graph} (issued : v.target = some t)
     (hit : v.values graph = some record) :
     v.link t.text record graph = true ∧ v.link t.text record none = true := by
-  cases graph <;> simp [values,issued,guard,Option.bind_eq_some_iff] at hit
+  cases graph <;> simp [values,writeRecord,issued,guard,Option.bind_eq_some_iff] at hit
   · obtain ⟨opened,rfl⟩ := hit
     have ok := (v.link_iff issued).mpr ⟨rfl,_,opened,t.first_checked⟩
     exact ⟨ok,ok⟩

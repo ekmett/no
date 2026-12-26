@@ -1248,6 +1248,51 @@ def wide_choice(directory):
     refuse("padded", "changed.no", changed.encode())
 
 
+def correlated(source):
+    claim = b"proof that some LF caller satisfies all supported equations"
+    original = source.read_bytes()
+    # Same binder types, filename and source length. The second call
+    # now swaps the leads, so only crossed choices meet this law.
+    swapped = original.replace(b"(snd (meter read x y))", b"(snd (meter read y x))")
+    assert swapped != original and len(swapped) == len(original)
+    other = root / source.name
+    other.write_bytes(swapped)
+    compile_graph(other, "read x y => <read x y, read y x>", name="meter")
+    issue(source, "plain", reject=True)
+    assert not proof.exists()
+    dag.unlink()
+    other.unlink()
+
+    # The actual law is unchanged by simultaneously swapping both
+    # displays. Supply one of these callers as an explicit graph.
+    compile_graph(source, "read x y => <read y x, read y x>", name="meter")
+    issue(source, "plain")
+    dag.unlink()
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    verify(source, "plain", claim=claim)
+    refuse("plain", source.name, swapped)
+
+    # The same branch cannot agree with itself after one swap.
+    # The public plan is still available and the reader checks the file.
+    conflict = swapped.replace(b"(snd (meter read y x))", b"(fst (meter read y x))")
+    assert conflict != swapped
+    other.write_bytes(conflict)
+    run(lean, "--spine-plan", other)
+    run(projection, "--verify-gold-spine", "plain", other, proof, reject=True,
+        reason=b"proof failed")
+    proof.unlink()
+    run(projection, "--prove-gold-spine", "plain", other, proof, reject=True,
+        reason=b"no caller in this plan")
+    assert not proof.exists()
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    plan, term, dag, record, proof = (
+        root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
+    correlated(examples / "polarity.lno")
+
+
 def open_laws(source):
     # The meter's public log fixes the first argument order only.
     claim = b"proof that some LF caller satisfies all supported equations"

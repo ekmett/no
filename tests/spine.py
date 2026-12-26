@@ -2840,6 +2840,50 @@ first : 0 i : nat, 0 f : desk, 0 x : ticket i.
         graph, row = encode(f"i f x => <fst f i x, {side} f i x>")
         readback(row, expected_graph=graph)
 
+    # A swapped call relates the first two leaves. The last choice stays
+    # independent even though all three leaves have identical types.
+    source = root / "comparison.no"
+    prefix = """%use foundation
+sample : type
+reading : type
+reader : type = sample -o sample -o reading
+%synth use : 1 f : reader, 1 x y : sample. reading & (reading & reading)
+"""
+    equation = """related : 0 f : reader, 0 x y : sample.
+  eq reading (fst (use f x y)) (fst (snd (use f y x))) =
+    f x y => refl reading (fst (use f x y))
+"""
+    plan_for(prefix + equation)
+    orders = ("x y", "y x")
+    choices = [encode(f"f x y => <f {a}, <f {b}, f {c}>>")
+               for a, b in permutations(orders) for c in orders]
+    assert len({row for _, row in choices}) == 4
+    for graph, row in choices:
+        readback(row, expected_graph=graph)
+    dag.write_text(choices[0][0])
+    full.write_text(choices[1][1])
+    run(lean, "--link-spine", source, plan, full, dag, reject=True)
+    assert readback() == readback(run(lean, "--spine-values", source))
+
+    # The literal can be on the left. Under the reversed call, its
+    # matching caller must use the second lexical address first.
+    pin = """fixed : 0 f : reader, 0 x y : sample.
+  eq reading (f x y) (snd (snd (use f y x))) = f x y => refl reading (f x y)
+"""
+    plan_for(prefix + equation + pin)
+    for graph, _ in choices[::2]:
+        reject_graph(graph)
+    for graph, _ in choices[1::2]:
+        dag.write_text(graph)
+        readback(run(lean, "--spine-values", dag, source), expected_graph=graph)
+
+    # A contradiction still has a public plan. Neither asking the
+    # solver nor reusing a previously accepted witness can satisfy it.
+    same = equation.replace("related", "same").replace("use f y x", "use f x y")
+    plan_for(prefix + equation + same)
+    run(lean, "--spine-values", source, reject=True, reason="no caller in this plan")
+    reject_graph(choices[0][0])
+
     # A recursive operand may run before its sibling spends a token.
     # Both concrete addresses remain eligible in either argument order.
     for ty, nested in [("a -o token -o a", "f (f u {x}) {y}"),

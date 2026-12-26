@@ -9,7 +9,7 @@ open GoldLFAdmission (Source)
 open NativeFri (Suite)
 open GoldProtocol (Mode)
 open EventText.ModuleSnapshot (Snapshot)
-open OpenLawRoute (dispatch dispatch_ordinary_iff dispatch_laws_iff)
+open OpenLawRoute (dispatch_ordinary_iff dispatch_laws_iff decide_previous_iff)
 
 variable {snap : Snapshot} {s : Source} (hash : Suite) (mode : Mode)
 
@@ -17,11 +17,11 @@ theorem prior {t : ModuleApplications.Target snap}
     (built : ModuleApplications.target snap = some t) :
     choose (.modules snap) = .prior t built := by
   rw [choose]
-  split <;> rename_i h <;> cases h.symm.trans (dispatch_ordinary_iff.mpr built)
+  split <;> rename_i h <;> cases h.symm.trans (decide_previous_iff.mpr (dispatch_ordinary_iff.mpr built))
   rfl
 
 theorem selected (p : GoldOpenLaw.Plan snap) : choose (.modules snap) = .laws p := by
-  have chosen := dispatch_laws_iff.mpr p.service.chosen
+  have chosen := decide_previous_iff.mpr (dispatch_laws_iff.mpr p.service.chosen)
   rw [choose]
   split <;> rename_i h <;> cases h.symm.trans chosen
   split <;> rename_i hit <;> cases hit.symm.trans p.active
@@ -29,7 +29,7 @@ theorem selected (p : GoldOpenLaw.Plan snap) : choose (.modules snap) = .laws p 
 
 theorem direct (v : OpenLawRoute.Selected snap) (no : v.target = none) :
     choose (.modules snap) = .direct := by
-  have chosen := dispatch_laws_iff.mpr v.chosen
+  have chosen := decide_previous_iff.mpr (dispatch_laws_iff.mpr v.chosen)
   rw [choose]
   split <;> rename_i h <;> cases h.symm.trans chosen
   split <;> rename_i hit <;> cases hit.symm.trans no
@@ -38,27 +38,21 @@ theorem direct (v : OpenLawRoute.Selected snap) (no : v.target = none) :
 -- Include unsupported inputs as well as every earlier target.
 def Previous : Source → Prop
   | .file .. => True
-  | .modules snap => OpenLawRoute.select snap = none
+  | .modules snap => OpenLawRoute.decide snap = none ∨ (ModuleApplications.target snap).isSome
 
 theorem previous {t : ModuleApplications.Target snap}
     (built : ModuleApplications.target snap = some t) : Previous (.modules snap) := by
-  rw [Previous,OpenLawRoute.select]
-  split
-  · rfl
-  · rename_i no; rw [built] at no; contradiction
+  rw [Previous,built]
+  exact .inr rfl
 
 private theorem missing (no : Previous (.modules snap))
     (off : ModuleApplications.target snap = none) :
     choose (.modules snap) = .missing := by
+  rw [Previous,off] at no
+  have empty := no.resolve_right (by simp)
   rw [choose]
-  split
-  · rfl
-  · rename_i hit
-    rw [dispatch_ordinary_iff.mp hit] at off
-    contradiction
-  · rename_i hit
-    rw [Previous,dispatch_laws_iff.mp hit] at no
-    contradiction
+  split <;> rename_i h <;> cases h.symm.trans empty
+  rfl
 
 theorem reader_unchanged (old : Previous s) :
     (choose s).prepare hash mode =
@@ -123,11 +117,36 @@ theorem picked (p : GoldOpenLaw.Plan snap) (graph : Option ByteArray) :
   rw [selected p]
   exact ⟨rfl,rfl⟩
 
--- An equation verdict requires an actual, nontrivial prior selection.
--- A failed or unsupported input cannot acquire that verdict.
+theorem comparison (p : Comparison snap) : choose (.modules snap) = .comparison p := by
+  have chosen := p.service.chosen
+  rw [choose]
+  split <;> rename_i h <;> cases h.symm.trans chosen
+  split <;> rename_i hit <;> cases hit.symm.trans p.active
+  rfl
+
+theorem singleton (v : OpenLaw.Related.Selected snap) (no : v.target = none) :
+    choose (.modules snap) = if v.publicCaller.isSome then .direct else .conflict := by
+  have chosen := v.chosen
+  rw [choose]
+  split <;> rename_i h <;> cases h.symm.trans chosen
+  split <;> rename_i hit <;> cases hit.symm.trans no
+  rfl
+
+theorem incompatible (v : OpenLaw.Related.Selected snap) (no : v.target = none)
+    (conflict : v.publicCaller = none) (graph : Option ByteArray) :
+    (choose (.modules snap)).prepare hash mode = .error OpenLaw.Related.inconsistent ∧
+      (choose (.modules snap)).writer hash mode graph = .error OpenLaw.Related.inconsistent := by
+  rw [singleton v no,conflict]; exact ⟨rfl,rfl⟩
+
+#print axioms incompatible
+
+-- The same public verdict has exactly two origins, both requiring
+-- the source-selected arithmetic statement. No graph enters this test.
 theorem report_iff {reader : GoldVerifierInput.Read} :
     (choose s).prepare hash mode = .ok (.openLaws,reader) ↔
-      ∃ snap, s = .modules snap ∧ ∃ p : GoldOpenLaw.Plan snap, reader = p.reader hash mode := by
+      ∃ snap, s = .modules snap ∧
+        ((∃ p : GoldOpenLaw.Plan snap, reader = p.reader hash mode) ∨
+          ∃ p : Comparison snap, reader = GoldAdmission.prepareReader hash 256 mode p.target.text) := by
   constructor
   · intro ready
     by_cases old : Previous s
@@ -136,17 +155,37 @@ theorem report_iff {reader : GoldVerifierInput.Read} :
     cases s with
     | file => exact (old trivial).elim
     | modules snap =>
-      obtain ⟨v,_⟩ := Option.ne_none_iff_exists'.mp old
-      cases out : v.target with
-      | none =>
-        rw [(direct_refused hash mode v out none).1] at ready
-        contradiction
-      | some t =>
-        let p : GoldOpenLaw.Plan snap := ⟨v,t,out⟩
-        rw [(picked hash mode p none).1] at ready
-        exact ⟨snap,rfl,p,(Prod.mk.inj (Except.ok.inj ready)).2.symm⟩
-  · rintro ⟨snap,rfl,p,rfl⟩
-    exact (picked hash mode p none).1
+      refine ⟨snap,rfl,?_⟩
+      cases hit : OpenLawRoute.decide snap with
+      | none => exact (old (.inl hit)).elim
+      | some d =>
+        cases d with
+        | previous prior =>
+          cases prior with
+          | ordinary t =>
+            have active := dispatch_ordinary_iff.mp (decide_previous_iff.mp hit)
+            exact (old (previous active)).elim
+          | laws v =>
+            cases out : v.target with
+            | none =>
+              rw [(direct_refused hash mode v out none).1] at ready
+              contradiction
+            | some t =>
+              let p : GoldOpenLaw.Plan snap := ⟨v,t,out⟩
+              rw [(picked hash mode p none).1] at ready
+              exact .inl ⟨p,(Prod.mk.inj (Except.ok.inj ready)).2.symm⟩
+        | comparison v =>
+          cases out : v.target with
+          | none =>
+            rw [singleton v out] at ready
+            split at ready <;> contradiction
+          | some t =>
+            let p : Comparison snap := ⟨v,t,out⟩
+            rw [comparison p,Route.prepare] at ready
+            exact .inr ⟨p,(Prod.mk.inj (Except.ok.inj ready)).2.symm⟩
+  · rintro ⟨snap,rfl,⟨p,rfl⟩|⟨p,rfl⟩⟩
+    · exact (picked hash mode p none).1
+    · rw [comparison p]; rfl
 
 open GoldFinish (Observer)
 open NativeWorld (hashes)

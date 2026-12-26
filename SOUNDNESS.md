@@ -1321,9 +1321,9 @@ The packed word count and [module tag](formal/ModuleTag.lean) distinguish
 this plan from every ordinary LF plan. The [plan limits](formal/PlanText.lean)
 of 262,144 bytes, 4,096 slots and 16,384 gates apply after tagging.
 
-For open service equations, the [source route](formal/OpenLawRouteSound.lean)
-requires a single file and an absent earlier module target. The final
-frame marker is 7 for ordinary text or 8 for literate text. The frame
+For independent open service equations, the
+[source route](formal/OpenLawRouteSound.lean) requires a single file and
+an absent earlier module target. The final frame marker is 7 for ordinary text or 8 for literate text. The frame
 recovers the original file, including its stem and complete declaration
 sequence. Each [accepted record](formal/OpenLawTapeSound.lean) yields
 one well-typed caller satisfying every supported law under the original
@@ -1339,6 +1339,22 @@ each successfully projected graph. Sampling may still refuse.
 [The verdict](formal/GoldSpineDispatchSound.lean) asserts only existence,
 without identifying a caller or proving knowledge, previous use or
 prior commitment. Experimental proofs can disclose data.
+
+For equations [comparing service outputs](formal/OpenLawRelated.lean)
+the [comparison frame](formal/OpenLawComparisonSound.lean) uses tags 9
+and 10. The selector for a result component is shared across all tests
+of that component, including different argument orders. The same
+component can be observed twice in one equation. Every accepted record
+therefore supplies one well-typed caller satisfying all the equations.
+
+The [reader bound](formal/GoldComparisonSound.lean) depends on the
+source-selected plan and holds even when the equations have no joint
+solution. In that case it bounds acceptance itself. The reader never
+runs the solver. Both modes use the original arithmetic statement.
+For issuance, a supplied graph must pass the full checks and project
+exactly. Without a graph, the bounded solver must return a checked
+tuple. An inconsistency certificate concerns this finite family of
+callers. Unsupported search or exhausted work establishes no such result.
 
 The [snapshot compiler](formal/ModuleApplications.lean) selects the
 class route when the entry or a resolved sibling contains a `%class`
@@ -1511,15 +1527,22 @@ Refusal is included. Failed search, projection or selection leaves
 inhabitation open. This finite ideal result gives no concrete
 zero-knowledge guarantee.
 
-For a varying open-law target, the [prepared-job proof](formal/GoldOpenLawRelease.lean)
-connects both the source-only writer and the supplied-graph writer to
-the same padded plan. [The stream theorem](formal/GoldAdmissionStream.lean)
-gives one simulator before the choice of either request or any reliable
-fragmentation of the reads. It keeps sampling refusals and the verifier
-response, with the same bound as the arithmetic writer. An invalid graph
-fails before sampling. This statement assumes the existing finite ideal
-model and reliable handles. It does not hide the public source, the
-catalogs it determines or data outside the observed proof interface.
+For independent and related open equations, the
+[prepared-job proof](formal/GoldOpenLawRelease.lean) connects the actual
+padded reader and writer to the selected arithmetic statement. Fix the
+public source, compiled plan, observer and nonce history. The
+[stream theorem](formal/GoldAdmissionStream.lean) supplies one simulator
+before the request and before either handle's read boundaries are chosen.
+It applies to successful source search and to every successfully
+projected graph. The observation includes sampling refusals and the
+verifier's response, with the same bound as for the arithmetic writer.
+A comparison plan can have no eligible requests.
+
+The theorem uses the existing finite ideal model and reliable handles.
+Invalid graphs and unsuccessful searches fail before sampling. The
+theorem covers neither those diagnostics nor timing, filesystem failures
+or other effects outside the proof interface. The source, catalogs and
+observation constraints remain public.
 
 ### Raw byte observers
 

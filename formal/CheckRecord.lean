@@ -1,4 +1,4 @@
-import OpenLawCaller
+import OpenLawComparisonCaller
 import LFRelative
 import EventProof
 import ClosedDispatch
@@ -354,11 +354,14 @@ private def writeSpine {ε : Type} (message : ε → String) : Except ε String 
 -- original target, including the evidence that it was selected.
 private def moduleSpine (snap : No.EventText.ModuleSnapshot.Snapshot) (miss : String)
     (ordinary : ∀ t, No.ModuleApplications.target snap = some t → IO UInt32)
-    (laws : No.OpenLawRoute.Selected snap → IO UInt32) : IO UInt32 :=
-  match hit : No.OpenLawRoute.dispatch snap with
+    (laws : No.OpenLawRoute.Selected snap → IO UInt32)
+    (comparison : No.OpenLaw.Related.Selected snap → IO UInt32) : IO UInt32 :=
+  match hit : No.OpenLawRoute.decide snap with
   | none => reject miss
-  | some (.ordinary t) => ordinary t (No.OpenLawRoute.dispatch_ordinary_iff.mp hit)
-  | some (.laws v) => laws v
+  | some (.previous (.ordinary t)) =>
+    ordinary t (No.OpenLawRoute.dispatch_ordinary_iff.mp (No.OpenLawRoute.decide_previous_iff.mp hit))
+  | some (.previous (.laws v)) => laws v
+  | some (.comparison v) => comparison v
 
 private def lawValues {snap} (v : No.OpenLawRoute.Selected snap)
     (dag : Option String) : IO UInt32 := do
@@ -378,6 +381,7 @@ private def spineValues : List String → IO UInt32
         (fun t built => writeSpine No.RefinedSourceSolve.Failure.message
           ((No.ModuleSearch.solveAt t built).map No.ModuleSearch.Solution.text))
         (fun v => lawValues v none)
+        (fun v => writeSpine id (v.values none))
   | [dag,source] => do
     let miss := "rejected linear application assignment"
     match ← No.EventText.ModuleFiles.readSpine source with
@@ -386,6 +390,9 @@ private def spineValues : List String → IO UInt32
       moduleSpine snap miss
         (fun t _ => do output (t.record (← read dag)) miss IO.print)
         (fun v => lawValues v (some dag))
+        (fun v => do
+          if v.target.isNone then return ← reject v.diagnostic
+          writeSpine id (v.values (some (← read dag))))
   | _ => pure 2
 
 private def spineProof (args : List String) : IO UInt32 := do
@@ -418,6 +425,12 @@ private def spineProof (args : List String) : IO UInt32 := do
         | some file =>
           if v.target.isNone then return ← reject No.OpenLawRoute.determined
           output (v.showRecord (← load file)) "invalid record or unsupported LF caller display" IO.print)
+      (fun v => do
+        match record with
+        | none => writeSpine id v.showSource
+        | some file =>
+          if v.target.isNone then return ← reject v.diagnostic
+          output (v.showRecord (← load file)) "invalid record or unsupported LF caller display" IO.print)
 
 private def linkSpine (args : List String) : IO UInt32 := do
   let source :: tape :: record :: rest := args | return 2
@@ -432,6 +445,7 @@ private def linkSpine (args : List String) : IO UInt32 := do
     moduleSpine snap miss
       (fun t _ => verify fun p r g => t.link p r g == some true)
       (fun v => if v.target.isNone then reject No.OpenLawRoute.determined else verify v.link)
+      (fun v => if v.target.isNone then reject v.diagnostic else verify v.link)
 
 private def linkSigned (args : List String) : IO UInt32 := do
   let width :: source :: ring :: record :: rest := args | return 2
@@ -513,7 +527,8 @@ private def commands : List Command := [
     | .inr snap =>
       moduleSpine snap miss
         (fun t _ => do IO.print t.text; return 0)
-        (fun v => output (v.target.map (·.text)) No.OpenLawRoute.determined IO.print),
+        (fun v => output (v.target.map (·.text)) No.OpenLawRoute.determined IO.print)
+        (fun v => output (v.target.map (·.text)) v.diagnostic IO.print),
   positional "--spine-values" "[DAG] SOURCE" spineValues,
   positional "--spine-proof" "[RECORD] SOURCE" spineProof,
   positional "--link-spine" "SOURCE PLAN RECORD [DAG]" linkSpine,

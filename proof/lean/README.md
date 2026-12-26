@@ -278,15 +278,36 @@ k=proof/lean/.lake/build/bin/no-lean-projection
 Supply a checked graph between the source and the new proof path to
 select its exact caller. Verification takes the original source and the
 packet alone. Its claim is that **some LF caller satisfies all supported
-equations**. The public compiler already constructs one by choosing the
-first checked term for each free component. Acceptance does not identify
-a caller or establish the prover's knowledge, prior use or commitment
+equations**. In this example the compiler already constructs one by
+choosing the first checked term for each free component. Acceptance
+does not identify a caller or establish the prover's knowledge, prior use or commitment
 to one. Use public inputs only. Experimental proofs can disclose data.
 
 If no private choice remains, as in [ticket.lno](../../examples/ticket.lno),
 the two Gold commands decline the request. Use
 `formal/.lake/build/bin/no-lean --spine-proof examples/ticket.lno`
 to display the public caller.
+
+When the equation compares two outputs, the choices can depend on each
+other. In [polarity.lno](../../examples/polarity.lno) each display can
+swap the leads. They must both use the same order. Check the supplied
+caller in either proof mode.
+
+```sh
+d=$(mktemp -d)
+s=examples/polarity.lno
+k=proof/lean/.lake/build/bin/no-lean-projection
+printf '%s\n' 'meter = read x y => <read y x, read y x>' > "$d/caller"
+target/release/no-check --compile-proof "$d/caller" "$s" > "$d/graph"
+"$k" --prove-gold-spine plain "$s" "$d/graph" "$d/meter.gold"
+"$k" --verify-gold-spine plain "$s" "$d/meter.gold"
+```
+
+Omit the graph to request bounded search. A comparison plan can compile
+even if no tuple meets its equations. Only a proved inconsistency rules
+out a caller within the compiled choices. A search limit leaves that
+question open. The reader checks the packet against the full source
+without running the solver.
 
 ### Checked class dispatch
 

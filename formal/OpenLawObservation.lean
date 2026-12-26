@@ -82,6 +82,11 @@ def Service.branch (a t : Raw) : Option (PLift (s.Branch a t)) := do
       return ⟨bounded inside,u,Replay.checked typed,paid⟩
   failure
 
+private theorem Service.branch_neutral {a t out} (hit : s.branch a t = some out) :
+    neutral s.binders.length t := by
+  unfold Service.branch at hit
+  split at hit <;> first | assumption | contradiction
+
 private def path : Raw → Path → Path
   | .proj side x, acc => path x (side::acc)
   | _,acc => acc
@@ -108,6 +113,7 @@ structure Observation (s : Service q) (a : Claim) where
   stated : a.rhs = a.witness
   carrier : component directions s.result = some a.carrier
   required : s.Branch a.carrier a.witness
+  plain : neutral s.binders.length a.witness
 
 def recognize (a : Claim) (budget : Budget) : Option (Observation s a × Budget) := do
   let h ← prepare (declare s.signature s.expanded.dataRaw) a budget.nodes
@@ -119,8 +125,8 @@ def recognize (a : Claim) (budget : Budget) : Option (Observation s a × Budget)
   guard (steps ≤ 256 ∧ steps+1 ≤ budget.steps)
   if ok : h.domains = erase s.binders ∧ a.lhs = observe ps s.call ∧
       a.rhs = a.witness ∧ component ps s.result = some a.carrier then
-    let ⟨term⟩ ← s.branch a.carrier a.witness
-    return (⟨ps,rfl,h,ok.1,ok.2.1,ok.2.2.1,ok.2.2.2,term⟩,
+    let ⟨⟨term⟩,plain⟩ ← (s.branch a.carrier a.witness).attach
+    return (⟨ps,rfl,h,ok.1,ok.2.1,ok.2.2.1,ok.2.2.2,term,s.branch_neutral plain⟩,
       ⟨h.remaining,budget.steps-(steps+1)⟩)
   failure
 
@@ -173,13 +179,31 @@ structure Constraints (src : EventText.ModuleSource.Source) where
   left : Budget
   checked : request.claims.foldlM (add frame) (.free,⟨frame.remaining,16384⟩) = some (need,left)
 
+-- The shape of each equation determines whether it could be a pin.
+-- Failing a later typing, budget or placement check cannot change it.
+def Service.pins : Bool :=
+  q.claims.all fun a =>
+    a.lhs == observe a.directions s.call && a.rhs == a.witness &&
+    neutral s.binders.length a.witness
+
+def constrain {src : EventText.ModuleSource.Source} (parsed : parse src = some q)
+    (prepared : service q = some s) : Option (Constraints src) := do
+  let ⟨(need,left),checked⟩ ← (q.claims.foldlM (add s) (.free,⟨s.remaining,16384⟩)).attach
+  return ⟨q,parsed,s,prepared,need,left,checked⟩
+
 -- Derive a constraint tree from the complete source, before there
 -- is any caller. Every law shares the same remaining allowances.
 def constraints (src : EventText.ModuleSource.Source) : Option (Constraints src) := do
   let ⟨q,parsed⟩ ← (parse src).attach
   let ⟨s,prepared⟩ ← (service q).attach
-  let ⟨(need,left),checked⟩ ← (q.claims.foldlM (add s) (.free,⟨s.remaining,16384⟩)).attach
-  return ⟨q,parsed,s,prepared,need,left,checked⟩
+  constrain s parsed prepared
+
+theorem constraints_at {src : EventText.ModuleSource.Source} (parsed : parse src = some q)
+    (prepared : service q = some s) : constraints src = constrain s parsed prepared := by
+  simp only [constraints,Option.attach_eq_some _ ⟨_,parsed⟩,
+    Option.attach_eq_some _ ⟨_,prepared⟩,Option.bind_eq_bind,Option.bind_some]
+
+#print axioms constraints_at
 
 -- Match the decoded LF term at exactly its declared binder count.
 def Constraints.matches {src} (c : Constraints src) (caller : Raw) : Bool :=

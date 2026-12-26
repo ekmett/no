@@ -2386,13 +2386,47 @@ record from that caller. The [source frame](OpenLawRouteSound.lean)
 fixes the catalog order and the complete source including the entry
 stem, literate prose, aliases and suffix laws.
 
-Every catalog has a first term, so compilation itself supplies a
-certified caller even when other choices remain. A service with only
-one possible combination is returned directly. For a varying service,
+For independent choices, selecting the first term of each catalog
+constructs a certified caller even when other choices remain. A service
+with only one possible combination is returned directly. For a varying
+service,
 [Gold admission](GoldOpenLawAdmission.lean) preserves this tape in both
 modes. Each row is bounded by the shared work allowance, regardless of
 the number of full callers. An explicit graph must pass the original
 checks and project to one of the represented callers.
+
+#### Comparing open service calls
+
+[Source selection](OpenLawComparison.lean) preserves every earlier
+module target and independent pin plan. It classifies the equations
+before constructing catalogs. Exhausting a budget or rejecting a
+record cannot select a different compiler.
+
+[Each call](OpenLawFocus.lean) applies the service to a permutation of
+its original binders and selects a result leaf. Both the erased law
+and the live call must typecheck. The other side can be another call
+or a checked local expression. The written witness must equal one of
+the sides. [Projection under substitution](OpenLawPath.lean) reduces
+the call to the selected open term at those exact argument positions.
+
+[Rows](OpenLawRows.lean) retain every leaf, including singletons and
+leaves outside the equations. [Labels](OpenLawLabels.lean) identify
+equal expressions after substitution across both sides of each
+comparison. Structural hashes only group candidates. Lookup compares
+the full terms and checks the reverse index. Every reference pays for
+substitution and comparison within its actual group, including repeated
+uses of a row. No Cartesian product of callers is built.
+
+If every row is a singleton, the compiler checks the sole tuple and
+reports either a public caller or a conflict. With a varying row,
+[the framed plan](OpenLawComparisonSound.lean) admits a record exactly
+when some catalog caller meets every [comparison](OpenLawRelated.lean).
+Each accepted record determines the exact caller and conversely.
+[Source search](ChoicePropagation.lean) is separate. It propagates
+constant or injective columns within a work limit. Only its proved
+conflict result entails that no record exists. [Graph projection and
+text replay](OpenLawComparisonCallerSound.lean) preserve the supplied
+caller independently of source search.
 
 #### Equality constraints between finite choices
 
