@@ -12,25 +12,23 @@ open SaltedOracle (Oracle backgrounds background_member background_unique backgr
 open BatchSuite (Overlay)
 open BatchHybrid (product)
 
-variable (keys : Bytes → List Key)
+-- A position can supply its own support. Equal nonces or overlapping
+-- supports across positions do not require any special cases.
+namespace Position
+variable {α : Type} (keys : α → List Key)
 
-def joint (r i : Nat) : List Slot → List Key
+def joint (r i : Nat) : List α → List Key
   | [] => []
-  | v::vs => (keys v.nonce).map (stamp r i) ++ joint r (i+1) vs
+  | v::vs => (keys v).map (stamp r i) ++ joint r (i+1) vs
 
-noncomputable def independently : List Slot → List (List Overlay)
-  | [] => [[]]
-  | v::vs => (backgrounds (keys v.nonce)).flatMap fun o =>
-      (independently vs).map (v.layer o :: ·)
-
-def backgroundsAt (r i : Nat) (bg : Oracle) : List Slot → List Oracle
+def backgroundsAt (r i : Nat) (bg : Oracle) : List α → List Oracle
   | [] => []
   | _::vs => lift r i bg :: backgroundsAt r (i+1) bg vs
 
-noncomputable def slotBackgrounds (vs : List Slot) :=
-  product (vs.map fun v => backgrounds (keys v.nonce))
+noncomputable def slotBackgrounds (vs : List α) :=
+  product (vs.map fun v => backgrounds (keys v))
 
-private theorem amounts (r i : Nat) (vs : List Slot) :
+private theorem amounts (r i : Nat) (vs : List α) :
     (backgrounds (joint keys r i vs)).length = (slotBackgrounds keys vs).length := by
   induction vs generalizing i with
   | nil => simp [joint,slotBackgrounds,product,background_length]
@@ -40,7 +38,7 @@ private theorem amounts (r i : Nat) (vs : List Slot) :
     simp only [List.length_map,List.map_const',List.sum_replicate_nat,← ih (i+1),
       joint,background_length,List.length_append,Nat.pow_add]
 
-private theorem recorded (r i : Nat) (vs : List Slot) (bg bg' : Oracle)
+private theorem recorded (r i : Nat) (vs : List α) (bg bg' : Oracle)
     (eq : backgroundsAt r i bg vs = backgroundsAt r i bg' vs) :
     ∀ k ∈ joint keys r i vs, bg k = bg' k := by
   induction vs generalizing i with
@@ -53,22 +51,7 @@ private theorem recorded (r i : Nat) (vs : List Slot) (bg bg' : Oracle)
       exact congrFun first k
     · exact ih _ rest _ hit
 
-private theorem included (r i : Nat) (vs : List Slot) (bg : Oracle) :
-    List.zipWith Slot.layer vs (backgroundsAt r i bg vs) = layers r i bg vs := by
-  induction vs generalizing i with
-  | nil => rfl
-  | cons v vs ih => rw [backgroundsAt,List.zipWith_cons_cons,layers,ih]
-
-private theorem installed (vs : List Slot) :
-    (slotBackgrounds keys vs).map (List.zipWith Slot.layer vs) = independently keys vs := by
-  induction vs with
-  | nil => rfl
-  | cons v vs ih =>
-    rw [independently,← ih]
-    simp only [slotBackgrounds,List.map_cons,product,List.map_flatMap,List.map_map,
-      Function.comp_def,List.zipWith_cons_cons]
-
-private theorem disjoint {r i j : Nat} {k : Key} (vs : List Slot)
+private theorem disjoint {r i j : Nat} {k : Key} (vs : List α)
     (room : i + vs.length ≤ r) (prior : j < i) :
     stamp r j k ∉ joint keys r i vs := by
   induction vs generalizing i with
@@ -82,8 +65,8 @@ private theorem disjoint {r i j : Nat} {k : Key} (vs : List Slot)
       omega
     · exact ih (by omega) (by omega) tail
 
-theorem joint_nodup (r i : Nat) (vs : List Slot)
-    (room : i + vs.length ≤ r) (uniq : ∀ v ∈ vs, (keys v.nonce).Nodup) :
+theorem joint_nodup (r i : Nat) (vs : List α)
+    (room : i + vs.length ≤ r) (uniq : ∀ v ∈ vs, (keys v).Nodup) :
     (joint keys r i vs).Nodup := by
   induction vs generalizing i with
   | nil => exact List.nodup_nil
@@ -100,7 +83,7 @@ theorem joint_nodup (r i : Nat) (vs : List Slot)
 
 -- Even for a background defined everywhere, each restriction must be
 -- zero outside its own support. No other position can supply that key.
-private theorem present (r i : Nat) (vs : List Slot) (bg : Oracle)
+private theorem present (r i : Nat) (vs : List α) (bg : Oracle)
     (room : i + vs.length ≤ r)
     (zero : ∀ j, i ≤ j → j < i + vs.length → ∀ k,
       stamp r j k ∉ joint keys r i vs → bg (stamp r j k) = 0) :
@@ -125,8 +108,8 @@ private theorem present (r i : Nat) (vs : List Slot) (bg : Oracle)
       have := (stamp_inj (by omega) (by omega) eq).1
       omega
 
-theorem backgrounds_perm (r i : Nat) (vs : List Slot)
-    (room : i + vs.length ≤ r) (uniq : ∀ v ∈ vs, (keys v.nonce).Nodup) :
+theorem backgrounds_perm (r i : Nat) (vs : List α)
+    (room : i + vs.length ≤ r) (uniq : ∀ v ∈ vs, (keys v).Nodup) :
     ((backgrounds (joint keys r i vs)).map (fun bg => backgroundsAt r i bg vs)).Perm (slotBackgrounds keys vs) := by
   classical
   apply AnswerSupport.perm_of_cover
@@ -142,6 +125,51 @@ theorem backgrounds_perm (r i : Nat) (vs : List Slot)
   · intro row mem
     obtain ⟨bg,ok,rfl⟩ := List.mem_map.mp mem
     exact present keys r i vs bg room fun _ _ _ _ => (background_member ..).mp ok _
+
+end Position
+
+variable (keys : Bytes → List Key)
+
+def joint (r i : Nat) (vs : List Slot) : List Key :=
+  Position.joint (fun v : Slot => keys v.nonce) r i vs
+
+noncomputable def independently : List Slot → List (List Overlay)
+  | [] => [[]]
+  | v::vs => (backgrounds (keys v.nonce)).flatMap fun o =>
+      (independently vs).map (v.layer o :: ·)
+
+def backgroundsAt (r i : Nat) (bg : Oracle) (vs : List Slot) :=
+  Position.backgroundsAt r i bg vs
+
+noncomputable def slotBackgrounds (vs : List Slot) :=
+  Position.slotBackgrounds (fun v : Slot => keys v.nonce) vs
+
+theorem joint_nodup (r i : Nat) (vs : List Slot)
+    (room : i + vs.length ≤ r) (uniq : ∀ v ∈ vs, (keys v.nonce).Nodup) :
+    (joint keys r i vs).Nodup :=
+  Position.joint_nodup (fun v : Slot => keys v.nonce) r i vs room uniq
+
+theorem backgrounds_perm (r i : Nat) (vs : List Slot)
+    (room : i + vs.length ≤ r) (uniq : ∀ v ∈ vs, (keys v.nonce).Nodup) :
+    ((backgrounds (joint keys r i vs)).map (fun bg => backgroundsAt r i bg vs)).Perm
+      (slotBackgrounds keys vs) :=
+  Position.backgrounds_perm (fun v : Slot => keys v.nonce) r i vs room uniq
+
+private theorem included (r i : Nat) (vs : List Slot) (bg : Oracle) :
+    List.zipWith Slot.layer vs (backgroundsAt r i bg vs) = layers r i bg vs := by
+  unfold backgroundsAt
+  induction vs generalizing i with
+  | nil => rfl
+  | cons v vs ih => rw [Position.backgroundsAt,List.zipWith_cons_cons,layers,ih]
+
+private theorem installed (vs : List Slot) :
+    (slotBackgrounds keys vs).map (List.zipWith Slot.layer vs) = independently keys vs := by
+  induction vs with
+  | nil => rfl
+  | cons v vs ih =>
+    rw [independently,← ih]
+    simp only [slotBackgrounds,Position.slotBackgrounds,List.map_cons,product,List.map_flatMap,List.map_map,
+      Function.comp_def,List.zipWith_cons_cons]
 
 -- Apply the positional product law before installing the overlays.
 -- The vector order is unchanged, so lookup still uses the first

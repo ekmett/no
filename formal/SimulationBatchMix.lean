@@ -72,9 +72,9 @@ private theorem through_rows {Y : Type} (xs : List A) (f g : A → List Y)
   | cons x _ ih => exact (same x).append ih
 
 -- Reorder the independent picks to choose all positions first.
-private theorem reorder (xs : List A) (f : A → List X) (is : List I) :
-    (product (is.map fun _ => xs.flatMap f)).Perm
-      ((product (is.map fun _ => xs)).flatMap fun vs => product (vs.map f)) := by
+theorem reorder (xs : I → List A) (f : A → List X) (is : List I) :
+    (product (is.map fun i => (xs i).flatMap f)).Perm
+      ((product (is.map xs)).flatMap fun vs => product (vs.map f)) := by
   induction is with
   | nil => exact List.Perm.refl _
   | cons i is ih =>
@@ -82,9 +82,9 @@ private theorem reorder (xs : List A) (f : A → List X) (is : List I) :
     apply through_rows
     intro x
     apply List.Perm.trans (l₂ := (f x).flatMap fun a =>
-      ((product (is.map fun _ => xs)).flatMap fun vs => product (vs.map f)).map (a :: ·))
+      ((product (is.map xs)).flatMap fun vs => product (vs.map f)).map (a :: ·))
     · exact through_rows _ _ _ (fun a => ih.map (a :: ·))
-    have flip := (MaskedView.swap (f x) (product (is.map fun _ => xs))
+    have flip := (MaskedView.swap (f x) (product (is.map xs))
       (fun a vs => (product (vs.map f)).map (a :: ·))).flatMap_right id
     simpa only [List.flatMap_assoc,List.flatMap_map,id_eq,List.map_flatMap] using flip
 
@@ -123,7 +123,7 @@ theorem independent {X Y : Type} (xs : List X) (f : X → List Y) (is : List Nat
       (product (vs.map padded)).length = (width xs f)^is.length := by
     obtain ⟨len,inside⟩ := entries xs is vs hit
     rw [length_fixed padded (width xs f) (fun _ h => (fiber f (inside h)).1),len]
-  apply FrameView.permute _ (reorder xs padded is).symm
+  apply FrameView.permute _ (reorder (fun _ => xs) padded is).symm
   apply LateMask.Close.symm
   apply uniform_mix _ _ _ _ fixed
   · intro vs hit
@@ -143,5 +143,6 @@ theorem independent {X Y : Type} (xs : List X) (f : X → List Y) (is : List Nat
       BatchHybrid.positive_map (fun x _ => live x)⟩
 
 #print axioms associate
+#print axioms reorder
 #print axioms independent
 end No.SimulationBatch

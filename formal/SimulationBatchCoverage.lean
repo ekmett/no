@@ -85,44 +85,57 @@ variable {s : Space P}
 
 -- A local release may supply the whole first word. Otherwise the
 -- request goes to the independent table for this slot's position.
-theorem answer_spec (q : Request) (r i : Nat) (law : NativeJoint.Xof h)
-    (known : Listed s.support q)
-    (manifest : ∀ v ∈ vs, (s.manifest v.nonce).Covers) :
-    match answer P h r i q vs with
+theorem answer_with_spec {I : Type} (plan : I → Record.Plan) (slot : I → Slot)
+    (keys : I → List Key) (q : Request) (r i : Nat) (law : NativeJoint.Xof h)
+    (known : Listed support q) {xs : List I}
+    (manifest : ∀ v ∈ xs, (ProtectedXof.Manifest.mk (slot v).nonce
+      (ProtectedPrefix.height (plan v)) (ProtectedPrefix.gold (plan v)) support (keys v)).Covers) :
+    match answerWith plan slot h r i q xs with
     | .inl b => b.length = q.width
-    | .inr (key,reply) => key ∈ joint s.keys r i vs ∧ ∀ w, (reply w).length = q.width := by
-  induction vs generalizing i with
+    | .inr (key,reply) =>
+      key ∈ Position.joint keys r i xs ∧ ∀ w, (reply w).length = q.width := by
+  induction xs generalizing i with
   | nil => exact law.size ..
   | cons v vs ih =>
     obtain ⟨first,rest⟩ := List.forall_mem_cons.mp manifest
-    rw [answer,joint]
-    cases hit : RawPrivacy.key (scope h v) P q with
+    rw [answerWith,Position.joint]
+    cases hit : RawPrivacy.key (scope h (slot v)) (plan v) q with
     | none =>
       have next := ih (i+1) rest
-      cases asked : answer P h r (i+1) q vs with
+      cases asked : answerWith plan slot h r (i+1) q vs with
       | inl b => rw [asked] at next; exact next
       | inr pair =>
         obtain ⟨key,reply⟩ := pair
         rw [asked] at next
         exact ⟨List.mem_append_right _ next.1,next.2⟩
     | some key =>
-      have width := SimulationCoverage.width (p:=scope h v) law hit
-      have member : key ∈ s.keys v.nonce := SimulationCoverage.asks first known hit
+      have width := SimulationCoverage.width (p:=scope h (slot v)) law hit
+      have member : key ∈ keys v := SimulationCoverage.asks first known hit
       dsimp only
-      cases v.localWord key with
+      cases (slot v).localWord key with
       | none => exact ⟨List.mem_append_left _ (List.mem_map_of_mem member),width⟩
       | some w => exact width w
 
-theorem queries_subset (law : NativeJoint.Xof h)
-    (manifest : ∀ v ∈ vs, (s.manifest v.nonce).Covers)
-    (t : Program A) (known : Covers s.support t) (n : Nat) :
-    queries (translate P h vs t n) ⊆ joint s.keys vs.length 0 vs := by
+theorem answer_spec (q : Request) (r i : Nat) (law : NativeJoint.Xof h)
+    (known : Listed s.support q)
+    (manifest : ∀ v ∈ vs, (s.manifest v.nonce).Covers) :
+    match answer P h r i q vs with
+    | .inl b => b.length = q.width
+    | .inr (key,reply) => key ∈ joint s.keys r i vs ∧ ∀ w, (reply w).length = q.width :=
+  answer_with_spec (fun _ => P) id (fun v : Slot => s.keys v.nonce) q r i law known manifest
+
+theorem queries_with {handle : Handler} {keys : List Key}
+    (fits : ∀ q, Listed support q → match handle q with
+      | .inl b => b.length = q.width
+      | .inr (key,reply) => key ∈ keys ∧ ∀ w, (reply w).length = q.width)
+    (t : Program A) (known : Covers support t) (n : Nat) :
+    queries (translateWith h handle t n) ⊆ keys := by
   induction t generalizing n with
   | done => exact List.nil_subset _
   | ask q next ih =>
-    have spec := answer_spec q vs.length 0 law known.1 manifest
-    rw [translate]
-    cases hit : answer P h vs.length 0 q vs with
+    have spec := fits q known.1
+    rw [translateWith]
+    cases hit : handle q with
     | inl b =>
       rw [hit] at spec
       exact ih b (known.2 b spec) n
@@ -138,6 +151,13 @@ theorem queries_subset (law : NativeJoint.Xof h)
         obtain ⟨w,_,mem⟩ := List.mem_flatMap.mp later
         exact ih _ (known.2 _ (spec.2 w)) n mem
 
+theorem queries_subset (law : NativeJoint.Xof h)
+    (manifest : ∀ v ∈ vs, (s.manifest v.nonce).Covers)
+    (t : Program A) (known : Covers s.support t) (n : Nat) :
+    queries (translate P h vs t n) ⊆ joint s.keys vs.length 0 vs :=
+  queries_with (h:=h) (handle:=fun q => answer P h vs.length 0 q vs)
+    (fun q asked => answer_spec q vs.length 0 law asked manifest) t known n
+
 theorem covered {c : Source P} {a : Support} {w : Nat}
     (ok : Allocated c s a w)
     (subset : (BatchManifest.plan r pre (post k)).support ⊆ s.support)
@@ -150,6 +170,7 @@ theorem covered {c : Source P} {a : Support} {w : Nat}
     (fun v hv m key hit => ((ok.table _ (nonce v hv)).2 m key hit).mp)
     _ (NativeManifest.extend (join_covered pre k rfl short) subset) n
 
+#print axioms answer_with_spec
 #print axioms answer_spec
 #print axioms queries_subset
 #print axioms covered
@@ -160,6 +181,24 @@ theorem join_budget (f : BatchManifest.Profile r pre (post k))
     (size : vs.length = r) (short : Short (vs.map Slot.frame)) :
     NativeIdeal.Budget (join pre k vs) (f.Q + f.N) :=
   fun _ law => join_bound f size short law
+
+-- The cache law concerns only the requests of the translated program.
+-- Its finite support may be a different list at every position.
+theorem backgrounds_close {n : Nat} (q : SaltedBatch.Schedule.Reads A n) {keys : List Key}
+    (nd : keys.Nodup) (known : queries q ⊆ keys) :
+    LateMask.Close 1 0
+      ((SimulationBackground.seeds n).map (SimulationBackground.run q))
+      ((SaltedOracle.backgrounds keys).map q.run) := by
+  intro event
+  have perm := SimulationBackground.exact q _ nd known
+  have eq := (perm.filter (fun z => @decide (event z) (Classical.propDecidable _))).length_eq
+  rw [Distance.filter_count,Distance.filter_count,ProtectedCounts.count_copies,
+    ProtectedCounts.count_copies] at eq
+  simp only [List.length_map,Nat.mul_zero,Nat.zero_mul,Nat.add_zero]
+  exact Nat.le_of_eq (congrArg _ eq)
+
+#print axioms backgrounds_close
+#print axioms queries_with
 
 -- Replace the lazy cache by independent per-position backgrounds.
 -- The finite support may grow to include every width-correct history
@@ -179,14 +218,8 @@ theorem exact {c : Source P} {a : Support} {w : Nat}
   have uniq : ∀ v ∈ vs, (s.keys v.nonce).Nodup := fun v mem => (ok.table _ (nonce v mem)).1
   have room : 0 + vs.length ≤ r := by omega
   apply FrameView.permute (vs:=(SaltedOracle.backgrounds (joint s.keys r 0 vs)).map q.run)
-  · intro event
-    have perm := SimulationBackground.exact q _ (joint_nodup _ _ _ _ room uniq)
+  · exact backgrounds_close q (joint_nodup _ _ _ _ room uniq)
       (covered ok subset nonce size short law _)
-    have eq := (perm.filter (fun z => @decide (event z) (Classical.propDecidable _))).length_eq
-    rw [Distance.filter_count,Distance.filter_count,ProtectedCounts.count_copies,
-      ProtectedCounts.count_copies] at eq
-    simp only [List.length_map,Nat.mul_zero,Nat.zero_mul,Nat.add_zero]
-    exact Nat.le_of_eq (congrArg _ eq)
   · have perm := (layers_perm _ _ _ _ room uniq).map
       (fun os => observe pre k (vs.map Slot.frame) (BatchSuite.install P h os))
     simpa only [List.map_map,Function.comp_def,q,

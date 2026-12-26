@@ -9842,6 +9842,24 @@ Here `Q` bounds prelude calls, `h` counts prior nonces and `N` includes
 [reader calls](GoldFinishCost.lean). The comparison is pairwise and
 does not require a byte simulator.
 
+[SeriesSimulator.Release.audited](SeriesRelease.lean) gives a common
+byte simulator for that schedule and caller. For effective plans
+`Pᵢ` its [tape](SeriesSimulatorBytes.lean) contains one
+`SimulationSlotBytes.size Pᵢ 256` block per position, followed by
+`32·(Q+N)` bytes for the shared background. All slots are prepared,
+even if the caller stops early. [Lookup](SeriesSimulatorRun.lean)
+uses the first slot that recognizes the protected query at its own
+table heights. A local miss consults that position’s background.
+
+[The model proof](SeriesSimulatorModel.lean) fixes the suite and nonce
+vector and recovers the joint law of the independent tables, including
+repeated nonces. [SeriesSimulator.close](SeriesSimulatorPrivacy.lean)
+charges the two field scans per position. For scan allowance `L ≤ 512`
+the comparison costs half the pairwise bound plus `2r/2^L` with
+blocks sized at `L`.
+This covers the visible transcript and public statements. It gives no
+time or memory bound for the caller or the simulator.
+
 [GoldEnvelope.emits_iff](GoldEmission.lean) characterizes emission
 after the selector and outside-point checks. With the public row
 limits, correct XOF lengths, a nonzero shift, a 32-byte nonce, the

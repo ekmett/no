@@ -59,29 +59,52 @@ def observe (pre : Program B) (k : Strategy B A) (fs : List (Option Bytes)) (h :
 
 def scope (h : Suite) (v : Slot) : ProtectedPrefix.Prefix := ⟨h,0,"",v.nonce⟩
 
-/-- First matching nonce wins, including on a miss in its local table. -/
-def answer (P : Record.Plan) (h : Suite) (r i : Nat) (q : Request) :
-    List Slot → Sum Bytes (Key × (Word → Bytes))
+-- Pick the first recognized key. A miss in that slot's local
+-- table still belongs to that position, even with repeated nonces.
+def answerWith {I : Type} (plan : I → Record.Plan) (slot : I → Slot)
+    (h : Suite) (r i : Nat) (q : Request) :
+    List I → Sum Bytes (Key × (Word → Bytes))
   | [] => .inl (q.answer h)
   | v::vs =>
-    match RawPrivacy.key (scope h v) P q with
-    | none => answer P h r (i+1) q vs
+    match RawPrivacy.key (scope h (slot v)) (plan v) q with
+    | none => answerWith plan slot h r (i+1) q vs
     | some key =>
-      let reply := RawPrivacy.answer (scope h v) q
-      match v.localWord key with
+      let reply := RawPrivacy.answer (scope h (slot v)) q
+      match (slot v).localWord key with
       | some w => .inl (reply w)
       | none => .inr (stamp r i key,reply)
 
-def translate (P : Record.Plan) (h : Suite) (vs : List Slot) :
+theorem answer_map {I J : Type} (plan : I → Record.Plan) (slot : I → Slot)
+    (g : J → I) (h : Suite) (r i : Nat) (q : Request) (vs : List J) :
+    answerWith plan slot h r i q (vs.map g) =
+      answerWith (plan ∘ g) (slot ∘ g) h r i q vs := by
+  induction vs generalizing i with
+  | nil => rfl
+  | cons v vs ih =>
+    rw [List.map_cons,answerWith,answerWith,ih]
+    rfl
+
+def answer (P : Record.Plan) (h : Suite) (r i : Nat) (q : Request) :=
+  answerWith (fun _ => P) id h r i q
+
+abbrev Handler := Request → Sum Bytes (Key × (Word → Bytes))
+
+-- Reuse the same fuel discipline for every choice of protected rows.
+-- Only a cache request consumes a step of the background schedule.
+def translateWith (h : Suite) (handle : Handler) :
     Program A → (n : Nat) → Schedule.Reads A n
   | .done a,_ => .done a
   | .ask q next,n =>
-    match answer P h vs.length 0 q vs with
-    | .inl b => translate P h vs (next b) n
+    match handle q with
+    | .inl b => translateWith h handle (next b) n
     | .inr (key,reply) =>
       match n with
       | 0 => .done ((Program.ask q next).value h)
-      | m+1 => .ask key fun w => translate P h vs (next (reply w)) m
+      | m+1 => .ask key fun w => translateWith h handle (next (reply w)) m
+
+def translate (P : Record.Plan) (h : Suite) (vs : List Slot) :
+    Program A → (n : Nat) → Schedule.Reads A n :=
+  translateWith h (fun q => answer P h vs.length 0 q vs)
 
 def run (P : Record.Plan) (h : Suite) (n : Nat) (pre : Program B) (k : Strategy B A)
     (vs : List Slot) (draw : Nat → Word) : Output B A :=
@@ -111,54 +134,63 @@ theorem join_run (pre : Program B) (k : Strategy B A) (vs : List Slot) (h : Suit
 #print axioms stamp_inj
 #print axioms join_run
 
-private theorem suffix (P : Record.Plan) (h : Suite) (law : NativeJoint.Xof h)
-    (os : List Overlay) (m : Bytes) (n : Nat) :
-    ((BatchSuite.install P h os).b3 m n).drop 32 = (h.b3 m n).drop 32 := by
-  induction os with
-  | nil => rfl
-  | cons v vs ih =>
-    cases v
-    rw [BatchSuite.install,ProtectedOverlay.suffix _ _ _ _ _ (BatchSuite.xof P h vs law),ih]
-
 def resolve (bg : Oracle) : Sum Bytes (Key × (Word → Bytes)) → Bytes
   | .inl b => b
   | .inr (key,reply) => reply (bg key)
 
-theorem answer_eq (P : Record.Plan) (h : Suite) (law : NativeJoint.Xof h) (r i : Nat)
-    (bg : Oracle) (q : Request) (vs : List Slot) :
-    resolve bg (answer P h r i q vs) = q.answer (BatchSuite.install P h (layers r i bg vs)) := by
+-- Both installation laws add one protected table at a time.
+-- Preserve the unpatched suffix while peeling off the first one.
+theorem answer_with_eq {I : Type} (plan : I → Record.Plan) (slot : I → Slot)
+    (h : Suite) (law : NativeJoint.Xof h) (r i : Nat) (bg : Oracle)
+    (q : Request) (vs : List I) (full : Nat → List I → Suite)
+    (nil : ∀ i, full i [] = h)
+    (cons : ∀ i v vs, full i (v::vs) =
+      ProtectedOverlay.install (full (i+1) vs) (slot v).nonce (height (plan v))
+        (gold (plan v)) ((slot v).oracle (lift r i bg))) :
+    resolve bg (answerWith plan slot h r i q vs) = q.answer (full i vs) := by
+  suffices NativeJoint.Xof (full i vs) ∧
+      ((full i vs).b3 q.input q.width).drop 32 = (h.b3 q.input q.width).drop 32 ∧
+      resolve bg (answerWith plan slot h r i q vs) = q.answer (full i vs) from this.2.2
   induction vs generalizing i with
-  | nil => rfl
+  | nil => rw [nil]; exact ⟨law,rfl,rfl⟩
   | cons v vs ih =>
-    let os := layers r (i+1) bg vs
-    let t := BatchSuite.install P h os
-    have step := RawPrivacy.lookup (scope t v) P (BatchSuite.xof _ _ _ law)
-      (v.oracle (lift r i bg)) q
-    have key : RawPrivacy.key (scope t v) P q = RawPrivacy.key (scope h v) P q := rfl
-    have same : RawPrivacy.answer (scope t v) q = RawPrivacy.answer (scope h v) q := by
+    obtain ⟨ok,suffix,rest⟩ := ih (i+1)
+    rw [cons]
+    refine ⟨ProtectedOverlay.xof _ _ _ _ _ ok,
+      (ProtectedOverlay.suffix _ _ _ _ _ ok _ _).trans suffix,?_⟩
+    let t := full (i+1) vs
+    have step := RawPrivacy.lookup (scope t (slot v)) (plan v) ok
+      ((slot v).oracle (lift r i bg)) q
+    have key : RawPrivacy.key (scope t (slot v)) (plan v) q =
+        RawPrivacy.key (scope h (slot v)) (plan v) q := rfl
+    have same : RawPrivacy.answer (scope t (slot v)) q = RawPrivacy.answer (scope h (slot v)) q := by
       funext w
-      simp only [RawPrivacy.answer,scope,t,suffix P h law]
+      simp only [RawPrivacy.answer,scope,t,suffix]
     rw [key,same] at step
     refine Eq.trans ?_ step.symm
-    rw [answer]
-    cases RawPrivacy.key (scope h v) P q with
-    | none => exact ih _
-    | some k => cases hw : v.localWord k <;> simp [Slot.oracle,hw,resolve,lift]
+    rw [answerWith]
+    cases RawPrivacy.key (scope h (slot v)) (plan v) q with
+    | none => exact rest
+    | some k => cases hw : (slot v).localWord k <;> simp [Slot.oracle,hw,resolve,lift]
 
-theorem translates (P : Record.Plan) (h : Suite) (law : NativeJoint.Xof h)
-    (vs : List Slot) (bg : Oracle) (p : Program A) (n : Nat)
-    (room : (p.run (BatchSuite.install P h (layers vs.length 0 bg vs))).1.length ≤ n) :
-    (translate P h vs p n).run bg =
-      p.value (BatchSuite.install P h (layers vs.length 0 bg vs)) := by
+theorem answer_eq (P : Record.Plan) (h : Suite) (law : NativeJoint.Xof h) (r i : Nat)
+    (bg : Oracle) (q : Request) (vs : List Slot) :
+    resolve bg (answer P h r i q vs) = q.answer (BatchSuite.install P h (layers r i bg vs)) :=
+  answer_with_eq (fun _ => P) id h law r i bg q vs
+    (fun j ts => BatchSuite.install P h (layers r j bg ts)) (fun _ => rfl) (fun _ _ _ => rfl)
+
+theorem translates_with {h full : Suite} {handle : Handler} {bg : Oracle}
+    (answered : ∀ q, resolve bg (handle q) = q.answer full)
+    (p : Program A) (n : Nat) (room : (p.run full).1.length ≤ n) :
+    (translateWith h handle p n).run bg = p.value full := by
   induction p generalizing n with
   | done => rfl
   | ask q next ih =>
-    have reply := answer_eq P h law vs.length 0 bg q vs
-    let full := BatchSuite.install P h (layers vs.length 0 bg vs)
+    have reply := answered q
     change _ = (next (q.answer full)).value full
-    rw [← reply,translate]
+    rw [← reply,translateWith]
     rw [Program.run,← reply,List.length_cons] at room
-    cases a : answer P h vs.length 0 q vs with
+    cases a : handle q with
     | inl b => rw [a,resolve] at room; exact ih b n (by omega)
     | inr z =>
       rw [a] at room
@@ -167,6 +199,14 @@ theorem translates (P : Record.Plan) (h : Suite) (law : NativeJoint.Xof h)
       | zero => omega
       | succ m => exact ih (f (bg key)) m (Nat.le_of_succ_le_succ room)
 
+theorem translates (P : Record.Plan) (h : Suite) (law : NativeJoint.Xof h)
+    (vs : List Slot) (bg : Oracle) (p : Program A) (n : Nat)
+    (room : (p.run (BatchSuite.install P h (layers vs.length 0 bg vs))).1.length ≤ n) :
+    (translate P h vs p n).run bg =
+      p.value (BatchSuite.install P h (layers vs.length 0 bg vs)) :=
+  translates_with (h:=h) (handle:=fun q => answer P h vs.length 0 q vs)
+    (fun q => answer_eq P h law vs.length 0 bg q vs) p n room
+
 theorem translate_eq (P : Record.Plan) (h : Suite) (vs : List Slot)
     (pre : Program B) (k : Strategy B A) (n : Nat) (bg : Oracle)
     (law : NativeJoint.Xof h) (bound : NativeIdeal.Budget (join pre k vs) n) :
@@ -174,7 +214,9 @@ theorem translate_eq (P : Record.Plan) (h : Suite) (vs : List Slot)
       observe pre k (vs.map Slot.frame) (BatchSuite.install P h (layers vs.length 0 bg vs)) := by
   rw [translates P h law _ _ _ _ (bound _ (BatchSuite.xof _ _ _ law)),Program.value,join_run]
 
+#print axioms answer_with_eq
 #print axioms answer_eq
+#print axioms translates_with
 #print axioms translate_eq
 
 theorem replay (P : Record.Plan) (h : Suite) (vs : List Slot)

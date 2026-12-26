@@ -67,6 +67,22 @@ theorem group (xs : List X) (ys : List Y) (f : X → Y → List A)
   simp only [same] at reg
   exact (FrameView.permute reg.symm (reorder (MaskedView.swap xs ys Prod.mk).symm g)).symm
 
+theorem groupFirst (xs : List X) (ys : List Y) (f : X → Y → List A)
+    (lx : 0 < xs.length) (ly : 0 < ys.length)
+    (live : ∀ x ∈ xs, ∀ y ∈ ys, 0 < (f x y).length) :
+    Close 1 0 (mix (xs.flatMap fun x => ys.map (x,·)) (fun z => f z.1 z.2))
+      (mix xs (fun x => mix ys (f x))) := by
+  have g := group ys xs (fun y x => f x y) ly lx (fun y hy x hx => live x hx y hy)
+  have perm := (MaskedView.swap xs ys Prod.mk).map Prod.swap
+  simp only [List.map_flatMap,List.map_map,Function.comp_def,Prod.swap] at perm
+  have law := (FrameView.permute g.symm (reorder perm.symm (fun z => f z.2 z.1))).symm
+  have same : (xs.flatMap fun x => ys.map (·,x)) =
+      (xs.flatMap fun x => ys.map (x,·)).map Prod.swap := by
+    simp only [List.map_flatMap,List.map_map,Function.comp_def,Prod.swap]
+  rw [same] at law
+  simpa only [mix,width,List.foldr_map,List.flatMap_map,Prod.swap] using law
+
+#print axioms groupFirst
 #print axioms constant
 #print axioms group
 end No.Series

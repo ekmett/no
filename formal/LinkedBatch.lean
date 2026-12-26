@@ -429,7 +429,7 @@ private theorem clean (allowed : Allowed c s r pre (strategy c r caller) choose)
   rw [done,Option.map_some,List.map_congr_left yes]
   exact fun h => h rfl
 
-private theorem rejection {xs ys : List (View B A)} {e : Nat}
+theorem rejection {xs ys : List (View B A)} {e : Nat}
     (live : 0 < xs.length) (verified : ∀ v ∈ xs, ¬Rejected v) (near : Close 1 e xs ys) :
     2^512 * Distance.count ys Rejected ≤ e * ys.length := by
   have step := near.symm Rejected

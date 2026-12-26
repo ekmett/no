@@ -29,7 +29,7 @@ private def augmented (pre : Program B) (post : After B A) (rs : List Row) (z : 
   classical
   exact if z.2.Nodup then actual pre post (rs.zip z.2) z.1 else honest pre post rs z
 
-private def publicView (pre : Program B) (post : After B A) (ss : List Station) (z : Index) :=
+def publicView (pre : Program B) (post : After B A) (ss : List Station) (z : Index) :=
   model pre post (ss.zip z.2) z.1
 
 private theorem zipped {bs : List Bytes}
@@ -144,7 +144,8 @@ private theorem changeSuite (old : List Bytes) (f : Profile n pre post)
   exact chain (middle xp l) (constant worlds (left · bs) l lc).symm
     (chain (middle xp r) (installed pre post ready len bs hb) (constant worlds (right · bs) r rc))
 
-private theorem privacy (old : List Bytes) (f : Profile n pre post)
+/-- One side of the comparison with the common witness-free model. -/
+theorem privacy (old : List Bytes) (f : Profile n pre post)
     (ready : ∀ u ∈ rs, Row.Ready support horizon u) (len : rs.length = n) :
     let common := mix (indices support horizon n) (publicView pre post (rs.map Row.toStation))
     0 < common.length ∧
@@ -189,6 +190,7 @@ theorem pairwise (old : List Bytes) (f : Profile n pre post)
   rw [Nat.two_mul]
   exact chain l.1 l.2 r.2.symm
 
+#print axioms privacy
 #print axioms pairwise
 end
 end No.Series

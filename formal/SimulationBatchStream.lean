@@ -141,8 +141,9 @@ private theorem assemble {f : Blocks} {w i n : Nat}
 theorem cuts (P : Record.Plan) (h : Suite) (vs : List Slot) (n m : Nat) (p : Program A)
     (room : m ≤ n) :
     SimulationBackground.Cuts (translate P h vs (cap m p) n) (translate P h vs p n) := by
+  unfold translate
   induction p generalizing n m with
-  | done => rw [cap,translate,translate]; exact .done
+  | done => rw [cap,SimulationBatch.translateWith,SimulationBatch.translateWith]; exact .done
   | ask q next ih =>
     cases m with
     | zero => exact .abort
@@ -150,7 +151,7 @@ theorem cuts (P : Record.Plan) (h : Suite) (vs : List Slot) (n m : Nat) (p : Pro
       cases n with
       | zero => omega
       | succ n =>
-        rw [cap,translate,translate]
+        rw [cap,SimulationBatch.translateWith,SimulationBatch.translateWith]
         cases SimulationBatch.answer P h vs.length 0 q vs with
         | inl b => exact ih b _ _ (by omega)
         | inr pair =>

@@ -70,8 +70,62 @@ inductive Verified (h : Suite) : List Link → List (Option Bytes) → Prop wher
   | cons {c cs f fs} (yes : accepts c h f = f.isSome) (tail : Verified h cs fs) :
       Verified h (c::cs) (f::fs)
 
+def verdicts (h : Suite) (cs : List Link) (fs : List (Option Bytes)) :=
+  List.zipWith (fun c f => accepts c h f) cs fs
+
 -- No caller gets an unrequested file. A requested refusal contributes a
 -- negative verdict. Asking beyond the schedule keeps the preceding audit.
+theorem tally (h : Suite) {cs : List Link} {fs : List (Option Bytes)}
+    (same : fs.length = cs.length) (client : Client A) (rev : List Bool) :
+    let out := online h client cs fs rev
+    let files := released out.1
+    ∃ result rest, fs = files ++ rest ∧
+      out.2 = some (rev.reverse ++ verdicts h cs files,result) ∧
+      (result = none → rest = []) := by
+  induction client generalizing cs fs rev with
+  | stop a => exact ⟨some a,fs,rfl,by simp [online,released,verdicts],by simp⟩
+  | ask q next ih =>
+    rw [online]
+    exact ih _ same rev
+  | attempt next ih =>
+    cases cs with
+    | nil =>
+      have eq : fs = [] := List.eq_nil_of_length_eq_zero same
+      subst fs
+      exact ⟨none,[],rfl,by simp [online,released,verdicts],fun _ => rfl⟩
+    | cons c cs =>
+      cases fs with
+      | nil => simp at same
+      | cons f fs =>
+        let ok := accepts c h f
+        let reads := ((SimulationVerify.check c.src.val f).run h).1.map Event.read
+        let later := online h (next f ok) cs fs (ok::rev)
+        obtain ⟨a,rest,eq,done,all⟩ := ih f ok (Nat.succ.inj same) (ok::rev)
+        have only : released (.release f :: reads ++ later.1) = f :: released later.1 := by
+          change f :: released (reads ++ later.1) = _
+          have app (l r : List Event) : released (l ++ r) = released l ++ released r :=
+            List.filterMap_append
+          rw [app,show released reads = [] from LinkedBatch.read_only _]
+          rfl
+        rw [online]
+        refine ⟨a,rest,?_,?_,all⟩
+        · rw [only]
+          exact congrArg (f :: ·) eq
+        · rw [only,verdicts,List.zipWith_cons_cons]
+          simpa only [verdicts,List.reverse_cons,List.append_assoc,List.singleton_append] using done
+
+private theorem correct_prefix {h : Suite} {cs : List Link} {fs : List (Option Bytes)}
+    (verified : Verified h cs fs) (seen rest : List (Option Bytes)) (eq : fs = seen ++ rest) :
+    verdicts h cs seen = seen.map Option.isSome := by
+  induction seen generalizing cs fs with
+  | nil => simp [verdicts]
+  | cons f seen ih =>
+    subst fs
+    cases verified with
+    | cons head tail =>
+      rw [verdicts,List.zipWith_cons_cons,List.map_cons,head]
+      exact congrArg _ (ih tail rfl)
+
 theorem summary {h : Suite} {cs : List Link} {fs : List (Option Bytes)}
     (verified : Verified h cs fs) (client : Client A) (rev : List Bool) :
     let out := online h client cs fs rev
@@ -79,31 +133,13 @@ theorem summary {h : Suite} {cs : List Link} {fs : List (Option Bytes)}
     ∃ result rest, fs = files ++ rest ∧
       out.2 = some (rev.reverse ++ files.map Option.isSome,result) ∧
       (result = none → rest = []) := by
-  induction client generalizing cs fs rev with
-  | stop a => exact ⟨some a,fs,rfl,by simp [online,released],by simp⟩
-  | ask q next ih =>
-    rw [online]
-    exact ih _ verified rev
-  | attempt next ih =>
-    cases verified with
-    | nil => exact ⟨none,[],rfl,by simp [online,released],fun _ => rfl⟩
-    | @cons c cs f fs yes tail =>
-      let ok := accepts c h f
-      let reads := ((SimulationVerify.check c.src.val f).run h).1.map Event.read
-      let later := online h (next f ok) cs fs (ok::rev)
-      obtain ⟨a,rest,eq,done,all⟩ := ih f ok tail (ok::rev)
-      have only : released (.release f :: reads ++ later.1) = f :: released later.1 := by
-        change f :: released (reads ++ later.1) = _
-        have app (l r : List Event) : released (l ++ r) = released l ++ released r :=
-          List.filterMap_append
-        rw [app,show released reads = [] from LinkedBatch.read_only _]
-        rfl
-      rw [online]
-      refine ⟨a,rest,?_,?_,all⟩
-      · rw [only]
-        exact congrArg (f :: ·) eq
-      · rw [only,List.map_cons,← yes]
-        simpa only [List.reverse_cons,List.append_assoc,List.singleton_append] using done
+  have len : fs.length = cs.length := by
+    induction verified with
+    | nil => rfl
+    | cons _ _ ih => exact congrArg Nat.succ ih
+  obtain ⟨a,rest,eq,done,all⟩ := tally h len client rev
+  rw [correct_prefix verified _ rest eq] at done
+  exact ⟨a,rest,eq,done,all⟩
 
 theorem counted {n : Nat} (client : Client A) (cs : List Link)
     (fs : List (Option Bytes)) (rev : List Bool) (size : fs.length = cs.length)
@@ -246,6 +282,7 @@ theorem rows {f : BatchManifest.Profile n pre post} (fixed : Fitted f support ho
       rw [write h t (Nat.le_of_eq (LateMask.draw_length hit))]
 
 #print axioms audit_eq
+#print axioms tally
 #print axioms summary
 #print axioms counted
 #print axioms priced

@@ -1708,6 +1708,21 @@ including the readers. History-dependent input selection in the
 [one-plan theorem](#repeated-attempts-on-one-plan) remains restricted
 to repeated attempts on one statement.
 
+[SeriesSimulator.Release.audited](formal/SeriesRelease.lean) compares
+each eligible list with one byte simulator for that public schedule
+and caller. It uses a fresh uniform tape and the same finite ideal
+suite model. At scan allowance 256, the event bound is
+
+```
+3r·2^254 / 2^512 + (r·(Qpre + Qpost + h + 5) + r·(r−1)/2) / 2^256
+```
+
+When an eligible list exists, this also bounds the probability that
+the simulated verdicts disagree with which requests returned files.
+A refusal paired with false counts as agreement. The two extra scans
+per position affect only the simulator comparison. The statement order
+and all private inputs remain fixed before the prelude.
+
 ### Plain proofs over several primes
 
 For a positive retained divisor cap `C`,
