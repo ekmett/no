@@ -1,11 +1,14 @@
 import LFRelativePlan
 import Marginal
+import OneHot
 
 /- One active branch. Each port on that branch selects one alternative,
    and every port on an inactive branch is zero. Only alternatives,
    never their combinations, occupy selector wires. -/
 namespace No.LFRelative.Select
 set_option autoImplicit false
+
+export OneHot (hot wireValues)
 
 abbrev Ports := List (List (List Nat))
 
@@ -28,8 +31,6 @@ def banks : Layout → Nat → Nat → Marginal.Banks
 def choices (l : Layout) : Marginal.Banks :=
   [[0],List.range' 1 l.length] :: banks l 1 (first l)
 
-def hot (n j : Nat) := List.replicate j 0 ++ 1 :: List.replicate (n-(j+1)) 0
-
 def bits : Ports → List Nat → Option (List Nat)
   | [],[] => some []
   | p::ps,j::js => do
@@ -45,8 +46,6 @@ def rowBits : Layout → Nat → List Nat → Option (List Nat)
 def encode (l : Layout) (p : Pick) : Option (List Nat) := do
   let body ← rowBits l p.branch p.choices
   return hot l.length p.branch ++ body
-
-def wireValues (v : Values) (i n : Nat) := (List.range' i n).map v
 
 def readPorts (v : Values) : Ports → Nat → List Nat
   | [],_ => []
