@@ -9,9 +9,20 @@ The checker determines what must hold for that evidence, independently
 of its origin. The tape records shared computations and carries weights
 back through them once the proof challenges are known. The aim is a
 STARK-style proof that a small independent verifier can check without
-repeating search or reading the entire execution. Today `no-check`
-can replay supplied evidence without search. For a fresh opening,
-the linked arithmetic verifier still processes every integer.
+repeating search or reading the entire execution. Today `no-check` can
+replay supplied evidence without search. For a fresh opening,
+[`no-replay --verify-projection`](PROOFS.md#checking-the-link-to-the-plan)
+processes every integer in the disclosed assignment.
+
+The experimental [`no-gold` verifier](PROOFS.md#experimental-assignment-proofs-with-no-gold)
+checks whether a public plan has a bounded solution without receiving
+the assignment file. In each selected field the verifier samples the
+arithmetic trace and runs the AD tape backward to derive three linear
+requests on the committed bytes. A Goldilocks proof checks the replies
+against the input committed before prime selection. The
+[soundness argument](SOUNDNESS.md#linked-goldilocks-trial) depends on
+binding and sampling assumptions. The [benchmark](benchmarks/README.md#experimental-goldilocks-proof-costs)
+measures both proof stages together on scheduling and address calculations.
 
 Run [the demo](demo.sh) from a checkout with Rust, Cargo and Bash.
 
@@ -24,6 +35,7 @@ trace in a fresh directory. [Enable Lean](README.md#proofs) to compare
 an inhabitation proof for exchange with a proof about the exact
 synthesized transpose graph. The [signed square](examples/signed-square.no)
 demo checks which of two roots No used for the displayed answer.
+`./demo.sh --gold` adds both assignment proof modes for the triangle.
 `./demo.sh --comparison` adds the fixed-field STARKs.
 [Proofs](PROOFS.md) specifies each claim. All current proof examples use
 public data. The code is experimental and has no security audit.

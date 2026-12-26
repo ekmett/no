@@ -61,6 +61,30 @@ sizes, timed answer counts and individual times in milliseconds. The input
 hash covers the UTF-8 program and one query. Changing the batch size or
 solver leaves that hash unchanged.
 
+## Experimental Goldilocks proof costs
+
+Run this opt-in [`no-gold` benchmark](gold.py) from the checkout root.
+It builds both release tools before timing. Supply `--no` and `--gold`
+to use existing binaries.
+
+```sh
+python3 benchmarks/gold.py --json gold.json
+```
+
+Each sample uses fresh processes. `solve` runs No, `plan` exports
+`--air` and `witness` solves again with `--air-witness`. These are
+separate timings. `prove` starts with the exported files. The harness
+removes the values file before `verify`. Where both modes apply, their
+order alternates and they use identical inputs. [Multi-prime plans](../PROOFS.md#how-many-packets-does-a-proof-need)
+support only `plain`.
+
+`triangle`, `overlap128` and `overlap256` run repository sources.
+`review12` and `review24` use generated scalar encodings of the
+[overtime schedule](reviewer.py) and its answer validator. Counts
+describe wires and gates before comparison lowering. The report gives
+medians over five runs after one warmup, and JSON retains the individual
+samples. Select cases with `--case` or change `--samples` and `--warmups`.
+
 ## Scaling across limits
 
 You can mix larger cases and controls in a single comparison.

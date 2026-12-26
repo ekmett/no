@@ -166,11 +166,20 @@ the affine regions and keep their own equations.
 
 Run `./demo.sh` with Bash and Cargo. It proves the same triangle
 assignment with two [trace layouts](PROOFS.md#affine-tape-experiment)
-and prints the directory of saved artifacts. The linked verifier still
-processes every integer for a fresh opening. The experimental
-[`no-gold` verifier](PROOFS.md#experimental-assignment-proofs-with-no-gold)
-checks for the existence of a solution without receiving a values file.
-**Use public data.** Both experiments can reveal witness information.
+and prints the directory of saved artifacts. The linked projection check
+reads a full or compact opening and processes every integer.
+
+**Does the plan have any solution?** Run `./demo.sh --gold` to add
+[experimental assignment proofs](PROOFS.md#experimental-assignment-proofs-with-no-gold)
+in `plain` and `padded` modes. The `no-gold` verifier needs only the mode,
+public plan and proof. Under the [binding and sampling assumptions](SOUNDNESS.md#linked-goldilocks-trial),
+acceptance supports the existence of a bounded solution. Either (7, 24)
+or (15, 20) suffices. Checking a particular answer or the original LF
+judgment takes a separate step.
+
+**Use public data.** The demo prints the assignment and both modes can
+reveal witness information. The [proof benchmark](benchmarks/README.md#experimental-goldilocks-proof-costs)
+times solving, proving and verification separately.
 
 With Lean 4.24.0 installed, use `no-lean` to check the source statements.
 

@@ -12,10 +12,15 @@ elif [[ -z ${NO:-} || -z ${NO_CHECK:-} ]]; then
   exit 2
 fi
 compare=false
-if [[ ${1:-} == --comparison ]]; then
-  compare=true
+gold=false
+while (($#)); do
+  case "$1" in
+    --comparison) compare=true ;;
+    --gold) gold=true ;;
+    *) break ;;
+  esac
   shift
-fi
+done
 if [[ -z ${NO_REPLAY:-} ]]; then
   cargo build --release --locked --manifest-path proof/Cargo.toml --bin no-replay
   NO_REPLAY=${CARGO_TARGET_DIR:-proof/target}/release/no-replay
@@ -93,6 +98,24 @@ awk '{printf "%s %s %s %s", $1, $2, $3, $4; for (i=5;i<=NF;i++) if ($i ~ /^(q|ga
 "$NO_REPLAY" --audit-padding 4 "$out/triangle.air" "$out/first.values" > "$out/padding.log"
 tail -1 "$out/padding.log"
 echo "Both layouts checked against the same compact opening. This is public replay."
+
+if "$gold"; then
+  echo "Optional assignment proofs for the same public triangle plan"
+  echo "The claim is that some bounded solution exists. Both modes can reveal witness data."
+  if [[ -z ${NO_GOLD:-} ]]; then
+    cargo build --release --locked --manifest-path proof/Cargo.toml --features experimental-gold --bin no-gold
+    NO_GOLD=${CARGO_TARGET_DIR:-proof/target}/release/no-gold
+  fi
+  for mode in plain padded; do
+    file="$out/triangle.$mode.gold"
+    "$NO_GOLD" prove "$mode" "$out/triangle.air" "$out/first.values" "$file"
+    "$NO_GOLD" verify "$mode" "$out/triangle.air" "$file"
+    if [[ -n ${NO_LEAN_PROJECTION:-} ]]; then
+      echo "Checking the $mode assignment proof in Lean"
+      "$NO_LEAN_PROJECTION" --verify-gold "$mode" "$out/triangle.air" "$file"
+    fi
+  done
+fi
 
 check_graph() {
   local prefix="$out/$1" input=$2

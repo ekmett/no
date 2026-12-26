@@ -5,7 +5,7 @@ import json
 from cases import Case
 
 
-def booking(n, overtime):
+def availability(n):
     if n < 4 or n % 2:
         raise ValueError("use an even number of workers, at least four")
     # Day 2 is reserved for maintenance. Stagger the workers' windows
@@ -18,6 +18,11 @@ def booking(n, overtime):
     # The demo and test have shorter regular windows and two extra days.
     windows += [regular[i:i+half-2] + late for i in (0, half)]
 
+    return regular, windows
+
+
+def booking(n, overtime):
+    regular, windows = availability(n)
     workers = [f"W{i}" for i in range(n)]
     lab = workers + ["Demo", "Test"]
     program = f"""%use constraints
