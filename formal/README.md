@@ -1852,6 +1852,19 @@ preserves the encoded length. Rows of [one to three inputs](BalancedSum.lean)
 keep their old equations and intermediate values by `small`. Wider
 rows change the public plan even if the chosen path skips them.
 
+Every successfully compiled class refinement passes padded writer
+preflight for the public source. [refined_sizes](RefinedAdmission.lean)
+proves the size limits independently of [refined_cap](RefinedAdmission.lean).
+The [slot budget](ModuleClassLimits.lean) bounds the depth of each row
+at the given path length. [retained_bits](FlowAdmission.lean) uses the
+public width calculation for byte capacities and separately bounds the
+replayed additions, without assuming a submitted assignment satisfies
+the gates. The result is at most 253 bits and a zero cap.
+[certified](RefinedAdmission.lean) supplies the producer's `PaddedSource`.
+On this route [padded_graph](RefinedAdmission.lean) proves that the
+writer prepares a job exactly when graph projection succeeds.
+The sampler can still refuse after preparation.
+
 For one call the graph can supply `twice` or `x => twice x`.
 [PathTape.form_layout](PathTape.lean) describes two private cells
 whose sum equals the second layer's padding bit. This bit is one
@@ -1938,6 +1951,40 @@ those choices open. The raw typing judgments cover the goal and the
 package in the source signature. Class declaration bodies retain their
 indexed checks. General LF elaboration and equality on other inputs
 remain outside the theorem.
+
+### From a compiled refinement to a release
+
+[RefinedCorrect](RefinedCorrect.lean) starts with a successful snapshot
+compilation and its refinement branch. For example, apply
+`reachable_iff built front` with `built : target snap = some t` and
+`front : t.front = .refined r`. A nonempty path between the original
+constructor positions exists exactly when a checked function realizes
+the request. The path on the left has no length limit. On the right,
+the same function follows a bounded sequence of authorized calls,
+reduces to the requested output and can be packaged in all four forms.
+`recovered` applies this result to the actual cells of a graph opening.
+
+* **Verifier.** With no path, `no_job` rules out padded writer preparation.
+  In either mode `unreachable` bounds acceptance by
+  [GoldSpine.ObserverBound](GoldSpineSound.lean). It uses the verifier
+  monitor's query count and window bound. `reports` applies the same
+  accounting to a false typed claim.
+* **One padded release.** `prepared` identifies the exact typed graph inputs.
+  `issued` requires the suite's `NativeJoint.Xof` law. For the finite ideal
+  populations in `release`, the prelude and probe require budgets `Q` and
+  `N`. One simulator covers all projected graphs for that public source.
+  The [cost](GoldWriterPrivacy.lean) includes the reader calls and nonce
+  history. For a pool of size `n`, the refusal fraction is bounded by
+  `GoldPaddedRate.price n (2^20 + 68) / (2^256 * n)`, including selector
+  exhaustion. The observation keeps refusals, logs and the public verdict.
+* **Adaptive batches.** `batch` assumes one projectable graph and the
+  [call budgets](LinkedBatch.lean). Every actual request must supply a
+  typed graph, including a request that gets refused. For `m` attempts,
+  the margin uses `N + m * GoldFinish.perFile 256` after the prelude.
+
+The verifier, single release and batch have separate populations and
+bounds. The simulation results use the finite ideal model. They give
+no concrete zero-knowledge guarantee.
 
 ### Selecting a defined handler
 

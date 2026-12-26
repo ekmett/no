@@ -187,6 +187,21 @@ theorem basis_reads {gs : List Gate} {P : Nat → Prop} (ok : ∀ g ∈ gs, ∀ 
 -- original order. This pass cannot mistake it for an auxiliary test.
 def fixed (g : Gate) := (endpoints g).isNone
 
+-- With no comparisons, the sweep preserves all gates in their
+-- original order, including repeated equations and destinations.
+theorem basis_fixed {gs : List Gate} (all : ∀ g ∈ gs, fixed g) : basis gs = gs := by
+  suffices same : ∀ p s out, (sweep p gs s out).toList = out.toList ++ gs by
+    simpa [basis] using same (pool gs) ∅ #[]
+  induction gs with
+  | nil => simp [sweep]
+  | cons g gs ih =>
+    intro p s out
+    obtain ⟨head,tail⟩ := List.forall_mem_cons.mp all
+    have absent : endpoints g = none := by simpa [fixed] using head
+    simp [sweep,absent,ih tail]
+
+#print axioms basis_fixed
+
 theorem basis_keeps (gs : List Gate) : (gs.filter fixed).Sublist (basis gs) := by
   suffices keep : ∀ p s (out : Array Gate),
       (out.toList ++ gs.filter fixed).Sublist (sweep p gs s out).toList by

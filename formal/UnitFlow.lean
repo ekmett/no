@@ -17,15 +17,15 @@ structure Edge where
 def Hot (v : Values) (base n state : Nat) :=
   state < n ∧ ∀ k < n, v (base+k) = if k = state then 1 else 0
 
-private abbrev Row := Nat × List Nat
+abbrev Row := Nat × List Nat
 
-private def rows (n : Nat) (keys : List Nat) : List Row :=
+def rows (n : Nat) (keys : List Nat) : List Row :=
   let table := keys.zipIdx.groupByKey Prod.fst
   (List.range n).map fun k => (k,(table[k]?.getD []).map Prod.snd)
 
-private def cost (rs : List Row) := (rs.map fun r => r.2.length - 2).sum
+def cost (rs : List Row) := (rs.map fun r => r.2.length - 2).sum
 
-private def emit (target base : Nat) : Nat → List Row → List Gate
+def emit (target base : Nat) : Nat → List Row → List Gate
   | _, [] => []
   | aux, (k,ids)::rs =>
     equation (target+k) aux (ids.map (base+·)) ++
@@ -87,14 +87,14 @@ private theorem built (ok : build n edges input i = some b) :
   obtain ⟨⟨le,_⟩,⟨valid,nd⟩,size,count,rfl⟩ := ok
   exact ⟨le,valid,nd,by simpa [layout] using size,count,rfl⟩
 
-private def indices (keys : List Nat) (k : Nat) :=
+def indices (keys : List Nat) (k : Nat) :=
   (keys.zipIdx.filter fun p => p.1 == k).map Prod.snd
 
 private theorem rows_eq (n keys) :
     rows n keys = (List.range n).map fun k => (k,indices keys k) := by
   simp [rows,Grouped.lookup,indices]
 
-private theorem member {keys k j} : j ∈ indices keys k ↔ keys[j]? = some k := by
+theorem member {keys k j} : j ∈ indices keys k ↔ keys[j]? = some k := by
   simp [indices,List.mem_map,List.mem_filter,List.mk_mem_zipIdx_iff_getElem?]
 
 private theorem distinct (keys k) : (indices keys k).Nodup := by
@@ -170,12 +170,12 @@ private theorem one {xs : List Nat} {f : Nat → Nat} (nd : xs.Nodup)
     exact ⟨j,List.mem_cons_of_mem _ hj,
       List.forall_mem_cons.mpr ⟨by simp [bit,ne]; omega,row⟩⟩
 
-private theorem at_index {keys k m} (h : (k,m) ∈ rows n keys) :
+theorem at_index {keys k m} (h : (k,m) ∈ rows n keys) :
     k < n ∧ m = indices keys k := by
   simp [rows_eq] at h
   grind
 
-private theorem row_at (keys : List Nat) {k} (h : k < n) :
+theorem row_at (keys : List Nat) {k} (h : k < n) :
     (k,indices keys k) ∈ rows n keys :=
   by rw [rows_eq]; exact List.mem_map_of_mem (List.mem_range.mpr h)
 
@@ -328,6 +328,49 @@ theorem bound (pass : build n edges input i = some b) (mem : e ∈ edges) :
 theorem minimum (pass : build n edges input i = some b) : n ≤ b.slots.length := by
   obtain ⟨_,_,_,_,_,rfl⟩ := built pass
   simp [plan,layout]; omega
+
+theorem prior_bound (pass : build n edges input i = some b) : input+n ≤ i :=
+  (built pass).1
+
+theorem slots (pass : build n edges input i = some b) :
+    b.slots = List.replicate b.slots.length none := by
+  obtain ⟨_,_,_,_,_,rfl⟩ := built pass
+  simp [plan,layout]
+
+theorem indices_length (keys : List Nat) (k : Nat) :
+    (indices keys k).length = keys.count k := by
+  rw [indices,List.length_map,List.count_eq_length_filter]
+  conv => rhs; rw [← List.zipIdx_map_fst 0 keys,List.filter_map,List.length_map]
+  rfl
+
+theorem minimum_degree (pass : build n edges input i = some b)
+    (side : Edge → Nat) (which : side = Edge.src ∨ side = Edge.dst) (k : Nat) (inside : k < n) :
+    n + edges.length + ((edges.map side).count k - 2) ≤ b.slots.length := by
+  have mem := row_at (edges.map side) inside
+  obtain ⟨pre,post,eq⟩ := List.mem_iff_append.mp mem
+  have le : (edges.map side).count k - 2 ≤ cost (rows n (edges.map side)) := by
+    rw [eq,cost,List.map_append,List.sum_append_nat,List.map_cons,List.sum_cons]
+    simp only [indices_length]; omega
+  obtain ⟨_,_,_,_,_,rfl⟩ := built pass
+  simp only [plan,layout,List.length_replicate]
+  rcases which with rfl | rfl <;> omega
+
+-- Both banks read the same contiguous edge cells. Their scratch slices
+-- are disjoint and together occupy the entire remaining slot interval.
+theorem banks (pass : build n edges input i = some b) :
+    let src := rows n (edges.map Edge.src)
+    let dst := rows n (edges.map Edge.dst)
+    let aux := i+n+edges.length
+    (∀ e ∈ edges, e.src < n ∧ e.dst < n) ∧
+    i+b.slots.length = aux + cost src + cost dst ∧
+    b.gates = emit input (i+n) aux src ++ emit i (i+n) (aux+cost src) dst := by
+  obtain ⟨_,valid,_,_,_,rfl⟩ := built pass
+  exact ⟨valid,by simp [plan,layout,Nat.add_assoc],rfl⟩
+
+#print axioms prior_bound
+#print axioms slots
+#print axioms minimum_degree
+#print axioms banks
 
 private theorem emit_inside {rs : List Row} {base t aux lo hi : Nat}
     (start : lo ≤ aux) (room : aux + cost rs ≤ hi)

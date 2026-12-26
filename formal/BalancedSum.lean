@@ -310,6 +310,51 @@ theorem depth_le_iff (xs : List Nat) (h : Nat) : depth xs ≤ h ↔ xs.length �
   | nil => simp [depth]
   | cons => rw [depth,depth_tree]
 
+-- A branch writes exactly the half-open interval [lo,hi). The output
+-- of a leaf is its existing address. A join writes the final cell.
+inductive Branch : Nat → Nat → Nat → List Nat → Nat → List Gate → Prop where
+  | leaf (lo x) : Branch lo lo x [x] 0 []
+  | join {lo mid z x y l r a b gs hs} :
+      Branch lo mid x l a gs → Branch mid z y r b hs →
+      Branch lo (z+1) z (l++r) (max a b + 1) (gs ++ hs ++ [.add x y z])
+
+-- The last addition writes the externally supplied destination.
+inductive Row (t aux : Nat) : Nat → List Nat → Nat → List Gate → Prop where
+  | empty : Row t aux aux [] 0 [.add t t t]
+  | single (x) : Row t aux aux [x] 0 [.eq x t]
+  | join {mid hi x y l r a b gs hs} :
+      Branch aux mid x l a gs → Branch mid hi y r b hs →
+      Row t aux hi (l++r) (max a b + 1) (gs ++ hs ++ [.add x y t])
+
+private theorem Tree.branch (a : Tree) (lo : Nat) :
+    Branch lo (lo+a.cells) (a.out lo) a.leaves a.depth (a.emit lo) := by
+  induction a generalizing lo with
+  | leaf x => exact .leaf lo x
+  | join l r left right =>
+    simpa only [out,leaves,depth,emit,cells,Nat.add_assoc] using
+      Branch.join (left lo) (right (lo+l.cells))
+
+private theorem Tree.layout (a : Tree) (t aux : Nat) :
+    Row t aux (aux+(a.leaves.length-2)) a.leaves a.depth (a.row t aux) := by
+  cases a with
+  | leaf x => exact .single x
+  | join l r =>
+    have len : (l.join r).leaves.length - 2 = l.cells + r.cells := by
+      simp [Tree.length,cells]
+    rw [len,← Nat.add_assoc]
+    exact .join (l.branch aux) (r.branch (aux+l.cells))
+
+theorem layout (t aux : Nat) (xs : List Nat) :
+    Row t aux (aux+(xs.length-2)) xs (depth xs) (equation t aux xs) := by
+  cases xs with
+  | nil => exact .empty
+  | cons x xs =>
+    have h := (tree (x::xs) (by simp)).layout t aux
+    rw [leaves_tree] at h
+    exact h
+
+#print axioms layout
+
 -- A repeated input is counted twice. The two child totals occupy the
 -- last cells of their respective subtrees, including for an odd width.
 #guard Id.run do
