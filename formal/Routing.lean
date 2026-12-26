@@ -77,6 +77,23 @@ inductive Rule : Scope → Ty → Type where
   | cases : Rule Γ (either a b) → Rule Γ (.arr a c) → Rule Γ (.arr b c) → Rule Γ c
   | choice : Rule Γ a → Rule Γ a → Rule Γ a
 
+private def need (Γ : Scope) (a : Ty) (lin : Bool) :=
+  if lin then ReadMask.bits (Permutation.mask (available Γ true a)) else 0
+
+-- Take the largest requested width over the whole tree. A disabled
+-- alternative still supplies its canonical factor pair.
+def Rule.bits : {Γ : Scope} → {a : Ty} → Rule Γ a → Nat
+  | Γ,a,.read lin => need Γ a lin
+  | _,_,.lam _ t | _,_,.fst t | _,_,.snd t | _,_,.inl t | _,_,.inr t => t.bits
+  | _,_,.app _ l r | _,_,.pair l r | _,_,.choice l r => max l.bits r.bits
+  | _,_,.cases s l r => max s.bits (max l.bits r.bits)
+
+private def Powered (v : Values) (n : Nat) := 0 < n → ∃ d : Nat, v 2 = 2^d
+
+private theorem fork {v l r} (ok : Powered v (max l r)) : Powered v l ∧ Powered v r :=
+  ⟨fun h => ok (Nat.lt_of_lt_of_le h (Nat.le_max_left ..)),
+   fun h => ok (Nat.lt_of_lt_of_le h (Nat.le_max_right ..))⟩
+
 -- Each block decodes an assignment and projects an annotated term in
 -- the opposite direction. None denotes a disabled branch of a choice.
 structure Output where
@@ -112,12 +129,12 @@ private def access (Γ : Scope) (a : Ty) (lin : Bool)
 -- Only linear reads need power-of-two weights. For an unrestricted
 -- read the dense ordinal ranges over the same eligible positions and
 -- the resource footprint is identically zero.
-def read (Γ : Scope) (a : Ty) (lin : Bool) (on i : Nat) : Block :=
+def read (d : Nat) (Γ : Scope) (a : Ty) (lin : Bool) (on i : Nat) : Block :=
   let positions := available Γ lin a
   if lin then
     let q := ReadMask.lookup (Permutation.mask positions) on i
     ⟨q.slots,q.rows,q.weight,on,fun v => .var (restore true Γ (v q.weight).log2),
-      access Γ a true (some ∘ q.inputs)⟩
+      access Γ a true (some ∘ q.inputs d)⟩
   else
     let q := ChoiceTape.lookup positions on i
     ⟨q.slots,q.gates,0,0,fun v => .var (restore false Γ (q.pick v)),access Γ a false q.inputs⟩
@@ -155,11 +172,11 @@ private def select (l r : Block) (e : Option Evidence) : Option Output := do
   let result := left.sequence right
   return { result with cells := chosen ++ result.cells }
 
-def build {Γ a} (r : Rule Γ a) (on i : Nat) : Block :=
+def build (exponent : Nat) {Γ a} (r : Rule Γ a) (on i : Nat) : Block :=
   match r with
-  | .read lin => read Γ a lin on i
+  | .read lin => read exponent Γ a lin on i
   | .lam true t =>
-    let b := build t on (i+3)
+    let b := build exponent t on (i+3)
     ⟨List.replicate 3 none ++ b.slots,
       b.gates ++ [.add i i (i+2),.add (i+2) on b.w,.add (i+1) on b.c],
       i,i+1,fun v => .lam (b.term v),fun e => do
@@ -167,35 +184,35 @@ def build {Γ a} (r : Rule Γ a) (on i : Nat) : Block :=
         let w := x.w/2
         let c := x.c-1
         return ⟨w::c::(w+w)::x.cells,w,c⟩⟩
-  | .lam false t => wrap (build t on i) .lam unlam
+  | .lam false t => wrap (build exponent t on i) .lam unlam
   | .app true (a := d) f x =>
-    let l := build f on (i+2)
-    let r := build x on (i+2+l.slots.length)
+    let l := build exponent f on (i+2)
+    let r := build exponent x on (i+2+l.slots.length)
     sequence i l r (fun v => .app .one d (l.term v) (r.term v))
       fun | .app .one _ f x => some (f,x) | _ => none
   | .app false (a := d) f x =>
-    let l := build f on i
-    let r := build x on (i+l.slots.length)
+    let l := build exponent f on i
+    let r := build exponent x on (i+l.slots.length)
     ⟨l.slots ++ r.slots,l.gates ++ r.gates ++ [.eq r.w 0,.eq r.c 0],
       l.w,l.c,fun v => .app .many d (l.term v) (r.term v),
       two l r Output.paired fun | .app .many _ f x => some (f,x) | _ => none⟩
   | .pair x y =>
-    let l := build x on i
-    let r := build y on (i+l.slots.length)
+    let l := build exponent x on i
+    let r := build exponent y on (i+l.slots.length)
     paired l r
-  | .fst (b := d) p => wrap (build p on i) (.fst d) fun | .fst _ x => some x | _ => none
-  | .snd (a := d) p => wrap (build p on i) (.snd d) fun | .snd _ x => some x | _ => none
-  | .inl x => wrap (build x on i) .inl fun | .inl t => some t | _ => none
-  | .inr y => wrap (build y on i) .inr fun | .inr t => some t | _ => none
+  | .fst (b := d) p => wrap (build exponent p on i) (.fst d) fun | .fst _ x => some x | _ => none
+  | .snd (a := d) p => wrap (build exponent p on i) (.snd d) fun | .snd _ x => some x | _ => none
+  | .inl x => wrap (build exponent x on i) .inl fun | .inl t => some t | _ => none
+  | .inr y => wrap (build exponent y on i) .inr fun | .inr t => some t | _ => none
   | .cases (a:=x) (b:=y) subject left right =>
-    let s := build subject on (i+2)
-    let l := build left on (i+2+s.slots.length)
-    let r := build right on (i+2+s.slots.length+l.slots.length)
+    let s := build exponent subject on (i+2)
+    let l := build exponent left on (i+2+s.slots.length)
+    let r := build exponent right on (i+2+s.slots.length+l.slots.length)
     sequence i s (paired l r) (fun v => .cases x y (s.term v) (l.term v) (r.term v))
       fun | .cases _ _ t x y => some (t,.pair x y) | _ => none
   | .choice x y =>
-    let l := build x i (i+4)
-    let r := build y (i+1) (i+4+l.slots.length)
+    let l := build exponent x i (i+4)
+    let r := build exponent y (i+1) (i+4+l.slots.length)
     ⟨List.replicate 4 none ++ (l.slots ++ r.slots),
       l.gates ++ r.gates ++ [.add i (i+1) on,.add l.w r.w (i+2),.add l.c r.c (i+3)],
       i+2,i+3,(fun v => if v i = 1 then l.term v else r.term v),select l r⟩
@@ -218,11 +235,11 @@ def Good (Γ : Scope) (a : Ty) (term : Evidence) (w c active : Nat) :=
   (active = 1 → Core.check (types Γ) a term = true ∧
     UseCount.Cert (Quantitative.flow (grades Γ) a term) ⟨w,c⟩)
 
-theorem read_ok {Γ a lin on i} {v : Values} (zero : v 0 = 0) (unit : v 1 = 1)
-    (power : v 2 = 2^255) (fixed : Fixed v i (read Γ a lin on i).slots)
-    (pass : Accept (read Γ a lin on i).gates v) :
-    Good Γ a ((read Γ a lin on i).term v) (v (read Γ a lin on i).w)
-      (v (read Γ a lin on i).c) (v on) := by
+theorem read_ok {d Γ a lin on i} {v : Values} (zero : v 0 = 0) (unit : v 1 = 1)
+    (power : Powered v (need Γ a lin)) (fixed : Fixed v i (read d Γ a lin on i).slots)
+    (pass : Accept (read d Γ a lin on i).gates v) :
+    Good Γ a ((read d Γ a lin on i).term v) (v (read d Γ a lin on i).w)
+      (v (read d Γ a lin on i).c) (v on) := by
   cases lin with
   | false =>
     let q := ChoiceTape.lookup (available Γ false a) on i
@@ -240,18 +257,18 @@ theorem read_ok {Γ a lin on i} {v : Values} (zero : v 0 = 0) (unit : v 1 = 1)
     unfold q at hz
     simpa [read,hz,Nat.log2_two_pow,h] using read_hit hit
 
-theorem compiled {Γ a on i} (r : Rule Γ a) {v : Values}
-    (zero : v 0 = 0) (unit : v 1 = 1) (power : v 2 = 2^255)
-    (fixed : Fixed v i (build r on i).slots)
-    (pass : Accept (build r on i).gates v) :
-    Good Γ a ((build r on i).term v) (v (build r on i).w) (v (build r on i).c) (v on) := by
+theorem compiled {exponent Γ a on i} (r : Rule Γ a) {v : Values}
+    (zero : v 0 = 0) (unit : v 1 = 1) (power : Powered v r.bits)
+    (fixed : Fixed v i (build exponent r on i).slots)
+    (pass : Accept (build exponent r on i).gates v) :
+    Good Γ a ((build exponent r on i).term v) (v (build exponent r on i).w) (v (build exponent r on i).c) (v on) := by
   induction r generalizing on i with
   | read => exact read_ok zero unit power fixed pass
   | lam q t ih =>
     cases q <;> simp only [build,wrap,Function.comp_def,independent] at fixed pass ⊢
-    · exact ih fixed pass
+    · exact ih power fixed pass
     · obtain ⟨body,eqs⟩ := pass
-      have child := ih (i:=i+3) (split fixed).2 body
+      have child := ih (i:=i+3) power (split fixed).2 body
       simp [Accept,Gate.holds] at eqs
       constructor
       · intro off
@@ -266,10 +283,11 @@ theorem compiled {Γ a on i} (r : Rule Γ a) {v : Values}
         rw [eqs.1,eqs.2.1,eqs.2.2]
         exact used
   | app q f x hf hx =>
+    obtain ⟨left,right⟩ := fork (l:=f.bits) (r:=x.bits) power
     cases q <;> simp only [build,sequence,independent] at fixed pass ⊢
     · obtain ⟨⟨l,r⟩,eqs⟩ := pass
-      have fn := hf (split fixed).1 l
-      have arg := hx (split fixed).2 r
+      have fn := hf left (split fixed).1 l
+      have arg := hx right (split fixed).2 r
       simp [Accept,Gate.holds,zero] at eqs
       refine ⟨fn.1,fun active => ?_⟩
       obtain ⟨a,u⟩ := fn.2 active
@@ -279,8 +297,8 @@ theorem compiled {Γ a on i} (r : Rule Γ a) {v : Values}
     · obtain ⟨⟨l,r⟩,eqs⟩ := pass
       obtain ⟨lf,rf⟩ := split (split fixed).2
       simp only [List.length_replicate] at lf rf
-      have fn := hf lf l
-      have arg := hx rf r
+      have fn := hf left lf l
+      have arg := hx right rf r
       simp [Accept,Gate.holds] at eqs
       constructor
       · intro off
@@ -293,10 +311,11 @@ theorem compiled {Γ a on i} (r : Rule Γ a) {v : Values}
         rw [← eqs.1,← eqs.2]
         exact ⟨Bool.and_eq_true_iff.mpr ⟨a,b⟩,.seq u w⟩
   | pair x y hx hy =>
+    obtain ⟨left,right⟩ := fork (l:=x.bits) (r:=y.bits) power
     simp only [build,paired,independent] at fixed pass ⊢
     obtain ⟨⟨l,r⟩,eqs⟩ := pass
-    have first := hx (split fixed).1 l
-    have second := hy (split fixed).2 r
+    have first := hx left (split fixed).1 l
+    have second := hy right (split fixed).2 r
     simp [Accept,Gate.holds] at eqs
     refine ⟨first.1,fun active => ?_⟩
     obtain ⟨a,u⟩ := first.2 active
@@ -305,15 +324,17 @@ theorem compiled {Γ a on i} (r : Rule Γ a) {v : Values}
     exact ⟨Bool.and_eq_true_iff.mpr ⟨a,b⟩,.alt u w⟩
   | fst p ih | snd p ih | inl p ih | inr p ih =>
     simp only [build,wrap,Function.comp_def] at fixed pass ⊢
-    exact ih fixed pass
+    exact ih power fixed pass
   | cases s x y hs hx hy =>
+    obtain ⟨sp,hp⟩ := fork (l:=s.bits) (r:=max x.bits y.bits) power
+    obtain ⟨xp,yp⟩ := fork hp
     simp only [build,sequence,paired,independent] at fixed pass ⊢
     obtain ⟨⟨scrut,⟨⟨l,r⟩,same⟩⟩,sum⟩ := pass
     obtain ⟨subjectSlots,handlers⟩ := split (split fixed).2
     simp only [List.length_replicate] at subjectSlots handlers
-    have subject := hs subjectSlots scrut
-    have left := hx (split handlers).1 l
-    have right := hy (split handlers).2 r
+    have subject := hs sp subjectSlots scrut
+    have left := hx xp (split handlers).1 l
+    have right := hy yp (split handlers).2 r
     simp [Accept,Gate.holds] at same sum
     rw [← sum.1,← sum.2]
     constructor
@@ -328,12 +349,13 @@ theorem compiled {Γ a on i} (r : Rule Γ a) {v : Values}
       rw [← same.1,← same.2] at w
       exact ⟨Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨a,b⟩,c⟩,.seq u (.alt v w)⟩
   | choice x y hx hy =>
+    obtain ⟨left,right⟩ := fork (l:=x.bits) (r:=y.bits) power
     simp only [build,independent] at fixed pass ⊢
     obtain ⟨⟨l,r⟩,eqs⟩ := pass
     obtain ⟨lf,rf⟩ := split (split fixed).2
     simp only [List.length_replicate] at lf rf
-    have first := hx lf l
-    have second := hy rf r
+    have first := hx left lf l
+    have second := hy right rf r
     simp [Accept,Gate.holds] at eqs
     rw [← eqs.2.1,← eqs.2.2]
     constructor
@@ -350,33 +372,45 @@ theorem compiled {Γ a on i} (r : Rule Γ a) {v : Values}
 
 def outer (globals : Ctx) : Scope := globals.map (·,false)
 
-def Block.plan (b : Block) (source : String) : Plan :=
+def prefixSlots : Nat → Slots
+  | 0 => [some 0,some 1]
+  | d+1 => [some 0,some 1,some (2^d)]
+
+def assemble {Γ a} (r : Rule Γ a) (bits : Nat) : Block :=
+  build (bits-1) r 1 (prefixSlots bits).length
+
+def Block.plan (b : Block) (source : String) (bits : Nat) : Plan :=
   -- Over naturals, zero total is equivalent to both components being
   -- zero. The sum is a defined output even on a wholly forced path.
-  let total := 3+b.slots.length
-  ⟨256,some 0 :: some 1 :: some (2^255) :: (b.slots ++ none :: Compare.publicWords source),
+  let total := (prefixSlots bits).length + b.slots.length
+  ⟨256,prefixSlots bits ++ (b.slots ++ none :: Compare.publicWords source),
     b.gates ++ [.add b.w b.c total,.eq total 0]⟩
+
+private theorem constants {n v} (h : Fixed v 0 (prefixSlots n)) :
+    v 0 = 0 ∧ v 1 = 1 ∧ Powered v n := by
+  cases n with
+  | zero => exact ⟨h 0 _ rfl,h 1 _ rfl,fun bad => by contradiction⟩
+  | succ d => exact ⟨h 0 _ rfl,h 1 _ rfl,fun _ => ⟨d,h 2 _ rfl⟩⟩
 
 def Block.project (b : Block) (e : Evidence) : Option (List Nat) := do
   let out ← b.inputs (some e)
   return out.cells ++ [out.w + out.c]
 
 theorem transfer {globals a source inputs xs} (r : Rule (outer globals) a)
-    (ready : prepare ((build r 1 3).plan source) inputs = some xs)
-    (ok : Record.check ((build r 1 3).plan source) inputs = true) :
+    (ready : prepare ((assemble r r.bits).plan source r.bits) inputs = some xs)
+    (ok : Record.check ((assemble r r.bits).plan source r.bits) inputs = true) :
     Quantitative.verify globals (List.replicate globals.length .many) a
-      ((build r 1 3).term (values xs)) [] = some [] := by
+      ((assemble r r.bits).term (values xs)) [] = some [] := by
   have bind := (prepare_iff.mp ready).1
   obtain ⟨ys,also,_,pass⟩ := check_iff.mp ok
   obtain rfl := also.unique bind
-  have zero : values ys 0 = 0 := Scalar.constant bind rfl
-  have unit : values ys 1 = 1 := Scalar.constant bind rfl
-  have power : values ys 2 = 2^255 := Scalar.constant bind rfl
-  have fixed : Fixed (values ys) 3 ((build r 1 3).slots ++ none :: Compare.publicWords source) := by
-    intro j k h
-    rw [Nat.add_comm]
-    exact Scalar.constant bind h
-  simp only [Block.plan,independent] at pass
+  have all : Fixed (values ys) 0
+      (prefixSlots r.bits ++ ((assemble r r.bits).slots ++ none :: Compare.publicWords source)) :=
+    fun j k h => by rw [Nat.zero_add]; exact Scalar.constant bind h
+  obtain ⟨leading,fixed⟩ := split all
+  rw [Nat.zero_add] at fixed
+  obtain ⟨zero,unit,power⟩ := constants leading
+  simp only [Block.plan,independent,assemble] at pass
   obtain ⟨checked,eqs⟩ := pass
   obtain ⟨typed,used⟩ := (compiled r zero unit power (split fixed).1 checked).2 unit
   simp [Accept,Gate.holds,zero] at eqs
@@ -390,7 +424,7 @@ theorem transfer {globals a source inputs xs} (r : Rule (outer globals) a)
   rw [qs] at used
   obtain ⟨rest,run,len⟩ := Footprint.runs (UseCount.sound used) (r:=[]) (fun _ => Nat.zero_le _)
   rw [List.length_eq_zero_iff.mp len] at run
-  simp [Quantitative.verify,typed,List.countP_replicate,Quantitative.linear]
+  simp [assemble,Quantitative.verify,typed,List.countP_replicate,Quantitative.linear]
   exact run
 
 #print axioms restore_hit

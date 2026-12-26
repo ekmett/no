@@ -1442,18 +1442,23 @@ only inactive solution is `r = t = 1`. Both layouts transmit just
 the two factors. For example, the positions 1, 2 and 3 allow factor
 pairs (1, 4), (2, 2) and (4, 1).
 
-For a mask with gaps, [ReadMask.selection](formal/ReadMask.lean)
-proves that `z` selects a set bit of `M` exactly when there are
-naturals satisfying
+For masks with gaps, let `D` be the highest eligible rank across
+all such reads in the tree, including alternative branches.
+[ReadMask.selection](formal/ReadMask.lean) proves that `z` selects
+a set bit of `M` exactly when there are naturals satisfying
 
 ```
-z * w = 2^255
+z * w = 2^D
 (2*h + 1) * z + lo = M
 lo + 1 + slack = z
 ```
 
 The first equation forces a power of two. The others force an odd
-quotient and a remainder below `z`.
+quotient and a remainder below `z`. For instance, masks 18 and 9
+share the power 16 because the largest rank in either mask is 4.
+A disabled read uses the unit mask, selecting rank zero and contributing
+zero weight. A tree without sparse reads omits this shared constant.
+Regenerate plans and openings made with the old fixed power.
 
 For other monomorphic goals, [Applications.lean](formal/Applications.lean)
 builds a bounded tree of typed alternatives. A branch can introduce a lambda

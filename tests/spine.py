@@ -78,25 +78,48 @@ def record(labels, *arms, compact=False):
     return ("$boundary " if compact else "$values ") + " ".join(map(str, words)) + "\n"
 
 
+def cells_and_rows(values):
+    inputs = iter(map(int, values.split()[1:]))
+    rows = [line.split() for line in plan.read_text().splitlines()]
+    slots = [row for row in rows if row[0] in ("v", "k")]
+    cells = [next(inputs) if row[0] == "v" else int(row[1]) for row in slots]
+    return cells, slots, rows
+
+
+def rank_layout(values):
+    # Identify reads by their defining gates, independent of wire order.
+    cells, slots, rows = cells_and_rows(values)
+    add = [tuple(map(int, args)) for op, *args in rows if op == "add"]
+    mul = [tuple(map(int, args)) for op, *args in rows if op == "mul"]
+    factors = [(x, y, k) for x, y, k in mul if slots[k][0] == "k"]
+
+    # In these examples the only unused wires are the encoded source.
+    used = {int(i) for op, *args in rows if op in ("add", "mul", "eq") for i in args}
+    text = source.read_bytes()
+    source_words = [int.from_bytes(b"\x01" + text[i:i+31], "big") for i in range(0, len(text), 31)]
+    assert [v for i, v in enumerate(cells) if i not in used] == source_words
+
+    def change(updates):
+        private = (updates.get(i, cells[i]) for i, row in enumerate(slots) if row[0] == "v")
+        return "$values " + " ".join(map(str, private)) + "\n"
+
+    return cells, add, mul, factors, change
+
+
 def refute(candidate, failures=None):
     # Check the *reason* for rejection by removing only false equations.
     full.write_text(candidate)
     run(lean, "--link-spine", source, plan, full, reject=True)
     run(replay, "--boundary", plan, full, reject=True)
-    inputs = iter(map(int, candidate.split()[1:]))
-    slots, bad, kept = [], [], []
+    cells, _, rows = cells_and_rows(candidate)
+    bad, kept = [], []
     holds = {"eq": lambda x, y: x == y, "mul": lambda x, y, z: x * y == z,
              "add": lambda x, y, z: x + y == z}
-    for line in plan.read_text().splitlines():
-        op, *args = line.split()
-        if op == "v":
-            slots.append(next(inputs))
-        elif op == "k":
-            slots.append(int(args[0]))
-        elif op in holds and not holds[op](*(slots[int(i)] for i in args)):
+    for op, *args in rows:
+        if op in holds and not holds[op](*(cells[int(i)] for i in args)):
             bad.append(op)
-            continue
-        kept.append(line)
+        else:
+            kept.append(" ".join([op, *args]))
     assert bad and (failures is None or sorted(bad) == sorted(failures)), bad
     weakened.write_text("\n".join(kept) + "\n")
     run(replay, "--boundary", weakened, full)
@@ -210,18 +233,41 @@ with tempfile.TemporaryDirectory() as tmp:
     plan_for("a : type\nb : type\nr : type\njoin : a -o a -o b -o r\n"
              "%synth use : a -o b -o a -o r")
     _, sparse = encode("x y z => join x z y")
-    fields = sparse.split()
-    offset = fields.index(str(1 << 255)) + 1
-    fields[offset:offset + 7] = "1 2 3 3 2 3 0".split()
-    refute(" ".join(fields) + "\n", ["add"])
+    cells, add, mul, factors, change = rank_layout(sparse)
+    z, = (x for x, _, _ in factors if cells[x] == 1)
+    # Follow the defining equations back from the rank-zero product.
+    (odd, shifted), = [(a, b) for a, x, b in mul if x == z]
+    double, = (a for a, _, b in add if b == odd)
+    high, = (a for a, x, b in add if b == double and a == x)
+    (lo, mask), = [(x, b) for a, x, b in add if a == shifted]
+    succ, = (b for a, _, b in add if a == lo)
+    q = 3
+    rem = cells[mask] - q * cells[z]
+    refute(change({high: q // 2, double: q - 1, odd: q, shifted: q * cells[z],
+                   lo: rem, succ: rem + 1}), ["add"])
+
+    # Sparse masks 18 and 9 share the power for rank 4, including
+    # the smaller mask's read of rank zero.
+    plan_for("a : type\nb : type\nc : type\nr : type\nf : a -o a -o b -o b -o c -o r\n"
+             "%synth use : a -o b -o c -o a -o b -o r")
+    _, both = encode("x y z u v => f x u y v z")
+    cells, _, _, factors, _ = rank_layout(both)
+    ranks = (4, 1, 3, 0)
+    power = 1 << max(ranks)
+    shared, = {k for _, _, k in factors}
+    assert cells[shared] == power
+    assert sorted((cells[x], cells[y]) for x, y, _ in factors) == sorted(
+        (1 << j, power >> j) for j in ranks)
+    encode("x y z u v => f u x v y z")
 
     # Offsets 0..2 in a linear interval at ranks 1..3 use factors
     # of four. Change the factors while preserving the total weight.
     plan_for("a : type\nb : type\nr : type\njoin : b -o a -o a -o a -o r\n"
              "%synth use : a -o a -o a -o b -o r")
     _, shifted = encode("x y z w => join w x y z")
-    assert shifted.count(" 4 1 8 ") == 1
-    refute(shifted.replace(" 4 1 8 ", " 1 4 8 "), ["mul"])
+    cells, _, _, factors, change = rank_layout(shifted)
+    (z, w), = [(x, y) for x, y, _ in factors if cells[x] == 1 << (3 - 1)]
+    refute(change({z: cells[w], w: cells[z]}), ["mul"])
 
     # 3 + 2 + 2 = 7. Every weight is at most four, but three cannot divide four.
     plan_for("a : type\n%synth use : (a -o a -o a -o a) -o a -o a -o a -o a")

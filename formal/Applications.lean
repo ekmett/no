@@ -125,7 +125,7 @@ private def search : Nat → Nat → List Ty → (Γ : Scope) → (goal : Ty) �
 -- Counting slots and projecting witness cells only need to know
 -- whether the activation address is the shared unit.
 private def layout (Γ : Scope) (a : Ty) (lin conditional : Bool) :=
-  read Γ a lin (if conditional then 0 else 1) 0
+  read 0 Γ a lin (if conditional then 0 else 1) 0
 
 -- A projection may repeat a previously assembled prefix in both arms.
 -- Charge unfolded blocks before allocating any plan slots.
@@ -192,8 +192,9 @@ private def compileCore (source : String) (s : EventText.Signature) : Option (Co
           rw [empty,h.goal]
           exact proof⟩
   let r ← derive s
-  let b := build r 1 3
-  return ⟨b.plan source,b.project,b.term,rfl,fun ready ok => transfer r ready ok⟩
+  let n := r.bits
+  let b := assemble r n
+  return ⟨b.plan source n,b.project,b.term,rfl,fun ready ok => transfer r ready ok⟩
 
 -- Both branches retain the source interpretation, including the
 -- declaration order under which each reconstructed term is checked.

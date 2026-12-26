@@ -2354,7 +2354,11 @@ values. Inactive choices have a unique encoding. Only a linear read
 uses a 256-bit mask. For contiguous positions, [ReadMask.lean](ReadMask.lean)
 characterizes the possible offsets in `factors` and forces a unique
 inactive pair in `activated`. Masks with gaps use the quotient and
-remainder test in `selection`. Case subjects headed by unrestricted
+remainder test in `selection`. `Rule.bits` reserves a single power
+of two at the largest rank needed by any such mask. `sparse_exact`
+preserves every eligible rank and determines its full witness.
+Without a sparse read, the shared slot is absent.
+Case subjects headed by unrestricted
 locals or globals require an explicit graph. The bounded planner
 can omit valid terms.
 
