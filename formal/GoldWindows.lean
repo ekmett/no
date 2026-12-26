@@ -38,10 +38,12 @@ private def product (d : Nat → F) : Nat → F
   | 0 => 1
   | n+1 => product d n * d n
 
-private def inverses (n : Nat) (d : Nat → F) : Array F :=
-  let p := scan (n+1) 1 fun i x => x * d i
-  let rev := scan n (p[n]?.getD 0)⁻¹ fun i x => x * d (n-(i+1))
-  Array.ofFn fun i : Fin n => (p[i.val]?.getD 0) * (rev[n-(i.val+1)]?.getD 0)
+@[inline] private def inversesWith (mul : F → F → F) (n : Nat) (d : Nat → F) : Array F :=
+  let p := scan (n+1) 1 fun i x => mul x (d i)
+  let rev := scan n (p[n]?.getD 0)⁻¹ fun i x => mul x (d (n-(i+1)))
+  Array.ofFn fun i : Fin n => mul (p[i.val]?.getD 0) (rev[n-(i.val+1)]?.getD 0)
+
+private abbrev inverses := inversesWith (F:=F) (· * ·)
 
 private theorem inverse_ok (n : Nat) (d : Nat → F) (nz : ∀ j, j < n → d j ≠ 0)
     (i : Nat) (hi : i < n) : (inverses n d)[i]?.getD 0 = (d i)⁻¹ := by
@@ -63,7 +65,7 @@ private theorem inverse_ok (n : Nat) (d : Nat → F) (nz : ∀ j, j < n → d j 
     have := nz (n-(j+1)) (by omega)
     have := ok (n-(j+1)) (by omega)
     grind
-  unfold inverses
+  unfold inverses inversesWith
   rw [Array.getElem?_ofFn,dif_pos hi,Option.getD_some]
   rw [get inv (by omega) (congrArg (·⁻¹) (pget n (by omega))) step,pget i (by omega)]
   unfold inv
@@ -103,11 +105,13 @@ private theorem count_eq (n : Nat) : (n : F) = Opening.count n := by
 -- A rotation by g^k moves every lookup to j-k modulo n.
 private def cycleAt (n : Nat) (a : Array F) (i : Nat) := a[i%n]?.getD 0
 
-private def basis (n : Nat) (g x : F) : Array F :=
-  let a := scan n 1 fun _ z => z*g
+@[inline] private def basisWith (mul sub : F → F → F) (n : Nat) (g x : F) : Array F :=
+  let a := scan n 1 fun _ z => mul z g
   let c := (x^n-1)/(n:F)
-  let inv := inverses n fun i => x - a[i]?.getD 0
-  Array.ofFn (fun j : Fin n => c * (a[j.val]?.getD 0 * inv[j.val]?.getD 0))
+  let inv := inversesWith mul n fun i => sub x (a[i]?.getD 0)
+  Array.ofFn (fun j : Fin n => mul c (mul (a[j.val]?.getD 0) (inv[j.val]?.getD 0)))
+
+private abbrev basis := basisWith (F:=F) (· * ·) (· - ·)
 
 private theorem basis_ok {n : Nat} (pos : 0 < n) {g x : F}
     (cycle : g^n=1) (outside : x^n ≠ 1) (j : Nat) :
@@ -128,7 +132,7 @@ private theorem basis_ok {n : Nat} (pos : 0 < n) {g x : F}
     apply outside
     rw [show x = g^i by grind,Coset.power_power,Nat.mul_comm,period]
   have hj := Nat.mod_lt j pos
-  unfold cycleAt basis Wiring.weight
+  unfold cycleAt basis basisWith Wiring.weight
   rw [Array.getElem?_ofFn,dif_pos hj,Option.getD_some,
       inverse_ok n _ nz _ hj,pow _ hj,shift,count_eq,Lean.Grind.Field.div_eq_mul_inv (g^j)]
 
@@ -167,15 +171,20 @@ structure Table (F : Type) where
   select : Nat → Nat → F
   q : Nat → F
 
-def build (n : Nat) (g x : F) : Table F :=
-  let w := cycleAt n (basis n g x)
-  let sums := scan (2*n+1) 0 (fun i a => a + w i)
+-- The concrete selector reader can specialize the arithmetic without
+-- duplicating the scans or changing their indices.
+@[inline] def buildWith (mul add sub : F → F → F) (n : Nat) (g x : F) : Table F :=
+  let w := cycleAt n (basisWith mul sub n g x)
+  let sums := scan (2*n+1) 0 (fun i a => add a (w i))
   let cap := (2:F)^28
   let q := scan (2*n+1) (block w (2*n) 28) fun i a =>
     let j := 2*n-(i+1)
-    w j + 2*a - w (j+28)*cap
+    sub (add (w j) (mul 2 a)) (mul (w (j+28)) cap)
   ⟨w, fun i m => (sums[i+m]?.getD 0) - (sums[i]?.getD 0),
     fun i => q[2*n-i]?.getD 0⟩
+
+def build (n : Nat) (g x : F) : Table F :=
+  buildWith (· * ·) (· + ·) (· - ·) n g x
 
 structure Correct (n : Nat) (w : Nat → F) (t : Table F) : Prop where
   base (i : Nat) : t.lagrange i = w i
@@ -186,7 +195,7 @@ theorem correct {n : Nat} (pos : 0 < n) {g x : F}
     (cycle : g^n=1) (outside : x^n ≠ 1) :
     Correct n (fun j : Nat => Wiring.weight n x (g^j)) (build n g x) := by
   let w := fun j : Nat => Wiring.weight n x (g^j)
-  rw [build,show cycleAt n (basis n g x) = w from funext (basis_ok pos cycle outside)]
+  rw [build,buildWith,show cycleAt n (basis n g x) = w from funext (basis_ok pos cycle outside)]
   refine ⟨fun i => rfl, ?_, ?_⟩
   · intro i m hi
     have pre (j : Nat) (hj : j ≤ 2*n) :

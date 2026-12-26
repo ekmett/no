@@ -228,6 +228,57 @@ def paired (s : Spec) (ws : List E) (i : Nat) :=
       keys ws)
   else (0,0)
 
+-- Both components use the same scalar digit. Keep the accumulators
+-- in the existing packed representation until both sums are complete.
+open GoldExtend (pack unpack)
+private abbrev Duo := GoldExtend.Total × GoldExtend.Total
+
+@[inline] private def addScaled (a : E) (x : GoldWord.Word) (acc : GoldExtend.Total) :=
+  (GoldExtend.Total.scale x (pack a)).plus acc
+
+private def packed (f : Key → Nat) : List Key → List E → Duo
+  | [],_ | _,[] => (pack 0,pack 0)
+  | d::_,[a] => (GoldExtend.Total.scale (GoldWord.pack (Goldilocks.encoding.cast (f d))) (pack a),pack 0)
+  | d::ds,a::b::ws =>
+    let r := packed f ds ws
+    let x := GoldWord.pack (Goldilocks.encoding.cast (f d))
+    (addScaled a x r.1,addScaled b x r.2)
+
+private def finish (s : Duo) := (unpack s.1,unpack s.2)
+
+private theorem packed_eq (f : Key → Nat) (ds : List Key) (ws : List E) :
+    finish (packed f ds ws) = collect ds ws (fun d => enc.cast (f d)) := by
+  have mul (w : E) (x : Nat) :
+      unpack (GoldExtend.Total.scale (GoldWord.pack (Goldilocks.encoding.cast x)) (pack w)) =
+      w * enc.cast x := GoldExtend.scale_eq w _
+  have add (w : E) (x : Nat) (acc : GoldExtend.Total) :
+      unpack (addScaled w (GoldWord.pack (Goldilocks.encoding.cast x)) acc) =
+      w * enc.cast x + unpack acc := by
+    rw [← mul]
+    simp only [unpack,addScaled,GoldExtend.Total.plus,GoldWord.unpack_add]
+    rfl
+  induction ds generalizing ws with
+  | nil => simp [finish,packed,collect,GoldExtend.unpack_pack]
+  | cons d ds ih =>
+    rcases ws with _|⟨a,_|⟨b,ws⟩⟩
+    · simp [finish,packed,collect,GoldExtend.unpack_pack]
+    · simp [finish,packed,collect,GoldExtend.unpack_pack,mul]
+    rw [collect,← ih]
+    simp only [finish,packed,add]
+
+private def pairedFast (s : Spec) (ws : List E) (i : Nat) :=
+  if i < s.bytes then
+    finish (packed (fun d => DigitAgreement.digit DigitAgreement.B (s.coeff d.1 i) d.2)
+      keys ws)
+  else (0,0)
+
+@[csimp] private theorem paired_fast : paired = pairedFast := by
+  funext s ws i
+  unfold paired pairedFast
+  simp only [totals_eq,packed_eq]
+
+#print axioms paired_fast
+
 private theorem paired_eq (s : Spec) (ws : List E) (i : Nat) :
     paired s ws i = aggregate s ws i := by
   unfold paired aggregate digit EarlyRows.weight

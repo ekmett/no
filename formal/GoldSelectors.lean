@@ -63,6 +63,29 @@ private theorem outside (P : Nat) (fit : depth P ≤ 30) (i : Nat) (hi : i < 2^(
 private def phase (P a : Nat) : Table E :=
   lift (GoldWindows.build (2^depth P) (g encoding P) (shift encoding * outer encoding P ^ a))
 
+-- Use the packed single-word operations on each selector scan.
+open GoldWord (pack unpack)
+
+@[inline] private def wordOp (op : GoldWord.Word → GoldWord.Word → GoldWord.Word) (x y : F) :=
+  unpack (op (pack x) (pack y))
+
+private def phaseFast (P a : Nat) : Table E :=
+  lift (GoldWindows.buildWith (wordOp GoldWord.mul) (wordOp GoldWord.add) (wordOp GoldWord.sub)
+    (2^depth P) (g encoding P) (shift encoding * outer encoding P ^ a))
+
+@[csimp] private theorem phase_fast : phase = phaseFast := by
+  have mul : wordOp GoldWord.mul = (· * ·) := by
+    funext x y; simp [wordOp,GoldWord.unpack_mul,GoldWord.unpack_pack]
+  have add : wordOp GoldWord.add = (· + ·) := by
+    funext x y; simp [wordOp,GoldWord.unpack_add,GoldWord.unpack_pack]
+  have sub : wordOp GoldWord.sub = (· - ·) := by
+    funext x y; simp [wordOp,GoldWord.unpack_sub,GoldWord.unpack_pack]
+  funext P a
+  rw [phaseFast,mul,add,sub]
+  rfl
+
+#print axioms phase_fast
+
 private theorem phase_ok {P a : Nat} (fit : depth P ≤ 30) (ha : a < 4) :
     Correct (2^depth P) (fun j : Nat => Wiring.weight (2^depth P) (point P a) (g enc P ^ j))
       (phase P a) := by
