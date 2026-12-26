@@ -8529,6 +8529,19 @@ reader](SimulationWords.lean) decodes 32 bytes per lookup.
 before any salt or background answer. The background needs only the
 prefix used by the distinct keys reached, at most `N` words.
 
+[SimulationSetup.run](SimulationSetup.lean) counts the simulator’s
+public setup calls and returns exactly the observation of
+`SimulationBytes.run`, including on refusal. For `S` sites and fuel
+`f`, the five trees need `S−5` parent calls. Selection and outside
+sampling use at most 11 fixed digests, 100,000 SHAKE requests and
+`128f` further BLAKE3 requests. The [counter](SimulationTraffic.lean)
+charges every longer prefix in full, up to `16f(f+1)` requested bytes
+per outside counter. At fuel 256, setup therefore uses at most
+3,540,646 calls and 246,994,112 requested output bytes across all
+supported sizes. This excludes message construction, the observers
+and the later arithmetic and FRI stages. The counters are internal
+measurements and do not enter the observer’s transcript.
+
 [SimulationWork.branch](SimulationWork.lean) counts a selected
 execution with the existing vector folds. The two mixed mask
 transforms produce at most 1,179,648 table entries and 23,199,744

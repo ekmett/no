@@ -511,22 +511,27 @@ theorem declarations {raw : PriorFixation.History} {tree : MerklePrefix.History}
 -- Bounds count actual interpreter requests, including those on failed
 -- branches. A request for a longer XOF prefix is another call.
 private theorem scan_count (hash : Suite) (pin : Bytes) (fuel i : Nat) :
-    ((scan pin fuel i).run hash).1.length ≤ fuel := by
+    let entries := ((scan pin fuel i).run hash).1
+    entries.length ≤ fuel ∧ ∀ e ∈ entries, e.query.width = 32 := by
   induction fuel generalizing i with
-  | zero => exact Nat.le_refl _
+  | zero => exact ⟨Nat.le_refl _,fun _ hit => nomatch hit⟩
   | succ fuel ih =>
     rw [scan,Program.run]
     dsimp only
-    apply Nat.succ_le_succ
+    rw [List.forall_mem_cons,List.length_cons,Nat.succ_le_succ_iff]
     split
-    · exact Nat.zero_le _
+    · exact ⟨Nat.zero_le _,rfl,fun _ hit => nomatch hit⟩
     · split
-      · exact Nat.zero_le _
-      · exact ih _
+      · exact ⟨Nat.zero_le _,rfl,fun _ hit => nomatch hit⟩
+      · exact ⟨(ih _).1,rfl,(ih _).2⟩
 
 theorem selector_count (hash : Suite) (pin : Bytes) :
     ((selector pin).run hash).1.length ≤ NativeProjection.limit :=
-  scan_count ..
+  (scan_count hash pin NativeProjection.limit 0).1
+
+theorem selector_width (hash : Suite) (pin : Bytes) :
+    ∀ e ∈ ((selector pin).run hash).1, e.query.width = 32 :=
+  (scan_count hash pin NativeProjection.limit 0).2
 
 private def cost (hash : Suite) (p : Read A) := (p.run.run hash).1.length
 
@@ -651,6 +656,7 @@ theorem transcript_count (hash : Suite) (fuel : Nat) (pass : PrimeCheck.test k a
   intro draws _
   exact Nat.le_refl _
 
+#print axioms selector_width
 #print axioms selector_count
 #print axioms transcript_count
 #print axioms Program.run_bind
