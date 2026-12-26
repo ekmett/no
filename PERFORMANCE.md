@@ -812,6 +812,32 @@ for name in seats review26; do
 done
 ```
 
+### Extending the eight bit columns
+
+With [`--early`](proof/bench/README.md), the eight bit columns and the
+27 helpers share one CUDA workspace and one table upload. The CPU still
+commits to the bits before the later packet. Both public inputs used
+8,192 rows on the same shared host and release toolchain as above.
+
+The driver ran seating and scheduling with `--early`, then helpers alone
+in reverse workload order. Each case used a fresh process and CUDA
+context, pinned to CPU 2, with seven alternating CPU/CUDA pairs.
+The table reports warm medians in milliseconds. Savings are the median
+of CPU time minus CUDA time **within each pair**. The four columns on
+the right are separate medians from the `--early` runs.
+
+| Input | Saved, helpers only | Saved, both batches | CPU proof | CUDA proof | CPU bits | CUDA bits |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Seating | 41.70 | 55.74 | 256.947 | 201.230 | 13.999 | 1.503 |
+| Schedule 26 | 40.66 | 53.42 | 339.617 | 284.737 | 13.733 | 1.495 |
+
+The bit extension includes host work and transfers. CUDA events measured
+about 0.173 ms to the GPU, 0.075 ms in kernels and 0.628 ms back. Context
+and device setup cost 106–117 ms per `--early` process, exceeding the
+savings on a single proof. Every control matched all extended words,
+tape consumption and packet bytes. The CPU verified every proof and Lean
+checked each saved control against its original public source.
+
 ## SIMD and GPU
 
 ```sh

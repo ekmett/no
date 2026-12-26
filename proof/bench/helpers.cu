@@ -1,13 +1,13 @@
 // Gold padded helper extension. Reuse the Montgomery operations of lde.cu.
-// One device launch per stage across all 27 columns, four cosets interleaved.
+// One device launch per stage across the 8 or 27 columns, four cosets interleaved.
 #include "goldilocks.cuh"
 #include <cstring>
 
-constexpr int columns = 27;
+constexpr int max_columns = 27;
 constexpr int threads = 256;
 
 // Decimation in frequency leaves coefficient k at bit_reverse(k).
-__global__ void interpolate(int n, int h, const Word *inverse, Word *values) {
+__global__ void interpolate(int columns, int n, int h, const Word *inverse, Word *values) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= columns * n / 2) return;
     int a = i + (i / h) * h;
@@ -17,12 +17,12 @@ __global__ void interpolate(int n, int h, const Word *inverse, Word *values) {
 }
 
 // Domain's factors already contain 1/n and use bit-reversed row indices.
-__global__ void spread(int n, const Word *in, const Word *powers, Word *out) {
+__global__ void spread(int columns, int n, const Word *in, const Word *powers, Word *out) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < columns * 4 * n) out[i] = product(in[i/4], powers[i % (4*n)]);
 }
 
-__global__ void evaluate(int n, int h, const Word *forward, Word *values) {
+__global__ void evaluate(int columns, int n, int h, const Word *forward, Word *values) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= columns * 2 * n) return;
     int a = i + (i / (4*h)) * (4*h);
@@ -47,7 +47,7 @@ extern "C" void helpers_start() {
 // The standalone benchmark exits on any CUDA error. It never retries on CPU.
 extern "C" Workspace *helpers_new(int n, const Word *tables) {
     auto w = new Workspace{n};
-    size_t batch = columns * n * sizeof(Word);
+    size_t batch = max_columns * n * sizeof(Word);
     check(cudaMallocHost(&w->host, 5 * batch));
     check(cudaMalloc(&w->device, 5 * batch + 5 * n * sizeof(Word)));
     for (auto &event : w->events) check(cudaEventCreate(&event));
@@ -63,7 +63,11 @@ extern "C" void helpers_free(Workspace *w) {
     delete w;
 }
 
-extern "C" void helpers_run(Workspace *w, const Word *input, Word *output, float *ms) {
+extern "C" void helpers_run(Workspace *w, int columns, const Word *input, Word *output, float *ms) {
+    if (columns != 8 && columns != max_columns) {
+        std::fprintf(stderr, "invalid helper batch width\n");
+        std::exit(2);
+    }
     int n = w->n;
     const Word *inverse = w->device, *forward = inverse + n/2, *powers = forward + n/2;
     Word *in = w->device + 5*n, *out = in + columns*n;
@@ -75,10 +79,10 @@ extern "C" void helpers_run(Workspace *w, const Word *input, Word *output, float
     check(cudaMemcpyAsync(in, w->host, bytes, cudaMemcpyHostToDevice));
     check(cudaEventRecord(e[1]));
     for (int h = n/2; h; h /= 2)
-        interpolate<<<blocks(columns*n/2), threads>>>(n, h, inverse, in);
-    spread<<<blocks(columns*4*n), threads>>>(n, in, powers, out);
+        interpolate<<<blocks(columns*n/2), threads>>>(columns, n, h, inverse, in);
+    spread<<<blocks(columns*4*n), threads>>>(columns, n, in, powers, out);
     for (int h = 1; h < n; h *= 2)
-        evaluate<<<blocks(columns*2*n), threads>>>(n, h, forward, out);
+        evaluate<<<blocks(columns*2*n), threads>>>(columns, n, h, forward, out);
     check(cudaGetLastError());
     check(cudaEventRecord(e[2]));
     check(cudaMemcpyAsync(w->host + columns*n, out, 4*bytes, cudaMemcpyDeviceToHost));

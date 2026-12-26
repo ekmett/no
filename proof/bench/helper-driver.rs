@@ -1,6 +1,6 @@
 //! Standalone CUDA benchmark for public plans. Verify every packet with
 //! the ordinary CPU no-gold executable outside the issuance interval.
-use no_proof::field::bench::helpers::{control, measure, Batch};
+use no_proof::field::bench::helpers::{control_batches, measure_batches, Batch};
 use std::{
     ffi::c_void,
     io::Write,
@@ -12,7 +12,7 @@ use std::{
 extern "C" {
     fn helpers_start();
     fn helpers_new(n: i32, tables: *const u64) -> *mut c_void;
-    fn helpers_run(w: *mut c_void, input: *const u64, output: *mut u64, ms: *mut f32);
+    fn helpers_run(w: *mut c_void, columns: i32, input: *const u64, output: *mut u64, ms: *mut f32);
     fn helpers_free(w: *mut c_void);
 }
 
@@ -40,13 +40,15 @@ impl Device {
 
     fn run(&mut self, batch: Batch<'_>, ms: &mut [f32; 3]) -> Result<(), String> {
         assert_eq!(batch.n, self.n);
-        assert_eq!(batch.input.len(), 27 * self.n);
-        assert_eq!(batch.output.len(), 108 * self.n);
+        assert!(matches!(batch.columns, 8 | 27));
+        assert_eq!(batch.input.len(), batch.columns * self.n);
+        assert_eq!(batch.output.len(), 4 * batch.input.len());
         // SAFETY: the lengths match this workspace. The call synchronizes all
         // work and writes three event intervals before returning.
         unsafe {
             helpers_run(
                 self.workspace,
+                batch.columns as i32,
                 batch.input.as_ptr(),
                 batch.output.as_mut_ptr(),
                 ms.as_mut_ptr(),
@@ -83,17 +85,16 @@ fn save_control(path: &Path, proof: &[u8]) -> std::io::Result<()> {
 
 fn main() -> Result<(), String> {
     let args: Vec<_> = std::env::args().collect();
-    let (path, values, count, save) = match &args[..] {
-        [_, plan, values, count] => (plan, values, count, None),
-        [_, plan, values, count, flag, dest] if flag == "--save-control" => {
+    let early = args.get(1).is_some_and(|arg| arg == "--early");
+    let (path, values, count, save) = match &args[1 + usize::from(early)..] {
+        [plan, values, count] => (plan, values, count, None),
+        [plan, values, count, flag, dest] if flag == "--save-control" => {
             (plan, values, count, Some(Path::new(dest)))
         }
-        _ => {
-            return Err(
-                "usage: bench-helpers PLAN VALUES POSITIVE_SAMPLES [--save-control NEW_PATH]"
-                    .into(),
-            )
-        }
+        _ => return Err(
+            "usage: bench-helpers [--early] PLAN VALUES POSITIVE_SAMPLES [--save-control NEW_PATH]"
+                .into(),
+        ),
     };
     let count: usize = count
         .parse()
@@ -116,46 +117,71 @@ fn main() -> Result<(), String> {
     eprintln!("context_ms={:.3}", start.elapsed().as_secs_f64() * 1e3);
 
     let mut device = None;
-    let proof = control(&plan, &values, &mut |batch| {
-        let start = Instant::now();
-        let n = batch.n;
-        let mut d = Device::new(n, batch.tables.ok_or("missing helper tables")?);
-        eprintln!(
-            "rows={n} setup_ms={:.3} table_bytes={} h2d_bytes={} d2h_bytes={}",
-            start.elapsed().as_secs_f64() * 1e3,
-            5 * n * 8,
-            27 * n * 8,
-            108 * n * 8
-        );
+    let proof = control_batches(&plan, &values, early, &mut |batch| {
+        if let Some(tables) = batch.tables {
+            assert!(device.is_none());
+            let start = Instant::now();
+            device = Some(Device::new(batch.n, tables));
+            eprintln!(
+                "rows={} setup_ms={:.3} table_bytes={}",
+                batch.n,
+                start.elapsed().as_secs_f64() * 1e3,
+                std::mem::size_of_val(tables)
+            );
+        }
         let mut cold = [0.; 3];
-        d.run(batch, &mut cold)?;
-        eprintln!("first_h2d_kernel_d2h_ms={cold:?}");
-        device = Some(d);
+        let columns = batch.columns;
+        let bytes = std::mem::size_of_val(batch.input);
+        device
+            .as_mut()
+            .ok_or("missing helper tables")?
+            .run(batch, &mut cold)?;
+        eprintln!(
+            "columns={columns} h2d_bytes={bytes} d2h_bytes={} first_h2d_kernel_d2h_ms={cold:?}",
+            4 * bytes
+        );
         Ok(())
     })?;
     verify(&checker, path, &proof)?;
-    eprintln!("control passed all 27 columns, tape consumption, packet bytes and CPU verification");
+    eprintln!(
+        "control passed {} columns, tape consumption, packet bytes and CPU verification",
+        if early { "8 + 27" } else { "27" }
+    );
     if let Some(dest) = save {
         save_control(dest, &proof)
             .map_err(|e| format!("cannot write new control file {}: {e}", dest.display()))?;
     }
     let mut device = device.ok_or("missing device control")?;
 
-    println!("sample,backend,proof_bytes,issue_ms,helpers_ms,h2d_ms,kernel_ms,d2h_ms");
+    let extra = if early {
+        ",early_ms,early_h2d_ms,early_kernel_ms,early_d2h_ms"
+    } else {
+        ""
+    };
+    println!("sample,backend,proof_bytes,issue_ms,helpers_ms,h2d_ms,kernel_ms,d2h_ms{extra}");
     for i in 0..count {
         for gpu in [i % 2 == 1, i % 2 == 0] {
             let mut ms = [0.; 3];
-            let (proof, total, helpers) = if gpu {
-                measure(
+            let mut bits = [0.; 3];
+            let (proof, total, [first, helpers]) = if gpu {
+                measure_batches(
                     &plan,
                     &values,
-                    Some(&mut |batch| device.run(batch, &mut ms)),
+                    early,
+                    Some(&mut |batch| {
+                        let events = if batch.columns == 8 {
+                            &mut bits
+                        } else {
+                            &mut ms
+                        };
+                        device.run(batch, events)
+                    }),
                 )?
             } else {
-                measure(&plan, &values, None)?
+                measure_batches(&plan, &values, early, None)?
             };
             verify(&checker, path, &proof)?;
-            println!(
+            print!(
                 "{i},{},{},{:.3},{:.3},{:.3},{:.3},{:.3}",
                 if gpu { "cuda" } else { "cpu" },
                 proof.len(),
@@ -165,6 +191,16 @@ fn main() -> Result<(), String> {
                 ms[1],
                 ms[2]
             );
+            if early {
+                print!(
+                    ",{:.3},{:.3},{:.3},{:.3}",
+                    first.as_secs_f64() * 1e3,
+                    bits[0],
+                    bits[1],
+                    bits[2]
+                );
+            }
+            println!();
         }
     }
     Ok(())

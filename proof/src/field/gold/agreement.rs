@@ -108,11 +108,17 @@ fn gold(word: [u8; 8]) -> Option<G> {
     G::try_from(word).ok()
 }
 
+// Each batch evaluates its columns independently on the same 4n grid.
+// The bit commitment must precede the late packet and the helper batch.
 pub(super) trait Helpers {
-    fn extend(&mut self, domain: &Domain, trace: &Trace<'_>) -> Result<[Vec<G>; 27], String>;
+    fn extend<const W: usize, I: ExactSizeIterator<Item = G>>(
+        &mut self,
+        domain: &Domain,
+        column: impl Fn(usize) -> I,
+    ) -> Result<[Vec<G>; W], String>;
 }
 
-pub(super) fn column<'a>(trace: &'a Trace<'_>, j: usize) -> impl Iterator<Item = G> + 'a {
+fn column<'a>(trace: &'a Trace<'_>, j: usize) -> impl ExactSizeIterator<Item = G> + 'a {
     (0..trace.helper.len()).map(move |i| {
         if j < 3 {
             trace.helper[i][j]
@@ -125,10 +131,12 @@ pub(super) fn column<'a>(trace: &'a Trace<'_>, j: usize) -> impl Iterator<Item =
 pub(super) struct Cpu;
 
 impl Helpers for Cpu {
-    fn extend(&mut self, domain: &Domain, trace: &Trace<'_>) -> Result<[Vec<G>; 27], String> {
-        Ok(std::array::from_fn(|j| {
-            domain.extend(column(trace, j).collect())
-        }))
+    fn extend<const W: usize, I: ExactSizeIterator<Item = G>>(
+        &mut self,
+        domain: &Domain,
+        column: impl Fn(usize) -> I,
+    ) -> Result<[Vec<G>; W], String> {
+        Ok(std::array::from_fn(|j| domain.extend(column(j).collect())))
     }
 }
 
@@ -174,7 +182,7 @@ pub(super) fn issue(
         }
     }
     let first = Tree::<G, 8>::with_salts(
-        std::array::from_fn(|i| domain.extend(bits.iter().map(|row| row[i]).collect())),
+        helpers.extend(&domain, |i| bits.iter().map(move |row| row[i]))?,
         first_salts,
     )?;
     let prior = Prior {
@@ -252,7 +260,8 @@ impl Prior<'_> {
         if n == 256 {
             super::cyclic::off_grid(&trace, &p);
         }
-        let last = Tree::<G, 27>::with_salts(helpers.extend(domain, &trace)?, last_salts)?;
+        let last =
+            Tree::<G, 27>::with_salts(helpers.extend(domain, |j| column(&trace, j))?, last_salts)?;
         drop(trace);
         drop(pads);
         let helper = last.root();

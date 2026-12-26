@@ -19,6 +19,19 @@ driver=${CARGO_TARGET_DIR:-proof/target}/release/bench-helpers
 CUDA_VISIBLE_DEVICES=0 "$driver" "$d/seats.plan" "$d/seats.values" 7
 ```
 
+Add `--early` before the plan to extend the eight bit columns on CUDA
+as well. Both batches share one workspace and one upload of the domain
+tables. The CPU still commits to the bits before the later packet and the
+27 helper columns. A single control tape covers both batches in that order.
+
+```sh
+CUDA_VISIBLE_DEVICES=0 "$driver" --early "$d/seats.plan" "$d/seats.values" 7
+```
+
+With `--early`, four additional CSV fields report the bit extension
+(`early_ms`) and its upload, kernel and download times. The existing
+helper and CUDA event fields still describe the 27 helpers. Transfer sizes are per batch.
+
 The driver writes CSV to stdout and setup information to stderr. The
 initial control checks all extended words, consumed randomness and complete
 packet bytes against CPU issuance on one fresh shared tape. Every timed

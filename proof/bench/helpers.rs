@@ -1,8 +1,7 @@
 //! Only the standalone benchmark supplies a device. No tape or backend
 //! selection is exposed by the normal Gold writer.
 use super::{
-    agreement::{column, Cpu, Helpers},
-    cyclic::Trace,
+    agreement::{Cpu, Helpers},
     domain::Domain,
     layout::Mode,
     G,
@@ -19,6 +18,7 @@ use winterfell::math::StarkField;
 /// n/2 inverse, n/2 forward and 4n normalized coset factors once.
 pub struct Batch<'a> {
     pub n: usize,
+    pub columns: usize,
     pub tables: Option<&'a [u64]>,
     pub input: &'a [u64],
     pub output: &'a mut [u64],
@@ -29,25 +29,31 @@ type Device<'a> = dyn FnMut(Batch<'_>) -> Result<(), String> + 'a;
 struct Timed<'a, 'b> {
     device: Option<&'a mut Device<'b>>,
     check: bool,
-    elapsed: Option<Duration>,
+    early: bool,
+    elapsed: [Option<Duration>; 2],
 }
 
 impl Helpers for Timed<'_, '_> {
-    fn extend(&mut self, domain: &Domain, trace: &Trace<'_>) -> Result<[Vec<G>; 27], String> {
-        if self.elapsed.is_some() {
-            return Err("repeated helper batch".into());
-        }
+    fn extend<const W: usize, I: ExactSizeIterator<Item = G>>(
+        &mut self,
+        domain: &Domain,
+        column: impl Fn(usize) -> I,
+    ) -> Result<[Vec<G>; W], String> {
+        let stage = match (W, self.elapsed) {
+            (8, [None, None]) => 0,
+            (27, [Some(_), None]) => 1,
+            _ => return Err("unexpected extension batch".into()),
+        };
         let start = Instant::now();
-        let cols = if let Some(run) = &mut self.device {
-            let n = trace.helper.len();
-            let input: Vec<_> = (0..27)
-                .flat_map(|j| column(trace, j))
-                .map(|x| x.inner())
-                .collect();
-            let mut output = vec![G::MODULUS; 27 * 4 * n];
-            let tables = self.check.then(|| domain.tables());
+        let device = self.device.as_mut().filter(|_| self.early || W == 27);
+        let cols = if let Some(run) = device {
+            let n = column(0).len();
+            let input: Vec<_> = (0..W).flat_map(&column).map(|x| x.inner()).collect();
+            let mut output = vec![G::MODULUS; W * 4 * n];
+            let tables = (self.check && (W == 8 || !self.early)).then(|| domain.tables());
             run(Batch {
                 n,
+                columns: W,
                 tables: tables.as_deref(),
                 input: &input,
                 output: &mut output,
@@ -57,7 +63,7 @@ impl Helpers for Timed<'_, '_> {
             }
             if self.check {
                 for (j, actual) in output.chunks_exact(4 * n).enumerate() {
-                    let reference = domain.extend(column(trace, j).collect());
+                    let reference = domain.extend(column(j).collect());
                     if let Some(i) = reference
                         .iter()
                         .zip(actual)
@@ -78,16 +84,22 @@ impl Helpers for Timed<'_, '_> {
                     .collect()
             })
         } else {
-            Cpu.extend(domain, trace)?
+            Cpu.extend(domain, column)?
         };
-        self.elapsed = Some(start.elapsed());
+        self.elapsed[stage] = Some(start.elapsed());
         Ok(cols)
     }
 }
 
-/// Public controls only. Use one fresh test tape to compare every helper
-/// word and the entire encoded packet. Require identical tape consumption.
-pub fn control(plan: &str, values: &str, run: &mut Device<'_>) -> Result<Vec<u8>, String> {
+/// For public controls, compare every word, the full packet and tape consumption.
+/// With early enabled, check both calls in order on a single test tape.
+/// Only the first device call supplies tables, shared by both batches.
+pub fn control_batches(
+    plan: &str,
+    values: &str,
+    early: bool,
+    run: &mut Device<'_>,
+) -> Result<Vec<u8>, String> {
     let statement = GoldAdmission::new(Mode::Padded, plan)?;
     let mut tape = vec![0; statement.padded_limit()? as usize];
     File::open("/dev/urandom")
@@ -98,10 +110,11 @@ pub fn control(plan: &str, values: &str, run: &mut Device<'_>) -> Result<Vec<u8>
     let mut helpers = Timed {
         device: Some(run),
         check: true,
-        elapsed: None,
+        early,
+        elapsed: [None; 2],
     };
     let gpu = statement.prove_using(values, || Ok(&mut second), &mut helpers)?;
-    if helpers.elapsed.is_none() || first.len() != second.len() || cpu != gpu {
+    if helpers.elapsed[1].is_none() || first.len() != second.len() || cpu != gpu {
         return Err("padded helper replay mismatch".into());
     }
     Ok(gpu)
@@ -109,23 +122,29 @@ pub fn control(plan: &str, values: &str, run: &mut Device<'_>) -> Result<Vec<u8>
 
 /// Fresh issuance, including admission and encoding. The helper interval
 /// includes packing, transport, validation and conversion back to columns.
-pub fn measure(
+/// Times are returned in commitment order, early bits then helpers.
+pub fn measure_batches(
     plan: &str,
     values: &str,
+    early: bool,
     device: Option<&mut Device<'_>>,
-) -> Result<(Vec<u8>, Duration, Duration), String> {
+) -> Result<(Vec<u8>, Duration, [Duration; 2]), String> {
     let start = Instant::now();
     let statement = GoldAdmission::new(Mode::Padded, plan)?;
     let mut helpers = Timed {
         device,
         check: false,
-        elapsed: None,
+        early,
+        elapsed: [None; 2],
     };
     let proof = statement.prove_using(values, || File::open("/dev/urandom"), &mut helpers)?;
     Ok((
         proof,
         start.elapsed(),
-        helpers.elapsed.ok_or("missing helper batch")?,
+        [
+            helpers.elapsed[0].ok_or("missing early batch")?,
+            helpers.elapsed[1].ok_or("missing helper batch")?,
+        ],
     ))
 }
 
@@ -133,22 +152,7 @@ pub fn measure(
 fn helper_failure_stops_issuance() {
     let plan = "NO-NAT-1 64\nv\nv\neq 0 1\n";
     let values = "$values 2 2";
-    let mut calls = 0;
-    let error = measure(
-        plan,
-        values,
-        Some(&mut |_| {
-            calls += 1;
-            Err("transform failed".into())
-        }),
-    )
-    .unwrap_err();
-    assert_eq!(error, "transform failed");
-    assert_eq!(calls, 1);
-
-    // A complete batch of reduced words can still be wrong. Change
-    // just the last evaluation after extending every input on the CPU.
-    let error = control(plan, values, &mut |batch| {
+    fn extend(batch: &mut Batch<'_>) {
         let n = batch.n;
         let domain = Domain::new(n);
         for (src, dst) in batch
@@ -161,13 +165,61 @@ fn helper_failure_stops_issuance() {
                 *word = x.inner();
             }
         }
-        let last = batch.output.last_mut().unwrap();
-        *last = u64::from(*last == 0);
-        Ok(())
-    })
-    .unwrap_err();
-    assert!(
-        error.starts_with("helper mismatch at column 26,"),
-        "{error}"
-    );
+    }
+
+    for (early, fail_at, expected) in [
+        (false, 27, &[27][..]),
+        (true, 8, &[8][..]),
+        (true, 27, &[8, 27][..]),
+    ] {
+        let mut seen = Vec::new();
+        let error = measure_batches(
+            plan,
+            values,
+            early,
+            Some(&mut |mut batch| {
+                seen.push(batch.columns);
+                if batch.columns == fail_at {
+                    return Err("transform failed".into());
+                }
+                extend(&mut batch);
+                Ok(())
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(error, "transform failed");
+        assert_eq!(seen, expected);
+
+        // A complete batch of reduced words can still be wrong. Change
+        // just the last evaluation of each batch in turn.
+        let error = control_batches(plan, values, early, &mut |mut batch| {
+            extend(&mut batch);
+            if batch.columns == fail_at {
+                let last = batch.output.last_mut().unwrap();
+                *last = u64::from(*last == 0);
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(
+            error.starts_with(&format!("helper mismatch at column {},", fail_at - 1)),
+            "{error}"
+        );
+    }
+
+    for early in [false, true] {
+        let mut seen = Vec::new();
+        let proof = control_batches(plan, values, early, &mut |mut batch| {
+            assert_eq!(batch.tables.is_some(), seen.is_empty());
+            seen.push(batch.columns);
+            extend(&mut batch);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seen, if early { vec![8, 27] } else { vec![27] });
+        GoldAdmission::new(Mode::Padded, plan)
+            .unwrap()
+            .verify_reader(&proof[..])
+            .unwrap();
+    }
 }
