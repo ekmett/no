@@ -268,12 +268,13 @@ structure MixedAdmissible (snap : Snapshot) (src : ModuleSource.Source)
   prepared : ModuleClassDeclarations.Grouped.prepare q.assembly = some c
   inventoried : MixedTransitions.prepare q c = some inv
   heads : MixedHead.Prepared inv.table
+  originalHeads : MixedHead.Prepared inv.original
 
 theorem mixed_admissible {src : ModuleSource.Source}
     (resolved : ModuleSnapshot.resolve snap = some src) (r : ModuleApplications.MixedProgram snap src) :
     MixedAdmissible snap src r.request r.certificate r.inventory :=
   ⟨resolved,ModuleSnapshot.resolved resolved,r.selected,r.marked,r.ordinary,r.route,
-    r.parsed,r.prepared,r.inventoried,r.heads⟩
+    r.parsed,r.prepared,r.inventoried,r.heads,r.originalHeads⟩
 
 def Admitted (t : Target snap) : Prop :=
   match t.front with

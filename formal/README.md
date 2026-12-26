@@ -2704,6 +2704,23 @@ must be defined and evaluate within budget at every constructor of
 its domain. Exceeding a planning or evaluation limit leaves existence
 open. Direct replay of a supplied graph can still succeed.
 
+An unrelated device can make this calculation too large. For example,
+the [imported dispenser test](../tests/gold_spine.py) also declares
+a six-position wheel with `hold : a ⊸ a`. No sequence from `dispenser`
+to `lamp` can visit a wheel position. If the full layout exceeds a
+public state, horizon, transition or slot budget, the compiler can
+instead keep the endpoints and the types reachable from the input
+that can also reach the output. It checks the compact layout against
+the same limits before evaluating the remaining transitions.
+
+[The selection proof](ModuleApplications.lean) preserves every previously
+published target, including plan bytes and caller records. The
+[original label sequence](MixedSemantics.lean) retains its declaration
+slots, carrier and ordered dictionaries. The source frame and checks
+of unused bodies and dispatch heads still cover the entire snapshot.
+An invalid declaration, failed reduction or rejected graph never
+selects a different layout.
+
 [The payload proof](MixedPayload.lean) composes the literal LF
 products under both package presentations. Every intermediate step
 consumes the same single argument and preserves the surrounding

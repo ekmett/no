@@ -741,6 +741,43 @@ afterFeed a x = readLamp (feed x)
     source.write_text(imports + claim.replace("spare) amber", "spare) red"))
     run(projection, "--verify-gold-spine", "plain", source, proof, reject=True)
 
+    # A disconnected machine adds only irrelevant states. Its type
+    # still occupies real source slots before the dispenser.
+    spare = directory / "spare.no"
+    other = """%data position : type where
+  p0 : position
+  p1 : position
+  p2 : position
+  p3 : position
+  p4 : position
+  p5 : position
+%class wheel a where hold : a ⊸ a
+%instance wheel position where hold x = x
+"""
+    spare.write_text(other)
+    added = "%import spare\n" + imports
+    source.write_text(added + claim)
+    public = run(lean, "--spine-plan", source)
+    plan.write_bytes(public)
+    first = opening(source, f"{case} afterFeed <refl lamp red, refl lamp amber>")
+    second = opening(source, "r k => k (x => readLamp (feed x)) <p h => h, p h => h>")
+    assert first != second
+    run(lean, "--verify-closed", source, dag)
+    run(projection, "--verify-gold-spine", "plain", source, proof, reject=True)
+
+    # The original snapshot and the unvisited instance remain binding.
+    spare.write_text(other.replace("p5", "p6"))
+    assert run(lean, "--spine-plan", source) != public
+    run(lean, "--link-spine", source, plan, record, dag, reject=True)
+    spare.write_text(other.replace("hold x = x", "hold x = p0"))
+    run(lean, "--spine-plan", source, reject=True)
+    spare.write_text(other)
+    source.write_text(added.replace("%import provider\n", "") + claim)
+    run(lean, "--spine-values", dag, source, reject=True)
+    source.write_text(added + claim.replace("spare) amber", "last) amber"))
+    run(lean, "--spine-plan", source)
+    run(lean, "--spine-values", source, reject=True, reason=b"no permitted nonempty class-function path")
+
 
 def constrained(directory):
     source = directory / "findAction.no"

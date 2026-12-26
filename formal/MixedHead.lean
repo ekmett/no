@@ -46,16 +46,49 @@ def prepareUsing (table : Table q c) (σ : Signature) (same : σ = context q) :
     cases same
     exact p.down⟩
 
--- The source bound already charged the complete action/carrier
--- telescope inventory. Check one raw spine per label, never per lane.
+-- Even a compact route must check every originally admitted label.
+-- Only the transition rows and the path search use the reduced set.
+private def validate (env : Eliminators.Prefix) (same : env = MixedTransitions.Env q)
+    (result : Option (MixedTransitions.Inventory q c)) :
+    Option {inv // result = some inv ∧ Prepared inv.table} := do
+  let ⟨inv,built⟩ ← result.attach
+  let heads ← prepareUsing inv.original (MixedClosed.signature q.assembly.bundle env) (by rw [same])
+  return ⟨inv,built,fun j h => by
+    rw [inv.kept.get]
+    exact heads.down j (inv.kept.ids.subset h)⟩
+
 def prepare (q : Request src) (c : Certificate q.assembly) :
     Option {inv : MixedTransitions.Inventory q c //
-      MixedTransitions.prepare q c = some inv ∧ Prepared inv.table} := do
+      MixedTransitions.prepare q c = some inv ∧ Prepared inv.table} :=
   let env := MixedTransitions.Env q
-  let ⟨inv,built⟩ ← (MixedTransitions.prepareUsing q c env rfl).attach
-  let heads ← prepareUsing inv.table (MixedClosed.signature q.assembly.bundle env) rfl
-  return ⟨inv,built,heads.down⟩
+  validate env rfl (MixedTransitions.prepareUsing q c env rfl)
+
+def full (q : Request src) (c : Certificate q.assembly) :
+    Option {inv : MixedTransitions.Inventory q c //
+      MixedTransitions.full q c = some inv ∧ Prepared inv.table} :=
+  let env := MixedTransitions.Env q
+  validate env rfl (MixedTransitions.build false q c env rfl)
+
+theorem agree {inv} (h : MixedTransitions.full q c = some inv) :
+    (prepare q c).map Subtype.val = (full q c).map Subtype.val :=
+  congrArg (fun result => (validate (q:=q) (c:=c) (MixedTransitions.Env q) rfl result).map Subtype.val)
+    ((MixedTransitions.full_preserved h).trans h.symm)
+
+theorem full_preserved {v} (h : full q c = some v) :
+    ∃ w, prepare q c = some w ∧ w.val = v.val := by
+  apply Option.map_eq_some_iff.mp
+  rw [agree v.property.1,h]
+  rfl
+
+theorem original_prepared {v} (hit : prepare q c = some v) : Prepared v.val.original := by
+  simp only [prepare,validate,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
+    Option.some.injEq] at hit
+  obtain ⟨⟨_,_⟩,_,p,_,rfl⟩ := hit
+  exact p.down
 
 #print axioms check
 #print axioms prepare
+#print axioms agree
+#print axioms full_preserved
+#print axioms original_prepared
 end No.MixedHead

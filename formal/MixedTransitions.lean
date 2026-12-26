@@ -1,3 +1,5 @@
+import SortReach
+import SortTrim
 import MixedSource
 import GroupedActions
 import SyncPath
@@ -51,7 +53,6 @@ def Enum.cells (d : Enum a) : List Cell :=
 
 structure Space (a : Assembly) where
   blocks : List (Enum a)
-  aligned : blocks = enums a
   cells : Array Cell
   exact : cells.toList = blocks.flatMap Enum.cells
   sorts : (blocks.map Enum.atom).Nodup
@@ -68,13 +69,14 @@ theorem Space.size (s : Space a) : s.widths.sum = s.n := by
   rw [Space.n,← Array.length_toList,s.exact,List.length_flatMap]
   simp [Space.widths,Enum.cells]
 
-def space (a : Assembly) : Option (Space a) := do
-  let bs := enums a
+private def layout (bs : List (Enum a)) : Option {s : Space a // s.blocks = bs} := do
   let cells := bs.flatMap Enum.cells
   if ok : distinct (bs.map Enum.atom) ∧ distinct (cells.map Prod.snd) then
-    return ⟨bs,rfl,cells.toArray,by simp [cells],(distinct_iff _).mp ok.1,
-      by simpa using (distinct_iff _).mp ok.2⟩
+    return ⟨⟨bs,cells.toArray,by simp [cells],(distinct_iff _).mp ok.1,
+      by simpa using (distinct_iff _).mp ok.2⟩,rfl⟩
   failure
+
+def space (a : Assembly) := (layout (enums a)).map Subtype.val
 
 def outer (c : Certificate a) :=
   PlanTree.outer (c.declarations.map normal) a.bundle.header.objects.length
@@ -147,7 +149,8 @@ private def candidate (q : Request src) (c : Certificate q.assembly)
       isInner ▸ typed,by subst s; exact checked,good.2.2.1,good.2.2.2.1,good.2.2.2.2⟩
   failure
 
-def labels (q : Request src) (c : Certificate q.assembly) (s : Space q.assembly) :
+def labels (q : Request src) (c : Certificate q.assembly) (s : Space q.assembly)
+    (aligned : s.blocks = enums q.assembly) :
     Option (List (Label q c)) := do
   let a := q.assembly
   let fs := a.bundle.functions
@@ -160,7 +163,7 @@ def labels (q : Request src) (c : Certificate q.assembly) (s : Space q.assembly)
   let mut res := []
   for f in fs do
     for k in [:width a] do
-      if let some v ← candidate q c bare inner rfl rfl idx known (by rw [← s.aligned]) f.slot k then
+      if let some v ← candidate q c bare inner rfl rfl idx known (by rw [← aligned]) f.slot k then
         res := v :: res
   return res.reverse
 
@@ -224,13 +227,13 @@ def Input (s : Space q.assembly) (t : Table q c) (e : Edge) :=
 
 -- Every selected label has a nonempty domain, hence at least one
 -- transition. Count these actual source lists before allocating edges.
-theorem actions_le (s : Space q.assembly) (t : Table q c) :
+theorem actions_le (s : Space q.assembly) (t : Table q c)
+    (known : ∀ j ∈ t.ids, (t.get j).dom ∈ s.blocks.map Enum.atom) :
     t.ids.length ≤ applications s t := by
-  have one (j : Nat) : 0 < ((sources s)[(t.get j).dom]?.getD []).length := by
+  have one (j : Nat) (mem : j ∈ t.ids) : 0 < ((sources s)[(t.get j).dom]?.getD []).length := by
     unfold sources
     rw [Grouped.lookup]
-    have found := (t.get j).domain
-    rw [← s.aligned] at found
+    have found := known j mem
     obtain ⟨d,row,tag⟩ := List.mem_map.mp found
     obtain ⟨cell,mem⟩ := List.exists_mem_of_ne_nil d.cells (by
       simp [Enum.cells,d.live])
@@ -243,12 +246,14 @@ theorem actions_le (s : Space q.assembly) (t : Table q c) :
     exact List.length_pos_of_mem (a:=(cell,i)) (List.mem_filter.mpr
       ⟨List.mem_zipIdx_iff_getElem?.mpr pos,beq_iff_eq.mpr tagEq⟩)
   unfold applications
-  generalize t.ids = ids
+  clear known
+  generalize t.ids = ids at one ⊢
   induction ids with
   | nil => exact Nat.zero_le _
   | cons j js ih =>
     simp only [List.map_cons,List.sum_cons,List.length_cons]
-    exact Nat.le_trans (Nat.le_of_eq (Nat.add_comm ..)) (Nat.add_le_add (one j) ih)
+    exact Nat.le_trans (Nat.le_of_eq (Nat.add_comm ..)) (Nat.add_le_add
+      (one j List.mem_cons_self) (ih fun i mem => one i (List.mem_cons_of_mem _ mem)))
 
 private theorem lanes (ps : Points) : (Std.HashSet.ofList ps).size = ps.eraseDups.length := by
   have same : Std.HashSet.Equiv (Std.HashSet.ofList ps) (Std.HashSet.ofList ps.eraseDups) :=
@@ -259,7 +264,7 @@ private theorem lanes (ps : Points) : (Std.HashSet.ofList ps).size = ps.eraseDup
     ((Permutation.nodup_eraseDups ps).imp fun ne => beq_eq_false_iff_ne.mpr ne))
 
 private def Fits (n h p e m : Nat) :=
-  if p ≤ 1 then h = n ∧ (h+2)*(n+1) + h*e + 2*h ≤ 4096
+  if p ≤ 1 then (h+2)*(n+1) + h*e + 2*h ≤ 4096
   else SyncPath.capacity n h p e m ≤ 4096
 
 private instance {n h p e m} : Decidable (Fits n h p e m) := by unfold Fits; infer_instance
@@ -279,9 +284,173 @@ private theorem probes {n h p e m} (pos : 0 < h) (labels : m ≤ e) (fit : Fits 
   rw [show 2*h*e*(2*max 1 p) = 4*(max 1 p*(h*e)) by rw [show 4 = (2:Nat)*2 by rfl]; ac_rfl]
   omega
 
+def Table.dom (t : Table q c) (j : Nat) := (t.get j).dom
+def Table.cod (t : Table q c) (j : Nat) := (t.get j).cod
+
+structure Restriction (original kept : Table q c) : Prop where
+  ids : kept.ids.Sublist original.ids
+  get : kept.get = original.get
+  path : ∀ xs, SortTrim.Path kept.ids kept.dom kept.cod q.input.atom xs q.output.atom ↔
+    SortTrim.Path original.ids original.dom original.cod q.input.atom xs q.output.atom
+
+structure Layout (q : Request src) (c : Certificate q.assembly) where
+  space : Space q.assembly
+  table : Table q c
+  points : Points
+  position : Nat → Option Nat
+  goal : normal c.target = action q.input.atom q.output.atom
+  mapped : points.map space.rawPair = q.keys.pairs
+  endpoints : ∀ p ∈ points, Endpoints q space p
+  domains : ∀ j ∈ table.ids, table.dom j ∈ space.blocks.map Enum.atom
+
+-- A layout never changes the source. Rebuild only the dense ordinal
+-- index and resolve the same constructor keys in their original order.
+private def place (q : Request src) (c : Certificate q.assembly) (s : Space q.assembly)
+    (t : Table q c) (known : ∀ j ∈ t.ids, t.dom j ∈ s.blocks.map Enum.atom) :
+    Option (Layout q c) := do
+  let slots := slotIndex (s.cells.toList.zipIdx.map fun p => (p.1.2,p.2))
+  let pos := fun k => slots[k]?
+  let ps ← q.keys.pairs.mapM fun pair => do return (← pos pair.1,← pos pair.2)
+  if points : ps.map s.rawPair = q.keys.pairs ∧ ps.all (fun p => decide (Endpoints q s p)) ∧
+      normal c.target = action q.input.atom q.output.atom then
+    return ⟨s,t,ps,pos,points.2.2,points.1,by simpa [List.all_eq_true] using points.2.1,known⟩
+  failure
+
+def initial (q : Request src) (c : Certificate q.assembly) : Option (Layout q c) := do
+  let ⟨s,all⟩ ← layout (enums q.assembly)
+  let t ← table (← labels q c s all)
+  place q c s t (fun j _ => by rw [all]; exact (t.get j).domain)
+
+structure Budget (m : Layout q c) where
+  horizon : Nat
+  count : Nat
+  lanes : Nat
+  bounded : ObservationHorizon.boundedSorted 4096 m.space.widths m.points = some horizon
+  extent : count = applications m.space m.table
+  shared : lanes = m.points.eraseDups.length
+  fits : Fits m.space.n horizon lanes count m.table.ids.length
+
+def budget (m : Layout q c) : Option (Budget m) := do
+  let ⟨h,bounded⟩ ← (ObservationHorizon.boundedSorted 4096 m.space.widths m.points).attach
+  let count := applications m.space m.table
+  let p := (Std.HashSet.ofList m.points).size
+  if ok : count ≤ 4096 ∧ Fits m.space.n h p count m.table.ids.length then
+    return ⟨h,count,p,bounded,rfl,lanes _,ok.2⟩
+  failure
+
+def Oversized (m : Layout q c) :=
+  let h := ObservationHorizon.sortedTight m.space.widths m.points
+  let e := applications m.space m.table
+  m.space.n > 4096 ∨ h > 4096 ∨ e > 4096 ∨
+    ¬Fits m.space.n h m.points.eraseDups.length e m.table.ids.length
+
+theorem budget_none {m : Layout q c} (miss : budget m = none) : Oversized m := by
+  unfold Oversized
+  dsimp only
+  cases bound : ObservationHorizon.boundedSorted 4096 m.space.widths m.points with
+  | none =>
+    have no : ¬ (m.space.widths.sum ≤ 4096 ∧
+        ObservationHorizon.sortedTight m.space.widths m.points ≤ 4096) := by
+      rintro ⟨n,h⟩
+      have hit := ObservationHorizon.boundedSorted_iff.mpr ⟨n,h,rfl⟩
+      rw [bound] at hit
+      contradiction
+    rw [m.space.size] at no
+    omega
+  | some h =>
+    rw [budget,Option.attach_eq_some _ ⟨h,bound⟩] at miss
+    simp only [Option.bind_eq_bind,Option.bind_some] at miss
+    split at miss <;> try contradiction
+    rename_i bad
+    rw [lanes,(ObservationHorizon.boundedSorted_iff.mp bound).2.2] at bad
+    by_cases ok : 4096 < applications m.space m.table
+    · exact .inr (.inr (.inl ok))
+    exact .inr (.inr (.inr fun fit => bad ⟨Nat.le_of_not_gt ok,fit⟩))
+-- One arc per original ID, including parallel actions. The two
+-- traversals use the source order and its reverse adjacency.
+def Table.arcs (t : Table q c) := t.ids.map fun j => (t.dom j,t.cod j)
+def Table.backward (t : Table q c) := t.ids.map fun j => (t.cod j,t.dom j)
+
+abbrev Forward (t : Table q c) := SortReach.Closure t.arcs q.input.atom
+abbrev Backward (t : Table q c) := SortReach.Closure t.backward q.output.atom
+
+theorem metered (t : Table q c) (f : Forward t) (r : Backward t) :
+    f.visits + r.visits ≤ 2 * t.ids.length := by
+  simpa [Table.arcs,Table.backward,Nat.two_mul] using Nat.add_le_add f.work r.work
+
+theorem closed (t : Table q c) (f : Forward t) (r : Backward t) :
+    SortTrim.Closed t.ids t.dom t.cod q.input.atom q.output.atom f.seen r.seen := by
+  refine ⟨(f.exact _).mpr .refl,(r.exact _).mpr .refl,?_,?_⟩
+  · intro j mem known
+    exact (f.exact _).mpr (.step ((f.exact _).mp known) (List.mem_map_of_mem mem))
+  · intro j mem known
+    exact (r.exact _).mpr (.step ((r.exact _).mp known) (List.mem_map_of_mem mem))
+
+def Trimmed (m : Layout q c) (s : Space q.assembly) (t : Table q c) :=
+  Oversized m ∧ ∃ (f : Forward m.table) (r : Backward m.table),
+    s.blocks = m.space.blocks.filter (fun d => SortTrim.retain f.seen r.seen
+      q.input.atom q.output.atom d.atom) ∧
+    t.ids = m.table.ids.filter (SortTrim.keep f.seen r.seen m.table.dom m.table.cod)
+
+
+structure Selection (m : Layout q c) where
+  active : Layout q c
+  priced : Budget active
+  kept : Restriction m.table active.table
+  ordered : active.space.blocks.Sublist m.space.blocks
+  cause : (active = m ∧ (budget m).isSome) ∨ Trimmed m active.space active.table
+
+-- Keep the original order and lookup function. In particular the
+-- assigned IDs, declaration slots and dictionary order cannot change.
+private def trim (m : Layout q c) (over : Oversized m)
+    (front : Forward m.table) (back : Backward m.table) : Option (Selection m) := do
+  let f := front.seen
+  let r := back.seen
+  have closed := closed m.table front back
+  let keep := SortTrim.keep f r m.table.dom m.table.cod
+  let live := SortTrim.retain f r q.input.atom q.output.atom
+  let ⟨s,filtered⟩ ← layout (m.space.blocks.filter fun d => live d.atom)
+  let t : Table q c := ⟨m.table.ids.filter keep,m.table.get,m.table.unique.filter keep,
+    fun j h => m.table.named j (List.mem_filter.mp h).1⟩
+  have domains : ∀ j ∈ t.ids, t.dom j ∈ s.blocks.map Enum.atom := by
+    intro j hit
+    have valid := m.domains j (List.mem_filter.mp hit).1
+    obtain ⟨d,mem,same⟩ := List.mem_map.mp valid
+    rw [filtered]
+    exact List.mem_map.mpr ⟨d,List.mem_filter.mpr ⟨mem,same.symm ▸ (closed.ends hit).1⟩,same⟩
+  let ⟨picked,placed⟩ ← (place q c s t domains).attach
+  let price ← budget picked
+  have actual : picked.space = s ∧ picked.table = t := by
+    simp only [place,Option.bind_eq_bind,Option.bind_eq_some_iff] at placed
+    obtain ⟨_,_,placed⟩ := placed
+    split at placed <;> try contradiction
+    cases placed
+    exact ⟨rfl,rfl⟩
+  have kept : Restriction m.table picked.table := by
+    rw [actual.2]
+    exact ⟨List.filter_sublist,rfl,closed.path⟩
+  return ⟨picked,price,kept,by rw [actual.1,filtered]; exact List.filter_sublist,
+    .inr ⟨over,front,back,actual.1 ▸ filtered,by rw [actual.2]⟩⟩
+
+private def unchanged (m : Layout q c) (p : Budget m) (ok : budget m = some p) : Selection m :=
+  ⟨m,p,⟨.refl _,rfl,fun _ => Iff.rfl⟩,.refl _,.inl ⟨rfl,Option.isSome_of_eq_some ok⟩⟩
+
+-- Only an oversized public layout starts reachability. No transition
+-- or graph has been read at this point. Evaluation has no fallback.
+private def select (allow : Bool) (m : Layout q c) : Option (Selection m) :=
+  match priced : budget m with
+  | some p => some (unchanged m p priced)
+  | none => do
+    guard allow
+    let f := SortReach.close m.table.arcs q.input.atom
+    let r := SortReach.close m.table.backward q.output.atom
+    trim m (budget_none priced) f r
+
 structure Inventory (q : Request src) (c : Certificate q.assembly) where
   space : Space q.assembly
   table : Table q c
+  original : Table q c
+  kept : Restriction original table
   points : Points
   horizon : Nat
   edges : List Edge
@@ -335,50 +504,117 @@ private def evaluate (s : Space q.assembly) (t : Table q c)
     return ⟨edge,ok.1,reduced.trans (congrArg some ok.2)⟩
   failure
 
--- Share the same transition index and the same environment over
--- the entire inventory. Any missing result aborts the pass.
-def prepareUsing (q : Request src) (c : Certificate q.assembly)
+private def finish (m : Layout q c) (pick : Selection m)
     (env : Eliminators.Prefix) (same : env = Env q) : Option (Inventory q c) := do
-  let s ← space q.assembly
-  let slots := slotIndex (s.cells.toList.zipIdx.map fun p => (p.1.2,p.2))
-  let pos := fun k => slots[k]?
-  let ps ← q.keys.pairs.mapM fun pair => do return (← pos pair.1,← pos pair.2)
-  if points : ps.map s.rawPair = q.keys.pairs ∧ ps.all (fun p => decide (Endpoints q s p)) ∧
-      normal c.target = action q.input.atom q.output.atom then
-    let ⟨h,bounded⟩ ← (ObservationHorizon.boundedSorted 4096 s.widths ps).attach
-    let ⟨_,positive⟩ ← (guard (0 < h) : Option Unit).attach
-    let t ← table (← labels q c s)
-    let count := applications s t
-    let lanes := (Std.HashSet.ofList ps).size
-    guard (0 < count ∧ count ≤ 4096)
-    let ⟨_,fit⟩ ← (guard (Fits s.n h lanes count t.ids.length) : Option Unit).attach
-    let fuel := fuelPerAction (max count (ps.length * h))
-    guard (0 < fuel)
-    let keys := required s t
-    let rows ← keys.mapM (evaluate s t env fuel pos)
-    let edges := rows.map Row.edge
-    let actual := edges.map fun e => (e.src,e.label)
-    if shape : actual = keys ∧ distinct actual then
-      have len : count = edges.length :=
-        (applications_eq s t).trans (by simpa only [actual,List.length_map] using congrArg List.length shape.1.symm)
-      return ⟨s,t,ps,h,edges,points.2.2,points.1,
-        by simpa [List.all_eq_true] using points.2.1,
-        by
-          rw [← MixedTransitions.lanes]
-          exact probes (Nat.pos_of_ne_zero (by simpa [guard] using positive)) (actions_le s t)
-            (show Fits s.n h lanes count t.ids.length by simpa [guard] using fit),
-        bounded,shape.1,(distinct_iff _).mp shape.2,by
-          intro e hit
-          obtain ⟨r,_,rfl⟩ := List.mem_map.mp hit
-          exact r.sorted,by
-          intro e hit
-          obtain ⟨r,_,rfl⟩ := List.mem_map.mp hit
-          rw [← len,← show env = ClassEvaluation.Grouped.environment q.assembly.bundle from same]
-          exact r.done⟩
+  let a := pick.active
+  let b := pick.priced
+  let h := b.horizon
+  let count := b.count
+  let s := a.space
+  let t := a.table
+  let ⟨_,positive⟩ ← (guard (0 < h) : Option Unit).attach
+  guard (0 < count ∧ (b.lanes ≤ 1 → h = s.n))
+  let fuel := fuelPerAction (max count (a.points.length * h))
+  guard (0 < fuel)
+  let keys := required s t
+  let rows ← keys.mapM (evaluate s t env fuel a.position)
+  let edges := rows.map Row.edge
+  let actual := edges.map fun e => (e.src,e.label)
+  if good : actual = keys ∧ distinct actual then
+    have len : count = edges.length :=
+      b.extent.trans ((applications_eq s t).trans
+        (by simpa only [actual,List.length_map] using congrArg List.length good.1.symm))
+    return ⟨s,t,m.table,pick.kept,a.points,h,edges,a.goal,a.mapped,a.endpoints,
+      by
+        rw [← b.shared]
+        exact probes (Nat.pos_of_ne_zero (by simpa [guard] using positive)) (by rw [b.extent]; exact actions_le s t a.domains) b.fits,
+      b.bounded,good.1,(distinct_iff _).mp good.2,by
+        intro e hit
+        obtain ⟨r,_,rfl⟩ := List.mem_map.mp hit
+        exact r.sorted,by
+        intro e hit
+        obtain ⟨r,_,rfl⟩ := List.mem_map.mp hit
+        rw [← len,← show env = ClassEvaluation.Grouped.environment q.assembly.bundle from same]
+        exact r.done⟩
   failure
+
+def build (allow : Bool) (q : Request src) (c : Certificate q.assembly)
+    (env : Eliminators.Prefix) (same : env = Env q) : Option (Inventory q c) := do
+  let m ← initial q c
+  let chosen ← select allow m
+  finish m chosen env same
+
+def prepareUsing (q : Request src) (c : Certificate q.assembly)
+    (env : Eliminators.Prefix) (same : env = Env q) : Option (Inventory q c) :=
+  build true q c env same
 
 def prepare (q : Request src) (c : Certificate q.assembly) :=
   prepareUsing q c (Env q) rfl
 
+def full (q : Request src) (c : Certificate q.assembly) :=
+  build false q c (Env q) rfl
+
+variable {inv : Inventory q c}
+
+-- On every admitted full layout the result, including all failures
+-- in reduction or table validation, is the same.
+theorem stable {m : Layout q c} (first : initial q c = some m)
+    (fits : (budget m).isSome) : prepare q c = full q c := by
+  obtain ⟨p,ok⟩ := Option.isSome_iff_exists.mp fits
+  unfold prepare prepareUsing full build
+  rw [first]
+  simp only [Option.bind_eq_bind,Option.bind_some,select]
+  split
+  · rfl
+  · rename_i bad; rw [ok] at bad; contradiction
+
+private theorem full_layout (hit : full q c = some inv) :
+    ∃ m, initial q c = some m ∧ (budget m).isSome ∧ inv.original = inv.table := by
+  obtain ⟨m,start,chosen,ok,done⟩ :=
+    (show ∃ m, initial q c = some m ∧ ∃ chosen, select false m = some chosen ∧
+      finish m chosen (Env q) rfl = some inv by
+      simpa only [full,build,Option.bind_eq_bind,Option.bind_eq_some_iff] using hit)
+  unfold select at ok
+  split at ok
+  · rename_i p found
+    cases ok
+    refine ⟨m,start,Option.isSome_of_eq_some found,?_⟩
+    simp only [finish,Option.bind_eq_bind,Option.bind_eq_some_iff] at done
+    obtain ⟨_,_,_,_,_,_,_,_,done⟩ := done
+    split at done <;> try contradiction
+    cases done
+    rfl
+  · contradiction
+
+theorem original_of_full (hit : full q c = some inv) : inv.original = inv.table := by
+  obtain ⟨_,_,_,same⟩ := full_layout hit
+  exact same
+
+theorem full_preserved (hit : full q c = some inv) : prepare q c = some inv := by
+  obtain ⟨_,start,room,_⟩ := full_layout hit
+  exact (stable start room).trans hit
+
+-- A successful extension after failure of the full route records the
+-- precise structural obstruction and the original table for replay.
+theorem compacted (miss : full q c = none) (hit : prepare q c = some inv) :
+    ∃ m, initial q c = some m ∧ inv.original = m.table ∧
+      inv.space.blocks.Sublist m.space.blocks ∧ Trimmed m inv.space inv.table := by
+  obtain ⟨m,start,rest⟩ := Option.bind_eq_some_iff.mp hit
+  obtain ⟨pick,_,done⟩ := Option.bind_eq_some_iff.mp rest
+  rcases pick.cause with ⟨_,fits⟩ | compact
+  · rw [stable start fits,miss] at hit
+    contradiction
+  simp only [finish,Option.bind_eq_bind,Option.bind_eq_some_iff] at done
+  obtain ⟨_,_,_,_,_,_,_,_,done⟩ := done
+  split at done <;> try contradiction
+  cases done
+  exact ⟨m,start,rfl,pick.ordered,compact⟩
+
+#print axioms budget_none
+#print axioms compacted
 #print axioms prepare
+#print axioms metered
+#print axioms stable
+#print axioms original_of_full
+#print axioms full_preserved
 end No.MixedTransitions

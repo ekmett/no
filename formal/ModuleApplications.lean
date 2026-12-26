@@ -275,6 +275,7 @@ structure MixedProgram (snap : Snapshot) (src : EventText.ModuleSource.Source)
   inventory : MixedTransitions.Inventory request certificate
   inventoried : MixedTransitions.prepare request certificate = some inventory
   heads : MixedHead.Prepared inventory.table
+  originalHeads : MixedHead.Prepared inventory.original
   typed : MixedPath.Program request certificate inventory
   built : MixedPath.compile request certificate inventory = some typed
 
@@ -362,6 +363,33 @@ private def chooseClass (resolved : EventText.ModuleSnapshot.resolve snap = some
         (.wider input.assembled input.certificate input.prepared
           (Option.attach_eq_none_iff.mp first) (Option.attach_eq_none_iff.mp second))
 
+-- The two readers differ only in which layouts they admit. Both must
+-- validate every original LF head, use the same program builder and
+-- pass the ordinary frame and final publication checks.
+private def publishMixed {q : MixedSource.Request src}
+    {c : ModuleClassDeclarations.Grouped.Certificate q.assembly}
+    (resolved : EventText.ModuleSnapshot.resolve snap = some src)
+    (scope : ClassScope snap src) (marked : usesRefinement src = true)
+    (parsed : MixedSource.select src = some (.inr q))
+    (prepared : ModuleClassDeclarations.Grouped.prepare q.assembly = some c)
+    (inv : MixedTransitions.Inventory q c)
+    (built : MixedTransitions.prepare q c = some inv)
+    (heads : MixedHead.Prepared inv.table) (original : MixedHead.Prepared inv.original) :
+    Option (Target snap) := do
+  let ⟨p,checked⟩ ← (MixedPath.compile q c inv).attach
+  publish resolved (.mixed ⟨scope,marked,q,parsed,c,prepared,inv,built,heads,original,p,checked⟩)
+
+def fullMixed {q : MixedSource.Request src}
+    {c : ModuleClassDeclarations.Grouped.Certificate q.assembly}
+    (resolved : EventText.ModuleSnapshot.resolve snap = some src)
+    (scope : ClassScope snap src) (marked : usesRefinement src = true)
+    (parsed : MixedSource.select src = some (.inr q))
+    (prepared : ModuleClassDeclarations.Grouped.prepare q.assembly = some c) :
+    Option (Target snap) := do
+  let ⟨inv,ok⟩ ← MixedHead.full q c
+  publishMixed resolved scope marked parsed prepared inv
+    (MixedTransitions.full_preserved ok.1) ok.2 (by rw [MixedTransitions.original_of_full ok.1]; exact ok.2)
+
 private def classes (scope : ClassScope snap src)
     (resolved : EventText.ModuleSnapshot.resolve snap = some src) : Option (Target snap) := do
   if marked : usesRefinement src then
@@ -378,9 +406,9 @@ private def classes (scope : ClassScope snap src)
       return finish resolved (.refined r) v.output
     | .inr q =>
       let ⟨c,prepared⟩ ← (ModuleClassDeclarations.Grouped.prepare q.assembly).attach
-      let ⟨inv,ready⟩ ← MixedHead.prepare q c
-      let ⟨p,built⟩ ← (MixedPath.compile q c inv).attach
-      publish resolved (.mixed ⟨scope,marked,q,parsed,c,prepared,inv,ready.1,ready.2,p,built⟩)
+      let ⟨v,hit⟩ ← (MixedHead.prepare q c).attach
+      publishMixed resolved scope marked parsed prepared v.val v.property.1 v.property.2
+        (MixedHead.original_prepared hit)
   else
     match prior : EventText.ModuleClassAssembly.assemble src with
     | some a =>
@@ -419,6 +447,60 @@ private theorem target_scope (resolved : EventText.ModuleSnapshot.resolve snap =
     rw [scope.ordinary] at overlap
     contradiction
   rw [dif_pos route]
+
+-- Equality is of the full target, including graph reader, assignment
+-- inverse and serialized bytes. In particular a failed later check
+-- cannot authorize a different search or a second evaluation.
+theorem target_full {q : MixedSource.Request src}
+    {c : ModuleClassDeclarations.Grouped.Certificate q.assembly}
+    (resolved : EventText.ModuleSnapshot.resolve snap = some src)
+    (scope : ClassScope snap src) (marked : usesRefinement src = true)
+    (parsed : MixedSource.select src = some (.inr q))
+    (prepared : ModuleClassDeclarations.Grouped.prepare q.assembly = some c)
+    (same : MixedTransitions.prepare q c = MixedTransitions.full q c) :
+    target snap = fullMixed resolved scope marked parsed prepared := by
+  rw [target_scope resolved scope]
+  unfold classes
+  rw [dif_pos marked,Option.attach_eq_some _ ⟨.inr q,parsed⟩]
+  simp only [Option.bind_eq_bind,Option.bind_some]
+  rw [Option.attach_eq_some _ ⟨c,prepared⟩]
+  simp only [Option.bind_some]
+  unfold fullMixed
+  cases hit : MixedHead.full q c with
+  | some v =>
+    obtain ⟨w,chosen,eq⟩ := MixedHead.full_preserved hit
+    rw [Option.attach_eq_some _ ⟨w,chosen⟩]
+    obtain ⟨_,_⟩ := w
+    obtain ⟨_,_⟩ := v
+    cases eq
+    rfl
+  | none =>
+    have fail : MixedHead.prepare q c = none := by
+      cases now : MixedHead.prepare q c with
+      | none => rfl
+      | some v =>
+        have pass := MixedHead.agree (same.symm.trans v.property.1)
+        rw [now,hit] at pass
+        contradiction
+    rw [Option.attach_eq_none_iff.mpr fail]
+    rfl
+
+#print axioms target_full
+
+theorem full_preserved {q : MixedSource.Request src}
+    {c : ModuleClassDeclarations.Grouped.Certificate q.assembly}
+    {resolved : EventText.ModuleSnapshot.resolve snap = some src}
+    {scope : ClassScope snap src} {marked : usesRefinement src = true}
+    {parsed : MixedSource.select src = some (.inr q)}
+    {prepared : ModuleClassDeclarations.Grouped.prepare q.assembly = some c}
+    {t : Target snap} (ok : fullMixed resolved scope marked parsed prepared = some t) :
+    target snap = some t := by
+  obtain ⟨v,_,_⟩ := Option.bind_eq_some_iff.mp ok
+  rw [target_full resolved scope marked parsed prepared
+    ((MixedTransitions.full_preserved v.property.1).trans v.property.1.symm)]
+  exact ok
+
+#print axioms full_preserved
 
 theorem target_classes (resolved : EventText.ModuleSnapshot.resolve snap = some src)
     (input : ClassInput snap src)
