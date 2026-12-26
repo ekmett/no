@@ -419,9 +419,85 @@ struct Application {
     f: Id,
     pos: usize,
     local: bool,
-    inspected: bool,
+    // Original Pi at the current operand of an inspected run. Its
+    // domain retains the holes shared by repeated fields.
+    inspected: Option<Id>,
+    // Remaining fields with checked type arguments marked for lookahead.
+    marked: Option<Id>,
     expected: Option<Id>,
     want: Option<Id>,
+}
+
+// Only an operand can supply a signed name. An expected result
+// can expose a path to that name under more rigid applications, but
+// the path itself is never a substitution.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Widen {
+    Declared(Id),
+    Derived(Id),
+    Nested { ty: Id, sibling: bool },
+}
+
+impl Widen {
+    fn index(k: &Kernel, a: Id, sibling: Option<Sibling>) -> Option<Self> {
+        match k.node(a) {
+            // A sibling may supply a closed subtree. An expectation
+            // can only pass on a path containing an older hole.
+            App(..) => match (sibling, k.fixed_under(a, 0)) {
+                (Some(_), true) => Some(Self::Nested {
+                    ty: a,
+                    sibling: true,
+                }),
+                (None, false) => Some(Self::Nested {
+                    ty: a,
+                    sibling: false,
+                }),
+                _ => None,
+            },
+            Const if k.constant_type(a) == TYPE => Some(if sibling?.direct {
+                Self::Declared(a)
+            } else {
+                Self::Derived(a)
+            }),
+            Var(i) => {
+                let names = sibling?.names;
+                names
+                    .get(names.len().checked_sub(i + 1)?)?
+                    .map(Self::Derived)
+            }
+            _ => None,
+        }
+    }
+
+    fn carrier(self) -> Option<Id> {
+        match self {
+            Self::Declared(ty) | Self::Derived(ty) => Some(ty),
+            Self::Nested { .. } => None,
+        }
+    }
+}
+
+// A leaf needs only one spelling. A composite index can occur in
+// several positions, each constraining different children. Keep their
+// paths in encounter order and share them until a rigid child opens.
+struct Hints {
+    first: Widen,
+    rest: Vec<Widen>,
+}
+
+impl Hints {
+    fn new(first: Widen) -> Self {
+        Self {
+            first,
+            rest: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Sibling<'a> {
+    names: &'a [Option<Id>],
+    direct: bool,
 }
 
 struct Operand {
@@ -492,7 +568,8 @@ struct Elab<'a> {
     written: &'a HashSet<Id>,
     locals: Vec<Id>,
     holes: HashMap<Id, Hole>,
-    widen: HashMap<Id, Id>,
+    widen: HashMap<Id, Hints>,
+    additional: HashSet<(Id, Widen)>,
     external_markers: bool,
     trail: Option<Vec<(Id, Option<Hole>)>>,
     pending: Vec<Deferred>,
@@ -514,6 +591,7 @@ impl<'a> Elab<'a> {
             locals: locals.to_vec(),
             holes: HashMap::new(),
             widen: HashMap::new(),
+            additional: HashSet::new(),
             external_markers: false,
             trail: None,
             pending: Vec::new(),
@@ -1786,7 +1864,7 @@ impl<'a> Elab<'a> {
             };
             if let Some(carrier) = (a == INT)
                 .then_some(INT)
-                .or_else(|| self.widen.get(&a).copied())
+                .or_else(|| self.widen.get(&a).and_then(|h| h.first.carrier()))
             {
                 if self.normal(ty, d)? == NAT {
                     if a != INT {
@@ -2207,7 +2285,8 @@ impl<'a> Elab<'a> {
             args,
             f: head,
             pos: 0,
-            inspected: false,
+            inspected: None,
+            marked: None,
             local: self.expansion.as_ref().is_some_and(|e| e.contains(head)),
             expected,
             want,
@@ -2375,39 +2454,81 @@ impl<'a> Elab<'a> {
         Ok(f)
     }
 
-    // Only a closed leaf under matching rigid heads supplies an index.
-    // A list constructor can inherit the same hint from its parent.
-    // Leave the actual choice to the argument which would default to nat.
-    fn integer_indices(&mut self, pattern: Id, actual: Id, sibling: bool) -> Result<(), String> {
+    // Rigid result indices can forward an earlier sibling constraint.
+    // For list (list ?a), the outer cons receives a path to list ?a.
+    // Only the inner cons sees the signed leaf belonging to ?a.
+    fn integer_indices(
+        &mut self,
+        pattern: Id,
+        actual: Id,
+        supplied: Option<Sibling>,
+    ) -> Result<(), String> {
         let mut pairs = Vec::new();
-        let pattern = self.k.whnf(pattern)?;
-        let actual = self.k.whnf(actual)?;
-        self.k.rigid_pairs(pattern, actual, |k, p, a| {
-            if self.holes.get(&p).is_some_and(|h| h.solution.is_none()) {
-                if let Some(&hint) = self.widen.get(&a) {
-                    pairs.push((p, hint));
-                } else if sibling && matches!(k.node(a), Const) && k.constant_type(a) == TYPE {
-                    pairs.push((p, a));
+        let mut sites = Vec::new();
+        let mut pending = std::collections::VecDeque::new();
+        let mut next = Some((pattern, actual, supplied));
+        while let Some((pattern, actual, supplied)) = next {
+            let pattern = self.k.whnf(pattern)?;
+            let actual = self.k.whnf(actual)?;
+            self.k.rigid_pairs(pattern, actual, |k, p, a| {
+                let hole = self.holes.get(&p).is_some_and(|h| h.solution.is_none());
+                if hole || matches!(k.node(p), App(..)) && self.widen.contains_key(&a) {
+                    sites.push((p, a, hole));
+                }
+                false
+            })?;
+            for (p, a, hole) in sites.drain(..) {
+                let Some(paths) = self.widen.get(&a) else {
+                    if let Some(hint) = Widen::index(self.k, a, supplied) {
+                        pairs.push((p, hint));
+                    }
+                    continue;
+                };
+                for (i, &hint) in std::iter::once(&paths.first).chain(&paths.rest).enumerate() {
+                    if i != 0 {
+                        self.k.tick()?;
+                    }
+                    if hole {
+                        pairs.push((p, hint));
+                    } else if let Widen::Nested { ty, sibling } = hint {
+                        pending.push_back((p, ty, sibling.then(Sibling::default)));
+                    }
                 }
             }
-            false
-        })?;
-        for (hole, ty) in pairs {
-            if self.k.whnf(ty)? == INT {
-                self.widen.entry(hole).or_insert(ty);
+            next = pending.pop_front();
+        }
+        for (hole, hint) in pairs {
+            if let Some(ty) = hint.carrier() {
+                if self.k.whnf(ty)? != INT {
+                    continue;
+                }
+            }
+            let paths = self.widen.entry(hole).or_insert_with(|| Hints::new(hint));
+            match (paths.first, hint) {
+                (Widen::Nested { .. }, Widen::Nested { .. })
+                    if paths.first != hint && self.additional.insert((hole, hint)) =>
+                {
+                    paths.rest.push(hint);
+                }
+                // Preserve the first directly declared name, including aliases.
+                (Widen::Nested { .. }, Widen::Declared(_) | Widen::Derived(_))
+                | (Widen::Derived(_), Widen::Declared(_)) => {
+                    *paths = Hints::new(hint);
+                }
+                _ => {}
             }
         }
         Ok(())
     }
 
-    // Read a later operand's declared type without elaborating its
-    // arguments or inserting dictionaries. Only rigid positions in that
-    // type are usable, so no local variable crosses a binder.
-    fn declared_result(&mut self, mut x: Id) -> Result<Option<Id>, String> {
-        let mut arity = 0;
-        while let App(f, _) = self.k.node(x) {
+    // Read only the declared spine. Index the consumed binders so that
+    // a result such as tag a can name a supplied type constant. Never
+    // substitute raw terms, solve an implicit or choose a dictionary here.
+    fn declared_indices(&mut self, domain: Id, mut x: Id, mut direct: bool) -> Result<(), String> {
+        let mut spine = Vec::new();
+        while let App(f, arg) = self.k.node(x) {
             self.k.tick()?;
-            arity += 1;
+            spine.push((arg, self.written.contains(&x)));
             x = f;
         }
         let mut ty = match self.k.node(x) {
@@ -2416,34 +2537,60 @@ impl<'a> Elab<'a> {
                 let j = self.source_index(i)?;
                 self.locals[self.locals.len() - j - 1]
             }
-            Integer(_) => INT,
-            _ => return Ok(None),
-        };
-        for _ in 0..arity {
-            self.k.tick()?;
-            let Pi(_, _, body, vis) = self.k.node(ty) else {
-                return Ok(None);
-            };
-            if vis == Binder::Implicit {
-                return Ok(None);
+            Symbol(_) if self.expansion.as_ref().is_some_and(|e| e.contains(x)) => {
+                direct = false;
+                self.local_value(x, self.locals.len())?.1
             }
+            Integer(_) => INT,
+            _ => return Ok(()),
+        };
+        let mut args = Vec::new();
+        while let Some(&(arg, written)) = spine.last() {
+            self.k.tick()?;
+            let Pi(q, dom, body, vis) = self.k.node(ty) else {
+                return Ok(());
+            };
+            direct &= vis != Binder::Implicit;
+            let mut name = None;
+            if vis != Binder::Implicit || (written && !self.k.constraint_binder(q, dom, vis)) {
+                if written && vis != Binder::Implicit {
+                    return Ok(());
+                }
+                if dom == TYPE
+                    && matches!(self.k.node(arg), Const)
+                    && self.k.constant_type(arg) == TYPE
+                {
+                    name = Some(arg);
+                }
+                spine.pop();
+            }
+            args.push(name);
             ty = body;
         }
-        Ok(Some(ty))
+        let supplied = Sibling {
+            names: &args,
+            direct,
+        };
+        self.integer_indices(domain, ty, Some(supplied))
     }
 
-    fn integer_fields(&mut self, mut tail: Id, call: &Application) -> Result<(), String> {
+    fn integer_fields(
+        &mut self,
+        mut tail: Id,
+        call: &Application,
+        parent: Option<&Resume>,
+    ) -> Result<(), String> {
+        let mut direct = true;
         for &(x, written) in call.args.iter().rev() {
             self.k.tick()?;
-            let Pi(_, domain, body, vis) = self.k.node(tail) else {
+            let Pi(q, domain, body, vis) = self.k.node(tail) else {
                 return Ok(());
             };
-            if written || vis == Binder::Implicit {
+            if written != (vis == Binder::Implicit) || self.k.constraint_binder(q, domain, vis) {
                 return Ok(());
             }
-            if let Some(actual) = self.declared_result(x)? {
-                self.integer_indices(domain, actual, true)?;
-            }
+            direct &= !written;
+            self.declared_indices(domain, x, direct)?;
             tail = body;
         }
         // A rigid result may transport an existing sibling constraint.
@@ -2452,7 +2599,22 @@ impl<'a> Elab<'a> {
         if let Some(expected) = call.want.filter(|_| !self.widen.is_empty()) {
             let result = self.k.whnf(tail)?;
             if matches!(self.k.node(result), App(..)) {
-                self.integer_indices(result, expected, false)?;
+                // A supplied family can expose a rigid head absent from
+                // the declared field. Try the instantiated domain first.
+                if !self.k.fixed_under(expected, 0) {
+                    self.integer_indices(result, expected, None)?;
+                }
+                // Earlier elements can solve a shared index. The
+                // original field still records where it came from.
+                if let Some(Resume::Apply(parent, _)) = parent {
+                    for t in [parent.inspected, parent.marked].into_iter().flatten() {
+                        if let Pi(_, original, _, _) = self.k.node(t) {
+                            if original != expected && !self.k.fixed_under(original, 0) {
+                                self.integer_indices(result, original, None)?;
+                            }
+                        }
+                    }
+                }
             }
         }
         Ok(())
@@ -2533,21 +2695,24 @@ impl<'a> Elab<'a> {
                 {
                     self.reject_dictionary(q, dom)?;
                     call.args.pop();
-                    if self.k.signed
-                        && !call.inspected
+                    if let Some(previous) = call.inspected {
+                        if let Pi(_, _, body, _) = self.k.node(previous) {
+                            call.inspected = Some(body);
+                        }
+                    } else if self.k.signed
                         && (!call.args.is_empty() || !self.widen.is_empty() && call.want.is_some())
                         && !self.holes.is_empty()
                         && !self.k.fixed_under(dom, d)
                     {
-                        self.integer_fields(cod, &call)?;
-                        call.inspected = true;
+                        self.integer_fields(cod, &call, pending.last())?;
+                        call.inspected = Some(t);
                     }
                     pending.push(Resume::Apply(call, operand));
                     return Ok(Step::Enter(a, Some(dom)));
                 }
                 _ => {
                     // A new implicit run can introduce different carriers.
-                    call.inspected = false;
+                    call.inspected = None;
                     let hole = self.fresh(call.head, call.pos);
                     self.request_dictionary(hole, q, dom)?;
                     ty = self.attach(&mut call, operand, hole)?;
@@ -2578,7 +2743,68 @@ impl<'a> Elab<'a> {
         if self.focus.is_some() {
             self.weights.insert(call.f, arg.grade);
         }
+        if self.k.signed && !call.args.is_empty() {
+            self.mark_argument(call, &arg, x)?;
+        }
         self.k.subst(arg.body, x)
+    }
+
+    // Ordinary substitution makes a supplied index indistinguishable
+    // from an unrelated constant. Retain its occurrences in a separate
+    // view of the telescope. Markers never enter the term or its type.
+    fn mark_argument(
+        &mut self,
+        call: &mut Application,
+        arg: &Operand,
+        x: Id,
+    ) -> Result<(), String> {
+        let prior = call.marked.take().and_then(|t| match self.k.node(t) {
+            Pi(_, _, body, _) => Some(body),
+            _ => None,
+        });
+        let body = prior.unwrap_or(arg.body);
+        if self.k.fixed_under(body, 0) {
+            return Ok(());
+        }
+        if arg.domain == TYPE && self.k.fixed_under(x, 0) {
+            let hint = match self.k.node(x) {
+                // Unfold a type synonym for a compound index but keep
+                // the written name if it denotes the signed leaf.
+                Const if x == INT => Some(Widen::Derived(x)),
+                Const if self.k.rigid_head(x).is_none() => {
+                    let ty = self.k.whnf(x)?;
+                    if ty == INT {
+                        Some(Widen::Derived(x))
+                    } else if matches!(self.k.node(ty), App(..)) {
+                        Some(Widen::Nested { ty, sibling: true })
+                    } else {
+                        None
+                    }
+                }
+                App(..) => Some(Widen::Nested {
+                    ty: x,
+                    sibling: true,
+                }),
+                _ => None,
+            };
+            if let Some(hint) = hint {
+                let key = self.k.symbol("written type".into());
+                self.widen.insert(key, Hints::new(hint));
+                call.marked = Some(self.k.subst(body, key)?);
+                return Ok(());
+            }
+        }
+        if prior.is_some() {
+            // A checked family can reveal another rigid head.
+            call.marked = Some(
+                if matches!(self.k.node(arg.domain), Pi(..)) && matches!(self.k.node(x), Const) {
+                    self.k.subst(body, x)?
+                } else {
+                    body
+                },
+            );
+        }
+        Ok(())
     }
 }
 

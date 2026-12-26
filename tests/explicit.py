@@ -2079,6 +2079,85 @@ place : permutation 2 Xs -o tasks Xs""")
     assert compile_proof(source, "result = take [n] i") == compile_proof(
         source, "result = take {int} [(of_nat n)] i")
 
+    # One signed index reaches every element, including a tail read
+    # after earlier elements have solved the shared list type.
+    nested = take.replace("-> a -o", "-> list (list a) -o")
+    source.write_text("%use lists\n" + tags + nested + "%synth result : nat")
+    assert compile_proof(source, "result = let y = i in take [[],[n,n],[n]] y") == compile_proof(
+        source, "result = take {int} [[],[(of_nat n),(of_nat n)],[(of_nat n)]] i")
+    assert compile_proof(source, "result = take {int} [[n],[n]] i") == compile_proof(
+        source, "result = take {int} [[(of_nat n)],[(of_nat n)]] i")
+    verify(source, "result = take [[(-0)]] j", reject=True)
+    verify(source, "result = take {nat} [[n]] i", reject=True)
+
+    box = ("box : type -> type\nput : {0 a : type} -> a -o box a\n"
+           "id : {0 a : type} -> a -o a\n")
+    producers = ("mark : (0 a : type) -> tag a\n"
+                 "stamp : {0 a : type} -> a -o tag int\n")
+    boxed = take.replace("-> a -o", "-> box (box a) -o")
+    source.write_text(tags + box + producers + boxed + "%synth result : nat")
+    for tag in ("(mark int)", "(stamp n)", "(stamp {nat} n)"):
+        assert compile_proof(source, f"result = take (put (put (id n))) {tag}") == compile_proof(
+            source, "result = take {int} (put {box int} (put {int} (of_nat (id {nat} n)))) " + tag)
+    # Writing the carrier explicitly retains its occurrences. Only
+    # the result of the opaque id is widened, even beneath two boxes.
+    source.write_text(tags + box + boxed + "s : type = int\nbs : type = box s\n"
+                      "fixed : {0 a : type} -> box int -o tag a -o nat\n%synth result : nat")
+    for prefix in ("take {s} (put", "take (put {box s}", "take (put {bs}"):
+        ty = "bs" if prefix.endswith("{bs}") else "box s"
+        assert compile_proof(source, f"result = {prefix} (put (id n))) i") == compile_proof(
+            source, f"result = take {{s}} (put {{{ty}}} (put {{s}} (of_nat (id {{nat}} n)))) i")
+    verify(source, "result = fixed {int} (put n) i", reject=True)
+    verify(source, "result = take {int} (put (put {nat} n)) i", reject=True)
+
+    source.write_text(tags + box + boxed.replace("tag a -o", "{0 w : tag a} ->")
+                      + "%synth result : nat")
+    assert compile_proof(source, "result = take (put (put n)) {i}") == compile_proof(
+        source, "result = take {int} (put {box int} (put {int} (of_nat n))) {i}")
+    verify(source, "result = take (put (put n))", reject=True)
+
+    # The preceding family argument can expose a rigid field head.
+    source.write_text(tags + box +
+                      "use : {0 a b : type} -> b -o (0 f : type -> type) -> f a -o tag a -o nat\n"
+                      "%synth result : nat")
+    assert compile_proof(source, "result = use n box (put n) i") == compile_proof(
+        source, "result = use {int} {nat} n box (put {int} (of_nat n)) i")
+
+    # The first rigid occurrence still supplies the alias. Conversely,
+    # an unconstrained first occurrence must not hide a later hint.
+    duo = tags + box + "duo : type -> type -> type\n"
+    source.write_text(duo + "s : type = int\nsi : tag s\n"
+                      "dup : {0 a : type} -> a -o duo (box a) (box a)\n"
+                      "use : {0 a b c : type} -> c -o (0 f : type -> type) -> "
+                      "duo (f a) (box b) -o tag a -o tag b -o nat\n%synth result : nat")
+    for order, t in (("si i", "s"), ("i si", "int")):
+        assert compile_proof(source, f"result = use n box (dup n) {order}") == compile_proof(
+            source, f"result = use {{{t}}} {{{t}}} {{nat}} n box (dup {{{t}}} (of_nat n)) {order}")
+    source.write_text(duo + "dup : {0 a : type} -> a -o duo a a\n"
+                      "use : {0 a b : type} -> duo (box a) (box b) -o tag b -o nat\n"
+                      "%synth result : nat")
+    assert compile_proof(source, "result = use (dup (put n)) i") == compile_proof(
+        source, "result = use {int} {int} (dup {box int} (put {int} (of_nat n))) i")
+
+    # Different occurrences of t can constrain different coordinates.
+    for first, second in (("a", "d"), ("c", "b")):
+        source.write_text(duo + "dup : {0 t : type} -> t -o duo t t\n"
+                          "join : {0 p q : type} -> p -o q -o duo p q\n"
+                          "use : {0 a b c d : type} -> duo (duo a b) (duo c d) -o "
+                          f"tag {first} -o tag {second} -o nat\n%synth result : nat")
+        for tag, ty, y in (("i", "int", "(of_nat n)"), ("j", "nat", "n")):
+            assert compile_proof(source, f"result = use (dup (join n n)) i {tag}") == compile_proof(
+                source, f"result = use {{int}} {{{ty}}} {{int}} {{{ty}}} "
+                f"(dup {{duo int {ty}}} (join {{int}} {{{ty}}} (of_nat n) {y})) i {tag}")
+
+    # The directly declared alias keeps its spelling even when a
+    # computed index supplies an equivalent type earlier.
+    source.write_text(tags + producers + "s : type = int\nsi : tag s\n"
+                      "accept : {0 a : type} -> a -o tag a -o tag a -o nat\n%synth result : nat")
+    for earlier in ("(mark int)", "(stamp n)"):
+        assert compile_proof(source, f"result = accept n {earlier} si") == compile_proof(
+            source, f"result = accept {{s}} (of_nat n) {earlier} si")
+
     required = take.replace("{0 a : type} ->", "{0 a : type}, [get a].")
     getter = "%class get a where\n  value : a -> nat\n"
     for instance in ("", "%instance get int where\n  value x = 0\n"):
