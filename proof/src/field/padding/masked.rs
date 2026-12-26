@@ -10,6 +10,7 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 
 mod frame;
+mod terminal;
 
 fn horner(f: &Field, coefficients: &[Element], x: Element) -> Element {
     coefficients
@@ -107,6 +108,7 @@ fn audit(source: &str, full: &str, nonce: [u8; 32], reserved: usize) -> Result<(
         horner(f, col, point)
     });
     assert_eq!(openings, expected);
+    terminal::audit(f, integer, table, point, &frame.body, &request, reply)?;
 
     // Reuse the honest prover's Q + sum of fifteen terms. Reweight Q
     // by adding (c-1)Q, the identity in MaskedMix.payload.
