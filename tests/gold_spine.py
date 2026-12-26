@@ -22,11 +22,15 @@ def run(tool, *args, reject=False):
     return p.stdout
 
 
-def opening(source, body):
+def compile_graph(source, body):
     term.write_text(f"{source.stem} = {body}\n")
     dag.write_bytes(run(check, "--compile-proof", term, source))
     term.unlink()
     run(check, "--verify-proof", dag, source)
+
+
+def opening(source, body):
+    compile_graph(source, body)
     values = run(lean, "--spine-values", dag, source)
     assert values.startswith(b"$values ")
     record.write_bytes(values)
@@ -98,13 +102,11 @@ def refuse(mode, name, data):
     changed.unlink()
 
 
-def verify(source, mode, *, derived=False):
+def verify(source, mode, *, claim=b"inhabitation relative to the declared globals"):
     run(gold, "verify", mode, plan, proof)
     plan.unlink()
     assert list(root.iterdir()) == [proof]
     status = run(projection, "--verify-gold-spine", mode, source, proof)
-    claim = (b"inhabitation from checked data and definitions" if derived else
-             b"inhabitation relative to the declared globals")
     assert claim in status, status
     assert b"$values" not in status and b"NO-LF-1" not in status, status
     if source.suffix == ".lno":
@@ -319,11 +321,107 @@ unused : {token} = keep tick
     issue(source, "plain")
     dag.unlink()
     plan.write_bytes(public)
-    verify(source, "plain", derived=True)
+    verify(source, "plain", claim=b"inhabitation from checked data and definitions")
     for edit in (changed, bodies.replace("keep tick", "tick")):
         install(edit)
         assert run(lean, "--spine-plan", source) != public
         run(projection, "--verify-gold-spine", "plain", source, proof, reject=True)
+
+
+def class_spine(directory):
+    source = directory / "advance.no"
+    methods = directory / "actions.no"
+    provider = directory / "switch.no"
+    (directory / "colors.lno").write_text(
+        "Signal colors\n\n> %data color : type where\n>   red : color\n>   blue : color\n")
+    signature = """%class action a where
+  start : a
+  step : a -o a
+twice : {0 a : type, w d : action a}. a -o a = a d x => step (step x)
+spare : {0 a : type, w d : action a}. a = a d => start
+"""
+    implementation = """%import colors
+%open colors
+%import actions
+%instance actions::action color where
+  start = red
+  step x = case x of
+    red => blue
+    blue => red
+"""
+    methods.write_text(signature)
+    provider.write_text(implementation)
+    (directory / "wrapper.no").write_text("%import switch\n")
+    imports = "%import colors\n%import actions\n%import switch\n"
+    goal = "%synth advance : colors::color -o colors::color\n"
+    source.write_text(imports + goal)
+    public = run(lean, "--spine-plan", source)
+    plan.write_bytes(public)
+    compile_graph(source, "x => x")
+    run(lean, "--spine-values", dag, source, reject=True)
+    issue(source, "plain", reject=True)
+    assert not proof.exists()
+    first = opening(source, "x => actions::step x")
+    second = opening(source, "x => actions::twice x")
+    assert first != second
+
+    # Changing the import order and opening actions preserves the call.
+    called = dag.read_bytes()
+    source.write_text("%import switch\n%import actions\n%open actions\n%import colors\n" + goal)
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    opening(source, "x => twice x")
+    assert dag.read_bytes() == called
+
+    # Change only the direct edge to the provider or the class.
+    # In either case all three modules remain reachable.
+    for indirect in (imports.replace("switch", "wrapper"), imports.replace("%import actions\n", "")):
+        source.write_text(indirect + goal)
+        run(lean, "--spine-plan", source, reject=True)
+        run(lean, "--spine-values", dag, source, reject=True)
+        issue(source, "plain", reject=True)
+        assert not proof.exists()
+    source.write_text(imports + goal)
+
+    # A valid edit to the transition still invalidates this graph.
+    provider.write_text(implementation.replace("red => blue", "red => red"))
+    run(lean, "--spine-plan", source)
+    run(lean, "--spine-values", dag, source, reject=True)
+    provider.write_text(implementation.replace("    blue => red\n", ""))
+    run(lean, "--spine-plan", source, reject=True)
+
+    # Rust can assume a postulate in the instance. A checked class
+    # proof cannot silently turn it into a declared global.
+    assumed = implementation.replace("%instance", "assumed : color\n%instance")
+    provider.write_text(assumed.replace("start = red", "start = assumed"))
+    compile_graph(source, "x => actions::twice x")
+    run(lean, "--spine-plan", source, reject=True)
+    issue(source, "plain", reject=True)
+    assert not proof.exists()
+    dag.write_bytes(called)
+    provider.write_text(implementation)
+    for bad in (signature.replace("step (step x)", "step start"),
+                signature.replace("a d => start", "a d => twice")):
+        methods.write_text(bad)
+        run(lean, "--spine-plan", source, reject=True)
+    methods.write_text(signature)
+
+    plan.unlink()
+    record.unlink()
+    issue(source, "plain")
+    dag.unlink()
+    plan.write_bytes(public)
+    verify(source, "plain", claim=b"inhabitation from checked class instances with coherent dispatch")
+
+    # Editing spare leaves the graph intact but changes the public claim.
+    methods.write_text(signature.replace("a d => start", "a d => step start"))
+    revised = run(lean, "--spine-plan", source)
+    assert revised != public
+    plan.write_bytes(revised)
+    opening(source, "x => actions::twice x")
+    assert dag.read_bytes() == called
+    for path in (plan, record, dag):
+        path.unlink()
+    run(projection, "--verify-gold-spine", "plain", source, proof, reject=True)
 
 
 with tempfile.TemporaryDirectory() as public:
@@ -365,5 +463,11 @@ for split in (False, True):
         plan, term, dag, record, proof = (
             root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
         definitions(Path(public), split=split)
+
+with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    plan, term, dag, record, proof = (
+        root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
+    class_spine(Path(public))
 
 print("Lean verified Core and indexed LF inhabitation from source and Gold proof alone")

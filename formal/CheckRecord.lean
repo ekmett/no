@@ -199,9 +199,7 @@ open No.EventText
 -- directive, even an orphan instance, commits the entire snapshot to
 -- the class checker. A rejected graph cannot select another reader.
 private def moduleChecker (src : ModuleSource.Source) : String → Bool :=
-  let usesClasses (u : ModuleSource.Unit) :=
-    u.tokens.any fun token => token == "%class" || token == "%instance"
-  if usesClasses src.entry || src.files.any usesClasses then
+  if No.ModuleApplications.usesClasses src then
     ModuleClassClosed.check src
   else ModuleClosed.check src
 

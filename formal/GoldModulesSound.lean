@@ -2,9 +2,9 @@ import GoldModules
 import GoldSpineSound
 import ModuleDefinitionValidity
 
-/- An empty definition list permits a relative signature. Otherwise
-   every public body must justify its own declaration before the
-   reader interprets the private evidence for the goal. -/
+/- The source determines the kind of claim before proof input begins.
+   Definitions and classes justify all their declarations. A class
+   witness must also invoke a method with directly available evidence. -/
 namespace No.GoldModules
 open EventText
 open EventText.ModuleSnapshot (Snapshot)
@@ -74,17 +74,58 @@ def Admissible (snap : Snapshot) (src : ModuleSource.Source) (a : ModuleAssembly
   (∀ d ∈ a.defs, ModuleAssembly.Declared src d) ∧
   (a.defs ≠ [] → ∃ decls goal, Definitions a decls goal)
 
-theorem admissible (t : Target snap) : Admissible snap t.src t.assembly := by
-  refine ⟨t.resolved,ModuleSnapshot.resolved t.resolved,t.assembled,t.route,t.visible,
-    ModuleAssembly.assembled_body t.assembled,?_⟩
+open ModuleApplications (Ordinary ClassProgram)
+open ModuleClassDeclarations (Certificate)
+
+private theorem ordinary_admissible {src : ModuleSource.Source}
+    (resolved : ModuleSnapshot.resolve snap = some src) (o : Ordinary snap src) :
+    Admissible snap src o.assembly := by
+  refine ⟨resolved,ModuleSnapshot.resolved resolved,o.assembled,o.route,o.visible,
+    ModuleAssembly.assembled_body o.assembled,?_⟩
   intro nonempty
-  obtain ⟨q,_,checked⟩ := t.declarations.derived nonempty
+  obtain ⟨q,_,checked⟩ := o.declarations.derived nonempty
   exact ⟨q.declarations,q.target,definitions checked⟩
+
+-- The anonymous provider table is in source order. The certificate
+-- checks every registered entry, including entries absent from a proof.
+structure ClassAdmissible (snap : Snapshot) (src : ModuleSource.Source)
+    (a : ModuleClassAssembly.Assembly) (c : Certificate a.probe) : Prop where
+  resolved : ModuleSnapshot.resolve snap = some src
+  ordered : ModuleSnapshot.Resolved snap src
+  ordinary : ModuleAssembly.assemble src = none
+  route : ModuleApplications.ClassRoute snap src
+  assembled : ModuleClassAssembly.assemble src = some a
+  prepared : ModuleClassDeclarations.prepare a.probe = some c
+  visible : ∀ x ∈ a.visible, ModuleClassAssembly.Visible src x
+  imports : a.imports = src.entry.imports
+  instances : a.probe.instances = a.providers.map ModuleClassAssembly.Provider.inst
+  origin : ∃ decl, ModuleClassAssembly.Declared src decl ∧
+    a.probe.name = decl.name ∧ a.probe.param = decl.param ∧
+    a.probe.methods = decl.methods ∧ a.probe.helpers = decl.helpers ∧
+    ∀ p ∈ a.providers, ModuleClassAssembly.ProvidedFor src decl p
+
+private theorem class_admissible {src : ModuleSource.Source}
+    (resolved : ModuleSnapshot.resolve snap = some src) (c : ClassProgram snap src) :
+    ClassAdmissible snap src c.assembly c.certificate :=
+  ⟨resolved,ModuleSnapshot.resolved resolved,c.ordinary,c.route,c.assembled,c.prepared,
+    ModuleClassAssembly.assembled c.assembled,ModuleClassAssembly.imports c.assembled,
+    ModuleClassAssembly.instances c.assembled,ModuleClassAssembly.declared c.assembled⟩
+
+def Admitted (t : Target snap) : Prop :=
+  match t.front with
+  | .ordinary o => Admissible snap t.src o.assembly
+  | .classes c => ClassAdmissible snap t.src c.assembly c.certificate
+
+theorem admissible (t : Target snap) : Admitted t := by
+  unfold Admitted
+  cases t.front with
+  | ordinary o => exact ordinary_admissible t.resolved o
+  | classes c => exact class_admissible t.resolved c
 
 -- Replay the bounded public reader on the canonical plan. These source
 -- and packet guarantees hold independently of the ideal-model bound.
 theorem verified {hash fuel proof} (pass : verify hash fuel mode snap proof = true) :
-    ∃ t : Target snap, target snap = some t ∧ Admissible snap t.src t.assembly ∧
+    ∃ t : Target snap, target snap = some t ∧ Admitted t ∧
       ModuleFrame.recover t.tape.slots = some snap ∧
       GoldVerifierInput.verify hash fuel mode t.text.toUTF8 none ⟨proof.toArray⟩ = true ∧
       (GoldTrial.cap t.tape = 0 ∧ proof.length ≤ GoldCRTReader.limit ∨
@@ -100,17 +141,27 @@ theorem verified {hash fuel proof} (pass : verify hash fuel mode snap proof = tr
   cases Option.some.inj (decoded.symm.trans t.decoded)
   exact ⟨t,built,admissible t,t.recovered,replay,by simpa [ByteArray.size] using size⟩
 
-theorem unsupported (no : ¬∃ src a, Admissible snap src a) (hash : Suite) (fuel : Nat) (mode : Mode) :
+-- Both kinds of public context must be unsupported before rejecting
+-- every proof independently of its label.
+def Supported (snap : Snapshot) : Prop :=
+  (∃ src a, Admissible snap src a) ∨ (∃ src a c, ClassAdmissible snap src a c)
+
+theorem unsupported (no : ¬Supported snap) (hash : Suite) (fuel : Nat) (mode : Mode) :
     (prepare hash fuel mode snap).toOption = none ∧
     ∀ proof, verify hash fuel mode snap proof = false := by
   have absent : target snap = none := by
     cases target snap with
     | none => rfl
-    | some t => exact False.elim (no ⟨_,_,admissible t⟩)
+    | some t =>
+      exfalso
+      apply no
+      cases t.front with
+      | ordinary o => exact .inl ⟨_,_,ordinary_admissible t.resolved o⟩
+      | classes c => exact .inr ⟨_,_,_,class_admissible t.resolved c⟩
   exact ⟨by simp [prepare,plan,ModuleApplications.planText,absent,Except.toOption],fun _ => invalid absent⟩
 
 -- A failed definition cannot be treated as an assumption by selecting
--- a different signature for the same original files.
+-- a different signature or class program for the same original files.
 theorem invalid_definitions {src a} (resolved : ModuleSnapshot.resolve snap = some src)
     (assembled : ModuleAssembly.assemble src = some a) (nonempty : a.defs ≠ [])
     (bad : ¬∃ decls goal, Definitions a decls goal) (hash : Suite) (fuel : Nat) (mode : Mode) :
@@ -120,11 +171,14 @@ theorem invalid_definitions {src a} (resolved : ModuleSnapshot.resolve snap = so
   | none => rfl
   | some t =>
     cases Option.some.inj (resolved.symm.trans t.resolved)
-    cases Option.some.inj (assembled.symm.trans t.assembled)
-    obtain ⟨_,_,_,_,_,_,required⟩ := admissible t
-    exact False.elim (bad (required nonempty))
+    cases t.front with
+    | ordinary o =>
+      cases Option.some.inj (assembled.symm.trans o.assembled)
+      obtain ⟨_,_,_,_,_,_,required⟩ := ordinary_admissible t.resolved o
+      exact False.elim (bad (required nonempty))
+    | classes c => rw [c.ordinary] at assembled; contradiction
 
--- The two claims are disjoint by the actual source definition list.
+-- The ordinary claims are distinguished by the definition list.
 -- The derived branch needs no validity assumption for opaque objects.
 def Evidence (a : ModuleAssembly.Assembly) : Claim → Prop
   | .relative => a.defs = [] ∧ GoldSpine.Evidence a.header
@@ -134,25 +188,91 @@ def Evidence (a : ModuleAssembly.Assembly) : Claim → Prop
       ∃ e, Index.verify Γ ty e ∧ Usage.run (e.flow (Index.signature Γ)) [] = some [] ∧
         (∀ v R ρ δ μ, IndexPositive.Meaning a.header v R ρ ty δ μ) ∧
         IndexPositive.blocked a.header ty = false
+  | .classes => False
 
-def Holds (snap : Snapshot) (claim : Claim) : Prop :=
-  ∃ src a, Admissible snap src a ∧ Evidence a claim
+-- The recovered term dispatches at least once. Every such head has a
+-- visible method or forwarding helper and a visible concrete carrier.
+-- The dictionary itself must come from the entry or a direct import.
+structure ClassEvidence (a : ModuleClassAssembly.Assembly) (c : Certificate a.probe)
+    (e : Index.Proof) : Prop where
+  legal : ModuleClassHeads.Legal a c 0 true e
+  coherent : Classes.Coherent c.registration 0 e
+  dispatch : ∃ depth method carrier dict, ModuleClassHeads.Occurs e depth method carrier dict ∧
+    ModuleClassHeads.Call a c method carrier dict
+  verified : Index.verify (c.declarations.map Index.normal) (Index.normal c.target) e
+  usage : Usage.run (e.flow (Index.signature (c.declarations.map Index.normal))) [] = some []
+  meaning : ∀ v R ρ δ μ, IndexPositive.Meaning c.registration.header v R ρ (Index.normal c.target) δ μ
+  clear : IndexPositive.blocked c.registration.header (Index.normal c.target) = false
+
+theorem class_evidence {a : ModuleClassAssembly.Assembly} {c : Certificate a.probe}
+    (p : ModuleClassPlan.Program a c) {frame : String} {words xs : List Nat}
+    (ready : Record.prepare (p.q.plan frame) words = some xs)
+    (checked : Record.check (p.q.plan frame) words = true) :
+    ClassEvidence a c (p.q.evidence (Record.values xs)) := by
+  have legal := p.replay ready checked
+  have typed := PlanTree.transfer (source := frame) p.q ready checked
+  rw [p.declarations,p.target] at typed
+  obtain ⟨usage,meaning,clear⟩ := c.closed typed
+  exact ⟨legal,legal.coherent,legal.dispatch,typed,usage,meaning,clear⟩
+
+-- Extract a source position for the selected dictionary and its typed
+-- body. An anonymous provider is never authorized by name lookup.
+theorem ClassAdmissible.dispatch {src : ModuleSource.Source} {a : ModuleClassAssembly.Assembly}
+    {c : Certificate a.probe} {e : Index.Proof}
+    (source : ClassAdmissible snap src a c) (evidence : ClassEvidence a c e) :
+    ∃ n m k j name, ∃ p : ModuleClassAssembly.Provider, ∃ body raw,
+      ModuleClassHeads.Occurs e n m k j ∧
+      ModuleClassHeads.Invokes c.registration m ∧
+      (c.registration.header.objects.map Prod.fst)[m]? = some name ∧
+      ModuleClassAssembly.Visible src name ∧
+      c.registration.header.atoms[k]? = some p.inst.carrier ∧
+      ModuleClassAssembly.Visible src p.inst.carrier ∧
+      a.providers[j - ModuleClassClosed.first c.registration]? = some p ∧
+      ModuleClassAssembly.Provided src p ∧ ModuleClassClosed.Direct src.entry.imports p ∧
+      c.registration.instances.lookup k = some (j,raw) ∧
+      Nonempty (Classes.SourceEntry c.registration c.declarations (m,body)) ∧
+      Nonempty (Classes.SourceEntry c.registration c.declarations (j,raw)) := by
+  obtain ⟨n,m,k,j,occurs,call⟩ := evidence.dispatch
+  obtain ⟨name,head,seen⟩ := call.head
+  obtain ⟨atom,atKey,visible⟩ := call.atom
+  obtain ⟨_,p,provider,direct,carrier,_⟩ := call.provider
+  rw [source.imports] at direct
+  cases Option.some.inj (carrier.symm.trans atKey)
+  obtain ⟨body,raw,_,found,method,dict⟩ := call.typed
+  exact ⟨n,m,k,j,name,p,body,raw,occurs,call.invokes,head,source.visible name seen,carrier,
+    source.visible _ visible,provider,ModuleClassAssembly.provided source.assembled p
+      (List.mem_of_getElem? provider),direct,found,method,dict⟩
+
+def Holds (snap : Snapshot) : Claim → Prop
+  | .classes => ∃ src a c e, ClassAdmissible snap src a c ∧ ClassEvidence a c e
+  | claim => ∃ src a, Admissible snap src a ∧ Evidence a claim
 
 def InhabitedSource (snap : Snapshot) := ∃ claim, Holds snap claim
 
 theorem Established.claim (ok : Established snap) (built : target snap = some t) :
     Holds snap (classify t) := by
-  obtain ⟨u,same,_,xs,_,_,valid⟩ := ok
+  obtain ⟨u,same,words,xs,pass,ready,valid⟩ := ok
   cases Option.some.inj (same.symm.trans built)
-  refine ⟨_,_,admissible t,?_⟩
+  have checked := t.checked.mp pass
+  unfold Target.program at ready valid checked
   cases label : classify t with
-  | relative => exact ⟨(classify_relative t).mp label,GoldSpine.evidence valid⟩
+  | relative =>
+    obtain ⟨o,front,empty⟩ := (classify_relative t).mp label
+    rw [front] at valid
+    exact ⟨_,_,ordinary_admissible t.resolved o,empty,GoldSpine.evidence valid⟩
   | derived =>
-    have nonempty := (classify_derived t).mp label
-    obtain ⟨q,eq,checked⟩ := t.declarations.derived nonempty
+    obtain ⟨o,front,nonempty⟩ := (classify_derived t).mp label
+    obtain ⟨q,eq,proof⟩ := o.declarations.derived nonempty
+    rw [front] at valid
+    change o.program.Valid _ at valid
     rw [eq] at valid
-    exact ⟨nonempty,q.declarations,q.target,definitions checked,q.evidence (Record.values xs),
-      checked.closed valid⟩
+    exact ⟨_,_,ordinary_admissible t.resolved o,nonempty,q.declarations,q.target,
+      definitions proof,q.evidence (Record.values xs),proof.closed valid⟩
+  | classes =>
+    obtain ⟨c,front⟩ := (classify_classes t).mp label
+    rw [front] at ready checked
+    exact ⟨_,_,_,_,class_admissible t.resolved c,
+      class_evidence (frame := ModuleFrame.frame snap) c.typed ready checked⟩
 
 theorem Established.inhabited (ok : Established snap) : InhabitedSource snap := by
   obtain ⟨t,built,rest⟩ := ok
@@ -211,6 +331,9 @@ theorem wire {s : NativeRaw.Support} {h Q G : Nat}
 #print axioms established_iff
 #print axioms public_words
 #print axioms same_snapshot
+#print axioms admissible
+#print axioms class_evidence
+#print axioms ClassAdmissible.dispatch
 #print axioms verified
 #print axioms unsupported
 #print axioms invalid_definitions

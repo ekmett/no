@@ -1,5 +1,7 @@
 import Applications
 import ModuleClosed
+import ModuleClassClosed
+import ModuleClassPlan
 import ModuleDeclarations
 import ModuleFrameRound
 import ModuleTag
@@ -44,9 +46,15 @@ private theorem routed_iff {snap src a} : routed snap src a = true ↔ Route sna
 
 def size (snap : Snapshot) := (Compare.publicWords (ModuleFrame.frame snap)).length
 
-structure Target (snap : Snapshot) where
-  src : EventText.ModuleSource.Source
-  resolved : EventText.ModuleSnapshot.resolve snap = some src
+-- Only module tokens select the class route. Comments and literate
+-- prose have already passed through the shared source reader.
+def usesClasses (src : EventText.ModuleSource.Source) : Bool :=
+  let marked := fun (u : EventText.ModuleSource.Unit) =>
+    u.tokens.any fun token => token == "%class" || token == "%instance"
+  marked src.entry || src.files.any marked
+
+structure Ordinary (snap : Snapshot) (src : EventText.ModuleSource.Source) where
+  selected : usesClasses src = false
   assembly : EventText.ModuleAssembly.Assembly
   assembled : EventText.ModuleAssembly.assemble src = some assembly
   route : Route snap src assembly
@@ -54,43 +62,101 @@ structure Target (snap : Snapshot) where
   program : Applications.Program (ModuleFrame.frame snap) assembly.header
   built : Applications.compile (ModuleFrame.frame snap) assembly.header = some program
   declarations : ModuleDeclarations.Checked assembly program
+
+private def ordinary (snap : Snapshot) (src : EventText.ModuleSource.Source)
+    (selected : usesClasses src = false) : Option (Ordinary snap src) := do
+  let ⟨a,assembled⟩ ← (EventText.ModuleAssembly.assemble src).attach
+  if ok : routed snap src a ∧ allowed a then
+    let ⟨p,built⟩ ← (Applications.compile (ModuleFrame.frame snap) a.header).attach
+    if ready : ModuleDeclarations.check a p then
+      return ⟨selected,a,assembled,routed_iff.mp ok.1,allowed_iff.mp ok.2,
+        p,built,ModuleDeclarations.checked ready⟩
+  failure
+
+def ClassRoute (snap : Snapshot) (src : EventText.ModuleSource.Source) : Prop :=
+  src.entry.imports ≠ [] ∨ (snap.files = [] ∧
+    Applications.headerAt snap.entry.path snap.entry.text = none)
+
+structure ClassProgram (snap : Snapshot) (src : EventText.ModuleSource.Source) where
+  selected : usesClasses src = true
+  ordinary : EventText.ModuleAssembly.assemble src = none
+  route : ClassRoute snap src
+  assembly : EventText.ModuleClassAssembly.Assembly
+  assembled : EventText.ModuleClassAssembly.assemble src = some assembly
+  certificate : ModuleClassDeclarations.Certificate assembly.probe
+  prepared : ModuleClassDeclarations.prepare assembly.probe = some certificate
+  typed : ModuleClassPlan.Program assembly certificate
+  built : ModuleClassPlan.compile assembly certificate = some typed
+
+abbrev ClassProgram.program {snap src} (c : ClassProgram snap src) := c.typed.q
+
+private def classes (snap : Snapshot) (src : EventText.ModuleSource.Source)
+    (selected : usesClasses src = true) : Option (ClassProgram snap src) := do
+  match absent : EventText.ModuleAssembly.assemble src with
+  | some _ => failure
+  | none =>
+    if route : !src.entry.imports.isEmpty || (snap.files.isEmpty &&
+        (Applications.headerAt snap.entry.path snap.entry.text).isNone) then
+      let ⟨a,assembled⟩ ← (EventText.ModuleClassAssembly.assemble src).attach
+      let ⟨c,prepared⟩ ← (ModuleClassDeclarations.prepare a.probe).attach
+      let ⟨typed,built⟩ ← (ModuleClassPlan.compile a c).attach
+      return ⟨selected,absent,by simpa [ClassRoute] using route,a,assembled,c,prepared,typed,built⟩
+    failure
+
+inductive Front (snap : Snapshot) (src : EventText.ModuleSource.Source) where
+  | ordinary (o : Ordinary snap src)
+  | classes (c : ClassProgram snap src)
+
+variable {snap : Snapshot} {src : EventText.ModuleSource.Source}
+
+def Front.header : Front snap src → EventText.Header
+  | .ordinary o => o.assembly.header
+  | .classes c => c.certificate.registration.header
+
+def Front.program (f : Front snap src) : Applications.Program (ModuleFrame.frame snap) f.header :=
+  match f with
+  | .ordinary o => o.program
+  | .classes c => .mixed c.program
+
+private def compile (snap : Snapshot) (src : EventText.ModuleSource.Source) :
+    Option (Front snap src) := do
+  if selected : usesClasses src then return .classes (← classes snap src selected)
+  else return .ordinary (← ordinary snap src (Bool.eq_false_iff.mpr selected))
+
+structure Target (snap : Snapshot) where
+  src : EventText.ModuleSource.Source
+  resolved : EventText.ModuleSnapshot.resolve snap = some src
+  front : Front snap src
   tape : Plan
-  valid : ModuleTag.Valid program.tape (size snap)
-  tagged : tape = ModuleTag.tag program.tape (size snap)
+  valid : ModuleTag.Valid front.program.tape (size snap)
+  tagged : tape = ModuleTag.tag front.program.tape (size snap)
   recovered : ModuleFrame.recover tape.slots = some snap
   text : String
   rendered : text = Compare.render tape
   decoded : TextRecord.decodePlan text = some tape
 
+abbrev Target.program (t : Target snap) := t.front.program
+
+-- Every branch shares the same frame, public tag and canonical decoding.
 def target (snap : Snapshot) : Option (Target snap) := do
   let ⟨src,resolved⟩ ← (EventText.ModuleSnapshot.resolve snap).attach
-  let ⟨a,assembled⟩ ← (EventText.ModuleAssembly.assemble src).attach
-  if ok : routed snap src a ∧ allowed a then
-    let frame := ModuleFrame.frame snap
-    let ⟨p,built⟩ ← (Applications.compile frame a.header).attach
-    if ready : ModuleDeclarations.check a p then
-      let n := (Compare.publicWords frame).length
-      let tape := ModuleTag.tag p.tape n
-      let text := Compare.render tape
-      if pass : ModuleTag.Valid p.tape n ∧ TextRecord.decodePlan text = some tape then
-        have recovered : ModuleFrame.recover tape.slots = some snap := by
-          obtain ⟨front,h⟩ := p.bound
-          rw [ModuleTag.slots,h]
-          exact ModuleFrame.recover_tagged front snap
-        return ⟨src,resolved,a,assembled,routed_iff.mp ok.1,allowed_iff.mp ok.2,
-          p,built,ModuleDeclarations.checked ready,
-          tape,pass.1,rfl,recovered,text,rfl,pass.2⟩
+  let f ← compile snap src
+  let n := size snap
+  let tape := ModuleTag.tag f.program.tape n
+  let text := Compare.render tape
+  if pass : ModuleTag.Valid f.program.tape n ∧ TextRecord.decodePlan text = some tape then
+    have recovered : ModuleFrame.recover tape.slots = some snap := by
+      obtain ⟨front,h⟩ := f.program.bound
+      rw [ModuleTag.slots,h]
+      exact ModuleFrame.recover_tagged front snap
+    return ⟨src,resolved,f,tape,pass.1,rfl,recovered,text,rfl,pass.2⟩
   failure
 
 def planText (snap : Snapshot) := (target snap).map Target.text
 
-variable {snap : Snapshot}
-
-theorem Target.single (t : Target snap) (single : t.src.entry.imports = []) :
-    snap.files = [] ∧ t.assembly.defs ≠ [] ∧
+private theorem no_plan {snap : Snapshot}
+    (header : Applications.headerAt snap.entry.path snap.entry.text = none) :
     Applications.planText snap.entry.text snap.entry.path = none := by
-  obtain ⟨empty,defs,header⟩ := t.route.resolve_left (fun ne => ne single)
-  refine ⟨empty,defs,?_⟩
   unfold Applications.planText
   cases Applications.target snap.entry.text snap.entry.path with
   | none => rfl
@@ -98,6 +164,22 @@ theorem Target.single (t : Target snap) (single : t.src.entry.imports = []) :
     have parsed := other.parsed
     rw [header] at parsed
     contradiction
+
+theorem Ordinary.single (t : Ordinary snap src) (single : src.entry.imports = []) :
+    snap.files = [] ∧ t.assembly.defs ≠ [] ∧
+    Applications.planText snap.entry.text snap.entry.path = none := by
+  obtain ⟨empty,defs,header⟩ := t.route.resolve_left (fun ne => ne single)
+  exact ⟨empty,defs,no_plan header⟩
+
+theorem Target.single (t : Target snap) (single : t.src.entry.imports = []) :
+    snap.files = [] ∧ Applications.planText snap.entry.text snap.entry.path = none := by
+  cases t.front with
+  | ordinary o =>
+    obtain ⟨empty,_,no⟩ := o.single single
+    exact ⟨empty,no⟩
+  | classes c =>
+    obtain ⟨empty,header⟩ := c.route.resolve_left (fun ne => ne single)
+    exact ⟨empty,no_plan header⟩
 
 theorem Target.checked (t : Target snap) {words} :
     Record.check t.tape words = true ↔ Record.check t.program.tape words = true := by
@@ -111,8 +193,8 @@ theorem Target.sound (t : Target snap) {words} (ok : Record.check t.tape words =
   have ready := prepare_iff.mpr (And.intro bind ran)
   exact ⟨xs,ready,t.program.sound ready check⟩
 
-theorem Target.visible (t : Target snap) :
-    ∀ x ∈ names t.assembly.header, EventText.ModuleAssembly.Visible t.src x :=
+theorem Ordinary.visible (t : Ordinary snap src) :
+    ∀ x ∈ names t.assembly.header, EventText.ModuleAssembly.Visible src x :=
   fun x hit => EventText.ModuleAssembly.assembled t.assembled x (t.permitted x hit)
 
 theorem Target.bound (t : Target snap) :
@@ -143,7 +225,7 @@ theorem plan_separated {source path text : String}
 -- Ordinary signatures keep the event reader exactly. A definition
 -- requires the closed reader's declaration edges and visible caller
 -- before projecting from precisely the same graph.
-def Target.readGraph (t : Target snap) (dag : String) : Option EventText.Graph := do
+def Ordinary.readGraph (t : Ordinary snap src) (dag : String) : Option EventText.Graph := do
   let a := t.assembly
   if a.defs.isEmpty then return ← EventText.readGraph a.header dag
   let (g,sites) ← EventText.definedGraph a.header a.defs dag
@@ -152,7 +234,7 @@ def Target.readGraph (t : Target snap) (dag : String) : Option EventText.Graph :
   let _ ← EventText.DefinitionChain.checkGraph a.header a.defs g sites
   return g
 
-theorem Target.readGraph_iff (t : Target snap) {dag g} :
+theorem Ordinary.readGraph_iff (t : Ordinary snap src) {dag g} :
     t.readGraph dag = some g ↔
       (t.assembly.defs = [] ∧ EventText.readGraph t.assembly.header dag = some g) ∨
       (t.assembly.defs ≠ [] ∧ ∃ sites goal,
@@ -170,7 +252,7 @@ theorem Target.readGraph_iff (t : Target snap) {dag g} :
     simp [Option.bind_eq_some_iff]
     grind
 
-theorem Target.graph_size (t : Target snap) {dag g} (hit : t.readGraph dag = some g) :
+theorem Ordinary.graph_size (t : Ordinary snap src) {dag g} (hit : t.readGraph dag = some g) :
     dag.utf8ByteSize ≤ 262144 := by
   rcases t.readGraph_iff.mp hit with ⟨_,read⟩ | ⟨_,_,_,read,_⟩
   · obtain ⟨_,cells,_⟩ := Option.map_eq_some_iff.mp read
@@ -179,6 +261,53 @@ theorem Target.graph_size (t : Target snap) {dag g} (hit : t.readGraph dag = som
   · obtain ⟨_,cells,_⟩ := Option.bind_eq_some_iff.mp read
     obtain ⟨_,rows,_⟩ := Option.bind_eq_some_iff.mp cells
     exact (TextRecord.framed_iff.mp rows).1
+
+-- Lowering already happened when compiling the public source. Check
+-- the caller against the same registration and return its actual graph.
+def ClassProgram.readGraph (c : ClassProgram snap src) (dag : String) :
+    Option EventText.Graph := do
+  let r := c.certificate.registration
+  let (g,sites) ← EventText.Classes.readGraph r dag
+  let body ← g.expand 256 g.root
+  guard (EventText.ModuleClassClosed.visible c.assembly r g sites body)
+  let _ ← EventText.Classes.view r g sites
+  return g
+
+theorem ClassProgram.readGraph_iff (c : ClassProgram snap src) {dag g} :
+    c.readGraph dag = some g ↔
+      ∃ sites goal, EventText.Classes.readGraph c.certificate.registration dag = some (g,sites) ∧
+        EventText.ModuleClassClosed.verify c.assembly dag = some goal := by
+  unfold ClassProgram.readGraph EventText.ModuleClassClosed.verify
+  rw [c.certificate.registered]
+  cases graph : EventText.Classes.readGraph c.certificate.registration dag with
+  | none => simp [graph]
+  | some pair =>
+    obtain ⟨actual,sites⟩ := pair
+    simp [Option.bind_eq_some_iff]
+    grind
+
+theorem ClassProgram.graph_size (c : ClassProgram snap src) {dag g} (hit : c.readGraph dag = some g) :
+    dag.utf8ByteSize ≤ 262144 := by
+  obtain ⟨_,_,read,_⟩ := c.readGraph_iff.mp hit
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,⟨_,_,split⟩,_⟩ := EventText.Classes.generated read
+  obtain ⟨_,rows,_⟩ := Option.bind_eq_some_iff.mp split
+  exact (TextRecord.framed_iff.mp rows).1
+
+#print axioms ClassProgram.readGraph_iff
+#print axioms ClassProgram.graph_size
+
+def Front.readGraph : Front snap src → String → Option EventText.Graph
+  | .ordinary o => o.readGraph
+  | .classes c => c.readGraph
+
+abbrev Target.readGraph (t : Target snap) := t.front.readGraph
+
+theorem Target.graph_size (t : Target snap) {dag g} (hit : t.readGraph dag = some g) :
+    dag.utf8ByteSize ≤ 262144 := by
+  unfold Target.readGraph at hit
+  cases eq : t.front with
+  | ordinary o => rw [eq] at hit; exact o.graph_size hit
+  | classes c => rw [eq] at hit; exact c.graph_size hit
 
 def Target.record (t : Target snap) (dag : String) : Option String := do
   let g ← t.readGraph dag
@@ -290,12 +419,13 @@ theorem frequent_link {tape record p inputs xs qs}
   simp [linkText,ht,opening,checked,guard]
 
 #print axioms target
+#print axioms Ordinary.single
 #print axioms Target.single
-#print axioms Target.readGraph_iff
+#print axioms Ordinary.readGraph_iff
 #print axioms Target.graph_size
 #print axioms Target.checked
 #print axioms Target.sound
-#print axioms Target.visible
+#print axioms Ordinary.visible
 #print axioms Target.bound
 #print axioms plan_unique
 #print axioms plan_separated

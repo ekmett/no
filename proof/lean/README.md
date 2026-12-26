@@ -4,6 +4,7 @@ Build this optional executable with the project's Rust and Lean toolchains
 and a C compiler. From the checkout root, run
 
 ```sh
+cargo build --release --locked --bin no-check
 proof/lean/build.sh
 cargo build --release --locked --manifest-path proof/Cargo.toml --bin no-replay
 r=${CARGO_TARGET_DIR:-proof/target}/release/no-replay
@@ -101,6 +102,8 @@ streams one checked CRT member at a time and probes for EOF after the
 last member. This assumes file reads supply the requested bytes or
 stop at EOF.
 
+### LF proofs from public sources
+
 For a supported `%synth` application goal, give the prover the original
 source and a `NO-LF-1` graph from `no-check --compile-proof` (UTF-8,
 at most 256 KiB each). The [writer](../../formal/GoldSpineWriter.lean)
@@ -116,7 +119,8 @@ For a zero-cap plan you can also use `padded` in both commands. The
 [verifier](../../formal/GoldSpine.lean) regenerates the plan from the
 source. Under the [Gold assumptions](../../SOUNDNESS.md#lf-inhabitation-from-the-source-alone),
 acceptance establishes that some well-typed term meets the goal and
-its linear usage requirements, assuming the declared globals. See
+its linear usage requirements. For a declaration-only signature, the
+reader reports `inhabitation relative to the declared globals`. See
 [the route example](../../BACKEND.md#linear-applications-from-the-source-alone)
 for graph generation and separate graph attribution.
 
@@ -166,8 +170,46 @@ target/release/no-check --compile-proof "$d/term" "$d/use.no" > "$d/graph"
 
 Verification establishes existence under the same Gold assumptions.
 It takes the public sources and proof alone and leaves the choice of
-term open. Declaration-only signatures retain the claim
-`inhabitation relative to the declared globals`.
+term open.
+
+### Checked class dispatch
+
+In [the theme example](../../examples/theme.lno), the instance defines
+`background` before `foreground`. The class fixes the dictionary order.
+After [building the tools](#checking-integer-openings-and-native-projections-in-lean),
+run these commands from the checkout root.
+
+```sh
+d=$(mktemp -d)
+s=examples/theme.lno
+k=proof/lean/.lake/build/bin/no-lean-projection
+printf '%s\n' 'swatch = <foreground, background>' > "$d/term"
+target/release/no-check --compile-proof "$d/term" "$s" > "$d/theme.dag"
+"$k" --prove-gold-spine plain "$s" "$d/theme.dag" "$d/theme.gold"
+"$k" --verify-gold-spine plain "$s" "$d/theme.gold"
+```
+
+Look for `proof of inhabitation from checked class instances with coherent dispatch`
+under the [hash binding and sampling assumptions](../../SOUNDNESS.md#lf-inhabitation-from-the-source-alone).
+The writer checks the graph against the source. The reader needs only
+the public sources, mode and proof. Try `swatch = <background, foreground>`
+in a fresh directory. Both orders use the same public plan and give
+different openings. Verification leaves the order open. A pair of
+constructors such as `<black, white>` makes no method call and fails
+projection. **Proofs can disclose witness data**, even in padded mode.
+
+Use the [closed class fragment](../../LF.md#checking-class-methods-in-a-closed-proof).
+Every helper and instance must check, including unused ones. The caller
+must reach a method, directly or through a helper. For calls across files,
+directly import each module supplying the method or helper, its
+concrete type or its instance.
+The bounded planner specializes a call when its final result determines
+the carrier. It supports local variables, visible nullary constructors,
+applications, linear and unrestricted lambdas, and additive pairs.
+The planner can miss valid graphs. The plan format requires at least
+one private slot and one gate. A refusal leaves inhabitation open.
+
+### Natural relation proofs
 
 `--verify-gold` checks existence of an assignment to the public plan.
 To check the [transparent natural query](../../formal/README.md#checking-a-source-relation)

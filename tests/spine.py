@@ -2419,4 +2419,54 @@ with tempfile.TemporaryDirectory() as tmp:
     refute(record("aaa", (1, 1, 4), (2, 2, 4)), ["add", "add"])
     prove("route", "n a x y z => <finish (pack x y) z, finish (pack z y) x>", "route")
 
+    # Read the original literate file. Swapping methods changes the
+    # opening even though the result type and public plan stay fixed.
+    source = route.with_name("theme.lno")
+    plan.write_text(run(lean, "--spine-plan", source))
+    first, left = encode("<foreground, background>", "swatch")
+    second, right = encode("<background, foreground>", "swatch")
+    assert first != second and left != right
+    dag.write_text(second)
+    run(lean, "--link-spine", source, plan, full, dag)
+    dag.write_text(first)
+    run(lean, "--link-spine", source, plan, full, dag, reject=True)
+    full.write_text(left)
+    run(lean, "--link-spine", source, plan, full, dag)
+
+    # A single call suffices in either arm. The right arm alone
+    # must still carry its own instance when the left is a constructor.
+    one = []
+    for body in ("<foreground, black>", "<black, foreground>"):
+        graph, values = encode(body, "swatch")
+        dag.write_text(graph)
+        run(lean, "--link-spine", source, plan, full, dag)
+        one.append(values)
+    assert len({left, right, *one}) == 4
+
+    # Rust accepts a pair of constructors. The class proof must
+    # actually call a method or helper.
+    compile_term("<black, white>", "swatch")
+    run(lean, "--spine-values", dag, source, reject=True)
+    run(lean, "--link-spine", source, plan, full, dag, reject=True)
+
+    # The first call may also occur in the second argument of a
+    # linear function. Neither argument alone must contain a call.
+    source = root / "apply.no"
+    plan_for("""%data flag : type where
+  high : flag
+  low : flag
+%class bounds a where
+  upper : a
+  lower : a
+%instance bounds flag where
+  upper = high
+  lower = low
+%synth use : 1 f : flag -o flag -o flag. flag
+""")
+    _, left = encode("f => f upper low")
+    _, right = encode("f => f low upper")
+    assert left != right
+    compile_term("f => f high low")
+    run(lean, "--spine-values", dag, source, reject=True)
+
 print("Application proofs: routing, projections, grades, additive usage and bounded plans")

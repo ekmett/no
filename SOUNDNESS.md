@@ -1276,7 +1276,7 @@ source, mode and observer before sampling the ideal oracle. Both the
 `--spine-plan`. Neither takes a plan, graph or assignment from the prover.
 Compilation failure stops the reader before it requests proof bytes.
 
-For imports or ordinary definitions, fix the entire
+For imports, ordinary definitions or classes, fix the entire
 [snapshot](formal/ModuleSnapshot.lean). It contains the entry and at
 most 4,096 siblings, with at most 262,144 UTF-8 bytes of source in total.
 The [public slots](formal/ModuleFrameRound.lean) recover the file order,
@@ -1285,17 +1285,21 @@ The packed word count and [module tag](formal/ModuleTag.lean) distinguish
 this plan from every ordinary LF plan. The [plan limits](formal/PlanText.lean)
 of 262,144 bytes, 4,096 slots and 16,384 gates apply after tagging.
 
-The [snapshot compiler](formal/ModuleApplications.lean) requires every
-atom, family, object and generated projection to be visible at the entry,
-even if unused. A transitive import alone gives no such access. Without
-imports this route requires a single file with definitions that the
-ordinary header reader rejects. Existing ordinary sources keep their
-original plans. Class declarations are outside this fragment.
+The [snapshot compiler](formal/ModuleApplications.lean) selects the
+class route when the entry or a resolved sibling contains a `%class`
+or `%instance` token. Comments and literate prose affect the public
+bytes but cannot select the route. The class route rejects overlap with
+ordinary assembly. For other snapshots every atom, family, object and
+generated projection must be visible at the entry, even if unused.
+A transitive import alone gives no such access. Without imports the
+snapshot must contain just one file with definitions or classes outside
+the ordinary header grammar. Ordinary sources keep their original plans.
 
-The source determines which claim the reader checks.
+The [source determines the claim](formal/GoldModules.lean) before the
+reader requests proof bytes.
 
-* **Relative.** For an ordinary signature or a snapshot with no
-  definitions, declarations are assumptions. Core evidence must pass
+* **Relative.** For an ordinary signature or a declaration-only
+  snapshot, declarations are assumptions. Core evidence must pass
   quantitative checking and its erasure must have the target type.
   Mixed evidence must pass indexed checking with empty final usage and
   establish truth in every valid interpretation of the selected profile.
@@ -1308,12 +1312,25 @@ The source determines which claim the reader checks.
   supplies the context for the indexed goal evidence. Final usage is
   empty, the goal holds in every permitted interpretation and
   `IndexPositive.blocked` returns false.
+* **Checked class dispatch.** The [declaration certificate](formal/ModuleClassDeclarations.lean)
+  checks the generated class layout and unpacker and verifies every
+  accessor, helper and instance in its strict prefix. This includes
+  unused instances from indirect imports. The [class evidence](formal/GoldModulesSound.lean)
+  passes indexed checking with empty final usage. Its goal holds in
+  every permitted interpretation and is unblocked. The term contains
+  at least one call to a method or a helper that reaches a method.
+  Each [specialized call](formal/ModuleClassHeads.lean) uses a visible
+  name and carrier and the unique registered dictionary for that
+  carrier. Its provider must be the entry or a direct import.
 
 [GoldSpine.inhabitation](formal/GoldSpineSound.lean) and
 [GoldModules.claim_sound](formal/GoldModulesSound.lean) give the
 [raw observer bound](#raw-byte-observers) on accepting any submission
-for a false claim. Acceptance establishes no identity with a particular
-term or graph.
+for a false claim. These are existence claims under the same ideal
+oracle assumptions. On the producer side,
+[Projection.classes](formal/GoldModulesProducer.lean) identifies the
+term recovered from the assignment with the checked caller in the
+supplied graph. The public verdict leaves that choice of term open.
 
 For each successful `--spine-values` projection within the writer's
 limits, the [single-file](formal/GoldSpineProducer.lean) and

@@ -1772,10 +1772,10 @@ helper and instance.
 A generic helper has one erased type parameter and one unrestricted
 dictionary for that parameter. Write an inline lambda or an adjacent
 named equation. Its application tree can use visible arguments, methods
-and earlier helpers. Local arguments take precedence. The final result
-of each implicitly selected function must mention the carrier even
-after consuming all visible arrows. This excludes calls that would
-require inference from the arguments alone.
+and earlier helpers. Local arguments take precedence. Inside a helper,
+[Helper.Infers.origin](ClassLower.lean) traces independent inference
+back to a local argument. A pending call can also use an expected
+result that mentions the carrier.
 
 [ClassCheck](ClassCheck.lean) requires each closed call to supply
 the concrete carrier and its registered evidence slot. `Selects.unique`
@@ -1797,8 +1797,27 @@ unused instance. The class fragment excludes multiple constraints,
 aliases, nested cases and dependent motives. It checks elaborated
 evidence without proving inference or general type-indexed elimination.
 The full [action example](../examples/action.no) uses additional LF
-features. This check concerns LF graphs only and leaves Gold arithmetic
-source support unchanged.
+features.
+
+### Class dispatch from public sources
+
+[ModuleClassDeclarations.prepare](ModuleClassDeclarations.lean) reads
+the registered profile without projected slots. It indexes each source
+body separately and shares [Layout.valid](ClassCertificate.lean) with
+the graph reader. `Certificate.closed` applies this context to indexed
+evidence and yields empty final usage, validity in every permitted
+interpretation and an unblocked goal.
+
+[ModuleClassHeads](ModuleClassHeads.lean) specializes visible methods
+and forwarding helpers at a carrier fixed by their final result.
+The dictionary must come from the entry or a direct import.
+[TypedPlan](TypedPlan.lean) tracks the linear uses of each alternative
+and recovers its choices from the term. For every checked assignment,
+[Program.replay](ModuleClassPlan.lean) proves that the term reaches a
+method, possibly through a helper. [GoldModules.class_evidence](GoldModulesSound.lean)
+combines this requirement with the indexed judgment on the same term.
+See [the swatch commands](../proof/lean/README.md#checked-class-dispatch)
+and the [ideal oracle assumptions](../SOUNDNESS.md#lf-inhabitation-from-the-source-alone).
 
 ### Selecting a defined handler
 

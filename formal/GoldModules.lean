@@ -34,10 +34,13 @@ variable {snap : Snapshot} {text : String} {t : Target snap}
 inductive Claim where
   | relative
   | derived
+  | classes
   deriving DecidableEq
 
 def classify {snap : Snapshot} (t : Target snap) : Claim :=
-  if t.assembly.defs.isEmpty then .relative else .derived
+  match t.front with
+  | .ordinary o => if o.assembly.defs.isEmpty then .relative else .derived
+  | .classes _ => .classes
 
 def prepareClaim (hash : Suite) (fuel : Nat) (mode : Mode) (snap : Snapshot) :
     Except String (Claim × Read) :=
@@ -45,13 +48,34 @@ def prepareClaim (hash : Suite) (fuel : Nat) (mode : Mode) (snap : Snapshot) :
   | none => .error "invalid, unsupported or oversized application modules"
   | some t => .ok (classify t,GoldVerifierInput.reader hash fuel mode t.text)
 
+theorem classify_ordinary {o : ModuleApplications.Ordinary snap t.src}
+    (h : t.front = .ordinary o) :
+    classify t = if o.assembly.defs.isEmpty then .relative else .derived := by
+  simp [classify,h]
+
+theorem classify_classes (t : Target snap) :
+    classify t = .classes ↔ ∃ c, t.front = .classes c := by
+  unfold classify
+  cases t.front <;> simp
+  split <;> simp
+
 theorem classify_derived (t : Target snap) :
-    classify t = .derived ↔ t.assembly.defs ≠ [] := by
-  simp [classify]
+    classify t = .derived ↔ ∃ o, t.front = .ordinary o ∧ o.assembly.defs ≠ [] := by
+  unfold classify
+  cases t.front <;> simp
 
 theorem classify_relative (t : Target snap) :
-    classify t = .relative ↔ t.assembly.defs = [] := by
-  simp [classify]
+    classify t = .relative ↔ ∃ o, t.front = .ordinary o ∧ o.assembly.defs = [] := by
+  unfold classify
+  cases t.front <;> simp
+
+-- The class branch is selected before any graph or proof can be read.
+theorem classify_source (t : Target snap) :
+    classify t = .classes ↔ ModuleApplications.usesClasses t.src = true := by
+  rw [classify_classes]
+  cases t.front with
+  | ordinary o => simp [o.selected]
+  | classes c => simp [c.selected]
 
 variable {claim : Claim} {reader : Read}
 
@@ -72,6 +96,9 @@ theorem prepareClaim_verify (ok : prepareClaim hash fuel mode snap = .ok (claim,
   rw [verify,← prepareClaim_prepare,ok]
   rfl
 
+#print axioms classify_ordinary
+#print axioms classify_classes
+#print axioms classify_source
 #print axioms classify_derived
 #print axioms classify_relative
 #print axioms prepareClaim_iff

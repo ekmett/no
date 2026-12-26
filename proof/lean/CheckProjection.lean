@@ -287,6 +287,7 @@ private def checkGold (relation : Option Relation) (profile plan proof : String)
 private def spineClaim : GoldModules.Claim → String
   | .relative => "proof of inhabitation relative to the declared globals"
   | .derived => "proof of inhabitation from checked data and definitions"
+  | .classes => "proof of inhabitation from checked class instances with coherent dispatch"
 
 private def checkSpine (profile source proof : String) : IO UInt32 :=
   verifyGold profile proof fun mode => do

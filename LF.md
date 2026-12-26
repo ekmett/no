@@ -2218,6 +2218,21 @@ Constructor names resolve in the module that defines the instance.
 Local `let` bindings, nested cases, and the dependent case and equality
 goal in [the barrier example](examples/action.no) fall outside this fragment.
 
+### Proving that a class call exists
+
+The [experimental Gold commands](proof/lean/README.md#checked-class-dispatch)
+also work with the theme graph above. Under the
+[Gold assumptions](SOUNDNESS.md#lf-inhabitation-from-the-source-alone),
+a verifier with just the public source and proof can check that some
+well-typed swatch uses the instance. Both `<foreground, background>`
+and `<background, foreground>` qualify. Use `--verify-closed` with the
+graph to check a particular choice. Proofs can disclose witness data.
+
+The class planner requires the final result of a method or helper call
+to determine its concrete carrier. It can plan `twice red` at `color`.
+Calls like `relay high red` above need information from the operands
+and fall outside this search. Every instance still needs a checked body.
+
 ## Producing certificates
 
 Use the relational solver to produce an LF term and its expected type.

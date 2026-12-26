@@ -85,29 +85,31 @@ export No.EventText (sourceGraph)
 
 -- Use exactly the same verification for source and graph occurrences.
 -- The expansion check makes the temporary indexing untrusted.
-structure Definition (s : Statement) (entry : Nat × Raw) (g : Graph) (atNode : Nat) where
+structure EntryDefinition (declarations : List Ty) (entry : Nat × Raw) (g : Graph) (atNode : Nat) where
   target : Ty
   term : Fragment g [] atNode
   raw : g.expand 256 atNode = some entry.2
-  declared : s.declarations[entry.1]? = some target
-  annotated : annotate g 256 [] [] (s.declarations.take entry.1) atNode (some target) = some term
-  verified : Index.verify (s.globals.take entry.1) (normal target) term.term
+  declared : declarations[entry.1]? = some target
+  annotated : annotate g 256 [] [] (declarations.take entry.1) atNode (some target) = some term
+  verified : Index.verify ((declarations.map normal).take entry.1) (normal target) term.term
 
-private def definition (s : Statement) (entry : Nat × Raw) (g : Graph) (atNode : Nat) :
-    Option (Definition s entry g atNode) := do
+private def definition (declarations : List Ty) (entry : Nat × Raw) (g : Graph) (atNode : Nat) :
+    Option (EntryDefinition declarations entry g atNode) := do
   if raw : g.expand 256 atNode = some entry.2 then
-    match h : s.declarations[entry.1]? with
+    match h : declarations[entry.1]? with
     | none => failure
     | some target =>
-      match ht : annotate g 256 [] [] (s.declarations.take entry.1) atNode (some target) with
+      match ht : annotate g 256 [] [] (declarations.take entry.1) atNode (some target) with
       | none => failure
       | some term =>
-        if valid : Index.verify (s.globals.take entry.1) (normal target) term.term then
+        if valid : Index.verify ((declarations.map normal).take entry.1) (normal target) term.term then
           return ⟨target,term,raw,h,ht,valid⟩
   failure
 
+abbrev Definition (s : Statement) := EntryDefinition s.declarations
+
 structure Body (s : Statement) (entry : Nat × Raw) (site : BodySite)
-    extends Definition s entry s.graph site.body where
+    extends toDefinition : Definition s entry s.graph site.body where
   slot : entry.1 = site.slot
   edge : 0 < site.body ∧ site.body < site.node
   bound : s.graph.code site.node = some (.global entry.1)
@@ -116,19 +118,21 @@ private def body (s : Statement) (entry : Nat × Raw) (site : BodySite) :
     Option (Body s entry site) := do
   if found : entry.1 = site.slot ∧ 0 < site.body ∧ site.body < site.node then
     if edge : s.graph.code site.node = some (.global entry.1) then
-      return ⟨← definition s entry s.graph site.body,found.1,found.2,edge⟩
+      return ⟨← definition s.declarations entry s.graph site.body,found.1,found.2,edge⟩
   failure
 
-structure Unused (r : Registration) (s : Statement) (entry : Nat × Raw) where
+structure SourceEntry (r : Registration) (declarations : List Ty) (entry : Nat × Raw) where
   graph : Graph
   indexed : sourceGraph r.header entry.2 = some graph
-  checked : Definition s entry graph graph.root
+  checked : EntryDefinition declarations entry graph graph.root
 
-private def unused (r : Registration) (s : Statement) (entry : Nat × Raw) :
-    Option (Unused r s entry) := do
+abbrev Unused (r : Registration) (s : Statement) := SourceEntry r s.declarations
+
+def sourceEntry (r : Registration) (declarations : List Ty) (entry : Nat × Raw) :
+    Option (SourceEntry r declarations entry) := do
   match indexed : sourceGraph r.header entry.2 with
   | none => failure
-  | some g => return ⟨g,indexed,← definition s entry g g.root⟩
+  | some g => return ⟨g,indexed,← definition declarations entry g g.root⟩
 
 def Registration.entries (r : Registration) := r.methods ++ r.helpers ++ r.instances.map Prod.snd
 
@@ -145,24 +149,29 @@ def Registration.omitted (r : Registration) (sites : List BodySite) : List (Nat 
   let live := Std.HashSet.ofList (sites.map BodySite.slot)
   r.entries.filter (fun e => !live.contains e.1)
 
+-- The data prefix, registration order and helper calls are properties
+-- of the declarations alone. Both readers require them in full.
+structure Layout (r : Registration) : Prop where
+  keys : (r.instances.map Prod.fst).Nodup
+  leading : dataBefore r.header r.unpack
+  order : r.entries.map Prod.fst = List.range' (r.unpack+1) r.entries.length
+  extent : r.unpack + 1 + r.entries.length = r.header.objects.length
+  helpers : ∀ e ∈ r.helpers, Forwarded r e
+
 -- All reached definitions require original sites. Only unreached
 -- declarations may use the separate source check.
-structure Checked (r : Registration) (s : Statement) (sites : List BodySite) where
+structure Checked (r : Registration) (s : Statement) (sites : List BodySite)
+    extends Layout r where
   caller : Program s
   read : program s = some caller
   verified : Index.verify s.globals s.goal caller.term
   canonical : Coherent (r.reached sites) 0 caller.term
   methods : (r.reached sites).methods ≠ []
-  keys : (r.instances.map Prod.fst).Nodup
-  leading : dataBefore r.header r.unpack
-  order : r.entries.map Prod.fst = List.range' (r.unpack+1) r.entries.length
-  extent : r.unpack + 1 + r.entries.length = r.header.objects.length
   count : (r.reached sites).entries.length = sites.length
   bodies : ∀ e ∈ (r.reached sites).entries.zip (DefinitionChain.ordered sites), Nonempty (Body s e.1 e.2)
   others : ∀ e ∈ r.omitted sites, Nonempty (Unused r s e)
-  helpers : ∀ e ∈ r.helpers, Forwarded r e
 
-private def each {α : Type} {β : α → Type} (xs : List α) (f : (x : α) → Option (β x)) :
+def each {α : Type} {β : α → Type} (xs : List α) (f : (x : α) → Option (β x)) :
     Option (PLift (∀ x ∈ xs, Nonempty (β x))) :=
   if h : xs.all (fun x => (f x).isSome) then
     some ⟨fun x hx => by
@@ -170,25 +179,29 @@ private def each {α : Type} {β : α → Type} (xs : List α) (f : (x : α) →
       exact ⟨y⟩⟩
   else none
 
+def checkLayout (r : Registration) : Option (PLift (Layout r)) := do
+  if shape : (r.instances.map Prod.fst).Nodup ∧ dataBefore r.header r.unpack then
+    if order : r.entries.map Prod.fst = List.range' (r.unpack+1) r.entries.length ∧
+        r.unpack + 1 + r.entries.length = r.header.objects.length then
+      let helpers ← each r.helpers (forward r)
+      return ⟨shape.1,shape.2,order.1,order.2,
+        fun e mem => by obtain ⟨ok⟩ := helpers.down e mem; exact ok.down⟩
+  failure
+
 private def checkViews (r : Registration) (s : Statement) (sites : List BodySite) :
     Option (Checked r s sites) := do
   let live := r.reached sites
-  if shape : live.methods ≠ [] ∧ (r.instances.map Prod.fst).Nodup ∧ dataBefore r.header r.unpack then
-    if order : r.entries.map Prod.fst = List.range' (r.unpack+1) r.entries.length ∧
-        r.unpack + 1 + r.entries.length = r.header.objects.length ∧
-        live.entries.length = sites.length then
-      let entries := live.entries.zip (DefinitionChain.ordered sites)
-      let bodies ← each entries (fun e => body s e.1 e.2)
-      let others ← each (r.omitted sites) (unused r s)
-      let helpers ← each r.helpers (forward r)
-      match parsed : program s with
-      | none => failure
-      | some caller =>
-        let selected ← coherent live 0 caller.term
-        if valid : Index.verify s.globals s.goal caller.term then
-          return ⟨caller,parsed,valid,selected.down,shape.1,shape.2.1,shape.2.2,order.1,
-            order.2.1,order.2.2,bodies.down,others.down,
-            fun e mem => by obtain ⟨ok⟩ := helpers.down e mem; exact ok.down⟩
+  if shape : live.methods ≠ [] ∧ live.entries.length = sites.length then
+    let layout ← checkLayout r
+    let entries := live.entries.zip (DefinitionChain.ordered sites)
+    let bodies ← each entries (fun e => body s e.1 e.2)
+    let others ← each (r.omitted sites) (sourceEntry r s.declarations)
+    match parsed : program s with
+    | none => failure
+    | some caller =>
+      let selected ← coherent live 0 caller.term
+      if valid : Index.verify s.globals s.goal caller.term then
+        return ⟨layout.down,caller,parsed,valid,selected.down,shape.1,shape.2,bodies.down,others.down⟩
   failure
 
 -- This proof-relevant result keeps the registration and the Program

@@ -58,26 +58,36 @@ theorem Checked.definition (c : Checked r s sites) {e} (mem : e ∈ r.entries) :
   obtain ⟨b⟩ := c.others e missed
   exact ⟨b.graph,b.graph.root,⟨b.checked⟩⟩
 
-theorem View.meaning (c : View r g sites) (v R ρ δ μ) :
-    Meaning r.header v R ρ c.state.goal δ μ := by
-  apply (Index.verifiedIn c.checked.verified).1
-  apply valid_with_bodies c.profile
+-- A checked declaration table suffices for validity, independently of
+-- how its entries were indexed and whether a caller has been supplied.
+theorem Layout.valid (c : Layout r) (profile : IndexEvents.model r.header g = some s)
+    (unpack : validUnpack r.header r.block r.unpack)
+    (definitions : ∀ e ∈ r.entries, ∃ graph i, Nonempty (Definition s e graph i)) (v R ρ δ μ) :
+    Index.Valid (atoms (interpretation r.header v R)) (families (interpretation r.header v R))
+      ρ s.globals δ μ := by
+  apply valid_with_bodies profile
   intro j a sourceSlot slot external
   have lower : r.unpack ≤ j :=
-    Nat.le_of_not_gt fun early => external (generated_before c.checked.leading early)
+    Nat.le_of_not_gt fun early => external (generated_before c.leading early)
   by_cases atUnpack : j = r.unpack
   · subst j
-    exact .inr (unpack_meaning c.profile slot c.unpack v R ρ δ μ)
+    exact .inr (unpack_meaning profile slot unpack v R ρ δ μ)
   have mem : j ∈ r.entries.map Prod.fst := by
-    rw [c.checked.order, List.mem_range']
-    have size := c.checked.extent
+    rw [c.order, List.mem_range']
+    have size := c.extent
     exact ⟨j - (r.unpack+1),by omega,by simp; omega⟩
   obtain ⟨e,found,rfl⟩ := List.mem_map.mp mem
-  obtain ⟨_,_,⟨b⟩⟩ := c.checked.definition found
+  obtain ⟨_,_,⟨b⟩⟩ := definitions e found
   obtain rfl : a = normal b.target := Option.some.inj (slot.symm.trans (by
     simp [Statement.globals,b.declared]))
   exact .inl ⟨_,b.verified⟩
 
+theorem View.meaning (c : View r g sites) (v R ρ δ μ) :
+    Meaning r.header v R ρ c.state.goal δ μ := by
+  apply (Index.verifiedIn c.checked.verified).1
+  exact c.checked.toLayout.valid c.profile c.unpack (fun _ => c.checked.definition) v R ρ δ μ
+
+#print axioms Layout.valid
 #print axioms Checked.definition
 #print axioms View.meaning
 

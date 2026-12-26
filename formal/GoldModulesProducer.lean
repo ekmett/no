@@ -1,5 +1,6 @@
 import GoldProjection
 import ModuleClosedSound
+import ModuleClassClosedSound
 import GoldModulesSound
 import GoldModulesWriter
 
@@ -65,26 +66,20 @@ theorem issued (ok : valuesText dag snap = some full) {text : String}
   subst text
   exact (publicPlan p.built).issued law hit
 
-private theorem same_caller (c : EventText.DefinitionChain.HeaderCertificate dag) {v : Values}
-    (nonempty : t.assembly.defs ≠ []) (header : c.header = t.assembly.header)
-    (annotation : t.program.Annotated c.state.graph v) :
-    ∃ q, t.program = .mixed q ∧ ModuleDeclarations.Derived t.assembly q ∧
-      q.evidence v = c.caller.term := by
-  have declarations := t.declarations
-  cases program : t.program with
-  | core =>
-    rw [program] at declarations
-    exact (nonempty declarations).elim
-  | mixed q =>
-    rw [program] at declarations annotation
-    obtain ⟨globals,goal,profile,e,found,eq⟩ := annotation
-    have model := c.profile
-    rw [header] at model
-    have term : ((IndexEvents.model t.assembly.header c.state.graph).bind
-        fun st => (IndexEvents.program st).map IndexEvents.Program.term) = some c.caller.term := by
-      simp [model,c.annotated]
-    simp [IndexEvents.model,profile,found] at term
-    exact ⟨q,rfl,Or.resolve_left declarations nonempty,eq.trans term⟩
+-- Both ordinary definitions and class dictionaries require exact
+-- agreement with the annotation of the submitted caller.
+private theorem exactTerm {frame : String} {h : EventText.Header} {g : EventText.Graph}
+    {q : PlanTree.Program h} {st : IndexEvents.Statement} {caller : IndexEvents.Program st}
+    {v : Values} (model : IndexEvents.model h g = some st)
+    (decoded : IndexEvents.program st = some caller)
+    (annotation : (Applications.Program.mixed (source := frame) q).Annotated g v) :
+    q.evidence v = caller.term := by
+  obtain ⟨globals,goal,profile,e,found,eq⟩ := annotation
+  have term : ((IndexEvents.model h g).bind
+      fun state => (IndexEvents.program state).map IndexEvents.Program.term) = some caller.term := by
+    simp [model,decoded]
+  simp [IndexEvents.model,profile,found] at term
+  exact eq.trans term
 
 namespace Projection
 variable (p : Projection dag full t words)
@@ -95,15 +90,19 @@ theorem graph_bytes : GoldSpine.Original dag.toUTF8 dag := by
   exact ⟨⟨by rw [String.size_toUTF8]; exact t.graph_size opened,Utf8.roundtrip dag⟩,rfl⟩
 
 -- Retain the ordinary graph reading when the source has only declarations.
-theorem signature (empty : t.assembly.defs = []) :
-    ∃ g xs, EventText.readGraph t.assembly.header dag = some g ∧
+theorem signature {o : ModuleApplications.Ordinary snap t.src}
+    (front : t.front = .ordinary o) (empty : o.assembly.defs = []) :
+    ∃ g xs, EventText.readGraph o.assembly.header dag = some g ∧
       Record.prepare t.program.tape words = some xs ∧
       Record.check t.program.tape words = true ∧
       Record.prepare t.tape words = some (xs ++ [ModuleApplications.size snap,1]) ∧
       t.program.Reads g (Record.values xs) ∧ t.program.Annotated g (Record.values xs) ∧
       t.program.Valid (Record.values xs) := by
   obtain ⟨g,xs,opened,rest⟩ := p.original
-  rcases t.readGraph_iff.mp opened with ⟨_,raw⟩ | ⟨nonempty,_⟩
+  have raw := opened
+  unfold Target.readGraph at raw
+  rw [front] at raw
+  rcases o.readGraph_iff.mp raw with ⟨_,raw⟩ | ⟨nonempty,_⟩
   · exact ⟨g,xs,raw,rest⟩
   exact (nonempty empty).elim
 
@@ -111,36 +110,96 @@ theorem signature (empty : t.assembly.defs = []) :
 -- the identical graph. The plan reconstructs the checked caller term.
 -- The certificate also accounts for the bodies absent from that graph.
 open EventText in
-theorem derived (nonempty : t.assembly.defs ≠ []) :
+theorem derived {o : ModuleApplications.Ordinary snap t.src}
+    (front : t.front = .ordinary o) (nonempty : o.assembly.defs ≠ []) :
     ∃ (c : DefinitionChain.HeaderCertificate dag) (xs : List Nat) (body : Explicit.Raw),
-      c.header = t.assembly.header ∧ c.defs = t.assembly.defs ∧
+      c.header = o.assembly.header ∧ c.defs = o.assembly.defs ∧
       t.readGraph dag = some c.state.graph ∧
-      ModuleClosed.verify t.assembly dag = some c.state.goal ∧
+      ModuleClosed.verify o.assembly dag = some c.state.goal ∧
       Record.prepare t.program.tape words = some xs ∧
       Record.check t.program.tape words = true ∧
       Record.prepare t.tape words = some (xs ++ [ModuleApplications.size snap,1]) ∧
       t.program.Reads c.state.graph (Record.values xs) ∧
       t.program.Annotated c.state.graph (Record.values xs) ∧
       t.program.Valid (Record.values xs) ∧
-      (∃ q, t.program = .mixed q ∧ ModuleDeclarations.Derived t.assembly q ∧
+      (∃ q, o.program = .mixed q ∧ ModuleDeclarations.Derived o.assembly q ∧
         q.evidence (Record.values xs) = c.caller.term) ∧
       (∀ d ∈ c.defs, ModuleAssembly.Declared t.src d) ∧
       c.state.graph.expand 256 c.state.graph.root = some body ∧
-      ModuleClosed.Scoped t.assembly c.state.graph body ∧
+      ModuleClosed.Scoped o.assembly c.state.graph body ∧
       Usage.run c.caller.flow [] = some [] ∧
-      (∀ v R ρ δ μ, IndexPositive.Meaning t.assembly.header v R ρ c.state.goal δ μ) ∧
-      IndexPositive.blocked t.assembly.header c.state.goal = false := by
+      (∀ v R ρ δ μ, IndexPositive.Meaning o.assembly.header v R ρ c.state.goal δ μ) ∧
+      IndexPositive.blocked o.assembly.header c.state.goal = false := by
   obtain ⟨g,xs,opened,ready,pass,tagged,reads,annotated,valid⟩ := p.original
-  rcases t.readGraph_iff.mp opened with ⟨empty,_⟩ | ⟨_,sites,goal,graph,checked⟩
+  have raw := opened
+  unfold Target.readGraph at raw
+  rw [front] at raw
+  rcases o.readGraph_iff.mp raw with ⟨empty,_⟩ | ⟨_,sites,goal,graph,checked⟩
   · exact (nonempty empty).elim
   obtain ⟨c,body,h,defs,rfl,verified⟩ := ModuleClosed.verified checked
   have same := c.graphRead
   rw [h,defs,graph] at same
   cases Option.some.inj same
   refine ⟨c,xs,body,h,defs,opened,checked,ready,pass,tagged,reads,annotated,valid,
-    same_caller (t := t) c nonempty h annotated,?_,verified⟩
+    ?_,?_,verified⟩
+  · obtain ⟨q,eq,derived⟩ := o.declarations.derived nonempty
+    have model := c.profile
+    rw [h] at model
+    unfold Target.program at annotated
+    rw [front] at annotated
+    change o.program.Annotated _ _ at annotated
+    rw [eq] at annotated
+    exact ⟨q,eq,derived,exactTerm model c.annotated annotated⟩
   rw [defs]
-  exact ModuleAssembly.assembled_body t.assembled
+  exact ModuleAssembly.assembled_body o.assembled
+
+-- Bind the legal dispatch to the same graph used by the class replay.
+-- The term has both the source certificate's full registration and the
+-- graph checker's registration restricted to the sites it reached.
+open EventText in
+theorem classes {a : ModuleApplications.ClassProgram snap t.src}
+    (front : t.front = .classes a) :
+    ∃ (c : Classes.ProbeCertificate dag) (xs : List Nat) (body : Explicit.Raw),
+      c.input = a.assembly.probe ∧ c.registration = a.certificate.registration ∧
+      t.readGraph dag = some c.graph ∧
+      ModuleClassClosed.verify a.assembly dag = some c.verified.state.goal ∧
+      Record.prepare t.program.tape words = some xs ∧
+      Record.check t.program.tape words = true ∧
+      Record.prepare t.tape words = some (xs ++ [ModuleApplications.size snap,1]) ∧
+      t.program.Reads c.graph (Record.values xs) ∧
+      t.program.Annotated c.graph (Record.values xs) ∧
+      a.program.evidence (Record.values xs) = c.verified.checked.caller.term ∧
+      ClassEvidence a.assembly a.certificate c.verified.checked.caller.term ∧
+      c.graph.expand 256 c.graph.root = some body ∧
+      ModuleClassClosed.Scoped a.assembly c.registration c.graph c.sites body ∧
+      Classes.Coherent (c.registration.reached c.sites) 0 c.verified.checked.caller.term := by
+  obtain ⟨g,xs,opened,ready,pass,tagged,reads,annotated,_⟩ := p.original
+  have raw := opened
+  unfold Target.readGraph at raw
+  rw [front] at raw
+  obtain ⟨_,_,graph,checked⟩ := a.readGraph_iff.mp raw
+  obtain ⟨c,body,input,rfl,expanded,scope,coherent,_⟩ := ModuleClassClosed.verified checked
+  have reg := c.registered
+  rw [input] at reg
+  have same := Option.some.inj (reg.symm.trans a.certificate.registered)
+  have original := c.decoded
+  rw [same,graph] at original
+  cases Option.some.inj original
+  have model : IndexEvents.model a.certificate.registration.header c.graph =
+      some c.verified.state := by
+    rw [← same]
+    exact c.verified.profile
+  have parsed := annotated
+  unfold Target.program at parsed
+  rw [front] at parsed
+  have term := exactTerm (frame := ModuleFrame.frame snap) (q := a.program)
+    model c.verified.checked.read parsed
+  refine ⟨c,xs,body,input,same,opened,checked,ready,pass,tagged,reads,annotated,term,?_,
+    expanded,scope,coherent⟩
+  rw [← term]
+  unfold Target.program at ready pass
+  rw [front] at ready pass
+  exact class_evidence (frame := ModuleFrame.frame snap) a.typed ready pass
 
 theorem plain (src : PlainSource t.tape t.text) (law : NativeJoint.Xof hash) :
     GoldProjection.Plain (read snap) full words src hash :=
@@ -184,6 +243,7 @@ theorem padded_rate {A B : Type} (src : PaddedSource t.tape t.text)
 #print axioms Projection.graph_bytes
 #print axioms Projection.signature
 #print axioms Projection.derived
+#print axioms Projection.classes
 #print axioms Projection.plain
 #print axioms Projection.padded
 #print axioms Projection.established
