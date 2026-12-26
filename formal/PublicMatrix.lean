@@ -181,7 +181,7 @@ def coins (cast : Nat → F) (count : s.reserve.length = h) : s.Coins := fun t =
 def lane (cast : Nat → F) : Cells F (depth p.plan h+2) := fun i => cast (x.lane i).val
 
 omit [Lean.Grind.Field F] in
-private theorem position {xs : List F} {i : Nat} {y : F} (nd : xs.Nodup)
+theorem position {xs : List F} {i : Nat} {y : F} (nd : xs.Nodup)
     (hit : xs[i]? = some y) : xs.idxOf y = i := by
   induction xs generalizing i with
   | nil => simp at hit

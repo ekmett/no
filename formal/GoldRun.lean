@@ -98,6 +98,19 @@ theorem Mode.bound (mode : Mode) (e : Air.Encoding F Goldilocks.p)
   | plain => exact EarlyRows.bound e st _ _
   | masked _ => exact EarlyMasked.bound e st _ _
 
+def Prepared (e : Air.Encoding F Goldilocks.p) (mode : Mode) (n : Nat)
+    (first : First F) (pad : Nat → EarlyRows.Column Column → F) (st : EarlyRows.Statement Column) :=
+  let w := mode.width n
+  let k := EarlyGeometry.depth w
+  let R := mode.residual e n st
+  ∃ t, (∀ j, t (EarlyRows.Column.bit j) = first j) ∧
+    (∀ i, Polynomial.Degree (2^k-1) (t i)) ∧
+    EarlyAgreement.Valid (2^k) (EarlyGeometry.g e w) R t ∧ mode.Padding e n pad t ∧
+    ∀ (M : Batch.Col F), Polynomial.Degree (2*2^k-1) (mode.start M) →
+    ∀ is js (ws : List (Batch.Col F × F)), ws.map Prod.fst =
+      EarlyAgreement.columnsFor (2^k) (EarlyGeometry.g e w) R t mode.localOnly is js →
+      EarlyComplete.Ready (k+1) (EarlyGeometry.pairs e w) (Batch.sum (mode.start M) ws)
+
 -- Construct the actual trace before choosing any mixing weights.
 -- The strategy is causal for all fold draws. This is completeness
 -- of the arithmetic and folds, independent of authentication.
@@ -106,20 +119,15 @@ theorem ready (e : Air.Encoding F Goldilocks.p) {header b}
     (hit : GoldOpening.read P c h header b = some x) (pad : Nat → EarlyRows.Column Column → F)
     (limit : size P c h ≤ 2^20) (room : mode.width (size P c h) < 2^30)
     (valid : s.Valid) (count : s.reserve.length = h) (away : u^s.n ≠ 1) :
-    let n := size P c h
-    let w := mode.width n
-    let k := EarlyGeometry.depth w
     let cast := (encoding sel.field).cast
     let a := MaskedWire.respond s x.record cast (PublicMatrix.coins x s cast count) u
-    let R := mode.residual e n (statement P c h sel s u a)
-    ∃ t, (∀ j, t (EarlyRows.Column.bit j) = inputs e mode b (fun i l => pad i (.bit l)) j) ∧
-      ∀ (M : Batch.Col F), Polynomial.Degree (2*2^k-1) (mode.start M) →
-      ∀ is js (ws : List (Batch.Col F × F)), ws.map Prod.fst =
-        EarlyAgreement.columnsFor (2^k) (EarlyGeometry.g e w) R t mode.localOnly is js →
-        EarlyComplete.Ready (k+1) (EarlyGeometry.pairs e w) (Batch.sum (mode.start M) ws) := by
-  intro n w k cast a R
-  obtain ⟨t,ordered,degree,good⟩ := honest e hit pad limit room valid count away
-  refine ⟨t,ordered,?_⟩
+    Prepared e mode (size P c h) (inputs e mode b (fun i l => pad i (.bit l))) pad
+      (statement P c h sel s u a) := by
+  intro cast a
+  let n := size P c h
+  let w := mode.width n
+  obtain ⟨t,ordered,degree,good,inactive⟩ := honest e hit pad limit room valid count away
+  refine ⟨t,ordered,degree,good,inactive,?_⟩
   intro M mask is js ws cols
   exact EarlyComplete.gold e w ((EarlyGeometry.fits w).mpr room)
     (mode.bound e n _) degree good (fun _ _ _ => rfl) cols mask

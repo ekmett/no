@@ -89,6 +89,9 @@ theorem honest (base : Air.Encoding F Goldilocks.p) {inputs : List Nat} {reserve
         ∀ count : s.reserve.length = h,
           let masks := coins x s (encoding sel.field).cast count
           ∃ data : Schedule.Data (Residue sel.field),
+            s.active.map (s.table data masks) =
+              (Residual.active (layout P).residuals).map
+                (Wiring.gather ((encoding sel.field).cast ∘ values x.record.words)) ∧
             Air.Valid (s.roots.map (s.extend data masks)) ∧
             ∀ u, u^s.n ≠ 1 →
               Evidence base ring c h v sel s u (HonestFri.claims (s.extend data masks) u) := by
@@ -104,7 +107,7 @@ theorem honest (base : Air.Encoding F Goldilocks.p) {inputs : List Nat} {reserve
   let e := encoding sel.field
   obtain ⟨data,bridge⟩ := MaskedWire.bridge s valid order x.record e
   obtain ⟨rows,_,_,columns⟩ := bridge masks
-  refine ⟨data,?_,?_⟩
+  refine ⟨data,rows,?_,?_⟩
   · apply (s.constraints valid data masks).mpr
     have passed : check ring x.record.inputs = true := by
       obtain ⟨ys,source,pos,_,eq⟩ := Compare.expand_iff.mp expanded

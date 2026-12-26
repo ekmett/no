@@ -169,6 +169,15 @@ def inputs (e : Air.Encoding F Goldilocks.p) (mode : Mode) (b : Encoding.Bytes)
   | .plain => EarlyRows.byteColumns e k inv b
   | .masked _ => EarlyMasked.first e k inv b pad
 
+def Mode.Padding (mode : Mode) (e : Air.Encoding F Goldilocks.p) (n : Nat)
+    (pad : Nat → EarlyRows.Column Column → F) (t : EarlyRows.Column Column → F → F) :=
+  match mode with
+  | .plain => True
+  | .masked r =>
+    let w := EarlyMasked.width n r
+    ∀ i < 2^EarlyGeometry.depth w, ∀ c, EarlyMasked.count n c ≤ i →
+      t c (EarlyGeometry.g e w ^ i) = pad i c
+
 theorem honest (e : Air.Encoding F Goldilocks.p) {header b}
     {x : PublicMatrix.Witness (.retained P c) h}
     (hit : GoldOpening.read P c h header b = some x) (pad : Nat → EarlyRows.Column Column → F)
@@ -182,7 +191,7 @@ theorem honest (e : Air.Encoding F Goldilocks.p) {header b}
     ∃ t, (∀ j, t (EarlyRows.Column.bit j) = inputs e mode b (fun i l => pad i (.bit l)) j) ∧
       (∀ i, Polynomial.Degree (2^k-1) (t i)) ∧
       EarlyAgreement.Valid (2^k) (EarlyGeometry.g e w)
-        (mode.residual e n (statement P c h sel s u a)) t := by
+        (mode.residual e n (statement P c h sel s u a)) t ∧ mode.Padding e n pad t := by
   intro n w k cast a
   let cs := GoldSound.weights P c h sel s u
   let ys := fun j => a.get (MaskedAD.slot j)
@@ -193,11 +202,13 @@ theorem honest (e : Air.Encoding F Goldilocks.p) {header b}
   have actual := GoldOpening.length hit
   simp only [inputs,actual]
   cases mode with
-  | plain => exact EarlyRows.honest e n sel.field cs ys limit short len b actual ok
+  | plain =>
+    obtain ⟨t,ordered,degree,good⟩ := EarlyRows.honest e n sel.field cs ys limit short len b actual ok
+    exact ⟨t,ordered,degree,good,trivial⟩
   | masked r =>
-    obtain ⟨t,ordered,degree,good,_⟩ :=
+    obtain ⟨t,ordered,degree,good,inactive⟩ :=
       EarlyMasked.honest e n r sel.field cs ys limit room short len b actual ok pad
-    exact ⟨t,ordered,degree,good⟩
+    exact ⟨t,ordered,degree,good,inactive⟩
 
 #print axioms answers
 #print axioms runs

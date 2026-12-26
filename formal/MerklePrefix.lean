@@ -15,13 +15,20 @@ def residual (integer : Pin) (active : Fin (256^8)) (raw : Pin) :=
   "No/trace/residual/v1".toUTF8.data.toList ++
     (integer.val ++ (little 8 active.val ++ raw.val))
 
--- Public parameters and the canonical residue representation in column
--- order. Table rows have width five and fold rows have width one.
+-- Width counts base-field residues. The default frame uses the late
+-- prime and 32-byte cells. Other codecs can supply their own prefix
+-- through the width field and their own number of 16-bit limbs.
+def nativeHeader (q height width : Nat) :=
+  "No/merkle/row/v1".toUTF8.data.toList ++
+    (little 32 q ++ (little 8 (2^height) ++ little 8 width))
+
 structure Format (A : Type) where
   q : Nat
   height : Nat
   width : Nat
-  fits : q < 256^32
+  header : Bytes := nativeHeader q height width
+  limbs : Nat := 16
+  fits : q < 2^(16*limbs)
   size : 2^height < 256^8
   columns : width < 256^8
   repr : A → List Nat
@@ -34,12 +41,11 @@ structure Format (A : Type) where
 variable {A : Type}
 
 def Format.leaf (f : Format A) (i : Nat) (x : A) :=
-  "No/merkle/row/v1".toUTF8.data.toList ++ (little 32 f.q ++
-    (little 8 (2^f.height) ++ (little 8 f.width ++ (little 8 i ++ Encoding.cells 16 (f.repr x)))))
+  f.header ++ (little 8 i ++ Encoding.cells f.limbs (f.repr x))
 
 theorem Format.unique_leaf {f : Format A} {i : Nat} {x y : A}
     (eq : f.leaf i x = f.leaf i y) : x = y := by
-  have fits (x) (a) (ha : a ∈ f.repr x) : a < 2^(16*16) :=
+  have fits (x) (a) (ha : a ∈ f.repr x) : a < 2^(16*f.limbs) :=
     Nat.lt_trans (f.cells x a ha) f.fits
   apply f.unique
   apply cells_injective ((f.arity x).trans (f.arity y).symm) (fits _) (fits _)

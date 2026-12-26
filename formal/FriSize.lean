@@ -230,10 +230,11 @@ private theorem grow_bounds (n j : Nat) {p : Nat} (pos : 0 < p) (le : n ≤ p * 
       have lower := Nat.le_mul_of_pos_right (p*2) this
       omega
 
-private theorem padded (n : Nat) (le : n ≤ 16384) :
-    n ≤ NativeProjection.size n ∧ NativeProjection.size n ≤ 2^14 := by
+theorem padded_to {k : Nat} (pos : 0 < k) (n : Nat) (le : n ≤ 2^k) :
+    n ≤ NativeProjection.size n ∧ NativeProjection.size n ≤ 2^k := by
   have eq : n.nextPowerOfTwo = grow n 1 (by decide) := by with_unfolding_all rfl
-  obtain ⟨lo,hi⟩ := grow_bounds n 14 (p := 1) (by decide) le
+  obtain ⟨lo,hi⟩ := grow_bounds n k (p := 1) (by decide) (by simpa)
+  have low := Nat.pow_le_pow_right (n:=2) (by decide) (show 1 ≤ k from pos)
   rw [NativeProjection.size,eq]
   omega
 
@@ -250,7 +251,7 @@ theorem layout {source p} (parsed : TextRecord.decodePlan source = some p)
     | expanded => exact full
     | residual =>
       exact Nat.le_trans (Residual.active_order (Boundary.partition .affine p)).1.length_le full
-  obtain ⟨lo,hi⟩ := padded _ le
+  obtain ⟨lo,hi⟩ := padded_to (k:=14) (by decide) _ le
   have min : 2 ≤ size (used m p) := Nat.le_max_left _ _
   refine ⟨lo,hi,?_⟩
   unfold LinkedComplete.rounds depth

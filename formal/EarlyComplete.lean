@@ -88,28 +88,50 @@ private theorem rate (t : Sampling.Transcript F) :
   | step v c t ih =>
     rw [Sampling.bound,HonestFri.betas,List.length_cons,Nat.pow_succ,← ih]; omega
 
+-- A fixed strategy sees one challenge at a time. The arity check
+-- rules out both a missing draw and a trailing challenge.
+def follow : {d : Nat} → {p : Col F} → CausalFri.Strategy F d p →
+    List F → Option (Sampling.Transcript F)
+  | _,_,.last c,[] => some (.constant c)
+  | _,_,.step v _ _ more,b::bs => (follow (more b) bs).map (.step v b)
+  | _,_,_,_ => none
+
+theorem followed {d : Nat} {p : Col F} (plan : CausalFri.Strategy F d p)
+    (bs : List F) (len : bs.length = d) :
+    ∃ t, follow plan bs = some t ∧ HonestFri.betas t = bs ∧ Sampling.values t = p ∧
+      ∀ x, x ≠ 0 → Sampling.accepts t x := by
+  induction plan generalizing bs with
+  | last c =>
+    obtain rfl := List.eq_nil_of_length_eq_zero len
+    exact ⟨.constant c,rfl,rfl,rfl,fun _ _ => trivial⟩
+  | step v next fold more ih =>
+    cases bs with
+    | nil => contradiction
+    | cons b bs =>
+      obtain ⟨t,run,beta,values,all⟩ := ih b bs (Nat.succ.inj len)
+      refine ⟨.step v b t,by rw [follow,run]; rfl,by rw [HonestFri.betas,beta],rfl,?_⟩
+      intro x nz
+      exact ⟨by rw [values]; exact fold b x nz,all (x*x) (by grind)⟩
+
 -- The same initial polynomial supports every branch. The transcript
 -- statement separately checks both signs and all fold equations.
 def Ready (d : Nat) (pairs : List F) (v : Col F) :=
   ∃ p, Degree (2^d-1) p ∧ (∀ x ∈ Combined.domain pairs, p x = v x) ∧
-    Nonempty (CausalFri.Strategy F d p) ∧
-    ∀ bs : List F, bs.length = d → ∃ t, HonestFri.betas t = bs ∧
+    ∃ plan : CausalFri.Strategy F d p,
+    ∀ bs : List F, bs.length = d → ∃ t, follow plan bs = some t ∧ HonestFri.betas t = bs ∧
       Sampling.values t = p ∧ Sampling.bound t = 2^d-1 ∧
       ∀ x ∈ pairs, Combined.Checked t v x
 
-theorem ready {d : Nat} (odd : (2:F) ≠ 0) (size : 2^d = 2*n)
-    (roots : Roots n rs) (dom : Domain n (Combined.domain pairs))
-    (perm : ((Combined.domain pairs).map (g*·)).Perm (Combined.domain pairs))
-    (bound : BoundFor n R localOnly) (deg : ∀ i, Degree (n-1) (a i))
-    (valid : Valid n g R a) (same : ∀ i x, x ∈ Combined.domain pairs → a i x = t i x)
-    (cols : ws.map Prod.fst = columnsFor n g R t localOnly is js) (mask : Degree (2*n-1) M) :
-    Ready d pairs (Batch.sum M ws) := by
-  obtain ⟨p,hp,agree⟩ := masked_composition roots dom perm bound deg valid same cols mask
+theorem of_fits {d : Nat} {v : Col F} (odd : (2:F) ≠ 0) (size : 2^d = 2*n)
+    (dom : Domain n (Combined.domain pairs))
+    (fit : Fits (Combined.domain pairs) (2*n-1) v) : Ready d pairs v := by
+  obtain ⟨p,hp,agree⟩ := fit
   rw [← size] at hp
-  refine ⟨p,hp,agree,CausalFri.strategy odd hp,?_⟩
+  obtain ⟨plan⟩ := CausalFri.strategy odd hp
+  refine ⟨p,hp,agree,plan,?_⟩
   intro bs len
-  obtain ⟨t,e,beta,all⟩ := HonestFri.chain (Fri.complete odd bs (by rw [len]; exact hp))
-  refine ⟨t,beta,e,?_,?_⟩
+  obtain ⟨t,run,beta,e,all⟩ := followed plan bs len
+  refine ⟨t,run,beta,e,?_,?_⟩
   · have hr := rate t
     rw [beta,len] at hr
     omega
@@ -119,6 +141,15 @@ theorem ready {d : Nat} (odd : (2:F) ≠ 0) (size : 2^d = 2*n)
     List.mem_append_right _ (List.mem_map.mpr ⟨x,hx,rfl⟩)
   rw [Combined.Checked,e]
   exact ⟨all x (dom.nonzero _ pos),agree x pos,agree _ neg⟩
+
+theorem ready {d : Nat} (odd : (2:F) ≠ 0) (size : 2^d = 2*n)
+    (roots : Roots n rs) (dom : Domain n (Combined.domain pairs))
+    (perm : ((Combined.domain pairs).map (g*·)).Perm (Combined.domain pairs))
+    (bound : BoundFor n R localOnly) (deg : ∀ i, Degree (n-1) (a i))
+    (valid : Valid n g R a) (same : ∀ i x, x ∈ Combined.domain pairs → a i x = t i x)
+    (cols : ws.map Prod.fst = columnsFor n g R t localOnly is js) (mask : Degree (2*n-1) M) :
+    Ready d pairs (Batch.sum M ws) :=
+  of_fits odd size dom (masked_composition roots dom perm bound deg valid same cols mask)
 
 -- Use the very same coset and permutation as the sampled reduction.
 -- The prover may commit evaluations with any off-coset extension.
@@ -137,6 +168,8 @@ theorem gold (e : Air.Encoding F Goldilocks.p) (P : Nat) (fit : EarlyGeometry.de
 #print axioms column_fits
 #print axioms composition
 #print axioms masked_composition
+#print axioms followed
+#print axioms of_fits
 #print axioms ready
 #print axioms gold
 end No.EarlyComplete

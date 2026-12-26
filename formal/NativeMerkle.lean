@@ -40,7 +40,8 @@ private theorem digest_eq (valid : Proper hash) (m : Bytes) :
   rfl
 
 private theorem framing {A : Type} (valid : Proper hash)
-    (f : Format A) (p : Modulus) (eq : f.q = p.q) (emit : A → Bytes)
+    (f : Format A) (p : Modulus) (eq : f.header = nativeHeader p.q f.height f.width)
+    (sz : f.limbs = 16) (emit : A → Bytes)
     (cells : ∀ x, emit x = Encoding.cells 16 (f.repr x)) :
     digests hash p (2^f.height) f.width emit = f.hashes (digest valid) := by
   rw [digests,Format.hashes]
@@ -48,7 +49,7 @@ private theorem framing {A : Type} (valid : Proper hash)
   · funext pair
     obtain ⟨i,x⟩ := pair
     dsimp only
-    rw [cells,Format.leaf,eq]
+    rw [cells,Format.leaf,eq,sz,nativeHeader]
     simp only [List.append_assoc]
     exact digest_eq valid _
   · funext x y
@@ -64,7 +65,7 @@ theorem scalar_eq {integer header} (valid : Proper hash)
   change digests hash (checked passed) (2^h) 1 _ = _
   have same : h = (scalar passed h).height := (Nat.min_eq_left small).symm
   rw [show 2^h = 2^(scalar passed h).height by rw [← same]]
-  apply framing valid (scalar passed h) (checked passed) rfl
+  apply framing valid (scalar passed h) (checked passed) rfl rfl
   intro x
   simp only [scalar,Codec.scalar,codec,Encoding.cells,List.flatMap_cons,List.flatMap_nil,
     Encoding.two_bytes,List.append_nil]
@@ -77,7 +78,7 @@ theorem trace_eq {integer header} (valid : Proper hash) {h : Nat}
   change digests hash (checked passed) header.size 5 _ = _
   have same : h = (trace passed h).height := (Nat.min_eq_left small).symm
   rw [size,show 2^h = 2^(trace passed h).height by rw [← same]]
-  apply framing valid (trace passed h) (checked passed) rfl
+  apply framing valid (trace passed h) (checked passed) rfl rfl
   intro x
   simp only [trace,Codec.trace,codec,BatchBytes.rowBytes,Encoding.cells,List.flatMap_cons,
     List.flatMap_nil,Encoding.two_bytes]
@@ -186,7 +187,7 @@ def Calls {A : Type} (valid : Proper hash) (hist : History) (f : Format A)
   ∀ d, p.root (f.hashes (digest valid)) f.height ids = some d →
     layout.recorded hist (digest valid) d
 
-private theorem calls_match {F A : Type} [Lean.Grind.Field F] {hist : History}
+theorem calls_match {F A : Type} [Lean.Grind.Field F] {hist : History}
     {f : Format A} {layout b ids} {g s : F} {valid : Proper hash} {p : BatchBytes.Batch A}
     (safe : Safe hist) (sep : (Coset.points (2^f.height) g s).Nodup)
     (range : InRange f.height ids) (calls : Calls valid hist f layout b ids p)

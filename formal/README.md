@@ -7618,6 +7618,25 @@ three requests. The plain game starts from zero. The masked game fixes
 one initial column before drawing the weights. The weight count is
 unchanged, and the degree condition applies only to honest completeness.
 
+[GoldComplete.complete](GoldComplete.lean) joins the two honest
+constructions for an accepted source assignment. It allows any reserve
+bytes, at most `2^20` body bytes, early domain width below `2^30` and
+at most `2^15` active plus reserved late rows. The eight input columns,
+including their padding, are fixed before prime selection. For every
+certified selection it derives the native roots, ordered active rows,
+reserve positions and a successful coset shift. The late table and mask
+precede the outside draw. Each eligible point gives the actual five
+claims and the same masked replies used by the early equations.
+
+The late mixture uses sixteen weights. The early helpers and their
+padding may be chosen after the late statement. Both layers allow
+honest masks of degree below twice their respective row counts. Each
+folding strategy works for every challenge list of the prescribed
+length. Following that strategy gives a transcript checking both signs
+of every query. This is conditional arithmetic completeness. It makes
+no claim that prime or point sampling succeeds or that a concrete
+packet is authenticated or hidden.
+
 [GoldTrial.sound](GoldTrial.lean) bounds false acceptance in one
 [linked trial](LinkedTrial.lean). The eight early columns stay fixed
 through at most A candidate draws. The first passing candidate ends
@@ -7649,6 +7668,36 @@ columns and 59 rules cost 177 weights in masked mode and 188 in
 plain mode. For n ≤ 2¹⁵ and k ≤ 2³⁰ the bound is 2⁻¹³⁴ + 2⁻¹⁵⁵.
 For k ≤ 2¹⁸ the second term falls to 2⁻¹⁶⁷. These rates require
 the conditional challenge law, including for extension-field draws.
+
+[GoldRetry.sound](GoldRetry.lean) covers adaptive retries in a
+[single cache](LinkedRetry.lean). A pin denotes one fixed tuple of
+eight early columns. Multiple pins and interleaved attempts may occur.
+For any pin with a complete linked acceptance, one decoded record must
+pass the source check with exact comparison scratch and answer **every**
+passing early check for that pin, including abandoned attempts.
+`false_accept` gives the source-only consequence.
+
+Count first issues across all attempts. Let A and B bound candidate
+draws and outside draws. For each side let W, F and T bound scalar
+weights, scalar folds and ordered 512-path batches. The fraction of
+tapes violating the guarantee is at most
+
+```
+A*C/2^124 + B*(n−1)/(2^253−1−5*n)
++ sum over both sides of
+    (W*(L(r)+1) + F*(⌊2*r/6⌋+1))/Q + T/2^134
+```
+
+The late side uses `(r,Q) = (n,2^253)` and the early side uses
+`(k,N)`. `counts` proves the stage limits and unique addresses.
+`total_eq` sums the eight charges on a common denominator. An exact
+cached response is free to reuse. A weight request must fix the
+current mixed column and the remaining columns before its answer.
+Each fold fixes its layer and each path batch fixes its full test.
+The conditional laws in `Query.law` apply at first issue after all
+prior observations. No independence across attempts is needed.
+Binding roots to oracles, matching concrete transcript addresses to
+these requests and realizing the conditional laws remain separate.
 
 [WordOpening.lean](WordOpening.lean) uses the same degree-four
 checker with one field coordinate per coin. For `P` payload bytes and
