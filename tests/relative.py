@@ -209,6 +209,39 @@ elim : {0 n : idx} -> token n -o (0 p : idx -> type) -> int -o p n
         wrong = graph.replace("implicit 1 ", f"implicit {q} ")
         assert "invalid linear usage" in verify(changed, wrong, reject=True)
 
+    # A concrete product can be supplied or inferred as an erased
+    # type argument. The next operand uses its instantiated domain.
+    compile_graph("a : type\nseed : a\np : (0 t : type) -> t\n%synth use : a\n", "p (a -o a) seed")
+    compile_graph("p : (0 t : type) -> t\n%synth use : nat\n", "p ((0 x : type) -> x) (nat -o nat) 0")
+    text = "hit : {0 x : type} -> x\n%synth use : (0 x : type) -> x\n"
+    graph = compile_graph(text, "hit")
+    verify(text.replace("{0 x : type}", "(0 x : type)"), graph, reject=True)
+    verify(text.replace("(0 x : type)", "{0 x : type}"), graph, reject=True)
+
+    # The argument captures u under x. Only the grade in this
+    # argument changes, so the outer linear binder still requires x.
+    text = "deny : void\n%synth use : (0 u : type) -> u -o u\n"
+    graph = compile_graph(text, "u x => deny (u -o u) x")
+    product = next(row for row in reversed(graph.splitlines()) if row.startswith("arrow "))
+    for q in ("0", "w"):
+        wrong = graph.replace(product, product.replace("arrow 1 ", f"arrow {q} "))
+        assert "invalid linear usage" in verify(text, wrong, reject=True)
+
+    # Even a discarded type must be small and well formed throughout.
+    text = "drop : (0 t : type) -> nat\n%synth use : nat\n"
+    graph = compile_graph(text, "drop (({0 x : type} -> x) -o nat)")
+    verify(text, graph.replace("implicit 0 ", "implicit 1 "), reject=True)
+    verify(text, graph.replace("implicit 0 ", "unknown 0 "), reject=True)
+    rows = graph.splitlines()
+    product = next(row for row in rows if row.startswith("arrow "))
+    declaration = next(row for row in rows if row.startswith("pi "))
+    _, _, sort, nat = declaration.split()
+    kind = product.rsplit(" ", 1)[0] + " " + sort
+    verify(text, graph.replace(product, kind), reject=True)
+    # Erasure alone does not make a natural argument a type parameter.
+    verify(text.replace("t : type", "t : nat"),
+           graph.replace(declaration, f"pi 0 {nat} {nat}"), reject=True)
+
     # A nullary motive is just a type argument.
     compile_graph("answer : type\nchoose : (0 t : type) -> t\n%synth use : answer\n",
                   "choose answer")

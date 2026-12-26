@@ -501,6 +501,7 @@ private theorem scope_spine (σ : Eliminators.Signature) (t : Raw) :
         Scoped σ.locals.length (.app f x) := by
       rw [Signature.infer] at ok
       obtain ⟨_,head,push⟩ := Option.bind_eq_some_iff.mp ok
+      simp only [Signature.view_strict,Signature.argument_strict] at push
       unfold Signature.push at push
       split at push <;> try contradiction
       obtain ⟨_,arg,_⟩ := Option.bind_eq_some_iff.mp push

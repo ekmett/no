@@ -257,7 +257,7 @@ theorem unique_words {other : List Nat}
 private theorem projection (hit : project dag t.s t.bs t.left = some p) :
     verify t.code dag = true ∧ Select.Valid t.s.linear (layout t.bs) p ∧
     ∃ g, LFRelative.read t.s dag = some g ∧ instantiatePick t.s t.bs p = some g.term := by
-  obtain ⟨yes,g,graph,shown⟩ := (project_iff t.parsed t.distinct t.valid).mp hit
+  obtain ⟨yes,g,graph,_,shown⟩ := (project_iff t.parsed t.distinct t.valid).mp hit
   obtain ⟨s,h,u,cert⟩ := LFRelative.sound yes
   cases Option.some.inj ((parse_iff.mpr cert.parsed).symm.trans t.parsed)
   cases Option.some.inj (cert.decoded.symm.trans graph)
@@ -279,7 +279,9 @@ theorem inputs_iff : t.inputs dag = some ws ↔
     exact ⟨yes,pass,g,decoded,by simp [read,ready,same,raw]⟩
   · rintro ⟨checked,pass,g,decoded,term⟩
     obtain ⟨p,_,raw,encoded⟩ := t.decoded_pick checked term
-    exact ⟨p,(project_iff t.parsed t.distinct t.valid).mpr ⟨pass,g,decoded,raw⟩,
+    obtain ⟨_,strict,_⟩ := t.accounting raw
+    have tags := no_term_binders decoded (Eliminators.Signature.check_plain strict)
+    exact ⟨p,(project_iff t.parsed t.distinct t.valid).mpr ⟨pass,g,decoded,tags,raw⟩,
       ws,encoded,(),by simp [checked],rfl⟩
 
 theorem record_iff : t.record dag = some full ↔

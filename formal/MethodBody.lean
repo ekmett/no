@@ -64,7 +64,7 @@ private theorem weaken (σ : Eliminators.Signature) (tail : Telescope) (t : Raw)
       obtain ⟨head,found,push⟩ := Option.bind_eq_some_iff.mp hit
       rw [(ih σ extendsAt).1 _ found]
       simp only [Option.bind_eq_bind,Option.bind_some]
-      simp only [Signature.view_strict] at push ⊢
+      simp only [Signature.view_strict,Signature.argument_strict] at push ⊢
       unfold Signature.push at push ⊢
       split at push <;> try contradiction
       next q a b eq =>
@@ -82,7 +82,7 @@ private theorem weaken_formed {t c} (ok : σ.formed t = some c) (tail : Telescop
     {σ with locals := σ.locals ++ tail, globals := more}.formed t = some c := by
   refine Signature.formed_induction (P := fun s x d => Extends s.globals more →
     {s with locals := s.locals ++ tail, globals := more}.formed x = some d) ?_ ?_ ?_ ok add
-  · exact fun _ _ => rfl
+  · exact fun _ _ => Signature.formed_universe _
   · exact fun s x _ hit keep => Signature.formed_of_check ((weaken s tail x keep).2 _ _ hit)
   · exact fun _ _ _ _ _ _ grade dom body keep =>
       Signature.formed_pi.mpr ⟨⟨_,dom keep,grade⟩,body keep⟩

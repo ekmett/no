@@ -221,6 +221,10 @@ theorem view_pi {s : Signature} {expand : Bool} {p : Spine} {q a b}
       simp only [Spine.ty,← serial_parallel [],serial]
   · exact hit
 
+def asProduct : Bool → Raw → Raw → Raw → Bool
+  | true,.pi .zero _ _,.universe,.pi .. => true
+  | _,_,_,_ => false
+
 -- Only the function must synthesize its type. Its product supplies
 -- the type and grade for checking the next argument, including lambdas.
 mutual
@@ -233,9 +237,11 @@ def infer (s : Signature) (t : Raw) (expand : Bool := false) : Option Spine :=
   | .nat => some {rest := .universe}
   | .num _ => some {rest := .nat}
   | .add | .mul => some {rest := .pi .one .nat (.pi .one .nat .nat)}
-  | .app f x => do push (s.view expand (← s.infer f expand)) x (fun a => s.check a x expand)
+  | .app f x => do
+    let head := s.view expand (← s.infer f expand)
+    push head x (fun a => s.argument expand head.rest a x)
   | _ => none
-termination_by sizeOf t * 2
+termination_by sizeOf t * 4
 decreasing_by all_goals simp_wf <;> omega
 
 def check (s : Signature) (a t : Raw) (expand : Bool := false) : Option Flow :=
@@ -245,9 +251,70 @@ def check (s : Signature) (a t : Raw) (expand : Bool := false) : Option Flow :=
     let u ← check {s with locals := (q,dom)::s.locals} cod body expand
     return Quantitative.scope q u
   | t => (s.infer t expand).bind (s.fit a)
-termination_by sizeOf t * 2 + 1
+termination_by sizeOf t * 4 + 1
 decreasing_by all_goals simp_wf
+
+-- The erased application is the only rule that introduces a literal
+-- product as an operand. The substituted expected type must be type.
+def argument (s : Signature) (expand : Bool) (rest a x : Raw) : Option Flow :=
+  if asProduct expand rest a x then
+    if (s.shape x).bind Kernel.classify = some .object then some .skip else none
+  else s.check a x expand
+termination_by sizeOf x * 4 + 3
+decreasing_by all_goals simp_wf <;> omega
+
+-- Sort formation uses the original strict checker at each atomic leaf.
+def shape (s : Signature) : Raw → Option Kernel.Ty
+  | .universe => some .sortTy
+  | .pi q a b => do
+    let dom ← shape s a
+    let body ← shape {s with locals := (q,a) :: s.locals} b
+    return .pi q dom body
+  | t => do
+    let _ ← s.check .universe t false
+    return .atom
+termination_by t => sizeOf t * 4 + 2
+decreasing_by all_goals simp_wf <;> omega
 end
+
+def formed (s : Signature) (a : Raw) := (shape s a).bind Kernel.classify
+
+@[simp] theorem argument_strict (s : Signature) (r a x : Raw) :
+    s.argument false r a x = s.check a x := by rw [argument]; rfl
+
+theorem argument_cases {s : Signature} {expand : Bool} {r d x : Raw} {u : Flow}
+    (hit : s.argument expand r d x = some u) :
+    s.check d x expand = some u ∨
+      ∃ a b q l m, r = .pi .zero a b ∧ d = .universe ∧ x = .pi q l m ∧
+        s.formed x = some .object ∧ u = .skip := by
+  rw [argument] at hit
+  split at hit
+  · rename_i test
+    unfold asProduct at test
+    split at test <;> try contradiction
+    split at hit <;> try contradiction
+    cases hit
+    exact .inr ⟨_,_,_,_,_,rfl,rfl,rfl,by assumption,rfl⟩
+  · exact .inl hit
+
+theorem argument_of_check {s : Signature} {expand : Bool} {a x : Raw} {u : Flow}
+    (r : Raw) (ok : s.check a x expand = some u) :
+    s.argument expand r a x = some u := by
+  rw [argument]
+  split
+  · rename_i test
+    unfold asProduct at test
+    split at test <;> try contradiction
+    simp [check,infer] at ok
+  · exact ok
+
+-- The existing record language has no field for a product binder
+-- inside the caller. Every strict derivation stays in this grammar.
+def plainTerm : Raw → Bool
+  | .atom _ | .var _ | .num _ | .add | .mul | .nat => true
+  | .app f x => plainTerm f && plainTerm x
+  | .lam t => plainTerm t
+  | _ => false
 
 theorem lambda {s : Signature} {a b u} {expand : Bool} (ok : s.check a (.lam b) expand = some u) :
     ∃ q dom cod v, aliases s.env s.fuel a = .pi q dom cod ∧
@@ -357,7 +424,8 @@ private theorem preserve (t : Raw) (s : Signature) :
       unfold push at step ⊢
       simp only [view,↓reduceIte,Option.bind_eq_bind,Option.bind_eq_some_iff] at step ⊢
       obtain ⟨w,checked,result⟩ := step
-      exact ⟨w,(arg s).2 _ _ checked,result⟩
+      rw [argument_strict] at checked
+      exact ⟨w,argument_of_check _ ((arg s).2 _ _ checked),result⟩
     exact ⟨kept,both s _ (by simp) kept⟩
   | lam t ih =>
     refine ⟨by simp [infer],?_⟩
@@ -380,6 +448,38 @@ theorem check_expand {s : Signature} {a t : Raw} {u : Flow}
 theorem infer_expand {s : Signature} {t : Raw} {p : Spine}
     (hit : s.infer t = some p) : s.infer t true = some p :=
   (preserve t s).1 p hit
+
+private theorem plain (t : Raw) (s : Signature) :
+    (∀ p, s.infer t = some p → plainTerm t) ∧
+      ∀ a u, s.check a t = some u → plainTerm t := by
+  induction t generalizing s with
+  | app f x fn arg =>
+    have checked (p : Spine) (hit : s.infer (.app f x) = some p) : plainTerm (.app f x) := by
+      rw [infer] at hit
+      obtain ⟨head,read,step⟩ := Option.bind_eq_some_iff.mp hit
+      simp only [push,view_strict] at step
+      split at step <;> try contradiction
+      obtain ⟨_,ok,_⟩ := Option.bind_eq_some_iff.mp step
+      rw [argument_strict] at ok
+      exact Bool.and_eq_true_iff.mpr ⟨(fn s).1 _ read,(arg s).2 _ _ ok⟩
+    refine ⟨checked,?_⟩
+    intro a u ok
+    rw [check.eq_2 _ _ _ _ (by simp)] at ok
+    obtain ⟨p,hit,_⟩ := Option.bind_eq_some_iff.mp ok
+    exact checked p hit
+  | lam t ih =>
+    refine ⟨by simp [infer],?_⟩
+    intro a u hit
+    obtain ⟨_,_,_,_,_,body,_⟩ := lambda hit
+    exact (ih _).2 _ _ body
+  | _ => simp [plainTerm,check,infer]
+
+theorem check_plain {s : Signature} {a t : Raw} {u : Flow}
+    (hit : s.check a t = some u) : plainTerm t := (plain t s).2 a u hit
+
+#print axioms argument_cases
+#print axioms argument_of_check
+#print axioms check_plain
 
 end Signature
 

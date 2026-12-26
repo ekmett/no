@@ -124,7 +124,12 @@ private theorem application (fn : Inferred expand m f) (arg : Checked expand m x
   cases same
   simp [guard,Option.bind_eq_some_iff] at rest
   obtain ⟨ok,permit,rfl⟩ := rest
-  have input := arg env fuel valid tracks typed ok
+  -- Inspection excludes literal products, so every sorted operand
+  -- still has an ordinary checking derivation.
+  have ordinary := (Signature.argument_cases typed).resolve_right (by
+    rintro ⟨_,_,_,_,_,_,_,rfl,_⟩
+    simp [sortedWith,inspectWith] at ok)
+  have input := arg env fuel valid tracks ordinary ok
   have exactCall := applied action input
   refine ⟨(instantiate_prepend xs x cod).symm,⟨apply_member holds.1 input permit,?_⟩,exactCall⟩
   intro exactArg

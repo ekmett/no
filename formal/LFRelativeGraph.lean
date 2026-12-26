@@ -1,13 +1,15 @@
 import LFRelativeSignature
 
 /- Bind a bounded postorder graph to the declarations of one source.
-   Graph addresses select earlier syntax. Only the source table assigns
-   global keys, types and the visibility of every product binder. -/
+   Graph addresses select earlier syntax. The source fixes global keys,
+   types and binder visibility in declarations and the goal. The caller
+   retains its own product tags alongside the raw term. -/
 namespace No.LFRelative
 set_option autoImplicit false
 open EventText (number postorder)
 open EventText.Subject (Symbol State Graph Declaration)
 open Explicit (Raw)
+open Eliminators (Signature)
 
 abbrev SymbolTable := Std.HashMap String Symbol
 
@@ -35,6 +37,21 @@ private def row (table : SymbolTable) (st : State) (text : String) : Option Stat
 
 def scan (table : SymbolTable) (rows : List String) := rows.foldlM (row table) {}
 
+-- State.inspect supplies the actual visibility in preorder. Consume one
+-- tag per product, descending through its domain before its body. Shared
+-- nodes contribute at each occurrence, while a global is always a leaf.
+def consumeTags : Raw → List String → Option (List String)
+  | .pi _ a b, tags => do
+    let tag :: rest := tags | failure
+    guard (tag ∈ ["pi","implicit","arrow"])
+    consumeTags b (← consumeTags a rest)
+  | .lam t, tags | .neg t, tags | .inj _ t, tags | .proj _ t, tags => consumeTags t tags
+  | .app a b, tags | .both a b, tags | .pair a b, tags | .ann a b, tags
+  | .cut a b, tags | .counter a b, tags | .unpack a b, tags => do
+    consumeTags b (← consumeTags a tags)
+  | .cases t a b, tags => do consumeTags b (← consumeTags a (← consumeTags t tags))
+  | _, tags => some tags
+
 def read (s : Source) (dag : String) : Option Graph := do
   let (rows,["bind",name,ty,term]) ← EventText.Subject.split dag | failure
   guard (name = s.name ∧ LFSyntax.constantName name ∧ rows.length ≤ 16384)
@@ -46,7 +63,7 @@ def read (s : Source) (dag : String) : Option Graph := do
   guard (postorder st.order [a+1,b+1])
   let (goal,binders) ← st.inspect a
   let (value,tags) ← st.inspect b
-  guard (goal = s.goal ∧ binders = s.binders ∧ tags = [])
+  guard (goal = s.goal ∧ binders = s.binders ∧ consumeTags value tags = some [])
   return ⟨name,goal,binders,value,tags,st.decls.reverse⟩
 
 variable {s : Source} {dag text : String} {g : Graph} {table : SymbolTable}
@@ -169,7 +186,7 @@ structure Authenticated (s : Source) (dag : String) (g : Graph) : Prop where
   name : g.name = s.name
   goal : g.goal = s.goal
   binders : g.binders = s.binders
-  termBinders : g.termBinders = []
+  termBinders : consumeTags g.term g.termBinders = some []
   bounded : dag.utf8ByteSize ≤ 262144
   fresh : g.name ∉ s.symbols.map Prod.fst
   unique : g.uses.Nodup
@@ -216,6 +233,17 @@ theorem authenticated (hit : read s dag = some g) : Authenticated s dag g := by
     exact (lookup_iff selected _ _).mp
       (valid.origin d (List.mem_reverse.mp mem)).registered
 
+-- The previous caller language leaves even a nonempty suffix untouched.
+theorem strict_clear {t : Raw} (plain : Signature.plainTerm t) (tags : List String) :
+    consumeTags t tags = some tags := by
+  induction t <;> simp_all [Signature.plainTerm,consumeTags]
+
+theorem no_term_binders (hit : read s dag = some g) (plain : Signature.plainTerm g.term) :
+    g.termBinders = [] := by
+  have tags := (authenticated hit).termBinders
+  rw [strict_clear plain] at tags
+  exact Option.some.inj tags
+
 -- Invert a user atom to the exact slot of the declaration in the
 -- source. The declaration's address in the graph need not be its slot.
 theorem Authenticated.at_user {d : Declaration} {i : Nat} (ok : Authenticated s dag g)
@@ -234,6 +262,8 @@ theorem Authenticated.at_user {d : Declaration} {i : Nat} (ok : Authenticated s 
     simp only [Nat.sub_zero] at atIndex
     exact List.getElem?_eq_some_iff.mpr ⟨_,atIndex.symm⟩
 
+#print axioms strict_clear
+#print axioms no_term_binders
 #print axioms Authenticated.at_user
 #print axioms read
 #print axioms lookup_iff

@@ -22,6 +22,11 @@ inductive Derives : Signature → Raw → Raw → Flow → Prop where
   | mul : Derives σ .mul (.pi .one .nat (.pi .one .nat .nat)) .skip
   | app : Derives σ f (.pi q a b) u → Derives σ x a v →
       Derives σ (.app f x) (instantiate [x] 0 b) (.seq u (Quantitative.arg q v))
+  -- A literal product is checked by formation only in this erased
+  -- type slot. It has no independent synthesis rule.
+  | productArg : Derives σ f (.pi .zero .universe b) u →
+      σ.formed (.pi q a c) = some .object →
+      Derives σ (.app f (.pi q a c)) (instantiate [.pi q a c] 0 b) (.seq u (.erased .skip))
   | lam : Derives {σ with locals := (q,a)::σ.locals} t b u →
       Derives σ (.lam t) (.pi q a b) (Quantitative.scope q u)
   | convert : Derives σ t a u → EventText.Join σ.env a b → Derives σ t b u
@@ -31,12 +36,40 @@ variable {σ : Signature} {a t : Raw} {u : Flow}
 theorem Derives.has (typed : Derives σ t a u) : Has σ t a u := by
   induction typed with
   | app _ _ f x => exact .app f x
+  | productArg _ formed f => exact .productArg f formed
   | lam _ b => exact .lam b
   | convert _ eq h => exact .convert h eq
   | _ =>
     apply Has.spine
     simp [Signature.check,Signature.infer,Signature.fit,Signature.agrees,Spine.ty,
       ← serial_parallel [],serial, *]
+
+-- Conversion cannot turn formation into an ordinary term judgment.
+theorem Derives.no_product {q : Kernel.Grade} {l r : Raw} :
+    ¬ Derives σ (.pi q l r) a u := by
+  intro h
+  generalize eq : Raw.pi q l r = t at h
+  induction h with
+  | convert _ _ ih => exact ih eq
+  | _ => contradiction
+
+theorem Derives.product_iff {q : Kernel.Grade} {l r f : Raw} :
+    (∃ t, Derives σ (.app f (.pi q l r)) t u) ↔
+    σ.formed (.pi q l r) = some .object ∧
+      ∃ b v, Derives σ f (.pi .zero .universe b) v ∧ u = .seq v (.erased .skip) := by
+  constructor
+  · rintro ⟨t,h⟩
+    generalize eq : Raw.app f (.pi q l r) = e at h
+    induction h with
+    | app _ arg _ _ => cases eq; exact False.elim (no_product arg)
+    | productArg fn formed _ => cases eq; exact ⟨formed,_,_,fn,rfl⟩
+    | convert _ _ ih => exact ih eq
+    | _ => contradiction
+  · rintro ⟨formed,b,v,fn,rfl⟩
+    exact ⟨_,.productArg fn formed⟩
+
+#print axioms Derives.no_product
+#print axioms Derives.product_iff
 
 variable {expand : Bool}
 
@@ -77,9 +110,13 @@ private theorem app {f x : Raw} (fn : Inferred expand f) (arg : Checked expand x
     obtain ⟨w,checked,last⟩ := Option.bind_eq_some_iff.mp more
     cases last
     simp only [Spine.ty,instantiate] at known
-    have combined := Derives.app known (arg _ _ _ checked)
-    rw [instantiate_prepend] at combined
-    exact combined
+    change Derives s (.app f x) (instantiate (x::xs) 0 b) (.seq v (Quantitative.arg q w))
+    rw [← instantiate_prepend]
+    rcases Signature.argument_cases checked with ordinary | ⟨_,_,_,_,_,rest,domain,rfl,formed,rfl⟩
+    · exact .app known (arg _ _ _ ordinary)
+    · cases rest
+      rw [domain] at known
+      exact .productArg known formed
 
 private theorem base {e : Raw} (plain : ∀ b, e ≠ .lam b) (ok : Inferred expand e) :
     Inferred expand e ∧ Checked expand e :=

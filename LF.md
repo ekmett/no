@@ -2356,6 +2356,13 @@ makes the same assumption directly. Neither example supplies a closed
 proof. The [checker](formal/README.md#lf-proofs-relative-to-declarations)
 checks every erased argument and the resulting type.
 
+Try `use = choose ((0 t : type) -> t) answer` in the original
+caller file. Recompile and check it again. Here the graph passes
+the product itself as an erased type argument. The checker verifies
+the product's domain, binder grade and result type before applying
+it to `answer`. The [record formats](formal/README.md#lf-proofs-relative-to-declarations)
+do not encode these caller-supplied product binders.
+
 #### Recovering a nested caller
 
 Here the baseline of an audit is erased. The two reading positions

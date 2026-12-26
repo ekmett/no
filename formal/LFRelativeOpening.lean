@@ -260,10 +260,27 @@ theorem samePick {q : Pick} (ok : unique bs = true)
 #print axioms inverse
 #print axioms samePick
 
--- The verified graph comes from the same budget as its header.
--- Reuse that graph, including the implicit and erased arguments.
-def project (dag : String) (s : Source) (bs : List Branch) (left : Nat) : Option Pick := do
+-- Records carry no binder spellings inside term arguments. Both
+-- inverse encoders must see the authenticated tags before reading Raw.
+def plainGraph (s : Source) (dag : String) (left : Nat) : Option EventText.Subject.Graph := do
   let (g,_) ← (checkGraph s dag left).toOption
+  guard (g.termBinders = [])
+  return g
+
+theorem plainGraph_iff {src dag : String} {left : Nat} {g : EventText.Subject.Graph}
+    (parsed : parse src = some s) (ready : sourceMeter s = .ok left) :
+    plainGraph s dag left = some g ↔
+      verify src dag = true ∧ read s dag = some g ∧ g.termBinders = [] := by
+  rw [verify_iff parsed ready]
+  cases result : checkGraph s dag left with
+  | error => simp [plainGraph,result,Except.toOption]
+  | ok pair =>
+    obtain ⟨actual,rest⟩ := pair
+    simp [plainGraph,result,Except.toOption,guard,Option.bind_eq_some_iff,checkGraph_read result]
+    grind
+
+def project (dag : String) (s : Source) (bs : List Branch) (left : Nat) : Option Pick := do
+  let g ← plainGraph s dag left
   let p ← invert s bs g.term
   guard (instantiatePick s bs p = some g.term)
   return p
@@ -271,16 +288,16 @@ def project (dag : String) (s : Source) (bs : List Branch) (left : Nat) : Option
 theorem project_iff {src dag : String} {left : Nat}
     (parsed : parse src = some s) (uniq : unique bs = true) (ready : sourceMeter s = .ok left) :
     project dag s bs left = some p ↔ verify src dag = true ∧
-      ∃ g, read s dag = some g ∧ instantiatePick s bs p = some g.term := by
-  rw [verify_iff parsed ready]
-  cases result : checkGraph s dag left with
-  | error => simp [project,result,Except.toOption]
-  | ok pair =>
-    obtain ⟨g,rest⟩ := pair
-    have decoded := checkGraph_read result
-    simp [project,result,Except.toOption,guard,Option.bind_eq_some_iff,decoded]
-    exact fun hit => inverse uniq hit
+      ∃ g, read s dag = some g ∧ g.termBinders = [] ∧ instantiatePick s bs p = some g.term := by
+  simp only [project,Option.bind_eq_bind,Option.bind_eq_some_iff,plainGraph_iff parsed ready]
+  constructor
+  · rintro ⟨g,⟨yes,hit,tags⟩,_,_,_,chosen,eq⟩
+    cases eq
+    exact ⟨yes,g,hit,tags,by simpa [guard] using chosen⟩
+  · rintro ⟨yes,g,hit,tags,chosen⟩
+    exact ⟨g,⟨yes,hit,tags⟩,p,inverse uniq chosen,(),by simp [guard,chosen],rfl⟩
 
+#print axioms plainGraph_iff
 #print axioms project_iff
 
 -- Two different erased terms can have the same empty footprint.

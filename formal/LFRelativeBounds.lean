@@ -135,6 +135,31 @@ private def neutral : Raw → Bool
   | .lam _ => false
   | _ => true
 
+-- Product arguments use the same sort formation rule as declarations.
+-- Preserve a completed negative answer separately from a failed scan.
+private theorem classify_pi (s : Signature) (q : Kernel.Grade) (a b : Raw) :
+    s.formed (.pi q a b) = (do
+      let d ← s.formed a
+      if d = .object ∨ q = .zero then
+        Signature.formed {s with locals := (q,a)::s.locals} b
+      else none) := by
+  apply Option.ext
+  intro c
+  rw [Signature.formed_pi]
+  simp only [Option.bind_eq_bind,Option.bind_eq_some_iff]
+  grind
+
+private def atomic : Raw → Bool
+  | .pi .. | .universe => false
+  | _ => true
+
+private theorem classify_atomic (s : Signature) (t : Raw) (plain : atomic t) :
+    s.formed t = (s.check .universe t).map (fun _ => Kernel.Class.object) := by
+  have ne : t ≠ .universe := by rintro rfl; contradiction
+  have np : ∀ q a b, t ≠ .pi q a b := by rintro _ _ _ rfl; contradiction
+  rw [Signature.formed,Signature.shape.eq_3 _ _ ne np]
+  cases s.check .universe t <;> rfl
+
 mutual
 private def infer (expand : Bool) (g : Nat → Option Raw) (ls : Telescope) (t : Raw) (fuel : Nat) :
     Trial fuel ((context g ls).infer t expand) :=
@@ -163,14 +188,14 @@ private def infer (expand : Bool) (g : Nat → Option Raw) (ls : Telescope) (t :
       | none => return ⟨(none,k),paid,by simp [Signature.infer,hit,Option.some.inj seen,push,rest]⟩
       | some (q,dom,body) =>
         let ⟨(input,m),b,insert⟩ ← subst head.args dom k
-        let ⟨(arg,l),c,ok⟩ ← checking expand g ls input x m
+        let ⟨(arg,l),c,ok⟩ ← argument expand g ls head.rest input x m
         let result := arg.map fun u => Spine.mk body (x::head.args) (.seq head.flow (Quantitative.arg q u))
         return ⟨(result,l),Nat.le_trans c (Nat.le_trans b paid),by
           simp only [Signature.infer,hit,Option.bind_eq_bind,Option.bind_some,Option.some.inj seen,push,rest,
             Option.some.inj insert,ok]
           cases arg <;> rfl⟩
   | other => some ⟨((context g ls).infer other expand,fuel),Nat.le_refl _,rfl⟩
-termination_by sizeOf t * 2
+termination_by sizeOf t * 4
 decreasing_by all_goals simp_wf <;> omega
 
 private def checking (expand : Bool) (g : Nat → Option Raw) (ls : Telescope) (goal t : Raw) (fuel : Nat) :
@@ -197,7 +222,49 @@ private def checking (expand : Bool) (g : Nat → Option Raw) (ls : Telescope) (
         return ⟨(u,m),Nat.le_trans b a,by
           rw [Signature.check.eq_2 _ _ _ _ ne,hit,Option.bind_some]; exact ok⟩
     else failure
-termination_by sizeOf t * 2 + 1
+termination_by sizeOf t * 4 + 1
+decreasing_by all_goals simp_wf <;> omega
+
+-- Classify a product one domain at a time. The same signature is
+-- extended only in its codomain, keeping the original binder grade.
+private def classify (g : Nat → Option Raw) (ls : Telescope) (t : Raw) (fuel : Nat) :
+    Trial fuel ((context g ls).formed t) :=
+  match t with
+  | .universe => some ⟨(some .kind,fuel),Nat.le_refl _,by
+      rw [Signature.formed,Signature.shape]; rfl⟩
+  | .pi q a b => do
+    let ⟨(d,n),first,dom⟩ ← classify g ls a fuel
+    match d with
+    | none => return ⟨(none,n),first,by simp [classify_pi,dom]⟩
+    | some c =>
+      if allowed : c = .object ∨ q = .zero then
+        let ⟨(e,m),rest,cod⟩ ← classify g ((q,a)::ls) b n
+        return ⟨(e,m),Nat.le_trans rest first,by
+          simp only [classify_pi,dom,Option.bind_eq_bind,Option.bind_some,if_pos allowed]
+          exact cod⟩
+      else return ⟨(none,n),first,by simp [classify_pi,dom,allowed]⟩
+  | other => do
+    if plain : atomic other then
+      let ⟨(u,n),a,ok⟩ ← checking false g ls .universe other fuel
+      return ⟨(u.map (fun _ => Kernel.Class.object),n),a,by rw [classify_atomic _ _ plain,ok]⟩
+    else failure
+termination_by sizeOf t * 4 + 2
+decreasing_by all_goals simp_wf <;> omega
+
+private def argument (expand : Bool) (g : Nat → Option Raw) (ls : Telescope)
+    (rest a x : Raw) (fuel : Nat) :
+    Trial fuel ((context g ls).argument expand rest a x) := do
+  if h : Signature.asProduct expand rest a x then
+    let ⟨(sort,n),le,eq⟩ ← classify g ls x fuel
+    let result := if sort = some .object then some Flow.skip else none
+    return ⟨(result,n),le,by
+      rw [Signature.argument,if_pos h]
+      unfold Signature.formed at eq
+      rw [eq]⟩
+  else
+    let ⟨(u,n),le,eq⟩ ← checking expand g ls a x fuel
+    return ⟨(u,n),le,by rw [Signature.argument,if_neg h,eq]⟩
+termination_by sizeOf x * 4 + 3
 decreasing_by all_goals simp_wf <;> omega
 end
 
@@ -232,6 +299,28 @@ private theorem accepted {t : Raw} (ne : ∀ body, t = .lam body → False)
       rfl
   · contradiction
 
+-- A strict check never accepts a literal product as a term. Its operand
+-- therefore always follows the ordinary checking branch in both modes.
+private theorem operand {ls : Telescope} {fuel : Nat} {a x : Raw}
+    (ih : Preserves (checking false g ls a x fuel) (checking true g ls a x fuel))
+    (rest : Raw) :
+    Preserves (argument false g ls rest a x fuel) (argument true g ls rest a x fuel) := by
+  intro u n proof hit
+  rw [argument] at hit ⊢
+  rw [dif_neg (by simp [Signature.asProduct])] at hit
+  obtain ⟨⟨⟨_,_⟩,paid,old⟩,checked,last⟩ := Option.bind_eq_some_iff.mp hit
+  cases last
+  have plain : ¬ Signature.asProduct true rest a x := by
+    intro h
+    unfold Signature.asProduct at h
+    split at h
+    · simp [Signature.check,Signature.infer] at old
+    · contradiction
+  obtain ⟨⟨_,_,_⟩,seen,same⟩ := Option.map_eq_some_iff.mp (ih ⟨paid,old⟩ checked)
+  cases same
+  rw [dif_neg plain,seen]
+  rfl
+
 -- The strict application succeeded, so the function already supplied
 -- a product. Reuse its pending substitutions and exactly the same
 -- argument check. No step of head exposure is charged on this path.
@@ -258,7 +347,7 @@ private theorem applied {ls : Telescope} {fuel : Nat} {f x : Raw}
   obtain ⟨⟨⟨input,z⟩,b,insert⟩,sub,next⟩ := Option.bind_eq_some_iff.mp next
   obtain ⟨⟨⟨_ | u,l⟩,c,ok⟩,checked,last⟩ := Option.bind_eq_some_iff.mp next
   · cases last
-  obtain ⟨⟨_,_,_⟩,fresh,eq⟩ := Option.map_eq_some_iff.mp (arg input z ⟨c,ok⟩ checked)
+  obtain ⟨⟨_,_,_⟩,fresh,eq⟩ := Option.map_eq_some_iff.mp (operand (arg input z) _ ⟨c,ok⟩ checked)
   cases eq
   cases last
   obtain ⟨⟨_,_,_⟩,kept,eq⟩ := Option.map_eq_some_iff.mp (view_pi g ls true p m exactPi)
@@ -333,21 +422,10 @@ private theorem keep (g : Nat → Option Raw) (t : Raw) (ls : Telescope) (fuel :
       accepted (by intros; contradiction) (bare (by intro _ _ e; cases e))⟩
 
 
--- Classify a product one domain at a time. The same signature is
--- extended only in its codomain, keeping the original binder grade.
-private def formation (g : Nat → Option Raw) (ls : Telescope) :
-    (t : Raw) → (fuel : Nat) → Paid fuel ((context g ls).formed t)
-  | .universe,fuel => some ⟨(.kind,fuel),Nat.le_refl _,rfl⟩
-  | .pi q a b,fuel => do
-    let ⟨(d,n),first,dom⟩ ← formation g ls a fuel
-    if allowed : d = .object ∨ q = .zero then
-      let ⟨(e,m),rest,cod⟩ ← formation g ((q,a)::ls) b n
-      return ⟨(e,m),Nat.le_trans rest first,
-        Signature.formed_pi.mpr ⟨⟨d,dom,allowed⟩,cod⟩⟩
-    failure
-  | t,fuel => do
-    let ⟨(some _,n),le,ok⟩ ← checking false g ls .universe t fuel | failure
-    return ⟨(.object,n),le,Signature.formed_of_check ok⟩
+private def formation (g : Nat → Option Raw) (ls : Telescope) (t : Raw) (fuel : Nat) :
+    Paid fuel ((context g ls).formed t) := do
+  let ⟨(some c,n),le,ok⟩ ← classify g ls t fuel | failure
+  return ⟨(c,n),le,ok⟩
 
 end Meter
 

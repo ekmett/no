@@ -7,17 +7,10 @@ namespace No.Eliminators.Signature
 open Explicit (Raw)
 set_option autoImplicit false
 
-def shape (s : Signature) : Raw → Option Kernel.Ty
-  | .universe => some .sortTy
-  | .pi q a b => do
-    let dom ← shape s a
-    let body ← shape {s with locals := (q,a) :: s.locals} b
-    return .pi q dom body
-  | t => do
-    let _ ← s.check .universe t
-    return .atom
+theorem formed_universe (s : Signature) : s.formed .universe = some .kind := by
+  simp [formed,shape,Kernel.classify]
 
-def formed (s : Signature) (a : Raw) := (shape s a).bind Kernel.classify
+#print axioms formed_universe
 
 theorem formed_pi {s : Signature} {q : Kernel.Grade} {a b : Raw} {c : Kernel.Class} :
     s.formed (.pi q a b) = some c ↔
@@ -43,7 +36,7 @@ theorem type_result (s : Signature) (q : Kernel.Grade) (a : Raw) :
     s.formed (.pi q a .universe) ≠ some .object := by
   intro bad
   have endSort := (formed_pi.mp bad).2
-  change some Kernel.Class.kind = some Kernel.Class.object at endSort
+  rw [formed_universe] at endSort
   contradiction
 
 #print axioms formed_pi
@@ -63,7 +56,9 @@ theorem formed_induction {P : Signature → Raw → Kernel.Class → Prop}
       P {s with locals := (q,a)::s.locals} b e → P s (.pi q a b) e)
     {s : Signature} {t : Raw} {c : Kernel.Class} (hit : s.formed t = some c) : P s t c := by
   induction t generalizing s c with
-  | «universe» => cases hit; exact sort s
+  | «universe» =>
+    rw [formed_universe] at hit
+    exact (Option.some.inj hit) ▸ sort s
   | pi q a b ha hb =>
     obtain ⟨⟨d,dom,grade⟩,cod⟩ := formed_pi.mp hit
     exact pi s q a b d c grade (ha dom) (hb cod)

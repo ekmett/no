@@ -39,7 +39,7 @@ private theorem primitives (env : s.env = primitive) (fuel : s.fuel = 1)
       Eliminators.instantiate]
   refine ⟨env,fuel,int,void,promote,natural,small int,small void,?_,?_⟩
   · apply Signature.formed_pi.mpr
-    refine ⟨⟨.kind,rfl,.inr rfl⟩,Signature.formed_of_check (u:=.blocked) ?_⟩
+    refine ⟨⟨.kind,Signature.formed_universe _,.inr rfl⟩,Signature.formed_of_check (u:=.blocked) ?_⟩
     simp [Signature.check,Signature.infer,Signature.fit,Signature.agrees,Spine.ty,
       Eliminators.instantiate,Eliminators.lift,Quantitative.lookup]
   · exact Signature.formed_pi.mpr ⟨⟨.object,natural,.inl rfl⟩,small int⟩
@@ -125,7 +125,7 @@ theorem Builtins.symbol (ok : Builtins s) {name : String} {sym : Symbol}
     s.formed sym.ty = some (if name = "of_nat" then .object else .kind) ∧
     sym.binders = (if name = "of_nat" then ["arrow"] else []) ∧
     Scoped 0 sym.ty ∧ ∀ i, sym.head = .atom i → Earlier s.env i sym.ty := by
-  have typed : s.formed .universe = some .kind := rfl
+  have typed : s.formed .universe = some .kind := Signature.formed_universe _
   have widenType := ok.widen_ok
   simp only [builtinSymbols,List.mem_cons,List.not_mem_nil,or_false,Prod.mk.injEq] at hit
   rcases hit with ⟨rfl,rfl⟩|⟨rfl,rfl⟩|⟨rfl,rfl⟩|⟨rfl,rfl⟩ <;>

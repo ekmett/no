@@ -33,7 +33,7 @@ variable {source path : String} (t : Target source path)
 -- The authenticated graph has to match the decoded term exactly,
 -- including every occurrence of a repeated argument.
 def inputs (dag : String) : Option (List Nat) := do
-  let (g,_) ← (checkGraph t.s dag t.left).toOption
+  let g ← plainGraph t.s dag t.left
   let words ← (t.invert g.term).bind t.block.encode
   guard (Record.check t.tape words)
   guard (t.read words = some g.term)

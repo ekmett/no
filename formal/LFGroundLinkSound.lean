@@ -211,18 +211,18 @@ variable {source path dag plan record full out : String} (t : Target source path
 theorem inputs_iff : t.inputs dag = some ws ↔
     Record.check t.tape ws = true ∧ verify t.code dag = true ∧
     ∃ g, LFRelative.read t.s dag = some g ∧ t.read ws = some g.term := by
-  rw [verify_iff t.parsed t.valid]
-  cases hit : checkGraph t.s dag t.left with
-  | error => simp [inputs,hit,Except.toOption]
-  | ok pair =>
-    obtain ⟨g,left⟩ := pair
-    have decoded := checkGraph_read hit
-    simp [inputs,hit,Except.toOption,decoded,guard,Option.bind_eq_some_iff]
-    constructor
-    · rintro ⟨_,_,ok,term,rfl⟩
-      exact ⟨ok,term⟩
-    · rintro ⟨ok,term⟩
-      exact ⟨ws,Option.bind_eq_some_iff.mp (t.canonical ok term),ok,term,rfl⟩
+  simp only [inputs,Option.bind_eq_bind,Option.bind_eq_some_iff,plainGraph_iff t.parsed t.valid,
+    guard,pure,Option.some.injEq]
+  constructor
+  · rintro ⟨g,⟨yes,graph,_⟩,_,_,_,ok,_,term,rfl⟩
+    exact ⟨by simpa using ok,yes,g,graph,by simpa using term⟩
+  · rintro ⟨ok,yes,g,graph,term⟩
+    obtain ⟨_,same,sol⟩ := t.extract ok
+    cases Option.some.inj (same.symm.trans term)
+    obtain ⟨_,strict,_⟩ := sol.checked
+    have tags := no_term_binders graph (Eliminators.Signature.check_plain strict)
+    exact ⟨g,⟨yes,graph,tags⟩,ws,Option.bind_eq_some_iff.mp (t.canonical ok term),
+      (),by simp [ok],(),by simp [term],rfl⟩
 
 theorem record_iff : t.record dag = some full ↔
     ∃ ws, full = Compare.words ws ++ "\n" ∧ t.inputs dag = some ws := by

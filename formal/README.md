@@ -1163,8 +1163,7 @@ aliases, additive pairs and arithmetic expressions in the source.
 The [graph reader](LFRelativeGraph.lean) checks postorder, the final
 `bind` name and type, and the declared type of every referenced global.
 Grades and the distinction between `pi`, `implicit` and `arrow` must
-match, including inside domains. The term may contain lambdas but
-cannot introduce its own product types. Of the [built-ins](LFRelativeBuiltins.lean)
+match, including inside domains. Of the [built-ins](LFRelativeBuiltins.lean)
 `nat`, `int`, `of_nat` and `void`, only `void` unfolds. A reference to it
 requires its exact definition with an erased result parameter.
 
@@ -1177,7 +1176,15 @@ definition of `void` or substitutes a lambda argument. The new product
 determines the next argument's grade and type. The previous arguments
 remain accounted for and are never substituted twice.
 
-This rule applies to direct relative graph checking. It leaves the
+A caller may supply a literal product where the function expects
+an erased argument of type `type`. [Formation](RawFormation.lean)
+must classify that product as an object type in the current context.
+[`Has.productArg`](SubjectFlow.lean) accounts for its erased use.
+The graph retains each product's grade and visibility, even when
+the product occurs inside another domain. [Record projection](LFRelativeOpening.lean)
+requires a caller without those additional binders.
+
+These rules apply to direct relative graph checking. They leave the
 source grammar, declaration formation and public plan choices unchanged.
 The additional [model test](#what-follows-in-a-model) can still decline
 a checked caller if it needs a conversion outside that test.

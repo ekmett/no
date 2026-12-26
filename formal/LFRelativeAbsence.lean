@@ -195,6 +195,16 @@ private def Checked (mark : Nat → Bool) (t : Raw) :=
   ∀ {σ : Signature} {a u} {expand : Bool},
     Context mark σ → forbidden mark a → σ.check a t expand ≠ some u
 
+-- The formation rule for erased product operands only checks them
+-- against the universe, which cannot be a forbidden domain.
+private theorem Checked.argument {σ : Signature} {r : Raw} {expand : Bool} {u : Flow}
+    (reject : Checked mark t) (ctx : Context mark σ) (bad : forbidden mark a) :
+    σ.argument expand r a t ≠ some u := by
+  intro hit
+  rcases Signature.argument_cases hit with checked | ⟨_,_,_,_,_,_,rfl,_⟩
+  · exact reject ctx bad checked
+  · contradiction
+
 private theorem neutral (infer : Inferred mark t) (plain : ∀ b, t ≠ .lam b) :
     Inferred mark t ∧ Checked mark t := by
   refine ⟨infer,?_⟩
@@ -236,7 +246,7 @@ private theorem spine (mark : Nat → Bool) (t : Raw) : Inferred mark t ∧ Chec
     rw [Signature.infer] at hit
     obtain ⟨head,read,rest⟩ := Option.bind_eq_some_iff.mp hit
     have ty := safe_view ctx (fn.1 ctx read) expand
-    unfold Signature.push at rest
+    simp only [Signature.push] at rest
     split at rest <;> try contradiction
     rename_i q a b found
     obtain ⟨_,checked,last⟩ := Option.bind_eq_some_iff.mp rest
@@ -246,7 +256,7 @@ private theorem spine (mark : Nat → Bool) (t : Raw) : Inferred mark t ∧ Chec
     · have domain := unavailable.map (u:=instantiate (σ.view expand head).args 0 a) blocked
         (by rintro rfl; exact .inl rfl) (by rintro rfl; rfl)
         (fun _ h => subst_head h ..)
-      exact False.elim (arg.2 ctx (unavailable_forbidden domain) checked)
+      exact False.elim (Checked.argument arg.2 ctx (unavailable_forbidden domain) checked)
     · exact cod
   | atom i =>
     apply neutral _ (by simp)
@@ -403,5 +413,17 @@ theorem no_void_from_kinds (parsed : parse src = some s)
   let applied := Raw.app voidTy .nat
   return verify src graph && !s.decls.all (fun d => safeType (fun _ => false) d.ty) &&
     !safeType (fun _ => false) applied && !unavailable (fun _ => true) applied
+
+-- A product may fill an erased universe argument. It cannot fill the
+-- next erased domain, whose unavailability makes this signature safe.
+#guard Id.run do
+  let guardTy := Raw.pi .zero .universe (.pi .zero voidTy voidTy)
+  let s : Source := ⟨[⟨"guarded",guardTy,[]⟩],"goal",voidTy,[]⟩
+  let prod := Raw.pi .one .nat .nat
+  let head := Raw.app (.atom 3) prod
+  let mark := fun _ => false
+  return safeType mark guardTy && forbidden mark s.goal &&
+    (s.signature.infer head true).isSome &&
+    (s.signature.check s.goal (.app head prod) true).isNone
 
 end No.LFRelative.Absence
