@@ -7269,6 +7269,17 @@ excludes lane reuse across paths, separate partial sums, integer
 disclosures, commitments, authentication paths and any proof of
 the terminal evaluation.
 
+[SupportOpening.joint](SupportOpening.lean) uses the same observations
+and fixed challenges. It samples the independent lane at each original
+word position with positive public byte width and at every X, Y and Z
+reserve position. All other lane entries are zero. A word encoded as
+zero still needs a draw if its width is positive. For each reserve
+assignment and mask, [LaneSupport.inverse](LaneSupport.lean) gives a
+bijection on this smaller product. With `m` positive widths and `h`
+reserve rows, the lane takes `m + 3h` independent field elements. The
+three original reserve columns still take `3h` more. This count excludes
+the separate polynomial mask.
+
 [WireBlocks.lean](WireBlocks.lean) packs the private words requested by
 the residual reverse tape in declaration order. Slot zero is reserved
 for absent words. `placement` identifies each retained slot by its
