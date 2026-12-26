@@ -1392,18 +1392,23 @@ in the active rows and gives neither a succinct opening nor privacy.
 
 The [Lean compiler](formal/Compare.lean) turns a bounded natural plan
 into a plan containing only addition, multiplication and equality.
-It keeps every original wire in order and appends constants zero and
-one. [Comparison lowering](formal/CompareBasis.lean) collects the order
-requirements on each pair of wire addresses. The first use of a pair
-determines where to emit its equations and auxiliary values. This
-choice depends only on the public plan. The auxiliary values enter
-the integer commitment before the transcript selects a prime.
+It keeps every original wire in order. [Comparison lowering](formal/CompareBasis.lean)
+collects the order requirements on each pair of wire addresses.
+The compiler emits each pair's equations and auxiliary values at its
+first use in the public plan. The auxiliary values enter the integer
+commitment before the transcript selects a prime.
 
 For example, `x ≤ y` together with `y ≠ x` requires exactly `x < y`.
 Weak orders in both directions require `x = y`. Adding disequality
 to those orders leaves contradictory constraints, so no assignment
 can pass. Repeated additions, multiplications and original equality
 checks keep their order and multiplicity.
+
+If only `add`, `mul` and `eq` remain, the compiled plan uses exactly the
+original slots. This includes `le` in both directions and `le` on the
+same wire when they reduce to equality. Any surviving `le`, `lt` or
+`ne` keeps the shared constants `k 0` and `k 1` before the auxiliary
+values.
 
 | Source | Equations | Auxiliary values |
 | --- | --- | ---: |
@@ -1465,6 +1470,31 @@ equality, and links the original LF judgment to that assignment.
 The file limits of 4,096 wires, 16,384 operations and
 256 KiB apply after expansion. The record command accepts one assignment.
 Recompute the projection bound on the new plan.
+
+### Updating proofs after comparison lowering
+
+First check whether the original plan changed. For [class refinements](formal/README.md#class-functions-on-finite-data),
+balancing a sum of four or more edge indicators changes `--spine-plan`
+and can change intermediate words. Regenerate the plan, assignment and proof
+from the same LF source and graph.
+
+For an unchanged original plan, keep its exact bytes and `$values`
+assignment. If `--ring-plan` previously appended `k 0` and `k 1` without
+any auxiliary values, regenerate that ring plan for `--link-ring`.
+The source digest and `--ring-values` output stay the same. The compiled
+plan drops those two literal slots, changing its digest.
+
+- **Gold proofs.** Update `no-gold` and `no-lean-projection` together.
+  Regenerate plain proofs, including whole batches, and padded proofs
+  for affected plans. The [transcript](proof/src/field/gold/layout.rs)
+  binds both digests. This also applies to LF proofs such as
+  [exchange](examples/exchange.no). Reuse the source and graph with
+  `--prove-gold-spine`.
+- **Explicit projections.** `no-replay` checks the exact plan supplied.
+  Existing commitments and proofs still apply to those same bytes.
+  If you switch to the new ring plan, create a new commitment and proof.
+
+Plans with surviving comparisons keep their previous lowering.
 
 ### Retained integer payloads
 
@@ -1594,6 +1624,9 @@ uniform finite byte tape per writer attempt. With an attempt cap of `r`,
 scan exhaustion adds at most `3r/2^256` to the event bound. These results
 do not establish zero knowledge for either CLI mode or certify its
 randomness source.
+
+See [which plans need new proofs](#updating-proofs-after-comparison-lowering)
+when updating the comparison compiler.
 
 **Regenerate v1 and v2 padded proofs.** Rust and Lean accept only
 `NO-GOLD-EXPERIMENT-3` for `padded`. Each `plain` packet uses

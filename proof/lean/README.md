@@ -79,6 +79,11 @@ the mode, plan and proof file.
 "$k" --verify-gold padded "$plan" "$proof"
 ```
 
+If [comparison lowering](../../PROOFS.md#updating-proofs-after-comparison-lowering)
+removed two unused literals, regenerate both plain and padded proofs.
+This includes `--prove-gold-spine` even when `--spine-plan` and
+`--spine-values` produce the same bytes as before.
+
 The plan fixes the [packet count](../../PROOFS.md#how-many-packets-does-a-proof-need).
 At zero retained divisor cap, [GoldVerifier.verify](../../formal/GoldVerifier.lean)
 checks one `NO-GOLD-EXPERIMENT-1` plain packet or one `NO-GOLD-EXPERIMENT-3`
@@ -288,9 +293,13 @@ repeats. Each helper counts as one call. A successful search can
 still yield a graph outside this fragment or exceed the
 [planner's limits](../../formal/README.md#class-functions-on-finite-data).
 
-**Compatibility.** The plan now records the form of the function.
-Regenerate plans, assignments and Gold proofs for these class
-refinements. Plans for all other goals are unchanged.
+**Compatibility.** Regenerate plans, assignments and proofs that
+predate the function form bit. If you already have that bit, the
+[balanced sums](../../formal/README.md#class-functions-on-finite-data)
+change the plan when any incoming or outgoing row has at least four
+edges, counting stop edges. Rerun `--spine-plan` and `--spine-values`
+for those plans. Even with unchanged rows, [comparison lowering](../../PROOFS.md#updating-proofs-after-comparison-lowering)
+requires fresh Gold proofs for these refinements.
 
 ### Natural relation proofs
 

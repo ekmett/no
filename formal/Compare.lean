@@ -143,30 +143,64 @@ theorem bounded {z b : Nat} (space : z+2 ≤ b) {gs}
     ∀ op ∈ lower z b gs, ∀ i ∈ op.reads, i < b + extra gs :=
   blocks_bounded space (basis_reads h)
 
+-- Test the reduced basis. In particular, opposite weak comparisons
+-- can become equality and leave no auxiliary slots at all.
+def constants (n : Nat) : List Nat := if n = 0 then [] else [0,1]
+
 def compile (p : Plan) : Plan :=
   let z := p.slots.length
   let gs := basis p.gates
-  ⟨p.width,p.slots ++ (some 0 :: some 1 :: List.replicate (countAux gs) none),
+  let n := countAux gs
+  ⟨p.width,p.slots ++ ((constants n).map some ++ List.replicate n none),
     blocks z (z+2) gs⟩
 
-def extended (xs scratch : List Nat) := xs ++ (0::1::scratch)
+private theorem plain {gs} (empty : countAux gs = 0) (z b : Nat) :
+    blocks z b gs = gs := by
+  induction gs generalizing b with
+  | nil => rfl
+  | cons g gs ih =>
+    obtain ⟨zero,tail⟩ := Nat.add_eq_zero_iff.mp empty
+    rw [blocks,ih tail]
+    cases g <;> simp [arity,emit] at zero ⊢
 
-theorem append_binding {ws ins xs} (binding : Binds ws ins xs) (scratch : List Nat) :
-    Binds (ws ++ (some 0::some 1::List.replicate scratch.length none))
-      (ins ++ scratch) (extended xs scratch) := by
+theorem no_aux {p : Plan} (empty : extra p.gates = 0) :
+    compile p = ⟨p.width,p.slots,basis p.gates⟩ := by
+  unfold extra at empty
+  simp [compile,plain empty,empty,constants]
+
+theorem compiled_scope {p : Plan} (ok : ∀ g ∈ p.gates, ∀ i ∈ g.reads, i < p.slots.length) :
+    ∀ g ∈ (compile p).gates, ∀ i ∈ g.reads, i < (compile p).slots.length := by
+  by_cases empty : extra p.gates = 0
+  · rw [no_aux empty]
+    exact basis_reads ok
+  have room := bounded (b:=p.slots.length+2) (Nat.le_refl _) ok
+  unfold extra at empty room
+  intro g hg i hi
+  have bound := room g hg i hi
+  simp [compile,constants,empty]
+  omega
+
+def extended (p : Plan) (xs scratch : List Nat) :=
+  xs ++ (constants (extra p.gates) ++ scratch)
+
+theorem append_binding {ws ins xs} (binding : Binds ws ins xs) (fixed scratch : List Nat) :
+    Binds (ws ++ (fixed.map some ++ List.replicate scratch.length none))
+      (ins ++ scratch) (xs ++ (fixed ++ scratch)) := by
   induction binding with
   | nil =>
-    apply Binds.constant
-    apply Binds.constant
-    change Binds (List.replicate scratch.length none) scratch scratch
-    induction scratch with
-    | nil => exact .nil
-    | cons _ _ ih => exact .variableSlot ih
+    simp only [List.nil_append]
+    induction fixed with
+    | nil =>
+      simp only [List.map_nil,List.nil_append]
+      induction scratch with
+      | nil => exact .nil
+      | cons _ _ ih => exact .variableSlot ih
+    | cons _ _ ih => exact .constant ih
   | constant _ ih => exact .constant ih
   | variableSlot _ ih => exact .variableSlot ih
 
-theorem old_value {xs scratch} {i : Nat} (h : i < xs.length) :
-    values (extended xs scratch) i = values xs i := by
+theorem old_value {p : Plan} {xs scratch} {i : Nat} (h : i < xs.length) :
+    values (extended p xs scratch) i = values xs i := by
   simp only [values,extended,List.getElem?_toArray,List.getElem?_append_left h]
 
 theorem stores_values (v : Values) (i : Nat) (xs : List Nat) :
@@ -186,8 +220,8 @@ theorem stores_values (v : Values) (i : Nat) (xs : List Nat) :
       intro j hj
       simpa [Nat.add_assoc,Nat.add_comm 1] using all (j+1) (by simpa using hj)
 
-theorem actual (xs scratch : List Nat) :
-    Stores (values (extended xs scratch)) xs.length (0::1::scratch) := by
+theorem actual (p : Plan) (xs scratch : List Nat) :
+    Stores (values (extended p xs scratch)) xs.length (constants (extra p.gates) ++ scratch) := by
   rw [stores_values]
   intro j h
   simp only [values,extended,List.getElem?_toArray,
@@ -204,38 +238,47 @@ theorem count {ws ins xs} (h : Binds ws ins xs) : ins.length = ws.count none := 
 
 theorem compiled_binding {p : Plan} {ins xs scratch}
     (binding : Binds p.slots ins xs) (len : scratch.length = extra p.gates) :
-    Binds (compile p).slots (ins ++ scratch) (extended xs scratch) := by
-  unfold compile
-  unfold extra at len
-  simp only [← len]
-  exact append_binding binding scratch
+    Binds (compile p).slots (ins ++ scratch) (extended p xs scratch) := by
+  have hit := append_binding binding (constants (extra p.gates)) scratch
+  rw [len] at hit
+  exact hit
 
 theorem compiled_equations {p : Plan} {ins xs scratch} (ready : prepare p ins = some xs) :
-    Accept (compile p).gates (values (extended xs scratch)) ↔
-      Accept p.gates (values xs) ∧
-      Stores (values (extended xs scratch)) (xs.length+2) (witness (values xs) p.gates) := by
+    Accept (compile p).gates (values (extended p xs scratch)) ↔
+      Accept p.gates (values xs) ∧ Stores (values (extended p xs scratch))
+        (xs.length+(constants (extra p.gates)).length) (witness (values xs) p.gates) := by
   obtain ⟨binding,_,scope⟩ := prepare_iff.mp ready
-  have h := actual xs scratch
-  simp only [Stores] at h
-  unfold compile
-  rw [← binding.width]
-  exact lower_iff h.1 h.2.1 _ _ (fun g hg i hi => old_value (scope g hg i hi))
+  have agree : ∀ g ∈ p.gates, ∀ i ∈ g.reads, values (extended p xs scratch) i = values xs i :=
+    fun g hg i hi => old_value (scope g hg i hi)
+  by_cases empty : extra p.gates = 0
+  · have noWords := List.length_eq_zero_iff.mp ((witness_length (values xs) p.gates).trans empty)
+    rw [no_aux empty,noWords]
+    simp only [basis_iff,Stores,and_true]
+    constructor
+    · exact fun ok g hg => (congr_gate g (agree g hg)).mp (ok g hg)
+    · exact fun ok g hg => (congr_gate g (agree g hg)).mpr (ok g hg)
+  have h := actual p xs scratch
+  simp only [constants,if_neg empty,List.cons_append,List.nil_append,Stores] at h
+  simp only [constants,if_neg empty,List.length_cons,List.length_nil]
+  rw [binding.width] at *
+  exact lower_iff h.1 h.2.1 _ _ agree
 
 theorem range {p : Plan} {ins xs} (ready : prepare p ins = some xs) (positive : 0 < p.width) :
-    InRange (compile p) (extended xs (witness (values xs) p.gates)) := by
+    InRange (compile p) (extended p xs (witness (values xs) p.gates)) := by
   obtain ⟨binding,fit,scope⟩ := prepare_iff.mp ready
   have one : 1 < 2^p.width := Nat.one_lt_two_pow (by omega)
   constructor
-  · simp only [extended,compile,List.forall_mem_append,List.forall_mem_cons]
-    refine ⟨fit,by omega,one,?_⟩
+  · simp only [extended,List.forall_mem_append]
+    refine ⟨fit,?_,?_⟩
+    · change ∀ x ∈ constants _, x < 2^p.width
+      unfold constants
+      split <;> simp <;> omega
     intro x hx
     obtain ⟨g,hg,used⟩ := List.mem_flatMap.mp hx
     exact fits g (basis_reads (range_ok (p:=p) (xs:=xs) ⟨fit,scope⟩) g hg) x used
-  · simp only [compile,extended,List.length_append,List.length_cons,witness_length]
-    rw [← binding.width]
-    have eq : xs.length + (extra p.gates + 1 + 1) = xs.length + 2 + extra p.gates := by omega
-    rw [eq]
-    exact bounded (Nat.le_refl _) scope
+  · rw [(compiled_binding binding (witness_length ..)).width]
+    apply compiled_scope
+    rwa [← binding.width]
 
 -- No freedom remains in the scratch suffix. In particular, flipping
 -- the direction of a disequality is not a second encoding.
@@ -248,23 +291,23 @@ theorem compile_iff {p : Plan} {ins xs} (ready : prepare p ins = some xs)
   · intro ok
     obtain ⟨ys,assigned,_,good⟩ := check_iff.mp ok
     have len := count assigned
-    simp [compile,List.count_append,count binding] at len
+    have skip (n : Nat) : ((constants n).map some).count none = 0 := by
+      unfold constants
+      split <;> simp
+    simp [compile,List.count_append,count binding,skip] at len
     have same := assigned.unique (compiled_binding binding len)
     subst ys
     obtain ⟨exactGates,actualAux⟩ := (compiled_equations ready).mp good
-    have emitted := actual xs scratch
-    simp only [Stores] at emitted
+    have emitted := (stores_append ..).mp (actual p xs scratch)
     exact ⟨check_iff.mpr ⟨xs,binding,ranges,exactGates⟩,
-      unique emitted.2.2 actualAux (len.trans (witness_length _ _).symm)⟩
+      unique emitted.2 actualAux (len.trans (witness_length _ _).symm)⟩
   · rintro ⟨ok,rfl⟩
     obtain ⟨ys,assigned,_,good⟩ := check_iff.mp ok
     have eq := binding.unique assigned
     subst ys
     refine check_iff.mpr ⟨_,compiled_binding binding (witness_length _ _),
       range ready positive,(compiled_equations ready).mpr ⟨good,?_⟩⟩
-    have emitted := actual xs (witness (values xs) p.gates)
-    simp only [Stores] at emitted
-    exact emitted.2.2
+    exact ((stores_append ..).mp (actual p xs (witness (values xs) p.gates))).2
 
 def expand (p : Plan) (inputs : List Nat) : Option (List Nat) := do
   let xs ← prepare p inputs
@@ -315,6 +358,8 @@ theorem recover_expansion {p : Plan} {full}
     (by rwa [List.take_append_drop])
   exact expand_iff.mpr ⟨_,ready,positive,ok.1,by rw [← ok.2,List.take_append_drop]⟩
 
+#print axioms no_aux
+#print axioms compiled_scope
 #print axioms take_binding
 #print axioms prepared_prefix
 #print axioms recover_expansion

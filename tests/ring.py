@@ -137,6 +137,30 @@ with tempfile.TemporaryDirectory() as tmp:
     run(lean,"--ring-plan",original,bad=True)
     run(lean,"--ring-values",original,record,bad=True)
 
+    # Opposite weak orders on one product leave an equality. Check the
+    # exact source graph and both openings against that canonical plan.
+    folded = root / "folded.no"
+    folded.write_text("bounds : nat -> nat -> type = x y =>\n"
+                      "  not (lt y (mul x x)) & not (lt (mul x x) y)\n"
+                      "%query bounds X Y\n")
+    claim = "%check decide : (bounds 3 9)\n"
+    definition.write_text(claim)
+    graph.write_text(run(no, "--compile-proof", definition, folded))
+    ring = compile_plan(run(no, "--air", "16", folded))
+    assert ring == base + "v\nmul 0 0 2\neq 2 1\n"
+    assert run(lean, "--ring-plan", expanded) == ring
+    row = run(lean, "--relation-values", folded, original, graph)
+    assert lift(row) == row == values(3, 9, 9)
+    full.write_text(row)
+    short = root / "compact"
+    short.write_text(run(replay, "--boundary", expanded, full))
+    assert short.read_text() == "$boundary 3 9\n"
+    previous = root / "previous"
+    previous.write_text(ring.replace("mul ", "k 0\nk 1\nmul "))
+    for opening in (full, short):
+        assert run(lean, "--link-ring", graph, folded, original, expanded, opening) == claim
+        run(lean, "--link-ring", graph, folded, original, previous, opening, bad=True)
+
     source = examples/"pythagoras.no"
     plan = run(no,"--air","256",source)
     ir = compile_plan(plan)

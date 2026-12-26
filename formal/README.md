@@ -1844,6 +1844,14 @@ single edge at each layer, including when several operations have the
 same result. The path can stop only at the requested output. The
 remaining edges loop at the padding state.
 
+Each nonempty incoming or outgoing row uses a balanced tree to sum
+its edge indicators. [equation_iff](BalancedSum.lean) fixes every intermediate sum,
+and [depth_le_iff](BalancedSum.lean) bounds the depth by `h` exactly
+when the row has at most `2^h` inputs. [row_size](BalancedSize.lean)
+preserves the encoded length. Rows of [one to three inputs](BalancedSum.lean)
+keep their old equations and intermediate values by `small`. Wider
+rows change the public plan even if the chosen path skips them.
+
 For one call the graph can supply `twice` or `x => twice x`.
 [PathTape.form_layout](PathTape.lean) describes two private cells
 whose sum equals the second layer's padding bit. This bit is one
@@ -2931,6 +2939,10 @@ original conjunction for every valuation, including contradictions.
 record passes exactly when the original passes and the additional
 values equal the unique prescribed suffix. The proof preserves the
 original wire numbers and covers saturation at the word limit.
+When the reduced gates need no auxiliary values, [no_aux](Compare.lean)
+proves that the compiled plan keeps the original width and slots.
+Only the gate list undergoes reduction. See the [compatibility notes](../PROOFS.md#updating-proofs-after-comparison-lowering)
+for the effect on compiled digests.
 The same module's `expand_iff` characterizes the executable expansion.
 [CompareText.lean](CompareText.lean) renders the plan and the expanded
 record independently of how a source query was read.

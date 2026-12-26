@@ -22,7 +22,8 @@ def scratch (base : Nat → Nat) (gs : List Gate) :=
   (basis gs).flatMap (block base)
 
 def table (p : Plan) (base : Nat → Nat) :=
-  (List.range p.slots.length).map base ++ 0::1::scratch base p.gates
+  let widths := scratch base p.gates
+  (List.range p.slots.length).map base ++ (constants widths.length ++ widths)
 
 @[macro_inline] def bytes (p : Plan) (base : Nat → Nat) : Nat → Nat :=
   let widths := (table p base).toArray
@@ -111,8 +112,8 @@ def Honest (p : Plan) (base : Nat → Nat) :=
   ∀ {inputs xs}, prepare p inputs = some xs → check p inputs = true →
     ∀ i, values xs i < 2^(8*base i)
 
--- Preserve the source prefix, then append the compiler's zero, one
--- and exact scratch suffix. The scope premise concerns original gates
+-- Preserve the source prefix. Append the two constants exactly when
+-- the reduced basis needs scratch. The scope premise concerns original gates
 -- before new slot addresses have been assigned.
 theorem honest (bounds : Honest p base)
     (scope : ∀ g ∈ p.gates, ∀ i ∈ g.reads, i < p.slots.length)
@@ -137,8 +138,12 @@ theorem honest (bounds : Honest p base)
       simp [values,List.getElem?_eq_none past,Nat.pow_pos]
   have after := emitted (v:=values xs) (base:=base) p.gates (fun _ _ i _ => bound i)
   have all : Sized ys (table p base) := by
-    rw [eq]
-    exact append before (push (by decide) (push (by decide) after))
+    rw [eq,extended,table,scratch_length]
+    apply append before
+    unfold constants
+    split
+    · exact after
+    · exact push (by decide) (push (by decide) after)
   intro i
   rw [Nat.pow_mul]
   exact all.2 i
@@ -166,10 +171,10 @@ theorem capped {n : Nat} (positive : 0 < n) (small : ∀ i, base i ≤ n) (p : P
     rcases List.mem_append.mp mem with src|aux
     · obtain ⟨j,_,rfl⟩ := List.mem_map.mp src
       exact small j
-    rcases List.mem_cons.mp aux with rfl|more
-    · exact Nat.zero_le _
-    rcases List.mem_cons.mp more with rfl|more
-    · exact positive
+    rcases List.mem_append.mp aux with fixed|more
+    · unfold constants at fixed
+      split at fixed <;> simp at fixed
+      rcases fixed with rfl|rfl <;> omega
     obtain ⟨g,_,inBlock⟩ := List.mem_flatMap.mp more
     cases g <;> simp [block] at inBlock
     all_goals grind [Nat.max_le]
@@ -226,7 +231,7 @@ theorem accepted_iff (ok : Valid p) :
         Accept (AffinePartition.residuals (compile p) (allow p)) (values xs) ↔
       ∃ ys, prepare p orig = some ys ∧ check p orig = true ∧
         full = orig ++ witness (values ys) p.gates ∧
-        xs = extended ys (witness (values ys) p.gates) ∧
+        xs = extended p ys (witness (values ys) p.gates) ∧
         encodeFor (compile p) (allow p) (compiled p) (values xs) = b := by
   intro orig
   constructor

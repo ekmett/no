@@ -431,19 +431,18 @@ def bounded (read : reconstruct p b = some (ins,xs)) {digest nonce : Bytes}
 
 theorem Valid.compile (ok : Valid p) : Valid (Compare.compile p) := by
   obtain ⟨lo,hi,step,literals,scope⟩ := ok
-  refine ⟨lo,hi,step,?_,?_⟩
-  · have large := Nat.one_lt_two_pow (show p.width ≠ 0 by omega)
-    intro s hit
-    rcases List.mem_append.mp hit with h|h
-    · exact literals s h
-    simp only [List.mem_cons,List.mem_replicate] at h
-    change s.getD 0 < 2^p.width
-    rcases h with rfl|rfl|⟨_,rfl⟩ <;> simp <;> omega
-  · intro g hit i mem
-    have lt := Compare.bounded (b:=p.slots.length+2) (Nat.le_refl _) scope g hit i mem
-    simp only [Compare.compile,List.length_append,List.length_cons,List.length_replicate]
-    unfold Compare.extra at lt
-    omega
+  refine ⟨lo,hi,step,?_,Compare.compiled_scope scope⟩
+  have large := Nat.one_lt_two_pow (show p.width ≠ 0 by omega)
+  intro s hit
+  rcases List.mem_append.mp hit with orig|extra
+  · exact literals s orig
+  change s.getD 0 < 2^p.width
+  rcases List.mem_append.mp extra with fixed|variableSlot
+  · unfold Compare.constants at fixed
+    split at fixed <;> simp at fixed
+    rcases fixed with rfl|rfl <;> simp <;> omega
+  obtain ⟨_,rfl⟩ := List.mem_replicate.mp variableSlot
+  simp; omega
 
 /-- On a compiled ring plan every comparison has been lowered. The
     reconstructed prefix is prepared even for invalid scratch words.

@@ -1,4 +1,4 @@
-import PermutationTape
+import BalancedSum
 import Grouped
 
 /- Conservation of one unit over a finite labeled transition graph.
@@ -6,6 +6,7 @@ import Grouped
    and the internal sums of outgoing and incoming rows. -/
 namespace No.UnitFlow
 open Record PermutationTape
+open BalancedSum (equation sums equation_iff sums_length)
 
 structure Edge where
   label : Nat
@@ -24,20 +25,11 @@ private def rows (n : Nat) (keys : List Nat) : List Row :=
 
 private def cost (rs : List Row) := (rs.map fun r => r.2.length - 2).sum
 
--- Even an isolated state has a row. Over natural words t+t=t forces zero.
-private def equation (t aux : Nat) : List Nat → List Gate
-  | [] => [.add t t t]
-  | x::xs => chain t aux x xs
-
 private def emit (target base : Nat) : Nat → List Row → List Gate
   | _, [] => []
   | aux, (k,ids)::rs =>
     equation (target+k) aux (ids.map (base+·)) ++
       emit target base (aux+(ids.length-2)) rs
-
-private def sums : List Nat → List Nat
-  | [] => []
-  | x::xs => partials x xs
 
 private def scratch (f : Nat → Nat) (rs : List Row) :=
   rs.flatMap fun r => sums (r.2.map f)
@@ -126,30 +118,8 @@ private theorem locate (nd : edges.Nodup) :
         simp [miss]
     · cases j <;> simp [List.idxOf_cons,beq_eq_false_iff_ne.mpr same,same,Ne.symm same,ih rest]
 
-private theorem sums_length (xs : List Nat) : (sums xs).length = xs.length-2 := by
-  cases xs with
-  | nil => rfl
-  | cons x xs => exact partial_count x xs
-
 private theorem scratch_length (f rs) : (scratch f rs).length = cost rs := by
   simp [scratch,cost,List.length_flatMap,sums_length]
-
-private theorem stores_payload (v : Values) (aux n : Nat) :
-    Compare.Stores v aux (payload v aux (List.replicate n none)) := by
-  induction n generalizing aux with
-  | zero => trivial
-  | succ n ih => exact ⟨rfl,ih _⟩
-
-private theorem equation_iff (v : Values) (t aux xs) :
-    Accept (equation t aux xs) v ↔
-      (xs.map v).sum = v t ∧ Compare.Stores v aux (sums (xs.map v)) := by
-  cases xs with
-  | nil => simp [equation,Accept,Gate.holds,sums,Compare.Stores,eq_comm]
-  | cons x xs =>
-    simp only [equation,List.map_cons,List.sum_cons,sums]
-    refine ⟨fun ok => ⟨chain_sum ok,?_⟩,fun h => chain_complete h.1 h.2⟩
-    rw [← sum_values ok]
-    exact stores_payload ..
 
 private theorem emit_iff (v : Values) (t base aux rs) :
     Accept (emit t base aux rs) v ↔
@@ -337,12 +307,7 @@ private theorem scratch_bits (keys : List Nat) :
   have total : ((indices keys k).map (bit j)).sum ≤ 1 := by
     rw [bit_sum _ (distinct keys k)]
     split <;> decide
-  dsimp only
-  cases eq : (indices keys k).map (bit j) with
-  | nil => simp [sums]
-  | cons a as =>
-    rw [eq,List.sum_cons] at total
-    exact fun y hy => Nat.le_trans (partial_bound a as y hy) total
+  exact fun y hy => Nat.le_trans (BalancedSum.sums_bound _ y hy) total
 
 theorem bits (_pass : build n edges input i = some b) (_mem : e ∈ edges) :
     ∀ x ∈ encode n edges e, x ≤ 1 := by
@@ -379,13 +344,7 @@ private theorem emit_inside {rs : List Row} {base t aux lo hi : Nat}
     rw [emit,Inside,List.forall_mem_append]
     refine ⟨?_,ih (by omega) (by unfold cost; omega) later tail⟩
     have all : ∀ a ∈ is.map (base+·), lo ≤ a ∧ a < hi := by simpa using head
-    cases eq : is.map (base+·) with
-    | nil => simp [equation,Gate.reads,first]
-    | cons x xs =>
-      rw [eq,List.forall_mem_cons] at all
-      have len := congrArg List.length eq
-      simp only [List.length_map,List.length_cons] at len
-      exact chain_inside first (by omega) all.1 all.2
+    exact BalancedSum.inside first ⟨start,by rw [List.length_map]; omega⟩ all
 
 theorem local_addresses (pass : build n edges input i = some b) :
     ∀ g ∈ b.gates, ∀ a ∈ g.reads, input ≤ a ∧ a < i+b.slots.length := by
@@ -452,11 +411,8 @@ private theorem row_cost (rs : List Row) (target base aux) :
   | cons r rs ih =>
     obtain ⟨k,is⟩ := r
     have small : (equation (target+k) aux (is.map (base+·))).length ≤ 1 + is.length := by
-      cases is with
-      | nil => exact Nat.le_refl _
-      | cons x xs =>
-        simp only [List.map_cons,equation,chain_length,List.length_map,List.length_cons]
-        omega
+      rw [BalancedSum.equation_length,List.length_map]
+      omega
     have step := ih (aux+(is.length-2))
     simp only [cost,emit,List.map_cons,List.length_append,List.length_cons,List.sum_cons] at step ⊢
     omega

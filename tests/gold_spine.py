@@ -524,6 +524,33 @@ twice : {0 a : type, w d : action a}. a -o a = a d x => step (step x)
     verify(source, "plain", claim=claim)
 
 
+def wide_actions(directory):
+    # Many distinct operations preserve the same four states. A path
+    # still picks just one edge at each step. Its full assignment must
+    # admit a padded proof, even with wide incoming and outgoing sums.
+    source = directory / "preserve.no"
+    methods = [f"stay{i}" for i in range(64)]
+    text = """%use foundation
+%data phase : type where
+  idle : phase
+  ready : phase
+  busy : phase
+  done : phase
+%class actions a where
+"""
+    text += "".join(f"  {name} : a -o a\n" for name in methods)
+    text += "%instance actions phase where\n"
+    text += "".join(f"  {name} x = x\n" for name in methods)
+    predicate = "f => eq phase (f ready) ready"
+    source.write_text(text + f"%synth preserve : refine (phase -o phase) ({predicate})\n")
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    opening(source, f"pack (phase -o phase) ({predicate}) (x => stay42 x) (refl phase ready)")
+    run(gold, "prove", "padded", plan, record, proof)
+    dag.unlink()
+    record.unlink()
+    verify(source, "padded", claim=b"proof of an LF function satisfying the checked input/output constraint")
+
+
 with tempfile.TemporaryDirectory() as public:
     # The alternatives have independent argument choices. The second
     # function introduces a shorter possible head, so the plan must
@@ -569,6 +596,12 @@ with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as t
     plan, term, dag, record, proof = (
         root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
     class_spine(Path(public))
+
+with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    plan, term, dag, record, proof = (
+        root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
+    wide_actions(Path(public))
 
 with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)

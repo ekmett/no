@@ -79,14 +79,21 @@ impl Plan {
     pub fn compile_ring(&self) -> Result<RingPlan<'_>, String> {
         use Gate::*;
         let z = self.wires.len();
-        if z + 2 > MAX_WIRES {
+        // Opposing weak orders can reduce to equality. Reserve the
+        // shared literals exactly when the reduced basis needs scratch.
+        let reduced = basis(&self.gates);
+        let constants = reduced.iter().any(|g| g.row().is_none());
+        if constants && z + 2 > MAX_WIRES {
             return Err("no room for ring constants".into());
         }
         let mut caps = self.honest_widths()?;
-        caps.extend([0, 1]);
+        if constants {
+            caps.extend([0, 1]);
+        }
+        let first = caps.len();
         let mut scratch = Vec::new();
         let mut gates = Vec::new();
-        for g in basis(&self.gates) {
+        for g in reduced {
             let b = caps.len();
             match g {
                 Le([x, y]) => {
@@ -118,7 +125,7 @@ impl Plan {
                 scratch.push(g);
             }
         }
-        let text = render(self, caps.len() - z - 2, &gates)?;
+        let text = render(self, caps.len() - first, &gates)?;
         let compiled = Plan::parse(&text)?;
         Ok(RingPlan {
             source: self,
@@ -141,7 +148,9 @@ fn render(source: &Plan, extra: usize, gates: &[Gate]) -> Result<String, String>
             text.push_str("v\n");
         }
     }
-    text.push_str("k 0\nk 1\n");
+    if extra != 0 {
+        text.push_str("k 0\nk 1\n");
+    }
     for _ in 0..extra {
         text.push_str("v\n");
     }
@@ -185,6 +194,10 @@ impl RingPlan<'_> {
         let mut words = vec![0u16; n * self.caps.len()];
         for (dst, &digit) in words.iter_mut().zip(source.iter().flatten()) {
             *dst = digit as u16;
+        }
+        if self.scratch.is_empty() {
+            debug_assert_eq!(self.caps.len(), source.len());
+            return Ok(words);
         }
         let one = (source.len() + 1) * n;
         words[one] = 1;

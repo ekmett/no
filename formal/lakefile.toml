@@ -284,6 +284,8 @@ roots = [
   "ReadMask",
   "Permutation",
   "PermutationTape",
+  "BalancedSum",
+  "BalancedSize",
   "UnitFlow",
   "PathTape",
   "PathShortening",

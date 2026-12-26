@@ -28,6 +28,73 @@ fn exact_comparisons() -> Result<(), String> {
     Ok(())
 }
 
+// The reduced basis decides whether the compiler needs auxiliary wires.
+// Canonical printing still normalizes constants and gathers declarations.
+#[test]
+fn zero_auxiliary() -> Result<(), String> {
+    let canonical = "NO-NAT-1 16\nv\nk 7\nv\neq 0 1\nadd 0 1 2\n";
+    let record = "$values 7 14";
+    let normalized = Plan::parse(canonical)?;
+    for text in [
+        canonical,
+        "NO-NAT-1 16\nv\nk 0007\neq 0 1\nv\nadd 0 1 2\n",
+        "NO-NAT-1 16\nv\nk 7\nle 0 1\nle 1 0\nv\nadd 0 1 2\n",
+    ] {
+        let p = Plan::parse(text)?;
+        let ring = p.compile_ring()?;
+        assert_eq!(ring.plan().digest(), normalized.digest());
+        assert_eq!(ring.plan().wires.len(), p.wires.len());
+        assert_eq!(ring.plan().digest() == p.digest(), text == canonical);
+        assert_eq!(ring.caps, p.honest_widths()?);
+        assert!(ring.scratch.is_empty());
+        assert_eq!(ring.lift(record)?, [7, 7, 14]);
+        assert_eq!(values(&ring, &ring.pack(record)?)?, "$values 7 14\n");
+        assert!(ring.pack("$values 7 15").is_err());
+        assert!(ring.pack("$values 6 13").is_err());
+        assert!(ring.pack("$values 7 14 0 1").is_err());
+    }
+    let p = Plan::parse("NO-NAT-1 16\nv\nv\nle 0 0\nle 0 1\n")?;
+    let ring = p.compile_ring()?;
+    assert_eq!(ring.plan().gates, [Gate::Eq([0, 0]), Gate::Add([0, 4, 1])]);
+    assert_eq!(ring.lift("$values 2 9")?, [2, 9, 0, 1, 7]);
+    Ok(())
+}
+
+fn full_wires() -> String {
+    format!("NO-NAT-1 16\nv\n{}eq 0 0\n", "k 0\n".repeat(MAX_WIRES - 1))
+}
+
+fn full_text() -> String {
+    let mut s = String::from("NO-NAT-1 256\nv\n");
+    let gate = "eq 0 0\n";
+    let row = format!("k {}\n", "1".repeat(64));
+    let room = MAX_PLAN_BYTES - s.len() - gate.len();
+    s.push_str(&row.repeat(room / row.len()));
+    writeln!(s, "k {}", "1".repeat(room % row.len() - 3)).unwrap();
+    s + gate
+}
+
+#[test]
+fn zero_auxiliary_limits() -> Result<(), String> {
+    let wires = full_wires();
+    let text = full_text();
+    assert_eq!(Plan::parse(&wires)?.wires.len(), MAX_WIRES);
+    assert_eq!(text.len(), MAX_PLAN_BYTES);
+    for source in [wires, text] {
+        let p = Plan::parse(&source)?;
+        let ring = p.compile_ring()?;
+        assert_eq!(ring.plan().digest(), p.digest());
+        assert_eq!(values(&ring, &ring.pack("$values 9")?)?, "$values 9\n");
+        let folded = Plan::parse(&source.replace("eq 0 0", "le 0 0"))?;
+        assert_eq!(folded.compile_ring()?.plan().digest(), p.digest());
+        assert!(Plan::parse(&source.replace("eq 0 0", "le 0 1"))?
+            .compile_ring()
+            .is_err());
+        assert!(Plan::parse(&(source + "v\n")).is_err());
+    }
+    Ok(())
+}
+
 #[test]
 fn expanded_limits() -> Result<(), String> {
     // Each source fits. Only lowering exceeds a wire, gate or text limit.
@@ -47,6 +114,16 @@ fn expanded_limits() -> Result<(), String> {
         assert!(Plan::parse(&text)?.compile_ring().is_err());
     }
     Ok(())
+}
+
+// Count only fresh private slots. A folded basis may have no suffix.
+fn rendered(ring: &RingPlan<'_>) -> Result<String, String> {
+    let compiled = ring.plan();
+    let extra = compiled.wires[ring.source.wires.len()..]
+        .iter()
+        .filter(|w| w.is_none())
+        .count();
+    render(ring.source, extra, &compiled.gates)
 }
 
 // Print from the actual reconstructed payload, omitting only literal slots.
@@ -95,11 +172,7 @@ fn compare_lean() -> Result<(), String> {
             .unwrap();
         assert!(expected.status.success(), "{expected:?}");
         let compiled = ring.plan();
-        let extra = compiled.wires.len() - p.wires.len() - 2;
-        assert_eq!(
-            render(&p, extra, &compiled.gates)?.as_bytes(),
-            expected.stdout
-        );
+        assert_eq!(rendered(&ring)?.as_bytes(), expected.stdout);
         assert_eq!(
             compiled.digest(),
             *blake3::hash(&expected.stdout).as_bytes()
@@ -122,6 +195,12 @@ fn compare_lean() -> Result<(), String> {
         }
         Ok(())
     };
+    compare(&full_wires(), &["$values 9"])?;
+    compare(&full_text(), &["$values 9"])?;
+    compare(
+        "NO-NAT-1 16\nv\nk 0007\neq 0 1\nv\nadd 0 1 2\n",
+        &["$values 7 14", "$values 7 15"],
+    )?;
     let exported = Command::new("../target/release/no")
         .args(["--air", "256", "../examples/pythagoras.no"])
         .output()
@@ -160,6 +239,9 @@ fn compare_lean() -> Result<(), String> {
 
     let records = ["$values 2 2", "$values 2 9", "$values 9 2"];
     for facts in [
+        "eq 1 0\n",
+        "le 0 0\n",
+        "le 0 1\n",
         "le 1 0\nle 0 1\n",
         "ne 0 1\nle 1 0\n",
         "lt 1 1\n",
@@ -216,8 +298,7 @@ fn compare_signed(dir: &std::path::Path) -> Result<(), String> {
         let source = Plan::parse(&read("air"))?;
         let ring = source.compile_ring()?;
         let compiled = ring.plan();
-        let extra = compiled.wires.len() - source.wires.len() - 2;
-        assert_eq!(render(&source, extra, &compiled.gates)?, read("ring"));
+        assert_eq!(rendered(&ring)?, read("ring"));
         let mut payload = ring.pack(&read("middle"))?;
         assert_eq!(
             payload,
