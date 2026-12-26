@@ -894,6 +894,8 @@ roots = [
   "SaltedBatch",
   "AdaptiveBatch",
   "ScalarMerkle",
+  "ProtectedBatch",
+  "ProtectedWire",
   "SupportFrame",
   "SupportBody",
   "WordTerminal",
