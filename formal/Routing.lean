@@ -101,12 +101,12 @@ structure Output where
   w : Nat
   c : Nat
 
-private def Output.sequence (l r : Output) : Output :=
+def Output.sequence (l r : Output) : Output :=
   let w := l.w + r.w
   let c := l.c + r.c
   ⟨w::c::(l.cells ++ r.cells),w,c⟩
 
-private def Output.paired (l r : Output) : Output :=
+def Output.paired (l r : Output) : Output :=
   ⟨l.cells ++ r.cells,l.w,l.c⟩
 
 structure Block where
@@ -117,7 +117,7 @@ structure Block where
   term : Values → Evidence
   inputs : Option Evidence → Option Output
 
-private def access (Γ : Scope) (a : Ty) (lin : Bool)
+def access (Γ : Scope) (a : Ty) (lin : Bool)
     (cells : Option Nat → Option (List Nat)) (e : Option Evidence) : Option Output := do
   let rank ← e.mapM fun t => do
     let .var j := t | failure
@@ -139,10 +139,10 @@ def read (d : Nat) (Γ : Scope) (a : Ty) (lin : Bool) (on i : Nat) : Block :=
     let q := ChoiceTape.lookup positions on i
     ⟨q.slots,q.gates,0,0,fun v => .var (restore false Γ (q.pick v)),access Γ a false q.inputs⟩
 
-private def wrap (b : Block) (make : Evidence → Evidence) (undo : Evidence → Option Evidence) : Block :=
+def wrap (b : Block) (make : Evidence → Evidence) (undo : Evidence → Option Evidence) : Block :=
   { b with term := make ∘ b.term, inputs := fun e => do b.inputs (← e.mapM undo) }
 
-private def two (l r : Block) (join : Output → Output → Output)
+def two (l r : Block) (join : Output → Output → Output)
     (undo : Evidence → Option (Evidence × Evidence)) (e : Option Evidence) : Option Output := do
   let parts ← e.mapM undo
   return join (← l.inputs (parts.map Prod.fst)) (← r.inputs (parts.map Prod.snd))
@@ -150,21 +150,21 @@ private def two (l r : Block) (join : Output → Output → Output)
 -- Application sequences two computations. Pair introduction checks
 -- both arms against the same footprint. Case elimination uses both
 -- operations, first the subject and then the two agreeing handlers.
-private def sequence (i : Nat) (l r : Block) (e : Values → Evidence)
+def sequence (i : Nat) (l r : Block) (e : Values → Evidence)
     (undo : Evidence → Option (Evidence × Evidence)) : Block :=
   ⟨List.replicate 2 none ++ (l.slots ++ r.slots),
     l.gates ++ r.gates ++ [.add l.w r.w i,.add l.c r.c (i+1)],i,i+1,e,two l r Output.sequence undo⟩
 
-private def paired (l r : Block) : Block :=
+def paired (l r : Block) : Block :=
   ⟨l.slots ++ r.slots,l.gates ++ r.gates ++ [.eq l.w r.w,.eq l.c r.c],
     l.w,l.c,fun v => .pair (l.term v) (r.term v),
     two l r Output.paired fun | .pair x y => some (x,y) | _ => none⟩
 
-private def unlam : Evidence → Option Evidence
+def unlam : Evidence → Option Evidence
   | .lam t => some t
   | _ => none
 
-private def select (l r : Block) (e : Option Evidence) : Option Output := do
+def select (l r : Block) (e : Option Evidence) : Option Output := do
   let first := l.inputs e
   let left ← first <|> l.inputs none
   let right ← r.inputs (if first.isSome then none else e)

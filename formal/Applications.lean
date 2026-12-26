@@ -354,17 +354,20 @@ private structure Selected (source : String) (h : EventText.Header)
   first : PlanTree.Picker
   origin : Starts program first
 
+private theorem emitted {source h} {p : Program source h} {e}
+    (ok : emit p = some e) : e.program = p := by
+  unfold emit at ok
+  obtain ⟨_,_,hit⟩ := Option.bind_eq_some_iff.mp ok
+  dsimp only at hit
+  split at hit <;> cases hit
+  rfl
+
 private def retain {source h} (p : Program source h)
     (first : PlanTree.Picker) (ok : Starts p first) : Option (Selected source h) :=
   match found : emit p with
   | none => none
   | some e => some ⟨e,first,by
-      have same : e.program = p := by
-        unfold emit at found
-        obtain ⟨_,_,hit⟩ := Option.bind_eq_some_iff.mp found
-        dsimp only at hit
-        split at hit <;> cases hit
-        rfl
+      have same := emitted found
       exact same.symm ▸ ok⟩
 
 private def selectWith {α : Type} (source : String) (h : EventText.Header)
@@ -408,6 +411,49 @@ theorem compile_origin {source h} {p : Program source h} (hit : compile source h
   exact ⟨_,chosen.origin⟩
 
 #print axioms compile_origin
+private theorem core_rule {source s} {c : Compiler source s}
+    (chosen : compileCore source s = some c) (present : c.route.isSome) :
+    derive s = some (c.route.get present).val := by
+  unfold compileCore at chosen
+  split at chosen
+  · split at chosen
+    · split at chosen <;> cases chosen
+      contradiction
+    simp only [Option.bind_eq_bind,Option.pure_def,Option.bind_some] at chosen
+    obtain ⟨r,hit,eq⟩ := Option.bind_eq_some_iff.mp chosen
+    cases eq; exact hit
+  simp only [Option.bind_eq_bind,Option.pure_def,Option.bind_some] at chosen
+  obtain ⟨r,hit,eq⟩ := Option.bind_eq_some_iff.mp chosen
+  cases eq; exact hit
+
+-- A retained Core rule came from the measured derivation. Neither
+-- the compact permutation branch nor a mixed attempt stores one.
+theorem route_derived {source h s} {parsed : EventText.core h = some s} {c : Compiler source s}
+    (built : compile source h = some (.core s parsed c)) (present : c.route.isSome) :
+    derive s = some (c.route.get present).val := by
+  obtain ⟨e,found,eq⟩ := Option.map_eq_some_iff.mp built
+  unfold buildTarget selectWith at found
+  split at found
+  · split at found
+    · obtain ⟨t,made,done⟩ := Option.bind_eq_some_iff.mp found
+      obtain ⟨u,ok,yes⟩ := Option.bind_eq_some_iff.mp done
+      cases yes
+      cases (emitted ok).symm.trans eq
+      exact core_rule made present
+    simp only [Option.bind_eq_bind,Option.pure_def,Option.bind_some,PlanTree.compileWith] at found
+    repeat' split at found
+    · rename_i ok
+      cases found
+      obtain ⟨_,_,yes⟩ := Option.bind_eq_some_iff.mp ok
+      cases (emitted yes).symm.trans eq
+    all_goals
+      obtain ⟨_,_,yes⟩ := Option.bind_eq_some_iff.mp found
+      cases (emitted yes).symm.trans eq
+  · rename_i miss
+    rw [parsed] at miss
+    contradiction
+
+#print axioms route_derived
 
 -- File syntax affects the checked LF header only. An omitted path
 -- denotes ordinary No for callers which already have source text.

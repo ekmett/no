@@ -1520,8 +1520,21 @@ a feasible vector, so gathering must return a first root if it finishes.
 A [recovered Core record](RoutingRecovered.lean) already supplies the
 syntax condition. If the remaining fuel covers that first recipe,
 [`checked_root`](RoutingUsage.lean) gives a proposal with checked Core
-typing and linear usage. The proposal may differ from the supplied
-caller. Source translation, projection and display can still fail.
+typing and linear usage.
+
+[The selected rule's inverse](RoutingResult.lean) produces assignment
+words for every successful Core proposal. The public plan checks those
+words and decodes the same annotated term. [Read bounds](ApplicationReadBounds.lean)
+come from the measured depth for linear binders and the plan's own
+maximum ordinal for each nontrivial reusable read. The inverse checks
+application domains and projection types before choosing between arms.
+This keeps an earlier arm with mismatched annotations from hiding a
+later match.
+
+Starting from a [recovered record](RoutingRecord.lean), this gives
+a checked assignment when gathering and allocation have enough
+fuel. The proposal may differ from the supplied caller. Translation to
+a source graph, its occurrence limits and display remain separate.
 
 For an explicit record only the source preflight and the record’s own
 checks are needed. [Readback](LFProducerRecoverySound.lean) handles
