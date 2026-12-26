@@ -57,7 +57,8 @@ jobs:
       # Restore only Lake's content-addressed store. Every build starts
       # with an empty workspace and asks Lake to check all its targets.
       # Only clean full runs publish the original key. A main push may
-      # save a separate incremental checkpoint under the same prefix.
+      # save a separate checkpoint including quick-build objects. Both
+      # executables are always linked here, even on an exact match.
       - name: Identify the Lean sources and compatible snapshots
         id: snapshot
         run: |
@@ -105,10 +106,13 @@ jobs:
           # Only Lake decides validity. Counts describe the work done on this runner.
           awk -v lake="$lean_seconds" -v total="$SECONDS" '
             /\] Fetched [[:alnum:]_]+$/ { fetched++ }
+            /\] Fetched .*:c\.o$/ { objects++ }
+            /\] Built .*:c\.o \(/ { compiled++ }
             /\] Built [[:alnum:]_]+ \(/ { built++ }
             END {
               printf "Lake took %ds and the combined build took %ds. ", lake, total
-              printf "Lean modules fetched %d, rebuilt %d.\n", fetched, built
+              printf "Lean modules fetched %d, rebuilt %d. ", fetched, built
+              printf "Native objects fetched %d, compiled %d.\n", objects, compiled
             }
           ' "$log" >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
