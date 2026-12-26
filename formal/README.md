@@ -9353,6 +9353,22 @@ separates background keys by slot. [work](SimulationBatchRun.lean)
 bounds fresh words by background requests and those requests by
 `Q + N`.
 
+[SimulationBatchStream.replay](SimulationBatchStream.lean) accepts two
+indexed callbacks of type `Nat → Option ByteArray`. Supply all `r`
+[packed slots](SimulationSlotArray.lean), each exactly
+`SimulationSlotBytes.size P L` bytes. The second callback supplies
+[32-byte blocks](SimulationBackgroundStream.lean) starting at index zero,
+one per fresh background key. With no misses it receives no requests.
+The result counts background requests and fresh draws separately.
+
+The combined limit `Q + N` counts all oracle requests across the prelude,
+caller and verifier, including public queries and cache hits. Replay
+returns outer `none` if the limit is exceeded or a required block is
+missing or has the wrong size. A simulated refusal appears as an absent
+file inside a successful replay and the caller may continue. Slot
+lookup closures can retain whole arrays. The cache, frames and logs
+also occupy memory.
+
 [distribution_close](SimulationBatchBytes.lean) preserves the law
 of independent slot blocks and the shared background. [exact](SimulationBatchCoverage.lean)
 justifies lazy replies across the prelude, caller and verifier.

@@ -191,26 +191,6 @@ theorem request_exact (fit : Fits P sel u o) {t : Native sel}
   cases hit
   exact (GoldRequest.deriveScalar_iff ..).mpr ⟨rfl,o.2.1,fit.scalar,rfl⟩
 
-def geometry (sel : Selection) (nonce : p.nonce.length = 32) (bounds : Limits P) :
-    ProtectedWire.Shape where
-  nonce := p.nonce
-  freshSize := nonce
-  sel := sel
-  l := height P
-  g := gold P
-  native := by
-    have pos : 2 ≤ rows P := Nat.le_max_left ..
-    have bound : (rows P).log2 < 16 :=
-      (Nat.log2_lt (by omega)).mpr (Nat.lt_of_le_of_lt bounds.native (by decide))
-    unfold height; omega
-  gold := by
-    have room : max (GoldRequest.scalarBytes P) 231 + 2048 < 2^18 := by
-      have := bounds.early
-      omega
-    have bound := (Nat.log2_lt (by omega : max (GoldRequest.scalarBytes P) 231 + 2048 ≠ 0)).mpr room
-    change (max (GoldRequest.scalarBytes P) 231 + 2048).log2 + 1 + 2 ≤ 20
-    omega
-
 #print axioms fits
 #print axioms accepted
 #print axioms request_exact

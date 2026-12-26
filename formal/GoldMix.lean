@@ -1,3 +1,4 @@
+import GoldChallenges
 import GoldExtend
 import GoldCompress
 import GoldSelectors
@@ -266,20 +267,6 @@ theorem agree {P : Nat} (fit : depth P ≤ 30) (s : Spec) (ws : List E)
   unfold mix cachedMix
   rw [eq]
   exact GoldCompress.agree fit s ws i hi
-
-def seed (late : Bytes) (r : Roots) :=
-  (if r.mask.isSome then "No/gold/agreement/v3" else "No/gold/agreement/v1").toUTF8.data.toList ++ late ++ r.last.val ++
-    match r.mask with | none => [0] | some m => 1::m.val
-
-def context (hash : GoldFri.Hash) (late : Bytes) (r : Roots) :=
-  hash (seed late r ++ "fri".toUTF8.data.toList) 32
-
-def weights (hash : GoldFri.Hash) (late : Bytes) (r : Roots) : Option (List E) := do
-  let raw := hash (seed late r ++ "weights".toUTF8.data.toList) (8*1024)
-  guard (raw.length = 8*1024)
-  let ws ← GoldSampler.challenges 177 raw
-  guard (ws.length = 177)
-  return ws
 
 -- Build the bias vectors once when returning the context and mixer,
 -- before running the closure on the individual checked rows.

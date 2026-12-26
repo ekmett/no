@@ -1633,6 +1633,16 @@ verdict counts as agreement. The comparison includes early stops
 and refusals without conditioning on success. The two-policy bound
 above is unchanged.
 
+[Packed replay](formal/SimulationBatchStream.lean) preserves this
+experiment. Under the same observer profile and ideal XOF law,
+`replay_iff` characterizes success by agreement with a full tape on
+all `r` slot blocks and the background prefix actually drawn. Only the
+unused background suffix may be omitted. Projecting independent uniform
+tapes into these callbacks gives exactly the same distribution of views
+after removing the counters (`uniform`). This adds no error. The proof
+does not certify a concrete random source, hash implementation or
+memory bound.
+
 For one release, [SimulationRun.observation](formal/SimulationRun.lean)
 shows that erasing the counters returns exactly the observation of
 [SimulationBytes.run](formal/SimulationBytes.lean) on the same inputs.

@@ -32,16 +32,44 @@ structure Result (A : Type) where
 
 -- The dictionary size is also the next tape position. There is no
 -- preallocation proportional to the budget or the finite key space.
-private def visit (draw : Nat → Word) :
-    {n : Nat} → Schedule.Reads A n → Cache → Nat → Result A
-  | _, .done x, m, i => ⟨x,i,m.size⟩
+private def drive (draw : Nat → Option Word) :
+    {n : Nat} → Schedule.Reads A n → Cache → Nat → Option (Result A)
+  | _, .done x, m, i => some ⟨x,i,m.size⟩
   | _, .ask k next, m, i =>
     let a := address k
     match m[a]? with
-    | some w => visit draw (next w) m (i+1)
+    | some w => drive draw (next w) m (i+1)
     | none =>
-      let w := draw m.size
-      visit draw (next w) (m.insert a w) (i+1)
+      match draw m.size with
+      | none => none
+      | some w => drive draw (next w) (m.insert a w) (i+1)
+
+def checked (q : Schedule.Reads A n) (draw : Nat → Option Word) := drive draw q {} 0
+
+private theorem total (t : Nat → Word) (q : Schedule.Reads A n) (m : Cache) (i : Nat) :
+    (drive (some ∘ t) q m i).isSome := by
+  induction q generalizing m i with
+  | done => rfl
+  | ask k next ih =>
+    rw [drive]
+    split <;> exact ih ..
+
+private def visit (t : Nat → Word) (q : Schedule.Reads A n) (m : Cache) (i : Nat) :=
+  (drive (some ∘ t) q m i).get (total t q m i)
+
+private theorem filled (t : Nat → Word) (q : Schedule.Reads A n) (m : Cache) (i : Nat) :
+    drive (some ∘ t) q m i = some (visit t q m i) :=
+  (Option.some_get _).symm
+
+private theorem visit_ask (t : Nat → Word) (k : Key) (next : Word → Schedule.Reads A n)
+    (m : Cache) (i : Nat) :
+    visit t (.ask k next) m i =
+      match m[address k]? with
+      | some w => visit t (next w) m (i+1)
+      | none => visit t (next (t m.size)) (m.insert (address k) (t m.size)) (i+1) := by
+  apply Option.some.inj
+  rw [← filled,drive]
+  split <;> exact filled ..
 
 def measure (q : Schedule.Reads A n) (draw : Nat → Word) := visit draw q {} 0
 def run (q : Schedule.Reads A n) (draw : Nat → Word) := (measure q draw).value
@@ -57,8 +85,7 @@ private theorem cost (draw : Nat → Word) (q : Schedule.Reads A n) (m : Cache) 
   induction q generalizing m i with
   | done => exact ⟨used,Nat.le_add_right ..⟩
   | @ask j k next ih =>
-    rw [visit]
-    dsimp only
+    rw [visit_ask]
     rw [show i + (j + 1) = i+1+j by omega]
     split
     · exact ih _ _ _ (by omega)
@@ -99,8 +126,7 @@ private theorem increases (q : Schedule.Reads A n) (m : Cache) (i : Nat) (t : Na
   induction q generalizing m i with
   | done => exact Nat.le_refl _
   | ask k next ih =>
-    rw [visit]
-    dsimp only
+    rw [visit_ask]
     split
     · exact ih _ _ _
     · exact Nat.le_trans Std.HashMap.size_le_size_insert (ih _ _ _)
@@ -113,9 +139,8 @@ private theorem agree (q : Schedule.Reads A n) (m : Cache) (i : Nat) (t u : Nat 
   induction q generalizing m i with
   | done => rfl
   | ask k next ih =>
-    rw [visit,visit]
-    rw [visit] at same
-    dsimp only at same ⊢
+    rw [visit_ask,visit_ask]
+    rw [visit_ask] at same
     cases seen : m[address k]? with
     | some w => rw [seen] at same; exact ih w _ _ same
     | none =>
@@ -133,6 +158,98 @@ theorem prefix_eq (q : Schedule.Reads A n) (draw other : Nat → Word)
     measure q draw = measure q other :=
   agree q {} 0 draw other (fun j _ hj => same j hj)
 
+-- Use a total extension only in the proof. Missing words halt the
+-- executable before it evaluates the continuation of that request.
+private theorem drive_iff (q : Schedule.Reads A n) (m : Cache) (i : Nat)
+    (draw : Nat → Option Word) (out : Result A) :
+    let t := fun j => (draw j).getD 0
+    drive draw q m i = some out ↔ visit t q m i = out ∧
+      ∀ j, m.size ≤ j → j < out.draws → draw j = some (t j) := by
+  intro t
+  induction q generalizing m i with
+  | done x =>
+    change some (Result.mk x i m.size) = some out ↔ Result.mk x i m.size = out ∧ _
+    rw [Option.some.injEq]
+    exact ⟨fun eq => ⟨eq,by subst out; intro j lo hi; exact False.elim (Nat.not_lt_of_le lo hi)⟩,
+      And.left⟩
+  | ask k next ih =>
+    rw [drive,visit_ask]
+    cases seen : m[address k]? with
+    | some w => exact ih w _ _
+    | none =>
+      let w := t m.size
+      let m' := m.insert (address k) w
+      have plus : m'.size = m.size+1 := size _ _ _ seen
+      have inc : m.size < (visit t (next w) m' (i+1)).draws :=
+        Nat.le_trans (Nat.le_of_eq plus.symm) (increases ..)
+      cases entry : draw m.size with
+      | none =>
+        refine ⟨by intro h; contradiction,?_⟩
+        rintro ⟨rfl,valid⟩
+        have bad := valid _ (Nat.le_refl _) inc
+        rw [entry] at bad
+        contradiction
+      | some word =>
+        have eq : w = word := by simp [w,t,entry]
+        subst word
+        change drive draw (next w) m' (i+1) = some out ↔ visit t (next w) m' (i+1) = out ∧ _
+        rw [ih,plus]
+        apply and_congr_right
+        intro _
+        constructor
+        · intro valid j lo hi
+          rcases Nat.eq_or_lt_of_le lo with rfl|lt
+          · exact entry
+          · exact valid _ lt hi
+        · exact fun valid j lo hi => valid j (Nat.le_of_succ_le lo) hi
+
+theorem checked_iff {q : Schedule.Reads A n} {draw : Nat → Option Word} {out : Result A} :
+    checked q draw = some out ↔
+      ∃ t, measure q t = out ∧ ∀ j < out.draws, draw j = some (t j) := by
+  have path := drive_iff q {} 0 draw out
+  dsimp only at path
+  rw [checked,path]
+  simp only [Std.HashMap.size_empty,Nat.zero_le,forall_const]
+  constructor
+  · exact fun ok => ⟨_,ok⟩
+  · rintro ⟨t,rfl,valid⟩
+    have same (j) (lt : j < (measure q t).draws) : t j = (draw j).getD 0 := by
+      rw [valid _ lt]; rfl
+    exact ⟨(prefix_eq q _ _ same).symm,fun j lt => (valid j lt).trans (congrArg some (same j lt))⟩
+
+#print axioms checked_iff
+
+-- An early stop can discard a branch. Any successful run preserves
+-- the same keys, answers and counters as the original schedule.
+inductive Cuts : {n : Nat} → Schedule.Reads (Option A) n → Schedule.Reads A n → Prop
+  | done {n : Nat} {a : A} : Cuts (n:=n) (.done (some a)) (.done a)
+  | abort {n : Nat} {q : Schedule.Reads A n} : Cuts (.done none) q
+  | ask {n : Nat} {k : Key} {left : Word → Schedule.Reads (Option A) n}
+      {right : Word → Schedule.Reads A n} (all : ∀ w, Cuts (left w) (right w)) :
+      Cuts (.ask k left) (.ask k right)
+
+private theorem Cuts.visit_eq {q : Schedule.Reads (Option A) n} {q' : Schedule.Reads A n}
+    (h : Cuts q q') (t : Nat → Word) (m : Cache) (i : Nat) {a : A}
+    (ok : (visit t q m i).value = some a) :
+    visit t q' m i = ⟨a,(visit t q m i).reads,(visit t q m i).draws⟩ := by
+  induction h generalizing m i with
+  | @done _ x =>
+    change some x = some a at ok
+    cases Option.some.inj ok
+    rfl
+  | abort => change none = some a at ok; contradiction
+  | @ask _ k left right all ih =>
+    rw [visit_ask] at ok
+    rw [visit_ask,visit_ask]
+    cases seen : m[address k]? <;> rw [seen] at ok <;> exact ih _ _ _ ok
+
+theorem Cuts.measure_eq {q : Schedule.Reads (Option A) n} {q' : Schedule.Reads A n}
+    (h : Cuts q q') (draw : Nat → Word) {a : A} (ok : (measure q draw).value = some a) :
+    measure q' draw = ⟨a,(measure q draw).reads,(measure q draw).draws⟩ :=
+  h.visit_eq draw {} 0 ok
+
+#print axioms Cuts.measure_eq
+
 -- A suffix starts just past the words already memoized.
 private def rest (q : Schedule.Reads A n) (m : Cache) (i : Nat) (t : Nat → Word) :=
   (visit (fun j => t (j-m.size)) q m i).value
@@ -141,7 +258,7 @@ private theorem miss (k : Key) (next : Word → Schedule.Reads A n) (m : Cache) 
     (w : Word) (t : Nat → Word) (new : m[address k]? = none) :
     rest (.ask k next) m i (cons w t) =
       rest (next w) (m.insert (address k) w) (i+1) t := by
-  simp only [rest,visit,new,Nat.sub_self,cons]
+  simp only [rest,visit_ask,new,Nat.sub_self,cons]
   apply congrArg Result.value
   apply agree
   intro j lo _
@@ -219,8 +336,7 @@ private theorem realizes (q : Schedule.Reads A n) (draw : Nat → Word) (m : Cac
   induction q generalizing m i with
   | done => exact ⟨fun _ => 0,rfl⟩
   | ask k next ih =>
-    rw [visit]
-    dsimp only
+    rw [visit_ask]
     cases h : m[address k]? with
     | some w =>
       obtain ⟨o,eq⟩ := ih w m (i+1)
@@ -275,7 +391,7 @@ private theorem rows {ks : List Key} (nd : ks.Nodup) (q : Schedule.Reads A n)
       List.mem_cons_of_mem _ <| List.mem_flatMap.mpr ⟨w,List.mem_ofFn.mpr ⟨w,rfl⟩,mem⟩
     cases h : m[address k]? with
     | some w =>
-      simpa only [rest,visit,h,Schedule.Reads.run,overlay,Option.getD_some] using
+      simpa only [rest,visit_ask,h,Schedule.Reads.run,overlay,Option.getD_some] using
         ih w (more w) m (i+1) b (by omega)
     | none =>
       cases b with

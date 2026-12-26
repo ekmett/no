@@ -1,7 +1,7 @@
 import ProtectedWire
 import GoldFriRead
 import ProtectedStreams
-import GoldMix
+import GoldChallenges
 
 /- Canonical padded v3 envelope from the public prefix, both mixed
    vectors, the outside claims and the protected batch openings. The

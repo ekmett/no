@@ -1,4 +1,5 @@
-import GoldEnvelopeAccept
+import GoldAvailable
+import ProtectedPrivacy
 import SaltedOracle
 
 /- Choose the three prior words, early free cells, and masks before

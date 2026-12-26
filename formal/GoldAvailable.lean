@@ -86,6 +86,21 @@ theorem depth_bounds (limit : ProtectedSetup.Limits P) : 8 ≤ gold P ∧ gold P
     (Nat.log2_lt (by omega)).mpr (by omega)
   omega
 
+def geometry (p : Prefix) (sel : Selection) (nonce : p.nonce.length = 32) (bounds : ProtectedSetup.Limits P) :
+    ProtectedWire.Shape where
+  nonce := p.nonce
+  freshSize := nonce
+  sel := sel
+  l := height P
+  g := gold P
+  native := by
+    have pos : 2 ≤ rows P := Nat.le_max_left ..
+    have bound : (rows P).log2 < 16 :=
+      (Nat.log2_lt (by omega)).mpr (Nat.lt_of_le_of_lt bounds.native (by decide))
+    unfold height; omega
+  gold := Nat.le_trans (Nat.add_le_add_right (depth_bounds bounds).2 2) (by decide)
+
+#print axioms geometry
 #print axioms table_live
 #print axioms commitment_live
 #print axioms depth_bounds

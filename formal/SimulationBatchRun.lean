@@ -145,7 +145,7 @@ theorem answer_eq (P : Record.Plan) (h : Suite) (law : NativeJoint.Xof h) (r i :
     | none => exact ih _
     | some k => cases hw : v.localWord k <;> simp [Slot.oracle,hw,resolve,lift]
 
-private theorem translates (P : Record.Plan) (h : Suite) (law : NativeJoint.Xof h)
+theorem translates (P : Record.Plan) (h : Suite) (law : NativeJoint.Xof h)
     (vs : List Slot) (bg : Oracle) (p : Program A) (n : Nat)
     (room : (p.run (BatchSuite.install P h (layers vs.length 0 bg vs))).1.length ≤ n) :
     (translate P h vs p n).run bg =

@@ -1,4 +1,4 @@
-import SimulationBatchRun
+import SimulationBatchStream
 
 /- Exercise the byte-facing interpreter on a protected row and synthetic
    replies. No hashing, field selection or proof issuance is required. -/
@@ -81,7 +81,15 @@ private def history : Bool := Id.run do
   let bg := fun k => if matchesKey k miss then draw 0 else draw 1
   let installed := BatchSuite.install plan base (layers slots.length 0 bg slots)
   let (journal,actual) := (join before after slots).run installed
-  return view result == expected && view actual == expected &&
+  -- The repeated, wider query reuses the prelude's background word.
+  let reads := translate plan base slots (SimulationBatchStream.cap 8 (join before after slots)) 8
+  let blocks := fun i => if i < 2 then some (ByteArray.mk (word (draw i)).toArray) else none
+  let some packed := SimulationBackground.stream reads blocks | return false
+  let some seen := packed.value | return false
+  return packed.draws == 2 && packed.reads == 3 && view seen == expected &&
+    (SimulationBackground.stream reads (fun _ => none)).isNone &&
+    (SimulationBackground.stream reads (fun _ => some ByteArray.empty)).isNone &&
+    view result == expected && view actual == expected &&
     journal.map logged == initial ++ exposed
 
 #guard history
@@ -103,5 +111,15 @@ private def history : Bool := Id.run do
   return empty == (([(q,q.answer base)],q.answer base),[],none) &&
     once == (([(q,value)],value),[(none,none)],none) &&
     stop == (([(q,value)],value),[],some value)
+
+-- A public prelude request spends budget even with no slot or background reads.
+#guard Id.run do
+  let some ⟨_,c⟩ := GoldPaddedWriter.source 0 (Compare.render plan) | return false
+  let pre : Program Bytes := .ask ⟨.shake,[],1⟩ .done
+  let stop : Strategy Bytes Bytes := fun p => .stop p.2
+  let test := fun n => SimulationBatchStream.replay c base 0 n 0 pre stop
+    (fun _ => none) (fun _ => none)
+  let some out := test 1 | return false
+  return (test 0).isNone && out.value.2.2 == some [73] && out.draws == 0
 
 end No.SimulationBatch.Cases

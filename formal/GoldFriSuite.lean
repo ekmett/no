@@ -1,5 +1,5 @@
 import GoldFriRead
-import GoldMix
+import GoldChallenges
 import ProtectedSuite
 
 /- The protected row domain can be programmed independently of the

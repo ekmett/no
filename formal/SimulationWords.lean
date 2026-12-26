@@ -19,7 +19,10 @@ def stream (b : ByteArray) (i : Nat) : Word :=
 
 @[macro_inline] def labels (P : Record.Plan) (b : ByteArray) : Salts :=
   let s := trees P
-  fun a => stream b (offset s.height a s.trees)
+  -- Bind the producer outside the lookup closure. After macro inlining
+  -- it may construct an entire table from a byte list.
+  let data := b
+  fun a => stream data (offset s.height a s.trees)
 
 private theorem block (bytes : Bytes) (j : Nat) :
     ((ByteArray.mk bytes.toArray).extract j (j+32)).data.toList = (bytes.drop j).take 32 := by
