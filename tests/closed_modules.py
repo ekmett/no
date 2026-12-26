@@ -121,6 +121,24 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "\ndef " not in direct
     entry.write_text(standalone.replace("x => x", "x => low"))
     replay(direct, reject=True)
+
+    # Grouping a function preserves the position of its implicit argument.
+    # Check both a local function and a definition against the same graph.
+    indexed = """%data packet : nat -> type where
+  seed : packet 0
+keep : {0 i : nat} -> packet i -o packet i = i x => x
+run : ({0 i : nat} -> packet i -o packet i) -o packet 0 = f => f {0} (keep {0} seed)
+%synth use : packet 0
+"""
+    entry.write_text(indexed)
+    applied = compile_graph("run keep")
+    grouped = indexed.replace("f {0} (keep {0} seed)", "((f) {(0)}) ((keep {0}) (seed))")
+    entry.write_text(grouped)
+    assert compile_graph("run keep") == applied
+    for old, bad in [("{(0)}", "(0)"), ("{0}", "(0)"), ("(seed)", "{seed}"),
+                     ("(seed)", "()"), ("(seed)", "(seed}"), ("(seed)", "(seed")]:
+        entry.write_text(grouped.replace(old, bad))
+        replay(applied, reject=True)
     entry.write_text(imports + goal)
 
     # A sibling in the process directory cannot repair a missing import.

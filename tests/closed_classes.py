@@ -269,8 +269,15 @@ with tempfile.TemporaryDirectory() as tmp:
     cycle = program.replace("step x = x", swap)
     switched = compile_graph(cycle, term)
     verify(cycle, switched, literate=True)
-    compile_graph(data + methods + twice + instance.replace("step x = x", swap) +
-                  "%synth use : color\n", "twice start")
+
+    # Grouped calls, field values and arm results keep their original graph.
+    signal = data + methods + twice + instance.replace("step x = x", swap) + "%synth use : color\n"
+    called = compile_graph(signal, "twice start")
+    grouped = signal.replace("step (step x)", "((step) ((step) (x)))")
+    grouped = grouped.replace("start = red", "start = (red)")
+    grouped = grouped.replace("red => blue", "red => ((blue))")
+    assert compile_graph(grouped, "twice start") == called
+
     reordered = cycle.replace("red => blue\n    blue => red", "blue => red\n    red => blue")
     assert compile_graph(reordered, term) == switched
     first = cycle.replace(goal, "%synth use : color\n")

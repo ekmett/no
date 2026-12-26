@@ -74,7 +74,7 @@ private def token (names locals : List String) (x : String) : Option Raw := do
     return .num n
   return .atom (objectKey (← names.idxOf? x))
 
--- Parentheses delimit precisely an application used as an argument.
+-- Parentheses group an expression in head or argument position.
 -- A stack avoids recursion on the size of a malformed token stream.
 private abbrev Part := Raw × Nat
 
@@ -88,23 +88,22 @@ private def attach (current : Option Part) (next : Part) : Option Part := do
 -- delimited by braces at exactly the positions its source head hides.
 def readApplication (resolve : String → Option Raw) (hidden : Raw → Bool)
     (stops tokens : List String) : Option (Raw × Nat × List String) := do
-  let mut stack : List (Part × Bool) := []
+  let mut stack : List (Option Part × Bool) := []
   let mut current : Option Part := none
   let mut tail := tokens
   for x in tokens do
     if stack.isEmpty && stops.contains x then break
     tail := tail.tail
     if x == "(" || x == "{" then
-      let some head := current | failure
       let brace := x == "{"
-      guard (stack.length < 256 ∧ hidden head.1 = brace)
-      stack := (head,brace) :: stack
+      guard (stack.length < 256 && (current.any fun head => hidden head.1) == brace)
+      stack := (current,brace) :: stack
       current := none
     else if x == ")" || x == "}" then
       let (head,brace) :: rest := stack | failure
       let some arg := current | failure
-      guard (brace = (x == "}") ∧ (brace ∨ arg.2 > 1))
-      current := some (← attach (some head) arg)
+      guard (brace = (x == "}"))
+      current := some (← attach head arg)
       stack := rest
     else
       guard (current.all fun head => !hidden head.1)
@@ -112,6 +111,15 @@ def readApplication (resolve : String → Option Raw) (hidden : Raw → Bool)
   guard stack.isEmpty
   let some (t,d) := current | failure
   return (t,d,tail)
+
+-- A transparent group must preserve the term, its depth and the
+-- caller's delimiter. Bound grouping and application depth separately.
+#guard Id.run do
+  let parse := readApplication (fun _ => some (.var 0)) (fun _ => false) [";"]
+  let group := fun n => List.replicate n "(" ++ ["x"] ++ List.replicate n ")" ++ [";"]
+  let flat := fun n => List.replicate n "x"
+  return parse (group 256) == some (.var 0,1,[";"]) && (parse (group 257)).isNone &&
+    (parse (flat 256)).isSome && (parse (flat 257)).isNone
 
 -- This fragment takes one explicit lambda prefix, followed by an
 -- applicative body. Types and linear uses are checked independently.
