@@ -17,12 +17,15 @@ open ProtectedBatch (goldPoint)
 open GoldRate (Axis)
 
 abbrev Trace := F → EarlyRows.Column Axis → F
-def plan (s : Spec) (ws : List E) : EarlyMixedView.Plan F E Axis :=
-  ⟨encoding,ProtectedSetup.inclusion,s,2048,GoldRate.columns,GoldRate.rules,ws⟩
+def planAt (reserve : Nat) (s : Spec) (ws : List E) : EarlyMixedView.Plan F E Axis :=
+  ⟨encoding,ProtectedSetup.inclusion,s,reserve,GoldRate.columns,GoldRate.rules,ws⟩
 
-def vector (s : Spec) (ws : List E) (t : Trace) (M : E → E) :=
-  let p := plan s ws
+def vectorAt (reserve : Nat) (s : Spec) (ws : List E) (t : Trace) (M : E → E) :=
+  let p := planAt reserve s ws
   MaskedView.mix p.xs M (p.weighted t)
+
+abbrev plan := planAt 2048
+abbrev vector := vectorAt 2048
 
 def bits (w : Nat) (t : Trace) (i : Nat) : GoldTables.First :=
   fun b => t (goldPoint w i) (.bit b)
@@ -88,19 +91,19 @@ private theorem residual (s : Spec) (w k : Nat) (x : F) (u v : EarlyRows.Column 
 
 -- Preserve the order of the 35 pairs of column values and the 59
 -- residuals. Local bit equations contribute only their plain quotient.
-private theorem payload (s : Spec) (ws : List E) (x : F)
+private theorem payload (reserve : Nat) (s : Spec) (ws : List E) (x : F)
     (u v : EarlyRows.Column Axis → F) :
-    let w := GoldMix.width 2048 s
+    let w := GoldMix.width reserve s
     let k := depth w
     let r := EarlyMasked.residual enc s k (EarlyGeometry.h enc w)
     let a := fun i => embed (u i)
     let b := fun i => embed (v i)
-    (plan s ws).payload x u v =
+    (planAt reserve s ws).payload x u v =
       ((GoldMix.values ((embed x)^(2^k : Nat)) a (fun j => r j (embed x) a b)).zip ws).foldl
         (fun z pair => z + pair.2*pair.1) 0 := by
   intro w k r a b
   unfold EarlyMixedView.Plan.payload GoldMix.values
-  dsimp only [plan,ProtectedSetup.inclusion]
+  dsimp only [planAt,ProtectedSetup.inclusion]
   apply congrArg (fun xs : List E => (xs.zip ws).foldl (fun z pair => z+pair.2*pair.1) (0:E))
   rw [List.map_append,List.map_flatMap,List.map_flatMap]
   have app {a b c d : List E} (x : a = b) (y : c = d) : a ++ c = b ++ d := by rw [x,y]
@@ -147,16 +150,16 @@ private theorem on_grid {w : Nat} (fit : depth w ≤ 30) (i : Nat)
 
 -- One step of the actual composition check, including the cyclic
 -- successor row and the additive cubic mask at the unrotated point.
-theorem equation (s : Spec) (ws : List E) (t : Trace) (M : E → E)
-    (i : Nat) (fit : depth (GoldMix.width 2048 s) ≤ 30)
-    (hi : i < 2^(depth (GoldMix.width 2048 s)+2)) :
-    let w := GoldMix.width 2048 s
+theorem equationAt (reserve : Nat) (s : Spec) (ws : List E) (t : Trace) (M : E → E)
+    (i : Nat) (fit : depth (GoldMix.width reserve s) ≤ 30)
+    (hi : i < 2^(depth (GoldMix.width reserve s)+2)) :
+    let w := GoldMix.width reserve s
     let j := GoldMerkle.rotate (depth w) i
     GoldMix.mix w s ws i (point w i) (bits w t i) (helpers w t i)
-      (bits w t j) (helpers w t j) (mask w M i) = vector s ws t M (point w i) := by
+      (bits w t j) (helpers w t j) (mask w M i) = vectorAt reserve s ws t M (point w i) := by
   intro w j
   let x := goldPoint w i
-  let a := plan s ws
+  let a := planAt reserve s ws
   have room : max s.bytes 231 ≤ 2^depth w := by
     have := EarlyGeometry.padded w
     unfold w GoldMix.width EarlyMasked.width at *
@@ -175,9 +178,18 @@ theorem equation (s : Spec) (ws : List E) (t : Trace) (M : E → E)
   dsimp only
   rw [joined,joined,show j = GoldMerkle.rotate (depth w) i from rfl,next w fit,
     GoldMix.evaluate_eq,add_mask]
-  rw [show a = plan s ws from rfl,payload]
+  rw [show a = planAt reserve s ws from rfl,payload]
   simp only [mask,x,ProtectedBatch.embedded]
   rfl
+
+theorem equation (s : Spec) (ws : List E) (t : Trace) (M : E → E)
+    (i : Nat) (fit : depth (GoldMix.width 2048 s) ≤ 30)
+    (hi : i < 2^(depth (GoldMix.width 2048 s)+2)) :
+    let w := GoldMix.width 2048 s
+    let j := GoldMerkle.rotate (depth w) i
+    GoldMix.mix w s ws i (point w i) (bits w t i) (helpers w t i)
+      (bits w t j) (helpers w t j) (mask w M i) = vector s ws t M (point w i) :=
+  equationAt 2048 s ws t M i fit hi
 
 open Merkle.Batch (paired paired_range)
 open GoldFriBuild (build Output)
@@ -214,18 +226,18 @@ variable {roots : GoldTables.Roots} {s : Spec} {ws : List E} {t : Trace}
     {M : E → E} {late : Bytes}
 
 -- Successful weight and fold samplers determine all 177 weights and
--- the ordered queries. The three protected batches consume the suffix.
-theorem accepted (proper : NativeMerkle.Proper hash) (length : late.length = 32)
-    (room : GoldMix.width 2048 s < 2^18) (has : roots.mask.isSome = true)
-    (salt : roots.saltNonce.isSome = true)
+-- the ordered queries. The remaining batches consume the suffix.
+theorem acceptedAt (reserve : Nat) (proper : NativeMerkle.Proper hash) (length : late.length = 32)
+    (room : GoldMix.width reserve s < 2^18) (has : roots.mask.isSome = decide (0 < reserve))
+    (salt : roots.saltNonce.isSome = decide (0 < reserve))
     (weights : GoldMix.weights hash.b3 late roots = some ws)
-    (built : build hash.b3 (2^depth (GoldMix.width 2048 s))
-      (GoldMix.context hash.b3 late roots) (vector s ws t M) = some out)
-    (rows : let w := GoldMix.width 2048 s
+    (built : build hash.b3 (2^depth (GoldMix.width reserve s))
+      (GoldMix.context hash.b3 late roots) (vectorAt reserve s ws t M) = some out)
+    (rows : let w := GoldMix.width reserve s
       GoldHonestBatch.Gold hash roots (depth w) out.ids body (bits w t) (helpers w t) (mask w M)) :
-    ∃ pkt, GoldMix.readChecked hash.b3 2048 s late roots
-      (GoldFriRead.stream hash.b3 (2^depth (GoldMix.width 2048 s)) out ++ body) = some pkt := by
-  let w := GoldMix.width 2048 s
+    ∃ pkt, GoldMix.readChecked hash.b3 reserve s late roots
+      (GoldFriRead.stream hash.b3 (2^depth (GoldMix.width reserve s)) out ++ body) = some pkt := by
+  let w := GoldMix.width reserve s
   let ctx := GoldMix.context hash.b3 late roots
   have fit : depth w ≤ 30 := (EarlyGeometry.fits w).mpr (by unfold w; omega)
   obtain ⟨fri,read,header,auth⟩ := GoldFriRead.decode (by rw [Nat.log2_two_pow]; exact fit) built body
@@ -237,7 +249,7 @@ theorem accepted (proper : NativeMerkle.Proper hash) (length : late.length = 32)
       (GoldFriRead.stream hash.b3 (2^depth w) out ++ body) = some pkt := by
     simp only [GoldTables.readChecked,ctx,w,read,Nat.log2_two_pow,draws,
       hr,hs,ht,Option.bind_eq_bind,Option.bind_some,has,salt]
-    rfl
+    simp [guard,pkt]
   have check : pkt.check w roots (GoldMix.mix w s ws) = true := by
     apply List.all_eq_true.mpr
     intro i hi
@@ -246,18 +258,32 @@ theorem accepted (proper : NativeMerkle.Proper hash) (length : late.length = 32)
     have low : i ∈ GoldMerkle.indices (depth w) out.ids := List.mem_append_left _ hi
     have high : GoldMerkle.rotate (depth w) i ∈ GoldMerkle.indices (depth w) out.ids :=
       List.mem_append_right _ (List.mem_map_of_mem hi)
-    have eq := equation s ws t M i fit (paired_range _ _ _ hi)
-    simp only [pkt,GoldTables.Packet.atRow,GoldTables.Packet.cell,has,if_true,hf _ low,hl _ low,
+    have eq := equationAt reserve s ws t M i fit (paired_range _ _ _ hi)
+    simp only [pkt,GoldTables.Packet.atRow,GoldTables.Packet.cell,hf _ low,hl _ low,
       hf _ high,hl _ high,hm _ hi,Option.bind_eq_bind,Option.bind_some]
     simp [mixed i hi]
     exact eq.symm
-  have prepared : GoldMix.prepare hash.b3 2048 s late roots =
+  have prepared : GoldMix.prepare hash.b3 reserve s late roots =
       some (ctx,GoldMix.mix w s ws) := by
     simp only [GoldMix.prepare,guard,length,room,has,ctx,GoldMix.context,
       proper,weights]
-    rfl
+    simp [GoldMix.mix,w]
   exact ⟨pkt,by simp [GoldMix.readChecked,guard,prepared,opened,check,w,ctx]⟩
 
+theorem accepted (proper : NativeMerkle.Proper hash) (length : late.length = 32)
+    (room : GoldMix.width 2048 s < 2^18) (has : roots.mask.isSome = true)
+    (salt : roots.saltNonce.isSome = true)
+    (weights : GoldMix.weights hash.b3 late roots = some ws)
+    (built : build hash.b3 (2^depth (GoldMix.width 2048 s))
+      (GoldMix.context hash.b3 late roots) (vector s ws t M) = some out)
+    (rows : let w := GoldMix.width 2048 s
+      GoldHonestBatch.Gold hash roots (depth w) out.ids body (bits w t) (helpers w t) (mask w M)) :
+    ∃ pkt, GoldMix.readChecked hash.b3 2048 s late roots
+      (GoldFriRead.stream hash.b3 (2^depth (GoldMix.width 2048 s)) out ++ body) = some pkt :=
+  acceptedAt 2048 proper length room has salt weights built rows
+
+#print axioms equationAt
+#print axioms acceptedAt
 #print axioms equation
 #print axioms accepted
 end No.GoldMixHonest

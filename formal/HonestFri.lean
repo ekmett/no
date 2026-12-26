@@ -196,7 +196,7 @@ private theorem matches_map (row : Nat → A) (ks : List Nat) :
     · have ne : (i == k) = false := by simp [eq]
       simpa [List.lookup,ne] using ih i (by simpa [eq] using hi)
 
-private theorem indexed {h : Digests A Bytes} {k ids} {row : Nat → A} :
+theorem indexed {h : Digests A Bytes} {k ids} {row : Nat → A} :
     Matches ids ((opened h row k ids).index ids) row :=
   fun i hi => matches_map row (ordered ids) i (mem_ordered.mpr hi)
 
@@ -264,7 +264,7 @@ theorem dimensions (h : Hashes F) (ids : List Nat) (g s : F) (t : Transcript F) 
     simp only [scalar,Layers.rounds,betas,List.length_cons,Layers.openings,depth,roots,a,b,c]
     simp
 
-private theorem pair_live (k : Nat) (live : ∃ i, i ∈ ids) : ∃ i, i ∈ paired k ids := by
+theorem pair_live (k : Nat) (live : ∃ i, i ∈ ids) : ∃ i, i ∈ paired k ids := by
   obtain ⟨i,hi⟩ := live
   exact ⟨i%2^k,List.mem_flatMap.mpr ⟨i,hi,by simp⟩⟩
 
@@ -312,14 +312,13 @@ theorem read_layers (size : ∀ k, Sized (h.scalar k))
     have len := (dimensions h ids (g*g) (s*s) t).2.2
     simp [roots,betas,terminal,scalar,batches,readLayers,len,decode_batch (size _) cell _ _ _ _,ih]
 
--- The final batch ends exactly at EOF. In particular the closing table
--- uses the first round's paired indices again, even for repeated draws.
-theorem roundtrip (size : ∀ k, Sized (h.scalar k)) (trace : Sized h.trace)
+-- An enclosing proof can append another batch. The reader leaves
+-- its bytes untouched, including when query addresses are repeated.
+theorem read_write (size : ∀ k, Sized (h.scalar k)) (trace : Sized h.trace)
     (cell : ∀ x, RoundTrip (readCell q cast) emit x)
-    (nonempty : betas t ≠ []) (ids : List Nat) (g s u : F) (a : F → Air.Row F) :
-    exactRead (proof q cast (commitment h g s t) (betas t) ids) (write emit h ids g s u a t) =
-      some (make h ids g s u a t) := by
-  apply exact_iff.mpr
+    (nonempty : betas t ≠ []) (ids : List Nat) (g s u : F) (a : F → Air.Row F) (tail : Bytes) :
+    proof q cast (commitment h g s t) (betas t) ids (write emit h ids g s u a t ++ tail) =
+      some (make h ids g s u a t,tail) := by
   have full : commitment h g s t :: (roots h g s t).tail = roots h g s t := by
     cases t with
     | constant => exact absurd rfl nonempty
@@ -332,12 +331,21 @@ theorem roundtrip (size : ∀ k, Sized (h.scalar k)) (trace : Sized h.trace)
     simpa only [List.length_tail,(dimensions h ids g s t).2.2] using blocks lengths b
   have rows := row_roundtrip cell
   have last := decode_batch trace rows (atIndex g s a) ((betas t).length+1)
-    (paired (betas t).length ids) []
-  rw [List.append_nil] at last
+    (paired (betas t).length ids) tail
   simp only [proof,write,make,guard,List.append_assoc,
     rows _ _,rootsRead,cell _ _,full,read_layers size cell,last,Option.bind_eq_bind,
     Option.bind_some]
   simp [nonempty]
+
+-- The final batch ends exactly at EOF. In particular the closing table
+-- uses the first round's paired indices again, even for repeated draws.
+theorem roundtrip (size : ∀ k, Sized (h.scalar k)) (trace : Sized h.trace)
+    (cell : ∀ x, RoundTrip (readCell q cast) emit x)
+    (nonempty : betas t ≠ []) (ids : List Nat) (g s u : F) (a : F → Air.Row F) :
+    exactRead (proof q cast (commitment h g s t) (betas t) ids) (write emit h ids g s u a t) =
+      some (make h ids g s u a t) := by
+  apply exact_iff.mpr
+  simpa only [List.append_nil] using read_write size trace cell nonempty ids g s u a []
 
 variable [DecidableEq F]
 

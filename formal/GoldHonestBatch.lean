@@ -19,7 +19,8 @@ def Gold (hash : NativeFri.Suite) (roots : GoldTables.Roots)
     GoldTables.table hash.b3 roots.saltNonce .helper GoldMerkle.late g roots.last ids s =
       some (last,t) ∧
     GoldTables.blind hash.b3 roots.saltNonce g roots.mask signs t = some (blind,[]) ∧
-    Matches ids first.rows bits ∧ Matches ids last.rows helper ∧ Matches signs blind.rows mask
+    Matches ids first.rows bits ∧ Matches ids last.rows helper ∧
+    ∀ i ∈ signs, (if roots.mask.isSome then blind.rows.lookup i else some 0) = some (mask i)
 
 open SaltedBatch (Coins)
 variable {A : Type} {p : Shape} {hash : NativeFri.Suite} {c : Coins}
