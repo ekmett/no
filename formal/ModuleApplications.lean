@@ -1,5 +1,6 @@
 import Applications
-import ModuleAssembly
+import ModuleClosed
+import ModuleDeclarations
 import ModuleFrameRound
 import ModuleTag
 
@@ -17,26 +18,42 @@ def names (h : EventText.Header) :=
     h.projections.map Prod.fst
 
 def Permitted (a : EventText.ModuleAssembly.Assembly) : Prop :=
-  a.defs = [] ∧ ∀ x ∈ names a.header, x ∈ a.visible
+  ∀ x ∈ names a.header, x ∈ a.visible
 
 private def allowed (a : EventText.ModuleAssembly.Assembly) : Bool :=
   let visible := Std.HashSet.ofList a.visible
-  a.defs.isEmpty && (names a.header).all visible.contains
+  (names a.header).all visible.contains
 
 private theorem allowed_iff {a} : allowed a = true ↔ Permitted a := by
   simp [allowed,Permitted,List.all_eq_true,Std.HashSet.contains_ofList]
+
+-- Without imports this route is reserved for definitions outside the
+-- ordinary header grammar. Every accepted ordinary file keeps its plan.
+def Route (snap : Snapshot) (src : EventText.ModuleSource.Source)
+    (a : EventText.ModuleAssembly.Assembly) : Prop :=
+  src.entry.imports ≠ [] ∨ (snap.files = [] ∧ a.defs ≠ [] ∧
+    Applications.headerAt snap.entry.path snap.entry.text = none)
+
+private def routed (snap : Snapshot) (src : EventText.ModuleSource.Source)
+    (a : EventText.ModuleAssembly.Assembly) : Bool :=
+  !src.entry.imports.isEmpty || (snap.files.isEmpty && !a.defs.isEmpty &&
+    (Applications.headerAt snap.entry.path snap.entry.text).isNone)
+
+private theorem routed_iff {snap src a} : routed snap src a = true ↔ Route snap src a := by
+  simp [routed,Route,and_assoc]
 
 def size (snap : Snapshot) := (Compare.publicWords (ModuleFrame.frame snap)).length
 
 structure Target (snap : Snapshot) where
   src : EventText.ModuleSource.Source
   resolved : EventText.ModuleSnapshot.resolve snap = some src
-  imported : src.entry.imports ≠ []
   assembly : EventText.ModuleAssembly.Assembly
   assembled : EventText.ModuleAssembly.assemble src = some assembly
+  route : Route snap src assembly
   permitted : Permitted assembly
   program : Applications.Program (ModuleFrame.frame snap) assembly.header
   built : Applications.compile (ModuleFrame.frame snap) assembly.header = some program
+  declarations : ModuleDeclarations.Checked assembly program
   tape : Plan
   valid : ModuleTag.Valid program.tape (size snap)
   tagged : tape = ModuleTag.tag program.tape (size snap)
@@ -48,24 +65,39 @@ structure Target (snap : Snapshot) where
 def target (snap : Snapshot) : Option (Target snap) := do
   let ⟨src,resolved⟩ ← (EventText.ModuleSnapshot.resolve snap).attach
   let ⟨a,assembled⟩ ← (EventText.ModuleAssembly.assemble src).attach
-  if ok : src.entry.imports ≠ [] ∧ allowed a then
+  if ok : routed snap src a ∧ allowed a then
     let frame := ModuleFrame.frame snap
     let ⟨p,built⟩ ← (Applications.compile frame a.header).attach
-    let n := (Compare.publicWords frame).length
-    let tape := ModuleTag.tag p.tape n
-    let text := Compare.render tape
-    if pass : ModuleTag.Valid p.tape n ∧ TextRecord.decodePlan text = some tape then
-      have recovered : ModuleFrame.recover tape.slots = some snap := by
-        obtain ⟨front,h⟩ := p.bound
-        rw [ModuleTag.slots,h]
-        exact ModuleFrame.recover_tagged front snap
-      return ⟨src,resolved,ok.1,a,assembled,allowed_iff.mp ok.2,p,built,
-        tape,pass.1,rfl,recovered,text,rfl,pass.2⟩
+    if ready : ModuleDeclarations.check a p then
+      let n := (Compare.publicWords frame).length
+      let tape := ModuleTag.tag p.tape n
+      let text := Compare.render tape
+      if pass : ModuleTag.Valid p.tape n ∧ TextRecord.decodePlan text = some tape then
+        have recovered : ModuleFrame.recover tape.slots = some snap := by
+          obtain ⟨front,h⟩ := p.bound
+          rw [ModuleTag.slots,h]
+          exact ModuleFrame.recover_tagged front snap
+        return ⟨src,resolved,a,assembled,routed_iff.mp ok.1,allowed_iff.mp ok.2,
+          p,built,ModuleDeclarations.checked ready,
+          tape,pass.1,rfl,recovered,text,rfl,pass.2⟩
   failure
 
 def planText (snap : Snapshot) := (target snap).map Target.text
 
 variable {snap : Snapshot}
+
+theorem Target.single (t : Target snap) (single : t.src.entry.imports = []) :
+    snap.files = [] ∧ t.assembly.defs ≠ [] ∧
+    Applications.planText snap.entry.text snap.entry.path = none := by
+  obtain ⟨empty,defs,header⟩ := t.route.resolve_left (fun ne => ne single)
+  refine ⟨empty,defs,?_⟩
+  unfold Applications.planText
+  cases Applications.target snap.entry.text snap.entry.path with
+  | none => rfl
+  | some other =>
+    have parsed := other.parsed
+    rw [header] at parsed
+    contradiction
 
 theorem Target.checked (t : Target snap) {words} :
     Record.check t.tape words = true ↔ Record.check t.program.tape words = true := by
@@ -81,7 +113,7 @@ theorem Target.sound (t : Target snap) {words} (ok : Record.check t.tape words =
 
 theorem Target.visible (t : Target snap) :
     ∀ x ∈ names t.assembly.header, EventText.ModuleAssembly.Visible t.src x :=
-  fun x hit => EventText.ModuleAssembly.assembled t.assembled x (t.permitted.2 x hit)
+  fun x hit => EventText.ModuleAssembly.assembled t.assembled x (t.permitted x hit)
 
 theorem Target.bound (t : Target snap) :
     ∃ front, t.tape.slots = front ++ Compare.publicWords (ModuleFrame.frame snap) ++
@@ -108,8 +140,48 @@ theorem plan_separated {source path text : String}
   apply ModuleTag.separated t.program.tape (size snap) u
   rw [← t.tagged,Option.some.inj eq]
 
+-- Ordinary signatures keep the event reader exactly. A definition
+-- requires the closed reader's declaration edges and visible caller
+-- before projecting from precisely the same graph.
+def Target.readGraph (t : Target snap) (dag : String) : Option EventText.Graph := do
+  let a := t.assembly
+  if a.defs.isEmpty then return ← EventText.readGraph a.header dag
+  let (g,sites) ← EventText.definedGraph a.header a.defs dag
+  let body ← g.expand 256 g.root
+  guard (EventText.ModuleClosed.visible a g body)
+  let _ ← EventText.DefinitionChain.checkGraph a.header a.defs g sites
+  return g
+
+theorem Target.readGraph_iff (t : Target snap) {dag g} :
+    t.readGraph dag = some g ↔
+      (t.assembly.defs = [] ∧ EventText.readGraph t.assembly.header dag = some g) ∨
+      (t.assembly.defs ≠ [] ∧ ∃ sites goal,
+        EventText.definedGraph t.assembly.header t.assembly.defs dag = some (g,sites) ∧
+        EventText.ModuleClosed.verify t.assembly dag = some goal) := by
+  by_cases e : t.assembly.defs = []
+  · simp [readGraph,e]
+  simp only [readGraph,List.isEmpty_iff,e,↓reduceIte,false_and,false_or,ne_eq,
+    not_false_eq_true,true_and]
+  unfold EventText.ModuleClosed.verify
+  cases graph : EventText.definedGraph t.assembly.header t.assembly.defs dag with
+  | none => simp
+  | some pair =>
+    obtain ⟨actual,sites⟩ := pair
+    simp [Option.bind_eq_some_iff]
+    grind
+
+theorem Target.graph_size (t : Target snap) {dag g} (hit : t.readGraph dag = some g) :
+    dag.utf8ByteSize ≤ 262144 := by
+  rcases t.readGraph_iff.mp hit with ⟨_,read⟩ | ⟨_,_,_,read,_⟩
+  · obtain ⟨_,cells,_⟩ := Option.map_eq_some_iff.mp read
+    obtain ⟨_,rows,_⟩ := Option.bind_eq_some_iff.mp cells
+    exact (TextRecord.framed_iff.mp rows).1
+  · obtain ⟨_,cells,_⟩ := Option.bind_eq_some_iff.mp read
+    obtain ⟨_,rows,_⟩ := Option.bind_eq_some_iff.mp cells
+    exact (TextRecord.framed_iff.mp rows).1
+
 def Target.record (t : Target snap) (dag : String) : Option String := do
-  let g ← EventText.readGraph t.assembly.header dag
+  let g ← t.readGraph dag
   let result ← t.program.openGraph g
   let record := Compare.words result.words ++ "\n"
   guard (Boundary.record t.tape record = some result.words)
@@ -126,7 +198,7 @@ def linkText (snap : Snapshot) (tape record : String) (dag : Option String := no
     match dag with
     | none => return Record.check t.tape inputs
     | some text =>
-      let g ← EventText.readGraph t.assembly.header text
+      let g ← t.readGraph text
       let projected ← t.program.openGraph g
       return decide (inputs = projected.words)
   result == some true
@@ -136,7 +208,7 @@ def linkText (snap : Snapshot) (tape record : String) (dag : Option String := no
 theorem graph_iff {tape record dag} :
     linkText snap tape record (some dag) = true ↔
     ∃ t : Target snap, target snap = some t ∧ tape = t.text ∧
-      ∃ g, EventText.readGraph t.assembly.header dag = some g ∧
+      ∃ g, t.readGraph dag = some g ∧
         ∃ o, t.program.openGraph g = some o ∧
           Boundary.record t.tape record = some o.words := by
   simp [linkText,guard,Option.bind_eq_some_iff]
@@ -151,7 +223,7 @@ theorem graph_iff {tape record dag} :
 theorem graph_readback {tape record dag}
     (ok : linkText snap tape record (some dag) = true) :
     ∃ t : Target snap, ∃ g words xs, target snap = some t ∧ tape = t.text ∧
-      EventText.readGraph t.assembly.header dag = some g ∧
+      t.readGraph dag = some g ∧
       Boundary.record t.tape record = some words ∧
       prepare t.tape words = some (xs ++ [size snap,1]) ∧
       prepare t.program.tape words = some xs ∧
@@ -217,6 +289,10 @@ theorem frequent_link {tape record p inputs xs qs}
   have checked := Residual.frequent ready exactDefs sep large passes (by omega)
   simp [linkText,ht,opening,checked,guard]
 
+#print axioms target
+#print axioms Target.single
+#print axioms Target.readGraph_iff
+#print axioms Target.graph_size
 #print axioms Target.checked
 #print axioms Target.sound
 #print axioms Target.visible

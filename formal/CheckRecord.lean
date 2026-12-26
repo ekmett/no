@@ -343,7 +343,7 @@ private def linkSpine (args : List String) : IO UInt32 := do
   let source :: tape :: record :: rest := args | return 2
   let some graph := optionalGraph rest | return 2
   let link : String → String → Option String → Bool :=
-    match ← No.EventText.ModuleFiles.readSource source with
+    match ← No.EventText.ModuleFiles.readSpine source with
     | .inl raw => fun plan values dag => No.Applications.linkFile source raw plan values dag
     | .inr snap => fun plan values dag => No.ModuleApplications.linkText snap plan values dag
   let ok := link (← read tape) (← read record) (← graph.mapM read)
@@ -416,13 +416,13 @@ private def commands : List Command := [
     return 0,
   positional "--spine-plan" "SOURCE" fun args => do
     let [source] := args | return 2
-    let plan := match ← No.EventText.ModuleFiles.readSource source with
+    let plan := match ← No.EventText.ModuleFiles.readSpine source with
       | .inl raw => No.Applications.planFile source raw
       | .inr snap => No.ModuleApplications.planText snap
     output plan "invalid linear application source or plan" IO.print,
   positional "--spine-values" "DAG SOURCE" fun args => do
     let [dag,source] := args | return 2
-    let values := match ← No.EventText.ModuleFiles.readSource source with
+    let values := match ← No.EventText.ModuleFiles.readSpine source with
       | .inl raw => fun text => No.Applications.valuesFile text source raw
       | .inr snap => fun text => No.ModuleApplications.valuesText text snap
     output (values (← read dag)) "rejected linear application assignment" IO.print,

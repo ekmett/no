@@ -326,6 +326,8 @@ roots = [
   "Literate",
   "Applications",
   "ModuleTag",
+  "ModuleDeclarations",
+  "ModuleDefinitionValidity",
   "ModuleApplications",
   "Separator",
   "ReducedCover",

@@ -109,10 +109,16 @@ private def route (path : FilePath) :
   if imported code then return .inr (← collect path raw code)
   return .inl (raw,code)
 
-def readSource (path : FilePath) : IO (String ⊕ Snapshot) := do
+-- A definition has a separate "=" token. Prose, comments and the
+-- lambda arrow cannot select this route. The snapshot target still
+-- checks the full grammar and the disjointness of the two readers.
+def readSpine (path : FilePath) : IO (String ⊕ Snapshot) := do
   match ← route path with
-  | .inl (raw,_) => return .inl raw
   | .inr (snap,_,_) => return .inr snap
+  | .inl (raw,code) =>
+    if (No.LFSyntax.tokens code).contains "=" then
+      return .inr ⟨⟨path.fileStem.getD "",path.toString.endsWith ".lno",raw⟩,[]⟩
+    return .inl raw
 
 -- The closed verifier can use the units already decoded by the walk.
 def readClosed (path : FilePath) : IO (String ⊕ ModuleSource.Source) := do
@@ -123,7 +129,7 @@ def readClosed (path : FilePath) : IO (String ⊕ ModuleSource.Source) := do
       | throw (IO.userError "invalid module graph")
     return .inr src
 
-#print axioms readSource
+#print axioms readSpine
 #print axioms readClosed
 
 end No.EventText.ModuleFiles

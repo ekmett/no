@@ -141,6 +141,34 @@ Verification needs the proof, entry and imported sources. You can move
 the directory, but changing a sibling’s name, extension or prose requires
 a new plan and proof.
 
+For a goal built from generated data and typed definitions, the verifier
+can instead report `inhabitation from checked data and definitions`.
+Put the data first and define each name before use. This check includes
+unused bodies and excludes arbitrary postulates. In the example below,
+`join` consumes each input once. The same commands work with directly
+imported data and definitions.
+
+```sh
+d=$(mktemp -d)
+cat > "$d/use.no" <<'EOF'
+%data token : type where
+  tick : token
+%data parcel : type where
+  pack : token -o token -o parcel
+join : token -o token -o parcel = x y => pack y x
+%synth use : 1 x y : token. parcel
+EOF
+printf '%s\n' 'use = x y => join x y' > "$d/term"
+target/release/no-check --compile-proof "$d/term" "$d/use.no" > "$d/graph"
+"$k" --prove-gold-spine plain "$d/use.no" "$d/graph" "$d/proof"
+"$k" --verify-gold-spine plain "$d/use.no" "$d/proof"
+```
+
+Verification establishes existence under the same Gold assumptions.
+It takes the public sources and proof alone and leaves the choice of
+term open. Declaration-only signatures retain the claim
+`inhabitation relative to the declared globals`.
+
 `--verify-gold` checks existence of an assignment to the public plan.
 To check the [transparent natural query](../../formal/README.md#checking-a-source-relation)
 as well, supply its source file (UTF-8, at most 256 KiB).

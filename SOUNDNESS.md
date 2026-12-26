@@ -1271,33 +1271,49 @@ guarantees.
 
 For `--verify-gold-spine (plain|padded) SOURCE PROOF`, fix the public
 source, mode and observer before sampling the ideal oracle. Both the
-[single-file reader](formal/GoldSpine.lean) and the
-[module reader](formal/GoldModules.lean) derive the plan produced by
+[ordinary reader](formal/GoldSpine.lean) and the
+[snapshot reader](formal/GoldModules.lean) derive the plan produced by
 `--spine-plan`. Neither takes a plan, graph or assignment from the prover.
 Compilation failure stops the reader before it requests proof bytes.
 
-For an entry with imports, fix the entire [snapshot](formal/ModuleSnapshot.lean).
-It contains the entry and at most 4,096 siblings, with at most 262,144
-UTF-8 bytes of source in total. The [public slots](formal/ModuleFrameRound.lean)
-recover the file order, roles, stems, syntax tags and exact texts including
-literate prose. The packed word count and [module tag](formal/ModuleTag.lean)
-distinguish this plan from every single-file LF plan. The [plan limits](formal/PlanText.lean)
+For imports or ordinary definitions, fix the entire
+[snapshot](formal/ModuleSnapshot.lean). It contains the entry and at
+most 4,096 siblings, with at most 262,144 UTF-8 bytes of source in total.
+The [public slots](formal/ModuleFrameRound.lean) recover the file order,
+roles, stems, syntax tags and exact texts including literate prose.
+The packed word count and [module tag](formal/ModuleTag.lean) distinguish
+this plan from every ordinary LF plan. The [plan limits](formal/PlanText.lean)
 of 262,144 bytes, 4,096 slots and 16,384 gates apply after tagging.
 
-The [module compiler](formal/ModuleApplications.lean) requires a signature
-without definitions or classes. Every atom, family, object and generated
-projection must be visible at the entry, even if unused. A declaration
-available only through a transitive import fails this check.
+The [snapshot compiler](formal/ModuleApplications.lean) requires every
+atom, family, object and generated projection to be visible at the entry,
+even if unused. A transitive import alone gives no such access. Without
+imports this route requires a single file with definitions that the
+ordinary header reader rejects. Existing ordinary sources keep their
+original plans. Class declarations are outside this fragment.
+
+The source determines which claim the reader checks.
+
+* **Relative.** For an ordinary signature or a snapshot with no
+  definitions, declarations are assumptions. Core evidence must pass
+  quantitative checking and its erasure must have the target type.
+  Mixed evidence must pass indexed checking with empty final usage and
+  establish truth in every valid interpretation of the selected profile.
+* **Derived.** A nonempty definition list requires the mixed planner.
+  [Declaration checking](formal/ModuleDeclarations.lean) accounts for
+  every object by generated data followed by definitions in source order.
+  Every public body, including an unused one, must check against the
+  declarations strictly before its slot. Failure rejects the source.
+  [Validity in declaration order](formal/ModuleDefinitionValidity.lean)
+  supplies the context for the indexed goal evidence. Final usage is
+  empty, the goal holds in every permitted interpretation and
+  `IndexPositive.blocked` returns false.
 
 [GoldSpine.inhabitation](formal/GoldSpineSound.lean) and
-[GoldModules.inhabitation](formal/GoldModulesSound.lean) give the
-[raw observer bound](#raw-byte-observers) on any accepted submission
-when the goal has no inhabitant under the parsed or assembled signature.
-The declarations are assumptions. For Core the conclusion requires a
-quantitatively checked term whose erasure has the target type.
-For mixed binders it requires checked indexed evidence, empty final
-usage and truth in every valid interpretation of the selected profile.
-Acceptance establishes no identity with a particular term or graph.
+[GoldModules.claim_sound](formal/GoldModulesSound.lean) give the
+[raw observer bound](#raw-byte-observers) on accepting any submission
+for a false claim. Acceptance establishes no identity with a particular
+term or graph.
 
 For each successful `--spine-values` projection within the writer's
 limits, the [single-file](formal/GoldSpineProducer.lean) and
@@ -1457,12 +1473,12 @@ different eligible file from the public history.
 * [Arithmetic publication](formal/PublicBatch.lean) fixes the relation,
   original plan and canonical case bytes. The full record must actually
   publish that same case. The case and residual plan remain public.
-* [Single-file LF issuance](formal/GoldSpineBatch.lean) fixes the source path and
+* [Ordinary LF issuance](formal/GoldSpineBatch.lean) fixes the source path and
   original bytes including prose, and hence the padded plan. The graph
   must pass the projection used by `--prove-gold-spine padded` for
   that source. Each emitted file is checked by the source-only
   `--verify-gold-spine padded` reader. Path, source and plan remain public.
-* [Module LF issuance](formal/GoldModulesBatch.lean) fixes the public
+* [Snapshot LF issuance](formal/GoldModulesBatch.lean) fixes the public
   snapshot and its admitted padded plan. Each selected graph must fit
   in 262,144 bytes and pass [projection](formal/GoldModulesWriter.lean)
   against that same snapshot. The reader rebuilds the tagged plan

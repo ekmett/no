@@ -29,6 +29,55 @@ def read (snap : Snapshot) (mode : Mode) (hash : Suite) (proof : Bytes) :=
 variable {snap : Snapshot} {text : String} {t : Target snap}
     {mode : Mode} {hash : Suite} {fuel : Nat} {proof : Bytes}
 
+-- The public target establishes the scope of the claim before the
+-- verifier reads any proof bytes. Keep the reader and its claim together.
+inductive Claim where
+  | relative
+  | derived
+  deriving DecidableEq
+
+def classify {snap : Snapshot} (t : Target snap) : Claim :=
+  if t.assembly.defs.isEmpty then .relative else .derived
+
+def prepareClaim (hash : Suite) (fuel : Nat) (mode : Mode) (snap : Snapshot) :
+    Except String (Claim × Read) :=
+  match target snap with
+  | none => .error "invalid, unsupported or oversized application modules"
+  | some t => .ok (classify t,GoldVerifierInput.reader hash fuel mode t.text)
+
+theorem classify_derived (t : Target snap) :
+    classify t = .derived ↔ t.assembly.defs ≠ [] := by
+  simp [classify]
+
+theorem classify_relative (t : Target snap) :
+    classify t = .relative ↔ t.assembly.defs = [] := by
+  simp [classify]
+
+variable {claim : Claim} {reader : Read}
+
+theorem prepareClaim_iff :
+    prepareClaim hash fuel mode snap = .ok (claim,reader) ↔
+    ∃ t : Target snap, target snap = some t ∧ claim = classify t ∧
+      reader = GoldVerifierInput.reader hash fuel mode t.text := by
+  unfold prepareClaim
+  cases built : target snap <;> simp [eq_comm]
+
+theorem prepareClaim_prepare (hash : Suite) (fuel : Nat) (mode : Mode) (snap : Snapshot) :
+    (prepareClaim hash fuel mode snap).map Prod.snd = prepare hash fuel mode snap := by
+  unfold prepareClaim prepare plan ModuleApplications.planText
+  cases target snap <;> rfl
+
+theorem prepareClaim_verify (ok : prepareClaim hash fuel mode snap = .ok (claim,reader))
+    (proof : Bytes) : reader.run proof = verify hash fuel mode snap proof := by
+  rw [verify,← prepareClaim_prepare,ok]
+  rfl
+
+#print axioms classify_derived
+#print axioms classify_relative
+#print axioms prepareClaim_iff
+#print axioms prepareClaim_prepare
+#print axioms prepareClaim_verify
+
 theorem plan_iff : plan snap = some text ↔
     ∃ t : Target snap, target snap = some t ∧ text = t.text := by
   rw [plan,ModuleApplications.planText,Option.map_eq_some_iff]

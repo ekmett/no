@@ -232,7 +232,7 @@ private def proveGold (mode : GoldProtocol.Mode) (plan values output : String) :
 
 private def proveSpine (mode : GoldProtocol.Mode) (source graph output : String) : IO UInt32 :=
   writeGold mode output do
-    match ← EventText.ModuleFiles.readSource source with
+    match ← EventText.ModuleFiles.readSpine source with
     | .inl raw =>
       let dag ← readLimited graph GoldSpineWriter.graphLimit
       pure ((GoldSpineWriter.prepare hashes 256 mode source raw.toUTF8 dag).map (none, ·))
@@ -254,13 +254,15 @@ private def provePublic (profile : String) (query : Relation) (plan values outpu
       (some line, job))
 
 -- Share the bounded proof stream and rejection policy across all public statements.
-private def verifyGold (profile proof claim : String)
-    (prepare : GoldProtocol.Mode → IO (Except String GoldVerifierInput.Read)) : IO UInt32 := do
+private def verifyGold (profile proof : String)
+    (prepare : GoldProtocol.Mode → IO (Except String (String × GoldVerifierInput.Read))) : IO UInt32 := do
   let some mode := goldMode profile | reject "expected plain or padded"
-  let passed ← match ← prepare mode with
+  let (claim,reader) ← match ← prepare mode with
     | .error message => return ← reject message
-    | .ok (.done result) => pure result
-    | .ok reader => IO.FS.withFile proof .read fun h => stream h reader
+    | .ok pair => pure pair
+  let passed ← match reader with
+    | .done result => pure result
+    | _ => IO.FS.withFile proof .read fun h => stream h reader
   unless passed do return ← reject "experimental Goldilocks proof failed"
   IO.println s!"accepted experimental {profile} {claim} under hash binding and sampling assumptions"
   return 0
@@ -271,21 +273,29 @@ private def checkGold (relation : Option Relation) (profile plan proof : String)
       "proof that some assignment satisfies the bounded source query with the supplied public inputs"
     else if relation.isSome then "proof that some assignment satisfies the bounded source query"
     else "assignment existence proof"
-  verifyGold profile proof claim fun mode => do
+  verifyGold profile proof fun mode => do
     let publicPlan ← readLimited plan GoldWriterInput.planLimit
     let source ← relation.mapM readSource
-    match publicCase with
+    let prepared ← match publicCase with
       | none => pure (GoldVerifierInput.prepare hashes 256 mode publicPlan source)
       | some path => do
         let some query := source | pure (.error "public inputs require a source query")
         let claims ← readLimited path GoldWriterInput.planLimit
         pure (PublicStatement.prepare hashes 256 mode publicPlan query claims)
+    return prepared.map (claim, ·)
+
+private def spineClaim : GoldModules.Claim → String
+  | .relative => "proof of inhabitation relative to the declared globals"
+  | .derived => "proof of inhabitation from checked data and definitions"
 
 private def checkSpine (profile source proof : String) : IO UInt32 :=
-  verifyGold profile proof "proof of inhabitation relative to the declared globals" fun mode => do
-    match ← EventText.ModuleFiles.readSource source with
-    | .inl raw => pure (GoldSpine.prepare hashes 256 mode raw.toUTF8 source)
-    | .inr snap => pure (GoldModules.prepare hashes 256 mode snap)
+  verifyGold profile proof fun mode => do
+    match ← EventText.ModuleFiles.readSpine source with
+    | .inl raw =>
+      return (GoldSpine.prepare hashes 256 mode raw.toUTF8 source).map (spineClaim .relative, ·)
+    | .inr snap =>
+      return (GoldModules.prepareClaim hashes 256 mode snap).map fun (claim,reader) =>
+        (spineClaim claim,reader)
 
 def main (args : List String) : IO UInt32 := do
   match args with

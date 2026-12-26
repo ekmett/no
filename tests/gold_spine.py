@@ -98,12 +98,14 @@ def refuse(mode, name, data):
     changed.unlink()
 
 
-def verify(source, mode):
+def verify(source, mode, *, derived=False):
     run(gold, "verify", mode, plan, proof)
     plan.unlink()
     assert list(root.iterdir()) == [proof]
     status = run(projection, "--verify-gold-spine", mode, source, proof)
-    assert b"inhabitation" in status, status
+    claim = (b"inhabitation from checked data and definitions" if derived else
+             b"inhabitation relative to the declared globals")
+    assert claim in status, status
     assert b"$values" not in status and b"NO-LF-1" not in status, status
     if source.suffix == ".lno":
         # The writer must bind the original prose even on equal-length edits.
@@ -243,6 +245,87 @@ def module_spine(directory):
     assert run(lean, "--spine-plan", source) == public
 
 
+def definitions(directory, *, split):
+    # Exercise a single file with ordinary data and an indexed example
+    # whose signature and definitions live in separate siblings.
+    source = directory / "use.no"
+    kind, index = ("nat -> type", " 0") if split else ("type", "")
+    token, parcel = "token" + index, "parcel" + index
+    data = f"""%data token : {kind} where
+  tick : {token}
+%data parcel : {kind} where
+  pack : {token} -o {token} -o {parcel}
+"""
+    bodies = f"""keep : {token} -o {token} = x => x
+join : {token} -o {token} -o {parcel} = x y => pack (keep x) y
+unused : {token} = keep tick
+"""
+    goal = f"%synth use : 1 x y : {token}. {parcel}\n"
+    if split:
+        code = "".join(">" + line for line in data.splitlines(True))
+        (directory / "datum.lno").write_text("Two data families\n\n" + code)
+        imports = "%import datum\n%open datum\n"
+        source.write_text(imports + "%import helpers\n%open helpers\n" + goal)
+
+    def install(text):
+        if split:
+            (directory / "helpers.no").write_text(imports + text)
+        else:
+            source.write_text(data + text + goal)
+
+    install(bodies)
+    public = run(lean, "--spine-plan", source)
+    plan.write_bytes(public)
+    direct = opening(source, "x y => pack x y")
+    constructor = dag.read_bytes()
+    first = opening(source, "x y => join x y")
+    second = opening(source, "x y => join y x")
+    assert len({direct, first, second}) == 3
+    record.write_bytes(first)
+    run(lean, "--link-spine", source, plan, record, dag, reject=True)
+    record.write_bytes(second)
+
+    # The new body has the same type. Check the old graph against the
+    # new plan so rejection cannot come from a stale public plan alone.
+    changed = bodies.replace("pack (keep x) y", "pack (keep y) x")
+    install(changed)
+    revised = run(lean, "--spine-plan", source)
+    assert revised != public
+    plan.write_bytes(revised)
+    run(lean, "--spine-values", dag, source, reject=True)
+    run(lean, "--link-spine", source, plan, record, dag, reject=True)
+    issue(source, "plain", reject=True)
+    assert not proof.exists()
+
+    called = dag.read_bytes()
+    dag.write_bytes(constructor)
+    assert run(lean, "--spine-values", dag, source) == direct
+    dag.write_bytes(called)
+
+    # Every definition must check before a proof is supplied, including
+    # unused bodies. An arbitrary postulate cannot replace a definition.
+    for bad in (bodies.replace("keep tick", "keep pack"),
+                bodies.replace("keep tick", "keep later") + f"later : {token} = tick\n",
+                bodies.replace("keep tick", "unused"),
+                bodies.replace("x => x", "x => tick"),
+                bodies.replace(" = x => x", "")):
+        install(bad)
+        run(lean, "--spine-plan", source, reject=True)
+        issue(source, "plain", reject=True)
+        assert not proof.exists()
+    install(bodies)
+    plan.unlink()
+    record.unlink()
+    issue(source, "plain")
+    dag.unlink()
+    plan.write_bytes(public)
+    verify(source, "plain", derived=True)
+    for edit in (changed, bodies.replace("keep tick", "tick")):
+        install(edit)
+        assert run(lean, "--spine-plan", source) != public
+        run(projection, "--verify-gold-spine", "plain", source, proof, reject=True)
+
+
 with tempfile.TemporaryDirectory() as public:
     # The alternatives have independent argument choices. The second
     # function introduces a shorter possible head, so the plan must
@@ -275,5 +358,12 @@ with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as t
     plan, term, dag, record, proof = (
         root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
     module_spine(Path(public) / "source")
+
+for split in (False, True):
+    with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        plan, term, dag, record, proof = (
+            root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
+        definitions(Path(public), split=split)
 
 print("Lean verified Core and indexed LF inhabitation from source and Gold proof alone")

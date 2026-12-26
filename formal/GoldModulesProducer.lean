@@ -1,4 +1,5 @@
 import GoldProjection
+import ModuleClosedSound
 import GoldModulesSound
 import GoldModulesWriter
 
@@ -19,7 +20,7 @@ structure Projection (dag full : String) (t : Target snap) (words : List Nat) : 
   built : target snap = some t
   plan : GoldModules.plan snap = some t.text
   linked : ModuleApplications.linkText snap t.text full (some dag) = true
-  original : ∃ g xs, EventText.readGraph t.assembly.header dag = some g ∧
+  original : ∃ g xs, t.readGraph dag = some g ∧
     Record.prepare t.program.tape words = some xs ∧
     Record.check t.program.tape words = true ∧
     Record.prepare t.tape words = some (xs ++ [ModuleApplications.size snap,1]) ∧
@@ -64,9 +65,82 @@ theorem issued (ok : valuesText dag snap = some full) {text : String}
   subst text
   exact (publicPlan p.built).issued law hit
 
+private theorem same_caller (c : EventText.DefinitionChain.HeaderCertificate dag) {v : Values}
+    (nonempty : t.assembly.defs ≠ []) (header : c.header = t.assembly.header)
+    (annotation : t.program.Annotated c.state.graph v) :
+    ∃ q, t.program = .mixed q ∧ ModuleDeclarations.Derived t.assembly q ∧
+      q.evidence v = c.caller.term := by
+  have declarations := t.declarations
+  cases program : t.program with
+  | core =>
+    rw [program] at declarations
+    exact (nonempty declarations).elim
+  | mixed q =>
+    rw [program] at declarations annotation
+    obtain ⟨globals,goal,profile,e,found,eq⟩ := annotation
+    have model := c.profile
+    rw [header] at model
+    have term : ((IndexEvents.model t.assembly.header c.state.graph).bind
+        fun st => (IndexEvents.program st).map IndexEvents.Program.term) = some c.caller.term := by
+      simp [model,c.annotated]
+    simp [IndexEvents.model,profile,found] at term
+    exact ⟨q,rfl,Or.resolve_left declarations nonempty,eq.trans term⟩
+
 namespace Projection
 variable (p : Projection dag full t words)
 include p
+
+theorem graph_bytes : GoldSpine.Original dag.toUTF8 dag := by
+  obtain ⟨_,_,opened,_⟩ := p.original
+  exact ⟨⟨by rw [String.size_toUTF8]; exact t.graph_size opened,Utf8.roundtrip dag⟩,rfl⟩
+
+-- Retain the ordinary graph reading when the source has only declarations.
+theorem signature (empty : t.assembly.defs = []) :
+    ∃ g xs, EventText.readGraph t.assembly.header dag = some g ∧
+      Record.prepare t.program.tape words = some xs ∧
+      Record.check t.program.tape words = true ∧
+      Record.prepare t.tape words = some (xs ++ [ModuleApplications.size snap,1]) ∧
+      t.program.Reads g (Record.values xs) ∧ t.program.Annotated g (Record.values xs) ∧
+      t.program.Valid (Record.values xs) := by
+  obtain ⟨g,xs,opened,rest⟩ := p.original
+  rcases t.readGraph_iff.mp opened with ⟨_,raw⟩ | ⟨nonempty,_⟩
+  · exact ⟨g,xs,raw,rest⟩
+  exact (nonempty empty).elim
+
+-- The declaration certificate and the projected assignment refer to
+-- the identical graph. The plan reconstructs the checked caller term.
+-- The certificate also accounts for the bodies absent from that graph.
+open EventText in
+theorem derived (nonempty : t.assembly.defs ≠ []) :
+    ∃ (c : DefinitionChain.HeaderCertificate dag) (xs : List Nat) (body : Explicit.Raw),
+      c.header = t.assembly.header ∧ c.defs = t.assembly.defs ∧
+      t.readGraph dag = some c.state.graph ∧
+      ModuleClosed.verify t.assembly dag = some c.state.goal ∧
+      Record.prepare t.program.tape words = some xs ∧
+      Record.check t.program.tape words = true ∧
+      Record.prepare t.tape words = some (xs ++ [ModuleApplications.size snap,1]) ∧
+      t.program.Reads c.state.graph (Record.values xs) ∧
+      t.program.Annotated c.state.graph (Record.values xs) ∧
+      t.program.Valid (Record.values xs) ∧
+      (∃ q, t.program = .mixed q ∧ ModuleDeclarations.Derived t.assembly q ∧
+        q.evidence (Record.values xs) = c.caller.term) ∧
+      (∀ d ∈ c.defs, ModuleAssembly.Declared t.src d) ∧
+      c.state.graph.expand 256 c.state.graph.root = some body ∧
+      ModuleClosed.Scoped t.assembly c.state.graph body ∧
+      Usage.run c.caller.flow [] = some [] ∧
+      (∀ v R ρ δ μ, IndexPositive.Meaning t.assembly.header v R ρ c.state.goal δ μ) ∧
+      IndexPositive.blocked t.assembly.header c.state.goal = false := by
+  obtain ⟨g,xs,opened,ready,pass,tagged,reads,annotated,valid⟩ := p.original
+  rcases t.readGraph_iff.mp opened with ⟨empty,_⟩ | ⟨_,sites,goal,graph,checked⟩
+  · exact (nonempty empty).elim
+  obtain ⟨c,body,h,defs,rfl,verified⟩ := ModuleClosed.verified checked
+  have same := c.graphRead
+  rw [h,defs,graph] at same
+  cases Option.some.inj same
+  refine ⟨c,xs,body,h,defs,opened,checked,ready,pass,tagged,reads,annotated,valid,
+    same_caller (t := t) c nonempty h annotated,?_,verified⟩
+  rw [defs]
+  exact ModuleAssembly.assembled_body t.assembled
 
 theorem plain (src : PlainSource t.tape t.text) (law : NativeJoint.Xof hash) :
     GoldProjection.Plain (read snap) full words src hash :=
@@ -107,6 +181,9 @@ theorem padded_rate {A B : Type} (src : PaddedSource t.tape t.text)
 #print axioms projected
 #print axioms assignment
 #print axioms issued
+#print axioms Projection.graph_bytes
+#print axioms Projection.signature
+#print axioms Projection.derived
 #print axioms Projection.plain
 #print axioms Projection.padded
 #print axioms Projection.established
@@ -134,9 +211,7 @@ theorem prepare_eq (ok : valuesText dag snap = some full)
     prepare hash fuel mode snap dag.toUTF8 =
       GoldWriterInput.prepare hash fuel mode text.toUTF8 full.toUTF8 := by
   obtain ⟨t,_,p⟩ := GoldModules.projected ok
-  obtain ⟨_,_,opened,_⟩ := p.original
-  rw [prepare,project_iff.mpr
-    ⟨dag,⟨GoldProjection.graph_bytes opened,rfl⟩,rendered,ok⟩]
+  rw [prepare,project_iff.mpr ⟨dag,p.graph_bytes,rendered,ok⟩]
 
 /-- Every tape, even a short or refusing one, produces exactly the
     result of preparing the canonical plan and full assignment files. -/
