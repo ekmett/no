@@ -127,10 +127,10 @@ theorem compiled (law : NativeJoint.Xof p.hash) (bounded : Bounded p P obs n)
 -- The number of possible public files is finite. This bound also
 -- counts all public calls and is unnecessary if a tighter bound on
 -- just the protected requests is known. No list here is executed.
-private def visible : List (Option Bytes) :=
+def visible : List (Option Bytes) :=
   none :: (List.range (8*2^20+1)).flatMap fun len => (ProverBytes.tape len).map some
 
-private theorem visible_mem {v : Option Bytes} (short : ∀ b, v = some b → b.length ≤ 8*2^20) :
+theorem visible_mem {v : Option Bytes} (short : ∀ b, v = some b → b.length ≤ 8*2^20) :
     v ∈ visible := by
   cases v with
   | none => exact List.mem_cons_self

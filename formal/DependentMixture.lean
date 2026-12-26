@@ -95,11 +95,11 @@ private theorem scale {is : List I} {i : I} (mem : i ∈ is) (r s : I → List A
   rw [Nat.mul_add] at scaled
   exact Nat.le_trans scaled (Nat.le_of_eq (by ac_rfl))
 
-private theorem sum (is : List I) (r s : I → List A) (n m : Nat)
-    (rows : ∀ i ∈ is, (r i).length = n ∧ (s i).length = m ∧ Close k q (r i) (s i))
+private theorem sum (is : List I) (r s : I → List A) (n m : Nat) (rate : I → Nat)
+    (rows : ∀ i ∈ is, (r i).length = n ∧ (s i).length = m ∧ Close k (rate i) (r i) (s i))
     (P : A → Prop) :
     B * (m * count (is.flatMap r) P) ≤ B * (n * count (is.flatMap s) P) +
-      (k*q*n)*m * is.length := by
+      (k * total is rate * n) * m := by
   induction is with
   | nil => simp [count,total]
   | cons i is ih =>
@@ -108,23 +108,41 @@ private theorem sum (is : List I) (r s : I → List A) (n m : Nat)
     rw [a,b] at one
     have rest := ih (fun j mem => rows j (List.mem_cons_of_mem _ mem))
     rw [List.flatMap_cons,List.flatMap_cons,Proximity.count_append,
-      Proximity.count_append,List.length_cons,Nat.mul_succ]
-    simp only [Nat.mul_add]
+      Proximity.count_append,total]
+    simp only [Nat.mul_add,Nat.add_mul]
     omega
+
+-- Individual errors may vary across positions. Their sum is taken
+-- over the original indices, before the respective padding steps.
+theorem combine_total (is : List I) (r s : I → List A) (rate : I → Nat)
+    (budget : total is rate ≤ q * is.length)
+    (positive : ∀ i ∈ is, 0 < (r i).length ∧ 0 < (s i).length)
+    (law : ∀ i ∈ is, Close k (rate i) (r i) (s i)) :
+    Close k q (mix is r) (mix is s) := by
+  intro P
+  have bound := sum is (fun i => pad (width is r) (r i)) (fun i => pad (width is s) (s i))
+    (width is r) (width is s) rate (fun i mem => ⟨(fiber r mem).1,(fiber s mem).1,
+      scale mem r s (positive i mem) (law i mem)⟩) P
+  have cost := Nat.mul_le_mul_right (width is s) (Nat.mul_le_mul_right (width is r)
+    (Nat.mul_le_mul_left k budget))
+  have scaled := Nat.mul_le_mul_left is.length
+    (Nat.le_trans bound (Nat.add_le_add_left cost _))
+  rw [Nat.mul_add] at scaled
+  rw [size,size]
+  unfold mix
+  exact Nat.le_trans (Nat.le_of_eq (by ac_rfl)) (Nat.le_trans scaled (Nat.le_of_eq (by ac_rfl)))
 
 theorem combine (is : List I) (r s : I → List A)
     (positive : ∀ i ∈ is, 0 < (r i).length ∧ 0 < (s i).length)
     (law : ∀ i ∈ is, Close k q (r i) (s i)) :
     Close k q (mix is r) (mix is s) := by
-  intro P
-  have bound := sum is (fun i => pad (width is r) (r i)) (fun i => pad (width is s) (s i))
-    (width is r) (width is s) (fun i mem => ⟨(fiber r mem).1,(fiber s mem).1,
-      scale mem r s (positive i mem) (law i mem)⟩) P
-  have scaled := Nat.mul_le_mul_left is.length bound
-  rw [Nat.mul_add] at scaled
-  rw [size,size]
-  unfold mix
-  exact Nat.le_trans (Nat.le_of_eq (by ac_rfl)) (Nat.le_trans scaled (Nat.le_of_eq (by ac_rfl)))
+  apply combine_total is r s (fun _ => q) _ positive law
+  clear positive law
+  induction is with
+  | nil => exact Nat.le_refl _
+  | cons i is ih =>
+    rw [total,List.length_cons,Nat.mul_succ,Nat.add_comm q]
+    exact Nat.add_le_add_right ih q
 
 -- Two occurrences of index zero receive two thirds of the mass,
 -- even though the other fiber contains three points to their two.
@@ -137,5 +155,6 @@ theorem combine (is : List I) (r s : I → List A)
 
 #print axioms fiber
 #print axioms positive
+#print axioms combine_total
 #print axioms combine
 end No.DependentMixture

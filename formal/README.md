@@ -8143,6 +8143,19 @@ queries. Every emitted frame verifies under the corresponding suite.
 This uses coherent public XOF replies of the requested lengths. Nonce
 freshness is a premise, and the equality concerns the ideal oracle.
 
+[ProtectedXof.ordinary](ProtectedPool.lean) compares the installed
+suite with an ordinary [finite XOF](NativePool.lean) on a fixed
+manifest. For any finite set of nonces, [manifest closure](ProtectedManifest.lean)
+includes every possible occupied leaf and any requested extra inputs.
+Sample the public XOF and the typed leaf table independently. The
+[coordinate swap](ProtectedXof.lean) exchanges only the first 32 bytes
+of each recognized BLAKE3 stream with its leaf word. It preserves
+all later blocks and every SHAKE input. The resulting population of
+whole suites is a permutation of equally many copies of each ordinary
+suite. Short reads, repeated reads and adaptive choices therefore share
+one table. The comparison includes the zero extension beyond the finite
+manifest and block horizon. It does not model a concrete hash.
+
 [ProtectedNonce.replay_bound](ProtectedNonce.lean) fixes an adaptive
 byte program and its earlier oracle history before drawing a fresh
 uniform 32-byte nonce. For `h` prior nonces and `q` earlier BLAKE3
