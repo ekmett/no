@@ -1005,14 +1005,19 @@ reduces the reserve bytes in the selected field and samples the polynomial
 mask separately. This test digest has no role in the public proof format.
 
 The [retained variant](proof/src/field/padding/masked/retained.rs)
-checks the triangle and its compiled ring. Before selecting the field,
-it binds both plan digests, the nonce, dimensions, retained widths and
-wire IDs, and residual gate IDs. It hashes the packed little-endian words,
-then 64-byte coins for the X, Y and Z reserves and every odd lane.
-For the compiled triangle with 1,025 reserved rows, the body contains
-10 retained bytes and 721,088 coin bytes. The rectangular view inserts
-known zeroes only after field selection. The terminal oracle reads that
-disclosed view and provides no authentication or privacy guarantee.
+checks the triangle and its compiled ring under a separate test tag.
+Before selecting the field, it binds both plan digests, the nonce,
+dimensions, retained widths and wire IDs, and residual gate IDs.
+The body starts with the packed little-endian words and 64-byte coins
+for the X, Y and Z reserves. Fresh odd-lane coins follow in retained
+wire order for every positive width, even when the word is zero, then
+in reserve order for every reserve position.
+For the compiled triangle with 1,025 reserved rows, 3,075 reserve coins
+and 3,083 odd-lane coins take 394,112 bytes alongside 10 retained bytes.
+The rectangular view fills other positions with public zeroes after
+field selection. The original audit retains its dense lanes as a
+separate arithmetic control. The terminal oracle reads the disclosed
+view and provides no authentication or privacy guarantee.
 
 The reverse tape accumulates the reserved rows first. Its three sums
 plus the public biases and selectors must agree with independent Horner

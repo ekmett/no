@@ -9,7 +9,7 @@ use std::io::Read;
 // u32s. Both variable tables carry entry counts. Widths and h determine
 // the exact physical payload length. No field, value or reply enters here.
 fn header(source: &Plan, plan: &Plan, layout: &Retained<'_>, h: usize, span: usize) -> Vec<u8> {
-    let mut context = b"No/audit/retained-matrix/v1".to_vec();
+    let mut context = b"No/audit/retained-support/v1".to_vec();
     context.extend(source.digest());
     context.extend(plan.digest());
     context.extend([55; 32]);
@@ -36,11 +36,23 @@ fn pin(header: &[u8], body: &[u8]) -> [u8; 32] {
         .as_bytes()
 }
 
+// No.SupportOpening.addresses. The support depends on public widths,
+// never on the value in a retained word or a field-dependent coefficient.
+fn lanes<'a>(layout: &'a Retained<'_>, h: usize, span: usize) -> impl Iterator<Item = usize> + 'a {
+    let live = layout
+        .coordinates()
+        .filter_map(|(id, width)| (width != 0).then_some(id));
+    live.chain((1..=3).flat_map(move |j| j * span..j * span + h))
+}
+
+fn frame_bytes(layout: &Retained<'_>, h: usize, span: usize) -> usize {
+    layout.payload_bytes() + 64 * (3 * h + lanes(layout, h, span).count())
+}
+
 // The only even bytes other than the reserve come from retained words.
 // Scatter by original wire ID, never by rank in the packed record.
 fn scatter(layout: &Retained<'_>, body: &[u8], h: usize, span: usize) -> Result<Vec<u8>, String> {
-    let n = layout.payload_bytes();
-    if body.len() != n + 64 * (3 * h + 4 * span) {
+    if body.len() != frame_bytes(layout, h, span) {
         return Err("wrong retained frame length".into());
     }
     let mut view = vec![0; 512 * span];
@@ -56,8 +68,10 @@ fn scatter(layout: &Retained<'_>, body: &[u8], h: usize, span: usize) -> Result<
             row[..64].copy_from_slice(coins.next().unwrap());
         }
     }
-    for row in view.chunks_exact_mut(128) {
-        row[64..].copy_from_slice(coins.next().unwrap());
+    // Fresh odd coins follow all three reserve data blocks. The
+    // remaining lane positions stay zero in the rectangular oracle.
+    for i in lanes(layout, h, span) {
+        view[128 * i + 64..][..64].copy_from_slice(coins.next().unwrap());
     }
     assert_eq!(coins.len(), 0);
     Ok(view)
@@ -120,7 +134,7 @@ fn audit(source: &Plan, values: &str, lower: bool, h: usize) -> Result<(), Strin
     // inputs. These limbs are never hashed or sent to the terminal oracle.
     let words = layout.reconstruct(&body)?;
     let size = layout.payload_bytes();
-    body.resize(size + 64 * (3 * h + 4 * span), 0);
+    body.resize(frame_bytes(&layout, h, span), 0);
     std::fs::File::open("/dev/urandom")
         .and_then(|mut rng| rng.read_exact(&mut body[size..]))
         .map_err(|e| e.to_string())?;
@@ -147,6 +161,12 @@ fn audit(source: &Plan, values: &str, lower: bool, h: usize) -> Result<(), Strin
 fn retained_triangle() -> Result<(), String> {
     let source = Plan::parse(TRIANGLE)?;
     let full = "$values 7 24 625 49 576 625";
+    let ring = source.compile_ring()?;
+    let layout = ring.retained()?;
+    let span = frame::span(ring.plan(), 1025);
+    assert_eq!(span, 2048);
+    assert_eq!(lanes(&layout, 1025, span).count(), 3083);
+    assert_eq!(frame_bytes(&layout, 1025, span), 10 + 394_112);
     // The compiled plan has seven active rows. Include room for 512
     // opposite pairs and the outside point, as in the original audit.
     audit(&source, full, true, 1025)
@@ -171,8 +191,8 @@ fn physical_input() -> Result<(), String> {
     let mut body = ring.pack("$values 7 24 625 49 576 625")?;
     assert_eq!(body, [49, 0, 64, 2, 6, 17, 23, 0, 17, 16]);
     assert_eq!(span, 32);
-    // Tag each of the six reserve and 128 odd coins separately.
-    body.extend((1u8..=134).flat_map(|i| [i; 64]));
+    // Six reserve data coins, eight retained lanes and six reserve lanes.
+    body.extend((1u8..=20).flat_map(|i| [i; 64]));
     let fixed = pin(&context, &body);
     let view = scatter(&layout, &body, h, span)?;
     assert!(scatter(&layout, &body[1..], h, span).is_err());
@@ -191,7 +211,13 @@ fn physical_input() -> Result<(), String> {
             _ => (),
         }
         assert_eq!(pair[..64], even);
-        assert_eq!(pair[64..], [(7 + i) as u8; 64]);
+        let odd = match i {
+            6 | 7 => i + 1,
+            11..=16 => i - 2,
+            _ if i >= span && i % span < h => 15 + h * (i / span - 1) + i % span,
+            _ => 0,
+        };
+        assert_eq!(pair[64..], [odd as u8; 64]);
     }
     for i in [0, 9, 10, 10 + 6 * 64, body.len() - 1] {
         body[i] ^= 1;
@@ -206,4 +232,25 @@ fn physical_input() -> Result<(), String> {
     let changed = header(&other, lowered.plan(), &lowered.retained()?, h, span);
     assert_ne!(pin(&changed, &body), fixed);
     Ok(())
+}
+
+#[test]
+fn widths_fix_lane_support() -> Result<(), String> {
+    let plan =
+        Plan::parse("NO-NAT-1 16\nv\nk 0\nv\nk 255\nv\nle 0 1\nle 2 3\nadd 0 2 4\neq 4 2\n")?;
+    let layout = plan.retained(RetainedWidths::Derived)?;
+    let span = frame::span(&plan, 1);
+    assert_eq!(layout.coordinates().collect::<Vec<_>>(), [(0, 0), (2, 1)]);
+    assert_eq!(lanes(&layout, 1, span).collect::<Vec<_>>(), [2, 8, 16, 24]);
+    // Wire 0 has no bytes. Wire 2 must get its own coin even when zero.
+    for full in ["$values 0 0 0", "$values 0 255 255"] {
+        let mut body = layout.pack(full)?;
+        body.extend((1u8..=7).flat_map(|i| [i; 64]));
+        let view = scatter(&layout, &body, 1, span)?;
+        assert_eq!(view[64..128], [0; 64]);
+        assert_eq!(view[2 * 128 + 64..3 * 128], [4; 64]);
+        body.resize(1 + 64 * (3 + 4 * span), 0);
+        assert!(scatter(&layout, &body, 1, span).is_err());
+    }
+    audit(&plan, "$values 0 0 0", false, 1)
 }
