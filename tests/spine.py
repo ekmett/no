@@ -3095,6 +3095,20 @@ finish : bundle -o void
     solved = run(lean, "--spine-values", source)
     readback(relative=True, expected_graph=orders[solved])
 
+    # One public application plan can cover 128^24 ground callers.
+    # Choosing one must not require a second selector for every seed
+    # at every position. The last caller still opens its own record.
+    seeds = "".join(f"seed{i} : a\n" for i in range(128))
+    plan_for("a : type\nb : type\n" + seeds + "seal : " + "a -o " * 24 + "b\n%synth use : b\n")
+    first_graph, first_row = encode("seal" + " seed0" * 24)
+    readback(first_row, relative=True, expected_graph=first_graph)
+    readback(relative=True)
+    last_graph, last_row = encode("seal" + " seed127" * 24)
+    assert first_row != last_row
+    readback(last_row, relative=True, expected_graph=last_graph)
+    dag.write_text(first_graph)
+    run(lean, "--link-spine", source, plan, full, dag, reject=True)
+
     # The transmitter and receiver of each channel must both be unique.
     # Enumerate pairings independently, using one ordinary four-input
     # connect call. Addition modulo four has no such permutation.

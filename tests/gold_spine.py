@@ -755,17 +755,29 @@ def legacy_choice(directory):
     verify(source, "plain")
     refuse("plain", "other.no", source.read_bytes() + b"# different source\n")
 
-    # The old rank can encode this choice even when the auxiliary
-    # search cannot fit an alternative per seed at every position.
+    # The original rank can represent a wide caller without expanding
+    # a separate alternative for each seed at every position.
     proof.unlink()
     source.write_text("a : type\nb : type\n" +
                       "".join(f"seed{i} : a\n" for i in range(128)) +
                       "fill : " + "a -o " * 24 + "b\n%synth post : b\n")
     public = run(lean, "--spine-plan", source)
-    run(projection, "--prove-gold-spine", "plain", source, proof,
-        reject=True, reason=b"Supply an LF graph")
-    assert not proof.exists()
-    run(lean, "--spine-proof", source, reject=True, reason=b"Supply a checked record")
+    record.write_bytes(run(lean, "--spine-values", source))
+    term.write_bytes(run(lean, "--spine-proof", source))
+    assert run(lean, "--spine-proof", record, source) == term.read_bytes()
+    dag.write_bytes(run(check, "--compile-proof", term, source))
+    assert run(lean, "--spine-values", dag, source) == record.read_bytes()
+    plan.write_bytes(public)
+    run(lean, "--link-spine", source, plan, record, dag)
+    for path in (term, dag, record, plan):
+        path.unlink()
+    for mode in ("plain", "padded"):
+        run(projection, "--prove-gold-spine", mode, source, proof)
+        plan.write_bytes(public)
+        verify(source, mode)
+        proof.unlink()
+
+    # A supplied caller still fixes every argument independently.
     plan.write_bytes(public)
     opening(source, "fill " + " ".join(f"seed{i}" for i in range(24)))
     term.write_bytes(run(lean, "--spine-proof", record, source))

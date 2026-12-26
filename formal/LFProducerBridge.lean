@@ -16,10 +16,61 @@ variable {source path : String}
 def eligible (_old : Applications.Target source path) (p : Preflight source path) : Bool :=
   (Ground.extract p.s).isSome || (Ground.Open.extract p.s).isSome
 
+namespace Direct
+open Ground
+
+-- Match the first arm of the ground forest, without building the rest.
+-- A child's allowance is the height left by its parent, which can
+-- exceed the child's own least height. Inspect only the needed prefix.
+def choose (level : Heights) (height : Nat) : List Rule → Nat → Option (Rule × Nat)
+  | [],_ => none
+  | r::rs,fuel => do
+    let cost := r.args.length+1
+    guard (cost ≤ fuel)
+    if viable level height r then return (r,fuel-cost)
+    else choose level height rs (fuel-cost)
+
+structure Budget where
+  work : Nat
+  nodes : Nat
+
+-- All siblings share a budget. In a left-associated application
+-- the next argument has one less enclosing application.
+def arguments (build : Nat → Nat → Budget → Option (Raw × Budget)) :
+    List Nat → Nat → Budget → Raw → Option (Raw × Budget)
+  | [],_,left,f => some (f,left)
+  | k::ks,room,left,f => do
+    let (t,left) ← build k room left
+    arguments build ks (room+1) left (.app f t)
+
+def tree (idx : Forest.Index) (level : Heights) :
+    Nat → Nat → Nat → Budget → Option (Raw × Budget)
+  | 0,_,_,_ => none
+  | h+1,g,room,left => do
+    let (r,work) ← choose level (h+1) (idx.getD g {}).rules left.work
+    let n := r.args.length
+    guard (n < room ∧ n < left.nodes)
+    arguments (tree idx level h) r.needs (room-n) ⟨work,left.nodes-(n+1)⟩ (.atom r.head)
+
+def closed (rs : List Rule) (level : Heights) (g : Nat) : Option Raw := do
+  guard (level g ≤ 256)
+  return (← tree (Forest.index rs) level (level g) g 256 ⟨allowance,32768⟩).1
+
+-- Use the open compiler's rule data, site budget and exact cover.
+-- Only the pick is needed here, without encoding an arithmetic tape.
+def linear (p : Open.Spec) (rs : List Rule) (level : Heights) (goal frame : Nat) :
+    Option Raw := do
+  let ss ← sites rs level goal frame (some p)
+  let .found pick := Counts.solve (resources ss (some p)) (demands ss (some p)) allowance | none
+  return Open.close p (← decode ss pick)
+end Direct
+
 def candidate (p : Preflight source path) : Option Raw := do
-  let t ← p.construct
-  let ws ← t.solve.toOption
-  t.read ws
+  let (spec,rs,g) ← Ground.problem p.s
+  let level ← Ground.levels (Ground.names p.s spec) rs
+  match spec with
+  | none => Direct.closed rs level g
+  | some a => Direct.linear a rs level g ((source.utf8ByteSize+30)/31+2)
 
 def project (old : Applications.Target source path) (p : Preflight source path)
     (caller : Raw) : Option (List Nat) := do
@@ -35,6 +86,7 @@ def solve (old : Applications.Target source path) (p : Preflight source path) :
     Option (List Nat) :=
   (candidate p).bind (project old p)
 
+#print axioms candidate
 #print axioms eligible
 #print axioms project
 #print axioms solve

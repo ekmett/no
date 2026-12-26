@@ -22,7 +22,7 @@ private theorem distinct_ok {xs : List Nat} (ok : distinct xs) : xs.Nodup := by
     · omega
     · exact List.nodup_cons.mpr ⟨by assumption,ih (by simp [distinct,Nat.succ.inj ok])⟩
 
-private theorem lookup (rs : List Rule) (k : Nat) :
+theorem Forest.lookup (rs : List Rule) (k : Nat) :
     ((index rs).getD k {}).rules = rs.filter (fun r => decide (r.out = k)) := by
   induction rs with
   | nil => simp [index]
