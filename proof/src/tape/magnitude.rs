@@ -1,5 +1,5 @@
-//! Forward widths for the exact expression DAG selected by compact replay.
-use super::{record, Gate, Plan};
+//! Forward widths for exact expressions and the first failed equation.
+use super::{record, Gate, Layout, Plan};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MagnitudeSource {
@@ -48,7 +48,89 @@ fn combine(product: bool, a: u32, b: u32) -> Option<u32> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct LiteralWidth {
+    bits: u32,
+    power_of_two: bool,
+}
+
+fn comparison_limit(op: Gate, literals: &[Option<LiteralWidth>]) -> Option<(usize, u32)> {
+    let (Gate::Lt([x, k]) | Gate::Le([x, k])) = op else {
+        return None;
+    };
+    let k = literals[k]?;
+    let strict = matches!(op, Gate::Lt(_));
+    // Ignore the impossible x < 0. This is not a satisfiability test.
+    if literals[x].is_some() || (strict && k.bits == 0) {
+        return None;
+    }
+    // bitlen(k-1) differs from bitlen(k) exactly at powers of two.
+    Some((x, k.bits - u32::from(strict && k.power_of_two)))
+}
+
 impl Plan {
+    fn literal_widths(&self) -> Result<Vec<Option<LiteralWidth>>, String> {
+        let mut literals = Vec::with_capacity(self.wires.len());
+        for wire in &self.wires {
+            literals.push(if let Some(text) = wire {
+                let digits = record::digits(text, self.bits / 16)?;
+                let bits = digits
+                    .iter()
+                    .rposition(|&d| d != 0)
+                    .map_or(0, |i| 16 * i as u32 + digits[i].ilog2() + 1);
+                let power_of_two = digits.iter().map(|d| d.count_ones()).sum::<u32>() == 1;
+                Some(LiteralWidth { bits, power_of_two })
+            } else {
+                None
+            });
+        }
+        Ok(literals)
+    }
+
+    /// Return B such that the first false integer equation has absolute
+    /// residual below 2^B. This requires a single fixed assignment with
+    /// the public literals and every word independently bounded by the
+    /// header. Order and disequality gates must hold exactly on that same
+    /// assignment. The residual layout also requires exact omitted affine
+    /// definitions.
+    ///
+    /// This plan-only calculation establishes none of those premises.
+    /// Later false equations need not satisfy this bound.
+    pub fn first_failure_bits(&self, layout: Layout) -> Result<u32, String> {
+        let literals = self.literal_widths()?;
+        let mut widths: Vec<_> = literals
+            .iter()
+            .map(|k| k.map_or(self.bits as u32, |k| k.bits))
+            .collect();
+        let mut bound = 0;
+        for (&op, definition) in self.instructions() {
+            match op {
+                Gate::Eq([x, y]) => bound = bound.max(widths[x]).max(widths[y]),
+                Gate::Add([x, y, z]) | Gate::Mul([x, y, z]) => {
+                    let rhs = combine(matches!(op, Gate::Mul(_)), widths[x], widths[y])
+                        .ok_or("magnitude exponent overflow")?;
+                    // A retained row needs the old destination bound even
+                    // when its output is fresh.
+                    let affine = definition.is_some_and(|d| !d.product_cut(self));
+                    if layout == Layout::Expanded || !affine {
+                        bound = bound.max(rhs).max(widths[z]);
+                    }
+                    // At any later first failure this gate held exactly,
+                    // even for an alias or a repeated destination.
+                    if literals[z].is_none() {
+                        widths[z] = widths[z].min(rhs);
+                    }
+                }
+                Gate::Lt(_) | Gate::Le(_) | Gate::Ne(_) => {
+                    if let Some((x, bits)) = comparison_limit(op, &literals) {
+                        widths[x] = widths[x].min(bits);
+                    }
+                }
+            }
+        }
+        Ok(bound)
+    }
+
     /// Scan exact expressions in gate order and return bounds in declaration
     /// order, assuming bounded inputs, exact first-use definitions and exact
     /// comparisons against literals.
@@ -64,17 +146,11 @@ impl Plan {
     /// space in the wire count. An exponent exceeding u32 is an error.
     pub fn forward_magnitudes(&self) -> Result<Vec<Magnitude>, String> {
         use MagnitudeSource::*;
+        let literals = self.literal_widths()?;
         let mut wires = Vec::with_capacity(self.wires.len());
-        let mut power_of_two = vec![false; self.wires.len()];
-        for (id, wire) in self.wires.iter().enumerate() {
-            let (source, bits) = if let Some(text) = wire {
-                let digits = record::digits(text, self.bits / 16)?;
-                let bits = digits
-                    .iter()
-                    .rposition(|&d| d != 0)
-                    .map_or(0, |i| 16 * i as u32 + digits[i].ilog2() + 1);
-                power_of_two[id] = digits.iter().map(|d| d.count_ones()).sum::<u32>() == 1;
-                (Literal, bits)
+        for wire in &literals {
+            let (source, bits) = if let Some(k) = wire {
+                (Literal, k.bits)
             } else {
                 (Input, self.bits as u32)
             };
@@ -98,17 +174,7 @@ impl Plan {
                     bits,
                     limit: None,
                 };
-            } else if let Gate::Lt([x, k]) | Gate::Le([x, k]) = *op {
-                if wires[k].source != Literal || wires[x].source == Literal {
-                    continue;
-                }
-                // bitlen(k-1) differs from bitlen(k) exactly at powers of two.
-                // Ignore the impossible x < 0. This is not a satisfiability test.
-                let strict = matches!(op, Gate::Lt(_));
-                if strict && wires[k].bits == 0 {
-                    continue;
-                }
-                let bits = wires[k].bits - u32::from(strict && power_of_two[k]);
+            } else if let Some((x, bits)) = comparison_limit(*op, &literals) {
                 if bits < wires[x].current() {
                     wires[x].limit = Some(RangeLimit { gate, bits });
                 }
@@ -120,7 +186,61 @@ impl Plan {
 
 #[cfg(test)]
 mod tests {
-    use super::{combine, MagnitudeSource::*, Plan, RangeLimit};
+    use super::{combine, Layout, MagnitudeSource::*, Plan, RangeLimit};
+
+    #[test]
+    fn first_failure_matches_lean() -> Result<(), String> {
+        // Same plans and exponents as No.FirstFailure.bits in FirstFailure.lean.
+        // First charge an unconstrained output, then let its true equation
+        // constrain later uses. The residual case assumes the omission holds.
+        for (text, expanded, residual) in [
+            ("NO-NAT-1 512\nv\nk 0\nmul 1 1 0\nmul 0 0 0\n", 512, 0),
+            (
+                "NO-NAT-1 256\nv\nv\nk 256\nlt 0 2\nle 1 2\nmul 0 1 2\n",
+                17,
+                17,
+            ),
+            (
+                "NO-NAT-1 512\nv\nv\nk 16\nlt 0 2\nadd 0 0 1\nmul 1 1 2\n",
+                512,
+                10,
+            ),
+            ("NO-NAT-1 32\nv\nv\nv\nmul 0 1 2\nmul 2 2 2\n", 64, 64),
+            ("NO-NAT-1 16\nv\nv\nk 1\nmul 2 0 1\nmul 2 0 1\n", 16, 16),
+            ("NO-NAT-1 16\nv\nv\nk 256\nlt 0 2\nle 1 2\neq 0 1\n", 9, 9),
+        ] {
+            let plan = Plan::parse(text)?;
+            assert_eq!(
+                plan.first_failure_bits(Layout::Expanded)?,
+                expanded,
+                "{text}"
+            );
+            assert_eq!(
+                plan.first_failure_bits(Layout::Residual)?,
+                residual,
+                "{text}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn first_failure_uses_only_the_exact_prefix() -> Result<(), String> {
+        // Same gates, but the literal comparison can only help when earlier.
+        for (gates, expected) in [
+            ("lt 0 1\nmul 0 0 0", 16),
+            ("mul 0 0 0\nlt 0 1", 1024),
+            // An early read prevents omission. If the zero product holds,
+            // the subsequent square must be zero even with an aliased output.
+            ("ne 0 1\nmul 2 2 0\nmul 0 0 0", 512),
+        ] {
+            let plan = Plan::parse(&format!("NO-NAT-1 512\nv\nk 256\nk 0\n{gates}\n"))?;
+            for layout in [Layout::Expanded, Layout::Residual] {
+                assert_eq!(plan.first_failure_bits(layout)?, expected, "{gates}");
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn widths_cover_operand_maxima() {
@@ -209,6 +329,11 @@ mod tests {
             plan.forward_magnitudes().unwrap_err(),
             "magnitude exponent overflow at gate 22"
         );
+        // With independently enforced ranges, the first failing square
+        // only needs one product of bounded words, even on this deep DAG.
+        for layout in [Layout::Expanded, Layout::Residual] {
+            assert_eq!(plan.first_failure_bits(layout)?, 1024);
+        }
         plan.record("$boundary 1")?;
         Ok(())
     }
