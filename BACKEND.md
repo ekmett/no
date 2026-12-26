@@ -1208,6 +1208,34 @@ Thus a captured weight and count `(w,n)` become `(2w+1,n+1)`.
 Sibling lambdas discharge their own local independently, even if the
 types coincide.
 
+#### Applying a projected function
+
+An indexed input can supply a function directly or through one or more
+projections. For example, consider this ordinary signature.
+
+```no
+ticket : nat -> type
+seat : nat -> type
+refund : nat -> type
+%synth redeem : 0 i : nat,
+  1 d : (ticket i -o seat i) & (ticket i -o refund i),
+  1 t : ticket i. seat i & refund i
+```
+
+In `i d t => <fst d t, snd d t>`, each arm spends the address of
+`d` once and the address of `t` once. A projection can select a
+function even when both sides have the same type. The record retains
+the projection path and the chosen input position. A reusable offer
+requires no linear address. A function accepting a reusable argument
+still cannot take a caller that captures a linear input.
+
+The planner considers these heads when earlier formation found no
+plan, an eligible head was in scope, and work remains. It specializes
+the selected function after projecting it. A graph cannot add another
+choice to an existing plan. This example plans the requested type.
+Checking the further [equations after synthesis](LF.md#checking-equations-after-synthesis)
+in `ticket.lno` requires the original source and `--verify-closed`.
+
 #### Natural and object addresses
 
 Linear naturals and objects share one list of addresses. A natural

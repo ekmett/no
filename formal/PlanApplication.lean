@@ -261,6 +261,119 @@ def Arguments (s : Scope) (ds : List Port) (xs : List Arg) (w : UseCount.Pair) :
 
 abbrev Inputs (s : Scope) (ds : List Port) := Row s (Arguments s ds)
 
+-- Projections preserve every address of the original offer. The sibling
+-- annotation remains an exact part of the inverse, even for equal types.
+def projectRoute {s : Scope} {a b : Ty} (side : Bool) (r : Route s (.both a b))
+    (ready : Ready s (.both a b)) : Route s (if side then a else b) :=
+  let select (t : Proof) := if side then Proof.fst b t else Proof.snd a t
+  let undo : Proof → Option Proof := fun
+    | .fst c t => if side ∧ c = b then some t else none
+    | .snd c t => if !side ∧ c = a then some t else none
+    | _ => none
+  ⟨r.demand,r.bases,fun js es => select (r.fill js es),
+    fun e => (undo e).bind r.positions,by
+      intro js es reads nd valid
+      obtain ⟨⟨fits,checked,paid⟩,back⟩ := r.filled reads nd valid
+      obtain ⟨left,right⟩ := Bool.and_eq_true_iff.mp ready.1
+      cases side
+      · exact ⟨⟨Bool.and_eq_true_iff.mpr ⟨left,fits⟩,checked,paid⟩,by simp [undo,select,back]⟩
+      · exact ⟨⟨Bool.and_eq_true_iff.mpr ⟨right,fits⟩,checked,paid⟩,by simp [undo,select,back]⟩⟩
+
+theorem inputs_length {s ds} (args : Inputs s ds) {js es}
+    (reads : Permutation.Matches s.supply args.demand js) (nd : js.Nodup)
+    (picks : ChoiceTape.Within args.bases es) :
+    (args.fill js es).length = ds.length := by
+  obtain ⟨⟨os,rfl,eq,_,_⟩,_⟩ := args.filled reads nd picks
+  rw [← eq,List.length_map,List.length_map]
+
+private theorem recoverRanks {s : Scope} {ls js}
+    (reads : Permutation.Matches s.supply (ls.map Label.index) js) :
+    ranks s ls = some js := by
+  refine (ranks_iff ?_).mpr reads
+  intro l present
+  obtain ⟨i,hit⟩ := List.mem_iff_getElem?.mp
+    (show Label.index l ∈ ls.map Label.index from List.mem_map_of_mem present)
+  exact List.mem_of_getElem? (reads.hit hit)
+
+-- A live function can consume a resource of its own. Keep that address
+-- before the fixed indices and the ordinary argument subtrees. The three
+-- parts share one distinctness proof over the original scope.
+def invokeRoute {s : Scope} {goal ts} (ok : coherent s goal ts)
+    (head : Route s (required goal ts)) (args : Inputs s (inputs ts)) : Route s goal :=
+  let fill (js es : List Nat) :=
+    applyArgs goal ts (args.fill ((js.drop head.demand.length).drop (levels ts).length)
+      (es.drop head.bases.length)) (head.fill (js.take head.demand.length) (es.take head.bases.length))
+  let positions (e : Proof) := do
+    let (f,xs) ← peel ts e
+    let (rs,first) ← head.positions f
+    let (us,last) ← args.positions xs
+    return (rs ++ ((← ranks s (levels ts)) ++ us),first ++ last)
+  ⟨head.demand ++ ((levels ts).map Label.index ++ args.demand),head.bases ++ args.bases,fill,positions,by
+    intro js es reads nd picks
+    obtain ⟨hs,rest,rfl,hsRead,restRead⟩ := Permutation.Matches.append_iff.mp reads
+    obtain ⟨ls,us,rfl,lsRead,usRead⟩ := Permutation.Matches.append_iff.mp restRead
+    obtain ⟨first,last,rfl,fp,lp⟩ := ChoiceTape.Within.append_iff.mp picks
+    have hd := nd.sublist (List.sublist_append_left _ _)
+    have ad := (nd.sublist (List.sublist_append_right _ _)).sublist (List.sublist_append_right _ _)
+    obtain ⟨fn,fh⟩ := head.filled hsRead hd fp
+    obtain ⟨⟨os,types,values,w,c⟩,arg⟩ := args.filled usRead ad lp
+    have complete := apply_ok os ok types lsRead fn
+    rw [values,w,c] at complete
+    have same := recoverRanks lsRead
+    have len := inputs_length args usRead ad lp
+    have step := peel_apply (goal:=goal) (e:=head.fill hs first) len
+    have fixed : (levels ts).length = ls.length := by simpa using lsRead.length_eq.symm
+    simp only [fill,← hsRead.length_eq,← fp.length_eq,fixed,List.take_left,List.drop_left]
+    exact ⟨by simpa [Permutation.powerSum,Nat.add_assoc] using complete,
+      by simp [positions,step,fh,arg,same]⟩⟩
+
+theorem projectRoute_iff {s : Scope} {a b : Ty} (side : Bool) {r : Route s (.both a b)}
+    (ready : Ready s (.both a b)) {t js} :
+    (projectRoute side r ready).Captures (if side then .fst b t else .snd a t) js ↔
+    r.Captures t js := by
+  cases side <;> simp [Row.Captures,projectRoute]
+
+theorem invokeRoute_iff {s : Scope} {goal ts} (ok : coherent s goal ts)
+    {head : Route s (required goal ts)} {args : Inputs s (inputs ts)} {t js} :
+    (invokeRoute ok head args).Captures t js ↔
+      js.Nodup ∧ ∃ f xs hs pins us, js = hs ++ (pins ++ us) ∧
+        t = applyArgs goal ts xs f ∧ head.Captures f hs ∧
+        Permutation.Matches s.supply ((levels ts).map Label.index) pins ∧
+        args.Captures xs us := by
+  constructor
+  · rintro ⟨reads,nd,es,inside,rfl⟩
+    change Permutation.Matches _ (head.demand ++ ((levels ts).map Label.index ++ args.demand)) _ at reads
+    obtain ⟨hs,rest,rfl,h,r⟩ := Permutation.Matches.append_iff.mp reads
+    obtain ⟨pins,us,rfl,p,a⟩ := Permutation.Matches.append_iff.mp r
+    obtain ⟨first,last,rfl,x,y⟩ := ChoiceTape.Within.append_iff.mp inside
+    have fixed : (levels ts).length = pins.length := by simpa using p.length_eq.symm
+    refine ⟨nd,_,_,hs,pins,us,rfl,?_,⟨h,nd.sublist (List.sublist_append_left _ _),first,x,rfl⟩,
+      p,⟨a,(nd.sublist (List.sublist_append_right _ _)).sublist (List.sublist_append_right _ _),last,y,rfl⟩⟩
+    simp only [invokeRoute,← h.length_eq,← x.length_eq,fixed,List.take_left,List.drop_left]
+  · rintro ⟨nd,_,_,hs,pins,us,rfl,rfl,⟨h,_,first,x,rfl⟩,p,⟨a,_,last,y,rfl⟩⟩
+    have fixed : (levels ts).length = pins.length := by simpa using p.length_eq.symm
+    refine ⟨h.append (p.append a),nd,first++last,x.append y,?_⟩
+    simp only [invokeRoute,← h.length_eq,← x.length_eq,fixed,List.take_left,List.drop_left]
+
+-- A factored argument schedule still applies in the source telescope's
+-- order. Its own positions and independent choice digits stay unchanged.
+def Inputs.exchange {s : Scope} {ds ts} (args : Inputs s ds) (order : List Nat)
+    (move : Exchange.move order ds = ts) : Inputs s ts :=
+  ⟨args.demand,args.bases,fun js es => Exchange.move order (args.fill js es),
+    fun xs => args.positions (Exchange.undo order xs),by
+    intro js es reads nd picks
+    obtain ⟨⟨os,types,values,w,c⟩,back⟩ := args.filled reads nd picks
+    have reorder := Exchange.perm order os
+    refine ⟨⟨Exchange.move order os,?_,?_,?_,?_⟩,by simp only [Exchange.undo_move,back]⟩
+    · rw [← Exchange.move_map,types,move]
+    · rw [← Exchange.move_map,values]
+    · exact (sum_eq (reorder.map Operand.weight)).symm.trans w
+    · exact (sum_eq (reorder.map Operand.count)).symm.trans c⟩
+
+#print axioms projectRoute_iff
+#print axioms invokeRoute_iff
+#print axioms Inputs.exchange
+
 def noInputs (s : Scope) : Inputs s [] :=
   ⟨[],[],fun _ _ => [],fun | [] => some ([],[]) | _ => none,by
     intro js es reads _ picks
@@ -464,12 +577,7 @@ private theorem realized {s : Scope} {goal h j args used js}
   obtain ⟨fixed,domains,_,valid,decl,run⟩ := of_decide_eq_true (List.all_eq_true.mp terms _ mem)
   let ns := h.orders.getD d.id []
   have reordered := Exchange.perm ns os
-  have back : ranks s h.levels = some js := by
-    refine (ranks_iff ?_).mpr reads
-    intro l present
-    obtain ⟨i,hit⟩ := List.mem_iff_getElem?.mp
-      (show Label.index l ∈ h.levels.map Label.index from List.mem_map_of_mem present)
-    exact List.mem_of_getElem? (reads.hit hit)
+  have back := recoverRanks reads
   rw [← types,Exchange.move_map] at domains
   rw [← fixed] at reads
   have base : Result s (required goal d.steps) (.localVar d.id) ⟨0,0⟩ :=

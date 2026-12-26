@@ -265,6 +265,11 @@ inductive Computed where
   | active
   | short
 
+-- One deferred completion is available only after a lexical
+-- opportunity and never after a rejected work charge.
+inductive Completion where
+  | idle | requested | active | blocked
+
 -- An ordinary pass can notice that a projected signature might add
 -- alternatives. Defer generating that signature until a matching
 -- subject is actually in scope at an application site.
@@ -273,6 +278,7 @@ structure Budget where
   watch : List Ty → Bool
   observed : Bool := false
   computed : Computed := .scan
+  completion : Completion := .idle
 
 abbrev Work := OptionT (ExceptT Refine (StateM Budget))
 
@@ -283,8 +289,8 @@ def run {α : Type} (job : Work α) (budget : Budget) : Option α × Budget :=
 def spend (cost := 1) : Work Unit := do
   let st ← get
   if cost > st.remaining then
-    if let .active := st.computed then failure
-    set {st with computed := .short}
+    let mode := match st.computed with | .active => Computed.active | _ => .short
+    set {st with computed := mode, completion := .blocked}
     failure
   set {st with remaining := st.remaining-cost}
 
@@ -685,7 +691,9 @@ private def joint (known : Rigid.Known) (tables : List Rigid.Table) :
     Work (Option Rigid.Known) := do
   spend (Rigid.Linear.work tables)
   let st ← get
-  let some (out,left) := Rigid.Linear.infer known tables st.remaining | failure
+  let some (out,left) := Rigid.Linear.infer known tables st.remaining | do
+    set {st with completion := .blocked}
+    failure
   set {st with remaining := left}
   return out
 
@@ -750,15 +758,17 @@ structure Head where
 
 -- Global applications exchange the ordinary operands only. An earlier
 -- operand can have many more eliminations above it than a later one.
-def Head.height (h : Head) (heights : List Nat) : Nat := Id.run do
-  let mut peak := 1
+def heightFrom (ts : List Step) (height : Nat) (heights : List Nat) : Nat := Id.run do
+  let mut peak := height
   let mut hs := heights
-  for step in h.steps do
+  for step in ts do
     if let .input _ := step then
       peak := max peak (hs.headD 0)
       hs := hs.tail
     peak := peak+1
   return peak
+
+def Head.height (h : Head) := heightFrom h.steps 1
 
 -- Exchange is restricted by all marker occurrences on a slot.
 -- Keep one representative, leaving its lexical order and the
@@ -1239,7 +1249,7 @@ private def prepareFanout (slots refs : Nat) (rows : PinRows.Rows) :
 #guard Id.run do
   let rows := (List.range 3).map fun i => [PinRows.entry [(0,i)],PinRows.entry [(1,i)]]
   let some bill := fanoutWork 3 3 16384 rows | return false
-  let attempt := fun fuel => run (prepareFanout 3 3 rows) ⟨fuel,fun _ => false,false,.scan⟩
+  let attempt := fun fuel => run (prepareFanout 3 3 rows) ⟨fuel,fun _ => false,false,.scan,.idle⟩
   let (miss,short) := attempt (bill-1)
   let (hit,paid) := attempt bill
   return miss.isSome && miss.join.isNone && short.remaining == bill-1 &&

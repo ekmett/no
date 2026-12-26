@@ -3642,6 +3642,16 @@ the public slots are fixed. `pack_unpack` and `unpack_pack` make a
 sequence of ordinal choices interchangeable with one mixed-radix
 index without listing their Cartesian product.
 
+For a [projected function](../BACKEND.md#applying-a-projected-function),
+[PlanNeutral.lean](PlanNeutral.lean) distinguishes the type and grade
+of the head, the ordered projections and the fixed arguments. The
+ordinary permutation still distinguishes equal-typed linear positions.
+In [PlanApplication.lean](PlanApplication.lean), `projectRoute_iff`
+preserves the original demand and `invokeRoute_iff` splits the addresses
+between the head, fixed index reads and ordinary premises with one
+distinctness check across all three. Both constructors produce ordinary
+rows. The checked first assignment and exact inverse laws apply unchanged.
+
 When [different trees](../BACKEND.md#sharing-inputs-across-different-application-trees)
 need the same multiset of linear leaves, they share one address
 permutation. In [PlanRow.lean](PlanRow.lean), `Tagged.choice_iff`

@@ -546,6 +546,51 @@ with tempfile.TemporaryDirectory() as tmp:
     compile_term("x => k (add 1 2) x")
     run(lean, "--spine-values", dag, source, reject=True)
 
+    # Equal function types permit either order. Each projection is
+    # chosen separately, and the two additive arms may choose again.
+    step = "(p i -o p i) & (p i -o p i)"
+    prefix = f"%synth use : 0 i : nat, 1 f g : {step}, 1 x : p i. "
+    plan_for(families + prefix + "p i")
+    calls = [encode(f"i f g x => {l} {a} ({r} {b} x)")
+             for (a, b), l, r in product(("fg", "gf"), ("fst", "snd"), ("fst", "snd"))]
+    assert len(set(row for _, row in calls)) == len(calls)
+    for graph, row in calls:
+        readback(row, expected_graph=graph)
+    dag.write_text(calls[0][0])
+    full.write_text(calls[1][1])
+    run(lean, "--link-spine", source, plan, full, dag, reject=True)
+    plan_for(families + prefix + "p i & p i")
+    graph, row = encode("i f g x => <fst f (snd g x), snd g (fst f x)>")
+    readback(row, expected_graph=graph)
+    readback()
+
+    # The first branch needs p i. Reading p j instead is ill typed
+    # despite the shared family name. A reusable offer has no live slot.
+    plan_for(families + "%synth use : 0 i j : nat, "
+             "d : (p i -o q j) & ((p j -o q i) & (p j -> q i)), 1 x : p j. q i")
+    graph, row = encode("i j d x => fst (snd d) x")
+    readback(row, expected_graph=graph)
+    reject_graph(graph.replace("\nfst ", "\nsnd "))
+
+    # Applying the selected function pays for both computed-index
+    # operands in addition to the function and the ordinary premise.
+    function = "((1 k : nat) -> p k -o q k)"
+    plan_for(families + f"%synth use : 1 i j : nat, 1 d : {function} & {function}, "
+             "1 x : p (add (mul i 2) j). q (add (mul i 2) j)")
+    body = "i j d x => fst d (add (mul i 2) j) x"
+    graph, row = encode(body)
+    readback(row, expected_graph=graph)
+    assert row != encode(body.replace("fst", "snd"))[1]
+
+    # An existing direct head keeps its plan. A valid projection alone
+    # cannot broaden the public alternatives after publication.
+    plan_for(families + "pick : 0 i : nat. p i & p i -o p i\n"
+             "%synth use : 0 i : nat, 1 d : p i & p i. p i")
+    graph, row = encode("i d => pick i d")
+    readback(row, expected_graph=graph, opaque=True)
+    compile_term("i d => fst d")
+    run(lean, "--spine-values", dag, source, reject=True)
+
     # Reopen the chosen tree, including the computed visible index
     # before a hidden type. Neither order of the two inputs is preferred.
     plan_for("p : nat -> type -> type\nq : nat -> type -> type\n"
@@ -2555,12 +2600,18 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(families + four.replace("use : q 1", "use : p 1 -o q 1"))
     run(lean, "--spine-plan", source, reject=True)
 
+    # A linear closure can consume h once, even though its bound x
+    # is reusable. Changing g to accept a reusable argument forbids that capture.
+    plan_for(families + "g : (p 3 -> p 4) -o q 3\n%synth use : (p 3 -o p 4) -o q 3")
+    graph, row = encode("h => g (x => h x)")
+    readback(row, expected_graph=graph, opaque=True)
+
     # Other declarations cannot force an impossible grade or count
     # on the valid choice. Each bad declaration also fails on its own.
     for clause, arg in [
         ("f : p 3 -o p 4 -o q 3\ng : p 4 -o p 4 -o q 3\n"
          "%synth use : p 3 -o p 4 -o q 3", "x y => f x y"),
-        ("f : (p 3 -o p 4) -o q 3\ng : (p 3 -> p 4) -o q 3\n"
+        ("f : (p 3 -o p 4) -o q 3\ng : (p 3 -> p 4) -> q 3\n"
          "%synth use : (p 3 -o p 4) -o q 3", "x => f x"),
     ]:
         plan_for(families + clause)

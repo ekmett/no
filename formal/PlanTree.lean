@@ -1,4 +1,5 @@
 import PlanOrbit
+import PlanNeutral
 import PlanCapacity
 import CompareText
 
@@ -118,6 +119,7 @@ private structure Inventory where
   globals : List Declaration
   fixed : Array (List Declaration)
   generic : List Declaration
+  projected : List Declaration
 
 -- Keep the complete scope for readback. A reservation removes
 -- multiplicities from the search, never a guessed physical address.
@@ -193,6 +195,7 @@ private def inventory (s : Scope) (reserved : List Label := []) (hidden := 0) : 
   let globals := assumptions s.objects grades ++ declarations s.globals s.objects.length s.ordinary
   let mut fixed := Array.replicate labels.length []
   let mut generic := []
+  let mut projected := []
   for d in globals.reverse do
     match d.type with
     | .base .. | .family .. =>
@@ -200,11 +203,12 @@ private def inventory (s : Scope) (reserved : List Label := []) (hidden := 0) : 
         fixed := fixed.modify j (d::·)
     | .allTy .. | .pi .. =>
       if d.leaf then generic := d::generic
+    | .both .. => if d.ordinary then projected := d::projected
     | _ => continue
   let inv : Inventory :=
     ⟨labels,vars,supply.take active,[],hidden,types,sources (supply.take active) globals,counts labels [],
       counts labels (supply.take active),
-      globals,fixed,generic⟩
+      globals,fixed,generic,projected⟩
   return inv.withhold reserved
 
 private def within (xs ys : List Nat) :=
@@ -584,6 +588,114 @@ private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List
     height := h
   return (rows table,height)
 
+-- A neutral starts at one actual binding. Projections
+-- do not allocate slots. Specialization retains the typed eliminations
+-- selected for that projected type and charges any fixed index reads.
+private structure Candidate (s : Scope) (goal : Ty) where
+  steps : List Step
+  head : Neutral.Head s (Telescope.required goal steps)
+  valid : coherent s goal steps
+
+private def candidates {s : Scope} (inv : Inventory) (id : Nat) (goal : Ty) :
+    (a : Ty) → Neutral.Head s a → List (Candidate s goal) → Work (List (Candidate s goal))
+  | .both a b,h,out => do
+    spend (dimensions (.both a b)).1
+    if ready : Ready s (.both a b) then
+      let left ← candidates inv id goal a (Neutral.project true h ready) out
+      candidates inv id goal b (Neutral.project false h ready) left
+    else failure
+  | a,h,out => do
+    spend (dimensions a).1
+    let residual := inv.withhold h.demand
+    let declarations := Pattern.declarations [a] id 1
+    let groups ← select residual.sources declarations goal residual.variables residual.exposed
+    let mut found := out
+    for group in groups do
+      if group.symbolic.isSome then continue
+      for t in group.terms do
+        spend (1 + t.steps.length)
+        if valid : coherent s goal t.steps then
+          if same : a = Telescope.required goal t.steps then
+            found := ⟨t.steps,same ▸ h,valid⟩ :: found
+    return found
+
+private def liveHead (l : Label) : Bool :=
+  match l.ty with
+  | .arr .. | .both .. | .pi .. | .allTy .. => true
+  | _ => false
+
+-- Equal-typed live heads share a demand, never an address. The
+-- permutation selects the actual position. Reusable positions instead
+-- contribute one ordinary choice in their original lexical order.
+private def localHeads (s : Scope) (inv : Inventory) (goal : Ty) :
+    Work (List (Candidate s goal)) := do
+  spend (inv.labels.length + inv.projected.length)
+  let mut found := []
+  for (t,n) in inv.labels.zip inv.limit do
+    if n == 0 || !liveHead t then continue
+    spend s.locals.length
+    let some j := s.locals.idxOf? t.ty | failure
+    let .localVar id := s.read j | failure
+    found ← candidates inv id goal t.ty (Neutral.linear s t.ty) found
+  let mut seen := []
+  for d in inv.projected do
+    if seen.contains d.type then continue
+    spend inv.projected.length
+    seen := d.type :: seen
+    let ids := inv.projected.filterMap fun x => if x.type == d.type then some x.id else none
+    let some h := Neutral.reusable s d.type ids | failure
+    found ← candidates inv d.id goal d.type h found
+  return found.reverse
+
+private def addNeutral {s : Scope} {goal : Ty} (c : Candidate s goal)
+    (inv : Inventory) (used : List Nat) (solved : List (Child s)) (full : Bool)
+    (table : Table (Neutral.Alternative s goal)) (height : Nat) :
+    Work (Table (Neutral.Alternative s goal) × Nat) := do
+  let ports := Telescope.inputs c.steps
+  spend (ports.length + c.steps.length)
+  let some children := expand Child.domain solved ports | failure
+  let some group ← schedule inv children full | return (table,height)
+  let some ⟨order,eq⟩ := (Exchange.align group.domains ports).attach | failure
+  let mut table := table
+  for (profile,args) in group.rows.toList do
+    spend
+    let row := Neutral.invoke c.valid c.head (args.exchange order (Exchange.aligned eq))
+    table ← insert table (List.zipWith (·+·) used profile) row
+  let h := heightFrom c.steps (1 + c.head.path.length) (children.map Child.height)
+  guard (h ≤ 256)
+  return (table,max h height)
+
+-- This group is opened only during completion of a missing plan.
+-- Existing rows keep priority for their particular live profile.
+private def extend {s : Scope} (inv : Inventory) (full : Bool) (goal : Ty)
+    (child : Inventory → Bool → ∀ a, Work (Offers s a × Nat))
+    (prior : Work (Offers s goal × Nat)) : Work (Offers s goal × Nat) := do
+  let (old,h) ← prior
+  if full && old.contains inv.limit then return (old,h)
+  let choices ← localHeads s inv goal
+  let requested := choices.foldl (fun ns c =>
+    (Telescope.levels c.steps).foldl (fun m j => m ||| (1 <<< j)) ns) s.precise
+  if requested != s.precise then throwThe Refine ⟨requested⟩
+  let mut table := {}
+  let mut height := h
+  for c in choices do
+    let used := c.head.demand ++ (Telescope.levels c.steps).map Label.index
+    let counts := counts inv.labels used
+    unless within counts inv.limit do continue
+    let residual := inv.withhold used
+    let inputs := Telescope.inputs c.steps
+    let exhaust := full && (Port.demand inputs).length == 1
+    let some solved ← ordinaryInputs residual inputs exhaust child | continue
+    if solved.any (·.offers.isEmpty) then continue
+    let (more,depth) ← addNeutral c residual counts solved full table height
+    table := more
+    height := depth
+  if table.isEmpty then return (old,h)
+  spend old.size
+  let mut result := rows table
+  for (d,r) in old.toList do result := result.insert d r
+  return (result,height)
+
 private def lower (down : Ty → Option Ty) : Label → Option Label
   | .plain a => return .plain (← down a)
   | .index i => some (.index i)
@@ -654,6 +766,24 @@ private def enter (path : Path) (goal : Ty) (available : List Label) : Option Pa
   guard (kept.length < earlier.length)
   return (goal,kept)::path
 
+-- Record an actual lexical opportunity during formation. Neither
+-- erased variables nor the hidden suffix of a reusable argument can
+-- make a linear head available. Reserved inputs have already left
+-- visible. Generated operators require their usual motive argument.
+private def Inventory.opportunity (inv : Inventory) : Bool :=
+  !inv.projected.isEmpty || inv.visible.any liveHead
+
+private def withHeads {s : Scope} (fresh : Bool) (inv : Inventory) (full : Bool) (goal : Ty)
+    (child : Inventory → Bool → ∀ a, Work (Offers s a × Nat))
+    (prior : Work (Offers s goal × Nat)) : Work (Offers s goal × Nat) := do
+  let st ← get
+  if fresh then
+    match st.completion with
+    | .idle => if inv.opportunity then set {st with completion := .requested}
+    | .active => if inv.opportunity then return ← extend inv full goal child prior
+    | _ => pure ()
+  prior
+
 private def solve : Nat → (s : Scope) → Inventory → Path → Bool →
     (goal : Ty) → Work (Offers s goal × Nat)
   | 0,_,_,_,_,_ => failure
@@ -664,6 +794,7 @@ private def solve : Nat → (s : Scope) → Inventory → Path → Bool →
     let next := enter path goal inv.visible
     let inside := next.getD path
     let child := fun available => solve depth s available inside
+    withHeads next.isSome inv full goal child <| do
     if let some j := inv.localClass goal then
       -- A direct input can compete with a fully specialized head.
       -- The latter may already have consumed dependent indices.
@@ -962,9 +1093,10 @@ private def attempt (h : EventText.Header) (expanded : Bool) (budget : Budget) :
 
 -- Form both subject policies in their existing order. Carry all
 -- unused work and any live expression request to the end of the pass.
-private def form (h : EventText.Header) (remaining : Nat) (mode : Computed) :
+private def form (h : EventText.Header) (remaining : Nat) (mode : Computed)
+    (completion : Completion := .idle) :
     Option (Offered h) × Option (Offered h) × Budget :=
-  let (ordinary,first) := attempt h false ⟨remaining,watch h,false,mode⟩
+  let (ordinary,first) := attempt h false ⟨remaining,watch h,false,mode,completion⟩
   if first.observed && first.remaining > 0 then
     let (combined,last) := attempt h true {first with watch := fun _ => false, observed := false}
     (if last.observed then combined else none,ordinary,last)
@@ -972,18 +1104,33 @@ private def form (h : EventText.Header) (remaining : Nat) (mode : Computed) :
 
 -- Enable live arithmetic only when no previous program was formed.
 -- This decision precedes serialization and cannot observe an opening.
-private def offers (h : EventText.Header) : Option (Offered h) × Option (Offered h) :=
+private def previous (h : EventText.Header) :
+    Option (Offered h) × Option (Offered h) × Budget :=
   let (combined,ordinary,last) := form h 16384 .scan
   match combined,ordinary,last.computed with
   | none,none,.needed =>
+    if last.remaining > 0 then form h last.remaining .active last.completion
+    else (none,none,last)
+  | _,_,_ => (combined,ordinary,last)
+
+-- Complete a missing ordinary plan once, retaining the residual
+-- budget and computed-index support. No emission or opening failure
+-- can activate this rule group.
+private def offers (h : EventText.Header) : Option (Offered h) × Option (Offered h) :=
+  let (combined,ordinary,last) := previous h
+  match combined,ordinary,last.completion with
+  | none,none,.requested =>
     if last.remaining > 0 then
-      let (more,plain,_) := form h last.remaining .active
-      (more,plain)
+      let (result,done) := attempt h false
+        {last with completion := .active,computed := .active,watch := fun _ => false}
+      match done.completion with
+      | .blocked => (none,none)
+      | _ => (none,result)
     else (none,none)
   | _,_,_ => (combined,ordinary)
 
 private theorem formed {h : EventText.Header} {combined ordinary last}
-    (old : form h 16384 .scan = (combined,ordinary,last))
+    (old : previous h = (combined,ordinary,last))
     (available : combined.isSome ∨ ordinary.isSome) :
     offers h = (combined,ordinary) := by
   rw [offers,old]

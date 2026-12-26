@@ -252,6 +252,16 @@ private theorem apply_marks {goal : Ty} {ts : List Step} {args : List Arg} (e : 
       rw [applyArgs,ih _ ok]
       rfl
 
+-- Application extends the existing stamp, including when the head
+-- came from a projection or from a local linear address.
+theorem applied_marks {goal : Ty} {ts : List Step} {args : List Arg} (e : Proof)
+    (ok : args.length = (inputs ts).length) :
+    (stamp (applyArgs goal ts args e)).2 = (tag 0 ts).2 ++ (stamp e).2 := by
+  rw [apply_marks _ ok]
+  exact marks_append ts [] (stamp e).2
+
+#print axioms applied_marks
+
 theorem apply_stamp {goal : Ty} {ts : List Step} {args : List Arg} {id : Nat}
     (ok : args.length = (inputs ts).length) :
     stamp (applyArgs goal ts args (.localVar id)) = tag id ts :=
