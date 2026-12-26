@@ -112,6 +112,24 @@ jobs:
             }
           ' "$log" >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
+      - name: Compare LF answer charges with the Lean product schedule
+        env:
+          LAKE_ARTIFACT_CACHE: ${{ env.FULL == 'false' && steps.modules.outcome == 'success' }}
+          LAKE_CACHE_DIR: ${{ runner.temp }}/lean-modules
+        run: |
+          # The full run reuses this release build for the other laws.
+          # On pushes and PRs run the same law without optimizing the test binary.
+          tests=(cargo test --locked --features bench -p no --lib)
+          if [[ "$FULL" == true ]]; then
+            tests+=(--release)
+          else
+            export CARGO_PROFILE_TEST_DEBUG=0
+          fi
+          law=lf::answer_trace::product_phases
+          exact=("${tests[@]}" "$law" -- --exact --ignored)
+          listing=$("${exact[@]}" --list)
+          grep -Fx "$law: test" <<<"$listing"
+          "${exact[@]}" --nocapture
       - name: Check the bundled foundation against the Lean declarations
         run: cd formal && .lake/build/bin/foundation-cases
       - name: Check supplied LF witnesses and compare full and compact openings
@@ -234,7 +252,7 @@ jobs:
           no_cli=(-p no --bin no)
           no_proof=(--manifest-path proof/Cargo.toml --lib)
           run_laws no_core lf::data::method::case_steps lf_parse::modules::tests::checked_revision_cases \
-            lf_parse::schedule_cases::checked_schedules lf::answer_trace::product_phases
+            lf_parse::schedule_cases::checked_schedules
           run_laws no_cli solver::ambient::cursor_steps decoder::answers::bit_tape \
             decoder::range_law::compare solver::residues::comparison::directed_masks \
             scalar::separator::columns::components::public_children solver::cover::incidence::layouts \

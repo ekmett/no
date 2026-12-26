@@ -657,15 +657,21 @@ fn product_phases() -> std::io::Result<()> {
         "p : nat -> nat -> type = x y => lt x 2 & lt y 2\n%query p _ _",
         "p : nat -> nat -> type = x y => lt (of_nat x) 2 & lt y 2\n%query p _ _",
     ];
+    // Lake resolves imports even from the artifact cache. Its file
+    // selects the module setup, and Lean's --run takes the program.
+    let oracle = "ProductPhaseCases.lean";
     let mut child = Command::new("lake")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/formal"))
         .args([
-            "env",
+            "--wfail",
+            "--quiet",
             "lean",
+            oracle,
+            "--",
             "-j1",
             "-DwarningAsError=true",
             "--run",
-            "ProductPhaseCases.lean",
+            oracle,
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
