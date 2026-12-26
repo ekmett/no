@@ -298,6 +298,7 @@ roots = [
   "PlanTree",
   "Spine",
   "Routing",
+  "Literate",
   "Applications",
   "Separator",
   "ReducedCover",

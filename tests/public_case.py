@@ -95,6 +95,18 @@ with tempfile.TemporaryDirectory() as tmp:
     verify(pins)
     for bad in (None, "1=5", "2=6", "2=5 3=7"):
         verify(bad, reject=True)
+    # Reconstruct this same public case from a literate source.
+    lit = public / "pair.lno"
+    lit.write_text("Public position №2\n\\begin{code}\n" + source.read_text() + "\\end{code}\n")
+    assert run(no, "--air", "16", lit) == plan.read_text()
+    assert run(lean, "--relation", lit, plan, values) == run(lean, "--relation", source, plan, values)
+    case.write_text(run(cli, "--publish", *kind, lit, plan, values))
+    assert case.read_text().split() == [pins]
+    run(cli, "--specialize", *kind, lit, plan, case, work / "residual")
+    assert (work / "residual").read_bytes() == new.read_bytes()
+    run(cli, *reader, lit, plan, "--public", case, proof, cwd=public)
+    lit.unlink()
+
     # A public local that aliases y identifies the same shared cell.
     # The proof still applies, but its source now requires the local name.
     source.write_text("pair : nat -> nat -> nat -> type\npair x y z = lt x z & lt chosen z\n"

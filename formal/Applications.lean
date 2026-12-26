@@ -1,3 +1,4 @@
+import Literate
 import EventProof
 import Spine
 import Candidates
@@ -162,10 +163,11 @@ def derive (s : EventText.Signature) : Option (Rule (outer s.globals) s.target.t
 -- The compact and branching layouts implement the same contract. A
 -- signature admitting only atomic argument reads can take the cheaper
 -- path when there are no external object constants.
-structure Compiler (s : EventText.Signature) where
+structure Compiler (source : String) (s : EventText.Signature) where
   tape : Plan
   inputs : Evidence → Option (List Nat)
   evidence : Values → Evidence
+  bound : ∃ front, tape.slots = front ++ Compare.publicWords source
   width : tape.width = 256
   valid : ∀ {inputs xs}, prepare tape inputs = some xs → Record.check tape inputs = true →
     Quantitative.verify s.globals (List.replicate s.globals.length .many)
@@ -179,13 +181,14 @@ private def simple : Ty → Bool
   | .neg a => simple a
   | _ => true
 
-private def compileCore (source : String) (s : EventText.Signature) : Option (Compiler s) := do
+private def compileCore (source : String) (s : EventText.Signature) : Option (Compiler source s) := do
   if empty : s.globals = [] then
     if let some h := Spine.shape s then
       match emitted : Spine.compile h.problem with
       | none => failure
       | some b =>
-        return ⟨Spine.plan source b, Spine.inputs h.problem b, Spine.term h.problem b, rfl, by
+        return ⟨Spine.plan source b, Spine.inputs h.problem b, Spine.term h.problem b,
+          ⟨_,rfl⟩,rfl,by
           intro inputs xs ready ok
           have proof := Spine.transfer emitted ready ok
           rw [Levels.accepts_eq,Quantitative.closed,decide_eq_true_eq] at proof
@@ -194,12 +197,14 @@ private def compileCore (source : String) (s : EventText.Signature) : Option (Co
   let r ← derive s
   let n := r.bits
   let b := assemble r n
-  return ⟨b.plan source n,b.project,b.term,rfl,fun ready ok => transfer r ready ok⟩
+  return ⟨b.plan source n,b.project,b.term,
+    ⟨prefixSlots n ++ b.slots ++ [none],by simp [Block.plan]⟩,
+    rfl,fun ready ok => transfer r ready ok⟩
 
 -- Both branches retain the source interpretation, including the
 -- declaration order under which each reconstructed term is checked.
 inductive Program (source : String) (h : EventText.Header) where
-  | core (s : EventText.Signature) (parsed : EventText.core h = some s) (p : Compiler s)
+  | core (s : EventText.Signature) (parsed : EventText.core h = some s) (p : Compiler source s)
   | mixed (p : PlanTree.Program h)
 
 namespace Program
@@ -208,6 +213,14 @@ variable {source : String} {h : EventText.Header}
 def tape : Program source h → Plan
   | .core _ _ p => p.tape
   | .mixed p => p.plan source
+
+-- Parsing sees the code. All three layout choices still append the
+-- original UTF-8 source, including prose and literate markup.
+theorem bound (p : Program source h) :
+    ∃ front, p.tape.slots = front ++ Compare.publicWords source := by
+  cases p with
+  | core _ _ c => exact c.bound
+  | mixed t => exact ⟨t.tree.slots,rfl⟩
 
 def Reads (g : EventText.Graph) (v : Values) : Program source h → Prop
   | .core s _ p => CheckEvents.Reads (g.statement s) [] g.root (p.evidence v)
@@ -335,17 +348,36 @@ private def buildTarget (source : String) (h : EventText.Header) : Option (Emiss
 def compile (source : String) (h : EventText.Header) : Option (Program source h) :=
   (buildTarget source h).map Emission.program
 
-structure Target (source : String) where
+-- File syntax affects the checked LF header only. An omitted path
+-- denotes ordinary No for callers which already have source text.
+def headerAt (path source : String) : Option EventText.Header := do
+  guard (source.utf8ByteSize ≤ 262144)
+  EventText.header (← (Literate.source path source).toOption)
+
+theorem header_code {path source : String} {h : EventText.Header}
+    (yes : headerAt path source = some h) :
+    ∃ code, Literate.source path source = .ok code ∧
+      code.utf8ByteSize = source.utf8ByteSize ∧ EventText.header code = some h := by
+  obtain ⟨_,_,next⟩ := Option.bind_eq_some_iff.mp yes
+  obtain ⟨code,decoded,parsed⟩ := Option.bind_eq_some_iff.mp next
+  cases e : Literate.source path source with
+  | error => rw [e] at decoded; contradiction
+  | ok text =>
+    rw [e] at decoded
+    cases decoded
+    exact ⟨code,rfl,Literate.source_size e,parsed⟩
+
+structure Target (source : String) (path : String := "") where
   header : EventText.Header
   program : Program source header
   text : String
-  parsed : EventText.header source = some header
+  parsed : headerAt path source = some header
   built : compile source header = some program
   rendered : text = Compare.render program.tape
   decoded : TextRecord.decodePlan text = some program.tape
 
-def target (source : String) : Option (Target source) := do
-  match parsed : EventText.header source with
+def target (source : String) (path : String := "") : Option (Target source path) := do
+  match parsed : headerAt path source with
   | none => failure
   | some s =>
     match built : buildTarget source s with
@@ -353,21 +385,22 @@ def target (source : String) : Option (Target source) := do
     | some e =>
       return ⟨s,e.program,e.text,parsed,by simp [compile,built],e.rendered,e.decoded⟩
 
-def planText (source : String) : Option String := do
-  let t ← target source
+def planText (source : String) (path : String := "") : Option String := do
+  let t ← target source path
   return t.text
 
-def valuesText (dag source : String) : Option String := do
-  let t ← target source
+def valuesText (dag source : String) (path : String := "") : Option String := do
+  let t ← target source path
   let g ← EventText.readGraph t.header dag
   let result ← t.program.openGraph g
   let record := Compare.words result.words ++ "\n"
   guard (Boundary.record t.program.tape record = some result.words)
   return record
 
-def linkText (source tape record : String) (dag : Option String := none) : Bool :=
+def linkText (source tape record : String) (dag : Option String := none)
+    (path : String := "") : Bool :=
   let result : Option Bool := do
-    let t ← target source
+    let t ← target source path
     guard (tape = t.text)
     let inputs ← Boundary.record t.program.tape record
     match dag with
@@ -378,11 +411,18 @@ def linkText (source tape record : String) (dag : Option String := none) : Bool 
       return decide (inputs = projected.words)
   result == some true
 
+def planFile (path source : String) := planText source path
+def valuesFile (dag path source : String) := valuesText dag source path
+def linkFile (path source tape record : String) (dag : Option String := none) :=
+  linkText source tape record dag path
+
+variable {path : String}
+
 -- Full and compact texts agree precisely at the reconstructed input
 -- vector. The graph itself does not participate in selecting the plan.
 theorem graph_iff {source tape record dag} :
-    linkText source tape record (some dag) = true ↔
-    ∃ t : Target source, target source = some t ∧ tape = t.text ∧
+    linkText source tape record (some dag) path = true ↔
+    ∃ t : Target source path, target source path = some t ∧ tape = t.text ∧
       ∃ g, EventText.readGraph t.header dag = some g ∧
         ∃ o, t.program.openGraph g = some o ∧
           Boundary.record t.program.tape record = some o.words := by
@@ -394,21 +434,21 @@ theorem graph_iff {source tape record dag} :
     exact ⟨t,built,eq,o.words,read,g,graph,o,projected,rfl⟩
 
 theorem graph_readback {source tape record dag}
-    (ok : linkText source tape record (some dag) = true) :
-    ∃ t : Target source, ∃ g words xs, target source = some t ∧ tape = t.text ∧
+    (ok : linkText source tape record (some dag) path = true) :
+    ∃ t : Target source path, ∃ g words xs, target source path = some t ∧ tape = t.text ∧
       EventText.readGraph t.header dag = some g ∧
       Boundary.record t.program.tape record = some words ∧
       prepare t.program.tape words = some xs ∧
       t.program.Annotated g (values xs) ∧ t.program.Reads g (values xs) ∧
-      t.program.Valid (values xs) ∧ linkText source tape record = true := by
+      t.program.Valid (values xs) ∧ linkText source tape record none path = true := by
   obtain ⟨t,built,rfl,g,graph,o,projected,read⟩ := graph_iff.mp ok
   exact ⟨t,g,o.words,o.xs,built,rfl,graph,read,o.ready,t.program.annotation projected,
     o.origin,t.program.sound o.ready o.checked,by simp [linkText,built,guard,read,o.checked]⟩
 
-theorem graph_record {source dag full} (ok : valuesText dag source = some full) :
-    ∃ t : Target source, ∃ words, target source = some t ∧
+theorem graph_record {source dag full} (ok : valuesText dag source path = some full) :
+    ∃ t : Target source path, ∃ words, target source path = some t ∧
       Boundary.record t.program.tape full = some words ∧
-      ∀ record, linkText source t.text record (some dag) = true ↔
+      ∀ record, linkText source t.text record (some dag) path = true ↔
         Boundary.record t.program.tape record = some words := by
   simp [valuesText,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨t,built,g,graph,o,projected,read,rfl⟩ := ok
@@ -418,25 +458,25 @@ theorem graph_record {source dag full} (ok : valuesText dag source = some full) 
 
 -- Projection recovers evidence for the supplied graph. Only the public
 -- source, rendered plan and opening are needed to verify inhabitation.
-theorem readback {source dag record} (ok : valuesText dag source = some record) :
-    ∃ t : Target source, ∃ g words xs, target source = some t ∧
+theorem readback {source dag record} (ok : valuesText dag source path = some record) :
+    ∃ t : Target source path, ∃ g words xs, target source path = some t ∧
       EventText.readGraph t.header dag = some g ∧
       Boundary.record t.program.tape record = some words ∧
       prepare t.program.tape words = some xs ∧
       t.program.Reads g (values xs) ∧ t.program.Valid (values xs) ∧
-      linkText source t.text record = true := by
+      linkText source t.text record none path = true := by
   simp [valuesText,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨t,ht,g,graph,result,_,read,rfl⟩ := ok
   exact ⟨t,g,result.words,result.xs,ht,graph,read,result.ready,result.origin,
     t.program.sound result.ready result.checked,by simp [linkText,ht,read,result.checked,guard]⟩
 
-theorem produced {dag source record} (ok : valuesText dag source = some record) :
-    ∃ tape, planText source = some tape ∧ linkText source tape record = true := by
+theorem produced {dag source record} (ok : valuesText dag source path = some record) :
+    ∃ tape, planText source path = some tape ∧ linkText source tape record none path = true := by
   obtain ⟨t,_,_,_,built,_,_,_,_,_,linked⟩ := readback ok
   exact ⟨t.text,by simp [planText,built],linked⟩
 
-theorem text_evidence {source tape record} (ok : linkText source tape record = true) :
-    ∃ s, ∃ p : Program source s, ∃ inputs xs, EventText.header source = some s ∧
+theorem text_evidence {source tape record} (ok : linkText source tape record none path = true) :
+    ∃ s, ∃ p : Program source s, ∃ inputs xs, headerAt path source = some s ∧
       compile source s = some p ∧ tape = Compare.render p.tape ∧
       TextRecord.decodePlan tape = some p.tape ∧
       Boundary.record p.tape record = some inputs ∧
@@ -453,7 +493,7 @@ theorem text_evidence {source tape record} (ok : linkText source tape record = t
 -- acceptance at three distinct, certified primes suffices under the
 -- residual theorem's authentication and exact-definition hypotheses.
 theorem frequent_link {source tape record p inputs xs qs}
-    (built : planText source = some tape)
+    (built : planText source path = some tape)
     (decoded : TextRecord.decodePlan tape = some p)
     (opening : Boundary.record p record = some inputs)
     (ready : prepare p inputs = some xs)
@@ -461,7 +501,7 @@ theorem frequent_link {source tape record p inputs xs qs}
     (unique : List.Nodup qs) (cert : ∀ q ∈ qs, Candidates.Certified q)
     (passes : ∀ q ∈ qs, SampledTrace.FrequentAt (Boundary.residuals p) (values xs) q)
     (many : 2 < qs.length) :
-    linkText source tape record = true := by
+    linkText source tape record none path = true := by
   obtain ⟨sep,large⟩ := Candidates.bounds unique cert
   simp [planText,Option.bind_eq_some_iff] at built
   obtain ⟨t,ht,rfl⟩ := built
@@ -474,6 +514,8 @@ theorem frequent_link {source tape record p inputs xs qs}
   have checked := Residual.frequent ready exactDefs sep large passes (by omega)
   simp [linkText,ht,opening,checked,guard]
 
+#print axioms header_code
+#print axioms Program.bound
 #print axioms Program.annotation
 #print axioms graph_iff
 #print axioms graph_readback

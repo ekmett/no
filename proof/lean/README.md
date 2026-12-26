@@ -14,6 +14,18 @@ python3 tests/lean_projection.py "$r" "$k"
 The test compares exact checks in Rust and Lean, then checks fresh
 native proofs for both layouts and both opening encodings.
 
+Only `SOURCE` operands use literate syntax for a `.lno` path. The
+256 KiB limit and UTF-8 check apply to the original file. Natural and
+signed queries use the extracted code and keep their usual arithmetic
+meaning. Plans, records, cases, nonces, graphs and proof files keep
+their own formats regardless of filename.
+
+For `--spine-plan`, `--spine-values`, `--link-spine` and
+`--verify-gold-spine`, use the same source bytes throughout. The
+[spine plan](../../formal/GoldSpine.lean) includes the original UTF-8
+bytes as public constants. Even an edit to prose alone requires a new
+plan and proof.
+
 ## Experimental Goldilocks proofs
 
 **Proofs can disclose witness data.** To produce a proof in Lean,

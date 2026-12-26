@@ -8,7 +8,6 @@ namespace No.GoldSpine
 open Encoding (Bytes)
 open Applications (target Target)
 open NativeWorld (Tape hashes pool)
-open GoldVerifierInput (Bounded)
 open GoldProtocol (Mode)
 open NativeFri (Suite)
 open GoldFinish (Observer)
@@ -16,11 +15,11 @@ open GoldRawRate (error maxWindows)
 open GoldRawSound (world)
 open Distance (count)
 
-variable {input : ByteArray} {source : String} {t : Target source}
+variable {path : String} {input : ByteArray} {source : String} {t : Target source path}
 
-theorem read_eq (bounded : Bounded input source) (built : target source = some t)
+theorem read_eq (bounded : Original input source) (built : target source path = some t)
     (mode : Mode) (hash : Suite) (proof : Bytes) :
-    read input mode hash proof = GoldWire.read t.text.toUTF8 none mode hash proof :=
+    read input mode hash proof path = GoldWire.read t.text.toUTF8 none mode hash proof :=
   (verify_eq bounded built hash 256 mode proof).trans
     (GoldWire.verdict (rel:=none) (q:=none) (GoldWire.canonical t.decoded).1 trivial
       hash mode proof).symm
@@ -28,17 +27,17 @@ theorem read_eq (bounded : Bounded input source) (built : target source = some t
 -- In the core branch Valid checks the empty linear context and gives
 -- Core.Has for the erased term. In the mixed branch it checks Index.verify,
 -- truth under valid interpretations and the empty final usage state.
-def Established (input : ByteArray) :=
-  ∃ src, Bounded input src ∧ ∃ result : Target src, target src = some result ∧
+def Established (input : ByteArray) (path : String := "") :=
+  ∃ src, Original input src ∧ ∃ result : Target src path, target src path = some result ∧
     ∃ words xs, Record.prepare result.program.tape words = some xs ∧
       Record.check result.program.tape words = true ∧
       result.program.Valid (Record.values xs)
 
-theorem established_iff (bounded : Bounded input source) (built : target source = some t) :
-    Established input ↔ ∃ words, Record.check t.program.tape words = true := by
+theorem established_iff (bounded : Original input source) (built : target source path = some t) :
+    Established input path ↔ ∃ words, Record.check t.program.tape words = true := by
   constructor
   · rintro ⟨src,incoming,result,replayed,words,_,_,checked,_⟩
-    cases Option.some.inj (incoming.2.symm.trans bounded.2)
+    cases Option.some.inj (incoming.1.2.symm.trans bounded.1.2)
     cases Option.some.inj (replayed.symm.trans built)
     exact ⟨words,checked⟩
   · rintro ⟨words,checked⟩
@@ -62,8 +61,9 @@ def Evidence (h : EventText.Header) : Prop :=
       (∀ w R ρ δ μ, Index.Valid w R ρ Γ δ μ → Index.holds w R ρ a δ μ) ∧
       Usage.run (e.flow (Index.signature Γ)) [] = some [])
 
-def InhabitedSource (input : ByteArray) :=
-  ∃ src h, Bounded input src ∧ EventText.header src = some h ∧ Evidence h
+def InhabitedSource (input : ByteArray) (path : String := "") :=
+  ∃ src code h, Original input src ∧ Literate.source path src = .ok code ∧
+    EventText.header code = some h ∧ Evidence h
 
 theorem evidence {h : EventText.Header} {p : Applications.Program source h} {v : Values}
     (valid : p.Valid v) : Evidence h := by
@@ -71,23 +71,24 @@ theorem evidence {h : EventText.Header} {p : Applications.Program source h} {v :
   | core s parsed c => exact .inl ⟨s,parsed,c.evidence v,valid⟩
   | mixed p => exact .inr ⟨p.expanded,p.declarations,p.target,p.source,p.evidence v,valid⟩
 
-theorem Established.inhabited (ok : Established input) : InhabitedSource input := by
+theorem Established.inhabited (ok : Established input path) : InhabitedSource input path := by
   obtain ⟨src,source,t,_,_,_,_,_,valid⟩ := ok
-  exact ⟨src,t.header,source,t.parsed,evidence valid⟩
+  obtain ⟨code,decoded,_,parsed⟩ := Applications.header_code t.parsed
+  exact ⟨src,code,t.header,source,decoded,parsed,evidence valid⟩
 
 variable {text : String} {P : Record.Plan} {mode : Mode} {fuel : Nat}
     {obs : Observer} {ω : Tape}
 
 -- Count all submissions against the same plan. Even the choice among
--- different source spellings giving that exact plan may vary with ω.
+-- source path and bytes giving that exact plan may vary with ω.
 def FalseFile (text : String) (mode : Mode) (fuel : Nat) (obs : Observer) (ω : Tape) :=
-  ∃ b ∈ obs.value (hashes ω), ∃ src, plan src = some text ∧
-    verify (hashes ω) fuel mode src b = true ∧ ¬Established src
+  ∃ b ∈ obs.value (hashes ω), ∃ src path, plan src path = some text ∧
+    verify (hashes ω) fuel mode src b path = true ∧ ¬Established src path
 
 theorem rejected (parsed : TextRecord.decodePlan text = some P)
     (bad : FalseFile text mode fuel obs ω) :
     GoldCorrect.Accepts text mode fuel obs ω ∧ ∀ xs, Record.check P xs = false := by
-  obtain ⟨b,sent,src,reader,pass,no⟩ := bad
+  obtain ⟨b,sent,src,path,reader,pass,no⟩ := bad
   obtain ⟨_,bounded,t,built,rfl⟩ := plan_iff.mp reader
   cases Option.some.inj (parsed.symm.trans t.decoded)
   rw [verify_eq bounded built] at pass
@@ -117,26 +118,26 @@ theorem every_observer (parsed : TextRecord.decodePlan text = some P) (m : Mode)
 
 -- The monitor charges the same calls as the arithmetic reader. If
 -- source compilation fails, the reader rejects before asking for bytes.
-def monitor (input : ByteArray) (mode : Mode) (obs : Observer) :=
-  match plan input with
+def monitor (input : ByteArray) (mode : Mode) (obs : Observer) (path : String := "") :=
+  match plan input path with
   | none => obs
   | some text =>
     match TextRecord.decodePlan text with
     | none => obs
     | some p => GoldCorrect.completed p mode 256 text obs
 
-def Accepts (input : ByteArray) (mode : Mode) (obs : Observer) (ω : Tape) :=
-  ∃ b ∈ obs.value (hashes ω), read input mode (hashes ω) b = true
+def Accepts (input : ByteArray) (mode : Mode) (obs : Observer) (path : String) (ω : Tape) :=
+  ∃ b ∈ obs.value (hashes ω), read input mode (hashes ω) b path = true
 
-theorem sound (input : ByteArray) (mode : Mode) (obs : Observer) :
-    let prog := monitor input mode obs
+theorem sound (input : ByteArray) (mode : Mode) (obs : Observer) (path : String := "") :
+    let prog := monitor input mode obs path
     let q := (NativeManifest.plan prog).queries
     let tapes := world prog 256
     0 < tapes.length ∧
-    2^256 * count tapes (fun ω => Accepts input mode obs ω ∧ ¬Established input) ≤
+    2^256 * count tapes (fun ω => Accepts input mode obs path ω ∧ ¬Established input path) ≤
       error q (q*maxWindows prog) * tapes.length := by
   refine ⟨GoldRawSound.live ..,?_⟩
-  cases chosen : plan input with
+  cases chosen : plan input path with
   | none =>
     rw [Distance.count_zero,Nat.mul_zero]
     · exact Nat.zero_le _
@@ -146,23 +147,23 @@ theorem sound (input : ByteArray) (mode : Mode) (obs : Observer) :
     contradiction
   | some t =>
     obtain ⟨_,_,p,_,rfl⟩ := plan_iff.mp chosen
-    rw [show monitor input mode obs = GoldCorrect.completed p.program.tape mode 256 p.text obs by
+    rw [show monitor input mode obs path = GoldCorrect.completed p.program.tape mode 256 p.text obs by
       simp only [monitor,chosen,p.decoded]]
     apply Nat.le_trans _ (every_observer p.decoded mode 256 obs).2
     apply Nat.mul_le_mul_left
     apply Distance.mono
-    exact fun _ _ ⟨⟨b,sent,ok⟩,bad⟩ => ⟨b,sent,input,chosen,ok,bad⟩
+    exact fun _ _ ⟨⟨b,sent,ok⟩,bad⟩ => ⟨b,sent,input,path,chosen,ok,bad⟩
 
-theorem inhabitation (input : ByteArray) (mode : Mode) (obs : Observer)
-    (empty : ¬InhabitedSource input) :
-    let prog := monitor input mode obs
+theorem inhabitation (input : ByteArray) (mode : Mode) (obs : Observer) {path : String}
+    (empty : ¬InhabitedSource input path) :
+    let prog := monitor input mode obs path
     let q := (NativeManifest.plan prog).queries
     let tapes := world prog 256
     0 < tapes.length ∧
-    2^256 * count tapes (Accepts input mode obs) ≤
+    2^256 * count tapes (Accepts input mode obs path) ≤
       error q (q*maxWindows prog) * tapes.length := by
-  have no : ¬Established input := fun yes => empty yes.inhabited
-  simpa only [no,not_false_eq_true,and_true] using sound input mode obs
+  have no : ¬Established input path := fun yes => empty yes.inhabited
+  simpa only [no,not_false_eq_true,and_true] using sound input mode obs path
 
 -- Reuse a shared population with an existing producer and observer,
 -- preserving its call and window budgets for this exact target.
@@ -176,7 +177,7 @@ theorem wire {s : NativeRaw.Support} {h Q G : Nat}
   apply Nat.le_trans _ (law Q G budget spent)
   apply Nat.mul_le_mul_left
   apply Distance.mono
-  rintro ω _ ⟨b,sent,src,reader,pass,no⟩
+  rintro ω _ ⟨b,sent,src,path,reader,pass,no⟩
   obtain ⟨_,bounded,t,built,rfl⟩ := plan_iff.mp reader
   cases Option.some.inj (parsed.symm.trans t.decoded)
   refine ⟨b,sent,none,(read_eq bounded built mode (hashes ω) b) ▸ pass,?_⟩

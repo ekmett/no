@@ -1,6 +1,7 @@
 import EventProof
 import SubjectTagSource
 import Applications
+import Literate
 import LinkedText
 import ArithmeticText
 import BoardText
@@ -151,6 +152,13 @@ private def read (file : String) : IO String := do
   if file.isEmpty then throw (IO.userError "empty file name")
   IO.FS.readFile file
 
+-- Only SOURCE operands use this loader. Spine readers also need the
+-- original source bytes, so those calls pass the raw text and path.
+private def readSource (path : String) : IO String := do
+  match No.Literate.source path (← read path) with
+  | .ok text => return text
+  | .error reason => throw (IO.userError s!"{path}: {reason}")
+
 private def reject (reason : String) : IO UInt32 := do
   IO.eprintln reason
   return 1
@@ -285,14 +293,14 @@ private def optionalGraph : List String → Option (Option String)
 private def linkSpine (args : List String) : IO UInt32 := do
   let source :: tape :: record :: rest := args | return 2
   let some graph := optionalGraph rest | return 2
-  let ok := No.Applications.linkText (← read source) (← read tape) (← read record)
+  let ok := No.Applications.linkFile source (← read source) (← read tape) (← read record)
     (← graph.mapM read)
   verdict ok "accept spine link" "rejected linear application link"
 
 private def linkSigned (args : List String) : IO UInt32 := do
   let width :: source :: ring :: record :: rest := args | return 2
   let some graph := optionalGraph rest | return 2
-  let file ← read source
+  let file ← readSource source
   let plan ← read ring
   let values ← read record
   let claim ← match graph with
@@ -330,7 +338,8 @@ private def singleFile (flag operand : String) (check : String → IO UInt32) : 
 private def signedValues (project : No.SignedText.Problem → List Nat → List Nat)
     (args : List String) : IO UInt32 := do
   let [width,source,answer] := args | return 2
-  let some d := No.SignedText.problem width (← read source) | reject "invalid signed width or relation"
+  let some d := No.SignedText.problem width (← readSource source)
+    | reject "invalid signed width or relation"
   let row ← read answer
   let values := if row.startsWith "NO-LF-1\n" then do
       let (g,shown) ← No.SignedGraph.readGraph d.call row
@@ -349,46 +358,51 @@ private def commands : List Command := [
       return ← reject s!"incoherent tensor challenge at ({x}, {y}), left {o.first x y}, right {o.second x y}"
     IO.println "accept coherent tensor challenge on all naturals"
     return 0,
-  singleFile "--spine-plan" "SOURCE" fun source => do
-    output (No.Applications.planText source) "invalid linear application source or plan" IO.print,
+  positional "--spine-plan" "SOURCE" fun args => do
+    let [source] := args | return 2
+    output (No.Applications.planFile source (← read source))
+      "invalid linear application source or plan" IO.print,
   positional "--spine-values" "DAG SOURCE" fun args => do
     let [dag,source] := args | return 2
-    output (No.Applications.valuesText (← read dag) (← read source))
+    output (No.Applications.valuesFile (← read dag) source (← read source))
       "rejected linear application assignment" IO.print,
   positional "--link-spine" "SOURCE PLAN RECORD [DAG]" linkSpine,
   positional "--inspect-subject" "DAG SOURCE" fun args => do
     let [dag,source] := args | return 2
-    let result := No.EventText.Subject.inspect (← read source) (← read dag)
+    let result := No.EventText.Subject.inspect (← readSource source) (← read dag)
     output (result.map No.EventText.Subject.Report.render) "no matching subject certificate",
   positional "--event-plan" "DAG SOURCE" fun args => do
     let [dag,source] := args | return 2
-    output (No.EventProof.planText (← read dag) (← read source))
+    output (No.EventProof.planText (← read dag) (← readSource source))
       "invalid LF graph, source or event plan" IO.print,
   positional "--event-values" "ROWS DAG SOURCE" fun args => do
     let [rows,dag,source] := args | return 2
-    output (No.EventProof.valuesText (← read rows) (← read dag) (← read source))
+    output (No.EventProof.valuesText (← read rows) (← read dag) (← readSource source))
       "rejected LF event assignment" IO.print,
   positional "--link-events" "DAG SOURCE PLAN RECORD" fun args => do
     let [dag,source,tape,record] := args | return 2
-    verdict (No.EventProof.linkText (← read dag) (← read source) (← read tape) (← read record))
+    verdict (No.EventProof.linkText (← read dag) (← readSource source) (← read tape) (← read record))
       "accept event link" "rejected LF event link",
   positional "--verify-events" "ROWS DAG SOURCE" fun args => do
     let [rows,dag,source] := args | return 2
-    verdict (No.IndexEvents.validate (← read rows) (← read dag) (← read source))
+    verdict (No.IndexEvents.validate (← read rows) (← read dag) (← readSource source))
       "accept events" "rejected LF events",
-  singleFile "--answer-support" "SOURCE" fun source => do
-    let some keys := No.AnswerSupport.lines source
+  positional "--answer-support" "SOURCE" fun args => do
+    let [source] := args | return 2
+    let some keys := No.AnswerSupport.lines (← readSource source)
       | reject "invalid scalar source, missing bound or enumeration too large"
     if keys.isEmpty then IO.println "no_answer"
     for key in keys do IO.println key
     return 0,
   positional "--signed-plan" "BITS SOURCE" fun args => do
     let [width,source] := args | return 2
-    output (No.SignedText.planText width (← read source)) "invalid signed width, relation or plan" IO.print,
+    output (No.SignedText.planText width (← readSource source))
+      "invalid signed width, relation or plan" IO.print,
   positional "--signed-values" "BITS SOURCE ANSWER" (signedValues fun _ => id),
   positional "--signed-air" "BITS SOURCE" fun args => do
     let [width,source] := args | return 2
-    output (No.SignedAir.planText width (← read source)) "invalid signed width, relation or plan" IO.print,
+    output (No.SignedAir.planText width (← readSource source))
+      "invalid signed width, relation or plan" IO.print,
   positional "--signed-air-values" "BITS SOURCE ANSWER" (signedValues No.SignedRetained.middle),
   positional "--link-signed" "BITS SOURCE RING RECORD [GRAPH]" linkSigned,
   singleFile "--candidates" "DIGESTS" fun stream => do
@@ -405,7 +419,7 @@ private def commands : List Command := [
   positional "--link-ring" "GRAPH SOURCE ORIGINAL EXPANDED RECORD" fun args => do
     let [graph,source,original,expanded,inputs] := args | return 2
     let g ← read graph
-    let src ← read source
+    let src ← readSource source
     let plan ← read original
     let ring ← read expanded
     let record ← read inputs
@@ -415,7 +429,7 @@ private def commands : List Command := [
       verdict (No.Compare.linkText g src plan ring record) "accept ring link" "rejected ring link",
   positional "--relation-values" "SOURCE PLAN ANSWER" fun args => do
     let [source,plan,answer] := args | return 2
-    let src ← read source
+    let src ← readSource source
     let original ← read plan
     let row ← read answer
     let values := if row.startsWith "NO-LF-1\n" then No.CheckedNaturalLink.graphValues src original row
@@ -423,10 +437,11 @@ private def commands : List Command := [
     output (values.map No.Compare.words) "rejected relation answer",
   positional "--relation" "SOURCE PLAN RECORD" fun args => do
     let [source,plan,record] := args | return 2
-    output (No.SourceText.validate (← read source) (← read plan) (← read record)) "rejected relation",
+    output (No.SourceText.validate (← readSource source) (← read plan) (← read record))
+      "rejected relation",
   positional "--link-relation" "GRAPH SOURCE PLAN RECORD" fun args => do
     let [graph,source,plan,inputs] := args | return 2
-    verdict (No.ArithmeticLink.validateText (← read graph) (← read source)
+    verdict (No.ArithmeticLink.validateText (← read graph) (← readSource source)
       (← read plan) (← read inputs)) "accept linked relation" "rejected relation link",
   positional "--link-term" "GRAPH PLAN CODE" fun args => do
     let [graph,plan,witness] := args | return 2
@@ -481,6 +496,7 @@ private def dispatch (args : List String) : IO UInt32 := do
     IO.println s!"usage: {batchUsage}"
     IO.println "       no-lean -h | --help"
     for c in commands do IO.println s!"       {c.usage}"
+    IO.println "SOURCE paths ending in .lno use literate No."
     IO.println "Use -- before a batch or ./ before a filename beginning with a dash."
     return 0
   | "--help" :: _ | "-h" :: _ => usage "usage: no-lean --help"

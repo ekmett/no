@@ -11,12 +11,12 @@ open GoldProtocol (Mode)
 open NativeFri (Suite)
 open GoldShared (PlainSource PaddedSource)
 
-variable {source dag full : String} {t : Target source} {words : List Nat}
+variable {source dag full path : String} {t : Target source path} {words : List Nat}
 
-structure Projection (dag full : String) (t : Target source) (words : List Nat) : Prop where
-  built : target source = some t
-  plan : GoldSpine.plan source.toUTF8 = some t.text
-  linked : Applications.linkText source t.text full (some dag) = true
+structure Projection (dag full : String) (t : Target source path) (words : List Nat) : Prop where
+  built : target source path = some t
+  plan : GoldSpine.plan source.toUTF8 path = some t.text
+  linked : Applications.linkText source t.text full (some dag) path = true
   original : ∃ g xs, EventText.readGraph t.header dag = some g ∧
     Record.prepare t.program.tape words = some xs ∧
     t.program.Reads g (Record.values xs) ∧ t.program.Annotated g (Record.values xs) ∧
@@ -26,8 +26,8 @@ structure Projection (dag full : String) (t : Target source) (words : List Nat) 
   parsed : GoldWriterInput.parse t.text.toUTF8 full.toUTF8 = .ok (t.text,words)
   size : full.toUTF8.size ≤ 638984
 
-theorem projected (ok : valuesText dag source = some full) :
-    ∃ t : Target source, ∃ words, Projection dag full t words := by
+theorem projected (ok : valuesText dag source path = some full) :
+    ∃ t : Target source path, ∃ words, Projection dag full t words := by
   simp [valuesText,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨t,built,g,graph,o,opened,read,rfl⟩ := ok
   have fit := (GoldWire.canonical t.decoded).1
@@ -38,18 +38,18 @@ theorem projected (ok : valuesText dag source = some full) :
     rfl,o.checked,GoldValues.accepted fit.1 fit.2 t.decoded o.checked,
     (GoldValues.encoded t.decoded o.checked).1⟩
 
-def Delivered (input plan values : ByteArray) (mode : Mode) (hash : Suite) (tape : Bytes) :=
+def Delivered (path : String) (input plan values : ByteArray) (mode : Mode) (hash : Suite) (tape : Bytes) :=
   ∃ proof, GoldProducer.issue hash mode plan values tape = some proof ∧
-    read input mode hash proof = true
+    read input mode hash proof path = true
 
 variable {hash : Suite}
 
 /-- No support assumption is needed to check a proof the writer actually returned. -/
-theorem issued (ok : valuesText dag source = some full) {text : String}
-    (rendered : Applications.planText source = some text) {mode : Mode} {tape proof : Bytes}
+theorem issued (ok : valuesText dag source path = some full) {text : String}
+    (rendered : Applications.planText source path = some text) {mode : Mode} {tape proof : Bytes}
     (law : NativeJoint.Xof hash)
     (hit : GoldProducer.issue hash mode text.toUTF8 full.toUTF8 tape = some proof) :
-    read source.toUTF8 mode hash proof = true := by
+    read source.toUTF8 mode hash proof path = true := by
   obtain ⟨t,_,p⟩ := projected ok
   simp [Applications.planText,p.built] at rendered
   subst text
@@ -75,7 +75,7 @@ theorem plain (src : PlainSource t.program.tape t.text) (law : NativeJoint.Xof h
     ∀ draws : List GoldPlain.Draw, draws.length = GoldTrial.cap t.program.tape + 1 →
       GoldPlain.Distinct t.program.tape draws →
       (∀ a ∈ draws, GoldPlain.Success hash 256 src.val d a) →
-      Delivered source.toUTF8 t.text.toUTF8 full.toUTF8 .plain hash
+      Delivered path source.toUTF8 t.text.toUTF8 full.toUTF8 .plain hash
         (GoldPlainReceipt.concat (draws.map GoldPlain.Draw.nonce)) := by
   obtain ⟨d,expanded,packed,write⟩ :=
     GoldPlainWriter.file_ok hash 256 src.val words law p.checked
@@ -113,7 +113,7 @@ theorem padded (src : PaddedSource t.program.tape t.text) (law : NativeJoint.Xof
       GoldPaddedWriter.Reads d tape rest t.program.tape →
       ∀ hit : GoldPaddedWriter.Selected hash src.val w.r.words d,
         ¬ GoldPaddedWriter.Refused w d hash src.val hit →
-        Delivered source.toUTF8 t.text.toUTF8 full.toUTF8 .padded hash tape := by
+        Delivered path source.toUTF8 t.text.toUTF8 full.toUTF8 .padded hash tape := by
   obtain ⟨w,orig,write⟩ := GoldPaddedWriter.complete hash src.val law p.checked
   refine ⟨w,orig,?_⟩
   intro tape rest s d fit draws hit ok
@@ -127,7 +127,7 @@ theorem padded (src : PaddedSource t.program.tape t.text) (law : NativeJoint.Xof
   rw [← src.property.1,GoldProducer.issue,ready]
   exact run.trans (by rw [GoldPaddedStream.exact,emitted]; rfl)
 
-theorem established : Established source.toUTF8 :=
+theorem established : Established source.toUTF8 path :=
   (established_iff (bounded_source t) p.built).mpr ⟨words,p.checked⟩
 
 end Projection
@@ -139,20 +139,20 @@ open SimulationVerify (after accepted)
 open Distance (count)
 set_option exponentiation.threshold 520
 
-private theorem assignment (built : target source = some t)
-    (ok : valuesText dag source = some full) :
+private theorem assignment (built : target source path = some t)
+    (ok : valuesText dag source path = some full) :
     GoldWire.Assignment t.text.toUTF8 t.text t.program.tape full.toUTF8 := by
   obtain ⟨u,xs,p⟩ := projected ok
   cases Option.some.inj (p.built.symm.trans built)
   exact ⟨xs,p.parsed,p.checked⟩
 
-private theorem delivered_eq (built : target source = some t) (mode : Mode)
+private theorem delivered_eq (built : target source path = some t) (mode : Mode)
     (hash : Suite) (tape : Bytes) :
-    Delivered source.toUTF8 t.text.toUTF8 full.toUTF8 mode hash tape =
+    Delivered path source.toUTF8 t.text.toUTF8 full.toUTF8 mode hash tape =
       GoldWire.Issued t.text.toUTF8 full.toUTF8 none mode hash tape := by
-  rw [Delivered,GoldWire.Issued,funext (read_eq (bounded_source t) built mode hash)]
+  simp only [Delivered,GoldWire.Issued,read_eq (bounded_source t) built]
 
-variable (built : target source = some t)
+variable (built : target source path = some t)
 include built
 
 /-- One finite ideal pool suffices for every successful graph projection
@@ -162,8 +162,8 @@ theorem plain_rate (src : PlainSource t.program.tape t.text) :
       let r := GoldTrial.cap t.program.tape + 1
       let trials := GoldPlainRate.worlds r (pool s h)
       0 < trials.length ∧
-      ∀ dag full, valuesText dag source = some full →
-        count trials (fun z => ¬ Delivered source.toUTF8 t.text.toUTF8 full.toUTF8
+      ∀ dag full, valuesText dag source path = some full →
+        count trials (fun z => ¬ Delivered path source.toUTF8 t.text.toUTF8 full.toUTF8
               .plain (hashes z.2) z.1.flatten) ≤
           r * GoldSelection.misses^NativeProjection.limit * trials.length /
             (2^256)^NativeProjection.limit +
@@ -197,18 +197,18 @@ theorem padded_rate {A B : Type} (src : PaddedSource t.program.tape t.text)
       let sim := SimulationDemand.ideal f.N before (after src.val probe) src.val space
       let err := GoldWriterRelease.cost history f 256
       let refuse := GoldPaddedRate.price worlds.length (2^20+68)
-      ∀ dag full, valuesText dag source = some full →
+      ∀ dag full, valuesText dag source path = some full →
         let out := GoldWire.observations src.val before probe
           t.text.toUTF8 full.toUTF8 none space
         0 < sim.length ∧ 0 < out.length ∧ out.length = trials.length ∧
         2^256 * worlds.length * count trials
-          (fun z => ¬ Delivered source.toUTF8 t.text.toUTF8 full.toUTF8
+          (fun z => ¬ Delivered path source.toUTF8 t.text.toUTF8 full.toUTF8
             .padded (hashes z.1) z.2) ≤ refuse * trials.length ∧
         LateMask.Close 1 err out sim ∧
         (∀ v ∈ out, accepted v = SimulationVerify.emitted v) ∧
         ∀ v ∈ out ++ sim, ∃ hash, NativeJoint.Xof hash ∧
           v.2.2 = (after src.val probe v.1 v.2.1).run hash ∧
-          accepted v = (v.2.1.map (read source.toUTF8 .padded hash)).getD false := by
+          accepted v = (v.2.1.map (fun b => read source.toUTF8 .padded hash b path)).getD false := by
   let f := SimulationVerify.profile src.val before probe prior later
   obtain ⟨a,n,ready⟩ := GoldShared.padded src.val history before probe src.property.2 f
   refine ⟨a,n,?_⟩

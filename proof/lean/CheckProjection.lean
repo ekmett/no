@@ -57,6 +57,16 @@ private def stream (h : IO.FS.Handle) : GoldVerifierInput.Read → IO Bool
 
 private abbrev Relation := GoldVerifierInput.Relation String
 
+-- Only SOURCE operands choose syntax by extension. Size and UTF-8
+-- checks apply to the incoming file before any prose is masked.
+private def readCode (path : String) : IO String := do
+  let bytes ← readLimited path GoldWriterInput.planLimit
+  let some raw := String.fromUTF8? bytes | throw (IO.userError "invalid UTF-8 source")
+  unless raw.toUTF8 == bytes do throw (IO.userError "invalid UTF-8 source")
+  match Literate.source path raw with
+  | .ok code => return code
+  | .error msg => throw (IO.userError msg)
+
 private def checkExact (relation : Option Relation) (root plan record nonce : String) : IO UInt32 := do
   let some pin := NativeFri.parseDigest root | reject "invalid integer commitment"
   let salt ← readBytes nonce 32
@@ -73,7 +83,7 @@ private def checkExact (relation : Option Relation) (root plan record nonce : St
     let (verify,path) := match query with
       | .natural src => (NativeExact.verifyRelation hash,src)
       | .signed width src => (NativeExact.verifySigned hash width,src)
-    let some answer := verify (← IO.FS.readFile path) planText opening salt pin
+    let some answer := verify (← readCode path) planText opening salt pin
       | return ← reject "relation or exact integer opening check failed"
     IO.println answer
   return 0
@@ -102,7 +112,7 @@ private def check (relation : Option String) (root plan record nonce statement p
       return ← reject "linked projection check failed"
     IO.println status
   | some path =>
-    let source ← IO.FS.readFile path
+    let source ← readCode path
     let some answer := NativeRelation.verify hashes fuel source planText opening salt pin mode
         statement bytes | return ← reject "relation or linked projection check failed"
     IO.println status
@@ -111,8 +121,8 @@ private def check (relation : Option String) (root plan record nonce statement p
   return 0
 
 private def readSource : Relation → IO (GoldVerifierInput.Relation ByteArray)
-  | .natural path => return .natural (← readLimited path GoldWriterInput.planLimit)
-  | .signed width path => return .signed width (← readLimited path GoldWriterInput.planLimit)
+  | .natural path => return .natural (← readCode path).toUTF8
+  | .signed width path => return .signed width (← readCode path).toUTF8
 
 -- Lean's writeNew does not let us set owner-only permissions on creation.
 @[extern "no_lean_write_fresh"]
@@ -235,7 +245,7 @@ private def checkGold (relation : Option Relation) (profile plan proof : String)
 private def checkSpine (profile source proof : String) : IO UInt32 :=
   verifyGold profile proof "proof of inhabitation relative to the declared globals" fun mode => do
     let input ← readLimited source GoldWriterInput.planLimit
-    pure (GoldSpine.prepare hashes 256 mode input)
+    pure (GoldSpine.prepare hashes 256 mode input source)
 
 def main (args : List String) : IO UInt32 := do
   match args with
