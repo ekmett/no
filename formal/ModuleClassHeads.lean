@@ -168,16 +168,45 @@ private def Inventory.name (i : Inventory a c) (slot : Nat) :
       simpa [i.known,Std.HashSet.contains_ofList] using ok⟩
   failure
 
+-- An unrestricted dictionary extends only a spine rooted at skip.
+-- A bare linear variable is still an ordinary head, never a prefix here.
+private def zeroUse : (f : Usage.Flow) → Option (PLift (UseCount.Cert f ⟨0,0⟩))
+  | .skip => some ⟨.skip⟩
+  | .seq f (.many .skip) => (zeroUse f).map fun h => ⟨.seq h.down (.many .skip)⟩
+  | _ => none
+
 private def counted (f : Usage.Flow) : Option {x : UseCount.Pair // UseCount.Cert f x} :=
   match f with
   | .read j => some ⟨⟨2^j,1⟩,.read j⟩
-  | .skip => some ⟨⟨0,0⟩,.skip⟩
-  | .seq .skip (.many .skip) => some ⟨⟨0,0⟩,.seq .skip (.many .skip)⟩
-  | _ => none
+  | f => (zeroUse f).map fun h => ⟨⟨0,0⟩,h.down⟩
+
+theorem dictionary_use {gs : Grades} {head : Proof} (skip : head.flow gs = .skip)
+    (args : List (Ty × Nat)) (unrestricted : ∀ d ∈ args, (Proof.localVar d.2).flow gs = .skip) :
+    UseCount.Cert ((args.foldl (fun f d => .app .many d.1 f (.localVar d.2)) head).flow gs)
+      ⟨0,0⟩ := by
+  apply PLift.down
+  apply Option.get (zeroUse _)
+  have start : (zeroUse (head.flow gs)).isSome := by rw [skip]; rfl
+  clear skip
+  induction args generalizing head with
+  | nil => exact start
+  | cons d ds ih =>
+    apply ih (fun x hx => unrestricted x (List.mem_cons_of_mem _ hx))
+    change (zeroUse (.seq (head.flow gs) (.many ((Proof.localVar d.2).flow gs)))).isSome
+    rw [unrestricted d (by simp), zeroUse, Option.isSome_map]
+    exact start
+
+example : (counted (.read 2)).map Subtype.val = some ⟨4,1⟩ ∧
+    (counted (.seq (.seq .skip (.many .skip)) (.many .skip))).map Subtype.val = some ⟨0,0⟩ ∧
+    (counted (.seq .skip (Quantitative.arg .one .skip))).isNone ∧
+    (counted (.seq .skip (Quantitative.arg .zero .skip))).isNone ∧
+    (counted (.seq (.read 0) (.many .skip))).isNone ∧
+    (counted (.seq .skip (.many (.read 0)))).isNone :=
+  ⟨rfl,rfl,rfl,rfl,rfl,rfl⟩
 
 variable {s : Scope}
 
-private def checked (s : Scope) (ty : Ty) (term : Proof) :
+def checked (s : Scope) (ty : Ty) (term : Proof) :
     Option {u : UseCount.Pair // Result s ty term u} := do
   if ok : term.fitsIn s.motives s.types s.indices ∧ Index.check s.context ty term then
     let ⟨usage,cert⟩ ← counted (term.flow s.grades)
@@ -462,6 +491,8 @@ theorem Legal.dispatch (h : Legal a c n true e) :
     · obtain ⟨_,_,_,_,occ,hit⟩ := r right.symm
       exact ⟨_,_,_,_,.right occ,hit⟩
 
+#print axioms dictionary_use
+#print axioms checked
 #print axioms candidates
 #print axioms heads
 #print axioms dispatch

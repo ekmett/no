@@ -38,23 +38,37 @@ private theorem generatedAt {j : Nat} (hit : j ∈ b.generated) :
   obtain ⟨i,lt,eq⟩ := List.mem_range'.mp idx
   exact .inr ⟨i,_,_,List.getElem?_eq_getElem lt,by simpa using eq⟩
 
-theorem View.valid (c : View b g sites) (v R ρ δ μ) :
+-- The caller and the planner use the same coverage, unpacker and
+-- strict-prefix obligations. They can obtain the definition bodies
+-- from different graphs without changing the model.
+theorem Bundle.valid {s : Statement}
+    (profile : model b.header g = some s)
+    (coverage : b.positions.mergeSort = List.range b.header.objects.length)
+    (unpack : ∀ d ∈ b.classes, validUnpack b.header d.block d.unpack)
+    (definitions : ∀ e ∈ b.entries, ∃ graph i, Nonempty (Definition s e graph i)) (v R ρ δ μ) :
     Index.Valid (atoms (interpretation b.header v R)) (families (interpretation b.header v R))
-      ρ c.state.globals δ μ := by
-  apply valid_with_bodies c.profile
+      ρ s.globals δ μ := by
+  apply valid_with_bodies profile
   intro j a inside slot external
   have mem : j ∈ b.positions :=
-    (List.mergeSort_perm b.positions _).mem_iff.mp (c.coverage.symm ▸ List.mem_range.mpr inside)
+    (List.mergeSort_perm b.positions _).mem_iff.mp (coverage.symm ▸ List.mem_range.mpr inside)
   rcases List.mem_append.mp mem with early | entry
   · rcases List.mem_append.mp early with data | generated
     · exact False.elim (external (generatedAt data))
     obtain ⟨block,h,rfl⟩ := List.mem_map.mp generated
-    exact .inr (unpack_meaning c.profile slot (c.unpack _ h) v R ρ δ μ)
+    exact .inr (unpack_meaning profile slot (unpack _ h) v R ρ δ μ)
   obtain ⟨e,h,rfl⟩ := List.mem_map.mp entry
-  obtain ⟨_,_,⟨body⟩⟩ := c.definition h
+  obtain ⟨_,_,⟨body⟩⟩ := definitions _ h
   obtain rfl : a = Index.normal body.target := Option.some.inj (slot.symm.trans
     (by simp [Statement.globals,body.declared]))
   exact .inl ⟨_,body.verified⟩
+
+theorem View.valid (c : View b g sites) (v R ρ δ μ) :
+    Index.Valid (atoms (interpretation b.header v R)) (families (interpretation b.header v R))
+      ρ c.state.globals δ μ :=
+  Bundle.valid c.profile c.coverage c.unpack (fun _ => c.definition) v R ρ δ μ
+
+#print axioms Bundle.valid
 
 theorem View.judgment (c : View b g sites) :
     ClosedJudgment b.header c.state c.checked.caller :=

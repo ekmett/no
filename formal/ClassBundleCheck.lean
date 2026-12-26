@@ -34,6 +34,16 @@ def Bundle.catalog (b : Bundle) (sites : List BodySite) :=
 def Bundle.ordered (b : Bundle) (sites : List BodySite) :=
   (b.live sites).mergeSort fun x y => decide (x.1 ≤ y.1)
 
+-- These obligations belong to the full declaration table, independently
+-- of which definition sites a caller happens to reach.
+def Bundle.layout (b : Bundle) : Option (PLift
+    (b.positions.mergeSort = List.range b.header.objects.length ∧
+      ∀ d ∈ b.classes, validUnpack b.header d.block d.unpack)) := do
+  if coverage : b.positions.mergeSort = List.range b.header.objects.length then
+    if unpack : b.classes.all (fun d => validUnpack b.header d.block d.unpack) then
+      return ⟨coverage,List.all_eq_true.mp unpack⟩
+  failure
+
 structure View (b : Bundle) (g : Graph) (sites : List BodySite) where
   state : Statement
   graph : state.graph = g
@@ -45,16 +55,15 @@ structure View (b : Bundle) (g : Graph) (sites : List BodySite) where
 
 def view (b : Bundle) (g : Graph) (sites : List BodySite) :
     Option (View b g sites) := do
-  if coverage : b.positions.mergeSort = List.range b.header.objects.length then
-    if unpack : b.classes.all (fun d => validUnpack b.header d.block d.unpack) then
-      if reached : b.active sites then
-        let ⟨s,profile⟩ ← (model b.header g).attach
-        have same : s.graph = g := by
-          simp [model,Option.bind_eq_some_iff] at profile
-          obtain ⟨_,_,_,rfl⟩ := profile
-          rfl
-        let checked ← verifyEntries b.header s sites (b.ordered sites) (b.missing sites) (b.catalog sites)
-        return ⟨s,same,profile,coverage,List.all_eq_true.mp unpack,reached,checked⟩
+  let ⟨coverage,unpack⟩ ← b.layout
+  if reached : b.active sites then
+    let ⟨s,profile⟩ ← (model b.header g).attach
+    have same : s.graph = g := by
+      simp [model,Option.bind_eq_some_iff] at profile
+      obtain ⟨_,_,_,rfl⟩ := profile
+      rfl
+    let checked ← verifyEntries b.header s sites (b.ordered sites) (b.missing sites) (b.catalog sites)
+    return ⟨s,same,profile,coverage,unpack,reached,checked⟩
   failure
 
 #print axioms view
