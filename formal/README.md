@@ -8137,6 +8137,13 @@ bind the public layout and authenticate the matrix scattered from
 that input. The frequency conditions of [MaskedSound](MaskedSound.lean)
 still apply within every counted field.
 
+[SupportImage.image_iff](SupportImage.lean) gives the exact image of
+this decoder for a valid public plan. The matrix must have the bound
+header and zeroes outside the public byte positions. Every other byte
+is free before residual checks. `pull` gathers the unique physical
+input in declaration and coin order. Scattering it preserves all active
+bytes and clears the padding, even for a wrong retained product.
+
 A protocol still needs to bind the record and reserve to the same
 commitment and authenticate the combined replies. These simulations
 exclude correlated coins, reuse across tables, integer disclosures,

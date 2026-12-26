@@ -788,6 +788,7 @@ roots = [
   "FrameView",
   "SupportFrame",
   "SupportBody",
+  "SupportImage",
   "Sudoku",
   "Board",
   "Perm9",
