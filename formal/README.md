@@ -2285,7 +2285,9 @@ row to its source prefix, including definitions absent from the graph.
 and `View.judgment` gives the same closed judgment through
 [ClosedDispatch.sound](ClosedDispatchSound.lean). Ordinary class goals
 also support [public planning](#class-dispatch-from-public-sources).
-Foundation equalities and class refinements retain their single-class scope.
+Standalone foundation equalities retain their single-class scope.
+[Class refinements](#typing-the-complete-refinement-package) can
+combine methods from several classes.
 
 [unary_prior](ClosedDispatchSound.lean) and
 [checkClasses_prior](ClosedDispatch.lean) preserve the original
@@ -2691,7 +2693,24 @@ context. The method and dictionary types come from their
 [registered slots](RefinementLookup.lean). The [payload check](RefinementPayload.lean)
 also works under the two extra binders of a Church introduction.
 
-The first erased argument to `refine` is the function type `A -o A`.
+For [the panel example](../LF.md#reading-the-panel-after-feeding),
+[MixedSource](MixedSource.lean) resolves the inputs at `dispenser`
+and the outputs at `lamp`. Both types must be visible enumerations
+with nullary constructors. [The source selection](MixedClosed.lean)
+preserves the previous checker for every accepted unary request,
+including its graph refusals. The ordered assembly checks every body,
+including those absent from the submitted graph.
+
+[GroupedActions](GroupedActions.lean) checks a bare method or helper
+or a nonempty chain of linear calls with matching intermediate types.
+Each call requires a visible carrier and all its authorized providers.
+Each call on each listed input receives at most 256 reduction steps
+out of 16,384 shared steps, counting repetitions.
+[MixedTyping](MixedTyping.lean) retains the original package, function
+and evidence rows. Raw payload replay charges the caller and the
+declared type of every reference against 32,768 nodes.
+
+The first erased argument to `refine` is the function type `A -o B`.
 [Has.productArg](SubjectFlow.lean) requires a product of object sort.
 [Formation](RawFormation.lean) checks its domain in the original context
 and its codomain under the binder. A kinded domain requires grade zero.
@@ -2709,9 +2728,9 @@ untouched. The package consumes its live function once.
 `Subject.Replay.Has` treats classes as ordinary LF families. The
 [Rust kernel](../src/core/lf.rs) also requires implicit, unrestricted
 binders for registered class constraints. Here `Has.productArg` applies
-only to the public data carrier's linear endomorphism type `A -o A`.
-[Class checking](ModuleClassHeads.lean) separately validates the
-dictionary and its provider. General Rust kernel equivalence remains
+only to the linear function type between the two public data carriers.
+[Class checking](ModuleClassHeads.lean) and the [ordered registry](ModuleClassValidity.lean)
+separately validate the required dictionaries and their providers. General Rust kernel equivalence remains
 unproved.
 
 [Holds.refinement](GoldRefinementTyping.lean) gives one function usable

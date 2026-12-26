@@ -211,19 +211,21 @@ private def evaluate (q : Request src) (c : Certificate q.assembly.probe) (e : P
       return ⟨.bare auth.down ok⟩
     failure
 
-def check (src : ModuleSource.Source) (dag : String) : Bool := (do
-  let q ← RefineSource.read src
+def checkRequest (q : Request src) (dag : String) : Option Unit := do
   let c ← ModuleClassDeclarations.prepare q.assembly.probe
   let r ← read q c dag
   let _ ← evaluate q c r.view.checked.caller.term
-  some () : Option Unit).isSome
+  some ()
+
+def check (src : ModuleSource.Source) (dag : String) : Bool :=
+  ((RefineSource.read src).bind (checkRequest · dag)).isSome
 
 theorem witness {dag : String} (ok : check src dag = true) :
     ∃ (q : Request src) (c : Certificate q.assembly.probe) (r : Reading q c),
       RefineSource.read src = some q ∧ ModuleClassDeclarations.prepare q.assembly.probe = some c ∧
       r.Valid dag ∧ Witness q c r.view.checked.caller.term := by
   obtain ⟨_,yes⟩ := Option.isSome_iff_exists.mp ok
-  simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at yes
+  simp only [checkRequest,Option.bind_eq_bind,Option.bind_eq_some_iff] at yes
   obtain ⟨q,parsed,c,prepared,r,opened,good,_,_⟩ := yes
   exact ⟨q,c,r,parsed,prepared,read_iff.mp opened,good.down⟩
 
@@ -426,7 +428,7 @@ theorem accepts {dag : String} {r : Reading q c}
     (path : ModuleClassPath.Valid inv r.view.checked.caller.term r.body) :
     check src dag = true := by
   obtain ⟨proof,hit⟩ := Option.isSome_iff_exists.mp (evaluates built path)
-  simp [check,parsed,prepared,read_iff.mpr valid,hit]
+  simp [check,parsed,checkRequest,prepared,read_iff.mpr valid,hit]
 
 #print axioms evaluates
 #print axioms accepts

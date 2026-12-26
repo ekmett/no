@@ -1,5 +1,5 @@
 import ModuleClassScope
-import RefineClosed
+import MixedClosed
 import ClassEqualityClosed
 import ClassBundleCheck
 
@@ -87,10 +87,17 @@ def check (input : Input) : String → Bool :=
   | .file code => fun dag => (Closed.check code dag).isSome
   | .definitions src => ModuleClosed.check src
   | .classes src => checkClasses src
-  | .refinement src => RefineClosed.check src
+  | .refinement src => MixedClosed.check src
   | .equality src => ClassEqualityClosed.check src
   | .reject => fun _ => false
 
+theorem refinement_prior {src : ModuleSource.Source} {input : Input} {q}
+    (route : select input = .refinement src) (parsed : RefineSource.read src = some q) :
+    check input = RefineClosed.check src := by
+  rw [check,route]
+  exact MixedClosed.prior parsed
+
+#print axioms refinement_prior
 #print axioms foundation_refinement
 #print axioms checkClasses_prior
 #print axioms check

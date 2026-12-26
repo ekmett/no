@@ -59,6 +59,11 @@ def body (s : Samples Raw) (k : Keys) (a f : Raw) : Raw :=
 
 def predicate (s : Samples Raw) (k : Keys) (a : Raw) : Raw := .lam (s.body k a (.var 0))
 
+-- The predicate compares outputs at b. Its single live argument
+-- has the full linear function type from a to b.
+def goalAt (s : Samples Raw) (k : Keys) (a b : Raw) : Inspected :=
+  (refined k (.pi .one a b) (s.predicate k b),["arrow"])
+
 def goal (s : Samples Raw) (k : Keys) (a : Raw) : Inspected :=
   (refined k (action a) (s.predicate k a),["arrow"])
 
@@ -78,6 +83,13 @@ def required : Op → Bool
   | .pack => !i.church
   | .refl => foldProof (fun _ b => !b) (· || ·) s i.choices
 
+def termAt (k : Keys) (a b f : Raw) : Inspected :=
+  let h := i.proof k b
+  if i.church then
+    (.lam (.lam (.app (.app (.var 0) (Eliminators.lift 2 0 f)) (Eliminators.lift 2 0 h))),[])
+  else (Eliminators.apps (.atom k.pack) [.pi .one a b,s.predicate k b,f,h],["arrow"])
+
+-- Preserve the unary unfolding equation used by typed readback.
 def term (k : Keys) (a f : Raw) : Inspected :=
   let h := i.proof k a
   if i.church then
@@ -117,6 +129,12 @@ theorem readIntro_iff {s : Samples Raw} {k : Keys} {a proof : Raw} {church : Boo
   obtain ⟨tag,b⟩ := i
   simp [readIntro,Option.map_eq_some_iff,readProof_iff,Intro.proof] <;> grind
 
+theorem goalAt_same (s : Samples Raw) (k : Keys) (a : Raw) :
+    s.goalAt k a a = s.goal k a := rfl
+
+theorem Intro.termAt_same {s : Samples Raw} (i : Intro s) (k : Keys) (a f : Raw) :
+    i.termAt k a a f = i.term k a f := rfl
+
 @[simp] theorem leaf_goal (k : Keys) (a x y : Raw) :
     (leaf x y).goal k a = Foundation.goal k a x y := rfl
 
@@ -129,6 +147,8 @@ theorem readIntro_iff {s : Samples Raw} {k : Keys} {a proof : Raw} {church : Boo
 @[simp] theorem Intro.single_term (x y : Raw) (i : Foundation.Intro) (k : Keys) (a f : Raw) :
     (single x y i).term k a f = i.term k a x y f := rfl
 
+#print axioms goalAt_same
+#print axioms Intro.termAt_same
 #print axioms readIntro_iff
 #print axioms Intro.single_term
 end Samples

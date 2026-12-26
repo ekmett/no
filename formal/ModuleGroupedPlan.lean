@@ -94,6 +94,7 @@ private structure Context (a : Assembly) (c : Certificate a) where
   atoms : Array String
   functions : List {f : Action // f ∈ a.bundle.functions}
   visible : Std.HashSet String
+  decls : globals = (c.declarations.map normal).toArray
   carriers : atoms = a.bundle.header.atoms.toArray
   labels : names = (a.bundle.header.objects.map Prod.fst).toArray
   known : visible = Std.HashSet.ofList a.visible
@@ -118,22 +119,42 @@ private def admit {s : Scope} (ty : Ty) (term : Proof) {on : Bool}
   let ⟨usage,ok⟩ ← checked s ty term
   return ⟨ty,term,on,usage,.plain,ok,legal⟩
 
+structure Specialized (a : Assembly) (c : Certificate a) (n : Nat) where
+  ty : Ty
+  term : Proof
+  source : ∃ (f : Action), ∃ k decl, (c.declarations.map normal)[f.slot]? = some decl ∧
+    ∃ h, ModuleGroupedApply.specialize c.catalog n k f decl = some h ∧
+      h.ty = ty ∧ h.term = term ∧ Call a c n f k h.ds term
+
+theorem Specialized.call (h : Specialized a c n) : ∃ f k ds, Call a c n f k ds h.term := by
+  obtain ⟨_,_,_,_,_,_,_,_,hit⟩ := h.source
+  exact ⟨_,_,_,hit⟩
+
+-- The same authority check serves both the plan and a caller read
+-- directly from a graph. In neither case can a hidden name authorize
+-- a visible method or a dictionary from an indirect import.
+private def specialize (i : Context a c) (n k : Nat)
+    (atom : Visible a a.bundle.header.atoms k)
+    (f : Action) (mem : f ∈ a.bundle.functions) : Option (Specialized a c n) := do
+  if hit : f.slot ∈ i.reached.slots then
+    let head ← i.name f.slot
+    let ⟨decl,atSlot⟩ ← (i.globals[f.slot]?).attach
+    let ⟨x,specialized⟩ ← (ModuleGroupedApply.specialize c.catalog n k f decl).attach
+    if direct : i.authorized.allowed n x.ds then
+      return ⟨x.ty,x.term,f,k,decl,by simpa [i.decls] using atSlot,x,specialized,rfl,rfl,
+        mem,i.reached.invokes _ hit,head.down,atom,
+        x.trace,x.slots,x.contract,⟨i.authorized,direct⟩,x.active⟩
+  failure
+
 private def actions (i : Context a c) (s : Scope) (goal k : Nat) :
     List (Head (domain a c) s) :=
   match i.atom k with
   | none => []
   | some atom =>
     i.functions.filterMap fun ⟨f,mem⟩ => do
-      if hit : f.slot ∈ i.reached.slots then
-        let head ← i.name f.slot
-        let decl ← i.globals[f.slot]?
-        let x ← ModuleGroupedApply.specialize c.catalog s.objects.length k f decl
-        guard (ModuleClassPlan.resultAtom x.ty == some goal)
-        if direct : i.authorized.allowed s.objects.length x.ds then
-          return ← admit x.ty x.term (.call (f:=f) (k:=k) (ds:=x.ds)
-            ⟨mem,i.reached.invokes _ hit,head.down,atom.down,x.trace,x.slots,x.contract,
-              ⟨i.authorized,direct⟩,x.active⟩)
-      failure
+      let x ← specialize i s.objects.length k atom.down f mem
+      guard (ModuleClassPlan.resultAtom x.ty == some goal)
+      admit x.ty x.term (by obtain ⟨_,_,_,call⟩ := x.call; exact Legal.call call) (on:=true)
 
 private def seeds (i : Context a c) (s : Scope) (k : Nat) : List (Head (domain a c) s) :=
   match i.atom k with
@@ -157,14 +178,31 @@ private def bound (a : Assembly) (c : Certificate a) (s : Scope) (k : Nat) :
     if lt : j < s.objects.length then return ← admit ty _ (.bound lt)
     failure
 
+private def context (a : Assembly) (c : Certificate a) : Context a c :=
+  let h := a.bundle.header
+  ⟨reachable a.bundle,supply a,(c.declarations.map normal).toArray,
+    (h.objects.map Prod.fst).toArray,h.atoms.toArray,a.bundle.functions.attach,
+    Std.HashSet.ofList a.visible,rfl,rfl,rfl,rfl⟩
+
+-- A single source index for replay. Each lookup specializes only
+-- the action named by the graph, at its actual binder depth.
+structure Access (a : Assembly) (c : Certificate a) where
+  dispatch : (n slot carrier : Nat) → Option (Specialized a c n)
+
+def access (a : Assembly) (c : Certificate a) : Access a c :=
+  let i := context a c
+  let slots := ClassDispatch.Catalog.slotIndex (i.functions.map fun f => (f.val.slot,f))
+  ⟨fun n slot k => do
+    let atom ← i.atom k
+    let f ← slots[slot]?
+    specialize i n k atom.down f.val f.property⟩
+
 -- The result of a helper need not determine its carrier. Inspect
 -- public action/carrier pairs, paying for the complete evidence
 -- telescope before expanding any operands. No caller graph is read.
 private def inventory (a : Assembly) (c : Certificate a) : Inventory (domain a c) :=
   let h := a.bundle.header
-  let i : Context a c := ⟨reachable a.bundle,supply a,(c.declarations.map normal).toArray,
-    (h.objects.map Prod.fst).toArray,h.atoms.toArray,a.bundle.functions.attach,
-    Std.HashSet.ofList a.visible,rfl,rfl,rfl⟩
+  let i := context a c
   let carriers := List.range h.atoms.length
   -- Substituting an atom preserves the arrow spine. While charging
   -- the action table, index residual arities after the hidden binders.
@@ -189,6 +227,8 @@ theorem chooses {p : Program a c} (ok : compile a c = some p) :
 theorem emitted {p : Program a c} (ok : compile a c = some p) :
     ModuleClassPlan.Emitted p.q.tree := (chooses ok).emitted
 
+#print axioms access
+#print axioms Specialized.call
 #print axioms Legal.isActive
 #print axioms chooses
 #print axioms emitted

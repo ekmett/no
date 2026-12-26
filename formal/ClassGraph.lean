@@ -418,23 +418,28 @@ private def Scanned.frame (s : Scanned) : FoundationFrame :=
 
 private def Scanned.atRoot (s : Scanned) (root : Nat) : Parsed := ⟨s.source,s.goal,root,s.state⟩
 
-private def scanPrefix (r : Registration) (dag : String) : Option Scanned := do
+private def scanFor (h : Header) (authority : Option GraphTable) (keys : Foundation.Keys)
+    (dag : String) : Option Scanned := do
   let (lines,["bind",name,a,t]) ← Subject.split dag | failure
-  guard (name = r.header.name)
-  let table ← registry r
-  let (s,sites) ← lines.foldlM (foundationLine table (foundationKeys r)) ({},[])
+  guard (name = h.name)
+  let table ← authority
+  let (s,sites) ← lines.foldlM (foundationLine table keys) ({},[])
   let goal ← number a
   let term ← number t
   guard (postorder s.order [goal+1,term+1])
   return ⟨lines.toArray,s,sites,goal,term⟩
 
-private def scanFoundation (r : Registration) (dag : String) : Option (Parsed × FoundationRows) := do
-  let p ← scanPrefix r dag
+private def scanPrefix (r : Registration) := scanFor r.header (registry r) (foundationKeys r)
+
+private def Scanned.package (p : Scanned) : Option (Parsed × FoundationRows) := do
   let rows := p.source
   let (inner,body) ← packageBody rows p.term
   let (packed,witness) ← application rows body
   let (args,caller) ← application rows packed
   return (p.atRoot caller,⟨p.frame,inner,body,packed,args,caller,witness⟩)
+
+private def scanFoundation (r : Registration) (dag : String) :=
+  (scanPrefix r dag).bind Scanned.package
 
 def FoundationFrame.definition (p : FoundationFrame) (k : Foundation.Keys)
     (g : Graph) (required : Foundation.Op → Bool) (op : Foundation.Op) : Prop :=
@@ -503,18 +508,37 @@ private instance (f : Raw) : Decidable (Scoped 0 f) := by
 open Foundation (Samples)
 variable {s : Samples Raw}
 
-def FoundationRows.samplesAt (p : FoundationRows) (k : Foundation.Keys)
-    (color f : Raw) (g : Graph) (i : s.Intro) : Prop :=
+def FoundationRows.between (p : FoundationRows) (k : Foundation.Keys)
+    (input color f : Raw) (g : Graph) (i : s.Intro) : Prop :=
   i.church = p.inner.isSome ∧
   g.root = p.caller+1 ∧ p.binders ∧ p.args < p.packed ∧
   p.caller < p.packed ∧ p.packed < p.body ∧ p.witness < p.body ∧
   p.rows.source[p.body]? = some s!"app {p.packed} {p.witness}" ∧
   p.rows.source[p.packed]? = some s!"app {p.args} {p.caller}" ∧
-  p.rows.inspect p.goal = some (s.goal k color) ∧
-  p.rows.inspect p.term = some (i.term k color f) ∧
+  p.rows.inspect p.goal = some (s.goalAt k input color) ∧
+  p.rows.inspect p.term = some (i.termAt k input color f) ∧
   p.rows.inspect p.caller = some (f,[]) ∧ Eliminators.Scoped 0 f ∧
   p.rows.inspect p.witness = some (i.proof k color,[]) ∧
   ∀ op, p.definition k g i.required op
+
+private instance (p k input color f g) (i : s.Intro) :
+    Decidable (FoundationRows.between p k input color f g i) := by
+  unfold FoundationRows.between
+  infer_instance
+
+theorem FoundationRows.between.selected {p : FoundationRows} {k input color f g} {i : s.Intro}
+    (ok : p.between k input color f g i) :
+    Eliminators.Scoped 0 f ∧ p.rows.inspect p.goal = some (s.goalAt k input color) ∧
+      p.rows.inspect p.term = some (i.termAt k input color f) ∧
+      p.rows.inspect p.caller = some (f,[]) ∧
+      p.rows.inspect p.witness = some (i.proof k color,[]) ∧
+      ∀ op, (p.atOp op).isSome = i.required op := by
+  obtain ⟨_,_,_,_,_,_,_,_,_,goal,term,caller,closed,proof,sites⟩ := ok
+  exact ⟨closed,goal,term,caller,proof,FoundationFrame.presence sites⟩
+
+def FoundationRows.samplesAt (p : FoundationRows) (k : Foundation.Keys)
+    (color f : Raw) (g : Graph) (i : s.Intro) : Prop :=
+  p.between k color color f g i
 
 private instance (p k color f g) (i : s.Intro) :
     Decidable (FoundationRows.samplesAt p k color f g i) := by
@@ -528,9 +552,9 @@ theorem FoundationRows.samplesAt.selected {p : FoundationRows} {k color f g} {i 
       p.rows.inspect p.caller = some (f,[]) ∧
       p.rows.inspect p.witness = some (i.proof k color,[]) ∧
       ∀ op, (p.atOp op).isSome = i.required op := by
-  obtain ⟨_,_,_,_,_,_,_,_,_,goal,term,caller,closed,proof,sites⟩ := ok
-  exact ⟨closed,goal,term,caller,proof,FoundationFrame.presence sites⟩
+  exact FoundationRows.between.selected (input := color) (color := color) ok
 
+#print axioms FoundationRows.between.selected
 #print axioms FoundationRows.samplesAt.selected
 
 def foundationGraph (r : Registration) (dag : String) :
@@ -556,9 +580,9 @@ def SamplesAt (r : Registration) (color : Raw) (s : Samples Raw) (dag : String)
     Subject.split dag = some (p.rows.source.toList,["bind",r.header.name,toString p.goal,toString p.term]) ∧
     CheckedRows r p.rows g sites ∧ ∃ i : s.Intro, p.samplesAt (foundationKeys r) color f g i
 
-private theorem prefix_rows {r dag p} (ok : scanPrefix r dag = some p) :
-    Subject.split dag = some (p.source.toList,["bind",r.header.name,toString p.goal,toString p.term]) := by
-  unfold scanPrefix at ok
+private theorem prefix_rows {h authority k dag p} (ok : scanFor h authority k dag = some p) :
+    Subject.split dag = some (p.source.toList,["bind",h.name,toString p.goal,toString p.term]) := by
+  unfold scanFor at ok
   obtain ⟨⟨ls,tail⟩,splitAt,rest⟩ := Option.bind_eq_some_iff.mp ok
   split at rest <;> try contradiction
   rename_i lines name a t fields
@@ -573,7 +597,7 @@ private theorem foundation_rows {r dag p g sites} (ok : foundationGraph r dag = 
   simp only [foundationGraph,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
   obtain ⟨⟨v,rows⟩,parsed,_,checked,done⟩ := ok
   cases done
-  simp only [scanFoundation,Option.bind_eq_bind,Option.bind_eq_some_iff] at parsed
+  simp only [scanFoundation,Scanned.package,Option.bind_eq_bind,Option.bind_eq_some_iff] at parsed
   obtain ⟨p,hit,_,_,_,_,_,_,done⟩ := parsed
   cases done
   exact ⟨prefix_rows hit,projected checked⟩
@@ -772,9 +796,11 @@ theorem hiddenKey_fresh (b : Bundle) (i : Nat) {j} (slot : j < b.header.objects.
 
 private def counts (b : Bundle) := b.functions.map fun a => (a.slot,a.keys.length)
 
-private def parse (b : Bundle) :=
-  parseWith b.header (registryFor b.header (b.classes.map fun d => (d.block,d.unpack))
-    (counts b) (b.instances.map Evidence.slot))
+private def tableFor (b : Bundle) :=
+  registryFor b.header (b.classes.map fun d => (d.block,d.unpack))
+    (counts b) (b.instances.map Evidence.slot)
+
+private def parse (b : Bundle) := parseWith b.header (tableFor b)
 
 structure Rows extends RawRows where
   goal : Nat
@@ -885,14 +911,32 @@ def CallerAt (b : Bundle) (p : Rows) (g : Graph) (t : Raw) : Prop :=
 
 instance (b p g t) : Decidable (CallerAt b p g t) := by unfold CallerAt; infer_instance
 
-private def project (b : Bundle) (p : Parsed) : Option (Graph × List BodySite) := do
+-- One projection checks declaration slots and live private rows for
+-- both ordinary callers and callers selected inside a refinement.
+private structure Projection (b : Bundle) (p : Parsed) where
+  graph : Graph
+  sites : List BodySite
+  body : Raw
+  expanded : graph.expand 256 graph.root = some body
+  objects : ObjectsAt b.authority (inspectedRows p) graph sites
+  blocks : ∀ e ∈ b.classes.zipIdx, Covered b (inspectedRows p) graph (.ofList graph.objects) e
+
+private def projection (b : Bundle) (p : Parsed) : Option (Projection b p) := do
   let g ← projectWith b.header p
   let sites := p.state.sites.reverse
-  let live := Std.HashSet.ofList g.objects
-  let t ← g.expand 256 g.root
-  guard (CallerAt b (inspectedRows p) g t ∧ ObjectsAt b.authority (inspectedRows p) g sites)
-  guard (b.classes.zipIdx.all fun e => (inspectPair b p g live e).isSome)
-  return (g,sites)
+  let ⟨t,expanded⟩ ← (g.expand 256 g.root).attach
+  if checked : ObjectsAt b.authority (inspectedRows p) g sites then
+    let live := Std.HashSet.ofList g.objects
+    if pairs : b.classes.zipIdx.all fun e => (inspectPair b p g live e).isSome then
+      return ⟨g,sites,t,expanded,checked,fun e mem => by
+        obtain ⟨verified,_⟩ := Option.isSome_iff_exists.mp (List.all_eq_true.mp pairs e mem)
+        exact verified.down⟩
+  failure
+
+private def project (b : Bundle) (p : Parsed) : Option (Graph × List BodySite) := do
+  let r ← projection b p
+  guard (CallerAt b (inspectedRows p) r.graph r.body)
+  return (r.graph,r.sites)
 
 def readGraph (b : Bundle) (dag : String) : Option (Graph × List BodySite) :=
   (parse b dag).bind (project b)
@@ -906,16 +950,11 @@ def Generated (b : Bundle) (dag : String) (g : Graph) (sites : List BodySite) : 
 theorem generated {b dag g sites} (ok : readGraph b dag = some (g,sites)) :
     Generated b dag g sites := by
   obtain ⟨p,parsed,result⟩ := Option.bind_eq_some_iff.mp ok
-  simp only [project,Option.bind_eq_bind,Option.bind_eq_some_iff] at result
-  obtain ⟨_,_,t,expanded,_,checked,_,pairs,done⟩ := result
+  obtain ⟨r,_,rest⟩ := Option.bind_eq_some_iff.mp result
+  obtain ⟨_,checked,done⟩ := Option.bind_eq_some_iff.mp rest
   cases done
-  simp [guard] at checked
-  have all : b.classes.zipIdx.all (fun e => (inspectPair b p g (.ofList g.objects) e).isSome) = true := by
-    simpa [guard,Option.isSome_iff_ne_none] using pairs
-  refine ⟨inspectedRows p,t,by simp [rawRows,parsed],parseWith_footer parsed,expanded,checked.1,checked.2,?_⟩
-  intro entry member
-  obtain ⟨verified,_⟩ := Option.isSome_iff_exists.mp (List.all_eq_true.mp all entry member)
-  exact verified.down
+  exact ⟨inspectedRows p,r.body,by simp [rawRows,parsed],parseWith_footer parsed,r.expanded,
+    by simpa [guard] using checked,r.objects,r.blocks⟩
 
 theorem caller_read {b dag g sites} (ok : readGraph b dag = some (g,sites)) :
     ∃ t, g.expand 256 g.root = some t := by
@@ -927,6 +966,50 @@ theorem graph_size {b dag g sites} (ok : readGraph b dag = some (g,sites)) :
   obtain ⟨_,_,_,split,_⟩ := generated ok
   obtain ⟨_,rows,_⟩ := Option.bind_eq_some_iff.mp split
   exact (TextRecord.framed_iff.mp rows).1
+
+private def scanPackage (b : Bundle) (k : Foundation.Keys) (dag : String) :=
+  (scanFor b.header (tableFor b) k dag).bind Scanned.package
+
+def packageRows (b : Bundle) (k : Foundation.Keys) (dag : String) :=
+  (scanPackage b k dag).map fun p => (inspectedRows p.1,p.2)
+
+-- Keep the original complete goal and term, even though the index
+-- graph projects only the exact function payload and declarations.
+structure Package (b : Bundle) (k : Foundation.Keys) (a z : Raw) (s : Samples Raw)
+    (dag : String) where
+  graph : Graph
+  sites : List BodySite
+  body : Raw
+  intro : s.Intro
+  expanded : graph.expand 256 graph.root = some body
+  original : ∃ rows p, packageRows b k dag = some (rows,p) ∧
+    Subject.split dag = some (p.rows.source.toList,["bind",b.header.name,toString p.goal,toString p.term]) ∧
+    ObjectsAt b.authority rows graph sites ∧
+    (∀ e ∈ b.classes.zipIdx, Covered b rows graph (.ofList graph.objects) e) ∧
+    p.between k a z body graph intro
+
+def readPackage (b : Bundle) (k : Foundation.Keys) (a z : Raw) (s : Samples Raw)
+    (dag : String) : Option (Package b k a z s dag) := do
+  let ⟨(p,rows),loaded⟩ ← (scanPackage b k dag).attach
+  let r ← projection b p
+  let (proof,_) ← rows.rows.inspect rows.witness
+  let i ← s.readIntro k z rows.inner.isSome proof
+  if checked : rows.between k a z r.body r.graph i then
+    return ⟨r.graph,r.sites,r.body,i,r.expanded,inspectedRows p,rows,
+      by rw [packageRows,loaded]; rfl,by
+        simp only [scanPackage,Scanned.package,Option.bind_eq_bind,
+          Option.bind_eq_some_iff,Option.pure_def] at loaded
+        obtain ⟨_,hit,_,_,_,_,_,_,done⟩ := loaded
+        cases done
+        exact prefix_rows hit,r.objects,r.blocks,checked⟩
+  failure
+
+theorem Package.closed {b k a z s dag} (p : Package b k a z s dag) : Eliminators.Scoped 0 p.body := by
+  obtain ⟨_,_,_,_,_,_,hit⟩ := p.original
+  exact hit.selected.1
+
+#print axioms readPackage
+#print axioms Package.closed
 
 #print axioms Covered.installed
 #print axioms hiddenKey_injective

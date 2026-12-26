@@ -2989,6 +2989,31 @@ steps around the cycle, ending at `amber` again. The [direct checker](formal/Ref
 accepts this longer chain. The Gold plan for three colors has room
 for only three calls.
 
+### Reading the panel after feeding
+
+The input and output can have different types. In a copy of
+[the dispenser](examples/dispenser.lno), add `%use foundation` before
+the first declaration and replace the final goal with this one.
+Keep the leading `>` on code lines in a literate file.
+
+```no
+%synth inspect : refine (dispenser ⊸ lamp) (f => eq lamp (f last) red & eq lamp (f spare) amber)
+```
+
+Feeding the last ticket leaves the dispenser empty, so the lamp
+should be red. With a spare ticket, feeding leaves one ticket and
+the lamp should be amber. The helper `afterFeed` needs both the
+`feeder` and `panel` instances. Here is a proof for the goal.
+
+```no
+inspect = pack (dispenser ⊸ lamp) (f => eq lamp (f last) red & eq lamp (f spare) amber) afterFeed <refl lamp red, refl lamp amber>
+```
+
+Replace `afterFeed` in the proof with `(x => readLamp (feed x))` for
+another caller. Both pass `--verify-closed` after compilation with
+`no-check --compile-proof`. Using `readLamp` alone measures the
+supply too early and fails both comparisons.
+
 ### One function for both barrier positions
 
 Suppose a diagnostic must exercise a barrier and leave it as it found

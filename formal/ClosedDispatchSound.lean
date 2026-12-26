@@ -4,6 +4,7 @@ import ClosedDerivation
 import ModuleClosedSound
 import ModuleClassClosedSound
 import RefinementTyping
+import MixedTyping
 import ClassLawTyping
 
 namespace No.EventText.ClosedDispatch
@@ -104,6 +105,13 @@ inductive Accepted (input : Input) (dag : String) :
       (observations : Foundation.Samples.Realizes q.keys (Classes.foundationKeys c.registration)
         (ClassEvaluation.environment c.registration) q.data.family.id r.body) :
       Accepted input dag c.registration.header r.view.state r.view.checked.caller
+  | mixed {src : ModuleSource.Source} (route : select input = .refinement src)
+      (q : MixedSource.Request src) (c : ModuleClassDeclarations.Grouped.Certificate q.assembly)
+      (r : MixedClosed.Reading q c dag)
+      (selected : MixedSource.select src = some (.inr q))
+      (prepared : ModuleClassDeclarations.Grouped.prepare q.assembly = some c)
+      (read : MixedClosed.read q c dag = some r) (package : MixedClosed.TypedGraph r) :
+      Accepted input dag q.assembly.bundle.header r.view.state r.view.checked.caller
   | equality {src : ModuleSource.Source} (route : select input = .equality src)
       (q : ClassEqualitySource.Request src) (c : ModuleClassDeclarations.Certificate q.assembly.probe)
       (r : ClassEqualityClosed.Reading q c dag) (parsed : ClassEqualitySource.read src = some q)
@@ -155,9 +163,11 @@ theorem sound {input : Input} {dag : String} (ok : check input dag = true) :
           expanded scope v,v.judgment⟩
       | none => simp [checkClasses,built,loaded] at ok
   case refinement =>
-    obtain ⟨q,c,r,parsed,prepared,valid,_,action,_,_,_,obs⟩ := RefineClosed.checked ok
-    exact ⟨_,_,_,.refinement route q c r parsed prepared valid action
-      (RefineClosed.Reading.typing valid action) obs,r.view.judgment⟩
+    rcases MixedClosed.accepted ok with prior | ⟨q,c,r,selected,prepared,read,typed⟩
+    · obtain ⟨q,c,r,parsed,prepared,valid,_,action,_,_,_,obs⟩ := RefineClosed.checked prior
+      exact ⟨_,_,_,.refinement route q c r parsed prepared valid action
+        (RefineClosed.Reading.typing valid action) obs,r.view.judgment⟩
+    · exact ⟨_,_,_,.mixed route q c r selected prepared read typed,r.view.judgment⟩
   case equality =>
     obtain ⟨q,c,r,parsed,prepared,read⟩ := ClassEqualityClosed.check_iff.mp ok
     exact ⟨_,_,_,.equality route q c r parsed prepared read (ClassLaw.typed r) r.typing,r.view.judgment⟩

@@ -111,10 +111,14 @@ abbrev Claim.fresh (p : Claim) : Prop :=
   LFSyntax.identifier p.binder = true ∧ p.binder ∉ "_" :: Foundation.reserved
 
 -- Refinements and ordinary equalities use the same public library.
+abbrev LibraryNames (src : ModuleSource.Source) (members : List String) (name : String)
+    (s : Scope) (visible : List String) : Prop :=
+  "%use" ∉ members ∧ (∀ u ∈ src.files, "%use" ∉ u.tokens) ∧
+    ∀ n ∈ Foundation.reserved, n ∉ name :: visible ∧ n ∉ s.2.map Prod.snd
+
 abbrev Library (src : ModuleSource.Source) (members : List String) (name : String)
     (s : Scope) (a : Assembly) : Prop :=
-  "%use" ∉ members ∧ (∀ u ∈ src.files, "%use" ∉ u.tokens) ∧
-    ∀ n ∈ Foundation.reserved, n ∉ name :: a.visible ∧ n ∉ s.2.map Prod.snd
+  LibraryNames src members name s a.visible
 
 abbrev Authority (src : ModuleSource.Source) (p : Claim) (s : Scope) (a : Assembly) : Prop :=
   Library src p.members p.name s a
@@ -248,95 +252,138 @@ private theorem lookup_eq (s : Scope) (pre x : String) :
   generalize x.splitOn "::" = parts
   rcases parts with _ | ⟨_, _ | ⟨_, _ | _⟩⟩ <;> rfl
 
--- The table supplies a candidate ordinal. Confirm it in the source
--- array so the proof does not depend on the hash table's numbering.
-private structure Index (g : Goal src) where
+-- Declaration checking and endpoint selection share this lexical
+-- index. Keep the concrete positions in the original enum, including
+-- when input and output constructors come from different declarations.
+structure Access (src : ModuleSource.Source) (scope : Scope) (visible : List String) where
   find : String → Option String
   admits : String → Bool
+  resolved : ∀ x, find x = resolve scope (qualifier src.entry) x
+  allowed : ∀ x, admits x = true ↔ x ∈ visible
+
+def access (src : ModuleSource.Source) (scope : Scope) (visible : List String) :
+    Access src scope visible :=
+  let names := Std.HashSet.ofList visible
+  ⟨lookup (Std.HashSet.ofList scope.1) (opens scope.2) (qualifier src.entry),
+    names.contains,lookup_eq _ _,by simp [names,Std.HashSet.contains_ofList]⟩
+
+structure Positions (d : DataBlock) where
   position : Std.HashMap String Nat
   ctor : Nat → Option (String × Form)
-  resolved : ∀ x, find x = resolve g.scope (qualifier src.entry) x
-  visible : ∀ x, admits x = true ↔ x ∈ g.assembly.visible
-  atIndex : ∀ j, ctor j = g.data.ctors[j]?
+  atIndex : ∀ j, ctor j = d.ctors[j]?
 
-private def index (g : Goal src) : Index g :=
-  let names := Std.HashSet.ofList g.assembly.visible
-  let objects := g.data.ctors.toArray
-  ⟨lookup (Std.HashSet.ofList g.scope.1) (opens g.scope.2) (qualifier src.entry),
-    names.contains,Std.HashMap.ofList (g.data.ctors.zipIdx.map fun (c,i) => (c.1,i)),
-    fun j => objects[j]?,lookup_eq _ _,
-    by simp [names,Std.HashSet.contains_ofList],by simp [objects]⟩
+def positions (d : DataBlock) : Positions d :=
+  let table := d.ctors.toArray
+  ⟨Std.HashMap.ofList (d.ctors.zipIdx.map fun (c,i) => (c.1,i)),
+    fun j => table[j]?,by simp [table]⟩
 
-private def endpoint (idx : Index g) (x : String) :
-    Option {i : Nat // ∃ a, Endpoint g x a i} := do
+def Access.endpoint {scope visible d} (idx : Access src scope visible)
+    (table : Positions d) (k : Nat) (x : String) :
+    Option {i : Nat // ∃ name, resolve scope (qualifier src.entry) x = some name ∧
+      name ∈ visible ∧ d.ctors[i]? = some (name,.atom k)} := do
   let ⟨a,hit⟩ ← (idx.find x).attach
-  let i ← idx.position[a]?
-  if ok : idx.admits a = true ∧ idx.ctor i = some (a,.atom g.atom) then
-    return ⟨i,a,(idx.resolved x).symm.trans hit,(idx.visible a).mp ok.1,
-      (idx.atIndex i).symm.trans ok.2⟩
+  let i ← table.position[a]?
+  if ok : idx.admits a = true ∧ table.ctor i = some (a,.atom k) then
+    return ⟨i,a,(idx.resolved x).symm.trans hit,(idx.allowed a).mp ok.1,
+      (table.atIndex i).symm.trans ok.2⟩
   failure
 
--- Each node visits just its immediate children. A leaf looks up one
--- carrier and two objects. Nothing expands the tree into combinations.
-private def observations (idx : Index g) :
-    (depth : Nat) → (term : Expr) →
-      Option {s : Samples Nat // Observed g term s ∧ s.depth ≤ depth}
+-- Each node visits just its immediate children. Only a leaf's
+-- endpoint witnesses depend on the two types and the declaration table.
+def observations {P : Expr → Samples Nat → Prop} (binder : String)
+    (leaf : ∀ t x y, binder ∉ [t,x,y] →
+      Option {p : Nat × Nat // P (equation binder t x y) (.leaf p.1 p.2)})
+    (both : ∀ {l r a b}, P l a → P r b → P (.both l r) (.both a b)) :
+    (depth : Nat) → (term : Expr) → Option {s : Samples Nat // P term s ∧ s.depth ≤ depth}
   | 0,_ => none
   | n+1,.both l r => do
-    let ⟨a,ha⟩ ← observations idx n l
-    let ⟨b,hb⟩ ← observations idx n r
-    return ⟨.both a b,.both ha.1 hb.1,Nat.succ_le_succ (Nat.max_le.mpr ⟨ha.2,hb.2⟩)⟩
+    let ⟨a,ha⟩ ← observations binder leaf both n l
+    let ⟨b,hb⟩ ← observations binder leaf both n r
+    return ⟨.both a b,both ha.1 hb.1,Nat.succ_le_succ (Nat.max_le.mpr ⟨ha.2,hb.2⟩)⟩
   | n+1,.app (.app (.app (.name "eq") (.name t)) (.app (.name f) (.name x))) (.name y) => do
-    if ok : f = g.claim.binder ∧ g.claim.binder ∉ [t,x,y] ∧ idx.find t = some g.data.name then
-      let ⟨i,hx⟩ ← endpoint idx x
-      let ⟨j,hy⟩ ← endpoint idx y
-      return ⟨.leaf i j,by
-        obtain ⟨rfl,fresh,carrier⟩ := ok
-        obtain ⟨_,left⟩ := hx
-        obtain ⟨_,right⟩ := hy
-        exact .leaf fresh ((idx.resolved t).symm.trans carrier) left right,
-        Nat.succ_le_succ (Nat.zero_le n)⟩
+    if ok : f = binder ∧ binder ∉ [t,x,y] then
+      let ⟨p,hit⟩ ← leaf t x y ok.2
+      return ⟨.leaf p.1 p.2,ok.1.symm ▸ hit,Nat.succ_le_succ (Nat.zero_le n)⟩
     failure
   | _,_ => none
 
-def read (src : ModuleSource.Source) : Option (Request src) := do
+private def unaryObservations (g : Goal src) :=
+  let idx := access src g.scope g.assembly.visible
+  let table := positions g.data
+  observations (P := Observed g) g.claim.binder (fun t x y fresh => do
+    if carrier : idx.find t = some g.data.name then
+      let ⟨i,hx⟩ ← idx.endpoint table g.atom x
+      let ⟨j,hy⟩ ← idx.endpoint table g.atom y
+      return ⟨(i,j),by
+        obtain ⟨_,a,b,c⟩ := hx
+        obtain ⟨_,u,v,w⟩ := hy
+        exact .leaf fresh ((idx.resolved t).symm.trans carrier) ⟨a,b,c⟩ ⟨u,v,w⟩⟩
+    failure) Observed.both
+
+structure Draft (src : ModuleSource.Source) where
+  claim : Claim
+  written : src.entry.tokens = claim.tokens
+  fresh : claim.fresh
+
+def draft (src : ModuleSource.Source) : Option (Draft src) := do
   let p ← parse src.entry.tokens
-  if written : src.entry.tokens = p.tokens then
-    if fresh : p.fresh then
-      let caller := p.lower src
-      let ⟨st,loaded⟩ ← (src.files.foldlM install ({} : State)).attach
-      let ⟨s,bound⟩ ← (bind st.exports src.entry).attach
-      let ⟨a,done⟩ ← (finish st caller.entry).attach
-      have assembled : assemble caller = some a := by
-        simp only [assemble,caller,Claim.lower,loaded,Option.bind_eq_bind,Option.bind_some]
-        exact done
-      if auth : Authority src p s a then
-        let h := a.probe.header
-        let lookup := resolve s (qualifier src.entry)
-        let name ← lookup p.domain
-        let i ← h.atoms.idxOf? name
-        let ⟨d,member⟩ ← (h.data.find? (·.name == name)).attach
-        if valid : d.head = .atom i ∧ d.params = [] ∧ (∀ c ∈ d.ctors, c.2 = .atom i) ∧
-            h.atoms[i]? = some d.name ∧ h.name = p.name ∧
-            h.target = .arr false .one (.atom i) (.atom i) then
-          if names : (∀ t ∈ [p.domain,p.codomain], lookup t = some d.name) ∧
-              d.name ∈ a.visible then
-            let g : Goal src := {
-              claim := p, written, fresh, caller, lowered := rfl, assembly := a, assembled,
-              state := st, loaded, scope := s, bound, authority := auth, atom := i, data := d
-              declared := List.mem_of_find?_eq_some member, head := valid.1
-              simple := valid.2.1, nullary := valid.2.2.1, named := valid.2.2.2.1
-              goalName := valid.2.2.2.2.1, goal := valid.2.2.2.2.2
-              types := names.1, visible := names.2 }
-            let ⟨samples,proof⟩ ← observations (index g) 256 p.predicate
-            return ⟨g,samples,proof.1,proof.2⟩
+  if ok : src.entry.tokens = p.tokens ∧ p.fresh then return ⟨p,ok.1,ok.2⟩
   failure
+
+structure Frame (d : Draft src) where
+  assembly : Assembly
+  assembled : assemble (d.claim.lower src) = some assembly
+  state : State
+  loaded : src.files.foldlM install {} = some state
+  scope : Scope
+  bound : bind state.exports src.entry = some scope
+
+def frame (d : Draft src) : Option (Frame d) := do
+  let ⟨st,loaded⟩ ← (src.files.foldlM install ({} : State)).attach
+  let ⟨s,bound⟩ ← (bind st.exports src.entry).attach
+  let ⟨a,done⟩ ← (finish st (d.claim.lower src).entry).attach
+  have assembled : assemble (d.claim.lower src) = some a := by
+    simp only [assemble,Claim.lower,loaded,Option.bind_eq_bind,Option.bind_some]
+    exact done
+  return ⟨a,assembled,st,loaded,s,bound⟩
+
+def Frame.request {d : Draft src} (fr : Frame d) : Option (Request src) := do
+  let p := d.claim
+  let s := fr.scope
+  let a := fr.assembly
+  if auth : Authority src p s a then
+    let h := a.probe.header
+    let find := resolve s (qualifier src.entry)
+    let name ← find p.domain
+    let i ← h.atoms.idxOf? name
+    let ⟨d',member⟩ ← (h.data.find? (·.name == name)).attach
+    if valid : d'.head = .atom i ∧ d'.params = [] ∧ (∀ c ∈ d'.ctors, c.2 = .atom i) ∧
+        h.atoms[i]? = some d'.name ∧ h.name = p.name ∧
+        h.target = .arr false .one (.atom i) (.atom i) then
+      if names : (∀ t ∈ [p.domain,p.codomain], find t = some d'.name) ∧
+          d'.name ∈ a.visible then
+        let g : Goal src := {
+          claim := p, written := d.written, fresh := d.fresh, caller := p.lower src, lowered := rfl,
+          assembly := a, assembled := fr.assembled, state := fr.state, loaded := fr.loaded, scope := s,
+          bound := fr.bound, authority := auth, atom := i, data := d',
+          declared := List.mem_of_find?_eq_some member, head := valid.1
+          simple := valid.2.1, nullary := valid.2.2.1, named := valid.2.2.2.1
+          goalName := valid.2.2.2.2.1, goal := valid.2.2.2.2.2
+          types := names.1, visible := names.2 }
+        let ⟨samples,proof⟩ ← unaryObservations g 256 p.predicate
+        return ⟨g,samples,proof.1,proof.2⟩
+  failure
+
+def read (src : ModuleSource.Source) : Option (Request src) := do
+  let d ← draft src
+  (← frame d).request
 
 -- Select by the parsed source, before inspecting the proposed proof.
 def hasClaim (src : ModuleSource.Source) := (parse src.entry.tokens).isSome
 
 theorem hasClaim_of_read {q : Request src} (ok : read src = some q) : hasClaim src := by
-  obtain ⟨_,yes,_⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_,hit,_⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_,yes,_⟩ := Option.bind_eq_some_iff.mp hit
   exact Option.isSome_iff_exists.mpr ⟨_,yes⟩
 
 #print axioms hasClaim_of_read

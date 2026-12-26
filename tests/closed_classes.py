@@ -222,6 +222,51 @@ next a x = display (step x)
     verify(grouped.replace("red => blue", "red => warm"), show_only, accept=False)
     verify(grouped.replace("display (step x)", "display red"), show_only, accept=False)
 
+    # Compare outputs at text, with inputs at color. The helper and a
+    # written composition have different callers and the same behavior.
+    pred = "(f => eq text (f red) cool & eq text (f blue) warm)"
+    claim = f"%synth use : refine (color ⊸ text) {pred}\n"
+    declarations = "%use foundation\n" + classes + helper + providers
+    observed = declarations + claim
+    packed = f"pack (color ⊸ text) {pred}"
+    written = compile_graph(observed, f"{packed} next <refl text cool, refl text warm>")
+    church = "r k => k (x => display (step x)) <p h => h, refl text warm>"
+    expanded = compile_graph(observed, church)
+    verify(observed, expanded, literate=True)
+    for change in (claim.replace("eq text", "eq color"), claim.replace("f blue", "f warm"),
+                   claim.replace("text) (f", "color) (f"), claim.replace("⊸", "->")):
+        verify(declarations + change, written, accept=False)
+    verify(observed.replace("[action a, show a]", "[show a, action a]"), written, accept=False)
+
+    # Keep the first observation true and the second false, while
+    # matching the edited instance body exactly in source and graph.
+    rows = expanded.splitlines()[1:]
+    warm, cool = [next(i for i, row in enumerate(rows) if row.startswith(f"const {name} "))
+                  for name in ("warm", "cool")]
+    assert rows.count(f"pair {warm} {cool}") == 1
+    changed = expanded.replace(f"pair {warm} {cool}\n", f"pair {cool} {cool}\n")
+    verify(observed.replace("red => warm", "red => cool"), changed, accept=False)
+
+    # A single class suffices for the same distinct input/output types.
+    # Keeping an unused class and provider still requires checking both.
+    now = claim.replace("red) cool", "red) warm").replace("blue) warm", "blue) cool")
+    direct = "r k => k display <p x => x, p x => x>"
+    single = declarations.replace(helper, "").replace("%class action a where\n  step : a ⊸ a\n", "")
+    single = single.replace(providers.split("%instance show")[0], "")
+    compile_graph(single + now, direct)
+    today = compile_graph(declarations + now, direct)
+    assert "@class::unpack::action" not in today
+    verify(declarations.replace("red => blue", "red => cool") + now, today, accept=False)
+
+    # Transitive reachability cannot replace a direct provider edge.
+    (root / "ops.no").write_text(classes + helper)
+    (root / "paint.no").write_text("%import ops\n%open ops\n" + providers)
+    (root / "shelf.no").write_text("%import paint\n")
+    imports = "%import ops\n%open ops\n%import paint\n%import shelf\n"
+    imported = imports + "%use foundation\n" + claim
+    supplied = compile_graph(imported, church)
+    verify(imported.replace("%import paint\n", ""), supplied, accept=False)
+
     # The same method selects two distinct instances in a single proof.
     multi = prefix + instance + second + "%synth use : color & flag\n"
     pair = compile_graph(multi, "<start, start>")

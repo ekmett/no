@@ -2,8 +2,9 @@ import RefinementSignature
 import FoundationSamplesSound
 import SubjectFlow
 
-/- The family argument has one shared function binder. Every equality
-   and every erased evidence pair follows the original sample tree. -/
+/- The family binds one function from the input atom to the output atom.
+   Each leaf tests equality at the output. The erased evidence retains
+   the shape of the sample tree. -/
 namespace No.Foundation
 set_option autoImplicit false
 open EventText.Classes (foundationKeys)
@@ -20,89 +21,92 @@ private theorem constant {s : Signature} {j : Nat} {t : Raw}
   simp [Signature.check,Signature.infer,hit,Signature.fit,Signature.agrees,
     Eliminators.Spine.ty,← Eliminators.serial_parallel [],Eliminators.serial]
 
-private theorem action_sort {s : Signature} {a : Nat}
-    (carrier : s.globals a = some .universe) :
-    s.formed (action (.atom a)) = some .object := by
-  simp [action,Signature.formed,Signature.shape,Signature.check,Signature.infer,carrier,
+private theorem action_sort {s : Signature} {a b : Nat}
+    (domain : s.globals a = some .universe) (codomain : s.globals b = some .universe) :
+    s.formed (.pi .one (.atom a) (.atom b)) = some .object := by
+  simp [Signature.formed,Signature.shape,Signature.check,Signature.infer,domain,codomain,
     Signature.fit,Signature.agrees,Eliminators.Spine.ty,instantiate,Kernel.classify]
 
-private structure Context (σ : Signature) (k : Keys) (a : Nat) : Prop where
+structure PairContext (σ : Signature) (k : Keys) (a b : Nat) : Prop where
   fuel : σ.fuel = 0
-  carrier : σ.globals a = some .universe
+  domain : σ.globals a = some .universe
+  codomain : σ.globals b = some .universe
   library : ∀ op, σ.globals (k.key op) = some (decl k op).1.1
 
-private def Points (σ : Signature) (a : Nat) (s : Samples Nat) :=
-  ∀ xy ∈ s.pairs, σ.globals xy.1 = some (.atom a) ∧ σ.globals xy.2 = some (.atom a)
+def PairPoints (σ : Signature) (a b : Nat) (s : Samples Nat) :=
+  ∀ xy ∈ s.pairs, σ.globals xy.1 = some (.atom a) ∧ σ.globals xy.2 = some (.atom b)
 
-variable {σ : Signature} {k : Keys} {a : Nat} {s : Samples Nat} {f : Raw}
+variable {σ : Signature} {k : Keys} {a b : Nat} {s : Samples Nat} {f : Raw}
   {i : Samples.Intro (s.map Raw.atom)}
 
-private theorem predicate_body (ctx : Context σ k a) (declared : Points σ a s) :
-    Signature.Small {σ with locals := (.many,action (.atom a))::σ.locals}
-      ((s.map Raw.atom).body k (.atom a) (.var 0)) := by
+private theorem predicate_body (ctx : PairContext σ k a b) (pts : PairPoints σ a b s) :
+    Signature.Small {σ with locals := (.many,.pi .one (.atom a) (.atom b))::σ.locals}
+      ((s.map Raw.atom).body k (.atom b) (.var 0)) := by
   induction s with
   | both l r ih il =>
-    obtain ⟨left,right⟩ := List.forall_mem_append.mp declared
+    obtain ⟨left,right⟩ := List.forall_mem_append.mp pts
     exact .both (ih left) (il right)
   | leaf x y =>
-    obtain ⟨input,output⟩ := declared (x,y) List.mem_cons_self
+    obtain ⟨input,output⟩ := pts (x,y) List.mem_cons_self
     have eq : σ.globals k.eq = some (decl k .eq).1.1 := ctx.library .eq
     dsimp only at input output
     apply Signature.Small.formed
     apply Signature.formed_of_check
     simp [Samples.map,Samples.body,Signature.check,Signature.infer,Signature.push,Signature.fit,
-      Signature.agrees,ctx.carrier,input,output,eq,action,equal,decl,Quotient.expected,
+      Signature.agrees,ctx.codomain,input,output,eq,equal,decl,Quotient.expected,
       Eliminators.apps,Eliminators.Spine.ty,instantiate,Eliminators.read,lift,Eliminators.aliases,
       ctx.fuel,Eliminators.expose]
     rfl
 
-private theorem leaf_sort (ctx : Context σ k a) (i : Intro) {y : Nat}
-    (output : σ.globals y = some (.atom a)) :
-    σ.formed (i.proofTy k (.atom a) (.atom y)) = some .object := by
+private theorem leaf_sort (ctx : PairContext σ k a b) (i : Intro) {y : Nat}
+    (output : σ.globals y = some (.atom b)) :
+    σ.formed (i.proofTy k (.atom b) (.atom y)) = some .object := by
   have eq : σ.globals k.eq = some (decl k .eq).1.1 := ctx.library .eq
   unfold Intro.proofTy
   split <;> simp [Signature.formed,Signature.shape,Kernel.classify,transportTy,equal,
     Signature.check,Signature.infer,Signature.push,Signature.fit,Signature.agrees,
-    ctx.carrier,output,eq,decl,Quotient.expected,Eliminators.apps,
+    ctx.codomain,output,eq,decl,Quotient.expected,Eliminators.apps,
     Eliminators.Spine.ty,instantiate,Eliminators.read,lift,Eliminators.aliases,ctx.fuel,Eliminators.expose]
 
 -- The proof uses the same declaration context as the predicate.
 -- Before pairing, establish both object sorts in that context.
-private theorem evidence_tree (ctx : Context σ k a) (declared : Points σ a s)
+private theorem evidence_tree (ctx : PairContext σ k a b) (pts : PairPoints σ a b s)
     (i : Samples.Intro (s.map Raw.atom)) :
-    σ.Small (i.proofTy k (.atom a)) ∧
-    Has σ (i.proof k (.atom a)) (i.proofTy k (.atom a)) i.proofFlow := by
+    σ.Small (i.proofTy k (.atom b)) ∧
+    Has σ (i.proof k (.atom b)) (i.proofTy k (.atom b)) i.proofFlow := by
   induction s with
   | leaf x y =>
-    obtain ⟨church,b⟩ := i
-    change Bool at b
-    let branch := Intro.mk false b
-    have output : σ.globals y = some (.atom a) := (declared (x,y) List.mem_cons_self).2
-    have checked := branch.checked_proof (k := k) (s := σ) (a := a) (y := y)
-      (fun _ => ⟨ctx.carrier,output,ctx.library .refl⟩)
+    obtain ⟨church,bits⟩ := i
+    change Bool at bits
+    let branch := Intro.mk false bits
+    have output : σ.globals y = some (.atom b) := (pts (x,y) List.mem_cons_self).2
+    have checked := branch.checked_proof (k := k) (s := σ) (a := b) (y := y)
+      (fun _ => ⟨ctx.codomain,output,ctx.library .refl⟩)
     rw [← ctx.fuel] at checked
     exact ⟨.formed (leaf_sort ctx branch output),.spine checked⟩
   | both l r ih il =>
-    obtain ⟨church,b⟩ := i
-    obtain ⟨left,right⟩ := List.forall_mem_append.mp declared
-    let lhs : Samples.Intro (l.map Raw.atom) := ⟨church,b.1⟩
-    let rhs : Samples.Intro (r.map Raw.atom) := ⟨church,b.2⟩
+    obtain ⟨church,bits⟩ := i
+    obtain ⟨left,right⟩ := List.forall_mem_append.mp pts
+    let lhs : Samples.Intro (l.map Raw.atom) := ⟨church,bits.1⟩
+    let rhs : Samples.Intro (r.map Raw.atom) := ⟨church,bits.2⟩
     obtain ⟨la,lt⟩ := ih left lhs
     obtain ⟨ra,rt⟩ := il right rhs
     exact ⟨.both la ra,.pair lt rt⟩
 
-private theorem Context.goal (ctx : Context σ k a) (declared : Points σ a s) :
-    ∃ u, Has σ ((s.map Raw.atom).goal k (.atom a)).1 .universe u ∧ run u [] = some [] := by
-  have head := Has.productArg (constant (ctx.library .refine)) (action_sort ctx.carrier)
-  exact ⟨_,Has.familyArg head (.formed (action_sort ctx.carrier)) (predicate_body ctx declared),rfl⟩
+theorem PairContext.goal (ctx : PairContext σ k a b) (pts : PairPoints σ a b s) :
+    ∃ u, Has σ ((s.map Raw.atom).goalAt k (.atom a) (.atom b)).1 .universe u ∧ run u [] = some [] := by
+  have sort := action_sort ctx.domain ctx.codomain
+  have head := Has.productArg (constant (ctx.library .refine)) sort
+  exact ⟨_,Has.familyArg head (.formed sort) (predicate_body ctx pts),rfl⟩
 
-private theorem Context.evidence {p : Eliminators.Prefix}
-    (ctx : Context σ k a) (declared : Points σ a s) (env : σ.env = extend k p)
-    (h : Samples.CorrectIntro (s := s) i k p a f) (locals : Eliminators.Telescope) :
-    Has {σ with locals} (i.proof k (.atom a))
-      (.app ((s.map Raw.atom).predicate k (.atom a)) f) i.proofFlow := by
-  have localCtx : Context {σ with locals} k a := ⟨ctx.fuel,ctx.carrier,ctx.library⟩
-  have typed := (evidence_tree localCtx declared i).2
+private theorem PairContext.evidence {p : Eliminators.Prefix}
+    (ctx : PairContext σ k a b) (pts : PairPoints σ a b s) (env : σ.env = extend k p)
+    (h : Samples.CorrectIntroAt (s := s) i k p a b f) (locals : Eliminators.Telescope) :
+    Has {σ with locals} (i.proof k (.atom b))
+      (.app ((s.map Raw.atom).predicate k (.atom b)) f) i.proofFlow := by
+  have localCtx : PairContext {σ with locals} k a b :=
+    ⟨ctx.fuel,ctx.domain,ctx.codomain,ctx.library⟩
+  have typed := (evidence_tree localCtx pts i).2
   refine .convert typed ⟨_,.refl,?_⟩
   change Eliminators.Forward σ.env _ _
   rw [env]
@@ -118,78 +122,83 @@ private theorem pred_subst (s : Samples Nat) (k : Keys) (a d : Nat) (vs : List R
   ((Samples.predicate_closed s k a).mono (Nat.zero_le _)).instantiate_fixed vs
 
 private theorem apply_predicate {fn cod : Raw} {flow : Flow}
-    (ctx : Context σ k a) (declared : Points σ a s)
-    (head : Has σ fn (.pi .zero (.pi .many (action (.atom a)) .universe) cod) flow) :
-    let pred := (s.map Raw.atom).predicate k (.atom a)
+    (ctx : PairContext σ k a b) (pts : PairPoints σ a b s)
+    (head : Has σ fn (.pi .zero (.pi .many (.pi .one (.atom a) (.atom b)) .universe) cod) flow) :
+    let pred := (s.map Raw.atom).predicate k (.atom b)
     Has σ (.app fn pred) (instantiate [pred] 0 cod) (.seq flow (.erased .skip)) :=
-  .familyArg head (.formed (action_sort ctx.carrier)) (predicate_body ctx declared)
+  .familyArg head (.formed (action_sort ctx.domain ctx.codomain)) (predicate_body ctx pts)
 
 private theorem packed {p : Eliminators.Prefix}
-    (ctx : Context σ k a) (declared : Points σ a s) (env : σ.env = extend k p)
-    (h : Samples.CorrectIntro (s := s) i k p a f) (explicit : i.church = false)
-    {v : Flow} (check : σ.check (action (.atom a)) f = some v) :
-    ∃ u, Has σ (i.term k (.atom a) f).1
-      ((s.map Raw.atom).goal k (.atom a)).1 u ∧ run u = run v := by
-  have head := Has.productArg (constant (ctx.library .pack)) (action_sort ctx.carrier)
-  have first := apply_predicate ctx declared head
+    (ctx : PairContext σ k a b) (pts : PairPoints σ a b s) (env : σ.env = extend k p)
+    (h : Samples.CorrectIntroAt (s := s) i k p a b f) (explicit : i.church = false)
+    {v : Flow} (check : σ.check (.pi .one (.atom a) (.atom b)) f = some v) :
+    ∃ u, Has σ (i.termAt k (.atom a) (.atom b) f).1
+      ((s.map Raw.atom).goalAt k (.atom a) (.atom b)).1 u ∧ run u = run v := by
+  have head := Has.productArg (constant (ctx.library .pack)) (action_sort ctx.domain ctx.codomain)
+  have first := apply_predicate ctx pts head
   have payload := Has.app first (Has.spine check)
-  have proof := ctx.evidence declared env h σ.locals
+  have proof := ctx.evidence pts env h σ.locals
   simp [refined,Eliminators.apps,pred_subst,pred_lift,instantiate,Eliminators.read,lift] at payload
   have applied := Has.app payload proof
   simp [instantiate,pred_subst] at applied
-  simp [Samples.Intro.term,explicit]
+  simp [Samples.Intro.termAt,explicit]
   exact ⟨_,applied,preserves k .skip .skip v i.proofFlow⟩
 
 private theorem church {p : Eliminators.Prefix}
-    (ctx : Context σ k a) (declared : Points σ a s) (env : σ.env = extend k p)
-    (h : Samples.CorrectIntro (s := s) i k p a f) (expanded : i.church = true)
-    {v : Flow} (check : {σ with locals := (.one,(s.map Raw.atom).continuation k (.atom a)) ::
-      (.zero,.universe) :: σ.locals}.check (action (.atom a)) f = some v) :
-    Has σ (i.term k (.atom a) f).1
-      ((s.map Raw.atom).goal k (.atom a)).1 (i.flow k v) := by
-  let cont := (s.map Raw.atom).continuation k (.atom a)
+    (ctx : PairContext σ k a b) (pts : PairPoints σ a b s) (env : σ.env = extend k p)
+    (h : Samples.CorrectIntroAt (s := s) i k p a b f) (expanded : i.church = true)
+    {v : Flow} (check : {σ with locals := (.one,(s.map Raw.atom).continuationAt k (.atom a) (.atom b)) ::
+      (.zero,.universe) :: σ.locals}.check (.pi .one (.atom a) (.atom b)) f = some v) :
+    Has σ (i.termAt k (.atom a) (.atom b) f).1
+      ((s.map Raw.atom).goalAt k (.atom a) (.atom b)).1 (i.flow k v) := by
+  let cont := (s.map Raw.atom).continuationAt k (.atom a) (.atom b)
   let locals := (Kernel.Grade.one,cont) :: (.zero,Raw.universe) :: σ.locals
   have root : Has {σ with locals} (.var 0) (lift 1 0 cont) (.read 0) := by
     apply Has.spine
     simp [locals,Signature.check,Signature.infer,Signature.fit,Signature.agrees,
       Quantitative.lookup,Eliminators.Spine.ty,← Eliminators.serial_parallel [],Eliminators.serial]
   have applied := Has.app root (Has.spine check)
-  have proof := ctx.evidence declared env h locals
+  have proof := ctx.evidence pts env h locals
   simp [pred_lift,pred_subst,instantiate,Eliminators.read,lift] at applied
   have body := Has.app applied proof
-  have exactProof : lift 2 0 (i.proof k (.atom a)) = i.proof k (.atom a) :=
-    Eliminators.lift_fixed (Samples.Intro.proof_closed i k a).no_bound
-  simp only [Samples.Intro.term,expanded,↓reduceIte,h.uncaptured,exactProof,Samples.Intro.flow]
-  apply Has.convert (a := (s.map Raw.atom).churchTy k (.atom a))
+  have exactProof : lift 2 0 (i.proof k (.atom b)) = i.proof k (.atom b) :=
+    Eliminators.lift_fixed (Samples.Intro.proof_closed i k b).no_bound
+  simp only [Samples.Intro.termAt,expanded,↓reduceIte,h.uncaptured,exactProof,Samples.Intro.flow]
+  apply Has.convert (a := (s.map Raw.atom).churchTyAt k (.atom a) (.atom b))
   · exact .lam (.lam body)
   · rw [env]
     exact ⟨_,.refl,h.goalType⟩
 
-private theorem introduce_at {p : Eliminators.Prefix}
-    (ctx : Context σ k a) (declared : Points σ a s) (env : σ.env = extend k p)
-    (correct : Samples.CorrectIntro (s := s) i k p a f)
-    (payload : ∀ locals : Eliminators.Telescope, ∃ v,
-      {σ with locals}.check (action (.atom a)) f = some v ∧ run v [] = some []) :
-    ∃ u, Has σ (i.term k (.atom a) f).1 ((s.map Raw.atom).goal k (.atom a)).1 u ∧
-      run u [] = some [] := by
+-- Check the payload once, in the telescope of the chosen introduction.
+theorem PairContext.introduced {p : Eliminators.Prefix}
+    (ctx : PairContext σ k a b) (pts : PairPoints σ a b s) (env : σ.env = extend k p)
+    (correct : Samples.CorrectIntroAt (s := s) i k p a b f)
+    (payload : ∃ v, {σ with locals := if i.church then
+        (.one,(s.map Raw.atom).continuationAt k (.atom a) (.atom b)) ::
+          (.zero,.universe) :: σ.locals else σ.locals}.check
+        (.pi .one (.atom a) (.atom b)) f = some v ∧ run v [] = some []) :
+    ∃ u, Has σ (i.termAt k (.atom a) (.atom b) f).1
+      ((s.map Raw.atom).goalAt k (.atom a) (.atom b)).1 u ∧ run u [] = some [] := by
+  obtain ⟨v,body,used⟩ := payload
   cases intro : i.church with
   | false =>
-    obtain ⟨v,body,used⟩ := payload σ.locals
-    obtain ⟨u,typed,eq⟩ := packed ctx declared env correct intro body
+    simp only [intro,Bool.false_eq_true,↓reduceIte] at body
+    obtain ⟨u,typed,eq⟩ := packed ctx pts env correct intro body
     exact ⟨u,typed,by rw [eq,used]⟩
   | true =>
-    let cont := (s.map Raw.atom).continuation k (.atom a)
-    obtain ⟨v,body,used⟩ := payload ((.one,cont)::(.zero,.universe)::σ.locals)
-    exact ⟨_,church ctx declared env correct intro body,
+    simp only [intro,↓reduceIte] at body
+    exact ⟨_,church ctx pts env correct intro body,
       (congrFun (correct.usage v used) []).trans used⟩
 
 variable {src : EventText.ModuleSource.Source} (q : Request src) (c : Certificate q.assembly.probe)
 
 private theorem context :
-    Context (signature c.registration) (foundationKeys c.registration) q.data.family.id :=
-  ⟨rfl,carrier_global q c,foundation_global _⟩
+    PairContext (signature c.registration) (foundationKeys c.registration)
+      q.data.family.id q.data.family.id :=
+  ⟨rfl,carrier_global q c,carrier_global q c,foundation_global _⟩
 
-private theorem points : Points (signature c.registration) q.data.family.id q.keys := by
+private theorem points :
+    PairPoints (signature c.registration) q.data.family.id q.data.family.id q.keys := by
   have valid := samples_global q c
   rw [q.color_eq] at valid
   exact valid
@@ -200,7 +209,8 @@ theorem action_formed :
     (signature c.registration).formed (action q.color) = some .object ∧
       Eliminators.Scoped 0 (action q.color) := by
   rw [q.color_eq]
-  exact ⟨action_sort (carrier_global q c),by simp [action,Eliminators.Scoped,Eliminators.refs]⟩
+  exact ⟨action_sort (carrier_global q c) (carrier_global q c),
+    by simp [action,Eliminators.Scoped,Eliminators.refs]⟩
 
 -- Every leaf sees the same bound variable in the same context. The
 -- body retains every occurrence, even when the same equality recurs.
@@ -238,7 +248,7 @@ theorem introduced {i : q.points.Intro}
       (i.term (foundationKeys c.registration) q.color f).1
       (q.points.goal (foundationKeys c.registration) q.color).1 u ∧ run u [] = some [] := by
   rw [q.color_eq] at payload ⊢
-  exact introduce_at (context q c) (points q c) rfl correct payload
+  exact (context q c).introduced (points q c) rfl correct.at_same (payload _)
 
 -- Specialize to the original one-equation syntax, including the exact
 -- caller and the independently chosen equality and outer introductions.
@@ -256,9 +266,11 @@ theorem introduced_leaf {x y : Nat} {intro : Intro} (leaf : q.keys = .leaf x y)
   have declared := points q c
   rw [leaf] at declared
   let one := Samples.Intro.single (.atom x) (.atom y) intro
-  exact introduce_at (context q c) declared rfl
-    ((Samples.leaf_iff.mpr correct.original).intro one) payload
+  exact (context q c).introduced declared rfl
+    ((Samples.leaf_iff.mpr correct.original).intro one).at_same (payload _)
 
+#print axioms PairContext.goal
+#print axioms PairContext.introduced
 #print axioms introduced_leaf
 #print axioms action_formed
 #print axioms predicate_formed
