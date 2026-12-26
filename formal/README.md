@@ -1455,13 +1455,26 @@ start from the source alone. `--spine-values SOURCE` prints one full
 public selection as a graph link.
 
 For an [ordinary plan](../LF.md#reusing-an-ordinary-application-plan),
-the [producer](LFProducerBridge.lean) can propose one caller using the
-closed or linear-input rule grammar. It translates the
+the [producer](LFProducerBridge.lean) keeps any successful proposal
+from the closed or linear-input rule grammar. On a miss it can search
+the selected [Core application rule](RoutingProposal.lean). At each
+node it keeps one recipe per attainable count vector, with a coordinate
+for each distinct linear type in scope. A linear argument combines
+demands. A reusable argument must consume no incoming linear binders.
+A linear lambda discharges one use of its own type. Only the chosen
+recipe gets concrete binder addresses, innermost first.
+
+The search charges combinations before visiting them. It needs the
+relative source grammar and covers variable, lambda and application
+syntax. Compact permutation and mixed plans keep their own producers.
+The [same projector](LFProducerBridgeSound.lean) translates the
 [declaration names](LFProducerNames.lean), builds a bounded graph in
 memory and projects it through the original program. It accepts only
-if the original assignment [decodes](LFProducerRecovery.lean) to that
-same caller and passes LF checking and usage. A failed proposal leaves
-other callers open.
+if the assignment [decodes](LFProducerRecovery.lean) to that same
+caller and passes LF checking and usage. A miss leaves other callers
+open. Completeness would require proving that any equal-type binder
+allocation can be exchanged for the chosen one throughout the nested
+scopes and still pass projection.
 
 For an explicit record only the source preflight and the record’s own
 checks are needed. [Readback](LFProducerRecoverySound.lean) handles

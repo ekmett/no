@@ -203,20 +203,57 @@ theorem projection (hit : project old p e = some ws) :
   exact ⟨read,o.checked,n,term,graph,o,found,typed,generated,opened,rfl,o.ready,exactTerm,o.origin,
     old.program.annotation opened,old.program.sound o.ready o.checked⟩
 
+-- The first projection keeps its exact assignment. Only a failed
+-- projection or a missing proposal permits use of the selected rule.
+def Proposed (old : Applications.Target source path) (p : Preflight source path) (e : Raw) :=
+  candidate p = some e ∨ (prior old p = none ∧ routed old p = some e)
+
+theorem preserved (hit : prior old p = some ws) : solve old p = some ws := by
+  rw [solve,hit]; rfl
+
+theorem solve_iff : solve old p = some ws ↔
+    ∃ e, Proposed old p e ∧ project old p e = some ws := by
+  constructor
+  · intro hit
+    cases first : prior old p with
+    | some oldWords =>
+      cases Option.some.inj ((preserved first).symm.trans hit)
+      obtain ⟨e,found,ok⟩ := Option.bind_eq_some_iff.mp first
+      exact ⟨e,.inl found,ok⟩
+    | none =>
+      rw [solve,first] at hit
+      obtain ⟨e,found,ok⟩ := Option.bind_eq_some_iff.mp hit
+      exact ⟨e,.inr ⟨first,found⟩,ok⟩
+  rintro ⟨e,found,hit⟩
+  rcases found with candidate | ⟨miss,route⟩
+  · exact preserved (Option.bind_eq_some_iff.mpr ⟨_,candidate,hit⟩)
+  rw [solve,miss,route]
+  exact hit
+
 theorem solved_caller (hit : solve old p = some ws) :
-    ∃ e, recover old p ws = some e ∧ candidate p = some e ∧
+    ∃ e, recover old p ws = some e ∧ Proposed old p e ∧
       ∃ u, p.s.signature.check p.s.goal e = some u ∧ Usage.run u [] = some [] := by
-  obtain ⟨term,search,projected⟩ := Option.bind_eq_some_iff.mp hit
+  obtain ⟨term,search,projected⟩ := solve_iff.mp hit
   have found := (projection projected).1
   exact ⟨term,found,search,(recovered_exact found).2⟩
 
 theorem solved_eligible (hit : solve old p = some ws) : eligible old p := by
-  obtain ⟨_,search,_⟩ := Option.bind_eq_some_iff.mp hit
-  exact candidate_eligible search
+  obtain ⟨_,search,_⟩ := solve_iff.mp hit
+  rcases search with hit|⟨_,hit⟩
+  · exact candidate_eligible hit
+  unfold eligible
+  apply Bool.or_eq_true_iff.mpr
+  right
+  unfold routed at hit
+  split at hit <;> try contradiction
+  rename_i s parsed c eq
+  rw [eq]
+  obtain ⟨r,found,_⟩ := Option.bind_eq_some_iff.mp hit
+  exact Option.isSome_iff_exists.mpr ⟨_,found⟩
 
 theorem solve_ok (hit : solve old p = some ws) :
     Record.check old.program.tape ws = true ∧ (recover old p ws).isSome := by
-  obtain ⟨e,_,projected⟩ := Option.bind_eq_some_iff.mp hit
+  obtain ⟨e,_,projected⟩ := solve_iff.mp hit
   obtain ⟨same,ok,_⟩ := projection projected
   exact ⟨ok,Option.isSome_iff_exists.mpr ⟨e,same⟩⟩
 
@@ -229,6 +266,8 @@ theorem solved_link (hit : solve old p = some ws) :
 
 #print axioms candidate_ok
 #print axioms projection
+#print axioms preserved
+#print axioms solve_iff
 #print axioms solved_caller
 #print axioms solved_eligible
 #print axioms solve_ok

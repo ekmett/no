@@ -181,8 +181,10 @@ for graph generation and separate graph attribution.
 
 The relative verdict alone does not imply that search is available.
 For an [ordinary application plan](../../LF.md#reusing-an-ordinary-application-plan),
-the writer can try one rule-tree caller against that original plan. A
-failed projection leaves the graph form available. For
+the writer keeps a successful rule-tree proposal and on a miss can
+search the selected Core rule for another caller. Both proposals use
+the original graph projector. A failed search leaves the supplied
+graph form available. For
 [exchange](../../LF.md#calling-a-linear-function), either form uses the
 original plan and checks the function and both arguments.
 [Gold admission](#which-plan-does-the-verifier-use) is separate from

@@ -167,6 +167,11 @@ structure Compiler (source : String) (s : EventText.Signature) where
   tape : Plan
   inputs : Evidence → Option (List Nat)
   evidence : Values → Evidence
+  -- Share the selected rule with the source-only producer. The compact
+  -- permutation compiler uses its own inverse and stores no rule here.
+  route : Option {r : Rule (outer s.globals) s.target.ty //
+    let b := assemble r r.bits
+    tape = b.plan source r.bits ∧ inputs = b.project ∧ evidence = b.term}
   bound : ∃ front, tape.slots = front ++ Compare.publicWords source
   width : tape.width = 256
   valid : ∀ {inputs xs}, prepare tape inputs = some xs → Record.check tape inputs = true →
@@ -187,7 +192,7 @@ private def compileCore (source : String) (s : EventText.Signature) : Option (Co
       match emitted : Spine.compile h.problem with
       | none => failure
       | some b =>
-        return ⟨Spine.plan source b, Spine.inputs h.problem b, Spine.term h.problem b,
+        return ⟨Spine.plan source b, Spine.inputs h.problem b, Spine.term h.problem b,none,
           ⟨_,rfl⟩,rfl,by
           intro inputs xs ready ok
           have proof := Spine.transfer emitted ready ok
@@ -197,7 +202,7 @@ private def compileCore (source : String) (s : EventText.Signature) : Option (Co
   let r ← derive s
   let n := r.bits
   let b := assemble r n
-  return ⟨b.plan source n,b.project,b.term,
+  return ⟨b.plan source n,b.project,b.term,some ⟨r,rfl,rfl,rfl⟩,
     ⟨prefixSlots n ++ b.slots ++ [none],by simp [Block.plan]⟩,
     rfl,fun ready ok => transfer r ready ok⟩
 

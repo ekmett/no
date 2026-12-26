@@ -1,9 +1,10 @@
 import LFProducerRecovery
 import LFGroundLink
 import SourceGraph
+import RoutingProposal
 
-/- Ground search supplies one proposed caller. The selected application
-   program still owns the projection, assignment and evidence. -/
+/- Keep any successful ground proposal. Otherwise the selected Core
+   rule can propose a caller for the same projector and assignment. -/
 namespace No.LFProducer
 set_option autoImplicit false
 open Explicit (Raw)
@@ -13,8 +14,11 @@ variable {source path : String}
 
 -- A supplied record needs only the source grammar. It does not need
 -- a second plan, an assignment from search or a graph.
-def eligible (_old : Applications.Target source path) (p : Preflight source path) : Bool :=
-  (Ground.extract p.s).isSome || (Ground.Open.extract p.s).isSome
+def eligible (old : Applications.Target source path) (p : Preflight source path) : Bool :=
+  (Ground.extract p.s).isSome || (Ground.Open.extract p.s).isSome ||
+    match old.program with
+    | .core _ _ c => c.route.isSome
+    | .mixed _ => false
 
 namespace Direct
 open Ground
@@ -81,10 +85,25 @@ def project (old : Applications.Target source path) (p : Preflight source path)
   guard (recoverReady n (Record.values o.xs) = some caller)
   return o.words
 
+-- The rule carries the exact tape, inverse and evidence function used
+-- by this program. The checked name table maps object positions back
+-- into the source signature for the ordinary projection below.
+def routed (old : Applications.Target source path) (p : Preflight source path) : Option Raw :=
+  match old.program with
+  | .mixed _ => none
+  | .core _ _ c => do
+    let r ← c.route
+    let e ← Routing.Proposal.propose r.val allowance
+    let (raw,_) ← Recovery.walk Recovery.core 256 32768 0 e
+    (← names old p).backward raw
+
+def prior (old : Applications.Target source path) (p : Preflight source path) :=
+  (candidate p).bind (project old p)
+
 -- A failed proposal says nothing about other callers in the public plan.
 def solve (old : Applications.Target source path) (p : Preflight source path) :
     Option (List Nat) :=
-  (candidate p).bind (project old p)
+  prior old p <|> (routed old p).bind (project old p)
 
 #print axioms candidate
 #print axioms eligible

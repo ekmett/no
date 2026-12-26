@@ -310,7 +310,7 @@ theorem bridge_meaning {old : Applications.Target src path}
     (chosen : s.t = .bridge old p parsed) :
     GoldLFAdmission.compile (.file path bytes) = some (.relative,old.text) ∧
     GoldSpine.Established bytes path ∧ Record.check old.program.tape s.words = true ∧
-      ∃ e, LFProducer.recover old p s.words = some e ∧ LFProducer.candidate p = some e ∧
+      ∃ e, LFProducer.recover old p s.words = some e ∧ LFProducer.Proposed old p e ∧
         ∃ u, p.s.signature.check p.s.goal e = some u ∧ Usage.run u [] = some [] := by
   have compiled := (relative_meaning raw s).1
   have selected := s.selected

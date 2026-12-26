@@ -3127,6 +3127,29 @@ finish : bundle -o void
     solved = run(lean, "--spine-values", source)
     readback(relative=True, expected_graph=orders[solved])
 
+    # A left fold over six inputs is valid LF, but its deepest call
+    # lies outside this plan. A different association fits the same plan.
+    source = root / "fold.no"
+    plan_for("a : type\njoin : a -o a -o a\n%synth use : " + "a -o " * 6 + "a\n")
+    public = plan.read_bytes()
+    compile_term("u v w x y z => join (join (join (join (join u v) w) x) y) z")
+    run(lean, "--verify-relative", source, dag)
+    run(lean, "--spine-values", dag, source, reject=True)
+    chosen = readback(relative=True)
+    solved = run(lean, "--spine-values", source)
+    assert readback(solved, relative=True) == chosen
+    assert run(lean, "--spine-plan", source).encode() == public
+
+    # Both arguments introduce an input of the same type as x. The
+    # reusable argument must leave x for the linear one.
+    plan_for("a : type\nb : type\njoin : a -o a -o a\n"
+             "%synth use : ((a -o a) -> (a -o a) -o b) -o a -o b\n")
+    permitted = {encode(f"f x => f (y => y) (z => join {args})")[1] for args in ("z x", "x z")}
+    assert run(lean, "--spine-values", source) in permitted
+    readback(relative=True)
+    term.write_text("use = f x => f (y => join y x) (z => z)")
+    run(check, "--compile-proof", term, source, reject=True)
+
     # One public application plan can cover 128^24 ground callers.
     # Choosing one must not require a second selector for every seed
     # at every position. The last caller still opens its own record.

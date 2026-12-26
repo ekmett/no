@@ -2551,12 +2551,27 @@ cmp "$d/values" "$d/projected"
 
 The two records compare equal and the last command prints
 `accept spine link`. The [producer](formal/LFProducerBridge.lean)
-tries one caller. If the plan cannot represent it, another caller may
-still work. Supply its graph to `--spine-values DAG SOURCE`. A supplied
-graph or record is checked as given, without a search for a replacement.
+keeps a successful rule-tree proposal. If that proposal is missing or
+cannot project, it can search the ordinary plan's own variables,
+lambdas and applications. The same projector checks either result.
 
-Record display can work even when source-only search cannot propose
-a caller.
+For example, joining six readings one at a time can put a call deeper
+than this plan allows. A different grouping can use all six readings
+exactly once within the same plan.
+
+```sh
+cat > "$d/fold.no" <<'NO'
+reading : type
+join : reading -o reading -o reading
+%synth fold : reading -o reading -o reading -o reading -o reading -o reading -o reading
+NO
+"$lean" --spine-proof "$d/fold.no"
+```
+
+This search has a work budget and requires the relative LF reader.
+A miss leaves other callers open. Supply a graph with
+`--spine-values DAG SOURCE` to check that caller. A supplied graph or
+record never triggers a search for a replacement.
 
 #### Calling a linear function
 
