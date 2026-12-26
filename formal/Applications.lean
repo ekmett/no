@@ -1,3 +1,4 @@
+import RawDistinct
 import Literate
 import EventProof
 import Spine
@@ -12,7 +13,7 @@ import PlanTree
 namespace No.Applications
 open Core Record Routing
 
-deriving instance Hashable for Kernel.Grade, Ty
+deriving instance Hashable for Ty
 
 abbrev Work := StateT Nat Option
 

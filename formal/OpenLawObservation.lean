@@ -77,6 +77,15 @@ private theorem bounded {n : Nat} {t : Raw} (ok : neutral n t) : Scoped n t := b
     simpa [Scoped,refs,or_imp,forall_and] using And.intro (l f) (r x)
   | _ => contradiction
 
+-- Check open observations and proposed leaf terms at the same
+-- lexical positions. The entire caller telescope surrounds each leaf.
+def Service.branch (a t : Raw) : Option (PLift (s.Branch a t)) := do
+  if inside : neutral s.binders.length t then
+    let ⟨u,typed⟩ ← (Replay.check s.context a t).attach
+    if paid : Usage.run (wrap s.binders u) [] = some [] then
+      return ⟨bounded inside,u,Replay.checked typed,paid⟩
+  failure
+
 private def path : Raw → Path → Path
   | .proj side x, acc => path x (side::acc)
   | _,acc => acc
@@ -113,12 +122,10 @@ def recognize (a : Claim) (budget : Budget) : Option (Observation s a × Budget)
   let steps := s.binders.length + ps.length + 2
   guard (steps ≤ 256 ∧ steps+1 ≤ budget.steps)
   if ok : h.domains = erase s.binders ∧ a.lhs = observe ps s.call ∧
-      a.rhs = a.witness ∧ component ps s.result = some a.carrier ∧
-      neutral s.binders.length a.witness then
-    let ⟨u,typed⟩ ← (Replay.check s.context a.carrier a.witness).attach
-    if used : Usage.run (wrap s.binders u) [] = some [] then
-      return (⟨ps,rfl,h,ok.1,ok.2.1,ok.2.2.1,ok.2.2.2.1,
-        bounded ok.2.2.2.2,u,Replay.checked typed,used⟩,⟨h.remaining,budget.steps-(steps+1)⟩)
+      a.rhs = a.witness ∧ component ps s.result = some a.carrier then
+    let ⟨term⟩ ← s.branch a.carrier a.witness
+    return (⟨ps,rfl,h,ok.1,ok.2.1,ok.2.2.1,ok.2.2.2,term⟩,
+      ⟨h.remaining,budget.steps-(steps+1)⟩)
   failure
 
 -- Only the observed branches are fixed. A repeated observation must
