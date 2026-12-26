@@ -76,11 +76,9 @@ variable {K A : Type} {key : K} {auth : PublicCheck.Authenticator (Residue sel.f
 -- Four transmitted coefficients per round. The issue function sees
 -- both batching draws, the equality coordinates, the mixing scalar
 -- and the earlier round coordinates. It does not see the next draw.
-def Often (P : Record.Plan) (c : Profile P) (h : Nat)
-    (s : Schedule (Residue sel.field)) (u : Residue sel.field)
+def Packets (d m : Nat) (req : Requests (Residue sel.field))
     (auth : PublicCheck.Authenticator (Residue sel.field) K A) (key : K)
     (reply : Reply (Residue sel.field)) :=
-  let d := depth P c h
   let cast := (encoding sel.field).cast
   ∃ (Ω : Type) (tapes : List Ω) (path : Ω → List (Residue sel.field))
       (pkt : Ω → PublicCheck.Packet (Residue sel.field) A)
@@ -89,29 +87,44 @@ def Often (P : Record.Plan) (c : Profile P) (h : Nat)
     (∀ ω ∈ tapes, CombinedPacket.issued 4 d issue (pkt ω) (path ω)) ∧
     (5*d+1) * tapes.length < sel.field.q * Distance.count tapes (fun ω =>
       CombinedPacket.verify (ByteRound.prefixFor 2 cast) d auth key
-        (PayloadBits.support _ (widths P c).sum) (requests P c h s cast u)
+        (PayloadBits.support _ m) req
         reply (pkt ω) (path ω) = true)
+
+theorem packets {d m} {req : Requests (Residue sel.field)}
+    (hit : Packets sel d m req auth key reply) :
+    MaskedCheck.Often sel.field.q d (ByteRound.prefixFor 2 (encoding sel.field).cast)
+      (PublicCheck.authenticated auth key) (PayloadBits.support _ m) req reply := by
+  obtain ⟨Ω,tapes,path,pkt,issue,draws,issued,many⟩ := hit
+  exact ⟨Ω,tapes,path,CombinedPacket.strategy issue reply,_,draws,
+    fun ω mem ok => CombinedPacket.ordered (issued ω mem) ok,many⟩
+
+theorem checked {d m} {req : Requests (Residue sel.field)} {correct : Reply (Residue sel.field)}
+    (room : 8*m ≤ 2^d)
+    (dots : ∀ a b, Wiring.dot v (req a b) (2^d) = combine a b correct)
+    (bound : MaskedCheck.Binding d (PublicCheck.authenticated auth key) v)
+    (game : MaskedCheck.Often sel.field.q d (ByteRound.prefixFor 2 (encoding sel.field).cast)
+      (PublicCheck.authenticated auth key) (PayloadBits.support _ m) req reply) :
+    (∀ i < 8*m, v i = 0 ∨ v i = 1) ∧ reply = correct := by
+  obtain ⟨clean,eq⟩ := game.forced bound dots
+  refine ⟨?_,eq⟩
+  intro i hi
+  have bit := clean i (Nat.lt_of_lt_of_le hi room)
+  rw [PayloadBits.support,if_pos hi] at bit
+  exact (RationalDigits.boolean sel _).mp bit
+
+def Often (P : Record.Plan) (c : Profile P) (h : Nat)
+    (s : Schedule (Residue sel.field)) (u : Residue sel.field)
+    (auth : PublicCheck.Authenticator (Residue sel.field) K A) (key : K)
+    (reply : Reply (Residue sel.field)) :=
+  Packets sel (depth P c h) (widths P c).sum
+    (requests P c h s (encoding sel.field).cast u) auth key reply
 
 theorem forced (bound : MaskedCheck.Binding (depth P c h) (PublicCheck.authenticated auth key) v)
     (hit : Often sel P c h s u auth key reply) :
     (∀ i < 8*(widths P c).sum, v i = 0 ∨ v i = 1) ∧
-      reply = response P c h s (encoding sel.field).cast u v := by
-  let e := encoding sel.field
-  let m := (widths P c).sum
-  have game : MaskedCheck.Often sel.field.q (depth P c h) (ByteRound.prefixFor 2 e.cast)
-      (PublicCheck.authenticated auth key) (PayloadBits.support _ m)
-      (requests P c h s e.cast u) reply := by
-    obtain ⟨Ω,tapes,path,pkt,issue,draws,issued,many⟩ := hit
-    exact ⟨Ω,tapes,path,CombinedPacket.strategy issue reply,_,draws,
-      fun ω mem ok => CombinedPacket.ordered (issued ω mem) ok,many⟩
-  obtain ⟨clean,eq⟩ := game.forced bound (dots P c h s e.cast u v)
-  refine ⟨?_,eq⟩
-  intro i hi
-  have room : 8*m ≤ 2^depth P c h :=
-    Nat.le_trans (Nat.le_add_right ..) (PayloadBits.fits m (suffix P c h))
-  have bit := clean i (Nat.lt_of_lt_of_le hi room)
-  rw [PayloadBits.support,if_pos (show i < 8*m from hi)] at bit
-  exact (RationalDigits.boolean sel _).mp bit
+      reply = response P c h s (encoding sel.field).cast u v :=
+  checked sel (Nat.le_trans (Nat.le_add_right ..) (PayloadBits.fits _ (suffix P c h)))
+    (dots P c h s (encoding sel.field).cast u v) bound (packets sel hit)
 
 theorem prior (ok : Valid P) (header : Encoding.Bytes) (rs : Nat → RationalDigits.Slot)
     (small : ∀ i < 8*(widths P c).sum, RationalDigits.Bounded 2 (rs i))
@@ -129,6 +142,30 @@ theorem prior (ok : Valid P) (header : Encoding.Bytes) (rs : Nat → RationalDig
 
 -- Keep the representative and the binding vector fixed throughout.
 -- The public query adds the known biases and supplies both selectors.
+theorem five_of {x : Witness (.retained P c) h} {header bs}
+    (rep : Represents x header bs (encoding sel.field).cast v)
+    (seen : Residue sel.field → Reply (Residue sel.field) → Prop)
+    (correct : ∀ u reply, seen u reply →
+      reply = response P c h s (encoding sel.field).cast u v)
+    (valid : s.Valid) (count : s.reserve.length = h)
+    (order : s.active.map s.selectors = MaskedWire.selectors (.retained P c)) :
+    let cast := (encoding sel.field).cast
+    let masks := coins x s cast count
+    ∃ data : Schedule.Data (Residue sel.field),
+      s.active.map (s.table data masks) =
+        (Residual.active (Rows.retained P c).residuals).map
+          (Wiring.gather (cast ∘ Record.values x.record.words)) ∧
+      ∀ u reply, u^s.n ≠ 1 → seen u reply →
+        ∀ j, Rows.claims cast (.retained P c) s.n s.active u reply j =
+          Extraction.column (s.extend data masks) j u := by
+  intro cast masks
+  obtain ⟨data,hyp⟩ := MaskedWire.bridge s valid order x.record (encoding sel.field)
+  obtain ⟨rows,_,_,answer⟩ := hyp masks
+  refine ⟨data,rows,?_⟩
+  intro u reply away hit
+  rw [correct u reply hit,rep.2.2 s valid count u away]
+  exact answer u away
+
 theorem five {x : Witness (.retained P c) h} {header bs}
     (rep : Represents x header bs (encoding sel.field).cast v)
     (bound : MaskedCheck.Binding (depth P c h) (PublicCheck.authenticated auth key) v)
@@ -142,14 +179,9 @@ theorem five {x : Witness (.retained P c) h} {header bs}
           (Wiring.gather (cast ∘ Record.values x.record.words)) ∧
       ∀ u reply, u^s.n ≠ 1 → Often sel P c h s u auth key reply →
         ∀ j, Rows.claims cast (.retained P c) s.n s.active u reply j =
-          Extraction.column (s.extend data masks) j u := by
-  intro cast masks
-  obtain ⟨data,hyp⟩ := MaskedWire.bridge s valid order x.record (encoding sel.field)
-  obtain ⟨rows,_,_,answer⟩ := hyp masks
-  refine ⟨data,rows,?_⟩
-  intro u reply away hit
-  rw [(forced sel bound hit).2,rep.2.2 s valid count u away]
-  exact answer u away
+          Extraction.column (s.extend data masks) j u :=
+  five_of sel rep (fun z a => Often sel P c h s z auth key a)
+    (fun _ _ hit => (forced sel bound hit).2) valid count order
 
 section Honest
 variable {q : Nat} {bs header : Encoding.Bytes} {s : Schedule F} {u : F}

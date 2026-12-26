@@ -432,6 +432,7 @@ roots = [
   "MaskedCheck",
   "RationalDigits",
   "BitOpening",
+  "WordOpening",
   "PrefixEvaluation",
   "SupportDot",
   "PublicMatrix",

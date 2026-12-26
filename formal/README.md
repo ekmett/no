@@ -7397,6 +7397,23 @@ claims at all qualifying outside points to one masked trace with the
 prescribed selector order. The argument assumes terminal binding and
 does not cover transcript generation, retries or privacy.
 
+[WordOpening.lean](WordOpening.lean) uses the same degree-four
+checker with one field coordinate per coin. For `P` payload bytes and
+`K` coins the depth now covers `8P+K` positions. The three reserve
+columns have interpolation weights scaled by `1`, `a` and `b`.
+Odd lanes and padding have zero AD weight. `lift` recovers the
+byte-addressed requests, including all 64 radix factors per coin.
+
+At this depth, acceptance above `(5d+1)/q` under fresh draws and
+causal issuance again forces the arithmetic bits and masked replies.
+`Binding` requires the terminal token to authenticate the
+[word-weighted query](WordWeights.lean) on the fixed physical vector
+at every logical path. For [masked packets](RoundTransfer.lean) the
+second token must also bind the correction on that path to one fixed
+mask tape. With bounded prior rational slots, `prior` recovers the
+same arithmetic payload. `five` identifies all recomputed claims for
+the common masked trace. Neither proof supplies an authenticator.
+
 [WireSplit.lean](WireSplit.lean) specializes the reverse tape at
 known integers indexed by their original declaration numbers.
 A slot can be known through disclosure or a public computation whose
