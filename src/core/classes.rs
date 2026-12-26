@@ -185,6 +185,51 @@ impl Kernel {
             .is_some_and(|d| module_visible(scope, &d.module))
     }
 
+    // Before enumerating operands, a leading constraint only rules out
+    // the head if no carrier could obtain evidence. A local given or
+    // any directly visible instance keeps the full application check.
+    pub fn possible_instances(
+        &mut self,
+        mut ty: Id,
+        locals: crate::elab::Hypotheses<'_>,
+        scope: &Scope,
+    ) -> Result<bool, String> {
+        if !self.has_classes() {
+            return Ok(true);
+        }
+        'binder: loop {
+            let wh = self.whnf(ty)?;
+            let Pi(q, domain, rest, super::Binder::Implicit) = self.node(wh) else {
+                return Ok(true);
+            };
+            ty = rest;
+            if q != Qty::Many {
+                continue;
+            }
+            let Some((family, _)) = self.class_goal(domain)? else {
+                continue;
+            };
+            for &level in locals.givens {
+                self.tick()?;
+                let dom = *locals
+                    .domains
+                    .get(level)
+                    .ok_or("invalid local class binder")?;
+                if self.class_goal(dom)?.is_some_and(|(c, _)| c == family) {
+                    continue 'binder;
+                }
+            }
+            for i in 0..self.instances.len() {
+                self.tick()?;
+                let d = &self.instances[i];
+                if d.family == family && module_visible(scope, &d.module) {
+                    continue 'binder;
+                }
+            }
+            return Ok(false);
+        }
+    }
+
     // Transparent aliases must reduce to a declared type. Unknowns
     // cannot select an instance.
     fn named_carrier(&mut self, ty: Id) -> Result<Option<Id>, String> {

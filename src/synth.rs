@@ -2,8 +2,8 @@
 //! All candidates are ordinary LF syntax, checked by the same elaborator and
 //! kernel as handwritten definitions. Failure is inconclusive.
 use crate::decoder::{Decoder, Walk};
-use crate::elab::{Argument, Hypotheses, Premise};
-use crate::lf::{Binder, Id, Kernel, Node::*, Residual, TYPE};
+use crate::elab::{Argument, Hypotheses, Premise, Premises};
+use crate::lf::{Binder, Id, Kernel, Node::*, Residual, SpineSet, INT, NAT, TYPE};
 use crate::lf_parse::Candidates;
 use crate::number::Pool;
 use crate::usage::Qty;
@@ -60,6 +60,25 @@ impl Evidence {
             Self::Counter(..) => "counter",
             Self::Cases(..) => "cases",
             Self::Unpack(..) => "unpack",
+        }
+    }
+}
+
+// A head either exposes typed premises or must be applied before
+// checking. Replace its arity by the checked terms before selection.
+enum Candidate<T> {
+    Rule(Plan),
+    Inferred { head: Id, operands: T },
+}
+
+type Choice = Candidate<Vec<Id>>;
+type CandidateHead = Candidate<Vec<Option<Id>>>;
+
+impl Choice {
+    fn head(&self) -> Id {
+        match self {
+            Self::Rule(plan) => plan.head,
+            Self::Inferred { head, .. } => *head,
         }
     }
 }
@@ -190,11 +209,31 @@ impl Target<'_> {
     }
 
     fn probe(self, s: &mut Search<'_>, term: Id) -> Result<Option<Residual>, String> {
+        self.probe_once(s, term, None)
+    }
+
+    fn probe_once(
+        self,
+        s: &mut Search<'_>,
+        term: Id,
+        seen: Option<&mut SpineSet>,
+    ) -> Result<Option<Residual>, String> {
         let (ty, grades) = match self {
             Self::Proof(ty) => (ty, None),
             Self::Witness(w) => (w.ty, Some(w.grades.as_slice())),
         };
-        let Some((_, rest)) = s.probe(term, Some(ty), grades, self.live())? else {
+        let Some((_, rest)) = s.k.probe_once(
+            term,
+            Some(ty),
+            Hypotheses {
+                domains: &s.domains,
+                givens: &s.givens,
+            },
+            (grades.unwrap_or(&s.grades), self.live()),
+            Some(s.source.scope),
+            seen,
+        )?
+        else {
             return Ok(None);
         };
         let request = match self {
@@ -550,44 +589,53 @@ impl Search<'_> {
             }
         }
     }
+    // Stream short applications in the same order for both searches.
+    // Each visit probes the actual term before the next tuple is built.
+    fn spines(
+        &mut self,
+        head: Id,
+        size: usize,
+        [first, second]: [&[Id]; 2],
+        mut visit: impl FnMut(&mut Self, Id, usize, usize) -> Result<bool, String>,
+    ) -> Result<Option<Id>, String> {
+        if size == 0 {
+            return Ok(visit(self, head, 0, 0)?.then_some(head));
+        }
+        for (i, &x) in first.iter().enumerate() {
+            let f = self.k.push(App(head, x));
+            if size == 1 {
+                if visit(self, f, i + 1, 0)? {
+                    return Ok(Some(f));
+                }
+            } else {
+                for (j, &y) in second.iter().enumerate() {
+                    let t = self.k.push(App(f, y));
+                    if visit(self, t, i + 1, j + 1)? {
+                        return Ok(Some(t));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
     fn short(&mut self, goal: Id, atoms: &[Id]) -> Result<Option<Id>, String> {
-        // Generate one spine at a time. A wide document must be able to
-        // exhaust its fuel before materializing the whole Cartesian product.
         let mut hits = Vec::new();
         for size in 0..=2 {
             for (h, &head) in atoms.iter().enumerate() {
                 if self.address.is_some() && !self.possible(head, size, goal)? {
                     continue;
                 }
-                if size == 0 {
-                    if self.attempt(head, goal, h, 0, 0)? {
-                        if self.address.is_none() {
-                            return Ok(Some(head));
+                let first = self.spines(head, size, [atoms, atoms], |s, t, x, y| {
+                    if s.attempt(t, goal, h, x, y)? {
+                        if s.address.is_none() {
+                            return Ok(true);
                         }
-                        hits.push(head);
+                        hits.push(t);
                     }
-                    continue;
-                }
-                for (i, &x) in atoms.iter().enumerate() {
-                    let f = self.k.push(App(head, x));
-                    if size == 1 {
-                        if self.attempt(f, goal, h, i + 1, 0)? {
-                            if self.address.is_none() {
-                                return Ok(Some(f));
-                            }
-                            hits.push(f);
-                        }
-                    } else {
-                        for (j, &y) in atoms.iter().enumerate() {
-                            let t = self.k.push(App(f, y));
-                            if self.attempt(t, goal, h, i + 1, j + 1)? {
-                                if self.address.is_none() {
-                                    return Ok(Some(t));
-                                }
-                                hits.push(t);
-                            }
-                        }
-                    }
+                    Ok(false)
+                })?;
+                if first.is_some() {
+                    return Ok(first);
                 }
             }
             // The indexed-eliminator tactic uses shortest spines. Decode
@@ -605,7 +653,7 @@ impl Search<'_> {
     // no bits. An ordinary proof may also offer evidence constructors.
     fn select(
         &mut self,
-        plans: &[Plan],
+        plans: &[Choice],
         evidence: &[Evidence],
         intro: Option<&Intro>,
     ) -> Option<usize> {
@@ -616,13 +664,25 @@ impl Search<'_> {
         let (decoder, pool) = self.address.as_mut()?;
         decoder.select(count, pool, |i, _| {
             if let Some(plan) = plans.get(i) {
-                return label(self.k, &self.names, plan.head);
+                return label(self.k, &self.names, plan.head());
             }
             if let Some(rule) = evidence.get(i - plans.len()) {
                 return rule.label().to_string();
             }
             intro.unwrap().label().to_string()
         })
+    }
+
+    // The head has already paid its weight. A singleton is forced.
+    fn pick(&mut self, choice: Choice) -> Option<Plan> {
+        match choice {
+            Candidate::Rule(plan) => Some(plan),
+            Candidate::Inferred { operands, .. } => {
+                let (decoder, pool) = self.address.as_mut()?;
+                let i = decoder.uniform(operands.len(), pool)?;
+                Some(Plan::new(operands[i], Vec::new(), Vec::new(), None))
+            }
+        }
     }
 
     // Forced arguments never introduce decoder choices. Only a live
@@ -737,30 +797,101 @@ impl Search<'_> {
         Ok(rules)
     }
 
-    // Decode a single neutral head before solving its premises. This
-    // avoids materializing combinations of arguments just to count them.
+    // A rigid result head cannot change when earlier arguments become
+    // known. Retain projections, flexible results and numeric widening.
+    fn operands<'b>(
+        &mut self,
+        atoms: &'b [Id],
+        expected: Option<Id>,
+    ) -> Result<std::borrow::Cow<'b, [Id]>, String> {
+        let Some(want) = expected else {
+            return Ok(atoms.into());
+        };
+        let mut out = Vec::new();
+        for &atom in atoms {
+            self.k.tick()?;
+            let mut ty = match self.k.node(atom) {
+                Var(i) => self.domains[self.domains.len() - 1 - i],
+                Const => self.k.constant_type(atom),
+                _ => {
+                    out.push(atom);
+                    continue;
+                }
+            };
+            loop {
+                ty = self.k.whnf(ty)?;
+                match self.k.node(ty) {
+                    Pi(_, _, body, Binder::Implicit) => ty = body,
+                    _ => break,
+                }
+            }
+            if self
+                .k
+                .rigid_head(ty)
+                .is_none_or(|got| got == want || got == NAT && want == INT)
+            {
+                out.push(atom);
+            }
+        }
+        Ok(out.into())
+    }
+
+    // Ordinary backward rules own their premises. When those premises
+    // need an implicit argument from a short application, stream checked
+    // tuples under one label. An empty group contributes no interval.
     fn plans(
         &mut self,
         target: Target<'_>,
         atoms: &[Id],
         depth: usize,
-    ) -> Result<Vec<Plan>, String> {
+    ) -> Result<Vec<Choice>, String> {
         let mut choices = Vec::new();
         for &head in atoms {
             if target.probe(self, head)?.is_some() {
-                choices.push(Plan::new(head, Vec::new(), Vec::new(), None));
+                choices.push(Choice::Rule(Plan::new(head, Vec::new(), Vec::new(), None)));
             }
         }
         for &head in atoms {
-            if let Some(plan) = self.plan(target, head, depth)? {
-                choices.push(plan);
+            match self.plan(target, head, depth)? {
+                Some(Candidate::Rule(plan)) => choices.push(Choice::Rule(plan)),
+                Some(Candidate::Inferred { operands, .. }) => {
+                    let first = self.operands(atoms, operands[0])?;
+                    if first.is_empty() {
+                        continue;
+                    }
+                    let second = self.operands(atoms, operands.get(1).copied().flatten())?;
+                    if second.is_empty() {
+                        continue;
+                    }
+                    let mut seen = SpineSet::default();
+                    let mut terms = Vec::new();
+                    self.spines(head, operands.len(), [&first, &second], |s, t, _, _| {
+                        s.k.tick()?;
+                        if target.probe_once(s, t, Some(&mut seen))?.is_some() {
+                            terms.push(t);
+                        }
+                        Ok(false)
+                    })?;
+                    if !terms.is_empty() {
+                        choices.push(Choice::Inferred {
+                            head,
+                            operands: terms,
+                        });
+                    }
+                }
+                _ => (),
             }
         }
         Ok(choices)
     }
 
     // A matched head consumes its own resources before exposing any arguments.
-    fn plan(&mut self, target: Target<'_>, head: Id, depth: usize) -> Result<Option<Plan>, String> {
+    fn plan(
+        &mut self,
+        target: Target<'_>,
+        head: Id,
+        depth: usize,
+    ) -> Result<Option<CandidateHead>, String> {
         if depth == 0 {
             return Ok(None);
         }
@@ -802,11 +933,29 @@ impl Search<'_> {
             scope,
         );
         self.k.check_budget()?;
-        let Ok(needs) = needs else { return Ok(None) };
+        let needs = match needs {
+            Ok(Premises::Ready(needs)) => needs,
+            Ok(Premises::NeedsOperands(operands)) => {
+                let locals = Hypotheses {
+                    domains: &self.domains,
+                    givens: &self.givens,
+                };
+                if !self.k.possible_instances(ty, locals, self.source.scope)? {
+                    return Ok(None);
+                }
+                return Ok(Some(Candidate::Inferred { head, operands }));
+            }
+            Err(_) => return Ok(None),
+        };
         if !needs.iter().any(|p| p.grade == Qty::One) && available[limit..].contains(&Qty::One) {
             return Ok(None);
         }
-        Ok(Some(Plan::new(head, needs, available, Some(depth - 1))))
+        Ok(Some(Candidate::Rule(Plan::new(
+            head,
+            needs,
+            available,
+            Some(depth - 1),
+        ))))
     }
 
     // Abstract one local index from a first-order result type. If a dependent
@@ -823,7 +972,7 @@ impl Search<'_> {
         };
         Some(self.k.push(node))
     }
-    fn eliminate(&mut self, goal: Id, choices: &mut Vec<Plan>) -> Result<Option<Id>, String> {
+    fn eliminate(&mut self, goal: Id, choices: &mut Vec<Choice>) -> Result<Option<Id>, String> {
         let d = self.domains.len();
         for i in 0..d {
             if self.grades[d - 1 - i] != Qty::One {
@@ -877,7 +1026,7 @@ impl Search<'_> {
         mut ty: Id,
         goal: Id,
         available: Vec<Qty>,
-        choices: &mut Vec<Plan>,
+        choices: &mut Vec<Choice>,
     ) -> Result<Option<Id>, String> {
         let mut subgoals = Vec::new();
         loop {
@@ -898,7 +1047,7 @@ impl Search<'_> {
         }
         let plan = Plan::new(f, subgoals, available, None);
         if self.address.is_some() {
-            choices.push(plan);
+            choices.push(Choice::Rule(plan));
             return Ok(None);
         }
         self.apply(plan, goal)

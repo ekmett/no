@@ -19,6 +19,32 @@ use std::collections::{HashMap, HashSet};
 const YOUNGER_HOLE: &str = "implicit argument escapes its scope";
 const CAPTURE: &str = "implicit argument captures a younger binder";
 
+// A backward rule may need its operands to infer a hidden parameter.
+// Preserve this distinction across nested copies without changing the
+// diagnostic reported to an ordinary caller.
+enum CopyError {
+    Unsolved(Id),
+    Other(String),
+}
+
+impl From<String> for CopyError {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl CopyError {
+    fn message(self, k: &Kernel) -> String {
+        match self {
+            Self::Unsolved(id) => format!(
+                "cannot infer implicit {}. Supply it in braces",
+                k.render(id, 2)
+            ),
+            Self::Other(error) => error,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Hole {
     depth: usize,
@@ -731,6 +757,18 @@ impl Elab<'_> {
         avoid: Option<Id>,
         finish: bool,
     ) -> Result<Id, String> {
+        self.try_copy(t, from, to, avoid, finish)
+            .map_err(|e| e.message(self.k))
+    }
+
+    fn try_copy(
+        &mut self,
+        t: Id,
+        from: usize,
+        to: usize,
+        avoid: Option<Id>,
+        finish: bool,
+    ) -> Result<Id, CopyError> {
         self.copy_at(
             t,
             0,
@@ -745,7 +783,11 @@ impl Elab<'_> {
         )
     }
 
-    fn copy_at(&mut self, t: Id, under: usize, map: &Rebase<'_>) -> Result<Id, String> {
+    fn scoped_copy(&mut self, t: Id, under: usize, map: &Rebase<'_>) -> Result<Id, String> {
+        self.copy_at(t, under, map).map_err(|e| e.message(self.k))
+    }
+
+    fn copy_at(&mut self, t: Id, under: usize, map: &Rebase<'_>) -> Result<Id, CopyError> {
         // Only final copies can reuse results. During unification a hole
         // can still change its solution, and an occurs check must run.
         if map.finish && map.params.is_empty() && map.avoid.is_none() {
@@ -763,7 +805,7 @@ impl Elab<'_> {
         self.rebase(t, under, map)
     }
 
-    fn rebase(&mut self, mut t: Id, mut under: usize, map: &Rebase<'_>) -> Result<Id, String> {
+    fn rebase(&mut self, mut t: Id, mut under: usize, map: &Rebase<'_>) -> Result<Id, CopyError> {
         enum Frame {
             Bind(Layer),
             Apply(Id, Id),
@@ -772,7 +814,7 @@ impl Elab<'_> {
         let mut out = loop {
             self.k.tick()?;
             if Some(t) == map.avoid {
-                return Err("occurs check in implicit argument".to_string());
+                return Err(CopyError::Other("occurs check in implicit argument".into()));
             }
             if self.k.fixed_under(t, under) {
                 break t;
@@ -786,19 +828,22 @@ impl Elab<'_> {
                 if let Some(h) = self.holes.get(&t).copied() {
                     if let Some(v) = h.solution {
                         if map.params.is_empty() {
-                            break self.copy(v, h.depth, map.to + under, map.avoid, map.finish)?;
+                            break self.try_copy(
+                                v,
+                                h.depth,
+                                map.to + under,
+                                map.avoid,
+                                map.finish,
+                            )?;
                         }
-                        t = self.copy(v, h.depth, map.from + under, map.avoid, false)?;
+                        t = self.try_copy(v, h.depth, map.from + under, map.avoid, false)?;
                         continue;
                     }
                     if map.finish {
-                        return Err(format!(
-                            "cannot infer implicit {}. Supply it in braces",
-                            self.k.render(t, 2)
-                        ));
+                        return Err(CopyError::Unsolved(t));
                     }
                     if h.depth > map.to {
-                        return Err(YOUNGER_HOLE.to_string());
+                        return Err(CopyError::Other(YOUNGER_HOLE.into()));
                     }
                     break t;
                 }
@@ -816,7 +861,9 @@ impl Elab<'_> {
                 Var(i) if i >= under => {
                     let rel = i - under;
                     if rel >= map.from {
-                        return Err("unbound index in implicit argument".to_string());
+                        return Err(CopyError::Other(
+                            "unbound index in implicit argument".into(),
+                        ));
                     }
                     if map.from == map.to && map.params.is_empty() {
                         break t;
@@ -961,7 +1008,7 @@ impl Elab<'_> {
 
     fn abstract_over(&mut self, m: Id, params: &[usize], rhs: Id, d: usize) -> Result<(), String> {
         let depth = self.holes[&m].depth;
-        let mut sol = self.copy_at(
+        let mut sol = self.scoped_copy(
             rhs,
             0,
             &Rebase {
@@ -1020,7 +1067,7 @@ impl Elab<'_> {
         let h = self.holes[&m];
         if h.solution.is_some() {
             let solved = self.normal(t, d)?;
-            return self.copy_at(solved, under, map);
+            return self.scoped_copy(solved, under, map);
         }
         if h.depth > d {
             return Err(YOUNGER_HOLE.to_string());
@@ -1033,7 +1080,7 @@ impl Elab<'_> {
             ..*map
         };
         let Some(args) = self.pattern(m, t, d)? else {
-            return match self.copy_at(t, under, &unchanged) {
+            return match self.scoped_copy(t, under, &unchanged) {
                 Err(e) if e == CAPTURE => Err(YOUNGER_HOLE.to_string()),
                 result => result,
             };
@@ -1041,7 +1088,7 @@ impl Elab<'_> {
         let survives =
             |&i: &usize| i < under || i >= d - map.to || map.params.contains(&(i - under));
         if h.depth <= map.to && args.iter().all(survives) {
-            return self.copy_at(t, under, &unchanged);
+            return self.scoped_copy(t, under, &unchanged);
         }
         let common = h.depth.min(map.to);
         let keep = (d - h.depth..d - common)
@@ -1049,7 +1096,7 @@ impl Elab<'_> {
             .chain(args.iter().rev().copied())
             .filter(survives);
         let smaller = self.project_pattern(m, &args, d, common, keep)?;
-        self.copy_at(smaller, under, &unchanged)
+        self.scoped_copy(smaller, under, &unchanged)
     }
 
     fn solve_pattern(&mut self, m: Id, lhs: Id, rhs: Id, d: usize) -> Result<(), String> {
@@ -1620,7 +1667,7 @@ impl Elab<'_> {
                 return Err("declare the type of an implicit function argument".to_string());
             }
             let (v, ty) = self.term(x, None)?;
-            let a = self.copy_at(
+            let a = self.scoped_copy(
                 ty,
                 0,
                 &Rebase {
@@ -1641,7 +1688,7 @@ impl Elab<'_> {
             doms.push((q, a));
             f = self.k.push(App(f, v));
         }
-        let mut result = self.copy_at(
+        let mut result = self.scoped_copy(
             want,
             0,
             &Rebase {
@@ -1870,9 +1917,15 @@ pub struct Premise {
     pub argument: Argument,
 }
 
+pub enum Premises {
+    Ready(Vec<Premise>),
+    // A carrier or index is still open in the domain of an operand.
+    // Checking the complete application may determine it.
+    NeedsOperands(Vec<Option<Id>>),
+}
+
 // Work backwards from the conclusion of a potential proof constructor.
-// All inserted arguments have to be determined by the goal before any
-// subgoals are exposed. Leftover equations skip this candidate.
+// Only a complete match can expose independently typed subgoals.
 pub fn premises(
     k: &mut Kernel,
     head: Id,
@@ -1880,7 +1933,7 @@ pub fn premises(
     goal: Id,
     locals: Hypotheses<'_>,
     scope: Option<&Scope>,
-) -> Result<Vec<Premise>, String> {
+) -> Result<Premises, String> {
     let written = HashSet::new();
     let mut e = Elab::new(k, &written, locals.domains, None);
     let d = locals.domains.len();
@@ -1937,8 +1990,23 @@ pub fn premises(
         }
         e.check_dictionaries()?;
     }
+    let arity = needs.len();
     for step in &mut needs {
-        step.domain = e.copy(step.domain, d, d, None, true)?;
+        // Earlier named witnesses have already left the hole table.
+        // Only a remaining inference hole can require operand matching.
+        step.domain = match e.try_copy(step.domain, d, d, None, true) {
+            Ok(domain) => domain,
+            Err(CopyError::Unsolved(_)) if arity <= 2 => {
+                let mut heads = Vec::new();
+                for field in needs {
+                    let wh = e.k.whnf(field.domain)?;
+                    heads.push(e.k.rigid_head(wh));
+                }
+                return Ok(Premises::NeedsOperands(heads));
+            }
+            Err(err @ CopyError::Unsolved(_)) => return Err(err.message(e.k)),
+            Err(CopyError::Other(error)) => return Err(error),
+        };
         if let Argument::Choose(m) = step.argument {
             if e.holes[&m].solution.is_some() {
                 step.argument = Argument::Fixed(e.copy(m, d, d, None, true)?);
@@ -1964,7 +2032,7 @@ pub fn premises(
             }
         }
     }
-    Ok(needs)
+    Ok(Premises::Ready(needs))
 }
 
 fn mentions(k: &mut Kernel, t: Id, m: Id) -> Result<bool, String> {

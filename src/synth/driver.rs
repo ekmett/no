@@ -1,7 +1,9 @@
 //! Explicit control stack for proof search. A failed continuation can
 //! request another residual or a distinct witness from its saved cursor.
 use super::witness::Witnesses;
-use super::{Argument, Evidence, Id, Intro, Plan, Qty, Request, Search, Target, WitnessGoal};
+use super::{
+    Argument, Candidate, Evidence, Id, Intro, Plan, Qty, Request, Search, Target, WitnessGoal,
+};
 use crate::lf::{Node::*, Residual};
 
 enum Step {
@@ -150,7 +152,10 @@ impl Search<'_> {
                 return Ok(Step::Return(None));
             };
             if i < choices.len() {
-                return Ok(Step::Apply(choices.swap_remove(i), goal));
+                let Some(plan) = self.pick(choices.swap_remove(i)) else {
+                    return Ok(Step::Return(None));
+                };
+                return Ok(Step::Apply(plan, goal));
             }
             if i < choices.len() + evidence.len() {
                 return self.construct(stack, evidence.swap_remove(i - choices.len()), goal, depth);
@@ -203,7 +208,7 @@ impl Search<'_> {
             }
         }
         for head in rest.atoms.by_ref() {
-            if let Some(plan) = self.plan(Target::Proof(goal), head, depth)? {
+            if let Some(Candidate::Rule(plan)) = self.plan(Target::Proof(goal), head, depth)? {
                 stack.push(Frame::Next(rest));
                 return Ok(Step::Apply(plan, goal));
             }

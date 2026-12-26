@@ -4583,6 +4583,14 @@ pending and inconsistent requests cannot supply a terminal observation.
 interval. `published` combines the checked callbacks, persistent
 frontier, mass test and independent check of the original rows.
 
+[RangeRefinement.lean](RangeRefinement.lean) follows two requests on
+the same finite decoder. When synthesis infers an implicit argument
+from checked operand spines, it applies the weight to the head once.
+The spines split that rounded interval into disjoint shares differing
+by at most one local cell. `Cursor.Valid.refined` accounts for changes
+in precision between requests. A singleton consumes no bits. These
+widths measure branch choices, including branches that later fail.
+
 [PathMass.lean](PathMass.lean) models the carry in
 [`Mass::add`](../src/decoder/answers.rs) using a 64-bit word.
 Each addition starts at its own depth. A shallower charge leaves the

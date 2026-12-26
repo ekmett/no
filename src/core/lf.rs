@@ -477,6 +477,14 @@ pub(crate) struct Clause {
     pub(crate) result: Id,
 }
 
+// Local to one head and one lexical telescope. Only %apply can turn
+// distinct candidate atoms into the same projected expression.
+#[derive(Default)]
+pub struct SpineSet {
+    table: Option<evidence::Graph>,
+    roots: HashSet<usize>,
+}
+
 #[derive(Clone)]
 pub struct Kernel {
     #[cfg(all(test, feature = "bench"))]
@@ -1933,16 +1941,39 @@ impl Kernel {
         live: bool,
         scope: Option<&crate::scope::Scope>,
     ) -> Result<Option<(Id, Residual)>, String> {
+        self.probe_once(raw, expected, locals, (grades, live), scope, None)
+    }
+
+    pub fn probe_once(
+        &mut self,
+        raw: Id,
+        expected: Option<Id>,
+        locals: crate::elab::Hypotheses<'_>,
+        (grades, live): (&[Qty], bool),
+        scope: Option<&crate::scope::Scope>,
+        seen: Option<&mut SpineSet>,
+    ) -> Result<Option<(Id, Residual)>, String> {
         let start = self.nodes.len();
         let names = self.names.len();
         let result = self.try_open(raw, expected, locals, grades, live, scope);
         self.context.clear();
+        let fresh = match (&result, seen, scope) {
+            (Ok((_, _, term)), Some(set), Some(names)) if !self.projections.is_empty() => {
+                let table = set.table.get_or_insert_with(|| evidence::Graph::new(names));
+                table.spine(self, *term).map(|i| set.roots.insert(i))
+            }
+            _ => Ok(true),
+        };
         if result.is_err() || expected.is_some() {
             self.truncate(start);
             self.names.truncate(names);
         }
         self.check_budget()?;
-        Ok(result.ok())
+        Ok(if fresh? {
+            result.ok().map(|(ty, rest, _)| (ty, rest))
+        } else {
+            None
+        })
     }
     fn try_open(
         &mut self,
@@ -1952,7 +1983,7 @@ impl Kernel {
         grades: &[Qty],
         live: bool,
         scope: Option<&crate::scope::Scope>,
-    ) -> Result<(Id, Residual), String> {
+    ) -> Result<(Id, Residual, Id), String> {
         let term = crate::elab::candidate(self, raw, expected, locals, scope)?;
         let mut env = Residual::new(live);
         for (i, (&ty, &grade)) in locals.domains.iter().zip(grades).enumerate() {
@@ -1968,9 +1999,10 @@ impl Kernel {
         }
         self.mark_givens(0, locals.givens)?;
         if let Some(a) = expected {
-            Ok((a, self.check(term, a, env, &mut Annotations::None)?))
+            Ok((a, self.check(term, a, env, &mut Annotations::None)?, term))
         } else {
-            self.infer(term, env, &mut Annotations::None)
+            let (ty, rest) = self.infer(term, env, &mut Annotations::None)?;
+            Ok((ty, rest, term))
         }
     }
 

@@ -368,6 +368,18 @@ impl Graph {
     }
 
     pub(crate) fn proof(&mut self, k: &mut Kernel, root: Id) -> Result<usize, String> {
+        self.intern(k, root, true)
+    }
+
+    // Compare open terms in a single checked context. The declarations
+    // are fixed. Keep the graph's structural keys and forget trial IDs.
+    pub(super) fn spine(&mut self, k: &mut Kernel, root: Id) -> Result<usize, String> {
+        let result = self.intern(k, root, false);
+        self.forget_addresses();
+        result
+    }
+
+    fn intern(&mut self, k: &mut Kernel, root: Id, export: bool) -> Result<usize, String> {
         let mut work = vec![(root, None)];
         while let Some((t, pending)) = work.pop() {
             k.tick()?;
@@ -389,6 +401,7 @@ impl Graph {
                     Type => ("type".into(), vec![]),
                     Num(n) => (format!("num {}", k.pool.show(n)), vec![]),
                     Integer(n) => (format!("int {}", k.pool.show(n)), vec![]),
+                    Const if !export => (format!("global {t}"), vec![]),
                     Const => {
                         let d = k.find_decl(t).ok_or("unnamed LF constant")?;
                         let name = k.spelling(t).unwrap();
@@ -414,7 +427,9 @@ impl Graph {
                 visibility = visibility.max(r.access);
                 write!(line, " {}", r.index).unwrap();
             }
-            let depth = if matches!(k.node(t), Const) {
+            let depth = if !export {
+                Depth::LEAF
+            } else if matches!(k.node(t), Const) {
                 // Referencing a public declaration does not give its caller
                 // direct access to names imported privately by its module.
                 visibility = access(k, &self.scope, t)?;
@@ -443,7 +458,9 @@ impl Graph {
                 i
             } else {
                 let i = self.shared.len();
-                writeln!(self.text, "{line}").unwrap();
+                if export {
+                    writeln!(self.text, "{line}").unwrap();
+                }
                 self.shared.insert(line, i);
                 i
             };

@@ -213,6 +213,29 @@ both : {0 a : type}, {w d : action a}, {w e : other a}. a & a = a d e => <start,
         assert run(text, "--proof-graph") == graph
     text = make + "%synth use : " + given + "a"
     assert run(text, "--bits", "0", "--proof-graph") == compile_proof(text, "use = a d => seed")
+    # Here the conclusion alone cannot determine the carrier. The
+    # first operand can even need the carrier fixed by the second.
+    inspect = "%class inspect a where\n  observe : a -o result\n"
+    goal = "{0 a : type, w d : inspect a}. a -o result"
+    text = "result : type\n" + inspect + "%synth use : " + goal
+    graph = compile_proof(text, "use = a d x => observe x")
+    assert run(text, "--proof-graph") == run(text, "--bits", "-", "--proof-graph") == graph
+    deferred = """item : type
+token : type -> type
+v : token item
+%class choice a where
+  first : token a
+%instance choice item where
+  first = v
+read : {0 a : type}. token a -o token a -o nat
+%synth use : nat
+"""
+    paths = run(deferred, "--bit-depth", "5").splitlines()
+    assert {line.split("use = ")[1] for line in paths} == {"read first v", "read v first", "read v v"}
+    for line in paths:
+        term = "use = " + line.split("use = ")[1]
+        assert run(deferred, "--range", "--bits", line.split()[0], "--proof-graph") == compile_proof(deferred, term)
+
     # A witness can occur inside a later dependent premise.
     text = "%use foundation\n" + make + "%synth use : " + given + "refine a (y => eq a seed y)"
     assert run(text, "--proof-graph") == compile_proof(text, run(text, "--proof"))

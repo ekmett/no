@@ -1,7 +1,7 @@
 //! Enumerate checked arguments when their values affect a continuation.
 //! The grade, matching, application and substitution rules are shared
 //! with proof search. Here equal residuals cannot identify two witnesses.
-use super::{Intro, Local, Plan, Search, Target, WitnessGoal};
+use super::{Candidate, Intro, Local, Plan, Search, Target, WitnessGoal};
 use crate::lf::{Id, Node::Pair, Residual};
 use crate::usage::Qty;
 
@@ -188,16 +188,30 @@ impl Search<'_> {
         let rules = if self.address.is_some() {
             match self.select(&plans, &[], intro.as_ref()) {
                 None => Vec::new(),
-                Some(i) if i < plans.len() => vec![Rule::Apply(plans.swap_remove(i))],
+                Some(i) if i < plans.len() => self
+                    .pick(plans.swap_remove(i))
+                    .into_iter()
+                    .map(Rule::Apply)
+                    .collect(),
                 Some(_) => vec![Rule::Introduce(intro.unwrap())],
             }
         } else {
-            plans
-                .into_iter()
-                .map(Rule::Apply)
-                .chain(intro.map(Rule::Introduce))
-                .rev()
-                .collect()
+            let mut rules = Vec::new();
+            for choice in plans {
+                match choice {
+                    Candidate::Rule(plan) => rules.push(Rule::Apply(plan)),
+                    Candidate::Inferred { operands, .. } => {
+                        // Every checked term is one backward step, even
+                        // when another term leaves the same residual.
+                        rules.extend(operands.into_iter().map(|t| {
+                            Rule::Apply(Plan::new(t, Vec::new(), Vec::new(), Some(goal.depth - 1)))
+                        }));
+                    }
+                }
+            }
+            rules.extend(intro.map(Rule::Introduce));
+            rules.reverse();
+            rules
         };
         Ok(Step::Choose(goal, rules))
     }

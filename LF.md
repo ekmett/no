@@ -1339,6 +1339,18 @@ As with queries, the scheduler restarts from prefixes, increasing the step
 allowance when a probe times out. Changing the declaration order or search
 strategy may change addresses. Certificates contain ordinary No terms.
 
+A hidden type or index can depend on an operand alone. For example,
+`read : {0 a : type}. token a -o nat` learns `a` from a supplied token.
+When a premise needs that information, search checks applications of
+the head to one or two atoms in the current context. A head with no
+matching application contributes no choice. Otherwise the decoder
+charges its weight once, then chooses uniformly among that head’s
+distinct checked applications. With `--range`, the [rounded interval
+widths](formal/RangeRefinement.lean) can differ by one cell at this
+second choice. An implicit `%apply` projection and the same explicit
+projection count once. Checking pairs can take quadratic work in the
+number of available atoms and uses the LF step budget.
+
 Use [weighted draws and Luby restarts](RELATIONS.md#weighted-choices-and-restarts)
 to change the search distribution. For example, `--weight y=3` gives
 the first order in `exchange` three quarters of the interval.

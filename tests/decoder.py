@@ -1733,6 +1733,58 @@ later : (0 x y : int) ->
     tied=transpose.replace("zipWith :",duplicate+"zipWith :")
     assert "alternate cons" in run(tied,"--proof","--bits","0")[0]
     assert "zipWith cons" in run(tied,"--proof","--bits","1")[0]
+    def inferred_spines():
+        # A missing implicit is solved by one or two checked operands.
+        # Two acceptable arguments share a single head weight.
+        data = "item : type\ntoken : type -> type\nx : token item\ny : token item\nz : item\n"
+        read = "read : {0 a : type}. token a -o nat\n"
+        known = "known : item -o nat\n"
+        ask = "%synth use : nat"
+        spine_proof = Path(directory)/"spine.proof"
+        for body, order in [(read+known, ["read x", "read y", "known z"]),
+                            (known+read, ["known z", "read x", "read y"])]:
+            src = data+body+ask
+            opts = ("--weight", "read=3")
+            rows = run(src, *opts, "--bit-depth", "4")
+            partition(rows)
+            choices = sorted(map(bounded, rows), key=lambda row: row[1])
+            assert [term for _,_,_,term in choices] == ["use = "+v for v in order]
+            for bits,l,r,term in choices:
+                assert r-l == (Fraction(1,4) if term.endswith("known z") else Fraction(3,8))
+                spine_proof.write_text(term)
+                assert run(src, *opts, "--range", "--bits", bits, "--proof-graph") == run(
+                    src, "--compile-proof", spine_proof)
+        # A failed continuation still owns its interval. Equal resource
+        # usage cannot replace the argument required by the next premise.
+        dep = data+read+"p : nat -> type\nend : type\npass : p (read y)\n" \
+            "wrap : (0 n : nat) -> p n -> end\n%synth use : end"
+        assert run(dep,"--bits","0") == ["0 [0/2, 1/2) no_answer"]
+        assert run(dep,"--bits","1","--proof") == run(dep,"--proof") == ["use = wrap (read y) pass"]
+        # Reject a remaining unfilled implicit, and prune impossible operand
+        # types before attempting a quadratic number of pairs.
+        missing = data+read.replace("0 a :", "0 b a :")+known+ask
+        assert run(missing,"--bits","-","--proof") == ["use = known z"]
+        wide = "item : type\ntoken : type -> type\nknown : nat\n" + \
+            "".join(f"v{i} : item\n" for i in range(120)) + \
+            "dead : {0 a : type}. token a -o token a -o nat\n" + ask
+        assert run(wide,"--bits","-","--proof") == ["use = known"]
+        assert run(wide,"--bit-depth","4","--steps","1") == ["budget_exhausted"]
+        no_instance = wide.replace("dead : {0 a : type}. ", "%class select a where\n  dead : ").replace(
+            ": item\n", ": token item\n")
+        assert run(no_instance,"--bits","-","--proof") == ["use = known"]
+        # An implicit projection and the same explicit one produce one
+        # checked graph. An unconstrained consumer distinguishes all three.
+        defs = Path(directory)/"offers.no"
+        bundle = "item : type\nfn : type -> type = a => a & (a -o a)\n%apply fn = snd\nbundle : fn item\n"
+        caller = "%import offers\n%open offers\n" + ask
+        defs.write_text(bundle + "read : {0 a : type}. (a -o a) -o nat\n")
+        assert run(caller,"--bits","-","--proof") == ["use = offers::read offers::bundle"]
+        defs.write_text(bundle + "read : {0 a : type}. a -o nat\n")
+        leaves = run(caller,"--bit-depth","5")
+        assert len(leaves) == 3
+        assert len({tuple(run(caller,"--range","--bits",line.split()[0],"--proof-graph"))
+                    for line in leaves}) == 3
+    inferred_spines()
     # A weighted constructor selects the middle half. The next choice splits it.
     flags=["--weight","middle=2"]
     four=run(program,*flags,"--bit-depth","2")
