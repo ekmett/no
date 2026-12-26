@@ -457,6 +457,7 @@ enum Resume<'a> {
     Right {
         left: Id,
         left_ty: Id,
+        introduced: bool,
         expected: Option<Id>,
         want: Option<Id>,
     },
@@ -465,6 +466,9 @@ enum Resume<'a> {
 enum Step {
     Spine(Id, Option<Id>, Option<Id>, Vec<(Id, bool)>),
     Enter(Id, Option<Id>),
+    // The returned type is the demand itself (up to head reduction),
+    // or an additive product of two such introductions.
+    Introduced((Id, Id)),
     Done((Id, Id)),
 }
 
@@ -1459,11 +1463,11 @@ impl<'a> Elab<'a> {
                 Step::Spine(head, expected, want, args) => {
                     self.spine(head, expected, want, args, pending)?
                 }
-                Step::Done(value) => {
+                Step::Done(value) | Step::Introduced(value) => {
                     let Some(frame) = pending.pop() else {
                         return Ok(value);
                     };
-                    self.resume(frame, value, pending)?
+                    self.resume(frame, value, matches!(step, Step::Introduced(_)), pending)?
                 }
             };
         }
@@ -1473,6 +1477,7 @@ impl<'a> Elab<'a> {
         &mut self,
         frame: Resume<'a>,
         value: (Id, Id),
+        introduced: bool,
         pending: &mut Vec<Resume<'a>>,
     ) -> Result<Step, String> {
         Ok(match frame {
@@ -1504,6 +1509,7 @@ impl<'a> Elab<'a> {
                 pending.push(Resume::Right {
                     left: value.0,
                     left_ty: value.1,
+                    introduced,
                     expected,
                     want,
                 });
@@ -1512,12 +1518,22 @@ impl<'a> Elab<'a> {
             Resume::Right {
                 left,
                 left_ty,
+                introduced: first,
                 expected,
                 want,
             } => {
                 let term = self.k.push(Pair(left, value.0));
                 let ty = self.k.push(With(left_ty, value.1));
-                Step::Done(self.finish(term, ty, expected, want)?)
+                // With supplied both field types. Reassembling two
+                // demand-directed introductions adds no new equation.
+                // Keep the inferred product without copying open subterms
+                // at every ancestor. Deferred work takes the ordinary path.
+                if first && introduced && self.pending.is_empty() {
+                    debug_assert!(matches!(want.map(|a| self.k.node(a)), Some(With(..))));
+                    Step::Introduced((term, ty))
+                } else {
+                    Step::Done(self.finish(term, ty, expected, want)?)
+                }
             }
             Resume::Apply(mut call, arg) => {
                 let ty = self.attach(&mut call, arg, value.0)?;
@@ -1605,7 +1621,12 @@ impl<'a> Elab<'a> {
                 self.dictionaries.current = outer;
                 self.locals.truncate(d);
                 self.scope.truncate(scope);
-                return result.map(Step::Done);
+                let value = result?;
+                return Ok(if want == Some(value.1) {
+                    Step::Introduced(value)
+                } else {
+                    Step::Done(value)
+                });
             }
             Pair(a, b) => {
                 let (l, r) = match want.map(|x| self.k.node(x)) {
@@ -2458,6 +2479,55 @@ pub fn match_block(
     } else {
         Err("context mismatch".into())
     }
+}
+
+#[test]
+fn additive_introductions_share_their_demand() -> Result<(), String> {
+    use crate::lf_parse::{compile_proof, replay, Modules};
+
+    // The first argument of k leaves an implicit dictionary in every
+    // leaf of the second one's type. Resolution happens on scope exit.
+    let mut source = String::from(
+        "%use foundation\n\
+         %data lamp : type where\n  off : lamp\n  on : lamp\n\
+         %class action a where\n  next : a -o a\n\
+         %instance action lamp where\n  next x = case x of\n    off => on\n    on => off\n\
+         %synth turn : refine (lamp -o lamp) (f => eq lamp (f off) on",
+    );
+    let mut field = "(p h => h)".to_string();
+    for _ in 1..64 {
+        source.push_str(" & eq lamp (f off) on");
+        field = format!("<{field}, (p h => h)>");
+    }
+    source.push_str(")\n");
+    let proof = format!("turn = r k => k next ({field})\n");
+    let modules = Modules::default();
+    let graph = compile_proof(&modules, &source, &proof, 100_000)?;
+    assert_eq!(replay(&modules, &source, &graph, 100_000)?, 1);
+    // Even when a lambda returns the demanded type, conversion can
+    // refute an identity proof at the last observation.
+    let wrong = source.replace("on)\n", "off)\n");
+    assert!(replay(&modules, &wrong, &proof, 100_000)
+        .unwrap_err()
+        .contains("type mismatch"));
+    Ok(())
+}
+
+#[test]
+fn inferred_pair_fields_still_constrain_each_other() -> Result<(), String> {
+    use crate::lf_parse::{compile_proof, Modules};
+
+    let src = "t : nat -> type\nnine : t 9\nthree : t 3\n\
+               take : {0 i j : nat} -> (t (add i j) & t j) -> nat\n%synth got : nat";
+    let check = |text| compile_proof(&Modules::default(), src, text, 100_000);
+    assert_eq!(
+        check("got = take <nine, three>")?,
+        check("got = take {6} {3} <nine, three>")?
+    );
+    assert!(check("got = take <three, nine>")
+        .unwrap_err()
+        .contains("cannot infer implicit"));
+    Ok(())
 }
 
 #[test]
