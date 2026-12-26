@@ -2380,6 +2380,17 @@ impl Kernel {
         self.check_target::<false>(t, a, env, ann)
     }
 
+    // Both direct and suspended judgments pay at the same entry points.
+    // Descent through an application prefix has its own charge.
+    fn expected_head(&mut self, a: Id) -> Result<Id, String> {
+        self.tick()?;
+        self.whnf(a)
+    }
+
+    fn charge_synthesis(&mut self) -> Result<(), String> {
+        self.tick()
+    }
+
     fn check_target<const ARGUMENT: bool>(
         &mut self,
         t: Id,
@@ -2389,8 +2400,7 @@ impl Kernel {
     ) -> Result<Residual, String> {
         if !matches!(self.node(t), Lam(..)) {
             let base = self.context.len();
-            self.tick()?;
-            let expected = self.whnf(a)?;
+            let expected = self.expected_head(a)?;
             let body = self.check_body(t, a, expected, env, ann);
             self.context.truncate(base);
             let rest = body?;
@@ -2408,7 +2418,7 @@ impl Kernel {
         let base = self.context.len();
         let mut binders = Vec::new();
         loop {
-            let expected = match self.tick().and_then(|_| self.whnf(a)) {
+            let expected = match self.expected_head(a) {
                 Ok(ty) => ty,
                 Err(e) => {
                     self.context.truncate(base);
@@ -2543,7 +2553,7 @@ impl Kernel {
         mut env: Residual,
         ann: &mut Annotations,
     ) -> Result<(Id, Residual), String> {
-        self.tick()?;
+        self.charge_synthesis()?;
         match self.nodes[t] {
             Inj(_, _) | Cases(_, _, _) => Err("sum term requires an expected type".to_string()),
             Unpack(_, _) | Counter(_, _) | Decide => {

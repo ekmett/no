@@ -188,7 +188,7 @@ impl Kernel {
                         self.judgment(a, TYPE, false, ann)?;
                         Step::Check(t, a, None)
                     } else if matches!(self.node(t), App(..) | Pair(..) | Proj(..) | Cut(..)) {
-                        self.tick()?;
+                        self.charge_synthesis()?;
                         stack.push(Resume::Record(t));
                         Step::Synthesize(t)
                     } else {
@@ -278,7 +278,7 @@ impl Kernel {
                         let compare = !self.node(t).check_only(self.node(expected));
                         stack.push(Resume::Checked(target, ret, compare));
                         if compare {
-                            self.tick()?;
+                            self.charge_synthesis()?;
                             Step::Synthesize(t)
                         } else {
                             Step::Body(t, expected)
