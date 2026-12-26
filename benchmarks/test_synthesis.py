@@ -1,0 +1,77 @@
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import synthesis as bench
+
+
+class Synthesis(unittest.TestCase):
+    def test_inputs(self):
+        easy = bench.program("easy", 3).splitlines()
+        scarce = bench.program("scarce", 3).splitlines()
+        plain, rare = "pickP : plain -o any", "pickR : rare -o any"
+        adapters = [line for line in easy if line.startswith(("pickP :", "pickR :"))]
+        self.assertEqual(adapters, [plain, rare])
+        swap = {plain: rare, rare: plain}
+        self.assertEqual([swap.get(line, line) for line in easy], scarce)
+        finish, = [line for line in scarce if line.startswith("finish :")]
+        self.assertEqual(finish.count("rare -o"), 3)
+        self.assertEqual(bench.program("pairs", 5).count("(nat -o nat)"), 5)
+
+    def test_real_graphs(self):
+        binary = os.getenv("NO", bench.ROOT / "target/release/no")
+        checker = os.getenv("NO_CHECK", bench.ROOT / "target/release/no-check")
+        args = SimpleNamespace(no_check=checker, steps=1_000_000, synth_depth=4, lean=None, timeout=30)
+        with tempfile.TemporaryDirectory() as tmp:
+            source, dag = Path(tmp) / "case.no", Path(tmp) / "out.dag"
+            for kind in ("pairs", "easy", "scarce"):
+                source.write_text(bench.program(kind, 2))
+                row = bench.observe(args, binary, source, dag)
+                self.assertEqual(row["graph_sha256"], bench.digest(dag))
+                self.assertGreaterEqual(row["checked_ms"], row["producer_ms"] + row["replay_ms"])
+            args.synth_depth = 0
+            with self.assertRaisesRegex(bench.ResourceLimit, "synthesis bound"):
+                bench.observe(args, binary, source, dag)
+            args.steps = 1
+            with self.assertRaisesRegex(bench.ResourceLimit, "step budget"):
+                bench.observe(args, binary, source, dag)
+
+    @patch("synthesis.subprocess.run")
+    def test_diagnostics(self, run):
+        budget = b"no: LF declaration at line 1 (near line 2): LF step budget exhausted\n"
+        for code, data, err in [(2, b"prefix", budget), (2, b"", budget + b"extra\n"),
+                                (1, b"", budget), (0, b"NO-LF-1", b""), (0, b"", b"")]:
+            run.return_value = subprocess.CompletedProcess([], code, data, err)
+            with self.assertRaises((RuntimeError, ValueError)) as ctx:
+                bench.invoke(["no"], 1)
+            self.assertNotIsInstance(ctx.exception, bench.ResourceLimit)
+        run.return_value = subprocess.CompletedProcess([], 0, b"reject\n", b"")
+        with self.assertRaises(ValueError):
+            bench.invoke(["lean"], 1, b"accept relative LF graph\n")
+        run.side_effect = subprocess.TimeoutExpired("no", 1)
+        with self.assertRaises(bench.ResourceLimit):
+            bench.invoke(["no"], 1)
+
+    @patch("builtins.print")
+    @patch("synthesis.observe")
+    def test_pair(self, observe, output):
+        args = SimpleNamespace(samples=3)
+        binaries = {"no": "new", "baseline": "old"}
+        row = dict(checked_ms=2)
+        observe.side_effect = [row, row, bench.ResourceLimit("limit"), row, row]
+        case = bench.measure(args, binaries, Path(__file__), None)
+        self.assertEqual([c.args[1] for c in observe.call_args_list], ["new", "old", "old", "new", "new"])
+        old = case["runs"]["baseline"]
+        self.assertEqual(old["samples"], [row])
+        self.assertEqual(old["limit"], "round 2: limit")
+        self.assertNotIn("median", old)
+        self.assertEqual(len(case["runs"]["no"]["samples"]), 3)
+        self.assertFalse(any("ratio" in str(c) for c in output.call_args_list))
+
+
+if __name__ == "__main__":
+    unittest.main()

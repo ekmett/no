@@ -65,6 +65,54 @@ sizes, timed answer counts and individual times in milliseconds. The input
 hash covers the UTF-8 program and one query. Changing the batch size or
 solver leaves that hash unchanged.
 
+## First checked LF graph
+
+Time ordinary `%synth` with existing binaries. Each sample runs
+`no --proof-graph --steps 1000000 --synth-depth 4 SOURCE`, saves the
+complete graph and requires `no-check --verify-proof GRAPH SOURCE`.
+
+```sh
+cargo build --locked --release --bin no --bin no-check
+python3 benchmarks/test_synthesis.py
+python3 benchmarks/synthesis.py --samples 5 --json synthesis.json
+```
+
+The suite reads [ledger.lno](../examples/ledger.lno) in place. At each
+generated width (default 6 and 16), `pairs` supplies that many adjustments
+and amounts, with a short subtotal operation before the full posting.
+The routing cases must save every rare input for the final ports. Earlier
+ports can use either kind. Only the order of adapters changes, plain first
+in `easy` and rare first in `scarce`. Repeat `--size` and `--case` to select
+widths and families.
+
+For a paired run, choose an available Linux CPU. Add `--lean` to require
+`no-lean --verify-relative SOURCE GRAPH` on every produced graph. Repeat
+at depth 1 to compare the same cases under a shallower search bound.
+
+```sh
+for depth in 4 1; do
+  python3 benchmarks/synthesis.py --no target/release/no --baseline /path/to/earlier/no \
+    --no-check target/release/no-check --lean formal/.lake/build/bin/no-lean \
+    --cpu 2 --samples 6 --steps 1000000 --synth-depth "$depth" --json "paired-$depth.json"
+done
+```
+
+Each invocation uses a fresh process. File caches can be warm. The
+driver alternates paired order each round and reports median wall times.
+`producer_ms` includes startup, parsing, search, kernel checking and graph
+output through exit. Ordinary binaries expose no search-only timer.
+`replay_ms` times the independent Rust checker. `checked_ms` runs from
+producer launch through that replay, including the graph write. Optional
+`lean_ms` is separate. Ratios divide candidate by baseline `checked_ms`.
+JSON records the invocation, working directory, resolved binaries, input
+and executable hashes and individual samples.
+
+A step or synthesis bound, or a silent producer timeout (default 30 s),
+leaves that whole series unscored and suppresses its ratio. Earlier
+verified samples remain in JSON. The run continues and exits 1. This gives no evidence of impossibility. Malformed
+output, unexpected diagnostics or failed verification stop the run
+with exit 2.
+
 ## Experimental Goldilocks proof costs
 
 Run this opt-in [`no-gold` benchmark](gold.py) from the checkout root.
