@@ -482,6 +482,7 @@ roots = [
   "OpenLawTape",
   "OpenLawRoute",
   "OpenLawPlanSound",
+  "OpenLawRows",
   "OpenLawTapeSound",
   "OpenLawRouteSound",
   "ModuleClassReachability",
