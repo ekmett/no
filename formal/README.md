@@ -6373,6 +6373,18 @@ suite agreeing on every recorded reply reproduces the trace and result.
 Root declarations must already precede exposure in the joint journal.
 The trace cannot establish the timing of earlier observer requests.
 
+[NativeBatchCalls.lean](NativeBatchCalls.lean) lifts Merkle operations
+into the same byte-call interpreter. Each request checks the 32-byte
+reply width. `simulation` preserves both the chronological log and
+the batch result. The arithmetic verdict uses the existing path checker.
+
+[NativeFile.lean](NativeFile.lean) runs one instrumented check from plan
+bytes through the opening link. Under the 32-byte digest interface,
+`erase` preserves the Boolean verdict even on early failures. On
+acceptance, `coverage` recovers the two file-read premises from a
+consistent, group-complete journal serving the requests. Declarations
+come from the prefix preceding the terminal exposure.
+
 [NativeRelation.lean](NativeRelation.lean) links the public opening to
 one transparent natural-number family and one query accepted by
 [SourceText](SourceText.lean). It checks the public wire annotations
@@ -7458,6 +7470,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.NativeHistory.selection, derive, play and sound](NativeHistory.lean) | Earlier raw replies determine the prerequisite results on each branch, including refusals. | [Grouped raw laws](../SOUNDNESS.md#adaptive-search-with-raw-replies-and-refusals) |
 | [No.NativeJoint.projections, repeat_read, counts and sound](NativeJoint.lean) | One chronological execution supplies the three histories, preserves repeated prefixes and charges each message once. | [Shared oracle history](../SOUNDNESS.md#one-chronological-oracle-history) |
 | [No.NativeCalls.select_eq, derive_eq, groups and declarations](NativeCalls.lean) | Replay exact selector and FRI requests, retaining failed reads and repeated XOF prefixes. | [Native transcript](NativeFri.lean) |
+| [No.NativeFile.erase and coverage](NativeFile.lean) | Instrumentation preserves the local verifier result and recovers the candidate, challenge and Merkle read premises for accepted files. | [Batch call interpreter](NativeBatchCalls.lean) |
 | [No.NativeRelation.accepted, compact, rejected and sound](NativeRelation.lean) | Recover the displayed grounded scalar claim. A false answer implies a false full record in the native experiment. | [Source semantics](Source.lean) and [LF evidence](Certification.lean) |
 | [No.Coset.distinct, extension and clean](Coset.lean) | A certified half-power and noncolliding shift provide distinct extension points and the required opposite-pair order at every fold. The nonexceptional challenges remain a premise. | [Domain construction](../proof/src/field/deep.rs) |
 | [No.Coset.indexed_iff](Coset.lean) | Reducing the original query index modulo each current half length implements the repeated-squaring path, including changes of sign. | [Physical pair indices](../proof/src/field/fri.rs) |

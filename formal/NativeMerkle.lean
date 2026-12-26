@@ -57,7 +57,7 @@ private theorem framing {A : Type} (valid : Proper hash)
       exact digest_eq valid _
     · rfl
 
-private theorem scalar_eq {integer header} (valid : Proper hash)
+theorem scalar_eq {integer header} (valid : Proper hash)
     {h : Nat} (small : h ≤ 17) :
     (commitments hash (checked passed) integer header).scalar h =
       (scalar passed h).hashes (digest valid) := by
@@ -70,7 +70,7 @@ private theorem scalar_eq {integer header} (valid : Proper hash)
     Encoding.two_bytes,List.append_nil]
   rfl
 
-private theorem trace_eq {integer header} (valid : Proper hash) {h : Nat}
+theorem trace_eq {integer header} (valid : Proper hash) {h : Nat}
     (small : h ≤ 17) (size : header.size = 2^h) :
     (commitments hash (checked passed) integer header).trace =
       (trace passed h).hashes (digest valid) := by
@@ -104,7 +104,7 @@ private theorem active_lt {header : Public} {statement used}
     simp [guard] at valid usage active
   omega
 
-private theorem wrap_eq {integer : Bytes} {header : Public} {statement} (valid : Proper hash)
+theorem wrap_eq {integer : Bytes} {header : Public} {statement} (valid : Proper hash)
     (width : integer.length = 32) (parsed : parse statement = some header) :
     (commitments hash (checked passed) integer header).wrap =
       (kind integer header).wrap (digest valid) := by
@@ -220,11 +220,11 @@ noncomputable def rows (pass : PrimeCheck.test k a = some w) (hist : History)
     (r : Transcript (checked pass)) (integer : Bytes) :=
   points hist (trace pass r.header.size.log2) (kind integer r.header) r.header.table r.g r.shift
 
-private def schedule {F : Type} : BatchBytes.Layers F → List (Bytes × F)
+def schedule {F : Type} : BatchBytes.Layers F → List (Bytes × F)
   | .last _ => []
   | .step d b _ tail => (d,b)::schedule tail
 
-private def terminal {F : Type} : BatchBytes.Layers F → F
+def terminal {F : Type} : BatchBytes.Layers F → F
   | .last c => c
   | .step _ _ _ tail => terminal tail
 
@@ -325,14 +325,18 @@ private theorem fold_length {p : Modulus} {fuel msg roots betas rest}
 variable {fuel : Nat} {integer proof : Bytes} {statement : String}
   {r : Transcript (checked passed)}
 
-theorem lengths (ok : readChecked hash fuel passed integer statement proof = some r) :
+theorem derived_lengths (ok : derive hash fuel passed integer statement proof = .ok r) :
     r.betas.length = r.roots.length ∧ r.roots.length = r.header.size.log2 - 1 := by
-  obtain ⟨_,parse,_,_,_,_,_,_,_,_,_,_,_,_,blocks,roots,_,fold,_⟩ := sources (checked_iff.mp ok).1
+  obtain ⟨_,parse,_,_,_,_,_,_,_,_,_,_,_,_,blocks,roots,_,fold,_⟩ := sources ok
   refine ⟨fold_length fold,?_⟩
   have lo := (parse_size parse).1
   have min : 3 ≤ r.header.size.log2 := (Nat.le_log2 (by omega)).mpr lo
   rw [roots,List.length_cons,many_length blocks]
   omega
+
+theorem lengths (ok : readChecked hash fuel passed integer statement proof = some r) :
+    r.betas.length = r.roots.length ∧ r.roots.length = r.header.size.log2 - 1 :=
+  derived_lengths (checked_iff.mp ok).1
 
 def Decodes (pass : PrimeCheck.test k a = some w) (r : Transcript (checked pass))
     (bytes : Bytes) (decoded : BatchBytes.Proof (R pass)) :=
@@ -342,13 +346,13 @@ def Decodes (pass : PrimeCheck.test k a = some w) (r : Transcript (checked pass)
 
 -- The two passes over the bytes read the same proof prefix. In
 -- particular the roots, weights' claim and terminal are not free choices.
-private theorem agree {decoded}
-    (ok : readChecked hash fuel passed integer statement proof = some r)
+theorem agree {decoded}
+    (ok : derive hash fuel passed integer statement proof = .ok r)
     (parsed : Decodes passed r proof decoded) :
     decoded.claim = r.claim ∧ schedule decoded.layers = r.roots.zip r.betas ∧
       terminal decoded.layers = r.terminal ∧ decoded.layers.rounds = r.header.size.log2-1 := by
-  obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,row,blocks,roots,term,_⟩ := sources (checked_iff.mp ok).1
-  obtain ⟨same,len⟩ := lengths ok
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,row,blocks,roots,term,_⟩ := sources ok
+  obtain ⟨same,len⟩ := derived_lengths ok
   obtain ⟨_,_,more⟩ := Option.bind_eq_some_iff.mp (BatchBytes.exact_iff.mp parsed)
   obtain ⟨⟨claim,rest⟩,read,more⟩ := Option.bind_eq_some_iff.mp more
   obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj (row.symm.trans read))
@@ -399,7 +403,7 @@ theorem observed (ok : readChecked hash fuel passed integer statement proof = so
   · contradiction
   rename_i decoded read
   obtain ⟨calls,tableCalls⟩ := logged decoded read
-  obtain ⟨claim,steps,last,len⟩ := agree (decoded:=decoded) ok read
+  obtain ⟨claim,steps,last,len⟩ := agree (decoded:=decoded) derived read
   have size : decoded.layers.rounds+1 = r.header.size.log2 := by omega
   simp only [Bool.and_eq_true,decide_eq_true_eq] at verified
   obtain ⟨⟨layers,raw⟩,checks⟩ := verified
@@ -428,6 +432,8 @@ theorem observed (ok : readChecked hash fuel passed integer statement proof = so
 
 #print axioms stable
 #print axioms auth
+#print axioms derived_lengths
+#print axioms agree
 #print axioms lengths
 #print axioms observed
 end No.NativeMerkle

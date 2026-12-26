@@ -662,6 +662,8 @@ roots = [
   "NativeJournal",
   "NativeOwnership",
   "NativeCalls",
+  "NativeBatchCalls",
+  "NativeFile",
   "NativeJoint",
   "NativeRelation",
   "Limbs",

@@ -446,34 +446,40 @@ def Grouped (es : List Event) (calls : List Entry) :=
 
 variable {es : List Event}
 
+-- It suffices to cover addresses at the actual parsed size.
+def GroupedAt (es : List Event) (calls : List Entry) (n : Nat) :=
+  ∀ (sc : Scope) c prior z len, sc.size = n → (Address.fri sc c prior z).Valid →
+    Asked calls .blake (Address.fri sc c prior z).bytes len →
+    Issued es (Address.fri sc c prior z).bytes
+
 private theorem fold_reads {calls : List Entry} {M : Modulus} {sc c prior roots betas}
     (log : NativeAddress.Calls (restrict hash calls) fuel M sc c prior roots betas)
-    (grouped : Grouped es calls) : FoldReads es sc c prior roots betas := by
+    (grouped : GroupedAt es calls sc.size) : FoldReads es sc c prior roots betas := by
   induction log with
   | done => trivial
   | step valid hit _ ih =>
     obtain ⟨_,_,reads,_⟩ := field hit
-    exact ⟨grouped _ _ _ _ _ valid (reads 0 (Nat.zero_le _)),ih⟩
+    exact ⟨grouped _ _ _ _ _ rfl valid (reads 0 (Nat.zero_le _)),ih⟩
 
 -- First uses reserve groups in the surrounding history. No typed
 -- answers or declarations are inserted by this implication.
-theorem groups (read : readChecked hash fuel passed pin text proof = some t)
-    (coveredCalls : Grouped es (derive hash fuel passed pin text proof).1) :
+theorem groups_at (read : readChecked hash fuel passed pin text proof = some t)
+    (coveredCalls : GroupedAt es (derive hash fuel passed pin text proof).1 t.header.size) :
     FoldReads es (scope pin t.header t.shift) (row t.claim) [] t.roots t.betas ∧
       Issued es (paths pin t).bytes := by
   have ok := (checked_iff.mp read).1
   have log := covered ok
-  exact ⟨fold_reads log.folds coveredCalls,coveredCalls _ _ _ _ _ log.final (path_call ok)⟩
+  exact ⟨fold_reads log.folds coveredCalls,coveredCalls _ _ _ _ _ rfl log.final (path_call ok)⟩
 
 -- The declarations must already exist in the history preceding the
 -- terminal exposure. They never come from a later successful read.
-theorem declarations {raw : PriorFixation.History} {tree : MerklePrefix.History}
+theorem declarations_at {raw : PriorFixation.History} {tree : MerklePrefix.History}
     (read : readChecked hash fuel passed pin text proof = some t)
     (order : Schedule hash raw tree es)
-    (coveredCalls : Grouped es (derive hash fuel passed pin text proof).1) :
+    (coveredCalls : GroupedAt es (derive hash fuel passed pin text proof).1 t.header.size) :
     ∃ e ∈ es, e.addr = paths pin t ∧ Declared e.tree t.header.table ∧
       ∀ d ∈ t.roots, Declared e.tree d := by
-  obtain ⟨e,mem,eq⟩ := (groups read coveredCalls).2
+  obtain ⟨e,mem,eq⟩ := (groups_at read coveredCalls).2
   have same := NativeAddress.injective (order.valid e mem)
     (covered (checked_iff.mp read).1).final eq
   have ready := (order.roots e mem).1
@@ -488,6 +494,20 @@ theorem declarations {raw : PriorFixation.History} {tree : MerklePrefix.History}
   obtain ⟨x,contains,rfl⟩ := List.mem_map.mp hd
   exact ready.2 x contains
 
+theorem groups (read : readChecked hash fuel passed pin text proof = some t)
+    (coveredCalls : Grouped es (derive hash fuel passed pin text proof).1) :
+    FoldReads es (scope pin t.header t.shift) (row t.claim) [] t.roots t.betas ∧
+      Issued es (paths pin t).bytes :=
+  groups_at read (fun _ _ _ _ _ _ => coveredCalls _ _ _ _ _)
+
+theorem declarations {raw : PriorFixation.History} {tree : MerklePrefix.History}
+    (read : readChecked hash fuel passed pin text proof = some t)
+    (order : Schedule hash raw tree es)
+    (coveredCalls : Grouped es (derive hash fuel passed pin text proof).1) :
+    ∃ e ∈ es, e.addr = paths pin t ∧ Declared e.tree t.header.table ∧
+      ∀ d ∈ t.roots, Declared e.tree d :=
+  declarations_at read order (fun _ _ _ _ _ _ => coveredCalls _ _ _ _ _)
+
 #print axioms Program.run_bind
 #print axioms Program.play_run
 #print axioms Program.complete
@@ -499,6 +519,8 @@ theorem declarations {raw : PriorFixation.History} {tree : MerklePrefix.History}
 #print axioms outside_calls
 #print axioms weight_calls
 #print axioms path_call
+#print axioms groups_at
+#print axioms declarations_at
 #print axioms groups
 #print axioms declarations
 end No.NativeCalls
