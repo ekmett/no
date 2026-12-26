@@ -95,11 +95,27 @@ impl Kernel {
         actual: Id,
         mut accept: impl FnMut(&Kernel, Id, Id) -> bool,
     ) -> Result<Option<Id>, String> {
+        self.rigid_fields(pattern, actual, |_| None, |k, p, a, _| accept(k, p, a))
+    }
+
+    // A supplied partial family can account for the leading arguments
+    // of the rigid head. Its captured values are never projected. Match
+    // only head and arity and report which paths used this alignment.
+    pub(crate) fn rigid_fields(
+        &mut self,
+        pattern: Id,
+        actual: Id,
+        prefix: impl Fn(Id) -> Option<Id>,
+        mut accept: impl FnMut(&Kernel, Id, Id, bool) -> bool,
+    ) -> Result<Option<Id>, String> {
         let mut pending = Vec::new();
+        // Descendants of the outermost matched prefix occupy a contiguous
+        // suffix of the work stack. No per-pair flag or second scan.
+        let mut boundary = None;
         let mut next = Some((pattern, actual));
         while let Some((mut p, mut a)) = next {
             self.tick()?;
-            if accept(self, p, a) {
+            if accept(self, p, a, boundary.is_some()) {
                 return Ok(Some(a));
             }
             let mark = pending.len();
@@ -109,8 +125,22 @@ impl Kernel {
                 p = f;
                 a = g;
             }
+            if matches!(self.node(a), Symbol(_)) && pending.len() > mark {
+                if let Some(value) = prefix(a) {
+                    a = value;
+                    while let (App(f, _), App(g, _)) = (self.node(p), self.node(a)) {
+                        self.tick()?;
+                        p = f;
+                        a = g;
+                    }
+                    boundary.get_or_insert(mark);
+                }
+            }
             if p != a || !matches!(self.node(p), Const) || self.rigid_head(p).is_none() {
                 pending.truncate(mark);
+            }
+            if boundary == Some(pending.len()) {
+                boundary = None;
             }
             next = pending.pop();
         }

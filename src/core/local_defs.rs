@@ -1,6 +1,6 @@
 //! Transparent aliases live only during source elaboration. A fresh
 //! symbol identifies each declaration, even under name shadowing.
-use super::{Elab, HashMap, HashSet, Id, Kernel, Qty, Resume, Step, TYPE};
+use super::{Elab, HashMap, HashSet, Id, Kernel, Marked, Qty, Resume, Step, TYPE};
 use crate::lf::{Binder, LocalCheck, Node::*};
 
 pub struct LocalDef {
@@ -119,6 +119,7 @@ struct Check {
 pub(super) struct Expansion<'a> {
     syntax: &'a Locals,
     depth: HashMap<Id, usize>,
+    pub(super) partials: HashMap<Id, Marked>,
     values: HashMap<(Id, usize), (Id, Id)>,
     checks: Vec<Check>,
     shifted: HashMap<(Id, usize, usize), Id>,
@@ -140,6 +141,7 @@ impl<'a> Elab<'a> {
             self.expansion = Some(Box::new(Expansion {
                 syntax,
                 depth: HashMap::new(),
+                partials: HashMap::new(),
                 values: HashMap::new(),
                 checks: Vec::new(),
                 shifted: HashMap::new(),
@@ -292,9 +294,37 @@ impl<'a> Elab<'a> {
         Ok(result)
     }
 
+    // The original marked product, never a local annotation, carries
+    // checked operands. Keep its consumed binders under the new locals.
+    pub(super) fn local_marks(&mut self, key: Id, depth: usize) -> Result<Marked, String> {
+        let e = self.expansion.as_ref().unwrap();
+        let mut view = Marked::default();
+        if let Some(saved) = e.partials.get(&key) {
+            view.consumed = saved.consumed;
+            for &mark in &saved.marks {
+                self.k.tick()?;
+                view.marks.push(mark);
+            }
+            // local_value already checked this scope.
+            let by = depth - e.depth[&key];
+            if let Some(tail) = saved.tail {
+                view.tail = Some(if by == 0 || self.k.fixed_under(tail, view.consumed) {
+                    tail
+                } else {
+                    self.shift_under(tail, by, view.consumed)?
+                });
+            }
+        }
+        Ok(view)
+    }
+
     // Weaken a shared graph once per depth. A hole is still identified
     // by its original symbol; its solution is rebased during final copying.
     pub(super) fn shift_local(&mut self, root: Id, by: usize) -> Result<Id, String> {
+        self.shift_under(root, by, 0)
+    }
+
+    fn shift_under(&mut self, root: Id, by: usize, binders: usize) -> Result<Id, String> {
         let mut once;
         let memo = if let Some(e) = &mut self.expansion {
             &mut e.shifted
@@ -302,7 +332,7 @@ impl<'a> Elab<'a> {
             once = HashMap::new();
             &mut once
         };
-        let mut work = vec![(root, 0, false)];
+        let mut work = vec![(root, binders, false)];
         while let Some((t, under, visited)) = work.pop() {
             self.k.tick()?;
             let key = (t, by, under);
@@ -339,7 +369,7 @@ impl<'a> Elab<'a> {
             }
             memo.insert(key, out);
         }
-        Ok(memo[&(root, by, 0)])
+        Ok(memo[&(root, by, binders)])
     }
 
     // Implicit arguments may become known only after checking a later

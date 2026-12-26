@@ -13,8 +13,11 @@ use crate::scope::{visible, Scope};
 use crate::usage::{Qty, Tape, Use};
 use dictionaries::Dictionaries;
 use local_defs::Expansion;
+#[path = "widening.rs"]
+mod widening;
 pub use local_defs::{LocalDef, Locals};
 use std::collections::{HashMap, HashSet};
+use widening::{Marked, Widening};
 
 const YOUNGER_HOLE: &str = "implicit argument escapes its scope";
 const CAPTURE: &str = "implicit argument captures a younger binder";
@@ -424,148 +427,9 @@ struct Application {
     inspected: Option<Id>,
     // Original remaining product and checked substitutions by position.
     // Apply them only to fields consulted by signed lookahead.
-    marked: Option<Id>,
-    marks: Vec<(usize, Id)>,
+    marked: Marked,
     expected: Option<Id>,
     want: Option<Id>,
-}
-
-impl Application {
-    fn marked_field(&self, k: &mut Kernel) -> Result<Option<Id>, String> {
-        let Some(Pi(_, original, _, _)) = self.marked.map(|t| k.node(t)) else {
-            return Ok(None);
-        };
-        let mut field = original;
-        // Marks are closed names or inert symbols. Remove the newest
-        // binders first, counting unmarked intervening fields as usual.
-        // Test the original scope: an inserted symbol is always open.
-        for (removed, &(pos, value)) in self.marks.iter().rev().enumerate() {
-            let depth = self.pos - 1 - pos;
-            if k.fixed_under(original, depth) {
-                break;
-            }
-            field = k.subst_under(field, depth - removed, value)?;
-        }
-        Ok(Some(field))
-    }
-}
-
-// Only an operand can supply a signed name. An expected result
-// can expose a path to that name under more rigid applications, but
-// the path itself is never a substitution.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-enum Origin {
-    // Opening an inner synonym can fill a gap, but must not displace
-    // a name already selected from another occurrence of the index.
-    Alias,
-    Derived,
-    Declared,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Widen {
-    Leaf(Id, Origin),
-    Nested { ty: Id, source: Option<Origin> },
-}
-
-impl Widen {
-    fn index(k: &Kernel, a: Id, sibling: Option<Sibling>) -> Option<Self> {
-        match k.node(a) {
-            // A sibling may supply a closed subtree. An expectation
-            // can only pass on a path containing an older hole.
-            App(..) if sibling.is_some() == k.fixed_under(a, 0) => Some(Self::Nested {
-                ty: a,
-                source: sibling.map(Sibling::nested),
-            }),
-            Const if k.constant_type(a) == TYPE => Some(Self::Leaf(a, sibling?.origin)),
-            Var(i) => {
-                let sibling = sibling?;
-                let names = sibling.names;
-                names
-                    .get(names.len().checked_sub(i + 1)?)?
-                    .map(|ty| Self::Leaf(ty, sibling.nested()))
-            }
-            _ => None,
-        }
-    }
-
-    // A name may stand for a subtree. Preserve its spelling only
-    // at a signed leaf, even if a computation returned the name.
-    fn named(
-        k: &mut Kernel,
-        name: Id,
-        leaf: Origin,
-        subtree: Origin,
-    ) -> Result<Option<Self>, String> {
-        let ty = k.whnf(name)?;
-        Ok(if ty == INT {
-            Some(Self::Leaf(name, leaf))
-        } else if matches!(k.node(ty), App(..)) {
-            Some(Self::Nested {
-                ty,
-                source: Some(subtree),
-            })
-        } else {
-            None
-        })
-    }
-
-    fn resolve(self, k: &mut Kernel) -> Result<Option<Self>, String> {
-        match self {
-            Self::Leaf(name, origin) => Self::named(k, name, origin, Origin::Alias),
-            Self::Nested {
-                ty,
-                source: Some(origin),
-            } => {
-                let name = k.type_head(ty)?;
-                if matches!(k.node(name), Const) && k.constant_type(name) == TYPE {
-                    return Self::named(k, name, Origin::Alias, origin);
-                }
-                Ok(Some(self))
-            }
-            _ => Ok(Some(self)),
-        }
-    }
-
-    fn carrier(self) -> Option<Id> {
-        match self {
-            Self::Leaf(ty, _) => Some(ty),
-            Self::Nested { .. } => None,
-        }
-    }
-}
-
-// A leaf needs only one spelling. A composite index can occur in
-// several positions, each constraining different children. Keep their
-// paths in encounter order and share them until a rigid child opens.
-struct Hints {
-    first: Widen,
-    rest: Vec<Widen>,
-}
-
-impl Hints {
-    fn new(first: Widen) -> Self {
-        Self {
-            first,
-            rest: Vec::new(),
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Sibling<'a> {
-    names: &'a [Option<Id>],
-    origin: Origin,
-}
-
-impl Sibling<'_> {
-    fn closed(origin: Origin) -> Self {
-        Self { names: &[], origin }
-    }
-
-    fn nested(self) -> Origin {
-        self.origin.min(Origin::Derived)
-    }
 }
 
 struct Operand {
@@ -636,8 +500,7 @@ struct Elab<'a> {
     written: &'a HashSet<Id>,
     locals: Vec<Id>,
     holes: HashMap<Id, Hole>,
-    widen: HashMap<Id, Hints>,
-    additional: HashSet<(Id, Widen)>,
+    widen: Widening,
     external_markers: bool,
     trail: Option<Vec<(Id, Option<Hole>)>>,
     pending: Vec<Deferred>,
@@ -658,8 +521,7 @@ impl<'a> Elab<'a> {
             slots: &[],
             locals: locals.to_vec(),
             holes: HashMap::new(),
-            widen: HashMap::new(),
-            additional: HashSet::new(),
+            widen: Widening::default(),
             external_markers: false,
             trail: None,
             pending: Vec::new(),
@@ -1718,7 +1580,7 @@ impl<'a> Elab<'a> {
                 }
             }
             Resume::Apply(mut call, arg) => {
-                let ty = self.attach(&mut call, arg, value.0)?;
+                let ty = self.attach(&mut call, arg, value.0, pending.last())?;
                 self.advance(call, ty, pending)?
             }
             Resume::Infer(mut op) => {
@@ -1930,10 +1792,7 @@ impl<'a> Elab<'a> {
                 },
                 _ => (v, ty),
             };
-            if let Some(carrier) = (a == INT)
-                .then_some(INT)
-                .or_else(|| self.widen.get(&a).and_then(|h| h.first.carrier()))
-            {
+            if let Some(carrier) = (a == INT).then_some(INT).or_else(|| self.widen.carrier(a)) {
                 if self.normal(ty, d)? == NAT {
                     if a != INT {
                         self.constrain(a, carrier, d)?;
@@ -2354,8 +2213,7 @@ impl<'a> Elab<'a> {
             f: head,
             pos: 0,
             inspected: None,
-            marked: None,
-            marks: Vec::new(),
+            marked: Marked::default(),
             local: self.expansion.as_ref().is_some_and(|e| e.contains(head)),
             expected,
             want,
@@ -2365,6 +2223,7 @@ impl<'a> Elab<'a> {
             Symbol(_) if call.local => {
                 let (value, ty) = self.local_value(head, d)?;
                 call.f = value;
+                call.marked = self.local_marks(head, d)?;
                 ty
             }
             Const => self.k.constant_type(head),
@@ -2513,6 +2372,7 @@ impl<'a> Elab<'a> {
                     body,
                 },
                 x,
+                None,
             )?;
         }
         self.constrain(actual, want, depth)?;
@@ -2521,192 +2381,6 @@ impl<'a> Elab<'a> {
             f = self.k.bind(name, f);
         }
         Ok(f)
-    }
-
-    // Rigid result indices can forward an earlier sibling constraint.
-    // For list (list ?a), the outer cons receives a path to list ?a.
-    // Only the inner cons sees the signed leaf belonging to ?a.
-    fn integer_indices(
-        &mut self,
-        pattern: Id,
-        actual: Id,
-        supplied: Option<Sibling>,
-    ) -> Result<(), String> {
-        let mut pairs = Vec::new();
-        let mut sites = Vec::new();
-        let mut pending = std::collections::VecDeque::new();
-        let mut next = Some((pattern, actual, supplied));
-        while let Some((pattern, actual, supplied)) = next {
-            let pattern = self.k.whnf(pattern)?;
-            let actual = self.k.whnf(actual)?;
-            self.k.rigid_pairs(pattern, actual, |k, p, a| {
-                let hole = self.holes.get(&p).is_some_and(|h| h.solution.is_none());
-                // The root is already in weak head form. Below a matched
-                // head only a closed sibling may expose another field.
-                let inner = supplied.is_some()
-                    && a != actual
-                    && !k.fixed_under(p, 0)
-                    && k.fixed_under(a, 0)
-                    && matches!(k.node(a), Const | App(..));
-                if hole || matches!(k.node(p), App(..)) && (inner || self.widen.contains_key(&a)) {
-                    sites.push((p, a, hole));
-                }
-                false
-            })?;
-            for (p, a, hole) in sites.drain(..) {
-                let Some(paths) = self.widen.get(&a) else {
-                    if !hole {
-                        // A compound result may meet the abbreviation inside
-                        // a rigid field before reaching a parameter.
-                        let ty = self.k.whnf(a)?;
-                        if ty != a && matches!(self.k.node(ty), App(..)) {
-                            pending.push_back((p, ty, Some(Sibling::closed(Origin::Alias))));
-                        }
-                    } else if let Some(hint) = Widen::index(self.k, a, supplied) {
-                        pairs.push((p, hint));
-                    }
-                    continue;
-                };
-                for (i, &hint) in std::iter::once(&paths.first).chain(&paths.rest).enumerate() {
-                    if i != 0 {
-                        self.k.tick()?;
-                    }
-                    if hole {
-                        pairs.push((p, hint));
-                    } else if let Widen::Nested { ty, source } = hint {
-                        pending.push_back((p, ty, source.map(Sibling::closed)));
-                    }
-                }
-            }
-            next = pending.pop_front();
-        }
-        for (hole, hint) in pairs {
-            let Some(hint) = hint.resolve(self.k)? else {
-                continue;
-            };
-            let paths = self.widen.entry(hole).or_insert_with(|| Hints::new(hint));
-            match (paths.first, hint) {
-                (Widen::Nested { .. }, Widen::Nested { .. })
-                    if paths.first != hint && self.additional.insert((hole, hint)) =>
-                {
-                    paths.rest.push(hint);
-                }
-                (Widen::Nested { .. }, Widen::Leaf(..)) => *paths = Hints::new(hint),
-                (Widen::Leaf(_, old), Widen::Leaf(_, new)) if old < new => {
-                    *paths = Hints::new(hint);
-                }
-                _ => {}
-            }
-        }
-        Ok(())
-    }
-
-    // Read only the declared spine. Index the consumed binders so that
-    // a result such as tag a can name a supplied type constant. Never
-    // substitute raw terms, solve an implicit or choose a dictionary here.
-    fn declared_indices(&mut self, domain: Id, mut x: Id, mut direct: bool) -> Result<(), String> {
-        let mut spine = Vec::new();
-        while let App(f, arg) = self.k.node(x) {
-            self.k.tick()?;
-            spine.push((arg, self.written.contains(&x)));
-            x = f;
-        }
-        let mut ty = match self.k.node(x) {
-            Const => self.k.constant_type(x),
-            Var(i) => {
-                let j = self.source_index(i)?;
-                self.locals[self.locals.len() - j - 1]
-            }
-            Symbol(_) if self.expansion.as_ref().is_some_and(|e| e.contains(x)) => {
-                direct = false;
-                self.local_value(x, self.locals.len())?.1
-            }
-            Integer(_) => INT,
-            _ => return Ok(()),
-        };
-        let mut args = Vec::new();
-        while let Some(&(arg, written)) = spine.last() {
-            self.k.tick()?;
-            let Pi(q, dom, body, vis) = self.k.node(ty) else {
-                return Ok(());
-            };
-            direct &= vis != Binder::Implicit;
-            let mut name = None;
-            if vis != Binder::Implicit || (written && !self.k.constraint_binder(q, dom, vis)) {
-                if written && vis != Binder::Implicit {
-                    return Ok(());
-                }
-                if dom == TYPE
-                    && matches!(self.k.node(arg), Const)
-                    && self.k.constant_type(arg) == TYPE
-                {
-                    name = Some(arg);
-                }
-                spine.pop();
-            }
-            args.push(name);
-            ty = body;
-        }
-        let supplied = Sibling {
-            names: &args,
-            origin: if direct {
-                Origin::Declared
-            } else {
-                Origin::Derived
-            },
-        };
-        self.integer_indices(domain, ty, Some(supplied))
-    }
-
-    fn integer_fields(
-        &mut self,
-        mut tail: Id,
-        call: &Application,
-        parent: Option<&Resume>,
-    ) -> Result<(), String> {
-        let mut direct = true;
-        for &(x, written) in call.args.iter().rev() {
-            self.k.tick()?;
-            let Pi(q, domain, body, vis) = self.k.node(tail) else {
-                return Ok(());
-            };
-            if written != (vis == Binder::Implicit) || self.k.constraint_binder(q, domain, vis) {
-                return Ok(());
-            }
-            direct &= !written;
-            self.declared_indices(domain, x, direct)?;
-            tail = body;
-        }
-        // A rigid result may transport an existing sibling constraint.
-        // An expected type alone never supplies one. In particular the
-        // result of an opaque function can itself widen.
-        if let Some(expected) = call.want.filter(|_| !self.widen.is_empty()) {
-            let result = self.k.whnf(tail)?;
-            if matches!(self.k.node(result), App(..)) {
-                // A supplied family can expose a rigid head absent from
-                // the declared field. Try the instantiated domain first.
-                if !self.k.fixed_under(expected, 0) {
-                    self.integer_indices(result, expected, None)?;
-                }
-                // Earlier elements can solve a shared index. The
-                // original field still records where it came from.
-                if let Some(Resume::Apply(parent, _)) = parent {
-                    let original = parent.inspected.and_then(|t| match self.k.node(t) {
-                        Pi(_, field, _, _) => Some(field),
-                        _ => None,
-                    });
-                    for field in [original, parent.marked_field(self.k)?]
-                        .into_iter()
-                        .flatten()
-                    {
-                        if field != expected && !self.k.fixed_under(field, 0) {
-                            self.integer_indices(result, field, None)?;
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 
     fn advance(
@@ -2804,15 +2478,26 @@ impl<'a> Elab<'a> {
                     call.inspected = None;
                     let hole = self.fresh(call.head, call.pos);
                     self.request_dictionary(hole, q, dom)?;
-                    ty = self.attach(&mut call, operand, hole)?;
+                    ty = self.attach(&mut call, operand, hole, pending.last())?;
                 }
             }
         }
-        self.finish(call.f, ty, call.expected, call.want)
-            .map(Step::Done)
+        let value = self.finish(call.f, ty, call.expected, call.want)?;
+        if let Some(Resume::Value(_, key, _)) = pending.last() {
+            if value.0 == call.f {
+                self.save_marks(*key, call.marked)?;
+            }
+        }
+        Ok(Step::Done(value))
     }
 
-    fn attach(&mut self, call: &mut Application, arg: Operand, x: Id) -> Result<Id, String> {
+    fn attach(
+        &mut self,
+        call: &mut Application,
+        arg: Operand,
+        x: Id,
+        parent: Option<&Resume>,
+    ) -> Result<Id, String> {
         if let (true, Lam(_, body)) = (call.local, self.k.node(call.f)) {
             // Type-family lambdas cannot be ascribed at object type.
             // Validate the argument even if the body ignores it.
@@ -2832,60 +2517,16 @@ impl<'a> Elab<'a> {
         if self.focus.is_some() {
             self.weights.insert(call.f, arg.grade);
         }
-        if self.k.signed && !call.args.is_empty() {
-            self.mark_argument(call, &arg, x)?;
+        if self.k.signed
+            && (!call.args.is_empty()
+                || matches!(parent, Some(Resume::Value(..)))
+                    && matches!(self.k.node(arg.body), Pi(..)))
+        {
+            self.mark_argument(&mut call.marked, &arg, x)?;
+        } else {
+            call.marked.tail = None;
         }
         self.k.subst(arg.body, x)
-    }
-
-    // Ordinary substitution makes a supplied index indistinguishable
-    // from an unrelated constant. Record its position without copying
-    // the telescope. Markers never enter the term or its type.
-    fn mark_argument(
-        &mut self,
-        call: &mut Application,
-        arg: &Operand,
-        x: Id,
-    ) -> Result<(), String> {
-        let prior = call.marked.take().and_then(|t| match self.k.node(t) {
-            Pi(_, _, body, _) => Some(body),
-            _ => None,
-        });
-        let body = prior.unwrap_or(arg.body);
-        if prior.is_none() {
-            call.marks.clear();
-        }
-        if self.k.fixed_under(body, 0) {
-            return Ok(());
-        }
-        if arg.domain == TYPE && self.k.fixed_under(x, 0) {
-            let hint = match self.k.node(x) {
-                Const if x == INT => Some(Widen::Leaf(x, Origin::Derived)),
-                Const if self.k.rigid_head(x).is_none() => {
-                    Widen::named(self.k, x, Origin::Derived, Origin::Derived)?
-                }
-                App(..) => Some(Widen::Nested {
-                    ty: x,
-                    source: Some(Origin::Derived),
-                }),
-                _ => None,
-            };
-            if let Some(hint) = hint {
-                let key = self.k.symbol("written type".into());
-                self.widen.insert(key, Hints::new(hint));
-                call.marks.push((call.pos, key));
-                call.marked = Some(body);
-                return Ok(());
-            }
-        }
-        if prior.is_some() {
-            // A checked family can reveal another rigid head.
-            if matches!(self.k.node(arg.domain), Pi(..)) && matches!(self.k.node(x), Const) {
-                call.marks.push((call.pos, x));
-            }
-            call.marked = Some(body);
-        }
-        Ok(())
     }
 }
 

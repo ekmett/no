@@ -2131,6 +2131,26 @@ place : permutation 2 Xs -o tasks Xs""")
         assert compile_proof(source, call + " (dup (put n))") == compile_proof(
             source, call + " (dup {box int} (put {int} (of_nat n)))")
 
+    assert compile_proof(source, "result = let f = take {duo bs (box int)} in f (dup (put n))") == (
+        compile_proof(source, "result = take {duo bs (box int)} (dup (put n))"))
+
+    # A stored partial retains the supplied carrier. The same annotation
+    # on an unrelated function gives no hint.
+    source.write_text(tags + box + "s : type = int\nbs : type = box s\ndeep : type = box bs\n"
+                      "take : {0 a : type} -> a -o nat\nfixed : deep -o nat\n"
+                      "make : {0 a : type} -> a -o tag (box a) -o box a\nev : tag bs\n"
+                      "%synth result : nat")
+    for carrier in ("box (box s)", "deep"):
+        call = f"take {{{carrier}}}"
+        actual = f"result = let f : {carrier} -o nat = {call} in f (put (put n))"
+        assert compile_proof(source, actual) == compile_proof(
+            source, f"result = {call} (put {{box s}} (put {{s}} (of_nat n)))")
+    verify(source, "result = let f : deep -o nat = fixed in f (put (put n))", reject=True)
+    # A later sibling already supplies s through bs. Preserve that spelling.
+    actual = "result = let f = take {box int} in f (make n ev)"
+    assert compile_proof(source, actual) == compile_proof(
+        source, "result = take {box int} (make {s} (of_nat n) ev)")
+
     source.write_text(tags + box + boxed.replace("tag a -o", "{0 w : tag a} ->")
                       + "%synth result : nat")
     assert compile_proof(source, "result = take (put (put n)) {i}") == compile_proof(
@@ -2155,6 +2175,23 @@ place : permutation 2 Xs -o tasks Xs""")
                       "%synth result : nat")
     assert compile_proof(source, "result = use n box (put n) i") == compile_proof(
         source, "result = use {int} {nat} n box (put {int} (of_nat n)) i")
+
+    # A checked family prefix fixes positions, including inserted ones.
+    # Only the remaining dependent argument inherits the signed name.
+    source.write_text(tags + box + "s : type = int\nduo : type -> type -> type\n"
+                      "join : {0 a b : type} -> a -o b -o duo a b\n"
+                      "take : {0 a : type} -> (0 f : type -> type) -> f a -o nat\n"
+                      "indexed : {0 u : type} -> tag u -> type -> type\n"
+                      "pack : {0 t : type} -> t -o indexed {nat} j t\n"
+                      "%synth result : nat")
+    call = "take {s} (duo nat)"
+    expected = compile_proof(source, f"result = {call} (join {{nat}} {{s}} n (of_nat (id {{nat}} n)))")
+    for head in (call, f"let f = {call} in f"):
+        assert compile_proof(source, f"result = {head} (join n (id n))") == expected
+    verify(source, "result = take {s} (duo int) (join n n)", reject=True)
+    assert compile_proof(source, "result = take {s} (indexed j) (pack n)") == compile_proof(
+        source, "result = take {s} (indexed {nat} j) (pack {s} (of_nat n))")
+    verify(source, "result = take {s} (indexed i) (pack n)", reject=True)
 
     # The first rigid occurrence still supplies the alias. Conversely,
     # an unconstrained first occurrence must not hide a later hint.
