@@ -167,6 +167,82 @@ def exercise(source, mode, left, right, old, new):
     run(projection, "--verify-gold-spine", mode, source, proof, reject=True)
 
 
+def module_spine(directory):
+    # The signature is shared by the operation and the caller. A blank
+    # sibling lets us vary just the extension while keeping every byte.
+    directory.mkdir()
+    types = "Two sorts\n\n>a : type\n>b : type\n"
+    operation = "%import types\n%open types\njoin : a -o a -o b\nseed : a\n"
+    imports = "%import types\n%open types\n%import ops\n%open ops\n"
+    goal = "%synth exchange : 1 x y : a. b\n"
+    source = directory / "exchange.no"
+    (directory / "note.no").write_text("\n")
+    (directory / "types.lno").write_text(types)
+    (directory / "ops.no").write_text("%import note\n" + operation)
+    source.write_text(imports + goal)
+    public = run(lean, "--spine-plan", source)
+    plan.write_bytes(public)
+    first = opening(source, "x y => join x y")
+    left = dag.read_bytes()
+    second = opening(source, "x y => join y x")
+    assert first != second and dag.read_bytes() != left
+    record.write_bytes(first)
+    run(lean, "--link-spine", source, plan, record)
+    run(lean, "--link-spine", source, plan, record, dag, reject=True)
+
+    # A wrapper cannot grant the caller access to a private operation.
+    (directory / "wrapper.no").write_text("%import ops\n")
+    source.write_text("%import types\n%open types\n%import wrapper\n" + goal)
+    run(lean, "--spine-plan", source, reject=True)
+    run(lean, "--spine-values", dag, source, reject=True)
+    run(lean, "--link-spine", source, plan, record, reject=True)
+    issue(source, "plain", reject=True)
+    assert not proof.exists()
+    source.write_text(imports + goal)
+    (directory / "wrapper.no").unlink()
+    record.unlink()
+    plan.unlink()
+
+    issue(source, "plain")
+    dag.unlink()
+    moved = directory.rename(directory.with_name("moved"))
+    source = moved / source.name
+    assert run(lean, "--spine-plan", source) == public
+    plan.write_bytes(public)
+    verify(source, "plain")
+
+    def changed():
+        assert run(lean, "--spine-plan", source) != public
+        run(projection, "--verify-gold-spine", "plain", source, proof, reject=True)
+
+    def invalid():
+        run(lean, "--spine-plan", source, reject=True)
+        run(projection, "--verify-gold-spine", "plain", source, proof, reject=True)
+
+    # Keep the entry unchanged. Distinguish edits to an admissible
+    # signature from failures to load a unique, acyclic dependency.
+    kinds, ops, note = (moved / name for name in ("types.lno", "ops.no", "note.no"))
+    kinds.write_text(types.replace("Two", "Any"))
+    changed()
+    kinds.write_text(types)
+    original = ops.read_text()
+    for edit in (original.replace("join", "pair"), original.replace("seed : a", "seed : b")):
+        ops.write_text(edit)
+        changed()
+    ops.write_text(original)
+    literate = note.rename(note.with_suffix(".lno"))
+    changed()
+    note.write_text("\n")
+    invalid()
+    literate.unlink()
+    note.unlink()
+    invalid()
+    note.write_text("%import ops\n")
+    invalid()
+    note.write_text("\n")
+    assert run(lean, "--spine-plan", source) == public
+
+
 with tempfile.TemporaryDirectory() as public:
     # The alternatives have independent argument choices. The second
     # function introduces a shorter possible head, so the plan must
@@ -193,5 +269,11 @@ with tempfile.TemporaryDirectory() as public:
             plan, term, dag, record, proof = (
                 root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
             exercise(*case)
+
+with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    plan, term, dag, record, proof = (
+        root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
+    module_spine(Path(public) / "source")
 
 print("Lean verified Core and indexed LF inhabitation from source and Gold proof alone")

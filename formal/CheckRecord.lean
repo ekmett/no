@@ -1,9 +1,11 @@
 import EventProof
 import ClassCheck
 import ModuleClosed
+import ModuleFiles
 import ModuleClassClosed
 import SubjectTagSource
 import Applications
+import ModuleApplications
 import Literate
 import LinkedText
 import ArithmeticText
@@ -191,99 +193,7 @@ private def verdict (ok : Bool) (success reason : String) :=
   output (if ok then some success else none) reason
 
 namespace ClosedFiles
-open No.EventText No.Revision.Overlay
-open System (FilePath)
-
--- Permission and inspection errors must not turn an ambiguous request
--- into a unique one. As in the sibling loader, metadata follows symlinks.
-private def inspect (path : FilePath) : IO (Option IO.FS.Metadata) := do
-  match ← path.metadata.toBaseIO with
-  | .ok info => return some info
-  | .error (.noFileOrDirectory ..) => return none
-  | .error err => throw err
-
--- Caller-supplied operands may be streams. A short read does not mark
--- EOF. At the exact limit, request one more byte to distinguish overflow.
-private def bounded (path : FilePath) (limit : Nat) : IO String := do
-  IO.FS.withFile path .read fun h => do
-    let mut bytes := ByteArray.empty
-    while bytes.size ≤ limit do
-      let chunk ← h.read (min 65536 (limit + 1 - bytes.size)).toUSize
-      if chunk.isEmpty then break
-      bytes := bytes ++ chunk
-    if bytes.size > limit then throw (IO.userError s!"{path} exceeds the remaining {limit} bytes")
-    let some text := String.fromUTF8? bytes | throw (IO.userError s!"invalid UTF-8 in {path}")
-    unless text.toUTF8 == bytes do throw (IO.userError s!"invalid UTF-8 in {path}")
-    return text
-
-private def sibling (entry : FilePath) (name : String) (left : Nat) :
-    IO (ModuleSource.Unit × Nat) := do
-  unless No.LFSyntax.identifier name do throw (IO.userError "invalid module name")
-  let plain := entry.withFileName (name ++ ".no")
-  let lit := entry.withFileName (name ++ ".lno")
-  let a ← inspect plain
-  let b ← inspect lit
-  let (path, info) ← match choose (if a.isSome then .present else .missing)
-      (if b.isSome then .present else .missing), a, b with
-    | .ok .plain, some m, _ => pure (plain, m)
-    | .ok .literate, _, some m => pure (lit, m)
-    | .error .ambiguous, _, _ => throw (IO.userError s!"ambiguous module {name}: both {plain} and {lit} exist")
-    | .error .missing, _, _ => throw (IO.userError s!"missing module {name}: expected {plain} or {lit}")
-    | _, _, _ => throw (IO.userError s!"cannot inspect module {name}")
-  unless info.type == .file do throw (IO.userError s!"{path} is not a regular file")
-  let size := info.byteSize.toNat
-  if size > left then throw (IO.userError s!"{path} exceeds the remaining {left} bytes")
-  let text ← bounded path size
-  unless text.utf8ByteSize == size do throw (IO.userError s!"size changed while reading {path}")
-  match ModuleSource.read (some name) path.toString text with
-  | .ok file => return (file, left - text.utf8ByteSize)
-  | .error cause => throw (IO.userError s!"{path}: {cause}")
-
-private inductive Task where
-  | visit (name : String)
-  | finish (name : String)
-
--- Left-to-right DFS with a shared completed set. Each import consumes
--- source bytes and each distinct sibling schedules one finish. The pure
--- resolver independently checks and orders the resulting snapshot.
-private def load (path : FilePath) (code : String) : IO ModuleSource.Source := do
-  let entry ← match ModuleSource.parse none code with
-    | .ok file => pure file
-    | .error cause => throw (IO.userError s!"{path}: {cause}")
-  let root := path.fileStem.getD ""
-  -- The root is active throughout, outside the count of sibling files.
-  let mut seen := ({} : Std.HashMap String Bool).insert root false
-  let mut tasks := entry.imports.map Task.visit
-  let mut files := []
-  let mut left := ModuleSource.maxBytes - code.utf8ByteSize
-  for _ in [:ModuleSource.maxBytes + ModuleSource.maxFiles + 1] do
-    let task :: tail := tasks | do
-      let some src := ModuleSource.assemble root entry files.reverse
-        | throw (IO.userError "invalid module graph")
-      return src
-    tasks := tail
-    match task with
-    | .finish name => seen := seen.insert name true
-    | .visit name =>
-      match seen[name]? with
-      | some true => continue
-      | some false => throw (IO.userError s!"import cycle through {name}")
-      | none =>
-        if seen.size > ModuleSource.maxFiles then throw (IO.userError "too many imported modules")
-        let (file, rest) ← sibling path name left
-        left := rest
-        seen := seen.insert name false
-        files := file :: files
-        tasks := file.imports.map Task.visit ++ .finish name :: tasks
-  throw (IO.userError "module work limit exceeded")
-
-private def imported (code : String) : Bool := Id.run do
-  for line in code.splitOn "\n" do
-    let body := line.dropWhile No.LFSyntax.Layout.space
-    if body.isEmpty || body.front == '#' then continue
-    if !body.startsWith "%import" then return false
-    return (No.LFSyntax.Lexer.scan body.data "" [] false).head? == some "%import"
-  return false
+open No.EventText
 
 -- These tokens already exclude comments and literate prose. A class
 -- directive, even an orphan instance, commits the entire snapshot to
@@ -296,14 +206,12 @@ private def moduleChecker (src : ModuleSource.Source) : String → Bool :=
   else ModuleClosed.check src
 
 def check (file graph : System.FilePath) : IO Bool := do
-  let raw ← bounded file ModuleSource.maxBytes
-  let .ok code := No.Literate.source file.toString raw | return false
-  -- Decide the source route before opening the evidence. The graph
-  -- never contributes a path, module name, declaration or import.
-  let verify ← if imported code then
-      moduleChecker <$> load file code
-    else pure (fun dag => (Closed.check code dag).isSome)
-  return verify (← bounded graph 262144)
+  -- Select the checker before opening the evidence. The graph never
+  -- contributes a path, module name, declaration or import.
+  let verify := match ← ModuleFiles.readClosed file with
+    | .inl code => fun dag => (Closed.check code dag).isSome
+    | .inr src => moduleChecker src
+  return verify (← ModuleFiles.bounded graph 262144)
 
 end ClosedFiles
 
@@ -434,8 +342,11 @@ private def optionalGraph : List String → Option (Option String)
 private def linkSpine (args : List String) : IO UInt32 := do
   let source :: tape :: record :: rest := args | return 2
   let some graph := optionalGraph rest | return 2
-  let ok := No.Applications.linkFile source (← read source) (← read tape) (← read record)
-    (← graph.mapM read)
+  let link : String → String → Option String → Bool :=
+    match ← No.EventText.ModuleFiles.readSource source with
+    | .inl raw => fun plan values dag => No.Applications.linkFile source raw plan values dag
+    | .inr snap => fun plan values dag => No.ModuleApplications.linkText snap plan values dag
+  let ok := link (← read tape) (← read record) (← graph.mapM read)
   verdict ok "accept spine link" "rejected linear application link"
 
 private def linkSigned (args : List String) : IO UInt32 := do
@@ -505,12 +416,16 @@ private def commands : List Command := [
     return 0,
   positional "--spine-plan" "SOURCE" fun args => do
     let [source] := args | return 2
-    output (No.Applications.planFile source (← read source))
-      "invalid linear application source or plan" IO.print,
+    let plan := match ← No.EventText.ModuleFiles.readSource source with
+      | .inl raw => No.Applications.planFile source raw
+      | .inr snap => No.ModuleApplications.planText snap
+    output plan "invalid linear application source or plan" IO.print,
   positional "--spine-values" "DAG SOURCE" fun args => do
     let [dag,source] := args | return 2
-    output (No.Applications.valuesFile (← read dag) source (← read source))
-      "rejected linear application assignment" IO.print,
+    let values := match ← No.EventText.ModuleFiles.readSource source with
+      | .inl raw => fun text => No.Applications.valuesFile text source raw
+      | .inr snap => fun text => No.ModuleApplications.valuesText text snap
+    output (values (← read dag)) "rejected linear application assignment" IO.print,
   positional "--link-spine" "SOURCE PLAN RECORD [DAG]" linkSpine,
   positional "--inspect-subject" "DAG SOURCE" fun args => do
     let [dag,source] := args | return 2

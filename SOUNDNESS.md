@@ -1269,24 +1269,39 @@ guarantees.
 
 ### LF inhabitation from the source alone
 
-For `--verify-gold-spine (plain|padded) SOURCE PROOF`, fix the source
-bytes, mode and observer before sampling the ideal oracle. The
-[reader](formal/GoldSpine.lean) derives exactly the plan produced by
-`--spine-plan`. It takes no plan, graph or assignment from the prover.
-If the source fails to compile, verification fails before the reader
-requests proof bytes.
+For `--verify-gold-spine (plain|padded) SOURCE PROOF`, fix the public
+source, mode and observer before sampling the ideal oracle. Both the
+[single-file reader](formal/GoldSpine.lean) and the
+[module reader](formal/GoldModules.lean) derive the plan produced by
+`--spine-plan`. Neither takes a plan, graph or assignment from the prover.
+Compilation failure stops the reader before it requests proof bytes.
 
-[GoldSpine.inhabitation](formal/GoldSpineSound.lean) gives the
+For an entry with imports, fix the entire [snapshot](formal/ModuleSnapshot.lean).
+It contains the entry and at most 4,096 siblings, with at most 262,144
+UTF-8 bytes of source in total. The [public slots](formal/ModuleFrameRound.lean)
+recover the file order, roles, stems, syntax tags and exact texts including
+literate prose. The packed word count and [module tag](formal/ModuleTag.lean)
+distinguish this plan from every single-file LF plan. The [plan limits](formal/PlanText.lean)
+of 262,144 bytes, 4,096 slots and 16,384 gates apply after tagging.
+
+The [module compiler](formal/ModuleApplications.lean) requires a signature
+without definitions or classes. Every atom, family, object and generated
+projection must be visible at the entry, even if unused. A declaration
+available only through a transitive import fails this check.
+
+[GoldSpine.inhabitation](formal/GoldSpineSound.lean) and
+[GoldModules.inhabitation](formal/GoldModulesSound.lean) give the
 [raw observer bound](#raw-byte-observers) on any accepted submission
-when the parsed goal has no inhabitant under its signature. The
-declarations are assumptions. For Core the conclusion requires a
+when the goal has no inhabitant under the parsed or assembled signature.
+The declarations are assumptions. For Core the conclusion requires a
 quantitatively checked term whose erasure has the target type.
 For mixed binders it requires checked indexed evidence, empty final
 usage and truth in every valid interpretation of the selected profile.
 Acceptance establishes no identity with a particular term or graph.
 
 For each successful `--spine-values` projection within the writer's
-limits, [`plain_rate` and `padded_rate`](formal/GoldSpineProducer.lean)
+limits, the [single-file](formal/GoldSpineProducer.lean) and
+[module](formal/GoldModulesProducer.lean) `plain_rate` and `padded_rate` theorems
 bound failure to deliver an accepted proof, including refusal.
 A failed search or projection leaves inhabitation open. For padded
 proofs one simulator works across all such graphs for the fixed
@@ -1434,7 +1449,7 @@ request an attempt or stop. A refusal consumes an attempt and remains
 visible. Every emitted proof verifies on the suite answering the reads.
 
 [LinkedBatch.adaptive](formal/LinkedBatch.lean) applies this bound
-to two padded byte interfaces. Fix all public inputs before the prelude
+to the following padded byte interfaces. Fix all public inputs before the prelude
 and all draws. Each requires one eligible private file. At every
 reached request, including those that refuse, the policy may select a
 different eligible file from the public history.
@@ -1442,18 +1457,23 @@ different eligible file from the public history.
 * [Arithmetic publication](formal/PublicBatch.lean) fixes the relation,
   original plan and canonical case bytes. The full record must actually
   publish that same case. The case and residual plan remain public.
-* [LF issuance](formal/GoldSpineBatch.lean) fixes the source path and
+* [Single-file LF issuance](formal/GoldSpineBatch.lean) fixes the source path and
   original bytes including prose, and hence the padded plan. The graph
   must pass the projection used by `--prove-gold-spine padded` for
   that source. Each emitted file is checked by the source-only
   `--verify-gold-spine padded` reader. Path, source and plan remain public.
+* [Module LF issuance](formal/GoldModulesBatch.lean) fixes the public
+  snapshot and its admitted padded plan. Each selected graph must fit
+  in 262,144 bytes and pass [projection](formal/GoldModulesWriter.lean)
+  against that same snapshot. The reader rebuilds the tagged plan
+  from the snapshot alone.
 
 One simulator for each fixed statement and caller covers all such
 policies. The caller can inspect the proof and branch on its verified
 result. A refusal reports false and consumes an attempt. Going over cap
 stops before choosing another input or running another check. Count all
 reader and audit calls in `Qpost`. With at most `M` other calls after the
-prelude, both `audited` results allow `Qpost = M + r·23,212,055`.
+prelude, all three `audited` results allow `Qpost = M + r·23,212,055`.
 Twice the displayed bound compares two policies including ordered logs,
 optional files and verdicts. Changing the statement or concealing its
 public data is outside the claim.

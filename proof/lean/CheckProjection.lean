@@ -1,5 +1,7 @@
 import PublicWriter
 import GoldSpineWriter
+import GoldModulesWriter
+import ModuleFiles
 import NativeExact
 import NativeRelation
 import RuntimeHash
@@ -230,9 +232,13 @@ private def proveGold (mode : GoldProtocol.Mode) (plan values output : String) :
 
 private def proveSpine (mode : GoldProtocol.Mode) (source graph output : String) : IO UInt32 :=
   writeGold mode output do
-    let input ← readLimited source GoldWriterInput.planLimit
-    let dag ← readLimited graph GoldSpineWriter.graphLimit
-    pure ((GoldSpineWriter.prepare hashes 256 mode source input dag).map (none, ·))
+    match ← EventText.ModuleFiles.readSource source with
+    | .inl raw =>
+      let dag ← readLimited graph GoldSpineWriter.graphLimit
+      pure ((GoldSpineWriter.prepare hashes 256 mode source raw.toUTF8 dag).map (none, ·))
+    | .inr snap =>
+      let dag ← readLimited graph GoldModulesWriter.graphLimit
+      pure ((GoldModulesWriter.prepare hashes 256 mode snap dag).map (none, ·))
 
 private def goldMode : String → Option GoldProtocol.Mode
   | "plain" => some .plain
@@ -277,8 +283,9 @@ private def checkGold (relation : Option Relation) (profile plan proof : String)
 
 private def checkSpine (profile source proof : String) : IO UInt32 :=
   verifyGold profile proof "proof of inhabitation relative to the declared globals" fun mode => do
-    let input ← readLimited source GoldWriterInput.planLimit
-    pure (GoldSpine.prepare hashes 256 mode input source)
+    match ← EventText.ModuleFiles.readSource source with
+    | .inl raw => pure (GoldSpine.prepare hashes 256 mode raw.toUTF8 source)
+    | .inr snap => pure (GoldModules.prepare hashes 256 mode snap)
 
 def main (args : List String) : IO UInt32 := do
   match args with

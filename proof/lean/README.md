@@ -120,6 +120,27 @@ its linear usage requirements, assuming the declared globals. See
 [the route example](../../BACKEND.md#linear-applications-from-the-source-alone)
 for graph generation and separate graph attribution.
 
+For a declaration-only signature split across siblings, import every
+module that declares a global directly in the entry file. For example,
+from the checkout root, this proof applies a linear operation to two
+arguments in reverse order.
+
+```sh
+d=$(mktemp -d)
+printf '%s\n' 'Two sorts' '' '> a : type' '> b : type' > "$d/types.lno"
+printf '%s\n' '%import types' '%open types' 'join : a -o a -o b' > "$d/ops.no"
+printf '%s\n' '%import types' '%open types' '%import ops' '%open ops' \
+  '%synth exchange : 1 x y : a. b' > "$d/exchange.no"
+printf '%s\n' 'exchange = x y => join y x' > "$d/term"
+target/release/no-check --compile-proof "$d/term" "$d/exchange.no" > "$d/graph"
+"$k" --prove-gold-spine plain "$d/exchange.no" "$d/graph" "$d/proof"
+"$k" --verify-gold-spine plain "$d/exchange.no" "$d/proof"
+```
+
+Verification needs the proof, entry and imported sources. You can move
+the directory, but changing a sibling’s name, extension or prose requires
+a new plan and proof.
+
 `--verify-gold` checks existence of an assignment to the public plan.
 To check the [transparent natural query](../../formal/README.md#checking-a-source-relation)
 as well, supply its source file (UTF-8, at most 256 KiB).
