@@ -27,7 +27,7 @@ private theorem through {α β : Type} (P : Nat → β → Prop)
       step (j+1) y t r atJ (by simpa [Nat.add_right_comm,Nat.add_assoc,Nat.add_comm,
         Nat.add_left_comm] using haveP) hit
 
-private theorem advance (a : Array Nat) (j : Nat) (hj : j < a.size) :
+theorem advance (a : Array Nat) (j : Nat) (hj : j < a.size) :
     Stream.next? (a.toSubarray j) = some (a[j],a.toSubarray (j+1)) := by
   simp only [Array.toSubarray,dif_pos (Nat.le_refl _),dif_pos (Nat.le_of_lt hj),dif_pos (Nat.succ_le_of_lt hj)]
   simp only [Stream.next?,Subarray.start,Subarray.stop,dif_pos hj]
@@ -40,7 +40,7 @@ private def Added (s : Supply) (x y : Demand) (i : Nat) (v : Cursor) :=
   v.1 = x.toSubarray i ∧ v.2.1 = y.toSubarray i ∧ v.2.2.size = i ∧
   ∀ j < i, need v.2.2 j = need x j + need y j ∧ need v.2.2 j ≤ limit s j
 
-private theorem plus_ok {s : Supply} {x y d : Demand} (sx : x.size = s.size)
+theorem plus_ok {s : Supply} {x y d : Demand} (sx : x.size = s.size)
     (sy : y.size = s.size) (hit : plus s x y = some d) :
     d.size = s.size ∧ (need d = fun j => need x j + need y j) ∧
       ∀ j < d.size, need d j ≤ limit s j := by
@@ -138,7 +138,7 @@ private theorem loop {α β : Type} {items : Array α} {initial result : β}
     obtain ⟨out,rfl,proof⟩ := step x List.mem_cons_self _ start _ _ _ ok
     exact ih proof tick (fun y hy => step y (List.mem_cons_of_mem x hy))
 
-private theorem grow (up : put s a = (k,t)) :
+theorem grow (up : put s a = (k,t)) :
     (k < s.size ∧ t.size = s.size ∨ k = s.size ∧ t.size = s.size+1) ∧
     ∀ j, limit t j = limit s j + one k j := by
   unfold put at up

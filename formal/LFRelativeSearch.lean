@@ -1,6 +1,26 @@
 import LFRelativeRoute
 import LFRelativeSolve
 import LFProducerBridge
+import CoreCaller
+
+namespace No.LFProducer.CoreCaller
+set_option autoImplicit false
+variable {source path : String}
+
+-- Only requests without a record use the stored rule. A projection miss
+-- leaves every supplied assignment available for independent readback.
+def propose (old : Applications.Target source path) : Option Core.Evidence :=
+  match old.program with
+  | .mixed _ => none
+  | .core _ _ c => do
+    let r ← c.route
+    Routing.Proposal.propose r.val LFRelative.allowance
+
+def solve (old : Applications.Target source path) : Option (List Nat) :=
+  (propose old).bind (project old)
+
+#print axioms solve
+end No.LFProducer.CoreCaller
 
 /- Select exactly the single-file target used for public verification.
    A legacy plan keeps its own assignment format and graph projection. -/
@@ -31,6 +51,9 @@ inductive Target (source path : String) where
   | ground (t : LFRelative.Ground.Target source path)
   | bridge (old : Applications.Target source path) (p : LFRelative.Preflight source path)
       (ready : LFRelative.preflight source path = some p)
+  | ordinary (old : Applications.Target source path)
+      (prior : LFRelative.preflight source path = none)
+      (supported : LFProducer.CoreCaller.supported old = true)
 
 namespace Target
 variable {source path : String}
@@ -38,26 +61,17 @@ variable {source path : String}
 def selection : Target source path → LFRelativeRoute.Selection path source
   | .relative t => .relative t
   | .ground t => .ground t
-  | .bridge old _ _ => .legacy old
+  | .bridge old _ _ | .ordinary old _ _ => .legacy old
 
 abbrev text (t : Target source path) := t.selection.text
 abbrev tape (t : Target source path) := t.selection.tape
 abbrev record (t : Target source path) := t.selection.record
 
-def s : Target source path → LFRelative.Source
-  | .relative t => t.s
-  | .ground t => t.s
-  | .bridge _ p _ => p.s
-
-def code : Target source path → String
-  | .relative t => t.code
-  | .ground t => t.code
-  | .bridge _ p _ => p.code
-
 def read : Target source path → List Nat → Option Explicit.Raw
   | .relative t => t.read
   | .ground t => t.read
   | .bridge old p _ => LFProducer.recover old p
+  | .ordinary old _ _ => LFProducer.CoreCaller.recover old
 
 -- A missed proposal does not exclude other callers of the legacy
 -- program. Only exact search on the selected layout reports absence.
@@ -69,6 +83,8 @@ def solve : Target source path → Except Failure (List Nat)
   | .bridge old p _ =>
     if LFProducer.eligible old p then (LFProducer.solve old p).elim (.error .proposal) .ok
     else .error .legacy
+  | .ordinary old _ _ =>
+    (LFProducer.CoreCaller.solve old).elim (.error .proposal) .ok
 
 theorem decoded (t : Target source path) :
     TextRecord.decodePlan t.text = some t.tape := t.selection.decoded
@@ -80,14 +96,17 @@ end Target
 
 variable {path source : String} {t : Target source path}
 
--- An explicit record requires only the validated preflight. No source
--- search or replacement public target is requested during readback.
+-- Preserve every relative preflight. Inspect the original Core header
+-- only outside that grammar. Neither path runs search.
 def available : Selection path source → Option (Target source path)
   | .relative t => some (.relative t)
   | .ground t => some (.ground t)
-  | .legacy old => do
-    let ⟨p,ready⟩ ← (LFRelative.preflight source path).attach
-    return .bridge old p ready
+  | .legacy old =>
+    match ready : LFRelative.preflight source path with
+    | some p => some (.bridge old p ready)
+    | none =>
+      if ok : LFProducer.CoreCaller.supported old then some (.ordinary old ready ok)
+      else none
 
 theorem available_iff {a : Selection path source} :
     available a = some t ↔ a = t.selection := by
@@ -97,15 +116,22 @@ theorem available_iff {a : Selection path source} :
     | relative u | ground u => cases hit; rfl
     | legacy old =>
       rw [available] at hit
-      obtain ⟨⟨_,_⟩,_,hit⟩ := Option.bind_eq_some_iff.mp hit
-      cases hit
-      rfl
+      split at hit
+      · cases hit; rfl
+      · split at hit <;> cases hit; rfl
   · rintro rfl
     cases t with
     | relative _ | ground _ => rfl
     | bridge old p ready =>
-      rw [Target.selection,available,Option.attach_eq_some _ ⟨_,ready⟩]
-      rfl
+      rw [Target.selection,available]
+      split
+      · rename_i _ eq; cases Option.some.inj (ready.symm.trans eq); rfl
+      · rename_i eq; cases ready.symm.trans eq
+    | ordinary old prior ok =>
+      rw [Target.selection,available]
+      split
+      · rename_i _ eq; cases prior.symm.trans eq
+      · rw [dif_pos ok]
 
 def lookup (path source : String) : Except Failure (Target source path) :=
   match select path source with

@@ -1464,14 +1464,22 @@ demands. A reusable argument must consume no incoming linear binders.
 A linear lambda discharges one use of its own type. Only the chosen
 recipe gets concrete binder addresses, innermost first.
 
-The search charges combinations before visiting them. It needs the
-relative source grammar and covers variable, lambda and application
-syntax. Compact permutation and mixed plans keep their own producers.
-The [same projector](LFProducerBridgeSound.lean) translates the
-[declaration names](LFProducerNames.lean), builds a bounded graph in
-memory and projects it through the original program. It accepts only
-if the assignment [decodes](LFProducerRecovery.lean) to that same
-caller and passes LF checking and usage.
+The search charges combinations before visiting them. A successful
+relative preflight keeps the [existing bridge](LFProducerBridgeSound.lean)
+and its [declaration names](LFProducerNames.lean). Outside that grammar,
+a declaration-only Core header with atoms, visible products of grade
+one or many, and additive pairs can use the selected rule directly.
+Compact permutation and mixed plans retain their existing scope.
+
+For [swap](../examples/swap.no), the [Core caller](CoreCaller.lean)
+uses the original object slots. The producer opens a bounded graph
+and checks the full [evidence](CoreCallerSound.lean), including the
+application domains and the opposite component of each projection.
+The record reader starts from the checked cells and requires the graph
+to reopen exactly those words. The [printer](CoreCallerText.lean)
+resolves its output again under the original header.
+[`ordinary_unique`](LFRelativeProofSound.lean) shows that identical
+displayed callers on this route imply identical assignment words.
 
 [Allocation](RoutingAllocation.lean) consumes the innermost requested
 binders of each type. Two recipes with the same demand leave the
@@ -1483,13 +1491,16 @@ operand can only remove tokens. For an additive pair,
 order, choosing the first matching right recipe. Both sides then
 return the same remaining tokens.
 
-If gathering returns a first root and the remaining budget covers its
-allocation cost, [`checked_root`](RoutingUsage.lean) proves that the
-actual proposal passes Core typing and linear usage. This is before
-source naming and projection. A miss still leaves other callers open.
-Completeness would also require showing that every representable
-caller yields a retained demand and that a selected representative
-survives the source translation, projection and display limits.
+A successful [gather](RoutingRetention.lean) retains every feasible
+demand vector. [`compiler_covered`](RoutingCoverage.lean) starts from
+any accepted record whose decoded caller uses only variables, lambdas,
+applications, pairs and projections. Its actual linear footprint gives
+a feasible vector, so gathering must return a first root if it finishes.
+A [recovered Core record](RoutingRecovered.lean) already supplies the
+syntax condition. If the remaining fuel covers that first recipe,
+[`checked_root`](RoutingUsage.lean) gives a proposal with checked Core
+typing and linear usage. The proposal may differ from the supplied
+caller. Source translation, projection and display can still fail.
 
 For an explicit record only the source preflight and the record’s own
 checks are needed. [Readback](LFProducerRecoverySound.lean) handles

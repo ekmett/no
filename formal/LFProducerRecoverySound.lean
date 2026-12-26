@@ -22,8 +22,12 @@ inductive Shape {α : Type} (view : α → Node α) : Nat → α → Raw → Pro
       Shape view d e (.lam b)
   | app {d e fn arg f x} (head : view e = .app fn arg)
       (left : Shape view d fn f) (right : Shape view d arg x) : Shape view d e (.app f x)
+  | pair {d e x y a b} (head : view e = .pair x y)
+      (left : Shape view d x a) (right : Shape view d y b) : Shape view d e (.pair a b)
+  | proj {d e side p a} (head : view e = .proj side p)
+      (inside : Shape view d p a) : Shape view d e (.proj side a)
 
-private theorem walk_sound {α : Type} {view : α → Node α}
+theorem walk_sound {α : Type} {view : α → Node α}
     {h fuel d : Nat} {e : α} {raw : Raw} {rest : Nat}
     (hit : walk view h fuel d e = some (raw,rest)) : Shape view d e raw := by
   induction h generalizing fuel d e raw rest with
@@ -51,6 +55,16 @@ private theorem walk_sound {α : Type} {view : α → Node α}
         obtain ⟨⟨a,left⟩,first,⟨b,last⟩,second,eq⟩ := hit
         cases eq
         exact .app head (ih first) (ih second)
+      | pair x y =>
+        simp only [head,Option.bind_eq_bind,Option.bind_eq_some_iff] at hit
+        obtain ⟨⟨a,left⟩,first,⟨b,last⟩,second,eq⟩ := hit
+        cases eq
+        exact .pair head (ih first) (ih second)
+      | proj side p =>
+        simp only [head,Option.map_eq_some_iff] at hit
+        obtain ⟨⟨a,left⟩,inner,eq⟩ := hit
+        cases eq
+        exact .proj head (ih inner)
 
 def Represents {h : EventText.Header} (v : Values) (raw : Raw) : Program source h → Prop
   | .core _ _ c => Shape core 0 (c.evidence v) raw
@@ -128,6 +142,7 @@ theorem projected {g : EventText.Graph}
   subst xs
   exact ⟨recovered o.checked hit,origin,o.origin,old.program.annotation projection⟩
 
+#print axioms Recovery.walk_sound
 #print axioms recovered_exact
 #print axioms reject_invalid
 #print axioms recovered

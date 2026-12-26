@@ -67,13 +67,25 @@ theorem same_record {other : String} (selected : select path source = some t.sel
     fromRecord path source record = fromRecord path source other := by
   rw [read_at selected,read_at selected,same]
 
+-- Resolve a displayed term with the same source namespace as its
+-- evidence. Ordinary names use the object slots of the original header.
+private def relativeText (s : LFRelative.Source) (out : String) (e : Explicit.Raw) :=
+  LFRelative.Readback.readProof s out = some e ∧
+    out.utf8ByteSize ≤ 262144 ∧ LFRelative.Readback.Sized s out
+
+def Readback (out : String) (e : Explicit.Raw) : Target source path → Prop
+  | .relative t => relativeText t.s out e
+  | .ground t => relativeText t.s out e
+  | .bridge _ p _ => relativeText p.s out e
+  | .ordinary old _ _ =>
+    LFProducer.CoreCaller.readProof old.header out = some e ∧ out.utf8ByteSize ≤ 262144
+
 theorem printed (selected : select path source = some t.selection)
     (ok : fromRecord path source record = .ok output) :
     linkFile path source t.text record = true ∧
     ∃ words term, Boundary.record t.tape record = some words ∧
       t.read words = some term ∧ t.Solution term ∧
-      LFRelative.Readback.readProof t.s output = some term ∧
-      output.utf8ByteSize ≤ 262144 ∧ LFRelative.Readback.Sized t.s output := by
+      Readback output term t := by
   obtain ⟨words,read,hit⟩ := (record_iff selected).mp ok
   have checked : Record.check t.tape words = true := by
     unfold Target.render at hit
@@ -90,18 +102,50 @@ theorem printed (selected : select path source = some t.selection)
     obtain ⟨term,raw,sol,rest⟩ := LFProducer.displayed (old:=old) (p:=p) checked hit
     exact ⟨words,term,read,raw,sol,rest⟩
 
+  | ordinary old off supported =>
+    rw [Target.render,if_pos checked,Target.display] at hit
+    obtain ⟨term,readTerm,shown⟩ := Option.bind_eq_some_iff.mp hit
+    exact ⟨words,term,read,readTerm,⟨_,LFProducer.CoreCaller.recovered readTerm⟩,
+      LFProducer.CoreCaller.read_render shown⟩
+
+private def relativeGraph (code : String) (s : LFRelative.Source) (dag out : String) :=
+  LFRelative.verify code dag = true ∧
+    ∃ g, LFRelative.read s dag = some g ∧ LFRelative.Readback.readProof s out = some g.term
+
+private def legacyGraph (old : Applications.Target source path) (dag record : String)
+    (related : List Nat → List Nat → Prop) :=
+  ∃ g, EventText.readGraph old.header dag = some g ∧
+    ∃ o, old.program.openGraph g = some o ∧
+      Boundary.record old.program.tape record = some o.words ∧
+      related o.words o.xs ∧ old.program.Reads g (Record.values o.xs) ∧
+        old.program.Annotated g (Record.values o.xs)
+
 -- The public plan determines which graph reader and which annotations
 -- must agree. A legacy graph must project to the actual supplied words.
 def Matches (dag record output : String) : Target source path → Prop
-  | .bridge old p _ =>
-    ∃ g, EventText.readGraph old.header dag = some g ∧
-      ∃ o, old.program.openGraph g = some o ∧
-        Boundary.record old.program.tape record = some o.words ∧
-        ∃ e, LFRelative.Readback.readProof p.s output = some e ∧
-          LFProducer.Origin old p o.words o.xs e ∧
-          old.program.Reads g (Record.values o.xs) ∧ old.program.Annotated g (Record.values o.xs)
-  | t => LFRelative.verify t.code dag = true ∧
-      ∃ g, LFRelative.read t.s dag = some g ∧ LFRelative.Readback.readProof t.s output = some g.term
+  | .relative t => relativeGraph t.code t.s dag output
+  | .ground t => relativeGraph t.code t.s dag output
+  | .bridge old p _ => legacyGraph old dag record fun ws xs =>
+    ∃ e, LFRelative.Readback.readProof p.s output = some e ∧ LFProducer.Origin old p ws xs e
+  | .ordinary old _ _ => legacyGraph old dag record fun ws _ =>
+    ∃ e, LFProducer.CoreCaller.readProof old.header output = some e ∧
+      LFProducer.CoreCaller.Origin old ws e
+
+private theorem legacy_iff {old : Applications.Target source path} {dag : String}
+    {related : List Nat → List Nat → Prop}
+    (selected : select path source = some (.legacy old))
+    (agree : ∀ g o, old.program.openGraph g = some o →
+      Boundary.record old.program.tape record = some o.words → related o.words o.xs) :
+    linkFile path source old.text record (some dag) = true ↔ legacyGraph old dag record related := by
+  have built := LFRelativeRoute.legacy_iff.mp selected
+  rw [(LFRelativeRoute.preserved built).2.2,Applications.linkFile,Applications.graph_iff]
+  constructor
+  · rintro ⟨a,actual,_,g,graph,o,projected,wordsEq⟩
+    cases Option.some.inj (actual.symm.trans built)
+    exact ⟨g,graph,o,projected,wordsEq,agree g o projected wordsEq,o.origin,
+      old.program.annotation projected⟩
+  · rintro ⟨g,graph,o,projected,wordsEq,_⟩
+    exact ⟨old,built,rfl,g,graph,o,projected,wordsEq⟩
 
 theorem graph_iff {dag : String} (selected : select path source = some t.selection)
     (ok : fromRecord path source record = .ok output) :
@@ -112,7 +156,7 @@ theorem graph_iff {dag : String} (selected : select path source = some t.selecti
     change t.render words = some output at hit
     change Boundary.record t.tape record = some words at read
     rw [linkFile,selected]
-    simp only [Matches,Target.code,Target.s]
+    simp only [Matches,relativeGraph]
     rw [← t.rendered_graph hit]
     change t.link t.text record (some dag) = true ↔ _
     change (t.text == t.text && (Boundary.record t.tape record).any
@@ -120,18 +164,37 @@ theorem graph_iff {dag : String} (selected : select path source = some t.selecti
     simp [read]
 
   | bridge old p ready =>
-    have built := LFRelativeRoute.legacy_iff.mp selected
-    rw [(LFRelativeRoute.preserved built).2.2,Applications.linkFile,Applications.graph_iff]
-    constructor
-    · rintro ⟨a,actual,_,g,graph,o,projected,wordsEq⟩
-      cases Option.some.inj (actual.symm.trans built)
-      obtain ⟨_,ws,e,parsed,found,_,shown,_⟩ := printed (t:=.bridge old p ready) selected ok
-      change Boundary.record old.program.tape record = some ws at parsed
-      cases Option.some.inj (parsed.symm.trans wordsEq)
-      obtain ⟨_,origin,reads,annotation⟩ := LFProducer.projected (p:=p) projected found
-      exact ⟨_,graph,_,projected,wordsEq,e,shown,origin,reads,annotation⟩
-    · rintro ⟨g,graph,o,projected,wordsEq,_⟩
-      exact ⟨old,built,rfl,g,graph,o,projected,wordsEq⟩
+    rw [Matches,Target.text,Target.selection,LFRelativeRoute.Selection.text]
+    apply legacy_iff selected
+    intro g o projected wordsEq
+    obtain ⟨_,ws,e,parsed,found,_,shown,_⟩ := printed (t:=.bridge old p ready) selected ok
+    change Boundary.record old.program.tape record = some ws at parsed
+    cases Option.some.inj (parsed.symm.trans wordsEq)
+    exact ⟨e,shown,(LFProducer.projected (p:=p) projected found).2.1⟩
+  | ordinary old off supported =>
+    rw [Matches,Target.text,Target.selection,LFRelativeRoute.Selection.text]
+    apply legacy_iff selected
+    intro _ _ _ wordsEq
+    obtain ⟨_,ws,e,parsed,found,_,shown,_⟩ := printed (t:=.ordinary old off supported) selected ok
+    change Boundary.record old.program.tape record = some ws at parsed
+    cases Option.some.inj (parsed.symm.trans wordsEq)
+    exact ⟨e,shown,LFProducer.CoreCaller.recovered found⟩
+
+-- In the ordinary grammar, even two distinct graph derivations
+-- printing the same caller must select precisely the same words.
+theorem ordinary_unique {old : Applications.Target source path} {off supported} {other : String}
+    (selected : select path source = some (Target.ordinary old off supported).selection)
+    (l : fromRecord path source record = .ok output)
+    (r : fromRecord path source other = .ok output) :
+    Boundary.record old.program.tape record = Boundary.record old.program.tape other := by
+  obtain ⟨_,_,_,left,hl,_,a,_⟩ := printed (t:=.ordinary old off supported) selected l
+  obtain ⟨_,_,_,right,hr,_,b,_⟩ := printed (t:=.ordinary old off supported) selected r
+  cases Option.some.inj (a.symm.trans b)
+  have same := LFProducer.CoreCaller.unique_words
+    (LFProducer.CoreCaller.recovered hl) (LFProducer.CoreCaller.recovered hr)
+  exact left.trans ((congrArg some same).trans right.symm)
+
+#print axioms ordinary_unique
 
 theorem source_record (s : LFRelativeSearch.Solution path source) :
     fromSource path source = fromRecord path source s.text := by

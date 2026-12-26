@@ -1,5 +1,6 @@
 import LFRelativeSearch
 import LFRelativeReadback
+import CoreCallerText
 
 /- A supplied record fixes the caller to print. A failed decoding,
    check or display cannot request another caller from search. -/
@@ -11,6 +12,8 @@ def display : Target source path → List Nat → Option String
   | .relative t => t.display
   | .ground t => t.display
   | .bridge old p _ => LFProducer.display old p
+  | .ordinary old _ _ => fun ws =>
+    (LFProducer.CoreCaller.recover old ws).bind (LFProducer.CoreCaller.render old.header)
 
 def render (t : Target source path) (words : List Nat) : Option String :=
   if Record.check t.tape words then t.display words else none

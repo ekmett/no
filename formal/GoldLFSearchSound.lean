@@ -238,7 +238,7 @@ theorem file_bounds (t : LFRelativeSearch.Target src path)
   cases t with
   | relative u => exact GoldRelative.relative_bounds u
   | ground u => exact u.admission
-  | bridge old _ _ =>
+  | bridge old _ _ | ordinary old _ _ =>
     have found := (LFRelativeRoute.legacy_iff (t := old)).mp selected
     rw [prior] at found
     contradiction
@@ -259,7 +259,7 @@ def Framed (t : LFRelativeSearch.Target src path) : Prop :=
 
 theorem recovered (t : LFRelativeSearch.Target src path) : Framed t := by
   cases t with
-  | bridge old _ _ => exact old.program.bound
+  | bridge old _ _ | ordinary old _ _ => exact old.program.bound
   | relative u => exact LFRelativeRoute.relative_source u
   | ground u => exact LFRelativeRoute.ground_source u
 
@@ -322,6 +322,26 @@ theorem bridge_meaning {old : Applications.Target src path}
     LFProducer.solved_caller (LFRelativeSearch.bridge_ok.mp solved)⟩
 
 #print axioms bridge_meaning
+
+theorem ordinary_meaning {old : Applications.Target src path} {off supported}
+    (chosen : s.t = .ordinary old off supported) :
+    GoldLFAdmission.compile (.file path bytes) = some (.relative,old.text) ∧
+    GoldSpine.Established bytes path ∧ Record.check old.program.tape s.words = true ∧
+      ∃ e t, LFProducer.CoreCaller.propose old = some e ∧
+        LFProducer.CoreCaller.recover old s.words = some t ∧
+        LFProducer.CoreCaller.Exact old s.words t e := by
+  have compiled := (relative_meaning raw s).1
+  have selected := s.selected
+  have checked := s.checked
+  have solved := s.solved
+  rw [chosen] at compiled selected checked solved
+  have built := (LFRelativeRoute.legacy_iff (t := old)).mp selected
+  obtain ⟨e,proposed,projected⟩ := LFRelativeSearch.ordinary_ok solved
+  obtain ⟨t,read,exactTerm⟩ := LFProducer.CoreCaller.project_exact projected
+  exact ⟨compiled,(GoldSpine.established_iff raw built).mpr ⟨_,checked⟩,checked,
+    e,t,proposed,read,exactTerm⟩
+
+#print axioms ordinary_meaning
 
 -- A successful source-only job witnesses the same charge accounting
 -- as an assignment supplied by an explicit graph.

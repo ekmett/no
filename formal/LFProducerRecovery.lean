@@ -19,6 +19,8 @@ inductive Node (α : Type) where
   | ref (i : Nat)
   | lam (body : α)
   | app (fn arg : α)
+  | pair (left right : α)
+  | proj (left : Bool) (body : α)
   | unsupported
 
 def core : Core.Evidence → Node Core.Evidence
@@ -27,6 +29,14 @@ def core : Core.Evidence → Node Core.Evidence
   | .app _ _ f x => .app f x
   | _ => .unsupported
 
+-- The ordinary Core graph can also express additive pairs and
+-- projections. Keep the relative producer's narrower view unchanged.
+def additive : Core.Evidence → Node Core.Evidence
+  | .pair x y => .pair x y
+  | .fst _ p => .proj true p
+  | .snd _ p => .proj false p
+  | e => core e
+
 def mixed : Index.Proof → Node Index.Proof
   | .localVar i => .ref i
   | .lam _ body => .lam body
@@ -34,7 +44,7 @@ def mixed : Index.Proof → Node Index.Proof
   | _ => .unsupported
 
 -- The next object slot starts just beyond the local binders. Charge
--- both sides of an application against the same occurrence budget.
+-- both sides of an application or pair against the same occurrence budget.
 def walk {α : Type} (view : α → Node α) : Nat → Nat → Nat → α → Option (Raw × Nat)
   | 0,_,_,_ | _,0,_,_ => none
   | h+1,fuel+1,d,e =>
@@ -45,6 +55,11 @@ def walk {α : Type} (view : α → Node α) : Nat → Nat → Nat → α → Op
       let (a,left) ← walk view h fuel d f
       let (b,rest) ← walk view h left d x
       return (.app a b,rest)
+    | .pair x y => do
+      let (a,left) ← walk view h fuel d x
+      let (b,rest) ← walk view h left d y
+      return (.pair a b,rest)
+    | .proj side x => (walk view h fuel d x).map fun b => (.proj side b.1,b.2)
     | .unsupported => none
 
 def decode {h : EventText.Header} (v : Values) : Program source h → Option Raw

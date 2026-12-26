@@ -1,7 +1,8 @@
 import LFRelativeSearch
 import LFRelativeSolveSound
 import LFProducerBridgeSound
-import LFProducerRecoverySound
+import CoreCallerSound
+import LFRelativeRouteSound
 
 /- Every search answer is a checked opening of the existing public
    plan. Only a completed negative search rules out an assignment. -/
@@ -57,6 +58,7 @@ def Target.Solution : Target source path → Explicit.Raw → Prop
   | .relative t => LFRelative.Solution t
   | .ground t => LFRelative.Ground.Solution t
   | .bridge old p _ => LFProducer.Solution old p
+  | .ordinary old _ _ => fun term => ∃ ws, LFProducer.CoreCaller.Origin old ws term
 
 private theorem mapped {x : Except LFRelative.SolveFailure (List Nat)}
     {f : LFRelative.SolveFailure → Failure} {ws : List Nat}
@@ -72,6 +74,18 @@ theorem bridge_ok {old : Applications.Target source path} {p : LFRelative.Prefli
   | none => split <;> simp
   | some ws => simp [LFProducer.solved_eligible h]
 
+-- The proposed evidence must be the one recovered from the original
+-- assignment, including every annotation omitted by the printed term.
+theorem ordinary_ok {old : Applications.Target source path} {off ok ws}
+    (hit : (Target.ordinary old off ok).solve = .ok ws) :
+    ∃ e, LFProducer.CoreCaller.propose old = some e ∧
+      LFProducer.CoreCaller.project old e = some ws := by
+  rw [Target.solve] at hit
+  cases h : LFProducer.CoreCaller.solve old <;> rw [h] at hit <;> cases hit
+  exact Option.bind_eq_some_iff.mp h
+
+#print axioms ordinary_ok
+
 theorem Solution.checked (s : Solution path source) : Record.check s.t.tape s.words = true := by
   obtain ⟨t,_,_,hit⟩ := s
   cases t with
@@ -79,6 +93,9 @@ theorem Solution.checked (s : Solution path source) : Record.check s.t.tape s.wo
     rw [Target.solve] at hit
     exact t.solved (mapped hit)
   | bridge old p _ => exact (LFProducer.solve_ok (bridge_ok.mp hit)).1
+  | ordinary old off ok =>
+    obtain ⟨_,_,projected⟩ := ordinary_ok hit
+    exact (LFProducer.CoreCaller.project_ok projected).1
 
 -- Legacy validity alone does not promise that a raw LF term can be
 -- recovered. The producer checks the round trip before returning words.
@@ -91,6 +108,10 @@ theorem Solution.decodedTerm (s : Solution path source) :
   | bridge old p _ =>
     obtain ⟨e,seen⟩ := Option.isSome_iff_exists.mp (LFProducer.solve_ok (bridge_ok.mp hit)).2
     exact ⟨e,seen,LFProducer.recovered checked seen⟩
+  | ordinary old off ok =>
+    obtain ⟨e,_,projected⟩ := ordinary_ok hit
+    obtain ⟨term,read,exactTerm⟩ := LFProducer.CoreCaller.project_exact projected
+    exact ⟨term,read,_,e,exactTerm,projected⟩
 
 private theorem printed (s : Solution path source) :
     Boundary.record s.t.tape s.text = some s.words ∧
@@ -106,13 +127,7 @@ theorem Solution.record (s : Solution path source) : Boundary.record s.t.tape s.
 
 theorem Solution.linked (s : Solution path source) :
     LFRelativeRoute.linkFile path source s.t.text s.text = true := by
-  rw [LFRelativeRoute.linkFile,s.selected]
-  obtain ⟨t,_,_,hit⟩ := s
-  cases t with
-  | relative t | ground t =>
-    rw [Target.solve] at hit
-    exact t.solved_link (mapped hit)
-  | bridge old p _ => exact beq_iff_eq.mpr (LFProducer.solved_link (bridge_ok.mp hit))
+  exact (LFRelativeRoute.checked s.selected).mpr ⟨rfl,_,s.record,s.checked⟩
 
 -- A missed proposal on an eligible file leaves caller existence open.
 -- The record reader still uses only the assignment it was given.
@@ -156,6 +171,10 @@ theorem Target.refusal {message : Failure} (miss : t.solve = .error message) :
       cases why <;> cases miss
       · exact .inl ⟨h,rfl⟩
       · exact .inr ⟨h,rfl⟩
+  | ordinary old _ _ =>
+    rw [Target.solve] at miss
+    cases h : LFProducer.CoreCaller.solve old <;> rw [h] at miss <;> cases miss
+    exact .inr (.inr (.inl rfl))
   | bridge old p _ =>
     rw [Target.solve] at miss
     split at miss

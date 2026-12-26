@@ -187,6 +187,10 @@ the original graph projector. A failed search leaves the supplied
 graph form available. For
 [exchange](../../LF.md#calling-a-linear-function), either form uses the
 original plan and checks the function and both arguments.
+[Swap](../../examples/swap.no) also permits either form. Its two
+projections consume the same linear pair in separate alternatives.
+The source verifier still checks inhabitation relative to the declared
+globals.
 [Gold admission](#which-plan-does-the-verifier-use) is separate from
 search. It can require limb conversion in padded mode or refuse a plan
 even when `--spine-values` succeeds. If the ordinary planner finds no

@@ -137,7 +137,7 @@ def encode(body, query="use"):
     return graph, values
 
 
-def readback(values=None, *, relative=False, expected_graph=None):
+def readback(values=None, *, relative=False, expected_graph=None, opaque=False):
     # Compile exactly what Lean printed, including the goal name.
     # Verify the resulting graph and recover the complete assignment.
     if values is None:
@@ -158,7 +158,7 @@ def readback(values=None, *, relative=False, expected_graph=None):
         if expected_graph is not None:
             assert rebuilt.read_text() == expected_graph
         run(check, "--verify-proof", rebuilt, source)
-        run(lean, "--verify-relative" if relative else "--verify-closed", source, rebuilt)
+        run(lean, "--verify-relative" if relative else "--verify-closed", source, rebuilt, reject=opaque)
         assert run(lean, "--spine-values", rebuilt, source) == values
         if args:
             run(lean, "--link-spine", source, plan, *args, rebuilt)
@@ -459,6 +459,40 @@ with tempfile.TemporaryDirectory() as tmp:
     for bad in [splice_reads(xy, yx), splice_reads(yx, xy)]:
         full.write_text(" ".join(bad) + "\n")
         run(lean, "--link-spine", source, plan, full, reject=True)
+        run(lean, "--spine-proof", full, source, reject=True)
+
+    # Direct and expanded reads of a single offer remain distinct,
+    # even when both components have the same type.
+    plan_for("a : type\n%synth use : (1 p : a & a) -> a & a")
+    callers = [encode(body) for body in ("p => p", "p => <fst p, snd p>", "p => <snd p, fst p>")]
+    assert len({row for _, row in callers}) == len(callers)
+    for graph, row in callers:
+        readback(row, expected_graph=graph)
+    graph, row = callers[0]
+    reject_graph(graph.replace("\npi 1 ", "\narrow 1 "))
+    for bad in (row + " 0", row.rsplit(" ", 1)[0], "$values bad"):
+        full.write_text(bad)
+        run(lean, "--spine-proof", full, source, reject=True)
+
+    # A declaration at the same type as a local is a different slot.
+    # Neither caller makes that assumption a closed definition.
+    plan_for("a : type\npanel : a & a\n%synth use : (a & a) -> a")
+    for body in ("p => snd p", "p => snd panel"):
+        graph, row = encode(body)
+        readback(row, expected_graph=graph, opaque=True)
+
+    # An unused pair must not be the switch for source-only search.
+    for extra in ("", "panel : a & a\n"):
+        plan_for(f"a : type\n{extra}%synth use : a -o a")
+        graph, row = encode("x => x")
+        assert run(lean, "--spine-values", source) == row
+        readback(expected_graph=graph, opaque=bool(extra))
+
+    # Recovering a visible body cannot discard an unsupported signature.
+    plan_for("a : type\np : nat -> type\n%synth use : (a & a) -o a")
+    encode("x => fst x")
+    run(lean, "--spine-values", source, reject=True)
+    run(lean, "--spine-proof", full, source, reject=True)
 
     # A cyclic head needs a base. The bounded plan accepts finite
     # applications up to its nesting limit, even though LF goes deeper.
@@ -3223,6 +3257,11 @@ finish : bundle -o void
     run(lean, "--verify-relative", source, dag)
     run(lean, "--spine-values", dag, source, reject=True)
     run(lean, "--spine-values", source, reject=True, reason="Supply an LF graph")
+
+    source = Path(__file__).resolve().parents[1] / "examples" / "swap.no"
+    plan.write_text(run(lean, "--spine-plan", source))
+    graph, row = encode("p => <snd p, fst p>", "swap")
+    assert readback(expected_graph=graph) == readback(row, expected_graph=graph)
 
     # A source-only proposal for exchange must project to one of the
     # two existing ranks. Either supplied ordering stays authoritative.

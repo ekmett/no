@@ -2568,8 +2568,25 @@ NO
 "$lean" --spine-proof "$d/fold.no"
 ```
 
-This search has a work budget and requires the relative LF reader.
-A miss leaves other callers open. Supply a graph with
+Ordinary plans can also use additive pairs and projections. In
+[swap](examples/swap.no) the caller offers two alternatives. Each
+consumes the same linear input once.
+
+```sh
+s=examples/swap.no
+"$lean" --spine-proof "$s"
+"$lean" --spine-values "$s" > "$d/swap.values"
+"$lean" --spine-proof "$d/swap.values" "$s"
+```
+
+Both commands that print a caller give `swap = X0 => <snd X0, fst X0>`.
+With an explicit full or compact record, the caller keeps the selected
+projection even if both components have the same type. This path uses
+the original declaration-only Core signature with visible arrows,
+linear arrows and additive products. An opaque declaration remains an
+assumption.
+
+Search has a work budget. A miss leaves other callers open. Supply a graph with
 `--spine-values DAG SOURCE` to check that caller. A supplied graph or
 record never triggers a search for a replacement.
 

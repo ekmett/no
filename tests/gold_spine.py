@@ -1126,6 +1126,15 @@ finish : bundle -o void
 
 
 def legacy_choice(directory):
+    # The ordinary proof reader can use the selected pair rule
+    # without a graph. Verification still uses the original source.
+    source = examples / "swap.no"
+    run(projection, "--prove-gold-spine", "plain", source, proof)
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    verify(source, "plain")
+    refuse("plain", "renamed.no", source.read_bytes().replace(b"%synth swap", b"%synth flip"))
+    proof.unlink()
+
     # The first operand consumes the local input. Either global can
     # fill the reusable position. Both graphs keep the original plan.
     source = directory / "post.no"
