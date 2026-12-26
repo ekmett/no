@@ -27,12 +27,12 @@ private def Group.slots (g : Group) : Slots :=
 
 -- The final addition targets the public mask directly. Only intermediate
 -- partial sums have fresh outputs, so compact replay reconstructs them.
-private def chain (target : Nat) : Nat → Nat → List Nat → List Gate
+def chain (target : Nat) : Nat → Nat → List Nat → List Gate
   | _, prev, [] => [.eq prev target]
   | _, prev, [x] => [.add prev x target]
   | i, prev, x::y::xs => .add prev x i :: chain target (i+1) i (y::xs)
 
-private def partials : Nat → List Nat → List Nat
+def partials : Nat → List Nat → List Nat
   | _, [] | _, [_] => []
   | z, x::y::xs => (z+x) :: partials (z+x) (y::xs)
 
@@ -101,7 +101,7 @@ private theorem built (emitted : build supply demand i = some b) :
   obtain ⟨⟨len,cap⟩,same,limit,rfl⟩ := emitted
   exact ⟨len,cap,fun g h => same _ h,limit,rfl⟩
 
-private theorem chain_sum {v : Values} {target i prev xs}
+theorem chain_sum {v : Values} {target i prev xs}
     (ok : Accept (chain target i prev xs) v) :
     v prev + (xs.map v).sum = v target := by
   induction xs generalizing i prev with
@@ -182,7 +182,7 @@ theorem sound {v : Values} (emitted : build supply demand i = some b)
   intro j hj
   exact (factor (positions_subset hj) cap products).2.1.symm
 
-private theorem chain_length (t i prev xs) :
+theorem chain_length (t i prev xs) :
     (chain t i prev xs).length = max 1 xs.length := by
   induction xs generalizing i prev with
   | nil => rfl
@@ -287,7 +287,7 @@ private theorem pair_values {v : Values} {i d : Nat} (order : List Nat)
     simp only [List.length_cons,Nat.mul_succ,List.replicate_succ,payload,z,w,more]
     rfl
 
-private theorem sum_values {v : Values} {target i prev xs}
+theorem sum_values {v : Values} {target i prev xs}
     (ok : Accept (chain target i prev xs) v) :
     payload v i (List.replicate (xs.length-1) none) =
       partials (v prev) (xs.map v) := by
@@ -405,10 +405,10 @@ theorem opening {p : Plan} {pre post full xs}
 
 -- A block can be concatenated with others without reaching into their
 -- slots. In particular, the running sums read only preceding cells.
-private def Inside (lo hi : Nat) (rows : List Gate) :=
+def Inside (lo hi : Nat) (rows : List Gate) :=
   ∀ g ∈ rows, ∀ x ∈ g.reads, lo ≤ x ∧ x < hi
 
-private theorem chain_inside {lo hi target i prev xs}
+theorem chain_inside {lo hi target i prev xs}
     (sum : lo ≤ target ∧ target < hi)
     (room : lo ≤ i ∧ i + (List.length xs - 1) ≤ hi)
     (first : lo ≤ prev ∧ prev < hi)
@@ -538,7 +538,7 @@ theorem bind_append {a b x y u v}
   | constant _ ih => exact .constant ih
   | variableSlot _ ih => exact .variableSlot ih
 
-private theorem variableCells (xs : List Nat) :
+theorem variableCells (xs : List Nat) :
     Binds (List.replicate xs.length none) xs xs := by
   induction xs with
   | nil => exact .nil
@@ -560,7 +560,7 @@ private theorem initial_bind (order : List Nat) :
   · rw [←len (order.length-1)]
     exact .constant (variableCells _)
 
-private theorem partial_count (z : Nat) (xs : List Nat) :
+theorem partial_count (z : Nat) (xs : List Nat) :
     (partials z xs).length = xs.length - 1 := by
   induction xs generalizing z with
   | nil => rfl
@@ -590,7 +590,7 @@ private theorem classes_bind (gs : List Group) (ord : List Nat) :
 -- Every intermediate sum is a prefix of a sum with nonnegative terms.
 -- A valid class total is its sparse mask, so the last addition cannot
 -- conceal an overflow in an earlier one.
-private theorem partial_bound (z : Nat) (xs : List Nat) :
+theorem partial_bound (z : Nat) (xs : List Nat) :
     ∀ y ∈ partials z xs, y ≤ z + xs.sum := by
   induction xs generalizing z with
   | nil => simp [partials]
@@ -669,7 +669,7 @@ private theorem initial_correct {v : Values}
     intro j _ inside
     simp [decode,(placed j inside).1,List.getElem?_eq_getElem inside]
 
-private theorem chain_complete {v : Values} {t j prev xs}
+theorem chain_complete {v : Values} {t j prev xs}
     (sum : v prev + (List.map v xs).sum = v t)
     (store : Compare.Stores v j (partials (v prev) (xs.map v))) :
     Accept (chain t j prev xs) v := by
@@ -780,7 +780,7 @@ theorem public_payload (v : Values) (start : Nat) (ks : List Nat) :
   | nil => rfl
   | cons x xs ih => exact ih (start+1)
 
-private theorem stored (pre xs post : List Nat) :
+theorem stored (pre xs post : List Nat) :
     Compare.Stores (values (pre ++ xs ++ post)) pre.length xs := by
   rw [Compare.stores_values]
   intro j hj

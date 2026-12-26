@@ -1813,11 +1813,61 @@ and forwarding helpers at a carrier fixed by their final result.
 The dictionary must come from the entry or a direct import.
 [TypedPlan](TypedPlan.lean) tracks the linear uses of each alternative
 and recovers its choices from the term. For every checked assignment,
-[Program.replay](ModuleClassPlan.lean) proves that the term reaches a
-method, possibly through a helper. [GoldModules.class_evidence](GoldModulesSound.lean)
+[Program.replay](ModuleClassPlan.lean) proves that the term refers to a
+method, possibly through a helper. This follows syntactic references
+even if a helper discards the result of a call.
+[GoldModules.class_evidence](GoldModulesSound.lean)
 combines this requirement with the indexed judgment on the same term.
 See [the swatch commands](../proof/lean/README.md#checked-class-dispatch)
 and the [ideal oracle assumptions](../SOUNDNESS.md#lf-inhabitation-from-the-source-alone).
+
+### Class functions on finite data
+
+In the [color example](../proof/lean/README.md#checking-a-class-function-on-one-input),
+`x => step x` has the required linear type but maps `red` to `green`.
+The predicate requires `amber`. [RefineSource](RefineSource.lean)
+resolves the three type occurrences and both constructors in the
+original entry scope. It keeps the predicate while the class checker
+works on the underlying function type.
+
+[ModuleClassTransitions](ModuleClassTransitions.lean) specializes
+visible linear methods and eligible helpers at the same carrier and
+dictionary. Each pair of a constructor and a specialized operation
+needs a computed result in that data type. [ClassEvaluation.forward](ClassEvaluation.lean)
+gives a directed LF reduction for each successful evaluation. A stuck
+or over-budget evaluation rejects the plan.
+
+[UnitFlow](UnitFlow.lean) conserves one unit across a layer of edges.
+Outgoing edge indicators sum to the current state vector. Incoming
+indicators sum to the next one. Over natural numbers this forces a
+single edge at each layer, including when several operations have the
+same result. [PathTape.sound](PathTape.lean) recovers a nonempty path from the
+input to the requested output and reconstructs the private words
+from its labels. The path can stop only at that output. The remaining
+edges loop at the padding state.
+
+For `n` constructors the tape holds up to `n` calls. After a successful
+build, [complete_bits](PathTape.lean) encodes every such nonempty
+path using bits. [Path.shorten](PathShortening.lean) keeps the first
+call and removes cycles from the tail of a longer path. The bound
+preserves reachability even when input and output coincide. Returning
+to the start of a directed cycle can require all `n` calls.
+
+For a successfully compiled refinement, [snapshot_iff](ModuleClassReachability.lean)
+proves that the tagged integer plan has a passing assignment exactly
+when some nonempty path connects the two named constructors. This
+allows a shorter chain when asking about existence. Graph projection
+still requires the exact submitted chain.
+
+[ModuleClassPath.realize](ModuleClassPath.lean) builds the typed lambda
+and proves that its erasure computes the requested result. The
+[foundation definitions](Foundation.lean) give the goal and package
+shapes checked by [readFoundation](ClassGraph.lean). With these
+definitions [installed](FoundationClass.lean), [Realizes](FoundationSound.lean)
+relates the predicate to the type of the reflexivity witness and shows
+that projecting the function and applying it to the input gives the
+same result. This covers the displayed form of `pack` and `refl`.
+General equality proofs and quotient operations are outside the fragment.
 
 ### Selecting a defined handler
 

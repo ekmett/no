@@ -1289,7 +1289,10 @@ The [snapshot compiler](formal/ModuleApplications.lean) selects the
 class route when the entry or a resolved sibling contains a `%class`
 or `%instance` token. Comments and literate prose affect the public
 bytes but cannot select the route. The class route rejects overlap with
-ordinary assembly. For other snapshots every atom, family, object and
+ordinary assembly. Within this route, a leading `%use` after the entry's
+imports and opens requires a supported [foundation goal](formal/RefineSource.lean).
+Failure to read the refinement stops compilation.
+For other snapshots every atom, family, object and
 generated projection must be visible at the entry, even if unused.
 A transitive import alone gives no such access. Without imports the
 snapshot must contain just one file with definitions or classes outside
@@ -1317,11 +1320,20 @@ reader requests proof bytes.
   accessor, helper and instance in its strict prefix. This includes
   unused instances from indirect imports. The [class evidence](formal/GoldModulesSound.lean)
   passes indexed checking with empty final usage. Its goal holds in
-  every permitted interpretation and is unblocked. The term contains
-  at least one call to a method or a helper that reaches a method.
+  every permitted interpretation and is unblocked. The term refers
+  to a method directly or through a helper. This condition concerns
+  syntax alone. A helper may discard the result of a subcall.
   Each [specialized call](formal/ModuleClassHeads.lean) uses a visible
   name and carrier and the unique registered dictionary for that
   carrier. Its provider must be the entry or a direct import.
+* **Class function on one input.** For the supported [refinement](proof/lean/README.md#checking-a-class-function-on-one-input),
+  [refined_evidence](formal/GoldModulesSound.lean) gives the same class
+  evidence for a linear function on a finite data type. Its nonempty
+  sequence of calls uses one dictionary. Applying the same function
+  to the named input reduces to the requested constructor in the
+  [source environment](formal/ClassEvaluation.lean). This discharges
+  the erased equality in [the package](formal/FoundationSound.lean).
+  The predicate constrains only the named input.
 
 [GoldSpine.inhabitation](formal/GoldSpineSound.lean) and
 [GoldModules.claim_sound](formal/GoldModulesSound.lean) give the
@@ -1330,7 +1342,9 @@ for a false claim. These are existence claims under the same ideal
 oracle assumptions. On the producer side,
 [Projection.classes](formal/GoldModulesProducer.lean) identifies the
 term recovered from the assignment with the checked caller in the
-supplied graph. The public verdict leaves that choice of term open.
+supplied graph. For a refinement, [Projection.refined](formal/GoldModulesProducer.lean)
+also identifies the function with the payload of `pack` in the graph.
+The public verdict leaves that choice of term open.
 
 For each successful `--spine-values` projection within the writer's
 limits, the [single-file](formal/GoldSpineProducer.lean) and

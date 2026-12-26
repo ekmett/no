@@ -208,14 +208,71 @@ projection. **Proofs can disclose witness data**, even in padded mode.
 
 Use the [closed class fragment](../../LF.md#checking-class-methods-in-a-closed-proof).
 Every helper and instance must check, including unused ones. The caller
-must reach a method, directly or through a helper. For calls across files,
-directly import each module supplying the method or helper, its
+must refer to a method, directly or through a helper. A helper can
+discard the result of a call. For calls across files, directly import
+each module supplying the method or helper, its
 concrete type or its instance.
 The bounded planner specializes a call when its final result determines
 the carrier. It supports local variables, visible nullary constructors,
 applications, linear and unrestricted lambdas, and additive pairs.
 The planner can miss valid graphs. The plan format requires at least
 one private slot and one gate. A refusal leaves inhabitation open.
+
+### Checking a class function on one input
+
+Here `step` sends `red` to `green`. To reach `amber`, call `step` twice
+or use the helper `twice`. Both choices fit the same public plan.
+Run from the checkout root after [building the tools](#checking-integer-openings-and-native-projections-in-lean).
+
+```sh
+d=$(mktemp -d)
+k=proof/lean/.lake/build/bin/no-lean-projection
+cat > "$d/find.no" <<'NO'
+%use foundation
+%data color : type where
+  red : color
+  green : color
+  amber : color
+%class action a where
+  start : a
+  step : a -o a
+twice : {0 a : type, w d : action a}. a -o a =
+  a d x => step (step x)
+%instance action color where
+  start = red
+  step c = case c of
+    red => green
+    green => amber
+    amber => red
+%synth findAction : refine (color -o color) (f => eq color (f red) amber)
+NO
+cat > "$d/term" <<'NO'
+findAction = pack (color -o color) (f => eq color (f red) amber)
+  (x => twice x) (refl color amber)
+NO
+target/release/no-check --compile-proof "$d/term" "$d/find.no" > "$d/find.dag"
+"$k" --prove-gold-spine plain "$d/find.no" "$d/find.dag" "$d/find.gold"
+"$k" --verify-gold-spine plain "$d/find.no" "$d/find.gold"
+```
+
+Look for `proof of an LF function satisfying the checked input/output constraint`.
+Under the [Gold assumptions](../../SOUNDNESS.md#lf-inhabitation-from-the-source-alone),
+this establishes that some linear function in the plan sends `red` to
+`amber`. The verdict leaves the choice of calls open. **Proofs can
+disclose witness data.**
+
+Put `%use foundation` in the entry alone, after imports and opens and
+before declarations. Use the same parameterless data type throughout
+the goal. All its constructors must be visible and take no arguments.
+Supply a lambda that applies a nonempty chain of visible linear methods
+or helpers to its argument. Each helper in the chain must refer to a
+method, possibly through earlier helpers.
+
+With `n` constructors the writer accepts chains of up to `n` calls,
+including repeats. The example uses one call to `twice`. Replacing
+`twice x` with `step (step x)` uses two. The writer checks the chain
+as supplied. The [planner](../../formal/README.md#class-functions-on-finite-data)
+can refuse a valid proof if evaluation or the plan exceeds its limits.
 
 ### Natural relation proofs
 

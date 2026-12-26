@@ -2,6 +2,8 @@ import Applications
 import ModuleClosed
 import ModuleClassClosed
 import ModuleClassPlan
+import ModuleClassPath
+import RefineSource
 import ModuleDeclarations
 import ModuleFrameRound
 import ModuleTag
@@ -77,10 +79,19 @@ def ClassRoute (snap : Snapshot) (src : EventText.ModuleSource.Source) : Prop :=
   src.entry.imports ≠ [] ∨ (snap.files = [] ∧
     Applications.headerAt snap.entry.path snap.entry.text = none)
 
-structure ClassProgram (snap : Snapshot) (src : EventText.ModuleSource.Source) where
+-- The refinement reader cannot fall back to a weaker goal if the
+-- request is malformed. Only original source tokens select the route.
+def usesRefinement (src : EventText.ModuleSource.Source) : Bool :=
+  src.entry.tokens.head? == some "%use"
+
+structure ClassScope (snap : Snapshot) (src : EventText.ModuleSource.Source) where
   selected : usesClasses src = true
   ordinary : EventText.ModuleAssembly.assemble src = none
   route : ClassRoute snap src
+
+structure ClassProgram (snap : Snapshot) (src : EventText.ModuleSource.Source)
+    extends ClassScope snap src where
+  plain : usesRefinement src = false
   assembly : EventText.ModuleClassAssembly.Assembly
   assembled : EventText.ModuleClassAssembly.assemble src = some assembly
   certificate : ModuleClassDeclarations.Certificate assembly.probe
@@ -90,37 +101,66 @@ structure ClassProgram (snap : Snapshot) (src : EventText.ModuleSource.Source) w
 
 abbrev ClassProgram.program {snap src} (c : ClassProgram snap src) := c.typed.q
 
-private def classes (snap : Snapshot) (src : EventText.ModuleSource.Source)
-    (selected : usesClasses src = true) : Option (ClassProgram snap src) := do
-  match absent : EventText.ModuleAssembly.assemble src with
-  | some _ => failure
-  | none =>
-    if route : !src.entry.imports.isEmpty || (snap.files.isEmpty &&
-        (Applications.headerAt snap.entry.path snap.entry.text).isNone) then
-      let ⟨a,assembled⟩ ← (EventText.ModuleClassAssembly.assemble src).attach
-      let ⟨c,prepared⟩ ← (ModuleClassDeclarations.prepare a.probe).attach
-      let ⟨typed,built⟩ ← (ModuleClassPlan.compile a c).attach
-      return ⟨selected,absent,by simpa [ClassRoute] using route,a,assembled,c,prepared,typed,built⟩
-    failure
+structure RefinedProgram (snap : Snapshot) (src : EventText.ModuleSource.Source)
+    extends ClassScope snap src where
+  marked : usesRefinement src = true
+  request : RefineSource.Request src
+  parsed : RefineSource.read src = some request
+  certificate : ModuleClassDeclarations.Certificate request.assembly.probe
+  prepared : ModuleClassDeclarations.prepare request.assembly.probe = some certificate
+  inventory : ModuleClassTransitions.Inventory request.assembly certificate
+  inventoried : ModuleClassTransitions.build request certificate = some inventory
+  typed : ModuleClassPath.Program request.assembly certificate inventory
+  built : ModuleClassPath.compile request.assembly certificate inventory = some typed
+
+abbrev RefinedProgram.program {snap src} (r : RefinedProgram snap src) := r.typed.q
+
+theorem RefinedProgram.endpoints {snap src} (r : RefinedProgram snap src) :
+    r.inventory.k = r.request.atom ∧ r.inventory.d = r.request.data ∧
+    r.inventory.start = r.request.input ∧ r.inventory.target = r.request.output :=
+  ModuleClassTransitions.build_ok r.inventoried
 
 inductive Front (snap : Snapshot) (src : EventText.ModuleSource.Source) where
   | ordinary (o : Ordinary snap src)
   | classes (c : ClassProgram snap src)
+  | refined (r : RefinedProgram snap src)
 
 variable {snap : Snapshot} {src : EventText.ModuleSource.Source}
 
 def Front.header : Front snap src → EventText.Header
   | .ordinary o => o.assembly.header
   | .classes c => c.certificate.registration.header
+  | .refined r => r.certificate.registration.header
 
 def Front.program (f : Front snap src) : Applications.Program (ModuleFrame.frame snap) f.header :=
   match f with
   | .ordinary o => o.program
   | .classes c => .mixed c.program
+  | .refined r => .mixed r.program
+
+private def classes (scope : ClassScope snap src) : Option (Front snap src) := do
+  if marked : usesRefinement src then
+    let ⟨q,parsed⟩ ← (RefineSource.read src).attach
+    let ⟨c,prepared⟩ ← (ModuleClassDeclarations.prepare q.assembly.probe).attach
+    let ⟨inv,inventoried⟩ ← (ModuleClassTransitions.build q c).attach
+    let ⟨p,built⟩ ← (ModuleClassPath.compile q.assembly c inv).attach
+    return .refined ⟨scope,marked,q,parsed,c,prepared,inv,inventoried,p,built⟩
+  else
+    let ⟨a,assembled⟩ ← (EventText.ModuleClassAssembly.assemble src).attach
+    let ⟨c,prepared⟩ ← (ModuleClassDeclarations.prepare a.probe).attach
+    let ⟨p,built⟩ ← (ModuleClassPlan.compile a c).attach
+    return .classes ⟨scope,Bool.eq_false_iff.mpr marked,a,assembled,c,prepared,p,built⟩
 
 private def compile (snap : Snapshot) (src : EventText.ModuleSource.Source) :
     Option (Front snap src) := do
-  if selected : usesClasses src then return .classes (← classes snap src selected)
+  if selected : usesClasses src then
+    match absent : EventText.ModuleAssembly.assemble src with
+    | some _ => failure
+    | none =>
+      if route : !src.entry.imports.isEmpty || (snap.files.isEmpty &&
+          (Applications.headerAt snap.entry.path snap.entry.text).isNone) then
+        classes ⟨selected,absent,by simpa [ClassRoute] using route⟩
+      else failure
   else return .ordinary (← ordinary snap src (Bool.eq_false_iff.mpr selected))
 
 structure Target (snap : Snapshot) where
@@ -177,7 +217,7 @@ theorem Target.single (t : Target snap) (single : t.src.entry.imports = []) :
   | ordinary o =>
     obtain ⟨empty,_,no⟩ := o.single single
     exact ⟨empty,no⟩
-  | classes c =>
+  | classes c | refined c =>
     obtain ⟨empty,header⟩ := c.route.resolve_left (fun ne => ne single)
     exact ⟨empty,no_plan header⟩
 
@@ -296,9 +336,53 @@ theorem ClassProgram.graph_size (c : ClassProgram snap src) {dag g} (hit : c.rea
 #print axioms ClassProgram.readGraph_iff
 #print axioms ClassProgram.graph_size
 
+-- Read the entire package and retain the selected occurrence of the
+-- caller. Its ordinary class view and the path tape use the same graph.
+open EventText in
+def RefinedProgram.readGraph (r : RefinedProgram snap src) (dag : String) :
+    Option Graph := do
+  let reg := r.certificate.registration
+  let q := r.request
+  let (g,sites) ← Classes.readFoundation reg q.color q.x q.y dag
+  let body ← g.expand 256 g.root
+  guard (ModuleClassClosed.visible q.assembly reg g sites body)
+  let v ← Classes.view reg g sites
+  guard (body = ModuleClassPath.erase 0 v.checked.caller.term)
+  return g
+
+open EventText in
+theorem RefinedProgram.readGraph_iff (r : RefinedProgram snap src) {dag g} :
+    r.readGraph dag = some g ↔
+      ∃ (sites : List BodySite) (v : Classes.View r.certificate.registration g sites) (body : Explicit.Raw),
+        Classes.readFoundation r.certificate.registration r.request.color r.request.x
+          r.request.y dag = some (g,sites) ∧
+        Classes.view r.certificate.registration g sites = some v ∧
+        g.expand 256 g.root = some body ∧
+        ModuleClassClosed.Scoped r.request.assembly r.certificate.registration g sites body ∧
+        body = ModuleClassPath.erase 0 v.checked.caller.term := by
+  simp only [readGraph,Option.bind_eq_bind,Option.bind_eq_some_iff,guard]
+  constructor
+  · rintro ⟨⟨g,sites⟩,read,body,expanded,_,inScope,v,view,_,eq,ok⟩
+    cases Option.some.inj ok
+    exact ⟨sites,v,body,read,view,expanded,
+      ModuleClassClosed.visible_iff.mp (by simpa using inScope),by simpa using eq⟩
+  · rintro ⟨sites,v,body,read,view,expanded,inScope,eq⟩
+    exact ⟨(g,sites),read,body,expanded,(),by simp [ModuleClassClosed.visible_iff.mpr inScope],
+      v,view,(),by simp [eq],rfl⟩
+
+theorem RefinedProgram.graph_size (r : RefinedProgram snap src) {dag g}
+    (hit : r.readGraph dag = some g) : dag.utf8ByteSize ≤ 262144 := by
+  obtain ⟨_,_,_,read,_⟩ := r.readGraph_iff.mp hit
+  exact EventText.Classes.foundation_size read
+
+#print axioms RefinedProgram.endpoints
+#print axioms RefinedProgram.readGraph_iff
+#print axioms RefinedProgram.graph_size
+
 def Front.readGraph : Front snap src → String → Option EventText.Graph
   | .ordinary o => o.readGraph
   | .classes c => c.readGraph
+  | .refined r => r.readGraph
 
 abbrev Target.readGraph (t : Target snap) := t.front.readGraph
 
@@ -307,7 +391,7 @@ theorem Target.graph_size (t : Target snap) {dag g} (hit : t.readGraph dag = som
   unfold Target.readGraph at hit
   cases eq : t.front with
   | ordinary o => rw [eq] at hit; exact o.graph_size hit
-  | classes c => rw [eq] at hit; exact c.graph_size hit
+  | classes c | refined c => rw [eq] at hit; exact c.graph_size hit
 
 def Target.record (t : Target snap) (dag : String) : Option String := do
   let g ← t.readGraph dag

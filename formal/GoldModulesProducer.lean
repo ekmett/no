@@ -201,6 +201,52 @@ theorem classes {a : ModuleApplications.ClassProgram snap t.src}
   rw [front] at ready pass
   exact class_evidence (frame := ModuleFrame.frame snap) a.typed ready pass
 
+-- The graph contains the full refinement package. Its payload is both
+-- the original argument to pack and the erasure of the very caller
+-- recovered from the submitted assignment.
+open EventText in
+theorem refined {r : ModuleApplications.RefinedProgram snap t.src}
+    (front : t.front = .refined r) :
+    ∃ g sites, ∃ v : Classes.View r.certificate.registration g sites, ∃ xs f,
+      RefinedAdmissible snap t.src r.request r.certificate r.inventory ∧
+      t.readGraph dag = some g ∧
+      Classes.FoundationAt r.certificate.registration r.request.color r.request.x r.request.y
+        dag g sites f ∧
+      Classes.view r.certificate.registration g sites = some v ∧
+      g.expand 256 g.root = some f ∧
+      ModuleClassClosed.Scoped r.request.assembly r.certificate.registration g sites f ∧
+      Record.prepare t.program.tape words = some xs ∧
+      Record.check t.program.tape words = true ∧
+      Record.prepare t.tape words = some (xs ++ [ModuleApplications.size snap,1]) ∧
+      t.program.Reads g (Record.values xs) ∧
+      t.program.Annotated g (Record.values xs) ∧
+      r.program.evidence (Record.values xs) = v.checked.caller.term ∧
+      r.typed.rawF (Record.values xs) = f ∧
+      RefinedEvidence r.request r.certificate r.inventory v.checked.caller.term f := by
+  obtain ⟨g,xs,opened,ready,pass,tagged,reads,annotated,_⟩ := p.original
+  have raw := opened
+  unfold Target.readGraph at raw
+  rw [front] at raw
+  obtain ⟨sites,v,f,graph,view,expanded,scope,erased⟩ := r.readGraph_iff.mp raw
+  obtain ⟨_,same,package⟩ := Classes.foundation_read graph
+  cases Option.some.inj (same.symm.trans expanded)
+  have parsed := annotated
+  unfold Target.program at parsed
+  rw [front] at parsed
+  have term := exactTerm (frame := ModuleFrame.frame snap) (q := r.program)
+    v.profile v.checked.read parsed
+  have arg : r.typed.rawF (Record.values xs) = f :=
+    (congrArg (ModuleClassPath.erase 0) term).trans erased.symm
+  have source := admissible t
+  unfold Admitted at source
+  rw [front] at source
+  refine ⟨g,sites,v,xs,f,source,opened,package,view,expanded,scope,ready,pass,tagged,reads,
+    annotated,term,arg,?_⟩
+  rw [← term,← arg]
+  unfold Target.program at ready pass
+  rw [front] at ready pass
+  exact refined_evidence (frame := ModuleFrame.frame snap) r ready pass
+
 theorem plain (src : PlainSource t.tape t.text) (law : NativeJoint.Xof hash) :
     GoldProjection.Plain (read snap) full words src hash :=
   (publicPlan p.built).plain p.checked p.parsed src law
@@ -244,6 +290,7 @@ theorem padded_rate {A B : Type} (src : PaddedSource t.tape t.text)
 #print axioms Projection.signature
 #print axioms Projection.derived
 #print axioms Projection.classes
+#print axioms Projection.refined
 #print axioms Projection.plain
 #print axioms Projection.padded
 #print axioms Projection.established

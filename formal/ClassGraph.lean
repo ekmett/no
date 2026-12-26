@@ -1,4 +1,5 @@
 import ClassLower
+import Foundation
 import SubjectGraph
 
 /- The raw view includes the complete type-indexed eliminator. The
@@ -95,10 +96,10 @@ private def declaration (r : GraphTable) (s : State) (fields : List String)
     tags := s.tags.push id, order := s.order.push ⟨refs,true⟩, rows := s.rows.push row,
     sites, eliminator, unpacked }
 
-private def line (r : GraphTable) (s : State) (text : String) : Option State := do
+private def lineFields (r : GraphTable) (s : State) (text : String) (fields : List String) :
+    Option State := do
   guard (s.nodes.size < 16384 && !s.seen.contains text)
   let s := {s with seen := s.seen.insert text}
-  let fields := text.splitOn " "
   match fields with
   | "const" :: name :: ty :: info => declaration r s fields name ty info none
   | ["def",name,ty,body] => declaration r s fields name ty [] (some body)
@@ -108,6 +109,9 @@ private def line (r : GraphTable) (s : State) (text : String) : Option State := 
     return { s with
       nodes := s.nodes.push node, tags := s.tags.push tags,
       order := s.order.push ⟨refs.map (·+1),true⟩, rows := s.rows.push (.syntaxRow fields) }
+
+private def line (r : GraphTable) (s : State) (text : String) : Option State :=
+  lineFields r s text (text.splitOn " ")
 
 -- Descend through every argument, stopping only at a checked global.
 -- A shared row used inside and outside the unpack is checked in both
@@ -228,14 +232,16 @@ private def inspectGenerated (r : Registration) (p : Parsed) (g : Graph) :
     return ⟨fields,ctor,name,op,kind,unpack,ty,body,ok⟩
   failure
 
-def readGraph (r : Registration) (dag : String) : Option (Graph × List BodySite) := do
-  let p ← parseRows r dag
+private def projectGraph (r : Registration) (p : Parsed) : Option (Graph × List BodySite) := do
   let roots := p.state.sites.map BodySite.body
   let rows ← slice p.state ((p.term+1) :: roots)
   let g ← termGraph r.header rows roots (p.term+1)
   let _ ← inspectGenerated r p g
   guard (p.state.sites.reverse.all fun site => (inspectSite r p.raw site).isSome)
   return (g,p.state.sites.reverse)
+
+def readGraph (r : Registration) (dag : String) : Option (Graph × List BodySite) :=
+  (parseRows r dag).bind (projectGraph r)
 
 private theorem parsed_split {r dag p} (ok : parseRows r dag = some p) :
     ∃ a t, Subject.split dag = some (p.source.toList,["bind",r.header.name,a,t]) := by
@@ -247,19 +253,218 @@ private theorem parsed_split {r dag p} (ok : parseRows r dag = some p) :
   obtain ⟨rfl,_,_,_,_,_,_,_,_,_,rfl⟩ := rest
   exact ⟨a,t,by simpa using splitAt.trans (congrArg some fields)⟩
 
-theorem generated {r dag g sites} (ok : readGraph r dag = some (g,sites)) :
-    Generated r dag g sites := by
-  simp only [readGraph,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
-  obtain ⟨p,parsed,_,_,_,_,valid,_,_,checked,done⟩ := ok
+def CheckedRows (r : Registration) (rows : RawRows) (g : Graph) (sites : List BodySite) : Prop :=
+  (∀ site ∈ sites, DefinitionAt r rows site) ∧
+  ∃ fields ctor name op kind unpack ty body,
+    r.block.params = [.ty] ∧ r.block.ctors = [(ctor,ctorTy r.block.head fields)] ∧
+    GeneratedAt r rows g fields name op kind unpack ty body
+
+private theorem projected {r p g sites} (ok : projectGraph r p = some (g,sites)) :
+    CheckedRows r p.raw g sites := by
+  simp only [projectGraph,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
+  obtain ⟨_,_,_,_,valid,_,_,checked,done⟩ := ok
   cases done
   obtain ⟨fields,ctor,name,op,kind,unpack,ty,body,exact⟩ := valid.down
-  refine ⟨p.raw,fields,ctor,name,op,kind,unpack,ty,body,by simp [rawRows,parsed],
-    parsed_split parsed,?_,exact⟩
+  refine ⟨?_,fields,ctor,name,op,kind,unpack,ty,body,exact⟩
   intro site hit
   have tested := (List.all_eq_true.mp (by simpa [guard,Option.isSome_iff_ne_none] using checked :
     p.state.sites.reverse.all (fun e => (inspectSite r p.raw e).isSome) = true)) site hit
   obtain ⟨out,_⟩ := Option.isSome_iff_exists.mp tested
   exact out.down
 
+theorem generated {r dag g sites} (ok : readGraph r dag = some (g,sites)) :
+    Generated r dag g sites := by
+  obtain ⟨p,parsed,opened⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨checked,fields,ctor,name,op,kind,unpack,ty,body,exact⟩ := projected opened
+  exact ⟨p.raw,fields,ctor,name,op,kind,unpack,ty,body,by simp [rawRows,parsed],
+    parsed_split parsed,checked,exact⟩
+
 #print axioms generated
+
+-- Reserve the first object key above the header for the private
+-- class eliminator. The four foundation symbols follow it.
+def foundationKeys (r : Registration) : Foundation.Keys :=
+  let n := r.header.objects.length
+  ⟨objectKey (n+1),objectKey (n+2),objectKey (n+3),objectKey (n+4)⟩
+
+theorem foundation_key (r : Registration) (op : Foundation.Op) :
+    hiddenKey r < (foundationKeys r).key op ∧ (foundationKeys r).key op % 3 = 2 := by
+  cases op <;> simp [hiddenKey,foundationKeys,Foundation.Keys.key,objectKey]
+
+theorem foundation_distinct (r : Registration) {i j : Foundation.Op}
+    (same : (foundationKeys r).key i = (foundationKeys r).key j) : i = j := by
+  cases i <;> cases j <;> simp [foundationKeys,Foundation.Keys.key,objectKey] at same ⊢ <;> omega
+
+#print axioms foundation_key
+#print axioms foundation_distinct
+
+structure FoundationSite where
+  node : Nat
+  ty : Nat
+  body : Nat
+
+private abbrev Sites := List (Foundation.Op × FoundationSite)
+
+-- The raw view alone may refer to the four definitions. Keep their
+-- edges for postorder and their addresses for exact inspection below.
+private def foundationLine (table : GraphTable) (keys : Foundation.Keys)
+    (acc : State × Sites) (text : String) : Option (State × Sites) := do
+  let (s,sites) := acc
+  let fields := text.splitOn " "
+  if let ["def",name,ty,body] := fields then
+    if let some op := Foundation.parse name then
+      guard (s.nodes.size < 16384 && !s.names.contains name && !table.symbols.contains name)
+      let i ← number ty
+      let j ← number body
+      guard (i < s.nodes.size ∧ j < s.nodes.size)
+      let next := { s with
+        names := s.names.insert name, seen := s.seen.insert text,
+        nodes := s.nodes.push ⟨.atom (keys.key op),1,1⟩, tags := s.tags.push id,
+        order := s.order.push ⟨[i+1,j+1],true⟩, rows := s.rows.push .omitted }
+      return (next,(op,⟨s.nodes.size,i,j⟩)::sites)
+  return (← lineFields table s text fields,sites)
+
+structure FoundationRows where
+  rows : RawRows
+  goal : Nat
+  term : Nat
+  packed : Nat
+  args : Nat
+  caller : Nat
+  witness : Nat
+  atOp : Foundation.Op → FoundationSite
+
+-- The terminal is the application of the partially applied package
+-- to its proof. The previous application's right child is the caller.
+private def application (rows : Array String) (i : Nat) : Option (Nat × Nat) := do
+  let ["app",a,b] := (← rows[i]?).splitOn " " | failure
+  return (← number a,← number b)
+
+private def scanFoundation (r : Registration) (dag : String) : Option (Parsed × FoundationRows) := do
+  let (lines,["bind",name,a,t]) ← Subject.split dag | failure
+  guard (name = r.header.name)
+  let table ← registry r
+  let (s,sites) ← lines.foldlM (foundationLine table (foundationKeys r)) ({},[])
+  let goal ← number a
+  let term ← number t
+  guard (postorder s.order [goal+1,term+1])
+  let rows := lines.toArray
+  let (packed,witness) ← application rows term
+  let (args,caller) ← application rows packed
+  let eq ← sites.lookup .eq
+  let refl ← sites.lookup .refl
+  let refine ← sites.lookup .refine
+  let pack ← sites.lookup .pack
+  let atOp : Foundation.Op → FoundationSite
+    | .eq => eq
+    | .refl => refl
+    | .refine => refine
+    | .pack => pack
+  let p : Parsed := ⟨rows,caller,s⟩
+  return (p,⟨p.raw,goal,term,packed,args,caller,witness,atOp⟩)
+
+def FoundationRows.definition (p : FoundationRows) (k : Foundation.Keys)
+    (g : Graph) (op : Foundation.Op) : Prop :=
+  let s := p.atOp op
+  s.ty < s.node ∧ s.body < s.node ∧
+  p.rows.source[s.node]? = some s!"def {op.name} {s.ty} {s.body}" ∧
+  p.rows.inspect s.ty = some (Foundation.decl k op).1 ∧
+  p.rows.inspect s.body = some (Foundation.decl k op).2 ∧
+  p.rows.inspect s.node = some (.atom (k.key op),[]) ∧ Isolated g (s.node+1)
+
+instance (p k g op) : Decidable (FoundationRows.definition p k g op) := by
+  unfold FoundationRows.definition
+  infer_instance
+
+private instance (p k g) : Decidable (∀ op, FoundationRows.definition p k g op) := by
+  let valid := FoundationRows.definition p k g
+  apply decidable_of_iff (valid .eq ∧ valid .refl ∧ valid .refine ∧ valid .pack)
+  constructor
+  · rintro ⟨a,b,c,d⟩ op
+    cases op <;> assumption
+  · exact fun h => ⟨h _,h _,h _,h _⟩
+
+-- Check both the actual root edges and the entire dependent application.
+-- The predicate in the pack must agree with the public one, including
+-- the erased probe argument and result. The proof must be refl at y.
+def FoundationRows.packedAt (p : FoundationRows) (k : Foundation.Keys)
+    (color x y f : Raw) (g : Graph) : Prop :=
+  g.root = p.caller+1 ∧ p.caller < p.packed ∧ p.packed < p.term ∧ p.witness < p.term ∧
+  p.rows.source[p.term]? = some s!"app {p.packed} {p.witness}" ∧
+  p.rows.source[p.packed]? = some s!"app {p.args} {p.caller}" ∧
+  p.rows.inspect p.goal = some (Foundation.goal k color x y) ∧
+  p.rows.inspect p.term = some (Foundation.packaged k color x y f) ∧
+  p.rows.inspect p.caller = some (f,[]) ∧
+  p.rows.inspect p.witness = some (Foundation.witness k color y,[]) ∧
+  ∀ op, p.definition k g op
+
+private instance (p k color x y f g) :
+    Decidable (FoundationRows.packedAt p k color x y f g) := by
+  unfold FoundationRows.packedAt
+  infer_instance
+
+def foundationGraph (r : Registration) (dag : String) :
+    Option (FoundationRows × Graph × List BodySite) := do
+  let (p,rows) ← scanFoundation r dag
+  return (rows,← projectGraph r p)
+
+def readFoundation (r : Registration) (color x y : Raw) (dag : String) :
+    Option (Graph × List BodySite) := do
+  let (p,g,sites) ← foundationGraph r dag
+  let f ← g.expand 256 g.root
+  guard (p.packedAt (foundationKeys r) color x y f g)
+  return (g,sites)
+
+def FoundationAt (r : Registration) (color x y : Raw) (dag : String)
+    (g : Graph) (sites : List BodySite) (f : Raw) : Prop :=
+  ∃ p, foundationGraph r dag = some (p,g,sites) ∧
+    Subject.split dag = some (p.rows.source.toList,["bind",r.header.name,toString p.goal,toString p.term]) ∧
+    CheckedRows r p.rows g sites ∧ p.packedAt (foundationKeys r) color x y f g
+
+private theorem numeral {s i} (ok : number s = some i) : s = toString i := by
+  simp [number,guard,Option.bind_eq_some_iff] at ok
+  exact ok.2.2
+
+private theorem foundation_rows {r dag p g sites} (ok : foundationGraph r dag = some (p,g,sites)) :
+    Subject.split dag = some (p.rows.source.toList,["bind",r.header.name,toString p.goal,toString p.term]) ∧
+    CheckedRows r p.rows g sites := by
+  simp only [foundationGraph,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
+  obtain ⟨⟨v,rows⟩,parsed,_,checked,done⟩ := ok
+  cases done
+  unfold scanFoundation at parsed
+  obtain ⟨⟨ls,tail⟩,splitAt,rest⟩ := Option.bind_eq_some_iff.mp parsed
+  split at rest <;> try contradiction
+  rename_i lines name a t fields
+  simp [guard,Option.bind_eq_some_iff] at rest
+  obtain ⟨rfl,_,_,_,_,_,goal,aRead,term,tRead,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,rfl,rfl⟩ := rest
+  rw [numeral aRead,numeral tRead] at fields
+  exact ⟨by simpa [Parsed.raw] using splitAt.trans (congrArg some fields),projected checked⟩
+
+theorem readFoundation_iff {r color x y dag g sites} :
+    readFoundation r color x y dag = some (g,sites) ↔
+      ∃ f, g.expand 256 g.root = some f ∧ FoundationAt r color x y dag g sites f := by
+  simp only [readFoundation,Option.bind_eq_bind,Option.bind_eq_some_iff]
+  constructor
+  · rintro ⟨⟨p,_,_⟩,decoded,f,expanded,_,packed,done⟩
+    cases done
+    obtain ⟨rows,checked⟩ := foundation_rows decoded
+    exact ⟨f,expanded,p,decoded,rows,checked,by simpa [guard] using packed⟩
+  · rintro ⟨f,expanded,p,decoded,_,_,packed⟩
+    exact ⟨(p,g,sites),decoded,f,expanded,(),by simp [guard,packed],rfl⟩
+
+theorem foundation_read {r color x y dag g sites}
+    (ok : readFoundation r color x y dag = some (g,sites)) :
+    ∃ f, g.expand 256 g.root = some f ∧ FoundationAt r color x y dag g sites f :=
+  readFoundation_iff.mp ok
+
+theorem foundation_size {r color x y dag g sites}
+    (ok : readFoundation r color x y dag = some (g,sites)) : dag.utf8ByteSize ≤ 262144 := by
+  obtain ⟨_,_,_,_,split,_⟩ := foundation_read ok
+  obtain ⟨_,rows,_⟩ := Option.bind_eq_some_iff.mp split
+  exact (TextRecord.framed_iff.mp rows).1
+
+#print axioms readFoundation_iff
+#print axioms foundation_read
+#print axioms foundation_size
+
 end No.EventText.Classes

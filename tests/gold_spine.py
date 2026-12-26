@@ -424,6 +424,89 @@ spare : {0 a : type, w d : action a}. a = a d => start
     run(projection, "--verify-gold-spine", "plain", source, proof, reject=True)
 
 
+def constrained(directory):
+    source = directory / "findAction.no"
+    (directory / "colors.no").write_text("""%data color : type where
+  red : color
+  green : color
+  amber : color
+""")
+    (directory / "actions.no").write_text("""%class action a where
+  start : a
+  step : a -o a
+twice : {0 a : type, w d : action a}. a -o a = a d x => step (step x)
+""")
+    imports = "%import colors\n%open colors\n%import actions\n%open actions\n"
+    provider = directory / "provider.no"
+    implementation = imports + """%instance action color where
+  start = red
+  step x = case x of
+    red => green
+    green => amber
+    amber => red
+"""
+    provider.write_text(implementation)
+    (directory / "wrapper.no").write_text("%import provider\n")
+    predicate = "f => eq color (f red) amber"
+    text = (imports + "%import provider\n%use foundation\n" +
+            f"%synth findAction : refine (color -o color) ({predicate})\n")
+
+    def package(body, endpoint="amber"):
+        return (f"pack (color -o color) ({predicate}) "
+                f"(x => {body}) (refl color {endpoint})")
+
+    source.write_text(text)
+    public = run(lean, "--spine-plan", source)
+    plan.write_bytes(public)
+    first = opening(source, package("twice x"))
+    called = dag.read_bytes()
+    second = opening(source, package("step (step x)"))
+    assert first != second
+    record.write_bytes(first)
+    run(lean, "--link-spine", source, plan, record, dag, reject=True)
+
+    # Regroup and rename the predicate binder. Its graph stays the same.
+    grouped = "((refine ((color) -o (color))) ((g => (((eq (color)) ((g) (red))) (amber)))))"
+    source.write_text(text.split("refine (")[0] + grouped + "\n")
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    opening(source, package("twice x"))
+    assert dag.read_bytes() == called
+    source.write_text(text)
+
+    # Changing the first transition makes one step sufficient and
+    # invalidates the previously reached two-step implementation.
+    provider.write_text(implementation.replace("red => green", "red => amber"))
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    run(lean, "--spine-values", dag, source, reject=True)
+    opening(source, package("step x"))
+    provider.write_text(implementation)
+    record.unlink()
+    plan.unlink()
+
+    # Rust permits a definitionally equal endpoint. The checked
+    # projection requires the literal public endpoint even in refl.
+    compile_graph(source, package("twice x", "(twice red)"))
+    run(lean, "--spine-values", dag, source, reject=True)
+    issue(source, "plain", reject=True)
+    assert not proof.exists()
+    dag.write_bytes(called)
+    source.write_text(text.replace("%import provider", "%import wrapper"))
+    run(lean, "--spine-plan", source, reject=True)
+    issue(source, "plain", reject=True)
+    assert not proof.exists()
+
+    source.write_text(text)
+    issue(source, "plain")
+    dag.unlink()
+    plan.write_bytes(public)
+    claim = b"proof of an LF function satisfying the checked input/output constraint"
+    verify(source, "plain", claim=claim)
+    for other in ("f => eq color (f red) green", "f => eq color (f amber) red"):
+        source.write_text(text.replace(predicate, other))
+        assert run(lean, "--spine-plan", source) != public
+        run(projection, "--verify-gold-spine", "plain", source, proof, reject=True)
+
+
 with tempfile.TemporaryDirectory() as public:
     # The alternatives have independent argument choices. The second
     # function introduces a shorter possible head, so the plan must
@@ -469,5 +552,11 @@ with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as t
     plan, term, dag, record, proof = (
         root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
     class_spine(Path(public))
+
+with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    plan, term, dag, record, proof = (
+        root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
+    constrained(Path(public))
 
 print("Lean verified Core and indexed LF inhabitation from source and Gold proof alone")

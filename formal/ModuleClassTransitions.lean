@@ -1,0 +1,264 @@
+import RefineSource
+import ModuleClassHeads
+import ClassEvaluation
+import UnitFlow
+
+/- Each action is a checked source slot specialized at the same carrier
+   and dictionary. States are constructor positions, independent of the
+   order in which an instance writes its case arms. -/
+namespace No.ModuleClassTransitions
+set_option autoImplicit false
+open EventText
+open EventText.ModuleClassAssembly (Assembly)
+open ModuleClassDeclarations (Certificate)
+open ModuleClassHeads (Legal Call)
+open Index (Ty Proof normal)
+open UnitFlow (Edge)
+open Explicit (Raw)
+
+def stateTy (k : Nat) : Ty := .base (.atom k)
+def scope {a : Assembly} (c : Certificate a.probe) (k : Nat) :=
+  (PlanTree.outer (c.declarations.map normal) c.registration.header.objects.length).obj (stateTy k)
+
+def command (k dict label : Nat) : Raw :=
+  .app (.app (.atom (objectKey label)) (Form.atom k).dataRaw) (.atom (objectKey dict))
+
+def state (d : DataBlock) (i : Nat) : Raw := .atom (objectKey (d.first+i))
+
+structure Action (a : Assembly) (c : Certificate a.probe) (k dict label : Nat) (term : Proof) : Prop where
+  typed : PlanTree.Result (scope c k) (.arr .one (stateTy k) (stateTy k)) term ⟨0,0⟩
+  legal : Legal a c 1 true term
+  shape : ∃ dom b, term = .app .many dom (.atTy b (stateTy k) (.localVar (1+label)))
+    (.localVar (1+dict))
+
+def pairs (n : Nat) (labels : List Nat) :=
+  (List.range n).flatMap fun i => labels.map (i,·)
+
+structure Inventory (a : Assembly) (c : Certificate a.probe) where
+  k : Nat
+  dict : Nat
+  d : DataBlock
+  start : Nat
+  target : Nat
+  labels : List Nat
+  edges : List Edge
+  head : Nat → Proof
+  goal : normal c.target = .arr .one (stateTy k) (stateTy k)
+  source : d ∈ a.probe.header.data
+  carrier : d.head = .atom k
+  simple : d.params = []
+  visible : ∀ ctor ∈ d.ctors, ctor.2 = .atom k ∧ ctor.1 ∈ a.visible
+  first : start < d.ctors.length
+  last : target < d.ctors.length
+  active : labels ≠ []
+  keys : edges.map (fun e => (e.src,e.label)) = pairs d.ctors.length labels
+  distinct : (edges.map (fun e => (e.src,e.label))).Nodup
+  admitted : ∀ e ∈ edges, Action a c k dict e.label (head e.label)
+  bounds : ∀ e ∈ edges, e.src < d.ctors.length ∧ e.dst < d.ctors.length
+  size : (d.ctors.length+2)*(d.ctors.length+1) + d.ctors.length*(d.ctors.length*labels.length)
+    + 2*d.ctors.length ≤ 4096
+  computed : ∃ fuel, fuel ≤ 256 ∧ edges.length * fuel ≤ 16384 ∧ ∀ e ∈ edges,
+    ClassEvaluation.reduce (ClassEvaluation.environment c.registration) fuel
+      (.app (command k dict e.label) (state d e.src)) = some (state d e.dst)
+
+variable {a : Assembly} {c : Certificate a.probe}
+
+namespace Inventory
+variable (inv : Inventory a c) {e : Edge}
+
+def raw := command inv.k inv.dict
+
+theorem typed (h : e ∈ inv.edges) :
+    PlanTree.Result (scope c inv.k) (.arr .one (stateTy inv.k) (stateTy inv.k))
+      (inv.head e.label) ⟨0,0⟩ :=
+  (inv.admitted e h).typed
+
+theorem legal (h : e ∈ inv.edges) : Legal a c 1 true (inv.head e.label) :=
+  (inv.admitted e h).legal
+
+theorem shape (h : e ∈ inv.edges) :
+    ∃ dom b, inv.head e.label =
+      .app .many dom (.atTy b (stateTy inv.k) (.localVar (1+e.label))) (.localVar (1+inv.dict)) :=
+  (inv.admitted e h).shape
+
+theorem call (h : e ∈ inv.edges) : Call a c e.label inv.k inv.dict := by
+  obtain ⟨dom,b,eq⟩ := inv.shape h
+  apply (inv.legal h).calls (depth:=1)
+  rw [eq]
+  exact .call rfl rfl
+
+theorem step (h : e ∈ inv.edges) :
+    Eliminators.Forward (ClassEvaluation.environment c.registration)
+      (.app (inv.raw e.label) (state inv.d e.src)) (state inv.d e.dst) := by
+  obtain ⟨_,_,_,checked⟩ := inv.computed
+  exact ClassEvaluation.forward (checked e h)
+
+-- Every advertised action produces one successor from every state.
+theorem total {i j : Nat} (state : i < inv.d.ctors.length) (action : j ∈ inv.labels) :
+    ∃ e ∈ inv.edges, e.src = i ∧ e.label = j := by
+  have key : (i,j) ∈ inv.edges.map (fun e => (e.src,e.label)) := by
+    rw [inv.keys]
+    exact List.mem_flatMap.mpr ⟨i,List.mem_range.mpr state,List.mem_map_of_mem action⟩
+  obtain ⟨e,hit,eq⟩ := List.mem_map.mp key
+  exact ⟨e,hit,Prod.mk.inj eq⟩
+
+theorem deterministic {f : Edge} (left : e ∈ inv.edges) (right : f ∈ inv.edges)
+    (src : e.src = f.src) (label : e.label = f.label) : e.dst = f.dst := by
+  obtain ⟨_,_,_,checked⟩ := inv.computed
+  have eq := checked e left
+  rw [src,label,checked f right] at eq
+  simp only [state,objectKey,Option.some.injEq,Raw.atom.injEq] at eq
+  omega
+
+-- Constructor ordinals still name the same objects after class lowering.
+theorem constructorAt {i : Nat} (inside : i < inv.d.ctors.length) :
+    ∃ name ∈ a.visible, inv.d.ctors[i]? = some (name,.atom inv.k) ∧
+      c.registration.header.objects[inv.d.first+i]? = some (name,.atom inv.k) := by
+  obtain ⟨⟨name,ty⟩,slot⟩ : ∃ row, inv.d.ctors[i]? = some row :=
+    ⟨_,List.getElem?_eq_getElem inside⟩
+  obtain ⟨eq,seen⟩ := inv.visible _ (List.mem_of_getElem? slot)
+  change ty = _ at eq
+  subst ty
+  refine ⟨name,seen,slot,?_⟩
+  obtain ⟨_,_,_,layout⟩ := c.ordered
+  have prior := (a.probe.header.history.slots _ inv.source).ctorAt slot
+  rw [layout.entries,List.append_assoc,List.append_assoc,List.getElem?_append_left]
+  · exact prior
+  · exact (List.getElem?_eq_some_iff.mp prior).choose
+
+end Inventory
+
+-- Keep the proof term admitted by the head reader. Decode the two
+-- shifted addresses only after checking its type and empty footprint.
+private structure Entry (a : Assembly) (c : Certificate a.probe) (k dict : Nat) where
+  label : Nat
+  term : Proof
+  action : Action a c k dict label term
+
+variable {k dict : Nat}
+
+private def choose (dict : Nat) (h : ModuleClassHeads.Head a c (scope c k)) :
+    Option (Entry a c k dict) := do
+  match shape : h.term with
+  | .app .many dom (.atTy b ty (.localVar m)) (.localVar d) =>
+    let label := m-1
+    if ok : h.active = true ∧ h.ty = .arr .one (stateTy k) (stateTy k) ∧
+        h.usage = ⟨0,0⟩ ∧ ty = stateTy k ∧ m = 1+label ∧ d = 1+dict then
+      return ⟨label,h.term,
+        by rw [← ok.2.1,← ok.2.2.1]; exact h.result,
+        by rw [← ok.1]; exact h.legal,
+        dom,b,by rw [shape,ok.2.2.2.1,ok.2.2.2.2.1,ok.2.2.2.2.2]⟩
+    failure
+  | _ => failure
+
+private def headAt (xs : List (Entry a c k dict)) (j : Nat) : Proof :=
+  ((xs.find? (·.label == j)).map Entry.term).getD (.localVar 0)
+
+private theorem headAt_valid {xs : List (Entry a c k dict)} {j : Nat}
+    (hit : j ∈ xs.map Entry.label) : Action a c k dict j (headAt xs j) := by
+  obtain ⟨x,mem,rfl⟩ := List.mem_map.mp hit
+  obtain ⟨y,atSlot⟩ := Option.isSome_iff_exists.mp
+    ((List.find?_isSome (xs:=xs) (p:=fun e => e.label == x.label)).mpr ⟨x,mem,by simp⟩)
+  have same : y.label = x.label := by simpa using List.find?_some atSlot
+  simp only [headAt,atSlot,Option.map_some,Option.getD_some]
+  rw [← same]
+  exact y.action
+
+private structure Row (p : Eliminators.Prefix) (d : DataBlock) (k dict fuel : Nat) where
+  edge : Edge
+  bounds : edge.src < d.ctors.length ∧ edge.dst < d.ctors.length
+  result : ClassEvaluation.reduce p fuel
+    (.app (command k dict edge.label) (state d edge.src)) = some (state d edge.dst)
+
+-- A terminal must be exactly the key of a constructor of this block.
+-- Check the original key after recovering the candidate ordinal.
+private def evaluate (p : Eliminators.Prefix) (d : DataBlock) (k dict fuel : Nat)
+    (key : Nat × Nat) : Option (Row p d k dict fuel) := do
+  match done : ClassEvaluation.reduce p fuel (.app (command k dict key.2) (state d key.1)) with
+  | some (.atom x) =>
+    let j := x/3-d.first
+    if valid : key.1 < d.ctors.length ∧ j < d.ctors.length ∧ x = objectKey (d.first+j) then
+      return ⟨⟨key.2,key.1,j⟩,⟨valid.1,valid.2.1⟩,by
+        simp only [state] at done ⊢
+        rw [valid.2.2] at done
+        exact done⟩
+    failure
+  | _ => failure
+
+variable {src : ModuleSource.Source}
+
+-- Use the request's already resolved carrier and endpoint ordinals.
+def Matches (q : RefineSource.Request src) {c : Certificate q.assembly.probe}
+    (inv : Inventory q.assembly c) : Prop :=
+  inv.k = q.atom ∧ inv.d = q.data ∧ inv.start = q.input ∧ inv.target = q.output
+
+private def prepare (q : RefineSource.Request src) (c : Certificate q.assembly.probe) :
+    Option {inv : Inventory q.assembly c // Matches q inv} := do
+  let k := q.atom
+  let d := q.data
+  let n := d.ctors.length
+  let inv ← ModuleClassHeads.inventory q.assembly c
+  let s := scope c k
+  guard (ModuleClassHeads.cost inv s k ≤ 16384)
+  let (dict,_) ← c.registration.instances.lookup k
+  let entries := (ModuleClassHeads.heads inv s k).filterMap (choose dict)
+  let labels := entries.map Entry.label
+  let count := n * labels.length
+  -- The path tape needs at least these slots, before any internal
+  -- sums. Check this lower bound before constructing the product.
+  if valid : labels ≠ [] ∧ (n+2)*(n+1) + n*count + 2*n ≤ 4096 ∧
+      normal c.target = .arr .one (stateTy k) (stateTy k) ∧
+      (∀ ctor ∈ d.ctors, ctor.1 ∈ q.assembly.visible) then
+    let keys := pairs n labels
+    -- Split the shared reduction budget equally across all rows.
+    let fuel := min 256 (16384 / count)
+    let p := ClassEvaluation.environment c.registration
+    let rows ← keys.mapM (evaluate p d k dict fuel)
+    let edges := rows.map Row.edge
+    let actual := edges.map fun e => (e.src,e.label)
+    if checked : actual = keys ∧ actual.Nodup ∧ edges.length * fuel ≤ 16384 then
+      have membership {e : Edge} (hit : e ∈ edges) : e.label ∈ labels := by
+        have key : (e.src,e.label) ∈ actual := List.mem_map_of_mem hit
+        rw [checked.1] at key
+        obtain ⟨_,_,found⟩ := List.mem_flatMap.mp key
+        obtain ⟨label,mem,eq⟩ := List.mem_map.mp found
+        exact (Prod.mk.inj eq).2 ▸ mem
+      return ⟨{
+        k,dict,d,start := q.input,target := q.output,labels,edges,head := headAt entries
+        goal := valid.2.2.1,source := q.declared,carrier := q.head,simple := q.simple
+        visible := fun ctor mem => ⟨q.nullary ctor mem,valid.2.2.2 ctor mem⟩
+        first := (List.getElem?_eq_some_iff.mp q.left).choose
+        last := (List.getElem?_eq_some_iff.mp q.right).choose
+        active := valid.1,keys := checked.1,distinct := checked.2.1
+        admitted := fun _ hit => headAt_valid (membership hit)
+        bounds := by
+          intro e hit
+          obtain ⟨r,_,rfl⟩ := List.mem_map.mp hit
+          exact r.bounds
+        size := valid.2.1
+        computed := by
+          refine ⟨fuel,Nat.min_le_left ..,checked.2.2,?_⟩
+          intro e hit
+          obtain ⟨r,_,rfl⟩ := List.mem_map.mp hit
+          exact r.result
+      },rfl,rfl,rfl,rfl⟩
+  failure
+
+def build (q : RefineSource.Request src) (c : Certificate q.assembly.probe) :
+    Option (Inventory q.assembly c) :=
+  (prepare q c).map Subtype.val
+
+theorem build_ok {q : RefineSource.Request src} {c : Certificate q.assembly.probe}
+    {inv : Inventory q.assembly c} (ok : build q c = some inv) :
+    inv.k = q.atom ∧ inv.d = q.data ∧ inv.start = q.input ∧ inv.target = q.output := by
+  obtain ⟨v,_,rfl⟩ := Option.map_eq_some_iff.mp ok
+  exact v.property
+
+#print axioms build
+#print axioms build_ok
+#print axioms Inventory.call
+#print axioms Inventory.step
+#print axioms Inventory.total
+#print axioms Inventory.deterministic
+#print axioms Inventory.constructorAt
+end No.ModuleClassTransitions

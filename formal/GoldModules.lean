@@ -35,12 +35,14 @@ inductive Claim where
   | relative
   | derived
   | classes
+  | refined
   deriving DecidableEq
 
 def classify {snap : Snapshot} (t : Target snap) : Claim :=
   match t.front with
   | .ordinary o => if o.assembly.defs.isEmpty then .relative else .derived
   | .classes _ => .classes
+  | .refined _ => .refined
 
 def prepareClaim (hash : Suite) (fuel : Nat) (mode : Mode) (snap : Snapshot) :
     Except String (Claim × Read) :=
@@ -59,6 +61,12 @@ theorem classify_classes (t : Target snap) :
   cases t.front <;> simp
   split <;> simp
 
+theorem classify_refined (t : Target snap) :
+    classify t = .refined ↔ ∃ c, t.front = .refined c := by
+  unfold classify
+  cases t.front <;> simp
+  split <;> simp
+
 theorem classify_derived (t : Target snap) :
     classify t = .derived ↔ ∃ o, t.front = .ordinary o ∧ o.assembly.defs ≠ [] := by
   unfold classify
@@ -69,13 +77,25 @@ theorem classify_relative (t : Target snap) :
   unfold classify
   cases t.front <;> simp
 
--- The class branch is selected before any graph or proof can be read.
+-- The public source fixes both the class fragment and its stronger
+-- refinement claim before the proof reader is built.
 theorem classify_source (t : Target snap) :
-    classify t = .classes ↔ ModuleApplications.usesClasses t.src = true := by
-  rw [classify_classes]
+    (classify t = .classes ∨ classify t = .refined) ↔
+      ModuleApplications.usesClasses t.src = true := by
+  rw [classify_classes,classify_refined]
   cases t.front with
   | ordinary o => simp [o.selected]
   | classes c => simp [c.selected]
+  | refined r => simp [r.selected]
+
+theorem classify_refined_source (t : Target snap) :
+    classify t = .refined ↔ ModuleApplications.usesClasses t.src = true ∧
+      ModuleApplications.usesRefinement t.src = true := by
+  rw [classify_refined]
+  cases t.front with
+  | ordinary o => simp [o.selected]
+  | classes c => simp [c.plain]
+  | refined r => simp [r.selected,r.marked]
 
 variable {claim : Claim} {reader : Read}
 
@@ -99,6 +119,8 @@ theorem prepareClaim_verify (ok : prepareClaim hash fuel mode snap = .ok (claim,
 #print axioms classify_ordinary
 #print axioms classify_classes
 #print axioms classify_source
+#print axioms classify_refined
+#print axioms classify_refined_source
 #print axioms classify_derived
 #print axioms classify_relative
 #print axioms prepareClaim_iff

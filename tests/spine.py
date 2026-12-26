@@ -2469,4 +2469,75 @@ with tempfile.TemporaryDirectory() as tmp:
     compile_term("f => f high low")
     run(lean, "--spine-values", dag, source, reject=True)
 
+    # Only step is available. Compute its positive paths from red
+    # independently of the planner. Returning to red takes all three
+    # steps in the first system. In the second, amber is unreachable.
+    source = root / "findAction.no"
+    states = ("red", "green", "amber")
+    cycle = {"red": "green", "green": "amber", "amber": "red"}
+    for successor in (cycle, {**cycle, "green": "red", "amber": "amber"}):
+        cases = "".join(f"    {x} => {y}\n" for x, y in successor.items())
+        prefix = """%use foundation
+%data color : type where
+  red : color
+  green : color
+  amber : color
+%class action a where
+  step : a -o a
+%instance action color where
+  step x = case x of
+""" + cases
+        plans = {}
+        for target in states:
+            predicate = f"f => eq color (f red) {target}"
+            text = prefix + f"%synth findAction : refine (color -o color) ({predicate})\n"
+            plan_for(text)
+            public = plan.read_text()
+            assert public.startswith("NO-NAT-1 ") and "\nv\n" in public
+            plans[target] = text, public, predicate
+
+        actual, body, traces = "red", "x", []
+        for _ in states:
+            actual, body = successor[actual], f"step ({body})"
+            text, public, predicate = plans[actual]
+            source.write_text(text)
+            plan.write_text(public)
+            package = (f"pack (color -o color) ({predicate}) "
+                       f"(x => {body}) (refl color {actual})")
+            graph, values = encode(package, "findAction")
+            dag.write_text(graph)
+            run(lean, "--link-spine", source, plan, full, dag)
+            run(replay, "--boundary", plan, full)
+            traces.append((actual, values))
+        assert len({values for _, values in traces}) == len(states)
+
+        if successor == cycle:
+            # The identity reaches red without calling a class method.
+            compile_term(package.replace(body, "x"), "findAction")
+            run(lean, "--spine-values", dag, source, reject=True)
+
+            # The final proof is erased. Its endpoint and the foundation
+            # binder still have to match, as does pack's argument order.
+            lines = graph.splitlines()
+            root_app = lines[1 + int(lines[-1].split()[-1])]
+            proof_app = 1 + int(root_app.split()[-1])
+            wrong = next(i for i, row in enumerate(lines[1:]) if row.startswith("const green "))
+            lines[proof_app] = lines[proof_app].rsplit(" ", 1)[0] + f" {wrong}"
+            reject_graph("\n".join(lines) + "\n")
+            reject_graph(swap_arguments(graph, 0, 1))
+            lines = graph.splitlines()
+            eq = next(row for row in lines if row.startswith("def eq "))
+            binder = 1 + int(eq.split()[2])
+            lines[binder] = lines[binder].replace("pi 0 ", "pi 1 ")
+            reject_graph("\n".join(lines) + "\n")
+
+        # Test each reachable assignment against every other endpoint.
+        # In particular all three fail on the unreachable amber tape.
+        for target, (text, public, _) in plans.items():
+            source.write_text(text)
+            plan.write_text(public)
+            for actual, values in traces:
+                if actual != target:
+                    refute(values)
+
 print("Application proofs: routing, projections, grades, additive usage and bounded plans")

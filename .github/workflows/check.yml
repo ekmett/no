@@ -112,6 +112,8 @@ jobs:
             }
           ' "$log" >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
+      - name: Check the bundled foundation against the Lean declarations
+        run: cd formal && lake env lean -DwarningAsError=true --run FoundationCases.lean
       - name: Check supplied LF witnesses and compare full and compact openings
         run: |
           python3 tests/compare_checkers.py target/release/no target/release/no-check \

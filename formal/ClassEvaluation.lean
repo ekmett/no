@@ -1,0 +1,291 @@
+import ModuleClassDeclarations
+import RawBounds
+
+/- Directed LF computation over an installed source registration.
+   The evaluator uses exact constructor indices and no quotient steps.
+   A reduction budget is independent of the graph used by a writer. -/
+namespace No.ClassEvaluation
+set_option autoImplicit false
+open Explicit (Raw)
+open Eliminators (Prefix Forward Family Rule instantiate step spine telescope)
+open EventText (objectKey)
+open EventText.Classes (Registration hiddenKey unpackBody)
+open EventText.CoreReduct (fitsFields)
+
+-- Object keys have residue two. The private dependent case has no
+-- ordinary object slot. Install it just before its generated unpacker
+-- in the declaration order, retaining its actual graph key.
+def environment (r : Registration) : Prefix :=
+  let entries := r.entries
+  let top := hiddenKey r
+  let body (i : Nat) : Option Raw := do
+    guard (i < top ∧ i = objectKey (i/3))
+    if i = objectKey r.unpack then
+      let [(_, .all true (.arr false .one fields _))] := r.block.ctors | failure
+      return unpackBody r fields
+    entries.lookup (i/3)
+  let elim (i : Nat) :=
+    if i = top then some (r.block.family,Rule.dependent)
+    else if i < top then
+      (r.header.data.find? (fun d => objectKey d.caseSlot == i)).map (·.family,Rule.simple)
+    else none
+  ⟨fun i => if i = top then objectKey r.unpack - 1 else i,body,elim,none⟩
+
+theorem body_above (r : Registration) {i : Nat} (h : hiddenKey r < i) :
+    (environment r).body i = none := by
+  simp [environment,guard,Nat.not_lt.mpr (Nat.le_of_lt h)]
+
+theorem elim_above (r : Registration) {i : Nat} (h : hiddenKey r < i) :
+    (environment r).elim i = none := by
+  simp [environment,Nat.ne_of_gt h,Nat.not_lt.mpr (Nat.le_of_lt h)]
+
+theorem forward_extend {base ext : Prefix}
+    (bodies : ∀ i b, base.body i = some b → ext.body i = some b)
+    (elims : ∀ i f m, base.elim i = some (f,m) → ext.elim i = some (f,m))
+    (quo : base.quotient = ext.quotient) {t u} (h : Forward base t u) : Forward ext t u := by
+  induction h with
+  | delta hit => exact .delta (bodies _ _ hit)
+  | data hit moved => exact .data (elims _ _ _ hit) moved
+  | quotient hit => exact .quotient (quo.symm.trans hit)
+  | refl => exact .refl
+  | beta => exact .beta
+  | left => exact .left
+  | right => exact .right
+  | inl => exact .inl
+  | inr => exact .inr
+  | openCounter => exact .openCounter
+  | involution => exact .involution
+  | add => exact .add
+  | mul => exact .mul
+  | lam _ a => exact .lam a
+  | neg _ a => exact .neg a
+  | proj _ a => exact .proj a
+  | inj _ a => exact .inj a
+  | trans _ _ a b => exact .trans a b
+  | pi _ _ a b => exact .pi a b
+  | app _ _ a b => exact .app a b
+  | ann _ _ a b => exact .ann a b
+  | pair _ _ a b => exact .pair a b
+  | both _ _ a b => exact .both a b
+  | cut _ _ a b => exact .cut a b
+  | counter _ _ a b => exact .counter a b
+  | unpack _ _ a b => exact .unpack a b
+  | cases _ _ _ a b c => exact .cases a b c
+
+-- Stop on the first exhausted budget, even when the expression shares
+-- both children at every level. Computing dimensions on that input first
+-- would visit the entire unfolded tree before making the decision.
+private def spend : Nat → Nat → Raw → Option Nat
+  | 0,_,_ | _,0,_ => none
+  | depth+1,left+1,t =>
+    match t with
+    | .lam x | .proj _ x | .inj _ x | .neg x => spend depth left x
+    | .pi _ x y | .app x y | .ann x y | .both x y | .pair x y |
+      .cut x y | .counter x y | .unpack x y => do
+      spend depth (← spend depth left x) y
+    | .cases x y z => do
+      spend depth (← spend depth (← spend depth left x) y) z
+    | _ => some left
+
+private def fits (t : Raw) := (spend 256 32768 t).isSome
+
+-- step constructs arm signatures for the entire family and substitutes
+-- constructor fields into its result indices. Bound both operations first.
+-- Only simple and dependent cases are needed. They add no recursive calls.
+private def safeCase (s : Family) (m : Rule) (t : Raw) (rest : List Raw) : Bool :=
+  let ready : Option Unit := do
+    guard (m ≠ .induction)
+    let handler :: subject :: _ := (spine t).2.reverse | failure
+    let (.atom name,xs) := spine subject | failure
+    let left ← spend 256 32768 s.kind
+    let _ ← s.ctors.foldlM (fun budget c => spend 256 budget c.2) left
+    let index := s.ctors.findIdx (fun c => c.1 == name)
+    guard (index < 256)
+    let c ← s.ctors[index]?
+    let (bs,target) := telescope c.2
+    guard (xs.length = bs.length && fitsFields target xs)
+    -- The method projects through at most index+1 tuple components.
+    -- Neither admitted mode introduces recursive hypotheses.
+    guard (fitsFields handler [] (List.replicate (index+1) .nat ++ xs ++ rest))
+  ready.isSome
+
+private def contract (p : Prefix) (t : Raw) (rest : List Raw) : Option {u // Forward p t u} := do
+  let .atom key := (spine t).1 | failure
+  let ⟨(s,m),found⟩ ← (p.elim key).attach
+  guard (safeCase s m t rest)
+  let ⟨u,hit⟩ ← (step s m key t).attach
+  return ⟨u,.data found hit⟩
+
+-- Reserve the surrounding context before substituting. Swapping the
+-- children of an application preserves its dimensions. Charge a
+-- projection as an application to a leaf, a conservative extra node.
+private def next (p : Prefix) (rest : List Raw) : (t : Raw) → Option {u // Forward p t u}
+  | .atom i => do
+    let ⟨u,hit⟩ ← (p.body i).attach
+    return ⟨u,.delta hit⟩
+  | .app (.lam b) x => do
+    guard (fitsFields b [x] rest)
+    return ⟨instantiate [x] 0 b,.beta⟩
+  | .app f x => do
+    if let some result := contract p (.app f x) rest then return result
+    if let some ⟨u,moved⟩ := next p (x::rest) f then return ⟨.app u x,.app moved .refl⟩
+    let ⟨u,moved⟩ ← next p (f::rest) x
+    return ⟨.app f u,.app .refl moved⟩
+  | .proj true (.pair x _) => some ⟨x,.left⟩
+  | .proj false (.pair _ y) => some ⟨y,.right⟩
+  | .proj side t => do
+    let ⟨u,moved⟩ ← next p (.nat::rest) t
+    return ⟨.proj side u,.proj moved⟩
+  | _ => none
+
+private def terminal (p : Prefix) : Raw → Bool
+  | .atom i => (p.body i).isNone
+  | _ => false
+
+private def run (p : Prefix) : Nat → (t : Raw) → Option {u // Forward p t u}
+  | 0,_ => none
+  | fuel+1,t => do
+    guard (fits t)
+    if terminal p t then return ⟨t,.refl⟩
+    let ⟨u,first⟩ ← next p [] t
+    let ⟨v,more⟩ ← run p fuel u
+    return ⟨v,.trans first more⟩
+
+def reduce (p : Prefix) (fuel : Nat) (t : Raw) : Option Raw :=
+  (run p fuel t).map Subtype.val
+
+theorem forward {p : Prefix} {fuel : Nat} {t u : Raw}
+    (ok : reduce p fuel t = some u) : Forward p t u := by
+  obtain ⟨x,_,rfl⟩ := Option.map_eq_some_iff.mp ok
+  exact x.property
+
+open ModuleClassDeclarations (Certificate)
+open EventText.Classes (Probe SourceEntry Lowered ctorTy)
+
+variable {probe : Probe}
+
+-- Each delta step has either the generated unpacker or a typed,
+-- independently re-indexed source definition at that precise slot.
+theorem body_source (c : Certificate probe) {i : Nat} {body : Raw}
+    (hit : (environment c.registration).body i = some body) :
+    let r := c.registration
+    i < hiddenKey r ∧ i = objectKey (i/3) ∧
+    ((i = objectKey r.unpack ∧
+      ∃ fields helpers dicts, Lowered probe r fields helpers dicts ∧ body = unpackBody r fields) ∨
+      ((i/3,body) ∈ r.entries ∧ Nonempty (SourceEntry r c.declarations (i/3,body)))) := by
+  obtain ⟨fields,helpers,dicts,lowered⟩ := c.ordered
+  simp only [environment,guard,Option.bind_eq_bind,Option.bind_eq_some_iff] at hit
+  obtain ⟨_,before,found⟩ := hit
+  have good : i < hiddenKey c.registration ∧ i = objectKey (i/3) := by simpa using before
+  refine ⟨good.1,good.2,?_⟩
+  split at found
+  · rename_i slot
+    exact .inl ⟨slot,fields,helpers,dicts,lowered,by
+      simpa [lowered.ctor,ctorTy,eq_comm] using found⟩
+  obtain ⟨_,_,rows,_⟩ := List.lookup_eq_some_iff.mp found
+  have mem : (i/3,body) ∈ c.registration.entries := by simp [rows]
+  obtain ⟨b,_⟩ := c.bodies _ mem
+  exact .inr ⟨mem,⟨b⟩⟩
+
+theorem elim_source (c : Certificate probe) {i : Nat} {family : Family} {mode : Rule}
+    (hit : (environment c.registration).elim i = some (family,mode)) :
+    let r := c.registration
+    (i = hiddenKey r ∧ family = r.block.family ∧ mode = .dependent ∧ r.block ∈ r.header.data) ∨
+    (∃ d ∈ r.header.data, i = objectKey d.caseSlot ∧ family = d.family ∧ mode = .simple) := by
+  simp only [environment] at hit
+  split at hit
+  · obtain ⟨_,_,_,lowered⟩ := c.ordered
+    cases hit
+    exact .inl ⟨by assumption,rfl,rfl,lowered.installed⟩
+  split at hit <;> try contradiction
+  obtain ⟨d,located,same⟩ := Option.map_eq_some_iff.mp hit
+  cases same
+  have slot := List.find?_some located
+  change (objectKey d.caseSlot == i) = true at slot
+  exact .inr ⟨d,List.mem_of_find?_eq_some located,(eq_of_beq slot).symm,rfl,rfl⟩
+
+private theorem lookup {entries : List (Nat × Raw)} {i : Nat} {t : Raw}
+    (nd : (entries.map Prod.fst).Nodup) (mem : (i,t) ∈ entries) : entries.lookup i = some t := by
+  induction entries with
+  | nil => contradiction
+  | cons e es ih =>
+    obtain ⟨j,b⟩ := e
+    simp only [List.map_cons,List.nodup_cons] at nd
+    rcases List.mem_cons.mp mem with eq | later
+    · cases eq; simp
+    have ne : i ≠ j := fun eq => nd.1 (eq ▸ List.mem_map_of_mem (f:=Prod.fst) later)
+    have diff : (i == j) = false := by simp [ne]
+    simpa [List.lookup_cons,diff] using ih nd.2 later
+
+theorem installed (c : Certificate probe) {j : Nat} {body : Raw}
+    (mem : (j,body) ∈ c.registration.entries) :
+    (environment c.registration).body (objectKey j) = some body := by
+  have nd : (c.registration.entries.map Prod.fst).Nodup := by
+    rw [c.layout.order]; exact List.nodup_range' _
+  have slot : j ∈ c.registration.entries.map Prod.fst :=
+    List.mem_map_of_mem (f:=Prod.fst) mem
+  rw [c.layout.order,List.mem_range'] at slot
+  obtain ⟨_,bound,eq⟩ := slot
+  have size := c.layout.extent
+  have upper : objectKey j < hiddenKey c.registration := by unfold hiddenKey objectKey; omega
+  have later : objectKey j ≠ objectKey c.registration.unpack := by unfold objectKey; omega
+  have idx : objectKey j / 3 = j := by unfold objectKey; omega
+  simp [environment,idx,upper,later,guard,lookup nd mem]
+
+theorem unpack_installed (c : Certificate probe) :
+    let r := c.registration
+    ∃ fields helpers dicts, Lowered probe r fields helpers dicts ∧
+      (environment r).body (objectKey r.unpack) = some (unpackBody r fields) ∧
+      (environment r).elim (hiddenKey r) = some (r.block.family,.dependent) := by
+  obtain ⟨fields,helpers,dicts,source⟩ := c.ordered
+  have size := c.layout.extent
+  have upper : objectKey c.registration.unpack < hiddenKey c.registration := by
+    unfold hiddenKey objectKey
+    omega
+  have idx : objectKey c.registration.unpack / 3 = c.registration.unpack := by
+    unfold objectKey
+    omega
+  exact ⟨fields,helpers,dicts,source,by simp [environment,guard,upper,idx,source.ctor,ctorTy],
+    by simp [environment]⟩
+
+theorem finished {p : Prefix} {fuel : Nat} {t u : Raw}
+    (ok : reduce p fuel t = some u) : ∃ i, u = .atom i ∧ p.body i = none := by
+  obtain ⟨x,hit,rfl⟩ := Option.map_eq_some_iff.mp ok
+  clear ok
+  induction fuel generalizing t with
+  | zero => contradiction
+  | succ n ih =>
+    simp [run,guard,Option.bind_eq_some_iff] at hit
+    obtain ⟨_,hit⟩ := hit
+    split at hit
+    · rename_i stopped
+      cases t <;> simp [terminal] at stopped
+      cases hit
+      exact ⟨_,rfl,stopped⟩
+    simp [Option.bind_eq_some_iff] at hit
+    obtain ⟨_,_,_,_,_,done,rfl⟩ := hit
+    have arrived := ih _ done
+    exact arrived
+
+-- The discarded argument is still charged. A shared binary expression
+-- has few distinct nodes but represents a much larger substitution.
+#guard Id.run do
+  let empty : Prefix := ⟨id,fun _ => none,fun _ => none,none⟩
+  let call := fun x => Raw.app (.lam (.atom 0)) x
+  let tree := fun n leaf => (List.range n).foldl (fun t _ => Raw.pair t t) leaf
+  return reduce empty 2 (call .nat) == some (.atom 0) &&
+    (reduce empty 1 (call .nat)).isNone &&
+    (reduce empty 2 (call (EventText.closeLams 256 .nat))).isNone &&
+    (reduce empty 2 (call (tree 150 .nat))).isNone &&
+    (next empty [] (.app (.lam (tree 10 (.var 0))) (tree 6 .nat))).isNone
+
+#print axioms body_above
+#print axioms elim_above
+#print axioms forward_extend
+#print axioms forward
+#print axioms body_source
+#print axioms elim_source
+#print axioms installed
+#print axioms unpack_installed
+#print axioms finished
+end No.ClassEvaluation

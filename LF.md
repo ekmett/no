@@ -2174,10 +2174,11 @@ helpers below, and `provide.no` defines the instance for `color`. To prove
 cannot pass the instance on to its callers. Add `%open action` to use
 `twice start` in the proof.
 
-The proof must reach at least one class method, directly or through
-a helper. Lean checks all helpers and instances, including those omitted
-from the graph. For each instance the proof uses, the graph must match
-all its methods.
+The proof must refer to at least one class method, directly or through
+a helper. This is a syntactic check. A helper can pass a method call
+to a function that ignores its argument. Lean checks all helpers and
+instances, including those omitted from the graph. For each instance
+the proof uses, the graph must match all its methods.
 
 For a class `action a` with methods `start : a` and `step : a -o a`, these
 helpers can appear between the class and its instances.
@@ -2224,9 +2225,13 @@ The [experimental Gold commands](proof/lean/README.md#checked-class-dispatch)
 also work with the theme graph above. Under the
 [Gold assumptions](SOUNDNESS.md#lf-inhabitation-from-the-source-alone),
 a verifier with just the public source and proof can check that some
-well-typed swatch uses the instance. Both `<foreground, background>`
+well-typed swatch refers to the instance. Both `<foreground, background>`
 and `<background, foreground>` qualify. Use `--verify-closed` with the
 graph to check a particular choice. Proofs can disclose witness data.
+
+This claim follows references in the term and helper bodies. To check
+a computed result as well, use a [refinement](#refinement-and-behavioral-quotients)
+on a linear function.
 
 The class planner requires the final result of a method or helper call
 to determine its concrete carrier. It can plan `twice red` at `color`.
@@ -2303,6 +2308,19 @@ the corresponding behavioral property `agrees` but fails `compiled`.
 `eq` is Leibniz equality with linear transport. `refine` packages a value
 with an erased obligation by quantifying over result types. [Digits](examples/refinement.no)
 demonstrates construction and consumption.
+
+To ask for a linear function that sends one constructor to another,
+write a goal such as
+
+```no
+%synth findAction : refine (color -o color) (f => eq color (f red) amber)
+```
+
+The [Gold example](proof/lean/README.md#checking-a-class-function-on-one-input)
+uses a class method that cycles through `red`, `green` and `amber`.
+The function `x => twice x` sends `red` to `amber`, so `refl color amber`
+discharges the erased equality by conversion. The predicate says
+nothing about other inputs.
 
 ### Erased evidence
 
