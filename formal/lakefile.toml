@@ -1,5 +1,5 @@
 name = "no"
-defaultTargets = ["No", "no-lean"]
+defaultTargets = ["No", "no-lean", "foundation-cases"]
 
 [[lean_lib]]
 name = "No"
@@ -1288,3 +1288,7 @@ roots = [
 [[lean_exe]]
 name = "no-lean"
 root = "CheckRecord"
+
+[[lean_exe]]
+name = "foundation-cases"
+root = "FoundationCases"
