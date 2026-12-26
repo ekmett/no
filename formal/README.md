@@ -6878,6 +6878,23 @@ depth. Its terminal check must authenticate the multilinear evaluation
 of the decoded words against the prior message. A single opening of the
 byte table does not by itself authenticate that different evaluation.
 
+[WireMatrix.lean](WireMatrix.lean) gives a sufficient opening interface
+for the full-slot variant. Exclude the header from the matrix, keeping
+the binding to the entire prior message. Use one row per declaration,
+padding each little-endian word separately to the least power of two
+covering its bytes. All additional lanes and unused slots are zero.
+For each low address bit `i`, set `zᵢ = 256^(2^i)` in the selected field.
+The opening point starts with `zᵢ / (1 + zᵢ)` in increasing bit order,
+then the sumcheck point. The public multiplier is the product of
+`1 + zᵢ`. All six possible denominators are nonzero for every field
+accepted by `PrimeCheck`.
+
+`compatibility` identifies this scaled matrix evaluation with the
+decoded-word evaluation. `sound` keeps the same error bound and adds no
+random challenges or sumcheck rounds. This requires one authenticated
+opening of the padded matrix derived from the prior bytes. It does not
+follow from the current digest or an arbitrary flat byte-table opening.
+
 This reduction supplies neither an opening scheme nor a proof that the
 public coefficient calculation is sublinear. Authentication errors and
 transcript retries need separate accounting. Replies, partial sums and
@@ -7348,6 +7365,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.ExactSweep.gate_order and monitor_eq](ExactSweep.lean) | Observing each checked gate and each declaration in one pass agrees with separate folds over the fully checked assignment, including rejection. | [Checked rows](../proof/src/tape/boundary.rs) |
 | [No.WireOpening.bytes_dot, replies and disclosed](WireOpening.lean) | Three linear forms on the exact preimage bytes plus public offsets and selectors give the five ordered residual openings. A disclosed compact replay agrees. | [Byte requests](../BACKEND.md#three-requests-on-the-integer-opening) |
 | [No.WireSumcheck.complete, sound and native](WireSumcheck.lean) | A degree-two sumcheck reduces the three byte replies to one authenticated evaluation, with conditional error at most (1 + 2d)/q. Correct replies give the native residual comparison. | [Byte requests](WireOpening.lean) and [residual comparison](NativeProjection.lean) |
+| [No.WireMatrix.address, compatibility and sound](WireMatrix.lean) | A fixed prefix of at most six coordinates converts a single authenticated payload matrix evaluation into the required word evaluation in the selected field. | [Word sumcheck](WireSumcheck.lean) and [column identity](Link.lean) |
 | [No.WireStream.basis, coefficients and provenance](WireStream.lean) | A checked physical reverse pass emits the exact affine offsets and private coefficients. Every active private input retires once by logical address, including aliased inputs and product cuts. | [Word coefficient comparison](../proof/src/field/wire_tests.rs) |
 | [No.WireStream.displacement and bytes](WireStream.lean) | The original declaration index locates the little-endian block. Evaluating only emitted blocks gives the dense reply on a disclosed record. | [Bridge](WireCases.lean) and [construction cost](../proof/bench/coefficients.rs) |
 | [No.WireReads.partition, byte_count and block_bytes](WireReads.lean) | A single duplicate-free list of byte ranges covers used supplied inputs and all reconstructed nonlinear cuts. Each block is the original little-endian word. | [Read counts](../BACKEND.md#what-the-compact-verifier-reads) |
