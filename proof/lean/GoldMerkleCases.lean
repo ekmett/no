@@ -1,4 +1,4 @@
-import GoldVerifier
+import GoldCRTReader
 import RuntimeHash
 
 open No No.Encoding
@@ -28,7 +28,7 @@ private def check (line : String) : Option Unit := do
       | "1" => some GoldProtocol.Mode.padded
       | _ => none
     let hash : NativeFri.Suite := ⟨RuntimeHash.blake3, RuntimeHash.shake256⟩
-    guard (GoldVerifier.verify hash 256 profile plan (← bytes proof))
+    guard (GoldCRTReader.verify hash 256 profile plan (← bytes proof))
   | _ => failure
 
 def main : IO UInt32 := do

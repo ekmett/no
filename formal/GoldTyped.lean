@@ -126,16 +126,42 @@ theorem late_covered (proper : NativeMerkle.Proper hash) (tree : Tree)
   | plain => exact GoldLateRegistry.plain_cover (GoldProtocol.plain call).1 a hit
   | padded => exact GoldLateRegistry.padded_cover (GoldReplay.padded call) a hit
 
--- Replay reconstructs these finite descriptors from the submitted
--- bytes and actual responses, independently of any column lookup.
+-- The outside request and both proof layers are common to the
+-- single-file and multi-prime readers. Only the former samples a
+-- candidate in the semantic journal.
+def requestsFor (fit : Fit m P) (call : GoldReplay.Routed hash fuel m P source v) :
+    List (Request m P) :=
+  (Request.outside (GoldOutsideRegistry.pointAt fit call) ::
+      (late hash fuel P source v m).map Request.late) ++
+    (GoldEarlyRegistry.requests (params m P) hash v.keys v.packet v.run.late.context
+      m.r v.spec).map Request.early
+
+theorem servesFor (fit : Fit m P) (call : GoldReplay.Routed hash fuel m P source v)
+    (opened : GoldMix.readChecked hash.b3 m.r v.spec v.run.late.context v.keys
+      v.run.opening = some v.packet)
+    (proper : NativeMerkle.Proper hash) (tree : Tree) :
+    ∀ a ∈ (GoldReplay.layers proper tree fit call []).draws,
+      ∃ id ∈ requestsFor fit call, a ∈ added id tree (observe (fun _ : Unit => hash) (inputs id) ()) := by
+  intro a hit
+  simp only [GoldReplay.layers,List.nil_append,List.mem_append] at hit
+  simp only [requestsFor,List.mem_append,List.mem_cons]
+  rcases hit with main | last
+  · have split {A : Type 1} {xs : List A} {x : A} (h : x ∈ xs) :
+        x ∈ xs.take 1 ∨ x ∈ xs.drop 1 :=
+      List.mem_append.mp (by rw [List.take_append_drop]; exact h)
+    rcases split main with point | afterPoint
+    · rw [GoldOutsideRegistry.replayAt proper tree fit call] at point
+      exact ⟨_,.inl (.inl rfl),point⟩
+    obtain ⟨d,mem,issued⟩ := late_covered proper tree _ call a afterPoint
+    exact ⟨.late d,.inl (.inr (List.mem_map_of_mem mem)),issued⟩
+  obtain ⟨d,mem,issued⟩ := GoldEarlyRegistry.covered opened a last
+  exact ⟨.early d,.inr (List.mem_map_of_mem mem),issued⟩
+
 def requests (parsed : TextRecord.decodePlan source = some P)
     (read : GoldLink.Decoded hash fuel m source proof v) : List (Request m P) :=
   let fit := (properties parsed read).2.2.2.1
   (GoldCandidateRegistry.requests fit v).map Request.candidate ++
-    (Request.outside (GoldOutsideRegistry.point parsed read) ::
-      (late hash fuel P source v m).map Request.late) ++
-    (GoldEarlyRegistry.requests (params m P) hash v.keys v.packet v.run.late.context
-      m.r v.spec).map Request.early
+    requestsFor fit (GoldReplay.routed parsed read)
 
 theorem serves (parsed : TextRecord.decodePlan source = some P)
     (read : GoldLink.Decoded hash fuel m source proof v)
@@ -143,20 +169,15 @@ theorem serves (parsed : TextRecord.decodePlan source = some P)
     ∀ a ∈ (GoldReplay.assemble proper tree parsed read).draws,
       ∃ id ∈ requests parsed read, a ∈ added id tree (observe (fun _ : Unit => hash) (inputs id) ()) := by
   intro a hit
-  simp only [GoldReplay.assemble,List.mem_append] at hit
-  simp only [requests,List.mem_append,List.mem_cons]
-  rcases hit with (first | main) | last
+  simp only [GoldReplay.assemble,GoldReplay.layers,List.append_assoc,List.mem_append] at hit
+  simp only [requests,List.mem_append]
+  rcases hit with first | rest
   · obtain ⟨d,mem,issued⟩ := GoldCandidateRegistry.covered _ v hash tree a first
-    exact ⟨.candidate d,.inl (.inl (List.mem_map_of_mem mem)),issued⟩
-  · have split {A : Type 1} {xs : List A} {x : A} (h : x ∈ xs) :
-        x ∈ xs.take 1 ∨ x ∈ xs.drop 1 :=
-      List.mem_append.mp (by rw [List.take_append_drop]; exact h)
-    rcases split main with point | afterPoint
-    · exact ⟨_,.inl (.inr (.inl rfl)),GoldOutsideRegistry.cover proper tree parsed read point⟩
-    obtain ⟨d,mem,issued⟩ := late_covered proper tree _ (GoldReplay.routed parsed read) a afterPoint
-    exact ⟨.late d,.inl (.inr (.inr (List.mem_map_of_mem mem))),issued⟩
-  obtain ⟨d,mem,issued⟩ := GoldEarlyRegistry.covered read.2.2.2.2 a last
-  exact ⟨.early d,.inr (List.mem_map_of_mem mem),issued⟩
+    exact ⟨.candidate d,.inl (List.mem_map_of_mem mem),issued⟩
+  obtain ⟨id,mem,issued⟩ := servesFor (properties parsed read).2.2.2.1
+    (GoldReplay.routed parsed read) read.2.2.2.2 proper tree a
+    (by simpa only [GoldReplay.layers,List.nil_append,List.mem_append] using rest)
+  exact ⟨id,.inr mem,issued⟩
 
 noncomputable def parser (m : Mode) (P : Record.Plan) : GoldRelease.Parser (Request m P) m P where
   reg := registry m P

@@ -173,16 +173,13 @@ theorem reader (d : Descriptor m P) (tree : MerklePrefix.History)
 
 variable {hash : NativeFri.Suite} {fuel : Nat} {source : String} {proof : Bytes} {v : View}
 
-private theorem geometry (parsed : TextRecord.decodePlan source = some P)
-    (read : GoldLink.Decoded hash fuel m source proof v) :
+private theorem geometry (call : GoldReplay.Routed hash fuel m P source v) :
     GoldPaths.Shape P (m.h P) v.run.late := by
-  have call := GoldReplay.routed parsed read
   cases m
   · exact GoldPaths.shape (GoldProtocol.plain call).1
   · exact (GoldRotation.geometry (GoldReplay.padded call)).shape
 
-def point (parsed : TextRecord.decodePlan source = some P)
-    (read : GoldLink.Decoded hash fuel m source proof v) : Descriptor m P :=
+def pointAt (fit : Fit m P) (call : GoldReplay.Routed hash fuel m P source v) : Descriptor m P :=
   let t := v.run.late.transcript
   ⟨v.run.late.sel,{
     fuel := fuel
@@ -197,9 +194,8 @@ def point (parsed : TextRecord.decodePlan source = some P)
       | .padded => (GoldReplay.rotatedHead hash P source v).table
     g := t.g
     shift := t.shift
-    fit := (properties parsed read).2.2.2.1
+    fit := fit
     aligned := by
-      have call := GoldReplay.routed parsed read
       cases m with
       | plain =>
         obtain ⟨_,_,_,_,_,derived⟩ := GoldLate.sources (GoldProtocol.plain call).1
@@ -211,7 +207,6 @@ def point (parsed : TextRecord.decodePlan source = some P)
         rw [len]
         exact shift
     height := by
-      have call := GoldReplay.routed parsed read
       cases m with
       | plain => exact GoldLate.header_size (GoldProtocol.plain call).1
       | padded =>
@@ -219,25 +214,47 @@ def point (parsed : TextRecord.decodePlan source = some P)
         rw [show GoldTrial.rows P (spares P) = active P + spares P from
           (GoldRequest.spares_spec P).2]
         exact GoldRotatedLate.header_size (GoldReplay.padded call)
-    small := (geometry parsed read).small
-    domain := (geometry parsed read).domain
-    radix := (geometry parsed read).radix
+    small := (geometry call).small
+    domain := (geometry call).domain
+    radix := (geometry call).radix
     nonzero := by
       rintro rfl
-      exact (GoldRotation.geometry (GoldReplay.padded (GoldReplay.routed parsed read))).nz }⟩
+      exact (GoldRotation.geometry (GoldReplay.padded call)).nz }⟩
+
+def point (parsed : TextRecord.decodePlan source = some P)
+    (read : GoldLink.Decoded hash fuel m source proof v) : Descriptor m P :=
+  pointAt (properties parsed read).2.2.2.1 (GoldReplay.routed parsed read)
 
 -- The buffered read completes before the extra padded-coset test.
 -- On either mode its key and sampler ignore the later initial root.
+private theorem observedAt (fit : Fit m P) (call : GoldReplay.Routed hash fuel m P source v) :
+    value (pointAt fit call)
+      (observe (fun _ : Unit => hash) (inputs (pointAt fit call)) ()) =
+      some v.run.late.transcript.outside := by
+  unfold value
+  rw [GoldFirstDecode.point_read (keys:=inputs (pointAt fit call))
+    (List.Subset.refl _) (pointAt fit call).data.aligned]
+  have ok := GoldReplay.outside (log:=[]) call
+  cases m <;> exact congrArg Except.toOption ok
+
+theorem replayAt (proper : NativeMerkle.Proper hash) (hist : MerklePrefix.History)
+    (fit : Fit m P) (call : GoldReplay.Routed hash fuel m P source v) :
+    let d := pointAt fit call
+    let A := oracle m P fit (GoldTableHistory.prefixes hist) v.frame
+    let replayed := GoldReplay.late proper fuel source P hist v A m call
+    replayed.draws.take 1 =
+      added d hist (observe (fun _ : Unit => hash) (inputs d) ()) := by
+  dsimp only
+  unfold added
+  rw [observedAt fit call]
+  cases m <;> rfl
+
 theorem observed (parsed : TextRecord.decodePlan source = some P)
     (read : GoldLink.Decoded hash fuel m source proof v) :
     value (point parsed read)
       (observe (fun _ : Unit => hash) (inputs (point parsed read)) ()) =
-      some v.run.late.transcript.outside := by
-  unfold value
-  rw [GoldFirstDecode.point_read (keys:=inputs (point parsed read))
-    (List.Subset.refl _) (point parsed read).data.aligned]
-  have ok := GoldReplay.outside (log:=[]) (GoldReplay.routed parsed read)
-  cases m <;> exact congrArg Except.toOption ok
+      some v.run.late.transcript.outside :=
+  observedAt (properties parsed read).2.2.2.1 (GoldReplay.routed parsed read)
 
 theorem replay (proper : NativeMerkle.Proper hash) (hist : MerklePrefix.History)
     (parsed : TextRecord.decodePlan source = some P)
@@ -246,11 +263,8 @@ theorem replay (proper : NativeMerkle.Proper hash) (hist : MerklePrefix.History)
     let A := oracle m P (properties parsed read).2.2.2.1 (GoldTableHistory.prefixes hist) v.frame
     let replayed := GoldReplay.late proper fuel source P hist v A m (GoldReplay.routed parsed read)
     replayed.draws.take 1 =
-      added d hist (observe (fun _ : Unit => hash) (inputs d) ()) := by
-  dsimp only
-  unfold added
-  rw [observed parsed read]
-  cases m <;> rfl
+      added d hist (observe (fun _ : Unit => hash) (inputs d) ()) :=
+  replayAt proper hist (properties parsed read).2.2.2.1 (GoldReplay.routed parsed read)
 
 theorem cover (proper : NativeMerkle.Proper hash) (hist : MerklePrefix.History)
     (parsed : TextRecord.decodePlan source = some P)

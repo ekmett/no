@@ -211,6 +211,11 @@ impl<T: Copy, C: Codec<T>, const W: usize> RowTree<C, T, W> {
     // Cells come first, then missing siblings in level and row order.
     // Consuming the tree releases its rows before the verifier self-check.
     pub(super) fn open(self, indices: BTreeSet<usize>, out: &mut Vec<u8>) {
+        self.open_ref(indices, out);
+    }
+
+    // Distinct field projections open different indices of one prior.
+    pub(super) fn open_ref(&self, indices: BTreeSet<usize>, out: &mut Vec<u8>) {
         for &i in &indices {
             self.salts.append(i, out);
             for col in &self.columns {

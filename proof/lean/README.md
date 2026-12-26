@@ -26,18 +26,18 @@ the mode, plan and proof file.
 "$k" --verify-gold padded "$plan" "$proof"
 ```
 
-The [proof format](../../formal/GoldProtocol.lean) depends on the mode.
-`plain` keeps `NO-GOLD-EXPERIMENT-1`. The reader accepts only
-`NO-GOLD-EXPERIMENT-3` for `padded`. Regenerate v1 and v2 padded proofs
-with `no-gold prove padded` and a fresh output path.
+The plan fixes the [packet count](../../PROOFS.md#how-many-packets-does-a-proof-need).
+At zero retained divisor cap, [GoldVerifier.verify](../../formal/GoldVerifier.lean)
+checks one `NO-GOLD-EXPERIMENT-1` plain packet or one `NO-GOLD-EXPERIMENT-3`
+padded packet. Padded verification checks the [salted openings](../../formal/SaltedMerkle.lean)
+in all five tables. Regenerate v1 and v2 padded proofs.
 
-[GoldVerifier.verify](../../formal/GoldVerifier.lean) derives the ring
-layout, checks the selected-prime packet, recomputes the public byte
-request and checks the Goldilocks FRI and sampled compositions through
-the end of the proof. For `padded` it also checks the
-[salted row openings](../../formal/SaltedMerkle.lean) in all five tables.
-Use the canonical plan text emitted by No. The driver rejects plans above
-256 KiB, proofs above 8 MiB and exhausted field draws.
+At positive cap `C`, only `plain` is supported. The [batch reader](../../formal/GoldCRTReader.lean)
+requires exactly `C + 1` v1 packets with one shared early root and
+distinct certified primes. Each packet includes its public nonce,
+selected-prime proof and Goldilocks proof. The driver rejects plans
+above 256 KiB, packets above 8 MiB, trailing bytes and exhausted field
+draws.
 
 Acceptance concerns existence of an assignment to the public plan.
 It relies on hash binding and the challenge, agreement and FRI sampling

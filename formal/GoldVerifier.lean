@@ -28,14 +28,18 @@ def request (m : Mode) (r : Result) :=
 def shape (m : Mode) (r : Result) (s : GoldMix.Spec) : Bool :=
   s.bytes == total r.plan m && r.n == 2^EarlyGeometry.depth (GoldMix.width m.r s)
 
+def finish (hash : NativeFri.Suite) (mode : Mode) (r : Result)
+    (keys : GoldTables.Roots) (s : GoldMix.Spec) : Option GoldTables.Packet := do
+  guard (shape mode r s)
+  GoldMix.readChecked hash.b3 mode.r s r.late.context keys r.opening
+
 def verify (hash : NativeFri.Suite) (fuel : Nat) (mode : Mode)
     (source : String) (proof : Bytes) : Bool :=
   let checked : Option GoldTables.Packet := do
     let r ← GoldProtocol.readChecked hash fuel mode source proof
     let keys ← roots r
     let s ← request mode r
-    guard (shape mode r s)
-    GoldMix.readChecked hash.b3 mode.r s r.late.context keys r.opening
+    finish hash mode r keys s
   checked.isSome
 
 theorem verify_iff {hash fuel mode source proof} :
@@ -43,7 +47,7 @@ theorem verify_iff {hash fuel mode source proof} :
       ∃ r keys s pkt, GoldProtocol.readChecked hash fuel mode source proof = some r ∧
         roots r = some keys ∧ request mode r = some s ∧ shape mode r s = true ∧
         GoldMix.readChecked hash.b3 mode.r s r.late.context keys r.opening = some pkt := by
-  unfold verify
+  unfold verify finish
   simp only [Option.isSome_iff_exists,Option.bind_eq_bind,Option.bind_eq_some_iff]
   constructor
   · rintro ⟨pkt,r,hr,keys,hk,s,hs,_,check,hit⟩

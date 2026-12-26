@@ -1,4 +1,4 @@
-import GoldVerifier
+import GoldCRTReader
 import NativeExact
 import NativeRelation
 import RuntimeHash
@@ -15,17 +15,32 @@ private def reject (reason : String) : IO UInt32 := do
   IO.eprintln s!"rejected: {reason}"
   return 1
 
--- Read through EOF, including for streams and short reads. Bound allocation
--- before converting the proof into the formal verifier's byte list.
+-- Read a bounded chunk even from a pipe with short reads.
+private def readUpTo (h : IO.FS.Handle) (limit : Nat) : IO ByteArray := do
+  let mut bytes := ByteArray.empty
+  while bytes.size < limit do
+    let chunk ← h.read (min 65536 (limit - bytes.size)).toUSize
+    if chunk.isEmpty then break
+    bytes := bytes ++ chunk
+  return bytes
+
 private def readBytes (path : String) (limit : Nat) : IO Encoding.Bytes := do
   IO.FS.withFile path .read fun h => do
-    let mut bytes := ByteArray.empty
-    repeat
-      let chunk ← h.read (min 65536 (limit + 1 - bytes.size)).toUSize
-      if chunk.isEmpty then break
-      bytes := bytes ++ chunk
-      if bytes.size > limit then throw (IO.userError s!"input exceeds {limit} bytes")
+    let bytes ← readUpTo h (limit + 1)
+    if bytes.size > limit then throw (IO.userError s!"input exceeds {limit} bytes")
     return bytes.data.toList
+
+-- Interpret the verified transport program one packet at a time.
+-- A length prefix never controls an allocation before its bounds check.
+private def stream (h : IO.FS.Handle) : GoldCRTReader.Reader → IO Bool
+  | .stop none => pure false
+  | .stop (some _) => do return (← h.read 1).isEmpty
+  | .packet next => do
+    let head ← readUpTo h 4
+    let some n := GoldCRTReader.extent head.data.toList | return false
+    let raw ← readUpTo h n
+    unless raw.size == n do return false
+    stream h (next raw.data.toList)
 
 private def checkExact (root plan record nonce : String) : IO UInt32 := do
   let some pin := NativeFri.parseDigest root | reject "invalid integer commitment"
@@ -80,10 +95,15 @@ private def checkGold (profile plan proof : String) : IO UInt32 := do
     | _ => return ← reject "expected plain or padded"
   let raw ← readBytes plan (256*1024)
   let some source := String.fromUTF8? ⟨raw.toArray⟩ | reject "invalid UTF-8 plan"
-  let bytes ← readBytes proof (8*2^20)
+  let some (p,cap) := GoldCRTReader.prepare mode source | reject "unsupported Goldilocks plan or mode"
   let hashes : NativeFri.Suite := ⟨RuntimeHash.blake3, RuntimeHash.shake256⟩
-  unless GoldVerifier.verify hashes 256 mode source bytes do
-    return ← reject "experimental Goldilocks proof failed"
+  let passed ← if cap = 0 then do
+      let bytes ← readBytes proof GoldCRTReader.limit
+      pure (GoldVerifier.verify hashes 256 mode source bytes)
+    else
+      IO.FS.withFile proof .read fun h =>
+        stream h (GoldCRTReader.scan hashes 256 p source (cap+1) none [])
+  unless passed do return ← reject "experimental Goldilocks proof failed"
   IO.println s!"accepted experimental {profile} assignment existence proof under hash binding and sampling assumptions"
   return 0
 

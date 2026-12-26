@@ -13,11 +13,12 @@ no-gold verify MODE PLAN PROOF
 Experimental sampled proof of existence of a satisfying NO-NAT-1 assignment.
 PLAN is the exact public plan. VALUES is one full $values record.
 Choose MODE independently for verification, plain or padded.
-Plain uses v1 with no masking. Padded uses v3 with salted rows and three reserve keys.
+Plain uses one v1 packet per prime, with exactly cap + 1 distinct primes.
+Padded uses one salted v3 packet and requires a zero retained divisor cap.
 Both modes may disclose witness data. No zero-knowledge guarantee.
-Requires comparison lowering, a zero retained divisor cap and at most 2^18
-early rows. Assumes binding hashes and the challenge, agreement and FRI
-sampling hypotheses. Does not verify a source-language derivation.";
+Requires comparison lowering and at most 2^18 early rows. Assumes binding
+hashes and the challenge, agreement and FRI sampling hypotheses.
+Does not verify a source-language derivation.";
 
 fn read(path: &str, limit: usize) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
@@ -68,7 +69,7 @@ fn run(args: &[String]) -> Result<(), String> {
             proof.len()
         );
     } else {
-        gold::verify(&plan, mode, &read(path, gold::MAX_PROOF_BYTES)?)?;
+        gold::verify_reader(&plan, mode, File::open(path).map_err(|e| e.to_string())?)?;
         println!("accepted experimental {profile} assignment existence proof under hash binding and sampling assumptions");
     }
     Ok(())

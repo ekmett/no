@@ -114,11 +114,22 @@ fn fresh(rng: &mut impl Read) -> Result<G, String> {
     }
 }
 
-pub(super) fn prove(shape: &Instance<'_>, nonce: [u8; 32], body: &[u8]) -> Result<Proof, String> {
-    let n = shape.n;
-    if body.len() != shape.bytes {
-        return Err("wrong early body length".into());
+// Commit the prior exactly once. Each member has its own nonce, selected
+// modulus, late trace, helpers, folds and independently derived query set.
+pub(super) fn issue(
+    shape: &Instance<'_>,
+    body: &[u8],
+    members: usize,
+    nonces: &mut impl Read,
+    mut emit: impl FnMut([u8; 32], Proof) -> Result<(), String>,
+) -> Result<(), String> {
+    if members == 0 || (shape.mode == Mode::Padded && members != 1) {
+        return Err("invalid Goldilocks member count".into());
     }
+    let mut nonce = [0; 32];
+    nonces.read_exact(&mut nonce).map_err(|e| e.to_string())?;
+    let witness = packet::Witness::read(shape, body)?;
+    let n = shape.n;
     let domain = Domain::new(n);
     let mut rng = if shape.mode == Mode::Padded {
         Some(std::io::BufReader::new(
@@ -153,99 +164,149 @@ pub(super) fn prove(shape: &Instance<'_>, nonce: [u8; 32], body: &[u8]) -> Resul
         std::array::from_fn(|i| domain.extend(bits.iter().map(|row| row[i]).collect())),
         first_salts,
     )?;
-    let early = first.root();
-    let pin = shape.pin(nonce, early);
-    let (late, bound) = packet::prove(shape, pin, body, [trace_salts, aux_salts])?;
-    let p = bound.request;
-    let private = build(body, &p);
-    check(&p, &bits[..shape.bytes], &private).ok_or("invalid local early witness")?;
-
-    let count = 3 * (n - HELP) + 24 * (n - shape.bytes.max(HELP));
-    let mut blinders = vec![G::ZERO; count];
-    if let Some(rng) = rng.as_mut() {
-        for x in &mut blinders {
-            *x = fresh(rng)?;
-        }
-    }
-    let mut pads = blinders.into_iter();
-    let trace = Trace::pack(&bits, &p, private, || pads.next().unwrap());
-    if !trace.valid(&p) {
-        return Err("invalid packed trace".into());
-    }
-    #[cfg(test)]
-    if n == 256 {
-        super::cyclic::off_grid(&trace, &p);
-    }
-    let last = Tree::<G, 27>::with_salts(
-        std::array::from_fn(|j| {
-            domain.extend(
-                (0..n)
-                    .map(|i| {
-                        if j < 3 {
-                            trace.helper[i][j]
-                        } else {
-                            trace.sums[i].as_flattened()[j - 3]
-                        }
-                    })
-                    .collect(),
-            )
-        }),
-        last_salts,
-    )?;
-    drop(trace);
-    drop(bits);
-    drop(pads);
-    let helper = last.root();
-    let blind = if let Some(rng) = rng.as_mut() {
-        let mut coefficients = Vec::with_capacity(4 * n);
-        for _ in 0..2 * n {
-            coefficients.push(E::new(fresh(rng)?, fresh(rng)?, fresh(rng)?));
-        }
-        Some(Tree::<E, 1>::with_salts(
-            [domain.mask(coefficients)],
-            mask_salts,
-        )?)
-    } else {
-        None
+    let prior = Prior {
+        domain,
+        first,
+        bits,
+        body,
     };
-    let mask = blind.as_ref().map(|tree| tree.root());
-    let mix = Mix::new(n, bound.context, helper, mask, bias(&p))?;
-    let mut mixed = vec![E::ZERO; 4 * n];
-    let row = |i| join(first.row(i), last.row(i));
-    // Visit each coset in rotation order. Reuse the previously read
-    // successor when it becomes the current row.
-    let mut previous = None;
-    mix.visit_public(
-        n,
-        &p,
-        |phase| (phase..4 * n).step_by(4),
-        |i, s, digit| {
-            let mask = blind.as_ref().map_or(E::ZERO, |t| t.row(i)[0]);
-            let u = if i < 4 { row(i) } else { previous.unwrap() };
-            let v = row((i + 4) % (4 * n));
-            mixed[i] = mix.at_public(i, u, v, s, digit, mask);
-            previous = Some(v);
-        },
-    );
-    let mut opening = Vec::new();
-    let draws = fri::prove(mix.context, n, mixed, &mut opening)?;
-    let signs = paired(&draws, 4 * n);
-    let indices = rotations(&signs, 4 * n);
-    first.open(indices.clone(), &mut opening);
-    last.open(indices, &mut opening);
-    if let Some(tree) = blind {
-        tree.open(signs, &mut opening);
+    let mut salts = [trace_salts, aux_salts, last_salts, mask_salts];
+    let mut fields = BTreeSet::new();
+    for member in 0..members {
+        if member != 0 {
+            nonces.read_exact(&mut nonce).map_err(|e| e.to_string())?;
+        }
+        // The only salted profile has a single member.
+        let [trace_salts, aux_salts, last_salts, mask_salts] = std::mem::take(&mut salts);
+        let pin = shape.pin(nonce, prior.first.root());
+        let (late, bound) = packet::prove(shape, pin, &witness, [trace_salts, aux_salts])?;
+        if !fields.insert(bound.request.q) {
+            return Err("repeated certified modulus".into());
+        }
+        let proof = prior.open(late, bound, [last_salts, mask_salts], rng.as_mut())?;
+        emit(nonce, proof)?;
     }
-    Ok(Proof {
-        early,
-        late,
-        helper,
-        mask,
-        opening,
-    })
+    Ok(())
 }
 
-pub(super) fn verify(shape: &Instance<'_>, nonce: [u8; 32], proof: &Proof) -> Result<(), String> {
+struct Prior<'a> {
+    domain: Domain,
+    first: Tree<G, 8>,
+    bits: Vec<[G; 8]>,
+    body: &'a [u8],
+}
+
+impl Prior<'_> {
+    fn open(
+        &self,
+        late: packet::Packet,
+        bound: packet::Bound,
+        [last_salts, mask_salts]: [Salts; 2],
+        mut rng: Option<&mut impl Read>,
+    ) -> Result<Proof, String> {
+        let Self {
+            domain,
+            first,
+            bits,
+            body,
+        } = self;
+        let n = bits.len();
+        let p = bound.request;
+        let private = build(body, &p);
+        check(&p, &bits[..body.len()], &private).ok_or("invalid local early witness")?;
+
+        let count = 3 * (n - HELP) + 24 * (n - body.len().max(HELP));
+        let mut blinders = vec![G::ZERO; count];
+        if let Some(rng) = rng.as_mut() {
+            for x in &mut blinders {
+                *x = fresh(rng)?;
+            }
+        }
+        let mut pads = blinders.into_iter();
+        let trace = Trace::pack(bits, &p, private, || pads.next().unwrap());
+        if !trace.valid(&p) {
+            return Err("invalid packed trace".into());
+        }
+        #[cfg(test)]
+        if n == 256 {
+            super::cyclic::off_grid(&trace, &p);
+        }
+        let last = Tree::<G, 27>::with_salts(
+            std::array::from_fn(|j| {
+                domain.extend(
+                    (0..n)
+                        .map(|i| {
+                            if j < 3 {
+                                trace.helper[i][j]
+                            } else {
+                                trace.sums[i].as_flattened()[j - 3]
+                            }
+                        })
+                        .collect(),
+                )
+            }),
+            last_salts,
+        )?;
+        drop(trace);
+        drop(pads);
+        let helper = last.root();
+        let blind = if let Some(rng) = rng.as_mut() {
+            let mut coefficients = Vec::with_capacity(4 * n);
+            for _ in 0..2 * n {
+                coefficients.push(E::new(fresh(rng)?, fresh(rng)?, fresh(rng)?));
+            }
+            Some(Tree::<E, 1>::with_salts(
+                [domain.mask(coefficients)],
+                mask_salts,
+            )?)
+        } else {
+            None
+        };
+        let mask = blind.as_ref().map(|tree| tree.root());
+        let mix = Mix::new(n, bound.context, helper, mask, bias(&p))?;
+        let mut mixed = vec![E::ZERO; 4 * n];
+        let row = |i| join(first.row(i), last.row(i));
+        // Visit each coset in rotation order. Reuse the previously read
+        // successor when it becomes the current row.
+        let mut previous = None;
+        mix.visit_public(
+            n,
+            &p,
+            |phase| (phase..4 * n).step_by(4),
+            |i, s, digit| {
+                let mask = blind.as_ref().map_or(E::ZERO, |t| t.row(i)[0]);
+                let u = if i < 4 { row(i) } else { previous.unwrap() };
+                let v = row((i + 4) % (4 * n));
+                mixed[i] = mix.at_public(i, u, v, s, digit, mask);
+                previous = Some(v);
+            },
+        );
+        let mut opening = Vec::new();
+        let draws = fri::prove(mix.context, n, mixed, &mut opening)?;
+        let signs = paired(&draws, 4 * n);
+        let indices = rotations(&signs, 4 * n);
+        first.open_ref(indices.clone(), &mut opening);
+        last.open(indices, &mut opening);
+        if let Some(tree) = blind {
+            tree.open(signs, &mut opening);
+        }
+        Ok(Proof {
+            early: first.root(),
+            late,
+            helper,
+            mask,
+            opening,
+        })
+    }
+}
+
+// Return the actual modulus only after authentication, both arithmetic
+// checks and exact consumption of the complete packet.
+pub(super) fn verify(
+    shape: &Instance<'_>,
+    nonce: [u8; 32],
+    proof: &Proof,
+) -> Result<[u32; 8], String> {
     if proof.mask.is_some() != (shape.mode == Mode::Padded) {
         return Err("wrong Goldilocks mask mode".into());
     }
@@ -286,5 +347,5 @@ pub(super) fn verify(shape: &Instance<'_>, nonce: [u8; 32], proof: &Proof) -> Re
     if checked != signs.len() {
         return Err("wrong Goldilocks composition".into());
     }
-    Ok(())
+    Ok(p.q)
 }

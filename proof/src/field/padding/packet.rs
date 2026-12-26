@@ -15,7 +15,7 @@ use rotated::{Reserve, Rotation};
 #[cfg(feature = "comparison")]
 mod retained;
 #[cfg(feature = "comparison")]
-pub(in crate::field) use retained::{prove, verify};
+pub(in crate::field) use retained::{prove, verify, Bound, Witness};
 
 #[derive(Clone)]
 pub(in crate::field) struct Packet {

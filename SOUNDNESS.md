@@ -1088,7 +1088,7 @@ does not prove either frequency condition.
 The [agreement check](formal/GoldOpening.lean) replaces the earlier
 odd lanes and sumcheck with a second sampled proof. Both proofs use
 the same three replies. [LinkedTrial.Run](formal/LinkedTrial.lean)
-fixes the following order.
+fixes the order within a packet.
 
 1. Fix the source plan, comparison lowering, mode, dimensions and nonce.
    Commit to eight Goldilocks bit columns before selecting the late
@@ -1129,11 +1129,6 @@ At zero cap one qualifying prime suffices. Qualification requires frequent
 success at enough distinct outside points across alternative runs.
 One successful file cannot establish those frequencies.
 
-[GoldCRT.sound](formal/GoldCRT.lean) treats a separate ideal experiment
-where distinct certified primes check the same assignment under one
-plain input root. Their product must cover the residual bound. The CLI
-uses one prime per proof. Independent proofs can use different assignments.
-
 [GoldTrial.sound](formal/GoldTrial.lean) and
 [ReserveTrial.sound](formal/ReserveTrial.lean) bound false acceptance in
 one ideal trial. Each bound adds the candidate and outside-point errors
@@ -1165,7 +1160,7 @@ side. Even at zero cap, add the outside-point, weight, fold and Merkle
 terms. The single-trial bound gives no security rating for the CLI.
 
 [GoldLink.sound](formal/GoldLink.lean) applies to the
-[Lean byte verifier](formal/GoldVerifier.lean) for a fixed decoded plan,
+[single-packet verifier](formal/GoldVerifier.lean) for a fixed decoded plan,
 mode and sampler fuel. It bounds the chance that **any** submitted file
 passes without the canonical frame, recomputed pin, first passing prime
 and common assignment above. It adds the
@@ -1198,6 +1193,24 @@ sampler refusals. It assumes independent ideal leaf labels, salts and
 arithmetic randomness, with a public script for each successful branch.
 It leaves the rest of the executable transcript, concrete hash privacy
 and reuse across proofs outside the simulation.
+
+### Plain proofs over several primes
+
+For a positive retained divisor cap `C`,
+[GoldCRTReader.exact_count](formal/GoldCRTReader.lean) requires `C + 1`
+distinct certified primes for the same eight input columns.
+[GoldCRTPlain.counted](formal/GoldCRTPlain.lean) shows this suffices for
+the [Chinese remainder bound](formal/GoldCRT.lean). A fixed false
+assignment cannot pass all the full modular checks. Prime selection
+therefore contributes no error term. The sampled checks still matter.
+
+[GoldCRTPlain.sound](formal/GoldCRTPlain.lean) bounds the chance that
+any submitted batch passes without one valid assignment behind its shared
+root. Different files may use different roots and assignments. The bound
+requires a shared Merkle history, coverage of each accepted packet and
+the first-request laws for outside points, weights, folds and path
+batches across all packets and attempts. The single-trial rate alone
+cannot certify a whole batch.
 
 ### Earlier matrix opening experiment
 

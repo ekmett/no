@@ -8047,11 +8047,22 @@ same characteristic. The field list comes from the verified packets.
 Its entries must be distinct and its nonempty product must reach
 the threshold. Exactly `cap + 1` packets suffice if distinct.
 
-This batch is a relation on bytes. The current single-file verifier
-also requires cap zero, as proved in `legacy`. The batch bound includes
-Merkle failures and assumes coverage of the outside, weight, fold
-and path requests under the first-issue laws across all attempts.
-It gives no privacy guarantee.
+[GoldCRTReader.exact_count](GoldCRTReader.lean) recovers this batch
+from an accepted positive-cap file. `bounded` limits it to five packets
+of at most 8 MiB each, plus four bytes per length. The single-packet
+verifier requires cap zero, as proved in `legacy`.
+
+[GoldCRTFiles.false_iff](GoldCRTFiles.lean) identifies the failure
+event at positive cap. The plain verifier accepts a stream and the
+table fixed by its early root fails to yield a source assignment
+passing `Record.check` with the required comparison witnesses.
+[GoldCRTTyped.sound](GoldCRTTyped.lean) bounds that event for any
+offered stream in the finite ideal experiment. It requires a legal
+typed schedule with zero candidate budget and checks the Merkle events
+and request descriptors for each accepted batch against one journal.
+All attempts share the digest and first-issue budgets. Only the ideal
+replay keeps the decoded member views. The result gives no privacy
+guarantee.
 
 [ReserveRetry.sound](ReserveRetry.lean) uses the same eight budgets
 for the scalar reserve. Replace the outside denominator by

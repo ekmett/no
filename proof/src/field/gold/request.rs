@@ -17,7 +17,7 @@ use winterfell::math::FieldElement;
 use winterfell::math::StarkField;
 
 #[cfg(test)]
-use super::agreement::{prove, verify, Proof};
+use super::agreement::{issue, verify};
 
 pub(super) const B: u64 = 1 << 32;
 pub(super) const C: u64 = 1 << 28;
@@ -181,7 +181,12 @@ pub(super) fn check(p: &Public, early: &[[G; 8]], late: &Late) -> Option<()> {
 fn round_trip(shape: &Instance<'_>, body: &[u8]) -> Result<(usize, usize), String> {
     let nonce = [55; 32];
     let t = std::time::Instant::now();
-    let proof: Proof = prove(shape, nonce, body)?;
+    let mut result = None;
+    issue(shape, body, 1, &mut nonce.as_slice(), |_, proof| {
+        result = Some(proof);
+        Ok(())
+    })?;
+    let proof = result.unwrap();
     let prover = t.elapsed();
     let t = std::time::Instant::now();
     verify(shape, nonce, &proof)?;

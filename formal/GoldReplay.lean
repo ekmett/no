@@ -143,18 +143,43 @@ theorem late_issued (proper : NativeMerkle.Proper hash) (first : GoldSample.Firs
 
 -- These are membership requirements. The chronological journal
 -- independently enforces the first issue of each grouped request.
-noncomputable def assemble (proper : NativeMerkle.Proper hash) (hist : MerklePrefix.History)
-    (parsed : TextRecord.decodePlan source = some P)
-    (read : GoldLink.Decoded hash fuel m source proof v) : Requirements (params m P) :=
+-- The CRT checker reuses both layers with an empty candidate agenda.
+-- Its coverage comes from distinct verified moduli on one shared root.
+noncomputable def layers (proper : NativeMerkle.Proper hash) (hist : MerklePrefix.History)
+    (fit : Fit m P) (call : Routed hash fuel m P source v)
+    (candidates : List (Draw (params m P))) : Requirements (params m P) :=
   let pre := GoldTableHistory.prefixes hist
-  let fit := (properties parsed read).2.2.2.1
   let first := oracle m P fit pre v.frame
-  let left := late proper fuel source P hist v first m (routed parsed read)
-  let candidates := GoldFirst.candidates (params m P) hash (exp m P first)
-    (NativeMerkle.pin v.run.pin) v.run.late.sel
+  let left := late proper fuel source P hist v first m call
   let right := GoldEarlyAgenda.draws (params m P) hash pre v.keys v.packet v.run.late.context
     m.r v.spec
   ⟨left.roots ++ GoldTableHistory.events v.keys v.packet, candidates ++ left.draws ++ right⟩
+
+theorem layers_issued (proper : NativeMerkle.Proper hash)
+    (fit : Fit m P) (call : Routed hash fuel m P source v)
+    (candidates : List (Draw (params m P)))
+    (opened : GoldMix.readChecked hash.b3 m.r v.spec v.run.late.context v.keys
+      v.run.opening = some v.packet)
+    (roots : (layers proper hist fit call candidates).roots ⊆ hist)
+    (draws : Recorded log (layers proper hist fit call candidates).draws) :
+    let pre := GoldTableHistory.prefixes hist
+    Recorded log candidates ∧ GoldTables.Logged v.keys pre hist v.packet ∧
+    GoldPaths.EarlyCalls hash log pre v.keys v.packet v.run.late.context m.r v.spec ∧
+    ∀ fit : Fit m P, LateIssued proper fuel source m P hist log v (oracle m P fit pre v.frame) := by
+  dsimp only [layers] at roots draws
+  obtain ⟨⟨first,middle⟩,early⟩ := (GoldAgenda.append.mp draws).imp_left GoldAgenda.append.mp
+  exact ⟨first,GoldTableHistory.logged (fun _ mem => roots (List.mem_append_right _ mem)),
+    GoldEarlyAgenda.calls opened early,
+    fun _ => late_issued proper _ call (fun _ mem => roots (List.mem_append_left _ mem)) middle⟩
+
+noncomputable def assemble (proper : NativeMerkle.Proper hash) (hist : MerklePrefix.History)
+    (parsed : TextRecord.decodePlan source = some P)
+    (read : GoldLink.Decoded hash fuel m source proof v) : Requirements (params m P) :=
+  let fit := (properties parsed read).2.2.2.1
+  let first := oracle m P fit (GoldTableHistory.prefixes hist) v.frame
+  let candidates := GoldFirst.candidates (params m P) hash (exp m P first)
+    (NativeMerkle.pin v.run.pin) v.run.late.sel
+  layers proper hist fit (routed parsed read) candidates
 
 noncomputable def required (proper : NativeMerkle.Proper hash) (fuel : Nat)
     (m : Mode) (P : Record.Plan) (source : String) (proof : Bytes) (hist : MerklePrefix.History) :
@@ -185,18 +210,15 @@ theorem covered (proper : NativeMerkle.Proper hash)
     GoldLink.Covered proper fuel source proof hist log := by
   intro v read
   rw [required_eq proper hist parsed read] at roots draws
-  dsimp only [assemble] at roots draws
-  obtain ⟨⟨candidates,middle⟩,early⟩ := (GoldAgenda.append.mp draws).imp_left GoldAgenda.append.mp
-  exact ⟨GoldTableHistory.prefixes hist,
-    GoldTableHistory.logged (fun _ mem => roots (List.mem_append_right _ mem)),
-    GoldEarlyAgenda.calls read.2.2.2.2 early,
-    fun _ => GoldFirst.candidates_seen candidates,
-    fun _ => late_issued proper _ (routed parsed read)
-      (fun _ mem => roots (List.mem_append_left _ mem)) middle⟩
+  obtain ⟨candidates,early,calls,issued⟩ := layers_issued proper (properties parsed read).2.2.2.1
+    (routed parsed read) _ read.2.2.2.2 roots draws
+  exact ⟨GoldTableHistory.prefixes hist,early,calls,fun _ => GoldFirst.candidates_seen candidates,
+    issued⟩
 
 #print axioms replay_iff
 #print axioms outside
 #print axioms late_issued
+#print axioms layers_issued
 #print axioms required_eq
 #print axioms covered
 end No.GoldReplay

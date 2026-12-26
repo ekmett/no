@@ -1,17 +1,17 @@
 //! Experimental sampled proof that a NO-NAT-1 plan has a satisfying
 //! assignment. Only the public plan and mode accompany the proof.
 //!
-//! The selected field covers the integer claim only for a zero retained
-//! divisor cap. Soundness remains conditional on transcript binding,
-//! challenge sampling and the agreement and FRI hypotheses. Proofs can
-//! disclose witness data in either mode. No zero-knowledge claim.
+//! Plain uses one more distinct certified field than the retained divisor
+//! cap. Padded still requires cap zero. Soundness remains conditional on
+//! transcript binding, challenge sampling and the agreement and FRI
+//! hypotheses. Neither mode promises zero knowledge.
 use super::agreement::{self, Proof};
 use super::layout::Instance;
 pub use super::layout::Mode;
 use crate::field::padding::packet::Packet;
 use crate::Plan;
 use blake3::Hash;
-use std::{fs::File, io::Read};
+use std::{collections::BTreeSet, fs::File, io::Read};
 
 fn magic(mode: Mode) -> &'static [u8] {
     match mode {
@@ -22,17 +22,18 @@ fn magic(mode: Mode) -> &'static [u8] {
 
 const MAX_LATE_BYTES: usize = 3 << 20;
 
-/// The largest late and early cosets have 2^17 and 2^20 rows.
+/// Per-member limit. The largest late and early cosets have 2^17 and 2^20 rows.
 /// Each FRI layer opens at most 1024 cells and the rotated early trace
 /// at most 2048 rows per tree. Each path level contributes at most one
 /// sibling per opened index, capped by its width.
 pub const MAX_PROOF_BYTES: usize = 8 << 20;
 
-fn supported(shape: &Instance<'_>) -> Result<(), String> {
-    if shape.layout.divisor_cap()? != 0 {
-        return Err("experimental proof requires zero retained divisor cap".into());
+fn members(shape: &Instance<'_>) -> Result<usize, String> {
+    let cap = shape.layout.divisor_cap()? as usize;
+    if shape.mode == Mode::Padded && cap != 0 {
+        return Err("padded proof requires zero retained divisor cap".into());
     }
-    Ok(())
+    Ok(cap + 1)
 }
 
 // Fixed fields in transcript order. Only the late batch needs a length
@@ -125,35 +126,88 @@ pub(super) fn decode(source: &Plan, mode: Mode, bytes: &[u8]) -> Result<([u8; 32
     ))
 }
 
-/// Check one full source `$values` assignment, then prove existence.
-/// Fresh randomness includes a public nonce and, in padded mode, three
-/// independent 64-byte keys drawn before selecting the late field.
+/// Check the complete assignment once. Plain mode shares its bit tree
+/// across exactly cap+1 independently pinned projections. A repeated
+/// certified modulus aborts the entire attempt, with no automatic retry.
 pub fn prove(source: &Plan, mode: Mode, values: &str) -> Result<Vec<u8>, String> {
     let ring = source.compile_ring()?;
     let shape = Instance::new(source, &ring, mode)?;
-    supported(&shape)?;
+    let count = members(&shape)?;
     let mut body = ring.pack(values)?;
     let start = body.len();
     body.resize(shape.bytes, 0);
-    let mut nonce = [0; 32];
-    File::open("/dev/urandom")
-        .and_then(|mut rng| {
-            rng.read_exact(&mut nonce)?;
-            rng.read_exact(&mut body[start..])
-        })
+    let mut rng = File::open("/dev/urandom").map_err(|e| e.to_string())?;
+    rng.read_exact(&mut body[start..])
         .map_err(|e| e.to_string())?;
-    let proof = agreement::prove(&shape, nonce, &body)?;
-    encode(source, mode, nonce, proof)
+    let mut output = Vec::new();
+    agreement::issue(&shape, &body, count, &mut rng, |nonce, proof| {
+        let packet = encode(source, mode, nonce, proof)?;
+        if count == 1 {
+            output = packet;
+        } else {
+            output.extend((packet.len() as u32).to_le_bytes());
+            output.extend(packet);
+        }
+        Ok(())
+    })?;
+    Ok(output)
 }
 
 /// Check a sampled existence proof. This authenticates neither a specific
 /// assignment nor a source-language derivation. See the module caveats.
 pub fn verify(source: &Plan, mode: Mode, bytes: &[u8]) -> Result<(), String> {
+    verify_reader(source, mode, bytes)
+}
+
+/// Derive the total bound from the public plan before reading any bytes.
+/// A single member retains its original framing, including the plain v1
+/// magic. A wider plain proof has no count field or outer header.
+pub fn verify_reader(source: &Plan, mode: Mode, reader: impl Read) -> Result<(), String> {
     let ring = source.compile_ring()?;
     let shape = Instance::new(source, &ring, mode)?;
-    supported(&shape)?;
-    let (nonce, proof) = decode(source, mode, bytes)?;
-    agreement::verify(&shape, nonce, &proof)
+    let count = members(&shape)?;
+    let limit = if count == 1 {
+        MAX_PROOF_BYTES
+    } else {
+        count
+            .checked_mul(4 + MAX_PROOF_BYTES)
+            .ok_or("proof size overflow")?
+    };
+    let mut input = reader.take(limit as u64 + 1);
+    let mut raw = Vec::new();
+    let mut fields = BTreeSet::new();
+    let mut early = None;
+    for _ in 0..count {
+        if count == 1 {
+            input.read_to_end(&mut raw).map_err(|e| e.to_string())?;
+        } else {
+            let mut len = [0; 4];
+            input
+                .read_exact(&mut len)
+                .map_err(|_| "missing projection length")?;
+            let len = u32::from_le_bytes(len) as usize;
+            if !(1..=MAX_PROOF_BYTES).contains(&len) {
+                return Err("invalid projection length".into());
+            }
+            raw.resize(len, 0);
+            input
+                .read_exact(&mut raw)
+                .map_err(|_| "truncated projection")?;
+        }
+        let (nonce, proof) = decode(source, mode, &raw)?;
+        if *early.get_or_insert(proof.early) != proof.early {
+            return Err("different early root".into());
+        }
+        let q = agreement::verify(&shape, nonce, &proof)?;
+        if !fields.insert(q) {
+            return Err("repeated certified modulus".into());
+        }
+    }
+    // Require the end of the underlying stream even for a maximal batch.
+    if input.read(&mut [0]).map_err(|e| e.to_string())? != 0 {
+        return Err("trailing projection bytes".into());
+    }
+    Ok(())
 }
 
 #[test]
@@ -221,4 +275,22 @@ fn certificate_limits() {
     assert_eq!(framing + late + early, 7315377);
     assert!(late <= MAX_LATE_BYTES);
     assert!(framing + late + early <= MAX_PROOF_BYTES);
+}
+
+#[test]
+fn repeated_modulus_aborts_without_retry() -> Result<(), String> {
+    let plan = Plan::parse("NO-NAT-1 256\nv\nv\neq 0 1\n")?;
+    let ring = plan.compile_ring()?;
+    let shape = Instance::new(&plan, &ring, Mode::Plain)?;
+    let body = ring.pack("$values 2 2")?;
+    let mut emitted = 0;
+    let mut nonces = &[19; 64][..];
+    let error = agreement::issue(&shape, &body, 2, &mut nonces, |_, _| {
+        emitted += 1;
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(error, "repeated certified modulus");
+    assert_eq!(emitted, 1);
+    Ok(())
 }

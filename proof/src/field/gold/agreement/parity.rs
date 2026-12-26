@@ -128,5 +128,34 @@ fn authenticated_batches() -> Result<(), String> {
     masked[start] ^= 1;
     *masked.last_mut().unwrap() ^= 1;
     reject(packet(TRIANGLE, padded, &masked));
+    plain_batches()
+}
+
+// These are packet checks under the compiled Lean verifier. Individual
+// projections cannot discharge a plan whose cap is positive.
+fn plain_batches() -> Result<(), String> {
+    let mode = gold::Mode::Plain;
+    for (text, values, count) in [
+        ("NO-NAT-1 256\nv\nv\neq 0 1\n", "$values 17 17", 2),
+        ("NO-NAT-1 512\nv\nv\nv\nmul 0 1 2\n", "$values 3 7 21", 5),
+    ] {
+        let source = Plan::parse(text)?;
+        assert_eq!(source.compile_ring()?.retained()?.divisor_cap()? + 1, count);
+        let proof = gold::prove(&source, mode, values)?;
+        gold::verify(&source, mode, &proof)?;
+        let accepted = check(&packet(text, mode, &proof)).unwrap();
+        assert!(accepted.status.success());
+        assert_eq!(accepted.stdout, b"verified 1 batches\n");
+
+        let length = u32::from_le_bytes(proof[..4].try_into().unwrap()) as usize;
+        let first = &proof[..4 + length];
+        let second = &proof[first.len()..];
+        let length = u32::from_le_bytes(second[..4].try_into().unwrap()) as usize;
+        let duplicate = [first, first, &second[4 + length..]].concat();
+        for bad in [&first[4..], &proof[first.len()..], &duplicate] {
+            assert!(gold::verify(&source, mode, bad).is_err());
+            reject(packet(text, mode, bad));
+        }
+    }
     Ok(())
 }

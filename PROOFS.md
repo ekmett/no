@@ -1523,29 +1523,60 @@ target/release/no --air-witness 256 "$src" > "$d/values"
 ```
 
 Check the same file with the [independent Lean reader](proof/lean/README.md#experimental-goldilocks-proofs).
-[GoldVerifier.verify](formal/GoldVerifier.lean) derives the public
-requests from the plan and late proof, then checks the Goldilocks proof
-through the end of the file.
+Use the original plan bytes, including whitespace. In both modes the
+prover stores each random 32-byte public nonce in the proof file.
 
 ```sh
 proof/lean/build.sh
 proof/lean/.lake/build/bin/no-lean-projection --verify-gold plain "$d/plan" "$d/proof"
 ```
 
-`prove` checks the full `$values` assignment and requires a fresh output
-path. To try `padded`, use that mode and a new proof path for the prover
-and both verifiers. The [padded layout](proof/src/field/gold/layout.rs)
+`prove` checks one full `$values` record (up to 1 MiB) and requires a
+fresh output path. To try `padded`, use that mode and a new proof path
+for the prover and both verifiers. The [padded layout](proof/src/field/gold/layout.rs)
 uses random spare rows and polynomial masks. Neither mode provides a
 zero-knowledge guarantee.
 
 **Regenerate v1 and v2 padded proofs.** Rust and Lean accept only
-`NO-GOLD-EXPERIMENT-3` for `padded`. The `plain` format remains
+`NO-GOLD-EXPERIMENT-3` for `padded`. Each `plain` packet uses
 `NO-GOLD-EXPERIMENT-1`.
 
-The [implementation](proof/src/field/gold/protocol.rs) lowers
-comparisons and requires a zero retained divisor cap and at most `2^18`
-early rows. Acceptance depends on [oracle binding and sampling
-assumptions](SOUNDNESS.md#linked-goldilocks-trial).
+#### How many packets does a proof need?
+
+Both readers derive the [retained divisor cap](proof/src/tape/retained.rs)
+`C` from the public plan after comparison lowering. In Rust, use
+`plan.compile_ring()?.retained()?.divisor_cap()?`. The plan must fit the
+[compiler limits](#comparisons-as-ring-equations). The public layout
+allows at most `2^15` late and `2^18` early rows.
+
+| Mode | `C = 0` | `C > 0` |
+| --- | --- | --- |
+| `plain` | One v1 packet | Exactly `C + 1` length-prefixed v1 packets |
+| `padded` | One v3 packet | Rejected |
+
+The 256-bit triangle has cap zero. A multiplication with three unrestricted
+256-bit wires has cap two, even for small values. Use the same commands
+to produce and verify all three packets in one file.
+
+```sh
+printf '%s\n' 'NO-NAT-1 256' v v v 'mul 0 1 2' > "$d/product"
+echo '$values 2 3 6' > "$d/factors"
+"$gold" prove plain "$d/product" "$d/factors" "$d/product.proof"
+"$gold" verify plain "$d/product" "$d/product.proof"
+proof/lean/.lake/build/bin/no-lean-projection --verify-gold plain "$d/product" "$d/product.proof"
+```
+
+The [prover](proof/src/field/gold/agreement.rs) builds the input bit tree
+once. Each packet repeats both sampled proofs with its own nonce. All
+packets must have the same input root and distinct certified primes.
+A repeated prime aborts generation.
+
+The [reader](proof/src/field/gold/protocol.rs) limits each packet to
+8 MiB. A single packet has no length prefix. In a batch of up to five
+packets, each packet has a four-byte little-endian length prefix.
+The plan fixes the count. Both readers reject trailing bytes.
+See the [single-packet](SOUNDNESS.md#linked-goldilocks-trial) and
+[batch](SOUNDNESS.md#plain-proofs-over-several-primes) assumptions.
 
 ### Two witnesses for one displayed answer
 

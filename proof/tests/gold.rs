@@ -87,15 +87,67 @@ fn padded_packet() {
     independent_reader("padded");
 }
 
-#[test]
-fn unsupported_projection() -> Result<(), String> {
-    let source = Plan::parse("NO-NAT-1 512\nv\nv\nmul 0 0 1\neq 1 1\n")?;
-    assert!(source.compile_ring()?.retained()?.divisor_cap()? > 0);
-    for mode in [Mode::Plain, Mode::Padded] {
-        let error = gold::prove(&source, mode, "$values 3 9").unwrap_err();
-        assert!(error.contains("divisor cap"));
-        assert_eq!(gold::verify(&source, mode, &[]).unwrap_err(), error);
+fn frames(mut proof: &[u8], count: usize) -> Vec<&[u8]> {
+    let mut frames = Vec::new();
+    for _ in 0..count {
+        let len = u32::from_le_bytes(proof[..4].try_into().unwrap()) as usize;
+        assert!(len <= gold::MAX_PROOF_BYTES);
+        let (frame, tail) = proof.split_at(4 + len);
+        assert!(frame[4..].starts_with(b"NO-GOLD-EXPERIMENT-1\0"));
+        frames.push(frame);
+        proof = tail;
     }
+    assert!(proof.is_empty());
+    frames
+}
+
+#[test]
+fn plain_distinct_fields_and_one_root() -> Result<(), String> {
+    let plan = Plan::parse("NO-NAT-1 256\nv\nv\neq 0 1\n")?;
+    assert_eq!(plan.compile_ring()?.retained()?.divisor_cap()?, 1);
+    let make = |record| gold::prove(&plan, Mode::Plain, record);
+    assert!(make("$values 1 2").is_err());
+    let a = make("$values 1 1")?;
+    let b = make("$values 2 2")?;
+    let check = |data: &[u8]| gold::verify(&plan, Mode::Plain, data);
+    check(&a)?;
+    check(&b)?;
+    let a = frames(&a, 2);
+    let b = frames(&b, 2);
+    // Both inputs are valid. An independently checked field from another
+    // assignment still cannot be used as the second projection.
+    assert!(check(&[a[0], b[1]].concat())
+        .unwrap_err()
+        .contains("early root"));
+    assert!(check(&[a[0], a[0]].concat())
+        .unwrap_err()
+        .contains("repeated"));
+    check(&[a[1], a[0]].concat())?;
+    assert!(check(&a[0][4..]).is_err());
+    assert!(check(a[0]).is_err());
+    assert!(check(&[a[0], a[1], a[0]].concat()).is_err());
+    for len in [0, gold::MAX_PROOF_BYTES as u32 + 1, u32::MAX] {
+        assert!(check(&len.to_le_bytes()).unwrap_err().contains("length"));
+    }
+    Ok(())
+}
+
+#[test]
+fn wide_product_requires_all_projections() -> Result<(), String> {
+    let source = Plan::parse("NO-NAT-1 512\nv\nv\nmul 0 0 1\neq 1 1\n")?;
+    assert_eq!(source.compile_ring()?.retained()?.divisor_cap()?, 4);
+    let error = gold::prove(&source, Mode::Padded, "$values 3 9").unwrap_err();
+    assert!(error.contains("divisor cap"));
+    assert_eq!(gold::verify(&source, Mode::Padded, &[]).unwrap_err(), error);
+    let proof = gold::prove(&source, Mode::Plain, "$values 3 9")?;
+    let check = |data: &[u8]| gold::verify(&source, Mode::Plain, data);
+    check(&proof)?;
+    let all = frames(&proof, 5);
+    assert!(check(&all[..4].concat()).is_err());
+    assert!(check(&proof[..proof.len() - 1]).is_err());
+    assert!(check(&all[0][4..]).is_err());
+    let other = Plan::parse("NO-NAT-1 512\nv\nv\nmul 0 0 1\neq 0 0\n")?;
+    assert!(gold::verify(&other, Mode::Plain, &proof).is_err());
     Ok(())
 }
 

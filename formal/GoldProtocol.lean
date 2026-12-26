@@ -176,6 +176,15 @@ def Result.late (r : Result) := r.reply.late
 def Result.values (r : Result) := r.reply.values
 def Result.saltNonce (r : Result) := r.mask.map fun _ => r.nonce
 
+-- Called only after checking the statement and the frame. The
+-- single-packet and plain CRT readers use the identical late route.
+def assemble (hash : NativeFri.Suite) (fuel : Nat) (m : Mode) (p : Record.Plan)
+    (raw : Bytes) (f : Frame) : Option Result := do
+  let compiled := NativeProjection.digest hash (Compare.render (ring p))
+  let pin := hash.b3 (preimage m p raw compiled f.nonce f.early) 32
+  let result ← route hash fuel m p raw compiled pin f.nonce f.late
+  return ⟨p,2^depth p m,pin,f.nonce,result,f.early,f.helper,f.mask,f.opening⟩
+
 def readChecked (hash : NativeFri.Suite) (fuel : Nat) (m : Mode)
     (source : String) (proof : Bytes) : Option Result := do
   let p ← TextRecord.decodePlan source
@@ -183,10 +192,7 @@ def readChecked (hash : NativeFri.Suite) (fuel : Nat) (m : Mode)
   let f ← parse m raw proof
   guard (Compare.supported p && zeroCap p)
   guard (total p m + m.r < 2^18)
-  let compiled := NativeProjection.digest hash (Compare.render (ring p))
-  let pin := hash.b3 (preimage m p raw compiled f.nonce f.early) 32
-  let result ← route hash fuel m p raw compiled pin f.nonce f.late
-  return ⟨p,2^depth p m,pin,f.nonce,result,f.early,f.helper,f.mask,f.opening⟩
+  assemble hash fuel m p raw f
 
 def emit (m : Mode) (raw : Bytes) (f : Frame) :=
   header m raw ++ f.nonce ++ f.early ++ f.late.trace ++ f.late.mask ++

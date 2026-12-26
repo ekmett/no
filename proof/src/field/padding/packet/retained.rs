@@ -81,18 +81,33 @@ fn bind(
     })
 }
 
+// This checked integer record is independent of the selected field.
+pub(in crate::field) struct Witness<'a> {
+    words: Vec<u16>,
+    coins: &'a [u8],
+}
+impl<'a> Witness<'a> {
+    pub(in crate::field) fn read(instance: &Instance<'_>, body: &'a [u8]) -> Result<Self, String> {
+        if body.len() != instance.bytes {
+            return Err("wrong Goldilocks payload length".into());
+        }
+        let layout = &instance.layout;
+        let (payload, coins) = body.split_at(layout.payload_bytes());
+        Ok(Self {
+            words: layout.reconstruct(payload)?,
+            coins,
+        })
+    }
+}
+
 pub(in crate::field) fn prove(
     instance: &Instance<'_>,
     pin: [u8; 32],
-    body: &[u8],
+    witness: &Witness<'_>,
     salts: [super::Salts; 2],
 ) -> Result<(Packet, Bound), String> {
-    if body.len() != instance.bytes {
-        return Err("wrong Goldilocks payload length".into());
-    }
+    let Witness { words, coins } = witness;
     let layout = &instance.layout;
-    let (payload, coins) = body.split_at(layout.payload_bytes());
-    let words = layout.reconstruct(payload)?;
     let width = layout.limbs();
     let f = &Field::select(&pin)?;
     let rows = layout.ring_rows().map(|i| {
@@ -146,7 +161,7 @@ mod tests {
         let (packet, bound) = super::prove(
             instance,
             pin,
-            body,
+            &super::Witness::read(instance, body)?,
             [Salts::draw(a, n, &mut rng)?, Salts::draw(b, n, &mut rng)?],
         )?;
         Ok((packet, bound.request))
