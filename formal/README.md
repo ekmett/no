@@ -7189,6 +7189,13 @@ conditional charge for one candidate draw. The estimate assumes ranges
 and public constants on the fixed assignment. It supplies no verification
 of hidden ranges and does not change verifier acceptance.
 
+[MultiProjection.lean](MultiProjection.lean) considers a prospective
+extension with k fixed slots per pin. Each uses the existing first-success
+candidate selector. `single` multiplies conditional projection bounds
+across slots. `attempts` counts all first-use pins, including abandoned
+ones. See [repeated projection](../SOUNDNESS.md#prospective-repeated-projection)
+for the assumptions and the effect of rejecting duplicate moduli.
+
 [Bridge.lean](Bridge.lean) connects each exact gate to modular checks on
 a single linked column. [Air.lean](Air.lean) lowers those gates to five
 columns and applies [the polynomial root bound](Polynomial.lean).
@@ -7518,6 +7525,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Record.check_iff and rejected_count](Record.lean) | Exact checking is equivalent to the decoded relation. For a prepared record that fails, the full-domain trace theorem bounds accepting characteristics. | [Independent reader](CheckRecord.lean) and [runtime](../proof/src/record.rs) |
 | [No.Bridge.complete, accepted_count and enough](Bridge.lean) | Exact acceptance implies linked modular acceptance. A fixed false assignment passes at most the public divisor bound, so exceeding it gives deterministic acceptance of the integer statement. | [Replay](../proof/src/record.rs) and [bounds](../proof/src/opening.rs) |
 | [No.FirstFailure.first, cap_le and trial_rate](FirstFailure.lean) | Price the first failed equation of a fixed assignment using only public widths and earlier gates. | [Plan magnitudes](../proof/src/tape/magnitude.rs) |
+| [No.MultiProjection.single, attempts and distinct](MultiProjection.lean) | Projection only, for a fixed record per pin and all prescribed late characteristics. | [Prospective repetition](../SOUNDNESS.md#prospective-repeated-projection) |
 | [No.Polynomial.Degree.zeros](Polynomial.lean) | A polynomial of degree at most d vanishing at more than d distinct points vanishes everywhere. | [Quotient check](../proof/src/field/padding.rs) |
 | [No.Air.trace_iff](Air.lean) | Arithmetic constraints on the lowered rows and exact side conditions are equivalent to the linked modular check, including arbitrary inactive payloads. | [Selectors](../proof/src/field/padding.rs) |
 | [No.Air.false_trace_count](Air.lean) | The full-domain quotient check on linked, covered, degree-bounded traces inherits the public bound on accepting characteristics. | [Projection soundness](../SOUNDNESS.md) |

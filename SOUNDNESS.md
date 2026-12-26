@@ -282,6 +282,42 @@ At `T = 2^20`, the 512-bit example gives about `2^-85.4`. A target of
 with this cap. These are conservative bounds for the projection term.
 Prime density still matters to runtime and the chance of honest rejection.
 
+### Prospective repeated projection
+
+The current command selects one characteristic. [MultiProjection.lean](formal/MultiProjection.lean)
+studies a possible extension. Fix the whole bounded record and its pin
+before the first relevant query. Fix k positive slots and a cap of A
+candidate pairs per slot in advance. Use disjoint addresses
+`(pin, slot, counter)` and determine all k characteristics before
+committing any field trace. Each slot takes its first passing candidate
+and rejects on exhaustion. Every slot must pass the linked modular
+checks on the same integers, with exact omitted definitions in the
+residual layout.
+
+At each new pin, assume that each masked index has conditional mass at
+most `1/2^124` after any history of earlier labelled replies, including
+the witness words. The ideal table includes unused counters. Distinct
+labels alone do not establish this law. With D given by the
+[public first-failure bound](formal/FirstFailure.lean), the proof
+charges at most `A D / 2^124` for the next slot on the tapes that passed
+every earlier slot. It never conditions on finding a prime.
+
+For at most T pins across the entire adaptive search,
+
+```
+Pr[any false record survives all k projections] ≤ min(1, T (A D / 2^124)^k).
+```
+
+Count each pin at first use, including retries with new nonces and
+abandoned attempts. Reusing a pin reuses its fixed record and replies.
+Choosing a favorable subset of slots after the draws falls outside this
+bound. The product allows equal moduli in different slots. With the
+additional rule that duplicates reject, k greater than D rules out
+survival deterministically by the [distinct divisor argument](#public-bound-for-one-assignment).
+Resampling duplicates would change the selection rule and needs separate
+accounting. Only the projection term is amplified here. Commitment,
+opening, low-degree and transcript errors retain their own obligations.
+
 ## Linking the arithmetic table
 
 Choose the trace layout independently of the witness. The

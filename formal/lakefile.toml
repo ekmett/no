@@ -479,6 +479,7 @@ roots = [
   "ResidualRun",
   "FirstFailure",
   "Retry",
+  "MultiProjection",
   "NativeAddress",
   "NativeRetry",
   "NativePrior",
