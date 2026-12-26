@@ -1,5 +1,5 @@
 import ScalarView
-import SaltedBatch
+import AdaptiveBatch
 
 /- Select the weights after the commitments. The independent labels
    initialize the same roots as the honest salted trees, even though their
@@ -10,36 +10,6 @@ noncomputable section
 set_option exponentiation.threshold 520
 
 variable {X Y V A : Type} {k q n : Nat}
-
--- Both sides draw from fixed populations before applying the public
--- script. The list lengths may differ across sides, but never by script.
-private theorem mixture {C : Type} (cs : List C) (xs : List X) (ys : List Y)
-    (f : C → X → V) (g : C → Y → V)
-    (law : ∀ c, Close k q (xs.map (f c)) (ys.map (g c))) :
-    Close k q (FrameView.withMask cs f xs) (FrameView.withMask cs g ys) := by
-  intro event
-  have sum :
-      B * (ys.length * Distance.count (FrameView.withMask cs f xs) event) ≤
-      B * (xs.length * Distance.count (FrameView.withMask cs g ys) event) +
-      (k*q*xs.length)*ys.length*cs.length := by
-    induction cs with
-    | nil => simp [FrameView.withMask,Distance.count,Distance.total]
-    | cons c cs ih =>
-      have one := law c event
-      simp only [List.length_map] at one
-      unfold FrameView.withMask at *
-      rw [List.flatMap_cons,List.flatMap_cons,Proximity.count_append,Proximity.count_append,
-        List.length_cons,Nat.mul_succ,Nat.mul_add,Nat.mul_add,Nat.mul_add,Nat.mul_add]
-      omega
-  have len {T : Type} (h : C → T → V) (ts : List T) :
-      (FrameView.withMask cs h ts).length = cs.length * ts.length := by
-    simp [FrameView.withMask,List.length_flatMap,List.map_const',List.sum_replicate_nat]
-  have scale := Nat.mul_le_mul_left cs.length sum
-  rw [Nat.mul_add cs.length] at scale
-  rw [len,len]
-  simpa only [Nat.mul_assoc,Nat.mul_comm,Nat.mul_left_comm] using scale
-
-abbrev Roots := List Word
 variable (s : Schedule) (cs : List Coins) (xs : List X) (ys : List Y)
   (commitRows : X → Rows) (view : Roots → X → V) (sim : Roots → Y → V)
   (read : V → Rows) (see : Roots → Observer V A n)
@@ -60,30 +30,8 @@ theorem initialized (near : ∀ r, Close k q (xs.map (view r)) (ys.map (sim r)))
     (cover : ∀ r x, x ∈ xs → s.Covers (commitRows x) (read (view r x))) :
     Close 1 (k*q + 2^256*n) (s.execution cs xs commitRows view see)
       (s.model cs ys sim read see) := by
-  let labeled := fun c : Coins => s.roots c.labels c.node
-  let showView := fun (c : Coins) x => (c,view (labeled c) x)
-  let showSim := fun (c : Coins) y => (c,sim (labeled c) y)
-  have prior := mixture cs xs ys showView showSim (k:=k) (q:=q) (by
-    intro c
-    simpa only [List.map_map,showView,showSim,Function.comp_def] using
-      (near (labeled c)).map (c,·))
-  let expose := fun p : Coins × X => showView p.1 p.2
-  have replace : FrameView.withMask cs showView xs =
-      (FrameView.withMask cs Prod.mk xs).map expose := by
-    simp [FrameView.withMask,expose,List.map_flatMap,Function.comp_def]
-  rw [replace] at prior
-  let release := fun z : Coins × V => s.simulator z.1 (read z.2) (see (labeled z.1)) z.2
-  have ref : s.model cs ys sim read see = (FrameView.withMask cs showSim ys).map release := by
-    simp [model,FrameView.withMask,release,showSim,labeled,List.map_flatMap,Function.comp_def]
-  rw [ref]
-  unfold execution
-  simp only [commit_eq]
-  apply lift expose (fun p u => s.actual p.1 (commitRows p.2) u
-    (see (labeled p.1)) (view (labeled p.1) p.2)) release prior
-  intro p hp
-  obtain ⟨c,_,mem⟩ := List.mem_flatMap.mp hp
-  obtain ⟨x,hx,rfl⟩ := List.mem_map.mp mem
-  exact s.observe c _ _ (cover (labeled c) x hx) s.independent_fresh _ _
+  exact adaptive_initialized s cs xs ys commitRows view sim read see
+    (fun _ _ => ⟨s.ids,s.bounded⟩) near cover
 
 #print axioms initialized
 end

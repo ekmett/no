@@ -238,6 +238,16 @@ theorem observe (same : s.Covers w v) (fresh : s.Fresh salts)
   simp only [actual,simulator,s.packets_eq c w v _ same]
   exact s.coupled c w v same fresh _
 
+-- Fixing every salt to the value actually used at that site leaves
+-- the batch and all replies unchanged.
+theorem actual_salt (see : Observer V A n) (z : V) :
+    s.actual c w u see z =
+      s.actual {c with opened := s.salt c u} w (s.salt c u) see z := by
+  have eq : s.salt {c with opened := s.salt c u} (s.salt c u) = s.salt c u := by
+    funext i; simp [salt]
+  unfold actual packets honest cells real
+  rw [eq]
+
 -- Product with the hidden salts. The simulator needs no hidden salts.
 open Classical
 variable {X : Type}

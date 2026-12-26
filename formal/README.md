@@ -7705,6 +7705,24 @@ fix one outside point. Public parameters may enter both rules.
 Any dependence of public roots on secret draws requires a separate
 argument.
 
+[AdaptiveMerkle.joint](AdaptiveMerkle.lean) gives that argument in the
+[ideal salted-tree experiment](AdaptiveBatch.lean). The public roots
+may select the late policy. The resulting late view may select the
+early weights and observer. The joint arithmetic view and roots may
+then select Merkle openings. `indices_iff` characterizes the allowed
+addresses in each tree. Every chosen address must occur in the view,
+and `all` opens exactly those addresses in range.
+
+The field branch, one outside point, cosets, reserve schedule, early
+column layout, tree identities and heights stay fixed. Early and late
+polynomial masks and free cells use independent uniform draws. The
+ideal leaf labels and both salt tapes are independent of the arithmetic
+draws and field selection. Opening choices precede external leaf
+queries. For at most `a` such queries, the event error is bounded by
+`3q/2^512 + a/2^256`. The selected variant also requires the one-input
+selection law and a nonempty branch for a probability interpretation.
+The proof makes no claim for a concrete hash or reuse of these tapes.
+
 [GoldView.lean](GoldView.lean) couples the two masked views on one
 fixed late schedule beginning at the outside point. Draw `3h`
 independent 512-bit reserve words before selection and append their
