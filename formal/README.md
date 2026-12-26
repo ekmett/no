@@ -7782,6 +7782,15 @@ observer may use the late view to choose its queries. No part of this
 argument hides Merkle openings or justifies adaptive transcript hashing,
 conditioning on retries or multiple outside openings.
 
+[ProtectedRandom.draws](ProtectedRandom.lean) constructs the two
+finite populations required by `ScalarView` over Goldilocks and its
+cubic extension. Each free cell in the 35 columns gets one independent
+base-field draw. For a trace of length `n`, each mask uses `2n`
+independent cubic coefficients. Their evaluations on the `4n` embedded
+coset points, extended by zero elsewhere, enumerate every allowed mask
+exactly once. These populations are symbolic. The verifier never
+materializes them.
+
 [AdaptiveScaled.lean](AdaptiveScaled.lean) allows the 25 late weights to
 depend on the outside openings `X(u), R(u)`. A query rule may then use
 these openings and the entire mixed vector `V`. For each reserve tape,
@@ -7847,6 +7856,22 @@ disclosure conditions at every successful field and point. It concerns
 the ideal occupied-label experiment. The prefix correspondence does
 not certify the remaining wire transcript or identify a concrete hash
 with independent ideal labels.
+
+[ProtectedDraws.lean](ProtectedDraws.lean) pairs each field's fold
+challenges with its 512 draw words. [ProtectedSamples.lean](ProtectedSamples.lean)
+derives the observer's point lists in draw order, including repeated
+draws. Native words select opposite pairs. Each Gold word also adds
+the two next-row points. [ProtectedPolicy.lean](ProtectedPolicy.lean)
+turns these lists into legal addresses for all five trees and proves
+that both generated views pass the address check.
+
+[ProtectedStreams.lean](ProtectedStreams.lean) takes the native
+challenges and indices from [GoldLateHonest.draw](GoldLateHonest.lean).
+Only the first three protected roots enter this draw. The Gold list
+comes from [GoldFriBuild.build](GoldFriBuild.lean) at a supplied public
+context. Dummy paths keep the arithmetic simulation total on sampler
+failure. Only successful draws identify the wire indices, so a
+renderer must preserve the failure outcome.
 
 [GoldView.lean](GoldView.lean) couples the two masked views on one
 fixed late schedule beginning at the outside point. Draw `3h`

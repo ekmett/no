@@ -279,7 +279,53 @@ theorem linked {hash fuel m source proof r}
     f,read,encoded,rfl,verified,ctx,rfl,rfl,rfl,rfl,rfl,?_⟩
   cases m <;> cases hm : f.mask <;> simp [Mode.saltNonce,Result.saltNonce,hm] at mode ⊢
 
+-- Byte-level completeness for the outer envelope, independent of
+-- transcript derivation and of the two arithmetic validity checks.
+def Frame.Fits (m : Mode) (raw : Bytes) (f : Frame) :=
+  (emit m raw f).length ≤ 8*2^20 ∧ raw.length = 32 ∧
+  f.nonce.length = 32 ∧ f.early.length = 32 ∧ f.late.trace.length = 32 ∧
+  f.late.mask.length = 32 ∧ f.late.initial.length = 32 ∧
+  f.late.proof.length ≤ 3*2^20 ∧ f.late.proof.length % 32 = 0 ∧ f.helper.length = 32 ∧
+  (f.mask.isSome = true ↔ m = .padded) ∧ (∀ y ∈ f.mask, y.length = 32) ∧
+  m.minimum ≤ f.late.proof.length ∧ 0 < f.opening.length ∧ f.opening.length % 8 = 0
+
+private theorem split_emit {n : Nat} {b : Bytes} (len : b.length = n) (tail : Bytes) :
+    split n (b ++ tail) = some (b,tail) := by
+  subst n
+  simp [split,guard]
+
+private theorem block_emit {x : Bytes} (len : x.length = 32) (tail : Bytes) :
+    BatchBytes.block (x ++ tail) = some (x,tail) := BatchBytes.block_iff.mpr ⟨len,rfl⟩
+
+theorem parse_emit {m : Mode} {raw : Bytes} {f : Frame} (fits : f.Fits m raw) :
+    parse m raw (emit m raw f) = some f := by
+  obtain ⟨small,src,nonce,early,trace,aux,initial,limit,aligned,helper,mode,mask,min,pos,size⟩ := fits
+  have length : decode (little 4 f.late.proof.length) = f.late.proof.length :=
+    roundtrip (Nat.lt_of_le_of_lt limit (by decide))
+  have tag := split_emit (b:=header m raw) rfl
+  have len := split_emit (little_length 4 f.late.proof.length)
+  have late := split_emit (b:=f.late.proof) rfl
+  have tail : blind m (f.mask.getD [] ++ f.opening) = some (f.mask,f.opening) := by
+    cases m <;> cases hm : f.mask <;> simp [hm] at mode mask ⊢
+    · rfl
+    · simp [blind,block_emit mask _]
+  simp only [parse,guard,small,src,and_self,if_true,Option.bind_eq_bind]
+  simp only [emit,List.append_assoc,tag,block_emit nonce _,block_emit early _,block_emit trace _,
+    block_emit aux _,block_emit initial _,len,length,late,block_emit helper _,tail,
+    Option.bind_some,min,limit,aligned,pos,size,and_self,if_true]
+  rfl
+
+theorem parse_iff {m : Mode} {raw proof : Bytes} {f : Frame} :
+    parse m raw proof = some f ↔ proof = emit m raw f ∧ f.Fits m raw := by
+  constructor
+  · intro ok
+    obtain ⟨rfl,rest⟩ := canonical ok
+    exact ⟨rfl,rest⟩
+  · rintro ⟨rfl,fits⟩
+    exact parse_emit fits
+
 #print axioms plain
+#print axioms parse_iff
 #print axioms padded
 #print axioms padded_context
 #print axioms canonical

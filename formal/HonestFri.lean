@@ -162,7 +162,7 @@ def opened (h : Digests A Bytes) (row : Nat → A) (k : Nat) (ids : List Nat) :
 def payload (emit : A → Bytes) (p : BatchBytes.Batch A) :=
   p.rows.flatMap emit ++ p.path.flatten
 
-private theorem decode_batch {h : Digests A Bytes} (size : Sized h) {read : Reader A}
+theorem decode_batch {h : Digests A Bytes} (size : Sized h) {read : Reader A}
     {emit : A → Bytes} (cell : ∀ x, RoundTrip read emit x)
     (row : Nat → A) (k : Nat) (ids : List Nat) :
     RoundTrip (readBatch read k ids) (payload emit) (opened h row k ids) := by
@@ -176,7 +176,7 @@ private theorem decode_batch {h : Digests A Bytes} (size : Sized h) {read : Read
       (packetFor h row k ids) (by simp [packetFor]) (by simp [packetFor])
       (fun x _ => cell x) path tail
 
-private theorem recovers {h : Digests A Bytes} {ids k} (row : Nat → A)
+theorem recovers {h : Digests A Bytes} {ids k} (row : Nat → A)
     (range : InRange k ids) (live : ∃ i, i ∈ ids) :
     (opened h row k ids).root h k ids = some (root h row k) := by
   have sent : produce h row k 2 ids = some (packetFor h row k ids) := packet h row _ _ range
@@ -253,7 +253,7 @@ def write (emit : F → Bytes) (h : Hashes F) (ids : List Nat) (g s u : F)
 
 variable {h : Hashes F} {ids : List Nat} {t : Transcript F}
 
-private theorem dimensions (h : Hashes F) (ids : List Nat) (g s : F) (t : Transcript F) :
+theorem dimensions (h : Hashes F) (ids : List Nat) (g s : F) (t : Transcript F) :
     (scalar h ids g s t).rounds = (betas t).length ∧
     depth ((scalar h ids g s t).openings ids) = (betas t).length ∧
     (roots h g s t).length = (betas t).length := by
@@ -282,7 +282,7 @@ theorem authenticated (h : Hashes F) (g s : F) (t : Transcript F)
     rw [dep]
     exact indexed
 
-private theorem later_roots (size : ∀ k, Sized (h.scalar k)) (g s : F) (t : Transcript F) :
+theorem later_roots (size : ∀ k, Sized (h.scalar k)) (g s : F) (t : Transcript F) :
     ∀ x ∈ roots h g s t, x.length = 32 := by
   induction t generalizing g s with
   | constant => simp [roots]
@@ -301,7 +301,7 @@ private theorem blocks {xs : List Bytes} (sizes : ∀ x ∈ xs, x.length = 32) (
 
 variable {q : Nat} {cast : Nat → F} {emit : F → Bytes}
 
-private theorem read_layers (size : ∀ k, Sized (h.scalar k))
+theorem read_layers (size : ∀ k, Sized (h.scalar k))
     (cell : ∀ x, RoundTrip (readCell q cast) emit x) (g s : F) (t : Transcript F)
     (ids : List Nat) (tail : Bytes) :
     readLayers (readCell q cast) ids (terminal t) ((roots h g s t).zip (betas t))
