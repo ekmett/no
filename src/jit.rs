@@ -317,7 +317,7 @@ fn law(c: &Clause, tree: &[Tree], order: &[usize]) -> String {
         rev = assemble(tree, tree.len() - 1, &b);
     }
     format!(
-        "%check ({} => <h => {}, h => {}>) :\n  0 {} : nat.\n    ({} -o {}) &\n    ({} -o {})\n",
+        "%check ({} => <h => {}, h => {}>) :\n  0 {} : nat.\n    ({} ⊸ {}) &\n    ({} ⊸ {})\n",
         args, fwd, rev, args, src, target, target, src
     )
 }

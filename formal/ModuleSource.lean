@@ -32,8 +32,9 @@ private def tokens (piece : LFSyntax.Layout.Piece) : Except String (List String)
   for _ in words do
     let name :: tail := rest | break
     let start := chars.dropWhile LFSyntax.Layout.space
-    unless name.data.isPrefixOf start do throw "invalid LF token"
-    chars := start.drop name.length
+    let written := LFSyntax.Lexer.spelling name start
+    unless written.data.isPrefixOf start do throw "invalid LF token"
+    chars := start.drop written.length
     if let ':' :: ':' :: more := chars then
       let ":" :: ":" :: item :: after := tail | throw "invalid qualified name"
       unless LFSyntax.identifier name && LFSyntax.identifier item && item.data.isPrefixOf more do
@@ -226,6 +227,9 @@ theorem parsed {owner code f} (ok : parse owner code = .ok f) :
 
 -- A qualified reference is an exact physical spelling. Prose, spaces,
 -- comments and continuations may not join separate pieces of a name.
+#guard (parse none "%synth use : m::a⊸m::a").toOption ==
+    some ⟨none,[],[],["%synth","use",":","m::a","-o","m::a",";"]⟩
+#guard (parse none "%synth use : m::a⊸m ::a").toOption.isNone
 #guard (read none "caller.lno"
   "A caller\n\n> %import m\n> %open m\n> %synth use : m::t\n").toOption ==
     some ⟨none,["m"],["m"],["%synth","use",":","m::t",";"]⟩

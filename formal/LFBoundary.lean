@@ -68,6 +68,8 @@ private theorem separated_scan (allowed : String) (n : Nat) : ∀ xs : List Char
           have short : rest.length < n := by simp at lt;omega
           exact ih rest short _ _ _ empty_head
             (List.forall_mem_cons.mpr ⟨by simp [Unjoined,Plain],done⟩)
+        · exact ih cs (by omega) _ _ _ empty_head
+            (List.forall_mem_cons.mpr ⟨by simp [Unjoined,Plain],done⟩)
         · next rest _ =>
           have short : rest.length < n := by simp at lt;omega
           exact ih rest short _ _ _ empty_head

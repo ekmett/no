@@ -171,7 +171,7 @@ def equations():
     assert change(2,[{"range":span(0,len(sig),len(sig)),"text":"\n"+equation}])==[]
     sym,=doc("documentSymbol")
     assert sym["range"]=={"start":pos(0,0),"end":pos(1,len(equation))}
-    assert doc("hover",position=pos(1,0))["contents"]["value"]=="copy : {0 A : type}. A -o A"
+    assert doc("hover",position=pos(1,0))["contents"]["value"]=="copy : {0 A : type}. A ⊸ A"
     assert doc("definition",position=pos(1,1))[0]["range"]==span(0,0,4)
     assert doc("definition",position=pos(1,len(equation)))[0]["range"]==span(1,5,6)
     action,=doc("codeAction",range=span(1,0,4),context={"diagnostics":[]})
@@ -206,7 +206,7 @@ def public_bindings():
     assert doc("prepareRename", position=pos(1, 1)) is None
     actions = doc("codeAction", range=span(2, 0, 7), context={"diagnostics": []})
     edits = [action["edit"]["documentChanges"][0]["edits"] for action in actions]
-    assert any(len(es) == 1 and es[0]["newText"].startswith("public ident : ") for es in edits), edits
+    assert any(len(es) == 1 and es[0]["newText"].startswith("public ident : {0 A : type}. A ⊸ A = ") for es in edits), edits
     assert replace(3, "public : nat -> nat\npublic x = x\na = public 1") == []
     assert doc("definition", position=pos(2, 5))[0]["range"] == span(0, 0, 6)
     close(3)
@@ -348,7 +348,24 @@ def classes():
                 assert doc("definition", position=point(8,3)) is None
                 assert doc("completion", position=point(8,3)) == methods
         assert replace(v+1, code(live)) == []
-        close(v+1)
+        # Exercise a compact arrow between names in both file formats.
+        sig = "copy : A⊸A"
+        assert replace(v+2, code(sig)) == []
+        data = doc("semanticTokens/range", range=where(0,8,10))["data"]
+        arrow = point(0,8)
+        assert data == [arrow["line"],arrow["character"],1,7,0, 0,1,1,3,0], data
+        assert doc("definition", position=point(0,9))[0]["range"] == where(0,7,8)
+        edits = doc("rename", position=point(0,9), newName="Element")["documentChanges"][0]
+        assert [e["range"] for e in edits["edits"]] == [where(0,i,i+1) for i in (7,9)]
+        assert change(v+3, [{"range":where(0,8,9), "text":"-o"}]) == []
+        assert doc("prepareRename", position=point(0,10)) == where(0,10,11)
+        assert doc("hover", position=point(0,1))["contents"]["value"] == "copy : {0 A : type}. A⊸A"
+        assert change(v+4, [{"range":where(0,8,10), "text":"⊸"}]) == []
+        assert doc("prepareRename", position=point(0,9)) == where(0,9,10)
+        spaces = doc("rangeFormatting", range=where(0,7,10),
+                     options={"tabSize":2,"insertSpaces":True})
+        assert spaces == [{"range":where(0,i,i), "newText":" "} for i in (8,9)]
+        close(v+4)
     uri, td = previous
 
 
@@ -387,7 +404,7 @@ def literate():
     assert doc("semanticTokens/range", range=span(5, 0, 16))["data"] == []
     assert doc("semanticTokens/range", range=span(2, 0, 14))["data"][:3] == [2, 2, 5]
     hover = doc("hover", position=pos(8, 26))["contents"]["value"]
-    assert "ident : alpha -o alpha" in hover and "missing" not in hover, hover
+    assert "ident : alpha ⊸ alpha" in hover and "missing" not in hover, hover
     assert doc("definition", position=pos(8, 26))[0]["range"] == span(3, 9, 14)
     edits = action(3, 2, 8)
     assert len(edits) == 2 and all(e["range"]["start"]["character"] > 0 for e in edits)
@@ -451,10 +468,10 @@ def disk_overlay():
     assert message(main, 1) == []
 
     def check(row, version):
-        assert at(lib, "hover", row, 5)["contents"]["value"] == "api::step : a -o a"
-        assert at(lib, "hover", row, 14)["contents"]["value"] == "step : color -o color"
+        assert at(lib, "hover", row, 5)["contents"]["value"] == "api::step : a ⊸ a"
+        assert at(lib, "hover", row, 14)["contents"]["value"] == "step : color ⊸ color"
         assert at(lib, "hover", row+4, 16)["contents"]["value"] == "C : color (inferred, quantity 0)"
-        assert at(main, "hover", 4, 10)["contents"]["value"] == "lib::id : {0 A : type}. A -o A"
+        assert at(main, "hover", 4, 10)["contents"]["value"] == "lib::id : {0 A : type}. A ⊸ A"
         refs = at(main, "references", 4, 20, context={"includeDeclaration": True})
         sites = {api: span(1, 2, 6), lib: span(row, 4, 8), main: span(4, 13, 22)}
         assert len(refs) == 3 and {r["uri"]: r["range"] for r in refs} == sites, refs
@@ -712,7 +729,7 @@ def run():
     syms=doc("documentSymbol")
     assert [x["name"] for x in syms]==["u","id"]
     assert syms[1]["selectionRange"]==span(1,0,2)
-    assert doc("hover",position=pos(2,8))["contents"]["value"]=="id : u -o u"
+    assert doc("hover",position=pos(2,8))["contents"]["value"]=="id : u ⊸ u"
     assert doc("definition",position=pos(2,8))==[{"uri":uri,"range":span(1,0,2)}]
     refs=doc("references",position=pos(0,0),context={"includeDeclaration":True})
     assert len(refs)==5,refs
@@ -939,9 +956,9 @@ def run():
     # Free uppercase identifiers are declaration-local implicit binders.
     generalized="vec : nat -> type -> type\ncons : A -o vec N A -o vec (add N 1) A\nid : A -o A = x => x\nuse = id 3"
     assert open_doc(generalized)==[]
-    assert doc("hover",position=pos(1,1))["contents"]["value"]=="cons : {0 A : type, 0 N : nat}. A -o vec N A -o vec (add N 1) A"
+    assert doc("hover",position=pos(1,1))["contents"]["value"]=="cons : {0 A : type, 0 N : nat}. A ⊸ vec N A ⊸ vec (add N 1) A"
     assert "N : nat" in doc("hover",position=pos(1,16))["contents"]["value"]
-    assert doc("hover",position=pos(3,7))["contents"]["value"]=="id : {0 A : type}. A -o A"
+    assert doc("hover",position=pos(3,7))["contents"]["value"]=="id : {0 A : type}. A ⊸ A"
     assert len(doc("documentHighlight",position=pos(1,7)))==3
     refs=doc("references",position=pos(1,18),context={"includeDeclaration":True})
     assert len(refs)==3 and all(r["range"]["start"]["line"]==1 for r in refs)
@@ -1101,7 +1118,7 @@ def run():
     assert message(client,1)==[]
     assert at(client,"definition",2,9)==[{"uri":lib,"range":span(0,0,2)}]
     assert at(client,"definition",3,4)==[{"uri":lib,"range":span(0,0,2)}]
-    assert at(client,"hover",2,8)["contents"]["value"]=="lib::id : {0 A : type}. A -o A"
+    assert at(client,"hover",2,8)["contents"]["value"]=="lib::id : {0 A : type}. A ⊸ A"
     assert len(at(client,"documentHighlight",3,4))==2
     assert at(client,"definition",5,26)==[{"uri":client,"range":span(5,14,16)}]
     assert at(client,"prepareRename",7,12) is None
@@ -1165,7 +1182,7 @@ def run():
     assert at(client,"definition",5,4) == [{"uri":book,"range":span(3,4,9)}]
     assert at(client,"definition",5,11) == [{"uri":client,"range":span(2,0,5)}]
     assert at(client,"hover",4,15)["contents"]["value"] == "%class lib::action a"
-    assert at(client,"hover",6,4)["contents"]["value"] == "lib::step : a -o a"
+    assert at(client,"hover",6,4)["contents"]["value"] == "lib::step : a ⊸ a"
     assert {m["label"] for m in at(client,"completion",5,4)} == {"start","step"}
     assert len(at(client,"references",6,4,context={"includeDeclaration":True})) == 3
     assert edited(client,2,implementation+"\nmore = 3") == []

@@ -2832,7 +2832,7 @@ impl Kernel {
                 if q == Qty::Zero && a != TYPE {
                     format!("(0 _ : {domain}. {cod})")
                 } else {
-                    let arrow = if q == Qty::One { "-o" } else { "->" };
+                    let arrow = if q == Qty::One { "⊸" } else { "->" };
                     format!("({domain} {arrow} {cod})")
                 }
             }
@@ -2931,7 +2931,7 @@ impl Kernel {
             Pi(q, a, b, Binder::Arrow) => format!(
                 "({} {} {})",
                 sub(a),
-                if q == Qty::One { "-o" } else { "->" },
+                if q == Qty::One { "⊸" } else { "->" },
                 sub(b)
             ),
             Pi(q, a, b, Binder::Implicit) => {

@@ -584,7 +584,14 @@ impl Parser {
                         line
                     ));
                 }
-                if c == b'"' {
+                let glyph = if c.is_ascii() {
+                    None
+                } else {
+                    s[start..].chars().next().filter(|&ch| ch == '⊸')
+                };
+                if let Some(ch) = glyph {
+                    i = start + ch.len_utf8();
+                } else if c == b'"' {
                     while i < bytes.len() && bytes[i] != b'"' {
                         i += 1;
                     }
@@ -620,7 +627,9 @@ impl Parser {
                 } else if !layout.labels() && s[start..].starts_with("-o") {
                     i += 1;
                 }
-                column += i - start;
+                // Layout sees one symbol. Keep the full source span
+                // even when the parser uses its ASCII spelling.
+                column += if glyph.is_some() { 1 } else { i - start };
                 let mut token = Token {
                     case_keyword: false,
                     public_marker: false,
@@ -628,7 +637,12 @@ impl Parser {
                     end: base + i,
                     separator: None,
                     local: None,
-                    text: s[start..i].to_string(),
+                    text: if glyph == Some('⊸') {
+                        "-o"
+                    } else {
+                        &s[start..i]
+                    }
+                    .to_string(),
                     line,
                 };
                 after_public = first && token.text == "public";
@@ -2804,6 +2818,26 @@ mod tests {
         assert_eq!(
             graph("1 x : nat, y : nat. nat")?,
             graph("(1 x : nat, y : nat) -> nat")?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn linear_arrow_alias_retains_source_spans() -> Result<(), String> {
+        let text = "use : nat⊸nat = x => x # ⊸\n%query p \"⊸\"";
+        let parsed = Parser::new(text)?;
+        let arrows: Vec<_> = parsed.tokens.iter().filter(|t| t.text == "-o").collect();
+        assert_eq!(arrows.len(), 1);
+        assert_eq!(&text[arrows[0].start..arrows[0].end], "⊸");
+        assert!(parsed.tokens.iter().any(|t| t.text == "\"⊸\""));
+        let graph = |src: &str| -> Result<String, String> {
+            let mut k = Kernel::new(10_000);
+            Parser::new(src)?.run(&mut k, false)?;
+            k.core_text("use")
+        };
+        assert_eq!(
+            graph("use : nat⊸nat = x => x")?,
+            graph("use : nat-o nat = x => x")?
         );
         Ok(())
     }

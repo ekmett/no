@@ -27,6 +27,7 @@ def scan : List Char → String → List String → Bool → optParam String mar
       | '#',_ => scan cs "" done true allowed
       | '-', '>'::rest => scan rest "" ("->"::done) false allowed
       | '-', 'o'::rest => scan rest "" ("-o"::done) false allowed
+      | '⊸', _ => scan cs "" ("-o"::done) false allowed
       | '=', '>'::rest => scan rest "" ("=>"::done) false allowed
       | '%',_ =>
         if done.isEmpty || done.head? == some "where" then
@@ -40,6 +41,18 @@ def scan : List Char → String → List String → Bool → optParam String mar
 termination_by xs _ _ _ _ => xs.length
 decreasing_by all_goals subst_vars; simp_wf <;> omega
 
+-- Readers that track physical columns or adjacent names must advance
+-- over the spelling in the source, even for a normalized token.
+def spelling (token : String) (chars : List Char) :=
+  if token == "-o" && chars.head? == some '⊸' then "⊸" else token
+
+theorem linear_arrow (cs : List Char) (word : String) (out : List String) (allowed : String) :
+    scan ('⊸' :: cs) word out false allowed =
+      scan ('-' :: 'o' :: cs) word out false allowed := by
+  rw [scan,scan]
+  rfl
+
+#print axioms linear_arrow
 end Lexer
 open Lexer
 
@@ -354,6 +367,7 @@ def tokensWith (allowed : String) (src : String) :=
 
 def tokens (src : String) := tokensWith marks src
 
+#guard tokens "f : A⊸A ⊸ B" == ["f",":","A","-o","A","-o","B",";"]
 #guard tokens "x : (nat
 -> nat)
 y : nat" == ["x",":","(","nat","->","nat",")",";","y",":","nat",";"]

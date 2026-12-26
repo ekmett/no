@@ -87,10 +87,11 @@ private def line (prior : Option State) (chars : List Char) : Option (Option Sta
   let mut st := prior.getD {top := col}
   let mut newline := true
   for word in words do
-    guard (word.data.isPrefixOf tail)
+    let written := LFSyntax.Lexer.spelling word tail
+    guard (written.data.isPrefixOf tail)
     st ← token st word col newline
-    let rest := tail.drop word.length
-    col := indent rest (col + word.length)
+    let rest := tail.drop written.length
+    col := indent rest (col + written.length)
     tail := rest.dropWhile space
     newline := false
   guard (tail.isEmpty || tail.head? == some '#')
@@ -109,6 +110,9 @@ def tokens (src : String) : List String :=
   if ordinary.contains "let" || ordinary.contains "where" || ordinary.contains "in" then
     (localTokens src).getD ["<invalid>"]
   else ordinary
+
+#guard tokens "f : A⊸A = let x = y in x" ==
+  ["f",":","A","-o","A","=","let","x","=","y",";","<close>","in","x",";"]
 
 theorem unchanged {src : String} (noLet : "let" ∉ LFSyntax.tokens src)
     (noWhere : "where" ∉ LFSyntax.tokens src) (noIn : "in" ∉ LFSyntax.tokens src) :

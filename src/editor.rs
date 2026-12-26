@@ -21,6 +21,22 @@ fn signature_body(tokens: &[Token], mut at: usize, end: usize) -> usize {
     at
 }
 
+// Reprint only linear arrows. A raw text replacement would also
+// rewrite comments, quoted strings and mode labels such as -out.
+fn signature_text(source: &str, tokens: &[Token], first: usize, end: usize) -> String {
+    let mut text = String::new();
+    let mut start = tokens[first].start;
+    for t in &tokens[first..end] {
+        if t.text == "-o" {
+            text.push_str(&source[start..t.start]);
+            text.push('⊸');
+            start = t.end;
+        }
+    }
+    text.push_str(&source[start..tokens[end].start]);
+    text
+}
+
 // A rename may change a written name. It must preserve all layout
 // delimiters and the identity of every binder.
 fn same_binding(a: &Token, b: &Token) -> bool {
@@ -714,7 +730,7 @@ impl Analysis {
                     format!("%class {} {carrier}", token.text)
                 } else if !prefix.is_empty() {
                     let body = signature_body(&parser.tokens, name + 2, stop);
-                    let rhs = doc.source()[parser.tokens[body].start..parser.tokens[stop].start]
+                    let rhs = signature_text(doc.source(), &parser.tokens, body, stop)
                         .split_whitespace()
                         .collect::<Vec<_>>()
                         .join(" ");
@@ -736,7 +752,7 @@ impl Analysis {
                         Err(_) => token.text.clone(),
                     }
                 } else {
-                    doc.source()[token.start..parser.tokens[stop].start]
+                    signature_text(doc.source(), &parser.tokens, name, stop)
                         .split_whitespace()
                         .collect::<Vec<_>>()
                         .join(" ")
@@ -830,26 +846,27 @@ impl Document {
             match t.text.as_str() {
                 "nat" => "nat : type",
                 "int" => "int : type",
-                "of_nat" => "of_nat : nat -o int",
-                "int_add" | "int_mul" | "sub" => "int -o int -o int",
+                "of_nat" => "of_nat : nat ⊸ int",
+                "int_add" | "int_mul" | "sub" => "int ⊸ int ⊸ int",
                 "int_lt" | "int_ne" => "int -> int -> type",
                 "type" => "Classifier of object types",
+                "-o" => "Linear function type, as in A ⊸ B",
                 "void" => "void : type",
                 "top" => "top : type = not void",
                 "bot" => "bot : type = not ()",
                 "unit" => "unit : ()",
-                "contradict" => "contradict : A -o not A -o R",
-                "toTop" => "toTop : A -o top",
-                "runBot" => "runBot : bot -o top -o R",
+                "contradict" => "contradict : A ⊸ not A ⊸ R",
+                "toTop" => "toTop : A ⊸ top",
+                "runBot" => "runBot : bot ⊸ top ⊸ R",
                 "add" | "mul" => {
                     return Some(format!(
                         r#"{{"contents":{}}}"#,
-                        quote(&format!("{} : nat -o nat -o nat", t.text))
+                        quote(&format!("{} : nat ⊸ nat ⊸ nat", t.text))
                     ))
                 }
                 "lt" | "ne" => "nat -> nat -> type",
                 "not" => "Involutive refutation",
-                "absurd" => "absurd : {0 r : type} -> void -o r",
+                "absurd" => "absurd : {0 r : type} -> void ⊸ r",
                 "unpack" => "Use the witness and refutation of a negated product",
                 "%contra" => "Derive or check a linear refutation map",
                 "%norm" => "Check and normalize a term, displaying de Bruijn indices",
@@ -1057,7 +1074,7 @@ impl Document {
                         (j, j, format!(" = {term}")),
                     ]
                 } else {
-                    let ty = &self.source()[self.tokens[body].start..self.tokens[d.last].start];
+                    let ty = signature_text(self.source(), &self.tokens, body, d.last);
                     vec![(i, j, format!("{marker}{name} : {}{ty} = {term}", d.prefix))]
                 };
                 if let Some(edits) = self.rewrite(&mut previews, d.owner, edits, stop) {
@@ -1382,7 +1399,9 @@ impl Document {
             } else {
                 col
             };
-            let len = units(s);
+            // A normalized token may differ in width from the written
+            // operator. Both its length and the next delta use source units.
+            let len = units(&self.text[t.start..t.end]);
             fields.push(format!(
                 "{},{},{},{},{}",
                 line - last_line,

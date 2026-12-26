@@ -89,11 +89,14 @@ an expected type. See [search](RELATIONS.md) for typed proof reconstruction.
 alpha : type
 beta : type
 f : alpha -o beta
-g : alpha -o beta
-both : alpha -o beta & beta =
+g : alpha ⊸ beta
+both : alpha ⊸ beta & beta =
   x => <f x, g x>
-%check (x => fst (both x)) : alpha -o beta
+%check (x => fst (both x)) : alpha ⊸ beta
 ```
+
+`f` and `g` have the same type. Both spellings of the linear arrow
+require the function to use its argument exactly once.
 
 ## Equations and local definitions
 
@@ -358,8 +361,12 @@ The prelude already declares `nat`, `add` and other primitives. A local
 binder can shadow a global, so `0 add : nat. vec add A` uses that
 index wherever `add` occurs in the body.
 
-Arrows `=>`, `->` and `-o` each form one token. Spaces and `#` line comments
-can separate tokens. For example, `x=>x` and `x => x` parse identically.
+The arrows `=>`, `->` and `⊸` each form one token. You can type the linear
+arrow as ASCII `-o` or Unicode `⊸` (U+22B8). No prints `⊸` in either case.
+For example, `%norm nat -o nat : type` gives `ok %norm = (nat ⊸ nat)`.
+
+Spaces and `#` line comments can separate tokens. The expressions
+`x=>x` and `x => x` parse identically.
 The binder dot works with or without spaces. `x : A.foo` and `x : A. foo`
 have the same meaning. Write `A::foo` to name a member of module `A`,
 even when a local type parameter is also called `A`.
@@ -386,7 +393,7 @@ available like any other identifier.
   grade for unrestricted arguments. Above, `a` is erased and `x`, `y`
   and `p` are unrestricted. In `w x : nat. T w x`, both `w` and `x` are
   names. Implicit brace binders retain their explicit grades.
-- For object arguments `A -o B` and `A -> B` abbreviate linear and
+- For object arguments `A ⊸ B` and `A -> B` abbreviate linear and
   unrestricted products. Application associates left, arrows associate
   right, and `&` binds tighter than arrows. Lambda terms check against
   expected products.

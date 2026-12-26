@@ -76,6 +76,9 @@ references, highlighting and rename. The action **Make inferred parameters
 explicit** inserts the corresponding products and any outer lambdas.
 Formatting preserves the choice of implicit or explicit syntax.
 
+The server accepts both `-o` and `⊸` for a linear arrow. Hovers and
+generated signatures use `⊸`. Formatting preserves the spelling you wrote.
+
 ## Checked edits
 
 Try [transpose](examples/transpose.no). Request a code action on
@@ -86,7 +89,7 @@ Alternatively, put the following in a new buffer.
 
 ```
 alpha : type
-identity : alpha -o alpha = _
+identity : alpha ⊸ alpha = _
 ```
 
 The underscore here marks an unfinished definition. A quick fix there
@@ -100,8 +103,8 @@ It follows the same [import and opening rules](LF.md#type-classes) as `%synth`.
 A hole may also sit under binders or in an application. For example,
 
 ```
-sum : nat -o nat -o nat = x y => add x _
-both : nat -o nat & nat = x => <x, _>
+sum : nat ⊸ nat ⊸ nat = x y => add x _
+both : nat ⊸ nat & nat = x => <x, _>
 ```
 
 The first edit proposes `y`. The other branch in `both` uses `x`, so the
@@ -114,8 +117,8 @@ For several holes in a single typed definition, request the quick fix at
 the first underscore. The server proposes all replacements together.
 
 ```
-plus : nat -o nat -o nat = x y => add _ _
-both : nat -o nat & nat = x => <_, _>
+plus : nat ⊸ nat ⊸ nat = x y => add _ _
+both : nat ⊸ nat & nat = x => <_, _>
 ```
 
 Here the two arguments of `add` must be different and each alternative
