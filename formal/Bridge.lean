@@ -86,6 +86,26 @@ theorem failed_gate {g : Gate} {q : Nat} {v f : Values}
     exact ⟨by unfold gap; omega, divides checked⟩
   all_goals omega
 
+-- Any public bound on the retained residuals suffices. The assignment
+-- and the failing equation stay fixed across all characteristics.
+theorem accepted_count_of_bound {gs : List Gate} {v : Values} {B : Nat} {qs : List Nat}
+    (small : ∀ g ∈ gs, residual v g < 2^B) (falseRecord : ¬ Accept gs v)
+    (sep : qs.Pairwise Nat.Coprime) (large : ∀ q ∈ qs, 2 ^ 253 ≤ q)
+    (passes : ∀ q ∈ qs, ∃ f, Pass gs v f q) :
+    qs.length ≤ (B - 1) / 253 := by
+  unfold Accept at falseRecord
+  obtain ⟨g, hg, wrong⟩ := Classical.not_forall.mp falseRecord |>.imp
+    (fun _ h => Classical.not_imp.mp h)
+  have all : ∀ q ∈ qs, 0 < residual v g ∧ q ∣ residual v g := by
+    intro q hq
+    obtain ⟨f, link, checked⟩ := passes q hq
+    exact failed_gate (link g hg) (checked g hg) wrong
+  cases qs with
+  | nil => simp
+  | cons q qs =>
+    exact Projection.no_nat_count (all q (by simp)).1 (small g hg) sep large
+      (fun p hp => (all p hp).2)
+
 /-- A single fixed assignment fails. Every linked column that passes
     the modular check must use one of the few possible characteristics.
     There is no multiplicative factor for the number of gates. -/
@@ -94,21 +114,11 @@ theorem accepted_count {gs : List Gate} {v : Values} {w : Nat} {qs : List Nat}
     (sep : qs.Pairwise Nat.Coprime) (large : ∀ q ∈ qs, 2 ^ 253 ≤ q)
     (passes : ∀ q ∈ qs, ∃ f, Pass gs v f q) :
     qs.length ≤ (bits w gs - 1) / 253 := by
-  unfold Accept at falseRecord
-  obtain ⟨g, hg, wrong⟩ := Classical.not_forall.mp falseRecord |>.imp
-    (fun _ h => Classical.not_imp.mp h)
+  apply accepted_count_of_bound _ falseRecord sep large passes
+  intro g hg
   have small := bounded (rangeOK g hg)
   have le : exponent w g ≤ bits w gs := bits_least.mp (Nat.le_refl _) g hg
-  have bound := Nat.lt_of_lt_of_le small (Nat.pow_le_pow_right (by decide : 0 < 2) le)
-  have all : ∀ q ∈ qs, 0 < residual v g ∧ q ∣ residual v g := by
-    intro q hq
-    obtain ⟨f, link, checked⟩ := passes q hq
-    exact failed_gate (link g hg) (checked g hg) wrong
-  cases qs with
-  | nil => simp
-  | cons q qs =>
-    exact Projection.no_nat_count (all q (by simp)).1 bound sep large
-      (fun p hp => (all p hp).2)
+  exact Nat.lt_of_lt_of_le small (Nat.pow_le_pow_right (by decide : 0 < 2) le)
 
 /-- Deterministic variant when sufficiently many linked projections of
     one assignment have been checked. Selection need not be random here. -/
@@ -121,6 +131,7 @@ theorem enough {gs : List Gate} {v : Values} {w : Nat} {qs : List Nat}
   intro fail
   exact Nat.not_le.mpr count (accepted_count rangeOK fail sep large passes)
 
+#print axioms accepted_count_of_bound
 #print axioms enough
 #print axioms bits_least
 #print axioms complete

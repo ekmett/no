@@ -7210,16 +7210,26 @@ the slot bounds and omitted equations. The retained rows enforce the
 remaining arithmetic, including equations for the comparison slacks.
 For each qualifying characteristic, a single oracle must meet
 `SampledTrace.Heavy` at enough distinct outside points with the three
-linear answers on those bytes. If the recovered source assignment fails
-or its scratch is wrong, the number of distinct certified characteristics
-meeting this condition is at most `FirstFailure.cap .expanded` on the
-compiled plan. This charges all compiled gates because the policy may
-retain affine definitions.
-For the 256-bit triangle the payload has ten bytes. The conservative
-512-bit projection bound gives a cap of two characteristics. It measures
-the size of a possible integer residual. Authentication, subproof and FRI
-errors, and retries require separate accounting. One observed transcript
-does not establish the frequency premise.
+linear answers on those bytes.
+
+[RetainedBound.lean](RetainedBound.lean) starts from the byte capacities
+actually enforced on retained variables. It propagates bounds through
+omitted definitions, even when their results exceed the widths estimated
+for honest witnesses. The largest residual exponent among the remaining
+equations gives a cap on qualifying characteristics for a false record.
+`cap` takes the smaller of this cap and the expanded first-failure cap.
+The latter can use equations known to hold before the first failure.
+
+For the 256-bit triangle the ten-byte payload allows nine bits per
+replayed leg and sixteen per supplied square. Every retained integer
+residual is below `2^18` in absolute value. This lowers the projection
+cap from two under the 512-bit fallback to zero. By `exact_iff`, one
+full modular pass on the prescribed retained rows is then equivalent
+to exact integer acceptance. By `RetainedSound.accepted_one`, one
+qualifying certified characteristic suffices to recover the original
+assignment and its exact comparison slacks. A single observed transcript
+does not establish the frequency premise. Authentication, subproof
+and FRI errors, and retries still require separate accounting.
 
 [WireSplit.lean](WireSplit.lean) specializes the reverse tape at
 known integers indexed by their original declaration numbers.

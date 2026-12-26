@@ -358,6 +358,7 @@ roots = [
   "AffineWidth",
   "HonestWidths",
   "RetainedRecord",
+  "RetainedBound",
   "CompareWidths",
   "ResidualSweep",
   "DeltaSweep",

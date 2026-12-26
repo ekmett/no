@@ -92,12 +92,12 @@ private theorem sweep (w : Nat) (c : Nat → Nat) (keep : Nat → Bool) (ds : Li
     (fresh : ∀ i ∈ ds.map Def.z, t[i]? = some none)
     (agrees : ∀ d ∈ ds, keep d.z = (scan w c t ds)[d.z]?.join.isSome)
     (ready : Fits w c t (ds.filter fun d => keep d.z) v) :
-    ∀ i, i < t.size → replay (ds.filter fun d => keep d.z) v i < 2^w := by
+    ∀ i, i < t.size → replay (ds.filter fun d => keep d.z) v i <
+      2^width w c (scan w c t ds) i := by
   induction ds generalizing t v with
   | nil =>
     intro i hi
-    exact Nat.lt_of_lt_of_le (ready i hi (by simp))
-      (Nat.pow_le_pow_right (by decide : 0 < 2) (Nat.min_le_left ..))
+    exact ready i hi (by simp)
   | cons d ds ih =>
     have head := scope d (by simp)
     have hz := head d.z (by cases e : d.op <;> simp [Def.gate,e,Gate.reads])
@@ -157,10 +157,16 @@ private theorem begin_ok {c : Nat → Nat} (seed : Sized p c b) :
       · rwa [Nat.min_eq_left h]
       · rw [Nat.min_eq_right h]; exact FirstFailure.literal k
 
-theorem bounded_by {c : Nat → Nat}
+-- An omitted destination has the width propagated by its definition.
+-- The supplied capacity only matters for an actual retained variable.
+@[macro_inline] def propagated (p : Plan) (c : Nat → Nat) :=
+  let t := scan p.width c (initial p) (No.Boundary.definitions .affine p)
+  width p.width c t
+
+theorem propagated_bound {c : Nat → Nat}
     (scope : ∀ g ∈ p.gates, ∀ i ∈ g.reads, i < p.slots.length) (seed : Sized p c b) :
     ∀ i, i < p.slots.length →
-      replay (AffinePartition.definitions p (policy p c)) b i < 2^p.width := by
+      replay (AffinePartition.definitions p (policy p c)) b i < 2^propagated p c i := by
   have region := No.Boundary.region p scope
   have size : (initial p).size = p.slots.length := by simp [initial]
   intro i hi
@@ -172,6 +178,12 @@ theorem bounded_by {c : Nat → Nat}
   · intro d hd
     have slot := No.Boundary.private_slot .affine p d.z (List.mem_map_of_mem hd)
     simp [policy,slot]
+
+theorem bounded_by {c : Nat → Nat}
+    (scope : ∀ g ∈ p.gates, ∀ i ∈ g.reads, i < p.slots.length) (seed : Sized p c b) :
+    ∀ i, i < p.slots.length →
+      replay (AffinePartition.definitions p (policy p c)) b i < 2^p.width :=
+  fun i hi => FirstFailure.widen (propagated_bound scope seed i hi) (Nat.min_le_left ..)
 
 /-- Uniform fallback. The full replay fits even if every residual check fails. -/
 theorem bounded (scope : ∀ g ∈ p.gates, ∀ i ∈ g.reads, i < p.slots.length) (seed : Seed p b) :
@@ -234,6 +246,7 @@ private def chain : Plan :=
   let p : Plan := ⟨16,[none,some 0,none],[.add 0 1 2]⟩
   replay (omitted p) (values [65535,0,65536]) 2 == 65535
 
+#print axioms propagated_bound
 #print axioms bounded_by
 #print axioms bounded
 #print axioms eliminate

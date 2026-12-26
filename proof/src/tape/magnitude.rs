@@ -211,10 +211,12 @@ impl Plan {
     }
 }
 
+type RetainedLayout = (Box<[Option<u8>]>, u32);
+
 impl Tape<'_> {
     // Restart from what the bytes enforce on any payload. Recompute
     // literals from the plan even for transported variable caps.
-    pub(super) fn retained_lengths(&self, caps: &[u32]) -> Result<Box<[Option<u8>]>, String> {
+    pub(super) fn retained_layout(&self, caps: &[u32]) -> Result<RetainedLayout, String> {
         if caps.len() != self.wires.len() || caps.iter().any(|&n| n > self.graph.bits as u32) {
             return Err("invalid retained widths".into());
         }
@@ -229,22 +231,28 @@ impl Tape<'_> {
                 *bits = 8 * bytes;
             }
         }
-        for d in self
-            .graph
-            .definitions()
-            .filter(|d| !d.product_cut(self.graph))
-        {
-            let [x, y] = d.inputs;
-            let rhs =
-                combine(d.product, widths[x], widths[y]).ok_or("magnitude exponent overflow")?;
-            if rhs <= self.graph.bits as u32 {
-                // Replay needs the full computed bound, even if this
-                // destination had a tighter bound on honest records.
-                lengths[d.output] = None;
-                widths[d.output] = rhs;
-            }
+        let mut bound = 0;
+        for (i, &op) in self.graph.gates.iter().enumerate() {
+            let cost = match op {
+                Gate::Eq([x, y]) => widths[x].max(widths[y]),
+                Gate::Add([x, y, z]) | Gate::Mul([x, y, z]) => {
+                    let rhs = combine(matches!(op, Gate::Mul(_)), widths[x], widths[y])
+                        .ok_or("magnitude exponent overflow")?;
+                    if self.affine(i) && rhs <= self.graph.bits as u32 {
+                        // Only a fresh destination can be omitted. Its
+                        // computed width applies to every subsequent use.
+                        lengths[z] = None;
+                        widths[z] = rhs;
+                        continue;
+                    }
+                    // No retained equation can narrow a later operand.
+                    rhs.max(widths[z])
+                }
+                Gate::Lt(_) | Gate::Le(_) | Gate::Ne(_) => continue,
+            };
+            bound = bound.max(cost);
         }
-        Ok(lengths.into_boxed_slice())
+        Ok((lengths.into_boxed_slice(), bound))
     }
 }
 

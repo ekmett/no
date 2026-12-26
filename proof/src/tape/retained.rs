@@ -25,6 +25,7 @@ pub struct Retained<'a> {
     tape: Tape<'a>,
     // None for literals and omitted outputs. Some(0) is a retained zero.
     lengths: Box<[Option<u8>]>,
+    residual_bits: u32,
 }
 
 impl Plan {
@@ -41,8 +42,12 @@ impl Plan {
     // Only a checked compiler may supply tighter public bit exponents.
     pub(crate) fn retained_from_caps(&self, caps: &[u32]) -> Result<Retained<'_>, String> {
         let tape = Tape::compile(self)?;
-        let lengths = tape.retained_lengths(caps)?;
-        Ok(Retained { tape, lengths })
+        let (lengths, residual_bits) = tape.retained_layout(caps)?;
+        Ok(Retained {
+            tape,
+            lengths,
+            residual_bits,
+        })
     }
 }
 
@@ -64,6 +69,26 @@ impl Retained<'_> {
     /// Original gate indices requiring exact verification after expansion.
     pub fn residual_gates(&self) -> impl Iterator<Item = usize> + '_ {
         (0..self.tape.graph.gates.len()).filter(|&i| !self.omitted(i))
+    }
+
+    /// Public B such that every retained ring equation has absolute
+    /// integer residual below 2^B for every payload of the required length.
+    /// Uses the enforced bytes and exact affine replay even if other
+    /// equations fail. Order and disequality still require exact checks.
+    pub fn residual_bits(&self) -> u32 {
+        self.residual_bits
+    }
+
+    /// Upper bound on the distinct selected primes admitting a full modular
+    /// pass for the false assignment expanded from one fixed payload, with
+    /// exact side comparisons. Use the better of the byte and first-failure
+    /// bounds on this same plan. This does not verify a proof.
+    pub fn divisor_cap(&self) -> Result<u32, String> {
+        let first = self
+            .tape
+            .graph
+            .first_failure_bits(crate::Layout::Expanded)?;
+        Ok(self.residual_bits.min(first).saturating_sub(1) / crate::field::PRIME_LOWER_BITS as u32)
     }
 
     /// Required length of the headerless, little-endian retained payload.
@@ -294,7 +319,9 @@ mod tests {
         );
 
         let wide = Plan::parse("NO-NAT-1 512\nv\nk 65536\nv\nle 0 1\nmul 0 2 2\n")?;
+        assert_eq!(wide.retained(Full)?.residual_bits(), 1024);
         let wide = wide.retained(Derived)?;
+        assert_eq!(wide.residual_bits(), 24 + 512);
         compare(&wide, &f, &vec![0xf3; wide.payload_bytes()])?;
         let p = Plan::parse("NO-NAT-1 16\nv\nk 7\nk 0\nadd 1 2 0\n")?;
         compare(&p.retained(Full)?, &f, &[])
@@ -332,6 +359,25 @@ mod tests {
         Ok(())
     }
 
+    // Same controls as No.RetainedBound. The honest cap on wire 2 is
+    // one bit, but it is omitted and its replayed value can reach 256.
+    #[test]
+    fn bounds_cover_false_payloads() -> Result<(), String> {
+        let p = Plan::parse("NO-NAT-1 16\nv\nk 1\nv\nv\nadd 0 1 2\nmul 2 2 3\nle 0 1\nle 2 1\n")?;
+        let t = p.retained(Derived)?;
+        assert_eq!(t.expand(&[255, 0])?, [255, 1, 256, 0]);
+        assert!(t.reconstruct(&[255, 0]).is_err());
+        assert_eq!(t.residual_bits(), 18);
+
+        // Retained writers cannot reduce the byte bound. The independent
+        // first-failure argument may still improve the divisor count.
+        let p = Plan::parse("NO-NAT-1 256\nv\nk 0\nv\neq 0 0\nadd 1 1 0\nmul 0 0 2\n")?;
+        let t = p.retained(Full)?;
+        assert_eq!(t.residual_bits(), 512);
+        assert_eq!(t.divisor_cap()?, 1);
+        Ok(())
+    }
+
     #[test]
     fn rounded_capacities_drive_replay() -> Result<(), String> {
         // Honest y=x+1 is at most 1. An arbitrary one-byte x can make
@@ -365,6 +411,8 @@ mod tests {
         let layout = p.retained(Derived)?;
         assert_eq!(layout.coordinates().collect::<Vec<_>>(), [(0, 0), (2, 0)]);
         assert_eq!(layout.residual_gates().collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(layout.residual_bits(), 0);
+        assert_eq!(layout.divisor_cap()?, 0);
         assert!(layout.pack("$values 0 0 0")?.is_empty());
         assert_eq!(layout.reconstruct(&[])?, [0; 4]);
         assert!(layout.reconstruct(&[0]).is_err());
@@ -428,7 +476,13 @@ mod tests {
         let extended = format!("{record} 6 17 23 0 17 16");
         let f = Field::select(&original.record(record)?.root(&[73; 32]))?;
         let compiled = original.compile_ring()?;
-        compare(&compiled.retained()?, &f, &compiled.pack(record)?)?;
+        let transported = compiled.retained()?;
+        assert_eq!(transported.payload_bytes(), 10);
+        assert_eq!(transported.residual_bits(), 18);
+        assert_eq!(transported.divisor_cap()?, 0);
+        assert_eq!(ring.retained(Derived)?.residual_bits(), 512);
+        assert_eq!(original.retained(Derived)?.residual_bits(), 17);
+        compare(&transported, &f, &compiled.pack(record)?)?;
         assert_eq!(
             original.retained(Derived)?.pack(record)?,
             [7, 24, 49, 0, 64, 2]

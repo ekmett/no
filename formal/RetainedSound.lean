@@ -1,6 +1,6 @@
 import RetainedOpening
 import CompareWidths
-import FirstFailure
+import RetainedBound
 
 /- A fixed byte string supplies the integer input to the sampled-trace
    argument. Frequency is a hypothesis about many challenges to a fixed
@@ -73,30 +73,37 @@ theorem pass {q} (ok : Valid p)
     rw [order] at valid
     exact valid
 
--- The first-failure scan in residual mode would assume every eligible
--- affine definition. Some are retained here, so charge the expanded
--- compiled plan, with no exact-definition premise.
+-- The public bound uses the actual payload capacities and replay
+-- estimates. No hypothesis on the truth of earlier comparisons is needed.
+theorem count_of_pass (ok : Valid p)
+    (read : reconstructWith (compile p) (CompareWidths.profile p) b = some (ins,xs))
+    (bad : ¬(check p (ins.take (p.slots.count none)) = true ∧
+      ins.drop (p.slots.count none) = witness (values (xs.take p.slots.length)) p.gates))
+    (distinct : qs.Nodup) (cert : ∀ q ∈ qs, Candidates.Certified q)
+    (passes : ∀ q ∈ qs, ∃ f, Bridge.Pass (compile p).gates (values xs) f q) :
+    qs.length ≤ RetainedBound.cap (compile p) (CompareWidths.profile p) := by
+  have failed : check (compile p) ins = false := by
+    apply Bool.eq_false_iff.mpr
+    intro accepted
+    exact bad ((compiledWith ok read).2.2.mp ((residualWith read).2.mp accepted))
+  obtain ⟨sep,large⟩ := Candidates.bounds distinct cert
+  exact RetainedBound.count read failed sep large passes
+
 theorem count (ok : Valid p)
     (read : reconstructWith (compile p) (CompareWidths.profile p) b = some (ins,xs))
     (bad : ¬(check p (ins.take (p.slots.count none)) = true ∧
       ins.drop (p.slots.count none) = witness (values (xs.take p.slots.length)) p.gates))
     (distinct : qs.Nodup) (cert : ∀ q ∈ qs, Candidates.Certified q)
     (passes : ∀ q ∈ qs, FrequentAt p b q) :
-    qs.length ≤ FirstFailure.cap .expanded (compile p) := by
-  have failed : check (compile p) ins = false := by
-    apply Bool.eq_false_iff.mpr
-    intro accepted
-    exact bad ((compiledWith ok read).2.2.mp ((residualWith read).2.mp accepted))
-  obtain ⟨sep,large⟩ := Candidates.bounds distinct cert
-  exact FirstFailure.accepted_count (m:=.expanded) (priorWith read).2.1 failed
-    (by intro h; contradiction) sep large (fun q h => ⟨_,pass ok read (passes q h)⟩)
+    qs.length ≤ RetainedBound.cap (compile p) (CompareWidths.profile p) :=
+  count_of_pass ok read bad distinct cert (fun q h => ⟨_,pass ok read (passes q h)⟩)
 
 -- No original inputs or scratch values are supplied as premises.
 theorem accepted (ok : Valid p)
     (len : b.length = (widths (compile p) (CompareWidths.profile p)).sum)
     (distinct : qs.Nodup) (cert : ∀ q ∈ qs, Candidates.Certified q)
     (passes : ∀ q ∈ qs, FrequentAt p b q)
-    (many : FirstFailure.cap .expanded (compile p) < qs.length) :
+    (many : RetainedBound.cap (compile p) (CompareWidths.profile p) < qs.length) :
     ∃ ins xs, reconstructWith (compile p) (CompareWidths.profile p) b = some (ins,xs) ∧
       check p (ins.take (p.slots.count none)) = true ∧
       ins.drop (p.slots.count none) = witness (values (xs.take p.slots.length)) p.gates := by
@@ -104,6 +111,17 @@ theorem accepted (ok : Valid p)
   refine ⟨ins,xs,read,?_⟩
   exact Classical.byContradiction fun bad =>
     Nat.not_le.mpr many (count ok read bad distinct cert passes)
+
+-- One qualifying characteristic still requires the full frequency
+-- premise. This removes only the integer projection error.
+theorem accepted_one (ok : Valid p)
+    (len : b.length = (widths (compile p) (CompareWidths.profile p)).sum)
+    (zero : RetainedBound.cap (compile p) (CompareWidths.profile p) = 0)
+    {q} (cert : Candidates.Certified q) (pass : FrequentAt p b q) :
+    ∃ ins xs, reconstructWith (compile p) (CompareWidths.profile p) b = some (ins,xs) ∧
+      check p (ins.take (p.slots.count none)) = true ∧
+      ins.drop (p.slots.count none) = witness (values (xs.take p.slots.length)) p.gates :=
+  accepted (qs:=[q]) ok len (by simp) (by simpa) (by simpa) (by simp [zero])
 
 -- Each payload has the right length. The second violates the source
 -- comparison. The third has a valid source prefix but an incorrect slack.
@@ -122,10 +140,15 @@ private def ordered : Plan := ⟨16,[none,none],[.lt 0 1]⟩
 #guard
   let p := Lowering.compile (Triangle.program 256)
   let r := compile p
-  (widths r (CompareWidths.profile p)).sum == 10 &&
+  let c := CompareWidths.profile p
+  (widths r c).sum == 10 &&
+    RetainedBound.exponents r c == #[9,9,5,1,5,10,16,16,17,0,1,8,8,8,8,8,8] &&
+    RetainedBound.bits r c == 18 && RetainedBound.cap r c == 0 &&
     FirstFailure.bits .expanded r == 512 && FirstFailure.cap .expanded r == 2
 
 #print axioms pass
+#print axioms count_of_pass
 #print axioms count
 #print axioms accepted
+#print axioms accepted_one
 end No.RetainedSound
