@@ -1476,8 +1476,18 @@ proves that the selected plan has a source-only opening. An earlier
 successful bridge proposal keeps priority. Otherwise the compiler's
 [retained assignment](ApplicationAssignment.lean) supplies checked
 indexed evidence and maps back to the same words. This result needs
-neither graph reconstruction nor a printable term. It does not imply
-that either arithmetic mode admits the plan.
+neither graph reconstruction nor a printable term.
+
+For these ordinary single-file indexed plans, [plain writer preparation](IndexedAdmission.lean)
+always succeeds from source. With a supplied graph it succeeds exactly
+when that graph projects. Padded mode keeps the original plan at cap
+zero. Otherwise the [lowered layout](LimbCompiler.lean) must round-trip
+through the plan reader. A [sufficient condition](IndexedWidths.lean)
+for cap zero is that every fixed multiplication output is below `2^120`
+and every fixed addition output below `2^248`. This permits 120 linear
+addresses per permutation block and `2^248` alternatives per choice
+row. The proof bounds byte-rounded inputs and the widths of replayed
+partial sums separately.
 
 For [swap](../examples/swap.no), the [Core caller](CoreCaller.lean)
 uses the original object slots. The producer opens a bounded graph
@@ -1496,9 +1506,13 @@ The relative reader keeps priority when it recovers a term. Otherwise
 a mixed plan can display the supplied full or compact record using the
 original declaration header. [Reopening](IndexedCallerSound.lean) checks
 the exact words and the annotations selected by the graph checker.
-The shared printer follows declared visibility, including hidden
-natural and type arguments supplied by local variables. It can decline
-data eliminators, computed arguments and ambiguous partial applications.
+The shared printer follows declared visibility for natural arguments
+and local type variables. `natural_exact` and `atNat_exact` recover the
+ordered variable, numeral, addition and multiplication trees through
+`IndexEvents.readIx`. Each occurrence includes both applications of a
+binary primitive and its head. The syntax reader checks closed
+intermediates before accepting an expression. Display can still decline
+data eliminators, motives and ambiguous partial applications.
 A linked assignment can therefore exist without a printable caller.
 This does not extend `--verify-relative` or close opaque assumptions.
 

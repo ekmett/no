@@ -195,11 +195,10 @@ the writer can use the assignment retained by the mixed compiler.
 It needs no caller text. Supplying a graph still selects exactly its
 own assignment, and a rejected graph ends that request.
 The source verifier still checks inhabitation relative to the declared
-globals.
-[Gold admission](#which-plan-does-the-verifier-use) is separate from
-search. It can require limb conversion in padded mode or refuse a plan
-even when `--spine-values` succeeds. If the ordinary planner finds no
-plan, the [relative solver](../../formal/README.md#searching-a-relative-lf-plan)
+globals. On these single-file indexed plans, [plain writer preparation](../../formal/IndexedAdmission.lean)
+succeeds once the plan compiles. In padded mode [Gold admission](#which-plan-does-the-verifier-use)
+can require limb conversion or refuse a plan even when `--spine-values`
+succeeds. If the ordinary planner finds no plan, the [relative solver](../../formal/README.md#searching-a-relative-lf-plan)
 tries the symbolic plan first.
 
 If both planners decline, the [ground planner](../../formal/LFGroundTape.lean)

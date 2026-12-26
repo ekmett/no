@@ -491,6 +491,73 @@ theorem local_addresses (emitted : build supply demand i = some b) :
       have bound := reads x (positions_subset hit)
       exact ⟨bound.1,Nat.lt_of_succ_lt bound.2⟩
 
+-- Describe the actual partial-sum chains without exposing the private
+-- grouping representation. Every summand is a factor in this block.
+inductive Sums (i n : Nat) : Nat → Slots → List Gate → Prop where
+  | done {j} : Sums i n j [] []
+  | group {j k x xs ss gs} (pin : k < 2^n)
+      (inside : ∀ z ∈ x::xs, i < z ∧ z < i+1+2*n)
+      (rest : Sums i n (j+1+(xs.length-1)) ss gs) :
+      Sums i n j (some k :: (List.replicate (xs.length-1) none ++ ss))
+        (chain j (j+1) x xs ++ gs)
+
+private theorem sums_shape {n j : Nat} {gs : List Group}
+    (ok : ∀ g ∈ gs, g.valid ∧ mask g.supply < 2^n ∧ ∀ k ∈ g.demand, k < n) :
+    Sums i n j (gs.flatMap Group.slots) (totals i j gs) := by
+  induction gs generalizing j with
+  | nil => exact .done
+  | cons g gs ih =>
+    obtain ⟨⟨pos,small,inRange⟩,other⟩ := List.forall_mem_cons.mp ok
+    rw [totals,List.flatMap_cons]
+    cases hit : g.demand.map (address i) with
+    | nil => simp at hit; simp [hit,Group.valid] at pos
+    | cons x xs =>
+      have len : g.demand.length = xs.length+1 := by simpa using congrArg List.length hit
+      have inside : ∀ z ∈ x::xs, i < z ∧ z < i+1+2*n := by
+        rw [← hit]
+        intro z mem
+        obtain ⟨k,hk,rfl⟩ := List.mem_map.mp mem
+        have := inRange k hk
+        unfold address
+        omega
+      have next := ih (j:=j+g.slots.length) other
+      simp only [Group.slots,List.length_cons,List.length_replicate,len,
+        List.cons_append,show xs.length+1-2=xs.length-1 by omega] at next ⊢
+      exact .group small inside (by simpa [Nat.add_assoc,Nat.add_comm 1] using next)
+
+theorem shape (emitted : build supply demand i = some b) :
+    (b.slots = [] ∧ b.gates = []) ∨
+    ∃ ss gs, 0 < demand.length ∧
+      b.slots = some (2^(demand.length-1)) :: (List.replicate (2*demand.length) none ++ ss) ∧
+      b.gates = ((List.range demand.length).map fun j =>
+        Gate.mul (i+1+2*j) (i+1+2*j+1) i) ++ gs ∧
+      Sums i demand.length (i+1+2*demand.length) ss gs ∧ ss.length ≤ demand.length := by
+  have bound := (cost emitted).1
+  obtain ⟨len,_,all,_,rfl⟩ := built emitted
+  by_cases pos : demand.length = 0
+  · have a : supply = [] := List.length_eq_zero_iff.mp (len.trans pos)
+    have b : demand = [] := List.length_eq_zero_iff.mp pos
+    subst supply demand
+    exact .inl ⟨rfl,rfl⟩
+  right
+  have aggs : Sums i demand.length (i+1+2*demand.length)
+      ((groups supply demand).flatMap Group.slots)
+      (totals i (i+1+2*demand.length) (groups supply demand)) := by
+    apply sums_shape
+    intro g mem
+    refine ⟨all g mem,?_⟩
+    obtain ⟨a,_,rfl⟩ := List.mem_map.mp mem
+    refine ⟨?_,fun _ h => positions_subset h⟩
+    apply Nat.lt_pow_two_of_testBit
+    intro j large
+    cases hit : (mask (positions supply a)).testBit j with
+    | false => exact hit
+    | true => have := positions_subset ((lookup _ _).mp hit); omega
+  simp [emit,prefixSlots,pos,address,factors] at bound ⊢
+  exact ⟨by omega,by simpa [Nat.add_assoc,Nat.add_comm 1] using aggs,by omega⟩
+
+#print axioms shape
+
 -- Completeness for one block. An assignment alone forces all the
 -- class checks, including for labels that appear on only one side.
 variable {order : List Nat}

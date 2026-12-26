@@ -1429,6 +1429,18 @@ ties a successful source-only proposal to checked words for that
 same program. The verifier keeps its original Core or mixed claim.
 The [source writer's `origin`](formal/GoldLFSearchSound.lean) relates
 those words to the actual encoding selected by Gold admission.
+
+For ordinary single-file indexed applications, [compilation suffices](formal/IndexedAdmission.lean)
+to prepare the plain writer from source. A supplied graph must project.
+These plans use only ring gates and have cap at most two. Padded
+preparation succeeds exactly at cap zero or when the lowered layout
+survives serialization and decoding. The [native width proof](formal/IndexedWidths.lean)
+allows 120 addresses per permutation block and up to `2^248` choices
+per row. At 121 interchangeable addresses each factor can require
+16 bytes. A product of those two input cells can then need 256 bits
+before its equation has been checked. The intended product alone
+cannot bound those inputs. Preparation leaves sampling open.
+
 Every published class dispatch plan has a checked assignment, including
 the one choosing ordinal zero throughout. The source-only producer
 [selects a caller of minimum size](formal/ClassAssignmentSound.lean)
