@@ -349,16 +349,21 @@ fn program(
                     &objects,
                     &program,
                     q,
-                    reconstruct,
-                    matches!(output, Output::Witness),
+                    if reconstruct {
+                        relational::Output::Proof(graph.as_mut())
+                    } else if matches!(output, Output::Witness) {
+                        relational::Output::Witness
+                    } else {
+                        relational::Output::Answer
+                    },
                     &mut remaining,
                 )?
             } else {
                 relational::Resolution::FirstOrder
             };
         let answer = if let relational::Resolution::Answer(answer) = resolved {
-            if let Some(g) = &mut graph {
-                g.record_text(&mut kernel, q, &answer)?;
+            if graph.is_some() {
+                // Resolution recorded the checked answer before its trial rewound.
                 continue;
             }
             answer

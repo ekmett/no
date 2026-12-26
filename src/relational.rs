@@ -1000,15 +1000,22 @@ pub fn needs_resolution(
     Ok(route(k, program, q, left, true)?.partial)
 }
 
+pub enum Output<'a> {
+    Answer,
+    Witness,
+    Proof(Option<&'a mut crate::lf_parse::QueryGraph>),
+}
+
 pub fn answer(
     k: &mut Kernel,
     objects: &[Id],
     program: &Program,
     q: &Query,
-    proof: bool,
-    witness: bool,
+    mut output: Output<'_>,
     left: &mut usize,
 ) -> Result<Resolution, String> {
+    let proof = matches!(output, Output::Proof(_));
+    let witness = matches!(output, Output::Witness);
     let Term::Call(name, args) = &q.pattern()[q.root] else {
         return Ok(Resolution::FirstOrder);
     };
@@ -1069,9 +1076,14 @@ pub fn answer(
                             return Ok(same.then(|| format!("{claim}\n")));
                         }
                         let text = format!("%check {} : {}\n", proposal.text, claim);
-                        let same = crate::lf_parse::read_answer(k, q, &text, |k, goal| {
-                            k.equal(original, goal)
-                        })?;
+                        let same = match &mut output {
+                            Output::Proof(Some(graph)) => {
+                                graph.record_resolved(k, q, &text, original)?
+                            }
+                            _ => crate::lf_parse::read_answer(k, q, &text, |k, goal| {
+                                k.equal(original, goal)
+                            })?,
+                        };
                         Ok(same.then(|| {
                             if proof {
                                 text

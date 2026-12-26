@@ -2460,6 +2460,26 @@ fn read_checked<T>(
     mode: ClaimMode,
     read: impl FnOnce(&mut Kernel, Id) -> Result<T, String>,
 ) -> Result<(T, usize), String> {
+    with_answer(k, q, text, limit, mode, |k, goal, term, inputs| {
+        #[cfg(all(test, feature = "bench"))]
+        k.answer_phase(Phase::Key);
+        let value = read(k, goal)?;
+        if let Some(g) = graph {
+            g.record(k, q, goal, term, inputs)?;
+        }
+        Ok(value)
+    })
+}
+
+// The continuation sees the checked terms only while their arena is live.
+fn with_answer<T>(
+    k: &mut Kernel,
+    q: &crate::frontend::Query,
+    text: &str,
+    limit: usize,
+    mode: ClaimMode,
+    read: impl FnOnce(&mut Kernel, Id, Id, Vec<Word>) -> Result<T, String>,
+) -> Result<(T, usize), String> {
     let mut left = limit;
     let result = k.isolated(&mut left, |k| {
         #[cfg(all(test, feature = "bench"))]
@@ -2472,12 +2492,7 @@ fn read_checked<T>(
         if !proof.peek().is_empty() {
             return Err("extra answer material".into());
         }
-        if let Some(g) = graph {
-            g.record(k, q, goal, term, inputs)?;
-        }
-        #[cfg(all(test, feature = "bench"))]
-        k.answer_phase(Phase::Key);
-        read(k, goal)
+        read(k, goal, term, inputs)
     });
     if left == 0 {
         return Err("LF answer budget exhausted".into());
@@ -2564,9 +2579,55 @@ impl QueryGraph {
         term: Id,
         inputs: Vec<Word>,
     ) -> Result<(), String> {
-        write_query(&mut self.0, k, q, goal, term, inputs)?;
-        self.0.forget_addresses();
-        Ok(())
+        self.0.append_query(|g| {
+            write_query(g, k, q, goal, term, inputs)?;
+            // An isolated read rejects even a successful final tick
+            // when no allowance remains. Commit only after that check.
+            k.check_budget()
+        })
+    }
+
+    /// Check a textual resolution answer against the original claim and
+    /// record that very derivation. A mismatch leaves the graph untouched.
+    pub fn record_resolved(
+        &mut self,
+        k: &mut Kernel,
+        q: &crate::frontend::Query,
+        text: &str,
+        original: Id,
+    ) -> Result<bool, String> {
+        self.record_resolved_at(k, q, text, original, 1_000_000)
+    }
+
+    fn record_resolved_at(
+        &mut self,
+        k: &mut Kernel,
+        q: &crate::frontend::Query,
+        text: &str,
+        original: Id,
+        limit: usize,
+    ) -> Result<bool, String> {
+        with_answer(
+            k,
+            q,
+            text,
+            limit,
+            ClaimMode::Text,
+            |k, goal, term, inputs| {
+                // Both checks previously started from a fresh text read.
+                // Charge the common prefix to both, then give each suffix
+                // its own remaining allowance. Never rewind an exhaustion.
+                let mark = k.mark();
+                if !k.equal(original, goal)? {
+                    return Ok(false);
+                }
+                k.check_budget()?;
+                k.rewind(mark);
+                self.record(k, q, goal, term, inputs)?;
+                Ok(true)
+            },
+        )
+        .map(|(same, _)| same)
     }
 
     pub fn record_text(
@@ -3399,6 +3460,167 @@ named : {0 a : type, w x : a}, w : a. a = a x w => w";
             .is_err()
         );
         check_answer(&mut k, q, claim)
+    }
+
+    #[test]
+    fn failed_query_writes_preserve_the_checked_prefix() -> Result<(), String> {
+        let src =
+            "p : type\nfirst : p\nf : nat -> type\nsecond : f 6\n%query p\n%query f (add X X)";
+        let mut k = Kernel::new(100_000);
+        let mut p = Parser::new(src)?;
+        p.run(&mut k, false)?;
+        let make = |k: &mut Kernel| -> Result<QueryGraph, String> {
+            let mut graph = QueryGraph::new(&p.scope);
+            graph.record_text(k, &p.program.queries[0], "%check first : p")?;
+            Ok(graph)
+        };
+        let q = &p.program.queries[1];
+        let text = "%check second : f 6\n%inputs 3";
+        let mut reference = make(&mut k)?;
+        let prefix = reference.0.text.clone();
+        let (_, cost) = read_checked(
+            &mut k,
+            q,
+            text,
+            100_000,
+            Some(&mut reference),
+            ClaimMode::Text,
+            |_, _| Ok(()),
+        )?;
+        let expected = reference.finish();
+        assert_eq!(replay(&Modules::default(), src, &expected, 100_000)?, 2);
+        let mut graph = make(&mut k)?;
+        // Include exhaustion during graph construction and on the last input.
+        for limit in 0..=cost {
+            let err = read_checked(
+                &mut k,
+                q,
+                text,
+                limit,
+                Some(&mut graph),
+                ClaimMode::Text,
+                |_, _| Ok(()),
+            )
+            .unwrap_err();
+            assert!(err.contains("LF answer budget exhausted"));
+            assert_eq!(graph.0.text, prefix);
+        }
+        graph.record_text(&mut k, q, text)?;
+        assert_eq!(graph.finish(), expected);
+        Ok(())
+    }
+
+    #[test]
+    fn shared_proposal_commits_only_with_fuel_to_spare() -> Result<(), String> {
+        let mut k = Kernel::new(100_000);
+        let mut p = Parser::new("p : type\nsecond : p\n%query p")?;
+        p.run(&mut k, false)?;
+        let q = &p.program.queries[0];
+        let mut proposal = |g: &mut QueryGraph, left: &mut usize| {
+            try_proposal(&mut k, q, left, Some(g), |parts| {
+                let goal = parts.push(Part::Constant("p"))?;
+                let proof = parts.push(Part::Constant("second"))?;
+                Some((goal, proof))
+            })
+        };
+        let mut reference = QueryGraph::new(&p.scope);
+        let mut retry = QueryGraph::new(&p.scope);
+        let mut left = usize::MAX;
+        assert!(proposal(&mut reference, &mut left)?);
+        let cost = usize::MAX - left;
+        let before = retry.0.text.clone();
+        for n in 0..=cost {
+            let mut limit = n;
+            let err = proposal(&mut retry, &mut limit).unwrap_err();
+            assert!(err.contains("LF answer budget exhausted"));
+            assert_eq!(limit, 0);
+            assert_eq!(retry.0.text, before);
+        }
+        let mut limit = cost + 1;
+        assert!(proposal(&mut retry, &mut limit)?);
+        assert_eq!(limit, 1);
+        assert_eq!(retry.finish(), reference.finish());
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_query_discards_temporary_addresses() -> Result<(), String> {
+        let mut k = Kernel::new(100_000);
+        let mut p = Parser::new("p : type\nfirst : p\nnext : p -> p\n%query p")?;
+        p.run(&mut k, false)?;
+        let q = &p.program.queries[0];
+        let stop = crate::lf::Interrupt::default();
+        k.set_interrupt(&stop);
+        let mut graph = QueryGraph::new(&p.scope);
+        let first = k.lookup("first")?;
+        let next = k.lookup("next")?;
+        let err = k
+            .isolated(&mut 100_000, |k| {
+                graph.0.append_query(|g| {
+                    let t = k.push(Node::App(next, first));
+                    g.root(k, t)?;
+                    stop.cancel();
+                    k.check_budget()
+                })
+            })
+            .unwrap_err();
+        assert!(err.contains("cancelled"));
+        k.set_interrupt(&crate::lf::Interrupt::default());
+        graph.record_text(&mut k, q, "%check first : p")?;
+        let mut fresh = QueryGraph::new(&p.scope);
+        fresh.record_text(&mut k, q, "%check first : p")?;
+        assert_eq!(graph.finish(), fresh.finish());
+        Ok(())
+    }
+
+    #[test]
+    fn resolution_records_only_a_matching_claim_within_both_limits() -> Result<(), String> {
+        let mut k = Kernel::new(100_000);
+        let mut p = Parser::new("p : nat -> type\na : p 0\nb : p 1\n%query p _")?;
+        p.run(&mut k, false)?;
+        let q = &p.program.queries[0];
+        let text = "%check a : p 0";
+        let goal = k.constant_type(k.lookup("a")?);
+        let wrong = k.constant_type(k.lookup("b")?);
+        let graph = || QueryGraph::new(&q.scope);
+        let mut prior = graph();
+        let (_, written) = read_checked(
+            &mut k,
+            q,
+            text,
+            100_000,
+            Some(&mut prior),
+            ClaimMode::Text,
+            |_, _| Ok(()),
+        )?;
+        let expected = prior.finish();
+        let mut current = graph();
+        assert!(!current.record_resolved(&mut k, q, text, wrong)?);
+        assert!(current
+            .record_resolved(&mut k, q, "%check b : p 0", goal)
+            .is_err());
+        assert!(current.record_resolved(&mut k, q, text, goal)?);
+        assert_eq!(current.finish(), expected);
+
+        // Agreement can cost more or less than emitting the graph.
+        // Each gets the allowance remaining after the shared text check.
+        let mut expanded = Parser::new("p (add (add 0 0) (add 0 0))")?;
+        let reduced = expanded.expr(&mut k)?;
+        for original in [goal, reduced] {
+            let (same, compared) = measured_answer(&mut k, q, text, |k, t| k.equal(original, t))?;
+            assert!(same);
+            let cost = compared.max(written);
+            let mut just = graph();
+            let prefix = just.0.text.clone();
+            assert!(just
+                .record_resolved_at(&mut k, q, text, original, cost)
+                .unwrap_err()
+                .contains("LF answer budget exhausted"));
+            assert_eq!(just.0.text, prefix);
+            assert!(just.record_resolved_at(&mut k, q, text, original, cost + 1)?);
+            assert_eq!(just.finish(), expected);
+        }
+        Ok(())
     }
 
     #[test]

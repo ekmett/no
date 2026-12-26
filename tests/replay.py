@@ -444,4 +444,36 @@ with tempfile.TemporaryDirectory() as d:
     verify("alpha : type\n%synth id : alpha -o alpha","id = id",reject=True)
     mixed="alpha : type\n%synth ident : alpha -o alpha\np : nat -> type\nhere : p 3\n%query p _"
     assert verify(mixed,run(mixed,"--proof")).startswith("verified 2")
+
+    # Alternate higher-order answers with a first-order fact. In the
+    # second file a later definition also needs a synthesized binding.
+    # Both routes must agree with standalone compilation of the text.
+    for declaration in ("id : tm = lam (x => x)",
+                        "%synth rename : tm -o tm\nid : tm = lam (x => rename x)"):
+        batch = f"""tm : type
+zero : tm
+lam : (tm -> tm) -> tm
+{declaration}
+konst : tm = lam (x => zero)
+p : tm -> type
+intro : p (lam F)
+q : tm -> type
+fact : q zero
+%query p id
+%query q zero
+%query p konst
+"""
+        proof.write_text(run(batch, "--proof"))
+        graph = run(batch, "--proof-graph")
+        assert graph == run(batch, "--compile-proof", proof, tool=checker or binary)
+        verify(batch, graph)
+        changed = batch.replace("%query p konst", "%query p id")
+        verify(changed, graph, reject=True)
+        # Changing just the last header cannot retarget its derivation.
+        first, _, last = (line for line in graph.splitlines() if line.startswith("query "))
+        edited = graph.replace(last, first)
+        verify(batch, edited, reject=True)
+        verify(changed, edited, reject=True)
+        # A failed last query must leave stdout empty.
+        run(batch.replace("%query p konst", "%query p zero"), "--proof-graph", reject=True)
 print(f"LF replay: {count} runs including search-free replay, changed claims and adversarial input")

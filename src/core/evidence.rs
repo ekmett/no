@@ -270,6 +270,25 @@ impl Graph {
         self.visited.clear();
     }
 
+    // Each new structural key gets the next unused index. Successful
+    // appends retain that numbering, never the trial's arena addresses.
+    pub(crate) fn append_query(
+        &mut self,
+        write: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let bytes = self.text.len();
+        let next = self.shared.len();
+        let result = write(self);
+        self.forget_addresses();
+        if result.is_err() {
+            self.text.truncate(bytes);
+            if self.shared.len() != next {
+                self.shared.retain(|_, id| *id < next);
+            }
+        }
+        result
+    }
+
     pub fn new(scope: &Scope) -> Self {
         Self {
             text: HEADER.into(),
