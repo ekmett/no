@@ -1644,11 +1644,11 @@ uses one batch inversion and keeps three accumulators per wire. Its
 tests compare against explicit gathers and inverse transforms.
 [The proof](formal/Wiring.lean) permits sharing and arbitrary use order.
 
-The verifier currently evaluates the linear forms by reading the whole
-bounded assignment. A future opening protocol has to bind these same
-forms to the pre-challenge integers, with public constants and address
-multiplicities preserved. The weights depend on both q and u, so a cache
-of them needs both challenges in its key.
+The `no-replay` projection verifier evaluates the linear forms by reading
+the whole bounded assignment. The [Goldilocks assignment proof](PROOFS.md#experimental-assignment-proofs-with-no-gold)
+instead commits to the retained bytes before field selection and checks
+the replies with a second sampled proof. The weights depend on both q
+and u, so a cache of them needs both challenges in its key.
 
 ### Three requests on the integer opening
 
@@ -1725,9 +1725,9 @@ and proof checks are outside these timings.
 All three use 320 bytes for interpolation prefixes and live adjoints.
 Storing three dense vectors adds 96 bytes per message byte, or 12,603,360
 bytes in the last case. The test materializes those vectors only for
-comparison. No request is added to a proof. Authenticating the answers
-and the integer obligations remains
-[open](SOUNDNESS.md#linear-answers-on-the-fixed-bytes).
+comparison. This experiment adds no request to a proof and provides
+no [authentication of external replies](SOUNDNESS.md#linear-answers-on-the-fixed-bytes)
+against the pinned integer record.
 
 ### What the compact verifier reads
 

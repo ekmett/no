@@ -33,9 +33,11 @@ budgets. `GoldCorrect.sound` gives a separate bound for typed programs.
 For [supported natural queries](formal/README.md#checking-a-source-relation),
 [GoldRelation.raw](formal/GoldRelationSound.lean) gives the same bound
 for `--verify-gold-relation` accepting a false bounded query linked to
-the fixed plan. To check a **particular answer**, `--verify-exact-relation`
-[derives the ground judgment](formal/NativeExact.lean) from the disclosed
-integers checked against the pin.
+the fixed plan. [GoldSigned.raw](formal/GoldSignedSound.lean) covers
+`--verify-gold-signed` for the [signed fragment](proof/lean/README.md#signed-queries).
+To check a **particular answer**, `--verify-exact-relation` and
+`--verify-exact-signed` [derive the ground judgment](formal/NativeExact.lean)
+from disclosed integers checked against the pin.
 
 The [native projection experiment](#finite-ideal-experiment-for-every-driver)
 covers adaptive submissions with disclosed integer openings.
@@ -83,8 +85,9 @@ of two witness values as well as affine definitions. `No.Boundary.products`
 proves that every such multiplication stays in the residual trace.
 [`No.Boundary.roundtrip`](formal/BoundaryText.lean)
 shows that packing and reconstructing an accepted assignment recovers
-its original inputs. The verifier still processes every wire. A succinct
-argument connecting two committed oracles is open.
+its original inputs. This verifier still processes every wire. The
+[Goldilocks verifier](#linked-goldilocks-trial) checks sampled openings
+from both stages of a separate assignment proof.
 
 ### Prior fixation for a disclosed opening
 
@@ -1008,8 +1011,11 @@ bias applies only to the original signed codes.
 
 The theorem `WireOpening.disclosed` gives agreement with the compact
 reader for a supplied pin check after replay. [Prior fixation](#prior-fixation-for-a-disclosed-opening)
-requires the additional oracle log and conditional law above. Authenticating
-the three linear answers without reading the opening remains open.
+requires the additional oracle log and conditional law above. This
+construction gives no way to authenticate remote replies against a
+`no-replay` pin without reading the opening. The
+[Goldilocks protocol](#linked-goldilocks-trial) uses a different
+commitment to the retained payload.
 
 ## Remaining error terms
 
@@ -1128,11 +1134,16 @@ rotated columns `R(λx)` at `u/λ`. Only the early agreement check subtracts
 `Z(u)R(u)` from each wire claim, where `Z` vanishes on the active roots.
 This keeps one key per wire column even as the late reserve grows.
 
-[GoldComplete.complete](formal/GoldComplete.lean) gives the original
-honest construction used for `plain`. [ScaledComplete.complete](formal/ScaledComplete.lean)
-checks the padded late construction and the corresponding early
-requests. Arithmetic completeness assumes eligible draws and compatible
-sizes. Sampler exhaustion still rejects.
+[GoldComplete.complete](formal/GoldComplete.lean) and
+[ScaledComplete.complete](formal/ScaledComplete.lean) cover the arithmetic
+constructions. For the executable Lean writers,
+[GoldPlainReceipt.raw_verified](formal/GoldPlainReceipt.lean) and
+[GoldPaddedWriter.sound](formal/GoldPaddedReceipt.lean) prove that
+successful generation checks the assignment and produces bytes accepted
+by the public reader, assuming coherent XOF replies.
+[GoldPaddedStream.exact](formal/GoldPaddedStream.lean) also covers
+refusal when reading the tape in stages. Generation can fail even for
+a valid assignment if a sampler exhausts its budget.
 
 [GoldSample.accepted](formal/GoldSample.lean) for `plain` and
 [ScalarSound.accepted](formal/ScalarSound.lean) for `padded` recover a
@@ -1150,8 +1161,8 @@ acceptance event. The bound assumes authenticated oracles and the
 specified conditional sampling laws at each stage, including the FRI
 paths, given all prior replies.
 
-At zero cap with at most `2^15` late rows, `2^18` early rows and 188 early
-weights, [GoldRate.cubic](formal/GoldRate.lean) and
+At zero cap with at most `2^15` late rows, `2^18` early rows and up to
+188 early weights, [GoldRate.cubic](formal/GoldRate.lean) and
 [ReserveTrial.cubic](formal/ReserveTrial.lean) both give at most
 `2^-134 + 2^-167` per ideal trial. Each early scalar challenge must have
 conditional point mass at most `1/p³` for the Goldilocks prime `p`.

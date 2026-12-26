@@ -25,7 +25,7 @@
 | `no-replay --verify-fri` | Root, FRI statement and proof | Transcript only. Authenticated samples agree with the quotient composition, folds and terminal value. The plan and integer opening are unchecked. |
 | `no-replay --verify-link` | Full or compact opening and canonical wire column | The externally pinned root matches this plan, nonce and assignment. Every field cell is its prescribed reduction and all integer gates hold. |
 | `no-replay --verify-projection` | Plan, full or compact opening, nonce, root, FRI statement and proof | The opening matches the pinned root. The five outside evaluations match the projected rows and the sampled FRI checks pass. Side comparisons and omitted definitions are exact. Compact decoding checks every integer gate. |
-| [`no-gold verify`](#experimental-assignment-proofs-with-no-gold) | Public plan, mode and proof | Under the experimental binding and sampling assumptions, a bounded assignment satisfies the plan. |
+| [`no-gold verify`](#experimental-assignment-proofs-with-no-gold) or [`no-lean-projection --verify-gold`](proof/lean/README.md#experimental-goldilocks-proofs) | Public plan, mode and proof | Under the experimental binding and sampling assumptions, a bounded assignment satisfies the plan. |
 | `prove-tiles` | Bundle of Winterfell proofs | The arithmetic relation holds with one public integer per shared variable. |
 | Ordered synthesis | Winterfell proof | Every earlier short candidate fails and the indicated candidate succeeds. |
 | Sudoku uniqueness | Exact-cover tree | All completions agree, all are impossible, or two explicit grids differ. |
@@ -1552,15 +1552,23 @@ This uses the same proof. No values file or claimed answer is needed.
 proof/lean/.lake/build/bin/no-lean-projection --verify-gold-relation plain "$src" "$d/plan" "$d/proof"
 ```
 
-`prove` checks one full `$values` record (up to 1 MiB) and requires a
-fresh output path. To try `padded`, use that mode and a new proof path
-for the prover and both verifiers. The [padded layout](proof/src/field/gold/layout.rs)
-uses random spare rows and polynomial masks. Lean compares adaptive
+Both producers check a full `$values` record (up to 1 MiB) and require
+a new output path. To try the other direction, produce a padded proof
+in Lean and verify it in Rust.
+
+```sh
+proof/lean/.lake/build/bin/no-lean-projection --prove-gold padded "$d/plan" "$d/values" "$d/padded"
+"$gold" verify padded "$d/plan" "$d/padded"
+```
+
+The [padded layout](proof/src/field/gold/layout.rs) uses random spare
+rows and polynomial masks. Lean compares adaptive
 observations of [one padded proof or refusal](SOUNDNESS.md#padded-proof-observations)
 with a witness-free model under finite ideal laws. The
 [Lean streaming writer](formal/GoldWriterPrivacy.lean) has a bound for
 one attempt with an independent uniform finite byte stream. It includes
-refusal and byte exhaustion. Timing and the unused bytes stay private.
+refusal and byte exhaustion. The observer model excludes timing, the
+number of bytes consumed and the unused suffix.
 
 The [batch theorem](formal/BatchRelease.lean) uses fresh typed ideal
 draws for a fixed list of checked assignments on one plan. All attempts

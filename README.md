@@ -166,8 +166,9 @@ the affine regions and keep their own equations.
 
 Run `./demo.sh` with Bash and Cargo. It proves the same triangle
 assignment with two [trace layouts](PROOFS.md#affine-tape-experiment)
-and prints the directory of saved artifacts. The linked projection check
-reads a full or compact opening and processes every integer.
+and prints the directory of saved artifacts. The
+[linked projection check](#independent-verification) reads a full or
+compact opening and processes every integer.
 
 **Does the plan have any solution?** Run `./demo.sh --gold` to add
 [experimental assignment proofs](PROOFS.md#experimental-assignment-proofs-with-no-gold)
@@ -188,7 +189,8 @@ With Lean 4.24.0 installed, use `no-lean` to check the source statements.
 NO_LEAN=formal/.lake/build/bin/no-lean ./demo.sh
 ```
 
-You can also [check the STARK proof bytes in Lean](#independent-verification).
+The [Lean Goldilocks tools](proof/lean/README.md#experimental-goldilocks-proofs)
+can produce and verify both `plain` and `padded` proofs.
 
 What determines the [statement being proved](PROOFS.md)? For
 [exchange](examples/exchange.no), the source alone determines a plan
