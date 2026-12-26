@@ -90,8 +90,7 @@ theorem install_ok (ok : install s d = some t) :
 
 theorem instance_ok (ok : bindInstance h s p = some t) :
     (∃ b : ClassSlot, ∃ k e, s.byName[p.owner]? = some b ∧
-      dictionaryAt b.block.block.head b.block.block.first
-        ⟨h,b.decl.name,b.decl.param,b.decl.methods,[],[]⟩ p.inst = some (k,e) ∧
+      checkedDictionary b.block.block.head b.block.block.first h b.decl p = some (k,e) ∧
       t.evidence = ⟨b.block.key,k,s.registry.objects.length,e.2⟩ :: s.evidence) ∧
     t.blocks = s.blocks ∧ t.actions = s.actions := by
   simp only [bindInstance,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,

@@ -2290,9 +2290,13 @@ and proof plans retain their single-class scope.
 [unary_prior](ClosedDispatchSound.lean) and
 [checkClasses_prior](ClosedDispatch.lean) preserve the original
 single-class checks. Otherwise files with and without imports share
-[ordered assembly](ModuleClassBundle.lean). All data declarations
-must precede the first class in dependency order. Each subsequent
-class, instance or helper takes its slot where declared.
+[ordered assembly](ModuleClassBundle.lean). Data declarations can
+appear between classes, helpers and instances. The checker resolves
+each declaration against its source prefix. The internal header
+numbers data objects first, then class entries in declaration order.
+[checkedDictionary_ok](ClassBundleLower.lean) requires the same
+carrier, type and body in the original prefix and the final header,
+even for an instance missing from the graph.
 [empty_equivalent](ModuleClassBundleSound.lean) proves that adding
 an empty import cannot change the ordered verifier’s result.
 [Scoped.ordered](ModuleClassScopeSound.lean) identifies each dictionary
@@ -2307,8 +2311,15 @@ With `%use foundation` the final `%synth` can ask for equality between a
 closed class call and a visible nullary constructor of the named type.
 [The source reader](ClassEqualitySource.lean) keeps the declarations
 in order and resolves both the carrier and the expected constructor in
-the caller's scope. Data declarations still precede the class, helpers
-and instances. The [caller check](ClassEqualityCaller.lean) matches
+the caller's scope. The [unary adapter](ClassUnary.lean) keeps an
+existing assembly when available. It also accepts data blocks after
+the class or between instances. Each instance must use a carrier
+already declared at its own site. [Earlier.lexical](ClassUnarySound.lean)
+checks that its dictionary has the same carrier, type and complete
+body in that data prefix and the canonical registration. The chosen
+assembly also controls earlier normalization requests.
+
+The [caller check](ClassEqualityCaller.lean) matches
 the written names, applications and linear lambda operands before
 evaluation. It requires a method call, directly or through a helper.
 Each specialization must use the registered dictionary.

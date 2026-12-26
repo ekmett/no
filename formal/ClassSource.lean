@@ -478,6 +478,7 @@ structure Given where
 structure Provider where
   owner : String
   inst : Instance
+  context : SignaturePrefix
 
 -- Each declaration starts at the preceding one's unconsumed suffix
 -- and inherits its remaining type budget.

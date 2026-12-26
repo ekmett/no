@@ -105,13 +105,33 @@ def install (s : State) (d : ClassDecl) : Option State := do
     registry,scope,blocks := info::s.blocks,budget := n,fuel,
     byName := s.byName.insert d.name ⟨d,info⟩, families := (d.name,[.ty])::s.families}
 
+-- Ordinary objects receive their canonical slots in data order. A
+-- provider may refer only to the prefix already read at its own site.
+-- Compare the complete lowered term, including each case handler.
+def checkedDictionary (head : Form) (first : Nat) (h : Header) (decl : ClassDecl)
+    (p : Provider) : Option (Nat × Entry) := do
+  let atHeader := fun header => dictionaryAt head first
+    ⟨header,decl.name,decl.param,decl.methods,[],[]⟩ p.inst
+  let e ← atHeader (p.context.header "" (.atom 0))
+  guard (atHeader h = some e)
+  return e
+
+theorem checkedDictionary_ok {head first h decl p result}
+    (ok : checkedDictionary head first h decl p = some result) :
+    dictionaryAt head first ⟨h,decl.name,decl.param,decl.methods,[],[]⟩ p.inst = some result ∧
+    dictionaryAt head first ⟨p.context.header "" (.atom 0),decl.name,decl.param,decl.methods,[],[]⟩
+      p.inst = some result := by
+  simp [checkedDictionary,guard,Option.bind_eq_some_iff] at ok
+  exact ok.symm
+
+#print axioms checkedDictionary_ok
+
 def bindInstance (h : Header) (s : State) (provider : Provider) : Option State := do
   let slot := s.registry.objects.length
   guard (slot < 4096)
   let b ← s.byName[provider.owner]?
-  let src : Probe := ⟨h,b.decl.name,b.decl.param,b.decl.methods,[],[]⟩
   let d := b.block.block
-  let (k,e) ← dictionaryAt d.head d.first src provider.inst
+  let (k,e) ← checkedDictionary d.head d.first h b.decl provider
   let fuel ← charge e s.fuel
   return {s with
     registry := s.registry.declare e.1.1 e.1.2, fuel,

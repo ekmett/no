@@ -18,8 +18,9 @@ structure Assembly where
 open ModuleAssembly (Scope Exports qualifier qualify resolve bind)
 open Classes.Grouped (Cursor Decl)
 
--- A file starts with the previously checked data prefix. At the first
--- class the data prefix closes, fixing all ordinary type and object IDs.
+-- Keep the ordinary data signature in its original order. Class slots
+-- are assigned later, but every signature and body uses the data that
+-- was already visible at that exact position in the source.
 structure State where
   prior : SignaturePrefix := {}
   exports : Exports := []
@@ -27,24 +28,42 @@ structure State where
   reversed : List (Option String × Decl) := []
 
 structure Local where
-  input : Cursor
+  tokens : List String
+  prior : SignaturePrefix
   names : Std.HashSet String
   classes : Std.HashMap String Classes.ClassDecl
 
-def next (h : Header) (pre : String) (s : Scope) (ctx : Local) : Option (Decl × Local) := do
+def Local.input (ctx : Local) : Cursor :=
+  (ctx.tokens,ctx.prior.budget,ctx.prior.count)
+
+def Local.advance (ctx : Local) (cur : Cursor) : Local :=
+  {ctx with tokens := cur.1,prior := {ctx.prior with budget := cur.2.1,count := cur.2.2}}
+
+-- Consume exactly one original layout block. readSegment validates
+-- the tokens, including the terminator, and charges its generated types.
+def dataAt (pre : String) (s : Scope) (ctx : Local) : Option Local := do
+  let (block,tail) := ctx.tokens.splitAt (ctx.tokens.idxOf "<dedent>" + 2)
+  let data ← readSegment false false true block ctx.prior pre (resolve s pre)
+  guard (data.target.isNone && data.names.toList.all fun n => !ctx.names.contains n)
+  return {ctx with tokens := tail,prior := data.state,names := ctx.names.insertMany data.names.toList}
+
+def next (pre : String) (s : Scope) (ctx : Local) : Option (Option Decl × Local) := do
   let lookup := resolve s pre
-  let (ts,budget,count) := ctx.input
-  match ts.head? with
+  let h := ctx.prior.header "" (.atom 0)
+  match ctx.tokens.head? with
+  | some "%data" => return (none, ← dataAt pre s ctx)
   | some "%class" =>
     let (c,input) ← Classes.Grouped.classAtIn h pre lookup ctx.input
     guard (c.names.all fun n => !ctx.names.contains n)
-    return (.operation c,⟨input,ctx.names.insertMany c.names,ctx.classes.insert c.name c⟩)
+    return (some (.operation c),{ctx.advance input with
+      names := ctx.names.insertMany c.names,classes := ctx.classes.insert c.name c})
   | some "%instance" =>
-    guard (3 ≤ budget ∧ count < 4096)
-    let (w,tail) ← Classes.instanceBlock ts
+    guard (3 ≤ ctx.prior.budget ∧ ctx.prior.count < 4096)
+    let (w,tail) ← Classes.instanceBlock ctx.tokens
     let decl ← ctx.classes[← lookup w.owner]?
     let inst ← Classes.instanceAt h decl lookup (field s pre) w
-    return (.instanceRow ⟨decl.name,inst⟩,{ctx with input := (tail,budget - 3,count + 1)})
+    return (some (.instanceRow ⟨decl.name,inst,ctx.prior⟩),
+      ctx.advance (tail,ctx.prior.budget - 3,ctx.prior.count + 1))
   | _ =>
     let (g,input) ← Classes.Grouped.helperAtIn h lookup ctx.input
     let who := g.helper.name
@@ -52,7 +71,7 @@ def next (h : Header) (pre : String) (s : Scope) (ctx : Local) : Option (Decl ×
     let owners ← g.owners.mapM lookup
     let rhs ← field s pre g.helper.rhs
     let helper := {g.helper with name := pre ++ who,rhs}
-    return (.helperRow ⟨owners,helper⟩,{ctx with input,names := ctx.names.insert who})
+    return (some (.helperRow ⟨owners,helper⟩),{ctx.advance input with names := ctx.names.insert who})
 
 structure File where
   prior : SignaturePrefix
@@ -64,17 +83,15 @@ structure File where
 def read (st : State) (u : ModuleSource.Unit) (s : Scope) : Option File := do
   let pre := qualifier u
   let (members,goal) := u.tokens.span (· != "%synth")
-  let (ordinary,rest) := if st.classes.isEmpty then
-      members.span (· != "%class") else ([],members)
-  let data ← readSegment false false true (ordinary ++ goal) st.prior pre (resolve s pre)
-  let h := data.state.header "" (.atom 0)
-  let start : Local := ⟨(rest,data.state.budget,data.state.count),data.names,st.classes⟩
-  let rows ← Classes.Grouped.collect (next h pre s) (!·.input.1.isEmpty) start
-  let endCtx := rows.val.2
-  guard endCtx.input.1.isEmpty
-  guard (s.2.all fun p => !endCtx.names.contains p.2)
-  let prior := {data.state with budget := endCtx.input.2.1, count := endCtx.input.2.2}
-  return ⟨prior,endCtx.names,data.target,endCtx.classes,rows.val.1⟩
+  let start : Local := ⟨members,st.prior,∅,st.classes⟩
+  let rows ← Classes.Grouped.collect (next pre s) (!·.tokens.isEmpty) start
+  let last := rows.val.2
+  guard last.tokens.isEmpty
+  let endFile ← readSegment false false true goal last.prior pre (resolve s pre)
+  guard (endFile.names.toList.all fun n => !last.names.contains n)
+  let names := last.names.insertMany endFile.names.toList
+  guard (s.2.all fun p => !names.contains p.2)
+  return ⟨endFile.state,names,endFile.target,last.classes,rows.val.1.filterMap id⟩
 
 def tagged (owner : Option String) (file : File) := file.decls.map (owner,·)
 

@@ -125,6 +125,20 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # An unrelated instance may appear on either side of the one in use.
     # The graph stays the same, but every source equation must still check.
+    mixed = methods + flags + second + data + instance + use_step
+    assert compile_graph(mixed, "x => step x") == one
+    verify(mixed, one, literate=True)
+    verify(methods + second + flags + data + instance + use_step, one, accept=False)
+
+    # The omitted method is well typed in the final header in both orders.
+    # Its own source position determines whether it may use later_case.
+    extra = flags + "%class discard a where keep : {0 t : type}. t ⊸ t\n"
+    later = "%data later : type where ticket : later\n"
+    keep = "%instance discard flag where keep t x = later_case {t} ticket x\n"
+    rest = data + methods + instance + use_step
+    assert compile_graph(extra + later + keep + rest, "x => step x") == one
+    verify(extra + keep + later + rest, one, accept=False)
+
     before = prefix + second + instance + use_step
     after = prefix + instance + second + use_step
     for text in (before, after, after.replace("start = high", "start = low")):
@@ -490,6 +504,20 @@ twice : [action A]. A ⊸ A = x => step (step x)
                      ("twice high : flag", "twice high : color"),
                      ("start : color", "missing : color")]:
         verify(calls.replace(old, bad), normed, accept=False)
+
+    # Moving the flag data after the first instance leaves the proof
+    # graph unchanged. The earlier request cannot use the later flag.
+    staggered = calls.replace(flags, "").replace(second, flags + second)
+    assert compile_graph(staggered, "refl color amber") == normed
+    verify(staggered.replace("twice red : color", "twice high : flag"), normed, accept=False)
+    # The class and both helpers can precede all data in this file.
+    foundation, decls = staggered.split("%data color")
+    colors, rest = decls.split("%class action")
+    ops, providers = rest.split("%instance action color")
+    class_first = (foundation + "%class action" + ops + "%data color" + colors +
+                   "%instance action color" + providers)
+    verify(class_first, normed, literate=True)
+    verify(class_first.replace("start : a", "start : color"), normed, accept=False)
 
     predicate = "(f => eq color (f red) amber)"
     target = action + f"%synth use : refine (color -o color) {predicate}\n"

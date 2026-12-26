@@ -2670,8 +2670,11 @@ Exchanging the two instance equations preserves the graph. Changing
 the proof text still checks.
 
 Each class has one type parameter. Instances on parameterless data
-types can live in separate [modules](#modules). For several classes,
-put all data declarations before the first class in dependency order.
+types can live in separate [modules](#modules). A class can precede its
+concrete data types. Declare each type before its instance and each
+constructor before any method body that uses it. For example, after
+defining `action` you can declare `color` and its instance, then
+`flag` and its instance.
 
 Suppose `colors.no` declares `color`, `action.lno` declares the class and
 helpers below, and `provide.no` defines the instance for `color`. To prove
@@ -2776,9 +2779,11 @@ each request using the declarations available at that point. A later
 instance cannot supply an earlier request. The command reports the
 graph verdict only.
 
-The full [barrier example](examples/action.no) also interleaves data
-and instances and uses a dependent case. Those features, local `let`
-bindings and nested cases remain outside the closed class reader.
+The equality reader allows data declarations after the class and
+between instances. Declare each carrier before its instance. A
+normalization request can use only earlier instances. The dependent
+case in the full [barrier example](examples/action.no), local `let`
+bindings and nested cases remain outside this check.
 
 ### Proving that a class call exists
 

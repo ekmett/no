@@ -29,7 +29,7 @@ def Visible (src : ModuleSource.Source) (x : String) : Prop :=
 def Written (src : ModuleSource.Source) (row : Option String × Decl) :=
   ∃ u st s f, Origin src u st s f ∧ row.1 = u.owner ∧ row.2 ∈ f.decls
 
-private theorem loaded {files after : List ModuleSource.Unit} {st : State}
+theorem loaded {files after : List ModuleSource.Unit} {st : State}
     (cut : src.files = files ++ after) (built : files.foldlM install {} = some st) :
     (∀ m n, n ∈ (st.exports.lookup m).getD [] → Exported src m n) ∧
     ∀ row ∈ st.reversed, Written src row := by
@@ -113,7 +113,9 @@ def Registered (src : ModuleSource.Source) (h : Header)
     d.family = info.block.key ∧
     Classes.dictionaryAt info.block.block.head info.block.block.first
       ⟨h,p.row.owner,info.decl.param,info.decl.methods,[],[]⟩ p.row.inst = some (d.carrier,e) ∧
-    e.2 = d.body
+    Classes.dictionaryAt info.block.block.head info.block.block.first
+      ⟨p.row.context.header "" (.atom 0),p.row.owner,info.decl.param,info.decl.methods,[],[]⟩
+      p.row.inst = some (d.carrier,e) ∧ e.2 = d.body
 
 private theorem aligned {h : Header} {s t : Classes.Grouped.State}
     {rows : List (Option String × Decl)}
@@ -156,8 +158,9 @@ private theorem aligned {h : Header} {s t : Classes.Grouped.State}
       simp only [List.filterMap_cons,provider]
       rintro (_|i) x atIndex
       · cases atIndex
-        rw [label] at term
-        exact ⟨d,rfl,current,owner,info,e,declared,label,name,rfl,term,rfl⟩
+        obtain ⟨final,localBody⟩ := Classes.Grouped.checkedDictionary_ok term
+        rw [label] at final localBody
+        exact ⟨d,rfl,current,owner,info,e,declared,label,name,rfl,final,localBody,rfl⟩
       · exact point i x atIndex
     · have eq := (Classes.Grouped.helper_ok hit).2.2
       have same : u.byName = s.byName := by
@@ -183,26 +186,73 @@ theorem providers (ok : assemble src = some a) :
   simpa [Classes.Grouped.finish,eq] using And.intro len points
 
 
-private theorem occurrence {h : Header} {pre s l rows r d}
-    (seq : Sequence (next h pre s) l rows r) (member : d ∈ rows) :
-    ∃ input output, next h pre s input = some (d,output) := by
+-- Keep the actual scanner steps, including data blocks. Projecting
+-- away their rows for class registration cannot enlarge an earlier scope.
+def start (u : ModuleSource.Unit) (st : State) : Local :=
+  ⟨(u.tokens.span (· != "%synth")).1,st.prior,∅,st.classes⟩
+
+theorem read_order {st u s f} (ok : read st u s = some f) :
+    ∃ rows last result,
+      Sequence (next (qualifier u) s) (start u st) rows last ∧ last.tokens = [] ∧
+      f.decls = rows.filterMap id ∧
+      readSegment false false true (u.tokens.span (· != "%synth")).2 last.prior
+        (qualifier u) (resolve s (qualifier u)) = some result ∧
+      f.prior = result.state ∧ f.target = result.target := by
+  simp only [read,Option.bind_eq_bind,Option.bind_eq_some_iff,
+    Option.pure_def,Option.some.injEq] at ok
+  obtain ⟨rows,_,_,done,_,target,_,_,_,_,rfl⟩ := ok
+  exact ⟨_,_,_,rows.property,by simpa [guard] using done,rfl,target,rfl,rfl⟩
+
+theorem data_step {pre s l r} (ok : next pre s l = some (none,r)) :
+    ∃ block data, l.tokens = block ++ r.tokens ∧
+      readSegment false false true block l.prior pre (resolve s pre) = some data ∧
+      data.target = none ∧ r.prior = data.state ∧ r.classes = l.classes := by
+  unfold next at ok
+  split at ok <;> simp [Option.bind_eq_some_iff] at ok
+  unfold dataAt at ok
+  simp [Option.bind_eq_some_iff,guard] at ok
+  obtain ⟨_,read,⟨done,_⟩,rfl⟩ := ok
+  exact ⟨_,_,(List.take_append_drop _ _).symm,read,done,rfl,rfl⟩
+
+private theorem occurrence {pre s l rows r d}
+    (seq : Sequence (next pre s) l rows r) (member : d ∈ rows) :
+    ∃ before input output, Sequence (next pre s) l before input ∧
+      next pre s input = some (d,output) := by
   induction seq with
   | nil => contradiction
   | cons a _ ih =>
     rcases List.mem_cons.mp member with rfl|later
-    · exact ⟨_,_,a⟩
-    · exact ih later
+    · exact ⟨[],_,_,.nil,a⟩
+    obtain ⟨_,_,_,seen,step⟩ := ih later
+    exact ⟨_,_,_,.cons a seen,step⟩
 
 theorem Written.spelling {unit d} (written : Written src (unit,d)) :
-    ∃ u st s f h input output, Origin src u st s f ∧ unit = u.owner ∧
-      next h (qualifier u) s input = some (d,output) := by
+    ∃ u st s f before input output, Origin src u st s f ∧ unit = u.owner ∧
+      Sequence (next (qualifier u) s) (start u st) before input ∧
+      next (qualifier u) s input = some (some d,output) := by
   obtain ⟨u,st,s,f,origin,owner,member⟩ := written
-  have parsed := origin.2.2.2
-  simp only [read,Option.bind_eq_bind,Option.bind_eq_some_iff,
-    Option.pure_def,Option.some.injEq] at parsed
-  obtain ⟨_,_,rows,_,_,_,_,_,rfl⟩ := parsed
-  obtain ⟨input,output,step⟩ := occurrence rows.property member
-  exact ⟨u,st,s,_,_,input,output,origin,owner,step⟩
+  obtain ⟨rows,_,_,seq,_,decls,_⟩ := read_order origin.2.2.2
+  rw [decls] at member
+  obtain ⟨_,mem,eq⟩ := List.mem_filterMap.mp member
+  obtain ⟨before,input,output,prior,step⟩ := occurrence seq mem
+  exact ⟨u,st,s,_,before,input,output,origin,owner,prior,by simpa using eq ▸ step⟩
+
+theorem Written.context {unit p} (written : Written src (unit,.instanceRow p)) :
+    ∃ u st s f before input output, Origin src u st s f ∧ unit = u.owner ∧
+      Sequence (next (qualifier u) s) (start u st) before input ∧
+      input.prior = p.context ∧
+      next (qualifier u) s input = some (some (.instanceRow p),output) := by
+  obtain ⟨u,st,s,f,before,input,output,origin,owner,prior,step⟩ := written.spelling
+  refine ⟨u,st,s,f,before,input,output,origin,owner,prior,?_,step⟩
+  unfold next at step
+  split at step <;> simp [Option.bind_eq_some_iff] at step
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,rfl,_⟩ := step
+  rfl
+
+#print axioms loaded
+#print axioms data_step
+#print axioms read_order
+#print axioms Written.context
 
 -- Source spelling is checked in the providing module. Its class and
 -- carrier can be imported, but each must be visible to that module.
@@ -216,9 +266,8 @@ theorem Registered.written {h p d} (ok : Registered src h p d) :
           ∃ rhs item, w.rows.lookup label = some rhs ∧
             ModuleClassAssembly.field s (qualifier u) rhs = some item ∧
             p.row.inst.fields[i]? = some item := by
-  obtain ⟨u,st,s,f,h,ctx,_,origin,owner,hit⟩ := ok.1.spelling
-  rcases ctx with ⟨⟨ts,budget,count⟩,names,classes⟩
-  simp only [next] at hit
+  obtain ⟨u,st,s,f,_,ctx,_,origin,owner,_,hit⟩ := ok.1.spelling
+  unfold next at hit
   split at hit <;> simp [Option.bind_eq_some_iff] at hit
   obtain ⟨_,w,tail,parsed,_,_,decl,_,inst,instanceAt,eq,_⟩ := hit
   simp [Classes.instanceAt,guard,Option.bind_eq_some_iff] at instanceAt
@@ -242,7 +291,8 @@ def withEmpty (name : String) (tokens : List String) : ModuleSource.Source :=
 private theorem empty_bound (name : String) (valid : LFSyntax.identifier name) :
     install {} ⟨some name,[],[],[]⟩ = some {exports := [(name,[])]} := by
   have none : read {} ⟨some name,[],[],[]⟩ ([],[]) = some ⟨{},∅,none,∅,[]⟩ := by
-    simp [read,List.span,List.span.loop,readSegment_empty,Classes.Grouped.collect,guard,Std.Range.forIn_eq_forIn_range']
+    have emp : (∅ : Std.HashSet String).toList = [] := List.eq_nil_iff_forall_not_mem.mpr (by simp)
+    simp [read,List.span,List.span.loop,readSegment_empty,Classes.Grouped.collect,guard,emp,Std.Range.forIn_eq_forIn_range']
     rfl
   have bind : ModuleAssembly.bind [] ⟨some name,[],[],[]⟩ = some ([],[]) := by rfl
   simp [install,valid,guard,bind,none,tagged]

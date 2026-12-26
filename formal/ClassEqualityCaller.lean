@@ -24,7 +24,7 @@ variable {src : EventText.ModuleSource.Source}
 -- authority. The registration and expected result can differ at each
 -- declaration boundary.
 structure Context (src : EventText.ModuleSource.Source) where
-  state : EventText.ModuleClassAssembly.State
+  state : EventText.ClassUnary.State
   scope : EventText.ModuleAssembly.Scope
   bound : EventText.ModuleAssembly.bind state.exports src.entry = some scope
   assembly : EventText.ModuleClassAssembly.Assembly

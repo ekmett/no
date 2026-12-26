@@ -132,7 +132,7 @@ inductive Ordered (final : Certificate q.assembly.probe) :
   | step {past : List String} {g : Group} {gs : List Group} {x xs ys rest}
       {a : Assembly} (c : Certificate a.probe) :
       g.commands = x :: xs →
-      ModuleClassAssembly.assemble (prior q (past ++ g.declarations) x.carrier) = some a →
+      ClassUnary.finish q.state (prior q (past ++ g.declarations) x.carrier).entry = some a →
       RefineSource.Library src (past ++ g.declarations) q.claim.name q.scope a →
       Batch q a c g.commands ys →
       Ordered final (past ++ g.declarations) gs rest →
@@ -148,15 +148,12 @@ private def stages (final : Certificate q.assembly.probe) (imports : Nat) :
     let (⟨ys,valid⟩,left) ← run q q.assembly final q.claim.layout.last.commands work
     return (⟨ys,.last valid⟩,left)
   | past,g::gs,allowed,work => do
-    let ⟨(x::xs),eq⟩ ← (some g.commands).attach | failure
+    let ⟨(x::_),eq⟩ ← (some g.commands).attach | failure
     let charge := imports + past.length + g.declarations.length + 1
     guard (charge ≤ allowed)
     let members := past ++ g.declarations
     let unit := prior q members x.carrier
-    let ⟨a,built⟩ ← (ModuleClassAssembly.finish q.state unit.entry).attach
-    have assembled : ModuleClassAssembly.assemble unit = some a := by
-      simp only [ModuleClassAssembly.assemble,unit,prior,q.loaded,Option.bind_eq_bind,Option.bind_some]
-      exact built
+    let ⟨a,assembled⟩ ← (ClassUnary.finish q.state unit.entry).attach
     if auth : RefineSource.Library src members q.claim.name q.scope a then
       let c ← ModuleClassDeclarations.prepare a.probe
       let (⟨ys,valid⟩,left) ← run q a c g.commands work

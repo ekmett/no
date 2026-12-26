@@ -1,4 +1,5 @@
 import ClassNormSyntax
+import ClassUnary
 
 /- A closed class equality names its carrier and expected constructor.
    Retain the complete left expression for comparison with the graph.
@@ -8,7 +9,7 @@ namespace No.ClassEqualitySource
 set_option autoImplicit false
 open EventText
 open ModuleAssembly (Scope bind resolve qualifier)
-open ModuleClassAssembly (Assembly State install finish assemble)
+open ModuleClassAssembly (Assembly)
 open RefineSource (Expr expression)
 open Explicit (Raw)
 
@@ -44,12 +45,12 @@ private def parse (tokens : List String) : Option Claim := do
 structure Request (src : ModuleSource.Source) where
   claim : Claim
   written : src.entry.tokens = claim.tokens
-  state : State
-  loaded : src.files.foldlM install {} = some state
+  state : ClassUnary.State
+  loaded : ClassUnary.State.Loaded src.files state
   scope : Scope
   bound : bind state.exports src.entry = some scope
   assembly : Assembly
-  assembled : assemble (claim.lower src) = some assembly
+  assembled : ClassUnary.finish state (claim.lower src).entry = some assembly
   authority : RefineSource.Library src claim.members claim.name scope assembly
   atom : Nat
   data : DataBlock
@@ -74,12 +75,8 @@ def Request.rhs (q : Request src) : Raw := .atom (objectKey (q.data.first + q.in
 def read (src : ModuleSource.Source) : Option (Request src) := do
   let p ← parse src.entry.tokens
   if written : src.entry.tokens = p.tokens then
-    let ⟨st,loaded⟩ ← (src.files.foldlM install ({} : State)).attach
+    let ⟨st,loaded,a,assembled⟩ ← ClassUnary.assemble (p.lower src)
     let ⟨s,bound⟩ ← (bind st.exports src.entry).attach
-    let ⟨a,done⟩ ← (finish st (p.lower src).entry).attach
-    have assembled : assemble (p.lower src) = some a := by
-      simp only [assemble,Claim.lower,loaded,Option.bind_eq_bind,Option.bind_some]
-      exact done
     if auth : RefineSource.Library src p.members p.name s a then
       let h := a.probe.header
       let lookup := resolve s (qualifier src.entry)
@@ -107,18 +104,6 @@ theorem Request.origin (q : Request src) :
   ⟨ModuleAssembly.resolved q.bound q.resolved,ModuleAssembly.resolved q.bound q.output,
     (q.assembly.probe.header.history.slots _ q.declared).ctorAt q.ctor,by rw [q.target]; rfl⟩
 
--- No sibling or member is removed or reordered to prepare a caller.
--- Registration uses exactly the resulting list of instance providers.
-theorem Request.order (q : Request src) :
-    let lowered := q.claim.lower src
-    lowered.files = src.files ∧ lowered.entry.imports = src.entry.imports ∧
-    lowered.entry.opens = src.entry.opens ∧
-    lowered.entry.tokens = q.claim.members ++ ["%synth",q.claim.name,":",q.claim.carrier,";"] ∧
-    q.assembly.probe.instances = q.assembly.providers.map ModuleClassAssembly.Provider.inst ∧
-    ∀ p ∈ q.assembly.providers, ModuleClassAssembly.Provided lowered p :=
-  ⟨rfl,rfl,rfl,rfl,ModuleClassAssembly.instances q.assembled,ModuleClassAssembly.provided q.assembled⟩
-
 #print axioms Request.origin
-#print axioms Request.order
 #print axioms read
 end No.ClassEqualitySource

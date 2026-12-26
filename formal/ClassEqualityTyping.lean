@@ -1,4 +1,5 @@
 import ClassEqualityClosed
+import ClassUnarySound
 import FoundationTyping
 
 namespace No.ClassNorm
