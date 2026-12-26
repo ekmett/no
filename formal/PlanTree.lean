@@ -483,6 +483,10 @@ private def obligations {s : Scope} (inv : Inventory) (ports : List Port)
   unless within (counts inv.labels held) inv.limit do return none
   return some held
 
+private def Inventory.afterDirect (inv : Inventory) (held : List Label) : Inventory :=
+  let capacity := Capacity.remainder inv.sources.capacity held
+  {inv with sources := {inv.sources with capacity}}
+
 -- Direct siblings can constrain the multiplicities available to
 -- another head. They leave all original lexical observations intact
 -- and neither the search nor the bound fixes a physical address.
@@ -497,10 +501,47 @@ private def ordinaryInputs {s : Scope} (inv : Inventory) (ports : List Port) (ex
   let solved ← operands inv direct exhaust solve
   if solved.any (·.offers.isEmpty) then return none
   let some held ← obligations inv direct solved | return none
-  let capacity := Capacity.remainder inv.sources.capacity held
-  let available := {inv with sources := {inv.sources with capacity}}
-  let more ← operands available later exhaust solve
+  let more ← operands (inv.afterDirect held) later exhaust solve
   return some (more ++ solved)
+
+-- Do the scheduling and route construction after operand search.
+-- Keeping this work out of the recursive descent bounds the stack
+-- retained by each pending application, also in unoptimized builds.
+private def addHead {s : Scope} {goal : Ty} {selections : Symbolic.Selections}
+    (head : Heads) (residual : Inventory) (used : List Nat) (solved : List (Child s))
+    (full : Bool) (table : Table (Symbolic.Alternative selections s goal)) (height : Nat) :
+    Work (Table (Symbolic.Alternative selections s goal) × Nat) := do
+  let mut table := table
+  let mut height := height
+  spend head.inputs.length
+  let some children := expand Child.domain solved head.inputs | failure
+  let some group ← schedule residual children full | return (table,height)
+  let orders ← reorder head group.domains
+  let h : Heads := ⟨head.levels,group.domains,head.terms.reverse,orders,none⟩
+  if ok : accepted s goal h then
+    if !group.rows.isEmpty && h.terms.any (fun term => s.objects.length+s.ordinary ≤ term.id) then
+      modify fun st => {st with observed := true}
+    for term in h.terms do
+      let hs := Exchange.move (h.orders.getD term.id []) group.heights
+      -- Markers can exchange across every fixed family occurrence.
+      let hs := match head.symbolic with
+        | none => hs
+        | some o =>
+          let fields := o.premises.zip hs
+          let peak := fields.foldl (fun n (f,h) => if f.reference.isSome then max n h else n) 1
+          fields.map fun (f,h) => if f.reference.isSome then peak else h
+      height := max height (term.height hs)
+    guard (height ≤ 256)
+    for (profile,r) in group.rows.toList do
+      let route ← match head.symbolic with
+        | none => pure (Symbolic.ordinary selections (invoke ok r))
+        | some o =>
+          if law : selections.lookup o.id = some o.selection ∧ Symbolic.Legal s goal o group.domains then
+            pure (Symbolic.route law.1 law.2 r)
+          else failure
+      table ← insert table (List.zipWith (·+·) used profile) route
+  else failure
+  return (table,height)
 
 private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List Heads)
     (solve : Inventory → Bool → ∀ a, Work (Offers s a × Nat)) (full : Bool) : Work (Offers s goal × Nat) := do
@@ -538,34 +579,9 @@ private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List
       let more ← operands (residual.withhold held) methods exhaust solve
       if more.any (·.offers.isEmpty) then continue
       solved := more ++ solved
-    spend head.inputs.length
-    let some children := expand Child.domain solved head.inputs | failure
-    let some group ← schedule residual children full | continue
-    let orders ← reorder head group.domains
-    let h : Heads := ⟨head.levels,group.domains,head.terms.reverse,orders,none⟩
-    if ok : accepted s goal h then
-      if !group.rows.isEmpty && h.terms.any (fun term => s.objects.length+s.ordinary ≤ term.id) then
-        modify fun st => {st with observed := true}
-      for term in h.terms do
-        let hs := Exchange.move (h.orders.getD term.id []) group.heights
-        -- Markers can exchange across every fixed family occurrence.
-        let hs := match head.symbolic with
-          | none => hs
-          | some o =>
-            let fields := o.premises.zip hs
-            let peak := fields.foldl (fun n (f,h) => if f.reference.isSome then max n h else n) 1
-            fields.map fun (f,h) => if f.reference.isSome then peak else h
-        height := max height (term.height hs)
-      guard (height ≤ 256)
-      for (profile,r) in group.rows.toList do
-        let route ← match head.symbolic with
-          | none => pure (Symbolic.ordinary selections (invoke ok r))
-          | some o =>
-            if law : selections.lookup o.id = some o.selection ∧ Symbolic.Legal s goal o group.domains then
-              pure (Symbolic.route law.1 law.2 r)
-            else failure
-        table ← insert table (List.zipWith (·+·) used profile) route
-    else failure
+    let (more,h) ← addHead head residual used solved full table height
+    table := more
+    height := h
   return (rows table,height)
 
 private def lower (down : Ty → Option Ty) : Label → Option Label
