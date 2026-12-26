@@ -419,6 +419,7 @@ roots = [
   "WireMatrix",
   "MerklePrefix",
   "NativeMerkle",
+  "MerkleCalls",
   "WireBlocks",
   "LiveTape",
   "Streaming",

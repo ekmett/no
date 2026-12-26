@@ -892,4 +892,203 @@ theorem recover_logged {h : Digests A H} {node : H → H → Prop} {leaf : Nat �
   · simp [recover,len,guard] at accepted; contradiction
 
 #print axioms recover_logged
+
+-- Change the digest representation without changing recovery, including
+-- failures. In particular we can recover an Opening before evaluating it.
+section Map
+variable {K : Type} {h : Digests A H} {g : Digests A K} {f : H → K}
+  (node : ∀ x y, f (h.node x y) = g.node (f x) (f y))
+
+private def mapped (f : H → K) (v : Nat → Option H) (i : Nat) := (v i).map f
+
+private theorem map_other (f : H → K) (s : Option H) (bs : List H) :
+    other (s.map f) (bs.map f) = (other s bs).map (Prod.map f (List.map f)) := by
+  cases s <;> cases bs <;> rfl
+
+include node in
+private theorem map_level (v : Nat → Option H) (ids : List Nat) (bs : List H) :
+    recoverLevel g (mapped f v) ids (bs.map f) =
+      (recoverLevel h v ids bs).map (Prod.map (mapped f) (List.map f)) := by
+  induction ids generalizing bs with
+  | nil => rfl
+  | cons i is ih =>
+    rw [recoverLevel,recoverLevel]
+    simp only [mapped,Option.isSome_map,map_other]
+    cases vi : v i with
+    | none => rfl
+    | some x =>
+      simp only [Option.map_some,Option.bind_eq_bind,Option.bind_some]
+      split
+      · exact ih bs
+      cases pair : other (v (i ^^^ 1)) bs with
+      | none => rfl
+      | some z =>
+        obtain ⟨y,rest⟩ := z
+        simp only [Option.map_some,Option.bind_some,Prod.map]
+        rw [ih rest]
+        cases step : recoverLevel h v is rest with
+        | none => rfl
+        | some t =>
+          obtain ⟨upper,tail⟩ := t
+          simp only [Option.map_some,Option.bind_some,Prod.map,pure,Option.some.injEq,Prod.mk.injEq]
+          refine ⟨?_,trivial⟩
+          funext k
+          simp only [mapped,combine]
+          split
+          · split <;> simp [node]
+          · rfl
+
+include node in
+private theorem map_path (v : Nat → Option H) (n : Nat) (ids : List Nat) (bs : List H) :
+    recoverPath g n ids (mapped f v) (bs.map f) =
+      (recoverPath h n ids v bs).map (Prod.map f (List.map f)) := by
+  induction n generalizing v ids bs with
+  | zero => rw [recoverPath,recoverPath,mapped]; cases v 0 <;> rfl
+  | succ n ih =>
+    rw [recoverPath,recoverPath,map_level node]
+    cases read : recoverLevel h v ids bs with
+    | none => rfl
+    | some z =>
+      obtain ⟨upper,tail⟩ := z
+      exact ih upper (up ids) tail
+
+private theorem leaf_map (leaf : ∀ x, f (h.leaf x) = g.leaf x) (ks : List Nat) (rows : List A) :
+    (fun i => ((ks.zip rows).lookup i).map fun x => g.leaf (i,x)) =
+      mapped f (fun i => ((ks.zip rows).lookup i).map fun x => h.leaf (i,x)) := by
+  funext i
+  simp [mapped,Function.comp_def,leaf]
+
+include node in
+theorem map_recover (leaf : ∀ x, f (h.leaf x) = g.leaf x)
+    (n : Nat) (ids : List Nat) (rows : List A) (bs : List H) :
+    recover g n ids rows (bs.map f) =
+      (recover h n ids rows bs).map (Prod.map f (List.map f)) := by
+  unfold recover
+  dsimp only
+  by_cases len : (ordered ids).length = rows.length
+  · by_cases valid : (ordered ids).all (fun i => decide (i < 2^n)) = true
+    · simp only [len,valid,guard,if_true,Option.bind_eq_bind]
+      rw [leaf_map leaf,map_path node]; rfl
+    · simp [guard,valid,len]; rfl
+  · simp [guard,len]; rfl
+
+private theorem trivial_level (values : Nat → Option H) (ids : List Nat) (bs : List H) :
+    loggedLevel (fun _ _ => True) values ids bs := by
+  induction ids generalizing bs with
+  | nil => trivial
+  | cons _ _ ih => rw [loggedLevel]; split <;> simp [ih]
+
+private theorem trivial_path (h : Digests A H) (n : Nat) (ids : List Nat)
+    (values : Nat → Option H) (bs : List H) :
+    loggedPath h (fun _ _ => True) n ids values bs := by
+  induction n generalizing ids values bs with
+  | zero => trivial
+  | succ n ih => exact ⟨trivial_level ..,fun _ _ _ => ih ..⟩
+
+variable {P : H → Prop} {N : K → K → Prop}
+    (seen : ∀ x y, P (h.node x y) → N (f x) (f y))
+
+include seen in
+private theorem logged_level_map {known ids : List Nat} {v upper : Nat → Option H}
+    {bs tail : List H}
+    (dom : Domain known v) (present : ∀ i ∈ ids, i ∈ known)
+    (sorted : ids.Pairwise (· < ·)) (read : recoverLevel h v ids bs = some (upper,tail))
+    (all : ∀ i ∈ ids, issued known i → Holds (fun _ => P) upper (i/2)) :
+    loggedLevel N (mapped f v) ids (bs.map f) := by
+  induction ids generalizing upper bs with
+  | nil => trivial
+  | cons i is ih =>
+    obtain ⟨here,rest⟩ := List.forall_mem_cons.mp present
+    obtain ⟨lt,sorted⟩ := List.pairwise_cons.mp sorted
+    obtain ⟨x,hx⟩ := Option.isSome_iff_exists.mp ((dom i).mpr here)
+    simp only [recoverLevel,hx,Option.bind_eq_bind,Option.bind_some,dom _] at read
+    rw [loggedLevel]
+    simp only [mapped,Option.isSome_map,dom _]
+    by_cases skip : i % 2 = 1 ∧ i ^^^ 1 ∈ known
+    · rw [if_pos skip] at read ⊢
+      exact ih rest sorted read (fun j hit => all j (List.mem_cons_of_mem _ hit))
+    rw [if_neg skip] at read ⊢
+    have yes : issued known i = true := by simp [issued]; grind
+    obtain ⟨⟨y,left⟩,siblingRead,more⟩ := Option.bind_eq_some_iff.mp read
+    obtain ⟨⟨next,t⟩,step,done⟩ := Option.bind_eq_some_iff.mp more
+    obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj done)
+    have head := all i (by simp) yes
+    simp only [Holds,if_true,Option.some.injEq] at head
+    obtain ⟨_,rfl,ok⟩ := head
+    simp only [hx,map_other,siblingRead,Option.map_some,Option.some.injEq,Prod.map,Prod.mk.injEq]
+    rintro _ rfl _ _ ⟨rfl,rfl⟩
+    constructor
+    · unfold combine at ok
+      split at ok <;> rename_i parity
+      · rw [if_pos parity]; exact seen _ _ ok
+      · rw [if_neg parity]; exact seen _ _ ok
+    · apply ih rest sorted step
+      intro j hj writes
+      have below : j/2 ≠ i/2 := by
+        intro same
+        have l := lt j hj
+        have sib := sibling j
+        have a : j % 2 = 1 := by omega
+        have b : j ^^^ 1 = i := by omega
+        simp [issued,a,b,here] at writes
+      simpa [Holds,below] using all j (List.mem_cons_of_mem _ hj) writes
+
+variable (pull : ∀ x y, P (h.node x y) → P x ∧ P y)
+
+include node seen pull in
+private theorem logged_path_map {n : Nat} {ids : List Nat} {v : Nat → Option H}
+    {bs tail : List H} {root : H}
+    (dom : Domain ids v) (sorted : ids.Pairwise (· < ·)) (range : InRange n ids)
+    (read : recoverPath h n ids v bs = some (root,tail)) (top : P root) :
+    loggedPath g N n ids (mapped f v) (bs.map f) := by
+  induction n generalizing ids v bs with
+  | zero => trivial
+  | succ n ih =>
+    rw [recoverPath] at read
+    obtain ⟨⟨next,rest⟩,step,more⟩ := Option.bind_eq_some_iff.mp read
+    have keys := (pull_level (P:=fun _ => P) (Q:=fun _ => P)
+      (fun _ x y _ => pull x y) dom (fun _ m => m) sorted (trivial_level ..) step).1
+    have valid : Domain (up ids) next := fun k => (keys k).trans (issued_keys ids k)
+    have parents := pull_path (fun _ _ => P) (fun _ _ x y _ => pull x y)
+      valid (increasing _) (up_range range) (trivial_path ..) more top
+    rw [loggedPath]
+    constructor
+    · exact logged_level_map seen dom (fun _ m => m) sorted step fun i hi _ =>
+        parents (i/2) (mem_ordered.mpr (List.mem_map.mpr ⟨i,hi,rfl⟩))
+    · intro upper after result
+      rw [map_level node,step] at result
+      cases result
+      exact ih valid (increasing _) (up_range range) more
+
+-- The converse needed by a byte collector. A root property inherited
+-- by both children reaches every requested leaf and every issued parent.
+include node seen pull in
+theorem logged_map {L : Nat → A → Prop}
+    (leaf : ∀ x, f (h.leaf x) = g.leaf x)
+    (cell : ∀ i x, P (h.leaf (i,x)) → L i x)
+    {n ids rows bs root tail}
+    (read : recover h n ids rows bs = some (root,tail)) (top : P root) :
+    Logged g L N n ids rows (bs.map f) := by
+  by_cases len : (ordered ids).length = rows.length
+  · by_cases valid : (ordered ids).all (fun i => decide (i < 2^n)) = true
+    · have range : InRange n (ordered ids) :=
+        fun i hi => of_decide_eq_true (List.all_eq_true.mp valid i hi)
+      simp only [recover,len,valid,guard,if_true,Option.bind_eq_bind] at read
+      have dom := lookup_domain h len
+      constructor
+      · intro i hi x hit
+        obtain ⟨_,entry,ok⟩ := pull_path (fun _ _ => P) (fun _ _ x y _ => pull x y)
+          dom (increasing _) range (trivial_path ..) read top i hi
+        dsimp only at hit entry
+        rw [hit] at entry
+        cases entry
+        exact cell i x ok
+      · rw [leaf_map leaf]
+        exact logged_path_map node seen pull dom (increasing _) range read top
+    · simp [recover,len,valid,guard] at read; contradiction
+  · simp [recover,len,guard] at read; contradiction
+
+#print axioms map_recover
+#print axioms logged_map
+end Map
 end No.Merkle.Batch

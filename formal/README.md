@@ -7450,6 +7450,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Board.emit_iff and certificate_rows](BoardText.lean) | The decoded grid determines a compact `board` certificate exactly when its premises and clues hold. Textual replay is tested separately. | [Grid replay](../tests/record.py) |
 | [No.Merkle.Batch.packet, serialized and recover_prefix](MerkleBatch.lean) | Keeping a suffix of the digest levels preserves roots and ordered opening bytes under shared encoders. Recovery consumes exactly the emitted sibling digests. | [Ordered batch paths](../proof/src/field/merkle.rs) |
 | [No.Merkle.Batch.cached_count, rebuild_bound and rounds_eq](MerkleBatch.lean) | The clipped cache has the stated digest count. With two rebuilt levels, at most three leaves and one parent are needed per distinct request. Opposite-pair batches agree at every committed fold. | [Layer order](../proof/src/field/fri.rs) |
+| [No.MerkleCalls.erase, collected and replay_calls](MerkleCalls.lean) | Symbolic batch recovery preserves every return value and supplies the actual digest dependencies of accepted batches. | [Merkle lookup requirements](NativeMerkle.lean) |
 | [No.Merkle.honest, requested and binding](Merkle.lean) | Pruning unopened subtrees preserves the root and exactly the requested rows. Local binding on compared hashes suffices for agreement at each disclosed path. | [Batch openings](../proof/src/field/merkle.rs) |
 | [No.fold_pair](Mask.lean) | The even/odd fold at a nonzero point agrees with the two-point formula in odd characteristic. | [Full fold audit](../proof/src/field/fold.rs) |
 
@@ -7481,6 +7482,22 @@ in-range batch, the receiver recovers the root and leaves any trailing
 digests intact. The proof assumes the same ordered evaluations at each
 layer and common row and digest encoders. Neither byte parsing nor
 generation of the queries is part of this equivalence.
+
+[MerkleCalls.lean](MerkleCalls.lean) runs the same receiver with
+symbolic leaves, branches and supplied digests. It evaluates the
+resulting opening from children to parent and records each 32-byte
+BLAKE3 request and reply, including the residual wrapper when needed.
+`erase` preserves the original batch result on every input. A malformed
+route can fail before hashing. An unused path suffix rejects the root
+before wrapping it.
+
+`collected` proves that the generated calls cover the indexed leaves
+and ordered child pairs of a successful recovery. The collector emits
+calls oldest first. `Program.replay` uses only the supplied history and
+stops at a missing input. `Program.reverse` checks replay in newest-first
+journal order. `replay_calls` requires consistent digest answers and a
+separate root declaration. This local check establishes no timing
+relative to earlier challenge queries.
 
 [PaddingMask.lean](PaddingMask.lean) specializes the translation lemma
 to the reserved rows of the public padding diagnostic. On a domain of
