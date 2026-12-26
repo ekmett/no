@@ -1498,6 +1498,7 @@ roots = [
   "GoldLFSearchPrivacy",
   "GoldAdmissionStream",
   "GoldSourceStream",
+  "GoldBatchStream",
   "SupportFrame",
   "SupportBody",
   "WordTerminal",

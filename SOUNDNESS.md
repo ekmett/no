@@ -1678,6 +1678,20 @@ verdict counts as agreement. The comparison includes early stops
 and refusals without conditioning on success. The two-policy bound
 above is unchanged.
 
+[GoldBatchStream.observations_eq](formal/GoldBatchStream.lean)
+preserves these bounds for repeated calls to the Lean writer and
+reader loops. This covers arithmetic records, a fixed marked case
+and mixed graph or search requests on one LF statement. Each
+attempt gets its own full tape. A refusal records no file and a
+false verdict, consumes one tape and skips verification. The next
+choice sees all preceding events, including the modeled audit reads.
+An early stop requires no preparation for unused slots.
+
+The same [handle assumptions](#one-sequential-byte-stream) apply
+at every request. This is a replay of separate calls with independent
+uniform tapes on the shared finite ideal suite. It excludes actual
+system call traces, CLI diagnostics, timing and failed delivery.
+
 [Packed replay](formal/SimulationBatchStream.lean) preserves this
 experiment. Under the same observer profile and ideal XOF law,
 `replay_iff` characterizes success by agreement with a full tape on

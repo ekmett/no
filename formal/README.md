@@ -9942,6 +9942,24 @@ of an emitted file. Twice the bound compares two allowed policies.
 These statements include unsuccessful attempts. They assume independent
 uniform writer tapes and ideal XOFs.
 
+[GoldBatchStream.run_eq](GoldBatchStream.lean) replays these clients
+through the [prepared handle loops](GoldAdmissionStream.lean).
+The client branches on the reader's actual verdict. The log uses
+the same modeled verifier traffic as `LinkedBatch.online`. For
+example, [stop_refusal](GoldBatchStream.lean) lets a caller make a
+query, request a proof and stop on refusal. Only that first job needs
+preparation. The result retains the query, the absent proof, one
+false verdict and the caller's return value, even with slots left.
+
+`observations_eq` preserves the entire ordered population. The
+`arithmetic`, `marked` and `spine` instances use the original
+eligibility conditions, including [mixed LF requests](GoldLFSearchPrivacy.lean).
+The outer `none` for a read or preparation failure never arises under
+those conditions, reliable reads and full independent tapes. Use
+`transport` to carry an existing simulator comparison to the handle
+observations with unchanged error. The replay assumes unchanged
+proof delivery and excludes internal traces and timing.
+
 [SimulationBatchBytes.replay](SimulationBatchBytes.lean) runs the
 adaptive byte simulator with a supplied public suite. For effective
 plan `P`, fix the attempt cap `r`, scan allowance `L`, prelude budget
