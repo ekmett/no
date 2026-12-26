@@ -8,6 +8,7 @@ use crate::lf_parse::Candidates;
 use crate::number::Pool;
 use crate::usage::Qty;
 use std::rc::Rc;
+mod driver;
 mod witness;
 
 pub struct Suggestion {
@@ -600,113 +601,6 @@ impl Search<'_> {
         }
         Ok(None)
     }
-    fn solve(
-        &mut self,
-        ty: Id,
-        intro: bool,
-        elim: bool,
-        depth: usize,
-    ) -> Result<Option<Id>, String> {
-        // Try the cut rule for void before introducing its erased parameter.
-        let goal = if ty == self.k.void() {
-            ty
-        } else {
-            self.k.whnf(ty)?
-        };
-        let mut atoms = Self::values(self.k, &self.grades, self.source.objects);
-        if self.trace.is_none() && (!intro || !matches!(self.k.node(goal), Pi(..))) {
-            self.projections(&mut atoms)?;
-        }
-        if !intro {
-            if let Some(t) = self.short(goal, &atoms)? {
-                return Ok(Some(t));
-            }
-            if self.address.as_ref().is_some_and(|(d, _)| d.pending != 0) {
-                return Ok(None);
-            }
-        }
-        let introduction = self.introduction(goal);
-        if let Some(Intro::Lambda(local, body)) = introduction {
-            let level = self.domains.len();
-            self.enter(&local);
-            let r = self.solve(body, intro, elim, depth);
-            self.leave(level);
-            return Ok(r?.map(|t| self.k.lambda(local.name, t)));
-        }
-        let mut evidence = if intro && self.trace.is_none() {
-            self.evidence(goal, &atoms, depth)?
-        } else {
-            Vec::new()
-        };
-        if self.address.is_some() && intro {
-            let mut choices = self.plans(Target::Proof(goal), &atoms, depth)?;
-            if elim {
-                self.eliminate(goal, &mut choices)?;
-            }
-            let Some(i) = self.select(&choices, &evidence, introduction.as_ref()) else {
-                return Ok(None);
-            };
-            if i < choices.len() {
-                return self.apply(choices.swap_remove(i), goal);
-            }
-            if i < choices.len() + evidence.len() {
-                return self.construct(evidence.swap_remove(i - choices.len()), goal, depth);
-            }
-        }
-        if let Some(Intro::Pair(a, b)) = introduction {
-            let original = self.request.clone();
-            loop {
-                let Some(left) = self.solve(a, true, elim, depth)? else {
-                    break;
-                };
-                let Some((_, rest)) = self.probe(left, Some(a), None, true)? else {
-                    break;
-                };
-                self.request.exact = Some(rest.clone());
-                let right = self.solve(b, true, elim, depth)?;
-                self.request.exact = original.exact.clone();
-                if let Some(r) = right {
-                    self.request = original;
-                    return Ok(Some(self.k.push(Pair(left, r))));
-                }
-                if self.address.is_some() || original.limit == 0 || original.exact.is_some() {
-                    break;
-                }
-                self.request.skip.push(rest);
-            }
-            self.request = original;
-            if self.address.is_some() {
-                return Ok(None);
-            }
-        }
-        if intro {
-            if let Some(t) = self.short(goal, &atoms)? {
-                return Ok(Some(t));
-            }
-        }
-        if self.trace.is_some() {
-            return Ok(None);
-        }
-        for rule in evidence {
-            if let Some(t) = self.construct(rule, goal, depth)? {
-                return Ok(Some(t));
-            }
-        }
-        if elim {
-            if let Some(t) = self.eliminate(goal, &mut Vec::new())? {
-                return Ok(Some(t));
-            }
-        }
-        for &head in &atoms {
-            if let Some(plan) = self.plan(Target::Proof(goal), head, depth)? {
-                if let Some(t) = self.apply(plan, goal)? {
-                    return Ok(Some(t));
-                }
-            }
-        }
-        Ok(None)
-    }
-
     // Choose the rule first, then its premises. A forced rule consumes
     // no bits. An ordinary proof may also offer evidence constructors.
     fn select(
@@ -843,65 +737,6 @@ impl Search<'_> {
         Ok(rules)
     }
 
-    fn construct(&mut self, rule: Evidence, goal: Id, depth: usize) -> Result<Option<Id>, String> {
-        let term = match rule {
-            Evidence::Ready(_, t) => return Ok(Some(t)),
-            Evidence::Inject(left, side) => {
-                let Some(arg) = self.solve(side, true, false, depth - 1)? else {
-                    return Ok(None);
-                };
-                self.k.push(Inj(left, arg))
-            }
-            Evidence::Counter(q, dom, cod) => {
-                let original = self.grades.clone();
-                return self.witnesses(
-                    WitnessGoal::new(q, dom, &original, depth - 1),
-                    |s, arg, rest| {
-                        let v = s.elaborate(arg, dom)?;
-                        let instance = s.k.subst(cod, v)?;
-                        let target = s.k.push(Not(instance));
-                        if q == Qty::One {
-                            rest.restrict(&mut s.grades);
-                        }
-                        let neg = s.solve(target, true, false, depth - 1);
-                        s.grades = original.clone();
-                        if let Some(n) = neg? {
-                            let t = s.k.push(Counter(arg, n));
-                            return Ok(Target::Proof(goal).probe(s, t)?.map(|_| t));
-                        }
-                        Ok(None)
-                    },
-                );
-            }
-            Evidence::Unpack(level, ty) => {
-                let x = self.k.push(Var(self.grades.len() - 1 - level));
-                self.grades[level] = Qty::Zero;
-                let found = self.solve(ty, true, false, depth - 1);
-                self.grades[level] = Qty::One;
-                let Some(h) = found? else { return Ok(None) };
-                self.k.push(Unpack(x, h))
-            }
-            Evidence::Cases(level, l, r) => {
-                // The scrutinee is consumed before the two handlers see
-                // the remaining resources. Reuse the additive pair rule.
-                let x = self.k.push(Var(self.grades.len() - 1 - level));
-                let left = self.k.arrow(l, goal)?;
-                let right = self.k.arrow(r, goal)?;
-                let ty = self.k.push(With(left, right));
-                self.grades[level] = Qty::Zero;
-                let handlers = self.solve(ty, true, false, depth - 1);
-                self.grades[level] = Qty::One;
-                let Some(h) = handlers? else { return Ok(None) };
-                let (l, r) = match self.k.node(h) {
-                    Pair(a, b) => (a, b),
-                    _ => (self.k.push(Proj(true, h)), self.k.push(Proj(false, h))),
-                };
-                self.k.push(Cases(x, l, r))
-            }
-        };
-        Ok(Target::Proof(goal).probe(self, term)?.map(|_| term))
-    }
-
     // Decode a single neutral head before solving its premises. This
     // avoids materializing combinations of arguments just to count them.
     fn plans(
@@ -972,64 +807,6 @@ impl Search<'_> {
             return Ok(None);
         }
         Ok(Some(Plan::new(head, needs, available, Some(depth - 1))))
-    }
-
-    // For an ordinary arrow premise the continuation can observe only
-    // the residual. Under a dependent choice the entire term is observed.
-    fn apply(&mut self, mut plan: Plan, goal: Id) -> Result<Option<Id>, String> {
-        loop {
-            self.k.tick()?;
-            if !self.fixed(&mut plan, true)? {
-                return Ok(None);
-            }
-            let Some(need) = plan.current() else {
-                return Ok(Target::Proof(goal)
-                    .probe(self, plan.head)?
-                    .map(|_| plan.head));
-            };
-            let depth = plan.depth;
-            if matches!(need.argument, Argument::Choose(_) | Argument::Fixed(_)) {
-                let witness =
-                    WitnessGoal::new(need.grade, need.domain, &plan.available, depth.unwrap_or(0));
-                return self.witnesses(witness, |s, arg, rest| {
-                    let mut next = plan.clone();
-                    s.supply(&mut next, arg, &rest)?;
-                    s.apply(next, goal)
-                });
-            }
-            let (mut request, later) = plan.request(need.grade, &self.request);
-            let mut local = plan.available.clone();
-            if need.grade != Qty::One {
-                for grade in &mut local {
-                    if *grade == Qty::One {
-                        *grade = Qty::Zero;
-                    }
-                }
-            }
-            let retry = self.address.is_none() && later && local.contains(&Qty::One);
-            loop {
-                let outer = std::mem::replace(&mut self.request, request);
-                let saved = std::mem::replace(&mut self.grades, local.clone());
-                let found = self.solve(need.domain, depth.is_some(), false, depth.unwrap_or(0));
-                self.grades = saved;
-                request = std::mem::replace(&mut self.request, outer);
-                let Some(arg) = found? else { return Ok(None) };
-                let Some((_, rest)) = self.probe(arg, Some(need.domain), Some(&local), true)?
-                else {
-                    return Ok(None);
-                };
-                if !retry {
-                    self.supply(&mut plan, arg, &rest)?;
-                    break;
-                }
-                let mut next = plan.clone();
-                self.supply(&mut next, arg, &rest)?;
-                if let Some(proof) = self.apply(next, goal)? {
-                    return Ok(Some(proof));
-                }
-                request.skip.push(rest);
-            }
-        }
     }
 
     // Abstract one local index from a first-order result type. If a dependent

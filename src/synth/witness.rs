@@ -30,51 +30,63 @@ enum Step {
     Check(WitnessGoal, Id),
 }
 
+// Suspend traversal while the proof driver checks the continuation.
+// At a yield the branch is empty. Pending alternatives carry the Close
+// frames needed to reconstruct lexical scope before another candidate.
+pub(super) struct Witnesses {
+    goal: WitnessGoal,
+    level: usize,
+    heights: std::ops::RangeInclusive<usize>,
+    pending: Vec<(Vec<Frame>, Step, bool)>,
+}
+
 impl Search<'_> {
-    // A branch retains only unfinished ancestors. Completing an argument
-    // pops its frame before entering its sibling. A saved alternative also
-    // owns its lexical prefix through the pending Close frames.
-    pub(super) fn witnesses(
-        &mut self,
-        mut goal: WitnessGoal,
-        mut accept: impl FnMut(&mut Self, Id, Residual) -> Result<Option<Id>, String>,
-    ) -> Result<Option<Id>, String> {
-        let level = self.domains.len();
-        // Try shallow terms before recursive detours. A decoded address
-        // instead commits to one path through the full tree.
-        let bound = goal.depth;
-        let start = if self.address.is_some() { bound } else { 0 };
-        for height in start..=bound {
-            goal.depth = height;
-            let result = self.drive(goal.clone(), &mut accept);
-            self.leave(level);
-            if let Some(answer) = result? {
-                return Ok(Some(answer));
-            }
+    pub(super) fn witnesses(&self, goal: WitnessGoal) -> Witnesses {
+        let first = if self.address.is_some() {
+            goal.depth
+        } else {
+            0
+        };
+        Witnesses {
+            heights: first..=goal.depth,
+            goal,
+            level: self.domains.len(),
+            pending: Vec::new(),
         }
-        Ok(None)
     }
 
-    fn drive(
+    pub(super) fn next_witness(
         &mut self,
-        goal: WitnessGoal,
-        mut accept: impl FnMut(&mut Self, Id, Residual) -> Result<Option<Id>, String>,
-    ) -> Result<Option<Id>, String> {
-        let level = self.domains.len();
-        let mut branch: Vec<Frame> = Vec::new();
-        let mut pending = Vec::new();
-        // An earlier pass already tested every shallower term. Crossing
-        // the last permitted backward edge in any child fixes the height.
-        let mut reached = goal.depth == 0 || self.address.is_some();
-        let mut step = self.expand(goal)?;
+        cursor: &mut Witnesses,
+    ) -> Result<Option<(Id, Residual)>, String> {
         loop {
+            self.leave(cursor.level);
+            let (mut branch, mut step, mut reached) = if let Some(saved) = cursor.pending.pop() {
+                for frame in &saved.0 {
+                    if let Resume::Close(local) = &frame.resume {
+                        self.enter(local);
+                    }
+                }
+                saved
+            } else {
+                let Some(height) = cursor.heights.next() else {
+                    return Ok(None);
+                };
+                let mut goal = cursor.goal.clone();
+                goal.depth = height;
+                (
+                    Vec::new(),
+                    self.expand(goal)?,
+                    height == 0 || self.address.is_some(),
+                )
+            };
             loop {
                 self.k.tick()?;
                 step = match step {
                     Step::Choose(goal, mut choices) => {
                         let Some(rule) = choices.pop() else { break };
                         if !choices.is_empty() {
-                            pending.push((
+                            cursor.pending.push((
                                 branch.clone(),
                                 Step::Choose(goal.clone(), choices),
                                 reached,
@@ -136,10 +148,7 @@ impl Search<'_> {
                             if !reached {
                                 break;
                             }
-                            if let Some(answer) = accept(self, term, rest)? {
-                                return Ok(Some(answer));
-                            }
-                            break;
+                            return Ok(Some((term, rest)));
                         };
                         match resume {
                             Resume::Apply(mut plan) => {
@@ -167,18 +176,6 @@ impl Search<'_> {
                     }
                 };
             }
-            let Some((saved, next, height)) = pending.pop() else {
-                return Ok(None);
-            };
-            self.leave(level);
-            for frame in &saved {
-                if let Resume::Close(local) = &frame.resume {
-                    self.enter(local);
-                }
-            }
-            branch = saved;
-            step = next;
-            reached = height;
         }
     }
 
