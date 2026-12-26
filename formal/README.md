@@ -7054,6 +7054,25 @@ and independent uniform reserve and lane cells. Commitments, opening
 proofs and the remaining STARK transcript are outside that simulation.
 No such opening primitive is implemented by this theorem.
 
+[PublicCheck.lean](PublicCheck.lean) implements the arithmetic check
+on typed field elements. For each sumcheck round the packet gives a
+constant `A` and quadratic coefficient `C`. The endpoint equation
+determines the linear coefficient as `target − 2A − C`. The checker
+evaluates this quadratic at the next challenge to update the target.
+It checks the public roots, schedule, reserve capacity, selector order
+and all five claims. `required` rules out missing or extra coefficients,
+a zero lane challenge and absent or rejected terminal evidence.
+
+`verify_iff` relates the Boolean result to `PublicOpening.Accept`.
+`honest` uses odd characteristic to encode the honest polynomials.
+`ordered` proves that each reconstructed polynomial depends only on
+the two batching draws and earlier round challenges when the pairs
+are issued in that order. This lets `sound` carry over the same bound
+for a wrong triple under the existing conditional sampling and binding
+premises. The verifier must supply a trusted terminal authenticator and
+public key. The packet carries evidence only. This module defines no
+authenticator, byte format, challenge generator or verification command.
+
 [WireBlocks.lean](WireBlocks.lean) packs the private words requested by
 the residual reverse tape in declaration order. Slot zero is reserved
 for absent words. `placement` identifies each retained slot by its
@@ -7541,6 +7560,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WireMatrix.address, compatibility and sound](WireMatrix.lean) | A fixed prefix of at most six coordinates converts a single authenticated payload matrix evaluation into the required word evaluation in the selected field. | [Word sumcheck](WireSumcheck.lean) and [column identity](Link.lean) |
 | [No.InterleavedView.uniform, sound and zero_challenge](InterleavedView.lean) | For a fixed nonzero lane challenge, the honest round functions and combined terminal evaluation admit simulation given the public total and weights. Verification separately assumes prior binding. | [Sumcheck](WireSumcheck.lean) |
 | [No.PublicOpening.combined, verified, complete, sound and joint](PublicOpening.lean) | One sumcheck covers both word and reserve contributions. Its public verification predicate assumes authentication of one combined terminal value. | [Masked replies](MaskedWire.lean) and [interleaved sumcheck](InterleavedView.lean) |
+| [No.PublicCheck.verify_iff, honest, required and sound](PublicCheck.lean) | The public field checker consumes one coefficient pair per round and requires accepted evidence for the combined terminal value. | [Conditional verifier](PublicOpening.lean) |
 | [No.WireStream.basis, coefficients and provenance](WireStream.lean) | A checked physical reverse pass emits the exact affine offsets and private coefficients. Every active private input retires once by logical address, including aliased inputs and product cuts. | [Word coefficient comparison](../proof/src/field/wire_tests.rs) |
 | [No.WireStream.displacement and bytes](WireStream.lean) | The original declaration index locates the little-endian block. Evaluating only emitted blocks gives the dense reply on a disclosed record. | [Bridge](WireCases.lean) and [construction cost](../proof/bench/coefficients.rs) |
 | [No.WireReads.partition, byte_count and block_bytes](WireReads.lean) | A single duplicate-free list of byte ranges covers used supplied inputs and all reconstructed nonlinear cuts. Each block is the original little-endian word. | [Read counts](../BACKEND.md#what-the-compact-verifier-reads) |

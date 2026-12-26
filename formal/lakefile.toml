@@ -419,6 +419,7 @@ roots = [
   "WireMatrix",
   "InterleavedView",
   "PublicOpening",
+  "PublicCheck",
   "MerklePrefix",
   "NativeMerkle",
   "MerkleCalls",
