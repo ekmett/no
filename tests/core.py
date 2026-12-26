@@ -130,6 +130,45 @@ copy : nat -o nat = add => add
     omitted = relative_only("ghost : {0 a : type} -> a\n" + literal, "7")
     assert omitted == good
 
+    # One bind supplies the caller. Both later equalities must follow
+    # from that same definition under the written local telescopes.
+    ticket = examples / "ticket.lno"
+    graph.write_bytes(subprocess.check_output([no, "--proof-graph", ticket], timeout=10))
+    verify(ticket, True)
+    article.write_text(ticket.read_text().replace("refl (refund trip) (snd d t)",
+                                                  "refl (refund trip) (fst d t)"))
+    verify(article, False)
+
+    # The two services have the same type. Only the first meets choose,
+    # even though the graph and footprint suffice for either at the goal.
+    request = """%use foundation
+a : type
+option : type = (a -o a) & (a -o a)
+%synth use : option -o a -o a
+"""
+    law = """choose : 0 s : option, 0 x : a. eq a (use s x) (fst s x) =
+  g t => refl a (fst g t)
+"""
+    for projection in ("fst", "snd"):
+        graph.write_bytes(emit(request, f"p y => {projection} p y"))
+        source.write_text(request + law)
+        good = projection == "fst"
+        result = subprocess.run([no, "--verify-proof", graph, source],
+                                capture_output=True, timeout=10)
+        assert result.returncode == (0 if good else 2), result
+        verify(source, good)
+
+    # The caller can itself use projection reduction. Compare the type
+    # body and the original binder tags even when the caller is unchanged.
+    graph.write_bytes(emit(request + law, "p y => fst <fst p, snd p> y"))
+    verify(source, True)
+    for bad in [request.replace("(a -o a)", "((1 b : a) -> a)") + law,
+                request.replace("%synth", "bad : nat -> type\nbad a = a\n%synth") + law,
+                request + law.replace("g t => refl a (fst g t)", "g a => refl a (fst g a)"),
+                request + law + "postulate : a\n"]:
+        source.write_text(bad)
+        verify(source, False)
+
 
 with tempfile.TemporaryDirectory() as tmp:
     closed_chain(Path(tmp))

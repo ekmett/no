@@ -2306,6 +2306,31 @@ covers the action. [TypedGraph](RefinementTyping.lean) gives LF formation
 and inhabitation for the package at the final `bind`, and
 [RefineClosed.checked](RefineClosed.lean) proves the observations.
 
+#### Open equations after a supplied caller
+
+The [source reader](OpenLawSource.lean) resolves each type alias against
+the earlier declarations. The [graph reader](OpenLawGraph.lean) checks
+the unexpanded goal and every reached alias body, including the ordered
+product tags. [Expansion](OpenLawExpansion.lean) supplies a directed LF
+reduction to the types used for indexed checking. The same original
+caller must pass both checks. [Reading.caller](OpenLawSound.lean)
+gives its raw typing at both types with empty linear residual, and
+`Reading.judgment` gives the indexed judgment in the expanded header.
+
+Only then does [replay](OpenLawClosed.lean) install that caller for the
+remaining declarations. Under each erased telescope, both typed sides
+must [reach](ClassEvaluation.lean) the actual argument of `refl`.
+[Reading.equations](OpenLawSound.lean) and
+[Proven.typed](OpenLawTyping.lean) recover the equality and its proof
+for every such declaration. Reduction can stop at an open expression
+like `fst d t` in [the ticket example](../examples/ticket.lno).
+
+The source, expansion and operand checks use bounded trees of depth
+at most 256. The expansion and subsequent free-operand type lookups
+share 32,768 nodes. Each side can use up to 256 evaluation steps,
+including the endpoint check, with 16,384 steps across all equations.
+An exhausted check yields no certificate.
+
 ### Checking anonymous class evidence
 
 `--verify-closed SOURCE DAG` also accepts a data prefix, one unary

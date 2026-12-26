@@ -1,3 +1,4 @@
+import OpenLawSound
 import ClosedDispatch
 import ClassBundleSound
 import ClosedDerivation
@@ -112,6 +113,10 @@ inductive Accepted (input : Input) (dag : String) :
       (prepared : ModuleClassDeclarations.Grouped.prepare q.assembly = some c)
       (read : MixedClosed.read q c dag = some r) (package : MixedClosed.TypedGraph r) :
       Accepted input dag q.assembly.bundle.header r.view.state r.view.checked.caller
+  | postchecks {src : ModuleSource.Source} (route : select input = .postchecks src)
+      (q : OpenLaw.Request) (r : OpenLaw.Reading q dag)
+      (parsed : OpenLaw.parse src = some q) (read : OpenLaw.read q dag = some r) :
+      Accepted input dag {q.layout.header with target := r.expanded} r.state r.program
   | equality {src : ModuleSource.Source} (route : select input = .equality src)
       (q : ClassEqualitySource.Request src) (c : ModuleClassDeclarations.Certificate q.assembly.probe)
       (r : ClassEqualityClosed.Reading q c dag) (parsed : ClassEqualitySource.read src = some q)
@@ -168,6 +173,9 @@ theorem sound {input : Input} {dag : String} (ok : check input dag = true) :
       exact ⟨_,_,_,.refinement route q c r parsed prepared valid action
         (RefineClosed.Reading.typing valid action) obs,r.view.judgment⟩
     · exact ⟨_,_,_,.mixed route q c r selected prepared read typed,r.view.judgment⟩
+  case postchecks =>
+    obtain ⟨q,parsed,r,read⟩ := OpenLaw.accepted ok
+    exact ⟨_,_,_,.postchecks route q r parsed read,r.judgment⟩
   case equality =>
     obtain ⟨q,c,r,parsed,prepared,read⟩ := ClassEqualityClosed.check_iff.mp ok
     exact ⟨_,_,_,.equality route q c r parsed prepared read (ClassLaw.typed r) r.typing,r.view.judgment⟩

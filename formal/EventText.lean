@@ -302,6 +302,15 @@ private def formCore (owner : Option (Form × Nat)) (atoms : GlobalNames) (famil
     | [] => failure
 end
 
+-- Resolve a type inside an existing mixed telescope, nearest name
+-- first. Natural binders can occur in indices. Object binders shadow
+-- globals and still count towards every raw de Bruijn offset.
+def openForm (h : Header) (locals : List (String × Bool)) (tokens : List String) :
+    Option (Form × List String) := do
+  let names := locals.map fun (x,index) => (x,if index then NameRole.index else NameRole.proof)
+  let (result,_) ← (form none ⟨h.atoms,some⟩ h.families names 260 tokens).run none
+  return result
+
 -- Only a declaration's leading {x y} -> groups prescribe an order.
 -- A listed lowercase name shadows a global, even in argument position.
 private def leading (input : List String) : Option (List String × List String) := do

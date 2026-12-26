@@ -2667,7 +2667,8 @@ of `X0` as well as the two readings.
 
 ### Checking a closed chain of definitions
 
-`no-lean --verify-closed SOURCE DAG` checks one final `%synth` goal and
+For an ordinary definition chain, `no-lean --verify-closed SOURCE DAG`
+checks one final `%synth` goal and
 every definition in the source. For example, compile a proof
 that returns a flag through two names.
 
@@ -2709,9 +2710,40 @@ The [indexed model](formal/CaseModel.lean) interprets positive data
 families by least fixed points. The caller’s normalized goal holds
 for every interpretation of the remaining type and family symbols.
 In particular, `(0 a : type) -> a` cannot be the goal or the type of a
-declared object. The closed reader does not accept the global spelling
+declared object. The definition-chain reader does not accept the global spelling
 `void` or user-defined type aliases. It checks each object definition,
 including `relay : flag = first`, against the earlier declarations.
+
+### Checking equations after synthesis
+
+[One ticket, two choices](examples/ticket.lno) asks for a linear
+function and then checks how each projection behaves. Generate the
+graph once and check it against the whole file.
+
+```sh
+d=$(mktemp -d)
+s=examples/ticket.lno
+target/release/no --proof-graph "$s" > "$d/ticket.dag"
+formal/.lake/build/bin/no-lean --verify-closed "$s" "$d/ticket.dag"
+```
+
+The graph binds only `redeem`. Lean checks that binding, installs the
+supplied body, and checks both `board` and `cancel` in order. Under the
+erased binders, `fst (redeem trip d t)` reduces to `fst d t`. No
+concrete trip, desk or ticket is needed. The second projection must
+also agree with its written witness. Changing either equation can
+invalidate the same graph.
+
+This single-file check starts with `%use foundation`. It accepts type
+names and natural-indexed families with optional nonrecursive aliases,
+one `%synth`, and one or more explicit `eq` declarations proved by
+`refl`. An alias equation follows its declaration immediately. Use
+explicit binders, natural variables or numerals for indices, and
+applications and projections for the open equations. The caller may
+also use pairs and lambdas. Every declaration must check, even if
+the graph omits it. Imports, object postulates and arbitrary proof
+definitions are outside this fragment. This checks the supplied graph
+directly through `--verify-closed`. It does not generate a spine plan.
 
 ### Checking a closed proof across modules
 

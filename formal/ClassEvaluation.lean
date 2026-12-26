@@ -144,37 +144,37 @@ private def terminal (p : Prefix) : Raw → Bool
 
 -- Include the terminal test in the charge. The same traversal supplies
 -- an exact cost for the compiler and the original value for direct replay.
-private def run (p : Prefix) : Nat → (t : Raw) → Option {v : Raw × Nat // Forward p t v.1}
+private def runUntil (p : Prefix) (stop : Raw → Bool) : Nat → (t : Raw) → Option {v : Raw × Nat // Forward p t v.1}
   | 0,_ => none
   | fuel+1,t => do
     guard (fits t)
-    if terminal p t then return ⟨(t,1),.refl⟩
+    if stop t then return ⟨(t,1),.refl⟩
     let ⟨u,first⟩ ← next p [] t
-    let ⟨v,more⟩ ← run p fuel u
+    let ⟨v,more⟩ ← runUntil p stop fuel u
     return ⟨(v.1,v.2+1),.trans first more⟩
 
 def measure (p : Prefix) (fuel : Nat) (t : Raw) : Option (Raw × Nat) :=
-  (run p fuel t).map Subtype.val
+  (runUntil p (terminal p) fuel t).map Subtype.val
 
 def reduce (p : Prefix) (fuel : Nat) (t : Raw) : Option Raw :=
-  (run p fuel t).map fun x => x.val.1
+  (runUntil p (terminal p) fuel t).map fun x => x.val.1
 
 -- Fuel limits the number of steps. Neither the next redex nor the
 -- stopping test depends on how many steps remain.
-private theorem run_mono {p : Prefix} {fuel more : Nat} {t : Raw} {x}
-    (ok : run p fuel t = some x) (le : fuel ≤ more) : run p more t = some x := by
+private theorem run_mono {p : Prefix} {stop : Raw → Bool} {fuel more : Nat} {t : Raw} {x}
+    (ok : runUntil p stop fuel t = some x) (le : fuel ≤ more) : runUntil p stop more t = some x := by
   induction fuel generalizing more t with
   | zero => contradiction
   | succ n ih =>
     cases more with
     | zero => contradiction
     | succ m =>
-      simp [run,guard,Option.bind_eq_some_iff] at ok ⊢
+      simp [runUntil,guard,Option.bind_eq_some_iff] at ok ⊢
       refine ⟨ok.1,?_⟩
       have hit := ok.2
       split at hit
-      · simpa only [if_pos ‹terminal p t = true›] using hit
-      · simp only [if_neg ‹¬terminal p t = true›,Option.bind_eq_some_iff] at hit ⊢
+      · simpa only [if_pos ‹stop t = true›] using hit
+      · simp only [if_neg ‹¬stop t = true›,Option.bind_eq_some_iff] at hit ⊢
         obtain ⟨first,move,rest,done,result⟩ := hit
         exact ⟨first,move,rest,ih done (Nat.le_of_succ_le_succ le),result⟩
 
@@ -185,24 +185,24 @@ theorem reduce_mono {p : Prefix} {fuel more : Nat} {t u : Raw}
 
 #print axioms reduce_mono
 
-private theorem consumed {p : Prefix} {fuel : Nat} {t : Raw} {x}
-    (ok : run p fuel t = some x) :
-    x.val.2 ≤ fuel ∧ run p x.val.2 t = some x := by
+private theorem consumed {p : Prefix} {stop : Raw → Bool} {fuel : Nat} {t : Raw} {x}
+    (ok : runUntil p stop fuel t = some x) :
+    x.val.2 ≤ fuel ∧ runUntil p stop x.val.2 t = some x := by
   induction fuel generalizing t with
   | zero => contradiction
   | succ n ih =>
-    simp [run,guard,Option.bind_eq_some_iff] at ok
+    simp [runUntil,guard,Option.bind_eq_some_iff] at ok
     obtain ⟨size,hit⟩ := ok
     split at hit
     · rename_i stopped
       cases hit
-      exact ⟨by simp,by simp [run,guard,size,stopped]⟩
+      exact ⟨by simp,by simp [runUntil,guard,size,stopped]⟩
     · rename_i step
       simp only [Option.bind_eq_some_iff,Option.some.injEq] at hit
       obtain ⟨u,moved,v,done,rfl⟩ := hit
       obtain ⟨bound,paid⟩ := ih done
       refine ⟨Nat.succ_le_succ bound,?_⟩
-      simp [run,guard,size,step,moved,paid]
+      simp [runUntil,guard,size,step,moved,paid]
 
 theorem measured {p : Prefix} {fuel used : Nat} {t u : Raw}
     (hit : measure p fuel t = some (u,used)) :
@@ -337,24 +337,78 @@ theorem unpack_installed (c : Certificate probe) :
   exact ⟨fields,helpers,dicts,source,by simp [environment,guard,upper,idx,source.ctor,ctorTy],
     by simp [environment]⟩
 
-theorem finished {p : Prefix} {fuel : Nat} {t u : Raw}
-    (ok : reduce p fuel t = some u) : ∃ i, u = .atom i ∧ p.body i = none := by
-  obtain ⟨x,hit,rfl⟩ := Option.map_eq_some_iff.mp ok
-  clear ok
+private theorem stopped {p : Prefix} {stop : Raw → Bool} {fuel : Nat} {t : Raw} {x}
+    (hit : runUntil p stop fuel t = some x) : stop x.val.1 = true := by
   induction fuel generalizing t with
   | zero => contradiction
   | succ n ih =>
-    simp [run,guard,Option.bind_eq_some_iff] at hit
+    simp [runUntil,guard,Option.bind_eq_some_iff] at hit
     obtain ⟨_,hit⟩ := hit
     split at hit
-    · rename_i stopped
-      cases t <;> simp [terminal] at stopped
-      cases hit
-      exact ⟨_,rfl,stopped⟩
+    · cases hit; assumption
     simp [Option.bind_eq_some_iff] at hit
     obtain ⟨_,_,_,_,_,_,done,rfl⟩ := hit
-    have arrived := ih _ done
+    have arrived := ih done
     exact arrived
+
+theorem finished {p : Prefix} {fuel : Nat} {t u : Raw}
+    (ok : reduce p fuel t = some u) : ∃ i, u = .atom i ∧ p.body i = none := by
+  obtain ⟨x,hit,rfl⟩ := Option.map_eq_some_iff.mp ok
+  have last := stopped hit
+  cases h : x.val.1 <;> simp [terminal,h] at last
+  exact ⟨_,rfl,last⟩
+
+-- Check both inputs before comparing syntax. A requested target may
+-- be open or still admit a step. Stop at its first exact occurrence.
+def reach (p : Prefix) (fuel : Nat) (t target : Raw) : Option Nat := do
+  guard (fits target)
+  let x ← runUntil p (fun u => decide (u = target)) fuel t
+  return x.val.2
+
+private theorem reach_spec {p : Prefix} {fuel cost : Nat} {t target : Raw} :
+    reach p fuel t target = some cost ↔ fits target = true ∧
+      ∃ x, runUntil p (fun u => decide (u = target)) fuel t = some x ∧ x.val.2 = cost := by
+  simp [reach,guard,Option.bind_eq_some_iff]
+
+theorem reached {p : Prefix} {fuel cost : Nat} {t target : Raw}
+    (hit : reach p fuel t target = some cost) : Forward p t target ∧ 0 < cost ∧ cost ≤ fuel := by
+  obtain ⟨_,x,ok,rfl⟩ := reach_spec.mp hit
+  obtain ⟨bound,exactCost⟩ := consumed ok
+  have last : x.val.1 = target := of_decide_eq_true (stopped ok)
+  refine ⟨last ▸ x.property,Nat.pos_of_ne_zero ?_,bound⟩
+  intro zero
+  rw [zero] at exactCost
+  contradiction
+
+theorem reach_mono {p : Prefix} {fuel more cost : Nat} {t target : Raw}
+    (hit : reach p fuel t target = some cost) (le : fuel ≤ more) :
+    reach p more t target = some cost := by
+  obtain ⟨size,x,ok,rfl⟩ := reach_spec.mp hit
+  exact reach_spec.mpr ⟨size,x,run_mono ok le,rfl⟩
+
+theorem reach_iff {p : Prefix} {fuel cost : Nat} {t target : Raw}
+    (hit : reach p fuel t target = some cost) (n : Nat) :
+    reach p n t target = some cost ↔ cost ≤ n := by
+  refine ⟨fun ok => (reached ok).2.2,fun le => ?_⟩
+  obtain ⟨size,x,ok,rfl⟩ := reach_spec.mp hit
+  exact reach_spec.mpr ⟨size,x,run_mono (consumed ok).2 le,rfl⟩
+
+#print axioms reached
+#print axioms reach_mono
+#print axioms reach_iff
+
+-- One unfolding, two beta steps and the final test of (fst d) x.
+#guard Id.run do
+  let method := Raw.lam (.lam (.app (.proj true (.var 1)) (.var 0)))
+  let p : Prefix := ⟨id,fun i => if i = 0 then some method else none,fun _ => none,none⟩
+  let call := Raw.app (.app (.atom 0) (.var 1)) (.var 0)
+  let goal := Raw.app (.proj true (.var 1)) (.var 0)
+  let large := EventText.closeLams 256 .nat
+  return reach p 4 call goal == some 4 && (reach p 3 call goal).isNone &&
+    reach p 16 call goal == some 4 && (reduce p 16 call).isNone &&
+    (reach p 16 call (.app (.proj false (.var 1)) (.var 0))).isNone &&
+    reach p 1 call call == some 1 && (reach p 0 call call).isNone &&
+    (reach p 1 large large).isNone
 
 -- The discarded argument is still charged. A shared binary expression
 -- has few distinct nodes but represents a much larger substitution.

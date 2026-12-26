@@ -1,3 +1,4 @@
+import OpenLawClosed
 import ModuleClassScope
 import MixedClosed
 import ClassEqualityClosed
@@ -35,12 +36,15 @@ inductive Route where
   | classes (src : ModuleSource.Source)
   | refinement (src : ModuleSource.Source)
   | equality (src : ModuleSource.Source)
+  | postchecks (src : ModuleSource.Source)
   | reject
 
 -- Select the foundation reader from the public goal alone. A failed
 -- graph check never causes a retry with a different claim.
 def foundation (src : ModuleSource.Source) : Route :=
-  if RefineSource.hasClaim src then .refinement src else .equality src
+  if RefineSource.hasClaim src then .refinement src
+  else if usesClasses src || !src.entry.imports.isEmpty then .equality src
+  else .postchecks src
 
 theorem foundation_refinement {src dag} (ok : RefineClosed.check src dag = true) :
     foundation src = .refinement src := by
@@ -89,6 +93,7 @@ def check (input : Input) : String → Bool :=
   | .classes src => checkClasses src
   | .refinement src => MixedClosed.check src
   | .equality src => ClassEqualityClosed.check src
+  | .postchecks src => OpenLaw.check src
   | .reject => fun _ => false
 
 theorem refinement_prior {src : ModuleSource.Source} {input : Input} {q}
