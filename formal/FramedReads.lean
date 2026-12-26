@@ -74,6 +74,26 @@ theorem wrap_run (p : Shape) (bg o : Oracle) (obs : ProtectedPrivacy.Observer A 
         rw [framed,if_neg h]
         exact ih _ _
 
+-- Matching the complete framed row is equivalent to matching the
+-- stripped payload after validating its header. A miss uses the exact
+-- original key in the background table.
+theorem ideal (p : Shape) (bg : Oracle) (s : Schedule) (salts labels : Salts)
+    (node : Parents) (row : SaltedBatch.Rows) :
+    framed p bg (s.ideal ⟨salts,labels,shift p bg,node⟩ row) =
+      s.ideal ⟨salts,labels,bg,node⟩ (frame p row) := by
+  funext k
+  rw [framed]
+  split
+  · rename_i ok
+    obtain ⟨i,salt,b⟩ := k
+    change header p i.1 <+: b at ok
+    obtain ⟨tail,rfl⟩ := ok
+    simp only [Schedule.ideal,strip,shift,frame,List.drop_left,List.append_cancel_left_eq]
+  · rename_i miss
+    rw [Schedule.ideal,if_neg]
+    intro hit
+    exact miss ⟨row k.site,hit.2.2.2.symm⟩
+
 variable (p : Shape) (bg : Oracle) (obs : ProtectedPrivacy.Observer A n)
   (pick : p.base.Choice) (salts labels : Salts) (node : Parents)
   (v : Option Bytes) (row rowsFramed : SaltedBatch.Rows)
@@ -113,6 +133,7 @@ theorem real :
   · exact hit p bg pick salts labels node row rowsFramed agree k (by assumption)
   · exact miss p bg salts labels node row rowsFramed agree k (by assumption)
 
+#print axioms ideal
 #print axioms wrap_run
 #print axioms frame_at
 #print axioms real
