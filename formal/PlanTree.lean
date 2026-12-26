@@ -783,7 +783,45 @@ private def solve : Nat → (s : Scope) → Inventory → Path → Bool →
       -- constant. Prefer the combined alternatives when available.
       if full && inv.limit == inv.zero then allHeads <|> leaves target else allHeads
 
-private def planBody (s : Scope) (goal : Ty) (i : Nat) : Work (Block s goal i) := do
+-- Retain the chosen route's address problem, not its solutions. A
+-- private request supplies a tail so pair concatenation visits each
+-- emitted word only once. The verifier never needs to run this function.
+abbrev Draft := List Nat → Option (List Nat)
+
+def firstLeaf (supply demand : List Label) (heads : ChoiceTape.Block)
+    (ports : PermutationTape.Block) (tail : List Nat) : Option (List Nat) := do
+  let digits ← Exchange.align supply demand
+  let js := Exchange.move digits (List.range supply.length)
+  let inputs ← ports.inputs js
+  return ChoiceTape.first heads.slots ++ (inputs ++ tail)
+
+def firstPair (l r : Draft) (tail : List Nat) := (r tail).bind l
+
+inductive Introduction : (Proof → Proof) → Prop where
+  | lam (q) : Introduction (.lam q)
+  | index (q) : Introduction (.intro q)
+  | typeVar : Introduction .introTy
+  | motive : Introduction .introMotive
+
+-- This trace is proof-only. Every leaf refers to the original Route,
+-- including its pinned reads, coupled ordinals and lexical labels.
+inductive Placement : Nat → Slots → List Gate → (Values → Proof) → Draft → Prop where
+  | leaf {s a i h b} (r : Route s a)
+      (heads : ChoiceTape.build r.bases i = some h)
+      (ports : PermutationTape.build s.supply r.demand (i+h.slots.length) = some b) :
+      Placement i (h.slots ++ b.slots) (h.gates ++ b.gates)
+        (fun v => r.fill (b.order v) (h.choices v)) (firstLeaf s.supply r.demand h b)
+  | both {i sl gl fl l sr gr fr r} :
+      Placement i sl gl fl l → Placement (i+sl.length) sr gr fr r →
+      Placement i (sl ++ sr) (gl ++ gr) (fun v => .pair (fl v) (fr v)) (firstPair l r)
+  | bind {i slots gates term d f} : Introduction f → Placement i slots gates term d →
+      Placement i slots gates (fun v => f (term v)) d
+
+private structure PlacedBlock (s : Scope) (goal : Ty) (i : Nat) extends Block s goal i where
+  draft : Draft
+  valid : Placement i slots gates term draft
+
+private def planBody (s : Scope) (goal : Ty) (i : Nat) : Work (PlacedBlock s goal i) := do
   guard (s.locals.length ≤ 256)
   guard (inBounds goal && s.locals.all inBounds && s.globals.all inBounds)
   let inv := inventory s
@@ -792,20 +830,21 @@ private def planBody (s : Scope) (goal : Ty) (i : Nat) : Work (Block s goal i) :
   match heads : ChoiceTape.build t.bases i with
   | none => failure
   | some h =>
-    match ports : PermutationTape.build s.supply t.demand (i+h.slots.length) with
+    let supply := s.supply
+    match ports : PermutationTape.build supply t.demand (i+h.slots.length) with
     | none => failure
-    | some _ => return assemble t heads ports
+    | some b => return ⟨assemble t heads ports,firstLeaf supply t.demand h b,.leaf t heads ports⟩
 
 -- A more precise label changes the permutation supply, but neither
 -- the lexical context nor the meaning of a complete proof. Each retry
 -- adds levels and spends from the same budget as the previous pass.
-private def body (s : Scope) (goal : Ty) (i : Nat) : Work (Block s goal i) := do
-  let rec attempt : Nat → Nat → Work (Block s goal i)
+private def body (s : Scope) (goal : Ty) (i : Nat) : Work (PlacedBlock s goal i) := do
+  let rec attempt : Nat → Nat → Work (PlacedBlock s goal i)
     | 0,_ => failure
     | fuel+1,precise =>
       tryCatchThe Refine (do
         let b ← planBody {s with precise} goal i
-        return ⟨b.slots,b.gates,b.term,b.inputs,b.sound⟩) (fun more => do
+        return ⟨⟨b.slots,b.gates,b.term,b.inputs,b.sound⟩,b.draft,b.valid⟩) (fun more => do
         guard (precise < more.levels)
         attempt fuel more.levels)
   attempt ((← get).remaining+1) s.precise
@@ -813,58 +852,59 @@ private def body (s : Scope) (goal : Ty) (i : Nat) : Work (Block s goal i) := do
 -- Each alternative must consume the entire scope. Build the two
 -- blocks independently; in particular, neither can borrow a read from
 -- its sibling. The binder wrappers require no arithmetic slots.
-private def build : Nat → (s : Scope) → (goal : Ty) → (i : Nat) → Work (Block s goal i)
+private def build : Nat → (s : Scope) → (goal : Ty) → (i : Nat) → Work (PlacedBlock s goal i)
   | 0,_,_,_ => failure
   | n+1,s,.arr .one a b,i => do
     let child ← build n (s.obj a) b i
-    return ⟨child.slots,child.gates,fun v => .lam .one (child.term v),
+    return ⟨⟨child.slots,child.gates,fun v => .lam .one (child.term v),
       fun e => match e with
         | .lam .one t => child.inputs t
         | _ => none,
       fun pins ok =>
         let cert := child.sound pins ok
-        ⟨closeObject cert.1,cert.2⟩⟩
+        ⟨closeObject cert.1,cert.2⟩⟩,child.draft,.bind (.lam .one) child.valid⟩
   | n+1,s,.arr q a b,i => do
     if hq : q ≠ .one then
       let child ← build n (s.underObject q a hq) b i
-      return ⟨child.slots,child.gates,fun v => .lam q (child.term v),
+      return ⟨⟨child.slots,child.gates,fun v => .lam q (child.term v),
         fun e => match e with
           | .lam r t => if r = q then child.inputs t else none
           | _ => none,
         fun pins ok =>
           let cert := child.sound pins ok
-          ⟨closeUntracked hq cert.1,by simp [cert.2]⟩⟩
+          ⟨closeUntracked hq cert.1,by simp [cert.2]⟩⟩,child.draft,.bind (.lam q) child.valid⟩
     else failure
   | n+1,s,.allTy b,i => do
     let child ← build n s.underType b i
-    return ⟨child.slots,child.gates,fun v => .introTy (child.term v),
+    return ⟨⟨child.slots,child.gates,fun v => .introTy (child.term v),
       fun e => match e with
         | .introTy t => child.inputs t
         | _ => none,
       fun pins ok =>
         let cert := child.sound pins ok
-        ⟨closeType cert.1,cert.2⟩⟩
+        ⟨closeType cert.1,cert.2⟩⟩,child.draft,.bind .typeVar child.valid⟩
   | n+1,s,.allMotive k b,i => do
     let child ← build n s.underMotive b i
-    return ⟨child.slots,child.gates,fun v => .introMotive (child.term v),
+    return ⟨⟨child.slots,child.gates,fun v => .introMotive (child.term v),
       fun e => match e with
         | .introMotive t => child.inputs t
         | _ => none,
       fun pins ok =>
         let cert := child.sound pins ok
-        ⟨closeMotive (k:=k) cert.1,cert.2⟩⟩
+        ⟨closeMotive (k:=k) cert.1,cert.2⟩⟩,child.draft,.bind .motive child.valid⟩
   | n+1,s,.pi q b,i => do
     let child ← build n (s.underIndex q) b i
-    return ⟨child.slots,child.gates,fun v => .intro q (child.term v),
+    return ⟨⟨child.slots,child.gates,fun v => .intro q (child.term v),
       fun e => match e with
         | .intro r t => if r = q then child.inputs t else none
         | _ => none,
       fun pins ok =>
         let cert := child.sound pins ok
-        ⟨closeIndex cert.1,by simp [cert.2]⟩⟩
+        ⟨closeIndex cert.1,by simp [cert.2]⟩⟩,child.draft,.bind (.index q) child.valid⟩
   | n+1,s,.both a b,i => do
     let l ← build n s a i
-    return pair l (← build n s b (i+l.slots.length))
+    let r ← build n s b (i+l.slots.length)
+    return ⟨pair l.toBlock r.toBlock,firstPair l.draft r.draft,.both l.valid r.valid⟩
   | _+1,s,a,i => body s a i
 
 structure Program (h : EventText.Header) where
@@ -874,6 +914,16 @@ structure Program (h : EventText.Header) where
   source : IndexEvents.profile h (if expanded then h.projections else []) = some (declarations,target)
   fits : (declarations.map normal).all (Ty.fits 0) && (normal target).fits 0
   tree : Block (outer (declarations.map normal) h.objects.length) (normal target) 0
+
+abbrev Picker := Unit → Option (List Nat)
+
+def Origin {h : EventText.Header} (p : Program h) (pick : Picker) : Prop :=
+  ∃ d, Placement 0 p.tree.slots p.tree.gates p.tree.term d ∧ pick = (fun _ => d [])
+
+private structure Offered (h : EventText.Header) where
+  program : Program h
+  pick : Picker
+  origin : Origin program pick
 
 private def formals : Args → Option (List Nat)
   | .nil => some []
@@ -899,27 +949,59 @@ private def watch (h : EventText.Header) : List Ty → Bool := Id.run do
     | _ => false
 
 private def attempt (h : EventText.Header) (expanded : Bool) (budget : Budget) :
-    Option (Program h) × Budget :=
+    Option (Offered h) × Budget :=
   match source : IndexEvents.profile h (if expanded then h.projections else []) with
   | none => (none,budget)
   | some (Γ,a) =>
     if ok : (Γ.map normal).all (Ty.fits 0) && (normal a).fits 0 then
       let job := build 256 (outer (Γ.map normal) h.objects.length) (normal a) 0
       let (tree,done) := Pattern.run job budget
-      (tree.map (fun t => ⟨Γ,a,expanded,source,ok,t⟩),done)
+      (tree.map (fun t => ⟨⟨Γ,a,expanded,source,ok,t.toBlock⟩,fun _ => t.draft [],
+        t.draft,t.valid,rfl⟩),done)
     else (none,budget)
 
 -- The first pass observes possible subjects. If one was in scope,
 -- spend the remaining budget on a combined plan and look for actual
 -- uses of the suffix. Keep the ordinary solution available through
 -- final serialization, since extra choices can exceed the text bound.
-def compile {α : Type} (h : EventText.Header) (finish : Program h → Option α) : Option α := do
+def compileWith {α : Type} (h : EventText.Header)
+    (finish : (p : Program h) → (pick : Picker) → Origin p pick → Option α) : Option α := do
+  let emit := fun c : Offered h => finish c.program c.pick c.origin
   let (ordinary,first) := attempt h false ⟨16384,watch h,false⟩
   if first.observed && first.remaining > 0 then
     let (combined,last) := attempt h true ⟨first.remaining,fun _ => false,false⟩
     if last.observed then
-      if let some result := combined.bind finish then return result
-  ordinary.bind finish
+      if let some result := combined.bind emit then return result
+  ordinary.bind emit
+
+def compile {α : Type} (h : EventText.Header) (finish : Program h → Option α) : Option α :=
+  compileWith h (fun p _ _ => finish p)
+
+-- Forgetting a dormant producer preserves both selection attempts,
+-- including rejection of a combined layout at serialization.
+theorem compile_map {α β : Type} {h : EventText.Header}
+    {finish : (p : Program h) → (pick : Picker) → Origin p pick → Option α}
+    {f : α → β} {g : Program h → Option β}
+    (same : ∀ p pick ok, (finish p pick ok).map f = g p) :
+    (compileWith h finish).map f = compile h g := by
+  have atOffer (o : Option (Offered h)) :
+      o.bind (fun c => g c.program) =
+        (o.bind (fun c => finish c.program c.pick c.origin)).map f := by
+    cases o with
+    | none => rfl
+    | some c => exact (same _ _ _).symm
+  unfold compile compileWith
+  simp only [atOffer]
+  split <;> try rfl
+  split <;> try rfl
+  split
+  · rename_i h; rw [h]; rfl
+  · rename_i fail
+    have no := Option.eq_none_iff_forall_not_mem.mpr fail
+    rw [no]
+    rfl
+
+#print axioms compile_map
 
 variable {h : EventText.Header}
 

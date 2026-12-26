@@ -342,16 +342,72 @@ private def emit {source h} (p : Program source h) : Option (Emission source h) 
     return ⟨p,text,rfl,ok⟩
   else failure
 
-private def buildTarget (source : String) (h : EventText.Header) : Option (Emission source h) := do
+-- Only the ordinary mixed compiler records an assignment here.
+-- The existing Core and permutation producers have their own policies.
+def Starts {source : String} {h : EventText.Header} :
+    Program source h → PlanTree.Picker → Prop
+  | .core ..,pick => pick () = none
+  | .mixed p,pick => PlanTree.Origin p pick
+
+private structure Selected (source : String) (h : EventText.Header)
+    extends Emission source h where
+  first : PlanTree.Picker
+  origin : Starts program first
+
+private def retain {source h} (p : Program source h)
+    (first : PlanTree.Picker) (ok : Starts p first) : Option (Selected source h) :=
+  match found : emit p with
+  | none => none
+  | some e => some ⟨e,first,by
+      have same : e.program = p := by
+        unfold emit at found
+        obtain ⟨_,_,hit⟩ := Option.bind_eq_some_iff.mp found
+        dsimp only at hit
+        split at hit <;> cases hit
+        rfl
+      exact same.symm ▸ ok⟩
+
+private def selectWith {α : Type} (source : String) (h : EventText.Header)
+    (finish : (p : Program source h) → (first : PlanTree.Picker) → Starts p first → Option α) :
+    Option α := do
   match parsed : EventText.core h with
   | some s =>
     if simple s.target.ty && s.globals.all simple then
-      return ← emit (.core s parsed (← compileCore source s))
+      return ← finish (.core s parsed (← compileCore source s)) (fun _ => none) rfl
   | none => pure ()
-  PlanTree.compile h (fun p => emit (.mixed p))
+  PlanTree.compileWith h (fun p pick ok => finish (.mixed p) pick ok)
+
+private def buildTarget (source : String) (h : EventText.Header) :=
+  selectWith source h (fun p _ _ => emit p)
+
+private def withFirst (source : String) (h : EventText.Header) :=
+  selectWith source h retain
+
+private theorem forget_first (source : String) (h : EventText.Header) :
+    (withFirst source h).map Selected.toEmission = buildTarget source h := by
+  have same (p : Program source h) first ok :
+      (retain p first ok).map Selected.toEmission = emit p := by
+    unfold retain
+    split <;> rename_i hit <;> exact hit.symm
+  unfold withFirst buildTarget selectWith
+  split
+  · split
+    · simp only [Option.bind_eq_bind,Option.pure_def]
+      cases compileCore source _ <;> simp [same]
+    · exact PlanTree.compile_map (fun p pick ok => same (.mixed p) pick ok)
+  · exact PlanTree.compile_map (fun p pick ok => same (.mixed p) pick ok)
 
 def compile (source : String) (h : EventText.Header) : Option (Program source h) :=
   (buildTarget source h).map Emission.program
+
+theorem compile_origin {source h} {p : Program source h} (hit : compile source h = some p) :
+    ∃ pick, Starts p pick := by
+  rw [compile,← forget_first] at hit
+  obtain ⟨e,found,rfl⟩ := Option.map_eq_some_iff.mp hit
+  obtain ⟨chosen,_,rfl⟩ := Option.map_eq_some_iff.mp found
+  exact ⟨_,chosen.origin⟩
+
+#print axioms compile_origin
 
 -- File syntax affects the checked LF header only. An omitted path
 -- denotes ordinary No for callers which already have source text.
@@ -380,15 +436,39 @@ structure Target (source : String) (path : String := "") where
   built : compile source header = some program
   rendered : text = Compare.render program.tape
   decoded : TextRecord.decodePlan text = some program.tape
+  first : PlanTree.Picker
+  origin : Starts program first
 
 def target (source : String) (path : String := "") : Option (Target source path) := do
   match parsed : headerAt path source with
   | none => failure
   | some s =>
-    match built : buildTarget source s with
+    match built : withFirst source s with
     | none => failure
     | some e =>
-      return ⟨s,e.program,e.text,parsed,by simp [compile,built],e.rendered,e.decoded⟩
+      return ⟨s,e.program,e.text,parsed,by rw [compile,← forget_first,built]; rfl,
+        e.rendered,e.decoded,e.first,e.origin⟩
+
+-- Retaining an opening does not change target selection, the program
+-- (including its graph inverse), or the exact public text.
+theorem target_forget (source path : String) :
+    (target source path).map (fun t =>
+      ((⟨t.header,t.program⟩ : Σ h, Program source h),t.text)) =
+    (do
+      let h ← headerAt path source
+      let p ← compile source h
+      return ((⟨h,p⟩ : Σ h, Program source h),Compare.render p.tape)) := by
+  unfold target
+  split
+  · rename_i off; rw [off]; rfl
+  · rename_i h parsed
+    simp only [parsed,Option.bind_eq_bind,Option.bind_some,compile,← forget_first]
+    split
+    · rename_i off; rw [off]; rfl
+    · rename_i e hit
+      simp [hit,e.rendered]
+
+#print axioms target_forget
 
 def planText (source : String) (path : String := "") : Option String := do
   let t ← target source path

@@ -101,6 +101,28 @@ private theorem built (emitted : build supply demand i = some b) :
   obtain ⟨⟨len,cap⟩,same,limit,rfl⟩ := emitted
   exact ⟨len,cap,fun g h => same _ h,limit,rfl⟩
 
+-- Emission already checks every multiplicity, including labels missing
+-- from one side. Consequently there is a total routing of the addresses.
+theorem build_perm (emitted : build supply demand i = some b) : supply.Perm demand := by
+  have count (xs : List α) (a : α) : (positions xs a).length = xs.count a := by
+    induction xs with
+    | nil => simp [positions]
+    | cons x xs ih =>
+      simp only [positions,List.getElem?_toArray] at ih ⊢
+      rw [List.length_cons,List.range_succ_eq_map,List.filter_cons,List.filter_map]
+      simp [Function.comp_def,List.count_cons]
+      split <;> simp_all
+  apply List.perm_iff_count.mpr
+  intro a
+  by_cases seen : a ∈ supply ++ demand
+  · have mem : group supply demand a ∈ groups supply demand :=
+      List.mem_map.mpr ⟨_,mem_eraseDups.mpr seen,rfl⟩
+    simpa [group,count] using ((built emitted).2.2.1 _ mem).2.symm
+  · simp at seen
+    rw [List.count_eq_zero_of_not_mem seen.1,List.count_eq_zero_of_not_mem seen.2]
+
+#print axioms build_perm
+
 theorem chain_sum {v : Values} {target i prev xs}
     (ok : Accept (chain target i prev xs) v) :
     v prev + (xs.map v).sum = v target := by
