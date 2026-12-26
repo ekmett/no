@@ -20,39 +20,66 @@ fn parent(left: Hash, right: Hash) -> Hash {
     blake3::hash(&bytes)
 }
 
-// One row buffer per pass over a tree. Its prefix binds the original
-// field and domain even when rebuilding a sibling. The width hint
-// only reserves space. Each leaf commits to the actual row length.
-struct Leaves<'a> {
-    field: &'a Field,
-    bytes: Vec<u8>,
+// The two fields share tree shape, traversal and sibling encoding.
+// Each codec supplies its own tagged leaf prefix and canonical cells.
+pub(super) trait Codec<T>: Copy {
+    fn prefix(self, width_hint: usize) -> Vec<u8>;
+    fn append(self, value: T, out: &mut Vec<u8>);
 }
 
-impl<'a> Leaves<'a> {
-    fn new(field: &'a Field, n: usize, width_hint: usize) -> Self {
+impl Codec<Element> for &Field {
+    fn prefix(self, width_hint: usize) -> Vec<u8> {
         const TAG: &[u8] = b"No/merkle/row/v1";
         let mut bytes = Vec::with_capacity(TAG.len() + 32 + 24 + width_hint * 32);
         bytes.extend_from_slice(TAG);
-        for limb in field.q {
+        for limb in self.q {
             bytes.extend(limb.to_le_bytes());
         }
+        bytes
+    }
+
+    fn append(self, value: Element, out: &mut Vec<u8>) {
+        out.extend(self.bytes(value));
+    }
+}
+
+// One row buffer per pass over a tree. Its prefix binds the original
+// field and domain even when rebuilding a sibling. The width hint
+// only reserves space. Each leaf commits to the actual row length.
+struct Leaves<C> {
+    field: C,
+    bytes: Vec<u8>,
+}
+
+impl<C> Leaves<C> {
+    fn new<T>(field: C, n: usize, width_hint: usize) -> Self
+    where
+        C: Codec<T>,
+    {
+        let mut bytes = field.prefix(width_hint);
         bytes.extend((n as u64).to_le_bytes());
         Self { field, bytes }
     }
 
-    fn leaf(&mut self, i: usize, row: impl ExactSizeIterator<Item = Element>) -> Hash {
+    fn leaf<T>(&mut self, i: usize, row: impl ExactSizeIterator<Item = T>) -> Hash
+    where
+        C: Codec<T>,
+    {
         let prefix = self.bytes.len();
         self.bytes.extend((row.len() as u64).to_le_bytes());
         self.bytes.extend((i as u64).to_le_bytes());
         for x in row {
-            self.bytes.extend(self.field.bytes(x));
+            self.field.append(x, &mut self.bytes);
         }
         let hash = blake3::hash(&self.bytes);
         self.bytes.truncate(prefix);
         hash
     }
 
-    fn subtree(&mut self, cols: &[Vec<Element>], start: usize, height: u32) -> Hash {
+    fn subtree<T: Copy>(&mut self, cols: &[Vec<T>], start: usize, height: u32) -> Hash
+    where
+        C: Codec<T>,
+    {
         if height == 0 {
             self.leaf(start, cols.iter().map(|c| c[start]))
         } else {
@@ -69,17 +96,28 @@ impl<'a> Leaves<'a> {
 // All columns and all FRI layers use the same rule.
 const REBUILD_LEVELS: u32 = 2;
 
-pub(super) struct Tree<'a, const W: usize> {
-    field: &'a Field,
-    columns: [Vec<Element>; W],
+pub(super) type Tree<'a, const W: usize> = RowTree<&'a Field, Element, W>;
+
+pub(super) struct RowTree<C, T, const W: usize> {
+    field: C,
+    columns: [Vec<T>; W],
     layers: Vec<Vec<Hash>>,
 }
 
-impl<const W: usize> Tree<'_, W> {
+impl<T: Copy, C: Codec<T>, const W: usize> RowTree<C, T, W> {
+    pub(super) fn build(field: C, columns: [Vec<T>; W]) -> Self {
+        let layers = levels(field, &columns);
+        Self {
+            field,
+            columns,
+            layers,
+        }
+    }
+
     pub(super) fn root(&self) -> Hash {
         self.layers.last().unwrap()[0]
     }
-    pub(super) fn row(&self, i: usize) -> [Element; W] {
+    pub(super) fn row(&self, i: usize) -> [T; W] {
         std::array::from_fn(|j| self.columns[j][i])
     }
 
@@ -88,7 +126,7 @@ impl<const W: usize> Tree<'_, W> {
     pub(super) fn open(self, indices: BTreeSet<usize>, out: &mut Vec<u8>) {
         for &i in &indices {
             for col in &self.columns {
-                out.extend(self.field.bytes(col[i]));
+                self.field.append(col[i], out);
             }
         }
         self.open_path(indices, out);
@@ -96,7 +134,7 @@ impl<const W: usize> Tree<'_, W> {
 
     fn open_path(&self, mut indices: BTreeSet<usize>, out: &mut Vec<u8>) {
         let n = self.columns[0].len();
-        let mut leaves = Leaves::new(self.field, n, W);
+        let mut leaves = Leaves::new::<T>(self.field, n, W);
         let height = n.ilog2();
         for level in 0..height {
             for &i in &indices {
@@ -115,8 +153,8 @@ impl<const W: usize> Tree<'_, W> {
     }
 }
 
-impl Tree<'_, 1> {
-    pub(super) fn evals(&self) -> &[Element] {
+impl<C, T> RowTree<C, T, 1> {
+    pub(super) fn evals(&self) -> &[T] {
         &self.columns[0]
     }
 }
@@ -139,36 +177,11 @@ impl Field {
         }
         Ok(Element(mont(limbs, self.r2, self.q)))
     }
-    fn levels(&self, cols: &[Vec<Element>]) -> Vec<Vec<Hash>> {
-        let n = cols[0].len();
-        assert!(n.is_power_of_two() && cols.iter().all(|c| c.len() == n));
-        let skip = n.ilog2().min(REBUILD_LEVELS);
-        let mut leaves = Leaves::new(self, n, cols.len());
-        let lowest: Vec<_> = (0..(n >> skip))
-            .map(|i| leaves.subtree(cols, i << skip, skip))
-            .collect();
-        let mut layers = vec![lowest];
-        while layers.last().unwrap().len() > 1 {
-            let upper = layers
-                .last()
-                .unwrap()
-                .chunks_exact(2)
-                .map(|p| parent(p[0], p[1]))
-                .collect();
-            layers.push(upper);
-        }
-        layers
-    }
     pub(super) fn tree<const W: usize>(&self, columns: [Vec<Element>; W]) -> Tree<'_, W> {
-        let layers = self.levels(&columns);
-        Tree {
-            field: self,
-            columns,
-            layers,
-        }
+        RowTree::build(self, columns)
     }
     pub(super) fn row_root(&self, cols: &[Vec<Element>]) -> Hash {
-        self.levels(cols).last().unwrap()[0]
+        levels(self, cols).last().unwrap()[0]
     }
     pub(super) fn authenticate<const W: usize>(
         &self,
@@ -189,35 +202,65 @@ impl Field {
         rows: &BTreeMap<usize, [Element; W]>,
         input: &mut &[u8],
     ) -> Result<Hash, String> {
-        if !n.is_power_of_two() || rows.is_empty() || rows.keys().any(|&i| i >= n) {
-            return Err("invalid Merkle query set".into());
-        }
-        let mut leaves = Leaves::new(self, n, W);
-        let mut nodes: BTreeMap<_, _> = rows
-            .iter()
-            .map(|(&i, row)| (i, leaves.leaf(i, row.iter().copied())))
-            .collect();
-        for _ in 0..n.ilog2() {
-            let mut upper = BTreeMap::new();
-            for (&i, &value) in &nodes {
-                if i & 1 == 1 && nodes.contains_key(&(i ^ 1)) {
-                    continue;
-                }
-                let other = match nodes.get(&(i ^ 1)) {
-                    Some(&x) => x,
-                    None => Hash::from_bytes(take(input)?),
-                };
-                let digest = if i & 1 == 0 {
-                    parent(value, other)
-                } else {
-                    parent(other, value)
-                };
-                upper.insert(i / 2, digest);
-            }
-            nodes = upper;
-        }
-        Ok(nodes[&0])
+        recover(self, n, rows, input)
     }
+}
+
+fn levels<T: Copy>(field: impl Codec<T>, cols: &[Vec<T>]) -> Vec<Vec<Hash>> {
+    let n = cols[0].len();
+    assert!(n.is_power_of_two() && cols.iter().all(|c| c.len() == n));
+    let skip = n.ilog2().min(REBUILD_LEVELS);
+    let mut leaves = Leaves::new::<T>(field, n, cols.len());
+    let lowest: Vec<_> = (0..(n >> skip))
+        .map(|i| leaves.subtree(cols, i << skip, skip))
+        .collect();
+    let mut layers = vec![lowest];
+    while layers.last().unwrap().len() > 1 {
+        let upper = layers
+            .last()
+            .unwrap()
+            .chunks_exact(2)
+            .map(|p| parent(p[0], p[1]))
+            .collect();
+        layers.push(upper);
+    }
+    layers
+}
+
+pub(super) fn recover<T: Copy, const W: usize>(
+    field: impl Codec<T>,
+    n: usize,
+    rows: &BTreeMap<usize, [T; W]>,
+    input: &mut &[u8],
+) -> Result<Hash, String> {
+    if !n.is_power_of_two() || rows.is_empty() || rows.keys().any(|&i| i >= n) {
+        return Err("invalid Merkle query set".into());
+    }
+    let mut leaves = Leaves::new::<T>(field, n, W);
+    let mut nodes: BTreeMap<_, _> = rows
+        .iter()
+        .map(|(&i, row)| (i, leaves.leaf(i, row.iter().copied())))
+        .collect();
+    for _ in 0..n.ilog2() {
+        let mut upper = BTreeMap::new();
+        for (&i, &value) in &nodes {
+            if i & 1 == 1 && nodes.contains_key(&(i ^ 1)) {
+                continue;
+            }
+            let other = match nodes.get(&(i ^ 1)) {
+                Some(&x) => x,
+                None => Hash::from_bytes(take(input)?),
+            };
+            let digest = if i & 1 == 0 {
+                parent(value, other)
+            } else {
+                parent(other, value)
+            };
+            upper.insert(i / 2, digest);
+        }
+        nodes = upper;
+    }
+    Ok(nodes[&0])
 }
 
 // Reference path scans every pair left to right, including unrequested

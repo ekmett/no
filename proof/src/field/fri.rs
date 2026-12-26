@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 // No.Proximity.draws512 bounds only the final path-sampling error
 // under its distance and regularity hypotheses. Keep this parameter in
 // the transcript and statement so changing it cannot downgrade a claim.
-const DRAWS: usize = 512;
+pub(super) const DRAWS: usize = 512;
 
 // The count in a residual claim is part of the commitment. Absorb the
 // tagged root everywhere an expanded trace used the bare table root,
@@ -143,18 +143,17 @@ impl Statement {
 
 // Commit to the terminal constant before deriving any sampled indices.
 // The domain size is a power of two, so masking is uniform.
-fn queries(h: &Hasher, size: usize) -> BTreeSet<usize> {
+// Keep order and repetitions here. Only the batch opening deduplicates.
+pub(super) fn queries(h: &Hasher, size: usize) -> [usize; DRAWS] {
     let mut stream = h.finalize_xof();
-    let mut indices = BTreeSet::new();
-    for _ in 0..DRAWS {
+    std::array::from_fn(|_| {
         let mut b = [0; 4];
         stream.fill(&mut b);
-        indices.insert(u32::from_le_bytes(b) as usize & (size / 2 - 1));
-    }
-    indices
+        u32::from_le_bytes(b) as usize & (size / 2 - 1)
+    })
 }
 
-fn paired(indices: &BTreeSet<usize>, n: usize) -> BTreeSet<usize> {
+pub(super) fn paired(indices: &[usize; DRAWS], n: usize) -> BTreeSet<usize> {
     indices
         .iter()
         .flat_map(|i| [i % (n / 2), i % (n / 2) + n / 2])

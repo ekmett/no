@@ -1019,6 +1019,17 @@ field selection. The original audit retains its dense lanes as a
 separate arithmetic control. The terminal oracle reads the disclosed
 view and provides no authentication or privacy guarantee.
 
+The [Goldilocks arithmetic test](proof/src/field/padding/masked/retained/gold.rs)
+in the full comparison suite hashes the retained payload and the three
+reserve columns under a separate header before selecting the prime.
+It needs no odd lanes. With the same reserve count the triangle has
+196,810 bytes. The test splits each public reverse coefficient into
+eight 32-bit digits and checks all three linear requests against
+independent Horner evaluations. It evaluates every byte bit, running
+sum, quotient bit and biased carry constraint locally in the Goldilocks
+field. No partial sums or carries are public answers. This full-row
+test creates no proof and checks no hidden opening.
+
 The [quartic packet audit](proof/src/field/padding/masked/retained/prefix/rounds.rs)
 uses one logical position per retained bit and one per projected coin.
 After field selection it samples four fresh field coefficients per round

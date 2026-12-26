@@ -14,6 +14,8 @@ mod deep;
 pub(crate) use deep::Projection;
 mod fold;
 mod fri;
+#[cfg(all(test, feature = "comparison"))]
+mod gold;
 pub(crate) use fri::{Public, Trace};
 mod link;
 mod merkle;

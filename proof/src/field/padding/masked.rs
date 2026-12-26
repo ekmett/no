@@ -1,15 +1,10 @@
-//! Full-data audit of MaskedWire and MaskedMix. No public statement,
-//! external reply, or hiding guarantee. All test records are disclosed.
-use super::{Blend, Element, Field, Public, Trace, RATE, ZERO};
-use crate::{
-    field::{fri::Statement, merkle::Tree},
-    opening::PreparedReplies,
-    tape::Tape,
-    Layout, Plan,
-};
-use std::collections::{BTreeMap, BTreeSet};
+//! Local controls for MaskedWire and MaskedMix. The disclosed audits
+//! also exercise the late packet independently of any early verifier.
+use super::{Element, Field, ZERO};
+use crate::{opening::PreparedReplies, tape::Tape, Layout, Plan};
 
 mod frame;
+pub(in crate::field) mod packet;
 mod retained;
 mod terminal;
 
@@ -18,37 +13,6 @@ fn horner(f: &Field, coefficients: &[Element], x: Element) -> Element {
         .iter()
         .rev()
         .fold(ZERO, |v, &a| f.add(f.mul(v, x), a))
-}
-
-// Use the two ordinary Merkle batches separately. They are scoped to
-// this audit and never appended to the native proof.
-fn sample<const W: usize>(
-    f: &Field,
-    tree: Tree<'_, W>,
-    size: usize,
-    indices: &BTreeSet<usize>,
-) -> Result<BTreeMap<usize, [Element; W]>, String> {
-    let root = tree.root();
-    let mut batch = Vec::new();
-    tree.open(indices.clone(), &mut batch);
-    let mut input = &batch[..];
-    let mut rows = BTreeMap::new();
-    for &i in indices {
-        let mut row = [ZERO; W];
-        for x in &mut row {
-            *x = f.read_cell(&mut input)?;
-        }
-        rows.insert(i, row);
-    }
-    let mut corrupted = rows.clone();
-    let cell = &mut corrupted.first_entry().unwrap().into_mut()[0];
-    *cell = f.add(*cell, f.one);
-    assert!(f
-        .authenticate(size, root, &corrupted, &mut &input[..])
-        .is_err());
-    f.authenticate(size, root, &rows, &mut input)?;
-    assert!(input.is_empty());
-    Ok(rows)
 }
 
 fn audit(source: &str, full: &str, nonce: [u8; 32], reserved: usize) -> Result<(), String> {
@@ -82,129 +46,30 @@ fn paired(
     let reserved = matrix.h;
     let reserve = matrix.reserve(f);
     let padding = reserve.iter().map(|&[x, y, z]| [x, y, z, ZERO, ZERO]);
-    let (mut trace, live) = f.trace_table(rows.chain(padding), 0)?;
+    let (trace, live) = f.trace_table(rows.chain(padding), 0)?;
     let active = live - reserved;
     let n = trace[0].len();
-    let size = RATE * n;
-    let shift = f.coset_shift(size);
     for (j, col) in trace.iter().enumerate() {
-        let start = if j < 3 { active + reserved } else { active };
+        let start = if j < 3 { live } else { active };
         assert!(col[start..].iter().all(|&x| x == ZERO));
     }
-    // Fix both oracles before the outside point or any mixing weight.
-    let mut rng =
-        std::io::BufReader::new(std::fs::File::open("/dev/urandom").map_err(|e| e.to_string())?);
-    let mut mask = (0..2 * n)
-        .map(|_| f.random(&mut rng))
-        .collect::<Result<Vec<_>, _>>()?;
-    // The usual fourfold extension of 2n coefficients has 8n points.
-    // Its even positions are the trace's 4n-point coset in order.
-    let check = horner(f, &mask, shift);
-    f.extend_coefficients(&mut mask, shift);
-    let masks = f.tree([mask.into_iter().step_by(2).collect()]);
-    assert_eq!(masks.row(0), [check]);
-    let mut direct = trace.clone();
-    f.extend(&mut trace, shift)?;
-    let tree = f.tree(trace);
-    let layout = Trace::Residual(active);
-    let mut binding = blake3::Hasher::new();
-    binding.update(b"No/audit/masked-pair/v1");
-    binding.update(layout.commitment(integer, tree.root()).as_bytes());
-    binding.update(&(reserved as u64).to_le_bytes());
-    binding.update(masks.root().as_bytes());
-    let table = binding.finalize();
-    let point = f.outside_point(integer, table, size, shift)?;
 
-    // The verifier computes both public selectors and the affine
-    // offsets without reading any private input. Only three sums cross.
+    let shape = packet::Shape {
+        integer,
+        active,
+        reserved,
+        profile: None,
+    };
+    let (packet, direct) = shape.produce(f, trace)?;
+    let checked = shape.check(f, &packet)?;
+    assert_eq!(checked, direct);
+    let (point, table) = (checked.point, checked.table);
     let (mut openings, request, reply) = requests(n, point, table)?;
     for (x, answer) in openings.iter_mut().zip(reply) {
         *x = f.add(*x, answer);
     }
-    let expected = direct.each_mut().map(|col| {
-        f.fft(col, true);
-        horner(f, col, point)
-    });
-    assert_eq!(openings, expected);
-    terminal::audit(f, integer, table, point, matrix.body, &request, reply)?;
-
-    // Reuse the honest prover's Q + sum of fifteen terms. Reweight Q
-    // by adding (c-1)Q, the identity in MaskedMix.payload.
-    let mut first = blake3::Hasher::new();
-    first.update(b"No/audit/masked-quotient/v1");
-    first.update(table.as_bytes());
-    first.update(&f.bytes(point));
-    for value in openings {
-        first.update(&f.bytes(value));
-    }
-    let c = f.challenge(&first);
-    let mix = f.mix_parameters(integer, table, size, shift, openings);
-    let mut quotient = Vec::new();
-    let mut values = Blend {
-        field: f,
-        size,
-        shift,
-        point,
-        mix,
-        tree: &tree,
-    }
-    .host(Some(&mut quotient))?;
-    let adjustment = f.sub(c, f.one);
-    for (i, v) in values.iter_mut().enumerate() {
-        *v = f.add(masks.row(i)[0], f.add(*v, f.mul(adjustment, quotient[i])));
-    }
-    let mut coefficients = values.clone();
-    f.fft(&mut coefficients, true);
-    assert!(coefficients[2 * n..].iter().all(|&x| x == ZERO));
-    let initial = f.tree([values]);
-    let statement = Statement {
-        integer,
-        shift,
-        openings,
-        public: Public {
-            trace: layout,
-            size,
-            table,
-            initial: initial.root(),
-        },
-    };
-    let (proof, indices) = f.prove_fri(statement, initial)?;
-    let mut input = &proof[..];
-    for x in expected {
-        assert_eq!(f.read_cell(&mut input)?, x);
-    }
-    let domain = f.query_domain(size);
-    let cells = f.verify_layers(statement, &domain, &mut input)?;
-    assert!(input.is_empty());
-    assert!(cells.keys().eq(indices.iter()));
-    let rows = sample(f, tree, size, &indices)?;
-    let blind = sample(f, masks, size, &indices)?;
-
-    // Independent equation for the verifier's authenticated pairs.
-    let weights = f
-        .mix_parameters(integer, table, size, shift, expected)
-        .weights;
-    let mut at = domain.ordered_points(size, shift);
-    for (i, [value]) in cells {
-        let x = at(i)?;
-        let xn = f.pow(x, n as u128);
-        let inv = f.inverse(f.sub(x, point));
-        let row @ [a, b, d, add, mul] = rows[&i];
-        let numerator = f.add(
-            f.mul(add, f.sub(f.add(a, b), d)),
-            f.mul(mul, f.sub(f.mul(a, b), d)),
-        );
-        assert_eq!(f.mul(quotient[i], f.sub(xn, f.one)), numerator);
-        let q = f.mul(numerator, f.inverse(f.sub(xn, f.one)));
-        let mut total = f.add(blind[&i][0], f.mul(c, q));
-        for ((v, at_u), [r, s, t]) in row.into_iter().zip(expected).zip(weights) {
-            total = f.add(total, f.mul(r, v));
-            total = f.add(total, f.mul(s, f.mul(xn, v)));
-            total = f.add(total, f.mul(t, f.mul(f.sub(v, at_u), inv)));
-        }
-        assert_eq!(total, value);
-    }
-    Ok(())
+    assert_eq!(openings, checked.claim);
+    terminal::audit(f, integer, table, point, matrix.body, &request, reply)
 }
 
 // no --air 256 tests/fixtures/triangle-locals.no
