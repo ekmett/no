@@ -766,6 +766,7 @@ roots = [
   "NativeRaw",
   "NativeLift",
   "NativeWorld",
+  "GoldBlind",
   "GoldCounts",
   "GoldXof",
   "GoldRefusal",
