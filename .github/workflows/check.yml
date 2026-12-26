@@ -17,10 +17,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: check-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
-
 # Pushes and PRs exercise both checkers and the default prover. Nightly
 # and manual runs also audit axioms and run the independent comparisons.
 env:
@@ -28,6 +24,11 @@ env:
 
 jobs:
   lean:
+    # Let a running main push save its snapshot. New pushes replace
+    # only the pending Lean job. PR updates still cancel stale builds.
+    concurrency:
+      group: check-lean-${{ github.event_name }}-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     # Cold or foundational rebuilds can exceed the six-minute warm target.
     # Full runs also build the native drivers and run the independent laws.
@@ -261,7 +262,7 @@ jobs:
         run: LAKE_ARTIFACT_CACHE=true LAKE_CACHE_DIR="$RUNNER_TEMP/lean-modules" lake --wfail build No
       # Refresh after 210s of Lake work, leaving room in the six-minute
       # goal for setup, comparisons and further incremental edits.
-      # Fast pushes share a checkpoint. No PR or cancelled run publishes.
+      # Fast pushes share a checkpoint. No PR or cancelled Lean job publishes.
       - name: Stage incremental modules from a successful main push
         id: checkpoint
         if: >-
@@ -280,6 +281,9 @@ jobs:
           key: ${{ steps.collect.outcome == 'success' && steps.snapshot.outputs.key || steps.snapshot.outputs.quick }}
 
   rust:
+    concurrency:
+      group: check-rust-${{ github.event_name }}-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
