@@ -411,48 +411,87 @@ impl Search<'_> {
     }
 
     fn display(&mut self, t: Id) -> Result<String, String> {
-        Ok(match self.k.node(t) {
-            Lam(..) => {
-                let start = self.names.len();
-                let mut body = t;
-                while let Lam(i, b) = self.k.node(body) {
-                    // Moving a witness under fresh evidence binders can
-                    // bring two independently chosen names into scope.
-                    let name = self.fresh(self.k.binder_name(i));
-                    self.names.push(name);
-                    body = b;
-                }
-                let args = self.names[start..].join(" ");
-                let rhs = self.display(body);
-                self.names.truncate(start);
-                format!("{} => {}", args, rhs?)
+        // A nested application can be much wider than its backward
+        // height. Keep punctuation and binder scope on the same stack.
+        enum Part {
+            Term(Id),
+            Text(&'static str),
+            Leave(usize),
+        }
+        use Part::{Leave, Term, Text};
+        let base = self.names.len();
+        let mut out = String::new();
+        let mut pending = vec![Term(t)];
+        while let Some(part) = pending.pop() {
+            match part {
+                Text(text) => out.push_str(text),
+                Leave(level) => self.names.truncate(level),
+                Term(t) => match self.k.node(t) {
+                    Lam(..) => {
+                        let start = self.names.len();
+                        let mut body = t;
+                        while let Lam(i, b) = self.k.node(body) {
+                            // Moving a witness under fresh evidence binders can
+                            // bring independently chosen names into scope.
+                            let name = self.fresh(self.k.binder_name(i));
+                            out.push_str(&name);
+                            out.push(' ');
+                            self.names.push(name);
+                            body = b;
+                        }
+                        out.push_str("=> ");
+                        pending.extend([Leave(start), Term(body)]);
+                    }
+                    App(f, x) => {
+                        if matches!(self.k.node(x), App(..) | Lam(..)) {
+                            pending.extend([Text(")"), Term(x), Text(" ("), Term(f)]);
+                        } else {
+                            pending.extend([Term(x), Text(" "), Term(f)]);
+                        }
+                    }
+                    Proj(left, x) | Inj(left, x) => {
+                        out.push_str(match (self.k.node(t), left) {
+                            (Proj(..), true) => "fst (",
+                            (Proj(..), false) => "snd (",
+                            (_, true) => "inl (",
+                            (_, false) => "inr (",
+                        });
+                        pending.extend([Text(")"), Term(x)]);
+                    }
+                    Decide => out.push_str("decide"),
+                    Cut(a, b) | Unpack(a, b) | Counter(a, b) => {
+                        out.push_str(match self.k.node(t) {
+                            Cut(..) => "cut (",
+                            Unpack(..) => "unpack (",
+                            _ => "counter (",
+                        });
+                        pending.extend([Text(")"), Term(b), Text(") ("), Term(a)]);
+                    }
+                    Cases(s, l, r) => {
+                        out.push_str("cases (");
+                        pending.extend([
+                            Text(")"),
+                            Term(r),
+                            Text(") ("),
+                            Term(l),
+                            Text(") ("),
+                            Term(s),
+                        ]);
+                    }
+                    Pair(a, b) => {
+                        out.push('<');
+                        pending.extend([Text(">"), Term(b), Text(", "), Term(a)]);
+                    }
+                    Var(i) => out.push_str(&self.names[self.names.len() - 1 - i]),
+                    Num(_) | Integer(_) | Const => out.push_str(&self.k.render(t, 1)),
+                    _ => {
+                        self.names.truncate(base);
+                        return Err("unsupported synthesis output form".to_string());
+                    }
+                },
             }
-            App(f, x) => {
-                let h = self.display(f)?;
-                let a = self.display(x)?;
-                if matches!(self.k.node(x), App(_, _) | Lam(_, _)) {
-                    format!("{} ({})", h, a)
-                } else {
-                    format!("{} {}", h, a)
-                }
-            }
-            Proj(l, x) => format!("{} ({})", if l { "fst" } else { "snd" }, self.display(x)?),
-            Inj(l, x) => format!("{} ({})", if l { "inl" } else { "inr" }, self.display(x)?),
-            Decide => "decide".to_string(),
-            Cut(a, b) => format!("cut ({}) ({})", self.display(a)?, self.display(b)?),
-            Unpack(s, h) => format!("unpack ({}) ({})", self.display(s)?, self.display(h)?),
-            Counter(a, b) => format!("counter ({}) ({})", self.display(a)?, self.display(b)?),
-            Cases(s, l, r) => format!(
-                "cases ({}) ({}) ({})",
-                self.display(s)?,
-                self.display(l)?,
-                self.display(r)?
-            ),
-            Pair(a, b) => format!("<{}, {}>", self.display(a)?, self.display(b)?),
-            Var(i) => self.names[self.names.len() - 1 - i].clone(),
-            Num(_) | Integer(_) | Const => self.k.render(t, 1),
-            _ => return Err("unsupported synthesis output form".to_string()),
-        })
+        }
+        Ok(out)
     }
     fn fresh(&self, hint: &str) -> String {
         let mut name = hint.to_string();
