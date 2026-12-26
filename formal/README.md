@@ -6293,6 +6293,18 @@ signs and checks the remaining batches through EOF. Given composition
 agreement, `checked` recovers the sampled equations. This is a
 deterministic replay result and supplies no draw law.
 
+[GoldMix.readChecked](GoldMix.lean) checks the complete early proof
+against a supplied arithmetic statement, late packet context and
+table roots. It derives the 177 weights and the FRI context from
+separate hash inputs. [FastExtend](FastExtend.lean) evaluates the
+five selectors, eight carry corrections and 24 coefficient columns
+on the coset. The same masked equations apply with zero reserve and
+no composition mask. The `checked` theorem connects all 512 paired
+queries to the ordered [GoldRate](GoldRate.lean) mixture under the
+recorded Merkle history assumptions. The caller still has to derive
+the statement and context from the public plan and late proof.
+The Lean checker materializes all 37 public columns.
+
 [CheckedPaths.lean](CheckedPaths.lean) checks finite maps of opened rows.
 For a fixed transcript and certified coset, `check_iff` equates the
 coalesced fold and composition checks with every original path, including
