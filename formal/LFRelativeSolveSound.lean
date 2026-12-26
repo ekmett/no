@@ -2,6 +2,31 @@ import LFRelativeSolve
 import LFRelativeTapeSound
 import LFExactDispatchSound
 
+namespace No.LFRelative.ExactCover
+set_option autoImplicit false
+
+theorem Result.encoded {out : Result} {block : Select.Tape} {ws : List Nat} :
+    out.encode block = .ok ws ↔
+      ∃ p, out = .found p ∧ block.encode p = some ws := by
+  cases out with
+  | absent | exhausted => simp [encode]
+  | found p => cases enc : block.encode p <;> simp [encode,enc]
+
+theorem Dispatch.failed {n fuel : Nat} {layout : Select.Layout} {block : Select.Tape}
+    {why : SolveFailure} (built : Select.build n layout = some block) :
+    (Dispatch.solve n layout fuel).encode block = .error why ↔
+      Dispatch.solve n layout fuel =
+        match why with | .absent => .absent | .exhausted => .exhausted := by
+  cases search : Dispatch.solve n layout fuel with
+  | found p =>
+    obtain ⟨_,_,encoded,_⟩ := Select.complete built (Dispatch.sound search)
+    cases why <;> simp [Result.encode,encoded]
+  | absent | exhausted => cases why <;> simp [Result.encode]
+
+#print axioms Result.encoded
+#print axioms Dispatch.failed
+end No.LFRelative.ExactCover
+
 /- The returned words replay the exact selected application. Absence
    concerns this compiled family only. Exhaustion makes no such claim. -/
 namespace No.LFRelative.Target
@@ -24,17 +49,15 @@ theorem found (hit : ExactCover.Dispatch.solve t.s.linear (layout t.bs) fuel = .
   have valid := ExactCover.Dispatch.sound hit
   obtain ⟨ws,cells,encode,ready,checked,decode⟩ := Select.complete t.built valid
   obtain ⟨e,term,solution⟩ := t.realize valid
-  exact ⟨ws,by simp [solve,hit,encode],valid,encode,t.checked.mpr checked,
+  exact ⟨ws,ExactCover.Result.encoded.mpr ⟨p,hit,encode⟩,valid,encode,t.checked.mpr checked,
     ⟨cells,ready,decode⟩,⟨e,term,by simp [read,ready,decode,term],solution⟩⟩
 
 theorem chosen (hit : t.solve fuel = .ok words) :
     ∃ p, ExactCover.Dispatch.solve t.s.linear (layout t.bs) fuel = .found p ∧ Chosen t p words := by
-  cases search : ExactCover.Dispatch.solve t.s.linear (layout t.bs) fuel with
-  | found p =>
-    obtain ⟨_,result,ok⟩ := t.found search
-    cases Except.ok.inj (result.symm.trans hit)
-    exact ⟨p,rfl,ok⟩
-  | absent | exhausted => simp [solve,search] at hit
+  obtain ⟨p,found,_⟩ := ExactCover.Result.encoded.mp hit
+  obtain ⟨_,solved,valid⟩ := t.found found
+  cases Except.ok.inj (solved.symm.trans hit)
+  exact ⟨p,found,valid⟩
 
 theorem solved (hit : t.solve fuel = .ok words) : Record.check t.tape words = true := by
   obtain ⟨_,_,ok⟩ := t.chosen hit
@@ -44,12 +67,8 @@ theorem solved (hit : t.solve fuel = .ok words) : Record.check t.tape words = tr
 theorem failed_iff {why : SolveFailure} :
     t.solve fuel = .error why ↔
       ExactCover.Dispatch.solve t.s.linear (layout t.bs) fuel =
-        match why with | .absent => .absent | .exhausted => .exhausted := by
-  cases search : ExactCover.Dispatch.solve t.s.linear (layout t.bs) fuel with
-  | found p =>
-    obtain ⟨_,ok,_⟩ := t.found search
-    cases why <;> simp [ok]
-  | absent | exhausted => cases why <;> simp [solve,search]
+        match why with | .absent => .absent | .exhausted => .exhausted :=
+  ExactCover.Dispatch.failed t.built
 
 theorem absent (hit : t.solve fuel = .error .absent) :
     ¬ ∃ ws, Record.check t.tape ws = true := by

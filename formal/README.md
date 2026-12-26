@@ -1368,6 +1368,53 @@ checks a supplied graph and recovers its actual term. A closed plan
 already entails inhabitation relative to these assumptions, so Gold
 verification is redundant for existence here.
 
+#### Linear inputs in rule trees
+
+A [goal with linear parameters](../LF.md#requiring-both-readings)
+can use those parameters as leaves. The same [rule grammar](LFGroundOpenRules.lean)
+applies to their types. Each goal binder must have grade one.
+The [planner](LFGroundProduct.lean) distinguishes live, erased and
+reusable contexts. A live leaf charges its linear input. Erasing an
+argument suppresses all charges within it. A reusable argument can
+mention a linear input only under erasure. The [input addresses](LFGroundCharges.lean)
+follow the activation addresses. [Replay](LFGroundOpenUsage.lean)
+proves that charging each input exactly once is equivalent to the LF
+usage check on the reconstructed caller.
+
+The shortest tree can leave an input unused. For `L` inputs and `M`
+distinct result keys (type and context) in the expanded rules, any
+finite successful rule tree has a [representative](LFGroundPump.lean)
+with the same ordered input charges and height at most `(L+1) × M`.
+Along one path, revisiting the same key without losing any charges
+allows that part of the path to be shortened.
+
+[Sizing](LFGroundSizing.lean) counts shared positions by height before
+building the forest. The layers share a budget of 32,768 × 256 work
+units. The public height `H` can be smaller than the bound to fit
+the selector and the LF depth limit, including the outer lambdas.
+The [actual table](LFGroundPlantSound.lean) and plan must still pass
+their own checks. [Ground.Target.represented_calls](LFGroundTapeSound.lean)
+covers exactly the [source calls](LFGroundOpenUsage.lean) through `H`
+that pass LF checking and usage under the original declarations.
+Each fully applied rule counts once toward this height, regardless
+of arity. The graph depth limit still counts individual applications.
+
+For source-only search, a [bottom-up pass](LFGroundCounts.lean)
+keeps a smallest active subtree for each attainable count of live
+inputs up to `L`. It tries distinct local names when rebuilding the
+tree and fills the inactive positions. Counts alone cannot tell two
+inputs of one type from inputs of different types. The [assignment
+check](LFExactDispatch.lean) must accept the original positions and
+linear addresses. If the proposal fails, exact cover uses the remaining
+budget. The pass can spend at most one eighth of the standard allowance.
+Explicit graphs and records bypass search.
+
+A plan alone no longer implies a solution. A completed negative
+search excludes every such call. When `H` reaches the bound,
+`Ground.Target.full_calls` extends that conclusion to all finite
+heights. It does not rule out proofs outside the rule grammar, or
+promise exact readback of callers taller than the plan.
+
 #### Searching a relative LF plan
 
 The [receipt example](../LF.md#one-plan-for-both-receipt-proofs) can

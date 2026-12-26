@@ -1,0 +1,208 @@
+import LFExactDispatch
+
+/- Look for a cheap active tree before exact cover visits the inactive
+   ports. Counts forget the identities of linear inputs. Only a checked
+   assignment on the original ports can finish this pass. -/
+namespace No.LFRelative.Ground.Counts
+set_option autoImplicit false
+open ExactCover (Ports)
+open Std (HashMap HashSet)
+
+-- Minimum number of active nodes for a given count of live leaves.
+-- The quotas are the chosen children's counts in reverse order.
+private structure Recipe where
+  cost : Nat
+  choice : Nat
+  quotas : List Nat
+
+private abbrev Costs := HashMap Nat Recipe
+-- A step charges before evaluating its continuation. The continuation
+-- cannot inspect the budget except to charge for further steps.
+private structure Work (α : Type) where
+  price : Nat
+  after : Nat → Option (α × Nat)
+  more : ∀ {fuel x left}, after fuel = some (x,left) →
+    ∀ k, after (fuel+k) = some (x,left+k)
+
+private def Work.run {α : Type} (m : Work α) (fuel : Nat) :=
+  if m.price ≤ fuel then m.after (fuel-m.price) else none
+
+private theorem Work.run_more {α : Type} (m : Work α) {fuel x left}
+    (hit : m.run fuel = some (x,left)) (k : Nat) :
+    m.run (fuel+k) = some (x,left+k) := by
+  unfold run at *
+  split at hit <;> try contradiction
+  rw [if_pos (by omega),show fuel+k-m.price = fuel-m.price+k by omega]
+  exact m.more hit k
+
+private instance : Monad Work where
+  pure x := ⟨0,fun fuel => some (x,fuel),by
+    intro fuel y left hit k
+    cases hit
+    rfl⟩
+  bind m f := ⟨m.price,fun fuel => (m.after fuel).bind fun (x,left) => (f x).run left,by
+    intro fuel y left hit k
+    obtain ⟨⟨x,rest⟩,ok,next⟩ := Option.bind_eq_some_iff.mp hit
+    exact Option.bind_eq_some_iff.mpr ⟨_,m.more ok k,(f x).run_more next k⟩⟩
+
+private def spend (n : Nat) : Work Unit := ⟨n,fun fuel => some ((),fuel),by
+  intro fuel x left hit k
+  cases hit
+  rfl⟩
+
+-- Keep earlier arms on ties. During a convolution prefer fewer
+-- uses in the last child, independent of hash table iteration order.
+private def keep (m : Costs) (k : Nat) (v : Recipe) : Costs :=
+  match m[k]? with
+  | some old =>
+    if old.cost < v.cost || (old.cost == v.cost &&
+        (old.choice != v.choice || old.quotas.headD 0 ≤ v.quotas.headD 0)) then m
+    else m.insert k v
+  | none => m.insert k v
+
+-- Only combine counts actually attained. Reserve the pair visits
+-- before entering either loop. No Cartesian list is built.
+private def combine (limit : Nat) (a b : Costs) : Work Costs := do
+  if a.isEmpty || b.isEmpty then return ∅
+  spend (6 * a.size * b.size)
+  let mut sums : Costs := ∅
+  for (i,x) in a do
+    for (j,y) in b do
+      if i+j ≤ limit then
+        sums := keep sums (i+j) ⟨x.cost+y.cost,x.choice,j::x.quotas⟩
+  return sums
+
+-- Addresses below the site count request children. A local leaf
+-- requests a single address above the sites. Skip each site's OFF
+-- alternative until reconstruction.
+private def costs (table : Array Costs) (limit : Nat) (port : List (List Nat)) :
+    Work Costs := do
+  let mut best : Costs := ∅
+  let mut j := 0
+  for row in port.tail do
+    j := j + 1
+    if let [i] := row then
+      if i ≥ table.size then
+        best := keep best 1 ⟨1,j,[]⟩
+        continue
+    let mut acc : Costs := (∅ : Costs).insert 0 ⟨1,j,[]⟩
+    for child in row do
+      acc ← combine limit acc (table[child]?.getD ∅)
+      if acc.isEmpty then break
+    spend (3 * acc.size)
+    for (k,v) in acc do
+      best := keep best k v
+  return best
+
+private def unused (sites : Nat) (seen : HashSet Nat) (port : List (List Nat)) :
+    Option (Nat × Nat) := do
+  let mut j := 0
+  for row in port.tail do
+    j := j + 1
+    if let [i] := row then
+      if i ≥ sites && !seen.contains i then return (j,i)
+  failure
+
+-- Choose distinct local leaves in declaration order where possible.
+-- A wrong distribution across families simply fails to propose.
+private def reconstruct (ports : Array (List (List Nat))) (table : Array Costs)
+    (limit : Nat) : Option (List Nat) := do
+  let mut needed := (Array.replicate ports.size none).setIfInBounds 0 (some limit)
+  let mut seen : HashSet Nat := ∅
+  let mut digits := #[0]
+  for i in [:ports.size] do
+    let some k := ← needed[i]? | do
+      digits := digits.push 0
+      continue
+    let recipe ← (← table[i]?)[k]?
+    let port ← ports[i]?
+    if k == 1 && recipe.quotas.isEmpty then
+      let (j,localId) ← unused ports.size seen port
+      digits := digits.push j
+      seen := seen.insert localId
+    else
+      digits := digits.push recipe.choice
+      let row ← port[recipe.choice]?
+      for child in row, quota in recipe.quotas.reverse do
+        needed := needed.setIfInBounds child (some quota)
+  return digits.toList
+
+private def propose (n work : Nat) (ps : Ports) : Work (Option (List Nat)) := do
+  -- Reserve the site arrays, both linear traversals and the scan of
+  -- alternatives for unused locals. Combinations are paid separately.
+  spend (8*work + 4*n)
+  let ports := ps.tail.toArray
+  let limit := n - ports.size
+  let mut table : Array Costs := Array.replicate ports.size ∅
+  for k in [:ports.size] do
+    let i := ports.size-1-k
+    let best ← costs table limit (ports[i]?.getD [])
+    table := table.setIfInBounds i best
+  let result := reconstruct ports table limit
+  if result.isSome then spend (6*work + 4*n)
+  return result
+
+-- Keep the structural limit independent of the caller's remaining
+-- fuel. Running out of caller fuel leaves zero for exact cover. A
+-- structural cutoff leaves the remainder outside that reservation.
+def attempt (n : Nat) (ps : Ports) (fuel : Nat) : Option (List Nat) × Nat :=
+  let work := ExactCover.Dispatch.scan ps
+  let quota := min (allowance/8) (64*work + 8*n)
+  let budget := min quota fuel
+  match (propose n work ps).run budget with
+  | none => (none,fuel-budget)
+  | some (result,left) => (result,fuel-budget + min left budget)
+
+def accepts (n : Nat) (ps : Ports) (js : List Nat) : Bool :=
+  ExactCover.inside n ps && (ExactCover.Dispatch.assign n ps js).isSome
+
+def solve (n : Nat) (layout : Select.Layout) (fuel : Nat) : ExactCover.Result :=
+  match layout with
+  | [ps] =>
+    let (candidate,left) := attempt n ps fuel
+    match candidate with
+    | some js =>
+      if accepts n ps js then .found ⟨0,js⟩ else ExactCover.Dispatch.solve n layout left
+    | none => ExactCover.Dispatch.solve n layout left
+  | _ => ExactCover.Dispatch.solve n layout fuel
+
+theorem remaining (n : Nat) (ps : Ports) (fuel : Nat) :
+    (attempt n ps fuel).2 ≤ fuel := by
+  unfold attempt
+  dsimp only
+  split <;> dsimp only <;> omega
+
+-- Only the caller running out entirely can interrupt a computation
+-- before the structural cutoff. A completed proposal, or a handoff
+-- with fuel left, receives the whole increase on a subsequent run.
+theorem attempt_more {n fuel left : Nat} {ps : Ports} {js : Option (List Nat)}
+    (old : attempt n ps fuel = (js,left)) (done : js.isSome ∨ 0 < left) (extra : Nat) :
+    attempt n ps (fuel+extra) = (js,left+extra) := by
+  unfold attempt at *
+  dsimp only at old ⊢
+  generalize ExactCover.Dispatch.scan ps = w at *
+  generalize min (allowance/8) (64*w + 8*n) = lim at *
+  cases h : (propose n w ps).run (min lim fuel) with
+  | none =>
+    rw [h] at old
+    cases old
+    have pos : 0 < fuel - min lim fuel := done.resolve_left (by decide)
+    rw [show min lim (fuel+extra) = min lim fuel by omega,h]
+    dsimp only
+    congr 1
+    omega
+  | some pair =>
+    obtain ⟨result,rest⟩ := pair
+    rw [h] at old
+    cases old
+    let more := min lim (fuel+extra) - min lim fuel
+    rw [show min lim (fuel+extra) = min lim fuel + more by omega,
+      (propose n w ps).run_more h more]
+    dsimp only
+    congr 1
+    omega
+
+#print axioms solve
+#print axioms remaining
+#print axioms attempt_more
+end No.LFRelative.Ground.Counts

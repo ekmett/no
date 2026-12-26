@@ -401,6 +401,71 @@ high : tag
     for cmd in search:
         assert absent not in run(lean, cmd, source, reject=True)
 
+    # A supplied caller can fit the LF checker without fitting the
+    # public search plan. A larger plan may admit it in the future.
+    def bounded_call(text, body, *, height=None):
+        expected = compile_graph(text, body)
+        plan.write_text(run(lean, "--spine-plan", source))
+
+        def attempt(*args):
+            if height is None:
+                return run(lean, *args, source)
+            p = subprocess.run([lean, *args, source], cwd=root, env={"PATH": ""},
+                               text=True, capture_output=True, timeout=15)
+            if p.returncode == 0:
+                assert p.stdout and not p.stderr, p
+                return p.stdout
+            assert p.returncode == 1 and p.stderr and not p.stdout, p
+            return None
+
+        supplied = attempt("--spine-values", dag)
+        if supplied:
+            term.write_text(supplied)
+            run(lean, "--link-spine", source, plan, term, dag)
+            term.write_text(run(lean, "--spine-proof", term, source))
+            assert run(check, "--compile-proof", term, source) == expected
+
+        solution = attempt("--spine-proof")
+        if solution:
+            term.write_text(solution)
+            verify(text, run(check, "--compile-proof", term, source))
+            term.write_text(run(lean, "--spine-values", source))
+            run(lean, "--link-spine", source, plan, term, dag)
+            assert run(lean, "--spine-values", dag, source) == term.read_text()
+        else:
+            assert not supplied
+            for command in search:
+                reason = run(lean, command, source, reject=True)
+                mark = "no permitted relative LF application through height "
+                assert mark in reason and absent not in reason, reason
+                assert 0 < int(reason.split(mark)[1].split()[0]) < height
+
+    # Ignoring the linear input would allow a constant seed. Using
+    # the input requires travelling the entire chain instead.
+    for length in (2, 6, 14):
+        ladder = ["b : type", "c : type", "seed : b", "fork : b -o b -o b",
+                  "stage : b -o c", "finish : c -o void"]
+        previous = "b"
+        for i in range(length):
+            ladder.extend([f"t{i} : type", f"step{i} : t{i} -o {previous}"])
+            previous = f"t{i}"
+        ladder.append(f"%synth use : {previous} -o void")
+        path = "x"
+        for i in reversed(range(length)):
+            path = f"(step{i} {path})"
+        bounded_call("\n".join(ladder) + "\n", f"x => finish (stage {path})",
+                     height=length + 3 if length == 14 else None)
+
+    # The seed offers another way to build c, but using it alone
+    # leaves x unconsumed. A valid caller can also use it in a fork.
+    for seed in ("", "seed : c\n"):
+        text = ("a : type\nb : type\nc : type\nprepare : a -o b\nleaf : b -o c\n"
+                + seed + "fork : c -o c -o c\nfinish : c -o void\n%synth use : a -o void\n")
+        bounded_call(text, "x => finish (leaf (prepare x))")
+        if seed:
+            term.write_text("use = x => finish seed\n")
+            run(check, "--compile-proof", term, source, reject=True)
+
     # Keep the graph-only plan when the existing compiler accepts it.
     legacy = "a : type\nb : type\njoin : a -o a -o b\n%synth use : a -o a -o b\n"
     compile_graph(legacy, "x y => join y x")

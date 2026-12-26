@@ -1,4 +1,6 @@
 import LFGroundCallerSound
+import LFGroundProduct
+import LFGroundCharges
 
 /- Record the chosen arm at every occurrence in a derivation. Parent
    pointers make these assignments functional even when siblings need
@@ -7,6 +9,7 @@ namespace No.LFRelative.Ground
 set_option autoImplicit false
 open Explicit (Raw)
 open Select (Pick)
+open Open (Paid useAt used)
 
 variable {rs : List Rule} {level : Heights} {g : Nat} {ss : Table}
 
@@ -93,7 +96,7 @@ private def Agrees (ss : Table) (xs : Assignments) (p : Pick) :=
   ∀ e ∈ xs, decision ss p e.1 = some e.2
 
 private theorem Requests.choose (req : Requests ss [0] xs) (good : Good rs level g ss) :
-    ∃ p, Coherent ss p ∧ Agrees ss xs p := by
+    ∃ p, Coherent ss p ∧ Agrees ss xs p ∧ ∀ i, decision ss p i = xs.lookup i := by
   have nd := req.unique good
   have domain (i) : (xs.lookup i).isSome ↔ i ∈ [0] ++ xs.flatMap (·.2.kids) := by
     rw [← req.balance.mem_iff,Option.isSome_iff_exists,List.mem_map]
@@ -119,23 +122,27 @@ private theorem Requests.choose (req : Requests ss [0] xs) (good : Good rs level
     · rintro ⟨a,hit,child⟩
       exact ⟨(s.parent,a),(binding nd).mp hit,child⟩
   obtain ⟨p,coh,agree⟩ := choices legal root active
-  exact ⟨p,coh,fun e hit => (agree e.1).trans ((binding nd).mpr hit)⟩
+  exact ⟨p,coh,(fun e hit => (agree e.1).trans ((binding nd).mpr hit)),agree⟩
 
 -- A list of premises has a common remaining budget. Some premises
 -- may admit shorter witnesses, so retain their supplied derivations.
-private def Forest (ss : Table) (level : Heights) (h : Nat) (ks : List Nat) (ts : List Raw) :=
+private def Forest (ss : Table) (level : Heights) (cut h : Nat) (ks : List Nat) (ts : List Raw)
+    (reads : List Nat) : Prop :=
   (∀ k ∈ ks, 0 < level k ∧ level k ≤ h) ∧
   ∀ js : List Nat, js.mapM (fun j => ss[j]?.map Site.goal) = some ks →
     (∀ j ∈ js, ∃ s, ss[j]? = some s ∧ s.height = h) →
     ∃ xs, Requests ss js xs ∧ js.length = ts.length ∧
-      ∀ p, Agrees ss xs p → ∀ j x, (j,x) ∈ js.zip ts → Build ss p j x
+      ∀ p, Agrees ss xs p → (xs.map Prod.fst).flatMap (useAt cut ss p) = reads ∧
+        ∀ j x, (j,x) ∈ js.zip ts → Build ss p j x
 
 private theorem collect (good : Good rs level g ss) (ranks : Ranks rs level)
-    {k h : Nat} {t : Raw} (der : Derives rs k h t) :
+    {k h cut : Nat} {t : Raw} {reads : List Nat} (der : Paid rs cut k h t reads) :
     ∀ i s, ss[i]? = some s → s.goal = k → s.height = h →
-      ∃ xs, Requests ss [i] xs ∧ ∀ p, Agrees ss xs p → Build ss p i t := by
-  induction der using Derives.rec (motive_2 := fun n ks ts _ => Forest ss level n ks ts) with
-  | @node r h ts rule _ args =>
+      ∃ xs, Requests ss [i] xs ∧ ∀ p, Agrees ss xs p →
+        (xs.map Prod.fst).flatMap (useAt cut ss p) = reads ∧ Build ss p i t := by
+  induction der using Paid.rec
+    (motive_2 := fun n ks ts us _ => Forest ss level cut n ks ts us) with
+  | @node r h ts reads rule _ args =>
     intro i s site goal height
     have option : r ∈ options rs level s.goal s.height := by
       simp [options,viable,goal,height,rule]
@@ -148,16 +155,18 @@ private theorem collect (good : Good rs level g ss) (ranks : Ranks rs level)
     obtain ⟨xs,req,len,sub⟩ := args.2 _ needs each
     refine ⟨_,req.node site arm,?_⟩
     intro p agreed
+    obtain ⟨paid,each⟩ := sub p (fun e hit => agreed e (List.mem_cons_of_mem _ hit))
+    have chosen : decision ss p i = some a := agreed (i,a) List.mem_cons_self
     rw [← head]
-    exact .node (agreed (i,a) List.mem_cons_self) len
-      (sub _ (fun e hit => agreed e (List.mem_cons_of_mem _ hit)))
+    exact ⟨by rw [List.map_cons,List.flatMap_cons,paid]; simp [useAt,site,chosen,goal],
+      .node chosen len each⟩
   | nil =>
     refine ⟨by simp,?_⟩
     rintro (_|⟨j,js⟩) goals _
     · exact ⟨[],⟨by simp,.nil⟩,rfl,by simp⟩
     simp [Option.bind_eq_some_iff] at goals
-  | @cons h k t ks ts der _ first rest =>
-    refine ⟨List.forall_mem_cons.mpr ⟨(ranks _ _).mp ⟨t,der⟩,rest.1⟩,?_⟩
+  | @cons h k t ks ts as bs der _ first rest =>
+    refine ⟨List.forall_mem_cons.mpr ⟨(ranks _ _).mp ⟨t,der.erase⟩,rest.1⟩,?_⟩
     rintro (_|⟨j,js⟩) goals each
     · simp at goals
     obtain ⟨⟨s,site,height⟩,heights⟩ := List.forall_mem_cons.mp each
@@ -165,31 +174,80 @@ private theorem collect (good : Good rs level g ss) (ranks : Ranks rs level)
     obtain ⟨xs,req,lhs⟩ := first j s site goals.2 height
     obtain ⟨ys,others,len,rhs⟩ := rest.2 js goals.1 heights
     refine ⟨_,req.append others,congrArg Nat.succ len,?_⟩
-    intro p agree l x hit
+    intro p agree
+    obtain ⟨paid,left⟩ := lhs p (fun e mem => agree e (List.mem_append_left _ mem))
+    obtain ⟨more,right⟩ := rhs p (fun e mem => agree e (List.mem_append_right _ mem))
+    refine ⟨by rw [List.map_append,List.flatMap_append,paid,more],?_⟩
+    intro l x hit
     rcases List.mem_cons.mp hit with eq | later
-    · cases eq
-      exact lhs _ (fun e mem => agree e (List.mem_append_left _ mem))
-    · exact rhs _ (fun e mem => agree e (List.mem_append_right _ mem)) l x later
+    · cases eq; exact left
+    · exact right l x later
 
-theorem realize {t : Raw} (good : Good rs level g ss) (ranks : Ranks rs level)
-    (der : Derives rs g (level g) t) : ∃ p, Coherent ss p ∧ Build ss p 0 t := by
+-- Site order can differ from traversal order. Inactive sites contribute
+-- no charge, and every active position occurs exactly once.
+private theorem ledger {p : Pick} (cut : Nat) (req : Requests ss [0] xs)
+    (good : Good rs level g ss) (same : ∀ i, decision ss p i = xs.lookup i) :
+    ((xs.map Prod.fst).flatMap (useAt cut ss p)).Perm (used cut ss p) := by
+  let active := fun i => (decision ss p i).isSome
+  have skip (is : List Nat) :
+      (is.filter active).flatMap (useAt cut ss p) = is.flatMap (useAt cut ss p) := by
+    induction is with
+    | nil => rfl
+    | cons i is ih =>
+      cases d : decision ss p i with
+      | some a => simp [show active i = true by simp [active,d],ih]
+      | none =>
+        have empty : useAt cut ss p i = [] := by simp [useAt,d]
+        simp [show active i = false by simp [active,d],ih,empty]
+  unfold used
+  rw [← skip (List.range ss.length)]
+  apply List.Perm.flatMap_right
+  apply List.perm_iff_count.mpr
+  have nd := req.unique good
+  intro i
+  by_cases mem : i ∈ xs.map Prod.fst
+  · have count := List.count_pos_iff.mpr mem
+    have once := List.nodup_iff_count.mp nd i
+    obtain ⟨⟨_,a⟩,seen,rfl⟩ := List.mem_map.mp mem
+    obtain ⟨_,site,_⟩ := req.legal _ seen
+    have on : active _ := Option.isSome_iff_exists.mpr ⟨a,
+      (same _).trans ((binding nd).mpr seen)⟩
+    rw [List.count_filter on,List.count_range,if_pos (List.getElem?_eq_some_iff.mp site).choose]
+    exact Nat.le_antisymm once count
+  · rw [List.count_eq_zero_of_not_mem mem,eq_comm,List.count_eq_zero]
+    intro hit
+    obtain ⟨a,picked⟩ := Option.isSome_iff_exists.mp (List.mem_filter.mp hit).2
+    rw [same] at picked
+    exact mem (List.mem_map.mpr ⟨(i,a),(binding nd).mp picked,rfl⟩)
+
+theorem Open.realize_paid {cut : Nat} {t : Raw} {reads : List Nat}
+    (good : Good rs level g ss) (ranks : Ranks rs level) (der : Paid rs cut g (height ss) t reads) :
+    ∃ p, Coherent ss p ∧ Build ss p 0 t ∧ reads.Perm (used cut ss p) := by
   obtain ⟨s,site,goal,height⟩ := good.root
   obtain ⟨xs,req,build⟩ := collect good ranks der 0 s site goal height
-  obtain ⟨p,coh,agree⟩ := req.choose good
-  exact ⟨p,coh,build p agree⟩
+  obtain ⟨p,coh,agree,same⟩ := req.choose good
+  obtain ⟨charges,typed⟩ := build p agree
+  exact ⟨p,coh,typed,charges ▸ ledger cut req good same⟩
+
+theorem realize {t : Raw} (good : Good rs level g ss) (ranks : Ranks rs level)
+    (der : Derives rs g (height ss) t) : ∃ p, Coherent ss p ∧ Build ss p 0 t := by
+  obtain ⟨_,paid⟩ := Open.paid_of_derives 0 der
+  obtain ⟨p,coh,build,_⟩ := Open.realize_paid good ranks paid
+  exact ⟨p,coh,build⟩
 
 theorem encoded_pick {t : Raw} (good : Good rs level g ss) (ranks : Ranks rs level)
-    (der : Derives rs g (level g) t) :
+    (der : Derives rs g (height ss) t) :
     ∃ p, Select.Valid ss.length (layout ss) p ∧ encode ss t = some p ∧ decode ss p = some t := by
   obtain ⟨p,coh,h⟩ := realize good ranks der
   exact ⟨p,(valid_iff good).mpr coh,h.encode good coh,h.decode good⟩
 
 theorem complete_pick {t : Raw} (good : Good rs level g ss) (ranks : Ranks rs level)
-    (der : Derives rs g (level g) t) :
+    (der : Derives rs g (height ss) t) :
     ∃ p, Select.Valid ss.length (layout ss) p ∧ decode ss p = some t := by
   obtain ⟨p,valid,_,decoded⟩ := encoded_pick good ranks der
   exact ⟨p,valid,decoded⟩
 
+#print axioms Open.realize_paid
 #print axioms realize
 #print axioms encoded_pick
 #print axioms complete_pick

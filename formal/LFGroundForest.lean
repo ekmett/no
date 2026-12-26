@@ -24,10 +24,10 @@ def index (rs : List Rule) : Index :=
 -- The dummy request, pinned unit and branch take three wires.
 -- Reserve an OFF wire and at least one arm for each queued site.
 -- Depth counts applications in the original left-associated LF term.
-def propose (idx : Index) (level : Heights) (g : Nat) : Option Table := do
-  guard (0 < level g ∧ level g ≤ 256)
-  let mut sites : Array Site := #[⟨g,level g,0,[]⟩]
-  let mut depth := #[1]
+def propose (idx : Index) (level : Heights) (g h binders : Nat) : Option Table := do
+  guard (0 < level g ∧ level g ≤ h ∧ binders+h ≤ 256)
+  let mut sites : Array Site := #[⟨g,h,0,[]⟩]
+  let mut depth := #[binders+1]
   let mut wires := 5
   let mut reads := 2
   let mut fuel := allowance
@@ -79,18 +79,22 @@ def validSite (a : Array Site) (idx : Index) (level : Heights) (s : Site) (i : N
     s.arms.all fun arm => distinct arm.kids && arm.kids.all fun j =>
       a[j]?.any fun v => decide (i < j ∧ v.parent = i ∧ v.height+1 = s.height)
 
-def validate (idx : Index) (level : Heights) (g : Nat) (ss : Table) :=
+def validate (idx : Index) (level : Heights) (g h : Nat) (ss : Table) :=
   let a := ss.toArray
-  0 < level g && ss.head?.any (fun s => s.goal == g && s.height == level g) &&
+  0 < level g && ss.head?.any (fun s => s.goal == g && s.height == h) &&
     ss.zipIdx.all (fun x => validSite a idx level x.1 x.2)
 
 end Forest
 
-def forest (rs : List Rule) (level : Heights) (g : Nat) : Option Table := do
+def forestAt (rs : List Rule) (level : Heights) (g h binders : Nat) : Option Table := do
   let idx := Forest.index rs
-  let ss ← Forest.propose idx level g
-  guard (Forest.validate idx level g ss)
+  let ss ← Forest.propose idx level g h binders
+  guard (Forest.validate idx level g h ss)
   return ss
 
+def forest (rs : List Rule) (level : Heights) (g : Nat) : Option Table :=
+  forestAt rs level g (level g) 0
+
+#print axioms forestAt
 #print axioms forest
 end No.LFRelative.Ground

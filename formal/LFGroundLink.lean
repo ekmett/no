@@ -1,3 +1,4 @@
+import LFGroundCounts
 import LFGroundTape
 import LFRelativeSolve
 import LFRelativeReadback
@@ -33,7 +34,7 @@ variable {source path : String} (t : Target source path)
 -- including every occurrence of a repeated argument.
 def inputs (dag : String) : Option (List Nat) := do
   let (g,_) ← (checkGraph t.s dag t.left).toOption
-  let words ← (encode t.ss g.term).bind t.block.encode
+  let words ← (t.invert g.term).bind t.block.encode
   guard (Record.check t.tape words)
   guard (t.read words = some g.term)
   return words
@@ -54,12 +55,16 @@ def display (words : List Nat) : Option String :=
 def render (words : List Nat) : Option String :=
   if Record.check t.tape words then t.display words else none
 
--- The encoding is total on these targets (Target.solved_some).
-def solve : Except SolveFailure (List Nat) :=
-  match t.block.encode (first t.ss) with
-  | some words => .ok words
-  | none => .error .exhausted
+-- Closed sites can always take their first arm. In an open target,
+-- the same search must cover both activations and the linear locals.
+def choose (fuel : Nat) : ExactCover.Result :=
+  if t.spec.isNone then .found (first t.ss)
+  else Counts.solve t.n t.ports fuel
 
+def solve (fuel : Nat := allowance) : Except SolveFailure (List Nat) :=
+  (t.choose fuel).encode t.block
+
+#print axioms choose
 #print axioms inputs
 #print axioms record
 #print axioms link

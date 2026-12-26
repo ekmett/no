@@ -12,10 +12,10 @@ namespace Levels
 
 abbrev Table := Horn.Table
 
--- User keys follow three reserved atom indices. The same agenda
--- accepts each graded argument in place, preserving repetitions.
+-- User keys follow three reserved atom indices. Open goals may
+-- use three modes per key. The caller supplies the actual table size.
 def propose (n : Nat) (rs : List Rule) (fuel : Nat) :=
-  Horn.discover (fun r : Rule => some r.out) Rule.args Prod.snd 4099 n rs fuel
+  Horn.discover (fun r : Rule => some r.out) Rule.args Prod.snd (3*4099) n rs fuel
 
 def rank (t : Table) (i : Nat) : Nat :=
   (t[i]?.join.map Horn.Discovery.height).getD 0

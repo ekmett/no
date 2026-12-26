@@ -16,7 +16,7 @@ private def nominal (rows : Array Entry) (stop : Nat) : Nat → Bool
   | i+3 => decide (i < stop ∧ rows[i]?.map Entry.ty = some .universe)
   | _ => false
 
-private def components (rows : Array Entry) (stop : Nat) :
+def components (rows : Array Entry) (stop : Nat) :
     Raw → Option (List (Grade × Nat) × Nat)
   | .atom i => if nominal rows stop i then some ([],i) else none
   | .pi q (.atom i) t => do
@@ -62,7 +62,7 @@ private theorem nominal_ok {k : Nat} (hit : nominal s.decls.toArray i k) :
     obtain ⟨lt,d,decl,ty⟩ := hit
     exact .inr ⟨k,d,rfl,lt,decl,ty⟩
 
-private theorem components_ok {a : Raw} {bs : List (Grade × Nat)} {out : Nat}
+theorem components_ok {a : Raw} {bs : List (Grade × Nat)} {out : Nat}
     (hit : components s.decls.toArray i a = some (bs,out)) :
     a = bind bs out ∧ Nominal s i out ∧ ∀ x ∈ bs, Nominal s i x.2 := by
   induction a using components.induct s.decls.toArray i generalizing bs with
@@ -143,6 +143,7 @@ theorem complete {d : Entry} (slot : s.decls[i]? = some d) (object : d.ty ≠ .u
   obtain ⟨bs,out,formed,_,rfl⟩ := hit
   exact ⟨_,((split ok).2.2.2.2 _).mpr ⟨_,present,lookup⟩,rfl,(components_ok formed).1⟩
 
+#print axioms components_ok
 #print axioms extract
 #print axioms exact_goal
 #print axioms goal_nominal

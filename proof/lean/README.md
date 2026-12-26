@@ -173,13 +173,17 @@ a supplied graph. If the ordinary planner finds no plan, the
 [relative solver](../../formal/README.md#searching-a-relative-lf-plan)
 tries the symbolic plan first.
 
-If both planners decline a closed ground Horn problem, the
-[ground planner](../../formal/LFGroundTape.lean) can decide reachability
-from the declared facts and rules. A successful ground plan already
-[establishes inhabitation](../../formal/GoldRelativeSound.lean)
-(`ground_established`), so a Gold proof of existence is redundant in
-this fragment. Both proof modes still use the same verifier. A failed
-plan can reflect a resource limit.
+If both planners decline, the [ground planner](../../formal/LFGroundTape.lean)
+can use facts and rules with atomic inputs and results. For a closed goal,
+a successful ground plan already [establishes inhabitation](../../formal/GoldRelativeSound.lean)
+(`ground_established`), so a Gold proof of existence is redundant there.
+
+For [a goal with linear inputs](../../LF.md#requiring-both-readings), a
+plan can exist even when no assignment uses every input exactly once.
+Under the same assumptions, [`linear_reports`](../../formal/GoldLFAdmissionSound.lean)
+covers existence of one term that meets the goal and uses all inputs as
+required. Both fragments use the same verifier. A failed search can
+reflect the [plan’s height limit](../../formal/README.md#linear-inputs-in-rule-trees).
 
 For a declaration-only signature split across siblings, import every
 module that declares a global directly in the entry file. For example,

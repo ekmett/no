@@ -3051,6 +3051,34 @@ pay : {0 s : station} -> ticket s -o int -o receipt s
     assert bare != applied
     run(lean, "--spine-proof", full, source, reject=True, reason="cannot be displayed")
 
+    # The first note is erased. The second is reusable, so it may
+    # mention a linear input only inside hide's erased argument.
+    source = root / "notes.no"
+    plan_for("""mark : type
+note : type
+bundle : type
+show : mark -o note
+hide : {0 key : mark} -> note
+put : {0 x : note} -> note -> mark -o mark -o bundle
+finish : bundle -o void
+%synth use : mark -o mark -o void
+""")
+    alternatives = []
+    for erased, key, order in product(("show x", "show y", "hide {x}", "hide {y}"),
+                                      ("x", "y"), ("x y", "y x")):
+        body = f"x y => finish (put {{{erased}}} (hide {{{key}}}) {order})"
+        graph, row = encode(body)
+        assert row not in alternatives
+        alternatives.append(row)
+    solved = run(lean, "--spine-values", source)
+    assert solved in alternatives
+    assert readback(relative=True) == readback(solved, relative=True)
+    dag.write_text(graph)
+    full.write_text(alternatives[0])
+    run(lean, "--link-spine", source, plan, full, dag, reject=True)
+    term.write_text("use = x y => finish (put {show x} (show y) x y)")
+    run(check, "--compile-proof", term, source, reject=True)
+
     # On an overlap the original routing plan still carries its
     # untagged source words.
     plan_for("a : type\nb : type\nf : a -o a -o b\n%synth use : a -o a -o b\n")

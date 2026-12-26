@@ -124,34 +124,43 @@ private theorem indexed {α : Type} (ps : List (List α)) (js : List Nat) (xs : 
           cases hj; cases hx
           exact ⟨_,hit,_,(ih js xs).mpr ⟨jl,xl,fun i => get (i+1)⟩,rfl,rfl⟩
 
-private def pay (ss : Table) (p : Pick) (i : Nat) :=
+def pay (ss : Table) (p : Pick) (i : Nat) :=
   match decision ss p i with
   | none => [i]
   | some a => a.kids
 
-private def ports (ss : Table) := (layout ss).headD []
+section
+variable (cost : Site → Arm → List Nat)
+
+private def ports (ss : Table) :=
+  [[0]] :: ss.zipIdx.map (fun (s,i) => [i] :: s.arms.map (cost s))
 
 private theorem port (hit : ss[i]? = some s) :
-    (ports ss)[i+1]? = some ([i] :: s.arms.map Arm.kids) := by
-  simp [ports,layout,List.getElem?_zipIdx,hit]
+    (ports cost ss)[i+1]? = some ([i] :: s.arms.map (cost s)) := by
+  simp [ports,List.getElem?_zipIdx,hit]
 
+variable (due : Nat → List Nat)
+  (correct : ∀ i s, ss[i]? = some s →
+    due i = match decision ss p i with | none => [i] | some a => cost s a)
+
+include correct in
 private theorem paid (hit : ss[i]? = some s) (digit : p.choices[i+1]? = some j)
     (small : j ≤ s.arms.length) :
-    ([i] :: s.arms.map Arm.kids)[j]? = some (pay ss p i) := by
+    ([i] :: s.arms.map (cost s))[j]? = some (due i) := by
+  rw [correct i s hit]
   cases j with
-  | zero => simp [pay,decision,hit,digit]
+  | zero => simp [decision,hit,digit]
   | succ j =>
     rw [List.getElem?_cons_succ,List.getElem?_map]
-    simp [pay,decision,hit,digit,List.getElem?_eq_getElem (show j < s.arms.length from small)]
+    simp [decision,hit,digit,List.getElem?_eq_getElem (show j < s.arms.length from small)]
 
-private def charges (ss : Table) (p : Pick) := [0] :: (List.range ss.length).map (pay ss p)
-
+include correct in
 private theorem picks {xs : List (List Nat)} :
-    selected (ports ss) p.choices = some xs ↔
+    selected (ports cost ss) p.choices = some xs ↔
     p.choices[0]? = some 0 ∧ p.choices.length = ss.length+1 ∧
     (∀ i s, ss[i]? = some s → ∃ j, p.choices[i+1]? = some j ∧ j ≤ s.arms.length) ∧
-    xs = charges ss p := by
-  have len : (ports ss).length = ss.length+1 := by simp [ports,layout]
+    xs = [0] :: (List.range ss.length).map due := by
+  have len : (ports cost ss).length = ss.length+1 := by simp [ports]
   rw [indexed,len]
   constructor
   · rintro ⟨size,xlen,next⟩
@@ -163,24 +172,24 @@ private theorem picks {xs : List (List Nat)} :
       cases hit
       have each (i : Nat) (s : Site) (h : ss[i]? = some s) :
           (∃ j, p.choices[i+1]? = some j ∧ j ≤ s.arms.length) ∧
-          xs[i+1]? = some (pay ss p i) := by
-        obtain ⟨j,y,digit,which,slot⟩ := next _ _ (port h)
+          xs[i+1]? = some (due i) := by
+        obtain ⟨j,y,digit,which,slot⟩ := next _ _ (port cost h)
         have inside : j ≤ s.arms.length := by
           have small := (List.getElem?_eq_some_iff.mp which).choose
           simp only [List.length_cons,List.length_map] at small
           omega
-        exact ⟨⟨j,digit,inside⟩,slot.trans (which.symm.trans (paid h digit inside))⟩
+        exact ⟨⟨j,digit,inside⟩,slot.trans (which.symm.trans (paid cost due correct h digit inside))⟩
       refine ⟨fst,size,fun i s h => (each i s h).1,?_⟩
       apply List.ext_getElem?
       rintro (_|i)
       · exact r
       by_cases bound : i < ss.length
-      · simpa [charges,List.getElem?_range bound] using
+      · simpa [List.getElem?_range bound] using
           (each _ _ (List.getElem?_eq_getElem bound)).2
-      · rw [List.getElem?_eq_none (by omega),List.getElem?_eq_none (by simp [charges]; omega)]
+      · rw [List.getElem?_eq_none (by omega),List.getElem?_eq_none (by simp; omega)]
     · contradiction
   · rintro ⟨fst,size,legal,rfl⟩
-    refine ⟨size,by simp [charges],?_⟩
+    refine ⟨size,by simp,?_⟩
     rintro (_|i) row known
     · cases known
       exact ⟨_,_,fst,rfl,rfl⟩
@@ -188,9 +197,39 @@ private theorem picks {xs : List (List Nat)} :
       have b := (List.getElem?_eq_some_iff.mp known).choose
       omega
     have atSite := List.getElem?_eq_getElem bound
-    cases Option.some.inj (known.symm.trans (port atSite))
+    cases Option.some.inj (known.symm.trans (port cost atSite))
     obtain ⟨j,digit,small⟩ := legal _ _ atSite
-    exact ⟨_,_,digit,paid atSite digit small,by simp [charges,List.getElem?_range bound]⟩
+    exact ⟨_,_,digit,paid cost due correct atSite digit small,by simp [List.getElem?_range bound]⟩
+
+-- The choice ordinals are independent of the additional charges
+-- carried by a selected arm.
+include correct in
+theorem valid_charges {n : Nat} :
+    Valid n [[[0]] :: ss.zipIdx.map (fun (s,i) => [i] :: s.arms.map (cost s))] p ↔
+    p.branch = 0 ∧ p.choices[0]? = some 0 ∧ p.choices.length = ss.length+1 ∧
+    (∀ i s, ss[i]? = some s → ∃ j, p.choices[i+1]? = some j ∧ j ≤ s.arms.length) ∧
+    (0 :: (List.range ss.length).flatMap due).Perm (List.range n) := by
+  constructor
+  · rintro ⟨rows,xs,slot,drawn,used⟩
+    change [ports cost ss][p.branch]? = some rows at slot
+    rw [List.getElem?_singleton] at slot
+    split at slot
+    · rename_i branch
+      cases slot
+      obtain ⟨first,size,legal,rfl⟩ := (picks cost due correct).mp drawn
+      exact ⟨branch,first,size,legal,used⟩
+    · contradiction
+  · rintro ⟨branch,first,size,legal,used⟩
+    exact ⟨ports cost ss,_,by rw [branch]; rfl,
+      (picks cost due correct).mpr ⟨first,size,legal,rfl⟩,used⟩
+end
+
+theorem valid_activation :
+    Valid ss.length (layout ss) p ↔
+    p.branch = 0 ∧ p.choices[0]? = some 0 ∧ p.choices.length = ss.length+1 ∧
+    (∀ i s, ss[i]? = some s → ∃ j, p.choices[i+1]? = some j ∧ j ≤ s.arms.length) ∧
+    (0 :: (List.range ss.length).flatMap (pay ss p)).Perm (List.range ss.length) :=
+  valid_charges (fun _ => Arm.kids) (pay ss p) (fun _ _ _ => rfl)
 
 private def owner (ss : Table) (i : Nat) := (ss[i]?.map Site.parent).getD 0
 private def Asked (ss : Table) (p : Pick) (i : Nat) :=
@@ -252,14 +291,13 @@ private theorem count_rows (ok : Good rs level g ss) (p : Pick) (i : Nat) (js : 
       simp [off,ask] <;> omega
 
 private theorem balanced (ok : Good rs level g ss) (p : Pick) (i : Nat) :
-    (charges ss p).flatten.count i = (List.range ss.length).count i ↔
+    (0 :: (List.range ss.length).flatMap (pay ss p)).count i = (List.range ss.length).count i ↔
     ((decision ss p i).isSome ↔ i = 0 ∨ Asked ss p i) := by
   classical
   have zero : 0 < ss.length := by
     obtain ⟨_,hit,_⟩ := ok.root
     exact (List.getElem?_eq_some_iff.mp hit).choose
-  change (0 :: ((List.range ss.length).map (pay ss p)).flatten).count i = _ ↔ _
-  rw [← List.flatMap_def,List.count_cons,count_rows ok]
+  rw [List.count_cons,count_rows ok]
   by_cases asked : Asked ss p i
   · obtain ⟨lt,bound⟩ := ask_bound ok asked
     have nz : i ≠ 0 := by omega
@@ -279,22 +317,15 @@ private theorem balanced (ok : Good rs level g ss) (p : Pick) (i : Nat) :
     when the root and the requested children are the only live sites. -/
 theorem valid_iff (ok : Good rs level g ss) :
     Valid ss.length (layout ss) p ↔ Coherent ss p := by
+  rw [valid_activation]
   constructor
-  · rintro ⟨rows,xs,slot,drawn,used⟩
-    change [ports ss][p.branch]? = some rows at slot
-    rw [List.getElem?_singleton] at slot
-    split at slot
-    · rename_i branch
-      cases slot
-      obtain ⟨first,size,legal,rfl⟩ := picks.mp drawn
-      have active (i) := (balanced ok p i).mp (List.perm_iff_count.mp used i)
-      refine ⟨branch,first,size,legal,(active 0).mpr (.inl rfl),?_⟩
-      intro i s hit nz
-      simpa only [Asked,owner,hit,Option.map_some,Option.getD_some,nz,false_or] using active i
-    · contradiction
+  · rintro ⟨branch,first,size,legal,used⟩
+    have active (i) := (balanced ok p i).mp (List.perm_iff_count.mp used i)
+    refine ⟨branch,first,size,legal,(active 0).mpr (.inl rfl),?_⟩
+    intro i s hit nz
+    simpa only [Asked,owner,hit,Option.map_some,Option.getD_some,nz,false_or] using active i
   · intro coh
-    refine ⟨ports ss,charges ss p,by rw [coh.branch]; rfl,
-      picks.mpr ⟨coh.first,coh.size,coh.legal,rfl⟩,?_⟩
+    refine ⟨coh.branch,coh.first,coh.size,coh.legal,?_⟩
     apply List.perm_iff_count.mpr
     intro i
     apply (balanced ok p i).mpr
@@ -312,5 +343,7 @@ theorem valid_iff (ok : Good rs level g ss) :
 #print axioms decision_member
 #print axioms decision_child
 #print axioms choices
+#print axioms valid_charges
+#print axioms valid_activation
 #print axioms valid_iff
 end No.LFRelative.Ground

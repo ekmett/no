@@ -101,7 +101,8 @@ theorem same_source {file other : String} (t : LFRelative.Target source path)
 theorem same_ground {file other : String} (t : Ground.Target source path)
     (u : Ground.Target other file) (same : t.text = u.text) :
     source = other ∧ path.endsWith ".lno" = file.endsWith ".lno" ∧
-      t.code = u.code ∧ t.s = u.s ∧ t.rs = u.rs ∧ t.g = u.g ∧
+      t.code = u.code ∧ t.s = u.s ∧ t.spec = u.spec ∧
+      t.rs = u.rs ∧ t.g = u.g ∧
       t.level = u.level ∧ t.ss = u.ss := by
   have tape : t.tape = u.tape := Option.some.inj (t.decoded.symm.trans (same ▸ u.decoded))
   have recovered := ground_source t
@@ -113,15 +114,7 @@ theorem same_ground {file other : String} (t : Ground.Target source path)
   have parsed := t.parsed
   rw [code,u.parsed] at parsed
   have decls := (Option.some.inj parsed).symm
-  have rules := t.extracted
-  rw [decls,u.extracted] at rules
-  obtain ⟨rs,goal⟩ := Prod.mk.inj (Option.some.inj rules.symm)
-  have levels := t.ranked
-  rw [decls,rs,u.ranked] at levels
-  have height := (Option.some.inj levels).symm
-  have forest := t.planted
-  rw [rs,goal,height,u.planted] at forest
-  exact ⟨bytes,syntaxKind,code,decls,rs,goal,height,(Option.some.inj forest).symm⟩
+  exact ⟨bytes,syntaxKind,code,decls,t.determined u bytes decls⟩
 
 #print axioms same_ground
 #print axioms same_source

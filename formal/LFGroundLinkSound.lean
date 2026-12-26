@@ -1,9 +1,52 @@
 import LFGroundLink
 import LFGroundTapeSound
 import LFRelativeReadbackSound
+import LFRelativeSolveSound
 
 namespace No.LFRelative.Ground
 set_option autoImplicit false
+
+namespace Counts
+
+private theorem checked {n : Nat} {ps : ExactCover.Ports} {js : List Nat}
+    (hit : accepts n ps js) : Select.Valid n [ps] ⟨0,js⟩ := by
+  obtain ⟨inside,actual⟩ := Bool.and_eq_true_iff.mp hit
+  obtain ⟨rows,found⟩ := Option.isSome_iff_exists.mp actual
+  obtain ⟨cover,eq⟩ := ExactCover.Dispatch.assign_ok found
+  have room : ∀ p ∈ ps, ∀ row ∈ p, ∀ i ∈ row, i < n := by
+    simpa [ExactCover.inside,List.all_eq_true] using inside
+  obtain ⟨rs,sel,used⟩ := ExactCover.recover_ok room cover
+  exact ⟨ps,rs,rfl,eq ▸ sel,used⟩
+
+variable {n fuel : Nat} {l : Select.Layout} {p : Select.Pick}
+
+theorem sound (hit : solve n l fuel = .found p) : Select.Valid n l p := by
+  unfold solve at hit
+  split at hit
+  · dsimp only at hit
+    split at hit
+    · split at hit
+      · cases hit
+        exact checked (by assumption)
+      · exact ExactCover.Dispatch.sound hit
+    · exact ExactCover.Dispatch.sound hit
+  · exact ExactCover.Dispatch.sound hit
+
+theorem absent (hit : solve n l fuel = .absent) :
+    ¬ ∃ p, Select.Valid n l p := by
+  unfold solve at hit
+  split at hit
+  · dsimp only at hit
+    split at hit
+    · split at hit
+      · contradiction
+      · exact ExactCover.Dispatch.absent hit
+    · exact ExactCover.Dispatch.absent hit
+  · exact ExactCover.Dispatch.absent hit
+
+#print axioms sound
+#print axioms absent
+end Counts
 
 namespace First
 open Std (HashSet)
@@ -212,41 +255,133 @@ theorem graph_iff :
     obtain ⟨ws,pass,term⟩ := t.complete typed
     exact ⟨_,t.record_iff.mpr ⟨ws,rfl,t.inputs_iff.mpr ⟨pass,yes,g,graph,term⟩⟩⟩
 
--- Choose the first viable arm even when a different arm is checked
--- by another assignment. This choice is used only in source-only mode.
-theorem solved_some : ∃ words, t.solve = .ok words := by
-  obtain ⟨ws,_,hit,_⟩ := Select.complete t.built (first_valid t.good)
-  exact ⟨ws,by simp [solve,hit]⟩
+variable {fuel : Nat}
 
-theorem chosen (hit : t.solve = .ok words) :
-    t.block.encode (first t.ss) = some words := by
-  cases enc : t.block.encode (first t.ss) with
-  | none => simp [solve,enc] at hit
-  | some xs => simpa [solve,enc] using hit
+theorem choose_closed (closed : t.closed) :
+    t.choose fuel = .found (first t.ss) := by
+  simp [choose,show t.spec = none from closed]
 
-theorem solved (hit : t.solve = .ok words) : Record.check t.tape words = true := by
-  have enc := t.chosen hit
-  obtain ⟨_,_,checked,_⟩ := (Select.exact_iff t.built).mpr ⟨first_valid t.good,enc⟩
+theorem choose_open (opened : ¬ t.closed) :
+    t.choose fuel = Counts.solve t.n t.ports fuel :=
+  if_neg (fun h => opened (Option.isNone_iff_eq_none.mp h))
+
+-- Only closed callers can use every first arm without checking
+-- additional linear addresses. Their choice remains independent of fuel.
+theorem closed_solved (closed : t.closed) (fuel : Nat) :
+    ∃ ws, t.solve fuel = .ok ws ∧ t.block.encode (first t.ss) = some ws := by
+  have valid := (t.closed_valid closed).mpr (first_valid t.good)
+  obtain ⟨ws,_,encoded,_⟩ := Select.complete t.built valid
+  exact ⟨ws,ExactCover.Result.encoded.mpr ⟨_,t.choose_closed closed,encoded⟩,encoded⟩
+
+theorem solved_some (closed : t.closed) : ∃ words, t.solve = .ok words := by
+  obtain ⟨ws,hit,_⟩ := t.closed_solved closed allowance
+  exact ⟨ws,hit⟩
+
+private theorem legal {p : Select.Pick} (found : t.choose fuel = .found p) :
+    Select.Valid t.n t.ports p := by
+  by_cases closed : t.closed
+  · rw [t.choose_closed closed] at found
+    cases found
+    exact (t.closed_valid closed).mpr (first_valid t.good)
+  · rw [t.choose_open closed] at found
+    exact Counts.sound found
+
+theorem chosen (hit : t.solve fuel = .ok words) :
+    ∃ p, t.choose fuel = .found p ∧ Select.Valid t.n t.ports p ∧
+      t.block.encode p = some words := by
+  obtain ⟨p,found,encoded⟩ := ExactCover.Result.encoded.mp hit
+  exact ⟨p,found,t.legal found,encoded⟩
+
+theorem solved (hit : t.solve fuel = .ok words) : Record.check t.tape words = true := by
+  obtain ⟨_,_,valid,enc⟩ := t.chosen hit
+  obtain ⟨_,_,checked,_⟩ := (Select.exact_iff t.built).mpr ⟨valid,enc⟩
   exact t.checked.mpr checked
 
-theorem solved_caller (hit : t.solve = .ok words) :
-    ∃ e, decode t.ss (first t.ss) = some e ∧ t.read words = some e ∧ Solution t e := by
-  have valid := first_valid t.good
-  obtain ⟨_,ready,_,chosen⟩ := (Select.exact_iff t.built).mpr ⟨valid,t.chosen hit⟩
+theorem solved_caller (hit : t.solve fuel = .ok words) :
+    ∃ p e, t.choose fuel = .found p ∧ t.instantiate p = some e ∧
+      t.read words = some e ∧ Solution t e := by
+  obtain ⟨p,picked,valid,enc⟩ := t.chosen hit
+  obtain ⟨_,ready,_,decoded⟩ := (Select.exact_iff t.built).mpr ⟨valid,enc⟩
   obtain ⟨e,built,solution⟩ := t.realize valid
-  exact ⟨e,built,by simp [read,ready,chosen,built],solution⟩
+  exact ⟨p,e,picked,built,by simp [read,ready,decoded,built],solution⟩
 
-theorem printed (hit : t.solve = .ok words) :
+-- A successful choice fixes both the active sites and the use
+-- of each binder, even if its spelling also occurs under erasure.
+theorem open_caller {a : Open.Spec} (opened : t.spec = some a)
+    (hit : t.solve fuel = .ok words) :
+    ∃ p e, t.choose fuel = .found p ∧ Coherent t.ss p ∧
+      (Open.used a.cut t.ss p).Perm (List.range a.locals.length) ∧
+      t.instantiate p = some e ∧ t.read words = some e ∧ Solution t e := by
+  obtain ⟨p,e,picked,caller⟩ := t.solved_caller hit
+  obtain ⟨active,used⟩ := (t.open_valid opened).mp (t.legal picked)
+  exact ⟨p,e,picked,active,used,caller⟩
+
+theorem failed_iff {why : SolveFailure} :
+    t.solve fuel = .error why ↔
+      t.choose fuel = match why with | .absent => .absent | .exhausted => .exhausted := by
+  cases hit : t.choose fuel with
+  | found p =>
+    obtain ⟨_,_,encoded,_⟩ := Select.complete t.built (t.legal hit)
+    cases why <;> simp [solve,hit,ExactCover.Result.encode,encoded]
+  | exhausted | absent => cases why <;> simp [solve,hit,ExactCover.Result.encode]
+
+theorem exhausted_iff : t.solve fuel = .error .exhausted ↔
+    ¬ t.closed ∧ t.choose fuel = .exhausted := by
+  rw [t.failed_iff]
+  refine ⟨fun hit => ⟨?_,hit⟩, fun h => h.2⟩
+  intro closed
+  rw [t.choose_closed closed] at hit
+  contradiction
+
+-- Completed search rules out only callers represented by this tape.
+theorem absent (hit : t.solve fuel = .error .absent) :
+    ¬ ∃ ws, Record.check t.tape ws = true := by
+  intro yes
+  obtain ⟨ws,ok⟩ := yes
+  obtain ⟨_,term,_⟩ := t.extract ok
+  obtain ⟨p,valid,_⟩ := t.decoded_pick ok term
+  have choose : t.choose fuel = .absent := t.failed_iff.mp hit
+  by_cases closed : t.closed
+  · rw [t.choose_closed closed] at choose
+    contradiction
+  · rw [t.choose_open closed] at choose
+    exact Counts.absent choose ⟨p,valid⟩
+
+theorem no_graph (hit : t.solve fuel = .error .absent) (dag : String) :
+    t.record dag = none := by
+  cases out : t.record dag with
+  | none => rfl
+  | some text =>
+    obtain ⟨xs,_,ok⟩ := t.produced out
+    exact (t.absent hit ⟨xs,ok⟩).elim
+
+theorem decided (done : t.solve fuel ≠ .error .exhausted) :
+    (∃ ws, t.solve fuel = .ok ws) ↔ ∃ e, Solution t e := by
+  constructor
+  · rintro ⟨ws,hit⟩
+    obtain ⟨e,_,sol⟩ := t.extract (t.solved hit)
+    exact ⟨e,sol⟩
+  · rintro ⟨e,sol⟩
+    cases result : t.solve fuel with
+    | ok ws => exact ⟨ws,rfl⟩
+    | error why =>
+      cases why with
+      | absent =>
+        obtain ⟨_,pass,_⟩ := t.complete sol
+        exact (t.absent result ⟨_,pass⟩).elim
+      | exhausted => contradiction
+
+theorem printed (hit : t.solve fuel = .ok words) :
     Boundary.record t.tape (GoldValues.render words) = some words ∧
     GoldWriterInput.parse t.text.toUTF8 (GoldValues.encode words) = .ok (t.text,words) :=
   GoldValues.printed t.decoded (t.solved hit)
 
-theorem solved_link (hit : t.solve = .ok words) :
+theorem solved_link (hit : t.solve fuel = .ok words) :
     t.link t.text (GoldValues.render words) none = true := by
   simp [link,(t.printed hit).1,t.solved hit]
 
 -- Another accepted graph must still encode this particular term.
-theorem solved_graph (hit : t.solve = .ok words) (dag : String) :
+theorem solved_graph (hit : t.solve fuel = .ok words) (dag : String) :
     t.link t.text (GoldValues.render words) (some dag) = true ↔
       verify t.code dag = true ∧
         ∃ g, LFRelative.read t.s dag = some g ∧ t.read words = some g.term := by
@@ -294,10 +429,19 @@ theorem rendered_graph {dag : String} (hit : t.render words = some out) :
 #print axioms opened
 #print axioms produced
 #print axioms graph_iff
+#print axioms choose_closed
+#print axioms choose_open
+#print axioms closed_solved
 #print axioms solved_some
 #print axioms chosen
 #print axioms solved
 #print axioms solved_caller
+#print axioms open_caller
+#print axioms failed_iff
+#print axioms exhausted_iff
+#print axioms absent
+#print axioms no_graph
+#print axioms decided
 #print axioms printed
 #print axioms solved_link
 #print axioms solved_graph
@@ -306,4 +450,29 @@ theorem rendered_graph {dag : String} (hit : t.render words = some out) :
 #print axioms same_words
 #print axioms rendered_graph
 end Target
+
+-- The first arm at the intermediate site is a global constant.
+-- A caller that actually consumes the local must take a longer path.
+#guard Id.run do
+  let src := "a : type\nb : type\nc : type\nseed : b\njoin : a -o b\nemit : b -o c\n"
+  let some closed := target (src ++ "%synth goal : c") "" | return false
+  let some live := target (src ++ "%synth goal : a -o c") "" | return false
+  let some blocked := target (src ++ "%synth goal : a -o a -o c") "" | return false
+  let .ok _ := closed.solve 0 | return false
+  let .error .exhausted := live.solve 0 | return false
+  let .error .exhausted := blocked.solve 0 | return false
+  let .error .absent := blocked.solve | return false
+  let .ok ws := live.solve | return false
+  return Record.check live.tape ws && (live.render ws).isSome
+
+-- The cheapest count-only tree chooses two copies of the same
+-- family. The full solver can instead supply one input of each type.
+#guard Id.run do
+  let src := "a : type\nb : type\nc : type\nd : type\n" ++
+    "left : a -o c\nright : b -o c\npair : c -o c -o d\n%synth goal : a -o b -o d"
+  let some t := target src "" | return false
+  let [ps] := t.ports | return false
+  let (guess,left) := Counts.attempt t.n ps allowance
+  let .ok words := t.solve | return false
+  return guess.isNone && left < allowance && Record.check t.tape words
 end No.LFRelative.Ground

@@ -6,7 +6,6 @@ import LFGroundLinkSound
    plan. Only a completed negative search rules out an assignment. -/
 namespace No.LFRelativeSearch
 set_option autoImplicit false
-open LFRelative (SolveFailure)
 open LFRelativeRoute (select)
 
 variable {path source : String} {t : Target source path}
@@ -20,18 +19,20 @@ theorem legacy {a : Applications.Target source path}
   unfold solve
   split <;> simp_all
 
-theorem failure_iff {reason : SolveFailure} :
-    solve path source = .error (.search reason) ↔
+-- Report only the search belonging to the selected public target.
+theorem failure_iff {message : Failure} (legacy : message ≠ .legacy)
+    (supported : message ≠ .unsupported) :
+    solve path source = .error message ↔
     ∃ t : Target source path, select path source = some t.selection ∧
-      t.solve = .error reason := by
+      ∃ why, t.solve = .error why ∧ t.failure why = message := by
   simp only [← lookup_iff]
   unfold solve
   split
   · rename_i why fail
-    have notSearch : why ≠ .search reason := by
+    have diff : why ≠ message := by
       unfold lookup at fail
-      split at fail <;> cases fail <;> simp
-    simp [fail,notSearch]
+      split at fail <;> cases fail <;> exact Ne.symm (by assumption)
+    simp [fail,diff]
   · rename_i target selected
     unfold answer
     split <;> simp_all
@@ -80,19 +81,61 @@ theorem Solution.linked (s : Solution path source) :
   cases t with
   | relative t | ground t => exact t.solved_link hit
 
--- Only the ordinary branch can report a completed negative search.
+-- These exclusions are restricted to the selected application tape.
+-- A taller LF proof may still verify against the same source.
+theorem Target.absent (t : Target source path) (miss : t.solve = .error .absent) :
+    (¬ ∃ ws, Record.check t.tape ws = true) ∧ ∀ dag, t.record dag = none := by
+  cases t with
+  | relative t | ground t => exact ⟨t.absent miss,t.no_graph miss⟩
+
 theorem absent (no : solve path source = .error (.search .absent)) :
     ∃ t : LFRelative.Target source path, select path source = some (.relative t) ∧
       (¬ ∃ ws, Record.check t.tape ws = true) ∧ ∀ dag, t.record dag = none := by
-  obtain ⟨u,chosen,miss⟩ := failure_iff.mp no
-  cases u with
-  | relative t => exact ⟨t,chosen,t.absent miss,t.no_graph miss⟩
-  | ground t =>
-    obtain ⟨_,ok⟩ := t.solved_some
-    change t.solve = .error .absent at miss
-    rw [ok] at miss
-    cases miss
+  obtain ⟨u,chosen,why,miss,msg⟩ := (failure_iff (by simp) (by simp)).mp no
+  cases u <;> cases why <;> simp [Target.failure] at msg
+  rename_i t
+  exact ⟨t,chosen,t.absent miss,t.no_graph miss⟩
 
+theorem bounded {height : Nat} (no : solve path source = .error (.bounded height)) :
+    ∃ t : LFRelative.Ground.Target source path, select path source = some (.ground t) ∧
+      ¬ t.closed ∧ LFRelative.Ground.height t.ss = height ∧
+      (¬ ∃ ws, Record.check t.tape ws = true) ∧ ∀ dag, t.record dag = none := by
+  obtain ⟨u,chosen,why,miss,msg⟩ := (failure_iff (by simp) (by simp)).mp no
+  cases u <;> cases why <;> simp [Target.failure] at msg
+  rename_i t
+  change t.solve = .error .absent at miss
+  refine ⟨t,chosen,?_,msg,t.absent miss,t.no_graph miss⟩
+  intro closed
+  obtain ⟨_,ok⟩ := t.solved_some closed
+  rw [ok] at miss
+  cases miss
+
+-- Exhaustion identifies the actual search that ran. A closed tree
+-- needs no linear search, and a bad encoding cannot cause this verdict.
+theorem exhausted_iff :
+    solve path source = .error (.search .exhausted) ↔
+      (∃ t, select path source = some (.relative t) ∧
+        LFRelative.ExactCover.Dispatch.solve t.s.linear (LFRelative.layout t.bs)
+          LFRelative.allowance = .exhausted) ∨
+      (∃ t, select path source = some (.ground t) ∧ ¬ t.closed ∧
+        t.choose LFRelative.allowance = .exhausted) := by
+  rw [failure_iff (by simp) (by simp)]
+  constructor
+  · rintro ⟨t,selected,why,out,msg⟩
+    cases t with
+    | relative t =>
+      cases why <;> simp [Target.failure] at msg
+      exact .inl ⟨t,selected,t.exhausted_iff.mp out⟩
+    | ground t =>
+      cases why <;> simp [Target.failure] at msg
+      exact .inr ⟨t,selected,t.exhausted_iff.mp out⟩
+  · rintro (⟨t,selected,out⟩ | ⟨t,selected,out⟩)
+    · exact ⟨.relative t,selected,.exhausted,t.exhausted_iff.mpr out,rfl⟩
+    · exact ⟨.ground t,selected,.exhausted,t.exhausted_iff.mpr out,rfl⟩
+
+#print axioms Target.absent
+#print axioms bounded
+#print axioms exhausted_iff
 #print axioms Target.extract
 #print axioms legacy
 #print axioms failure_iff

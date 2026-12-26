@@ -36,9 +36,9 @@ private theorem lookup (rs : List Rule) (k : Nat) :
     · simp only [same,↓reduceIte]
       exact ih
 
-variable {rs : List Rule} {level : Heights} {g i : Nat} {ss : Table} {s : Site}
+variable {rs : List Rule} {level : Heights} {g i h binders : Nat} {ss : Table} {s : Site}
 
-private theorem site_ok (valid : validate (index rs) level g ss) (hit : ss[i]? = some s) :
+private theorem site_ok (valid : validate (index rs) level g h ss) (hit : ss[i]? = some s) :
     let rules := options rs level s.goal s.height
     s.arms ≠ [] ∧ (s.arms.map Arm.head).Nodup ∧ s.arms.length = rules.length ∧
     (∀ x ∈ s.arms.zip rules, Fits ss x.1 x.2) ∧
@@ -59,17 +59,18 @@ private theorem site_ok (valid : validate (index rs) level g ss) (hit : ss[i]? =
     simpa only [matchesRule,Bool.and_eq_true,beq_iff_eq,List.getElem?_toArray,Fits]
       using pairs x h,fun a h => ⟨distinct_ok (children a h).1,(children a h).2⟩⟩
 
-private theorem validated (ok : forest rs level g = some ss) :
-    validate (index rs) level g ss := by
-  simp [forest,guard,Option.bind_eq_some_iff] at ok
+private theorem validated (ok : forestAt rs level g h binders = some ss) :
+    validate (index rs) level g h ss := by
+  simp [forestAt,guard,Option.bind_eq_some_iff] at ok
   exact ok.2
 
-theorem forest_ok (ok : forest rs level g = some ss) : Good rs level g ss := by
+theorem forestAt_ok (ok : forestAt rs level g h binders = some ss) : Good rs level g ss := by
   have check := validated ok
   have row := fun {i : Nat} {s : Site} (hit : ss[i]? = some s) => site_ok check hit
   simp only [validate,Bool.and_eq_true,decide_eq_true_eq,List.head?_eq_getElem?,
     Option.any_eq_true,beq_iff_eq] at check
-  refine ⟨check.1.1,check.1.2,fun hit => (row hit).1,fun hit => (row hit).2.1,
+  obtain ⟨s,first,goal,_⟩ := check.1.2
+  refine ⟨check.1.1,⟨s,first,goal,by simp [height,first]⟩,fun hit => (row hit).1,fun hit => (row hit).2.1,
     ?_,?_,fun hit mem => ((row hit).2.2.2.2 _ mem).1,
     fun hit mem => ((row hit).2.2.2.2 _ mem).2 _⟩
   · intro i s a hit mem
@@ -84,7 +85,7 @@ theorem forest_ok (ok : forest rs level g = some ss) : Good rs level g ss := by
     exact ⟨x.1,List.of_mem_zip pair |>.1,all x pair⟩
 
 -- Hashing cannot reorder alternatives or change the first caller.
-theorem forest_order (ok : forest rs level g = some ss) (hit : ss[i]? = some s) :
+theorem forestAt_order (ok : forestAt rs level g h binders = some ss) (hit : ss[i]? = some s) :
     s.arms.map Arm.head = (options rs level s.goal s.height).map Rule.head := by
   obtain ⟨_,_,len,pairs,_⟩ := site_ok (validated ok) hit
   let rows := s.arms.zip (options rs level s.goal s.height)
@@ -94,6 +95,36 @@ theorem forest_order (ok : forest rs level g = some ss) (hit : ss[i]? = some s) 
   conv => rhs; rw [← List.map_snd_zip (Nat.le_of_eq len.symm)]
   simpa only [List.map_map,Function.comp_def] using same
 
+theorem forestAt_height (ok : forestAt rs level g h binders = some ss) : height ss = h := by
+  have check := validated ok
+  simp only [validate,Bool.and_eq_true,List.head?_eq_getElem?,Option.any_eq_true,
+    beq_iff_eq] at check
+  obtain ⟨s,first,_,eq⟩ := check.1.2
+  simp [height,first,eq]
+
+theorem forestAt_range (ok : forestAt rs level g h binders = some ss) :
+    0 < level g ∧ level g ≤ height ss ∧ binders + height ss ≤ 256 := by
+  rw [forestAt_height ok]
+  obtain ⟨_,step,_⟩ := Option.bind_eq_some_iff.mp ok
+  unfold propose at step
+  obtain ⟨_,check,_⟩ := Option.bind_eq_some_iff.mp step
+  unfold guard at check
+  split at check <;> first | assumption | contradiction
+
+theorem forest_ok (ok : forest rs level g = some ss) : Good rs level g ss :=
+  forestAt_ok ok
+
+theorem forest_order (ok : forest rs level g = some ss) (hit : ss[i]? = some s) :
+    s.arms.map Arm.head = (options rs level s.goal s.height).map Rule.head :=
+  forestAt_order ok hit
+
+theorem forest_height (ok : forest rs level g = some ss) : height ss = level g :=
+  forestAt_height ok
+
+#print axioms forestAt_ok
+#print axioms forestAt_order
+#print axioms forestAt_range
+#print axioms forest_height
 #print axioms forest_order
 #print axioms forest_ok
 end No.LFRelative.Ground

@@ -105,7 +105,7 @@ private theorem construct (good : Good rs level g ss) (coh : Coherent ss p)
     exact .node mem.1 args
 
 theorem realized (good : Good rs level g ss) (coh : Coherent ss p) :
-    ∃ t, Build ss p 0 t ∧ Derives rs g (level g) t := by
+    ∃ t, Build ss p 0 t ∧ Derives rs g (height ss) t := by
   obtain ⟨s,atS,goal,height⟩ := good.root
   have yes := construct good coh atS coh.root
   rwa [goal,height] at yes
@@ -273,7 +273,7 @@ theorem Build.encode (h : Build ss p 0 t) (good : Good rs level g ss) (coh : Coh
 
 theorem valid (good : Good rs level g ss)
     (ok : Select.Valid ss.length (layout ss) p) :
-    ∃ t, decode ss p = some t ∧ encode ss t = some p ∧ Derives rs g (level g) t := by
+    ∃ t, decode ss p = some t ∧ encode ss t = some p ∧ Derives rs g (height ss) t := by
   have coh := (valid_iff good).mp ok
   obtain ⟨t,h,typed⟩ := realized good coh
   exact ⟨t,h.decode good,h.encode good coh,typed⟩

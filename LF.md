@@ -2366,6 +2366,50 @@ claim. Use the linked record to identify the actual caller. The plan
 covers only trees up to the least possible height, subject to the
 public size and work limits.
 
+#### Requiring both readings
+
+Suppose the audit consumes two readings supplied by the caller.
+The archive operation takes a fixed erased format. There are two legal
+orders for the readings. Recover both from their records.
+
+```sh
+d=$(mktemp -d)
+lean=formal/.lake/build/bin/no-lean
+s="$d/log.no"
+cat > "$s" <<'NO'
+reading : type
+report : type
+archive : type
+format : type
+daily : format
+audit : reading -o reading -o report
+store : (0 style : format) -> report -o archive
+%synth log : reading -o reading -o archive
+NO
+"$lean" --spine-plan "$s" > "$d/plan"
+for order in "a b" "b a"; do
+  echo "log = a b => store daily (audit $order)" > "$d/caller"
+  target/release/no --compile-proof "$d/caller" "$s" > "$d/graph"
+  "$lean" --spine-values "$d/graph" "$s" > "$d/record"
+  "$lean" --link-spine "$s" "$d/plan" "$d/record" "$d/graph"
+  "$lean" --spine-proof "$d/record" "$s"
+done
+```
+
+The two proofs contain `audit X0 X1` and `audit X1 X0`. Each input
+must occur once in a live position. Now offer just one reading.
+
+```sh
+sed 's/reading -o reading -o archive/reading -o archive/' "$s" > "$d/one.no"
+"$lean" --spine-plan "$d/one.no" > "$d/one.plan"
+"$lean" --spine-proof "$d/one.no"
+```
+
+Planning succeeds. The last command fails because `audit` would
+consume the same input twice. The [height in the diagnostic](formal/README.md#linear-inputs-in-rule-trees)
+bounds the trees the plan covers. A deeper proof can fall outside a
+plan, and search budget exhaustion leaves even this plan undecided.
+
 ### Checking a closed chain of definitions
 
 `no-lean --verify-closed SOURCE DAG` checks one final `%synth` goal and

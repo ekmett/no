@@ -699,6 +699,38 @@ finish : bundle -o void
     refuse("padded", "edited.no", source.read_bytes() + b"# other statement\n")
 
 
+def linear_tree(directory):
+    source = directory / "assign.no"
+    rules = """a : type
+b : type
+flex : type
+bundle : type
+red : a -o flex
+blue : b -o flex
+take : flex -o a -o a -o bundle
+finish : bundle -o void
+"""
+    # Each slot can be reached separately, but the last two
+    # positions compete for the only input of type a.
+    source.write_text(rules + "%synth assign : a -o b -o b -o void\n")
+    run(lean, "--spine-plan", source)
+    run(projection, "--prove-gold-spine", "plain", source, proof, reject=True)
+    assert not proof.exists()
+
+    source.write_text(rules + "%synth assign : a -o a -o b -o void\n")
+    public = run(lean, "--spine-plan", source)
+    run(projection, "--prove-gold-spine", "plain", source, proof)
+    plan.write_bytes(public)
+    verify(source, "plain")
+    proof.unlink()
+
+    compile_graph(source, "x y z => finish (take (blue z) x y)")
+    issue(source, "padded")
+    dag.unlink()
+    plan.write_bytes(public)
+    verify(source, "padded")
+
+
 def wide_choice(directory):
     # Eight choices at each of 85 positions give 2^255 drawings,
     # plus one blank. The rank and its complement need padded lowering.
@@ -828,5 +860,11 @@ with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as t
     plan, term, dag, record, proof = (
         root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
     ground_choice(Path(public))
+
+with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    plan, term, dag, record, proof = (
+        root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
+    linear_tree(Path(public))
 
 print("Lean verified Core and indexed LF inhabitation from source and Gold proof alone")

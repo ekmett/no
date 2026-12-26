@@ -187,6 +187,39 @@ theorem relative_meaning :
   exact ⟨by rw [GoldLFAdmission.compile,plan]; rfl,
     ⟨rfl,GoldRelative.inhabited ok⟩,recovered s.t,s.parsed,s.t.extract s.checked⟩
 
+-- A successful source-only job witnesses the same charge accounting
+-- as an assignment supplied by an explicit graph.
+theorem linear_meaning {t : LFRelative.Ground.Target src path}
+    {spec : LFRelative.Ground.Open.Spec}
+    (chosen : s.t = .ground t) (opened : t.spec = some spec) :
+    GoldLFAdmission.compile (.file path bytes) = some (.relative,t.text) ∧
+      Record.check t.tape s.words = true ∧
+      ∃ e, t.read s.words = some e ∧ GoldRelative.LinearWitness t spec e := by
+  have compiled := (relative_meaning raw s).1
+  have checked := s.checked
+  rw [chosen] at compiled checked
+  obtain ⟨e,term,_⟩ := t.extract checked
+  exact ⟨compiled,checked,e,term,(GoldRelative.linear_record opened).mp ⟨s.words,checked,term⟩⟩
+
+-- A completed negative search excludes both sources of assignments
+-- for this public plan, without making a claim about deeper trees.
+theorem linear_refusal {height : Nat}
+    (miss : LFRelativeSearch.solve path src = .error (.bounded height)) :
+    ¬ GoldRelative.Established bytes path ∧
+    (∀ h mode tape, issue h mode (.file path bytes) tape = none) ∧
+    ∀ h mode graph tape, GoldLFAdmission.issue h mode (.file path bytes) graph tape = none := by
+  obtain ⟨t,built,_,_,empty,noGraph⟩ := LFRelativeSearch.bounded miss
+  refine ⟨fun yes => empty ((GoldRelative.established_iff raw built).mp yes),
+    fun h mode => (relative_refused h mode raw miss).2,?_⟩
+  intro h mode graph tape
+  apply GoldLFAdmission.project_none
+  cases hit : GoldSpine.decode graph <;>
+    simp [GoldLFAdmission.project,GoldRelative.project,GoldSpine.decode_iff.mpr raw,hit,
+      built,LFRelativeRoute.Selection.record,noGraph]
+
+#print axioms linear_refusal
+#print axioms linear_meaning
+
 theorem relative_reader (hash : Suite) (mode : Mode) :
     GoldLFAdmission.prepare hash 256 mode (.file path bytes) =
       .ok (.relative,GoldVerifierInput.reader hash 256 mode s.t.text) := by

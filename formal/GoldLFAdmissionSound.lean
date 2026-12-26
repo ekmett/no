@@ -83,16 +83,25 @@ theorem sound (s : Source) (mode : Mode) (obs : Observer) :
   obtain ⟨_,parsed,ok⟩ := established_iff chosen
   exact ⟨_,parsed,ok.mpr⟩
 
-theorem claim_sound (s : Source) (mode : Mode) (obs : Observer) :
+private theorem reports (s : Source) (mode : Mode) (obs : Observer)
+    (P : Claim → Prop)
+    (claim : ∀ {c txt}, compile s = some (c,txt) → Established s → P c) :
     GoldSpine.ObserverBound (monitor s mode obs) (fun ω =>
       ∃ b ∈ obs.value (hashes ω), ∃ c reader,
         prepare (hashes ω) 256 mode s = .ok (c,reader) ∧
-        reader.run b = true ∧ ¬ Holds s c) := by
+        reader.run b = true ∧ ¬ P c) := by
   have bound := sound s mode obs
   refine ⟨bound.1,Nat.le_trans (Nat.mul_le_mul_left _ (Distance.mono ?_)) bound.2⟩
   rintro ω _ ⟨b,sent,c,reader,ready,pass,no⟩
   obtain ⟨_,compiled,_⟩ := prepare_iff.mp ready
-  exact ⟨⟨b,sent,by rw [read,ready]; exact pass⟩,fun ok => no ((source compiled).1 ok)⟩
+  exact ⟨⟨b,sent,by rw [read,ready]; exact pass⟩,fun ok => no (claim compiled ok)⟩
+
+theorem claim_sound (s : Source) (mode : Mode) (obs : Observer) :
+    GoldSpine.ObserverBound (monitor s mode obs) (fun ω =>
+      ∃ b ∈ obs.value (hashes ω), ∃ c reader,
+        prepare (hashes ω) 256 mode s = .ok (c,reader) ∧
+        reader.run b = true ∧ ¬ Holds s c) :=
+  reports s mode obs (Holds s) fun compiled => (source compiled).1
 
 -- The observer's arithmetic target for an admitted relative file is
 -- precisely its public tape, for either proof mode.
@@ -138,6 +147,23 @@ theorem ground_reports {path src : String} {input : ByteArray}
   simpa only [monitor,ground_statement raw built,Holds,GoldRelative.fixed raw built]
     using claim_sound (.file path input) mode obs
 
+-- The same observer bound applies to the exact linear-use claim
+-- for the open plan chosen by this source.
+theorem linear_reports {path src : String} {input : ByteArray}
+    {u : LFRelative.Ground.Target src path} {spec : LFRelative.Ground.Open.Spec}
+    (raw : GoldSpine.Original input src)
+    (built : LFRelativeRoute.select path src = some (.ground u))
+    (opened : u.spec = some spec) (mode : Mode) (obs : Observer) :
+    GoldSpine.ObserverBound (GoldSpine.monitorPlan (some u.text) mode obs) (fun ω =>
+      ∃ b ∈ obs.value (hashes ω), ∃ c reader,
+        prepare (hashes ω) 256 mode (.file path input) = .ok (c,reader) ∧
+        reader.run b = true ∧ ¬ (c = .relative ∧ ∃ e, GoldRelative.LinearWitness u spec e)) := by
+  rw [← ground_statement raw built mode]
+  apply reports (.file path input) mode obs (fun c => c = .relative ∧ ∃ e, GoldRelative.LinearWitness u spec e)
+  intro c txt compiled yes
+  exact ⟨((source compiled).1 yes).1,(GoldRelative.linear_exact raw built opened).mp yes⟩
+
+#print axioms linear_reports
 #print axioms ground_statement
 #print axioms ground_reports
 #print axioms relative_statement

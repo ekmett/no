@@ -46,6 +46,8 @@ structure Site where
 
 abbrev Table := List Site
 
+def height (ss : Table) : Nat := (ss[0]?.map Site.height).getD 0
+
 def layout (ss : Table) : Select.Layout :=
   [[[0]] :: ss.zipIdx.map (fun (s,i) => [i] :: s.arms.map Arm.kids)]
 
@@ -60,7 +62,7 @@ def Fits (ss : Table) (arm : Arm) (r : Rule) : Prop :=
 
 structure Good (rs : List Rule) (level : Heights) (g : Nat) (ss : Table) : Prop where
   positive : 0 < level g
-  root : ∃ s, ss[0]? = some s ∧ s.goal = g ∧ s.height = level g
+  root : ∃ s, ss[0]? = some s ∧ s.goal = g ∧ s.height = height ss
   live {i : Nat} {s : Site} : ss[i]? = some s → s.arms ≠ []
   unique {i : Nat} {s : Site} : ss[i]? = some s → (s.arms.map Arm.head).Nodup
   sound {i : Nat} {s : Site} {arm : Arm} : ss[i]? = some s → arm ∈ s.arms →

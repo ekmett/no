@@ -13,11 +13,14 @@ inductive Failure where
   | legacy
   | unsupported
   | search (reason : SolveFailure)
+  | bounded (height : Nat)
 
 def Failure.message : Failure → String
   | .legacy => "this application plan requires a supplied LF graph"
   | .unsupported => "unsupported or oversized relative LF application source"
   | .search reason => reason.message
+  | .bounded height =>
+    s!"no permitted relative LF application through height {height} satisfies the linear usage constraints"
 
 -- Only the two relative targets supply source-only assignments.
 -- The stored selection also fixes the record and graph consumers.
@@ -52,6 +55,12 @@ def solve : Target source path → Except SolveFailure (List Nat)
   | .relative t => t.solve
   | .ground t => t.solve
 
+-- Closed trees always have a solution. For an open goal the public
+-- forest may stop before a longer caller can consume every local.
+def failure : Target source path → SolveFailure → Failure
+  | .ground t,.absent => .bounded (LFRelative.Ground.height t.ss)
+  | _,reason => .search reason
+
 theorem decoded (t : Target source path) :
     TextRecord.decodePlan t.text = some t.tape := t.selection.decoded
 
@@ -85,7 +94,7 @@ def answer (target : Target source path)
     (selected : select path source = some target.selection) :
     Except Failure (Solution path source) :=
   match hit : target.solve with
-  | .error reason => .error (.search reason)
+  | .error reason => .error (target.failure reason)
   | .ok words => .ok ⟨target,selected,words,hit⟩
 
 def solve (path source : String) :

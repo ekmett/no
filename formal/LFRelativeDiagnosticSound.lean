@@ -104,15 +104,51 @@ theorem answers (s : LFRelativeSearch.Solution path source) :
   rw [values,proof,found,← LFRelativeProof.source_record s,LFRelativeProof.fromSource,s.chosen]
   exact ⟨rfl,rfl⟩
 
-theorem ground {t : LFRelative.Ground.Target source path}
+theorem ground {t : LFRelative.Ground.Target source path} (closed : t.closed)
     (selected : select path source = some (.ground t)) :
     ∃ s : LFRelativeSearch.Solution path source, s.t = .ground t ∧
       values path source = .ok s.text ∧
       proof path source = (LFRelativeProof.fromRecord path source s.text).mapError .original := by
-  obtain ⟨words,hit⟩ := t.solved_some
+  obtain ⟨words,hit⟩ := t.solved_some closed
   let s : LFRelativeSearch.Solution path source := ⟨.ground t,selected,words,hit⟩
   exact ⟨s,rfl,answers s⟩
 
+-- Neither source-only command turns an assignment failure into an LF
+-- refutation. They retain the exact distinction between absence and fuel.
+theorem search_verdict (reason : LFRelativeSearch.Failure) (recognized : reason ≠ .unsupported) :
+    (values path source = .error (.original reason) ↔
+      LFRelativeSearch.solve path source = .error reason) ∧
+    (proof path source = .error (.original (.source reason)) ↔
+      LFRelativeSearch.solve path source = .error reason) := by
+  rw [← solve_eq,values,proof]
+  cases solve path source with
+  | error why => cases why <;> simp [Except.map,Except.mapError,Failure.erase,Ne.symm recognized]
+  | ok s =>
+    cases showResult : s.t.display s.words <;>
+      simp [LFRelativeProof.showWords,showResult,Except.mapError,Except.map]
+
+-- Conditional on completion, the selected assignment problem exactly
+-- determines whether the values command succeeds. Display is separate.
+theorem decided {t : LFRelativeSearch.Target source path}
+    (selected : select path source = some t.selection)
+    (done : t.solve ≠ .error .exhausted) :
+    (∃ text, values path source = .ok text) ↔ ∃ ws, Record.check t.tape ws = true := by
+  cases hit : t.solve with
+  | ok words =>
+    let s : LFRelativeSearch.Solution path source := ⟨t,selected,words,hit⟩
+    exact iff_of_true ⟨_,(answers s).1⟩ ⟨_,s.checked⟩
+  | error reason =>
+    cases reason with
+    | exhausted => exact (done hit).elim
+    | absent =>
+      have supported : t.failure .absent ≠ .unsupported := by cases t <;> simp [LFRelativeSearch.Target.failure]
+      have nonlegacy : t.failure .absent ≠ .legacy := by cases t <;> simp [LFRelativeSearch.Target.failure]
+      have failed := (search_verdict (path:=path) (source:=source) _ supported).1.mpr
+        ((LFRelativeSearch.failure_iff nonlegacy supported).mpr ⟨t,selected,_,hit,rfl⟩)
+      exact iff_of_false (by simp [failed]) (t.absent hit).1
+
+#print axioms search_verdict
+#print axioms decided
 #print axioms answers
 #print axioms ground
 #print axioms solve_eq

@@ -83,12 +83,56 @@ theorem established_iff (raw : Original input src) (built : select path src = so
       exact ⟨cells,ready,u.program.sound ready pass⟩
     | relative u | ground u => exact u.extract pass
 
--- Constructing a ground plan already entails existence. The separate
--- graph writer below still has to attribute the submitted caller.
+-- Keep the occurrence accounting and the LF derivation on the same
+-- term. A type-correct open tree may omit or duplicate a linear local.
+def LinearWitness (u : LFRelative.Ground.Target src path) (spec : LFRelative.Ground.Open.Spec)
+    (e : Explicit.Raw) :=
+  ∃ body uses flow,
+    LFRelative.Ground.Open.Paid u.rs spec.cut u.g (LFRelative.Ground.height u.ss) body uses ∧
+    uses.Perm (List.range spec.locals.length) ∧ LFRelative.Ground.Open.close spec body = e ∧
+    LFRelative.Derives u.s.signature e u.s.goal flow ∧ Usage.run flow [] = some []
+
+theorem linear_record {u : LFRelative.Ground.Target src path} {spec : LFRelative.Ground.Open.Spec}
+    {e : Explicit.Raw} (opened : u.spec = some spec) :
+    (∃ ws, Record.check u.tape ws = true ∧ u.read ws = some e) ↔ LinearWitness u spec e := by
+  constructor
+  · intro accepted
+    obtain ⟨body,uses,paid,each,rfl⟩ := (u.open_iff opened).mp (u.represented.mp accepted)
+    obtain ⟨flow,typed,usage⟩ := u.replay opened paid
+    exact ⟨body,uses,flow,paid,each,rfl,LFRelative.derive typed,usage.mpr each⟩
+  · rintro ⟨body,uses,_,paid,each,same,_⟩
+    exact u.represented.mpr ((u.open_iff opened).mpr ⟨body,uses,paid,each,same⟩)
+
+theorem linear_exact {u : LFRelative.Ground.Target src path} {spec : LFRelative.Ground.Open.Spec}
+    (raw : Original input src) (built : select path src = some (.ground u))
+    (opened : u.spec = some spec) :
+    Established input path ↔ ∃ e, LinearWitness u spec e := by
+  rw [established_iff raw built]
+  constructor
+  · rintro ⟨ws,checked⟩
+    obtain ⟨e,read,_⟩ := u.extract checked
+    exact ⟨e,(linear_record opened).mp ⟨ws,checked,read⟩⟩
+  · rintro ⟨_,witness⟩
+    obtain ⟨ws,checked,_⟩ := (linear_record opened).mpr witness
+    exact ⟨ws,checked⟩
+
+-- When the admitted height covers the shortening bound,
+-- impossibility on this plan excludes paid trees of arbitrary height.
+theorem linear_full {u : LFRelative.Ground.Target src path} {spec : LFRelative.Ground.Open.Spec}
+    (raw : Original input src) (built : select path src = some (.ground u))
+    (opened : u.spec = some spec)
+    (enough : LFRelative.Ground.Open.bound u.rs spec.locals.length ≤ LFRelative.Ground.height u.ss) :
+    Established input path ↔
+      ∃ d body uses, LFRelative.Ground.Open.Paid u.rs spec.cut u.g d body uses ∧
+        uses.Perm (List.range spec.locals.length) :=
+  (established_iff raw built).trans (u.full_iff opened enough)
+
+-- A closed plan already establishes inhabitation by reachability.
+-- An open plan needs an assignment satisfying the usage constraints.
 theorem ground_established {u : LFRelative.Ground.Target src path}
-    (raw : Original input src) (built : select path src = some (.ground u)) :
+    (raw : Original input src) (built : select path src = some (.ground u)) (closed : u.closed) :
     Established input path ∧ Claim input (.ground u) := by
-  have yes := (established_iff raw built).mpr u.inhabited
+  have yes := (established_iff raw built).mpr (u.inhabited closed)
   exact ⟨yes,(fixed raw built).mp (inhabited yes)⟩
 
 theorem previous_claim (ok : GoldSpine.plan input path = some text) :
@@ -102,6 +146,9 @@ theorem previous_claim (ok : GoldSpine.plan input path = some text) :
 #print axioms inhabited
 #print axioms fixed
 #print axioms established_iff
+#print axioms linear_record
+#print axioms linear_exact
+#print axioms linear_full
 #print axioms ground_established
 #print axioms previous_claim
 

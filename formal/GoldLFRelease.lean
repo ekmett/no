@@ -134,6 +134,22 @@ theorem issue_ground {path src : String} {input : ByteArray} {t : LFRelative.Gro
         LFRelative.Ground.Solution t g.term :=
   issue_selected raw built hit
 
+-- On an open plan each charged local belongs to the caller actually
+-- supplied to the writer, even when a different solution also exists.
+theorem issue_linear {path src : String} {input : ByteArray}
+    {t : LFRelative.Ground.Target src path} {spec : LFRelative.Ground.Open.Spec}
+    (raw : Original input src) (built : LFRelativeRoute.select path src = some (.ground t))
+    (opened : t.spec = some spec) (hit : issue hash mode (.file path input) graph tape = some proof) :
+    ∃ dag full xs g, Original graph dag ∧ t.record dag = some full ∧
+      full = GoldValues.render xs ∧ Record.check t.tape xs = true ∧
+      LFRelative.read t.s dag = some g ∧ t.read xs = some g.term ∧
+      GoldRelative.LinearWitness t spec g.term := by
+  obtain ⟨dag,full,xs,bytes,record,rendered,checked,_,_,g,read,term,_⟩ :=
+    issue_ground raw built hit
+  exact ⟨dag,full,xs,g,bytes,record,rendered,checked,read,term,
+    (GoldRelative.linear_record opened).mp ⟨xs,checked,term⟩⟩
+
+#print axioms issue_linear
 #print axioms issue_ground
 #print axioms issue_relative
 
