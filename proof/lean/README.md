@@ -110,6 +110,58 @@ sampling hypotheses. The [formal bound](../../formal/GoldRelationSound.lean)
 for false queries uses an ideal oracle. The runtime and hash trust
 boundary still applies. Proofs can disclose witness information.
 
+### Fixing public arguments
+
+A case file gives one or more `ARG=VALUE` entries on one line, separated
+by whitespace. Number the displayed query arguments from 1. Each entry
+must identify a distinct variable slot. You may name either occurrence
+of a shared variable once. A computed argument fixes its result and can
+leave its operands private. Existing literals cannot be reassigned.
+
+Here `1=4` makes the first argument public. The original assignment
+`4 9` becomes `9` in the specialized plan. Run from the checkout root
+with `target/release/no` and the Lean driver built.
+
+```sh
+d=$(mktemp -d)
+k=proof/lean/.lake/build/bin/no-lean-projection
+cat > "$d/mix.no" <<'NO'
+mix : nat -> nat -> type = x y => lt x 10 & lt y 10 & ne x y
+%query mix X Y
+NO
+target/release/no --air 16 "$d/mix.no" > "$d/plan"
+echo '1=4' > "$d/case"
+echo '$values 4 9' > "$d/values"
+"$k" --specialize natural "$d/mix.no" "$d/plan" "$d/case" \
+  "$d/fixed" "$d/values" "$d/projected"
+"$k" --prove-gold plain "$d/fixed" "$d/projected" "$d/proof"
+"$k" --verify-gold-relation plain "$d/mix.no" "$d/plan" --public "$d/case" "$d/proof"
+```
+
+The verifier rebuilds the [specialized statement](../../formal/PublicStatement.lean)
+from the **original** source and plan plus the case. It needs neither
+assignment file. The proof checks existence with the public values fixed.
+The same mode limits and disclosure risks apply.
+
+Omit both assignment paths for plan-only output. If every slot is
+literal, omit all output paths to check the equations exactly. There is
+no proof in that case. For example, run
+
+```sh
+echo '1=4 2=9' > "$d/both"
+"$k" --specialize natural "$d/mix.no" "$d/plan" "$d/both"
+```
+
+For signed queries use `--specialize signed BITS` with the original
+`--signed-air` plan and, for projection, its `--signed-air-values` record.
+Use signed source values in the case file. Verify with
+`--verify-gold-signed MODE BITS SOURCE PLAN --public CASE PROOF`.
+
+The case file is limited to 256 KiB and 4,096 entries. Output files
+must be new and distinct. The driver checks the original assignment
+and its projection before writing either file. The two writes are
+separate. Use the files only after a successful exit.
+
 ## Pinned exact replay
 
 Pin the root and the original plan independently. Use a full `$values`

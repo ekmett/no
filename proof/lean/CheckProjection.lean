@@ -1,4 +1,4 @@
-import GoldVerifierInput
+import PublicStatement
 import NativeExact
 import NativeRelation
 import RuntimeHash
@@ -11,11 +11,14 @@ private def usage :=
   "no-lean-projection --verify-exact-signed ROOT BITS SOURCE PLAN RECORD NONCE\n" ++
   "no-lean-projection --verify-projection ROOT PLAN RECORD NONCE STATEMENT PROOF\n" ++
   "no-lean-projection --verify-relation ROOT SOURCE PLAN RECORD NONCE STATEMENT PROOF\n" ++
+  "no-lean-projection --specialize natural SOURCE PLAN CASE [NEW_PLAN [VALUES NEW_VALUES]]\n" ++
+  "no-lean-projection --specialize signed BITS SOURCE PLAN CASE [NEW_PLAN [VALUES NEW_VALUES]]\n" ++
+  "  CASE contains one-based ARG=VALUE pairs. Omit outputs when all slots are public.\n" ++
   "no-lean-projection --prove-gold (plain|padded) PLAN VALUES NEW_PROOF\n" ++
   "  Experimental proofs can disclose witness data.\n" ++
   "no-lean-projection --verify-gold (plain|padded) PLAN PROOF\n" ++
-  "no-lean-projection --verify-gold-relation (plain|padded) SOURCE PLAN PROOF\n" ++
-  "no-lean-projection --verify-gold-signed (plain|padded) BITS SOURCE PLAN PROOF"
+  "no-lean-projection --verify-gold-relation (plain|padded) SOURCE PLAN [--public CASE] PROOF\n" ++
+  "no-lean-projection --verify-gold-signed (plain|padded) BITS SOURCE PLAN [--public CASE] PROOF"
 
 private def reject (reason : String) : IO UInt32 := do
   IO.eprintln s!"rejected: {reason}"
@@ -110,6 +113,50 @@ private def readSource : Relation → IO (GoldVerifierInput.Relation ByteArray)
 @[extern "no_lean_write_fresh"]
 private opaque writeFresh (path : @& String) (bytes : @& ByteArray) : IO Unit
 
+-- Resolve only parent directories so a dangling final symlink
+-- counts as occupied. writeFresh still checks atomically at creation.
+private def freshPath (path : String) : IO System.FilePath := do
+  let dest := System.FilePath.mk path
+  let some name := dest.fileName | throw (IO.userError "expected a new file path")
+  let parent ← IO.FS.realPath (dest.parent.getD ".")
+  match ← dest.symlinkMetadata.toBaseIO with
+  | .ok _ => throw (IO.userError "output already exists")
+  | .error (.noFileOrDirectory ..) => return parent / name
+  | .error e => throw e
+
+private def specializeCase (query : Relation) (plan claims : String) (outputs : List String) :
+    IO UInt32 := do
+  let (target,projection) ← match outputs with
+    | [] => pure (none,none)
+    | [out] => pure (some out,none)
+    | [out,values,record] => pure (some out,some (values,record))
+    | _ => return ← reject "expected NEW_PLAN optionally followed by VALUES NEW_VALUES"
+  let original ← readLimited plan GoldWriterInput.planLimit
+  let source ← readSource query
+  let given ← readLimited claims GoldWriterInput.planLimit
+  let values ← projection.mapM fun pair => readLimited pair.1 GoldWriterInput.recordLimit
+  let result ← match PublicStatement.compile original source given values with
+    | .error message => return ← reject message
+    | .ok result => pure result
+  match result, target, projection with
+  | .direct, none, none =>
+    IO.println "verified the fully public query exactly"
+  | .direct, _, _ => return ← reject "fully public queries need no output files"
+  | .files .., none, _ => return ← reject "remaining variables require NEW_PLAN"
+  | .files publicPlan none, some out, none =>
+    let _ ← freshPath out
+    writeFresh out publicPlan
+    IO.println "wrote specialized plan"
+  | .files publicPlan (some record), some out, some (_,newValues) =>
+    let first ← freshPath out
+    let second ← freshPath newValues
+    if first == second then return ← reject "output paths must be distinct"
+    writeFresh out publicPlan
+    writeFresh newValues record
+    IO.println "wrote specialized plan and projected assignment"
+  | _, _, _ => return ← reject "inconsistent assignment projection"
+  return 0
+
 -- Interpret the same bounded requests as GoldWriterInput.run.
 private def issue (h : IO.FS.Handle) (job : GoldWriterInput.Job) : IO (Option Encoding.Bytes) := do
   let mut current := job
@@ -142,25 +189,40 @@ private def proveGold (mode : GoldProtocol.Mode) (plan values output : String) :
 
 -- The plan and mode come from the caller. There is no assignment,
 -- expected root, transmitted lookup table or supplied challenge stream.
-private def checkGold (relation : Option Relation) (profile plan proof : String) : IO UInt32 := do
+private def checkGold (relation : Option Relation) (profile plan proof : String)
+    (publicCase : Option String := none) : IO UInt32 := do
   let mode ← match profile with
     | "plain" => pure GoldProtocol.Mode.plain
     | "padded" => pure GoldProtocol.Mode.padded
     | _ => return ← reject "expected plain or padded"
   let publicPlan ← readLimited plan GoldWriterInput.planLimit
   let source ← relation.mapM readSource
-  let passed ← match GoldVerifierInput.prepare hashes 256 mode publicPlan source with
+  let request ← match publicCase with
+    | none => pure (GoldVerifierInput.prepare hashes 256 mode publicPlan source)
+    | some path => do
+      let some query := source | return ← reject "public inputs require a source query"
+      let claims ← readLimited path GoldWriterInput.planLimit
+      pure (PublicStatement.prepare hashes 256 mode publicPlan query claims)
+  let passed ← match request with
     | .error message => return ← reject message
     | .ok (.done result) => pure result
     | .ok reader => IO.FS.withFile proof .read fun h => stream h reader
   unless passed do return ← reject "experimental Goldilocks proof failed"
-  let claim := if relation.isSome then "proof that some assignment satisfies the bounded source query"
+  let claim := if publicCase.isSome then
+      "proof that some assignment satisfies the bounded source query with the supplied public inputs"
+    else if relation.isSome then "proof that some assignment satisfies the bounded source query"
     else "assignment existence proof"
   IO.println s!"accepted experimental {profile} {claim} under hash binding and sampling assumptions"
   return 0
 
 def main (args : List String) : IO UInt32 := do
   match args with
+  | "--specialize" :: "natural" :: source :: plan :: claims :: outputs =>
+    try specializeCase (.natural source) plan claims outputs
+    catch e => reject e.toString
+  | "--specialize" :: "signed" :: width :: source :: plan :: claims :: outputs =>
+    try specializeCase (.signed width source) plan claims outputs
+    catch e => reject e.toString
   | ["--prove-gold", "plain", plan, values, output] =>
     try proveGold .plain plan values output
     catch e => reject e.toString
@@ -175,6 +237,12 @@ def main (args : List String) : IO UInt32 := do
     catch e => reject e.toString
   | ["--verify-gold-signed", profile, width, source, plan, proof] =>
     try checkGold (some (.signed width source)) profile plan proof
+    catch e => reject e.toString
+  | ["--verify-gold-relation", profile, source, plan, "--public", claims, proof] =>
+    try checkGold (some (.natural source)) profile plan proof (some claims)
+    catch e => reject e.toString
+  | ["--verify-gold-signed", profile, width, source, plan, "--public", claims, proof] =>
+    try checkGold (some (.signed width source)) profile plan proof (some claims)
     catch e => reject e.toString
   | ["--verify-exact", root, plan, record, nonce] =>
     try checkExact none root plan record nonce

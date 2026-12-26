@@ -166,6 +166,11 @@ jobs:
           python3 tests/signed_projection.py formal/.lake/build/bin/no-lean \
             proof/target/release/no-replay proof/target/release/no-gold \
             proof/lean/.lake/build/bin/no-lean-projection target/release/no-check
+      - name: Check public cases with fresh natural and signed proofs
+        if: env.FULL == 'true'
+        run: |
+          python3 tests/public_case.py target/release/no formal/.lake/build/bin/no-lean \
+            proof/target/release/no-gold proof/lean/.lake/build/bin/no-lean-projection
       - name: Compare Lean usage decisions to checking and proof replay
         if: env.FULL == 'true'
         run: |
