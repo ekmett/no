@@ -16,21 +16,34 @@ native proofs for both layouts and both opening encodings.
 
 ## Experimental Goldilocks proofs
 
-**Proofs can disclose witness data.** To produce a plain proof in Lean,
+**Proofs can disclose witness data.** To produce a proof in Lean,
 use a public `NO-NAT-1` plan (at most 256 KiB), a full `$values` record
-(at most 1 MiB) and a new output path.
+(at most 1 MiB) and a new output path. Choose one command. Padded
+proofs require a zero retained divisor cap.
 
 ```sh
 "$k" --prove-gold plain "$plan" "$values" "$proof"
+"$k" --prove-gold padded "$plan" "$values" "$proof"
 ```
 
-The producer reads one fresh 32-byte nonce per packet from `/dev/urandom`.
-It accepts no seed or nonce argument. It creates the file exclusively with
-Unix mode `0600` after proof generation succeeds. Under the XOF law,
-[GoldPlainReceipt.raw_verified](../../formal/GoldPlainReceipt.lean) proves
-that the assignment checks and the Lean reader accepts the returned bytes.
-The [test harness](GoldMerkleCases.lean) compares exact Lean and Rust output
-bytes on identical inputs with a test-only nonce tape.
+The producer draws fresh bytes from `/dev/urandom`. It accepts no
+seed or nonce argument. After successful generation it creates the
+file exclusively with Unix mode `0600`.
+
+The plain writer uses one 32-byte nonce per packet. The padded writer
+also draws three keys, five tables of salts, field masks and padding.
+It uses a single byte budget derived from the public plan and reads
+at most 64 KiB at a time. A short entropy supply, exhausted budget or
+failed challenge stops the attempt. The command never retries issuance.
+
+[GoldPaddedStream.exact](../../formal/GoldPaddedStream.lean) proves that
+the staged reader and the full-tape writer return the same proof and
+unused suffix or the same refusal. Under the XOF law,
+[GoldPlainReceipt.raw_verified](../../formal/GoldPlainReceipt.lean) and
+[GoldPaddedWriter.sound](../../formal/GoldPaddedReceipt.lean) prove that
+the assignment checks and the Lean reader accepts the returned bytes.
+The [test harness](GoldMerkleCases.lean) compares plain Lean and Rust
+proofs byte for byte with a test-only nonce tape.
 
 To verify a proof, supply the exact public plan used by the Lean producer or
 [`no-gold prove`](../../PROOFS.md#experimental-assignment-proofs-with-no-gold).

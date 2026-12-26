@@ -1078,6 +1078,7 @@ roots = [
   "GoldPaddedFolds",
   "GoldPaddedVector",
   "GoldPaddedStart",
+  "GoldPaddedStream",
   "GoldPaddedWriter",
   "GoldPaddedCursor",
   "GoldPaddedBindings",

@@ -1,4 +1,5 @@
 import GoldPlainReceipt
+import GoldPaddedStream
 import GoldRelation
 import GoldSigned
 import NativeExact
@@ -13,7 +14,7 @@ private def usage :=
   "no-lean-projection --verify-exact-signed ROOT BITS SOURCE PLAN RECORD NONCE\n" ++
   "no-lean-projection --verify-projection ROOT PLAN RECORD NONCE STATEMENT PROOF\n" ++
   "no-lean-projection --verify-relation ROOT SOURCE PLAN RECORD NONCE STATEMENT PROOF\n" ++
-  "no-lean-projection --prove-gold plain PLAN VALUES NEW_PROOF\n" ++
+  "no-lean-projection --prove-gold (plain|padded) PLAN VALUES NEW_PROOF\n" ++
   "  Experimental proofs can disclose witness data.\n" ++
   "no-lean-projection --verify-gold (plain|padded) PLAN PROOF\n" ++
   "no-lean-projection --verify-gold-relation (plain|padded) SOURCE PLAN PROOF\n" ++
@@ -122,19 +123,51 @@ private def goldText (path kind : String) : IO String := do
 @[extern "no_lean_write_fresh"]
 private opaque writeFresh (path : @& String) (bytes : @& ByteArray) : IO Unit
 
-private def proveGold (plan values output : String) : IO UInt32 := do
+-- Consume a single prefix of the OS byte stream. A request larger than
+-- the remaining allowance cannot complete on any unused suffix.
+private def issuePadded (h : IO.FS.Handle) (program : GoldPaddedStream.Program)
+    (limit : Nat) : IO (Option Encoding.Bytes) := do
+  let mut remaining := limit
+  let mut current := program
+  repeat
+    match current.step with
+    | .done result => return result
+    | .read n _ next =>
+      if n > remaining then return none
+      let chunk ← readUpTo h n
+      if chunk.size != n then return none
+      remaining := remaining - n
+      current := next chunk.data.toList
+  return none
+
+private def proveGold (mode : GoldProtocol.Mode) (plan values output : String) : IO UInt32 := do
+  -- The check avoids an expensive issuance for an existing path. The
+  -- exclusive open in writeFresh remains authoritative in case of races.
+  if (← (System.FilePath.mk output).symlinkMetadata.toBaseIO).isOk then
+    return ← reject "output already exists"
   let publicPlan ← readLimited plan (256*1024)
   let some text := String.fromUTF8? publicPlan | reject "invalid UTF-8 plan"
-  let some ⟨p,_⟩ := GoldPlainPrior.source text | reject "unsupported Goldilocks plan"
   let record ← readLimited values (1024*1024)
-  let count := 32 * (GoldTrial.cap p + 1)
-  let tape ← IO.FS.withFile "/dev/urandom" .read fun h => readUpTo h count
-  unless tape.size == count do return ← reject "short nonce read"
-  let some bytes := GoldPlainReceipt.raw hashes 256 publicPlan record tape.data.toList
-    | reject "invalid assignment or plain proof generation failed"
+  let (profile,result) ← match mode with
+    | .plain => do
+      let some ⟨p,_⟩ := GoldPlainPrior.source text | return ← reject "unsupported Goldilocks plan"
+      let count := 32 * (GoldTrial.cap p + 1)
+      let tape ← IO.FS.withFile "/dev/urandom" .read fun h => readUpTo h count
+      unless tape.size == count do return ← reject "short nonce read"
+      pure ("plain",GoldPlainReceipt.raw hashes 256 publicPlan record tape.data.toList)
+    | .padded => do
+      let some ⟨p,src⟩ := GoldPaddedWriter.source 256 text
+        | return ← reject "unsupported padded Goldilocks plan"
+      let some xs := (String.fromUTF8? record).bind GoldPlainReceipt.assignment
+        | return ← reject "invalid assignment"
+      let program := GoldPaddedStream.program hashes src xs
+      let bytes ← IO.FS.withFile "/dev/urandom" .read fun h =>
+        issuePadded h program (GoldPaddedStream.limit p)
+      pure ("padded",bytes)
+  let some bytes := result | reject s!"invalid assignment or {profile} proof generation failed"
   let proof : ByteArray := ⟨bytes.toArray⟩
   writeFresh output proof
-  IO.println s!"wrote experimental plain proof, {proof.size} bytes. Proofs can disclose witness data."
+  IO.println s!"wrote experimental {profile} proof, {proof.size} bytes. Proofs can disclose witness data."
   return 0
 
 -- The plan and mode come from the caller. There is no assignment,
@@ -168,7 +201,10 @@ private def checkGold (relation : Option Relation) (profile plan proof : String)
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["--prove-gold", "plain", plan, values, output] =>
-    try proveGold plan values output
+    try proveGold .plain plan values output
+    catch e => reject e.toString
+  | ["--prove-gold", "padded", plan, values, output] =>
+    try proveGold .padded plan values output
     catch e => reject e.toString
   | ["--verify-gold", profile, plan, proof] =>
     try checkGold none profile plan proof
