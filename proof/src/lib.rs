@@ -8,12 +8,16 @@
 #[cfg(feature = "comparison")]
 pub mod comparison;
 pub mod field;
+#[cfg(feature = "experimental-gold")]
+mod limb;
 mod opening;
 mod plan;
 mod record;
 mod ring;
 mod tape;
 
+#[cfg(feature = "experimental-gold")]
+pub use field::gold::admission::GoldAdmission;
 #[cfg(feature = "experimental-gold")]
 pub use field::gold::protocol as gold;
 pub use opening::{

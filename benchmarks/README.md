@@ -78,9 +78,16 @@ python3 benchmarks/gold.py --json gold.json
 Each sample uses fresh processes. `solve` runs No, `plan` exports
 `--air` and `witness` solves again with `--air-witness`. These are
 separate timings. `prove` starts with the exported files. The harness
-removes the values file before `verify`. Where both modes apply, their
-order alternates and they use identical inputs. [Multi-prime plans](../PROOFS.md#how-many-packets-does-a-proof-need)
-support only `plain`.
+removes the values file before `verify`. Both modes use identical inputs,
+and the order alternates. Every proof must verify. Any refusal, including
+a [digit expansion](../PROOFS.md#padded-proofs-for-wide-arithmetic) that
+exceeds capacity, fails the benchmark.
+
+The `packets` column and each JSON sample report the count for that
+mode. The case-level JSON `packets` field retains the plain count.
+[product256](product256.no) multiplies two large 128-bit factors in a
+256-bit plan. Its plain proof needs multiple packets. Padded mode
+uses one packet with the cost of lowering included in each timing.
 
 `triangle`, `overlap128` and `overlap256` run repository sources.
 `review12` and `review24` use generated scalar encodings of the
@@ -123,16 +130,18 @@ still names the separate `no-lean` plan checker.
 
 Run [disclosure.py](disclosure.py) on POSIX to compare each original
 assignment with projections of that same record. The benchmark fixes
-the first 12 or all 24 worker dates in `review24`, and just the shared
-address in `overlap256`. The inputs are public examples. Fixing fewer
-arguments gives no guarantee that the others stay hidden.
+the first 12 or all 24 worker dates in `review24`, the shared address
+in `overlap256`, or the first factor in `product256`. The inputs are public
+examples. Fixing fewer arguments gives no guarantee that the others
+stay hidden.
 
 ```sh
 proof/lean/build.sh
 python3 benchmarks/disclosure.py --json disclosure.json
 ```
 
-Use `--case overlap256` or `--case review24` to limit the run.
+Select one workload with `--case product256`, `--case overlap256` or
+`--case review24`.
 `--no`, `--gold` and `--lean-gold PATH` select existing binaries.
 Solving and exporting the original plan and record happen once outside
 timing. Rows give median wall and child CPU milliseconds including
@@ -146,10 +155,11 @@ startup, with fresh proofs each round.
   with any public claims. By default it checks the first measured
   proof in each row. Use `--source-checks N` up to `--samples N`.
 
-The cap is the verified plain packet count minus one. Positive caps
-exclude padded proofs. `values` counts fields in the actual prover
-record. JSON includes raw timings, byte sizes and SHA-256 hashes of the
-tools, inputs and proofs. Neither reader receives the assignment.
+Each variant's `cap` is its verified plain packet count minus one.
+The `packets` column counts the packets in that mode's proof. The
+`values` column counts fields in the assignment passed to the prover
+before any internal digit expansion. JSON includes raw timings, byte
+sizes and SHA-256 hashes of the tools, inputs and proofs. Neither reader receives the assignment.
 
 ### Compare the two-stage projection cost
 

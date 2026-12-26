@@ -177,3 +177,26 @@ fn canonical_versions_and_layouts() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn padded_uses_original_plan_bytes() -> Result<(), String> {
+    use no_proof::GoldAdmission;
+    let text = "NO-NAT-1 512\nv\nv\nv\nmul 0 1 2\nlt 1 2\n";
+    let plan = Plan::parse(text)?;
+    assert!(plan.compile_ring()?.retained()?.divisor_cap()? > 0);
+    let input = GoldAdmission::new(Mode::Padded, text)?;
+    assert!(input.prove("$values 2 3 5").is_err());
+    assert!(input.prove("$values 1 3 3").is_err());
+    let proof = input.prove("$values 2 3 6")?;
+    input.verify_reader(proof.as_slice())?;
+
+    // The same equations with different source bytes are a different
+    // public statement. The direct packet reader still requires cap zero.
+    let changed = GoldAdmission::new(Mode::Padded, text.trim_end())?;
+    assert!(changed.verify_reader(proof.as_slice()).is_err());
+    assert!(gold::verify(&plan, Mode::Padded, &proof).is_err());
+    assert!(GoldAdmission::new(Mode::Plain, text)?
+        .verify_reader(proof.as_slice())
+        .is_err());
+    Ok(())
+}

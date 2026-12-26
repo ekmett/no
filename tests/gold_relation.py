@@ -38,6 +38,16 @@ def issue(folder, mode, proof, *, reject=False):
     assert "$values" not in run.stdout + run.stderr, run
 
 
+def refuse_padded(folder, proof):
+    issue(folder, "padded", proof, reject=True)
+    assert not proof.exists() and not proof.is_symlink()
+    rejected = subprocess.run([gold, "prove", "padded", "plan", "values", proof.name],
+                              cwd=folder, capture_output=True, stdin=subprocess.DEVNULL,
+                              timeout=30)
+    assert rejected.returncode == 1 and rejected.stderr and not rejected.stdout, rejected
+    assert not proof.exists() and not proof.is_symlink()
+
+
 def prove_in_lean(folder, mode, proof):
     # A valid second witness must never replace the first proof.
     record = folder / "values"
@@ -149,11 +159,15 @@ with tempfile.TemporaryDirectory() as tmp:
     source, plan, proof = prove(folder, "plain", query, "$values 1 1 1\n")
     verify(folder, "plain")
     verify(folder, "padded", reject=True)
-    # This assignment is valid, but the positive-cap plan requires plain CRT.
+    # The original assignment still satisfies every repeated gate.
+    # Even the low digit products alone exceed the 4096-slot limit
+    # after lowering. Neither writer may fall back to direct padding.
     record, padded = folder / "values", folder / "padded"
     record.write_text("$values 1 1 1\n")
-    issue(folder, "padded", padded, reject=True)
-    assert not padded.exists() and not padded.is_symlink()
+    raw = plan.read_bytes()
+    plan.write_bytes(raw + b"mul 0 1 2\n" * 1024)
+    refuse_padded(folder, padded)
+    plan.write_bytes(raw)
     record.unlink()
     source.write_text(query.replace("X Y X", "X Y Y"))
     verify(folder, "plain", reject=True)
@@ -165,5 +179,59 @@ with tempfile.TemporaryDirectory() as tmp:
     for changed in (batch[:3], bytes(4), oversized, batch[:first-1], batch[:first], batch + b"\0"):
         proof.write_bytes(changed)
         verify(folder, "plain", reject=True)
+
+# The unrestricted product has a positive cap. Both operands span
+# 117-bit digits and the result reaches the top of the original word.
+with tempfile.TemporaryDirectory() as tmp:
+    folder = Path(tmp)
+    query = """product : nat -> nat -> nat -> type = a b c => not (ne (mul a b) c)
+%query product X Y Z
+"""
+    x, y = 2**128 - 1, 2**128 - 3
+    z = x * y
+    witness = f"$values {x} {y} {z} {z}\n"
+    source, plan, proof = prove(folder, "padded", query, witness)
+    status = verify(folder, "padded")
+    verify(folder, "plain", reject=True)
+    source.write_text(query.replace("mul a b", "add a b"))
+    verify(folder, "padded", reject=True)
+    # Marking the first input preserves the arithmetic, but the bare
+    # verifier cannot silently omit the requested public value.
+    source.write_text(query.replace("X Y Z", "public X Y Z"))
+    assert subprocess.check_output([no, "--air", "256", source], timeout=30) == plan.read_bytes()
+    verify(folder, "padded", reject=True)
+    source.write_text(query)
+
+    # Both plan spellings parse identically. Each proof still binds the
+    # exact bytes supplied to that writer, including the last newline.
+    original = plan.read_bytes()
+    other = original.removesuffix(b"\n")
+    assert original != other
+    plan.write_bytes(other)
+    verify(folder, "padded", reject=True)
+    proof.unlink()
+
+    record = folder / "values"
+    # Change just the low product digit, just the high result digit,
+    # or supply zero for a product that overflows the original word.
+    wrong_high = z - (1 << (2 * 117))
+    for bad in (f"$values {x} {y} {z} {z - 1}\n",
+                f"$values {x} {y} {wrong_high} {z}\n",
+                f"$values {2**255} 2 0 0\n"):
+        record.write_text(bad)
+        refuse_padded(folder, proof)
+    record.write_text(witness)
+    issue(folder, "padded", proof)
+    record.unlink()
+    subprocess.run([gold, "verify", "padded", "plan", "proof"], check=True,
+                   cwd=folder, stdin=subprocess.DEVNULL, timeout=120)
+    assert verify(folder, "padded") == status
+    source.unlink()
+    verify(folder, "padded", linked=False)
+    plan.write_bytes(original)
+    verify(folder, "padded", linked=False, reject=True)
+    rejected = subprocess.run([gold, "verify", "padded", "plan", "proof"], cwd=folder,
+                              capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+    assert rejected.returncode == 1 and rejected.stderr and not rejected.stdout, rejected
 
 print("Lean checked bounded source queries against plain, CRT and padded assignment proofs")

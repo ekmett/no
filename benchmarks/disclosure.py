@@ -18,6 +18,7 @@ import gold
 CASES = {
     "review24": {"workers12": range(1, 13), "workers24": range(1, 25)},
     "overlap256": {"address": [2]},
+    "product256": {"factor": [1]},
 }
 
 
@@ -90,8 +91,8 @@ def sample(args, source, plan, record, claim, mode, check):
         values_text = values.read_bytes()
         meta = dict(plan_sha256=sha256(residual).hexdigest(), plan_bytes=len(residual),
                     values_sha256=sha256(values_text).hexdigest(), values_bytes=len(values_text),
-                    values=len(values_text.split()) - 1, packets=count, cap=count - 1)
-        times.update(proof_bytes=len(proof), proof_sha256=sha256(proof).hexdigest())
+                    values=len(values_text.split()) - 1)
+        times.update(packets=count, proof_bytes=len(proof), proof_sha256=sha256(proof).hexdigest())
         if check:
             public = work / "public"
             public.mkdir()
@@ -116,29 +117,29 @@ def measure(args, name):
     # The first verified plain file reveals the cap for this exact plan.
     for i in range(args.warmups + args.samples):
         for label, mode in (reversed(jobs) if i % 2 else jobs):
-            if mode == "padded" and results[label]["cap"] != 0:
-                continue
             verify_source = 0 <= i - args.warmups < args.source_checks
             claim = claims[label]
             meta, row = sample(args, source, plan, record, claim, mode, verify_source)
             if label not in results:
-                results[label] = dict(**meta, padded=meta["cap"] == 0, samples={},
+                results[label] = dict(**meta, packets=row["packets"], cap=row["packets"] - 1, samples={},
                                       case_sha256=sha256(claim).hexdigest() if claim else None,
                                       public_arguments=list(CASES[name].get(label, ())))
             data = results[label]
-            if any(meta[k] != data[k] for k in meta):
+            expected = data["packets"] if mode == "plain" else 1
+            if row["packets"] != expected or any(meta[k] != data[k] for k in meta):
                 raise ValueError(f"{name}/{label}: projection or packet count changed")
             if i >= args.warmups:
                 data["samples"].setdefault(mode, []).append(row)
 
     for label, data in results.items():
+        data["padded"] = "padded" in data["samples"]
         for mode, runs in data["samples"].items():
             for suffix, clock in (("_ms", "wall"), ("_cpu_ms", "cpu")):
                 times = " ".join(f"{median(r[k + suffix] for r in runs):9.3f}"
                                  for k in ("specialize", "prove", "publish", "rust_verify", "round_trip"))
                 reader = median(r["lean_source" + suffix] for r in runs if "lean_source" + suffix in r)
                 size = median(r["proof_bytes"] for r in runs)
-                print(f"{name:10} {label:10} {mode:6} {data['cap']:3} {data['values']:6} "
+                print(f"{name:10} {label:10} {mode:6} {data['cap']:3} {runs[0]['packets']:7} {data['values']:6} "
                       f"{clock:4} {times} {reader:10.3f} {size:>10}", flush=True)
     return dict(bits=bits, source_sha256=sha256(source).hexdigest(), variants=results)
 
@@ -181,8 +182,8 @@ def main():
                   sha256={k: sha256(getattr(args, k).read_bytes()).hexdigest()
                           for k in ("no", "gold", "lean_gold")})
     print("Median ms including startup. Publish includes specialization. Total adds Rust verification.")
-    print("Lean checks the original source and public inputs separately. Positive cap skips padded.")
-    print("case       disclosure mode   cap values time      prep     prove   publish   rust-vfy     total"
+    print("Lean checks the original source and public inputs separately. The cap comes from plain verification.")
+    print("case       disclosure mode   cap packets values time      prep     prove   publish   rust-vfy     total"
           "   lean-src      bytes")
     with gold.pinned(None if args.cpu is None else {args.cpu}):
         for name in dict.fromkeys(args.case or CASES):

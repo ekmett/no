@@ -1,0 +1,8 @@
+# Each factor is one of the largest twelve unsigned 128-bit values.
+product : nat -> nat -> nat -> type = x y z =>
+  not (lt x 340282366920938463463374607431768211444) &
+  not (lt 340282366920938463463374607431768211455 x) &
+  not (lt y 340282366920938463463374607431768211444) &
+  not (lt 340282366920938463463374607431768211455 y) &
+  not (ne (mul x y) z)
+%query product _ _ _

@@ -362,4 +362,32 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "exact" in specialize("1=-1 2=2")
     specialize("1=-1 2=-1", reject=True)
 
+    # Both the original and specialized products need padded lowering.
+    # The negative endpoint is representable, but negating it overflows.
+    kind = ["signed", "128"]
+    reader = ["--verify-gold-signed", "padded", "128"]
+    product = ("product : int -> int -> int -> type = x y z => not (ne (mul x y) z)\n"
+               "%query product X Y Z\n")
+    source.write_text(product)
+    plan.write_text(run(lean, "--signed-air", "128", source))
+    minimum = -(2**127)
+    answer.write_text(f"$values {minimum} -1 {minimum}\n")
+    run(lean, "--signed-air-values", "128", source, answer, reject=True)
+    answer.write_text(f"$values {-2**63} {2**64} {minimum}\n")
+    values.write_text(run(lean, "--signed-air-values", "128", source, answer))
+    proof.unlink()
+    run(gold, "prove", "padded", plan, values, proof)
+    assert "bounded source query" in run(cli, *reader, source, plan, proof, cwd=public)
+
+    source.write_text(product.replace("X Y Z", "X Y public Z"))
+    verify(None, reject=True)
+    pins = publish(f"3={minimum}")
+    proof.unlink()
+    new.unlink()
+    specialize(pins, new, values, projected)
+    run(gold, "prove", "padded", new, projected, proof)
+    verify(pins)
+    verify(None, reject=True)
+    verify(f"3={minimum + 1}", reject=True)
+
 print("Public natural and signed cases checked with fresh plain and padded proofs")

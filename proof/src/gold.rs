@@ -1,8 +1,5 @@
 //! Fresh proof files for the opt-in sampled agreement experiment.
-use no_proof::{
-    gold::{self, Mode},
-    Plan,
-};
+use no_proof::{gold::Mode, GoldAdmission};
 use std::{
     fs::{File, OpenOptions},
     io::{Read, Write},
@@ -14,7 +11,7 @@ Experimental sampled proof of existence of a satisfying NO-NAT-1 assignment.
 PLAN is the exact public plan. VALUES is one full $values record.
 Choose MODE independently for verification, plain or padded.
 Plain uses one v1 packet per prime, with exactly cap + 1 distinct primes.
-Padded uses one salted v3 packet and requires a zero retained divisor cap.
+Padded uses one salted v3 packet. If needed, checked limb expansion must fit.
 Both modes may disclose witness data. No zero-knowledge guarantee.
 Requires comparison lowering and at most 2^18 early rows. Assumes binding
 hashes and the challenge, agreement and FRI sampling hypotheses.
@@ -50,9 +47,9 @@ fn run(args: &[String]) -> Result<(), String> {
         "padded" => Mode::Padded,
         _ => return Err("expected plain or padded".into()),
     };
-    let plan = Plan::parse(&text(public, 256 << 10)?)?;
+    let plan = GoldAdmission::new(mode, &text(public, 256 << 10)?)?;
     if let Some(values) = witness {
-        let proof = gold::prove(&plan, mode, &text(values, 1 << 20)?)?;
+        let proof = plan.prove(&text(values, 1 << 20)?)?;
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -69,7 +66,7 @@ fn run(args: &[String]) -> Result<(), String> {
             proof.len()
         );
     } else {
-        gold::verify_reader(&plan, mode, File::open(path).map_err(|e| e.to_string())?)?;
+        plan.verify_reader(File::open(path).map_err(|e| e.to_string())?)?;
         println!("accepted experimental {profile} assignment existence proof under hash binding and sampling assumptions");
     }
     Ok(())

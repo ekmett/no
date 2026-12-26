@@ -21,20 +21,19 @@ and omitted definitions exactly. Retained ring gates rely on sampled
 field checks. With `$boundary`, reconstruction also checks every integer
 gate exactly. Both opening formats disclose the assignment.
 
-**For `no-gold`, start with [GoldCorrect.raw](formal/GoldCorrect.lean).**
-Fix an unsatisfiable public plan, mode and sampler fuel. In the finite
-ideal stream model, the [bound](#raw-byte-observers) covers the chance
-that the [Lean reader](formal/GoldCRTReader.lean) accepts **any file**
-submitted by a finite adaptive byte observer. It covers `plain`, including
-[multi-prime batches](#plain-proofs-over-several-primes), and `padded`.
-[GoldCorrect.every_observer](formal/GoldCorrect.lean) supplies automatic
-budgets. `GoldCorrect.sound` gives a separate bound for typed programs.
+**For Gold proofs, fix the original statement and mode.** The
+[plan selector](#selecting-the-effective-plan) determines the arithmetic
+plan the packet reader checks. For a false claim, the
+[raw observer bound](#raw-byte-observers) covers acceptance of **any
+file** submitted by a finite adaptive byte observer in the ideal
+stream model. The proofs apply to the Lean programs. Rust agreement
+is tested separately.
 
-For [supported natural queries](formal/README.md#checking-a-source-relation),
-[GoldRelation.raw](formal/GoldRelationSound.lean) gives the same bound
-for `--verify-gold-relation` accepting a false bounded query linked to
-the fixed plan. [GoldSigned.raw](formal/GoldSignedSound.lean) covers
-`--verify-gold-signed` for the [signed fragment](proof/lean/README.md#signed-queries).
+[GoldAdmission.verify_iff](formal/GoldAdmissionSound.lean) relates the original
+plan and any unmarked [natural](formal/GoldRelation.lean) or
+[signed](formal/GoldSigned.lean) query to the effective reader. [PublicAdmission](formal/PublicAdmissionSound.lean)
+covers a supplied public case. These are existence claims.
+
 To check a **particular answer**, `--verify-exact-relation` and
 `--verify-exact-signed` [derive the ground judgment](formal/NativeExact.lean)
 from disclosed integers checked against the pin.
@@ -1106,6 +1105,40 @@ the source assignment and comparison scratch are exact. A zero cap
 removes the integer projection error only. One accepted transcript
 does not prove either frequency condition.
 
+### Selecting the effective plan
+
+Let `P` be the public arithmetic plan and `E` the effective plan passed
+to the packet reader. For LF proofs, `P` comes from the public source.
+With `--public`, it is the residual after checking and propagating the
+public inputs. [GoldAdmission.select](formal/GoldAdmission.lean) fixes
+`E` before any proof read.
+
+* `plain` uses `P`, including the [batch rule](#plain-proofs-over-several-primes).
+* `padded` uses an eligible zero-cap `P` unchanged. For a positive cap,
+  [limb compilation](formal/README.md#lowering-wide-arithmetic) rewrites
+  the comparison-expanded equations over 117-bit digits in 240-bit words.
+  Both `P` and `E` must pass comparison expansion and padded size checks.
+  The selected `E` must have cap zero. A failed selection rejects.
+
+[Target.total and Target.reflect](formal/LimbCompilerSound.lean) transfer
+checked assignments in both directions. [Route.exact](formal/GoldAdmissionSound.lean)
+proves that `P` has a satisfying assignment exactly when `E` does.
+For lowered plans the [public suffix](formal/LimbSuffix.lean) recovers
+the exact input plan text, including whitespace. [Route.injective](formal/GoldAdmissionSound.lean)
+therefore distinguishes two different inputs that both require lowering.
+
+The packet binds the effective plan under the hash assumptions.
+For an arithmetic statement or a linked unmarked query, [read_target](formal/GoldAdmissionRelease.lean)
+gives the same padded verdict as a bare arithmetic check on the exact
+bytes of `E`. The packet alone cannot establish which interface issued
+it. Source and case checks require the verifier to fix those inputs
+independently.
+
+The packet results below use `E` for the transcript, dimensions,
+comparison lowering, oracle support, stream lengths and budgets.
+Zero cap removes the integer projection term. The sampling and
+binding assumptions still apply.
+
 ### Linked Goldilocks trial
 
 The [agreement check](formal/GoldOpening.lean) replaces the earlier
@@ -1238,11 +1271,13 @@ the pure read transitions. It assumes that file operations supply the
 requested bytes or report end of file faithfully.
 
 [PublicGold.correct](formal/PublicGold.lean) covers displayed arguments
-in both query formats and named values in natural queries. Fix the
+and named natural values on the original residual plan.
+[PublicAdmission.exact and sound](formal/PublicAdmissionSound.lean)
+transfer the case and false-acceptance bound through selection. Fix the
 original public plan, source and claims before sampling. The verifier
 [derives the specialized plan](formal/PublicStatement.lean) from those
-inputs. The same bounds then apply to that one plan, subject to its
-writer limits. They do not sum over choices of public values.
+inputs. Charge the effective plan selected from that residual.
+The bound applies to the fixed case without summing over public values.
 The verifier propagates
 public values and [checks fully determined gates](formal/PublicReduce.lean)
 before sampling. Any gate that still reads a variable remains in the
@@ -1255,7 +1290,7 @@ for the same source and plan that publish **identical case bytes**.
 The case must be fixed before the first oracle call and before any
 proof randomness. The public values themselves can reveal information.
 
-For an admitted padded residual plan, the probability of any event
+For a residual directly admitted by the padded writer, the probability of any event
 on the visible case, residual plan, logs, results, optional proof
 and verifier decision differs between two such records by at most
 `2·(3·2^254/2^512 + (Q + N + 23,212,055 + h + 3)/2^256)`.
@@ -1273,8 +1308,10 @@ For `--verify-gold-spine (plain|padded) SOURCE PROOF`, fix the public
 source, mode and observer before sampling the ideal oracle. Both the
 [ordinary reader](formal/GoldSpine.lean) and the
 [snapshot reader](formal/GoldModules.lean) derive the plan produced by
-`--spine-plan`. Neither takes a plan, graph or assignment from the prover.
-Compilation failure stops the reader before it requests proof bytes.
+`--spine-plan`. [GoldLFAdmission](formal/GoldLFAdmission.lean) then selects
+the effective plan for that mode. No prover-supplied graph or assignment
+enters verification. Compilation or selection failure stops the reader
+before it requests proof bytes.
 
 For imports, ordinary definitions or classes, fix the entire
 [snapshot](formal/ModuleSnapshot.lean). It contains the entry and at
@@ -1340,11 +1377,11 @@ reader requests proof bytes.
   for the goal and the complete package, both with empty final usage.
   The predicate specifies no output for unlisted inputs.
 
-[GoldSpine.inhabitation](formal/GoldSpineSound.lean) and
-[GoldModules.claim_sound](formal/GoldModulesSound.lean) give the
-[raw observer bound](#raw-byte-observers) on accepting any submission
-for a false claim. These are existence claims under the same ideal
-oracle assumptions. On the producer side,
+[GoldLFAdmission.claim_sound](formal/GoldLFAdmissionSound.lean)
+gives the [raw observer bound](#raw-byte-observers) on accepting any
+submission for a false LF claim. The bound uses the effective plan.
+On the producer side, [origin](formal/GoldLFRelease.lean) retains the
+original graph projection before any limb conversion.
 [Projection.classes](formal/GoldModulesProducer.lean) identifies the
 term recovered from the assignment with the checked caller in the
 supplied graph. For a refinement, [Projection.introduction](formal/GoldModulesProducer.lean)
@@ -1353,22 +1390,32 @@ and package, including the choice of introduction at each proof leaf.
 It preserves the distinction between a bare method or helper and a
 lambda. The public verdict leaves those choices open.
 
-For each successful `--spine-values` projection within the writer's
-limits, the [single-file](formal/GoldSpineProducer.lean) and
-[module](formal/GoldModulesProducer.lean) `plain_rate` and `padded_rate` theorems
-bound failure to deliver an accepted proof, including refusal.
-A failed search or projection leaves inhabitation open. For padded
-proofs one simulator works across all such graphs for the fixed
-source, observer and nonce history. This finite ideal result gives
-no concrete zero-knowledge guarantee.
+[refined_route](formal/GoldLFAdmissionSound.lean) shows that a
+successfully compiled class refinement keeps the original plan in
+both modes. These plans already meet the padded limits with cap zero.
+
+For `plain`, the [single-file](formal/GoldSpineProducer.lean) and
+[module](formal/GoldModulesProducer.lean) `plain_rate` bounds still
+apply within the writer's limits. For `padded`,
+[GoldLFAdmission.release](formal/GoldLFRelease.lean) covers one
+attempt on a selected plan. One simulator covers all successfully
+projected graphs for the fixed source, observer and nonce history.
+Refusal is included. Failed search, projection or selection leaves
+inhabitation open. This finite ideal result gives no concrete
+zero-knowledge guarantee.
 
 ### Raw byte observers
 
-[GoldCorrect.raw](formal/GoldCorrect.lean) assumes the public plan parses
-and `Record.check` rejects every assignment. It combines the
-[single-packet](formal/GoldRawRate.lean) and [plain batch](formal/GoldCRTRaw.lean)
-results. Positive-cap padded files always fail. The probability that
-any submitted file passes `GoldCRTReader.verify` is at most
+[GoldCorrect.raw](formal/GoldCorrect.lean) assumes a fixed decoded
+plan for which `Record.check` rejects every assignment. The low-level
+[GoldCRTReader](formal/GoldCRTReader.lean) rejects `padded` directly
+on a positive-cap `P`. The [selecting reader](formal/GoldAdmission.lean)
+runs that same primitive on `E`. [GoldAdmission.sound](formal/GoldAdmissionSound.lean)
+uses one bound across all linked unmarked queries on the fixed plan.
+Charge the [single packet](formal/GoldRawRate.lean) or [plain batch](formal/GoldCRTRaw.lean)
+on `E` for every submission. In a finite ideal suite covering the
+effective verifier and observer at fuel 256, the probability of any
+accepted false claim is at most
 
 ```
 Q / 2^134 + (Q·G + 3·Q·(Q−1)/2) / 2^256
@@ -1384,7 +1431,9 @@ Q / 2^134 + (Q·G + 3·Q·(Q−1)/2) / 2^256
   across all BLAKE3 inputs. Count `max(0, n − 31)` for each `n`-byte
   input, including repeats and short reads. SHAKE adds nothing to `G`.
 
-Use worst-case totals across branches, including failed attempts.
+Compute both budgets on the effective plan, including its public
+suffix when present. Use worst-case totals across branches, including
+failed attempts.
 [GoldCorrect.every_observer](formal/GoldCorrect.lean) takes `Q` from the
 finite manifest of the observer and verifier together. It uses `Q` times
 the largest input window count for `G`. These automatic bounds can be
@@ -1455,6 +1504,16 @@ Include [verification and audit](formal/GoldFinishCost.lean) calls in
 `Qpost`. The corresponding bound also limits the joint probability
 that the simulator emits a file and the reader rejects it.
 
+For a fixed padded selection, [crossing](formal/GoldAdmissionRelease.lean)
+sends every checked original assignment to a checked effective record.
+For each random tape the original interface and the primitive writer
+on the converted assignment give identical bytes or both refuse.
+[release](formal/GoldAdmissionRelease.lean) uses one simulator for
+the fixed effective plan across valid input records and
+linked unmarked queries. It charges verification and audit to the
+later budget. The refusal bound uses [GoldPaddedRate](formal/GoldPaddedRate.lean)
+on the effective plan. Successful delivery still depends on the draws.
+
 #### Repeated attempts on one plan
 
 [BatchRelease.batch](formal/BatchRelease.lean) uses the typed prover
@@ -1503,38 +1562,49 @@ request an attempt or stop. A refusal consumes an attempt and remains
 visible. Every emitted proof verifies on the suite answering the reads.
 
 [LinkedBatch.adaptive](formal/LinkedBatch.lean) applies this bound
-to the following padded byte interfaces. Fix all public inputs before the prelude
-and all draws. Each requires one eligible private file. At every
-reached request, including those that refuse, the policy may select a
-different eligible file from the public history.
+to three padded interfaces. Fix the public inputs, effective plan,
+caller and attempt cap before the prelude and draws. At least one
+eligible private file must exist. On each reached request a policy
+may choose another eligible file from the public history, including
+earlier refusals.
 
-* [Arithmetic publication](formal/PublicBatch.lean) fixes the relation,
-  original plan and canonical case bytes. The full record must actually
-  publish that same case. The case and residual plan remain public.
-* [Ordinary LF issuance](formal/GoldSpineBatch.lean) fixes the source path and
-  original bytes including prose, and hence the padded plan. The graph
-  must pass the projection used by `--prove-gold-spine padded` for
-  that source. Each emitted file is checked by the source-only
-  `--verify-gold-spine padded` reader. Path, source and plan remain public.
-* [Snapshot LF issuance](formal/GoldModulesBatch.lean) fixes the public
-  snapshot and its admitted padded plan. Each selected graph must fit
-  in 262,144 bytes and pass [projection](formal/GoldModulesWriter.lean)
-  against that same snapshot. The reader rebuilds the tagged plan
-  from the snapshot alone.
+* [Arithmetic files](formal/GoldAdmissionBatch.lean) fix the plan
+  and any unmarked natural or signed query. The chosen record must
+  satisfy the original plan. The writer uses the checked assignment
+  for the effective plan.
+* [Arithmetic publication](formal/GoldAdmissionAdaptive.lean) fixes
+  the relation, original plan and exact published case bytes. Every
+  selected record must publish that same case. Restoring the residual
+  assignment recovers the original record before limb conversion.
+* [LF issuance](formal/GoldLFAdaptive.lean) fixes the source path and
+  bytes or the entire module snapshot, and hence the LF claim.
+  Every chosen graph must pass projection for that source. The
+  verifier rebuilds the plan from the public source alone.
+
+Each transfer preserves the writer's actual proof or refusal on each
+tape and the reader's verdict. The same bound applies whether the
+selected plan uses digits or keeps the original representation.
 
 One simulator for each fixed statement and caller covers all such
 policies. The caller can inspect the proof and branch on its verified
 result. A refusal reports false and consumes an attempt. Going over cap
 stops before choosing another input or running another check. Count all
 reader and audit calls in `Qpost`. With at most `M` other calls after the
-prelude, all three `audited` results allow `Qpost = M + r·23,212,055`.
+prelude, [audited](formal/LinkedBatch.lean) allows
+`Qpost = M + r·23,212,055`.
 Twice the displayed bound compares two policies including ordered logs,
 optional files and verdicts. Changing the statement or concealing its
 public data is outside the claim.
 
-These theorems give no simulator efficiency bound and exclude internal
-prover observations. Concrete hashes, randomness sources and equivalence
-to the full Rust prover remain unproved. **Use public data.**
+For a single release, the executable [byte simulator](formal/SimulationBytes.lean)
+has a proved tape allowance, [access bounds](formal/SimulationByteRun.lean)
+and separate [setup](formal/SimulationSetup.lean) and [continuation](formal/SimulationContinuation.lean)
+costs. Its [finite sampling error](formal/SimulationBytePrivacy.lean)
+is additional to the ideal simulation bound. These results exclude
+the observer's own computation and give no end-to-end running time
+for an adaptive batch. Internal prover observations, concrete hash
+security, OS randomness and equivalence to the full Rust prover
+remain outside the claim. **Use public data.**
 
 ### Plain proofs over several primes
 

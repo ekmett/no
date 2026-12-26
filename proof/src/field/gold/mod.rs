@@ -1,6 +1,8 @@
 //! Early Goldilocks domain and its cubic challenge field.
 use winterfell::math::{fields::CubeExtension, FieldElement};
 
+#[cfg(feature = "experimental-gold")]
+pub(crate) mod admission;
 mod agreement;
 mod cyclic;
 mod domain;

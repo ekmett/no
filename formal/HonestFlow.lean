@@ -37,21 +37,25 @@ theorem honest_closed (p : Plan) : Closed p.gates (honest p) (free p) where
     simp only [if_true] at le
     omega
 
-theorem honest_pin {j k : Nat} (slot : p.slots[j]? = some (some k)) (small : k ≤ 1) :
-    honest p j ≤ 1 := by
+theorem honest_literal {j k : Nat} (slot : p.slots[j]? = some (some k)) :
+    honest p j ≤ FirstFailure.bitlen k := by
   apply Nat.le_trans ((fixed p).2.2.1 j).1
   simp only [WidthFlow.read,HonestWidths.start,Array.getElem?_mapIdx,List.getElem?_toArray,slot,
     Option.map_some,Option.getD_some]
-  apply List.foldlRecOn (motive := fun b => FirstFailure.get b j ≤ 1)
+  apply List.foldlRecOn (motive := fun b => FirstFailure.get b j ≤ FirstFailure.bitlen k)
   · simp only [FirstFailure.get,FirstFailure.initial,Array.getElem?_map,List.getElem?_toArray,
       slot,Option.map_some,Option.getD_some]
-    apply Nat.le_trans (Nat.min_le_right ..)
-    rcases Nat.le_one_iff_eq_zero_or_eq_one.mp small with rfl|rfl <;> decide
+    exact Nat.min_le_right ..
   · intro b ih g _
     unfold HonestWidths.seed
     split
     · exact Nat.le_trans (FirstFailure.next_le ..) ih
     · exact ih
+
+theorem honest_pin {j k : Nat} (slot : p.slots[j]? = some (some k)) (small : k ≤ 1) :
+    honest p j ≤ 1 := by
+  apply Nat.le_trans (honest_literal slot)
+  rcases Nat.le_one_iff_eq_zero_or_eq_one.mp small with rfl|rfl <;> decide
 
 theorem honest_bytes (p : Plan) (j : Nat) :
     8 * HonestWidths.bytes p j ≤ honest p j + 7 := by
@@ -59,6 +63,7 @@ theorem honest_bytes (p : Plan) (j : Nat) :
   omega
 
 #print axioms honest_closed
+#print axioms honest_literal
 #print axioms honest_pin
 #print axioms honest_bytes
 end No.FlowBound

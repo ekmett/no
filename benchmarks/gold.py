@@ -41,6 +41,7 @@ def cases():
     overlap = ROOT / "examples/overlap.no"
     return {
         "triangle": (256, triangle),
+        "product256": (256, Path(__file__).resolve().with_name("product256.no")),
         "overlap128": (128, overlap),
         "overlap256": (256, overlap),
         "review12": (128, 12),
@@ -57,6 +58,11 @@ def check(name, answer, record):
         x, y, c = args
         valid = family == "triple" and c == 25 and 1 <= x < y <= 24 and x*x + y*y == c*c
         holes = [x, y]
+    elif name == "product256":
+        x, y, z = args
+        valid = (family == "product" and all(2**128 - 12 <= v < 2**128 for v in (x, y))
+                 and x * y == z)
+        holes = args
     elif name.startswith("overlap"):
         k, s, i, u, j, v, w = args
         valid = (family == "overlap" and k == 3 and all(0 <= a <= 3 for a in (i, u, j, v, w))
@@ -177,7 +183,7 @@ def measure(args, name, bits, source, work):
         path = source
     plan, values, proof = (work / f for f in ("plan", "values", "proof"))
     samples = []
-    count = None
+    counts = {}
     ring = work / "ring"
     modes = GOLD_ROWS if args.lean_gold else ("plain", "padded")
     for i in range(args.warmups + args.samples):
@@ -205,8 +211,6 @@ def measure(args, name, bits, source, work):
                 baselines["ring-compact"] = (ring, expanded, dict(compact=True, fri=True))
         elif public != plan.read_bytes() or record != expected:
             raise ValueError(f"{name}: input changed across rounds")
-        # First run plain to discover the packet count. A multi-prime
-        # proof means the public plan is ineligible for padded mode.
         order = (*baselines, *modes) if args.projection else modes
         checks = []
         for label in (reversed(order) if i % 2 else order):
@@ -216,8 +220,6 @@ def measure(args, name, bits, source, work):
                 continue
             lean = label.startswith("lean-")
             mode = label.removeprefix("lean-")
-            if mode == "padded" and count != 1:
-                continue
             values.write_bytes(record)
             timings = {}
             output = proof.with_suffix("." + label) if args.lean_gold else proof
@@ -230,15 +232,13 @@ def measure(args, name, bits, source, work):
             else:
                 output.unlink()
             n = packets(data, mode)
-            if count is None:
-                count = n
-            if n != count:
-                raise ValueError(f"{name}: inconsistent packet count")
+            if n != counts.setdefault(mode, n):
+                raise ValueError(f"{name}/{mode}: inconsistent packet count")
             if args.projection:
                 timings.update(total_ms=timings["prove_ms"], total_cpu_ms=timings["prove_cpu_ms"],
                                from_full_ms=timings["prove_ms"], from_full_cpu_ms=timings["prove_cpu_ms"],
                                side_bytes=0)
-            row[label] = dict(timings, proof_bytes=len(data))
+            row[label] = dict(timings, packets=n, proof_bytes=len(data))
         # Both readers must accept each fresh file. Run the other reader
         # only after the round's timed work, including during warmups.
         for lean, mode, output in checks:
@@ -249,7 +249,7 @@ def measure(args, name, bits, source, work):
     result = dict(source=description, source_sha256=sha256(path.read_bytes()).hexdigest(),
                   plan_sha256=sha256(public).hexdigest(), plan_bytes=len(public),
                   witness_sha256=sha256(record).hexdigest(), witness_bytes=len(record),
-                  bits=bits, instructions=shape, packets=count, samples=samples)
+                  bits=bits, instructions=shape, packets=counts["plain"], samples=samples)
     if args.projection:
         result["ring"] = dict(plan_sha256=sha256(ring.read_bytes()).hexdigest(),
                               plan_bytes=ring.stat().st_size, witness_bytes=len(expanded),
@@ -269,7 +269,7 @@ def measure(args, name, bits, source, work):
 def display(name, result):
     if "medians" in result:
         for mode, row in result["medians"].items():
-            packet_count = result["packets"] if mode in GOLD_ROWS else "-"
+            packet_count = int(row["packets"]) if mode in GOLD_ROWS else "-"
             for clock, suffix in (("wall", "_ms"), ("cpu", "_cpu_ms")):
                 times = " ".join(f"{row[k + suffix]:9.3f}" if k + suffix in row else "        -"
                                  for k in ("extract", "commit", "prove", "total", "from_full", "verify"))
@@ -289,7 +289,7 @@ def display(name, result):
         prove, verify, size = (median(t[k] for t in timings)
                                for k in ("prove_ms", "verify_ms", "proof_bytes"))
         print(f"{name:12} {mode:{width}} {result['bits']:4} {wires:5} {shape.total()-wires:5} "
-              f"{result['packets']:7} {common} {prove:9.3f} {verify:9.3f} {size:>10}")
+              f"{timings[0]['packets']:7} {common} {prove:9.3f} {verify:9.3f} {size:>10}")
 
 
 def binary(path, name, project, *flags):
@@ -373,7 +373,7 @@ def main():
         for option in ("projection", "lean", "replay"):
             del report["config"][option]
         print("Median wall milliseconds including startup. Witness includes solving.")
-        print("Bytes cover the full proof file. Multi-packet plans support plain only.")
+        print("Packets and bytes describe each verified proof in its own mode.")
         width = 11 if args.lean_gold else 6
         print(f"case         {'mode':{width}} bits wires gates packets     solve      plan   witness"
               "     prove    verify      bytes")

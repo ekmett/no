@@ -64,7 +64,7 @@ theorem padded (hash : Suite) (plan : ByteArray) (relation : Relation ByteArray)
     (input : ByteArray) (tape : Bytes) :
     issue hash .padded plan relation input tape =
       PublicDisclosure.issue plan relation input hash tape := by
-  unfold issue prepare PublicDisclosure.issue PublicDisclosure.disclose
+  unfold issue prepare prepareWith PublicDisclosure.issue PublicDisclosure.disclose
   cases pub : PublicPublish.publish plan relation input with
   | none => rfl
   | some line =>

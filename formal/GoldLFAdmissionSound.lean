@@ -1,0 +1,194 @@
+import GoldLFAdmission
+import GoldAdmissionSound
+import RefinedCorrect
+
+/- Admission changes the physical arithmetic statement. The public LF
+   claim, target, and typing judgment still come from the original source. -/
+namespace No.GoldLFAdmission
+set_option autoImplicit false
+open EventText.ModuleSnapshot (Snapshot)
+open GoldModules (Claim)
+open GoldProtocol (Mode)
+open GoldFinish (Observer)
+open NativeFri (Suite)
+open NativeWorld (Tape hashes)
+open Encoding (Bytes)
+
+def Established : Source → Prop
+  | .file path input => GoldSpine.Established input path
+  | .modules snap => GoldModules.Established snap
+
+def Holds : Source → Claim → Prop
+  | .file path input, c => c = .relative ∧ GoldSpine.InhabitedSource input path
+  | .modules snap, c => GoldModules.Holds snap c
+
+def statement (s : Source) (mode : Mode) : Option String :=
+  (compile s).bind fun pair => (GoldAdmission.select mode pair.2).map (·.text)
+
+def monitor (s : Source) (mode : Mode) (obs : Observer) :=
+  GoldSpine.monitorPlan (statement s mode) mode obs
+
+def Accepts (s : Source) (mode : Mode) (obs : Observer) (ω : Tape) :=
+  ∃ b ∈ obs.value (hashes ω), read s mode (hashes ω) b = true
+
+variable {s : Source} {claim : Claim} {text : String} {mode : Mode} {obs : Observer}
+    {hash : Suite} {proof : Bytes} {snap : Snapshot} {t : ModuleApplications.Target snap}
+
+theorem source (compiled : compile s = some (claim,text)) :
+    (Established s → Holds s claim) ∧
+    ∃ p, TextRecord.decodePlan text = some p ∧
+      (Established s ↔ ∃ xs, Record.check p xs = true) := by
+  cases s with
+  | file path input =>
+    obtain ⟨_,chosen,eq⟩ := Option.map_eq_some_iff.mp compiled
+    cases eq
+    obtain ⟨_,bounded,t,built,rfl⟩ := GoldSpine.plan_iff.mp chosen
+    exact ⟨fun yes => ⟨rfl,GoldSpine.Established.inhabited yes⟩,
+      _,t.decoded,GoldSpine.established_iff bounded built⟩
+  | modules snap =>
+    obtain ⟨t,built,eq⟩ := Option.map_eq_some_iff.mp compiled
+    cases eq
+    exact ⟨fun yes => GoldModules.Established.claim yes built,
+      _,t.decoded,GoldModules.established_iff built⟩
+
+theorem established_iff (chosen : statement s mode = some text) :
+    ∃ p, TextRecord.decodePlan text = some p ∧
+      (Established s ↔ ∃ xs, Record.check p xs = true) := by
+  obtain ⟨⟨_,_⟩,compiled,sel⟩ := Option.bind_eq_some_iff.mp chosen
+  obtain ⟨r,_,rfl⟩ := Option.map_eq_some_iff.mp sel
+  obtain ⟨p,parsed,ok⟩ := (source compiled).2
+  have same := Option.some.inj (parsed.symm.trans r.parsed)
+  subst p
+  exact ⟨_,r.decoded,ok.trans r.exact⟩
+
+theorem replay (pass : read s mode hash proof = true) :
+    ∃ text, statement s mode = some text ∧ GoldCRTReader.verify hash 256 mode text proof = true := by
+  cases built : compile s with
+  | none => simp [read,prepare,built] at pass
+  | some pair =>
+    obtain ⟨c,t⟩ := pair
+    rw [read_eq built] at pass
+    cases chosen : GoldAdmission.select mode t with
+    | none => rw [GoldAdmission.reader_none chosen] at pass; contradiction
+    | some r =>
+      rw [GoldAdmission.reader_eq chosen] at pass
+      exact ⟨r.text,by simp [statement,built,chosen],pass⟩
+
+theorem sound (s : Source) (mode : Mode) (obs : Observer) :
+    GoldSpine.ObserverBound (monitor s mode obs)
+      (fun ω => Accepts s mode obs ω ∧ ¬ Established s) := by
+  refine GoldSpine.soundPlan (statement s mode) mode obs (read s mode) replay ?_
+  intro _ chosen
+  obtain ⟨_,parsed,ok⟩ := established_iff chosen
+  exact ⟨_,parsed,ok.mpr⟩
+
+theorem claim_sound (s : Source) (mode : Mode) (obs : Observer) :
+    GoldSpine.ObserverBound (monitor s mode obs) (fun ω =>
+      ∃ b ∈ obs.value (hashes ω), ∃ c reader,
+        prepare (hashes ω) 256 mode s = .ok (c,reader) ∧
+        reader.run b = true ∧ ¬ Holds s c) := by
+  have bound := sound s mode obs
+  refine ⟨bound.1,Nat.le_trans (Nat.mul_le_mul_left _ (Distance.mono ?_)) bound.2⟩
+  rintro ω _ ⟨b,sent,c,reader,ready,pass,no⟩
+  obtain ⟨_,compiled,_⟩ := prepare_iff.mp ready
+  exact ⟨⟨b,sent,by rw [read,ready]; exact pass⟩,fun ok => no ((source compiled).1 ok)⟩
+
+-- Previously accepted proofs and prepared jobs keep their original route.
+theorem read_preserved (pass : (match s with
+    | .file path input => GoldSpine.read input mode hash proof path
+    | .modules snap => GoldModules.read snap mode hash proof) = true) :
+    read s mode hash proof = true := by
+  have old : ∃ c txt, compile s = some (c,txt) ∧ GoldCRTReader.verify hash 256 mode txt proof = true := by
+    cases s with
+    | file path input =>
+      obtain ⟨txt,plan,ok⟩ := GoldSpine.verify_iff.mp pass
+      exact ⟨.relative,txt,by simp [compile,plan],ok⟩
+    | modules snap =>
+      obtain ⟨txt,plan,ok⟩ := GoldModules.verify_iff.mp pass
+      obtain ⟨u,built,rfl⟩ := GoldModules.plan_iff.mp plan
+      exact ⟨GoldModules.classify u,_,by simp [compile,built],ok⟩
+  obtain ⟨_,txt,compiled,ok⟩ := old
+  cases ready : GoldCRTReader.prepare mode txt with
+  | none => simp [GoldCRTReader.verify,ready] at ok
+  | some pair =>
+    obtain ⟨p,c⟩ := pair
+    rw [read_eq compiled,GoldAdmission.reader_preserved ready,GoldVerifierInput.reader_eq]
+    exact ok
+
+theorem writer_preserved {fuel : Nat} {graph : ByteArray} {job : GoldWriterInput.Job}
+    (ready : (match s with
+      | .file path input => GoldSpineWriter.prepare hash fuel mode path input graph
+      | .modules snap => GoldModulesWriter.prepare hash fuel mode snap graph) = .ok job) :
+    writer hash fuel mode s graph = .ok job := by
+  cases s <;> simp only [GoldSpineWriter.prepare,GoldModulesWriter.prepare,writer,project] at *
+  all_goals
+    split at ready
+    · contradiction
+    rename_i hit
+    rw [hit]
+    exact GoldAdmission.writer_preserved ready
+
+#print axioms read_preserved
+#print axioms writer_preserved
+
+-- The existing source-only width certificate makes lowering unnecessary
+-- for every compiled refinement, including synchronized observations.
+theorem refined_route (label : GoldModules.classify t = .refined) (mode : Mode) :
+    ∃ route, GoldAdmission.select mode t.text = some route ∧ route.lowered = false := by
+  cases mode with
+  | plain => exact GoldAdmission.select_plain t.decoded
+  | padded =>
+    obtain ⟨r,hit⟩ := (GoldModules.classify_refined t).mp label
+    obtain ⟨ok,size⟩ := FlowBound.refined_sizes t r hit
+    exact GoldAdmission.select_zero t.decoded
+      (Bool.and_eq_true_iff.mpr ⟨ok,decide_eq_true ⟨size.native,size.early⟩⟩)
+      (FlowBound.refined_cap t r hit)
+
+theorem refined_reader (built : ModuleApplications.target snap = some t)
+    (label : GoldModules.classify t = .refined) (hash : Suite) (fuel : Nat) (mode : Mode) :
+    prepare hash fuel mode (.modules snap) = GoldModules.prepareClaim hash fuel mode snap := by
+  obtain ⟨_,sel,orig⟩ := refined_route label mode
+  simp [prepare,compile,GoldModules.prepareClaim,built,GoldAdmission.reader_native sel orig]
+
+theorem refined_writer (built : ModuleApplications.target snap = some t)
+    (label : GoldModules.classify t = .refined) (graph : ByteArray) (hash : Suite)
+    (fuel : Nat) (mode : Mode) :
+    writer hash fuel mode (.modules snap) graph = GoldModulesWriter.prepare hash fuel mode snap graph := by
+  obtain ⟨_,sel,orig⟩ := refined_route label mode
+  cases ok : GoldModulesWriter.project snap graph with
+  | none => rw [writer,project,GoldModulesWriter.prepare,ok]; rfl
+  | some pair =>
+    obtain ⟨txt,full⟩ := pair
+    obtain ⟨_,_,rfl,_,_⟩ := GoldModulesWriter.project_direct built label ok
+    rw [writer,project,GoldModulesWriter.prepare,ok]
+    exact GoldAdmission.writer_native (GoldWire.canonical t.decoded).1 sel orig hash fuel _
+
+theorem refined_monitor (built : ModuleApplications.target snap = some t)
+    (label : GoldModules.classify t = .refined) (mode : Mode) (obs : Observer) :
+    monitor (.modules snap) mode obs = GoldModules.monitor snap mode obs := by
+  obtain ⟨r,sel,orig⟩ := refined_route label mode
+  simp [monitor,statement,compile,built,sel,r.native orig,GoldModules.monitor,
+    GoldModules.plan_iff.mpr ⟨t,built,rfl⟩]
+
+theorem refined_reports {r : ModuleApplications.RefinedProgram snap t.src}
+    (built : ModuleApplications.target snap = some t) (front : t.front = .refined r)
+    (mode : Mode) (obs : Observer) :
+    GoldSpine.ObserverBound (monitor (.modules snap) mode obs) (fun ω =>
+      ∃ b ∈ obs.value (hashes ω), ∃ c reader,
+        prepare (hashes ω) 256 mode (.modules snap) = .ok (c,reader) ∧
+        reader.run b = true ∧ ¬ (c = .refined ∧ RefinedCorrect.Realized r)) := by
+  have label := (GoldModules.classify_refined t).mpr ⟨r,front⟩
+  simpa only [refined_monitor built label,refined_reader built label]
+    using RefinedCorrect.reports built front mode obs
+
+#print axioms refined_route
+#print axioms refined_monitor
+#print axioms refined_reports
+#print axioms source
+#print axioms established_iff
+#print axioms replay
+#print axioms sound
+#print axioms claim_sound
+#print axioms refined_reader
+#print axioms refined_writer
+end No.GoldLFAdmission

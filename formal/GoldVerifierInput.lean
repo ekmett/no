@@ -126,7 +126,7 @@ def query : Option (Relation ByteArray) → Option (Option Query)
   | some (.natural src) => (decode src).map fun text => some (.natural text)
   | some (.signed w src) => (decode src).map fun text => some (.signed w text)
 
-private def check (plan : String) : Option Query → Bool
+def sourceCheck (plan : String) : Option Query → Bool
   | none => true
   | some (.natural src) => GoldRelation.check src plan
   | some (.signed w src) => GoldSigned.check w src plan
@@ -143,7 +143,7 @@ def prepare (hash : Suite) (fuel : Nat) (mode : Mode)
   | none, _ => .error "invalid or oversized UTF-8 plan"
   | _, none => .error "invalid or oversized UTF-8 source"
   | some t, some q =>
-    if check t q then .ok (reader hash fuel mode t)
+    if sourceCheck t q then .ok (reader hash fuel mode t)
     else .error "expected an unmarked source matching the plan (use --public CASE for marked queries)"
 
 def verify (hash : Suite) (fuel : Nat) (mode : Mode)
@@ -168,7 +168,7 @@ theorem query_iff : query rel = some q ↔ Decoded rel q := by
 theorem marked {claim : Query} (input : Decoded rel (some claim))
     (shown : GoldClaim.Marked claim) :
     (prepare hash fuel mode plan rel).toOption = none := by
-  have stop (t) : check t (some claim) = false := by
+  have stop (t) : sourceCheck t (some claim) = false := by
     cases claim with
     | natural source =>
       exact Bool.eq_false_iff.mpr fun yes => (GoldRelation.check_iff.mp yes).2 shown
@@ -189,10 +189,10 @@ theorem marked_rejected {claim : Query} (input : Decoded rel (some claim))
 theorem verify_eq (a : Bounded plan text) (e : Decoded rel q) :
     verify hash fuel mode plan rel proof = verdict hash fuel mode text q proof.data.toList := by
   have eq : verdict hash fuel mode text q proof.data.toList =
-      (check text q && GoldCRTReader.verify hash fuel mode text proof.data.toList) := by
+      (sourceCheck text q && GoldCRTReader.verify hash fuel mode text proof.data.toList) := by
     rcases q with _|⟨_|_⟩ <;> rfl
   rw [eq,verify,prepare,decode_iff.mpr a,query_iff.mpr e]
-  cases h : check text q <;> simp [h,reader_eq]
+  cases h : sourceCheck text q <;> simp [h,reader_eq]
 
 -- The converse covers malformed, oversized or truncated inputs as
 -- well as corrupt proofs. No sampling premise is needed for replay.

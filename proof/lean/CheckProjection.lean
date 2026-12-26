@@ -1,6 +1,6 @@
-import PublicWriter
-import GoldSpineWriter
-import GoldModulesWriter
+import GoldAdmission
+import PublicAdmission
+import GoldLFAdmission
 import ModuleFiles
 import NativeExact
 import NativeRelation
@@ -205,17 +205,18 @@ private def proveGold (mode : GoldProtocol.Mode) (plan values output : String) :
   writeGold mode output do
     let publicPlan ← readLimited plan GoldWriterInput.planLimit
     let record ← readLimited values GoldWriterInput.recordLimit
-    pure ((GoldWriterInput.prepare hashes 256 mode publicPlan record).map (none, ·))
+    pure ((GoldAdmission.prepareWriter hashes 256 mode publicPlan record).map (none, ·))
+
+private def spineSource (source : String) : IO GoldLFAdmission.Source := do
+  match ← EventText.ModuleFiles.readSpine source with
+  | .inl raw => return .file source raw.toUTF8
+  | .inr snap => return .modules snap
 
 private def proveSpine (mode : GoldProtocol.Mode) (source graph output : String) : IO UInt32 :=
   writeGold mode output do
-    match ← EventText.ModuleFiles.readSpine source with
-    | .inl raw =>
-      let dag ← readLimited graph GoldSpineWriter.graphLimit
-      pure ((GoldSpineWriter.prepare hashes 256 mode source raw.toUTF8 dag).map (none, ·))
-    | .inr snap =>
-      let dag ← readLimited graph GoldModulesWriter.graphLimit
-      pure ((GoldModulesWriter.prepare hashes 256 mode snap dag).map (none, ·))
+    let input ← spineSource source
+    let dag ← readLimited graph GoldWriterInput.planLimit
+    pure ((GoldLFAdmission.writer hashes 256 mode input dag).map (none, ·))
 
 private def goldMode : String → Option GoldProtocol.Mode
   | "plain" => some .plain
@@ -227,7 +228,7 @@ private def provePublic (profile : String) (query : Relation) (plan values outpu
   let some mode := goldMode profile | reject "expected plain or padded"
   writeGold mode output do
     let (original, source, record) ← readPublication query plan values
-    pure ((PublicWriter.prepare hashes 256 mode original source record).map fun (line, job) =>
+    pure ((PublicAdmission.writer hashes 256 mode original source record).map fun (line, job) =>
       (some line, job))
 
 -- Share the bounded proof stream and rejection policy across all public statements.
@@ -254,11 +255,11 @@ private def checkGold (relation : Option Relation) (profile plan proof : String)
     let publicPlan ← readLimited plan GoldWriterInput.planLimit
     let source ← relation.mapM readSource
     let prepared ← match publicCase with
-      | none => pure (GoldVerifierInput.prepare hashes 256 mode publicPlan source)
+      | none => pure (GoldAdmission.prepareVerifier hashes 256 mode publicPlan source)
       | some path => do
         let some query := source | pure (.error "public inputs require a source query")
         let claims ← readLimited path GoldWriterInput.planLimit
-        pure (PublicStatement.prepare hashes 256 mode publicPlan query claims)
+        pure (PublicAdmission.prepare hashes 256 mode publicPlan query claims)
     return prepared.map (claim, ·)
 
 private def spineClaim : GoldModules.Claim → String
@@ -269,12 +270,9 @@ private def spineClaim : GoldModules.Claim → String
 
 private def checkSpine (profile source proof : String) : IO UInt32 :=
   verifyGold profile proof fun mode => do
-    match ← EventText.ModuleFiles.readSpine source with
-    | .inl raw =>
-      return (GoldSpine.prepare hashes 256 mode raw.toUTF8 source).map (spineClaim .relative, ·)
-    | .inr snap =>
-      return (GoldModules.prepareClaim hashes 256 mode snap).map fun (claim,reader) =>
-        (spineClaim claim,reader)
+    let input ← spineSource source
+    return (GoldLFAdmission.prepare hashes 256 mode input).map fun (claim,reader) =>
+      (spineClaim claim,reader)
 
 def main (args : List String) : IO UInt32 := do
   match args with

@@ -1654,11 +1654,11 @@ allows at most `2^15` late and `2^18` early rows.
 | Mode | `C = 0` | `C > 0` |
 | --- | --- | --- |
 | `plain` | One v1 packet | Exactly `C + 1` length-prefixed v1 packets |
-| `padded` | One v3 packet | Rejected |
+| `padded` | One v3 packet | One v3 packet if [digit expansion](#padded-proofs-for-wide-arithmetic) fits, otherwise refused |
 
 The 256-bit triangle has cap zero. A multiplication with three unrestricted
 256-bit wires has cap two, even for small values. Use the same commands
-to produce and verify all three packets in one file.
+to produce and verify all three plain packets in one file.
 
 ```sh
 printf '%s\n' 'NO-NAT-1 256' v v v 'mul 0 1 2' > "$d/product"
@@ -1679,6 +1679,59 @@ packets, each packet has a four-byte little-endian length prefix.
 The plan fixes the count. Both readers reject trailing bytes.
 See the [single-packet](SOUNDNESS.md#linked-goldilocks-trial) and
 [batch](SOUNDNESS.md#plain-proofs-over-several-primes) assumptions.
+
+#### Padded proofs for wide arithmetic
+
+Keep the original plan and full `$values` file. If the original cap is
+positive, both [Rust](proof/src/field/gold/admission.rs) and
+[Lean](formal/GoldAdmission.lean) derive the same 240-bit plan before
+opening a padded proof. The prover splits the checked ring assignment
+into 117-bit digits and supplies the intermediate sums and carries.
+The verifier needs only the public plan, mode and proof. Both use the
+existing late-prime AD tape and a single padded v3 packet.
+
+Here is a product that carries into both higher digits. With
+`B = 2^117`, the factors `B − 1` and `B + 2` give `B² + B − 2`.
+After building the [Rust and Lean tools](#experimental-assignment-proofs-with-no-gold),
+run this from the repository root to produce in Rust and verify in Lean.
+
+```sh
+wide=$(mktemp -d)
+printf '%s\n' 'NO-NAT-1 256' v v v 'mul 0 1 2' > "$wide/product"
+python3 - <<'PY' > "$wide/factors"
+b = 1 << 117
+print("$values", b - 1, b + 2, (b - 1) * (b + 2))
+PY
+proof/target/release/no-gold prove padded \
+  "$wide/product" "$wide/factors" "$wide/product.gold"
+proof/lean/.lake/build/bin/no-lean-projection --verify-gold padded \
+  "$wide/product" "$wide/product.gold"
+```
+
+Successful verification establishes existence of a satisfying assignment under the
+usual [assumptions](SOUNDNESS.md#linked-goldilocks-trial). To make a
+specific product part of the claim, fix its value in the public plan.
+The [digit equations](formal/README.md#lowering-wide-arithmetic) enforce
+the original width, including all high product terms and the final carry.
+An overflowing product cannot pass by wrapping to a small result.
+
+**Keep the exact input bytes.** Lowering binds the public plan text,
+including the final newline when present. Both plans must fit the
+existing admission limits. The digit expansion and its public text can
+exceed those limits even when the original plan fits. In that case
+padded issuance refuses. Select `plain` explicitly for a plain proof.
+
+For [marked queries](proof/lean/README.md#proving-directly-from-a-marked-query),
+the source, original plan and public case determine the residual plan
+first. That plan determines admission and packet count. When specialization
+leaves no equations, use the direct check. For an LF spine the original
+source or module snapshot determines the plan, and the graph supplies
+the writer's assignment.
+
+This extension preserves existing `plain` and zero-cap `padded` proofs
+on unchanged plans. Both tools must support the new admission step for
+the additional positive-cap cases. The [comparison compiler compatibility
+rules](#updating-proofs-after-comparison-lowering) still apply.
 
 ### Two witnesses for one displayed answer
 

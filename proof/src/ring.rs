@@ -139,13 +139,25 @@ impl Plan {
 // Reuse the plan reader to set the digest and check the final addresses.
 // Unlike the source language, Compare.render groups slots before gates.
 fn render(source: &Plan, extra: usize, gates: &[Gate]) -> Result<String, String> {
-    let mut text = format!("NO-NAT-1 {}\n", source.bits);
-    for wire in &source.wires {
+    render_slots(source.bits, &source.wires, extra, gates)
+}
+
+pub(crate) fn render_slots(
+    bits: usize,
+    wires: &[Option<String>],
+    extra: usize,
+    gates: &[Gate],
+) -> Result<String, String> {
+    let mut text = format!("NO-NAT-1 {bits}\n");
+    for wire in wires {
         if let Some(literal) = wire {
             let n = literal.trim_start_matches('0');
             writeln!(text, "k {}", if n.is_empty() { "0" } else { n }).unwrap();
         } else {
             text.push_str("v\n");
+        }
+        if text.len() > MAX_PLAN_BYTES {
+            return Err("ring statement exceeds 256 KiB".into());
         }
     }
     if extra != 0 {
@@ -187,7 +199,7 @@ impl RingPlan<'_> {
         self.retained()?.pack_words(&words)
     }
 
-    fn lift(&self, input: &str) -> Result<Vec<u16>, String> {
+    pub(crate) fn lift(&self, input: &str) -> Result<Vec<u16>, String> {
         let source = self.source.words(full_line(input)?)?;
         self.source.check_words(&source, |_| true)?;
         let n = self.compiled.bits / 16;

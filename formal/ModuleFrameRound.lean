@@ -182,6 +182,64 @@ private theorem packed (text : String) :
     simpa [finish,empty] using push prior (show unpack w [] 31 = some tail by
       simpa using read [] 31 (by omega))
 
+-- The loop flushes after exactly 31 bytes. Count completed and pending
+-- bytes together to size the public suffix before allocating it.
+private theorem packing_size (bytes : ByteArray) (i : Nat) (le : i ≤ bytes.size)
+    (s : State) (lt : s.fst < 31) :
+    (finish (ByteArray.forIn.loop (m:=Id) bytes step i le s)).length =
+      (31*s.snd.snd.size + s.fst + i + 30)/31 := by
+  induction i generalizing s with
+  | zero =>
+    obtain ⟨n,w,ws⟩ := s
+    change n < 31 at lt
+    rw [ByteArray.forIn.loop.eq_1]
+    by_cases h : n = 0 <;> simp [finish,h] <;> omega
+  | succ i ih =>
+    obtain ⟨n,w,ws⟩ := s
+    change n < 31 at lt
+    rw [ByteArray.forIn.loop.eq_2]
+    by_cases full : n+1 = 31 <;> simp only [step,beq_iff_eq,full,if_true,if_false,Bind.bind]
+    · rw [ih _ _ (show 0 < 31 by decide)]
+      simp only [Array.size_push]
+      omega
+    · rw [ih _ _ (show n+1 < 31 by omega)]
+      dsimp only
+      omega
+
+theorem public_length (text : String) :
+    (Compare.publicData text).length = (text.utf8ByteSize + 30)/31 := by
+  rw [packing,packing_size _ _ _ _ (by decide)]
+  simp
+
+private theorem unpack_bound {n w acc out} (ok : unpack w acc n = some out) : w < 2 * 256^n := by
+  induction n generalizing w acc with
+  | zero => simp [unpack] at ok; omega
+  | succ n ih =>
+    rw [unpack] at ok
+    split at ok
+    · have := Nat.pow_pos (show 0 < 256 by decide) (n:=n+1)
+      omega
+    · have := ih ok
+      rw [Nat.pow_succ]
+      omega
+
+private theorem chunks_bound {ws parts} (ok : chunks ws = some parts) :
+    ∀ w ∈ ws, w < 2^249 := by
+  unfold chunks at ok
+  induction ws generalizing parts with
+  | nil => simp
+  | cons w ws ih =>
+    simp [Option.bind_eq_some_iff] at ok
+    obtain ⟨_,head,_,rest,_⟩ := ok
+    exact List.forall_mem_cons.mpr ⟨unpack_bound head,ih rest⟩
+
+theorem public_bound (text : String) : ∀ w ∈ Compare.publicData text, w < 2^249 := by
+  obtain ⟨_,read,_⟩ := packed text
+  exact chunks_bound read
+
+#print axioms public_length
+#print axioms public_bound
+
 theorem words_roundtrip (text : String) : readWords (Compare.publicWords text) = some text := by
   obtain ⟨parts,read,rebuild⟩ := packed text
   unfold readWords Compare.publicWords

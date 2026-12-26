@@ -14,7 +14,8 @@ export LinkedBatch (Policy Client Caller Result View Calls margin margin_eq visi
   attempt accepts strategy audit online audit_eq real AtRequests Allowed Recorded
   released Rejected Honest honest simulated Simulated counted Privacy bounded)
 
-structure Case where
+-- Derive the public statement before choosing a padded writer.
+structure Statement where
   plan : ByteArray
   relation : Relation ByteArray
   claims : ByteArray
@@ -22,23 +23,21 @@ structure Case where
   text : String
   derived : PublicStatement.read plan relation claims = some d
   rendered : d.render = some text
-  src : GoldShared.PaddedSource d.plan text
 
-def Case.fromFiles (plan : ByteArray) (relation : GoldVerifierInput.Relation ByteArray)
-    (claims : ByteArray) : Option Case :=
+def Statement.fromFiles (plan : ByteArray) (relation : GoldVerifierInput.Relation ByteArray)
+    (claims : ByteArray) : Option Statement :=
   match hit : PublicStatement.read plan relation claims with
   | none => none
   | some d =>
     match sent : d.render with
     | none => none
     | some text =>
-      (LinkedBatch.paddedSource (PublicStatement.render_ok sent).2.2.1).map fun src =>
-        ⟨plan,relation,claims,d,text,hit,sent,src⟩
+      some ⟨plan,relation,claims,d,text,hit,sent⟩
 
-theorem Case.roundtrip (c : Case) :
-    Case.fromFiles c.plan c.relation c.claims = some c := by
-  obtain ⟨plan,rel,claims,d,text,derived,rendered,src⟩ := c
-  dsimp only [Case.fromFiles]
+theorem Statement.roundtrip (c : Statement) :
+    Statement.fromFiles c.plan c.relation c.claims = some c := by
+  obtain ⟨plan,rel,claims,d,text,derived,rendered⟩ := c
+  dsimp only [Statement.fromFiles]
   split
   · grind
   · rename_i d2 eq
@@ -47,10 +46,9 @@ theorem Case.roundtrip (c : Case) :
     · grind
     · rename_i str eq2
       cases Option.some.inj (rendered.symm.trans eq2)
-      rw [LinkedBatch.paddedSource_eq _ src]
       rfl
 
-variable {A B : Type} (c : Case)
+variable (c : Statement)
 
 def Published (input : ByteArray) :=
   disclose c.plan c.relation input = some c.claims
@@ -69,6 +67,25 @@ theorem linked {input} (pub : Published c input) :
   cases Option.some.inj (hit.symm.trans c.derived)
   exact ⟨xs,ys,by simp [project,parsed,Except.toOption,made],back,checked,yes,
     (PublicStatement.compile_iff c.derived c.rendered).mpr ⟨_,_,_,parsed,made,rfl⟩⟩
+
+structure Case extends Statement where
+  src : GoldShared.PaddedSource d.plan text
+
+instance : Coe Case Statement := ⟨Case.toStatement⟩
+
+def Case.fromFiles (plan : ByteArray) (relation : Relation ByteArray)
+    (claims : ByteArray) : Option Case := do
+  let c ← Statement.fromFiles plan relation claims
+  let src ← LinkedBatch.paddedSource (PublicStatement.render_ok c.rendered).2.2.1
+  return ⟨c,src⟩
+
+theorem Case.roundtrip (c : Case) :
+    Case.fromFiles c.plan c.relation c.claims = some c := by
+  simp only [Case.fromFiles,c.toStatement.roundtrip,Option.bind_eq_bind,Option.bind_some,
+    LinkedBatch.paddedSource_eq _ c.src]
+  rfl
+
+variable {A B : Type} (c : Case)
 
 def Case.link : LinkedBatch.Link where
   X := ByteArray
@@ -166,6 +183,7 @@ pair x y = lt x 10 & lt y 10
     capped.2.1.isEmpty && capped.2.2 == some ([],none) &&
     out.2.2 == some ([false,false],none) && entry.reply == [0]
 
+#print axioms Statement.roundtrip
 #print axioms Case.roundtrip
 #print axioms linked
 #print axioms adapt

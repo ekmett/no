@@ -3068,6 +3068,75 @@ both checks on the same file. [Differential tests](../tests/judgment.py)
 cover the two implementations. The theorems do not establish equivalence
 of the executable readers or verify the hash computation.
 
+### Lowering wide arithmetic
+
+[GoldAdmission.select](GoldAdmission.lean) chooses the arithmetic
+statement from the public plan text and the requested mode. Plain
+proofs and already eligible zero-cap padded proofs use the original
+plan. For a positive cap in padded mode, the compiler first checks
+the original layout and then attempts one fixed digit expansion.
+The verifier makes this decision without a proof or assignment. The
+[worked example](../PROOFS.md#padded-proofs-for-wide-arithmetic) uses
+a 256-bit multiplication with two nonzero carries.
+
+Let `P` be the decoded input and `R = Compare.compile P`. For width
+`w`, [LimbDigits](LimbDigits.lean) uses `m = ⌈w/117⌉` little-endian
+digits in base `B = 2^117`. The top digit has `r = w − 117(m − 1)`
+bits. [LimbLayout](LimbLayout.lean) places six public constants before
+the digits of every slot of `R`, preserving literal and private slots.
+Each private digit plus its own complement must equal `B − 1`, or
+`2^r − 1` at the top. The [binding proof](LimbLayoutSound.lean)
+recovers the original bounded words, including the comparison witnesses.
+
+[LimbEmit](LimbEmit.lean) checks equality digit by digit. For addition
+and multiplication it builds a balanced sum for each column. Write
+`c₀ = cₘ = 0`. Column `k` checks
+
+```text
+xₖ + yₖ + cₖ                       = zₖ + B cₖ₊₁
+sum(xᵢ yⱼ for i + j = k) + cₖ     = zₖ + B cₖ₊₁
+```
+
+Addition carries are at most one. Multiplication carries are at most
+`mB − 1`. Every product `xᵢ yⱼ` with `i + j ≥ m` must separately
+equal zero. For example, multiplying `B` by itself gives two zero
+low digits but cannot yield zero in a two-digit plan.
+[LimbColumns.good_iff](LimbColumns.lean) proves the exact integer
+equalities in both directions. With at most five digits the column
+totals fit 240 bits. In [LimbCompilerSound](LimbCompilerSound.lean),
+`Target.total` maps each satisfying input to a checked digit assignment.
+`Target.reflect` recovers a satisfying input from any checked digit
+assignment and proves that encoding it reproduces that exact assignment.
+
+The public suffix binds the exact UTF-8 plan text used for this step,
+before comparison lowering. [LimbSuffix](LimbSuffix.lean) splits each
+length-preserving 31-byte chunk into low and high parts at bit 240
+and appends the chunk count and tag `2`. Recovering the text distinguishes
+different lowered originals. The expanded plan is itself an ordinary
+`NO-NAT-1` statement. Checking it alone requires the verifier to establish
+the intended source link separately.
+
+The original and effective plans must pass the comparison compiler's
+size and decoding checks. Each plan has at most 4,096 slots, 16,384
+gates and 256 KiB of text. The input width is a multiple of 16 from
+16 through 512 bits. Padded admission also requires at most `2^15`
+native rows and `scalarBytes + 2048 < 2^18` for each layout. The
+compiler counts digit slots, complements, intermediate values, gates
+and public suffix cells before expansion. The resulting plan must have
+cap zero. [LimbCap](LimbCap.lean) proves this for any decoded source
+and successful lowering. Each multiplication reads bounded factors
+from literals or complement-constrained cells. [LimbWidth](LimbWidth.lean)
+bounds the retained replay cost by 241 bits, including byte rounding.
+The packet format, late-prime AD tape and verifier limits are unchanged.
+
+For unmarked natural and signed queries the reader checks the original
+plan against the source before admission. For a marked query
+[PublicAdmission](PublicAdmission.lean) specializes first. The writer
+projects the original record onto that same residual plan. A fully
+determined case with no equations takes the direct route.
+[GoldLFAdmission](GoldLFAdmission.lean) applies the same arithmetic
+selection to the plan derived from an LF file or module snapshot.
+
 ### Checking a signed relation
 
 The [signed example](../PROOFS.md#signed-arithmetic) uses one transparent
@@ -7057,8 +7126,9 @@ claim about timing, OS randomness or concrete hash security.
 
 [GoldCorrect.raw](GoldCorrect.lean) bounds acceptance by the actual
 Lean byte verifier [GoldCRTReader.verify](GoldCRTReader.lean) for
-**any finite adaptive byte observer**. Fix a source that decodes to a
-plan for which `Record.check` rejects every assignment. One tape counts
+**any finite adaptive byte observer**. Its input is the plan selected by
+[arithmetic admission](#lowering-wide-arithmetic). Fix such a plan for
+which `Record.check` rejects every assignment. One tape counts
 once if any offered file passes. The fraction of such tapes is at most
 
 ```
@@ -7093,8 +7163,10 @@ path batch dominates every group cost in the supported dimensions.
 They bound the stronger failure event where an accepted file lacks
 the required interpretation at its committed root. Zero-cap plans
 use the single-packet verifier. A positive cap requires distinct
-certified primes with a shared early root in plain mode. Padded mode
-refuses a positive cap. There is no prime-selection error term.
+certified primes with a shared early root in plain mode. The padded
+packet verifier requires cap zero on the selected plan. The
+[admission step](#lowering-wide-arithmetic) can derive that plan from
+a positive-cap input. There is no prime-selection error term.
 These are ideal-stream theorems. Correspondence with Rust and
 security of concrete hash functions remain separate questions.
 
@@ -9376,7 +9448,8 @@ the threshold. Exactly `cap + 1` packets suffice if distinct.
 [GoldCRTReader.exact_count](GoldCRTReader.lean) recovers this batch
 from an accepted positive-cap file. `bounded` limits it to five packets
 of at most 8 MiB each, plus four bytes per length. The single-packet
-verifier requires cap zero, as proved in `legacy`.
+verifier requires cap zero on its input, as proved in `legacy`.
+[Plan selection](#lowering-wide-arithmetic) runs before packet decoding.
 
 [GoldPlain.complete](GoldPlainComplete.lean) starts with a checked
 assignment of a supported source, at most 16,384 active rows and

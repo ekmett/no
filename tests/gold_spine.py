@@ -610,6 +610,43 @@ twice : {0 a : type, w d : motion a}. a -o a = a d x => toggle (toggle x)
     run(projection, "--verify-gold-spine", "plain", source, proof, reject=True)
 
 
+def wide_choice(directory):
+    # Eight choices at each of 85 positions give 2^255 drawings,
+    # plus one blank. The rank and its complement need padded lowering.
+    source = directory / "swatch.no"
+    colors = [f"tile{i}" for i in range(8)]
+    width = 85
+    text = ("p : nat -> type\nq : nat -> type\nblank : q 1\n"
+            + "".join(f"{name} : p 1\n" for name in colors)
+            + "draw : " + "p 1 -o " * width + "q 1\n%synth swatch : q 1\n")
+    source.write_text(text)
+    public = run(lean, "--spine-plan", source)
+    plan.write_bytes(public)
+    blank = opening(source, "blank")
+    solid = opening(source, "draw " + " ".join([colors[-1]] * width))
+    tiles = (colors[i % len(colors)] for i in range(width))
+    drawing = opening(source, "draw " + " ".join(tiles))
+    assert len({blank, solid, drawing}) == 3
+    assert max(map(int, drawing.split()[1:])).bit_length() > 253
+    record.write_bytes(blank)
+    run(lean, "--link-spine", source, plan, record, dag, reject=True)
+
+    # A different result index gives another admissible goal, but
+    # neither the original graph nor its proof may cross to it.
+    changed = text.replace("q 1", "q 2")
+    source.write_text(changed)
+    run(lean, "--spine-values", dag, source, reject=True)
+    issue(source, "padded", reject=True)
+    assert not proof.exists()
+    source.write_text(text)
+    record.write_bytes(drawing)
+    run(gold, "prove", "padded", plan, record, proof)
+    record.unlink()
+    dag.unlink()
+    verify(source, "padded")
+    refuse("padded", "changed.no", changed.encode())
+
+
 with tempfile.TemporaryDirectory() as public:
     # The alternatives have independent argument choices. The second
     # function introduces a shorter possible head, so the plan must
@@ -673,5 +710,11 @@ with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as t
     plan, term, dag, record, proof = (
         root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
     restore(Path(public))
+
+with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    plan, term, dag, record, proof = (
+        root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
+    wide_choice(Path(public))
 
 print("Lean verified Core and indexed LF inhabitation from source and Gold proof alone")

@@ -32,7 +32,7 @@ plan and proof.
 **Proofs can disclose witness data.** For a proof from an arithmetic
 assignment, use a public `NO-NAT-1` plan (at most 256 KiB), a full
 `$values` record (at most 1 MiB) and a new output path. Choose one
-command. Padded proofs require a zero retained divisor cap.
+command. In either mode, give the writer the original plan and record.
 
 ```sh
 "$k" --prove-gold plain "$plan" "$values" "$proof"
@@ -46,16 +46,16 @@ error may leave a partial file. Use the result only on a successful exit.
 
 The plain writer uses one 32-byte nonce per packet. The padded writer
 also draws three keys, five tables of salts, field masks and padding.
-It uses a single byte budget derived from the public plan and reads
+It derives its byte budget from the effective plan and reads
 at most 64 KiB at a time. A short entropy supply, exhausted budget or
 failed challenge stops the attempt. The command never retries issuance.
 
-Both modes use [GoldWriterInput.prepare](../../formal/GoldWriterInput.lean)
-to check the byte limits, decode UTF-8 and parse the full assignment.
-Under the XOF law, `GoldWriterInput.verified` proves that a successful
-run checks that assignment against the decoded plan and that the public
-reader accepts the resulting proof. To check an LF query too, use
-`--verify-gold-relation` or `--verify-gold-signed`.
+The [writer](../../formal/GoldAdmission.lean) checks the assignment
+against the original plan. When it lowers the plan, it also checks
+the converted assignment. Under the XOF law, [verified](../../formal/GoldAdmissionSound.lean)
+links successful issuance to acceptance by the public reader.
+To check an LF query too, use `--verify-gold-relation` or
+`--verify-gold-signed`.
 
 The pure interpreter and CLI use the same read requests. `plain_raw`
 and `padded_stream` relate the interpreter to the [plain nonce
@@ -84,29 +84,45 @@ removed two unused literals, regenerate both plain and padded proofs.
 This includes `--prove-gold-spine` even when `--spine-plan` and
 `--spine-values` produce the same bytes as before.
 
-The plan fixes the [packet count](../../PROOFS.md#how-many-packets-does-a-proof-need).
-At zero retained divisor cap, [GoldVerifier.verify](../../formal/GoldVerifier.lean)
-checks one `NO-GOLD-EXPERIMENT-1` plain packet or one `NO-GOLD-EXPERIMENT-3`
-padded packet. Padded verification checks the [salted openings](../../formal/SaltedMerkle.lean)
-in all five tables. Regenerate v1 and v2 padded proofs.
+### Which plan does the verifier use?
 
-At positive cap `C`, only `plain` is supported. The [batch reader](../../formal/GoldCRTReader.lean)
-requires exactly `C + 1` v1 packets with one shared early root and
-distinct certified primes. Each packet includes its public nonce,
-selected-prime proof and Goldilocks proof. The driver rejects plans
-above 256 KiB, packets above 8 MiB, trailing bytes and exhausted field
-draws. For Goldilocks proofs, Lean and Rust both allow up to 256
-consecutive 32-byte candidates for each selected-prime challenge.
-Exhaustion aborts the attempt, including during the separate search
-over at most 128 outside points.
+The [selector](../../formal/GoldAdmission.lean) uses the public plan
+and the requested mode before reading any proof bytes. The resulting
+plan is the **effective plan** for the packet reader.
 
-All Goldilocks verification commands use the same
-[packet reader](../../formal/GoldVerifierInput.lean). For plan files
-and unmarked queries, its `verify_iff` theorem relates the result on raw
-files to the plan verifier or the selected source verifier, including
-the signed width. `verified` establishes the input bounds and source
-agreement on success. The CLI streams one checked CRT member at a time
-and probes for EOF after the last member.
+- `plain` keeps the original plan. For a retained divisor cap `C`,
+  the [batch reader](../../formal/GoldCRTReader.lean) requires `C + 1`
+  packets of type `NO-GOLD-EXPERIMENT-1`. They share the early root
+  and use distinct certified primes.
+- `padded` keeps an eligible zero-cap plan. For a positive cap, both
+  sides automatically [lower wide arithmetic](../../PROOFS.md#padded-proofs-for-wide-arithmetic)
+  to 117-bit digits in a 240-bit plan. The effective plan must have
+  cap zero. The reader checks one `NO-GOLD-EXPERIMENT-3` packet with
+  [salted openings](../../formal/SaltedMerkle.lean) in all five tables.
+  Regenerate v1 and v2 padded proofs.
+
+Both plans and their comparison expansions must fit 4,096 slots,
+16,384 gates and 256 KiB. For padded mode the [size checks](../../formal/GoldAdmission.lean)
+apply before and after lowering. The late table has at most `2^15`
+rows. For the early table, `scalarBytes + 2048` must be below `2^18`.
+Here [scalarBytes](../../formal/GoldRequest.lean) includes the retained
+payload and 192 reserve bytes. A failed check rejects padded mode.
+The verifier never tries another mode or takes a replacement plan
+from the proof.
+
+Under the [Gold assumptions](../../SOUNDNESS.md#selecting-the-effective-plan),
+`--verify-gold` supports existence of an assignment to the original plan.
+It leaves the assignment open. The same proof also verifies as bare
+arithmetic against the exact effective plan. To check the LF claim,
+use the corresponding source verifier with the original inputs.
+
+[GoldAdmission.verify_iff](../../formal/GoldAdmissionSound.lean) relates
+the raw inputs and any unmarked source check to the [packet reader](../../formal/GoldVerifierInput.lean)
+on the effective plan.
+The CLI checks one packet at a time, limits each to 8 MiB and rejects
+trailing bytes. Each selected-prime challenge allows up to 256
+consecutive 32-byte candidates. Exhaustion aborts the attempt,
+including during the separate search over at most 128 outside points.
 
 The [CLI read loop](../../formal/BoundedRead.lean) asks for at most
 64 KiB per primitive read. A positive read may return a shorter prefix.
@@ -119,7 +135,7 @@ that any fragmentation gives the in-memory verdict when I/O succeeds.
 
 For a supported `%synth` application goal, give the prover the original
 source and a `NO-LF-1` graph from `no-check --compile-proof` (UTF-8,
-at most 256 KiB each). The [writer](../../formal/GoldSpineWriter.lean)
+at most 256 KiB each). The [writer](../../formal/GoldLFAdmission.lean)
 checks the graph against the source and derives the plan and assignment
 in memory. Only the proof is written. Use a new output path.
 
@@ -128,9 +144,11 @@ in memory. Only the proof is written. Use a new output path.
 "$k" --verify-gold-spine plain "$source" "$proof"
 ```
 
-For a zero-cap plan you can also use `padded` in both commands. The
-[verifier](../../formal/GoldSpine.lean) regenerates the plan from the
-source. Under the [Gold assumptions](../../SOUNDNESS.md#lf-inhabitation-from-the-source-alone),
+You can also use `padded` in both commands. The
+[verifier](../../formal/GoldLFAdmission.lean) regenerates the original
+`--spine-plan` from the source and applies the same [selection rules](#which-plan-does-the-verifier-use).
+The `--spine-values` output remains an assignment to the original plan.
+Under the [Gold assumptions](../../SOUNDNESS.md#lf-inhabitation-from-the-source-alone),
 acceptance establishes that some well-typed term meets the goal and
 its linear usage requirements. For a declaration-only signature, the
 reader reports `inhabitation relative to the declared globals`. See
@@ -391,7 +409,7 @@ file and prints no grounded answer. This covers only the supported
 natural fragment.
 
 Both commands rely on hash binding and the challenge, agreement and FRI
-sampling hypotheses. The [formal bound](../../formal/GoldRelationSound.lean)
+sampling hypotheses. The [formal bound](../../formal/GoldAdmissionSound.lean)
 for false queries uses an ideal oracle. The runtime and hash trust
 boundary still applies. Proofs can disclose witness information.
 
@@ -499,8 +517,9 @@ separate. Use the files only after a successful exit.
 ### Proving directly from a marked query
 
 Use `--prove-gold-public` with the marked source, original plan, full
-assignment and a fresh proof path. The [writer](../../formal/PublicWriter.lean)
-keeps the specialized plan and projected assignment in memory. It makes
+assignment and a fresh proof path. The [writer](../../formal/PublicAdmission.lean)
+first specializes the plan and projects the assignment in memory.
+Both sides select the effective plan from that residual. The writer makes
 one issuance attempt. Only after the proof file closes successfully
 does it print exactly the `--publish` line. For the example above, run
 
@@ -580,7 +599,7 @@ root=$("$r" --commit "$d/plan" "$d/record" "$d/nonce")
 "$k" --verify-exact-signed "$root" 8 "$source" "$d/plan" "$d/record" "$d/nonce"
 ```
 
-[Gold verification](../../formal/GoldSignedSound.lean) checks existence
+[Gold verification](../../formal/GoldAdmissionSound.lean) checks existence
 under the same ideal assumptions and mode limits as above. It reads no
 record. [Exact verification](../../formal/NativeExact.lean) checks a full
 or compact opening against the independently pinned root and prints the

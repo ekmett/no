@@ -10,7 +10,7 @@ namespace No.FlowBound
 open Record
 set_option autoImplicit false
 
-private theorem residual_subset {gs ds rs} (split : Boundary.Split gs ds rs) : rs ⊆ gs := by
+theorem residual_subset {gs ds rs} (split : Boundary.Split gs ds rs) : rs ⊆ gs := by
   induction split with
   | nil => exact fun _ h => h
   | «omit» d _ ih => exact fun _ h => List.mem_cons_of_mem _ (ih h)

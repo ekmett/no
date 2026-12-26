@@ -10,9 +10,10 @@ default-run = "no-replay"
 bench = []
 lean-hash = []
 comparison = ["dep:winterfell"]
-experimental-gold = ["comparison"]
+experimental-gold = ["comparison", "dep:no_numbers"]
 
 [dependencies]
+no_numbers = { path = "../numbers", optional = true }
 blake3 = { version = "=1.8.9", default-features = false }
 sha3 = { version = "=0.10.9", default-features = false }
 winterfell = { version = "=0.13.1", optional = true }

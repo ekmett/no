@@ -1,0 +1,180 @@
+import ModuleFrameRound
+
+/- Preserve the original plan text, including whitespace and the final
+   newline if present. Count physical output cells before expanding them. -/
+namespace No.LimbSuffix
+
+private def splitWords (ws : List Nat) :=
+  ws.flatMap fun w => [w % 2^240, w / 2^240]
+
+def words (text : String) :=
+  let ws := Compare.publicData text
+  splitWords ws ++ [ws.length, 2]
+
+def slots (text : String) : Record.Slots := (words text).map some
+
+private theorem split_length (ws : List Nat) : (splitWords ws).length = 2*ws.length := by
+  induction ws with
+  | nil => rfl
+  | cons x xs ih => simp [splitWords] at *; omega
+
+theorem length (text : String) :
+    (slots text).length = 2*((text.utf8ByteSize + 30)/31) + 2 := by
+  simp [slots,words,split_length,ModuleFrame.public_length]
+
+theorem words_bound {text : String} (bound : text.utf8ByteSize ≤ 262144) :
+    ∀ x ∈ words text, x < 2^240 := by
+  simp only [words,List.forall_mem_append,List.forall_mem_cons,List.not_mem_nil,
+    false_implies,forall_const,and_true,ModuleFrame.public_length]
+  refine ⟨?_,by omega,by decide⟩
+  intro x hx
+  obtain ⟨w,hw,hit⟩ := List.mem_flatMap.mp hx
+  have := ModuleFrame.public_bound text w hw
+  simp at hit
+  omega
+
+theorem bounded {text : String} (bound : text.utf8ByteSize ≤ 262144) :
+    ∀ i ∈ slots text, ∃ n, i = some n ∧ n < 2^240 := by
+  intro i hi
+  obtain ⟨n,hn,rfl⟩ := List.mem_map.mp hi
+  exact ⟨n,rfl,words_bound bound n hn⟩
+
+-- Public lengths for the fixed 117-bit digit layout. The ring plan
+-- already includes the wires and gates of the comparison compiler.
+def charge (m : Nat) : Nat × Nat → Gate → Option (Nat × Nat) :=
+  fun (s,g) op =>
+    match op with
+    | .eq .. => some (s,g+m)
+    | .add .. => some (s+(5*m-4),g+(5*m-3))
+    | .mul .. => some (s+(m*m+4*m-4),g+(m*m+m*(m+1)/2+3*m-3))
+    | _ => none
+
+def cost (text : String) (r : Record.Plan) : Option (Nat × Nat) :=
+  let m := (r.width + 116)/117
+  let priv := m * r.slots.count none
+  let initial := (6 + m*r.slots.length + priv + 2*((text.utf8ByteSize + 30)/31) + 2, priv)
+  r.gates.foldlM (init := initial) (charge m)
+
+-- Compare.supported on the already compiled ring plan. Check the
+-- cheap size limits before rendering and parsing the intermediate.
+def supported (r : Record.Plan) : Bool :=
+  r.slots.length ≤ 4096 && r.gates.length ≤ 16384 &&
+    decide (TextRecord.decodePlan (Compare.render r) = some r)
+
+theorem supported_compile (p : Record.Plan) :
+    supported (Compare.compile p) = Compare.supported p := rfl
+
+def admit (text : String) (r : Record.Plan) : Bool :=
+  decide (text.utf8ByteSize ≤ 262144 ∧ 0 < r.width ∧ r.width ≤ 512) &&
+    (((cost text r).any fun (s,g) => decide (s ≤ 4096 ∧ g ≤ 16384)) && supported r)
+
+theorem admit_valid {text r} (ok : admit text r = true) :
+    text.utf8ByteSize ≤ 262144 ∧ 0 < r.width ∧ r.width ≤ 512 :=
+  of_decide_eq_true (Bool.and_eq_true_iff.mp ok).1
+
+theorem admit_supported {text p} (ok : admit text (Compare.compile p) = true) :
+    Compare.supported p = true :=
+  (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).2).2
+
+#print axioms supported_compile
+#print axioms admit_supported
+#print axioms length
+#print axioms words_bound
+#print axioms bounded
+#print axioms admit_valid
+
+-- Read the suffix from the end. A high part has at most nine bits.
+private def join (acc : Record.Slots) : Record.Slots → Option Record.Slots
+  | [] => some acc
+  | some hi :: some lo :: rest =>
+    if lo < 2^240 ∧ hi < 512 then join (some (lo + 2^240*hi) :: acc) rest else none
+  | _ => none
+
+def recover (s : Record.Slots) : Option String := do
+  let some 2 :: some n :: rest := s.reverse | failure
+  guard (n ≤ (262144+30)/31 ∧ 2*n ≤ rest.length)
+  let packed ← join [] (rest.take (2*n))
+  let text ← ModuleFrame.readWords packed
+  guard (text.utf8ByteSize ≤ 262144 ∧
+    (slots text).reverse = some 2 :: some n :: rest.take (2*n))
+  return text
+
+private theorem join_split (ws : List Nat) (bound : ∀ w ∈ ws, w < 2^249)
+    (acc rest : Record.Slots) :
+    join acc (((splitWords ws).map some).reverse ++ rest) =
+      join (ws.map some ++ acc) rest := by
+  induction ws generalizing rest with
+  | nil => simp [splitWords]
+  | cons w ws ih =>
+    obtain ⟨small,tail⟩ := List.forall_mem_cons.mp bound
+    rw [show splitWords (w::ws) = w%2^240 :: w/2^240 :: splitWords ws by rfl]
+    simp only [List.map_cons,List.reverse_cons,List.append_assoc,List.cons_append,List.nil_append]
+    rw [ih tail,join,if_pos (by omega),Nat.mod_add_div]
+
+theorem recover_ok {text : String} (bound : text.utf8ByteSize ≤ 262144)
+    (front : Record.Slots) : recover (front ++ slots text) = some text := by
+  have le : (Compare.publicData text).length ≤ (262144+30)/31 := by
+    rw [ModuleFrame.public_length]
+    omega
+  have take (ws : List Nat) :
+      (((splitWords ws).map some).reverse ++ front.reverse).take (2*ws.length) =
+        ((splitWords ws).map some).reverse := by
+    rw [← split_length]
+    simp
+  have joined : join [] (((splitWords (Compare.publicData text)).map some).reverse) =
+      some (Compare.publicWords text) := by
+    simpa [join,Compare.publicWords] using
+      join_split _ (ModuleFrame.public_bound text) [] []
+  simp [recover,slots,words,le,split_length,take,joined,ModuleFrame.words_roundtrip,bound,guard]
+
+theorem recover_iff {s : Record.Slots} {text : String} :
+    recover s = some text ↔ text.utf8ByteSize ≤ 262144 ∧ ∃ front, s = front ++ slots text := by
+  constructor
+  · intro ok
+    unfold recover at ok
+    split at ok
+    · rename_i n rest eq
+      simp [guard,Option.bind_eq_some_iff] at ok
+      obtain ⟨_,_,_,_,bound,hit⟩ := ok
+      refine ⟨bound,(rest.drop (2*n)).reverse,?_⟩
+      apply List.reverse_inj.mp
+      simp [eq,hit]
+    · contradiction
+  · rintro ⟨bound,front,rfl⟩
+    exact recover_ok bound front
+
+#print axioms recover_ok
+#print axioms recover_iff
+
+theorem admit_cost {text r} (ok : admit text r = true) :
+    ∃ s g, cost text r = some (s,g) ∧ s ≤ 4096 ∧ g ≤ 16384 := by
+  have enough := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).2).1
+  cases h : cost text r with
+  | none => simp [h] at enough
+  | some sizes =>
+    obtain ⟨s,g⟩ := sizes
+    exact ⟨s,g,rfl,by simpa [h] using enough⟩
+
+#print axioms admit_cost
+
+-- A split can fall inside a UTF-8 character. Embedded and trailing NUL
+-- bytes must survive the same framing as ordinary source characters.
+#guard (List.range 64).all fun n =>
+  let s := String.mk (List.replicate n 'a') ++ "🌍\x00λ\r\n\x00"
+  recover (none :: some 1 :: slots s) == some s
+
+#guard Id.run do
+  let zeros := String.mk (List.replicate 30 '\x00')
+  return words zeros == [0,1,1,2] && words (zeros ++ "\x00") == [0,256,1,2] &&
+    words "a\n" != words "a" &&
+    [[2^240,0,1,2],[0,512,1,2],[511,0,1,2],[353,0,2,2],[353,0,1,1],
+      [353,0,354,0,2,2]].all fun ws => (recover (ws.map some)).isNone
+
+#guard Id.run do
+  let r : Record.Plan := ⟨240,[none,none,none],[.mul 0 1 2]⟩
+  return admit "x" r &&
+    !admit "x" { r with gates := [.lt 0 1] } &&
+    !admit "x" { r with width := 513 } &&
+    !admit "x" { r with slots := List.replicate 700 none }
+
+end No.LimbSuffix

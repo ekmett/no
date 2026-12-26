@@ -9,7 +9,7 @@ import gold
 
 
 class Gold(unittest.TestCase):
-    def measure(self, *, compare=True, batch=False, refuse=False):
+    def measure(self, *, compare=True, batch=False, refuse=False, refuse_padded=False):
         self.calls = []
         record = b"$values 7 24 625 49 576 625\n"
         plan = b"NO-NAT-1 256\nv\nv\n"
@@ -21,12 +21,16 @@ class Gold(unittest.TestCase):
             self.assertEqual(public.read_bytes(), plan)
             proof = files[-1]
             if action in ("prove", "--prove-gold"):
+                if mode == "padded" and refuse_padded:
+                    raise RuntimeError("padded proof refused")
                 self.assertEqual(action, "--prove-gold" if tool == "lean" else "prove")
                 self.assertEqual(files[0].read_bytes(), record)
                 self.assertFalse(proof.exists())
                 magic = b"NO-GOLD-EXPERIMENT-" + (b"1" if mode == "plain" else b"3")
                 packet = magic + tool.encode()
-                proof.write_bytes((len(packet).to_bytes(4, "little") + packet) * 2 if batch else packet)
+                if batch and mode == "plain":
+                    packet = (len(packet).to_bytes(4, "little") + packet) * 2
+                proof.write_bytes(packet)
                 return
             self.assertEqual(action, "--verify-gold" if tool == "lean" else "verify")
             self.assertFalse((public.parent / "values").exists())
@@ -62,10 +66,17 @@ class Gold(unittest.TestCase):
             expected.extend((m, p, other[p]) for m, p in order)
         self.assertEqual(self.calls, expected)
 
-    def test_multi_prime_skips_padded(self):
+    def test_multi_prime_plain_and_single_padded(self):
         row = self.measure(batch=True)
-        self.assertIn("lean-plain", row)
-        self.assertTrue(all(m == "plain" for m, _, _ in self.calls))
+        for tool in ("", "lean-"):
+            self.assertEqual(row[tool + "plain"]["packets"], 2)
+            self.assertEqual(row[tool + "padded"]["packets"], 1)
+        self.assertIn(("padded", "rust", "lean"), self.calls)
+        self.assertIn(("padded", "lean", "rust"), self.calls)
+
+    def test_refusal_after_plain_batch_aborts(self):
+        with self.assertRaisesRegex(RuntimeError, "padded proof refused"):
+            self.measure(batch=True, refuse_padded=True)
 
     def test_rejection_aborts_during_warmup(self):
         with self.assertRaisesRegex(RuntimeError, "cross-check rejected"):

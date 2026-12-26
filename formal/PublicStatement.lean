@@ -132,12 +132,18 @@ def compile (values : Option ByteArray) : Except String Output := do
     else throw "no equations remain, omit the record and output paths"
   | some text => return .files text.toUTF8 (← convert plan s values)
 
-def prepare (hash : NativeFri.Suite) (fuel : Nat) (mode : GoldProtocol.Mode)
+-- Lower only the residual text. Selection, specialization and the direct
+-- case remain independent of the arithmetic reader.
+def prepareWith (receive : String → Read)
     (plan : ByteArray) (relation : Relation ByteArray) (claims : ByteArray) : Except String Read := do
   let (_,out) ← derived plan relation claims
   let some text := out
     | throw "no equations remain, run --specialize without output paths for an exact check"
-  return GoldVerifierInput.reader hash fuel mode text
+  return receive text
+
+def prepare (hash : NativeFri.Suite) (fuel : Nat) (mode : GoldProtocol.Mode)
+    (plan : ByteArray) (relation : Relation ByteArray) (claims : ByteArray) : Except String Read :=
+  prepareWith (GoldVerifierInput.reader hash fuel mode) plan relation claims
 
 variable {plan relation claims} {s : Statement} {q : Query} {text : String}
     {shown : Case} {hash : NativeFri.Suite} {fuel : Nat} {mode : GoldProtocol.Mode}
@@ -281,28 +287,38 @@ private theorem file_iff :
     simp [derived,hit,(render_ok sent).1,sent]
     rfl
 
+theorem prepareWith_iff {receive : String → Read} :
+    prepareWith receive plan relation claims = .ok reader ↔
+      ∃ s text, read plan relation claims = some s ∧ s.render = some text ∧ reader = receive text := by
+  constructor
+  · intro ok
+    unfold prepareWith at ok
+    cases result : derived plan relation claims with
+    | error => rw [result] at ok; contradiction
+    | ok pair =>
+      obtain ⟨s,_|text⟩ := pair
+      · rw [result] at ok; contradiction
+      obtain ⟨hit,sent⟩ := file_iff.mp result
+      rw [result] at ok
+      cases ok
+      exact ⟨s,text,hit,sent,rfl⟩
+  · rintro ⟨s,text,hit,sent,rfl⟩
+    rw [prepareWith,file_iff.mpr ⟨hit,sent⟩]
+    rfl
+
 theorem ready (hit : read plan relation claims = some s)
     (sent : s.render = some text) :
-    prepare hash fuel mode plan relation claims = .ok (GoldVerifierInput.reader hash fuel mode text) := by
-  rw [prepare,file_iff.mpr ⟨hit,sent⟩]
-  rfl
+    prepare hash fuel mode plan relation claims = .ok (GoldVerifierInput.reader hash fuel mode text) :=
+  prepareWith_iff.mpr ⟨s,text,hit,sent,rfl⟩
 
 theorem prepared (ok : prepare hash fuel mode plan relation claims = .ok reader) :
     ∃ s, read plan relation claims = some s ∧
       s.render = some (Compare.render s.plan) ∧
       TextRecord.decodePlan (Compare.render s.plan) = some s.plan ∧
       ∀ b, reader.run b = GoldCRTReader.verify hash fuel mode (Compare.render s.plan) b := by
-  unfold prepare at ok
-  cases result : derived plan relation claims with
-  | error => rw [result] at ok; contradiction
-  | ok pair =>
-    obtain ⟨s,_|text⟩ := pair
-    · rw [result] at ok; contradiction
-    obtain ⟨hit,sent⟩ := file_iff.mp result
-    obtain ⟨_,rfl,parsed,_⟩ := render_ok sent
-    rw [result] at ok
-    cases ok
-    exact ⟨s,hit,sent,parsed,GoldVerifierInput.reader_eq _ _ _ _⟩
+  obtain ⟨s,text,hit,sent,rfl⟩ := prepareWith_iff.mp ok
+  obtain ⟨_,rfl,parsed,_⟩ := render_ok sent
+  exact ⟨s,hit,sent,parsed,GoldVerifierInput.reader_eq _ _ _ _⟩
 
 private theorem terminal_iff :
     derived plan relation claims = .ok (s,none) ↔
@@ -534,6 +550,7 @@ theorem files {out : ByteArray} {record : Option ByteArray}
 #print axioms record_length
 #print axioms project_some
 #print axioms exact
+#print axioms prepareWith_iff
 #print axioms prepared
 #print axioms direct_iff
 #print axioms compile_iff
