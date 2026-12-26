@@ -167,8 +167,8 @@ variable {A : Type} {n : Nat}
 def Private (raw : List (List Coin)) :=
   let coins := s.draws background node
   Close 1 (3*sel.field.q + 2^256*n)
-    (s.adaptive_execution coins (p.inputs rand raw) (p.committed z data codec)
-      (emit p policy early ask z data) see openings.pick)
+    (s.prior_execution (p.inputs rand raw) (p.committed z data codec)
+      (emit p policy early ask z data) see openings.pick background node)
     (s.adaptive_model coins (samples p rand) (simulate p policy early ask)
       (Script.read codec) see openings.pick)
 
@@ -176,7 +176,7 @@ theorem salted {raw : List (List Coin)} (near : ∀ roots,
     Close 3 sel.field.q ((p.inputs rand raw).map (emit p policy early ask z data roots))
       ((samples p rand).map (simulate p policy early ask roots))) :
     Private p rand policy early ask z data codec s background node see openings raw := by
-  apply s.adaptive_initialized _ _ _ _ _ _ _ _ _ near
+  apply s.prior _ _ _ _ _ _ _ _ _ _ near
   intro roots x _ i live shown
   apply point p policy early ask z data codec roots x i
   have legal := openings.within roots (emit p policy early ask z data roots x) i.1 live.1 shown
