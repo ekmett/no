@@ -226,6 +226,45 @@ both : {0 a : type}, {w d : action a}, {w e : other a}. a & a = a d e => <start,
     ]:
         run("color : type\n" + make + "%synth use : " + ty, "--proof", reject=True)
 
+    # The implicit class must also resolve in backward plans whose
+    # explicit arguments exceed the short-search frontier.
+    triple = """%class triple a where
+  op : a -o a -o a -o a
+%synth use : {0 a : type, w d : triple a}. a -o a -o a -o a
+"""
+    text = run(triple, "--proof")
+    assert run(triple, "--proof-graph") == compile_proof(triple, text)
+    run(triple.replace("w d :", "w d e :"), "--proof", reject=True)
+
+    # A failed equality premise cannot use a method at an abstract
+    # predicate application. Neither declaration order should have to
+    # explore those methods' recursive premises to discover that.
+    path = """%use foundation
+%data color : type where
+  red : color
+  green : color
+  amber : color
+%class action a where
+  start : a
+  step : a -o a
+  jump : a -o a
+%instance action color where
+  start = red
+  step x = case x of
+    red => green
+    green => green
+    amber => red
+  jump x = case x of
+    red => red
+    green => amber
+    amber => red
+%synth findAction : refine (color -o color) (f => eq color (f red) amber)
+"""
+    swapped = path.replace("  step : a -o a\n  jump : a -o a", "  jump : a -o a\n  step : a -o a")
+    for problem in (path, swapped):
+        term = run(problem, "--proof")
+        assert run(problem, "--proof-graph") == compile_proof(problem, term)
+
     # The first field fails the later equality. Retrying the pair must
     # restore the binders of the polymorphic witness, including its given.
     retry = """%use foundation

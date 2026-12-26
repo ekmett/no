@@ -460,6 +460,22 @@ pub struct Hypotheses<'a> {
     pub givens: &'a [usize],
 }
 
+impl<'a> Elab<'a> {
+    fn candidate_scope(
+        &mut self,
+        names: Option<&'a Scope>,
+        givens: &[usize],
+    ) -> Result<(), String> {
+        self.names = names;
+        for &level in givens {
+            self.k.tick()?;
+            let domain = *self.locals.get(level).ok_or("invalid local class binder")?;
+            self.give(level, domain)?;
+        }
+        Ok(())
+    }
+}
+
 // Synthesis proposes ordinary unbraced syntax at the current lexical
 // depth. Dictionary resolution must use the same imports as the parser.
 pub fn candidate(
@@ -471,15 +487,7 @@ pub fn candidate(
 ) -> Result<Id, String> {
     let written = HashSet::new();
     let mut e = Elab::new(k, &written, locals.domains, None);
-    e.names = names;
-    for &level in locals.givens {
-        e.k.tick()?;
-        let domain = *locals
-            .domains
-            .get(level)
-            .ok_or("invalid local class binder")?;
-        e.give(level, domain)?;
-    }
+    e.candidate_scope(names, locals.givens)?;
     e.elaborate(term, expected).map(|(v, _)| v)
 }
 
@@ -1870,11 +1878,13 @@ pub fn premises(
     head: Id,
     ty: Id,
     goal: Id,
-    locals: &[Id],
+    locals: Hypotheses<'_>,
+    scope: Option<&Scope>,
 ) -> Result<Vec<Premise>, String> {
     let written = HashSet::new();
-    let mut e = Elab::new(k, &written, locals, None);
-    let d = locals.len();
+    let mut e = Elab::new(k, &written, locals.domains, None);
+    let d = locals.domains.len();
+    let mut implicit = Vec::new();
     let mut t = ty;
     let mut pos = 0;
     let mut needs = Vec::new();
@@ -1883,7 +1893,13 @@ pub fn premises(
         let Pi(q, a, b, vis) = e.k.node(t) else { break };
         pos += 1;
         let arg = match vis {
-            Binder::Implicit => e.fresh(head, pos),
+            Binder::Implicit => {
+                let hole = e.fresh(head, pos);
+                if scope.is_some() && q == Qty::Many && e.k.has_classes() {
+                    implicit.push((hole, a));
+                }
+                hole
+            }
             Binder::Arrow => {
                 needs.push(Premise {
                     grade: q,
@@ -1911,6 +1927,15 @@ pub fn premises(
     let result = e.copy(t, d, d, None, true)?;
     if !e.k.equal_at(result, goal, d)? {
         return Err("different conclusion".to_string());
+    }
+    // The final elaborator can insert a widening or project a different
+    // result at these targets. Defer lookup where that can change inference.
+    if !implicit.is_empty() && result != INT && !matches!(e.k.node(result), Pi(..) | With(..)) {
+        e.candidate_scope(scope, locals.givens)?;
+        for (hole, dom) in implicit {
+            e.request_dictionary(hole, Qty::Many, dom)?;
+        }
+        e.check_dictionaries()?;
     }
     for step in &mut needs {
         step.domain = e.copy(step.domain, d, d, None, true)?;

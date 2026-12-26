@@ -127,6 +127,22 @@ impl Elab<'_> {
             })
     }
 
+    // A missing instance for a fixed carrier rules out every completion
+    // of the remaining premises. Never bind the holes here. An unresolved
+    // carrier can still be determined by one of the explicit operands.
+    pub(super) fn check_dictionaries(&mut self) -> Result<(), String> {
+        for i in 0..self.dictionaries.requests.len() {
+            let (hole, goal) = self.dictionaries.requests[i];
+            let depth = self.holes[&hole].depth;
+            let carrier = self.copy(goal.carrier, depth, depth, None, false)?;
+            if self.k.fixed_under(carrier, depth) {
+                let head = self.k.whnf(carrier)?;
+                self.evidence(goal, depth, head)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn resolve_dictionaries(
         &mut self,
         first: usize,

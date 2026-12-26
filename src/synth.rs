@@ -953,7 +953,19 @@ impl Search<'_> {
             }
             _ => return Ok(None),
         };
-        let needs = crate::elab::premises(self.k, head, ty, goal, &self.domains);
+        // Decoded paths retain their original alternatives and charges.
+        let scope = self.address.is_none().then_some(self.source.scope);
+        let needs = crate::elab::premises(
+            self.k,
+            head,
+            ty,
+            goal,
+            Hypotheses {
+                domains: &self.domains,
+                givens: &self.givens,
+            },
+            scope,
+        );
         self.k.check_budget()?;
         let Ok(needs) = needs else { return Ok(None) };
         if !needs.iter().any(|p| p.grade == Qty::One) && available[limit..].contains(&Qty::One) {
