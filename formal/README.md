@@ -6362,6 +6362,17 @@ is at least `2^253 − 1 − 5n` in plain mode and `2^253 − 1 − 9n` after
 the extra padded-mode exclusion. The verifier verdict is never a
 sampling condition.
 
+[GoldScript.execution](GoldScript.lean) constructs both histories
+and the submitted file list by running a deterministic program on
+each finite ideal tape. The program chooses its next group from
+previously observed streams. Its budget and decoder laws must hold
+on every reached branch, including refusals. `binding` shows that
+two submitted files sharing a stream and lane use exactly the same
+role, request and answer. [GoldPathDecode](GoldPathDecode.lean)
+supplies the first-use decoders for both ordered path batches and
+the early cubic fold. A refusal reveals the stream while preserving
+the unused fold budget.
+
 [CheckedPaths.lean](CheckedPaths.lean) checks finite maps of opened rows.
 For a fixed transcript and certified coset, `check_iff` equates the
 coalesced fold and composition checks with every original path, including
