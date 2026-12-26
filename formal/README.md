@@ -6558,8 +6558,9 @@ the explicit size check. `GoldWire.too_long` proves that an oversized
 source fails at the reader boundary.
 
 [PublicGold.correct](PublicGold.lean) starts from the original plan,
-a natural or signed source and explicit displayed arguments. The
-[statement reader](PublicStatement.lean) derives the specialized
+a natural or signed source and an explicit case file. The case can
+contain displayed arguments and, for a natural query, named local
+values. The [statement reader](PublicStatement.lean) derives the specialized
 plan before any oracle draw. The verifier derives it independently
 of the proof. For an exported plan, `PublicGold.source` equates
 satisfaction of the original query with those public arguments to
@@ -6570,18 +6571,51 @@ and computes sums and products with known operands. The driver replaces
 each derived public wire with a literal. The [reduction](PublicReduce.lean)
 checks gates whose wires are all public and keeps every other gate in
 order. `PublicStatement.projected` proves that projecting the assignment
-preserves every wire value. `PublicStatement.restored` recovers a
+preserves the original physical wires as a prefix, including when
+publication adds arithmetic. `PublicStatement.restored` recovers a
 checked original assignment matching the supplied public values.
 
 When no equation remains, the driver checks the case exactly and refuses
 any proof submission. Any unconstrained variables can take zero.
 Otherwise the reduced plan and its comparison expansion must fit
-their respective readers. For one
-fixed derived plan, `Fixed.receivers` bounds false acceptance in
-either mode. `Fixed.plain` and `Fixed.padded` transfer availability
-to the enabled writers. The padded result includes the same
-observation and simulation bounds for the remaining private inputs.
+their respective readers. For one fixed derived plan,
+`Fixed.receivers` bounds false acceptance in either mode. `Fixed.plain`
+and `Fixed.padded` transfer availability to the enabled writers.
+The padded result includes the same observation and simulation
+bounds for the remaining private inputs.
 Choosing new claims after oracle calls falls outside this theorem.
+
+[PublicDisclosure.correct](PublicDisclosure.lean) follows the case file
+from [publication](PublicPublish.lean) through specialization to the
+padded byte writer and the public-case verifier. The record may
+determine the case. For example, marking the square of a private sum
+can disclose `score=49` for both `1 6` and `2 5`. The experiment fixes
+that canonical UTF-8 line, including its final LF, before drawing a
+suite or proof tape and before running either observer. It compares
+all records publishing those exact bytes on the same original plan
+and query. The two private records and their projected assignments
+are excluded from the observation.
+
+For an admitted residual plan, `PublicDisclosure.common` uses one
+sufficiently large ideal suite allocation and one simulator for all
+those inputs. The visible output includes the case and plan bytes,
+both chronological call logs and results, the optional proof, and
+the verifier decision. Every attempt counts, including refusal.
+With `Q` prelude calls, `N` later probe calls and `h` prior nonces,
+write `ε = 3·2^254/2^512 + (Q + N + 23,212,055 + h + 3)/2^256`.
+The reader and audit get an allowance of 23,212,055 calls.
+The probability of any event differs by at most `2ε` between
+two such records.
+The bound against the finite byte simulator is `ε + 2/2^256` for
+each record. The tighter pairwise bound uses the common ideal
+conditional draws directly. The writer retains the [padded
+availability bound](GoldPaddedRate.lean). The probability of no
+accepted simulated file is at most that bound plus `ε + 2/2^256`.
+
+The statement assumes the same observer programs and nonce history,
+an ideal suite distribution, independent uniform random bytes and
+faithful byte transport. The proof covers one attempt. It makes no
+claim about timing, OS randomness or concrete hash security.
 
 [GoldCorrect.raw](GoldCorrect.lean) bounds acceptance by the actual
 Lean byte verifier [GoldCRTReader.verify](GoldCRTReader.lean) for

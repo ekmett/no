@@ -1233,16 +1233,35 @@ also requires the public source file to fit 256 KiB. The result covers
 the pure read transitions. It assumes that file operations supply the
 requested bytes or report end of file faithfully.
 
-[PublicGold.correct](formal/PublicGold.lean) covers displayed argument
-values in both query formats. Fix the original public plan, source and
-claims before sampling. The verifier [derives the specialized
-plan](formal/PublicStatement.lean) from those inputs. The same bounds
-then apply to that one plan, subject to its writer limits. They do not
-sum over different choices of displayed values. The verifier propagates
+[PublicGold.correct](formal/PublicGold.lean) covers displayed arguments
+in both query formats and named values in natural queries. Fix the
+original public plan, source and claims before sampling. The verifier
+[derives the specialized plan](formal/PublicStatement.lean) from those
+inputs. The same bounds then apply to that one plan, subject to its
+writer limits. They do not sum over choices of public values.
+The verifier propagates
 public values and [checks fully determined gates](formal/PublicReduce.lean)
 before sampling. Any gate that still reads a variable remains in the
 proof obligation. If no equation remains, the exact check suffices and
 the proof reader refuses, even when some variables are unconstrained.
+
+[PublicDisclosure.correct](formal/PublicDisclosure.lean) lets the case
+file come from `--publish` on a private record. It compares records
+for the same source and plan that publish **identical case bytes**.
+The case must be fixed before the first oracle call and before any
+proof randomness. The public values themselves can reveal information.
+
+For an admitted padded residual plan, the probability of any event
+on the visible case, residual plan, logs, results, optional proof
+and verifier decision differs between two such records by at most
+`2·(3·2^254/2^512 + (Q + N + 23,212,055 + h + 3)/2^256)`.
+Here `Q` bounds prelude calls, `N` bounds later probe calls before
+the reader and audit, and `h` counts prior nonces. Fix the same
+programs and history in both experiments. Use the same ideal suite
+distribution and independent uniform writer bytes. The bound includes
+refusals without conditioning on success. It excludes private files,
+timing, repeated attempts and concrete hash or operating-system
+guarantees.
 
 ### Raw byte observers
 

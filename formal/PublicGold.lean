@@ -1,8 +1,8 @@
 import PublicStatement
 import GoldBytes
 
-/- The verifier receives the original plan, relation and displayed
-   arguments. It derives the reduced plan before any oracle calls.
+/- The verifier receives the original plan, relation and public
+   case. It derives the reduced plan before any oracle calls.
    Only that one public statement indexes the probability bound. -/
 namespace No.PublicGold
 open Encoding (Bytes)
@@ -306,10 +306,10 @@ theorem bounded (plan : ByteArray) (relation : Relation ByteArray) (claims : Byt
         intro s h sub room
         exact ⟨hit,sent,ready sub room⟩
 
-/-- Fix all three public files before sampling. The displayed pins
-    cannot depend on a proof, an assignment or the sampled suite.
-    When no equation remains the exact public check uses none of
-    the random streams. -/
+/-- Fix all three public files before sampling. The case may disclose
+    selected values from a checked assignment. Its bytes are fixed
+    before the first oracle call and before drawing proof randomness.
+    When no equation remains the exact check needs no random stream. -/
 theorem correct (plan : ByteArray) (relation : Relation ByteArray) (claims : ByteArray)
     (history : List Bytes) (before : Program B) (probe : List Entry × B → RawPrivacy.Observer A)
     (obs : Observer) :
