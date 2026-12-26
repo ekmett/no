@@ -75,15 +75,19 @@ structure ClassScope (snap : Snapshot) (src : EventText.ModuleSource.Source) whe
   ordinary : EventText.ModuleAssembly.assemble src = none
   route : ClassRoute snap src
 
-structure ClassProgram (snap : Snapshot) (src : EventText.ModuleSource.Source)
+structure ClassInput (snap : Snapshot) (src : EventText.ModuleSource.Source)
     extends ClassScope snap src where
   plain : usesRefinement src = false
   assembly : EventText.ModuleClassAssembly.Assembly
   assembled : EventText.ModuleClassAssembly.assemble src = some assembly
   certificate : ModuleClassDeclarations.Certificate assembly.probe
   prepared : ModuleClassDeclarations.prepare assembly.probe = some certificate
-  typed : ModuleClassPlan.Program assembly certificate
-  built : ModuleClassPlan.compile assembly certificate = some typed
+
+structure ClassProgram (snap : Snapshot) (src : EventText.ModuleSource.Source)
+    extends ClassInput snap src where
+  contextual : Bool
+  typed : ModuleClassPlan.Program assembly certificate contextual
+  built : ModuleClassPlan.compileWith assembly certificate contextual = some typed
 
 abbrev ClassProgram.program {snap src} (c : ClassProgram snap src) := c.typed.q
 
@@ -269,6 +273,13 @@ private def publish (resolved : EventText.ModuleSnapshot.resolve snap = some src
     (f : Front snap src) : Option (Target snap) :=
   (emit snap f.program.tape).map (finish resolved f)
 
+-- A candidate wins only after tagging, rendering and decoding. Both
+-- attempts share the same prepared declarations and public source.
+def classAttempt (resolved : EventText.ModuleSnapshot.resolve snap = some src)
+    (input : ClassInput snap src) (contextual : Bool) : Option (Target snap) := do
+  let ⟨p,built⟩ ← (ModuleClassPlan.compileWith input.assembly input.certificate contextual).attach
+  publish resolved (.classes ⟨input,contextual,p,built⟩)
+
 private def classes (scope : ClassScope snap src)
     (resolved : EventText.ModuleSnapshot.resolve snap = some src) : Option (Target snap) := do
   if marked : usesRefinement src then
@@ -283,8 +294,9 @@ private def classes (scope : ClassScope snap src)
   else
     let ⟨a,assembled⟩ ← (EventText.ModuleClassAssembly.assemble src).attach
     let ⟨c,prepared⟩ ← (ModuleClassDeclarations.prepare a.probe).attach
-    let ⟨p,built⟩ ← (ModuleClassPlan.compile a c).attach
-    publish resolved (.classes ⟨scope,Bool.eq_false_iff.mpr marked,a,assembled,c,prepared,p,built⟩)
+    let input : ClassInput snap src :=
+      ⟨scope,Bool.eq_false_iff.mpr marked,a,assembled,c,prepared⟩
+    classAttempt resolved input false <|> classAttempt resolved input true
 
 -- All decisions, including the choice of horizon, are fixed before
 -- accepting a graph, an assignment or a proof.
@@ -302,6 +314,63 @@ def target (snap : Snapshot) : Option (Target snap) := do
 
 def planText (snap : Snapshot) := (target snap).map Target.text
 
+private theorem target_scope (resolved : EventText.ModuleSnapshot.resolve snap = some src)
+    (scope : ClassScope snap src) : target snap = classes scope resolved := by
+  have route : (!src.entry.imports.isEmpty || (snap.files.isEmpty &&
+      (Applications.headerAt snap.entry.path snap.entry.text).isNone)) = true := by
+    simpa [ClassRoute] using scope.route
+  unfold target
+  rw [Option.attach_eq_some _ ⟨src,resolved⟩]
+  simp only [Option.bind_eq_bind,Option.bind_some,dif_pos scope.selected]
+  split
+  · rename_i a overlap
+    rw [scope.ordinary] at overlap
+    contradiction
+  rw [dif_pos route]
+
+theorem target_classes (resolved : EventText.ModuleSnapshot.resolve snap = some src)
+    (input : ClassInput snap src) :
+    target snap = (classAttempt resolved input false <|> classAttempt resolved input true) := by
+  rw [target_scope resolved input.toClassScope]
+  unfold classes
+  rw [dif_neg (Bool.eq_false_iff.mp input.plain),
+    Option.attach_eq_some _ ⟨input.assembly,input.assembled⟩]
+  simp only [Option.bind_eq_bind,Option.bind_some]
+  rw [Option.attach_eq_some _ ⟨input.certificate,input.prepared⟩]
+  rfl
+
+-- Preserve the whole original target, including its graph inverse.
+theorem class_original (resolved : EventText.ModuleSnapshot.resolve snap = some src)
+    {input : ClassInput snap src} {t : Target snap}
+    (hit : classAttempt resolved input false = some t) : target snap = some t := by
+  rw [target_classes resolved input,hit]
+  rfl
+
+private theorem attempt_mode {resolved : EventText.ModuleSnapshot.resolve snap = some src}
+    {input : ClassInput snap src} {mode : Bool} {t : Target snap}
+    (hit : classAttempt resolved input mode = some t)
+    {c : ClassProgram snap t.src} (front : t.front = .classes c) : c.contextual = mode := by
+  obtain ⟨⟨p,built⟩,_,published⟩ := Option.bind_eq_some_iff.mp hit
+  obtain ⟨_,_,rfl⟩ := Option.map_eq_some_iff.mp published
+  cases front
+  rfl
+
+theorem class_contextual_iff {t : Target snap} (hit : target snap = some t)
+    {c : ClassProgram snap t.src} (front : t.front = .classes c) :
+    c.contextual = true ↔ classAttempt t.resolved c.toClassInput false = none := by
+  rw [target_classes t.resolved c.toClassInput] at hit
+  cases old : classAttempt t.resolved c.toClassInput false with
+  | none =>
+    rw [old] at hit
+    exact iff_of_true (attempt_mode (mode:=true) hit front) rfl
+  | some prior =>
+    rw [old] at hit
+    simp [attempt_mode (old.trans hit) front]
+
+#print axioms target_classes
+#print axioms class_original
+#print axioms class_contextual_iff
+
 -- Fix the source, its checked class scope and its declaration table.
 -- A failed original attempt and its replacement never coexist as plans.
 theorem plan_selected {q : Request src} {c : Certificate q.assembly.probe}
@@ -310,17 +379,7 @@ theorem plan_selected {q : Request src} {c : Certificate q.assembly.probe}
     (parsed : RefineSource.read src = some q)
     (prepared : ModuleClassDeclarations.prepare q.assembly.probe = some c) :
     planText snap = (select snap q c).map fun v => v.output.text := by
-  have route : (!src.entry.imports.isEmpty || (snap.files.isEmpty &&
-      (Applications.headerAt snap.entry.path snap.entry.text).isNone)) = true := by
-    simpa [ClassRoute] using scope.route
-  unfold planText target
-  rw [Option.attach_eq_some _ ⟨src,resolved⟩]
-  simp only [Option.bind_eq_bind,Option.bind_some,dif_pos scope.selected]
-  split
-  · rename_i a overlap
-    rw [scope.ordinary] at overlap
-    contradiction
-  rw [dif_pos route]
+  rw [planText,target_scope resolved scope]
   unfold classes
   rw [dif_pos marked,Option.attach_eq_some _ ⟨q,parsed⟩]
   simp only [Option.bind_eq_bind,Option.bind_some]

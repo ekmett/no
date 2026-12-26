@@ -72,14 +72,19 @@ def determines : Ty → Bool
   | .tvar 0 => true
   | _ => false
 
-structure Call (a : Assembly) (c : Certificate a.probe) (method carrier dict : Nat) : Prop where
+structure Specialization (a : Assembly) (c : Certificate a.probe) (method carrier dict : Nat) : Prop where
   invokes : Invokes c.registration method
   dictionary : (c.registration.instances.lookup carrier).map Prod.fst = some dict
   head : Visible a (c.registration.header.objects.map Prod.fst) method
-  atom : Visible a c.registration.header.atoms carrier
   provider : Provided a c.registration carrier dict
   inferred : ∃ domain result, (c.declarations.map normal)[method]? =
     some (.allTy (.arr .many domain result)) ∧ determines result
+
+-- A direct call can name its carrier. A specialization alone still
+-- needs an enclosing argument to justify an invisible carrier.
+structure Call (a : Assembly) (c : Certificate a.probe) (method carrier dict : Nat)
+    : Prop extends Specialization a c method carrier dict where
+  atom : Visible a c.registration.header.atoms carrier
 
 variable {a : Assembly} {c : Certificate a.probe}
 
@@ -113,6 +118,33 @@ structure Head (a : Assembly) (c : Certificate a.probe) (s : Scope) where
   result : Result s ty term usage
   legal : Legal a c s.objects.length active term
 
+-- Counts are arguments supplied so far. Visible heads include their
+-- two implicit arguments. Private calls count only explicit operands.
+inductive Origin where
+  | plain
+  | visible (slot given : Nat)
+  | privateCall (slot extra carrier : Nat)
+  deriving DecidableEq
+
+inductive Leaf (a : Assembly) (c : Certificate a.probe) (n : Nat) : Origin → Bool → Proof → Prop where
+  | plain {t : Proof} : Legal a c n false t → Leaf a c n .plain false t
+  | visible {m k d : Nat} {dom b : Ty} : Call a c m k d →
+      Leaf a c n (.visible m 2) true
+        (.app .many dom (.atTy b (.base (.atom k)) (.localVar (n+m))) (.localVar (n+d)))
+  | privateCall {m k d : Nat} {dom b : Ty} : Specialization a c m k d →
+      2 ≤ k → ¬ Visible a c.registration.header.atoms k →
+      Leaf a c n (.privateCall m 0 k) true
+        (.app .many dom (.atTy b (.base (.atom k)) (.localVar (n+m))) (.localVar (n+d)))
+
+structure Candidate (a : Assembly) (c : Certificate a.probe) (s : Scope) where
+  ty : Ty
+  term : Proof
+  active : Bool
+  usage : UseCount.Pair
+  result : Result s ty term usage
+  origin : Origin
+  legal : Leaf a c s.objects.length origin active term
+
 -- An inventory is shared across all lexical scopes. No method is
 -- specialized until a concrete result carrier is requested.
 structure Inventory (a : Assembly) (c : Certificate a.probe) where
@@ -145,37 +177,55 @@ private def counted (f : Usage.Flow) : Option {x : UseCount.Pair // UseCount.Cer
 
 variable {s : Scope}
 
-private def admit (ty : Ty) (term : Proof) {on : Bool}
-    (legal : Legal a c s.objects.length on term) : Option (Head a c s) := do
+private def checked (s : Scope) (ty : Ty) (term : Proof) :
+    Option {u : UseCount.Pair // Result s ty term u} := do
   if ok : term.fitsIn s.motives s.types s.indices ∧ Index.check s.context ty term then
     let ⟨usage,cert⟩ ← counted (term.flow s.grades)
-    return ⟨ty,term,on,usage,⟨ok.1,ok.2,cert⟩,legal⟩
+    return ⟨usage,ok.1,ok.2,cert⟩
   failure
 
-private structure Dictionary (a : Assembly) (c : Certificate a.probe) (k : Nat) where
+private def admit (ty : Ty) (term : Proof) {on : Bool}
+    (legal : Legal a c s.objects.length on term) : Option (Head a c s) := do
+  let ⟨usage,ok⟩ ← checked s ty term
+  return ⟨ty,term,on,usage,ok,legal⟩
+
+private structure Dictionary (a : Assembly) (c : Certificate a.probe) (k : Nat) (seen : Bool) where
   slot : Nat
   lookup : (c.registration.instances.lookup k).map Prod.fst = some slot
-  carrier : Visible a c.registration.header.atoms k
+  carrier : Visible a c.registration.header.atoms k ↔ seen = true
   provider : Provided a c.registration k slot
 
-private def select (i : Inventory a c) (k : Nat) : Option (Dictionary a c k) := do
+private def dictionary (i : Inventory a c) (k : Nat) :
+    Option ((seen : Bool) × Dictionary a c k seen) := do
   let r := c.registration
   let ⟨label,atKey⟩ ← (r.header.atoms[k]?).attach
   let ⟨d,look⟩ ← ((r.instances.lookup k).map Prod.fst).attach
   let start := ModuleClassClosed.first r
   let ⟨p,atSlot⟩ ← (a.providers[d-start]?).attach
-  if ok : start ≤ d ∧ i.visible.contains label ∧ p.owner.all a.imports.contains ∧
+  if ok : start ≤ d ∧ p.owner.all a.imports.contains ∧
       label = p.inst.carrier ∧ i.names[d]? = some (instanceName a.probe.name p.inst.carrier) then
     have direct : ModuleClassClosed.Direct a.imports p := by
-      have found := ok.2.2.1
+      have found := ok.2.1
       unfold ModuleClassClosed.Direct
       cases owner : p.owner <;> simp_all [Option.all]
-    return ⟨d,look,⟨label,atKey,by simpa [i.known,Std.HashSet.contains_ofList] using ok.2.1⟩,
-      ok.1,p,atSlot,direct,by rw [atKey,ok.2.2.2.1],by simpa [i.labels] using ok.2.2.2.2⟩
+    have visibility : Visible a r.header.atoms k ↔ i.visible.contains label = true := by
+      simp [Visible,atKey,i.known,Std.HashSet.contains_ofList]
+    return ⟨i.visible.contains label,d,look,visibility,
+      ok.1,p,atSlot,direct,by rw [atKey,ok.2.2.1],by simpa [i.labels] using ok.2.2.2⟩
   failure
 
-private def specialize (i : Inventory a c) (s : Scope) {k : Nat}
-    (d : Dictionary a c k) (j : Nat) : Option (Head a c s) := do
+private def select (i : Inventory a c) (k : Nat) : Option (Dictionary a c k true) := do
+  let ⟨true,d⟩ ← dictionary i k | failure
+  return d
+
+private structure InstanceHead (a : Assembly) (c : Certificate a.probe) (j k d : Nat) where
+  dom : Ty
+  body : Ty
+  ret : Ty
+  call : Specialization a c j k d
+
+private def inferHead (i : Inventory a c) {k : Nat} {seen : Bool}
+    (d : Dictionary a c k seen) (j : Nat) : Option (InstanceHead a c j k d.slot) := do
   if hit : j ∈ i.reached.slots then
     let visible ← i.name j
     let ⟨ty,atSlot⟩ ← (i.globals[j]?).attach
@@ -184,11 +234,16 @@ private def specialize (i : Inventory a c) (s : Scope) {k : Nat}
     let b := Ty.arr .many domain result
     let atom := Ty.base (.atom k)
     let .arr .many dom ret := normal (instTy b atom) | failure
-    let call : Call a c j k d.slot := ⟨i.reached.invokes j hit,d.lookup,
-      visible.down,d.carrier,d.provider,domain,result,
+    let call : Specialization a c j k d.slot := ⟨i.reached.invokes j hit,d.lookup,
+      visible.down,d.provider,domain,result,
       by simpa [i.decls] using atSlot,by simpa [guard] using enabled⟩
-    return ← admit ret _ (.call (dom:=dom) (b:=b) call)
+    return ⟨dom,b,ret,call⟩
   failure
+
+private def specialize (i : Inventory a c) (s : Scope) {k : Nat}
+    (d : Dictionary a c k true) (j : Nat) : Option (Head a c s) := do
+  let h ← inferHead i d j
+  admit h.ret _ (.call (dom:=h.dom) (b:=h.body) ⟨h.call,d.carrier.mpr rfl⟩)
 
 -- Inspect one proposed specialized head without generating a row.
 def dispatch (i : Inventory a c) (s : Scope) (carrier method : Nat) :
@@ -239,6 +294,36 @@ def heads (i : Inventory a c) (s : Scope) (carrier : Nat) : List (Head a c s) :=
     | some d => (r.methods ++ r.helpers).filterMap fun e => specialize i s d e.1
   calls ++ seeds i s carrier ++ bound a c s carrier
 
+private def candidate (ty : Ty) (term : Proof) {on : Bool} {o : Origin}
+    (legal : Leaf a c s.objects.length o on term) : Option (Candidate a c s) := do
+  let ⟨u,ok⟩ ← checked s ty term
+  return ⟨ty,term,on,u,ok,o,legal⟩
+
+private def plain (h : Head a c s) : Option (Candidate a c s) :=
+  if off : h.active = false then
+    some ⟨h.ty,h.term,false,h.usage,h.result,.plain,.plain (off ▸ h.legal)⟩
+  else none
+
+-- Only the application rule can discharge a private call's obligation.
+-- Seeds always need a visible carrier, even in an operand position.
+def candidates (i : Inventory a c) (s : Scope) (carrier : Nat) (allowPrivate : Bool) :
+    List (Candidate a c s) :=
+  let r := c.registration
+  let slots := r.methods ++ r.helpers
+  let calls := match dictionary i carrier with
+    | some ⟨true,d⟩ => slots.filterMap fun e => do
+      let h ← inferHead i d e.1
+      candidate h.ret _ (.visible (dom:=h.dom) (b:=h.body) ⟨h.call,d.carrier.mpr rfl⟩)
+    | some ⟨false,d⟩ =>
+      if ok : allowPrivate ∧ 2 ≤ carrier then
+        slots.filterMap fun e => do
+          let h ← inferHead i d e.1
+          candidate h.ret _ (.privateCall (dom:=h.dom) (b:=h.body) h.call ok.2
+            (fun v => Bool.false_ne_true (d.carrier.mp v)))
+      else []
+    | none => []
+  calls ++ (seeds i s carrier ++ bound a c s carrier).filterMap plain
+
 variable {n m k d : Nat} {e : Proof} {on : Bool}
 
 -- The grammar permits type application only inside a specialized call.
@@ -252,7 +337,7 @@ def active : Proof → Bool
 theorem Legal.isActive (h : Legal a c n on e) : active e = on := by
   induction h <;> simp_all [active]
 
-theorem Call.selects (call : Call a c m k d) (n : Nat) :
+theorem Specialization.selects (call : Specialization a c m k d) (n : Nat) :
     Selected c.registration n (n+m) k (n+d) ∨
       Called c.registration n (n+m) k (n+d) := by
   have lookup := call.dictionary
@@ -263,7 +348,7 @@ theorem Call.selects (call : Call a c m k d) (n : Nat) :
 
 -- The selected method or helper and its particular dictionary were both
 -- checked against their own strict prefix, even if absent from a graph.
-theorem Call.typed (call : Call a c m k d) :
+theorem Specialization.typed (call : Specialization a c m k d) :
     ∃ body raw,
       ((m,body) ∈ c.registration.methods ∨ (m,body) ∈ c.registration.helpers) ∧
       c.registration.instances.lookup k = some (d,raw) ∧
@@ -282,8 +367,25 @@ theorem Call.typed (call : Call a c m k d) :
     c.bodies _ (List.mem_append_right _ (List.mem_map_of_mem (f:=Prod.snd) registered))
   exact ⟨body,raw,List.mem_append.mp mem,found,⟨checked⟩,⟨instanceBody⟩⟩
 
-theorem Call.unique {m' d' : Nat} (left : Call a c m k d) (right : Call a c m' k d') :
+theorem Specialization.unique {m' d' : Nat} (left : Specialization a c m k d)
+    (right : Specialization a c m' k d') :
     d = d' := Option.some.inj (left.dictionary.symm.trans right.dictionary)
+
+theorem Call.selects (call : Call a c m k d) (n : Nat) :
+    Selected c.registration n (n+m) k (n+d) ∨
+      Called c.registration n (n+m) k (n+d) :=
+  call.toSpecialization.selects n
+
+theorem Call.typed (call : Call a c m k d) :
+    ∃ body raw,
+      ((m,body) ∈ c.registration.methods ∨ (m,body) ∈ c.registration.helpers) ∧
+      c.registration.instances.lookup k = some (d,raw) ∧
+      Nonempty (SourceEntry c.registration c.declarations (m,body)) ∧
+      Nonempty (SourceEntry c.registration c.declarations (d,raw)) :=
+  call.toSpecialization.typed
+
+theorem Call.unique {m' d' : Nat} (left : Call a c m k d) (right : Call a c m' k d') :
+    d = d' := left.toSpecialization.unique right.toSpecialization
 
 theorem Legal.coherent (h : Legal a c n on e) : Coherent c.registration n e := by
   induction h with
@@ -360,8 +462,12 @@ theorem Legal.dispatch (h : Legal a c n true e) :
     · obtain ⟨_,_,_,_,occ,hit⟩ := r right.symm
       exact ⟨_,_,_,_,.right occ,hit⟩
 
+#print axioms candidates
 #print axioms heads
 #print axioms dispatch
+#print axioms Specialization.selects
+#print axioms Specialization.typed
+#print axioms Specialization.unique
 #print axioms Call.selects
 #print axioms Call.typed
 #print axioms Call.unique
@@ -375,7 +481,6 @@ private theorem admit_ok {h : Head a c s} {on : Bool} {t : Ty} {e : Proof}
     {ok : Legal a c s.objects.length on e} (got : admit t e ok = some h) :
     h.ty = t ∧ h.term = e ∧ h.active = on := by
   unfold admit at got
-  split at got <;> try contradiction
   obtain ⟨_,_,eq⟩ := Option.bind_eq_some_iff.mp got
   cases eq
   exact ⟨rfl,rfl,rfl⟩
@@ -425,27 +530,12 @@ private theorem dispatch_at {i : Inventory a c} {k j : Nat} {h : Head a c s}
   obtain ⟨d,found,read⟩ := Option.bind_eq_some_iff.mp hit
   simp only [found,Option.bind_eq_bind,Option.bind_some]
   unfold specialize at read ⊢
-  split at read <;> try contradiction
-  rename_i active
-  dsimp only at read
-  obtain ⟨visible,seen,more⟩ := Option.bind_eq_some_iff.mp read
-  obtain ⟨⟨ty,atSlot⟩,slot,step⟩ := Option.bind_eq_some_iff.mp more
-  dsimp only at step
-  split at step <;> try contradiction
-  rename_i domain result
-  obtain ⟨⟨_,enabled⟩,flag,next⟩ := Option.bind_eq_some_iff.mp step
-  split at next <;> try contradiction
-  simp only [bind_pure] at next
-  rename_i dom ret specialized
-  obtain ⟨ty,term,_⟩ := admit_ok next
-  have call : Call a c j k d.slot := by
-    apply h.legal.calls (depth:=s.objects.length)
-    rw [term]
-    exact .call rfl rfl
-  refine ⟨dom,.arr .many domain result,d.slot,call,term,?_⟩
+  obtain ⟨v,chosen,ok⟩ := Option.bind_eq_some_iff.mp read
+  obtain ⟨ty,term,_⟩ := admit_ok ok
+  refine ⟨v.dom,v.body,d.slot,⟨v.call,d.carrier.mpr rfl⟩,term,?_⟩
   intro s'
-  simp only [ty,dif_pos active,seen,slot,flag,Option.bind_eq_bind,Option.bind_some,specialized]
-  rw [← Option.bind_eq_bind,bind_pure]; rfl
+  rw [ty,chosen]
+  rfl
 
 -- Active inventory entries came from exactly the same specialization
 -- as the direct reader. The global's slot identifies the query.
@@ -486,7 +576,7 @@ theorem dispatch_outer {i : Inventory a c} {k j d : Nat} {h : Head a c s}
     rw [CaseFlow.lookup slots.1.2,CaseFlow.lookup slots.2]
     rfl
   obtain ⟨cert,present⟩ := Option.isSome_iff_exists.mp countedShape
-  unfold admit
+  unfold admit checked
   rw [dif_pos ⟨fits,verify⟩]
   simp only [present]
   exact ⟨_,rfl,rfl,rfl⟩

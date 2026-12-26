@@ -28,7 +28,7 @@ theorem inScope_iff {stop t} : inScope stop t = true ↔ InScope stop t := by
 
 -- Reserve one depth budget per expanded signature node. The meter is
 -- shared by all declarations, the target and the submitted proof.
-def allowance : Nat := 32768 * 256
+def allowance : Nat := Eliminators.Signature.revealLimit
 
 def formation (rows : Array Entry) : List Entry → Nat → Nat → Option Nat
   | [],_,fuel => some fuel
@@ -67,7 +67,7 @@ def checkGraph (s : Source) (dag : String) (left : Nat) :
   let rows := s.decls.toArray
   let some g := read s dag | throw .graph
   unless inScope rows.size g.term do throw .graph
-  let some (u,rest) := check rows s.goal g.term left | throw .proof
+  let some (u,rest) := check rows s.goal g.term left (expand := true) | throw .proof
   unless Usage.run u [] = some [] do throw .usage
   return (g,rest)
 

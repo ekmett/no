@@ -201,24 +201,26 @@ theorem sound (ok : Record.check t.tape ws = true) : ∃ term, Solution t term :
   obtain ⟨e,_,solution⟩ := t.extract ok
   exact ⟨e,solution⟩
 
--- Because the compiler checks every row, linear usage is the only
--- remaining condition on any combination of its actual operands.
+-- The compiler checked every operand in strict mode. For any actual
+-- selection the graph checker therefore infers exactly that same flow,
+-- even before we test linear usage. This implication is local to the
+-- certified rows and does not assume that all graph terms are strict.
+theorem accounting (term : instantiatePick t.s t.bs p = some e) :
+    ∃ u, t.s.signature.check t.s.goal e = some u ∧
+      t.s.signature.check t.s.goal e true = some u ∧
+      (Usage.run u [] = some [] ↔ Select.Valid t.s.linear (layout t.bs) p) := by
+  simp only [instantiatePick,Option.bind_eq_bind,Option.bind_eq_some_iff,pure,Option.some.injEq] at term
+  obtain ⟨b,atB,xs,choice,rfl⟩ := term
+  obtain ⟨_,_,good⟩ := t.certified_at atB
+  obtain ⟨flow,test,agree⟩ := Call.accounting good choice
+  refine ⟨flow,test,Eliminators.Signature.check_expand test,?_⟩
+  simp [agree,Select.Valid,layout,atB,selected_reads,choice]
+
 theorem valid_iff (term : instantiatePick t.s t.bs p = some e) :
     Select.Valid t.s.linear (layout t.bs) p ↔
       ∃ u, t.s.signature.check t.s.goal e = some u ∧ Usage.run u [] = some [] := by
-  constructor
-  · intro valid
-    obtain ⟨_,found,solution⟩ := t.realize valid
-    cases Option.some.inj (term.symm.trans found)
-    exact solution.checked
-  · rintro ⟨u,typed,ran⟩
-    simp only [instantiatePick,Option.bind_eq_bind,Option.bind_eq_some_iff,pure,Option.some.injEq] at term
-    obtain ⟨b,atB,xs,choice,rfl⟩ := term
-    obtain ⟨_,_,good⟩ := t.certified_at atB
-    obtain ⟨flow,test,agree⟩ := Call.accounting good choice
-    cases Option.some.inj (typed.symm.trans test)
-    exact ⟨_,_,(List.getElem?_map).trans (congrArg (Option.map _) atB),
-      (selected_reads _ _).trans (congrArg (Option.map _) choice),agree.mp ran⟩
+  obtain ⟨_,checked,_,run⟩ := t.accounting term
+  simp [checked,run]
 
 theorem complete (solution : Solution t e) :
     ∃ words, Record.check t.tape words = true ∧ t.read words = some e := by
@@ -259,7 +261,9 @@ private theorem projection (hit : project dag t.s t.bs t.left = some p) :
   obtain ⟨s,h,u,cert⟩ := LFRelative.sound yes
   cases Option.some.inj ((parse_iff.mpr cert.parsed).symm.trans t.parsed)
   cases Option.some.inj (cert.decoded.symm.trans graph)
-  exact ⟨yes,(t.valid_iff shown).mpr ⟨u,cert.checked,cert.usage⟩,_,graph,shown⟩
+  obtain ⟨_,_,expanded,run⟩ := t.accounting shown
+  cases Option.some.inj (cert.checked.symm.trans expanded)
+  exact ⟨yes,run.mp cert.usage,_,graph,shown⟩
 
 theorem inputs_iff : t.inputs dag = some ws ↔
     Record.check t.tape ws = true ∧ verify t.code dag = true ∧
@@ -354,6 +358,7 @@ theorem supported_terms :
 
 #print axioms validSource
 #print axioms checked
+#print axioms accounting
 #print axioms valid_iff
 #print axioms realize
 #print axioms extract

@@ -211,7 +211,7 @@ theorem constructor_slot {p q : Nat} {is js xs ys : List Raw} {j k}
 
 private theorem leaf {r} (step : σ.infer t = some r) : Has σ t r.ty r.flow := by
   have plain : ∀ b, t ≠ .lam b := by rintro b rfl; simp [Signature.infer] at step
-  exact .spine (by rw [Signature.check.eq_2 _ _ _ plain,step]; simp [Signature.fit,Signature.agrees])
+  exact .spine (by rw [Signature.check.eq_2 _ _ _ _ plain,step]; simp [Signature.fit,Signature.agrees])
 
 private theorem feed_step {z : Raw} {u result}
     (fn : Has σ z a u) {accept : Raw → Option Flow}

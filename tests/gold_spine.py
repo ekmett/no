@@ -431,6 +431,73 @@ spare : {0 a : type, w d : action a}. a = a d => start
     run(projection, "--verify-gold-spine", "plain", source, proof, reject=True)
 
 
+def contextual_dispatch(directory):
+    # Both providers are direct. Only paint and ops import shades.
+    source = directory / "use.no"
+    (directory / "flags.no").write_text("%data flag : type where\n  high : flag\n")
+    (directory / "shades.no").write_text("%data hue : type where\n  red : hue\n")
+    (directory / "ops.no").write_text("""%import flags
+%import shades
+%class action a where
+  start : a
+  echo : flags::flag -> a
+  emit : flags::flag -o shades::hue -> a
+""")
+    imports = "%import flags\n%import ops\n"
+    (directory / "paint.no").write_text(imports + """%import shades
+%instance ops::action shades::hue where
+  start = shades::red
+  echo y = shades::red
+  emit x h = case x of
+    flags::high => shades::red
+""")
+    (directory / "ink.no").write_text(imports + """%import paint
+%instance ops::action flags::flag where
+  start = flags::high
+  echo y = flags::high
+  emit x h = x
+""")
+    caller = imports + "%import ink\n"
+    both = caller + "%import paint\n"
+    goal = "%synth use : flags::flag -o flags::flag\n"
+    source.write_text(both + goal)
+
+    # To spend x, emit needs a second operand. Its declared domain
+    # fixes the private carrier for start or echo.
+    public = run(lean, "--spine-plan", source)
+    plan.write_bytes(public)
+    first = opening(source, "x => ops::emit x ops::start")
+    second = opening(source, "x => ops::emit x (ops::echo flags::high)")
+    assert first != second
+    run(lean, "--verify-closed", source, dag)
+    record.write_bytes(first)
+    run(lean, "--link-spine", source, plan, record, dag, reject=True)
+
+    # The hue instance stays reachable through ink, but only a
+    # direct import authorizes the inner call.
+    source.write_text(caller + goal)
+    run(lean, "--spine-plan", source, reject=True)
+    run(lean, "--spine-values", dag, source, reject=True)
+    issue(source, "plain", reject=True)
+    assert not proof.exists()
+    source.write_text(both + goal)
+    issue(source, "plain")
+    dag.unlink()
+    record.unlink()
+    verify(source, "plain", claim=b"inhabitation from checked class instances with coherent dispatch")
+    source.write_text(caller + goal)
+    run(projection, "--verify-gold-spine", "plain", source, proof, reject=True)
+
+    # The scalar goal already has a plan over public calls.
+    # A checked caller outside that plan cannot select a wider one.
+    source.write_text(both + "%synth use : flags::flag\n")
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    assert opening(source, "ops::start") != opening(source, "ops::echo flags::high")
+    compile_graph(source, "ops::emit flags::high ops::start")
+    run(lean, "--verify-closed", source, dag)
+    run(lean, "--spine-values", dag, source, reject=True)
+
+
 def constrained(directory):
     source = directory / "findAction.no"
     (directory / "colors.no").write_text("""%data color : type where
@@ -892,6 +959,12 @@ with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as t
     plan, term, dag, record, proof = (
         root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
     class_spine(Path(public))
+
+with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    plan, term, dag, record, proof = (
+        root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
+    contextual_dispatch(Path(public))
 
 with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)

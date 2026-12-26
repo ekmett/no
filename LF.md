@@ -2331,6 +2331,31 @@ Both `redeem ticket pass` and `redeem (i => ticket i) pass` work because
 either family applied to `home` gives `ticket home`. The records preserve
 the two expressions.
 
+#### Applying a proof of void
+
+A dependent result can itself be a function. In this example
+`choose void` has type `void`. Its definition `(0 t : type. t)`
+lets the caller supply one more argument, the result type `answer`.
+
+```sh
+a=$(mktemp -d)
+cat > "$a/apply.no" <<'NO'
+answer : type
+choose : (0 result : type) -> result
+%synth use : answer
+NO
+echo 'use = choose void answer' > "$a/caller"
+target/release/no-check --compile-proof "$a/caller" "$a/apply.no" > "$a/graph"
+formal/.lake/build/bin/no-lean --verify-relative "$a/apply.no" "$a/graph"
+```
+
+Expect `accept relative LF graph`. The declaration of `choose`
+**assumes** a value of every type, including `void`. Replacing that
+declaration with `hit : void` and the caller with `use = hit answer`
+makes the same assumption directly. Neither example supplies a closed
+proof. The [checker](formal/README.md#lf-proofs-relative-to-declarations)
+checks every erased argument and the resulting type.
+
 #### Recovering a nested caller
 
 Here the baseline of an audit is erased. The two reading positions
@@ -2605,6 +2630,15 @@ helpers below, and `provide.no` defines the instance for `color`. To prove
 cannot pass the instance on to its callers. Add `%open action` to use
 `twice start` in the proof.
 
+An argument can determine a [private type](formal/ModuleClassForced.lean).
+Suppose `ops` imports `shades` and defines a class with `start : a` and
+`emit : shades::hue -> a`. To prove a goal of type `flags::flag`,
+`ops::emit ops::start` uses the flag instance for `emit` and the hue
+instance for `start`. Import each provider directly. The input of
+`emit` fixes the erased carrier of this use of `start`, so the caller
+can omit the import of `shades`. Naming `shades::hue` or one of its
+constructors still requires that import.
+
 The proof must refer to at least one class method, directly or through
 a helper. This is a syntactic check. A helper can pass a method call
 to a function that ignores its argument. Lean checks all helpers and
@@ -2664,10 +2698,34 @@ This claim follows references in the term and helper bodies. To check
 a computed result as well, use a [refinement](#refinement-and-behavioral-quotients)
 on a linear function.
 
-The class planner requires the final result of a method or helper call
-to determine its concrete carrier. It can plan `twice red` at `color`.
-Calls like `relay high red` above need information from the operands
-and fall outside this search. Every instance still needs a checked body.
+For a class goal without a refinement, `--spine-plan` first tries calls
+whose carrier is visible and fixed by their final result. If this
+produces a plan, every caller uses it. A graph can pass
+`--verify-closed` and still fall outside that plan.
+
+If the first attempt fails, an explicit operand of a visible call can
+also fix a private carrier. For example, give `emit` an extra linear
+argument and add a method `echo` in `ops`.
+
+```no
+%class action a where
+  start : a
+  echo : flags::flag -> a
+  emit : flags::flag -o shades::hue -> a
+```
+
+At `flags::flag -o flags::flag`, the caller can use
+`x => ops::emit x ops::start` or `x => ops::emit x (ops::echo flags::high)`.
+Both consume `x` at the first argument. The second argument fixes the
+hue instance for `start` or `echo`. With both providers imported directly,
+the two callers can give different records on one plan even when the
+caller has no `%import shades`. Use `--spine-values GRAPH SOURCE` to
+project a particular caller.
+
+A call that needs this permission cannot itself grant it to another
+operand. Each call's final result must still determine its own carrier.
+The earlier `relay high red` needs information from the operands and
+remains outside this search. Every instance still needs a checked body.
 
 ## Producing certificates
 

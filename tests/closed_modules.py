@@ -391,4 +391,86 @@ twice : {0 a : type, w d : action a}. a -o a = a d x => step (step x)
     replay(helper, reject=True)
     assert compile_graph("b k => k twice <p x => x, refl color blue>") != helper
 
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    proof, graph, entry = (root / name for name in ("proof", "graph", "main.no"))
+    (root / "flags.no").write_text("%data flag : type where\n  high : flag\n")
+    (root / "shades.no").write_text("%data hue : type where\n  red : hue\n")
+    shades = "%import shades\n"
+    paint = "%import paint\n"
+    (root / "ops.no").write_text(shades + """%import flags
+%data tag : type -> type where
+  mark : (0 t : type) -> tag t
+%class action a where
+  start : a
+  emit : shades::hue -> a
+  sample : shades::hue
+  dye : flags::flag -> a
+  through : ((shades::hue -> a) -> a) -> a
+  relay : tag (tag a) -o tag (tag a)
+  reveal : tag (tag shades::hue) -> a
+  withTag : (tag (tag shades::hue) -> a) -> a
+""")
+    imports = "%import flags\n%import ops\n"
+
+    def provider_for(carrier, value):
+        return imports + shades + f"""%instance ops::action {carrier} where
+  start = {value}
+  emit x = {value}
+  sample = shades::red
+  dye x = {value}
+  through f = {value}
+  relay x = x
+  reveal x = {value}
+  withTag f = {value}
+"""
+
+    (root / "paint.no").write_text(provider_for("shades::hue", "shades::red"))
+    (root / "ink.no").write_text(paint + provider_for("flags::flag", "flags::high"))
+    caller = imports + "%import ink\n"
+    goal = "%synth use : flags::flag\n"
+
+    # The declared input of emit fixes the omitted carrier of start.
+    # A direct import also permits writing out that same argument.
+    entry.write_text(caller + paint + shades + goal)
+    explicit = "ops::emit (ops::start {shades::hue})"
+    forced = compile_graph(explicit)
+    unrelated = compile_graph("ops::emit (ops::sample {shades::hue})")
+    constructor = compile_graph("ops::emit shades::red")
+    nested = compile_graph("ops::emit (ops::emit ops::start)")
+    entry.write_text(caller + paint + goal)
+    assert compile_graph("ops::emit ops::start") == forced
+    proof.write_text("use = " + explicit + "\n")
+    run(rust, "--compile-proof", proof, entry, reject=True)
+    proof.unlink()
+    replay(constructor, reject=True)
+
+    # The result of sample always has type hue. Matching that result
+    # determines nothing about its carrier, unlike the result of start.
+    compile_graph("ops::emit (ops::sample {flags::flag})")
+    replay(unrelated, reject=True)
+
+    # A call can receive an independently visible operand. If its own
+    # carrier was forced, it cannot in turn force a private operand.
+    compile_graph("ops::emit (ops::dye flags::high)")
+    replay(nested, reject=True)
+
+    # Matching both tag applications fixes the carrier of relay.
+    compile_graph("ops::withTag (x => ops::reveal (ops::relay x))")
+
+    # The flag instance alone cannot supply the hidden hue instance.
+    entry.write_text(caller + goal)
+    compile_graph("ops::start")
+    replay(forced, reject=True)
+
+    # Both branches share the same start node. The callback parameter
+    # has the type of emit but cannot force a private carrier.
+    pair = "%synth use : flags::flag & flags::flag\n"
+    entry.write_text(caller + paint + shades + pair)
+    shared = compile_graph("<ops::emit ops::start, ops::through (f => ops::emit ops::start)>")
+    local = compile_graph("<ops::emit ops::start, ops::through (f => f ops::start)>")
+    entry.write_text(caller + paint + pair)
+    replay(shared)
+    replay(local, reject=True)
+
 print("Closed sibling modules passed source replay, private dependency and scope checks")

@@ -27,6 +27,7 @@ def verify(text, graph, *, reject=False):
     status = run(lean, "--verify-relative", source, dag, reject=reject)
     if not reject:
         assert status == "accept relative LF graph\n", status
+    return status
 
 
 def compile_graph(text, body):
@@ -173,6 +174,40 @@ elim : {0 n : idx} -> token n -o (0 p : idx -> type) -> int -o p n
     rows = graph.splitlines()
     rows[1 + int(body)] = rows[1 + int(body)].replace("pi 0 ", "pi 1 ")
     verify(text, "\n".join(rows) + "\n", reject=True)
+
+    # Each result of type void can itself take a type argument. The
+    # last step still needs a type, even when the head is shared.
+    text = "a : type\nimpossible : void\n%synth use : a\n"
+    compile_graph(text, "impossible a")
+    graph = compile_graph(text, "impossible void void a")
+    rows = graph.splitlines()
+    caller = 1 + int(rows[-1].split()[-1])
+    _, fn, _ = rows[caller].split()
+    rows[caller] = f"app {fn} {fn}"
+    verify(text, "\n".join(rows) + "\n", reject=True)
+
+    # The next product appears after an ordinary argument, a type
+    # substitution, or a motive applied to its declared argument.
+    compile_graph("a : type\ndeny : a -o void\n%synth use : a -o a\n", "x => deny x a")
+    compile_graph("a : type\nall : (0 t : type) -> t\n%synth use : a\n", "all void a")
+    compile_graph("a : type\nseed : a\nchoose : (0 p : a -> type) -> p seed\n%synth use : a\n",
+                  "choose (x => void) a")
+
+    # Substituting both lambdas exposes another application,
+    # (x => void) seed, before the final type argument can be checked.
+    compile_graph("a : type\nseed : a\n"
+                  "run : (0 k : (0 p : a -> type) -> type) -> (0 m : a -> type) -> k m\n"
+                  "%synth use : a\n", "run (p => p seed) (x => void) a")
+
+    # A nested call exposes the result only after both hidden
+    # arguments have been substituted. The outer type stays in scope.
+    text = ("relay : {0 t : type} -> {1 x : t} -> t\n"
+            "%synth use : (0 u : type) -> void -o u\n")
+    graph = compile_graph(text, "u v => relay {void} {relay {void} {v} void} u")
+    for q in ("0", "w"):
+        changed = text.replace("{1 x", "{" + q + " x")
+        wrong = graph.replace("implicit 1 ", f"implicit {q} ")
+        assert "invalid linear usage" in verify(changed, wrong, reject=True)
 
     # A nullary motive is just a type argument.
     compile_graph("answer : type\nchoose : (0 t : type) -> t\n%synth use : answer\n",

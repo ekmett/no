@@ -110,10 +110,122 @@ def push (f : Spine) (x : Raw) (accept : Raw → Option Flow) : Option Spine := 
   let u ← accept (instantiate f.args 0 a)
   return ⟨b,x::f.args,.seq f.flow (Quantitative.arg q u)⟩
 
+-- Follow only the function position. An unapplied lambda, product or
+-- rigid head finishes the scan without inspecting any operands.
+def headStep (s : Signature) : Raw → Option Raw
+  | .atom i => s.env.body i
+  | .app (.lam b) x => some (instantiate [x] 0 b)
+  | .app f x => (s.headStep f).map (fun y => .app y x)
+  | _ => none
+
+-- This is the whole relative work allowance, not the LF depth bound.
+-- The executable reader also charges for traversal and every copy.
+def revealLimit : Nat := 32768 * 256
+
+def reveal (s : Signature) : Nat → Raw → Raw
+  | 0,t => t
+  | n+1,t =>
+    match s.headStep t with
+    | none => t
+    | some u => s.reveal n u
+
+def revealed (s : Signature) (t : Raw) := s.reveal revealLimit t
+
+-- Keep the lazy telescope for a syntactic product. If we have to
+-- instantiate it, the resulting domains already contain the preceding
+-- operands. Restart the argument list, keeping the original flow.
+def view (s : Signature) (expand : Bool) (p : Spine) : Spine :=
+  if expand then
+    match p.rest with
+    | .pi .. => p
+    | _ =>
+      let ty := p.ty
+      match ty with
+      | .pi .. => ⟨ty,[],p.flow⟩
+      | _ => ⟨s.revealed ty,[],p.flow⟩
+  else p
+
+@[simp] theorem view_strict (s : Signature) (p : Spine) : s.view false p = p := rfl
+
+theorem headStep_forward {s : Signature} {t u : Raw} (step : s.headStep t = some u) :
+    Forward s.env t u := by
+  induction t using headStep.induct generalizing u with
+  | case1 i => exact .delta step
+  | case2 b x =>
+    rw [headStep] at step
+    cases step
+    exact .beta
+  | case3 f x ne ih =>
+    rw [headStep.eq_3 _ _ _ ne] at step
+    obtain ⟨b,next,rfl⟩ := Option.map_eq_some_iff.mp step
+    exact .app (ih next) .refl
+  | case4 => simp_all [headStep]
+
+theorem reveal_forward (s : Signature) (n : Nat) (t : Raw) :
+    Forward s.env t (s.reveal n t) := by
+  induction n generalizing t with
+  | zero => exact .refl
+  | succ n ih =>
+    rw [reveal]
+    split
+    · exact .refl
+    · exact .trans (headStep_forward ‹_›) (ih _)
+
+theorem view_flow (s : Signature) (expand : Bool) (p : Spine) :
+    (s.view expand p).flow = p.flow := by
+  unfold view
+  split <;> try rfl
+  split <;> try rfl
+  dsimp only
+  split <;> rfl
+
+theorem view_preserves (s : Signature) (expand : Bool) (p : Spine) (P : Raw → Prop)
+    (initial : P p.rest) (subst : P p.ty)
+    (step : ∀ t, P t → s.headStep t = none) : P (s.view expand p).rest := by
+  unfold view
+  split
+  · split
+    · exact initial
+    · dsimp only
+      split
+      · exact subst
+      · change P (s.revealed p.ty)
+        have stop (n : Nat) : s.reveal n p.ty = p.ty := by
+          cases n <;> simp [reveal,step _ subst]
+        rw [revealed,stop]
+        exact subst
+  · exact initial
+
+theorem view_forward (s : Signature) (expand : Bool) (p : Spine) :
+    Forward s.env p.ty (s.view expand p).ty := by
+  unfold view
+  split
+  · split
+    · exact .refl
+    · dsimp only
+      split
+      · simpa only [Spine.ty,← serial_parallel [],serial] using
+          (show Forward s.env p.ty p.ty from .refl)
+      · change Forward s.env p.ty (instantiate [] 0 (s.revealed p.ty))
+        rw [← serial_parallel [],serial]
+        exact reveal_forward ..
+  · exact .refl
+
+theorem view_pi {s : Signature} {expand : Bool} {p : Spine} {q a b}
+    (hit : p.ty = .pi q a b) : (s.view expand p).ty = .pi q a b := by
+  unfold view
+  split
+  · split
+    · exact hit
+    · rw [hit]
+      simp only [Spine.ty,← serial_parallel [],serial]
+  · exact hit
+
 -- Only the function must synthesize its type. Its product supplies
 -- the type and grade for checking the next argument, including lambdas.
 mutual
-def infer (s : Signature) : Raw → Option Spine
+def infer (s : Signature) (t : Raw) (expand : Bool := false) : Option Spine :=
+  match t with
   | .atom i => do return {rest := ← s.globals i}
   | .var i => do
     let (_,a) ← s.locals[i]?
@@ -121,24 +233,25 @@ def infer (s : Signature) : Raw → Option Spine
   | .nat => some {rest := .universe}
   | .num _ => some {rest := .nat}
   | .add | .mul => some {rest := .pi .one .nat (.pi .one .nat .nat)}
-  | .app f x => do push (← s.infer f) x (fun a => s.check a x)
+  | .app f x => do push (s.view expand (← s.infer f expand)) x (fun a => s.check a x expand)
   | _ => none
-termination_by t => sizeOf t * 2
+termination_by sizeOf t * 2
 decreasing_by all_goals simp_wf <;> omega
 
-def check (s : Signature) (a : Raw) : Raw → Option Flow
+def check (s : Signature) (a t : Raw) (expand : Bool := false) : Option Flow :=
+  match t with
   | .lam body => do
     let .pi q dom cod := aliases s.env s.fuel a | failure
-    let u ← check {s with locals := (q,dom)::s.locals} cod body
+    let u ← check {s with locals := (q,dom)::s.locals} cod body expand
     return Quantitative.scope q u
-  | t => (s.infer t).bind (s.fit a)
-termination_by t => sizeOf t * 2 + 1
+  | t => (s.infer t expand).bind (s.fit a)
+termination_by sizeOf t * 2 + 1
 decreasing_by all_goals simp_wf
 end
 
-theorem lambda {s : Signature} {a b u} (ok : s.check a (.lam b) = some u) :
+theorem lambda {s : Signature} {a b u} {expand : Bool} (ok : s.check a (.lam b) expand = some u) :
     ∃ q dom cod v, aliases s.env s.fuel a = .pi q dom cod ∧
-      check {s with locals := (q,dom)::s.locals} cod b = some v ∧
+      check {s with locals := (q,dom)::s.locals} cod b expand = some v ∧
       u = Quantitative.scope q v := by
   rw [check] at ok
   split at ok <;> try contradiction
@@ -172,7 +285,7 @@ theorem check_apps {s : Signature} {i ty} (decl : s.globals i = some ty) (a xs) 
     intro t bad
     have h := congrArg (fun y => (spine y).1) bad
     simp [spine_apps,spine] at h
-  rw [check.eq_2 _ _ _ neutral]
+  rw [check.eq_2 _ _ _ _ neutral]
   simp [infer_apps,infer,decl]
 
 theorem consume_cons (s : Signature) (a b q args u x xs) :
@@ -219,11 +332,68 @@ def under (act : Action) (s : Signature) (goal : Raw) : Raw → Option (Raw × F
 def ascribed (product : Raw) : Action := fun s goal t =>
   return (t,← s.checkAt goal product t)
 
+-- Exposing more products cannot change an existing successful
+-- derivation. The inferred spine, pending operands and grades agree.
+private theorem preserve (t : Raw) (s : Signature) :
+    (∀ p, s.infer t = some p → s.infer t true = some p) ∧
+      ∀ a u, s.check a t = some u → s.check a t true = some u := by
+  have both (s : Signature) (e : Raw) (ne : ∀ t, e ≠ .lam t)
+      (keep : ∀ p, s.infer e = some p → s.infer e true = some p) :
+      ∀ a u, s.check a e = some u → s.check a e true = some u := by
+    intro a u ok
+    rw [check.eq_2 _ _ _ _ ne] at ok ⊢
+    obtain ⟨p,hit,fit⟩ := Option.bind_eq_some_iff.mp ok
+    rw [keep p hit]
+    exact fit
+  induction t generalizing s with
+  | app f x ih arg =>
+    have kept (p : Spine) (ok : s.infer (.app f x) = some p) :
+        s.infer (.app f x) true = some p := by
+      rw [infer] at ok ⊢
+      obtain ⟨⟨ty,xs,v⟩,head,step⟩ := Option.bind_eq_some_iff.mp ok
+      rw [(ih s).1 _ head]
+      cases ty <;> try contradiction
+      simp only [Option.bind_eq_bind,Option.bind_some,view_strict] at step ⊢
+      unfold push at step ⊢
+      simp only [view,↓reduceIte,Option.bind_eq_bind,Option.bind_eq_some_iff] at step ⊢
+      obtain ⟨w,checked,result⟩ := step
+      exact ⟨w,(arg s).2 _ _ checked,result⟩
+    exact ⟨kept,both s _ (by simp) kept⟩
+  | lam t ih =>
+    refine ⟨by simp [infer],?_⟩
+    intro a u ok
+    obtain ⟨q,x,y,v,found,body,rfl⟩ := lambda ok
+    rw [check]
+    simp only [found]
+    rw [(ih _).2 _ _ body]
+    rfl
+  | _ =>
+    constructor
+    · simp only [infer]; exact fun _ h => h
+    · apply both _ _ (by simp)
+      simp only [infer]; exact fun _ h => h
+
+theorem check_expand {s : Signature} {a t : Raw} {u : Flow}
+    (hit : s.check a t = some u) : s.check a t true = some u :=
+  (preserve t s).2 a u hit
+
+theorem infer_expand {s : Signature} {t : Raw} {p : Spine}
+    (hit : s.infer t = some p) : s.infer t true = some p :=
+  (preserve t s).1 p hit
+
 end Signature
 
 #print axioms exposed
 #print axioms aliases_forward
 #print axioms Signature.common
+#print axioms Signature.headStep_forward
+#print axioms Signature.reveal_forward
+#print axioms Signature.view_preserves
+#print axioms Signature.view_forward
+#print axioms Signature.view_pi
+#print axioms Signature.view_flow
+#print axioms Signature.check_expand
+#print axioms Signature.infer_expand
 #print axioms Signature.lambda
 #print axioms Signature.lambda_app
 #print axioms Signature.check_apps

@@ -164,17 +164,42 @@ structure Context (mark : Nat → Bool) (σ : Signature) : Prop where
   globals : ∀ i a, σ.globals i = some a → safeType mark a
   locals : ∀ p ∈ σ.locals, safeType mark p.2
 
+-- A safe type already has a rigid head. In particular the primitive
+-- alias of void and a beta redex cannot be heads of a safe application.
+private theorem safe_stuck {σ : Signature} (ctx : Context mark σ)
+    (safe : safeType mark t) : σ.headStep t = none := by
+  induction t with
+  | atom j =>
+    rw [Signature.headStep,ctx.env]
+    rcases j with _|(_|j) <;> first | rfl | contradiction
+  | app f x ih _ =>
+    obtain ⟨_,head,off⟩ := (Option.any_eq_true _ _).mp
+      (show (family f).any (fun i => !mark i) from safe)
+    have stuck := ih (safe_head head (by simpa using off))
+    have plain : ∀ b, f ≠ .lam b := by rintro b rfl; contradiction
+    rw [Signature.headStep.eq_3 _ _ _ plain,stuck]
+    rfl
+  | _ => rfl
+
+private theorem safe_view {σ : Signature} {p : Spine} (ctx : Context mark σ)
+    (safe : safeType mark p.rest) (expand : Bool) :
+    safeType mark (σ.view expand p).rest := by
+  apply σ.view_preserves expand p (fun t => safeType mark t) safe (safe_subst safe p.args)
+  exact fun _ => safe_stuck ctx
+
 private def Inferred (mark : Nat → Bool) (t : Raw) :=
-  ∀ {σ : Signature} {p : Spine}, Context mark σ → σ.infer t = some p → safeType mark p.rest
+  ∀ {σ : Signature} {p : Spine} {expand : Bool},
+    Context mark σ → σ.infer t expand = some p → safeType mark p.rest
 
 private def Checked (mark : Nat → Bool) (t : Raw) :=
-  ∀ {σ : Signature} {a u}, Context mark σ → forbidden mark a → σ.check a t ≠ some u
+  ∀ {σ : Signature} {a u} {expand : Bool},
+    Context mark σ → forbidden mark a → σ.check a t expand ≠ some u
 
 private theorem neutral (infer : Inferred mark t) (plain : ∀ b, t ≠ .lam b) :
     Inferred mark t ∧ Checked mark t := by
   refine ⟨infer,?_⟩
-  intro σ goal u ok bad hit
-  rw [Signature.check.eq_2 _ _ _ plain] at hit
+  intro σ goal u expand ok bad hit
+  rw [Signature.check.eq_2 _ _ _ _ plain] at hit
   obtain ⟨p,typed,last⟩ := Option.bind_eq_some_iff.mp hit
   unfold Signature.fit at last
   split at last <;> try contradiction
@@ -192,8 +217,8 @@ private theorem neutral (infer : Inferred mark t) (plain : ∀ b, t ≠ .lam b) 
 private theorem spine (mark : Nat → Bool) (t : Raw) : Inferred mark t ∧ Checked mark t := by
   induction t with
   | lam b ih =>
-    refine ⟨by intro σ p _ hit; simp [Signature.infer] at hit,?_⟩
-    intro σ a u ctx bad hit
+    refine ⟨by intro σ p _ _ hit; simp [Signature.infer] at hit,?_⟩
+    intro σ a u _ ctx bad hit
     obtain ⟨q,dom,cod,v,eq,body,_⟩ := Signature.lambda hit
     rw [ctx.env,ctx.fuel] at eq
     have reject := forbidden_alias bad
@@ -207,10 +232,10 @@ private theorem spine (mark : Nat → Bool) (t : Raw) : Inferred mark t ∧ Chec
     exact ih.2 inside reject.2 body
   | app f x fn arg =>
     apply neutral _ (by simp)
-    intro σ p ctx hit
+    intro σ p expand ctx hit
     rw [Signature.infer] at hit
     obtain ⟨head,read,rest⟩ := Option.bind_eq_some_iff.mp hit
-    have ty := fn.1 ctx read
+    have ty := safe_view ctx (fn.1 ctx read) expand
     unfold Signature.push at rest
     split at rest <;> try contradiction
     rename_i q a b found
@@ -218,33 +243,33 @@ private theorem spine (mark : Nat → Bool) (t : Raw) : Inferred mark t ∧ Chec
     cases last
     rw [found,safeType] at ty
     rcases Bool.or_eq_true_iff.mp ty with blocked|cod
-    · have domain := unavailable.map (u:=instantiate head.args 0 a) blocked
+    · have domain := unavailable.map (u:=instantiate (σ.view expand head).args 0 a) blocked
         (by rintro rfl; exact .inl rfl) (by rintro rfl; rfl)
         (fun _ h => subst_head h ..)
       exact False.elim (arg.2 ctx (unavailable_forbidden domain) checked)
     · exact cod
   | atom i =>
     apply neutral _ (by simp)
-    intro σ p ctx hit
+    intro σ p _ ctx hit
     simp [Signature.infer,Option.bind_eq_some_iff] at hit
     obtain ⟨_,lookup,rfl⟩ := hit
     exact ctx.globals _ _ lookup
   | var i =>
     apply neutral _ (by simp)
-    intro σ p ctx hit
+    intro σ p _ ctx hit
     simp [Signature.infer,Option.bind_eq_some_iff] at hit
     obtain ⟨_,_,lookup,rfl⟩ := hit
     exact safe_lift (ctx.locals _ (List.mem_of_getElem? lookup)) _
   | _ =>
     apply neutral _ (by simp)
-    intro σ p _ hit
+    intro σ p _ _ hit
     simp [Signature.infer] at hit
     all_goals cases hit; rfl
 
-variable {s : Source} {u : Flow}
+variable {s : Source} {u : Flow} {expand : Bool}
 
 theorem reject_open {σ : Signature} (ctx : Context mark σ) (bad : forbidden mark a) :
-    σ.check a t ≠ some u := (spine mark t).2 ctx bad
+    σ.check a t expand ≠ some u := (spine mark t).2 ctx bad
 
 private theorem source (ok : ∀ d ∈ s.decls, safeType mark d.ty) :
     Context mark s.signature := by
@@ -259,7 +284,7 @@ private theorem source (ok : ∀ d ∈ s.decls, safeType mark d.ty) :
     exact ok _ (List.mem_of_getElem? mem)
 
 theorem reject_check (safe : ∀ d ∈ s.decls, safeType mark d.ty) (bad : forbidden mark a) :
-    s.signature.check a t ≠ some u := reject_open (source safe) bad
+    s.signature.check a t expand ≠ some u := reject_open (source safe) bad
 
 #print axioms reject_open
 #print axioms reject_check
@@ -319,7 +344,7 @@ theorem EmptyGoal.forbidden (h : EmptyGoal t) (mark : Nat → Bool) : forbidden 
   rcases h with rfl | rfl <;> rfl
 
 theorem no_closed_void (s : Source) (empty : s.decls = []) (bad : EmptyGoal s.goal)
-    (t : Raw) (u : Flow) : s.signature.check s.goal t ≠ some u :=
+    (t : Raw) (u : Flow) : s.signature.check s.goal t expand ≠ some u :=
   reject_check (by simp [empty]) (bad.forbidden (fun _ => false))
 
 theorem no_empty_void (parsed : parse src = some s)

@@ -2,6 +2,7 @@ import GoldModules
 import GoldSpineSound
 import ModuleDefinitionValidity
 import ModuleClassValidity
+import ModuleClassContextSound
 import FoundationSamplesSound
 
 /- The source determines the kind of claim before proof input begins.
@@ -295,12 +296,12 @@ def Evidence (a : ModuleAssembly.Assembly) : Claim → Prop
         IndexPositive.blocked a.header ty = false
   | .classes | .refined => False
 
--- The recovered term dispatches at least once. Every such head has a
--- visible method or forwarding helper and a visible concrete carrier.
--- The dictionary itself must come from the entry or a direct import.
+-- At least one visible call dispatches on a visible carrier. Other
+-- carriers may be forced by that call's declared argument types.
+-- Every dictionary still comes from the entry or a direct import.
 structure ClassEvidence (a : ModuleClassAssembly.Assembly) (c : Certificate a.probe)
-    (e : Index.Proof) : Prop where
-  legal : ModuleClassHeads.Legal a c 0 true e
+    (e : Index.Proof) (contextual : Bool := false) : Prop where
+  legal : ModuleClassPlan.Permitted a c contextual 0 true e
   coherent : Classes.Coherent c.registration 0 e
   dispatch : ∃ depth method carrier dict, ModuleClassHeads.Occurs e depth method carrier dict ∧
     ModuleClassHeads.Call a c method carrier dict
@@ -309,11 +310,21 @@ structure ClassEvidence (a : ModuleClassAssembly.Assembly) (c : Certificate a.pr
   meaning : ∀ v R ρ δ μ, IndexPositive.Meaning c.registration.header v R ρ (Index.normal c.target) δ μ
   clear : IndexPositive.blocked c.registration.header (Index.normal c.target) = false
 
+-- Each private specialization is justified by its own parent and
+-- argument position in the recovered caller.
+theorem ClassEvidence.authorized {a : ModuleClassAssembly.Assembly} {c : Certificate a.probe}
+    {e : Index.Proof} {contextual : Bool} (ok : ClassEvidence a c e contextual) :
+    ModuleClassContext.Authorized a c 0 false e := by
+  cases contextual
+  · exact .ordinary (on:=true) ok.legal
+  · exact ModuleClassContext.Valid.authorized (on:=true) ok.legal
+
 theorem class_evidence {a : ModuleClassAssembly.Assembly} {c : Certificate a.probe}
-    (p : ModuleClassPlan.Program a c) {frame : String} {words xs : List Nat}
+    {contextual : Bool} (p : ModuleClassPlan.Program a c contextual)
+    {frame : String} {words xs : List Nat}
     (ready : Record.prepare (p.q.plan frame) words = some xs)
     (checked : Record.check (p.q.plan frame) words = true) :
-    ClassEvidence a c (p.q.evidence (Record.values xs)) := by
+    ClassEvidence a c (p.q.evidence (Record.values xs)) contextual := by
   have legal := p.replay ready checked
   have typed := PlanTree.transfer (source := frame) p.q ready checked
   rw [p.declarations,p.target] at typed
@@ -324,7 +335,8 @@ theorem class_evidence {a : ModuleClassAssembly.Assembly} {c : Certificate a.pro
 -- body. An anonymous provider is never authorized by name lookup.
 theorem ClassAdmissible.dispatch {src : ModuleSource.Source} {a : ModuleClassAssembly.Assembly}
     {c : Certificate a.probe} {e : Index.Proof}
-    (source : ClassAdmissible snap src a c) (evidence : ClassEvidence a c e) :
+    {contextual : Bool} (source : ClassAdmissible snap src a c)
+    (evidence : ClassEvidence a c e contextual) :
     ∃ n m k j name, ∃ p : ModuleClassAssembly.Provider, ∃ body raw,
       ModuleClassHeads.Occurs e n m k j ∧
       ModuleClassHeads.Invokes c.registration m ∧
@@ -453,7 +465,7 @@ theorem RefinedEvidence.bare {src : ModuleSource.Source} {q : Request src}
     exact ⟨j,path,allowed _ List.mem_cons_self,typed,raw⟩
 
 def Holds (snap : Snapshot) : Claim → Prop
-  | .classes => ∃ src a c e, ClassAdmissible snap src a c ∧ ClassEvidence a c e
+  | .classes => ∃ src a c e contextual, ClassAdmissible snap src a c ∧ ClassEvidence a c e contextual
   | .refined => ∃ src q c inv e f, RefinedAdmissible snap src q c inv ∧ RefinedEvidence q c inv e f
   | claim => ∃ src a, Admissible snap src a ∧ Evidence a claim
 
@@ -481,7 +493,7 @@ theorem Established.claim (ok : Established snap) (built : target snap = some t)
   | classes =>
     obtain ⟨c,front⟩ := (classify_classes t).mp label
     rw [front] at ready checked
-    exact ⟨_,_,_,_,class_admissible t.resolved c,
+    exact ⟨_,_,_,_,c.contextual,class_admissible t.resolved c,
       class_evidence (frame := ModuleFrame.frame snap) c.typed ready checked⟩
   | refined =>
     obtain ⟨r,front⟩ := (classify_refined t).mp label
@@ -555,6 +567,7 @@ theorem wire {s : NativeRaw.Support} {h Q G : Nat}
 #print axioms RefinedAdmissible.unique
 #print axioms RefinedAdmissible.binding
 #print axioms RefinedAdmissible.action
+#print axioms ClassEvidence.authorized
 #print axioms class_evidence
 #print axioms ClassAdmissible.dispatch
 #print axioms verified

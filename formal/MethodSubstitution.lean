@@ -248,7 +248,7 @@ private def Read (s : Eliminators.Signature) (t a : Raw) (u : Flow) : Prop :=
 private theorem raw_key (ready : applicable σ.globals t)
     (ok : σ.check a t = some u) :
     ∃ ty, Read σ t ty u ∧ typeKey σ ty = typeKey σ a := by
-  rw [Signature.check.eq_2 _ _ _ (node ready)] at ok
+  rw [Signature.check.eq_2 _ _ _ _ (node ready)] at ok
   obtain ⟨e,read,fit⟩ := Option.bind_eq_some_iff.mp ok
   simp [Signature.fit,Signature.agrees] at fit
   obtain ⟨same,rfl⟩ := fit
@@ -481,7 +481,7 @@ private theorem scope_spine (σ : Eliminators.Signature) (t : Raw) :
       (infer : ∀ z, σ.infer x = some z → Scoped σ.locals.length x) :
       ∀ a u, σ.check a x = some u → Scoped σ.locals.length x := by
     intro a u ok
-    rw [Signature.check.eq_2 _ _ _ plain] at ok
+    rw [Signature.check.eq_2 _ _ _ _ plain] at ok
     obtain ⟨z,hit,_⟩ := Option.bind_eq_some_iff.mp ok
     exact infer z hit
   induction t generalizing σ with

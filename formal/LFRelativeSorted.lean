@@ -27,7 +27,7 @@ def precision (m : Track) : Raw → Bool × Bool
 
 def concreteWith (m : Track) (x : Raw) := (precision m x).1
 
-variable {m : Track}
+variable {m : Track} {expand : Bool}
 
 mutual
   def inspectWith (m : Track) (σ : Signature) : Raw → Option Raw
@@ -81,16 +81,16 @@ private theorem apply_member (fn : Holds M ρ (.pi q a b)) (arg : Realized m M �
     rw [ok (Bool.eq_false_iff.mpr direct)] at hit
     exact ⟨y,(member_lift M ρ [v] _ y).mp hit⟩
 
-private def Inferred (m : Track) (t : Raw) :=
+private def Inferred (expand : Bool) (m : Track) (t : Raw) :=
   ∀ {M : Model} {ρ : Env M} {σ : Signature} {p : Spine} {a : Raw},
     σ.env = primitive → σ.fuel = 1 → Good M ρ σ → Tracks m M σ →
-    σ.infer t = some p → inspectWith m σ t = some a → p.ty = a ∧ Realized m M ρ t a ∧
+    σ.infer t expand = some p → inspectWith m σ t = some a → p.ty = a ∧ Realized m M ρ t a ∧
     ((precision m t).2 → Implements M ρ a (eval M ρ t))
 
-private def Checked (m : Track) (t : Raw) :=
+private def Checked (expand : Bool) (m : Track) (t : Raw) :=
   ∀ {M : Model} {ρ : Env M} {σ : Signature} {a : Raw} {u : Flow},
     σ.env = primitive → σ.fuel = 1 → Good M ρ σ → Tracks m M σ →
-    σ.check a t = some u → sortedWith m σ a t → Realized m M ρ t a
+    σ.check a t expand = some u → sortedWith m σ a t → Realized m M ρ t a
 
 private theorem applied (fn : (precision m f).2 → Implements M ρ (.pi q a b) (eval M ρ f))
     (arg : Realized m M ρ x a) (ok : (precision m (.app f x)).2) :
@@ -100,20 +100,28 @@ private theorem applied (fn : (precision m f).2 → Implements M ρ (.pi q a b) 
   have plain : Plain x := by cases x <;> first | rfl | contradiction
   exact (fn head).apply plain (arg.2 input)
 
-private theorem application (fn : Inferred m f) (arg : Checked m x) : Inferred m (.app f x) := by
+private theorem application (fn : Inferred expand m f) (arg : Checked expand m x) :
+    Inferred expand m (.app f x) := by
   intro M ρ σ p a env fuel valid tracks checked shape
   rw [Signature.infer] at checked
-  obtain ⟨⟨ty,xs,v⟩,found,more⟩ := Option.bind_eq_some_iff.mp checked
+  obtain ⟨head,found,more⟩ := Option.bind_eq_some_iff.mp checked
+  rw [inspectWith] at shape
+  obtain ⟨prior,read,rest⟩ := Option.bind_eq_some_iff.mp shape
+  split at rest <;> try contradiction
+  obtain ⟨eq,holds,action⟩ := fn env fuel valid tracks found read
+  -- Inspection already found a product after substitution. Either mode
+  -- must preserve that product, including the original domain and grade.
+  have same := Signature.view_pi (s:=σ) (expand:=expand) eq
+  generalize σ.view expand head = viewed at more same
+  obtain ⟨ty,xs,v⟩ := viewed
   unfold Signature.push at more
   dsimp only at more
   split at more <;> try contradiction
   rename_i q dom cod
   obtain ⟨w,typed,out⟩ := Option.bind_eq_some_iff.mp more
   cases out
-  rw [inspectWith] at shape
-  obtain ⟨prior,read,rest⟩ := Option.bind_eq_some_iff.mp shape
-  obtain ⟨rfl,holds,action⟩ := fn env fuel valid tracks found read
-  simp only [Spine.ty,instantiate] at rest read holds action
+  simp only [Spine.ty,instantiate] at same
+  cases same
   simp [guard,Option.bind_eq_some_iff] at rest
   obtain ⟨ok,permit,rfl⟩ := rest
   have input := arg env fuel valid tracks typed ok
@@ -132,10 +140,10 @@ private theorem application (fn : Inferred m f) (arg : Checked m x) : Inferred m
     exact input.2 known
   · exact (exactCall call).member
 
-private theorem neutral (inferred : Inferred m t) (plain : ∀ body, t ≠ .lam body) :
-    Checked m t := by
+private theorem neutral (inferred : Inferred expand m t) (plain : ∀ body, t ≠ .lam body) :
+    Checked expand m t := by
   intro M ρ σ a u env fuel valid tracks checked shape
-  rw [Signature.check.eq_2 _ _ _ plain] at checked
+  rw [Signature.check.eq_2 _ _ _ _ plain] at checked
   obtain ⟨p,found,last⟩ := Option.bind_eq_some_iff.mp checked
   unfold Signature.fit at last
   split at last <;> try contradiction
@@ -150,7 +158,7 @@ private theorem neutral (inferred : Inferred m t) (plain : ∀ body, t ≠ .lam 
     exact (member_aliases M ρ p.ty z source).mpr hit
   exact ⟨holds.imp transport, fun ok => transport _ (direct ok)⟩
 
-private theorem abstraction (body : Checked m t) : Checked m (.lam t) := by
+private theorem abstraction (body : Checked expand m t) : Checked expand m (.lam t) := by
   intro M ρ σ a u env fuel valid tracks checked shape
   obtain ⟨q,dom,cod,v,head,typed,_⟩ := Signature.lambda checked
   rw [env,fuel] at head
@@ -162,10 +170,10 @@ private theorem abstraction (body : Checked m t) : Checked m (.lam t) := by
   exact (body (σ:={σ with locals := (q,dom)::σ.locals}) env fuel (valid.extend q hit) (tracks.extend q dom)
     typed shape.2).1
 
-private theorem both (inferred : Inferred m t) (plain : ∀ body, t ≠ .lam body) :
-    Inferred m t ∧ Checked m t := ⟨inferred,neutral inferred plain⟩
+private theorem both (inferred : Inferred expand m t) (plain : ∀ body, t ≠ .lam body) :
+    Inferred expand m t ∧ Checked expand m t := ⟨inferred,neutral inferred plain⟩
 
-private theorem mutual_sound (t : Raw) : Inferred m t ∧ Checked m t := by
+private theorem mutual_sound (t : Raw) : Inferred expand m t ∧ Checked expand m t := by
   induction t with
   | lam t ih => exact ⟨by intro _ _ σ p _ _ _ _ _ h; simp [Signature.infer] at h,abstraction ih.2⟩
   | app f x hf hx => exact both (application hf.1 hx.2) (by simp)
@@ -205,14 +213,14 @@ private theorem mutual_sound (t : Raw) : Inferred m t ∧ Checked m t := by
 
 theorem sortedWith_sound (env : σ.env = primitive) (fuel : σ.fuel = 1)
     (valid : Good M ρ σ) (tracks : Tracks m M σ)
-    (check : σ.check a t = some u) (ok : sortedWith m σ a t) :
+    (check : σ.check a t expand = some u) (ok : sortedWith m σ a t) :
     Holds M ρ a := ((mutual_sound t).2 env fuel valid tracks check ok).1
 
 /-- A term used as a concrete index supplies its evaluated token.
     The weaker product rule continues to supply only inhabitation. -/
 theorem sortedWith_member (env : σ.env = primitive) (fuel : σ.fuel = 1)
     (valid : Good M ρ σ) (tracks : Tracks m M σ)
-    (check : σ.check a t = some u) (ok : sortedWith m σ a t) (index : concreteWith m t) :
+    (check : σ.check a t expand = some u) (ok : sortedWith m σ a t) (index : concreteWith m t) :
     Member M ρ a (eval M ρ t) :=
   ((mutual_sound t).2 env fuel valid tracks check ok).2 index
 
@@ -232,7 +240,7 @@ theorem concrete_app (f x : Raw) :
   simp [concrete,concreteWith,precision,absent]
 
 theorem sorted_sound (env : σ.env = primitive) (fuel : σ.fuel = 1)
-    (valid : Good M ρ σ) (check : σ.check a t = some u) (ok : sorted σ a t) :
+    (valid : Good M ρ σ) (check : σ.check a t expand = some u) (ok : sorted σ a t) :
     Holds M ρ a :=
   sortedWith_sound env fuel valid (Tracks.none _ _) check ok
 

@@ -131,7 +131,7 @@ private theorem body {k : Nat} (ok : extract s = some p) (call : Calls p k t u) 
     have neutral : ∀ x, apps term ts = .lam x → False := by
       intro x bad
       simp [bad,Signature.infer] at fn
-    rw [Signature.check.eq_2 _ _ _ neutral,fn,Option.bind_some,Signature.fit]
+    rw [Signature.check.eq_2 _ _ _ _ neutral,fn,Option.bind_some,Signature.fit]
     simp only [Eliminators.Spine.ty,view_fixed]
     exact if_pos (Eq.symm (view_same s p.locals opened k))
   | nil => intro opened previous out; rfl

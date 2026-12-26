@@ -141,13 +141,13 @@ private theorem application (σ : Eliminators.Signature) (m d family carrier : N
       Eliminators.Spine.ty,instantiate,Eliminators.read,dispatchFlow,Quantitative.arg]
   change σ.check _ f = _ ∧ ∀ t v, σ.check _ t = _ → σ.check _ (.app f t) = _
   constructor
-  · rw [Eliminators.Signature.check.eq_2 _ _ _ (by simp [f]),inferred,Option.bind_some]
+  · rw [Eliminators.Signature.check.eq_2 _ _ _ _ (by simp [f]),inferred,Option.bind_some]
     have result : (Eliminators.Spine.mk (.pi .one x y) [.atom d,.atom carrier] dispatchFlow).ty =
         action (.atom carrier) := by
       rcases hx with rfl|rfl <;> rcases hy with rfl|rfl <;> rfl
     rw [Eliminators.Signature.fit,if_pos (by unfold Eliminators.Signature.agrees; rw [result])]
   · intro t v ok
-    rw [Eliminators.Signature.check.eq_2 _ _ _ (by simp),Eliminators.Signature.infer,inferred]
+    rw [Eliminators.Signature.check.eq_2 _ _ _ _ (by simp),Eliminators.Signature.infer,inferred]
     have result : instantiate [t,.atom d,.atom carrier] 0 y = .atom carrier := by
       rcases hy with rfl|rfl <;> rfl
     simp [Eliminators.Signature.push,inst,ok,Eliminators.Signature.fit,Eliminators.Spine.ty,

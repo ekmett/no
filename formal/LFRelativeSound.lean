@@ -38,16 +38,18 @@ theorem Derives.has (typed : Derives σ t a u) : Has σ t a u := by
     simp [Signature.check,Signature.infer,Signature.fit,Signature.agrees,Spine.ty,
       ← serial_parallel [],serial, *]
 
-private def Inferred (e : Raw) :=
-  ∀ (s : Signature) (p : Spine), s.infer e = some p → Derives s e p.ty p.flow
+variable {expand : Bool}
 
-private def Checked (e : Raw) :=
-  ∀ (s : Signature) (b v), s.check b e = some v → Derives s e b v
+private def Inferred (expand : Bool) (e : Raw) :=
+  ∀ (s : Signature) (p : Spine), s.infer e expand = some p → Derives s e p.ty p.flow
 
-private theorem neutral {e : Raw} (ok : Inferred e) (plain : ∀ b, e ≠ .lam b) :
-    Checked e := by
+private def Checked (expand : Bool) (e : Raw) :=
+  ∀ (s : Signature) (b v), s.check b e expand = some v → Derives s e b v
+
+private theorem neutral {e : Raw} (ok : Inferred expand e) (plain : ∀ b, e ≠ .lam b) :
+    Checked expand e := by
   intro s b v yes
-  rw [Signature.check.eq_2 _ _ _ plain] at yes
+  rw [Signature.check.eq_2 _ _ _ _ plain] at yes
   obtain ⟨p,read,accept⟩ := Option.bind_eq_some_iff.mp yes
   unfold Signature.fit at accept
   split at accept
@@ -56,12 +58,18 @@ private theorem neutral {e : Raw} (ok : Inferred e) (plain : ∀ b, e ≠ .lam b
     exact .convert (ok _ _ read) (Signature.common same)
   · contradiction
 
-private theorem app {f x : Raw} (fn : Inferred f) (arg : Checked x) :
-    Inferred (.app f x) := by
+private theorem app {f x : Raw} (fn : Inferred expand f) (arg : Checked expand x) :
+    Inferred expand (.app f x) := by
   intro s p hit
   rw [Signature.infer] at hit
-  obtain ⟨⟨ty,xs,v⟩,found,more⟩ := Option.bind_eq_some_iff.mp hit
-  have known := fn _ _ found
+  obtain ⟨head,found,more⟩ := Option.bind_eq_some_iff.mp hit
+  -- Viewing a product is a conversion on the function alone. Its
+  -- usage and the actual argument to be substituted are unchanged.
+  have known : Derives s f (s.view expand head).ty (s.view expand head).flow := by
+    rw [Signature.view_flow]
+    exact .convert (fn _ _ found) ⟨_,s.view_forward expand head,.refl⟩
+  generalize s.view expand head = viewed at known more
+  obtain ⟨ty,xs,v⟩ := viewed
   unfold Signature.push at more
   dsimp only at more
   split at more <;> try contradiction
@@ -73,10 +81,11 @@ private theorem app {f x : Raw} (fn : Inferred f) (arg : Checked x) :
     rw [instantiate_prepend] at combined
     exact combined
 
-private theorem base {e : Raw} (plain : ∀ b, e ≠ .lam b) (ok : Inferred e) : Inferred e ∧ Checked e :=
+private theorem base {e : Raw} (plain : ∀ b, e ≠ .lam b) (ok : Inferred expand e) :
+    Inferred expand e ∧ Checked expand e :=
   ⟨ok,neutral ok plain⟩
 
-private theorem decompose (e : Raw) : Inferred e ∧ Checked e := by
+private theorem decompose (e : Raw) : Inferred expand e ∧ Checked expand e := by
   induction e with
   | lam t ht =>
     refine ⟨by intro s p hit; simp [Signature.infer] at hit,?_⟩
@@ -106,7 +115,8 @@ private theorem decompose (e : Raw) : Inferred e ∧ Checked e := by
     simp [Signature.infer] at hit
     all_goals cases hit; simp only [Spine.ty,← serial_parallel [],serial]; constructor
 
-theorem derive (ok : σ.check a t = some u) : Derives σ t a u := (decompose t).2 _ _ _ ok
+theorem derive (ok : σ.check a t expand = some u) : Derives σ t a u :=
+  (decompose (expand:=expand) t).2 _ _ _ ok
 
 #print axioms derive
 #print axioms Derives.has
@@ -128,7 +138,7 @@ structure Certificate (src dag : String) (s : Source) (g : Graph) (u : Flow) : P
   decoded : read s dag = some g
   graph : Authenticated s dag g
   scope : InScope s.decls.length g.term
-  checked : s.signature.check s.goal g.term = some u
+  checked : s.signature.check s.goal g.term true = some u
   derivation : Derives s.signature g.term s.goal u
   usage : Usage.run u [] = some []
 
@@ -222,7 +232,7 @@ theorem accepted {left} (ok : assess src dag = .ok left) :
     rename_i u rest checked
     split at ok <;> try contradiction
     rename_i usage
-    have pass : s.signature.check s.goal g.term = some u := by
+    have pass : s.signature.check s.goal g.term true = some u := by
       simpa only [Source.signature,List.size_toArray,Source.array_eq] using check_eq checked
     cases ok
     exact ⟨Nat.lt_trans (check_less checked) less,s,out,u,parse_iff.mp parsed,valid,

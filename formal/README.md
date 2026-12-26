@@ -1168,6 +1168,20 @@ cannot introduce its own product types. Of the [built-ins](LFRelativeBuiltins.le
 `nat`, `int`, `of_nat` and `void`, only `void` unfolds. A reference to it
 requires its exact definition with an erased result parameter.
 
+When an [application](../LF.md#applying-a-proof-of-void) needs another
+binder, the checker first uses any explicit product still in the
+declaration. Otherwise it substitutes the arguments supplied so far
+and [reduces the head](RawSpine.lean) until it finds a product, a
+stuck head or a work limit. Each step either unfolds the fixed
+definition of `void` or substitutes a lambda argument. The new product
+determines the next argument's grade and type. The previous arguments
+remain accounted for and are never substituted twice.
+
+This rule applies to direct relative graph checking. It leaves the
+source grammar, declaration formation and public plan choices unchanged.
+The additional [model test](#what-follows-in-a-model) can still decline
+a checked caller if it needs a conversion outside that test.
+
 Each input must be UTF-8 and at most 256 KiB. A `.lno` source uses
 literate extraction. The graph uses raw `NO-LF-1` with a final newline.
 Use at most 4,096 declarations and 32,768 expanded nodes across the
@@ -2230,6 +2244,16 @@ unpacker's meaning from the constructor image at that same type index.
 certificate, empty residual usage and validity of the checked goal in
 the ordered model for either reader.
 
+For imports, [Forcing.atArg](ModuleClassForced.lean) compares a visible
+global’s declared argument domain with the declared result of a method
+or helper. The erased carrier can be private where its binder aligns
+with that exact type constant, including under matching rigid family
+applications. [ModuleClassClosed.checkedSource](ModuleClassClosedSound.lean)
+accounts for each occurrence, even on shared graph nodes. The exception
+covers only that carrier. Both heads, the dictionary and every other
+argument retain their scope checks. A call relying on this exception
+cannot in turn force a private carrier in one of its operands.
+
 An instance method may end in an ordinary `case` on a named argument
 of a parameterless data type. The reader builds the handlers in
 constructor order and checks the resulting dictionary even for an
@@ -2251,6 +2275,18 @@ interpretation and an unblocked goal.
 [ModuleClassHeads](ModuleClassHeads.lean) specializes visible methods
 and forwarding helpers at a carrier fixed by their final result.
 The dictionary must come from the entry or a direct import.
+For ordinary class goals, [the selector](ModuleApplications.lean) keeps
+any plan published using visible carriers alone. Only if publication
+fails does it try [contextual inference](ModuleClassContext.lean).
+
+At an explicit operand of a visible call, the parent declaration can
+fix the carrier of a child call. The comparison uses the actual
+argument positions, including earlier hidden binders. It checks the
+declared domain against the child's result before substitution.
+[Valid.authorized](ModuleClassContextSound.lean) locates that permission
+at the operand. A call using a private carrier cannot pass the
+permission to its own arguments. See [the example](../LF.md#checking-class-methods-in-a-closed-proof).
+
 [TypedPlan](TypedPlan.lean) tracks the linear uses of each alternative
 and recovers its choices from the term. For every checked assignment,
 [Program.replay](ModuleClassPlan.lean) proves that the term refers to a

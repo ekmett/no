@@ -169,7 +169,7 @@ theorem classes {a : ModuleApplications.ClassProgram snap t.src}
       t.program.Reads c.graph (Record.values xs) ∧
       t.program.Annotated c.graph (Record.values xs) ∧
       a.program.evidence (Record.values xs) = c.verified.checked.caller.term ∧
-      ClassEvidence a.assembly a.certificate c.verified.checked.caller.term ∧
+      ClassEvidence a.assembly a.certificate c.verified.checked.caller.term a.contextual ∧
       c.graph.expand 256 c.graph.root = some body ∧
       ModuleClassClosed.Scoped a.assembly c.registration c.graph c.sites body ∧
       Classes.Coherent (c.registration.reached c.sites) 0 c.verified.checked.caller.term := by

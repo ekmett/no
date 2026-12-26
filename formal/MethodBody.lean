@@ -25,7 +25,7 @@ private theorem weaken (σ : Eliminators.Signature) (tail : Telescope) (t : Raw)
       ∀ a u, s.check a x = some u →
         Signature.check {s with locals := s.locals ++ tail, globals := moreGlobals} a x = some u := by
     intro a u hit
-    rw [Signature.check.eq_2 _ _ _ neutral] at hit ⊢
+    rw [Signature.check.eq_2 _ _ _ _ neutral] at hit ⊢
     obtain ⟨z,found,ok⟩ := Option.bind_eq_some_iff.mp hit
     rw [kept z found]
     exact ok
@@ -64,6 +64,7 @@ private theorem weaken (σ : Eliminators.Signature) (tail : Telescope) (t : Raw)
       obtain ⟨head,found,push⟩ := Option.bind_eq_some_iff.mp hit
       rw [(ih σ extendsAt).1 _ found]
       simp only [Option.bind_eq_bind,Option.bind_some]
+      simp only [Signature.view_strict] at push ⊢
       unfold Signature.push at push ⊢
       split at push <;> try contradiction
       next q a b eq =>

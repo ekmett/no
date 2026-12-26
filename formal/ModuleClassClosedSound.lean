@@ -1,6 +1,178 @@
 import ModuleClassClosed
 import ClassCertificate
 
+namespace No.EventText.ModuleClassClosed.Forcing
+set_option autoImplicit false
+open Explicit (Raw)
+open Eliminators (refs Ref apps)
+
+-- Equal rigid heads at equal arities. A true flag requires an aligned
+-- occurrence of this binder opposite this bare carrier.
+set_option autoImplicit true in
+inductive Rigid (i k : Nat) : Form → Form → Bool → Prop where
+  | head : Rigid i k (.head h) (.head h) false
+  | nat : Rigid i k f g b → Rigid i k (.natArg f x) (.natArg g y) b
+  | earlier : Rigid i k f g b → Rigid i k (.tyArg f x) (.tyArg g y) b
+  | here : Rigid i k f g b → Rigid i k (.tyArg f (.bound i)) (.tyArg g (.atom k)) true
+  | nested : Rigid i k f g b → Rigid i k x y true → Rigid i k (.tyArg f x) (.tyArg g y) true
+
+private theorem rigid {i k : Nat} {f g : Form} {b : Bool}
+    (ok : aligned i k f g = some b) : Rigid i k f g b := by
+  induction f,g using aligned.induct generalizing b with
+  | case1 m n same =>
+    obtain rfl := beq_iff_eq.mp same
+    simp [aligned] at ok
+    exact ok ▸ .head
+  | case2 m n diff => simp [aligned,diff] at ok
+  | case3 _ _ _ _ ih => exact .nat (ih ok)
+  | case4 f x g y left right =>
+    rw [aligned] at ok
+    obtain ⟨v,known,last⟩ := Option.bind_eq_some_iff.mp ok
+    cases last
+    have prior := left known
+    by_cases hit : x == .bound i && y == .atom k
+    · obtain ⟨rfl,rfl⟩ := (show x = .bound i ∧ y = .atom k by simpa using hit)
+      simpa using Rigid.here prior
+    · simp only [Bool.not_eq_true] at hit
+      simp only [hit,Bool.or_false]
+      cases h : aligned i k x y with
+      | none => simpa using Rigid.earlier (x:=x) (y:=y) prior
+      | some flag =>
+        cases flag
+        · simpa using Rigid.earlier (x:=x) (y:=y) prior
+        · simpa using Rigid.nested prior (right h)
+  | case5 f g h1 h2 h3 => rw [aligned.eq_4 _ _ _ _ h1 h2 h3] at ok; contradiction
+
+def Fixes (parent child : Form) (n m k : Nat) : Prop :=
+  ∃ named q domain tail dict body result,
+    after n parent = some (.arr named q domain tail) ∧
+    child = .all true (.arr true .many dict body) ∧ after m body = some result ∧
+    ((result = .bound (m+1) ∧ domain = .atom k) ∨ Rigid (m+1) k result domain true)
+
+theorem atArg_ok {a b : Form} {n m k : Nat} (ok : atArg a b n m k) : Fixes a b n m k := by
+  unfold atArg at ok
+  split at ok <;> try contradiction
+  next domain body outer =>
+    split at ok <;> try contradiction
+    rename_i result inner
+    exact ⟨_,_,_,_,_,_,_,outer,rfl,inner,(Bool.or_eq_true_iff.mp ok).imp
+      (fun eq => by simpa using eq)
+      (fun h => rigid ((Option.getD_eq_iff.mp h).resolve_right (by simp)))⟩
+
+private theorem supplied {f : Raw} {p n : Nat} (ok : outer f = some (p,n)) :
+    ∃ xs, f = apps (.atom p) xs ∧ xs.length = n := by
+  induction f using outer.induct generalizing n with
+  | case1 k => cases ok; exact ⟨[],rfl,rfl⟩
+  | case2 f x ih =>
+    obtain ⟨⟨q,d⟩,atHead,eq⟩ := Option.map_eq_some_iff.mp ok
+    cases eq
+    obtain ⟨args,rfl,rfl⟩ := ih atHead
+    exact ⟨args ++ [x],by simp [apps],by simp⟩
+  | case3 t h1 h2 => rw [outer.eq_3 _ h1 h2] at ok; contradiction
+
+private theorem applied {x : Raw} {k c d m : Nat} (ok : inner x = some (k,c,d,m)) :
+    ∃ ys, x = apps (.app (.app (.atom k) (.atom c)) (.atom d)) ys ∧ ys.length = m := by
+  induction x using inner.induct generalizing m with
+  | case1 => cases ok; exact ⟨[],rfl,rfl⟩
+  | case2 f x neq ih =>
+    rw [inner.eq_2 _ _ neq] at ok
+    obtain ⟨⟨k,c,d,n⟩,atHead,eq⟩ := Option.map_eq_some_iff.mp ok
+    cases eq
+    obtain ⟨args,rfl,rfl⟩ := ih atHead
+    exact ⟨args ++ [x],by simp [apps],by simp⟩
+  | case3 t h1 h2 => rw [inner.eq_3 _ h1 h2] at ok; contradiction
+
+/-- The carrier is authorized at exactly the first inner argument.
+    The declared domain and result are compared before substitutions. -/
+def Forced (t : Table) (f x : Raw) : Prop :=
+  ∃ parent child carrier dict xs ys pn cn name a b,
+    f = apps (.atom (objectKey parent)) xs ∧
+    x = apps (.app (.app (.atom (objectKey child)) (.atom (3*carrier))) (.atom dict)) ys ∧
+    t.decls[parent]? = some (pn,a) ∧ t.decls[child]? = some (cn,b) ∧
+    t.atoms[carrier]? = some name ∧ 2 ≤ carrier ∧
+    (parent < t.unpack ∨ (t.unpack < parent ∧ parent < t.first ∧ 2 ≤ xs.length)) ∧
+    t.unpack < child ∧ child < t.first ∧ pn ∈ t.names ∧ cn ∈ t.names ∧ name ∉ t.names ∧
+    Fixes a b xs.length ys.length carrier
+
+theorem permitted_ok {t : Table} {f x : Raw} (hit : permitted t f x) : Forced t f x := by
+  unfold permitted at hit
+  split at hit <;> try contradiction
+  rename_i p n k c d m left right
+  split at hit <;> try contradiction
+  rename_i pn a cn b name parent child atom
+  simp only [Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq,Bool.or_eq_true,
+    Std.HashSet.contains_iff_mem,and_assoc] at hit
+  obtain ⟨pkey,ckey,carrier,size,pos,lo,hi,vis,seen,hidden,forced⟩ := hit
+  obtain ⟨xs,exactF,rfl⟩ := supplied left
+  obtain ⟨ys,exactX,rfl⟩ := applied right
+  refine ⟨p/3,k/3,c/3,d,xs,ys,pn,cn,name,a,b,?_,?_,parent,child,atom,
+    size,pos,lo,hi,vis,seen,?_,atArg_ok forced⟩
+  · rwa [show objectKey (p/3) = p by unfold objectKey; omega]
+  · rwa [show objectKey (k/3) = k by unfold objectKey; omega,show 3*(c/3) = c by omega]
+  · simpa [← Std.HashSet.contains_iff_mem] using hidden
+
+-- Only the forced rule can enter the marked spine. Its arguments,
+-- including the dictionary, are checked independently in ordinary mode.
+set_option autoImplicit true in
+inductive Authorized (t : Table) (P : Ref → Prop) : Nat → Bool → Raw → Prop where
+  | ordinary : (∀ r ∈ refs d x, P r) → Authorized t P d skip x
+  | lam : Authorized t P (d+1) false b → Authorized t P d skip (.lam b)
+  | pair : Authorized t P d false x → Authorized t P d false y → Authorized t P d skip (.pair x y)
+  | proj : Authorized t P d false x → Authorized t P d skip (.proj side x)
+  | app : Authorized t P d skip f → Authorized t P d false x → Authorized t P d skip (.app f x)
+  | forced : Forced t f x → Authorized t P d false f → Authorized t P d true x →
+      Authorized t P d false (.app f x)
+  | carrier : P (.global k) → Authorized t P d true (.app (.atom k) (.atom c))
+
+theorem authorize {t : Table} {P : Ref → Prop} {d : Nat} {x : Raw} {skip : Bool}
+    (checks : ∀ r ∈ required t d skip x, P r) : Authorized t P d skip x := by
+  induction d,skip,x using required.induct t with
+  | case1 => exact .carrier (checks _ List.mem_cons_self)
+  | case2 _ b _ _ off => cases b <;> first | contradiction | exact .ordinary checks
+  | case3 d b f x neq left right =>
+    rw [required.eq_2 _ _ _ _ _ neq,List.forall_mem_append] at checks
+    have l := left checks.1
+    have r := right checks.2
+    cases b with
+    | true => exact .app l r
+    | false =>
+      change Authorized t P d (permitted t f x) x at r
+      cases yes : permitted t f x <;> rw [yes] at r
+      · exact .app l r
+      · exact .forced (permitted_ok yes) l r
+  | case4 d b x ih => exact .lam (ih checks)
+  | case5 d b x y l r =>
+    rw [required,List.forall_mem_append] at checks
+    exact .pair (l checks.1) (r checks.2)
+  | case6 d b side x ih => exact .proj (ih checks)
+  | case7 d b x h1 h2 h3 h4 h5 =>
+    exact .ordinary (by rwa [required.eq_6 _ _ _ _ h1 h2 h3 h4 h5] at checks)
+
+-- Direct scope of all references still suffices, including for the
+-- exact submitted graph and every unchanged old caller.
+theorem required_subset (t : Table) (d : Nat) (skip : Bool) (x : Raw) :
+    required t d skip x ⊆ refs d x := by
+  have both {a b c e : List Ref} (l : a ⊆ b) (r : c ⊆ e) : a ++ c ⊆ b ++ e :=
+    fun _ h => List.mem_append.mpr ((List.mem_append.mp h).imp (fun x => l x) (fun x => r x))
+  induction d,skip,x using required.induct t with
+  | case1 => exact fun _ h => List.mem_append_left _ h
+  | case2 d b k c off => cases b <;> first | contradiction | exact List.Subset.refl _
+  | case3 d b f x neq left right =>
+    rw [required.eq_2 _ _ _ _ _ neq,refs]
+    exact both left right
+  | case4 _ _ _ ih => exact ih
+  | case5 _ _ _ _ left right => exact both left right
+  | case6 _ _ _ _ ih => exact ih
+  | case7 d b x h1 h2 h3 h4 h5 =>
+    rw [required.eq_6 _ _ _ _ h1 h2 h3 h4 h5]
+    exact List.Subset.refl _
+
+#print axioms required_subset
+#print axioms atArg_ok
+#print axioms permitted_ok
+#print axioms authorize
+end No.EventText.ModuleClassClosed.Forcing
+
 /- Relate the evidence in the expanded terminal to the original provider
    in source order, including its typed body at the actual graph site. -/
 namespace No.EventText.ModuleClassClosed
@@ -11,6 +183,14 @@ open Explicit (Raw)
 open IndexPositive
 
 variable {dag : String} {a : Assembly} {src : ModuleSource.Source}
+
+theorem Scoped.direct {r : Classes.Registration} {g : Graph} {sites : List BodySite} {body : Raw}
+    (ok : ∀ ref ∈ refs 0 body, ∃ key n,
+      ref = Ref.global key ∧ ModuleClosed.name r.header g key = some n ∧ Allowed a r sites key n) :
+    Scoped a r g sites body :=
+  fun ref hit => ok ref (Forcing.required_subset _ _ _ _ hit)
+
+#print axioms Scoped.direct
 
 def Registered (c : ProbeCertificate dag) (i : Nat) (p : Provider)
     (carrier : Nat) (dict : Classes.Entry) :=
@@ -122,8 +302,10 @@ theorem checkedSource {stem : String} {entry : ModuleSource.Unit} {files : List 
         ∃ carrier dict, Registered c i p carrier dict ∧
           ∃ g j, Nonempty (Classes.Definition c.verified.state (first c.registration+i,dict.2) g j)) ∧
       c.graph.expand 256 c.graph.root = some body ∧
-      (∀ ref ∈ refs 0 body, ∃ key n, ref = Ref.global key ∧
-        ModuleClosed.name c.registration.header c.graph key = some n ∧ Origin src a decl c key n) ∧
+      Forcing.Authorized (table a c.registration)
+        (fun ref => ∃ key n, ref = Ref.global key ∧
+          ModuleClosed.name c.registration.header c.graph key = some n ∧ Origin src a decl c key n)
+        0 false body ∧
       Classes.Coherent (c.registration.reached c.sites) 0 c.verified.checked.caller.term ∧
       Usage.run c.verified.checked.caller.flow [] = some [] ∧
       (∀ v R ρ δ μ, Meaning c.registration.header v R ρ c.verified.state.goal δ μ) ∧
@@ -140,7 +322,8 @@ theorem checkedSource {stem : String} {entry : ModuleSource.Unit} {files : List 
     methods,helpers,instances,c.verified.checked.keys,?_,expanded,?_,checked⟩
   · intro i p slot
     exact ⟨provided p (List.mem_of_getElem? slot),providers c instances slot⟩
-  · intro ref hit
+  · apply Forcing.authorize
+    intro ref hit
     obtain ⟨key,n,global,resolved,allowed⟩ := scope ref hit
     exact ⟨key,n,global,resolved,origin c built provided input allowed⟩
 
