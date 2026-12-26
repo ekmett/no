@@ -121,13 +121,13 @@ theorem reports (mode : Mode) (obs : GoldFinish.Observer) :
   refine ⟨b,sent,_,reader,ready,pass,fun ok => bad ⟨label front,(holds_iff front).mp ?_⟩⟩
   rwa [label front] at ok
 
--- Take the actual cells returned by preparation, including those in a
--- TypedOpening. The recovered proof and raw function use those cells.
+-- Projecting a graph is unnecessary for recovering the actual program
+-- chosen by the assignment of this source-only plan.
 omit built in
-theorem recovered {dag full words xs} (p : Projection dag full t words)
+theorem assignment {words xs} (ok : Record.check t.tape words = true)
     (ready : Record.prepare t.program.tape words = some xs) :
     Solution r (r.program.evidence (Record.values xs)) (r.typed.rawF (Record.values xs)) := by
-  have checked := t.checked.mp p.checked
+  have checked := t.checked.mp ok
   unfold Target.program at ready checked
   rw [front] at ready checked
   have source := GoldModules.admissible t
@@ -135,6 +135,14 @@ theorem recovered {dag full words xs} (p : Projection dag full t words)
   rw [front] at source
   have valid := GoldModules.refined_evidence (frame := ModuleFrame.frame snap) r ready checked
   exact ⟨valid.sequence source,valid.computed,valid,valid.typing source⟩
+
+-- Take the actual cells returned by preparation, including those in a
+-- TypedOpening. The recovered proof and raw function use those cells.
+omit built in
+theorem recovered {dag full words xs} (p : Projection dag full t words)
+    (ready : Record.prepare t.program.tape words = some xs) :
+    Solution r (r.program.evidence (Record.values xs)) (r.typed.rawF (Record.values xs)) :=
+  assignment front p.checked ready
 
 -- Preparation of the byte writer is equivalent to an exact, typed
 -- opening of this target. A path alone need not supply a graph file.
@@ -339,6 +347,7 @@ theorem batch {A B : Type} (attempts : Nat) (before : Program B)
 #print axioms reports
 #print axioms public_choice
 #print axioms projected
+#print axioms assignment
 #print axioms recovered
 #print axioms prepared
 #print axioms no_job

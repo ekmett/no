@@ -1251,6 +1251,8 @@ roots = [
   "GoldRefinementTyping",
   "GoldModulesBatch",
   "RefinedCorrect",
+  "RefinedTable",
+  "RefinedModel",
   "GoldSpineSound",
   "GoldSpineProducer",
   "LinkedBatch",

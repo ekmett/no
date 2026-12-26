@@ -1990,8 +1990,27 @@ with either outer introduction and all independent choices of leaf proof.
 and function actually supplied to the writer. The public claim leaves
 those choices open. `introduced_leaf` recovers the single-equation
 judgment. Class declaration bodies retain their indexed checks.
-General LF elaboration and equality on other inputs remain outside
-the theorem.
+The package proves the equalities in the written predicate.
+General LF elaboration remains outside the typing theorem.
+
+### What a decoded function does on other inputs
+
+[RefinedModel.model](RefinedModel.lean) interprets the checked class
+signature in the [least model](FamilyModel.lean). Class registration
+[preserves the source data blocks](ClassLower.lean), including their
+constructor slots. The carrier is inhabited. Its [constructor trees](SubjectModel.lean)
+are exactly the nullary nodes at those slots, so distinct constructors
+remain distinguishable even when they have the same type.
+
+[RefinedModel.assignment](RefinedModel.lean) decodes the caller from a
+passing assignment without a graph. Running its [sequence](RefinedTable.lean)
+on every constructor gives a total function satisfying the written
+equations. Each application typechecks with empty final usage. Applying
+the payload directly or through any supported package gives a directed
+reduction to the same output. `Denotes.unique` fixes this table for the
+decoded caller. Different witnesses can disagree on unlisted inputs,
+as in the [barrier example](../LF.md#one-function-for-both-barrier-positions).
+Confluence of arbitrary LF reductions remains open.
 
 ### From a compiled refinement to a release
 

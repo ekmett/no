@@ -141,6 +141,39 @@ private theorem compute (h : PathTape.Path inv.edges src xs dst) (x t : Raw)
     rw [instantiate,fixed]
     exact .trans (.app .refl first) (inv.step edge)
 
+private theorem singleton (h : PathTape.Path inv.edges src xs dst) (one : xs.length = 1) :
+    ∃ e ∈ inv.edges, xs = [e.label] ∧ src = e.src ∧ dst = e.dst := by
+  cases h with
+  | nil => contradiction
+  | @cons e actions t mem tail =>
+    have empty : actions = [] := by simpa using one
+    subst actions
+    have last (i j : Nat) (p : PathTape.Path inv.edges i [] j) : j = i := by cases p; rfl
+    exact ⟨e,mem,rfl,rfl,last _ _ tail⟩
+
+-- Every actual path computes, whether or not this particular input
+-- was named in the refinement. The bare form uses the very same edge.
+theorem path_forward (h : PathTape.Path inv.edges src xs dst) (short : Bool) :
+    Forward (environment c.registration) (.app (raw inv xs short) (state inv.d src))
+      (state inv.d dst) := by
+  have expanded : Forward (environment c.registration)
+      (.app (raw inv xs false) (state inv.d src)) (state inv.d dst) :=
+    .trans .beta (compute h _ (.var 0) .refl)
+  cases short with
+  | false => exact expanded
+  | true =>
+    cases xs with
+    | nil => exact expanded
+    | cons j js =>
+      cases js with
+      | cons => exact expanded
+      | nil =>
+        obtain ⟨e,mem,eq,rfl,rfl⟩ := singleton h rfl
+        rw [eq]
+        exact inv.step mem
+
+#print axioms path_forward
+
 abbrev Paths (inv : Inventory a c) (js : List Nat) :=
   ∀ p ∈ inv.samples.pairs, PathTape.Path inv.edges p.1 js p.2
 
@@ -181,18 +214,8 @@ private theorem wrapped (h : Paths inv xs)
     exact PlanTree.closeObject checked
   · intro p mem
     rw [eq]
-    exact .trans .beta (compute (h p mem) _ (.var 0) .refl)
+    exact path_forward (h p mem) false
   · simp [typed,labels,back,peel]
-
-private theorem singleton (h : PathTape.Path inv.edges src xs dst) (one : xs.length = 1) :
-    ∃ e ∈ inv.edges, xs = [e.label] ∧ src = e.src ∧ dst = e.dst := by
-  cases h with
-  | nil => contradiction
-  | @cons e actions t mem tail =>
-    have empty : actions = [] := by simpa using one
-    subst actions
-    have last (i j : Nat) (p : PathTape.Path inv.edges i [] j) : j = i := by cases p; rfl
-    exact ⟨e,mem,rfl,rfl,last _ _ tail⟩
 
 -- A bare specialization fixes one label even when its edge varies
 -- with the input. The dictionary and carrier are fixed by inv.
@@ -253,10 +276,9 @@ theorem realize (h : Paths inv xs)
       rw [erased]
       cases eq : inv.k <;> simp [Scoped,Inventory.raw,ModuleClassTransitions.command,eq,Form.dataRaw,refs]
     · intro p hit
-      obtain ⟨edge,member,start,stop,label⟩ := single_edges h p hit
       change Forward _ (.app (erase 0 (inv.closedHead e.label)) _) _
-      rw [erased,start,stop,label]
-      exact inv.step member
+      rw [erased]
+      exact path_forward (h p hit) true
     · change decode inv (inv.closedHead e.label) = _
       simp [shape,decode]
 

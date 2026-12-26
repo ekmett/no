@@ -2440,9 +2440,19 @@ commands, the last one forces the same final position for both inputs.
 The identity function solves the ordinary LF goal, but it makes no class
 call and so falls outside the class-function checker.
 
-You can nest `&` to list more observations. These two cover every
-constructor of `barrier`. On a larger type, unlisted inputs remain
-unconstrained. The [`barrierLaw` example](examples/action.no) instead
+Suppose instead the controller offers `close` and `hold`, with
+`hold x = x`. Keep only `eq barrier (f lowered) lowered`. Both
+`b k => k close (p z => z)` and `b k => k hold (p z => z)` satisfy
+that goal. On `raised`, the first function returns `lowered` and the
+second returns `raised`. Restoring the second equation rules out
+`close`. The [Lean model](formal/README.md#what-a-decoded-function-does-on-other-inputs)
+assigns each decoded witness a unique table of outputs.
+
+You can nest `&` to list more observations. The original equations
+cover every constructor of `barrier`. The equations impose no direct
+requirement on unlisted inputs, but the available methods can still
+force their outputs. With only `close`, every nonempty chain lowers
+the barrier. The [`barrierLaw` example](examples/action.no) instead
 proves a dependent statement about the named function `twice` by
 case analysis on a variable.
 

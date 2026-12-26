@@ -478,7 +478,7 @@ theorem simultaneous (step : Nat → Nat → Nat)
 
 -- Only actual labels in the supplied word need be available on all
 -- inputs. The fallback value of the lookup is unreachable there.
-private def next (rows : List Edge) (i a : Nat) :=
+def next (rows : List Edge) (i a : Nat) :=
   ((rows.find? fun e => e.src == i && e.label == a).map Edge.dst).getD i
 
 variable {rows : List Edge} {i j : Nat}
@@ -496,7 +496,7 @@ private theorem follows (det : Deterministic rows) {e : Edge} (hit : e ∈ rows)
     obtain ⟨src,label⟩ := Bool.and_eq_true_iff.mp good
     exact det (List.mem_of_find?_eq_some find) hit (beq_iff_eq.mp src) (beq_iff_eq.mp label)
 
-private theorem run_eq (det : Deterministic rows) (path : Path rows i actions j) :
+theorem run_eq (det : Deterministic rows) (path : Path rows i actions j) :
     actions.foldl (next rows) i = j := by
   induction path with
   | nil => rfl
@@ -514,7 +514,7 @@ theorem consistent (det : Deterministic rows)
 def Covers (rows : List Edge) (n : Nat) (actions : List Nat) :=
   ∀ s, s < n → ∀ a ∈ actions, ∃ e ∈ rows, e.src = s ∧ e.label = a
 
-private theorem path_of_run (det : Deterministic rows) (bounded : ∀ e ∈ rows, e.dst < n)
+theorem path_of_run (det : Deterministic rows) (bounded : ∀ e ∈ rows, e.dst < n)
     (cover : Covers rows n actions) (start : i < n) :
     Path rows i actions (actions.foldl (next rows) i) := by
   induction actions generalizing i with

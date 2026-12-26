@@ -552,4 +552,61 @@ theorem dictionary_equation {src : Probe} {inst : Instance} {key : Nat} {entry :
 #print axioms dictionary_method
 #print axioms fieldBody_case
 #print axioms dictionary_equation
+
+-- Replaying the data prefix cannot move any constructor slot. The
+-- original ordered blocks fit in the resulting table, leaving no gaps.
+private theorem replay_data {ds : List DataBlock} {start stop : Registry} {lower : Nat}
+    (built : ds.foldlM Registry.install start = some stop)
+    (ordered : ds.Pairwise Before) (beginning : start.objects.length ≤ lower)
+    (extent : lower ≤ stop.objects.length)
+    (inside : ∀ d ∈ ds, lower ≤ d.first ∧ d.caseSlot < stop.objects.length) :
+    start.objects.length = lower ∧ stop.blocks.reverse = start.blocks.reverse ++ ds := by
+  induction ds generalizing start lower with
+  | nil =>
+    simp at built
+    subst stop
+    exact ⟨Nat.le_antisymm beginning extent,by simp⟩
+  | cons d ds ih =>
+    rw [List.foldlM_cons] at built
+    obtain ⟨mid,step,tail⟩ := Option.bind_eq_some_iff.mp built
+    have moved : mid.objects.length = start.objects.length + d.ctors.length + 1 ∧
+        mid.blocks = { d with first := start.objects.length } :: start.blocks := by
+      dsimp only [Registry.install] at step
+      split at step
+      · cases step
+        simp [Nat.add_comm]
+      contradiction
+    obtain ⟨first,endAt⟩ := inside d List.mem_cons_self
+    obtain ⟨later,rest⟩ := List.pairwise_cons.mp ordered
+    obtain ⟨same,blocks⟩ := ih tail rest
+      (show mid.objects.length ≤ d.caseSlot+1 by unfold DataBlock.caseSlot; omega)
+      endAt (fun e hit => ⟨(later e hit).1,(inside e (List.mem_cons_of_mem d hit)).2⟩)
+    unfold DataBlock.caseSlot at same
+    refine ⟨by omega,?_⟩
+    rw [blocks,moved.2,show start.objects.length = d.first by omega]
+    simp
+
+theorem registered_data {src : Probe} {r : Registration} (ok : lower src = some r) :
+    r.header.data = src.header.data ++ [r.block] := by
+  simp only [lower,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
+    Option.some.injEq] at ok
+  obtain ⟨fields,_,d,built,start,prior,reg,installed,_,_,_,_,_,_,rfl⟩ := ok
+  simp [prefixRegistry,guard,Option.bind_eq_some_iff] at prior
+  have size : start.objects.length = src.header.objects.length :=
+    (List.length_reverse ..).symm.trans (congrArg List.length prior.2)
+  have same := replay_data prior.1 src.header.history.order (lower := 0) (by decide)
+    (Nat.zero_le _) (fun b mem => ⟨Nat.zero_le _,by
+      rw [size]
+      exact (List.getElem?_eq_some_iff.mp (src.header.history.slots b mem).caseAt).choose⟩)
+  obtain ⟨_,_,_,_,first⟩ := makeBlock_ok built
+  have blocks : reg.blocks = d :: start.blocks := by
+    dsimp only [Registry.install] at installed
+    split at installed
+    · cases installed
+      rw [← size] at first
+      simp [← first]
+    contradiction
+  simp [assemble,(extend_ok _ _).2,blocks,same.2,Registry.empty]
+
+#print axioms registered_data
 end No.EventText.Classes

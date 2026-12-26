@@ -30,15 +30,22 @@ private theorem labels_used {i j : Nat} {xs : List Nat} (path : Path inv.edges i
     obtain ⟨_,mem,eq⟩ := List.mem_map.mp hit
     exact (Prod.mk.inj eq).2 ▸ mem
 
+-- Every action used at a requested point is defined at every state.
+theorem covers {xs : List Nat} (paths : Paths inv xs) :
+    ObservationHorizon.Covers inv.edges inv.d.ctors.length xs := by
+  obtain ⟨p,mem⟩ := List.exists_mem_of_ne_nil _ inv.nonempty
+  have used := labels_used (inv:=inv) (paths p mem)
+  exact fun _ h _ ha => inv.total h (used ha)
+
+#print axioms covers
+
 theorem shorten {xs : List Nat} (positive : xs ≠ [])
     (paths : ∀ p ∈ inv.samples.pairs, Path inv.edges p.1 xs p.2) :
     ∃ ys, ys.Sublist xs ∧ ys ≠ [] ∧ ys.length ≤ inv.horizon ∧
       ys.head? = xs.head? ∧ ∀ p ∈ inv.samples.pairs, Path inv.edges p.1 ys p.2 := by
-  obtain ⟨p,mem⟩ := List.exists_mem_of_ne_nil _ inv.nonempty
-  have used := labels_used (inv:=inv) (paths p mem)
   obtain ⟨ys,sub,ne,len,first,joint⟩ := ObservationHorizon.joint_tight
     (fun _ _ => inv.deterministic) (fun e hit => (inv.bounds e hit).2)
-    (fun _ h _ ha => inv.total h (used ha)) (fun p hit => (inv.limits p hit).1) positive paths
+    (covers paths) (fun p hit => (inv.limits p hit).1) positive paths
   exact ⟨ys,sub,ne,Nat.le_trans len inv.tight_le,first,joint⟩
 
 #print axioms shorten
