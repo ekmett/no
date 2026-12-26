@@ -136,7 +136,7 @@ private theorem word_bytes (e : Air.Encoding F q) (pre bs tail : Bytes) :
       rfl
     rw [List.length_cons,word,List.cons_append,tailEq,first,decode,e.add,e.mul]
 
-private theorem packed_word (e : Air.Encoding F q) (pre : Bytes) (cs : List Coin)
+theorem packed_word (e : Air.Encoding F q) (pre : Bytes) (cs : List Coin)
     (j : Nat) (lt : j < cs.length) :
     word (e.cast 256) (SupportDot.bytes e.cast (pre ++ cs.flatMap (fun t => little 64 t.val)))
         (pre.length+j*64) 64 = e.cast cs[j].val := by

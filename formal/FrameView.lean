@@ -158,7 +158,7 @@ theorem lanes_uniform (P : Modulus) (p : Record.Plan) (h : Nat) :
     (lanes P p h).Nodup ∧ ∀ R, R ∈ lanes P p h :=
   cells_uniform P _
 
-private theorem split_draws {A : Type} (as : List A) (i j : Nat) :
+theorem split_draws {A : Type} (as : List A) (i j : Nat) :
     Sampling.draws as (i+j) =
       (Sampling.draws as i).flatMap (fun x => (Sampling.draws as j).map (x ++ ·)) := by
   induction i with

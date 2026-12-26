@@ -7102,6 +7102,35 @@ before its challenge. Honest coefficients exist for every legal round.
 These are field-level results. Scalar byte parsing, challenge generation
 and the terminal authenticator remain separate obligations.
 
+[RoundMask.lean](RoundMask.lean) adds a separate mask to these nonlinear
+rounds. Each coordinate gets an independent degree-at-most-`D` polynomial
+`tᵢ` with `tᵢ(0) + tᵢ(1) = 0`. Their sum `G` has total zero on the cube.
+For fixed challenges in odd characteristic, `combined` proves exact
+simulation of the masked chunks and `G(z)`, given the public inputs
+and opened matrix value. The simulator samples `Dd` uniform coefficients
+and subtracts the original terminal computation from the replay result.
+
+[RoundTransfer.lean](RoundTransfer.lean) checks both terminal openings.
+The bit case sends `4d+2` field elements plus two tokens. Under the same
+fresh draws and matrix binding, `sound` retains the bound
+`((D+1)d+1)/q` if one prior mask tape explains every accepted mask
+evaluation. Subtracting its round polynomials uses only earlier draws.
+A binding and hiding commitment fixed before the challenges, consistent
+opening proofs and privacy of the underlying matrix opening require
+separate arguments.
+
+[JointRounds.lean](JointRounds.lean) combines these masked rounds
+with the [word terminal](WordTerminal.lean) on a fixed path where the
+last supported lane has nonzero weight. The prior view may depend on
+every earlier reduced coin. It determines the request and target.
+Given an accepted original packet for each input, `exact_view` replaces
+the matrix evaluation and masked coefficients by independent uniform
+field elements alongside that view. The simulator computes the mask
+evaluation from their replay. Under the one-input selection hypothesis,
+`selected` preserves the joint event error `K*q/2^512` for `K` integer
+coins on that branch. Neither result simulates commitments, opening
+evidence or the prior view itself.
+
 [WireMatrix.lean](WireMatrix.lean) gives a sufficient opening interface
 for the full-slot variant. Exclude the header from the matrix, keeping
 the binding to the entire prior message. Use one row per declaration,
@@ -8233,6 +8262,32 @@ fixes the header followed by those physical bytes. The caller must
 bind the public layout and authenticate the matrix scattered from
 that input. The frequency conditions of [MaskedSound](MaskedSound.lean)
 still apply within every counted field.
+
+[WordTerminal.selected](WordTerminal.lean) concerns a different
+evaluation of the same integer input. Its logical table starts with
+eight low-bit-first entries per payload byte. Each of the `K` coins
+then occupies one field cell, followed by zero padding. Binding this
+evaluation requires the same preselection key to fix the bits and
+integer coins. [WordWeights.binding_iff](WordWeights.lean) expresses
+the required query on [BitOpening.cells](BitOpening.lean). Prefix
+bits retain their logical basis weights. For coin weight `w`, digit
+`j` has coefficient `w * 256^j` for every `j` from 0 through 63.
+`terminal` proves the resulting dot product equals the logical
+evaluation on the decoded compact body. An ordinary byte matrix
+opening alone does not supply that authentication.
+
+When at least one supported lane exists, its final coin follows all
+reserve words. For a fixed path with nonzero basis weight there,
+`simulated` replaces the single terminal evaluation by an independent
+uniform scalar, jointly with any function of the earlier ideal coins.
+This includes the masked replies by `reply_eq`. For fresh draws,
+`bad_path` bounds the chance of zero weight by `d/q` for depth `d`.
+On each fixed good path, the one-input selector hypothesis transfers
+the joint event bound with error at most `K*q/2^512`. Conditioning on
+observed replies can change that error.
+The proof excludes commitment and opening evidence, repeated
+evaluations and any other disclosure of that last coin. Round messages
+require a separate simulation conditional on the visible pair.
 
 [SupportImage.image_iff](SupportImage.lean) gives the exact image of
 this decoder for a valid public plan. The matrix must have the bound

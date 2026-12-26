@@ -12,11 +12,26 @@ pub(super) struct Check<'a> {
     f: &'a Field,
     h: Hasher,
     bits: usize,
-    tail: usize,
+    coins: usize,
     weights: Vec<E>,
     target: E,
     r: Vec<E>,
     scale: E,
+}
+
+fn schedule(f: &Field, integer: [u8; 32], table: Hash, point: E, reply: [E; 3]) -> (Hasher, E, E) {
+    let mut h = Hasher::new();
+    h.update(b"No/audit/prefix-bit-coins/v1");
+    h.update(&integer);
+    h.update(table.as_bytes());
+    h.update(&f.bytes(point));
+    for x in reply {
+        h.update(&f.bytes(x));
+    }
+    let mut draw = || f.challenge(h.update(&[0]));
+    let a = draw();
+    let b = draw();
+    (h, a, b)
 }
 
 impl<'a> Check<'a> {
@@ -31,23 +46,14 @@ impl<'a> Check<'a> {
         reserve: &[E],
         reply: [E; 3],
     ) -> Self {
-        let mut h = Hasher::new();
-        h.update(b"No/audit/prefix-bits/v1");
-        h.update(&integer);
-        h.update(table.as_bytes());
-        h.update(&f.bytes(point));
-        for x in reply {
-            h.update(&f.bytes(x));
-        }
+        let (mut h, a, b) = schedule(f, integer, table, point, reply);
         let mut draw = || f.challenge(h.update(&[0]));
-        let a = draw();
-        let b = draw();
         let mix = |[x, y, z]: [E; 3]| f.add(x, f.add(f.mul(a, y), f.mul(b, z)));
         let lanes = opening
             .requests()
             .filter(|(_, range, _)| !range.is_empty())
             .count();
-        let tail = 64 * (lanes + 6 * reserve.len());
+        let coins = lanes + 6 * reserve.len();
         let mut weights = Vec::new();
         for triple in opening.byte_weights() {
             let mut c = mix(triple);
@@ -57,26 +63,20 @@ impl<'a> Check<'a> {
             }
         }
         let bits = weights.len();
-        // X/Y/Z reserve blocks stay byte-addressed. Odd lanes and
-        // power-of-two padding have zero AD coefficients.
-        let radix = f.encode(256);
+        // Keep the physical X/Y/Z coin bytes in place. After selection
+        // each projected word includes the factors 256^j, leaving one
+        // weight per coin. Odd lanes still have zero weight.
         for column in [f.one, a, b] {
-            for &w in reserve {
-                let mut c = f.mul(w, column);
-                for _ in 0..64 {
-                    weights.push(c);
-                    c = f.mul(c, radix);
-                }
-            }
+            weights.extend(reserve.iter().map(|&w| f.mul(w, column)));
         }
-        weights.resize((bits + tail).next_power_of_two(), ZERO);
+        weights.resize((bits + coins).next_power_of_two(), ZERO);
         let r = (0..weights.len().ilog2()).map(|_| draw()).collect();
         let scale = draw();
         Self {
             f,
             h,
             bits,
-            tail,
+            coins,
             weights,
             target: mix(reply),
             r,
@@ -85,7 +85,7 @@ impl<'a> Check<'a> {
     }
 
     fn cells(&self, body: &[u8]) -> Result<Vec<E>, String> {
-        if body.len() != self.bits / 8 + self.tail {
+        if body.len() != self.bits / 8 + 64 * self.coins {
             return Err("wrong retained frame length".into());
         }
         let (payload, tail) = body.split_at(self.bits / 8);
@@ -95,7 +95,7 @@ impl<'a> Check<'a> {
                 v.push(if x >> i & 1 == 1 { self.f.one } else { ZERO });
             }
         }
-        v.extend(tail.iter().map(|&x| self.f.encode(x.into())));
+        v.extend(tail.chunks_exact(64).map(|coin| self.f.project_bytes(coin)));
         v.resize(self.weights.len(), ZERO);
         Ok(v)
     }
@@ -221,6 +221,41 @@ impl<'a> Check<'a> {
     }
 }
 
+// Derive the grouped address basis high bit first. For coin i the
+// coefficient on physical byte j is beta[bits + i] times 256^j.
+fn disclosed(f: &Field, bits: usize, body: &[u8], path: &[E]) -> E {
+    let mut beta = vec![f.one];
+    for &z in path.iter().rev() {
+        let n = beta.len();
+        beta.resize(2 * n, ZERO);
+        for i in (0..n).rev() {
+            let w = beta[i];
+            let right = f.mul(w, z);
+            beta[2 * i] = f.sub(w, right);
+            beta[2 * i + 1] = right;
+        }
+    }
+    let mut sum = ZERO;
+    let (payload, tail) = body.split_at(bits / 8);
+    assert_eq!(tail.len() % 64, 0);
+    for (i, &b) in payload.iter().enumerate() {
+        for j in 0..8 {
+            if (b >> j) & 1 == 1 {
+                sum = f.add(sum, beta[8 * i + j]);
+            }
+        }
+    }
+    let radix = f.encode(256);
+    for (i, coin) in tail.chunks_exact(64).enumerate() {
+        let mut weight = beta[bits + i];
+        for &b in coin {
+            sum = f.add(sum, f.mul(weight, f.encode(b.into())));
+            weight = f.mul(weight, radix);
+        }
+    }
+    sum
+}
+
 pub(super) fn audit<'a>(
     start: impl Fn() -> Check<'a>,
     context: &[u8],
@@ -230,25 +265,11 @@ pub(super) fn audit<'a>(
     let prover = start();
     let v = prover.cells(body)?;
     let proof = prover.prove(v);
-    // Disclosed reference only. Recompute the original physical pin
-    // and interpolate the unmodified input independently, high bit first.
+    // Only this disclosed oracle reads the physical bytes at replay.
     let verifier = start();
     let (f, bits) = (verifier.f, verifier.bits);
     verifier.replay(&proof, Some(&body), |bytes, path, y| {
-        if pin(context, bytes) != integer {
-            return false;
-        }
-        let matrix = (0..1 << path.len())
-            .map(|i| {
-                let x = if i < bits {
-                    (bytes[i / 8] >> (i % 8)) & 1
-                } else {
-                    bytes.get(bits / 8 + i - bits).copied().unwrap_or(0)
-                };
-                f.encode(x.into())
-            })
-            .collect();
-        evaluate(f, matrix, path) == y
+        pin(context, bytes) == integer && disclosed(f, bits, bytes, path) == y
     })
 }
 
@@ -261,7 +282,7 @@ fn bit_equation_and_framing() -> Result<(), String> {
     let plan = Plan::parse("NO-NAT-1 16\nv\nk 2\nle 0 1\neq 0 1\n")?;
     let layout = plan.retained(RetainedWidths::Derived)?;
     for x in [[0, 1], [2, 0]] {
-        let mut raw = [0u8; 512];
+        let mut raw = [0u8; 16];
         raw[..2].copy_from_slice(&x);
         raw[8] = 17; // first unrestricted suffix cell
         let tag = b"disclosed scalar control";
@@ -305,6 +326,45 @@ fn bit_equation_and_framing() -> Result<(), String> {
         assert!(replay(&proof).is_err());
         proof[..32].fill(255);
         assert_eq!(replay(&proof).unwrap_err(), "noncanonical field cell");
+    }
+    Ok(())
+}
+
+// X/Y/Z reserves, one retained lane and three reserve lanes. Isolate
+// each coin in turn, including both sides of the 256-bit boundary.
+#[test]
+fn projected_addresses() -> Result<(), String> {
+    use crate::{Plan, RetainedWidths};
+    let plan = Plan::parse("NO-NAT-1 16\nv\nk 2\nle 0 1\neq 0 1\n")?;
+    let layout = plan.retained(RetainedWidths::Derived)?;
+    let mut body = vec![0; 1 + 7 * 64];
+    for i in 0..7 {
+        for j in [0, 31, 32, 63] {
+            let index = 1 + 64 * i + j;
+            body[index] = if j == 0 { 1 } else { 128 };
+            let integer = pin(b"coin addressing", &body);
+            let f = &Field::select(&integer)?;
+            let opening = layout.opening(f, &[f.one])?;
+            let q = Check::new(
+                f,
+                integer,
+                blake3::hash(&body),
+                f.one,
+                &opening,
+                &[f.one],
+                [ZERO; 3],
+            );
+            assert_eq!((q.bits, q.coins, q.r.len()), (8, 7, 4));
+            assert!(q.cells(&body[1..]).is_err());
+            let v = q.cells(&body)?;
+            let value = f.mul(
+                f.encode(body[index].into()),
+                f.pow(f.encode(256), j as u128),
+            );
+            assert_eq!(v[8 + i], value);
+            assert_eq!(evaluate(f, v, &q.r), disclosed(f, 8, &body, &q.r));
+            body[index] = 0;
+        }
     }
     Ok(())
 }

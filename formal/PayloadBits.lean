@@ -145,19 +145,19 @@ private theorem grouped (v : Vector F) (i n : Nat) (w : F) :
     rw [offset,next,ih,Nat.add_zero,Lean.Grind.Semiring.pow_zero]
     grind
 
-private theorem split_dot (v w : Vector F) (n k : Nat) :
+theorem split_dot (v w : Vector F) (n k : Nat) :
     dot v w (n+k) = dot v w n + dot (fun i => v (n+i)) (fun i => w (n+i)) k := by
   induction k with
   | zero => simp only [dot,Nat.add_zero]; grind
   | succ k ih => rw [Nat.add_succ,dot,ih,dot]; grind
 
-private theorem same {n : Nat} (v : Vector F) {w z : Vector F}
+theorem same {n : Nat} (v : Vector F) {w z : Vector F}
     (h : ∀ i < n, w i = z i) : dot v w n = dot v z n := by
   induction n with
   | zero => rfl
   | succ n ih => rw [dot,dot,ih (fun i hi => h i (by omega)),h n (by omega)]
 
-private theorem padded (v w : Vector F) {size n : Nat} (bound : size ≤ n)
+theorem padded (v w : Vector F) {size n : Nat} (bound : size ≤ n)
     (off : ∀ i, size ≤ i → w i * v i = 0) : dot v w n = dot v w size := by
   obtain ⟨k,rfl⟩ := Nat.exists_eq_add_of_le bound
   clear bound
