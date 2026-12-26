@@ -1471,10 +1471,25 @@ The [same projector](LFProducerBridgeSound.lean) translates the
 [declaration names](LFProducerNames.lean), builds a bounded graph in
 memory and projects it through the original program. It accepts only
 if the assignment [decodes](LFProducerRecovery.lean) to that same
-caller and passes LF checking and usage. A miss leaves other callers
-open. Completeness would require proving that any equal-type binder
-allocation can be exchanged for the chosen one throughout the nested
-scopes and still pass projection.
+caller and passes LF checking and usage.
+
+[Allocation](RoutingAllocation.lean) consumes the innermost requested
+binders of each type. Two recipes with the same demand leave the
+[identical concrete addresses](RoutingDemand.lean) available, given
+enough inputs and fuel for each. This uses distinct tokens. The initial
+list is empty, a linear lambda pushes a fresh binder level and each
+operand can only remove tokens. For an additive pair,
+[`agree_ordered`](RoutingProposal.lean) matches equal demands in left
+order, choosing the first matching right recipe. Both sides then
+return the same remaining tokens.
+
+If gathering returns a first root and the remaining budget covers its
+allocation cost, [`checked_root`](RoutingUsage.lean) proves that the
+actual proposal passes Core typing and linear usage. This is before
+source naming and projection. A miss still leaves other callers open.
+Completeness would also require showing that every representable
+caller yields a retained demand and that a selected representative
+survives the source translation, projection and display limits.
 
 For an explicit record only the source preflight and the record’s own
 checks are needed. [Readback](LFProducerRecoverySound.lean) handles

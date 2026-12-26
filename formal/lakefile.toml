@@ -681,6 +681,7 @@ roots = [
   "RoutingProposal",
   "RoutingAllocation",
   "RoutingDemand",
+  "RoutingUsage",
   "LFProducerBridge",
   "LFRelativeSearch",
   "LFRelativeProof",

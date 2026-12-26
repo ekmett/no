@@ -1,6 +1,6 @@
 import Routing
 
-/- Search only the application and lambda rules of an existing Core
+/- Search the arrow and additive product rules of an existing Core
    plan. Reads of the same linear type have the same set of addresses.
    Postpone the choice of an address until the root has a closed recipe.
    The producer checks the resulting caller against the actual plan. -/
@@ -24,6 +24,9 @@ inductive Pick where
   | linear (key : Nat)
   | lam (key : Option Nat) (body : Pick)
   | app (q : Bool) (domain : Ty) (fn arg : Pick)
+  | pair (left right : Pick)
+  | fst (other : Ty) (p : Pick)
+  | snd (other : Ty) (p : Pick)
 
 abbrev Table := Array (Demand × Pick)
 
@@ -48,6 +51,42 @@ def plus (s : Supply) (x y : Demand) : Option Demand := do
     guard (a+b ≤ limit)
     out := out.push (a+b)
   return out
+
+-- An additive pair consumes one shared footprint. Keep the first
+-- right recipe for each vector and visit matches in left rule order.
+def agree (ls rs : Table) : Table :=
+  let right := rs.foldl (fun m row => m.insertIfNew row.1 row.2)
+    (∅ : Std.HashMap Demand Pick)
+  ls.filterMap fun (d,p) => right[d]?.map fun t => (d,.pair p t)
+
+private theorem first_match (d : Demand) (rs : List (Demand × Pick))
+    (m : Std.HashMap Demand Pick) :
+    (rs.foldl (fun m row => m.insertIfNew row.1 row.2) m)[d]? =
+      (m[d]? <|> (rs.find? (·.1 == d)).map Prod.snd) := by
+  induction rs generalizing m with
+  | nil => simp
+  | cons r rs ih =>
+    obtain ⟨e,p⟩ := r
+    rw [List.foldl_cons, ih, Std.HashMap.getElem?_insertIfNew]
+    by_cases eq : e = d
+    · subst e
+      cases h : m[d]? <;> simp [Std.HashMap.mem_iff_isSome_getElem?,h]
+    · simp [eq]
+
+theorem agree_ordered (ls rs : Table) :
+    agree ls rs =
+      ls.filterMap fun (d,p) =>
+        (rs.toList.find? (·.1 == d)).map fun row => (d,.pair p row.2) := by
+  simp [agree,← Array.foldl_toList,first_match,Option.map_map,Function.comp_def]
+
+theorem agree_mem {ls rs : Table} {row : Demand × Pick} (mem : row ∈ agree ls rs) :
+    ∃ l r, row.2 = .pair l r ∧ (row.1,l) ∈ ls ∧ (row.1,r) ∈ rs := by
+  rw [agree_ordered,Array.mem_filterMap] at mem
+  obtain ⟨⟨d,l⟩,h,hit⟩ := mem
+  obtain ⟨⟨e,r⟩,found,rfl⟩ := Option.map_eq_some_iff.mp hit
+  have same : e = d := by simpa using List.find?_some found
+  subst e
+  exact ⟨l,r,rfl,h,Array.mem_toList_iff.mp (List.mem_of_find?_eq_some found)⟩
 
 def gather (s : Supply) : {Γ : Scope} → {a : Ty} → Rule Γ a → Work Table
   | Γ,a,.read lin => do
@@ -99,6 +138,23 @@ def gather (s : Supply) : {Γ : Scope} → {a : Ty} → Rule Γ a → Work Table
       for (r,t) in xs do
         if let some d := plus s l r then acc := acc.add d (.app true a p t)
     return acc.table
+  | _,_,.pair l r => do
+    spend 1
+    let ls ← gather s l
+    if ls.isEmpty then return #[]
+    let rs ← gather s r
+    spend ((s.size+1)*(ls.size+rs.size))
+    return agree ls rs
+  | _,_,.fst (b:=b) p => do
+    spend 1
+    let ts ← gather s p
+    spend ts.size
+    return ts.map fun (d,t) => (d,.fst b t)
+  | _,_,.snd (a:=a) p => do
+    spend 1
+    let ts ← gather s p
+    spend ts.size
+    return ts.map fun (d,t) => (d,.snd a t)
   | _,_,_ => do spend 1; return #[]
 
 -- A read consumes the nearest remaining binder of its type. A new
@@ -122,6 +178,21 @@ def fill (depth : Nat) (env : Tokens) : Pick → Work (Evidence × Tokens)
     let (l,rest) ← fill depth env f
     let (r,rest) ← fill depth rest x
     return (.app (grade q) a l r,rest)
+  | .pair l r => do
+    spend 1
+    let (x,left) ← fill depth env l
+    let (y,right) ← fill depth env r
+    spend (depth+1)
+    guard (left = right)
+    return (.pair x y,left)
+  | .fst b p => do
+    spend 1
+    let (x,rest) ← fill depth env p
+    return (.fst b x,rest)
+  | .snd a p => do
+    spend 1
+    let (x,rest) ← fill depth env p
+    return (.snd a x,rest)
 
 def propose {globals : Ctx} {a : Ty} (r : Rule (outer globals) a) (fuel : Nat) : Option Evidence :=
   (do
@@ -130,5 +201,7 @@ def propose {globals : Ctx} {a : Ty} (r : Rule (outer globals) a) (fuel : Nat) :
     let (e,[]) ← fill 0 [] p | failure
     return e : Work Evidence).run' fuel
 
+#print axioms agree_ordered
+#print axioms agree_mem
 #print axioms propose
 end No.Routing.Proposal

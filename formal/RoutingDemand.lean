@@ -91,6 +91,10 @@ inductive Scoped : Supply → Scope → Ty → Pick → Prop where
   | app {q s Γ a b f x} : Scoped s Γ (.arr a b (grade q)) f → Scoped s Γ a x →
       Scoped s Γ b (.app q a f x)
 
+  | pair {s Γ a b l r} : Scoped s Γ a l → Scoped s Γ b r → Scoped s Γ (.both a b) (.pair l r)
+  | fst {s Γ a b p} : Scoped s Γ (.both a b) p → Scoped s Γ a (.fst b p)
+  | snd {s Γ a b p} : Scoped s Γ (.both a b) p → Scoped s Γ b (.snd a p)
+
 def Positive (s : Supply) := ∀ k < s.size, 0 < limit s k
 
 structure Good (s : Supply) (Γ : Scope) (a : Ty) (row : Demand × Pick) : Prop where
@@ -352,18 +356,46 @@ theorem gathered {r : Rule Γ a} {rows : Table}
       exact .app lhs.needs rhs.needs (by simp)
     cases done
     exact ⟨_,rfl,prior⟩
+  | pair l r leftOk rightOk =>
+    rw [gather] at hit
+    simp only [StateT.run_bind,Option.bind_eq_bind,Option.bind_eq_some_iff] at hit
+    obtain ⟨_,_,⟨ls,_⟩,lh,more⟩ := hit
+    split at more
+    · cases more; exact empty _ _ _
+    simp only [StateT.run_bind,StateT.run_pure,Option.bind_eq_bind,Option.pure_def,
+      Option.bind_some,Option.bind_eq_some_iff,Option.some.injEq,Prod.mk.injEq] at more
+    obtain ⟨⟨rs,_⟩,rh,_,_,rfl,_⟩ := more
+    rintro ⟨d,p⟩ mem
+    obtain ⟨_,_,eq,lm,rm⟩ := agree_mem mem
+    cases eq
+    have x := leftOk pos lh _ lm
+    have y := rightOk pos rh _ rm
+    exact ⟨x.size,x.fits,.pair x.needs y.needs,.pair x.typed y.typed⟩
+  | fst t ih | snd t ih =>
+    simp only [gather,StateT.run_bind,StateT.run_pure,Option.pure_def,Option.bind_eq_bind,
+      Option.bind_eq_some_iff,Option.some.injEq,Prod.mk.injEq] at hit
+    obtain ⟨_,_,⟨ts,_⟩,th,_,_,rfl,_⟩ := hit
+    intro row mem
+    obtain ⟨⟨d,p⟩,m,rfl⟩ := Array.mem_map.mp mem
+    have x := ih pos th _ m
+    first
+    | exact ⟨x.size,x.fits,.fst x.needs,.fst x.typed⟩
+    | exact ⟨x.size,x.fits,.snd x.needs,.snd x.typed⟩
   | _ =>
     simp only [gather,StateT.run_bind,StateT.run_pure,Option.bind_eq_bind,Option.pure_def,
       Option.bind_eq_some_iff,Option.some.injEq,Prod.mk.injEq] at hit
     obtain ⟨_,_,rfl,_⟩ := hit
     exact empty _ _ _
 
+-- The empty root has distinct tokens. A linear binder introduces a
+-- fresh level and either side of an application retains a sublist.
 theorem gather_allocates {r : Rule Γ a} {rows : Table} {env : Tokens} {depth : Nat}
     (pos : Positive s) (hit : (gather s r).run fuel = some (rows,left))
-    (kept : (d,p) ∈ rows) (valid : Before env depth) (room : Enough env (need d)) :
+    (kept : (d,p) ∈ rows) (valid : Before env depth) (nd : env.Nodup)
+    (room : Enough env (need d)) :
     ∃ e rest, Takes (need d) env rest ∧ Assigned depth env p e rest ∧ ∀ extra,
       (fill depth env p).run (cost depth p + extra) = some ((e,rest),extra) :=
-  (gathered pos hit _ kept).needs.allocate valid room
+  (gathered pos hit _ kept).needs.allocate valid nd room
 
 
 -- The other representative need not survive the membership test.
@@ -376,8 +408,8 @@ theorem exchange {r : Rule Γ a} {rows : Table} {env : Tokens} {depth : Nat} {q 
     ∃ e f rest, Takes (need d) env rest ∧ ∀ extra,
       (fill depth env p).run (cost depth p + extra) = some ((e,rest),extra) ∧
       (fill depth env q).run (cost depth q + extra) = some ((f,rest),extra) := by
-  obtain ⟨e,rest,h,_,one⟩ := gather_allocates pos hit kept valid room
-  obtain ⟨f,_,j,_,two⟩ := other.allocate valid room
+  obtain ⟨e,rest,h,_,one⟩ := gather_allocates pos hit kept valid nd room
+  obtain ⟨f,_,j,_,two⟩ := other.allocate valid nd room
   cases h.unique j nd
   exact ⟨e,f,rest,h,fun extra => ⟨one extra,two extra⟩⟩
 
@@ -393,7 +425,7 @@ theorem closed {globals : Ctx} {r : Rule (outer globals) a} {rows : Table}
   have none : d = #[] := Array.eq_empty_of_size_eq_zero ok.size
   subst d
   obtain ⟨e,rest,takes,trace,run⟩ := gather_allocates pos hit mem
-    (show Before [] 0 by simp [Before]) (by simp [Enough,need])
+    (show Before [] 0 by simp [Before]) List.nodup_nil (by simp [Enough,need])
   have eq : rest = [] := takes.unchanged (by simp [need])
   subst rest
   refine ⟨e,?_,ok.typed,trace⟩
