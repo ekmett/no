@@ -41,7 +41,8 @@ Open the entry file. For a local `file:` URI, `%import lib` looks for
 `lib.no` and `lib.lno` beside the importing file. You can leave imported
 files closed. The server follows transitive imports the same way and
 does no workspace scan. Non-file buffers and remote URIs use only
-documents supplied by the editor.
+documents supplied by the editor. Use **Go to Definition** on `lib` in
+`%import lib` or `%open lib` to jump to the start of the selected file.
 
 The server uses unsaved edits from an open buffer in place of its
 disk contents. Closing the buffer restores the disk version if another

@@ -473,7 +473,11 @@ def disk_modules():
     bridge.write_text(link)
     (root / "unrelated.no").write_text("seed = 99\n")
 
+    def module_start(path):
+        return [{"uri": path, "range": span(0, 0, 0)}]
+
     def definition(path, row, start):
+        assert at(mid, "definition", 0, 8) == module_start(path)
         assert at(mid, "definition", 1, 22) == [{"uri": path, "range": span(row, start, start + 4)}]
 
     def watched(path, event):
@@ -504,6 +508,15 @@ def disk_modules():
     opening(main, client)
     assert message(main, 1) == []
     definition(leaf, 2, 2)
+    assert at(main, "definition", 0, 9) == module_start(mid)
+    for line, col in [(1, 9), (2, 7)]:  # %import book and %open book
+        assert at(main, "definition", line, col) == module_start(leaf)
+        assert at(main, "prepareRename", line, col) is None
+        assert at(main, "references", line, col, context={"includeDeclaration": True}) == []
+        assert at(main, "documentHighlight", line, col) == []
+    request("textDocument/rename", {"textDocument": {"uri": main}, "position": pos(1, 9),
+                                    "newName": "other"}, -32602)
+    assert at(main, "definition", 2, 2) is None  # directive itself
     assert at(main, "definition", 3, 24) == [{"uri": leaf, "range": span(2, 2, 6)}]
     assert at(main, "hover", 3, 24)["contents"]["value"] == "book::seed : nat"
     refs = at(main, "references", 3, 24, context={"includeDeclaration": True})
@@ -553,6 +566,8 @@ def disk_modules():
     opening(plain.as_uri(), "seed = 5")
     assert message(plain.as_uri(), 1) == []
     refreshed("ambiguous")
+    assert at(mid, "definition", 0, 8) is None
+    assert at(main, "definition", 0, 8) == module_start(mid)
     send("textDocument/didClose", {"textDocument": {"uri": plain.as_uri()}})
     assert message(plain.as_uri(), 1) == []
     refreshed(None)
@@ -560,6 +575,7 @@ def disk_modules():
     book.unlink()
     watched(book, 3)
     refreshed("book")
+    assert at(mid, "definition", 0, 8) is None
     plain.write_text("seed : nat = 21\n")
     watched(plain, 1)
     refreshed(None)
@@ -583,6 +599,7 @@ def disk_modules():
     assert "book" in message(virtual, 1)[0]["message"]
     opening(buffer, text)
     assert message(buffer, 1) == [] and message(virtual, 1) == []
+    assert at(virtual, "definition", 0, 8) == module_start(buffer)
     assert at(virtual, "definition", 1, 11) == [{"uri": buffer, "range": span(2, 2, 6)}]
     for path in (virtual, buffer):
         send("textDocument/didClose", {"textDocument": {"uri": path}})
@@ -1133,6 +1150,8 @@ def run():
     opening(article, "%import nonexistent\n\n> %import lib\n> %open lib\n"
                      "> y = lib::id 2\n> z = let id = 3 in id")
     assert message(article, 1) == []
+    assert at(article, "definition", 0, 9) is None
+    assert at(article, "definition", 3, 9) == [{"uri": lib, "range": span(0, 0, 0)}]
     assert at(article, "definition", 4, 11) == [{"uri": lib, "range": span(0, 0, 2)}]
     patches = at(lib, "rename", 0, 1, newName="newId")["documentChanges"]
     use, = [p for p in patches if p["textDocument"]["uri"] == article]

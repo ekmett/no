@@ -154,22 +154,45 @@ impl Document {
         }
         self.imports.get(&t.text)?.split_once("::")
     }
+
+    fn module_owner<'a>(
+        &self,
+        uri: &str,
+        name: &str,
+        docs: &'a Docs,
+        index: &UriIndex<'a>,
+    ) -> Option<(&'a str, &'a Document)> {
+        let file = index.module(self, uri, name)?;
+        let doc = docs.get(file)?;
+        (doc.version.is_some() || file_uri::path(uri).is_some()).then_some((file, doc))
+    }
+
+    // A dependency may have been selected before its own check failed.
+    // In that case body_start is unset, but only header directives count.
+    fn module_operand(&self, i: usize) -> Option<&str> {
+        let header = &self.tokens[..i];
+        if !header.last()?.is_module_directive() {
+            return None;
+        }
+        let leading = i < self.body_start
+            || header
+                .split(Token::ends_declaration)
+                .all(|line| line.first().is_some_and(Token::is_module_directive));
+        leading.then_some(self.tokens[i].text.as_str())
+    }
+
     fn binding<'a>(
         &self,
         uri: &'a str,
         i: usize,
-        docs: &Docs,
+        docs: &'a Docs,
         index: &UriIndex<'a>,
     ) -> Option<Binding<'a>> {
         if let Some(j) = self.tokens[i].local {
             return Some((uri, j));
         }
         let (module, name) = self.external(i)?;
-        let file = index.module(self, uri, module)?;
-        let owner = docs.get(file)?;
-        if owner.version.is_none() && file_uri::path(uri).is_none() {
-            return None;
-        }
+        let (file, owner) = self.module_owner(uri, module, docs, index)?;
         let site = owner
             .decls
             .iter()
@@ -198,10 +221,21 @@ impl Document {
 
     pub fn locations(&self, uri: &str, docs: &Docs, msg: &Json, p: usize, refs: bool) -> String {
         let index = UriIndex::new(docs.keys().map(String::as_str));
-        let Some(binding) = self
-            .at(msg, p)
-            .and_then(|i| self.binding(uri, i, docs, &index))
-        else {
+        let token = self.at(msg, p);
+        // A module has a location but no declaration token to rename.
+        if !refs {
+            if let Some(name) = token.and_then(|i| self.module_operand(i)) {
+                let Some((file, owner)) = self.module_owner(uri, name, docs, &index) else {
+                    return "null".into();
+                };
+                return format!(
+                    r#"[{{"uri":{},"range":{}}}]"#,
+                    quote(file),
+                    owner.range(0, 0)
+                );
+            }
+        }
+        let Some(binding) = token.and_then(|i| self.binding(uri, i, docs, &index)) else {
             return if refs {
                 "[]".to_string()
             } else {
