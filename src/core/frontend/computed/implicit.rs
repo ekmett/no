@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 pub(super) struct Implicits {
     holes: BTreeMap<Id, Id>,
     domains: HashMap<Id, Id>,
+    defaults: Vec<Id>,
     pending: BTreeMap<Id, (Id, Id)>,
 }
 
@@ -19,12 +20,32 @@ impl Implicits {
             let mut hints = Self::default();
             for &step in b.query.computed.formulas.values() {
                 m.kernel().tick()?;
-                let (_, _, args) = b.query.definition(step)?;
+                // Definitions precede uses. A signed trailer input can
+                // also force an intermediate whose value isn't known yet.
+                let (out, name, args) = b.query.definition(step)?;
+                let mut signed = b.query.integer_field(out);
                 for &arg in args {
-                    let (slot, _) = b.query.operand(arg);
+                    let (slot, cast) = b.query.operand(arg);
+                    signed |= cast
+                        || hints.domains.get(&slot) == Some(&INT)
+                        || b.numbers.get(&slot).is_some_and(|v| v.signed)
+                        || b.neutral.get(&slot).is_some_and(|&(_, signed)| signed);
                     if matches!(b.query.pattern()[slot], Term::Call(..)) {
                         hints.visit(m, b, slot, None, 0)?;
                     }
+                }
+                if crate::anf::signed_result(name, args.len(), signed) {
+                    hints.domains.insert(out, INT);
+                }
+            }
+            // A named natural can widen. Let exact equations (including
+            // later indices) choose its domain before using the declared
+            // natural sort as a fallback.
+            for domain in std::mem::take(&mut hints.defaults) {
+                m.kernel().tick()?;
+                let domain = m.normal(domain, 0)?;
+                if !m.kernel().fixed_under(domain, 0) {
+                    m.constrain(NAT, domain, 0)?;
                 }
             }
             for value in hints.holes.values_mut() {
@@ -67,6 +88,10 @@ impl Implicits {
                     } else {
                         return Ok(None);
                     }
+                } else if self.domains.get(&slot) == Some(&INT) {
+                    // ANF temporaries retain the operation's sort, even
+                    // when its integer result happens to be nonnegative.
+                    INT
                 } else {
                     return Ok(None);
                 }
@@ -145,7 +170,11 @@ impl Implicits {
             if !(m.kernel().fixed_under(actual, 0) && m.kernel().fixed_under(domain, 0)) {
                 // Matching only proposes substitutions. Conversion and
                 // any natural widening are checked on the rebuilt spine.
-                m.constrain(actual, domain, 0)?;
+                if matches!(q.pattern()[slot], Term::Call(..)) && m.normal(actual, 0)? == NAT {
+                    self.defaults.push(domain);
+                } else {
+                    m.constrain(actual, domain, 0)?;
+                }
             }
         }
         Ok(value)

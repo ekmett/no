@@ -914,6 +914,14 @@ impl Query {
         slot >= self.nodes.len() && matches!(self.pattern().get(slot), Some(Term::Free))
     }
 
+    // An inserted parameter used only under a calculation is absent
+    // from the public pattern. No constructor selects its domain.
+    pub fn hidden_parameter(&self, slot: Id) -> bool {
+        self.delayed.is_none()
+            && self.inserted_implicit(slot)
+            && self.computed.hidden.get(&slot) == Some(&None)
+    }
+
     pub fn hidden_operands(&self) -> impl Iterator<Item = (Id, Option<Id>)> + '_ {
         self.computed.hidden.iter().map(|(&id, &owner)| (id, owner))
     }

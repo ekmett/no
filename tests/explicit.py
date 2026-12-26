@@ -3393,6 +3393,55 @@ a : p 1 2
     verify(source, run(no, "--proof-graph", source))
     assert run(no, "--draw-answers", source).strip() == "p 3"
 
+    # An operation can fix the omitted type even when its value is
+    # positive. A later tag can require widening an earlier natural.
+    unary = "f : {0 a : type} -> a -> nat = a x => 0\nn : nat = 2\n"
+    tagged = ("tag : type -> type\nn : nat = 2\ni : tag int\n"
+              "f : {0 a : type} -> a -> tag a -> nat = a x y => 0\n")
+    goal = "p : nat -> type\nok : p 1\n%query p (add (f {}) 1)"
+    for decl, args in [(unary, "n"), (tagged, "2 i"), (unary, "(sub 0 1)"),
+                       (unary, "(sub 3 1)"), (tagged, "n i")]:
+        source.write_text(decl + goal.format(args))
+        assert run(no, source).strip() == "p 1"
+        graph = compile_proof(source, "%check ok : p 1")
+        verify(source, run(no, "--proof", source))
+        assert run(no, "--proof-graph", source) == graph
+        assert run(no, "--draw-answers", "--proof-graph", source) == graph
+
+    # A numeral alone is ambiguous. An int cannot narrow to nat.
+    narrow = tagged + "s : int = 2\nj : tag nat\n"
+    for decl, args in [(unary, "2"), (narrow, "s j"), (narrow, "(sub 3 1) j")]:
+        source.write_text(decl + goal.format(args))
+        verify(source, "%check ok : p 1", reject=True)
+        run(no, "--proof-graph", source, reject=True)
+
+    # A negative trailer fixes a later sum's sort even when an earlier
+    # operand starts inference first. The sum itself is zero.
+    for a, b in [("(-1)", "(add X 1)"), ("(add X 1)", "(-1)")]:
+        source.write_text(unary + "p : int -> nat -> nat -> type\nok : p (-1) 1 1\n"
+                          f"%query p (add X 0) (add (f {a}) 1) (add (f {b}) 1)")
+        graph = compile_proof(source, "%check ok : p (-1) 1 1\n%inputs -1")
+        assert run(no, "--proof-graph", source) == graph
+
+    # A named natural can widen. A shared variable keeps one exact type.
+    source.write_text(tagged + "p : nat -> nat -> type\nok : p 2 1\n"
+                      "%query p X (add (f X i) 1)")
+    verify(source, "%check ok : p 2 1", reject=True)
+
+    # Inference must preserve both answer order and weighted bit intervals.
+    choices = ("p : nat -> nat -> type\none : p 1 5\ntwo : p 1 3\nthree : p 1 4\n"
+               "%query all p (add (f {}) 1) _")
+    for decl, supplied, inferred in [(unary, "{int} (sub 0 1)", "(sub 0 1)"),
+                                     (tagged, "{int} (of_nat n) i", "n i")]:
+        source.write_text(decl + choices.format(supplied))
+        weighted = ("--draw", "--weight", "one=2")
+        draws = run(no, *weighted, source)
+        answers = run(no, "--draw-answers", source)
+        assert len(draws.splitlines()) == len(answers.splitlines()) == 3
+        source.write_text(decl + choices.format(inferred))
+        assert run(no, *weighted, source) == draws
+        assert run(no, "--draw-answers", source) == answers
+
     # The same operation can also hide a real choice and use a
     # nonnegative signed input. Replay still needs both assignments.
     source.write_text(poly + "get : {0 a : type} -> a -> int -> nat = a x y => 2\n"

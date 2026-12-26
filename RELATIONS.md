@@ -432,6 +432,10 @@ For `f : {0 a : type}. a -> nat`, the call `f {int} X` fixes the
 type of `X` even when its assigned number is positive. With `f X`,
 a proof showing `f {int} 2` can supply the omitted type. If the proof
 shows only the result and the type is still ambiguous, replay fails.
+In a computed operand, `f (sub 3 1)` determines `int` even though the
+result of the subtraction is positive. When a later field requires
+`int`, an earlier named natural can widen. A repeated query variable
+must still have one type at all ordinary argument positions.
 
 Independent numeric calculations continue to check by result.
 A neutral application supplies no number for `decide` or for

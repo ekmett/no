@@ -1284,6 +1284,16 @@ impl State {
                         .primitive(id, builtin::NATURAL, &args[1..], p, conversion)
                         .unwrap();
                 }
+                // A signed expression fixes an omitted operand's scalar
+                // leaf to int, even under lists. Keep the hole for LF
+                // replay, which checks the entire application. Never
+                // override a selected type or infer a sort from zero.
+                None if matches!(self.heap[args[0]], Term::Free)
+                    && payment.is_some_and(|(_, q)| {
+                        q.hidden_parameter(args[0]) && (args.len() == 1
+                            || q.integer_field(args[1])
+                            || matches!(self.heap[self.get(args[1])], Term::Num(n) if p.negative(n)))
+                    }) => return Step::Done,
                 _ => return Step::Wait,
             }
         }
