@@ -1073,6 +1073,18 @@ marks keep those charges. For a fixed checker, mode and budget,
 cold checking through any sequence of edits. Rejected edits preserve
 the last good state. The entry scope is rebound on every attempt.
 
+[ModuleFailure.lean](ModuleFailure.lean) checks when another document
+in the same resolved graph can share an import failure. For a failure
+at zero-based slot `i`, `requirements` folds over the postorder, tracking
+how many files must already be installed and how far each child reaches
+through slot `i`. A later document with requirement zero qualifies.
+`resolve_failure` proves that resolving its imports from scratch with
+the same source map succeeds and installation fails at the same file
+with the same preceding snapshot. The checker, mode, initial state and
+budget are fixed. The criterion is sufficient. It excludes the failing
+file as an entry. The model omits diagnostic strings, interrupts and
+the Rust implementation of the table.
+
 [ModuleOverlay.lean](ModuleOverlay.lean) models flat sibling names after
 normalization. An open buffer replaces disk for its own suffix. The
 resolver checks `.no` and then `.lno`, stopping on inspection errors.

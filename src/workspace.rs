@@ -17,9 +17,22 @@ pub(crate) fn invalidated(docs: &Docs, changes: &HashMap<&str, Change>) -> HashS
     }
     let mut parents = HashMap::<&str, Vec<&str>>::new();
     let mut work = Vec::new();
+    // A sibling can fail only in the presence of an earlier import
+    // (e.g. %freeze). Its line numbers can reach a blocked document
+    // through an independently successful entry or index.
+    let trace_lines = changes.values().any(|c| matches!(c, Change::Lines))
+        && docs.values().any(|d| matches!(d.backing, Backing::Blocked));
+    let mut moved = Vec::new();
     for (uri, doc) in docs {
         if doc.invalidated(changes) {
             work.push(file_uri::normalize(uri));
+        } else if trace_lines
+            && doc
+                .dependencies
+                .iter()
+                .any(|u| matches!(changes.get(u.as_str()), Some(Change::Lines)))
+        {
+            moved.push(file_uri::normalize(uri));
         }
         if doc.recorded_import() {
             for dep in &doc.resolved {
@@ -27,11 +40,20 @@ pub(crate) fn invalidated(docs: &Docs, changes: &HashMap<&str, Change>) -> HashS
             }
         }
     }
-    while let Some(uri) = work.pop() {
-        if let Some(importers) = parents.remove(uri.as_str()) {
-            work.extend(importers.into_iter().map(str::to_owned));
+    // Visit strong changes first, consuming each edge at most once.
+    for (mut queue, lines_only) in [(work, false), (moved, true)] {
+        while let Some(uri) = queue.pop() {
+            if let Some(importers) = parents.remove(uri.as_str()) {
+                queue.extend(importers.into_iter().map(str::to_owned));
+            }
+            if !lines_only
+                || docs
+                    .get(&uri)
+                    .is_some_and(|d| matches!(d.backing, Backing::Blocked))
+            {
+                stale.insert(uri);
+            }
         }
-        stale.insert(uri);
     }
     stale
 }
@@ -105,6 +127,30 @@ struct Selected {
     disk: Option<Rc<str>>,
 }
 
+impl Selected {
+    fn block(
+        &self,
+        imports: &[String],
+        files: &HashMap<String, Selected>,
+        index: &mut Docs,
+        stop: &Interrupt,
+        message: impl FnOnce() -> String,
+    ) {
+        let Some(text) = &self.disk else { return };
+        if stop.cancelled() || index.contains_key(&self.uri) {
+            return;
+        }
+        let record = Analysis::new(&self.uri, text.to_string(), None).check(stop, |doc, _| {
+            doc.backing = Backing::Blocked;
+            for dep in imports {
+                doc.direct(&self.uri, dep, files);
+            }
+            Err(message())
+        });
+        index.insert(self.uri.clone(), record);
+    }
+}
+
 // A resolution failure carries no LF evidence. Each active ancestor
 // has the same failed suffix when resolved against this sibling snapshot.
 #[derive(Default)]
@@ -126,15 +172,7 @@ impl Failure {
                 return;
             }
             let file = &files[name];
-            let Some(text) = &file.disk else { continue };
-            if index.contains_key(&file.uri) {
-                continue;
-            }
-            let record = Analysis::new(&file.uri, text.to_string(), None).check(stop, |doc, _| {
-                doc.backing = Backing::Blocked;
-                for dep in imports {
-                    doc.direct(&file.uri, dep, files);
-                }
+            file.block(imports, files, index, stop, || {
                 // Only materialize the path when this closed file needs a diagnostic.
                 let mut message = String::new();
                 for (child, _) in self.chain[..i].iter().rev() {
@@ -145,9 +183,8 @@ impl Failure {
                     Some(dep) => message.push_str(&missing(dep, &file.uri)),
                     None => message.push_str(&cause),
                 }
-                Err(message)
+                message
             });
-            index.insert(file.uri.clone(), record);
         }
     }
 }
@@ -299,12 +336,12 @@ impl Analysis {
             }) else {
                 return Prefix::prepare_after(parser, &modules, stop, prior);
             };
-            Prefix::prepare_observed(
+            Prefix::prepare_recording(
                 parser,
                 &modules,
                 stop,
                 prior,
-                &mut |name, kernel, mut unit, decls| {
+                Some(&mut |name, kernel, mut unit, decls| {
                     let file = &files[name];
                     let Some(text) = &file.disk else { return };
                     if index.contains_key(&file.uri) || stop.cancelled() {
@@ -325,8 +362,13 @@ impl Analysis {
                     let pass = Pass::Import(name, kernel, decls.into_iter());
                     let indexed = Self::index(doc, &mut unit, pass, stop);
                     index.insert(file.uri.clone(), indexed);
-                },
+                }),
             )
+            .map_err(|error| {
+                error.record(|name, imports, message| {
+                    files[name].block(imports, &files, index, stop, || message.to_owned());
+                })
+            })
         })
     }
 }

@@ -31,7 +31,7 @@ mod publication;
 #[cfg(all(test, feature = "bench"))]
 #[path = "../../tests/bench/schedule.rs"]
 mod schedule_cases;
-pub use modules::{CheckedImports, Modules};
+pub use modules::{CheckedImports, ImportFailure, Modules};
 
 // Only a parser explicitly opened for discovery has either capability.
 // For fixed source and evidence, replay must make the same decision with
@@ -180,7 +180,7 @@ impl Prefix {
         stop: &crate::lf::Interrupt,
         previous: Option<&Self>,
     ) -> Result<Self, String> {
-        Self::prepare_imports(parser, modules, stop, previous, None)
+        Self::prepare_recording(parser, modules, stop, previous, None).map_err(String::from)
     }
 
     /// Visit each freshly checked module before leaving its lexical scope.
@@ -193,16 +193,18 @@ impl Prefix {
         previous: Option<&Self>,
         observe: &mut ImportObserver<'_>,
     ) -> Result<Self, String> {
-        Self::prepare_imports(parser, modules, stop, previous, Some(observe))
+        Self::prepare_recording(parser, modules, stop, previous, Some(observe))
+            .map_err(String::from)
     }
 
-    fn prepare_imports(
+    /// Like prepare_observed, with attribution for sharing editor diagnostics.
+    pub fn prepare_recording<'a>(
         parser: &mut Parser,
-        modules: &Modules,
+        modules: &'a Modules,
         stop: &crate::lf::Interrupt,
         previous: Option<&Self>,
         observe: Option<&mut ImportObserver<'_>>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, ImportFailure<'a>> {
         let (kernel, history) = modules.editor(parser, stop, previous, observe)?;
         Ok(Self {
             history,

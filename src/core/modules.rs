@@ -225,6 +225,63 @@ impl CheckedImports<'_> {
     }
 }
 
+/// An editor error may identify a failed slot in this resolved postorder.
+/// It carries no checked interface and cannot seed another check.
+pub struct ImportFailure<'a> {
+    message: String,
+    failed: Option<(&'a Modules, usize)>,
+}
+
+impl From<ImportFailure<'_>> for String {
+    fn from(error: ImportFailure<'_>) -> Self {
+        error.message
+    }
+}
+
+impl From<String> for ImportFailure<'_> {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            failed: None,
+        }
+    }
+}
+
+impl ImportFailure<'_> {
+    /// Visit sibling entries that would check exactly the same imports
+    /// through the refusal, under the same editor settings and snapshot.
+    pub fn record(self, mut blocked: impl FnMut(&str, &[String], &str)) -> String {
+        let Some((graph, failed)) = self.failed else {
+            return self.message;
+        };
+        let end = failed + 1;
+        let mut prior = HashMap::with_capacity(graph.files.len());
+        for (j, file) in graph.files.iter().enumerate() {
+            // The walk must start with at least 'need' modules done.
+            // Each child extends that prefix up to its own slot. Only
+            // gaps not already covered by an earlier child matter.
+            let mut need = 0;
+            let mut covered = 0;
+            for name in &file.header.imports {
+                let (extent, required) = prior[name.as_str()];
+                if required > covered {
+                    need = need.max(required);
+                }
+                covered = covered.max(extent);
+            }
+            if j.min(end) > covered {
+                need = need.max(j.min(end));
+            }
+            prior.insert(file.name.as_str(), ((j + 1).min(end), need));
+            // The failing file's own entry body has different rules.
+            if j > failed && need == 0 {
+                blocked(&file.name, &file.header.imports, &self.message);
+            }
+        }
+        self.message
+    }
+}
+
 struct Exports {
     interface: Arc<Interface>,
     // Transient: never part of the reusable checked interface.
@@ -410,7 +467,7 @@ impl Modules {
         start: Start<'_>,
         checkpoint: fn(&Kernel, usize) -> Mark,
         mut observe: Option<&mut super::ImportObserver<'_>>,
-    ) -> Result<Loaded, String> {
+    ) -> Result<Loaded, ImportFailure<'_>> {
         let Start {
             mut history,
             mut siblings,
@@ -429,9 +486,13 @@ impl Modules {
         for file in &self.files[history.0.len()..] {
             let name = &file.name;
             let before = checkpoint(k, projection);
+            let fault = |message| ImportFailure {
+                message,
+                failed: Some((self, history.0.len())),
+            };
             // Rebind using the current header even when only the checked
             // arena segment is needed. No discovery program is reusable.
-            let scope = bind(&file.header, &checked, k)?;
+            let scope = bind(&file.header, &checked, k).map_err(fault)?;
             let relocated = siblings.as_mut().and_then(|old| {
                 let (prior, _) = *old.files.get(name.as_str())?;
                 // Only the current direct imports and opens grant visibility.
@@ -459,7 +520,7 @@ impl Modules {
             let (names, objects, plain, program) = if let Some((names, objects)) = relocated {
                 (names, objects, true, Program::default())
             } else {
-                let mut unit = Parser::new(&file.text)?;
+                let mut unit = Parser::new(&file.text).map_err(fault)?;
                 unit.discovery = discovery;
                 unit.prefix = format!("{}::", name);
                 unit.at = file.start;
@@ -480,10 +541,11 @@ impl Modules {
                             method_family: unit.method_family.take(),
                             inferred: std::mem::take(&mut unit.inferred),
                         });
-                    })?
+                    })
                 } else {
-                    file.declarations(&mut unit, k, |_, _| {})?
-                };
+                    file.declarations(&mut unit, k, |_, _| {})
+                }
+                .map_err(fault)?;
                 projection += unit.projection;
                 for (key, value) in unit.scope.iter() {
                     if !key.contains("::") && value.starts_with(&unit.prefix) {
@@ -561,19 +623,29 @@ impl Modules {
         stop: &Interrupt,
         previous: Option<&super::Prefix>,
         observe: Option<&mut super::ImportObserver<'_>>,
-    ) -> Result<(Kernel, History), String> {
+    ) -> Result<(Kernel, History), ImportFailure<'_>> {
         if stop.cancelled() {
-            return Err("LF check cancelled".into());
+            return Err("LF check cancelled".to_owned().into());
         }
-        let (mut kernel, history) = previous
+        let prior = previous
             .filter(|old| old.discovery == p.discovery.is_some())
-            .and_then(|old| old.history.reuse(self, &old.kernel, Some(stop)))
-            .unwrap_or_else(|| {
-                let mut k = Kernel::new(1_000_000);
-                k.set_interrupt(stop);
-                (k, Start::default())
-            });
-        let checked = self.check(&mut kernel, p.discovery, history, |k, _| k.mark(), observe)?;
+            .and_then(|old| old.history.reuse(self, &old.kernel, Some(stop)));
+        let fresh = p.discovery.is_some() && prior.is_none();
+        let (mut kernel, history) = prior.unwrap_or_else(|| {
+            let mut k = Kernel::new(1_000_000);
+            k.set_interrupt(stop);
+            (k, Start::default())
+        });
+        // A relocated or reused prefix is not a fresh editor walk. Keep
+        // its diagnostic local, as with interrupts and depleted budgets.
+        let checked = self
+            .check(&mut kernel, p.discovery, history, |k, _| k.mark(), observe)
+            .map_err(|mut error| {
+                if !fresh || kernel.check_budget().is_err() {
+                    error.failed = None;
+                }
+                error
+            })?;
         self.check_header(p)?;
         p.scope = bind(&self.entry, &checked.by_name, &mut kernel)?;
         for name in &self.entry.opens {
@@ -888,6 +960,53 @@ mod tests {
                 ("view".into(), 1)
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn only_fresh_editor_import_errors_are_shared() -> Result<(), String> {
+        use crate::lf_parse::Prefix;
+        let entry = "%import top";
+        let graph = |body: &str| {
+            Modules::resolve("main", entry, |name| {
+                Ok(match name {
+                    "top" => "%import first\n%import failing".into(),
+                    "first" => "x = 1".into(),
+                    "failing" => body.into(),
+                    _ => unreachable!(),
+                })
+            })
+        };
+        let live = Interrupt::default();
+        let prior = Prefix::prepare(&mut discovery(entry), &graph("x = 2")?, &live)?;
+        let bad = graph("x : nat = type")?;
+        let report = |graph: &Modules, mut p: Parser, stop: &Interrupt, old: Option<&Prefix>| {
+            let mut names = Vec::new();
+            let error = Prefix::prepare_recording(&mut p, graph, stop, old, None)
+                .err()
+                .unwrap();
+            let message = error.record(|name, _, _| names.push(name.to_owned()));
+            (message, names)
+        };
+        let (message, names) = report(&bad, discovery(entry), &live, None);
+        assert_eq!(names, ["top"]);
+        assert!(message.contains("type mismatch"));
+        assert_eq!(
+            report(&bad, discovery(entry), &live, Some(&prior)),
+            (message, vec![])
+        );
+        assert!(report(&bad, Parser::new(entry)?, &live, None).1.is_empty());
+        let stop = Interrupt::default();
+        stop.cancel();
+        assert!(report(&bad, discovery(entry), &stop, None).1.is_empty());
+
+        let mut source = "f : nat -> nat\nf x = t24\n  where\n    t0 = x".to_string();
+        for i in 0..24 {
+            source.push_str(&format!("\n    t{} = add t{i} t{i}", i + 1));
+        }
+        let (message, names) = report(&graph(&source)?, discovery(entry), &live, None);
+        assert!(message.contains("step budget exhausted"), "{message}");
+        assert!(names.is_empty());
         Ok(())
     }
 

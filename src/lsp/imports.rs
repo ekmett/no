@@ -406,6 +406,69 @@ mod tests {
     }
 
     #[test]
+    fn import_refusals_depend_on_the_exact_checked_prefix() {
+        let dir = std::env::temp_dir().join(format!("no-lsp-refusal-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let uri = |name: &str| file_uri::name(&dir.join(format!("{name}.no"))).unwrap();
+        let live = Interrupt::default();
+        let mut s = Server::default();
+        for (name, text) in [
+            ("base", "p : nat -> type"),
+            ("guard", "%import base\n%freeze base::p"),
+            ("both", "%import guard\n%import middle"),
+            ("short", "%import middle"),
+            ("diamond", "%import guard\n%import middle\n%import short"),
+        ] {
+            fs::write(dir.join(format!("{name}.no")), text).unwrap();
+        }
+        let check = |s: &Server| {
+            for (key, doc) in &s.docs {
+                let cold = Analysis::new(key, doc.text.clone(), doc.version).resolve(
+                    key,
+                    |k| match s.source(k) {
+                        Some((_, text)) => Ok(Some(Source::Text(text.into()))),
+                        None => Ok(file_uri::read(k)?.map(Source::Text)),
+                    },
+                    &live,
+                    None,
+                );
+                assert_eq!(doc.diagnostics, cold.diagnostics, "{key}");
+                assert_eq!(doc.symbols(), cold.symbols(), "{key}");
+            }
+        };
+        let leaf = "%import base\nextra : base::p 3";
+        s.update(uri("leaf"), 1, Some(leaf.into()), &live);
+        s.update(uri("middle"), 1, Some("%import leaf".into()), &live);
+        s.update(
+            uri("main"),
+            1,
+            Some("%import both\n%import diamond".into()),
+            &live,
+        );
+        check(&s);
+        for name in ["both", "diamond"] {
+            let doc = &s.docs[&uri(name)];
+            assert!(doc.recorded_import() && !doc.is_index());
+            assert!(doc.diagnostics.contains("frozen"));
+            assert!(!doc.dependencies.contains(&uri("leaf")));
+        }
+        for name in ["short", "middle", "leaf"] {
+            assert_eq!(s.docs[&uri(name)].diagnostics, "[]");
+        }
+
+        // The failing declaration moved through an independently successful
+        // open importer. Only the blocked ancestors need a new import error.
+        s.update(uri("leaf"), 2, Some(format!("\n{leaf}")), &live);
+        check(&s);
+        s.update(uri("guard"), 1, Some("%import base\ntag = 0".into()), &live);
+        check(&s);
+        assert!(s.docs.values().all(|d| d.diagnostics == "[]"));
+        s.update(uri("guard"), 1, None, &live);
+        check(&s);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn refresh_publishes_one_consistent_disk_revision() {
         let dir = std::env::temp_dir().join(format!("no-lsp-revision-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
