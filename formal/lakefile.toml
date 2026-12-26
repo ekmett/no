@@ -1098,6 +1098,7 @@ roots = [
   "BatchPolicyReplay",
   "BatchPolicyBound",
   "SimulationRelease",
+  "SimulationVerify",
   "GoldSizes",
   "GoldParts",
   "GoldAvailable",
