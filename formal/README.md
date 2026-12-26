@@ -2803,6 +2803,22 @@ and width, `unique` proves that equal recovered tuples, equal full records
 and equal compact payloads are equivalent conditions. This concerns the
 complete tuple before any coordinates are hidden.
 
+[SignedRetained.lean](SignedRetained.lean) derives byte widths from
+`SignedPlan.compile` while the original range checks are still explicit.
+Start with `d` from `SignedText.problem width source`. For either opening,
+`SignedRetained.pack d ring record` checks the ring and returns the full
+assignment and retained bytes. `replay d` checks the residual equations
+and recovers the same assignment and complete tuple. `link_iff` proves
+agreement with the signed linker. For the [Rust compiler](../proof/src/ring.rs),
+use `original d` as the input plan and `middle d full` as its assignment.
+
+On [guards-96](../proof/bench/destinations.py), sizing the ring alone
+takes 56,640 bytes and leaves 883 equations. Transferring the signed
+bounds takes 19,072 bytes and leaves 591. The [comparison test](SignedRetainedCases.lean)
+checks the same bytes in Lean and Rust. These counts exclude the recipe
+and expanded assignment. The payload discloses the witness and provides
+no authentication. The proof and opening formats are unchanged.
+
 Once a width and source produce a plan, `SignedText.succeeds` gives an
 exact criterion for a tuple to have a record. The decoded statement
 must hold. Every original argument and every subexpression on either

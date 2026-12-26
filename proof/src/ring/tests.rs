@@ -192,6 +192,52 @@ fn compare_lean() -> Result<(), String> {
             ],
         )?;
     }
+    compare_signed(&dir)?;
     fs::remove_dir_all(dir).unwrap();
+    Ok(())
+}
+
+fn compare_signed(dir: &std::path::Path) -> Result<(), String> {
+    let output = Command::new("lake")
+        .current_dir("../formal")
+        .args([
+            "env",
+            "lean",
+            "-DwarningAsError=true",
+            "--run",
+            "SignedRetainedCases.lean",
+        ])
+        .arg(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    for name in ["negative", "positive", "guards"] {
+        let read = |ext: &str| fs::read_to_string(dir.join(format!("{name}.{ext}"))).unwrap();
+        let source = Plan::parse(&read("air"))?;
+        let ring = source.compile_ring()?;
+        let compiled = ring.plan();
+        let extra = compiled.wires.len() - source.wires.len() - 2;
+        assert_eq!(render(&source, extra, &compiled.gates)?, read("ring"));
+        let mut payload = ring.pack(&read("middle"))?;
+        assert_eq!(
+            payload,
+            fs::read(dir.join(format!("{name}.bytes"))).unwrap()
+        );
+        let full = values(&ring, &payload)?;
+        assert_eq!(full, read("values"));
+        assert_eq!(compiled.boundary(&full)?, read("compact"));
+        let layout = ring.retained()?;
+        if name == "guards" {
+            let plain = compiled.retained(crate::RetainedWidths::Derived)?;
+            assert!(payload.len() < plain.payload_bytes());
+            assert!(layout.residual_gates().count() <= plain.residual_gates().count());
+        }
+        payload[0] ^= 1;
+        assert!(layout.reconstruct(&payload).is_err());
+    }
+    assert_ne!(
+        fs::read(dir.join("negative.bytes")).unwrap(),
+        fs::read(dir.join("positive.bytes")).unwrap()
+    );
     Ok(())
 }
