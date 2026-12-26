@@ -197,6 +197,54 @@ both : {0 a : type}, {w d : action a}, {w e : other a}. a & a = a d e => <start,
     # An explicit lambda may rely on the global instance at its own depth.
     compile_proof(base + "%synth apply : color -o color", "apply = x => step x")
 
+    # The expected abstract carrier selects an implicit unrestricted
+    # dictionary at its original level, even beneath a linear binder.
+    make = "%class make a where\n  seed : a\n"
+    given = "{0 a : type, w d : make a}. "
+    for ty, body in [
+        (given + "a", "a d => seed"),
+        (given + "(a -o a) -o a", "a d f => f seed"),
+        ("{0 a b : type, w d : make a, w e : make b}. a & b", "a b d e => <seed, seed>"),
+        ("{0 a : type}. ({w d : make a} -> a) & ({w e : make a} -> a)",
+         "a => <d => seed, e => seed>"),
+    ]:
+        text = make + "%synth use : " + ty
+        graph = compile_proof(text, "use = " + body)
+        assert run(text, "--proof-graph") == graph
+    text = make + "%synth use : " + given + "a"
+    assert run(text, "--bits", "0", "--proof-graph") == compile_proof(text, "use = a d => seed")
+    # A witness can occur inside a later dependent premise.
+    text = "%use foundation\n" + make + "%synth use : " + given + "refine a (y => eq a seed y)"
+    assert run(text, "--proof-graph") == compile_proof(text, run(text, "--proof"))
+
+    for ty in [
+        "{0 a b : type, w d : make a}. b",
+        "{0 a : type, w d e : make a}. a",
+        "{0 a : type}. ({w d : make a} -> a) & a",
+        "{0 a : type}. make a -> a",
+        "{w d : make color}. color",
+    ]:
+        run("color : type\n" + make + "%synth use : " + ty, "--proof", reject=True)
+
+    # The first field fails the later equality. Retrying the pair must
+    # restore the binders of the polymorphic witness, including its given.
+    retry = """%use foundation
+%data color : type where
+  red : color
+  blue : color
+%class make a where
+  wrong : a
+  ok : a
+%instance make color where
+  wrong = blue
+  ok = red
+%synth use : refine ({0 a : type, w d : make a}. a & a) (f => eq color (fst (f {color})) red)
+"""
+    proof_text = run(retry, "--proof")
+    assert "ok" in proof_text and "@" not in proof_text
+    assert run(retry, "--proof-graph") == compile_proof(retry, proof_text)
+    reject_proof(retry.replace("ok = red", "ok = blue"), proof_text)
+
     # A class method stuck on a given remains a public projection.
     # Include an odd-sized tree, an additive field, and a singleton.
     (root / "effects.no").write_text("""%class action a where

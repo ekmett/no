@@ -47,12 +47,19 @@ impl Elab<'_> {
         }))
     }
 
+    // A given's domain lives immediately before its binder. Preserve that
+    // level both during ordinary descent and while resuming an open goal.
+    pub(super) fn give(&mut self, level: usize, dom: Id) -> Result<(), String> {
+        if let Some(goal) = self.dictionary(Qty::Many, dom)? {
+            self.dictionaries.current = Some(self.dictionaries.locals.len());
+            self.dictionaries.locals.push((level, goal));
+        }
+        Ok(())
+    }
+
     pub(super) fn enter(&mut self, q: Qty, dom: Id, vis: Binder) -> Result<(), String> {
-        if vis == Binder::Implicit {
-            if let Some(goal) = self.dictionary(q, dom)? {
-                self.dictionaries.current = Some(self.dictionaries.locals.len());
-                self.dictionaries.locals.push((self.locals.len(), goal));
-            }
+        if vis == Binder::Implicit && q == Qty::Many {
+            self.give(self.locals.len(), dom)?;
         }
         self.locals.push(dom);
         Ok(())

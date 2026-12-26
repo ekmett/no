@@ -1912,20 +1912,30 @@ impl Kernel {
         grades: &[Qty],
         live: bool,
     ) -> Result<Option<(Id, Residual)>, String> {
-        self.probe_in(raw, expected, domains, grades, live, None)
+        self.probe_in(
+            raw,
+            expected,
+            crate::elab::Hypotheses {
+                domains,
+                givens: &[],
+            },
+            grades,
+            live,
+            None,
+        )
     }
     pub fn probe_in(
         &mut self,
         raw: Id,
         expected: Option<Id>,
-        domains: &[Id],
+        locals: crate::elab::Hypotheses<'_>,
         grades: &[Qty],
         live: bool,
         scope: Option<&crate::scope::Scope>,
     ) -> Result<Option<(Id, Residual)>, String> {
         let start = self.nodes.len();
         let names = self.names.len();
-        let result = self.try_open(raw, expected, domains, grades, live, scope);
+        let result = self.try_open(raw, expected, locals, grades, live, scope);
         self.context.clear();
         if result.is_err() || expected.is_some() {
             self.truncate(start);
@@ -1938,14 +1948,14 @@ impl Kernel {
         &mut self,
         raw: Id,
         expected: Option<Id>,
-        domains: &[Id],
+        locals: crate::elab::Hypotheses<'_>,
         grades: &[Qty],
         live: bool,
         scope: Option<&crate::scope::Scope>,
     ) -> Result<(Id, Residual), String> {
-        let term = crate::elab::candidate(self, raw, expected, domains, scope)?;
+        let term = crate::elab::candidate(self, raw, expected, locals, scope)?;
         let mut env = Residual::new(live);
-        for (i, (&ty, &grade)) in domains.iter().zip(grades).enumerate() {
+        for (i, (&ty, &grade)) in locals.domains.iter().zip(grades).enumerate() {
             self.context.push(Local {
                 ty,
                 given: false,
@@ -1956,6 +1966,7 @@ impl Kernel {
                 env.linear.insert(i);
             }
         }
+        self.mark_givens(0, locals.givens)?;
         if let Some(a) = expected {
             Ok((a, self.check(term, a, env, &mut Annotations::None)?))
         } else {
@@ -2126,6 +2137,17 @@ impl Kernel {
         self.check_local_with_givens(domains, value, ty, erased, &[])
     }
 
+    fn mark_givens(&mut self, base: usize, levels: &[usize]) -> Result<(), String> {
+        for &level in levels {
+            let Some(local) = self.context[base..].get_mut(level) else {
+                self.context.truncate(base);
+                return Err("invalid local class binder".into());
+            };
+            local.given = true;
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_local_with_givens(
         &mut self,
         domains: &[Id],
@@ -2141,13 +2163,7 @@ impl Kernel {
             grade: Qty::Many,
             name: None,
         }));
-        for &level in given_levels {
-            let Some(local) = self.context[base..].get_mut(level) else {
-                self.context.truncate(base);
-                return Err("invalid local class binder".into());
-            };
-            local.given = true;
-        }
+        self.mark_givens(base, given_levels)?;
         let result = match ty {
             // A substituted family domain can contain a beta redex even
             // though its original signature was well formed.
@@ -2755,7 +2771,9 @@ impl Kernel {
                 }
                 let head = self.pretty_at(f, env, d - 1, module);
                 let implicit = self.implicit_domain(f, &env.domains, d);
-                if implicit.is_some_and(|a| self.class_application(a).is_some()) {
+                if implicit.is_some_and(|a| self.class_application(a).is_some())
+                    || self.has_classes() && self.is_instance(x)
+                {
                     return head;
                 }
                 let arg = self.pretty_at(x, env, d - 1, module);
@@ -2814,12 +2832,16 @@ impl Kernel {
             }
             Num(n) | Integer(n) => self.pool.show(n),
             Var(i) => format!("#{}", i),
-            App(f, _)
+            // Applying a lambda can hide its original implicit telescope.
+            // A registered dictionary is still evidence, even in errors
+            // rendered before a normal-form annotation is available.
+            App(f, x)
                 if types.is_some_and(|nf| nf.dictionaries.contains(&t))
                     || self.has_classes()
-                        && self
-                            .implicit_domain(f, &[], d)
-                            .is_some_and(|a| self.class_application(a).is_some()) =>
+                        && (self.is_instance(x)
+                            || self
+                                .implicit_domain(f, &[], d)
+                                .is_some_and(|a| self.class_application(a).is_some())) =>
             {
                 match self.node(f) {
                     App(head, carrier) if self.implicit_domain(head, &[], d) == Some(TYPE) => {

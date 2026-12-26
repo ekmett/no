@@ -145,6 +145,7 @@ pub struct Goal {
     pub names: Vec<String>,
     pub grades: Vec<Qty>,
     pub domains: Vec<Id>,
+    pub givens: Vec<usize>,
 }
 
 /// Scope a set of LF matching equations to one kernel and one derivation.
@@ -451,18 +452,34 @@ pub fn in_context(
         .map(|(v, _)| v)
 }
 
+// Usage can change while trying a premise. A dictionary's original
+// binder visibility and level cannot be reconstructed from those grades.
+#[derive(Clone, Copy, Default)]
+pub struct Hypotheses<'a> {
+    pub domains: &'a [Id],
+    pub givens: &'a [usize],
+}
+
 // Synthesis proposes ordinary unbraced syntax at the current lexical
 // depth. Dictionary resolution must use the same imports as the parser.
 pub fn candidate(
     k: &mut Kernel,
     term: Id,
     expected: Option<Id>,
-    locals: &[Id],
+    locals: Hypotheses<'_>,
     names: Option<&Scope>,
 ) -> Result<Id, String> {
     let written = HashSet::new();
-    let mut e = Elab::new(k, &written, locals, None);
+    let mut e = Elab::new(k, &written, locals.domains, None);
     e.names = names;
+    for &level in locals.givens {
+        e.k.tick()?;
+        let domain = *locals
+            .domains
+            .get(level)
+            .ok_or("invalid local class binder")?;
+        e.give(level, domain)?;
+    }
     e.elaborate(term, expected).map(|(v, _)| v)
 }
 
@@ -1326,7 +1343,10 @@ impl Elab<'_> {
                 .map(|&(n, _)| self.k.binder_name(n).to_string())
                 .collect();
             let grades = self.scope.iter().map(|&(_, q)| q).collect();
+            let mut givens = self.dictionaries.levels(self.dictionaries.current, 0);
+            givens.reverse();
             self.goal = Some(Goal {
+                givens,
                 ty,
                 names,
                 grades,

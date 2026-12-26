@@ -812,6 +812,10 @@ def run():
     assert scoped and all(e["range"]["start"]["line"]==1 for e in scoped)
     close(10)
     for body,proposed in [
+        ("%class make a where\n  seed : a\nuse : {0 a : type, w d : make a}. a = a d => _","seed"),
+        ("%class make a where\n  seed : a\nuse : {0 a b : type, w d : make a}. b = a b d => _",None),
+        ("%class make a where\n  seed : a\nuse : {0 a : type, w d e : make a}. a = a d e => _",None),
+        ("%class make a where\n  seed : a\nuse : {0 a : type, w d : make a}. a = a seed => _",None),
         ("id : nat -o nat = x => _","x"),
         ("f : nat -o nat\nf a = let v : nat = _ in v","a"),
         ("use : (1 a b c d e f g h : nat) -> nat = a b c d e f g h => add (add (add a b) (add c d)) (add (add e f) (add g _))","h"),

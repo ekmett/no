@@ -2,7 +2,7 @@
 //! All candidates are ordinary LF syntax, checked by the same elaborator and
 //! kernel as handwritten definitions. Failure is inconclusive.
 use crate::decoder::{Decoder, Walk};
-use crate::elab::{Argument, Premise};
+use crate::elab::{Argument, Hypotheses, Premise};
 use crate::lf::{Binder, Id, Kernel, Node::*, Residual, TYPE};
 use crate::lf_parse::Candidates;
 use crate::number::Pool;
@@ -113,6 +113,7 @@ impl Plan {
 
 #[derive(Clone)]
 struct Local {
+    given: bool,
     grade: Qty,
     domain: Id,
     name: String,
@@ -209,6 +210,7 @@ struct Search<'a> {
     k: &'a mut Kernel,
     source: Candidates<'a>,
     domains: Vec<Id>,
+    givens: Vec<usize>,
     grades: Vec<Qty>,
     names: Vec<String>,
     trace: Option<String>,
@@ -224,6 +226,7 @@ pub fn search(k: &mut Kernel, source: Candidates<'_>, ty: Id) -> Result<Suggesti
         blocked: false,
         trace: None,
         domains: Vec::new(),
+        givens: Vec::new(),
         grades: Vec::new(),
         names: Vec::new(),
     };
@@ -267,6 +270,7 @@ pub fn walk(
                     k,
                     source,
                     domains: Vec::new(),
+                    givens: Vec::new(),
                     grades: Vec::new(),
                     names: Vec::new(),
                     blocked: false,
@@ -299,6 +303,7 @@ pub fn short_trace(k: &mut Kernel, source: Candidates<'_>, ty: Id) -> Result<Str
         k,
         source,
         domains: Vec::new(),
+        givens: Vec::new(),
         grades: Vec::new(),
         names: Vec::new(),
         blocked: false,
@@ -325,6 +330,7 @@ pub fn display(k: &mut Kernel, t: Id) -> Result<String, String> {
         trace: None,
         names: Vec::new(),
         domains: Vec::new(),
+        givens: Vec::new(),
         grades: Vec::new(),
     }
     .display(t)
@@ -341,7 +347,10 @@ impl Search<'_> {
         self.k.probe_in(
             raw,
             expected,
-            &self.domains,
+            Hypotheses {
+                domains: &self.domains,
+                givens: &self.givens,
+            },
             grades.unwrap_or(&self.grades),
             live,
             Some(self.source.scope),
@@ -353,7 +362,10 @@ impl Search<'_> {
             self.k,
             raw,
             Some(expected),
-            &self.domains,
+            Hypotheses {
+                domains: &self.domains,
+                givens: &self.givens,
+            },
             Some(self.source.scope),
         )
     }
@@ -417,6 +429,7 @@ impl Search<'_> {
                     _ => "x",
                 };
                 let local = Local {
+                    given: grade == Qty::Many && binder == Binder::Implicit && self.k.has_classes(),
                     grade,
                     domain,
                     name: self.fresh(hint),
@@ -429,12 +442,18 @@ impl Search<'_> {
     }
 
     fn enter(&mut self, local: &Local) {
+        if local.given {
+            self.givens.push(self.domains.len());
+        }
         self.domains.push(local.domain);
         self.grades.push(local.grade);
         self.names.push(local.name.clone());
     }
 
     fn leave(&mut self, depth: usize) {
+        while self.givens.last().is_some_and(|&i| i >= depth) {
+            self.givens.pop();
+        }
         self.domains.truncate(depth);
         self.grades.truncate(depth);
         self.names.truncate(depth);
@@ -1261,6 +1280,7 @@ pub fn fill(
         blocked: false,
         trace: None,
         domains: goal.domains,
+        givens: goal.givens,
         grades: goal.grades,
         names: goal.names,
     };

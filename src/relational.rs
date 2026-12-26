@@ -665,7 +665,13 @@ fn complete(
 ) -> Result<Option<(Id, Suggestion)>, String> {
     let claim = m.finish(original)?;
     m.kernel().check_closed(claim, TYPE, false)?;
-    let term = crate::elab::candidate(m.kernel(), raw, Some(claim), &[], Some(source.scope))?;
+    let term = crate::elab::candidate(
+        m.kernel(),
+        raw,
+        Some(claim),
+        Default::default(),
+        Some(source.scope),
+    )?;
     if m.kernel().check_derivation(term, claim).is_err() {
         m.kernel().check_budget()?;
         return Ok(None);
