@@ -1,6 +1,7 @@
 //! Select one canonical public statement before consuming a record or
 //! proof. The packet writer and verifier still operate on ordinary plans.
 use super::{
+    agreement::{Cpu, Helpers},
     layout::{Instance, Mode},
     protocol,
 };
@@ -51,7 +52,7 @@ impl GoldAdmission {
     }
 
     pub fn prove(&self, values: &str) -> Result<Vec<u8>, String> {
-        self.prove_using(values, || File::open("/dev/urandom"))
+        self.prove_using(values, || File::open("/dev/urandom"), &mut Cpu)
     }
 
     #[cfg(test)]
@@ -60,17 +61,18 @@ impl GoldAdmission {
         values: &str,
         rng: &mut impl Read,
     ) -> Result<Vec<u8>, String> {
-        self.prove_using(values, || Ok(rng))
+        self.prove_using(values, || Ok(rng), &mut Cpu)
     }
 
-    fn prove_using<R: Read>(
+    pub(super) fn prove_using<R: Read>(
         &self,
         values: &str,
         open: impl FnOnce() -> io::Result<R>,
+        helpers: &mut impl Helpers,
     ) -> Result<Vec<u8>, String> {
         match &self.0 {
             Route::Plain(plan) => {
-                protocol::prove_using(&plan.compile_ring()?, Mode::Plain, values, open)
+                protocol::prove_using(&plan.compile_ring()?, Mode::Plain, values, open, helpers)
             }
             Route::Padded { ring, lift } => {
                 let record = lift
@@ -84,12 +86,13 @@ impl GoldAdmission {
                     Mode::Padded,
                     record.as_deref().unwrap_or(values),
                     open,
+                    helpers,
                 )
             }
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "bench"))]
     pub(super) fn padded_limit(&self) -> Result<u64, String> {
         match &self.0 {
             Route::Plain(plan) => {

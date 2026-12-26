@@ -758,6 +758,60 @@ before the first resident proof at two padded rows took 1.14 ms.
 Cold one-shot proofs can therefore favor the CPU even when the warm
 GPU path is faster.
 
+## Padded Gold helper columns on CUDA
+
+On two public examples the [standalone benchmark](proof/bench/README.md)
+saved **37–40 ms per warm proof** by extending all 27 helper columns
+on CUDA. In the pilot, context creation and device setup together cost
+82–104 ms per process, excluding host table generation. That exceeds the
+saving on a single proof.
+
+Pilot medians in milliseconds cover warm issuance from admission through
+packet encoding. The timer excludes plan and record reads and external
+verification.
+The default release build used Rust 1.91.0 and CUDA 12.8 (`sm_89`) on a
+shared i9-12900K and RTX 4090. The driver alternated which backend ran
+first in each pair. The repeat reversed the workload order. One CUDA
+schedule sample on CPU 5 took 596.991 ms.
+
+| Public input | Pinned CPU | Pairs | CPU proof | CUDA proof | CPU helper | CUDA helper |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Seating | 5 | 7 | 251.120 | 213.550 | — | — |
+| Schedule 26 | 5 | 7 | 327.367 | 289.905 | — | — |
+| Schedule 26 | 2 | 9 | 339.809 | 301.329 | 46.828 | 4.910 |
+| Seating | 2 | 9 | 252.675 | 212.829 | 46.701 | 4.806 |
+
+Both inputs had 8,192 helper rows. The helper times include host work and
+transfers. In the repeat, kernels took 0.117 ms for seating and 0.119 ms
+for scheduling. Transfers took about 0.547 ms to the GPU and 2.10 ms back.
+Each control matched every CPU evaluation, tape consumption and proof
+byte. The CPU verified every timed proof. These measurements cover only
+these two inputs on this host.
+
+A separate smoke test of the final export driver on the same GPU ran
+three pairs per input. Context creation alone took 218–225 ms, plus
+about 4 ms for device setup. The CPU verifier `no-gold` accepted both
+exported control packets against their public plans. Both also passed
+`no-lean-projection --verify-gold-relation` with the original public
+sources and plans. The table excludes these runs.
+
+Use the benchmark recipe's exact positive seating record. For the
+[schedule generator](benchmarks/gold.py), reuse `d` and `driver` from
+that recipe and select one available GPU. **Use public data only.**
+
+```sh
+PYTHONPATH=benchmarks python3 -c 'from gold import schedule; print(schedule(26), end="")' > "$d/review26.no"
+no=${CARGO_TARGET_DIR:-target}/release/no
+(
+  ulimit -s 65536
+  "$no" --air 128 "$d/review26.no" > "$d/review26.plan"
+  "$no" --air-witness 128 "$d/review26.no" > "$d/review26.values"
+)
+for name in seats review26; do
+  CUDA_VISIBLE_DEVICES=0 taskset -c 5 "$driver" "$d/$name.plan" "$d/$name.values" 7
+done
+```
+
 ## SIMD and GPU
 
 ```sh

@@ -17,7 +17,7 @@ use winterfell::math::FieldElement;
 use winterfell::math::StarkField;
 
 #[cfg(test)]
-use super::agreement::{issue, verify};
+use super::agreement::{issue, verify, Cpu};
 
 pub(super) const B: u64 = 1 << 32;
 pub(super) const C: u64 = 1 << 28;
@@ -187,7 +187,7 @@ fn round_trip(
     let t = std::time::Instant::now();
     let mut result = None;
     let mut tape = nonce.as_slice().chain(rng);
-    issue(shape, body, 1, &mut tape, |_, proof| {
+    issue(shape, body, 1, &mut tape, &mut Cpu, |_, proof| {
         result = Some(proof);
         Ok(())
     })?;

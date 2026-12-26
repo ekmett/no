@@ -136,9 +136,13 @@ pub(super) fn decode(source: &Plan, mode: Mode, bytes: &[u8]) -> Result<([u8; 32
 pub fn prove(source: &Plan, mode: Mode, values: &str) -> Result<Vec<u8>, String> {
     // Draws already arrive in bounded chunks. Read directly so the
     // OS cursor cannot advance beyond the last permitted request.
-    prove_using(&source.compile_ring()?, mode, values, || {
-        File::open("/dev/urandom")
-    })
+    prove_using(
+        &source.compile_ring()?,
+        mode,
+        values,
+        || File::open("/dev/urandom"),
+        &mut agreement::Cpu,
+    )
 }
 
 // Keep replay inside unit tests. The caller's reader observes exactly
@@ -150,7 +154,13 @@ pub(crate) fn prove_with_reader(
     values: &str,
     rng: &mut impl Read,
 ) -> Result<Vec<u8>, String> {
-    prove_using(&source.compile_ring()?, mode, values, || Ok(rng))
+    prove_using(
+        &source.compile_ring()?,
+        mode,
+        values,
+        || Ok(rng),
+        &mut agreement::Cpu,
+    )
 }
 
 pub(super) fn prove_using<R: Read>(
@@ -158,6 +168,7 @@ pub(super) fn prove_using<R: Read>(
     mode: Mode,
     values: &str,
     open: impl FnOnce() -> io::Result<R>,
+    helpers: &mut impl agreement::Helpers,
 ) -> Result<Vec<u8>, String> {
     let source = ring.source();
     let shape = Instance::new(source, ring, mode)?;
@@ -173,7 +184,7 @@ pub(super) fn prove_using<R: Read>(
     rng.read_exact(&mut body[start..])
         .map_err(|e| e.to_string())?;
     let mut output = Vec::new();
-    agreement::issue(&shape, &body, count, &mut rng, |nonce, proof| {
+    agreement::issue(&shape, &body, count, &mut rng, helpers, |nonce, proof| {
         let packet = encode(source, mode, nonce, proof)?;
         if count == 1 {
             output = packet;
@@ -325,10 +336,17 @@ fn repeated_modulus_aborts_without_retry() -> Result<(), String> {
     let body = ring.pack("$values 2 2")?;
     let mut emitted = 0;
     let mut nonces = &[19; 64][..];
-    let error = agreement::issue(&shape, &body, 2, &mut nonces, |_, _| {
-        emitted += 1;
-        Ok(())
-    })
+    let error = agreement::issue(
+        &shape,
+        &body,
+        2,
+        &mut nonces,
+        &mut agreement::Cpu,
+        |_, _| {
+            emitted += 1;
+            Ok(())
+        },
+    )
     .unwrap_err();
     assert_eq!(error, "repeated certified modulus");
     assert_eq!(emitted, 1);

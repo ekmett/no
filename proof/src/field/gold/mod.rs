@@ -7,6 +7,9 @@ mod agreement;
 mod cyclic;
 mod domain;
 mod fri;
+#[cfg(all(feature = "bench", feature = "experimental-gold"))]
+#[path = "../../../bench/helpers.rs"]
+pub mod helpers;
 pub(super) mod layout;
 mod merkle;
 #[cfg(feature = "experimental-gold")]

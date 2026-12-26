@@ -79,6 +79,17 @@ impl Domain {
         }
     }
 
+    // Montgomery factors in the order consumed by the batched butterflies.
+    #[cfg(all(feature = "bench", feature = "experimental-gold"))]
+    pub(super) fn tables(&self) -> Vec<u64> {
+        (0..self.n / 2)
+            .map(|i| self.inverse[fft::permute_index(self.n / 2, i)])
+            .chain(self.forward.0.iter().copied())
+            .chain(self.powers.iter().flatten().copied())
+            .map(|x| x.inner())
+            .collect()
+    }
+
     pub(super) fn extend(&self, mut column: Vec<G>) -> Vec<G> {
         assert_eq!(column.len(), self.n);
         column.fft_in_place(&self.inverse);

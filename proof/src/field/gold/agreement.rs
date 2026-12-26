@@ -108,6 +108,30 @@ fn gold(word: [u8; 8]) -> Option<G> {
     G::try_from(word).ok()
 }
 
+pub(super) trait Helpers {
+    fn extend(&mut self, domain: &Domain, trace: &Trace<'_>) -> Result<[Vec<G>; 27], String>;
+}
+
+pub(super) fn column<'a>(trace: &'a Trace<'_>, j: usize) -> impl Iterator<Item = G> + 'a {
+    (0..trace.helper.len()).map(move |i| {
+        if j < 3 {
+            trace.helper[i][j]
+        } else {
+            trace.sums[i].as_flattened()[j - 3]
+        }
+    })
+}
+
+pub(super) struct Cpu;
+
+impl Helpers for Cpu {
+    fn extend(&mut self, domain: &Domain, trace: &Trace<'_>) -> Result<[Vec<G>; 27], String> {
+        Ok(std::array::from_fn(|j| {
+            domain.extend(column(trace, j).collect())
+        }))
+    }
+}
+
 // Commit the prior exactly once. Each member has its own nonce, selected
 // modulus, late trace, helpers, folds and independently derived query set.
 pub(super) fn issue(
@@ -115,6 +139,7 @@ pub(super) fn issue(
     body: &[u8],
     members: usize,
     rng: &mut impl Read,
+    helpers: &mut impl Helpers,
     mut emit: impl FnMut([u8; 32], Proof) -> Result<(), String>,
 ) -> Result<(), String> {
     if members == 0 || (shape.mode == Mode::Padded && members != 1) {
@@ -176,6 +201,7 @@ pub(super) fn issue(
             bound,
             [last_salts, mask_salts],
             padded.then_some(&mut *rng),
+            helpers,
         )?;
         emit(nonce, proof)?;
     }
@@ -196,6 +222,7 @@ impl Prior<'_> {
         bound: packet::Bound,
         [last_salts, mask_salts]: [Salts; 2],
         rng: Option<&mut impl Read>,
+        helpers: &mut impl Helpers,
     ) -> Result<Proof, String> {
         let Self {
             domain,
@@ -225,22 +252,7 @@ impl Prior<'_> {
         if n == 256 {
             super::cyclic::off_grid(&trace, &p);
         }
-        let last = Tree::<G, 27>::with_salts(
-            std::array::from_fn(|j| {
-                domain.extend(
-                    (0..n)
-                        .map(|i| {
-                            if j < 3 {
-                                trace.helper[i][j]
-                            } else {
-                                trace.sums[i].as_flattened()[j - 3]
-                            }
-                        })
-                        .collect(),
-                )
-            }),
-            last_salts,
-        )?;
+        let last = Tree::<G, 27>::with_salts(helpers.extend(domain, &trace)?, last_salts)?;
         drop(trace);
         drop(pads);
         let helper = last.root();

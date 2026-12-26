@@ -1,6 +1,8 @@
 //! Optional accelerator boundary for the residual tape prover. No device code
 //! is linked into the library. Each column must equal the degree < n
 //! interpolant of its input evaluated at shift * root^i, for 0 <= i < 4n.
+#[cfg(feature = "experimental-gold")]
+pub use super::gold::helpers;
 use super::{
     padding::{Blend, RATE},
     Element, Extended, Field, Limbs, Table, ZERO,
