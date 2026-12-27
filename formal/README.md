@@ -11150,6 +11150,24 @@ graphs and source-only search use the same LF record link after
 successful preparation. OS entropy, hash implementations and storage
 remain external.
 
+[GoldWriterReads.prefix_draws](GoldWriterReads.lean) gives every
+checked assignment on the effective plan the same initial draws for
+keys, nonce, salts and the first Gold block. Fix the plan text, fuel,
+hash suite, tape and initial state of a reliable entropy handle.
+`same_requests` equates the list of primitive request sizes when the
+optional native field selection and the decision to scan the remaining
+Gold block agree. The log includes retries, fragmented reads and any
+request that encounters premature EOF. `same` also preserves final handle
+state and short-input status while forgetting the optional proof.
+Neither conclusion requires emission.
+
+For an emitted proof under the XOF law, `issued_schedule` identifies
+both decisions. The writer entered the final scan, and
+[GoldProtocol.readChecked](GoldProtocol.lean) recovers the same native
+selection from the effective plan text and proof. With the same tape
+and reliable handle, `issued_requests` therefore replays the entire
+request list without the assignment. A refusal supplies no such file.
+
 [GoldPaddedWriter.prove](GoldPaddedWriter.lean) consumes one finite
 random byte tape and returns a v3 frame with the unused suffix. The
 [source and first commitment](GoldPaddedStart.lean) fix the retained

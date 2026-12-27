@@ -1769,6 +1769,23 @@ call traces. The result assumes the same finite ideal suite and proves
 no guarantee about
 [RuntimeHash](proof/lean/RuntimeHash.lean) or the OS randomness source.
 
+[GoldWriterReads.trace](formal/GoldWriterReads.lean) separately
+accounts for the writer's entropy requests. Given the same effective
+plan, hash suite, tape and reliable handle state, checked inputs share
+the initial draws. The first commitment can affect field selection,
+and the native checks can stop the writer before the final Gold scan.
+Matching these decisions suffices for identical request sizes, even
+on refusal. Admission alone does not ensure a match.
+
+On emission, [issued_requests](formal/GoldWriterReads.lean) recovers
+the schedule from the public effective plan and proof under the same
+XOF law. The reader identifies the selected field and emission implies
+that the final scan ran. Replaying the actual request sizes still
+requires the same tape and reliable handle state. Refusal supplies no
+proof for this replay. The release bound covers the observers' hash
+queries and the optional proof. It gives no joint simulation of that
+view with the entropy log.
+
 #### Repeated attempts on one plan
 
 [BatchRelease.batch](formal/BatchRelease.lean) uses the typed prover
