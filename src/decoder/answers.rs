@@ -6,7 +6,7 @@ use crate::lf::{Binder, Id, Kernel, Node, INT, NAT, TYPE};
 use crate::number::{decimal_limbs, Digits, Pool};
 use crate::scalar::Sort;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
 // Each key owns its typed arguments in a single allocation. Keep the
@@ -184,6 +184,7 @@ impl Count {
 
 #[derive(Default)]
 struct Trace {
+    support_only: bool,
     failed: Count,
     counts: Vec<Count>,
 }
@@ -207,6 +208,7 @@ struct Schema {
 }
 
 pub(crate) struct Mixed {
+    expected: BTreeSet<Key>,
     schema: Option<Schema>,
     table: Table,
 }
@@ -214,6 +216,7 @@ pub(crate) struct Mixed {
 impl Mixed {
     pub(crate) fn new(proof: bool, log: bool) -> Self {
         Self {
+            expected: BTreeSet::new(),
             schema: None,
             table: Table::new(proof, log),
         }
@@ -281,9 +284,39 @@ impl Mixed {
         Ok(key)
     }
 
-    pub(crate) fn record(&mut self, d: &Decoder, row: Option<(Key, &str)>) -> Result<(), String> {
+    pub(crate) fn bound(
+        &self,
+        k: &mut Kernel,
+        program: &mut Program,
+        objects: &[Id],
+    ) -> Result<Option<BTreeSet<Key>>, String> {
+        let mut keys = BTreeSet::new();
+        let checked = program.bound_answers(k, objects, |k, goal| {
+            let mut parts = Vec::new();
+            read(k, goal, &mut parts)?;
+            keys.insert(Key(parts.into_boxed_slice()));
+            Ok(())
+        })?;
+        Ok(checked.then_some(keys))
+    }
+
+    pub(crate) fn record(
+        &mut self,
+        d: &Decoder,
+        row: Option<(Key, &str)>,
+        bound: Option<BTreeSet<Key>>,
+    ) -> Result<(), String> {
         if d.incomplete {
             return Err("unresolved branch in answer enumeration".into());
+        }
+        if let Some(keys) = bound {
+            if row.as_ref().is_some_and(|(key, _)| !keys.contains(key)) {
+                return Err("checked answer outside the declared support".into());
+            }
+            self.expected.extend(keys);
+            if let Some(trace) = &mut self.table.trace {
+                trace.support_only = true;
+            }
         }
         self.table.record(d, row)
     }
@@ -291,6 +324,16 @@ impl Mixed {
     pub(crate) fn draw(self, seed: u64) -> Result<Option<String>, String> {
         if !self.table.covered.is_one() {
             return Err("incomplete path coverage".into());
+        }
+        // The public population is the union across assignments. A
+        // proof from any assignment witnesses that key, and keeps its own
+        // exact prefix. Every bound must be covered by actual checked keys.
+        if self
+            .expected
+            .iter()
+            .any(|key| !self.table.classes.contains_key(key))
+        {
+            return Err("incomplete query coverage in answer enumeration".into());
         }
         let Some(shape) = self.schema else {
             return Ok(None);
@@ -520,19 +563,23 @@ impl Table {
         let n = self.classes.len();
         let log = self.trace.is_some();
         if let Some(trace) = self.trace {
-            eprintln!(
-                "support={n} failed={} failed_mass={}",
-                trace.failed.paths,
-                trace.failed.mass.binary()
-            );
-            for (key, &index) in &self.classes {
-                let count = &trace.counts[index];
+            if trace.support_only {
+                eprintln!("support={n} scope=distinct-keys");
+            } else {
                 eprintln!(
-                    "class paths={} mass={} {}",
-                    count.paths,
-                    count.mass.binary(),
-                    display(key)
+                    "support={n} failed={} failed_mass={}",
+                    trace.failed.paths,
+                    trace.failed.mass.binary()
                 );
+                for (key, &index) in &self.classes {
+                    let count = &trace.counts[index];
+                    eprintln!(
+                        "class paths={} mass={} {}",
+                        count.paths,
+                        count.mass.binary(),
+                        display(key)
+                    );
+                }
             }
         }
         if n == 0 {

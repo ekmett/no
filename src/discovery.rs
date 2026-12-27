@@ -263,6 +263,7 @@ fn drive(
             d.combined = true;
             let mut reply = None;
             let mut key = None;
+            let mut bound = None;
             let attempt = request.follow(left, ordinary && !all, |k, goal| match goal {
                 Obligation::Fill(source, request) => {
                     requested |= matches!(request, Request::Synthesize(_));
@@ -278,6 +279,7 @@ fn drive(
                     queried = true;
                     if let Some(table) = &mut census {
                         table.check(k, program)?;
+                        bound = table.bound(k, program, objects)?;
                     }
                     let result = queries::path(k, program, objects, d, p, output)?;
                     if let (Some(table), Some(claim)) = (&census, &result) {
@@ -324,7 +326,7 @@ fn drive(
                     (None, None) => None,
                     _ => return Err("incomplete checked answer".into()),
                 };
-                table.record(d, row)?;
+                table.record(d, row, bound)?;
                 // Even trace output must not publish an unselected proof.
                 return Ok(if text.is_some() {
                     "checked\n"

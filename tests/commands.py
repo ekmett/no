@@ -330,4 +330,44 @@ with tempfile.TemporaryDirectory() as d:
         sample.write_text(stuck.replace("lt 1 chosen", condition))
         assert "decide requires a closed" in run("--draw-answers", "--proof", sample, reject=True)
 
+    # Active open results can be ruled out for this demand only when
+    # every remaining producer key actually has a checked witness.
+    laws = ("needs : eq a alias y = refl a y\n"
+            "seen : eq (p y) second uy = refl (p y) uy\n")
+    sample.write_text(choices + laws + query)
+    evidence = run("--draw-answers", "--proof", sample)
+    assert evidence == run("--proof", sample)
+    proof.write_text(evidence)
+    assert run("--verify-proof", proof, sample) == "verified 3 LF obligations\n"
+
+    owner = "t : type\nv : t\n%synth pick : t\n"
+    carrier = "%class hold a where\n  start : a\n%instance hold t where\n  start = v\n"
+    terminal = "wrap : (0 a : type) -> a -> a -> a = a x y => y\n"
+    facts = "p : nat -> type\nok : p 1\n"
+    for heads in (terminal, carrier, terminal + carrier):
+        sample.write_text(owner + heads + facts + "via : t -> p 2\n%query all p _")
+        result = subprocess.run([no, "--draw-answers", "--trace-draws", sample],
+                                check=True, text=True, capture_output=True, cwd=root, timeout=10)
+        assert sorted(result.stdout.splitlines()) == ["p 1", "p 2"]
+        assert "support=2 scope=distinct-keys" in result.stderr
+        assert "class paths=" not in result.stderr and "failed_mass=" not in result.stderr
+
+    # The same output type alone cannot justify discarding a proof.
+    # Also reject a dictionary guarding a different binder, an open
+    # projection, and a declared key with no reachable witness.
+    for extra in (
+        terminal.replace("=> y", "=> x"),
+        "opaque : (0 a : type) -> a -o a\n",
+        "take : (0 a : type) -> a -o a -> a = a x y => x\n",
+        "other : {0 a b : type}, [hold a]. b\n",
+        "both : p 1 & p 2\n",
+        "other : (0 x : nat) -> not (lt x 3)\n",
+        "missing : lt 1 0 -> p 2\n",
+    ):
+        sample.write_text(owner + carrier + facts + extra + "%query p _")
+        assert run("--proof", sample).startswith("pick = v\n")
+        error = run("--draw-answers", "--proof", "--trace-draws", sample, reject=True)
+        assert "incomplete query coverage" in error
+        assert "probability=" not in error and "%check" not in error
+
 print("CLI: one operation, one certificate and valid modifiers in either order")

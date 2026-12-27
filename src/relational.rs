@@ -1450,7 +1450,7 @@ fn route(
     let Term::Call(name, args) = &q.pattern()[q.root] else {
         return Ok(route);
     };
-    route.partial = program.incomplete_family(name);
+    route.partial = program.incomplete_family(name) && !program.supports_root(name);
     if coverage && program.blocked(name) {
         return Ok(route);
     }
@@ -1503,6 +1503,7 @@ fn route(
                     }
                     Role::Higher | Role::Reduced => route.active = true,
                     Role::Direct => continue,
+                    Role::Unknown if program.excludes_open_result(name, id) => continue,
                     Role::Unknown => {
                         route.partial = true;
                         continue;

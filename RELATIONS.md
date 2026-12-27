@@ -3475,6 +3475,28 @@ and the two failures share the remaining 1/4. Each visible key has
 probability 1/2 of coming first. To obtain one proof, change the last
 line to `%query p _` and add `--proof` or `--proof-graph`.
 
+Some declarations leave their result family open until a caller
+instantiates a parameter. For a mixed census at a rigid applied family
+such as `p 4`, the [support check](src/core/frontend/support.rs) can
+handle two cases. A method returning its class carrier requires coherent
+evidence. A closed instance carrier reduces to a named type, so it cannot
+be `p 4`. A transparent rule that returns its last premise can only
+repeat a goal already proved. The kernel checks that projection at the
+full declared type, including linear use, and checks conversion with the
+implementation.
+
+The checker collects a conservative set of possible keys from the other
+active declarations. Their result arguments at the queried family must
+be closed and numeric. Even a rule with a failing premise contributes its
+result. After covering all intervals, the decoder requires a replayed
+witness for every key in the union across assignments. A filtered query
+can therefore fail this check when a declared key is unreachable. Other
+open results, unsupported projections and stuck reductions prevent a draw.
+
+Here `--trace-draws` reports `scope=distinct-keys` and the sampling
+probabilities. It omits class path counts and masses because this check
+establishes only the visible answer set of the active resolver.
+
 Without synthesis, for one scalar clause with arithmetic guards, the solver first
 [checks for finite bounds](src/solver/census.rs) on the displayed
 arguments, the original inputs to computed arguments and any private

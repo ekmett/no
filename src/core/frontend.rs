@@ -6,6 +6,7 @@ use crate::number::Word;
 use std::collections::{HashMap, HashSet};
 mod aliases;
 mod projections;
+mod support;
 pub use projections::Projection;
 mod views;
 pub use views::{Reduction, SubjectIndices, View};
@@ -440,7 +441,8 @@ pub struct Program {
     subjects: bool,
     predicates: HashMap<String, views::Predicate>,
     blocked: HashSet<String>,
-    open_result: bool,
+    open_results: HashSet<Id>,
+    support_root: Option<String>,
     decisions: HashMap<String, views::decision::Decision>,
     positive: HashSet<(usize, Id)>,
     head_equations: HashSet<(usize, Id)>,

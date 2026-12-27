@@ -27,7 +27,7 @@ impl Program {
     // goal. It affects closed-world claims about checked LF families,
     // independently of which of their first-order answers still replay.
     pub fn incomplete_family(&self, name: &str) -> bool {
-        self.open_result || self.blocked(name)
+        !self.open_results.is_empty() || self.blocked(name)
     }
 
     pub fn incomplete_query(&self, q: &super::Query) -> bool {
@@ -57,6 +57,7 @@ impl Program {
                 }
                 let ty = k.constant_type(id);
                 let mut walk = Walk {
+                    owner: id,
                     program: self,
                     fixed: &mut fixed,
                     label: &label,
@@ -83,6 +84,7 @@ impl Program {
 }
 
 struct Walk<'a> {
+    owner: Id,
     program: &'a mut Program,
     fixed: &'a mut HashMap<Id, bool>,
     label: &'a str,
@@ -210,7 +212,9 @@ impl Walk<'_> {
             k.tick()?;
             head = f;
         }
-        self.program.open_result |= matches!(k.node(head), Node::Var(_));
+        if matches!(k.node(head), Node::Var(_)) {
+            self.program.open_results.insert(self.owner);
+        }
         // A transparent type can hide arguments. Double negation can
         // expose a rigid conclusion that had no syntactic head. Ordinary
         // arithmetic comparisons already have a decision owner.
