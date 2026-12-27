@@ -1241,6 +1241,33 @@ Each value contributes one literal choice. Two different proofs at
 that value still have separate paths. A new literal can subdivide a
 previously forced address.
 
+When the first request is `%synth n : nat`, the Rust solver can
+also [propose values from later obligations](src/solver/offer.rs).
+
+```no
+%synth n : nat
+%query lt 36 n
+%query lt n 38
+```
+
+Search temporarily treats `n` as an opaque natural. The two direct
+comparisons give `37`. Search then restores the original declarations,
+tries `n = 37` and checks both queries again. This trial costs steps
+even when it adds no new choice.
+
+This works for direct `lt` and `ne` queries against natural literals.
+At a failing `%check`, the trial stops. An explicit `decide` comparison
+or a named fact at the same opaque family can suggest a bound or an
+exact index there. The trial never passes a failed check or a second
+request. Existing proposals remain available, including named evidence
+that can establish a comparison independently of arithmetic.
+
+For an interval spanning at most 100,000 increments, the solver offers
+the remaining literal values in order. For a larger or unbounded interval
+it can offer the least remaining value. Neither case proves that every
+possible answer has been found, so enumeration still reports incomplete
+coverage.
+
 An application can also take a natural literal written in the current
 `%synth` goal. Search visits applications and function types from left
 to right and appends new values below `2^256` after the earlier facts.
@@ -3159,16 +3186,33 @@ names and their applications. For `%synth n : nat`, the sequence
 planner can also offer numerals from earlier visible fact types.
 A named proof of `p 1` can satisfy `%query p n` when the selected
 binding makes `n` unfold to `1`. The written goal remains `p n`.
-A later declaration or the query itself cannot supply a new number
-for that binding. The planner does not evaluate arithmetic expressions.
+A literal in a later fact or in an unrelated query cannot supply a
+new number for that binding.
+
+A direct comparison query can bound the binding it names. Here
+the public goals leave one natural number between the bounds.
+
+```no
+%synth n : nat
+%query lt 36 n
+%query lt n 38
+```
+
+The sequence planner can offer `n = 37`. Each query still needs a
+proof. The planner intersects direct literal bounds separately for
+each name. It requires a strict upper bound and checks the width and
+work limits before listing any values. It retains the old choices
+even when a bound would exclude them, since a named hypothesis can
+discharge a comparison. The planner does not evaluate arithmetic
+expressions.
 
 A later proof can [constrain an earlier choice](proof/lean/README.md#a-comparison-can-constrain-an-earlier-choice).
 For instance, `accept : lt 1 n -> q n` needs `n` above `1` when
 the selected proof is `accept decide`. A separate `direct : q n`
 has no such condition. The planner can check `lt` and `ne` with one
 earlier `nat` binding and one literal, in either order. The chosen
-binding must resolve to a bounded numeral. This test adds no new
-candidate values.
+binding must resolve to a bounded numeral. A comparison inside an
+application does not add values to an earlier binding.
 
 An application can also use a numeral written in its own goal.
 For example, `mk : (0 i : nat) -> p i` can prove `%query p 37` with

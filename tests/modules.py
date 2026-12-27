@@ -127,6 +127,19 @@ copied : list nat = common::empty""")
     assert answer=="%check facts::fact : (facts::p 10)\n",answer
     cert.write_text(answer)
     run(rel,"--verify-proof",cert)
+    # A later query may propose a number, but opening a module
+    # controls which earlier fact already owns the corresponding path.
+    put("numbers", "mark : nat -> type\nfound : mark 37")
+    late = "%synth n : nat\n%use lists\nlater : list nat -> type\nunused : later [41]\n"
+    numeric_proof = root / "numbers.graph"
+    for scope in ("", "%open numbers\n"):
+        goal = "%import numbers\n" + scope + late + "%query lt 36 n\n%query lt n 38"
+        graph = run(goal, "--bits", "-", "--proof-graph")
+        numeric_proof.write_text(graph)
+        run(goal, "--verify-proof", numeric_proof)
+        assert run(goal, "--proof").startswith("n = 37\n")
+    run("%import numbers\n" + late + "%query lt 1 2", "--proof", reject="unresolved")
+
     # Qualified names admit explicit proof terms without activating the
     # defining module's search clauses. Only %open does the latter.
     qualified="%import facts\n%query facts::p X"

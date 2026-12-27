@@ -30,7 +30,11 @@ fn fill(
     k: &mut Kernel,
     source: Candidates<'_>,
     request: Request,
-    hint: (Option<crate::lf::Id>, Option<&mut crate::synth::Cache>),
+    hint: (
+        Option<crate::lf::Id>,
+        Option<&mut crate::synth::Cache>,
+        Option<&mut crate::solver::Offers>,
+    ),
     depth: Depth,
     d: &mut Decoder,
     p: &mut Pool,
@@ -129,7 +133,15 @@ pub fn parser(src: &str) -> Result<Parser, String> {
     Ok(Parser::new(src)?.with_discovery(Discovery {
         produce: |k, source, request| {
             preview(k, |k, d, p| {
-                fill(k, source, request, (None, None), Depth::default(), d, p)
+                fill(
+                    k,
+                    source,
+                    request,
+                    (None, None, None),
+                    Depth::default(),
+                    d,
+                    p,
+                )
             })?
             .ok_or_else(|| "unresolved: no inhabitant found within the synthesis bound".into())
         },
@@ -315,7 +327,7 @@ fn drive(
     // Debit the walk for every continuation, including failed trials.
     // Return only owned answers so that no trial can change the prefix
     // or transfer the search balance back to the LF checker.
-    let (budget, retain) = match budget {
+    let (mut budget, retain) = match budget {
         Budget::Shared(n) => (request.remaining().min(n), !all && graph.is_none()),
         Budget::Search(n) => (n, false),
     };
@@ -325,6 +337,13 @@ fn drive(
         request.proof_header()
     };
     let tail = request.has_tail();
+    let mut offers = None;
+    if tail && census.is_none() {
+        request.trial_natural(&mut budget, retain, |k, source, limits| {
+            offers = crate::solver::Offers::prepare(k, source, limits)?;
+            Ok(())
+        })?;
+    }
     let mut hints = hints::Hints::default();
     let advise = ordinary && tail && advise;
     let mut rejected = None;
@@ -372,7 +391,11 @@ fn drive(
                         k,
                         source,
                         request,
-                        (hint, continuation),
+                        (
+                            hint,
+                            continuation,
+                            if slot == 0 { offers.as_mut() } else { None },
+                        ),
                         depth.unwrap_or_default(),
                         d,
                         p,
@@ -773,7 +796,15 @@ impl Receiver<'_> {
                     claims,
                     |k, source, request| {
                         d.progressive = matches!(request, Request::Synthesize { .. });
-                        fill(k, source, request, (None, None), Depth::default(), d, p)
+                        fill(
+                            k,
+                            source,
+                            request,
+                            (None, None, None),
+                            Depth::default(),
+                            d,
+                            p,
+                        )
                     },
                 );
                 d.restore_slice(k);

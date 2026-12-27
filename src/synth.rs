@@ -315,6 +315,7 @@ struct Search<'a> {
     grades: Vec<Qty>,
     names: Vec<String>,
     trace: Option<String>,
+    offers: Option<&'a mut crate::solver::Offers>,
     blocked: bool,
 }
 
@@ -333,6 +334,7 @@ impl<'a> Search<'a> {
             names: Vec::new(),
             blocked: false,
             trace: None,
+            offers: None,
         }
     }
 }
@@ -346,7 +348,11 @@ pub(crate) fn path(
     depth: Depth,
     d: &mut Decoder,
     p: &mut Pool,
-    (preferred, cache): (Option<Id>, Option<&mut Cache>),
+    (preferred, cache, offers): (
+        Option<Id>,
+        Option<&mut Cache>,
+        Option<&mut crate::solver::Offers>,
+    ),
 ) -> Result<Option<String>, String> {
     let depth = depth.for_path(d);
     let mut cache = cache;
@@ -359,7 +365,7 @@ pub(crate) fn path(
                 depth,
                 d,
                 p,
-                (driver::Start::Resume(state), None),
+                (driver::Start::Resume(state), None, None),
             )
         });
     }
@@ -370,7 +376,7 @@ pub(crate) fn path(
         depth,
         d,
         p,
-        (driver::Start::Cold(preferred, cache), None),
+        (driver::Start::Cold(preferred, cache), None, offers),
     )
 }
 
@@ -391,7 +397,7 @@ pub(crate) fn callback(
         Depth::default(),
         d,
         p,
-        (driver::Start::Cold(None, None), Some(grade)),
+        (driver::Start::Cold(None, None), Some(grade), None),
     )
 }
 
@@ -402,7 +408,11 @@ fn trial(
     depth: Depth,
     d: &mut Decoder,
     p: &mut Pool,
-    (cache, field): (driver::Start<'_>, Option<Qty>),
+    (cache, field, offers): (
+        driver::Start<'_>,
+        Option<Qty>,
+        Option<&mut crate::solver::Offers>,
+    ),
 ) -> Result<Option<String>, String> {
     let census = d.census;
     let (resolution, preferred) = match cache {
@@ -423,6 +433,7 @@ fn trial(
             ..Limits::default()
         },
         address: Some((d, p)),
+        offers,
         ..Search::new(k, source, &mut written)
     };
     let live = field != Some(Qty::Zero);
@@ -1104,8 +1115,10 @@ impl Search<'_> {
         plans: &[Choice],
         evidence: &[Evidence],
         intro: Option<&Intro>,
+        mut extra: Option<&mut crate::solver::Offers>,
     ) -> Option<usize> {
-        let count = plans.len() + evidence.len() + usize::from(intro.is_some());
+        let prior = plans.len() + evidence.len() + usize::from(intro.is_some());
+        let count = prior + extra.as_ref().map_or(0, |x| x.len());
         if count == 0 {
             return None;
         }
@@ -1128,6 +1141,9 @@ impl Search<'_> {
         }
         decoder.split(self.k, count);
         decoder.select(count, pool, |i, _| {
+            if i >= prior {
+                return extra.as_mut().unwrap().label(i - prior);
+            }
             if let Some(plan) = plans.get(i) {
                 return label(self.k, &self.names, plan.head());
             }
@@ -2386,6 +2402,7 @@ pub fn fill(
         source,
         blocked: false,
         trace: None,
+        offers: None,
         domains: goal.domains,
         givens: goal.givens,
         grades: goal.grades,

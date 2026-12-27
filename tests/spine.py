@@ -634,6 +634,59 @@ with tempfile.TemporaryDirectory() as tmp:
         term.write_text(bounded_call(8, "z", evidence))
         run(check, "--compile-proof", term, source, reject=True)
 
+    # The two direct comparisons propose exactly one new numeral.
+    # Keep both independent proofs and the concrete original query heads.
+    natural = "%synth n : nat\n"
+    plan_for(natural + "%query lt 36 n\n%query lt n 38\n")
+    graph, row = selected_graph(
+        "n = 37\n%check decide : lt 36 n\n%check decide : lt n 38\n")
+    readback(row, relative=True, expected_graph=graph)
+    readback(relative=True, expected_graph=graph)
+
+    # Each slot can use its own values. The later one can also name
+    # the earlier binding. Keep all six caller identities.
+    plan_for(natural + "%synth m : nat\n%query lt n 2\n%query lt m 2\n")
+    choices = []
+    for i, j in product((0, 1), (0, 1, "n")):
+        graph, row = selected_graph(
+            f"n = {i}\nm = {j}\n%check decide : lt n 2\n%check decide : lt m 2\n")
+        readback(row, relative=True, expected_graph=graph)
+        choices.append((graph, row))
+    check_openings(choices)
+
+    # No duplicate for an existing value and no loss of an out-of-range
+    # value that works with an assumption instead of a decision.
+    known = "p : nat -> type\none : p 1\nnine : p 9\n" + natural
+    plan_for(known + "assumed : lt n 2\n%query lt n 2\n")
+    choices = []
+    for i, proof in ((0, "decide"), (1, "decide"), (1, "assumed"), (9, "assumed")):
+        graph, row = selected_graph(f"n = {i}\n%check {proof} : lt n 2\n")
+        readback(row, relative=True, expected_graph=graph)
+        choices.append((graph, row))
+    check_openings(choices)
+    plan_for(known + "assumed : lt n 0\n%query lt n 0\n")
+    graph, row = selected_graph("n = 9\n%check assumed : lt n 0\n")
+    readback(row, relative=True, expected_graph=graph)
+
+    # Width is measured before any enumeration. The original inventory
+    # survives an enormous interval, and a narrow high interval works.
+    large = 2**256 - 1
+    plan_for(known + f"%query lt n {large}\n")
+    graph, row = selected_graph(f"n = 9\n%check decide : lt n {large}\n")
+    readback(row, relative=True, expected_graph=graph)
+    plan_for(natural + f"%query lt n {large}\n%query lt {large-2} n\n")
+    graph, row = selected_graph(
+        f"n = {large-1}\n%check decide : lt n {large}\n%check decide : lt {large-2} n\n")
+    readback(row, relative=True, expected_graph=graph)
+
+    # An incidental literal, a different binding, or a lower bound
+    # without any upper bound cannot supply the missing value.
+    for tail in ("%query lt 0 2\n", "%query lt 1 n\n", "%query ne n 3\n",
+                 "%synth m : nat\n%query lt m 2\n",
+                 "p : nat -> type\nknown : p 3\n%query p n\n"):
+        source.write_text(natural + tail)
+        run(lean, "--spine-plan", source, reject=True)
+
     # The terminal comparison tests the selected name. Recompile the
     # actual ordinary proof and recover its original check target.
     numbers = "mark : nat -> type\none : mark 1\ntwo : mark 2\nq : nat -> type\n"

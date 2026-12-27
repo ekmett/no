@@ -213,6 +213,178 @@ impl Parser {
     }
 }
 
+// An observation is only a proposal. No deferred comparison or
+// equation can certify a declaration, query, or missing answer.
+pub enum NaturalTest {
+    Below(crate::number::Word),
+    Above(crate::number::Word),
+    Different(crate::number::Word),
+    Equal(crate::number::Word),
+}
+impl NaturalTest {
+    fn comparison(k: &Kernel, op: Id, first: bool, n: crate::number::Word) -> Option<Self> {
+        if k.declaration_is(op, "lt") {
+            Some(if first {
+                Self::Below(n)
+            } else {
+                Self::Above(n)
+            })
+        } else if k.declaration_is(op, "ne") {
+            Some(Self::Different(n))
+        } else {
+            None
+        }
+    }
+
+    fn reached(k: &Kernel, slot: Id, q: &Query) -> Option<Self> {
+        use crate::frontend::Term;
+        if !q.setup.is_empty() || !q.typed(k) {
+            return None;
+        }
+        let ts = q.pattern();
+        let Term::Call(name, args) = &ts[q.root] else {
+            return None;
+        };
+        let &[x, y] = args.as_slice() else {
+            return None;
+        };
+        let arg = |id: usize| matches!(&ts[id],Term::Call(f,xs) if xs.is_empty() && k.lookup(f)==Ok(slot));
+        let (first, n) = match (&ts[x], &ts[y]) {
+            (_, Term::Num(n)) if arg(x) => (true, *n),
+            (Term::Num(n), _) if arg(y) => (false, *n),
+            _ => return None,
+        };
+        Self::comparison(k, k.lookup(name).ok()?, first, n)
+    }
+
+    fn blocked(k: &Kernel, slot: Id, proof: Id, goal: Id) -> Option<Self> {
+        use crate::lf::Node::*;
+        let App(f, y) = k.node(goal) else { return None };
+        match k.node(proof) {
+            Decide => {
+                let App(op, x) = k.node(f) else { return None };
+                let (first, n) = match (k.node(x), k.node(y)) {
+                    (_, Num(n)) if x == slot => (true, n),
+                    (Num(n), _) if y == slot => (false, n),
+                    _ => return None,
+                };
+                Self::comparison(k, op, first, n)
+            }
+            Const if y == slot && matches!(k.node(f), Const) && k.inert_constant(f) => {
+                let App(g, z) = k.node(k.constant_type(proof)) else {
+                    return None;
+                };
+                if f != g {
+                    return None;
+                }
+                let Num(n) = k.node(z) else { return None };
+                Some(Self::Equal(n))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Synthesis<'_> {
+    // Inspect only the first suspended request. The callback may
+    // retain owned values in its own pool, never trial terms or words.
+    pub fn trial_natural(
+        &mut self,
+        left: &mut usize,
+        retain: bool,
+        propose: impl FnOnce(&mut Kernel, Candidates<'_>, Vec<NaturalTest>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let Some(b) = self.first.as_ref() else {
+            return Ok(());
+        };
+        if !matches!(
+            b.request,
+            Request::Synthesize {
+                ty: crate::lf::NAT,
+                ..
+            }
+        ) {
+            return Ok(());
+        }
+        let input = &mut *self.input;
+        let start = *left;
+
+        let checked = self.kernel.trying(left, |k| {
+            let mut limits = Vec::new();
+            let scope = input.scope.clone();
+            let before = input.objects.len();
+            // Opaque only inside this speculative continuation. No body
+            // has been authorized here and no declaration can escape.
+            let id = k.declare(&b.name, b.ty, None)?;
+            input.register(k, &b.name, b.ty, id, b.line)?;
+            input.check_heads(k)?;
+            let mut blocked = false;
+            while !input.peek().is_empty() {
+                k.tick()?;
+                let mut failed = None;
+                match input.observed_start(k, Some(&mut failed)) {
+                    Ok(Declaration::Checked(_)) => (),
+                    Ok(Declaration::Await(_)) => return Ok(None),
+                    Err(_) => {
+                        k.check_budget()?;
+                        let Some((term, ty)) = failed else {
+                            return Ok(None);
+                        };
+                        if let Some(limit) = NaturalTest::blocked(k, id, term, ty) {
+                            limits.push(limit);
+                        }
+                        // This declaration failed. Nothing beyond it is
+                        // available to the experiment.
+                        blocked = true;
+                        break;
+                    }
+                }
+            }
+            if !blocked {
+                // A projection can require a concrete definition.
+                // An unavailable view here cannot reject existing
+                // candidates or authorize an answer.
+                let lowered = cursor::finalize(input, k, |input, k| {
+                    input.finish_program(k)?;
+                    for q in &input.program.queries {
+                        k.tick()?;
+                        if let Some(limit) = NaturalTest::reached(k, id, q) {
+                            limits.push(limit);
+                        }
+                    }
+                    Ok(None::<()>)
+                });
+                if lowered.is_err() {
+                    k.check_budget()?;
+                    return Ok(None);
+                }
+            }
+            if !limits.is_empty() {
+                // The inventory ends before the neutral declaration;
+                // later facts cannot masquerade as old proposals.
+                let source = Candidates {
+                    objects: &input.objects[..before],
+                    scope: &scope,
+                };
+                propose(k, source, limits)?;
+            }
+            Ok(None::<()>)
+        });
+        // Every outcome, including a rejection or an interrupted
+        // lowering, restores both the cursor and the signature.
+        self.prefix.restore(input, self.kernel);
+        if retain {
+            self.kernel.charge(start - *left)
+        }
+        if *left == 0 {
+            return Ok(());
+        }
+        self.kernel.check_budget()?;
+        checked?;
+        Ok(())
+    }
+}
+
 impl Synthesis<'_> {
     pub fn name(&self) -> &str {
         self.first.as_ref().map_or("query", |first| &first.name)
@@ -843,6 +1015,46 @@ mod tests {
             let (next, _) = entry.export_graph(small.into())?;
             assert!(matches!(next, Attempt::Accepted(g) if g == expected));
             assert_eq!(entry.kernel.remaining_steps(), short);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn natural_probe_restores_the_original_cursor() -> Result<(), String> {
+        use crate::lf_parse::{Discovery, NaturalTest};
+        let text = "p : nat -> type\nseen : p 3\n%synth n : nat\n\
+                    late : p 37\n%check late : p n\nnot_reached : missing";
+        let mut k = Kernel::new(50_000);
+        let mut p = Parser::new(text)?.with_discovery(Discovery {
+            produce: |_, _, _| unreachable!(),
+            lower: |_, _, _, _, _, _| (),
+        });
+        let mut walk = p.synthesis(&mut k, false)?.unwrap();
+        let start = walk.remaining();
+        let at = walk.input.at;
+        let prior = walk.input.objects.clone();
+        for budget in [1, start, start] {
+            let mut left = budget;
+            let mut visited = false;
+            walk.trial_natural(&mut left, false, |k, src, tests| {
+                visited = true;
+                assert_eq!(src.objects, prior);
+                assert!(k.definition(k.lookup("n")?).is_none());
+                assert!(k.declared("late"));
+                assert!(!k.declared("not_reached"));
+                let [NaturalTest::Equal(word)] = tests.as_slice() else {
+                    panic!("expected one direct equation")
+                };
+                assert_eq!(k.pool().show(*word), "37");
+                Ok(())
+            })?;
+            assert_eq!(visited, budget == start);
+            assert!(left < budget);
+            assert_eq!(walk.remaining(), start);
+            assert_eq!(walk.input.at, at);
+            assert_eq!(walk.input.objects, prior);
+            assert!(!walk.kernel.declared("n"));
+            assert!(!walk.kernel.declared("late"));
         }
         Ok(())
     }

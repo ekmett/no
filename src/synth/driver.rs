@@ -280,9 +280,14 @@ impl Search<'_> {
                     choices.truncate(regular);
                 }
             }
+            let mut extra = self.offers.take();
             if open_scalar {
                 let (d, _) = self.address.as_mut().unwrap();
-                if choices.is_empty() && evidence.is_empty() && introduction.is_none() {
+                if choices.is_empty()
+                    && evidence.is_empty()
+                    && introduction.is_none()
+                    && extra.is_none()
+                {
                     // There is no represented choice at this address.
                     d.unresolved();
                 } else {
@@ -391,9 +396,26 @@ impl Search<'_> {
                     }
                 }
             }
-            let Some(i) = self.select(&choices, &evidence, introduction.as_ref()) else {
+            if let Some(m) = &extra {
+                let (d, _) = self.address.as_mut().unwrap();
+                if d.weighted() {
+                    m.charge_labels(self.k)?
+                }
+            }
+            let Some(i) = self.select(
+                &choices,
+                &evidence,
+                introduction.as_ref(),
+                extra.as_deref_mut(),
+            ) else {
                 return Ok(Step::Return(None));
             };
+            if let Some(m) = extra {
+                let prior = choices.len() + evidence.len() + usize::from(introduction.is_some());
+                if i >= prior {
+                    return Ok(Step::Return(Some(m.select(self.k, i - prior)?)));
+                }
+            }
             if i < choices.len() {
                 // An explicitly specialized head can reconstruct the
                 // very same motive. Compare only completed applications

@@ -7,7 +7,6 @@ import LFSequenceLiteralSource
 namespace No.LFSequencePlan
 set_option autoImplicit false
 open Explicit (Raw)
-open LFRelative (InScope arrayPrefix)
 open LFRelative.Sequence (Schedule Root)
 variable {s : Schedule} {gs ts : List Raw} {i n : Nat}
     {source path dag : String} {words : List Nat}
@@ -33,23 +32,31 @@ private theorem literal_candidate (p : Problem s)
     obtain ⟨_,_,_,checked,_⟩ := valid
     cases validTemplate_path checked render
 
-private theorem literal_goal (p : Problem s)
-    {row : Row} {c : Candidate}
-    (atRow : p.rows[i]? = some row) (mem : c ∈ row) (eq : c.term = .num n)
-    (bound : i < s.targets.length) : c.actual = .nat ∧ n < 2^256 := by
-  obtain ⟨_,_,_,checked⟩ := registered_bind p atRow bound
-  rcases registered_or (checked c mem).2 with ok | ok
-  · simp [eq,Site.candidate,offer,inferred,result] at ok
-  · simp [eq,Site.numeral,guard,Option.bind_eq_some_iff] at ok
-    exact ⟨(congrArg Candidate.actual ok.2).symm,ok.1.2⟩
+-- Ground query goals are fixed at registration. Their original
+-- occurrence follows the bindings in the opened goal vector.
+private theorem ground_goal (p : Problem s)
+    {js : List Nat} {ds : List (List Nat)} {j : Nat} {q : LFRelative.Sequence.Query}
+    (drawn : Template.draw (table p.rows) js ds = some (gs,ts))
+    (slot : s.queries[j]? = some q) (closed : q.arity = 0) :
+    gs[s.targets.length+j]? = some q.goal := by
+  have lt := (List.getElem?_eq_some_iff.mp slot).choose
+  have atRow := List.getElem?_eq_getElem (l:=p.rows) (i:=s.targets.length+j)
+    (by rw [p.size]; omega)
+  obtain ⟨_,c,_,_,_,read,actual,_⟩ := drawn_at p drawn atRow
+  obtain ⟨_,g,site,_,checked⟩ := registered_at p atRow
+  simp [siteAt,slot,Nat.not_lt_of_ge (Nat.le_add_right s.targets.length j)] at site
+  subst g
+  have auth := (checked c (List.mem_of_getElem? read)).1
+  simp [localCheck,closed] at auth
+  exact actual.trans (congrArg some auth.1)
 
--- A literal binding is bounded, occupies its real synthesis slot,
--- and is justified by a visible occurrence in an earlier checked type.
+-- A literal keeps its source slot. Its value either occurs in an
+-- earlier checked type or is bounded by a direct, typed query on
+-- the same slot, with the original query goal in the opening.
 def FromSource (s : Schedule) (start : Nat) (gs : List Raw) (i n : Nat) :=
   s.targets[i]? = some (start+i) ∧ gs[i]? = some .nat ∧ n < 2^256 ∧
-    ∃ j d, j < start+i ∧ s.decls[j]? = some d ∧ InScope j d.ty ∧
-      (∃ k, (arrayPrefix s.decls.toArray j).formed d.ty = some k) ∧
-      Numerals.Observed d.ty n
+    (Numerals.Earlier s (start+i) n ∨ ∃ j, Numerals.QueryBound s start i n j ∧
+      gs[s.targets.length+j]? = s.queries[j]?.map LFRelative.Sequence.Query.goal)
 
 theorem Problem.draw_literal (p : Problem s)
     {js : List Nat} {ds : List (List Nat)}
@@ -59,9 +66,17 @@ theorem Problem.draw_literal (p : Problem s)
   have lt : i < p.rows.length := count ▸ (List.getElem?_eq_some_iff.mp hit).choose
   obtain ⟨r,c,atRow,mem,eq,goal⟩ := literal_candidate p drawn lt hit
   obtain ⟨bound,origin⟩ := p.prior_num atRow mem eq
-  obtain ⟨ty,small⟩ := literal_goal p atRow mem eq bound
-  refine ⟨?_,by rw [goal,ty],small,origin⟩
-  rw [p.order,List.getElem?_range' bound,Nat.one_mul]
+  obtain ⟨_,_,_,ty,small⟩ := p.literal_goal atRow mem eq bound
+  refine ⟨?_,by rw [goal,ty],small,?_⟩
+  · rw [p.order,List.getElem?_range' bound,Nat.one_mul]
+  rcases origin with earlier | ⟨j,query⟩
+  · exact .inl earlier
+  refine .inr ⟨j,query,?_⟩
+  obtain ⟨_,_,_,q,h,slot,closed,_⟩ := query
+  rw [ground_goal p drawn slot closed,slot]
+  rfl
+
+#print axioms Problem.draw_literal
 
 namespace Target
 variable (t : Target source path)

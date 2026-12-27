@@ -381,6 +381,78 @@ with tempfile.TemporaryDirectory() as d:
     assert run(routes) == "p 2\n"
     assert run("--bits", "-", routes) == "- [0/1, 1/1) pick = x\np 2\n"
 
+    # A natural may be proposed from the checked continuation. The
+    # original checks and queries still run on its selected value.
+    sample = root / "natural.no"
+    late = "%synth n : nat\n"
+    for suffix in [
+        "%query lt 36 n\n%query lt n 38",
+        "mark : nat -> type\nlater : mark 37\n%check later : mark n",
+        "%check decide : lt 36 n",
+    ]:
+        sample.write_text(late + suffix)
+        for flags in [(), ("--bits", "-"), ("--draw",)]:
+            text = run(*flags, "--proof", sample)
+            assert text.splitlines()[0] == "n = 37"
+            proof.write_text(text)
+            graph = run("--compile-proof", proof, sample)
+            assert graph == run(*flags, "--proof-graph", sample)
+            proof.write_text(graph)
+            run("--verify-proof", proof, sample)
+        assert run("--bit-depth", "0", sample).splitlines()[-1] == "unresolved"
+        run("--steps", "1", "--proof-graph", sample, reject=True)
+
+    # A rejection stops the symbolic trial. The next declaration or
+    # guard still prevents publication when the actual term is tried.
+    for extra in ["%check decide : lt n 37", "bad : missing"]:
+        sample.write_text(late + "%check decide : lt 36 n\n" + extra)
+        run("--proof", sample, reject=True)
+        run("--proof-graph", sample, reject=True)
+
+    # Neither a later fact nor an unrelated comparison supplies a digit.
+    sample.write_text(late + "p : nat -> type\nlater : p 37\n%query lt 5 10")
+    run("--proof", sample, reject=True)
+    # Existing names and equal-valued literals are distinct checked
+    # terms. A literal from a prior fact already has its own path.
+    comparison = "%query lt 36 n\n%query lt n 38"
+    for early, expected in [
+        ("other : nat = 37\n", ["n = 37", "n = other"]),
+        ("p : nat -> type\nfound : p 37\n", ["n = 37"]),
+        ("special : lt 36 0\n", ["n = 0", "n = 37"]),
+    ]:
+        sample.write_text(early + late + comparison)
+        rows = run("--bit-depth", "8", sample).splitlines()
+        assert sorted(line.split(") ")[1] for line in rows if ") n = " in line) == expected
+    sample.write_text("other : nat = 3\n" + late + "t : type\nok : t\n%query t")
+    assert run("--bits", "-", "--proof", sample).startswith("n = other\n")
+
+    # Intersect both strict bounds and a hole. Check the actual
+    # addresses, including the non-uniform mass of the middle value.
+    sample.write_text(late + "%query lt 36 n\n%query lt n 41\n%query ne n 38")
+    rows = run("--bit-depth", "4", "--weight", "39=2", sample).splitlines()
+    assert rows[-1] == "unresolved"
+    paths = {row.split()[-1]: row.split()[0] for row in rows if ") n = " in row}
+    assert set(paths) == {"37", "39", "40"}
+    for n, bits in paths.items():
+        result = run("--range", "--bits", bits, "--weight", "39=2", "--proof", sample)
+        assert result.startswith(f"n = {n}\n")
+        proof.write_text(result)
+        assert run("--verify-proof", proof, sample) == "verified 4 LF obligations\n"
+    assert "[0b0.01, 0b0.11) n = 39" in "\n".join(rows)
+
+    # Values above the inline width must survive rollback of the
+    # opaque trial and allocation in the real proposal's number pool.
+    large = (1 << 300) + 5
+    sample.write_text(late + f"%query lt {large-1} n\n%query lt n {large+1}")
+    evidence = run("--proof", sample)
+    assert evidence.startswith(f"n = {large}\n")
+    proof.write_text(evidence)
+    assert run("--verify-proof", proof, sample) == "verified 3 LF obligations\n"
+    sample.write_text(late + "%query lt 36 n\n%query lt n 37")
+    run("--proof", sample, reject=True)
+    sample.write_text(late + "%query lt 36 n")
+    assert "unresolved" in run("--draw-answers", sample, reject=True)
+
     # Two fills give three derivations of p 1, one of p 2 and two
     # failed intervals. The public draw agrees with two direct facts.
     sample = root / "answers.no"

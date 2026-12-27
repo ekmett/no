@@ -559,8 +559,20 @@ mk : (0 i : nat) -> p i
 ```
 
 The result is `%check (mk 37) : (p 37)`. Inserting `%synth n : nat`
-before that query leaves `n` without a candidate. A literal used as
-the entire binding must occur in an earlier visible fact type.
+before that query leaves `n` without a candidate. A whole numeral
+binding can come from an earlier visible fact type or a
+[direct comparison](../../formal/LFSequenceWindow.lean) that bounds
+that very name. For example, the following source yields `n = 37`
+and a separate `decide` proof for each query.
+
+```no
+%synth n : nat
+%query lt 36 n
+%query lt n 38
+```
+
+A lower bound or disequality alone supplies no finite list. The
+planner keeps prior choices if the extra values do not fit.
 
 For a different example, add `known : p 37` before the binding and
 change the query to `%query p n`. With `n = 37`, the graphs for

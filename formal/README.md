@@ -1543,12 +1543,22 @@ limits leaves the previous table intact.
 Two natural literals match by exact value. For `fact : p 1 2`, the
 pattern `%query p 1 X` can select `%check fact : (p 1 2)`. For a
 [binding of type `nat`](../proof/lean/README.md#choosing-a-natural-index),
-the planner can offer a numeral from an earlier fact type.
-[`Problem.prior_num`](LFSequenceLiteralSource.lean) locates that
-checked declaration and the literal in its application tree of
-user names and bounded naturals. The scan skips products and
-definition bodies. A later fact or query cannot introduce a numeral
-for an earlier binding.
+the planner can offer numerals from earlier fact types. It scans
+application trees of user names and bounded naturals, skipping products,
+definition bodies and later declarations.
+
+A direct ground query such as `%query lt n 3` can also supply `0`, `1`
+and `2` for that binding. [`Numerals.admitted_iff`](LFSequenceLiteralSource.lean)
+requires an upper bound and intersects all direct strict bounds with
+literal endpoints on that same slot. The planner [appends missing
+values](LFSequenceRows.lean) within the work and layout limits. It
+keeps existing choices and still checks each query proof.
+
+[`Problem.prior_num`](LFSequenceLiteralSource.lean) locates either the
+earlier checked fact or the typed comparison on the exact declaration.
+In the second case, [`Target.literal_source`](LFSequenceLiteralOpening.lean)
+recovers that comparison at its original position in the opened goals.
+A query bound supplies only a whole numeral for the named binding.
 
 For a literal in an application, [`Target.operand_source`](LFSequenceLiteralOpening.lean)
 also allows the goal written at that very site. Thus

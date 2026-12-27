@@ -442,6 +442,7 @@ roots = [
   "LFSequenceTableSound",
   "LFSequencePortTyping",
   "LFSequencePortTypingSound",
+  "LFSequenceWindow",
   "LFSequenceRows",
   "LFSequenceRowsSound",
   "LFSequenceOptions",

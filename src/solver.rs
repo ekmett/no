@@ -22,6 +22,8 @@ mod fair;
 mod integer_domain;
 mod matching;
 mod natural;
+mod offer;
+pub(crate) use offer::Offers;
 mod occurrence;
 mod operands;
 mod progression;

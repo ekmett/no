@@ -1720,6 +1720,13 @@ impl Parser {
         self.checked_start(k).map_err(String::from)
     }
     fn checked_start(&mut self, k: &mut Kernel) -> Result<Declaration, CheckError> {
+        self.observed_start(k, None)
+    }
+    fn observed_start(
+        &mut self,
+        k: &mut Kernel,
+        failed: Option<&mut Option<(Id, Id)>>,
+    ) -> Result<Declaration, CheckError> {
         self.bindings.clear();
         self.inferred.clear();
         self.members.clear();
@@ -1796,7 +1803,7 @@ impl Parser {
         }
 
         let search = matches!(self.peek(), "%rule" | "%query");
-        let report = self.declaration_body(k, first)?;
+        let report = self.declaration_body(k, first, failed)?;
         if !search {
             self.check_heads(k)?;
         }
@@ -1915,7 +1922,12 @@ impl Parser {
         Ok(format!("%terminates {}", names.join(" ")))
     }
 
-    fn declaration_body(&mut self, k: &mut Kernel, first: usize) -> Result<String, CheckError> {
+    fn declaration_body(
+        &mut self,
+        k: &mut Kernel,
+        first: usize,
+        failed: Option<&mut Option<(Id, Id)>>,
+    ) -> Result<String, CheckError> {
         let line = self.tokens[self.at].line;
         if self.eat("%class") {
             return self.class(k).map_err(CheckError::from);
@@ -2100,7 +2112,12 @@ impl Parser {
                 let nf = k.normal(v, a, sort != KIND)?;
                 return Ok(format!("%norm = {}", k.render_normal(&nf, 128)));
             }
-            k.check_written(v, a, sort != KIND)?;
+            if let Err(error) = k.check_written(v, a, sort != KIND) {
+                if let Some(failed) = failed {
+                    *failed = Some((v, a));
+                }
+                return Err(error);
+            }
             return Ok("%check".to_string());
         }
         let site = self.at;
@@ -3055,7 +3072,7 @@ fn write_query(
 
 #[path = "statement.rs"]
 mod statement;
-pub use statement::{Attempt, CheckedStatement, Obligation, Synthesis};
+pub use statement::{Attempt, CheckedStatement, NaturalTest, Obligation, Synthesis};
 
 pub fn replay(
     modules: &Modules,

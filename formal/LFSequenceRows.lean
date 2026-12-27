@@ -8,6 +8,7 @@ import LFSequenceSpine
 import LFSequenceEta
 import LFSequenceNumeral
 import LFSequenceBounds
+import LFSequenceWindow
 import ChoiceResolvedLower
 import ChoiceResolvedPair
 import RawDistinct
@@ -1289,8 +1290,8 @@ def available (seen : Std.HashMap Nat Nat) (stop : Nat) (goal : List Nat)
   decide (n < 2^256) && (seen[n]?.any (· < stop) || goal.contains n || allowed n)
 
 -- Check literal provenance on the registered representative. Only
--- application operands may use this site's written goal. An entire
--- numeral binding still needs a strictly earlier fact.
+-- application operands can use this site's written goal. A whole
+-- numeral can use an earlier fact or its own checked comparison window.
 def wholeLiteral : Raw → Bool
   | .num _ => true
   | _ => false
@@ -1308,7 +1309,9 @@ def Verified (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
     row.all fun c =>
       let whole := wholeLiteral c.term
       (!whole || decide (i < s.targets.length)) &&
-        everyLiteral (available seen stop (if whole then [] else goal) (guarded ds stop (Eta.core c.term))) c.term
+        everyLiteral (available seen stop (if whole then [] else goal)
+          (if whole then admitted (windows s.queries) (start+i)
+           else guarded ds stop (Eta.core c.term))) c.term
 
 private def checked (g : Site) (ds : Array Entry) (start count : Nat)
     (c : Candidate) (test : Nat → Bool) : Bool :=
@@ -1344,6 +1347,7 @@ def fused (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
   let qs := s.queries.toArray
   let count := s.targets.length
   let seen := Thunk.mk fun _ => index (facts ds)
+  let bounds := Thunk.mk fun _ => windows s.queries
   rows.zipIdx.all fun (row,i) =>
     match siteAt ds qs start count i with
     | none => false
@@ -1355,7 +1359,9 @@ def fused (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
         row.all fun c =>
           let whole := wholeLiteral c.term
           localCheck ds start count g c && (!whole || decide (i < count)) &&
-            checked {g with ty := c.actual} ds start count c (accepts seen stop goal whole (guarded ds stop (Eta.core c.term)))
+            checked {g with ty := c.actual} ds start count c (accepts seen stop goal whole
+              (if whole then fun n => admitted bounds.get (start+i) n
+               else guarded ds stop (Eta.core c.term)))
 
 private theorem no_literals {t : Raw} (plain : everyLiteral (fun _ => false) t)
     (test : Nat → Bool) : everyLiteral test t := by
@@ -1497,6 +1503,51 @@ private def patterns (ds : Array Entry) (start count : Nat) (sites : List Site)
     rev := row.reverse::rev
   if room = 4095 - used then return none
   return some (Applications.append old rev.reverse)
+
+-- Direct public comparison goals can suggest missing whole naturals.
+-- The exact row index, never a resolved value or an alias, is the key.
+-- This table only appends proposals. Every query still needs evidence.
+private def comparisons (ds : Array Entry) (start count : Nat)
+    (sites : List Site) (queries : List Query) (pins : Schema.Pins) (old : List Row) :
+    Work (Option (List Row)) := do
+  -- Index the ground endpoints once and reserve another scan for
+  -- independent registration. Account for all old and new cells before
+  -- enumerating any interval, including values already in the row.
+  pay (2*(sites.length + old.length) + 12*queries.length)
+  let ws := windows queries
+  let mut used := 0
+  let mut fresh := 0
+  let mut extent := 0
+  let mut slots := #[]
+  for g in sites, row in old, i in [:sites.length] do
+    used := used + row.length
+    pay (3*row.length)
+    if i ≥ count || !g.binding || g.ty != .nat || pins[i]?.join.isSome then continue
+    let some w := ws[start+i]? | continue
+    let some h := w.upper | continue
+    let width := h-w.lower
+    if width = 0 || width > 4095 then continue
+    let known := Std.HashSet.ofList (row.filterMap fun c =>
+      match c.term with
+      | .num n => if w.accepts n then some n else none
+      | _ => none)
+    fresh := fresh + (width-known.size)
+    extent := extent + width
+    guard (used + fresh ≤ 4095)
+    slots := slots.push (i,g,w.lower,width,known)
+  if fresh = 0 then return none
+  guard (used + fresh ≤ 4095)
+  pay (3*extent + 4*fresh + used + 2*sites.length)
+  let mut added := Array.replicate sites.length []
+  for (i,g,lo,width,known) in slots do
+    let mut row := []
+    for j in [:width] do
+      let n := lo+j
+      unless known.contains n do
+        let some c := g.numeral ds start count (.num n) | failure
+        row := c :: row
+    added := added.setIfInBounds i row.reverse
+  return some (Applications.append old added.toList)
 
 end Numerals
 
@@ -1669,7 +1720,7 @@ private inductive Stage where
 
 -- Preserve the already covered sites first. Empty sites share the
 -- next allowance before any optional products can spend it.
-private def augment (frame : Nat) (ds : Array Entry) (start count : Nat)
+private def augment (frame : Nat) (ds : Array Entry) (queries : List Query) (start count : Nat)
     (cached : Option Applications.Index) (sites : List Site) (pins : Schema.Pins) (old : List Row)
     (fuel : Nat) (previous : Option (Layout start)) : Option (Layout start) := do
   let (idx,fuel) ← (catalog ds start count cached).run fuel
@@ -1755,12 +1806,19 @@ private def augment (frame : Nat) (ds : Array Entry) (start count : Nat)
       let some (more,rest) := work.run selected.fuel | return ← selected.table
       let some (next,_) := install frame start selected more rest | return ← selected.table
       selected := next
-  let some previous := selected.table | failure
-  if count = 0 then return previous
-  let some (some rows,left) := (expansions ds start count sites selected.rows).run selected.fuel
-    | return previous
-  let some (some result,_) := positioned frame start rows left | return previous
-  return result
+  if count = 0 then return ← selected.table
+  -- Preserve any earlier lambda expansions before adding literals.
+  -- If an empty row still needs a number, place it first instead.
+  let ready := selected.table.isSome
+  for expand in [ready,!ready] do
+    if expand && selected.table.isNone then continue
+    if !expand && (!binding || queries.isEmpty) then continue
+    let work := if expand then expansions ds start count sites selected.rows
+      else Numerals.comparisons ds start count sites queries pins selected.rows
+    let some (more,left) := work.run selected.fuel | return ← selected.table
+    let some (next,_) := install frame start selected more left | return ← selected.table
+    selected := next
+  selected.table
 
 structure Problem (s : Schedule) where
   start : Nat
@@ -1812,7 +1870,7 @@ def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
     let grant := available / tests.length
     let ⟨left,validated⟩ ←
       (replay ds s.queries.toArray start count grant tests available).attach
-    let ⟨tier,rs,p,ok⟩ ← augment frame ds start count idx goals pins rs left previous <|> previous
+    let ⟨tier,rs,p,ok⟩ ← augment frame ds s.queries start count idx goals pins rs left previous <|> previous
     if h : rs.length = count + s.queries.length then
       if c : Numerals.fused s start rs ∧ pins.size ≤ count ∧ pinned pins rs then
         have ⟨registered,observed⟩ := (Numerals.fused_iff s start rs).mp c.1

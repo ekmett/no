@@ -476,6 +476,9 @@ impl Decoder {
         self.deferred
     }
 
+    pub(crate) fn weighted(&self) -> bool {
+        !self.weights.is_empty()
+    }
     pub(crate) fn ordinary(&self) -> bool {
         self.ordinary
     }
@@ -499,7 +502,7 @@ impl Decoder {
         &mut self,
         n: usize,
         p: &mut Pool,
-        label: impl Fn(usize, &mut Pool) -> String,
+        label: impl FnMut(usize, &mut Pool) -> String,
     ) -> Option<usize> {
         self.select_with(n, p, Some(label))
     }
@@ -513,7 +516,7 @@ impl Decoder {
         &mut self,
         n: usize,
         p: &mut Pool,
-        label: Option<impl Fn(usize, &mut Pool) -> String>,
+        label: Option<impl FnMut(usize, &mut Pool) -> String>,
     ) -> Option<usize> {
         let preferred = self.preferred.take().unwrap_or(0);
         if n == 1 {
@@ -548,7 +551,7 @@ impl Decoder {
                 return Some(i);
             }
             let mut w = Vec::new();
-            if let Some(label) = label.filter(|_| !self.weights.is_empty()) {
+            if let Some(mut label) = label.filter(|_| !self.weights.is_empty()) {
                 for i in 0..n {
                     w.push(*self.weights.get(&label(i, p)).unwrap_or(&1));
                 }

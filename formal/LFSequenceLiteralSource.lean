@@ -1,6 +1,7 @@
 import LFSequenceRowsSound
 
-/- A whole numeral must come from a strictly earlier declaration.
+/- A whole numeral can use a strictly earlier declaration or a
+   public bound on its own slot.
    An operand may also use its own written goal or an applied
    comparison bound in the type of its visible head. -/
 namespace No.LFSequencePlan
@@ -282,20 +283,153 @@ def EarlierGuard (s : Schedule) (stop n : Nat) (term : Raw) :=
     ∀ slot x, xs[slot]? = some x → Occurs n x →
       x = .num n ∧ BoundAt d.ty xs.length slot n
 
+open LFRelative.Sequence (Query History scope)
+
+-- An interval exists only with a genuine upper bound. Other direct
+-- comparisons on this slot can intersect it but never widen it.
+def DirectUpper (q : Query) (slot : Nat) :=
+  q.arity = 0 ∧ ∃ h, q.goal = .app (.app .lt (.atom (slot+3))) (.num h) ∧ h < 2^256
+
+def Respects (q : Query) (slot n : Nat) :=
+  q.arity = 0 →
+    (∀ h, q.goal = .app (.app .lt (.atom (slot+3))) (.num h) → h < 2^256 → n < h) ∧
+    (∀ l, q.goal = .app (.app .lt (.num l)) (.atom (slot+3)) → l < 2^256 → l < n)
+
+private def inside (w : Window) (n : Nat) :=
+  w.lower ≤ n ∧ ∀ h, w.upper = some h → n < h
+
+private theorem step (ws : Windows) (q : Query) (i n : Nat) :
+    let old := ws[i]?.getD {}
+    let next := (insert ws q)[i]?.getD {}
+    (next.upper.isSome ↔ old.upper.isSome ∨ DirectUpper q i) ∧
+    (inside next n ↔ inside old n ∧ Respects q i n) := by
+  unfold insert
+  split
+  · rename_i j h eq goal
+    by_cases ij : j = i
+    · subst j
+      by_cases small : h < 2^256
+      · cases hi : (ws[i]?.getD {}).upper <;>
+          simp [eq,goal,small,DirectUpper,Respects,inside,hi] <;> omega
+      · simp [eq,goal,DirectUpper,Respects,inside,small]
+    · split <;> simp [eq,goal,DirectUpper,Respects,inside,ij,Std.HashMap.getElem?_insert]
+  · rename_i l j eq goal
+    by_cases ij : j = i
+    · subst j
+      by_cases small : l < 2^256 <;>
+        simp [eq,goal,DirectUpper,Respects,inside,small,Nat.max_le] <;> grind
+    · split <;> simp [eq,goal,DirectUpper,Respects,inside,ij,Std.HashMap.getElem?_insert]
+  · rename_i upper lower
+    have no : ¬DirectUpper q i := fun ⟨a,h,eq,_⟩ => upper i h a eq
+    have valid : Respects q i n := fun a =>
+      ⟨fun h eq => False.elim (upper i h a eq),fun l eq => False.elim (lower l i a eq)⟩
+    simp [no,valid]
+
+private theorem fold (qs : List Query) (ws : Windows) (i n : Nat) :
+    let old := ws[i]?.getD {}
+    let next := (qs.foldl insert ws)[i]?.getD {}
+    (next.upper.isSome ↔ old.upper.isSome ∨ ∃ q ∈ qs, DirectUpper q i) ∧
+    (inside next n ↔ inside old n ∧ ∀ q ∈ qs, Respects q i n) := by
+  induction qs generalizing ws with
+  | nil => simp
+  | cons q qs ih =>
+    have ⟨a,b⟩ := step ws q i n
+    have ⟨c,d⟩ := ih (insert ws q)
+    simp [c,d,a,b,or_assoc,and_assoc]
+
+theorem admitted_iff {qs : List Query} {i n : Nat} :
+    admitted (windows qs) i n ↔
+      (∃ q ∈ qs, DirectUpper q i) ∧ ∀ q ∈ qs, Respects q i n := by
+  have ⟨a,b⟩ := fold qs {} i n
+  simp [inside] at a b
+  rw [← a,← b]
+  unfold admitted Window.accepts windows
+  cases (qs.foldl insert {})[i]?.getD {} with
+  | mk lo hi => cases hi <;> simp
+
+theorem admitted_upper {qs : List Query} {slot n : Nat}
+    (ok : admitted (windows qs) slot n) :
+    ∃ q ∈ qs, q.arity = 0 ∧ ∃ hi,
+      q.goal = .app (.app .lt (.atom (slot+3))) (.num hi) ∧ n < hi ∧ hi < 2^256 := by
+  obtain ⟨⟨q,mem,a,h,eq,small⟩,all⟩ := admitted_iff.mp ok
+  exact ⟨q,mem,a,h,eq,(all q mem a).1 h eq small,small⟩
+
+#print axioms admitted_iff
+#print axioms admitted_upper
+
+-- The lower bound alone supplies no values. A bound on the next
+-- declaration or a query with open positions cannot close this one.
+#guard Id.run do
+  let lt := fun x y => Raw.app (.app .lt x) y
+  let upper := fun i h => (⟨lt (.atom (i+3)) (.num h),"",0⟩ : Query)
+  let lower : Query := ⟨lt (.num 1) (.atom 4),"",0⟩
+  let first := [lower,upper 2 4,{upper 1 3 with arity := 1},upper 1 (2^256)]
+  let all := upper 1 5 :: first ++ [upper 1 3]
+  return !admitted (windows first) 1 2 && admitted (windows first) 2 3 &&
+    ([0,1,2,3,4].filter (admitted (windows all) 1) == [2]) &&
+    ([0,1,2,3,4].filter (admitted (windows all.reverse) 1) == [2])
+
+private theorem typed {ds : List Entry} {slot h : Nat} {d : Entry}
+    (hit : ds[slot]? = some d) (ty : d.ty = .nat) (small : h < 2^256) :
+    Schema.formed ds.toArray ds.length (.app (.app .lt (.atom (slot+3))) (.num h)) := by
+  have lt := (List.getElem?_eq_some_iff.mp hit).choose
+  have prior : Schema.prior ds.toArray ds.length (slot+3) = some .nat := by
+    simp [Schema.prior, arrayPrefix, lt, (List.getElem?_eq_some_iff.mp hit).choose_spec, ty]
+  simp [Schema.formed, LFRelative.inScope, Eliminators.refs, Schema.objectWith,
+    Schema.residualWith, Eliminators.comparisonType, Schema.namedField, Schema.indexSort,
+    prior, small, lt, guard]
+
+-- A public query can bound only the actual natural it names.
+-- Its type is valid even before any answers have been installed.
+def QueryBound (s : Schedule) (start i n j : Nat) :=
+  s.targets[i]? = some (start+i) ∧
+  (∃ d, s.decls[start+i]? = some d ∧ d.ty = .nat) ∧
+  (∀ q ∈ s.queries, Respects q (start+i) n) ∧
+  ∃ q h, s.queries[j]? = some q ∧ q.arity = 0 ∧
+    q.goal = .app (.app .lt (.atom (start+i+3))) (.num h) ∧ n < h ∧ h < 2^256 ∧
+    InScope s.decls.length q.goal ∧
+    ∀ past : History, past.size = s.decls.length →
+      (scope s.decls.toArray past).formed q.goal = some .object
+
+private theorem SameSpine.whole {a b : Raw} (same : SameSpine a b)
+    (whole : wholeLiteral b) (occ : Occurs n a) : a = .num n ∧ b = .num n := by
+  unfold wholeLiteral at whole
+  split at whole <;> try contradiction
+  rename_i k
+  have empty : (Eliminators.spine a).2.length = 0 := same.2.1
+  have term : a = .num k := by
+    rw [← Eliminators.spine_eq a,List.length_eq_zero_iff.mp empty,same.1]
+    rfl
+  rw [term] at occ
+  cases occ
+  exact ⟨term,rfl⟩
+
 def SourceAt (s : Schedule) (start i n : Nat) (term : Raw) :=
   let stop := if i < s.targets.length then start+i else s.decls.length
-  n < 2^256 ∧ (Earlier s stop n ∨ Written s start i n ∨ EarlierGuard s stop n term)
+  n < 2^256 ∧ (Earlier s stop n ∨ (term = .num n ∧ ∃ j, QueryBound s start i n j) ∨
+    Written s start i n ∨ EarlierGuard s stop n term)
 end Numerals
 
 open Numerals (Earlier Written SourceAt Occurs everyLiteral)
 variable {s : Schedule} {i n : Nat} {row : Row} {c : Candidate}
+
+theorem Problem.literal_goal (p : Problem s)
+    (atRow : p.rows[i]? = some row) (mem : c ∈ row) (eq : c.term = .num n)
+    (bound : i < s.targets.length) :
+    ∃ d, s.decls[p.start+i]? = some d ∧ d.ty = .nat ∧ c.actual = .nat ∧ n < 2^256 := by
+  obtain ⟨d,slot,_,checked⟩ := registered_bind p atRow bound
+  rcases registered_or (checked c mem).2 with ok | ok
+  · simp [eq,Site.candidate,offer,inferred,result] at ok
+  · simp [eq,Site.numeral,guard,Option.bind_eq_some_iff] at ok
+    exact ⟨d,slot,ok.1.1,(checked c mem).1.trans ok.1.1,ok.1.2⟩
 
 private theorem Problem.checked_literal (p : Problem s)
     (atRow : p.rows[i]? = some row) (mem : c ∈ row)
     {term : Raw} (render : ∀ test, everyLiteral test term = everyLiteral test c.term)
     (same : Numerals.SameSpine term c.term) (occ : Occurs n term) :
     SourceAt s p.start i n term ∧
-      (Numerals.wholeLiteral c.term → i < s.targets.length ∧ Earlier s (p.start+i) n) := by
+      (Numerals.wholeLiteral c.term → i < s.targets.length ∧
+        (Earlier s (p.start+i) n ∨ ∃ j, Numerals.QueryBound s p.start i n j)) := by
   have observed := List.all_eq_true.mp (List.all_eq_true.mp p.observed (row,i)
     (List.mem_zipIdx_iff_getElem?.mpr atRow)) c mem
   obtain ⟨bounded,read⟩ := Bool.and_eq_true_iff.mp observed
@@ -317,7 +451,7 @@ private theorem Problem.checked_literal (p : Problem s)
       intro whole
       have bound : i < s.targets.length := by simpa [whole] using bounded
       rw [if_pos bound] at lt
-      exact ⟨bound,j,d,lt,slot,checked.1,checked.2,occ⟩
+      exact ⟨bound,.inl ⟨j,d,lt,slot,checked.1,checked.2,occ⟩⟩
     · simp at hit
   · split at written
     · contradiction
@@ -328,8 +462,24 @@ private theorem Problem.checked_literal (p : Problem s)
     | some g =>
       simp [hit] at written
       have present := (Numerals.scannedGoal (tail:=[]) (t:=g.ty) written).resolve_right (by simp)
-      exact ⟨⟨small,.inr (.inl ⟨g,hit,present⟩)⟩,fun h => False.elim (app h)⟩
-  · obtain ⟨j,d,xs,lt,slot,head,has,all⟩ := Numerals.guarded_ok guardHit
+      exact ⟨⟨small,.inr (.inr (.inl ⟨g,hit,present⟩))⟩,fun h => False.elim (app h)⟩
+  · split at guardHit
+    · rename_i whole
+      have bound : i < s.targets.length := by simpa [whole] using bounded
+      obtain ⟨actual,original⟩ := same.whole whole occ
+      obtain ⟨d,slot,ty,_⟩ := p.literal_goal atRow mem original bound
+      obtain ⟨q,qmem,ground,h,eq,lt,smallH⟩ := Numerals.admitted_upper guardHit
+      obtain ⟨j,get⟩ := List.mem_iff_getElem?.mp qmem
+      have formed : Schema.formed s.decls.toArray s.decls.length q.goal := by
+        rw [eq]
+        exact Numerals.typed slot ty smallH
+      have origin : Numerals.QueryBound s p.start i n j := by
+        refine ⟨?_,⟨d,slot,ty⟩,(Numerals.admitted_iff.mp guardHit).2,q,h,get,ground,eq,lt,smallH,
+          Schema.formed_scope formed,Schema.formed_ok formed⟩
+        rw [p.order,List.getElem?_range' bound,Nat.one_mul]
+      exact ⟨⟨small,.inr (.inl ⟨actual,j,origin⟩)⟩,fun _ => ⟨bound,.inr ⟨j,origin⟩⟩⟩
+    rename_i app
+    obtain ⟨j,d,xs,lt,slot,head,has,all⟩ := Numerals.guarded_ok guardHit
     rw [List.getElem?_toArray] at slot
     obtain ⟨_,formed⟩ := Option.isSome_iff_exists.mp p.formed
     have checked := LFRelative.all_formed formed slot
@@ -337,19 +487,14 @@ private theorem Problem.checked_literal (p : Problem s)
     obtain ⟨depth,expanded⟩ := Numerals.expand_core term
     obtain ⟨root,len,positions⟩ := same.core
     rw [head] at root len positions
-    refine ⟨⟨small,.inr (.inr ⟨j,d,(Eliminators.spine (Eta.core term)).2,depth,lt,slot,
-      checked.1,checked.2,expanded,Prod.ext root rfl,?_,?_⟩)⟩,?_⟩
+    refine ⟨⟨small,.inr (.inr (.inr ⟨j,d,(Eliminators.spine (Eta.core term)).2,depth,lt,slot,
+      checked.1,checked.2,expanded,Prod.ext root rfl,?_,?_⟩))⟩,fun h => False.elim (app h)⟩
     · obtain ⟨pos,get⟩ := List.mem_iff_getElem?.mp has
       exact List.mem_of_getElem? ((positions pos (.num n) (by simp)).mpr get)
     · intro i x found occurs
       have named : ∀ k, x ≠ .atom k := by rintro _ rfl; cases occurs
       rw [len]
       exact all i x ((positions i x named).mp found) occurs
-    · intro whole
-      unfold Numerals.wholeLiteral at whole
-      split at whole <;> try contradiction
-      rename_i m eq
-      simp [eq,show Eta.core (.num m) = .num m from rfl,Eliminators.spine] at head
 
 theorem Problem.operand_source (p : Problem s)
     (atRow : p.rows[i]? = some row) (mem : c ∈ row)
@@ -359,12 +504,14 @@ theorem Problem.operand_source (p : Problem s)
 
 theorem Problem.prior_num (p : Problem s)
     (atRow : p.rows[i]? = some row) (mem : c ∈ row) (eq : c.term = .num n) :
-    i < s.targets.length ∧ Earlier s (p.start+i) n :=
+    i < s.targets.length ∧
+      (Earlier s (p.start+i) n ∨ ∃ j, Numerals.QueryBound s p.start i n j) :=
   (p.checked_literal atRow mem (term:=.num n) (by rw [eq]; exact fun _ => rfl)
     (by rw [eq]; exact ⟨rfl,rfl,fun _ _ _ => Iff.rfl⟩) .here).2
     (by rw [eq]; rfl)
 
 #print axioms Numerals.source
 #print axioms Problem.operand_source
+#print axioms Problem.literal_goal
 #print axioms Problem.prior_num
 end No.LFSequencePlan
