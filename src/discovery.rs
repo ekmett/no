@@ -291,7 +291,7 @@ fn drive(
     };
     let tail = request.has_tail();
     let mut rejected = None;
-    let mut graph_error = None;
+    let mut export_error = None;
     let mut accepted = false;
     let mut requested = false;
     let mut answers = None;
@@ -357,6 +357,17 @@ fn drive(
                 // publish a diagnostic from a suspended attempt.
                 return Ok("no_answer\n".into());
             }
+            // A first answer may come from another interval. An
+            // enumeration cannot silently omit an unprintable answer.
+            let attempt = if let Some(reason) = d.rejected.take() {
+                if all || census.is_some() {
+                    return Err(reason);
+                }
+                export_error.get_or_insert_with(|| reason.clone());
+                Err(reason)
+            } else {
+                attempt
+            };
             // The complete source must accept the graph before this
             // interval can end the walk. Rejected candidates have
             // already rewound, including any earlier bindings.
@@ -365,7 +376,7 @@ fn drive(
                     let (result, cost) = checker.export_graph(text)?;
                     request.check_budget()?;
                     if let Attempt::Rejected(reason) = &result {
-                        graph_error.get_or_insert_with(|| reason.clone());
+                        export_error.get_or_insert_with(|| reason.clone());
                         d.charge_rejection(left, cost);
                     }
                     Ok(Some(result))
@@ -462,7 +473,7 @@ fn drive(
             if proof {
                 return Err(result.trim().into());
             }
-        } else if let Some(reason) = graph_error.filter(|_| !matches!(walk.mode, Mode::Address(_)))
+        } else if let Some(reason) = export_error.filter(|_| !matches!(walk.mode, Mode::Address(_)))
         {
             return Err(reason);
         } else if ordinary {

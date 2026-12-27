@@ -36,7 +36,7 @@ use crate::frontend::{
     ListIndex, Program, Query, Term,
 };
 use crate::lf::{Decision, Kernel};
-use crate::lf_parse::{Attempt, QueryCheck};
+use crate::lf_parse::{Attempt, QueryCheck, QueryReadError};
 use crate::number::{one, zero, Pool, Word};
 use crate::scalar::{Equation, Op, RankedRuns, Sort};
 pub(crate) use affine::View;
@@ -47,6 +47,7 @@ pub use checkpoint::Cache;
 use checkpoint::Choice;
 pub(crate) use integer_domain::Domain;
 use integer_domain::Window;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 
 #[cfg(all(test, feature = "bench"))]
@@ -177,11 +178,38 @@ enum Value<'a> {
     Call(&'a str, &'a [Id]),
 }
 
+// Siblings share a visit count, but each descends from its parent's
+// level. Debit a failed traversal before giving another answer a turn.
+#[derive(Clone, Copy)]
+struct Level<'a> {
+    depth: usize,
+    visits: &'a Cell<usize>,
+}
+
+impl<'a> Level<'a> {
+    fn root(visits: &'a Cell<usize>) -> Self {
+        Self { depth: 0, visits }
+    }
+
+    fn visit(self) -> Result<Self, usize> {
+        let count = self.visits.get().saturating_add(1);
+        self.visits.set(count);
+        if self.depth > READBACK_DEPTH {
+            Err(count)
+        } else {
+            Ok(Self {
+                depth: self.depth + 1,
+                ..self
+            })
+        }
+    }
+}
+
 // An unsupported source operation cannot expose a data witness.
 // Only a speculative candidate may also decline a depth cutoff.
 enum ReadbackError {
     Missing,
-    TooDeep(&'static str),
+    TooDeep(&'static str, usize),
     Invalid(&'static str),
 }
 
@@ -189,14 +217,26 @@ impl From<ReadbackError> for String {
     fn from(error: ReadbackError) -> Self {
         match error {
             ReadbackError::Missing => "missing LF operand evidence".into(),
-            ReadbackError::TooDeep(msg) | ReadbackError::Invalid(msg) => msg.into(),
+            ReadbackError::TooDeep(msg, _) | ReadbackError::Invalid(msg) => msg.into(),
+        }
+    }
+}
+
+impl From<ReadbackError> for QueryReadError {
+    fn from(error: ReadbackError) -> Self {
+        match error {
+            ReadbackError::TooDeep(reason, cost) => Self::Rejected {
+                reason: reason.into(),
+                cost,
+            },
+            other => Self::Fatal(other.into()),
         }
     }
 }
 
 enum DisplayError {
     Open,
-    TooDeep,
+    TooDeep(usize),
 }
 
 // On the ordinary path rendering already visits every argument. Only
@@ -204,10 +244,12 @@ enum DisplayError {
 fn displayed(
     result: Result<String, DisplayError>,
     ground: impl FnOnce() -> bool,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, ReadbackError> {
     match result {
         Ok(text) => Ok(Some(text)),
-        Err(DisplayError::TooDeep) if ground() => Err("answer too deep".into()),
+        Err(DisplayError::TooDeep(cost)) if ground() => {
+            Err(ReadbackError::TooDeep("answer too deep", cost))
+        }
         Err(_) => Ok(None),
     }
 }
@@ -1732,7 +1774,7 @@ impl State {
         &self,
         id: Id,
         p: &mut Pool,
-        depth: usize,
+        depth: Level<'_>,
         prog: &Program,
     ) -> Result<String, ReadbackError> {
         self.lf_value(id, p, depth, prog, false, None)
@@ -1742,7 +1784,7 @@ impl State {
         &self,
         id: Id,
         p: &mut Pool,
-        depth: usize,
+        depth: Level<'_>,
         prog: &Program,
         integer: bool,
         source: Option<&Query>,
@@ -1758,9 +1800,9 @@ impl State {
         let original = expressed.or_else(|| source.and_then(|q| q.pattern().get(id)));
         let source = source.filter(|_| !matches!(original, Some(Term::Free)));
         let id = self.presentation(id);
-        if depth > READBACK_DEPTH {
-            return Err(ReadbackError::TooDeep("certificate too deep"));
-        }
+        let child = depth
+            .visit()
+            .map_err(|cost| ReadbackError::TooDeep("certificate too deep", cost))?;
         // A closed application's numeric index is for comparison. Keep
         // its LF spine and charge every level of certificate readback.
         let shown = match original {
@@ -1780,12 +1822,12 @@ impl State {
             };
             let mut parts = Vec::new();
             for item in items {
-                parts.push(self.lf_value(item, p, depth + 1, prog, integer, source)?);
+                parts.push(self.lf_value(item, p, child, prog, integer, source)?);
             }
             let mut text = parts.join(", ");
             if let Some(t) = tail {
                 text.push_str(" | ");
-                text.push_str(&self.lf_value(t, p, depth + 1, prog, false, source)?);
+                text.push_str(&self.lf_value(t, p, child, prog, false, source)?);
             }
             return Ok(format!("[{text}]"));
         }
@@ -1804,7 +1846,7 @@ impl State {
         }
         if prog.projection(f).is_some() {
             return Self::named_evidence(prog, f, args.len(), |i, s| {
-                let term = self.lf_term(args[i], p, depth + 1, prog)?;
+                let term = self.lf_term(args[i], p, child, prog)?;
                 if prog.implicit(f, i) {
                     s.push('{');
                     s.push_str(&term);
@@ -1816,7 +1858,7 @@ impl State {
             });
         }
         if integer && prog.returns_nat(f, args.len()) {
-            let item = self.lf_value(slot, p, depth + 1, prog, false, source)?;
+            let item = self.lf_value(slot, p, child, prog, false, source)?;
             return Ok(format!("(of_nat {item})"));
         }
         let name = match f {
@@ -1835,8 +1877,8 @@ impl State {
             return Ok(name.to_owned());
         }
         if f == builtin::OFFER && args.len() == 2 {
-            let left = self.lf_value(args[0], p, depth + 1, prog, false, source)?;
-            let right = self.lf_value(args[1], p, depth + 1, prog, false, source)?;
+            let left = self.lf_value(args[0], p, child, prog, false, source)?;
+            let right = self.lf_value(args[1], p, child, prog, false, source)?;
             return Ok(format!("<{}, {}>", left, right));
         }
         let mut out = format!("({}", name);
@@ -1862,7 +1904,7 @@ impl State {
             out.push(' ');
             let signed = self.integer_list(prog, f, i, arg, |j| args.get(j).copied())
                 || expressed.is_some() && source.is_some_and(|q| q.integer_field(arg));
-            let term = self.lf_value(arg, p, depth + 1, prog, signed, source)?;
+            let term = self.lf_value(arg, p, child, prog, signed, source)?;
             if implicit {
                 out.push('{');
                 out.push_str(&term);
@@ -1952,12 +1994,12 @@ impl State {
         index: &ProofIndex<'_>,
         id: Id,
         p: &mut Pool,
-        depth: usize,
+        depth: Level<'_>,
         prog: &Program,
     ) -> Result<String, ReadbackError> {
-        if depth > READBACK_DEPTH {
-            return Err(ReadbackError::TooDeep("derivation too deep"));
-        }
+        let child = depth
+            .visit()
+            .map_err(|cost| ReadbackError::TooDeep("derivation too deep", cost))?;
         let Some(instance) = index.get(id) else {
             return self
                 .implicit_decision(id, prog)
@@ -1967,18 +2009,18 @@ impl State {
                 ));
         };
         if matches!(instance.name.as_str(), "$inl" | "$inr") {
-            let [Argument::Premise(child)] = instance.args[..] else {
+            let [Argument::Premise(premise)] = instance.args[..] else {
                 return Err(ReadbackError::Invalid("incomplete injection proof"));
             };
-            let term = self.evidence(index, child, p, depth + 1, prog)?;
+            let term = self.evidence(index, premise, p, child, prog)?;
             return Ok(format!("({} {term})", &instance.name[1..]));
         }
         if instance.name == "$pair" {
             let [Argument::Premise(l), Argument::Premise(r)] = instance.args[..] else {
                 return Err(ReadbackError::Invalid("incomplete pair proof"));
             };
-            let l = self.evidence(index, l, p, depth + 1, prog)?;
-            let r = self.evidence(index, r, p, depth + 1, prog)?;
+            let l = self.evidence(index, l, p, child, prog)?;
+            let r = self.evidence(index, r, p, child, prog)?;
             return Ok(format!("<{l}, {r}>"));
         }
         Self::named_evidence(prog, &instance.name, instance.args.len(), |i, s| {
@@ -1992,7 +2034,7 @@ impl State {
                         Argument::Explicit(y) | Argument::Implicit(y) => Some(*y),
                         _ => None,
                     });
-                    let term = self.lf_value(x, p, depth + 1, prog, signed, None)?;
+                    let term = self.lf_value(x, p, child, prog, signed, None)?;
                     if matches!(arg, Argument::Implicit(_)) {
                         s.push('{');
                         s.push_str(&term);
@@ -2001,7 +2043,7 @@ impl State {
                         s.push_str(&term);
                     }
                 }
-                Argument::Premise(x) => s.push_str(&self.evidence(index, x, p, depth + 1, prog)?),
+                Argument::Premise(x) => s.push_str(&self.evidence(index, x, p, child, prog)?),
                 Argument::Decide => s.push_str("decide"),
             }
             Ok(())
@@ -2053,16 +2095,18 @@ impl State {
         p: &mut Pool,
         prog: &Program,
         speculative: bool,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<String>, ReadbackError> {
+        let visits = Cell::new(0);
+        let root = Level::root(&visits);
         let mut render = || -> Result<String, ReadbackError> {
-            let proof = self.evidence(index, query.root, p, 0, prog)?;
+            let proof = self.evidence(index, query.root, p, root, prog)?;
             let source = self.hidden_values(query).next().map(|_| query);
-            let goal = self.lf_value(query.root, p, 0, prog, false, source)?;
+            let goal = self.lf_value(query.root, p, root, prog, false, source)?;
             Ok(format!("%check {proof} : {goal}\n"))
         };
         let mut cert = match render() {
             Err(ReadbackError::Missing) => return Ok(None),
-            Err(ReadbackError::TooDeep(_)) if speculative => return Ok(None),
+            Err(ReadbackError::TooDeep(..)) if speculative => return Ok(None),
             result => result?,
         };
         if !query.inputs().is_empty() {
@@ -2085,27 +2129,36 @@ impl State {
         p: &mut Pool,
         prog: &Program,
         check: &mut Option<&mut Certifier<'_>>,
-    ) -> Result<Attempt, String> {
+    ) -> Result<String, QueryReadError> {
         let Term::Call(_, args) = &self.heap[self.get(root)] else {
-            return Err("certificate requires a query call".to_string());
+            return Err(QueryReadError::Fatal(
+                "certificate requires a query call".to_string(),
+            ));
         };
         let [.., goal, proof] = args.as_slice() else {
-            return Err("expected final goal and evidence arguments".to_string());
+            return Err(QueryReadError::Fatal(
+                "expected final goal and evidence arguments".to_string(),
+            ));
         };
         // The query fixes the slots. Only the selected branch determines
         // whether their contents can be printed and independently checked.
+        let visits = Cell::new(0);
+        let root = Level::root(&visits);
         let mut render = || -> Result<String, ReadbackError> {
-            let goal = self.lf_term(*goal, p, 0, prog)?;
-            let proof = self.lf_term(*proof, p, 0, prog)?;
+            let goal = self.lf_term(*goal, p, root, prog)?;
+            let proof = self.lf_term(*proof, p, root, prog)?;
             Ok(format!("%check {proof} : {goal}\n"))
         };
-        match check {
-            Some(accept) => match render() {
-                Ok(claim) => accept(claim),
-                Err(reason) => Ok(Attempt::Rejected(reason.into())),
-            },
-            // The enclosing decoder checks the entire sequence together.
-            None => Ok(Attempt::Accepted(render()?)),
+        let rejected = |reason| QueryReadError::Rejected {
+            reason,
+            cost: visits.get(),
+        };
+        let text = render().map_err(|error| rejected(error.into()))?;
+        // The enclosing decoder checks the entire sequence together.
+        let Some(accept) = check else { return Ok(text) };
+        match accept(text).map_err(QueryReadError::Fatal)? {
+            Attempt::Accepted(checked) => Ok(checked),
+            Attempt::Rejected(reason) => Err(rejected(reason)),
         }
     }
     fn value(&self, id: Id, p: &mut Pool) -> Option<Value<'_>> {
@@ -2195,30 +2248,68 @@ impl State {
         true
     }
 
-    fn answer(&self, query: &Query, p: &mut Pool, prog: &Program) -> Result<String, DisplayError> {
+    // Keep the answer and every requested witness line local until the
+    // entire candidate fits. An open witness field can still be omitted.
+    fn report(
+        &self,
+        query: &Query,
+        p: &mut Pool,
+        prog: &Program,
+        witness: bool,
+    ) -> Result<Option<String>, QueryReadError> {
+        let visits = Cell::new(0);
+        let root = Level::root(&visits);
+        let Some(mut answer) =
+            displayed(self.answer(query, p, prog, root), || self.ground(query, p))?
+        else {
+            return Ok(None);
+        };
+        answer.push('\n');
+        if witness {
+            for &(line, id) in &self.calls {
+                if line == 0 {
+                    continue;
+                }
+                if let Some(fact) = displayed(self.render(id, p, root, prog), || {
+                    self.ground_terms(vec![id], p, &mut Vec::new())
+                })? {
+                    answer.push_str(&format!("  line {}  {}\n", line, fact));
+                }
+            }
+        }
+        Ok(Some(answer))
+    }
+
+    fn answer(
+        &self,
+        query: &Query,
+        p: &mut Pool,
+        prog: &Program,
+        root: Level<'_>,
+    ) -> Result<String, DisplayError> {
         // Nested equality reifies to the squared difference. At the
         // query root it is a constraint, so report the solution.
         if let Term::Call(op, args) = &query.nodes[query.root] {
             if op == "=" && args.len() == 2 {
-                let left = self.render(args[0], p, 0, prog)?;
-                let right = self.render(args[1], p, 0, prog)?;
+                let left = self.render(args[0], p, root, prog)?;
+                let right = self.render(args[1], p, root, prog)?;
                 if query.bindings.is_empty() {
                     return Ok(format!("{} = {}", left, right));
                 }
                 let mut parts = Vec::new();
                 for (name, id) in &query.bindings {
-                    parts.push(format!("{} = {}", name, self.render(*id, p, 0, prog)?));
+                    parts.push(format!("{} = {}", name, self.render(*id, p, root, prog)?));
                 }
                 return Ok(parts.join(", "));
             }
         }
-        self.render(query.root, p, 0, prog)
+        self.render(query.root, p, root, prog)
     }
     fn render(
         &self,
         id: Id,
         p: &mut Pool,
-        depth: usize,
+        depth: Level<'_>,
         prog: &Program,
     ) -> Result<String, DisplayError> {
         self.render_value(id, p, depth, prog, false)
@@ -2227,13 +2318,11 @@ impl State {
         &self,
         id: Id,
         p: &mut Pool,
-        depth: usize,
+        depth: Level<'_>,
         prog: &Program,
         integer: bool,
     ) -> Result<String, DisplayError> {
-        if depth > READBACK_DEPTH {
-            return Err(DisplayError::TooDeep);
-        }
+        let child = depth.visit().map_err(DisplayError::TooDeep)?;
         match self.value(id, p).ok_or(DisplayError::Open)? {
             Value::Number(w) => Ok(Self::numeral(p, w, integer)),
             Value::List(xs, tail) => {
@@ -2242,11 +2331,11 @@ impl State {
                     if i != 0 {
                         out.push_str(", ");
                     }
-                    out.push_str(&self.render_value(v, p, depth + 1, prog, integer)?);
+                    out.push_str(&self.render_value(v, p, child, prog, integer)?);
                 }
                 if let Some(t) = tail {
                     out.push_str(" | ");
-                    out.push_str(&self.render(t, p, depth + 1, prog)?);
+                    out.push_str(&self.render(t, p, child, prog)?);
                 }
                 out.push(']');
                 Ok(out)
@@ -2254,12 +2343,12 @@ impl State {
             Value::Call(f, args) => {
                 if prog.projection(f).is_some() {
                     return self.lf_term(id, p, depth, prog).map_err(|e| match e {
-                        ReadbackError::TooDeep(_) => DisplayError::TooDeep,
+                        ReadbackError::TooDeep(_, cost) => DisplayError::TooDeep(cost),
                         _ => DisplayError::Open,
                     });
                 }
                 if integer && prog.returns_nat(f, args.len()) {
-                    let item = self.render(id, p, depth + 1, prog)?;
+                    let item = self.render(id, p, child, prog)?;
                     return Ok(if args.is_empty() {
                         format!("(of_nat {item})")
                     } else {
@@ -2275,7 +2364,7 @@ impl State {
                         continue;
                     }
                     let signed = self.integer_list(prog, f, i, j, |k| args.get(k).copied());
-                    let a = self.render_value(j, p, depth + 1, prog, signed)?;
+                    let a = self.render_value(j, p, child, prog, signed)?;
                     s.push(' ');
                     if implicit {
                         s.push('{');
@@ -3787,67 +3876,62 @@ fn drive(
                         Output::Checked(k) => Some((k, None)),
                         _ => None,
                     };
-                    if let Some((k, graph)) = check {
+                    let candidate = if let Some((k, graph)) = check {
                         let recording = graph.is_some();
                         match s.check_answer(k, query, prog, p, graph, trial.is_some())? {
                             QueryCheck::Accepted if recording => return Ok(String::new()),
-                            QueryCheck::Accepted => (),
-                            QueryCheck::Missing => {
-                                unresolved = true;
-                                break None;
-                            }
+                            QueryCheck::Accepted => s.report(query, p, prog, run.witness),
+                            QueryCheck::Missing => Ok(None),
                             QueryCheck::Rejected { reason, cost } => {
-                                *budget = budget.saturating_sub(cost);
-                                if *budget == 0 {
-                                    return Err("certificate search budget exhausted".into());
-                                }
-                                rejected.get_or_insert(reason);
-                                break None;
+                                Err(QueryReadError::Rejected { reason, cost })
                             }
                         }
                     } else if reconstruct {
-                        let Some(cert) =
-                            s.claim(&s.proof_index(), query, p, prog, trial.is_some())?
-                        else {
+                        s.claim(&s.proof_index(), query, p, prog, trial.is_some())
+                            .map_err(QueryReadError::from)
+                    } else if let Output::Certify(_, check) = &mut output {
+                        s.certificate(query.root, p, prog, check).map(Some)
+                    } else {
+                        s.report(query, p, prog, run.witness)
+                    };
+                    let text = match candidate {
+                        Ok(Some(text)) => text,
+                        Ok(None) => {
                             unresolved = true;
                             break None;
-                        };
-                        if let Output::Census(k, visit) = &mut output {
-                            visit(k, &cert)?;
+                        }
+                        Err(QueryReadError::Fatal(reason)) => return Err(reason),
+                        Err(QueryReadError::Rejected { reason, cost }) => {
+                            if let Some((d, _)) = &mut decoder {
+                                if d.combined {
+                                    // The outer walk owns the reserve. This
+                                    // solver sees only the spendable slice.
+                                    *budget = budget.saturating_sub(cost);
+                                    d.rejected = Some(reason);
+                                } else {
+                                    d.reject(reason, budget, cost);
+                                }
+                                return Ok(String::new());
+                            }
+                            if query.all || matches!(output, Output::Census(..)) {
+                                return Err(reason);
+                            }
+                            *budget = budget.saturating_sub(cost);
+                            if *budget == 0 {
+                                continue 'search;
+                            }
+                            rejected.get_or_insert(reason);
                             break None;
                         }
-                        return Ok(cert);
-                    } else if let Output::Certify(_, check) = &mut output {
-                        match s.certificate(query.root, p, prog, check)? {
-                            Attempt::Accepted(text) => return Ok(text),
-                            Attempt::Rejected(reason) => {
-                                rejected.get_or_insert(reason);
-                                break None;
-                            }
-                        }
-                    }
-                    let Some(answer) = displayed(s.answer(query, p, prog), || s.ground(query, p))?
-                    else {
-                        unresolved = true;
-                        break None;
                     };
-                    out.push_str(&answer);
-                    out.push('\n');
-                    if run.witness {
-                        for &(line, id) in &s.calls {
-                            if line == 0 {
-                                continue;
-                            }
-                            if let Some(fact) = displayed(s.render(id, p, 0, prog), || {
-                                s.ground_terms(vec![id], p, &mut Vec::new())
-                            })? {
-                                out.push_str(&format!("  line {}  {}\n", line, fact));
-                            }
-                        }
+                    if let Output::Census(k, visit) = &mut output {
+                        visit(k, &text)?;
+                        break None;
                     }
                     if !query.all {
-                        return Ok(out);
+                        return Ok(text);
                     }
+                    out.push_str(&text);
                     break None;
                 }
             };

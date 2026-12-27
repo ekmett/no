@@ -292,6 +292,57 @@ computed : choice X (hue_ind motive X methods) 1
     pending = ("c : type\nbox : c -> c\nhide : (c -> c) -> c\nf : c -> c = x => hide (y => x)\n"
                "same : c -> c -> type\nok : same X X\n%query same X (box (f X))")
     assert run(pending) == ["unresolved"]
+    # An unavailable representation leaves siblings live on a first
+    # answer walk. Exact addresses and exhaustive requests cannot skip it.
+    large = "(f " * 128 + "x" + ")" * 128
+    value = f"b : type\nx : b\nf : b -> b\np : b -> type\ndeep : p {large}\n"
+    # A shallow query can instead have a deep proof. No nested term
+    # in the claim is responsible for this limit.
+    rules = "".join(f"s{i} : type\n" for i in range(129)) + "leaf : s0\n"
+    rules += "".join(f"step{i} : s{i-1} -o s{i}\n" for i in range(1,129))
+    rules += "p : nat -> type\nhead : s128 -o p 1\n"
+    for prefix, result, reason in [(value, "x", "certificate too deep"),
+                                   (rules, "2", "derivation too deep")]:
+        both = prefix + f"tiny : p {result}\n%query p _"
+        witness = [f"%check tiny : (p {result})"]
+        assert run(both) == [f"p {result}"]
+        row, = run(both, "--bit-depth", "1")
+        good, _, _, answer = bounded(row)
+        assert answer == f"p {result}"
+        bad, = {"0", "1"} - {good}
+        assert run(both, "--bits", good, "--proof") == witness
+        for mode in [(), ("--draw",), ("--draw", "--seed", "1"), ("--bit-depth", "1")]:
+            assert run(both, *mode, "--proof") == witness
+            graph = run(both, *mode, "--proof-graph")
+            checked.write_text("\n".join(graph)+"\n")
+            assert run(both, "--verify-proof", checked) == ["verified 1 LF obligation"]
+        for output in [(), ("--proof",), ("--proof-graph",)]:
+            assert reason in run(both, "--bits", bad, *output, error=True)
+            assert reason in run(prefix+"%query p _", *output, error=True)
+        assert reason in run(both.replace("%query", "%query all"), error=True)
+    derivation = rules + "tiny : p 2\n%query p _"
+    assert "derivation too deep" in run(derivation, "--draw-answers", error=True)
+    mixed = "a : type\nfill : a\n%synth pick : a\n" + derivation
+    assert run(mixed, "--proof") == ["pick = fill", "%check tiny : (p 2)"]
+    assert "derivation too deep" in run(mixed.replace("%query", "%query all"), error=True)
+    assert "derivation too deep" in run(mixed, "--draw-answers", error=True)
+    boundary = rules + "%query s128"
+    checked.write_text("\n".join(run(boundary, "--proof-graph")) + "\n")
+    assert run(boundary, "--verify-proof", checked) == ["verified 1 LF obligation"]
+    # Only the internal witness exceeds the display limit. Its answer
+    # and partial trace must not appear before the short sibling.
+    trace = (f"%rule inner : large {large}\n%rule left : large X -> q 0\n"
+             "%rule right : q 1\n%query q _")
+    assert run(trace) == ["q 0"]
+    answer, step = run(trace, "--witness")
+    assert answer == "q 1" and step.endswith("q 1")
+    tiny = "%rule ok : q x\n%query q _"
+    display = f"%rule bad : q {large}\n" + tiny
+    assert run(display) == ["q x"]
+    # Even giving each branch the cost of the small answer cannot
+    # cover the failed traversal of the large term.
+    cheap = next(n for n in range(1, 129) if run(tiny, "--steps", str(n)) == ["q x"])
+    assert run(display, "--steps", str(2 * cheap)) == ["budget_exhausted"]
     # A ground answer beyond the output limit must never be counted as
     # a failed or unresolved branch, including during a finite census.
     nested = "(f " * 128 + "1" + ")" * 128

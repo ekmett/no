@@ -52,7 +52,7 @@ impl State {
             },
             |p| {
                 self.claim(&index, q, p, prog, speculative)
-                    .map_err(crate::lf_parse::QueryReadError::Fatal)
+                    .map_err(QueryReadError::from)
             },
         )
     }

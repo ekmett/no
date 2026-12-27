@@ -518,10 +518,12 @@ impl<'a> Plan<'a> {
             }
         }
         let root = self.query.root;
+        let visits = Cell::new(0);
+        let level = Level::root(&visits);
         let cert = format!(
             "%check {} : {}\n",
-            s.evidence(&s.proof_index(), root, p, 0, self.program)?,
-            s.lf_term(root, p, 0, self.program)?
+            s.evidence(&s.proof_index(), root, p, level, self.program)?,
+            s.lf_term(root, p, level, self.program)?
         );
         #[cfg(feature = "bench")]
         let timer = validation();
@@ -529,7 +531,7 @@ impl<'a> Plan<'a> {
         #[cfg(feature = "bench")]
         drop(timer);
         Ok(Some(
-            s.answer(self.query, p, self.program)
+            s.answer(self.query, p, self.program, level)
                 .map_err(|_| "missing ground answer")?,
         ))
     }

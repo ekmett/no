@@ -1115,10 +1115,13 @@ introduce LF assumptions. Use `--certify` with a trusted signature to check
   residual constraints or an incomplete answer. `budget_exhausted` means
   the search stopped early. Each of these is a search outcome. Only checked
   evidence establishes a refutation.
-- Displaying a ground answer beyond depth 128 reports `answer too deep`.
-  Producing a [certificate](LF.md#producing-certificates) checks the
-  depth of the emitted terms separately. These output errors also stop
-  sampling before the affected path can count toward an answer or failure.
+- The display limit is 128 levels. A ground answer, witness line or
+  [certificate](LF.md#producing-certificates) can exceed its output limit
+  even when the query itself is shallow. First-answer search can spend
+  the remaining budget on another derivation. If none works, it reports
+  the depth error. A fixed address, `%query all` and `--draw-answers`
+  must report the error without substituting another path or dropping
+  the unavailable answer.
 
 Ordinary first-order search [records mutations](src/solver/trail.rs) so each
 sibling starts with the same bindings, pending goals and evidence as its
