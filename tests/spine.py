@@ -559,6 +559,45 @@ with tempfile.TemporaryDirectory() as tmp:
         variants.append((graph, row))
     check_openings(variants)
 
+    # These four calls check by conversion. Projection must retain
+    # both arguments exactly, including the erased natural.
+    predicates = ("p : nat -> type\nq : nat -> type\nr : nat -> nat -> type\n"
+                  "one : p 1\nrow : r 1 9\n")
+    indexed = predicates + "use : (0 i : nat) -> p i -o q i\n%synth n : nat\n"
+    plan_for(indexed + "%synth t : p n\n%query q n\n")
+    choices = []
+    for i, argument in product(("1", "n"), ("one", "t")):
+        graph, row = selected_graph(f"n = 1\nt = one\n%check (use {i} {argument}) : (q n)\n")
+        readback(row, relative=True, expected_graph=graph)
+        choices.append((graph, row))
+    check_openings(choices)
+
+    def application_graph(program):
+        plan_for(program)
+        graph = run(no, "--proof-graph", source)
+        dag.write_text(graph)
+        readback(run(lean, "--spine-values", dag, source), relative=True, expected_graph=graph)
+
+    application_graph(indexed + "%query q n\n")
+    application_graph(predicates + "send : p 1 -o q 1\n%synth n : nat\n%query q n\n")
+    application_graph(indexed + "%query p n\n%query q 1\n")
+
+    # The current target can supply an argument to mk, including
+    # one in braces, even without an earlier fact mentioning 37.
+    for binder, goals in [
+        ("(0 i : nat) ->", "%query p 37\n"),
+        ("{0 i : nat}.", "%query p 37\n"),
+        ("(0 i : nat) ->", "%synth t : p 37\n%query p 37\n"),
+    ]:
+        application_graph(f"p : nat -> type\nmk : {binder} p i\n" + goals)
+
+    # The argument 37 is available at the query. The earlier binding
+    # takes its numeral from the fact visible at its own declaration.
+    plan_for("p : nat -> type\none : p 1\nmk : (0 i : nat) -> p i\n"
+             "%synth n : nat\n%query p 37\n")
+    graph, _ = selected_graph("n = 1\n%check (mk 37) : (p 37)\n")
+    readback(relative=True, expected_graph=graph)
+
     # A comma inside braces preserves implicit visibility. Reusing the
     # graph should not let a plan cross a change of source bytes.
     push = ("vec : nat -> type -> type\n"

@@ -1386,8 +1386,8 @@ table intact if the work or dimensions exceed the public limits.
 every old tuple's ordinals, concrete goals, terms and obligations.
 
 Longer [application spines](LFSequenceSpine.lean) can supply bindings,
-ground queries and open queries. Each step checks a named argument at
-the current domain and substitutes it into the codomain. For example,
+ground queries and open queries. Each step checks a name or natural
+literal at the current domain and substitutes it into the codomain. For example,
 the two admitted applications here are `send x px` and `send y py`.
 
 ```no
@@ -1447,6 +1447,16 @@ checked declaration and the literal in its application tree of
 user names and bounded naturals. The scan skips products and
 definition bodies. A later fact or query cannot introduce a numeral
 for an earlier binding.
+
+For a literal in an application, [`Target.operand_source`](LFSequenceLiteralOpening.lean)
+allows a second source, the goal written at that very site. Thus
+`mk : (0 i : nat) -> p i` can supply `mk 37` at `%query p 37` without
+an earlier occurrence of `37`. The planner reads the source pattern
+before filling its variables. [`Target.projected_operands`](LFSequenceLiteralOpening.lean)
+gives the same guarantee for the exact terms in a supplied graph.
+A literal stays in the fixed prefix when the planner factors a
+suffix of named arguments. If `n` unfolds to `37`, `mk n` and `mk 37`
+still give different records.
 
 A [flat family comparison](LFSequenceNumeral.lean) can require a
 selected binding to resolve to the numeral at the corresponding

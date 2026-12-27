@@ -1,5 +1,5 @@
 import LFSequenceNumeral
-import LFSequenceSpineSound
+import LFSequenceSchemaSound
 
 namespace No.LFSequencePlan
 set_option autoImplicit false
@@ -7,6 +7,10 @@ open Explicit (Raw)
 open LFRelative (Entry)
 open LFRelative.Sequence (History scope)
 open EventText (Join)
+
+abbrev Satisfied (ds : Array Entry) (past : History) (start stop : Nat) (xs : Requests) :=
+  ∀ p ∈ xs, start+p.1 < stop → p.2 < stop+3 →
+    EventText.Join (scope ds past).env (.atom (start+3+p.1)) (.atom p.2)
 
 abbrev Literals (ds : Array Entry) (past : History) (start stop : Nat) (xs : Requests) :=
   ∀ p ∈ xs, start+p.1 < stop → p.2 < 2^256 →

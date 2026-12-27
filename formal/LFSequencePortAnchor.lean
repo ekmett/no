@@ -9,7 +9,7 @@ set_option autoImplicit false
 open ChoiceRelation
 open LFRelative.Sequence (Schedule)
 
-private theorem confirmed_anchor {s : Schedule} (p : Problem s)
+theorem Problem.confirmed_anchor {s : Schedule} (p : Problem s)
     {row : Row} (member : row ∈ p.rows) {c : Candidate} (present : c ∈ row) :
     c.form.anchor = some c.term := by
   obtain ⟨i,hit⟩ := List.mem_iff_getElem?.mp member
@@ -50,9 +50,10 @@ theorem Problem.draw_anchor {s : Schedule} (p : Problem s) {js : List Nat}
     (valid : Resolved.Valid (Label.base p.start) (factors p.rows) js) :
     ∃ digits gs ts, Template.draw (table p.rows) js digits = some (gs,ts) ∧
       choose p.rows js = some ts ∧ goals p.rows js = some gs := by
-  apply draw_fixed (fun _ row _ candidate => confirmed_anchor p row candidate)
+  apply draw_fixed (fun _ row _ candidate => p.confirmed_anchor row candidate)
   obtain ⟨_,selected⟩ := valid
   simpa [Resolved.widths,factors,Function.comp_def] using selected.within
 
+#print axioms Problem.confirmed_anchor
 #print axioms Problem.draw_anchor
 end No.LFSequencePlan

@@ -2879,6 +2879,11 @@ A later declaration or the query itself cannot supply a new number
 for that binding. The planner does not enumerate a range or evaluate
 arithmetic expressions.
 
+An application can also use a numeral written in its own goal.
+For example, `mk : (0 i : nat) -> p i` can prove `%query p 37` with
+`mk 37` even when no earlier fact mentions `37`. That query still
+cannot supply `37` for a preceding `%synth n : nat`.
+
 A name of type `nat` can be an index in its own right. Here `send`
 preserves that name in both positions.
 
@@ -2901,7 +2906,7 @@ that proof, `%check fact : (p pick y)` and `%check fact : (p pick pick)`.
 Their records are distinct.
 
 For bindings, ground queries and open queries, the planner can apply a
-visible function to several named arguments. An earlier argument can fix
+visible function to names and natural literals. An earlier argument can fix
 the type required for a later one. In the [dependent rule example](proof/lean/README.md#applying-a-dependent-rule),
 `send {x} px` uses `x` for a hidden index and `px` for the resulting
 premise `p x`.

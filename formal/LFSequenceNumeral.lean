@@ -1,4 +1,3 @@
-import LFSequenceSpine
 import LFSequenceAlias
 
 /- Compare flat family applications without rewriting either term.
@@ -7,6 +6,8 @@ import LFSequenceAlias
 namespace No.LFSequencePlan
 set_option autoImplicit false
 open Explicit (Raw)
+
+abbrev Requests := List (Nat × Nat)
 
 def numeralMatch (start stop : Nat) : Raw → Raw → Option (Requests × Requests)
   | .atom i,.atom j => do

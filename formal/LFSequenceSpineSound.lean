@@ -1,5 +1,5 @@
 import LFSequenceSpine
-import LFSequenceSchemaSound
+import LFSequenceNumeralSound
 
 namespace No.LFSequencePlan
 set_option autoImplicit false
@@ -8,10 +8,6 @@ open LFRelative (Entry Derives)
 open LFRelative.Sequence (History scope)
 
 variable {ds : Array Entry} {start stop : Nat} {goal ty t : Raw} {xs : Requests}
-
-abbrev Satisfied (ds : Array Entry) (past : History) (start stop : Nat) (xs : Requests) :=
-  ∀ p ∈ xs, start+p.1 < stop → p.2 < stop+3 →
-    EventText.Join (scope ds past).env (.atom (start+3+p.1)) (.atom p.2)
 
 theorem matches_goal (past : History) {nested : Bool}
     (ok : matchSpines start stop nested goal ty = some xs)
@@ -76,49 +72,108 @@ variable {s next : Spine} {j fuel left : Nat}
 -- A successful push records exactly the tagged product consumed and
 -- the original instantiated codomain. The remaining tags belong to
 -- the codomain, even when the consumed domain contains more products.
-def Spine.Progress (ds : Array Entry) (start stop : Nat) (s : Spine) (j : Nat)
+def Spine.Progress (ds : Array Entry) (start stop : Nat) (s : Spine) (x : Raw)
     (next : Spine) :=
-  ∃ q a body tag tail shape tags actual asks,
+  ∃ q a body tag tail shape tags actual asks lits,
     s.ty = .pi q a body ∧ s.binders = tag :: tail ∧ (tag ∈ ["arrow","pi","implicit"]) ∧
     LFRelative.Readback.split a tail = some (shape,tags) ∧
-    Schema.prior ds stop j = some actual ∧ matchType start stop a actual = some asks ∧
-    next = ⟨.app s.term (.atom j),Eliminators.instantiate [.atom j] 0 body,asks ++ s.needs,
-      tags,s.depth+1⟩ ∧ next.depth ≤ 256 ∧
+    operandType ds stop x = some actual ∧ matchDomain start stop a actual = some (asks,lits) ∧
+    next = ⟨.app s.term x,Eliminators.instantiate [x] 0 body,asks ++ s.needs,
+      tags,s.depth+1,lits ++ s.literals⟩ ∧ next.depth ≤ 256 ∧
     (dimensions next.ty).1 ≤ 32768 ∧ (dimensions next.ty).2 ≤ 256
 
-theorem Spine.push_ok {out : Option Spine}
-    (hit : s.push ds start stop j fuel = some (out,left)) :
-    left < fuel ∧ ∀ next, out = some next → Progress ds start stop s j next := by
-  unfold push at hit
+variable {x : Raw} {mixed : Bool}
+
+private theorem Spine.compared {a actual : Raw} {cost : Nat}
+    {out : Option (Requests × Requests)}
+    (hit : compareDomain start stop a actual mixed cost fuel = some (out,left)) :
+    left ≤ fuel ∧ ∀ asks lits, out = some (asks,lits) →
+      matchDomain start stop a actual = some (asks,lits) := by
+  unfold compareDomain at hit
+  split at hit
+  · rename_i ok
+    cases hit
+    simp [matchDomain,ok]
+  · rename_i miss
+    cases mixed
+    · cases hit; simp
+    simp [guard,Option.bind_eq_some_iff] at hit
+    obtain ⟨_,rfl,rfl⟩ := hit
+    simp [matchDomain,miss]
+
+private theorem Spine.step_ok {out : Option Spine}
+    (hit : s.step ds start stop x mixed fuel = some (out,left)) :
+    left < fuel ∧ ∀ next, out = some next → Progress ds start stop s x next := by
+  unfold step at hit
   split at hit <;> try contradiction
-  rename_i f
   split at hit
   · rename_i q a body prod
     obtain ⟨⟨n,paid⟩,_,rest⟩ := Option.bind_eq_some_iff.mp hit
     obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp rest
     dsimp only at rest
     split at rest
-    · rename_i tags asks arg
-      obtain ⟨_,depth,rest⟩ := Option.bind_eq_some_iff.mp rest
-      obtain ⟨⟨ty,r⟩,subst,done⟩ := Option.bind_eq_some_iff.mp rest
-      cases done
-      obtain ⟨eq,small,low,spent⟩ := LFRelative.Meter.subst_ok subst
-      have d : s.depth < 256 := by simpa [guard] using depth
-      refine ⟨by omega,?_⟩
-      intro next same
-      cases Option.some.inj same
-      unfold argument at arg
-      split at arg <;> try contradiction
-      rename_i tag tail binders
-      obtain ⟨_,visible,arg⟩ := Option.bind_eq_some_iff.mp arg
-      simp [Option.bind_eq_some_iff] at arg
-      obtain ⟨shape,_,seen,actual,get,matched,rfl⟩ := arg
-      subst ty
-      refine ⟨q,a,body,tag,tail,shape,_,_,_,prod,binders,?_,seen,get,matched,rfl,d,small,low⟩
-      unfold guard at visible
-      split at visible <;> first | assumption | contradiction
+    · rename_i tags actual arg
+      obtain ⟨⟨opt,k⟩,read,more⟩ := Option.bind_eq_some_iff.mp rest
+      obtain ⟨le,matched⟩ := compared read
+      cases opt with
+      | none => cases more; exact ⟨by omega,by simp⟩
+      | some pair =>
+        obtain ⟨asks,lits⟩ := pair
+        obtain ⟨_,depth,more⟩ := Option.bind_eq_some_iff.mp more
+        obtain ⟨⟨ty,r⟩,subst,done⟩ := Option.bind_eq_some_iff.mp more
+        cases done
+        obtain ⟨eq,small,low,spent⟩ := LFRelative.Meter.subst_ok subst
+        have d : s.depth < 256 := by simpa [guard] using depth
+        refine ⟨by omega,?_⟩
+        intro next same
+        cases Option.some.inj same
+        unfold argument at arg
+        split at arg <;> try contradiction
+        rename_i tag tail binders
+        obtain ⟨_,visible,arg⟩ := Option.bind_eq_some_iff.mp arg
+        simp [Option.bind_eq_some_iff] at arg
+        obtain ⟨⟨shape,seen⟩,get⟩ := arg
+        subst ty
+        refine ⟨q,a,body,tag,tail,shape,_,_,_,_,prod,binders,?_,seen,get,
+          matched asks lits rfl,rfl,d,small,low⟩
+        unfold guard at visible
+        split at visible <;> first | assumption | contradiction
     · cases rest; exact ⟨by omega,by simp⟩
   · cases hit; exact ⟨Nat.lt_succ_self _,by simp⟩
+
+theorem Spine.push_ok {out : Option Spine}
+    (hit : s.push ds start stop j fuel = some (out,left)) :
+    left < fuel ∧ ∀ next, out = some next → Progress ds start stop s (.atom j) next :=
+  step_ok (mixed:=false) hit
+
+theorem Spine.pushOperand_ok {out : Option Spine}
+    (hit : s.pushOperand ds start stop x fuel = some (out,left)) :
+    left < fuel ∧ ∀ next, out = some next → Progress ds start stop s x next :=
+  step_ok (mixed:=true) hit
+
+-- A successful named step replays with exactly the same remaining work.
+theorem Spine.push_preserved
+    (hit : s.push ds start stop j fuel = some (some next,left)) :
+    s.pushOperand ds start stop (.atom j) fuel = some (some next,left) := by
+  unfold push step at hit
+  unfold pushOperand step
+  cases fuel <;> try contradiction
+  cases h : s.ty <;> simp only [h] at hit ⊢ <;> try exact hit
+  obtain ⟨m,spent,rest⟩ := Option.bind_eq_some_iff.mp hit
+  refine Option.bind_eq_some_iff.mpr ⟨m,spent,?_⟩
+  obtain ⟨u,bound,rest⟩ := Option.bind_eq_some_iff.mp rest
+  refine Option.bind_eq_some_iff.mpr ⟨u,bound,?_⟩
+  dsimp only at rest ⊢
+  split at rest <;> try cases rest
+  obtain ⟨⟨opt,n⟩,seen,more⟩ := Option.bind_eq_some_iff.mp rest
+  cases opt with
+  | none => cases more
+  | some req =>
+    refine Option.bind_eq_some_iff.mpr ⟨(some req,n),?_,more⟩
+    unfold compareDomain at seen ⊢
+    split at seen
+    · exact seen
+    · cases seen
 
 private theorem earlier (hit : Schema.prior ds stop j = some ty) :
     LFRelative.InScope stop (.atom j) := by
@@ -135,6 +190,7 @@ private theorem earlier (hit : Schema.prior ds stop j = some ty) :
 def Spine.Typed (ds : Array Entry) (start stop : Nat) (s : Spine) :=
   LFRelative.InScope stop s.term ∧
   ∀ past : History, past.size = stop → Satisfied ds past start stop s.needs →
+    Literals ds past start stop s.literals →
     ∃ u, Derives (scope ds past) s.term s.ty u ∧ Usage.run u [] = some []
 
 theorem beginAt_ok (hit : beginAt ds stop j = some s) :
@@ -142,23 +198,49 @@ theorem beginAt_ok (hit : beginAt ds stop j = some s) :
   simp [beginAt,Option.bind_eq_some_iff] at hit
   obtain ⟨a,read,d,_,rfl⟩ := hit
   refine ⟨rfl,earlier read,?_⟩
-  intro past sz _
+  intro past sz _ _
   subst stop
   exact ⟨_,.global (Schema.prior_ok read),rfl⟩
 
-theorem Spine.Progress.typed (step : Progress ds start stop s j next)
+private theorem operand (hit : Spine.operandType ds stop x = some ty) :
+    LFRelative.InScope stop x ∧
+      ∀ past : History, past.size = stop → Derives (scope ds past) x ty .skip := by
+  cases x with
+  | atom j =>
+    refine ⟨earlier hit,?_⟩
+    intro past sz
+    subst stop
+    exact .global (Schema.prior_ok hit)
+  | num n =>
+    rw [Spine.operandType] at hit
+    split at hit <;> try contradiction
+    cases hit
+    exact ⟨by simp [LFRelative.InScope,Eliminators.refs],fun _ _ => .numeral⟩
+  | _ => contradiction
+
+private theorem domain (past : History) {ls : Requests}
+    (ok : Spine.matchDomain start stop goal ty = some (xs,ls))
+    (sat : Satisfied ds past start stop xs) (nums : Literals ds past start stop ls) :
+    EventText.Join (scope ds past).env goal ty := by
+  unfold Spine.matchDomain at ok
+  split at ok
+  · cases ok; exact matches_goal past (by assumption) sat
+  · exact numeralMatch_ok past ok sat nums
+
+theorem Spine.Progress.typed (step : Progress ds start stop s x next)
     (prev : Typed ds start stop s) : Typed ds start stop next := by
-  obtain ⟨q,a,body,_,_,_,_,_,_,prod,_,_,_,read,arg,rfl,_⟩ := step
+  obtain ⟨q,a,body,_,_,_,_,_,_,_,prod,_,_,_,read,arg,rfl,_⟩ := step
+  obtain ⟨seen,typed⟩ := operand read
   constructor
   · simpa [LFRelative.InScope,Eliminators.refs,List.mem_append,or_imp,forall_and]
-      using And.intro prev.1 (earlier read)
-  intro past sz conditions
-  subst stop
+      using And.intro prev.1 seen
+  intro past sz conditions nums
   obtain ⟨here,rest⟩ := List.forall_mem_append.mp conditions
-  obtain ⟨u,fn,usage⟩ := prev.2 past rfl rest
+  obtain ⟨extra,prior⟩ := List.forall_mem_append.mp nums
+  obtain ⟨u,fn,usage⟩ := prev.2 past sz rest prior
   rw [prod] at fn
-  obtain ⟨v,l,r⟩ := matches_goal past arg here
-  have actual := Derives.global (σ:=scope ds past) (Schema.prior_ok read)
+  obtain ⟨v,l,r⟩ := domain past arg here extra
+  have actual := typed past sz
   refine ⟨_,.app fn (.convert actual ⟨v,r,l⟩),?_⟩
   rw [Usage.run,usage]
   cases q <;> rfl
@@ -167,8 +249,8 @@ theorem Spine.Progress.typed (step : Progress ds start stop s j next)
 -- term, tagged arguments, residual types and conversion obligations.
 inductive Spine.Path (ds : Array Entry) (start stop : Nat) : Raw → Spine → Prop where
   | root {j s} : beginAt ds stop j = some s → Path ds start stop (.atom j) s
-  | app {t s j next} : Path ds start stop t s → Progress ds start stop s j next →
-      Path ds start stop (.app t (.atom j)) next
+  | app {t s x next} : Path ds start stop t s → Progress ds start stop s x next →
+      Path ds start stop (.app t x) next
 
 theorem Spine.Path.checked (path : Path ds start stop t s) :
     s.term = t ∧ Typed ds start stop s := by
@@ -176,7 +258,7 @@ theorem Spine.Path.checked (path : Path ds start stop t s) :
   | root hit => exact beginAt_ok hit
   | app _ step ih =>
     refine ⟨?_,step.typed ih.2⟩
-    obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,rfl,_⟩ := step
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,rfl,_⟩ := step
     simp [ih.1]
 
 private theorem replay_ok (hit : Spine.replay ds start stop t fuel = some (s,left)) :
@@ -188,14 +270,13 @@ private theorem replay_ok (hit : Spine.replay ds start stop t fuel = some (s,lef
     cases done
     exact ⟨Nat.le_refl _,.root read⟩
   | app fn x ih _ =>
-    cases x <;> try contradiction
     rw [Spine.replay] at hit
     obtain ⟨⟨prev,n⟩,prior,rest⟩ := Option.bind_eq_some_iff.mp hit
     obtain ⟨_,step,done⟩ := Option.bind_eq_some_iff.mp rest
     split at done <;> try contradiction
     cases done
     obtain ⟨before,path⟩ := ih prior
-    obtain ⟨lower,more⟩ := Spine.push_ok step
+    obtain ⟨lower,more⟩ := Spine.pushOperand_ok step
     exact ⟨Nat.le_trans (Nat.le_of_lt lower) before,.app path (more _ rfl)⟩
   | _ => contradiction
 
@@ -212,13 +293,38 @@ theorem inferSpine_ok (hit : inferSpine ds start stop t fuel = some (s,left)) :
 
 theorem inferSpine_typed (past : History) (sz : past.size = stop)
     (hit : inferSpine ds start stop t fuel = some (s,left))
-    (ok : Satisfied ds past start stop s.needs) :
+    (ok : Satisfied ds past start stop s.needs) (nums : Literals ds past start stop s.literals) :
     ∃ u, Derives (scope ds past) t s.ty u ∧ Usage.run u [] = some [] := by
   obtain ⟨_,rfl,typed⟩ := inferSpine_ok hit
-  exact typed.2 past sz ok
+  exact typed.2 past sz ok nums
+
+-- A hidden index fixes the next premise and the result. Even when
+-- the premise constrains an earlier binding to 1, its name survives.
+private def sample : Array Entry :=
+  #[⟨"p",.pi .many .nat .universe,["arrow"]⟩,
+    ⟨"q",.pi .many .nat .universe,["arrow"]⟩,
+    ⟨"one",.app (.atom 3) (.num 1),[]⟩,
+    ⟨"use",.pi .zero .nat (.pi .one (.app (.atom 3) (.var 0)) (.app (.atom 4) (.var 1))),
+      ["implicit","arrow"]⟩,
+    ⟨"n",.nat,[]⟩]
+
+private def replaySample (i : Raw) :=
+  let t := Raw.app (.app (.atom 6) i) (.atom 5)
+  (inferSpine sample 4 5 t 10000).map fun (s,_) => (s.term,s.ty,s.literals,s.binders)
+
+#guard replaySample (.num 1) ==
+  some (.app (.app (.atom 6) (.num 1)) (.atom 5),.app (.atom 4) (.num 1),[],[])
+#guard replaySample (.atom 7) ==
+  some (.app (.app (.atom 6) (.atom 7)) (.atom 5),.app (.atom 4) (.atom 7),[(0,1)],[])
+#guard (replaySample (.num 2)).isNone
+#guard (replaySample (.atom 8)).isNone
+#guard (Spine.operandType sample 5 (.num (2^256))).isNone
+#guard (inferSpine sample 4 5 (.app (.app (.atom 6) (.num 1)) (.num 1)) 10000).isNone
 
 #print axioms matches_goal
+#print axioms Spine.push_preserved
 #print axioms Spine.push_ok
+#print axioms Spine.pushOperand_ok
 #print axioms Spine.Progress.typed
 #print axioms inferSpine_path
 #print axioms inferSpine_ok

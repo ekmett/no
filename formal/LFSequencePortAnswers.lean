@@ -1,4 +1,4 @@
-import LFSequenceRowsSound
+import LFSequencePortAnchor
 import LFSequencePortTypingSound
 import LFSequenceTableSound
 
@@ -48,6 +48,38 @@ theorem drawn_at (p : Problem s)
   have good := List.all_eq_true.mp p.templateCheck (row,i) (List.mem_zipIdx_iff_getElem?.mpr atRow)
   exact ⟨j,c,raw,d,digit,hit,g,body,render,List.all_eq_true.mp good c (List.mem_of_getElem? hit)⟩
 
+-- The fixed application prefix owns all literal occurrences. Changing
+-- an independent operand can only append the name of a declaration.
+theorem Template.render_literals {digits : List Nat} (hit : t.render digits = some term)
+    (accept : Nat → Bool) :
+    Numerals.everyLiteral accept term = Numerals.everyLiteral accept t.head := by
+  obtain ⟨names,selection,rfl⟩ := Option.map_eq_some_iff.mp hit
+  clear selection hit
+  suffices ∀ head, Numerals.everyLiteral accept (Template.plug head names) =
+      Numerals.everyLiteral accept head from this t.head
+  induction names with
+  | nil => exact fun _ => rfl
+  | cons j names ih =>
+    intro head
+    exact (ih (.app head (.atom j))).trans (by simp [Numerals.everyLiteral])
+
+theorem Problem.draw_literals (p : Problem s)
+    (drawn : Template.draw (table p.rows) js ds = some (gs,ts))
+    (lt : i < p.rows.length) (hit : ts[i]? = some term) :
+    ∃ row c, p.rows[i]? = some row ∧ c ∈ row ∧ gs[i]? = some c.actual ∧
+      ∀ accept, Numerals.everyLiteral accept term = Numerals.everyLiteral accept c.term := by
+  have atRow := List.getElem?_eq_getElem lt
+  obtain ⟨_,c,_,_,_,slot,goal,body,render,_⟩ := drawn_at p drawn atRow
+  cases Option.some.inj (body.symm.trans hit)
+  have picked := List.mem_of_getElem? slot
+  have anchor := p.confirmed_anchor (List.mem_of_getElem? atRow) picked
+  rw [Template.anchor_eq] at anchor
+  exact ⟨_,c,atRow,picked,goal,fun accept =>
+    (Template.render_literals render accept).trans (Template.render_literals anchor accept).symm⟩
+
+#print axioms Template.render_literals
+#print axioms Problem.draw_literals
+
 private theorem fixed {d : List Nat} (none_ : c.template = none)
     (read : c.form.render d = some term) : term = c.term := by
   rw [Candidate.form,none_] at read
@@ -86,11 +118,12 @@ private theorem sameHistory (p : Problem s)
 -- Registration checks the fixed prefix once and separately checks
 -- the representative as an ordinary spine. Determinism of the two
 -- paths identifies its exact residual type and requests.
-private theorem certified {rows : Array Entry} {start count : Nat} {ty : Raw} {needs : Requests}
+private theorem certified {rows : Array Entry} {start count : Nat} {ty : Raw}
+    {needs lits : Requests}
     (confirmed : c.confirm rows start count i) (changed : c.template = some t)
-    (derived : inferred rows start rows.size c.term c.spineFuel = some (ty,needs)) :
+    (derived : inferred rows start rows.size c.term c.spineFuel = some (ty,needs,lits)) :
     ∃ a left, validTemplate rows start rows.size t c.templateFuel = some (a,left) ∧
-      a.ty = ty ∧ a.needs = needs := by
+      a.ty = ty ∧ a.needs = needs ∧ a.literals = lits := by
   simp only [Candidate.confirm,changed,Bool.and_eq_true,Option.isSome_iff_exists,
     Option.any_eq_true,Prod.exists,decide_eq_true_eq] at confirmed
   obtain ⟨⟨_,grant,credit⟩,a,left,checked,eq,app⟩ := confirmed
@@ -102,7 +135,7 @@ private theorem certified {rows : Array Entry} {start count : Nat} {ty : Raw} {n
     rw [eq] at anchor
     have same := validTemplate_unique checked anchor again
     cases result
-    exact ⟨a,left,checked,by rw [same],by rw [same]⟩
+    exact ⟨a,left,checked,by rw [same],by rw [same],by rw [same]⟩
   · split at app <;> grind
 
 private theorem query_term (p : Problem s)
@@ -117,26 +150,14 @@ private theorem query_term (p : Problem s)
     InScope s.decls.length term ∧ ∃ u, Derives
       (scope s.decls.toArray (history p.start reps s.targets.length s.decls.length))
       term c.actual u ∧ Usage.run u [] = some [] := by
-  simp [Site.candidate,guard,Option.bind_eq_some_iff] at proposed
-  obtain ⟨offered,admit⟩ := proposed
-  simp [offer,assemble,guard,Option.bind_eq_some_iff] at offered
-  obtain ⟨ty,domain,get,_,needs,asks,eq⟩ := offered
-  have req : domain ++ needs = c.needs := congrArg Candidate.needs eq
-  have all : Satisfied s.decls.toArray (history p.start reps s.targets.length s.decls.length)
-      p.start s.decls.length (domain ++ needs) := by
-    rintro ⟨k,v⟩ mem _ _
-    have inside : (k,v) ∈ c.needs := req ▸ mem
-    simp only [admissible,Bool.false_or] at admit
-    have bounds := of_decide_eq_true (List.all_eq_true.mp admit (k,v) inside)
-    exact requested p opened atRow digit slot (Nat.le_refl _) _ valid
-      (List.mem_append_left (c.captures.getD []) inside) bounds
-  rw [Satisfied,List.forall_mem_append] at all
-  rw [← List.size_toArray] at get
-  obtain ⟨a,n,checked,rfl,rfl⟩ := certified confirmed changed get
   have live : s.targets.length ≤ reps.length := by rw [(chosen_size opened).1,p.size]; omega
   have size := history_size (start:=p.start) live p.bound
-  obtain ⟨u,typed,usage⟩ := validTemplate_typed _ (by simpa using size) checked all.1 render
-  obtain ⟨v,l,r⟩ := matches_goal _ asks all.2
+  obtain ⟨ty,domain,ls,get,_,names,nums,⟨v,l,r⟩⟩ :=
+    offered_conditions p opened atRow digit slot proposed (Nat.le_refl _) rfl valid
+  rw [← List.size_toArray] at get
+  obtain ⟨a,n,checked,rfl,rfl,rfl⟩ := certified confirmed changed get
+  obtain ⟨u,typed,usage⟩ :=
+    validTemplate_typed _ (by simpa using size) checked names nums render
   exact ⟨by simpa using validTemplate_scope checked render,u,.convert typed ⟨v,r,l⟩,usage⟩
 
 -- Original declaration scope, history and all query judgments for the

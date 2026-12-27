@@ -494,6 +494,25 @@ binding, relative to the declarations. It does not identify the Rust
 graph. The source already reveals the only choice here. Real proofs
 can disclose witness data even with padding.
 
+An application can take a literal from the goal at the same site.
+Save the following as `make.no` and run
+`formal/.lake/build/bin/no-lean --spine-proof make.no`.
+
+```no
+p : nat -> type
+mk : (0 i : nat) -> p i
+%query p 37
+```
+
+The result is `%check (mk 37) : (p 37)`. Inserting `%synth n : nat`
+before that query leaves `n` without a candidate. A literal used as
+the entire binding must occur in an earlier visible fact type.
+
+For a different example, add `known : p 37` before the binding and
+change the query to `%query p n`. With `n = 37`, the graphs for
+`%check (mk n) : (p n)` and `%check (mk 37) : (p n)` give distinct
+records. Reading each record back preserves the argument as supplied.
+
 ### Open query patterns
 
 A repeated variable asks for the same operand in both positions.

@@ -1512,6 +1512,27 @@ qy : q y
     refuse("plain", source.name, literal.replace("p 1", "p 2").encode())
     proof.unlink()
 
+    # A graph can use a literal operand and an earlier proof binding
+    # together. Source-only issuance must use the very same public plan.
+    code = ("p : nat -> type\nq : nat -> type\none : p 1\n"
+            "use : (0 i : nat) -> p i -o q i\n"
+            "%synth n : nat\n%synth t : p n\n%query q n\n")
+    source.write_text(code)
+    public = run(lean, "--spine-plan", source)
+    term.write_text("n = 1\nt = one\n%check (use 1 t) : (q n)\n")
+    dag.write_bytes(run(check, "--compile-proof", term, source))
+    term.unlink()
+    issue(source, "plain")
+    dag.unlink()
+    plan.write_bytes(public)
+    verify(source, "plain", claim=claim)
+    refuse("plain", source.name, code.replace("query q n", "query q 1").encode())
+    proof.unlink()
+    run(projection, "--prove-gold-spine", "padded", source, proof)
+    plan.write_bytes(public)
+    verify(source, "padded", claim=claim)
+    proof.unlink()
+
     # Both the captured operand and the fixed query literal belong
     # to the statement. Exercise the largest supported natural.
     def numerals(value):

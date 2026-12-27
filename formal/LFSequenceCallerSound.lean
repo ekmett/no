@@ -89,8 +89,9 @@ theorem Target.displayed_natural {source path out : String} {ws : List Nat}
   cases Option.some.inj (found.symm.trans decoded)
   obtain ⟨line,_,d,here,term,decl,goal,bound⟩ := binding_at read bind
   cases Option.some.inj (term.symm.trans selected)
-  rcases readBinding_cases bound with old | ⟨m,same,kind,_,size,len,spelling⟩
+  rcases readBinding_cases bound with old | ⟨_,_,impossible,_⟩ | ⟨m,same,kind,_,size,len,spelling⟩
   · exact False.elim (named_not_literal old)
+  · contradiction
   cases same
   change d.ty = .nat at kind
   change line ++ "\n" = d.name ++ " = " ++ toString n ++ "\n" at spelling
@@ -141,6 +142,26 @@ end
     (renderBinding scope (.num (2^256))).isNone &&
     (readBinding other "token = 1\n").isNone &&
     (readBinding scope "m = 1\n").isNone
+
+-- Both proof positions retain the written hidden index. The second
+-- domain is rigid too, but it expects evidence of p i, never a number.
+#guard Id.run do
+  let some s := LFRelative.Sequence.parse
+    "p : nat -> type\nq : nat -> type\none : p 1\nuse : {0 i : nat}. p i -o q i\n\
+      %synth w : q 1\n%query q 1"
+    | return false
+  let [slot] := s.targets | return false
+  let [q] := s.queries | return false
+  let some scope := site s slot | return false
+  let binding := fun body => "w = " ++ body ++ "\n"
+  let check := fun body => "%check (" ++ body ++ ") : (q 1)\n"
+  let body := "use {1} one"
+  let some (_,[a,b]) := interpretPair s (binding body ++ check body) | return false
+  let .app (.app _ (.num 1)) _ := a | return false
+  return a == b && renderBinding scope a == some (binding body) &&
+    renderCheck s q q.goal b == some (check body) &&
+    ["use 1 one","use {01} one","use {1} 1"].all (fun wrong =>
+      (readBinding scope (binding wrong)).isNone && (readCheck s q (check wrong)).isNone)
 
 -- Read and reprint a supplied instance, independently of proof search
 -- order. A hidden zero and a full-width numeral occupy distinct slots.

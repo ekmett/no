@@ -1,7 +1,7 @@
 import LFSequenceTemplate
 
 /- A group of operands shares a continuation precisely when every
-   checked push gives the same residual type and conversion requests.
+   checked push gives the same residual type, name and literal requests.
    Check each alternative at its own declaration address and carry
    only the first result to the next group. -/
 namespace No.LFSequencePlan
@@ -21,12 +21,15 @@ def verify (ds : Array Entry) (start stop : Nat) (s rep : Spine) :
     List Nat → Nat → Option (Bool × Nat)
   | [],n => some (true,n)
   | j::js,n => do
-    let (choice,m) ← s.push ds start stop j n
+    let (choice,m) ← s.pushOperand ds start stop (.atom j) n
     let some a := choice | return (false,m)
     let k ← LFRelative.Meter.reserve a.ty m
     if a.ty ≠ rep.ty then return (false,k.val)
-    let (same,left) ← sameNeeds a.needs rep.needs k.val
-    if same then verify ds start stop s rep js left else return (false,left)
+    let (names,n) ← sameNeeds a.needs rep.needs k.val
+    if names then
+      let (numbers,left) ← sameNeeds a.literals rep.literals n
+      if numbers then verify ds start stop s rep js left else return (false,left)
+    else return (false,n)
 
 end Ports
 
@@ -36,7 +39,7 @@ def validateGroup (ds : Array Entry) (start stop : Nat) (s : Spine)
     (ids : List Nat) (fuel : Nat) : Option (Option Spine × Nat) := do
   let f+1 := fuel | failure
   let j::js := ids | return (none,f)
-  let (first,n) ← s.push ds start stop j f
+  let (first,n) ← s.pushOperand ds start stop (.atom j) f
   let some rep := first | return (none,n)
   let (same,left) ← Ports.verify ds start stop s rep js n
   return (if same then some rep else none,left)

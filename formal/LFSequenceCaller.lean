@@ -37,24 +37,39 @@ private def readOperand (s : Source) (want : Option Shape) (ts : List String) :
   guard (operand e = ts)
   return (← e.interpret s [] want).1
 
--- A concrete query is a spine of declared names, possibly with bounded
--- natural operands. Share the proof's remaining node budget. The
--- query proof itself uses the ordinary proof grammar.
-private def spellGoal (rows : Array Global) :
-    Nat → Nat → Option Shape → Raw → Option Part
+-- Limit the value before allocating decimal text.
+private def decimal (value : Nat) : Option String := do
+  guard (value < 2^256)
+  let token := toString value
+  guard (token.length ≤ 78)
+  return token
+
+-- A declared spine carries the remaining written telescope beside
+-- its visibility. Only a direct nat domain admits a literal. This
+-- check never substitutes terms or unfolds aliases. The checked
+-- selection supplies typing, including any dependent conversion.
+private def spellSpine (rows : Array Global) (decls : Array LFRelative.Entry) :
+    Nat → Nat → Option (Shape × Raw) → Raw → Option (Part × Raw)
   | 0,_,_,_ | _,0,_,_ => none
-  | _+1,n+1,some .rigid,.num value => do
-    guard (value < 2^256)
-    return ⟨.name (toString value),.rigid,n⟩
+  | _+1,n+1,some (.rigid,.nat),.num value => do
+    return (⟨.name (← decimal value),.rigid,n⟩,.nat)
   | d+1,n+1,want,.app f x => do
-    let a ← spellGoal rows d n none f
+    let (a,.pi _ domain body) ← spellSpine rows decls d n none f | failure
     let .pi hidden dom cod := a.form | failure
-    let b ← spellGoal rows d a.left (some dom) x
-    finish want (.app hidden a.expr b.expr) cod b.left
+    let (b,_) ← spellSpine rows decls d a.left (some (dom,domain)) x
+    return (← finish (want.map Prod.fst) (.app hidden a.expr b.expr) cod b.left,body)
   | _+1,n+1,want,.atom (i+3) => do
     let (name,form) ← reference rows [] (.atom (i+3))
-    finish want (.name name) form n
+    return (← finish (want.map Prod.fst) (.name name) form n,(← decls[i]?).ty)
   | _,_,_,_ => none
+
+-- Preserve the ordinary proof grammar, including lambda readback.
+-- Only a declared application can add literal operands to a proof.
+private def spellProof (s : Source) (rows : Array Global) (term : Raw) : Option Part := do
+  let goal ← goalShape s
+  if let some p := spell rows 256 32768 [] (some goal) term then return p
+  let .app .. := term | failure
+  return (← spellSpine rows s.decls.toArray 256 32768 (some (goal,s.goal)) term).1
 
 private def params : Shape → List Bool
   | .pi hidden _ rest => hidden :: params rest
@@ -63,25 +78,32 @@ private def params : Shape → List Bool
 -- Use the sequence parser for decimal operands. Rebuild just the
 -- visibility of each global's outer telescope. The parsed raw term
 -- must spell exactly the tokens read, including every hidden argument.
-private def readGoal (s : Source) (ts : List String) : Option Raw := do
-  if !ts.any (·.front.isDigit) then return ← readOperand s none ts
-  let rows ← globals s
+private def parseSpine (rows : Array Global) (ts : List String) : Option (Raw × Raw) := do
   let mut names : LFRelative.Syntax.Globals := ∅
   for g in rows do
     if let .atom (i+3) := g.head then
       names := names.insert g.name (i,params g.form)
   let (t,[";"]) ← LFRelative.Syntax.query names [] 257 (ts ++ [";"]) | failure
-  let part ← spellGoal rows 256 32768 none t.raw
+  let .app f x := t.raw | failure
+  return (f,x)
+
+private def readPart (s : Source) (want : Option Shape) (ts : List String) : Option Raw := do
+  if !ts.any (·.front.isDigit) then return ← readOperand s want ts
+  let rows ← globals s
+  let (f,x) ← parseSpine rows ts
+  let term := Raw.app f x
+  let (part,_) ← spellSpine rows s.decls.toArray 256 32768
+    (want.map (·,s.goal)) term
   guard (operand part.expr = ts)
-  return t.raw
+  return term
 
 def readJudgment (scope : Source) (line : String) : Option (Raw × Raw) := do
   let "%check" :: rest := LFSyntax.tokens line | failure
   let (body,":" :: target) := rest.span (· != ":") | failure
   guard (target.getLast? = some ";" ∧ text ("%check" :: rest.dropLast) ++ "\n" = line)
-  let goal ← readGoal scope target.dropLast
+  let goal ← readPart scope none target.dropLast
   let actual := {scope with goal}
-  return (goal,← readOperand actual (some (← goalShape actual)) body)
+  return (goal,← readPart actual (some (← goalShape actual)) body)
 
 -- Keep the concrete goal even when several applications of the same
 -- rule share a proof term. Ground patterns still require exact identity.
@@ -90,31 +112,31 @@ def readCheck (s : Schedule) (q : Query) (line : String) : Option (Raw × Raw) :
   guard (q.arity = 0 → goal = q.goal)
   return (goal,term)
 
-def renderCheck (s : Schedule) (q : Query) (goal term : Raw) : Option String := do
-  let scope := {querySite s q with goal}
-  let rows ← globals scope
-  let proof ← spell rows 256 32768 [] (some (← goalShape scope)) term
-  let target ← spellGoal rows 256 proof.left none goal
-  let ts := "%check" :: (operand proof.expr ++ ":" :: operand target.expr)
+private def formatted (ts : List String) : Option String := do
   guard ((ts.map String.utf8ByteSize).sum + ts.length + 1 ≤ 262144)
   return text ts ++ "\n"
 
-end
+def renderCheck (s : Schedule) (q : Query) (goal term : Raw) : Option String := do
+  let scope := {querySite s q with goal}
+  let rows ← globals scope
+  let proof ← spellProof scope rows term
+  let (target,_) ← spellSpine rows s.decls.toArray 256 proof.left none goal
+  formatted ("%check" :: (operand proof.expr ++ ":" :: operand target.expr))
 
--- Literal evidence has one spelling at a direct nat binding. Check
--- the magnitude before allocating decimal text and preserve the same
--- per-line allowance as the ordinary assignment writer.
+-- A bare numeral is evidence only at a direct nat binding.
 private def literalLine (s : Source) (n : Nat) : Option String := do
-  guard (s.goal = .nat ∧ s.binders = [] ∧ n < 2^256)
-  let token := toString n
+  guard (s.goal = .nat ∧ s.binders = [])
+  let token ← decimal n
   let ts := [s.name,"=",token]
-  guard (token.length ≤ 78 ∧ (ts.map String.utf8ByteSize).sum + ts.length + 1 ≤ 262144)
+  guard ((ts.map String.utf8ByteSize).sum + ts.length + 1 ≤ 262144)
   return s.name ++ " = " ++ token ++ "\n"
 
 def renderBinding (s : Source) (term : Raw) : Option String :=
   match term with
   | .num n => literalLine s n
-  | _ => LFRelative.Readback.render s term
+  | _ => do
+    let p ← spellProof s (← globals s) term
+    formatted (s.name :: "=" :: p.expr.tokens)
 
 private def readLiteral (s : Source) (line : String) : Option Nat := do
   guard (s.goal = .nat ∧ line.utf8ByteSize ≤ 262144)
@@ -123,31 +145,50 @@ private def readLiteral (s : Source) (line : String) : Option Nat := do
   guard (literalLine s n = some line)
   return n
 
+private def readApplication (s : Source) (line : String) : Option (Raw × Raw) := do
+  guard (line.utf8ByteSize ≤ 262144)
+  let _ :: "=" :: body := LFSyntax.tokens line | failure
+  guard (body.any (·.front.isDigit))
+  parseSpine (← globals s) body.dropLast
+
 def readBinding (s : Source) (line : String) : Option Raw :=
   match readLiteral s line with
   | some n => some (.num n)
-  | none => LFRelative.Readback.readProof s line
+  | none =>
+    match readApplication s line with
+    | some (f,x) => if renderBinding s (.app f x) = some line then some (.app f x) else none
+    | none => readProof s line
 
 theorem readBinding_cases {s : Source} {line : String} {t : Raw}
     (ok : readBinding s line = some t) :
     LFRelative.Readback.readProof s line = some t ∨
+    (∃ f x, t = .app f x ∧ renderBinding s t = some line) ∨
     ∃ n, t = .num n ∧ s.goal = .nat ∧ s.binders = [] ∧ n < 2^256 ∧
       (toString n).length ≤ 78 ∧ line = s.name ++ " = " ++ toString n ++ "\n" := by
   unfold readBinding at ok
   cases hit : readLiteral s line with
-  | none => rw [hit] at ok; exact .inl ok
+  | none =>
+    rw [hit] at ok
+    cases app : readApplication s line with
+    | none => rw [app] at ok; exact .inl ok
+    | some pair =>
+      obtain ⟨f,x⟩ := pair
+      simp [app] at ok
+      obtain ⟨rendered,rfl⟩ := ok
+      exact .inr (.inl ⟨_,_,rfl,rendered⟩)
   | some n =>
     rw [hit] at ok
     cases ok
-    right
+    right; right
     refine ⟨n,rfl,?_⟩
     unfold readLiteral at hit
     obtain ⟨_,_,hit⟩ := Option.bind_eq_some_iff.mp hit
     split at hit <;> try contradiction
-    simp [guard,literalLine,Option.bind_eq_some_iff] at hit
+    simp [guard,literalLine,decimal,Option.bind_eq_some_iff] at hit
     grind
 
 #print axioms readBinding_cases
+end
 
 private def readLine (s : Schedule) : Sum Nat Query × String → Option (Raw × Raw)
   | (.inl slot,line) => do
