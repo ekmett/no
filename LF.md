@@ -2866,6 +2866,27 @@ The answer `%check fact : (p 1 2)` keeps the written `1` and supplies
 cannot be dropped to verify just the bindings. See
 [checking two claims together](#checking-two-claims-together).
 
+A supplied sequence graph can use `lt m n` or `ne m n` in a
+declaration type or as an explicit type argument. Write both operands
+as natural literals in the same decimal range. For example, a proof
+of `win` can combine a comparison with a linear function.
+
+```no
+u : type
+token : type
+lift : (u -o u) -> token
+win : type
+join : lt 1 2 -> token -> win
+%query win
+```
+
+The answer `%check join decide (lift (i => i)) : win` uses `decide`
+at the expected type `lt 1 2`. Every occurrence must prove its own
+comparison. A named hypothesis instead relies on its declaration.
+The [public event reader](BACKEND.md#event-rows-for-several-bindings)
+checks these comparisons on the graph. The query itself still needs a
+declared head. A source-only plan has separate eligibility checks.
+
 A file can also contain several `%synth` goals. Lean checks every
 binding of the same graph in source order. Each earlier result has
 its actual checked body when a later goal refers to it.

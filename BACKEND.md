@@ -213,6 +213,15 @@ by query lowering must already occur at a fixed position in the goal.
 An opaque name needs no known value. Arithmetic setup steps and extra
 integer inputs remain outside this format.
 
+In a [sequence proof](LF.md#checking-a-proof-relative-to-declarations),
+`decide` contributes a `skip` only after checking its expected
+proposition. Each use of a shared node must establish the indicated
+`lt m n` or `ne m n` independently. Both operands must be literal
+naturals in the range above. No truth flag is read from the table.
+When a comparison is itself a type argument, its two applications
+each retain the primitive's grade-zero operand. The enclosing
+application keeps the grade of its own parameter.
+
 For example, given `a : type`, `x : a`, `%synth first : a` and
 `%synth second : a`, two uses of `x` can reference the same graph node.
 

@@ -61,6 +61,7 @@ private theorem carry {σ : Signature} {t a u} (ok : Has σ t a u)
     (steps : ∀ {x y}, Forward σ.env x y → Forward p x y) :
     Has {σ with env := p} t a u := by
   induction ok with
+  | decision d => exact .decision d
   | @spine u s t a checked =>
     exact .spine (by rw [(strict s p t zero).2]; exact checked)
   | productArg _ ty ih => exact .productArg (ih zero steps) (formed ty p zero)

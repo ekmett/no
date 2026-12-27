@@ -18,6 +18,9 @@ inductive Derives : Signature → Raw → Raw → Flow → Prop where
       Derives σ (.var i) (lift (i+1) 0 a) (Quantitative.lookup (σ.locals.map Prod.fst) i)
   | nat : Derives σ .nat .universe .skip
   | numeral : Derives σ (.num n) .nat .skip
+  | less : Derives σ .lt comparisonType .skip
+  | different : Derives σ .ne comparisonType .skip
+  | decision : EventText.Subject.Replay.Decided a → Derives σ .decide a .skip
   | add : Derives σ .add (.pi .one .nat (.pi .one .nat .nat)) .skip
   | mul : Derives σ .mul (.pi .one .nat (.pi .one .nat .nat)) .skip
   | app : Derives σ f (.pi q a b) u → Derives σ x a v →
@@ -35,6 +38,7 @@ variable {σ : Signature} {a t : Raw} {u : Flow}
 
 theorem Derives.has (typed : Derives σ t a u) : Has σ t a u := by
   induction typed with
+  | decision ok => exact .decision ok
   | app _ _ f x => exact .app f x
   | productArg _ formed f => exact .productArg f formed
   | lam _ b => exact .lam b

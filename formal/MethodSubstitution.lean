@@ -528,6 +528,7 @@ private theorem scope_small {s : Eliminators.Signature} {t : Raw}
 
 theorem Has.closed_at (typed : Has σ t a u) : Scoped σ.locals.length t := by
   induction typed with
+  | decision => simp [Scoped,refs]
   | spine ok => exact (scope_spine ..).2 _ _ ok
   | productArg _ formed fn => exact scope_app fn (scope_formed formed)
   | familyArg _ _ body fn => exact scope_app fn (scope_lam (scope_small body))

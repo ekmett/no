@@ -44,6 +44,23 @@ private def product (σ : Signature) (once : σ.fuel = 1) (ty : Raw) (fuel : Nat
   | .pi q a b => return ⟨(q,a,b,n),le,by subst t; exact path⟩
   | _ => failure
 
+-- Recheck the actual domain for every occurrence, including shared
+-- leaves and erased arguments. A pair of literals is required before
+-- invoking the arithmetic checker. No reduction of the operands.
+private def decision (goal : Raw) (fuel : Nat) :
+    Option {n : Nat // n < fuel ∧ EventText.Subject.Replay.Decided goal} := do
+  let ⟨left,paid⟩ ← Meter.reserve goal fuel
+  match goal with
+  | .app (.app .lt (.num m)) (.num n) =>
+    if ok : m < 2^256 ∧ n < 2^256 ∧ (Core.arithmetic (.lt m n)).1 then
+      return ⟨left,paid,.less ok.1 ok.2.1 ((Core.arithmetic_iff _).1.mp ok.2.2)⟩
+    failure
+  | .app (.app .ne (.num m)) (.num n) =>
+    if ok : m < 2^256 ∧ n < 2^256 ∧ (Core.arithmetic (.ne m n)).1 then
+      return ⟨left,paid,.different ok.1 ok.2.1 ((Core.arithmetic_iff _).1.mp ok.2.2)⟩
+    failure
+  | _ => failure
+
 mutual
 private def synth (σ : Signature) (once : σ.fuel = 1) (t : Raw) (fuel : Nat) :
     Typed σ t fuel :=
@@ -70,6 +87,9 @@ decreasing_by all_goals simp_wf <;> omega
 private def accept (σ : Signature) (once : σ.fuel = 1) (goal t : Raw) (fuel : Nat) :
     Checked σ goal t fuel :=
   match t with
+  | .decide => do
+    let ⟨n,less,d⟩ ← decision goal fuel
+    return ⟨(.skip,n),Nat.le_of_lt less,.decision d⟩
   | .lam body => do
     let ⟨(q,dom,cod,n),a,path⟩ ← product σ once goal fuel
     let ⟨(u,m),b,typed⟩ ← accept {σ with locals := (q,dom)::σ.locals} once cod body n
@@ -110,6 +130,30 @@ theorem converted_ok (ok : converted σ a t fuel = some (u,left)) :
     obtain ⟨⟨_,le,proof⟩,_,eq⟩ := Option.bind_eq_some_iff.mp done
     cases eq
     exact ⟨proof,Nat.lt_trans le less⟩
+
+-- A successful decision at the root certifies that exact target,
+-- independently of any definitions in the preceding signature.
+theorem converted_decide (ok : converted σ a .decide fuel = some (u,left)) :
+    u = .skip ∧ EventText.Subject.Replay.Decided a ∧ left < fuel := by
+  have less := (converted_ok ok).2
+  obtain ⟨⟨⟨out,m⟩,attempt⟩,_,done⟩ := Option.bind_eq_some_iff.mp ok
+  cases out with
+  | some flow =>
+    have hit := (attemptAt_ok attempt).2.2.1
+    simp [Signature.check,Signature.infer] at hit
+  | none =>
+    obtain ⟨⟨_,le,proof⟩,checked,eq⟩ := Option.bind_eq_some_iff.mp done
+    cases eq
+    unfold Conversion.check at checked
+    obtain ⟨_,_,step⟩ := Option.bind_eq_some_iff.mp checked
+    obtain ⟨⟨_,_,_⟩,read,final⟩ := Option.bind_eq_some_iff.mp step
+    rw [Conversion.accept] at read
+    obtain ⟨⟨_,_,truth⟩,_,answer⟩ := Option.bind_eq_some_iff.mp read
+    cases answer
+    cases final
+    exact ⟨rfl,truth,less⟩
+
+#print axioms converted_decide
 
 theorem converted_exact (ok : checkAt σ a t fuel = some (u,left)) :
     converted σ a t fuel = some (u,left) := by

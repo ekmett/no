@@ -279,5 +279,19 @@ theorem parse_iff {src} : parse src = some s ↔ Parsed src s := by
   simp [parse,guard,Option.bind_eq_some_iff,ordered_iff]
   exact ⟨fun h => ⟨h.1,h.2⟩,fun h => ⟨h.bounded,h.rows⟩⟩
 
+-- A comparison in a declaration has no declaration key of its own.
+-- The two erased operands remain explicit in the written type.
+#guard Id.run do
+  let high := toString (2^256-1 : Nat)
+  let source := "a : type\njoin : lt 0 " ++ high ++ " -> ne 1 0 -o a\n%query a"
+  let some s := parse source | return false
+  let [_,join] := s.decls | return false
+  let [q] := s.queries | return false
+  let .pi .many (.app (.app .lt (.num 0)) (.num n))
+      (.pi .one (.app (.app .ne (.num 1)) (.num 0)) (.atom 3)) := join.ty | return false
+  return n == 2^256-1 && join.binders == ["arrow","arrow"] && q.goal == .atom 3 &&
+    ["lt","ne 1","lt 0 n","ne {0} 1","lt 01 2","lt 0 " ++ toString (2^256 : Nat)].all
+      (fun bad => (parse ("n : nat\na : type\njoin : " ++ bad ++ " -> a\n%query a")).isNone)
+
 #print axioms parse_iff
 end No.LFRelative.Sequence

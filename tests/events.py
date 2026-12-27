@@ -483,6 +483,59 @@ def terminal_queries():
             run(lean, "--verify-relative", source, dag, reject=True)
             run(lean, "--spine-plan", source, reject=True)
 
+    # Keep the header at index zero so child IDs index the original rows.
+    def operands(flow, at, grade):
+        tag, fn, arg = flow[at].split()
+        assert tag == "seq"
+        if grade == 1:
+            return int(fn), int(arg)
+        tag, actual, child = flow[int(arg)].split()
+        assert tag == "arg" and int(actual) == grade
+        return int(fn), int(child)
+
+    # A comparison premise and a checked function can occur together.
+    # Even a reused decide node must check at each expected proposition.
+    source.write_text("u : type\ntoken : type\nlift : (u -o u) -> token\n"
+                      "win : type\njoin : lt 1 2 -> token -> win\n%query win")
+    _, rows = replay("%check join decide (lift (i => i)) : win")
+    reject(change(rows, "read", 1, lambda _: 1))
+
+    take = "win : type\ntake : (0 i : lt 1 2) -> ne 2 1 -o win\n%query win"
+    source.write_text(take)
+    graph, rows = replay("%check take decide decide : win")
+    assert graph.count("\ndecide\n") == 1
+    flow = rows.splitlines()
+    fn, second = operands(flow, int(flow[-1].split()[-1]), 1)
+    _, first = operands(flow, fn, 0)
+    assert first != second and flow[first] == flow[second] == "skip"
+    reject(change(rows, "arg", 1, lambda _: 2))
+    reject_graph(rows, graph.replace("arrow 0 ", "arrow 1 ", 1))
+
+    # Make just the second proposition false in both the checked source
+    # and the graph. All syntax rows are still reachable in the same order.
+    header, *nodes = graph.splitlines()
+    ne = next(i for i, row in enumerate(nodes) if row.startswith("const ne "))
+    left = next(i for i, row in enumerate(nodes) if row.startswith(f"app {ne} "))
+    last = next(i for i, row in enumerate(nodes) if row.startswith(f"app {left} "))
+    nodes[last] = f"app {left} {nodes[left].split()[2]}"
+    source.write_text(take.replace("ne 2 1", "ne 2 2"))
+    reject_graph(rows, "\n".join([header, *nodes]) + "\n")
+
+    # The type argument contains two grade-zero applications. A named
+    # hypothesis is still usable without an arithmetic decision.
+    source.write_text("win : type\naccept : (0 f : type) -> f -> win\n%query win")
+    _, rows = replay(f"%check accept (lt 0 {2**256 - 1}) decide : win")
+    flow = rows.splitlines()
+    fn, decision = operands(flow, int(flow[-1].split()[-1]), 2)
+    _, comparison = operands(flow, fn, 0)
+    partial, upper = operands(flow, comparison, 0)
+    _, lower = operands(flow, partial, 0)
+    assert flow[lower] == flow[upper] == flow[decision] == "skip"
+    source.write_text("win : type\nassume : lt 2 1\ntake : lt 2 1 -> win\n%query win")
+    replay("%check take assume : win")
+    source.write_text("win : type\ntake : lt 01 2 -> win\n%query win")
+    outside_fragment("%check take decide : win")
+
     # A written decimal stays a literal through the source, query row
     # and checked goal. The single-binding format keeps its own route.
     natural = "p : nat -> type\npy : p 1\n"

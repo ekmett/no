@@ -59,7 +59,7 @@ def source (s : Schedule) : Source := ⟨s.decls,"",.universe,[]⟩
 def earlier (i : Nat) (sym : Symbol) :=
   match sym.head with
   | .atom k => decide (k < i+3)
-  | .nat => true
+  | .nat | .lt | .ne => true
   | _ => false
 
 def ordinary (ctx : Context) (sym : Symbol) :=
@@ -91,8 +91,18 @@ def declare (ctx : Context) (st : Buffer) (i : Nat) (text name : String) (ty : N
   let deps ← extra ctx st sym name ty body
   st.graph.declare ctx.symbols text name ty [] deps
 
+-- A decision is a single syntax node. Its expected comparison and
+-- truth are checked in the judgment, never inferred from a graph edge.
+def decision (s : State) : State :=
+  {s with
+    seen := s.seen.insert "decide"
+    nodes := s.nodes.push ⟨.decide,1,1⟩
+    tags := s.tags.push id
+    order := s.order.push ⟨[],true⟩}
+
 def node (ctx : Context) (st : Buffer) (i : Nat) (text : String) : Option State := do
   guard (!st.graph.seen.contains text)
+  if text = "decide" then pure (decision st.graph) else
   match text.splitOn " " with
   | ["const",name,a] => declare ctx st i text name (← number a) none
   | ["def",name,a,b] => declare ctx st i text name (← number a) (some (← number b))
@@ -111,6 +121,7 @@ def finish (st : Buffer) (i a b : Nat) (goal : Raw) (binders : List String) (ari
   guard (shape = binders ∧ (arity = 0 → actual = goal))
   let (term,tags) ← st.graph.inspect b
   guard (consumeTags term tags = some [])
+  guard (Syntax.closedComparisons actual && Syntax.closedComparisons term)
   return ⟨i,a,b,term,st.graph.nodes.size,actual⟩
 
 def close (ctx : Context) (st : Buffer) (i : Nat) (name : String) (a b : Nat) :
@@ -179,8 +190,15 @@ def step (ctx : Context) (st : Buffer) (item : Item) : Option Buffer := do
 def order (roots : List Root) :=
   roots.flatMap fun r => [r.goal+1,r.value+1]
 
+-- These two constants have dedicated Raw constructors. They have
+-- declaration rows in a graph but no index in the source signature.
+def comparison (op : Raw) : Symbol := ⟨op,Eliminators.comparisonType,["arrow","arrow"]⟩
+
+def withComparisons (table : SymbolTable) : SymbolTable :=
+  (table.insert "lt" (comparison .lt)).insert "ne" (comparison .ne)
+
 def context (s : Schedule) (symbols : SymbolTable) : Context :=
-  ⟨symbols,Std.HashSet.ofList s.targets,s.decls.toArray,s.queries.toArray⟩
+  ⟨withComparisons symbols,Std.HashSet.ofList s.targets,s.decls.toArray,s.queries.toArray⟩
 
 end Roots
 open Roots
@@ -235,6 +253,23 @@ def read (s : Schedule) (dag : String) : Option (List Root) :=
   return valid (head ++ check ++ head ++ check) &&
     !valid (head ++ head ++ check ++ check) && !valid (head ++ check ++ check) &&
     !valid (head ++ check ++ "query (x)\n" ++ check) && !valid (head ++ check ++ head)
+
+-- The primitive type and the decision are independent syntax rows.
+-- Neither a different grade nor a different written binder can stand
+-- in for either erased arrow.
+#guard Id.run do
+  let some s := parse "a : type\nstep : ne 1 0 -o a\n%query a" | return false
+  let valid := fun tag cmp proof =>
+    let dag := "NO-LF-1\ntype\nconst a 0\nconst nat 0\n" ++ tag ++ " 2 0\narrow 0 2 3\n" ++
+      cmp ++ "\nnum 1\napp 5 6\nnum 0\napp 7 8\narrow 1 9 1\nconst step 10\n" ++
+      proof ++ "\napp 11 12\nquery (a)\ncheck 1 13\n"
+    match read s dag with
+    | some [r] => r.term == .app (.atom 4) .decide
+    | _ => false
+  return valid "arrow 0" "const ne 4" "decide" &&
+    ["pi 0","implicit 0","arrow 1"].all (fun tag => !valid tag "const ne 4" "decide") &&
+    ["const ne 3","const lt 4","def ne 4 0"].all (fun row => !valid "arrow 0" row "decide") &&
+    !valid "arrow 0" "const ne 4" "decide 9"
 
 #print axioms read
 end No.LFRelative.Sequence

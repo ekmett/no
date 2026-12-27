@@ -45,10 +45,33 @@ private theorem key_forward (σ : Eliminators.Signature) (a : Raw) :
   rw [spine_eq] at done
   exact done
 
+-- The literal operands determine the complete arithmetic judgment.
+-- A decision can be checked at this exact target but cannot infer one.
+inductive Decided : Raw → Prop where
+  | less {m n : Nat} : m < 2^256 → n < 2^256 → Core.Decides (.lt m n) →
+      Decided (.app (.app .lt (.num m)) (.num n))
+  | different {m n : Nat} : m < 2^256 → n < 2^256 → Core.Decides (.ne m n) →
+      Decided (.app (.app .ne (.num m)) (.num n))
+
+theorem Decided.evidence {a : Raw} (d : Decided a) :
+    ∃ t, Explicit.readTy [] a = some t ∧ Core.Has [] .decide t ∧
+      Quantitative.closed t .decide := by
+  have h : ∃ t, Explicit.readTy [] a = some t ∧ Core.Decides t := by
+    cases d with
+    | less _ _ ok => exact ⟨_,rfl,ok⟩
+    | different _ _ ok => exact ⟨_,rfl,ok⟩
+  obtain ⟨t,read,ok⟩ := h
+  refine ⟨t,read,.decide ok,?_⟩
+  simp [Quantitative.closed,Quantitative.verify,Core.check,
+    (Core.arithmetic_iff t).1.mpr ok,Quantitative.flow,Usage.run]
+
+#print axioms Decided.evidence
+
 -- The base rule reuses the existing quantitative spine checker.
 -- Additional rules carry the actual grade through every application.
 inductive Has : Eliminators.Signature → Raw → Raw → Flow → Prop where
   | spine : σ.check a t = some u → Has σ t a u
+  | decision : Decided a → Has σ .decide a .skip
   -- A small product can instantiate a type parameter. Formation checks
   -- both sides in erased mode. The product is never a live term.
   | productArg : Has σ f (.pi .zero .universe b) u →

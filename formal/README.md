@@ -1278,6 +1278,21 @@ recovers the root, flow and typed proof at each query position. Every
 query uses the same completed signature. Its answers add no names
 or assumptions.
 
+The sequence reader also permits `lt m n` and `ne m n` as types with
+explicit, bounded natural literals. The [primitive products](RawSpine.lean)
+erase both indices. A comparison is well formed even when false.
+For example, an opaque declaration can assume `lt 2 1`, but `decide`
+cannot supply that premise.
+
+At each occurrence, including repeated references to the same graph
+leaf, [the checker](LFRelativeConversion.lean) spends steps from the same
+budget and checks `decide` against the actual expected type. It does
+not evaluate arithmetic expressions or unfold names for the operands.
+[`converted_decide`](LFRelativeConversion.lean) recovers the exact
+comparison and empty usage flow. [`Decided.evidence`](SubjectFlow.lean)
+gives the corresponding closed quantitative arithmetic judgment.
+The enclosing application still uses its own argument grade.
+
 [Term checking](LFRelativeConversion.lean) keeps every successful
 one-layer comparison and its remaining allowance. After a completed
 mismatch, the checker can spend the remainder on a [common reduct](LFRelativeJoin.lean).

@@ -27,6 +27,36 @@ fn natural(k: &Kernel, n: Word) -> bool {
     !k.pool.negative(n) && k.pool.fits_bits(n, 256)
 }
 
+// Preserve the two original applications and both literal operands.
+// Checking the primitive identity excludes signed comparisons and any
+// user declaration that happens to have the same printed short name.
+fn comparison(k: &Kernel, t: Id) -> Option<(Id, Word, Word)> {
+    let Node::App(f, y) = k.node(t) else {
+        return None;
+    };
+    let Node::App(op, x) = k.node(f) else {
+        return None;
+    };
+    let (Node::Num(a), Node::Num(b)) = (k.node(x), k.node(y)) else {
+        return None;
+    };
+    (k.comparison_head(op)
+        && (k.declaration_is(op, "lt") || k.declaration_is(op, "ne"))
+        && natural(k, a)
+        && natural(k, b))
+    .then_some((op, a, b))
+}
+
+// A comparison matched as a unit still occupies five syntax nodes.
+// The caller has already charged the outer application.
+fn operands(k: &mut Kernel, left: &mut usize) -> Result<(), String> {
+    *left = left
+        .checked_sub(4)
+        .ok_or("linked LF comparison too large")?;
+    k.charge(4);
+    k.check_budget()
+}
+
 struct Tape<'a> {
     stream: Stream<'a>,
     rows: usize,
@@ -63,9 +93,9 @@ impl Tape<'_> {
         Ok(())
     }
 
-    // Revisit each occurrence, not just each syntax ID. The only types
-    // needed here are the binder and application grades on the checked
-    // spine. Conversion and linearity remain kernel obligations.
+    // A shared lambda can have different grades and a shared decide
+    // can have different expected comparisons. Revisit every occurrence
+    // under its actual checked spine.
     fn occurrence(
         &mut self,
         k: &mut Kernel,
@@ -77,6 +107,13 @@ impl Tape<'_> {
         match k.node(term) {
             Node::Const => Ok((self.row(k, format_args!("skip"))?, k.constant_type(term))),
             Node::Num(_) => Ok((self.row(k, format_args!("skip"))?, NAT)),
+            Node::Decide => {
+                let ty = expected.ok_or("decide needs a checked comparison")?;
+                if comparison(k, ty).is_none() || !k.decide(ty)? {
+                    return Err("expected a true literal comparison in linked event".into());
+                }
+                Ok((self.row(k, format_args!("skip"))?, ty))
+            }
             Node::Var(i) => {
                 let (&(q, ty), inner) = lookup(locals, i)?;
                 let row = match q {
@@ -264,6 +301,17 @@ impl Surface<'_> {
                 Ok(None)
             }
             (Node::App(f, x), Node::App(g, y)) => {
+                if let Some(cmp) = comparison(k, ty) {
+                    if depth + 2 > MAX_CHECK_DEPTH
+                        || self.written.contains(&raw)
+                        || self.written.contains(&f)
+                        || comparison(k, raw) != Some(cmp)
+                    {
+                        return Err("expected an explicit literal comparison".into());
+                    }
+                    operands(k, self.left)?;
+                    return Ok(Some(TYPE));
+                }
                 let Some(head) = self.explicit(k, f, g, depth + 1, false)? else {
                     return Err("linked application needs an explicit function domain".into());
                 };
@@ -350,14 +398,19 @@ fn answer(
 // A shared subexpression contributes at every use, including syntax
 // under an erased product which will yield just a single skip row.
 fn bounded(k: &mut Kernel, term: Id, globals: &HashSet<Id>) -> Result<(), String> {
-    let mut stack = vec![term];
+    let mut stack = vec![(term, false)];
     let mut remaining = NODES;
-    while let Some(i) = stack.pop() {
+    while let Some((i, under_product)) = stack.pop() {
         k.tick()?;
         remaining = remaining.checked_sub(1).ok_or("linked LF term too large")?;
         match k.node(i) {
-            Node::Lam(_, x) => stack.push(x),
-            Node::App(f, x) | Node::Pi(_, f, x, _) => stack.extend([f, x]),
+            Node::Lam(_, x) => stack.push((x, under_product)),
+            Node::App(..) if comparison(k, i).is_some() => operands(k, &mut remaining)?,
+            Node::App(f, x) => stack.extend([(f, under_product), (x, under_product)]),
+            Node::Pi(_, f, x, _) => stack.extend([(f, true), (x, true)]),
+            // An erased product has one skip row, so its interior cannot
+            // supply an occurrence at which to validate a decision.
+            Node::Decide if !under_product => (),
             Node::Var(_) | Node::Type => (),
             Node::Const if globals.contains(&i) => (),
             Node::Num(n) if natural(k, n) => (),
@@ -387,7 +440,7 @@ pub(super) fn run(
             // Only inspect complete lexer tokens. Grades 0 and 1 are
             // single characters and do not require a spelling check.
             t.public_marker
-                || t.text == "="
+                || matches!(t.text.as_str(), "=" | "<" | ">" | "!=" | "<=" | ">=")
                 || (t.text.len() > 1 && t.text.as_bytes()[0].is_ascii_digit() && !decimal(&t.text))
                 || (t.text.starts_with('%') && !matches!(t.text.as_str(), "%synth" | "%query"))
         })

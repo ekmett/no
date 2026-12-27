@@ -45,7 +45,9 @@ def split : Raw → List String → Option (Shape × List String)
   | .var _,ts => some (.leaf,ts)
   -- A bounded index in a declaration consumes no product marker.
   | .num n,ts => if n < 2^256 then some (.rigid,ts) else none
-  | .nat,ts | .universe,ts => some (.rigid,ts)
+  -- The comparison head consumes no product tag. Its indices are
+  -- ordinary applications, with their own syntax and scope checks.
+  | .lt,ts | .ne,ts | .nat,ts | .universe,ts => some (.rigid,ts)
   | _,_ => none
 
 def shape (ty : Raw) (binders : List String) : Option Shape := do
@@ -184,6 +186,8 @@ inductive Marked : Raw → List String → Shape → Prop where
   | atom (i) : Marked (.atom i) [] (.global i)
   | var (i) : Marked (.var i) [] .leaf
   | num {n} (bounded : n < 2^256) : Marked (.num n) [] .rigid
+  | less : Marked .lt [] .rigid
+  | different : Marked .ne [] .rigid
   | nat : Marked .nat [] .rigid
   | universe : Marked .universe [] .rigid
   | pi {q a b tag xs ys x y} (valid : tag ∈ ["arrow","pi","implicit"])

@@ -177,6 +177,14 @@ end
   return n+1 == 2^256 && renderCheck s q goal term == some (line "0") &&
     ["00","0x","0_"].all fun bad => (readCheck s q (line bad)).isNone
 
+-- An unused comparison premise carries no extra argument or
+-- binder tag into the selected caller.
+#guard Id.run do
+  let src := "win : type\nok : win\nf : lt 1 2 -> win\ng : ne 2 2 -o win\n%query win"
+  let some t := target src "unused.no" | return false
+  let .ok ws := t.solve | return false
+  return t.display ws == some "%check ok : win\n"
+
 -- A hole cannot make a numeral inhabit an unrelated opaque type.
 #guard ((target "a : type\np : a -> type\nyes : p 1\n%query p _" "domain.no").bind
   fun p => (p.proof none).toOption).isNone

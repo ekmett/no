@@ -85,21 +85,33 @@ private def Position.numeric : Position → Bool
   | .operand _ => true
   | _ => false
 
-private def atom (numeric : Bool) (g : Globals) (locals : Locals)
+private def Position.comparisons : Position → Bool
+  | .sequence | .operand true => true
+  | _ => false
+
+private def atom (pos : Position) (g : Globals) (locals : Locals)
     (nested : List String → Option (Term × List String)) :
     List String → Option (Term × List String)
   | "(" :: more => do
     let (t,")" :: tail) ← nested more | failure
     return (t,tail)
   | name :: tail => do
-    if numeric && name.front.isDigit then return ({raw := .num (← natural name)},tail)
-    return (← lookup g locals name,tail)
+    if pos.numeric && name.front.isDigit then return ({raw := .num (← natural name)},tail)
+    if let some t := lookup g locals name then return (t,tail)
+    -- Resolve shadowing first. Comparison heads consume exactly two
+    -- explicit slots and never enter the user declaration array.
+    guard pos.comparisons
+    let op ← match name with
+      | "lt" => some Raw.lt
+      | "ne" => some Raw.ne
+      | _ => none
+    return ({raw := op,pending := [false,false]},tail)
   | [] => none
 
 private def application (pos : Position) (g : Globals) (locals : Locals)
     (nested arg : List String → Option (Term × List String)) (ts : List String) :
     Option (Term × List String) := do
-  let (first,tail) ← atom pos.numeric g locals nested ts
+  let (first,tail) ← atom pos g locals nested ts
   let mut current := first
   let mut rest := tail
   for _ in [:256] do
@@ -110,7 +122,7 @@ private def application (pos : Position) (g : Globals) (locals : Locals)
       rest := after
     | t :: _ =>
       if t != "(" && !LFSyntax.identifier t && !(pos.argument.numeric && t.front.isDigit) then break
-      let (x,after) ← atom pos.argument.numeric g locals arg rest
+      let (x,after) ← atom pos.argument g locals arg rest
       current ← applyArg current x false
       rest := after
     | [] => break
@@ -163,9 +175,24 @@ private def readExpr (g : Globals) (locals : Locals) : Nat → Position → List
     let (body,rest) ← readExpr g (("",dom.params)::locals) n pos more
     return (← product "arrow" q 1 dom body,rest)
 
+-- Check a completed expression, so parentheses can enclose an
+-- application prefix. The same restriction applies to graph roots.
+def closedComparisons : Raw → Bool
+  | .lt | .ne => false
+  | .app (.app (.app .lt _) _) _ | .app (.app (.app .ne _) _) _ => false
+  | .app (.app .lt (.num m)) (.num n) | .app (.app .ne (.num m)) (.num n) =>
+    decide (m < 2^256 ∧ n < 2^256)
+  | .lam t | .neg t | .inj _ t | .proj _ t => closedComparisons t
+  | .pi _ a b | .app a b | .both a b | .pair a b | .ann a b
+  | .cut a b | .counter a b | .unpack a b => closedComparisons a && closedComparisons b
+  | .cases t a b => closedComparisons t && closedComparisons a && closedComparisons b
+  | _ => true
+
 def expression (g : Globals) (locals : Locals) (depth : Nat) (tokens : List String)
-    (lambdas : Bool := false) :=
-  readExpr g locals depth (if lambdas then .sequence else .plain) tokens
+    (lambdas : Bool := false) : Option (Term × List String) := do
+  let (t,rest) ← readExpr g locals depth (if lambdas then .sequence else .plain) tokens
+  if lambdas then guard (closedComparisons t.raw)
+  return (t,rest)
 
 def query (g : Globals) (locals : Locals) (depth : Nat) (tokens : List String) :=
   readExpr g locals depth .query tokens
@@ -213,6 +240,15 @@ structure Written (c : Context) (name : String) (fields : List String) (t : Synt
   line : ";" ∉ fields
   syntaxRead : Syntax.expression c.names [] 257 (fields ++ [";"]) lambdas = some (t,[";"])
   budget : t.nodes ≤ c.budget
+
+theorem Written.closed {c name fields t} (h : Written c name fields t true) :
+    Syntax.closedComparisons t.raw := by
+  have hit := h.syntaxRead
+  simp [Syntax.expression,guard,Option.bind_eq_some_iff] at hit
+  obtain ⟨_,_,_,closed,rfl,_⟩ := hit
+  exact closed
+
+#print axioms Written.closed
 
 private theorem split_line (ts : List String) :
     let pair := ts.span (· != ";")

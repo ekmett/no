@@ -24,6 +24,7 @@ structure Bound (s : Schedule) (st : Buffer) (item : Item) (r : Root) : Prop whe
       item.text.splitOn " " = ["check",toString r.goal,toString r.value] ∧
       st.graph.inspect r.goal = some (r.actual,[]) ∧ (q.arity = 0 → r.actual = q.goal))
   body : ∃ tags, st.graph.inspect r.value = some (r.term,tags) ∧ consumeTags r.term tags = some []
+  closed : Syntax.closedComparisons r.actual ∧ Syntax.closedComparisons r.term
   size : r.frontier = st.graph.nodes.size
   boundary : r.frontier = max (frontier st) (max (r.goal+1) (r.value+1))
 
@@ -38,7 +39,7 @@ def Spelling (s : Schedule) (st : Buffer) (text : String) (d : Declaration) :=
 structure Registered (s : Schedule) (table : SymbolTable) (st : Buffer)
     (text : String) (d : Declaration) : Prop where
   address : d.address = st.graph.nodes.size
-  symbol : table[d.name]? = some d.symbol
+  symbol : (withComparisons table)[d.name]? = some d.symbol
   active : ∃ i rest, st.pending = i::rest ∧ ∀ j, d.symbol.head = .atom (j+3) → j < min i s.decls.length
   metadata : d.info = []
   earlier : d.atTy < d.address
@@ -56,9 +57,9 @@ private theorem closed {more : List Nat} {x y : String}
     (hit : close (context s table) st i name a b = some r) :
     r.ordinal = i ∧ Bound s st item r := by
   simp [close,finish,context,guard,Option.bind_eq_some_iff] at hit
-  obtain ⟨e,here,⟨rfl,_⟩,lim,actual,shape,root,⟨rfl,same⟩,t,tags,val,check,rfl⟩ := hit
+  obtain ⟨e,here,⟨rfl,_⟩,lim,actual,shape,root,⟨rfl,same⟩,t,tags,val,check,closed,rfl⟩ := hit
   exact ⟨rfl,⟨more,due⟩,.inl ⟨e,here,mark,by simp [row,digits ax,digits by'],root,same⟩,
-    ⟨tags,val,check⟩,rfl,by simpa using lim⟩
+    ⟨tags,val,check⟩,closed,rfl,by simpa using lim⟩
 
 private theorem answered {more : List Nat} {line x y : String}
     (due : st.pending = i :: more) (mark : item.annotation = some line)
@@ -67,9 +68,9 @@ private theorem answered {more : List Nat} {line x y : String}
     (hit : answer (context s table) st i line a b = some r) :
     r.ordinal = i ∧ Bound s st item r := by
   simp [answer,finish,context,guard,Option.bind_eq_some_iff] at hit
-  obtain ⟨late,q,here,rfl,lim,actual,shape,root,⟨rfl,same⟩,t,tags,val,check,rfl⟩ := hit
+  obtain ⟨late,q,here,rfl,lim,actual,shape,root,⟨rfl,same⟩,t,tags,val,check,closed,rfl⟩ := hit
   exact ⟨rfl,⟨more,due⟩,.inr ⟨q,late,here,mark,by simp [row,digits ax,digits by'],root,same⟩,
-    ⟨tags,val,check⟩,rfl,by simpa using lim⟩
+    ⟨tags,val,check⟩,closed,rfl,by simpa using lim⟩
 
 private theorem change (hit : step (context s table) st item = some out) :
     (∃ i more r, st.pending = i::more ∧ r.ordinal = i ∧ Bound s st item r ∧
@@ -211,6 +212,8 @@ private theorem added {more : List Nat} (due : st.pending = i::more)
        ∃ d, next.decls = d::st.graph.decls ∧ Registered s table st text d) := by
   unfold node at ok
   obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  split at ok
+  · cases ok; exact ⟨Array.size_push _,.inl rfl⟩
   split at ok
   · rename_i name x row
     obtain ⟨j,hit,ok⟩ := Option.bind_eq_some_iff.mp ok
@@ -393,6 +396,40 @@ theorem Authenticated.answer {roots : List Root} {q : Query}
 
 #print axioms Authenticated.answer
 
+-- Comparison constants retain both written arrow tags at an earlier
+-- type address. In particular, neither may be supplied as a definition.
+theorem Registered.at_comparison {op : Raw} (row : Registered s table st text d)
+    (name : (d.name = "lt" ∧ op = .lt) ∨ (d.name = "ne" ∧ op = .ne)) :
+    d.symbol.head = op ∧ d.atTy < d.address ∧
+      st.graph.inspect d.atTy = some (Eliminators.comparisonType,["arrow","arrow"]) ∧
+      text.splitOn " " = ["const",d.name,toString d.atTy] := by
+  have reg := row.symbol
+  have symbol : d.symbol = comparison op := by
+    rcases name with ⟨lt,rfl⟩ | ⟨ne,rfl⟩
+    · simp only [withComparisons,lt,Std.HashMap.getElem?_insert] at reg
+      exact (Option.some.inj reg).symm
+    · simp only [withComparisons,ne,Std.HashMap.getElem?_insert] at reg
+      exact (Option.some.inj reg).symm
+  refine ⟨by rw [symbol]; rfl,row.earlier,by rw [row.checked,symbol]; rfl,?_⟩
+  rcases row.origin with ⟨line,_⟩ | ⟨_,_,_,link⟩
+  · exact line
+  rcases link with ⟨void,_⟩ | ⟨_,_,eq,_⟩
+  · simp [void] at name
+  rw [symbol] at eq
+  rcases name with ⟨_,rfl⟩ | ⟨_,rfl⟩ <;> contradiction
+
+-- The syntax table and postorder checker both see a leaf. There
+-- is no graph-supplied type, child address or declaration to trust.
+theorem decide_leaf {ctx : Roots.Context} (ok : node ctx st i "decide" = some next) :
+    next.nodes[st.graph.nodes.size]? = some ⟨.decide,1,1⟩ ∧
+    next.order[st.graph.order.size]? = some ⟨[],true⟩ ∧ next.decls = st.graph.decls := by
+  simp [node,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨_,rfl⟩ := ok
+  simp [decision]
+
+#print axioms Registered.at_comparison
+#print axioms decide_leaf
+
 -- The declaration index is a mixed source slot. It need not equal
 -- the graph address occupied by a const or def row.
 theorem Registered.at_user (known : dictionary (source s) = some table)
@@ -402,7 +439,13 @@ theorem Registered.at_user (known : dictionary (source s) = some table)
     ∃ i more, st.pending = i::more ∧ slot < i := by
   obtain ⟨i,more,h,lt⟩ := row.active
   refine ⟨?_,i,more,h,Nat.lt_of_lt_of_le (lt slot head) (Nat.min_le_left ..)⟩
-  have mem := (LFRelative.lookup_iff known _ _).mp row.symbol
+  have reg := row.symbol
+  simp only [withComparisons,Std.HashMap.getElem?_insert] at reg
+  split at reg
+  · rw [← Option.some.inj reg] at head; contradiction
+  split at reg
+  · rw [← Option.some.inj reg] at head; contradiction
+  have mem := (LFRelative.lookup_iff known _ _).mp reg
   rcases List.mem_append.mp mem with base|user
   · simp [builtinSymbols,intTy,voidTy,widen] at base
     rcases base with ⟨_,eq⟩|⟨_,eq⟩|⟨_,eq⟩|⟨_,eq⟩ <;> simp [eq] at head <;> omega
@@ -424,7 +467,7 @@ theorem Registered.previous_root (known : dictionary (source s) = some table)
   · exact False.elim (plain _ head synth)
   rcases link with ⟨void,_⟩|⟨prior,mem,eq,ty,value⟩
   · have reg := row.symbol
-    rw [void] at reg
+    simp [void,withComparisons,Std.HashMap.getElem?_insert] at reg
     have special : table["void"]? = some ⟨voidTy,.universe,[]⟩ :=
       (LFRelative.lookup_iff known _ _).mpr (by simp [Source.symbols,builtinSymbols])
     rw [Option.some.inj (reg.symm.trans special)] at head

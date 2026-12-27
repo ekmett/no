@@ -98,6 +98,7 @@ theorem weaken_has {t a u} (ok : Has σ t a u) (tail : Telescope)
     {more} (add : Extends σ.globals more) :
     Has {σ with locals := σ.locals ++ tail, globals := more} t a u := by
   induction ok with
+  | decision d => exact .decision d
   | spine hit => exact .spine ((weaken _ tail _ add).2 _ _ hit)
   | productArg _ formed fn => exact .productArg (fn add) (weaken_formed formed tail add)
   | familyArg _ dom body fn =>

@@ -71,6 +71,9 @@ theorem aliases_forward (p n t) : Forward p t (aliases p n t) := by
   | neg _ a => exact .neg a
   | _ => exact .refl
 
+-- Both indices of the primitive natural predicates are erased.
+abbrev comparisonType := Raw.pi .zero .nat (.pi .zero .nat .universe)
+
 structure Signature where
   env : Prefix
   globals : Nat → Option Raw
@@ -236,6 +239,7 @@ def infer (s : Signature) (t : Raw) (expand : Bool := false) : Option Spine :=
     return {rest := lift (i+1) 0 a, flow := Quantitative.lookup (s.locals.map Prod.fst) i}
   | .nat => some {rest := .universe}
   | .num _ => some {rest := .nat}
+  | .lt | .ne => some {rest := comparisonType}
   | .add | .mul => some {rest := .pi .one .nat (.pi .one .nat .nat)}
   | .app f x => do
     let head := s.view expand (← s.infer f expand)
@@ -311,7 +315,7 @@ theorem argument_of_check {s : Signature} {expand : Bool} {a x : Raw} {u : Flow}
 -- The existing record language has no field for a product binder
 -- inside the caller. Every strict derivation stays in this grammar.
 def plainTerm : Raw → Bool
-  | .atom _ | .var _ | .num _ | .add | .mul | .nat => true
+  | .atom _ | .var _ | .num _ | .add | .mul | .lt | .ne | .nat => true
   | .app f x => plainTerm f && plainTerm x
   | .lam t => plainTerm t
   | _ => false

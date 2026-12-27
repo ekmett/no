@@ -10,7 +10,7 @@ open Eliminators (telescope aliases instantiate contract)
 
 private def rigidHead : Raw → Bool
   | .atom i => i != 1
-  | .num _ | .nat | .universe => true
+  | .num _ | .lt | .ne | .nat | .universe => true
   | .app f _ => rigidHead f
   | _ => false
 
