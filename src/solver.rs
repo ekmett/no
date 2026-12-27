@@ -15,6 +15,7 @@ mod coordinates;
 mod cover;
 #[path = "db.rs"]
 mod db;
+mod fair;
 #[path = "integer_domain.rs"]
 mod integer_domain;
 mod matching;
@@ -3372,6 +3373,9 @@ fn drive(
     if let Some((_, cache)) = &decoder {
         cache.track(&mut initial);
     }
+    let ordered =
+        decoder.is_none() && !matches!(output, Output::Assignment(_) | Output::Census(..));
+    let mut queue = fair::Queue::new(*budget);
     let mut s = initial;
     let mut stack = Vec::<(Branch, Choice, usize, wake::Watch)>::new();
     // Each live DFS save retains at most one fixed-size reader table.
@@ -3413,7 +3417,9 @@ fn drive(
     };
     let p = &mut *replay.pool;
     let trial = &mut replay.trial;
+    let mut next = None;
     loop {
+        let mut expired;
         let choice = 'search: loop {
             // Reading a proof into a value needs one heap node per
             // selected instance. Check the whole allocation up front.
@@ -3421,7 +3427,15 @@ fn drive(
                 Some(Goal::ProofValue(_, start, _)) => s.heap.len() + (s.proofs.len() - *start),
                 _ => s.heap.len(),
             };
-            if *budget == 0 || !within_limits(heap, suspended) {
+            // A trial owns a pool rewind. Switch tasks only between
+            // complete proposals so sibling allocations cannot be lost.
+            expired = *budget <= queue.stop
+                && trial.is_none()
+                && (!stack.is_empty() || queue.pending > 0);
+            if *budget == 0
+                || !within_limits(heap + queue.heap, suspended + queue.pending)
+                || expired && !queue.charge(&s, &stack, suspended, budget)
+            {
                 if matches!(output, Output::Census(..)) {
                     return Err(if *budget == 0 {
                         "budget_exhausted"
@@ -3444,6 +3458,9 @@ fn drive(
                 }
                 out.push_str("budget_exhausted\n");
                 return Ok(out);
+            }
+            if next.is_some() || expired {
+                break None;
             }
             *budget -= 1;
             // A domain check is the final query obligation. Ordinary
@@ -4063,7 +4080,29 @@ fn drive(
             p.rewind(saved.mark);
             continue;
         }
-        let (choice, i) = if let Some(choice) = choice {
+        if expired || choice.is_none() && next.is_none() && stack.is_empty() && queue.pending > 0 {
+            if expired {
+                queue.park(fair::Work {
+                    state: s,
+                    stack,
+                    watched,
+                    suspended,
+                    retry,
+                    next: None,
+                });
+            }
+            let job = queue.next(*budget).unwrap();
+            s = job.state;
+            stack = job.stack;
+            watched = job.watched;
+            suspended = job.suspended;
+            retry = job.retry;
+            next = job.next;
+            continue;
+        }
+        let (choice, i) = if let Some(resume) = next.take() {
+            resume
+        } else if let Some(choice) = choice {
             (choice, 0)
         } else if let Some((saved, choice, next, index)) = stack.pop() {
             saved.restore(&mut s);
@@ -4102,6 +4141,9 @@ fn drive(
                 more
             }
         };
+        if ordered && more && trial.is_none() {
+            queue.split(*budget);
+        }
         let saved = more.then(|| Branch::save(&mut s));
         choice.resume(prog, p, &mut s, i);
         if let Some(saved) = saved {

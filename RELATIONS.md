@@ -1120,7 +1120,7 @@ introduce LF assumptions. Use `--certify` with a trusted signature to check
   depth of the emitted terms separately. These output errors also stop
   sampling before the affected path can count toward an answer or failure.
 
-Ordinary depth-first search [records mutations](src/solver/trail.rs) so each
+Ordinary first-order search [records mutations](src/solver/trail.rs) so each
 sibling starts with the same bindings, pending goals and evidence as its
 parent had at the choice. Backtracking undoes writes to older heap slots in
 reverse order and discards slots and proof records added since the choice.
@@ -3340,9 +3340,21 @@ keeps its original address.
 In a file with [synthesis requests](LF.md#addressing-synthesis-choices),
 one address covers the bindings and the subsequent query derivations.
 A failed query can send ordinary search back to a different binding.
-For a first-order query on its own, default search tries alternatives
-in depth-first order. Without synthesis, decoding requires exactly one
-query and uses its first-order projection. A query that requires
+For a first-order query on its own, default search starts depth first.
+When a path uses its slice of the remaining steps, the
+[solver](src/solver/fair.rs) saves its current continuation and gives
+a waiting sibling a turn. Resumed paths get longer slices. Copying a
+sibling's prefix costs steps, and all paths share the query budget.
+
+A later sibling can therefore answer first. For example, if the first
+rule for `p` calls a looping relation and the second proves `p 7` directly,
+the solver can still return `p 7`. With `%query all`, it can report that
+answer followed by `budget_exhausted` while the loop remains live.
+A completed enumeration keeps each successful derivation, including
+repeated answers, but the order can change when a path yields.
+
+Without synthesis, decoding requires exactly one query and uses its
+first-order projection. A query that requires
 [higher-order LF resolution](LF.md#shared-unknowns-in-higher-order-judgments)
 can be rejected or leave branches unresolved.
 

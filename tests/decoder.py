@@ -1655,7 +1655,17 @@ later : (0 x y : int) ->
     missing="p : nat -> type\na : p 0\n%query p (X*0)"
     assert "unresolved" in run(missing,"--draw-answers",error=True)
     loop="%rule loop : spin X -> spin X\n%rule l : spin X -> p X\n%rule r : p 7\n%query p _"
-    assert run(loop,"--steps","1024")==["budget_exhausted"]
+    assert run(loop,"--steps","1024")==["p 7"]
+    assert run(loop.replace("%query", "%query all"),"--steps","1024")==["p 7", "budget_exhausted"]
+    # A slow middle leaf yields to a sibling. Resuming after an answer
+    # must preserve its other pending alternatives and their multiplicities.
+    delay = "%rule tick : step0\n" + "".join(
+        f"%rule tick{i} : step{i} -> step{i} -> step{i+1}\n" for i in range(12))
+    nested = (delay + "%rule x : q 1\n%rule z : step12 -> q 2\n%rule w : q 1\n"
+              "%rule nested : q X -> p X\n%rule sibling : p 3\n%query all p _")
+    partial = run(nested, "--steps", "4096")
+    assert "p 1" in partial and "p 3" in partial and partial[-1] == "budget_exhausted"
+    assert Counter(run(nested)) == Counter(["p 1", "p 2", "p 1", "p 3"])
     assert run(loop,"--bit-depth","1","--steps","1024")==["1 [0b0.1, 0b1) p 7"]
     assert run("%query nth _ [3,5,6] 5","--bits","011")[0].endswith("nth 2 [3, 5, 6] 5")
     typed = "p : nat -> type\na : p 10\nb : p 20\nc : p 30\n%query p _"
@@ -1665,6 +1675,11 @@ later : (0 x y : int) ->
     assert run(typed,"--proof","--bit-depth","3")[0] in [f"%check {name} : (p {n})" for name,n in zip("abc",[10,20,30])]
     assert "depth_exhausted" in run(typed,"--proof","--bit-depth","1",error=True)
     blocked = "p : nat -> type\nspin : nat -> type\nstuck : spin 2 -> spin 2\nfirst : spin 2 -> p 2\nok : p 3\n%query p _"
+    assert run(blocked, "--steps", "1024") == ["p 3"]
+    assert run(blocked, "--proof", "--steps", "1024") == ["%check ok : (p 3)"]
+    graph = Path(directory) / "fair.graph"
+    graph.write_text("\n".join(run(blocked, "--proof-graph", "--steps", "1024")) + "\n")
+    assert run(blocked, "--verify-proof", graph) == ["verified 1 LF obligation"]
     assert run(blocked,"--proof","--bit-depth","1","--steps","1024")==["%check ok : (p 3)"]
     sudoku=(examples/"sudoku.no").read_text()
     answer=run(sudoku)[0]
