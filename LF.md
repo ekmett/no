@@ -2899,7 +2899,7 @@ fact : p 1 2
 
 The answer `%check fact : (p 1 2)` keeps the written `1` and supplies
 `2` for `X`. This reader does not insert conversions from `nat` to
-`int`. Variable heads, arithmetic, signed literals, `public` and
+`int`. Variable heads, arithmetic expressions, signed literals, `public` and
 `%query all` are outside this query fragment. An unsupported query
 cannot be dropped to verify just the bindings. See
 [checking two claims together](#checking-two-claims-together).
@@ -2928,9 +2928,30 @@ The answer `%check join decide (lift (i => i)) : win` uses `decide`
 at the expected type `lt 1 2`. Every occurrence must prove its own
 comparison. A named hypothesis instead relies on its declaration.
 The [public event reader](BACKEND.md#event-rows-for-several-bindings)
-checks these comparisons on the graph. The query itself still needs a
-declared head. The [Gold walkthrough](proof/lean/README.md#a-comparison-and-a-function-argument)
+checks these comparisons on the graph. The
+[Gold walkthrough](proof/lean/README.md#a-comparison-and-a-function-argument)
 checks this example both as a public graph and from the source alone.
+
+A query can also ask for the comparison directly. Supply both operands
+in prefix form, using literals or names of type `nat`. These positions
+cannot be query variables. For example, try `no-lean --spine-proof`
+on this file.
+
+```no
+mark : nat -> type
+one : mark 1
+two : mark 2
+%synth n : nat
+%query lt 1 n
+%query mark n
+%query ne n 1
+```
+
+The plan chooses `n = 2` and uses `decide`, `two` and `decide`
+in that order. Both comparison goals keep the name `n`. A declared
+proof of the exact comparison can also answer a query. For example,
+given `assume : lt 3 1`, the reader accepts `%check assume : (lt 3 1)`
+relative to that assumption. It rejects `decide` at the same goal.
 
 A file can also contain several `%synth` goals. Lean checks every
 binding of the same graph in source order. Each earlier result has

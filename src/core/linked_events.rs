@@ -57,6 +57,10 @@ impl InputNat {
     }
 }
 
+fn natural_comparison(k: &Kernel, op: Id) -> bool {
+    k.comparison_head(op) && (k.declaration_is(op, "lt") || k.declaration_is(op, "ne"))
+}
+
 // Compare the primitive and original operand identities before consulting
 // any binding values. A hypothesis needs only a well-typed comparison.
 fn comparison(k: &Kernel, globals: &Globals, t: Id) -> Option<(Id, InputNat, InputNat)> {
@@ -66,7 +70,7 @@ fn comparison(k: &Kernel, globals: &Globals, t: Id) -> Option<(Id, InputNat, Inp
     let Node::App(op, x) = k.node(f) else {
         return None;
     };
-    if !k.comparison_head(op) || !(k.declaration_is(op, "lt") || k.declaration_is(op, "ne")) {
+    if !natural_comparison(k, op) {
         return None;
     }
     Some((
@@ -265,7 +269,17 @@ impl Surface<'_> {
                 return Ok(None);
             }
         }
-        let (goal, ty) = self.spine(k, t, depth, names)?;
+        let (goal, ty, primitive) = self.spine(k, t, depth, names)?;
+        // A primitive comparison can only be the entire checked goal.
+        // Its two operands must already be fixed before lowering.
+        if primitive
+            && (depth != 1
+                || goal
+                    .and_then(|id| comparison(k, self.globals, id))
+                    .is_none())
+        {
+            return Err("expected a ground linked comparison query".into());
+        }
         // The outer goal must be saturated. A prefix in an operand
         // keeps its residual function type. Certificate::query checks
         // that type at the actual domain and we compare the exact spine.
@@ -281,19 +295,20 @@ impl Surface<'_> {
         t: Id,
         depth: usize,
         names: &mut HashSet<String>,
-    ) -> Result<(Option<Id>, Id), String> {
+    ) -> Result<(Option<Id>, Id, bool), String> {
         self.query_node(k, depth)?;
         match k.node(t) {
             Node::Symbol(_) => {
                 let name = k.spelling(t).ok_or("expected linked query name")?;
                 let id = k.lookup(name)?;
-                if !query_name(k, self.globals, id) {
+                let primitive = natural_comparison(k, id);
+                if !primitive && !query_name(k, self.globals, id) {
                     return Err("expected a declared linked query name".into());
                 }
-                Ok((Some(id), k.constant_type(id)))
+                Ok((Some(id), k.constant_type(id), primitive))
             }
             Node::App(f, x) => {
-                let (f, ty) = self.spine(k, f, depth + 1, names)?;
+                let (f, ty, primitive) = self.spine(k, f, depth + 1, names)?;
                 let Node::Pi(_, _, rest, binder) = k.node(ty) else {
                     return Err("linked query exceeds written parameters".into());
                 };
@@ -301,7 +316,11 @@ impl Surface<'_> {
                     return Err("linked query argument visibility mismatch".into());
                 }
                 let x = self.pattern(k, x, depth + 1, names)?;
-                Ok((f.zip(x).map(|(f, x)| k.push(Node::App(f, x))), rest))
+                Ok((
+                    f.zip(x).map(|(f, x)| k.push(Node::App(f, x))),
+                    rest,
+                    primitive,
+                ))
             }
             _ => Err("expected an explicit linked query".into()),
         }
@@ -394,6 +413,9 @@ fn answer(
     globals: &Globals,
     mut required: HashSet<Id>,
 ) -> Result<(), String> {
+    // The fixed goal has already matched its canonical syntax. Only
+    // this outer operator may be a primitive during the name check.
+    let primitive = comparison(k, globals, goal).map(|cmp| cmp.0);
     let mut stack = vec![(Some(raw), goal)];
     let mut remaining = NODES;
     while let Some((expected, t)) = stack.pop() {
@@ -408,7 +430,7 @@ fn answer(
                     return Err("linked query changed its written numeral".into());
                 }
             }
-            Node::Const if query_name(k, globals, t) => {
+            Node::Const if Some(t) == primitive || query_name(k, globals, t) => {
                 if let Some(i) = fixed {
                     if !matches!(k.node(i), Node::Symbol(_)) || k.spelling(i) != k.spelling(t) {
                         return Err("linked query changed its written name".into());

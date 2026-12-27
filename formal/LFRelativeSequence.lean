@@ -95,6 +95,37 @@ theorem pattern_arity {c : Context} {t : Raw} {args : List String} {row : String
 
 #print axioms pattern_arity
 
+-- Only a complete ground comparison can replace the registered
+-- family head. Spell each name in the same completed context as
+-- an ordinary query, without unfolding definitions.
+private def comparisonRow (c : Context) (arity : Nat) (name : String) (x y : Raw) :
+    Option String := do
+  guard (arity = 0 ∧ Syntax.comparisonInput c.decls c.decls.size x ∧
+    Syntax.comparisonInput c.decls c.decls.size y)
+  let left ← render c x [] false
+  let right ← render c y [] false
+  return "(" ++ name ++ " " ++ left ++ " " ++ right ++ ")"
+
+def registration (c : Context) (arity : Nat) : Raw → Option String
+  | .app (.app .lt x) y => comparisonRow c arity "lt" x y
+  | .app (.app .ne x) y => comparisonRow c arity "ne" x y
+  | goal => pattern c goal []
+
+theorem registration_cases {c : Context} {arity : Nat} {goal : Raw} {row : String}
+    (ok : registration c arity goal = some row) :
+    pattern c goal [] = some row ∨
+    arity = 0 ∧ ∃ op x y, (op = .lt ∨ op = .ne) ∧ goal = .app (.app op x) y ∧
+      Syntax.comparisonInput c.decls c.decls.size x ∧ Syntax.comparisonInput c.decls c.decls.size y := by
+  unfold registration at ok
+  split at ok
+  · rename_i x y
+    simp [comparisonRow,guard,Option.bind_eq_some_iff] at ok
+    exact .inr ⟨ok.1.1,.lt,x,y,.inl rfl,rfl,ok.1.2⟩
+  · rename_i x y
+    simp [comparisonRow,guard,Option.bind_eq_some_iff] at ok
+    exact .inr ⟨ok.1.1,.ne,x,y,.inr rfl,rfl,ok.1.2⟩
+  · exact .inl ok
+
 def rigidHead (t : Raw) : Bool := !(t matches .var _)
 
 def instantiateSlots (names : List String) (t : Raw) : Option (Raw × Numbering) :=
@@ -109,7 +140,7 @@ def requests (c : Context) : List (List String) → Nat → Option (List Query)
     guard (t.nodes ≤ left)
     let (goal,slots) ← instantiateSlots names t.raw
     guard (rigidHead goal && decide (slots.next ≤ t.nodes))
-    let row ← pattern c goal []
+    let row ← registration c slots.next goal
     return ⟨goal,"query " ++ row,slots.next⟩ :: (← requests c more (left-t.nodes))
 
 def splitQuery (fields : List String) : Option (List String × List String) := do
@@ -160,20 +191,24 @@ inductive Requested (c : Context) : List (List String) → Nat → List Query �
       (small : t.nodes ≤ left)
       (positions : instantiateSlots names t.raw = some (goal,slots))
       (rigid : (rigidHead goal && decide (slots.next ≤ t.nodes)) = true)
-      (raw : pattern c goal [] = some row)
+      (raw : registration c slots.next goal = some row)
       (tail : Requested c more (left-t.nodes) qs) :
       Requested c (fields::more) left (⟨goal,"query " ++ row,slots.next⟩::qs)
 
 theorem Requested.root_arity {c : Context} {xs : List (List String)} {left j : Nat}
     {qs : List Query} {q : Query} (h : Requested c xs left qs) (atQuery : qs[j]? = some q) :
-    ∃ i d ps, (Eliminators.spine q.goal).1 = .atom (i+3) ∧ c.decls[i]? = some d ∧
-      c.names[d.name]? = some (i,ps) ∧ (Eliminators.spine q.goal).2.length = ps.length := by
+    (∃ i d ps, (Eliminators.spine q.goal).1 = .atom (i+3) ∧ c.decls[i]? = some d ∧
+      c.names[d.name]? = some (i,ps) ∧ (Eliminators.spine q.goal).2.length = ps.length) ∨
+    q.arity = 0 ∧ ∃ op x y, (op = .lt ∨ op = .ne) ∧ q.goal = .app (.app op x) y ∧
+      Syntax.comparisonInput c.decls c.decls.size x ∧ Syntax.comparisonInput c.decls c.decls.size y := by
   induction h generalizing j with
   | done => contradiction
   | ask _ _ _ _ _ _ raw _ ih =>
     cases j with
     | succ k => exact ih (j:=k) atQuery
-    | zero => cases atQuery; exact pattern_arity raw
+    | zero =>
+      cases atQuery
+      exact (registration_cases raw).imp_left pattern_arity
 
 #print axioms Requested.root_arity
 
@@ -303,6 +338,17 @@ theorem parse_iff {src} : parse src = some s ↔ Parsed src s := by
     (parse (start ++ "ne 0 n")).isSome &&
     (parse (start ++ "(0 n : nat) -> lt n k")).isNone &&
     (parse (start ++ "lt n later\nlater : nat\n%query result\nresult : type")).isNone
+
+-- A direct comparison names the completed declaration, even when
+-- the query comes first. The annotation never replaces it by a value.
+#guard Id.run do
+  let later := "\n%synth n : nat"
+  let some s := parse ("%query lt 1 n" ++ later ++ "\n%query ne n 0") | return false
+  let [a,b] := s.queries | return false
+  return a.arity == 0 && b.arity == 0 && a.pattern == "query (lt 1 (n))" &&
+    b.pattern == "query (ne (n) 0)" &&
+    ["lt","ne 1","lt 1 n 3","ne {n} 0","lt 1 _","lt N n","lt 1 (of_nat n)"].all
+      (fun bad => (parse ("%query " ++ bad ++ later)).isNone)
 
 #print axioms parse_iff
 end No.LFRelative.Sequence

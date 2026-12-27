@@ -199,11 +199,12 @@ theorem Requested.slots {c : Context} {fields : List (List String)} {left : Nat}
     | succ k => exact ih (j:=k) row
     | zero =>
       cases row
+      have family := (registration_cases raw).resolve_right (fun h => openQuery h.1)
       unfold instantiateSlots at allocated
       split at allocated
       · cases allocated; exact False.elim (openQuery rfl)
       obtain ⟨vs,occ,trace,stable,full⟩ := stable_slots allocated
-      exact ⟨_,_,_,_,_,_,rfl,localNames,written,raw,rfl,occ,trace,stable,full,rfl⟩
+      exact ⟨_,_,_,_,_,_,rfl,localNames,written,family,rfl,occ,trace,stable,full,rfl⟩
 
 #print axioms allocation
 #print axioms Numbered.first

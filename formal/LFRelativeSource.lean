@@ -86,7 +86,7 @@ private def Position.numeric : Position → Bool
   | _ => false
 
 private def Position.comparisons : Position → Bool
-  | .sequence | .operand true => true
+  | .sequence | .query | .operand true => true
   | _ => false
 
 private def atom (pos : Position) (g : Globals) (locals : Locals)

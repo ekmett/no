@@ -223,6 +223,27 @@ end
     (readBinding scope "ok = decide 1\n").isNone &&
     (readCheck s q "%check (step {decide}) : (p n)\n").isNone
 
+-- A decision is a proof of the selected comparison. A declared
+-- hypothesis keeps its own address even for a false literal comparison.
+#guard Id.run do
+  let some s := LFRelative.Sequence.parse
+    "p : nat -> type\none : p 1\ntwo : p 2\n%synth n : nat\n%synth m : nat\n\
+     same : lt 2 1\n%query lt 2 1\n%query ne n m\n%query p X"
+    | return false
+  let [fact,both,user] := s.queries | return false
+  let named := "%check same : (lt 2 1)\n"
+  let some (a,t) := readCheck s fact named | return false
+  let decision := "%check decide : (ne n m)\n"
+  -- Lexical checking of the names is independent of the selected
+  -- values. Unknown operands alone cannot pass record checking.
+  let some (b,.decide) := readCheck s both decision | return false
+  return renderCheck s fact a t == some named &&
+    renderCheck s both b .decide == some decision &&
+    (readCheck s fact "%check decide : (lt 2 1)\n").isNone &&
+    (readCheck s user "%check decide : (ne 1 2)\n").isNone &&
+    ["ne m n","lt n m","ne n m m","ne {n} m","ne n 2"].all fun wrong =>
+      (readCheck s both ("%check decide : (" ++ wrong ++ ")\n")).isNone
+
 -- A hole cannot make a numeral inhabit an unrelated opaque type.
 #guard ((target "a : type\np : a -> type\nyes : p 1\n%query p _" "domain.no").bind
   fun p => (p.proof none).toOption).isNone

@@ -75,12 +75,29 @@ private def spellSpine (rows : Array Global) (decls : Array LFRelative.Entry) :
     return (← finish (want.map Prod.fst) (.name name) form n,(← decls[i]?).ty)
   | _,_,_,_ => none
 
+-- Primitive heads are reserved for saturated query goals. Their two
+-- explicit fields retain the original names, even for known naturals.
+private def spellGoal (rows : Array Global) (ds : Array LFRelative.Entry)
+    (fuel : Nat) (goal : Raw) : Option Part := do
+  unless LFRelative.comparison goal do
+    return (← spellSpine rows ds 256 fuel none goal).1
+  -- Pay for the head and its two applications before spelling the fields.
+  guard (3 ≤ fuel && LFRelative.Syntax.closedComparisons ds ds.size goal)
+  let .app (.app op x) y := goal | failure
+  let name ← match op with
+    | .lt => some "lt"
+    | .ne => some "ne"
+    | _ => none
+  let (a,_) ← spellSpine rows ds 254 (fuel-3) (some (.rigid,.nat)) x
+  let (b,_) ← spellSpine rows ds 255 a.left (some (.rigid,.nat)) y
+  return ⟨.app false (.app false (.name name) a.expr) b.expr,.rigid,b.left⟩
+
 -- Preserve the ordinary proof grammar, including lambda readback.
 -- Only a declared application can add literal or decision operands.
 private def spellProof (s : Source) (rows : Array Global) (term : Raw) : Option Part := do
   let goal ← goalShape s
   if let some p := spell rows 256 32768 [] (some goal) term then return p
-  let .app .. := term | failure
+  guard (term matches .app .. | .decide)
   return (← spellSpine rows s.decls.toArray 256 32768 (some (goal,s.goal)) term).1
 
 private def params : Shape → List Bool
@@ -122,13 +139,18 @@ private def parseSpine (rows : Array Global) (ts : List String) : Option (Raw ×
 
 private def readPart (s : Source) (want : Option Shape) (ts : List String) : Option Raw := do
   let special := ts.contains "decide"
-  if !special && !ts.any (·.front.isDigit) then return ← readOperand s want ts
+  if ts = ["decide"] then
+    guard (want = some .rigid && decisionSite s.decls.toArray s.goal)
+    return .decide
+  if !special && !ts.any (·.front.isDigit) && !(want.isNone && LFRelative.comparison s.goal) then
+    return ← readOperand s want ts
   guard (want.isSome || !special)
   let rows ← globals s
   let (f,x) ← parseSpine rows ts
   let term := Raw.app f x
-  let (part,_) ← spellSpine rows s.decls.toArray 256 32768
-    (want.map (·,s.goal)) term
+  let part ← match want with
+    | none => spellGoal rows s.decls.toArray 32768 term
+    | some form => (spellSpine rows s.decls.toArray 256 32768 (some (form,s.goal)) term).map Prod.fst
   guard (operand part.expr = ts)
   return term
 
@@ -137,6 +159,9 @@ def readJudgment (scope : Source) (line : String) : Option (Raw × Raw) := do
   let (body,":" :: target) := rest.span (· != ":") | failure
   guard (target.getLast? = some ";" ∧ text ("%check" :: rest.dropLast) ++ "\n" = line)
   let goal ← readPart scope none target.dropLast
+  -- Only the exact ground query can introduce a comparison. An open
+  -- user family cannot acquire one by changing the printed target.
+  if LFRelative.comparison goal then guard (goal = scope.goal)
   let actual := {scope with goal}
   return (goal,← readPart actual (some (← goalShape actual)) body)
 
@@ -155,7 +180,7 @@ def renderCheck (s : Schedule) (q : Query) (goal term : Raw) : Option String := 
   let scope := {querySite s q with goal}
   let rows ← globals scope
   let proof ← spellProof scope rows term
-  let (target,_) ← spellSpine rows s.decls.toArray 256 proof.left none goal
+  let target ← spellGoal rows s.decls.toArray proof.left goal
   formatted ("%check" :: (operand proof.expr ++ ":" :: operand target.expr))
 
 -- A bare numeral is evidence only at a direct nat binding.

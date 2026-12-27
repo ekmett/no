@@ -555,6 +555,37 @@ def terminal_queries():
     source.write_text("win : type\nn : nat\nhyp : lt 1 n\ntake : lt 1 n -> win\n%query win")
     replay("%check take hyp : win")
 
+    # A comparison can itself be a terminal goal. Its annotation uses
+    # the actual name even before the binding appears in the source.
+    mixed = ("%query lt 1 n\nmark : nat -> type\ntwo : mark 2\n%synth n : nat\n"
+             "%query mark n\n%query ne n 1")
+    proof = ("n = 2\n%check decide : lt 1 n\n%check two : mark n\n"
+             "%check decide : ne n 1")
+    source.write_text(mixed)
+    graph, rows = replay(proof)
+    assert [s for s in graph.splitlines() if s.startswith("query ")] == [
+        "query (lt 1 (n))", "query (mark (n))", "query (ne (n) 1)"]
+    checks = [s.split()[2] for s in graph.splitlines() if s.startswith("check ")]
+    assert checks[0] == checks[2] != checks[1]
+    reject_graph(rows, graph.replace("query (lt 1 (n))", "query (lt 1 2)"))
+    outside_fragment(proof.replace("lt 1 n", "lt 1 2"))
+
+    # A declared hypothesis can supply evidence of a false comparison.
+    # Swapping in decide must check that proposition independently.
+    source.write_text("given : lt 3 1\n%query lt 3 1")
+    graph, rows = replay("%check given : lt 3 1")
+    reject_graph(rows, re.sub(r"const given [0-9]+\n", "decide\n", graph))
+    source.write_text("n : nat\nhyp : lt 0 n\n%query lt 0 n")
+    replay("%check hyp : lt 0 n")
+    source.write_text("%query ne 2 1")
+    replay("%check decide : ne 2 1")
+
+    # Ordinary LF may check a scalar answer after arithmetic setup.
+    # The event reader cannot discard that setup or a public marker.
+    for goal in ("lt 1 (add 1 1)", "lt public 1 2", "lt 01 2"):
+        source.write_text("%query " + goal)
+        outside_fragment("%check decide : lt 1 2")
+
     # A written decimal stays a literal through the source, query row
     # and checked goal. The single-binding format keeps its own route.
     natural = "p : nat -> type\npy : p 1\n"

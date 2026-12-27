@@ -564,6 +564,44 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(nested + false_goal)
     run(lean, "--spine-values", source, reject=True)
 
+    # The terminal comparison tests the selected name. Recompile the
+    # actual ordinary proof and recover its original check target.
+    numbers = "mark : nat -> type\none : mark 1\ntwo : mark 2\nq : nat -> type\n"
+    plan_for(numbers + "%synth n : nat\n%query lt 1 n\n")
+    ordinary = run(no, "--proof-graph", source)
+    dag.write_text(ordinary)
+    row = run(lean, "--spine-values", dag, source)
+    readback(row, relative=True, expected_graph=ordinary)
+    readback(relative=True, expected_graph=ordinary)
+
+    # Neither comparison appears in the declarations. The second
+    # binding can name the first one or spell out the same value.
+    plan_for(numbers + "%synth x : nat\n%synth alias : nat\n%synth y : nat\n"
+             "%query lt alias y\n%query ne y x\n")
+    choices = []
+    for value in ("x", "1"):
+        graph, row = selected_graph(f"x = 1\nalias = {value}\ny = 2\n"
+                                    "%check decide : lt alias y\n%check decide : ne y x\n")
+        readback(row, relative=True, expected_graph=graph)
+        choices.append((graph, row))
+    check_openings(choices)
+
+    # A hypothesis and a decision remain different answers. Only the
+    # named assumption can answer the false proposition.
+    plan_for("fact : lt 1 2\nassumed : lt 2 1\n%query lt 1 2\n%query lt 2 1\n")
+    choices = []
+    for proof in ("fact", "decide"):
+        graph, row = selected_graph(f"%check {proof} : lt 1 2\n%check assumed : lt 2 1\n")
+        readback(row, relative=True, expected_graph=graph)
+        choices.append((graph, row))
+    check_openings(choices)
+
+    # Later query fields cannot introduce a name or supply a numeral.
+    for rejected in ("%query lt 2 1\n", numbers + "%query lt X 2\n%query mark X\n",
+                     "%synth n : nat\n%query lt 0 n\n%query ne 0 1\n"):
+        source.write_text(rejected)
+        run(lean, "--spine-values", source, reject=True)
+
     # The guard belongs to the chosen proof. The independent arm
     # still admits zero, including when the guarded head is available.
     top = 2**256 - 1

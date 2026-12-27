@@ -197,11 +197,12 @@ def Site.candidate (g : Site) (rows : Array Entry) (start count : Nat)
   guard (admissible start count g c)
   return c
 
--- Check whole decisions at their declared goals. Only bindings
--- may install a decision or a literal as the entire proof.
+-- A whole decision requires a fixed goal. A ground query reuses the
+-- completed prefix without installing a body. Only bindings can offer
+-- a numeral as the entire term.
 def Site.numeral (g : Site) (rows : Array Entry) (start count : Nat) : Raw → Option Candidate
   | .decide => do
-    guard g.binding
+    guard g.pattern.isNone
     let gs ← decisionGuards rows start g.stop g.ty
     let c : Candidate := ⟨.decide,g.ty,[],false,g.binding,none,none,none,0,[],gs⟩
     guard (admissible start count g c)
@@ -951,7 +952,7 @@ private def visit (ds : Array Entry) (start count : Nat) (idx : Index)
   pay (weight g.ty)
   let mut out := Menu.mk room [] [] {}
   if let .closed extra false := supply then
-    if g.binding && LFRelative.comparison g.ty && paired g.ty == extra.pairs then
+    if g.pattern.isNone && LFRelative.comparison g.ty && paired g.ty == extra.pairs then
       pay (2*price g.ty)
       if let some c := g.numeral ds start count .decide then
         guard (room > 0)
@@ -1570,12 +1571,14 @@ private def augment (frame : Nat) (ds : Array Entry) (start count : Nat)
       continue
     if let .composed := stage then
       let some ((decisions,index),left) := (closed ds).run selected.fuel | return ← selected.table
-      let decisions := decisions || sites.any (fun g => g.binding && LFRelative.comparison g.ty)
+      let decisions := decisions || sites.any (fun g => g.pattern.isNone && LFRelative.comparison g.ty)
       selected := {selected with fuel := left}
       -- Preserve the entire previously funded menu before adding
       -- callers that compare two names. In each case direct terms
       -- get a placement before optional nested applications.
-      for pairs in (if index.pairs then [false,true] else [false]) do
+      -- A query goal has no declaration of its own in the index.
+      let paired := index.pairs || sites.any (fun g => g.pattern.isNone && Applications.paired g.ty)
+      for pairs in (if paired then [false,true] else [false]) do
         let index := {index with pairs}
         for compose in [false,true] do
           if (if compose then index.producers.isEmpty else !decisions) then continue

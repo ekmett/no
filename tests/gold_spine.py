@@ -1630,6 +1630,10 @@ join : lt 1 2 -> token -> win
     assert not proof.exists()
     dag.unlink()
 
+    # Here decide is itself the terminal proof. Only 2 exceeds 1.
+    direct = natural + "%query lt 1 n\n"
+    graph_and_search(direct, direct.replace("lt 1 n", "lt n 2"), binding=b"n = 2")
+
     # The comparison constrains only the branch that uses accept.
     # The record for skip must fail against the graph for accept.
     source.write_text(applied.replace("%synth n", "skip : q 0\n%synth n"))
