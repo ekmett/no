@@ -6204,6 +6204,24 @@ any terminal that intersects the park lies wholly inside it.
 to the persistent frontier. A yielding bonus can save a narrower
 interval under the same nesting condition.
 
+The ordered query solver has a separate [trail](../src/solver/trail.rs)
+and [queue](../src/solver/fair.rs). [QueryFork.lean](QueryFork.lean)
+proves that reversing writes to a copied heap prefix gives exactly the
+visible state of a full restore. Repeated writes and nested marks keep
+their original IDs. `park` compares serial restoration of the deeper
+stack with queuing the oldest untried suffix and the current job.
+For any fixed finite continuation on the restored view, saved payload
+and original child ordinal, the two lists of occurrences are permutations.
+This also holds after a downstream check. `accounting` checks heap and
+suspension totals after the next FIFO pop.
+
+The law requires valid saved lengths, in-bounds edits at each restore,
+append-only auxiliary vectors and unchanged saved roots. An alignment
+restores its complete snapshot. No live mark may span that replacement.
+The comparison assumes fresh reader caches preserve the continuation
+and switching occurs outside speculative trials. It does not prove
+termination, a fixed answer order or equivalence of Rust storage.
+
 [PickRoute.lean](PickRoute.lean) inverts [`Frontier::pick`](../src/frontier.rs)
 from a physical level and slot. The first occupied level has one seat
 per leaf plus one seat per pair of deeper proposals, rounding up.

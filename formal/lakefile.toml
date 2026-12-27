@@ -1217,6 +1217,7 @@ roots = [
   "RangeContinuation",
   "RangeWitness",
   "RangeParked",
+  "QueryFork",
   "SlotBits",
   "AnswerKey",
   "EvidenceDraw",
