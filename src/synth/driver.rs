@@ -140,16 +140,9 @@ impl Search<'_> {
         // A scalar body can use a linear input and still vary, for
         // example by adding a fresh literal to the result. Dependent
         // fields still follow the checked application constraints.
-        if matches!(goal, super::NAT | super::INT) {
-            let open = match stack.last() {
-                // A finite catalogue of terms does not bound a numeric
-                // binding. Later checks can expose a fresh answer key.
-                None if self.limits.site.is_some() => {
-                    if let Some((d, _)) = &mut self.address {
-                        d.uncovered = true;
-                    }
-                    false
-                }
+        let open_scalar = matches!(goal, super::NAT | super::INT)
+            && match stack.last() {
+                None => self.limits.site.is_some(),
                 Some(Frame::Close(_)) => true,
                 Some(Frame::Argument(ArgumentGoal {
                     consumer: Consumer::Apply(plan, _),
@@ -162,12 +155,6 @@ impl Search<'_> {
                 }),
                 _ => false,
             };
-            if open {
-                if let Some((d, _)) = &mut self.address {
-                    d.unresolved();
-                }
-            }
-        }
         let mut atoms = Self::values(self.k, &self.grades, self.source.objects);
         let introduction = self.introduction(goal);
         // A product admits a neutral or an introduction. Introducing a
@@ -205,6 +192,17 @@ impl Search<'_> {
                 if !elim && depth == 0 {
                     self.blocked |= choices.len() != regular;
                     choices.truncate(regular);
+                }
+            }
+            if open_scalar {
+                let (d, _) = self.address.as_mut().unwrap();
+                if choices.is_empty() && evidence.is_empty() && introduction.is_none() {
+                    // There is no represented choice at this address.
+                    d.unresolved();
+                } else {
+                    // A complete traversal still omits other numbers.
+                    // The selected path can have a definite outcome.
+                    d.mark_uncovered();
                 }
             }
             if goal == super::TYPE {
@@ -432,7 +430,7 @@ impl Search<'_> {
                 )?;
                 if open && accepted.is_some() {
                     if let Some((d, _)) = &mut self.address {
-                        d.unresolved()
+                        d.mark_uncovered();
                     }
                 }
                 return Ok(Step::Return(accepted.map(|_| plan.head)));

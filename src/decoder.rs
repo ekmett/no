@@ -480,6 +480,16 @@ impl Decoder {
         self.ordinary
     }
 
+    // A census requires complete support at every reached site.
+    // Other traversals can still report the selected path exactly.
+    pub(crate) fn mark_uncovered(&mut self) {
+        if self.census {
+            self.unresolved();
+        } else {
+            self.uncovered = true;
+        }
+    }
+
     // This path stopped at a local bound. Other siblings are still live.
     pub(crate) fn unresolved(&mut self) {
         self.incomplete = true;

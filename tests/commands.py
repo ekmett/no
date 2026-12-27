@@ -416,6 +416,26 @@ with tempfile.TemporaryDirectory() as d:
     sample.write_text(values + "%check decide : lt 1 pick")
     assert "wrong polarity" in run("--bits", picked, sample, reject=True)
 
+    # An omitted numeral leaves aggregate coverage open. It does
+    # not excuse a failed conversion at a known address.
+    for sig, ty, rhs, depths in [
+        ("pick : (0 n : nat) -> t", "t", "pick {}", ("0", "1")),
+        ("pick : {0 n : nat} -> t", "t", "pick {{{}}}", ("1",)),
+        ("", "t -> nat", "x => {}", ("1",)),
+    ]:
+        prefix = f"one : nat = 1\nother : nat = 2\nt : type\n{sig}\n%synth test : {ty}\n"
+        for depth in depths:
+            mode = ("--synth-depth", depth)
+            passing = prefix + f"req : ({ty}) -> type\nok : req ({rhs.format('one')})\n"
+            sample.write_text(passing + "%check ok : req test")
+            rows = run(*mode, "--bit-depth", "4", sample).splitlines()
+            assert rows[-1] == "unresolved", (prefix, mode, rows)
+            accepted, = [row for row in rows if ") test = " in row]
+            sample.write_text(passing.replace(rhs.format("one"), rhs.format("other")) +
+                              "%check ok : req test")
+            error = run(*mode, "--bits", accepted.split()[0], sample, reject=True)
+            assert "type mismatch" in error
+
     prefix = "%data choice : type where\n  one : choice\n  other : choice\n%synth pick : choice\n"
     problem = prefix + ("digit : nat = choice_case {nat} pick <1, 2>\np : nat -> type\n"
                         "via : p digit\nfixed : p 1\nbad : lt 1 0 -> p 3\n")
