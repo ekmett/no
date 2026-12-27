@@ -379,7 +379,7 @@ impl Program {
                 }
                 crate::lf::Binder::Named(_) if k.named_premise(dom, body)? => false,
                 crate::lf::Binder::Implicit
-                    if k.class_goal(dom)?.is_none() && k.named_premise(dom, body)? =>
+                    if k.class_goal(dom)?.is_none() && k.braced_premise(dom, body)? =>
                 {
                     true
                 }
@@ -389,7 +389,8 @@ impl Program {
             // drawn from a family of ordinary nullary facts.
             if q == crate::usage::Qty::Zero {
                 let key = k.whnf(dom)?;
-                if k.rigid_head(key) == Some(key)
+                if !matches!(key, NAT | INT)
+                    && k.rigid_head(key) == Some(key)
                     && !self.resolution.contains_key(&Some(key))
                     && !self.resolution.contains_key(&None)
                     && k.spelling(key)
@@ -425,7 +426,7 @@ impl Program {
                     }
                     crate::lf::Binder::Named(_) => k.named_premise(dom, body)?,
                     crate::lf::Binder::Implicit => {
-                        k.class_goal(dom)?.is_none() && k.named_premise(dom, body)?
+                        k.class_goal(dom)?.is_none() && k.braced_premise(dom, body)?
                     }
                 }
             }

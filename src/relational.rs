@@ -4,7 +4,7 @@
 use crate::decoder::Decoder;
 use crate::elab::{elaborate, matching, Matcher};
 use crate::frontend::{Program, Query, Term};
-use crate::lf::{Binder, Id, Kernel, Node::*, TYPE};
+use crate::lf::{Binder, Id, Kernel, Node::*, INT, NAT, TYPE};
 use crate::lf_parse::Candidates;
 use crate::number::Pool;
 use crate::synth::Suggestion;
@@ -37,6 +37,7 @@ impl Height {
 #[derive(Clone)]
 enum Work {
     Goal(Id, Rc<Vec<Id>>, usize, Height, Option<Id>),
+    Braced(Id, Rc<Vec<Id>>, usize, Height, Option<Id>),
     Select(Goal),
     Apply(Id, usize, Option<Rc<Vec<Brace>>>),
     Inferred(Id),
@@ -421,7 +422,7 @@ fn clause(
                 let hole = m.fresh(head, pos, scope);
                 if let Some(slots) = slots.as_deref_mut() {
                     if !slots.infer_all && m.kernel().class_goal(dom)?.is_none() {
-                        if m.kernel().named_premise(dom, cursor.ty)? {
+                        if m.kernel().braced_premise(dom, cursor.ty)? {
                             // A brace consumes the next visible implicit field.
                             // Include its inferred prefix and let elaboration
                             // supply the remaining suffix and all dictionaries.
@@ -554,7 +555,7 @@ impl Frontier {
             return Ok(false);
         }
         for (goal, _, _, _) in choices[known..].iter_mut().rev() {
-            if !goal.partial.is_empty() || goal.next < goal.locals.len() {
+            if goal.scalar.is_some() || !goal.partial.is_empty() || goal.next < goal.locals.len() {
                 return Ok(false);
             }
             // Prepay the suspended Select. Even an exhausted cursor
@@ -650,6 +651,7 @@ struct Goal {
     next: usize,
     decision: bool,
     partial: Vec<Candidate>,
+    scalar: Option<usize>,
     probe: Probe,
 }
 
@@ -669,6 +671,8 @@ struct Heads<'a> {
     uncertain: bool,
     rest: std::slice::Iter<'a, Id>,
     families: HashMap<Family, Vec<Head>>,
+    numbers: Option<Rc<[Id]>>,
+    widened: Option<Rc<[Id]>>,
 }
 
 #[derive(Clone, Copy)]
@@ -678,6 +682,32 @@ struct Head {
 }
 
 impl Heads<'_> {
+    // Same-sort declarations stay on the ordinary head cursor.
+    // Only stable signature IDs survive a matcher rewind.
+    fn numeric(&mut self, k: &mut Kernel, signed: bool) -> Result<&[Id], String> {
+        if self.numbers.is_none() {
+            self.numbers = Some(crate::synth::query_naturals(k, self.source)?);
+        }
+        let numbers = self.numbers.as_deref().unwrap();
+        if !signed {
+            return Ok(numbers);
+        }
+        if self.widened.is_none() {
+            let mut ids = Vec::new();
+            for &id in self.source.objects {
+                k.tick()?;
+                if k.whnf(k.constant_type(id))? == NAT && self.source.visible_name(k, id) {
+                    ids.push(id);
+                }
+            }
+            k.charge(numbers.len());
+            k.check_budget()?;
+            ids.extend_from_slice(numbers);
+            self.widened = Some(ids.into());
+        }
+        Ok(self.widened.as_deref().unwrap())
+    }
+
     fn get(&mut self, k: &mut Kernel, family: Family, i: usize) -> Result<Option<Head>, String> {
         if let Some(&head) = self.families.get(&family).and_then(|v| v.get(i)) {
             return Ok(Some(head));
@@ -722,6 +752,7 @@ struct Prefix {
 
 #[derive(Clone, Copy)]
 enum Candidate {
+    Scalar(Id),
     Intro,
     Decide,
     Local(usize, Id, Option<Prefix>),
@@ -820,7 +851,16 @@ impl Goal {
                 self.prefixes(k, c)?;
             }
         }
-        self.next_head(k, heads)
+        if let Some(c) = self.next_head(k, heads)? {
+            return Ok(Some(c));
+        }
+        let Some(i) = &mut self.scalar else {
+            return Ok(None);
+        };
+        k.tick()?;
+        let next = heads.numeric(k, self.term == INT)?.get(*i).copied();
+        *i += 1;
+        Ok(next.map(Candidate::Scalar))
     }
 
     fn prefixes(&mut self, k: &mut Kernel, c: Candidate) -> Result<(), String> {
@@ -875,6 +915,9 @@ impl Goal {
                 }
                 continue;
             }
+            if self.scalar.is_some() && self.term == INT && k.whnf(ty)? == NAT {
+                return Ok(Some(Candidate::Scalar(k.push(Var(i)))));
+            }
             match Family::local(k, ty, level)? {
                 Some(family) if family == self.family => {
                     return Ok(Some(Candidate::Local(i, ty, None)))
@@ -910,7 +953,11 @@ impl Goal {
         mut room: usize,
     ) -> Result<bool, String> {
         let d = self.locals.len();
-        if !self.partial.is_empty() || self.next < d || heads.rest.len() != 0 {
+        if self.scalar.is_some()
+            || !self.partial.is_empty()
+            || self.next < d
+            || heads.rest.len() != 0
+        {
             return Ok(true);
         }
         let Some(entries) = heads.families.get(&self.family) else {
@@ -991,6 +1038,7 @@ impl Candidate {
         let (head, ty, prefix) = match *self {
             Candidate::Intro => unreachable!(),
             Candidate::Decide => return Ok(Some((m.kernel().push(Decide), Vec::new()))),
+            Candidate::Scalar(t) => return Ok(Some((t, Vec::new()))),
             Candidate::Local(idx, ty, prefix) => {
                 let k = m.kernel();
                 (k.push(Var(idx)), k.weaken(ty, idx + 1)?, prefix)
@@ -1078,6 +1126,7 @@ fn select_clause(
             decoder.select(choices.len(), pool, |i, _| match choices[i] {
                 Candidate::Intro => "lambda".into(),
                 Candidate::Decide => "decide".into(),
+                Candidate::Scalar(t) => k.spelling(t).unwrap_or("literal").to_string(),
                 Candidate::Local(j, _, _) => format!("hyp{}", goal.locals.len() - 1 - j),
                 Candidate::Object(id, _) => k.spelling(id).unwrap().to_string(),
             })
@@ -1104,6 +1153,17 @@ fn select_clause(
             choices.iter().position(|c| match *c {
                 Candidate::Intro => matches!(k.node(id), Lam(..)),
                 Candidate::Decide => matches!(k.node(id), Decide),
+                Candidate::Scalar(t) => goal.wanted.is_some_and(|given| {
+                    let field = match k.node(given) {
+                        App(op, x) if k.lookup("of_nat") == Ok(op) => x,
+                        _ => given,
+                    };
+                    match (k.node(t), k.node(field)) {
+                        (Num(a), Num(b)) => a.same(b),
+                        (Var(a), Var(b)) => a == b,
+                        _ => t == field,
+                    }
+                }),
                 Candidate::Object(t, p) => t == id && fits(p),
                 Candidate::Local(i, _, p) => k.node(id) == Var(i) && fits(p),
             })
@@ -1216,14 +1276,16 @@ fn schedule(m: &mut Matcher<'_>, task: &mut Work, todo: &mut Vec<Work>) -> Resul
     // A rigid sibling gets the first chance to solve a type slot.
     // A genuinely open type is chosen before a blocked callback.
     let (goal, d) = match task {
-        Work::Goal(goal, locals, ..) => (Some(*goal), locals.len()),
+        Work::Goal(goal, locals, ..) | Work::Braced(goal, locals, ..) => {
+            (Some(*goal), locals.len())
+        }
         Work::TypeArgument(_, locals, ..) => (None, locals.len()),
         _ => return Ok(()),
     };
     let sibling = |step: &Work| {
         matches!(
             step,
-            Work::Goal(..) | Work::TypeArgument(..) | Work::Inferred(..)
+            Work::Goal(..) | Work::Braced(..) | Work::TypeArgument(..) | Work::Inferred(..)
         )
     };
     if !todo.last().is_some_and(sibling) {
@@ -1234,7 +1296,7 @@ fn schedule(m: &mut Matcher<'_>, task: &mut Work, todo: &mut Vec<Work>) -> Resul
         .enumerate()
         .rev()
         .map_while(|(i, step)| match step {
-            Work::Goal(ty, ..) => Some((i, Some(*ty))),
+            Work::Goal(ty, ..) | Work::Braced(ty, ..) => Some((i, Some(*ty))),
             Work::TypeArgument(..) => Some((i, None)),
             // A deferred prefix only copies a hole and is always ready.
             Work::Inferred(_) => Some((i, Some(TYPE))),
@@ -1312,6 +1374,7 @@ fn drive<T>(
             if !matches!(&task, Work::Select(g) if matches!(g.probe, Probe::Paid(_))) {
                 m.kernel().tick()?;
             }
+            let braced = matches!(task, Work::Braced(..));
             match task {
                 Work::Swap(left, right) => {
                     let last = stack.len() - 1;
@@ -1368,7 +1431,8 @@ fn drive<T>(
                     let body = stack.pop().ok_or("missing LF search body")?;
                     stack.push(m.kernel().lambda(name, body));
                 }
-                Work::Goal(goal, mut locals, depth, height, wanted) => {
+                Work::Goal(goal, mut locals, depth, height, wanted)
+                | Work::Braced(goal, mut locals, depth, height, wanted) => {
                     let d = locals.len();
                     let Ok(goal) = m.normal(goal, d) else {
                         search.unresolved = true;
@@ -1384,8 +1448,11 @@ fn drive<T>(
                                 }
                             }
                         }
+                        let scalar = braced && matches!(goal, NAT | INT);
+                        heads.uncertain |= scalar;
                         todo.push(Work::Select(Goal {
                             term: goal,
+                            scalar:scalar.then_some(0),
                             family,
                             locals,
                             depth,
@@ -1482,6 +1549,7 @@ fn drive<T>(
                             chosen = true;
                             break;
                         }
+                        let scalar = matches!(candidate, Candidate::Scalar(_));
                         let mut slots = Slots::default();
                         let candidate = candidate.instantiate(m, &goal, search, &mut slots);
                         match candidate {
@@ -1497,13 +1565,18 @@ fn drive<T>(
                                 if search.checked_proof.is_some()
                                     && domains.len() != arguments.len()
                                 {
-                                    proof_arguments(
-                                        m.kernel(),
-                                        head,
-                                        &goal.locals,
-                                        &mut arguments,
-                                        &slots.braces,
-                                    )?;
+                                    if scalar {
+                                        // The guide can carry the checked of_nat cast.
+                                        arguments.clear();
+                                    } else {
+                                        proof_arguments(
+                                            m.kernel(),
+                                            head,
+                                            &goal.locals,
+                                            &mut arguments,
+                                            &slots.braces,
+                                        )?;
+                                    }
                                 }
                                 if wanted.is_some() && domains.len() != arguments.len() {
                                     break;
@@ -1531,9 +1604,13 @@ fn drive<T>(
                                 }
                                 let marks =
                                     (!slots.braces.is_empty()).then(|| Rc::new(slots.braces));
-                                todo.push(Work::Apply(head, domains.len(), marks));
+                                todo.push(Work::Apply(head, domains.len(), marks.clone()));
+                                let mut fields =
+                                    marks.iter().flat_map(|bs| bs.iter()).rev().peekable();
                                 let arity = domains.len();
                                 for (i, premise) in domains.into_iter().rev().enumerate() {
+                                    let braced =
+                                        fields.next_if(|b| b.written == arity - 1 - i).is_some();
                                     if slots.inferred.last() == Some(&(arity - 1 - i)) {
                                         slots.inferred.pop();
                                         todo.push(Work::Inferred(premise));
@@ -1548,7 +1625,8 @@ fn drive<T>(
                                         ));
                                         continue;
                                     }
-                                    todo.push(Work::Goal(
+                                    let request = if braced { Work::Braced } else { Work::Goal };
+                                    todo.push(request(
                                         premise,
                                         goal.locals.clone(),
                                         goal.depth + 1 + i,
@@ -1732,6 +1810,8 @@ fn path_family<T>(
         source,
         rest: source.objects.iter(),
         families: HashMap::new(),
+        numbers: None,
+        widened: None,
     };
     let mut pass = Frontier {
         depth: crate::lf::MAX_CHECK_DEPTH,
@@ -1766,6 +1846,8 @@ fn solve_family<T>(
         source,
         rest: source.objects.iter(),
         families: HashMap::new(),
+        numbers: None,
+        widened: None,
     };
     // A head has depth one. Each lambda and each binary application
     // adds one layer to its body or argument in reconstructed evidence.
@@ -1984,6 +2066,8 @@ pub(super) fn application(
                 source,
                 rest: source.objects.iter(),
                 families: HashMap::new(),
+                numbers: None,
+                widened: None,
             };
             let mut pass = Frontier {
                 depth: crate::lf::MAX_CHECK_DEPTH,

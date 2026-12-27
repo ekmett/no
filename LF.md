@@ -1512,8 +1512,22 @@ Naming an independent argument can still leave a proof to find.
 For example, `lift : (r : u -o u) -> token` admits the same identity
 argument. The declared quantity still governs usage. Search checks
 that no later argument type or result mentions this particular binder,
-even inside another binder. Implicit arguments still use inference.
-Numeric and list inputs keep their existing first-order choices.
+even inside another binder.
+
+An independent implicit object can also be a premise. With
+`lift : {0 r : u -o u} -> token`, the answer to `%query token`
+can use `lift {x => x}`. A hidden parameter used by a later
+domain or result still relies on inference. Earlier user arguments
+in the same run of braces keep their positions. Class dictionaries
+remain automatic.
+
+For a free scalar argument such as `{0 i : nat}`, both `%synth` and
+typed queries can try visible names and natural literals from the
+types of visible facts. For example, `key : mark 10` can supply the
+`10` in `lift {10}`. A finite list of proposals cannot exhaust all
+possible numerals. An enumeration can report `unresolved` alongside
+checked witnesses, and `--draw-answers` requires complete coverage.
+Explicit scalar and list inputs keep their first-order rules.
 
 For an explicit erased type such as `(0 a : type)`, LF resolution
 first tries to infer `a` from the result and other premises. A later

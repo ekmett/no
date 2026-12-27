@@ -1468,24 +1468,37 @@ impl Kernel {
 
     // A body with exactly one loose variable level necessarily
     // mentions the innermost binder. Otherwise inspect it on demand.
-    pub(crate) fn maybe_premise(&self, dom: Id, body: Id) -> bool {
-        !matches!(dom, TYPE | NAT | INT)
+    pub(crate) fn maybe_braced(&self, dom: Id, body: Id) -> bool {
+        dom != TYPE
             && self.list_element(dom).is_none()
             && (self.fixed_under(body, 0) || !self.fixed_under(body, 1))
+    }
+    pub(crate) fn maybe_premise(&self, dom: Id, body: Id) -> bool {
+        !matches!(dom, NAT | INT) && self.maybe_braced(dom, body)
     }
 
     // A named object can be supplied as a proof only if neither
     // a later domain nor the result refers to this binder. In a
     // matcher, earlier holes were created outside this binder.
     pub fn named_premise(&mut self, dom: Id, body: Id) -> Result<bool, String> {
-        if !self.maybe_premise(dom, body) {
-            return Ok(false);
-        }
-        if self.uses_index(body, 0, true)? {
+        self.premise(dom, body, false)
+    }
+
+    // Keep explicit scalar inputs with arithmetic search. A free
+    // implicit scalar instead takes ordinary visible LF inhabitants.
+    pub fn braced_premise(&mut self, dom: Id, body: Id) -> Result<bool, String> {
+        self.premise(dom, body, true)
+    }
+
+    fn premise(&mut self, dom: Id, body: Id, braced: bool) -> Result<bool, String> {
+        if !self.maybe_braced(dom, body)
+            || !braced && matches!(dom, NAT | INT)
+            || self.uses_index(body, 0, true)?
+        {
             return Ok(false);
         }
         let ty = self.whnf(dom)?;
-        if matches!(ty, TYPE | NAT | INT) || self.list_element(ty).is_some() {
+        if !braced && matches!(ty, NAT | INT) || self.list_element(ty).is_some() {
             return Ok(false);
         }
         self.object_domain(ty)

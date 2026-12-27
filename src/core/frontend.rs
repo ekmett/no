@@ -1009,11 +1009,24 @@ impl Program {
 
     // Register only checked signature IDs. Do not reduce a dormant alias
     // or retain a node allocated by the projection trial.
-    pub(crate) fn register_object(&mut self, k: &Kernel, id: Id, line: usize, projected: bool) {
+    pub(crate) fn register_object(
+        &mut self,
+        k: &mut Kernel,
+        id: Id,
+        line: usize,
+        projected: bool,
+    ) -> Result<(), String> {
         let mut ty = k.constant_type(id);
         let mut inspect = false;
         while let Node::Pi(q, dom, body, binder) = k.node(ty) {
-            inspect |= matches!(binder, Binder::Implicit) && k.maybe_premise(dom, body)
+            // A direct scalar binder can share its body with older variables.
+            // Only an unused slot needs an extra search for a brace. Check
+            // that case once while projecting the declaration.
+            inspect = inspect
+                || matches!(binder, Binder::Implicit)
+                    && k.maybe_braced(dom, body)
+                    && (!matches!(dom, crate::lf::NAT | crate::lf::INT)
+                        || k.braced_premise(dom, body)?)
                 || matches!(binder, Binder::Named(_))
                     && (k.maybe_premise(dom, body) || Self::type_witness(k, q, dom, body))
                 || matches!(k.node(dom), Node::Pi(..))
@@ -1040,6 +1053,7 @@ impl Program {
             let family = self.result_family(k, ty);
             self.resolution.entry(family).or_default().push(id);
         }
+        Ok(())
     }
     pub fn aggregate(&self, name: &str, arity: usize) -> Option<Aggregate> {
         self.aggregates

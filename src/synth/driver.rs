@@ -108,6 +108,17 @@ impl Search<'_> {
         } else {
             self.k.whnf(ty)?
         };
+        // Even a successful scalar proposal does not exhaust the possible
+        // literal arguments. Keep the actual witnesses on their paths.
+        if matches!(goal, super::NAT | super::INT)
+            && matches!(stack.last(), Some(Frame::Argument(ArgumentGoal {
+                consumer: Consumer::Apply(plan, _), ..
+            })) if plan.current().is_some_and(|need| matches!(need.argument, super::Argument::Braced)))
+        {
+            if let Some((d, _)) = &mut self.address {
+                d.unresolved();
+            }
+        }
         let mut atoms = Self::values(self.k, &self.grades, self.source.objects);
         let introduction = self.introduction(goal);
         // A product admits a neutral or an introduction. Introducing a

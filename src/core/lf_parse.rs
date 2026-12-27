@@ -1355,7 +1355,7 @@ impl Parser {
             let projected = self
                 .program
                 .clause(k, k.constant_type(c), line, &full, true)?;
-            self.program.register_object(k, c, line, projected);
+            self.program.register_object(k, c, line, projected)?;
         }
         self.inferred.clear();
         Ok(format!("%data {}", name))
@@ -1613,12 +1613,13 @@ impl Parser {
         if self.discovery.is_some() {
             self.objects.push(id);
             let projected = k.project(&mut self.projection, |k| {
-                self.program.clause(k, ty, line, name, true)
+                let projected = self.program.clause(k, ty, line, name, true)?;
+                self.program.register_object(k, id, line, projected)?;
+                Ok::<_, String>(projected)
             })?;
             if projected {
                 self.qualify(k);
             }
-            self.program.register_object(k, id, line, projected);
         }
         Ok(())
     }

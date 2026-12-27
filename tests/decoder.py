@@ -2317,6 +2317,35 @@ via : branch -> leaf -> alias h
         run(supplied, "--verify-proof", proof)
         run(constrained + "%query tag u", "--verify-proof", proof, error=True)
 
+        # The inventory of a free scalar includes each visible fact
+        # numeral once. A named natural can also fill a signed slot.
+        signature = ("token : type\nu : nat\nj : int\np : nat -> type\n"
+                     "ten : p 10\nanother : p 10\nthirty : p 30\n")
+        for sort, names in [("nat", ["u"]), ("int", ["u", "j"])]:
+            sig = signature + f"lift : {{0 n : {sort}}} -> token\n"
+            for request, line in [("%synth t : token", "t = {}"),
+                                  ("%query token", "%check {} : token")]:
+                src = sig + request
+                rows = run(src, "--bit-depth", "8")
+                assert "unresolved" in rows
+                bits = [r.split()[0] for r in rows if ") " in r and not r.endswith(" unresolved")]
+                actual = [run(src, "--range", "--bits", b, "--proof-graph") for b in bits]
+                expected = []
+                for n in names + ["10", "30"]:
+                    proof.write_text(line.format("lift {" + n + "}") + "\n")
+                    expected.append(subprocess.check_output([checker, "--compile-proof", proof, file],
+                                                            text=True, timeout=15).splitlines())
+                assert sorted(actual) == sorted(expected)
+            query = sig + "score : nat -> type\nok : token -> score 4\n%query all score _"
+            assert "unresolved" in run(query, "--draw-answers", error=True)
+        # A handwritten numeral can still work when the inventory is empty.
+        empty = "token : type\nlift : {0 n : nat} -> token\n"
+        for request, claim in [("%synth t : token", "t = lift {0}"),
+                               ("%query token", "%check lift {0} : token")]:
+            proof.write_text(claim + "\n")
+            run(empty + request, "--verify-proof", proof)
+            assert any("unresolved" in r for r in run(empty + request, "--bit-depth", "8"))
+
         # A trailing implicit still belongs to the required product.
         # Eta expansion can also write that implicit slot explicitly.
         implicit = ("tag : type -> type\nentry : {0 a : type, 0 i : a} -> tag a\n"

@@ -385,6 +385,12 @@ pub fn short_trace(k: &mut Kernel, source: Candidates<'_>, ty: Id) -> Result<Str
     Ok(s.trace.unwrap())
 }
 
+// Direct LF queries reuse exactly the synthesis inventory, scoped
+// to the declarations active in the current query.
+pub(super) fn query_naturals(k: &mut Kernel, source: Candidates<'_>) -> Result<Rc<[Id]>, String> {
+    Search::new(k, source, &mut HashSet::new()).naturals()
+}
+
 // Draw only the missing type. The enclosing matcher owns substitution
 // and the enclosing decoder owns every unvisited alternative.
 pub(super) fn query_type(
