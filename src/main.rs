@@ -134,7 +134,7 @@ fn run() -> Result<(), String> {
             let signature = lf_parse::Modules::read_source(&file)?;
             let verifier = lf_parse::Modules::load(&file, &signature)?;
             let (parser, k) = prepared(budget)?;
-            parser.publish(k, &verifier, &signature, budget)?
+            discovery::publish(parser, k, &verifier, &signature)?
         }
         Action::Lf(export, name) => {
             let (mut parser, mut k) = prepared(budget)?;

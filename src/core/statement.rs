@@ -1,6 +1,7 @@
 //! Verifier-owned replay boundaries. A supplied binding may occur in every
 //! later declaration. Check the preceding declarations once, then suspend
 //! at the already typed request. Query-only entries can freeze all goals.
+use super::publication::Publication;
 use super::{
     cursor, evidence, Binding, Candidates, Certificate, CheckedImports, Declaration, Input, Kernel,
     Modules, Parser, Request, Scope, Search, Token,
@@ -69,13 +70,26 @@ pub struct Synthesis<'a> {
     prefix: cursor::Checkpoint,
     verbose: bool,
     queries: bool,
+    publication: Option<Box<Publication>>,
 }
 
 impl Parser {
-    fn advance(&mut self, k: &mut Kernel, verbose: bool) -> Result<Option<Binding>, String> {
+    fn advance(
+        &mut self,
+        k: &mut Kernel,
+        verbose: bool,
+        mut publication: Option<&mut Publication>,
+    ) -> Result<Option<Binding>, String> {
         while !self.peek().is_empty() {
             let line = self.tokens[self.at].line;
-            match self.start(k).map_err(|e| self.failure(line, e))? {
+            let first = self.at;
+            let declaration = self.start(k).map_err(|e| self.failure(line, e))?;
+            if let Some(output) = publication.as_deref_mut() {
+                if !output.select(self.publishes(first), &declaration) {
+                    continue;
+                }
+            }
+            match declaration {
                 Declaration::Await(b) => return Ok(Some(b)),
                 Declaration::Checked(msg) if verbose => self.reports.push((line, msg)),
                 Declaration::Checked(_) => (),
@@ -96,6 +110,29 @@ impl Parser {
         k: &'a mut Kernel,
         verbose: bool,
     ) -> Result<Option<Synthesis<'a>>, String> {
+        self.begin(k, verbose, None)
+    }
+
+    /// Suspend only at marked requests. For a static publication the
+    /// checked graph is already in certificates on return.
+    pub fn publication<'a>(
+        &'a mut self,
+        k: &'a mut Kernel,
+        verifier: &Modules,
+        signature: &str,
+    ) -> Result<Option<Synthesis<'a>>, String> {
+        let start = k.remaining_steps();
+        let recipient = verifier.statement(signature, start)?;
+        k.charge(start - recipient.kernel.remaining_steps());
+        self.begin(k, false, Some(Box::new(Publication::new(recipient))))
+    }
+
+    fn begin<'a>(
+        &'a mut self,
+        k: &'a mut Kernel,
+        verbose: bool,
+        mut publication: Option<Box<Publication>>,
+    ) -> Result<Option<Synthesis<'a>>, String> {
         if self.discovery.is_none() {
             return Err("expected discovery input".into());
         }
@@ -104,8 +141,12 @@ impl Parser {
         }
         let queries = self.has_queries();
         let verbose = verbose && !queries;
-        let Some(first) = self.advance(k, verbose)? else {
-            self.finish_program(k)?;
+        let Some(first) = self.advance(k, verbose, publication.as_deref_mut())? else {
+            if let Some(mut output) = publication {
+                self.certificates = output.finish(self, k)?;
+            } else {
+                self.finish_program(k)?;
+            }
             return Ok(None);
         };
         Ok(Some(Synthesis {
@@ -115,6 +156,7 @@ impl Parser {
             first,
             verbose,
             queries,
+            publication,
         }))
     }
 }
@@ -122,6 +164,13 @@ impl Parser {
 impl Synthesis<'_> {
     pub fn name(&self) -> &str {
         &self.first.name
+    }
+    pub fn proof_header(&self) -> String {
+        if self.publication.is_some() {
+            evidence::HEADER.into()
+        } else {
+            format!("{} = ", self.first.name)
+        }
     }
     pub fn check_budget(&self) -> Result<(), String> {
         self.kernel.check_budget()
@@ -150,6 +199,7 @@ impl Synthesis<'_> {
         let input = &mut *self.input;
         let mut answer = None;
         let start = *left;
+        let selection = self.publication.as_deref().map(Publication::mark);
         let result = self.kernel.trying(left, |k| {
             let mut next;
             let mut b = &self.first;
@@ -165,13 +215,19 @@ impl Synthesis<'_> {
                 if self.verbose {
                     input.reports.push((b.line, msg));
                 }
-                let Some(binding) = input.advance(k, self.verbose)? else {
+                let Some(binding) =
+                    input.advance(k, self.verbose, self.publication.as_deref_mut())?
+                else {
                     break;
                 };
                 next = binding;
                 b = &next;
             }
             cursor::finalize(input, k, |input, k| {
+                if let Some(publication) = &mut self.publication {
+                    answer = Some(publication.finish(input, k)?);
+                    return Ok(retain.then_some(()));
+                }
                 let mut text = input.certificates.clone();
                 if self.queries {
                     input.finish_program(k)?;
@@ -189,6 +245,9 @@ impl Synthesis<'_> {
             })
         });
         if !matches!(result, Ok(Some(()))) {
+            if let (Some(publication), Some(mark)) = (&mut self.publication, selection) {
+                publication.restore(mark);
+            }
             self.prefix.restore(input, self.kernel);
             if retain {
                 self.kernel.charge(start - *left);
@@ -364,19 +423,40 @@ impl CheckedImports<'_> {
 
 impl CheckedStatement {
     fn check(&mut self, certificate: &str, compile: bool) -> Result<CertificateResult, String> {
+        let mut left = self.kernel.remaining_steps();
+        self.check_with(certificate, compile, &mut left)
+    }
+
+    pub(super) fn check_publication(
+        &mut self,
+        graph: &str,
+        producer: &mut Kernel,
+    ) -> Result<(), String> {
+        let start = producer.remaining_steps();
+        let mut left = start;
+        let result = self.check_with(graph, false, &mut left);
+        producer.charge(start - left);
+        producer.check_budget()?;
+        result
+            .map(|_| ())
+            .map_err(|_| "public implementations do not match supplied signature".into())
+    }
+
+    fn check_with(
+        &mut self,
+        certificate: &str,
+        compile: bool,
+        left: &mut usize,
+    ) -> Result<CertificateResult, String> {
         let mut proof = Certificate::new(certificate, &self.scope, compile)?;
-        let mark = self.kernel.mark();
-        let result = match &self.requests {
-            Requests::Answers(qs) => proof.answers(&mut self.kernel, qs),
+        self.kernel.isolated(left, |k| match &self.requests {
+            Requests::Answers(qs) => proof.answers(k, qs),
             Requests::Bind(b, t) => {
                 let mut input = t.resume(&self.scope);
-                input
-                    .supply(&mut self.kernel, &mut proof, b)
-                    .and_then(|_| proof.entry(&mut self.kernel, &mut input))
+                input.supply(k, &mut proof, b)?;
+                proof.entry(k, &mut input)
             }
-        };
-        self.kernel.rewind(mark);
-        result?;
+        })?;
         proof.finish(certificate)
     }
     /// Check a text certificate or canonical NO-LF-1 graph.

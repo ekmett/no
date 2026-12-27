@@ -159,6 +159,54 @@ fn discover(
     depth: Option<Depth>,
     budget: usize,
 ) -> Result<Option<String>, String> {
+    let queries = input.has_queries();
+    let all_queries = answers_for.is_some() && input.has_all_queries();
+    let Some(request) = input.synthesis(k, verbose)? else {
+        if depth.is_some() {
+            return Err("--synth-depth requires a %synth request".into());
+        }
+        if matches!(answers_for, Some(Output::Decode { walk, .. }) if !matches!(walk.mode, Mode::Ordinary))
+            && !queries
+        {
+            return Err("bit search expects one query or a %synth request".into());
+        }
+        return Ok(None);
+    };
+    drive(
+        request,
+        answers_for,
+        jit,
+        depth,
+        budget,
+        queries,
+        all_queries,
+    )
+}
+
+pub fn publish(
+    mut input: Parser,
+    mut k: Kernel,
+    verifier: &Modules,
+    signature: &str,
+) -> Result<String, String> {
+    let Some(request) = input.publication(&mut k, verifier, signature)? else {
+        return Ok(input.certificates);
+    };
+    let budget = request.remaining();
+    let graph = Output::Proof(crate::cli::ProofFormat::Graph);
+    drive(request, Some(&graph), false, None, budget, false, false)?
+        .ok_or_else(|| "missing publication graph".into())
+}
+
+fn drive(
+    mut request: crate::lf_parse::Synthesis<'_>,
+    answers_for: Option<&Output>,
+    jit: bool,
+    depth: Option<Depth>,
+    budget: usize,
+    queries: bool,
+    all_queries: bool,
+) -> Result<Option<String>, String> {
     let output = answers_for.unwrap_or(&Output::Normal);
     let (walk, proof) = match output {
         Output::Decode { walk, proof } => (walk, proof.is_some()),
@@ -168,17 +216,7 @@ fn discover(
         ),
     };
     let ordinary = matches!(walk.mode, Mode::Ordinary);
-    let queries = input.has_queries();
-    let all = answers_for.is_some() && !proof && input.has_all_queries();
-    let Some(mut request) = input.synthesis(k, verbose)? else {
-        if depth.is_some() {
-            return Err("--synth-depth requires a %synth request".into());
-        }
-        if !ordinary && !queries {
-            return Err("bit search expects one query or a %synth request".into());
-        }
-        return Ok(None);
-    };
+    let all = !proof && all_queries;
     if matches!(walk.mode, Mode::Answers) {
         return Err("--draw-answers requires a typed scalar query without synthesis".into());
     }
@@ -197,7 +235,7 @@ fn discover(
     } else {
         None
     };
-    let header = format!("{} = ", request.name());
+    let header = request.proof_header();
     let tail = request.has_tail();
     let mut rejected = None;
     let mut accepted = false;
@@ -588,4 +626,39 @@ mod refutation {
         }
         Ok(term)
     }
+}
+
+#[test]
+fn publication_retries_the_whole_entry() -> Result<(), String> {
+    let base = "a : type\nx : a\ny : a\np : a -> type\npy : p y\n";
+    let signature = format!("{base}%synth pick : a\n%synth next : p pick");
+    let publish = |source: &str, signature: &str| {
+        self::publish(
+            parser(source)?,
+            Kernel::new(100_000),
+            &Modules::default(),
+            signature,
+        )
+    };
+    // The preferred x cannot support either form of the second binding.
+    for next in ["next : p pick = py", "%synth next : p pick"] {
+        let source = format!("{base}public %synth pick : a\n%synth hidden : void\npublic {next}");
+        let graph = publish(&source, &signature)?;
+        assert!(!graph.contains("hidden"));
+        assert_eq!(
+            crate::lf_parse::replay(&Modules::default(), &signature, &graph, 100_000)?,
+            2
+        );
+    }
+    // The producer accepts x, but only y resolves in the recipient.
+    let source = "a : type\nx : a\ny : a\npublic %synth pick : a";
+    let signature = "a : type\ny : a\n%synth pick : a";
+    let graph = publish(source, signature)?;
+    assert_eq!(
+        crate::lf_parse::replay(&Modules::default(), signature, &graph, 100_000)?,
+        1
+    );
+    assert!(publish("a : type\n%synth y : a\npublic %synth pick : a", signature).is_err());
+    assert!(publish(source, "a : type\n%synth pick : a").is_err());
+    Ok(())
 }
