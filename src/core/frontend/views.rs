@@ -323,7 +323,12 @@ impl Program {
         for q in &self.queries {
             collect(q.pattern(), &q.setup, Some(q), q.checked_head);
         }
-        for c in &self.clauses {
+        let mut premises = Vec::new();
+        let inspect = !self.resolution.is_empty();
+        for (i, c) in self.clauses.iter().enumerate() {
+            if inspect && c.constructor.is_some() && !c.body.is_empty() && !c.spine.is_empty() {
+                premises.push(i);
+            }
             collect(&c.nodes, &c.body, None, c.constructor.is_some());
         }
         // A recovered pair field can contain a reducible child even
@@ -338,7 +343,7 @@ impl Program {
                 }
             }
         }
-        self.resolve_predicates(k, predicates, &mut used)?;
+        self.resolve_predicates(k, predicates, &premises, &mut used)?;
         // A neutral application can gain arguments only after its
         // constructor is known. Include each aligned arity in data lookup.
         for index in 0..self.queries.len() {

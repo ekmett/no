@@ -1473,7 +1473,7 @@ fn claim_text(
 }
 
 pub enum Resolution {
-    ProjectedAlias,
+    ProjectedProof,
     Answer(String),
     Rejected(String),
     FirstOrder,
@@ -1769,18 +1769,17 @@ pub(crate) fn answer_with(
             Ok(Resolution::Answer("budget_exhausted\n".into()))
         };
     }
-    if !route.active && !route.partial {
+    if !route.active && !route.partial && q.closed_route.is_none() {
         return Ok(Resolution::FirstOrder);
     }
     let mut hidden = false;
     let mut rejected = None;
-    // A concrete call to a blocked predicate can still reduce in LF.
-    let alias = q.closed_alias;
-    let mut incomplete = (!route.active && alias.is_none()) || skip;
+    let closed = q.closed_route;
+    let mut incomplete = (!route.active && closed.is_none()) || skip;
     let (name, arity) = program.canonical(name, args.len());
     let projected = || {
-        if let Some(a) = alias {
-            return a == crate::frontend::AliasRoute::Mixed;
+        if let Some(a) = closed {
+            return a == crate::frontend::ProofRoute::Mixed;
         }
         program
             .clauses
@@ -1797,8 +1796,8 @@ pub(crate) fn answer_with(
         if projected() {
             d.split_at(k, *left, 2);
             match d.uniform(2, pool) {
-                Some(0) => shared = alias.is_none(),
-                Some(_) if alias.is_some() => return Ok(Resolution::ProjectedAlias),
+                Some(0) => shared = closed.is_none(),
+                Some(_) if closed.is_some() => return Ok(Resolution::ProjectedProof),
                 Some(_) => return Ok(Resolution::FirstOrder),
                 None => return Ok(Resolution::Answer(String::new())),
             }

@@ -1458,7 +1458,14 @@ checked definition of `h`, LF resolution can use a proof of `p (h x)`
 to answer `%query test h`. This also works when an earlier `%synth`
 supplies `h`. A failed query leaves other choices of `h` available.
 
-This applies to fully supplied LF calls without delayed argument
+A direct predicate can also need LF resolution through its premises.
+For example, if `lift : (u -o u) -> token` and
+`join : lt 1 2 -> token -> win`, then `%query win` can use
+`join decide (lift (i => i))`. Search follows checked premise calls
+from the queries, including through aliases and shared subgoals.
+It visits each reachable family once when finding these dependencies.
+
+These routes apply to fully supplied LF calls without delayed argument
 alignment or arithmetic setup. When the written predicate also has
 clauses, the two routes share the address space. Search replays a
 projected proof through LF resolution and counts it once if both the

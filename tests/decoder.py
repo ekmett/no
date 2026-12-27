@@ -2002,12 +2002,12 @@ alias : (a -> a) -> type = f => p (f x)
 hit : p y
 %synth h : a -> a
 """
-        def calls(src, goal, terms):
+        def calls(src, goal, terms, fill="h = z => y"):
             src += "%query " + goal + "\n"
             file.write_text(src)
             expected = []
             for term in terms:
-                proof.write_text(f"h = z => y\n%check {term} : ({goal})\n")
+                proof.write_text(f"{fill}\n%check {term} : ({goal})\n")
                 expected.append(subprocess.check_output([checker, "--compile-proof", proof, file],
                                                         text=True, timeout=15).splitlines())
             assert run(src) == [goal]
@@ -2017,7 +2017,7 @@ hit : p y
             assert goal in run(src, "--witness")
             rows = run(src, "--bit-depth", "12")
             assert "budget_exhausted" not in rows
-            paths = [bounded(row)[0] for row in rows if ") h = " in row]
+            paths = [bounded(row)[0] for row in rows if ") " + fill.split()[0] + " = " in row]
             actual = [run(src, "--range", "--bits", b, "--proof-graph") for b in paths]
             assert sorted(actual) == sorted(expected)
             assert run(src, "--draw", "--seed", "7", "--proof-graph") in expected
@@ -2052,6 +2052,41 @@ via : branch -> leaf -> alias h
             tokens = (token, "(lift (i => i))")
             calls(family + prefix, "alias h", ["hit"] + [
                 f"via (expand {l}) (forward {r})" for l, r in itertools.product(tokens, repeat=2)])
+        # A direct family can inherit a higher-order proof through
+        # either arm of a shared premise. Each pair has its own graph.
+        start = "start : type\ngo : start\n%synth chosen : start\n"
+        direct = start + "a : type\ny : a\np : a -> type\nhit : p y\n"
+        calls(direct + mixed.replace("alias h", "p y"), "p y", ["hit"] + [
+            f"via (expand {l}) (forward {r})"
+            for l, r in itertools.product(("(base decide)", "(lift (i => i))"), repeat=2)],
+            "chosen = go")
+        # Neither projection alone nor deciding the comparison alone
+        # suffices. Require a checked application under a binder.
+        only = ("u : type\ntoken : type\nlift : (u -o u) -> token\n"
+                "win : type\njoin : lt 1 2 -> token -> win\n")
+        calls(start + only, "win", ["join decide (lift (i => i))"], "chosen = go")
+        assert run(only + "%query win") == ["win"]
+
+        # An alias hides the producer's telescope behind a cycle.
+        # Check a finite witness without exhausting the recursive rule.
+        cycle = start + """u : type
+token : type
+wrapper : type = (u -o u) -> token
+lift : wrapper
+branch : type
+leaf : type
+again : leaf -> branch
+expand : token -> branch
+forward : branch -> leaf
+%query leaf
+"""
+        file.write_text(cycle)
+        proof.write_text("chosen = go\n%check forward (expand (lift (i => i))) : leaf\n")
+        base = subprocess.check_output([checker, "--compile-proof", proof, file],
+                                       text=True, timeout=15).splitlines()
+        rows = run(cycle, "--bit-depth", "5")
+        assert base in [run(cycle, "--range", "--bits", bounded(row)[0], "--proof-graph")
+                        for row in rows if ") chosen = " in row]
         simple = mixed.replace("via : branch -> leaf", "via : token")
         calls(family + simple, "alias h", ["hit", "via (base decide)", "via (lift (i => i))"])
         # A named proof stays available in either polarity. Only a

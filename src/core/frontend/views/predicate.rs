@@ -247,10 +247,170 @@ impl Program {
         self.blocked.contains(name)
     }
 
+    // Work backwards only along typed proof premises reachable from a
+    // concrete request. A family may be both the starting point of a
+    // cycle and a consumer of another family in that cycle.
+    fn lf_callers<'a>(
+        &'a self,
+        k: &mut Kernel,
+        unsupported: &HashMap<String, String>,
+        premises: &[usize],
+        mut roots: Vec<(&'a str, usize)>,
+    ) -> Result<HashSet<(&'a str, usize)>, String> {
+        use crate::frontend::Argument;
+        let mut callers = HashSet::new();
+        if premises.is_empty() {
+            return Ok(callers);
+        }
+        let mut clauses = HashMap::new();
+        for &i in premises {
+            k.tick()?;
+            let c = &self.clauses[i];
+            clauses
+                .entry((c.name.as_str(), c.head.len()))
+                .or_insert_with(Vec::new)
+                .push(c);
+        }
+        let mut hidden = HashSet::new();
+        if roots.iter().any(|key| clauses.contains_key(key)) {
+            // An abbreviation can hide the entire telescope, so the
+            // raw result may have had no family key at registration.
+            for &id in self.resolution.get(&None).into_iter().flatten() {
+                if let Some(target) = Self::hypothetical(k, id)? {
+                    hidden.insert(target);
+                }
+            }
+        }
+        let mut users = HashMap::new();
+        let mut todo = Vec::new();
+        while let Some(parent) = roots.pop() {
+            let Some(arms) = clauses.remove(&parent) else {
+                continue;
+            };
+            for c in arms {
+                for arg in &c.spine {
+                    k.tick()?;
+                    let Argument::Premise(i) = arg else { continue };
+                    let Term::Call(pred, fields) = &c.nodes[*i] else {
+                        continue;
+                    };
+                    let key = self.canonical(pred, fields.len());
+                    let list = users.entry(key).or_insert_with(Vec::new);
+                    if list.is_empty() {
+                        roots.push(key);
+                        if unsupported.contains_key(key.0) {
+                            todo.push(key);
+                        } else if let Ok(head) = k.lookup(key.0) {
+                            if hidden.contains(&head) {
+                                todo.push(key);
+                            } else {
+                                for &id in self.resolution.get(&Some(head)).into_iter().flatten() {
+                                    if Self::hypothetical(k, id)? == Some(head) {
+                                        todo.push(key);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    list.push(parent);
+                }
+            }
+        }
+        while let Some(child) = todo.pop() {
+            if let Some(edges) = users.remove(&child) {
+                for parent in edges {
+                    k.tick()?;
+                    if callers.insert(parent) {
+                        todo.push(parent);
+                    }
+                }
+            }
+        }
+        Ok(callers)
+    }
+
+    fn hypothetical(k: &mut Kernel, id: Id) -> Result<Option<Id>, String> {
+        let mut ty = k.constant_type(id);
+        let mut higher = false;
+        loop {
+            k.tick()?;
+            let wh = k.whnf(ty)?;
+            let Node::Pi(_, dom, body, binder) = k.node(wh) else {
+                return Ok(if higher { k.rigid_head(wh) } else { None });
+            };
+            if binder == crate::lf::Binder::Arrow && !higher {
+                let domain = k.whnf(dom)?;
+                higher = matches!(k.node(domain), Node::Pi(..));
+            }
+            ty = body;
+        }
+    }
+
+    fn resolve_ground(
+        &self,
+        k: &mut Kernel,
+        unsupported: &HashMap<String, String>,
+        premises: &[usize],
+        active: Option<&HashSet<(&str, usize)>>,
+    ) -> Result<Vec<(usize, crate::frontend::ProofRoute)>, String> {
+        use crate::frontend::ProofRoute;
+        if premises.is_empty() && unsupported.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut requests = Vec::new();
+        for (i, q) in self.queries.iter().enumerate() {
+            k.tick()?;
+            if !q.checked_head || !q.setup.is_empty() || q.delayed.is_some() {
+                continue;
+            }
+            let Term::Call(name, args) = &q.pattern()[q.root] else {
+                continue;
+            };
+            if self.decisions.contains_key(name) {
+                continue;
+            }
+            k.charge(q.pattern().len());
+            k.check_budget()?;
+            if q.pattern()
+                .iter()
+                .all(|t| matches!(t, Term::Call(..) | Term::Num(_) | Term::Integer(_)))
+            {
+                requests.push((i, self.canonical(name, args.len())));
+            }
+        }
+        if requests.is_empty() {
+            return Ok(Vec::new());
+        }
+        let callers = self.lf_callers(
+            k,
+            unsupported,
+            premises,
+            requests.iter().map(|r| r.1).collect(),
+        )?;
+        let mut selected = Vec::new();
+        for (i, key) in requests {
+            let inherited = callers.contains(&key);
+            if inherited || unsupported.contains_key(key.0) {
+                let written = inherited || active.is_some_and(|set| set.contains(&key));
+                selected.push((
+                    i,
+                    if written {
+                        ProofRoute::Mixed
+                    } else {
+                        ProofRoute::Lf
+                    },
+                ));
+            }
+        }
+        Ok(selected)
+    }
+
     pub(super) fn resolve_predicates(
         &mut self,
         k: &mut Kernel,
         names: BTreeSet<Id>,
+        premises: &[usize],
         used: &mut BTreeSet<(Id, usize)>,
     ) -> Result<(), String> {
         let mut unsupported = HashMap::new();
@@ -286,6 +446,9 @@ impl Program {
             && self.blocked.is_empty()
             && self.projections.values().all(|p| !p.steps.is_empty())
         {
+            for (i, route) in self.resolve_ground(k, &unsupported, premises, None)? {
+                self.queries[i].closed_route = Some(route);
+            }
             return Ok(());
         }
         // Replace the matching tuple in place. Declaration order, proof
@@ -363,39 +526,6 @@ impl Program {
             }
             available
         });
-        // A failed neutral projection does not prevent a concrete
-        // checked call from reducing in LF. Preserve the coverage block.
-        if !unsupported.is_empty() {
-            for i in 0..self.queries.len() {
-                k.tick()?;
-                let q = &self.queries[i];
-                if !q.checked_head || !q.setup.is_empty() || q.delayed.is_some() {
-                    continue;
-                }
-                let Term::Call(name, args) = &q.pattern()[q.root] else {
-                    continue;
-                };
-                if !unsupported.contains_key(name) || self.decisions.contains_key(name) {
-                    continue;
-                }
-                k.charge(q.pattern().len());
-                k.check_budget()?;
-                if !q
-                    .pattern()
-                    .iter()
-                    .all(|t| matches!(t, Term::Call(..) | Term::Num(_) | Term::Integer(_)))
-                {
-                    continue;
-                }
-                let key = (name.as_str(), args.len());
-                use crate::frontend::AliasRoute;
-                self.queries[i].closed_alias = Some(if active.contains(&key) {
-                    AliasRoute::Mixed
-                } else {
-                    AliasRoute::Lf
-                });
-            }
-        }
         self.resolution.retain(|_, ids| {
             ids.retain(|id| !covered.contains(id));
             !ids.is_empty()
@@ -429,6 +559,9 @@ impl Program {
                     }
                 }
             }
+        }
+        for (i, route) in self.resolve_ground(k, &unsupported, premises, Some(&active))? {
+            self.queries[i].closed_route = Some(route);
         }
         Ok(())
     }

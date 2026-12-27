@@ -374,7 +374,7 @@ struct Site {
 pub type Returned = Vec<(Id, usize)>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum AliasRoute {
+pub enum ProofRoute {
     // No written clause can solve this call directly.
     Lf,
     // Both LF resolution and the original spelling can contribute.
@@ -384,7 +384,7 @@ pub enum AliasRoute {
 pub struct Query {
     pub returned: Returned,
     checked_head: bool,
-    pub closed_alias: Option<AliasRoute>,
+    pub closed_route: Option<ProofRoute>,
     pub bindings: Vec<(String, Id)>,
     pub setup: Vec<Id>,
     pub nodes: Vec<Term>,
@@ -1317,7 +1317,7 @@ impl Query {
             pattern: None,
             forced: Vec::new(),
             checked_head: false,
-            closed_alias: None,
+            closed_route: None,
             returned: Returned::default(),
             public: Vec::new(),
             lists: Vec::new(),

@@ -71,7 +71,7 @@ pub(super) fn path(
             let before = left;
             left = d.available(left);
             k.reserve_steps(0);
-            let alias = matches!(resolved, relational::Resolution::ProjectedAlias);
+            let alias = matches!(resolved, relational::Resolution::ProjectedProof);
             let target = if reconstruct || alias {
                 solver::Output::Proof(k)
             } else if certify {
