@@ -24,8 +24,8 @@ enum Dispatch {
     Forward(Predicate),
 }
 
-// A direct named slot can already have an exact selector. Track actual
-// premise edges separately so an open request keeps that selector.
+// Store each relevant clause and whether it applies to open calls.
+// A direct named slot can already have an exact first-order selector.
 type Callers<'a> = HashMap<(&'a str, usize), BTreeSet<(usize, bool)>>;
 
 impl Predicate {
@@ -296,14 +296,12 @@ impl Program {
             // query-specific clashes can exclude it independently.
             for index in std::mem::take(arms) {
                 let c = &self.clauses[index];
-                if c.spine.iter().any(|a| matches!(a, Argument::Explicit(_)))
-                    && self.named_rule(k, c, |f| clauses.contains_key(&(f, 0)))?
-                {
+                if let Some(braced) = self.named_rule(k, c, |f| clauses.contains_key(&(f, 0)))? {
                     let owners = callers.entry(parent).or_default();
                     if owners.is_empty() {
                         todo.push(parent);
                     }
-                    owners.insert((index, false));
+                    owners.insert((index, braced));
                 }
                 for arg in &c.spine {
                     k.tick()?;
@@ -349,37 +347,44 @@ impl Program {
         Ok(callers)
     }
 
+    // Some(true) also enables an open call. Direct named slots retain
+    // their old ground-only policy and braced slots may need LF search.
     fn named_rule(
         &self,
         k: &mut Kernel,
         c: &crate::frontend::Clause,
         has_premises: impl Fn(&str) -> bool,
-    ) -> Result<bool, String> {
+    ) -> Result<Option<bool>, String> {
         let Some(label) = c.constructor.as_deref() else {
-            return Ok(false);
+            return Ok(None);
         };
         let mut ty = match self.projection(label) {
             Some(p) if p.steps.is_empty() => p.ty,
-            Some(_) => return Ok(false),
+            Some(_) => return Ok(None),
             None => {
                 let Ok(id) = k.lookup(label) else {
-                    return Ok(false);
+                    return Ok(None);
                 };
                 k.constant_type(id)
             }
         };
+        let mut named = None;
         while let Node::Pi(q, dom, body, binder) = k.node(ty) {
             k.tick()?;
             ty = body;
-            if !matches!(binder, crate::lf::Binder::Named(_)) {
-                continue;
-            }
-            if Self::type_witness(k, q, dom, body) {
-                return Ok(true);
-            }
-            if !k.named_premise(dom, body)? {
-                continue;
-            }
+            let braced = match binder {
+                crate::lf::Binder::Named(_) if Self::type_witness(k, q, dom, body) => {
+                    named = Some(false);
+                    continue;
+                }
+                crate::lf::Binder::Named(_) if k.named_premise(dom, body)? => false,
+                crate::lf::Binder::Implicit
+                    if k.class_goal(dom)?.is_none() && k.named_premise(dom, body)? =>
+                {
+                    true
+                }
+                _ => continue,
+            };
             // The existing selector already enumerates erased slots
             // drawn from a family of ordinary nullary facts.
             if q == crate::usage::Qty::Zero {
@@ -393,9 +398,12 @@ impl Program {
                     continue;
                 }
             }
-            return Ok(true);
+            if braced {
+                return Ok(Some(true));
+            }
+            named = Some(false);
         }
-        Ok(false)
+        Ok(named)
     }
 
     fn hypothetical(k: &mut Kernel, id: Id) -> Result<Option<Id>, String> {
@@ -414,7 +422,9 @@ impl Program {
                         matches!(k.node(domain), Node::Pi(..))
                     }
                     crate::lf::Binder::Named(_) => k.named_premise(dom, body)?,
-                    crate::lf::Binder::Implicit => false,
+                    crate::lf::Binder::Implicit => {
+                        k.class_goal(dom)?.is_none() && k.named_premise(dom, body)?
+                    }
                 }
             }
             ty = body;
@@ -492,9 +502,9 @@ impl Program {
         if name != key.0 || args.len() != key.1 {
             return Ok(true);
         }
-        for &(i, edge) in owners {
+        for &(i, accepts_open) in owners {
             k.tick()?;
-            if open && !edge {
+            if open && !accepts_open {
                 continue;
             }
             let c = &self.clauses[i];

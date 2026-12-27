@@ -326,16 +326,9 @@ impl Program {
         let mut premises = Vec::new();
         let inspect = !self.resolution.is_empty();
         for (i, c) in self.clauses.iter().enumerate() {
-            // A free explicit slot can still need an LF proof even
-            // when the projected clause has no ordinary body.
-            if inspect
-                && c.constructor.is_some()
-                && !c.spine.is_empty()
-                && (!c.body.is_empty()
-                    || c.spine
-                        .iter()
-                        .any(|a| matches!(a, crate::frontend::Argument::Explicit(_))))
-            {
+            // Named and implicit proof operands can require resolution
+            // even when the projected clause has no ordinary body.
+            if inspect && c.constructor.is_some() && !c.spine.is_empty() {
                 premises.push(i);
             }
             collect(&c.nodes, &c.body, None, c.constructor.is_some());

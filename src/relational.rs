@@ -38,7 +38,8 @@ impl Height {
 enum Work {
     Goal(Id, Rc<Vec<Id>>, usize, Height, Option<Id>),
     Select(Goal),
-    Apply(Id, usize),
+    Apply(Id, usize, Option<Rc<Vec<Brace>>>),
+    Inferred(Id),
     TypeArgument(Id, Rc<Vec<Id>>, usize),
     Swap(usize, usize),
     Bind(String),
@@ -376,33 +377,89 @@ fn compatible_product(m: &mut Matcher<'_>, ty: Id, goal: Id, scope: usize) -> Re
     Ok(true)
 }
 
+// Projection guides include every implicit field. Raw search terms
+// include only the user prefix through each chosen object. Keep both
+// positions so omitted dictionaries never shift later arguments.
+#[derive(Clone, Copy)]
+struct Brace {
+    full: usize,
+    written: usize,
+    object: bool,
+}
+
+#[derive(Default)]
+struct Slots {
+    infer_all: bool,
+    types: Vec<usize>,
+    inferred: Vec<usize>,
+    braces: Vec<Brace>,
+}
+
 fn clause(
     m: &mut Matcher<'_>,
     head: Id,
     ty: Id,
     goal: Id,
     scope: usize,
-    mut type_slots: Option<&mut Vec<usize>>,
+    mut slots: Option<&mut Slots>,
     prefix: Option<Prefix>,
 ) -> Result<Option<Vec<Id>>, String> {
     let mut cursor = Telescope::new(ty);
     let mut domains = Vec::new();
     let mut pos = 0;
+    let mut implicit = Vec::new();
     while prefix.is_none_or(|p| pos < p.applied) {
         let Some((grade, dom, vis)) = cursor.next(m.kernel())? else {
             break;
         };
         pos += 1;
+        if vis != Binder::Implicit {
+            implicit.clear();
+        }
         let arg = match vis {
-            Binder::Implicit => m.fresh(head, pos, scope),
+            Binder::Implicit => {
+                let hole = m.fresh(head, pos, scope);
+                if let Some(slots) = slots.as_deref_mut() {
+                    if !slots.infer_all && m.kernel().class_goal(dom)?.is_none() {
+                        if m.kernel().named_premise(dom, cursor.ty)? {
+                            // A brace consumes the next visible implicit field.
+                            // Include its inferred prefix and let elaboration
+                            // supply the remaining suffix and all dictionaries.
+                            for (full, value, object) in implicit.drain(..) {
+                                let written = domains.len();
+                                slots.braces.push(Brace {
+                                    full,
+                                    written,
+                                    object,
+                                });
+                                if object {
+                                    slots.inferred.push(written);
+                                } else {
+                                    slots.types.push(written);
+                                }
+                                domains.push(value);
+                            }
+                            slots.braces.push(Brace {
+                                full: pos,
+                                written: domains.len(),
+                                object: true,
+                            });
+                            domains.push(dom);
+                        } else {
+                            implicit.push((pos, hole, dom != TYPE));
+                        }
+                    }
+                }
+                hole
+            }
             // Query reconstruction can delay an explicit erased type
             // until the conclusion or a sibling fixes the same hole.
             Binder::Named(_) if grade == crate::usage::Qty::Zero && dom == TYPE => {
-                let slots = type_slots
+                let slots = slots
                     .as_deref_mut()
                     .ok_or("unsupported explicit LF argument")?;
                 let hole = m.fresh(head, pos, scope);
-                slots.push(domains.len());
+                slots.types.push(domains.len());
                 domains.push(hole);
                 hole
             }
@@ -450,6 +507,14 @@ struct Frontier {
     unresolved: bool,
     // Guide this trial with a checked proof, never a second address.
     checked_proof: Option<Id>,
+    // Fresh application IDs increase in construction order. A saved
+    // alternative restores this length before any IDs can be reused.
+    braces: Vec<(Id, bool)>,
+    // Only IDs in this frontier's immutable signature. Classifying a
+    // complete global telescope sees fresh, unsolved placeholders,
+    // before the goal constrains any of them. It is independent of
+    // the request and any local assumptions. Never retain trial IDs.
+    infer_all: HashSet<Id>,
     query: bool,
     type_cost: usize,
     needs_type: bool,
@@ -458,7 +523,7 @@ struct Frontier {
     forced: Option<usize>,
 }
 
-type Choice = (Goal, Vec<Work>, Vec<Id>);
+type Choice = (Goal, Vec<Work>, Vec<Id>, usize);
 
 impl Frontier {
     // At the first cut only, every earlier step must still be forced.
@@ -488,7 +553,7 @@ impl Frontier {
         {
             return Ok(false);
         }
-        for (goal, _, _) in choices[known..].iter_mut().rev() {
+        for (goal, _, _, _) in choices[known..].iter_mut().rev() {
             if !goal.partial.is_empty() || goal.next < goal.locals.len() {
                 return Ok(false);
             }
@@ -920,7 +985,8 @@ impl Candidate {
         &self,
         m: &mut Matcher<'_>,
         goal: &Goal,
-        type_slots: Option<&mut Vec<usize>>,
+        search: &mut Frontier,
+        slots: &mut Slots,
     ) -> Result<Option<(Id, Vec<Id>)>, String> {
         let (head, ty, prefix) = match *self {
             Candidate::Intro => unreachable!(),
@@ -931,16 +997,28 @@ impl Candidate {
             }
             Candidate::Object(id, prefix) => (id, m.kernel().constant_type(id), prefix),
         };
-        clause(
+        let full = search.query
+            && matches!(self, Candidate::Object(_, None))
+            && matches!(m.kernel().node(ty), Pi(..));
+        if full {
+            m.kernel().tick()?;
+            slots.infer_all = search.infer_all.contains(&head);
+        }
+        let ds = clause(
             m,
             head,
             ty,
             goal.term,
             goal.locals.len(),
-            type_slots,
+            search.query.then_some(&mut *slots),
             prefix,
-        )
-        .map(|ds| ds.map(|ds| (head, ds)))
+        )?;
+        // Even on a hit, build fresh arguments, apply substitutions,
+        // and match this occurrence against its actual goal.
+        if full && !slots.infer_all && slots.braces.is_empty() {
+            search.infer_all.insert(head);
+        }
+        Ok(ds.map(|ds| (head, ds)))
     }
 }
 
@@ -973,7 +1051,7 @@ fn select_clause(
         // its tentative equations into the next sibling.
         m.save()?;
         let ready = candidate
-            .instantiate(m, goal, search.query.then_some(&mut Vec::new()))
+            .instantiate(m, goal, search, &mut Slots::default())
             .map(|matched| matched.map(|(_, domains)| domains.len()));
         m.reject()?;
         m.kernel().check_budget()?;
@@ -1057,7 +1135,7 @@ fn resolve<T>(
         search,
         address,
         |m, raw, search| {
-            match complete(m, source, original, raw) {
+            match complete(m, source, original, raw, &search.braces) {
                 Ok(Some((claim, term))) => {
                     if let Some(answer) = accept(m.kernel(), claim, term)? {
                         return Ok(Some(answer));
@@ -1142,7 +1220,12 @@ fn schedule(m: &mut Matcher<'_>, task: &mut Work, todo: &mut Vec<Work>) -> Resul
         Work::TypeArgument(_, locals, ..) => (None, locals.len()),
         _ => return Ok(()),
     };
-    let sibling = |step: &Work| matches!(step, Work::Goal(..) | Work::TypeArgument(..));
+    let sibling = |step: &Work| {
+        matches!(
+            step,
+            Work::Goal(..) | Work::TypeArgument(..) | Work::Inferred(..)
+        )
+    };
     if !todo.last().is_some_and(sibling) {
         return Ok(());
     }
@@ -1153,6 +1236,8 @@ fn schedule(m: &mut Matcher<'_>, task: &mut Work, todo: &mut Vec<Work>) -> Resul
         .map_while(|(i, step)| match step {
             Work::Goal(ty, ..) => Some((i, Some(*ty))),
             Work::TypeArgument(..) => Some((i, None)),
+            // A deferred prefix only copies a hole and is always ready.
+            Work::Inferred(_) => Some((i, Some(TYPE))),
             _ => None,
         });
     if let Some(i) = earlier_operand(m, goal, d, rest)? {
@@ -1167,13 +1252,14 @@ fn schedule(m: &mut Matcher<'_>, task: &mut Work, todo: &mut Vec<Work>) -> Resul
     Ok(())
 }
 
-// The supplied projection is already elaborated. Remove its implicit
-// fields from the guide only. The replay must infer them itself.
+// Remove only the implicit fields that the replay will infer. Written
+// braces stay in the guide at the very same argument positions.
 fn proof_arguments(
     k: &mut Kernel,
     head: Id,
     locals: &[Id],
     args: &mut Vec<Id>,
+    braces: &[Brace],
 ) -> Result<(), String> {
     let mut ty = match k.node(head) {
         Const => k.constant_type(head),
@@ -1181,13 +1267,14 @@ fn proof_arguments(
         _ => return Err("not a constructor application".into()),
     };
     let mut explicit = Vec::new();
-    for x in args.drain(..).rev() {
+    let mut supplied = braces.iter().peekable();
+    for (pos, x) in args.drain(..).rev().enumerate() {
         k.tick()?;
         let ty_head = k.whnf(ty)?;
         let Pi(_, _, body, binder) = k.node(ty_head) else {
             return Err("bad projected proof spine".into());
         };
-        if binder != Binder::Implicit {
+        if binder != Binder::Implicit || supplied.next_if(|arg| arg.full == pos + 1).is_some() {
             explicit.push(x);
         }
         ty = k.subst(body, x)?;
@@ -1230,9 +1317,14 @@ fn drive<T>(
                     let last = stack.len() - 1;
                     stack.swap(last - left, last - right);
                 }
-                Work::Apply(mut f, arity) => {
-                    for x in stack.drain(stack.len() - arity..) {
+                Work::Inferred(hole) => stack.push(hole),
+                Work::Apply(mut f, arity, marks) => {
+                    let mut marks = marks.iter().flat_map(|bs| bs.iter()).peekable();
+                    for (i, x) in stack.drain(stack.len() - arity..).enumerate() {
                         f = m.kernel().push(App(f, x));
+                        if let Some(mark) = marks.next_if(|arg| arg.written == i) {
+                            search.braces.push((f, mark.object));
+                        }
                     }
                     stack.push(f);
                 }
@@ -1358,7 +1450,12 @@ fn drive<T>(
                                 for _ in 0..todo.len() + stack.len() {
                                     m.kernel().tick()?
                                 }
-                                choices.push((goal.clone(), todo.clone(), stack.clone()));
+                                choices.push((
+                                    goal.clone(),
+                                    todo.clone(),
+                                    stack.clone(),
+                                    search.braces.len(),
+                                ));
                             }
                             let Pi(_, dom, body, _) = m.kernel().node(goal.term) else {
                                 unreachable!()
@@ -1385,9 +1482,8 @@ fn drive<T>(
                             chosen = true;
                             break;
                         }
-                        let mut slots = Vec::new();
-                        let candidate =
-                            candidate.instantiate(m, &goal, search.query.then_some(&mut slots));
+                        let mut slots = Slots::default();
+                        let candidate = candidate.instantiate(m, &goal, search, &mut slots);
                         match candidate {
                             Ok(Some((head, domains)))
                                 if search.fits(
@@ -1406,6 +1502,7 @@ fn drive<T>(
                                         head,
                                         &goal.locals,
                                         &mut arguments,
+                                        &slots.braces,
                                     )?;
                                 }
                                 if wanted.is_some() && domains.len() != arguments.len() {
@@ -1415,7 +1512,12 @@ fn drive<T>(
                                     for _ in 0..todo.len() + stack.len() {
                                         m.kernel().tick()?;
                                     }
-                                    choices.push((goal.clone(), todo.clone(), stack.clone()));
+                                    choices.push((
+                                        goal.clone(),
+                                        todo.clone(),
+                                        stack.clone(),
+                                        search.braces.len(),
+                                    ));
                                 }
                                 let Some(height) = goal.height.arguments(domains.len()) else {
                                     search.truncated = true;
@@ -1427,11 +1529,18 @@ fn drive<T>(
                                         break;
                                     }
                                 }
-                                todo.push(Work::Apply(head, domains.len()));
+                                let marks =
+                                    (!slots.braces.is_empty()).then(|| Rc::new(slots.braces));
+                                todo.push(Work::Apply(head, domains.len(), marks));
                                 let arity = domains.len();
                                 for (i, premise) in domains.into_iter().rev().enumerate() {
-                                    if slots.last() == Some(&(arity - 1 - i)) {
-                                        slots.pop();
+                                    if slots.inferred.last() == Some(&(arity - 1 - i)) {
+                                        slots.inferred.pop();
+                                        todo.push(Work::Inferred(premise));
+                                        continue;
+                                    }
+                                    if slots.types.last() == Some(&(arity - 1 - i)) {
+                                        slots.types.pop();
                                         todo.push(Work::TypeArgument(
                                             premise,
                                             goal.locals.clone(),
@@ -1475,33 +1584,57 @@ fn drive<T>(
             }
         }
         m.kernel().check_budget()?;
-        let Some((goal, rest, values)) = choices.pop() else {
+        let Some((goal, rest, values, marks)) = choices.pop() else {
             return Ok(None);
         };
         search.forced = None;
         m.reject()?;
+        search.braces.truncate(marks);
         todo = rest;
         stack = values;
         todo.push(Work::Select(goal));
     }
 }
 
-// The matcher returns checked types with all implicit arguments
-// present. Recover the brace marks only for these substitutions;
-// ordinary proof applications still request normal inference.
-fn written_types(k: &mut Kernel, raw: Id, solved: Id) -> Result<HashSet<Id>, String> {
+// Copy user braces to their solved application IDs. Only substituted
+// holes need fresh reconstruction of their internal implicit fields.
+fn written_types(
+    k: &mut Kernel,
+    raw: Id,
+    solved: Id,
+    braces: &[(Id, bool)],
+) -> Result<(HashSet<Id>, HashSet<Id>), String> {
     let mut written = HashSet::new();
+    let mut objects = HashSet::new();
+    if raw == solved {
+        for &(app, object) in braces {
+            k.tick()?;
+            written.insert(app);
+            if object {
+                objects.insert(app);
+            }
+        }
+        return Ok((written, objects));
+    }
     let mut todo = vec![(raw, solved)];
     while let Some((before, after)) = todo.pop() {
         k.tick()?;
         match (k.node(before), k.node(after)) {
-            (App(f, x), App(g, y)) => todo.extend([(f, g), (x, y)]),
+            (App(f, x), App(g, y)) => {
+                if let Ok(i) = braces.binary_search_by_key(&before, |mark| mark.0) {
+                    written.insert(after);
+                    if braces[i].1 {
+                        objects.insert(after);
+                    }
+                }
+                todo.extend([(f, g), (x, y)]);
+            }
             (Lam(_, b), Lam(_, c)) => todo.push((b, c)),
             (Symbol(_), _) => mark_inferred(k, after, &mut written)?,
             _ => (),
         }
     }
-    Ok(written)
+    Ok((written, objects))
 }
 
 // An inferred prefix can itself contain checked applications. Restore
@@ -1553,17 +1686,17 @@ fn complete(
     source: Candidates<'_>,
     original: Id,
     raw: Id,
+    braces: &[(Id, bool)],
 ) -> Result<Option<(Id, Suggestion)>, String> {
     let claim = m.finish(original)?;
     // Resolve the shared witnesses at their original lexical depths.
-    let mut written = HashSet::new();
-    let raw = if m.kernel().fixed_under(raw, 0) {
+    let solved = if m.kernel().fixed_under(raw, 0) {
         raw
     } else {
-        let solved = m.finish(raw)?;
-        written = written_types(m.kernel(), raw, solved)?;
-        solved
+        m.finish(raw)?
     };
+    let (mut written, objects) = written_types(m.kernel(), raw, solved, braces)?;
+    let raw = solved;
     m.kernel().check_closed(claim, TYPE, false)?;
     let term = crate::elab::candidate(
         m.kernel(),
@@ -1579,7 +1712,7 @@ fn complete(
         m.kernel().check_budget()?;
         return Ok(None);
     }
-    let text = crate::synth::display_written(m.kernel(), raw, &mut written)?;
+    let text = crate::synth::display_objects(m.kernel(), raw, &mut written, objects)?;
     Ok(Some((claim, Suggestion { term, text })))
 }
 
@@ -1873,7 +2006,7 @@ pub(super) fn application(
                     return Ok(None);
                 }
             }
-            let mut todo = vec![Work::Apply(head, domains.len())];
+            let mut todo = vec![Work::Apply(head, domains.len(), None)];
             let height = height.map_or(Height::Family, Height::Remaining);
             let locals = Rc::new(locals.to_vec());
             for (i, premise) in domains.into_iter().rev().enumerate() {

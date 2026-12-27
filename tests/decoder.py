@@ -2281,10 +2281,47 @@ via : branch -> leaf -> alias h
         calls(local + "f : u -o v\nbad : u -> v\nlift : (u -o v) -> token\n",
               "token", ["lift f", "lift (x => f x)"], "")
 
+        # A braced callback has the grade of its own slot. Only the
+        # erased case lets its body drop the linear argument.
+        objects = "u : type\nx : u\ntoken : type\n"
+        for grade in ("0 ", "1 ", ""):
+            sig = objects + f"lift : {{{grade}r : u -o u}} -> token\n"
+            terms = ["lift {i => i}"]
+            if grade == "0 ":
+                terms.append("lift {i => x}")
+            calls(sig, "token", terms, "")
+
+        # The later key determines the prefix before the callback.
+        # A nested query and a joint walk must keep both proof graphs.
+        prefix = objects + "p : u -> type\nkey : p x\n"
+        sig = prefix + "lift : {0 i : u}, {0 r : u -o u}. p i -> token\n"
+        terms = ["lift {x} {i => i} key", "lift {x} {i => x} key"]
+        calls(sig, "token", terms, "")
+        calls(start + sig, "token", terms, "chosen = go")
+        nested = sig + "out : type\nuse : token -> out\n"
+        calls(nested, "out", [f"use ({term})" for term in terms], "")
+        for before in ("", start):
+            rows = run(before + sig + "%query all token")
+            assert rows.count("token") == len(terms)
+        ordered = (objects + "y : u\ntag : u -> type\n"
+                   "pair : {1 a b : u}. tag x\n")
+        calls(ordered, "tag x", [f"pair {{{a}}} {{{b}}}" for a in "xy" for b in "xy"], "")
+
+        # Type arguments share the brace run. Class dictionaries are
+        # selected by elaboration and occupy no written position.
+        constrained = ("u : type\n%class action t where\n  invoke : t -> t\n"
+                       "tag : type -> type\n"
+                       "lift : {0 t : type}, [action t], {0 f : t -o t}. tag t\n")
+        supplied = constrained + "%instance action u where\n  invoke x = x\n%query tag u"
+        proof.write_text("\n".join(run(supplied, "--proof")) + "\n")
+        run(supplied, "--verify-proof", proof)
+        run(constrained + "%query tag u", "--verify-proof", proof, error=True)
+
         # A trailing implicit still belongs to the required product.
+        # Eta expansion can also write that implicit slot explicitly.
         implicit = ("tag : type -> type\nentry : {0 a : type, 0 i : a} -> tag a\n"
                     "token : type\nuse : ((0 i : nat) -> tag nat) -> token\n")
-        calls(implicit, "token", ["use entry"], "")
+        calls(implicit, "token", ["use entry", "use (z => entry {nat} {z})"], "")
 
         # The same bare callback can be checked as a short application
         # or after a later argument fixes its type. Its graph occurs once.

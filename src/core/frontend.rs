@@ -1013,8 +1013,9 @@ impl Program {
         let mut ty = k.constant_type(id);
         let mut inspect = false;
         while let Node::Pi(q, dom, body, binder) = k.node(ty) {
-            inspect |= matches!(binder, Binder::Named(_))
-                && (k.maybe_premise(dom, body) || Self::type_witness(k, q, dom, body))
+            inspect |= matches!(binder, Binder::Implicit) && k.maybe_premise(dom, body)
+                || matches!(binder, Binder::Named(_))
+                    && (k.maybe_premise(dom, body) || Self::type_witness(k, q, dom, body))
                 || matches!(k.node(dom), Node::Pi(..))
                 || matches!(k.node(dom), Node::Const | Node::App(..))
                     && k.rigid_head(dom).is_none();
