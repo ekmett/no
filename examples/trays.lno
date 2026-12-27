@@ -1,0 +1,51 @@
+How many seeds per tray?
+========================
+
+A nursery puts one seed in each cell. The tray labels give the number
+of cells in a row, but the packing list omits the number of rows.
+Are there always two rows, or is every tray square?
+
+Read `tray 2 4` as a size 2 tray with four cells. Ask No for one
+function from the size to the number of seeds.
+
+> tray : nat -> nat -> type
+> %synth cells : nat -> nat
+>
+> small : tray 2 4
+> %query tray 2 (cells 2)
+
+Both `n => add n n` and `n => mul n n` give four. Now count the
+cells in a second tray.
+
+> large : tray 3 9
+> %query tray 3 (cells 3)
+
+Doubling gives six, so No must revisit that choice. Squaring gives
+nine and still passes the first check. Both queries use the same
+`cells` binding.
+
+From the checkout root, inspect the answer and link its exact proof
+graph to the record Lean recovers.
+
+```sh
+s=examples/trays.lno
+d=$(mktemp -d)
+lean=formal/.lake/build/bin/no-lean
+target/release/no --proof "$s" | tee "$d/answer"
+target/release/no-check --compile-proof "$d/answer" "$s" > "$d/graph"
+"$lean" --spine-plan "$s" > "$d/plan"
+"$lean" --spine-values "$d/graph" "$s" > "$d/record"
+"$lean" --link-spine "$s" "$d/plan" "$d/record" "$d/graph"
+```
+
+The experimental Gold writer can also work from the source alone.
+
+```sh
+k=proof/lean/.lake/build/bin/no-lean-projection
+"$k" --prove-gold-spine plain "$s" "$d/fit.gold"
+"$k" --verify-gold-spine plain "$s" "$d/fit.gold"
+```
+
+The claim is that one function fits the two declared observations.
+It gives no guarantee for other sizes. Change `tray 3 9` to `tray 3 6`
+and try again. Doubling now works, and the old proof no longer verifies.
