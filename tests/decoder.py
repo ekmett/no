@@ -2125,6 +2125,82 @@ later : requires chosen = ok
         assert {implicit, "use = offers::read fst (offers::bundle)",
                 "use = offers::read snd (offers::bundle)"} <= atomic(caller).keys()
     inferred_spines()
+
+    def indexed_types():
+        checker = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else binary
+        proof = Path(directory) / "indexed.proof"
+
+        def select(src, term, depth):
+            # The later declaration singles out a checked assignment.
+            # Discover its address in a bounded prefix of the type grammar.
+            file.write_text(src)
+            proof.write_text("chosen = " + term + "\n")
+            expected = subprocess.check_output([checker, "--compile-proof", proof, file],
+                                               text=True, timeout=15).splitlines()
+            assert run(src, "--proof-graph") == expected
+            rows = run(src, "--synth-depth", str(depth), "--bit-depth", "10")
+            path, = [bounded(row) for row in rows if "chosen =" in row]
+            address = ("--range", "--bits", path[0])
+            assert run(src, *address, "--synth-depth", str(depth), "--proof-graph") == expected
+            assert run(src, "--bits", path[0], "--synth-depth", str(depth), "--proof-graph") == expected
+            shorter = (*address, "--synth-depth", str(depth - 1))
+            assert run(src, *shorter)[0].endswith(" unresolved")
+            run(src, *shorter, "--proof-graph", error=True)
+
+        def forced(prefix, index, ty="out", binders=""):
+            term = f"{binders}rule {{{index}}} (z => z)"
+            return prefix + f"""out : type
+rule : {{0 t : type}}. (t -o t) -o out
+%synth chosen : {ty}
+requires : ({ty}) -> type
+ok : requires ({term})
+later : requires chosen = ok
+""", term
+
+        base = "a : type\nx : a\ny : a\np : a -> type\n"
+        select(*forced(base, "p y"), 2)
+        select(*forced(base + "pair : a -> a -> type\n", "pair x y"), 3)
+        # Substituting the first erased operand fixes the second domain.
+        dep = base + "l : p x\nr : p y\nf : (0 i : a) -> p i -> type\n"
+        select(*forced(dep, "f y r"), 3)
+        select(*forced(base, "g x", "(0 g : a -> type, 0 x : a) -> out", "g x => "), 2)
+
+        # A binder hides the global x. Its erased occurrence does not
+        # consume the linear argument needed by the same call.
+        linear = base + """out : type
+rule : {0 t : type}. a -o out
+%synth chosen : a -o out
+requires : (a -o out) -> type
+ok : requires (x => rule {p x} x)
+later : requires chosen = ok
+"""
+        select(linear, "x => rule {p x} x", 2)
+
+        # The family name is visible by import, but discovery can only
+        # use the library's object declarations once opened.
+        (Path(directory) / "indices.no").write_text(base)
+        opened, term = forced("%import indices\n%open indices\n", "indices::p indices::x")
+        select(opened, term, 2)
+        closed = opened.replace("%open indices\n", "")
+        run(closed, "--verify-proof", proof)
+        run(closed, "--synth-depth", "2", "--proof", error=True)
+
+        # The selected index gives one answer, but the open size
+        # continuation prevents a claim of complete finite support.
+        search = base + """out : type
+make : {0 t : type}. out
+%synth chosen : out
+requires : out -> type
+ok : requires (make {p x})
+later : requires chosen = ok
+hit : nat -> type
+yes : hit 4
+%query all hit _
+"""
+        assert sorted(run(search, "--synth-depth", "2")) == ["hit 4", "unresolved"]
+        assert "unresolved" in run(search, "--synth-depth", "2", "--draw-answers", error=True)
+
+    indexed_types()
     # A weighted constructor selects the middle half. The next choice splits it.
     flags=["--weight","middle=2"]
     four=run(program,*flags,"--bit-depth","2")

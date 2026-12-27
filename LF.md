@@ -1828,11 +1828,24 @@ local type parameters. Each `not`, `&`, linear arrow or unrestricted
 arrow costs one more step. The remaining depth is shared across the
 type arguments and the parts of each compound type.
 
+Search can also choose a visible type family with explicit parameters,
+including one bound locally. With `x : a`, `y : a` and `pair : a -> a -> type`,
+for example, `rule {pair x y} (z => z)` spends one step on the rule and
+one per application. The first application is an alternative to the
+size-one connectives. Further arguments draw on the remaining depth.
+Where a family is available, addresses in this layer can change.
+Size-zero choices keep their intervals.
+
+The arguments are chosen in order. They can be local variables, object
+names available to search, or nullary types at a `type` parameter.
+In `family : (0 i : a) -> p i -> type`, selecting `x` for `i` makes the
+next argument require `p x`. Occurrences in a type are erased, so an
+index does not consume a linear input.
+
 Search can try the current size or move to the next. Going beyond
 the remaining depth leaves an `unresolved` branch, even if another
-branch succeeded. This finite choice of types does not generate
-dependent products or applications of indexed families. Such types
-can still be inferred or supplied in a handwritten term.
+branch succeeded. Dependent products, computed indices and families
+requiring implicit arguments can still be inferred or supplied by hand.
 
 #### Choosing a class carrier
 

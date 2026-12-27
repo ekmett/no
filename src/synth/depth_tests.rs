@@ -576,6 +576,28 @@ fn type_constructors_share_the_remaining_height() -> Result<(), String> {
 }
 
 #[test]
+fn indexed_types_preserve_closed_choices_and_inferred_graphs() -> Result<(), String> {
+    let prefix = "a : type\nx : a\ny : a\nout : type\n";
+    let goal = "make : {0 t : type}. out\n%synth chosen : out";
+    let old = format!("{prefix}{goal}");
+    let src = format!("{prefix}p : a -> type\npair : a -> a -> type\n{goal}");
+    let mut expected = graphs(&old, Depth(2))?;
+    for term in ["make {p x}", "make {p y}"] {
+        expected.insert(checked(&src, term)?);
+    }
+    // One spare step admits every unary application but no binary one.
+    assert_eq!(graphs(&src, Depth(2))?, expected);
+
+    let src = "a : type\nx : a\np : a -> type\nv : p x\nout : type\n\
+               take : {0 t : type}. t -o out\n%synth chosen : out";
+    let graph = checked(src, "take {p x} v")?;
+    assert_eq!(graph, checked(src, "take v")?);
+    // graph_rows rejects duplicate addresses for one checked graph.
+    assert!(graphs(src, Depth(2))?.contains(&graph));
+    Ok(())
+}
+
+#[test]
 fn later_checks_choose_a_visible_type_at_the_original_scope() -> Result<(), String> {
     let prefix = "out : type\nrule : {0 t : type}. (t -o t) -o out\n";
     let fuel = crate::DEFAULT_STEPS;

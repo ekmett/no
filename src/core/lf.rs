@@ -679,21 +679,49 @@ impl Kernel {
     // Public aliases and primitive names must resolve to this declaration
     // in the exact scope in which the proposal will be replayed.
     pub fn visible_types(&mut self, scope: &crate::scope::Scope) -> Result<Vec<Id>, String> {
+        Ok(self.visible_type_heads(scope, false)?.0)
+    }
+
+    // Include families only when the caller can afford an application.
+    // A class has its own constraint syntax, even at the same kind.
+    pub fn visible_type_heads(
+        &mut self,
+        scope: &crate::scope::Scope,
+        indexed: bool,
+    ) -> Result<(Vec<Id>, Vec<Id>), String> {
         let mut types = Vec::new();
+        let mut families = Vec::new();
         for i in 0..self.decls.len() {
             self.tick()?;
             let d = &self.decls[i];
-            if d.ty == TYPE
-                && self.spelling(d.id).is_some_and(|name| {
-                    !name.starts_with('@')
-                        && crate::scope::visible(scope, name)
-                        && self.global(name) == Some(d.id)
-                })
-            {
-                types.push(d.id);
+            let (id, ty) = (d.id, d.ty);
+            let heads = if ty == TYPE {
+                &mut types
+            } else if indexed && self.explicit_family(ty)? && self.class_methods(id).is_none() {
+                &mut families
+            } else {
+                continue;
+            };
+            if self.spelling(id).is_some_and(|name| {
+                !name.starts_with('@')
+                    && crate::scope::visible(scope, name)
+                    && self.global(name) == Some(id)
+            }) {
+                heads.push(id);
             }
         }
-        Ok(types)
+        Ok((types, families))
+    }
+
+    pub fn explicit_family(&mut self, mut kind: Id) -> Result<bool, String> {
+        if kind == TYPE {
+            return Ok(false);
+        }
+        while let Pi(_, _, body, Binder::Arrow | Binder::Named(_)) = self.node(kind) {
+            self.tick()?;
+            kind = body;
+        }
+        Ok(kind == TYPE)
     }
 
     // The primitive signature contains the number sorts, their operations,

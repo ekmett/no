@@ -1,6 +1,6 @@
 //! A free erased type is another choice on the current address. A layer
-//! contains exactly the terms with that many connective nodes. Every
-//! constructor pays once, even across multiple parameters of the head.
+//! counts connectives and nonempty family spines. Additional family
+//! arguments share the same remaining depth across all parameters.
 use super::{Binder, Hypotheses, Id, Plan, Premises, Qty, Search, SpineSet, Target, TYPE};
 use crate::lf::Node::*;
 
@@ -77,6 +77,12 @@ impl Producers {
     }
 }
 
+struct TypeNames {
+    atoms: Vec<Id>,
+    families: Vec<(Id, Id)>,
+    objects: Vec<(Id, Id)>,
+}
+
 enum Build {
     Draw(usize),
     Negate,
@@ -85,6 +91,127 @@ enum Build {
 }
 
 impl Search<'_> {
+    fn type_names(&mut self, indexed: bool) -> Result<TypeNames, String> {
+        let (mut atoms, heads) = self.k.visible_type_heads(self.source.scope, indexed)?;
+        let mut families: Vec<_> = heads
+            .into_iter()
+            .map(|id| (id, self.k.constant_type(id)))
+            .collect();
+        let mut objects = Vec::new();
+        let mut bound = std::collections::HashSet::new();
+        for (i, (&dom, name)) in self.domains.iter().zip(&self.names).rev().enumerate() {
+            self.k.tick()?;
+            // Only the innermost occurrence can be printed. Evidence
+            // has no source name and cannot be supplied as an index.
+            if name.is_empty() || name == "_" || !bound.insert(name.as_str()) {
+                continue;
+            }
+            if dom == TYPE {
+                atoms.push(self.k.push(Var(i)));
+            } else if indexed {
+                // A type can mention erased and already consumed locals.
+                // Their domains live immediately before their binders.
+                let entry = (self.k.push(Var(i)), self.k.weaken(dom, i + 1)?);
+                if self.k.explicit_family(dom)? {
+                    families.push(entry);
+                } else {
+                    objects.push(entry);
+                }
+            }
+        }
+        let printable = |id| self.k.spelling(id).is_none_or(|name| !bound.contains(name));
+        atoms.retain(|&id| printable(id));
+        families.retain(|&(id, _)| printable(id));
+        if !families.is_empty() {
+            for &id in self.source.objects {
+                self.k.tick()?;
+                if self
+                    .k
+                    .spelling(id)
+                    .is_some_and(|name| !bound.contains(name))
+                    && self.source.visible(self.k, id)?
+                {
+                    objects.push((id, self.k.constant_type(id)));
+                }
+            }
+            // Reject absent rigid domains without testing a product of
+            // families and operands. Check the actual domain after selection.
+            let mut present = std::collections::HashSet::new();
+            for &(_, ty) in &objects {
+                let ty = self.k.whnf(ty)?;
+                if let Some(key) = self.k.rigid_head(ty) {
+                    present.insert(key);
+                }
+            }
+            families.retain(|&(_, kind)| {
+                let Pi(_, domain, _, _) = self.k.node(kind) else {
+                    return false;
+                };
+                domain == TYPE
+                    || !objects.is_empty()
+                        && self
+                            .k
+                            .rigid_head(domain)
+                            .is_none_or(|h| present.contains(&h))
+            });
+        }
+        Ok(TypeNames {
+            atoms,
+            families,
+            objects,
+        })
+    }
+
+    // The size-one leaf paid for the first application. Every later
+    // argument spends another unit from the same constructor allowance.
+    fn indexed_choice(
+        &mut self,
+        indices: &TypeNames,
+        remaining: &mut usize,
+    ) -> Result<Option<Id>, String> {
+        let (d, pool) = self.address.as_mut().unwrap();
+        let Some(i) = d.lf_uniform(self.k, indices.families.len(), pool) else {
+            return Ok(None);
+        };
+        let (mut head, mut kind) = indices.families[i];
+        let mut matching = Vec::new();
+        while let Pi(_, domain, body, _) = self.k.node(kind) {
+            self.k.tick()?;
+            let args = if domain == TYPE {
+                &indices.atoms
+            } else {
+                matching.clear();
+                for &(arg, ty) in &indices.objects {
+                    self.k.tick()?;
+                    if self.k.equal_at(domain, ty, self.domains.len())? {
+                        matching.push(arg);
+                    }
+                }
+                &matching
+            };
+            if args.is_empty() {
+                return Ok(None);
+            }
+            let Some(i) = d.lf_uniform(self.k, args.len(), pool) else {
+                return Ok(None);
+            };
+            let arg = args[i];
+            head = self.k.push(App(head, arg));
+            kind = self.k.subst(body, arg)?;
+            if kind != TYPE {
+                if *remaining == 0 {
+                    d.unresolved();
+                    return Ok(None);
+                }
+                *remaining -= 1;
+                if d.defer(*remaining) {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(head))
+    }
+
     fn type_choice(&mut self, remaining: &mut usize) -> Result<Option<Id>, String> {
         let (d, pool) = self.address.as_mut().unwrap();
         let mut size = 0;
@@ -100,7 +227,7 @@ impl Search<'_> {
                 }
                 Some(_) => {
                     // Larger terms and forms outside this grammar (e.g.
-                    // indexed applications) remain an open obligation.
+                    // computed indices) remain an open obligation.
                     d.unresolved();
                     return Ok(None);
                 }
@@ -108,39 +235,45 @@ impl Search<'_> {
             }
         }
         *remaining -= size;
-        let mut atoms = self.k.visible_types(self.source.scope)?;
-        for (i, &dom) in self.domains.iter().rev().enumerate() {
-            self.k.tick()?;
-            if dom == TYPE {
-                atoms.push(self.k.push(Var(i)));
-            }
-        }
+        let indices = self.type_names(size > 0)?;
+        let atoms = &indices.atoms;
         let mut todo = vec![Build::Draw(size)];
         let mut terms = Vec::new();
         while let Some(step) = todo.pop() {
             self.k.tick()?;
             match step {
                 Build::Draw(0) => {
+                    let (d, pool) = self.address.as_mut().unwrap();
                     let Some(i) = d.lf_uniform(self.k, atoms.len(), pool) else {
                         return Ok(None);
                     };
                     terms.push(atoms[i]);
                 }
-                Build::Draw(n) => match d.lf_uniform(self.k, 4, pool) {
-                    Some(0) => todo.extend([Build::Negate, Build::Draw(n - 1)]),
-                    Some(i) => {
-                        let Some(left) = d.lf_uniform(self.k, n, pool) else {
-                            return Ok(None);
-                        };
-                        let op = match i {
-                            1 => Build::Pair,
-                            2 => Build::Arrow(Qty::One),
-                            _ => Build::Arrow(Qty::Many),
-                        };
-                        todo.extend([op, Build::Draw(n - 1 - left), Build::Draw(left)]);
+                Build::Draw(n) => {
+                    let (d, pool) = self.address.as_mut().unwrap();
+                    let count = 4 + usize::from(n == 1 && !indices.families.is_empty());
+                    match d.lf_uniform(self.k, count, pool) {
+                        Some(4) => {
+                            let Some(t) = self.indexed_choice(&indices, remaining)? else {
+                                return Ok(None);
+                            };
+                            terms.push(t);
+                        }
+                        Some(0) => todo.extend([Build::Negate, Build::Draw(n - 1)]),
+                        Some(i) => {
+                            let Some(left) = d.lf_uniform(self.k, n, pool) else {
+                                return Ok(None);
+                            };
+                            let op = match i {
+                                1 => Build::Pair,
+                                2 => Build::Arrow(Qty::One),
+                                _ => Build::Arrow(Qty::Many),
+                            };
+                            todo.extend([op, Build::Draw(n - 1 - left), Build::Draw(left)]);
+                        }
+                        None => return Ok(None),
                     }
-                    None => return Ok(None),
-                },
+                }
                 Build::Negate => {
                     let inner = terms.pop().unwrap();
                     terms.push(self.k.push(Not(inner)));
