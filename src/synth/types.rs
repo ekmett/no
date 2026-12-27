@@ -81,6 +81,106 @@ struct TypeNames {
     atoms: Vec<Id>,
     families: Vec<(Id, Id)>,
     objects: Vec<(Id, Id)>,
+    functions: Vec<(Id, Id)>,
+}
+
+// Each visible operand can be an atom or a single application spine.
+// Only the latter's own operands must be atomic. The incoming request
+// and all its operands share this decoder and depth allowance.
+struct IndexDraw<'a> {
+    names: &'a TypeNames,
+    depth: usize,
+    remaining: &'a mut usize,
+    d: &'a mut crate::decoder::Decoder,
+    pool: &'a mut crate::number::Pool,
+    matching: Vec<(Id, Id)>,
+}
+
+impl IndexDraw<'_> {
+    fn spend(&mut self) -> bool {
+        if *self.remaining == 0 {
+            self.d.unresolved();
+            return false;
+        }
+        *self.remaining -= 1;
+        !self.d.defer(*self.remaining)
+    }
+
+    fn operand(
+        &mut self,
+        k: &mut crate::lf::Kernel,
+        domain: Option<Id>,
+        allow_call: bool,
+    ) -> Result<Option<(Id, Id)>, String> {
+        if domain == Some(TYPE) {
+            let atoms = &self.names.atoms;
+            return Ok(self
+                .d
+                .lf_uniform(k, atoms.len(), self.pool)
+                .map(|i| (atoms[i], TYPE)));
+        }
+        let args = if let Some(want) = domain {
+            self.matching.clear();
+            for &(arg, ty) in &self.names.objects {
+                k.tick()?;
+                if k.equal_at(want, ty, self.depth)? {
+                    self.matching.push((arg, ty));
+                }
+            }
+            &self.matching
+        } else {
+            &self.names.objects
+        };
+        let count = args.len() + usize::from(allow_call && !self.names.functions.is_empty());
+        if count == 0 {
+            return Ok(None);
+        }
+        let Some(i) = self.d.lf_uniform(k, count, self.pool) else {
+            return Ok(None);
+        };
+        if let Some(&arg) = args.get(i) {
+            return Ok(Some(arg));
+        }
+        self.application(k, domain)
+    }
+
+    fn application(
+        &mut self,
+        k: &mut crate::lf::Kernel,
+        domain: Option<Id>,
+    ) -> Result<Option<(Id, Id)>, String> {
+        let functions = &self.names.functions;
+        let Some(i) = self.d.lf_uniform(k, functions.len(), self.pool) else {
+            return Ok(None);
+        };
+        let (mut term, mut ty) = functions[i];
+        while let Pi(_, dom, body, Binder::Named(_) | Binder::Arrow) = k.node(ty) {
+            k.tick()?;
+            if !self.spend() {
+                return Ok(None);
+            }
+            let Some((arg, _)) = self.operand(k, Some(dom), false)? else {
+                return Ok(None);
+            };
+            term = k.push(App(term, arg));
+            ty = k.subst(body, arg)?;
+            if let Some(want) = domain {
+                if !k.equal_at(ty, want, self.depth)? {
+                    continue;
+                }
+            }
+            // A partial function may itself be the requested index.
+            if matches!(k.node(ty), Pi(_, _, _, Binder::Named(_) | Binder::Arrow)) {
+                match self.d.lf_uniform(k, 2, self.pool) {
+                    Some(0) => (),
+                    Some(_) => continue,
+                    None => return Ok(None),
+                }
+            }
+            return Ok(Some((term, ty)));
+        }
+        Ok(None)
+    }
 }
 
 enum Build {
@@ -124,6 +224,7 @@ impl Search<'_> {
         let printable = |id| self.k.spelling(id).is_none_or(|name| !bound.contains(name));
         atoms.retain(|&id| printable(id));
         families.retain(|&(id, _)| printable(id));
+        let mut functions = Vec::new();
         if !families.is_empty() {
             for &id in self.source.objects {
                 self.k.tick()?;
@@ -139,8 +240,17 @@ impl Search<'_> {
             // Reject absent rigid domains without testing a product of
             // families and operands. Check the actual domain after selection.
             let mut present = std::collections::HashSet::new();
-            for &(_, ty) in &objects {
+            let mut unknown = false;
+            for &(id, ty) in &objects {
                 let ty = self.k.whnf(ty)?;
+                if let Pi(_, _, body, Binder::Arrow | Binder::Named(_)) = self.k.node(ty) {
+                    functions.push((id, ty));
+                    if let Some(h) = self.k.rigid_head(body) {
+                        present.insert(h);
+                    } else {
+                        unknown = true;
+                    }
+                }
                 if let Some(key) = self.k.rigid_head(ty) {
                     present.insert(key);
                 }
@@ -150,7 +260,8 @@ impl Search<'_> {
                     return false;
                 };
                 // Hidden domains need no independently available operand.
-                vis == Binder::Implicit
+                unknown
+                    || vis == Binder::Implicit
                     || domain == TYPE
                     || !objects.is_empty()
                         && self
@@ -163,6 +274,7 @@ impl Search<'_> {
             atoms,
             families,
             objects,
+            functions,
         })
     }
 
@@ -181,21 +293,21 @@ impl Search<'_> {
         let (mut head, mut kind) = indices.families[i];
         let depth = self.domains.len();
         crate::elab::matching(self.k, |m| {
-            let mut matching = Vec::new();
+            let mut draw = IndexDraw {
+                names: indices,
+                depth,
+                remaining,
+                d,
+                pool,
+                matching: Vec::new(),
+            };
             let mut position = 0;
             let mut infer = false;
             while let Pi(_, domain, body, binder) = m.kernel().node(kind) {
                 m.kernel().tick()?;
                 position += 1;
-                if position > 1 {
-                    if *remaining == 0 {
-                        d.unresolved();
-                        return Ok(None);
-                    }
-                    *remaining -= 1;
-                    if d.defer(*remaining) {
-                        return Ok(None);
-                    }
+                if position > 1 && !draw.spend() {
+                    return Ok(None);
                 }
                 if binder == Binder::Implicit {
                     // Omitted parameters are shared across all later
@@ -212,31 +324,9 @@ impl Search<'_> {
                     domain
                 };
                 let open = infer && !m.kernel().fixed_under(domain, depth);
-                let (arg, ty) = if domain == TYPE {
-                    let Some(i) = d.lf_uniform(m.kernel(), indices.atoms.len(), pool) else {
-                        return Ok(None);
-                    };
-                    (indices.atoms[i], TYPE)
-                } else {
-                    let args = if open {
-                        &indices.objects
-                    } else {
-                        matching.clear();
-                        for &(arg, ty) in &indices.objects {
-                            m.kernel().tick()?;
-                            if m.kernel().equal_at(domain, ty, depth)? {
-                                matching.push((arg, ty));
-                            }
-                        }
-                        &matching
-                    };
-                    if args.is_empty() {
-                        return Ok(None);
-                    }
-                    let Some(i) = d.lf_uniform(m.kernel(), args.len(), pool) else {
-                        return Ok(None);
-                    };
-                    args[i]
+                let Some((arg, ty)) = draw.operand(m.kernel(), (!open).then_some(domain), true)?
+                else {
+                    return Ok(None);
                 };
                 if open && !matches!(m.constrain(domain, ty, depth), Ok(true)) {
                     m.kernel().check_budget()?;
@@ -264,7 +354,7 @@ impl Search<'_> {
                 }
                 Some(_) => {
                     // Larger terms and forms outside this grammar (e.g.
-                    // computed indices) remain an open obligation.
+                    // nested index applications) remain an open obligation.
                     d.unresolved();
                     return Ok(None);
                 }

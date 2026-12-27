@@ -2167,6 +2167,19 @@ later : requires chosen = ok
         select(*forced(hidden, "tag {a} x"), 3)
         select(*forced("a : type\nx : a\n", "tag x",
                        "(0 tag : {0 t : type}. t -> type, 0 x : a) -> out", "tag x => "), 3)
+        # Keep the atomic index and add a paid call, including in a
+        # family whose first parameter is inferred from the call result.
+        functions = "a : type\nx : a\nf : a -> a\n"
+        tag = "tag : a -> type\n"
+        select(*forced(functions + tag, "tag x"), 2)
+        select(*forced(functions + tag, "tag (f x)"), 3)
+        select(*forced(functions + "tag : {0 t : type}. t -> type\n", "tag (f x)"), 4)
+        select(*forced(base, "p (g u)", "(0 g : a -> a, 0 u : a) -> out", "g u => "), 3)
+        # There is no atom of type b. The first operand fixes the
+        # second domain and each operand costs one application.
+        chain = ("a : type\nx : a\nb : type\nq : a -> type\nv : q x\n"
+                 "f : (0 u : a) -> q u -> b\ntag : b -> type\n")
+        select(*forced(chain, "tag (f x v)"), 4)
         # The hidden index itself need not have a name in the signature.
         natural = "at : nat -> type\nx : at 0\ntag : {0 n : nat}. at n -> type\n"
         select(*forced(natural, "tag x"), 3)
