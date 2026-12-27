@@ -104,6 +104,42 @@ def close(v):
     assert diagnostics(v)==[]
 
 
+def continuation():
+    prefix = ("%use foundation\na : type\nx : a\ny : a\n"
+              "p : a -> type\npx : p x\npy : p y\n%synth first : a\n"
+              "alias : a = first\n%synth second : p alias\n")
+    def law(name):
+        return f"needs : eq a alias {name} = refl a {name}\n"
+
+    def selected(version, name):
+        for line, value in [(7, name), (9, "p" + name)]:
+            action, = doc("codeAction", range=span(line, 0, 3), context={"diagnostics": []})
+            edit, = action["edit"]["documentChanges"]
+            assert edit["textDocument"] == {**td, "version": version}
+            replacement, = edit["edits"]
+            assert replacement["newText"].endswith(" = " + value), replacement
+        assert doc("definition", position=pos(8, 13)) == [{"uri": uri, "range": span(7, 7, 12)}]
+
+    # Only the last declaration changes. Earlier generated definitions
+    # must remain open to its constraints, including after an undo.
+    assert open_doc(prefix + law("x")) == []
+    selected(1, "x")
+    assert replace(2, prefix + law("y")) == []
+    selected(2, "y")
+    assert replace(3, prefix + law("x")) == []
+    selected(3, "x")
+    conflict, = replace(4, prefix + law("y") + law("x").replace("needs", "also"))
+    assert conflict["range"]["start"]["line"] == 11 and "type mismatch" in conflict["message"]
+    assert replace(5, prefix + law("y")) == []
+    selected(5, "y")
+    close(5)
+    assert open_doc(prefix + law("y")) == []
+    selected(1, "y")
+    assert replace(2, prefix) == []
+    selected(2, "x")
+    close(2)
+
+
 def layout():
     # Both case closures and the declaration boundary share the last
     # physical name's end at EOF. Navigation must still land on that name.
@@ -834,6 +870,7 @@ def run():
     assert (0,19,4,6) in tokens and (0,24,1,5) in tokens,tokens
     assert doc("semanticTokens/range",range=span(1,0,6))["data"][:4]==[1,0,6,8]
     close(12)
+    continuation()
     layout()
     equations()
     public_bindings()

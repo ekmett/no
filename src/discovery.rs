@@ -178,9 +178,16 @@ fn discover(
         jit,
         depth,
         budget,
-        queries,
+        !queries && answers_for.is_none(),
         all_queries,
     )
+}
+
+// Editor entries record checked marks and lower the source rows without
+// executing queries or projecting a program for a downstream consumer.
+pub fn editor(request: crate::lf_parse::Synthesis<'_>) -> Result<(), String> {
+    let budget = request.remaining();
+    drive(request, None, false, None, budget, false, false).map(|_| ())
 }
 
 pub fn publish(
@@ -205,7 +212,7 @@ fn drive(
     jit: bool,
     depth: Option<Depth>,
     budget: usize,
-    queries: bool,
+    project: bool,
     all_queries: bool,
 ) -> Result<Option<String>, String> {
     let output = answers_for.unwrap_or(&Output::Normal);
@@ -351,7 +358,7 @@ fn drive(
     if depth.is_some() && !requested && (ordinary || accepted) {
         return Err("--synth-depth requires a %synth request".into());
     }
-    if !queries && answers_for.is_none() {
+    if project {
         request.project()?;
     }
     if ordinary && all && (completion == Completion::Cutoff || incomplete) {

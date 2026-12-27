@@ -3,8 +3,8 @@
 //! at the already typed request. Query-only entries can freeze all goals.
 use super::publication::Publication;
 use super::{
-    cursor, evidence, Binding, Candidates, Certificate, CheckedImports, Declaration, Input, Kernel,
-    Modules, Parser, Request, Scope, Search, Token,
+    cursor, evidence, Binding, Candidates, Certificate, Checked, CheckedImports, Declaration,
+    Input, Kernel, Modules, Parser, Prefix, Request, Scope, Search, Token, VecDeque,
 };
 use crate::frontend::{Id, Query};
 use std::collections::HashSet;
@@ -71,6 +71,7 @@ pub struct Synthesis<'a> {
     verbose: bool,
     queries: bool,
     publication: Option<Box<Publication>>,
+    record: Option<&'a mut Recording>,
 }
 
 impl Parser {
@@ -79,10 +80,14 @@ impl Parser {
         k: &mut Kernel,
         verbose: bool,
         mut publication: Option<&mut Publication>,
+        mut record: Option<&mut Recording>,
     ) -> Result<Option<Binding>, String> {
         while !self.peek().is_empty() {
             let line = self.tokens[self.at].line;
             let first = self.at;
+            if record.is_some() {
+                k.check_budget()?;
+            }
             let declaration = self.start(k).map_err(|e| self.failure(line, e))?;
             if let Some(output) = publication.as_deref_mut() {
                 if !output.select(self.publishes(first), &declaration) {
@@ -92,7 +97,11 @@ impl Parser {
             match declaration {
                 Declaration::Await(b) => return Ok(Some(b)),
                 Declaration::Checked(msg) if verbose => self.reports.push((line, msg)),
-                Declaration::Checked(_) => (),
+                Declaration::Checked(msg) => {
+                    if let Some(log) = record.as_deref_mut() {
+                        log.checked(self, k, msg);
+                    }
+                }
             }
         }
         Ok(None)
@@ -141,7 +150,7 @@ impl Parser {
         }
         let queries = self.has_queries();
         let verbose = verbose && !queries;
-        let Some(first) = self.advance(k, verbose, publication.as_deref_mut())? else {
+        let Some(first) = self.advance(k, verbose, publication.as_deref_mut(), None)? else {
             if let Some(mut output) = publication {
                 self.certificates = output.finish(self, k)?;
             } else {
@@ -157,6 +166,7 @@ impl Parser {
             verbose,
             queries,
             publication,
+            record: None,
         }))
     }
 }
@@ -208,15 +218,24 @@ impl Synthesis<'_> {
                     .branch_proposal(|k| step(k, Obligation::Fill(input.candidates(), b.request)))
                     .map_err(|e| input.failure(b.line, e))?;
                 let Some(text) = text else { return Ok(None) };
-                let msg = input
+                let (term, text) = input
                     .accept(k, b, text)
-                    .and_then(|(term, text)| input.finish(k, b, term, &text))
+                    .map_err(|e| input.failure(b.line, e))?;
+                let msg = input
+                    .finish(k, b, term, &text)
                     .map_err(|e| input.failure(b.line, e))?;
                 if self.verbose {
                     input.reports.push((b.line, msg));
+                } else if let Some(record) = self.record.as_deref_mut() {
+                    record.fills.push_back(text);
+                    record.checked(input, k, msg);
                 }
-                let Some(binding) =
-                    input.advance(k, self.verbose, self.publication.as_deref_mut())?
+                let Some(binding) = input.advance(
+                    k,
+                    self.verbose,
+                    self.publication.as_deref_mut(),
+                    self.record.as_deref_mut(),
+                )?
                 else {
                     break;
                 };
@@ -248,6 +267,9 @@ impl Synthesis<'_> {
             if let (Some(publication), Some(mark)) = (&mut self.publication, selection) {
                 publication.restore(mark);
             }
+            if let Some(record) = self.record.as_deref_mut() {
+                record.reject();
+            }
             self.prefix.restore(input, self.kernel);
             if retain {
                 self.kernel.charge(start - *left);
@@ -259,6 +281,87 @@ impl Synthesis<'_> {
         self.kernel.check_budget()?;
         result?;
         Ok(answer)
+    }
+}
+
+// Only a complete path can install checked editor rows. When every
+// path fails, retain just the spellings needed to diagnose the longest
+// checked prefix at its original source locations.
+#[derive(Default)]
+struct Recording {
+    first: usize,
+    rows: Vec<Checked>,
+    fills: VecDeque<String>,
+    longest: usize,
+    recovery: VecDeque<String>,
+}
+
+impl Recording {
+    fn checked(&mut self, p: &Parser, k: &Kernel, report: String) {
+        let first = self.rows.last().map_or(self.first, |row| row.end);
+        self.rows.push(Checked::capture(p, k, first, report));
+    }
+
+    fn reject(&mut self) {
+        if self.rows.len() > self.longest {
+            self.longest = self.rows.len();
+            std::mem::swap(&mut self.fills, &mut self.recovery);
+        }
+        self.rows.clear();
+        self.fills.clear();
+    }
+}
+
+impl Prefix {
+    pub(super) fn check_suffix(
+        &mut self,
+        input: &mut Parser,
+        search: &mut super::EditorSearch<'_>,
+    ) -> Result<Option<String>, String> {
+        let first = input.at;
+        let k = &mut self.kernel;
+        let report = match input.start(k)? {
+            Declaration::Checked(report) => report,
+            Declaration::Await(b) => {
+                if self.recovery.is_none() && !matches!(b.request, Request::Contrapose(_)) {
+                    self.choice = Some(self.cursor);
+                    let mut record = Recording {
+                        first,
+                        ..Recording::default()
+                    };
+                    let result = search(Synthesis {
+                        prefix: cursor::Checkpoint::capture(input, k),
+                        input,
+                        kernel: k,
+                        first: b.clone(),
+                        verbose: false,
+                        queries: false,
+                        publication: None,
+                        record: Some(&mut record),
+                    });
+                    k.check_budget()?;
+                    match result {
+                        Ok(()) if record.rows.is_empty() => {
+                            return Err("expected a completed editor path".into());
+                        }
+                        Ok(()) => {
+                            self.declarations.append(&mut record.rows);
+                            input.at = first;
+                            return Ok(None);
+                        }
+                        Err(error) if record.recovery.is_empty() => return Err(error),
+                        Err(_) => self.recovery = Some(std::mem::take(&mut record.recovery)),
+                    }
+                }
+                let (term, text) = match self.recovery.as_mut().and_then(VecDeque::pop_front) {
+                    Some(text) => input.accept(k, &b, text)?,
+                    None => input.discover(k, &b, None)?,
+                };
+                input.finish(k, &b, term, &text)?
+            }
+        };
+        input.lower_search(k)?;
+        Ok(Some(report))
     }
 }
 

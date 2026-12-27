@@ -109,6 +109,22 @@ of the lambda leaves the product binder alone.
 Try [transpose](examples/transpose.no). Request a code action on
 `%synth transpose` to replace the command with a definition. The server
 elaborates the printed term again in the context preceding the command.
+Later declarations can constrain the choice. In this example the
+definition offered for `pick` uses `y`. Change both occurrences of `y`
+in `needs` to `x` and the offered definition changes with the law.
+
+```
+%use foundation
+a : type
+x : a
+y : a
+%synth pick : a
+needs : eq a pick y = refl a y
+```
+
+The editor checks later declarations and parses queries. It leaves
+query execution to the CLI, so a query can lead the CLI to choose a
+different definition.
 
 Alternatively, put the following in a new buffer.
 
@@ -150,10 +166,11 @@ Here the two arguments of `add` must be different and each alternative
 in the pair must use `x`. The server tracks the maximum usage on a path
 while holes remain, then requires exact agreement between alternatives.
 Each replacement can also refine the expected types of subsequent holes.
-If the first choices fail, a bounded [prefix search](LF.md#addressing-synthesis-choices)
-tries alternatives through eight bits. The server checks the combined
-term and reparses the proposed text before returning the edits. Each
-hole needs a checkable position. Missing suggestions are inconclusive.
+All holes in the declaration share one [search path](LF.md#addressing-synthesis-choices).
+If a later hole fails, the search can try another earlier replacement
+within the remaining step budget. The server checks the combined term
+and reparses the proposed text before returning the edits. Each hole
+needs a checkable position. Missing suggestions are inconclusive.
 
 ## Protocol coverage
 
@@ -196,12 +213,14 @@ when several changes arrive before the first check completes.
 
 ### Incremental checking
 
-The server lexes the buffer and reuses the longest unchanged prefix of
-complete, checked declarations. Each boundary records the LF arena,
-available synthesis constants, number pool and remaining step budget.
-An edit discards the old suffix and rechecks from that boundary. Name
-links and UTF-16 ranges are rebuilt for the current text. A whitespace
-or comment change can move a definition without invalidating its typing.
+The server lexes the buffer and reuses complete declarations whose
+inputs are unchanged. Each boundary records the LF arena, available
+synthesis constants, number pool and remaining step budget. A change to
+the syntax after a `%synth` or `%find` can affect every earlier choice.
+The server reopens the first such request and retains the unchanged
+declarations before it. A whitespace or comment edit that preserves
+the syntax can reuse the whole checked entry. The server rebuilds name
+links and UTF-16 ranges for the current text.
 
 An edited workspace should give the same answers as a fresh check of
 the open documents and their current disk dependencies. The server

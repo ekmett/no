@@ -494,7 +494,11 @@ impl Analysis {
         while parser.at + 1 < parser.tokens.len() && !stop.cancelled() {
             let first = parser.at;
             let (result, k, print) = match &mut pass {
-                Pass::Entry(checked) => (checked.check(parser), checked.kernel(), None),
+                Pass::Entry(checked) => (
+                    checked.check_entry(parser, crate::discovery::editor),
+                    checked.kernel(),
+                    None,
+                ),
                 Pass::Import(name, k, decls) => {
                     let decl = decls.next().expect("one record per checked declaration");
                     parser.at = decl.end;
@@ -1559,3 +1563,32 @@ impl Document {
 #[cfg(all(test, feature = "bench"))]
 #[path = "../tests/bench/bench_previews.rs"]
 mod bench_previews;
+
+#[test]
+fn only_changed_continuations_reopen_fills() {
+    let stop = Interrupt::default();
+    let uri = "main.no";
+    let source = "seed : nat\n%synth first : nat\nalias : nat = first";
+    let check = |analysis: Analysis| analysis.resolve(uri, |_| Ok(None), &stop, None);
+    let mut original = check(Analysis::new(uri, source.into(), 1));
+    assert_eq!(original.diagnostics, "[]");
+
+    let mut moved = Analysis::new(uri, format!("# comment\n{source}"), 2);
+    moved.resume(&mut original, &HashMap::new());
+    assert!(moved
+        .doc
+        .prefix
+        .as_ref()
+        .unwrap()
+        .kernel()
+        .declared("alias"));
+    let mut resumed = check(moved);
+    assert_eq!(resumed.diagnostics, "[]");
+
+    let mut extended = Analysis::new(uri, format!("{source}\n%check alias : nat"), 3);
+    extended.resume(&mut resumed, &HashMap::new());
+    let k = extended.doc.prefix.as_ref().unwrap().kernel();
+    assert!(k.declared("seed"));
+    assert!(!k.declared("first") && !k.declared("alias"));
+    assert_eq!(check(extended).diagnostics, "[]");
+}

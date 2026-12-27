@@ -9,7 +9,7 @@ use crate::scope::resolve;
 pub(crate) use crate::scope::visible;
 pub use crate::scope::Scope;
 use crate::usage::Qty;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write;
 use std::sync::Arc;
 #[path = "class_declaration.rs"]
@@ -80,6 +80,7 @@ impl Candidates<'_> {
 
 type Producer = fn(&mut Kernel, Candidates<'_>, Request) -> Result<String, String>;
 type Propose<'a> = dyn FnMut(&mut Kernel, Candidates<'_>, Request) -> Result<String, String> + 'a;
+type EditorSearch<'a> = dyn FnMut(Synthesis<'_>) -> Result<(), String> + 'a;
 type Lower = fn(&mut Program, &Kernel, &str, &[Option<Id>], Id, usize);
 
 #[derive(Clone, Copy)]
@@ -188,6 +189,10 @@ pub struct Prefix {
     scope: Scope,
     objects: Vec<Id>,
     declarations: Vec<Checked>,
+    // A choice depends on every remaining declaration. A changed
+    // continuation must reopen it even if its own text is unchanged.
+    choice: Option<usize>,
+    recovery: Option<VecDeque<String>>,
     cursor: usize,
     valid: bool,
 }
@@ -251,12 +256,19 @@ impl Prefix {
             kernel,
             objects: Vec::new(),
             declarations: Vec::new(),
+            choice: None,
+            recovery: None,
             cursor: 0,
             valid: true,
         })
     }
     pub fn resume(mut self, parser: &mut Parser, shared: usize) -> Self {
-        let n = self.declarations.partition_point(|d| d.end <= shared);
+        let mut n = self.declarations.partition_point(|d| d.end <= shared);
+        if shared < parser.tokens.len() || !self.valid {
+            if let Some(choice) = self.choice.take() {
+                n = n.min(choice);
+            }
+        }
         self.declarations.truncate(n);
         // An appended equation turns the preceding standalone signature
         // into a definition. Never keep that signature in its own scope.
@@ -281,6 +293,18 @@ impl Prefix {
         self
     }
     pub fn check(&mut self, parser: &mut Parser) -> Result<String, String> {
+        self.check_inner(parser, None)
+    }
+
+    pub fn check_entry(
+        &mut self,
+        parser: &mut Parser,
+        mut search: impl FnMut(Synthesis<'_>) -> Result<(), String>,
+    ) -> Result<String, String> {
+        self.check_inner(parser, Some(&mut search))
+    }
+
+    fn hit(&mut self, parser: &mut Parser) -> Option<String> {
         let first = parser.at;
         if let Some(hit) = self.declarations.get(self.cursor) {
             if let Some((name, head)) = &hit.rule {
@@ -295,11 +319,30 @@ impl Prefix {
             parser.members = hit.members.clone();
             parser.method_family = hit.method_family;
             self.cursor += 1;
-            return Ok(hit.report.clone());
+            return Some(hit.report.clone());
         }
+        None
+    }
+
+    fn check_inner(
+        &mut self,
+        parser: &mut Parser,
+        search: Option<&mut EditorSearch<'_>>,
+    ) -> Result<String, String> {
+        if let Some(report) = self.hit(parser) {
+            return Ok(report);
+        }
+        let first = parser.at;
         let mark = self.kernel.mark();
-        let report = match parser.decl(&mut self.kernel) {
-            Ok(report) => report,
+        let next = match search {
+            Some(search) if self.valid && self.discovery && parser.discovery.is_some() => {
+                self.check_suffix(parser, search)
+            }
+            _ => parser.decl(&mut self.kernel).map(Some),
+        };
+        let report = match next {
+            Ok(Some(report)) => report,
+            Ok(None) => return Ok(self.hit(parser).expect("completed editor branch")),
             Err(e) => {
                 self.valid = false;
                 self.kernel.discard_failed(mark);
@@ -315,36 +358,53 @@ impl Prefix {
             return Ok(report);
         }
 
-        let rule = if parser.tokens[first].text == "%rule" {
-            parser.program.clauses.last().map(|c| {
-                (
-                    parser.tokens[first + 1].text.clone(),
-                    builtin::spelling(&c.name).to_owned(),
-                )
-            })
-        } else {
-            None
-        };
-        self.declarations.push(Checked {
-            rule,
-            end: parser.at,
-            kernel: self.kernel.mark(),
-            objects: parser.objects.len(),
-            binders: parser.tokens[first..parser.at]
-                .iter()
-                .map(|t| t.local)
-                .collect(),
-            report: report.clone(),
-            inferred: parser.inferred.clone(),
-            members: parser.members.clone(),
-            method_family: parser.method_family,
-        });
+        self.declarations.push(Checked::capture(
+            parser,
+            &self.kernel,
+            first,
+            report.clone(),
+        ));
         self.cursor += 1;
         Ok(report)
     }
     pub fn finish(mut self, parser: &mut Parser) -> Self {
         self.objects = std::mem::take(&mut parser.objects);
+        if self.recovery.take().is_some() {
+            self.valid = false;
+        }
         self
+    }
+}
+
+impl Checked {
+    fn capture(parser: &Parser, k: &Kernel, first: usize, report: String) -> Self {
+        let rule = if parser.tokens[first].text == "%rule" {
+            let head = match parser.pending_search.last() {
+                Some((_, _, Search::Rule(_, head))) => k.spelling(*head),
+                _ => parser
+                    .program
+                    .clauses
+                    .last()
+                    .map(|c| builtin::spelling(&c.name)),
+            };
+            head.map(|head| (parser.tokens[first + 1].text.clone(), head.to_owned()))
+        } else {
+            None
+        };
+        Self {
+            rule,
+            end: parser.at,
+            kernel: k.mark(),
+            objects: parser.objects.len(),
+            binders: parser.tokens[first..parser.at]
+                .iter()
+                .map(|t| t.local)
+                .collect(),
+            report,
+            inferred: parser.inferred.clone(),
+            members: parser.members.clone(),
+            method_family: parser.method_family,
+        }
     }
 }
 
@@ -417,12 +477,13 @@ impl Previews<'_> {
 
 #[derive(Clone)]
 enum Search {
-    Rule(String),
+    Rule(String, Id),
     Query { all: bool, public: Vec<usize> },
 }
 
 // Only the source can suspend checking to request an inhabitant.
 // The selected name, goal, rule and source site are already fixed.
+#[derive(Clone)]
 struct Binding {
     name: String,
     ty: Id,
@@ -1565,7 +1626,7 @@ impl Parser {
                     .program
                     .marked_query(k, t, all, &self.written, &self.scope, public)
                     .map_err(|e| format!("query at line {line}: {e}"))?,
-                Search::Rule(name) => {
+                Search::Rule(name, _) => {
                     if !self.program.clause(k, t, line, &name, false)? {
                         return Err(format!(
                             "expected a relation in a first-order rule at line {line}"
@@ -1977,8 +2038,9 @@ impl Parser {
             while let Node::App(f, _) = k.node(head) {
                 head = f;
             }
+            let head_id = head;
             let head = k
-                .spelling(head)
+                .spelling(head_id)
                 .ok_or("expected a relation in a first-order rule")?;
             if k.declared(head) {
                 if self.prelude {
@@ -1993,7 +2055,7 @@ impl Parser {
                 self.journal.heads.push(head.to_owned());
             }
             self.pending_search
-                .push((line, t, Search::Rule(name.clone())));
+                .push((line, t, Search::Rule(name.clone(), head_id)));
             self.journal.rules.push(name.clone());
             self.rules.insert(name.clone());
             return Ok(format!("%rule {}", name));
@@ -3365,6 +3427,39 @@ named : {0 a : type, x : a}, w : a. a = a x w => w";
         assert!(source.run(&mut k, false).is_err());
         assert!(!k.declared("injected"));
         assert!(!k.declared("bad"));
+    }
+
+    #[test]
+    fn cancelled_editor_path_drops_provisional_bindings() -> Result<(), String> {
+        let source = "seed : nat\n%synth first : nat\n%synth second : nat";
+        let mut parser = Parser::new(source)?.with_discovery(Discovery {
+            produce: |_, _, _| unreachable!(),
+            lower: |_, _, _, _, _, _| (),
+        });
+        let stop = crate::lf::Interrupt::default();
+        let mut checked = Prefix::prepare(&mut parser, &Modules::default(), &stop)?;
+        checked.check_entry(&mut parser, |_| unreachable!())?;
+        let result = checked.check_entry(&mut parser, |mut entry| {
+            let mut left = entry.remaining();
+            entry.follow(&mut left, true, |k, _| {
+                if k.declared("first") {
+                    stop.cancel();
+                }
+                Ok(Some("seed".into()))
+            })?;
+            Ok(())
+        });
+        assert!(result.unwrap_err().contains("cancelled"));
+        assert!(checked.kernel().declared("seed"));
+        assert!(!checked.kernel().declared("first"));
+        assert!(parser.certificates.is_empty());
+        let mut fresh = Parser::new(source)?;
+        let resumed = checked
+            .finish(&mut parser)
+            .resume(&mut fresh, parser.tokens.len());
+        assert!(resumed.kernel().declared("seed"));
+        assert!(!resumed.kernel().declared("first"));
+        Ok(())
     }
 
     #[test]
