@@ -280,7 +280,13 @@ impl ScalarTest {
         Some((x, link))
     }
 
-    fn reached(k: &Kernel, q: &Query, slots: &HashMap<Id, usize>) -> Option<(Id, Self)> {
+    fn reached(
+        k: &mut Kernel,
+        q: &Query,
+        slots: &HashMap<Id, usize>,
+        prior: &[Id],
+        earlier: &mut Vec<(usize, Self)>,
+    ) -> Option<(Id, Self)> {
         use crate::frontend::Term;
         if !q.setup.is_empty() || !q.typed(k) {
             return None;
@@ -298,7 +304,14 @@ impl ScalarTest {
         };
         let (slot, first, value) = if let Some(slot) = arg(x) {
             if let Some(other) = arg(y) {
-                return Self::pair(k, k.lookup(name).ok()?, slot, other, slots);
+                let op = k.lookup(name).ok()?;
+                if let Some(pair) = Self::pair(k, op, slot, other, slots) {
+                    return Some(pair);
+                }
+                if let Some((id, bound)) = Self::assigned(k, op, slot, other, slots, prior) {
+                    earlier.push((*slots.get(&id)?, bound));
+                }
+                return None;
             }
             (slot, true, y)
         } else {
@@ -329,14 +342,58 @@ impl ScalarTest {
             _ => None,
         }
     }
-    fn blocked(k: &Kernel, proof: Id, goal: Id, slots: &HashMap<Id, usize>) -> Option<(Id, Self)> {
+    // Only actual checked scalar assignments in this attempt can
+    // stand for a literal here. Read the compared declaration on demand
+    // instead of inspecting unrelated definitions in the signature.
+    fn assigned(
+        k: &mut Kernel,
+        op: Id,
+        x: Id,
+        y: Id,
+        slots: &HashMap<Id, usize>,
+        prior: &[Id],
+    ) -> Option<(Id, Self)> {
+        if prior.is_empty() || !k.comparison_head(op) {
+            return None;
+        }
+        let (slot, known, first) = match (slots.contains_key(&x), slots.contains_key(&y)) {
+            (true, false) => (x, y, true),
+            (false, true) => (y, x, false),
+            _ => return None,
+        };
+        k.charge(prior.len().ilog2() as usize + 1);
+        k.check_budget().ok()?;
+        prior.binary_search(&known).ok()?;
+        let ty = k.constant_type(slot);
+        if k.constant_type(known) != ty {
+            return None;
+        }
+        let value = k.whnf(known).ok()?;
+        let n = match (ty, k.node(value)) {
+            (crate::lf::NAT, crate::lf::Node::Num(n))
+            | (crate::lf::INT, crate::lf::Node::Integer(n)) => n,
+            _ => return None,
+        };
+        Self::comparison(k, op, slot, first, n)
+    }
+
+    fn blocked(
+        k: &mut Kernel,
+        proof: Id,
+        goal: Id,
+        slots: &HashMap<Id, usize>,
+        prior: &[Id],
+    ) -> Option<(Id, Self)> {
         use crate::lf::Node::*;
         let App(f, y) = k.node(goal) else { return None };
         match k.node(proof) {
             Decide => {
                 let App(op, x) = k.node(f) else { return None };
                 let (slot, first, value) = match (k.node(x), k.node(y)) {
-                    (Const, Const) => return Self::pair(k, op, x, y, slots),
+                    (Const, Const) => {
+                        return Self::pair(k, op, x, y, slots)
+                            .or_else(|| Self::assigned(k, op, x, y, slots, prior))
+                    }
                     (Const, _) => (x, true, y),
                     (_, Const) => (y, false, x),
                     _ => return None,
@@ -374,6 +431,7 @@ impl Binding {
 pub struct Pending<'a> {
     input: &'a mut Parser,
     binding: &'a Binding,
+    prior: &'a [Id],
 }
 impl Pending<'_> {
     pub fn candidates(&self) -> Candidates<'_> {
@@ -387,6 +445,7 @@ impl Pending<'_> {
             &mut Kernel,
             Candidates<'_>,
             Vec<(Id, Vec<ScalarTest>)>,
+            Vec<(usize, ScalarTest)>,
         ) -> Result<(), String>,
     ) -> Result<usize, String> {
         if !self.binding.scalar()
@@ -395,7 +454,7 @@ impl Pending<'_> {
             return Ok(1);
         }
         let at = cursor::Checkpoint::capture(self.input, k);
-        let result = self.input.observe_run(k, self.binding, propose);
+        let result = self.input.observe_run(k, self.binding, self.prior, propose);
         at.restore(self.input, k);
         k.check_budget()?;
         result
@@ -412,14 +471,17 @@ impl Parser {
         &mut self,
         k: &mut Kernel,
         b: &Binding,
+        prior: &[Id],
         propose: impl FnOnce(
             &mut Kernel,
             Candidates<'_>,
             Vec<(Id, Vec<ScalarTest>)>,
+            Vec<(usize, ScalarTest)>,
         ) -> Result<(), String>,
     ) -> Result<usize, String> {
         let input = self;
         let mut limits = Vec::new();
+        let mut earlier = Vec::new();
         let mut slots = HashMap::new();
         let scope = input.scope.clone();
         let before = input.objects.len();
@@ -458,7 +520,9 @@ impl Parser {
                     let Some((term, ty)) = failed else {
                         return Ok(1);
                     };
-                    let Some((id, limit)) = ScalarTest::blocked(k, term, ty, &slots) else {
+                    let observation = ScalarTest::blocked(k, term, ty, &slots, prior);
+                    k.check_budget()?;
+                    let Some((id, limit)) = observation else {
                         return Ok(1);
                     };
                     let Some(&slot) = slots.get(&id) else {
@@ -486,7 +550,9 @@ impl Parser {
                 let mut observed = scalar_facts::Demands::default();
                 for q in &input.program.queries {
                     k.tick()?;
-                    if let Some((id, limit)) = ScalarTest::reached(k, q, &slots) {
+                    if let Some((id, limit)) =
+                        ScalarTest::reached(k, q, &slots, prior, &mut earlier)
+                    {
                         if let Some(&slot) = slots.get(&id) {
                             limits[slot].1.push(limit);
                         }
@@ -503,14 +569,14 @@ impl Parser {
             }
         }
         let covered = blocked.unwrap_or(limits.len());
-        if limits.iter().any(|(_, tests)| !tests.is_empty()) {
+        if !earlier.is_empty() || limits.iter().any(|(_, tests)| !tests.is_empty()) {
             // The inventory ends before the neutral declaration;
             // later facts cannot masquerade as old proposals.
             let source = Candidates {
                 objects: &input.objects[..before],
                 scope: &scope,
             };
-            propose(k, source, limits)?;
+            propose(k, source, limits, earlier)?;
         }
         Ok(covered)
     }
@@ -525,6 +591,7 @@ impl Synthesis<'_> {
             &mut Kernel,
             Candidates<'_>,
             Vec<(Id, Vec<ScalarTest>)>,
+            Vec<(usize, ScalarTest)>,
         ) -> Result<(), String>,
     ) -> Result<usize, String> {
         let Some(b) = self.first.as_ref() else {
@@ -538,7 +605,7 @@ impl Synthesis<'_> {
 
         let mut covered = 1;
         let checked = self.kernel.trying(left, |k| {
-            covered = input.observe_run(k, b, propose)?;
+            covered = input.observe_run(k, b, &[], propose)?;
             Ok(None::<()>)
         });
         // Every outcome, including a rejection or an interrupted
@@ -636,12 +703,22 @@ impl Synthesis<'_> {
             let mut next;
             let mut owner = self.proposal_owner.clone();
             let mut pending = self.first.as_ref();
+            // Declaration atoms are appended in order. Keep only their
+            // identities, never reduced values from a rewound pool.
+            let mut prior = Vec::new();
             while let Some(b) = pending {
                 let text = k
                     .in_proposal(owner.take(), |k| {
                         step(
                             k,
-                            Obligation::Fill(Pending { input, binding: b }, b.request),
+                            Obligation::Fill(
+                                Pending {
+                                    input,
+                                    binding: b,
+                                    prior: &prior,
+                                },
+                                b.request,
+                            ),
                         )
                     })
                     .map_err(|e| input.failure(b.line, e))?;
@@ -672,6 +749,10 @@ impl Synthesis<'_> {
                     }
                     Err(CheckError::Other(reason)) => return Err(reason),
                 };
+                if b.scalar() {
+                    k.tick()?;
+                    prior.push(k.lookup(&b.name)?);
+                }
                 next = binding;
                 pending = Some(&next);
             }
@@ -1209,7 +1290,7 @@ mod tests {
         for budget in [1, start, start] {
             let mut left = budget;
             let mut visited = false;
-            walk.trial_scalars(&mut left, false, |k, src, tests| {
+            walk.trial_scalars(&mut left, false, |k, src, tests, _| {
                 visited = true;
                 assert_eq!(src.objects, prior);
                 assert!(k.definition(k.lookup("n")?).is_none());
@@ -1247,7 +1328,7 @@ mod tests {
         });
         let mut walk = p.synthesis(&mut k, false)?.unwrap();
         let mut left = walk.remaining();
-        let span = walk.trial_scalars(&mut left, false, |_, _, tests| {
+        let span = walk.trial_scalars(&mut left, false, |_, _, tests, _| {
             assert!(matches!(tests[0].1.as_slice(), [ScalarTest::Above(_)]));
             assert!(tests[1].1.is_empty());
             Ok(())
@@ -1270,7 +1351,7 @@ mod tests {
                 if limited {
                     k.charge(k.available_steps() - 1);
                 }
-                let result = p.trial_scalars(k, |k, src, tests| {
+                let result = p.trial_scalars(k, |k, src, tests, _| {
                     assert_eq!(src.objects.last(), Some(&prior));
                     let [ScalarTest::Above(word)] = tests[0].1.as_slice() else {
                         panic!()

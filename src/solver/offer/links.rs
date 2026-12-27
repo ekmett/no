@@ -59,6 +59,7 @@ pub(super) fn project(
     k: &mut Kernel,
     pool: &mut Pool,
     rows: &mut [(Id, Vec<ScalarTest>)],
+    touched: &[bool],
 ) -> Result<Vec<Option<Window>>, String> {
     // Reserve traversal and sparse adjacency storage before building
     // them. Each strict edge is visited once in each direction.
@@ -72,6 +73,7 @@ pub(super) fn project(
     let mut may_shift = false;
     for (i, (ty, tests)) in rows.iter_mut().enumerate() {
         let vertex = &mut nodes[i];
+        vertex.linked = touched.get(i).copied().unwrap_or(false);
         if *ty == crate::lf::NAT {
             vertex.domain.lower(pool, zero());
         } else {

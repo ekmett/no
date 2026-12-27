@@ -678,6 +678,60 @@ with tempfile.TemporaryDirectory() as d:
         proof.write_text(run("--proof-graph", sample))
         run("--verify-proof", proof, sample)
 
+    # The first guard blocks the trial. The next one can contribute
+    # a bound only once both earlier values have actually been checked.
+    three = "%synth n : nat\n%synth m : nat\n%synth k : nat\n"
+    first = three + "%check decide : lt n m\n"
+    chain = first + "%check decide : lt m k\n"
+    for text in [chain, chain.replace("lt n m", "lt m n").replace("lt m k", "lt n k"),
+                 chain.replace("nat", "int").replace("lt ", "int_lt ")]:
+        sample.write_text(text)
+        graph = run("--proof-graph", sample)
+        proof.write_text(graph)
+        run("--verify-proof", proof, sample)
+        rows = run("--bit-depth", "6", sample).splitlines()
+        assert rows[-1] == "unresolved"
+        bits = next(row.split()[0] for row in rows if ") n = " in row)
+        assert run("--bits", bits, "--proof-graph", sample) == graph
+        run("--steps", "32", "--proof", sample, reject=True)
+
+    # A concrete rejection is final only at its own address. A later
+    # syntax error remains a source error even after a scalar choice.
+    sample.write_text(chain)
+    rows = run("--bit-depth", "6", sample).splitlines()
+    good = next(row.split()[0] for row in rows if ") n = 0" in row)
+    sample.write_text(chain + "%check decide : lt k k\n")
+    assert "unresolved" in run("--proof", sample, reject=True)
+    assert "wrong polarity" in run("--bits", good, "--proof", sample, reject=True)
+    sample.write_text(chain + "%check missing : nat\n")
+    assert "unknown LF name missing" in run("--proof", sample, reject=True)
+
+    # The earlier choice of m determines a different bound on each
+    # branch. Its name also remains a candidate on later branches.
+    sample.write_text("seven : nat = 7\n" + chain)
+    rows = run("--bit-depth", "10", sample).splitlines()
+    for m, k in [("1", "2"), ("1", "seven"), ("seven", "8")]:
+        bits = next(line.split()[0] for i, line in enumerate(rows)
+                    if ") n = 0" in line and rows[i+1:i+3] == [f"m = {m}", f"k = {k}"])
+        proof.write_text(run("--bits", bits, "--proof-graph", sample))
+        run("--verify-proof", proof, sample)
+
+    # A later query reads the same earlier value. Its arithmetic
+    # proposal cannot displace a literal or alias backed by a named rule.
+    sample.write_text(first + "exception : lt 1 0\n%query lt m k\n%query ne 9 k")
+    rows = run("--bit-depth", "8", sample).splitlines()
+    assert rows[-1] == "unresolved"
+    for k, why in [("n", "exception"), ("0", "exception"), ("2", "decide")]:
+        bits = next(line.split()[0] for i, line in enumerate(rows)
+                    if ") n = 0" in line and rows[i+1:i+3] == ["m = 1", f"k = {k}"])
+        proof.write_text(run("--bits", bits, "--proof", sample))
+        assert f"%check {why} : (lt m k)" in proof.read_text()
+        run("--verify-proof", proof, sample)
+    sample.write_text(three + "%synth z : nat\n%check decide : lt n m\n"
+                      "%query lt m k\n%query lt k z\n%query ne k 2\n")
+    proof.write_text(run("--proof-graph", sample))
+    run("--verify-proof", proof, sample)
+
     # Two fills give three derivations of p 1, one of p 2 and two
     # failed intervals. The public draw agrees with two direct facts.
     sample = root / "answers.no"

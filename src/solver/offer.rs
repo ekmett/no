@@ -15,6 +15,7 @@ pub(crate) struct OfferRun {
     first: Option<Offers>,
     later: Vec<Deferred>,
     pool: Option<Pool>,
+    resumed: bool,
 }
 
 struct Deferred {
@@ -58,18 +59,88 @@ fn copy(
     Ok(pool.import(from.unwrap_or_else(|| k.pool()), n))
 }
 
+// Lift a comparison against a checked earlier assignment as a direct
+// bound when the slot is new. On overlap keep the original proposals:
+// a named proof may support a value outside the arithmetic projection.
+fn prior_bounds(
+    k: &mut Kernel,
+    rows: &mut [(Id, Vec<ScalarTest>)],
+    earlier: Vec<(usize, ScalarTest)>,
+) -> Result<(), String> {
+    if earlier.is_empty() {
+        return Ok(());
+    }
+    let size = rows
+        .iter()
+        .fold(rows.len(), |n, (_, xs)| n.saturating_add(xs.len()));
+    k.charge(size.saturating_add(earlier.len()));
+    k.check_budget()?;
+    let mut used = vec![false; rows.len()];
+    for (i, (_, tests)) in rows.iter().enumerate() {
+        for test in tests {
+            match test {
+                Point(..) => continue,
+                LessThan(j) | Apart(j) => used[*j] = true,
+                _ => (),
+            }
+            used[i] = true;
+        }
+    }
+    if earlier.iter().all(|(i, _)| !used[*i]) {
+        for (i, t) in earlier {
+            rows[i].1.push(t);
+        }
+        return Ok(());
+    }
+    // Combine all reached constraints once to propose a consistent
+    // endpoint per affected slot, without narrowing the original graph.
+    k.charge(size.saturating_add(earlier.len()));
+    k.check_budget()?;
+    let mut combined = rows.to_vec();
+    let mut active = vec![false; rows.len()];
+    for (i, t) in earlier {
+        active[i] = true;
+        combined[i].1.push(t);
+        if !used[i] {
+            rows[i].1.push(t);
+        }
+    }
+    let mut pool = Pool::new();
+    let hints = links::project(k, &mut pool, &mut combined, &active)?;
+    for ((_, tests), hint) in rows.iter_mut().zip(hints) {
+        let Some(w) = hint else { continue };
+        let Some(n) = w.anchor.or(w.bounds.0).or(w.bounds.1) else {
+            continue;
+        };
+        k.charge(width_of(&pool, n));
+        k.check_budget()?;
+        let id = k.import_literal(&pool, n);
+        let (Node::Num(n) | Node::Integer(n)) = k.node(id) else {
+            unreachable!()
+        };
+        tests.push(Point(n, 1));
+    }
+    Ok(())
+}
+
 impl OfferRun {
     pub(crate) fn prepare(
         k: &mut Kernel,
         source: Candidates<'_>,
         mut limits: Vec<(Id, Vec<ScalarTest>)>,
+        earlier: Vec<(usize, ScalarTest)>,
+        resumed: bool,
     ) -> Result<Self, String> {
-        let mut run = Self::default();
+        prior_bounds(k, &mut limits, earlier)?;
+        let mut run = Self {
+            resumed,
+            ..Self::default()
+        };
         let linked = limits
             .iter()
             .any(|(_, tests)| tests.iter().any(|t| matches!(t, LessThan(_) | Apart(_))));
         let mut windows = if linked {
-            links::project(k, run.pool.get_or_insert_with(Pool::new), &mut limits)?
+            links::project(k, run.pool.get_or_insert_with(Pool::new), &mut limits, &[])?
         } else {
             Vec::new()
         }
@@ -83,6 +154,7 @@ impl OfferRun {
                 &tests,
                 run.pool.as_ref(),
                 windows.next().flatten().as_ref(),
+                resumed,
             )?;
         }
         for (ty, mut tests) in slots {
@@ -129,6 +201,7 @@ impl OfferRun {
             &d.tests,
             self.pool.as_ref(),
             d.inferred.as_ref(),
+            self.resumed,
         )?;
         Ok(local.as_mut())
     }
@@ -223,6 +296,7 @@ impl Offers {
         limits: &[ScalarTest],
         from: Option<&Pool>,
         inferred: Option<&links::Window>,
+        resumed: bool,
     ) -> Result<Option<Self>, String> {
         if limits.is_empty() && inferred.is_none() {
             return Ok(None);
@@ -279,6 +353,9 @@ impl Offers {
                 menu.0.push(initial);
             }
         }
+        // On a resumed trial, try the newly reached interval before
+        // aliases of earlier choices. Preserve stronger advice below.
+        let first_bound = (resumed && menu.len() != 0).then_some(0);
         let mut preferred = None;
         if let Some(w) = inferred.filter(|w| w.bounds != (None, None) || !w.exclusions.is_empty()) {
             if let Some(n) = w.bounds.0 {
@@ -334,7 +411,7 @@ impl Offers {
             menu,
             pool,
             width,
-            preferred,
+            preferred: preferred.or(first_bound),
         }))
     }
     fn charge_window(k: &mut Kernel, count: usize, width: usize) -> Result<(), String> {

@@ -305,8 +305,8 @@ impl ScalarOffers {
     ) -> Result<Self, String> {
         let mut first = crate::solver::OfferRun::default();
         let covered = if request.has_tail() {
-            request.trial_scalars(budget, retain, |k, source, tests| {
-                first = crate::solver::OfferRun::prepare(k, source, tests)?;
+            request.trial_scalars(budget, retain, |k, source, tests, earlier| {
+                first = crate::solver::OfferRun::prepare(k, source, tests, earlier, false)?;
                 Ok(())
             })?
         } else {
@@ -343,8 +343,8 @@ impl ScalarCursor<'_> {
     ) -> Result<(&mut crate::solver::OfferRun, usize), String> {
         if slot == self.next {
             let mut run = crate::solver::OfferRun::default();
-            let span = pending.trial_scalars(k, |k, source, tests| {
-                run = crate::solver::OfferRun::prepare(k, source, tests)?;
+            let span = pending.trial_scalars(k, |k, source, tests, earlier| {
+                run = crate::solver::OfferRun::prepare(k, source, tests, earlier, true)?;
                 Ok(())
             })?;
             self.later = Some(run);
@@ -414,6 +414,7 @@ fn drive(
     let advise = ordinary && tail && advise;
     let mut rejected = None;
     let mut export_error = None;
+    let mut mismatch = None;
     let mut accepted = false;
     let mut requested = false;
     let mut answers = None;
@@ -546,7 +547,7 @@ fn drive(
             }
             // A successful continuation can still leave an earlier query
             // incomplete. Only finished probes own a coverage result.
-            if d.pending == 0 && (d.incomplete || d.uncovered && (all || census.is_some())) {
+            if d.pending == 0 && (d.incomplete || d.uncovered && (ordinary || census.is_some())) {
                 if census.is_some() {
                     return Err("unresolved branch in answer enumeration".into());
                 }
@@ -586,6 +587,12 @@ fn drive(
             let attempt = match attempt {
                 Ok(Some(Attempt::Rejected(reason))) if census.is_some() => {
                     rejected.get_or_insert(reason);
+                    Ok(None)
+                }
+                // A checked counterexample rejects this address. An
+                // open scalar search cannot reject the whole problem.
+                Ok(Some(Attempt::Rejected(reason))) if ordinary => {
+                    mismatch.get_or_insert(reason);
                     Ok(None)
                 }
                 Ok(Some(Attempt::Rejected(reason))) | Err(reason) => Err(reason),
@@ -678,8 +685,11 @@ fn drive(
         {
             return Err(reason);
         } else if ordinary {
+            if let Some(reason) = rejected {
+                return Err(reason);
+            }
             if !incomplete {
-                if let Some(reason) = rejected {
+                if let Some(reason) = mismatch {
                     return Err(reason);
                 }
             }
