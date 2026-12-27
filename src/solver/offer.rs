@@ -134,10 +134,84 @@ impl OfferRun {
     }
 }
 
+// At most three contributions, in order: the original window, the
+// additional ranks from propagation, and one shifted point. Ranks
+// are local to each run, so earlier positions never have to move.
+#[derive(Default)]
+struct Menu(Vec<RankedRuns>);
+
+impl Menu {
+    fn len(&self) -> usize {
+        self.0.iter().map(RankedRuns::len).sum()
+    }
+    fn select(&self, p: &mut Pool, mut i: usize) -> Word {
+        for run in &self.0 {
+            if i < run.len() {
+                return run.select(p, i);
+            }
+            i -= run.len();
+        }
+        unreachable!("scalar rank outside menu")
+    }
+    fn rank(&self, p: &mut Pool, n: Word) -> Option<usize> {
+        let mut offset = 0;
+        for run in &self.0 {
+            if let Some(i) = run.rank(p, n) {
+                return Some(offset + i);
+            }
+            offset += run.len();
+        }
+        None
+    }
+    // Return the rank of the first incoming point. The original
+    // scalar window is either complete or a single wide-domain
+    // endpoint. A projected window lies inside the original domain.
+    fn admit(
+        &mut self,
+        k: &mut Kernel,
+        p: &mut Pool,
+        width: usize,
+        mut incoming: RankedRuns,
+    ) -> Result<usize, String> {
+        let offset = self.len();
+        let work = 3 + offset.max(1).ilog2() as usize + incoming.len().ilog2() as usize;
+        k.charge(width.saturating_mul(work));
+        k.check_budget()?;
+        let point = incoming.select(p, 0);
+        let known = self.rank(p, point);
+        if incoming.len() == 1 {
+            if let Some(rank) = known {
+                return Ok(rank);
+            }
+        } else if offset > 1 {
+            // The complete original window already owns this subset.
+            return known.ok_or_else(|| "projection outside scalar domain".into());
+        } else if offset == 1 {
+            if known.is_some() {
+                // The earlier singleton is already first.
+                self.0[0] = incoming;
+                return Ok(0);
+            }
+            // Only one old endpoint can overlap an expanded window.
+            let old = self.select(p, 0);
+            if let Some(i) = incoming.rank(p, old) {
+                k.charge(incoming.cost().saturating_mul(width - 1));
+                k.check_budget()?;
+                let mut left = k.available_steps();
+                let reduced = incoming.omit(p, &[i], &mut left);
+                k.charge(k.available_steps() - left);
+                k.check_budget()?;
+                incoming = reduced.ok_or("invalid scalar rank")?;
+            }
+        }
+        self.0.push(incoming);
+        Ok(known.unwrap_or(offset))
+    }
+}
+
 pub(crate) struct Offers {
     pool: Pool,
-    values: RankedRuns,
-    first: Option<Word>,
+    menu: Menu,
     width: usize,
     pub(crate) preferred: Option<usize>,
 }
@@ -183,15 +257,16 @@ impl Offers {
         // hints. A full window already owns every supported literal.
         // A wider domain may have offered a single endpoint. Preserve
         // it even if a named comparison could violate the new bounds.
-        let mut original = None;
+        let mut menu = Menu::default();
         if !limits.is_empty() {
             Self::charge_window(k, holes.len(), width)?;
             domain.exclude(&holes);
-            original = Self::rank(&mut pool, &domain, &holes);
+            if let Some(initial) = Self::rank(&mut pool, &domain, &holes) {
+                menu.0.push(initial);
+            }
         }
-        let mut first = None;
         let mut preferred = None;
-        if let Some(w) = inferred {
+        if let Some(w) = inferred.filter(|w| w.bounds != (None, None) || !w.exclusions.is_empty()) {
             if let Some(n) = w.bounds.0 {
                 let n = copy(k, &mut pool, from, &mut width, n)?;
                 domain.lower(&pool, n);
@@ -206,36 +281,24 @@ impl Offers {
             Self::charge_window(k, holes.len(), width)?;
             domain.retain_bounds();
             domain.exclude(&holes);
-            if let Some(mut values) = Self::rank(&mut pool, &domain, &holes) {
-                // Only a wide or unbounded original interval can gain
-                // new values. Its old endpoint retains first position.
-                k.charge(width.saturating_mul(3 + values.len().ilog2() as usize));
-                k.check_budget()?;
-                let hint = values.select(&mut pool, 0);
-                if let Some(old) = original.as_ref().filter(|v| v.len() > 1) {
-                    preferred = old.rank(&mut pool, hint);
-                } else {
-                    if let Some(old) = original {
-                        let n = old.select(&mut pool, 0);
-                        if n != hint {
-                            if let Some(rank) = values.rank(&mut pool, n) {
-                                let mut left = k.available_steps();
-                                let reduced = values.omit(&mut pool, &[rank], &mut left);
-                                k.charge(k.available_steps() - left);
-                                k.check_budget()?;
-                                values = reduced.ok_or("invalid scalar rank")?;
-                            }
-                            first = Some(n);
-                        }
-                    }
-                    preferred = Some(usize::from(first.is_some()));
-                    original = Some(values);
-                }
+            if let Some(values) = Self::rank(&mut pool, &domain, &holes) {
+                preferred = Some(menu.admit(k, &mut pool, width, values)?);
             }
         }
-        Ok(original.map(|values| Self {
-            values,
-            first,
+        if let Some(anchor) = inferred.and_then(|w| w.anchor) {
+            let n = copy(k, &mut pool, from, &mut width, anchor)?;
+            k.charge(holes.len().saturating_add(width));
+            k.check_budget()?;
+            // A prior fact can own the identical literal. Its named
+            // producers still have their own separate LF paths.
+            if !holes.contains(&n) {
+                let single = RankedRuns::excluding(&mut pool, (n, n), std::iter::empty())
+                    .ok_or("invalid scalar singleton")?;
+                preferred = Some(menu.admit(k, &mut pool, width, single)?);
+            }
+        }
+        Ok((menu.len() != 0).then_some(Self {
+            menu,
             pool,
             width,
             preferred,
@@ -286,17 +349,8 @@ impl Offers {
         };
         (values.len() != 0).then_some(values)
     }
-    fn word(&mut self, i: usize) -> Word {
-        if let Some(n) = self.first {
-            if i == 0 {
-                return n;
-            }
-            return self.values.select(&mut self.pool, i - 1);
-        }
-        self.values.select(&mut self.pool, i)
-    }
     pub(crate) fn len(&self) -> usize {
-        self.values.len() + usize::from(self.first.is_some())
+        self.menu.len()
     }
     pub(crate) fn charge_labels(&self, k: &mut Kernel) -> Result<(), String> {
         k.charge(
@@ -307,7 +361,7 @@ impl Offers {
     }
     pub(crate) fn label(&mut self, i: usize) -> String {
         let start = self.pool.mark();
-        let word = self.word(i);
+        let word = self.menu.select(&mut self.pool, i);
         let text = self.pool.show(word);
         self.pool.rewind(start);
         text
@@ -316,7 +370,7 @@ impl Offers {
         k.charge(self.width.saturating_mul(self.width));
         k.check_budget()?;
         let start = self.pool.mark();
-        let word = self.word(i);
+        let word = self.menu.select(&mut self.pool, i);
         let id = k.import_literal(&self.pool, word);
         self.pool.rewind(start);
         Ok(id)

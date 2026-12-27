@@ -614,6 +614,46 @@ with tempfile.TemporaryDirectory() as d:
         proof.write_text(run("--proof-graph", sample))
         run("--verify-proof", proof, sample)
 
+    # A free middle slot can use a shift between the two bounds.
+    # The same source also admits the old endpoint via a named proof.
+    mixed = (free + "%synth z : int\nexception : int_lt 98 0\n%query int_ne y 7\n"
+             "%query int_lt x y\n%query int_lt y z\n%query int_lt x 99\n%query int_lt 5 z")
+    sample.write_text(mixed)
+    rows = run("--bit-depth", "10", sample).splitlines()
+    old = next(line.split()[0] for i, line in enumerate(rows)
+               if ") x = 98" in line and rows[i+1:i+3] == ["y = 0", "z = 6"])
+    proof.write_text(run("--bits", old, "--proof", sample))
+    assert "%check exception : (int_lt x y)" in proof.read_text()
+    run("--verify-proof", proof, sample)
+    chain = mixed.replace("exception : int_lt 98 0\n%query int_ne y 7\n", "")
+    sample.write_text(chain)
+    proof.write_text(run("--proof-graph", sample))
+    run("--verify-proof", proof, sample)
+
+    # A prior fact owns the literal proposed for x. A name at the
+    # same value remains a separate proof. Replay each graph once.
+    sample.write_text("p : nat -> type\nfour : p 4\nknown : int = 4\n" + chain)
+    rows = run("--bit-depth", "12", sample).splitlines()
+    graphs = []
+    for term in ("4", "known"):
+        bits, = [line.split()[0] for i, line in enumerate(rows)
+                 if f") x = {term}" in line and rows[i+1:i+3] == ["y = 5", "z = 6"]]
+        graphs.append(run("--bits", bits, "--proof-graph", sample))
+        proof.write_text(graphs[-1])
+        run("--verify-proof", proof, sample)
+    assert graphs[0] != graphs[1]
+
+    # Consecutive positions cannot span these bounds. A nonconsecutive
+    # assignment can still pass, including across a hole in the middle.
+    sample.write_text(free + "%synth z : int\n%query int_lt x y\n%query int_lt y z\n"
+                      f"%query int_lt x (-{large})\n%query int_lt {large} z\n%query int_ne y 0")
+    proof.write_text(run("--proof-graph", sample))
+    run("--verify-proof", proof, sample)
+    for op, bound in [("int_lt", "x 99"), ("int_ne", "9 x")]:
+        sample.write_text(free + f"%query {op} x y\n%query int_lt {bound}\n%query int_lt 9 y")
+        proof.write_text(run("--proof-graph", sample))
+        run("--verify-proof", proof, sample)
+
     # Two fills give three derivations of p 1, one of p 2 and two
     # failed intervals. The public draw agrees with two direct facts.
     sample = root / "answers.no"
