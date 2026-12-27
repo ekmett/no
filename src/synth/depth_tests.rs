@@ -755,3 +755,44 @@ fn rigid_locals_keep_their_level_and_class_methods_keep_their_arity() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn short_spines_survive_backward_matching() -> Result<(), String> {
+    let read = "a:type\nb:type\ntoken:type -> type\nx:a\nf:token (a -o b)\n\
+        read:{0 t:type}. token t -o t\n";
+    let chain = "u0:type\nw0:b -o u0\nu1:type\nw1:u0 -o u1\nu2:type\nw2:u1 -o u2\n\
+        u3:type\nw3:u2 -o u3\n";
+    let fuel = crate::DEFAULT_STEPS;
+    for (src,at,term) in [
+        (format!("{read}%synth chosen:b"),0,"read f x"),
+        ("item : type -> type\nv : item nat\nget : {0 t : type}. item t -o t\n%synth chosen : int".into(),0,"get v"),
+        (format!("{read}{chain}%synth chosen:u3"),4,"w3 (w2 (w1 (w0 (read f x))))"),
+        ("a:type\nb:type\ntake:(0 erased:a) -> a -o b\n%synth chosen:a -o b".into(),0,"x => take x x"),
+        ("p:nat -> type\npick:(0 n:nat) -> p n\nz:nat=0\n%synth chosen:p 0".into(),0,"pick z"),
+    ] {
+        let expected = checked(&src,term)?;
+        for depth in at..=at+2 {
+            let (leaves,_) = graph_rows(&src,Depth(depth))?;
+            assert!(leaves.contains(&expected),"{term} at {depth}");
+            let result = ordinary(&src,Depth(depth),fuel)?.0;
+            assert!(leaves.contains(&checked(&src,&result)?));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_rigid_preference_keeps_every_polymorphic_application() -> Result<(), String> {
+    let src = "a:type\nb:type\nx:a\nident:{0 t:type}.t -o t\nf:a -o b\n%synth chosen:b";
+    let direct = checked(src, "f x")?;
+    let extended = checked(src, "ident f x")?;
+    let (short, _) = graph_rows(src, Depth(0))?;
+    assert!(short.contains(&extended));
+    for n in [1, 2] {
+        let (longer, _) = graph_rows(src, Depth(n))?;
+        assert!(short.is_subset(&longer));
+        let first = ordinary(src, Depth(n), crate::DEFAULT_STEPS)?.0;
+        assert_eq!(checked(src, &first)?, direct);
+    }
+    Ok(())
+}

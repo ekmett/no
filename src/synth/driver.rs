@@ -128,13 +128,15 @@ impl Search<'_> {
                     let i =
                         support.preferred(self.k, &mut self.limits.credit, &arg.plan, &choices)?;
                     self.address.as_mut().unwrap().0.prefer(i);
+                } else {
+                    self.prefer_rigid(goal, &choices)?;
                 }
             }
             let Some(i) = self.select(&choices, &evidence, introduction.as_ref()) else {
                 return Ok(Step::Return(None));
             };
             if i < choices.len() {
-                let Some(mut plan) = self.pick(choices.swap_remove(i), Target::Proof(goal))? else {
+                let Some(mut plan) = self.dispatch(choices.swap_remove(i), goal, &atoms)? else {
                     return Ok(Step::Return(None));
                 };
                 if plan.resolve.is_some() && !stack.is_empty() {

@@ -82,6 +82,12 @@ enum Candidate<T> {
     Inferred { head: Id, operands: T },
 }
 
+enum Coverage<'a> {
+    None,
+    Spines(usize),
+    Rule(&'a Plan),
+}
+
 struct Applications {
     open: Option<types::Open>,
     short: Vec<Id>,
@@ -953,6 +959,72 @@ impl Search<'_> {
         })
     }
 
+    // The rule already determines one head interval. Probe its short
+    // alternatives only after it wins the head choice, then divide that
+    // interval between the plan and the checked extra applications.
+    fn dispatch(&mut self, choice: Choice, goal: Id, atoms: &[Id]) -> Result<Option<Plan>, String> {
+        if let Candidate::Rule(plan) = &choice {
+            if let Some(depth) = plan.depth {
+                let short = self.short_choice(
+                    plan.head,
+                    atoms,
+                    goal,
+                    &mut SpineSet::default(),
+                    depth + 1,
+                    Coverage::Rule(plan),
+                )?;
+                if !short.is_empty() {
+                    let (decoder, pool) = self.address.as_mut().unwrap();
+                    let Some(i) = decoder.lf_uniform(self.k, 1 + short.len(), pool) else {
+                        return Ok(None);
+                    };
+                    if i != 0 {
+                        return Ok(Some(Plan::new(short[i - 1], Vec::new(), Vec::new(), None)));
+                    }
+                }
+            }
+        }
+        self.pick(choice, Target::Proof(goal))
+    }
+
+    // A polymorphic return can always match the goal again. If another
+    // producer declares that very family, try it before instantiating
+    // the flexible head. This is a hint for an unprovided suffix only.
+    fn prefer_rigid(&mut self, goal: Id, choices: &[Choice]) -> Result<(), String> {
+        let Some(family) = self.k.rigid_head(goal) else {
+            return Ok(());
+        };
+        for (i, choice) in choices.iter().enumerate() {
+            let Candidate::Rule(plan) = choice else {
+                if i == 0 {
+                    return Ok(());
+                } else {
+                    continue;
+                }
+            };
+            if plan.current().is_none() {
+                return Ok(());
+            }
+            let Some(mut ty) = self.atom_type(plan.head) else {
+                return Ok(());
+            };
+            let mut depth = 0;
+            while let Pi(_, _, body, _) = self.k.node(ty) {
+                self.k.tick()?;
+                ty = body;
+                depth += 1;
+            }
+            if i == 0 && !matches!(self.k.node(ty),Var(j) if j<depth) {
+                break;
+            }
+            if self.k.rigid_head(ty) == Some(family) {
+                self.address.as_mut().unwrap().0.prefer(i);
+                break;
+            }
+        }
+        Ok(())
+    }
+
     // The head has already paid its weight. A singleton is forced.
     fn pick(&mut self, choice: Choice, target: Target<'_>) -> Result<Option<Plan>, String> {
         Ok(match choice {
@@ -1165,10 +1237,141 @@ impl Search<'_> {
         Ok((terms, complete))
     }
 
-    // A short application can check even when a backwards match cannot
-    // determine its result (widening, a projected method, a flexible
-    // carrier). Only test heads without a plan. A successful application
-    // is a distinct proof, even if it leaves exactly the same resources.
+    // A short spine can expose a different argument list from the
+    // telescope obtained by matching the conclusion. Check the actual
+    // operands when a hidden or dependent binder controls their types.
+    fn covered(&mut self, plan: &Plan, goal: Id, term: Id, args: &[Id]) -> Result<bool, String> {
+        if plan.needs.len() != args.len() {
+            return Ok(false);
+        }
+        let mut p = plan.clone();
+        let mut used = 0;
+        let mut fixed = false;
+        while let Some(need) = p.current() {
+            if matches!(need.argument, Argument::Fixed(_)) {
+                let start = p.next;
+                if !self.fixed(&mut p, !self.request.erased)? {
+                    return Ok(false);
+                }
+                if p.next > start {
+                    used += p.next - start;
+                    fixed = true;
+                    continue;
+                }
+            }
+            let arg = args[used];
+            used += 1;
+            let grade = self.request.grade(need.grade);
+            let (rest, request) = if matches!(need.argument, Argument::Search) {
+                (
+                    self.atomic(&p, p.next, arg)?,
+                    p.request(grade, &self.request),
+                )
+            } else {
+                let w = WitnessGoal::new(grade, need.domain, &p.available, p.depth.unwrap_or(0));
+                let rest = self
+                    .probe(arg, Some(w.ty), Some(&w.grades), w.live)?
+                    .map(|(_, r)| r);
+                (rest, w.request)
+            };
+            let Some(rest) = rest.filter(|r| request.accepts(r)) else {
+                return Ok(false);
+            };
+            self.supply(&mut p, arg, &rest)?;
+        }
+        if !fixed {
+            return Ok(true);
+        }
+        let mut pair = SpineSet::checked(self.source.scope);
+        let target = Target::Proof(goal);
+        if target.probe_once(self, p.head, Some(&mut pair))?.is_none() {
+            return Ok(false);
+        }
+        Ok(target.probe_once(self, term, Some(&mut pair))?.is_none())
+    }
+
+    // An independent position already accepts this atom under its
+    // declared type. Whole-spine success supplies the usage condition.
+    fn atomic(&mut self, plan: &Plan, index: usize, arg: Id) -> Result<Option<Residual>, String> {
+        let need = plan.needs[index];
+        let grade = self.request.grade(need.grade);
+        let local = argument_grades(grade, &plan.available);
+        let ty = if need.domain == self.k.void() {
+            need.domain
+        } else {
+            self.k.whnf(need.domain)?
+        };
+        if ty != self.k.void() && !self.possible(arg, 0, ty)? {
+            return Ok(None);
+        }
+        let live = grade != Qty::Zero;
+        let rest = self.probe(arg, Some(ty), Some(&local), live)?;
+        if ty == need.domain || rest.is_none() {
+            return Ok(rest.map(|(_, r)| r));
+        }
+        // The full driver checks the original domain again at return.
+        Ok(self
+            .probe(arg, Some(need.domain), Some(&local), live)?
+            .map(|(_, r)| r))
+    }
+
+    // A flexible result can accept another argument, unless the first
+    // operand already fixes that result to a rigid nonfunction. Follow
+    // only direct binder occurrences in an injective family. A computed
+    // type, hidden argument of the operand or projection keeps the trial.
+    fn rigid_prefix(&mut self, head: Id, arg: Id) -> Result<bool, String> {
+        let (Some(mut ty), Some(mut actual)) = (self.atom_type(head), self.atom_type(arg)) else {
+            return Ok(false);
+        };
+        while let Pi(_, _, body, Binder::Implicit) = self.k.node(ty) {
+            self.k.tick()?;
+            ty = body;
+        }
+        let Pi(_, mut dom, body, _) = self.k.node(ty) else {
+            return Ok(false);
+        };
+        let Var(i) = self.k.node(body) else {
+            return Ok(false);
+        };
+        let Some(index) = i.checked_sub(1) else {
+            return Ok(false);
+        };
+        let Some(family) = self.k.rigid_head(actual) else {
+            return Ok(false);
+        };
+        if self.k.node(dom) == Var(index) {
+            return Ok(true);
+        }
+        if self.k.rigid_head(dom) != Some(family) {
+            return Ok(false);
+        }
+        while let (App(f, x), App(g, y)) = (self.k.node(dom), self.k.node(actual)) {
+            self.k.tick()?;
+            if self.k.node(x) == Var(index) && self.k.rigid_head(y).is_some() {
+                return Ok(true);
+            }
+            dom = f;
+            actual = g;
+        }
+        Ok(false)
+    }
+
+    // Independent explicit arrows already offer every atomic argument.
+    fn independent(&self, head: Id, size: usize) -> bool {
+        let Some(mut ty) = self.atom_type(head) else {
+            return false;
+        };
+        for _ in 0..size {
+            match self.k.node(ty) {
+                Pi(Qty::One | Qty::Many, _, body, Binder::Arrow) => ty = body,
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    // Preserve checked short applications not already represented by
+    // the selected head's ordinary premises or inferred operands.
     fn short_choice(
         &mut self,
         head: Id,
@@ -1176,11 +1379,20 @@ impl Search<'_> {
         goal: Id,
         seen: &mut SpineSet,
         depth: usize,
+        prior: Coverage<'_>,
     ) -> Result<Vec<Id>, String> {
         let mut operands = Vec::new();
         let mut domains = [None; 2];
         let mut inspected = false;
         for size in 1..=2 {
+            match prior {
+                Coverage::Spines(n) if n == size => continue,
+                Coverage::Rule(p) if size < p.needs.len() => continue,
+                Coverage::Rule(p) if size == p.needs.len() && self.independent(head, size) => {
+                    continue
+                }
+                _ => (),
+            }
             if !self.possible(head, size, goal)? {
                 continue;
             }
@@ -1218,15 +1430,79 @@ impl Search<'_> {
                 continue;
             }
             let second = self.operands(atoms, if size == 2 { domains[1] } else { None })?;
-            self.spines(head, size, [&first, &second], |s, term, _, _| {
+            let independent = match prior {
+                Coverage::Rule(plan)
+                    if plan.needs.len() == size
+                        && plan
+                            .needs
+                            .iter()
+                            .all(|p| matches!(p.argument, Argument::Search)) =>
+                {
+                    Some(plan)
+                }
+                _ => None,
+            };
+            let mut missing = Vec::new();
+            if size == 2 {
+                if let Some(plan) = independent {
+                    for &arg in second.iter() {
+                        if self.atomic(plan, 1, arg)?.is_none() {
+                            missing.push(arg);
+                        }
+                    }
+                }
+            }
+            let mut check = |s: &mut Self, term, args: &[Id]| -> Result<(), String> {
                 if Target::Proof(goal)
                     .probe_once(s, term, Some(seen))?
                     .is_some()
                 {
+                    if let Coverage::Rule(plan) = prior {
+                        // A speculative probe cannot mark the selected
+                        // path blocked by a hidden fixed argument.
+                        let blocked = s.blocked;
+                        let covered = s.covered(plan, goal, term, args).unwrap_or(false);
+                        s.blocked = blocked;
+                        s.k.check_budget()?;
+                        if covered {
+                            return Ok(());
+                        }
+                    }
                     operands.push(term);
                 }
-                Ok(false)
-            })?;
+                Ok(())
+            };
+            for &x in first.iter() {
+                if size == 2 && !matches!(prior, Coverage::None) && self.rigid_prefix(head, x)? {
+                    continue;
+                }
+                let covered = if let Some(plan) = independent {
+                    self.atomic(plan, 0, x)?.is_some()
+                } else {
+                    false
+                };
+                if size == 1 {
+                    if !covered {
+                        let term = self.k.push(App(head, x));
+                        check(self, term, &[x])?;
+                    }
+                    continue;
+                }
+                // Only pairs with at least one uncertain operand need
+                // the full application check. Visit them in source order.
+                let ys = if covered {
+                    missing.as_slice()
+                } else {
+                    second.as_ref()
+                };
+                if !ys.is_empty() {
+                    let f = self.k.push(App(head, x));
+                    for &y in ys {
+                        let term = self.k.push(App(f, y));
+                        check(self, term, &[x, y])?;
+                    }
+                }
+            }
         }
         Ok(operands)
     }
@@ -1306,8 +1582,18 @@ impl Search<'_> {
                     operands: (operands, slot),
                     ..
                 }) => {
-                    let (terms, complete) =
+                    let (mut terms, complete) =
                         self.checked_spines(target, head, atoms, &operands, &mut seen)?;
+                    if let Target::Proof(goal) = target {
+                        terms.extend(self.short_choice(
+                            head,
+                            atoms,
+                            goal,
+                            &mut seen,
+                            depth,
+                            Coverage::Spines(operands.len()),
+                        )?);
+                    }
                     let covered = complete
                         && slot.as_ref().is_some_and(|s| s.direct)
                         && producers.covered(self, atoms, &operands)?;
@@ -1318,7 +1604,7 @@ impl Search<'_> {
                 }
                 None => match target {
                     Target::Proof(goal) => {
-                        self.short_choice(head, atoms, goal, &mut seen, depth)?
+                        self.short_choice(head, atoms, goal, &mut seen, depth, Coverage::None)?
                     }
                     Target::Witness(_) => continue,
                 },
