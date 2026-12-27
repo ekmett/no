@@ -7,6 +7,7 @@ use super::{
     Input, Kernel, Modules, Parser, Prefix, Request, Scope, Search, Token, VecDeque,
 };
 use crate::frontend::{Id, Query};
+use crate::lf::evidence::GraphError;
 use crate::lf::CheckError;
 use std::collections::HashSet;
 
@@ -412,10 +413,13 @@ impl Parser {
         k: &mut Kernel,
         proof: &mut Certificate,
         b: &Binding,
-    ) -> Result<(), String> {
+    ) -> Result<(), GraphError> {
         let term = proof
             .assignment(k, &b.name, b.ty, b.request)
-            .map_err(|e| at(b.line, e))?;
+            .map_err(|e| match e {
+                GraphError::Limit(e) => GraphError::Limit(at(b.line, e)),
+                GraphError::Other(e) => GraphError::Other(at(b.line, e)),
+            })?;
         self.finish(k, b, term, "replayed")
             .map_err(|e| at(b.line, e))?;
         Ok(())
@@ -443,7 +447,7 @@ impl<'a> Certificate<'a> {
         })
     }
 
-    fn answers(&mut self, k: &mut Kernel, queries: &[Query]) -> Result<(), String> {
+    fn answers(&mut self, k: &mut Kernel, queries: &[Query]) -> Result<(), GraphError> {
         for q in queries {
             if q.all {
                 return Err("an answer cannot establish exhaustive enumeration".into());
@@ -453,7 +457,7 @@ impl<'a> Certificate<'a> {
         Ok(())
     }
 
-    fn entry(&mut self, k: &mut Kernel, input: &mut Parser) -> Result<(), String> {
+    fn entry(&mut self, k: &mut Kernel, input: &mut Parser) -> Result<(), GraphError> {
         while let Some(b) = input.next_binding(k)? {
             input.supply(k, self, &b)?;
         }
@@ -542,9 +546,34 @@ impl CheckedImports<'_> {
 }
 
 impl CheckedStatement {
+    pub const GRAPH_HEADER: &'static str = evidence::HEADER;
+
+    // Each pass starts with exactly the allowance left by the checked
+    // source prefix. check_with rewinds the verifier on every outcome.
+    // Return the actual work so rejection can be charged before retry.
+    pub fn export_graph(&mut self, mut data: String) -> Result<(Attempt, usize), String> {
+        let mut spent = 0usize;
+        for compile in [true, false] {
+            self.kernel.check_budget()?;
+            let cap = self.kernel.remaining_steps();
+            let mut left = cap;
+            let result = self.check_with(&data, compile, &mut left);
+            spent = spent.saturating_add(cap - left);
+            self.kernel.check_budget()?;
+            match result {
+                Err(GraphError::Limit(reason)) => return Ok((Attempt::Rejected(reason), spent)),
+                Err(GraphError::Other(reason)) => return Err(reason),
+                Ok(result) if compile => data = result.graph.ok_or("missing compiled graph")?,
+                Ok(_) => (),
+            }
+        }
+        Ok((Attempt::Accepted(data), spent))
+    }
+
     fn check(&mut self, certificate: &str, compile: bool) -> Result<CertificateResult, String> {
         let mut left = self.kernel.remaining_steps();
         self.check_with(certificate, compile, &mut left)
+            .map_err(String::from)
     }
 
     pub(super) fn check_publication(
@@ -567,17 +596,24 @@ impl CheckedStatement {
         certificate: &str,
         compile: bool,
         left: &mut usize,
-    ) -> Result<CertificateResult, String> {
+    ) -> Result<CertificateResult, GraphError> {
         let mut proof = Certificate::new(certificate, &self.scope, compile)?;
-        self.kernel.isolated(left, |k| match &self.requests {
+        let read = self.kernel.isolated(left, |k| match &self.requests {
             Requests::Answers(qs) => proof.answers(k, qs),
             Requests::Bind(b, t) => {
                 let mut input = t.resume(&self.scope);
                 input.supply(k, &mut proof, b)?;
                 proof.entry(k, &mut input)
             }
-        })?;
-        proof.finish(certificate)
+        });
+        // A failed read at the verifier cap has no allowance left to
+        // establish a verdict. Never reclassify a canonicality failure
+        // after a successful read, even if it used the final tick.
+        match read {
+            Err(GraphError::Other(reason)) if *left == 0 => return Err(GraphError::Limit(reason)),
+            other => other?,
+        }
+        proof.finish(certificate).map_err(GraphError::from)
     }
     /// Check a text certificate or canonical NO-LF-1 graph.
     pub fn replay(&mut self, certificate: &str) -> Result<usize, String> {
@@ -684,6 +720,48 @@ mod tests {
         );
         assert_eq!(entry.replay(text), Ok(2));
         assert_eq!(entry.replay(&graph), Ok(2));
+    }
+
+    #[test]
+    fn graph_retries_pay_rejected_work_and_reset_the_verifier() -> Result<(), String> {
+        let source = "a : type\nx : a\nf : a -> a\n%synth pick : a";
+        let large = format!("pick = {}x{}", "f (".repeat(64), ")".repeat(64));
+        let small = "pick = x";
+        let modules = Modules::default();
+        let mut entry = modules.statement(source, 100_000)?;
+        let cap = entry.kernel.remaining_steps();
+        let mut first = cap;
+        let graph = entry.check_with(&large, true, &mut first)?.graph.unwrap();
+        let mut second = cap;
+        entry.check_with(&graph, false, &mut second)?;
+        let compile_cost = cap - first;
+        let replay_cost = cap - second;
+        let (accepted, spent) = entry.export_graph(large.clone())?;
+        assert!(matches!(accepted, Attempt::Accepted(g) if g == graph));
+        assert_eq!(spent, compile_cost + replay_cost);
+        // Leave too little allowance for the costlier pass. Earlier
+        // successful checking cannot make the later trial cheaper.
+        let short = compile_cost.max(replay_cost) - 1;
+        entry.kernel.charge(cap - short);
+        let expected = compile_proof(&modules, source, small, 100_000)?;
+        for _ in 0..2 {
+            let (attempt, paid) = entry.export_graph(large.clone())?;
+            assert!(matches!(attempt, Attempt::Rejected(_)));
+            assert_eq!(
+                paid,
+                short
+                    + if compile_cost <= short {
+                        compile_cost
+                    } else {
+                        0
+                    }
+            );
+            assert!(entry.export_graph("pick = missing".into()).is_err());
+            let (next, _) = entry.export_graph(small.into())?;
+            assert!(matches!(next, Attempt::Accepted(g) if g == expected));
+            assert_eq!(entry.kernel.remaining_steps(), short);
+        }
+        Ok(())
     }
 
     #[test]

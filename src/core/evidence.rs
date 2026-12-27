@@ -9,6 +9,35 @@ use std::fmt::Write;
 
 pub(crate) const HEADER: &str = "NO-LF-1\n";
 
+// A representation limit can depend on the selected term even when
+// its LF derivation is valid. Grammar, checker and canonicality errors
+// must never be mistaken for an alternative that search can discard.
+#[derive(Debug)]
+pub(crate) enum GraphError {
+    Limit(String),
+    Other(String),
+}
+
+impl From<String> for GraphError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<&str> for GraphError {
+    fn from(message: &str) -> Self {
+        Self::Other(message.into())
+    }
+}
+
+impl From<GraphError> for String {
+    fn from(error: GraphError) -> Self {
+        match error {
+            GraphError::Limit(message) | GraphError::Other(message) => message,
+        }
+    }
+}
+
 // Only the declaration can fix the expected type. Never substitute
 // earlier arguments or unfold an alias to justify a private index.
 impl Kernel {
@@ -182,7 +211,7 @@ impl Depth {
         }
     }
 
-    fn node(node: super::Node, children: &[Self]) -> Result<Self, String> {
+    fn node(node: super::Node, children: &[Self]) -> Result<Self, GraphError> {
         // A long proof can be shared by a later judgment. Its ordinary
         // depth must stay over the limit even after it outgrows a u16.
         const {
@@ -213,14 +242,14 @@ impl Depth {
         }
         .filter(|p| usize::from(p.length) <= MAX_CHECK_DEPTH);
         if usize::from(syntax) > MAX_CHECK_DEPTH && proof.is_none() {
-            return Err("LF graph too deep".into());
+            return Err(GraphError::Limit("LF graph too deep".into()));
         }
         Ok(Self { syntax, proof })
     }
 
-    fn ordinary(self) -> Result<(), String> {
+    fn ordinary(self) -> Result<(), GraphError> {
         if usize::from(self.syntax) > MAX_CHECK_DEPTH {
-            return Err("LF graph too deep".into());
+            return Err(GraphError::Limit("LF graph too deep".into()));
         }
         Ok(())
     }
@@ -280,7 +309,7 @@ impl Graph {
         kind: &str,
         ty: Id,
         term: Id,
-    ) -> Result<(), String> {
+    ) -> Result<(), GraphError> {
         let goal = self.root(k, ty)?;
         let body = self.root(k, term)?;
         writeln!(self.text, "{kind} {goal} {body}").unwrap();
@@ -407,13 +436,13 @@ impl Graph {
 
     // Iterative postorder lets a chain of independently checked globals
     // extend beyond the depth limit on a single piece of LF syntax.
-    pub fn root(&mut self, k: &mut Kernel, root: Id) -> Result<usize, String> {
+    pub fn root(&mut self, k: &mut Kernel, root: Id) -> Result<usize, GraphError> {
         let i = self.proof(k, root)?;
         self.visited[&root].depth.ordinary()?;
         Ok(i)
     }
 
-    pub(crate) fn proof(&mut self, k: &mut Kernel, root: Id) -> Result<usize, String> {
+    pub(crate) fn proof(&mut self, k: &mut Kernel, root: Id) -> Result<usize, GraphError> {
         self.intern(k, root, true)
     }
 
@@ -422,10 +451,10 @@ impl Graph {
     pub(super) fn spine(&mut self, k: &mut Kernel, root: Id) -> Result<usize, String> {
         let result = self.intern(k, root, false);
         self.forget_addresses();
-        result
+        result.map_err(String::from)
     }
 
-    fn intern(&mut self, k: &mut Kernel, root: Id, export: bool) -> Result<usize, String> {
+    fn intern(&mut self, k: &mut Kernel, root: Id, export: bool) -> Result<usize, GraphError> {
         let mut work = vec![(root, None)];
         while let Some((t, pending)) = work.pop() {
             k.tick()?;
@@ -523,8 +552,12 @@ impl Graph {
         let r = self.visited[&root];
         match r.access {
             Access::Visible => Ok(r.index),
-            Access::Private => Err("explicit term names a private import".into()),
-            Access::Internal => Err("explicit term names private class evidence".into()),
+            Access::Private => Err(GraphError::Limit(
+                "explicit term names a private import".into(),
+            )),
+            Access::Internal => Err(GraphError::Limit(
+                "explicit term names private class evidence".into(),
+            )),
         }
     }
 }
@@ -573,15 +606,15 @@ impl<'a> Reader<'a> {
 
     // Read one judgment under the signature checked up to this point.
     // Names, metadata, grades and references must all round-trip exactly.
-    pub fn judgment(&mut self, k: &mut Kernel) -> Result<(Id, Id), String> {
+    pub fn judgment(&mut self, k: &mut Kernel) -> Result<(Id, Id), GraphError> {
         self.read(k, false)
     }
 
-    pub(crate) fn query(&mut self, k: &mut Kernel) -> Result<(Id, Id), String> {
+    pub(crate) fn query(&mut self, k: &mut Kernel) -> Result<(Id, Id), GraphError> {
         self.read(k, true)
     }
 
-    fn read(&mut self, k: &mut Kernel, terminal: bool) -> Result<(Id, Id), String> {
+    fn read(&mut self, k: &mut Kernel, terminal: bool) -> Result<(Id, Id), GraphError> {
         let hint = k.remember_name("_".into());
         for line in self.lines.by_ref() {
             k.tick()?;

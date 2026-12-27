@@ -3,6 +3,7 @@ pub use crate::contra::Contraposition;
 use crate::frontend::{builtin, Program};
 #[cfg(all(test, feature = "bench"))]
 use crate::lf::answer_trace::Phase;
+use crate::lf::evidence::GraphError;
 use crate::lf::{evidence, Binder, CheckError, Id, Kernel, Node, KIND, TYPE};
 use crate::number::{zero, Word};
 use crate::scope::resolve;
@@ -2715,7 +2716,7 @@ impl Certificate<'_> {
         name: &str,
         ty: Id,
         request: Request,
-    ) -> Result<Id, String> {
+    ) -> Result<Id, GraphError> {
         let term = match &mut self.input {
             Input::Text(proof) => proof.assignment(k, name, ty)?,
             Input::Explicit(reader) => {
@@ -2737,7 +2738,7 @@ impl Certificate<'_> {
         Ok(term)
     }
 
-    fn query(&mut self, k: &mut Kernel, q: &crate::frontend::Query) -> Result<(), String> {
+    fn query(&mut self, k: &mut Kernel, q: &crate::frontend::Query) -> Result<(), GraphError> {
         let (goal, term, inputs) = match &mut self.input {
             Input::Text(proof) => query_evidence(proof, ClaimMode::Text, k, q)?,
             Input::Explicit(reader) => {
@@ -2855,7 +2856,7 @@ fn write_query(
     goal: Id,
     term: Id,
     inputs: Vec<Word>,
-) -> Result<(), String> {
+) -> Result<(), GraphError> {
     let goal = g.root(k, goal)?;
     let evidence = g.proof(k, term)?;
     for decl in q.constants() {
@@ -3655,10 +3656,11 @@ named : {0 a : type, x : a}, w : a. a = a x w => w";
         let mut short = good.lines().count() - 1;
         assert!(k
             .isolated(&mut short, |k| read(k, &good))
+            .map_err(String::from)
             .unwrap_err()
             .contains("budget exhausted"));
         let deep = format!("{rows}app {prefix} {value}\ncheck {ty} {}\n", value + 1);
-        assert!(read(&mut k, &deep).unwrap_err().contains("too deep"));
+        assert!(matches!(read(&mut k, &deep), Err(GraphError::Limit(e)) if e.contains("too deep")));
         Ok(())
     }
 

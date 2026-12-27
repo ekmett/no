@@ -51,6 +51,67 @@ def replace(graph, before, after):
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, cert = root / "problem.no", root / "evidence"
+    def graph_error(*args, tool=no):
+        result = invoke(tool, *args, source)
+        assert result.returncode == 2 and not result.stdout and result.stderr
+        return result.stderr
+
+    # LF accepts both assignments. One graph must include a definition
+    # deeper than the reusable syntax limit. Keep its sibling available.
+    body = "f (" * 255 + "x" + ")" * 255
+    (root / "limits.no").write_text(
+        "a : type\nb : type\nx : b\nf : b -> b = t => t\nlift : b -> a\n"
+        f"deep : a = lift ({body})\n")
+    header = "%import limits\na : type = limits::a\ndeep : a = limits::deep\n"
+    select = "%synth pick : a\n"
+    source.write_text(header + select)
+    assert run(no, "--proof", source) == "pick = deep\n"
+    assert "LF graph too deep" in graph_error("--proof-graph")
+    both = header + "tiny : a\n" + select
+    source.write_text(both)
+    assert run(no, "--proof", source) == "pick = deep\n"
+    verify(source, "pick = deep\n")
+    assert "LF graph too deep" in graph_error("--compile-proof", cert, tool=checker)
+    expected = compile_proof(source, "pick = tiny\n")
+    assert run(no, "--proof-graph", source) == expected
+    for mode in [("--draw",), ("--bit-depth", "1"), ("--bits", "1")]:
+        assert run(no, *mode, "--proof-graph", source) == expected
+    error = graph_error("--bits", "0", "--proof-graph")
+    assert "0 [" in error and "LF graph too deep" in error
+
+    # Keep the prefix, the dependent suffix and the checked query in the
+    # same graph. Once a draw selects a key, never replace its witness.
+    earlier = "tag : type\nv : tag\n%synth early : tag\n"
+    later = "seen : a -> type\nfact : seen pick\n%synth late : seen pick\n"
+    goal = "p : nat -> type\nok : p 1\n%query p _\n"
+    source.write_text(both.replace(select, earlier + select) + later + goal)
+    chosen = "early = v\npick = tiny\nlate = fact\n%check ok : (p 1)\n"
+    expected = compile_proof(source, chosen)
+    assert run(no, "--proof-graph", source) == expected
+    assert "budget" in graph_error("--steps", "1", "--proof-graph")
+
+    source.write_text(both + goal)
+    selected = set()
+    for weight in ("deep=999", "tiny=999"):
+        flags = ("--draw-answers", "--weight", weight)
+        text = run(no, *flags, "--proof", source)
+        selected.add(text.splitlines()[0])
+        if text.startswith("pick = deep\n"):
+            assert "LF graph too deep" in graph_error(*flags, "--proof-graph")
+        else:
+            assert run(no, *flags, "--proof-graph", source) == compile_proof(source, text)
+    assert selected == {"pick = deep", "pick = tiny"}
+
+    # Find enough work for the first search and for the standalone
+    # alternative. Refusing the first graph must leave a real retry cost.
+    steps = 1
+    while (invoke(no, "--steps", str(steps), "--proof", source).returncode or
+           invoke(no, "--steps", str(steps), "--bits", "1", "--proof-graph", source).returncode):
+        steps *= 2
+        assert steps <= 1_000_000
+    assert "budget" in graph_error("--steps", str(steps), "--proof-graph")
+    assert run(no, "--proof-graph", source) == compile_proof(source, "pick = tiny\n%check ok : (p 1)\n")
+
     # Extend an independently compiled application by its own constructor.
     # Only graph replay sees the deep syntax, so no textual parse limit can
     # account for a refusal.

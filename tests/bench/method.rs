@@ -97,6 +97,7 @@ fn judgment(k: &mut Kernel, text: &str) -> Result<(Id, Id), String> {
         &Scope::default(),
     )
     .judgment(k)
+    .map_err(String::from)
 }
 
 // Record the actual weak-head stack on the way out of the first data

@@ -146,20 +146,34 @@ pub fn run(
     Ok(())
 }
 
-pub fn entry(
+struct Evaluation<'a> {
+    output: &'a Output,
+    graph: Option<&'a mut dyn FnMut() -> Result<crate::lf_parse::CheckedStatement, String>>,
+}
+
+pub fn entry<'a>(
     input: &mut Parser,
     k: &mut Kernel,
-    output: &Output,
+    output: &'a Output,
     jit: bool,
-    verbose: bool,
+    graph: Option<&'a mut dyn FnMut() -> Result<crate::lf_parse::CheckedStatement, String>>,
     depth: Option<Depth>,
     budget: usize,
 ) -> Result<Option<String>, String> {
+    let verbose = matches!(output, Output::Normal);
     if matches!(output, Output::Anf | Output::JitProof) {
         run(input, k, verbose, depth)?;
         return Ok(None);
     }
-    discover(input, k, Some(output), jit, verbose, depth, budget)
+    discover(
+        input,
+        k,
+        Some(Evaluation { output, graph }),
+        jit,
+        verbose,
+        depth,
+        budget,
+    )
 }
 
 // One address spans every obligation. A failed declaration, dependent
@@ -167,12 +181,13 @@ pub fn entry(
 fn discover(
     input: &mut Parser,
     k: &mut Kernel,
-    answers_for: Option<&Output>,
+    task: Option<Evaluation<'_>>,
     jit: bool,
     verbose: bool,
     depth: Option<Depth>,
     budget: usize,
 ) -> Result<Option<String>, String> {
+    let answers_for = task.as_ref().map(|t| t.output);
     let queries = input.has_queries();
     let all_queries = answers_for.is_some() && input.has_all_queries();
     let Some(request) = input.synthesis(k, verbose)? else {
@@ -188,7 +203,7 @@ fn discover(
     };
     drive(
         request,
-        answers_for,
+        task,
         jit,
         depth,
         budget,
@@ -216,19 +231,35 @@ pub fn publish(
     };
     let budget = request.remaining();
     let graph = Output::Proof(crate::cli::ProofFormat::Graph);
-    drive(request, Some(&graph), false, None, budget, false, false)?
-        .ok_or_else(|| "missing publication graph".into())
+    drive(
+        request,
+        Some(Evaluation {
+            output: &graph,
+            graph: None,
+        }),
+        false,
+        None,
+        budget,
+        false,
+        false,
+    )?
+    .ok_or_else(|| "missing publication graph".into())
 }
 
 fn drive(
     mut request: crate::lf_parse::Synthesis<'_>,
-    answers_for: Option<&Output>,
+    task: Option<Evaluation<'_>>,
     jit: bool,
     depth: Option<Depth>,
     budget: usize,
     project: bool,
     all_queries: bool,
 ) -> Result<Option<String>, String> {
+    let answers_for = task.as_ref().map(|t| t.output);
+    let mut graph = task
+        .and_then(|task| task.graph)
+        .map(|build| build())
+        .transpose()?;
     let output = answers_for.unwrap_or(&Output::Normal);
     let (walk, proof) = match output {
         Output::Decode { walk, proof } => (walk, proof.is_some()),
@@ -256,9 +287,14 @@ fn drive(
     } else {
         None
     };
-    let header = request.proof_header();
+    let header = if graph.is_some() {
+        crate::lf_parse::CheckedStatement::GRAPH_HEADER.to_owned()
+    } else {
+        request.proof_header()
+    };
     let tail = request.has_tail();
     let mut rejected = None;
+    let mut graph_error = None;
     let mut accepted = false;
     let mut requested = false;
     let mut answers = None;
@@ -276,7 +312,8 @@ fn drive(
             let mut reply = None;
             let mut key = None;
             let mut bound = None;
-            let attempt = request.follow(left, ordinary && !all, |k, goal| match goal {
+            let retain = ordinary && !all && graph.is_none();
+            let attempt = request.follow(left, retain, |k, goal| match goal {
                 Obligation::Fill(source, request) => {
                     let synthesis = matches!(request, Request::Synthesize(_));
                     requested |= synthesis;
@@ -323,6 +360,21 @@ fn drive(
                 // publish a diagnostic from a suspended attempt.
                 return Ok("no_answer\n".into());
             }
+            // The complete source must accept the graph before this
+            // interval can end the walk. Rejected candidates have
+            // already rewound, including any earlier bindings.
+            let attempt = match (&mut graph, attempt) {
+                (Some(checker), Ok(Some(Attempt::Accepted(text)))) => {
+                    let (result, cost) = checker.export_graph(text)?;
+                    request.check_budget()?;
+                    if let Attempt::Rejected(reason) = &result {
+                        graph_error.get_or_insert_with(|| reason.clone());
+                        d.charge_rejection(left, cost);
+                    }
+                    Ok(Some(result))
+                }
+                (_, result) => result,
+            };
             let attempt = match attempt {
                 Ok(Some(Attempt::Rejected(reason))) if census.is_some() => {
                     rejected.get_or_insert(reason);
@@ -413,6 +465,9 @@ fn drive(
             if proof {
                 return Err(result.trim().into());
             }
+        } else if let Some(reason) = graph_error.filter(|_| !matches!(walk.mode, Mode::Address(_)))
+        {
+            return Err(reason);
         } else if ordinary {
             if !incomplete {
                 if let Some(reason) = rejected {

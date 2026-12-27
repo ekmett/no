@@ -277,6 +277,17 @@ impl Decoder {
         }
     }
 
+    // A completed search path gets an independently bounded verifier
+    // pass. If it fails, debit that work from the entire walk before
+    // trying a sibling. The probe watchdog no longer owns a slice.
+    pub(crate) fn charge_rejection(&mut self, left: &mut usize, spent: usize) {
+        if !self.ordinary {
+            *left += self.reserve;
+        }
+        self.reserve = 0;
+        *left = left.saturating_sub(spent);
+    }
+
     pub(crate) fn available(&self, total: usize) -> usize {
         if self.ordinary {
             total - self.reserve

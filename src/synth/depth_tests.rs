@@ -24,7 +24,7 @@ fn decode(
         walk: mode,
         proof: None,
     };
-    crate::discovery::entry(&mut p, &mut k, &output, true, false, Some(depth), steps)?
+    crate::discovery::entry(&mut p, &mut k, &output, true, None, Some(depth), steps)?
         .ok_or_else(|| "expected synthesis".into())
 }
 

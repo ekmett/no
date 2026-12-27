@@ -1661,6 +1661,19 @@ Proof output requires a single answer per query. Graph output also
 requires typed queries. Diagnostics such as `--anf` show the query
 plan without searching for answers.
 
+For first-answer synthesis, `--proof-graph` checks the entire candidate
+including earlier bindings and later queries. Graph construction and
+canonical replay each start at the verifier's checked source prefix
+with its remaining LF allowance. A successful export can finish outside
+the search watchdog slice. A graph depth or visibility limit, or a
+depleted verifier allowance, can rule out this candidate. Before trying
+a sibling the walk pays for the rejected verifier work from its remaining
+`--steps` budget. A disagreement during canonical replay stops the run.
+
+An explicit `--bits` address reports its own outcome. A distinct-answer
+draw keeps the exact witness selected by `--draw-answers`. If its graph
+cannot be exported, the command reports that failure.
+
 ### Following a path
 
 Each `%synth` can use the declarations available at that point. The

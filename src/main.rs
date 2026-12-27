@@ -208,7 +208,7 @@ fn program(
     } else {
         budget
     };
-    let (mut kernel, replay) = if reconstruct {
+    let (mut kernel, mut replay) = if reconstruct {
         let (k, imports) = modules.for_proof(&mut parser, lf_budget)?;
         (k, Some(imports))
     } else {
@@ -236,12 +236,25 @@ fn program(
         }
         Ok(())
     };
+    // Only a suspended first-answer search consumes this verifier.
+    // A completed answer census must export its exact selected witness.
+    let census = matches!(&output, Output::Decode { walk, .. } if matches!(walk.mode, decoder::Mode::Answers));
+    let mut verifier = || {
+        replay
+            .take()
+            .ok_or("missing graph verifier")?
+            .statement(raw)
+    };
     if let Some(result) = discovery::entry(
         &mut parser,
         &mut kernel,
         &output,
         jit,
-        matches!(output, Output::Normal),
+        if graph_mode && !census {
+            Some(&mut verifier)
+        } else {
+            None
+        },
         depth,
         budget,
     )? {
