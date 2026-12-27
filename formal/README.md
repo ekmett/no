@@ -6173,6 +6173,37 @@ cells on retry. At a funded stop, `filtered` preserves all occurrences
 accepted by a total check on completed paths. An unresolved check
 cannot supply a conclusive rejection.
 
+[RangeWitness.lean](RangeWitness.lean) needs one finite checked replay.
+Other branches may time out in every round. For the
+[ordinary scheduler](../src/decoder.rs), assume the round starts at
+`FIRST`, each grant reaches at least the round quantum, and retry
+takes the largest saturated double of the timed-out grants. Choose
+`k` with `FIRST * 2^k` at least the witness cost. Only the first
+`k+1` rounds need common bounds on endpoint precision `D` and probe
+charge `B`. Each active attempt removes a live grid cell for that
+round. At most one bonus can follow before another active attempt.
+Thus `2 * (k+1) * 2^D * B` is a sufficient mathematical budget. It
+can exceed a host word. The proof never constructs this grid in Rust.
+
+`Responsive` requires each funded probe to return a legal reply.
+For a probe overlapping the witness, a terminal must agree with it
+and a timeout must genuinely fall short of its cost. These premises
+require metering even on divergent paths and finite precision for
+the bounded probes. They exclude unbounded work before a watchdog,
+unsupported fanout and external cutoffs. `first_answer` allows an
+earlier checked success. `targeted` needs a selector distinguishing
+the requested witness.
+
+That reachability proof uses bonus spacing alone. Exact-once reporting
+also needs a live persistent hit. [RangeParked.lean](RangeParked.lean)
+proves that padding the larger of the supplied key and the parked
+lower endpoint with zeros stays inside both. `Protected.finish`
+preserves that cylinder through intervening active terminals, assuming
+any terminal that intersects the park lies wholly inside it.
+`Protected.bonus_live` transfers a replay hit through the saved key
+to the persistent frontier. A yielding bonus can save a narrower
+interval under the same nesting condition.
+
 [PickRoute.lean](PickRoute.lean) inverts [`Frontier::pick`](../src/frontier.rs)
 from a physical level and slot. The first occupied level has one seat
 per leaf plus one seat per pair of deeper proposals, rounding up.

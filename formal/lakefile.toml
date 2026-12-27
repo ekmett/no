@@ -1215,6 +1215,8 @@ roots = [
   "RangeFrontier",
   "RangeTraversal",
   "RangeContinuation",
+  "RangeWitness",
+  "RangeParked",
   "SlotBits",
   "AnswerKey",
   "EvidenceDraw",
