@@ -3272,12 +3272,14 @@ the public goals leave one natural number between the bounds.
 ```
 
 The sequence planner can offer `n = 37`. Each query still needs a
-proof. The planner intersects direct literal bounds separately for
-each name. It requires a strict upper bound and checks the width and
-work limits before listing any values. It retains the old choices
-even when a bound would exclude them, since a named hypothesis can
-discharge a comparison. The planner does not evaluate arithmetic
-expressions.
+proof. A [chain of strict comparisons](formal/LFSequencePropagation.lean)
+can also supply an upper bound. For example, `%query lt x y` and
+`%query lt y 2` together suggest `x = 0` and `y = 1` when both are
+natural synthesis slots. The planner checks the width and work
+limits before listing values. It retains the old choices even when
+a bound would exclude them, since a named hypothesis can discharge
+a comparison. A cycle stops propagation through the affected slots.
+Independent acyclic chains remain available.
 
 A later proof can [constrain an earlier choice](proof/lean/README.md#a-comparison-can-constrain-an-earlier-choice).
 For instance, `accept : lt 1 n -> q n` needs `n` above `1` when

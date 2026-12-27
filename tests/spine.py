@@ -654,6 +654,59 @@ with tempfile.TemporaryDirectory() as tmp:
         choices.append((graph, row))
     check_openings(choices)
 
+    # A public upper bound travels backwards through declared Nat slots.
+    # Binding and query order can both differ from the inequality order.
+    xy = "%synth x : nat\n%synth y : nat\n"
+    yx = "%synth y : nat\n%synth x : nat\n"
+    edge = "%query lt x y\n%query lt y 2\n"
+    pair = "%check decide : lt x y\n%check decide : lt y 2\n"
+    plan_for(xy + edge)
+    graph, row = selected_graph("x = 0\ny = 1\n" + pair)
+    readback(row, relative=True, expected_graph=graph)
+    readback(relative=True, expected_graph=graph)
+
+    # The wide direct interval alone cannot fill both rows. The two
+    # strict transfers leave one pair. Also keep an old alias whose
+    # false comparisons have named proofs.
+    narrow = "%query lt y 256\n%query lt x y\n%query lt 253 x\n"
+    proofs = "%check decide : lt y 256\n%check decide : lt x y\n%check decide : lt 253 x\n"
+    fallback = "%check decide : lt y 256\n%check step : lt x y\n%check start : lt 253 x\n"
+    for bindings, solution, alias in (
+            (xy, "x = 254\ny = 255\n", "x = 9\ny = x\n"),
+            (yx, "y = 255\nx = 254\n", "y = 9\nx = y\n")):
+        plan_for(bindings + narrow)
+        graph, row = selected_graph(solution + proofs)
+        readback(row, relative=True, expected_graph=graph)
+        readback(relative=True, expected_graph=graph)
+        plan_for("tag : nat -> type\nnine : tag 9\n" + bindings + narrow +
+                 "step : lt x y\nstart : lt 253 x\n")
+        choices = [selected_graph(solution + proofs), selected_graph(alias + fallback)]
+        check_openings(choices)
+        for graph, row in choices:
+            readback(row, relative=True, expected_graph=graph)
+
+    # A cycle has no authority to propagate a bound or to suppress
+    # a separate acyclic component. Both cycle edges can use hypotheses.
+    plan_for(xy + "%synth a : nat\n%synth b : nat\n" + edge +
+             "ab : lt a b\nba : lt b a\n%query lt a b\n%query lt b a\n")
+    graph, row = selected_graph("x = 0\ny = 1\na = x\nb = a\n" + pair +
+                                "%check ab : lt a b\n%check ba : lt b a\n")
+    readback(row, relative=True, expected_graph=graph)
+    source.write_text(xy + edge + "%query lt y x\n")
+    run(lean, "--spine-plan", source, reject=True)
+
+    # An opaque name is not a synthesis position. Even with both
+    # hypotheses available it cannot donate its apparent bound.
+    plan_for("a : nat\n%synth x : nat\n%query lt x a\n%query lt a 2\n"
+             "assumed : lt x a\ncap : lt a 2\n")
+    checks = "%check assumed : lt x a\n%check cap : lt a 2\n"
+    graph, row = selected_graph("x = a\n" + checks)
+    readback(row, relative=True, expected_graph=graph)
+    term.write_text("x = 0\n" + checks)
+    dag.write_text(run(check, "--compile-proof", term, source))
+    run(lean, "--verify-relative", source, dag)
+    run(lean, "--spine-values", dag, source, reject=True)
+
     # No duplicate for an existing value and no loss of an out-of-range
     # value that works with an assumption instead of a decision.
     known = "p : nat -> type\none : p 1\nnine : p 9\n" + natural

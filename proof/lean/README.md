@@ -585,8 +585,20 @@ and a separate `decide` proof for each query.
 %query lt n 38
 ```
 
-A lower bound or disequality alone supplies no finite list. The
-planner keeps prior choices if the extra values do not fit.
+The upper bound can also reach an earlier choice through another
+natural binding. Save this source as `chain.no` and run
+`formal/.lake/build/bin/no-lean --spine-proof chain.no`.
+
+```no
+%synth x : nat
+%synth y : nat
+%query lt x y
+%query lt y 2
+```
+
+The result binds `x` to `0` and `y` to `1` and checks both comparisons.
+A lower bound or disequality in a query alone supplies no finite
+list. The planner keeps prior choices if the extra values do not fit.
 
 For a different example, add `known : p 37` before the binding and
 change the query to `%query p n`. With `n = 37`, the graphs for

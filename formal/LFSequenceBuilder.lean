@@ -896,13 +896,20 @@ private def patterns (ds : Array Entry) (start count : Nat) (sites : List Site)
 -- The exact row index, never a resolved value or an alias, is the key.
 -- This table only appends proposals. Every query still needs evidence.
 private def comparisons (ds : Array Entry) (start count : Nat)
-    (sites : List Site) (queries : List Query) (pins : Schema.Pins) (old : List Row) :
-    Work (Option (List Row)) := do
+    (sites : List Site) (queries : List Query) (pins : Schema.Pins) (old : List Row)
+    (transitive := false) : Work (Option (List Row)) := do
   -- Index the ground endpoints once and reserve another scan for
   -- independent registration. Account for all old and new cells before
   -- enumerating any interval, including values already in the row.
   pay (2*(sites.length + old.length) + 12*queries.length)
-  let ws := windows queries
+  if transitive then
+    unless queries.any (fun q => q.arity == 0 && (q.goal matches .app (.app .lt (.atom _)) (.atom _)))
+      do return none
+    -- Two runs: construction and independent registration. Visit
+    -- each vertex once and each public edge a constant number of
+    -- times, including both folds and their indexed endpoint checks.
+    pay (2*(4*ds.size + 8*count + 48*queries.length))
+  let ws := if transitive then propagate ds start count queries else windows queries
   let mut used := 0
   let mut fresh := 0
   let mut extent := 0
@@ -911,6 +918,11 @@ private def comparisons (ds : Array Entry) (start count : Nat)
     used := used + row.length
     pay (3*row.length)
     if i ≥ count || !g.binding || g.ty != .nat || pins[i]?.join.isSome then continue
+    -- No assignment can be placed with this actual row empty.
+    -- Fund the narrower transferred windows first, then retry the
+    -- direct inventory after a complete table has been secured.
+    if !transitive && count > 1 && row.isEmpty && (ws[start+i]?.bind (·.upper)).isNone then
+      return none
     let some w := ws[start+i]? | continue
     let some h := w.upper | continue
     let width := h-w.lower
@@ -921,10 +933,10 @@ private def comparisons (ds : Array Entry) (start count : Nat)
       | _ => none)
     fresh := fresh + (width-known.size)
     extent := extent + width
-    guard (used + fresh ≤ 4095)
+    if used + fresh > 4095 then return none
     slots := slots.push (i,g,w.lower,width,known)
   if fresh = 0 then return none
-  guard (used + fresh ≤ 4095)
+  if used + fresh > 4095 then return none
   pay (3*extent + 4*fresh + used + 2*sites.length)
   let mut added := Array.replicate sites.length []
   for (i,g,lo,width,known) in slots do
@@ -1374,9 +1386,36 @@ private def augment (frame : Nat) (ds : Array Entry) (queries : List Query)
     let some next := grow frame selected work | return ← selected.table
     selected := next
   if queries.isEmpty then return ← selected.table
-  let some (some (rows,more),_) := (sampledRows ds start count sites pins selected.rows).run selected.fuel
+  let transfer := binding && count > 1
+  let extend := fun rows => Numerals.comparisons ds start count sites queries pins rows true
+  -- Only a whole natural can rescue a missing natural row. Other
+  -- fitted menus, including sampled functions, retain first priority.
+  let needed := transfer && selected.table.isNone && (sites.zip selected.rows).any
+    (fun (g,r) => g.binding && g.ty == .nat && r.isEmpty)
+  if needed then
+    let some next := grow frame selected (extend selected.rows) | return ← selected.table
+    selected := next
+  let some (offers,left) := (sampledRows ds start count sites pins selected.rows).run selected.fuel
     | return ← selected.table
-  more.bind (sampledLayout frame start) <|> sampledLayout frame start rows <|> selected.table
+  let sampled := offers.bind fun (rows,more) =>
+    more.bind (sampledLayout frame start) <|> sampledLayout frame start rows
+  let prior := sampled <|> selected.table
+  if !transfer then return ← prior
+  let current := (prior.map Layout.rows).getD selected.rows
+  let work := Numerals.comparisons ds start count sites queries pins current (!needed)
+  let some (some rows,fuel) := work.run left
+    | return ← prior
+  if let some previous := sampled then
+    -- This widening appends only whole naturals. Reserve a fresh
+    -- placement of every enabled observation against the new table.
+    let widths := (rows.map List.length).toArray
+    let packed := if hasPorts rows then checkCost rows else 0
+    let fee := previous.tier.observers.foldl (fun n d =>
+      n + 2*(1 + observedCost * widths[d.row]?.getD 0)) packed
+    if fee > fuel then return previous
+    return ← sampledLayout frame start rows <|> some previous
+  let some (next,_) := install frame start selected (some rows) fuel | return ← prior
+  next.table
 
 def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
   let start := s.targets.head?.getD s.decls.length

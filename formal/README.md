@@ -1561,6 +1561,24 @@ literal endpoints on that same slot. The planner [appends missing
 values](LFSequenceBuilder.lean) within the work and layout limits. It
 keeps existing choices and still checks each query proof.
 
+For [strict comparisons between bindings](LFSequencePropagation.lean),
+the planner orders the acyclic part of the graph by incoming edges.
+It raises lower bounds along the edges and lowers upper bounds in
+reverse order. Each transfer rechecks the source query and both
+natural slots. A cycle can block transfers, but does not refute a
+query or affect disconnected components. The planner reserves work
+for the graph and the sum of the proposed widths before enumerating
+the values of each slot separately.
+
+[`Numerals.path_of_admitted`](LFSequencePropagationSound.lean)
+traces each new upper bound to a public literal comparison through
+a nonempty path of strictly increasing ranks. A path of length `d`
+to a bound `h` justifies only values `n` with `n + d < h`.
+`Numerals.conservative` shows that values satisfying every numeric
+comparison still fit the propagated bounds. A caller can use
+named hypotheses to discharge comparisons outside those bounds
+because previous choices and their original ordinals remain available.
+
 A [fixed source check](LFSequenceFixed.lean) after one binding can
 propose the least natural satisfying a direct `lt` decision, or the
 exact index from the named proof of a unary family application.

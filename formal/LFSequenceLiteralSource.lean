@@ -1,3 +1,4 @@
+import LFSequencePropagationSound
 import LFSequenceRowsSound
 
 /- A whole numeral can use a strictly earlier declaration or a
@@ -391,6 +392,28 @@ def QueryBound (s : Schedule) (start i n j : Nat) :=
     ∀ past : History, past.size = s.decls.length →
       (scope s.decls.toArray past).formed q.goal = some .object
 
+-- A derived offer depends on the indicated public binding and a
+-- nonempty chain of ground comparisons. It never supplies a query
+-- variable or a literal in a different application's argument.
+def DerivedBound (s : Schedule) (start i n : Nat) :=
+  s.targets[i]? = some (start+i) ∧
+  (∃ d, s.decls[start+i]? = some d ∧ d.ty = .nat) ∧
+  (∀ q ∈ s.queries, Respects q (start+i) n) ∧
+  Path s.decls.toArray start s.targets.length s.queries (start+i) n
+
+def Offered (s : Schedule) (start i n : Nat) :=
+  (∃ j, QueryBound s start i n j) ∨ (i = 0 ∧ Fixed.Proposed s start n) ∨
+    DerivedBound s start i n
+
+private theorem derived {start : Nat}
+    (target : s.targets[i]? = some (start+i))
+    (slot : ∃ d, s.decls[start+i]? = some d ∧ d.ty = .nat)
+    (hit : admitted (propagate s.decls.toArray start s.targets.length s.queries) (start+i) n)
+    (fresh : ¬admitted (windows s.queries) (start+i) n) :
+    DerivedBound s start i n := by
+  have respect := ((fold s.queries {} (start+i) n).2.mp (direct_weaker hit)).2
+  exact ⟨target,slot,respect,path_of_admitted hit fresh⟩
+
 private theorem SameSpine.whole {a b : Raw} (same : SameSpine a b)
     (whole : wholeLiteral b) (occ : Occurs n a) : a = .num n ∧ b = .num n := by
   unfold wholeLiteral at whole
@@ -406,8 +429,7 @@ private theorem SameSpine.whole {a b : Raw} (same : SameSpine a b)
 
 def SourceAt (s : Schedule) (start i n : Nat) (term : Raw) :=
   let stop := if i < s.targets.length then start+i else s.decls.length
-  n < 2^256 ∧ (Earlier s stop n ∨ (term = .num n ∧
-    ((∃ j, QueryBound s start i n j) ∨ (i = 0 ∧ Fixed.Proposed s start n))) ∨
+  n < 2^256 ∧ (Earlier s stop n ∨ (term = .num n ∧ Offered s start i n) ∨
     Written s start i n ∨ EarlierGuard s stop n term)
 end Numerals
 
@@ -431,8 +453,7 @@ private theorem Problem.checked_literal (p : Problem s)
     (same : Numerals.SameSpine term c.term) (occ : Occurs n term) :
     SourceAt s p.start i n term ∧
       (Numerals.wholeLiteral c.term → i < s.targets.length ∧
-        (Earlier s (p.start+i) n ∨ (∃ j, Numerals.QueryBound s p.start i n j) ∨
-        (i = 0 ∧ Fixed.Proposed s p.start n))) := by
+        (Earlier s (p.start+i) n ∨ Numerals.Offered s p.start i n)) := by
   have observed := List.all_eq_true.mp (List.all_eq_true.mp p.observed (row,i)
     (List.mem_zipIdx_iff_getElem?.mpr atRow)) c mem
   obtain ⟨bounded,read⟩ := Bool.and_eq_true_iff.mp observed
@@ -471,20 +492,25 @@ private theorem Problem.checked_literal (p : Problem s)
       have bound : i < s.targets.length := by simpa [whole] using bounded
       obtain ⟨actual,original⟩ := same.whole whole occ
       obtain ⟨d,slot,ty,_⟩ := p.literal_goal atRow mem original bound
-      rcases Bool.or_eq_true_iff.mp guardHit with guardHit | suggested
-      · obtain ⟨q,qmem,ground,h,eq,lt,smallH⟩ := Numerals.admitted_upper guardHit
-        obtain ⟨j,get⟩ := List.mem_iff_getElem?.mp qmem
-        have formed : Schema.formed s.decls.toArray s.decls.length q.goal := by
-          rw [eq]
-          exact Numerals.typed slot ty smallH
-        have origin : Numerals.QueryBound s p.start i n j := by
-          refine ⟨?_,⟨d,slot,ty⟩,(Numerals.admitted_iff.mp guardHit).2,q,h,get,ground,eq,lt,smallH,
-            Schema.formed_scope formed,Schema.formed_ok formed⟩
-          rw [p.order,List.getElem?_range' bound,Nat.one_mul]
-        exact ⟨⟨small,.inr (.inl ⟨actual,.inl ⟨j,origin⟩⟩)⟩,fun _ => ⟨bound,.inr (.inl ⟨j,origin⟩)⟩⟩
-      have ⟨zero,mem⟩ := Bool.and_eq_true_iff.mp suggested
-      have origin := And.intro (eq_of_beq zero) (Fixed.offered (List.contains_iff_mem.mp mem))
-      exact ⟨⟨small,.inr (.inl ⟨actual,.inr origin⟩)⟩,fun _ => ⟨bound,.inr (.inr origin)⟩⟩
+      have here : s.targets[i]? = some (p.start+i) := by
+        rw [p.order,List.getElem?_range' bound,Nat.one_mul]
+      have offer : Numerals.Offered s p.start i n := by
+        by_cases direct : Numerals.admitted (Numerals.windows s.queries) (p.start+i) n
+        · obtain ⟨q,qmem,ground,h,eq,lt,smallH⟩ := Numerals.admitted_upper direct
+          obtain ⟨j,get⟩ := List.mem_iff_getElem?.mp qmem
+          have formed : Schema.formed s.decls.toArray s.decls.length q.goal := by
+            rw [eq]
+            exact Numerals.typed slot ty smallH
+          exact .inl ⟨j,here,⟨d,slot,ty⟩,(Numerals.admitted_iff.mp direct).2,q,h,get,ground,eq,
+            lt,smallH,Schema.formed_scope formed,Schema.formed_ok formed⟩
+        right
+        rw [Bool.or_eq_true,Bool.or_eq_true] at guardHit
+        rcases guardHit with (old | suggested) | linked
+        · contradiction
+        · have ⟨zero,mem⟩ := Bool.and_eq_true_iff.mp suggested
+          exact .inl ⟨eq_of_beq zero, Fixed.offered (List.contains_iff_mem.mp mem)⟩
+        · exact .inr (Numerals.derived here ⟨d,slot,ty⟩ linked direct)
+      exact ⟨⟨small,.inr (.inl ⟨actual,offer⟩)⟩,fun _ => ⟨bound,.inr offer⟩⟩
     rename_i app
     obtain ⟨j,d,xs,lt,slot,head,has,all⟩ := Numerals.guarded_ok guardHit
     rw [List.getElem?_toArray] at slot
@@ -512,8 +538,7 @@ theorem Problem.operand_source (p : Problem s)
 theorem Problem.prior_num (p : Problem s)
     (atRow : p.rows[i]? = some row) (mem : c ∈ row) (eq : c.term = .num n) :
     i < s.targets.length ∧
-      (Earlier s (p.start+i) n ∨ (∃ j, Numerals.QueryBound s p.start i n j) ∨
-        (i = 0 ∧ Fixed.Proposed s p.start n)) :=
+      (Earlier s (p.start+i) n ∨ Numerals.Offered s p.start i n) :=
   (p.checked_literal atRow mem (term:=.num n) (by rw [eq]; exact fun _ => rfl)
     (by rw [eq]; exact ⟨rfl,rfl,fun _ _ _ => Iff.rfl⟩) .here).2
     (by rw [eq]; rfl)

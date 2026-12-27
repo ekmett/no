@@ -8,6 +8,7 @@ import LFSequenceEta
 import LFSequenceNumeral
 import LFSequenceBounds
 import LFSequenceWindow
+import LFSequencePropagation
 import LFSequenceFixed
 import ChoiceResolvedLower
 import ChoiceResolvedPair
@@ -527,7 +528,8 @@ def Verified (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
       (!whole || decide (i < s.targets.length)) &&
         everyLiteral (available seen stop (if whole then [] else goal)
           (if whole then fun n => admitted (windows s.queries) (start+i) n ||
-             (i == 0 && (Fixed.offers ds start s.checks).contains n)
+             (i == 0 && (Fixed.offers ds start s.checks).contains n) ||
+             admitted (propagate ds start s.targets.length s.queries) (start+i) n
            else guarded ds stop (Eta.core c.term))) c.term
 
 private def checked (g : Site) (ds : Array Entry) (start count : Nat)
@@ -565,6 +567,7 @@ def fused (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
   let count := s.targets.length
   let seen := Thunk.mk fun _ => index (facts ds)
   let bounds := Thunk.mk fun _ => windows s.queries
+  let paths := Thunk.mk fun _ => propagate ds start count s.queries
   let fixed := Thunk.mk fun _ => Std.HashSet.ofList (Fixed.offers ds start s.checks)
   rows.zipIdx.all fun (row,i) =>
     match siteAt ds qs start count i with
@@ -579,7 +582,7 @@ def fused (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
           localCheck ds start count g c && (!whole || decide (i < count)) &&
             checked {g with ty := c.actual} ds start count c (accepts seen stop goal whole
               (if whole then fun n => admitted bounds.get (start+i) n ||
-                  (i == 0 && fixed.get.contains n)
+                  (i == 0 && fixed.get.contains n) || admitted paths.get (start+i) n
                else guarded ds stop (Eta.core c.term)))
 
 private theorem no_literals {t : Raw} (plain : everyLiteral (fun _ => false) t)

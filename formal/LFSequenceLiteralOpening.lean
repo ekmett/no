@@ -1,3 +1,4 @@
+import LFSequenceCaller
 import LFSequencePlanSound
 import LFSequenceLiteralSource
 
@@ -50,13 +51,43 @@ private theorem ground_goal (p : Problem s)
   simp [localCheck,closed] at auth
   exact actual.trans (congrArg some auth.1)
 
--- A literal keeps its own slot. The evidence identifies the earlier
--- fact, the original query goal, or the mandatory source operation.
+-- A path uses absolute binding slots and original query ordinals.
+-- Recover the declared type at each endpoint and the written goal
+-- at every closed edge, including repeated queries.
+def ExactSites (s : Schedule) (start : Nat) (gs : List Raw) :=
+  (∀ slot, start ≤ slot → slot < start+s.targets.length →
+    s.targets[slot-start]? = some slot ∧ gs[slot-start]? = s.decls[slot]?.map LFRelative.Entry.ty) ∧
+  ∀ (j : Nat) (q : LFRelative.Sequence.Query), s.queries[j]? = some q → q.arity = 0 →
+    gs[s.targets.length+j]? = some q.goal
+
+-- Even an intermediate path node names an actual natural binding.
+theorem ExactSites.endpoint {start slot : Nat} (exactSites : ExactSites s start gs)
+    (role : Numerals.NaturalSlot s.decls.toArray start s.targets.length slot) :
+    s.targets[slot-start]? = some slot ∧ gs[slot-start]? = some .nat := by
+  obtain ⟨low,high,d,entry,ty⟩ := role
+  rw [List.getElem?_toArray] at entry
+  simpa only [entry,Option.map_some,ty] using exactSites.1 slot low high
+
+private theorem Problem.exact_sites (p : Problem s) {js : List Nat} {ds : List (List Nat)}
+    (drawn : Template.draw (table p.rows) js ds = some (gs,ts)) :
+    ExactSites s p.start gs := by
+  refine ⟨?_,fun _ _ slot closed => ground_goal p drawn slot closed⟩
+  intro slot first last
+  have before : slot-p.start < s.targets.length := by omega
+  have eq : p.start + (slot-p.start) = slot := by omega
+  have atRow := List.getElem?_eq_getElem (l:=p.rows) (i:=slot-p.start) (by rw [p.size]; omega)
+  obtain ⟨_,c,_,_,_,choice,actual,_⟩ := drawn_at p drawn atRow
+  obtain ⟨d,entry,_,checked⟩ := registered_bind p atRow before
+  have ty := (checked c (List.mem_of_getElem? choice)).1
+  rw [eq] at entry
+  rw [actual,ty,entry,p.order,List.getElem?_range' before,Nat.one_mul,eq]
+  exact ⟨rfl,rfl⟩
+
+#print axioms Problem.exact_sites
+
 def FromSource (s : Schedule) (start : Nat) (gs : List Raw) (i n : Nat) :=
   s.targets[i]? = some (start+i) ∧ gs[i]? = some .nat ∧ n < 2^256 ∧
-    (Numerals.Earlier s (start+i) n ∨ (i = 0 ∧ Fixed.Proposed s start n) ∨
-      ∃ j, Numerals.QueryBound s start i n j ∧
-      gs[s.targets.length+j]? = s.queries[j]?.map LFRelative.Sequence.Query.goal)
+    (Numerals.Earlier s (start+i) n ∨ Numerals.Offered s start i n) ∧ ExactSites s start gs
 
 theorem Problem.draw_literal (p : Problem s)
     {js : List Nat} {ds : List (List Nat)}
@@ -67,16 +98,8 @@ theorem Problem.draw_literal (p : Problem s)
   obtain ⟨r,c,atRow,mem,eq,goal⟩ := literal_candidate p drawn lt hit
   obtain ⟨bound,origin⟩ := p.prior_num atRow mem eq
   obtain ⟨_,_,_,ty,small⟩ := p.literal_goal atRow mem eq bound
-  refine ⟨?_,by rw [goal,ty],small,?_⟩
-  · rw [p.order,List.getElem?_range' bound,Nat.one_mul]
-  rcases origin with earlier | ⟨j,query⟩ | check
-  · exact .inl earlier
-  · right; right
-    refine ⟨j,query,?_⟩
-    obtain ⟨_,_,_,q,h,slot,closed,_⟩ := query
-    rw [ground_goal p drawn slot closed,slot]
-    rfl
-  exact .inr (.inl check)
+  refine ⟨?_,by rw [goal,ty],small,origin,p.exact_sites drawn⟩
+  rw [p.order,List.getElem?_range' bound,Nat.one_mul]
 
 #print axioms Problem.draw_literal
 
@@ -90,6 +113,16 @@ theorem literal_source (check : Record.check t.tape words = true)
   cases Option.some.inj (opened.symm.trans decoded)
   obtain ⟨cells,_,draw⟩ := Option.bind_eq_some_iff.mp opened
   exact t.problem.draw_literal draw (answers.size.trans t.problem.size.symm) hit
+
+-- The independently parsed output gives exactly the assignments
+-- and comparison goals used by the checked record.
+theorem displayed_literals {out : String} (shown : t.display words = some out) :
+    ∃ gs ts, t.decodePair words = some (gs,ts) ∧ interpretPair t.s out = some (gs,ts) ∧
+      ∀ (i n : Nat), ts[i]? = some (.num n) → FromSource t.s t.problem.start gs i n := by
+  obtain ⟨checked,gs,ts,pair,read⟩ := t.displayed shown
+  exact ⟨gs,ts,pair,read,fun _ _ hit => t.literal_source checked pair hit⟩
+
+#print axioms displayed_literals
 
 theorem projected_literals (ok : t.project dag = some words) :
     ∃ roots us, LFRelative.Sequence.Certificate t.code dag t.s roots us ∧
