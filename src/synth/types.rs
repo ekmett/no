@@ -163,7 +163,7 @@ impl Search<'_> {
         mut head: Id,
         mut open: Open,
         mut short: Vec<Id>,
-        target: Target<'_>,
+        target: Target,
     ) -> Result<Option<Plan>, String> {
         let needs = loop {
             let arg = if let Some(choices) = open.carriers.take() {
@@ -280,12 +280,13 @@ impl Search<'_> {
 
     // Compare the completed checked graphs, not the syntax chosen for
     // the type or the residual. The ordinary spelling owns a shared proof.
-    pub(super) fn duplicate(&mut self, target: Target<'_>, plan: &Plan) -> Result<bool, String> {
+    pub(super) fn duplicate(&mut self, target: Target, plan: &Plan) -> Result<bool, String> {
         let Some(overlap) = &plan.overlap else {
             return Ok(false);
         };
         let mut seen = SpineSet::checked(self.source.scope);
-        if let (Some(origin), Target::Proof(goal)) = (overlap.origin, target) {
+        if let Some(origin) = overlap.origin {
+            let Target(goal) = target;
             let mut raw = plan.head;
             let mut args = Vec::new();
             while raw != origin.head {

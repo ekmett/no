@@ -14,7 +14,6 @@ mod depth_tests;
 mod driver;
 mod ports;
 mod types;
-mod witness;
 
 pub struct Suggestion {
     pub term: Id,
@@ -178,39 +177,6 @@ fn argument_grades(q: Qty, available: &[Qty]) -> Vec<Qty> {
         .collect()
 }
 
-// A witness carries the actual term to its continuation, including under binders.
-#[derive(Clone)]
-struct WitnessGoal {
-    ty: Id,
-    grades: Vec<Qty>,
-    depth: usize,
-    live: bool,
-    request: Request,
-}
-
-impl WitnessGoal {
-    fn new(q: Qty, ty: Id, available: &[Qty], depth: usize) -> Self {
-        let grades = argument_grades(q, available);
-        Self {
-            ty,
-            grades,
-            depth,
-            live: q != Qty::Zero,
-            request: Request {
-                limit: available.len(),
-                ..Request::default()
-            },
-        }
-    }
-
-    fn argument(&self, plan: &Plan, need: Premise) -> Self {
-        let grade = if self.live { need.grade } else { Qty::Zero };
-        let mut arg = Self::new(grade, need.domain, &plan.available, plan.depth.unwrap_or(0));
-        arg.request = plan.request(grade, &self.request);
-        arg
-    }
-}
-
 enum Intro {
     Lambda(Local, Id),
     Pair(Id, Id),
@@ -226,19 +192,9 @@ impl Intro {
 }
 
 #[derive(Clone, Copy)]
-enum Target<'a> {
-    Proof(Id),
-    Witness(&'a WitnessGoal),
-}
+struct Target(Id);
 
-impl Target<'_> {
-    fn live(self, request: &Request) -> bool {
-        match self {
-            Self::Proof(_) => !request.erased,
-            Self::Witness(w) => w.live,
-        }
-    }
-
+impl Target {
     fn probe(self, s: &mut Search<'_>, term: Id) -> Result<Option<Residual>, String> {
         self.probe_once(s, term, None)
     }
@@ -249,10 +205,7 @@ impl Target<'_> {
         term: Id,
         seen: Option<&mut SpineSet>,
     ) -> Result<Option<Residual>, String> {
-        let (ty, grades) = match self {
-            Self::Proof(ty) => (ty, None),
-            Self::Witness(w) => (w.ty, Some(w.grades.as_slice())),
-        };
+        let Target(ty) = self;
         let Some((_, rest)) = s.k.probe_once(
             term,
             Some(ty),
@@ -261,18 +214,14 @@ impl Target<'_> {
                 givens: &s.givens,
                 written: Some(s.written),
             },
-            (grades.unwrap_or(&s.grades), self.live(&s.request)),
+            (&s.grades, !s.request.erased),
             Some(s.source.scope),
             seen,
         )?
         else {
             return Ok(None);
         };
-        let request = match self {
-            Self::Proof(_) => &s.request,
-            Self::Witness(w) => &w.request,
-        };
-        Ok(request.accepts(&rest).then_some(rest))
+        Ok(s.request.accepts(&rest).then_some(rest))
     }
 }
 
@@ -304,8 +253,9 @@ impl Depth {
 struct Boundary {
     domains: Vec<Id>,
     givens: Vec<usize>,
-    goal: WitnessGoal,
-    proof: bool,
+    goal: Target,
+    grades: Vec<Qty>,
+    request: Request,
 }
 
 #[derive(Default)]
@@ -426,7 +376,7 @@ impl Search<'_> {
         self.address.as_ref().is_some_and(|(d, _)| d.ordinary())
     }
 
-    fn boundary(&mut self, target: Target<'_>) {
+    fn boundary(&mut self, target: Target) {
         if !self.limits.watch {
             return;
         }
@@ -434,21 +384,12 @@ impl Search<'_> {
             self.limits.overflow = true;
             return;
         }
-        let goal = match target {
-            Target::Proof(ty) => WitnessGoal {
-                ty,
-                grades: self.grades.clone(),
-                depth: 0,
-                live: !self.request.erased,
-                request: self.request.clone(),
-            },
-            Target::Witness(goal) => goal.clone(),
-        };
         self.limits.boundary.push(Boundary {
             domains: self.domains.clone(),
             givens: self.givens.clone(),
-            goal,
-            proof: matches!(target, Target::Proof(_)),
+            goal: target,
+            grades: self.grades.clone(),
+            request: self.request.clone(),
         });
     }
 
@@ -463,28 +404,24 @@ impl Search<'_> {
             domains,
             givens,
             goal,
-            proof,
+            grades,
+            request,
         } in checks
         {
             self.k.tick()?;
             self.domains = domains;
             self.givens = givens;
-            let mut atoms = Self::values(self.k, &goal.grades, self.source.objects);
+            self.grades = grades;
+            self.request = request;
+            let mut atoms = Self::values(self.k, &self.grades, self.source.objects);
             self.projections(&mut atoms)?;
-            let target = if proof {
-                self.grades = goal.grades.clone();
-                self.request = goal.request.clone();
-                let mut rules = Vec::new();
-                self.backward_evidence(goal.ty, &mut rules)?;
-                if !rules.is_empty() {
-                    return Ok(true);
-                }
-                Target::Proof(goal.ty)
-            } else {
-                Target::Witness(&goal)
-            };
+            let mut rules = Vec::new();
+            self.backward_evidence(goal.0, &mut rules)?;
+            if !rules.is_empty() {
+                return Ok(true);
+            }
             if self
-                .plans(target, &atoms, 1, false)?
+                .plans(goal, &atoms, 1, false)?
                 .iter()
                 .any(|choice| match choice {
                     Candidate::Rule(plan) => plan.depth.is_some(),
@@ -747,7 +684,7 @@ impl Search<'_> {
         x: usize,
         y: usize,
     ) -> Result<bool, String> {
-        let ok = Target::Proof(goal).probe(self, t)?.is_some();
+        let ok = Target(goal).probe(self, t)?.is_some();
         if let Some(log) = &mut self.trace {
             log.push_str(&format!("{} {} {} {}\n", head + 1, x, y, usize::from(ok)));
         }
@@ -984,7 +921,7 @@ impl Search<'_> {
                 }
             }
         }
-        self.pick(choice, Target::Proof(goal))
+        self.pick(choice, Target(goal))
     }
 
     // A polymorphic return can always match the goal again. If another
@@ -1026,7 +963,7 @@ impl Search<'_> {
     }
 
     // The head has already paid its weight. A singleton is forced.
-    fn pick(&mut self, choice: Choice, target: Target<'_>) -> Result<Option<Plan>, String> {
+    fn pick(&mut self, choice: Choice, target: Target) -> Result<Option<Plan>, String> {
         Ok(match choice {
             Candidate::Rule(plan) => Some(plan),
             Candidate::Inferred { head, operands } => {
@@ -1110,7 +1047,7 @@ impl Search<'_> {
         let mut rules = Vec::new();
         if matches!(self.k.node(goal), App(..) | Not(..) | With(..)) {
             let t = self.k.push(Decide);
-            if Target::Proof(goal).probe(self, t)?.is_some() {
+            if Target(goal).probe(self, t)?.is_some() {
                 rules.push(Evidence::Ready("decide", t));
             }
         }
@@ -1118,7 +1055,7 @@ impl Search<'_> {
             for &x in atoms {
                 for &y in atoms {
                     let t = self.k.push(Cut(x, y));
-                    if Target::Proof(goal).probe(self, t)?.is_some() {
+                    if Target(goal).probe(self, t)?.is_some() {
                         rules.push(Evidence::Ready("cut", t));
                     }
                 }
@@ -1208,7 +1145,7 @@ impl Search<'_> {
 
     fn checked_spines(
         &mut self,
-        target: Target<'_>,
+        target: Target,
         head: Id,
         atoms: &[Id],
         operands: &[Option<Id>],
@@ -1262,18 +1199,8 @@ impl Search<'_> {
             let arg = args[used];
             used += 1;
             let grade = self.request.grade(need.grade);
-            let (rest, request) = if matches!(need.argument, Argument::Search) {
-                (
-                    self.atomic(&p, p.next, arg)?,
-                    p.request(grade, &self.request),
-                )
-            } else {
-                let w = WitnessGoal::new(grade, need.domain, &p.available, p.depth.unwrap_or(0));
-                let rest = self
-                    .probe(arg, Some(w.ty), Some(&w.grades), w.live)?
-                    .map(|(_, r)| r);
-                (rest, w.request)
-            };
+            let rest = self.atomic(&p, p.next, arg)?;
+            let request = p.request(grade, &self.request);
             let Some(rest) = rest.filter(|r| request.accepts(r)) else {
                 return Ok(false);
             };
@@ -1283,7 +1210,7 @@ impl Search<'_> {
             return Ok(true);
         }
         let mut pair = SpineSet::checked(self.source.scope);
-        let target = Target::Proof(goal);
+        let target = Target(goal);
         if target.probe_once(self, p.head, Some(&mut pair))?.is_none() {
             return Ok(false);
         }
@@ -1453,10 +1380,7 @@ impl Search<'_> {
                 }
             }
             let mut check = |s: &mut Self, term, args: &[Id]| -> Result<(), String> {
-                if Target::Proof(goal)
-                    .probe_once(s, term, Some(seen))?
-                    .is_some()
-                {
+                if Target(goal).probe_once(s, term, Some(seen))?.is_some() {
                     if let Coverage::Rule(plan) = prior {
                         // A speculative probe cannot mark the selected
                         // path blocked by a hidden fixed argument.
@@ -1512,34 +1436,30 @@ impl Search<'_> {
     // tuples under one label. An empty group contributes no interval.
     fn plans(
         &mut self,
-        target: Target<'_>,
+        target: Target,
         atoms: &[Id],
         depth: usize,
         root: bool,
     ) -> Result<Vec<Choice>, String> {
+        let Target(goal) = target;
         let mut choices = Vec::new();
         for &head in atoms {
-            if let Target::Proof(goal) = target {
-                if goal != self.k.void() && !self.possible(head, 0, goal)? {
-                    continue;
-                }
+            if goal != self.k.void() && !self.possible(head, 0, goal)? {
+                continue;
             }
             if target.probe(self, head)?.is_some() {
                 choices.push(Choice::Rule(Plan::new(head, Vec::new(), Vec::new(), None)));
             }
         }
         let mut seen = SpineSet::default();
-        let want = self.k.rigid_head(match target {
-            Target::Proof(goal) => goal,
-            Target::Witness(w) => w.ty,
-        });
+        let want = self.k.rigid_head(goal);
         // A closed family has its own reconstruction policy. During
         // ordinary backward search the reduced family of a premise can
         // also use shared matching, within its remaining height.
         let mut producers = types::Producers::default();
         let mut resolve_family = root && self.limits.resolution;
         if !resolve_family && depth != 0 {
-            if let (Some(family), Target::Proof(goal)) = (want, target) {
+            if let Some(family) = want {
                 resolve_family = match self.limits.families.entry(family) {
                     std::collections::hash_map::Entry::Occupied(e) => *e.get(),
                     std::collections::hash_map::Entry::Vacant(e) => {
@@ -1584,16 +1504,16 @@ impl Search<'_> {
                 }) => {
                     let (mut terms, complete) =
                         self.checked_spines(target, head, atoms, &operands, &mut seen)?;
-                    if let Target::Proof(goal) = target {
-                        terms.extend(self.short_choice(
-                            head,
-                            atoms,
-                            goal,
-                            &mut seen,
-                            depth,
-                            Coverage::Spines(operands.len()),
-                        )?);
-                    }
+
+                    terms.extend(self.short_choice(
+                        head,
+                        atoms,
+                        goal,
+                        &mut seen,
+                        depth,
+                        Coverage::Spines(operands.len()),
+                    )?);
+
                     let covered = complete
                         && slot.as_ref().is_some_and(|s| s.direct)
                         && producers.covered(self, atoms, &operands)?;
@@ -1602,12 +1522,7 @@ impl Search<'_> {
                     }
                     terms
                 }
-                None => match target {
-                    Target::Proof(goal) => {
-                        self.short_choice(head, atoms, goal, &mut seen, depth, Coverage::None)?
-                    }
-                    Target::Witness(_) => continue,
-                },
+                None => self.short_choice(head, atoms, goal, &mut seen, depth, Coverage::None)?,
             };
             // Unsolved implicit operands can require a shared substitution
             // across several subproofs. A head still owns only one weight.
@@ -1618,7 +1533,7 @@ impl Search<'_> {
             let typed = resolve_family
                 && depth == 0
                 && matches!(self.plan(target, head, 1)?, Some(Candidate::Rule(_)));
-            if let (true, Target::Proof(goal)) = (resolve_family && !typed, target) {
+            if resolve_family && !typed {
                 let ty = match self.k.node(head) {
                     Const => Some(self.k.constant_type(head)),
                     Var(i) => Some(
@@ -1669,7 +1584,7 @@ impl Search<'_> {
     // A matched head consumes its own resources before exposing any arguments.
     fn plan(
         &mut self,
-        target: Target<'_>,
+        target: Target,
         head: Id,
         depth: usize,
     ) -> Result<Option<CandidateHead>, String> {
@@ -1677,10 +1592,9 @@ impl Search<'_> {
             return Ok(None);
         }
         let d = self.domains.len();
-        let (goal, mut available, limit) = match target {
-            Target::Proof(ty) => (ty, self.grades.clone(), self.request.limit),
-            Target::Witness(w) => (w.ty, w.grades.clone(), w.request.limit),
-        };
+        let Target(goal) = target;
+        let mut available = self.grades.clone();
+        let limit = self.request.limit;
         let ty = match self.k.node(head) {
             Var(i) => {
                 if available[d - 1 - i] == Qty::One {
@@ -1691,7 +1605,7 @@ impl Search<'_> {
             Const => self.k.constant_type(head),
             Proj(..) => {
                 let Some((ty, rest)) =
-                    self.probe(head, None, Some(&available), target.live(&self.request))?
+                    self.probe(head, None, Some(&available), !self.request.erased)?
                 else {
                     return Ok(None);
                 };

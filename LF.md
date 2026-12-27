@@ -1239,6 +1239,12 @@ all two-argument calls to it. An unconstrained `A` might itself be a
 function. Search still probes those calls in order. Inspecting a
 telescope costs steps, so the minimum `--steps` budget can change.
 
+Ordinary search can prefer a rule whose declared result names the
+requested family when an earlier rule returns a type parameter.
+For instance, a direct producer of `b` can run before a polymorphic
+identity function that would ask for `b` again. Explicit addresses
+and weights still select among the same heads.
+
 ### Retrying linear premises
 
 After selecting a linear rule, ordinary search can check whether its
@@ -1278,6 +1284,14 @@ same depth bound. At zero, search can still try a head alone or
 applied to one or two atomic arguments. A nested premise inherits
 the remaining depth. This holds even if another rule for the same
 goal uses [higher-order LF resolution](#shared-unknowns-in-higher-order-judgments).
+
+A short application can determine a different implicit type from
+backward matching. Suppose `x : a`, `f : token (a -o b)` and
+`read : {0 t : type}. token t -o t`. Matching the result against
+`b` asks for `token b`. The short call `read f x` instead infers
+`t = a -o b` from `f`, then applies the returned function to `x`.
+It remains available when the depth increases. Both routes share
+the weight of `read`, and a shared proof graph counts only once.
 
 To reach `slot 6` from `slot 0`, apply `next` six times.
 
@@ -1455,11 +1469,38 @@ choice of argument can change the index used in the next premise.
 
 Search matches the result of a head against the witness type before
 choosing its arguments. An argument fixed by the result needs no further
-choice. For the remaining [dependent witnesses](src/synth/witness.rs),
-search tries increasing backward depths within its existing bound.
-Applying a head takes one backward step along each path regardless of
-arity. Introducing a lambda or additive pair follows the structure of
-its type. All three rules spend LF fuel.
+choice. Otherwise the [same search](src/synth/driver.rs) that proves
+ordinary premises supplies the witness. It passes the checked term to
+each later domain that depends on it. This also works when the term is
+arithmetic evidence or an injection into a sum.
+
+Save this example as `evidence.no`.
+
+```no
+out : type
+other : lt 1 2
+p : (lt 1 2) -> type
+yes : p decide
+use : (0 e : lt 1 2) -> p e -o out
+%synth chosen : out
+```
+
+Both `other` and `decide` prove `lt 1 2`. At `--bits 0`, the next goal
+is `p other`. The opaque constant `other` does not convert to `decide`,
+so this branch fails. At `--bits 1`, the next goal is `p decide` and
+`yes` supplies the proof.
+
+```sh
+no --bits 0 evidence.no
+no --proof --bits 1 evidence.no
+no --proof evidence.no
+```
+
+Both proof commands return `chosen = use decide yes`. The witness
+inherits the remaining [synthesis depth](#choosing-a-synthesis-depth).
+Lambda and pair introductions follow their types without consuming
+a level. All attempts spend LF fuel. A stuck comparison supplies no
+`decide` evidence.
 
 In [the fold package](examples/fold-package.no) the consumer accepts
 an erased family `p`, a base of type `p 0` and a step from `p 0` to

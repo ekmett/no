@@ -569,8 +569,8 @@ read : {0 a : type}. token a -o token a -o nat
         term = run(problem, "--proof")
         assert run(problem, "--proof-graph") == compile_proof(problem, term)
 
-    # Four nested calls plus the refinement continuation require a fifth
-    # backward step. The independent verifier needs only the source and proof.
+    # The innermost call is a short application at the depth boundary.
+    # Extending the cycle by one state needs one more backward step.
     deep = """%use foundation
 %data state : type where
   a : state
@@ -589,14 +589,27 @@ read : {0 a : type}. token a -o token a -o nat
     e => a
 %synth use : refine (state -o state) (f => eq state (f a) e)
 """
-    run(deep, "--proof", reject=True)
-    run(deep, "--synth-depth", "4", "--bit-depth", "14", "--proof", reject=True)
-    term = run(deep, "--synth-depth", "5", "--proof")
-    graph = compile_proof(deep, term)
-    assert run(deep, "--proof-graph", "--synth-depth", "5") == graph
-    assert run(deep, "--bit-depth", "14", "--synth-depth", "5", "--proof-graph") == graph
-    reject_proof(deep.replace("(f a) e", "(f a) d"), graph)
-    run(deep, "--synth-depth", "5", "--verify-proof", proof, tool=checker, reject=True)
+    longer = deep.replace("  e : state", "  e : state\n  sixth : state")
+    longer = longer.replace("    e => a", "    e => sixth\n    sixth => a")
+    longer = longer.replace("(f a) e", "(f a) sixth")
+    for problem, steps in [(deep, 4), (longer, 5)]:
+        body = "x"
+        for _ in range(steps):
+            body = f"next ({body})"
+        expected = f"t k => k (x => {body}) (p h => h)"
+        too_low = ("--synth-depth", str(steps - 1))
+        run(problem, *too_low, "--proof", reject=True)
+        run(problem, *too_low, "--bit-depth", "14", "--proof", reject=True)
+        alternatives(problem, [expected], "--synth-depth", str(steps), allow_cutoffs=True)
+        graph = compile_proof(problem, "use = " + expected)
+        if steps == 4:
+            assert compile_proof(problem, run(problem, "--proof")) == graph
+        else:
+            run(problem, "--proof", reject=True)
+        assert run(problem, "--proof-graph", "--synth-depth", "5") == graph
+        assert run(problem, "--bit-depth", "14", "--synth-depth", "5", "--proof-graph") == graph
+        reject_proof(problem.replace("(f a) e", "(f a) d").replace("(f a) sixth", "(f a) e"), graph)
+        run(problem, "--synth-depth", "5", "--verify-proof", proof, tool=checker, reject=True)
 
     # The first field fails the later equality. Retrying the pair must
     # restore the binders of the polymorphic witness, including its given.

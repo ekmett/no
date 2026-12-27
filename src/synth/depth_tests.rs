@@ -88,7 +88,7 @@ fn ordinary(text: &str, depth: Depth, fuel: usize) -> Result<(String, usize), St
 #[test]
 fn deepen_after_rejected_continuations() -> Result<(), String> {
     let goal = "a : type\nseed : a\nnext : a -o a\np : a -> type\nr : type\n\
-        pb : p (next (next (next (next seed))))\n\
+        pb : p (next (next (next (next (next seed)))))\n\
         mk : (0 x : a) -> p x -o r\n%synth go : r";
     let old = Depth::default();
     let deeper = Depth(5);
@@ -96,13 +96,22 @@ fn deepen_after_rejected_continuations() -> Result<(), String> {
     let (miss, spent) = ordinary(goal, old, fuel)?;
     assert!(miss.starts_with("unresolved"));
     let (term, total) = ordinary(goal, deeper, fuel)?;
-    assert_eq!(term, "mk (next (next (next (next seed)))) pb");
+    assert_eq!(term, "mk (next (next (next (next (next seed))))) pb");
     assert!(total > spent);
     assert_eq!(ordinary(goal, deeper, total - 1)?.0, "budget_exhausted\n");
     assert_eq!(ordinary(goal, deeper, total + 1)?.0, term);
     assert!(paid(goal, old, "1111", fuel)?.ends_with(" no_answer\n"));
-    assert!(paid(goal, deeper, "1111", fuel)?.ends_with(&format!(" go = {term}\n")));
+    assert!(paid(goal, deeper, "11111", fuel)?.ends_with(&format!(" go = {term}\n")));
     let short = goal.replace("next seed", "seed");
+    let expected = "mk (next (next (next (next seed)))) pb";
+    assert_eq!(ordinary(&short, old, fuel)?.0, expected);
+    assert!(paid(&short, old, "1111", fuel)?.ends_with(&format!(" go = {expected}\n")));
+    replay(
+        &Default::default(),
+        &short,
+        &format!("go = {expected}\n"),
+        fuel,
+    )?;
     // Changing the fixed tree can change its cost. A shallower proof
     // remains reachable at every sufficient depth.
     assert_eq!(
@@ -115,14 +124,19 @@ fn deepen_after_rejected_continuations() -> Result<(), String> {
 #[test]
 fn deepening_preserves_a_local_given() -> Result<(), String> {
     let text = "%use foundation\n%class action a where\n  seed : a\n  step : a -o a\n\
-        %synth go : {0 a : type}, [action a]. refine a (x => eq a x (step (step (step (step seed)))))";
+        %synth go : {0 a : type}, [action a]. refine a (x => eq a x (step (step (step (step (step seed))))))";
     let fuel = crate::DEFAULT_STEPS;
     assert!(ordinary(text, Depth::default(), fuel)?
         .0
         .starts_with("unresolved"));
     let (term, _) = ordinary(text, Depth(5), fuel)?;
+    assert!(term.contains("step (step (step (step (step seed))))"));
+    assert!(paid(text, Depth(5), "11111", fuel)?.ends_with(&format!(" go = {term}\n")));
+    let short = text.replace("step seed", "seed");
+    let (term, _) = ordinary(&short, Depth::default(), fuel)?;
     assert!(term.contains("step (step (step (step seed)))"));
-    assert!(paid(text, Depth(5), "11110", fuel)?.ends_with(&format!(" go = {term}\n")));
+    assert!(paid(&short, Depth::default(), "1111", fuel)?.ends_with(&format!(" go = {term}\n")));
+    replay(&Default::default(), &short, &format!("go = {term}\n"), fuel)?;
     Ok(())
 }
 
@@ -464,9 +478,9 @@ fn probe_and_replay_the_same_explicit_argument() -> Result<(), String> {
         let raw = k.push(App(head, identity));
         let mut written = HashSet::new();
         let mut s = Search::new(&mut k, parser.candidates(), &mut written);
-        assert!(Target::Proof(goal).probe(&mut s, raw)?.is_none());
+        assert!(Target(goal).probe(&mut s, raw)?.is_none());
         s.written.insert(head);
-        assert!(Target::Proof(goal).probe(&mut s, raw)?.is_some());
+        assert!(Target(goal).probe(&mut s, raw)?.is_some());
         let term = s.elaborate(raw, goal)?;
         s.k.check_closed(term, goal, true)?;
         let proof = format!("chosen = {}\n", s.display(raw)?);
@@ -794,5 +808,64 @@ fn a_rigid_preference_keeps_every_polymorphic_application() -> Result<(), String
         let first = ordinary(src, Depth(n), crate::DEFAULT_STEPS)?.0;
         assert_eq!(checked(src, &first)?, direct);
     }
+    Ok(())
+}
+
+#[test]
+fn dependent_fields_share_proof_introductions() -> Result<(), String> {
+    let cases = [
+        ("p : lt 1 2 -> type\nyes : p decide\nuse : (0 e : lt 1 2) -> p e -o out\n%synth chosen : out",
+         "use decide yes"),
+        ("p : (a & a) -> type\nok : (0 v : a) -> p <v,v>\nuse : (1 w : a & a) -> p w -o out\n%synth chosen : a -o out",
+         "v => use <v,v> (ok v)"),
+        ("p : (a + b) -> type\nok : (0 v : a) -> p (inl v)\nuse : (0 e : a + b) -> p e -o a -o out\n%synth chosen : a -o out",
+         "v => use (inl v) (ok v) v"),
+        ("p : (a -o a) -> type\nok : p (v => v)\nuse : (0 e : a -o a) -> p e -o out\n%synth chosen : out",
+         "use (v => v) ok"),
+        ("x : a\ny : b\np : (a + b) -> type\nno : not (p (inr y))\n%synth chosen : not ((0 w : a + b) -> p w)",
+         "counter (inr y) no"),
+    ];
+    for (input, expected) in cases {
+        let src = format!("a : type\nb : type\nout : type\n{input}");
+        let graph = checked(&src, expected)?;
+        let (answer, _) = ordinary(&src, Depth::default(), crate::DEFAULT_STEPS)?;
+        assert_eq!(checked(&src, &answer)?, graph, "{src}");
+        assert!(
+            graph_rows(&src, Depth::default())?.0.contains(&graph),
+            "{src}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_later_check_selects_the_original_dependent_choice() -> Result<(), String> {
+    let src = "a : type\nb : type\nx : a\ny : b\nout : type\nholds : (a + b) -> type\n\
+        left : holds (inl x)\nright : holds (inr y)\n\
+        join : (0 w : a + b) -> holds w -o out\n%synth chosen : out";
+    let left = checked(src, "join (inl x) left")?;
+    let right = checked(src, "join (inr y) right")?;
+    let depth = Depth::default();
+    let fuel = crate::DEFAULT_STEPS;
+    let constrained = format!("{src}\nrequired : out -> type\nok : required (join (inr y) right)\nlaw : required chosen = ok");
+    let row = decode(&constrained, depth, Mode::Tree(8), true, fuel)?;
+    assert_eq!(row.lines().count(), 1);
+    let bits = row.split_once(" [").unwrap().0;
+    for input in [src, constrained.as_str()] {
+        assert_eq!(
+            decode(input, depth, Mode::Address(bits.into()), true, fuel)?,
+            row
+        );
+    }
+    assert_eq!(
+        graph_rows(src, depth)?.0,
+        HashSet::from([left, right.clone()])
+    );
+    assert_eq!(
+        graph_rows(&constrained, depth)?.0,
+        HashSet::from([right.clone()])
+    );
+    let (answer, _) = ordinary(&constrained, depth, fuel)?;
+    assert_eq!(checked(&constrained, &answer)?, right);
     Ok(())
 }
