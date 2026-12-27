@@ -1,7 +1,6 @@
 import LFRelativeChain
 import LFSequenceSchema
-import ChoicePartial
-import ChoiceRelation
+import ChoiceTape
 
 namespace No.LFSequencePlan
 set_option autoImplicit false
@@ -154,20 +153,7 @@ def audit (s : Schedule) (start fuel : Nat) (cols : Columns) (sizes : List Nat) 
 def Accepted (mask : List Bool) (js : List Nat) :=
   ∃ j, js[0]? = some j ∧ mask[j]? = some true
 
--- Compare each original position to the constant label 1 on the same
--- row. This adds no auxiliary choice and preserves all earlier ordinals.
-def observation (mask : List Bool) : ChoiceRelation.Observation :=
-  ⟨⟨0,mask.map Bool.toNat⟩,⟨0,List.replicate mask.length 1⟩⟩
-
-def attach (p : ChoiceRelation.Partial.Reduction) (mask : List Bool) :
-    Option ChoiceRelation.Partial.Reduction := do
-  guard (p.sizes[0]? = some mask.length ∧ 0 < mask.length ∧ mask.length ≤ 4095)
-  let q := {p with tests := observation mask :: p.tests}
-  guard (ChoiceRelation.preflight q.sizes q.tests)
-  return q
-
 #print axioms test
 #print axioms run
-#print axioms attach
 end Fixed
 end No.LFSequencePlan

@@ -737,6 +737,31 @@ with tempfile.TemporaryDirectory() as tmp:
     plan_for(late)
     readback(relative=True, expected_graph=graph)
 
+    # A mandatory comparison of two fresh slots needs no earlier fact.
+    # Even a later fact at either endpoint cannot occupy a prior value.
+    pair = natural + "%synth m : nat\n"
+    order = "%check decide : lt n m\n"
+    for trailing in ("", "mark : nat -> type\na : mark 0\nb : mark 1\n"):
+        plan_for(pair + trailing + order)
+        graph, row = selected_graph("n = 0\nm = 1\n")
+        readback(row, relative=True, expected_graph=graph)
+        readback(relative=True, expected_graph=graph)
+
+    # Earlier literals 1 and 2 remain available. The first gaps at
+    # the two endpoints are 0 and 3. Keep all six strict pairs.
+    facts = "mark : nat -> type\none : mark 1\ntwo : mark 2\n"
+    plan_for(facts + pair + order)
+    choices = [selected_graph(f"n = {i}\nm = {j}\n") for i in range(3) for j in range(i+1, 4)]
+    assert run(no, "--proof-graph", source) in (graph for graph, _ in choices)
+    for graph, row in choices:
+        readback(row, relative=True, expected_graph=graph)
+    check_openings(choices)
+
+    # An old alias and the value it names are different callers.
+    plan_for(facts + pair + "%synth k : nat\n%check decide : lt n k\n")
+    choices = [selected_graph(f"n = 1\nm = {middle}\nk = 2\n") for middle in ("1", "n")]
+    check_openings(choices)
+
     # The opaque name cannot decide the comparison. The literal still
     # has its own checked graph and original ordinal in the same row.
     opaque = "opaque : nat\n" + lower
@@ -835,6 +860,30 @@ with tempfile.TemporaryDirectory() as tmp:
     graph, row = selected_graph("item = x47\nn = 37\n%check decide : lt n 128\n")
     readback(row, relative=True, expected_graph=graph)
     readback(relative=True)
+
+    # A larger optional window splits the fixed-check replay allowance.
+    # Keep all three original callers if no enlarged tuple finishes.
+    plan_for("a : type\nx : a\ny : a\nz : a\n" +
+             "p : " + "nat -> " * 7 + "type\nknown : p 1 1 1 1 1 1 1\n" +
+             "%synth u : a\n" + natural + "%check known : p n n n n n n n\n%query lt n 1280\n")
+    choices = [selected_graph(f"u = {name}\nn = 1\n%check decide : lt n 1280\n")
+               for name in ("x", "y", "z")]
+    check_openings(choices)
+    readback(relative=True)
+
+    # The hypothesis does not settle h. A partially resolved table
+    # must retain g and its expansion, even when one is cheaper.
+    # A small window also admits 3, absent from the original facts.
+    functional = ("a : type\nx : a\ng : a -> a\nh : a -> a\np : a -> type\ny : p (g x)\n"
+                  "mark : nat -> type\nknown : mark 1\n%synth f : a -> a\n" +
+                  natural + "%check y : p (f x)\n" * 3)
+    for bound, values in ((928, [1]), (8, [1, 3])):
+        plan_for(functional + f"%query lt n {bound}\n")
+        choices = [selected_graph(f"f = {f}\nn = {value}\n%check decide : lt n {bound}\n")
+                   for f, value in product(("g", "i => g i"), values)]
+        check_openings(choices)
+        for graph, row in choices:
+            readback(row, relative=True, expected_graph=graph)
 
     # Width is measured before any enumeration. The original inventory
     # survives an enormous interval, and a narrow high interval works.

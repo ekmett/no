@@ -3280,6 +3280,23 @@ choices open, subject to the other obligations. This fallback has
 partial coverage. If no single binding suffices, it supplies no plan
 and leaves the existence of a solution open.
 
+With a fixed `%check decide : lt n m` on two natural bindings, the
+planner can offer one more literal for each name. It starts at the
+propagated lower bound and skips values supplied by earlier facts.
+For example, try `no-lean --spine-proof` on this source.
+
+```no
+%synth n : nat
+%synth m : nat
+%check decide : lt n m
+```
+
+The result is `n = 0` and `m = 1`. If earlier facts supply `1` and
+`2`, the first gaps are `0` for `n` and `3` for `m`. All six ordered
+pairs from those four numbers can then have distinct records. A fact
+declared after a binding cannot fill a gap in its earlier inventory.
+Every proposed pair still has to pass the original check.
+
 For a direct strict comparison against a literal, the planner can
 propose the least satisfying natural below `2^256`. Existing
 candidates remain available for checking. A valid graph may still

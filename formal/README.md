@@ -1603,6 +1603,24 @@ source from an earlier fact or a public query bound. For the latter,
 [`Target.literal_source`](LFSequenceLiteralOpening.lean) recovers the
 comparison at its original query position in the opened goals.
 
+For a fixed `lt` decision on two distinct natural bindings,
+[endpoint proposals](LFSequenceEndpoints.lean) use both original
+slots and the declaration count at that check. The pass follows
+strict edges and literal bounds from mandatory decisions. It tries
+at most one new value per participating slot, the first gap from
+its lower endpoint. [`Numerals.Gap`](LFSequenceLiteralSource.lean)
+identifies the source comparison and an earlier checked fact for
+every skipped literal. It requires that no earlier fact supplies
+the proposed value.
+
+Each scan needs at most one more probe than the number of indexed
+values, capped at 4,096. The planner reserves for both construction
+and registration, then charges for replay and for translating old
+ranks. [`Endpoints.retains_accepted`](LFSequenceEndpointsSound.lean)
+checks that each previously admitted tuple still passes at its new
+rank. An unsuccessful widening keeps the original layout. These
+proposals establish no completeness claim about natural numbers.
+
 Fixed checks add no graph roots. The builder uses the binding prefix
 visible to the last check. Later bindings and query rows add no digits.
 It bounds the product of the row widths at 4,095 before replay and
@@ -1616,9 +1634,13 @@ tuples factor into independent row tests. Otherwise one auxiliary
 row retains the rank of the full tuple. In both cases the
 [exactness proof](ChoiceJointSound.lean) preserves every original
 ordinal. If an optional widening exceeds capacity the builder can
-use a smaller funded table. Unresolved tuples never count as
-checked failures. When none pass and one remains unresolved,
-publication stops with an incomplete result.
+use a smaller funded table. Widening also leaves less replay work
+per tuple. If any outcome remains unknown, the builder can use its
+reserved grants to check earlier tables instead of proposing new
+endpoints. It keeps the larger table only if each earlier success
+survives at the same binding ordinals. Coverage describes the selected
+table. When none pass and one remains unresolved, publication stops
+with an incomplete result.
 
 If the visible product exceeds 4,095 and the usual layouts fail,
 the builder can spend the unused replay grant on individual choices.

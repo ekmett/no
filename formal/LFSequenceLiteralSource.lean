@@ -1,3 +1,4 @@
+import LFSequenceEndpointsSound
 import LFSequencePropagationSound
 import LFSequenceRowsSound
 
@@ -68,6 +69,53 @@ theorem source {ds : Array Entry} {n j : Nat} (h : (n,j) ∈ facts ds) :
     obtain ⟨_,present,rfl,rfl⟩ := mem
     exact ⟨d,by simpa using List.mem_zipIdx_iff_getElem?.mp row,
       ⟨_,_,eq⟩,tree,(occ _ present).resolve_right (by simp)⟩
+
+private theorem source_order (ds : Array Entry) :
+    (facts ds).Pairwise fun x y => x.2 ≤ y.2 := by
+  rw [facts,List.pairwise_flatMap]
+  constructor
+  · rintro ⟨d,i⟩ _
+    dsimp only
+    split <;> simp [List.pairwise_iff_getElem]
+  · rw [List.pairwise_iff_getElem]
+    intro i j hi hj lt
+    rw [List.getElem_zipIdx,List.getElem_zipIdx]
+    dsimp only
+    split <;> split <;> simp <;> grind
+
+private theorem first_fact {n j : Nat} {ds : Array Entry} (present : (n,j) ∈ facts ds) :
+    ∃ k, (index (facts ds))[n]? = some k ∧ k ≤ j := by
+  have keep {m : Std.HashMap Nat Nat} {k : Nat} (old : m[n]? = some k) (xs : List (Nat × Nat)) :
+      (index xs m)[n]? = some k := by
+    induction xs generalizing m with
+    | nil => exact old
+    | cons p ps ih =>
+      apply ih
+      rw [Std.HashMap.getElem?_insertIfNew]
+      split
+      · rename_i add
+        have eq := eq_of_beq add.1
+        exact False.elim (add.2 (eq.symm ▸ Std.HashMap.mem_iff_isSome_getElem?.mpr (by simp [old])))
+      exact old
+  have order := source_order ds
+  generalize facts ds = xs at *
+  suffices ∀ m : Std.HashMap Nat Nat, m[n]? = none →
+      ∃ k, (index xs m)[n]? = some k ∧ k ≤ j from this {} (by simp)
+  induction xs with
+  | nil => contradiction
+  | cons p ps ih =>
+    intro m absent
+    obtain ⟨le,more⟩ := List.pairwise_cons.mp order
+    by_cases eq : p.1 = n
+    · have hit : (m.insertIfNew p.1 p.2)[n]? = some p.2 := by
+        rw [Std.HashMap.getElem?_insertIfNew]
+        simp [eq,Std.HashMap.mem_iff_isSome_getElem?,absent]
+      refine ⟨_,keep hit ps,?_⟩
+      rcases List.mem_cons.mp present with h|h
+      · simp [←h]
+      exact le _ h
+    · exact ih ((List.mem_cons.mp present).resolve_left (fun h => eq (congrArg Prod.fst h.symm)))
+        more (m.insertIfNew p.1 p.2) (by simp [Std.HashMap.getElem?_insertIfNew,eq,absent])
 
 private theorem indexed {entries : List (Nat × Nat)} {m : Std.HashMap Nat Nat} {n j : Nat}
     (h : (index entries m)[n]? = some j) : (n,j) ∈ entries ∨ m[n]? = some j := by
@@ -401,9 +449,18 @@ def DerivedBound (s : Schedule) (start i n : Nat) :=
   (∀ q ∈ s.queries, Respects q (start+i) n) ∧
   Path s.decls.toArray start s.targets.length s.queries (start+i) n
 
+-- A gap is relative to the visible inventory of this particular
+-- slot. Every skipped number has its own earlier checked declaration.
+def Gap (s : Schedule) (start i n : Nat) :=
+  s.targets = List.range' start s.targets.length ∧ s.targets[i]? = some (start+i) ∧
+  (∃ d, s.decls[start+i]? = some d ∧ d.ty = .nat) ∧
+  ∃ lo, Endpoints.Origin s.decls.toArray start s.targets.length s.checks (start+i) lo ∧
+    lo ≤ n ∧ n < 2^256 ∧ (∀ j < start+i, (n,j) ∉ facts s.decls.toArray) ∧
+    ∀ k, lo ≤ k → k < n → Earlier s (start+i) k
+
 def Offered (s : Schedule) (start i n : Nat) :=
   (∃ j, QueryBound s start i n j) ∨ (s.targets[i]? = some (start+i) ∧ Fixed.Proposed s (start+i) n) ∨
-    DerivedBound s start i n
+    DerivedBound s start i n ∨ Gap s start i n
 
 private theorem derived {start : Nat}
     (target : s.targets[i]? = some (start+i))
@@ -504,11 +561,25 @@ private theorem Problem.checked_literal (p : Problem s)
           exact .inl ⟨j,here,⟨d,slot,ty⟩,(Numerals.admitted_iff.mp direct).2,q,h,get,ground,eq,
             lt,smallH,Schema.formed_scope formed,Schema.formed_ok formed⟩
         right
-        rw [Bool.or_eq_true,Bool.or_eq_true] at guardHit
-        rcases guardHit with (old | suggested) | linked
+        simp only [Bool.or_eq_true] at guardHit
+        rcases guardHit with ((old | suggested) | linked) | gap
         · contradiction
         · exact .inl ⟨here,Fixed.offered (List.contains_iff_mem.mp suggested)⟩
-        · exact .inr (Numerals.derived here ⟨d,slot,ty⟩ linked direct)
+        · exact .inr (.inl (Numerals.derived here ⟨d,slot,ty⟩ linked direct))
+        · obtain ⟨lo,origin,le,hi,fresh,skipped⟩ := Endpoints.offered (List.contains_iff_mem.mp gap)
+          refine .inr (.inr ⟨p.order,here,⟨d,slot,ty⟩,lo,origin,le,hi,?_,?_⟩)
+          · intro j before present
+            obtain ⟨k,found,le⟩ := Numerals.first_fact present
+            exact fresh (by simp [found, Nat.lt_of_le_of_lt le before])
+          intro k low high
+          obtain ⟨j,lookup,before⟩ := skipped k low high
+          have seen := (Numerals.indexed lookup).resolve_right (by simp)
+          obtain ⟨decl,atDecl,observed⟩ := Numerals.source seen
+          rw [List.getElem?_toArray] at atDecl
+          obtain ⟨_,formed⟩ := Option.isSome_iff_exists.mp p.formed
+          have checked := LFRelative.all_formed formed atDecl
+          rw [Nat.zero_add] at checked
+          exact ⟨j,decl,before,atDecl,checked.1,checked.2,observed⟩
       exact ⟨⟨small,.inr (.inl ⟨actual,offer⟩)⟩,fun _ => ⟨bound,.inr offer⟩⟩
     rename_i app
     obtain ⟨j,d,xs,lt,slot,head,has,all⟩ := Numerals.guarded_ok guardHit

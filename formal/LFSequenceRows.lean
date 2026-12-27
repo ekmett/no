@@ -9,6 +9,7 @@ import LFSequenceNumeral
 import LFSequenceBounds
 import LFSequenceWindow
 import LFSequencePropagation
+import LFSequenceEndpoints
 import LFSequenceFixed
 import ChoiceJoint
 import ChoiceResolvedLower
@@ -534,7 +535,8 @@ def Verified (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
         everyLiteral (available seen stop (if whole then [] else goal)
           (if whole then fun n => admitted (windows s.queries) (start+i) n ||
              (Fixed.offers ds s.checks).contains (start+i,n) ||
-             admitted (propagate ds start s.targets.length s.queries) (start+i) n
+             admitted (propagate ds start s.targets.length s.queries) (start+i) n ||
+             (Endpoints.offers ds start s.targets.length s.checks (index (facts ds))).contains (start+i,n)
            else guarded ds stop (Eta.core c.term))) c.term
 
 private def checked (g : Site) (ds : Array Entry) (start count : Nat)
@@ -571,6 +573,7 @@ def fused (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
   let qs := s.queries.toArray
   let count := s.targets.length
   let seen := Thunk.mk fun _ => index (facts ds)
+  let gaps := Thunk.mk fun _ => Std.HashSet.ofList (Endpoints.offers ds start count s.checks seen.get)
   let bounds := Thunk.mk fun _ => windows s.queries
   let paths := Thunk.mk fun _ => propagate ds start count s.queries
   let fixed := Thunk.mk fun _ => Std.HashSet.ofList (Fixed.offers ds s.checks)
@@ -587,7 +590,8 @@ def fused (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
           localCheck ds start count g c && (!whole || decide (i < count)) &&
             checked {g with ty := c.actual} ds start count c (accepts seen stop goal whole
               (if whole then fun n => admitted bounds.get (start+i) n ||
-                  fixed.get.contains (start+i,n) || admitted paths.get (start+i) n
+                  fixed.get.contains (start+i,n) || admitted paths.get (start+i) n ||
+                  gaps.get.contains (start+i,n)
                else guarded ds stop (Eta.core c.term)))
 
 private theorem no_literals {t : Raw} (plain : everyLiteral (fun _ => false) t)
@@ -636,10 +640,9 @@ theorem fused_iff (s : Schedule) (start : Nat) (rows : List Row) :
     apply forall_congr'
     intro chosen
     have rowMem : row ∈ rows := List.mem_of_getElem? (List.mem_zipIdx_iff_getElem?.mp member)
-    have fixed_eq (n : Nat × Nat) : (Std.HashSet.ofList (Fixed.offers s.decls.toArray s.checks)).contains n =
-        (Fixed.offers s.decls.toArray s.checks).contains n := by
-      simp
-    simp only [Thunk.get,fixed_eq]
+    have gap_eq (xs : List (Nat × Nat)) (n : Nat × Nat) :
+        (Std.HashSet.ofList xs).contains n = xs.contains n := by simp
+    simp only [Thunk.get,gap_eq]
     rw [lazy_eq rowMem chosen]
     exact ⟨fun ⟨⟨x,y⟩,z,w⟩ => ⟨⟨x,z⟩,y,w⟩,fun ⟨⟨x,z⟩,y,w⟩ => ⟨⟨x,y⟩,z,w⟩⟩
 

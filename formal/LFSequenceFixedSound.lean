@@ -1,18 +1,15 @@
 import LFSequenceHistory
 import LFSequenceFixed
 import LFRelativeChainSound
-import ChoiceExact
 
 namespace No.LFSequencePlan.Fixed
 set_option autoImplicit false
 open LFRelative (Entry)
 open LFRelative.Sequence (Check Schedule FixedAt)
 open Explicit (Raw)
-open ChoiceRelation (Valid Observation Endpoint)
-open ChoiceRelation.Partial (Reduction)
 
 variable {s : Schedule} {count : Nat} {terms : List Raw} {ds : Array Entry}
-  {checks : List Check} {start fuel j : Nat} {bs : List Bool} {p q : Reduction}
+  {checks : List Check} {start fuel j : Nat} {bs : List Bool}
 
 theorem run_ok (hit : run ds start count terms checks fuel = some true) :
     ∀ c ∈ checks, start < c.stop ∧ c.stop ≤ ds.size ∧
@@ -131,24 +128,6 @@ theorem full_iff :
   split <;> simp_all
   split <;> simp_all
 
-theorem attached {full : List Nat} (hit : attach p bs = some q) :
-    Valid q.sizes q.tests full ↔ Valid p.sizes p.tests full ∧ Accepted bs full := by
-  simp [attach,guard,Option.bind_eq_some_iff] at hit
-  obtain ⟨_,_,rfl⟩ := hit
-  have exactObs : (observation bs).Agrees full ↔ Accepted bs full := by
-    simp [observation,Observation.Agrees,Endpoint.lookup,Option.bind_eq_some_iff,
-      List.getElem?_replicate,Accepted]
-    grind
-  simp only [Valid,List.forall_mem_cons,exactObs]
-  exact ⟨fun ⟨x,y,z⟩ => ⟨⟨x,z⟩,y⟩, fun ⟨⟨x,z⟩,y⟩ => ⟨x,y,z⟩⟩
-
-theorem lifted (hit : attach p bs = some q) : q.lift = p.lift := by
-  simp [attach,guard,Option.bind_eq_some_iff] at hit
-  rw [←hit.2.2]
-
-theorem accepted_take {js : List Nat} {k : Nat} (pos : 0 < k) :
-    Accepted bs (js.take k) ↔ Accepted bs js := by simp [Accepted,pos]
-
 -- Recover the exact source operation behind the arithmetic test.
 -- In the equality case the proof and the family each have their
 -- original declaration address. Neither enters the binding's scope.
@@ -247,7 +226,6 @@ theorem preserved
 #print axioms run_false
 #print axioms test_ok
 #print axioms offered
-#print axioms attached
 #print axioms mask_at
 #print axioms mask_ok
 #print axioms full_iff

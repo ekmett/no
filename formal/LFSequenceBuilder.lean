@@ -1232,13 +1232,13 @@ private def sampledLayout (frame start : Nat) (rows : List Row) : Option (Layout
 
 -- A direct source operation can propose values only for the exact
 -- declaration slot it names. Preserve all earlier choices in order.
-private def addFixed (ds : Array Entry) (start count : Nat)
-    (checks : List LFRelative.Sequence.Check) (sites : List Site) (pins : Schema.Pins)
+private def appendOffers (ds : Array Entry) (start count : Nat)
+    (extraValues : List (Nat × Nat)) (sites : List Site) (pins : Schema.Pins)
     (rows : List Row) : Applications.Work (Option (List Row)) := do
   let targets := rows.take count
   let cells := targets.foldl (fun n row => n + row.length) 0
-  Applications.pay (rows.length + 3*cells + 12*checks.length)
-  let offers := (Fixed.offers ds checks).groupByKey Prod.fst
+  Applications.pay (rows.length + 3*cells)
+  let offers := extraValues.groupByKey Prod.fst
   let mut appended := []
   let mut size := rows.foldl (fun n row => n + row.length) 0
   let mut grew := false
@@ -1259,6 +1259,12 @@ private def addFixed (ds : Array Entry) (start count : Nat)
     appended := extra.reverse::appended
   if !grew then return none
   return some (Applications.append rows appended.reverse)
+
+private def addFixed (ds : Array Entry) (start count : Nat)
+    (checks : List LFRelative.Sequence.Check) (sites : List Site) (pins : Schema.Pins)
+    (rows : List Row) : Applications.Work (Option (List Row)) := do
+  Applications.pay (12*checks.length)
+  appendOffers ds start count (Fixed.offers ds checks) sites pins rows
 
 private def enforce (s : Schedule) (frame start fuel : Nat) (layout : Layout start) :
     Option {r : Layout start × Fixed.Coverage // Tested s start r.1.rows r.1.tier r.2} := do
@@ -1487,6 +1493,71 @@ private def augment (frame : Nat) (ds : Array Entry) (queries : List Query)
   let some (next,_) := install frame start selected (some rows) fuel | return (← prior, backup)
   return (← next.table, backup)
 
+-- Spend a spare public grant on a possible enlargement. Charge the
+-- inventory and bound scans twice, including independent registration.
+private def pairOffers (s : Schedule) (start : Nat) (sites : List Site) (pins : Schema.Pins)
+    (rows : List Row) : Applications.Work (List Row) := do
+  let count := s.targets.length
+  let ds := s.decls.toArray
+  let checks := s.checks
+  Applications.pay (2*checks.length)
+  guard (checks.any fun c => c.term == .decide &&
+    (c.goal matches .app (.app .lt (.atom _)) (.atom _)))
+  let before ← get
+  let _ ← Numerals.scan ds
+  Applications.pay (2*(before-(← get)))
+  let seen := Numerals.index (Numerals.facts ds)
+  -- At most one new number per target, irrespective of its magnitude.
+  Applications.pay (2*(4*ds.size + 48*checks.length + count*(12+2*Endpoints.probes seen)))
+  let offers := Endpoints.offers ds start count checks seen
+  let some next ← appendOffers ds start count offers sites pins rows | failure
+  return next
+
+private abbrev Audited (s : Schedule) (start : Nat) :=
+  {r : Layout start × Fixed.Coverage // Tested s start r.1.rows r.1.tier r.2}
+
+-- This pass follows ordinary placement, so all its additions are
+-- appended after earlier aliases, literals and application choices.
+private def widenPairs (s : Schedule) (frame start fuel : Nat)
+    (sites : List Site) (pins : Schema.Pins) (old : Audited s start) :
+    Option (Audited s start) := do
+  let .joint prior sizes bits := old.val.1.tier | failure
+  let (rows,left) ← (pairOffers s start sites pins old.val.1.rows).run fuel
+  let widths := (rows.map List.length).toArray
+  let fee := prior.observers.foldl (fun n d =>
+    n + 2*(1 + observedCost * widths[d.row]?.getD 0)) (if hasPorts rows then checkCost rows else 0)
+  guard (fee + 3*rows.length + (2*sizes.length+3)*bits.length ≤ left)
+  let plan ← if prior.observers.isEmpty then portWide frame start rows
+    else sampledLayout frame start rows
+  let next ← enforce s frame start fuel plan
+  guard (next.val.2 != .stalled)
+  let .joint _ fresh now := next.val.1.tier | failure
+  guard (Endpoints.retains sizes fresh bits now)
+  return next
+
+-- The only filtering is in place, before augment. Each expansion
+-- uses Applications.append (sampled repetitions use row ++ more).
+-- A failed packed attempt retries from the same old rows. Hence
+-- equal visible widths give the same terms, ranks and grants even
+-- if later bindings or queries acquired new alternatives.
+private def reconsider {s : Schedule} {start : Nat} (next : Audited s start)
+    (earlier : Layout start) : Bool :=
+  match next.val.1.tier with
+  | .joint _ sizes _ =>
+    next.val.2 != .full && (earlier.rows.take sizes.length).map List.length != sizes
+  | _ => false
+
+-- Compare occurrences at their original ordinals. A fully refuted
+-- smaller table cannot settle a larger unknown one. At most twice,
+-- scan two masks of at most 4095 bits and reindex each old positive
+-- with one unpack and one pack over at most 4095 visible rows.
+-- Neither step visits candidate terms or replays a body.
+private def preserves {s : Schedule} {start : Nat} (earlier next : Audited s start) : Bool :=
+  match earlier.val.1.tier, next.val.1.tier with
+  | .joint _ sizes bits, .joint _ fresh now =>
+    !bits.any id || Endpoints.retains sizes fresh bits now
+  | _, _ => false
+
 def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
   let start := s.targets.head?.getD s.decls.length
   let count := s.targets.length
@@ -1516,23 +1587,52 @@ def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
     let multi := !s.checks.isEmpty && count > 1
     let reserve := if s.checks.isEmpty then 0 else if multi then left/4 else left/2
     let credit := if multi then left - 3*reserve else left - reserve
-    let (layout,backup) ← augment frame ds s.queries s.checks start count idx goals pins rs credit previous
+    let initial := augment frame ds s.queries s.checks start count idx goals pins rs credit previous
       <|> previous.map (·,{})
     let check := enforce s frame start reserve
-    let ⟨⟨⟨tier,rs,p,ok,active,sampled⟩,status⟩,tested⟩ ←
-      check layout <|> backup.fixed.bind check <|> backup.first.bind check <|>
-        sparse s frame start reserve layout
-    if h : rs.length = count + s.queries.length then
-      if c : Numerals.fused s start rs ∧ pins.size ≤ count ∧ pinned pins rs then
-        have ⟨registered,observed⟩ := (Numerals.fused_iff s start rs).mp c.1
-        if extra : confirmed s start rs ∧ compatible rs p then
-          if same : probes s start rs = tests ∧ covered tier rs then
-            have paired := (covered_iff active sampled).mp same.2
-            return ⟨_,rs,order.1,order.2,h,⟨_,_,_,_,ready,c.2⟩,
-              Option.isSome_iff_exists.mpr ⟨_,formed⟩,registered,observed,extra.1,
-              ⟨grant,available,by rw [same.1]; exact Option.isSome_iff_exists.mpr ⟨_,validated⟩⟩,
-              p,tier,ok,extra.2,paired.1,paired.2,status,tested⟩
-    failure
+    let finish := fun (r : Audited s start) => do
+      let ⟨⟨⟨tier,rs,p,ok,active,sampled⟩,status⟩,tested⟩ := r
+      if h : rs.length = count + s.queries.length then
+        if c : Numerals.fused s start rs ∧ pins.size ≤ count ∧ pinned pins rs then
+          have ⟨registered,observed⟩ := (Numerals.fused_iff s start rs).mp c.1
+          if extra : confirmed s start rs ∧ compatible rs p then
+            if same : probes s start rs = tests ∧ covered tier rs then
+              have paired := (covered_iff active sampled).mp same.2
+              return ⟨_,rs,order.1,order.2,h,⟨_,_,_,_,ready,c.2⟩,
+                Option.isSome_iff_exists.mpr ⟨_,formed⟩,registered,observed,extra.1,
+                ⟨grant,available,by rw [same.1]; exact Option.isSome_iff_exists.mpr ⟨_,validated⟩⟩,
+                p,tier,ok,extra.2,paired.1,paired.2,status,tested⟩
+      failure
+    match initial with
+    | some (layout,backup) =>
+      let broad := check layout
+      -- A larger table gives each tuple less replay fuel. If every
+      -- result is known, or no visible columns changed, the two
+      -- unused grants can still fund an optional endpoint expansion.
+      if let some old := broad then
+        if !multi then return ← finish old
+        unless backup.first.any (reconsider old) || backup.fixed.any (reconsider old) do
+          if let some next := widenPairs s frame start reserve goals pins old then
+            if let some result := finish next then return result
+          return ← finish old
+      -- Spend those grants on the saved menus instead. Retain each
+      -- improvement only if every previous positive still replays.
+      let fixed := backup.fixed.bind fun x =>
+        if broad.all (fun r => reconsider r x) then check x else none
+      let first := backup.first.bind fun x =>
+        if (fixed <|> broad).all (fun r => reconsider r x) then check x else none
+      let mut best := first
+      for next in [fixed,broad].reduceOption do
+        if best.all (fun old => preserves old next) then best := some next
+      let chosen ← best <|> sparse s frame start reserve layout
+      return ← finish chosen
+    | none =>
+      -- There was no prior layout. Seed missing slots, then rerun
+      -- ordinary placement and replay with the remaining two grants.
+      guard multi
+      let (seed,_) ← (pairOffers s start goals pins rs).run reserve
+      let (layout,_) ← augment frame ds s.queries s.checks start count idx goals pins seed reserve (wide frame start seed)
+      return ← finish (← check layout)
   else failure
 
 #print axioms compile

@@ -455,6 +455,8 @@ roots = [
   "LFSequenceScalarSound",
   "LFSequenceObserve",
   "LFSequenceObserveSound",
+  "LFSequenceEndpoints",
+  "LFSequenceEndpointsSound",
   "LFSequenceRows",
   "LFSequenceRowsSound",
   "LFSequenceIndex",
