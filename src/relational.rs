@@ -2394,6 +2394,78 @@ pub(crate) fn paid(
     route(k, program, q, left, true)
 }
 
+// The projected resolver checks the same property again after applying
+// the actual earlier fields. A free scalar or class slot is not a callback.
+pub(super) fn deferred_callback(
+    k: &mut Kernel,
+    binder: Binder,
+    domain: Id,
+    body: Id,
+) -> Result<bool, String> {
+    let head = k.whnf(domain)?;
+    Ok(binder == Binder::Implicit
+        && k.class_goal(domain)?.is_none()
+        && k.braced_premise(domain, body)?
+        && matches!(k.node(head), Pi(..)))
+}
+
+// An independent braced callback suspends in a real operand slot even
+// without a Pending node. Count that projection only on a combined walk
+// with the same visible declaration, full telescope and exact family.
+// This admits a trial; both engines must still finish every paid path.
+fn callback_owner(
+    k: &mut Kernel,
+    program: &Program,
+    q: &Query,
+    c: &crate::frontend::Clause,
+    family: Id,
+) -> Result<bool, String> {
+    use crate::frontend::{Argument, ProofRoute};
+    let Some(owner) = c.constructor.as_deref() else {
+        return Ok(false);
+    };
+    if !matches!(q.family_route, Some(ProofRoute::Mixed | ProofRoute::Open))
+        || !q.setup.is_empty()
+        || q.plans().is_some()
+        || c.spine.is_empty()
+        || c.label != owner
+        || !q.in_scope(owner)
+        || program.projection(owner).is_some()
+        || k.lookup(&c.name) != Ok(family)
+        || program.incomplete_family(&c.name)
+    {
+        return Ok(false);
+    }
+    let Ok(id) = k.lookup(owner) else {
+        return Ok(false);
+    };
+    if k.spelling(id) != Some(owner) {
+        return Ok(false);
+    }
+    let mut ty = k.constant_type(id);
+    let mut covered = false;
+    for arg in &c.spine {
+        k.tick()?;
+        let Pi(_, dom, body, binder) = k.node(ty) else {
+            return Ok(false);
+        };
+        match (binder, arg) {
+            (Binder::Implicit, Argument::Implicit(slot)) => {
+                if matches!(c.nodes.get(*slot), Some(Term::Free))
+                    && deferred_callback(k, binder, dom, body)?
+                {
+                    covered = true;
+                }
+            }
+            (Binder::Named(_), Argument::Explicit(_))
+            | (Binder::Arrow, Argument::Premise(_) | Argument::Decide) => (),
+            _ => return Ok(false),
+        }
+        ty = body;
+    }
+    Ok(covered && k.rigid_head(ty) == Some(family))
+}
+
 fn route(
     k: &mut Kernel,
     program: &Program,
@@ -2509,6 +2581,7 @@ fn route(
                             .iter()
                             .chain(&c.body)
                             .any(|&i| matches!(c.nodes[i], Term::Pending))
+                            && !callback_owner(k, program, q, c, family)?
                         {
                             continue;
                         }
@@ -2939,6 +3012,31 @@ fn nested_clash_pays_for_each_inspected_application() -> Result<(), String> {
     let mut enough = 17;
     assert!(clashes(&mut k, Some(a), b, Some(&mut enough))?);
     assert_eq!(enough, 0);
+    Ok(())
+}
+
+#[test]
+fn callback_coverage_requires_the_registered_slot() -> Result<(), String> {
+    let mut k = Kernel::new(100_000);
+    let mut parser = crate::discovery::parser(
+        "u : type\nx : u\ntoken : nat -> type\n\
+         a : {0 f : u -o u}. lt I 3 -> token I\n\
+         b : {0 g : u -o u}. lt I 4 -> token I\n\
+         %query all token _",
+    )?;
+    parser.run(&mut k, false)?;
+    let mut program = parser.into_program().0;
+    let q = program.queries.pop().unwrap();
+    let partial = |k: &mut Kernel, p: &Program| needs_resolution(k, p, &q, &mut 10_000);
+    assert!(!partial(&mut k, &program)?);
+    let i = program.clauses.iter().position(|c| c.label == "b").unwrap();
+    // Matching the shape of a sibling never covers b. A free index
+    // also cannot stand in for a missing callback field.
+    program.clauses[i].constructor = Some("a".into());
+    assert!(partial(&mut k, &program)?);
+    program.clauses[i].constructor = Some("b".into());
+    program.clauses[i].spine.remove(1);
+    assert!(partial(&mut k, &program)?);
     Ok(())
 }
 

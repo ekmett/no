@@ -2373,6 +2373,40 @@ via : branch -> leaf -> alias h
         for before in ("", start):
             rows = run(before + sig + "%query all token")
             assert rows.count("token") == len(terms)
+
+        # A suspension at an independent callback slot has a matching
+        # owner even without a Pending body node. Both resolvers walk
+        # the same proof alternatives, which count only once.
+        assert classes(nested + "%query all out")[1]["out"][0] == 2
+        dependent = prefix + "y : u\nalt : p y\n"
+        dependent += "lift : {0 i : u}, {0 f g : p i -o p i}. p i -> token\n"
+        assert classes(dependent + "%query all token")[1]["token"][0] == 8
+        scalar = header + lift
+        ask = "%query all token _"
+        _, counts, _ = classes(scalar + ask)
+        assert {k:n for k,(n,_) in counts.items()} == {f"token {i}":2 for i in range(3)}
+
+        # A different owner with an explicit callback can also prove 3.
+        # It must contribute its own answers or prevent a full census.
+        extra = scalar + "other : (cb : u -o u) -> lt I 4 -> token I\n" + ask
+        if "unresolved" in run(extra):
+            assert "unresolved" in run(extra, "--draw-answers", error=True)
+        else:
+            assert set(run(extra, "--draw-answers")) == {f"token {i}" for i in range(4)}
+
+        # A free natural in another constructor still has no finite
+        # enumeration. Absence of a visible callback body stays open.
+        missing = scalar + "other : {0 i : nat}. token 7\n" + ask
+        assert "unresolved" in run(missing, "--draw-answers", error=True)
+        (Path(directory)/"private.no").write_text("u : type\nx : u\n")
+        (Path(directory)/"bridge.no").write_text(
+            "%import private\nv : type\ntoken : type\nplain : token\n"
+            "via : {0 f : v -o private::u}. token\n")
+        hidden = "%import bridge\n%open bridge\n%query all token"
+        assert "unresolved" in run(hidden, "--draw-answers", error=True)
+        visible = "%import private\n%open private\n" + hidden
+        assert classes(visible)[1]["bridge::token"][0] == 2
+
         ordered = (objects + "y : u\ntag : u -> type\n"
                    "pair : {1 a b : u}. tag x\n")
         calls(ordered, "tag x", [f"pair {{{a}}} {{{b}}}" for a in "xy" for b in "xy"], "")

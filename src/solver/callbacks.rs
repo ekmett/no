@@ -1,7 +1,7 @@
 //! Continue a projected proof at its unassigned callback slots. The
 //! scalar state owns the preceding choices; only checked text escapes.
 use super::{Argument, Cell, Decoder, Id, Kernel, Level, Pool, Program, Query, State};
-use crate::lf::{Binder, Node};
+use crate::lf::Node;
 use crate::lf_parse::{read_argument, Candidates};
 use crate::usage::Qty;
 use std::collections::BTreeMap;
@@ -47,12 +47,7 @@ impl State {
                     };
                     if let Argument::Implicit(i) = arg {
                         if let Some(slot) = fields.get_mut(&i) {
-                            let domain = k.whnf(dom)?;
-                            if vis != Binder::Implicit
-                                || k.class_goal(dom)?.is_some()
-                                || !k.braced_premise(dom, body)?
-                                || !matches!(k.node(domain), Node::Pi(..))
-                            {
+                            if !crate::relational::deferred_callback(k, vis, dom, body)? {
                                 return Err("unsupported projected argument".into());
                             }
                             let Some(text) = crate::synth::callback(k, source, dom, grade, d, p)?
