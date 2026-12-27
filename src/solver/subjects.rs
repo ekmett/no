@@ -169,6 +169,7 @@ impl State {
         prog: &Program,
         q: &Query,
         left: &mut usize,
+        mut pending: Option<&mut super::Callbacks>,
     ) -> Option<Step> {
         for instance in &self.proofs {
             pay(left, 1)?;
@@ -191,6 +192,20 @@ impl State {
                                 }),
                         )
                     })?;
+                    // A still-free brace may require a function value.
+                    // Finish every ordinary split before trying those slots.
+                    if matches!(step, Step::Wait)
+                        && wire == slot
+                        && matches!(arg, Argument::Implicit(_))
+                    {
+                        if let Some(fields) = pending.as_deref_mut() {
+                            if fields.insert(slot, String::new()).is_none() {
+                                continue;
+                            }
+                            fields.clear();
+                            return Some(Step::Wait);
+                        }
+                    }
                     if let Step::Choose(Choice::Evidence { depth, rules, .. }) = &mut step {
                         if rules.iter().any(|&r| !prog.clauses[r].spine.is_empty()) {
                             *depth = self.witness_depth(q, wire, left)?;

@@ -2291,6 +2291,76 @@ via : branch -> leaf -> alias h
                 terms.append("lift {i => x}")
             calls(sig, "token", terms, "")
 
+        # Projecting a scalar answer must retain the callback choices.
+        # Each supplied certificate establishes one answer, so replay
+        # whole-file addresses against the single-answer source.
+        def callbacks(sig, choices, fill="", ground=False, indices=range(3)):
+            prefix = fill+"\n" if fill else ""
+            src = sig+"%query token "+("2" if ground else "_")
+            file.write_text(src)
+            def checked(lines):
+                proof.write_text(lines+"\n")
+                return tuple(subprocess.check_output([checker, "--compile-proof", proof, file],
+                                                     text=True, timeout=15).splitlines())
+            expected = []
+            for n in ([2] if ground else indices):
+                for rule, body in choices:
+                    term = f"{rule} {{{n}}} {{i => {body}}} decide"
+                    expected.append((f"token {n}", checked(prefix+f"%check {term} : token {n}")))
+            assert len({g for _,g in expected}) == len(expected)
+            assert (run(src)[0], tuple(run(src, "--proof-graph"))) in expected
+            all_src = src.replace("%query ", "%query all ")
+            assert Counter(a for a in run(all_src) if a != "unresolved") == Counter(a for a,_ in expected)
+            for mode in [("--bit-depth", "16"), ("--draw", "--seed", "7")]:
+                rows = run(all_src, *mode)
+                assert not any("exhausted" in row for row in rows)
+                found = []
+                for j,row in enumerate(rows):
+                    if ") " not in row:
+                        continue
+                    bits, _, _, visible = bounded(row)
+                    args = ("--range", "--bits", bits)
+                    if visible in ("unresolved", "no_answer"):
+                        run(src, *args, "--proof-graph", error=True)
+                        continue
+                    if fill:
+                        assert visible == fill
+                    answer = rows[j+1] if fill else visible
+                    assert run(src, *args) == rows[j:j+1+bool(fill)]
+                    graph = tuple(run(src, *args, "--proof-graph"))
+                    assert graph == checked("\n".join(run(src, *args, "--proof")))
+                    found.append((answer,graph))
+                assert sorted(found) == sorted(expected)
+
+        header = "u : type\nx : u\ntoken : nat -> type\n"
+        lift = "lift : {0 f : u -o u}. lt I 3 -> token I\n"
+        live = "once : {1 f : u -o u}. lt I 3 -> token I\nnormal : {f : u -o u}. lt I 3 -> token I\n"
+        callbacks(header+lift+live, [("lift","i"), ("lift","x"), ("once","i"), ("normal","i")])
+        # The late declaration rejects x. The name pick and its value
+        # y can both occur in a callback and have distinct graphs.
+        late = (header+lift+"y : u\n%synth pick : u\ngate : u -> type\n"
+                "open : gate y\nrequire : gate pick = open\n")
+        # Only the last scalar admits an operand. Either projection
+        # of the pair works after substituting that value.
+        parts = ("v : type\nu : nat -> type\nparts : u 2 & u 2\ntoken : nat -> type\n"
+                 "lift : {0 n : nat}, {0 f : v -o u n}. lt n 3 -> token n\n")
+        for ground in (True, False):
+            callbacks(late, [("lift",body) for body in ("i","x","y","pick")], "pick = y", ground)
+            callbacks(parts, [("lift","fst parts"), ("lift","snd parts")], ground=ground, indices=(2,))
+
+        # The scalar class for 1 contains both callbacks and the
+        # ordinary projected comparison proof. Each counts once.
+        scalar_sibling = header+"lift : {0 f : u -o u}. token 1\nother : lt I 3 -> token I\n%query all token _"
+        keys, counts, _ = classes(scalar_sibling)
+        assert sorted(keys) == ["token 0","token 1","token 2"]
+        assert {key:n for key,(n,_) in counts.items()} == {"token 0":1,"token 1":3,"token 2":1}
+
+        # The identity and two projections also form one answer class.
+        component = ("u : type\nparts : u & u\ntoken : type\n"
+                     "lift : {0 f : u -o u}. token\n%query token")
+        keys, counts, _ = classes(component)
+        assert keys == ["token"] and counts["token"][0] == 3
+
         # The later key determines the prefix before the callback.
         # A nested query and a joint walk must keep both proof graphs.
         prefix = objects + "p : u -> type\nkey : p x\n"

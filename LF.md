@@ -1521,6 +1521,24 @@ domain or result still relies on inference. Earlier user arguments
 in the same run of braces keep their positions. Class dictionaries
 remain automatic.
 
+A scalar constraint can determine an index before LF fills a
+callback. For example, try `--witness` on this file.
+
+```no
+u : type
+x : u
+token : nat -> type
+lift : {0 f : u -o u}. lt I 3 -> token I
+%query all token _
+```
+
+The comparison supplies `0`, `1` and `2`. Each index admits both
+`i => i` and `i => x` because the callback is erased. At index `2`
+one proof is `lift {2} {i => x} decide`. Each callback uses the
+same search budget and takes its own part of the address.
+A checked answer can still be followed by `unresolved`, for example
+when another search path could not determine the index.
+
 For a free scalar argument such as `{0 i : nat}`, both `%synth` and
 typed queries can try visible names and natural literals from the
 types of visible facts. For example, `key : mark 10` can supply the

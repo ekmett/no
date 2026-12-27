@@ -342,7 +342,15 @@ pub(crate) fn path(
     let mut cache = cache;
     if let Some((terms, state)) = cache.as_mut().and_then(|c| c.resume(k, d)) {
         return terms.with(k, |k| {
-            trial(k, source, ty, depth, d, p, driver::Start::Resume(state))
+            trial(
+                k,
+                source,
+                ty,
+                depth,
+                d,
+                p,
+                (driver::Start::Resume(state), None),
+            )
         });
     }
     trial(
@@ -352,7 +360,28 @@ pub(crate) fn path(
         depth,
         d,
         p,
-        driver::Start::Cold(preferred, cache),
+        (driver::Start::Cold(preferred, cache), None),
+    )
+}
+
+// One argument of a paid proof, without a new root, cache or budget.
+// Its enclosing field fixes whether the term is erased.
+pub(crate) fn callback(
+    k: &mut Kernel,
+    source: Candidates<'_>,
+    ty: Id,
+    grade: Qty,
+    d: &mut Decoder,
+    p: &mut Pool,
+) -> Result<Option<String>, String> {
+    trial(
+        k,
+        source,
+        ty,
+        Depth::default(),
+        d,
+        p,
+        (driver::Start::Cold(None, None), Some(grade)),
     )
 }
 
@@ -363,7 +392,7 @@ fn trial(
     depth: Depth,
     d: &mut Decoder,
     p: &mut Pool,
-    cache: driver::Start<'_>,
+    (cache, field): (driver::Start<'_>, Option<Qty>),
 ) -> Result<Option<String>, String> {
     let census = d.census;
     let (resolution, preferred) = match cache {
@@ -377,7 +406,7 @@ fn trial(
         limits: Limits {
             resolution,
             preferred,
-            watch: census || depth != Depth::default(),
+            watch: field.is_some() || census || depth != Depth::default(),
             deeper: depth.0 > DEFAULT_DEPTH,
             credit: ports::Credit::new(k),
             ..Limits::default()
@@ -385,6 +414,8 @@ fn trial(
         address: Some((d, p)),
         ..Search::new(k, source, &mut written)
     };
+    let live = field != Some(Qty::Zero);
+    s.request.erased = !live;
     let Some(raw) = s.solve(ty, true, true, depth.0, cache)? else {
         let waiting = s
             .address
@@ -396,13 +427,15 @@ fn trial(
         return Ok(None);
     };
     let term = s.elaborate(raw, ty)?;
-    s.k.check_closed(term, ty, true)?;
+    s.k.check_closed(term, ty, live)?;
     let text = s.display(raw)?;
     // A successful witness cannot certify that a blocked sibling
     // received an interval. A census also checks the depth boundary.
-    if census && (s.blocked || s.truncated()?) {
+    if (census || field.is_some()) && (s.blocked || s.truncated()?) {
         d.unresolved();
-        return Ok(None);
+        if census {
+            return Ok(None);
+        }
     }
     Ok(Some(text))
 }

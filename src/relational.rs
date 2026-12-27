@@ -519,6 +519,7 @@ struct Frontier {
     query: bool,
     type_cost: usize,
     needs_type: bool,
+    callback: bool,
     // Number of saved alternatives already proved empty. After any
     // backtracking, resume ordinary ordered iterative deepening.
     forced: Option<usize>,
@@ -1453,6 +1454,7 @@ fn drive<T>(
                         }
                         let scalar = braced && matches!(goal, NAT | INT);
                         heads.uncertain |= scalar;
+                        search.callback |= braced && family == Family::Product;
                         todo.push(Work::Select(Goal {
                             term: goal,
                             scalar:scalar.then_some(0),
@@ -1842,7 +1844,7 @@ fn solve_family<T>(
     source: Candidates<'_>,
     goal: Id,
     unresolved: &mut bool,
-    needs_type: &mut bool,
+    needs_walk: &mut bool,
     mut accept: impl FnMut(&mut Kernel, Id, Suggestion) -> Result<Option<T>, String>,
 ) -> Result<Option<T>, String> {
     let mut heads = Heads {
@@ -1865,7 +1867,7 @@ fn solve_family<T>(
         };
         let found = m.attempt(|m| resolve(m, &mut heads, goal, &mut pass, None, &mut accept))?;
         if pass.needs_type {
-            *needs_type = true;
+            *needs_walk = true;
             return Ok(None);
         }
         depth = pass.depth;
@@ -1873,6 +1875,9 @@ fn solve_family<T>(
             return Ok(found);
         }
         if !pass.truncated || depth == crate::lf::MAX_CHECK_DEPTH {
+            // An ordinary proof attempt can exhaust the LF matcher
+            // while a projected operand still admits a callback.
+            *needs_walk = pass.callback;
             *unresolved |= pass.unresolved || pass.truncated || heads.uncertain;
             return Ok(None);
         }
@@ -2334,7 +2339,7 @@ fn claim_text(
 
 pub enum Resolution {
     // An ordinary enumeration paid for full coverage. A single
-    // answer that needs a type choice still needs that check.
+    // answer needing an explicit type or projected callback still needs that check.
     Walk(Option<Route>),
     ProjectedProof,
     Answer(String),
@@ -2756,7 +2761,7 @@ pub(crate) fn answer_with(
             }
         }
     }
-    let mut needs_type = false;
+    let mut needs_walk = false;
     let result = if incomplete {
         String::new()
     } else {
@@ -2839,13 +2844,13 @@ pub(crate) fn answer_with(
                             accept,
                         )
                     }
-                    None => solve_family(m, source, goal, &mut incomplete, &mut needs_type, accept),
+                    None => solve_family(m, source, goal, &mut incomplete, &mut needs_walk, accept),
                 }
             })?;
             Ok(candidate.unwrap_or_default())
         })?
     };
-    if needs_type {
+    if needs_walk {
         return Ok(Resolution::Walk(None));
     }
     incomplete |= route.partial_projection();

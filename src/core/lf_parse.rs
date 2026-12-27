@@ -2626,6 +2626,29 @@ pub fn check_answer(k: &mut Kernel, q: &crate::frontend::Query, text: &str) -> R
     read_answer(k, q, text, |_, _| Ok(()))
 }
 
+/// Reconstruct one earlier operand of a projected proof inside the
+/// caller's LF trial. Its checked term can instantiate later domains.
+pub fn read_argument(
+    k: &mut Kernel,
+    q: &crate::frontend::Query,
+    text: &str,
+    ty: Id,
+    live: bool,
+) -> Result<Id, String> {
+    k.charge(text.len());
+    k.check_budget()?;
+    let mut p = Parser::new(text)?;
+    p.scope = q.scope.clone();
+    let raw = p.expr(k)?;
+    p.expect(".")?;
+    if !p.peek().is_empty() {
+        return Err("extra syntax in proof operand".into());
+    }
+    let x = p.elaborate(k, raw, Some(ty))?;
+    k.check_closed(x, ty, live)?;
+    Ok(x)
+}
+
 /// Read a checked ground claim before trial allocations are reclaimed.
 /// Only owned values may escape, never kernel IDs or pooled words.
 pub fn read_answer<T>(

@@ -5,7 +5,9 @@ mod affine;
 mod ambient;
 #[cfg(all(test, feature = "bench"))]
 pub(crate) use ambient::validation;
+mod callbacks;
 mod capacity;
+use callbacks::Callbacks;
 mod census;
 mod checked;
 #[path = "checkpoint.rs"]
@@ -2048,6 +2050,7 @@ impl State {
         p: &mut Pool,
         depth: Level<'_>,
         prog: &Program,
+        callbacks: Option<&Callbacks>,
     ) -> Result<String, ReadbackError> {
         let child = depth
             .visit()
@@ -2064,29 +2067,25 @@ impl State {
             let [Argument::Premise(premise)] = instance.args[..] else {
                 return Err(ReadbackError::Invalid("incomplete injection proof"));
             };
-            let term = self.evidence(index, premise, p, child, prog)?;
+            let term = self.evidence(index, premise, p, child, prog, callbacks)?;
             return Ok(format!("({} {term})", &instance.name[1..]));
         }
         if instance.name == "$pair" {
             let [Argument::Premise(l), Argument::Premise(r)] = instance.args[..] else {
                 return Err(ReadbackError::Invalid("incomplete pair proof"));
             };
-            let l = self.evidence(index, l, p, child, prog)?;
-            let r = self.evidence(index, r, p, child, prog)?;
+            let l = self.evidence(index, l, p, child, prog, callbacks)?;
+            let r = self.evidence(index, r, p, child, prog, callbacks)?;
             return Ok(format!("<{l}, {r}>"));
         }
         Self::named_evidence(prog, &instance.name, instance.args.len(), |i, s| {
             let arg = instance.args[i];
             match arg {
                 Argument::Explicit(x) | Argument::Implicit(x) => {
-                    let signed = self.integer_list(prog, &instance.name, i, x, |j| match instance
-                        .args
-                        .get(j)?
-                    {
-                        Argument::Explicit(y) | Argument::Implicit(y) => Some(*y),
-                        _ => None,
-                    });
-                    let term = self.lf_value(x, p, child, prog, signed, None)?;
+                    let term = match callbacks.and_then(|fields| fields.get(&x)) {
+                        Some(text) => text.clone(),
+                        None => self.proof_field(instance, i, x, p, child, prog)?,
+                    };
                     if matches!(arg, Argument::Implicit(_)) {
                         s.push('{');
                         s.push_str(&term);
@@ -2095,11 +2094,30 @@ impl State {
                         s.push_str(&term);
                     }
                 }
-                Argument::Premise(x) => s.push_str(&self.evidence(index, x, p, child, prog)?),
+                Argument::Premise(x) => {
+                    s.push_str(&self.evidence(index, x, p, child, prog, callbacks)?)
+                }
                 Argument::Decide => s.push_str("decide"),
             }
             Ok(())
         })
+    }
+    fn proof_field(
+        &self,
+        instance: &Instance,
+        i: usize,
+        x: Id,
+        p: &mut Pool,
+        child: Level<'_>,
+        prog: &Program,
+    ) -> Result<String, ReadbackError> {
+        let signed = self.integer_list(prog, &instance.name, i, x, |j| {
+            match instance.args.get(j)? {
+                Argument::Explicit(y) | Argument::Implicit(y) => Some(*y),
+                _ => None,
+            }
+        });
+        self.lf_value(x, p, child, prog, signed, None)
     }
     // A projection can appear directly in the proof or as the value
     // of an erased argument. In both cases selectors interleave with
@@ -2148,10 +2166,21 @@ impl State {
         prog: &Program,
         speculative: bool,
     ) -> Result<Option<String>, ReadbackError> {
+        self.claim_with(index, query, p, prog, speculative, None)
+    }
+    fn claim_with(
+        &self,
+        index: &ProofIndex<'_>,
+        query: &Query,
+        p: &mut Pool,
+        prog: &Program,
+        speculative: bool,
+        callbacks: Option<&Callbacks>,
+    ) -> Result<Option<String>, ReadbackError> {
         let visits = Cell::new(0);
         let root = Level::root(&visits);
         let mut render = || -> Result<String, ReadbackError> {
-            let proof = self.evidence(index, query.root, p, root, prog)?;
+            let proof = self.evidence(index, query.root, p, root, prog, callbacks)?;
             let fields = if self.hidden_values(query).next().is_some() {
                 ClaimFields::Pattern(query)
             } else {
@@ -2253,6 +2282,15 @@ impl State {
         self.answer_ground(query, p, &mut Vec::new())
     }
     fn answer_ground(&self, query: &Query, p: &mut Pool, deferred: &mut Vec<Dictionary>) -> bool {
+        self.ready(query, p, deferred, None)
+    }
+    fn ready(
+        &self,
+        query: &Query,
+        p: &mut Pool,
+        deferred: &mut Vec<Dictionary>,
+        callbacks: Option<&Callbacks>,
+    ) -> bool {
         let Term::Call(op, args) = &self.heap[self.get(query.root)] else {
             return false;
         };
@@ -2266,7 +2304,11 @@ impl State {
         for instance in &self.proofs {
             for arg in &instance.args {
                 if let Argument::Explicit(x) | Argument::Implicit(x) = *arg {
-                    work.push(x);
+                    if !matches!(arg, Argument::Implicit(_))
+                        || !callbacks.is_some_and(|fields| fields.contains_key(&x))
+                    {
+                        work.push(x);
+                    }
                 }
             }
         }
@@ -3342,7 +3384,7 @@ pub enum Output<'a> {
     Proof(&'a mut Kernel),
     // A checked LF arm also owns this query. The projection's proof
     // must be available for the same graph replay as a direct proof.
-    Projected(&'a mut Kernel),
+    Projected(&'a mut Kernel, &'a [Id]),
     Certify(&'a mut Kernel, Option<&'a mut Certifier<'a>>),
 }
 
@@ -3354,7 +3396,7 @@ impl Output<'_> {
             | Self::Search(k)
             | Self::Checked(k)
             | Self::Proof(k)
-            | Self::Projected(k)
+            | Self::Projected(k, _)
             | Self::Certify(k, _) => k,
             Self::Assignment(_) => unreachable!("scalar assignment has no LF definitions"),
         }
@@ -3498,7 +3540,7 @@ fn drive(
 ) -> Result<String, String> {
     let certify = matches!(
         output,
-        Output::Certify(..) | Output::Proof(_) | Output::Projected(_)
+        Output::Certify(..) | Output::Proof(_) | Output::Projected(..)
     );
     let mut rejected = match &mut output {
         Output::Graph(_, _, prior) => prior.take(),
@@ -3513,7 +3555,7 @@ fn drive(
         Output::Checked(_)
             | Output::Graph(..)
             | Output::Proof(_)
-            | Output::Projected(_)
+            | Output::Projected(..)
             | Output::Census(..)
     );
     let resume = if let Some((d, cache)) = &mut decoder {
@@ -3578,7 +3620,7 @@ fn drive(
             output,
             Output::Checked(_)
                 | Output::Proof(_)
-                | Output::Projected(_)
+                | Output::Projected(..)
                 | Output::Graph(..)
                 | Output::Search(_)
         );
@@ -3699,10 +3741,40 @@ fn drive(
                     }
                 }
             }
-            let conversion = convert.then_some((prog, &mut *budget));
+
             let mut erased = None;
             let mut propose = false;
             let mut deferred = Vec::new();
+            let mut callbacks = Callbacks::new();
+            let mut split = None;
+            if job.is_none()
+                && s.delayed.is_empty()
+                && (reconstruct || certify)
+                && !s.answer_ground(query, p, &mut deferred)
+            {
+                if trial.is_some() {
+                    break None;
+                }
+                let projected = matches!(output, Output::Projected(..));
+                let Some(step) = s.split_evidence(
+                    output.kernel(),
+                    prog,
+                    query,
+                    budget,
+                    projected.then_some(&mut callbacks),
+                ) else {
+                    *budget = 0;
+                    continue;
+                };
+                deferred.clear();
+                if !matches!(step, Step::Wait)
+                    || callbacks.is_empty()
+                    || !s.ready(query, p, &mut deferred, Some(&callbacks))
+                {
+                    split = Some(step);
+                }
+            }
+            let conversion = convert.then_some((prog, &mut *budget));
             let step = match job {
                 Some(Goal::Conflict) => Step::Fail,
                 Some(Goal::Unresolved) => {
@@ -3907,18 +3979,7 @@ fn drive(
                         budget,
                     )
                 }
-                None if (reconstruct || certify) && !s.answer_ground(query, p, &mut deferred) => {
-                    if trial.is_some() {
-                        break None;
-                    }
-                    match s.split_evidence(output.kernel(), prog, query, budget) {
-                        Some(step) => step,
-                        None => {
-                            *budget = 0;
-                            continue;
-                        }
-                    }
-                }
+                None if split.is_some() => split.unwrap(),
                 None => {
                     // Evidence carried by a proof may not have participated
                     // in any comparison. Require a visible instance for it too.
@@ -3929,6 +3990,26 @@ fn drive(
                         }
                         if selected?.is_none() {
                             break 'search None;
+                        }
+                    }
+                    if !callbacks.is_empty() {
+                        let (Output::Projected(k, objects), Some((d, _))) =
+                            (&mut output, &mut decoder)
+                        else {
+                            unreachable!()
+                        };
+                        if !s.fill_callbacks(
+                            (k, objects),
+                            (prog, query),
+                            d,
+                            p,
+                            budget,
+                            &mut callbacks,
+                        )? {
+                            if *budget == 0 {
+                                continue 'search;
+                            }
+                            break None;
                         }
                     }
                     if let Output::Assignment(AssignmentSearch { visit: accept, .. }) = &mut output
@@ -3965,8 +4046,15 @@ fn drive(
                             }
                         }
                     } else if reconstruct {
-                        s.claim(&s.proof_index(), query, p, prog, trial.is_some())
-                            .map_err(QueryReadError::from)
+                        s.claim_with(
+                            &s.proof_index(),
+                            query,
+                            p,
+                            prog,
+                            trial.is_some(),
+                            (!callbacks.is_empty()).then_some(&callbacks),
+                        )
+                        .map_err(QueryReadError::from)
                     } else if let Output::Certify(_, check) = &mut output {
                         s.certificate(query.root, p, prog, check).map(Some)
                     } else {
@@ -4174,7 +4262,8 @@ fn drive(
                     if let Step::Unprojected(id, reason) = step {
                         // A missing rule is inconclusive only for a real
                         // premise of a typed caller on a shared LF walk.
-                        if !matches!(output, Output::Projected(_)) || !s.checked_premise(id, budget)
+                        if !matches!(output, Output::Projected(..))
+                            || !s.checked_premise(id, budget)
                         {
                             if *budget == 0 {
                                 continue;

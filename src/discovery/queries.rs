@@ -123,7 +123,7 @@ pub(super) fn path(
             k.reserve_steps(0);
             let projected = matches!(resolved, relational::Resolution::ProjectedProof);
             let target = if projected {
-                solver::Output::Projected(k)
+                solver::Output::Projected(k, objects)
             } else if reconstruct {
                 solver::Output::Proof(k)
             } else if certify {
@@ -151,7 +151,7 @@ pub(super) fn path(
                     (q, prepared.map(|(_, route)| route)),
                     source,
                     text,
-                    proof.is_some(),
+                    reconstruct,
                     witness,
                 )?
                 else {

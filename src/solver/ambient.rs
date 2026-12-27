@@ -522,7 +522,7 @@ impl<'a> Plan<'a> {
         let level = Level::root(&visits);
         let cert = format!(
             "%check {} : {}\n",
-            s.evidence(&s.proof_index(), root, p, level, self.program)?,
+            s.evidence(&s.proof_index(), root, p, level, self.program, None)?,
             s.lf_term(root, p, level, self.program)?
         );
         #[cfg(feature = "bench")]
