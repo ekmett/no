@@ -956,6 +956,12 @@ fn drive<T>(
                                     search.truncated = true;
                                     break;
                                 };
+                                if let (Some((d, _)), Height::Remaining(n)) = (&mut address, height)
+                                {
+                                    if !domains.is_empty() && d.defer(n) {
+                                        break;
+                                    }
+                                }
                                 todo.push(Work::Apply(head, domains.len()));
                                 for (i, premise) in domains.into_iter().rev().enumerate() {
                                     todo.push(Work::Goal(

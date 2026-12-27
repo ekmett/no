@@ -76,7 +76,7 @@ with tempfile.TemporaryDirectory() as d:
     for args in [
         depth, ("--term-air",), ("--synth-air",), ("--synth-trace",),
         ("--core", "apply"), ("--anf",), ("--jit-proof",), ("--witness",),
-        ("--certify", "missing"), ("--publish", "missing"), ("--draw-answers",),
+        ("--certify", "missing"), ("--publish", "missing"),
         ("--verify-proof", "missing"), ("--compile-proof", "missing"),
     ]:
         for order in [(*depth, *args), (*args, *depth)]:
@@ -93,14 +93,13 @@ with tempfile.TemporaryDirectory() as d:
     for limit in ("0", "256"):
         assert run(identity, "--synth-depth", limit, "--proof") == run("--proof", identity)
 
-    # Six successive applications have one derivation. Raising the bound
-    # admits it without changing the step allowance or evidence format.
+    # Ordinary first-answer search can follow the whole forced chain.
+    # Addressed search still defaults to four backward steps.
     chain = root / "six links.no"
     text = "".join(f"t{i} : type\n" for i in range(7)) + "base : t0\n"
     text += "".join(f"go{i} : t{i-1} -o t{i}\n" for i in range(1, 7))
     text += "%synth found : t6\n"
     chain.write_text(text)
-    assert "unresolved" in run("--proof", chain, reject=True)
     assert run("--bits", "-", chain) == run(chain, "--bits", "-", "--synth-depth", "4")
     assert "budget" in run("--steps", "1", *depth, "--proof", chain, reject=True)
     # The last short application is available at the boundary in both
@@ -113,12 +112,56 @@ with tempfile.TemporaryDirectory() as d:
     assert term.startswith("found = go6 (") and term.strip() in run(chain, *depth)
     graph = run(chain, "--proof-graph", *depth)
     assert graph.startswith("NO-LF-1\n")
+    assert run(chain, "--proof-graph") == graph
+    assert run(chain, "--synth-depth", "256", "--bits", "-", "--proof-graph") == graph
     for mode in [("--bits", "-"), ("--draw",), ("--bit-depth", "0"), ("--luby", "100000")]:
         assert run(*mode, chain, *depth, "--proof-graph") == graph
     proof = root / "checked"
     for evidence in [term, graph]:
         proof.write_text(evidence)
         assert run("--verify-proof", proof, chain).startswith("verified 1 ")
+
+    # A publication and its signature use the same complete binding.
+    public = root / "implementation.no"
+    public.write_text(text.replace("%synth", "public %synth"))
+    proof.write_text(run("--publish", chain, public))
+    assert run("--verify-proof", proof, chain).startswith("verified 1 ")
+
+    # Asking for all answers retains a fixed synthesis bound.
+    mixed = root / "all.no"
+    mixed.write_text(text + "p : t6 -> type\nseen : p found\n%query all p found\n")
+    assert "unresolved" in run(mixed, reject=True)
+    assert "unresolved" in run("--draw-answers", mixed, reject=True)
+    assert run("--synth-depth", "5", mixed).strip() == "p found"
+
+    # A short application can finish at depth five while the census
+    # still sees an unexplored backward rule. Six covers both routes.
+    assert "requires nat or int" in run("--draw-answers", *depth, mixed, reject=True)
+    scalar = "p : nat -> type\nyes : p 2\n%query p _\n"
+    for prefix in ("", "%find bad through 1 : not (n : nat. lt n 0)\n"):
+        mixed.write_text(prefix + scalar)
+        assert run("--draw-answers", mixed) == "p 2\n"
+        assert "requires a %synth request" in run("--draw-answers", *depth, mixed, reject=True)
+    run("--draw-answers", *depth, chain, reject=True)
+    mixed.write_text(text + scalar)
+    assert "unresolved" in run("--draw-answers", mixed, reject=True)
+    assert "unresolved" in run("--synth-depth", "5", mixed, "--draw-answers", reject=True)
+    assert run("--draw-answers", *depth, mixed) == "p 2\n"
+    assert "budget_exhausted" in run("--draw-answers", *depth, "--steps", "1", mixed, reject=True)
+    claim = run(*depth, "--draw-answers", "--proof", mixed)
+    assert claim == term + "%check yes : (p 2)\n"
+    proof.write_text(claim)
+    dag = run("--draw-answers", "--proof-graph", mixed, *depth)
+    assert dag == run("--compile-proof", proof, mixed)
+    for evidence in (claim, dag):
+        proof.write_text(evidence)
+        assert run("--verify-proof", proof, mixed) == "verified 2 LF obligations\n"
+
+    # A direct solution cannot license a draw while its sibling is open.
+    mixed.write_text(text.replace("%synth", "direct : t6\n%synth") + scalar)
+    error = run("--draw-answers", "--trace-draws", "--proof", "--synth-depth", "5", mixed, reject=True)
+    assert "unresolved" in error and "probability=" not in error
+    assert run("--draw-answers", *depth, mixed) == "p 2\n"
 
     # A longer proof can yield to its sibling. Both keep their addresses,
     # and a later law can require either one on an ordinary walk.
@@ -143,6 +186,8 @@ with tempfile.TemporaryDirectory() as d:
         required.write_text("%use foundation\n" + chain.read_text() +
                             f"law : eq t6 found ({rhs}) = refl t6 ({rhs})\n")
         assert run(*depth, "--proof", required) == expected
+        assert run("--proof", required) == expected
+        assert run("--synth-depth", "256", "--bits", bit, "--proof", required) == expected
 
     # One fill can run a deterministic recursive premise forever. Yield
     # its address and let the same continuation try other fills.

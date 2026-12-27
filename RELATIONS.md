@@ -3456,7 +3456,9 @@ the following totals, with masses written in binary.
 | Failure | 1 | 1/8 |
 
 With synthesis, the decoder covers the whole tree of bindings and query
-choices at the default synthesis depth. The query must have the same
+choices. The default synthesis depth is 4. Use `--synth-depth N` to
+change it. If any branch reaches the bound with unexplored alternatives,
+the census rejects the draw. The query must have the same
 head, arity, scalar sorts and implicit positions under every assignment.
 The walk charges numeric LF replay to the same `--steps` budget as the
 search. Each key retains its first checked witness for proof export,

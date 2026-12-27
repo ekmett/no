@@ -654,10 +654,7 @@ read : {0 a : type}. token a -o token a -o nat
         run(problem, *too_low, "--bit-depth", "14", "--proof", reject=True)
         alternatives(problem, [expected], "--synth-depth", str(steps), allow_cutoffs=True)
         graph = compile_proof(problem, "use = " + expected)
-        if steps == 4:
-            assert compile_proof(problem, run(problem, "--proof")) == graph
-        else:
-            run(problem, "--proof", reject=True)
+        assert compile_proof(problem, run(problem, "--proof")) == graph
         assert run(problem, "--proof-graph", "--synth-depth", "5") == graph
         assert run(problem, "--bit-depth", "14", "--synth-depth", "5", "--proof-graph") == graph
         reject_proof(problem.replace("(f a) e", "(f a) d").replace("(f a) sixth", "(f a) e"), graph)

@@ -67,7 +67,7 @@ solver leaves that hash unchanged.
 
 ## First checked LF graph
 
-Time ordinary `%synth` with existing binaries. Each sample runs
+Time `%synth` with existing binaries. By default each sample runs
 `no --proof-graph --steps 1000000 --synth-depth 4 SOURCE`, saves the
 complete graph and requires `no-check --verify-proof GRAPH SOURCE`.
 
@@ -84,6 +84,25 @@ The routing cases must save every rare input for the final ports. Earlier
 ports can use either kind. Only the order of adapters changes, plain first
 in `easy` and rare first in `scarce`. Repeat `--size` and `--case` to select
 widths and families.
+
+To compare each binary's ordinary search, pass `--synth-depth ordinary`
+to the Python driver. It omits the depth flag on both producer commands
+and records `"ordinary"` in `options.synth_depth`. Numeric depths from
+0 through 256 still pass through explicitly and remain JSON numbers.
+
+```sh
+python3 benchmarks/synthesis.py --synth-depth ordinary --baseline /path/to/earlier/no \
+  --case relays --case evidence --case transpose --json ordinary.json
+```
+
+These opt-in cases read the shipped [two-clock relay](../examples/relays.lno),
+[refutations and proofs](../examples/evidence.no) and
+[vector transpose](../examples/transpose.no) in place. `--size` affects
+only generated inputs. Each graph is replayed against the complete source.
+The driver's expected verdict counts the graph's `bind` lines and requires
+`verified 1 LF obligation` or `verified N LF obligations` for a larger count.
+The checker rejects missing or extra judgments. Omit `--lean` for these
+examples because they exceed the relative checker's current fragment.
 
 For a paired run, choose an available Linux CPU. Add `--lean` to require
 `no-lean --verify-relative SOURCE GRAPH` on every produced graph. Repeat

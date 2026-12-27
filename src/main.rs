@@ -48,7 +48,11 @@ fn help() {
     );
     println!("Read LF signatures, definitions, rules and queries. Use .lno for literate source.");
     println!(
-        "--synth-depth N bounds backward steps per %synth path (0 to {}, default 4).",
+        "--synth-depth N bounds backward steps per %synth path (0 to {}).",
+        lf::MAX_CHECK_DEPTH
+    );
+    println!(
+        "Ordinary first-answer search can reach depth {} by default. Addressed search and enumeration default to 4.",
         lf::MAX_CHECK_DEPTH
     );
     println!("--draw samples paths without replacement. --bit-depth N bounds address length.");

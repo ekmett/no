@@ -980,3 +980,99 @@ fn an_eliminator_can_erase_its_input() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn progressive_search_charges_the_complete_path() -> Result<(), String> {
+    let mut chain = String::from("t0:type\nz:t0\n");
+    for i in 1..=15 {
+        chain.push_str(&format!("t{i}:type\nstep{i}:t{} -o t{i}\n", i - 1));
+    }
+    let probe = |src: &str, fuel: usize, depth| -> Result<_, String> {
+        let mut k = Kernel::new(fuel);
+        let mut p = crate::discovery::parser(src)?;
+        crate::discovery::run(&mut p, &mut k, false, depth)?;
+        Ok((p.certificates, fuel - k.remaining_steps()))
+    };
+    let forced = format!("{chain}%synth chosen:t15");
+    let max = Depth(crate::lf::MAX_CHECK_DEPTH);
+    let fuel = crate::DEFAULT_STEPS;
+    // On a forced path progressive search pays for exactly one pass.
+    assert_eq!(
+        probe(&forced, fuel, None)?,
+        probe(&forced, fuel, Some(max))?
+    );
+
+    // Strictly finishing each shallow layer first would have to
+    // revisit an exponentially growing set before reaching a proof.
+    for i in 1..=15 {
+        chain.push_str(&format!("other{i}:t{} -o t{i}\n", i - 1));
+    }
+    let src = format!("{chain}%synth chosen:t15");
+    let (term, price) = probe(&src, fuel, None)?;
+    assert_eq!(replay(&Default::default(), &src, &term, fuel)?, 1);
+    assert!(probe(&src, price - 1, None).is_err());
+    for allowance in [price + 1, price + 1024, 2 * fuel] {
+        assert_eq!(probe(&src, allowance, None)?, (term.clone(), price));
+    }
+    Ok(())
+}
+
+#[test]
+fn abstracting_an_index_preserves_shared_arguments() -> Result<(), String> {
+    let height = 8192;
+    let mut k = Kernel::new(crate::DEFAULT_STEPS);
+    let add = k.lookup("add")?;
+    let mut term = k.push(Var(2));
+    for _ in 0..height {
+        let partial = k.push(App(add, term));
+        term = k.push(App(partial, term));
+    }
+    let mut written = HashSet::new();
+    let source = Candidates {
+        objects: &[],
+        scope: &Default::default(),
+    };
+    let mut search = Search::new(&mut k, source, &mut written);
+    for (index, expected) in [(2, 0), (1, 3)] {
+        let before = search.k.remaining_steps();
+        let mut body = search.abstract_index(term, index)?.unwrap();
+        // Two applications per level, a single add and one free variable.
+        assert_eq!(before - search.k.remaining_steps(), 2 * height + 2);
+        for _ in 0..height {
+            let App(partial, right) = search.k.node(body) else {
+                panic!()
+            };
+            let App(f, left) = search.k.node(partial) else {
+                panic!()
+            };
+            assert_eq!((f, left), (add, right));
+            body = left;
+        }
+        assert!(matches!(search.k.node(body),Var(i) if i == expected));
+    }
+    let lambda = search.k.lambda("j".into(), term);
+    assert_eq!(search.abstract_index(lambda, 2)?, None);
+    search.k.charge(search.k.remaining_steps() - height);
+    assert_eq!(
+        search.abstract_index(term, 2).unwrap_err(),
+        "LF step budget exhausted"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_index_motive_shifts_both_outer_and_inner_locals() -> Result<(), String> {
+    let src =
+        "idx:type\njoin:idx -> idx -> idx\ntoken:idx -> type\nresult:idx -> idx -> idx -> type\n\
+        elim:{0 n:idx}. token n -o (0 p:idx -> type) -> p n\n\
+        %synth chosen:(0 a n b:idx) -> token n -o result (join a n) (join n b) b";
+    let expected = checked(
+        src,
+        "a n b x => elim x (i => result (join a i) (join i b) b)",
+    )?;
+    let depth = Depth::default();
+    let (term, _) = ordinary(src, depth, crate::DEFAULT_STEPS)?;
+    assert_eq!(checked(src, &term)?, expected);
+    assert!(graph_rows(src, depth)?.0.contains(&expected));
+    Ok(())
+}

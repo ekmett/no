@@ -239,11 +239,10 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
             if !matches!(output, Output::JitProof) {
                 *jit = !modifiers.remove("--no-jit");
             }
-            let synthesis = match output {
-                Output::Normal | Output::Proof(_) => true,
-                Output::Decode { walk, .. } => !matches!(walk.mode, decoder::Mode::Answers),
-                _ => false,
-            };
+            let synthesis = matches!(
+                output,
+                Output::Normal | Output::Proof(_) | Output::Decode { .. }
+            );
             if synthesis && modifiers.remove("--synth-depth") {
                 *selected = depth;
             }

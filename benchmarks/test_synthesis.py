@@ -33,12 +33,32 @@ class Synthesis(unittest.TestCase):
                 row = bench.observe(args, binary, source, dag)
                 self.assertEqual(row["graph_sha256"], bench.digest(dag))
                 self.assertGreaterEqual(row["checked_ms"], row["producer_ms"] + row["replay_ms"])
+            evidence = bench.ROOT / "examples/evidence.no"
+            args.synth_depth = bench.depth("ordinary")
+            with patch("synthesis.subprocess.run", wraps=subprocess.run) as calls:
+                bench.observe(args, binary, evidence, dag)
+            self.assertNotIn("--synth-depth", calls.call_args_list[0].args[0])
+            self.assertGreater(dag.read_bytes().count(b"\nbind "), 1)
             args.synth_depth = 0
             with self.assertRaisesRegex(bench.ResourceLimit, "synthesis bound"):
                 bench.observe(args, binary, source, dag)
             args.steps = 1
             with self.assertRaisesRegex(bench.ResourceLimit, "step budget"):
                 bench.observe(args, binary, source, dag)
+
+    @patch("synthesis.subprocess.run")
+    def test_full_verdict(self, run):
+        args = SimpleNamespace(no_check="check", steps=100, synth_depth=bench.depth("4"),
+                               lean=None, timeout=1)
+        graph = b"NO-LF-1\nbind left 1 2\nbind right 1 3\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            dag = Path(tmp) / "proof.dag"
+            for verdict in (b"verified 1 LF obligation\n", b"verified 2 LF obligation\n"):
+                run.side_effect = [subprocess.CompletedProcess([], 0, data, b"") for data in (graph, verdict)]
+                with self.assertRaisesRegex(ValueError, "unexpected check verdict"):
+                    bench.observe(args, "no", "case.no", dag)
+            cmd = run.call_args_list[0].args[0]
+            self.assertEqual(cmd[cmd.index("--synth-depth") + 1], "4")
 
     @patch("synthesis.subprocess.run")
     def test_diagnostics(self, run):

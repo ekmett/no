@@ -82,6 +82,8 @@ fn preview<T>(
         false,
         None,
         |d, p, left| {
+            // Preview uses the ordinary scheduler without a depth option.
+            d.progressive = true;
             let start = *left;
             let mut proposal = None;
             let mut rejected = None;
@@ -102,6 +104,9 @@ fn preview<T>(
             k.check_budget()?;
             if d.available(*left) == 0 {
                 return Ok("budget_exhausted\n".into());
+            }
+            if d.deferred {
+                return Ok("no_answer\n".into());
             }
             if failure.is_none() {
                 failure = rejected;
@@ -273,7 +278,9 @@ fn drive(
             let mut bound = None;
             let attempt = request.follow(left, ordinary && !all, |k, goal| match goal {
                 Obligation::Fill(source, request) => {
-                    requested |= matches!(request, Request::Synthesize(_));
+                    let synthesis = matches!(request, Request::Synthesize(_));
+                    requested |= synthesis;
+                    d.progressive = synthesis && ordinary && !all && depth.is_none();
                     let proposal = fill(k, source, request, depth.unwrap_or_default(), d, p)?;
                     supplied |= proposal.is_some();
                     Ok(proposal)
@@ -310,6 +317,11 @@ fn drive(
             }
             if d.available(*left) == 0 {
                 return Ok("budget_exhausted\n".into());
+            }
+            if d.deferred {
+                // The scheduler still owns this interval. Do not
+                // publish a diagnostic from a suspended attempt.
+                return Ok("no_answer\n".into());
             }
             let attempt = match attempt {
                 Ok(Some(Attempt::Rejected(reason))) if census.is_some() => {
@@ -371,6 +383,11 @@ fn drive(
             }
         },
     )?;
+    // A census reaches the query after all declarations, even when it
+    // produces no keys. It does not set the first-answer flag.
+    if depth.is_some() && !requested && (accepted || census.is_some() && queried) {
+        return Err("--synth-depth requires a %synth request".into());
+    }
     if let Some(table) = census {
         if completion == Completion::Cutoff || !result.is_empty() {
             return Err(result.trim().into());
@@ -419,9 +436,6 @@ fn drive(
         } else if matches!(walk.mode, Mode::Address(_)) && rejected.is_some() || proof {
             return Err(result.trim().into());
         }
-    }
-    if depth.is_some() && !requested && (ordinary || accepted) {
-        return Err("--synth-depth requires a %synth request".into());
     }
     if project {
         request.project()?;
@@ -768,6 +782,37 @@ fn preview_charges_executed_steps_and_retries_parked_work() -> Result<(), String
             assert_eq!(paid, effort);
         } else {
             assert!(paid > effort);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn preview_charges_height_retries_and_honors_cancellation() -> Result<(), String> {
+    let fuel = crate::DEFAULT_STEPS;
+    for cancel in [false, true] {
+        let mut k = Kernel::new(fuel);
+        let stop = crate::lf::Interrupt::default();
+        k.set_interrupt(&stop);
+        let mut spent = 0;
+        let result = preview(&mut k, |k, d, p| {
+            d.lf_uniform(k, 2, p).unwrap();
+            k.tick()?;
+            spent += 1;
+            if d.defer(0) {
+                if cancel {
+                    stop.cancel();
+                }
+                return Ok(None);
+            }
+            Ok(Some(()))
+        });
+        if cancel {
+            assert!(result.unwrap_err().contains("cancelled"));
+        } else {
+            assert_eq!(result?, Some(()));
+            assert!(spent > 1);
+            assert_eq!(k.remaining_steps(), fuel - spent);
         }
     }
     Ok(())

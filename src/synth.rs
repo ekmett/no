@@ -225,7 +225,7 @@ impl Target {
     }
 }
 
-const DEFAULT_DEPTH: usize = 4;
+pub(crate) const DEFAULT_DEPTH: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Depth(usize);
@@ -237,6 +237,16 @@ impl Default for Depth {
 }
 
 impl Depth {
+    // A declaration and an editor hole use the same grammar on each
+    // retry. The decoder schedules when a deeper step may proceed.
+    fn for_path(self, decoder: &Decoder) -> Self {
+        if decoder.progressive {
+            Self(crate::lf::MAX_CHECK_DEPTH)
+        } else {
+            self
+        }
+    }
+
     pub fn parse(text: &str) -> Result<Self, String> {
         let max = crate::lf::MAX_CHECK_DEPTH;
         text.parse::<usize>()
@@ -317,6 +327,7 @@ pub(crate) fn path(
     p: &mut Pool,
 ) -> Result<Option<String>, String> {
     let census = d.census;
+    let depth = depth.for_path(d);
     let mut written = HashSet::new();
     let mut s = Search {
         limits: Limits {
@@ -330,7 +341,10 @@ pub(crate) fn path(
         ..Search::new(k, source, &mut written)
     };
     let Some(raw) = s.solve(ty, true, true, depth.0)? else {
-        let waiting = s.address.as_ref().is_some_and(|(d, _)| d.pending != 0);
+        let waiting = s
+            .address
+            .as_ref()
+            .is_some_and(|(d, _)| d.pending != 0 || d.deferred);
         if !waiting && (s.blocked || s.truncated()?) {
             d.unresolved();
         }
@@ -373,6 +387,10 @@ pub fn display(k: &mut Kernel, t: Id) -> Result<String, String> {
 }
 
 impl Search<'_> {
+    fn defer(&mut self, next: Option<usize>) -> bool {
+        next.is_some_and(|n| self.address.as_mut().is_some_and(|(d, _)| d.defer(n)))
+    }
+
     fn ordinary(&self) -> bool {
         self.address.as_ref().is_some_and(|(d, _)| d.ordinary())
     }
@@ -890,6 +908,14 @@ impl Search<'_> {
             && matches!(plans.first(), Some(Candidate::Rule(plan)) if plan.current().is_some())
         {
             decoder.prefer(count - 1);
+        }
+        // Prefer structural evidence over another recursive application.
+        // Direct witnesses and all siblings retain their original ranges.
+        if decoder.progressive
+            && !evidence.is_empty()
+            && !matches!(plans.first(),Some(Candidate::Rule(p)) if p.current().is_none() && p.resolve.is_none())
+        {
+            decoder.prefer(plans.len());
         }
         decoder.split(self.k, count);
         decoder.select(count, pool, |i, _| {
@@ -1709,17 +1735,40 @@ impl Search<'_> {
 
     // Abstract one local index from a first-order result type. If a dependent
     // eliminator consumes the input, try using this family as its motive.
-    fn abstract_index(&mut self, t: Id, index: usize) -> Option<Id> {
-        let node = match self.k.node(t) {
-            Var(i) => Var(if i == index { 0 } else { i + 1 }),
-            App(f, x) => App(
-                self.abstract_index(f, index)?,
-                self.abstract_index(x, index)?,
-            ),
-            Const | Num(_) | Integer(_) => return Some(t),
-            _ => return None,
-        };
-        Some(self.k.push(node))
+    fn abstract_index(&mut self, t: Id, index: usize) -> Result<Option<Id>, String> {
+        // Every child sees the same binder and index. Cache only in this
+        // abstraction so another local index gets its own substitution.
+        enum Step {
+            Visit(Id),
+            Apply(Id, Id, Id),
+        }
+        let mut done = std::collections::HashMap::new();
+        let mut pending = vec![Step::Visit(t)];
+        while let Some(step) = pending.pop() {
+            match step {
+                Step::Visit(id) => {
+                    if done.contains_key(&id) {
+                        continue;
+                    }
+                    self.k.tick()?;
+                    let body = match self.k.node(id) {
+                        Var(i) => self.k.push(Var(if i == index { 0 } else { i + 1 })),
+                        App(f, x) => {
+                            pending.extend([Step::Apply(id, f, x), Step::Visit(x), Step::Visit(f)]);
+                            continue;
+                        }
+                        Const | Num(_) | Integer(_) => id,
+                        _ => return Ok(None),
+                    };
+                    done.insert(id, body);
+                }
+                Step::Apply(id, f, x) => {
+                    let body = self.k.push(App(done[&f], done[&x]));
+                    done.insert(id, body);
+                }
+            }
+        }
+        Ok(Some(done[&t]))
     }
     // Test only the visible shape of each declaration. Inserting
     // implicits or reducing a flexible result can reveal a motive,
@@ -1813,7 +1862,7 @@ impl Search<'_> {
                     if !self.k.equal_at(domain, index_type, d)? {
                         continue;
                     }
-                    let Some(body) = self.abstract_index(goal, j) else {
+                    let Some(body) = self.abstract_index(goal, j)? else {
                         continue;
                     };
                     if !self.source.visible(self.k, body)? {
@@ -2037,10 +2086,12 @@ pub fn fill(
     partial: bool,
     written: &mut HashSet<Id>,
 ) -> Result<Option<Suggestion>, String> {
+    let depth = Depth::default().for_path(address.0);
     let mut s = Search {
         written,
         limits: Limits {
             resolution: crate::relational::eligible(k, source, goal.ty)?,
+            deeper: depth.0 > DEFAULT_DEPTH,
             credit: ports::Credit::new(k),
             ..Limits::default()
         },
@@ -2058,7 +2109,7 @@ pub fn fill(
         grades: goal.grades,
         names: goal.names,
     };
-    match s.solve(goal.ty, true, true, DEFAULT_DEPTH)? {
+    match s.solve(goal.ty, true, true, depth.0)? {
         Some(term) => Ok(Some(Suggestion {
             term,
             text: s.display(term)?,

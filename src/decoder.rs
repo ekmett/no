@@ -159,6 +159,9 @@ pub struct Decoder {
     den: Word,
 
     pub pending: usize,
+    pub(crate) progressive: bool,
+    height: usize,
+    pub(crate) deferred: bool,
     ordinary: bool,
     pub(crate) census: bool,
     preferred: Option<usize>,
@@ -200,6 +203,9 @@ impl Decoder {
             den: one(),
 
             pending: 0,
+            progressive: false,
+            height: crate::lf::MAX_CHECK_DEPTH,
+            deferred: false,
             ordinary: matches!(walk.mode, Mode::Ordinary),
             census: matches!(walk.mode, Mode::Answers),
             preferred: None,
@@ -307,6 +313,18 @@ impl Decoder {
     // suffix of an ordinary walk. Addresses and draws ignore hints.
     pub(crate) fn prefer(&mut self, index: usize) {
         self.preferred = Some(index);
+    }
+
+    // This is a scheduling yield, never a rejection. No fork means
+    // there is no sibling to service and restarting would waste work.
+    pub(crate) fn defer(&mut self, remaining: usize) -> bool {
+        if self.progressive
+            && self.origin.is_some()
+            && crate::lf::MAX_CHECK_DEPTH - remaining > self.height
+        {
+            self.deferred = true;
+        }
+        self.deferred
     }
 
     pub(crate) fn ordinary(&self) -> bool {
@@ -683,6 +701,10 @@ fn scheduled(
             let mut active = frontier.clone();
             let mut quantum = FIRST;
             let mut retry = None;
+            // Leave room for a final short application whose checked
+            // graph is also produced by a full backward rule.
+            let mut height = crate::synth::DEFAULT_DEPTH + 1;
+            let mut grow = false;
             let mut parked: Option<Parked> = None;
             let mut out = String::new();
             let mut shot = 0;
@@ -702,6 +724,10 @@ fn scheduled(
                         return Ok((out, Completion::Cutoff));
                     };
                     quantum = next;
+                    if grow {
+                        height = (height * 2).min(crate::lf::MAX_CHECK_DEPTH);
+                        grow = false;
+                    }
                     parked = None;
                     active = frontier.clone();
                     keep.clear();
@@ -742,6 +768,11 @@ fn scheduled(
                 d.bits = prefix;
                 d.random = Some((input, rng));
                 d.quantum = grant;
+                // An earned retry can go deeper straight away. Its
+                // prepaid watchdog still bounds the whole attempt.
+                if ordered && !extra {
+                    d.height = height;
+                }
                 if extra {
                     // The extra service was prepaid. Its cost, including
                     // repeated work, must not exceed what siblings paid.
@@ -755,8 +786,8 @@ fn scheduled(
                 if let Some(item) = &mut parked {
                     item.debt = item.debt.saturating_sub(spent);
                 }
-                let retry_prefix = if ordered && answer == "budget_exhausted\n" && parked.is_none()
-                {
+                let exhausted = answer == "budget_exhausted\n";
+                let retry_prefix = if ordered && (exhausted || d.deferred) && parked.is_none() {
                     Some(d.bits[..supplied].to_vec())
                 } else {
                     None
@@ -775,21 +806,34 @@ fn scheduled(
                 let range = d.range.as_ref().unwrap();
                 let lo = range.bound(bits, false).unwrap();
                 let hi = range.bound(bits, true);
-                if answer == "budget_exhausted\n" {
-                    if left != 0 {
+                if exhausted || d.deferred {
+                    if exhausted && left != 0 {
                         out.push_str("resource_limit\n");
                         return Ok((out, Completion::Cutoff));
                     }
-                    // A watchdog yield is not a failure. Park this subtree
-                    // for the current round only, retaining its live mass.
+                    // Park this subtree for the current round only.
+                    // The frontier retains the whole live interval.
                     if !extra {
                         active.remove(&lo, hi.as_deref());
                     }
                     // Ordinary siblings receive the same starting slice.
-                    // The next round covers a full doubling for every
-                    // parked path. Draws retain their immediate boost.
+                    // A watchdog yield doubles the next round's slice.
+                    // A height yield doubles its depth allowance instead.
+                    // Draws retain their immediate boost.
                     let next = d.quantum.saturating_mul(2);
                     if ordered {
+                        let (next, grant, debt) = if exhausted {
+                            (next, next, spent.saturating_add(d.quantum))
+                        } else {
+                            // The slice was not exhausted. Retain it in
+                            // the next round. Price an early retry at
+                            // twice the actual cost of reaching the yield.
+                            grow = true;
+                            let earned = spent.saturating_mul(2);
+                            // Pay also for replay before the first fork.
+                            // That prefix is bounded by this attempt.
+                            (quantum, earned, spent.saturating_add(earned))
+                        };
                         retry = Some(retry.unwrap_or_default().max(next));
                         if let Some(live) = retry_prefix {
                             // The path intersects its supplied live cylinder.
@@ -801,8 +845,8 @@ fn scheduled(
                             prefix.resize(width, b'0');
                             parked = Some(Parked {
                                 prefix,
-                                grant: next,
-                                debt: spent.saturating_add(d.quantum),
+                                grant,
+                                debt,
                             });
                         }
                     } else {
@@ -937,5 +981,56 @@ fn preferred_choices_preserve_all_address_intervals() -> Result<(), String> {
         visited.len(),
         choices.into_iter().map(|(n, _)| n).product::<usize>()
     );
+    Ok(())
+}
+
+#[test]
+fn progressive_retries_keep_the_live_interval() -> Result<(), String> {
+    use crate::lf::MAX_CHECK_DEPTH;
+    let budget = 1000;
+    let mut attempts = 0;
+    let mut deferred = 0;
+    let mut prepaid = 0;
+    let mut visited = std::collections::HashSet::new();
+    let (_, completion) = explore(
+        &Walk::ordinary(),
+        &mut Pool::new(),
+        budget,
+        true,
+        None,
+        |d, p, left| {
+            d.progressive = true;
+            prepaid += usize::from(d.ceiling < FIRST);
+            // Before the first fork there is nothing else to try.
+            assert!(!d.defer(0));
+            assert_eq!(*left, budget - attempts);
+            *left -= 1;
+            attempts += 1;
+            let mut path = Vec::new();
+            for (n, preferred) in [(3, 1), (5, 2), (3, 1)] {
+                let mut net = d.available(*left);
+                d.checkpoint(&mut net);
+                *left = d.total(net);
+                d.prefer(preferred);
+                path.push(d.uniform(n, p).unwrap());
+                // Each middle interval straddles a dyadic boundary. A
+                // paid retry can complete part of a deferred subtree
+                // before a later round reopens the rest.
+                if (path == [1] && d.defer(MAX_CHECK_DEPTH - 6))
+                    || (path == [1, 2] && d.defer(MAX_CHECK_DEPTH - 11))
+                {
+                    deferred += 1;
+                    return Ok("no_answer\n".into());
+                }
+            }
+            assert!(visited.insert(path));
+            Ok("no_answer\n".into())
+        },
+    )?;
+    assert_eq!(completion, Completion::Empty);
+    assert!(deferred > 0);
+    assert!(prepaid > 0);
+    assert_eq!(visited.len(), 45);
+    assert_eq!(attempts, deferred + visited.len());
     Ok(())
 }

@@ -92,7 +92,12 @@ impl Search<'_> {
             self.k.tick()?;
             match d.lf_uniform(self.k, 2, pool) {
                 Some(0) => break,
-                Some(_) if size < *remaining => size += 1,
+                Some(_) if size < *remaining => {
+                    size += 1;
+                    if d.defer(*remaining - size) {
+                        return Ok(None);
+                    }
+                }
                 Some(_) => {
                     // Larger terms and forms outside this grammar (e.g.
                     // indexed applications) remain an open obligation.
@@ -167,6 +172,9 @@ impl Search<'_> {
         target: Target,
     ) -> Result<Option<Plan>, String> {
         let needs = loop {
+            if self.defer(Some(open.remaining)) {
+                return Ok(None);
+            }
             let arg = if let Some(choices) = open.carriers.take() {
                 let (d, pool) = self.address.as_mut().unwrap();
                 let Some(i) = d.lf_uniform(self.k, choices.len(), pool) else {

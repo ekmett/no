@@ -1281,12 +1281,24 @@ through independent graph verification.
 ### Choosing a synthesis depth
 
 `no --synth-depth N` allows up to `N` backward steps per path in each
-`%synth` request. The default is 4. Use an integer from 0 through 256.
+`%synth` request. Use an integer from 0 through 256. An explicit depth
+fixes the same tree for ordinary and [addressed search](#addressing-synthesis-choices).
+
+Without this option, the kind of search determines the bound.
+
+* Ordinary search for a first answer can reach depth 256. It gives
+  shallower paths an early turn and keeps deeper paths available.
+  The same policy applies to publication and to checking complete
+  editor entries. An editor check need not run the queries.
+* `--bits`, `--draw`, `--luby`, `--bit-depth` and `--draw-answers`
+  default to depth 4. Asking for all answers with `%query all` also
+  defaults to 4. With `--draw-answers`, an explicit depth requires a
+  `%synth` request and the [whole census](RELATIONS.md#drawing-distinct-scalar-answers)
+  must still finish before a draw.
+
 Applying a backward rule costs one level along each path through its
 premises. Introducing a lambda or pair costs no levels.
-
-Ordinary and [addressed search](#addressing-synthesis-choices) use the
-same depth bound. At zero, search can still try a head alone or
+At zero, search can still try a head alone or
 applied to one or two atomic arguments. A nested premise inherits
 the remaining depth. An indexed elimination spends one level and
 passes the remainder to its premises. At depth zero the outer goal
@@ -1314,15 +1326,23 @@ start : slot 0
 next : {0 n : nat}. slot n -o slot (add n 1)
 %synth route : slot 6
 NO
+no --proof "$d/route.no"
 no --synth-depth 5 --proof "$d/route.no"
 no --synth-depth 5 --bits - "$d/route.no"
 no --synth-depth 5 --bit-depth 0 --proof-graph "$d/route.no" > "$d/route.dag"
 no-check --verify-proof "$d/route.dag" "$d/route.no"
 ```
 
-The default search reports `unresolved`. At depth 5 both searches can
-finish with the short application `next start`. Every choice is forced,
-so `--bits -` needs no further bits and `--bit-depth 0` suffices.
+The ordinary command follows this forced chain in one attempt.
+Depth 4 falls short. At depth 5 both searches can finish with the
+short application `next start`. Every choice is forced, so `--bits -`
+needs no further bits and `--bit-depth 0` suffices.
+
+To explore the tree used by ordinary first-answer search with no
+depth argument, give the addressed command `--synth-depth 256`.
+For example, `no --synth-depth 256 --range --bits - "$d/route.no"`
+finds the same chain. The traversal order can differ. Save the proof
+text or graph to keep an exact result independently of search.
 
 `--bit-depth` bounds address length. `--steps` limits work. Raising
 either leaves the backward depth unchanged. Keep the same synthesis
@@ -1657,10 +1677,20 @@ different fill can answer the query. Yielding preserves the interval.
 A retry can spend more steps on it without changing any choice's
 address or the `--synth-depth` bound.
 
-Once the active paths finish or yield, the next round increases the
-allowance for unfinished paths. Work spent on siblings can also earn
-an earlier retry while the round continues. This gives an expensive
-proof another chance even if its sibling has many alternatives.
+After a fork, ordinary first-answer search with no explicit depth
+can also yield when an application would pass five backward levels.
+This leaves room for four levels and a final short application that
+can also be reached through a backward rule. Search can try structural
+evidence before another unfinished application. All choices keep
+their intervals in the depth-256 tree.
+
+Once the active paths finish or yield, a round with a depth yield
+doubles that allowance up to 256. A step limit on a path can also
+grow between rounds. Only unfinished intervals return. Work spent
+on siblings can earn an earlier retry while the round continues.
+Such a retry may explore deeper immediately, within its earned
+step allowance. This gives an expensive proof another chance even
+if its sibling has many alternatives.
 
 The limit is cooperative. Work before the first choice can use the
 whole budget. Projection and individual operations can run until their

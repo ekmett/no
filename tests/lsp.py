@@ -542,6 +542,28 @@ def literate():
     assert doc("documentSymbol")[0]["name"] == "ident"
     assert change(15, [{"range": span(2, 3, 8), "text": "Still prose"}]) == []
     close(15)
+
+    # The same deep refinement must work as a synthesis directive and
+    # as a hole. Recheck the edit after undo and on a cold open.
+    relays = (examples / "relays.lno").read_text()
+    row = next(i for i, line in enumerate(relays.splitlines()) if line.startswith("> %synth relays"))
+    assert open_doc(relays) == []
+    apply(2, action(row, 2, 8))
+    hole = relays.replace("%synth relays", "relays").replace("b4)\n", "b4) = _\n")
+
+    def quickfix(version, ds):
+        missing, = ds
+        assert "Missing body of relays" in missing["message"]
+        fix, = doc("codeAction", range=missing["range"], context={"only": ["quickfix"], "diagnostics": ds})
+        edit, = fix["edit"]["documentChanges"]
+        assert edit["textDocument"] == {**td, "version": version}
+        apply(version + 1, edit["edits"])
+
+    quickfix(3, replace(3, hole))
+    quickfix(5, replace(5, hole))
+    close(6)
+    quickfix(7, open_doc(hole, 7))
+    close(8)
     uri, td = previous
 
 

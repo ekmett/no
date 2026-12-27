@@ -1157,7 +1157,13 @@ run(definition + "%check transpose 2 3 nat : vec 2 (vec 3 nat) -o vec 2 (vec 3 n
 run(definition.replace("replicate m nil", "replicate n nil"), "erased variable in live term")
 run(definition.replace("replicate m nil", "replicate 3 nil"), "type mismatch")
 assert run(transpose.replace("vec m (vec n a)","vec n (vec m a)"))[-1].endswith("x => x")
-run(transpose.replace(", m : nat,",", 0 m : nat,"), "unresolved")
+# At the old bound these controls must run to an inconclusive result.
+# Deeper search can use all its fuel but must never publish a proof.
+def missing_witness(src):
+    run(src, "unresolved", flags=("--synth-depth", "4"))
+    assert not run(src, ("unresolved", "LF step budget exhausted"), flags=("--proof",))
+
+missing_witness(transpose.replace(", m : nat,",", 0 m : nat,"))
 width = transpose.replace(", m : nat,", ", 1 m : nat,")
 run(width, "unresolved")
 linear_width = width.replace("replicate : n : nat,", "replicate : 1 n : nat,")
@@ -1576,7 +1582,7 @@ run("alpha : type\nbeta : type\n%synth consume : (alpha -o beta) -o (alpha + alp
 run("alpha : type\nbeta : type\n%synth no : alpha + beta -o alpha","unresolved")
 run("%synth true : lt 4 7\n%synth false : not (ne 7 7)")
 run("%synth no : not (lt 4 7)","unresolved")
-run(evidence.replace("fifteen = 15","fifteen = 5"),"unresolved")
+missing_witness(evidence.replace("fifteen = 15","fifteen = 5"))
 contra=(examples/"contra.no").read_text()
 dual=run(contra)
 assert "ok %contra reject = negative => inl (negative)" in dual

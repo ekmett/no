@@ -225,6 +225,9 @@ impl Search<'_> {
         goal: Id,
         depth: usize,
     ) -> Result<Step, String> {
+        if !matches!(rule, Evidence::Ready(..)) && self.defer(Some(depth - 1)) {
+            return Ok(Step::Return(None));
+        }
         Ok(match rule {
             Evidence::Ready(_, t) => Step::Return(Some(t)),
             Evidence::Inject(left, side) => {
@@ -272,6 +275,9 @@ impl Search<'_> {
         goal: Id,
     ) -> Result<Step, String> {
         self.k.tick()?;
+        if self.defer(plan.depth) {
+            return Ok(Step::Return(None));
+        }
         if let Some(ty) = plan.resolve {
             let (decoder, pool) = self.address.as_mut().unwrap();
             let Some(raw) = crate::relational::application(

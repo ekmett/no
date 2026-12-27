@@ -18,6 +18,20 @@ from cases import ROOT
 from solve import ResourceLimit, pinned
 
 
+GENERATED = ("pairs", "easy", "scarce")
+SHIPPED = {"ledger": "ledger.lno", "relays": "relays.lno",
+           "evidence": "evidence.no", "transpose": "transpose.no"}
+
+
+def depth(value):
+    if value == "ordinary":
+        return value
+    n = int(value)
+    if not 0 <= n <= 256:
+        raise argparse.ArgumentTypeError("depth must be ordinary or in 0..256")
+    return n
+
+
 def program(kind, n):
     if kind == "pairs":
         return ("ledger : type\n"
@@ -65,13 +79,19 @@ def invoke(cmd, timeout, expected=None):
 
 
 def observe(args, binary, source, dag):
+    bound = [] if args.synth_depth == "ordinary" else ["--synth-depth", str(args.synth_depth)]
     start = perf_counter_ns()
-    data = invoke([binary, "--proof-graph", "--steps", str(args.steps),
-                   "--synth-depth", str(args.synth_depth), source], args.timeout)
+    data = invoke([binary, "--proof-graph", "--steps", str(args.steps), *bound, source], args.timeout)
     produced = perf_counter_ns()
+    # These cases contain only synthesis requests. Replay against the
+    # original source rejects any missing, extra or mismatched judgment.
+    n = data.count(b"\nbind ")
+    if not n:
+        raise ValueError("graph contains no synthesis judgments")
+    verdict = f"verified {n} LF obligation{'s' if n != 1 else ''}\n".encode()
     dag.write_bytes(data)
     ready = perf_counter_ns()
-    invoke([args.no_check, "--verify-proof", dag, source], args.timeout, b"verified 1 LF obligation\n")
+    invoke([args.no_check, "--verify-proof", dag, source], args.timeout, verdict)
     checked = perf_counter_ns()
     row = dict(producer_ms=(produced - start) / 1e6, replay_ms=(checked - ready) / 1e6,
                checked_ms=(checked - start) / 1e6)
@@ -121,19 +141,19 @@ def main():
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--no-check", type=Path, default=os.getenv("NO_CHECK", ROOT / "target/release/no-check"))
     parser.add_argument("--lean", type=Path, help="also require this no-lean's relative check")
-    kinds = ("ledger", "pairs", "easy", "scarce")
-    parser.add_argument("--case", choices=kinds, action="append")
+    parser.add_argument("--case", choices=(*SHIPPED, *GENERATED), action="append")
     parser.add_argument("--size", type=int, action="append", help="generated widths (default 6 and 16)")
     parser.add_argument("--samples", type=int, default=5)
     parser.add_argument("--steps", type=int, default=1_000_000)
-    parser.add_argument("--synth-depth", type=int, default=4)
+    parser.add_argument("--synth-depth", type=depth, default=4, metavar="N|ordinary",
+                        help="pass depth 0..256 (default 4) or omit the producer flag with ordinary")
     parser.add_argument("--timeout", type=float, default=30)
     parser.add_argument("--cpu", type=int)
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
     sizes = args.size or [6, 16]
-    if args.samples < 1 or args.steps < 1 or min(sizes) < 2 or not 0 <= args.synth_depth <= 256:
-        parser.error("need positive samples and steps, size >= 2 and depth in 0..256")
+    if args.samples < 1 or args.steps < 1 or min(sizes) < 2:
+        parser.error("samples and steps must be positive, size must be at least 2")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("timeout must be positive and finite")
     if args.cpu is not None and (not hasattr(os, "sched_getaffinity")
@@ -150,10 +170,10 @@ def main():
     names = {k: dict(path=str(p), sha256=digest(p)) for k, p in tools.items()}
     cases = {}
     with pinned({args.cpu} if args.cpu is not None else None), TemporaryDirectory() as tmp:
-        for kind in dict.fromkeys(args.case or kinds):
-            for n in ([None] if kind == "ledger" else dict.fromkeys(sizes)):
-                if kind == "ledger":
-                    source = ROOT / "examples/ledger.lno"
+        for kind in dict.fromkeys(args.case or ("ledger", *GENERATED)):
+            for n in ([None] if kind in SHIPPED else dict.fromkeys(sizes)):
+                if kind in SHIPPED:
+                    source = ROOT / "examples" / SHIPPED[kind]
                 else:
                     source = Path(tmp) / f"{kind}{n}.no"
                     source.write_text(program(kind, n), encoding="utf-8")
