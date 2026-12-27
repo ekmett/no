@@ -597,9 +597,14 @@ def formedAt (σ : Signature) (ty : Raw) (fuel : Nat) : Option (Kernel.Class × 
   guard (σ.fuel = 1 ∧ σ.locals = [])
   forming σ ty fuel
 
-def checkAt (σ : Signature) (goal term : Raw) (fuel : Nat) : Option (Flow × Nat) := do
+-- Only a completed mismatch can continue. A failed preflight or an
+-- exhausted substitution returns none and loses the continuation.
+def attemptAt (σ : Signature) (a t : Raw) (fuel : Nat) := do
   guard (σ.fuel = 1 ∧ σ.locals = [])
-  let (some u,left) ← trying σ [] goal term fuel true | failure
+  trying σ [] a t fuel true
+
+def checkAt (σ : Signature) (goal term : Raw) (fuel : Nat) : Option (Flow × Nat) := do
+  let (some u,left) ← attemptAt σ goal term fuel | failure
   return (u,left)
 
 variable {σ : Signature}
@@ -607,13 +612,16 @@ variable {σ : Signature}
 private theorem closed (ok : σ.fuel = 1 ∧ σ.locals = []) : Meter.context σ [] = σ := by
   simp only [Meter.context,← ok.1,← ok.2]
 
+theorem attemptAt_exact :
+    attemptAt σ goal term fuel = some (some u,left) ↔ checkAt σ goal term fuel = some (u,left) := by
+  unfold checkAt
+  cases attemptAt σ goal term fuel with
+  | none => simp
+  | some p => obtain ⟨x,n⟩ := p; cases x <;> simp
+
 private theorem checkedAt (ok : checkAt σ goal term fuel = some (u,left)) :
     (σ.fuel = 1 ∧ σ.locals = []) ∧ trying σ [] goal term fuel true = some (some u,left) := by
-  simp [checkAt,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨fixed,out,n,run,result⟩ := ok
-  cases out with
-  | none => contradiction
-  | some v => cases result; exact ⟨fixed,run⟩
+  simpa [attemptAt,guard,Option.bind_eq_some_iff] using attemptAt_exact.mpr ok
 
 theorem formedAt_ok (ok : formedAt σ ty fuel = some (c,left)) :
     σ.formed ty = some c ∧ left < fuel := by
@@ -643,6 +651,43 @@ theorem formedAt_array (rows : Array Entry) (stop : Nat) (ty : Raw) (fuel : Nat)
 theorem checkAt_array (rows : Array Entry) (goal term : Raw) (fuel : Nat) :
     checkAt (arrayPrefix rows rows.size) goal term fuel = check rows goal term fuel true := rfl
 
+theorem attemptAt_ok {out : Option Flow} (hit : attemptAt σ goal term fuel = some (out,left)) :
+    σ.fuel = 1 ∧ σ.locals = [] ∧ σ.check goal term true = out ∧ left < fuel := by
+  simp [attemptAt,guard,Option.bind_eq_some_iff] at hit
+  exact ⟨hit.1.1,hit.1.2,by simpa only [closed hit.1] using trying_ok hit.2⟩
+
+namespace Meter
+
+private theorem current (σ : Signature) (once : σ.fuel = 1) : context σ σ.locals = σ := by
+  simp only [context,← once]
+
+-- Check a base head or a literal product in the same local telescope.
+def base (σ : Signature) (once : σ.fuel = 1) (t : Raw) (fuel : Nat) :
+    Paid fuel (σ.infer t true) := do
+  let ⟨n,paid⟩ ← reserve t fuel
+  let ⟨(some p,left),le,ok⟩ ← infer true σ σ.locals t n | failure
+  return ⟨(p,left),Nat.le_trans le (Nat.le_of_lt paid),by rw [current σ once] at ok; exact ok⟩
+
+def domain (σ : Signature) (once : σ.fuel = 1) (t : Raw) (fuel : Nat) :
+    Paid fuel (σ.formed t) := do
+  let ⟨n,paid⟩ ← reserve t fuel
+  let ⟨(c,left),le,ok⟩ ← formation σ σ.locals t n
+  return ⟨(c,left),Nat.le_trans le (Nat.le_of_lt paid),by rw [current σ once] at ok; exact ok⟩
+
+-- Each head contraction consumes the current term scan and rechecks
+-- the rebuilt term. A substitution is measured before it is copied.
+def head (σ : Signature) (once : σ.fuel = 1) (t : Raw) (fuel : Nat) :
+    Option {z : Raw × Nat // z.2 ≤ fuel ∧ Eliminators.Forward σ.env t z.1} := do
+  let ⟨(a,left),le,ok⟩ ← reveal σ σ.locals t fuel Signature.revealLimit t fuel (Nat.le_refl _) rfl
+  return ⟨(a,left),le,by
+    rw [current σ once] at ok
+    rw [← Option.some.inj ok]
+    exact Signature.reveal_forward ..⟩
+end Meter
+
+#print axioms attemptAt_ok
+#print axioms attemptAt_exact
+#print axioms Meter.head
 #print axioms formedAt_ok
 #print axioms checkAt_ok
 #print axioms formedAt_cost

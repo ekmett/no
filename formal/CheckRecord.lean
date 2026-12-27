@@ -1,6 +1,6 @@
 import OpenLawComparisonCaller
 import LFRelativeChain
-import EventProof
+import LFRelativeJoint
 import ClosedDispatch
 import ModuleFiles
 import SubjectTagSource
@@ -540,19 +540,19 @@ private def commands : List Command := [
     output (result.map No.EventText.Subject.Report.render) "no matching subject certificate",
   positional "--event-plan" "DAG SOURCE" fun args => do
     let [dag,source] := args | return 2
-    output (No.EventProof.planText (← read dag) (← readSource source))
+    output (No.EventRoute.planText (← read dag) (← readSource source))
       "invalid LF graph, source or event plan" IO.print,
   positional "--event-values" "ROWS DAG SOURCE" fun args => do
     let [rows,dag,source] := args | return 2
-    output (No.EventProof.valuesText (← read rows) (← read dag) (← readSource source))
+    output (No.EventRoute.valuesText (← read rows) (← read dag) (← readSource source))
       "rejected LF event assignment" IO.print,
   positional "--link-events" "DAG SOURCE PLAN RECORD" fun args => do
     let [dag,source,tape,record] := args | return 2
-    verdict (No.EventProof.linkText (← read dag) (← readSource source) (← read tape) (← read record))
+    verdict (No.EventRoute.linkText (← read dag) (← readSource source) (← read tape) (← read record))
       "accept event link" "rejected LF event link",
   positional "--verify-events" "ROWS DAG SOURCE" fun args => do
     let [rows,dag,source] := args | return 2
-    verdict (No.IndexEvents.validate (← read rows) (← read dag) (← readSource source))
+    verdict (No.EventRoute.validate (← read rows) (← read dag) (← readSource source))
       "accept events" "rejected LF events",
   positional "--answer-support" "SOURCE" fun args => do
     let [source] := args | return 2

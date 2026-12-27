@@ -179,6 +179,34 @@ with tempfile.TemporaryDirectory() as tmp:
     example = examples / "transpose.no"
     prove(example, run(no, "--proof", example), "transpose", both_layouts=True)
 
+    # The second goal pins the erased type of the first application.
+    # The final binding contributes a nonempty linear flow to this plan.
+    linked = ("a : type\nx : a\ny : a\npair : a -> a -> type\nout : type\n"
+              "rule : {0 t : type}. out\nrequires : out -> type\n"
+              "ok : requires (rule {pair x y})\n%synth chosen : out\n"
+              "%synth done : requires chosen\n%synth carry : a -o a\n")
+    source.write_text(linked)
+    dag.write_text(run(no, "--proof-graph", source))
+    run(checker, "--verify-proof", dag, source)
+    chronological = run(checker, "--events", dag, source)
+    rows.write_text(chronological)
+    plan.write_text(run(lean, "--event-plan", dag, source))
+    full.write_text(run(lean, "--event-values", rows, dag, source))
+    assert propagate(plan.read_text()) == (full.read_text(), False)
+    short.write_text(run(replay, "--boundary", plan, full))
+    for record in (full, short):
+        run(lean, "--link-events", dag, source, plan, record)
+    # Charging the erased type argument as an unrestricted operand
+    # would leave its empty footprint unchanged.
+    assert "arg 0 " in chronological
+    rows.write_text(chronological.replace("arg 0 ", "arg 2 ", 1))
+    run(checker, "--verify-events", rows, dag, source, reject=True)
+    run(lean, "--event-values", rows, dag, source, reject=True)
+    # The two assumptions still have the same types. The ordered source
+    # changed, so the earlier public plan no longer links to this graph.
+    replay_declarations(linked.replace("x : a\ny : a", "y : a\nx : a"),
+                        chronological, same_plan=False)
+
     # Equal empty footprints do not make the erased values interchangeable.
     # The public graph and lexical slot still fix the argument of f.
     base = "a : type\nb : type\nc : type\nf : a -o c\n"

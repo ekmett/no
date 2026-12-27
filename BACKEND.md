@@ -53,12 +53,12 @@ p=examples/apply.no
 "$check" --verify-events "$d/rows" "$d/graph" "$p"
 ```
 
-Both event commands accept opaque declarations and self-contained
-[`%data` blocks](#constructors-and-generated-cases) before a single
-`%synth` goal. They resolve the graph's constants against the source
+For a single `%synth`, both event commands accept opaque declarations
+and self-contained [`%data` blocks](#constructors-and-generated-cases).
+They resolve the graph's constants against the source
 signature and check that the canonical graph names the original goal.
-The graph supplies the syntax of the proposed term. The event machine
-checks the term itself independently of LF proof-term inference. It
+The graph supplies the syntax of the proposed term. The `NO-EVENTS-2`
+machine checks the term independently of LF proof-term inference. It
 supports variables, object constants, lambdas, application, additive
 pairs and projections, injections and case analysis. Types include atoms,
 nondependent linear or unrestricted arrows, products `A & B`, sums
@@ -66,6 +66,7 @@ nondependent linear or unrestricted arrows, products `A & B`, sums
 function can take a quantified type or an [indexed type](#natural-indices)
 such as `vec n a` as its argument.
 
+For [several bindings](#event-rows-for-several-bindings), the same commands use `NO-EVENTS-3`.
 Regenerate older tables with `--events`. Each line after
 `NO-EVENTS-2` has seven fields.
 
@@ -166,6 +167,42 @@ therefore needs no second walk of the term. `No.IndexEvents.validate_eq`
 proves this preserves the result for every source, graph and event string.
 The arithmetic planner still uses graph annotation to build its equations.
 Equivalence with Rust's parser, interning and traversal remains open.
+
+### Event rows for several bindings
+
+For a [sequence of relative LF goals](LF.md#checking-a-proof-relative-to-declarations),
+use the same commands on the whole graph. The [Rust LF kernel](src/core/linked_events.rs)
+checks each supplied body before later declarations can use it.
+`NO-EVENTS-3` records one usage flow per binding in source order.
+Each occurrence of shared syntax pays for its own use.
+
+| Row | Meaning |
+| --- | --- |
+| `skip` | The occurrence uses no linear resource. |
+| `blocked` | The variable is unavailable for live use. |
+| `read rank` | Read the zero-based linear rank, with the newest first. |
+| `arg 0 child`, `arg 2 child` | Erased or unrestricted argument. |
+| `bind 1 child` | Discharge a linear binder. |
+| `seq left right` | Use the function and then its argument. |
+| `root slot goal term flow` | Finish one binding at its original source and graph positions. |
+
+Rows start at one after the header, including every `root` row.
+Children and `flow` are earlier row numbers. The source slot counts
+all declarations and goals starting at one. `goal` and `term` are
+the two graph offsets on the original `bind` line plus one. The table
+ends with a newline. `--verify-events` checks the exact rows against
+the source and graph.
+
+For example, given `a : type`, `x : a`, `%synth first : a` and
+`%synth second : a`, two uses of `x` can reference the same graph node.
+
+```
+NO-EVENTS-3
+skip
+root 3 2 3 1
+skip
+root 4 2 3 3
+```
 
 ### Natural indices
 
@@ -404,8 +441,8 @@ The [transpose test](tests/event_proofs.py) checks the default residual
 layout and the `--expanded` layout against the same commitment, with
 both full and compact openings.
 
-[EventProof.lean](formal/EventProof.lean) builds the plan from the public
-graph and [decoded signature](formal/EventText.lean). It resolves names
+For a single binding, [EventProof.lean](formal/EventProof.lean) builds
+the plan from the public graph and [decoded signature](formal/EventText.lean). It resolves names
 and binder indices, derives type annotations and records the graph bytes
 as public constants. Each occurrence of a shared node has its own lexical
 context. Swapping two global handlers of the same type can leave numeric
@@ -486,6 +523,19 @@ takes the original rows directly. The commands also interoperate with
 `--verify-gold` on that plan. Only `--verify-gold-events` regenerates the
 plan from the graph and source and reports the graph-specific LF claim.
 Both modes retain the [sampling and binding assumptions](SOUNDNESS.md#lf-typing-for-a-public-graph).
+
+For [several bindings](#event-rows-for-several-bindings), the host checks
+the declarations and supplied terms in order. The arithmetic plan
+combines the usage flows in a [balanced tree](formal/LFRelativeJointFlow.lean).
+Each binding must discharge its own linear obligations. The public frame
+includes the graph and the full extracted source code, even unused
+declarations. Direct replay can succeed when the plan exceeds its limits.
+
+`--event-values` checks the rows and produces the integer record.
+`--link-events` checks the regenerated plan and the record without
+receiving the rows. A successful link establishes the judgment for the
+public graph under the declared assumptions. It identifies no particular
+row file.
 
 ### Linear applications from the source alone
 

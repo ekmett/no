@@ -151,8 +151,8 @@ diagnostics and timing.
 
 ### Checking a public LF graph
 
-Use this when the verifier needs to check **this caller**. The writer
-takes the event rows for the supplied graph. The verifier takes the
+Use this when the verifier needs to check **the supplied graph**.
+The writer takes event rows for that graph. The verifier takes the
 graph, source and proof. Both derive the same event plan in memory.
 
 ```sh
@@ -166,6 +166,36 @@ for mode in plain padded; do
   "$k" --verify-gold-events "$mode" "$d/graph" "$s" "$d/$mode.gold"
 done
 ```
+
+For several `%synth` goals in the
+[explicit relative fragment](../../LF.md#checking-a-proof-relative-to-declarations),
+the same commands issue one proof for the whole sequence. Try the
+following input in place of `examples/push.no` above.
+
+```
+a : type
+x : a
+y : a
+pair : a -> a -> type
+out : type
+rule : {0 t : type}. out
+requires : out -> type
+ok : requires (rule {pair x y})
+%synth chosen : out
+%synth done : requires chosen
+%synth carry : a -o a
+```
+
+The second goal uses the checked body of `chosen`. With
+`chosen = rule {pair x y}`, the constant `ok` supplies the proof.
+The final function must use its input once. Lean checks the types
+using the earlier definitions in the public graph. The integer plan
+checks usage for those derivations.
+
+The writer checks a chronological `NO-EVENTS-3` table covering all
+bindings. The public plan includes the graph and the extracted LF
+source in order. Changing an earlier definition can change the
+statement even if the usage assignment stays the same.
 
 Source and graph are each limited to 256 KiB. Rows are limited to
 4 MiB. Only the source path selects literate syntax. The usual plan

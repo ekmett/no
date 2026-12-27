@@ -1332,10 +1332,65 @@ combine : a -> b -o c
         proof.unlink()
 
 
+def linked_events():
+    source = root / "take.no"
+    rows = root / "events"
+    code = ("a : type\nx : a\ny : a\n%synth token : a\n"
+            "join : a -> a -o a\n%synth use : a -o a\n")
+    source.write_text(code)
+
+    def trace(token):
+        term.write_text(f"token = {token}\nuse = z => join token z\n")
+        dag.write_bytes(run(check, "--compile-proof", term, source))
+        term.unlink()
+        run(check, "--verify-proof", dag, source)
+        rows.write_bytes(run(check, "--events", dag, source))
+        values = run(lean, "--event-values", rows, dag, source)
+        return dag.read_bytes(), values, run(lean, "--event-plan", dag, source)
+
+    # Either earlier definition supports the very same later caller.
+    # The two plans must distinguish the original graphs even when the
+    # derived usage assignments coincide.
+    alternate, other, changed = trace("y")
+    graph, words, public = trace("x")
+    assert graph != alternate and public != changed and words == other
+    reordered = code.replace("x : a\ny : a", "y : a\nx : a")
+    source.write_text(reordered)
+    run(check, "--verify-proof", dag, source)
+    assert run(lean, "--event-plan", dag, source) != public
+    source.write_text(code)
+    events = rows.read_bytes()
+    assert events.startswith(b"NO-EVENTS-3\n")
+    rows.write_bytes(events[:events.rindex(b"root ")])
+    run(projection, "--prove-gold-events", "plain", dag, source, rows, proof,
+        reject=True, reason=b"LF event assignment")
+    assert not proof.exists()
+
+    for mode in ("plain", "padded"):
+        rows.write_bytes(events)
+        status = run(projection, "--prove-gold-events", mode, dag, source, rows, proof)
+        assert b"$values" not in status and b"NO-EVENTS-3" not in status
+        rows.unlink()
+        plan.write_bytes(public)
+        run(gold, "verify", mode, plan, proof)
+        plan.unlink()
+        args = ("--verify-gold-events", mode, dag, source, proof)
+        status = run(projection, *args)
+        assert b"typing and linear usage" in status and b"$values" not in status
+        dag.write_bytes(alternate)
+        run(projection, *args, reject=True)
+        dag.write_bytes(graph)
+        source.write_text(reordered)
+        run(projection, *args, reject=True)
+        source.write_text(code)
+        proof.unlink()
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     plan, term, dag, proof = (root / name for name in ("plan", "term", "graph", "proof"))
     event_proofs()
+    linked_events()
 
 
 def permutation_law(source):

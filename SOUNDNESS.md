@@ -1307,8 +1307,10 @@ guarantees.
 For `--verify-gold-events (plain|padded) DAG SOURCE PROOF`, fix the graph,
 source including syntax choice, mode and observer before sampling the
 ideal oracle. The [reader](formal/GoldEvents.lean) regenerates the
-[event plan](formal/EventProof.lean). Its public constants include the
-graph and, for reached case operators, the declaration manifest.
+[event plan](formal/LFRelativeJoint.lean). For a single binding,
+the public constants include the graph and, for reached case
+operators, the declaration manifest. A sequence binds the graph and
+the complete extracted LF source as separate length-delimited fields.
 Different files can give the same statement, for example when only
 literate prose changes.
 
@@ -1317,9 +1319,18 @@ without a valid quantitative reading of this graph under the supplied
 declarations. It uses the [same observer bound](formal/GoldSpineSound.lean)
 on the effective plan. Assignment existence reflects through any
 padded lowering. A canonical full record then satisfies the integer
-link, so `linked_manifest` gives the original graph reading, declaration
-checks and `Judgment.valid`. An indexed judgment assumes valid
-interpretations of the globals for its semantic conclusion.
+link. For one binding, `linked_manifest` gives the original graph
+reading, declaration checks and `Judgment.valid`. An indexed judgment
+assumes valid interpretations of the globals for its semantic conclusion.
+
+For several bindings, `GoldEvents.joint_sound` uses that bound for
+the whole sequence. The [sequence certificate](formal/LFRelativeChainSound.lean)
+requires the original roots in source order. Lean checks each type
+under the preceding declarations and the earlier bodies in this graph.
+The integer plan checks the usage flows from those derivations, with
+each binding starting and ending with an empty linear context.
+This claim is relative to the supplied assumptions. It does not certify
+other bodies of the same types or guarantee that search will find them.
 
 The writer's `prepared_rows` additionally proves direct replay of its
 actual rows. A received proof does not attest to a particular event

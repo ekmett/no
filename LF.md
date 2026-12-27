@@ -2719,9 +2719,18 @@ target/release/no --proof-graph "$d/pick.no" > "$d/pick.graph"
 
 Here `py` works for the second goal because the first result is `y`.
 A declaration between goals may also depend on an earlier answer.
-A chain of definitions can exceed the conversion support. For example,
-with a second binding equal to `first`, checking `py` at `p second`
-requires two unfoldings where the comparison currently permits one.
+
+Suppose instead that the first two goals both have type `a`, and the
+graph binds `first = y` and `second = first`. A third goal `p second`
+can use `py`. Lean unfolds both earlier results to compare `p second`
+with `p y`. If the first result were `x`, the same proof would fail.
+
+For [several bindings](formal/README.md#several-bindings-in-one-graph),
+Lean can follow earlier definitions and reduce applications while
+comparing types under binders. The comparison descends at most 256
+levels through the terms. Formation, unfolding and substitution share
+a budget of 32,768 × 256 work units across the file. When that budget
+runs out, the checker can reject a valid proof.
 
 #### One plan for both receipt proofs
 

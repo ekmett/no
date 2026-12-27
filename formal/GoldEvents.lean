@@ -1,4 +1,4 @@
-import EventProof
+import LFRelativeJoint
 import GoldSpine
 import GoldAdmission
 
@@ -30,7 +30,7 @@ def load (s : Files) : Option (String × String) := do
 
 def compile (s : Files) : Option (String × (String → Option String)) := do
   let (dag,code) ← load s
-  EventProof.stage dag code
+  EventRoute.stage dag code
 
 def plan (s : Files) := (compile s).map Prod.fst
 

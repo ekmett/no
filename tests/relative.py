@@ -92,6 +92,25 @@ with tempfile.TemporaryDirectory() as tmp:
     assert ids["first"][1] != ids["twin"][1]
     verify(different.replace("p twin", "p first"), change(graph, twin, first), reject=True)
 
+    # One earlier result is itself an earlier binding. Replacing it
+    # preserves the declarations and the types of every prior result,
+    # but py no longer has the required type at the final root.
+    chained = two + "%synth copy : a\n%synth last : p copy\n"
+    graph = bindings(chained, "first = x\ntwin = y\ncopy = twin\nlast = py\n")
+    ids = roots(graph)
+    verify(chained, change(graph, "def twin " + " ".join(ids["twin"]),
+                           "def first " + " ".join(ids["first"])), reject=True)
+
+    # Conversion can reduce checked functions under a product, or in
+    # the expected type of an operand inside a lambda.
+    functions = assumptions + "%synth f : a -o a\n%synth g : a -o a\n"
+    answers = "f = i => i\ng = i => f i\n"
+    bindings(functions + "copy : 0 i : a. p i -o p i\n"
+             "%synth last : 0 i : a. p (g i) -o p i\n", answers + "last = copy\n")
+    bindings(functions + "%synth h : a -o a\n%synth k : a -o a\n"
+             "take : (0 i : a. p (k i) -o p i) -o a\n%synth last : a\n",
+             answers + "h = i => g i\nk = i => h i\nlast = take (i t => t)\n")
+
     # Two bindings can reuse syntax addresses. A later def must still
     # name the exact earlier binding and cannot become opaque.
     shared = two + "%synth last : a\n"

@@ -63,11 +63,11 @@ private theorem checked (hit : loop rows ds roots past rev fuel = .ok (us,left))
         rename_i inside
         split at hit <;> try contradiction
         rename_i u remaining check
-        obtain ⟨typed,decrease⟩ := checkAt_ok check
+        obtain ⟨typed,decrease⟩ := converted_ok check
         obtain ⟨le,rest,same,tail⟩ := ih hit
         exact ⟨by omega,u::rest,by simpa using same,.bind
           ⟨atSlot,inScope_iff.mp inc,by simpa [sortClass] using formation,
-            inScope_iff.mp inside,LFRelative.derive typed⟩ tail⟩
+            inScope_iff.mp inside,typed⟩ tail⟩
       · exact next hit
 
 theorem derive_ok (ok : derive s roots = .ok (us,left)) :

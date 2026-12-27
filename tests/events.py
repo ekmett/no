@@ -373,6 +373,51 @@ with tempfile.TemporaryDirectory() as tmp:
         trace(source, run(no, "--proof", source))
 
     source = root / "goal.no"
+    # Graph sharing does not share usage: this lambda appears once in
+    # the syntax table, under a different grade at each binding.
+    def shared(left, right):
+        declarations = ["a : type", f"%synth first : a {left} a",
+                        "spare : a", f"%synth again : a {right} a"]
+        source.write_text("\n\n".join(declarations) + "\n")
+        evidence.write_text("first = u => u\nagain = v => v\n")
+        graph = run(checker, "--compile-proof", evidence, source)
+        evidence.unlink()
+        dag.write_text(graph)
+        run(checker, "--verify-proof", dag, source)
+        result = run(checker, "--events", dag, source)
+        assert result == run(no, "--events", dag, source)
+        verify(source, result)
+
+        header, *body = result.splitlines()
+        assert header == "NO-EVENTS-3"
+        goals = [i for i, line in enumerate(declarations, 1) if line.startswith("%synth")]
+        bindings = [line.split()[2:] for line in graph.splitlines() if line.startswith("bind ")]
+        assert bindings[0][1] == bindings[1][1]
+        roots = [(i, *map(int, line.split()[1:])) for i, line in enumerate(body, 1)
+                 if line.startswith("root ")]
+        assert len(roots) == len(bindings) == len(goals)
+        for (row, slot, ty, term, flow), ordinal, (goal, value) in zip(roots, goals, bindings):
+            assert (slot, ty, term) == (ordinal, int(goal) + 1, int(value) + 1)
+            assert flow == row - 1
+        return result, roots
+
+    other, _ = shared("->", "-o")
+    linked, (first, again) = shared("-o", "->")
+    reject(other)
+    # Root coordinates are one-based. Changing only the declaration
+    # slot, type, term or preceding flow breaks the chronological link.
+    reject(change(linked, "root", 1, lambda _: again[1]))
+    reject(change(linked, "root", 2, lambda _: again[2]))
+    reject(change(linked, "root", 3, lambda _: first[2]))
+    reject(change(linked, "root", 4, lambda _: again[4]))
+    reject(change(linked, "read", 1, lambda row: int(row[1]) + 1))
+    reject(change(linked, "bind", 1, lambda _: 2))
+    lines = linked.splitlines(keepends=True)
+    lines[first[0]], lines[again[0]] = lines[again[0]], lines[first[0]]
+    reject("".join(lines))
+    reject(linked.replace("NO-EVENTS-3", "NO-EVENTS-2"))
+    reject(linked + linked.splitlines()[-1] + "\n")
+
     # Use the declarations as written, including inferred constructor
     # parameters. Surface case syntax compiles to the generated eliminator.
     data = (examples / "data.no").read_text()

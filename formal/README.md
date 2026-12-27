@@ -1217,9 +1217,20 @@ root inspections share a separate 32,768 × 256 allowance.
 application work allowance across the entire sequence. Each term
 starts and ends with empty linear resources. [`Certificate.binding`](LFRelativeChainSound.lean)
 recovers the prefix before a chosen root, with transparent bodies
-exactly at the earlier checked goals. Type comparison can unfold one
-layer of a synthesized definition even beneath a family application.
-Additional alias indirections can cause rejection. Single-goal sources
+exactly at the earlier checked goals.
+
+[Term checking](LFRelativeConversion.lean) keeps every successful
+one-layer comparison and its remaining allowance. After a completed
+mismatch, the checker can spend the remainder on a [common reduct](LFRelativeJoin.lean).
+It unfolds previously checked bodies and contracts applications at
+the head. It compares operands, lambda bodies and matching products
+recursively, retaining the original binder grades. Each comparison
+path has depth at most 256. Substitution and scans share the same work
+budget, including when several references unfold the same definition.
+An exhausted attempt stops. Declaration formation and literal product
+arguments still use the original formation check.
+
+Single-goal sources
 keep their original interpretation, including refusals. The following
 absence and model tests apply to that single-goal judgment.
 
@@ -1746,8 +1757,8 @@ properties or rule out other LF proofs.
 
 ### LF events against a source signature
 
-To check the [seven-field events](../BACKEND.md#fixed-width-events) against
-both the original source and the compiled proof graph, run from the repository root.
+To check the [seven-field `NO-EVENTS-2` rows](../BACKEND.md#fixed-width-events)
+for a single binding against the source and graph, run from the repository root.
 
 ```sh
 cargo build --locked --release
@@ -1759,6 +1770,23 @@ target/release/no-check --compile-proof "$d/term" "$p" > "$d/dag"
 target/release/no-check --events "$d/dag" "$p" > "$d/rows"
 formal/.lake/build/bin/no-lean --verify-events "$d/rows" "$d/dag" "$p"
 ```
+
+The [event selector](LFRelativeJoint.lean) uses the source before
+interpreting the graph. For [several bindings](#several-bindings-in-one-graph),
+the same commands use [`NO-EVENTS-3`](../BACKEND.md#event-rows-for-several-bindings).
+A failed sequence check cannot fall back to a single goal. The host
+checks each term under the preceding definitions. `--verify-events`
+checks the canonical rows and an empty-to-empty usage run for every
+binding. The planner derives the [joint flow](LFRelativeJointFlow.lean)
+from the graph and source without reading rows.
+
+[`EventRoute.produced`](LFRelativeJointSound.lean) connects successful
+`--event-values` output to row validation and a valid integer link.
+`EventRoute.sound` recovers the sequence certificate from that link.
+For a sequence, `EventRoute.same` shows that any emitted plan with
+identical original slots must have the same graph and extracted source
+code. `EventRoute.unique` gives at most one checked integer input list
+for a plan in either format.
 
 [TextLines.lean](TextLines.lean) keeps blank rows and carriage returns
 when splitting on LF. A final LF closes the preceding row. Graphs and
@@ -3474,7 +3502,7 @@ the declared LF type and linear consumption of the input under the
 library assumptions. The library declarations give no equations for
 the contents of the resulting vectors.
 
-The [event proof commands](../BACKEND.md#proving-typing-and-linear-usage)
+For this single binding, the [event proof commands](../BACKEND.md#proving-typing-and-linear-usage)
 use the same graph and source. Only `--event-values` needs the seven-field
 rows. `--event-plan` and `--link-events` resolve each occurrence in its
 own public context. The linker checks the supplied plan against the

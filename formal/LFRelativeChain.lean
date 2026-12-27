@@ -1,4 +1,4 @@
-import LFRelative
+import LFRelativeConversion
 import LFRelativeRoots
 
 /- Earlier checked definitions and earlier opaque declarations are
@@ -38,7 +38,7 @@ def loop (rows : Array Entry) :
       if r.ordinal = past.size then
         unless sort = .object do throw .kind
         unless inScope past.size r.term do throw .graph
-        let some (u,more) := checkAt σ d.ty r.term left | throw .proof
+        let some (u,more) := converted σ d.ty r.term left | throw .proof
         loop rows ds roots (past.push (some r.term)) (u::rev) more
       else
         loop rows ds rs (past.push none) rev left

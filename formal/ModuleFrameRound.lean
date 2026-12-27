@@ -30,6 +30,17 @@ private theorem field_read (s : String) (tail : List Char) :
   rw [field,List.append_assoc,readField,number_read]
   simpa using split_read s.data tail []
 
+-- Two length-prefixed fields can carry arbitrary strings, including
+-- delimiters and newlines in either of them.
+theorem fields_injective {a b x y : String}
+    (eq : field a ++ field b = field x ++ field y) : a = x ∧ b = y := by
+  have first := congrArg readField eq
+  rw [field_read,field_read,Option.some.injEq,Prod.mk.injEq] at first
+  have last := congrArg (fun cs => readField (cs ++ [])) first.2
+  exact ⟨first.1,by simpa only [field_read,Option.some.injEq,Prod.mk.injEq,and_true] using last⟩
+
+#print axioms fields_injective
+
 private theorem file_read (role : Role) (f : File) (tail : List Char) :
     readFile role (file role f ++ tail) = some (f,tail) := by
   obtain ⟨stem,lit,text⟩ := f
@@ -181,6 +192,24 @@ private theorem packed (text : String) :
   · refine ⟨done ++ [tail],?_,by simp [eq]⟩
     simpa [finish,empty] using push prior (show unpack w [] 31 = some tail by
       simpa using read [] 31 (by omega))
+
+-- Prefix comparison survives the 31-byte chunking, independently
+-- of any following public literals in an enclosing record.
+theorem public_prefix {a b : String} (h : Compare.publicWords a <+: Compare.publicWords b) :
+    a.toUTF8.data.toList <+: b.toUTF8.data.toList := by
+  have pre : Compare.publicData a <+: Compare.publicData b := by
+    simpa [Compare.publicWords,Function.comp_def] using h.map (fun x => x.getD 0)
+  obtain ⟨rest,eq⟩ := pre
+  obtain ⟨l,first,raw⟩ := packed a
+  obtain ⟨r,last,more⟩ := packed b
+  rw [← eq] at last
+  unfold chunks at first last
+  simp [List.mapM_append,first,Option.bind_eq_some_iff] at last
+  obtain ⟨xs,_,rfl⟩ := last
+  rw [← raw,← more,List.flatten_append]
+  exact List.prefix_append ..
+
+#print axioms public_prefix
 
 -- The loop flushes after exactly 31 bytes. Count completed and pending
 -- bytes together to size the public suffix before allocating it.

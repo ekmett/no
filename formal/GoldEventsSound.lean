@@ -1,4 +1,5 @@
 import GoldEvents
+import LFRelativeJointSound
 import GoldValuesRecord
 import GoldLFSearchSound
 
@@ -11,7 +12,7 @@ open GoldProtocol (Mode)
 open Encoding (Bytes)
 open GoldFinish (Observer)
 open NativeWorld (hashes)
-open EventProof (planText valuesText linkText)
+open EventRoute (planText valuesText linkText validate)
 
 variable {s : Files} {text dag code record : String} {input : ByteArray}
     {mode : Mode} {hash : Suite} {proof tape : Bytes} {job : GoldWriterInput.Job}
@@ -31,18 +32,18 @@ theorem plan_iff : plan s = some text ↔
   | none => simp
   | some pair =>
     obtain ⟨d,c⟩ := pair
-    simp [EventProof.stage_plan,and_assoc]
+    simp [EventRoute.stage_plan,and_assoc]
 
 theorem assignment_iff : assignment s input = .ok (text,record) ↔
     ∃ dag code rows, load s = some (dag,code) ∧ rowsText input = some rows ∧
       planText dag code = some text ∧ valuesText rows dag code = some record := by
-  simp only [assignment,compile,Option.bind_eq_bind,←EventProof.stage_plan,←EventProof.stage_values]
+  simp only [assignment,compile,Option.bind_eq_bind,←EventRoute.stage_plan,←EventRoute.stage_values]
   cases load s with
   | none => simp
   | some pair =>
     obtain ⟨d,c⟩ := pair
     simp only [Option.bind_some,Option.some.injEq,Prod.mk.injEq,and_assoc]
-    cases st : EventProof.stage d c with
+    cases st : EventRoute.stage d c with
     | none => simp [st]
     | some info =>
       obtain ⟨t,make⟩ := info
@@ -51,28 +52,55 @@ theorem assignment_iff : assignment s input = .ok (text,record) ↔
       | some rows => cases eq : make rows <;> simp [st,eq]
 
 theorem assigned (hit : assignment s input = .ok (text,record)) :
-    plan s = some text ∧ ∃ dag code rows h stmt j words,
-      load s = some (dag,code) ∧ rowsText input = some rows ∧
-      EventText.header code = some h ∧ IndexEvents.statement h dag = some stmt ∧
-      EventProof.interpret h dag = some j ∧ IndexEvents.witness stmt rows = some words ∧
-      Boundary.record (j.tape dag) record = some words ∧
-      Record.check (j.tape dag) words = true ∧ j.valid := by
+    plan s = some text ∧ ∃ dag code rows, load s = some (dag,code) ∧
+      rowsText input = some rows ∧ validate rows dag code = true ∧
+      planText dag code = some text ∧ valuesText rows dag code = some record ∧
+      linkText dag code text record = true ∧ EventRoute.Holds dag code := by
   obtain ⟨d,c,r,ok,table,built,values⟩ := assignment_iff.mp hit
-  obtain ⟨h,stmt,j,xs,header,st,seen,witness,read,checked,valid⟩ :=
-    EventProof.values_evidence values
-  exact ⟨plan_iff.mpr ⟨_,_,ok,built⟩,d,c,r,h,stmt,j,xs,
-    ok,table,header,st,seen,witness,read,checked,valid⟩
+  obtain ⟨valid,_,_,_,compiled,linked,_⟩ := EventRoute.produced values
+  cases Option.some.inj (compiled.symm.trans built)
+  exact ⟨plan_iff.mpr ⟨_,_,ok,built⟩,d,c,r,ok,table,valid,built,values,linked,
+    EventRoute.sound linked⟩
 
 theorem writer_eq (hit : assignment s input = .ok (text,record)) :
     writer s input hash mode =
       GoldAdmission.prepareWriter hash 256 mode text.toUTF8 record.toUTF8 := by
   rw [writer,hit]; rfl
 
+-- Single sources retain the original statement and writer input.
+theorem compile_single (files : load s = some (dag,code)) (single : LFRelative.Sequence.parse code = none) :
+    compile s = EventProof.stage dag code := by
+  rw [compile,files]
+  exact EventRoute.stage_single single
+
+theorem single_reader (files : load s = some (dag,code)) (single : LFRelative.Sequence.parse code = none) :
+    prepare s hash mode =
+      match EventProof.planText dag code with
+      | none => .error badPlan
+      | some t => .ok (GoldAdmission.prepareReader hash 256 mode t) := by
+  rw [prepare,plan,compile_single files single,EventProof.stage_plan]
+  cases EventProof.planText dag code <;> rfl
+
+theorem single_writer {rows : String}
+    (files : load s = some (dag,code)) (single : LFRelative.Sequence.parse code = none)
+    (table : rowsText input = some rows)
+    (oldPlan : EventProof.planText dag code = some text)
+    (oldValues : EventProof.valuesText rows dag code = some record) :
+    writer s input hash mode =
+      GoldAdmission.prepareWriter hash 256 mode text.toUTF8 record.toUTF8 := by
+  obtain ⟨prior,values,_⟩ := EventRoute.single (dag:=dag) (rows:=rows)
+    (text:=text) (record:=record) single
+  exact writer_eq (assignment_iff.mpr ⟨dag,code,rows,files,table,prior.trans oldPlan,
+    values.trans oldValues⟩)
+
+#print axioms single_reader
+#print axioms single_writer
+
 -- This binds a successful *writer* to all its inputs. An arbitrary
 -- accepted packet makes no assertion about a submitted row file.
 theorem prepared_rows (ready : writer s input hash mode = .ok job) :
     ∃ d c rows t r, load s = some (d,c) ∧ rows.toUTF8 = input ∧
-      IndexEvents.validate rows d c = true ∧ valuesText rows d c = some r ∧
+      validate rows d c = true ∧ valuesText rows d c = some r ∧
       planText d c = some t ∧ linkText d c t r = true ∧
       GoldAdmission.prepareWriter hash 256 mode t.toUTF8 r.toUTF8 = .ok job := by
   cases result : assignment s input with
@@ -80,14 +108,10 @@ theorem prepared_rows (ready : writer s input hash mode = .ok job) :
   | ok pair =>
     obtain ⟨t,r⟩ := pair
     rw [writer_eq result] at ready
-    obtain ⟨d,c,rows,files,got,seen,values⟩ := assignment_iff.mp result
-    obtain ⟨h,stmt,j,ws,parsed,atGraph,_,replay,_⟩ := EventProof.values_evidence values
-    obtain ⟨raw,compiled,ok⟩ := EventProof.produced values
-    cases Option.some.inj (compiled.symm.trans seen)
-    refine ⟨d,c,rows,_,_,files,?_,?_,values,seen,ok,ready⟩
-    · simp [rowsText,guard,Option.bind_eq_some_iff] at got
-      exact got.2.2
-    · simp [IndexEvents.validate_witness,parsed,atGraph,replay]
+    obtain ⟨_,d,c,rows,files,got,valid,seen,values,ok,_⟩ := assigned result
+    refine ⟨d,c,rows,_,_,files,?_,valid,values,seen,ok,ready⟩
+    simp [rowsText,guard,Option.bind_eq_some_iff] at got
+    exact got.2.2
 
 #print axioms prepared_rows
 
@@ -116,7 +140,7 @@ theorem reader_eq (compiled : plan s = some text) :
     prepare s hash mode =
       GoldAdmission.prepareVerifier hash 256 mode text.toUTF8 none := by
   obtain ⟨_,_,_,built⟩ := plan_iff.mp compiled
-  obtain ⟨_,_,_,_,_,decoded⟩ := EventProof.emitted built
+  obtain ⟨_,decoded⟩ := EventRoute.emitted built
   have seen := GoldVerifierInput.decode_iff.mpr (GoldWire.canonical decoded).1
   simp [prepare,compiled,GoldAdmission.prepareVerifier,seen,GoldVerifierInput.query,
     GoldVerifierInput.sourceCheck,GoldAdmission.routeBytes,GoldAdmission.prepareReader]
@@ -126,11 +150,9 @@ theorem serialized (hit : assignment s input = .ok (text,record)) :
     ∃ p words, TextRecord.decodePlan text = some p ∧ Record.check p words = true ∧
       record = GoldValues.render words := by
   obtain ⟨d,c,rows,_,_,plan',values⟩ := assignment_iff.mp hit
-  simp [EventProof.valuesText,EventProof.fromRows,guard,Option.bind_eq_some_iff] at values
-  obtain ⟨_,p,ho,decode,_,_,inputs,_,valid,_,rfl⟩ := values
-  have eq : Compare.render p = text := by
-    simpa [EventProof.planText,ho,decode,guard] using plan'
-  exact ⟨p,inputs,eq ▸ decode,valid,rfl⟩
+  obtain ⟨_,_,p,xs,built,_,parsed,checked,spelling⟩ := EventRoute.produced values
+  cases Option.some.inj (built.symm.trans plan')
+  exact ⟨p,xs,parsed,checked,spelling⟩
 
 theorem ready_iff (s : Files) (input : ByteArray) (hash : Suite) (mode : Mode) :
     (∃ job, writer s input hash mode = .ok job) ↔
@@ -153,16 +175,47 @@ def Established (s : Files) :=
     planText dag code = some text ∧ linkText dag code text record = true
 
 def Holds (s : Files) :=
-  ∃ raw dag code h g j, GoldSpine.Original s.graph dag ∧ GoldSpine.Original s.source raw ∧
-    Literate.source s.path raw = .ok code ∧ EventText.header code = some h ∧
-    EventText.readGraph h dag = some g ∧ EventProof.interpret h dag = some j ∧
-    EventText.manifest h g = some j.payload ∧ j.valid
+  ∃ raw dag code, GoldSpine.Original s.graph dag ∧ GoldSpine.Original s.source raw ∧
+    Literate.source s.path raw = .ok code ∧ EventRoute.Holds dag code
 
 theorem Established.holds (ok : Established s) : Holds s := by
   obtain ⟨dag,code,_,_,input,_,link⟩ := ok
   obtain ⟨graph,raw,source,lit⟩ := load_iff.mp input
-  obtain ⟨h,g,j,parsed,seen,read,payload,_,_,valid⟩ := EventProof.linked_manifest link
-  exact ⟨raw,dag,code,h,g,j,graph,source,lit,parsed,seen,read,payload,valid⟩
+  exact ⟨raw,dag,code,graph,source,lit,EventRoute.sound link⟩
+
+theorem holds_iff (files : load s = some (dag,code)) :
+    Holds s ↔ EventRoute.Holds dag code := by
+  constructor
+  · rintro ⟨raw,d,c,graph,source,lit,ok⟩
+    cases Option.some.inj (files.symm.trans (load_iff.mpr ⟨graph,raw,source,lit⟩))
+    exact ok
+  · intro ok
+    obtain ⟨graph,raw,source,lit⟩ := load_iff.mp files
+    exact ⟨raw,dag,code,graph,source,lit,ok⟩
+
+theorem single_iff (files : load s = some (dag,code)) (single : LFRelative.Sequence.parse code = none) :
+    Holds s ↔ ∃ h g j, EventText.header code = some h ∧ EventText.readGraph h dag = some g ∧
+      EventProof.interpret h dag = some j ∧ EventText.manifest h g = some j.payload ∧ j.valid := by
+  rw [holds_iff files,EventRoute.Holds,single]
+
+theorem joint_iff {sch : LFRelative.Sequence.Schedule} (files : load s = some (dag,code))
+    (joint : LFRelative.Sequence.parse code = some sch) :
+    Holds s ↔ ∃ rs us, LFRelative.Sequence.Certificate code dag sch rs us := by
+  rw [holds_iff files,EventRoute.Holds,joint]
+
+-- The original public plan commits to the source and the supplied DAG
+-- before any mode-specific lowering of its arithmetic.
+theorem joint_frame {sch : LFRelative.Sequence.Schedule} {p : Record.Plan}
+    (files : load s = some (dag,code)) (joint : LFRelative.Sequence.parse code = some sch)
+    (compiled : plan s = some text) (decoded : TextRecord.decodePlan text = some p) :
+    ∃ front, p.slots = front ++ Compare.publicWords (LFRelative.Sequence.frame dag code) := by
+  obtain ⟨d,c,input,built⟩ := plan_iff.mp compiled
+  cases Option.some.inj (input.symm.trans files)
+  exact EventRoute.bound joint built decoded
+
+#print axioms single_iff
+#print axioms joint_iff
+#print axioms joint_frame
 
 theorem established_iff {p} (compiled : plan s = some text)
     (decoded : TextRecord.decodePlan text = some p) :
@@ -170,16 +223,12 @@ theorem established_iff {p} (compiled : plan s = some text)
   constructor
   · rintro ⟨d,c,t,r,files,plan',linked⟩
     cases Option.some.inj (compiled.symm.trans (plan_iff.mpr ⟨_,_,files,plan'⟩))
-    obtain ⟨_,_,ws,_,_,same,_,ok,_⟩ := EventProof.text_evidence linked
-    cases Option.some.inj (decoded.symm.trans same)
+    obtain ⟨ws,_,ok⟩ := (EventRoute.link_iff plan' decoded).mp linked
     exact ⟨ws,ok⟩
   · rintro ⟨ws,pass⟩
     obtain ⟨d,c,files,emitted⟩ := plan_iff.mp compiled
-    refine ⟨d,c,text,GoldValues.render ws,files,emitted,?_⟩
-    simp [planText,guard,Option.bind_eq_some_iff] at emitted
-    obtain ⟨_,_,got,db,rfl⟩ := emitted
-    cases Option.some.inj (db.symm.trans decoded)
-    simp [linkText,got,guard,db,GoldValues.record db pass,pass]
+    exact ⟨d,c,text,GoldValues.render ws,files,emitted,
+      (EventRoute.link_iff emitted decoded).mpr ⟨ws,GoldValues.record decoded pass,pass⟩⟩
 
 #print axioms established_iff
 #print axioms Established.holds
@@ -224,6 +273,14 @@ theorem sound (s : Files) (mode : Mode) (obs : Observer) :
       (fun ω => (∃ b ∈ obs.value (hashes ω), read s mode (hashes ω) b = true) ∧ ¬Holds s) :=
   reports s mode obs Established.holds
 
+theorem joint_sound {sch : LFRelative.Sequence.Schedule} (files : load s = some (dag,code))
+    (joint : LFRelative.Sequence.parse code = some sch) (mode : Mode) (obs : Observer) :
+    GoldSpine.ObserverBound (GoldSpine.monitorPlan (statement s mode) mode obs)
+      (fun ω => (∃ b ∈ obs.value (hashes ω), read s mode (hashes ω) b = true) ∧
+        ¬∃ rs us, LFRelative.Sequence.Certificate code dag sch rs us) := by
+  exact reports s mode obs (fun established => (joint_iff files joint).mp established.holds)
+
+#print axioms joint_sound
 #print axioms statement_iff
 #print axioms replay
 #print axioms sound

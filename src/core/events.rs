@@ -1,7 +1,8 @@
-//! Fixed-width derivations for a mixed telescope of objects, types,
+//! Version 2 uses fixed-width derivations for a mixed telescope of objects, types,
 //! natural indices and erased motives.
 //! The checked source supplies the goal and the types of constants. The DAG
-//! supplies syntax only. No LF proof-term checker runs to justify an event.
+//! supplies syntax only. No LF proof-term checker runs to justify a v2 event.
+//! The separate v3 route below projects chronological kernel-checked bindings.
 //!
 //! A row is (rule, code, environment, type, left, right, footprint).
 //! Addresses start at one, with zero denoting absence. Code points into the
@@ -13,6 +14,9 @@ use crate::lf::{INT, NAT};
 use crate::number::Word;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write};
+
+#[path = "linked_events.rs"]
+mod linked;
 
 const HEADER: &str = "NO-EVENTS-2\n";
 const LINEAR: usize = 1;
@@ -1072,6 +1076,15 @@ pub fn run(
     budget: usize,
 ) -> Result<String, String> {
     let mut parser = Parser::new(source)?;
+    if parser
+        .tokens
+        .iter()
+        .filter(|t| t.text == "%synth")
+        .nth(1)
+        .is_some()
+    {
+        return linked::run(modules, parser, source, dag, events, budget);
+    }
     let data = parser.tokens.iter().any(|t| t.text == "%data");
     if data && parser.tokens[0].is_module_directive() {
         return Err("event data declarations require a self-contained signature".into());

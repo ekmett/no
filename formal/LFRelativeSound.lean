@@ -155,6 +155,10 @@ private theorem decompose (e : Raw) : Inferred expand e ∧ Checked expand e := 
 theorem derive (ok : σ.check a t expand = some u) : Derives σ t a u :=
   (decompose (expand:=expand) t).2 _ _ _ ok
 
+theorem inferred {p : Spine} (ok : σ.infer t expand = some p) : Derives σ t p.ty p.flow :=
+  (decompose (expand:=expand) t).1 _ _ ok
+
+#print axioms inferred
 #print axioms derive
 #print axioms Derives.has
 
