@@ -1332,6 +1332,30 @@ combine : a -> b -o c
         proof.unlink()
 
 
+def factored_packet(source):
+    # Select a late stamp and a different seal. The source alone must
+    # determine the plan checked by the proof recipient.
+    source.write_text("tag : type\nred : tag\nblue : tag\nstamp : tag -> type\n"
+                      "seal : tag -> type\npacket : tag -> type\n"
+                      "send : (0 t : tag) -> stamp t -o seal t -o packet t\n" +
+                      "".join(f"s{i} : stamp red\nk{i} : seal red\n" for i in range(96)) +
+                      "%synth item : tag\n%query packet item\n")
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    term.write_text("item = red\n%check (send red s95 k0) : (packet item)\n")
+    dag.write_bytes(run(check, "--compile-proof", term, source))
+    term.unlink()
+    issue(source, "plain")
+    dag.unlink()
+    verify(source, "plain", claim=b"simultaneous LF inhabitation")
+
+
+with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    plan, term, dag, proof = (
+        root / path for path in ("plan", "term", "graph.lno", "proof.lno"))
+    factored_packet(Path(public) / "packet.no")
+
+
 def open_pattern(source):
     facts = """a : type
 x : a

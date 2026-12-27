@@ -1,4 +1,4 @@
-import LFSequenceRows
+import LFSequencePort
 import LFRelativeFrame
 import BoundaryText
 import ChoiceFrame
@@ -70,21 +70,20 @@ def authenticate (s : Schedule) (dag : String) : Option (List Root) := do
 namespace Target
 variable (t : Target source path)
 
-def decode (ws : List Nat) : Option (List Raw) := do
-  let xs ← Record.prepare t.tape ws
-  choose t.problem.rows ((t.block.decode (Record.values xs)).take t.problem.rows.length)
-
-def actuals (ws : List Nat) : Option (List Raw) := do
-  let xs ← Record.prepare t.tape ws
-  goals t.problem.rows ((t.block.decode (Record.values xs)).take t.problem.rows.length)
-
+-- The complete vector determines both components. The same visible
+-- proof head can be applied to distinct original arguments.
 def decodePair (ws : List Nat) : Option (List Raw × List Raw) := do
-  return (← t.actuals ws, ← t.decode ws)
+  let xs ← Record.prepare t.tape ws
+  t.problem.opening (t.block.decode (Record.values xs))
+
+def decode (ws : List Nat) := (t.decodePair ws).map Prod.snd
+
+def actuals (ws : List Nat) := (t.decodePair ws).map Prod.fst
 
 def project (dag : String) : Option (List Nat) := do
   let roots ← authenticate t.s dag
-  let js ← positions t.problem.rows (roots.map Root.actual) (roots.map Root.term)
-  t.block.encode (t.problem.reduced.lift js)
+  let js ← t.problem.index (roots.map Root.actual) (roots.map Root.term)
+  t.block.encode js
 
 def solve : Except String (List Nat) :=
   match ChoiceRelation.search t.problem.sizes t.problem.tests with

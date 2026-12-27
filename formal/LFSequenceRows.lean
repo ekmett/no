@@ -1,3 +1,5 @@
+import LFSequencePortTyping
+import LFSequenceTable
 import LFSequenceAlias
 import LFSequenceSpine
 import ChoiceResolvedLower
@@ -23,11 +25,16 @@ structure Candidate where
   captures : Option Requests
   -- None retains the original derivation. Some reserves a spine replay.
   spineFuel : Option Nat
+  template : Option Template := none
+  templateFuel : Nat := 0
 
 def Candidate.key (c : Candidate) := (c.actual,c.term)
 def Candidate.direct (c : Candidate) := c.immediate && c.captures.isNone
 def Candidate.requirements (c : Candidate) := c.needs ++ c.captures.getD []
-def Candidate.base (c : Candidate) := {c with captures := none}
+def Candidate.base (c : Candidate) :=
+  {c with captures := none, template := none, templateFuel := 0}
+
+def Candidate.form (c : Candidate) := c.template.getD (Template.fixed c.term)
 
 def Candidate.label (c : Candidate) : Nat :=
   if !c.binding then 0 else match c.term with
@@ -85,7 +92,7 @@ def assemble (start stop : Nat) (goal t : Raw) (binding : Bool)
   let asks ← matchSpines start stop (!binding) goal ty
   let direct := spineFuel.isNone && domain.isEmpty && forwardOnly start goal ty &&
     asks.all (fun (i,j) => asks.lookup i == some j)
-  return ⟨t,goal,domain ++ asks,direct,binding,none,spineFuel⟩
+  return ⟨t,goal,domain ++ asks,direct,binding,none,spineFuel,none,0⟩
 
 def offer (rows : Array Entry) (start stop : Nat) (goal t : Raw) (binding : Bool)
     (spineFuel : Option Nat) : Option Candidate := do
@@ -259,6 +266,7 @@ def propose (rows : Array Entry) (start count : Nat) (goals : List Site) (expand
     acc := {acc with current := [], earlier := acc.current.reverse :: acc.earlier}
   return acc.earlier.reverse
 
+deriving instance DecidableEq for Template
 deriving instance DecidableEq for Candidate
 
 -- Keep lexical positions separate from their resolved index values.
@@ -496,9 +504,12 @@ private def rows (ds : Array Entry) (start count : Nat) (sites : List Site)
 -- Each frame owns a checked prefix, its instantiated residual type and
 -- the cost of replaying its argument steps. Never rebuild the prefix
 -- when advancing to its next domain.
+private abbrev Pending := List (Spine × Nat × Eliminators.Telescope)
+
 private structure Menu where
   room : Nat
   rev : Row := []
+  deferred : Pending := []
 
 private def Menu.emit (m : Menu) (g : Site) (s : Spine) (start count replayFuel : Nat)
     (captures : Option Requests) : Work Menu := do
@@ -507,7 +518,7 @@ private def Menu.emit (m : Menu) (g : Site) (s : Spine) (start count replayFuel 
   let some c := assemble start g.stop g.ty s.term g.binding s.ty s.needs (some replayFuel) | return m
   unless admissible start count g c do return m
   guard (0 < m.room)
-  return ⟨m.room-1,{c with captures} :: m.rev⟩
+  return {m with room := m.room-1,rev := {c with captures} :: m.rev}
 
 private def finish (ds : Array Entry) (start count : Nat) (g : Site)
     (s : Spine) (spent : Nat) (m : Menu) : Work Menu := do
@@ -539,10 +550,14 @@ def advance (ds : Array Entry) (start stop : Nat) (s : Spine) (j : Nat) :
   return (trial,fuel-left)
 
 private def progress (ds : Array Entry) (start count : Nat) (idx : Index)
-    (g : Site) : Nat → Spine → Nat → Menu → Work Menu
+    (g : Site) (delay : Bool) : Nat → Spine → Nat → Menu → Work Menu
   | 0,s,spent,m => finish ds start count g s spent m
   | n+1,s,spent,m => do
     let .pi _ a _ := s.ty | return m
+    if delay && !g.binding && n > 0 then
+      pay (1 + weight s.ty)
+      if keyable s.ty then
+        return {m with deferred := (s,spent,(Eliminators.telescope s.ty).1)::m.deferred}
     pay (1 + 3*weight a)
     unless keyable a do return m
     let mut out := m
@@ -552,22 +567,21 @@ private def progress (ds : Array Entry) (start count : Nat) (idx : Index)
         if g.stop+3 ≤ j then break
         let (trial,cost) ← advance ds start g.stop s j
         if let some next := trial then
-          out ← progress ds start count idx g n next (spent+cost) out
+          out ← progress ds start count idx g delay n next (spent+cost) out
     return out
 
 -- A later dependent domain can restrict earlier choices. Keep
 -- independent products pending until those indexed rows are safe.
-private abbrev Pending := List (Spine × Eliminators.Telescope)
-
 private def independent (inputs : Eliminators.Telescope) : Work Bool := do
   for (_,a) in inputs do
     pay (1 + weight a)
     unless keyable a do return false
   return true
 
-private def admitted (idx : Index) (start count stop : Nat)
-    (inputs : Eliminators.Telescope) : Work Bool := do
+private def dimensions (idx : Index) (start count stop : Nat)
+    (inputs : Eliminators.Telescope) : Work (Nat × Nat) := do
   let mut fan := 1
+  let mut mass := 1
   for (_,a) in inputs do
     pay (1 + 3*weight a)
     let mut size := 0
@@ -576,19 +590,17 @@ private def admitted (idx : Index) (start count stop : Nat)
         pay 1
         if stop+3 ≤ j then break
         size := size+1
-    if size = 0 then return false
-    fan := fan * size
-    if fan > 4095 then return false
-  pay fan
-  return true
+    if size = 0 then return (0,0)
+    fan := min 4096 (fan * size)
+    mass := mass + size
+  return (fan,mass)
 
 -- Aim at the residual telescope of the actual goal, including a
 -- possible product. The result head must already be rigid.
 private def visit (ds : Array Entry) (start count : Nat) (idx : Index)
     (g : Site) (room : Nat) : Work (Row × Pending) := do
   pay (weight g.ty)
-  let mut delayed := []
-  let mut out := Menu.mk room []
+  let mut out := Menu.mk room [] []
   let (target,goal) := Eliminators.telescope g.ty
   let scan := 1 + weight g.ty
   for i in [:g.stop] do
@@ -607,18 +619,70 @@ private def visit (ds : Array Entry) (start count : Nat) (idx : Index)
       if Schema.object ds g.stop dom && Schema.object ds g.stop cod then continue
     let inputs := args.take n
     if n > 1 && (← independent inputs) then
-      delayed := (s,inputs)::delayed
+      out := {out with deferred := (s,0,inputs)::out.deferred}
     else
-      out ← progress ds start count idx g n s 0 out
-  return (out.rev.reverse,delayed.reverse)
+      out ← progress ds start count idx g true n s 0 out
+  return (out.rev.reverse,out.deferred.reverse)
+
+-- A group is provisional until validateGroup replays every lexical ID.
+-- The key separates distinct obligations even at the same result type.
+private def alternatives (ds : Array Entry) (start count : Nat) (idx : Index)
+    (s : Spine) (a : Raw) : Work (List (List Nat)) := do
+  let mut table : Std.HashMap (Raw × Requests) (List Nat) := {}
+  let mut order := []
+  for bucket in options idx start count a do
+    for j in bucket do
+      pay 1
+      let (trial,_) ← advance ds start ds.size s j
+      let some next := trial | continue
+      let key := (next.ty,next.needs)
+      pay (2*(1 + weight next.ty + next.needs.length))
+      let old := table.getD key []
+      if old.isEmpty then order := key::order
+      table := table.insert key (j::old)
+  return order.reverse.map fun key => (table.getD key []).reverse
+
+-- Keep only a representative on the shared continuation, charging
+-- every sibling now and reserving the same checks for registration.
+private def factor (ds : Array Entry) (start count : Nat) (idx : Index)
+    (g : Site) (root : Spine) (headCost : Nat) :
+    Nat → Spine → Nat → List (List Nat) → Menu → Work Menu
+  | 0,s,spent,rev,m => do
+    let t : Template := ⟨root.term,rev.reverse⟩
+    let fuel := headCost + spent + 2*(2*root.depth-1)
+    let found ← finish ds start count g s (headCost+spent) ⟨m.room,[],[]⟩
+    let mut out := m
+    for c in found.rev.reverse do
+      pay (fuel + t.args.length)
+      let next := {c with template := some t, templateFuel := fuel}
+      out := {out with rev := next::out.rev}
+    return {out with room := found.room}
+  | n+1,s,spent,rev,m => do
+    let .pi _ a _ := s.ty | return m
+    pay (1 + 3*weight a)
+    let mut out := m
+    for ids in ← alternatives ds start count idx s a do
+      let fuel ← get
+      let some (some rep,left) := validateGroup ds start ds.size s ids fuel | failure
+      guard (left < fuel)
+      set left
+      out ← factor ds start count idx g root headCost n rep (spent+(fuel-left)) (ids::rev) out
+    return out
 
 private def consume (ds : Array Entry) (start count : Nat) (idx : Index)
-    (g : Site) (jobs : Pending) (room : Nat) : Work Row := do
-  let mut out := Menu.mk room []
-  for (s,inputs) in jobs do
+    (g : Site) (jobs : Pending) (room : Nat) (pack : Bool) : Work Row := do
+  let mut out := Menu.mk room [] []
+  for (s,spent,inputs) in jobs do
     pay (1 + inputs.length)
-    unless ← admitted idx start count g.stop inputs do continue
-    out ← progress ds start count idx g inputs.length s 0 out
+    let (fan,mass) ← dimensions idx start count g.stop inputs
+    if fan == 0 then continue
+    -- This is an estimate. The full public placement checks all
+    -- branch-dependent inactive positions, frame and gate costs.
+    if pack && !g.binding && keyable s.ty && fan > mass then
+      out ← factor ds start count idx g s spent inputs.length s 0 [] out
+    else if fan ≤ 4095 then
+      pay fan
+      out ← progress ds start count idx g false inputs.length s spent out
   return out.rev.reverse
 
 private def deeper (ds : Array Entry) (start count : Nat) (idx : Index)
@@ -630,41 +694,113 @@ private def deeper (ds : Array Entry) (start count : Nat) (idx : Index)
   let mut room := 4095 - used
   let mut rev := []
   let mut todo := []
-  for g in sites, row in old, i in [:sites.length] do
+  for g in sites, i in [:sites.length] do
     let (indexed,jobs) ← if pins[i]?.join.isSome then pure ([],[])
       else visit ds start count idx g room
-    -- Cover an otherwise empty site before any optional products
-    -- at other sites. Never choose just one of its alternatives.
-    if row.isEmpty && indexed.isEmpty then
-      let more ← consume ds start count idx g jobs room
-      room := room - more.length
-      rev := more::rev
-      todo := (g,[])::todo
-    else
-      room := room - indexed.length
-      rev := indexed::rev
-      todo := (g,jobs)::todo
+    room := room - indexed.length
+    rev := indexed::rev
+    todo := (g,jobs)::todo
   let rows := if room < 4095 - used then some (append old rev.reverse) else none
   return (rows,todo.reverse)
 
 private def products (ds : Array Entry) (start count : Nat) (idx : Index)
-    (todo : List (Site × Pending)) (old : List Row) : Work (List Row) := do
+    (todo : List (Site × Pending)) (initial old : List Row)
+    (required pack : Bool) : Work (Option (List Row)) := do
   let used := old.foldl (fun n row => n + row.length) 0
   pay (todo.length + old.length + used)
   guard (used < 4095)
   let mut room := 4095 - used
   let mut rev := []
-  for (g,jobs) in todo do
-    let more ← consume ds start count idx g jobs room
-    room := room - more.length
-    rev := more::rev
-  guard (room < 4095 - used)
-  return rev.reverse
+  for (g,jobs) in todo, row in initial do
+    if row.isEmpty == required then
+      let more ← consume ds start count idx g jobs room pack
+      room := room - more.length
+      rev := more::rev
+    else
+      rev := []::rev
+  return if room < 4095 - used then some (append old rev.reverse) else none
 
 end Applications
 
--- Carry the unused budget and the same argument index across passes.
--- A wider attempt cannot displace an earlier published menu.
+def table (rows : List Row) : Template.Table :=
+  rows.map fun row => row.map fun c => (c.actual,c.form)
+
+def dimensions (rows : List Row) := Template.tableShape (table rows)
+def ports (rows : List Row) := ChoiceRelation.Port.layout (dimensions rows)
+
+-- No binding can acquire an alternative body here. Only terminal
+-- proof terms vary; their goal and their conversion requests are fixed.
+def Candidate.confirm (ds : Array Entry) (start count i : Nat) (c : Candidate) : Bool :=
+  match c.template with
+  | none => true
+  | some t => decide (count ≤ i) && c.spineFuel.isSome &&
+    (validTemplate ds start ds.size t c.templateFuel).any fun (s,_) =>
+      decide (s.term = c.term) && match c.term with
+        | .app .. => true
+        | _ => false
+
+def confirmed (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
+  let ds := s.decls.toArray
+  let count := s.targets.length
+  rows.zipIdx.all fun (r,i) => r.all (Candidate.confirm ds start count i)
+
+def compatible (rows : List Row) (p : ChoiceRelation.Partial.Reduction) : Bool :=
+  ChoiceRelation.preflight p.sizes p.tests &&
+    decide (rows.map List.length = p.sizes.take rows.length) &&
+    decide (ChoiceRelation.Port.layoutCost (dimensions rows) ≤ 4095) &&
+    decide (p.sizes.sum + (ChoiceRelation.Port.sizes (ports rows)).sum ≤ 4095) &&
+    Template.clear (table rows)
+
+-- Charge the envelope for reconstructing representative keys, testing
+-- each set of operand names and comparing templates within each row.
+-- Only a candidate with ports needs pairwise overlap checks.
+private def checkCost (rows : List Row) : Nat := Id.run do
+  let mut cost := 0
+  for row in rows do
+    let mut mass := 0
+    let mut active := 0
+    let mut partialMass := 0
+    for c in row do
+      let form := c.form
+      let n := 1 + weight c.actual + weight c.term + form.args.length + form.sizes.sum
+      mass := mass + n
+      unless form.args.isEmpty do
+        active := active + 1
+        partialMass := partialMass + n
+    cost := cost + 4*(mass + active*mass + row.length*partialMass)
+  return cost
+
+private def portWide (frame start : Nat) (rows : List Row) : Option (Layout start) := do
+  let ⟨p,h⟩ ← (Tier.resolved.lower (start+3) (factors rows)).attach
+  guard (compatible rows p)
+  let slots := ports rows
+  guard (Layout.room frame {p with
+    sizes := p.sizes ++ ChoiceRelation.Port.sizes slots
+    tests := p.tests ++ ChoiceRelation.Port.tests p.sizes.length slots})
+  return ⟨.resolved,rows,p,h⟩
+
+-- Compare a factored proposal against the actual public limits,
+-- including inactive operand digits. Only a failed placement with
+-- budget left may try the ordinary flat representation.
+private def extendRows (frame : Nat) (ds : Array Entry) (start count : Nat)
+    (idx : Applications.Index) (todo : List (Site × Applications.Pending))
+    (initial old : List Row) (required : Bool) (fuel : Nat) : Option (Layout start × Nat) := do
+  let mut left := fuel
+  for pack in [true,false] do
+    let (some rows,remaining) ← (Applications.products ds start count idx todo initial old
+      required pack).run left | failure
+    left := remaining
+    if rows.any (fun row => row.any (·.template.isSome)) then
+      let fee := checkCost rows
+      if fee ≤ left then
+        left := left-fee
+        if let some chosen := portWide frame start rows then return (chosen,left)
+    else
+      return (← wide frame start rows,left)
+  failure
+
+-- Preserve the already covered sites first. Empty sites share the
+-- next allowance before any optional products can spend it.
 private def augment (frame : Nat) (ds : Array Entry) (start count : Nat)
     (sites : List Site) (pins : Schema.Pins) (old : List Row) (fuel : Nat)
     (previous : Option (Layout start)) : Option (Layout start) := do
@@ -674,10 +810,13 @@ private def augment (frame : Nat) (ds : Array Entry) (start count : Nat)
   let some ((indexed,todo),rem) := (Applications.deeper ds start count idx sites pins seed).run left
     | prior
   let preferred := (indexed.bind (wide frame start)) <|> prior
-  let kept := (preferred.map Layout.rows).getD (indexed.getD seed)
-  let some (more,_) := (Applications.products ds start count idx todo kept).run rem
-    | preferred
-  wide frame start (Applications.append kept more) <|> preferred
+  let initial := (preferred.map Layout.rows).getD (indexed.getD seed)
+  let (covered,rest) ← match preferred with
+    | some plan => some (plan,rem)
+    | none => extendRows frame ds start count idx todo initial initial true rem
+  match extendRows frame ds start count idx todo initial covered.rows false rest with
+  | some (p,_) => return p
+  | none => return covered
 
 structure Problem (s : Schedule) where
   start : Nat
@@ -690,14 +829,19 @@ structure Problem (s : Schedule) where
     pins.size ≤ s.targets.length ∧ pinned pins rows
   formed : (LFRelative.formation s.decls.toArray s.decls 0 LFRelative.allowance).isSome
   checked : registered s start rows
+  templateCheck : confirmed s start rows
   matched : ∃ grant fuel, (replay s.decls.toArray s.queries.toArray start s.targets.length
     grant (probes s start rows) fuel).isSome
   reduced : ChoiceRelation.Partial.Reduction
   tier : Tier
   lowered : tier.lower (start+3) (factors rows) = some reduced
+  shape : compatible rows reduced
 
-def Problem.sizes {s : Schedule} (p : Problem s) := p.reduced.sizes
-def Problem.tests {s : Schedule} (p : Problem s) := p.reduced.tests
+def Problem.sizes {s : Schedule} (p : Problem s) :=
+  p.reduced.sizes ++ ChoiceRelation.Port.sizes (ports p.rows)
+
+def Problem.tests {s : Schedule} (p : Problem s) :=
+  p.reduced.tests ++ ChoiceRelation.Port.tests p.reduced.sizes.length (ports p.rows)
 
 def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
   let start := s.targets.head?.getD s.decls.length
@@ -725,11 +869,12 @@ def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
     let ⟨tier,rs,p,ok⟩ ← augment frame ds start count goals pins rs left previous <|> previous
     if h : rs.length = count + s.queries.length then
       if c : registered s start rs ∧ pins.size ≤ count ∧ pinned pins rs then
-        if same : probes s start rs = tests then
-          return ⟨_,rs,order.1,order.2,h,⟨_,_,_,_,ready,c.2⟩,
-            Option.isSome_iff_exists.mpr ⟨_,formed⟩,c.1,
-            ⟨grant,available,by rw [same]; exact Option.isSome_iff_exists.mpr ⟨_,validated⟩⟩,
-            p,tier,ok⟩
+        if extra : confirmed s start rs ∧ compatible rs p then
+          if same : probes s start rs = tests then
+            return ⟨_,rs,order.1,order.2,h,⟨_,_,_,_,ready,c.2⟩,
+              Option.isSome_iff_exists.mpr ⟨_,formed⟩,c.1,extra.1,
+              ⟨grant,available,by rw [same]; exact Option.isSome_iff_exists.mpr ⟨_,validated⟩⟩,
+              p,tier,ok,extra.2⟩
     failure
   else failure
 

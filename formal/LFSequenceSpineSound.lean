@@ -163,14 +163,30 @@ theorem Spine.Progress.typed (step : Progress ds start stop s j next)
   rw [Usage.run,usage]
   cases q <;> rfl
 
+-- The structural path erases the allowance while keeping the precise
+-- term, tagged arguments, residual types and conversion obligations.
+inductive Spine.Path (ds : Array Entry) (start stop : Nat) : Raw → Spine → Prop where
+  | root {j s} : beginAt ds stop j = some s → Path ds start stop (.atom j) s
+  | app {t s j next} : Path ds start stop t s → Progress ds start stop s j next →
+      Path ds start stop (.app t (.atom j)) next
+
+theorem Spine.Path.checked (path : Path ds start stop t s) :
+    s.term = t ∧ Typed ds start stop s := by
+  induction path with
+  | root hit => exact beginAt_ok hit
+  | app _ step ih =>
+    refine ⟨?_,step.typed ih.2⟩
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,rfl,_⟩ := step
+    simp [ih.1]
+
 private theorem replay_ok (hit : Spine.replay ds start stop t fuel = some (s,left)) :
-    left ≤ fuel ∧ s.term = t ∧ Spine.Typed ds start stop s := by
+    left ≤ fuel ∧ Spine.Path ds start stop t s := by
   induction t generalizing s left with
   | atom i =>
     rw [Spine.replay] at hit
     obtain ⟨a,read,done⟩ := Option.bind_eq_some_iff.mp hit
     cases done
-    exact ⟨Nat.le_refl _,beginAt_ok read⟩
+    exact ⟨Nat.le_refl _,.root read⟩
   | app fn x ih _ =>
     cases x <;> try contradiction
     rw [Spine.replay] at hit
@@ -178,19 +194,21 @@ private theorem replay_ok (hit : Spine.replay ds start stop t fuel = some (s,lef
     obtain ⟨_,step,done⟩ := Option.bind_eq_some_iff.mp rest
     split at done <;> try contradiction
     cases done
-    obtain ⟨before,same,typed⟩ := ih prior
+    obtain ⟨before,path⟩ := ih prior
     obtain ⟨lower,more⟩ := Spine.push_ok step
-    have progress := more _ rfl
-    refine ⟨Nat.le_trans (Nat.le_of_lt lower) before,?_,progress.typed typed⟩
-    obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,rfl,_⟩ := progress
-    simp [same]
+    exact ⟨Nat.le_trans (Nat.le_of_lt lower) before,.app path (more _ rfl)⟩
   | _ => contradiction
 
-theorem inferSpine_ok (hit : inferSpine ds start stop t fuel = some (s,left)) :
-    left < fuel ∧ s.term = t ∧ Spine.Typed ds start stop s := by
+theorem inferSpine_path (hit : inferSpine ds start stop t fuel = some (s,left)) :
+    left < fuel ∧ Spine.Path ds start stop t s := by
   obtain ⟨n,_,replay⟩ := Option.bind_eq_some_iff.mp hit
   obtain ⟨spent,ok⟩ := replay_ok replay
   exact ⟨Nat.lt_of_le_of_lt spent n.property,ok⟩
+
+theorem inferSpine_ok (hit : inferSpine ds start stop t fuel = some (s,left)) :
+    left < fuel ∧ s.term = t ∧ Spine.Typed ds start stop s := by
+  have ⟨spent,path⟩ := inferSpine_path hit
+  exact ⟨spent,path.checked⟩
 
 theorem inferSpine_typed (past : History) (sz : past.size = stop)
     (hit : inferSpine ds start stop t fuel = some (s,left))
@@ -202,6 +220,7 @@ theorem inferSpine_typed (past : History) (sz : past.size = stop)
 #print axioms matches_goal
 #print axioms Spine.push_ok
 #print axioms Spine.Progress.typed
+#print axioms inferSpine_path
 #print axioms inferSpine_ok
 #print axioms inferSpine_typed
 end No.LFSequencePlan

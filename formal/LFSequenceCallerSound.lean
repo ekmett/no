@@ -12,9 +12,8 @@ theorem Target.displayed_answers {source path out : String} {ws : List Nat}
     ∃ gs ts, t.decodePair ws = some (gs,ts) ∧ interpretPair t.s out = some (gs,ts) ∧
       Answers t.s t.problem.start ts gs := by
   obtain ⟨checked,gs,ts,pair,read⟩ := t.displayed shown
-  obtain ⟨terms,goals,decoded,actuals,valid⟩ := t.answers checked
-  have eq : (goals,terms) = (gs,ts) := by
-    simpa [Target.decodePair,decoded,actuals] using pair
+  obtain ⟨_,_,opened,valid⟩ := t.opened checked
+  have eq := Option.some.inj (opened.symm.trans pair)
   cases eq
   exact ⟨_,_,pair,read,valid⟩
 
@@ -45,8 +44,9 @@ theorem Target.displayed_query {source path out : String} {ws : List Nat} {i : N
   let source := "a : type\nx : a\ny : a\np : a -> type\npx : p x\npy : p y\n%query p X"
   let some p := target source "open.no" | return false
   let [row] := p.problem.rows | return false
-  let texts := (List.range row.length).filterMap fun i =>
-    (p.block.encode (p.problem.reduced.lift [i])).bind p.display
+  let texts := row.filterMap fun c => do
+    let full ← p.problem.index [c.actual] [c.term]
+    p.display (← p.block.encode full)
   return texts.contains "%check px : (p x)\n" && texts.contains "%check py : (p y)\n"
 
 -- Hidden visibility and the written alias survive a nested substitution.

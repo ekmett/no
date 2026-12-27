@@ -1,0 +1,188 @@
+import LFSequenceRowsSound
+import LFSequencePortTypingSound
+import LFSequenceTableSound
+
+/- Binding rows never acquire independent ports. Drawn query operands
+   can change proof terms but cannot change the installed history, the
+   actual goals, or the requests used to establish their conversions. -/
+namespace No.LFSequencePlan
+set_option autoImplicit false
+open Explicit (Raw)
+open LFRelative (Entry Derives InScope)
+open LFRelative.Sequence (Schedule History scope)
+open ChoiceRelation
+
+variable {s : Schedule} {rows : List Row} {row : Row} {js : List Nat} {ds : List (List Nat)}
+    {gs ts reps : List Raw} {i j : Nat} {c : Candidate} {t : Template} {term : Raw}
+
+private theorem representatives (drawn : Template.draw (table rows) js ds = some (gs,ts)) :
+    ts.length = rows.length ∧ goals rows js = some gs ∧ ∃ reps, choose rows js = some reps := by
+  induction rows generalizing js ds gs ts with
+  | nil =>
+    cases js <;> cases ds <;> cases drawn
+    exact ⟨rfl,rfl,[],rfl⟩
+  | cons r rs ih =>
+    cases js with
+    | nil => contradiction
+    | cons j js =>
+      cases ds with
+      | nil => contradiction
+      | cons d ds =>
+        simp [table,Template.draw,Option.bind_eq_some_iff] at drawn
+        obtain ⟨g,t,hit,x,_,ls,ys,rest,rfl,rfl⟩ := drawn
+        obtain ⟨c,get,rfl,rfl⟩ := hit
+        obtain ⟨sz,go,vs,ok⟩ := ih rest
+        exact ⟨congrArg Nat.succ sz,by simp [goals,get,go],c.term::vs,by simp [choose,get,ok]⟩
+
+private theorem drawn_at (p : Problem s)
+    (drawn : Template.draw (table p.rows) js ds = some (gs,ts))
+    (atRow : p.rows[i]? = some row) :
+    ∃ j c term d, js[i]? = some j ∧ row[j]? = some c ∧ gs[i]? = some c.actual ∧
+      ts[i]? = some term ∧ c.form.render d = some term ∧
+      c.confirm s.decls.toArray p.start s.targets.length i := by
+  obtain ⟨j,d,a,t,raw,digit,_,slot,render,g,body⟩ := Template.draw_at drawn
+    (by unfold table; rw [List.getElem?_map,atRow]; rfl)
+  rw [List.getElem?_map] at slot
+  obtain ⟨c,hit,eq⟩ := Option.map_eq_some_iff.mp slot
+  cases eq
+  have good := List.all_eq_true.mp p.templateCheck (row,i) (List.mem_zipIdx_iff_getElem?.mpr atRow)
+  exact ⟨j,c,raw,d,digit,hit,g,body,render,List.all_eq_true.mp good c (List.mem_of_getElem? hit)⟩
+
+private theorem fixed {d : List Nat} (none_ : c.template = none)
+    (read : c.form.render d = some term) : term = c.term := by
+  rw [Candidate.form,none_] at read
+  cases d <;> cases read
+  rfl
+
+private theorem unchanged (p : Problem s)
+    (drawn : Template.draw (table p.rows) js ds = some (gs,ts))
+    (opened : choose p.rows js = some reps) (before : i < s.targets.length) :
+    ts[i]? = reps[i]? := by
+  have atRow := List.getElem?_eq_getElem (l:=p.rows) (i:=i) (by rw [p.size]; omega)
+  obtain ⟨j,c,raw,_,digit,slot,_,body,render,confirmed⟩ := drawn_at p drawn atRow
+  obtain ⟨_,_,first,second,term⟩ := pick opened atRow
+  cases Option.some.inj (digit.symm.trans first)
+  cases Option.some.inj (slot.symm.trans second)
+  have empty : c.template = none := by
+    unfold Candidate.confirm at confirmed
+    split at confirmed
+    · assumption
+    simp [Nat.not_le.mpr before] at confirmed
+  rw [fixed empty render] at body
+  exact body.trans term.symm
+
+private theorem sameHistory (p : Problem s)
+    (drawn : Template.draw (table p.rows) js ds = some (gs,ts))
+    (opened : choose p.rows js = some reps)
+    (bound : i ≤ s.targets.length) (stop : Nat) :
+    history p.start ts i stop = history p.start reps i stop := by
+  suffices ts.take i = reps.take i by rw [history,history,this]
+  apply List.ext_getElem?
+  intro k
+  by_cases h : k < i
+  · simp [h,unchanged p drawn opened (Nat.lt_of_lt_of_le h bound)]
+  simp [List.getElem?_take,h]
+
+-- Registration checks the fixed prefix once and separately checks
+-- the representative as an ordinary spine. Determinism of the two
+-- paths identifies its exact residual type and requests.
+private theorem certified {rows : Array Entry} {start count : Nat} {ty : Raw} {needs : Requests}
+    (confirmed : c.confirm rows start count i) (changed : c.template = some t)
+    (derived : inferred rows start rows.size c.term c.spineFuel = some (ty,needs)) :
+    ∃ a left, validTemplate rows start rows.size t c.templateFuel = some (a,left) ∧
+      a.ty = ty ∧ a.needs = needs := by
+  simp only [Candidate.confirm,changed,Bool.and_eq_true,Option.isSome_iff_exists,
+    Option.any_eq_true,Prod.exists,decide_eq_true_eq] at confirmed
+  obtain ⟨⟨_,grant,credit⟩,a,left,checked,eq,app⟩ := confirmed
+  rw [credit] at derived
+  unfold inferred at derived
+  split at derived
+  · obtain ⟨⟨b,n⟩,again,result⟩ := Option.bind_eq_some_iff.mp derived
+    have anchor := validTemplate_zero checked
+    rw [eq] at anchor
+    have same := validTemplate_unique checked anchor again
+    cases result
+    exact ⟨a,left,checked,by rw [same],by rw [same]⟩
+  · split at app <;> grind
+
+private theorem query_term (p : Problem s)
+    (valid : Resolved.Valid (p.start+3) (factors p.rows) js)
+    (opened : choose p.rows js = some reps)
+    (atRow : p.rows[i]? = some row) (digit : js[i]? = some j) (slot : row[j]? = some c)
+    (confirmed : c.confirm s.decls.toArray p.start s.targets.length i)
+    (changed : c.template = some t) {d : List Nat} (render : t.render d = some term)
+    {pattern : Option LFRelative.Sequence.Query}
+    (proposed : (Site.mk s.decls.length c.actual false pattern).candidate s.decls.toArray
+      p.start s.targets.length c.term c.spineFuel = some c.base) :
+    InScope s.decls.length term ∧ ∃ u, Derives
+      (scope s.decls.toArray (history p.start reps s.targets.length s.decls.length))
+      term c.actual u ∧ Usage.run u [] = some [] := by
+  simp [Site.candidate,guard,Option.bind_eq_some_iff] at proposed
+  obtain ⟨offered,admit⟩ := proposed
+  simp [offer,assemble,guard,Option.bind_eq_some_iff] at offered
+  obtain ⟨ty,domain,get,_,needs,asks,eq⟩ := offered
+  have req : domain ++ needs = c.needs := congrArg Candidate.needs eq
+  have all : Satisfied s.decls.toArray (history p.start reps s.targets.length s.decls.length)
+      p.start s.decls.length (domain ++ needs) := by
+    rintro ⟨k,v⟩ mem _ _
+    have inside : (k,v) ∈ c.needs := req ▸ mem
+    simp only [admissible,Bool.false_or] at admit
+    have bounds := of_decide_eq_true (List.all_eq_true.mp admit (k,v) inside)
+    exact requested p opened atRow digit slot (Nat.le_refl _) _ valid
+      (List.mem_append_left (c.captures.getD []) inside) bounds
+  rw [Satisfied,List.forall_mem_append] at all
+  rw [← List.size_toArray] at get
+  obtain ⟨a,n,checked,rfl,rfl⟩ := certified confirmed changed get
+  have live : s.targets.length ≤ reps.length := by rw [(chosen_size opened).1,p.size]; omega
+  have size := history_size (start:=p.start) live p.bound
+  obtain ⟨u,typed,usage⟩ := validTemplate_typed _ (by simpa using size) checked all.1 render
+  obtain ⟨v,l,r⟩ := matches_goal _ asks all.2
+  exact ⟨by simpa using validTemplate_scope checked render,u,.convert typed ⟨v,r,l⟩,usage⟩
+
+-- Original declaration scope, history and all query judgments for the
+-- exact terms recovered from the selector rows and their operand digits.
+theorem Problem.draw_answers (p : Problem s)
+    (valid : Resolved.Valid (p.start+3) (factors p.rows) js)
+    (drawn : Template.draw (table p.rows) js ds = some (gs,ts)) :
+    Answers s p.start ts gs := by
+  obtain ⟨length,goals,reps,opened⟩ := representatives drawn
+  have old := p.answers valid opened goals
+  have installed := sameHistory p drawn opened (Nat.le_refl _)
+  refine ⟨p.order,p.bound,length.trans p.size,old.assumed,?_,?_,?_⟩
+  · intro i term before slot
+    rw [unchanged p drawn opened before] at slot
+    obtain ⟨d,decl,goal,proof⟩ := old.typed i term before slot
+    refine ⟨d,decl,goal,?_⟩
+    rw [Proven,sameHistory p drawn opened (Nat.le_of_lt before)]
+    exact proof
+  · intro j d later slot
+    rw [installed]
+    exact old.trailing j d later slot
+  · intro i q before
+    have within := (List.getElem?_eq_some_iff.mp before).choose
+    have atRow := List.getElem?_eq_getElem (l:=p.rows) (i:=s.targets.length+i)
+      (by rw [p.size]; omega)
+    obtain ⟨j,c,raw,d,digit,slot,goal,term,render,confirmed⟩ := drawn_at p drawn atRow
+    obtain ⟨a,x,g,t,match_,proof⟩ := old.queries i q before
+    cases Option.some.inj (goal.symm.trans g)
+    refine ⟨c.actual,raw,goal,term,?_,?_⟩
+    · rw [installed]; exact match_
+    rw [Proven,installed]
+    cases changed : c.template with
+    | none =>
+      obtain ⟨_,_,first,second,oldTerm⟩ := pick opened atRow
+      cases Option.some.inj (digit.symm.trans first)
+      cases Option.some.inj (slot.symm.trans second)
+      cases Option.some.inj (oldTerm.symm.trans t)
+      rw [fixed changed render]
+      exact proof
+    | some templ =>
+      obtain ⟨_,g,site,_,checked⟩ := registered_at p atRow
+      simp [siteAt,before,Nat.not_lt_of_ge (Nat.le_add_right s.targets.length i)] at site
+      subst g
+      have offered := (checked c (List.mem_of_getElem? slot)).2
+      rw [Candidate.form,changed] at render
+      exact ⟨proof.1,proof.2.1,query_term p valid opened atRow digit slot confirmed changed render offered⟩
+
+#print axioms Problem.draw_answers
+end No.LFSequencePlan

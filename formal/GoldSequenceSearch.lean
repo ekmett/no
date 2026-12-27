@@ -34,6 +34,16 @@ theorem encoded {valid : ChoiceRelation.Valid t.problem.sizes t.problem.tests js
   obtain ⟨cells,read⟩ := t.exact_record.mp hit
   exact ⟨words,cells,by simp [solveAt,found,hit],read⟩
 
+-- Reading back the terms and goals returned by search recovers
+-- the exact full vector, even when several operands share a type.
+theorem found_opening {valid : ChoiceRelation.Valid t.problem.sizes t.problem.tests js}
+    (found : ChoiceRelation.search t.problem.sizes t.problem.tests fuel = .found js valid) :
+    ∃ words gs ts, t.solveAt fuel = some words ∧ t.decodePair words = some (gs,ts) ∧
+      t.problem.index gs ts = some js ∧ Answers t.s t.problem.start ts gs := by
+  obtain ⟨words,cells,hit,ready,_,same⟩ := t.encoded found
+  obtain ⟨gs,ts,opened,index,typed⟩ := t.problem.decoded valid
+  exact ⟨words,gs,ts,hit,by simp [decodePair,ready,same,opened],index,typed⟩
+
 theorem solveAt_answers (ok : t.solveAt fuel = some ws) :
     Record.check t.tape ws = true ∧ ∃ ts gs,
       t.decode ws = some ts ∧ t.actuals ws = some gs ∧ Answers t.s t.problem.start ts gs := by
@@ -61,17 +71,18 @@ private theorem found_iff :
     obtain ⟨_,_,encoded,_⟩ := t.encoded found
     exact ⟨_,encoded⟩
 
--- The existential ranges over the candidates and tier preserved by
--- this particular compilation, before auxiliary values are added.
+-- Project away operand choices only for existence. Readback and
+-- graph linkage keep the complete vector and the original arguments.
 theorem represented_iff :
     (∃ words, Record.check t.tape words = true) ↔
       ∃ js, t.problem.tier.Valid (t.problem.start+3) (factors t.problem.rows) js := by
-  rw [t.record_choices]
   constructor
+  · rintro ⟨_,ok⟩
+    obtain ⟨_,valid,_⟩ := t.received ok
+    exact ⟨_,t.problem.selected valid⟩
   · rintro ⟨_,valid⟩
-    exact ⟨_,((Tier.lower_exact t.problem.lowered).mp valid).1⟩
-  · rintro ⟨_,valid⟩
-    exact ⟨_,(Tier.lower_complete t.problem.lowered valid).1⟩
+    obtain ⟨ws,ok,_⟩ := t.completeAt valid
+    exact ⟨ws,ok⟩
 
 theorem solve_iff
     (finished : ChoiceRelation.search t.problem.sizes t.problem.tests ≠ .exhausted) :
@@ -101,6 +112,7 @@ theorem solveAt_total :
 
 #print axioms solveAt_default
 #print axioms encoded
+#print axioms found_opening
 #print axioms solveAt_answers
 #print axioms represented_iff
 #print axioms solve_iff

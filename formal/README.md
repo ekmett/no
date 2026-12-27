@@ -1410,11 +1410,33 @@ lexical argument and uses the grade of the original binder.
 
 A later dependent domain can narrow earlier choices. The planner
 charges such spines as they advance and reserves the replay cost of
-each proposed term. With independent domains it checks the product of
-the candidate counts before expanding a head, skipping products above
-4,095. It covers otherwise empty sites before widening sites that
-already have candidates. Failure to fit that widening leaves the
-previous table intact.
+each proposed term. At a terminal query, the planner can also
+factor a suffix of independent operands. For example, after choosing
+`red` in `send : (0 t : tag) -> stamp t -o seal t -o packet t`,
+96 proofs of `stamp red` and 96 of `seal red` give 9,216 possible
+calls. Two lists of 96 positions suffice for that branch. The planner
+tries factoring when the estimated product of the argument counts,
+capped at 4,096, exceeds one plus their sum. The final capacity test
+includes all padding positions, the source frame and the actual gates.
+
+The [typed replay](LFSequencePortTypingSound.lean) checks every
+offered name at its own address. Alternatives share the remaining
+call only if the residual type and all requests on earlier bindings
+agree. Distinct requests stay in different groups, even when the
+result types coincide. The [original obligations](LFSequencePortAnswers.lean)
+use the selected proof term and the same history of earlier bindings.
+
+For each operand position the [layout](ChoicePortLayout.lean)
+gives each branch a consecutive range. One [observation](ChoicePortSound.lean)
+ties the selected range to the branch's original ordinal. A branch
+without that operand has just one padding position. [`Problem.complete_draw`](LFSequencePortSound.lean)
+and [`Target.complete_ports`](LFSequencePlanSound.lean) recover a
+checked record for every represented combination. Projection checks
+the exact goal, fixed prefix and operand names, including non-first
+positions. The ordinary flat expansion still skips products above
+4,095. The planner covers otherwise empty sites before widening
+already covered ones. A widening that exceeds the work or layout
+limits leaves the previous table intact.
 
 Natural literals match by exact value. For `fact : p 1 2`, the
 pattern `%query p 1 X` can select `%check fact : (p 1 2)`. A written
@@ -1437,8 +1459,11 @@ previous limits. It requires exact argument types and matches an
 earlier name in the goal against the immediate body selected for it.
 A failed assignment or graph cannot trigger a different table. [`Target.direct_graph`](LFSequencePlanSound.lean)
 shows how the wider table preserves a direct graph, even if inserted
-choices move its ordinals. Regenerate records and proofs if the
-public plan changes.
+choices move its ordinals. For a resolved table, [`Target.restricted_port_graph`](LFSequencePlanSound.lean)
+also preserves a graph selected from a filtered set of candidates.
+The containing table may reindex its branch, but every operand keeps
+its exact position within that branch. Regenerate records and proofs
+if the public plan changes.
 
 [`Target.answers`](LFSequencePlanSound.lean) recovers the selected
 goals and proof terms in order from any accepted record.

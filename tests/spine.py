@@ -454,6 +454,76 @@ with tempfile.TemporaryDirectory() as tmp:
             full.write_text(words)
             run(lean, "--link-spine", source, plan, full, dag)
 
+    # Two independent arguments give more callers than would fit as
+    # individual choices. Vary each one with the other held fixed.
+    def packets(n):
+        return ("tag : type\nred : tag\nblue : tag\nstamp : tag -> type\n"
+                "seal : tag -> type\npacket : tag -> type\n"
+                "send : (0 t : tag) -> stamp t -o seal t -o packet t\n" +
+                "".join(f"s{i} : stamp red\nk{i} : seal red\n" for i in range(n)))
+
+    def selected_graph(text):
+        term.write_text(text)
+        graph = run(check, "--compile-proof", term, source)
+        dag.write_text(graph)
+        row = run(lean, "--spine-values", dag, source)
+        return graph, row
+
+    def packet(body):
+        graph, row = selected_graph(f"item = red\n%check {body} : (packet item)\n")
+        readback(row, relative=True, expected_graph=graph)
+        return graph, row
+
+    goals = "%synth item : tag\n%query packet item\n"
+    plan_for(packets(96) + goals)
+    readback(relative=True)
+    choices = [packet(f"(send red s{i} k{j})") for i, j in [(0, 0), (95, 0), (95, 95)]]
+    assert len(set(row for _, row in choices)) == len(choices)
+    for graph, own in choices:
+        dag.write_text(graph)
+        for _, row in choices:
+            full.write_text(row)
+            run(lean, "--link-spine", source, plan, full, dag, reject=row != own)
+
+    # Selecting a direct fact leaves no operand choices. Identify the
+    # varying inputs from two actual calls, without assuming a layout.
+    plan_for(packets(96) + "ready : packet red\n" + goals)
+    _, direct = packet("ready")
+    _, left = packet("(send red s0 k0)")
+    _, right = packet("(send red s95 k95)")
+    changed = False
+    for active in (left, right):
+        mixed = " ".join(x if a != b else d for x, a, b, d in zip(
+            active.split(), left.split(), right.split(), direct.split(), strict=True)) + "\n"
+        if mixed != direct:
+            changed = True
+            full.write_text(mixed)
+            run(lean, "--link-spine", source, plan, full, reject=True)
+    assert changed
+
+    # Keep the dependent call available alongside the large family.
+    # Supplying either operand of large must preserve the other one.
+    for width in (45, 48, 63, 64):
+        plan_for("a : type\np : a -> type\nq : a -> type\n" +
+                 "".join(f"x{i} : a\n" for i in range(width)) +
+                 "px : p x0\nsend : (0 i : a) -> p i -o q i\nlarge : a -> a -> q x0\n%query q X\n")
+        records = set()
+        for body in ("send x0 px", f"large x0 x{width-1}", f"large x{width-1} x0"):
+            graph, row = selected_graph(f"%check ({body}) : (q x0)\n")
+            full.write_text(row)
+            run(lean, "--link-spine", source, plan, full, dag)
+            assert row not in records
+            records.add(row)
+
+    # A factor for each argument keeps a long ordinary application
+    # feasible. Round-trip a nonconstant choice without listing 8**40 terms.
+    plan_for("token : type\npacket : type\n" +
+             "".join(f"t{i} : token\n" for i in range(8)) +
+             "pack : " + "token -o " * 40 + "packet\n%query packet\n")
+    inputs = " ".join(f"t{i % 8}" for i in range(40))
+    graph, row = selected_graph(f"%check (pack {inputs}) : packet\n")
+    readback(row, relative=True, expected_graph=graph)
+
     # A comma inside braces preserves implicit visibility. Reusing the
     # graph should not let a plan cross a change of source bytes.
     push = ("vec : nat -> type -> type\n"

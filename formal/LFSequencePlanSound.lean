@@ -1,6 +1,6 @@
 import PlanLayout
 import LFSequencePlan
-import LFSequenceRowsSound
+import LFSequencePortSound
 import ChoiceResolvedSound
 
 /- Successful arithmetic replay recovers all the selected bodies
@@ -9,7 +9,6 @@ import ChoiceResolvedSound
 namespace No.LFSequencePlan
 set_option autoImplicit false
 open LFRelative.Sequence (Schedule Root)
-open Tier (lower_complete lower_exact lower_prefix)
 open Explicit (Raw)
 
 variable {source path code dag : String} {s : Schedule}
@@ -47,37 +46,63 @@ theorem solved (ok : t.solve = .ok words) : Record.check t.tape words = true := 
   cases ok
   exact ((t.exact_record.mp hit).choose_spec).2.1
 
+-- A checked record determines every ordinal, including any choices
+-- of individual operands. No projection to the head rows happens here.
 theorem received (ok : Record.check t.tape words = true) :
-    ∃ js, t.problem.tier.Valid (t.problem.start+3) (factors t.problem.rows) js ∧
-      t.block.encode (t.problem.reduced.lift js) = some words ∧
-      t.decode words = choose t.problem.rows js ∧ t.actuals words = goals t.problem.rows js := by
+    ∃ full, ChoiceRelation.Valid t.problem.sizes t.problem.tests full ∧
+      t.block.encode full = some words := by
   obtain ⟨xs,b,r,_⟩ := Record.check_iff.mp ok
-  have ready := Record.prepare_iff.mpr ⟨b,r⟩
-  have encoded := (t.exact_record.mpr ⟨xs,ready,ok,rfl⟩)
-  have valid := (ChoiceRelation.encode_iff t.built).mp (Option.isSome_iff_exists.mpr ⟨_,encoded⟩)
-  have proof := (lower_exact t.problem.lowered).mp valid
-  simp only [factors,List.length_map] at proof
-  exact ⟨_,proof.1,by rw [proof.2]; exact encoded,by simp [decode,ready,actuals]⟩
+  have encoded := t.exact_record.mpr ⟨xs,Record.prepare_iff.mpr ⟨b,r⟩,ok,rfl⟩
+  exact ⟨_,(ChoiceRelation.encode_iff t.built).mp (Option.isSome_iff_exists.mpr ⟨_,encoded⟩),encoded⟩
+
+private theorem read_encoded (hit : t.block.encode js = some words) :
+    t.decodePair words = t.problem.opening js := by
+  obtain ⟨xs,ready,_,same⟩ := t.exact_record.mp hit
+  simp [decodePair,ready,same]
+
+theorem opened (ok : Record.check t.tape words = true) :
+    ∃ gs ts, t.decodePair words = some (gs,ts) ∧ Answers t.s t.problem.start ts gs := by
+  obtain ⟨_,valid,encoded⟩ := t.received ok
+  obtain ⟨gs,ts,read,_,typed⟩ := t.problem.decoded valid
+  exact ⟨gs,ts,(t.read_encoded encoded).trans read,typed⟩
 
 theorem answers (ok : Record.check t.tape words = true) :
     ∃ ts gs, t.decode words = some ts ∧ t.actuals words = some gs ∧ Answers t.s t.problem.start ts gs := by
-  obtain ⟨js,valid,_,same,goalsEq⟩ := t.received ok
-  obtain ⟨ts,hit⟩ := can_open (rows:=t.problem.rows) (js:=js) (by
-    simpa [ChoiceRelation.Resolved.widths,factors,Function.comp_def] using (Tier.valid valid).choose_spec.within)
-  obtain ⟨gs,selected⟩ := chosen_goals hit
-  exact ⟨ts,gs,same.trans hit,goalsEq.trans selected,t.problem.answers (Tier.valid valid) hit selected⟩
+  obtain ⟨gs,ts,read,typed⟩ := t.opened ok
+  exact ⟨ts,gs,by simp [decode,read],by simp [actuals,read],typed⟩
 
 theorem sound (ok : Record.check t.tape words = true) : Established t.s :=
-  ⟨_,_,_,(t.answers ok).choose_spec.choose_spec.2.2⟩
+  ⟨_,_,_,(t.opened ok).choose_spec.choose_spec.2⟩
 
+-- Every valid choice of individual operands has its own record.
+-- No enumeration of the combinations is needed to open that record.
+theorem complete_draw {ds : List (List Nat)}
+    (valid : t.problem.tier.Valid (t.problem.start+3) (factors t.problem.rows) js)
+    (rendered : Template.draw (table t.problem.rows) js ds = some (gs,ts)) :
+    ∃ ws, Record.check t.tape ws = true ∧ t.decodePair ws = some (gs,ts) := by
+  obtain ⟨all,read,_⟩ := t.problem.complete_draw valid rendered
+  obtain ⟨ws,hit⟩ := Option.isSome_iff_exists.mp ((ChoiceRelation.encode_iff t.built).mpr all)
+  exact ⟨ws,(t.exact_record.mp hit).choose_spec.2.1,(t.read_encoded hit).trans read⟩
+
+theorem complete_ports {ds : List (List Nat)}
+    (valid : t.problem.tier.Valid (t.problem.start+3) (factors t.problem.rows) js)
+    (ports : ChoiceRelation.Port.Rows (dimensions t.problem.rows) js ds) :
+    ∃ gs ts ws, Template.draw (table t.problem.rows) js ds = some (gs,ts) ∧
+      Record.check t.tape ws = true ∧ t.decodePair ws = some (gs,ts) := by
+  obtain ⟨gs,ts,draw⟩ := Template.draw_exists (table:=table t.problem.rows) ports
+  obtain ⟨ws,ok,read⟩ := t.complete_draw valid draw
+  exact ⟨gs,ts,ws,draw,ok,read⟩
+
+-- Every previously represented tuple still opens to the exact goals
+-- and terms selected by its original rows.
 theorem completeAt (valid : t.problem.tier.Valid (t.problem.start+3) (factors t.problem.rows) js) :
     ∃ ws, Record.check t.tape ws = true ∧ t.decode ws = choose t.problem.rows js ∧
       t.actuals ws = goals t.problem.rows js := by
-  obtain ⟨full,short⟩ := lower_complete t.problem.lowered valid
-  obtain ⟨ws,hit⟩ := Option.isSome_iff_exists.mp ((ChoiceRelation.encode_iff t.built).mpr full)
-  obtain ⟨xs,bind,ok,same⟩ := t.exact_record.mp hit
-  simp only [factors,List.length_map] at short
-  exact ⟨ws,ok,by simp [decode,bind,same,short],by simp [actuals,bind,same,short]⟩
+  obtain ⟨full,gs,ts,valid,opened,chosen,actual⟩ := t.problem.anchor valid
+  obtain ⟨ws,hit⟩ := Option.isSome_iff_exists.mp ((ChoiceRelation.encode_iff t.built).mpr valid)
+  have read := (t.read_encoded hit).trans opened
+  exact ⟨ws,(t.exact_record.mp hit).choose_spec.2.1,
+    by simp [decode,read,chosen],by simp [actuals,read,actual]⟩
 
 theorem complete (valid : t.problem.tier.Valid (t.problem.start+3) (factors t.problem.rows) js)
     (opened : choose t.problem.rows js = some ts) :
@@ -86,13 +111,28 @@ theorem complete (valid : t.problem.tier.Valid (t.problem.start+3) (factors t.pr
   exact ⟨ws,ok,read.trans opened⟩
 
 theorem canonical (ok : Record.check t.tape words = true)
-    (display : t.decode words = some ts) (actual : t.actuals words = some gs) : ∃ js,
-    positions t.problem.rows gs ts = some js ∧ t.block.encode (t.problem.reduced.lift js) = some words := by
-  obtain ⟨js,_,enc,choose,goals⟩ := t.received ok
-  exact ⟨js,t.problem.position.mpr ⟨choose.symm.trans display,goals.symm.trans actual⟩,enc⟩
+    (display : t.decode words = some ts) (actual : t.actuals words = some gs) : ∃ full,
+    t.problem.index gs ts = some full ∧ t.block.encode full = some words := by
+  obtain ⟨full,valid,encoded⟩ := t.received ok
+  obtain ⟨_,_,found,index,_⟩ := t.problem.decoded valid
+  have read := (t.read_encoded encoded).trans found
+  simp only [decode,actuals,read,Option.map_some,Option.some.injEq] at display actual
+  exact ⟨full,by rw [←display,←actual]; exact index,encoded⟩
+
+theorem record_iff :
+    (∃ full, t.problem.index gs ts = some full ∧ t.block.encode full = some words) ↔
+      Record.check t.tape words = true ∧ t.decode words = some ts ∧ t.actuals words = some gs := by
+  constructor
+  · rintro ⟨full,index,encoded⟩
+    have valid := (ChoiceRelation.encode_iff t.built).mp (Option.isSome_iff_exists.mpr ⟨_,encoded⟩)
+    have read := (t.read_encoded encoded).trans (t.problem.index_ok index valid)
+    exact ⟨(t.exact_record.mp encoded).choose_spec.2.1,
+      by simp [decode,read],by simp [actuals,read]⟩
+  · rintro ⟨ok,terms,actuals⟩
+    exact t.canonical ok terms actuals
 
 -- A single proof can inhabit different convertible goals. Recover
--- the exact ordinal only after both components are known.
+-- the exact ordinals only after both components are known.
 theorem unique {other : List Nat} (ok : Record.check t.tape words = true)
     (valid : Record.check t.tape other = true)
     (same : t.actuals words = t.actuals other ∧ t.decode words = t.decode other) :
@@ -106,18 +146,7 @@ theorem project_iff : t.project dag = some words ↔
     ∃ roots, authenticate t.s dag = some roots ∧ Record.check t.tape words = true ∧
       t.decode words = some (roots.map Root.term) ∧
       t.actuals words = some (roots.map Root.actual) := by
-  simp [project,Option.bind_eq_some_iff]
-  constructor
-  · rintro ⟨roots,read,js,pos,enc⟩
-    obtain ⟨xs,bind,ok,same⟩ := t.exact_record.mp enc
-    obtain ⟨choose,goal⟩ := t.problem.position.mp pos
-    have len := (chosen_size choose).2
-    have first : (t.problem.reduced.lift js).take t.problem.rows.length = js := by
-      have count : js.length = (factors t.problem.rows).length := by simp [factors,len]
-      simpa [factors] using lower_prefix t.problem.lowered count
-    exact ⟨roots,read,ok,by simp [decode,actuals,bind,same,first,choose,goal]⟩
-  · rintro ⟨roots,read,ok,same,goal⟩
-    exact ⟨roots,read,t.canonical ok same goal⟩
+  simp only [project,Option.bind_eq_bind,Option.bind_eq_some_iff,t.record_iff]
 
 theorem projected (ok : t.project dag = some words) : Record.check t.tape words = true :=
   (t.project_iff.mp ok).choose_spec.2.1
@@ -166,10 +195,14 @@ theorem linked {plan record : String} {graph : Option String} :
   exact t.projected hit
 
 #print axioms chosen
+#print axioms opened
+#print axioms record_iff
 #print axioms answers
 #print axioms sound
 #print axioms exact_record
 #print axioms complete
+#print axioms complete_draw
+#print axioms complete_ports
 #print axioms completeAt
 #print axioms project_iff
 #print axioms projected
@@ -211,14 +244,15 @@ private theorem lift_digits (keep : Candidate → Bool) (hit : choose (rows.map 
         exact ⟨j,rfl,read⟩
       exact located i row l d slot digit sel
 
-theorem extend_selection (keep : Candidate → Bool)
+private theorem transport (keep : Candidate → Bool) {ks}
     (valid : Resolved.Valid base (factors (rows.map (List.filter keep))) js)
-    (hit : choose (rows.map (List.filter keep)) js = some ts) :
-    ∃ ks, Resolved.Valid base (factors rows) ks ∧ choose rows ks = some ts ∧
-      goals rows ks = goals (rows.map (List.filter keep)) js := by
+    (small : ChoiceTape.Within (rows.map List.length) ks)
+    (located : ∀ (i : Nat) (r : Row) (k : Nat) (c : Candidate),
+      rows[i]? = some r → ks[i]? = some k → r[k]? = some c →
+        ∃ j, js[i]? = some j ∧ (r.filter keep)[j]? = some c) :
+    Resolved.Valid base (factors rows) ks := by
   obtain ⟨keys,good⟩ := valid
-  obtain ⟨ks,selected,sameGoals,small,located⟩ := lift_digits keep hit
-  refine ⟨ks,⟨keys,?_,?_,?_,?_⟩,selected,sameGoals⟩
+  refine ⟨keys,?_,?_,?_,?_⟩
   · simpa [Resolved.widths,factors,Function.comp_def] using small
   · simpa [factors] using good.length
   · intro i r k v slot digit value
@@ -236,6 +270,84 @@ theorem extend_selection (keep : Candidate → Bool)
       (by unfold factors; rw [List.getElem?_map,List.getElem?_map,atRow]; rfl)
       old (by simp [read])
 
+theorem extend_selection (keep : Candidate → Bool)
+    (valid : Resolved.Valid base (factors (rows.map (List.filter keep))) js)
+    (hit : choose (rows.map (List.filter keep)) js = some ts) :
+    ∃ ks, Resolved.Valid base (factors rows) ks ∧ choose rows ks = some ts ∧
+      goals rows ks = goals (rows.map (List.filter keep)) js := by
+  obtain ⟨ks,selected,sameGoals,small,located⟩ := lift_digits keep hit
+  exact ⟨ks,transport keep valid small located,selected,sameGoals⟩
+
+-- Reindex only the branch. Its operand digits still denote exactly
+-- the same actual goal, head, and ordered names in the larger table.
+private theorem redraw (keep : Candidate → Bool)
+    {ks gs ds}
+    (small : ChoiceTape.Within (rows.map List.length) ks)
+    (located : ∀ (i : Nat) (r : Row) (k : Nat) (c : Candidate),
+      rows[i]? = some r → ks[i]? = some k → r[k]? = some c →
+        ∃ j, js[i]? = some j ∧ (r.filter keep)[j]? = some c)
+    (shown : Template.draw (table (rows.map (List.filter keep))) js ds = some (gs,ts)) :
+    Template.draw (table rows) ks ds = some (gs,ts) := by
+  induction rows generalizing ks js ds gs ts with
+  | nil =>
+    cases small
+    cases js <;> cases ds <;> cases shown
+    rfl
+  | cons r rows ih =>
+    cases js with
+    | nil => contradiction
+    | cons j js =>
+      cases ds with
+      | nil => contradiction
+      | cons d ds =>
+        cases small with
+        | @cons k _ _ ks bound tail =>
+          have chosen := List.getElem?_eq_getElem bound
+          obtain ⟨_,first,slot⟩ := located 0 r k _ rfl rfl chosen
+          cases first
+          rw [List.map_cons,table,List.map_cons,Template.draw,List.getElem?_map,slot] at shown
+          simp only [Option.map_some,Option.bind_eq_bind,Option.bind_some,
+            Option.bind_eq_some_iff,Prod.exists,Option.pure_def,Option.some.injEq] at shown
+          obtain ⟨term,render,gs,ts,rest,eq⟩ := shown
+          have next := ih tail (fun i => located (i+1)) rest
+          cases eq
+          rw [table,List.map_cons,Template.draw,List.getElem?_map,chosen]
+          simp only [Option.map_some,Option.bind_eq_bind,Option.bind_some,render]
+          rw [show (rows.map fun row => row.map fun c => (c.actual,c.form)) = table rows from rfl,next]
+          rfl
+
+theorem extend_draw (keep : Candidate → Bool) {gs ds}
+    (valid : Resolved.Valid base (factors (rows.map (List.filter keep))) js)
+    (drawn : Template.draw (table (rows.map (List.filter keep))) js ds = some (gs,ts)) :
+    ∃ ks, Resolved.Valid base (factors rows) ks ∧
+      Template.draw (table rows) ks ds = some (gs,ts) := by
+  obtain ⟨_,hit⟩ := can_open (rows:=rows.map (List.filter keep)) (js:=js) (by
+    simpa [Resolved.widths,factors,Function.comp_def] using valid.choose_spec.within)
+  obtain ⟨ks,_,_,small,located⟩ := lift_digits keep hit
+  exact ⟨ks,transport keep valid small located,redraw keep small located drawn⟩
+
+theorem Target.restricted_ports {source path : String} (t : Target source path)
+    (keep : Candidate → Bool) (wide : t.problem.tier = .resolved) {gs ds}
+    (valid : Resolved.Valid (t.problem.start+3) (factors (t.problem.rows.map (List.filter keep))) js)
+    (drawn : Template.draw (table (t.problem.rows.map (List.filter keep))) js ds = some (gs,ts)) :
+    ∃ words, Record.check t.tape words = true ∧ t.decodePair words = some (gs,ts) := by
+  obtain ⟨ks,kept,shown⟩ := extend_draw keep valid drawn
+  exact t.complete_draw (js:=ks) (by rw [wide]; exact kept) shown
+
+theorem Target.restricted_port_graph {source path dag : String} (t : Target source path)
+    (keep : Candidate → Bool) (wide : t.problem.tier = .resolved) {ds}
+    (valid : Resolved.Valid (t.problem.start+3) (factors (t.problem.rows.map (List.filter keep))) js)
+    {roots : List LFRelative.Sequence.Root}
+    (auth : authenticate t.s dag = some roots)
+    (drawn : Template.draw (table (t.problem.rows.map (List.filter keep))) js ds =
+      some (roots.map LFRelative.Sequence.Root.actual,roots.map LFRelative.Sequence.Root.term)) :
+    ∃ words, t.project dag = some words := by
+  obtain ⟨ws,ok,pair⟩ := t.restricted_ports keep wide valid drawn
+  exact ⟨ws,t.project_iff.mpr ⟨_,auth,ok,by simp [Target.decode,pair],by simp [Target.actuals,pair]⟩⟩
+
+#print axioms extend_draw
+#print axioms Target.restricted_ports
+#print axioms Target.restricted_port_graph
 theorem immediate_preserved
     (valid : Immediate.Valid base (factors (directRows rows)) js)
     (hit : choose (directRows rows) js = some ts) :
