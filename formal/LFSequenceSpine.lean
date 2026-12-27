@@ -1,7 +1,8 @@
 import LFSequenceNumeral
+import LFSequenceCallback
 import LFRelativeVisibility
 
-/- Progress along a declared head using explicit names or literals.
+/- Progress along a declared head using explicit operands.
    A pending product keeps its original grade and domain. -/
 namespace No.LFSequencePlan
 set_option autoImplicit false
@@ -52,30 +53,45 @@ def beginAt (ds : Array Entry) (stop i : Nat) : Option Spine := do
   let decl ← ds[i-3]?
   return ⟨.atom i,ty,[],decl.binders,1,[]⟩
 
-def Spine.operandType (ds : Array Entry) (stop : Nat) : Raw → Option Raw
+def Spine.operandType (ds : Array Entry) (stop : Nat) (a : Raw) : Raw → Option Raw
+  | .lam _ => some a
   | .atom j => Schema.prior ds stop j
   | .num n => if n < 2^256 then some .nat else none
   | _ => none
 
--- Even a hidden slot consumes its actual operand. Neither an atom
--- nor a literal adds binder tags to the instantiated codomain.
+-- Hidden slots also consume explicit operands. A lambda checks
+-- against the current instantiated domain during admission below.
 def Spine.argument (ds : Array Entry) (stop : Nat) (tags : List String)
     (a x : Raw) : Option (List String × Raw) := do
   let tag::tail := tags | failure
   guard (tag ∈ ["arrow","pi","implicit"])
   let (_,rest) ← LFRelative.Readback.split a tail
-  return (rest,← operandType ds stop x)
+  return (rest,← operandType ds stop a x)
 
-def Spine.matchDomain (start stop : Nat) (a actual : Raw) : Option (Requests × Requests) :=
-  match matchType start stop a actual with
+-- Lambda arguments synthesize no type. Their expected type has
+-- already been selected. Only the paid callback check can admit one.
+def Spine.direct (start stop : Nat) (a x actual : Raw) : Option Requests :=
+  match x with
+  | .lam _ => some []
+  | _ => if a = .universe ∧ actual = .universe then some []
+         else matchType start stop a actual
+
+def Spine.admit (ds : Array Entry) (stop : Nat) (q : Kernel.Grade)
+    (a x : Raw) (fuel : Nat) : Option (Bool × Nat) :=
+  match x with
+  | .lam _ => callbackCheck ds stop q a x fuel
+  | _ => some (decide (a = .universe → q = .zero),fuel)
+
+def Spine.matchDomain (start stop : Nat) (a x actual : Raw) : Option (Requests × Requests) :=
+  match direct start stop a x actual with
   | some xs => some (xs,[])
   | none => numeralMatch start stop a actual
 
 -- The old pass spends no extra work on a mismatch. The extended
 -- pass pays for a second scan only if the first comparison failed.
-def Spine.compareDomain (start stop : Nat) (a actual : Raw) (mixed : Bool)
+def Spine.compareDomain (start stop : Nat) (a x actual : Raw) (mixed : Bool)
     (cost fuel : Nat) : Option (Option (Requests × Requests) × Nat) := do
-  match matchType start stop a actual with
+  match direct start stop a x actual with
   | some xs => return (some (xs,[]),fuel)
   | none =>
     if !mixed then return (none,fuel)
@@ -89,17 +105,19 @@ def Spine.compareDomain (start stop : Nat) (a actual : Raw) (mixed : Bool)
 def Spine.step (ds : Array Entry) (start stop : Nat) (s : Spine)
     (x : Raw) (mixed : Bool) (fuel : Nat) : Option (Option Spine × Nat) := do
   let f+1 := fuel | failure
-  let .pi _ a body := s.ty | return (none,f)
+  let .pi q a body := s.ty | return (none,f)
   let m ← LFRelative.Meter.reserve a f
   let nodes := (f-m.val) / 2
   let cost := nodes*(nodes+1)
   guard (cost ≤ m.val)
   let left := m.val-cost
   let some (tags,actual) := argument ds stop s.binders a x | return (none,left)
-  let (result,n) ← compareDomain start stop a actual mixed cost left
+  let (result,n) ← compareDomain start stop a x actual mixed cost left
   let some (asks,lits) := result | return (none,n)
   guard (s.depth < 256)
-  let (ty,r) ← (LFRelative.Meter.subst [x] body n).map Subtype.val
+  let (pass,k) ← admit ds stop q a x n
+  if !pass then return (none,k)
+  let (ty,r) ← (LFRelative.Meter.subst [x] body k).map Subtype.val
   return (some ⟨.app s.term x,ty,asks ++ s.needs,tags,s.depth+1,lits ++ s.literals⟩,r)
 
 def Spine.push (ds : Array Entry) (start stop : Nat) (s : Spine) (j fuel : Nat) :=

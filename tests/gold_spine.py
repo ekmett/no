@@ -1533,6 +1533,43 @@ qy : q y
     verify(source, "padded", claim=claim)
     proof.unlink()
 
+    def graph_and_search(text, changed):
+        source.write_text(text)
+        public = run(lean, "--spine-plan", source)
+        dag.write_bytes(run(no, "--proof-graph", source))
+        run(check, "--verify-proof", dag, source)
+        record.write_bytes(run(lean, "--spine-values", dag, source))
+        read_caller(source)
+        record.unlink()
+        issue(source, "plain")
+        dag.unlink()
+        plan.write_bytes(public)
+        verify(source, "plain", claim=claim)
+        refuse("plain", source.name, changed.encode())
+        proof.unlink()
+        run(projection, "--prove-gold-spine", "plain", source, proof)
+        plan.write_bytes(public)
+        verify(source, "plain", claim=claim)
+        proof.unlink()
+
+    # The identity callback and its tag must agree on the hidden type.
+    # Changing the result to u admits ku instead of kv on a different plan.
+    callback = """u : type
+v : type
+token : type
+tag : type -> type
+lift : {0 a : type}. (a -o v) -> tag a -> token
+ku : tag u
+kv : tag v
+%query token
+"""
+    graph_and_search(callback, callback.replace("a -o v", "a -o u"))
+
+    # With only tags for u, the local argument cannot supply a v.
+    source.write_text(callback.replace("kv : tag v", "kv : tag u"))
+    run(projection, "--prove-gold-spine", "plain", source, proof, reject=True)
+    assert not proof.exists()
+
     # Both the captured operand and the fixed query literal belong
     # to the statement. Exercise the largest supported natural.
     def numerals(value):
@@ -1540,21 +1577,7 @@ qy : q y
                 f"%query cell 0 N\n%query cell 0 {value}\n")
 
     top = (1 << 256) - 1
-    source.write_text(numerals(top))
-    public = run(lean, "--spine-plan", source)
-    dag.write_bytes(run(no, "--proof-graph", source))
-    run(check, "--verify-proof", dag, source)
-    for supplied in (True, False):
-        if supplied:
-            issue(source, "plain")
-            dag.unlink()
-        else:
-            run(projection, "--prove-gold-spine", "plain", source, proof)
-        plan.write_bytes(public)
-        verify(source, "plain", claim=claim)
-        if supplied:
-            refuse("plain", source.name, numerals(top - 1).encode())
-        proof.unlink()
+    graph_and_search(numerals(top), numerals(top - 1))
     for value in (top + 1, "01"):
         source.write_text(numerals(value))
         run(projection, "--prove-gold-spine", "plain", source, proof, reject=True)

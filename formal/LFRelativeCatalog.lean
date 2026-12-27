@@ -281,12 +281,48 @@ private def descend (ctx : Context) (head : Nat) :
     let endType ← norm (← insert args ty)
     if ← same endType ctx.goal then save ctx.linear head ports cells counted
 
-private def generate (s : Source) : Work Unit := do
+
+-- The same open-goal environment supplies both global applications
+-- and candidate bodies under a callback's own telescope.
+private def context (s : Source) (rows : Array Entry) : Work (Context × Raw) := do
   reserve s.goal
   let (locals,goal) ← pay fun n => (Call.openGoal s n).map fun (ls,a,k) => ((ls,a),k)
-  let rows := s.decls.toArray
   let leaves ← candidates rows locals
   let ctx : Context := ⟨rows,locals,← norm goal,(telescope s.goal).2,s.linear,leaves,← unaries leaves⟩
+  return (ctx,goal)
+
+-- Only declarations before stop are available. Ordinary operands
+-- include local variables and unary applications of matching types.
+-- These are proposals: registration must check each closed lambda
+-- again at the actual domain and grade of the receiving application.
+private def closures (ds : Array Entry) (stop : Nat) (erased : Bool) (a : Raw) : Work (List Raw) := do
+  guard (stop ≤ ds.size ∧ stop ≤ 4096)
+  charge (1 + 3*stop)
+  let rows := ds.extract 0 stop
+  let (ctx,goal) ← context ⟨rows.toList,"",a,[]⟩ rows
+  let arity := ctx.locals.length
+  -- Before closing the telescope, reusable and linear arguments
+  -- both need the local reads. An erased argument skips its entire
+  -- flow, including its own binders. Its type is still checked.
+  let bodies ← ordinary ctx (if erased then .zero else .one) goal ctx.goal none
+  let mut rev := []
+  for x in bodies do
+    charge (2 + arity + 5*(ctx.linear + x.reads.length))
+    unless erased || supported ctx.linear [[x]] do continue
+    reserve x.term
+    let dim := EventText.CoreReduct.dimensions x.term
+    unless dim.1+arity ≤ 32768 ∧ dim.2+arity ≤ 256 do continue
+    rev := EventText.closeLams arity x.term :: rev
+  return rev.reverse
+
+def lambdaProposals (ds : Array Entry) (stop : Nat) (q : Grade) (a : Raw) (fuel : Nat) :
+    Option (List Raw × Nat) := do
+  let (terms,final) ← (closures ds stop (q == .zero) a).run ⟨fuel,4096,[],rfl⟩
+  guard (final.fuel ≤ fuel)
+  return (terms,final.fuel)
+
+private def generate (s : Source) : Work Unit := do
+  let (ctx,_) ← context s s.decls.toArray
   for (e,i) in s.decls.zipIdx do
     charge 1
     unless (telescope e.ty).2 == .universe do
@@ -308,6 +344,7 @@ theorem catalog_bound {s : Source} {bs : List Branch} (ok : catalog s = some bs)
   rw [List.map_reverse,List.sum_reverse_nat]
   exact Nat.le_trans (Nat.le_add_right ..) (Nat.le_of_eq final.exactRoom)
 
+#print axioms Catalog.lambdaProposals
 #print axioms catalog_bound
 #print axioms Catalog.permits_forced
 #print axioms Catalog.uses_iff

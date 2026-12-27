@@ -3,8 +3,8 @@ import LFSequenceSpineSound
 
 /- Substituting any permitted name in the independent suffix keeps
    every later domain and obligation. Only the application term varies.
-   A fixed literal may occur at any position. It retains its exact
-   value and cannot vary with the selection of a different name. -/
+   A fixed literal or lambda may occur at any position. Replacing
+   an earlier name preserves the domain checked for the callback. -/
 namespace No.LFSequencePlan
 set_option autoImplicit false
 open Explicit (Raw)
@@ -61,6 +61,11 @@ private theorem Progress.replace (l : Progress ds start stop s j a) (term : Raw)
 end Spine
 
 namespace Ports
+
+-- The full progression witness carries the typing derivation.
+-- This additional shape property records which operands can vary.
+def Shape (xs : List Raw) : Prop :=
+  (∀ x ∈ xs, ∃ j, x = Raw.atom j) ∨ (∃ n, xs = [Raw.num n]) ∨ ∃ b, xs = [Raw.lam b]
 
 private theorem sameNeeds_ok {xs ys : Requests} {same : Bool}
     (hit : sameNeeds xs ys fuel = some (same,left)) :
@@ -120,7 +125,7 @@ private theorem verify_ok (initial : Spine.Progress ds start stop s k b)
 end Ports
 
 theorem validateGroup_ok (hit : validateGroup ds start stop s ids fuel = some (some b,left)) :
-    left < fuel ∧ ((∀ x ∈ ids, ∃ i, x = Raw.atom i) ∨ ∃ n, ids = [Raw.num n]) ∧
+    left < fuel ∧ Ports.Shape ids ∧
     (∃ j, ids.head? = some j ∧ b.term = .app s.term j) ∧
     ∀ j ∈ ids, Spine.Progress ds start stop s j {b with term := .app s.term j} := by
   unfold validateGroup at hit
@@ -140,11 +145,12 @@ theorem validateGroup_ok (hit : validateGroup ds start stop s ids fuel = some (s
     cases same <;> cases done
     have push := step _ rfl
     obtain ⟨le,atomic,tail⟩ := Ports.verify_ok push more
-    have legal : (∀ x ∈ j :: js, ∃ i, x = Raw.atom i) ∨ ∃ n, j :: js = [Raw.num n] := by
+    have legal : Ports.Shape (j :: js) := by
       unfold Ports.admissible at permitted
       split at permitted <;> try contradiction
       · exact .inl (List.forall_mem_cons.mpr ⟨⟨_,rfl⟩,atomic⟩)
-      · exact .inr ⟨_,rfl⟩
+      · exact .inr (.inl ⟨_,rfl⟩)
+      · exact .inr (.inr ⟨_,rfl⟩)
     have term : b.term = .app s.term j := by
       obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,rfl,_⟩ := push
       rfl
@@ -164,7 +170,7 @@ private theorem render_step (h : Raw) (i : Nat) (args : List (List Raw)) :
 private theorem advance_ok {args : List (List Raw)}
     (hit : Ports.advance ds start stop args s fuel = some (b,left)) :
     left ≤ fuel ∧ (Template.mk s.term args).anchor = some b.term ∧
-    (∀ xs ∈ args, (∀ x ∈ xs, ∃ i, x = Raw.atom i) ∨ ∃ n, xs = [Raw.num n]) ∧
+    (∀ xs ∈ args, Ports.Shape xs) ∧
     ∀ term, Spine.Path ds start stop term {s with term} → ∀ choices output,
       (Template.mk term args).render choices = some output →
       Spine.Path ds start stop output {b with term := output} := by
@@ -210,7 +216,7 @@ private theorem validTemplate_ok (hit : validTemplate ds start stop t fuel = som
   exact ⟨Nat.lt_of_le_of_lt less paid,zero,all t.head (by rw [←same] at path ⊢; exact path)⟩
 
 theorem validTemplate_literals (hit : validTemplate ds start stop t fuel = some (s,left)) :
-    ∀ xs ∈ t.args, (∀ x ∈ xs, ∃ i, x = Raw.atom i) ∨ ∃ n, xs = [Raw.num n] := by
+    ∀ xs ∈ t.args, Ports.Shape xs := by
   obtain ⟨⟨_,_⟩,_,rest⟩ := Option.bind_eq_some_iff.mp hit
   exact (advance_ok rest).2.2.1
 

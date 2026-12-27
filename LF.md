@@ -2969,6 +2969,13 @@ premise `p x`.
 A binding can stop at `send {x}` if the remaining function type matches
 its goal. A binding can also use a function of the form `x => f x`.
 
+A function argument can itself bind local names. For example, given
+`adapt : a -o b` and `lift : (a -o b) -> t`, the calls `lift adapt` and
+`lift (x => adapt x)` have distinct records when both fit. The planner
+can also propose bodies that use only the bound names. The
+[callback example](proof/lean/README.md#passing-a-function) shows how a
+hidden type argument affects that choice.
+
 A later fact can constrain several earlier choices. For example, `hallPort`
 requires both `venue = hall` and `plug = hdmi`. A graph can pass
 `--verify-relative` yet use a term outside these finite lists.

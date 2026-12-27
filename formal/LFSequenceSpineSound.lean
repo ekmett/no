@@ -1,4 +1,5 @@
 import LFSequenceSpine
+import LFSequenceCallbackSound
 import LFSequenceNumeralSound
 
 namespace No.LFSequencePlan
@@ -69,6 +70,16 @@ theorem matches_goal (past : History) {nested : Bool}
 open EventText.CoreReduct (dimensions)
 variable {s next : Spine} {j fuel left : Nat}
 
+def Spine.Admitted (ds : Array Entry) (stop : Nat) (q : Kernel.Grade) (a x : Raw) :=
+  ∃ fuel left, admit ds stop q a x fuel = some (true,left)
+
+private theorem Spine.admit_le {q : Kernel.Grade} {a x : Raw} {pass : Bool}
+    (hit : admit ds stop q a x fuel = some (pass,left)) : left ≤ fuel := by
+  unfold admit at hit
+  split at hit
+  · exact Nat.le_of_lt (callbackCheck_lt hit)
+  · cases hit; exact Nat.le_refl _
+
 -- A successful push records exactly the tagged product consumed and
 -- the original instantiated codomain. The remaining tags belong to
 -- the codomain, even when the consumed domain contains more products.
@@ -77,18 +88,19 @@ def Spine.Progress (ds : Array Entry) (start stop : Nat) (s : Spine) (x : Raw)
   ∃ q a body tag tail shape tags actual asks lits,
     s.ty = .pi q a body ∧ s.binders = tag :: tail ∧ (tag ∈ ["arrow","pi","implicit"]) ∧
     LFRelative.Readback.split a tail = some (shape,tags) ∧
-    operandType ds stop x = some actual ∧ matchDomain start stop a actual = some (asks,lits) ∧
+    operandType ds stop a x = some actual ∧ matchDomain start stop a x actual = some (asks,lits) ∧
     next = ⟨.app s.term x,Eliminators.instantiate [x] 0 body,asks ++ s.needs,
       tags,s.depth+1,lits ++ s.literals⟩ ∧ next.depth ≤ 256 ∧
-    (dimensions next.ty).1 ≤ 32768 ∧ (dimensions next.ty).2 ≤ 256
+    (dimensions next.ty).1 ≤ 32768 ∧ (dimensions next.ty).2 ≤ 256 ∧
+    Admitted ds stop q a x
 
 variable {x : Raw} {mixed : Bool}
 
 private theorem Spine.compared {a actual : Raw} {cost : Nat}
     {out : Option (Requests × Requests)}
-    (hit : compareDomain start stop a actual mixed cost fuel = some (out,left)) :
+    (hit : compareDomain start stop a x actual mixed cost fuel = some (out,left)) :
     left ≤ fuel ∧ ∀ asks lits, out = some (asks,lits) →
-      matchDomain start stop a actual = some (asks,lits) := by
+      matchDomain start stop a x actual = some (asks,lits) := by
   unfold compareDomain at hit
   split at hit
   · rename_i ok
@@ -120,6 +132,12 @@ private theorem Spine.step_ok {out : Option Spine}
       | some pair =>
         obtain ⟨asks,lits⟩ := pair
         obtain ⟨_,depth,more⟩ := Option.bind_eq_some_iff.mp more
+        obtain ⟨⟨pass,l⟩,check,more⟩ := Option.bind_eq_some_iff.mp more
+        have enough := admit_le check
+        cases pass
+        · cases more
+          exact ⟨by omega,by simp⟩
+        simp only [Bool.not_true,Bool.false_eq_true,if_false,pure_bind] at more
         obtain ⟨⟨ty,r⟩,subst,done⟩ := Option.bind_eq_some_iff.mp more
         cases done
         obtain ⟨eq,small,low,spent⟩ := LFRelative.Meter.subst_ok subst
@@ -135,7 +153,7 @@ private theorem Spine.step_ok {out : Option Spine}
         obtain ⟨⟨shape,seen⟩,get⟩ := arg
         subst ty
         refine ⟨q,a,body,tag,tail,shape,_,_,_,_,prod,binders,?_,seen,get,
-          matched asks lits rfl,rfl,d,small,low⟩
+          matched asks lits rfl,rfl,d,small,low,_,_,check⟩
         unfold guard at visible
         split at visible <;> first | assumption | contradiction
     · cases rest; exact ⟨by omega,by simp⟩
@@ -202,35 +220,55 @@ theorem beginAt_ok (hit : beginAt ds stop j = some s) :
   subst stop
   exact ⟨_,.global (Schema.prior_ok read),rfl⟩
 
-private theorem operand (hit : Spine.operandType ds stop x = some ty) :
+private theorem operand {a : Raw} {q : Kernel.Grade}
+    (hit : Spine.operandType ds stop a x = some ty)
+    (auth : Spine.Admitted ds stop q a x) :
     LFRelative.InScope stop x ∧
-      ∀ past : History, past.size = stop → Derives (scope ds past) x ty .skip := by
+      ∀ past : History, past.size = stop →
+        ∃ u, Derives (scope ds past) x ty u ∧ Usage.run (Quantitative.arg q u) [] = some [] := by
   cases x with
   | atom j =>
     refine ⟨earlier hit,?_⟩
     intro past sz
     subst stop
-    exact .global (Schema.prior_ok hit)
+    exact ⟨_,.global (Schema.prior_ok hit),by cases q <;> rfl⟩
   | num n =>
     rw [Spine.operandType] at hit
     split at hit <;> try contradiction
     cases hit
-    exact ⟨by simp [LFRelative.InScope,Eliminators.refs],fun _ _ => .numeral⟩
+    exact ⟨by simp [LFRelative.InScope,Eliminators.refs],
+      fun _ _ => ⟨_,.numeral,by cases q <;> rfl⟩⟩
+  | lam b =>
+    cases hit
+    obtain ⟨fuel,left,pass⟩ := auth
+    rw [Spine.admit] at pass
+    exact ⟨((callbackCheck_iff pass).mp rfl).2.2.1,
+      fun past sz => (callbackCheck_ok past sz pass).2⟩
   | _ => contradiction
 
 private theorem domain (past : History) {ls : Requests}
-    (ok : Spine.matchDomain start stop goal ty = some (xs,ls))
+    (read : Spine.operandType ds stop goal x = some ty)
+    (ok : Spine.matchDomain start stop goal x ty = some (xs,ls))
     (sat : Satisfied ds past start stop xs) (nums : Literals ds past start stop ls) :
     EventText.Join (scope ds past).env goal ty := by
   unfold Spine.matchDomain at ok
   split at ok
-  · cases ok; exact matches_goal past (by assumption) sat
+  · rename_i direct
+    cases ok
+    unfold Spine.direct at direct
+    split at direct
+    · cases read; exact ⟨_,.refl,.refl⟩
+    split at direct
+    · rename_i equal
+      rw [equal.1,equal.2]
+      exact ⟨_,.refl,.refl⟩
+    exact matches_goal past direct sat
   · exact numeralMatch_ok past ok sat nums
 
 theorem Spine.Progress.typed (step : Progress ds start stop s x next)
     (prev : Typed ds start stop s) : Typed ds start stop next := by
-  obtain ⟨q,a,body,_,_,_,_,_,_,_,prod,_,_,_,read,arg,rfl,_⟩ := step
-  obtain ⟨seen,typed⟩ := operand read
+  obtain ⟨q,a,body,_,_,_,_,_,_,_,prod,_,_,_,read,arg,rfl,_,_,_,auth⟩ := step
+  obtain ⟨seen,typed⟩ := operand read auth
   constructor
   · simpa [LFRelative.InScope,Eliminators.refs,List.mem_append,or_imp,forall_and]
       using And.intro prev.1 seen
@@ -239,11 +277,10 @@ theorem Spine.Progress.typed (step : Progress ds start stop s x next)
   obtain ⟨extra,prior⟩ := List.forall_mem_append.mp nums
   obtain ⟨u,fn,usage⟩ := prev.2 past sz rest prior
   rw [prod] at fn
-  obtain ⟨v,l,r⟩ := domain past arg here extra
-  have actual := typed past sz
+  obtain ⟨v,l,r⟩ := domain past read arg here extra
+  obtain ⟨_,actual,used⟩ := typed past sz
   refine ⟨_,.app fn (.convert actual ⟨v,r,l⟩),?_⟩
-  rw [Usage.run,usage]
-  cases q <;> rfl
+  rw [Usage.run,usage,Option.bind_some,used]
 
 -- The structural path erases the allowance while keeping the precise
 -- term, tagged arguments, residual types and conversion obligations.
@@ -318,7 +355,7 @@ private def replaySample (i : Raw) :=
   some (.app (.app (.atom 6) (.atom 7)) (.atom 5),.app (.atom 4) (.atom 7),[(0,1)],[])
 #guard (replaySample (.num 2)).isNone
 #guard (replaySample (.atom 8)).isNone
-#guard (Spine.operandType sample 5 (.num (2^256))).isNone
+#guard (Spine.operandType sample 5 .nat (.num (2^256))).isNone
 #guard (inferSpine sample 4 5 (.app (.app (.atom 6) (.num 1)) (.num 1)) 10000).isNone
 
 #print axioms matches_goal

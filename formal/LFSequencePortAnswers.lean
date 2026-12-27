@@ -48,12 +48,11 @@ theorem drawn_at (p : Problem s)
   have good := List.all_eq_true.mp p.templateCheck (row,i) (List.mem_zipIdx_iff_getElem?.mpr atRow)
   exact ⟨j,c,raw,d,digit,hit,g,body,render,List.all_eq_true.mp good c (List.mem_of_getElem? hit)⟩
 
--- A suffix may contain fixed numeric arguments between independent
+-- A suffix may contain fixed lambdas and numerals between independent
 -- name choices. A test of its literals is invariant across any two
 -- successful renders, even if neither term is the representative.
 private theorem Template.select_literals {args : List (List Raw)} {left right : List Raw}
-    {is js : List Nat} (fixed : ∀ xs ∈ args,
-      (∀ x ∈ xs, ∃ j, x = Raw.atom j) ∨ ∃ n, xs = [Raw.num n])
+    {is js : List Nat} (fixed : ∀ xs ∈ args, Ports.Shape xs)
     (x : Template.select args is = some left) (y : Template.select args js = some right)
     (accept : Nat → Bool) :
     left.all (Numerals.everyLiteral accept) = right.all (Numerals.everyLiteral accept) := by
@@ -68,11 +67,11 @@ private theorem Template.select_literals {args : List (List Raw)} {left right : 
     rw [List.all_cons,List.all_cons,ih tail l r]
     have ma := List.mem_of_getElem? ha
     have mb := List.mem_of_getElem? hb
-    rcases kind with names | ⟨n,rfl⟩
+    rcases kind with names | ⟨_,rfl⟩ | ⟨_,rfl⟩
     · obtain ⟨_,rfl⟩ := names _ ma
       obtain ⟨_,rfl⟩ := names _ mb
       rfl
-    · rw [List.mem_singleton.mp ma,List.mem_singleton.mp mb]
+    all_goals rw [List.mem_singleton.mp ma,List.mem_singleton.mp mb]
 
 private theorem Template.plug_literals (args : List Raw) (head : Raw) (accept : Nat → Bool) :
     Numerals.everyLiteral accept (Template.plug head args) =
@@ -84,8 +83,7 @@ private theorem Template.plug_literals (args : List Raw) (head : Raw) (accept : 
     rw [ih,Numerals.everyLiteral,List.all_cons,Bool.and_assoc]
 
 theorem Template.render_literals {is js : List Nat} {other : Raw}
-    (fixed : ∀ xs ∈ t.args,
-      (∀ x ∈ xs, ∃ j, x = Raw.atom j) ∨ ∃ n, xs = [Raw.num n])
+    (fixed : ∀ xs ∈ t.args, Ports.Shape xs)
     (hit : t.render is = some term) (also : t.render js = some other)
     (accept : Nat → Bool) :
     Numerals.everyLiteral accept term = Numerals.everyLiteral accept other := by
@@ -104,8 +102,7 @@ theorem Problem.draw_literals (p : Problem s)
   have picked := List.mem_of_getElem? slot
   have anchor := p.confirmed_anchor (List.mem_of_getElem? atRow) picked
   rw [Template.anchor_eq] at anchor
-  have stable : ∀ xs ∈ c.form.args,
-      (∀ x ∈ xs, ∃ j, x = Raw.atom j) ∨ ∃ n, xs = [Raw.num n] := by
+  have stable : ∀ xs ∈ c.form.args, Ports.Shape xs := by
     cases eq : c.template with
     | none => simp [Candidate.form,eq,Template.fixed]
     | some t =>

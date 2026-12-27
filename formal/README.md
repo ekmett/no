@@ -1312,7 +1312,7 @@ declared sorts, and nondependent products of supported types. The
 [terminal ground query example](../proof/lean/README.md#terminal-ground-queries)
 shows two queries constraining a single choice.
 
-For bindings and ground queries, a [row](LFSequenceRows.lean) can
+For bindings and ground queries, the initial [row](LFSequenceRows.lean) can
 offer a visible name or one application of a visible name to another.
 A binding can also use a one-binder eta expansion of a visible name.
 Applications and eta expansions require a nondependent arrow with a
@@ -1394,9 +1394,9 @@ table intact if the work or dimensions exceed the public limits.
 every old tuple's ordinals, concrete goals, terms and obligations.
 
 Longer [application spines](LFSequenceSpine.lean) can supply bindings,
-ground queries and open queries. Each step checks a name or natural
-literal at the current domain and substitutes it into the codomain. For example,
-the two admitted applications here are `send x px` and `send y py`.
+ground queries and open queries. Each step checks the operand at
+the current domain and substitutes it into the codomain. In this example,
+the two admitted applications are `send x px` and `send y py`.
 
 ```no
 a : type
@@ -1415,6 +1415,27 @@ At a binding of type `p x -o q x`, the same head can stop at `send x`.
 Partial applications also check the visibility of the remaining
 product. The [replay proof](LFSequenceSpineSound.lean) retains the
 lexical argument and uses the grade of the original binder.
+
+For [function arguments](../proof/lean/README.md#passing-a-function),
+the planner opens the instantiated domain's telescope. It reuses the
+[ordinary catalog](LFRelativeCatalog.lean) over those local binders
+and the visible declarations. A proposed body can be a variable, a
+name or a single application using these references. The planner
+closes the body over the entire telescope. For a linear or reusable
+function argument, it checks that the body can cover the linear
+inputs. An erased argument still needs the correct type, but its
+entire usage flow is erased. For example, given `x : v`, a parameter
+`(0 cb : u -o v)` permits `z => x` even though `z` is unused.
+A declared type name can also fill an erased type parameter.
+
+The [callback check](LFSequenceCallback.lean) validates each lambda
+at the actual domain and checks usage at the receiving grade. The
+[transport proof](LFSequenceCallbackSound.lean) preserves its local
+references, types and usage when the selected earlier bodies are
+installed. This pass can reference earlier bindings by name. It
+does not assume a particular value for any of them. It omits
+arithmetic and numeric operands inside the lambda. The call still
+uses the same sequence rows, replay checks and public budget.
 
 A later dependent domain can narrow earlier choices. The planner
 charges such spines as they advance and reserves the replay cost of

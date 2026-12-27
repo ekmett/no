@@ -593,6 +593,29 @@ If adding applications exceeds the work or size limits, the planner
 keeps the earlier choices. When new choices change the plan, regenerate
 proofs against that plan.
 
+#### Passing a function
+
+A hidden argument can determine what a callback is allowed to do.
+Save this example as `lift.no` and run
+`formal/.lake/build/bin/no-lean --spine-proof lift.no`.
+
+```no
+u : type
+v : type
+token : type
+tag : type -> type
+lift : {0 a : type}. (a -o v) -> tag a -> token
+ku : tag u
+kv : tag v
+%query token
+```
+
+One possible answer is `%check (lift {v} (X0 => X0) kv) : token`.
+Choosing `v` makes the function's domain and codomain agree. Its
+linear input is used once. The same choice requires a proof of
+`tag v`, which `kv` supplies. The printed braces keep the actual
+type argument visible in the proof text.
+
 ### One caller satisfying open equations
 
 In [drift.lno](../../examples/drift.lno) the meter must log the readings

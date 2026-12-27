@@ -503,6 +503,42 @@ with tempfile.TemporaryDirectory() as tmp:
         choices.append((graph, row))
     check_openings(choices)
 
+    # The hidden type fixes the domain of the callback. The later
+    # premise and the linear parameter must both agree with that type.
+    types = "u : type\nv : type\ntoken : type\ntag : type -> type\n"
+    lift = "lift : {0 a : type}. (a -o v) -> tag a -> token\n"
+    for tags in ("ku : tag u\nkv : tag v\n", "kv : tag v\nku : tag u\n"):
+        plan_for(types + lift + tags + "%query token\n")
+        graph, row = selected_graph("%check (lift {v} (x => x) kv) : token\n")
+        readback(row, relative=True, expected_graph=graph)
+        readback(relative=True)
+
+    # A constant body would discard the only linear input. A function
+    # declared after a binding can supply a query but not that binding.
+    for rest in ("default : v\n%query token\n",
+                 "%synth picked : token\nlate : u -o v\n%query token\n"):
+        source.write_text(types + "apply : (u -o v) -> token\n" + rest)
+        run(lean, "--spine-values", source, reject=True)
+
+    # The two heads ask for the same function type. Only the erased
+    # argument permits the unused linear input in the callback.
+    plan_for(types + "default : v\napply : (u -o v) -> token\n"
+             "erase : (0 cb : u -o v) -> token\n%synth picked : token\n%query token\n")
+    graph, row = selected_graph("picked = erase (x => default)\n%check picked : token\n")
+    readback(row, relative=True, expected_graph=graph)
+
+    # Distinguish the supplied name from its expansion and keep the
+    # independent argument choices on both sides of the callback.
+    plan_for(types + "a : type\nb : type\nf : u -o u\ng : u -o u\n" +
+             "".join(f"x{i} : a\ny{i} : b\n" for i in range(96)) +
+             "apply : a -> (u -o u) -> b -> token\n%query token\n")
+    choices = []
+    for body in ("f", "g", "(x => x)", "(x => f x)", "(x => g x)"):
+        graph, row = selected_graph(f"%check (apply x95 {body} y95) : token\n")
+        readback(row, relative=True, expected_graph=graph)
+        choices.append((graph, row))
+    check_openings(choices)
+
     def packet(body):
         graph, row = selected_graph(f"item = red\n%check {body} : (packet item)\n")
         readback(row, relative=True, expected_graph=graph)

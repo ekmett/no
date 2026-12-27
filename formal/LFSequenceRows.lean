@@ -1,5 +1,6 @@
 import FreshFrontier
 import LFSequencePortTyping
+import LFSequenceCallbacks
 import LFSequenceTable
 import LFSequenceAlias
 import LFSequenceSpine
@@ -620,9 +621,34 @@ private def rows (ds : Array Entry) (start count : Nat) (m : Index) (sites : Lis
 -- Each frame owns a checked prefix, its instantiated residual type and
 -- the cost of replaying its argument steps. Never rebuild the prefix
 -- when advancing to its next domain.
--- The ordinary pass uses only named arguments. The optional pass
--- carries the literal operands visible at this particular site.
-private abbrev Supplies := Option (List Nat)
+-- Widen the same traversal only after funding earlier alternatives.
+private inductive Supplies where
+  | names
+  | numbers (values : List Raw)
+  | functions (types : List Nat)
+
+private def Supplies.mixed : Supplies → Bool
+  | .numbers _ => true
+  | _ => false
+
+private def Supplies.higher : Supplies → Bool
+  | .functions _ => true
+  | _ => false
+
+private def Supplies.domain (supply : Supplies) (a : Raw) : Bool :=
+  keyable a || (supply.higher && (a matches .pi .. | .universe))
+
+private def Supplies.buckets (supply : Supplies) (idx : Index) (start count : Nat) (a : Raw) :=
+  match supply,a with
+  | .functions types,.universe => [types]
+  | _,_ => options idx start count a
+
+-- Retain only the new applications of an abstraction or a type name.
+private def higherTerm (ds : Array Entry) (stop : Nat) : Raw → Bool
+  | .app _ (.lam _) => true
+  | .app h (.atom i) => Schema.prior ds stop i == some .universe || higherTerm ds stop h
+  | _ => false
+
 private abbrev Pending := List (Spine × Nat × Eliminators.Telescope × Supplies)
 
 private def supplied : Raw → Bool
@@ -642,6 +668,33 @@ private structure Menu where
   room : Nat
   rev : Row := []
   deferred : Pending := []
+  -- A menu has one visible prefix. The same domain can have
+  -- different proposals in erased and live positions. Recheck
+  -- every proposal at the actual grade of the current binder.
+  cache : Std.HashMap (Bool × Raw) (List Raw) := {}
+
+private def fixedOperands (ds : Array Entry) (stop : Nat) (supply : Supplies)
+    (q : Kernel.Grade) (a : Raw) (m : Menu) : Work (List Raw × Menu) := do
+  match supply,a with
+  | .numbers ns,.nat => return (ns,m)
+  | .functions _,.pi .. =>
+    pay (weight a)
+    let key := (decide (q = .zero),a)
+    if let some terms := m.cache[key]? then return (terms,m)
+    let fuel ← get
+    let some (terms,left) := callbacks ds stop q a fuel | failure
+    guard (left < fuel)
+    set left
+    return (terms,{m with cache := m.cache.insert key terms})
+  | _,_ => return ([],m)
+
+-- Measure the whole term when an operand can include binders.
+private def traversal (s : Spine) (supply : Supplies) : Work Nat := do
+  unless supply.higher do return 2*(2*s.depth-1)
+  let fuel ← get
+  let some paid := LFRelative.Meter.reserve s.term fuel | failure
+  set paid.val
+  return fuel-paid.val
 
 private def Menu.emit (m : Menu) (g : Site) (s : Spine) (start count replayFuel : Nat)
     (captures : Option Alias.Claims) (mixed : Bool) : Work Menu := do
@@ -657,8 +710,14 @@ private def Menu.emit (m : Menu) (g : Site) (s : Spine) (start count replayFuel 
   return {m with room := m.room-1,rev := {c with captures} :: m.rev}
 
 private def finish (ds : Array Entry) (start count : Nat) (g : Site)
-    (s : Spine) (spent : Nat) (m : Menu) (mixed : Bool) : Work Menu := do
-  let replayFuel := spent + 2*(2*s.depth-1)
+    (s : Spine) (spent : Nat) (m : Menu) (supply : Supplies) : Work Menu := do
+  let mixed := supply.mixed
+  let charge ← traversal s supply
+  if supply.higher then
+    unless higherTerm ds g.stop s.term do return m
+    -- Cover inspection of bound references at both boundaries.
+    pay (charge * charge)
+  let replayFuel := spent + charge
   pay (1 + weight s.ty + weight g.ty)
   if let .pi .. := g.ty then
     let some d := ds[g.stop]? | return m
@@ -702,32 +761,33 @@ private def referenced (ty : Raw) (n : Nat) : Work (Array Bool) := do
   return used
 
 private def progress (ds : Array Entry) (start count : Nat) (idx : Index)
-    (g : Site) (delay : Bool) (lits : Supplies) : Nat → Spine → Nat → Menu → Work Menu
-  | 0,s,spent,m => finish ds start count g s spent m lits.isSome
+    (g : Site) (delay : Bool) (supply : Supplies) : Nat → Spine → Nat → Menu → Work Menu
+  | 0,s,spent,m => finish ds start count g s spent m supply
   | n+1,s,spent,m => do
-    let .pi _ a _ := s.ty | return m
+    let .pi q a _ := s.ty | return m
     if delay && !g.binding && n > 0 then
       pay (1 + weight s.ty)
       let shared ← if keyable s.ty then pure true
         else (referenced s.ty 1).map (·.contains false)
       if shared then
         let inputs := (Eliminators.telescope s.ty).1
-        return {m with deferred := (s,spent,inputs,lits)::m.deferred}
+        return {m with deferred := (s,spent,inputs,supply)::m.deferred}
     pay (1 + 3*weight a)
-    unless keyable a do return m
+    unless supply.domain a do return m
     let mut out := m
-    for bucket in options idx start count a do
+    for bucket in supply.buckets idx start count a do
       for j in bucket do
         pay 1
         if g.stop+3 ≤ j then break
-        let (trial,cost) ← advance ds start g.stop s (.atom j) lits.isSome
+        let (trial,cost) ← advance ds start g.stop s (.atom j) supply.mixed
         if let some next := trial then
-          out ← progress ds start count idx g delay lits n next (spent+cost) out
-    if a == .nat then
-      for value in lits.getD [] do
-        let (trial,cost) ← advance ds start g.stop s (.num value) true
-        if let some next := trial then
-          out ← progress ds start count idx g delay lits n next (spent+cost) out
+          out ← progress ds start count idx g delay supply n next (spent+cost) out
+    let (fixed,next) ← fixedOperands ds g.stop supply q a out
+    out := next
+    for x in fixed do
+      let (trial,cost) ← advance ds start g.stop s x supply.mixed
+      if let some next := trial then
+        out ← progress ds start count idx g delay supply n next (spent+cost) out
     return out
 
 -- A later dependent domain can restrict earlier choices. Keep
@@ -739,17 +799,18 @@ private def independent (inputs : Eliminators.Telescope) : Work Bool := do
   return true
 
 private def dimensions (idx : Index) (start count stop : Nat)
-    (inputs : Eliminators.Telescope) (lits : Supplies) : Work (Option (Nat × Nat × List Nat)) := do
+    (inputs : Eliminators.Telescope) (supply : Supplies) : Work (Option (Nat × Nat × List Nat)) := do
   let mut widths := []
   let mut fan := 1
   let mut mass := 1
   for (_,a) in inputs do
     pay (1 + 3*weight a)
     -- A domain depending on a prior argument has no static count.
+    if supply.higher && (a matches .pi .. | .universe) then return none
     unless keyable a do return none
     let mut size := 0
-    if a == .nat then
-      size := (lits.getD []).length
+    if let (.numbers ns,.nat) := (supply,a) then
+      size := ns.length
       pay size
     for bucket in options idx start count a do
       for j in bucket do
@@ -782,9 +843,9 @@ private def smaller (openGoal : Bool) (ty : Raw) (fan mass : Nat) (widths : List
 -- Aim at the residual telescope of the actual goal, including a
 -- possible product. The result head must already be rigid.
 private def visit (ds : Array Entry) (start count : Nat) (idx : Index)
-    (g : Site) (room : Nat) (lits : Supplies) : Work (Row × Pending) := do
+    (g : Site) (room : Nat) (supply : Supplies) : Work (Row × Pending) := do
   pay (weight g.ty)
-  let mut out := Menu.mk room [] []
+  let mut out := Menu.mk room [] [] {}
   let (target,goal) := Eliminators.telescope g.ty
   let scan := 1 + weight g.ty
   for i in [:g.stop] do
@@ -798,7 +859,9 @@ private def visit (ds : Array Entry) (start count : Nat) (idx : Index)
     if n == 0 || n ≥ 256 then continue
     -- The preceding pass already considered a terminal, nominal
     -- one-step application. Do not add a second copy of its key.
-    if lits.isSome then
+    if supply.higher then
+      unless (args.take n).any (fun d => d.2 matches .pi .. | .universe) do continue
+    else if supply.mixed then
       pay (weight s.ty)
       unless numeric start count s.ty do continue
     else if n == 1 && terminal cod then
@@ -806,21 +869,22 @@ private def visit (ds : Array Entry) (start count : Nat) (idx : Index)
       if Schema.object ds g.stop dom && Schema.object ds g.stop cod then continue
     let inputs := args.take n
     if n > 1 && (← independent inputs) then
-      out := {out with deferred := (s,0,inputs,lits)::out.deferred}
+      out := {out with deferred := (s,0,inputs,supply)::out.deferred}
     else
-      out ← progress ds start count idx g true lits n s 0 out
+      out ← progress ds start count idx g true supply n s 0 out
   return (out.rev.reverse,out.deferred.reverse)
 
 -- A group is provisional until validateGroup replays every operand.
 -- The key separates distinct obligations even at the same result type.
 private def alternatives (ds : Array Entry) (start count : Nat) (idx : Index)
-    (s : Spine) (a : Raw) (lits : Supplies) : Work (List (List Raw)) := do
+    (s : Spine) (q : Kernel.Grade) (a : Raw) (supply : Supplies) (m : Menu) :
+    Work (List (List Raw) × Menu) := do
   let mut table : Std.HashMap (Raw × Requests × Requests) (List Raw) := {}
   let mut order := []
-  for bucket in options idx start count a do
+  for bucket in supply.buckets idx start count a do
     for j in bucket do
       pay 1
-      let (trial,_) ← advance ds start ds.size s (.atom j) lits.isSome
+      let (trial,_) ← advance ds start ds.size s (.atom j) supply.mixed
       let some next := trial | continue
       let key := (next.ty,next.needs,next.literals)
       pay (2*(1 + weight next.ty + next.needs.length + next.literals.length))
@@ -828,22 +892,21 @@ private def alternatives (ds : Array Entry) (start count : Nat) (idx : Index)
       if old.isEmpty then order := key::order
       table := table.insert key (.atom j::old)
   let names := order.reverse.map fun key => (table.getD key []).reverse
-  unless a == .nat && lits.isSome do return names
-  -- Keep each numeral fixed, even when a name unfolds to it.
-  let values := lits.getD []
-  pay (names.length + values.length)
-  return names ++ values.map fun n => [.num n]
+  let (fixed,m) ← fixedOperands ds ds.size supply q a m
+  if fixed.isEmpty then return (names,m)
+  pay (names.length + fixed.length)
+  return (names ++ fixed.map fun t => [t],m)
 
 -- Keep only a representative on the shared continuation, charging
 -- every sibling now and reserving the same checks for registration.
 private def factor (ds : Array Entry) (start count : Nat) (idx : Index)
-    (g : Site) (root : Spine) (headCost : Nat) (lits : Supplies) :
+    (g : Site) (root : Spine) (headCost : Nat) (supply : Supplies) :
     Nat → Spine → Nat → List (List Raw) → Menu → Work Menu
   | 0,s,spent,rev,m => do
-    if rev.isEmpty then return ← finish ds start count g s headCost m lits.isSome
+    if rev.isEmpty then return ← finish ds start count g s headCost m supply
     let t : Template := ⟨root.term,rev.reverse⟩
-    let fuel := headCost + spent + 2*(2*root.depth-1)
-    let found ← finish ds start count g s (headCost+spent) ⟨m.room,[],[]⟩ lits.isSome
+    let fuel := headCost + spent + (← traversal root supply)
+    let found ← finish ds start count g s (headCost+spent) ⟨m.room,[],[],{}⟩ supply
     let mut out := m
     for c in found.rev.reverse do
       pay (fuel + t.args.length)
@@ -851,11 +914,12 @@ private def factor (ds : Array Entry) (start count : Nat) (idx : Index)
       out := {out with rev := next::out.rev}
     return {out with room := found.room}
   | n+1,s,spent,rev,m => do
-    let .pi _ a _ := s.ty | return m
+    let .pi q a _ := s.ty | return m
     pay (1 + 3*weight a)
-    unless keyable a do return m
-    let mut out := m
-    for ids in ← alternatives ds start count idx s a lits do
+    unless supply.domain a do return m
+    let (choices,next) ← alternatives ds start count idx s q a supply m
+    let mut out := next
+    for ids in choices do
       let fuel ← get
       let some (trial,left) := validateGroup ds start ds.size s ids fuel | failure
       guard (left < fuel)
@@ -863,34 +927,34 @@ private def factor (ds : Array Entry) (start count : Nat) (idx : Index)
       let some rep := trial | continue
       -- Leading singletons stay in the fixed head.
       if rev.isEmpty && ids.tail.isEmpty then
-        out ← factor ds start count idx g rep (headCost+(fuel-left)) lits n rep 0 [] out
+        out ← factor ds start count idx g rep (headCost+(fuel-left)) supply n rep 0 [] out
       else
-        out ← factor ds start count idx g root headCost lits n rep (spent+(fuel-left)) (ids::rev) out
+        out ← factor ds start count idx g root headCost supply n rep (spent+(fuel-left)) (ids::rev) out
     return out
 
 private def consume (ds : Array Entry) (start count : Nat) (idx : Index)
     (g : Site) (jobs : Pending) (room : Nat) (pack : Bool) : Work Row := do
-  let mut out := Menu.mk room [] []
-  for (s,spent,inputs,lits) in jobs do
+  let mut out := Menu.mk room [] [] {}
+  for (s,spent,inputs,supply) in jobs do
     pay (1 + inputs.length)
-    let estimate ← dimensions idx start count g.stop inputs lits
+    let estimate ← dimensions idx start count g.stop inputs supply
     -- A dependent domain has no static count. Share choices exactly
     -- when their checked residual types and requests agree.
     let mut group := pack && !g.binding
     if group then
       if let some (fan,mass,widths) := estimate then group ← smaller g.pattern.isSome s.ty fan mass widths
     if group then
-      out ← factor ds start count idx g s spent lits inputs.length s 0 [] out
+      out ← factor ds start count idx g s spent supply inputs.length s 0 [] out
     else
       if let some (fan,_,_) := estimate then
         if fan == 0 || fan > 4095 then continue
         pay fan
-      out ← progress ds start count idx g false lits inputs.length s spent out
+      out ← progress ds start count idx g false supply inputs.length s spent out
   return out.rev.reverse
 
 private def deeper (ds : Array Entry) (start count : Nat) (idx : Index)
     (sites : List Site) (pins : Schema.Pins) (old : List Row)
-    (supply : Array (List Nat) := #[]) :
+    (supply : Array Supplies := #[]) :
     Work (Option (List Row) × List (Site × Pending)) := do
   pay (sites.length + old.length)
   let used := old.foldl (fun n row => n + row.length) 0
@@ -900,7 +964,7 @@ private def deeper (ds : Array Entry) (start count : Nat) (idx : Index)
   let mut todo := []
   for g in sites, i in [:sites.length] do
     let (indexed,jobs) ← if pins[i]?.join.isSome then pure ([],[])
-      else visit ds start count idx g room supply[i]?
+      else visit ds start count idx g room (supply[i]?.getD .names)
     room := room - indexed.length
     rev := indexed::rev
     todo := (g,jobs)::todo
@@ -955,8 +1019,12 @@ def compatible (rows : List Row) (p : ChoiceRelation.Partial.Reduction) : Bool :
     decide (p.sizes.sum + (ChoiceRelation.Port.sizes (ports rows)).sum ≤ 4095) &&
     Template.clear (table rows)
 
--- Charge the envelope for reconstructing representative keys, testing
--- each set of operand names and comparing templates within each row.
+-- Lambda bodies are part of the exact template key.
+private def proofSize : Raw → Nat
+  | .app f x => 1 + proofSize f + proofSize x
+  | .lam b => 1 + proofSize b
+  | _ => 1
+
 -- Only a candidate with ports needs pairwise overlap checks.
 private def checkCost (rows : List Row) : Nat := Id.run do
   let mut cost := 0
@@ -966,7 +1034,7 @@ private def checkCost (rows : List Row) : Nat := Id.run do
     let mut partialMass := 0
     for c in row do
       let form := c.form
-      let n := 1 + weight c.actual + weight c.term + form.args.length + form.sizes.sum
+      let n := 1 + weight c.actual + proofSize c.term + form.args.length + form.sizes.sum
       mass := mass + n
       unless form.args.isEmpty do
         active := active + 1
@@ -1276,24 +1344,44 @@ private def extendRows (frame : Nat) (ds : Array Entry) (start count : Nat)
 
 -- Reuse the same prefix and operand index. Only the declaration
 -- inventory and this site's written goal can supply literals.
-private def numericCalls (frame : Nat) (ds : Array Entry) (start count : Nat)
+private def numbers (ds : Array Entry) (sites : List Site) (entries : List (Nat × Nat)) :
+    Applications.Work (Array Applications.Supplies) := do
+  let mut supply := #[]
+  let extent := entries.length
+  Applications.pay extent
+  let all := entries.map fun p => Raw.num p.1
+  for g in sites do
+    Applications.pay (1 + 2*weight g.ty)
+    let fixed := Numerals.goalNumbers g.ty
+    if g.stop = ds.size && fixed.isEmpty then
+      supply := supply.push (.numbers all)
+    else
+      Applications.pay (4*(extent + fixed.length))
+      let choices := Numerals.before g.stop entries ++ fixed
+      let keys := (FreshFrontier.collectWith ∅ (choices.map (·,()))).2.map fun p => Raw.num p.1
+      supply := supply.push (.numbers keys)
+  return supply
+
+private def functions (ds : Array Entry) (sites : List Site) :
+    Applications.Work (Array Applications.Supplies) := do
+  Applications.pay (ds.size + sites.length)
+  let mut types := []
+  let mut relevant := false
+  for d in ds, i in [:ds.size] do
+    if d.ty == .universe then types := (i+3)::types
+    else if !relevant && (d.ty matches .pi ..) then
+      Applications.pay (weight d.ty)
+      let (args,result) := Eliminators.telescope d.ty
+      relevant := result != .universe && args.any (fun d => d.2 matches .pi .. | .universe)
+  guard relevant
+  return Array.replicate sites.length (.functions types.reverse)
+
+private def moreCalls (frame : Nat) (ds : Array Entry) (start count : Nat)
     (sites : List Site) (pins : Schema.Pins) (idx : Applications.Index)
-    (entries : List (Nat × Nat)) (old : Selection start) : Option (Selection start) := do
+    (choices : Applications.Work (Array Applications.Supplies))
+    (old : Selection start) : Option (Selection start) := do
   let ((indexed,todo),left) ← (do
-    let mut supply := #[]
-    let extent := entries.length
-    Applications.pay extent
-    let all := entries.map Prod.fst
-    for g in sites do
-      Applications.pay (1 + 2*weight g.ty)
-      let fixed := Numerals.goalNumbers g.ty
-      if g.stop = ds.size && fixed.isEmpty then
-        supply := supply.push all
-      else
-        Applications.pay (4*(extent + fixed.length))
-        let choices := Numerals.before g.stop entries ++ fixed
-        let keys := (FreshFrontier.collectWith ∅ (choices.map (·,()))).2.map Prod.fst
-        supply := supply.push keys
+    let supply ← choices
     Applications.deeper ds start count idx sites pins old.rows supply).run old.fuel
   let (current,_) ← install frame start old indexed left
   let initial := current.rows
@@ -1306,6 +1394,7 @@ private inductive Stage where
   | names
   | patterns
   | calls
+  | callbacks
   | done
 
 -- Preserve the already covered sites first. Empty sites share the
@@ -1327,20 +1416,25 @@ private def augment (frame : Nat) (ds : Array Entry) (start count : Nat)
   let mut wideTried := false
   let mut entries := none
   let binding := sites.any fun g => g.binding && g.ty == .nat
-  for stage in [Stage.names,.patterns,.calls,.done] do
+  for stage in [Stage.names,.patterns,.calls,.callbacks,.done] do
     if !wideTried && selected.table.isSome then
       let some next := extend selected false | return ← selected.table
       selected := next
       wideTried := true
     if let .done := stage then break
-    if !binding && !idx.natural then return ← selected.table
+    if let .callbacks := stage then
+      let some full := moreCalls frame ds start count sites pins idx (functions ds sites) selected
+        | return ← selected.table
+      selected := full
+      continue
+    if !binding && !idx.natural then continue
     if entries.isNone then
       let some (facts,left) := (Numerals.scan ds).run selected.fuel | return ← selected.table
       entries := some facts
       selected := {selected with fuel := left}
     let support := entries.getD []
     if let .calls := stage then
-      let some full := numericCalls frame ds start count sites pins idx support selected
+      let some full := moreCalls frame ds start count sites pins idx (numbers ds sites support) selected
         | return ← selected.table
       selected := full
     else if binding then
