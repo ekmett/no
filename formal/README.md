@@ -6777,15 +6777,33 @@ without funding. A cutoff or refusal cannot certify absence. The proof
 does not verify Rust execution, predict runtime or establish that LF
 search can construct a particular witness.
 
-That reachability proof uses bonus spacing alone. Exact-once reporting
-also needs a live persistent hit. [RangeParked.lean](RangeParked.lean)
-proves that padding the larger of the supplied key and the parked
-lower endpoint with zeros stays inside both. `Protected.finish`
-preserves that cylinder through intervening active terminals, assuming
-any terminal that intersects the park lies wholly inside it.
-`Protected.bonus_live` transfers a replay hit through the saved key
-to the persistent frontier. A yielding bonus can save a narrower
-interval under the same nesting condition.
+[RangeReceipts.lean](RangeReceipts.lean) derives terminal agreement
+for a deterministic client. At each state the client either stops with
+a verdict or fixes the next fanout, weights and successor for each
+ordinal. The two probes can read different addresses and prefer
+different siblings. `Trace.preferred` uses the replay extension of
+an ordinary emitted buffer, even when that buffer alone is too short
+to determine the path.
+
+If a terminal and a parked receipt share a cell, `Trace.nested` proves
+that the parked requests form a prefix of the terminal requests.
+Every cell of the terminal lies inside the park. A forced step can
+preserve the entire interval while a later check rejects the tentative
+answer. Two overlapping terminals must agree on the requests and
+the verdict. `height_terminal` uses this to discharge the agreement
+condition above. The client must still justify its traces, including
+a stable menu and weights after each common history. In particular,
+a resource yield must leave the continuation open.
+
+Exact-once reporting also needs a live persistent hit.
+[RangeParked.lean](RangeParked.lean) proves that padding the larger
+of the supplied key and the parked lower endpoint with zeros stays
+inside both. `Protected.finish` applies the prefix result to preserve
+that cylinder through intervening active terminals. A yielding bonus
+can save a new key even if it stops sooner. `Protected.resave` keeps
+the original hidden interval and shows that the new key extends the
+old one. `Protected.bonus_live` transfers a replay hit through that
+key to the persistent frontier.
 
 The ordered query solver has a separate [trail](../src/solver/trail.rs)
 and [queue](../src/solver/fair.rs). [QueryFork.lean](QueryFork.lean)

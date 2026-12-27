@@ -1,4 +1,4 @@
-import RangeWitness
+import RangeReceipts
 
 /- An extra probe starts in the intersection of its saved live key
    and the parked interval. Pad the larger lower endpoint with zeroes
@@ -134,6 +134,8 @@ variable {D : Nat} {s : Watch Leaves}
 -- Keep the whole saved cylinder live at a common precision. Later
 -- cuts may subdivide its owning leaf, so the owner itself can change.
 structure Protected (key : Key) (e : Observation α) (D : Nat) (s : Watch Leaves) : Prop where
+  precision : digits e ≤ D
+  length : key.length ≤ D
   within : ∀ i < 2^D, key <+: encode D i → owns i (aligned D e)
   hidden : ∀ i, owns i (aligned D e) → visits (encode D i) s.active = 0
   kept : ∀ i < 2^D, key <+: encode D i → 0 < visits (encode D i) s.persistent
@@ -144,7 +146,7 @@ theorem protected_park (size : digits e ≤ d) (bottom : e.low = some lo)
     Protected (saved key lo d) e D (s.park e.low e.high) := by
   obtain ⟨len,_,held⟩ := intersection size bottom live
   have fit := Nat.le_trans size enough
-  constructor
+  refine ⟨fit,by omega,?_,?_,?_⟩
   · intro i lt pre
     have point := includes (Nat.le_trans size (Nat.le_of_eq len.symm)) held pre
     rw [owned (by simpa [encode_length] using fit),encode_length,decode lt] at point
@@ -159,22 +161,28 @@ theorem protected_park (size : digits e ≤ d) (bottom : e.low = some lo)
 
 theorem Protected.pause (guarded : Protected key e D s) (l r) :
     Protected key e D (s.park l r) :=
-  ⟨guarded.within,fun i hit => Nat.eq_zero_of_le_zero
+  ⟨guarded.precision,guarded.length,guarded.within,fun i hit => Nat.eq_zero_of_le_zero
     (Nat.le_trans (removed_le ..) (Nat.le_of_eq (guarded.hidden i hit))),guarded.kept⟩
 
--- A genuine terminal meeting the parked prefix must be wholly below
--- it. An active sibling therefore cannot debit any saved cell.
+-- An active terminal, including a failed verdict, cannot consume
+-- a saved cell. Derive this from a common deterministic client,
+-- without assuming a partition of all terminal outcomes.
 theorem Protected.finish (guarded : Protected key e D s) {next : Observation α}
-    (size : digits next ≤ D) (active : Retry.live D s.active (aligned D next))
-    (nested : ∀ i, owns i (aligned D e) → owns i (aligned D next) →
-      ∀ j, owns j (aligned D next) → owns j (aligned D e)) :
+    {σ : Type} {drive : σ → Receipts.Action σ α} {start pause last : σ}
+    {past path : List Request}
+    (parked : Receipts.Trace drive start past pause e)
+    (complete : Receipts.Trace drive start path last next)
+    (done : drive last = .stop next.answer)
+    (size : digits next ≤ D) (active : Retry.live D s.active (aligned D next)) :
     Protected key e D (s.finish next) := by
-  refine ⟨guarded.within,(guarded.pause next.low next.high).hidden,?_⟩
+  refine ⟨guarded.precision,guarded.length,guarded.within,
+    (guarded.pause next.low next.high).hidden,?_⟩
   intro i lt pre
   have no : ¬owns i (aligned D next) := by
     intro h
     obtain ⟨j,cell,pos⟩ := List.any_eq_true.mp active
-    have absent := guarded.hidden j (nested i (guarded.within i lt pre) h j (mem_cells.mp cell))
+    have nested := parked.nested complete done guarded.precision size (guarded.within i lt pre) h
+    have absent := guarded.hidden j (nested.2 j (mem_cells.mp cell))
     rw [absent] at pos
     contradiction
   have fit : digits next ≤ (encode D i).length := by rwa [encode_length]
@@ -182,21 +190,17 @@ theorem Protected.finish (guarded : Protected key e D s) {next : Observation α}
   rw [Watch.finish,debit,removed l r,owned fit,encode_length,decode lt,if_neg no]
   exact guarded.kept i lt pre
 
--- A yielding bonus can save a more specific key without editing
--- either frontier, provided its new interval refines the old park.
-theorem Protected.repark (guarded : Protected key e D s) {next : Observation α}
+-- A yielding bonus leaves the active frontier unchanged.
+-- Keep the original hidden interval even if this bonus stopped sooner
+-- and its own receipt covers more than the original park.
+theorem Protected.resave (guarded : Protected key e D s) {next : Observation α}
     (size : digits next ≤ d) (bottom : next.low = some lo)
-    (live : Retry.live d [key] (aligned d next)) (enough : d ≤ D)
-    (nested : ∀ i, owns i (aligned D next) → owns i (aligned D e)) :
-    Protected (saved key lo d) next D s := by
-  obtain ⟨len,pre,held⟩ := intersection size bottom live
-  refine ⟨?_,fun i h => guarded.hidden i (nested i h),
+    (live : Retry.live d [key] (aligned d next)) (enough : d ≤ D) :
+    Protected (saved key lo d) e D s := by
+  obtain ⟨len,pre,_⟩ := intersection size bottom live
+  exact ⟨guarded.precision,by omega,
+    fun i lt sub => guarded.within i lt (pre.trans sub),guarded.hidden,
     fun i lt sub => guarded.kept i lt (pre.trans sub)⟩
-  intro i lt sub
-  have point := includes (Nat.le_trans size (Nat.le_of_eq len.symm)) held sub
-  have fit : digits next ≤ (encode D i).length := by
-    rw [encode_length]; exact Nat.le_trans size enough
-  rwa [owned fit,encode_length,decode lt] at point
 
 -- Apply this to the live singleton-key receipt supplied by
 -- Traversal.replay_live or Traversal.preferred_live.
@@ -220,7 +224,7 @@ theorem Protected.bonus_live (guarded : Protected key e D s) {next : Observation
 #print axioms protected_key
 #print axioms protected_park
 #print axioms Protected.pause
-#print axioms Protected.repark
+#print axioms Protected.resave
 #print axioms Protected.finish
 #print axioms Protected.bonus_live
 end No.RangeBound.Parked
