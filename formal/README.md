@@ -8615,7 +8615,13 @@ python3 tests/late.py target/release/no proof/target/release/no-replay formal/.l
 the naturals. [PrimeCheck.lean](PrimeCheck.lean) connects Montgomery
 powering, repeated squaring and the final addition to that criterion.
 It also derives the butterfly root condition for a field satisfying the
-given encoding laws. [PrimeField.lean](PrimeField.lean) constructs an
+given encoding laws. Compiled Lean uses direct natural-number
+remainders in the candidate test. `candidate_eq` proves agreement on
+every input, including rejection and the precise root on success.
+The selector tries the same pairs in order and charges the same
+number of requests.
+
+[PrimeField.lean](PrimeField.lean) constructs an
 executable residue field from any proof of primality. It uses Euclidean
 inversion and binary powering. A successful candidate test supplies the
 modulus, nonzero two, and root certificates for half-domain widths up

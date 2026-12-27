@@ -122,6 +122,65 @@ theorem test_iff {s k a w} : testAt s k a = some w ↔
         exact False.elim (no ⟨h,lo,hi,(zero_iff fit _).mpr (eq.mp half)⟩)
   · simp [testAt,h]
 
+-- Candidate checks use the same powers and the same rejection test.
+-- In compiled Lean reduce a product directly instead of interpreting
+-- the four individual Montgomery limbs in unbounded arithmetic.
+private def product (q x y : Nat) := x*y%q
+
+private def residue (q a n : Nat) : Nat :=
+  if n = 0 then 1%q else
+    let y := residue q a (n/2)
+    let z := product q y y
+    if n%2 = 0 then z else product q z a
+termination_by n
+decreasing_by all_goals omega
+
+private theorem residue_eq (q a n : Nat) : residue q a n = a^n%q := by
+  rw [residue]
+  split
+  · subst n; rw [Nat.pow_zero]
+  · simp only [residue_eq q a (n/2),product,← Nat.mul_mod,← Nat.pow_add]
+    split
+    · congr 2; omega
+    · rw [Nat.mod_mul_mod,← Nat.pow_succ]; congr 2; omega
+termination_by n
+decreasing_by all_goals omega
+
+private def direct (s k a : Nat) : Option Nat :=
+  if validK k ∧ 2 ≤ a ∧ a < 2^128 then
+    let q := modulus k
+    let w := residue q a k
+    if (loop (product q) s w + 1) % q = 0 then some w else none
+  else none
+
+private theorem test_direct : testAt = direct := by
+  funext s k a
+  apply Option.ext
+  intro w
+  have squares (q x : Nat) : loop (product q) s (x%q) = x^(2^s)%q :=
+    loop_ok (· % q) (product q) (fun v => (Nat.mul_mod v v q).symm) s x
+  simp only [test_iff,direct,residue_eq,squares,Nat.mod_add_mod,Proth.Half]
+  constructor
+  · rintro ⟨ok,lo,hi,rfl,half⟩
+    rw [reduce_power] at half
+    rw [if_pos ⟨ok,lo,hi⟩,if_pos half]
+  · intro hit
+    split at hit
+    · rename_i fit
+      split at hit
+      · rename_i half
+        cases hit
+        exact ⟨fit.1,fit.2.1,fit.2.2,rfl,(reduce_power ..).trans half⟩
+      · contradiction
+    · contradiction
+
+private def candidate := direct 127
+
+@[csimp] private theorem candidate_eq : test = candidate :=
+  congrFun test_direct 127
+
+#print axioms candidate_eq
+
 theorem accepted {k a w} (h : test k a = some w) :
     Proth.Prime (modulus k) ∧ Proth.Order (modulus k) w (2^128) ∧
     ∀ j < 128, Proth.Order (modulus k) (w^(2^(127-j)) % modulus k) (2^(j+1)) := by
