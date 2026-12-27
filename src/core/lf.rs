@@ -161,6 +161,7 @@ use Node::*;
 impl Node {
     // Substitution visits fields in syntax order. Only a lambda body
     // and the codomain of a product cross a binder.
+    #[inline]
     pub(crate) fn child(&mut self, index: usize) -> Option<(&mut Id, usize)> {
         match (self, index) {
             (Lam(_, b), 0) | (Pi(_, _, b, _), 1) => Some((b, 1)),
@@ -1300,6 +1301,7 @@ impl Kernel {
     }
     // One plus the largest escaping de Bruijn index. A symbol can still
     // be solved by the elaborator, so its whole path must remain visible.
+    #[inline]
     pub fn fixed_under(&self, t: Id, depth: usize) -> bool {
         self.loose[t] <= depth
     }
@@ -1325,6 +1327,7 @@ impl Kernel {
         let i = self.remember_name(name);
         self.push(Symbol(i))
     }
+    #[inline]
     pub fn node(&self, id: Id) -> Node {
         self.nodes[id]
     }
@@ -1537,6 +1540,11 @@ impl Kernel {
                         Some(_) => self.push(Var(i - 1)),
                         None => self.push(Var(i + by)),
                     };
+                } else if let App(f, x) = node {
+                    let fixed = self.fixed_under(f, depth);
+                    t = if fixed { x } else { f };
+                    parents.push((node, depth, usize::from(fixed)));
+                    continue;
                 } else if let Some((first, binders)) = node.child(0) {
                     t = *first;
                     parents.push((node, depth, 0));
@@ -1544,15 +1552,29 @@ impl Kernel {
                     continue;
                 }
             }
-            while let Some((mut parent, at, i)) = parents.pop() {
-                *parent.child(i).unwrap().0 = t;
-                if let Some((next, binders)) = parent.child(i + 1) {
-                    t = *next;
-                    depth = at + binders;
-                    parents.push((parent, at, i + 1));
-                    continue 'visit;
+            while let Some((parent, at, i)) = parents.last_mut() {
+                // Application operands are at the current binder depth.
+                // A fixed operand is already in place and pays no visit.
+                if let App(f, x) = *parent {
+                    if *i == 0 && !self.fixed_under(x, *at) {
+                        *parent = App(t, x);
+                        *i = 1;
+                        t = x;
+                        depth = *at;
+                        continue 'visit;
+                    }
+                    *parent = if *i == 0 { App(t, x) } else { App(f, t) };
+                } else {
+                    *parent.child(*i).unwrap().0 = t;
+                    *i += 1;
+                    if let Some((next, binders)) = parent.child(*i) {
+                        t = *next;
+                        depth = *at + binders;
+                        continue 'visit;
+                    }
                 }
-                t = self.push(parent);
+                t = self.push(*parent);
+                parents.pop();
             }
             return Ok(t);
         }
@@ -4063,6 +4085,42 @@ fn shared_arguments_remain_typed_and_charged() -> Result<(), String> {
     assert!(
         matches!(test(&mut k, NAT, Qty::Zero), Err(CheckError::Other(e)) if e.contains("cancelled"))
     );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn application_substitution_crosses_both_children() -> Result<(), String> {
+    let mut k = Kernel::new(1000);
+    let here = k.push(Var(0));
+    let slot = k.push(Var(1));
+    let older = k.push(Var(2));
+    // Beneath a binder, the first and second applications need only
+    // one child changed each. The outer application needs both.
+    let left = k.push(App(here, slot));
+    let right = k.push(App(older, here));
+    let body = k.push(App(left, right));
+    let term = k.lambda("x".into(), body);
+    let nat_fn = k.arrow(NAT, NAT)?;
+    let f = k.declare("f", nat_fn, None)?;
+    let replacement = k.push(App(f, here));
+    let replaced = k.subst(term, replacement)?;
+    let Lam(_, result) = k.node(replaced) else {
+        unreachable!()
+    };
+    let App(a, b) = k.node(result) else {
+        unreachable!()
+    };
+    let App(x, arg) = k.node(a) else {
+        unreachable!()
+    };
+    let App(y, z) = k.node(b) else { unreachable!() };
+    let App(head, shifted) = k.node(arg) else {
+        unreachable!()
+    };
+    assert_eq!((x, z, head), (here, here, f));
+    assert!(matches!(k.node(shifted), Var(1)));
+    assert!(matches!(k.node(y), Var(1)));
     Ok(())
 }
 
