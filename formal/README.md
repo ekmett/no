@@ -1296,6 +1296,17 @@ checks both operands and every intermediate result below `2^256`.
 Only computed arguments become numerals. [`Realizes.determined`](LFRelativePattern.lean)
 shows that a fixed completed signature determines the concrete goal.
 
+[`Certificate.arithmetic`](GoldEventsArithmetic.lean) locates each
+temporary at its physical line in the supplied graph. Its operands
+expand using only preceding rows of that query. The operation has a
+bounded value and type `nat` under the same checked definitions and
+bindings as the answer. The proof term and usage flow also check at
+the original source goal. For example, [a shared sum](../tests/relative.py)
+can feed a product and a second field. Replacing `add 2 2` with
+`mul 2 2` keeps both values but changes the required graph.
+[`GoldEvents.arithmetic_sound`](GoldEventsArithmetic.lean) carries
+this result through the event reader with its existing observer bound.
+
 Only sequence rows enable lambda operands in [source types](LFRelativeSource.lean).
 A group of identifiers followed by `=>`, optionally introduced by `λ`,
 binds names in reverse de Bruijn order. The body inherits the enclosing

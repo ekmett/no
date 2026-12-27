@@ -1835,6 +1835,7 @@ roots = [
   "GoldSequenceSound",
   "GoldSequenceSearch",
   "GoldEventsSound",
+  "GoldEventsArithmetic",
   "ClassAdmission",
   "IndexedAdmission",
   "PermutationAdmission",

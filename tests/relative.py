@@ -127,6 +127,22 @@ with tempfile.TemporaryDirectory() as tmp:
         assert first == setup and first.split()[1] != second.split()[1]
         verify(reverse, change(other, second, first), reject=True)
 
+        # The outer product and the second field share a temporary.
+        # Replacing its addition with multiplication preserves both
+        # values. Only the correspondingly changed source admits it.
+        prefix = "size : nat = 2\np : nat -> nat -> type\nhit : p 8 4\n"
+        text = prefix + "%query p (mul size (add 2 2)) (add 2 2)\n"
+        answer = "%check hit : p 8 4\n"
+        graph = bindings(text, answer)
+        shared, = [line for line in graph.splitlines() if line.endswith(":= (+ 2 2)")]
+        ref = shared.split()[1]
+        assert f"(* (size) {ref})\n" in graph and f" {ref})\ncheck " in graph
+        edited = change(graph, shared, shared.replace("(+", "(*"))
+        verify(text, edited, reject=True)
+        run(lean, "--event-plan", dag, source, reject=True)
+        assert bindings(text.replace("add", "mul"), answer) == edited
+        run(lean, "--event-plan", dag, source)
+
         # A name is allocated at each use. Keep the original schedule
         # and fact unchanged, but give the binding a different value.
         named = base + "%synth n : nat\n%query p (add 1 n) (add 1 n)\n"

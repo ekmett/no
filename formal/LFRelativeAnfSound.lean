@@ -49,7 +49,7 @@ theorem Expands.typed (ok : Expands c rows true x a) :
   have small := (Array.getElem?_eq_some_iff.mp hit).choose
   simp only [arrayPrefix,if_pos small,hit,Option.map_some]
 
-private theorem Expands.keep (ok : Expands c rows numeric x a) (sub : rows ⊆ more) :
+theorem Expands.keep (ok : Expands c rows numeric x a) (sub : rows ⊆ more) :
     Expands c more numeric x a := by
   induction ok with
   | literal n => exact .literal n
@@ -213,6 +213,21 @@ private theorem lower_ok (ok : Valid c s w) (hit : lower c numeric a s = some (x
     rw [lower.eq_4 _ _ _ _ noName noNum noCall] at hit
     contradiction
 
+-- Carry the address invariant through an individual lowering step,
+-- without exposing or constructing the proof's interpretation table.
+def Tracked (c : Context) (s : Builder) := ∃ w, Valid c s w
+
+theorem tracked_empty (c : Context) : Tracked c {} :=
+  ⟨fun i => (temp i,.num 0),⟨by simp,by simp⟩,by simp,by simp⟩
+
+theorem Tracked.step (start : Tracked c s) (hit : lower c numeric a s = some (x,u)) :
+    Tracked c u ∧ s.rows.toList ⊆ u.rows.toList ∧ Expands c u.rows.toList numeric x a := by
+  obtain ⟨w,ok⟩ := start
+  obtain ⟨z,done,grow,_,_,_,value⟩ := lower_ok ok hit
+  exact ⟨⟨z,done⟩,grow.rows,value⟩
+
+#print axioms Tracked.step
+
 def cost (args : List Raw) := (args.map fun t => (dimensions t).1).sum
 
 def Recovers (c : Context) (s : Builder) : List Ref → List Raw → Prop
@@ -273,8 +288,7 @@ theorem render_ok {name text : String} {args : List Raw}
       s.next ≤ cost args ∧ Ordered c s ∧ Recovers c s refs args := by
   rw [render] at hit
   obtain ⟨⟨refs,s⟩,got,done⟩ := Option.bind_eq_some_iff.mp hit
-  have init : Valid c {} (fun i => (temp i,.num 0)) :=
-    ⟨⟨by simp,by simp⟩,by simp,by simp⟩
+  obtain ⟨_,init⟩ := tracked_empty c
   obtain ⟨_,ok,_,le,read⟩ := fields_ok init got
   simp [guard] at done
   split at done <;> try contradiction
