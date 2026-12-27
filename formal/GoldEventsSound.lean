@@ -67,32 +67,32 @@ theorem writer_eq (hit : assignment s input = .ok (text,record)) :
       GoldAdmission.prepareWriter hash 256 mode text.toUTF8 record.toUTF8 := by
   rw [writer,hit]; rfl
 
--- A source left to the original event reader retains its statement
--- and writer input. The source alone determines this routing choice.
+-- The source alone chooses the fixed-width reader. Its plan and
+-- writer use exactly the same interpretation of the supplied graph.
 theorem compile_single (files : load s = some (dag,code)) (single : EventRoute.select code = none) :
-    compile s = EventProof.stage dag code := by
+    compile s = EventV2.stage dag code := by
   rw [compile,files]
   exact EventRoute.stage_single single
 
 theorem single_reader (files : load s = some (dag,code)) (single : EventRoute.select code = none) :
     prepare s hash mode =
-      match EventProof.planText dag code with
+      match EventV2.planText dag code with
       | none => .error badPlan
       | some t => .ok (GoldAdmission.prepareReader hash 256 mode t) := by
-  rw [prepare,plan,compile_single files single,EventProof.stage_plan]
-  cases EventProof.planText dag code <;> rfl
+  rw [prepare,plan,compile_single files single,EventV2.stage_plan]
+  cases EventV2.planText dag code <;> rfl
 
 theorem single_writer {rows : String}
     (files : load s = some (dag,code)) (single : EventRoute.select code = none)
     (table : rowsText input = some rows)
-    (oldPlan : EventProof.planText dag code = some text)
-    (oldValues : EventProof.valuesText rows dag code = some record) :
+    (built : EventV2.planText dag code = some text)
+    (opened : EventV2.valuesText rows dag code = some record) :
     writer s input hash mode =
       GoldAdmission.prepareWriter hash 256 mode text.toUTF8 record.toUTF8 := by
   obtain ⟨prior,values,_⟩ := EventRoute.single (dag:=dag) (rows:=rows)
     (text:=text) (record:=record) single
-  exact writer_eq (assignment_iff.mpr ⟨dag,code,rows,files,table,prior.trans oldPlan,
-    values.trans oldValues⟩)
+  exact writer_eq (assignment_iff.mpr ⟨dag,code,rows,files,table,prior.trans built,
+    values.trans opened⟩)
 
 #print axioms single_reader
 #print axioms single_writer
@@ -194,9 +194,23 @@ theorem holds_iff (files : load s = some (dag,code)) :
     obtain ⟨graph,raw,source,lit⟩ := load_iff.mp files
     exact ⟨raw,dag,code,graph,source,lit,ok⟩
 
+-- Recover the former compilation and judgment together. Slot
+-- preservation alone would not imply agreement of writer inputs.
+theorem previous {h g} (files : load s = some (dag,code)) (single : EventRoute.select code = none)
+    (src : EventText.header code = some h) (graph : EventText.readGraph h dag = some g) :
+    compile s = EventProof.stage dag code ∧
+      (Holds s ↔ ∃ j, EventProof.interpret h dag = some j ∧
+        EventText.manifest h g = some j.payload ∧ j.valid) := by
+  rw [compile,files,holds_iff files]
+  exact ⟨(EventRoute.previous single src graph).1,
+    EventRoute.previous_iff single src graph⟩
+
+#print axioms previous
+
 theorem single_iff (files : load s = some (dag,code)) (single : EventRoute.select code = none) :
-    Holds s ↔ ∃ h g j, EventText.header code = some h ∧ EventText.readGraph h dag = some g ∧
-      EventProof.interpret h dag = some j ∧ EventText.manifest h g = some j.payload ∧ j.valid := by
+    Holds s ↔ ∃ h g j, EventText.header code = some h ∧ EventText.eventGraph h dag = some g ∧
+      EventV2.interpret h dag = some j ∧ EventText.manifest (h.withExtras g) g = some j.payload ∧
+      EventRoute.Slots h g ∧ j.valid := by
   rw [holds_iff files,EventRoute.Holds,single]
 
 -- This case includes every multiple schedule by EventRoute.multiple

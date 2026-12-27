@@ -1,3 +1,4 @@
+import EventUsage
 import LFRelativeJoint
 import LFRelativeChainSound
 import ModuleFrameRound
@@ -65,8 +66,8 @@ theorem emitted (ok : planText dag code = some text) :
     ∃ p, TextRecord.decodePlan text = some p := by
   cases parsed : select code with
   | none =>
-    rw [planText,stage_single parsed,EventProof.stage_plan] at ok
-    obtain ⟨_,_,_,_,_,decoded⟩ := EventProof.emitted ok
+    rw [planText,stage_single parsed,EventV2.stage_plan] at ok
+    obtain ⟨_,_,_,_,_,decoded⟩ := EventV2.emitted ok
     exact ⟨_,decoded⟩
   | some s =>
     obtain ⟨t,_,rfl⟩ := (planned parsed).mp ok
@@ -77,29 +78,121 @@ theorem link_iff (hit : planText dag code = some text) (decoded : TextRecord.dec
       ∃ xs, Boundary.record p record = some xs ∧ Record.check p xs = true := by
   cases parsed : select code with
   | none =>
-    rw [planText,stage_single parsed,EventProof.stage_plan] at hit
-    simp [EventProof.planText,guard,Option.bind_eq_some_iff] at hit
+    rw [planText,stage_single parsed,EventV2.stage_plan] at hit
+    simp [EventV2.planText,EventProof.Build.planText,guard,Option.bind_eq_some_iff] at hit
     obtain ⟨_,_,got,ok,rfl⟩ := hit
     cases Option.some.inj (ok.symm.trans decoded)
-    simp [linkText,parsed,EventProof.linkText,guard,got,ok,Option.bind_eq_some_iff]
+    simp [linkText,parsed,EventV2.linkText,EventProof.Build.linkText,guard,got,ok,Option.bind_eq_some_iff]
   | some s =>
     obtain ⟨t,found,rfl⟩ := (planned parsed).mp hit
     cases Option.some.inj (t.decoded.symm.trans decoded)
     simp [linkText,parsed,guard,found,Option.bind_eq_some_iff]
 
+-- All source and generated projection slots retain their addresses.
+-- A widening occurrence can add just the primitive at the next key.
+def Slots (h : EventText.Header) (g : EventText.Graph) :=
+  ∀ i entry, ((h.withExtras g).objects ++ (h.withExtras g).extra g)[i]? = some entry ↔
+    (h.objects ++ h.extra g)[i]? = some entry ∨
+      g.objects.contains h.widenKey ∧ i = h.widenKey ∧ entry = ("of_nat",EventText.widenForm)
+
+theorem slots {h g} (graph : EventText.eventGraph h dag = some g) : Slots h g := by
+  intro i entry
+  rw [EventText.Header.withExtras_slots graph]
+  by_cases used : g.objects.contains h.widenKey
+  · have extra : h.extra g = h.projections := by
+      apply if_pos
+      exact List.any_eq_true.mpr ⟨_,List.contains_iff_mem.mp used,
+        decide_eq_true (by simp [EventText.Header.widenKey])⟩
+    rw [if_pos used,extra,List.getElem?_append]
+    have size : (h.objects ++ h.projections).length = h.widenKey := by
+      simp [EventText.Header.widenKey]
+    rw [size]
+    by_cases prior : i < h.widenKey
+    · simp [prior,Nat.ne_of_lt prior]
+    rw [if_neg prior,List.getElem?_singleton,
+      List.getElem?_eq_none (l:=h.objects ++ h.projections) (by omega)]
+    by_cases eq : i = h.widenKey
+    · simp [eq,List.contains_iff_mem.mp used,eq_comm]
+    · simp [eq,show i - h.widenKey ≠ 0 by omega]
+  · rw [if_neg used,List.append_nil]
+    simp only [used,Bool.false_eq_true,false_and,or_false]
+
+#print axioms slots
+
+-- Row-only replay recovers the complete typed program and its linear
+-- use, including when a widening constant activates the extra slot.
+theorem single_validate (single : select code = none) (ok : validate rows dag code = true) :
+    ∃ h g s, ∃ program : IndexEvents.Program s,
+      EventText.header code = some h ∧ EventText.eventGraph h dag = some g ∧
+      Slots h g ∧ IndexEvents.model (h.withExtras g) g = some s ∧
+      IndexEvents.program s = some program ∧ (IndexEvents.witness s rows).isSome ∧
+      IndexEvents.Reads g [] g.root program.term ∧
+      Index.verify s.globals s.goal program.term ∧ Usage.run program.flow [] = some [] := by
+  rw [validate,single,EventV2.validate_witness] at ok
+  obtain ⟨inputs,ok⟩ := Option.isSome_iff_exists.mp ok
+  simp [EventV2.statement,Option.bind_eq_some_iff] at ok
+  obtain ⟨h,src,s,⟨g,graph,model⟩,record⟩ := ok
+  obtain ⟨p,built,typed,used⟩ :=
+    IndexEvents.canonical_model (EventText.eventGraph_ranked graph) model record
+  have eq : g = s.graph := by
+    obtain ⟨⟨_,_⟩,_,same⟩ := Option.bind_eq_some_iff.mp model
+    cases same
+    rfl
+  have run : Usage.run p.flow [] = some [] := congrFun (used.run_eq .skip) []
+  exact ⟨h,g,s,p,src,graph,slots graph,model,built,by simp [record],by rw [eq]; exact p.source,
+    Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨p.fits,typed⟩,decide_eq_true run⟩,run⟩
+
+#print axioms single_validate
+
 def Holds (dag code : String) :=
   match select code with
   | some s => ∃ rs us, LFRelative.Sequence.Certificate code dag s rs us
-  | none => ∃ h g j, EventText.header code = some h ∧ EventText.readGraph h dag = some g ∧
-      EventProof.interpret h dag = some j ∧ EventText.manifest h g = some j.payload ∧ j.valid
+  | none => ∃ h g j, EventText.header code = some h ∧ EventText.eventGraph h dag = some g ∧
+      EventV2.interpret h dag = some j ∧ EventText.manifest (h.withExtras g) g = some j.payload ∧
+      Slots h g ∧ j.valid
+
+-- On an ordinary graph retain the exact compiler and row checks. Even
+-- a failed legacy obligation has the same result on this input.
+theorem previous {h g} (single : select code = none) (src : EventText.header code = some h)
+    (graph : EventText.readGraph h dag = some g) :
+    stage dag code = EventProof.stage dag code ∧
+    (∀ rows, validate rows dag code = IndexEvents.validate rows dag code) ∧
+    ∀ text record, linkText dag code text record = EventProof.linkText dag code text record := by
+  obtain ⟨read,unchanged⟩ := EventText.eventGraph_legacy graph
+  have same : EventProof.Build.obligation EventV2.interpret dag code =
+      EventProof.Build.obligation EventProof.interpret dag code := by
+    simp [EventProof.Build.obligation,src,EventV2.interpret,EventProof.interpret,
+      graph,read,unchanged]
+  simp [stage_single single,EventV2.stage,EventProof.stage,EventProof.Build.stage,same,validate,EventV2.validate,
+    EventV2.statement,IndexEvents.validate,IndexEvents.statement,src,graph,read,unchanged,
+    single,linkText,EventV2.linkText,EventProof.Build.linkText,EventProof.linkText]
+
+theorem previous_iff {h g} (single : select code = none) (src : EventText.header code = some h)
+    (graph : EventText.readGraph h dag = some g) :
+    Holds dag code ↔ ∃ j, EventProof.interpret h dag = some j ∧
+      EventText.manifest h g = some j.payload ∧ j.valid := by
+  obtain ⟨read,unchanged⟩ := EventText.eventGraph_legacy graph
+  have eq : EventV2.interpret h dag = EventProof.interpret h dag := by
+    simp [EventV2.interpret,EventProof.interpret,graph,read,unchanged]
+  rw [Holds,single]
+  constructor
+  · rintro ⟨h',g',j,src',ok',typed,manifest,_,valid⟩
+    cases Option.some.inj (src.symm.trans src')
+    cases Option.some.inj (read.symm.trans ok')
+    exact ⟨_,eq ▸ typed,unchanged ▸ manifest,valid⟩
+  · rintro ⟨j,typed,manifest,valid⟩
+    exact ⟨h,g,j,src,read,eq.symm ▸ typed,by rw [unchanged]; exact manifest,slots read,valid⟩
+
+#print axioms previous
+#print axioms previous_iff
 
 theorem sound (ok : linkText dag code text record = true) : Holds dag code := by
   unfold Holds
   cases parsed : select code with
   | none =>
     rw [linkText,parsed] at ok
-    obtain ⟨h,g,j,src,graph,read,manifest,_,_,valid⟩ := EventProof.linked_manifest ok
-    exact ⟨h,g,j,src,graph,read,manifest,valid⟩
+    obtain ⟨h,g,j,src,graph,read,manifest,_,valid⟩ := EventV2.linked_manifest ok
+    exact ⟨h,g,j,src,graph,read,manifest,slots graph,valid⟩
   | some s =>
     simp [linkText,parsed,guard,Option.bind_eq_some_iff] at ok
     obtain ⟨t,_,_,_,_,pass⟩ := ok
@@ -111,16 +204,16 @@ theorem produced (ok : valuesText rows dag code = some record) :
       Record.check p xs = true ∧ record = Compare.words xs ++ "\n" := by
   cases parsed : select code with
   | none =>
-    rw [valuesText,stage_single parsed,EventProof.stage_values] at ok
-    obtain ⟨t,seen,linked⟩ := EventProof.produced ok
-    obtain ⟨h,st,_,_,src,atGraph,_,read,_⟩ := EventProof.values_evidence ok
-    have pass : IndexEvents.validate rows dag code = true := by
-      simp [IndexEvents.validate_witness,src,atGraph,read]
-    simp [EventProof.valuesText,EventProof.fromRows,guard,Option.bind_eq_some_iff] at ok
+    rw [valuesText,stage_single parsed,EventV2.stage_values] at ok
+    obtain ⟨t,seen,linked⟩ := EventV2.produced ok
+    obtain ⟨h,st,_,_,src,atGraph,_,read,_⟩ := EventV2.values_evidence ok
+    have pass : EventV2.validate rows dag code = true := by
+      simp [EventV2.validate_witness,src,atGraph,read]
+    simp [EventV2.valuesText,EventProof.Build.valuesText,EventProof.fromRows,guard,Option.bind_eq_some_iff] at ok
     obtain ⟨_,p,obl,dec,_,_,xs,_,valid,_,rfl⟩ := ok
-    have same : Compare.render p = t := by simpa [EventProof.planText,obl,dec,guard] using seen
+    have same : Compare.render p = t := by simpa [EventV2.planText,EventProof.Build.planText,obl,dec,guard] using seen
     refine ⟨by simpa [validate,parsed],t,p,xs,?_,?_,same ▸ dec,valid,rfl⟩
-    · rwa [planText,stage_single parsed,EventProof.stage_plan]
+    · rwa [planText,stage_single parsed,EventV2.stage_plan]
     · simpa only [linkText,parsed] using linked
   | some s =>
     simp [valuesText,stage,parsed,Option.bind_eq_some_iff] at ok
@@ -149,10 +242,9 @@ private theorem lines (cs : List Char) :
     · cases lines <;> rfl
     · simp [Ne.symm eq,first]
 
-private theorem header {h g} (ok : EventText.readGraph h dag = some g) :
+private theorem header {h g} (ok : EventText.eventGraph h dag = some g) :
     "NO-LF-1\n".data <+: dag.data := by
-  obtain ⟨_,read,_⟩ := Option.map_eq_some_iff.mp ok
-  obtain ⟨rows,got,_⟩ := Option.bind_eq_some_iff.mp read
+  obtain ⟨rows,got⟩ := EventText.eventGraph_rows ok
   have good := TextRecord.framed_iff.mp got
   have split := good.2.2
   obtain ⟨s,rest,eq,clean⟩ := lines dag.data
@@ -167,7 +259,7 @@ private theorem header {h g} (ok : EventText.readGraph h dag = some g) :
     exact ⟨_,by rw [eq,CharSplit.join]; rfl⟩
 
 private theorem header_ne {payload code' dag'} {h g}
-    (ok : EventText.readGraph h dag = some g) :
+    (ok : EventText.eventGraph h dag = some g) :
     ¬ (Compare.publicWords (EventText.frame dag payload) <+:
        Compare.publicWords (LFRelative.Sequence.frame dag' code')) := by
   intro h
@@ -258,9 +350,9 @@ theorem same {dag' code' text' : String} {q : Record.Plan}
     rw [eq,recover other two right] at src
     exact LFRelative.Sequence.frame_injective (Option.some.inj src).symm
   | none =>
-    rw [planText,stage_single other,EventProof.stage_plan] at two
-    obtain ⟨_,j,_,seen,_,tape⟩ := EventProof.emitted two
-    obtain ⟨_,graph,_⟩ := (EventProof.interpreted seen).2
+    rw [planText,stage_single other,EventV2.stage_plan] at two
+    obtain ⟨_,j,_,seen,_,tape⟩ := EventV2.emitted two
+    obtain ⟨_,graph,_⟩ := (EventV2.interpreted seen).2
     have into := (framed chosen one left).symm
     rw [eq,Option.some.inj (right.symm.trans tape),EventProof.Judgment.tape,layout] at into
     exact (header_ne (payload:=j.payload) (dag':=dag) (code':=code) graph
@@ -270,8 +362,8 @@ theorem unique {xs ys} (hit : planText dag code = some text) (decoded : TextReco
     (left : Record.check p xs) (right : Record.check p ys) : xs = ys := by
   cases src : select code with
   | none =>
-    rw [planText,stage_single src,EventProof.stage_plan] at hit
-    exact EventProof.plan_unique hit decoded left right
+    rw [planText,stage_single src,EventV2.stage_plan] at hit
+    exact EventV2.plan_unique hit decoded left right
   | some s =>
     obtain ⟨t,_,rfl⟩ := (planned src).mp hit
     cases Option.some.inj (t.decoded.symm.trans decoded)

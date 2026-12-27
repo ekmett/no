@@ -792,23 +792,25 @@ private theorem decoded {h dag} (stmt : statement h dag = some s) : readGraph h 
   obtain ⟨_,read,_,_,_,rfl⟩ := stmt
   exact read
 
-private theorem checked_prefix {h dag rs inputs}
-    (stmt : statement h dag = some s)
+private theorem prior_public {h dag} (stmt : statement h dag = some s) : Public s :=
+  let read := decoded stmt
+  ⟨index_var read,index_lit read,literal_code read,raw_fixed stmt⟩
+
+private theorem checked_prefix {rs inputs}
+    (graph : Public s)
     (done : List.foldlM (advance s) (#[],[]) rs = some (db,inputs))
     (ordered : Framed s v (#[],[]) rs) : Good s v db := by
-  have read := decoded stmt
-  have graph : Public s := ⟨index_var read,index_lit read,literal_code read,raw_fixed stmt⟩
   have start : Good s v #[] := by
     intro i e hit
     cases i <;> simp [get] at hit
   exact fun {_ _} hit => replay graph start done ordered hit
 
-private theorem term_fact {h dag rs inputs}
-    (stmt : statement h dag = some s)
+private theorem term_fact {rs inputs}
+    (graph : Public s)
     (done : List.foldlM (advance s) (#[],[]) rs = some (db,inputs))
     (hit : termAt db cs i = some o) (ordered : Framed s v (#[],[]) rs) :
     Term s v i cs o.code o.ty o.uses o.accepts ∧ Matches o.ty o.accepts := by
-  have good : Good s v db := checked_prefix stmt done ordered
+  have good : Good s v db := checked_prefix graph done ordered
   exact good.term hit
 
 -- Erasure leaves the graph, scope and typing obligations intact.
@@ -826,7 +828,7 @@ theorem erased_typed {h dag rs inputs a}
   have unframed : Framed s v (#[],[]) rs := by
     intro _ _ _ _ _ _ _ _ _ enabled
     contradiction
-  have good : Good s v db := checked_prefix stmt done unframed
+  have good : Good s v db := checked_prefix (prior_public stmt) done unframed
   obtain ⟨p,source,typed,used,neutral,_⟩ := good.erased hit
   rw [CheckEvents.empty] at used
   exact ⟨p,source,typed,neutral,used⟩
@@ -847,7 +849,7 @@ theorem term_typed {h dag rs inputs}
   have unframed : Framed s v (#[],[]) rs := by
     intro _ _ _ _ _ _ _ _ _ enabled
     contradiction
-  obtain ⟨⟨p,source,typed,used,_⟩,same⟩ := term_fact stmt done hit unframed
+  obtain ⟨⟨p,source,typed,used,_⟩,same⟩ := term_fact (prior_public stmt) done hit unframed
   exact ⟨p,source,typed,used,same⟩
 
 theorem term_usage {h dag rs inputs}
@@ -864,24 +866,39 @@ theorem term_usage {h dag rs inputs}
 -- and at the subjects of projections and cases. Every checked input
 -- instead inherits its exact demand. The graph depth gives enough
 -- fuel even when a shared node occurs under several different scopes.
-theorem canonical_reading {h dag s rows inputs}
-    (stmt : statement h dag = some s) (accepted : witness s rows = some inputs) :
+theorem canonical_model {h g s rows inputs}
+    (view : RankedGraph g) (stmt : model h g = some s) (accepted : witness s rows = some inputs) :
     ∃ p, program s = some p ∧ check s.globals s.goal p.term = true ∧
       Uses (p.term.flow (Index.signature s.globals)) Footprint.zero := by
+  have eq : g = s.graph := by
+    obtain ⟨⟨_,_⟩,_,same⟩ := Option.bind_eq_some_iff.mp stmt
+    cases same
+    rfl
+  subst g
+  have graph : Public s := ⟨view.index_var,view.index_lit,view.literal_code,model_fixed stmt⟩
   simp [witness,consume,guard,Option.bind_eq_some_iff] at accepted
   obtain ⟨rs,framed,db,xs,done,o,hit,⟨root,demand,empty⟩,_⟩ := accepted
-  obtain ⟨d,bounds,small⟩ := graph_depth (decoded stmt)
+  obtain ⟨d,bounds,small⟩ := view.graph_depth
   obtain ⟨infer,flags⟩ := ready framed s
   let v : Schedule s.graph := ⟨some infer,d,bounds,small⟩
   have order : Framed s v (#[],[]) rs := fun h pre out _ => flags h pre out
-  obtain ⟨⟨p,_,typed,used,agrees⟩,eqTy⟩ := term_fact stmt done hit order
+  obtain ⟨⟨p,_,typed,used,agrees⟩,eqTy⟩ := term_fact graph done hit order
   rw [root] at agrees
   rw [eqTy _ demand] at typed
   rw [empty,CheckEvents.empty] at used
   obtain ⟨t,found,_,eq⟩ := agrees (want:=some s.target) rfl (v.bounds _).2 demand
-  obtain ⟨result,built,same⟩ := program_of_annotation stmt found
+  obtain ⟨result,built,same⟩ := program_of_model_annotation stmt found
   rw [← eq,← same] at typed used
   exact ⟨result,built,typed,used⟩
+
+theorem canonical_reading {h dag s rows inputs}
+    (stmt : statement h dag = some s) (accepted : witness s rows = some inputs) :
+    ∃ p, program s = some p ∧ check s.globals s.goal p.term = true ∧
+      Uses (p.term.flow (Index.signature s.globals)) Footprint.zero := by
+  obtain ⟨g,read,built⟩ := Option.bind_eq_some_iff.mp stmt
+  exact canonical_model (read_ranked read) built accepted
+
+#print axioms canonical_model
 
 theorem witness_agrees {h dag s rows inputs}
     (stmt : statement h dag = some s) (accepted : witness s rows = some inputs) :

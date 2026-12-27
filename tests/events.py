@@ -236,6 +236,34 @@ def ordinary_motives(source):
 
 
 def live_arithmetic(source):
+    # The widening argument still consumes both natural hypotheses.
+    source.write_text("%synth use : nat -o nat -o int")
+    rows = trace(source, "use = x y => of_nat (add x y)")
+    graph = dag.read_text()
+    assert trace(source, "use = x y => add x y") == rows and dag.read_text() == graph
+    assert rows.count("\nuse ") == 2 and "\nnadd " in rows
+    reject(change(rows, "narg", 6, lambda _: 0))
+    reject(change(rows, "nadd", 5, lambda r: r[4]))
+
+    # Only the primitive's type uses this arrow. The goal remains int.
+    source.write_text("%synth use : int")
+    rows = trace(source, "use = of_nat 3")
+    graph = dag.read_text()
+    product, = (line for line in graph.splitlines() if line.startswith("arrow "))
+    cast, = (line for line in graph.splitlines() if line.startswith("const of_nat "))
+    for tag in ("pi 1", "implicit 0", "arrow w"):
+        reject_graph(rows, graph.replace(product, product.replace("arrow 1", tag)))
+    reject_graph(rows, graph.replace(cast, cast + " constructor 0"))
+    reject_graph(rows, graph.replace(cast, cast + "\n" + cast))
+
+    source.write_text("of_nat : nat -o int\n%synth use : int")
+    reject_judgment(rows)
+
+    # A local spelling resolves to its binder, with no primitive lookup.
+    source.write_text("%synth use : (1 of_nat : nat -o int) -> nat -o int")
+    trace(source, "use = of_nat n => of_nat n")
+    assert "const of_nat " not in dag.read_text()
+
     # Reversing the index order crosses a type binder and a live object.
     # Only the two natural binders belong to the argument's footprint.
     index = "(add (mul j 2) i)"
@@ -287,6 +315,24 @@ def natural_telescopes(source):
     assert "mref 0 0 0 0 0 0" in rows.splitlines()
     reject(change(rows, "mall", 5, lambda _: 0))
     trace(source, "use = x => token_caseDep (b => token) x <seed,wrap>")
+
+    # Widening follows every source and generated projection slot,
+    # including when neither generated eliminator occurs in the graph.
+    widened = "%data token : type where\n  seed : token\nwrap : int -o token\n"
+    for domain, body in (("nat", "n"), ("token", "token_caseDep (i => nat) n 1"),
+                         ("token", "token_ind (i => nat) n 1")):
+        source.write_text(widened + f"%synth use : {domain} -o token")
+        rows = trace(source, f"use = n => wrap (of_nat ({body}))")
+        if lean:
+            plan, record = root / "widen.plan", root / "widen.values"
+            plan.write_text(run(lean, "--event-plan", dag, source))
+            record.write_text(run(lean, "--event-values", table, dag, source))
+            run(lean, "--link-events", dag, source, plan, record)
+        if domain == "token":
+            graph = dag.read_text().splitlines()
+            operator = next(i for i, line in enumerate(graph) if " eliminator " in line)
+            cast = next(i for i, line in enumerate(graph) if line.startswith("const of_nat "))
+            reject(rows.replace(f"const {operator} ", f"const {cast} "))
 
     pair = "%data point : nat -> nat -> type where\n  origin : point 0 1\n"
     source.write_text(pair + "%synth use : {0 i : nat} -> {0 j : nat} -> point i j -o nat -o nat")

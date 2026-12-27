@@ -263,8 +263,7 @@ inductive Judgment where
   | core (s : EventText.Signature) (g : EventText.Graph) (p : Program (g.statement s)) (payload : String)
   | indexed {s} (p : IndexEvents.Program s) (payload : String)
 
-def interpret (h : EventText.Header) (dag : String) : Option Judgment := do
-  let g ← EventText.readGraph h dag
+@[simp] def onGraph (h : EventText.Header) (g : EventText.Graph) : Option Judgment := do
   let payload ← EventText.manifest h g
   if g.indexed then
     let s ← IndexEvents.model h g
@@ -272,6 +271,9 @@ def interpret (h : EventText.Header) (dag : String) : Option Judgment := do
   else
     let s ← EventText.core h
     return .core s g (← program (g.statement s)) payload
+
+def interpret (h : EventText.Header) (dag : String) : Option Judgment := do
+  onGraph h (← EventText.readGraph h dag)
 
 def Judgment.flow : Judgment → Flow
   | .core _ _ p _ => p.flow
@@ -336,42 +338,30 @@ private def Judgment.operandsAllowed : Judgment → Bool
   | .core .. => true
   | .indexed p _ => operands p.term
 
-def obligation (dag source : String) : Option (Judgment × Plan) := do
-  let j ← interpret (← EventText.header source) dag
-  guard (cells j.flow ≤ 4096 ∧ j.operandsAllowed = true)
-  return (j,j.tape dag)
-
-def planText (dag source : String) : Option String := do
-  let (_,p) ← obligation dag source
-  let text := Compare.render p
-  guard (TextRecord.decodePlan text = some p)
-  return text
-
-theorem emitted {dag source tape} (ok : planText dag source = some tape) :
-    ∃ h j, EventText.header source = some h ∧ interpret h dag = some j ∧
-      tape = Compare.render (j.tape dag) ∧ TextRecord.decodePlan tape = some (j.tape dag) := by
-  simp [planText,obligation,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨_,_,⟨h,hs,j,hj,_,rfl,rfl⟩,decode,rfl⟩ := ok
-  exact ⟨h,j,hs,hj,rfl,decode⟩
-
 -- Both plans use the same mixed row interpreter. Reuse the decoded
 -- graph and recover exactly the statement used by --verify-events.
 def Judgment.statement : Judgment → Option IndexEvents.Statement
   | .core s g _ _ => IndexEvents.model s.header g
   | .indexed (s:=s) _ _ => some s
 
-theorem interpreted {h dag j} (ok : interpret h dag = some j) :
-    j.statement = IndexEvents.statement h dag ∧
-    ∃ g, EventText.readGraph h dag = some g ∧ EventText.manifest h g = some j.payload := by
-  simp [interpret,Option.bind_eq_some_iff] at ok
-  obtain ⟨g,hg,bytes,bound,built⟩ := ok
+theorem onGraph_ok {h g j} (ok : onGraph h g = some j) :
+    j.statement = IndexEvents.model h g ∧ EventText.manifest h g = some j.payload := by
+  simp [onGraph,Option.bind_eq_some_iff] at ok
+  obtain ⟨bytes,bound,built⟩ := ok
   split at built
   · simp [Option.bind_eq_some_iff] at built
     obtain ⟨s,hs,p,_,rfl⟩ := built
-    exact ⟨by simp [Judgment.statement,IndexEvents.statement,hg,hs],g,hg,bound⟩
+    exact ⟨hs.symm,bound⟩
   · simp [EventText.core,guard,Option.bind_eq_some_iff] at built
     obtain ⟨s,⟨_,_,_,_,_,rfl⟩,p,_,rfl⟩ := built
-    exact ⟨by simp [Judgment.statement,IndexEvents.statement,hg],g,hg,bound⟩
+    exact ⟨rfl,bound⟩
+
+theorem interpreted {h dag j} (ok : interpret h dag = some j) :
+    j.statement = IndexEvents.statement h dag ∧
+    ∃ g, EventText.readGraph h dag = some g ∧ EventText.manifest h g = some j.payload := by
+  obtain ⟨g,hg,read⟩ := Option.bind_eq_some_iff.mp ok
+  have spec := onGraph_ok read
+  exact ⟨by simpa [IndexEvents.statement,hg] using spec.1,g,hg,spec.2⟩
 
 theorem statement_eq {h dag j} (ok : interpret h dag = some j) :
     j.statement = IndexEvents.statement h dag := (interpreted ok).1
@@ -385,21 +375,44 @@ def fromRows (s : Judgment) (p : Plan) (rows : String) : Option String := do
   guard (Boundary.record p record = some inputs)
   return record
 
+-- Keep interpretation separate from the gate, framing, row witness
+-- and record checks. Both single-binding graph readers share these.
+namespace Build
+variable (interpret : EventText.Header → String → Option Judgment)
+
+def obligation (dag source : String) : Option (Judgment × Plan) := do
+  let j ← interpret (← EventText.header source) dag
+  guard (cells j.flow ≤ 4096 ∧ j.operandsAllowed = true)
+  return (j,j.tape dag)
+
+def planText (dag source : String) : Option String := do
+  let (_,p) ← obligation interpret dag source
+  let text := Compare.render p
+  guard (TextRecord.decodePlan text = some p)
+  return text
+
+theorem emitted {dag source tape} (ok : planText interpret dag source = some tape) :
+    ∃ h j, EventText.header source = some h ∧ interpret h dag = some j ∧
+      tape = Compare.render (j.tape dag) ∧ TextRecord.decodePlan tape = some (j.tape dag) := by
+  simp [planText,obligation,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨_,_,⟨h,hs,j,hj,_,rfl,rfl⟩,decode,rfl⟩ := ok
+  exact ⟨h,j,hs,hj,rfl,decode⟩
+
 def valuesText (rows dag source : String) : Option String := do
-  let (s,p) ← obligation dag source
+  let (s,p) ← obligation interpret dag source
   guard (TextRecord.decodePlan (Compare.render p) = some p)
   fromRows s p rows
 
 def stage (dag source : String) : Option (String × (String → Option String)) := do
-  let (s,p) ← obligation dag source
+  let (s,p) ← obligation interpret dag source
   let text := Compare.render p
   guard (TextRecord.decodePlan text = some p)
   return (text,fromRows s p)
 
 theorem stage_plan (dag source : String) :
-    (stage dag source).map Prod.fst = planText dag source := by
+    (stage interpret dag source).map Prod.fst = planText interpret dag source := by
   unfold stage planText
-  cases obligation dag source with
+  cases obligation interpret dag source with
   | none => rfl
   | some pair =>
     obtain ⟨j,p⟩ := pair
@@ -407,9 +420,9 @@ theorem stage_plan (dag source : String) :
     split <;> rfl
 
 theorem stage_values (dag source rows : String) :
-    (stage dag source).bind (fun prepared => prepared.2 rows) = valuesText rows dag source := by
+    (stage interpret dag source).bind (fun prepared => prepared.2 rows) = valuesText interpret rows dag source := by
   unfold stage valuesText
-  cases obligation dag source with
+  cases obligation interpret dag source with
   | none => rfl
   | some pair =>
     obtain ⟨j,p⟩ := pair
@@ -421,15 +434,15 @@ theorem stage_values (dag source rows : String) :
 
 def linkText (dag source tape record : String) : Bool :=
   let result : Option Bool := do
-    let (_,p) ← obligation dag source
+    let (_,p) ← obligation interpret dag source
     guard (tape = Compare.render p)
     guard (TextRecord.decodePlan tape = some p)
     let inputs ← Boundary.record p record
     return Record.check p inputs
   result == some true
 
-theorem produced {rows dag source record} (ok : valuesText rows dag source = some record) :
-    ∃ tape, planText dag source = some tape ∧ linkText dag source tape record = true := by
+theorem produced {rows dag source record} (ok : valuesText interpret rows dag source = some record) :
+    ∃ tape, planText interpret dag source = some tape ∧ linkText interpret dag source tape record = true := by
   simp [valuesText,fromRows,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨s,p,ho,decode,_,_,inputs,_,valid,read,rfl⟩ := ok
   exact ⟨Compare.render p,by simp [planText,ho,decode,guard],
@@ -438,8 +451,10 @@ theorem produced {rows dag source record} (ok : valuesText rows dag source = som
 -- The row witness and the emitted record supply the same inputs.
 -- Soundness uses the checked equations for the reconstructed program.
 -- Successful witness extraction alone supplies no such hypothesis.
-theorem values_evidence {rows dag source record} (ok : valuesText rows dag source = some record) :
-    ∃ h s j inputs, EventText.header source = some h ∧ IndexEvents.statement h dag = some s ∧
+theorem values_evidence (statement : EventText.Header → String → Option IndexEvents.Statement)
+    (agree : ∀ h dag j, interpret h dag = some j → j.statement = statement h dag)
+    {rows dag source record} (ok : valuesText interpret rows dag source = some record) :
+    ∃ h s j inputs, EventText.header source = some h ∧ statement h dag = some s ∧
       interpret h dag = some j ∧ IndexEvents.witness s rows = some inputs ∧
       Boundary.record (j.tape dag) record = some inputs ∧
       Record.check (j.tape dag) inputs = true ∧ j.valid := by
@@ -447,7 +462,57 @@ theorem values_evidence {rows dag source record} (ok : valuesText rows dag sourc
   obtain ⟨j,p,ho,_,s,stmt,inputs,got,valid,read,rfl⟩ := ok
   simp [obligation,guard,Option.bind_eq_some_iff] at ho
   obtain ⟨h,hs,j,hj,_,rfl,rfl⟩ := ho
-  exact ⟨h,s,j,inputs,hs,(statement_eq hj).symm.trans stmt,hj,got,read,valid,j.sound valid⟩
+  exact ⟨h,s,j,inputs,hs,(agree _ _ _ hj).symm.trans stmt,hj,got,read,valid,j.sound valid⟩
+
+theorem text_evidence {dag source tape record} (ok : linkText interpret dag source tape record = true) :
+    ∃ h j inputs, EventText.header source = some h ∧ interpret h dag = some j ∧
+      TextRecord.decodePlan tape = some (j.tape dag) ∧
+      Boundary.record (j.tape dag) record = some inputs ∧
+      Record.check (j.tape dag) inputs = true ∧ j.valid := by
+  simp [linkText, guard, Option.bind_eq_some_iff] at ok
+  obtain ⟨_,_,build,_,read,inputs,data,valid⟩ := ok
+  simp [obligation,guard,Option.bind_eq_some_iff] at build
+  obtain ⟨h,hs,j,hj,_,rfl,rfl⟩ := build
+  exact ⟨h,j,inputs,hs,hj,read,data,valid,j.sound valid⟩
+
+end Build
+
+abbrev obligation := Build.obligation interpret
+abbrev planText := Build.planText interpret
+abbrev stage := Build.stage interpret
+abbrev valuesText := Build.valuesText interpret
+abbrev linkText := Build.linkText interpret
+
+theorem emitted {dag source tape} (ok : planText dag source = some tape) :
+    ∃ h j, EventText.header source = some h ∧ interpret h dag = some j ∧
+      tape = Compare.render (j.tape dag) ∧ TextRecord.decodePlan tape = some (j.tape dag) :=
+  Build.emitted interpret ok
+
+theorem stage_plan (dag source : String) :
+    (stage dag source).map Prod.fst = planText dag source :=
+  Build.stage_plan interpret dag source
+
+theorem stage_values (dag source rows : String) :
+    (stage dag source).bind (fun prepared => prepared.2 rows) = valuesText rows dag source :=
+  Build.stage_values interpret dag source rows
+
+theorem produced {rows dag source record} (ok : valuesText rows dag source = some record) :
+    ∃ tape, planText dag source = some tape ∧ linkText dag source tape record = true :=
+  Build.produced interpret ok
+
+theorem values_evidence {rows dag source record} (ok : valuesText rows dag source = some record) :
+    ∃ h s j inputs, EventText.header source = some h ∧ IndexEvents.statement h dag = some s ∧
+      interpret h dag = some j ∧ IndexEvents.witness s rows = some inputs ∧
+      Boundary.record (j.tape dag) record = some inputs ∧
+      Record.check (j.tape dag) inputs = true ∧ j.valid :=
+  Build.values_evidence interpret IndexEvents.statement (fun _ _ _ => statement_eq) ok
+
+theorem text_evidence {dag source tape record} (ok : linkText dag source tape record = true) :
+    ∃ h j inputs, EventText.header source = some h ∧ interpret h dag = some j ∧
+      TextRecord.decodePlan tape = some (j.tape dag) ∧
+      Boundary.record (j.tape dag) record = some inputs ∧
+      Record.check (j.tape dag) inputs = true ∧ j.valid :=
+  Build.text_evidence interpret ok
 
 -- This is the reduced trace layout. FrequentAt quantifies over many
 -- successful outside challenges and fold paths for an authenticated
@@ -469,21 +534,10 @@ theorem frequent_link {dag source tape record p inputs xs qs}
     exact plan_bound _ _ _
   have lower := Residual.bits_le p
   have checked := Residual.frequent ready exactDefs sep large passes (by omega)
-  simp [planText,guard,Option.bind_eq_some_iff] at built
+  simp [planText,Build.planText,guard,Option.bind_eq_some_iff] at built
   obtain ⟨_,_,hp,read,rfl⟩ := built
   obtain rfl := Option.some.inj (read.symm.trans decoded)
-  simp [linkText,hp,read,opening,checked,guard]
-
-theorem text_evidence {dag source tape record} (ok : linkText dag source tape record = true) :
-    ∃ h j inputs, EventText.header source = some h ∧ interpret h dag = some j ∧
-      TextRecord.decodePlan tape = some (j.tape dag) ∧
-      Boundary.record (j.tape dag) record = some inputs ∧
-      Record.check (j.tape dag) inputs = true ∧ j.valid := by
-  simp [linkText, guard, Option.bind_eq_some_iff] at ok
-  obtain ⟨_,_,build,_,read,inputs,data,valid⟩ := ok
-  simp [obligation,guard,Option.bind_eq_some_iff] at build
-  obtain ⟨h,hs,j,hj,_,rfl,rfl⟩ := build
-  exact ⟨h,j,inputs,hs,hj,read,data,valid,j.sound valid⟩
+  simp [linkText,Build.linkText,hp,read,opening,checked,guard]
 
 -- For each reachable simple case, recover the checked constructor
 -- family and the public frame used by the verifier. The original graph

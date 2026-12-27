@@ -726,7 +726,7 @@ structure Cell where
 -- A variable applied to another variable can denote a unary motive,
 -- or a nullary case motive applied to its erased subject. Preserve the
 -- ordinary interpretation through surrounding products and pairs too.
-private def Cell.ordinary (c : Cell) :=
+def Cell.ordinary (c : Cell) :=
   match c.decl with
   | .piece _ (some f) => Decl.ty f
   | d => d
@@ -879,7 +879,7 @@ def Header.metadata (s : Header) : Std.HashMap String (List String) := Id.run do
       entries := entries.insert (b.operatorName mode) ["eliminator",toString (b.params.length+1)]
   return entries
 
-private abbrev CellReader := Header → Std.HashMap String (List String) →
+abbrev CellReader := Header → Std.HashMap String (List String) →
   Array Cell → List String → Option Cell
 
 def cell (s : Header) (metadata : Std.HashMap String (List String))
@@ -989,7 +989,7 @@ def Header.extra (s : Header) (g : Graph) : Objects :=
 def Graph.statement (g : Graph) (s : Signature) : Statement :=
   ⟨s.globals,g.code,s.target.ty,g.root,fun i => (g.typeForm i).bind Form.raw⟩
 
-private def readCells (s : Header) (text : String) (decode : CellReader := cell) :
+def readCells (s : Header) (text : String) (decode : CellReader := cell) :
     Option (Array Cell × Nat × Bool) := do
   let footer :: body := (← tableBody "NO-LF-1" text 262144).reverse | failure
   let ["bind",name,goal,term] := footer.splitOn " " | failure
@@ -1391,8 +1391,8 @@ private theorem cell_descends {s m cells line c} (ok : cell s m cells line = som
       obtain rfl := Option.some.inj ok
       simp [Descends,ValidFor,Cell.code,nodeChildren,read_ref ha]
 
-private def Ranked (s : Header) (cells : Array Cell) : Prop :=
-  ∀ c ∈ cells, Descends cells c ∧ c.depth ≤ 256 ∧ ValidFor s c
+private def Ranked (valid : Cell → Prop) (cells : Array Cell) : Prop :=
+  ∀ c ∈ cells, Descends cells c ∧ c.depth ≤ 256 ∧ valid c
 
 private theorem atCell_push {cells i b} (hit : atCell cells i = some b) (c : Cell) :
     atCell (cells.push c) i = some b := by
@@ -1410,10 +1410,10 @@ private theorem Shared.push {cells decl} (ok : Shared cells decl) (c : Cell) :
   obtain ⟨a,f,left,ty,sup,b,x,right,ix,raw⟩ := ok
   exact ⟨a,f,atCell_push left c,ty,sup,b,x,atCell_push right c,ix,raw⟩
 
-private theorem Ranked.push {s : Header} {cells : Array Cell} (all : Ranked s cells) {c}
-    (smaller : Descends cells c ∧ ValidFor s c) (bound : c.depth ≤ 256) : Ranked s (cells.push c) := by
+private theorem Ranked.push {valid : Cell → Prop} {cells : Array Cell} (all : Ranked valid cells) {c}
+    (smaller : Descends cells c ∧ valid c) (bound : c.depth ≤ 256) : Ranked valid (cells.push c) := by
   intro a ha
-  have old : Descends cells a ∧ a.depth ≤ 256 ∧ ValidFor s a := by
+  have old : Descends cells a ∧ a.depth ≤ 256 ∧ valid a := by
     rcases Array.mem_push.mp ha with prior | rfl
     · exact all a prior
     · exact ⟨smaller.1,bound,smaller.2⟩
@@ -1459,10 +1459,10 @@ private theorem definition_descends {s m cells line c name slot}
     exact cell_descends ok
   · exact cell_descends ok
 
-private theorem cells_ranked_by {h dag cells t flag} {decode : CellReader}
+private theorem cells_ranked_by {h dag cells t flag} {decode : CellReader} {P : Cell → Prop}
     (ok : readCells h dag decode = some (cells,t,flag))
-    (valid : ∀ {m a l c}, decode h m a l = some c → Descends a c ∧ ValidFor h c) :
-    Ranked h cells ∧ ∀ c ∈ cells, ∀ p, c.decl = .projected p → flag = true := by
+    (valid : ∀ {m a l c}, decode h m a l = some c → Descends a c ∧ P c) :
+    Ranked P cells ∧ ∀ c ∈ cells, ∀ p, c.decl = .projected p → flag = true := by
   unfold readCells at ok
   obtain ⟨lines,_,ok⟩ := Option.bind_eq_some_iff.mp ok
   split at ok <;> try contradiction
@@ -1480,7 +1480,7 @@ private theorem cells_ranked_by {h dag cells t flag} {decode : CellReader}
   have : ix = flag := congrArg Prod.snd eq
   subst flag
   apply loop_invariant (P := fun r =>
-    Ranked h r.fst ∧ ∀ c ∈ r.fst, ∀ p, c.decl = .projected p → r.2.1 = true) run
+    Ranked P r.fst ∧ ∀ c ∈ r.fst, ∀ p, c.decl = .projected p → r.2.1 = true) run
   · simp [Ranked]
   intro line s out prior step
   obtain ⟨_,_,step⟩ := Option.bind_eq_some_iff.mp step
@@ -1502,17 +1502,41 @@ private theorem cells_ranked_by {h dag cells t flag} {decode : CellReader}
 
 private theorem cells_ranked {h dag cells t flag}
     (ok : readCells h dag = some (cells,t,flag)) :
-    Ranked h cells ∧ ∀ c ∈ cells, ∀ p, c.decl = .projected p → flag = true :=
+    Ranked (ValidFor h) cells ∧ ∀ c ∈ cells, ∀ p, c.decl = .projected p → flag = true :=
   cells_ranked_by ok cell_descends
 
-theorem graph_depth {h dag g} (ok : readGraph h dag = some g) :
+-- The canonical row proof needs the same syntax projections and
+-- depth bound, independently of the source of a global declaration.
+def RankedGraph (g : Graph) : Prop :=
+  ∃ cells t flag, g = project cells t flag ∧
+    ∀ c ∈ cells, Descends cells c ∧ c.depth ≤ 256
+
+theorem read_ranked {h dag g} (ok : readGraph h dag = some g) : RankedGraph g := by
+  obtain ⟨⟨cells,t,flag⟩,parsed,rfl⟩ := Option.map_eq_some_iff.mp ok
+  refine ⟨_,_,_,rfl,fun c mem => ?_⟩
+  have bound := (cells_ranked parsed).1 c mem
+  exact ⟨bound.1,bound.2.1⟩
+
+theorem ranked_globals {h dag cells t flag} {decode : CellReader}
+    (ok : readCells h dag decode = some (cells,t,flag))
+    (step : ∀ m a l c, decode h m a l = some c → cell h m a l = some c ∨
+      ∃ i j, c = ⟨.code (.global i),[j],1,1⟩) (indexed : Bool) :
+    RankedGraph (project cells t indexed) := by
+  have each {m a l c} (hit : decode h m a l = some c) : Descends a c ∧ True := by
+    rcases step m a l c hit with ordinary | ⟨i,j,rfl⟩
+    · exact ⟨(cell_descends ordinary).1,trivial⟩
+    · simp [Descends,Shared,Cell.code,nodeChildren]
+  obtain ⟨ranked,_⟩ := cells_ranked_by (P:=fun _ => True) ok each
+  refine ⟨_,_,_,rfl,fun c mem => ?_⟩
+  exact ⟨(ranked c mem).1,(ranked c mem).2.1⟩
+
+theorem RankedGraph.graph_depth {g} (ok : RankedGraph g) :
     ∃ d : Nat → Nat, (∀ i, 0 < d i ∧ d i ≤ 256) ∧
       ∀ {i node}, g.code i = some node → ∀ j ∈ nodeChildren node, d j < d i := by
-  obtain ⟨⟨cells,t,flag⟩,parsed,rfl⟩ := Option.map_eq_some_iff.mp ok
+  obtain ⟨cells,t,indexed,rfl,good⟩ := ok
   have ready {i c} (hit : atCell cells i = some c) : Descends cells c ∧ c.depth ≤ 256 := by
     obtain ⟨_,_,found⟩ := Option.bind_eq_some_iff.mp hit
-    have ready := (cells_ranked parsed).1 c (Array.mem_of_getElem? found)
-    exact ⟨ready.1,ready.2.1⟩
+    exact good c (Array.mem_of_getElem? found)
   let d (i : Nat) := ((atCell cells i).map Cell.depth).getD 1
   refine ⟨d,?_,?_⟩
   · intro i
@@ -1525,6 +1549,11 @@ theorem graph_depth {h dag g} (ok : readGraph h dag = some g) :
     obtain ⟨c,found,code⟩ := Option.bind_eq_some_iff.mp hit
     obtain ⟨a,earlier,lt⟩ := (ready found).1.2.2 n code j child
     simpa [d,found,earlier] using lt
+
+theorem graph_depth {h dag g} (ok : readGraph h dag = some g) :
+    ∃ d : Nat → Nat, (∀ i, 0 < d i ∧ d i ≤ 256) ∧
+      ∀ {i node}, g.code i = some node → ∀ j ∈ nodeChildren node, d j < d i :=
+  (read_ranked ok).graph_depth
 
 #print axioms graph_depth
 
@@ -1607,7 +1636,7 @@ theorem defined_no_const {h defs dag g sites} (ok : definedGraph h defs dag = so
     split at step <;> try split at step
     all_goals exact ⟨_,(Option.some.inj step).symm⟩
 
-private theorem project_registered {s cells t flag i p} (ready : Ranked s cells)
+private theorem project_registered {s cells t flag i p} (ready : Ranked (ValidFor s) cells)
     (hit : (project cells t flag).projection i = some p) :
     (project cells t flag).code i = some (.global p.slot) ∧ Registered s p := by
   obtain ⟨c,whereAt,more⟩ := Option.bind_eq_some_iff.mp hit
@@ -1698,9 +1727,9 @@ theorem read_projection_indexed {s g text i p} (ok : readGraph s text = some g)
 #print axioms Header.projection_owner
 #print axioms read_projection
 
-theorem index_var {h dag g k i} (ok : readGraph h dag = some g)
+theorem RankedGraph.index_var {g k i} (ok : RankedGraph g)
     (hit : g.code k = some (.var i)) : g.index k = some (.var i) := by
-  obtain ⟨⟨cells,t,indexed⟩,_,rfl⟩ := Option.map_eq_some_iff.mp ok
+  obtain ⟨cells,t,indexed,rfl,good⟩ := ok
   obtain ⟨⟨decl,refs,size,depth⟩,found,code⟩ := Option.bind_eq_some_iff.mp hit
   change (atCell cells k).bind Cell.index = _
   rw [found,Option.bind_some]
@@ -1710,13 +1739,21 @@ theorem index_var {h dag g k i} (ok : readGraph h dag = some g)
     obtain ⟨_,_,rfl⟩ := app
     contradiction
 
-theorem index_lit {h dag g k n} (ok : readGraph h dag = some g)
+theorem index_var {h dag g k i} (ok : readGraph h dag = some g)
+    (hit : g.code k = some (.var i)) : g.index k = some (.var i) :=
+  (read_ranked ok).index_var hit
+
+theorem RankedGraph.index_lit {g k n} (ok : RankedGraph g)
     (hit : g.index k = some (.lit n)) : n < 2^256 := by
-  obtain ⟨⟨cells,t,indexed⟩,_,rfl⟩ := Option.map_eq_some_iff.mp ok
+  obtain ⟨cells,t,indexed,rfl,good⟩ := ok
   obtain ⟨⟨decl,refs,size,depth⟩,found,index⟩ := Option.bind_eq_some_iff.mp hit
   cases decl <;> simp [Cell.index] at index
   case natural x bound => exact bound n index
   case code x => cases x <;> cases index
+
+theorem index_lit {h dag g k n} (ok : readGraph h dag = some g)
+    (hit : g.index k = some (.lit n)) : n < 2^256 :=
+  (read_ranked ok).index_lit hit
 
 -- Natural syntax can also be object code only at a variable. In
 -- particular an object application cannot be read as an index tree.
@@ -1775,15 +1812,19 @@ theorem type_code {h dag g k f n} (ok : readGraph h dag = some g)
     exact Or.inr ⟨i,j,u,x,(Option.some.inj code).symm,
       by simp [project,left,form,supported,guard],by simp [project,right,ix],raw⟩
 
-theorem literal_code {h dag g k n} (ok : readGraph h dag = some g)
+theorem RankedGraph.literal_code {g k n} (ok : RankedGraph g)
     (hit : g.index k = some (.lit n)) : g.code k = none := by
-  obtain ⟨⟨cells,t,indexed⟩,_,rfl⟩ := Option.map_eq_some_iff.mp ok
+  obtain ⟨cells,t,indexed,rfl,good⟩ := ok
   obtain ⟨⟨decl,refs,size,depth⟩,found,index⟩ := Option.bind_eq_some_iff.mp hit
   change (atCell cells k).bind Cell.code = _
   rw [found,Option.bind_some]
   cases decl <;> simp [Cell.index] at index
   case natural => rfl
   case code x => cases x <;> cases index
+
+theorem literal_code {h dag g k n} (ok : readGraph h dag = some g)
+    (hit : g.index k = some (.lit n)) : g.code k = none :=
+  (read_ranked ok).literal_code hit
 
 def graph (s : Signature) (text : String) := readGraph s.header text
 
@@ -2150,4 +2191,58 @@ theorem events_recorded {text rs} (ok : events text = some rs) :
 #print axioms index_lit
 #print axioms literal_code
 #print axioms events_iff
+
+-- The ordinary reader never selects the address immediately after
+-- the projected table. That address is reserved for a primitive.
+theorem read_global_bound {s dag g k} (graph : readGraph s dag = some g)
+    (used : k ∈ g.objects) : k < s.objects.length + s.projections.length := by
+  obtain ⟨i,code⟩ := (read_global_iff graph).mp used
+  obtain ⟨⟨cells,t,flag⟩,parsed,rfl⟩ := Option.map_eq_some_iff.mp graph
+  obtain ⟨c,whereAt,node⟩ := Option.bind_eq_some_iff.mp code
+  obtain ⟨_,_,cell⟩ := Option.bind_eq_some_iff.mp whereAt
+  have valid := ((cells_ranked parsed).1 c (Array.mem_of_getElem? cell)).2.2
+  obtain ⟨decl,refs,size,depth⟩ := c
+  cases decl <;> try contradiction
+  case projected p =>
+    obtain ⟨_,j,bound,hit⟩ := valid.1 _ rfl
+    have le := (List.getElem?_eq_some_iff.mp hit).choose
+    have eq := CheckEvents.Node.global.inj (Option.some.inj node)
+    change p.slot = k at eq
+    omega
+  case code n =>
+    obtain rfl := Option.some.inj node
+    exact Nat.lt_of_lt_of_le (valid.2 _ rfl) (Nat.le_add_right ..)
+  case ambiguous n _ app =>
+    obtain ⟨_,_,rfl⟩ := app
+    simp [Cell.code] at node
+
+theorem cell_const_source {h metadata cells c tail}
+    (ok : cell h metadata cells ("const" :: "of_nat" :: tail) = some c) :
+    "of_nat" ∈ h.atoms ∨ "of_nat" ∈ h.families.map Prod.fst ∨
+    "of_nat" ∈ h.objects.map Prod.fst ∨ "of_nat" ∈ h.projections.map Prod.fst := by
+  cases tail with
+  | nil => simp [cell] at ok
+  | cons x xs =>
+    simp only [cell] at ok
+    obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+    split at ok <;> try contradiction
+    · obtain ⟨_,found,_⟩ := Option.bind_eq_some_iff.mp ok
+      unfold Header.certify at found
+      obtain ⟨⟨d,m⟩,_,more⟩ := Option.bind_eq_some_iff.mp found
+      dsimp only at more
+      split at more <;> try contradiction
+      obtain ⟨_,pos,_⟩ := Option.bind_eq_some_iff.mp more
+      exact .inr (.inr (.inr (List.mem_map.mpr ⟨_,List.mem_of_getElem? (atIndex pos),rfl⟩)))
+    · obtain ⟨_,hit,_⟩ := Option.bind_eq_some_iff.mp ok
+      exact .inl (by simpa [guard] using hit)
+    · obtain ⟨_,hit,_⟩ := Option.bind_eq_some_iff.mp ok
+      simp [guard] at hit
+      exact .inr (.inl (List.mem_map.mpr ⟨_,List.mem_of_getElem? hit,rfl⟩))
+    · simp [guard,Option.bind_eq_some_iff] at ok
+      exact .inr (.inr (.inl (List.mem_map.mpr ⟨_,List.mem_of_getElem? ok.1,rfl⟩)))
+
+#print axioms read_global_bound
+#print axioms cell_const_source
+
 end No.EventText

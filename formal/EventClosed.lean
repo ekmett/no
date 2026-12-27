@@ -129,11 +129,16 @@ private theorem declarations_fixed {objs : List (String × Form)} {ts}
     obtain ⟨_,left,_,right,rfl⟩ := ok
     simp only [List.map_cons,read_fixed left,ih right]
 
+theorem model_fixed {h g s} (ok : model h g = some s) (ν τ κ : Nat → Nat) :
+    s.declarations.map (renAll ν τ κ) = s.declarations := by
+  simp [model,profile,Option.bind_eq_some_iff,-List.mapM_append] at ok
+  obtain ⟨_,_,⟨objects,_⟩,rfl⟩ := ok
+  exact declarations_fixed objects ν τ κ
+
 theorem raw_fixed {h dag s} (ok : statement h dag = some s) (ν τ κ : Nat → Nat) :
     s.declarations.map (renAll ν τ κ) = s.declarations := by
-  simp [statement,model,profile,Option.bind_eq_some_iff,-List.mapM_append] at ok
-  obtain ⟨_,_,_,_,⟨objects,_⟩,rfl⟩ := ok
-  exact declarations_fixed objects ν τ κ
+  obtain ⟨_,_,read⟩ := Option.bind_eq_some_iff.mp ok
+  exact model_fixed read ν τ κ
 
 theorem globals_fixed {h dag s} (ok : statement h dag = some s) (ν τ κ : Nat → Nat) :
     s.globals.map (renAll ν τ κ) = s.globals := by
@@ -392,19 +397,19 @@ private theorem annotate_fits {g fuel ks widths Γ i want out}
 
 -- The graph's header supplies the initial context and expected type.
 -- Retain the general checks in program for callers with other origins.
-theorem program_of_annotation {h dag s t} (hs : statement h dag = some s)
+theorem program_of_model_annotation {h g s t} (hs : model h g = some s)
     (ready : annotation s = some t) :
     ∃ p, program s = some p ∧ p.term = t.term := by
   have ctx : s.declarations.all (within []) := by
-    have eq := raw_fixed hs (raise 0) (raise 0) (raise 0)
+    have eq := model_fixed hs (raise 0) (raise 0) (raise 0)
     simp only [within,List.count_nil,List.all_eq_true,ty_scope]
     intro a ha
     obtain ⟨i,h⟩ := List.mem_iff_getElem?.mp ha
     have atIndex := congrArg (fun xs => xs[i]?) eq
     simpa [h] using atIndex
   have goal : within [] s.target := by
-    simp [statement,model,profile,Option.bind_eq_some_iff] at hs
-    obtain ⟨_,_,_,_,⟨_,target⟩,rfl⟩ := hs
+    simp [model,profile,Option.bind_eq_some_iff] at hs
+    obtain ⟨_,_,⟨_,target⟩,rfl⟩ := hs
     exact read_scoped target
   have term := (annotate_fits (fuel:=256) ready ctx goal).2
   have globals : s.globals.all (Ty.fits 0) := by
@@ -416,6 +421,12 @@ theorem program_of_annotation {h dag s t} (hs : statement h dag = some s)
   refine ⟨⟨t.term,t.source,hfit⟩,?_,rfl⟩
   simp only [program,ready,Option.bind_eq_bind,Option.bind_some,dif_pos hfit]
   rfl
+
+theorem program_of_annotation {h dag s t} (hs : statement h dag = some s)
+    (ready : annotation s = some t) :
+    ∃ p, program s = some p ∧ p.term = t.term := by
+  obtain ⟨_,_,read⟩ := Option.bind_eq_some_iff.mp hs
+  exact program_of_model_annotation read ready
 
 theorem annotation_iff {h dag s} (hs : statement h dag = some s) :
     (annotation s).isSome ↔ (program s).isSome := by

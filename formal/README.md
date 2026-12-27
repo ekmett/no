@@ -2211,6 +2211,20 @@ checks the canonical rows and an empty-to-empty usage run for every
 binding and query. The planner derives the [joint flow](LFRelativeJointFlow.lean)
 from the graph and source without reading rows.
 
+In the [fixed-width reader](EventV2.lean), a graph for
+`%synth f : nat -o nat -o int` can use
+`f = x y => of_nat (add x y)`. The primitive `of_nat` has one
+linear natural argument. [`EventRoute.slots`](LFRelativeJointSound.lean)
+places it after all source objects and generated projections.
+Every earlier lookup keeps its original index and type.
+
+For a source selected for version 2, suppose the original header
+and graph readers both succeed. [`EventRoute.previous`](LFRelativeJointSound.lean)
+preserves the exact plan generator, row validation and integer link.
+[`GoldEvents.previous`](GoldEventsSound.lean) preserves the public
+compilation and the original typing and usage claim. Neither result
+requires a successful proof or a valid assignment.
+
 The [sequence graph reader](LFRelativeGraph.lean) registers `add`
 and `mul` as primitive symbols without allocating source slots.
 Their [typing rules](LFRelativeSound.lean) give both operands linear

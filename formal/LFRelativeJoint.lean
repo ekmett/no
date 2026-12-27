@@ -1,5 +1,5 @@
 import LFRelativeJointFlow
-import EventAssignment
+import EventV2
 import ModuleFrame
 
 /- One chronological judgment over the supplied graph. Formation and
@@ -207,7 +207,7 @@ theorem multiple {code : String} {s : LFRelative.Sequence.Schedule}
 -- there is no retry on a different graph, row format or assignment.
 def stage (dag code : String) : Option (String × (String → Option String)) :=
   match select code with
-  | none => EventProof.stage dag code
+  | none => EventV2.stage dag code
   | some s => (target s dag code).map fun t => (t.text,t.values)
 
 def planText (dag code : String) := (stage dag code).map Prod.fst
@@ -216,12 +216,12 @@ def valuesText (rows dag code : String) := (stage dag code).bind fun t => t.2 ro
 
 def validate (rows dag code : String) :=
   match select code with
-  | none => IndexEvents.validate rows dag code
+  | none => EventV2.validate rows dag code
   | some s => LFRelative.Sequence.validate s rows dag
 
 def linkText (dag code text record : String) :=
   match select code with
-  | none => EventProof.linkText dag code text record
+  | none => EventV2.linkText dag code text record
   | some s =>
     let result : Option Bool := do
       let t ← target s dag code
@@ -236,14 +236,14 @@ theorem stage_values (dag code rows : String) :
 variable {dag code rows text record : String}
 
 theorem stage_single (h : select code = none) :
-    stage dag code = EventProof.stage dag code := by simp [stage,h]
+    stage dag code = EventV2.stage dag code := by simp [stage,h]
 
 theorem single (h : select code = none) :
-    planText dag code = EventProof.planText dag code ∧
-    valuesText rows dag code = EventProof.valuesText rows dag code ∧
-    validate rows dag code = IndexEvents.validate rows dag code ∧
-    linkText dag code text record = EventProof.linkText dag code text record := by
-  simp [planText,valuesText,stage_single h,EventProof.stage_plan,EventProof.stage_values,
+    planText dag code = EventV2.planText dag code ∧
+    valuesText rows dag code = EventV2.valuesText rows dag code ∧
+    validate rows dag code = EventV2.validate rows dag code ∧
+    linkText dag code text record = EventV2.linkText dag code text record := by
+  simp [planText,valuesText,stage_single h,EventV2.stage_plan,EventV2.stage_values,
     validate,linkText,h]
 
 #print axioms stage
