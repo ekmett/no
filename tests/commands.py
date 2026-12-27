@@ -328,15 +328,30 @@ with tempfile.TemporaryDirectory() as d:
     names = standalone[:standalone.index("first :")]
     routes.write_text(names + direct + bridge + "%query all p id\n")
     assert run(routes).splitlines() == ["p id"] * 513
-    # Unlike bridge, an arbitrary result family can escape both indices.
-    # Its later declaration must keep the mixed enumeration incomplete.
-    unknown = "magic : {0 t : type} -> t\n%query all p id\n"
-    routes.write_text(standalone + unknown)
-    assert run(routes).splitlines() == ["p id"] * 3 + ["unresolved"]
-    routes.write_text(mixed + unknown)
-    assert run(routes).splitlines() == ["p id"] * 3 + ["unresolved"]
-    draws = run("--draw", routes).splitlines()
-    assert draws[-1] == "unresolved" and draws[1::2] == ["p id"] * 3
+    # An arbitrary result type also supplies a bare callback. It can
+    # escape both indices, so these witnesses do not close the search.
+    for signature, fill in [(standalone, ""), (mixed, "pick = x\n")]:
+        sig = signature + "magic : {0 t : type} -> t\n"
+        routes.write_text(sig + "%query all p id\n")
+        rows = run(routes).splitlines()
+        assert rows[-1] == "unresolved" and set(rows[:-1]) == {"p id"}
+        draws = run("--draw", routes).splitlines()
+        assert draws[-1] == "unresolved"
+        witnesses = run("--witness", routes).splitlines()
+        routes.write_text(sig + "%query p id\n")
+
+        def checked_graph(claim):
+            proof.write_text(fill + claim + "\n")
+            return run("--compile-proof", proof, routes)
+
+        expected = {checked_graph(f"%check {term} : p id")
+                    for term in ("first", "second", "bridge (i => i)", "bridge magic")}
+        actual = {checked_graph(line.strip()) for line in witnesses if line.strip().startswith("%check ")}
+        assert expected <= actual
+        marker = ") pick = x" if fill else ") p id"
+        addressed = {run("--range", "--bits", row.split()[0], "--proof-graph", routes)
+                     for row in draws if row.endswith(marker)}
+        assert expected <= addressed
 
     # Only one of these constructors has a projected rule. Each still
     # owns two different proofs of the comparison. Use the exact goal

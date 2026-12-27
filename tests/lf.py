@@ -1163,7 +1163,14 @@ def missing_witness(src):
     run(src, "unresolved", flags=("--synth-depth", "4"))
     assert not run(src, ("unresolved", "LF step budget exhausted"), flags=("--proof",))
 
-missing_witness(transpose.replace(", m : nat,",", 0 m : nat,"))
+# Partial applications at the inner callback introduce more proof
+# paths. Check the shallow failure and the full depth independently.
+erased_width = transpose.replace(", m : nat,", ", 0 m : nat,")
+run(erased_width, "unresolved", flags=("--synth-depth", "1"))
+run(erased_width, "unresolved", flags=("--synth-depth", "4", "--steps", "4000000"))
+for flags in [(), ("--synth-depth", "4")]:
+    assert not run(erased_width, ("unresolved", "LF step budget exhausted"),
+                   flags=("--proof", *flags))
 width = transpose.replace(", m : nat,", ", 1 m : nat,")
 run(width, "unresolved")
 linear_width = width.replace("replicate : n : nat,", "replicate : 1 n : nat,")

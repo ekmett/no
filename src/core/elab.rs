@@ -196,6 +196,41 @@ impl Layer {
     }
 }
 
+// A rigid result cannot become another product after substitution.
+// Reserve the products demanded by the expected type before inserting
+// omitted arguments. A flexible result such as {0 a : type} -> a
+// has no such bound: a itself can be solved by a function type.
+pub fn insertion_room(
+    k: &mut Kernel,
+    locals: usize,
+    mut ty: Id,
+    mut want: Id,
+) -> Result<Option<usize>, String> {
+    let mut room = 0;
+    let mut arity = 0;
+    while let Pi(_, _, body, _) = k.node(ty) {
+        k.tick()?;
+        arity += 1;
+        ty = body;
+        if let Pi(_, _, next, _) = k.node(want) {
+            want = next;
+        } else {
+            room += 1;
+        }
+    }
+    while let App(f, _) = k.node(ty) {
+        k.tick()?;
+        ty = f;
+    }
+    let rigid = match k.node(ty) {
+        Type => true,
+        // Only a surrounding local survives every substitution.
+        Var(i) => i >= arity && i - arity < locals,
+        _ => k.rigid_head(ty).is_some(),
+    };
+    Ok(rigid.then_some(room))
+}
+
 pub struct Goal {
     pub ty: Id,
     pub names: Vec<String>,
@@ -1150,6 +1185,26 @@ impl<'a> Elab<'a> {
             .any(|arg| matches!(self.k.node(arg), Num(n) if !n.same(zero())))
     }
 
+    // An unknown natural summand can only increase the result.
+    // Inspect both operands, including closed definitions left folded
+    // by weak-head evaluation of a sum with a stuck first operand.
+    fn exceeds(&mut self, t: Id, bound: Word) -> Result<bool, String> {
+        let Some((NaturalOp::Add, a, b)) = self.k.natural_application(t) else {
+            return Ok(false);
+        };
+        for term in [a, b] {
+            let value = if self.k.fixed_under(term, 0) {
+                self.k.whnf(term)?
+            } else {
+                term
+            };
+            if matches!(self.k.node(value), Num(n) if self.k.pool().less(bound, n)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn compatible_heads(&mut self, x: Id, y: Id, d: usize) -> Result<bool, String> {
         if let (Num(m), Num(n)) | (Integer(m), Integer(n)) = (self.k.node(x), self.k.node(y)) {
             return Ok(m.same(n));
@@ -1159,6 +1214,8 @@ impl<'a> Elab<'a> {
         // clash test, a later failure could recursively try every object
         // constructor as the typing derivation for a fresh variable.
         match (self.k.node(x), self.k.node(y)) {
+            (Num(n), _) if self.exceeds(y, n)? => return Ok(false),
+            (_, Num(n)) if self.exceeds(x, n)? => return Ok(false),
             (Var(i), Var(j)) => return Ok(i == j),
             (Var(i), _) if i < d && self.excludes_local(y) => return Ok(false),
             (_, Var(i)) if i < d && self.excludes_local(x) => return Ok(false),
@@ -2417,36 +2474,6 @@ impl<'a> Elab<'a> {
         self.advance(call, ty, pending)
     }
 
-    // A rigid result cannot become another product after substitution.
-    // Reserve the products demanded by the expected type before inserting
-    // omitted arguments. A flexible result such as {0 a : type} -> a
-    // has no such bound: a itself can be solved by a function type.
-    fn insertion_room(&mut self, mut ty: Id, mut want: Id) -> Result<Option<usize>, String> {
-        let mut room = 0;
-        let mut arity = 0;
-        while let Pi(_, _, body, _) = self.k.node(ty) {
-            self.k.tick()?;
-            arity += 1;
-            ty = body;
-            if let Pi(_, _, next, _) = self.k.node(want) {
-                want = next;
-            } else {
-                room += 1;
-            }
-        }
-        while let App(f, _) = self.k.node(ty) {
-            self.k.tick()?;
-            ty = f;
-        }
-        let rigid = match self.k.node(ty) {
-            Type => true,
-            // Only a surrounding local survives every substitution.
-            Var(i) => i >= arity && i - arity < self.locals.len(),
-            _ => self.k.rigid_head(ty).is_some(),
-        };
-        Ok(rigid.then_some(room))
-    }
-
     // Only a displaced class binder justifies expansion. All ordinary
     // products in the prefix retain their quantity and visibility.
     fn eta_prefix(&mut self, mut ty: Id, mut want: Id) -> Result<Option<(usize, usize)>, String> {
@@ -2614,7 +2641,7 @@ impl<'a> Elab<'a> {
                             expected = Some(want)
                         }
                         Pi(_, _, _, Binder::Implicit) => break,
-                        Pi(..) => stop = self.insertion_room(t, want)?.map(|n| call.pos + n),
+                        Pi(..) => stop = insertion_room(self.k, d, t, want)?.map(|n| call.pos + n),
                         _ => (),
                     }
                 }

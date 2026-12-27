@@ -58,6 +58,19 @@ with tempfile.TemporaryDirectory() as directory:
         intervals=sorted((l,r) for _,l,r,_ in map(bounded,rows))
         assert intervals[0][0]==0 and intervals[-1][1]==1
         assert all(a[1]==b[0] for a,b in zip(intervals,intervals[1:]))
+    # An unknown natural summand cannot reduce a positive offset.
+    # A closed alias can hide the offset. Equality and zero remain live.
+    for offset in ("9", "nine"):
+        sig = ("u : type\np : nat -> type\nnine : nat = 9\n"
+               f"shift : nat -> nat = i => add i {offset}\n"
+               "step : {0 n : nat} -> (u -o u) -> p (shift n)\n")
+        assert run(sig + "%query p 4") == ["no_answer"]
+        small = sig + "ok : p 4\n%query all p 4"
+        assert [bounded(row)[3] for row in run(small, "--bit-depth", "3")] == ["p 4"]
+        assert run(sig + "%query p 9") == ["p 9"]
+        assert run(sig + "%query p 11") == ["p 11"]
+        assert run(sig.replace(f"add i {offset}", "add 0 i") + "%query p 0") == ["p 0"]
+
     # The first two choices fail a guard suspended before the call. Rewind
     # their numeric and alias bindings, then check both surviving proofs.
     bookings = """%use lists
@@ -2244,7 +2257,35 @@ via : branch -> leaf -> alias h
         # alias unfolds before comparing the conclusions.
         pair = local + ("uv : type = u & v\nmake : u -o uv\n"
                         "lift : ((u -o uv) -> u -o (u & v)) -> token\n")
-        calls(pair, "token", ["lift (f x => f x)", "lift (f x => make x)"], "")
+        calls(pair, "token", ["lift (f x => f x)", "lift (f x => make x)",
+                              "lift (f => f)", "lift (f => make)"], "")
+        # A declaration and a local function can both leave a product
+        # after one argument. Check every short and expanded proof.
+        partial = local + ("w : type\nmake : w -> u -o v\nitem : w\nf : u -o v\n"
+                           "lift : (u -o v) -> token\n")
+        calls(partial, "token", ["lift f", "lift (x => f x)",
+                                 "lift (make item)", "lift (x => make item x)"], "")
+        calls(local + "w : type\nlift : ((w -o u -o v) -o w -o u -o v) -> token\n",
+              "token", ["lift (f => f)", "lift (f z => f z)", "lift (f z x => f z x)"], "")
+        # The linear goal excludes a function which can duplicate its input.
+        calls(local + "f : u -o v\nbad : u -> v\nlift : (u -o v) -> token\n",
+              "token", ["lift f", "lift (x => f x)"], "")
+
+        # A trailing implicit still belongs to the required product.
+        implicit = ("tag : type -> type\nentry : {0 a : type, 0 i : a} -> tag a\n"
+                    "token : type\nuse : ((0 i : nat) -> tag nat) -> token\n")
+        calls(implicit, "token", ["use entry"], "")
+
+        # The same bare callback can be checked as a short application
+        # or after a later argument fixes its type. Its graph occurs once.
+        src = local + ("f : u -o v\ntag : type -> type\nkey : tag u\n"
+                       "use : {0 a : type} -> (a -o v) -> tag a -> token\n%synth result : token")
+        rows = run(src, "--synth-depth", "1", "--bit-depth", "8")
+        paths = [bounded(line)[0] for line in rows if ") result = " in line]
+        graphs = [run(src, "--range", "--bits", addr, "--proof-graph") for addr in paths]
+        for term in ["f", "(x => f x)"]:
+            proof.write_text(f"result = use {term} key\n")
+            assert graphs.count(run(src, "--compile-proof", proof)) == 1
         # The function's result refers to an older type variable under
         # two function arguments. These indices move before conversion.
         scoped = local + "z : u\nlift : ((0 a : type) -> (u -> u -> a) -o a) -> token\n"

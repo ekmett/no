@@ -1491,6 +1491,15 @@ For example, if `lift : (u -o u) -> token` and
 from the queries, including through aliases and shared subgoals.
 It visits each reachable family once when finding these dependencies.
 
+A function premise can use a local hypothesis, a visible function or
+a partial application. For example, given `f : u -o v`, `make : w -> u -o v`
+and `item : w`, a rule `lift : (u -o v) -> token` admits `lift f` and
+`lift (make item)`. The expanded proofs `lift (x => f x)` and
+`lift (x => make item x)` have distinct checked graphs. Use
+`--witness` with `%query all token` to see the terms. Additional
+choices can subdivide an address and use more of the shared
+`--steps` budget, especially for nested callbacks.
+
 A callback can return a fixed type without a named family head.
 For example, `lift : ((u -o (u & v)) -> u -o (u & v)) -> token`
 admits `lift (f x => f x)`. A visible `make : u -o (u & v)` also

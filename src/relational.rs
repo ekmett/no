@@ -51,6 +51,7 @@ type Accept<'a, T> = dyn FnMut(&mut Kernel, Id, Suggestion) -> Result<Option<T>,
 struct Telescope {
     ty: Id,
     reduced: bool,
+    function: bool,
     named: bool,
 }
 
@@ -59,6 +60,7 @@ impl Telescope {
         Self {
             ty,
             reduced: false,
+            function: false,
             named: false,
         }
     }
@@ -68,6 +70,7 @@ impl Telescope {
         self.reduced |= head != self.ty;
         if let Pi(grade, dom, body, vis) = k.node(head) {
             self.ty = body;
+            self.function = true;
             self.named |= matches!(vis, Binder::Named(_));
             Ok(Some((grade, dom, vis)))
         } else {
@@ -340,6 +343,39 @@ fn collect_premises(
     Ok(true)
 }
 
+// Checking only the outer constructor of two products would admit
+// a rigid mismatch in any later field. Match each field at its own
+// level, following any solutions supplied by the earlier equations.
+fn compatible_product(m: &mut Matcher<'_>, ty: Id, goal: Id, scope: usize) -> Result<bool, String> {
+    let mut pending = vec![(ty, goal, scope)];
+    while let Some((ty, goal, scope)) = pending.pop() {
+        let a = m.normal(ty, scope)?;
+        let b = m.normal(goal, scope)?;
+        let k = m.kernel();
+        if k.fixed_under(a, scope) && k.fixed_under(b, scope) {
+            if !k.equal_at(a, b, scope)? {
+                return Ok(false);
+            }
+            continue;
+        }
+        let atomic = |t| k.rigid_head(t).is_some() || matches!(k.node(t), Var(_) | With(..) | Type);
+        match (k.node(a), k.node(b)) {
+            (Pi(q, x, u, _), Pi(r, y, v, _)) => {
+                if q != r {
+                    return Ok(false);
+                }
+                pending.push((u, v, scope + 1));
+                pending.push((x, y, scope));
+            }
+            (Pi(..), _) if atomic(b) => return Ok(false),
+            (_, Pi(..)) if atomic(a) => return Ok(false),
+            _ if !m.constrain(a, b, scope)? => return Ok(false),
+            _ => (),
+        }
+    }
+    Ok(true)
+}
+
 fn clause(
     m: &mut Matcher<'_>,
     head: Id,
@@ -347,11 +383,15 @@ fn clause(
     goal: Id,
     scope: usize,
     mut type_slots: Option<&mut Vec<usize>>,
+    prefix: Option<Prefix>,
 ) -> Result<Option<Vec<Id>>, String> {
     let mut cursor = Telescope::new(ty);
     let mut domains = Vec::new();
     let mut pos = 0;
-    while let Some((grade, dom, vis)) = cursor.next(m.kernel())? {
+    while prefix.is_none_or(|p| pos < p.applied) {
+        let Some((grade, dom, vis)) = cursor.next(m.kernel())? else {
+            break;
+        };
         pos += 1;
         let arg = match vis {
             Binder::Implicit => m.fresh(head, pos, scope),
@@ -375,6 +415,12 @@ fn clause(
             }
         };
         cursor.ty = m.kernel().subst(cursor.ty, arg)?;
+    }
+    if let Some(prefix) = prefix {
+        return Ok(
+            (pos == prefix.applied && compatible_product(m, cursor.ty, goal, scope)?)
+                .then_some(domains),
+        );
     }
     let result = cursor.ty;
     // The matcher defers conversion on closed equations. Without a
@@ -443,7 +489,7 @@ impl Frontier {
             return Ok(false);
         }
         for (goal, _, _) in choices[known..].iter_mut().rev() {
-            if goal.next < goal.locals.len() {
+            if !goal.partial.is_empty() || goal.next < goal.locals.len() {
                 return Ok(false);
             }
             // Prepay the suspended Select. Even an exhausted cursor
@@ -470,6 +516,7 @@ impl Frontier {
 // proof terms on every lookup.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Family {
+    Product,
     Named(Id),
     Universe,
     Fixed,
@@ -503,7 +550,9 @@ impl Family {
     }
 
     fn of(k: &Kernel, t: Id, scope: usize) -> Option<Self> {
-        if let Some(head) = k.rigid_head(t) {
+        if matches!(k.node(t), Pi(..)) {
+            Some(Self::Product)
+        } else if let Some(head) = k.rigid_head(t) {
             Some(Self::Named(head))
         } else {
             Self::fixed(k, t, scope)
@@ -535,6 +584,7 @@ struct Goal {
     wanted: Option<Id>,
     next: usize,
     decision: bool,
+    partial: Vec<Candidate>,
     probe: Probe,
 }
 
@@ -570,6 +620,12 @@ impl Heads<'_> {
         for &id in self.rest.by_ref() {
             k.tick()?;
             let result = Telescope::new(k.constant_type(id)).result(k)?;
+            if result.function {
+                self.families
+                    .entry(Family::Product)
+                    .or_default()
+                    .push(Head { id, pattern: None });
+            }
             if let Some(key) = Family::of(k, result.ty, 0) {
                 // Unfolding may have built a temporary term. Retain only
                 // declaration IDs and original patterns across rollback.
@@ -585,19 +641,142 @@ impl Heads<'_> {
             } else if !k.fixed_under(result.ty, 0) {
                 self.uncertain = true;
             }
+            if family == Family::Product && result.function {
+                return Ok(Some(Head { id, pattern: None }));
+            }
         }
         Ok(None)
     }
 }
 
+#[derive(Clone, Copy)]
+struct Prefix {
+    applied: usize,
+    written: usize,
+}
+
+#[derive(Clone, Copy)]
 enum Candidate {
+    Intro,
     Decide,
-    Local(usize, Id),
-    Object(Id),
+    Local(usize, Id, Option<Prefix>),
+    Object(Id, Option<Prefix>),
+}
+
+// A prefix can leave a function result. Each number of written
+// arguments has one implicit insertion point, determined by the
+// same expected product as in ordinary elaboration.
+fn product_prefixes(
+    k: &mut Kernel,
+    mut ty: Id,
+    goal: Id,
+    scope: usize,
+) -> Result<Vec<Prefix>, String> {
+    let mut applied = 0;
+    let mut written = 0;
+    let mut points = Vec::new();
+    loop {
+        let mut end = None;
+        let mut offered = false;
+        loop {
+            ty = k.whnf(ty)?;
+            let Pi(_, _, body, Binder::Implicit) = k.node(ty) else {
+                break;
+            };
+            k.tick()?;
+            if end.is_none() {
+                end = Some(if matches!(k.node(goal), Pi(_, _, _, Binder::Implicit)) {
+                    applied
+                } else {
+                    crate::elab::insertion_room(k, scope + applied, ty, goal)?
+                        .map_or(usize::MAX, |room| applied + room)
+                });
+            }
+            if end == Some(applied) {
+                points.push(Prefix { applied, written });
+                offered = true;
+            }
+            applied += 1;
+            ty = body;
+        }
+        if !offered {
+            points.push(Prefix { applied, written })
+        }
+        let Pi(_, _, body, _) = k.node(ty) else { break };
+        k.tick()?;
+        written += 1;
+        applied += 1;
+        ty = body;
+    }
+    // For a fixed terminal head only a suffix of exactly the
+    // requested length can match. A type argument, on the other
+    // hand, can become a whole product after matching.
+    let mut want = goal;
+    let mut arity = 0;
+    while let Pi(_, _, tail, _) = k.node(want) {
+        k.tick()?;
+        arity += 1;
+        want = k.whnf(tail)?;
+    }
+    let fixed = |t, n| {
+        k.rigid_head(t).is_some()
+            || k.fixed_under(t, 0)
+            || matches!(k.node(t),Var(i) if i>=n && i-n<scope)
+    };
+    if let (Some(x), Some(y)) = (k.rigid_head(ty), k.rigid_head(want)) {
+        if x != y {
+            return Ok(Vec::new());
+        }
+    }
+    let exact = fixed(ty, applied) && fixed(want, arity);
+    if exact {
+        points.retain(|p| p.applied + arity == applied);
+    }
+    Ok(points)
 }
 
 impl Goal {
     fn candidate(
+        &mut self,
+        k: &mut Kernel,
+        heads: &mut Heads<'_>,
+    ) -> Result<Option<Candidate>, String> {
+        if self.family == Family::Product {
+            if std::mem::take(&mut self.decision) {
+                return Ok(Some(Candidate::Intro));
+            }
+            loop {
+                if let Some(c) = self.partial.pop() {
+                    return Ok(Some(c));
+                }
+                let Some(c) = self.next_head(k, heads)? else {
+                    return Ok(None);
+                };
+                self.prefixes(k, c)?;
+            }
+        }
+        self.next_head(k, heads)
+    }
+
+    fn prefixes(&mut self, k: &mut Kernel, c: Candidate) -> Result<(), String> {
+        let ty = match c {
+            Candidate::Local(i, t, _) => k.weaken(t, i + 1)?,
+            Candidate::Object(id, _) => k.constant_type(id),
+            _ => unreachable!(),
+        };
+        for p in product_prefixes(k, ty, self.term, self.locals.len())?
+            .into_iter()
+            .rev()
+        {
+            self.partial.push(match c {
+                Candidate::Local(i, t, _) => Candidate::Local(i, t, Some(p)),
+                Candidate::Object(id, _) => Candidate::Object(id, Some(p)),
+                _ => unreachable!(),
+            });
+        }
+        Ok(())
+    }
+    fn next_head(
         &mut self,
         k: &mut Kernel,
         heads: &mut Heads<'_>,
@@ -624,16 +803,25 @@ impl Goal {
             // after moving it to the context of the requested goal.
             let level = d - 1 - i;
             let ty = self.locals[level];
+            if self.family == Family::Product {
+                let normal = k.whnf(ty)?;
+                if matches!(k.node(normal), Pi(..)) {
+                    return Ok(Some(Candidate::Local(i, ty, None)));
+                }
+                continue;
+            }
             match Family::local(k, ty, level)? {
-                Some(family) if family == self.family => return Ok(Some(Candidate::Local(i, ty))),
+                Some(family) if family == self.family => {
+                    return Ok(Some(Candidate::Local(i, ty, None)))
+                }
                 None => heads.uncertain = true,
                 _ => (),
             }
         }
         if let Probe::Paid(next) = std::mem::replace(&mut self.probe, Probe::Fresh) {
-            return Ok(next.map(Candidate::Object));
+            return Ok(next.map(|id| Candidate::Object(id, None)));
         }
-        Ok(self.object(k, heads)?.map(Candidate::Object))
+        Ok(self.object(k, heads)?.map(|id| Candidate::Object(id, None)))
     }
 
     fn object(&mut self, k: &mut Kernel, heads: &mut Heads<'_>) -> Result<Option<Id>, String> {
@@ -657,7 +845,7 @@ impl Goal {
         mut room: usize,
     ) -> Result<bool, String> {
         let d = self.locals.len();
-        if self.next < d || heads.rest.len() != 0 {
+        if !self.partial.is_empty() || self.next < d || heads.rest.len() != 0 {
             return Ok(true);
         }
         let Some(entries) = heads.families.get(&self.family) else {
@@ -734,16 +922,25 @@ impl Candidate {
         goal: &Goal,
         type_slots: Option<&mut Vec<usize>>,
     ) -> Result<Option<(Id, Vec<Id>)>, String> {
-        let (head, ty) = match *self {
+        let (head, ty, prefix) = match *self {
+            Candidate::Intro => unreachable!(),
             Candidate::Decide => return Ok(Some((m.kernel().push(Decide), Vec::new()))),
-            Candidate::Local(idx, ty) => {
+            Candidate::Local(idx, ty, prefix) => {
                 let k = m.kernel();
-                (k.push(Var(idx)), k.weaken(ty, idx + 1)?)
+                (k.push(Var(idx)), k.weaken(ty, idx + 1)?, prefix)
             }
-            Candidate::Object(id) => (id, m.kernel().constant_type(id)),
+            Candidate::Object(id, prefix) => (id, m.kernel().constant_type(id), prefix),
         };
-        clause(m, head, ty, goal.term, goal.locals.len(), type_slots)
-            .map(|ds| ds.map(|ds| (head, ds)))
+        clause(
+            m,
+            head,
+            ty,
+            goal.term,
+            goal.locals.len(),
+            type_slots,
+            prefix,
+        )
+        .map(|ds| ds.map(|ds| (head, ds)))
     }
 }
 
@@ -758,8 +955,16 @@ fn select_clause(
 ) -> Result<Option<Candidate>, String> {
     let mut choices = Vec::new();
     while let Some(candidate) = goal.candidate(m.kernel(), heads)? {
+        if matches!(candidate, Candidate::Intro) {
+            if matches!(goal.height, Height::Atom) || goal.depth >= search.depth {
+                search.truncated = true;
+            } else {
+                choices.push(candidate);
+            }
+            continue;
+        }
         if goal.depth == 1
-            && matches!(candidate, Candidate::Object(id) if heads.projected_facts.contains(&id))
+            && matches!(candidate, Candidate::Object(id,_) if heads.projected_facts.contains(&id))
         {
             continue;
         }
@@ -793,16 +998,38 @@ fn select_clause(
         ApplicationPath::Draw(decoder, pool) => {
             decoder.split(k, choices.len());
             decoder.select(choices.len(), pool, |i, _| match choices[i] {
+                Candidate::Intro => "lambda".into(),
                 Candidate::Decide => "decide".into(),
-                Candidate::Local(j, _) => format!("hyp{}", goal.locals.len() - 1 - j),
-                Candidate::Object(id) => k.spelling(id).unwrap().to_string(),
+                Candidate::Local(j, _, _) => format!("hyp{}", goal.locals.len() - 1 - j),
+                Candidate::Object(id, _) => k.spelling(id).unwrap().to_string(),
             })
         }
-        ApplicationPath::Replay(id) => choices.iter().position(|c| match *c {
-            Candidate::Decide => matches!(k.node(id), Decide),
-            Candidate::Object(t) => t == id,
-            Candidate::Local(i, _) => k.node(id) == Var(i),
-        }),
+        ApplicationPath::Replay(id) => {
+            let mut arity = 0;
+            let mut wanted = goal.wanted;
+            while let Some(t) = wanted {
+                let App(f, _) = k.node(t) else { break };
+                k.tick()?;
+                arity += 1;
+                wanted = Some(f);
+            }
+            let fits = |prefix: Option<Prefix>| {
+                prefix.is_none_or(|p| {
+                    arity
+                        == if search.checked_proof.is_some() {
+                            p.applied
+                        } else {
+                            p.written
+                        }
+                })
+            };
+            choices.iter().position(|c| match *c {
+                Candidate::Intro => matches!(k.node(id), Lam(..)),
+                Candidate::Decide => matches!(k.node(id), Decide),
+                Candidate::Object(t, p) => t == id && fits(p),
+                Candidate::Local(i, _, p) => k.node(id) == Var(i) && fits(p),
+            })
+        }
     };
     Ok(selected.map(|i| choices.swap_remove(i)))
 }
@@ -942,11 +1169,17 @@ fn schedule(m: &mut Matcher<'_>, task: &mut Work, todo: &mut Vec<Work>) -> Resul
 
 // The supplied projection is already elaborated. Remove its implicit
 // fields from the guide only. The replay must infer them itself.
-fn proof_arguments(k: &mut Kernel, head: Id, args: &mut Vec<Id>) -> Result<(), String> {
-    if !matches!(k.node(head), Const) {
-        return Err("not a constructor application".into());
-    }
-    let mut ty = k.constant_type(head);
+fn proof_arguments(
+    k: &mut Kernel,
+    head: Id,
+    locals: &[Id],
+    args: &mut Vec<Id>,
+) -> Result<(), String> {
+    let mut ty = match k.node(head) {
+        Const => k.constant_type(head),
+        Var(i) => k.weaken(locals[locals.len() - 1 - i], i + 1)?,
+        _ => return Err("not a constructor application".into()),
+    };
     let mut explicit = Vec::new();
     for x in args.drain(..).rev() {
         k.tick()?;
@@ -1049,27 +1282,7 @@ fn drive<T>(
                         search.unresolved = true;
                         break;
                     };
-                    if let Pi(_, dom, body, _) = m.kernel().node(goal) {
-                        if matches!(height, Height::Atom)
-                            || !search.fits(depth + 1, false, m.kernel(), heads, &mut choices)?
-                        {
-                            search.truncated = true;
-                            break;
-                        }
-                        let name = hypothesis(m.kernel(), d)?;
-                        Rc::make_mut(&mut locals).push(dom);
-                        todo.push(Work::Bind(name));
-                        let child = match wanted {
-                            Some(id) => {
-                                let Lam(_, inner) = m.kernel().node(id) else {
-                                    break;
-                                };
-                                Some(inner)
-                            }
-                            None => None,
-                        };
-                        todo.push(Work::Goal(body, locals, depth + 1, height, child));
-                    } else if let Some(family) = Family::of(m.kernel(), goal, d) {
+                    if let Some(family) = Family::of(m.kernel(), goal, d) {
                         if guided || !matches!(family, Family::Named(_)) {
                             for level in 0..d {
                                 m.kernel().tick()?;
@@ -1087,7 +1300,8 @@ fn drive<T>(
                             height,
                             wanted,
                             next: 0,
-                            decision: depth > 1
+                            partial:Vec::new(),
+                            decision: family==Family::Product|| depth > 1
                                 && matches!(family, Family::Named(id) if m.kernel().comparison_head(id))
                                 && m.kernel().fixed_under(goal, 0),
                             probe: Probe::Fresh,
@@ -1123,6 +1337,54 @@ fn drive<T>(
                         if retry {
                             m.save()?;
                         }
+                        if matches!(candidate, Candidate::Intro) {
+                            if matches!(goal.height, Height::Atom)
+                                || !search.fits(
+                                    goal.depth + 1,
+                                    retry,
+                                    m.kernel(),
+                                    heads,
+                                    &mut choices,
+                                )?
+                            {
+                                search.truncated = true;
+                                if retry {
+                                    m.reject()?;
+                                    continue;
+                                }
+                                break;
+                            }
+                            if retry {
+                                for _ in 0..todo.len() + stack.len() {
+                                    m.kernel().tick()?
+                                }
+                                choices.push((goal.clone(), todo.clone(), stack.clone()));
+                            }
+                            let Pi(_, dom, body, _) = m.kernel().node(goal.term) else {
+                                unreachable!()
+                            };
+                            let child = match wanted {
+                                Some(id) => {
+                                    let Lam(_, inner) = m.kernel().node(id) else {
+                                        break;
+                                    };
+                                    Some(inner)
+                                }
+                                None => None,
+                            };
+                            let name = hypothesis(m.kernel(), goal.locals.len())?;
+                            Rc::make_mut(&mut goal.locals).push(dom);
+                            todo.push(Work::Bind(name));
+                            todo.push(Work::Goal(
+                                body,
+                                goal.locals.clone(),
+                                goal.depth + 1,
+                                goal.height,
+                                child,
+                            ));
+                            chosen = true;
+                            break;
+                        }
                         let mut slots = Vec::new();
                         let candidate =
                             candidate.instantiate(m, &goal, search.query.then_some(&mut slots));
@@ -1139,7 +1401,12 @@ fn drive<T>(
                                 if search.checked_proof.is_some()
                                     && domains.len() != arguments.len()
                                 {
-                                    proof_arguments(m.kernel(), head, &mut arguments)?;
+                                    proof_arguments(
+                                        m.kernel(),
+                                        head,
+                                        &goal.locals,
+                                        &mut arguments,
+                                    )?;
                                 }
                                 if wanted.is_some() && domains.len() != arguments.len() {
                                     break;
@@ -1442,8 +1709,8 @@ pub(super) fn eligible(k: &mut Kernel, source: Candidates<'_>, goal: Id) -> Resu
 
 // A checked short call can also arise by resolving each operand as a
 // nullary rule. Replay just those heads with the same shared equations.
-// In particular a projection, widening or neutral at a function type
-// may be accepted only by the complete-application probe.
+// At function types use the same implicit prefix as the neutral
+// selector. A projection or a widening can remain unique to this probe.
 fn direct(m: &mut Matcher<'_>, mut raw: Id, domains: &[Id], locals: &[Id]) -> Result<bool, String> {
     let mut args = Vec::new();
     while let App(f, x) = m.kernel().node(raw) {
@@ -1479,9 +1746,21 @@ fn direct(m: &mut Matcher<'_>, mut raw: Id, domains: &[Id], locals: &[Id]) -> Re
             Var(i) => (k.weaken(locals[d - i - 1], i + 1)?, d),
             _ => return Ok(false),
         };
-        if Family::local(k, ty, level)? != Some(family)
-            || !matches!(clause(m, arg, ty, goal, d,None)?, Some(ds) if ds.is_empty())
-        {
+        let prefix = if family == Family::Product {
+            let Some(prefix) = product_prefixes(k, ty, goal, d)?
+                .into_iter()
+                .find(|p| p.written == 0)
+            else {
+                return Ok(false);
+            };
+            Some(prefix)
+        } else {
+            if Family::local(k, ty, level)? != Some(family) {
+                return Ok(false);
+            }
+            None
+        };
+        if !matches!(clause(m, arg, ty, goal, d,None,prefix)?, Some(ds) if ds.is_empty()) {
             return Ok(false);
         }
     }
@@ -1511,7 +1790,7 @@ pub(super) fn viable(
     let mut applicable = Viability::Absent;
     matching(k, |m| {
         m.attempt::<()>(|m| {
-            if let Ok(Some(domains)) = clause(m, head, ty, goal, scope, None) {
+            if let Ok(Some(domains)) = clause(m, head, ty, goal, scope, None, None) {
                 for &domain in &domains {
                     applicable = Viability::Blocked;
                     if readiness(m, domain, scope)? != Readiness::Blocked {
@@ -1567,7 +1846,7 @@ pub(super) fn application(
                 depth: crate::lf::MAX_CHECK_DEPTH,
                 ..Frontier::default()
             };
-            let Some(domains) = clause(m, head, ty, goal, locals.len(), None)? else {
+            let Some(domains) = clause(m, head, ty, goal, locals.len(), None, None)? else {
                 return Ok(None);
             };
             let mut arguments = Vec::new();
