@@ -42,8 +42,21 @@ class Synthesis(unittest.TestCase):
 
     @patch("synthesis.subprocess.run")
     def test_diagnostics(self, run):
-        budget = b"no: LF declaration at line 1 (near line 2): LF step budget exhausted\n"
+        site = b"LF declaration at line 1 (near line 2): "
+        steps = b"LF step budget exhausted"
+        bound = b"unresolved: no inhabitant found within the synthesis bound"
+        for message in (site + steps, site + bound, steps, bound + b" for deliver"):
+            run.return_value = subprocess.CompletedProcess([], 2, b"", b"no: " + message + b"\n")
+            with self.assertRaises(bench.ResourceLimit):
+                bench.invoke(["no"], 1)
+            with self.assertRaises(RuntimeError) as ctx:
+                bench.invoke(["no-check"], 1, b"verified 1 LF obligation\n")
+            self.assertNotIsInstance(ctx.exception, bench.ResourceLimit)
+        budget = b"no: " + steps + b"\n"
         for code, data, err in [(2, b"prefix", budget), (2, b"", budget + b"extra\n"),
+                                (2, b"", b"no: " + bound + b"\n"),
+                                (2, b"", b"no: " + bound + b" for close: extra\n"),
+                                (2, b"", b"no: " + site + bound + b" for close\n"),
                                 (1, b"", budget), (0, b"NO-LF-1", b""), (0, b"", b"")]:
             run.return_value = subprocess.CompletedProcess([], code, data, err)
             with self.assertRaises((RuntimeError, ValueError)) as ctx:

@@ -42,12 +42,18 @@ def invoke(cmd, timeout, expected=None):
             raise ResourceLimit("producer timeout") from exc
         raise RuntimeError(f"{cmd[0]} timed out") from exc
     if expected is None and p.returncode == 2 and not p.stdout:
-        limit = re.fullmatch(
-            rb"no: LF declaration at line [1-9][0-9]* \(near line [1-9][0-9]*\): "
-            rb"(LF step budget exhausted|unresolved: no inhabitant found within the synthesis bound)\n",
+        # Paired runs can span revisions. Declaration failures carry a
+        # location. A whole search names its goal on a depth limit.
+        diagnostic = re.fullmatch(
+            rb"no: (LF declaration at line [1-9][0-9]* \(near line [1-9][0-9]*\): )?([^\n]+)\n",
             p.stderr)
-        if limit:
-            raise ResourceLimit(limit[1].decode())
+        if diagnostic:
+            site, reason = diagnostic.groups()
+            bound = rb"unresolved: no inhabitant found within the synthesis bound"
+            if not site:
+                bound += rb" for [a-z][a-zA-Z0-9_']*"
+            if reason == b"LF step budget exhausted" or re.fullmatch(bound, reason):
+                raise ResourceLimit(reason.decode())
     if p.returncode or p.stderr:
         raise RuntimeError(f"{cmd[0]} exited {p.returncode}, stderr {p.stderr[:400]!r}")
     if expected is None:
