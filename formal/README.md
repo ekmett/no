@@ -1616,9 +1616,9 @@ the proposed value.
 Each scan needs at most one more probe than the number of indexed
 values, capped at 4,096. The planner reserves for both construction
 and registration, then charges for replay and for translating old
-ranks. [`Endpoints.retains_accepted`](LFSequenceEndpointsSound.lean)
-checks that each previously admitted tuple still passes at its new
-rank. An unsuccessful widening keeps the original layout. These
+ranks. [`Fixed.merge_keeps`](LFSequenceUnionSound.lean)
+preserves previously admitted tuples at their new ranks.
+An unsuccessful widening keeps the original layout. These
 proposals establish no completeness claim about natural numbers.
 
 Fixed checks add no graph roots. The builder uses the binding prefix
@@ -1642,10 +1642,23 @@ ordinal. If an optional widening exceeds capacity the builder can
 use a smaller funded table. Widening also leaves less replay work
 per tuple. If any outcome remains unknown, the builder can use its
 reserved grants to check earlier tables instead of proposing new
-endpoints. It keeps the larger table only if each earlier success
-survives at the same binding ordinals. Coverage describes the selected
-table. When none pass and one remains unresolved, publication stops
-with an incomplete result.
+endpoints. The [builder](LFSequenceBuilder.lean) can combine the
+positive results of those replays. It first checks that each earlier
+binding term still occupies its original position in the corresponding
+column. [`Fixed.merge_iff`](LFSequenceUnionSound.lean) characterizes the
+union after translating ranks. [`Fixed.Funded.origin`](LFSequenceUnionSound.lean)
+ties every positive to the same tuple of terms under the same schedule
+and declaration prefix. A combined table retains incomplete coverage.
+
+At most two [structural comparisons](LFSequenceUnion.lean) can run.
+Each has a separate `LFRelative.allowance` for scanning the masks,
+translating ranks, comparing binding columns and factoring the result.
+[`Fixed.syntax_paid`](LFSequenceUnionSound.lean) accounts for two visits
+per syntax node of each earlier term, including repeated occurrences.
+This allowance funds no proof replay. If the comparison or the combined
+layout fails, the earlier checked table remains available. When no
+tuple passes and one remains unresolved, publication stops with an
+incomplete result.
 
 If the visible product exceeds 4,095 and the usual layouts fail,
 the builder can spend the unused replay grant on individual choices.

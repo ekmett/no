@@ -873,7 +873,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # The hypothesis does not settle h. A partially resolved table
     # must retain g and its expansion, even when one is cheaper.
-    # A small window also admits 3, absent from the original facts.
+    # At 928 the smaller audit pays for the expansion at 1. The
+    # wider one independently pays for a new direct caller at 3.
     functional = ("a : type\nx : a\ng : a -> a\nh : a -> a\np : a -> type\ny : p (g x)\n"
                   "mark : nat -> type\nknown : mark 1\n%synth f : a -> a\n" +
                   natural + "%check y : p (f x)\n" * 3)
@@ -881,6 +882,8 @@ with tempfile.TemporaryDirectory() as tmp:
         plan_for(functional + f"%query lt n {bound}\n")
         choices = [selected_graph(f"f = {f}\nn = {value}\n%check decide : lt n {bound}\n")
                    for f, value in product(("g", "i => g i"), values)]
+        if bound == 928:
+            choices.append(selected_graph("f = g\nn = 3\n%check decide : lt n 928\n"))
         check_openings(choices)
         for graph, row in choices:
             readback(row, relative=True, expected_graph=graph)

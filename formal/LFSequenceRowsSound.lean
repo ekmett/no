@@ -1,6 +1,7 @@
 import ChoiceJointSound
 import LFSequenceRows
 import LFSequenceFixedSound
+import LFSequenceUnionSound
 import ChoiceObserveSound
 import LFSequenceObserveSound
 import LFSequenceScalarSound
@@ -1153,7 +1154,7 @@ private theorem Fixed.selection (opened : choose rows js = some ts) (k : Nat) :
 theorem Problem.cleared (p : Problem s)
     (valid : p.tier.Valid (Label.base p.start) (factors p.rows) js)
     (opened : choose p.rows js = some ts) : Fixed.Cleared s p.start ts := by
-  rcases p.testing with ⟨empty,_⟩ | ⟨prior,fuel,tier,_⟩ | ⟨prior,i,row,grant,visible,atRow,tier,_⟩
+  rcases p.testing with ⟨empty,_⟩ | ⟨prior,bits,tier,cert⟩ | ⟨prior,i,row,grant,visible,atRow,tier,_⟩
   · simp [Fixed.Cleared,empty]
   · rw [tier,Tier.Valid] at valid
     have used := valid.2
@@ -1164,7 +1165,8 @@ theorem Problem.cleared (p : Problem s)
     rw [List.length_map,List.length_take,Nat.min_eq_left room] at used
     obtain ⟨bounded,read⟩ := Fixed.selection opened (Fixed.span s p.start)
     intro c mem
-    obtain ⟨before,after,ok⟩ := Fixed.mask_ok used bounded read c mem
+    obtain ⟨_,_,_,within,exactRead,funded⟩ := cert.origin used bounded read
+    obtain ⟨before,after,ok⟩ := Fixed.mask_ok funded within exactRead c mem
     refine ⟨before,after,?_⟩
     rwa [history,List.take_take,Nat.min_eq_left (Fixed.visible_le mem)] at ok
   · rw [tier,Tier.Valid] at valid

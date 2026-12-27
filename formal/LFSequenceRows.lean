@@ -11,6 +11,7 @@ import LFSequenceWindow
 import LFSequencePropagation
 import LFSequenceEndpoints
 import LFSequenceFixed
+import LFSequenceUnion
 import ChoiceJoint
 import ChoiceResolvedLower
 import ChoiceResolvedPair
@@ -659,11 +660,11 @@ def Fixed.oneMask (ds : Array Entry) (checks : List LFRelative.Sequence.Check)
 
 def Tested (s : Schedule) (start : Nat) (rows : List Row) (tier : Tier)
     (status : Fixed.Coverage) : Prop :=
-  (s.checks = [] ∧ status = .full) ∨ (∃ prior fuel,
+  (s.checks = [] ∧ status = .full) ∨ (∃ prior bits,
     let k := Fixed.span s start
     let sizes := (rows.take k).map List.length
-    let results := Fixed.audit s start fuel (Fixed.columns rows k) sizes
-    tier = .joint prior sizes results.bits ∧ status = results.coverage) ∨
+    tier = .joint prior sizes bits ∧
+      Fixed.Funded s start (Fixed.columns rows k) sizes bits status) ∨
     ∃ prior i row grant, i < s.targets.length ∧ rows[i]? = some row ∧
       tier = .unary prior i (Fixed.oneMask s.decls.toArray s.checks start i grant row) ∧
       status = .incomplete

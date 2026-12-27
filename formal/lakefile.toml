@@ -457,6 +457,8 @@ roots = [
   "LFSequenceObserveSound",
   "LFSequenceEndpoints",
   "LFSequenceEndpointsSound",
+  "LFSequenceUnion",
+  "LFSequenceUnionSound",
   "LFSequenceRows",
   "LFSequenceRowsSound",
   "LFSequenceIndex",

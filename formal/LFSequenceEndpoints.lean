@@ -1,5 +1,4 @@
 import LFSequencePropagation
-import ChoiceTape
 
 /- Public lower endpoints for strict comparisons between bindings.
    No proposed body, graph node or query answer enters this scan. -/
@@ -53,16 +52,4 @@ def offers (ds : Array Entry) (start count : Nat) (cs : List Check) (facts : Ind
     return (i,n)
 
 #print axioms offers
-
-
--- A larger table can cost more per tuple and hence get a smaller
--- replay grant. Recheck every old positive at its new mixed rank.
-def retains (old fresh : List Nat) (was now : List Bool) :=
-  let allowed := now.toArray
-  old.length == fresh.length &&
-    (old.zip fresh).all (fun (m,n) => decide (m ≤ n)) &&
-    was.zipIdx.all fun (bit,j) =>
-      !bit || allowed[ChoiceTape.pack fresh (ChoiceTape.unpack old j)]?.getD false
-
-#print axioms retains
 end No.LFSequencePlan.Endpoints

@@ -1266,10 +1266,73 @@ private def addFixed (ds : Array Entry) (start count : Nat)
   Applications.pay (12*checks.length)
   appendOffers ds start count (Fixed.offers ds checks) sites pins rows
 
+-- Keep the unguarded placement alongside its checked version. Joining
+-- two reports must re-lower only the combined test, never intersect it
+-- with either of the two earlier masks.
+private structure Audited (s : Schedule) (start : Nat) where
+  original : Layout start
+  val : Layout start × Fixed.Coverage
+  same : val.1.rows = original.rows
+  tested : Tested s start val.1.rows val.1.tier val.2
+
+private def placeJoint (s : Schedule) (frame start : Nat) (layout : Layout start)
+    (bits : List Bool) (status : Fixed.Coverage)
+    (evidence : let k := Fixed.span s start
+                Fixed.Funded s start (Fixed.columns layout.rows k)
+                  ((layout.rows.take k).map List.length) bits status) :
+    Option (Audited s start) := do
+  let k := Fixed.span s start
+  let sizes := (layout.rows.take k).map List.length
+  let ⟨q,h⟩ ← (ChoiceRelation.Joint.lower layout.reduced sizes bits).attach
+  if s.targets.length > 1 then
+    let slots ← ChoiceRelation.Port.checkedLayout (dimensions layout.rows)
+    guard (Tier.fits frame slots q)
+  let tier := Tier.joint layout.tier sizes bits
+  have placed : tier.lower (Label.base start) (factors layout.rows) = some q := by
+    have enough : sizes.length ≤ (factors layout.rows).length := by simp [sizes,factors]; omega
+    simp [tier,Tier.lower,layout.lowered,enough,guard,h]
+  return ⟨layout,(⟨tier,layout.rows,q,placed,layout.active,layout.sampled⟩,status),rfl,
+    .inr (.inl ⟨layout.tier,bits,rfl,evidence⟩)⟩
+
+private theorem Audited.funded {s : Schedule} {start : Nat} (a : Audited s start)
+    {prior sizes bits} (owned : s.checks.isEmpty = false)
+    (tier : a.val.1.tier = .joint prior sizes bits) :
+    let k := Fixed.span s start
+    sizes = (a.original.rows.take k).map List.length ∧
+    Fixed.Funded s start (Fixed.columns a.original.rows k) sizes bits a.val.2 := by
+  rcases a.tested with ⟨empty,_⟩ | ⟨_,_,placed,paid⟩ | ⟨_,_,_,_,_,_,unary,_⟩
+  · simp [empty] at owned
+  · cases Tier.joint.inj (tier.symm.trans placed) with
+    | intro _ eq =>
+      obtain ⟨rfl,rfl⟩ := eq
+      rw [←a.same]
+      exact ⟨rfl,paid⟩
+  · cases tier.symm.trans unary
+
+-- Try an exact union at the wider table. Failure keeps the previous
+-- checked menu. Only columns with identical visible prefixes may lend
+-- earlier positive positions to this particular schedule.
+private def unite {s : Schedule} {start : Nat} (frame : Nat) (old next : Audited s start) :
+    Option (Audited s start) := do
+  if owned : s.checks.isEmpty = false then
+    match prior : old.val.1.tier, later : next.val.1.tier with
+    | .joint _ small before, .joint _ large now =>
+      unless before.any id do return next
+      let k := Fixed.span s start
+      let ⟨bits,hit⟩ ← (Fixed.merge (Fixed.columns old.original.rows k)
+        (Fixed.columns next.original.rows k) small large before now).attach
+      if bits == now then return next
+      have paid := (old.funded owned prior).2
+      have wide := next.funded owned later
+      have cert := Fixed.Funded.union paid wide.2 hit
+      placeJoint s frame start next.original bits .incomplete (by dsimp only; rw [←wide.1]; exact cert)
+    | _,_ => failure
+  else failure
+
 private def enforce (s : Schedule) (frame start fuel : Nat) (layout : Layout start) :
-    Option {r : Layout start × Fixed.Coverage // Tested s start r.1.rows r.1.tier r.2} := do
+    Option (Audited s start) := do
   if clear : s.checks.isEmpty then
-    return ⟨(layout,.full),.inl ⟨List.isEmpty_iff.mp clear,rfl⟩⟩
+    return ⟨layout,(layout,.full),rfl,.inl ⟨List.isEmpty_iff.mp clear,rfl⟩⟩
   let k := Fixed.span s start
   let sizes := (layout.rows.take k).map List.length
   let width ← ChoiceRelation.Joint.width sizes 1
@@ -1280,23 +1343,14 @@ private def enforce (s : Schedule) (frame start fuel : Nat) (layout : Layout sta
   guard (0 < k ∧ fee ≤ fuel)
   let left := fuel-fee
   let result := Fixed.audit s start left (Fixed.columns layout.rows k) sizes
-  let ⟨q,h⟩ ← (ChoiceRelation.Joint.lower layout.reduced sizes result.bits).attach
-  if s.targets.length > 1 then
-    let slots ← ChoiceRelation.Port.checkedLayout (dimensions layout.rows)
-    guard (Tier.fits frame slots q)
-  let tier := Tier.joint layout.tier sizes result.bits
-  have placed : tier.lower (Label.base start) (factors layout.rows) = some q := by
-    have enough : sizes.length ≤ (factors layout.rows).length := by simp [sizes,factors]; omega
-    simp [tier,Tier.lower,layout.lowered,enough,guard,h]
-  return ⟨(⟨tier,layout.rows,q,placed,layout.active,layout.sampled⟩,result.coverage),
-    .inr (.inl ⟨layout.tier,left,rfl,rfl⟩)⟩
+  placeJoint s frame start layout result.bits result.coverage (.paid _ _ left)
 
 -- This path uses only an unspent replay grant. A failed public width
 -- check precedes all joint replay and none of the usual layouts worked.
 -- Pay for the prefix scan, row ordinals and mask construction before
 -- distributing the remaining allowance over individual candidates.
 private def sparse (s : Schedule) (frame start fuel : Nat) (layout : Layout start) :
-    Option {r : Layout start × Fixed.Coverage // Tested s start r.1.rows r.1.tier r.2} := do
+    Option (Audited s start) := do
   let k := min (Fixed.span s start) s.targets.length
   let visible := layout.rows.take k
   let sizes := visible.map List.length
@@ -1326,7 +1380,7 @@ private def sparse (s : Schedule) (frame start fuel : Nat) (layout : Layout star
       simp [tier,Tier.lower,layout.lowered,enough,guard,h]
     have slot : layout.rows[i]? = some row := by
       simpa [visible,List.getElem?_take,seen.1] using inPrefix
-    return ⟨(⟨tier,layout.rows,q,placed,layout.active,layout.sampled⟩,.incomplete),
+    return ⟨layout,(⟨tier,layout.rows,q,placed,layout.active,layout.sampled⟩,.incomplete),rfl,
       .inr (.inr ⟨layout.tier,i,row,grant,valid,slot,rfl,rfl⟩)⟩
   failure
 
@@ -1513,9 +1567,6 @@ private def pairOffers (s : Schedule) (start : Nat) (sites : List Site) (pins : 
   let some next ← appendOffers ds start count offers sites pins rows | failure
   return next
 
-private abbrev Audited (s : Schedule) (start : Nat) :=
-  {r : Layout start × Fixed.Coverage // Tested s start r.1.rows r.1.tier r.2}
-
 -- This pass follows ordinary placement, so all its additions are
 -- appended after earlier aliases, literals and application choices.
 private def widenPairs (s : Schedule) (frame start fuel : Nat)
@@ -1531,9 +1582,7 @@ private def widenPairs (s : Schedule) (frame start fuel : Nat)
     else sampledLayout frame start rows
   let next ← enforce s frame start fuel plan
   guard (next.val.2 != .stalled)
-  let .joint _ fresh now := next.val.1.tier | failure
-  guard (Endpoints.retains sizes fresh bits now)
-  return next
+  unite frame old next
 
 -- The only filtering is in place, before augment. Each expansion
 -- uses Applications.append (sampled repetitions use row ++ more).
@@ -1546,17 +1595,6 @@ private def reconsider {s : Schedule} {start : Nat} (next : Audited s start)
   | .joint _ sizes _ =>
     next.val.2 != .full && (earlier.rows.take sizes.length).map List.length != sizes
   | _ => false
-
--- Compare occurrences at their original ordinals. A fully refuted
--- smaller table cannot settle a larger unknown one. At most twice,
--- scan two masks of at most 4095 bits and reindex each old positive
--- with one unpack and one pack over at most 4095 visible rows.
--- Neither step visits candidate terms or replays a body.
-private def preserves {s : Schedule} {start : Nat} (earlier next : Audited s start) : Bool :=
-  match earlier.val.1.tier, next.val.1.tier with
-  | .joint _ sizes bits, .joint _ fresh now =>
-    !bits.any id || Endpoints.retains sizes fresh bits now
-  | _, _ => false
 
 def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
   let start := s.targets.head?.getD s.decls.length
@@ -1591,7 +1629,7 @@ def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
       <|> previous.map (·,{})
     let check := enforce s frame start reserve
     let finish := fun (r : Audited s start) => do
-      let ⟨⟨⟨tier,rs,p,ok,active,sampled⟩,status⟩,tested⟩ := r
+      let ⟨_,⟨⟨tier,rs,p,ok,active,sampled⟩,status⟩,_,tested⟩ := r
       if h : rs.length = count + s.queries.length then
         if c : Numerals.fused s start rs ∧ pins.size ≤ count ∧ pinned pins rs then
           have ⟨registered,observed⟩ := (Numerals.fused_iff s start rs).mp c.1
@@ -1612,18 +1650,19 @@ def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
       if let some old := broad then
         if !multi then return ← finish old
         unless backup.first.any (reconsider old) || backup.fixed.any (reconsider old) do
-          if let some next := widenPairs s frame start reserve goals pins old then
-            if let some result := finish next then return result
-          return ← finish old
-      -- Spend those grants on the saved menus instead. Retain each
-      -- improvement only if every previous positive still replays.
+          let chosen := (widenPairs s frame start reserve goals pins old).getD old
+          return ← finish chosen
+      -- Use the saved menus' grants, then combine their checked
+      -- positions. A failed merge keeps the earlier table.
       let fixed := backup.fixed.bind fun x =>
         if broad.all (fun r => reconsider r x) then check x else none
       let first := backup.first.bind fun x =>
         if (fixed <|> broad).all (fun r => reconsider r x) then check x else none
       let mut best := first
       for next in [fixed,broad].reduceOption do
-        if best.all (fun old => preserves old next) then best := some next
+        match best with
+        | none => best := some next
+        | some old => best := unite frame old next <|> best
       let chosen ← best <|> sparse s frame start reserve layout
       return ← finish chosen
     | none =>
