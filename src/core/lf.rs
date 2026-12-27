@@ -1009,9 +1009,9 @@ impl Kernel {
             return None;
         }
         *room = room
-            .checked_sub(std::mem::size_of_val(&self.nodes[..]))?
-            .checked_sub(std::mem::size_of_val(&self.loose[..]))?
-            .checked_sub(std::mem::size_of_val(&self.names[..]))?;
+            .checked_sub(self.nodes.len().checked_mul(size_of::<Node>())?)?
+            .checked_sub(self.loose.len().checked_mul(size_of::<usize>())?)?
+            .checked_sub(self.names.len().checked_mul(size_of::<BinderName>())?)?;
         for n in &self.names {
             *room = room.checked_sub(n.hint().len())?;
         }

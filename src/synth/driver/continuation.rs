@@ -117,7 +117,10 @@ impl Saved {
             + l.indices.capacity()
             + l.object_braces.capacity()
             + l.families.capacity();
-        room = room.checked_sub(n * 64 + std::mem::size_of_val(stack) + plan_bytes(plan)?)?;
+        room = room
+            .checked_sub(n.checked_mul(64)?)?
+            .checked_sub(stack.len().checked_mul(size_of::<Frame>())?)?
+            .checked_sub(plan_bytes(plan)?)?;
         for f in stack {
             match f {
                 Frame::Close(name) => {
@@ -139,7 +142,7 @@ impl Saved {
             n += name.len().div_ceil(size_of::<usize>());
         }
         for ids in [&l.naturals, &l.eliminators].into_iter().flatten() {
-            room = room.checked_sub(std::mem::size_of_val(&ids[..]))?;
+            room = room.checked_sub(ids.len().checked_mul(size_of::<Id>())?)?;
         }
         room = room.checked_sub(prefix.len() * 2 * size_of::<usize>())?;
         // Only already spent prefix work can justify a copy. Bound the
