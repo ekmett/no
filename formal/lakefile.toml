@@ -1852,6 +1852,7 @@ roots = [
   "SeriesStream",
   "SeriesStreamRelease",
   "SeriesCommands",
+  "SeriesDispatch",
   "SeriesSequence",
   "SupportFrame",
   "SupportBody",

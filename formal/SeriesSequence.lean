@@ -1,15 +1,13 @@
-import GoldOpenLawRelease
-import SeriesCommands
+import SeriesDispatch
 import SeriesStreamRelease
 
 /- A series position uses the ordinary Gold spine dispatch on the
-   original file. Only the comparison indexes requests by bytes. -/
-namespace No.Series.Adaptive.Stream.Sequence
+   original file or module snapshot. Only the comparison indexes requests by bytes. -/
+namespace No.Series.Adaptive.Stream.Dispatch
 set_option autoImplicit false
 open Encoding (Bytes)
 open NativeFri (Suite)
 open GoldLFSearchPrivacy (Request Policy)
-open GoldSpineDispatch (sequenceAssignment)
 open GoldOpenLaw (writeSource readSource)
 open GoldAdmissionStream (Input)
 open LinkedBatch (Link Caller)
@@ -43,126 +41,112 @@ theorem unpack_iff {v : ByteArray} {q : Request} : unpack v = some q ↔ pack q 
   · rintro rfl
     exact unpack_pack _
 
-variable {source path : String} {input : ByteArray}
-    (t : LFSequencePlan.Target source path) (raw : GoldSpine.decode input = some source)
-    {A B : Type} {q : Request} {ws : List Nat}
+variable (c : Case) {A B : Type} {q : Request}
 
-def attempt (path : String) (input : ByteArray) (q : Request) (h : Suite) (tape : Bytes) :=
-  (writeSource (.file path input) q h).toOption.bind fun job => GoldWriterInput.run job tape
-
-include raw in
-private theorem checked (hit : sequenceAssignment t q = .ok ws) (h : Suite) (tape : Bytes) :
-    attempt path input q h tape =
-      (GoldSpineDispatch.Sequence.link t).issue (GoldValues.encode ws) h tape := by
-  obtain ⟨job,prepared,run⟩ := (GoldSpineDispatch.Sequence.prepared t raw hit).write h
-  rw [attempt,prepared]
-  exact run tape
+def attempt (src : GoldLFAdmission.Source) (q : Request) (h : Suite) (tape : Bytes) :=
+  (writeSource src q h).toOption.bind fun job => GoldWriterInput.run job tape
 
 noncomputable section
 
--- The public identities, link and allowed tape size are fixed even
--- for a source where no request can successfully prepare a job.
-include raw in
+-- Keep the effective plan and the actual source reader on every
+-- history. A malformed tag cannot introduce a private assignment.
 def link : Link where
-  X := String × ByteArray
-  publicData := (path,input)
-  P := (GoldSpineDispatch.Sequence.link t).P
-  text := (GoldSpineDispatch.Sequence.link t).text
-  src := (GoldSpineDispatch.Sequence.link t).src
-  ready := fun v => ∃ req words, unpack v = some req ∧ sequenceAssignment t req = .ok words
+  X := c.Public
+  publicData := c.publicData
+  P := c.base.P
+  text := c.base.text
+  src := c.base.src
+  ready := fun v => ∃ req, unpack v = some req ∧ c.Eligible req
   project := fun v => do
     let req ← unpack v
-    let words ← (sequenceAssignment t req).toOption
-    (GoldSpineDispatch.Sequence.link t).project (GoldValues.encode words)
-  issue := fun v h tape => (unpack v).bind fun req => attempt path input req h tape
-  read := (GoldSpineDispatch.Sequence.link t).read
-  reader := (GoldSpineDispatch.Sequence.link t).reader
+    let record ← c.record req
+    c.base.project record
+  issue := fun v h tape => (unpack v).bind fun req => attempt c.source req h tape
+  read := c.base.read
+  reader := c.base.reader
   writer := by
-    rintro v ⟨req,words,tag,ok⟩
-    obtain ⟨xs,hit,valid,same⟩ := (GoldSpineDispatch.Sequence.link t).writer
-      (GoldSpineDispatch.Sequence.prepared t raw ok).eligible
+    rintro v ⟨req,tag,ok⟩
+    obtain ⟨record,hit,prepared⟩ := c.assignment ok
+    obtain ⟨xs,projected,valid,same⟩ := c.base.writer prepared.eligible
     refine ⟨xs,?_,valid,?_⟩
-    · simp only [tag,Option.bind_eq_bind,Option.bind_some,ok,Except.toOption]
-      exact hit
+    · simp only [tag,Option.bind_eq_bind,Option.bind_some,hit]
+      exact projected
     · intro h tape
-      rw [tag]
-      exact (checked t raw ok h tape).trans (same h tape)
+      obtain ⟨_,job,run⟩ := prepared.write h
+      simp only [tag,Option.bind_some,attempt,job,Except.toOption]
+      exact (run tape).trans (same h tape)
 
-theorem ready :
-    (link t raw).ready (pack q) ↔ ∃ words, sequenceAssignment t q = .ok words := by
+theorem ready : (link c).ready (pack q) ↔ c.Eligible q := by
   constructor
-  · rintro ⟨req,words,tag,ok⟩
+  · rintro ⟨req,tag,ok⟩
     cases Option.some.inj ((unpack_pack q).symm.trans tag)
-    exact ⟨_,ok⟩
-  · rintro ⟨words,ok⟩
-    exact ⟨q,words,unpack_pack q,ok⟩
+    exact ok
+  · exact fun ok => ⟨q,unpack_pack q,ok⟩
 
-theorem no_request : ¬(link t raw).ready ByteArray.empty := by
-  rintro ⟨_,_,hit,_⟩
+theorem no_request : ¬(link c).ready ByteArray.empty := by
+  rintro ⟨_,hit,_⟩
   contradiction
 
 theorem issue_eq (q : Request) (h : Suite) (tape : Bytes) :
-    (link t raw).issue (pack q) h tape = attempt path input q h tape := by
+    (link c).issue (pack q) h tape = attempt c.source q h tape := by
   change (unpack (pack q)).bind _ = _
   rw [unpack_pack]
   rfl
 
--- Reader equality is unconditional, including for an empty choice set.
 theorem reader_eq (h : Suite) :
-    readSource (.file path input) h =
-      .ok (GoldVerifierInput.reader h 256 .padded (link t raw).text) := by
-  have selected : ∃ r, GoldAdmission.select .padded t.text = some r :=
-    ⟨_,(GoldSpineDispatch.Sequence.native t .padded).choose_spec.1⟩
-  rw [readSource,GoldSpineDispatch.Sequence.reader t raw]
-  change Except.ok (GoldAdmission.prepareReader h 256 .padded t.text) =
-    Except.ok (GoldVerifierInput.reader h 256 .padded selected.choose.text)
-  conv => lhs; rw [GoldAdmission.prepareReader,selected.choose_spec]
+    readSource c.source h =
+      .ok (GoldVerifierInput.reader h 256 .padded (link c).text) := by
+  rw [readSource,c.report]
+  rfl
 
-theorem prepared (ok : (link t raw).ready (pack q)) :
-    GoldAdmissionStream.Prepared (link t raw) (pack q)
-      (writeSource (.file path input) q) (readSource (.file path input)) := by
-  obtain ⟨_,hit⟩ := (ready t raw).mp ok
-  refine ⟨ok,?_,reader_eq t raw⟩
+theorem prepared (ok : (link c).ready (pack q)) :
+    GoldAdmissionStream.Prepared (link c) (pack q)
+      (writeSource c.source q) (readSource c.source) := by
+  obtain ⟨_,_,checked⟩ := c.assignment ((ready c).mp ok)
+  refine ⟨ok,?_,reader_eq c⟩
   intro h
-  obtain ⟨job,built,run⟩ := (GoldSpineDispatch.Sequence.prepared t raw hit).write h
-  exact ⟨job,built,fun tape =>
-    (run tape).trans ((issue_eq t raw q h tape).trans (checked t raw hit h tape)).symm⟩
+  obtain ⟨job,built,_⟩ := checked.write h
+  refine ⟨job,built,fun tape => ?_⟩
+  rw [issue_eq,attempt,built]
+  rfl
 
 def command (request : Policy B) (entropy file : Input) : Command B where
-  link := link t raw
+  link := link c
   input := fun past => pack (request past)
-  writer := fun past => writeSource (.file path input) (request past)
-  reader := readSource (.file path input)
+  writer := fun past => writeSource c.source (request past)
+  reader := readSource c.source
   entropy := entropy
   file := file
-  prepared := fun _ ok => prepared t raw ok
+  prepared := fun _ ok => prepared c ok
 
 variable (request : Policy B) (entropy file : Input) (past : BatchPolicy.History B)
 
 theorem command_ready :
-    let cmd := command t raw request entropy file
-    cmd.link.ready (cmd.input past) ↔ ∃ words, sequenceAssignment t (request past) = .ok words :=
-  ready t raw
+    let cmd := command c request entropy file
+    cmd.link.ready (cmd.input past) ↔ c.Eligible (request past) :=
+  ready c
 
 theorem command_ready_iff (h : Suite) :
-    let cmd := command t raw request entropy file
+    let cmd := command c request entropy file
     cmd.link.ready (cmd.input past) ↔ ∃ job, cmd.writer past h = .ok job :=
-  (ready t raw).trans (GoldSpineDispatch.Sequence.ready_iff t raw h .padded (request past)).symm
+  (ready c).trans (c.ready_iff h)
 
-theorem issued (h : Suite) {tape : Bytes} (full : tape.length = GoldPaddedStream.limit (link t raw).P)
-    (tail : Bytes) (ok : ∃ words, sequenceAssignment t (request past) = .ok words) :
-    let cmd := command t raw request entropy file
+theorem issued (h : Suite) {tape : Bytes} (full : tape.length = GoldPaddedStream.limit (link c).P)
+    (tail : Bytes) (ok : c.Eligible (request past)) :
+    let cmd := command c request entropy file
     GoldAdmissionStream.issue entropy (cmd.writer past h) (tape ++ tail) =
-      some (attempt path input (request past) h tape) := by
-  rw [← issue_eq t raw]
-  exact GoldAdmissionStream.issued entropy (prepared t raw ((ready t raw).mpr ok)) h full tail
+      some (attempt c.source (request past) h tape) := by
+  rw [← issue_eq c]
+  exact GoldAdmissionStream.issued entropy (prepared c ((ready c).mpr ok)) h full tail
 
-theorem failed {why : String} (miss : sequenceAssignment t (request past) = .error why)
-    (h : Suite) (bs : Bytes) :
-    let cmd := command t raw request entropy file
-    cmd.writer past h = .error why ∧ GoldAdmissionStream.issue entropy (cmd.writer past h) bs = none := by
-  have rejected := GoldSpineDispatch.Sequence.refusal t raw miss h .padded
-  exact ⟨rejected,by simp [command,writeSource,rejected,GoldAdmissionStream.issue,Except.toOption]⟩
+theorem failed (miss : ¬c.Eligible (request past)) (h : Suite) (bs : Bytes) :
+    let cmd := command c request entropy file
+    ∃ why, cmd.writer past h = .error why ∧ GoldAdmissionStream.issue entropy (cmd.writer past h) bs = none := by
+  change ∃ why, writeSource c.source (request past) h = .error why ∧ _
+  cases hit : writeSource c.source (request past) h with
+  | ok j => exact (miss ((c.ready_iff h).mpr ⟨_,hit⟩)).elim
+  | error why =>
+    exact ⟨why,rfl,by simp [command,hit,GoldAdmissionStream.issue,Except.toOption]⟩
 
 #print axioms unpack_iff
 #print axioms no_request
@@ -178,48 +162,46 @@ theorem failed {why : String} (miss : sequenceAssignment t (request past) = .err
 -- A recipient only needs the source and the proof. The request and
 -- the existence of any successful writer are irrelevant here.
 theorem verified (h : Suite) (proof : Bytes) :
-    GoldAdmissionStream.verify file (readSource (.file path input) h) proof =
-      some ((link t raw).read h proof) := by
-  rw [GoldAdmissionStream.verify,reader_eq t raw,(link t raw).reader]
+    GoldAdmissionStream.verify file (readSource c.source h) proof =
+      some ((link c).read h proof) := by
+  rw [GoldAdmissionStream.verify,reader_eq c,(link c).reader]
   obtain ⟨_,done,_⟩ := BoundedRead.stream_total file.reliable (file.opened proof)
-    (GoldVerifierInput.reader h 256 .padded (link t raw).text)
+    (GoldVerifierInput.reader h 256 .padded (link c).text)
   simp only [Except.toOption,Option.bind_eq_bind,Option.bind_some,EStateM.run',EStateM.run,
     done,GoldVerifierInput.reader_eq]
 
--- Repeating the command reuses the public file and policy. Each
+-- Repeating the command reuses the public source and policy. Each
 -- position opens its own independent tape and its own proof handle.
 theorem repeated (n : Nat) :
-    Implements (List.replicate n (link t raw))
-      (List.replicate n (command t raw request entropy file)) (pack ∘ request) := by
+    Implements (List.replicate n (link c))
+      (List.replicate n (command c request entropy file)) (pack ∘ request) := by
   constructor
   · simp [links,command]
-  · intro history c hit
+  · intro history cmd hit
     rw [List.getElem?_replicate] at hit
     split at hit <;> cases hit
     rfl
 
-theorem populated (n : Nat) (hit : sequenceAssignment t q = .ok ws) :
-    Issued (List.replicate n (link t raw)) (List.replicate n (pack q)) := by
+theorem populated (n : Nat) (hit : c.Eligible q) :
+    Issued (List.replicate n (link c)) (List.replicate n (pack q)) := by
   induction n with
   | zero => exact .nil
   | succ n ih =>
     rw [List.replicate_succ,List.replicate_succ]
-    exact .cons ((ready t raw).mpr ⟨_,hit⟩) ih
+    exact .cons ((ready c).mpr hit) ih
 
--- Only histories reaching an actual attempt need an eligible request.
--- The fixed successful input supplies the comparison on dormant slots.
-theorem release (n : Nat) (pre : Program B) (caller : Caller B A)
-    (old : List Bytes) (live : ∃ req xs, sequenceAssignment t req = .ok xs)
-    {Q N : Nat} (early : NativeIdeal.Budget pre Q)
-    (later : ∀ h, NativeJoint.Xof h → LinkedBatch.Calls (caller (pre.run h)) n N) :
-    let cs := List.replicate n (link t raw)
+-- The same simulator compares all eligible graph and search policies,
+-- including different reliable fragmentations of the two handle streams.
+abbrev Guarantee (n : Nat) (pre : Program B) (caller : Caller B A)
+    (old : List Bytes) (Q N : Nat) : Prop :=
+    let cs := List.replicate n (link c)
     let after := N + n * GoldFinish.perFile 256
     GoldShared.Eventually fun support horizon =>
       let sim := SeriesSimulator.distribution cs support horizon (Q + after) 256 pre
         (strategy cs caller)
       let visible := disclose (A:=A) (B:=B) cs
       let actual := fun request entropy file =>
-        (observations (List.replicate n (command t raw request entropy file))
+        (observations (List.replicate n (command c request entropy file))
           pre caller support horizon).map (Option.map visible)
       let eligible := fun r : Policy B => Allowed cs pre caller support horizon (pack ∘ r)
       (∀ r entropy file, eligible r →
@@ -227,24 +209,46 @@ theorem release (n : Nat) (pre : Program B) (caller : Caller B A)
           (actual r entropy file) ((sim.map visible).map some)) ∧
       ∀ l r le lf re rf, eligible l → eligible r →
         LateMask.Close 1 (2 * Adaptive.error n Q after old.length)
-          (actual l le lf) (actual r re rf) := by
+          (actual l le lf) (actual r re rf)
+
+-- Only histories reaching an actual attempt need an eligible request.
+-- The fixed successful input supplies the comparison on dormant slots.
+theorem release (n : Nat) (pre : Program B) (caller : Caller B A)
+    (old : List Bytes) (live : ∃ req, c.Eligible req)
+    {Q N : Nat} (early : NativeIdeal.Budget pre Q)
+    (later : ∀ h, NativeJoint.Xof h → LinkedBatch.Calls (caller (pre.run h)) n N) :
+    Guarantee c n pre caller old Q N := by
+  unfold Guarantee
   intro cs after
   have len : cs.length = n := List.length_replicate
   obtain ⟨_,names,width,all⟩ := Stream.audited cs pre caller old early (N:=N) (by rwa [len])
   refine ⟨names,width,?_⟩
   intro support horizon sub room
-  obtain ⟨req,xs,hit⟩ := live
-  have comparisons := (all sub room).2 ⟨_,populated t raw n hit⟩
+  obtain ⟨req,hit⟩ := live
+  have comparisons := (all sub room).2 ⟨_,populated c n hit⟩
   rw [len] at comparisons
   obtain ⟨one,two⟩ := comparisons
   constructor
-  · exact fun r e f ok => one _ (pack ∘ r) (repeated t raw r e f n) ok
+  · exact fun r e f ok => one _ (pack ∘ r) (repeated c r e f n) ok
   · exact fun l r le lf re rf lo ro => two _ _ (pack ∘ l) (pack ∘ r)
-      (repeated t raw l le lf n) (repeated t raw r re rf n) lo ro
+      (repeated c l le lf n) (repeated c r re rf n) lo ro
 
+-- A job on the actual dispatch suffices to fix one case for the entire
+-- schedule. All later requests may differ from the one witnessing this.
+theorem release_of_job {s : GoldLFAdmission.Source} {h : Suite} {job : GoldWriterInput.Job}
+    (hit : writeSource s q h = .ok job) (n : Nat) (pre : Program B) (caller : Caller B A)
+    (old : List Bytes) {Q N : Nat} (early : NativeIdeal.Budget pre Q)
+    (later : ∀ hash, NativeJoint.Xof hash → LinkedBatch.Calls (caller (pre.run hash)) n N) :
+    ∃ d : Case, d.source = s ∧ (∀ e : Case, e.source = s → e = d) ∧
+      Guarantee d n pre caller old Q N := by
+  obtain ⟨d,rfl,ok⟩ := (Case.jobs_iff s q h).mp ⟨job,hit⟩
+  exact ⟨d,rfl,fun _ same => Case.unique h same,
+    release d n pre caller old ⟨q,ok⟩ early later⟩
+
+#print axioms release_of_job
 #print axioms verified
 #print axioms repeated
 #print axioms populated
 #print axioms release
 end
-end No.Series.Adaptive.Stream.Sequence
+end No.Series.Adaptive.Stream.Dispatch

@@ -2059,15 +2059,22 @@ comparison to a receipt followed by a seating record. The proof assumes
 reliable reads. It makes no claim about filesystem failures or privacy
 of the read schedule.
 
-[`Series.Adaptive.Stream.Sequence.release`](formal/SeriesSequence.lean)
-specializes the adaptive comparison to `r` scheduled attempts on the
-same supported LF sequence. Fix the public path, source bytes,
-caller and prior nonce history. After seeing the public history the
-writer can supply a graph or request source-only search. At least one
-request must be able to prepare a job, and each request actually
-reached must prepare successfully. A rejected graph or failed search
-is a preparation error. A sampling refusal consumes its position
-and contributes a false verdict.
+[`Series.Adaptive.Stream.Dispatch.release_of_job`](formal/SeriesSequence.lean)
+applies the same comparison to `r` padded attempts on one public LF
+source. Fix the original file and path or the complete module snapshot,
+the caller and the prior nonce history. A single successful writer
+preparation identifies the unique [dispatch case](formal/SeriesDispatch.lean)
+for that source. This includes ordinary LF files and modules, binding
+sequences, open equations, related observations and permutation plans
+admitted for padded issuance. The public view retains the effective
+plan bytes, including any limb lowering.
+
+After seeing the public history the writer can supply a graph or
+request source-only search. Each request actually reached must
+prepare successfully. Public callers, conflicts and unsupported
+plans offer no job. A rejected graph or failed search is a preparation
+error. A sampling refusal consumes its position and contributes a
+false verdict.
 
 The reader checks the same source-only claim as `--verify-gold-spine`.
 The comparison concerns the private requests, including the choice

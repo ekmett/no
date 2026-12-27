@@ -11617,20 +11617,22 @@ false verdict. A request beyond the schedule keeps earlier verdicts
 and returns no client result. A request with a scheduled position
 but no tape has no transcript result.
 
-[`SeriesSequence`](SeriesSequence.lean) connects the padded
-`GoldSpineDispatch.Sequence` writer and reader to the same stream runner.
-A reversible private tag distinguishes a supplied graph, even an empty
-one, from a request to search. The tag never enters the public files.
-`command_ready_iff` equates eligibility with successful job preparation.
-`issued` identifies the bytes from the actual prepared job with a full
-entropy tape. `verified` checks any proof against the fixed source,
-independently of the request.
+[`SeriesDispatch`](SeriesDispatch.lean) covers the ordinary padded
+`GoldSpineDispatch` reader and writer. `Case.jobs_iff` characterizes
+successful preparation across earlier file and module plans, sequences,
+open equations, correlated comparisons and supported permutations.
+`Case.unique` fixes the case from its public source. `Case.report`
+retains the selected claim and exact reader even when no request works.
 
-For repeated attempts, `Sequence.release` specializes the
+[`SeriesSequence`](SeriesSequence.lean) indexes requests by a private,
+reversible tag so even an empty graph stays distinct from search.
+`Dispatch.command_ready_iff` uses the actual writer on the observed
+history. `issued` and `verified` relate its bytes and the reader's
+verdict to reliable handles. `Dispatch.release` specializes the
 [adaptive comparison](../SOUNDNESS.md#choosing-each-private-input-from-the-public-history)
-to policies that may change requests after a release or refusal. The
-public source and attempt cap stay fixed. The theorem uses the same
-observer budgets and charges as `Stream.audited`.
+with the same budgets and charges as `Stream.audited`.
+`Dispatch.release_of_job` takes a successful preparation as evidence
+that this public source admits an eligible request.
 
 For eligible requests with full tapes and reliable handles,
 [observations_by](SeriesStream.lean) rules out these preparation,
