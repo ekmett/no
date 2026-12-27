@@ -909,14 +909,6 @@ private def comparisons (ds : Array Entry) (start count : Nat)
 
 end Numerals
 
-private def positioned (frame start : Nat) (rows : List Row) (fuel : Nat) :
-    Option (Option (Layout start) × Nat) := do
-  if rows.any (fun row => row.any (·.template.isSome)) then
-    let fee := checkCost rows
-    guard (fee ≤ fuel)
-    return (portWide frame start rows,fuel-fee)
-  return (wide frame start rows,fuel)
-
 -- A still-empty row may need other source offers before a plan exists.
 -- Once covered, it keeps its checked layout on any failed extension.
 private structure Selection (start : Nat) where
@@ -924,14 +916,46 @@ private structure Selection (start : Nat) where
   table : Option (Layout start)
   fuel : Nat
 
+-- Only a complete, funded proposal with ports can merit an unpacked
+-- retry. Remember that decision while scanning for the layout cost.
+private def hasPorts (rows : List Row) :=
+  rows.any (fun row => row.any (·.template.isSome))
+
 private def install (frame start : Nat) (prior : Selection start) (more : Option (List Row))
     (fuel : Nat) : Option (Selection start × Bool) := do
-  let some rows := more | return ({prior with fuel},true)
-  if rows.any List.isEmpty then return (⟨rows,none,fuel⟩,true)
-  let (result,rest) ← positioned frame start rows fuel
+  let some rows := more | return ({prior with fuel},false)
+  if rows.any List.isEmpty then return (⟨rows,none,fuel⟩,false)
+  let packed := hasPorts rows
+  let fee := if packed then checkCost rows else 0
+  guard (fee ≤ fuel)
+  let rest := fuel-fee
+  let result := if packed then portWide frame start rows else wide frame start rows
   match result with
-  | some p => return (⟨p.rows,some p,rest⟩,true)
-  | none => return ({prior with fuel := rest},false)
+  | some p => return (⟨p.rows,some p,rest⟩,false)
+  | none => return ({prior with fuel := rest},packed)
+
+private theorem retry_iff {frame start fuel : Nat} {prior next : Selection start} {more} :
+    install frame start prior more fuel = some (next,true) ↔
+      ∃ rows, more = some rows ∧ rows.any List.isEmpty = false ∧ hasPorts rows ∧
+        checkCost rows ≤ fuel ∧ portWide frame start rows = none ∧
+        {prior with fuel := fuel - checkCost rows} = next := by
+  cases more with
+  | none => simp [install]
+  | some rows =>
+    by_cases empty : rows.any List.isEmpty
+    · simp [install,empty,-List.any_eq_false]
+    cases packed : hasPorts rows with
+    | false => cases place : wide frame start rows <;> simp [install,empty,packed,place,guard]
+    | true =>
+      cases place : portWide frame start rows <;>
+        simp [install,empty,packed,place,guard,Option.bind_eq_some_iff,-List.any_eq_false]
+
+#print axioms retry_iff
+
+private def grow (frame : Nat) {start : Nat} (prior : Selection start)
+    (work : Applications.Work (Option (List Row))) : Option (Selection start) := do
+  let (more,left) ← work.run prior.fuel
+  return (← install frame start prior more left).1
 
 private def extendRows (frame : Nat) (ds : Array Entry) (start count : Nat)
     (idx : Applications.Index) (todo : List (Site × Applications.Pending))
@@ -941,11 +965,8 @@ private def extendRows (frame : Nat) (ds : Array Entry) (start count : Nat)
   for pack in [true,false] do
     let (attempt,remaining) ← (Applications.products ds start count idx todo initial old.rows
       required pack).run left
-    let (next,admitted) ← install frame start old attempt remaining
-    -- A failed packed layout may still have a smaller ordinary form.
-    let some rows := attempt | return next
-    if admitted then return next
-    unless rows.any (fun row => row.any (·.template.isSome)) do return next
+    let (next,retry) ← install frame start old attempt remaining
+    unless retry do return next
     left := next.fuel
   return {old with fuel := left}
 
@@ -1305,8 +1326,7 @@ private def augment (frame : Nat) (ds : Array Entry) (queries : List Query)
       let work := match stage with
         | .names => Numerals.collect ds start count sites pins selected.rows support
         | _ => Numerals.patterns ds start count sites selected.rows
-      let some (more,rest) := work.run selected.fuel | return ← selected.table
-      let some (next,_) := install frame start selected more rest | return ← selected.table
+      let some next := grow frame selected work | return ← selected.table
       selected := next
   if count = 0 then return ← selected.table
   -- Preserve any earlier lambda expansions before adding literals.
@@ -1317,13 +1337,11 @@ private def augment (frame : Nat) (ds : Array Entry) (queries : List Query)
     if !expand && (!binding || queries.isEmpty) then continue
     let work := if expand then expansions ds start count sites selected.rows
       else Numerals.comparisons ds start count sites queries pins selected.rows
-    let some (more,left) := work.run selected.fuel | return ← selected.table
-    let some (next,_) := install frame start selected more left | return ← selected.table
+    let some next := grow frame selected work | return ← selected.table
     selected := next
   if !checks.isEmpty then
-    let some (more,left) := (addFixed ds start checks sites pins selected.rows).run selected.fuel
-      | return ← selected.table
-    let some (next,_) := install frame start selected more left | return ← selected.table
+    let work := addFixed ds start checks sites pins selected.rows
+    let some next := grow frame selected work | return ← selected.table
     selected := next
   if queries.isEmpty then return ← selected.table
   let some (some (rows,more),_) := (sampledRows ds start count sites pins selected.rows).run selected.fuel
