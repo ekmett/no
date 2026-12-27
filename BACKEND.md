@@ -233,6 +233,21 @@ by query lowering must already occur at a fixed position in the goal.
 An opaque name needs no known value. Arithmetic setup steps and extra
 integer inputs remain outside this format.
 
+In a supplied `NO-EVENTS-3` proof, `add` and `mul` each have type
+`nat -o nat -o nat`. The head produces a `skip` row and each application
+produces a `seq` row. For example, `i => mul i 0` still consumes the
+linear input `i`. An enclosing erased argument keeps its `arg 0` row
+and all the child rows.
+
+When types must agree, the LF checker can evaluate a fully applied
+operation on two known naturals when both operands and the result
+fit in 256 bits. Larger results stay as written calls. Identical
+calls can still match, but no later step can use their numeric value.
+This check adds no arithmetic rows to the usage table and leaves the
+source and query grammars unchanged.
+The [version 2 index rules](#natural-indices) still handle arithmetic
+in natural indices separately.
+
 In a [sequence proof](LF.md#checking-a-proof-relative-to-declarations),
 `decide` contributes a `skip` only after checking its expected
 proposition. Each use of a shared node must establish the indicated

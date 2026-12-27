@@ -16,11 +16,10 @@ amount and uses up both the adjustment `f` and the amount `a`.
 > %synth close : (nat -o nat) -o (nat -o nat) -o (nat -o nat) -o (nat -o nat) -o
 >                nat -o nat -o nat -o nat -o ledger
 
-The planner can place any pair in any argument of either operation.
-The three arguments of `subtotal` cannot cover all four pairs.
-With `post`, the solver can choose four pairs that never overlap.
-Selecting calls that use each linear input exactly once is an
-**exact cover** problem.
+This **exact cover** allows one pair per argument. The three arguments of
+`subtotal` cannot cover all four pairs. The solver can give `post` four
+pairs that never overlap. A richer LF proof can combine two adjusted
+amounts with `add` and feed the result to `subtotal`.
 
 Run from the repository root to see one solution and check it with
 both Rust and Lean.

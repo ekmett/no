@@ -47,14 +47,63 @@ private def descend (test : Test p) : Test p
 private abbrev Step (p : Prefix) (t : Raw) (fuel : Nat) :=
   Option {z : Option Raw × Nat // z.2 ≤ fuel ∧ ∀ u, z.1 = some u → Forward p t u}
 
--- The caller prepays the current tree. Follow only the function or
--- projected operand, rebuilding its context around one directed step.
+-- Only two bounded literals can contract an arithmetic head. Test
+-- both inputs before operating so even the temporary product is small.
+private def arithmetic (op : Raw) (eval : Nat → Nat → Nat)
+    (law : ∀ a b, Forward p (.app (.app op (.num a)) (.num b)) (.num (eval a b)))
+    (x y : Raw) (fuel : Nat) (first : Unit → Step p x fuel) (second : Unit → Step p y fuel) :
+    Step p (.app (.app op x) y) fuel := do
+  match x,y with
+  | .num a,.num b =>
+    let n+1 := fuel | failure
+    -- An unavailable contraction leaves the application intact.
+    -- Congruence may still compare its operands, but this step
+    -- cannot supply a numeral to a surrounding expression.
+    if a < 2^256 ∧ b < 2^256 then
+      let v := eval a b
+      if v < 2^256 then
+        return ⟨(some (.num v),n),Nat.le_succ n,fun _ hit => by cases hit; exact law a b⟩
+    return ⟨(none,n),Nat.le_succ n,fun _ hit => by contradiction⟩
+  | .num a,_ =>
+    let ⟨(out,n),le,next⟩ ← second ()
+    return ⟨(out.map (.app (.app op (.num a)) ·),n),le,fun _ hit => by
+      obtain ⟨v,found,rfl⟩ := Option.map_eq_some_iff.mp hit
+      exact .app .refl (next v found)⟩
+  | _,other =>
+    let ⟨(out,n),le,next⟩ ← first ()
+    return ⟨(out.map (fun u => .app (.app op u) other),n),le,fun _ hit => by
+      obtain ⟨v,found,rfl⟩ := Option.map_eq_some_iff.mp hit
+      exact .app (.app .refl (next v found)) .refl⟩
+
+-- A successful literal contraction consumes exactly one extra unit
+-- beyond the scans. No reduction can use a truncated result.
+private theorem arithmetic_iff {op : Raw} {eval : Nat → Nat → Nat}
+    {law : ∀ a b, Forward p (.app (.app op (.num a)) (.num b)) (.num (eval a b))}
+    {a b fuel n v : Nat} {first : Unit → Step p (.num a) fuel}
+    {second : Unit → Step p (.num b) fuel} :
+    (arithmetic op eval law (.num a) (.num b) fuel first second).map Subtype.val =
+      some (some (.num v),n) ↔
+    fuel = n+1 ∧ a < 2^256 ∧ b < 2^256 ∧ v = eval a b ∧ v < 2^256 := by
+  cases fuel <;> simp [arithmetic]
+  split <;> try split
+  all_goals simp_all <;> grind
+
+#print axioms arithmetic_iff
+
+-- The caller prepays the current tree. Follow one head position,
+-- rebuilding its context around one directed step.
 -- Charge any beta substitution before constructing its copies.
 private def step (p : Prefix) : (t : Raw) → (fuel : Nat) → Step p t fuel
   | .atom i,fuel => some ⟨(p.body i,fuel),Nat.le_refl _,fun _ h => .delta h⟩
   | .app (.lam body) x,fuel => do
     let ⟨(u,n),le,eq⟩ ← Meter.subst [x] body fuel
     return ⟨(some u,n),le,fun _ hit => by cases hit; cases Option.some.inj eq; exact .beta⟩
+  | .app (.app .add x) y,fuel =>
+    arithmetic .add Nat.add (fun _ _ => .add) x y fuel
+      (fun _ => step p x fuel) (fun _ => step p y fuel)
+  | .app (.app .mul x) y,fuel =>
+    arithmetic .mul Nat.mul (fun _ _ => .mul) x y fuel
+      (fun _ => step p x fuel) (fun _ => step p y fuel)
   | .app f x,fuel => do
     let ⟨(out,n),le,next⟩ ← step p f fuel
     return ⟨(out.map (.app · x),n),le,fun _ hit => by
@@ -171,6 +220,42 @@ def meet (σ : Signature) (once : σ.fuel = 1) : Nat → Test σ.env
     (meet σ rfl 2 (family choose) (family y) 1024).isNone &&
     (meet σ rfl 2 (family applied) (family x) 1024).isSome &&
     (meet σ rfl 2 (family (.proj false y)) (family y) 1024).isNone
+
+-- A closed call may need arithmetic in both operands after beta.
+-- An unknown natural never becomes zero by multiplication alone.
+#guard Id.run do
+  let σ := arrayPrefix #[] 0
+  let plus := fun x y => Raw.app (.app .add x) y
+  let times := fun x y => Raw.app (.app .mul x) y
+  let term := Raw.app (.lam (times (plus (.var 0) (.num 1)) (plus (.num 2) (.num 3)))) (.num 2)
+  let some rest := meet σ rfl 1 term (.num 15) 1024 | return false
+  let cost := 1024 - rest.val
+  let top := Raw.num (2^256-1)
+  return (meet σ rfl 1 (.num 15) term cost).isSome &&
+    (meet σ rfl 1 term (.num 15) (cost-1)).isNone &&
+    (meet σ rfl 1 (times (.var 0) (.num 0)) (.num 0) 1024).isNone &&
+    (meet σ rfl 1 (times (.num 0) (.atom 3)) (.num 0) 1024).isNone &&
+    (meet σ rfl 1 (plus (.num 0) top) top 1024).isSome &&
+    (meet σ rfl 1 (times (.num 0) (plus top (.num 1))) (.num 0) 1024).isNone &&
+    (meet σ rfl 1 (times top (.num 2)) (.num (2*(2^256-1))) 1024).isNone &&
+    (meet σ rfl 1 (times (.num (2^256)) (.num 0)) (.num 0) 1024).isNone
+
+-- Both sides stop at the same application after reducing a child.
+-- Neither an unequal spine nor a demand for its value can pass.
+#guard Id.run do
+  let σ := arrayPrefix #[] 0
+  let plus := fun x y => Raw.app (.app .add x) y
+  let times := fun x y => Raw.app (.app .mul x) y
+  let top := Raw.num (2^256-1)
+  let blocked := plus (.num 1) top
+  let same := plus (plus (.num 0) (.num 1)) top
+  let some rest := meet σ rfl 4 same blocked 1024 | return false
+  let spent := 1024 - rest.val
+  return (meet σ rfl 4 blocked same spent).isSome &&
+    (meet σ rfl 4 same blocked (spent-1)).isNone &&
+    (meet σ rfl 4 blocked (plus top (.num 1)) 1024).isNone &&
+    (meet σ rfl 4 (times blocked (.num 0)) (.num 0) 1024).isNone &&
+    (meet σ rfl 4 (times top (plus (.num 1) (.num 1))) (times top (.num 2)) 1024).isSome
 
 #print axioms meet
 end No.LFRelative.Conversion

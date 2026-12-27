@@ -1965,6 +1965,57 @@ later : (0 x y : int) ->
         assert run(src, *ordinary, "--proof")[0] in reached
         return reached
 
+    def scalar_operators():
+        checker = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else binary
+        proof = Path(directory) / "scalar.proof"
+
+        def checked(src, body):
+            file.write_text(src)
+            proof.write_text(body + "\n")
+            return subprocess.check_output([checker, "--compile-proof", proof, file],
+                                           text=True, timeout=15).splitlines()
+
+        # The observation rules out the identity. Both operand orders
+        # must traverse the entire path, including the query proof.
+        src = "p : nat -> type\nzero : p 0\n%synth f : nat -o nat\n%query p (f 1)\n"
+        legal = [checked(src, f"f = i => mul {args}\n%check zero : (p (f 1))")
+                 for args in ("i 0", "0 i")]
+        assert run(src, "--proof-graph") in legal
+        unrelated = "%class action a where\n  act : a -> a\n"
+        assert run(unrelated + src, "--proof-graph") in legal
+        assert "unresolved" in run(src, "--synth-depth", "0", "--proof", error=True)
+        rows = run(src, "--synth-depth", "1", "--bit-depth", "8")
+        assert rows[-1] == "unresolved"
+        paid = [run(src, "--synth-depth", "1", "--range", "--bits", bounded(r)[0],
+                    "--proof-graph") for r in rows if ") f = " in r]
+        assert sorted(paid) == sorted(legal)
+        assert run(src, "--steps", "1", "--bit-depth", "8") == ["budget_exhausted"]
+
+        # A widened expression can spend two linear inputs in a single
+        # premise. Its assignment still keeps the exact application.
+        widened = "a : type\nuse : int -o a\n%synth f : nat -o nat -o a"
+        legal = [checked(widened, f"f = i j => use (of_nat ({op} {args}))")
+                 for op, args in itertools.product(("add", "mul"), ("i j", "j i"))]
+        paths = callers(widened, "--synth-depth", "2", allow_cutoffs=True)
+        assert sorted(checked(widened, text) for text in paths) == sorted(legal)
+
+        # A numeral in this very goal may supply an argument. The
+        # same numeral in an unrelated arrow is not an operand seed.
+        prefix = "p : nat -> type\nuse : nat -o p 77\n%synth f : nat -o "
+        paths = callers(prefix+"p 77", "--synth-depth", "2", allow_cutoffs=True)
+        assert checked(prefix+"p 77", "f = i => use (mul i 77)") in [
+            checked(prefix+"p 77", text) for text in paths]
+        assert all("77" not in text for text in callers(prefix+"nat", allow_cutoffs=True))
+
+        # Repeating a parameter is legal in an erased callback.
+        # The same arrow in a live field must use it exactly once.
+        for grade in ("0", "1"):
+            sig = f"t : type\nlift : {{{grade} cb : nat -o nat}}. t\n%synth val : t"
+            paths = callers(sig, "--synth-depth", "2", allow_cutoffs=True)
+            assert any("add" in text for text in paths) == (grade == "0")
+
+    scalar_operators()
+
     dep=(examples/"dependent.no").read_text()
     assert set(callers(dep)) == {"intro = build", "intro = n => build n",
                                  "intro = n p => build n p", "intro = n p q => build n p q"}
@@ -2502,7 +2553,11 @@ via : branch -> leaf -> alias h
         # Eta expansion can also write that implicit slot explicitly.
         implicit = ("tag : type -> type\nentry : {0 a : type, 0 i : a} -> tag a\n"
                     "token : type\nuse : ((0 i : nat) -> tag nat) -> token\n")
-        calls(implicit, "token", ["use entry", "use (z => entry {nat} {z})"], "")
+        # At grade zero the index can also be used in both positions
+        # of a natural operation, with both braces still present.
+        calls(implicit, "token", ["use entry", "use (z => entry {nat} {z})",
+                                  "use (z => entry {nat} {add z z})",
+                                  "use (z => entry {nat} {mul z z})"], "")
 
         # The same bare callback can be checked as a short application
         # or after a later argument fixes its type. Its graph occurs once.

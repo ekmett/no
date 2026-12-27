@@ -83,6 +83,31 @@ with tempfile.TemporaryDirectory() as tmp:
     graph = compile_graph(linear.replace("-o", "->"), "i => fst <i,x>")
     verify(linear, graph.replace("arrow w ", "arrow 1 "), reject=True)
 
+    # Arithmetic heads use the actual primitive type and two explicit
+    # linear arrows. A shared variable still costs one use per occurrence.
+    unary = "%synth use : nat -o nat\n"
+    compile_graph(unary, "add 3")
+    compile_graph("%synth use : nat -o nat -o nat\n", "mul")
+    live = "%synth use : (1 x : nat) -> nat\n"
+    graph = compile_graph(live, "x => mul x 0")
+    for altered in ("implicit 1 ", "arrow w ", "arrow 0 "):
+        verify(live, graph.replace("arrow 1 ", altered, 1), reject=True)
+    verify(live, graph.replace("const mul ", "const unregistered "), reject=True)
+    graph = compile_graph("%synth use : (x : nat) -> nat\n", "x => add x x")
+    verify(live, graph.replace("pi w ", "pi 1 "), reject=True)
+    compile_graph("%synth use : (1 add : nat) -> nat\n", "add => mul add 0")
+    compile_graph("%synth use : nat -o nat -o int\n", "x y => of_nat (add x y)")
+
+    # The body is checked inside the graph. It supplies no arithmetic
+    # operators to declaration types, even on unused declarations.
+    text = "p : nat -> type\nzero : p 0\n" + unary + "%query p (use 1)\n"
+    graph = bindings(text, "use = x => mul x 0\n%check zero : p (use 1)\n")
+    verify(text, graph.replace("const mul ", "const add "), reject=True)
+    source.write_text(text.replace("zero :", "extra : p (mul 1 0)\nzero :"))
+    dag.write_text(graph)
+    run(check, "--verify-proof", dag, source)
+    run(lean, "--verify-relative", source, dag, reject=True)
+
     # The written zero is a hidden operand. It creates no variable
     # slot, and both N positions must share one instantiated value.
     def natural_indices():

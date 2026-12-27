@@ -734,6 +734,9 @@ pub struct Kernel {
     loose: Vec<usize>,
     pub(crate) has_implicits: bool,
     pub(crate) signed: bool,
+    // Optional bound on evaluated natural operations in a reader.
+    // Normal LF arithmetic is arbitrary precision.
+    pub(crate) natural_width: Option<usize>,
     pub(crate) of_nat: Id,
     int_add: Id,
     int_mul: Id,
@@ -840,6 +843,7 @@ impl Kernel {
             loose: vec![0, 0],
             has_implicits: false,
             signed: false,
+            natural_width: None,
             of_nat: 0,
             int_add: 0,
             int_mul: 0,
@@ -1104,6 +1108,7 @@ impl Kernel {
             loose: self.loose[..m.nodes].to_vec(),
             has_implicits: m.implicit,
             signed: m.signed,
+            natural_width: self.natural_width,
             of_nat: self.of_nat,
             int_add: self.int_add,
             int_mul: self.int_mul,
@@ -1983,17 +1988,18 @@ impl Kernel {
                             continue;
                         }
                     }
-                    if op == self.add || op == self.mul {
+                    if let Some(op) = self.natural_op(op) {
                         let i = self.whnf(x)?;
-                        let j = self.whnf(a)?;
-                        if let (Num(mut m), Num(n)) = (self.nodes[i], self.nodes[j]) {
-                            if op == self.add {
-                                self.pool.add(&mut m, n);
-                            } else {
-                                self.pool.mul(&mut m, n);
+                        // In bounded replay a neutral left operand
+                        // suspends the head without demanding the right.
+                        if self.natural_width.is_none() || matches!(self.node(i), Num(_)) {
+                            let j = self.whnf(a)?;
+                            if let (Num(m), Num(n)) = (self.node(i), self.node(j)) {
+                                if let Some(result) = self.calculate_natural(op, m, n)? {
+                                    g = self.push(Num(result));
+                                    continue;
+                                }
                             }
-                            g = self.push(Num(m));
-                            continue;
                         }
                     }
                 }
@@ -2009,14 +2015,45 @@ impl Kernel {
         let App(op, x) = self.node(f) else {
             return None;
         };
-        let op = if op == self.add {
-            NaturalOp::Add
-        } else if op == self.mul {
-            NaturalOp::Mul
+        Some((self.natural_op(op)?, x, y))
+    }
+
+    pub(crate) fn natural_op(&self, id: Id) -> Option<NaturalOp> {
+        if id == self.add {
+            Some(NaturalOp::Add)
+        } else if id == self.mul {
+            Some(NaturalOp::Mul)
         } else {
-            return None;
-        };
-        Some((op, x, y))
+            None
+        }
+    }
+
+    // No contraction outside a reader's width. The unmodified
+    // application can still compare structurally, without granting
+    // conversion to an oversized computed numeral.
+    fn calculate_natural(
+        &mut self,
+        op: NaturalOp,
+        mut x: Word,
+        y: Word,
+    ) -> Result<Option<Word>, String> {
+        if let Some(bits) = self.natural_width {
+            self.tick()?;
+            if !self.pool.fits_bits(x, bits) || !self.pool.fits_bits(y, bits) {
+                return Ok(None);
+            }
+        }
+        match op {
+            NaturalOp::Add => self.pool.add(&mut x, y),
+            NaturalOp::Mul => self.pool.mul(&mut x, y),
+        }
+        if self
+            .natural_width
+            .is_some_and(|bits| !self.pool.fits_bits(x, bits))
+        {
+            return Ok(None);
+        }
+        Ok(Some(x))
     }
     pub(crate) fn register_application(&mut self, id: Id, path: Vec<bool>) -> Result<(), String> {
         if self.projections.iter().any(|(head, _)| *head == id) {

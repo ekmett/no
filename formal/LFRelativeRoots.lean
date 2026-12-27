@@ -59,7 +59,7 @@ def source (s : Schedule) : Source := ⟨s.decls,"",.universe,[]⟩
 def earlier (i : Nat) (sym : Symbol) :=
   match sym.head with
   | .atom k => decide (k < i+3)
-  | .nat | .lt | .ne => true
+  | .nat | .lt | .ne | .add | .mul => true
   | _ => false
 
 def ordinary (ctx : Context) (sym : Symbol) :=

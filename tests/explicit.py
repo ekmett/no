@@ -1712,9 +1712,25 @@ hit : path (wrap red) red red
     # and never release their prefix if the query does not complete.
     bound = imports + "%synth ident : nat -o nat\n"
     source.write_text(bound + "%query p _")
-    for flags in [("--bits", "0"), ("--draw", "--seed", "7")]:
-        graph = run(no, "--proof-graph", *flags, source)
-        assert graph == compile_proof(source, run(no, *flags, "--proof", source))
+    # The opened facts supply literal operands as well as query
+    # answers. Discover addresses for both identity proofs and for
+    # an arithmetic sibling from the same bounded walk.
+    required = {compile_proof(source, f"ident = i => {body}\n%check base::{fact} : (base::p {n})\n")
+                for body, fact, n in (("i", "one", 1), ("i", "two", 2), ("add i 1", "one", 1))}
+    for row in run(no, "--bit-depth", "8", source).splitlines():
+        if ") ident = " not in row:
+            continue
+        flags = ("--range", "--bits", row.split()[0])
+        graph = run(no, *flags, "--proof-graph", source)
+        if graph in required:
+            assert graph == compile_proof(source, run(no, *flags, "--proof", source))
+            required.remove(graph)
+            if not required:
+                break
+    assert not required
+    flags = ("--draw", "--seed", "7")
+    assert run(no, *flags, "--proof-graph", source) == compile_proof(
+        source, run(no, *flags, "--proof", source))
     run(no, "--proof-graph", "--bits", "-", source, reject=True)
     run(no, "--steps", "1", "--draw-answers", "--proof-graph", source, reject=True)
     source.write_text(bound + "%query p 3")
@@ -1794,7 +1810,9 @@ preserve = p => p
     # Check that the selected handlers themselves run on the source digits.
     fold = (examples / "fold-algebra.no").read_text()
     source.write_text(fold.split("\nread :")[0])
-    decoded = run(no, "--proof", "--bit-depth", "12", source)
+    # Arithmetic siblings divide the handlers' intervals further,
+    # so a complete choice can need a longer address.
+    decoded = run(no, "--proof", "--bit-depth", "16", source)
     source.write_text(fold)
     compile_proof(source, decoded)
     verify(source, "install = result use => use <zero, append> decide", reject=True)

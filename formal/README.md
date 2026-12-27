@@ -1169,6 +1169,16 @@ match, including inside domains. Of the [built-ins](LFRelativeBuiltins.lean)
 `nat`, `int`, `of_nat` and `void`, only `void` unfolds. A reference to it
 requires its exact definition with an erased result parameter.
 
+The [graph dictionary](LFRelativeGraph.lean) also registers `add`
+and `mul` at `nat -o nat -o nat` with two explicit arrow tags.
+They occupy no declaration slots. [`Source.graph_user`](LFRelativeGraph.lean)
+recovers the original slot of each user atom in either reader.
+The checker accounts for both arguments before using a result in
+[dependent conversion](LFRelativeJoin.lean). A closed arithmetic
+step requires inputs and output below `2^256` and draws on the
+remaining work allowance. It supplies no new forms of evidence
+for `decide`.
+
 For a single judgment, [`Sequence.single`](LFRelativeChain.lean)
 preserves every original success and its exact remaining allowance.
 `singleTerm_unchanged` gives the same result on terms without
@@ -1273,8 +1283,8 @@ checks captured terms made from user names, numerals and applications. A
 capture by conversion of both its type and its value. Substitution
 and conversion share the remaining sequence budget. Ground patterns
 retain their exact goal comparison. Neither route infers a missing
-hidden argument or accepts arithmetic, public markers or exhaustive
-enumeration.
+hidden argument or accepts arithmetic in a query pattern or capture,
+public markers or exhaustive enumeration.
 
 Only sequence rows enable lambda operands in [source types](LFRelativeSource.lean).
 A group of identifiers followed by `=>`, optionally introduced by `λ`,
@@ -2144,12 +2154,13 @@ Every completion in the modeled grammar still gives a cover. Thus a
 [Hall obstruction](LFExactHall.lean) can rule out a suffix. Identical
 [roles](LFOrdinaryCap.lean) need at most as many copies as eligible inputs.
 
-The distinction between short and recursive applications matters.
-A short probe may widen a natural result to an integer. Backward
-application requires the exact result family. For example,
+A short probe may widen a natural result to an integer. For example,
 `of_nat (f (g x))` can consume three linear inputs in LF, but a short
 probe for `int` cannot nest those two natural functions. Hidden or
-binary producers that might match block the test.
+binary producers that might match block the test. When the remaining
+depth admits arithmetic on natural inputs, even a single integer
+premise can consume several atoms. [Rust](../src/synth/ports.rs) uses
+the two-role cover only as a scheduling hint in that case.
 
 Lean proves the implication from the modeled search steps and
 `Usage.run`. Applying it to Rust requires correct head classification,
@@ -2189,6 +2200,14 @@ The host checks each term under the preceding definitions. `--verify-events`
 checks the canonical rows and an empty-to-empty usage run for every
 binding and query. The planner derives the [joint flow](LFRelativeJointFlow.lean)
 from the graph and source without reading rows.
+
+The [sequence graph reader](LFRelativeGraph.lean) registers `add`
+and `mul` as primitive symbols without allocating source slots.
+Their [typing rules](LFRelativeSound.lean) give both operands linear
+grade. The [conversion checker](LFRelativeJoin.lean) can reduce a
+closed arithmetic index within its work and value limits. The graph
+retains the original calls. Two proofs with the same usage rows can
+therefore induce different public plans.
 
 [`EventRoute.produced`](LFRelativeJointSound.lean) connects successful
 `--event-values` output to row validation and a valid integer link.

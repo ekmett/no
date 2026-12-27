@@ -11,8 +11,10 @@ use std::{
 
 #[derive(Clone)]
 struct Rows {
-    // Store only family identities. The same support serves every
-    // occurrence, including goals at different concrete indices.
+    // The shallow cover ranks choices even when a scalar goal can
+    // combine additional inputs. It cannot exclude such a completion.
+    possible_arithmetic: bool,
+    // The same support serves different indices of each family.
     suffix: Vec<Id>,
     choices: HashMap<Id, [Vec<usize>; 2]>,
 }
@@ -90,9 +92,14 @@ impl Head {
     }
 }
 
-// Split each possible term into at most one linear function and one
-// linear atom, ignoring their correlation. A real term still fits.
-fn options(heads: &[Head], goal: Id, work: &mut Work) -> Option<[Vec<usize>; 2]> {
+// Split a shallow term into at most one linear function and one
+// linear atom. Track any subgoal where arithmetic can exceed this.
+fn options(
+    heads: &[Head],
+    goal: Id,
+    work: &mut Work,
+    possible_arithmetic: &mut bool,
+) -> Option<[Vec<usize>; 2]> {
     let mut functions = Vec::new();
     let mut atoms = Vec::new();
     let mut domains = HashSet::new();
@@ -105,6 +112,7 @@ fn options(heads: &[Head], goal: Id, work: &mut Work) -> Option<[Vec<usize>; 2]>
             Shape::Atom => (),
             Shape::Other => return None,
             Shape::Arrow(domain) => {
+                *possible_arithmetic |= matches!(domain, NAT | INT);
                 functions.extend(h.linear);
                 domains.insert((domain, h.result == goal));
             }
@@ -123,9 +131,8 @@ fn options(heads: &[Head], goal: Id, work: &mut Work) -> Option<[Vec<usize>; 2]>
                 }
             }
             // Backward application can nest an arbitrary proof.
-            // Widening is special: elab::premises demands equality,
-            // so nat at int is short only. A single explicit arrow
-            // must take a bare atom there. Keep hidden producers out.
+            // For the shallow cover, widening takes a short natural
+            // producer. Keep hidden producers out.
             Shape::Arrow(_) if nested(true) => return None,
             Shape::Other if nested(true) || nested(false) => return None,
             _ => (),
@@ -179,6 +186,7 @@ fn prepare(
     work.take(fixed.len())?;
     heads.extend_from_slice(fixed);
     let mut choices = HashMap::new();
+    let mut possible_arithmetic = false;
     let mut suffix = Vec::new();
     for p in &plan.needs[plan.next..] {
         work.take(1)?;
@@ -186,12 +194,17 @@ fn prepare(
             return None;
         }
         let goal = family(k, p.domain, work)?;
+        possible_arithmetic |= matches!(goal, NAT | INT);
         suffix.push(goal);
         if let std::collections::hash_map::Entry::Vacant(entry) = choices.entry(goal) {
-            entry.insert(options(&heads, goal, work)?);
+            entry.insert(options(&heads, goal, work, &mut possible_arithmetic)?);
         }
     }
-    Some(Rows { suffix, choices })
+    Some(Rows {
+        possible_arithmetic,
+        suffix,
+        choices,
+    })
 }
 
 // Only prior ordinary work funds this optimization. Budget spent on
@@ -348,13 +361,27 @@ impl Support {
         credit: &mut Credit,
         plan: &Plan,
     ) -> Result<bool, String> {
+        // At depth zero a premise cannot open another rule. With
+        // more depth, even an int can be a widened arithmetic tree.
+        if plan.depth != Some(0) && self.rows.as_ref().is_some_and(|r| r.possible_arithmetic) {
+            return Ok(false);
+        }
+        self.unlikely(k, credit, plan)
+    }
+
+    pub(super) fn unlikely(
+        &self,
+        k: &mut Kernel,
+        credit: &mut Credit,
+        plan: &Plan,
+    ) -> Result<bool, String> {
         let Some(rows) = &self.rows else {
             return Ok(false);
         };
         Ok(credit.attempt(k, |_, work| blocked(plan, rows, work, None))? == Some(true))
     }
 
-    // Rank the first fresh draw using the outer rule's necessary cover.
+    // Rank the first fresh draw using the outer rule's shallow cover.
     // A bare head removes its local resource. A unary linear rule replaces
     // the current demand by its domain. Other shapes retain their priority.
     // This is scheduling only. Every original interval stays reachable.
@@ -410,8 +437,8 @@ impl Support {
 }
 
 // Restrict the table to the actual residual before asking for a cover.
-// Each selected footprint takes exactly those lexical slots, so a real
-// completion supplies a cover. A timeout never certifies a missing cover.
+// Every completion within the two-role model supplies a cover.
+// A timeout never certifies a missing cover.
 fn blocked(plan: &Plan, rows: &Rows, work: &mut Work, replacement: Option<Id>) -> Option<bool> {
     work.take(plan.available.len())?;
     let mut linear = 0;

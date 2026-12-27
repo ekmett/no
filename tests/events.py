@@ -473,7 +473,52 @@ def terminal_queries():
     _, rows = replay("use = take (wrap (i => i))")
     reject(rows.replace("bind 1 ", "arg 0 ", 1))
     source.write_text(unused + "p : nat -> type\nk : (0 n : nat) -> p n\n%synth use : p 3")
-    outside_fragment("use = k (add 1 2)")
+    graph, rows = replay("use = k (add 1 2)")
+    reject_graph(rows, graph.replace("const add ", "const mul "))
+
+    # A later query uses the actual binding. Replacing mul by add
+    # preserves its type and usage but changes the result at 1.
+    source.write_text("p : nat -> type\nzero : p 0\n%synth f : nat -o nat\n%query p (f 1)")
+    graph, rows = replay("f = i => mul i 0\n%check zero : p (f 1)")
+    assert "query (p (f 1))" in graph
+    reject_graph(rows, graph.replace("const mul ", "const add "))
+    reject_graph(rows, graph.replace("query (p (f 1))", "query (p 0)"))
+
+    # Overwidth arithmetic stays as syntax. A second occurrence
+    # needing the numeral cannot reuse the first occurrence's check.
+    limit = 2**256 - 1
+    family = ("p : nat -> type\nzero : p 0\nv : (0 n : nat) -> p n\n"
+              "%synth f : nat -o nat\n%query p (f 1)")
+    source.write_text(family)
+    goal = "%check zero : p (f 1)"
+    replay(f"f = x => mul (add x {limit-1}) 0\n"+goal)
+    replay(f"f = x => fst <mul x 0,add x {limit}>\n"+goal)
+    # Congruence can identify a stuck operation after reducing either
+    # operand. Swapping the operands cannot use arithmetic commutativity.
+    replay(f"f = x => add (add 0 x) {limit}\n%check v (add 1 {limit}) : p (f 1)")
+    replay(f"f = x => mul {limit} (add 1 x)\n%check v (mul {limit} 2) : p (f 1)")
+    outside_fragment(f"f = x => add x {limit}\n%check v (add {limit} 1) : p (f 1)")
+    for body in (f"mul (add x {limit}) 0", f"mul 0 (add x {limit})"):
+        exact = f"f = x => {body}\n%check v (f 1) : p (f 1)"
+        source.write_text(family)
+        replay(exact)
+        source.write_text(family+"\n%query p (f 1)")
+        outside_fragment(exact+"\n"+goal)
+
+    # A shared sum contributes two occurrences at different grades.
+    source.write_text(unused + "a : type\nk : (0 n : nat) -> nat -o a\n%synth f : nat -o a")
+    graph, rows = replay("f = x => k (add x 1) (add x 1)")
+    assert graph.count("const add ") == 1 and rows.count("\nread 0\n") == 2
+    reject(rows.replace("arg 0 ", "arg 2 ", 1))
+
+    # Only proof terms gain natural arithmetic. A derived query
+    # operand, a signed operation or an oversized literal stays out.
+    source.write_text("p : nat -> type\nzero : p 0\n%query p _")
+    outside_fragment("%check zero : p (mul 1 0)")
+    source.write_text("a : type\nk : (int -o int) -o a\n%query a")
+    outside_fragment("%check k (x => int_add x (of_nat 1)) : a")
+    source.write_text(unused + "%synth n : nat")
+    outside_fragment(f"n = add {2**256} 1")
 
     # Projections keep the usage of the entire pair. The same rows
     # can describe two selectors, but each plan binds its own graph.

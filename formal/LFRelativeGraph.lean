@@ -16,7 +16,15 @@ abbrev SymbolTable := Std.HashMap String Symbol
 private def insert (table : SymbolTable) (e : String × Symbol) :=
   EventText.Subject.insert table e.1 e.2
 
-def dictionary (s : Source) := s.symbols.foldlM insert (∅ : SymbolTable)
+-- Only the graph may reference these primitive heads. They have no
+-- source slots and consume two explicit linear natural operands.
+def arithmeticSymbols : List (String × Symbol) :=
+  let ty := Raw.pi .one .nat (.pi .one .nat .nat)
+  [("add",⟨.add,ty,["arrow","arrow"]⟩),("mul",⟨.mul,ty,["arrow","arrow"]⟩)]
+
+def Source.graphSymbols (s : Source) := arithmeticSymbols ++ s.symbols
+
+def dictionary (s : Source) := s.graphSymbols.foldlM insert (∅ : SymbolTable)
 
 -- Source declarations have no graph metadata. The only definition
 -- spells out the closed product underlying void at an earlier address.
@@ -86,8 +94,8 @@ private theorem installed {entries : List (String × Symbol)} {init : SymbolTabl
     · simp [same,Ne.symm same]
 
 theorem lookup_iff (ok : dictionary s = some table) (name : String) (sym : Symbol) :
-    table[name]? = some sym ↔ (name,sym) ∈ s.symbols := by
-  simpa using installed (entries:=s.symbols) (init:=∅) ok name sym
+    table[name]? = some sym ↔ (name,sym) ∈ s.graphSymbols := by
+  simpa using installed (entries:=s.graphSymbols) (init:=∅) ok name sym
 
 -- A certificate for the concrete declaration at this prefix. Grades
 -- occur in the raw type and the tag list keeps product visibility.
@@ -190,7 +198,7 @@ structure Authenticated (s : Source) (dag : String) (g : Graph) : Prop where
   bounded : dag.utf8ByteSize ≤ 262144
   fresh : g.name ∉ s.symbols.map Prod.fst
   unique : g.uses.Nodup
-  registered : ∀ d ∈ g.declarations, (d.name,d.symbol) ∈ s.symbols
+  registered : ∀ d ∈ g.declarations, (d.name,d.symbol) ∈ s.graphSymbols
   rows : ∃ lines ty term a b table st,
     EventText.Subject.split dag = some (lines,["bind",g.name,ty,term]) ∧
     lines.length ≤ 16384 ∧ dictionary s = some table ∧ scan table lines = some st ∧
@@ -223,7 +231,7 @@ theorem authenticated (hit : read s dag = some g) : Authenticated s dag g := by
     exact (TextRecord.framed_iff.mp framed).1
   · intro used
     obtain ⟨⟨n,sym⟩,mem,same⟩ := List.mem_map.mp used
-    have registered := (lookup_iff selected n sym).mpr mem
+    have registered := (lookup_iff selected n sym).mpr (List.mem_append_right _ mem)
     change n = name at same
     subst n
     rw [Std.HashMap.getElem?_eq_none unused] at registered
@@ -244,23 +252,29 @@ theorem no_term_binders (hit : read s dag = some g) (plain : Signature.plainTerm
   rw [strict_clear plain] at tags
   exact Option.some.inj tags
 
--- Invert a user atom to the exact slot of the declaration in the
--- source. The declaration's address in the graph need not be its slot.
-theorem Authenticated.at_user {d : Declaration} {i : Nat} (ok : Authenticated s dag g)
-    (used : d ∈ g.declarations) (key : d.symbol.head = .atom (i+3)) :
+-- Primitive operators do not consume a user slot. Recover the exact
+-- original slot from either graph reader, independently of row order.
+theorem Source.graph_user {d : Declaration} {i : Nat}
+    (registered : (d.name,d.symbol) ∈ s.graphSymbols) (key : d.symbol.head = .atom (i+3)) :
     s.decls[i]? = some ⟨d.name,d.symbol.ty,d.symbol.binders⟩ := by
-  rcases List.mem_append.mp (ok.registered d used) with builtin|user
+  rcases List.mem_append.mp registered with op|known
+  · simp [arithmeticSymbols] at op
+    rcases op with ⟨_,eq⟩|⟨_,eq⟩ <;> rw [eq] at key <;> contradiction
+  rcases List.mem_append.mp known with builtin|user
   · simp [builtinSymbols,intTy,voidTy,widen] at builtin
     rcases builtin with ⟨_,eq⟩|⟨_,eq⟩|⟨_,eq⟩|⟨_,eq⟩ <;> simp [eq] at key <;> omega
-  · obtain ⟨⟨e,j⟩,mem,same⟩ := List.mem_map.mp user
-    obtain ⟨name,sym⟩ := Prod.mk.inj same
-    rw [← sym] at key
-    have eq : j = i := Nat.add_right_cancel (Raw.atom.inj key)
-    subst j
-    rw [← name,← sym]
-    obtain ⟨_,_,atIndex⟩ := List.mem_zipIdx mem
-    simp only [Nat.sub_zero] at atIndex
-    exact List.getElem?_eq_some_iff.mpr ⟨_,atIndex.symm⟩
+  obtain ⟨⟨e,j⟩,mem,same⟩ := List.mem_map.mp user
+  obtain ⟨name,sym⟩ := Prod.mk.inj same
+  rw [← sym] at key
+  have eq : j = i := Nat.add_right_cancel (Raw.atom.inj key)
+  subst j
+  rw [← name,← sym]
+  exact List.mem_zipIdx_iff_getElem?.mp mem
+
+theorem Authenticated.at_user {d : Declaration} {i : Nat} (ok : Authenticated s dag g)
+    (used : d ∈ g.declarations) (key : d.symbol.head = .atom (i+3)) :
+    s.decls[i]? = some ⟨d.name,d.symbol.ty,d.symbol.binders⟩ :=
+  Source.graph_user (ok.registered d used) key
 
 #print axioms strict_clear
 #print axioms no_term_binders

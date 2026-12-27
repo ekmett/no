@@ -408,14 +408,14 @@ impl<'a> Eval<'a> {
                             return Ok(Integer(self.k.calculate(c, m, n)));
                         }
                     }
-                    if c == self.k.add || c == self.k.mul {
-                        if let (Nat(mut m), Nat(n)) = (self.force(a)?, self.force(x)?) {
-                            if c == self.k.add {
-                                self.k.pool.add(&mut m, n);
-                            } else {
-                                self.k.pool.mul(&mut m, n);
+                    if let Some(op) = self.k.natural_op(c) {
+                        let left = self.force(a)?;
+                        if self.k.natural_width.is_none() || matches!(left, Nat(_)) {
+                            if let (Nat(m), Nat(n)) = (left, self.force(x)?) {
+                                if let Some(result) = self.k.calculate_natural(op, m, n)? {
+                                    return Ok(Nat(result));
+                                }
                             }
-                            return Ok(Nat(m));
                         }
                     }
                 }
@@ -731,6 +731,35 @@ pub(super) fn readback(k: &mut Kernel, t: Id, input: HashMap<Id, Option<Id>>) ->
         ascriptions: ev.reify.unwrap().output,
         dictionaries: HashSet::new(),
     })
+}
+
+#[test]
+fn bounded_natural_contraction_preserves_neutral_syntax() -> Step<()> {
+    let mut k = Kernel::new(20_000);
+    crate::lf_parse::Parser::new(
+        "zero : nat = 0\n\
+         fit : nat = mul (add 14 1) 0\n\
+         left : nat = mul (add 15 1) 0\n\
+         right : nat = mul 0 (add 15 1)\n\
+         same : nat = mul (add 15 (add 0 1)) 0\n\
+         ignore : (0 x : nat) -> nat = x => 0\n\
+         unused : nat = ignore (add 15 1)",
+    )?
+    .run(&mut k, false)?;
+    let zero = k.lookup("zero")?;
+    let left = k.lookup("left")?;
+    for limit in [None, Some(4)] {
+        k.natural_width = limit;
+        for name in ["left", "right", "fit", "unused"] {
+            let t = k.lookup(name)?;
+            let contracts = limit.is_none() || matches!(name, "fit" | "unused");
+            assert_eq!(k.syntax_equal(t, zero)?, contracts);
+            assert_eq!(k.equal(t, zero)?, contracts);
+        }
+        let same = k.lookup("same")?;
+        assert!(k.syntax_equal(left, same)? && k.equal(left, same)?);
+    }
+    Ok(())
 }
 
 #[test]

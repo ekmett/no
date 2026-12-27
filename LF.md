@@ -1295,20 +1295,20 @@ and weights still select among the same heads.
 
 ### Retrying linear premises
 
-After selecting a linear rule, ordinary search can check whether its
-remaining arguments could consume all the unused inputs.
-In [the ledger](examples/ledger.lno), ordinary search cannot
-use four natural amounts and four adjustments in just three integer
-arguments. Each short call can
-apply one adjustment to one amount and widen its result to an integer.
+For independent linear premises, ordinary search can ask whether the
+remaining arguments could consume all the unused inputs. The
+[ledger](examples/ledger.lno) gives a useful example. A short call
+can pair one adjustment with one amount and widen the result to an
+integer. Under that restriction the three arguments of `subtotal` cannot
+cover all four pairs. The four arguments of `post` can.
 
-The check applies to independent linear premises of an outer rule.
-It forgets indices and lets each argument use a function and an input
-independently. This admits extra combinations, so a failed matching
-rules out the branch. Ordinary search can also use this check to
-prefer an argument that leaves a possible use for the remaining
-inputs. A preference changes which branch search tries first.
-It preserves the other alternatives and their address intervals.
+The check forgets indices and gives each argument separate roles for
+a function and an input. Where every candidate fits these roles, a
+failed matching rules out the branch. With more depth, a sum or
+product can combine several natural inputs in one argument, even if
+the result is widened to `int`. In that case the shallow matching only
+guides the first choice. Explicit addresses can still reach either
+head.
 
 The check spends `--steps` and can change the minimum budget in either
 direction. Its own allowance comes from work already spent on ordinary
@@ -1319,6 +1319,35 @@ with `--bits` never runs it, so the same choices keep their addresses.
 covers the modeled search steps and explains the assumptions about Rust.
 Run `python3 benchmarks/synthesis.py --case pairs` to measure synthesis
 through independent graph verification.
+
+### Natural arithmetic in a synthesized body
+
+For a `nat` or `int` goal the [search](src/synth/driver.rs) can choose
+`add` or `mul` and solve the two natural premises in order. It can
+also widen the result to an integer. Both operands share the current
+path and the second receives the linear inputs left by the first.
+Each operation spends a level of backward depth.
+
+```no
+p : nat -> type
+zero : p 0
+%synth f : nat -o nat
+%query p (f 1)
+```
+
+Here the identity fails the query. Both `i => mul i 0` and
+`i => mul 0 i` work. The zero comes from the earlier type of `zero`.
+Arithmetic needs an available natural local and a possible partner.
+Another local, a visible natural declaration or a literal available
+to application operands can supply it. A reusable local can supply
+both positions. An erased input is visible only during erased checking.
+
+The search also bounds nesting by the live linear naturals available
+when each operation starts. With a single linear input or only
+reusable inputs, it offers one operation along a branch. With three
+linear naturals it can build both `add x (mul y z)` and
+`mul (add x y) z`. This limits the search even when LF would permit
+more operations. An unsuccessful search leaves that question open.
 
 ### Choosing a synthesis depth
 
@@ -2942,6 +2971,14 @@ The [relative checker](formal/README.md#lf-proofs-relative-to-declarations)
 accepts a single file of explicit declarations with `%synth` goals,
 typed `%query` requests or both. Imports, user definitions,
 data blocks and classes are outside this fragment.
+
+A supplied proof can apply `add` and `mul`, both of type
+`nat -o nat -o nat`. For example, `f = x => mul x 0` checks at
+`%synth f : nat -o nat` because the proof uses `x` once. In a later
+`%query p (f 1)`, the checker can use a proof of `p 0` by unfolding
+`f` and computing `mul 1 0`. Writing `%query p (mul 1 0)` directly is
+outside the source grammar. Checking a supplied graph does not imply
+that the source-only planner can generate or project that proof.
 
 Bindings see only preceding declarations. Queries see the completed
 signature, even when they occur earlier in the file. The graph must

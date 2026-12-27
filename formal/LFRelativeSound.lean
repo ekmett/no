@@ -201,11 +201,17 @@ theorem Certificate.typed (c : Certificate src dag s g u) :
   exact c.derivation.has
 
 theorem Certificate.registered (c : Certificate src dag s g u) :
-    ∀ d ∈ g.declarations, (d.name,d.symbol) ∈ s.symbols ∧
+    ∀ d ∈ g.declarations, (d.name,d.symbol) ∈ s.graphSymbols ∧
       Derives s.signature d.symbol.head d.symbol.ty .skip := by
   intro d present
   have member := c.graph.registered d present
-  exact ⟨member,derive (s.symbol_at member)⟩
+  refine ⟨member,?_⟩
+  rcases List.mem_append.mp member with op|user
+  · simp [arithmeticSymbols] at op
+    rcases op with ⟨_,eq⟩|⟨_,eq⟩
+    · rw [eq]; exact .add
+    · rw [eq]; exact .mul
+  exact derive (s.symbol_at user)
 
 theorem all_formed {rows ds start fuel remaining}
     (hit : formation rows ds start fuel = some remaining) :

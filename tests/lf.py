@@ -1466,13 +1466,27 @@ package = (examples/"fold-package.no").read_text()
 ty = package.split("%synth suspend : ")[1].strip()
 with tempfile.TemporaryDirectory() as d:
     cert = Path(d) / "package.proof"
-    for body in ["a i x g result run => run (n => a (i n)) x g",
-                 "a i x g result run => run (n => a (i 1)) (g x) (z => z)"]:
+    motives = ["a i x g result run => run (n => a (i n)) x g",
+               "a i x g result run => run (n => a (i 1)) (g x) (z => z)"]
+    for body, other in itertools.permutations(motives):
         required = package + (f"\naccepted : (0 f : ({ty})) -> type\n"
                               f"keeper : accepted ({body})\n%check keeper : accepted suspend")
-        for mode in [(), ("--bit-depth", "8")]:
+        cert.write_text(f"suspend = {other}\n")
+        run(required, "type mismatch", flags=("--verify-proof", cert))
+        cert.write_text(f"suspend = {body}\n")
+        expected = run(required, flags=("--compile-proof", cert))
+        # Extra arithmetic choices split the index intervals, so the
+        # two motives can need different numbers of address bits.
+        for mode in [(), ("--bit-depth", "10")]:
             cert.write_text("\n".join(run(required, flags=("--proof", *mode))) + "\n")
             assert run(required, flags=("--verify-proof", cert)) == ["verified 1 LF obligation"]
+        # In the shallow tree recover the exact written graph, even
+        # if search can also supply a convertible expanded step.
+        depth = ("--synth-depth", "2")
+        paths = run(required, flags=(*depth, "--bit-depth", "8"))
+        assert expected in [run(required, flags=(*depth, "--range", "--bits", row.split()[0],
+                                                 "--proof-graph"))
+                            for row in paths if ") suspend = " in row]
 digits = (examples/"fold-algebra.no").read_text()
 assert run(digits)[-1] == "ok %norm = 42"
 assert run(digits.replace("observed :", "loop : algebra -> algebra\nobserved :"))[-1] == "ok %norm = 42"

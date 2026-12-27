@@ -442,17 +442,7 @@ theorem Registered.at_user (known : dictionary (source s) = some table)
   · rw [← Option.some.inj reg] at head; contradiction
   split at reg
   · rw [← Option.some.inj reg] at head; contradiction
-  have mem := (LFRelative.lookup_iff known _ _).mp reg
-  rcases List.mem_append.mp mem with base|user
-  · simp [builtinSymbols,intTy,voidTy,widen] at base
-    rcases base with ⟨_,eq⟩|⟨_,eq⟩|⟨_,eq⟩|⟨_,eq⟩ <;> simp [eq] at head <;> omega
-  obtain ⟨⟨e,j⟩,found,pair⟩ := List.mem_map.mp user
-  obtain ⟨name,symbol⟩ := Prod.mk.inj pair
-  rw [← symbol] at head
-  have same : j = slot := Nat.add_right_cancel (Raw.atom.inj head)
-  subst j
-  rw [← name,← symbol]
-  exact List.mem_zipIdx_iff_getElem?.mp found
+  exact Source.graph_user ((LFRelative.lookup_iff known _ _).mp reg) head
 
 theorem Registered.previous_root (known : dictionary (source s) = some table)
     (row : Registered s table st text d) {slot : Nat}
@@ -466,7 +456,7 @@ theorem Registered.previous_root (known : dictionary (source s) = some table)
   · have reg := row.symbol
     simp [void,withComparisons,Std.HashMap.getElem?_insert] at reg
     have special : table["void"]? = some ⟨voidTy,.universe,[]⟩ :=
-      (LFRelative.lookup_iff known _ _).mpr (by simp [Source.symbols,builtinSymbols])
+      (LFRelative.lookup_iff known _ _).mpr (by simp [Source.graphSymbols,Source.symbols,builtinSymbols])
     rw [Option.some.inj (reg.symm.trans special)] at head
     simp [voidTy] at head
   exact ⟨prior,mem,Nat.add_right_cancel (Raw.atom.inj (eq.symm.trans head)),

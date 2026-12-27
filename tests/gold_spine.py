@@ -1946,6 +1946,38 @@ def projected_events():
     proof.unlink()
 
 
+def arithmetic_events():
+    # Both calls compute 4. Each graph shares one primitive between
+    # the linear body of f and the erased argument of k.
+    source, rows = root / "arithmetic.no", root / "arithmetic.rows"
+    source.write_text("p : nat -> type\nk : (0 n : nat) -> p n\n"
+                      "%synth f : nat -o nat\n%synth use : p 4\n")
+
+    def trace(op, unit):
+        term.write_text(f"f = i => {op} i 2\nuse = k (f ({op} 2 {unit}))\n")
+        graph = run(check, "--compile-proof", term, source)
+        assert graph.count(f"const {op} ".encode()) == 1
+        dag.write_bytes(graph)
+        rows.write_bytes(run(check, "--events", dag, source))
+        return graph, rows.read_bytes(), run(lean, "--event-values", rows, dag, source)
+
+    alternate, other, same = trace("mul", 1)
+    graph, events, words = trace("add", 0)
+    assert graph != alternate and events == other and words == same
+    assert events.startswith(b"NO-EVENTS-3\n") and b"\nread 0\n" in events and b"\narg 0 " in events
+    run(projection, "--prove-gold-events", "plain", dag, source, rows, proof)
+    rows.unlink()
+    args = ("--verify-gold-events", "plain", dag, source, proof)
+    run(projection, *args)
+    dag.write_bytes(alternate)
+    run(projection, *args, reject=True)
+    # Replacing only the operation leaves mul 2 0 in the erased
+    # argument. That graph cannot establish the required index 4.
+    dag.write_bytes(graph.replace(b"const add ", b"const mul "))
+    run(lean, "--event-plan", dag, source, reject=True)
+    proof.unlink()
+
+
 def open_query_events():
     source, rows = root / "repeat.no", root / "repeat.rows"
     declarations = "a : type\nx : a\ny : a\np : a -> a -> type\n"
@@ -2029,6 +2061,7 @@ with tempfile.TemporaryDirectory() as tmp:
     event_proofs()
     linked_events()
     projected_events()
+    arithmetic_events()
     open_query_events()
     certified_events()
 

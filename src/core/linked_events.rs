@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write};
 
 const HEADER: &str = "NO-EVENTS-3\n";
+const NAT_BITS: usize = 256;
 const LIMIT: usize = 262144;
 const NODES: usize = 32768;
 const ROWS: usize = 65536;
@@ -24,7 +25,7 @@ fn decimal(s: &str) -> bool {
 }
 
 fn natural(k: &Kernel, n: Word) -> bool {
-    !k.pool.negative(n) && k.pool.fits_bits(n, 256)
+    !k.pool.negative(n) && k.pool.fits_bits(n, NAT_BITS)
 }
 
 // Membership records the checked prefix. Only a natural binding to a
@@ -539,7 +540,9 @@ fn bounded(k: &mut Kernel, term: Id, globals: &Globals) -> Result<(), String> {
             Node::Proj(_, x) if !under_product => stack.push((x, false, depth)),
             Node::Decide if !under_product => (),
             Node::Var(_) | Node::Type => (),
-            Node::Const if globals.contains_key(&i) => (),
+            // These proof primitives use ordinary linear application
+            // rows. Keep them out of declaration and query name lookup.
+            Node::Const if globals.contains_key(&i) || k.natural_op(i).is_some() => (),
             Node::Num(n) if natural(k, n) => (),
             _ => return Err("term outside linked LF event fragment".into()),
         }
@@ -578,6 +581,7 @@ pub(super) fn run(
         .strip_prefix(evidence::HEADER)
         .ok_or("expected LF evidence graph")?;
     let mut k = Kernel::new(budget);
+    k.natural_width = Some(NAT_BITS);
     modules.prepare(&mut parser, &mut k)?;
     let mut globals = Globals::new();
     for name in ["nat", "int", "void", "of_nat"] {

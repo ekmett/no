@@ -1,7 +1,7 @@
 //! Interpret one decoder path on a heap stack. Each frame suspends
 //! only the continuation of its chosen child. A failed child returns
 //! to the shared decoder, which owns every unvisited sibling.
-use super::{argument_grades, Evidence, Id, Intro, Plan, Qty, Request, Search, Target};
+use super::{argument_grades, Choice, Evidence, Id, Intro, Plan, Qty, Request, Search, Target};
 use crate::lf::{BinderName, Node::*};
 
 enum Step {
@@ -124,6 +124,89 @@ impl Search<'_> {
         }
     }
 
+    fn naturals_in(
+        k: &mut super::Kernel,
+        grades: &[Qty],
+        domains: &[Id],
+    ) -> Result<(usize, bool), String> {
+        let mut linear = 0;
+        let mut reusable = false;
+        for (&grade, &domain) in grades.iter().zip(domains) {
+            k.tick()?;
+            if grade != Qty::Zero && k.whnf(domain)? == super::NAT {
+                reusable |= grade == Qty::Many;
+                linear += usize::from(grade == Qty::One);
+            }
+        }
+        Ok((linear, reusable))
+    }
+
+    // A natural local needs a possible partner. A visible name or
+    // a literal from the operand inventory can supply one. On each
+    // branch reserve one live natural per enclosing operation. This
+    // bounds proposals only. The checker still sees both operands.
+    fn arithmetic(
+        &mut self,
+        stack: &[Frame],
+        depth: usize,
+        choices: &mut Vec<Choice>,
+    ) -> Result<(), String> {
+        let (linear, reusable) = Self::naturals_in(self.k, &self.grades, &self.domains)?;
+        if linear == 0 && !reusable {
+            return Ok(());
+        }
+        let ops = [self.k.lookup("add")?, self.k.lookup("mul")?];
+        let mut height = 1;
+        for frame in stack.iter().rev() {
+            self.k.tick()?;
+            let Frame::Argument(arg) = frame else {
+                continue;
+            };
+            let Consumer::Apply(parent, _) = &arg.consumer else {
+                continue;
+            };
+            // The second operand sees the already applied first one.
+            let head = match self.k.node(parent.head) {
+                App(f, _) => f,
+                _ => parent.head,
+            };
+            if ops.contains(&head) {
+                height += 1;
+                let (available, _) = Self::naturals_in(self.k, &arg.saved, &self.domains)?;
+                if height > available {
+                    return Ok(());
+                }
+            }
+        }
+        if !reusable && linear < 2 && self.naturals()?.is_empty() {
+            let mut named = false;
+            for &head in self.source.objects {
+                self.k.tick()?;
+                if self.source.visible_name(self.k, head)
+                    && self.k.whnf(self.k.constant_type(head))? == super::NAT
+                {
+                    named = true;
+                    break;
+                }
+            }
+            if !named {
+                return Ok(());
+            }
+        }
+        for op in ops {
+            self.k.tick()?;
+            if !self.source.visible_name(self.k, op) {
+                continue;
+            }
+            // Both premises are natural. The final check against the
+            // original goal can insert the ordinary widening to int.
+            if let Some(super::Candidate::Rule(plan)) = self.plan(Target(super::NAT), op, depth)? {
+                choices.push(Choice::Rule(plan));
+            }
+        }
+        Ok(())
+    }
+
     fn goal(
         &mut self,
         stack: &mut Vec<Frame>,
@@ -184,6 +267,9 @@ impl Search<'_> {
                     }))
                 ),
             )?;
+            if !short && depth > 0 && matches!(goal, super::NAT | super::INT) {
+                self.arithmetic(stack, depth, &mut choices)?;
+            }
             let regular = choices.len();
             if !matches!(introduction, Some(Intro::Lambda(..))) {
                 // The original top-level tactic can finish with short
@@ -277,6 +363,31 @@ impl Search<'_> {
                         .position(direct)
                     {
                         self.address.as_mut().unwrap().0.prefer(i);
+                    }
+                }
+            }
+            // Try a head with a plausible shallow cover before
+            // relying on arithmetic. Keep every paid interval.
+            if self.ordinary()
+                && choices.len() > 1
+                && introduction.is_none()
+                && depth > 1
+                && !self.k.has_classes()
+                && matches!(choices.first(), Some(Choice::Rule(c))
+                    if c.current().is_some_and(|p| matches!(p.domain, super::NAT | super::INT)))
+                && stack.iter().all(|frame| matches!(frame, Frame::Close(_)))
+            {
+                for (i, choice) in choices.iter().enumerate() {
+                    self.k.tick()?;
+                    let Choice::Rule(plan) = choice else {
+                        break;
+                    };
+                    let support = super::ports::Support::new(self, plan)?;
+                    if !support.unlikely(self.k, &mut self.limits.credit, plan)? {
+                        if i != 0 {
+                            self.address.as_mut().unwrap().0.prefer(i);
+                        }
+                        break;
                     }
                 }
             }
