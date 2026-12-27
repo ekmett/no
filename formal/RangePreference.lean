@@ -114,7 +114,7 @@ theorem product (ok : Bounds w) (pos : 0 < n) (limit : n ≤ 2^30) :
 
 -- Choose only as many extra bits as the scan needs for this slot.
 -- The last bit is consumed exactly when the branch becomes forced.
-private theorem finish {w : Window} {bs : Bits} (ok : w.Valid bs) (part : Partition n w.low w.high cut)
+theorem finish {w : Window} {bs : Bits} (ok : w.Valid bs) (part : Partition n w.low w.high cut)
     (here : Contains w x) (slot : i < n ∧ cut i ≤ x ∧ x < cut (i+1)) :
     ∃ more, let r := scan n cut w more
       r.choice = some i ∧ r.unused = [] ∧ Contains r.known x := by
@@ -268,7 +268,7 @@ private theorem Ready.force (ok : Ready s input n w) (pastOK : replay input past
 
 -- Normalization is an affine doubling of both intervals. Each slot
 -- in the new interval descends from exactly one old integer slot.
-private theorem rescale {P : Window → Prop} (fuel : Nat)
+theorem rescale {P : Window → Prop} (fuel : Nat)
     (bounds : Bounds w) (cover : Covers w (fun v => P (v.settle fuel))) :
     Bounds (w.settle fuel) ∧ Covers (w.settle fuel) P := by
   induction fuel generalizing w with

@@ -6861,6 +6861,25 @@ prefix, `completion` gives every retained slot a replay address extending
 the supplied bits. `siblings` proves that witnesses for distinct children
 cannot extend one another.
 
+[RangeAddress.lean](RangeAddress.lean) gives every finite sequence
+of valid requests with in-range ordinals an exact replay address
+of at most 32 times the number of requests plus 32 bits. It covers
+weighted menus and singletons and leaves every appended suffix
+untouched. The construction starts from the root. An already supplied
+prefix can rule out some later requests.
+
+[LiteralAddress.lean](LiteralAddress.lean) represents rank `r` by
+the low bits of `r+1` first, each preceded by a continuation bit.
+A final zero supplies the implicit high one. This costs exactly
+`2 * log₂(r+1) + 1` binary decisions with the logarithm rounded down.
+A leading sign distinguishes the two zero spellings for integers.
+`between` allows arbitrary valid menus before and after the code.
+[LiteralGaps.lean](LiteralGaps.lean) proves that skipping a sorted
+list of closed magnitude intervals makes ranks correspond exactly
+to the remaining magnitudes, even with tied and overlapping intervals.
+These results model decision ticks and assume the cuts are supplied.
+They leave host arithmetic costs and scheduling to the enclosing walk.
+
 [RangeEmission.lean](RangeEmission.lean) models the writes in
 [`Range::prefer`](../src/range.rs). A half shift appends only the
 missing part of a bit and its deferred complements. The buffer can
