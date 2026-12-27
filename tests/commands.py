@@ -849,6 +849,32 @@ with tempfile.TemporaryDirectory() as d:
     else:
         assert result.returncode == 2 and not result.stdout and "unresolved" in result.stderr, result
 
+    # A named scalar lets a pair reach a query. Its one visible key
+    # cannot certify a census when another literal gives a second key.
+    for ty, body, key in [
+        ("nat & token", "<1, yes>", "fst f"),
+        ("token & nat", "<yes, 1>", "snd f"),
+        ("token -> (token & (nat & token))", "x => <x, <1, x>>", "fst (snd (f yes))"),
+    ]:
+        sample.write_text("token : type\nyes : token\nn : nat = 0\n"
+                          f"%synth f : {ty}\np : nat -> type\nk : nat = {key}\n"
+                          "via : p k\n%query p _")
+        proof.write_text(f"f = {body}\n%check via : p 1\n")
+        run("--verify-proof", proof, sample)
+        proof.write_text(run("--proof-graph", sample))
+        run("--verify-proof", proof, sample)
+        rows = run("--bit-depth", "6", sample).splitlines()
+        assert rows[-1] in ("unresolved", "depth_exhausted")
+        assert "unresolved" in run("--draw-answers", sample, reject=True)
+
+    sample.write_text("%synth f : nat & nat")
+    assert any("unresolved" in line or "f = " in line
+               for line in run("--bit-depth", "4", sample).splitlines())
+
+    # A failed rigid first component never reaches a scalar choice.
+    sample.write_text("empty : type\n%synth f : empty & nat")
+    assert run("--bit-depth", "4", sample).strip() == "no_answer"
+
     # Two fills give three derivations of p 1, one of p 2 and two
     # failed intervals. The public draw agrees with two direct facts.
     sample = root / "answers.no"

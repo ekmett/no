@@ -226,7 +226,9 @@ impl Search<'_> {
         let open_scalar = matches!(goal, super::NAT | super::INT)
             && match stack.last() {
                 None => self.limits.site.is_some(),
-                Some(Frame::Close(_)) => true,
+                // Both components of a pair can admit unrepresented
+                // numbers. Equal linear usage does not fix their values.
+                Some(Frame::Close(_) | Frame::Right(_) | Frame::Join(..)) => true,
                 Some(Frame::Argument(ArgumentGoal {
                     consumer: Consumer::Apply(plan, _),
                     ..
