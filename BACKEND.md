@@ -216,8 +216,13 @@ integer inputs remain outside this format.
 In a [sequence proof](LF.md#checking-a-proof-relative-to-declarations),
 `decide` contributes a `skip` only after checking its expected
 proposition. Each use of a shared node must establish the indicated
-`lt m n` or `ne m n` independently. Both operands must be literal
-naturals in the range above. No truth flag is read from the table.
+`lt m n` or `ne m n` independently. Each operand is a literal in
+the range above or a name declared with type `nat`. To check
+`decide`, the reader follows each name through earlier checked
+bindings to a literal. It preserves the original graph references
+even when two names have equal values. No truth flag is read from
+the table.
+
 When a comparison is itself a type argument, its two applications
 each retain the primitive's grade-zero operand. The enclosing
 application keeps the grade of its own parameter.

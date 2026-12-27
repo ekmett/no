@@ -58,6 +58,79 @@ theorem decisionTrial_ok {a : Raw} {fuel left : Nat} {pass : Bool}
 #print axioms affirmative_ok
 #print axioms decisionTrial_ok
 
+private def naturalShape : Raw → Bool
+  | .num n => decide (n < 2^256)
+  | .atom (_+3) => true
+  | _ => false
+
+-- Shape only. Scope, natural types and truth have separate checks.
+def comparison : Raw → Bool
+  | .app (.app .lt x) y | .app (.app .ne x) y => naturalShape x && naturalShape y
+  | _ => false
+
+-- The number of links is charged separately from the syntax at the
+-- use site. Each link exposes exactly one installed, earlier natural.
+inductive NatRead (σ : Signature) : Raw → Nat → Nat → Prop where
+  | literal {n} : n < 2^256 → NatRead σ (.num n) n 0
+  | name {i t n k} : σ.globals (i+3) = some .nat → σ.env.body (i+3) = some t →
+      (∀ j, t = .atom j → j < i+3) → NatRead σ t n k → NatRead σ (.atom (i+3)) n (k+1)
+
+theorem NatRead.forward {σ : Signature} {t : Raw} {n k : Nat} (h : NatRead σ t n k) :
+    Eliminators.Forward σ.env t (.num n) := by
+  induction h with
+  | literal => exact .refl
+  | name _ body _ _ ih => exact .trans (.delta body) ih
+
+-- Both positions use the same signature, including inside a lambda.
+inductive DecisionAt (σ : Signature) : Raw → Nat → Prop where
+  | checked {op x y m n i j} : NatRead σ x m i → NatRead σ y n j →
+      EventText.Subject.Replay.Decided (.app (.app op (.num m)) (.num n)) →
+      DecisionAt σ (.app (.app op x) y) (i+j)
+
+theorem DecisionAt.typed {σ : Signature} {goal : Raw} {cost : Nat}
+    (ok : DecisionAt σ goal cost) : Derives σ .decide goal .skip := by
+  cases ok with
+  | checked x y truth =>
+    exact .convert (.decision truth) ⟨_,.refl,.app (.app .refl x.forward) y.forward⟩
+
+-- Tail recursion keeps long chains out of the call stack.
+private def readNat (σ : Signature) (fuel : Nat) (t : Raw) : Option (Nat × Nat) :=
+  match t with
+  | .num n => if n < 2^256 then some (n,fuel) else none
+  | .atom (i+3) => do
+    let f+1 := fuel | failure
+    guard (σ.globals (i+3) = some .nat)
+    let body ← σ.env.body (i+3)
+    guard (show Bool from match body with | .atom j => decide (j < i+3) | _ => true)
+    readNat σ f body
+  | _ => none
+termination_by fuel
+
+private theorem readNat_ok {σ : Signature} {fuel n left : Nat} {t : Raw}
+    (ok : readNat σ fuel t = some (n,left)) :
+    ∃ k, left+k = fuel ∧ NatRead σ t n k := by
+  induction fuel,t using readNat.induct with
+  | case1 =>
+    rw [readNat] at ok
+    split at ok <;> try contradiction
+    cases ok
+    exact ⟨0,rfl,.literal (by assumption)⟩
+  | case2 _ _ h => simp [readNat,h] at ok
+  | case3 i f ih =>
+    rw [readNat] at ok
+    obtain ⟨_,decl,more⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨body,installed,more⟩ := Option.bind_eq_some_iff.mp more
+    obtain ⟨_,earlier,more⟩ := Option.bind_eq_some_iff.mp more
+    obtain ⟨k,cost,h⟩ := ih body more
+    refine ⟨k+1,by omega,.name (by simpa [guard] using decl) installed ?_ h⟩
+    intro j eq
+    subst body
+    simpa [guard] using earlier
+  | case4 | case5 => rw [readNat] at ok <;> first | contradiction | assumption
+
+#print axioms NatRead.forward
+#print axioms DecisionAt.typed
+
 namespace Conversion
 
 private abbrev Typed (σ : Signature) (t : Raw) (fuel : Nat) :=
@@ -92,14 +165,22 @@ private def product (σ : Signature) (once : σ.fuel = 1) (ty : Raw) (fuel : Nat
   | .pi q a b => return ⟨(q,a,b,n),le,by subst t; exact path⟩
   | _ => failure
 
--- Recheck the actual domain for every occurrence, including shared
--- leaves and erased arguments. A pair of literals is required before
--- invoking the arithmetic checker. No reduction of the operands.
-private def decision (goal : Raw) (fuel : Nat) :
-    Option {n : Nat // n < fuel ∧ EventText.Subject.Replay.Decided goal} := do
+-- Pay for the goal at every occurrence, including shared graph leaves.
+-- Literal inputs cost no lookup. Alias chains debit the same allowance.
+private def decision (σ : Signature) (goal : Raw) (fuel : Nat) :
+    Option {n : Nat // ∃ k, n+k < fuel ∧ DecisionAt σ goal k} := do
   let ⟨left,paid⟩ ← Meter.reserve goal fuel
-  if h : affirmative goal then return ⟨left,paid,affirmative_ok.mp h⟩
-  failure
+  match goal with
+  | .app (.app op x) y =>
+    let ⟨(m,r),first⟩ ← (readNat σ left x).attach
+    let ⟨(n,s),second⟩ ← (readNat σ r y).attach
+    if ok : affirmative (.app (.app op (.num m)) (.num n)) then
+      return ⟨s,by
+        obtain ⟨i,a,px⟩ := readNat_ok first
+        obtain ⟨j,b,py⟩ := readNat_ok second
+        exact ⟨i+j,by omega,.checked px py (affirmative_ok.mp ok)⟩⟩
+    failure
+  | _ => failure
 
 mutual
 private def synth (σ : Signature) (once : σ.fuel = 1) (t : Raw) (fuel : Nat) :
@@ -128,8 +209,10 @@ private def accept (σ : Signature) (once : σ.fuel = 1) (goal t : Raw) (fuel : 
     Checked σ goal t fuel :=
   match t with
   | .decide => do
-    let ⟨n,less,d⟩ ← decision goal fuel
-    return ⟨(.skip,n),Nat.le_of_lt less,.decision d⟩
+    let ⟨n,proof⟩ ← decision σ goal fuel
+    return ⟨(.skip,n),by
+      obtain ⟨_,less,d⟩ := proof
+      exact ⟨by dsimp only; omega,d.typed⟩⟩
   | .lam body => do
     let ⟨(q,dom,cod,n),a,path⟩ ← product σ once goal fuel
     let ⟨(u,m),b,typed⟩ ← accept {σ with locals := (q,dom)::σ.locals} once cod body n
@@ -172,11 +255,11 @@ theorem converted_ok (ok : converted σ a t fuel = some (u,left)) :
     exact ⟨proof,Nat.lt_trans le less⟩
 
 -- A successful decision at the root certifies that exact target,
--- independently of any definitions in the preceding signature.
+-- including both reads through this exact prefix.
 theorem converted_decide (ok : converted σ a .decide fuel = some (u,left)) :
-    u = .skip ∧ EventText.Subject.Replay.Decided a ∧ left < fuel := by
-  have less := (converted_ok ok).2
+    u = .skip ∧ ∃ k, DecisionAt σ a k ∧ left+k < fuel := by
   obtain ⟨⟨⟨out,m⟩,attempt⟩,_,done⟩ := Option.bind_eq_some_iff.mp ok
+  have less := (attemptAt_ok attempt).2.2.2
   cases out with
   | some flow =>
     have hit := (attemptAt_ok attempt).2.2.1
@@ -185,13 +268,13 @@ theorem converted_decide (ok : converted σ a .decide fuel = some (u,left)) :
     obtain ⟨⟨_,le,proof⟩,checked,eq⟩ := Option.bind_eq_some_iff.mp done
     cases eq
     unfold Conversion.check at checked
-    obtain ⟨_,_,step⟩ := Option.bind_eq_some_iff.mp checked
+    obtain ⟨⟨_,before⟩,_,step⟩ := Option.bind_eq_some_iff.mp checked
     obtain ⟨⟨_,_,_⟩,read,final⟩ := Option.bind_eq_some_iff.mp step
     rw [Conversion.accept] at read
-    obtain ⟨⟨_,_,truth⟩,_,answer⟩ := Option.bind_eq_some_iff.mp read
+    obtain ⟨⟨_,k,paid,truth⟩,_,answer⟩ := Option.bind_eq_some_iff.mp read
     cases answer
     cases final
-    exact ⟨rfl,truth,less⟩
+    exact ⟨rfl,k,truth,by omega⟩
 
 #print axioms converted_decide
 

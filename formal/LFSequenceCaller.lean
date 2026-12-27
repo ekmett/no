@@ -44,6 +44,13 @@ private def decimal (value : Nat) : Option String := do
   guard (token.length ≤ 78)
   return token
 
+-- Check the written domain only. For named inputs the checked
+-- selection supplies the earlier bodies and the truth of the claim.
+-- A literal pair can also be checked without opening any definition.
+private def decisionSite (decls : Array LFRelative.Entry) (a : Raw) : Bool :=
+  LFRelative.comparison a && LFRelative.Syntax.closedComparisons decls decls.size a &&
+    (!LFRelative.closedComparison a || LFRelative.affirmative a)
+
 -- A declared spine carries the remaining written telescope beside
 -- its visibility. Only a direct nat domain admits a literal. This
 -- check never substitutes terms or unfolds aliases. The checked
@@ -54,7 +61,7 @@ private def spellSpine (rows : Array Global) (decls : Array LFRelative.Entry) :
   | _+1,n+1,some (.rigid,.nat),.num value => do
     return (⟨.name (← decimal value),.rigid,n⟩,.nat)
   | _+1,n+1,some (.rigid,a),.decide => do
-    guard (LFRelative.affirmative a)
+    guard (decisionSite decls a)
     return (⟨.name "decide",.rigid,n⟩,a)
   | d+1,n+1,some (form,a),.lam body => do
     return (← spell rows (d+1) (n+1) [] (some form) (.lam body),a)
@@ -162,6 +169,9 @@ private def literalLine (s : Source) (n : Nat) : Option String := do
 def renderBinding (s : Source) (term : Raw) : Option String :=
   match term with
   | .num n => literalLine s n
+  | .decide => do
+    guard (s.binders.isEmpty && decisionSite s.decls.toArray s.goal)
+    formatted [s.name,"=","decide"]
   | _ => do
     let p ← spellProof s (← globals s) term
     formatted (s.name :: "=" :: p.expr.tokens)
@@ -180,6 +190,7 @@ private def readApplication (s : Source) (line : String) : Option (Raw × Raw) :
   parseSpine (← globals s) body.dropLast
 
 def readBinding (s : Source) (line : String) : Option Raw :=
+  if LFRelative.comparison s.goal ∧ renderBinding s .decide = some line then some .decide else
   match readLiteral s line with
   | some n => some (.num n)
   | none =>
@@ -189,11 +200,17 @@ def readBinding (s : Source) (line : String) : Option Raw :=
 
 theorem readBinding_cases {s : Source} {line : String} {t : Raw}
     (ok : readBinding s line = some t) :
+    (t = .decide ∧ renderBinding s t = some line) ∨
     LFRelative.Readback.readProof s line = some t ∨
     (∃ f x, t = .app f x ∧ renderBinding s t = some line) ∨
     ∃ n, t = .num n ∧ s.goal = .nat ∧ s.binders = [] ∧ n < 2^256 ∧
       (toString n).length ≤ 78 ∧ line = s.name ++ " = " ++ toString n ++ "\n" := by
   unfold readBinding at ok
+  split at ok
+  · rename_i good
+    cases ok
+    exact .inl ⟨rfl,good.2⟩
+  right
   cases hit : readLiteral s line with
   | none =>
     rw [hit] at ok

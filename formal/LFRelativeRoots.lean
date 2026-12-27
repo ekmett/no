@@ -114,28 +114,28 @@ def frontier (st : Buffer) :=
 -- The graph supplies the goal separately from the public query
 -- template. A ground query, like a binding, must match it exactly.
 -- Open queries are instantiated and checked at the completed prefix.
-def finish (st : Buffer) (i a b : Nat) (goal : Raw) (binders : List String) (arity : Nat) :
+def finish (ctx : Context) (st : Buffer) (i a b : Nat) (goal : Raw) (binders : List String) (arity : Nat) :
     Option Root := do
   guard (st.graph.nodes.size = max (frontier st) (max (a+1) (b+1)))
   let (actual,shape) ← st.graph.inspect a
   guard (shape = binders ∧ (arity = 0 → actual = goal))
   let (term,tags) ← st.graph.inspect b
   guard (consumeTags term tags = some [])
-  guard (Syntax.closedComparisons actual && Syntax.closedComparisons term)
+  guard (Syntax.closedComparisons ctx.entries i actual && Syntax.closedComparisons ctx.entries i term)
   return ⟨i,a,b,term,st.graph.nodes.size,actual⟩
 
 def close (ctx : Context) (st : Buffer) (i : Nat) (name : String) (a b : Nat) :
     Option Root := do
   let e ← ctx.entries[i]?
   guard (e.name = name ∧ LFSyntax.constantName name)
-  finish st i a b e.ty e.binders 0
+  finish ctx st i a b e.ty e.binders 0
 
 def answer (ctx : Context) (st : Buffer) (i : Nat) (line : String) (a b : Nat) :
     Option Root := do
   guard (ctx.entries.size ≤ i)
   let q ← ctx.queries[i-ctx.entries.size]?
   guard (line = q.pattern)
-  finish st i a b q.goal [] q.arity
+  finish ctx st i a b q.goal [] q.arity
 
 -- Parse an annotation and the immediately following check as one
 -- event. The physical line limit is checked before pairing.

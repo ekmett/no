@@ -175,23 +175,41 @@ private def readExpr (g : Globals) (locals : Locals) : Nat → Position → List
     let (body,rest) ← readExpr g (("",dom.params)::locals) n pos more
     return (← product "arrow" q 1 dom body,rest)
 
+-- The source scope fixes the name and its declared type. It does
+-- not imply that the name has a known value for a decision.
+def comparisonInput (rows : Array Entry) (stop : Nat) : Raw → Bool
+  | .num n => decide (n < 2^256)
+  | .atom (i+3) => decide (i < stop) && rows[i]?.map Entry.ty == some .nat
+  | _ => false
+
+theorem comparisonInput_iff {rows stop x} :
+    comparisonInput rows stop x ↔ (∃ n, x = .num n ∧ n < 2^256) ∨
+      ∃ i, x = .atom (i+3) ∧ i < stop ∧ rows[i]?.map Entry.ty = some .nat := by
+  cases x with
+  | atom i => rcases i with _|_|_|i <;> simp [comparisonInput]
+  | _ => simp [comparisonInput]
+
+#print axioms comparisonInput_iff
+
 -- Check a completed expression, so parentheses can enclose an
 -- application prefix. The same restriction applies to graph roots.
-def closedComparisons : Raw → Bool
+def closedComparisons (rows : Array Entry) (stop : Nat) : Raw → Bool
   | .lt | .ne => false
   | .app (.app (.app .lt _) _) _ | .app (.app (.app .ne _) _) _ => false
-  | .app (.app .lt (.num m)) (.num n) | .app (.app .ne (.num m)) (.num n) =>
-    decide (m < 2^256 ∧ n < 2^256)
-  | .lam t | .neg t | .inj _ t | .proj _ t => closedComparisons t
+  | .app (.app .lt a) b | .app (.app .ne a) b =>
+    comparisonInput rows stop a && comparisonInput rows stop b
+  | .lam t | .neg t | .inj _ t | .proj _ t => closedComparisons rows stop t
   | .pi _ a b | .app a b | .both a b | .pair a b | .ann a b
-  | .cut a b | .counter a b | .unpack a b => closedComparisons a && closedComparisons b
-  | .cases t a b => closedComparisons t && closedComparisons a && closedComparisons b
+  | .cut a b | .counter a b | .unpack a b =>
+    closedComparisons rows stop a && closedComparisons rows stop b
+  | .cases t a b =>
+    closedComparisons rows stop t && closedComparisons rows stop a && closedComparisons rows stop b
   | _ => true
 
-def expression (g : Globals) (locals : Locals) (depth : Nat) (tokens : List String)
+def expression (rows : Array Entry) (g : Globals) (locals : Locals) (depth : Nat) (tokens : List String)
     (lambdas : Bool := false) : Option (Term × List String) := do
   let (t,rest) ← readExpr g locals depth (if lambdas then .sequence else .plain) tokens
-  if lambdas then guard (closedComparisons t.raw)
+  if lambdas then guard (closedComparisons rows rows.size t.raw)
   return (t,rest)
 
 def query (g : Globals) (locals : Locals) (depth : Nat) (tokens : List String) :=
@@ -214,7 +232,7 @@ def Context.row (c : Context) (name : String) (tokens : List String) (lambdas : 
     Option (Syntax.Term × List String) := do
   guard (LFSyntax.constantName name && c.names[name]?.isNone)
   let (fields,";" :: tail) := tokens.span (· != ";") | failure
-  let (t,[";"]) ← Syntax.expression c.names [] 257 (fields ++ [";"]) lambdas | failure
+  let (t,[";"]) ← Syntax.expression c.decls c.names [] 257 (fields ++ [";"]) lambdas | failure
   guard (t.nodes ≤ c.budget)
   return (t,tail)
 
@@ -238,11 +256,11 @@ structure Written (c : Context) (name : String) (fields : List String) (t : Synt
   legal : LFSyntax.constantName name = true
   fresh : c.names[name]? = none
   line : ";" ∉ fields
-  syntaxRead : Syntax.expression c.names [] 257 (fields ++ [";"]) lambdas = some (t,[";"])
+  syntaxRead : Syntax.expression c.decls c.names [] 257 (fields ++ [";"]) lambdas = some (t,[";"])
   budget : t.nodes ≤ c.budget
 
 theorem Written.closed {c name fields t} (h : Written c name fields t true) :
-    Syntax.closedComparisons t.raw := by
+    Syntax.closedComparisons c.decls c.decls.size t.raw := by
   have hit := h.syntaxRead
   simp [Syntax.expression,guard,Option.bind_eq_some_iff] at hit
   obtain ⟨_,_,_,closed,rfl,_⟩ := hit

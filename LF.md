@@ -2867,9 +2867,15 @@ cannot be dropped to verify just the bindings. See
 [checking two claims together](#checking-two-claims-together).
 
 A supplied sequence graph can use `lt m n` or `ne m n` in a
-declaration type or as an explicit type argument. Write both operands
-as natural literals in the same decimal range. For example, a proof
-of `win` can combine a comparison with a linear function.
+declaration type or as an explicit type argument. Each operand is
+either a literal in the range above or an earlier name declared
+with type `nat`. For `lt 1 n`, a checked binding `n = 2` lets
+`decide` prove the comparison. The public reader follows earlier
+names to a literal, without evaluating function applications.
+If `n` has no known value, a hypothesis `given : lt 1 n` can
+still supply evidence relative to that declaration.
+
+A proof of `win` can combine a comparison with a linear function.
 
 ```no
 u : type

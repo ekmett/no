@@ -89,7 +89,9 @@ theorem Target.displayed_natural {source path out : String} {ws : List Nat}
   cases Option.some.inj (found.symm.trans decoded)
   obtain ⟨line,_,d,here,term,decl,goal,bound⟩ := binding_at read bind
   cases Option.some.inj (term.symm.trans selected)
-  rcases readBinding_cases bound with old | ⟨_,_,impossible,_⟩ | ⟨m,same,kind,_,size,len,spelling⟩
+  rcases readBinding_cases bound with
+    ⟨impossible,_⟩ | old | ⟨_,_,impossible,_⟩ | ⟨m,same,kind,_,size,len,spelling⟩
+  · contradiction
   · exact False.elim (named_not_literal old)
   · contradiction
   cases same
@@ -201,6 +203,25 @@ end
     ["join decide (lift (X0 => X0))","join {decide} (lift (X1 => X1))",
       "join {decide} decide","falseCase decide"].all fun bad =>
         (readCheck s q (line bad)).isNone
+
+-- Lexical readback never replaces an alias with the value it denotes.
+-- Check a binding and a hidden proof operand against the same prefix.
+#guard Id.run do
+  let some s := LFRelative.Sequence.parse
+    "p : nat -> type\none : p 1\n%synth n : nat\n%synth alias : nat\n\
+     %synth ok : lt 0 alias\nstep : {0 d : ne alias 0}. p alias\n%query p alias"
+    | return false
+  let [_,_,slot] := s.targets | return false
+  let [q] := s.queries | return false
+  let some scope := site s slot | return false
+  let line := "%check (step {decide}) : (p alias)\n"
+  let some (goals,[.num 1,.atom _,.decide,term]) :=
+    interpretPair s ("n = 1\nalias = n\nok = decide\n" ++ line) | return false
+  let some goal := goals.getLast? | return false
+  return goal == q.goal && renderCheck s q goal term == some line &&
+    renderBinding scope .decide == some "ok = decide\n" &&
+    (readBinding scope "ok = decide 1\n").isNone &&
+    (readCheck s q "%check (step {decide}) : (p n)\n").isNone
 
 -- A hole cannot make a numeral inhabit an unrelated opaque type.
 #guard ((target "a : type\np : a -> type\nyes : p 1\n%query p _" "domain.no").bind

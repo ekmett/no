@@ -536,6 +536,25 @@ def terminal_queries():
     source.write_text("win : type\ntake : lt 01 2 -> win\n%query win")
     outside_fragment("%check take decide : win")
 
+    # An earlier checked numeral can pass through several names. Use
+    # the same decide node against a binding and a later query premise.
+    named = ("win : type\n%synth low : nat\n%synth high : nat\n"
+             "%synth a : nat\n%synth b : nat\n%synth ok : lt b high\n"
+             "take : ne high low -o win\n%query win")
+    source.write_text(named)
+    graph, rows = replay("low = 1\nhigh = 3\na = low\nb = a\nok = decide\n"
+                         "%check take decide : win")
+    assert graph.count("\ndecide\n") == 1
+    reject_graph(rows, graph.replace("num 1\n", "num 4\n"))
+    # Conversion gives a and low the same value. The declaration in
+    # the graph must nevertheless preserve its exact source operand.
+    source.write_text(named.replace("ne high low", "ne high a"))
+    reject_judgment(rows)
+
+    # A hypothesis needs no computed value for n.
+    source.write_text("win : type\nn : nat\nhyp : lt 1 n\ntake : lt 1 n -> win\n%query win")
+    replay("%check take hyp : win")
+
     # A written decimal stays a literal through the source, query row
     # and checked goal. The single-binding format keeps its own route.
     natural = "p : nat -> type\npy : p 1\n"

@@ -2,10 +2,10 @@
 //! explicit bindings and query patterns. Bindings enter the signature
 //! only after checking. Queries use the completed signature.
 use super::{evidence, grade, lookup, Id, Kernel, Modules, Node, Parser, Qty, Stream, TYPE};
-use crate::lf::{Binder, MAX_CHECK_DEPTH, NAT};
+use crate::lf::{Binder, Decision, MAX_CHECK_DEPTH, NAT};
 use crate::lf_parse::{variable, Binding, Certificate, Input, Request};
 use crate::number::Word;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write};
 
 const HEADER: &str = "NO-EVENTS-3\n";
@@ -27,24 +27,53 @@ fn natural(k: &Kernel, n: Word) -> bool {
     !k.pool.negative(n) && k.pool.fits_bits(n, 256)
 }
 
-// Preserve the two original applications and both literal operands.
-// Checking the primitive identity excludes signed comparisons and any
-// user declaration that happens to have the same printed short name.
-fn comparison(k: &Kernel, t: Id) -> Option<(Id, Word, Word)> {
+// Membership records the checked prefix. Only a natural binding to a
+// numeral or an earlier known natural has a value. Carry it forward once
+// so shared references never re-traverse a chain of aliases.
+type Globals = HashMap<Id, Option<Word>>;
+
+#[derive(PartialEq)]
+enum InputNat {
+    Literal(Word),
+    Name(Id),
+}
+
+impl InputNat {
+    fn read(k: &Kernel, globals: &Globals, t: Id) -> Option<Self> {
+        match k.node(t) {
+            Node::Num(n) if natural(k, n) => Some(Self::Literal(n)),
+            Node::Const if globals.contains_key(&t) && k.constant_type(t) == NAT => {
+                Some(Self::Name(t))
+            }
+            _ => None,
+        }
+    }
+
+    fn value(self, globals: &Globals) -> Option<Word> {
+        match self {
+            Self::Literal(n) => Some(n),
+            Self::Name(t) => globals.get(&t).copied().flatten(),
+        }
+    }
+}
+
+// Compare the primitive and original operand identities before consulting
+// any binding values. A hypothesis needs only a well-typed comparison.
+fn comparison(k: &Kernel, globals: &Globals, t: Id) -> Option<(Id, InputNat, InputNat)> {
     let Node::App(f, y) = k.node(t) else {
         return None;
     };
     let Node::App(op, x) = k.node(f) else {
         return None;
     };
-    let (Node::Num(a), Node::Num(b)) = (k.node(x), k.node(y)) else {
+    if !k.comparison_head(op) || !(k.declaration_is(op, "lt") || k.declaration_is(op, "ne")) {
         return None;
-    };
-    (k.comparison_head(op)
-        && (k.declaration_is(op, "lt") || k.declaration_is(op, "ne"))
-        && natural(k, a)
-        && natural(k, b))
-    .then_some((op, a, b))
+    }
+    Some((
+        op,
+        InputNat::read(k, globals, x)?,
+        InputNat::read(k, globals, y)?,
+    ))
 }
 
 // A comparison matched as a unit still occupies five syntax nodes.
@@ -78,7 +107,7 @@ impl Tape<'_> {
         &mut self,
         k: &mut Kernel,
         graph: &evidence::Graph,
-        globals: &HashSet<Id>,
+        globals: &Globals,
         slot: usize,
         ty: Id,
         term: Id,
@@ -87,7 +116,7 @@ impl Tape<'_> {
         let body = graph.index(term).ok_or("missing linked body")? + 1;
         bounded(k, term, globals)?;
         let mark = k.mark();
-        let (flow, _) = self.occurrence(k, term, Some(ty), &mut vec![])?;
+        let (flow, _) = self.occurrence(k, globals, term, Some(ty), &mut vec![])?;
         k.discard_failed(mark);
         self.row(k, format_args!("root {slot} {goal} {body} {flow}"))?;
         Ok(())
@@ -99,6 +128,7 @@ impl Tape<'_> {
     fn occurrence(
         &mut self,
         k: &mut Kernel,
+        globals: &Globals,
         term: Id,
         expected: Option<Id>,
         locals: &mut Vec<(Qty, Id)>,
@@ -109,8 +139,18 @@ impl Tape<'_> {
             Node::Num(_) => Ok((self.row(k, format_args!("skip"))?, NAT)),
             Node::Decide => {
                 let ty = expected.ok_or("decide needs a checked comparison")?;
-                if comparison(k, ty).is_none() || !k.decide(ty)? {
-                    return Err("expected a true literal comparison in linked event".into());
+                k.charge(2);
+                k.check_budget()?;
+                let (op, a, b) =
+                    comparison(k, globals, ty).ok_or("expected a natural comparison")?;
+                let (Some(x), Some(y)) = (a.value(globals), b.value(globals)) else {
+                    return Err("comparison needs two known natural values".into());
+                };
+                if !matches!(
+                    Decision::compare(k.declaration_is(op, "lt"), &k.pool, x, y),
+                    Decision::Truth(true)
+                ) {
+                    return Err("expected a true natural comparison in linked event".into());
                 }
                 Ok((self.row(k, format_args!("skip"))?, ty))
             }
@@ -141,7 +181,7 @@ impl Tape<'_> {
                     return Err("expected a product in linked event".into());
                 };
                 locals.push((q, dom));
-                let (child, _) = self.occurrence(k, body, Some(cod), locals)?;
+                let (child, _) = self.occurrence(k, globals, body, Some(cod), locals)?;
                 locals.pop();
                 let row = if q == Qty::One {
                     self.row(k, format_args!("bind 1 {child}"))?
@@ -151,7 +191,7 @@ impl Tape<'_> {
                 Ok((row, ty))
             }
             Node::App(f, x) => {
-                let (left, ty) = self.occurrence(k, f, None, locals)?;
+                let (left, ty) = self.occurrence(k, globals, f, None, locals)?;
                 let head = k.whnf(ty)?;
                 let Node::Pi(q, dom, cod, _) = k.node(head) else {
                     return Err("expected an arrow in linked event".into());
@@ -159,7 +199,7 @@ impl Tape<'_> {
                 let child = if q == Qty::Zero && dom == TYPE && matches!(k.node(x), Node::Pi(..)) {
                     self.row(k, format_args!("skip"))?
                 } else {
-                    self.occurrence(k, x, Some(dom), locals)?.0
+                    self.occurrence(k, globals, x, Some(dom), locals)?.0
                 };
                 let right = if q == Qty::One {
                     child
@@ -184,7 +224,7 @@ impl Tape<'_> {
 // consume only a written product of its head, with the original visibility.
 // Lambda parameters have no written domains and cannot supply such a head.
 struct Surface<'a> {
-    globals: &'a HashSet<Id>,
+    globals: &'a Globals,
     written: &'a HashSet<Id>,
     locals: Vec<Option<Id>>,
     left: &'a mut usize,
@@ -283,7 +323,7 @@ impl Surface<'_> {
         match (k.node(raw), k.node(ty)) {
             (Node::Type, Node::Type) => Ok(None),
             (Node::Num(n), Node::Num(m)) if operand && n == m && natural(k, n) => Ok(None),
-            (Node::Const, Node::Const) if raw == ty && self.globals.contains(&ty) => {
+            (Node::Const, Node::Const) if raw == ty && self.globals.contains_key(&ty) => {
                 Ok(Some(k.constant_type(ty)))
             }
             (Node::Var(i), Node::Var(j)) if i == j => Ok(*lookup(&self.locals, i)?.0),
@@ -301,13 +341,13 @@ impl Surface<'_> {
                 Ok(None)
             }
             (Node::App(f, x), Node::App(g, y)) => {
-                if let Some(cmp) = comparison(k, ty) {
+                if let Some(cmp) = comparison(k, self.globals, ty) {
                     if depth + 2 > MAX_CHECK_DEPTH
                         || self.written.contains(&raw)
                         || self.written.contains(&f)
-                        || comparison(k, raw) != Some(cmp)
+                        || comparison(k, self.globals, raw) != Some(cmp)
                     {
-                        return Err("expected an explicit literal comparison".into());
+                        return Err("expected an explicit natural comparison".into());
                     }
                     operands(k, self.left)?;
                     return Ok(Some(TYPE));
@@ -336,8 +376,8 @@ fn hole(k: &Kernel, t: Id) -> Option<&str> {
     k.spelling(t).filter(|s| *s == "_" || variable(s))
 }
 
-fn query_name(k: &Kernel, globals: &HashSet<Id>, id: Id) -> bool {
-    globals.contains(&id)
+fn query_name(k: &Kernel, globals: &Globals, id: Id) -> bool {
+    globals.contains_key(&id)
         && !matches!(
             k.spelling(id),
             Some("nat" | "int" | "void" | "of_nat" | "public")
@@ -351,7 +391,7 @@ fn answer(
     k: &mut Kernel,
     raw: Id,
     goal: Id,
-    globals: &HashSet<Id>,
+    globals: &Globals,
     mut required: HashSet<Id>,
 ) -> Result<(), String> {
     let mut stack = vec![(Some(raw), goal)];
@@ -397,7 +437,7 @@ fn answer(
 
 // A shared subexpression contributes at every use, including syntax
 // under an erased product which will yield just a single skip row.
-fn bounded(k: &mut Kernel, term: Id, globals: &HashSet<Id>) -> Result<(), String> {
+fn bounded(k: &mut Kernel, term: Id, globals: &Globals) -> Result<(), String> {
     let mut stack = vec![(term, false)];
     let mut remaining = NODES;
     while let Some((i, under_product)) = stack.pop() {
@@ -405,14 +445,14 @@ fn bounded(k: &mut Kernel, term: Id, globals: &HashSet<Id>) -> Result<(), String
         remaining = remaining.checked_sub(1).ok_or("linked LF term too large")?;
         match k.node(i) {
             Node::Lam(_, x) => stack.push((x, under_product)),
-            Node::App(..) if comparison(k, i).is_some() => operands(k, &mut remaining)?,
+            Node::App(..) if comparison(k, globals, i).is_some() => operands(k, &mut remaining)?,
             Node::App(f, x) => stack.extend([(f, under_product), (x, under_product)]),
             Node::Pi(_, f, x, _) => stack.extend([(f, true), (x, true)]),
             // An erased product has one skip row, so its interior cannot
             // supply an occurrence at which to validate a decision.
             Node::Decide if !under_product => (),
             Node::Var(_) | Node::Type => (),
-            Node::Const if globals.contains(&i) => (),
+            Node::Const if globals.contains_key(&i) => (),
             Node::Num(n) if natural(k, n) => (),
             _ => return Err("term outside linked LF event fragment".into()),
         }
@@ -452,9 +492,9 @@ pub(super) fn run(
         .ok_or("expected LF evidence graph")?;
     let mut k = Kernel::new(budget);
     modules.prepare(&mut parser, &mut k)?;
-    let mut globals = HashSet::new();
+    let mut globals = Globals::new();
     for name in ["nat", "int", "void", "of_nat"] {
-        globals.insert(k.lookup(name)?);
+        globals.insert(k.lookup(name)?, None);
     }
     let mut proof = Certificate {
         input: Input::Explicit(evidence::Reader::new(body, &parser.scope)),
@@ -519,7 +559,16 @@ pub(super) fn run(
             k.classify(ty)?;
             k.declare(&name, ty, None)?;
         }
-        globals.insert(k.lookup(&name)?);
+        let id = k.lookup(&name)?;
+        let value = if last && ty == NAT {
+            k.tick()?;
+            k.definition(id)
+                .and_then(|t| InputNat::read(&k, &globals, t))
+                .and_then(|n| n.value(&globals))
+        } else {
+            None
+        };
+        globals.insert(id, value);
     }
     if parser.pending_search.is_empty() && (proof.total < 2 || !last) {
         return Err("expected linked LF bindings".into());

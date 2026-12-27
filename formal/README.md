@@ -1278,20 +1278,21 @@ recovers the root, flow and typed proof at each query position. Every
 query uses the same completed signature. Its answers add no names
 or assumptions.
 
-The sequence reader also permits `lt m n` and `ne m n` as types with
-explicit, bounded natural literals. The [primitive products](RawSpine.lean)
-erase both indices. A comparison is well formed even when false.
-For example, an opaque declaration can assume `lt 2 1`, but `decide`
-cannot supply that premise.
+In sequence types, each operand of `lt m n` or `ne m n` may be a bounded
+natural literal or an earlier name declared exactly `nat`. The
+[primitive products](RawSpine.lean) erase both indices. A comparison is
+well formed even when false. An opaque declaration can assume `lt 2 1`,
+but `decide` cannot supply that premise.
 
-At each occurrence, including repeated references to the same graph
-leaf, [the checker](LFRelativeConversion.lean) spends steps from the same
-budget and checks `decide` against the actual expected type. It does
-not evaluate arithmetic expressions or unfold names for the operands.
-[`converted_decide`](LFRelativeConversion.lean) recovers the exact
-comparison and empty usage flow. [`Decided.evidence`](SubjectFlow.lean)
-gives the corresponding closed quantitative arithmetic judgment.
-The enclosing application still uses its own argument grade.
+[The checker](LFRelativeConversion.lean) checks each occurrence of
+`decide` against its actual expected type, even when several occurrences
+share a graph leaf. For `lt 1 n` it reads the checked body of `n` from
+the current prefix. Each name costs one step and must lead through
+strictly earlier `nat` names to a bounded literal. Opaque names and
+computed applications supply no value. [`converted_decide`](LFRelativeConversion.lean)
+recovers both reads, their cost and the empty usage flow.
+[`Decided.evidence`](SubjectFlow.lean) gives the corresponding closed
+quantitative judgment. The enclosing application retains its own grade.
 
 [Term checking](LFRelativeConversion.lean) keeps every successful
 one-layer comparison and its remaining allowance. After a completed

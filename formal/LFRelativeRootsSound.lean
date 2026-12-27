@@ -24,7 +24,8 @@ structure Bound (s : Schedule) (st : Buffer) (item : Item) (r : Root) : Prop whe
       item.text.splitOn " " = ["check",toString r.goal,toString r.value] ∧
       st.graph.inspect r.goal = some (r.actual,[]) ∧ (q.arity = 0 → r.actual = q.goal))
   body : ∃ tags, st.graph.inspect r.value = some (r.term,tags) ∧ consumeTags r.term tags = some []
-  closed : Syntax.closedComparisons r.actual ∧ Syntax.closedComparisons r.term
+  closed : Syntax.closedComparisons s.decls.toArray r.ordinal r.actual ∧
+    Syntax.closedComparisons s.decls.toArray r.ordinal r.term
   size : r.frontier = st.graph.nodes.size
   boundary : r.frontier = max (frontier st) (max (r.goal+1) (r.value+1))
 

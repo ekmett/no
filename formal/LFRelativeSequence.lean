@@ -290,8 +290,19 @@ theorem parse_iff {src} : parse src = some s ↔ Parsed src s := by
   let .pi .many (.app (.app .lt (.num 0)) (.num n))
       (.pi .one (.app (.app .ne (.num 1)) (.num 0)) (.atom 3)) := join.ty | return false
   return n == 2^256-1 && join.binders == ["arrow","arrow"] && q.goal == .atom 3 &&
-    ["lt","ne 1","lt 0 n","ne {0} 1","lt 01 2","lt 0 " ++ toString (2^256 : Nat)].all
+    ["lt","ne 1","lt 0 a","ne {0} 1","lt 01 2","lt 0 " ++ toString (2^256 : Nat)].all
       (fun bad => (parse ("n : nat\na : type\njoin : " ++ bad ++ " -> a\n%query a")).isNone)
+
+-- The comparison retains both earlier names, including a synthesized
+-- one. A local binder with the same spelling cannot select the global.
+#guard Id.run do
+  let start := "n : nat\n%synth k : nat\n%synth goal : "
+  let some s := parse (start ++ "lt n k") | return false
+  let [_,_,goal] := s.decls | return false
+  return goal.ty == .app (.app .lt (.atom 3)) (.atom 4) &&
+    (parse (start ++ "ne 0 n")).isSome &&
+    (parse (start ++ "(0 n : nat) -> lt n k")).isNone &&
+    (parse (start ++ "lt n later\nlater : nat\n%query result\nresult : type")).isNone
 
 #print axioms parse_iff
 end No.LFRelative.Sequence
