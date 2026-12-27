@@ -2600,13 +2600,14 @@ forward : branch -> leaf
         checker = Path(sys.argv[2]).resolve() if len(sys.argv)>2 else binary
         proof = Path(directory)/"braced.proof"
         base = "u : type\ntoken : type\n"
-        def exact(src, *terms):
-            paths = callers(base+src, *shallow)
+        def exact(src, *terms, depth="1"):
+            flags = ("--synth-depth", depth)
+            paths = callers(base+src, *flags)
             def graph(term):
                 proof.write_text("t = "+term+"\n")
                 return subprocess.check_output([checker, "--compile-proof", proof, file],
                                                text=True, timeout=15).splitlines()
-            assert sorted(run(base+src, *shallow, "--range", "--bits", bits, "--proof-graph")
+            assert sorted(run(base+src, *flags, "--range", "--bits", bits, "--proof-graph")
                           for bits, _ in paths.values()) == sorted(map(graph,terms))
             return paths
 
@@ -2632,6 +2633,46 @@ forward : branch -> leaf
         items = "x : u\ny : u\n"
         exact(items+"p : u -> type\nkey : p y\nlift : {0 i : u}. p i -> token\n%synth t : token",
               "lift key")
+
+        # A later operand can be the only constraint on an earlier
+        # brace. Keep every matching proof, even for the same index.
+        prefix = "x : u\np : u -> type\n"
+        delayed = "lift : {0 i : u}, {0 f : u -o u}. p i -> token\n%synth t : token"
+        keys = prefix+"y : u\nkx : p x\nky : p y\nalso : p y\n"
+        terms = [f"lift {{{i}}} {{a => {v}}} {key}" for i,key in (("x","kx"),("y","ky"),("y","also"))
+                 for v in "axy"]
+        exact(keys+delayed, *terms)
+        selected = keys+delayed+"\nreq : token -> type\nok : req ("+terms[-1]+")\nuse : req t = ok"
+        exact(selected, terms[-1])
+        assert run(base+selected, "--proof") == run(base+selected, *shallow, "--proof")
+
+        # A local index shadows x. Its proof must be consumed once.
+        local = delayed.replace("p i -> token", "p i -o token").replace("t : token", "t : (0 x : u) -> p x -o token")
+        exact(prefix+local, *(f"j k => lift {{j}} {{a => {v}}} k" for v in ("a","j","x")))
+        inner = prefix+"key : {0 g : u -o u}. p x\n"+delayed
+        exact(inner, *(f"lift {{x}} {{a => {v}}} (key {{a => {w}}})" for v in "ax" for w in "ax"), depth="2")
+
+        # A later braced key can fix the same slot. Keep distinct
+        # keys and infer the hidden argument of each nested application.
+        braced = delayed.replace("p i -> token", "{0 k : p i}. token")
+        exact(keys+braced, *(f"lift {{{i}}} {{a => {v}}} {{{key}}}"
+                             for i,key in (("x","kx"),("y","ky"),("y","also")) for v in "axy"))
+        family = prefix+"q : u -> type\nproof : p x\n"
+        via = family+"key : {0 j : u}. p j -> q j\n"
+        exact(via+braced.replace("p i", "q i").replace("0 f", "1 f"),
+              "lift {x} {a => a} {key proof}", depth="2")
+        # Only the key determines i. Once fixed, another field
+        # can still use the ordinary pair introduction rule.
+        exact(family+"key : q x\n"+braced.replace("p i", "q i").replace("u -o u", "p i & p i"),
+              "lift {x} {<proof, proof>} {key}")
+
+        # A polymorphic producer leaves the index free. A valid
+        # supplied choice rules out an empty proof space.
+        unknown = base+prefix+"key : {0 j : u}. p j\n"+delayed
+        proof.write_text("t = lift {x} {a => a} key\n")
+        assert run(unknown, "--verify-proof", proof) == ["verified 1 LF obligation"]
+        rows = run(unknown, "--synth-depth", "2", "--bit-depth", "8")
+        assert any(bounded(row)[3] != "no_answer" for row in rows)
 
         src = items+"lift : {0 i : u}. token\n%synth t : token"
         paths = exact(src, "lift {x}", "lift {y}")

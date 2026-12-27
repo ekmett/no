@@ -369,6 +369,31 @@ impl Search<'_> {
             }
             return self.finish(goal, plan.head);
         };
+        if matches!(need.argument, super::Argument::Pending(_)) {
+            let (Some(depth), Some((d, pool))) = (plan.depth, self.address.as_mut()) else {
+                self.blocked = true;
+                return Ok(Step::Return(None));
+            };
+            let result = crate::relational::pending(
+                self.k,
+                self.source,
+                &plan.needs[plan.next..],
+                &self.domains,
+                depth,
+                (d, pool),
+            );
+            self.k.check_budget()?;
+            let Ok(Some(tail)) = result else {
+                self.blocked = true;
+                return Ok(Step::Return(None));
+            };
+            self.blocked |= tail.incomplete;
+            self.written.extend(tail.written);
+            self.limits.object_braces.extend(tail.objects);
+            plan.needs = tail.fields.into();
+            plan.next = 0;
+            return Ok(Step::Apply(plan, goal));
+        }
         // A closed linear spine must cover every remaining resource. This
         // necessary condition prunes the selected prefix without changing
         // the order or weights of any alternative at its parent.

@@ -420,7 +420,46 @@ impl Matcher<'_> {
     }
 
     pub fn finish(&mut self, term: Id) -> Result<Id, String> {
-        self.0.copy(term, 0, 0, None, true)
+        self.finish_at(term, 0)
+    }
+
+    pub fn finish_at(&mut self, term: Id, depth: usize) -> Result<Id, String> {
+        self.0.copy(term, depth, depth, None, true)
+    }
+
+    // Resume holes from a single selected telescope at their original
+    // lexical depth. No solution survives rejection of this attempt.
+    pub fn resume_prefix(
+        &mut self,
+        fields: &[Premise],
+        depth: usize,
+    ) -> Result<[Vec<usize>; 3], String> {
+        let e = &mut self.0;
+        let mut ordinary = Vec::new();
+        let mut braced = Vec::new();
+        let mut structured = Vec::new();
+        for (i, p) in fields.iter().enumerate() {
+            e.k.tick()?;
+            match p.argument {
+                Argument::Pending(marker) => e.open_hole(marker, depth),
+                Argument::Search | Argument::Braced
+                    if any_symbol(e.k, p.domain, &mut |id| e.holes.contains_key(&id))? =>
+                {
+                    // Resolve direct proof families first, so callbacks
+                    // and pairs can keep their normal introduction rules.
+                    let ty = e.k.whnf(p.domain)?;
+                    if e.k.rigid_head(ty).is_none() {
+                        structured.push(i);
+                    } else if matches!(p.argument, Argument::Braced) {
+                        braced.push(i);
+                    } else {
+                        ordinary.push(i);
+                    }
+                }
+                _ => (),
+            }
+        }
+        Ok([ordinary, braced, structured])
     }
 
     fn push(&mut self, boundary: bool) {
@@ -917,6 +956,11 @@ impl<'a> Elab<'a> {
     fn fresh_at(&mut self, head: Id, pos: usize, depth: usize) -> Id {
         let name = format!("argument {} of {}", pos, self.k.render(head, 4));
         let id = self.k.symbol(name);
+        self.open_hole(id, depth);
+        id
+    }
+
+    fn open_hole(&mut self, id: Id, depth: usize) {
         self.hole_depth = self.hole_depth.max(depth);
         if let Some(log) = &mut self.trail {
             log.push((id, None));
@@ -928,7 +972,6 @@ impl<'a> Elab<'a> {
                 solution: None,
             },
         );
-        id
     }
 
     // Rebase free indices from one context into a prefix or extension.
@@ -2747,6 +2790,9 @@ pub enum Argument {
     Braced,
     // Inferred argument preceding a later written brace.
     Prefix(Id),
+    Pending(Id),
+    // Selected raw proof at an implicit position.
+    Supplied(Id),
 }
 
 #[derive(Clone, Copy)]
@@ -2987,7 +3033,14 @@ pub fn premises(
             Err(CopyError::Other(error)) => return Err(error),
         };
         if let Argument::Prefix(hole) = step.argument {
-            step.argument = Argument::Prefix(e.copy(hole, d, d, None, true)?);
+            if e.holes[&hole].solution.is_some() {
+                step.argument = Argument::Prefix(e.copy(hole, d, d, None, true)?);
+            } else {
+                // Keep the actual marker in later domains. A selected
+                // proof must determine it before this brace is emitted.
+                e.holes.remove(&hole);
+                step.argument = Argument::Pending(hole);
+            }
         }
         if let Argument::Choose(m) = step.argument {
             if e.holes[&m].solution.is_some() {

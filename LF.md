@@ -1933,6 +1933,13 @@ choice. Class constraints still use automatic evidence. A parameter
 referenced by a later argument or by the result remains subject to
 inference.
 
+A later proof can determine an earlier brace. For example, given
+`key : p x` and `lift : {0 i : u}, {0 f : u -o u}. p i -> token`,
+search can build `lift {x} {v => v} key`. Matching `key` against
+`p i` fixes `i` to `x`. Each different matching proof keeps its own
+choice, even if it gives the same index. When the available proofs
+leave an index undetermined, that branch can remain unresolved.
+
 Search also follows `fst` and `snd` when a pair appears after implicit
 arguments. For example, save this as `controls.no`.
 

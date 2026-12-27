@@ -1194,7 +1194,10 @@ fn resolve<T>(
         )],
         search,
         address,
-        |m, raw, search| {
+        |m, roots, search| {
+            let &[raw] = roots else {
+                return Err("missing LF search result".into());
+            };
             match complete(m, source, original, raw, &search.braces) {
                 Ok(Some((claim, term))) => {
                     if let Some(answer) = accept(m.kernel(), claim, term)? {
@@ -1361,7 +1364,7 @@ fn drive<T>(
     mut todo: Vec<Work>,
     search: &mut Frontier,
     mut address: Option<(&mut Decoder, &mut Pool)>,
-    mut accept: impl FnMut(&mut Matcher<'_>, Id, &mut Frontier) -> Result<Option<T>, String>,
+    mut accept: impl FnMut(&mut Matcher<'_>, &[Id], &mut Frontier) -> Result<Option<T>, String>,
 ) -> Result<Option<T>, String> {
     let guided = address.is_some() || matches!(todo.last(), Some(Work::Goal(.., Some(_))));
     let mut stack = Vec::<Id>::new();
@@ -1618,6 +1621,12 @@ fn drive<T>(
                                     }
                                     if slots.types.last() == Some(&(arity - 1 - i)) {
                                         slots.types.pop();
+                                        // Bounded synthesis uses its own type grammar.
+                                        // Here only a sibling may fix the type.
+                                        if !matches!(height, Height::Family) {
+                                            todo.push(Work::Inferred(premise));
+                                            continue;
+                                        }
                                         todo.push(Work::TypeArgument(
                                             premise,
                                             goal.locals.clone(),
@@ -1653,10 +1662,7 @@ fn drive<T>(
                 }
             }
             if todo.is_empty() {
-                let [raw] = stack.as_slice() else {
-                    return Err("missing LF search result".into());
-                };
-                if let Some(answer) = accept(m, *raw, search)? {
+                if let Some(answer) = accept(m, &stack, search)? {
                     return Ok(Some(answer));
                 }
             }
@@ -1678,13 +1684,12 @@ fn drive<T>(
 // holes need fresh reconstruction of their internal implicit fields.
 fn written_types(
     k: &mut Kernel,
-    raw: Id,
-    solved: Id,
+    roots: &[(Id, Id)],
     braces: &[(Id, bool)],
 ) -> Result<(HashSet<Id>, HashSet<Id>), String> {
     let mut written = HashSet::new();
     let mut objects = HashSet::new();
-    if raw == solved {
+    if roots.iter().all(|(raw, solved)| raw == solved) {
         for &(app, object) in braces {
             k.tick()?;
             written.insert(app);
@@ -1694,7 +1699,7 @@ fn written_types(
         }
         return Ok((written, objects));
     }
-    let mut todo = vec![(raw, solved)];
+    let mut todo = roots.to_vec();
     while let Some((before, after)) = todo.pop() {
         k.tick()?;
         match (k.node(before), k.node(after)) {
@@ -1773,7 +1778,7 @@ fn complete(
     } else {
         m.finish(raw)?
     };
-    let (mut written, objects) = written_types(m.kernel(), raw, solved, braces)?;
+    let (mut written, objects) = written_types(m.kernel(), &[(raw, solved)], braces)?;
     let raw = solved;
     m.kernel().check_closed(claim, TYPE, false)?;
     let term = crate::elab::candidate(
@@ -2042,6 +2047,136 @@ pub(super) fn viable(
     Ok(applicable)
 }
 
+pub(super) struct Inferred {
+    pub fields: Vec<crate::elab::Premise>,
+    pub written: HashSet<Id>,
+    pub objects: HashSet<Id>,
+    pub incomplete: bool,
+}
+
+fn synthesis(source: Candidates<'_>) -> (Heads<'_>, Frontier) {
+    let heads = Heads {
+        projected_facts: Cow::default(),
+        uncertain: false,
+        source,
+        rest: source.objects.iter(),
+        families: HashMap::new(),
+        numbers: None,
+        widened: None,
+    };
+    let pass = Frontier {
+        depth: crate::lf::MAX_CHECK_DEPTH,
+        ..Frontier::default()
+    };
+
+    (heads, pass)
+}
+
+// A later operand can determine a positional brace that is still
+// unknown after matching the result. Resolve only those premises on
+// the same path. Keep the actual proofs, so the driver never draws
+// them a second time or loses its other introduction rules.
+pub(super) fn pending(
+    k: &mut Kernel,
+    source: Candidates<'_>,
+    fields: &[crate::elab::Premise],
+    locals: &[Id],
+    depth: usize,
+    address: (&mut Decoder, &mut Pool),
+) -> Result<Option<Inferred>, String> {
+    use crate::elab::Argument;
+    matching(k, |m| {
+        m.attempt(|m| {
+            let d = locals.len();
+            let locals = Rc::new(locals.to_vec());
+            let (mut heads, mut pass) = synthesis(source);
+            pass.query = true;
+            let mut selected = Vec::new();
+            for group in m.resume_prefix(fields, d)? {
+                // A previous match can turn this whole group into
+                // independently typed operands. Leave those to synthesis.
+                let mut needs = Vec::new();
+                for i in group {
+                    let domain = m.normal(fields[i].domain, d)?;
+                    if !m.kernel().fixed_under(domain, d) {
+                        needs.push(i);
+                    }
+                }
+                if needs.is_empty() {
+                    continue;
+                }
+                let tasks = needs
+                    .iter()
+                    .rev()
+                    .enumerate()
+                    .map(|(i, &j)| {
+                        let request = if matches!(fields[j].argument, Argument::Braced) {
+                            Work::Braced
+                        } else {
+                            Work::Goal
+                        };
+                        request(
+                            fields[j].domain,
+                            locals.clone(),
+                            2 + i,
+                            Height::Remaining(depth),
+                            None,
+                        )
+                    })
+                    .collect();
+                let done = drive(
+                    m,
+                    &mut heads,
+                    tasks,
+                    &mut pass,
+                    Some((address.0, address.1)),
+                    |_, args, _| {
+                        if args.len() != needs.len() {
+                            return Err("missing LF prefix operand".into());
+                        }
+                        selected.extend(needs.iter().copied().zip(args.iter().copied()));
+                        Ok(Some(()))
+                    },
+                )?;
+                if done.is_none() {
+                    return Ok(None);
+                }
+            }
+            let mut fields = fields.to_vec();
+            for p in &mut fields {
+                p.domain = m.finish_at(p.domain, d)?;
+                if let Argument::Pending(hole) = p.argument {
+                    let value = m.finish_at(hole, d)?;
+                    if !m.kernel().fixed_under(value, d) {
+                        return Ok(None);
+                    }
+                    p.argument = Argument::Prefix(value);
+                }
+            }
+            let mut roots = Vec::new();
+            for (i, arg) in selected {
+                let solved = m.finish_at(arg, d)?;
+                if !source.visible(m.kernel(), solved)? {
+                    return Ok(None);
+                }
+                roots.push((arg, solved));
+                fields[i].argument = if matches!(fields[i].argument, Argument::Braced) {
+                    Argument::Supplied(solved)
+                } else {
+                    Argument::Fixed(solved)
+                };
+            }
+            let (written, objects) = written_types(m.kernel(), &roots, &pass.braces)?;
+            Ok(Some(Inferred {
+                fields,
+                written,
+                objects,
+                incomplete: pass.truncated || pass.unresolved || heads.uncertain,
+            }))
+        })
+    })
+}
+
 // Replay follows one supplied proof through the very same constraints,
 // scope changes and operand schedule. It has no decisions of its own.
 pub(super) enum ApplicationPath<'a> {
@@ -2060,19 +2195,7 @@ pub(super) fn application(
 ) -> Result<Option<Id>, String> {
     matching(k, |m| {
         m.attempt(|m| {
-            let mut heads = Heads {
-                projected_facts: Cow::default(),
-                uncertain: false,
-                source,
-                rest: source.objects.iter(),
-                families: HashMap::new(),
-                numbers: None,
-                widened: None,
-            };
-            let mut pass = Frontier {
-                depth: crate::lf::MAX_CHECK_DEPTH,
-                ..Frontier::default()
-            };
+            let (mut heads, mut pass) = synthesis(source);
             let Some(domains) = clause(m, head, ty, goal, locals.len(), None, None)? else {
                 return Ok(None);
             };
@@ -2111,7 +2234,10 @@ pub(super) fn application(
                     ApplicationPath::Draw(d, pool) => Some((d, pool)),
                     ApplicationPath::Replay(_) => None,
                 },
-                |_, raw, _| Ok(Some(raw)),
+                |_, roots, _| match roots {
+                    &[raw] => Ok(Some(raw)),
+                    _ => Err("missing LF search result".into()),
+                },
             )?;
             let ApplicationPath::Draw(d, _) = route else {
                 return Ok(found);

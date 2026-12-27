@@ -1167,17 +1167,18 @@ impl Search<'_> {
         while let Some(Premise {
             grade,
             domain,
-            argument: Argument::Fixed(arg) | Argument::Prefix(arg),
+            argument: Argument::Fixed(arg) | Argument::Prefix(arg) | Argument::Supplied(arg),
         }) = plan.current()
         {
             self.k.tick()?;
             // A fixed value can still lack a visible spelling. Leave it
             // to witness enumeration. The complete application must check
             // against the original goal, including any fixed arguments.
-            let prefix = matches!(plan.needs[plan.next].argument, Argument::Prefix(_));
+            let position = plan.needs[plan.next].argument;
+            let braced = matches!(position, Argument::Prefix(_) | Argument::Supplied(_));
             if !self.source.visible(self.k, arg)? {
                 self.blocked = true;
-                if prefix {
+                if braced {
                     return Ok(false);
                 }
                 break;
@@ -1190,8 +1191,10 @@ impl Search<'_> {
                 rest.restrict(&mut plan.available);
             }
             plan.head = self.k.push(App(plan.head, arg));
-            if prefix {
-                crate::relational::mark_inferred(self.k, arg, self.written)?;
+            if braced {
+                if matches!(position, Argument::Prefix(_)) {
+                    crate::relational::mark_inferred(self.k, arg, self.written)?;
+                }
                 self.written.insert(plan.head);
                 if domain != TYPE {
                     self.limits.object_braces.insert(plan.head);
@@ -1408,7 +1411,10 @@ impl Search<'_> {
         let mut used = 0;
         let mut fixed = false;
         while let Some(need) = p.current() {
-            if matches!(need.argument, Argument::Fixed(_) | Argument::Prefix(_)) {
+            if matches!(
+                need.argument,
+                Argument::Fixed(_) | Argument::Prefix(_) | Argument::Supplied(_)
+            ) {
                 let start = p.next;
                 if !self.fixed(&mut p, !self.request.erased)? {
                     return Ok(false);
