@@ -10,7 +10,40 @@ set_option autoImplicit false
 open EventText.ModuleSnapshot (Snapshot)
 open ModuleApplications (Target RefinedProgram)
 
-variable {snap : Snapshot} {t : Target snap}
+variable {snap : Snapshot}
+
+theorem framed (t : Target snap) (r : RefinedProgram snap t.src)
+    (hit : t.front = .refined r) :
+    ∃ b, SyncPath.buildForm r.inventory.d.ctors.length r.inventory.horizon
+        r.inventory.samples.pairs r.inventory.edges r.inventory.labels 0 = some b ∧
+      t.tape.slots = b.slots ++ Compare.publicWords (ModuleFrame.frame snap) ++
+        [some (ModuleApplications.size snap), some 1] ∧
+      t.tape.gates = b.gates ∧ t.tape.width = 256 := by
+  obtain ⟨b,built,slots,gates,_⟩ := ModuleClassPath.compile_ok r.built
+  refine ⟨b,built,?_⟩
+  rw [t.tagged,hit]
+  change (ModuleTag.tag (r.typed.q.plan (ModuleFrame.frame snap)) _).slots = _ ∧
+    (ModuleTag.tag (r.typed.q.plan (ModuleFrame.frame snap)) _).gates = _ ∧ _
+  rw [ModuleTag.slots,ModuleTag.gates,PlanTree.Program.plan,slots,gates]
+  exact ⟨rfl,rfl,rfl⟩
+
+-- Count from the end of the tagged tape. Every operand and destination
+-- lies strictly before the first public source word and both tag cells.
+theorem before_frame (t : Target snap) (r : RefinedProgram snap t.src)
+    (hit : t.front = .refined r) :
+    ∀ g ∈ t.tape.gates, ∀ i ∈ g.reads,
+      i + ModuleApplications.size snap + 2 < t.tape.slots.length := by
+  obtain ⟨b,built,slots,gates,_⟩ := framed t r hit
+  intro g mem i atGate
+  have inside := isolated (p := t.tape) built gates g mem i atGate
+  rw [slots]
+  simp only [ModuleApplications.size,List.length_append,List.length_cons,List.length_nil]
+  omega
+
+#print axioms framed
+#print axioms before_frame
+
+variable {t : Target snap}
 
 /-- Geometry of the local form suffices for admission of the tagged,
     framed target. Neither the labels nor the state space need be total. -/
