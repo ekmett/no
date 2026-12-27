@@ -1,6 +1,6 @@
 import RangeWitness
 
-/- A work timeout and a height yield park intervals in the same frontier.
+/- Work timeouts, literal pauses and height yields park the same way.
    In a round that loses the witness, at least one of the two allowances
    must grow. The other need not grow, even beside a divergent sibling. -/
 namespace No.RangeBound.Height
@@ -30,6 +30,7 @@ structure State (α : Type) extends toWitness : Witness.State α where
 inductive Delay where
   | work (grant : Nat)
   | height (forkArity remainingDepth : Nat)
+  | literal (attempt : Nat)
 
 inductive Reply (α : Type) where
   | terminal (bonus : Bool) (meter : Meter) (e : Observation α)
@@ -54,14 +55,15 @@ def restart (h : Schedule) (s : State α) (next : Nat) : State α :=
 def offer (g : Goal α) (s : State α) : Delay → Nat
   | .work q => min g.host (2*q)
   | .height _ _ => s.clock.quantum
+  | .literal _ => min g.host (2*s.clock.quantum)
 
 def raised : Delay → Bool
-  | .work _ => false
+  | .work _ | .literal _ => false
   | .height _ _ => true
 
--- Both yields retain the persistent frontier. Saturating an expired
--- grant changes the prospective work allowance. A depth yield alone
--- leaves it in place and sets a single growth bit for the next round.
+-- An expired grant doubles that grant. Exhausting the shared literal
+-- quota doubles the round quantum, regardless of any local boost.
+-- A depth yield leaves the quantum in place and sets a growth bit.
 def park (g : Goal α) (s : State α) (m : Meter) (e : Observation α)
     (bonus : Bool) (why : Delay) : State α :=
   let next := max (s.clock.retry.getD 0) (offer g s why)
@@ -78,6 +80,8 @@ def Justified (g : Goal α) (h : Schedule) (s : State α) (bonus : Bool)
       (touches g e → Retry.Expired s.budget q g.cost m))
   | .height arity rest => bonus = false ∧ 1 < arity ∧ 0 < m.left ∧
       s.height < h.maximum - rest
+  | .literal attempt => 0 < g.first ∧ attempt = s.clock.quantum / g.first + 1 ∧
+      (touches g e → attempt * g.first ≤ g.cost)
 
 def Legal (g : Goal α) (h : Schedule) (s : State α) : Reply α → Prop
   | .terminal bonus m e => Probe g s.toWitness m e bonus ∧
@@ -166,15 +170,24 @@ private theorem Safe.pause (safe : Safe g h s k) (funded : g.cost ≤ s.budget)
       · refine .inr ?_
         obtain ⟨w,d,total,time,height⟩ := safe.room
         have bound := safe.bounded
+        have growWork (q : Nat) (large : s.clock.quantum ≤ q) (short : q < g.cost)
+            (offered : offer g s why = min g.host (2*q)) :
+            0 < k ∧ ∃ next, (park g s m e false why).clock.retry = some next ∧
+              Fits g h next (nextHeight h (park g s m e false why)) (k-1) := by
+          have ⟨pos,next⟩ := double g.room time large short
+          refine ⟨by omega,_,rfl,w-1,d,by omega,Nat.le_trans next
+            (Nat.mul_le_mul_right _ ?_),?_⟩
+          · rw [←offered]; exact Nat.le_max_right ..
+          exact Nat.le_trans height (Nat.mul_le_mul_right _ (nextHeight.bounds
+            (s:=park g s m e false why) bound).1)
         cases why with
         | work grant =>
           have ⟨large,expired⟩ := ok.2.2 rfl
-          have short := Retry.timed funded (expired hit)
-          have ⟨pos,next⟩ := double g.room time large short
-          refine ⟨by omega,_,rfl,w-1,d,by omega,Nat.le_trans next
-            (Nat.mul_le_mul_right _ (Nat.le_max_right ..)),?_⟩
-          exact Nat.le_trans height (Nat.mul_le_mul_right _ (nextHeight.bounds
-            (s:=park g s m e false (.work grant)) bound).1)
+          exact growWork grant large (Retry.timed funded (expired hit)) rfl
+        | literal attempt =>
+          obtain ⟨first,eq,need⟩ := ok.2
+          apply growWork s.clock.quantum (Nat.le_refl _) _ rfl
+          exact Nat.lt_of_lt_of_le ((Nat.div_lt_iff_lt_mul first).mp (by omega)) (need hit)
         | height arity rest =>
           obtain ⟨_,_,_,short⟩ := ok.2
           have ⟨pos,next⟩ := double (Nat.le_refl h.maximum) height
@@ -261,7 +274,7 @@ theorem progress (funded : limit g h * g.perProbe ≤ fuel)
     · exact live
     omega
 
--- Neither sort of park consumes the selected interval. Even without
+-- No park consumes the selected interval permanently. Even without
 -- sufficient funding, refusal at a prefix cannot mean exhaustion.
 theorem retained (run : Run g h fuel probe s n r) :
     Resident g s.watch.persistent ∧ ∀ prior ∈ s.done, prior.answer = none := by

@@ -7068,6 +7068,28 @@ condition above. The client must still justify its traces, including
 a stable menu and weights after each common history. In particular,
 a resource yield must leave the continuation open.
 
+[RangeLiteral.lean](RangeLiteral.lean) handles a literal pause in
+ordinary first-answer search. The round quantum `Q` sets a quota
+of `Q / FIRST` continuation markers across the entire probe. A magnitude
+of rank `r` uses `⌊log₂(r+1)⌋` such markers. Repeated ranks in separate
+slots count each time. Sign and payload choices consume no quota.
+The client must mark the continuation menus consistently from the
+request history.
+
+If the next marker selects continuation with no quota left,
+`height_literal` uses the paid receipt through that choice and
+`Trace.nested` to justify a pause before the payload bit. The persistent
+frontier keeps that interval. The retry offers twice the round quantum
+with host saturation and preserves any larger pending retry. It adds
+no height increase. The actual debit still comes from the probe meter.
+
+For a witness requiring work `W` and `N` continuations, use
+`max(W, FIRST * N)` as the sufficient quantum in `RangeHeight`. It must
+fit the host limit, the per-probe bound `B` and `FIRST * 2^w`. The same
+precision, responsiveness and funding premises give the same `w+h`
+restart bound. This covers uncapped ordinary first answers only.
+A separate cap for `--all` can leave live continuations unresolved.
+
 Exact-once reporting also needs a live persistent hit.
 [RangeParked.lean](RangeParked.lean) proves that padding the larger
 of the supplied key and the parked lower endpoint with zeros stays

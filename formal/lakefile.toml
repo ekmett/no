@@ -1351,6 +1351,7 @@ roots = [
   "RangeWitness",
   "RangeHeight",
   "RangeReceipts",
+  "RangeLiteral",
   "RangeParked",
   "QueryFork",
   "SlotBits",
