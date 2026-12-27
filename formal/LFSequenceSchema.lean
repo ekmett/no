@@ -23,25 +23,33 @@ def namedField (rows : Array Entry) (stop : Nat) (dom : Raw) (i : Nat) :=
   indexSort rows stop dom && decide (prior rows stop i = some dom)
 
 -- Numerals remain a separate case and have no declaration address.
-def residual (rows : Array Entry) (stop : Nat) : Raw → Option Raw
+def residualWith (rows : Array Entry) (stop : Nat) (comparisons : Bool) : Raw → Option Raw
   | .nat => some .universe
+  -- Both domains are exactly nat, so the same named-field and
+  -- bounded-literal checks below apply to either operand.
+  | .lt | .ne => if comparisons then some Eliminators.comparisonType else none
   | .atom i => prior rows stop i
   | .app f (.num n) => do
-    let .pi _ .nat body ← residual rows stop f | failure
+    let .pi _ .nat body ← residualWith rows stop comparisons f | failure
     guard (n < 2^256)
     return body
   | .app f (.atom i) => do
-    let .pi _ dom body ← residual rows stop f | failure
+    let .pi _ dom body ← residualWith rows stop comparisons f | failure
     guard (namedField rows stop dom i)
     return body
   | _ => none
 
-def object (rows : Array Entry) (stop : Nat) : Raw → Bool
-  | .pi _ a b => object rows stop a && object rows stop b
-  | t => decide (residual rows stop t = some .universe)
+def objectWith (rows : Array Entry) (stop : Nat) (comparisons : Bool) : Raw → Bool
+  | .pi _ a b => objectWith rows stop comparisons a && objectWith rows stop comparisons b
+  | t => decide (residualWith rows stop comparisons t = some .universe)
+
+-- Keep the original flat grammar for direct application generation.
+-- Only declaration checking also admits comparison propositions.
+abbrev residual (rows : Array Entry) (stop : Nat) := residualWith rows stop false
+abbrev object (rows : Array Entry) (stop : Nat) := objectWith rows stop false
 
 def formed (rows : Array Entry) (stop : Nat) (ty : Raw) : Bool :=
-  inScope stop ty && object rows stop ty
+  inScope stop ty && objectWith rows stop true ty
 
 #print axioms formed
 

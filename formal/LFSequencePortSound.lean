@@ -125,7 +125,7 @@ theorem decoded (valid : Valid p.sizes p.tests full) :
   obtain ⟨gs,ts,rendered⟩ := Template.draw_exists digits
   obtain ⟨_,hit,inv⟩ := p.complete_draw base rendered
   rw [eq] at hit inv
-  exact ⟨_,_,hit,inv,p.draw_answers (Tier.valid base) rendered⟩
+  exact ⟨_,_,hit,inv,p.draw_answers base rendered⟩
 
 theorem anchor (valid : p.tier.Valid (Label.base p.start) (factors p.rows) js) :
     ∃ full gs ts, Valid p.sizes p.tests full ∧ p.opening full = some (gs,ts) ∧

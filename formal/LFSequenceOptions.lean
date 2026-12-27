@@ -288,13 +288,13 @@ theorem candidate_options
     (indexed : (index ds start count).run fuel = some (m,rest)) :
     3 ≤ j ∧ j < g.stop+3 ∧ j ∈ (options m start count a).flatten := by
   simp [Site.candidate,offer,assemble,inferred,result,guard,Option.bind_eq_some_iff,head] at hg
-  obtain ⟨⟨_,xs,_,⟨_,_,read,_,match_,rfl,rfl,rfl⟩,_,ys,_,_,rfl⟩,admit⟩ := hg
+  obtain ⟨⟨_,xs,_,_,⟨_,_,read,_,match_,rfl,rfl,rfl,rfl⟩,_,ys,_,_,rfl⟩,admit⟩ := hg
   refine member indexed read match_ ?_
   by_cases binding : g.binding
   · exact .inl (hbind binding)
   simp only [admissible,binding,Bool.false_or,Bool.and_eq_true] at admit
   exact .inr fun r hr => (of_decide_eq_true
-    (List.all_eq_true.mp admit.1 r (List.mem_append_left ys hr))).1
+    (List.all_eq_true.mp admit.1.1 r (List.mem_append_left ys hr))).1
 
 theorem candidate_arguments
     (hg : g.candidate ds start count (.app (.atom i) (.atom j)) none = some c)

@@ -2963,6 +2963,14 @@ A later declaration or the query itself cannot supply a new number
 for that binding. The planner does not enumerate a range or evaluate
 arithmetic expressions.
 
+A later proof can [constrain an earlier choice](proof/lean/README.md#a-comparison-can-constrain-an-earlier-choice).
+For instance, `accept : lt 1 n -> q n` needs `n` above `1` when
+the selected proof is `accept decide`. A separate `direct : q n`
+has no such condition. The planner can check `lt` and `ne` with one
+earlier `nat` binding and one literal, in either order. The chosen
+binding must resolve to a bounded numeral. This test adds no new
+candidate values.
+
 An application can also use a numeral written in its own goal.
 For example, `mk : (0 i : nat) -> p i` can prove `%query p 37` with
 `mk 37` even when no earlier fact mentions `37`. That query still

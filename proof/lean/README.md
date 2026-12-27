@@ -496,9 +496,10 @@ Neither route guarantees secrecy, even with `padded` in place of `plain`.
 Try changing `lt 1 2` to `lt 1 3`. Both comparisons are true, but the
 previous source-only proof fails on the new statement.
 
-For this plan, `decide` requires a true comparison between two
-literal naturals below `2^256`. A named proof such as `given : lt 1 2`
-is a separate candidate and relies on that declaration as an assumption.
+Here `decide` compares two literals below `2^256`. It can also
+[check an earlier choice](#a-comparison-can-constrain-an-earlier-choice).
+A named proof such as `given : lt 1 2` is a separate candidate and
+relies on that declaration as an assumption.
 
 ### Choosing a natural index
 
@@ -565,6 +566,55 @@ For a different example, add `known : p 37` before the binding and
 change the query to `%query p n`. With `n = 37`, the graphs for
 `%check (mk n) : (p n)` and `%check (mk 37) : (p n)` give distinct
 records. Reading each record back preserves the argument as supplied.
+
+### A comparison can constrain an earlier choice
+
+The types of `one` and `two` supply the candidates `1` and `2` for `n`.
+Only `2` lets `accept decide` prove the query.
+
+```sh
+d=$(mktemp -d)
+s="$d/check.no"
+cat > "$s" <<'NO'
+mark : nat -> type
+one : mark 1
+two : mark 2
+q : nat -> type
+%synth n : nat
+accept : lt 1 n -> q n
+%query q n
+NO
+lean=formal/.lake/build/bin/no-lean
+"$lean" --spine-proof "$s" > "$d/answer"
+cat "$d/answer"
+target/release/no-check --verify-proof "$d/answer" "$s"
+```
+
+The result keeps the name in the goal.
+
+```
+n = 2
+%check (accept decide) : (q n)
+```
+
+The plan requires `1 < n` only when the proof uses this `decide`.
+Add a separate assumption after the query. Queries see the complete
+signature, so `direct` can prove `q n` even for `n = 1`.
+
+```sh
+echo 'direct : q n' >> "$s"
+printf 'n = 1\n%%check direct : (q n)\n' > "$d/direct"
+target/release/no-check --compile-proof "$d/direct" "$s" > "$d/graph"
+"$lean" --spine-values "$d/graph" "$s" > "$d/values"
+"$lean" --spine-proof "$d/values" "$s"
+```
+
+Under the [Gold assumptions](../../SOUNDNESS.md#lf-inhabitation-from-the-source-alone),
+a source-only proof supports a consistent binding and query proof
+relative to the declarations. The claim leaves the caller unspecified,
+though the proof bytes can disclose it. The first request forces `2`
+among the offered values. The modified source requires a new plan
+and proof.
 
 ### Open query patterns
 

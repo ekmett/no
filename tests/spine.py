@@ -564,6 +564,43 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(nested + false_goal)
     run(lean, "--spine-values", source, reject=True)
 
+    # The guard belongs to the chosen proof. The independent arm
+    # still admits zero, including when the guarded head is available.
+    top = 2**256 - 1
+    marks = ("mark : nat -> type\nzero : mark 0\none : mark 1\n"
+             f"high : mark {top}\nq : nat -> type\n")
+    plan_for(marks + "skip : q 0\n%synth n : nat\naccept : lt 0 n -> q n\n%query q n\n")
+    choices = []
+    for n, body in ((0, "skip"), (1, "(accept decide)"), (top, "(accept decide)")):
+        graph, row = selected_graph(f"n = {n}\n%check {body} : (q n)\n")
+        readback(row, relative=True, expected_graph=graph)
+        choices.append((graph, row))
+    check_openings(choices)
+
+    # A whole decision tests the resolved value of the earlier name.
+    # Preserve both a direct value and a reference to another binding.
+    plan_for(marks + "%synth n : nat\n%synth m : nat\n"
+             "%synth test : lt 0 m\n%query mark n\n")
+    choices = []
+    for n, m, proof in ((1, "n", "one"), (0, "1", "zero")):
+        graph, row = selected_graph(f"n = {n}\nm = {m}\ntest = decide\n%check {proof} : (mark n)\n")
+        readback(row, relative=True, expected_graph=graph)
+        choices.append((graph, row))
+    check_openings(choices)
+
+    # Both tests on the same proof must hold. An opaque name cannot
+    # satisfy disequality merely because its label differs from zero.
+    plan_for(marks + "%synth n : nat\naccept : lt n 2 -> ne 0 n -> q n\n%query q n\n")
+    graph, row = selected_graph("n = 1\n%check (accept decide decide) : (q n)\n")
+    readback(row, relative=True, expected_graph=graph)
+    readback(relative=True)
+    for goal in ("lt n 0", f"lt {top} n", f"lt n {top + 1}"):
+        source.write_text(marks + f"%synth n : nat\n%synth test : {goal}\n%query mark n\n")
+        run(lean, "--spine-values", source, reject=True)
+    source.write_text("mark : nat -> type\nzero : mark 0\nc : nat\n"
+                      "%synth n : nat\n%synth test : ne n 0\n%query mark 0\n")
+    run(lean, "--spine-values", source, reject=True)
+
     # Each operand can choose its own call, including an expansion of f.
     plan_for(nested + "f : u -o u\njoin : token -> token -> win\n%query win\n")
     rows = set()

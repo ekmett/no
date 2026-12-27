@@ -152,13 +152,14 @@ private theorem sameHistory (p : Problem s)
 
 -- Registration checks the fixed prefix once and separately checks
 -- the representative as an ordinary spine. Determinism of the two
--- paths identifies its exact residual type and requests.
+-- paths identifies its exact residual type, requests, and all
+-- conditional comparisons in their original order.
 private theorem certified {rows : Array Entry} {start count : Nat} {ty : Raw}
-    {needs lits : Requests}
+    {needs lits : Requests} {guards : List Resolved.Guard}
     (confirmed : c.confirm rows start count i) (changed : c.template = some t)
-    (derived : inferred rows start rows.size c.term c.spineFuel = some (ty,needs,lits)) :
+    (derived : inferred rows start rows.size c.term c.spineFuel = some (ty,needs,lits,guards)) :
     ∃ a left, validTemplate rows start rows.size t c.templateFuel = some (a,left) ∧
-      a.ty = ty ∧ a.needs = needs ∧ a.literals = lits := by
+      a.ty = ty ∧ a.needs = needs ∧ a.literals = lits ∧ a.guards = guards := by
   simp only [Candidate.confirm,changed,Bool.and_eq_true,Option.isSome_iff_exists,
     Option.any_eq_true,Prod.exists,decide_eq_true_eq] at confirmed
   obtain ⟨⟨_,grant,credit⟩,a,left,checked,eq,app⟩ := confirmed
@@ -170,11 +171,11 @@ private theorem certified {rows : Array Entry} {start count : Nat} {ty : Raw}
     rw [eq] at anchor
     have same := validTemplate_unique checked anchor again
     cases result
-    exact ⟨a,left,checked,by rw [same],by rw [same],by rw [same]⟩
+    exact ⟨a,left,checked,by rw [same],by rw [same],by rw [same],by rw [same]⟩
   · split at app <;> grind
 
 private theorem query_term (p : Problem s)
-    (valid : Resolved.Valid (Label.base p.start) (factors p.rows) js)
+    (valid : p.tier.Valid (Label.base p.start) (factors p.rows) js)
     (opened : choose p.rows js = some reps)
     (atRow : p.rows[i]? = some row) (digit : js[i]? = some j) (slot : row[j]? = some c)
     (confirmed : c.confirm s.decls.toArray p.start s.targets.length i)
@@ -187,18 +188,18 @@ private theorem query_term (p : Problem s)
       term c.actual u ∧ Usage.run u [] = some [] := by
   have live : s.targets.length ≤ reps.length := by rw [(chosen_size opened).1,p.size]; omega
   have size := history_size (start:=p.start) live p.bound
-  obtain ⟨ty,domain,ls,get,_,names,nums,⟨v,l,r⟩⟩ :=
+  obtain ⟨ty,domain,ls,_,get,_,names,nums,guards,⟨v,l,r⟩⟩ :=
     offered_conditions p opened atRow digit slot proposed (Nat.le_refl _) rfl valid
   rw [← List.size_toArray] at get
-  obtain ⟨a,n,checked,rfl,rfl,rfl⟩ := certified confirmed changed get
+  obtain ⟨a,n,checked,rfl,rfl,rfl,rfl⟩ := certified confirmed changed get
   obtain ⟨u,typed,usage⟩ :=
-    validTemplate_typed _ (by simpa using size) checked names nums render
+    validTemplate_typed _ (by simpa using size) checked names nums guards render
   exact ⟨by simpa using validTemplate_scope checked render,u,.convert typed ⟨v,r,l⟩,usage⟩
 
 -- Original declaration scope, history and all query judgments for the
 -- exact terms recovered from the selector rows and their operand digits.
 theorem Problem.draw_answers (p : Problem s)
-    (valid : Resolved.Valid (Label.base p.start) (factors p.rows) js)
+    (valid : p.tier.Valid (Label.base p.start) (factors p.rows) js)
     (drawn : Template.draw (table p.rows) js ds = some (gs,ts)) :
     Answers s p.start ts gs := by
   obtain ⟨length,goals,reps,opened⟩ := representatives drawn

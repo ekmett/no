@@ -1,3 +1,4 @@
+import ChoiceResolvedGuard
 import ChoiceSearch
 
 namespace No.ChoiceRelation.PropagationTests
@@ -101,6 +102,34 @@ open LFRelative.ExactCover (walk initial recover Replay)
     match walk 0 1000 1000 todo (some r) with
     | some (some xs,_) => recover xs == [j]
     | _ => false
+
+-- The same predicate sees a direct number, an unresolved name and an
+-- earlier alias. A bypass can select any of them. Check the original
+-- positions through the full encoded record, including repeated keys.
+private def guardedTest (alias : Bool) : Bool := Id.run do
+  let base := 2^256 + 7
+  let values := if alias then [base,3,3,base-1,0] else [2,3,3,base-1,0]
+  let data := fun xs : List Nat => (⟨xs,List.replicate xs.length []⟩ : Resolved.Data)
+  let rows := [data [2,3],data values,data [0,0]]
+  let test : Resolved.GuardCheck := ⟨2,0,1,.above 1⟩
+  let some p := Resolved.guardedLower base rows [test] | return false
+  let some t := build p.sizes p.tests | return false
+  for i in [:2] do
+    for j in [:values.length] do
+      for k in [:2] do
+        let js := [i,j,k]
+        let pass := k == 1 || j == 1 || j == 2 || (alias && j == 0 && i == 1)
+        let digits := p.lift js
+        match t.encode digits with
+        | none => if pass then return false
+        | some words =>
+          let some cells := Record.prepare t.plan words | return false
+          unless pass && Record.check t.plan words &&
+            (t.decode (Record.values cells)).take rows.length == js do return false
+  return true
+
+#guard guardedTest false
+#guard guardedTest true
 
 #print axioms no_record
 end No.ChoiceRelation.PropagationTests

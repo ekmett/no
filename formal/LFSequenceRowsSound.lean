@@ -3,6 +3,7 @@ import LFSequenceNumeralSound
 import LFSequenceAliasSound
 import LFSequenceSpineSound
 import ChoiceResolvedSound
+import ChoiceResolvedGuardSound
 import ChoiceImmediateSound
 
 /- Each chosen declaration is checked under its own prefix, with
@@ -20,6 +21,8 @@ def Tier.Valid (tier : Tier) (base : Nat) (rows : List Resolved.Data) (js : List
   match tier with
   | .immediate => Immediate.Valid base rows js
   | .resolved => Resolved.Valid base rows js
+  | .guarded checks => Resolved.Valid base rows js ∧
+      Resolved.Holds checks js (Resolved.computed base rows js)
 
 namespace Tier
 variable {base : Nat} {rs : List Resolved.Data} {js full : List Nat}
@@ -29,6 +32,18 @@ theorem valid (h : tier.Valid base rs js) : Resolved.Valid base rs js := by
   cases tier
   · exact Immediate.valid h
   · exact h
+  · exact h.1
+
+theorem holds (hit : tier.lower base rs = some q) (h : tier.Valid base rs js)
+    {keys : List Nat} (good : Resolved.Realizes base rs js keys) :
+    Resolved.Holds tier.checks js keys := by
+  cases tier with
+  | immediate | resolved => simp [checks,Resolved.Holds]
+  | guarded cs =>
+    have same := Resolved.unique (Resolved.guardedLower_earlier hit)
+      good.within ⟨good.length,good.values⟩
+    rw [←same]
+    exact h.2
 
 theorem lower_exact (hit : tier.lower base rs = some q) :
     ChoiceRelation.Valid q.sizes q.tests full ↔
@@ -36,18 +51,21 @@ theorem lower_exact (hit : tier.lower base rs = some q) :
   cases tier
   · exact Immediate.lower_exact hit
   · exact Resolved.lower_exact hit
+  · exact Resolved.guardedLower_exact hit
 
 theorem lower_complete (hit : tier.lower base rs = some q) (ok : tier.Valid base rs js) :
     ChoiceRelation.Valid q.sizes q.tests (q.lift js) ∧ (q.lift js).take rs.length = js := by
   cases tier
   · exact Immediate.lower_complete hit ok
   · exact Resolved.lower_complete hit ok
+  · exact Resolved.guardedLower_complete hit ok
 
 theorem lower_prefix (hit : tier.lower base rs = some q) (len : js.length = rs.length) :
     (q.lift js).take rs.length = js := by
   cases tier
   · exact Immediate.lower_prefix hit len
   · exact Resolved.lower_prefix hit len
+  · exact Resolved.guardedLower_prefix hit len
 end Tier
 
 variable {s : Schedule} {ds : Array Entry} {rows : List Row} {ts : List Raw}
@@ -137,17 +155,17 @@ theorem result_typed (past : History) (sz : past.size = stop)
     exact Schema.eta (registered known) (Schema.object_closed l) (Schema.object_closed r)
   · contradiction
 
-theorem inferred_typed {spineFuel : Option Nat} {ls : Requests}
+theorem inferred_typed {spineFuel : Option Nat} {ls : Requests} {gs : List Resolved.Guard}
     (past : History) (sz : past.size = stop)
-    (hit : inferred ds start stop t spineFuel = some (ty,xs,ls))
+    (hit : inferred ds start stop t spineFuel = some (ty,xs,ls,gs))
     (satisfied : Satisfied ds past start stop xs)
-    (nums : Literals ds past start stop ls) :
+    (nums : Literals ds past start stop ls) (checks : Guards ds past start stop gs) :
     ∃ u, Derives (scope ds past) t ty u ∧ Usage.run u [] = some [] := by
   unfold inferred at hit
   split at hit
   · obtain ⟨⟨s,n⟩,typed,rest⟩ := Option.bind_eq_some_iff.mp hit
     cases rest
-    exact inferSpine_typed past sz typed satisfied nums
+    exact inferSpine_typed past sz typed satisfied nums checks
   · obtain ⟨⟨_,_⟩,legacy,eq⟩ := Option.map_eq_some_iff.mp hit
     cases eq
     exact result_typed past sz legacy satisfied
@@ -161,6 +179,11 @@ theorem matchResult_ok {nested mixed : Bool} {ls : Requests} (past : History)
   · rename_i original
     cases hit
     exact matches_goal past original sat
+  split at hit
+  · rename_i eq
+    have same := beq_iff_eq.mp (Bool.and_eq_true_iff.mp eq).2
+    subst ty
+    exact ⟨_,.refl,.refl⟩
   split at hit <;> try contradiction
   exact numeralMatch_ok past hit sat nums
 
@@ -319,7 +342,8 @@ private theorem prior (extra : List Row) (hit : choose rows js = some ts) :
       exact old i row k d atRow digit sel
 
 -- Enlarging a table preserves the concrete goal, proof and all demands
--- of every old tuple, even when the previous tier was immediate.
+-- of each old tuple at the level of names and literals. Comparison
+-- activation is checked separately against the final row ordinals.
 theorem preserves {base : Nat} {tier : Tier} (extra : List Row)
     (valid : tier.Valid base (factors rows) js) (hit : choose rows js = some ts) :
     Resolved.Valid base (factors (append rows extra)) js ∧
@@ -444,7 +468,7 @@ theorem position_lt (p : Problem s) (before : i < s.targets.length)
   obtain ⟨d,_,_,possible⟩ := registered_bind p read before
   rcases registered_or (possible c mem).2 with ok | ok
   · simp [Site.candidate,admissible,offer,assemble,inferred,guard,Option.bind_eq_some_iff,eq,result] at ok
-    obtain ⟨_,_,_,⟨_,reg,_⟩,inside,_,_,_,eq⟩ := ok
+    obtain ⟨_,_,_,_,⟨_,reg,_⟩,inside,_,_,_,eq⟩ := ok.1
     unfold Schema.prior at reg
     split at reg <;> try contradiction
     simp [LFRelative.inScope,Eliminators.refs] at inside
@@ -599,8 +623,8 @@ private theorem obligations (p : Problem s)
       Literals s.decls.toArray past p.start g.stop c.literals := by
   simp only [admissible,Bool.or_eq_true,Bool.and_eq_true,List.all_eq_true,
     Prod.forall,decide_eq_true_eq] at admit
-  have names := fun h => (admit.resolve_left h).1
-  have literals := fun h => (admit.resolve_left h).2
+  have names := fun h => (admit.1.resolve_left h).1
+  have literals := fun h => (admit.1.resolve_left h).2
   constructor
 
   · rintro ⟨k,u⟩ mem earlier smaller
@@ -621,6 +645,40 @@ private theorem obligations (p : Problem s)
     exact ⟨_,requested_literal p ok atRow digit read limit g.stop valid
       (List.mem_append_left (c.captures.getD {}).literals mem) lt small,.refl⟩
 
+-- A comparison sees the same earlier numeric value as the selector.
+-- It is active only for this exact site and this candidate ordinal.
+private theorem guardsAt (p : Problem s)
+    (ok : choose p.rows js = some ts)
+    (atRow : p.rows[i]? = some row) (digit : js[i]? = some j)
+    (read : row[j]? = some c)
+    {g : Site} {count : Nat}
+    (admit : admissible p.start s.targets.length g c)
+    (limit : count ≤ s.targets.length)
+    (visibility : if g.binding then g.stop = p.start+count else count = s.targets.length)
+    (valid : p.tier.Valid (Label.base p.start) (factors p.rows) js) :
+    Guards s.decls.toArray (history p.start ts count g.stop) p.start g.stop c.guards := by
+  intro test mem
+  have fits := of_decide_eq_true
+    (List.all_eq_true.mp (Bool.and_eq_true_iff.mp admit).2 test mem)
+  have earlier : test.row < count := by split at visibility <;> omega
+  have check : (⟨i,j,test⟩ : Resolved.GuardCheck) ∈ demands p.rows := by
+    apply List.mem_flatMap.mpr
+    refine ⟨(row,i),List.mem_zipIdx_iff_getElem?.mpr atRow,?_⟩
+    apply List.mem_flatMap.mpr
+    exact ⟨(c,j),List.mem_zipIdx_iff_getElem?.mpr read,List.mem_map.mpr ⟨test,mem,rfl⟩⟩
+  obtain ⟨keys,good⟩ := Tier.valid valid
+  have holds := Tier.holds p.lowered valid good
+  rw [p.activation] at holds
+  obtain ⟨n,value,small,truth⟩ := holds.number check digit
+  change keys[test.row]? = some (Label.number n) at value
+  refine ⟨n,small,truth,?_⟩
+  have path := (resolves p ok good limit g.stop (v:=p.start+3+test.row) (by omega)).2
+  rw [Label.current,value] at path
+  change Forward _ _ (Label.decode (Label.number n)) at path
+  rwa [Label.number_decode small] at path
+
+#print axioms guardsAt
+
 private theorem numeral_offered (p : Problem s)
     (ok : choose p.rows js = some ts)
     (atRow : p.rows[i]? = some row) (digit : js[i]? = some j)
@@ -630,11 +688,20 @@ private theorem numeral_offered (p : Problem s)
     (limit : count ≤ s.targets.length) (live : count ≤ ts.length)
     (stop : p.start+count ≤ g.stop)
     (visibility : if g.binding then g.stop = p.start+count else count = s.targets.length)
-    (valid : Resolved.Valid (Label.base p.start) (factors p.rows) js) :
+    (valid : p.tier.Valid (Label.base p.start) (factors p.rows) js) :
     InScope g.stop c.term ∧ ∃ u,
       Derives (scope s.decls.toArray (history p.start ts count g.stop)) c.term g.ty u ∧
         Usage.run u [] = some [] := by
   cases h : c.term <;> rw [h] at proposed <;> try contradiction
+  case decide =>
+    simp [Site.numeral,guard,Option.bind_eq_some_iff] at proposed
+    obtain ⟨_,gs,hit,admit,eq⟩ := proposed
+    have tests : gs = c.guards := congrArg Candidate.guards eq
+    rw [eq] at admit
+    rw [tests] at hit
+    exact ⟨by simp [InScope,Eliminators.refs],_,
+      decisionGuards_ok _ (history_size live stop) hit
+        (guardsAt p ok atRow digit read (g:=g) admit limit visibility valid),rfl⟩
   case num n =>
     simp [Site.numeral,guard,Option.bind_eq_some_iff] at proposed
     rw [proposed.1.2.1]
@@ -646,9 +713,10 @@ private theorem numeral_offered (p : Problem s)
     have nums : ls = c.literals := congrArg Candidate.literals same
     let past := history p.start ts count g.stop
     have admit : admissible p.start s.targets.length g c := by
-      simp [admissible,←eq,←nums,List.all_eq_true]
+      have empty : [] = c.guards := congrArg Candidate.guards same
+      simp [admissible,←eq,←nums,←empty,List.all_eq_true]
       exact .inr ⟨names,literals⟩
-    obtain ⟨ordinary,digits⟩ := obligations p ok atRow digit read admit limit visibility valid
+    obtain ⟨ordinary,digits⟩ := obligations p ok atRow digit read admit limit visibility (Tier.valid valid)
     rw [←eq] at ordinary
     rw [←nums] at digits
     obtain ⟨_,l,r⟩ := numeralMatch_ok past check ordinary digits
@@ -666,23 +734,27 @@ theorem offered_conditions (p : Problem s)
     (proposed : g.candidate s.decls.toArray p.start s.targets.length c.term c.spineFuel = some c.base)
     (limit : count ≤ s.targets.length)
     (visibility : if g.binding then g.stop = p.start+count else count = s.targets.length)
-    (valid : Resolved.Valid (Label.base p.start) (factors p.rows) js) :
+    (valid : p.tier.Valid (Label.base p.start) (factors p.rows) js) :
     let past := history p.start ts count g.stop
-    ∃ ty domain ls,
-      inferred s.decls.toArray p.start g.stop c.term c.spineFuel = some (ty,domain,ls) ∧
+    ∃ ty domain ls gs,
+      inferred s.decls.toArray p.start g.stop c.term c.spineFuel = some (ty,domain,ls,gs) ∧
       InScope g.stop c.term ∧ Satisfied s.decls.toArray past p.start g.stop domain ∧
       Literals s.decls.toArray past p.start g.stop ls ∧
+      Guards s.decls.toArray past p.start g.stop gs ∧
       EventText.Join (scope s.decls.toArray past).env g.ty ty := by
   simp [Site.candidate,guard,Option.bind_eq_some_iff] at proposed
   obtain ⟨offered,admit⟩ := proposed
   simp [offer,assemble,guard,Option.bind_eq_some_iff] at offered
-  obtain ⟨ty,domain,ls,get,inside,asks,nums,checked,eq⟩ := offered
+  obtain ⟨ty,domain,ls,gs,get,inside,asks,nums,checked,eq⟩ := offered
+  have guards : gs = c.guards := congrArg Candidate.guards eq
   have ns : domain ++ asks = c.needs := congrArg Candidate.needs eq
   have lit : ls ++ nums = c.literals := congrArg Candidate.literals eq
-  obtain ⟨sat,all⟩ := obligations p ok atRow digit read (g:=g) admit limit visibility valid
+  obtain ⟨sat,all⟩ := obligations p ok atRow digit read (g:=g) admit limit visibility (Tier.valid valid)
+  have active := guardsAt p ok atRow digit read (g:=g) admit limit visibility valid
+  rw [←guards] at active
   rw [←ns,Satisfied,List.forall_mem_append] at sat
   rw [←lit,Literals,List.forall_mem_append] at all
-  exact ⟨ty,domain,ls,get,LFRelative.inScope_iff.mp inside,sat.1,all.1,
+  exact ⟨ty,domain,ls,gs,get,LFRelative.inScope_iff.mp inside,sat.1,all.1,active,
     matchResult_ok _ checked sat.2 all.2⟩
 
 #print axioms offered_conditions
@@ -696,15 +768,15 @@ theorem offered (p : Problem s)
     (limit : count ≤ s.targets.length) (live : count ≤ ts.length)
     (stop : p.start+count ≤ g.stop)
     (visibility : if g.binding then g.stop = p.start+count else count = s.targets.length)
-    (valid : Resolved.Valid (Label.base p.start) (factors p.rows) js) :
+    (valid : p.tier.Valid (Label.base p.start) (factors p.rows) js) :
     InScope g.stop c.term ∧ ∃ u,
       Derives (scope s.decls.toArray (history p.start ts count g.stop)) c.term g.ty u ∧
         Usage.run u [] = some [] := by
   rcases registered_or proposed with proposed|numeric
   case inr => exact numeral_offered p ok atRow digit read numeric limit live stop visibility valid
-  obtain ⟨_,_,_,get,inside,domain,nums,_,l,r⟩ :=
+  obtain ⟨_,_,_,_,get,inside,domain,nums,active,_,l,r⟩ :=
     offered_conditions p ok atRow digit read proposed limit visibility valid
-  obtain ⟨u,typed,usage⟩ := inferred_typed _ (history_size live stop) get domain nums
+  obtain ⟨u,typed,usage⟩ := inferred_typed _ (history_size live stop) get domain nums active
   exact ⟨inside,u,.convert typed ⟨_,r,l⟩,usage⟩
 
 private theorem ordinal {α : Type} [BEq α] [LawfulBEq α] {terms : List α} {t : α} (nd : terms.Nodup) :
@@ -834,7 +906,7 @@ def Established (s : Schedule) : Prop := ∃ start ts gs, Answers s start ts gs
 variable {gs : List Raw}
 
 theorem Problem.answers (p : Problem s)
-    (valid : Resolved.Valid (Label.base p.start) (factors p.rows) js)
+    (valid : p.tier.Valid (Label.base p.start) (factors p.rows) js)
     (opened : choose p.rows js = some ts) (actuals : goals p.rows js = some gs) :
     Answers s p.start ts gs := by
   have len := (chosen_size opened).1
@@ -903,7 +975,7 @@ theorem Problem.answers (p : Problem s)
             (scope s.decls.toArray (history p.start ts s.targets.length s.decls.length)).env
             (.atom (p.start+3+v.1)) (.atom v.2) := by
           rintro ⟨a,b⟩ need
-          exact requested p opened slotRow digit read (Nat.le_refl _) s.decls.length valid
+          exact requested p opened slotRow digit read (Nat.le_refl _) s.decls.length (Tier.valid valid)
             (by rw [Candidate.requirements,ck]; exact List.mem_append_right c.needs need)
             (bounds.1 _ need)
         have nums : ∀ v ∈ extras.literals, EventText.Join
@@ -911,7 +983,7 @@ theorem Problem.answers (p : Problem s)
             (.atom (p.start+3+v.1)) (.num v.2) := by
           rintro ⟨a,n⟩ need
           obtain ⟨earlier,small⟩ := bounds.2 _ need
-          exact ⟨_,requested_literal p opened slotRow digit read (Nat.le_refl _) s.decls.length valid
+          exact ⟨_,requested_literal p opened slotRow digit read (Nat.le_refl _) s.decls.length (Tier.valid valid)
             (by rw [Candidate.numbers,ck]; exact List.mem_append_right c.literals need)
             earlier small,.refl⟩
         obtain ⟨inside,formed,real⟩ := aliasNeeds_ok matched _ (by simpa using size) joins nums

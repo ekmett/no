@@ -28,11 +28,16 @@ theorem namedField_ok {i : Nat} (ok : namedField rows stop ty i) :
 
 #print axioms namedField_ok
 
-private theorem inferred (same : σ.globals = (arrayPrefix rows stop).globals)
-    (hit : residual rows stop t = some ty) :
+private theorem inferred {comparisons : Bool} (same : σ.globals = (arrayPrefix rows stop).globals)
+    (hit : residualWith rows stop comparisons t = some ty) :
     ∃ args flow, σ.infer t = some ⟨ty,args,flow⟩ := by
   induction t generalizing ty with
   | nat =>
+    cases hit
+    exact ⟨[],.skip,by simp [Signature.infer]⟩
+  | lt | ne =>
+    rw [residualWith] at hit
+    split at hit <;> try contradiction
     cases hit
     exact ⟨[],.skip,by simp [Signature.infer]⟩
   | atom i =>
@@ -42,7 +47,7 @@ private theorem inferred (same : σ.globals = (arrayPrefix rows stop).globals)
   | app f x ih _ =>
     cases x <;> try contradiction
     case num n _ =>
-      rw [residual] at hit
+      rw [residualWith] at hit
       obtain ⟨a,got,more⟩ := Option.bind_eq_some_iff.mp hit
       obtain ⟨args,u,known⟩ := ih got
       split at more <;> try contradiction
@@ -54,7 +59,7 @@ private theorem inferred (same : σ.globals = (arrayPrefix rows stop).globals)
       simp [Signature.push,instantiate,Signature.check,Signature.infer,Signature.fit,
         Signature.agrees,Spine.ty]
     rename_i i _
-    rw [residual] at hit
+    rw [residualWith] at hit
     obtain ⟨a,got,more⟩ := Option.bind_eq_some_iff.mp hit
     obtain ⟨args,u,known⟩ := ih got
     split at more <;> try contradiction
@@ -70,14 +75,14 @@ private theorem inferred (same : σ.globals = (arrayPrefix rows stop).globals)
         Signature.agrees,Spine.ty,atI]
   | _ => contradiction
 
-private theorem object_ok (same : σ.globals = (arrayPrefix rows stop).globals)
-    (ok : object rows stop ty) : σ.formed ty = some .object := by
-  induction ty using object.induct generalizing σ with
+private theorem object_ok {comparisons : Bool} (same : σ.globals = (arrayPrefix rows stop).globals)
+    (ok : objectWith rows stop comparisons ty) : σ.formed ty = some .object := by
+  induction ty using objectWith.induct generalizing σ with
   | case1 q a b l r =>
-    rw [object,Bool.and_eq_true] at ok
+    rw [objectWith,Bool.and_eq_true] at ok
     exact Signature.formed_pi.mpr ⟨⟨.object,l same ok.1,.inl rfl⟩,r same ok.2⟩
   | case2 t np =>
-    rw [object.eq_2 _ _ _ np,decide_eq_true_eq] at ok
+    rw [objectWith.eq_2 _ _ _ _ np,decide_eq_true_eq] at ok
     obtain ⟨args,u,typed⟩ := inferred same ok
     have neutral : ∀ b, t ≠ .lam b := by rintro _ rfl; contradiction
     apply Signature.formed_of_check (u:=u)
@@ -95,28 +100,30 @@ open Eliminators (Scoped)
 open LFRelative (Derives)
 
 -- Even the codomain of an accepted product contains no local slot.
-private theorem residual_closed (ok : residual rows stop t = some ty) (d i : Nat) :
+private theorem residual_closed {comparisons : Bool}
+    (ok : residualWith rows stop comparisons t = some ty) (d i : Nat) :
     Eliminators.Ref.bound i ∉ Eliminators.refs d t := by
   induction t generalizing ty with
-  | nat | atom => simp [Eliminators.refs]
+  | nat | lt | ne | atom => simp [Eliminators.refs]
   | app f x ih _ =>
     cases x <;> try contradiction
     all_goals
-      rw [residual] at ok
+      rw [residualWith] at ok
       obtain ⟨_,read,_⟩ := Option.bind_eq_some_iff.mp ok
       simp [Eliminators.refs,ih read]
   | _ => contradiction
 
 theorem object_closed (ok : object rows stop ty) : Scoped 0 ty := by
+  unfold object at ok
   suffices ∀ d i, Eliminators.Ref.bound i ∉ Eliminators.refs d ty from
     fun i mem => False.elim (this 0 i mem)
-  induction ty using object.induct with
+  induction ty using objectWith.induct with
   | case1 q a b l r =>
-    rw [object,Bool.and_eq_true] at ok
+    rw [objectWith,Bool.and_eq_true] at ok
     intro d i
     simp [Eliminators.refs,l ok.1,r ok.2]
   | case2 t np =>
-    rw [object.eq_2 _ _ _ np,decide_eq_true_eq] at ok
+    rw [objectWith.eq_2 _ _ _ _ np,decide_eq_true_eq] at ok
     exact residual_closed ok
 
 #print axioms object_closed
@@ -340,6 +347,19 @@ theorem classify_ok (hit : classify rows stop ty fuel = some (c,left))
 
 theorem classify_lt (hit : classify rows stop ty fuel = some (c,left)) : left < fuel :=
   (unconditional hit (arrayPrefix rows stop)).2.2
+
+-- A declaration checks the written proposition, independently of
+-- whether later selected bodies can yield a decision for it.
+private def facts : Array Entry := #[⟨"a",.nat,[]⟩,⟨"b",.nat,[]⟩,⟨"t",.universe,[]⟩]
+
+#guard formed facts 2 (.app (.app .lt (.num 1)) (.atom 4))
+#guard formed facts 2 (.app (.app .ne (.atom 3)) (.atom 3))
+#guard formed facts 2 (.pi .one (.app (.app .lt (.atom 3)) (.atom 4)) .nat)
+#guard (classify facts 2 (.app (.app .ne (.atom 3)) (.atom 4)) 1000).isSome
+#guard !formed facts 1 (.app (.app .lt (.num 1)) (.atom 4))
+#guard !formed facts 3 (.app (.app .ne (.atom 5)) (.num 0))
+#guard !formed facts 2 (.app (.app .lt (.atom 4)) (.num (2^256)))
+#guard !object facts 2 (.app (.app .ne (.atom 3)) (.atom 4))
 
 #print axioms classifyWith_ok
 #print axioms classify_lt

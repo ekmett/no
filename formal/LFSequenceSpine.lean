@@ -1,3 +1,4 @@
+import ChoiceGuard
 import LFSequenceNumeral
 import LFSequenceCallback
 import LFRelativeVisibility
@@ -8,6 +9,7 @@ namespace No.LFSequencePlan
 set_option autoImplicit false
 open Explicit (Raw)
 open LFRelative (Entry)
+open ChoiceRelation.Resolved (Guard Comparison)
 
 -- Keep distinct earlier names, even when their bodies agree. Only
 -- operand positions may need conversion. Family heads remain fixed.
@@ -47,11 +49,12 @@ structure Spine where
   binders : List String
   depth : Nat
   literals : Requests := []
+  guards : List Guard := []
 
 def beginAt (ds : Array Entry) (stop i : Nat) : Option Spine := do
   let ty ← Schema.prior ds stop i
   let decl ← ds[i-3]?
-  return ⟨.atom i,ty,[],decl.binders,1,[]⟩
+  return ⟨.atom i,ty,[],decl.binders,1,[],[]⟩
 
 def Spine.operandType (ds : Array Entry) (stop : Nat) (a : Raw) : Raw → Option Raw
   | .lam _ | .app .. | .decide => some a
@@ -73,14 +76,35 @@ def Spine.argument (ds : Array Entry) (stop : Nat) (tags : List String)
 def Spine.direct (start stop : Nat) (a x actual : Raw) : Option Requests :=
   match x with
   | .lam _ | .app .. | .decide => some []
-  | _ => if (a = .universe ∨ LFRelative.closedComparison a) ∧ actual = a then some []
+  | _ => if (a = .universe ∨ LFRelative.comparison a) ∧ actual = a then some []
          else matchType start stop a actual
 
-def Spine.admit (ds : Array Entry) (stop : Nat) (q : Kernel.Grade)
+def namedGuard (ds : Array Entry) (start stop i n : Nat) (test : Comparison) :
+    Option (List Guard) := do
+  guard (start+3 ≤ i ∧ i < stop+3 ∧ n < 2^256)
+  guard (Schema.prior ds stop i = some .nat)
+  return [⟨i-(start+3),test⟩]
+
+-- Each conditional decision has exactly one earlier natural and one
+-- literal. Register the earlier source address, never a guessed value.
+def decisionGuards (ds : Array Entry) (start stop : Nat) : Raw → Option (List Guard)
+  | .app (.app .lt (.atom i)) (.num n) => namedGuard ds start stop i n (.below n)
+  | .app (.app .lt (.num n)) (.atom i) => namedGuard ds start stop i n (.above n)
+  | .app (.app .ne (.atom i)) (.num n)
+  | .app (.app .ne (.num n)) (.atom i) => namedGuard ds start stop i n (.unequal n)
+  | a => if LFRelative.affirmative a then some [] else none
+
+def Spine.obligations (ds : Array Entry) (start stop : Nat) (a : Raw) : Raw → List Guard
+  | .decide => (decisionGuards ds start stop a).getD []
+  | _ => []
+
+def Spine.admit (ds : Array Entry) (start stop : Nat) (q : Kernel.Grade)
     (a x : Raw) (fuel : Nat) : Option (Bool × Nat) :=
   match x with
   | .lam _ | .app .. => callbackCheck ds stop q a x fuel
-  | .decide => LFRelative.decisionTrial a fuel
+  | .decide => do
+    let k ← LFRelative.Meter.reserve a fuel
+    return ((decisionGuards ds start stop a).isSome,k.val)
   | _ => some (decide (a = .universe → q = .zero),fuel)
 
 def Spine.matchDomain (start stop : Nat) (a x actual : Raw) : Option (Requests × Requests) :=
@@ -116,10 +140,11 @@ def Spine.step (ds : Array Entry) (start stop : Nat) (s : Spine)
   let (result,n) ← compareDomain start stop a x actual mixed cost left
   let some (asks,lits) := result | return (none,n)
   guard (s.depth < 256)
-  let (pass,k) ← admit ds stop q a x n
+  let (pass,k) ← admit ds start stop q a x n
   if !pass then return (none,k)
   let (ty,r) ← (LFRelative.Meter.subst [x] body k).map Subtype.val
-  return (some ⟨.app s.term x,ty,asks ++ s.needs,tags,s.depth+1,lits ++ s.literals⟩,r)
+  return (some ⟨.app s.term x,ty,asks ++ s.needs,tags,s.depth+1,lits ++ s.literals,
+    obligations ds start stop a x ++ s.guards⟩,r)
 
 def Spine.push (ds : Array Entry) (start stop : Nat) (s : Spine) (j fuel : Nat) :=
   s.step ds start stop (.atom j) false fuel

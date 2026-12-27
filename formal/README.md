@@ -2983,6 +2983,23 @@ This guarantees a decision for the admitted finite relation. It does
 not bound the cost of later proof checks or guarantee that the default
 allowance suffices.
 
+A [unary guard](ChoiceGuard.lean) constrains an earlier natural
+selection only when its own proof candidate is chosen. For example,
+a use of `decide` at `lt 1 n` needs a selected numeral greater than
+one. A different proof in the same row can leave `n` unconstrained.
+The [lowering](ChoiceResolvedGuard.lean) labels each earlier choice
+by whether its key passes the comparison. An alias uses the resolved
+key row, with its original name still selected at the source position.
+An opaque name or a stopped application cannot satisfy a numeric guard.
+
+[`guardedLower_exact`](ChoiceResolvedGuardSound.lean) proves both
+directions for the original ordinals and their canonical auxiliary
+choices. The existing partial links implement activation, without
+enumerating pairs of operands. [`Target.guarded_graph`](LFSequencePlanSound.lean)
+preserves an authenticated graph when a filtered selection already
+satisfies its own guards and is reindexed into a wider resolved or
+guarded table. Its operand digits remain unchanged.
+
 The [retained width bound](ChoiceWidth.lean) holds even for inconsistent
 observations. Once the complete framed plan round-trips through the plan
 reader, [both Gold modes](ChoiceReady.lean) keep the same statement.

@@ -5,10 +5,52 @@ import LFSequenceNumeralSound
 namespace No.LFSequencePlan
 set_option autoImplicit false
 open Explicit (Raw)
+open ChoiceRelation.Resolved (Guard Comparison)
 open LFRelative (Entry Derives)
 open LFRelative.Sequence (History scope)
 
 variable {ds : Array Entry} {start stop : Nat} {goal ty t : Raw} {xs : Requests}
+
+abbrev Guards (ds : Array Entry) (past : History) (start _stop : Nat) (gs : List Guard) :=
+  ∀ g ∈ gs, ∃ n, n < 2^256 ∧ g.test.accept n ∧
+    Eliminators.Forward (scope ds past).env (.atom (start+3+g.row)) (.num n)
+
+private theorem namedGuard_ok (past : History) (sz : past.size = stop)
+    {i n : Nat} {test : Comparison} {gs : List Guard}
+    (hit : namedGuard ds start stop i n test = some gs) (sat : Guards ds past start stop gs) :
+    Derives (scope ds past) (.atom i) .nat .skip ∧ n < 2^256 ∧
+    ∃ m, m < 2^256 ∧ test.accept m ∧
+      Eliminators.Forward (scope ds past).env (.atom i) (.num m) := by
+  simp [namedGuard,guard,Option.bind_eq_some_iff] at hit
+  obtain ⟨⟨lo,_,small⟩,typed,rfl⟩ := hit
+  subst stop
+  refine ⟨.global (Schema.prior_ok typed),small,?_⟩
+  have read := sat _ (.head _)
+  dsimp only at read
+  rw [show start+3+(i-(start+3)) = i by omega] at read
+  exact read
+
+theorem decisionGuards_ok (past : History) (sz : past.size = stop)
+    {a : Raw} {gs : List Guard} (hit : decisionGuards ds start stop a = some gs)
+    (sat : Guards ds past start stop gs) : Derives (scope ds past) .decide a .skip := by
+  unfold decisionGuards at hit
+  split at hit
+  · obtain ⟨_,small,m,bound,ok,path⟩ := namedGuard_ok past sz hit sat
+    exact .convert (.decision (.less bound small (.ltYes (of_decide_eq_true ok))))
+      ⟨_,.refl,.app (.app .refl path) .refl⟩
+  · obtain ⟨_,small,m,bound,ok,path⟩ := namedGuard_ok past sz hit sat
+    exact .convert (.decision (.less small bound (.ltYes (of_decide_eq_true ok))))
+      ⟨_,.refl,.app (.app .refl .refl) path⟩
+  · obtain ⟨_,small,m,bound,ok,path⟩ := namedGuard_ok past sz hit sat
+    exact .convert (.decision (.different bound small (.neYes (of_decide_eq_true ok))))
+      ⟨_,.refl,.app (.app .refl path) .refl⟩
+  · obtain ⟨_,small,m,bound,ok,path⟩ := namedGuard_ok past sz hit sat
+    exact .convert (.decision (.different small bound (.neYes (Ne.symm (of_decide_eq_true ok)))))
+      ⟨_,.refl,.app (.app .refl .refl) path⟩
+  · split at hit <;> try contradiction
+    exact .decision (LFRelative.affirmative_ok.mp (by assumption))
+
+#print axioms decisionGuards_ok
 
 theorem matches_goal (past : History) {nested : Bool}
     (ok : matchSpines start stop nested goal ty = some xs)
@@ -70,16 +112,18 @@ theorem matches_goal (past : History) {nested : Bool}
 open EventText.CoreReduct (dimensions)
 variable {s next : Spine} {j fuel left : Nat}
 
-def Spine.Admitted (ds : Array Entry) (stop : Nat) (q : Kernel.Grade) (a x : Raw) :=
-  ∃ fuel left, admit ds stop q a x fuel = some (true,left)
+def Spine.Admitted (ds : Array Entry) (start stop : Nat) (q : Kernel.Grade) (a x : Raw) :=
+  ∃ fuel left, admit ds start stop q a x fuel = some (true,left)
 
 private theorem Spine.admit_le {q : Kernel.Grade} {a x : Raw} {pass : Bool}
-    (hit : admit ds stop q a x fuel = some (pass,left)) : left ≤ fuel := by
+    (hit : admit ds start stop q a x fuel = some (pass,left)) : left ≤ fuel := by
   unfold admit at hit
   split at hit
   · exact Nat.le_of_lt (callbackCheck_lt hit)
   · exact Nat.le_of_lt (callbackCheck_lt hit)
-  · exact Nat.le_of_lt (LFRelative.decisionTrial_ok hit).1
+  · obtain ⟨n,_,done⟩ := Option.bind_eq_some_iff.mp hit
+    cases done
+    exact Nat.le_of_lt n.property
   · cases hit; exact Nat.le_refl _
 
 -- A successful push records exactly the tagged product consumed and
@@ -92,9 +136,9 @@ def Spine.Progress (ds : Array Entry) (start stop : Nat) (s : Spine) (x : Raw)
     LFRelative.Readback.split a tail = some (shape,tags) ∧
     operandType ds stop a x = some actual ∧ matchDomain start stop a x actual = some (asks,lits) ∧
     next = ⟨.app s.term x,Eliminators.instantiate [x] 0 body,asks ++ s.needs,
-      tags,s.depth+1,lits ++ s.literals⟩ ∧ next.depth ≤ 256 ∧
+      tags,s.depth+1,lits ++ s.literals,obligations ds start stop a x ++ s.guards⟩ ∧ next.depth ≤ 256 ∧
     (dimensions next.ty).1 ≤ 32768 ∧ (dimensions next.ty).2 ≤ 256 ∧
-    Admitted ds stop q a x
+    Admitted ds start stop q a x
 
 variable {x : Raw} {mixed : Bool}
 
@@ -210,7 +254,7 @@ private theorem earlier (hit : Schema.prior ds stop j = some ty) :
 def Spine.Typed (ds : Array Entry) (start stop : Nat) (s : Spine) :=
   LFRelative.InScope stop s.term ∧
   ∀ past : History, past.size = stop → Satisfied ds past start stop s.needs →
-    Literals ds past start stop s.literals →
+    Literals ds past start stop s.literals → Guards ds past start stop s.guards →
     ∃ u, Derives (scope ds past) s.term s.ty u ∧ Usage.run u [] = some []
 
 theorem beginAt_ok (hit : beginAt ds stop j = some s) :
@@ -218,20 +262,21 @@ theorem beginAt_ok (hit : beginAt ds stop j = some s) :
   simp [beginAt,Option.bind_eq_some_iff] at hit
   obtain ⟨a,read,d,_,rfl⟩ := hit
   refine ⟨rfl,earlier read,?_⟩
-  intro past sz _ _
+  intro past sz _ _ _
   subst stop
   exact ⟨_,.global (Schema.prior_ok read),rfl⟩
 
 private theorem operand {a : Raw} {q : Kernel.Grade}
     (hit : Spine.operandType ds stop a x = some ty)
-    (auth : Spine.Admitted ds stop q a x) :
+    (auth : Spine.Admitted ds start stop q a x) :
     LFRelative.InScope stop x ∧
       ∀ past : History, past.size = stop →
+        Guards ds past start stop (Spine.obligations ds start stop a x) →
         ∃ u, Derives (scope ds past) x ty u ∧ Usage.run (Quantitative.arg q u) [] = some [] := by
   cases x with
   | atom j =>
     refine ⟨earlier hit,?_⟩
-    intro past sz
+    intro past sz _
     subst stop
     exact ⟨_,.global (Schema.prior_ok hit),by cases q <;> rfl⟩
   | num n =>
@@ -239,20 +284,24 @@ private theorem operand {a : Raw} {q : Kernel.Grade}
     split at hit <;> try contradiction
     cases hit
     exact ⟨by simp [LFRelative.InScope,Eliminators.refs],
-      fun _ _ => ⟨_,.numeral,by cases q <;> rfl⟩⟩
+      fun _ _ _ => ⟨_,.numeral,by cases q <;> rfl⟩⟩
   | decide =>
     cases hit
     obtain ⟨fuel,left,pass⟩ := auth
     rw [Spine.admit] at pass
-    have truth := (LFRelative.decisionTrial_ok pass).2.mp rfl
-    exact ⟨by simp [LFRelative.InScope,Eliminators.refs],
-      fun _ _ => ⟨_,.decision truth,by cases q <;> rfl⟩⟩
+    obtain ⟨n,_,done⟩ := Option.bind_eq_some_iff.mp pass
+    have allowed := (congrArg Prod.fst (Option.some.inj done))
+    obtain ⟨gs,hit⟩ := Option.isSome_iff_exists.mp allowed
+    refine ⟨by simp [LFRelative.InScope,Eliminators.refs],?_⟩
+    intro past sz valid
+    rw [Spine.obligations,hit] at valid
+    exact ⟨_,decisionGuards_ok past sz hit valid,by cases q <;> rfl⟩
   | lam | app =>
     cases hit
     obtain ⟨fuel,left,pass⟩ := auth
     rw [Spine.admit] at pass
     exact ⟨((callbackCheck_iff pass).mp rfl).2.2.1,
-      fun past sz => (callbackCheck_ok past sz pass).2⟩
+      fun past sz _ => (callbackCheck_ok past sz pass).2⟩
   | _ => contradiction
 
 private theorem domain (past : History) {ls : Requests}
@@ -283,13 +332,14 @@ theorem Spine.Progress.typed (step : Progress ds start stop s x next)
   constructor
   · simpa [LFRelative.InScope,Eliminators.refs,List.mem_append,or_imp,forall_and]
       using And.intro prev.1 seen
-  intro past sz conditions nums
+  intro past sz conditions nums guards
   obtain ⟨here,rest⟩ := List.forall_mem_append.mp conditions
   obtain ⟨extra,prior⟩ := List.forall_mem_append.mp nums
-  obtain ⟨u,fn,usage⟩ := prev.2 past sz rest prior
+  obtain ⟨front,back⟩ := List.forall_mem_append.mp guards
+  obtain ⟨u,fn,usage⟩ := prev.2 past sz rest prior back
   rw [prod] at fn
   obtain ⟨v,l,r⟩ := domain past read arg here extra
-  obtain ⟨_,actual,used⟩ := typed past sz
+  obtain ⟨_,actual,used⟩ := typed past sz front
   refine ⟨_,.app fn (.convert actual ⟨v,r,l⟩),?_⟩
   rw [Usage.run,usage,Option.bind_some,used]
 
@@ -341,10 +391,11 @@ theorem inferSpine_ok (hit : inferSpine ds start stop t fuel = some (s,left)) :
 
 theorem inferSpine_typed (past : History) (sz : past.size = stop)
     (hit : inferSpine ds start stop t fuel = some (s,left))
-    (ok : Satisfied ds past start stop s.needs) (nums : Literals ds past start stop s.literals) :
+    (ok : Satisfied ds past start stop s.needs) (nums : Literals ds past start stop s.literals)
+    (sat : Guards ds past start stop s.guards) :
     ∃ u, Derives (scope ds past) t s.ty u ∧ Usage.run u [] = some [] := by
   obtain ⟨_,rfl,typed⟩ := inferSpine_ok hit
-  exact typed.2 past sz ok nums
+  exact typed.2 past sz ok nums sat
 
 -- A hidden index fixes the next premise and the result. Even when
 -- the premise constrains an earlier binding to 1, its name survives.
@@ -368,6 +419,19 @@ private def replaySample (i : Raw) :=
 #guard (replaySample (.atom 8)).isNone
 #guard (Spine.operandType sample 5 .nat (.num (2^256))).isNone
 #guard (inferSpine sample 4 5 (.app (.app (.atom 6) (.num 1)) (.num 1)) 10000).isNone
+
+-- The lexical slot survives until its actual choice is known. Changing
+-- the orientation changes which choices work, never the slot number.
+private def eligible (a : Raw) (key : Nat) :=
+  (decisionGuards sample 4 5 a).any fun gs => gs.all (·.allows key)
+
+#guard eligible (.app (.app .lt (.num 1)) (.atom 7)) 3
+#guard !eligible (.app (.app .lt (.num 1)) (.atom 7)) 2
+#guard eligible (.app (.app .lt (.atom 7)) (.num 1)) 1
+#guard !eligible (.app (.app .lt (.atom 7)) (.num 1)) 0
+#guard !eligible (.app (.app .ne (.atom 7)) (.num 1)) (2^256+1)
+#guard !eligible (.app (.app .ne (.num 1)) (.atom 8)) 3
+#guard !eligible (.app (.app .lt (.num 1)) (.var 0)) 3
 
 #print axioms matches_goal
 #print axioms Spine.push_preserved

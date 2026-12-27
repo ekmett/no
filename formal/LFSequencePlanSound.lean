@@ -2,6 +2,7 @@ import PlanLayout
 import LFSequencePlan
 import LFSequencePortSound
 import ChoiceResolvedSound
+import ChoiceResolvedGuardSound
 
 /- Successful arithmetic replay recovers all the selected bodies
    before any LF claims are made. Conversely, every feasible selection
@@ -244,15 +245,50 @@ private theorem lift_digits (keep : Candidate → Bool) (hit : choose (rows.map 
         exact ⟨j,rfl,read⟩
       exact located i row l d slot digit sel
 
+private theorem guards_follow (keep : Candidate → Bool) {ks keys}
+    (located : ∀ (i : Nat) (r : Row) (k : Nat) (c : Candidate),
+      rows[i]? = some r → ks[i]? = some k → r[k]? = some c →
+        ∃ j, js[i]? = some j ∧ (r.filter keep)[j]? = some c)
+    (met : Resolved.Holds (demands (rows.map (List.filter keep))) js keys) :
+    Resolved.Holds (demands rows) ks keys := by
+  intro check mem active
+  obtain ⟨⟨row,i⟩,inRows,cs⟩ := List.mem_flatMap.mp mem
+  obtain ⟨⟨c,k⟩,inRow,gs⟩ := List.mem_flatMap.mp cs
+  obtain ⟨g,guarded,rfl⟩ := List.mem_map.mp gs
+  have site := List.mk_mem_zipIdx_iff_getElem?.mp inRows
+  obtain ⟨j,digit,pick⟩ := located i row k c site active (List.mk_mem_zipIdx_iff_getElem?.mp inRow)
+  refine met ⟨i,j,g⟩ (List.mem_flatMap.mpr ⟨(row.filter keep,i),?_,?_⟩) digit
+  · exact List.mk_mem_zipIdx_iff_getElem?.mpr (by simp [site])
+  · exact List.mem_flatMap.mpr ⟨(c,j),List.mk_mem_zipIdx_iff_getElem?.mpr pick,
+      List.mem_map.mpr ⟨g,guarded,rfl⟩⟩
+
+private theorem earlier_filter {keep : Candidate → Bool}
+    (ordered : Resolved.Earlier base (factors rows)) :
+    Resolved.Earlier base (factors (rows.map (List.filter keep))) := by
+  refine ⟨ordered.1,?_⟩
+  intro i r selected v mem
+  simp only [factors,List.getElem?_map,Option.map_map,Option.map_eq_some_iff] at selected
+  obtain ⟨row,read,rfl⟩ := selected
+  obtain ⟨c,inRow,rfl⟩ := List.mem_map.mp mem
+  exact ordered.2 i _ (by unfold factors; rw [List.getElem?_map,read]; rfl) _
+    (List.mem_map.mpr ⟨c,(List.mem_filter.mp inRow).1,rfl⟩)
+
 private theorem transport (keep : Candidate → Bool) {ks}
     (valid : Resolved.Valid base (factors (rows.map (List.filter keep))) js)
     (small : ChoiceTape.Within (rows.map List.length) ks)
     (located : ∀ (i : Nat) (r : Row) (k : Nat) (c : Candidate),
       rows[i]? = some r → ks[i]? = some k → r[k]? = some c →
         ∃ j, js[i]? = some j ∧ (r.filter keep)[j]? = some c) :
-    Resolved.Valid base (factors rows) ks := by
+    Resolved.Valid base (factors rows) ks ∧
+      (Resolved.Earlier base (factors rows) →
+        Resolved.computed base (factors rows) ks =
+          Resolved.computed base (factors (rows.map (List.filter keep))) js) := by
   obtain ⟨keys,good⟩ := valid
-  refine ⟨keys,?_,?_,?_,?_⟩
+  suffices moved : Resolved.Realizes base (factors rows) ks keys by
+    exact ⟨⟨keys,moved⟩,fun prior =>
+      (Resolved.unique prior moved.within ⟨moved.length,moved.values⟩).trans
+        (Resolved.unique (earlier_filter prior) good.within ⟨good.length,good.values⟩).symm⟩
+  refine ⟨?_,?_,?_,?_⟩
   · simpa [Resolved.widths,factors,Function.comp_def] using small
   · simpa [factors] using good.length
   · intro i r k v slot digit value
@@ -276,7 +312,7 @@ theorem extend_selection (keep : Candidate → Bool)
     ∃ ks, Resolved.Valid base (factors rows) ks ∧ choose rows ks = some ts ∧
       goals rows ks = goals (rows.map (List.filter keep)) js := by
   obtain ⟨ks,selected,sameGoals,small,located⟩ := lift_digits keep hit
-  exact ⟨ks,transport keep valid small located,selected,sameGoals⟩
+  exact ⟨ks,(transport keep valid small located).1,selected,sameGoals⟩
 
 -- Reindex only the branch. Its operand digits still denote exactly
 -- the same actual goal, head, and ordered names in the larger table.
@@ -324,7 +360,49 @@ theorem extend_draw (keep : Candidate → Bool) {gs ds}
   obtain ⟨_,hit⟩ := can_open (rows:=rows.map (List.filter keep)) (js:=js) (by
     simpa [Resolved.widths,factors,Function.comp_def] using valid.choose_spec.within)
   obtain ⟨ks,_,_,small,located⟩ := lift_digits keep hit
-  exact ⟨ks,transport keep valid small located,redraw keep small located drawn⟩
+  exact ⟨ks,(transport keep valid small located).1,redraw keep small located drawn⟩
+
+-- The branch moves to its larger row but carries the same guard
+-- requirements and port digits. Unselected new branches impose none.
+theorem Target.guarded_ports {source path : String} (t : Target source path)
+    (keep : Candidate → Bool) (wide : t.problem.tier ≠ .immediate) {gs ds}
+    (valid : Resolved.Valid (Label.base t.problem.start) (factors (t.problem.rows.map (List.filter keep))) js)
+    (met : Resolved.Holds (demands (t.problem.rows.map (List.filter keep))) js
+      (Resolved.computed (Label.base t.problem.start) (factors (t.problem.rows.map (List.filter keep))) js))
+    (drawn : Template.draw (table (t.problem.rows.map (List.filter keep))) js ds = some (gs,ts)) :
+    ∃ words, Record.check t.tape words = true ∧ t.decodePair words = some (gs,ts) := by
+  obtain ⟨_,hit⟩ := can_open (rows:=t.problem.rows.map (List.filter keep)) (js:=js) (by
+    simpa [Resolved.widths,factors,Function.comp_def] using valid.choose_spec.within)
+  obtain ⟨ks,_,_,small,located⟩ := lift_digits keep hit
+  obtain ⟨kept,same⟩ := transport keep valid small located
+  apply t.complete_draw (js:=ks) _ (redraw keep small located drawn)
+  cases kind : t.problem.tier with
+  | immediate => contradiction
+  | resolved => exact kept
+  | guarded checks =>
+    have ordered := t.problem.lowered
+    have active := t.problem.activation
+    rw [kind] at ordered active
+    change checks = _ at active
+    refine ⟨kept,?_⟩
+    rw [same (Resolved.guardedLower_earlier ordered),active]
+    exact guards_follow keep located met
+
+theorem Target.guarded_graph {source path dag : String} (t : Target source path)
+    (keep : Candidate → Bool) (wide : t.problem.tier ≠ .immediate) {ds}
+    (valid : Resolved.Valid (Label.base t.problem.start) (factors (t.problem.rows.map (List.filter keep))) js)
+    (met : Resolved.Holds (demands (t.problem.rows.map (List.filter keep))) js
+      (Resolved.computed (Label.base t.problem.start) (factors (t.problem.rows.map (List.filter keep))) js))
+    {roots : List LFRelative.Sequence.Root}
+    (auth : authenticate t.s dag = some roots)
+    (drawn : Template.draw (table (t.problem.rows.map (List.filter keep))) js ds =
+      some (roots.map LFRelative.Sequence.Root.actual,roots.map LFRelative.Sequence.Root.term)) :
+    ∃ words, t.project dag = some words := by
+  obtain ⟨ws,ok,pair⟩ := t.guarded_ports keep wide valid met drawn
+  exact ⟨ws,t.project_iff.mpr ⟨_,auth,ok,by simp [Target.decode,pair],by simp [Target.actuals,pair]⟩⟩
+
+#print axioms Target.guarded_ports
+#print axioms Target.guarded_graph
 
 theorem Target.restricted_ports {source path : String} (t : Target source path)
     (keep : Candidate → Bool) (wide : t.problem.tier = .resolved) {gs ds}

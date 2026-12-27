@@ -1534,18 +1534,20 @@ qy : q y
     proof.unlink()
 
     def checked_solution():
-        term.write_bytes(run(lean, "--spine-proof", source))
+        shown = run(lean, "--spine-proof", source)
+        term.write_bytes(shown)
         run(check, "--verify-proof", term, source)
         term.unlink()
+        return shown
 
-    def graph_and_search(text, changed):
+    def graph_and_search(text, changed, *, binding=None):
         source.write_text(text)
         public = run(lean, "--spine-plan", source)
         graph = run(no, "--proof-graph", source)
         dag.write_bytes(graph)
         run(check, "--verify-proof", dag, source)
         record.write_bytes(run(lean, "--spine-values", dag, source))
-        read_caller(source)
+        projected = read_caller(source)
         record.unlink()
         issue(source, "plain")
         dag.unlink()
@@ -1553,7 +1555,9 @@ qy : q y
         verify(source, "plain", claim=claim)
         refuse("plain", source.name, changed.encode())
         proof.unlink()
-        checked_solution()
+        solved = checked_solution()
+        if binding is not None:
+            assert projected.splitlines()[0] == solved.splitlines()[0] == binding
         run(projection, "--prove-gold-spine", "plain", source, proof)
         plan.write_bytes(public)
         verify(source, "plain", claim=claim)
@@ -1603,6 +1607,41 @@ join : lt 1 2 -> token -> win
     checked_solution()
     assert b"num 1\n" in graph and b"decide\n" in graph
     dag.write_bytes(graph.replace(b"num 1\n", b"num 3\n"))
+    issue(source, "plain", reject=True)
+    assert not proof.exists()
+    dag.unlink()
+
+    # Only 2 has a mark and is greater than 1. Check the decision
+    # as an earlier binding and as a proof operand.
+    natural = ("mark : nat -> type\none : mark 1\ntwo : mark 2\n"
+               "q : nat -> type\n%synth n : nat\n")
+    bound = natural + "%synth test : lt 1 n\n%query mark n\n"
+    applied = natural + "accept : lt 1 n -> q n\n%query q n\n"
+    graph_and_search(bound, bound.replace("lt 1 n", "lt 0 n"), binding=b"n = 2")
+    graph_and_search(applied, applied.replace("%query q n", "%query mark n"))
+
+    # The comparison constrains only the branch that uses accept.
+    # The record for skip must fail against the graph for accept.
+    source.write_text(applied.replace("%synth n", "skip : q 0\n%synth n"))
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    for n, answer in ((0, "skip"), (2, "(accept decide)")):
+        term.write_text(f"n = {n}\n%check {answer} : (q n)\n")
+        dag.write_bytes(run(check, "--compile-proof", term, source))
+        term.unlink()
+        if n == 2:
+            run(lean, "--link-spine", source, plan, record, dag, reject=True)
+        record.write_bytes(run(lean, "--spine-values", dag, source))
+        run(lean, "--link-spine", source, plan, record, dag)
+        read_caller(source)
+    record.unlink()
+    plan.unlink()
+
+    # Changing the earlier result alone invalidates the decision.
+    # Reject the graph even though skip proves q 0.
+    graph = dag.read_bytes()
+    assert b"num 2\n" in graph
+    dag.write_bytes(graph.replace(b"num 2\n", b"num 0\n"))
+    run(lean, "--spine-values", dag, source, reject=True)
     issue(source, "plain", reject=True)
     assert not proof.exists()
     dag.unlink()
