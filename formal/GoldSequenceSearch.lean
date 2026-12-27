@@ -1,7 +1,7 @@
 import ChoiceSearchCost
 import GoldSequenceSound
 
-/- Search over the published rows. The allowance variant below retains
+/- Search over the original logical rows. The allowance variant below retains
    only the success case of the actual solver. It is used in proofs,
    never to select a different budget for the command line. -/
 namespace No.LFSequencePlan.Target
@@ -21,8 +21,7 @@ theorem solveAt_default : t.solveAt 1000000 = t.solve.toOption := by
   | _ => rfl
 
 theorem preflight : ChoiceRelation.preflight t.problem.sizes t.problem.tests := by
-  obtain ⟨ok,room,_⟩ := ChoiceRelation.built t.built
-  exact ChoiceRelation.room_preflight ok room
+  exact Encoding.preflight t.built
 
 -- Even auxiliary digits are recovered from the same checked record.
 theorem encoded {valid : ChoiceRelation.Valid t.problem.sizes t.problem.tests js}
@@ -30,7 +29,7 @@ theorem encoded {valid : ChoiceRelation.Valid t.problem.sizes t.problem.tests js
     ∃ words cells, t.solveAt fuel = some words ∧
       Record.prepare t.tape words = some cells ∧ Record.check t.tape words = true ∧
       t.block.decode (Record.values cells) = js := by
-  obtain ⟨words,hit⟩ := Option.isSome_iff_exists.mp ((ChoiceRelation.encode_iff t.built).mpr valid)
+  obtain ⟨words,hit⟩ := Option.isSome_iff_exists.mp (t.encode_iff.mpr valid)
   obtain ⟨cells,read⟩ := t.exact_record.mp hit
   exact ⟨words,cells,by simp [solveAt,found,hit],read⟩
 
@@ -51,13 +50,6 @@ theorem solveAt_answers (ok : t.solveAt fuel = some ws) :
   split at ok <;> try contradiction
   have pass := (t.exact_record.mp ok).choose_spec.2.1
   exact ⟨pass,t.answers pass⟩
-
-private theorem record_choices :
-    (∃ words, Record.check t.tape words = true) ↔
-      ∃ js, ChoiceRelation.Valid t.problem.sizes t.problem.tests js := by
-  rw [← ChoiceRelation.satisfiable_iff t.built,t.layout]
-  exact exists_congr fun _ => ChoiceRelation.framed_iff t.built
-    (LFRelative.Tagged.frame_bound 13 (by decide) t.sourceSize path)
 
 private theorem found_iff :
     (∃ words, t.solveAt fuel = some words) ↔
@@ -88,7 +80,7 @@ theorem solve_iff
     (finished : ChoiceRelation.search t.problem.sizes t.problem.tests ≠ .exhausted) :
     (∃ words, t.solve = .ok words) ↔ ∃ words, Record.check t.tape words = true := by
   have found := (t.found_iff (fuel:=1000000)).trans
-    ((ChoiceRelation.search_complete t.preflight finished).trans t.record_choices.symm)
+    ((ChoiceRelation.search_complete t.preflight finished).trans t.logical_iff.symm)
   rw [t.solveAt_default] at found
   rw [← found]
   cases t.solve <;> simp [Except.toOption]
@@ -99,7 +91,7 @@ theorem solveAt_funded
     ChoiceRelation.search t.problem.sizes t.problem.tests fuel ≠ .exhausted ∧
     ((∃ words, t.solveAt fuel = some words) ↔ ∃ words, Record.check t.tape words = true) := by
   obtain ⟨done,_,same⟩ := ChoiceRelation.search_funded t.preflight paid room
-  exact ⟨done,t.found_iff.trans (same.trans t.record_choices.symm)⟩
+  exact ⟨done,t.found_iff.trans (same.trans t.logical_iff.symm)⟩
 
 theorem solveAt_total :
     ∃ bound, ∀ fuel ≥ bound,
@@ -108,7 +100,7 @@ theorem solveAt_total :
   obtain ⟨bound,total⟩ := ChoiceRelation.search_total t.preflight
   refine ⟨bound,fun fuel room => ?_⟩
   obtain ⟨done,_,same⟩ := total fuel room
-  exact ⟨done,t.found_iff.trans (same.trans t.record_choices.symm)⟩
+  exact ⟨done,t.found_iff.trans (same.trans t.logical_iff.symm)⟩
 
 #print axioms solveAt_default
 #print axioms encoded

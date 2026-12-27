@@ -470,6 +470,8 @@ roots = [
   "LFSequencePort",
   "LFSequencePortSound",
   "LFSequenceBuilder",
+  "LFSequenceTape",
+  "LFSequenceTapeSound",
   "LFSequencePlan",
   "LFSequencePlanSound",
   "LFSequenceCaller",

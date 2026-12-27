@@ -1747,6 +1747,16 @@ Filtering never reallocates checking fuel. For a single binding,
 `Tier.wide_single` proves agreement with the flag at its original position.
 Regenerate records and proofs if the public plan changes.
 
+After table selection, [publication](LFSequenceTape.lean) can use a
+smaller physical plan for the same logical choices. The frame still
+binds the original source. If the packed plan fails the slot limit or
+its rendered text fails to decode, publication tries the original
+layout. [`Target.preserved`](LFSequencePlanSound.lean) proves that every
+previously admissible table retains exactly its domain of supplied
+graphs. Record words can change. [`Target.restored`](LFSequencePlanSound.lean)
+recovers the complete original ordinal vector from a checked record
+and re-encodes it to those same words.
+
 [`Target.answers`](LFSequencePlanSound.lean) recovers the selected
 goals and proof terms in order from any accepted record.
 [`Answers.binding` and `Answers.query`](LFSequenceRowsSound.lean)
@@ -1759,6 +1769,11 @@ selected judgment and proves that its goal realizes the source pattern.
 graph and identifies every decoded goal and proof term with its submitted
 root. Selecting `lift token` and selecting `mx px` remain distinct even
 if the former unfolds to the latter.
+
+[`Target.logical_iff`](LFSequencePlanSound.lean) equates existence of
+a checked physical record with feasibility of the logical table.
+Only discovery searches that table. Publication and verification
+do not run the choice solver.
 
 A successfully published target already meets the search preflight.
 If the default selector finishes within its fuel limit,

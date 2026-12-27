@@ -3,7 +3,7 @@ import LFSequencePort
 import LFSequenceBuilder
 import LFRelativeFrame
 import BoundaryText
-import ChoiceFrame
+import LFSequenceTape
 import ChoiceSearch
 
 /- The statement is the original public source, with the same
@@ -25,7 +25,8 @@ structure Target (source path : String) where
   problem : Problem s
   compiled : compile s ((source.utf8ByteSize+30)/31 + 2) = some problem
   block : ChoiceRelation.Tape
-  built : ChoiceRelation.build problem.sizes problem.tests = some block
+  built : (Encoding.place ⟨problem.sizes,problem.tests⟩
+    (LFRelative.Tagged.frameData 13 source path)).map Encoding.Published.block = some block
   tape : Record.Plan
   layout : tape = ChoiceRelation.framed block (LFRelative.Tagged.frameData 13 source path)
   text : String
@@ -50,12 +51,11 @@ def publish (loaded : Literate.source path source = .ok code)
     guard (frame ≤ 4096)
     let ⟨p,done⟩ ← (compile s frame).attach
     if active : p.coverage ≠ .stalled then
-      let ⟨b,built⟩ ← (ChoiceRelation.build p.sizes p.tests).attach
-      guard (b.plan.slots.length + frame ≤ 4096)
-      let tape := ChoiceRelation.framed b (LFRelative.Tagged.frameData 13 source path)
-      let text := Compare.render tape
-      if decoded : TextRecord.decodePlan text = some tape then
-        return .ready ⟨small,code,loaded,s,parsed,eligible,p,done,b,built,tape,rfl,text,rfl,decoded,active⟩
+      let post := LFRelative.Tagged.frameData 13 source path
+      let ⟨layout,built⟩ ← (Encoding.place ⟨p.sizes,p.tests⟩ post).attach
+      return .ready ⟨small,code,loaded,s,parsed,eligible,p,done,layout.block,
+        by rw [built]; rfl,ChoiceRelation.framed layout.block post,rfl,layout.text,
+        layout.rendered,layout.decoded,active⟩
     else if many : s.multiple then
       return .incomplete ⟨code,s,loaded,Option.filter_eq_some_iff.mpr ⟨parsed,many⟩⟩
   failure

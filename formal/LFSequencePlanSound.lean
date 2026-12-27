@@ -1,5 +1,6 @@
 import PlanLayout
 import LFSequencePlan
+import LFSequenceTapeSound
 import LFSequencePortSound
 import ChoiceResolvedSound
 import ChoiceResolvedPairSound
@@ -39,11 +40,21 @@ theorem authenticate_ok (ok : authenticate s dag = some roots)
 namespace Target
 variable (t : Target source path)
 
+theorem physical :
+    ∃ w : ChoiceRelation.Pairing.View, ∃ b, ChoiceRelation.build w.sizes w.tests = some b ∧
+      t.tape = ChoiceRelation.framed b (LFRelative.Tagged.frameData 13 source path) := by
+  obtain ⟨w,b,built,plan,_⟩ := Encoding.physical t.built
+  exact ⟨w,b,built,by rw [t.layout]; simp only [ChoiceRelation.framed,plan]⟩
+
+theorem encode_iff : (t.block.encode js).isSome ↔
+    ChoiceRelation.Valid t.problem.sizes t.problem.tests js :=
+  Encoding.encode_iff t.built
+
 theorem exact_record : t.block.encode js = some words ↔ ∃ cells,
     Record.prepare t.tape words = some cells ∧ Record.check t.tape words = true ∧
     t.block.decode (Record.values cells) = js := by
   rw [t.layout]
-  exact ChoiceRelation.framed_exact_iff t.built
+  exact Encoding.exact_iff t.built
     (LFRelative.Tagged.frame_bound 13 (by decide) t.sourceSize path)
 
 theorem solved (ok : t.solve = .ok words) : Record.check t.tape words = true := by
@@ -61,18 +72,48 @@ theorem received (ok : Record.check t.tape words = true) :
       t.block.encode full = some words := by
   obtain ⟨xs,b,r,_⟩ := Record.check_iff.mp ok
   have encoded := t.exact_record.mpr ⟨xs,Record.prepare_iff.mpr ⟨b,r⟩,ok,rfl⟩
-  exact ⟨_,(ChoiceRelation.encode_iff t.built).mp (Option.isSome_iff_exists.mpr ⟨_,encoded⟩),encoded⟩
+  exact ⟨_,t.encode_iff.mp (Option.isSome_iff_exists.mpr ⟨_,encoded⟩),encoded⟩
+
+theorem logical_iff :
+    (∃ ws, Record.check t.tape ws = true) ↔
+      ∃ js, ChoiceRelation.Valid t.problem.sizes t.problem.tests js := by
+  constructor
+  · rintro ⟨_,ok⟩
+    obtain ⟨_,valid,_⟩ := t.received ok
+    exact ⟨_,valid⟩
+  · rintro ⟨_,valid⟩
+    obtain ⟨ws,hit⟩ := Option.isSome_iff_exists.mp (t.encode_iff.mpr valid)
+    exact ⟨ws,(t.exact_record.mp hit).choose_spec.2.1⟩
+
+#print axioms physical
+#print axioms encode_iff
+#print axioms logical_iff
 
 private theorem read_encoded (hit : t.block.encode js = some words) :
     t.decodePair words = t.problem.opening js := by
   obtain ⟨xs,ready,_,same⟩ := t.exact_record.mp hit
   simp [decodePair,ready,same]
 
+-- In particular, unpacking the physical record restores the index of
+-- the selected caller, including its original operand positions.
+theorem restored (ready : Record.prepare t.tape words = some cells)
+    (ok : Record.check t.tape words = true) :
+    let full := t.block.decode (Record.values cells)
+    t.block.encode full = some words ∧ ∃ gs ts, t.decodePair words = some (gs,ts) ∧
+      t.problem.index gs ts = some full ∧ Answers t.s t.problem.start ts gs := by
+  intro full
+  have hit : t.block.encode full = some words := t.exact_record.mpr ⟨cells,ready,ok,rfl⟩
+  have valid := t.encode_iff.mp (Option.isSome_iff_exists.mpr ⟨_,hit⟩)
+  obtain ⟨gs,ts,read,index,typed⟩ := t.problem.decoded valid
+  exact ⟨hit,gs,ts,(t.read_encoded hit).trans read,index,typed⟩
+
+#print axioms restored
+
 theorem opened (ok : Record.check t.tape words = true) :
     ∃ gs ts, t.decodePair words = some (gs,ts) ∧ Answers t.s t.problem.start ts gs := by
-  obtain ⟨_,valid,encoded⟩ := t.received ok
-  obtain ⟨gs,ts,read,_,typed⟩ := t.problem.decoded valid
-  exact ⟨gs,ts,(t.read_encoded encoded).trans read,typed⟩
+  obtain ⟨xs,b,r,_⟩ := Record.check_iff.mp ok
+  obtain ⟨_,gs,ts,read,_,typed⟩ := t.restored (Record.prepare_iff.mpr ⟨b,r⟩) ok
+  exact ⟨gs,ts,read,typed⟩
 
 theorem answers (ok : Record.check t.tape words = true) :
     ∃ ts gs, t.decode words = some ts ∧ t.actuals words = some gs ∧ Answers t.s t.problem.start ts gs := by
@@ -89,7 +130,7 @@ theorem complete_draw {ds : List (List Nat)}
     (rendered : Template.draw (table t.problem.rows) js ds = some (gs,ts)) :
     ∃ ws, Record.check t.tape ws = true ∧ t.decodePair ws = some (gs,ts) := by
   obtain ⟨all,read,_⟩ := t.problem.complete_draw valid rendered
-  obtain ⟨ws,hit⟩ := Option.isSome_iff_exists.mp ((ChoiceRelation.encode_iff t.built).mpr all)
+  obtain ⟨ws,hit⟩ := Option.isSome_iff_exists.mp (t.encode_iff.mpr all)
   exact ⟨ws,(t.exact_record.mp hit).choose_spec.2.1,(t.read_encoded hit).trans read⟩
 
 theorem complete_ports {ds : List (List Nat)}
@@ -107,7 +148,7 @@ theorem completeAt (valid : t.problem.tier.Valid (Label.base t.problem.start) (f
     ∃ ws, Record.check t.tape ws = true ∧ t.decode ws = choose t.problem.rows js ∧
       t.actuals ws = goals t.problem.rows js := by
   obtain ⟨full,gs,ts,valid,opened,chosen,actual⟩ := t.problem.anchor valid
-  obtain ⟨ws,hit⟩ := Option.isSome_iff_exists.mp ((ChoiceRelation.encode_iff t.built).mpr valid)
+  obtain ⟨ws,hit⟩ := Option.isSome_iff_exists.mp (t.encode_iff.mpr valid)
   have read := (t.read_encoded hit).trans opened
   exact ⟨ws,(t.exact_record.mp hit).choose_spec.2.1,
     by simp [decode,read,chosen],by simp [actuals,read,actual]⟩
@@ -132,7 +173,7 @@ theorem record_iff :
       Record.check t.tape words = true ∧ t.decode words = some ts ∧ t.actuals words = some gs := by
   constructor
   · rintro ⟨full,index,encoded⟩
-    have valid := (ChoiceRelation.encode_iff t.built).mp (Option.isSome_iff_exists.mpr ⟨_,encoded⟩)
+    have valid := t.encode_iff.mp (Option.isSome_iff_exists.mpr ⟨_,encoded⟩)
     have read := (t.read_encoded encoded).trans (t.problem.index_ok index valid)
     exact ⟨(t.exact_record.mp encoded).choose_spec.2.1,
       by simp [decode,read],by simp [actuals,read]⟩
@@ -192,10 +233,11 @@ theorem chosen : target source path = some t := by
     refine ⟨t.problem,t.compiled,?_⟩
     rw [dif_neg t.active]
     simp [Option.bind_eq_some_iff]
-    refine ⟨t.block,t.built,room,t.built,?_⟩
-    have decoded := t.decoded
-    rw [t.rendered,t.layout] at decoded
-    rw [dif_pos decoded]
+    obtain ⟨⟨block,text,rendered,decoded⟩,out,eq⟩ := Option.map_eq_some_iff.mp t.built
+    change block = t.block at eq
+    subst block
+    subst text
+    refine ⟨_,out,?_⟩
     obtain ⟨_,_,_,_,_,_,_,_,_,_,_,rfl,_,rfl,_⟩ := t
     rfl
   unfold target select chooseFile
@@ -219,6 +261,35 @@ theorem chosen : target source path = some t := by
   · dsimp only
     rw [built]
     rfl
+
+-- A formerly admissible logical table still publishes, with exactly
+-- the same domain of authenticated graphs. Only record words can change.
+theorem preserved {p : Problem s} {old : ChoiceRelation.Tape}
+    (small : source.utf8ByteSize ≤ 262144)
+    (loaded : Literate.source path source = .ok code)
+    (parsed : LFRelative.Sequence.parseAny code = some s)
+    (eligible : s.multiple = true ∨ LFRelativeRoute.select path source = none)
+    (compiled : compile s ((source.utf8ByteSize+30)/31 + 2) = some p)
+    (active : p.coverage ≠ .stalled)
+    (built : ChoiceRelation.build p.sizes p.tests = some old)
+    (room : old.plan.slots.length + (LFRelative.Tagged.frameData 13 source path).length ≤ 4096)
+    (read : let plan := ChoiceRelation.framed old (LFRelative.Tagged.frameData 13 source path)
+            TextRecord.decodePlan (Compare.render plan) = some plan) :
+    ∃ t, target source path = some t ∧ ∀ dag, (t.project dag).isSome ↔
+      (∃ rs js, authenticate s dag = some rs ∧
+        p.index (rs.map Root.actual) (rs.map Root.term) = some js ∧
+        (old.encode js).isSome) := by
+  obtain ⟨a,placed,_,_,same⟩ := Encoding.preserved (v:=⟨p.sizes,p.tests⟩) built room read
+  let t : Target source path :=
+    ⟨small,code,loaded,s,parsed,eligible,p,compiled,a.block,by rw [placed]; rfl,
+      _,rfl,a.text,a.rendered,a.decoded,active⟩
+  refine ⟨t,t.chosen,fun dag => ?_⟩
+  cases hit : authenticate s dag with
+  | none => simp [project,t,hit]
+  | some rs =>
+    cases index : p.index (rs.map Root.actual) (rs.map Root.term) <;> simp [project,t,hit,index,same]
+
+#print axioms preserved
 
 theorem linked {plan record : String} {graph : Option String} :
     t.link plan record graph = true ↔ plan = t.text ∧ ∃ ws,

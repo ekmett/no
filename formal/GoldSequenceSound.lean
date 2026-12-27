@@ -94,9 +94,10 @@ theorem same_record_iff {other : Option ByteArray} {ys : List Nat}
 
 theorem native (mode : Mode) :
     ∃ r, GoldAdmission.select mode t.text = some r ∧ r.lowered = false := by
+  obtain ⟨_,_,built,layout⟩ := t.physical
   have decoded := t.decoded
-  rw [t.rendered,t.layout] at decoded ⊢
-  exact ChoiceRelation.native t.built decoded mode
+  rw [t.rendered,layout] at decoded ⊢
+  exact ChoiceRelation.native built decoded mode
 
 -- Equal public sequence plans retain the full source, even when
 -- only an assertion changes and both private terms are identical.
@@ -186,11 +187,12 @@ theorem ready_iff (hash : Suite) (mode : Mode) (request : Option ByteArray) :
   | error why => rw [refusal t raw hit]; simp
   | ok xs =>
     rw [writer_eq t raw hit]
+    obtain ⟨_,_,built,layout⟩ := t.physical
     have decoded := t.decoded
     have valid := checked t hit
-    rw [t.rendered,t.layout] at decoded ⊢
-    rw [t.layout] at valid
-    exact iff_of_true (ChoiceRelation.ready t.built decoded valid hash mode) ⟨_,rfl⟩
+    rw [t.rendered,layout] at decoded ⊢
+    rw [layout] at valid
+    exact iff_of_true (ChoiceRelation.ready built decoded valid hash mode) ⟨_,rfl⟩
 
 theorem graph_ready (hash : Suite) (mode : Mode) (graph : ByteArray) :
     (∃ j, (choose (.file path input)).writer hash mode (some graph) = .ok j) ↔
