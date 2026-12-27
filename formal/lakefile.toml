@@ -1379,6 +1379,7 @@ roots = [
   "Limbs",
   "LimbOrder",
   "Borrow",
+  "Interleaved",
   "IntegerColumns",
   "IntegerWords",
   "IntegerPool",

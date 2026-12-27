@@ -66,38 +66,32 @@ fn canonical(a: Limbs, q: Limbs) -> Limbs {
         z
     }
 }
-fn accumulate(t: &mut [u64], x: u64, b: Limbs) {
-    let mut carry = 0u128;
-    for i in 0..4 {
-        let v = u128::from(t[i]) + u128::from(x) * u128::from(b[i]) + carry;
-        t[i] = v as u64;
-        carry = v >> 64;
-    }
-    for word in &mut t[4..] {
-        if carry == 0 {
-            return;
-        }
-        let v = u128::from(*word) + carry;
-        *word = v as u64;
-        carry = v >> 64;
-    }
-    debug_assert_eq!(carry, 0);
-}
 /// Four-limb Montgomery reduction, exposed for the independent Lean check.
 /// Requires q ≡ 1 mod 2^64, 2^253 ≤ q < 2^254 and y < q.
 pub fn mont(a: Limbs, b: Limbs, q: Limbs) -> Limbs {
-    let mut t = [0; 9];
-    for i in 0..4 {
-        accumulate(&mut t[i..], a[i], b);
+    debug_assert!(q[0] == 1 && q[1] == 0);
+    // x + y*z + c never exceeds 2^128-1.
+    #[inline(always)]
+    fn mac(x: u64, y: u64, z: u64, c: u64) -> (u64, u64) {
+        let v = u128::from(x) + u128::from(y) * u128::from(z) + u128::from(c);
+        (v as u64, (v >> 64) as u64)
     }
-    // q[0]=1, so -t[i] cancels the low limb at each reduction step.
-    for i in 0..4 {
-        let m = t[i].wrapping_neg();
-        accumulate(&mut t[i..], m, q);
-        debug_assert_eq!(t[i], 0);
+    // t < 2q < 2^255 before and after every round, so t fits four limbs.
+    let mut t = [0u64; 4];
+    for x in a {
+        let (t0, c) = mac(t[0], x, b[0], 0);
+        let (t1, c) = mac(t[1], x, b[1], c);
+        let (t2, c) = mac(t[2], x, b[2], c);
+        let (t3, t4) = mac(t[3], x, b[3], c);
+        // q = [1, 0, q2, q3]. Adding m = -t0 clears the low limb, with a
+        // carry exactly when t0 is nonzero. The second limb takes no product.
+        let m = t0.wrapping_neg();
+        let (r0, c) = t1.overflowing_add(u64::from(t0 != 0));
+        let (r1, c) = mac(t2, m, q[2], u64::from(c));
+        let (r2, c) = mac(t3, m, q[3], c);
+        t = [r0, r1, r2, t4 + c];
     }
-    debug_assert_eq!(t[8], 0);
-    canonical([t[4], t[5], t[6], t[7]], q)
+    canonical(t, q)
 }
 
 pub(crate) const CANDIDATE_LIMIT: u32 = 100_000;
