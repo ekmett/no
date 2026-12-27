@@ -1225,6 +1225,15 @@ supplied must match its parameter's visibility, including braces for
 hidden positions. The graph must give the exact pattern immediately
 before the corresponding `check` roots.
 
+Sequence declarations, synthesis goals and queries can use a natural
+index such as `p 1`. A literal is a single node of type `nat`. Use
+canonical unsigned decimal with a value below `2^256`. The
+[source reader](LFRelativeSource.lean) checks the length before
+decoding. [`Syntax.natural_graph`](LFRelativeSlots.lean) proves exact
+agreement with a `num` leaf in the public graph. A literal occupies no
+query variable slot and contributes no live use. This extension is
+confined to sequences and leaves the single-goal reader unchanged.
+
 [`Certificate.query_operands`](LFRelativeChainSound.lean) recovers
 the checked product and operand derivation at every application in
 the concrete query. This permits a residual function type when the
@@ -1242,7 +1251,7 @@ counting `_` once.
 
 The [matcher](LFRelativePattern.lean) walks the submitted goal.
 It instantiates each successive domain with the actual operands and
-checks captured terms made from user names and applications. A
+checks captured terms made from user names, numerals and applications. A
 [repeated capture](LFRelativeCapture.lean) must agree with the first
 capture by conversion of both its type and its value. Substitution
 and conversion share the remaining sequence budget. Ground patterns
@@ -1297,9 +1306,9 @@ have opaque declarations before and after the binding block.
 Each binding sees only the declarations before it. Each query sees the
 completed signature, including any trailing declarations. A query proof
 adds no name or body. The planner checks formation even for unused
-declarations. Supported binding types include nominal sorts, saturated
-families indexed by names of the required sorts and nondependent
-products of supported types. The
+declarations. Supported binding types include `nat`, nominal sorts,
+saturated families with nominal arguments or natural literals of the
+declared sorts, and nondependent products of supported types. The
 [terminal ground query example](../proof/lean/README.md#terminal-ground-queries)
 shows two queries constraining a single choice.
 
@@ -1336,7 +1345,7 @@ the planner does not expand definitions to expose a matching shape.
 This comparison adds no new forms of candidate terms.
 
 For [open query patterns](../proof/lean/README.md#open-query-patterns),
-the planner takes each candidate proof from the names visible in the
+the planner first considers proof names visible in the
 completed signature. With `%query p (f X)` in the example above,
 `step` supplies `x` for `X`. With `%query p X`, it supplies the whole
 application `f x`. Fixed operands retain their original names. Each
@@ -1354,6 +1363,31 @@ type and pattern checks. At most two forms per fact are considered,
 regardless of arity. No intermediate combinations are enumerated.
 The [checked requirements](LFSequenceAliasSound.lean) constrain
 earlier bindings only when the corresponding candidate is selected.
+
+Open queries also admit one nondependent application with a visible
+head and a visible argument. The planner matches the query against
+the codomain once per head. For example, `mx : p x -o q x` and
+`px : p x` offer `%check (mx px) : (q x)` for `%query q X`.
+An earlier `ticket : p pick` can supply the same argument when the
+selected body of `pick` agrees with `x`. The terms `mx px` and
+`mx ticket` keep separate positions. The flat pattern rule checks
+the concrete result, including repeated captures.
+
+The planner indexes arguments by exact type and also consults the
+family of a type that can refer to a selected binding. It charges
+for building that index, inspecting candidate pairs and checking
+the retained applications. Only unused work from the existing scans
+and [successful pattern checks](LFSequenceRowsSound.lean) is available.
+The application pass appends all its rows together or keeps the prior
+table intact if the work or dimensions exceed the public limits.
+`Applications.preserves` shows that appending alternatives keeps
+every old tuple's ordinals, concrete goals, terms and obligations.
+
+Natural indices match by exact value. For `fact : p 1 2`, the
+pattern `%query p 1 X` can select `%check fact : (p 1 2)`. A written
+literal must match the corresponding numeral in the offered type.
+The planner introduces no fresh numeral candidates and generates no
+arithmetic constraints or equations between literals and aliases.
 
 The plan stores local equalities and their auxiliary positions,
 without a table of complete answers. Only the binding block supplies

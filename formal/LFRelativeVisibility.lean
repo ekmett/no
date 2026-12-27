@@ -43,6 +43,8 @@ def split : Raw → List String → Option (Shape × List String)
     return (fn.applied,ts)
   | .atom i,ts => some (.global i,ts)
   | .var _,ts => some (.leaf,ts)
+  -- A bounded index in a declaration consumes no product marker.
+  | .num n,ts => if n < 2^256 then some (.rigid,ts) else none
   | .nat,ts | .universe,ts => some (.rigid,ts)
   | _,_ => none
 
@@ -181,6 +183,7 @@ theorem symbols_unique {src : String} {s : Source} (ok : parse src = some s) :
 inductive Marked : Raw → List String → Shape → Prop where
   | atom (i) : Marked (.atom i) [] (.global i)
   | var (i) : Marked (.var i) [] .leaf
+  | num {n} (bounded : n < 2^256) : Marked (.num n) [] .rigid
   | nat : Marked .nat [] .rigid
   | universe : Marked .universe [] .rigid
   | pi {q a b tag xs ys x y} (valid : tag ∈ ["arrow","pi","implicit"])
@@ -196,6 +199,7 @@ theorem Marked.split_append (h : Marked t ts v) (tail : List String) :
   induction h generalizing tail with
   | pi ok _ _ a b => simp [split,guard,ok,a,b]
   | app _ _ f a => simp [split,f,a]
+  | num small => simp [split,small]
   | _ => rfl
 
 private theorem consumed (hit : split t ts = some (v,rest)) :
@@ -226,6 +230,12 @@ private theorem consumed (hit : split t ts = some (v,rest)) :
     obtain ⟨as,rfl,fn⟩ := fih left
     obtain ⟨bs,rfl,arg⟩ := aih right
     exact ⟨_,by simp,.app fn arg⟩
+  | num n =>
+    rw [split] at hit
+    split at hit
+    · cases hit
+      exact ⟨[],rfl,.num (by assumption)⟩
+    contradiction
   | _ => first | contradiction | (cases hit; exact ⟨[],rfl,by constructor⟩)
 
 theorem shape_iff : shape t ts = some v ↔ Marked t ts v := by

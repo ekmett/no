@@ -52,19 +52,54 @@ private def product (kind : String) (q : Grade) (n : Nat) (a b : Term) : Option 
   let binders := (List.replicate n (kind :: a.binders)).flatten ++ b.binders
   return {raw,binders,params := List.replicate n (kind == "implicit") ++ b.params,depth,nodes}
 
-private def atom (g : Globals) (locals : Locals)
+-- Use the public graph's exact numeral spelling and value bound.
+-- Test length before parsing an arbitrary-precision natural.
+def natural (token : String) : Option Nat := do
+  guard (token.length ≤ 78)
+  let n ← token.toNat?
+  guard (token = toString n ∧ n < 2^256)
+  return n
+
+theorem natural_iff {token : String} {n : Nat} :
+    natural token = some n ↔
+      token.length ≤ 78 ∧ token.toNat? = some n ∧ token = toString n ∧ n < 2^256 := by
+  simp [natural,guard,Option.bind_eq_some_iff]
+
+#print axioms natural_iff
+
+-- Sequence declarations allow lambda operands. Queries share their
+-- bounded literal syntax. The original single-goal mode admits neither.
+private inductive Position where
+  | plain
+  | sequence
+  | query
+  | operand (lambdas : Bool)
+
+private def Position.argument : Position → Position
+  | .plain => .plain
+  | .sequence => .operand true
+  | .query => .operand false
+  | .operand b => .operand b
+
+private def Position.numeric : Position → Bool
+  | .operand _ => true
+  | _ => false
+
+private def atom (numeric : Bool) (g : Globals) (locals : Locals)
     (nested : List String → Option (Term × List String)) :
     List String → Option (Term × List String)
   | "(" :: more => do
     let (t,")" :: tail) ← nested more | failure
     return (t,tail)
-  | name :: tail => do return (← lookup g locals name,tail)
+  | name :: tail => do
+    if numeric && name.front.isDigit then return ({raw := .num (← natural name)},tail)
+    return (← lookup g locals name,tail)
   | [] => none
 
-private def application (g : Globals) (locals : Locals)
+private def application (pos : Position) (g : Globals) (locals : Locals)
     (nested arg : List String → Option (Term × List String)) (ts : List String) :
     Option (Term × List String) := do
-  let (first,tail) ← atom g locals nested ts
+  let (first,tail) ← atom pos.numeric g locals nested ts
   let mut current := first
   let mut rest := tail
   for _ in [:256] do
@@ -74,8 +109,8 @@ private def application (g : Globals) (locals : Locals)
       current ← applyArg current x true
       rest := after
     | t :: _ =>
-      if t != "(" && !LFSyntax.identifier t then break
-      let (x,after) ← atom g locals arg rest
+      if t != "(" && !LFSyntax.identifier t && !(pos.argument.numeric && t.front.isDigit) then break
+      let (x,after) ← atom pos.argument.numeric g locals arg rest
       current ← applyArg current x false
       rest := after
     | [] => break
@@ -84,18 +119,6 @@ private def application (g : Globals) (locals : Locals)
 private def implicitEnd : List String → Option (List String)
   | "," :: q :: tokens => some ("{" :: q :: tokens)
   | tail => LFSyntax.implicitTail tail
-
--- Only multi-binding sources admit lambdas, and only as operands.
--- Parentheses preserve the position; an application always starts
--- with a name whose visibility is known at the point of use.
-private inductive Position where
-  | plain
-  | sequence
-  | operand
-
-private def Position.argument : Position → Position
-  | .plain => .plain
-  | _ => .operand
 
 private def abstraction (names : List String) (body : Term) : Option Term := do
   let depth := body.depth + names.length
@@ -106,7 +129,7 @@ private def abstraction (names : List String) (body : Term) : Option Term := do
 private def readExpr (g : Globals) (locals : Locals) : Nat → Position → List String → Option (Term × List String)
   | 0,_,_ => failure
   | n+1,pos,tokens => do
-    if let .operand := pos then
+    if let .operand true := pos then
       let fields ← LFSyntax.lambdaBody tokens
       if let (names,"=>" :: rest) := fields.span LFSyntax.identifier then
         guard (!names.isEmpty && locals.length + names.length ≤ 256)
@@ -114,7 +137,7 @@ private def readExpr (g : Globals) (locals : Locals) : Nat → Position → List
         -- parameter itself has no written type, so it may be passed
         -- as a value but cannot head a further application.
         let scope := names.reverse.map (·,[])
-        let (body,tail) ← readExpr g (scope ++ locals) n .operand rest
+        let (body,tail) ← readExpr g (scope ++ locals) n (.operand true) rest
         return (← abstraction names body,tail)
     let bind (tag : String) (q : Grade) (names fields : List String)
         (finish : List String → Option (List String)) := do
@@ -131,7 +154,7 @@ private def readExpr (g : Globals) (locals : Locals) : Nat → Position → List
       return ← bind "implicit" q names fields implicitEnd
     if let some (stop,q,names,fields) := LFSyntax.namedBinder tokens then
       return ← bind "pi" q names fields (LFSyntax.binderTail stop)
-    let (dom,tail) ← application g locals (readExpr g locals n pos)
+    let (dom,tail) ← application pos g locals (readExpr g locals n pos)
       (readExpr g locals n pos.argument) tokens
     let op :: more := tail | failure
     if op != "->" && op != "-o" then return (dom,tail)
@@ -143,6 +166,9 @@ private def readExpr (g : Globals) (locals : Locals) : Nat → Position → List
 def expression (g : Globals) (locals : Locals) (depth : Nat) (tokens : List String)
     (lambdas : Bool := false) :=
   readExpr g locals depth (if lambdas then .sequence else .plain) tokens
+
+def query (g : Globals) (locals : Locals) (depth : Nat) (tokens : List String) :=
+  readExpr g locals depth .query tokens
 
 end Syntax
 

@@ -4,6 +4,7 @@
 use super::{evidence, grade, lookup, Id, Kernel, Modules, Node, Parser, Qty, Stream, TYPE};
 use crate::lf::{Binder, MAX_CHECK_DEPTH, NAT};
 use crate::lf_parse::{variable, Binding, Certificate, Input, Request};
+use crate::number::Word;
 use std::collections::HashSet;
 use std::fmt::{self, Write};
 
@@ -12,6 +13,19 @@ const LIMIT: usize = 262144;
 const NODES: usize = 32768;
 const ROWS: usize = 65536;
 const QUERY_NAMES: usize = 256;
+
+// Check spelling before conversion into the shared pool loses leading
+// zeros. The actual 256-bit bound is checked on each decoded number.
+fn decimal(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 78
+        && (s == "0" || !s.starts_with('0'))
+        && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn natural(k: &Kernel, n: Word) -> bool {
+    !k.pool.negative(n) && k.pool.fits_bits(n, 256)
+}
 
 struct Tape<'a> {
     stream: Stream<'a>,
@@ -159,6 +173,10 @@ impl Surface<'_> {
         names: &mut HashSet<String>,
     ) -> Result<Option<Id>, String> {
         if depth > 1 {
+            if matches!(k.node(t), Node::Num(n) if natural(k, n)) {
+                self.query_node(k, depth)?;
+                return Ok(Some(t));
+            }
             if let Some(name) = hole(k, t) {
                 names.insert(name.to_owned());
                 // Bound the source vocabulary shared with the LF reader.
@@ -227,6 +245,7 @@ impl Surface<'_> {
         k.tick()?;
         match (k.node(raw), k.node(ty)) {
             (Node::Type, Node::Type) => Ok(None),
+            (Node::Num(n), Node::Num(m)) if operand && n == m && natural(k, n) => Ok(None),
             (Node::Const, Node::Const) if raw == ty && self.globals.contains(&ty) => {
                 Ok(Some(k.constant_type(ty)))
             }
@@ -279,8 +298,14 @@ fn query_name(k: &Kernel, globals: &HashSet<Id>, id: Id) -> bool {
 
 // Certificate::query already checks each repeated variable's instantiated
 // domain and value by conversion. Here compare the rigid syntax literally
-// and restrict each captured term to closed user names and applications.
-fn answer(k: &mut Kernel, raw: Id, goal: Id, globals: &HashSet<Id>) -> Result<(), String> {
+// and admit only user names, natural literals and their applications.
+fn answer(
+    k: &mut Kernel,
+    raw: Id,
+    goal: Id,
+    globals: &HashSet<Id>,
+    mut required: HashSet<Id>,
+) -> Result<(), String> {
     let mut stack = vec![(Some(raw), goal)];
     let mut remaining = NODES;
     while let Some((expected, t)) = stack.pop() {
@@ -290,11 +315,17 @@ fn answer(k: &mut Kernel, raw: Id, goal: Id, globals: &HashSet<Id>) -> Result<()
             .ok_or("linked query answer too large")?;
         let fixed = expected.filter(|&i| hole(k, i).is_none());
         match k.node(t) {
+            Node::Num(n) if natural(k, n) => {
+                if fixed.is_some_and(|i| !matches!(k.node(i), Node::Num(m) if m == n)) {
+                    return Err("linked query changed its written numeral".into());
+                }
+            }
             Node::Const if query_name(k, globals, t) => {
                 if let Some(i) = fixed {
                     if !matches!(k.node(i), Node::Symbol(_)) || k.spelling(i) != k.spelling(t) {
                         return Err("linked query changed its written name".into());
                     }
+                    required.remove(&t);
                 }
             }
             Node::App(f, x) => {
@@ -307,6 +338,11 @@ fn answer(k: &mut Kernel, raw: Id, goal: Id, globals: &HashSet<Id>) -> Result<()
             }
             _ => return Err("answer outside linked LF query fragment".into()),
         }
+    }
+    // write_query visits these declarations again after the answer.
+    // Each must already have an address in the goal's own postorder.
+    if !required.is_empty() {
+        return Err("linked query dropped a scalar name".into());
     }
     Ok(())
 }
@@ -324,7 +360,7 @@ fn bounded(k: &mut Kernel, term: Id, globals: &HashSet<Id>) -> Result<(), String
             Node::App(f, x) | Node::Pi(_, f, x, _) => stack.extend([f, x]),
             Node::Var(_) | Node::Type => (),
             Node::Const if globals.contains(&i) => (),
-            Node::Num(n) if !k.pool.negative(n) && k.pool.fits_bits(n, 256) => (),
+            Node::Num(n) if natural(k, n) => (),
             _ => return Err("term outside linked LF event fragment".into()),
         }
     }
@@ -341,11 +377,18 @@ pub(super) fn run(
 ) -> Result<String, String> {
     if source.len() > LIMIT
         || dag.len() > LIMIT
-        || dag.lines().skip(1).count() > 16384
+        || dag.lines().skip(1).enumerate().any(|(i, line)| {
+            i >= 16384
+                || line.starts_with("int ")
+                || line.strip_prefix("num ").is_some_and(|s| !decimal(s))
+        })
         || !dag.ends_with('\n')
         || parser.tokens.iter().any(|t| {
+            // Only inspect complete lexer tokens. Grades 0 and 1 are
+            // single characters and do not require a spelling check.
             t.public_marker
                 || t.text == "="
+                || (t.text.len() > 1 && t.text.as_bytes()[0].is_ascii_digit() && !decimal(&t.text))
                 || (t.text.starts_with('%') && !matches!(t.text.as_str(), "%synth" | "%query"))
         })
     {
@@ -451,9 +494,19 @@ pub(super) fn run(
             || !q.public_positions().is_empty()
             || !q.inputs().is_empty()
             || !q.setup.is_empty()
-            || q.constants().next().is_some()
         {
             return Err("expected an explicit typed linked query".into());
+        }
+        // Lowering can record a value for a name or a closed call.
+        // The declaration must occur at its original position in
+        // the goal, even if the value is already known.
+        let mut required = HashSet::new();
+        for id in q.constants() {
+            k.tick()?;
+            if !query_name(&k, &globals, id) {
+                return Err("unsupported computed query operand".into());
+            }
+            required.insert(id);
         }
         let (goal, term) = proof.query(&mut k, q)?;
         let graph = proof.graph.as_mut().unwrap();
@@ -461,8 +514,9 @@ pub(super) fn run(
             if graph.index(goal) != Some(graph.root(&mut k, expected)?) {
                 return Err("linked query changed its written goal".into());
             }
-        } else {
-            answer(&mut k, raw, goal, &globals)?;
+        }
+        if expected.is_none() || !required.is_empty() {
+            answer(&mut k, raw, goal, &globals, required)?;
         }
         // A terminal proof can pass ordinary replay at greater depth
         // than a binding. Require the binding limit before recursion.

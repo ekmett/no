@@ -48,6 +48,7 @@ def allocate (names : List String) : Raw → Numbering → Option (Raw × Number
     let (j,next) := st.use (← names[i]?)
     return (.var j,next)
   | .atom i,st => some (.atom i,st)
+  | .num n,st => some (.num n,st)
   | .app f x,st => do
     let (g,st) ← allocate names f st
     let (y,st) ← allocate names x st
@@ -65,6 +66,7 @@ private def render (c : Context) : Raw → List String → Bool → Option Strin
     let (j,params) ← c.names[name]?
     guard (j = i ∧ if root then args.length = params.length else args.length ≤ params.length)
     return "(" ++ String.intercalate " " (name :: args) ++ ")"
+  | .num n,[],false => if n < 2^256 then some (toString n) else none
   | .var i,[],false => some s!"%{i}"
   | .app f x,args,root => do render c f ((← render c x [] false)::args) root
   | _,_,_ => none
@@ -88,7 +90,7 @@ theorem pattern_arity {c : Context} {t : Raw} {args : List String} {row : String
     obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp written
     obtain ⟨i,d,ps,head,decl,found,len⟩ := ih rest
     exact ⟨i,d,ps,head,decl,found,by simp [Eliminators.spine] at *; omega⟩
-  | var => cases args <;> contradiction
+  | var | num => cases args <;> contradiction
   | _ => contradiction
 
 #print axioms pattern_arity
@@ -103,7 +105,7 @@ def requests (c : Context) : List (List String) → Nat → Option (List Query)
   | fields::more,left => do
     guard (fields.head? ≠ some "all" ∧ "public" ∉ fields)
     let names ← variables fields
-    let (t,[";"]) ← Syntax.expression c.names (names.map (·,[])) 257 (fields ++ [";"]) | failure
+    let (t,[";"]) ← Syntax.query c.names (names.map (·,[])) 257 (fields ++ [";"]) | failure
     guard (t.nodes ≤ left)
     let (goal,slots) ← instantiateSlots names t.raw
     guard (rigidHead goal && decide (slots.next ≤ t.nodes))
@@ -154,7 +156,7 @@ inductive Requested (c : Context) : List (List String) → Nat → List Query �
       {goal : Raw} {slots : Numbering} {row qs}
       (single : fields.head? ≠ some "all" ∧ "public" ∉ fields)
       (localNames : variables fields = some names)
-      (written : Syntax.expression c.names (names.map (·,[])) 257 (fields ++ [";"]) = some (t,[";"]))
+      (written : Syntax.query c.names (names.map (·,[])) 257 (fields ++ [";"]) = some (t,[";"]))
       (small : t.nodes ≤ left)
       (positions : instantiateSlots names t.raw = some (goal,slots))
       (rigid : (rigidHead goal && decide (slots.next ≤ t.nodes)) = true)

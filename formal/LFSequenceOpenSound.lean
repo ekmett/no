@@ -38,11 +38,12 @@ theorem Along.join (le : Along σ τ) (h : Join σ.env t a) : Join τ.env t a :=
   obtain ⟨_,l,r⟩ := h
   exact ⟨_,le.steps l,le.steps r⟩
 
--- Captures contain only globals and applications. In particular
+-- Captures contain only globals, numerals and applications. Thus
 -- they have no binders or product-formation premises to transport.
 theorem Along.rigid (le : Along σ τ) (typed : Derives σ t a u) (form : named t) :
     Derives τ t a u := by
   induction typed with
+  | numeral => exact .numeral
   | global hit => exact .global (le.same ▸ hit)
   | app _ _ hf hx =>
     rw [named,Bool.and_eq_true] at form
@@ -54,6 +55,7 @@ theorem Along.rigid (le : Along σ τ) (typed : Derives σ t a u) (form : named 
 theorem Along.matches {bank} (le : Along σ τ) (h : Matches σ bank m t a) :
     Matches τ bank m t a := by
   induction h with
+  | literal bound => exact .literal bound
   | head seen => exact .head (le.same ▸ seen)
   | hole form fit typed =>
     obtain ⟨dom,value,hit,ty,term⟩ := fit

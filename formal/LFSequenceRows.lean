@@ -33,9 +33,13 @@ def matchSpines (start stop : Nat) (nested : Bool) : Raw → Raw → Option Requ
     let xs ← matchSpines start stop nested f g
     let ys ← matchSpines start stop nested (.app h x) (.app k y)
     return ys ++ xs
+  | .app f (.num i),.app g (.num j) => do
+    guard (i = j ∧ i < 2^256)
+    matchSpines start stop nested f g
   | .pi q a b,.pi r x y => do
     guard (q = r)
     return (← matchSpines start stop nested a x) ++ (← matchSpines start stop nested b y)
+  | .nat,.nat => some []
   | _,_ => none
 
 -- Generated applications require nominal domains and codomains.
@@ -88,6 +92,7 @@ def forwardOnly (start : Nat) : Raw → Raw → Bool
     (i == j || decide (start+3 ≤ i)) && forwardOnly start f g
   | .app f (.app h x),.app g (.app k y) =>
     forwardOnly start (.app h x) (.app k y) && forwardOnly start f g
+  | .app f (.num _),.app g (.num _) => forwardOnly start f g
   | .pi _ a b,.pi _ x y => forwardOnly start a x && forwardOnly start b y
   | _,_ => true
 
@@ -131,6 +136,8 @@ private abbrev Captures := Array (Option Raw)
 
 private def fill : Raw → Raw → Captures → Option (Raw × Raw × Captures)
   | .atom i, .atom _,b => some (.atom i,.atom i,b)
+  | .num i, .num j,b =>
+    if i = j ∧ i < 2^256 then some (.num i,.num i,b) else none
   | .app f x, .app g y,b => do
     let (head,left,b) ← fill f g b
     let (arg,right,b) ← fill x y b
@@ -216,7 +223,7 @@ def Batch.add (b : Batch) (choice : Option Candidate) : Option Batch := do
 -- form, which can refer to one captured subtree many times.
 private def flat : Raw → Bool
   | .atom _ => true
-  | .app f (.atom _) => flat f
+  | .app f (.atom _) | .app f (.num _) => flat f
   | _ => false
 
 -- A different repeated spelling is eligible only with a checked
@@ -260,7 +267,7 @@ def propose (rows : Array Entry) (start count : Nat) (goals : List Site) (expand
                 acc ← acc.add (g.candidate rows start count (.app head (.atom (j+3))))
           else
             acc ← acc.add (g.candidate rows start count (.lam (.app head (.var 0))))
-    guard (!acc.current.isEmpty)
+    guard (!acc.current.isEmpty || g.pattern.isSome)
     acc := {acc with current := [], earlier := acc.current.reverse :: acc.earlier}
   return acc.earlier.reverse
 
@@ -272,28 +279,43 @@ deriving instance DecidableEq for Candidate
 def factors (rows : List Row) : List ChoiceRelation.Resolved.Data :=
   rows.map fun r => ⟨r.map Candidate.label,r.map Candidate.requirements⟩
 
--- Open goals are certified on the published rows. Every such candidate
--- checked by the general matcher gets a share of the remaining
--- allowance. The bounded flat comparison is covered by fillCost,
--- including its repeated check here. No failed replay drops a term.
-def certifies (ds : Array Entry) (start count : Nat) (g : Site) (c : Candidate) (fuel : Nat) :=
+-- Reserve the same per-goal allowance as the original table. Return
+-- only work left by both formation and the successful pattern check.
+def checkedQuery (ds : Array Entry) (q : Query) (a : Raw) (fuel : Nat) : Option Nat := do
+  guard (q.arity ≠ 0)
+  let (.object,left) ← Schema.classify ds ds.size a fuel | failure
+  return (← LFRelative.Sequence.matchGoal (LFRelative.arrayPrefix ds ds.size) rfl q a left).val
+
+-- The order and content of these general checks stay unchanged when
+-- nominal application witnesses are appended to a row.
+def probes (s : Schedule) (start : Nat) (rows : List Row) : List (Nat × Raw) :=
+  let ds := s.decls.toArray
+  let qs := s.queries.toArray
+  let n := s.targets.length
+  rows.zipIdx.flatMap fun (r,i) =>
+    if ((siteAt ds qs start n i).bind Site.pattern).isSome then
+      r.filterMap fun c => if c.captures.isNone then some (i,c.actual) else none
+    else []
+
+def replay (ds : Array Entry) (qs : Array Query) (start count grant : Nat) :
+    List (Nat × Raw) → Nat → Option Nat
+  | [],fuel => some fuel
+  | (i,a)::rest,fuel => do
+    guard (grant ≤ fuel)
+    let q ← (← siteAt ds qs start count i).pattern
+    let left ← checkedQuery ds q a grant
+    replay ds qs start count grant rest (fuel-grant+left)
+
+-- General open candidates already appear in the exact list replayed
+-- above. Only nominal capture links and fixed goals remain to check.
+def localCheck (ds : Array Entry) (start count : Nat) (g : Site) (c : Candidate) :=
   match g.pattern with
   | none => decide (c.actual = g.ty ∧ c.captures = none)
   | some q =>
-    if c.captures.isNone then fitsQuery ds q c.actual fuel
+    if c.captures.isNone then true
     else decide (aliasNeeds ds start count q c.actual = c.captures)
 
-def attempts (s : Schedule) (rows : List Row) :=
-  let pairs := s.queries.zip (rows.drop s.targets.length)
-  pairs.foldl (fun n p => if p.1.arity = 0 then n else n + p.2.countP (·.captures.isNone)) 0
-
-def share (s : Schedule) (rows : List Row) (fuel : Nat) := fuel / attempts s rows
-
-theorem shares_fit (s : Schedule) (rows : List Row) (fuel : Nat) :
-    attempts s rows * share s rows fuel ≤ fuel :=
-  Nat.mul_div_le fuel (attempts s rows)
-
-def registered (s : Schedule) (start fuel : Nat) (rows : List Row) : Bool :=
+def registered (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
   let ds := s.decls.toArray
   let qs := s.queries.toArray
   let count := s.targets.length
@@ -302,7 +324,7 @@ def registered (s : Schedule) (start fuel : Nat) (rows : List Row) : Bool :=
     | none => false
     | some g => (!g.binding || Schema.formed ds g.stop g.ty) &&
       RawDistinct.fresh (row.map Candidate.key) {} &&
-      row.all (fun c => certifies ds start count g c fuel &&
+      row.all (fun c => localCheck ds start count g c &&
         decide (({g with ty := c.actual} : Site).candidate ds start count c.term = some c.base))
 
 -- Ground queries constrain the binding choices once, before any
@@ -375,6 +397,124 @@ def place (frame start : Nat) (expanded : Bool) (all : List Row) : Option (Layou
   let ⟨p,h⟩ ← (Tier.immediate.lower (start+3) (factors direct)).attach
   return ⟨.immediate,direct,p,h⟩
 
+namespace Applications
+
+-- Exact type matches and potential aliases. A mismatch can request a
+-- conversion only through one of the live earlier declaration slots.
+private def variableIn (start count : Nat) : Raw → Bool
+  | .atom i => decide (start+3 ≤ i ∧ i < start+3+count)
+  | .app a b | .pi _ a b => variableIn start count a || variableIn start count b
+  | _ => false
+
+private def keyable : Raw → Bool
+  | .atom _ | .nat => true
+  | .app f (.atom _) | .app f (.num _) => keyable f
+  | .pi _ a b => keyable a && keyable b
+  | _ => false
+
+private def family : Raw → Nat
+  | .atom i => i+1
+  | .app f _ => family f
+  | _ => 0
+
+private structure Index where
+  fixed : Std.HashMap Raw (List Nat) := {}
+  varying : Std.HashMap Nat (List Nat) := {}
+  all : Std.HashMap Nat (List Nat) := {}
+
+private abbrev Work := StateT Nat Option
+
+private def pay (n : Nat) : Work Unit := do
+  let fuel ← get
+  guard (n ≤ fuel)
+  set (fuel-n)
+
+private def index (ds : Array Entry) (start count : Nat) : Work Index := do
+  let mut m : Index := {}
+  for j in [:ds.size] do
+    let i := ds.size-1-j
+    let some d := ds[i]? | failure
+    pay (1 + 4*weight d.ty)
+    unless keyable d.ty do continue
+    let k := family d.ty
+    let push := fun is : Option (List Nat) => some ((i+3)::is.getD [])
+    m := {m with all := m.all.alter k push}
+    if variableIn start count d.ty then
+      m := {m with varying := m.varying.alter k push}
+    else
+      m := {m with fixed := m.fixed.alter d.ty push}
+  return m
+
+-- Borrow the buckets and charge each pair before visiting the next one.
+-- Keep every original ID even when two terms share an exact type.
+private def options (m : Index) (start count : Nat) (dom : Raw) : List (List Nat) :=
+  let k := family dom
+  if variableIn start count dom then [m.all.getD k []]
+  else [m.fixed.getD dom [], m.varying.getD k []]
+
+-- Build each concrete goal and its capture obligations once per
+-- head. Both spellings of a repeated capture keep their own key.
+private def extra (ds : Array Entry) (start count : Nat) (m : Index)
+    (g : Site) (q : Query) (room : Nat) : Work Row := do
+  let mut left := room
+  let mut rev : Row := []
+  let step := 1 + weight g.ty
+  for d in ds, i in [:ds.size] do
+    pay step
+    let .pi _ a b := d.ty | continue
+    if !sameHead g.ty b then continue
+    pay (price a + price b + price g.ty)
+    unless Schema.object ds g.stop a && Schema.object ds g.stop b do continue
+    let some (literal,first) := instanceOf g q b | continue
+    let choices := if literal.ty = first.ty then [literal] else [first,literal]
+    let args := options m start count a
+    for actual in choices do
+      let some needs := aliasNeeds ds start count q actual.ty | continue
+      -- Allow both construction and the final registration check.
+      let cost := 2*(price a + price b + price actual.ty + 1)
+      for bucket in args do
+        for j in bucket do
+          pay cost
+          let term := Raw.app (.atom (i+3)) (.atom j)
+          let some c := actual.candidate ds start count term | continue
+          guard (left > 0)
+          left := left-1
+          rev := {c with captures := some needs} :: rev
+  return rev.reverse
+
+private def rows (ds : Array Entry) (start count : Nat) (sites : List Site)
+    (old : List Row) : Work (List Row) := do
+  pay (sites.length + old.length)
+  let used := old.foldl (fun n row => n + row.length) 0
+  guard (used < 4095)
+  let m ← index ds start count
+  let mut room := 4095 - used
+  let mut out := []
+  for g in sites do
+    match g.pattern with
+    | none => out := []::out
+    | some q =>
+      let more ← extra ds start count m g q room
+      room := room - more.length
+      out := more::out
+  guard (room < 4095 - used)
+  return out.reverse
+
+-- Keep each old row as the exact prefix of the enlarged row.
+def append : List Row → List Row → List Row
+  | [],_ => []
+  | r::rs,xs => (r ++ xs.head?.getD []) :: append rs xs.tail
+
+end Applications
+
+-- Publish the entire enlargement or retain the exact previous menu.
+-- No assignment or submitted graph participates in this decision.
+private def augment (frame : Nat) (ds : Array Entry) (start count : Nat)
+    (sites : List Site) (old : List Row) (fuel : Nat) : Option (Layout start) := do
+  guard (sites.any (·.pattern.isSome))
+  let (rows,_) ← (Applications.rows ds start count sites old).run fuel
+  wide frame start (Applications.append old rows)
+
 structure Problem (s : Schedule) where
   start : Nat
   rows : List Row
@@ -385,7 +525,9 @@ structure Problem (s : Schedule) where
     validate s.decls.toArray start (remaining s (start+s.targets.length)) fuel init = some (rem,pins) ∧
     pins.size ≤ s.targets.length ∧ pinned pins rows
   formed : (LFRelative.formation s.decls.toArray s.decls 0 LFRelative.allowance).isSome
-  checked : ∃ fuel, registered s start fuel rows
+  checked : registered s start rows
+  matched : ∃ grant fuel, (replay s.decls.toArray s.queries.toArray start s.targets.length
+    grant (probes s start rows) fuel).isSome
   reduced : ChoiceRelation.Partial.Reduction
   tier : Tier
   lowered : tier.lower (start+3) (factors rows) = some reduced
@@ -408,11 +550,22 @@ def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
       (siteAt ds s.queries.toArray start count)
     let (expanded,available) ← reserve ds start goals rem
     let all ← propose ds start count goals expanded pins
-    let ⟨tier,rs,p,ok⟩ ← place frame start expanded all
+    -- Protect the existing alternatives and their validation grants.
+    -- A formerly empty open row can use the application pass directly.
+    let previous := place frame start expanded all
+    let rs := (previous.map Layout.rows).getD all
+    let tests := probes s start rs
+    let grant := available / tests.length
+    let ⟨left,validated⟩ ←
+      (replay ds s.queries.toArray start count grant tests available).attach
+    let ⟨tier,rs,p,ok⟩ ← augment frame ds start count goals rs left <|> previous
     if h : rs.length = count + s.queries.length then
-      if c : registered s start (share s rs available) rs ∧ pins.size ≤ count ∧ pinned pins rs then
-        return ⟨_,rs,order.1,order.2,h,⟨_,_,_,_,ready,c.2⟩,
-          Option.isSome_iff_exists.mpr ⟨_,formed⟩,⟨_,c.1⟩,p,tier,ok⟩
+      if c : registered s start rs ∧ pins.size ≤ count ∧ pinned pins rs then
+        if same : probes s start rs = tests then
+          return ⟨_,rs,order.1,order.2,h,⟨_,_,_,_,ready,c.2⟩,
+            Option.isSome_iff_exists.mpr ⟨_,formed⟩,c.1,
+            ⟨grant,available,by rw [same]; exact Option.isSome_iff_exists.mpr ⟨_,validated⟩⟩,
+            p,tier,ok⟩
     failure
   else failure
 
@@ -439,7 +592,6 @@ def history (start : Nat) (ts : List Raw) (i endPos : Nat) :
   (List.replicate start none ++ (ts.take i).map some ++
     List.replicate (endPos-(start+i)) none).toArray
 
-#print axioms shares_fit
 #print axioms compile
 #print axioms choose
 #print axioms positions

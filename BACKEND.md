@@ -205,6 +205,14 @@ instantiation and its proof in the completed signature. Only the
 proof contributes usage rows. Logical slots never become assumptions
 or graph addresses.
 
+A natural index uses canonical unsigned decimal syntax below `2^256`.
+When `n : nat` and `f : nat -> nat` are checked names, the graph for
+`%query p (f n)` keeps the application as written. Even if evaluation
+gives `1`, the goal `p 1` cannot replace it. Every declaration recorded
+by query lowering must already occur at a fixed position in the goal.
+An opaque name needs no known value. Arithmetic setup steps and extra
+integer inputs remain outside this format.
+
 For example, given `a : type`, `x : a`, `%synth first : a` and
 `%synth second : a`, two uses of `x` can reference the same graph node.
 

@@ -71,6 +71,30 @@ with tempfile.TemporaryDirectory() as tmp:
         lines[lines.index(row):lines.index(row)+1] = [replacement] if replacement else []
         return "\n".join(lines) + "\n"
 
+    # The written zero is a hidden operand. It creates no variable
+    # slot, and both N positions must share one instantiated value.
+    def natural_indices():
+        top = (1 << 256) - 1
+        header = "rel : {0 i : nat}. nat -> nat -> type\n"
+        fact = f"ok : rel {{0}} {top} {top}\n"
+        ask = "%query rel {0} N N\n"
+        text = header + fact + ask
+        graph = bindings(text, f"%check ok : rel {{0}} {top} {top}\n")
+        assert "query (rel 0 %0 %0)" in graph
+        verify(text.replace(ask, "%query rel {1} N N\n"), graph, reject=True)
+        verify(text, change(graph, "num 0", "num 00"), reject=True)
+        # Rust ordinary replay normalizes leading zeros. Relative
+        # checking requires canonical decimals even in unused rows.
+        for bad in ("01", str(top+1)):
+            source.write_text(header + f"unused : rel {{0}} {bad} {bad}\n" + fact + ask)
+            dag.write_text(graph)
+            run(lean, "--verify-relative", source, dag, reject=True)
+
+        base = "p : nat -> type\none : p 1\n%synth first : p 1\n"
+        bindings(base + "%synth second : p 1\n", "first = one\nsecond = first\n")
+
+    natural_indices()
+
     # Queries see the completed signature, even when written before
     # the bindings they mention. Moving them preserves encounter order.
     def final_queries():

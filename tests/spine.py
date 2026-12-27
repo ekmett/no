@@ -271,6 +271,59 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(index + "other : p (alt x x)\n" + ask)
     run(lean, "--spine-plan", source, reject=True)
 
+    # Rigid numerals keep their exact value. Captures are local to
+    # each query and repeated occurrences must agree.
+    maximum = (1 << 256) - 1
+    literals = ("p : nat -> nat -> type\ndiff : p 0 7\nzero : p 0 0\n"
+                f"high : p {maximum} {maximum}\n")
+    plan_for(literals + "%query p X X\n%query p 0 X\n")
+    readback(relative=True)
+    for name, value in (("zero", 0), ("high", maximum)):
+        term.write_text(f"%check {name} : p {value} {value}\n%check diff : p 0 7\n")
+        graph = run(check, "--compile-proof", term, source)
+        dag.write_text(graph)
+        readback(run(lean, "--spine-values", dag, source), relative=True, expected_graph=graph)
+    source.write_text(literals + "%query p 1 7\n")
+    run(lean, "--spine-plan", source, reject=True)
+    source.write_text("x : nat\np : nat -> type\npx : p x\n%query p 0\n")
+    run(lean, "--spine-plan", source, reject=True)
+
+    # An identical last numeral must not hide the earlier index.
+    plan_for("a : type\nx : a\ny : a\nr : a -> nat -> type\n"
+             "x1 : r x 1\ny2 : r y 2\n%synth pick : a\n%query r pick 2\n")
+    assert readback(relative=True).splitlines()[0] == "pick = y"
+    plan_for("p : nat -> type\nv : p 7\n%synth value : p 7\n%query p 7\n")
+    readback(relative=True)
+    for domain in ("nat", "p 3"):
+        plan_for("a : type\nx : a\np : nat -> type\nq : a -> type\n"
+                 f"px : {domain}\ncall : {domain} -o q x\n%query q _\n")
+        term.write_text("%check (call px) : q x\n")
+        graph = run(check, "--compile-proof", term, source)
+        readback(relative=True, expected_graph=graph)
+
+    # A generated application can return a literal-indexed result.
+    # Repetition rules out a different second numeral, even though a
+    # fresh second capture can select that very same application.
+    numbered = ("p : nat -> type\nq : nat -> nat -> type\none : p 1\n"
+                "mixed : p 1 -o q 1 2\n")
+    source.write_text(numbered + "%query q X X\n")
+    run(lean, "--spine-plan", source, reject=True)
+    plan_for(numbered + "same : p 1 -o q 1 1\n%query q X X\n%query q 1 X\n")
+    for proof, value in (("same", 1), ("mixed", 2)):
+        term.write_text("%check (same one) : q 1 1\n"
+                        f"%check ({proof} one) : q 1 {value}\n")
+        graph = run(check, "--compile-proof", term, source)
+        dag.write_text(graph)
+        readback(run(lean, "--spine-values", dag, source), relative=True, expected_graph=graph)
+
+    # The rigid middle numeral leaves the earlier name constraint intact.
+    mixed = ("a : type\nx : a\ny : a\nr : a -> nat -> a -> type\n"
+             "%synth pick : a\nfact : r pick 7 x\n")
+    plan_for(mixed + "%query r X 7 X\n")
+    assert readback(relative=True).splitlines()[0] == "pick = x"
+    source.write_text(mixed + "%query r X X X\n")
+    run(lean, "--spine-plan", source, reject=True)
+
     # X belongs to one query. Nested captures use the actual declared
     # operand. Two underscores in the same goal have independent slots.
     facts = ("a : type\nx : a\ny : a\nf : a -> a\np : a -> type\n"
@@ -310,6 +363,20 @@ with tempfile.TemporaryDirectory() as tmp:
     dag.write_text(run(check, "--compile-proof", term, source))
     run(lean, "--verify-relative", source, dag)
     run(lean, "--link-spine", source, plan, full, dag, reject=True)
+
+    # The application supplies the captured result index. Its argument
+    # can name an earlier binding, whose index must agree in this tuple.
+    sends = ("a : type\nx : a\ny : a\np : a -> type\nq : a -> type\n"
+             "px : p x\npy : p y\nmx : p x -o q x\nmy : p y -o q y\n")
+    plan_for(sends + "%query q X\n")
+    readback(relative=True)
+    plan_for(sends + "qx : q x\n%synth pick : a\n%synth ticket : p pick\n%query q X\n")
+    for pick, proof, result in (("x", "qx", "x"), ("x", "(mx ticket)", "x"),
+                                ("x", "(my py)", "y"), ("y", "(my ticket)", "y")):
+        term.write_text(f"pick = {pick}\nticket = p{pick}\n%check {proof} : (q {result})\n")
+        graph = run(check, "--compile-proof", term, source)
+        dag.write_text(graph)
+        readback(run(lean, "--spine-values", dag, source), relative=True, expected_graph=graph)
 
     # A comma inside braces preserves implicit visibility. Reusing the
     # graph should not let a plan cross a change of source bytes.

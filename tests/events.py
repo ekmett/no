@@ -483,6 +483,65 @@ def terminal_queries():
             run(lean, "--verify-relative", source, dag, reject=True)
             run(lean, "--spine-plan", source, reject=True)
 
+    # A written decimal stays a literal through the source, query row
+    # and checked goal. The single-binding format keeps its own route.
+    natural = "p : nat -> type\npy : p 1\n"
+    source.write_text(natural + "%synth pick : p 1")
+    trace(source, "pick = py")
+    source.write_text(natural + "%query p 1 # 0009")
+    graph, rows = replay("%check py : p 1")
+    reject_graph(rows, graph.replace("num 1", "num 01"))
+    reject_graph(rows, graph.replace("query (p 1)", "query (p 0)"))
+
+    source.write_text("p : {0 n : nat}. nat -> type\npy : p {0} 1\n"
+                      "%query p {0} X\n%query p {I} 1")
+    graph, rows = replay("%check py : p {0} 1\n" * 2)
+    assert "query (p 0 %0)" in graph and "query (p %0 1)" in graph
+
+    source.write_text("p : nat -> type\nany : (0 n : nat) -> p n\n%query p _")
+    limit = 2**256
+    replay(f"%check any {limit-1} : p {limit-1}")
+    outside_fragment(f"%check any {limit} : p {limit}")
+    for pattern in ("01", "public 1", "(add 0 1)"):
+        source.write_text(natural + "%query p " + pattern)
+        outside_fragment("%check py : p 1")
+    source.write_text(natural + "%query p (X+1)")
+    outside_fragment("%check py : p 1\n%inputs 0")
+    source.write_text("p : int -> type\npy : p 1\n%query p 1")
+    outside_fragment("%check py : p 1")
+    source.write_text("p : int -> type\npy : p (-1)\n%query p (-1)")
+    outside_fragment("%check py : p (-1)")
+
+    # Earlier definitions can be convertible to a numeral. They cannot
+    # replace a literal at a fixed position of an open pattern.
+    source.write_text("p : nat -> nat -> type\npy : p 1 2\n%synth a : nat\n%query p 1 X")
+    outside_fragment("a = 1\n%check py : p a 2")
+
+    # Both scalar names denote 1. A concrete name must remain at its
+    # own query position, including when another position is open.
+    source.write_text("p : nat -> nat -> type\npy : p 1 1\n%synth n : nat\n%synth m : nat\n"
+                      "%query p n m\n%query p n X")
+    names = "n = 1\nm = n\n"
+    ground = "%check py : p n m\n"
+    graph, _ = replay(names + ground + "%check py : p n 1")
+    assert "query (p (n) (m))" in graph and "query (p (n) %0)" in graph
+    outside_fragment(names + "%check py : p m n\n%check py : p n 1")
+    outside_fragment(names + ground + "%check py : p 1 n")
+    source.write_text("n : nat\np : nat -> type\npy : p n\n%query p n")
+    replay("%check py : p n")
+
+    # A checked scalar call must keep its exact head and operand,
+    # even when evaluation returns the same numeral as another slot.
+    source.write_text(natural + "%synth f : nat -> nat\n%query p (f 1)")
+    replay("f = x => x\n%check py : p (f 1)")
+    outside_fragment("f = x => x\n%check py : p 1")
+    source.write_text("p : nat -> nat -> type\npy : p 1 1\n%synth n : nat\n"
+                      "%synth f : nat -> nat\n%query p (f n) X")
+    both = "n = 1\nf = x => x\n"
+    replay(both + "%check py : p (f n) 1")
+    outside_fragment(both + "%check py : p (f 1) n")
+    outside_fragment(both + "%check py : p 1 (f n)")
+
     # Terminal replay permits a long spine of checked proof arguments.
     # Occurrence projection still requires ordinary syntax depth.
     source.write_text("a : type\nx : a\nf : a -o a\n%query a")

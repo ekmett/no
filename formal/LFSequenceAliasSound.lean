@@ -3,7 +3,7 @@ import LFSequenceOpenSound
 
 /- The target is the original declared type. The only conditional
    evidence is a join for each requested equality in the same completed
-   history. Each variable keeps its first nominal domain and operand. -/
+   history. Each variable keeps its first domain and operand. -/
 namespace No.LFSequencePlan
 set_option autoImplicit false
 open Explicit (Raw)
@@ -83,6 +83,37 @@ private theorem field_ok (hit : field base count k (i+3) b xs m = some (c,ys)) :
       exact ⟨prev,.hole rfl ⟨_,_,slot,⟨_,.refl,.refl⟩,same⟩ (.global read)⟩
     · contradiction
 
+private theorem literal_ok (small : i < 2^256) (hit : literal i b m = some c) :
+    Extends b c ∧ ∀ σ : Signature, Matches σ c m (.num i) .nat := by
+  have named : LFRelative.Sequence.named (.num i) := decide_eq_true small
+  cases m <;> try contradiction
+  case num j =>
+    rw [literal] at hit
+    split at hit <;> try contradiction
+    subst j
+    cases hit
+    exact ⟨.refl _,fun _ => .literal small⟩
+  case var h =>
+    rw [literal] at hit
+    obtain ⟨_,slot,more⟩ := Option.bind_eq_some_iff.mp hit
+    split at more
+    · cases more
+      constructor
+      · intro j p prior
+        have ne : h ≠ j := by rintro rfl; rw [slot] at prior; cases prior
+        exact (Array.getElem?_setIfInBounds_ne ne).trans prior
+      intro σ
+      have inside := (Array.getElem?_eq_some_iff.mp slot).choose
+      refine .hole named ⟨_,_,?_,⟨_,.refl,.refl⟩,⟨_,.refl,.refl⟩⟩ .numeral
+      simp [inside]
+    · rename_i j
+      split at more <;> try contradiction
+      subst j
+      cases more
+      exact ⟨.refl _,fun _ =>
+        .hole named ⟨_,_,slot,⟨_,.refl,.refl⟩,⟨_,.refl,.refl⟩⟩ .numeral⟩
+    · contradiction
+
 -- Reading a saturated flat spine backwards, each residual product
 -- is closed. Its original grade is retained, and pushing the exact
 -- operand leaves the closed codomain unchanged.
@@ -115,8 +146,25 @@ private theorem spine_ok (hit : spine ds base count b m t = some (a,c,xs)) :
       exact False.elim ((closed.mono (Nat.zero_le 1)).no_bound _ mem)
     have proof := Matches.push ((head σ globals whole prev).extend moreSlots) .refl hx
     rwa [closed.instantiate_fixed] at proof
-  | case3 m t noHead noArg =>
-    rw [spine.eq_3 _ _ _ _ _ _ noHead noArg] at hit
+  | case3 f x g i ih =>
+    rw [spine] at hit
+    obtain ⟨_,earlier,more⟩ := Option.bind_eq_some_iff.mp hit
+    split at more <;> try contradiction
+    rename_i grade body bank asks
+    simp [guard,Option.bind_eq_some_iff] at more
+    obtain ⟨small,_,arg,rfl,rfl,rfl⟩ := more
+    obtain ⟨before,head⟩ := ih earlier
+    obtain ⟨moreSlots,ok⟩ := literal_ok small arg
+    refine ⟨before,?_⟩
+    intro σ globals closed all
+    have whole : Scoped 0 (.pi grade .nat body) := by
+      intro j mem
+      simp [Eliminators.refs] at mem
+      exact False.elim ((closed.mono (Nat.zero_le 1)).no_bound _ mem)
+    have proof := Matches.push ((head σ globals whole all).extend moreSlots) .refl (ok σ)
+    rwa [closed.instantiate_fixed] at proof
+  | case4 m t noHead noArg noNum =>
+    rw [spine.eq_4 _ _ _ _ _ _ noHead noArg noNum] at hit
     contradiction
 
 end Alias

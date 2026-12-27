@@ -33,6 +33,17 @@ def field (base count k i : Nat) (b : Bank) (xs : Needs) : Raw → Option (Bank 
     | _ => failure
   | _ => none
 
+-- Literals introduce no selector equations. Repeated captures require
+-- the same value in the same natural domain as the first occurrence.
+def literal (i : Nat) (b : Bank) : Raw → Option Bank
+  | .num j => if i = j then some b else none
+  | .var h => do
+    match ← b[h]? with
+    | none => return b.setIfInBounds h (some (.nat,.num i))
+    | some (.nat,.num j) => if i = j then some b else none
+    | _ => failure
+  | _ => none
+
 def spine (ds : Array Entry) (base count : Nat) (b : Bank) :
     Raw → Raw → Option (Raw × Bank × Needs)
   | .atom (i+3),.atom (j+3) => do
@@ -43,6 +54,10 @@ def spine (ds : Array Entry) (base count : Nat) (b : Bank) :
     guard (Schema.prior ds ds.size (i+3) = some (.atom k))
     let (d,ys) ← field base count k (i+3) c xs x
     return (body,d,ys)
+  | .app f x,.app g (.num i) => do
+    let (.pi _ .nat body,c,xs) ← spine ds base count b f g | failure
+    guard (i < 2^256)
+    return (body,← literal i c x,xs)
   | _,_ => none
 
 def width : Raw → Nat

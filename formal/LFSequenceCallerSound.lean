@@ -57,6 +57,24 @@ theorem Target.displayed_query {source path out : String} {ws : List Nat} {i : N
   let .ok out := p.proof none | return false
   return out == "pick = x\n%check yes : (p {pick} (f y))\n"
 
+-- Read and reprint a supplied instance, independently of proof search
+-- order. A hidden zero and a full-width numeral occupy distinct slots.
+#guard Id.run do
+  let high := toString (2^256-1 : Nat)
+  let some s := LFRelative.Sequence.parse
+    ("p : {0 i : nat}. nat -> type\nyes : p {0} " ++ high ++ "\n%query p {X} _")
+    | return false
+  let [q] := s.queries | return false
+  let line := fun n => "%check yes : (p {" ++ n ++ "} " ++ high ++ ")\n"
+  let some (goal,term) := readCheck s q (line "0") | return false
+  let .app (.app _ (.num 0)) (.num n) := goal | return false
+  return n+1 == 2^256 && renderCheck s q goal term == some (line "0") &&
+    ["00","0x","0_"].all fun bad => (readCheck s q (line bad)).isNone
+
+-- A hole cannot make a numeral inhabit an unrelated opaque type.
+#guard ((target "a : type\np : a -> type\nyes : p 1\n%query p _" "domain.no").bind
+  fun p => (p.proof none).toOption).isNone
+
 #print axioms Target.displayed_answers
 #print axioms Target.displayed_query
 end No.LFSequencePlan

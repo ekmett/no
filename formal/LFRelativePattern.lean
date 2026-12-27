@@ -14,12 +14,14 @@ open EventText (Join)
 
 def named : Raw → Bool
   | .atom (_+3) => true
+  | .num n => decide (n < 2^256)
   | .app f x => named f && named x
   | _ => false
 
 set_option autoImplicit true in
 inductive Matches (σ : Signature) (bank : Bank) : Raw → Raw → Raw → Prop where
   | head : σ.globals (i+3) = some a → Matches σ bank (.atom (i+3)) (.atom (i+3)) a
+  | literal : n < 2^256 → Matches σ bank (.num n) (.num n) .nat
   | hole : named x → Fits σ bank i a x → Derives σ x a u →
       Matches σ bank (.var i) x a
   | push : Matches σ bank f g ty → Forward σ.env ty (.pi q a body) →
@@ -33,6 +35,7 @@ theorem Matches.extend (h : Matches σ b m t a) (more : Extends b c) :
     Matches σ c m t a := by
   induction h with
   | head g => exact .head g
+  | literal bound => exact .literal bound
   | hole rigid found typed => exact .hole rigid (found.extend more) typed
   | push _ step _ hf hx => exact .push hf step hx
   | convert _ joined ih => exact .convert ih joined
@@ -40,6 +43,7 @@ theorem Matches.extend (h : Matches σ b m t a) (more : Extends b c) :
 theorem Matches.typed (h : Matches σ b m t a) : ∃ u, Derives σ t a u := by
   induction h with
   | head g => exact ⟨_,.global g⟩
+  | literal => exact ⟨_,.numeral⟩
   | hole _ _ typed => exact ⟨_,typed⟩
   | push _ step _ hf hx =>
     exact ⟨_,.app (.convert hf.choose_spec ⟨_,step,.refl⟩) hx.choose_spec⟩
@@ -75,6 +79,11 @@ private def spine (σ : Signature) (once : σ.fuel = 1) :
     if eq : i = j then
       let ⟨a,read⟩ ← (σ.globals (i+3)).attach
       return ⟨(a,b,fuel),Nat.le_refl _,Extends.refl _,by subst j; exact .head read⟩
+    failure
+  | .num i,.num j,b,fuel => do
+    if ok : i = j ∧ i < 2^256 then
+      return ⟨(.nat,b,fuel),Nat.le_refl _,Extends.refl _,by
+        rw [← ok.1]; exact .literal ok.2⟩
     failure
   | .app f x,.app g y,b,fuel => do
     let ⟨(ty,c,n),le,first,hf⟩ ← spine σ once f g b fuel

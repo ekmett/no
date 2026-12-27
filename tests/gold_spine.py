@@ -1368,6 +1368,39 @@ other : pair y y
     refuse("plain", source.name, (facts + "%query pair _ _\n").encode())
     proof.unlink()
 
+    # An open answer can require applying a function to a named
+    # argument. Use the graph that Rust found and the source-only writer.
+    rules = """a : type
+x : a
+y : a
+p : a -> type
+q : a -> type
+px : p x
+py : p y
+mx : p x -o q x
+my : p y -o q y
+%query q X
+"""
+    source.write_text(rules)
+    public = run(lean, "--spine-plan", source)
+    dag.write_bytes(run(no, "--proof-graph", source))
+    run(check, "--verify-proof", dag, source)
+    for supplied in (True, False):
+        if supplied:
+            issue(source, "plain")
+            dag.unlink()
+        else:
+            run(projection, "--prove-gold-spine", "plain", source, proof)
+        plan.write_bytes(public)
+        verify(source, "plain", claim=claim)
+        proof.unlink()
+
+    # There is still a function and an argument, but their indices
+    # disagree. A query result alone cannot justify the application.
+    source.write_text(rules.replace("px : p x\n", "").replace("my : p y -o q y\n", ""))
+    run(projection, "--prove-gold-spine", "plain", source, proof, reject=True)
+    assert not proof.exists()
+
     # Both graphs pass LF replay and have identical proof terms. The
     # planner takes the captured operand from the type of the named fact.
     source.write_text(facts + "%synth pick : a\n%query pair pick X\n")
@@ -1444,6 +1477,33 @@ alt : p y
 qy : q y
 """
     claim = b"simultaneous LF inhabitation in source order relative to the declared globals"
+
+    # Both the captured operand and the fixed query literal belong
+    # to the statement. Exercise the largest supported natural.
+    def numerals(value):
+        return (f"cell : nat -> nat -> type\nfirst : cell 0 {value}\n"
+                f"%query cell 0 N\n%query cell 0 {value}\n")
+
+    top = (1 << 256) - 1
+    source.write_text(numerals(top))
+    public = run(lean, "--spine-plan", source)
+    dag.write_bytes(run(no, "--proof-graph", source))
+    run(check, "--verify-proof", dag, source)
+    for supplied in (True, False):
+        if supplied:
+            issue(source, "plain")
+            dag.unlink()
+        else:
+            run(projection, "--prove-gold-spine", "plain", source, proof)
+        plan.write_bytes(public)
+        verify(source, "plain", claim=claim)
+        if supplied:
+            refuse("plain", source.name, numerals(top - 1).encode())
+        proof.unlink()
+    for value in (top + 1, "01"):
+        source.write_text(numerals(value))
+        run(projection, "--prove-gold-spine", "plain", source, proof, reject=True)
+        assert not proof.exists()
 
     # The claim binds the ground query. Either proof of p y can supply it.
     source.write_text(facts + "%query p y\n")

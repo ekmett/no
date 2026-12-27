@@ -433,6 +433,14 @@ query. It leaves open whether `py` or `alt` supplies the first proof.
 Query proofs introduce no new names. The sequence route requires
 typed queries and excludes `%query all`.
 
+This route also accepts natural literals in declaration types and
+query operands. For example, given `cell : nat -> nat -> type` and
+`first : cell 0 12`, both `%query cell 0 12` and `%query cell 0 N`
+can use `first`. The second query takes `12` from the fact. The planner
+compares fixed literals by value. Write `0` or decimal digits without a
+leading zero, with value below `2^256`. Signs, arithmetic expressions
+and implicit integer widening are outside this literal fragment.
+
 Forming a query can itself constrain a choice. For example, if
 `r : (0 u : a) -> p u -> type`, using `py` in `%query r item py`
 requires it to have type `p item`. The plan can require `item` to
@@ -470,7 +478,7 @@ of it. The verdict leaves both choices open. The proof bytes can
 disclose them. Replacing `X X` with `_ _` gives two independent slots
 and also allows `cross`. Each query has its own variables.
 
-The [planner](../../formal/LFSequenceRows.lean) tries named proofs
+The [planner](../../formal/LFSequenceRows.lean) first tries named proofs
 visible in the completed signature. It fills variable positions from
 the declared result type and keeps fixed operands as written.
 A fact of type `pair pick x` can supply `pair X X` when the selected
@@ -478,6 +486,14 @@ earlier binding `pick` agrees with `x`. The wider table can offer the
 same fact at `pair pick x` and `pair pick pick`. Both alternatives
 carry the equality condition. An unrelated fact carries no such
 obligation.
+
+The writer can also use a visible function applied to a named argument.
+For example, `send : p x -o q x` and `px : p x` offer `send px` for
+`%query q X`, with `X` set to `x`. The call must consume one
+nondependent arrow. A proof of `p y` cannot supply this argument
+unless the indices agree. The planner keeps the earlier choices
+if adding the applications exceeds its limits. When new choices
+change the plan, regenerate proofs against that plan.
 
 A supplied graph must match both the chosen goal and the proof term
 exactly. For example, `both` and `again` prove the same goal but yield

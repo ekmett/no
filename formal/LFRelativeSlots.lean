@@ -10,6 +10,7 @@ abbrev Visit := String × Nat
 
 inductive Occurrences (names : List String) : Raw → Raw → List Visit → Prop where
   | atom {i} : Occurrences names (.atom i) (.atom i) []
+  | num {n} : Occurrences names (.num n) (.num n) []
   | var {i n j} : names[i]? = some n → Occurrences names (.var i) (.var j) [(n,j)]
   | app {f g x y left right} : Occurrences names f g left → Occurrences names x y right →
       Occurrences names (.app f x) (.app g y) (left ++ right)
@@ -95,6 +96,7 @@ theorem allocation (ok : allocate names a s = some (b,t)) :
     ∃ vs, Occurrences names a b vs ∧ Numbered s vs t := by
   induction a generalizing s b t with
   | atom => cases ok; exact ⟨[],.atom,.nil⟩
+  | num => cases ok; exact ⟨[],.num,.nil⟩
   | var i =>
     rw [allocate] at ok
     obtain ⟨n,atName,rest⟩ := Option.bind_eq_some_iff.mp ok
@@ -186,7 +188,7 @@ theorem Requested.slots {c : Context} {fields : List (List String)} {left : Nat}
     (openQuery : q.arity ≠ 0) :
     ∃ fs localNames, ∃ term : Syntax.Term, ∃ pat visits, ∃ final : Numbering,
       fields[j]? = some fs ∧ variables fs = some localNames ∧
-      Syntax.expression c.names (localNames.map (·,[])) 257 (fs ++ [";"]) = some (term,[";"]) ∧
+      Syntax.query c.names (localNames.map (·,[])) 257 (fs ++ [";"]) = some (term,[";"]) ∧
       pattern c q.goal [] = some pat ∧ q.pattern = "query " ++ pat ∧
       Occurrences localNames term.raw q.goal visits ∧ Numbered {} visits final ∧
       visits.Pairwise SameSlot ∧ Full final visits ∧ q.arity = final.next := by
@@ -208,3 +210,26 @@ theorem Requested.slots {c : Context} {fields : List (List String)} {left : Nat}
 #print axioms stable_slots
 #print axioms Requested.slots
 end No.LFRelative.Sequence
+
+namespace No.LFRelative.Syntax
+set_option autoImplicit false
+
+-- Reading a literal in source and reading a numeral leaf from the
+-- public graph agree exactly, including every rejection.
+theorem natural_graph (nodes : Array Explicit.Entry) (tags : Array EventText.Subject.Tags)
+    (token : String) :
+    EventText.Subject.ordinary nodes tags ["num",token] =
+      (natural token).map (fun n => (⟨.num n,1,1⟩,id,[])) := by
+  by_cases short : token.length ≤ 78
+  · have width : token.length ≤ 4096 := by omega
+    cases hit : token.toNat? with
+    | none => simp [EventText.Subject.ordinary,natural,short,guard,hit]
+    | some n =>
+      by_cases valid : token = toString n ∧ n < 2^256
+      · obtain ⟨rfl,small⟩ := valid
+        simp [EventText.Subject.ordinary,natural,short,guard,hit,small,Explicit.node,width]; rfl
+      · simp [EventText.Subject.ordinary,natural,short,guard,hit,valid]; rfl
+  · simp [EventText.Subject.ordinary,natural,guard,short]; rfl
+
+#print axioms natural_graph
+end No.LFRelative.Syntax

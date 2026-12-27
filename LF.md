@@ -2748,10 +2748,22 @@ type and value up to conversion. In `%query edge _ _` the positions
 are independent. Names start fresh in the next query.
 
 The graph supplies the actual goal and its proof. A variable can
-match a declared name or an application of names. Variable heads,
-literals, arithmetic, `public` and `%query all` are outside this
-fragment. An unsupported query cannot be dropped to verify just
-the bindings. See
+match a declared name, a natural literal or an application of these
+terms. In a sequence, write natural indices as unsigned decimal
+integers below `2^256`. Only zero starts with `0`. This request fixes
+the first index and leaves the second open.
+
+```no
+p : nat -> nat -> type
+fact : p 1 2
+%query p 1 X
+```
+
+The answer `%check fact : (p 1 2)` keeps the written `1` and supplies
+`2` for `X`. This reader does not insert conversions from `nat` to
+`int`. Variable heads, arithmetic, signed literals, `public` and
+`%query all` are outside this query fragment. An unsupported query
+cannot be dropped to verify just the bindings. See
 [checking two claims together](#checking-two-claims-together).
 
 A file can also contain several `%synth` goals. Lean checks every
@@ -2815,6 +2827,10 @@ operands of the selected check exactly, even when a different name
 would unfold to the same value.
 
 The planner fills open positions from the types of visible names.
+A natural literal in the goal must match the same number at that
+position. This route does not search for a number to instantiate an
+earlier binding or evaluate arithmetic expressions.
+
 Suppose `%synth pick : a` precedes `fact : p pick y`. Then
 `%query p X X` can use `fact` if the choice of `pick` makes it agree
 with `y`. When the wider table fits, it can retain two answers for
@@ -2822,7 +2838,9 @@ that proof, `%check fact : (p pick y)` and `%check fact : (p pick pick)`.
 Their records are distinct.
 
 Bindings and ground queries can also use single applications such as
-`f x`. A binding can use a function of the form `x => f x`. A later
+`f x`. For [open queries](proof/lean/README.md#open-query-patterns),
+a visible function can consume one named argument when its arrow is
+nondependent. A binding can use a function of the form `x => f x`. A later
 fact can constrain several earlier choices. For example, `hallPort`
 requires both `venue = hall` and `plug = hdmi`. A graph can pass
 `--verify-relative` yet use a term outside these finite lists.

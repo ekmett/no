@@ -22,12 +22,27 @@ private theorem inferred (same : σ.globals = (arrayPrefix rows stop).globals)
     (hit : residual rows stop t = some ty) :
     ∃ args flow, σ.infer t = some ⟨ty,args,flow⟩ := by
   induction t generalizing ty with
+  | nat =>
+    cases hit
+    exact ⟨[],.skip,by simp [Signature.infer]⟩
   | atom i =>
     refine ⟨[],.skip,?_⟩
     have decl : σ.globals i = some ty := same.symm ▸ prior_ok hit
     simp [Signature.infer,decl]
   | app f x ih _ =>
     cases x <;> try contradiction
+    case num n _ =>
+      rw [residual] at hit
+      obtain ⟨a,got,more⟩ := Option.bind_eq_some_iff.mp hit
+      obtain ⟨args,u,known⟩ := ih got
+      split at more <;> try contradiction
+      rename_i q body
+      obtain ⟨_,_,done⟩ := Option.bind_eq_some_iff.mp more
+      cases done
+      refine ⟨.num n::args,.seq u (Quantitative.arg q .skip),?_⟩
+      rw [Signature.infer,known]
+      simp [Signature.push,instantiate,Signature.check,Signature.infer,Signature.fit,
+        Signature.agrees,Spine.ty]
     rename_i i _
     rw [residual] at hit
     obtain ⟨a,got,more⟩ := Option.bind_eq_some_iff.mp hit
@@ -72,12 +87,13 @@ open LFRelative (Derives)
 private theorem residual_closed (ok : residual rows stop t = some ty) (d i : Nat) :
     Eliminators.Ref.bound i ∉ Eliminators.refs d t := by
   induction t generalizing ty with
-  | atom => simp [Eliminators.refs]
+  | nat | atom => simp [Eliminators.refs]
   | app f x ih _ =>
     cases x <;> try contradiction
-    rw [residual] at ok
-    obtain ⟨_,read,_⟩ := Option.bind_eq_some_iff.mp ok
-    simp [Eliminators.refs,ih read]
+    all_goals
+      rw [residual] at ok
+      obtain ⟨_,read,_⟩ := Option.bind_eq_some_iff.mp ok
+      simp [Eliminators.refs,ih read]
   | _ => contradiction
 
 theorem object_closed (ok : object rows stop ty) : Scoped 0 ty := by
@@ -175,12 +191,22 @@ private theorem compare_ok {a b : Raw} (hit : compareArgs start a b p = some out
     have arg := ends.2
     unfold Signature.agrees at head arg
     rw [head,arg]
-  | case2 t p no =>
-    rw [compareArgs.eq_2 _ _ _ _ no,if_pos rfl] at hit
+  | case2 f i g j p yes ih =>
+    rw [compareArgs,if_pos yes] at hit
+    obtain ⟨before,head⟩ := ih hit ok
+    refine ⟨before,?_⟩
+    rw [Signature.agrees,Eliminators.aliases.eq_2,Eliminators.aliases.eq_2]
+    unfold Signature.agrees at head
+    rw [head,yes.1]
+  | case3 f i g j p ne =>
+    rw [compareArgs,if_neg ne] at hit
+    contradiction
+  | case4 t p no args =>
+    rw [compareArgs.eq_3 _ _ _ _ no args,if_pos rfl] at hit
     cases hit
     exact ⟨ok,rfl⟩
-  | case3 t u p no ne =>
-    rw [compareArgs.eq_2 _ _ _ _ no,if_neg ne] at hit
+  | case5 t u p no args ne =>
+    rw [compareArgs.eq_3 _ _ _ _ no args,if_neg ne] at hit
     contradiction
 
 private theorem exact_check (read : σ.infer t = some h) (matchTy : σ.agrees h.ty ty) :
@@ -196,6 +222,14 @@ private theorem strict_ok (same : σ.globals = (arrayPrefix rows stop).globals)
     (ok : Holds σ start out) :
     σ.infer t = some h ∧ left ≤ fuel ∧ Holds σ start p := by
   induction t generalizing fuel h left p out with
+  | nat =>
+    cases hit
+    exact ⟨by simp [Signature.infer],Nat.le_refl _,ok⟩
+  | num n =>
+    rw [strict] at hit
+    split at hit <;> try contradiction
+    cases hit
+    exact ⟨by simp [Signature.infer],Nat.le_refl _,ok⟩
   | atom i =>
     rw [strict] at hit
     obtain ⟨ty,decl,done⟩ := Option.bind_eq_some_iff.mp hit

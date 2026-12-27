@@ -37,11 +37,49 @@ private def readOperand (s : Source) (want : Option Shape) (ts : List String) :
   guard (operand e = ts)
   return (← e.interpret s [] want).1
 
+-- A concrete query is a spine of declared names, possibly with bounded
+-- natural operands. Share the proof's remaining node budget. The
+-- assignment and proof readers still have their original grammar.
+private def spellGoal (rows : Array Global) :
+    Nat → Nat → Option Shape → Raw → Option Part
+  | 0,_,_,_ | _,0,_,_ => none
+  | _+1,n+1,some .rigid,.num value => do
+    guard (value < 2^256)
+    return ⟨.name (toString value),.rigid,n⟩
+  | d+1,n+1,want,.app f x => do
+    let a ← spellGoal rows d n none f
+    let .pi hidden dom cod := a.form | failure
+    let b ← spellGoal rows d a.left (some dom) x
+    finish want (.app hidden a.expr b.expr) cod b.left
+  | _+1,n+1,want,.atom (i+3) => do
+    let (name,form) ← reference rows [] (.atom (i+3))
+    finish want (.name name) form n
+  | _,_,_,_ => none
+
+private def params : Shape → List Bool
+  | .pi hidden _ rest => hidden :: params rest
+  | _ => []
+
+-- Use the sequence parser for decimal operands. Rebuild just the
+-- visibility of each global's outer telescope. The parsed raw term
+-- must spell exactly the tokens read, including every hidden argument.
+private def readGoal (s : Source) (ts : List String) : Option Raw := do
+  if !ts.any (·.front.isDigit) then return ← readOperand s none ts
+  let rows ← globals s
+  let mut names : LFRelative.Syntax.Globals := ∅
+  for g in rows do
+    if let .atom (i+3) := g.head then
+      names := names.insert g.name (i,params g.form)
+  let (t,[";"]) ← LFRelative.Syntax.query names [] 257 (ts ++ [";"]) | failure
+  let part ← spellGoal rows 256 32768 none t.raw
+  guard (operand part.expr = ts)
+  return t.raw
+
 def readJudgment (scope : Source) (line : String) : Option (Raw × Raw) := do
   let "%check" :: rest := LFSyntax.tokens line | failure
   let (body,":" :: target) := rest.span (· != ":") | failure
   guard (target.getLast? = some ";" ∧ text ("%check" :: rest.dropLast) ++ "\n" = line)
-  let goal ← readOperand scope none target.dropLast
+  let goal ← readGoal scope target.dropLast
   let actual := {scope with goal}
   return (goal,← readOperand actual (some (← goalShape actual)) body)
 
@@ -56,7 +94,7 @@ def renderCheck (s : Schedule) (q : Query) (goal term : Raw) : Option String := 
   let scope := {querySite s q with goal}
   let rows ← globals scope
   let proof ← spell rows 256 32768 [] (some (← goalShape scope)) term
-  let target ← spell rows 256 proof.left [] none goal
+  let target ← spellGoal rows 256 proof.left none goal
   let ts := "%check" :: (operand proof.expr ++ ":" :: operand target.expr)
   guard ((ts.map String.utf8ByteSize).sum + ts.length + 1 ≤ 262144)
   return text ts ++ "\n"
