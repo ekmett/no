@@ -1248,15 +1248,32 @@ checks every declaration, including unused ones. A goal can mention a
 nominal sort, a saturated family applied to global names of the required
 nominal sorts, or a nondependent product of supported types.
 
-A [row](LFSequenceRows.lean) offers terms at the current source position.
-It can use a declared name, a one-argument application to a name of
-exactly the declared domain, or its one-binder eta form. The latter
-two forms require a nondependent arrow with a nonproduct result.
-Earlier answers are available by name. A condition can require the
-selected body of an earlier name to be a particular family argument.
-One selector serves all occurrences of that name. The arithmetic plan
-contains local equalities and their auxiliary positions, without a
-table of complete answers. Publication runs no witness search.
+A [row](LFSequenceRows.lean) offers a visible name, a single
+application of one visible name to another, or a one-binder eta
+expansion of a visible name. The latter two forms require a
+nondependent arrow with a nonproduct result. Earlier answers are
+visible by name. The argument type and the result type may require
+equalities between indices. All such tests refer to the same selected
+bodies. A [resolved index](ChoiceResolved.lean) follows earlier names
+until it encounters an opaque declaration, an application or a
+lambda. That declaration identifies the index. The original term
+stays in its own row.
+
+The plan stores local equalities and their auxiliary positions,
+without a table of complete answers. Publication runs no witness
+search. Formation and candidate discovery share the relative work
+allowance. The total number of selector positions is at most 4,095.
+Auxiliaries, arithmetic and the public source frame all have to fit
+the final limits of 4,096 slots and 16,384 gates.
+
+The compiler selects the wider table when public capacity permits.
+Otherwise it retains the direct choices, which require exact argument
+types and match an earlier name in the goal against the immediate
+body selected for it. Neither mode retries a failed assignment or
+graph with a different table. [`Target.direct_graph`](LFSequencePlanSound.lean)
+shows how the wider table preserves a direct graph, even if inserted
+choices move its ordinals. Regenerate records and proofs if the
+public plan changes.
 
 [`Target.answers`](LFSequencePlanSound.lean) recovers one ordered list
 of checked terms from any accepted record. [`Answers.binding`](LFSequenceRowsSound.lean)
@@ -1267,12 +1284,11 @@ term with its submitted root. Selecting `lift token` and selecting
 `mx px` remain distinct even if the former unfolds to the latter.
 
 Completeness is relative to these rows and constraints. For instance,
-an equality through multiple earlier definitions can pass clear
-checking but fall outside a direct body match. A projection refusal
-says nothing about other callers. A bounded search miss gives no proof
-of absence. Even inconsistency of the finite plan only excludes its
-represented choices. A source or forced row may already determine
-a witness.
+clear checking can use nested calls and lambda operands that a
+row does not offer. A projection refusal says nothing about other
+callers. A bounded search miss gives no proof of absence. Even
+inconsistency of the finite plan only excludes its represented choices.
+A source or forced row may already determine a witness.
 
 Single-goal sources
 keep their original interpretation, including refusals. The following

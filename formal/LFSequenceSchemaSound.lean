@@ -96,11 +96,12 @@ theorem object_closed (ok : object rows stop ty) : Scoped 0 ty := by
 
 -- A nondependent codomain survives application with the original
 -- argument at its actual grade. Both inputs are declared globals.
-theorem apply {i j g a b}
-    (fn : σ.globals i = some (.pi g a b)) (arg : σ.globals j = some a)
+theorem apply {i j g a b t}
+    (fn : σ.globals i = some (.pi g a b)) (arg : σ.globals j = some t)
+    (compatible : EventText.Join σ.env t a)
     (closed : Scoped 0 b) :
     ∃ u, Derives σ (.app (.atom i) (.atom j)) b u ∧ Usage.run u [] = some [] := by
-  have typed := Derives.app (Derives.global fn) (Derives.global arg)
+  have typed := Derives.app (Derives.global fn) (.convert (.global arg) compatible)
   rw [closed.instantiate_fixed] at typed
   exact ⟨_,typed,by cases g <;> rfl⟩
 

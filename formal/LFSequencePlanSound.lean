@@ -1,6 +1,7 @@
 import PlanLayout
 import LFSequencePlan
 import LFSequenceRowsSound
+import ChoiceResolvedSound
 
 /- Successful arithmetic replay recovers all the selected bodies
    before any LF claims are made. Conversely, every feasible selection
@@ -8,7 +9,7 @@ import LFSequenceRowsSound
 namespace No.LFSequencePlan
 set_option autoImplicit false
 open LFRelative.Sequence (Schedule Root)
-open ChoiceRelation.Partial (Valid lower_complete lower_exact)
+open Tier (lower_complete lower_exact lower_prefix)
 open Explicit (Raw)
 
 variable {source path code dag : String} {s : Schedule}
@@ -47,7 +48,7 @@ theorem solved (ok : t.solve = .ok words) : Record.check t.tape words = true := 
   exact ((t.exact_record.mp hit).choose_spec).2.1
 
 theorem received (ok : Record.check t.tape words = true) :
-    ∃ js, Valid (t.problem.rows.map List.length) (conditions t.problem.rows) js ∧
+    ∃ js, t.problem.tier.Valid (t.problem.start+3) (factors t.problem.rows) js ∧
       t.block.encode (t.problem.reduced.lift js) = some words ∧
       t.decode words = choose t.problem.rows js := by
   obtain ⟨xs,b,r,_⟩ := Record.check_iff.mp ok
@@ -55,25 +56,26 @@ theorem received (ok : Record.check t.tape words = true) :
   have encoded := (t.exact_record.mpr ⟨xs,ready,ok,rfl⟩)
   have valid := (ChoiceRelation.encode_iff t.built).mp (Option.isSome_iff_exists.mpr ⟨_,encoded⟩)
   have proof := (lower_exact t.problem.lowered).mp valid
-  simp only [List.length_map] at proof
+  simp only [factors,List.length_map] at proof
   exact ⟨_,proof.1,by rw [proof.2]; exact encoded,by simp [decode,ready]⟩
 
 theorem answers (ok : Record.check t.tape words = true) :
     ∃ ts, t.decode words = some ts ∧ Answers t.s t.problem.start ts := by
   obtain ⟨js,valid,_,same⟩ := t.received ok
-  obtain ⟨ts,hit⟩ := can_open valid.1
-  exact ⟨ts,same.trans hit,t.problem.answers valid hit⟩
+  obtain ⟨ts,hit⟩ := can_open (rows:=t.problem.rows) (js:=js) (by
+    simpa [ChoiceRelation.Resolved.widths,factors,Function.comp_def] using (Tier.valid valid).choose_spec.within)
+  exact ⟨ts,same.trans hit,t.problem.answers (Tier.valid valid) hit⟩
 
 theorem sound (ok : Record.check t.tape words = true) : Established t.s :=
   ⟨_,_,(t.answers ok).choose_spec.2⟩
 
-theorem complete (valid : Valid (t.problem.rows.map List.length) (conditions t.problem.rows) js)
+theorem complete (valid : t.problem.tier.Valid (t.problem.start+3) (factors t.problem.rows) js)
     (opened : choose t.problem.rows js = some ts) :
     ∃ ws, Record.check t.tape ws = true ∧ t.decode ws = some ts := by
   obtain ⟨full,short⟩ := lower_complete t.problem.lowered valid
   obtain ⟨ws,hit⟩ := Option.isSome_iff_exists.mp ((ChoiceRelation.encode_iff t.built).mpr full)
   obtain ⟨xs,bind,ok,same⟩ := t.exact_record.mp hit
-  simp only [List.length_map] at short
+  simp only [factors,List.length_map] at short
   exact ⟨ws,ok,by simp [decode,bind,same,short,opened]⟩
 
 theorem canonical (ok : Record.check t.tape words = true)
@@ -100,8 +102,8 @@ theorem project_iff : t.project dag = some words ↔
     have choose := t.problem.position.mp pos
     have len := (chosen_size choose).2
     have first : (t.problem.reduced.lift js).take t.problem.rows.length = js := by
-      rw [(ChoiceRelation.Partial.lowered t.problem.lowered).2]
-      simp only [ChoiceRelation.Partial.reduce,←len,List.take_left]
+      have count : js.length = (factors t.problem.rows).length := by simp [factors,len]
+      simpa [factors] using lower_prefix t.problem.lowered count
     exact ⟨roots,read,ok,by simp [decode,bind,same,first,choose]⟩
   · rintro ⟨roots,read,ok,same⟩
     exact ⟨roots,read,t.canonical ok same⟩
@@ -162,4 +164,80 @@ theorem linked {plan record : String} {graph : Option String} :
 #print axioms linked
 #print axioms unique
 end Target
+open ChoiceRelation
+
+variable {rows : List Row} {ts : List Raw} {js : List Nat} {base : Nat}
+
+-- Adding alternatives can move a digit. Locate the original
+-- occurrence in its containing row and keep the entire candidate,
+-- including all requirements on earlier occurrences.
+private theorem lift_digits (hit : choose (directRows rows) js = some ts) :
+    ∃ ks, choose rows ks = some ts ∧ ChoiceTape.Within (rows.map List.length) ks ∧
+      ∀ (i : Nat) (r : Row) (k : Nat) (c : Candidate), rows[i]? = some r → ks[i]? = some k → r[k]? = some c →
+        ∃ j, js[i]? = some j ∧ (r.filter Candidate.direct)[j]? = some c := by
+  induction rows generalizing js ts with
+  | nil =>
+    cases js <;> cases hit
+    exact ⟨[],rfl,.nil,by simp⟩
+  | cons r rs ih =>
+    cases js with
+    | nil => contradiction
+    | cons j js =>
+      rw [directRows,List.map_cons,choose] at hit
+      simp [Option.bind_eq_some_iff] at hit
+      obtain ⟨c,read,rest,next,rfl⟩ := hit
+      obtain ⟨ks,chooseTail,small,located⟩ := ih next
+      obtain ⟨k,pos⟩ := List.mem_iff_getElem?.mp (List.mem_filter.mp (List.mem_of_getElem? read)).1
+      refine ⟨k::ks,by simp [choose,pos,chooseTail],
+        .cons (List.getElem?_eq_some_iff.mp pos).choose small,?_⟩
+      rintro (_|i) row l d slot digit sel
+      · cases slot; cases digit; cases Option.some.inj (pos.symm.trans sel)
+        exact ⟨j,rfl,read⟩
+      exact located i row l d slot digit sel
+
+theorem immediate_preserved
+    (valid : Immediate.Valid base (factors (directRows rows)) js)
+    (hit : choose (directRows rows) js = some ts) :
+    ∃ ks, Resolved.Valid base (factors rows) ks ∧ choose rows ks = some ts := by
+  obtain ⟨keys,good⟩ := Immediate.valid valid
+  obtain ⟨ks,selected,small,located⟩ := lift_digits hit
+  refine ⟨ks,⟨keys,?_,?_,?_,?_⟩,selected⟩
+  · simpa [Resolved.widths,factors,Function.comp_def] using small
+  · simpa [factors,directRows] using good.length
+  · intro i r k v slot digit value
+    obtain ⟨row,atRow,rfl⟩ := Option.map_eq_some_iff.mp (List.getElem?_map ▸ slot)
+    obtain ⟨c,pick,rfl⟩ := Option.map_eq_some_iff.mp (List.getElem?_map ▸ value)
+    obtain ⟨j,old,read⟩ := located i row k c atRow digit pick
+    exact good.values i _ j c.label
+      (by unfold factors directRows; rw [List.getElem?_map,List.getElem?_map,atRow]; rfl)
+      old (by simp [read])
+  · intro i r k xs slot digit asks
+    obtain ⟨row,atRow,rfl⟩ := Option.map_eq_some_iff.mp (List.getElem?_map ▸ slot)
+    obtain ⟨c,pick,rfl⟩ := Option.map_eq_some_iff.mp (List.getElem?_map ▸ asks)
+    obtain ⟨j,old,read⟩ := located i row k c atRow digit pick
+    exact good.requests i _ j c.needs
+      (by unfold factors directRows; rw [List.getElem?_map,List.getElem?_map,atRow]; rfl)
+      old (by simp [read])
+
+theorem Target.direct_complete {source path : String} (t : Target source path)
+    (wide : t.problem.tier = .resolved)
+    (valid : Immediate.Valid (t.problem.start+3) (factors (directRows t.problem.rows)) js)
+    (hit : choose (directRows t.problem.rows) js = some ts) :
+    ∃ words, Record.check t.tape words = true ∧ t.decode words = some ts := by
+  obtain ⟨_,kept,found⟩ := immediate_preserved valid hit
+  exact t.complete (by rw [wide]; exact kept) found
+
+theorem Target.direct_graph {source path dag : String} (t : Target source path)
+    (wide : t.problem.tier = .resolved)
+    (valid : Immediate.Valid (t.problem.start+3) (factors (directRows t.problem.rows)) js)
+    {roots : List LFRelative.Sequence.Root}
+    (auth : authenticate t.s dag = some roots)
+    (hit : choose (directRows t.problem.rows) js = some (roots.map LFRelative.Sequence.Root.term)) :
+    ∃ words, t.project dag = some words := by
+  obtain ⟨ws,ok,read⟩ := t.direct_complete wide valid hit
+  exact ⟨ws,t.project_iff.mpr ⟨_,auth,ok,read⟩⟩
+
+#print axioms immediate_preserved
+#print axioms Target.direct_complete
+#print axioms Target.direct_graph
 end No.LFSequencePlan

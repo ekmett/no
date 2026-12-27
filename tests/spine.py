@@ -223,6 +223,7 @@ with tempfile.TemporaryDirectory() as tmp:
     readback(relative=True)
     variants = []
     for name, f, result in (("x", "mx", "mx px"), ("x", "mx", "lift token"),
+                            ("x", "mx", "mx token"), ("x", "mx", "lift px"),
                             ("y", "my", "lift token"), ("y", "u => my u", "lift token")):
         term.write_text(f"item = {name}\ntoken = p{name}\nlift = {f}\ndone = {result}\n")
         graph = run(check, "--compile-proof", term, source)
@@ -242,6 +243,16 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(pipeline.replace("%synth item", "spare : a\n%synth item"))
     run(lean, "--spine-values", dag, source)
     run(lean, "--link-spine", source, plan, full, dag, reject=True)
+
+    # An index can name a chain of selected definitions. At the last
+    # goal the two names agree. Keep the exact preceding bodies.
+    plan_for("a : type\nx : a\ny : a\np : a -> type\npy : p y\n"
+             "%synth start : a\n%synth middle : a\n%synth last : a\n"
+             "%synth saved : p start\n%synth final : p last\n")
+    term.write_text("start = y\nmiddle = start\nlast = middle\nsaved = py\nfinal = saved\n")
+    graph = run(check, "--compile-proof", term, source)
+    dag.write_text(graph)
+    readback(run(lean, "--spine-values", dag, source), relative=True, expected_graph=graph)
 
     # A comma inside braces preserves implicit visibility. Reusing the
     # graph should not let a plan cross a change of source bytes.

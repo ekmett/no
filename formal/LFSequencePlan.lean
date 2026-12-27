@@ -20,7 +20,7 @@ structure Target (source path : String) where
   s : Schedule
   parsed : LFRelative.Sequence.parse code = some s
   problem : Problem s
-  compiled : compile s = some problem
+  compiled : compile s ((source.utf8ByteSize+30)/31 + 2) = some problem
   block : ChoiceRelation.Tape
   built : ChoiceRelation.build problem.sizes problem.tests = some block
   tape : Record.Plan
@@ -36,7 +36,7 @@ def publish (loaded : Literate.source path source = .ok code)
   if small : source.utf8ByteSize ≤ 262144 then
     let frame := (source.utf8ByteSize+30)/31 + 2
     guard (frame ≤ 4096)
-    let ⟨p,done⟩ ← (compile s).attach
+    let ⟨p,done⟩ ← (compile s frame).attach
     let ⟨b,built⟩ ← (ChoiceRelation.build p.sizes p.tests).attach
     guard (b.plan.slots.length + frame ≤ 4096)
     let tape := ChoiceRelation.framed b (LFRelative.Tagged.frameData 13 source path)
