@@ -1281,10 +1281,20 @@ It instantiates each successive domain with the actual operands and
 checks captured terms made from user names, numerals and applications. A
 [repeated capture](LFRelativeCapture.lean) must agree with the first
 capture by conversion of both its type and its value. Substitution
-and conversion share the remaining sequence budget. Ground patterns
-retain their exact goal comparison. Neither route infers a missing
-hidden argument or accepts arithmetic in a query pattern or capture,
-public markers or exhaustive enumeration.
+and conversion share the remaining sequence budget. Open patterns
+and captures exclude arithmetic. Queries cannot request implicit
+insertion, public markers or exhaustive enumeration.
+
+Ordinary ground goals compare exactly. A ground query on a fully
+applied declared head with explicit fields can compute a whole
+argument with `add` and `mul`. [`Requested.computed`](LFRelativeAnfSound.lean)
+recovers the original expression and its A-normal form (ANF).
+The [reader](LFRelativeRoots.lean) requires the exact temporary
+definitions and references in left-to-right postorder, even when a
+different expression would give the same number. [Evaluation](LFRelativeArithmetic.lean)
+checks both operands and every intermediate result below `2^256`.
+Only computed arguments become numerals. [`Realizes.determined`](LFRelativePattern.lean)
+shows that a fixed completed signature determines the concrete goal.
 
 Only sequence rows enable lambda operands in [source types](LFRelativeSource.lean).
 A group of identifiers followed by `=>`, optionally introduced by `λ`,
@@ -1299,11 +1309,26 @@ for each lambda. Occurrences in an index consume no live resources.
 [Relative checking](LFRelativeChain.lean) shares the formation and
 application work allowance across the entire sequence. Each term
 starts and ends with empty linear resources. [`Certificate.binding`](LFRelativeChainSound.lean)
-recovers the prefix before a chosen root, with transparent bodies
-exactly at the earlier checked goals. [`Certificate.query`](LFRelativeChainSound.lean)
+recovers the prefix before a chosen root. The visible bodies are the
+earlier checked source definitions and the earlier submitted bindings.
+[`Certificate.query`](LFRelativeChainSound.lean)
 recovers the root, flow and typed proof at each query position. Every
 query uses the same completed signature. Its answers add no names
 or assumptions.
+
+A source definition may precede the first binding or occur in a
+query-only file. Its syntax is `name : nat = value`, where `value` is
+one bounded canonical numeral or an earlier name declared at `nat`.
+[`Parsed.prior`](LFRelativeSequence.lean) locates each definition before
+all binding slots. [`Certificate.declared`](LFRelativeChainSound.lean)
+recovers its typing and closed usage at that prefix, even when the graph
+omits it. A reference needs the exact [`def` body](LFRelativeRootsSound.lean).
+The declaration consumes a slot and no event root.
+[`defined_multiple`](LFRelativeSequence.lean) and
+[`EventRoute.multiple`](LFRelativeJoint.lean) select linked replay
+before reading evidence. Event proofs bind the original source and
+graph. The source-only [sequence compiler](LFSequenceBuilder.lean)
+declines schedules containing these definitions.
 
 Each declaration, binding, fixed `%check` and query first uses the
 ordinary sort checker. If `x` is bound to `y` and `y` to `base`,
@@ -1715,6 +1740,19 @@ discharge `%query p n` if `n` resolves to `1`. Names and numbers have
 disjoint selector keys. The plan retains the original goal and
 term. These checks do not search an integer interval or solve
 arithmetic equations.
+
+For [computed indices](../proof/lean/README.md#computing-two-indices-from-one-binding),
+the [planner](LFSequencePreimage.lean) inverts each computed field
+against a matching named fact. Each step removes a literal on
+either side of `add` or a positive literal on either side of `mul`.
+Subtraction must stay natural and division must be exact.
+[`Numerals.Inverted`](LFSequenceLiteralSource.lean) ties a proposal to
+its query, fact, field and natural binding. Each proof choice
+activates its own equalities. [`Problem.requested_read`](LFSequenceRowsSound.lean)
+follows the selected earlier bodies to the required numeral.
+[`Preimage.claim_ok`](LFSequencePreimageSound.lean) then recovers the
+whole computation under that assignment. Equal results from
+different proof names remain distinct choices.
 
 Checking the type of a ground query can require one binding to
 equal an opaque name. For example, given `r : (0 i : a) -> p i -> type`
@@ -2895,7 +2933,7 @@ source and its graph and observes the constructor before dispatch.
 Changing the declaration to `send i x y` also typechecks. Keeping the
 first graph while changing just the source or body fails the check.
 
-Ordinary event signatures still require opaque declarations. The
+The version 2 event reader requires opaque declarations. The
 [definition check](DefinitionCase.lean) uses two linked inputs.
 One checks the original caller with `make` opaque. The other checks
 the body independently at the declared type. [DefinitionSource.lean](DefinitionSource.lean)

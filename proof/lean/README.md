@@ -452,8 +452,9 @@ query operands. For example, given `cell : nat -> nat -> type` and
 `first : cell 0 12`, both `%query cell 0 12` and `%query cell 0 N`
 can use `first`. The second query takes `12` from the fact. The planner
 compares fixed literals by value. Write `0` or decimal digits without a
-leading zero, with value below `2^256`. Signs, arithmetic expressions
-and implicit integer widening are outside this literal fragment.
+leading zero, with value below `2^256`. Signs and implicit integer
+widening are outside this fragment. A ground query can also use a
+[computed index](#computing-two-indices-from-one-binding).
 
 Forming a query can itself constrain a choice. For example, if
 `r : (0 u : a) -> p u -> type`, using `py` in `%query r item py`
@@ -608,6 +609,43 @@ For a different example, add `known : p 37` before the binding and
 change the query to `%query p n`. With `n = 37`, the graphs for
 `%check (mk n) : (p n)` and `%check (mk 37) : (p n)` give distinct
 records. Reading each record back preserves the argument as supplied.
+
+### Computing two indices from one binding
+
+A shipment contains three boxes and two loose screws. The packing
+slips allow four or seven screws per box. The audit of six boxes
+requires seven. Search and reopen Rust's graph on the same source.
+
+```sh
+d=$(mktemp -d)
+s="$d/slip.no"
+cat > "$s" <<'NO'
+shipped : nat -> type
+red : shipped 14
+blue : shipped 23
+%synth n : nat
+%query shipped (add (mul 3 n) 2)
+counted : nat -> type
+audit : counted 42
+%query counted (mul 6 n)
+NO
+lean=formal/.lake/build/bin/no-lean
+"$lean" --spine-proof "$s"
+target/release/no --proof-graph "$s" > "$d/graph"
+"$lean" --verify-relative "$s" "$d/graph"
+"$lean" --spine-values "$d/graph" "$s" > "$d/values"
+"$lean" --spine-proof "$d/values" "$s"
+```
+
+Both answers bind `n = 7` and use `blue` at `shipped 23` and `audit`
+at `counted 42`. The planner subtracts two from each slip and divides
+by three, keeping only exact natural results. The audit can constrain
+the same binding even though its declaration comes later. Removing
+the final query leaves both choices available.
+
+[Graph checking](../../LF.md#checking-a-proof-relative-to-declarations)
+also handles expressions that the planner cannot invert. A valid
+graph can therefore fall outside the finite source plan.
 
 ### A comparison can constrain an earlier choice
 

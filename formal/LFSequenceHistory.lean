@@ -67,12 +67,12 @@ theorem FixedAt.extend_classified (checked : FixedAt rows past c) (head : c.atom
 -- mandatory check, including checks before the final declaration.
 theorem Parsed.atomic {source : String} {s : Schedule}
     (ok : Parsed source s) : ∀ c ∈ s.checks, Check.atomic c := by
-  have all {count ctx ids pending checks fields sch}
-      (ord : Ordered count ctx ids pending checks fields sch)
+  have all {defs count ctx ids pending checks fields sch}
+      (ord : Ordered defs count ctx ids pending checks fields sch)
       (prior : ∀ c ∈ checks, Check.atomic c) : ∀ c ∈ sch.checks, Check.atomic c := by
     induction ord with
     | done => simpa using prior
-    | query _ _ ih | goal _ _ ih | decl _ _ ih => exact ih prior
+    | query _ _ ih | goal _ _ ih | decl _ _ _ ih | defined _ _ _ _ _ ih => exact ih prior
     | fixed _ read _ ih =>
       apply ih
       rw [List.forall_mem_cons]

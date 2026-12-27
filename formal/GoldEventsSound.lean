@@ -220,28 +220,50 @@ theorem joint_iff {sch : LFRelative.Sequence.Schedule} (files : load s = some (d
     Holds s ↔ ∃ rs us, LFRelative.Sequence.Certificate code dag sch rs us := by
   rw [holds_iff files,EventRoute.Holds,joint]
 
--- The public event reader checks fixed assertions while rebuilding the
--- plan. Even before the proof is read, their histories contain exactly
--- the graph roots installed before each assertion.
-open LFRelative.Sequence in
-theorem prepared_fixed {sch : Schedule} {reader : GoldVerifierInput.Read}
+private theorem prepared_reading {sch : LFRelative.Sequence.Schedule} {reader : GoldVerifierInput.Read}
     (files : load s = some (dag,code)) (joint : EventRoute.select code = some sch)
     (ready : prepare s hash mode = .ok reader) :
-    ∃ roots, LFRelative.Sequence.read sch dag = some roots ∧
-      ∀ c ∈ sch.checks, ∃ earlier later past,
-        roots = earlier ++ later ∧ Installed past earlier ∧
-        (∀ r ∈ later, c.stop ≤ r.ordinal) ∧ FixedAt sch.decls.toArray past c := by
+    Nonempty (LFRelative.Sequence.Reading sch dag) := by
   cases compiled : plan s with
   | none => rw [prepare,compiled] at ready; contradiction
   | some text =>
     obtain ⟨d,src,loaded,built⟩ := plan_iff.mp compiled
     cases Option.some.inj (loaded.symm.trans files)
     obtain ⟨t,_,_⟩ := (EventRoute.planned joint).mp built
-    let view := t.block.reading
-    refine ⟨view.roots,view.inspected,?_⟩
-    intro c mem
-    simpa only [List.nil_append] using
-      (derive_ok view.typed).2.fixed c mem [] (by simp [Installed])
+    exact ⟨t.block.reading⟩
+
+-- Even an unused source definition has a closed judgment at its
+-- written position before the verifier reads any proof bytes.
+open LFRelative.Sequence in
+theorem prepared_declared {sch : Schedule} {reader : GoldVerifierInput.Read}
+    {i : Nat} {t : Explicit.Raw} (files : load s = some (dag,code))
+    (parsed : parseAny code = some sch) (written : sch.definitions[i]? = some t)
+    (ready : prepare s hash mode = .ok reader) :
+    ∃ d past, sch.decls[i]? = some d ∧ Installed sch.definitions past [] ∧
+      FixedAt sch.decls.toArray past ⟨i,t,d.ty⟩ := by
+  have joint := EventRoute.multiple (defined_multiple parsed written)
+  obtain ⟨view⟩ := prepared_reading files joint ready
+  exact (derive_ok view.typed).2.readings.declared (parseAny_iff.mp parsed)
+    (authenticated view.inspected).slots written
+
+#print axioms prepared_declared
+
+-- The public event reader checks fixed assertions while rebuilding the
+-- plan. Even before the proof is read, their histories contain the
+-- checked source definitions and graph roots installed before each assertion.
+open LFRelative.Sequence in
+theorem prepared_fixed {sch : Schedule} {reader : GoldVerifierInput.Read}
+    (files : load s = some (dag,code)) (joint : EventRoute.select code = some sch)
+    (ready : prepare s hash mode = .ok reader) :
+    ∃ roots, LFRelative.Sequence.read sch dag = some roots ∧
+      ∀ c ∈ sch.checks, ∃ earlier later past,
+        roots = earlier ++ later ∧ Installed sch.definitions past earlier ∧
+        (∀ r ∈ later, c.stop ≤ r.ordinal) ∧ FixedAt sch.decls.toArray past c := by
+  obtain ⟨view⟩ := prepared_reading files joint ready
+  refine ⟨view.roots,view.inspected,?_⟩
+  intro c mem
+  simpa only [List.nil_append] using
+    (derive_ok view.typed).2.fixed c mem [] (by simp [Installed])
 
 #print axioms prepared_fixed
 

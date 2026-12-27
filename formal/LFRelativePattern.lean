@@ -1,5 +1,6 @@
 import LFRelativeCapture
-import LFRelativeConversion
+import LFRelativeArithmetic
+import LFRelativeObject
 import LFRelativeSequence
 
 /- Match the public query before accepting a graph's actual LF goal.
@@ -99,20 +100,49 @@ private def spine (σ : Signature) (once : σ.fuel = 1) :
 end Pattern
 
 def Query.selected (q : Query) (goal : Raw) :=
-  if q.arity = 0 then q.goal else goal
+  if q.arity = 0 then (if q.arithmetic then goal else q.goal) else goal
 
 def Realizes (σ : Signature) (q : Query) (goal : Raw) :=
-  if q.arity = 0 then goal = q.goal
+  if q.arity = 0 then
+    if q.arithmetic then Computed σ q.goal goal ∧ FormedObject σ q.goal
+    else goal = q.goal
   else ∃ b : Bank, b.size = q.arity ∧ b.all Option.isSome ∧ Matches σ b q.goal goal .universe
 
--- The reader already compares the goal for a ground query. The
+theorem Realizes.ordinary {q : Query} (plain : q.arity = 0) (same : q.arithmetic = false) :
+    Realizes σ q t ↔ t = q.goal := by
+  simp [Realizes,plain,same]
+
+theorem Realizes.determined {q : Query} {other : Raw} (plain : q.arity = 0)
+    (first : Realizes σ q t) (second : Realizes σ q other) : t = other := by
+  rw [Realizes,if_pos plain] at first second
+  split at first <;> rename_i mode
+  · rw [if_pos mode] at second
+    exact first.1.unique second.1
+  · rw [if_neg mode] at second
+    exact first.trans second.symm
+
+#print axioms Realizes.ordinary
+#print axioms Realizes.determined
+
+-- The reader compares ordinary ground queries exactly. For arithmetic
+-- check formation before accepting the computed operands. The
 -- open case starts with a fresh table per answer and pays for the
 -- complete pattern and the actual spine before structural descent.
 def matchGoal (σ : Signature) (once : σ.fuel = 1)
     (q : Query) (goal : Raw) (fuel : Nat) :
     Option {left : Nat // left ≤ fuel ∧ Realizes σ q (q.selected goal)} := do
   if plain : q.arity = 0 then
-    return ⟨fuel,Nat.le_refl _,by simp [Query.selected,Realizes,plain]⟩
+    if arithmetic : q.arithmetic then
+      if empty : σ.locals = [] then
+        let ⟨(.object,n),formed⟩ ← (Object.classify σ once empty q.goal fuel).attach | failure
+        let ⟨left,less,checked⟩ ← Arithmetic.verify σ q.goal goal n
+        return ⟨left,by
+          obtain ⟨typed,le⟩ := Object.ok formed
+          exact ⟨Nat.le_trans (Nat.le_of_lt less) le,by
+            simpa [Query.selected,Realizes,plain,arithmetic] using And.intro checked typed⟩⟩
+      failure
+    else
+      return ⟨fuel,Nat.le_refl _,by simp [Query.selected,Realizes,plain,arithmetic]⟩
   else
     let ⟨n,a⟩ ← Meter.reserve q.goal fuel
     let ⟨m,x⟩ ← Meter.reserve goal n
@@ -127,9 +157,9 @@ def matchGoal (σ : Signature) (once : σ.fuel = 1)
     failure
 
 theorem matchGoal_ground (once : σ.fuel = 1) {q : Query} (plain : q.arity = 0)
-    (goal : Raw) (fuel : Nat) :
+    (ordinary : q.arithmetic = false) (goal : Raw) (fuel : Nat) :
     (matchGoal σ once q goal fuel).map Subtype.val = some fuel := by
-  simp [matchGoal,plain]
+  simp [matchGoal,plain,ordinary]
 
 #print axioms Matches.extend
 #print axioms Matches.typed

@@ -33,13 +33,19 @@ private theorem literal_candidate (p : Problem s)
     obtain ⟨_,_,_,checked,_⟩ := valid
     cases validTemplate_path checked render
 
--- Ground query goals are fixed at registration. Their original
--- occurrence follows the bindings in the opened goal vector.
+-- At a computed query the registered fact determines the concrete
+-- goal. All other ground queries keep their written goal.
+def GroundAt (s : Schedule) (start : Nat) (gs : List Raw) (j : Nat)
+    (q : LFRelative.Sequence.Query) :=
+  if q.arithmetic then ∃ actual t xs, gs[s.targets.length+j]? = some actual ∧
+    Preimage.claim s.decls.toArray start s.targets.length q.goal actual t = some xs
+  else gs[s.targets.length+j]? = some q.goal
+
 private theorem ground_goal (p : Problem s)
     {js : List Nat} {ds : List (List Nat)} {j : Nat} {q : LFRelative.Sequence.Query}
     (drawn : Template.draw (table p.rows) js ds = some (gs,ts))
     (slot : s.queries[j]? = some q) (closed : q.arity = 0) :
-    gs[s.targets.length+j]? = some q.goal := by
+    GroundAt s p.start gs j q := by
   have lt := (List.getElem?_eq_some_iff.mp slot).choose
   have atRow := List.getElem?_eq_getElem (l:=p.rows) (i:=s.targets.length+j)
     (by rw [p.size]; omega)
@@ -48,8 +54,15 @@ private theorem ground_goal (p : Problem s)
   simp [siteAt,slot,Nat.not_lt_of_ge (Nat.le_add_right s.targets.length j)] at site
   subst g
   have auth := (checked c (List.mem_of_getElem? read)).1
-  simp [localCheck,closed] at auth
-  exact actual.trans (congrArg some auth.1)
+  unfold GroundAt
+  split
+  · rename_i computed
+    simp [localCheck,closed,computed] at auth
+    obtain ⟨xs,hit⟩ := Option.isSome_iff_exists.mp auth.1
+    exact ⟨_,_,xs,actual,auth.2.trans hit⟩
+  · rename_i ordinary
+    simp [localCheck,closed,ordinary] at auth
+    exact actual.trans (congrArg some auth.1)
 
 -- A path uses absolute binding slots and original query ordinals.
 -- Recover the declared type at each endpoint and the written goal
@@ -58,7 +71,7 @@ def ExactSites (s : Schedule) (start : Nat) (gs : List Raw) :=
   (∀ slot, start ≤ slot → slot < start+s.targets.length →
     s.targets[slot-start]? = some slot ∧ gs[slot-start]? = s.decls[slot]?.map LFRelative.Entry.ty) ∧
   ∀ (j : Nat) (q : LFRelative.Sequence.Query), s.queries[j]? = some q → q.arity = 0 →
-    gs[s.targets.length+j]? = some q.goal
+    GroundAt s start gs j q
 
 -- Even an intermediate path node names an actual natural binding.
 theorem ExactSites.endpoint {start slot : Nat} (exactSites : ExactSites s start gs)

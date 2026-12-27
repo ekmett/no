@@ -63,12 +63,11 @@ theorem Along.matches {bank} (le : Along σ τ) (h : Matches σ bank m t a) :
   | push _ step _ f x => exact .push f (le.steps step) x
   | convert _ same ih => exact .convert ih (le.join same)
 
-theorem Along.realizes {q : Query} (le : Along σ τ) (h : Realizes σ q t) :
+theorem Along.realizes {q : Query} (le : Along σ τ) (openTerm : q.arity ≠ 0)
+    (h : Realizes σ q t) :
     Realizes τ q t := by
   unfold Realizes at *
-  split at h
-  · simp [*]
-  rename_i openTerm
+  rw [if_neg openTerm] at h
   obtain ⟨bank,size,full,hit⟩ := h
   rw [if_neg openTerm]
   exact ⟨bank,size,full,le.matches hit⟩
@@ -86,7 +85,7 @@ theorem fitsQuery_ok {ds : Array Entry} {q : Query} {actual : Raw} {fuel : Nat}
   obtain ⟨⟨_,_,proof⟩,_⟩ := Option.isSome_iff_exists.mp hit
   rw [Query.selected,if_neg openTerm] at proof
   exact ⟨Schema.classify_scope formed,Schema.classify_ok formed past size,
-    (Transport.installed ds.size size).realizes proof⟩
+    (Transport.installed ds.size size).realizes openTerm proof⟩
 
 #print axioms Transport.installed
 #print axioms Transport.Along.rigid
@@ -94,3 +93,92 @@ theorem fitsQuery_ok {ds : Array Entry} {q : Query} {actual : Raw} {fuel : Nat}
 #print axioms Transport.Along.realizes
 #print axioms fitsQuery_ok
 end No.LFSequencePlan
+
+namespace No.LFRelative.Sequence
+set_option autoImplicit false
+open Explicit (Raw)
+open Eliminators (Signature Spine instantiate)
+open LFSequencePlan
+
+private theorem Eval.natural {σ : Signature} {x : Raw} {m : Nat} (h : Eval σ x m) :
+    ∃ u, σ.check .nat x = some u := by
+  induction h with
+  | literal => exact ⟨.skip,by simp [Signature.check,Signature.infer,Signature.fit,Signature.agrees,Spine.ty,instantiate]⟩
+  | name path =>
+    cases path with
+    | name typed _ _ _ =>
+      exact ⟨.skip,by simp [Signature.check,Signature.infer,Signature.fit,Signature.agrees,Spine.ty,instantiate,typed]⟩
+  | sum _ _ _ l r | product _ _ _ l r =>
+    obtain ⟨u,left⟩ := l
+    obtain ⟨v,right⟩ := r
+    simp [Signature.check,Signature.infer,Signature.push,Signature.fit,Signature.agrees,Spine.ty,
+      instantiate,left,right]
+
+variable {ds : Array Entry} {σ : Signature} {f x y ty : Raw}
+
+-- A numeric operand in the actual judgment requires a natural
+-- domain. Keep the original expression when checking that domain.
+private theorem Field.domain (same : σ.globals = (arrayPrefix ds ds.size).globals)
+    (field : Field σ x y)
+    (read : Schema.residualWith ds ds.size true (.app f y) = some ty) :
+    ∃ q a u, Schema.residualWith ds ds.size true f = some (.pi q a ty) ∧
+      ∀ args, σ.check (instantiate args 0 a) x = some u := by
+  have numeric {m} (value : Eval σ x m)
+      (hit : Schema.residualWith ds ds.size true (.app f (.num m)) = some ty) :
+      ∃ q a u, Schema.residualWith ds ds.size true f = some (.pi q a ty) ∧
+        ∀ args, σ.check (instantiate args 0 a) x = some u := by
+    rw [Schema.residualWith] at hit
+    obtain ⟨a,got,rest⟩ := Option.bind_eq_some_iff.mp hit
+    split at rest <;> try contradiction
+    obtain ⟨_,_,done⟩ := Option.bind_eq_some_iff.mp rest
+    cases done
+    obtain ⟨u,checked⟩ := value.natural
+    exact ⟨_,_,u,got,fun _ => checked⟩
+  cases field with
+  | literal small => exact numeric (.literal small) read
+  | sum l r small => exact numeric (.sum l r small) read
+  | product l r small => exact numeric (.product l r small) read
+  | name i =>
+    rw [Schema.residualWith] at read
+    obtain ⟨a,got,more⟩ := Option.bind_eq_some_iff.mp read
+    split at more <;> try contradiction
+    obtain ⟨_,valid,done⟩ := Option.bind_eq_some_iff.mp more
+    cases done
+    have form := Schema.namedField_ok (by simpa [guard] using valid)
+    obtain ⟨atI,sort⟩ := form
+    rw [←same] at atI
+    refine ⟨_,_,.skip,got,?_⟩
+    intro args
+    rcases sort with rfl|⟨k,rfl,_⟩ <;>
+      simp [Signature.check,Signature.infer,Signature.fit,Signature.agrees,Spine.ty,instantiate,atI]
+
+private theorem Computed.inferred (same : σ.globals = (arrayPrefix ds ds.size).globals)
+    (computed : Computed σ x y) (read : Schema.residualWith ds ds.size true y = some ty) :
+    ∃ args u, σ.infer x = some ⟨ty,args,u⟩ := by
+  induction computed generalizing ty with
+  | head i =>
+    have decl : σ.globals (i+3) = some ty := same.symm ▸ Schema.prior_ok read
+    exact ⟨[],.skip,by simp [Signature.infer,decl]⟩
+  | push path field ih =>
+    obtain ⟨q,a,v,seen,checked⟩ := field.domain same read
+    obtain ⟨args,u,head⟩ := ih seen
+    rw [Signature.infer,head]
+    simp [Signature.push,checked]
+
+theorem Computed.formed {past : History} {src actual : Raw}
+    (computed : Computed (scope ds past) src actual)
+    (typed : Schema.formed ds ds.size actual) (size : past.size = ds.size) :
+    FormedObject (scope ds past) src := by
+  have same : (scope ds past).globals = (arrayPrefix ds ds.size).globals := by
+    rw [← size]; rfl
+  have read : Schema.residualWith ds ds.size true actual = some .universe := by
+    obtain ⟨_,ready⟩ := Bool.and_eq_true_iff.mp typed
+    cases computed <;> simpa [Schema.objectWith] using ready
+  obtain ⟨args,u,known⟩ := computed.inferred same read
+  have neutral : ∀ b, src ≠ .lam b := by rintro _ rfl; simp [Signature.infer] at known
+  refine .strict (Signature.formed_of_check (u:=u) ?_)
+  rw [Signature.check.eq_2 _ _ _ _ neutral,known]
+  simp [Signature.fit,Spine.ty,instantiate,Signature.agrees]
+
+#print axioms Computed.formed
+end No.LFRelative.Sequence

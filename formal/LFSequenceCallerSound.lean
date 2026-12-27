@@ -78,6 +78,36 @@ theorem Target.displayed_query {source path out : String} {ws : List Nat} {i : N
   cases Option.some.inj (ht.symm.trans e)
   exact ⟨gs,ts,pair,σ,line,goal,t,u,site,parsed,hg,ht,rest⟩
 
+-- The proof at this line also establishes the original ground query
+-- using the same definitions and quantitative flow. Computed follows
+-- the actual operand trees, including the order of both subterms.
+theorem Target.displayed_original {source path out : String} {ws : List Nat} {i : Nat}
+    {q : Query} (p : Target source path) (shown : p.display ws = some out)
+    (hit : p.s.queries[i]? = some q) (closed : q.arity = 0) :
+    let s := p.s
+    let start := p.problem.start
+    ∃ gs ts, p.decodePair ws = some (gs,ts) ∧
+    ∃ σ : Eliminators.Signature, ∃ line goal t u,
+      (out.splitOn "\n")[s.targets.length+i]? = some line ∧
+      readJudgment (querySite s q) (line ++ "\n") = some (goal,t) ∧
+      gs[s.targets.length+i]? = some goal ∧ ts[s.targets.length+i]? = some t ∧
+      (∀ j, σ.globals (j+3) = s.decls[j]?.map LFRelative.Entry.ty) ∧
+      (∀ j, σ.env.body (j+3) =
+        if start ≤ j ∧ j < start+s.targets.length then ts[j-start]? else none) ∧
+      (q.arithmetic → LFRelative.Sequence.Computed σ q.goal goal) ∧
+      LFRelative.FormedObject σ q.goal ∧ Eliminators.Forward σ.env q.goal goal ∧
+      EventText.Subject.Replay.Has σ t goal u ∧
+      EventText.Subject.Replay.Has σ t q.goal u ∧ Usage.run u [] = some [] := by
+  obtain ⟨gs,ts,pair,σ,line,goal,t,u,site,parsed,hg,ht,globals,bodies,matched,formed,typed,usage⟩ :=
+    p.displayed_query shown hit
+  obtain ⟨valid,step,original⟩ := matched.original closed formed typed
+  refine ⟨gs,ts,pair,σ,line,goal,t,u,site,parsed,hg,ht,globals,bodies,?_,valid,step,typed,original,usage⟩
+  intro arithmetic
+  rw [Realizes,if_pos closed,if_pos arithmetic] at matched
+  exact matched.1
+
+#print axioms Target.displayed_original
+
 section
 open LFRelative (Source)
 open LFRelative.Readback
@@ -349,6 +379,20 @@ end
     (readBinding (scope .zero) (line "add X0 0")).isNone &&
     ["0","mul X0 X0","add 01 X0","mul {0} X0","add X1 0","mul X0 " ++ toString (2^256 : Nat)].all
       fun body => (readBinding linear (line body)).isNone
+
+-- Distinct computations can return the same checked operand. The
+-- caller keeps the selected literal and every other written field.
+#guard Id.run do
+  let some s := LFRelative.Sequence.parse
+    "a : nat\nb : nat\np : nat -> nat -> type\nok : p a 8\n%synth n : nat\n\
+     %query p a (add (mul n 2) 2)\n%query p a (mul (add n 1) 2)" | return false
+  let [q,r] := s.queries | return false
+  let line := "%check ok : (p a 8)\n"
+  let some (goal,proof) := readCheck s q line | return false
+  return q.goal != r.goal && q.pattern != r.pattern && readCheck s r line == some (goal,proof) &&
+    renderCheck s q goal proof == some line && renderCheck s r goal proof == some line &&
+    (readCheck s q "%check ok : (p b 8)\n").isNone &&
+    (readCheck s q "%check ok : (p a n)\n").isNone
 
 -- A hole cannot make a numeral inhabit an unrelated opaque type.
 #guard ((target "a : type\np : a -> type\nyes : p 1\n%query p _" "domain.no").bind

@@ -94,7 +94,7 @@ theorem DecisionAt.typed {σ : Signature} {goal : Raw} {cost : Nat}
     exact .convert (.decision truth) ⟨_,.refl,.app (.app .refl x.forward) y.forward⟩
 
 -- Tail recursion keeps long chains out of the call stack.
-private def readNat (σ : Signature) (fuel : Nat) (t : Raw) : Option (Nat × Nat) :=
+def readNat (σ : Signature) (fuel : Nat) (t : Raw) : Option (Nat × Nat) :=
   match t with
   | .num n => if n < 2^256 then some (n,fuel) else none
   | .atom (i+3) => do
@@ -106,7 +106,7 @@ private def readNat (σ : Signature) (fuel : Nat) (t : Raw) : Option (Nat × Nat
   | _ => none
 termination_by fuel
 
-private theorem readNat_ok {σ : Signature} {fuel n left : Nat} {t : Raw}
+theorem readNat_ok {σ : Signature} {fuel n left : Nat} {t : Raw}
     (ok : readNat σ fuel t = some (n,left)) :
     ∃ k, left+k = fuel ∧ NatRead σ t n k := by
   induction fuel,t using readNat.induct with

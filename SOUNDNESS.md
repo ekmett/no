@@ -1404,7 +1404,10 @@ determines a term for each binding and a closed goal with its proof
 term for each query. Each binding checks in its declaration prefix.
 Every query uses the same completed signature. Its goal must realize
 the source pattern, including repeated variables, and its proof must
-check at that goal. Query proofs add no definitions. Every term starts
+check at that goal. For a [computed query](formal/LFRelativeArithmetic.lean),
+the same assignment must evaluate every arithmetic operand to the
+claimed numeral with all intermediate values below `2^256`. Query proofs
+add no definitions. Every term starts
 and ends with empty linear resources. The verdict leaves the chosen
 instances and proofs open.
 

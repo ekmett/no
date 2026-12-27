@@ -957,6 +957,33 @@ with tempfile.TemporaryDirectory() as tmp:
     graph, row = selected_graph("n = 1\nm = 2\n%check decide : lt n m\n%check decide : ne n 0\n")
     readback(row, relative=True, expected_graph=graph)
 
+    # Two spellings with the same preimages still have different LF
+    # annotations. The arithmetic check preserves the chosen fact name.
+    slips = ("p : nat -> type\nfirst : p 8\nsecond : p 8\nother : p 12\nodd : p 9\n"
+             "%synth n : nat\n%query p (add (mul n 2) 2)\n")
+    plan_for(slips)
+    choices = [selected_graph(f"n = {n}\n%check {proof} : (p {v})\n")
+               for n, v, proof in ((3, 8, "first"), (3, 8, "second"), (5, 12, "other"))]
+    check_openings(choices)
+    for graph, row in choices:
+        readback(row, relative=True, expected_graph=graph)
+    plan_for(slips.replace("add (mul n 2) 2", "mul (add n 1) 2"))
+    reject_graph(choices[0][0])
+    graph, row = selected_graph("n = 3\n%check first : (p 8)\n")
+    readback(row, relative=True, expected_graph=graph)
+
+    # A fact declared after n can discharge a separate query on the
+    # same input. Both constraints apply to one binding.
+    audit = slips + "q : nat -> type\naudit : q 15\n%query q (mul 3 n)\n"
+    plan_for(audit)
+    graph = run(no, "--proof-graph", source)
+    dag.write_text(graph)
+    row = run(lean, "--spine-values", dag, source)
+    readback(row, relative=True, expected_graph=graph)
+    readback(relative=True, expected_graph=graph)
+    plan_for(audit.replace("q 15", "q 12"))
+    run(lean, "--spine-proof", source, reject=True)
+
     # An incidental literal or a different binding cannot supply n.
     for tail in ("%query lt 0 2\n",
                  "%synth m : nat\n%query lt m 2\n",

@@ -11,6 +11,7 @@ import LFSequenceWindow
 import LFSequencePropagation
 import LFSequenceEndpoints
 import LFSequenceQueryEndpoint
+import LFSequencePreimage
 import LFSequenceFixed
 import LFSequenceUnion
 import ChoiceJoint
@@ -196,7 +197,7 @@ def siteAt (ds : Array Entry) (qs : Array Query) (start count i : Nat) : Option 
   if i < count then return ⟨start+i,(← ds[start+i]?).ty,true,none⟩
   else do
     let q ← qs[i-count]?
-    return ⟨ds.size,q.goal,false,if q.arity = 0 then none else some q⟩
+    return ⟨ds.size,q.goal,false,if q.arity = 0 ∧ q.arithmetic = false then none else some q⟩
 
 -- Every referenced operand must be an earlier binding. Trailing
 -- opaque declarations never acquire numeric selector addresses.
@@ -309,7 +310,9 @@ def localCheck (ds : Array Entry) (start count : Nat) (g : Site) (c : Candidate)
   match g.pattern with
   | none => decide (c.actual = g.ty ∧ c.captures = none)
   | some q =>
-    if c.captures.isNone then true
+    if q.arity = 0 then
+      c.captures.isSome && decide (Preimage.claim ds start count q.goal c.actual c.term = c.captures)
+    else if c.captures.isNone then true
     else decide (aliasNeeds ds start count q c.actual = c.captures)
 
 def registered (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
@@ -324,11 +327,11 @@ def registered (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
       row.all (fun c => localCheck ds start count g c &&
         decide (({g with ty := c.actual} : Site).registeredCandidate ds start count c.term c.spineFuel = some c.base))
 
--- Ground queries constrain the binding choices once, before any
--- candidate is offered. Open queries are checked per concrete goal.
+-- A ground query without computations has one fixed goal. Open
+-- and computed queries are checked at their concrete goals.
 def remaining (s : Schedule) (finish : Nat) : List Site :=
   ((s.decls.drop finish).zipIdx finish).map (fun (d,i) => ⟨i,d.ty,true,none⟩) ++
-    (s.queries.filter (fun q => q.arity == 0)).map fun q => ⟨s.decls.length,q.goal,false,none⟩
+    (s.queries.filter (fun q => q.arity == 0 && !q.arithmetic)).map fun q => ⟨s.decls.length,q.goal,false,none⟩
 
 -- Only query sites may add obligations. A trailing declaration
 -- must still pass formation independently of all selected bodies.
@@ -375,7 +378,7 @@ def transportable (ds : Array Entry) (t : Raw) : Bool :=
 def checkedPins (s : Schedule) (start : Nat) (pins : Schema.Pins) (rows : List Row) :=
   pinned pins rows || (redirects start pins rows &&
     let ds := s.decls.toArray
-    s.queries.all fun q => q.arity != 0 || transportable ds q.goal)
+    s.queries.all fun q => q.arity != 0 || q.arithmetic || transportable ds q.goal)
 
 structure Demand where
   site : Nat
@@ -553,6 +556,16 @@ def wholeLiteral : Raw → Bool
 def queryTests (count : Nat) (rows : List Row) :=
   (rows.drop count).flatMap fun row => row.flatMap Candidate.guards
 
+-- Collect only the literals required by registered arithmetic
+-- candidates at the query position. A selected proof still owns
+-- each of its requests independently of these proposals.
+def preimages (count : Nat) (qs : List Query) (rows : List Row) : Requests :=
+  let table := rows.toArray
+  qs.zipIdx.flatMap fun (q,j) =>
+    if q.arity = 0 ∧ q.arithmetic then
+      (table[count+j]?.getD []).flatMap fun c => (c.captures.getD {}).literals
+    else []
+
 def Verified (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
   let ds := s.decls.toArray
   let qs := s.queries.toArray
@@ -567,7 +580,8 @@ def Verified (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
       let whole := wholeLiteral c.term
       (!whole || decide (i < s.targets.length)) &&
         everyLiteral (available seen stop (if whole then [] else goal)
-          (if whole then fun n => admitted (windows s.queries) (start+i) n ||
+          (if whole then fun n => (preimages s.targets.length s.queries rows).contains (i,n) ||
+             admitted (windows s.queries) (start+i) n ||
              (Fixed.offers ds s.checks).contains (start+i,n) ||
              admitted (propagate ds start s.targets.length s.queries) (start+i) n ||
              (Endpoints.offers ds start s.targets.length s.checks (index (facts ds))).contains (start+i,n) ||
@@ -609,6 +623,7 @@ def fused (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
   let qs := s.queries.toArray
   let count := s.targets.length
   let seen := Thunk.mk fun _ => index (facts ds)
+  let inputs := Thunk.mk fun _ => Std.HashSet.ofList (preimages count s.queries rows)
   let points := Thunk.mk fun _ => Std.HashSet.ofList (Endpoints.queryOffers ds start count
     s.queries (queryTests count rows) seen.get)
   let gaps := Thunk.mk fun _ => Std.HashSet.ofList (Endpoints.offers ds start count s.checks seen.get)
@@ -627,7 +642,7 @@ def fused (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
           let whole := wholeLiteral c.term
           localCheck ds start count g c && (!whole || decide (i < count)) &&
             checked {g with ty := c.actual} ds start count c (accepts seen stop goal whole
-              (if whole then fun n => admitted bounds.get (start+i) n ||
+              (if whole then fun n => inputs.get.contains (i,n) || admitted bounds.get (start+i) n ||
                   fixed.get.contains (start+i,n) || admitted paths.get (start+i) n ||
                   gaps.get.contains (start+i,n) || points.get.contains (start+i,n)
                else guarded ds stop (Eta.core c.term)))

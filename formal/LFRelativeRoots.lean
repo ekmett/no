@@ -17,6 +17,7 @@ structure Root where
   term : Raw
   frontier : Nat
   actual : Raw
+  references : List Nat := []
 
 namespace Roots
 
@@ -28,9 +29,11 @@ structure Buffer where
   known : {m : Std.HashMap Nat Root // ∀ (i : Nat) (r : Root), m[i]? = some r →
     r ∈ previous ∧ r.ordinal = i} := ⟨∅,by simp⟩
 
+  addresses : Std.HashMap Nat Nat := ∅
+
 def remember (st : Buffer) (r : Root) (more : List Nat) (left : Nat) (install : Bool) : Buffer :=
   ⟨st.graph,r::st.previous,more,left,
-    if install then st.known.val.insert r.ordinal r else st.known.val,by
+    ⟨if install then st.known.val.insert r.ordinal r else st.known.val,by
     intro i p hit
     split at hit
     case isFalse =>
@@ -42,7 +45,7 @@ def remember (st : Buffer) (r : Root) (more : List Nat) (left : Nat) (install : 
       cases hit
       exact ⟨List.mem_cons_self,by simpa using eq⟩
     obtain ⟨mem,eq⟩ := st.known.property i p hit
-    exact ⟨List.mem_cons_of_mem _ mem,eq⟩⟩
+    exact ⟨List.mem_cons_of_mem _ mem,eq⟩⟩,st.addresses⟩
 
 private def increasing (start : Nat) : List Nat → Bool
   | [] => true
@@ -53,6 +56,7 @@ structure Context where
   targets : Std.HashSet Nat
   entries : Array Entry
   queries : Array Query
+  definitions : Std.HashMap Nat Raw
 
 def source (s : Schedule) : Source := ⟨s.decls,"",.universe,[]⟩
 
@@ -64,11 +68,11 @@ def earlier (i : Nat) (sym : Symbol) :=
 
 def ordinary (ctx : Context) (sym : Symbol) :=
   match sym.head with
-  | .atom (k+3) => !ctx.targets.contains k
+  | .atom (k+3) => !ctx.targets.contains k && ctx.definitions[k]?.isNone
   | _ => true
 
--- A synthesized global in the original graph must be spelled as a
--- definition with the very same two roots as its earlier binding.
+-- Original source definitions use the exact declared numeral or
+-- alias. A synthesized definition must reuse both earlier roots.
 def extra (ctx : Context) (state : Buffer) (sym : Symbol) (name : String)
     (ty : Nat) : Option Nat → Option (List Nat)
   | none => do
@@ -80,8 +84,14 @@ def extra (ctx : Context) (state : Buffer) (sym : Symbol) (name : String)
       guard (state.graph.inspect body = some (voidBody,["pi"]))
     else
       let .atom (i+3) := sym.head | failure
-      let root ← state.known.val[i]?
-      guard (root.goal = ty ∧ root.value = body)
+      match ctx.definitions[i]? with
+      | some value =>
+        guard (!ctx.targets.contains i)
+        guard (state.graph.nodes[body]?.map (·.size) = some 1)
+        guard (state.graph.inspect body = some (value,[]))
+      | none =>
+        let root ← state.known.val[i]?
+        guard (root.goal = ty ∧ root.value = body)
     return [body+1]
 
 def declare (ctx : Context) (st : Buffer) (i : Nat) (text name : String) (ty : Nat)
@@ -114,52 +124,77 @@ def frontier (st : Buffer) :=
 -- The graph supplies the goal separately from the public query
 -- template. A ground query, like a binding, must match it exactly.
 -- Open queries are instantiated and checked at the completed prefix.
-def finish (ctx : Context) (st : Buffer) (i a b : Nat) (goal : Raw) (binders : List String) (arity : Nat) :
-    Option Root := do
-  guard (st.graph.nodes.size = max (frontier st) (max (a+1) (b+1)))
+def finish (ctx : Context) (st : Buffer) (i a b : Nat) (binders : List String)
+    (references : List Nat) (accept : Raw → Bool) : Option Root := do
+  let endAt := max (frontier st) (max (a+1) (b+1))
+  guard (st.graph.nodes.size = references.foldl max endAt)
   let (actual,shape) ← st.graph.inspect a
-  guard (shape = binders ∧ (arity = 0 → actual = goal))
+  guard (shape = binders ∧ accept actual)
   let (term,tags) ← st.graph.inspect b
   guard (consumeTags term tags = some [])
   guard (Syntax.closedComparisons ctx.entries i actual && Syntax.closedComparisons ctx.entries i term)
-  return ⟨i,a,b,term,st.graph.nodes.size,actual⟩
+  return ⟨i,a,b,term,st.graph.nodes.size,actual,references⟩
 
 def close (ctx : Context) (st : Buffer) (i : Nat) (name : String) (a b : Nat) :
     Option Root := do
   let e ← ctx.entries[i]?
   guard (e.name = name ∧ LFSyntax.constantName name)
-  finish ctx st i a b e.ty e.binders 0
+  finish ctx st i a b e.binders [] (· == e.ty)
 
-def answer (ctx : Context) (st : Buffer) (i : Nat) (line : String) (a b : Nat) :
+-- A computed index can be the only mention of a definition in a
+-- query. Rust visits those globals after the actual goal and proof.
+-- Resolve each name by its original slot and verify the graph address.
+def inputs : Raw → List Nat → List Nat
+  | .app f x, tail => inputs f (inputs x tail)
+  | .atom k, tail => k :: tail
+  | _, tail => tail
+
+def reference (st : Buffer) (k : Nat) : Option Nat := do
+  let id ← st.addresses[k]?
+  guard (st.graph.nodes[id]?.map (·.raw) = some (.atom k))
+  return id+1
+
+def references (st : Buffer) (q : Query) : Option (List Nat) :=
+  if q.arithmetic then
+    let keys := (Eliminators.spine q.goal).2.foldr (fun x ks => inputs x ks) []
+    keys.mapM (reference st)
+  else some []
+
+def answer (ctx : Context) (st : Buffer) (i : Nat) (lines : List String) (a b : Nat) :
     Option Root := do
   guard (ctx.entries.size ≤ i)
   let q ← ctx.queries[i-ctx.entries.size]?
-  guard (line = q.pattern)
-  finish ctx st i a b q.goal [] q.arity
+  guard (lines = q.pattern.splitOn "\n")
+  finish ctx st i a b [] (← references st q) q.accepts
 
--- Parse an annotation and the immediately following check as one
--- event. The physical line limit is checked before pairing.
+-- A block of ANF rows must be immediately followed by its check.
+-- Count physical lines before pairing, including every temporary.
 structure Item where
   text : String
-  annotation : Option String := none
+  annotation : Option (List String) := none
 
-def Item.lines (e : Item) :=
-  match e.annotation with
-  | none => [e.text]
-  | some name => [name,e.text]
+def Item.lines (e : Item) := e.annotation.getD [] ++ [e.text]
 
-def items : List String → List Item → Option (List Item)
-  | [],rev => some rev.reverse
-  | line::more,rev =>
-    if line.startsWith "query " then
-      match more with
-      | [] => none
-      | check::rest => items rest (⟨check,some line⟩::rev)
-    else items more (⟨line,none⟩::rev)
+def collect : List String → List Item → List String → Option (List Item)
+  | [],rev,[] => some rev.reverse
+  | [],_,_::_ => none
+  | line::more,rev,pending =>
+    if line.startsWith "query " then collect more rev (line::pending)
+    else
+      let tag := if pending.isEmpty then none else some pending.reverse
+      collect more (⟨line,tag⟩::rev) []
+
+def items (raw : List String) (rev : List Item) := collect raw rev []
+
+def index (g : State) (old : Std.HashMap Nat Nat) :=
+  match g.nodes.back? with
+  | some ⟨.atom k,_,_⟩ => old.insert k (g.nodes.size-1)
+  | _ => old
 
 -- Inspection expands each root's binder tags. Charge its tree size
 -- before expansion, even for repeated references to a shared root.
--- A definition's body is checked by address, except for built-in void.
+-- Synthesized definitions reuse addresses. Source bodies have a
+-- one-node guard before inspection. Built-in void pays for its tree.
 private def cost (st : Buffer) (x : String) : Option Nat := do
   return (← st.graph.nodes[← number x]?).size
 
@@ -184,11 +219,11 @@ def step (ctx : Context) (st : Buffer) (item : Item) : Option Buffer := do
     return remember st root more left false
   | none,_ =>
     let g ← node ctx st (min i ctx.entries.size) item.text
-    return {st with graph := g, remaining := left}
+    return {st with graph := g, remaining := left, addresses := index g st.addresses}
   | _,_ => failure
 
 def order (roots : List Root) :=
-  roots.flatMap fun r => [r.goal+1,r.value+1]
+  roots.flatMap fun r => (r.goal+1)::(r.value+1)::r.references
 
 -- These two constants have dedicated Raw constructors. They have
 -- declaration rows in a graph but no index in the source signature.
@@ -198,7 +233,7 @@ def withComparisons (table : SymbolTable) : SymbolTable :=
   (table.insert "lt" (comparison .lt)).insert "ne" (comparison .ne)
 
 def context (s : Schedule) (symbols : SymbolTable) : Context :=
-  ⟨withComparisons symbols,Std.HashSet.ofList s.targets,s.decls.toArray,s.queries.toArray⟩
+  ⟨withComparisons symbols,Std.HashSet.ofList s.targets,s.decls.toArray,s.queries.toArray,s.definitions⟩
 
 end Roots
 open Roots
@@ -217,6 +252,17 @@ def readState (s : Schedule) (dag : String) : Option Buffer := do
 
 def read (s : Schedule) (dag : String) : Option (List Root) :=
   (readState s dag).map fun st => st.previous.reverse
+
+-- Lexical slots 1 and 2 occupy graph addresses 3 and 4. The first
+-- binding keeps the definition live even if the second one is
+-- redirected to the equal numeral instead of its written alias.
+#guard Id.run do
+  let some s := parse "pad : type\nseed : nat = 4\ncopy : nat = seed\n%synth n : nat\n%synth m : nat\n"
+    | return false
+  let valid := fun num alias => (read s ("NO-LF-1\ntype\nconst nat 0\nnum " ++ num ++
+    "\ndef seed 1 2\nbind n 1 3\n" ++ alias ++ "\nbind m 1 4\n")).isSome
+  return valid "4" "def copy 1 3" && !valid "5" "def copy 1 3" &&
+    !valid "4" "def copy 1 2" && !valid "4" "const copy 1"
 
 -- The syntax slots are shared across binds. Prior bodies can only
 -- reappear under their definition with the original type and term.

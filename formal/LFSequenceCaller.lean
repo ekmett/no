@@ -231,10 +231,11 @@ def readJudgment (scope : Source) (line : String) : Option (Raw × Raw) := do
   return (goal,← readPart actual (some (← goalShape actual)) body)
 
 -- Keep the concrete goal even when several applications of the same
--- rule share a proof term. Ground patterns still require exact identity.
+-- rule share a proof term. The graph and the caller check the same
+-- positions for evaluated literals. The record fixes their values.
 def readCheck (s : Schedule) (q : Query) (line : String) : Option (Raw × Raw) := do
   let (goal,term) ← readJudgment (querySite s q) line
-  guard (q.arity = 0 → goal = q.goal)
+  guard (q.accepts goal)
   return (goal,term)
 
 private def formatted (ts : List String) : Option String := do
@@ -386,13 +387,13 @@ theorem binding_at {s : Schedule} {out : String} {goals terms : List Raw} {i slo
 #print axioms binding_at
 
 -- At the i-th terminal obligation both raw operands come from the
--- same line. The goal retains the original references even when two
--- earlier names have definitionally equal bodies.
+-- same line. A written name outside a computed operand keeps its
+-- original identity even when two definitions have equal bodies.
 theorem query_at {s : Schedule} {out : String} {goals terms : List Raw} {i : Nat} {q : Query}
     (ok : interpretPair s out = some (goals,terms)) (hit : s.queries[i]? = some q) :
     ∃ line goal t, (out.splitOn "\n")[s.targets.length+i]? = some line ∧
       goals[s.targets.length+i]? = some goal ∧ terms[s.targets.length+i]? = some t ∧
-      (q.arity = 0 → goal = q.goal) ∧
+      q.accepts goal ∧
       readJudgment (querySite s q) (line ++ "\n") = some (goal,t) := by
   simp [interpretPair,guard,Option.bind_eq_some_iff,List.unzip_eq_map] at ok
   obtain ⟨_,⟨_,size⟩,pairs,read,rfl,rfl⟩ := ok

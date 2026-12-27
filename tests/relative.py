@@ -108,6 +108,75 @@ with tempfile.TemporaryDirectory() as tmp:
     run(check, "--verify-proof", dag, source)
     run(lean, "--verify-relative", source, dag, reject=True)
 
+    def arithmetic_queries():
+        # Repeated literal expressions share a temporary. A reversed
+        # operand order needs a fresh one even when the result agrees.
+        base = "p : nat -> nat -> type\nanswer : p 3 3\n"
+        claim = "%check answer : p 3 3\n"
+        same = base + "%query p (add 1 2) (add 1 2)\n"
+        graph = bindings(same, claim)
+        setup, = [row for row in graph.splitlines() if row.startswith("query %")]
+        slot = setup.split()[1]
+        assert f"query (p {slot} {slot})\n" in graph
+        verify(same, change(graph, setup, ""), reject=True)
+        verify(same, change(graph, setup, setup + "\n" + setup), reject=True)
+        reverse = base + "%query p (add 1 2) (add 2 1)\n"
+        verify(reverse, graph, reject=True)
+        other = bindings(reverse, claim)
+        first, second = [row for row in other.splitlines() if row.startswith("query %")]
+        assert first == setup and first.split()[1] != second.split()[1]
+        verify(reverse, change(other, second, first), reject=True)
+
+        # A name is allocated at each use. Keep the original schedule
+        # and fact unchanged, but give the binding a different value.
+        named = base + "%synth n : nat\n%query p (add 1 n) (add 1 n)\n"
+        graph = bindings(named, "n = 2\n" + claim)
+        a, b = [row for row in graph.splitlines() if row.startswith("query %")]
+        assert a != b
+        verify(named, graph.replace(a+"\n"+b, b+"\n"+a), reject=True)
+        verify(named, change(graph, "num 2", "num 4"), reject=True)
+
+        # Arithmetic consumes the earlier name through its alias.
+        # Only computed fields may be replaced by their numerals.
+        mixed = ("p : nat -> nat -> type\nanswer : p 2 7\n%synth n : nat\n%synth m : nat\n"
+                 "%query p n (add (mul 3 m) 1)\n")
+        prefix = "n = 2\nm = n\n"
+        bindings(mixed, prefix + "%check answer : p n 7\n")
+        term.write_text(prefix + "%check answer : p 2 7\n")
+        dag.write_text(run(check, "--compile-proof", term, source))
+        term.unlink()
+        run(check, "--verify-proof", dag, source)
+        run(lean, "--verify-relative", source, dag, reject=True)
+
+        # The final zero fits, but an intermediate exceeds the bound.
+        source.write_text("p : nat -> type\nz : p 0\n"
+                          f"%query p (mul (add {2**256 - 1} 1) 0)\n")
+        term.write_text("%check z : p 0\n")
+        dag.write_text(run(check, "--compile-proof", term, source))
+        term.unlink()
+        run(lean, "--verify-relative", source, dag, reject=True)
+
+    arithmetic_queries()
+
+    # The graph names the actual alias, even if a literal at that
+    # position would compute the same result.
+    prefix = "oldSize : nat = 4\ncopy : nat = oldSize\n"
+    query = "p : nat -> type\nhit : p 5\n%synth use : nat\n%query p (add use 1)\n"
+    graph = bindings(prefix + query, "use = copy\n%check hit : p 5\n")
+    assert "def copy " in graph and "def oldSize " in graph
+    verify(prefix.replace("= oldSize", "= 4") + query, graph, reject=True)
+    verify(prefix + query, change(graph, "num 4", "num 3"), reject=True)
+
+    # A body omitted from the graph still has its own lexical prefix.
+    plain = "%synth use : nat\n"
+    graph = compile_graph(plain, "7")
+    verify(prefix + plain, graph)
+    for invalid in ("oldSize : nat = copy\ncopy : nat = 4\n",
+                    "tag : type\ncopy : nat = tag\n"):
+        verify(invalid + plain, graph, reject=True)
+    source.write_text("oldSize : nat = 04\n" + plain)
+    run(lean, "--verify-relative", source, dag, reject=True)
+
     # The written zero is a hidden operand. It creates no variable
     # slot, and both N positions must share one instantiated value.
     def natural_indices():
@@ -736,8 +805,8 @@ take : {0 n : idx, 0 j : tag}. key n j -o (0 m : tag -> idx -> type) -> int -o m
     for extra in ("unused : key idx\n", "later : missing\nmissing : type\n", "idx : type\n"):
         verify(text.replace("%synth", extra + "%synth"), graph, reject=True)
 
-    # Rust permits an unused definition. The relative grammar admits
-    # only signatures, even when the graph itself stays unchanged.
+    # A type alias is outside the restricted natural definitions,
+    # even when the graph itself stays unchanged.
     source.write_text(text.replace("%synth", "alias : type = idx\n%synth"))
     dag.write_text(graph)
     run(check, "--verify-proof", dag, source)

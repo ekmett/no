@@ -20,22 +20,29 @@ structure Bound (s : Schedule) (st : Buffer) (item : Item) (r : Root) : Prop whe
     item.text.splitOn " " = ["bind",e.name,toString r.goal,toString r.value] ∧
     st.graph.inspect r.goal = some (r.actual,e.binders) ∧ r.actual = e.ty) ∨
     (∃ q : Query, s.decls.length ≤ r.ordinal ∧ s.queries[r.ordinal-s.decls.length]? = some q ∧
-      item.annotation = some q.pattern ∧
+      item.annotation = some (q.pattern.splitOn "\n") ∧
       item.text.splitOn " " = ["check",toString r.goal,toString r.value] ∧
-      st.graph.inspect r.goal = some (r.actual,[]) ∧ (q.arity = 0 → r.actual = q.goal))
+      st.graph.inspect r.goal = some (r.actual,[]) ∧ q.accepts r.actual ∧ references st q = some r.references)
   body : ∃ tags, st.graph.inspect r.value = some (r.term,tags) ∧ consumeTags r.term tags = some []
   closed : Syntax.closedComparisons s.decls.toArray r.ordinal r.actual ∧
     Syntax.closedComparisons s.decls.toArray r.ordinal r.term
   size : r.frontier = st.graph.nodes.size
-  boundary : r.frontier = max (frontier st) (max (r.goal+1) (r.value+1))
+  boundary : r.frontier = r.references.foldl max (max (frontier st) (max (r.goal+1) (r.value+1)))
+
+-- A source binding is indexed by its lexical position. Synthesized
+-- bodies alone are recovered by the two roots of a previous judgment.
+def Definition (s : Schedule) (st : Buffer) (slot ty body : Nat) : Prop :=
+  match s.definitions[slot]? with
+  | some value => slot ∉ s.targets ∧ st.graph.nodes[body]?.map (·.size) = some 1 ∧
+      st.graph.inspect body = some (value,[])
+  | none => ∃ prior ∈ st.previous, prior.ordinal = slot ∧ prior.goal = ty ∧ prior.value = body
 
 def Spelling (s : Schedule) (st : Buffer) (text : String) (d : Declaration) :=
   (text.splitOn " " = ["const",d.name,toString d.atTy] ∧ d.name ≠ "void" ∧
-    ∀ j, d.symbol.head = .atom (j+3) → j ∉ s.targets) ∨
+    ∀ j, d.symbol.head = .atom (j+3) → j ∉ s.targets ∧ s.definitions[j]? = none) ∨
   ∃ b < d.address, text.splitOn " " = ["def",d.name,toString d.atTy,toString b] ∧
     ((d.name = "void" ∧ st.graph.inspect b = some (voidBody,["pi"])) ∨
-      ∃ prior ∈ st.previous, d.symbol.head = .atom (prior.ordinal+3) ∧
-        prior.goal = d.atTy ∧ prior.value = b)
+      ∃ i, d.symbol.head = .atom (i+3) ∧ Definition s st i d.atTy b)
 
 structure Registered (s : Schedule) (table : SymbolTable) (st : Buffer)
     (text : String) (d : Declaration) : Prop where
@@ -62,15 +69,15 @@ private theorem closed {more : List Nat} {x y : String}
   exact ⟨rfl,⟨more,due⟩,.inl ⟨e,here,mark,by simp [row,digits ax,digits by'],root,same⟩,
     ⟨tags,val,check⟩,closed,rfl,by simpa using lim⟩
 
-private theorem answered {more : List Nat} {line x y : String}
+private theorem answered {more : List Nat} {line : List String} {x y : String}
     (due : st.pending = i :: more) (mark : item.annotation = some line)
     (row : item.text.splitOn " " = ["check",x,y])
     (ax : number x = some a) (by' : number y = some b)
     (hit : answer (context s table) st i line a b = some r) :
     r.ordinal = i ∧ Bound s st item r := by
   simp [answer,finish,context,guard,Option.bind_eq_some_iff] at hit
-  obtain ⟨late,q,here,rfl,lim,actual,shape,root,⟨rfl,same⟩,t,tags,val,check,closed,rfl⟩ := hit
-  exact ⟨rfl,⟨more,due⟩,.inr ⟨q,late,here,mark,by simp [row,digits ax,digits by'],root,same⟩,
+  obtain ⟨late,q,here,rfl,refs,refer,lim,actual,shape,root,⟨rfl,same⟩,t,tags,val,check,closed,rfl⟩ := hit
+  exact ⟨rfl,⟨more,due⟩,.inr ⟨q,late,here,mark,by simp [row,digits ax,digits by'],root,same,refer⟩,
     ⟨tags,val,check⟩,closed,rfl,by simpa using lim⟩
 
 private theorem change (hit : step (context s table) st item = some out) :
@@ -78,7 +85,7 @@ private theorem change (hit : step (context s table) st item = some out) :
       ∃ left, out = remember st r more left item.annotation.isNone) ∨
     (∃ i more g, st.pending = i::more ∧ item.annotation = none ∧
       node (context s table) st (min i s.decls.length) item.text = some g ∧
-      ∃ left, out = {st with graph := g, remaining := left}) := by
+      ∃ left, out = {st with graph := g, remaining := left, addresses := Roots.index g st.addresses}) := by
   unfold step at hit
   split at hit <;> try contradiction
   rename_i i more due
@@ -159,8 +166,7 @@ private theorem extra_def {deps : List Nat}
     (ok : extra (context s table) st sym name a (some b) = some deps) :
     b < st.graph.nodes.size ∧
       ((name = "void" ∧ st.graph.inspect b = some (voidBody,["pi"])) ∨
-      ∃ prior ∈ st.previous, sym.head = .atom (prior.ordinal+3) ∧
-        prior.goal = a ∧ prior.value = b) := by
+      ∃ i, sym.head = .atom (i+3) ∧ Definition s st i a b) := by
   rw [extra] at ok
   obtain ⟨_,bound,ok⟩ := Option.bind_eq_some_iff.mp ok
   refine ⟨by simpa [guard] using bound,?_⟩
@@ -172,10 +178,20 @@ private theorem extra_def {deps : List Nat}
     right
     split at ok <;> try contradiction
     rename_i i shape
-    obtain ⟨prior,h,ok⟩ := Option.bind_eq_some_iff.mp ok
-    obtain ⟨mem,eq⟩ := st.known.property i prior h
-    refine ⟨prior,mem,by rw [eq,shape],?_⟩
-    simpa [guard] using (Option.bind_eq_some_iff.mp ok).choose_spec.1
+    refine ⟨i,shape,?_⟩
+    simp only [context] at ok
+    cases found : s.definitions[i]? with
+    | some value =>
+      simp [found,guard,Option.bind_eq_some_iff] at ok
+      simp [Definition,found]
+      exact ⟨ok.1,ok.2.1,ok.2.2.1⟩
+    | none =>
+      rw [found] at ok
+      obtain ⟨prior,h,ok⟩ := Option.bind_eq_some_iff.mp ok
+      obtain ⟨mem,eq⟩ := st.known.property i prior h
+      rw [Definition,found]
+      refine ⟨prior,mem,eq,?_⟩
+      simpa [guard] using (Option.bind_eq_some_iff.mp ok).choose_spec.1
 
 private theorem declared {body : Option Nat} {more : List Nat}
     (due : st.pending = i::more)
@@ -314,23 +330,25 @@ private theorem registered_at
   · exact .inr ⟨plain,facts⟩
   exact .inl old
 
--- Render each annotated event back to its two physical lines,
--- in particular without permitting intervening syntax rows.
+-- Recover every submitted physical line, including the exact
+-- temporary equations immediately preceding a query's check.
+private theorem collected {raw : List String} {rev : List Item} {pending : List String}
+    (hit : collect raw rev pending = some lines) :
+    lines.flatMap Item.lines = rev.reverse.flatMap Item.lines ++ pending.reverse ++ raw := by
+  induction raw generalizing rev pending with
+  | nil =>
+    cases pending <;> simp [collect] at hit
+    simp [← hit]
+  | cons line more ih =>
+    rw [collect] at hit
+    split at hit
+    · simpa using ih hit
+    · cases pending <;> simpa [Item.lines] using ih hit
+
 private theorem original {raw : List String} {rev : List Item}
     (hit : items raw rev = some lines) :
     lines.flatMap Item.lines = rev.reverse.flatMap Item.lines ++ raw := by
-  induction raw,rev using items.induct with
-  | case1 rev => simp [items] at hit; simp [← hit]
-  | case2 line rev yes => simp [items,yes] at hit
-  | case3 line rev yes check rest ih =>
-    rw [items,if_pos yes] at hit
-    simpa only [List.reverse_cons,List.flatMap_append,List.flatMap_singleton,List.append_assoc,
-      Item.lines,List.cons_append,List.nil_append] using ih hit
-  | case4 line more rev no ih =>
-    have step : items more (⟨line,none⟩::rev) = some lines := by
-      cases more <;> rw [items,if_neg no] at hit <;> exact hit
-    simpa only [List.reverse_cons,List.flatMap_append,List.flatMap_singleton,List.append_assoc,
-      Item.lines,List.cons_append,List.nil_append] using ih step
+  simpa using collected hit
 
 structure Authenticated (s : Schedule) (dag : String) (roots : List Root) : Prop where
   slots : roots.map Root.ordinal = s.slots
@@ -366,10 +384,10 @@ theorem Authenticated.answer {roots : List Root} {q : Query}
     ∃ r, roots[s.targets.length+i]? = .some r ∧ r.ordinal = s.decls.length + i ∧
     ∃ raw pre check post st tags,
       EventText.tableBody "NO-LF-1" dag 262144 = .some raw ∧
-      raw = pre ++ q.pattern :: check :: post ∧
+      raw = pre ++ q.pattern.splitOn "\n" ++ check :: post ∧
       check.splitOn " " = ["check",toString r.goal,toString r.value] ∧
       (st : Buffer).graph.inspect r.goal = .some (r.actual,[]) ∧
-      (q.arity = 0 → r.actual = q.goal) ∧
+      (q.arity = 0 → q.arithmetic = false → r.actual = q.goal) ∧
       st.graph.inspect r.value = .some (r.term,tags) ∧ consumeTags r.term tags = .some [] := by
   have present : (roots.map Root.ordinal)[s.targets.length+i]? = .some (s.decls.length+i) := by
     have lt := (List.getElem?_eq_some_iff.mp requested).choose
@@ -381,13 +399,13 @@ theorem Authenticated.answer {roots : List Root} {q : Query}
   obtain ⟨prior,item,atLine,bound⟩ := all r (List.mem_of_getElem? atRoot)
   obtain ⟨pre,post,eq,_⟩ := atLine.before
   obtain ⟨tags,val,rest⟩ := bound.body
-  rcases bound.exact with ⟨e,hit,_⟩ | ⟨q',_,hit,annotation,check,goal,ground⟩
+  rcases bound.exact with ⟨e,hit,_⟩ | ⟨q',_,hit,annotation,check,goal,accepted,_⟩
   · have := (List.getElem?_eq_some_iff.mp hit).choose
     omega
   rw [slot,Nat.add_sub_cancel_left] at hit
   cases Option.some.inj (requested.symm.trans hit)
   refine ⟨r,atRoot,slot,raw,pre.flatMap Item.lines,item.text,post.flatMap Item.lines,prior,tags,
-    input,?_,check,goal,ground,val,rest⟩
+    input,?_,check,goal,Query.accepts_ground accepted,val,rest⟩
   rw [←same,eq,List.flatMap_append,List.flatMap_cons]
   simp [Item.lines,annotation]
 
@@ -410,7 +428,7 @@ theorem Registered.at_comparison {op : Raw} (row : Registered s table st text d)
   refine ⟨by rw [symbol]; rfl,row.earlier,by rw [row.checked,symbol]; rfl,?_⟩
   rcases row.origin with ⟨line,_⟩ | ⟨_,_,_,link⟩
   · exact line
-  rcases link with ⟨void,_⟩ | ⟨_,_,eq,_⟩
+  rcases link with ⟨void,_⟩ | ⟨_,eq,_⟩
   · simp [void] at name
   rw [symbol] at eq
   rcases name with ⟨_,rfl⟩ | ⟨_,rfl⟩ <;> contradiction
@@ -444,24 +462,48 @@ theorem Registered.at_user (known : dictionary (source s) = some table)
   · rw [← Option.some.inj reg] at head; contradiction
   exact Source.graph_user ((LFRelative.lookup_iff known _ _).mp reg) head
 
-theorem Registered.previous_root (known : dictionary (source s) = some table)
+private theorem Registered.definition (known : dictionary (source s) = some table)
     (row : Registered s table st text d) {slot : Nat}
-    (head : d.symbol.head = .atom (slot+3)) (synth : slot ∈ s.targets) :
-    ∃ prior ∈ st.previous, prior.ordinal = slot ∧ prior.goal = d.atTy ∧
-      prior.value < d.address ∧
-      text.splitOn " " = ["def",d.name,toString prior.goal,toString prior.value] := by
+    (head : d.symbol.head = .atom (slot+3))
+    (required : ¬(slot ∉ s.targets ∧ s.definitions[slot]? = none)) :
+    ∃ b < d.address, text.splitOn " " = ["def",d.name,toString d.atTy,toString b] ∧
+      Definition s st slot d.atTy b := by
   rcases row.origin with ⟨_,_,plain⟩|⟨body,lt,spelling,link⟩
-  · exact False.elim (plain _ head synth)
-  rcases link with ⟨void,_⟩|⟨prior,mem,eq,ty,value⟩
+  · exact False.elim (required (plain _ head))
+  rcases link with ⟨void,_⟩|⟨i,eq,value⟩
   · have reg := row.symbol
     simp [void,withComparisons,Std.HashMap.getElem?_insert] at reg
     have special : table["void"]? = some ⟨voidTy,.universe,[]⟩ :=
       (LFRelative.lookup_iff known _ _).mpr (by simp [Source.graphSymbols,Source.symbols,builtinSymbols])
     rw [Option.some.inj (reg.symm.trans special)] at head
     simp [voidTy] at head
-  exact ⟨prior,mem,Nat.add_right_cancel (Raw.atom.inj (eq.symm.trans head)),
-    ty,by rwa [value],by rwa [ty,value]⟩
+  have same : i = slot := Nat.add_right_cancel (Raw.atom.inj (eq.symm.trans head))
+  exact ⟨body,lt,spelling,same ▸ value⟩
 
+theorem Registered.source_definition (known : dictionary (source s) = some table)
+    (row : Registered s table st text d) {slot : Nat} {value : Raw}
+    (head : d.symbol.head = .atom (slot+3)) (fixed : s.definitions[slot]? = some value) :
+    slot ∉ s.targets ∧ ∃ b < d.address,
+      text.splitOn " " = ["def",d.name,toString d.atTy,toString b] ∧
+      st.graph.nodes[b]?.map (·.size) = some 1 ∧ st.graph.inspect b = some (value,[]) := by
+  obtain ⟨b,lt,spelling,info⟩ := row.definition known head (by simp [fixed])
+  simp only [Definition,fixed] at info
+  exact ⟨info.1,b,lt,spelling,info.2⟩
+
+theorem Registered.previous_root (known : dictionary (source s) = some table)
+    (row : Registered s table st text d) {slot : Nat}
+    (head : d.symbol.head = .atom (slot+3)) (synth : slot ∈ s.targets) :
+    ∃ prior ∈ st.previous, prior.ordinal = slot ∧ prior.goal = d.atTy ∧
+      prior.value < d.address ∧
+      text.splitOn " " = ["def",d.name,toString prior.goal,toString prior.value] := by
+  obtain ⟨body,lt,spelling,info⟩ := row.definition known head (by simp [synth])
+  unfold Definition at info
+  split at info
+  · exact False.elim (info.1 synth)
+  obtain ⟨prior,mem,eq,ty,value⟩ := info
+  exact ⟨prior,mem,eq,ty,by rwa [value],by rwa [ty,value]⟩
+
+#print axioms Registered.source_definition
 #print axioms read_slots
 #print axioms authenticated
 #print axioms Registered.at_user

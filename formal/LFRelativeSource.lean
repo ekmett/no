@@ -98,6 +98,11 @@ private def atom (pos : Position) (g : Globals) (locals : Locals)
   | name :: tail => do
     if pos.numeric && name.front.isDigit then return ({raw := .num (← natural name)},tail)
     if let some t := lookup g locals name then return (t,tail)
+    -- Only a query operand admits written arithmetic. Registration
+    -- below the family head checks saturation and the scalar leaves.
+    if let .operand false := pos then
+      if name = "add" then return ({raw := .add, pending := [false,false]},tail)
+      if name = "mul" then return ({raw := .mul, pending := [false,false]},tail)
     -- Resolve shadowing first. Comparison heads consume exactly two
     -- explicit slots and never enter the user declaration array.
     guard pos.comparisons

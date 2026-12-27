@@ -3069,7 +3069,8 @@ checks the [cut equation](#checking-arithmetic-reader-offers).
 Use `no-lean --verify-relative SOURCE DAG` when the source **assumes**
 the operations used by a proof. Lean checks the supplied term against
 the named `%synth` goal, including its linear use of arguments. It checks
-each declaration's type but takes the declaration itself as given.
+each declaration's type. A declaration without a body remains an
+assumption.
 
 In [purchase.no](examples/purchase.no), `pay` consumes one ticket and an
 integer and returns a receipt for the same station. The station `s` has
@@ -3110,16 +3111,38 @@ sed 's/^pass : ticket home$/pass : ticket station/' "$s" > "$bad"
 the original purchase example because `pay` and the values are opaque.
 The [relative checker](formal/README.md#lf-proofs-relative-to-declarations)
 accepts a single file of explicit declarations with `%synth` goals,
-typed `%query` requests or both. Imports, user definitions,
-data blocks and classes are outside this fragment.
+typed `%query` requests or both. Imports, data blocks and classes
+are outside this fragment.
+
+Before the first `%synth`, you can define a natural using a canonical
+decimal below `2^256` or the name of an earlier natural. For example,
+`oldSize : nat = 4` in [packing.lno](examples/packing.lno) still needs
+checking when the proof chooses seven. If you write
+`copy : nat = oldSize`, a graph that uses `copy` must preserve that
+reference. Other definition forms are outside this fragment.
+These definitions work with a supplied graph and its linked events.
+Source-only sequence plans currently exclude them.
 
 A supplied proof can apply `add` and `mul`, both of type
 `nat -o nat -o nat`. For example, `f = x => mul x 0` checks at
 `%synth f : nat -o nat` because the proof uses `x` once. In a later
 `%query p (f 1)`, the checker can use a proof of `p 0` by unfolding
-`f` and computing `mul 1 0`. Writing `%query p (mul 1 0)` directly is
-outside the source grammar. Checking a supplied graph does not imply
-that the source-only planner can generate or project that proof.
+`f` and computing `mul 1 0`.
+
+A ground query can also write `%query p (mul 1 0)` directly. Use
+a fully applied declared family with explicit arguments. A whole
+argument can be a tree of `add` and `mul` on natural literals and
+names that resolve to natural literals. Both inputs and every
+intermediate result must be below `2^256`, even under multiplication
+by zero. The graph records the operations in left-to-right postorder.
+Lean checks the proof at `p 0`. Other arguments keep their original
+names or literals.
+
+The [source-only planner](proof/lean/README.md#computing-two-indices-from-one-binding)
+can work backwards from a named fact through addition by a literal
+or multiplication by a positive literal. Each computed argument must
+lead to one natural binding. A supplied graph can also check
+`%query p (add n n)` when `n` has a known value.
 
 Bindings see only preceding declarations. Queries see the completed
 signature, even when they occur earlier in the file. The graph must
@@ -3153,8 +3176,9 @@ fact : p 1 2
 
 The answer `%check fact : (p 1 2)` keeps the written `1` and supplies
 `2` for `X`. This reader does not insert conversions from `nat` to
-`int`. Variable heads, arithmetic expressions, signed literals, `public` and
-`%query all` are outside this query fragment. An unsupported query
+`int`. Open patterns cannot include arithmetic. Variable heads, signed
+literals, `public` and `%query all` are outside this fragment.
+An unsupported query
 cannot be dropped to verify just the bindings. See
 [checking two claims together](#checking-two-claims-together).
 

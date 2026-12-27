@@ -3,7 +3,7 @@ import LFSequencePropagationSound
 import LFSequenceRowsSound
 
 /- A whole numeral can use a strictly earlier declaration or a
-   public bound, comparison branch or source check on its own slot.
+   public bound, query requirement or source check on its own slot.
    An operand may also use its own written goal or an applied
    comparison bound in the type of its visible head. -/
 namespace No.LFSequencePlan
@@ -473,9 +473,18 @@ def QueryGap (s : Schedule) (start i n : Nat) :=
     lo ≤ n ∧ n < 2^256 ∧ (∀ k < start+i, (n,k) ∉ facts ds) ∧
     ∀ k, lo ≤ k → k < n → Earlier s (start+i) k ∨ Endpoints.Excluded s.queries (start+i) test k
 
+-- An inverse comes from one field of one named proof available at
+-- that query, including a proof declared after the binding. Its type
+-- is a target for arithmetic, never an earlier premise for the slot.
+def Inverted (s : Schedule) (start i n : Nat) :=
+  s.targets[i]? = some (start+i) ∧
+  ∃ (j : Nat) (q : Query) (k : Nat) (d : Entry), s.queries[j]? = some q ∧ q.arity = 0 ∧ q.arithmetic ∧
+    s.decls[k]? = some d ∧ Schema.formed s.decls.toArray s.decls.toArray.size d.ty ∧
+    Preimage.Origin s.decls.toArray start s.targets.length q.goal d.ty i n
+
 def Offered (s : Schedule) (start i n : Nat) :=
   (∃ j, QueryBound s start i n j) ∨ (s.targets[i]? = some (start+i) ∧ Fixed.Proposed s (start+i) n) ∨
-    DerivedBound s start i n ∨ Gap s start i n ∨ QueryGap s start i n
+    DerivedBound s start i n ∨ Gap s start i n ∨ QueryGap s start i n ∨ Inverted s start i n
 
 private theorem derived {start : Nat}
     (target : s.targets[i]? = some (start+i))
@@ -538,6 +547,32 @@ private theorem Problem.earlier_num (p : Problem s) {slot : Nat}
   rw [Nat.zero_add] at checked
   exact ⟨j,decl,before,atDecl,checked.1,checked.2,observed⟩
 
+private theorem Problem.inverted (p : Problem s)
+    (here : s.targets[i]? = some (p.start+i))
+    (mem : (i,n) ∈ Numerals.preimages s.targets.length s.queries p.rows) :
+    Numerals.Inverted s p.start i n := by
+  obtain ⟨⟨q,j⟩,atQuery,found⟩ := List.mem_flatMap.mp mem
+  have slot := List.mem_zipIdx_iff_getElem?.mp atQuery
+  dsimp only at found
+  split at found <;> try contradiction
+  rename_i present
+  obtain ⟨closed,computed⟩ := present
+  rw [List.getElem?_toArray] at found
+  have ord := (List.getElem?_eq_some_iff.mp slot).choose
+  have get := List.getElem?_eq_getElem (l:=p.rows) (i:=s.targets.length+j) (by rw [p.size]; omega)
+  rw [get,Option.getD_some] at found
+  obtain ⟨candidate,inRow,req⟩ := List.mem_flatMap.mp found
+  obtain ⟨_,g,site,_,checked⟩ := registered_at p get
+  simp [siteAt,slot,Nat.not_lt_of_ge (Nat.le_add_right s.targets.length j)] at site
+  subst g
+  have auth := (checked candidate inRow).1
+  simp [localCheck,closed,computed] at auth
+  obtain ⟨extra,got⟩ := Option.isSome_iff_exists.mp auth.1
+  rw [got,Option.getD_some] at req
+  obtain ⟨⟨k,d,_,decl,eq⟩,formed,origin,_⟩ := Preimage.claim_ok (auth.2.trans got)
+  rw [List.getElem?_toArray] at decl
+  exact ⟨here,j,q,k,d,slot,closed,computed,decl,eq.symm ▸ formed,eq.symm ▸ origin _ req⟩
+
 private theorem Problem.checked_literal (p : Problem s)
     (atRow : p.rows[i]? = some row) (mem : c ∈ row)
     {term : Raw} (render : ∀ test, everyLiteral test term = everyLiteral test c.term)
@@ -596,7 +631,8 @@ private theorem Problem.checked_literal (p : Problem s)
             lt,smallH,Schema.formed_scope formed,Schema.formed_ok formed⟩
         right
         simp only [Bool.or_eq_true] at guardHit
-        rcases guardHit with (((old | suggested) | linked) | gap) | queryGap
+        rcases guardHit with ((((inverse | old) | suggested) | linked) | gap) | queryGap
+        · exact .inr (.inr (.inr (.inr (p.inverted here (List.contains_iff_mem.mp inverse)))))
         · contradiction
         · exact .inl ⟨here,Fixed.offered (List.contains_iff_mem.mp suggested)⟩
         · exact .inr (.inl (Numerals.derived here ⟨d,slot,ty⟩ linked direct))
@@ -612,8 +648,8 @@ private theorem Problem.checked_literal (p : Problem s)
           obtain ⟨candidate,inRow,inTests⟩ := List.mem_flatMap.mp found
           obtain ⟨_,g,atSite,_,checked⟩ := registered_at p get
           obtain ⟨localOk,reg⟩ := checked candidate inRow
-          refine .inr (.inr (.inr ⟨p.order,here,⟨d,slot,ty⟩,j,g,candidate,t,lo,test,
-            atSite,localOk,reg,inTests,origin,le,hi,Numerals.unseen fresh,?_⟩))
+          refine .inr (.inr (.inr (.inl ⟨p.order,here,⟨d,slot,ty⟩,j,g,candidate,t,lo,test,
+            atSite,localOk,reg,inTests,origin,le,hi,Numerals.unseen fresh,?_⟩)))
           intro k low high
           exact (skipped k low high).imp_left p.earlier_num
       exact ⟨⟨small,.inr (.inl ⟨actual,offer⟩)⟩,fun _ => ⟨bound,.inr offer⟩⟩

@@ -1,4 +1,4 @@
-import LFRelativeSource
+import LFRelativeAnf
 
 /- A query checks a judgment at the completed signature. Its event
    ordinal follows the declaration slots, but it never adds a name. -/
@@ -10,6 +10,36 @@ structure Query where
   goal : Raw
   pattern : String
   arity : Nat
+
+def computedArgument : Raw → Bool
+  | .app (.app .add _) _ | .app (.app .mul _) _ => true
+  | _ => false
+
+def Query.arithmetic (q : Query) : Bool :=
+  (Eliminators.spine q.goal).2.any computedArgument
+
+-- Only a complete arithmetic operand changes spelling in the answer.
+-- This checks positions, not the numerical result. The typed judgment
+-- evaluates the original expression against the selected definitions.
+private def computedFields : Raw → Raw → Bool
+  | .atom i,.atom j => i == j
+  | .app f x,.app g y =>
+    computedFields f g && if computedArgument x then
+      match y with
+      | .num n => decide (n < 2^256)
+      | _ => false
+    else x == y
+  | _,_ => false
+
+def Query.accepts (q : Query) (actual : Raw) : Bool :=
+  if q.arithmetic then q.arity == 0 && computedFields q.goal actual
+  else q.arity != 0 || actual == q.goal
+
+theorem Query.accepts_ground {q : Query} {actual : Raw} (hit : q.accepts actual = true)
+    (closed : q.arity = 0) (ordinary : q.arithmetic = false) : actual = q.goal := by
+  simpa [Query.accepts,closed,ordinary] using hit
+
+#print axioms Query.accepts_ground
 
 -- A source assertion has no graph slot. Its stop counts all earlier
 -- declarations, opaque or synthesized, when its names are resolved.
@@ -23,6 +53,7 @@ structure Schedule where
   targets : List Nat
   queries : List Query
   checks : List Check := []
+  definitions : Std.HashMap Nat Raw := ∅
 
 def Schedule.slots (s : Schedule) :=
   s.targets ++ List.range' s.decls.length s.queries.length
@@ -79,7 +110,18 @@ private def render (c : Context) : Raw → List String → Bool → Option Strin
   | .app f x,args,root => do render c f ((← render c x [] false)::args) root
   | _,_,_ => none
 
-def pattern (c : Context) (t : Raw) (args : List String) := render c t args true
+-- Generate the entire sequence of temporary definitions from the
+-- source. A graph supplies neither operand identities nor numbering.
+def computedPattern (c : Context) (t : Raw) : Option String := do
+  let .atom (i+3) := (Eliminators.spine t).1 | failure
+  let d ← c.decls[i]?
+  let (j,ps) ← c.names[d.name]?
+  guard (j = i ∧ (Eliminators.spine t).2.length = ps.length ∧ true ∉ ps)
+  Anf.render c d.name (Eliminators.spine t).2
+
+def pattern (c : Context) (t : Raw) (args : List String) :=
+  if args.isEmpty && (Eliminators.spine t).2.any computedArgument then computedPattern c t
+  else render c t args true
 
 theorem pattern_arity {c : Context} {t : Raw} {args : List String} {row : String}
     (written : pattern c t args = some row) :
@@ -87,6 +129,17 @@ theorem pattern_arity {c : Context} {t : Raw} {args : List String} {row : String
       c.names[d.name]? = some (i,ps) ∧
       (Eliminators.spine t).2.length + args.length = ps.length := by
   unfold pattern at written
+  split at written
+  · rename_i active
+    obtain ⟨rfl,_⟩ := by simpa using active
+    unfold computedPattern at written
+    split at written <;> try contradiction
+    rename_i i head
+    simp [guard,Option.bind_eq_some_iff] at written
+    obtain ⟨d,decl,j,ps,found,⟨rfl,len,_⟩,_⟩ := written
+    exact ⟨_,d,ps,head,decl,found,len⟩
+  rename_i inactive
+  clear inactive
   induction t generalizing args with
   | atom i =>
     rcases i with _|_|_|i <;> try contradiction
@@ -198,40 +251,75 @@ theorem readCheck_ok {c : Context} {fields check left tail}
 
 #print axioms readCheck_ok
 
+abbrev Definitions := Std.HashMap Nat Raw
+
+-- One source declaration consumes its ordinary slot. The two nodes
+-- are the written type and the body, even if no root mentions it.
+def naturalEntry : Syntax.Term := { raw := .nat, nodes := 2 }
+
+def naturalBody (c : Context) (token : String) : Option Raw := do
+  if token.front.isDigit then return .num (← Syntax.natural token)
+  let (i,_) ← c.names[token]?
+  let e ← c.decls[i]?
+  guard (e.ty = .nat)
+  return .atom (i+3)
+
+theorem naturalBody_ok {c : Context} {token : String} {t : Raw}
+    (hit : naturalBody c token = some t) :
+    (∃ n, t = .num n ∧ token = toString n ∧ n < 2^256) ∨
+    ∃ i args e, c.names[token]? = some (i,args) ∧ c.decls[i]? = some e ∧ e.ty = .nat ∧
+      t = .atom (i+3) := by
+  unfold naturalBody at hit
+  split at hit
+  · simp [Option.bind_eq_some_iff,Syntax.natural_iff] at hit
+    obtain ⟨n,⟨_,_,tok,lt⟩,rfl⟩ := hit
+    exact .inl ⟨n,rfl,tok,lt⟩
+  · simp [guard,Option.bind_eq_some_iff] at hit
+    obtain ⟨i,⟨args,here⟩,e,atRow,ty,rfl⟩ := hit
+    exact .inr ⟨i,args,e,here,atRow,ty,rfl⟩
+
+#print axioms naturalBody_ok
+
 -- Buffer query fields, not judgments. A query can precede names
 -- that it uses. A declaration or binding still sees only its prefix.
 private def steps :
-    Nat → Context → List Nat → List (List String) → List Check → List String → Option Schedule
-  | _,c,ids,pending,checks,[] => do
+    Definitions → Nat → Context → List Nat → List (List String) → List Check → List String → Option Schedule
+  | defs,_,c,ids,pending,checks,[] => do
     guard (pending ≠ [] ∨ checks.head?.map Check.stop = some c.decls.size ∨
         (1 ≤ ids.length ∧ ids.head? = some (c.decls.size - 1)))
-    return ⟨c.decls.toList,ids.reverse,← requests c pending.reverse c.budget,checks.reverse⟩
-  | n+1,c,ids,pending,checks,command::fields =>
+    return ⟨c.decls.toList,ids.reverse,← requests c pending.reverse c.budget,checks.reverse,defs⟩
+  | defs,n+1,c,ids,pending,checks,command::fields =>
     if command = "%query" then do
       let (body,tail) ← splitQuery fields
-      steps n c ids (body::pending) checks tail
+      steps defs n c ids (body::pending) checks tail
     else if command = "%synth" then do
       let name::":"::body := fields | failure
       let (t,rest) ← c.row name body true
-      steps n (c.add name t) (c.decls.size::ids) pending checks rest
+      steps defs n (c.add name t) (c.decls.size::ids) pending checks rest
     else if command = "%check" then do
       guard (ids ≠ [])
       let (check,left,tail) ← readCheck c fields
-      steps n {c with budget := left} ids pending (check::checks) tail
+      steps defs n {c with budget := left} ids pending (check::checks) tail
     else do
       let ":"::body := fields | failure
-      let (t,tail) ← c.row command body true
-      steps n (c.add command t) ids pending checks tail
-  | _,_,_,_,_,_ => failure
+      if body.take 2 = ["nat","="] then
+        let _::_::token::";"::rest := body | failure
+        guard (ids = [] ∧ LFSyntax.constantName command ∧ c.names[command]?.isNone ∧ 2 ≤ c.budget)
+        let value ← naturalBody c token
+        steps (defs.insert c.decls.size value) n (c.add command naturalEntry) ids pending checks rest
+      else
+        let (t,tail) ← c.row command body true
+        steps defs n (c.add command t) ids pending checks tail
+  | _,_,_,_,_,_,_ => failure
 
 def parseAny (src : String) : Option Schedule := do
   guard (src.utf8ByteSize ≤ 262144)
-  steps 4097 {} [] [] [] (LFSyntax.tokens src)
+  steps ∅ 4097 {} [] [] [] (LFSyntax.tokens src)
 
 -- Fixed assertions need the sequence route even for one binding.
 -- The ordinary singleton retains its separate routing.
 def Schedule.multiple (s : Schedule) : Bool :=
-  !s.checks.isEmpty || !s.queries.isEmpty || decide (2 ≤ s.targets.length)
+  !s.definitions.isEmpty || !s.checks.isEmpty || !s.queries.isEmpty || decide (2 ≤ s.targets.length)
 
 def parse (src : String) := (parseAny src).filter Schedule.multiple
 
@@ -298,72 +386,88 @@ theorem requested_iff {c : Context} {xs : List (List String)} {left : Nat} {qs :
       simp [requests,guard,legal,names,written,small,positions,rigid,raw,ih]
 
 inductive Ordered :
-    Nat → Context → List Nat → List (List String) → List Check → List String → Schedule → Prop where
-  | done {n} {c : Context} {ids : List Nat} {pending : List (List String)} {checks : List Check} {qs}
+    Definitions → Nat → Context → List Nat → List (List String) → List Check → List String → Schedule → Prop where
+  | done {defs n} {c : Context} {ids : List Nat} {pending : List (List String)} {checks : List Check} {qs}
       (last : pending ≠ [] ∨ checks.head?.map Check.stop = some c.decls.size ∨
         (1 ≤ ids.length ∧ ids.head? = some (c.decls.size - 1)))
       (answers : Requested c pending.reverse c.budget qs) :
-      Ordered n c ids pending checks [] ⟨c.decls.toList,ids.reverse,qs,checks.reverse⟩
-  | query {n c ids pending checks fields body tail s} (split : splitQuery fields = some (body,tail))
-      (next : Ordered n c ids (body::pending) checks tail s) :
-      Ordered (n+1) c ids pending checks ("%query"::fields) s
-  | goal {n c ids pending checks name body t tail s} (w : Written c name body t true)
-      (next : Ordered n (c.add name t) (c.decls.size::ids) pending checks tail s) :
-      Ordered (n+1) c ids pending checks ("%synth"::name::":"::(body ++ ";"::tail)) s
-  | fixed {n c ids pending checks fields check left tail s} (bound : ids ≠ [])
+      Ordered defs n c ids pending checks [] ⟨c.decls.toList,ids.reverse,qs,checks.reverse,defs⟩
+  | query {defs n c ids pending checks fields body tail s} (split : splitQuery fields = some (body,tail))
+      (next : Ordered defs n c ids (body::pending) checks tail s) :
+      Ordered defs (n+1) c ids pending checks ("%query"::fields) s
+  | goal {defs n c ids pending checks name body t tail s} (w : Written c name body t true)
+      (next : Ordered defs n (c.add name t) (c.decls.size::ids) pending checks tail s) :
+      Ordered defs (n+1) c ids pending checks ("%synth"::name::":"::(body ++ ";"::tail)) s
+  | fixed {defs n c ids pending checks fields check left tail s} (bound : ids ≠ [])
       (read : readCheck c fields = some (check,left,tail))
-      (next : Ordered n {c with budget := left} ids pending (check::checks) tail s) :
-      Ordered (n+1) c ids pending checks ("%check"::fields) s
-  | decl {n c ids pending checks name body t tail s} (w : Written c name body t true)
-      (next : Ordered n (c.add name t) ids pending checks tail s) :
-      Ordered (n+1) c ids pending checks (name::":"::(body ++ ";"::tail)) s
+      (next : Ordered defs n {c with budget := left} ids pending (check::checks) tail s) :
+      Ordered defs (n+1) c ids pending checks ("%check"::fields) s
+  | defined {defs : Definitions} {n} {c : Context} {pending checks name token value tail s}
+      (legal : LFSyntax.constantName name) (fresh : c.names[name]?.isNone) (paid : 2 ≤ c.budget)
+      (raw : naturalBody c token = some value)
+      (next : Ordered (defs.insert c.decls.size value) n (c.add name naturalEntry) [] pending checks tail s) :
+      Ordered defs (n+1) c [] pending checks (name::":"::"nat"::"="::token::";"::tail) s
+  | decl {defs n c ids pending checks name body t tail s}
+      (plain : (body ++ ";"::tail).take 2 ≠ ["nat","="]) (w : Written c name body t true)
+      (next : Ordered defs n (c.add name t) ids pending checks tail s) :
+      Ordered defs (n+1) c ids pending checks (name::":"::(body ++ ";"::tail)) s
 
 structure Parsed (src : String) (s : Schedule) : Prop where
   bounded : src.utf8ByteSize ≤ 262144
-  rows : Ordered 4097 {} [] [] [] (LFSyntax.tokens src) s
+  rows : Ordered ∅ 4097 {} [] [] [] (LFSyntax.tokens src) s
 
 variable {n : Nat} {c : Context} {ids : List Nat} {pending : List (List String)} {checks : List Check}
   {tokens : List String} {s : Schedule}
 
-private theorem ordered_iff :
-    steps n c ids pending checks tokens = some s ↔ Ordered n c ids pending checks tokens s := by
+private theorem ordered_iff {defs : Definitions} :
+    steps defs n c ids pending checks tokens = some s ↔ Ordered defs n c ids pending checks tokens s := by
   constructor
   · intro ok
-    induction n,c,ids,pending,checks,tokens using steps.induct with
-    | case1 _ _ _ _ _ =>
+    induction defs,n,c,ids,pending,checks,tokens using steps.induct with
+    | case1 _ _ _ _ _ _ =>
       rw [steps.eq_def] at ok
       simp [guard,Option.bind_eq_some_iff] at ok
       obtain ⟨good,_,asked,rfl⟩ := ok
       exact .done (by grind) (requested_iff.mp asked)
-    | case2 _ _ _ _ _ _ ih =>
+    | case2 _ _ _ _ _ _ _ ih =>
       rw [steps.eq_def] at ok
       simp [Option.bind_eq_some_iff] at ok
       obtain ⟨body,tail,split,more⟩ := ok
       exact .query split (ih body tail more)
-    | case3 _ _ _ _ _ _ _ _ ih =>
+    | case3 _ _ _ _ _ _ _ _ _ ih =>
       rw [steps.eq_def] at ok
       simp [Option.bind_eq_some_iff] at ok
       obtain ⟨t,rest,got,more⟩ := ok
       obtain ⟨_,rfl,w⟩ := row_iff.mp got
       exact .goal w (ih t rest more)
-    | case4 _ _ _ _ _ _ bad _ =>
+    | case4 _ _ _ _ _ _ _ bad _ =>
       rw [steps.eq_def] at ok
       simp at ok
-    | case5 _ _ _ _ _ _ _ _ ih =>
+    | case5 _ _ _ _ _ _ _ _ _ ih =>
       rw [steps.eq_def] at ok
       simp [guard,Option.bind_eq_some_iff] at ok
       obtain ⟨bound,check,left,tail,read,more⟩ := ok
       exact .fixed bound read (ih check left tail more)
-    | case6 _ _ _ _ _ _ no1 no2 no3 _ ih =>
+    | case6 _ _ _ _ _ _ _ no1 no2 no3 _ _ _ _ first ih =>
+      simp at first
+      obtain ⟨rfl,rfl⟩ := first
       rw [steps.eq_def] at ok
-      simp [no1,no2,no3,Option.bind_eq_some_iff] at ok
+      simp [no1,no2,no3,guard,Option.bind_eq_some_iff] at ok
+      obtain ⟨⟨rfl,legal,fresh,paid⟩,_,read,more⟩ := ok
+      exact .defined legal (by simpa using fresh) paid read (ih _ more)
+    | case7 _ _ _ _ _ _ _ no1 no2 no3 _ first bad =>
+      rw [steps.eq_def] at ok
+      simp [no1,no2,no3,first] at ok
+    | case8 _ _ _ _ _ _ _ no1 no2 no3 _ plain ih =>
+      rw [steps.eq_def] at ok
+      simp [no1,no2,no3,plain,Option.bind_eq_some_iff] at ok
       obtain ⟨t,rest,got,more⟩ := ok
       obtain ⟨_,rfl,w⟩ := row_iff.mp got
-      exact .decl w (ih t rest more)
-    | case7 _ _ _ _ _ _ _ no1 no2 no3 bad =>
+      exact .decl plain w (ih t rest more)
+    | case9 _ _ _ _ _ _ _ _ no1 no2 no3 bad =>
       rw [steps.eq_def] at ok
       simp [no1,no2,no3] at ok
-    | case8 _ _ _ _ _ _ empty command =>
+    | case10 _ _ _ _ _ _ _ empty command =>
       rw [steps.eq_def] at ok
       split at ok <;> first | contradiction | grind
   · intro h
@@ -381,13 +485,65 @@ private theorem ordered_iff :
     | fixed bound read _ ih =>
       rw [steps.eq_def]
       simp [bound,guard,read,ih]
-    | @decl _ _ _ _ _ name _ _ _ _ w _ ih =>
+    | @defined _ _ _ _ _ name _ _ _ _ legal fresh paid raw _ ih =>
+      have a : name ≠ "%query" := by rintro rfl; contradiction
+      have b : name ≠ "%synth" := by rintro rfl; contradiction
+      have d : name ≠ "%check" := by rintro rfl; contradiction
+      rw [steps.eq_def]
+      simp [a,b,d,guard,legal,fresh,paid,raw,ih]
+    | @decl _ _ _ _ _ _ name _ _ _ _ plain w _ ih =>
       have legal := w.legal
       have a : name ≠ "%query" := by rintro rfl; contradiction
       have b : name ≠ "%synth" := by rintro rfl; contradiction
       have d : name ≠ "%check" := by rintro rfl; contradiction
       rw [steps.eq_def]
-      simp [a,b,d,row_iff.mpr ⟨_,rfl,w⟩,ih]
+      simp [a,b,d,plain,row_iff.mpr ⟨_,rfl,w⟩,ih]
+
+-- Each installed declaration has a slot in the source, before every
+-- synthesized value. No assumption about map enumeration is needed.
+theorem Parsed.prior {src : String} (p : Parsed src s) {i : Nat} {t : Raw}
+    (written : s.definitions[i]? = some t) :
+    i < s.decls.length ∧ ∀ k ∈ s.targets, i < k := by
+  have all {defs n ctx ids pending checks fields}
+      (ordered : Ordered defs n ctx ids pending checks fields s)
+      (earlier : defs[i]? = some t → i < ctx.decls.size ∧ ∀ k ∈ ids, i < k) :
+      i < s.decls.length ∧ ∀ k ∈ s.targets, i < k := by
+    clear p
+    induction ordered with
+    | done => simpa using earlier written
+    | query _ _ ih | fixed _ _ _ ih => exact ih written earlier
+    | decl _ _ _ ih =>
+      apply ih written
+      intro hit
+      obtain ⟨lt,all⟩ := earlier hit
+      exact ⟨by simpa [Context.add] using Nat.lt_succ_of_lt lt,all⟩
+    | goal _ _ ih =>
+      apply ih written
+      intro hit
+      obtain ⟨lt,all⟩ := earlier hit
+      exact ⟨by simpa [Context.add] using Nat.lt_succ_of_lt lt,by simpa using And.intro lt all⟩
+    | defined _ _ _ _ _ ih =>
+      apply ih written
+      intro hit
+      rw [Std.HashMap.getElem?_insert] at hit
+      refine ⟨?_,by simp⟩
+      simp only [Context.add,Array.size_push]
+      split at hit
+      · rename_i same; simp at same; omega
+      · exact Nat.lt_succ_of_lt (earlier hit).1
+  exact all p.rows (by simp)
+
+#print axioms Parsed.prior
+
+theorem defined_multiple {src : String} {i : Nat} {t : Raw}
+    (p : parseAny src = some s) (body : s.definitions[i]? = some t) :
+    parse src = some s := by
+  have present : s.definitions.isEmpty = false :=
+    Std.HashMap.isEmpty_eq_false_iff_exists_mem.mpr
+      ⟨i,by simpa using (show (s.definitions[i]?).isSome from by simp [body])⟩
+  exact Option.filter_eq_some_iff.mpr ⟨p,by simp [Schedule.multiple,present]⟩
+
+#print axioms defined_multiple
 
 theorem parseAny_iff {src} : parseAny src = some s ↔ Parsed src s := by
   simp [parseAny,guard,Option.bind_eq_some_iff,ordered_iff]

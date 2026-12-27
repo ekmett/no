@@ -80,7 +80,10 @@ private def reserve (rows : Array Entry) (start count : Nat) (goals : List Site)
       if let some q := g.pattern then
         if sameHead q.goal ty then
           let n := weight q.goal + weight ty
+          -- Reserve the inverse scan and independent registration
+          -- of each computed fact at its original source occurrence.
           Applications.pay (n*(n+1))
+          if q.arity = 0 then Applications.pay (3*n*(n+1))
       else if let .pi _ a b := ty then
         unless unary rows start g a b do continue
         let m ← catalog rows start count idx
@@ -146,7 +149,12 @@ private def propose (rows : Array Entry) (start count : Nat) (idx : Option Appli
         let head := Raw.atom (i+3)
         let ty := (← rows[i]?).ty
         if let some q := g.pattern then
-          if let some (literal,first) := instanceOf g q ty then
+          if q.arity = 0 then
+            unless sameHead q.goal ty do continue
+            let some req := Preimage.claim rows start count q.goal ty head | continue
+            let some c := ({g with ty} : Site).candidate rows start count head | continue
+            acc ← acc.add (some {c with captures := some req})
+          else if let some (literal,first) := instanceOf g q ty then
             if literal.ty = first.ty then
               acc ← acc.add (literal.candidate rows start count head)
             else if expanded && flat literal.ty then
@@ -271,6 +279,9 @@ private def rows (ds : Array Entry) (start count : Nat) (m : Index) (sites : Lis
     match g.pattern with
     | none => out := []::out
     | some q =>
+      if q.arity = 0 then
+        out := []::out
+        continue
       let more ← extra ds start count m g q room
       room := room - more.length
       out := more::out
@@ -489,6 +500,7 @@ private def finish (ds : Array Entry) (start count : Nat) (g : Site)
     let some target := LFRelative.Readback.shape g.ty d.binders | return m
     unless LFRelative.Readback.shape s.ty s.binders == some target do return m
   let some q := g.pattern | return ← m.emit g s start count replayFuel none mixed
+  if q.arity = 0 then return m
   unless flat s.ty do return m
   pay (price s.ty + price g.ty)
   let some (literal,first) := instanceOf g q s.ty mixed | return m
@@ -865,6 +877,9 @@ private def patterns (ds : Array Entry) (start count : Nat) (sites : List Site)
   for g in sites do
     let mut row := []
     if let some q := g.pattern then
+      if q.arity = 0 then
+        rev := []::rev
+        continue
       pay (weight q.goal)
       if demand ds start count q.arity q.goal then
         let scanCost := 1 + weight q.goal
@@ -1286,6 +1301,13 @@ private def queryPoints (ds : Array Entry) (start count : Nat)
   let offers := Endpoints.queryOffers ds start count queries (Numerals.queryTests count rows) seen
   appendOffers ds start count offers sites pins rows
 
+private def addComputed (ds : Array Entry) (start count : Nat) (sites : List Site)
+    (qs : List Query) (pins : Schema.Pins) (rows : List Row) :
+    Applications.Work (Option (List Row)) := do
+  Applications.pay (4*(rows.length + qs.length))
+  let extra := (Numerals.preimages count qs rows).map fun (k,n) => (start+k,n)
+  appendOffers ds start count extra sites pins rows
+
 private def addFixed (ds : Array Entry) (start count : Nat)
     (checks : List LFRelative.Sequence.Check) (sites : List Site) (pins : Schema.Pins)
     (rows : List Row) : Applications.Work (Option (List Row)) := do
@@ -1520,6 +1542,10 @@ private def augment (frame : Nat) (ds : Array Entry) (queries : List Query)
       let some next := grow frame selected work | return (← selected.table, backup)
       selected := next
   if count = 0 then return (← selected.table, backup)
+  if queries.any Query.arithmetic then
+    let work := addComputed ds start count sites queries pins selected.rows
+    let some next := grow frame selected work | return (← selected.table, backup)
+    selected := next
   if multi then
     let work := addFixed ds start count checks sites pins selected.rows
     let some next := grow frame selected work | return (← selected.table, backup)
@@ -1650,7 +1676,7 @@ private def redirectRows (s : Schedule) (ds : Array Entry)
   Applications.pay (3*used + 4*rows.length)
   for q in s.queries do
     Applications.pay 1
-    if q.arity != 0 then continue
+    if q.arity != 0 || q.arithmetic then continue
     let some credit := LFRelative.Meter.reserve q.goal (← get) | failure
     set credit.val
     Applications.pay (8*weight q.goal)
@@ -1701,6 +1727,8 @@ private def reconsider {s : Schedule} {start : Nat} (next : Audited s start)
   | _ => false
 
 def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
+  -- These menus construct histories from bindings alone.
+  guard s.definitions.isEmpty
   let start := s.targets.head?.getD s.decls.length
   let count := s.targets.length
   guard (count + s.queries.length ≤ 4095)

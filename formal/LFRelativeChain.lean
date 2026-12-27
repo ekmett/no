@@ -80,7 +80,7 @@ def replies (mode : Formation) (rows : Array Entry) (past : History) :
 
 -- Consume checks before extending the prefix. The final guard also
 -- rejects an out-of-order or out-of-range stop in a supplied schedule.
-def loop (mode : Formation) (rows : Array Entry) (queries : List Query) :
+def loop (defs : Definitions) (mode : Formation) (rows : Array Entry) (queries : List Query) :
     List Entry → List Root → History → List Flow → List Check → Nat →
       Except Failure (List Flow × Nat)
   | ds,rs,past,rev,pending,fuel => do
@@ -90,16 +90,21 @@ def loop (mode : Formation) (rows : Array Entry) (queries : List Query) :
       unless later.isEmpty do throw .declarations
       replies mode rows past 0 queries rs rev n
     | d::ds =>
+      -- A source definition pays for a closed check at the written
+      -- prefix. It installs its own body without consuming a root.
+      if let some t := defs[past.size]? then
+        let left ← checkFixed mode rows past ⟨past.size,t,d.ty⟩ n
+        return ← loop defs mode rows queries ds rs (past.push (some t)) rev later left
       if let r::roots := rs then
         if r.ordinal = past.size then
           let (u,left) ← inspect mode rows past d.ty r n
-          return ← loop mode rows queries ds roots (past.push (some r.term)) (u::rev) later left
+          return ← loop defs mode rows queries ds roots (past.push (some r.term)) (u::rev) later left
       unless inScope past.size d.ty do throw .declarations
       let some (_,left) := mode.classify rows past d.ty n | throw .declarations
-      loop mode rows queries ds rs (past.push none) rev later left
+      loop defs mode rows queries ds rs (past.push none) rev later left
 
 def derive (s : Schedule) (roots : List Root) :=
-  loop .extended s.decls.toArray s.queries s.decls roots #[] [] s.checks allowance
+  loop s.definitions .extended s.decls.toArray s.queries s.decls roots #[] [] s.checks allowance
 
 def paid (us : List Flow) := us.all fun u => decide (Usage.run u [] = some [])
 

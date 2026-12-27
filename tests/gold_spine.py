@@ -2150,6 +2150,61 @@ def arithmetic_events():
     proof.unlink()
 
 
+def arithmetic_queries():
+    # The second query constrains the same binding. Its first temporary
+    # starts a fresh numbering even though both equations mention perBox.
+    source, rows = root / "packing.no", root / "packing.rows"
+    code = ("shipped : nat -> type\nred : shipped 14\nblue : shipped 23\n%synth perBox : nat\n"
+            "%query shipped (add (mul 3 perBox) 2)\ncounted : nat -> type\naudit : counted 42\n"
+            "%query counted (mul 6 perBox)\n")
+
+    def trace(text):
+        source.write_text(text)
+        compile_graph(source, "7\n%check blue : shipped 23\n%check audit : counted 42", name="perBox")
+        rows.write_bytes(run(check, "--events", dag, source))
+        run(lean, "--verify-events", rows, dag, source)
+        run(lean, "--spine-values", dag, source)
+        return dag.read_bytes(), rows.read_bytes()
+
+    # Commuting the factors preserves both answers and the usage rows.
+    changed = code.replace("mul 3 perBox", "mul perBox 3")
+    other, same = trace(changed)
+    graph, events = trace(code)
+    first = b"query %2 := (* 3 (perBox))\n"
+    second = b"query %6 := (+ %2 2)\n"
+    assert first + second + b"query (shipped %6)\n" in graph
+    assert b"query %2 := (* 6 (perBox))\nquery (counted %2)\n" in graph
+    assert events == same and other == graph.replace(first, b"query %2 := (* (perBox) 3)\n")
+
+    stale = (other, graph.replace(first + second, second + first), graph.replace(b"%6", b"%7"))
+    for bad in stale:
+        dag.write_bytes(bad)
+        issue(source, "plain", reject=True)
+        assert not proof.exists()
+    dag.write_bytes(graph)
+    issue(source, "plain")
+    dag.unlink()
+    args = ("--verify-gold-spine", "plain", source, proof)
+    run(projection, *args)
+    source.write_text(changed)
+    run(projection, *args, reject=True)
+    proof.unlink()
+
+    source.write_text(code)
+    dag.write_bytes(graph)
+    run(projection, "--prove-gold-events", "plain", dag, source, rows, proof)
+    rows.unlink()
+    args = ("--verify-gold-events", "plain", dag, source, proof)
+    run(projection, *args)
+    for bad in stale:
+        dag.write_bytes(bad)
+        run(projection, *args, reject=True)
+    source.write_text(changed)
+    dag.write_bytes(other)
+    run(projection, *args, reject=True)
+    proof.unlink()
+
+
 def open_query_events():
     source, rows = root / "repeat.no", root / "repeat.rows"
     declarations = "a : type\nx : a\ny : a\np : a -> a -> type\n"
@@ -2234,6 +2289,7 @@ with tempfile.TemporaryDirectory() as tmp:
     linked_events()
     projected_events()
     arithmetic_events()
+    arithmetic_queries()
     open_query_events()
     certified_events()
 
