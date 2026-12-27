@@ -132,6 +132,19 @@ impl Search<'_> {
                 // full. A neutral at any prefix has its own address too.
                 self.address.as_mut().unwrap().0.prefer(choices.len());
             }
+            // Only the ordinary walk may discard the whole unsplit goal.
+            // A paid address keeps all its original alternatives.
+            if self.ordinary()
+                && introduction.is_none()
+                && depth != 0
+                && evidence.is_empty()
+                && regular == choices.len()
+                && stack.len() == self.domains.len()
+                && stack.iter().all(|f| matches!(f, Frame::Close(_)))
+                && super::ports::unproductive(self, goal, &choices)?
+            {
+                return Ok(Step::Return(None));
+            }
             if self.ordinary() && introduction.is_none() && choices.len() > 1 {
                 if let (
                     Some(support),

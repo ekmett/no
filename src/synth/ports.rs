@@ -223,6 +223,90 @@ impl Credit {
     }
 }
 
+// Every finite derivation at a rigid family has a finite tree of
+// producers. Forget indices, multiplicities and resource restrictions.
+// An unsupported premise can only make its producer easier to use.
+// Unknown conclusions could supply arbitrary families, so bail out.
+pub(super) fn unproductive(
+    s: &mut Search<'_>,
+    goal: Id,
+    choices: &[Choice],
+) -> Result<bool, String> {
+    if s.k.has_classes() || choices.is_empty() {
+        return Ok(false);
+    }
+    let possible = s.limits.credit.attempt(s.k, |k, work| {
+        for choice in choices {
+            work.take(1)?;
+            if !matches!(choice, Choice::Rule(p) if p.current().is_some()) {
+                return None;
+            }
+        }
+        let target = family(k, goal, work)?;
+        let primitive = |f| matches!(f, NAT | INT) || k.comparison_head(f);
+        if primitive(target) {
+            return Some(true);
+        }
+        let mut users = HashMap::<Id, Vec<usize>>::new();
+        let mut clauses = Vec::new();
+        let mut ready = Vec::new();
+        let mut inputs = Vec::new();
+        // Include even unavailable, erased and implicit hypotheses.
+        let globals = s.source.objects.iter().map(|&id| k.constant_type(id));
+        for mut ty in s.domains.iter().copied().chain(globals) {
+            work.take(1)?;
+            let mut direct = true;
+            inputs.clear();
+            while let Pi(q, domain, body, binder) = k.node(ty) {
+                work.take(1)?;
+                direct &= q != Qty::Zero
+                    && binder == Binder::Arrow
+                    && matches!(k.node(domain), super::Const | App(..));
+                if direct {
+                    let f = family(k, domain, work)?;
+                    if !primitive(f) {
+                        inputs.push(f);
+                    }
+                }
+                ty = body;
+            }
+            if ty == TYPE {
+                continue;
+            }
+            let out = family(k, ty, work)?;
+            if !direct || inputs.is_empty() {
+                ready.push(out);
+            } else {
+                work.take(inputs.len())?;
+                for &f in &inputs {
+                    users.entry(f).or_default().push(clauses.len());
+                }
+                clauses.push((out, inputs.len()));
+            }
+        }
+        // Removing a family fires each incident premise just once,
+        // including repeated occurrences in the same declaration.
+        while let Some(f) = ready.pop() {
+            work.take(1)?;
+            if f == target {
+                return Some(true);
+            }
+            if let Some(edges) = users.remove(&f) {
+                work.take(edges.len())?;
+                for i in edges {
+                    let (out, missing) = &mut clauses[i];
+                    *missing -= 1;
+                    if *missing == 0 {
+                        ready.push(*out);
+                    }
+                }
+            }
+        }
+        Some(false)
+    })?;
+    Ok(possible == Some(false))
+}
+
 impl Support {
     pub(super) fn new(s: &mut Search<'_>, plan: &Plan) -> Result<Self, String> {
         let rows = s.limits.credit.attempt(s.k, |k, work| {
@@ -387,4 +471,32 @@ fn blocked(plan: &Plan, rows: &Rows, work: &mut Work, replacement: Option<Id>) -
         .flat_map(|(n, row)| std::iter::repeat_n(row.as_slice(), *n))
         .collect::<Vec<_>>();
     Some(!assign(linear, &slices, work)?)
+}
+
+#[test]
+fn recursive_families_need_a_leaf() -> Result<(), String> {
+    use crate::lf_parse::replay;
+    let rules = "go : a -o b\nback : b -o a\nagain : b -o a\n";
+    let check = |source: &str, succeeds: bool| -> Result<(), String> {
+        let mut k = Kernel::new(50_000);
+        let mut p = crate::discovery::parser(source)?;
+        let outcome = crate::discovery::run(&mut p, &mut k, false, Some(super::Depth(32)));
+        if succeeds {
+            outcome?;
+            replay(&Default::default(), source, &p.certificates, 50_000)?;
+        } else {
+            assert!(outcome.unwrap_err().starts_with("unresolved"));
+            assert!(k.remaining_steps() > 0);
+        }
+        Ok(())
+    };
+    let prefix = "a : type\nb : type\n";
+    check(&format!("{prefix}{rules}%synth result : b"), false)?;
+    for scope in [format!("{rules}seed : a\n"), format!("seed : a\n{rules}")] {
+        check(&format!("{prefix}{scope}%synth result : b"), true)?;
+    }
+    check(&format!("{prefix}{rules}%synth result : a -o b"), true)?;
+    let indexed = "p : nat -> type\nleft : p 0 -o p 1\nright : p 1 -o p 0\nmore : p 0 -o p 1\n";
+    check(&format!("{indexed}%synth result : p 1"), false)?;
+    check(&format!("{indexed}seed : p 0\n%synth result : p 1"), true)
 }

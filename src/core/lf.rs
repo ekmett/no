@@ -1254,7 +1254,7 @@ impl Kernel {
     pub(crate) fn definition(&self, id: Id) -> Option<Id> {
         self.find_decl(id)?.body
     }
-    pub(crate) fn comparison_head(&self, id: Id) -> bool {
+    pub fn comparison_head(&self, id: Id) -> bool {
         id == self.lt || id == self.ne || id == self.int_lt || id == self.int_ne
     }
     pub(crate) fn polynomial_head(&self, id: Id) -> bool {
