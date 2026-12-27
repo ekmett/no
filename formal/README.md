@@ -7333,6 +7333,24 @@ and [single affine classes](#one-affine-class-in-source-order) use this
 same operation with singleton blockers. A tail-recursive sum computes
 the width even when many holes leave a long list of surviving runs.
 
+[FreeShift.lean](FreeShift.lean) takes a list of distinct vertices
+with each strict edge pointing to a later position. Assigning position
+`i` the value `s + i` satisfies every strict edge and separates every
+pair of distinct vertices. A forbidden literal `h` at that position
+rules out only `s = h − i`. With `H` literal exclusions, `translate`
+therefore finds a legal shift among `H + 1` consecutive integers from
+any signed start. The executable selector uses ranked runs.
+
+For bounded vertices, `anchored_iff` covers common shifts in the
+intersection of the bounds translated by each negative position.
+Some solutions need gaps, for example two vertices fixed at 0 and 2.
+If the nonempty bounds have been propagated along each strict edge
+and their endpoints avoid the holes, `fallback` proves that clamping
+a clear progression preserves strict edges and literal exclusions.
+Clamping can make unrelated vertices equal. These lemmas assume the
+supplied order and bounds. They do not verify the [Rust proposal
+pass](../src/solver/offer/links.rs) or replace the LF checks.
+
 [RunOmission.lean](RunOmission.lean) removes positions supplied in
 strictly increasing order. Each position refers to the original
 support. Deleting ranks 0 and 2 from `[3, 4, 9, 10]` leaves `[4, 10]`.
