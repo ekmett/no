@@ -2794,6 +2794,17 @@ pub fn premises(
             }
         }
     }
+    // The saturated return can itself be the parameter of a required
+    // class. Neither an abstract given nor a named instance can supply
+    // that parameter at a product. Other class results still need the
+    // full projection and widening rules below.
+    if matches!(e.k.node(result), Pi(..) | With(..)) {
+        for &(_, domain) in &implicit {
+            if matches!(e.k.class_goal(domain)?, Some((_,carrier)) if carrier == t) {
+                return Err("class carrier cannot be a product".into());
+            }
+        }
+    }
     // The final elaborator can insert a widening or project a different
     // result at these targets. Defer lookup where that can change inference.
     let check =

@@ -182,6 +182,7 @@ impl Search<'_> {
                 Step::Solve(side, true, false, depth - 1)
             }
             Evidence::Counter(grade, domain, body) => {
+                let grade = self.request.grade(grade);
                 let w = WitnessGoal::new(grade, domain, &self.grades, depth - 1);
                 let Some((term, rest)) = self.witness(w)? else {
                     return Ok(Step::Return(None));
@@ -236,7 +237,7 @@ impl Search<'_> {
             };
             return self.finish(goal, raw);
         }
-        if !self.fixed(&mut plan, true)? {
+        if !self.fixed(&mut plan, !self.request.erased)? {
             return Ok(Step::Return(None));
         }
         let Some(need) = plan.current() else {
@@ -268,28 +269,17 @@ impl Search<'_> {
             }
             self.limits.support = Some(support);
         }
+        let grade = self.request.grade(need.grade);
         if matches!(need.argument, Argument::Choose(_) | Argument::Fixed(_)) {
-            let w = WitnessGoal::new(
-                need.grade,
-                need.domain,
-                &plan.available,
-                plan.depth.unwrap_or(0),
-            );
+            let w = WitnessGoal::new(grade, need.domain, &plan.available, plan.depth.unwrap_or(0));
             let Some((term, rest)) = self.witness(w)? else {
                 return Ok(Step::Return(None));
             };
             self.supply(&mut plan, term, &rest)?;
             return Ok(Step::Apply(plan, goal));
         }
-        let request = plan.request(need.grade, &self.request);
-        let mut local = plan.available.clone();
-        if need.grade != Qty::One {
-            for grade in &mut local {
-                if *grade == Qty::One {
-                    *grade = Qty::Zero;
-                }
-            }
-        }
+        let request = plan.request(grade, &self.request);
+        let local = super::argument_grades(grade, &plan.available);
         let outer = std::mem::replace(&mut self.request, request);
         let saved = std::mem::replace(&mut self.grades, local.clone());
         let depth = plan.depth;
@@ -330,7 +320,9 @@ impl Search<'_> {
             }
             Frame::Right(pair) => {
                 if let Some(left) = result {
-                    if let Some((_, rest)) = self.probe(left, Some(pair.left), None, true)? {
+                    if let Some((_, rest)) =
+                        self.probe(left, Some(pair.left), None, !self.request.erased)?
+                    {
                         self.request.exact = Some(rest);
                         let right = Step::Solve(pair.right, true, pair.elim, pair.depth);
                         stack.push(Frame::Join(pair, left));
@@ -346,12 +338,14 @@ impl Search<'_> {
             }
             Frame::Argument(mut arg, outer, saved) => {
                 self.grades = saved;
-                self.request = outer;
+                let inner = std::mem::replace(&mut self.request, outer);
                 let Some(term) = result else {
                     return Ok(failed);
                 };
                 let ty = arg.plan.current().unwrap().domain;
-                let Some((_, rest)) = self.probe(term, Some(ty), Some(&arg.local), true)? else {
+                let Some((_, rest)) =
+                    self.probe(term, Some(ty), Some(&arg.local), !inner.erased)?
+                else {
                     return Ok(failed);
                 };
                 self.supply(&mut arg.plan, term, &rest)?;
@@ -369,13 +363,21 @@ impl Search<'_> {
                 self.finish(goal, term)?
             }
             Frame::Unpack(goal, level, x) => {
-                self.grades[level] = Qty::One;
+                self.grades[level] = if self.request.erased {
+                    Qty::Many
+                } else {
+                    Qty::One
+                };
                 let Some(h) = result else { return Ok(failed) };
                 let term = self.k.push(Unpack(x, h));
                 self.finish(goal, term)?
             }
             Frame::Cases(goal, level, x) => {
-                self.grades[level] = Qty::One;
+                self.grades[level] = if self.request.erased {
+                    Qty::Many
+                } else {
+                    Qty::One
+                };
                 let Some(h) = result else { return Ok(failed) };
                 let (l, r) = match self.k.node(h) {
                     Pair(a, b) => (a, b),

@@ -25,10 +25,19 @@ pub struct Suggestion {
 // return outer resources, but must discharge every variable it binds.
 #[derive(Clone, Default)]
 struct Request {
+    erased: bool,
     limit: usize,
     exact: Option<Residual>,
 }
 impl Request {
+    fn grade(&self, q: Qty) -> Qty {
+        if self.erased {
+            Qty::Zero
+        } else {
+            q
+        }
+    }
+
     fn accepts(&self, rest: &Residual) -> bool {
         rest.only_before(self.limit) && self.exact.as_ref().is_none_or(|r| r == rest)
     }
@@ -125,7 +134,10 @@ impl Plan {
     // final one must satisfy the parent's own residual constraints.
     fn request(&self, grade: Qty, parent: &Request) -> Request {
         if grade != Qty::One {
-            Request::default()
+            Request {
+                erased: grade == Qty::Zero,
+                ..Request::default()
+            }
         } else if self.needs[self.next + 1..]
             .iter()
             .any(|p| p.grade == Qty::One)
@@ -147,8 +159,20 @@ struct Local {
     name: BinderName,
 }
 
-// A witness
-// carries the actual term to its continuation, including under binders.
+// The same argument policy applies to ordinary and dependent premises.
+// Erasure extends through fresh binders; unrestricted operands stay live.
+fn argument_grades(q: Qty, available: &[Qty]) -> Vec<Qty> {
+    available
+        .iter()
+        .map(|grade| match (q, *grade) {
+            (Qty::Zero, _) => Qty::Many,
+            (Qty::Many, Qty::One) => Qty::Zero,
+            (_, g) => g,
+        })
+        .collect()
+}
+
+// A witness carries the actual term to its continuation, including under binders.
 #[derive(Clone)]
 struct WitnessGoal {
     ty: Id,
@@ -160,14 +184,7 @@ struct WitnessGoal {
 
 impl WitnessGoal {
     fn new(q: Qty, ty: Id, available: &[Qty], depth: usize) -> Self {
-        let mut grades = available.to_vec();
-        for grade in &mut grades {
-            if q == Qty::Zero {
-                *grade = Qty::Many;
-            } else if q == Qty::Many && *grade == Qty::One {
-                *grade = Qty::Zero;
-            }
-        }
+        let grades = argument_grades(q, available);
         Self {
             ty,
             grades,
@@ -209,9 +226,9 @@ enum Target<'a> {
 }
 
 impl Target<'_> {
-    fn live(self) -> bool {
+    fn live(self, request: &Request) -> bool {
         match self {
-            Self::Proof(_) => true,
+            Self::Proof(_) => !request.erased,
             Self::Witness(w) => w.live,
         }
     }
@@ -238,7 +255,7 @@ impl Target<'_> {
                 givens: &s.givens,
                 written: Some(s.written),
             },
-            (grades.unwrap_or(&s.grades), self.live()),
+            (grades.unwrap_or(&s.grades), self.live(&s.request)),
             Some(s.source.scope),
             seen,
         )?
@@ -416,7 +433,7 @@ impl Search<'_> {
                 ty,
                 grades: self.grades.clone(),
                 depth: 0,
-                live: true,
+                live: !self.request.erased,
                 request: self.request.clone(),
             },
             Target::Witness(goal) => goal.clone(),
@@ -657,7 +674,11 @@ impl Search<'_> {
             self.givens.push(self.domains.len());
         }
         self.domains.push(local.domain);
-        self.grades.push(local.grade);
+        self.grades.push(if self.request.erased {
+            Qty::Many
+        } else {
+            local.grade
+        });
         self.names.push(local.name.hint().to_owned());
     }
 
@@ -826,7 +847,18 @@ impl Search<'_> {
                             _ => true,
                         });
                 }
-                Var(i) if i >= depth => return Ok(arity == 0),
+                Var(i) if i >= depth => {
+                    // This result refers to an outer parameter, not to
+                    // one of the operands. Rebase the declaration before
+                    // comparing two rigid locals. Keep open goals.
+                    let outer = match self.k.node(head) {
+                        Var(j) => j + 1,
+                        _ => 0,
+                    };
+                    return Ok(arity == 0
+                        && (!self.k.fixed_under(goal, self.domains.len())
+                            || matches!(want, Var(j) if j == i - depth + outer)));
+                }
                 App(f, _) if matches!(self.k.node(f), Var(i) if i >= depth) => {
                     return Ok(arity == 0);
                 }
@@ -1039,7 +1071,7 @@ impl Search<'_> {
             }
         }
         for i in 0..self.domains.len() {
-            if self.grades[i] != Qty::One {
+            if self.grades[i] == Qty::Zero || !self.request.erased && self.grades[i] != Qty::One {
                 continue;
             }
             let ty = self.k.whnf(self.domains[i])?;
@@ -1372,7 +1404,8 @@ impl Search<'_> {
             }
             Const => self.k.constant_type(head),
             Proj(..) => {
-                let Some((ty, rest)) = self.probe(head, None, Some(&available), target.live())?
+                let Some((ty, rest)) =
+                    self.probe(head, None, Some(&available), target.live(&self.request))?
                 else {
                     return Ok(None);
                 };

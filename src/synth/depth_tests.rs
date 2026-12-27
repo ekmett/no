@@ -401,6 +401,35 @@ fn unavailable_heads_do_not_split_a_depth_cutoff() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn erased_arguments_preserve_the_callers_resources() -> Result<(), String> {
+    let base = "a:type\nb:type\nc:type\nf:a -o c\n";
+    for (domain, ty, term) in [
+        ("a", "a -o b", "x => take x x"),
+        ("c", "a -o b", "x => take (f x) x"),
+        ("a -o c", "a -o b", "x => take (y => f x) x"),
+        ("a -o a", "a -o b", "x => take (y => x) x"),
+        ("c", "(0 v:a) -> a -o b", "v x => take (f v) x"),
+    ] {
+        let src = format!("{base}take:(0 erased:{domain}) -> a -o b\n%synth chosen:{ty}");
+        let graph = checked(&src, term)?;
+        for height in [1, 2] {
+            assert!(
+                graph_rows(&src, Depth(height))?.0.contains(&graph),
+                "{term} at {height}"
+            );
+        }
+    }
+    // An unrestricted operand has live demands even though it also
+    // cannot consume a linear variable of the caller.
+    let src = format!("{base}take:c -> a -o b\n%synth chosen:a -o b");
+    assert!(checked(&src, "x => take (f x) x").is_err());
+    assert!(ordinary(&src, Depth(2), crate::DEFAULT_STEPS)?
+        .0
+        .starts_with("unresolved"));
+    Ok(())
+}
+
 // An eligible higher-order peer does not increase a direct rule's
 // height. The last short application is available at the boundary.
 #[test]
@@ -665,6 +694,64 @@ fn product_goals_keep_implicit_slots_in_unapplied_results() -> Result<(), String
             paid(&source, Depth(0), "-", crate::DEFAULT_STEPS)?,
             "- [0/1, 1/1) no_answer\n"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn erased_choices_do_not_make_product_carriers() -> Result<(), String> {
+    let src = "a : type\nb : type\nc : type\ny : b\nz : c\n\
+        %class clock t where\n  pulse : t -o t\n\
+        %instance clock a where\n  pulse x = x\n\
+        result : type\ntake : (0 p : b & c) -> b -o result\n%synth chosen : b -o result";
+    let (paths, open) = graph_rows(src, Depth(2))?;
+    assert_eq!(open, 0);
+    assert_eq!(
+        paths,
+        HashSet::from([
+            checked(src, "x => take <x,z> x")?,
+            checked(src, "x => take <y,z> x")?
+        ])
+    );
+    // A method can still return a pair when its carrier is an atom.
+    let returns_pair = "a : type\nz : a\n%class clock t where\n  twice : t -o t & t\n\
+        %instance clock a where\n  twice x = <x,x>\n%synth chosen : a & a";
+    assert!(graph_rows(returns_pair, Depth(1))?
+        .0
+        .contains(&checked(returns_pair, "twice z")?));
+    Ok(())
+}
+
+#[test]
+fn rigid_locals_keep_their_level_and_class_methods_keep_their_arity() -> Result<(), String> {
+    let class = "%class clock t where\n  pulse : t -o t\n";
+    for (ty, answer) in [
+        ("(0 a : type, 1 x : a, 0 b : type) -> a", "a x b => x"),
+        (
+            "(0 a : type, 1 f : a -o a, 0 b : type, 1 x : a) -> a",
+            "a f b x => f x",
+        ),
+        (
+            "(0 a : type, 1 o : a & a, 0 b : type) -> a",
+            "a o b => snd o",
+        ),
+    ] {
+        let src = format!("%synth chosen : {ty}");
+        let expected = checked(&src, answer)?;
+        let plain = graph_rows(&src, Depth(0))?.0;
+        assert!(plain.contains(&expected));
+        let with_class = format!("{class}{src}");
+        assert_eq!(graph_rows(&with_class, Depth(0))?.0, plain);
+    }
+    let local = format!("{class}%synth chosen : {{0 a : type}}, [clock a]. a -o a");
+    let alias = format!(
+        "a:type\nb:type = a\n{class}%instance clock a where\n  pulse x = x\n%synth chosen : b -o b"
+    );
+    for (src, expanded) in [(&local, "a x => pulse x"), (&alias, "x => pulse x")] {
+        let outputs = graph_rows(src, Depth(1))?.0;
+        for spelling in ["pulse", expanded] {
+            assert!(outputs.contains(&checked(src, spelling)?));
+        }
     }
     Ok(())
 }

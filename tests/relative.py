@@ -141,6 +141,19 @@ elim : {0 n : idx} -> token n -o (0 p : idx -> type) -> int -o p n
     addressed(text, 2, expected)
     assert run(no, "--synth-depth", "3", "--bit-depth", "8", "--proof-graph", source) in expected
 
+    # The erased operands can read x before and after its live use,
+    # even under another lambda. Neither read discharges x on its own.
+    text = ("a : type\nb : type\nc : type\nf : a -o c\n"
+            "take : (0 before : c, 1 live : a, 0 after : a -o c) -> b\n"
+            "%synth use : a -o b\n")
+    captured = compile_graph(text, "x => take (f x) x (y => f x)")
+    expected = {captured, compile_graph(text, "x => take (f x) x f"),
+                compile_graph(text, "x => take (f x) x (y => f y)")}
+    assert len(expected) == 3
+    addressed(text, 1, expected)
+    assert "invalid linear usage" in verify(text.replace("1 live", "0 live"),
+                                             captured.replace("pi 1 ", "pi 0 "), reject=True)
+
     # A single integer argument can consume both functions as well
     # as the natural input when a declared conversion wraps the call.
     text = ("a : type\nb : type\nup : nat -o int\npost : a -o int -o a -o b\n"
