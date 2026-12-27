@@ -5,33 +5,54 @@ import LFSequenceNumeralSound
 namespace No.LFSequencePlan
 set_option autoImplicit false
 open Explicit (Raw)
-open ChoiceRelation.Resolved (Guard Comparison)
+open ChoiceRelation.Resolved (Comparison PairTest)
 open LFRelative (Entry Derives)
 open LFRelative.Sequence (History scope)
 
 variable {ds : Array Entry} {start stop : Nat} {goal ty t : Raw} {xs : Requests}
 
-abbrev Guards (ds : Array Entry) (past : History) (start _stop : Nat) (gs : List Guard) :=
-  ∀ g ∈ gs, ∃ n, n < 2^256 ∧ g.test.accept n ∧
-    Eliminators.Forward (scope ds past).env (.atom (start+3+g.row)) (.num n)
+abbrev Guards (ds : Array Entry) (past : History) (start _stop : Nat) (gs : List Condition) :=
+  ∀ t ∈ gs, match t with
+  | .unary g => ∃ n, n < 2^256 ∧ g.test.accept n ∧
+      Eliminators.Forward (scope ds past).env (.atom (start+3+g.row)) (.num n)
+  | .binary g => ∃ m n, m < 2^256 ∧ n < 2^256 ∧ g.test.accept m n ∧
+      Eliminators.Forward (scope ds past).env (.atom (start+3+g.x)) (.num m) ∧
+      Eliminators.Forward (scope ds past).env (.atom (start+3+g.y)) (.num n)
+
+private theorem guardRow_ok (past : History) (sz : past.size = stop) {i row : Nat}
+    (hit : guardRow ds start stop i = some row) :
+    Derives (scope ds past) (.atom i) .nat .skip ∧ start+3+row = i := by
+  simp [guardRow,guard,Option.bind_eq_some_iff] at hit
+  obtain ⟨⟨lo,_⟩,typed,rfl⟩ := hit
+  subst stop
+  exact ⟨.global (Schema.prior_ok typed),by omega⟩
 
 private theorem namedGuard_ok (past : History) (sz : past.size = stop)
-    {i n : Nat} {test : Comparison} {gs : List Guard}
+    {i n : Nat} {test : Comparison} {gs : List Condition}
     (hit : namedGuard ds start stop i n test = some gs) (sat : Guards ds past start stop gs) :
     Derives (scope ds past) (.atom i) .nat .skip ∧ n < 2^256 ∧
     ∃ m, m < 2^256 ∧ test.accept m ∧
       Eliminators.Forward (scope ds past).env (.atom i) (.num m) := by
   simp [namedGuard,guard,Option.bind_eq_some_iff] at hit
-  obtain ⟨⟨lo,_,small⟩,typed,rfl⟩ := hit
-  subst stop
-  refine ⟨.global (Schema.prior_ok typed),small,?_⟩
-  have read := sat _ (.head _)
-  dsimp only at read
-  rw [show start+3+(i-(start+3)) = i by omega] at read
-  exact read
+  obtain ⟨small,_,read,rfl⟩ := hit
+  obtain ⟨typed,eq⟩ := guardRow_ok past sz read
+  exact ⟨typed,small,by simpa only [eq] using sat _ (.head _)⟩
+
+private theorem pairGuard_ok (past : History) (sz : past.size = stop)
+    {i j : Nat} {test : PairTest} {gs : List Condition}
+    (hit : pairGuard ds start stop i j test = some gs) (sat : Guards ds past start stop gs) :
+    Derives (scope ds past) (.atom i) .nat .skip ∧ Derives (scope ds past) (.atom j) .nat .skip ∧
+    ∃ m n, m < 2^256 ∧ n < 2^256 ∧ test.accept m n ∧
+      Eliminators.Forward (scope ds past).env (.atom i) (.num m) ∧
+      Eliminators.Forward (scope ds past).env (.atom j) (.num n) := by
+  simp [pairGuard,Option.bind_eq_some_iff] at hit
+  obtain ⟨_,left,_,right,rfl⟩ := hit
+  obtain ⟨l,le⟩ := guardRow_ok past sz left
+  obtain ⟨r,re⟩ := guardRow_ok past sz right
+  exact ⟨l,r,by simpa only [le,re] using sat _ (.head _)⟩
 
 theorem decisionGuards_ok (past : History) (sz : past.size = stop)
-    {a : Raw} {gs : List Guard} (hit : decisionGuards ds start stop a = some gs)
+    {a : Raw} {gs : List Condition} (hit : decisionGuards ds start stop a = some gs)
     (sat : Guards ds past start stop gs) : Derives (scope ds past) .decide a .skip := by
   unfold decisionGuards at hit
   split at hit
@@ -47,6 +68,12 @@ theorem decisionGuards_ok (past : History) (sz : past.size = stop)
   · obtain ⟨_,small,m,bound,ok,path⟩ := namedGuard_ok past sz hit sat
     exact .convert (.decision (.different small bound (.neYes (Ne.symm (of_decide_eq_true ok)))))
       ⟨_,.refl,.app (.app .refl .refl) path⟩
+  · obtain ⟨_,_,m,n,bm,bn,ok,left,right⟩ := pairGuard_ok past sz hit sat
+    exact .convert (.decision (.less bm bn (.ltYes (of_decide_eq_true ok))))
+      ⟨_,.refl,.app (.app .refl left) right⟩
+  · obtain ⟨_,_,m,n,bm,bn,ok,left,right⟩ := pairGuard_ok past sz hit sat
+    exact .convert (.decision (.different bm bn (.neYes (of_decide_eq_true ok))))
+      ⟨_,.refl,.app (.app .refl left) right⟩
   · split at hit <;> try contradiction
     exact .decision (LFRelative.affirmative_ok.mp (by assumption))
 
@@ -423,7 +450,9 @@ private def replaySample (i : Raw) :=
 -- The lexical slot survives until its actual choice is known. Changing
 -- the orientation changes which choices work, never the slot number.
 private def eligible (a : Raw) (key : Nat) :=
-  (decisionGuards sample 4 5 a).any fun gs => gs.all (·.allows key)
+  (decisionGuards sample 4 5 a).any fun gs => gs.all fun
+    | .unary g => g.allows key
+    | .binary _ => false
 
 #guard eligible (.app (.app .lt (.num 1)) (.atom 7)) 3
 #guard !eligible (.app (.app .lt (.num 1)) (.atom 7)) 2
@@ -432,6 +461,24 @@ private def eligible (a : Raw) (key : Nat) :=
 #guard !eligible (.app (.app .ne (.atom 7)) (.num 1)) (2^256+1)
 #guard !eligible (.app (.app .ne (.num 1)) (.atom 8)) 3
 #guard !eligible (.app (.app .lt (.num 1)) (.var 0)) 3
+
+-- The test follows the original argument order. Values here are the
+-- actual naturals, after removing the numeric label offset.
+private def pairEligible (op : Raw) (i j : Nat) (values : List Nat) : Bool :=
+  let ds := sample.push ⟨"m",.nat,[]⟩
+  match decisionGuards ds 4 6 (.app (.app op (.atom i)) (.atom j)) with
+  | some [.binary g] =>
+    (values[g.x]?).any fun m => (values[g.y]?).any fun n => g.test.accept m n
+  | _ => false
+
+#guard pairEligible .lt 7 8 [0,1]
+#guard !pairEligible .lt 8 7 [0,1]
+#guard pairEligible .lt 8 7 [2,1]
+#guard pairEligible .ne 8 7 [0,1]
+#guard !pairEligible .ne 7 8 [0,0]
+#guard !pairEligible .lt 7 8 [2,2]
+#guard !pairEligible .ne 7 7 [0,1]
+#guard !pairEligible .lt 7 9 [0,1,2]
 
 #print axioms matches_goal
 #print axioms Spine.push_preserved

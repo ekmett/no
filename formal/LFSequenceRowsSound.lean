@@ -3,7 +3,7 @@ import LFSequenceNumeralSound
 import LFSequenceAliasSound
 import LFSequenceSpineSound
 import ChoiceResolvedSound
-import ChoiceResolvedGuardSound
+import ChoiceResolvedPairSound
 import ChoiceImmediateSound
 
 /- Each chosen declaration is checked under its own prefix, with
@@ -17,12 +17,45 @@ open LFRelative.Sequence (Schedule History scope)
 open ChoiceRelation
 open Eliminators (Forward)
 
+-- The guard follows the selected occurrence, including when a
+-- filtered row is embedded back into a larger public menu.
+def Active (checks : List Demand) (js keys : List Nat) : Prop :=
+  ∀ d ∈ checks, js[d.site]? = some d.ordinal →
+    match d.test with
+    | .unary g => ∃ n, keys[g.row]? = some (n+1) ∧ n < 2^256 ∧ g.test.accept n
+    | .binary g => ∃ m n, keys[g.x]? = some (m+1) ∧ keys[g.y]? = some (n+1) ∧
+        m < 2^256 ∧ n < 2^256 ∧ g.test.accept m n
+
+private theorem active_iff {checks : List Demand} {js keys : List Nat} :
+    Active checks js keys ↔ Resolved.Holds (checks.filterMap Demand.single) js keys ∧
+      Resolved.PairHolds (checks.filterMap Demand.pair) js keys := by
+  constructor
+  · intro ok
+    constructor
+    · intro d mem used
+      obtain ⟨⟨i,j,t⟩,present,eq⟩ := List.mem_filterMap.mp mem
+      cases t <;> simp [Demand.single] at eq
+      cases eq
+      obtain ⟨n,found,small,truth⟩ := ok _ present used
+      exact ⟨_,found,Resolved.Guard.allows_number.mpr ⟨small,truth⟩⟩
+    · intro d mem used
+      obtain ⟨⟨i,j,t⟩,present,eq⟩ := List.mem_filterMap.mp mem
+      cases t <;> simp [Demand.pair] at eq
+      cases eq
+      exact ok _ present used
+  · rintro ⟨single,pair⟩ ⟨i,j,t⟩ mem used
+    cases t with
+    | unary g =>
+      exact single.number (c:=⟨i,j,g⟩) (List.mem_filterMap.mpr ⟨_,mem,rfl⟩) used
+    | binary g =>
+      exact pair.number (c:=⟨i,j,g⟩) (List.mem_filterMap.mpr ⟨_,mem,rfl⟩) used
+
 def Tier.Valid (tier : Tier) (base : Nat) (rows : List Resolved.Data) (js : List Nat) :=
   match tier with
   | .immediate => Immediate.Valid base rows js
   | .resolved => Resolved.Valid base rows js
   | .guarded checks => Resolved.Valid base rows js ∧
-      Resolved.Holds checks js (Resolved.computed base rows js)
+      Active checks js (Resolved.computed base rows js)
 
 namespace Tier
 variable {base : Nat} {rs : List Resolved.Data} {js full : List Nat}
@@ -36,11 +69,11 @@ theorem valid (h : tier.Valid base rs js) : Resolved.Valid base rs js := by
 
 theorem holds (hit : tier.lower base rs = some q) (h : tier.Valid base rs js)
     {keys : List Nat} (good : Resolved.Realizes base rs js keys) :
-    Resolved.Holds tier.checks js keys := by
+    Active tier.checks js keys := by
   cases tier with
-  | immediate | resolved => simp [checks,Resolved.Holds]
+  | immediate | resolved => simp [checks,Active]
   | guarded cs =>
-    have same := Resolved.unique (Resolved.guardedLower_earlier hit)
+    have same := Resolved.unique (Resolved.pairLower_earlier hit)
       good.within ⟨good.length,good.values⟩
     rw [←same]
     exact h.2
@@ -51,21 +84,21 @@ theorem lower_exact (hit : tier.lower base rs = some q) :
   cases tier
   · exact Immediate.lower_exact hit
   · exact Resolved.lower_exact hit
-  · exact Resolved.guardedLower_exact hit
+  · simpa only [Tier.Valid,active_iff] using Resolved.pairLower_exact hit
 
 theorem lower_complete (hit : tier.lower base rs = some q) (ok : tier.Valid base rs js) :
     ChoiceRelation.Valid q.sizes q.tests (q.lift js) ∧ (q.lift js).take rs.length = js := by
   cases tier
   · exact Immediate.lower_complete hit ok
   · exact Resolved.lower_complete hit ok
-  · exact Resolved.guardedLower_complete hit ok
+  · exact Resolved.pairLower_complete hit ⟨ok.1,active_iff.mp ok.2⟩
 
 theorem lower_prefix (hit : tier.lower base rs = some q) (len : js.length = rs.length) :
     (q.lift js).take rs.length = js := by
   cases tier
   · exact Immediate.lower_prefix hit len
   · exact Resolved.lower_prefix hit len
-  · exact Resolved.guardedLower_prefix hit len
+  · exact Resolved.pairLower_prefix hit len
 end Tier
 
 variable {s : Schedule} {ds : Array Entry} {rows : List Row} {ts : List Raw}
@@ -155,7 +188,7 @@ theorem result_typed (past : History) (sz : past.size = stop)
     exact Schema.eta (registered known) (Schema.object_closed l) (Schema.object_closed r)
   · contradiction
 
-theorem inferred_typed {spineFuel : Option Nat} {ls : Requests} {gs : List Resolved.Guard}
+theorem inferred_typed {spineFuel : Option Nat} {ls : Requests} {gs : List Condition}
     (past : History) (sz : past.size = stop)
     (hit : inferred ds start stop t spineFuel = some (ty,xs,ls,gs))
     (satisfied : Satisfied ds past start stop xs)
@@ -658,10 +691,8 @@ private theorem guardsAt (p : Problem s)
     (valid : p.tier.Valid (Label.base p.start) (factors p.rows) js) :
     Guards s.decls.toArray (history p.start ts count g.stop) p.start g.stop c.guards := by
   intro test mem
-  have fits := of_decide_eq_true
-    (List.all_eq_true.mp (Bool.and_eq_true_iff.mp admit).2 test mem)
-  have earlier : test.row < count := by split at visibility <;> omega
-  have check : (⟨i,j,test⟩ : Resolved.GuardCheck) ∈ demands p.rows := by
+  have fits := List.all_eq_true.mp (Bool.and_eq_true_iff.mp admit).2 test mem
+  have check : (⟨i,j,test⟩ : Demand) ∈ demands p.rows := by
     apply List.mem_flatMap.mpr
     refine ⟨(row,i),List.mem_zipIdx_iff_getElem?.mpr atRow,?_⟩
     apply List.mem_flatMap.mpr
@@ -669,13 +700,24 @@ private theorem guardsAt (p : Problem s)
   obtain ⟨keys,good⟩ := Tier.valid valid
   have holds := Tier.holds p.lowered valid good
   rw [p.activation] at holds
-  obtain ⟨n,value,small,truth⟩ := holds.number check digit
-  change keys[test.row]? = some (Label.number n) at value
-  refine ⟨n,small,truth,?_⟩
-  have path := (resolves p ok good limit g.stop (v:=p.start+3+test.row) (by omega)).2
-  rw [Label.current,value] at path
-  change Forward _ _ (Label.decode (Label.number n)) at path
-  rwa [Label.number_decode small] at path
+  have path (k n : Nat) (visible : k < s.targets.length ∧ p.start+k < g.stop)
+      (value : keys[k]? = some (n+1)) (small : n < 2^256) :
+      Forward (scope s.decls.toArray (history p.start ts count g.stop)).env
+        (.atom (p.start+3+k)) (.num n) := by
+    have earlier : k < count := by split at visibility <;> omega
+    have step := (resolves p ok good limit g.stop (v:=p.start+3+k) (by omega)).2
+    rw [Label.current,value] at step
+    change Forward _ _ (Label.decode (Label.number n)) at step
+    rwa [Label.number_decode small] at step
+  have met := holds _ check digit
+  cases test with
+  | unary g =>
+    obtain ⟨n,value,small,truth⟩ := met
+    exact ⟨n,small,truth,path _ _ (of_decide_eq_true fits) value small⟩
+  | binary g =>
+    obtain ⟨m,n,left,right,sm,sn,truth⟩ := met
+    simp only [Condition.visible,Bool.and_eq_true,decide_eq_true_eq] at fits
+    exact ⟨m,n,sm,sn,truth,path _ _ fits.1 left sm,path _ _ fits.2 right sn⟩
 
 #print axioms guardsAt
 

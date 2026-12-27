@@ -1,4 +1,5 @@
 import ChoiceGuard
+import ChoicePair
 import LFSequenceNumeral
 import LFSequenceCallback
 import LFRelativeVisibility
@@ -9,7 +10,7 @@ namespace No.LFSequencePlan
 set_option autoImplicit false
 open Explicit (Raw)
 open LFRelative (Entry)
-open ChoiceRelation.Resolved (Guard Comparison)
+open ChoiceRelation.Resolved (Guard Comparison PairTest)
 
 -- Keep distinct earlier names, even when their bodies agree. Only
 -- operand positions may need conversion. Family heads remain fixed.
@@ -42,6 +43,11 @@ def matchSpines (start stop : Nat) (nested : Bool) : Raw → Raw → Option Requ
 -- Keep their preflight and head scans on the original flat grammar.
 abbrev matchType (start stop : Nat) := matchSpines start stop false
 
+inductive Condition where
+  | unary (g : Guard)
+  | binary (g : ChoiceRelation.Resolved.Pair)
+  deriving DecidableEq, Hashable
+
 structure Spine where
   term : Raw
   ty : Raw
@@ -49,7 +55,7 @@ structure Spine where
   binders : List String
   depth : Nat
   literals : Requests := []
-  guards : List Guard := []
+  guards : List Condition := []
 
 def beginAt (ds : Array Entry) (stop i : Nat) : Option Spine := do
   let ty ← Schema.prior ds stop i
@@ -79,22 +85,34 @@ def Spine.direct (start stop : Nat) (a x actual : Raw) : Option Requests :=
   | _ => if (a = .universe ∨ LFRelative.comparison a) ∧ actual = a then some []
          else matchType start stop a actual
 
-def namedGuard (ds : Array Entry) (start stop i n : Nat) (test : Comparison) :
-    Option (List Guard) := do
-  guard (start+3 ≤ i ∧ i < stop+3 ∧ n < 2^256)
+def guardRow (ds : Array Entry) (start stop i : Nat) : Option Nat := do
+  guard (start+3 ≤ i ∧ i < stop+3)
   guard (Schema.prior ds stop i = some .nat)
-  return [⟨i-(start+3),test⟩]
+  return i-(start+3)
 
--- Each conditional decision has exactly one earlier natural and one
--- literal. Register the earlier source address, never a guessed value.
-def decisionGuards (ds : Array Entry) (start stop : Nat) : Raw → Option (List Guard)
+def namedGuard (ds : Array Entry) (start stop i n : Nat) (test : Comparison) :
+    Option (List Condition) := do
+  guard (n < 2^256)
+  return [.unary ⟨← guardRow ds start stop i,test⟩]
+
+def pairGuard (ds : Array Entry) (start stop i j : Nat) (test : PairTest) :
+    Option (List Condition) := do
+  let x ← guardRow ds start stop i
+  let y ← guardRow ds start stop j
+  return [.binary ⟨x,y,test⟩]
+
+-- Preserve both addresses in source order. Even distinct names can
+-- resolve to the same numeral, so only their chosen values decide.
+def decisionGuards (ds : Array Entry) (start stop : Nat) : Raw → Option (List Condition)
   | .app (.app .lt (.atom i)) (.num n) => namedGuard ds start stop i n (.below n)
   | .app (.app .lt (.num n)) (.atom i) => namedGuard ds start stop i n (.above n)
   | .app (.app .ne (.atom i)) (.num n)
   | .app (.app .ne (.num n)) (.atom i) => namedGuard ds start stop i n (.unequal n)
+  | .app (.app .lt (.atom i)) (.atom j) => pairGuard ds start stop i j .lt
+  | .app (.app .ne (.atom i)) (.atom j) => pairGuard ds start stop i j .ne
   | a => if LFRelative.affirmative a then some [] else none
 
-def Spine.obligations (ds : Array Entry) (start stop : Nat) (a : Raw) : Raw → List Guard
+def Spine.obligations (ds : Array Entry) (start stop : Nat) (a : Raw) : Raw → List Condition
   | .decide => (decisionGuards ds start stop a).getD []
   | _ => []
 

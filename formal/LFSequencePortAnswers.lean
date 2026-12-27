@@ -155,7 +155,7 @@ private theorem sameHistory (p : Problem s)
 -- paths identifies its exact residual type, requests, and all
 -- conditional comparisons in their original order.
 private theorem certified {rows : Array Entry} {start count : Nat} {ty : Raw}
-    {needs lits : Requests} {guards : List Resolved.Guard}
+    {needs lits : Requests} {guards : List Condition}
     (confirmed : c.confirm rows start count i) (changed : c.template = some t)
     (derived : inferred rows start rows.size c.term c.spineFuel = some (ty,needs,lits,guards)) :
     ∃ a left, validTemplate rows start rows.size t c.templateFuel = some (a,left) ∧

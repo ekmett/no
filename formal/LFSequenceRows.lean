@@ -7,7 +7,7 @@ import LFSequenceAlias
 import LFSequenceSpine
 import LFSequenceNumeral
 import ChoiceResolvedLower
-import ChoiceResolvedGuard
+import ChoiceResolvedPair
 import RawDistinct
 import ChoiceImmediate
 import ChoiceLower
@@ -18,7 +18,7 @@ import ChoiceLower
 namespace No.LFSequencePlan
 set_option autoImplicit false
 open LFRelative (Entry)
-open ChoiceRelation.Resolved (Guard GuardCheck)
+open ChoiceRelation.Resolved (GuardCheck PairCheck)
 open Explicit (Raw)
 open LFRelative.Sequence (Schedule Query)
 
@@ -34,7 +34,7 @@ structure Candidate where
   template : Option Template := none
   templateFuel : Nat := 0
   literals : Requests := []
-  guards : List Guard := []
+  guards : List Condition := []
 
 def Candidate.key (c : Candidate) := (c.actual,c.term)
 def Candidate.direct (c : Candidate) := c.immediate && c.captures.isNone && c.guards.isEmpty
@@ -101,7 +101,7 @@ def forwardOnly (start : Nat) : Raw → Raw → Bool
 -- Ordinary rows use the original one-step calculation. A generated
 -- spine reserves its exact replay cost, including the term traversal.
 def inferred (rows : Array Entry) (start stop : Nat) (t : Raw) (spineFuel : Option Nat) :
-    Option (Raw × Requests × Requests × List Guard) :=
+    Option (Raw × Requests × Requests × List Condition) :=
   match t,spineFuel with
   | .app ..,some fuel => do
     let (s,_) ← inferSpine rows start stop t fuel
@@ -150,7 +150,7 @@ end Numerals
 def assemble (start stop : Nat) (goal t : Raw) (binding : Bool)
     (ty : Raw) (domain : Requests) (spineFuel : Option Nat)
     (literals : Requests := []) (mixed : Bool := false)
-    (test : Nat → Bool := fun _ => true) (guards : List Guard := []) : Option Candidate := do
+    (test : Nat → Bool := fun _ => true) (guards : List Condition := []) : Option Candidate := do
   guard (Numerals.allowTerm stop test t)
   let (asks,nums) ← matchResult start stop (!binding) mixed goal ty
   let direct := spineFuel.isNone && domain.isEmpty && forwardOnly start goal ty &&
@@ -176,12 +176,20 @@ def siteAt (ds : Array Entry) (qs : Array Query) (start count i : Nat) : Option 
     let q ← qs[i-count]?
     return ⟨ds.size,q.goal,false,if q.arity = 0 then none else some q⟩
 
+-- Every referenced operand must be an earlier binding. Trailing
+-- opaque declarations never acquire numeric selector addresses.
+def Condition.visible (start count stop : Nat) (t : Condition) : Bool :=
+  let earlier := fun k => decide (k < count ∧ start+k < stop)
+  match t with
+  | .unary g => earlier g.row
+  | .binary g => earlier g.x && earlier g.y
+
 -- Only the contiguous binding window provides conversion keys.
 -- Later opaque names can still be heads or arguments at a query.
 def admissible (start count : Nat) (g : Site) (c : Candidate) : Bool :=
   (g.binding || ((c.needs.all fun (k,v) => decide (k < count ∧ v < start+3+count)) &&
     c.literals.all fun (k,_) => decide (k < count))) &&
-    c.guards.all fun t => decide (t.row < count ∧ start+t.row < g.stop)
+    c.guards.all (Condition.visible start count g.stop)
 
 def Site.candidate (g : Site) (rows : Array Entry) (start count : Nat)
     (t : Raw) (spineFuel : Option Nat := none) (test : Nat → Bool := fun _ => true) : Option Candidate := do
@@ -536,9 +544,25 @@ def pinned (pins : Schema.Pins) (rows : List Row) : Bool :=
     | none => true
     | some j => row.all fun c => decide (c.term = .atom j)
 
+structure Demand where
+  site : Nat
+  ordinal : Nat
+  test : Condition
+  deriving DecidableEq
+
+def Demand.single (d : Demand) : Option GuardCheck :=
+  match d.test with
+  | .unary g => some ⟨d.site,d.ordinal,g⟩
+  | .binary _ => none
+
+def Demand.pair (d : Demand) : Option PairCheck :=
+  match d.test with
+  | .unary _ => none
+  | .binary g => some ⟨d.site,d.ordinal,g⟩
+
 -- Each comparison belongs to a specific candidate. Using another
 -- proof of the same goal imposes none of this candidate's tests.
-def demands (rows : List Row) : List GuardCheck :=
+def demands (rows : List Row) : List Demand :=
   rows.zipIdx.flatMap fun (row,i) =>
     row.zipIdx.flatMap fun (c,j) =>
       c.guards.map fun t => ⟨i,j,t⟩
@@ -546,9 +570,9 @@ def demands (rows : List Row) : List GuardCheck :=
 inductive Tier where
   | immediate
   | resolved
-  | guarded (checks : List GuardCheck)
+  | guarded (checks : List Demand)
 
-def Tier.checks : Tier → List GuardCheck
+def Tier.checks : Tier → List Demand
   | .guarded cs => cs
   | _ => []
 
@@ -561,7 +585,8 @@ def Tier.lower : Tier → Nat → List ChoiceRelation.Resolved.Data →
     Option ChoiceRelation.Partial.Reduction
   | .immediate => ChoiceRelation.Immediate.lower
   | .resolved => ChoiceRelation.Resolved.lower
-  | .guarded cs => fun base data => ChoiceRelation.Resolved.guardedLower base data cs
+  | .guarded cs => fun base data => ChoiceRelation.Resolved.pairLower base data
+      (cs.filterMap Demand.single) (cs.filterMap Demand.pair)
 
 structure Layout (start : Nat) where
   tier : Tier
@@ -654,7 +679,13 @@ private def rows (ds : Array Entry) (start count : Nat) (m : Index) (sites : Lis
 -- the cost of replaying its argument steps. Never rebuild the prefix
 -- when advancing to its next domain.
 -- Widen the same traversal only after funding earlier alternatives.
+-- This shape schedules work only. Every decision still has to
+-- register its checked earlier addresses at the exact domain.
+private def paired (a : Raw) :=
+  LFRelative.comparison a && (a matches .app (.app _ (.atom _)) (.atom _))
+
 private structure Closed where
+  pairs : Bool := false
   types : List Nat := []
   hypotheses : Std.HashMap Raw (List Nat) := {}
   producers : Std.HashMap Raw Nat := {}
@@ -752,7 +783,7 @@ private def fixedOperands (ds : Array Entry) (stop : Nat) (supply : Supplies)
   if let .closed extra compose := supply then
     -- The ordinary operand check tests the decision. The comparison
     -- remains a domain for visible names even when that test fails.
-    if LFRelative.comparison a then terms := .decide :: terms
+    if LFRelative.comparison a && (extra.pairs || !paired a) then terms := .decide :: terms
     if compose && extra.available stop a then
       let more ← generate (nested ds stop q a)
       pay terms.length
@@ -785,6 +816,8 @@ private def finish (ds : Array Entry) (start count : Nat) (g : Site)
   let mixed := supply.mixed
   let charge ← traversal s supply
   if supply.higher then
+    if let .closed extra _ := supply then
+      if extra.pairs && !s.guards.any (· matches .binary _) then return m
     unless higherTerm ds g.stop supply s.term do return m
     -- Cover inspection of bound references at both boundaries.
     pay (charge * charge)
@@ -917,11 +950,12 @@ private def visit (ds : Array Entry) (start count : Nat) (idx : Index)
     (g : Site) (room : Nat) (supply : Supplies) : Work (Row × Pending) := do
   pay (weight g.ty)
   let mut out := Menu.mk room [] [] {}
-  if (supply matches .closed _ false) && g.binding && LFRelative.comparison g.ty then
-    pay (2*price g.ty)
-    if let some c := g.numeral ds start count .decide then
-      guard (room > 0)
-      out := {out with room := room-1,rev := [c]}
+  if let .closed extra false := supply then
+    if g.binding && LFRelative.comparison g.ty && paired g.ty == extra.pairs then
+      pay (2*price g.ty)
+      if let some c := g.numeral ds start count .decide then
+        guard (room > 0)
+        out := {out with room := room-1,rev := [c]}
   let (target,goal) := Eliminators.telescope g.ty
   let scan := 1 + weight g.ty
   for i in [:g.stop] do
@@ -1469,13 +1503,17 @@ private def closed (ds : Array Entry) : Applications.Work (Bool × Applications.
     else if LFRelative.comparison d.ty then
       Applications.pay (weight d.ty)
       let push := fun xs : Option (List Nat) => some ((i+3)::xs.getD [])
-      m := {m with hypotheses := m.hypotheses.alter d.ty push}
+      m := {m with
+        hypotheses := m.hypotheses.alter d.ty push
+        pairs := m.pairs || Applications.paired d.ty}
     else if let .pi _ _ b := d.ty then
       Applications.pay (2*weight d.ty)
       let (args,result) := Eliminators.telescope d.ty
       if result == .universe then continue
       if args.any (fun d => LFRelative.comparison d.2) then relevant := true
-      m := {m with producers := m.producers.insert b i}
+      m := {m with
+        producers := m.producers.insert b i
+        pairs := m.pairs || args.any (fun d => Applications.paired d.2)}
   return (relevant,m)
 
 private def moreCalls (frame : Nat) (ds : Array Entry) (start count : Nat)
@@ -1534,16 +1572,19 @@ private def augment (frame : Nat) (ds : Array Entry) (start count : Nat)
       let some ((decisions,index),left) := (closed ds).run selected.fuel | return ← selected.table
       let decisions := decisions || sites.any (fun g => g.binding && LFRelative.comparison g.ty)
       selected := {selected with fuel := left}
-      -- Reserve the direct comparison menu before trying a layer of
-      -- nested applications. A large optional family can exceed room.
-      for compose in [false,true] do
-        if (if compose then index.producers.isEmpty else !decisions) then continue
-        let offers := do
-          Applications.pay sites.length
-          pure (Array.replicate sites.length (.closed index compose : Applications.Supplies))
-        let some full := moreCalls frame ds start count sites pins idx offers selected
-          | return ← selected.table
-        selected := full
+      -- Preserve the entire previously funded menu before adding
+      -- callers that compare two names. In each case direct terms
+      -- get a placement before optional nested applications.
+      for pairs in (if index.pairs then [false,true] else [false]) do
+        let index := {index with pairs}
+        for compose in [false,true] do
+          if (if compose then index.producers.isEmpty else !decisions) then continue
+          let offers := do
+            Applications.pay sites.length
+            pure (Array.replicate sites.length (.closed index compose : Applications.Supplies))
+          let some full := moreCalls frame ds start count sites pins idx offers selected
+            | return ← selected.table
+          selected := full
       continue
     if !binding && !idx.natural then continue
     if entries.isNone then

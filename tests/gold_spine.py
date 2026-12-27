@@ -1540,7 +1540,7 @@ qy : q y
         term.unlink()
         return shown
 
-    def graph_and_search(text, changed, *, binding=None):
+    def graph_and_search(text, changed, *, binding=None, search_mode="plain"):
         source.write_text(text)
         public = run(lean, "--spine-plan", source)
         graph = run(no, "--proof-graph", source)
@@ -1558,9 +1558,9 @@ qy : q y
         solved = checked_solution()
         if binding is not None:
             assert projected.splitlines()[0] == solved.splitlines()[0] == binding
-        run(projection, "--prove-gold-spine", "plain", source, proof)
+        run(projection, "--prove-gold-spine", search_mode, source, proof)
         plan.write_bytes(public)
-        verify(source, "plain", claim=claim)
+        verify(source, search_mode, claim=claim)
         proof.unlink()
         return graph
 
@@ -1619,6 +1619,16 @@ join : lt 1 2 -> token -> win
     applied = natural + "accept : lt 1 n -> q n\n%query q n\n"
     graph_and_search(bound, bound.replace("lt 1 n", "lt 0 n"), binding=b"n = 2")
     graph_and_search(applied, applied.replace("%query q n", "%query mark n"))
+
+    # Both inputs are earlier choices. The reversed inequality is
+    # solvable too, but exchanging the values invalidates this decision.
+    paired = natural + "%synth m : nat\naccept : lt n m -> q m\n%query q m\n"
+    graph = graph_and_search(paired, paired.replace("lt n m", "lt m n"), search_mode="padded")
+    swap = {b"num 1\n": b"num 2\n", b"num 2\n": b"num 1\n"}
+    dag.write_bytes(b"".join(swap.get(line, line) for line in graph.splitlines(True)))
+    issue(source, "plain", reject=True)
+    assert not proof.exists()
+    dag.unlink()
 
     # The comparison constrains only the branch that uses accept.
     # The record for skip must fail against the graph for accept.

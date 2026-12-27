@@ -2,7 +2,7 @@ import PlanLayout
 import LFSequencePlan
 import LFSequencePortSound
 import ChoiceResolvedSound
-import ChoiceResolvedGuardSound
+import ChoiceResolvedPairSound
 
 /- Successful arithmetic replay recovers all the selected bodies
    before any LF claims are made. Conversely, every feasible selection
@@ -249,8 +249,8 @@ private theorem guards_follow (keep : Candidate → Bool) {ks keys}
     (located : ∀ (i : Nat) (r : Row) (k : Nat) (c : Candidate),
       rows[i]? = some r → ks[i]? = some k → r[k]? = some c →
         ∃ j, js[i]? = some j ∧ (r.filter keep)[j]? = some c)
-    (met : Resolved.Holds (demands (rows.map (List.filter keep))) js keys) :
-    Resolved.Holds (demands rows) ks keys := by
+    (met : Active (demands (rows.map (List.filter keep))) js keys) :
+    Active (demands rows) ks keys := by
   intro check mem active
   obtain ⟨⟨row,i⟩,inRows,cs⟩ := List.mem_flatMap.mp mem
   obtain ⟨⟨c,k⟩,inRow,gs⟩ := List.mem_flatMap.mp cs
@@ -367,7 +367,7 @@ theorem extend_draw (keep : Candidate → Bool) {gs ds}
 theorem Target.guarded_ports {source path : String} (t : Target source path)
     (keep : Candidate → Bool) (wide : t.problem.tier ≠ .immediate) {gs ds}
     (valid : Resolved.Valid (Label.base t.problem.start) (factors (t.problem.rows.map (List.filter keep))) js)
-    (met : Resolved.Holds (demands (t.problem.rows.map (List.filter keep))) js
+    (met : Active (demands (t.problem.rows.map (List.filter keep))) js
       (Resolved.computed (Label.base t.problem.start) (factors (t.problem.rows.map (List.filter keep))) js))
     (drawn : Template.draw (table (t.problem.rows.map (List.filter keep))) js ds = some (gs,ts)) :
     ∃ words, Record.check t.tape words = true ∧ t.decodePair words = some (gs,ts) := by
@@ -385,13 +385,13 @@ theorem Target.guarded_ports {source path : String} (t : Target source path)
     rw [kind] at ordered active
     change checks = _ at active
     refine ⟨kept,?_⟩
-    rw [same (Resolved.guardedLower_earlier ordered),active]
+    rw [same (Resolved.pairLower_earlier ordered),active]
     exact guards_follow keep located met
 
 theorem Target.guarded_graph {source path dag : String} (t : Target source path)
     (keep : Candidate → Bool) (wide : t.problem.tier ≠ .immediate) {ds}
     (valid : Resolved.Valid (Label.base t.problem.start) (factors (t.problem.rows.map (List.filter keep))) js)
-    (met : Resolved.Holds (demands (t.problem.rows.map (List.filter keep))) js
+    (met : Active (demands (t.problem.rows.map (List.filter keep))) js
       (Resolved.computed (Label.base t.problem.start) (factors (t.problem.rows.map (List.filter keep))) js))
     {roots : List LFRelative.Sequence.Root}
     (auth : authenticate t.s dag = some roots)

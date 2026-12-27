@@ -601,6 +601,38 @@ with tempfile.TemporaryDirectory() as tmp:
                       "%synth n : nat\n%synth test : ne n 0\n%query mark 0\n")
     run(lean, "--spine-values", source, reject=True)
 
+    # Both comparison operands come from the selected history. Their
+    # source order and their values can run in opposite directions.
+    pair = ("mark : nat -> type\n" + f"high : mark {top}\nlow : mark 0\n"
+            "goal : type\n%synth x : nat\n%synth y : nat\n")
+    for op in ("lt", "ne"):
+        plan_for(pair + f"%synth test : {op} x y\n%query mark x\n%query mark y\n")
+        graph, row = selected_graph(f"x = 0\ny = {top}\ntest = decide\n"
+                                    "%check low : (mark x)\n%check high : (mark y)\n")
+        readback(row, relative=True, expected_graph=graph)
+        readback(relative=True)
+
+        # The independent arm still works when y names x.
+        plan_for(pair + f"use : {op} x y -> goal\nother : goal\n%query goal\n")
+        choices = []
+        for y, body in ((top, "(use decide)"), (top, "other"), ("x", "other")):
+            graph, row = selected_graph(f"x = 0\ny = {y}\n%check {body} : goal\n")
+            readback(row, relative=True, expected_graph=graph)
+            choices.append((graph, row))
+        check_openings(choices)
+        source.write_text(pair + f"%synth test : {op} x x\n%query mark x\n")
+        run(lean, "--spine-values", source, reject=True)
+
+    plan_for(pair + "%synth alias : nat\nuse : lt x alias -> ne alias 0 -> goal\n%query goal\n")
+    graph, row = selected_graph(f"x = 0\ny = {top}\nalias = y\n%check (use decide decide) : goal\n")
+    readback(row, relative=True, expected_graph=graph)
+
+    # An oversized set of binary guards cannot displace the unary proof.
+    plan_for(pair + "first : lt 0 y -> goal\n" +
+             "".join(f"more{i} : lt x y -> goal\n" for i in range(96)) + "%query goal\n")
+    graph, row = selected_graph(f"x = {top}\ny = x\n%check (first decide) : goal\n")
+    readback(row, relative=True, expected_graph=graph)
+
     # Each operand can choose its own call, including an expansion of f.
     plan_for(nested + "f : u -o u\njoin : token -> token -> win\n%query win\n")
     rows = set()
