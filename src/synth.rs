@@ -282,6 +282,7 @@ struct Boundary {
 #[derive(Default)]
 struct Limits {
     resolution: bool,
+    families: std::collections::HashMap<Id, bool>,
     support: Option<ports::Support>,
     credit: ports::Credit,
     globals: ports::Globals,
@@ -1146,6 +1147,20 @@ impl Search<'_> {
             Target::Proof(goal) => goal,
             Target::Witness(w) => w.ty,
         });
+        // A closed family has its own reconstruction policy. During
+        // ordinary backward search the reduced family of a premise can
+        // also use shared matching, within its remaining height.
+        let mut resolve_family = self.limits.resolution;
+        if !resolve_family && depth != 0 {
+            if let (Some(family), Target::Proof(goal)) = (want, target) {
+                resolve_family = match self.limits.families.entry(family) {
+                    std::collections::hash_map::Entry::Occupied(e) => *e.get(),
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        *e.insert(crate::relational::eligible(self.k, self.source, goal)?)
+                    }
+                };
+            }
+        }
         for &head in atoms {
             self.k.tick()?;
             if let Some(mut ty) = self.atom_type(head) {
@@ -1200,7 +1215,7 @@ impl Search<'_> {
             // Unsolved implicit operands can require a shared substitution
             // across several subproofs. A head still owns only one weight.
             let mut resolve = None;
-            if let (true, Target::Proof(goal)) = (self.limits.resolution, target) {
+            if let (true, Target::Proof(goal)) = (resolve_family, target) {
                 let ty = match self.k.node(head) {
                     Const => Some(self.k.constant_type(head)),
                     Var(i) => Some(
@@ -1210,9 +1225,18 @@ impl Search<'_> {
                     _ => None,
                 };
                 if let Some(ty) = ty {
-                    if crate::relational::viable(self.k, goal, head, ty, &self.domains, &mut short)?
-                    {
-                        resolve = Some(ty);
+                    use crate::relational::Viability;
+                    match crate::relational::viable(
+                        self.k,
+                        goal,
+                        head,
+                        ty,
+                        &self.domains,
+                        &mut short,
+                    )? {
+                        Viability::Ready => resolve = Some(ty),
+                        Viability::Blocked => self.blocked = true,
+                        Viability::Absent => (),
                     }
                 }
             }

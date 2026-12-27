@@ -1695,16 +1695,24 @@ later : (0 x y : int) ->
     assert "cases" in run("alpha : type\nbeta : type\n%synth swap : alpha + beta -o beta + alpha","--proof","--bit-depth","5")[0]
     # Replay each syntactically distinct caller at its reported address.
     # The graph must retain the exact number of supplied lambdas.
-    def callers(src, *flags):
+    def callers(src, *flags, allow_cutoffs=False):
         proof = Path(directory) / "caller.proof"
         checker = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else binary
         rows = run(src, *flags, "--bit-depth", "8")
+        spans = sorted((l, r) for _, l, r, _ in map(bounded, rows))
+        assert all(r <= l for (_, r), (l, _) in zip(spans, spans[1:]))
         reached = {}
         graphs = set()
         for line in rows:
             bits, left, right, text = bounded(line)
             args = (*flags, "--range", "--bits", bits)
             assert run(src, *args) == [line]
+            if text == "unresolved":
+                assert allow_cutoffs
+                for flag in ("--proof", "--proof-graph"):
+                    assert run(src, *args, flag, error=True).strip().endswith(" " + line)
+                continue
+            assert text not in reached
             assert run(src, *args, "--proof") == [text]
             graph = run(src, *args, "--proof-graph")
             proof.write_text(text + "\n")
@@ -1712,7 +1720,8 @@ later : (0 x y : int) ->
                                            text=True, timeout=15).splitlines() == graph
             graphs.add(tuple(graph))
             reached[text] = (bits, right-left)
-        assert len(graphs) == len(reached) == len(rows)
+        assert len(graphs) == len(reached)
+
         assert run(src, "--proof")[0] in reached
         return reached
 
@@ -1935,13 +1944,12 @@ right : q y uy
         bits,lo,hi,proof=bounded(line)
         assert run(nested,"--range","--bits",bits,"--proof")==[proof]
     transpose=(examples/"transpose.no").read_text()
-    transposed = callers(transpose)
-    assert len(transposed) == 2 and all("fold x" in text for text in transposed)
-    assert {text.rsplit(" (k", 1)[-1] for text in transposed} == {
-        " => zipWith cons)", " x' => zipWith cons x')"}
+    transposed = callers(transpose, allow_cutoffs=True)
+    fold = "transpose = n m a x => fold x (i => vec m (vec i a)) (replicate m nil)"
+    assert set(transposed) == {fold + " (k => zipWith cons)", fold + " (k x' => zipWith cons x')"}
     duplicate=transpose[transpose.index("zipWith :"):transpose.index("fold :")].replace("zipWith","alternate")
     tied=transpose.replace("zipWith :",duplicate+"zipWith :")
-    assert set(callers(tied)) == set(transposed) | {
+    assert set(callers(tied, allow_cutoffs=True)) == set(transposed) | {
         text.replace("zipWith", "alternate") for text in transposed}
     def inferred_spines():
         # A missing implicit is solved by one or two checked operands.

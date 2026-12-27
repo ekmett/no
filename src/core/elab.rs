@@ -1106,6 +1106,22 @@ impl<'a> Elab<'a> {
         self.compatible_heads(x, y, d)
     }
 
+    // A bound variable must match at every instantiation, including
+    // zero. A natural sum already containing a positive literal cannot
+    // be zero, regardless of future assignments to the other operand.
+    // Leave multiplication, zero summands and suspended reductions open.
+    fn excludes_local(&self, term: Id) -> bool {
+        if matches!(self.k.node(term), Num(_) | Integer(_)) {
+            return true;
+        }
+        let Some((NaturalOp::Add, a, b)) = self.k.natural_application(term) else {
+            return false;
+        };
+        [a, b]
+            .into_iter()
+            .any(|arg| matches!(self.k.node(arg), Num(n) if !n.same(zero())))
+    }
+
     fn compatible_heads(&mut self, x: Id, y: Id, d: usize) -> Result<bool, String> {
         if let (Num(m), Num(n)) | (Integer(m), Integer(n)) = (self.k.node(x), self.k.node(y)) {
             return Ok(m.same(n));
@@ -1116,6 +1132,8 @@ impl<'a> Elab<'a> {
         // constructor as the typing derivation for a fresh variable.
         match (self.k.node(x), self.k.node(y)) {
             (Var(i), Var(j)) => return Ok(i == j),
+            (Var(i), _) if i < d && self.excludes_local(y) => return Ok(false),
+            (_, Var(i)) if i < d && self.excludes_local(x) => return Ok(false),
             (Var(_), _) if self.k.rigid_head(y).is_some() => return Ok(false),
             (_, Var(_)) if self.k.rigid_head(x).is_some() => return Ok(false),
             _ => (),
@@ -3323,6 +3341,49 @@ fn younger_local_can_make_an_application_a_pattern() -> Result<(), String> {
         assert!(m.0.pending.jobs.is_empty());
         let solution = m.finish(f)?;
         assert!(matches!(m.kernel().node(solution), Lam(_, NAT)));
+        Ok(())
+    })
+}
+
+#[test]
+fn local_index_clashes_survive_only_rigid_arithmetic() -> Result<(), String> {
+    let mut k = Kernel::new(20_000);
+    let add = k.lookup("add")?;
+    let mul = k.lookup("mul")?;
+    let x = k.push(Var(0));
+    let zero = k.push(Num(zero()));
+    let one = k.push(Num(Word::small(1)));
+    let identity = k.lambda("t".into(), x);
+    for (op, literal, clash) in [(add, one, true), (add, zero, false), (mul, one, false)] {
+        for reverse in [false, true] {
+            matching(&mut k, |m| -> Result<(), String> {
+                let hole = m.fresh(TYPE, 1, 1);
+                let (a, b) = if reverse {
+                    (literal, hole)
+                } else {
+                    (hole, literal)
+                };
+                let f = m.kernel().push(App(op, a));
+                let term = m.kernel().push(App(f, b));
+                let (left, right) = if reverse { (term, x) } else { (x, term) };
+                assert_eq!(m.constrain(left, right, 1)?, !clash);
+                if !clash {
+                    assert!(m.constrain(hole, x, 1)?);
+                    let done = m.normal(term, 1)?;
+                    let closed = m.kernel().subst(done, one)?;
+                    assert!(m.kernel().equal(closed, one)?);
+                }
+                Ok(())
+            })?;
+        }
+    }
+    matching(&mut k, |m| {
+        assert!(!m.constrain(x, zero, 1)?);
+        assert!(!m.constrain(one, x, 1)?);
+        let flexible = m.fresh(TYPE, 1, 1);
+        let pending = m.kernel().push(App(flexible, x));
+        assert!(m.constrain(x, pending, 1)?);
+        assert!(m.constrain(flexible, identity, 1)?);
         Ok(())
     })
 }

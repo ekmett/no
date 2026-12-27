@@ -11,11 +11,34 @@ use crate::synth::Suggestion;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+// Resolution inside a backward premise inherits its caller's height.
+// Direct LF resolution uses only the independent reconstruction bound.
+// A final short application can take at most two atomic arguments.
+#[derive(Clone, Copy)]
+enum Height {
+    Family,
+    Remaining(usize),
+    Atom,
+}
+
+impl Height {
+    fn arguments(self, count: usize) -> Option<Self> {
+        match self {
+            Self::Family => Some(self),
+            Self::Remaining(0) if count <= 2 => Some(Self::Atom),
+            Self::Remaining(0) => None,
+            Self::Remaining(n) => Some(Self::Remaining(n - 1)),
+            Self::Atom => (count == 0).then_some(Self::Atom),
+        }
+    }
+}
+
 #[derive(Clone)]
 enum Work {
-    Goal(Id, Rc<Vec<Id>>, usize),
+    Goal(Id, Rc<Vec<Id>>, usize, Height),
     Select(Goal),
     Apply(Id, usize),
+    Swap(usize, usize),
     Bind(String),
 }
 
@@ -419,6 +442,7 @@ struct Goal {
     // Depth from the root, independent of the current frontier. Growing
     // it therefore preserves the allowance of every unvisited sibling.
     depth: usize,
+    height: Height,
     next: usize,
     probe: Probe,
 }
@@ -597,24 +621,61 @@ fn clashes(
     Ok(false)
 }
 
+impl Candidate {
+    fn instantiate(
+        &self,
+        m: &mut Matcher<'_>,
+        goal: &Goal,
+    ) -> Result<Option<(Id, Vec<Id>)>, String> {
+        let (head, ty) = match *self {
+            Candidate::Local(idx, ty) => {
+                let k = m.kernel();
+                (k.push(Var(idx)), k.weaken(ty, idx + 1)?)
+            }
+            Candidate::Object(id) => (id, m.kernel().constant_type(id)),
+        };
+        clause(m, head, ty, goal.term, goal.locals.len()).map(|ds| ds.map(|ds| (head, ds)))
+    }
+}
+
 // A decoded trial has a single substitution trail. Alternatives belong to
 // the outer decoder, so no local retry can consume a sibling's interval.
 fn select_clause(
     goal: &mut Goal,
-    k: &mut Kernel,
+    m: &mut Matcher<'_>,
     heads: &mut Heads<'_>,
+    search: &mut Frontier,
     decoder: &mut Decoder,
     pool: &mut Pool,
 ) -> Result<Option<Candidate>, String> {
     let mut choices = Vec::new();
-    while let Some(candidate) = goal.candidate(k, heads)? {
+    while let Some(candidate) = goal.candidate(m.kernel(), heads)? {
         if goal.depth == 1
             && matches!(candidate, Candidate::Object(id) if heads.projected_facts.contains(&id))
         {
             continue;
         }
-        choices.push(candidate);
+        // Only an actual matching clause owns an interval. Discharge
+        // rigid clashes under the current substitution without leaking
+        // its tentative equations into the next sibling.
+        m.save()?;
+        let ready = candidate
+            .instantiate(m, goal)
+            .map(|matched| matched.map(|(_, domains)| domains.len()));
+        m.reject()?;
+        m.kernel().check_budget()?;
+        match ready {
+            // At the height boundary only short spines exist. Two
+            // unavailable applications must not split the same cutoff.
+            Ok(Some(arity)) if goal.height.arguments(arity).is_none() => {
+                search.truncated = true;
+            }
+            Ok(Some(_)) => choices.push(candidate),
+            Ok(None) => (),
+            Err(_) => heads.uncertain = true,
+        }
     }
+    let k = m.kernel();
     if choices.is_empty() {
         return Ok(None);
     }
@@ -637,7 +698,7 @@ fn resolve<T>(
     drive(
         m,
         heads,
-        vec![Work::Goal(original, Default::default(), 1)],
+        vec![Work::Goal(original, Default::default(), 1, Height::Family)],
         search,
         address,
         |m, raw, search| {
@@ -656,6 +717,89 @@ fn resolve<T>(
     )
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
+enum Readiness {
+    Ready,
+    FlexibleBinder,
+    Blocked,
+}
+
+// Prefer a rigid sibling before introducing a binder whose type a
+// later match may determine. The rank can improve after each sibling.
+fn readiness(m: &mut Matcher<'_>, mut ty: Id, mut d: usize) -> Result<Readiness, String> {
+    let mut ready = Readiness::Ready;
+    while let Ok(wh) = m.normal(ty, d) {
+        if let Pi(_, dom, body, _) = m.kernel().node(wh) {
+            if !m.kernel().fixed_under(dom, d) {
+                ready = Readiness::FlexibleBinder;
+            }
+            ty = body;
+            d += 1;
+        } else {
+            if m.kernel().rigid_head(wh).is_some() {
+                return Ok(ready);
+            }
+            break;
+        }
+    }
+    m.kernel().check_budget()?;
+    Ok(Readiness::Blocked)
+}
+
+fn earlier_operand(
+    m: &mut Matcher<'_>,
+    goal: Id,
+    d: usize,
+    rest: impl Iterator<Item = (usize, Id)>,
+) -> Result<Option<usize>, String> {
+    if m.kernel().fixed_under(goal, d) {
+        return Ok(None);
+    }
+    let mut best = readiness(m, goal, d)?;
+    let mut selected = None;
+    for (i, ty) in rest {
+        if best == Readiness::Ready {
+            break;
+        }
+        m.kernel().tick()?;
+        let next = readiness(m, ty, d)?;
+        if next < best {
+            best = next;
+            selected = Some(i);
+        }
+    }
+    Ok(selected)
+}
+
+// Consecutive goals on top of the stack are exactly the unsolved
+// operands of this application. Swapping two operands schedules the
+// inverse permutation on their proofs just before reconstruction.
+fn schedule(m: &mut Matcher<'_>, task: &mut Work, todo: &mut Vec<Work>) -> Result<(), String> {
+    let Work::Goal(goal, locals, ..) = task else {
+        return Ok(());
+    };
+    if !matches!(todo.last(), Some(Work::Goal(..))) {
+        return Ok(());
+    }
+    let rest = todo.iter().enumerate().rev().map_while(|(i, step)| {
+        if let Work::Goal(ty, ..) = step {
+            Some((i, *ty))
+        } else {
+            None
+        }
+    });
+    if let Some(i) = earlier_operand(m, *goal, locals.len(), rest)? {
+        let mut start = todo.len();
+        while start > 0 && matches!(todo[start - 1], Work::Goal(..)) {
+            m.kernel().tick()?;
+            start -= 1;
+        }
+        std::mem::swap(task, &mut todo[i]);
+        todo.insert(start, Work::Swap(todo.len() - start, i - start));
+    }
+    Ok(())
+}
+
 fn drive<T>(
     m: &mut Matcher<'_>,
     heads: &mut Heads<'_>,
@@ -667,11 +811,18 @@ fn drive<T>(
     let mut stack = Vec::<Id>::new();
     let mut choices = Vec::new();
     loop {
-        while let Some(task) = todo.pop() {
+        while let Some(mut task) = todo.pop() {
+            if address.is_some() {
+                schedule(m, &mut task, &mut todo)?;
+            }
             if !matches!(&task, Work::Select(g) if matches!(g.probe, Probe::Paid(_))) {
                 m.kernel().tick()?;
             }
             match task {
+                Work::Swap(left, right) => {
+                    let last = stack.len() - 1;
+                    stack.swap(last - left, last - right);
+                }
                 Work::Apply(mut f, arity) => {
                     for x in stack.drain(stack.len() - arity..) {
                         f = m.kernel().push(App(f, x));
@@ -682,14 +833,16 @@ fn drive<T>(
                     let body = stack.pop().ok_or("missing LF search body")?;
                     stack.push(m.kernel().lambda(name, body));
                 }
-                Work::Goal(goal, mut locals, depth) => {
+                Work::Goal(goal, mut locals, depth, height) => {
                     let d = locals.len();
                     let Ok(goal) = m.normal(goal, d) else {
                         search.unresolved = true;
                         break;
                     };
                     if let Pi(_, dom, body, _) = m.kernel().node(goal) {
-                        if !search.fits(depth + 1, false, m.kernel(), heads, &mut choices)? {
+                        if matches!(height, Height::Atom)
+                            || !search.fits(depth + 1, false, m.kernel(), heads, &mut choices)?
+                        {
                             search.truncated = true;
                             break;
                         }
@@ -700,13 +853,23 @@ fn drive<T>(
                         }
                         Rc::make_mut(&mut locals).push(dom);
                         todo.push(Work::Bind(name));
-                        todo.push(Work::Goal(body, locals, depth + 1));
+                        todo.push(Work::Goal(body, locals, depth + 1, height));
                     } else if let Some(family) = m.kernel().rigid_head(goal) {
+                        if address.is_some() {
+                            for level in 0..d {
+                                m.kernel().tick()?;
+                                let ty = locals[level];
+                                if !m.kernel().fixed_under(ty, level) {
+                                    Rc::make_mut(&mut locals)[level] = m.normal(ty, level)?;
+                                }
+                            }
+                        }
                         todo.push(Work::Select(Goal {
                             term: goal,
                             family,
                             locals,
                             depth,
+                            height,
                             next: 0,
                             probe: Probe::Fresh,
                         }));
@@ -716,10 +879,9 @@ fn drive<T>(
                     }
                 }
                 Work::Select(mut goal) => {
-                    let d = goal.locals.len();
                     let mut chosen = false;
                     while let Some(candidate) = match &mut address {
-                        Some((d, p)) => select_clause(&mut goal, m.kernel(), heads, d, p)?,
+                        Some((d, p)) => select_clause(&mut goal, m, heads, search, d, p)?,
                         None => goal.candidate(m.kernel(), heads)?,
                     } {
                         let retry = address.is_none()
@@ -727,16 +889,7 @@ fn drive<T>(
                         if retry {
                             m.save()?;
                         }
-                        let candidate = (|| {
-                            let (head, ty) = match candidate {
-                                Candidate::Local(idx, ty) => {
-                                    let k = m.kernel();
-                                    (k.push(Var(idx)), k.weaken(ty, idx + 1)?)
-                                }
-                                Candidate::Object(id) => (id, m.kernel().constant_type(id)),
-                            };
-                            clause(m, head, ty, goal.term, d).map(|ds| ds.map(|ds| (head, ds)))
-                        })();
+                        let candidate = candidate.instantiate(m, &goal);
                         match candidate {
                             Ok(Some((head, domains)))
                                 if search.fits(
@@ -753,12 +906,17 @@ fn drive<T>(
                                     }
                                     choices.push((goal.clone(), todo.clone(), stack.clone()));
                                 }
+                                let Some(height) = goal.height.arguments(domains.len()) else {
+                                    search.truncated = true;
+                                    break;
+                                };
                                 todo.push(Work::Apply(head, domains.len()));
                                 for (i, premise) in domains.into_iter().rev().enumerate() {
                                     todo.push(Work::Goal(
                                         premise,
                                         goal.locals.clone(),
                                         goal.depth + 1 + i,
+                                        height,
                                     ));
                                 }
                                 chosen = true;
@@ -934,7 +1092,8 @@ fn pattern_goal(
 }
 
 pub(super) fn eligible(k: &mut Kernel, source: Candidates<'_>, goal: Id) -> Result<bool, String> {
-    let Some(family) = k.rigid_head(goal) else {
+    let normalized = k.whnf(goal)?;
+    let Some(family) = k.rigid_head(normalized) else {
         return Ok(false);
     };
     for &id in source.objects {
@@ -959,7 +1118,21 @@ fn direct(m: &mut Matcher<'_>, mut raw: Id, domains: &[Id], locals: &[Id]) -> Re
         return Ok(false);
     }
     let d = locals.len();
-    for (arg, &dom) in args.into_iter().rev().zip(domains) {
+    let mut operands: Vec<_> = args
+        .into_iter()
+        .rev()
+        .zip(domains.iter().copied())
+        .collect();
+    for i in 0..operands.len() {
+        let rest = operands
+            .iter()
+            .enumerate()
+            .skip(i + 1)
+            .map(|(j, &(_, ty))| (j, ty));
+        if let Some(j) = earlier_operand(m, operands[i].1, d, rest)? {
+            operands.swap(i, j);
+        }
+        let (arg, dom) = operands[i];
         let goal = m.normal(dom, d)?;
         let Some(family) = m.kernel().rigid_head(goal) else {
             return Ok(false);
@@ -980,6 +1153,12 @@ fn direct(m: &mut Matcher<'_>, mut raw: Id, domains: &[Id], locals: &[Id]) -> Re
     Ok(true)
 }
 
+pub(super) enum Viability {
+    Absent,
+    Blocked,
+    Ready,
+}
+
 // An open telescope never leaves this matcher. Only the raw application
 // is handed back to the synthesis driver for its full scoped LF probe.
 pub(super) fn viable(
@@ -989,32 +1168,23 @@ pub(super) fn viable(
     ty: Id,
     locals: &[Id],
     short: &mut Vec<Id>,
-) -> Result<bool, String> {
+) -> Result<Viability, String> {
     let scope = locals.len();
     if k.rigid_head(goal).is_none() {
-        return Ok(false);
+        return Ok(Viability::Absent);
     }
-    let mut applicable = false;
+    let mut applicable = Viability::Absent;
     matching(k, |m| {
         m.attempt::<()>(|m| {
             if let Ok(Some(domains)) = clause(m, head, ty, goal, scope) {
-                // The first premise has no earlier sibling to solve its head.
-                // Match the driver's binder descent. A flexible head here
-                // needs the ordinary complete-application probe instead.
-                if let Some(&first) = domains.first() {
-                    let mut term = first;
-                    let mut depth = scope;
-                    while let Ok(wh) = m.normal(term, depth) {
-                        if let Pi(_, _, body, _) = m.kernel().node(wh) {
-                            term = body;
-                            depth += 1;
-                        } else {
-                            applicable = m.kernel().rigid_head(wh).is_some();
-                            break;
-                        }
+                for &domain in &domains {
+                    applicable = Viability::Blocked;
+                    if readiness(m, domain, scope)? != Readiness::Blocked {
+                        applicable = Viability::Ready;
+                        break;
                     }
                 }
-                if applicable {
+                if matches!(applicable, Viability::Ready) {
                     for term in std::mem::take(short) {
                         m.save()?;
                         let covered = direct(m, term, &domains, locals).unwrap_or(false);
@@ -1038,7 +1208,7 @@ pub(super) fn application(
     source: Candidates<'_>,
     goal: Id,
     head: Id,
-    ty: Id,
+    (ty, height): (Id, Option<usize>),
     locals: &[Id],
     (d, pool): (&mut Decoder, &mut Pool),
 ) -> Result<Option<Id>, String> {
@@ -1059,9 +1229,10 @@ pub(super) fn application(
                 return Ok(None);
             };
             let mut todo = vec![Work::Apply(head, domains.len())];
+            let height = height.map_or(Height::Family, Height::Remaining);
             let locals = Rc::new(locals.to_vec());
             for (i, premise) in domains.into_iter().rev().enumerate() {
-                todo.push(Work::Goal(premise, locals.clone(), 2 + i));
+                todo.push(Work::Goal(premise, locals.clone(), 2 + i, height));
             }
             let found = drive(
                 m,

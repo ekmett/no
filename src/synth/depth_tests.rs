@@ -275,3 +275,124 @@ fn neutral_and_introduced_functions_both_replay() -> Result<(), String> {
     assert_eq!(ordinary(src, Depth::default(), fuel)?.0, "f x => f x");
     Ok(())
 }
+
+// Eligibility is a property of the reduced family at the current
+// subgoal. Both paths need the same nested, inferred token argument.
+#[test]
+fn resolution_survives_aliases_and_open_premises() -> Result<(), String> {
+    let prefix = "a : type\ntoken : type -> type\nsource : type\nmore : source -o token a\n\
+        pack : {0 t : type}. token t -o nat\nhigher : (a -o a) -o nat\n";
+    let fuel = crate::DEFAULT_STEPS;
+    for (signature, ty, term) in [
+        (
+            "start : source\nalias : type = nat",
+            "alias",
+            "pack (more start)",
+        ),
+        ("", "source -o nat", "x => pack (more x)"),
+        (
+            "out : type\nwrap : nat -o out",
+            "source -o out",
+            "x => wrap (pack (more x))",
+        ),
+    ] {
+        let text = format!(
+            "{prefix}{signature}\n%synth chosen : {ty}\n\
+            valid : ({ty}) -> type\nok : valid ({term})\nuse : valid chosen = ok"
+        );
+        let proof = format!("chosen = {term}\n");
+        assert_eq!(replay(&Default::default(), &text, &proof, fuel)?, 1);
+        assert_eq!(ordinary(&text, Depth::default(), fuel)?.0, term);
+        assert_eq!(
+            paid(&text, Depth::default(), "0", fuel)?,
+            format!("0 [0/2, 1/2) {proof}")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn later_operands_determine_earlier_binders() -> Result<(), String> {
+    let prefix = "a : type\ntoken : type -> type\ntag : token a\nout : type\n";
+    let fuel = crate::DEFAULT_STEPS;
+    // A raw type marker cannot be a searchable local. The last field
+    // determines the first binder, which then consumes its argument.
+    let text = format!("{prefix}rule : {{0 t : type}}. (t -o a) -o token t -o out\n%synth r : out");
+    let answer = ordinary(&text, Depth::default(), fuel)?.0;
+    let proof = format!("r = {answer}\n");
+    assert_eq!(replay(&Default::default(), &text, &proof, fuel)?, 1);
+    assert_eq!(
+        paid(&text, Depth::default(), "-", fuel)?,
+        format!("- [0/1, 1/1) {proof}")
+    );
+    // The same permutation must apply when checking for overlap with a
+    // short call, otherwise the first proof would appear twice.
+    let text = format!(
+        "{prefix}x : a\nrule : {{0 t : type}}. t -o token t -o out\n\
+        higher : (a -o a) -o out\n%synth r : out"
+    );
+    assert_eq!(
+        paid(&text, Depth::default(), "0", fuel)?,
+        "0 [0/2, 1/2) r = rule x tag\n"
+    );
+    assert!(paid(&text, Depth::default(), "1", fuel)?.contains("r = higher "));
+    Ok(())
+}
+
+#[test]
+fn postponed_fields_reconstruct_in_declaration_order() -> Result<(), String> {
+    let text = "a : type\nb : type\nleft : type -> type\nright : type -> type\n\
+        l : left a\nr : right b\nout : type\n\
+        rule : {0 t u : type}. (t -o a) -o (u -o b) -o left t -o right u -o out\n\
+        %synth chosen : out";
+    let fuel = crate::DEFAULT_STEPS;
+    let proof = format!("chosen = {}\n", ordinary(text, Depth::default(), fuel)?.0);
+    assert!(proof.ends_with(" l r\n"));
+    assert_eq!(replay(&Default::default(), text, &proof, fuel)?, 1);
+    let unknown = "out : type\nrule : {0 t : type}. (t -o t) -o out\n%synth chosen : out";
+    assert_eq!(
+        paid(unknown, Depth::default(), "-", fuel)?,
+        "- [0/1, 1/1) unresolved\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn nested_resolution_spends_the_parent_height() -> Result<(), String> {
+    let text = "a : type\ntoken : type -> type\nsource : type\nmore : source -o token a\n\
+        pack : {0 t : type}. token t -o nat\nhigher : (a -o a) -o nat\n\
+        out : type\nwrap : nat -o out\n%synth chosen : source -o out";
+    let fuel = crate::DEFAULT_STEPS;
+    assert!(ordinary(text, Depth(1), fuel)?.0.starts_with("unresolved"));
+    assert_eq!(
+        paid(text, Depth(1), "-", fuel)?,
+        "- [0/1, 1/1) unresolved\n"
+    );
+    let term = "x => wrap (pack (more x))";
+    assert_eq!(ordinary(text, Depth(2), fuel)?.0, term);
+    assert_eq!(
+        paid(text, Depth(2), "0", fuel)?,
+        format!("0 [0/2, 1/2) chosen = {term}\n")
+    );
+    Ok(())
+}
+
+#[test]
+fn unavailable_heads_do_not_split_a_depth_cutoff() -> Result<(), String> {
+    let text = "a : type\ntoken : type -> type\nsource : type\n\
+        r : source -> source -> source -> token a\n\
+        s : source -> source -> source -> token a\n\
+        pack : {0 t : type}. token t -> nat\nhigher : (a -o a) -o nat\n\
+        %synth chosen : source -> nat";
+    let fuel = crate::DEFAULT_STEPS;
+    for (bits, head) in [("00", "r"), ("01", "s")] {
+        assert_eq!(
+            paid(text, Depth(1), bits, fuel)?,
+            "0 [0/2, 1/2) unresolved\n"
+        );
+        let proof = format!("chosen = x => pack ({head} x x x)\n");
+        assert!(paid(text, Depth(2), bits, fuel)?.ends_with(&proof));
+        assert_eq!(replay(&Default::default(), text, &proof, fuel)?, 1);
+    }
+    Ok(())
+}

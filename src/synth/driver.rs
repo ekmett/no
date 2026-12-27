@@ -130,9 +130,12 @@ impl Search<'_> {
                 return Ok(Step::Return(None));
             };
             if i < choices.len() {
-                let Some(plan) = self.pick(choices.swap_remove(i)) else {
+                let Some(mut plan) = self.pick(choices.swap_remove(i)) else {
                     return Ok(Step::Return(None));
                 };
+                if plan.resolve.is_some() && !self.limits.resolution {
+                    plan.depth = Some(depth - 1);
+                }
                 return Ok(Step::Apply(plan, goal));
             }
             if i < choices.len() + evidence.len() {
@@ -220,7 +223,7 @@ impl Search<'_> {
                 self.source,
                 goal,
                 plan.head,
-                ty,
+                (ty, plan.depth),
                 &self.domains,
                 (decoder, pool),
             )?
