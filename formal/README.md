@@ -3176,6 +3176,23 @@ cycle](ChoiceExamples.lean) compiles and admits no record. Every
 intermediate sum. Adding [public literals](ChoiceFrame.lean) preserves
 that correspondence when they fit the plan width.
 
+The sequence planner can [pair positions](ChoicePairing.lean) whose
+labels agree at every endpoint, including both ends of a self-test.
+One extra row records left or right for a pair, or a forced inactive
+value for a singleton. Repeating the step also compares all earlier
+activation labels. [Exact replay](ChoicePairingSound.lean) recovers
+each original ordinal, including choices with identical labels.
+Each step must lower the slot or gate count without raising the other.
+
+Search and its charges still use the original rows. Packing gets one
+pass per bit of the largest original width, at most twelve. Each pass
+costs one unit plus the current selector count, test count and total
+endpoint widths, counting repeated references. The total allowance
+uses the original cost times the bit count. These units measure input
+size. Grouping by ordered keys and sorting for the gate count can add
+a logarithmic factor in comparisons. Every proposed layout must pass
+the original public limits independently.
+
 If an observation has repeated labels that propagation cannot resolve,
 [the exact-cover producer](ChoiceSearch.lean) assigns a separate
 [rank](ChoiceRanks.lean) to each distinct label of that observation.

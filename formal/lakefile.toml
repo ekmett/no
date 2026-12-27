@@ -817,6 +817,8 @@ roots = [
   "ChoiceBanks",
   "ChoiceFit",
   "ChoiceExact",
+  "ChoicePairing",
+  "ChoicePairingSound",
   "ChoiceObserve",
   "ChoiceObserveSound",
   "ChoiceResolvedCases",
