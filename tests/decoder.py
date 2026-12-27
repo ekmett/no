@@ -1695,10 +1695,10 @@ later : (0 x y : int) ->
     assert "cases" in run("alpha : type\nbeta : type\n%synth swap : alpha + beta -o beta + alpha","--proof","--bit-depth","5")[0]
     # Replay each syntactically distinct caller at its reported address.
     # The graph must retain the exact number of supplied lambdas.
-    def callers(src, *flags, allow_cutoffs=False):
+    def callers(src, *flags, allow_cutoffs=False, address_depth=8):
         proof = Path(directory) / "caller.proof"
         checker = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else binary
-        rows = run(src, *flags, "--bit-depth", "8")
+        rows = run(src, *flags, "--bit-depth", str(address_depth))
         spans = sorted((l, r) for _, l, r, _ in map(bounded, rows))
         assert all(r <= l for (_, r), (l, _) in zip(spans, spans[1:]))
         reached = {}
@@ -1978,10 +1978,54 @@ right : q y uy
             "wrap : (0 n : nat) -> p n -> end\n%synth use : end"
         assert run(dep,"--bits","0") == ["0 [0/2, 1/2) no_answer"]
         assert run(dep,"--bits","1","--proof") == run(dep,"--proof") == ["use = wrap (read y) pass"]
-        # Reject a remaining unfilled implicit, and prune impossible operand
-        # types before attempting a quadratic number of pairs.
+        # One synthesis step permits atomic implicit types. The
+        # continuation for larger types must remain unresolved.
+        shallow = ("--synth-depth", "1")
+
+        def atomic(src):
+            return callers(src, *shallow, allow_cutoffs=True, address_depth=16)
+
         missing = data+read.replace("0 a :", "0 b a :")+known+ask
-        assert run(missing,"--bits","-","--proof") == ["use = known z"]
+        assert run(missing, "--synth-depth", "0", "--bits", "-", "--proof") == ["use = known z"]
+        branches = atomic(missing)
+        expected = {f"use = read {{{ty}}} {x}" for ty in ("nat", "int", "item") for x in "xy"}
+        assert expected | {"use = known z"} <= branches.keys()
+        rows = run(missing, *shallow, "--bit-depth", "16")
+        partition(rows)
+        pending = [bits for bits, _, _, term in map(bounded, rows) if term == "unresolved"]
+        assert any(" need_bit " in run(missing, "--synth-depth", "2", "--range", "--bits", bits)[0]
+                   for bits in pending)
+        larger = "use = read {nat & int} y"
+        spine_proof.write_text(larger)
+        assert larger not in branches
+        assert run(missing, "--verify-proof", spine_proof) == ["verified 1 LF obligation"]
+
+        # The same token admits both types, but only int checks against
+        # this later declaration. Reuse the original branch addresses.
+        forced = missing + """
+requires : nat -> type
+ok : requires (read {int} y)
+later : requires use = ok
+"""
+        winner = "use = read {int} y"
+        assert atomic(forced) == {winner: branches[winner]}
+        assert run(forced, "--proof") == [winner]
+        denied = branches["use = read {nat} y"][0]
+        for flag in ("--proof", "--proof-graph"):
+            assert "type mismatch" in run(forced, *shallow, "--range", "--bits", denied, flag, error=True)
+
+        # The older type binder is still available under a second one.
+        scope = """out : type
+factory : {0 t : type}. out
+%synth chosen : (0 a b : type) -> out
+requires : ((0 a b : type) -> out) -> type
+ok : requires (a b => factory {a})
+later : requires chosen = ok
+"""
+        assert set(atomic(scope)) == {"chosen = a b => factory {a}"}
+
+        # Prune impossible operand types before attempting a quadratic
+        # number of pairs.
         wide = "item : type\ntoken : type -> type\nknown : nat\n" + \
             "".join(f"v{i} : item\n" for i in range(120)) + \
             "dead : {0 a : type}. token a -o token a -o nat\n" + ask
@@ -1996,12 +2040,16 @@ right : q y uy
         bundle = "item : type\nfn : type -> type = a => a & (a -o a)\n%apply fn = snd\nbundle : fn item\n"
         caller = "%import offers\n%open offers\n" + ask
         defs.write_text(bundle + "read : {0 a : type}. (a -o a) -o nat\n")
-        assert run(caller,"--bits","-","--proof") == ["use = offers::read offers::bundle"]
+        implicit = "use = offers::read offers::bundle"
+        assert {implicit, "use = offers::read {nat} (x => x)",
+                "use = offers::read {int} (x => x)"} <= atomic(caller).keys()
+        spine_proof.write_text("use = offers::read {offers::item} (snd offers::bundle)")
+        explicit = run(caller, "--compile-proof", spine_proof)
+        spine_proof.write_text(implicit)
+        assert run(caller, "--compile-proof", spine_proof) == explicit
         defs.write_text(bundle + "read : {0 a : type}. a -o nat\n")
-        leaves = run(caller,"--bit-depth","5")
-        assert len(leaves) == 3
-        assert len({tuple(run(caller,"--range","--bits",line.split()[0],"--proof-graph"))
-                    for line in leaves}) == 3
+        assert {implicit, "use = offers::read fst (offers::bundle)",
+                "use = offers::read snd (offers::bundle)"} <= atomic(caller).keys()
     inferred_spines()
     # A weighted constructor selects the middle half. The next choice splits it.
     flags=["--weight","middle=2"]

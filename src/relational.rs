@@ -35,7 +35,7 @@ impl Height {
 
 #[derive(Clone)]
 enum Work {
-    Goal(Id, Rc<Vec<Id>>, usize, Height),
+    Goal(Id, Rc<Vec<Id>>, usize, Height, Option<Id>),
     Select(Goal),
     Apply(Id, usize),
     Swap(usize, usize),
@@ -443,6 +443,7 @@ struct Goal {
     // it therefore preserves the allowance of every unvisited sibling.
     depth: usize,
     height: Height,
+    wanted: Option<Id>,
     next: usize,
     probe: Probe,
 }
@@ -645,8 +646,7 @@ fn select_clause(
     m: &mut Matcher<'_>,
     heads: &mut Heads<'_>,
     search: &mut Frontier,
-    decoder: &mut Decoder,
-    pool: &mut Pool,
+    path: ApplicationPath<'_>,
 ) -> Result<Option<Candidate>, String> {
     let mut choices = Vec::new();
     while let Some(candidate) = goal.candidate(m.kernel(), heads)? {
@@ -679,10 +679,20 @@ fn select_clause(
     if choices.is_empty() {
         return Ok(None);
     }
-    let selected = decoder.select(choices.len(), pool, |i, _| match choices[i] {
-        Candidate::Local(j, _) => format!("hyp{}", goal.locals.len() - 1 - j),
-        Candidate::Object(id) => k.spelling(id).unwrap().to_string(),
-    });
+    // A supplied head is evidence of overlap only if it occurs in the
+    // exact list offered to the decoder after all admission checks.
+    let selected = match path {
+        ApplicationPath::Draw(decoder, pool) => {
+            decoder.select(choices.len(), pool, |i, _| match choices[i] {
+                Candidate::Local(j, _) => format!("hyp{}", goal.locals.len() - 1 - j),
+                Candidate::Object(id) => k.spelling(id).unwrap().to_string(),
+            })
+        }
+        ApplicationPath::Replay(id) => choices.iter().position(|c| match *c {
+            Candidate::Object(t) => t == id,
+            Candidate::Local(i, _) => k.node(id) == Var(i),
+        }),
+    };
     Ok(selected.map(|i| choices.swap_remove(i)))
 }
 
@@ -698,7 +708,13 @@ fn resolve<T>(
     drive(
         m,
         heads,
-        vec![Work::Goal(original, Default::default(), 1, Height::Family)],
+        vec![Work::Goal(
+            original,
+            Default::default(),
+            1,
+            Height::Family,
+            None,
+        )],
         search,
         address,
         |m, raw, search| {
@@ -808,11 +824,12 @@ fn drive<T>(
     mut address: Option<(&mut Decoder, &mut Pool)>,
     mut accept: impl FnMut(&mut Matcher<'_>, Id, &mut Frontier) -> Result<Option<T>, String>,
 ) -> Result<Option<T>, String> {
+    let guided = address.is_some() || matches!(todo.last(), Some(Work::Goal(.., Some(_))));
     let mut stack = Vec::<Id>::new();
     let mut choices = Vec::new();
     loop {
         while let Some(mut task) = todo.pop() {
-            if address.is_some() {
+            if guided {
                 schedule(m, &mut task, &mut todo)?;
             }
             if !matches!(&task, Work::Select(g) if matches!(g.probe, Probe::Paid(_))) {
@@ -833,7 +850,7 @@ fn drive<T>(
                     let body = stack.pop().ok_or("missing LF search body")?;
                     stack.push(m.kernel().lambda(name, body));
                 }
-                Work::Goal(goal, mut locals, depth, height) => {
+                Work::Goal(goal, mut locals, depth, height, wanted) => {
                     let d = locals.len();
                     let Ok(goal) = m.normal(goal, d) else {
                         search.unresolved = true;
@@ -853,9 +870,18 @@ fn drive<T>(
                         }
                         Rc::make_mut(&mut locals).push(dom);
                         todo.push(Work::Bind(name));
-                        todo.push(Work::Goal(body, locals, depth + 1, height));
+                        let child = match wanted {
+                            Some(id) => {
+                                let Lam(_, inner) = m.kernel().node(id) else {
+                                    break;
+                                };
+                                Some(inner)
+                            }
+                            None => None,
+                        };
+                        todo.push(Work::Goal(body, locals, depth + 1, height, child));
                     } else if let Some(family) = m.kernel().rigid_head(goal) {
-                        if address.is_some() {
+                        if guided {
                             for level in 0..d {
                                 m.kernel().tick()?;
                                 let ty = locals[level];
@@ -870,6 +896,7 @@ fn drive<T>(
                             locals,
                             depth,
                             height,
+                            wanted,
                             next: 0,
                             probe: Probe::Fresh,
                         }));
@@ -880,12 +907,27 @@ fn drive<T>(
                 }
                 Work::Select(mut goal) => {
                     let mut chosen = false;
-                    while let Some(candidate) = match &mut address {
-                        Some((d, p)) => select_clause(&mut goal, m, heads, search, d, p)?,
-                        None => goal.candidate(m.kernel(), heads)?,
+                    let mut wanted = goal.wanted;
+                    let mut arguments = Vec::new();
+                    while let Some(id) = wanted {
+                        let App(f, x) = m.kernel().node(id) else {
+                            break;
+                        };
+                        m.kernel().tick()?;
+                        arguments.push(x);
+                        wanted = Some(f);
+                    }
+                    while let Some(candidate) = match (&mut address, wanted) {
+                        (Some((d, p)), _) => {
+                            select_clause(&mut goal, m, heads, search, ApplicationPath::Draw(d, p))?
+                        }
+                        (None, Some(id)) => {
+                            select_clause(&mut goal, m, heads, search, ApplicationPath::Replay(id))?
+                        }
+                        (None, None) => goal.candidate(m.kernel(), heads)?,
                     } {
-                        let retry = address.is_none()
-                            && goal.retry(m.kernel(), heads, todo.len() + stack.len())?;
+                        let retry =
+                            !guided && goal.retry(m.kernel(), heads, todo.len() + stack.len())?;
                         if retry {
                             m.save()?;
                         }
@@ -900,6 +942,9 @@ fn drive<T>(
                                     &mut choices,
                                 )? =>
                             {
+                                if wanted.is_some() && domains.len() != arguments.len() {
+                                    break;
+                                }
                                 if retry {
                                     for _ in 0..todo.len() + stack.len() {
                                         m.kernel().tick()?;
@@ -917,6 +962,7 @@ fn drive<T>(
                                         goal.locals.clone(),
                                         goal.depth + 1 + i,
                                         height,
+                                        arguments.get(i).copied(),
                                     ));
                                 }
                                 chosen = true;
@@ -1203,6 +1249,13 @@ pub(super) fn viable(
     Ok(applicable)
 }
 
+// Replay follows one supplied proof through the very same constraints,
+// scope changes and operand schedule. It has no decisions of its own.
+pub(super) enum ApplicationPath<'a> {
+    Draw(&'a mut Decoder, &'a mut Pool),
+    Replay(Id),
+}
+
 pub(super) fn application(
     k: &mut Kernel,
     source: Candidates<'_>,
@@ -1210,7 +1263,7 @@ pub(super) fn application(
     head: Id,
     (ty, height): (Id, Option<usize>),
     locals: &[Id],
-    (d, pool): (&mut Decoder, &mut Pool),
+    mut route: ApplicationPath<'_>,
 ) -> Result<Option<Id>, String> {
     matching(k, |m| {
         m.attempt(|m| {
@@ -1228,20 +1281,46 @@ pub(super) fn application(
             let Some(domains) = clause(m, head, ty, goal, locals.len())? else {
                 return Ok(None);
             };
+            let mut arguments = Vec::new();
+            if let ApplicationPath::Replay(mut term) = route {
+                while term != head {
+                    m.kernel().tick()?;
+                    let App(f, x) = m.kernel().node(term) else {
+                        return Ok(None);
+                    };
+                    arguments.push(x);
+                    term = f;
+                }
+                if arguments.len() != domains.len() {
+                    return Ok(None);
+                }
+            }
             let mut todo = vec![Work::Apply(head, domains.len())];
             let height = height.map_or(Height::Family, Height::Remaining);
             let locals = Rc::new(locals.to_vec());
             for (i, premise) in domains.into_iter().rev().enumerate() {
-                todo.push(Work::Goal(premise, locals.clone(), 2 + i, height));
+                todo.push(Work::Goal(
+                    premise,
+                    locals.clone(),
+                    2 + i,
+                    height,
+                    arguments.get(i).copied(),
+                ));
             }
             let found = drive(
                 m,
                 &mut heads,
                 todo,
                 &mut pass,
-                Some((d, pool)),
+                match &mut route {
+                    ApplicationPath::Draw(d, pool) => Some((d, pool)),
+                    ApplicationPath::Replay(_) => None,
+                },
                 |_, raw, _| Ok(Some(raw)),
             )?;
+            let ApplicationPath::Draw(d, _) = route else {
+                return Ok(found);
+            };
             if found.is_none()
                 && d.pending == 0
                 && (pass.unresolved || pass.truncated || heads.uncertain)

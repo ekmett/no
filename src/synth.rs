@@ -13,6 +13,7 @@ use std::rc::Rc;
 mod depth_tests;
 mod driver;
 mod ports;
+mod types;
 mod witness;
 
 pub struct Suggestion {
@@ -73,12 +74,13 @@ enum Candidate<T> {
 }
 
 struct Applications {
+    open: Option<types::Open>,
     short: Vec<Id>,
     resolve: Option<Id>,
 }
 
 type Choice = Candidate<Applications>;
-type CandidateHead = Candidate<Vec<Option<Id>>>;
+type CandidateHead = Candidate<(Vec<Option<Id>>, Option<types::Open>)>;
 
 impl Choice {
     fn head(&self) -> Id {
@@ -93,6 +95,7 @@ impl Choice {
 // across alternatives. Both proof and witness routing advance this cursor.
 #[derive(Clone)]
 struct Plan {
+    overlap: Option<Box<types::Overlap>>,
     head: Id,
     resolve: Option<Id>,
     needs: Rc<[Premise]>,
@@ -106,6 +109,7 @@ impl Plan {
         Self {
             head,
             resolve: None,
+            overlap: None,
             needs: needs.into(),
             next: 0,
             available,
@@ -457,7 +461,7 @@ impl Search<'_> {
                 Target::Witness(&goal)
             };
             if self
-                .plans(target, &atoms, 1)?
+                .plans(target, &atoms, 1, false)?
                 .iter()
                 .any(|choice| match choice {
                     Candidate::Rule(plan) => plan.depth.is_some(),
@@ -597,7 +601,18 @@ impl Search<'_> {
                         pending.extend([Text(">"), Term(b), Text(", "), Term(a)]);
                     }
                     Var(i) => out.push_str(&self.names[self.names.len() - 1 - i]),
-                    Num(_) | Integer(_) | Const => out.push_str(&self.k.render(t, 1)),
+                    Num(_) | Integer(_) | Const | Type => out.push_str(&self.k.render(t, 1)),
+                    Pi(..) | Not(..) | With(..) => {
+                        // A fixed explicit operand can itself be a type,
+                        // including one exposed by reducing an alias.
+                        out.push('(');
+                        out.push_str(&self.k.pretty(
+                            t,
+                            &mut self.names,
+                            crate::lf::MAX_CHECK_DEPTH,
+                        ));
+                        out.push(')');
+                    }
                     _ => {
                         self.names.truncate(base);
                         return Err("unsupported synthesis output form".to_string());
@@ -899,22 +914,28 @@ impl Search<'_> {
     }
 
     // The head has already paid its weight. A singleton is forced.
-    fn pick(&mut self, choice: Choice) -> Option<Plan> {
-        match choice {
+    fn pick(&mut self, choice: Choice, target: Target<'_>) -> Result<Option<Plan>, String> {
+        Ok(match choice {
             Candidate::Rule(plan) => Some(plan),
             Candidate::Inferred { head, operands } => {
-                let (decoder, pool) = self.address.as_mut()?;
-                let count = operands.short.len() + usize::from(operands.resolve.is_some());
-                let i = decoder.uniform(count, pool)?;
+                let (decoder, pool) = self.address.as_mut().unwrap();
+                let count = operands.short.len()
+                    + usize::from(operands.resolve.is_some())
+                    + usize::from(operands.open.is_some());
+                let Some(i) = decoder.uniform(count, pool) else {
+                    return Ok(None);
+                };
                 if let Some(&raw) = operands.short.get(i) {
                     Some(Plan::new(raw, Vec::new(), Vec::new(), None))
-                } else {
+                } else if i == operands.short.len() && operands.resolve.is_some() {
                     let mut plan = Plan::new(head, Vec::new(), Vec::new(), None);
                     plan.resolve = operands.resolve;
                     Some(plan)
+                } else {
+                    return self.specialize(head, operands.open.unwrap(), operands.short, target);
                 }
             }
-        }
+        })
     }
 
     // Forced arguments never introduce decoder choices. Only a live
@@ -1073,6 +1094,32 @@ impl Search<'_> {
         Ok(out.into())
     }
 
+    fn checked_spines(
+        &mut self,
+        target: Target<'_>,
+        head: Id,
+        atoms: &[Id],
+        operands: &[Option<Id>],
+        seen: &mut SpineSet,
+    ) -> Result<Vec<Id>, String> {
+        let mut terms = Vec::new();
+        let Some(&first) = operands.first() else {
+            return Ok(terms);
+        };
+        let first = self.operands(atoms, first)?;
+        if !first.is_empty() {
+            let second = self.operands(atoms, operands.get(1).copied().flatten())?;
+            self.spines(head, operands.len(), [&first, &second], |s, t, _, _| {
+                s.k.tick()?;
+                if target.probe_once(s, t, Some(seen))?.is_some() {
+                    terms.push(t);
+                }
+                Ok(false)
+            })?;
+        }
+        Ok(terms)
+    }
+
     // A short application can check even when a backwards match cannot
     // determine its result (widening, a projected method, a flexible
     // carrier). Only test heads without a plan. A successful application
@@ -1147,6 +1194,7 @@ impl Search<'_> {
         target: Target<'_>,
         atoms: &[Id],
         depth: usize,
+        root: bool,
     ) -> Result<Vec<Choice>, String> {
         let mut choices = Vec::new();
         for &head in atoms {
@@ -1167,7 +1215,7 @@ impl Search<'_> {
         // A closed family has its own reconstruction policy. During
         // ordinary backward search the reduced family of a premise can
         // also use shared matching, within its remaining height.
-        let mut resolve_family = self.limits.resolution;
+        let mut resolve_family = root && self.limits.resolution;
         if !resolve_family && depth != 0 {
             if let (Some(family), Target::Proof(goal)) = (want, target) {
                 resolve_family = match self.limits.families.entry(family) {
@@ -1202,25 +1250,18 @@ impl Search<'_> {
                     }
                 }
             }
+            let mut open = None;
             let mut short = match self.plan(target, head, depth)? {
                 Some(Candidate::Rule(plan)) => {
                     choices.push(Choice::Rule(plan));
                     continue;
                 }
-                Some(Candidate::Inferred { operands, .. }) => {
-                    let first = self.operands(atoms, operands[0])?;
-                    let mut terms = Vec::new();
-                    if !first.is_empty() {
-                        let second = self.operands(atoms, operands.get(1).copied().flatten())?;
-                        self.spines(head, operands.len(), [&first, &second], |s, t, _, _| {
-                            s.k.tick()?;
-                            if target.probe_once(s, t, Some(&mut seen))?.is_some() {
-                                terms.push(t);
-                            }
-                            Ok(false)
-                        })?;
-                    }
-                    terms
+                Some(Candidate::Inferred {
+                    operands: (operands, slot),
+                    ..
+                }) => {
+                    open = slot;
+                    self.checked_spines(target, head, atoms, &operands, &mut seen)?
                 }
                 None => match target {
                     Target::Proof(goal) => {
@@ -1232,7 +1273,13 @@ impl Search<'_> {
             // Unsolved implicit operands can require a shared substitution
             // across several subproofs. A head still owns only one weight.
             let mut resolve = None;
-            if let (true, Target::Proof(goal)) = (resolve_family, target) {
+            // Reaching the boundary cannot promote an independently
+            // typed rule to unbounded LF resolution. Its checked short
+            // applications have already been collected above.
+            let typed = resolve_family
+                && depth == 0
+                && matches!(self.plan(target, head, 1)?, Some(Candidate::Rule(_)));
+            if let (true, Target::Proof(goal)) = (resolve_family && !typed, target) {
                 let ty = match self.k.node(head) {
                     Const => Some(self.k.constant_type(head)),
                     Var(i) => Some(
@@ -1251,16 +1298,29 @@ impl Search<'_> {
                         &self.domains,
                         &mut short,
                     )? {
-                        Viability::Ready => resolve = Some(ty),
-                        Viability::Blocked => self.blocked = true,
+                        Viability::Ready => {
+                            if let Some(slot) = &mut open {
+                                slot.origin = Some(types::Origin {
+                                    head,
+                                    ty,
+                                    height: (!root).then_some(slot.remaining),
+                                });
+                            }
+                            resolve = Some(ty);
+                        }
+                        Viability::Blocked => self.blocked |= open.is_none(),
                         Viability::Absent => (),
                     }
                 }
             }
-            if !short.is_empty() || resolve.is_some() {
+            if !short.is_empty() || resolve.is_some() || open.is_some() {
                 choices.push(Choice::Inferred {
                     head,
-                    operands: Applications { short, resolve },
+                    operands: Applications {
+                        short,
+                        resolve,
+                        open,
+                    },
                 });
             }
         }
@@ -1317,6 +1377,20 @@ impl Search<'_> {
         self.k.check_budget()?;
         let needs = match needs {
             Ok(Premises::Ready(needs)) => needs,
+            Ok(Premises::OpenType { prefix, operands }) => {
+                let open = types::Open {
+                    origin: None,
+                    ty,
+                    goal,
+                    available,
+                    remaining: depth - 1,
+                    prefix,
+                };
+                return Ok(Some(Candidate::Inferred {
+                    head,
+                    operands: (operands, Some(open)),
+                }));
+            }
             Ok(Premises::NeedsOperands(operands)) => {
                 let locals = Hypotheses {
                     domains: &self.domains,
@@ -1326,7 +1400,10 @@ impl Search<'_> {
                 if !self.k.possible_instances(ty, locals, self.source.scope)? {
                     return Ok(None);
                 }
-                return Ok(Some(Candidate::Inferred { head, operands }));
+                return Ok(Some(Candidate::Inferred {
+                    head,
+                    operands: (operands, None),
+                }));
             }
             Err(_) => return Ok(None),
         };

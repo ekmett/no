@@ -103,8 +103,12 @@ impl Search<'_> {
             } else {
                 self.evidence(goal, &atoms, depth)?
             };
-            let mut choices =
-                self.plans(Target::Proof(goal), &atoms, if short { 0 } else { depth })?;
+            let mut choices = self.plans(
+                Target::Proof(goal),
+                &atoms,
+                if short { 0 } else { depth },
+                stack.is_empty(),
+            )?;
             if !short && elim {
                 self.eliminate(goal, &mut choices)?;
             }
@@ -130,10 +134,10 @@ impl Search<'_> {
                 return Ok(Step::Return(None));
             };
             if i < choices.len() {
-                let Some(mut plan) = self.pick(choices.swap_remove(i)) else {
+                let Some(mut plan) = self.pick(choices.swap_remove(i), Target::Proof(goal))? else {
                     return Ok(Step::Return(None));
                 };
-                if plan.resolve.is_some() && !self.limits.resolution {
+                if plan.resolve.is_some() && !stack.is_empty() {
                     plan.depth = Some(depth - 1);
                 }
                 return Ok(Step::Apply(plan, goal));
@@ -225,7 +229,7 @@ impl Search<'_> {
                 plan.head,
                 (ty, plan.depth),
                 &self.domains,
-                (decoder, pool),
+                crate::relational::ApplicationPath::Draw(decoder, pool),
             )?
             else {
                 return Ok(Step::Return(None));
@@ -236,6 +240,9 @@ impl Search<'_> {
             return Ok(Step::Return(None));
         }
         let Some(need) = plan.current() else {
+            if self.duplicate(Target::Proof(goal), &plan)? {
+                return Ok(Step::Return(None));
+            }
             return self.finish(goal, plan.head);
         };
         // A closed linear spine must cover every remaining resource. This

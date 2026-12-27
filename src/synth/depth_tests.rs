@@ -3,17 +3,22 @@ use crate::decoder::{Mode, Walk};
 use crate::lf_parse::replay;
 
 fn paid(text: &str, depth: Depth, bits: &str, steps: usize) -> Result<String, String> {
+    decode(text, depth, Mode::Address(bits.into()), false, steps)
+}
+
+fn decode(
+    text: &str,
+    depth: Depth,
+    mode: Mode,
+    finite: bool,
+    steps: usize,
+) -> Result<String, String> {
     let mut k = Kernel::new(crate::DEFAULT_STEPS);
     let mut p = crate::discovery::parser(text)?;
     let mode = Walk {
-        mode: Mode::Address(bits.into()),
-        finite: false,
-        weights: Default::default(),
-        seed: 0,
-        adaptive: false,
-        mutate: false,
-        log: false,
-        cold: false,
+        mode,
+        finite,
+        ..Walk::ordinary()
     };
     let output = crate::cli::Output::Decode {
         walk: mode,
@@ -349,7 +354,8 @@ fn postponed_fields_reconstruct_in_declaration_order() -> Result<(), String> {
     let proof = format!("chosen = {}\n", ordinary(text, Depth::default(), fuel)?.0);
     assert!(proof.ends_with(" l r\n"));
     assert_eq!(replay(&Default::default(), text, &proof, fuel)?, 1);
-    let unknown = "out : type\nrule : {0 t : type}. (t -o t) -o out\n%synth chosen : out";
+    let unknown =
+        "out : type\nrule : {0 f : type -> type}. (f nat -o f nat) -o out\n%synth chosen : out";
     assert_eq!(
         paid(unknown, Depth::default(), "-", fuel)?,
         "- [0/1, 1/1) unresolved\n"
@@ -397,6 +403,23 @@ fn unavailable_heads_do_not_split_a_depth_cutoff() -> Result<(), String> {
     Ok(())
 }
 
+// An eligible higher-order peer does not increase a direct rule's
+// height. The last short application is available at the boundary.
+#[test]
+fn direct_premises_inherit_their_height() -> Result<(), String> {
+    let text = "a : type\nb : type\nc : type\nu : type\nout : type\nsource : c\n\
+        f : c -o b\ng : b -o a\nmake : a -o out\nmark : (u -o b) -o out\n%synth chosen : out";
+    let fuel = crate::DEFAULT_STEPS;
+    for depth in [Depth(0), Depth(1)] {
+        assert!(ordinary(text, depth, fuel)?.0.starts_with("unresolved"));
+        assert!(paid(text, depth, "0", fuel)?.ends_with(" unresolved\n"));
+    }
+    let term = "make (g (f source))";
+    assert_eq!(ordinary(text, Depth(2), fuel)?.0, term);
+    assert!(paid(text, Depth(2), "0", fuel)?.ends_with(&format!("chosen = {term}\n")));
+    Ok(())
+}
+
 #[test]
 fn probe_and_replay_the_same_explicit_argument() -> Result<(), String> {
     let text = "out : type\nrule : {0 t : type}. (t -o t) -o out\n%synth chosen : out";
@@ -420,10 +443,145 @@ fn probe_and_replay_the_same_explicit_argument() -> Result<(), String> {
         let term = s.elaborate(raw, goal)?;
         s.k.check_closed(term, goal, true)?;
         let proof = format!("chosen = {}\n", s.display(raw)?);
-        assert_eq!(proof, format!("chosen = rule {{{spelling}}} (x => x)\n"));
         let graph = crate::lf_parse::compile_proof(&Default::default(), text, &proof, fuel)?;
+        assert_eq!(
+            graph,
+            checked(text, &format!("rule {{{spelling}}} (other => other)"))?
+        );
         assert_eq!(replay(&Default::default(), text, &graph, fuel)?, 1);
         assert!(graphs.insert(graph));
     }
+    Ok(())
+}
+
+fn checked(src: &str, rhs: &str) -> Result<String, String> {
+    crate::lf_parse::compile_proof(
+        &Default::default(),
+        src,
+        &format!("chosen = {rhs}\n"),
+        crate::DEFAULT_STEPS,
+    )
+}
+
+// The discovery order, local binder names and concrete addresses can
+// change. The measured obligations are distinct replayable proof graphs
+// and a nonempty remainder for unsupported types.
+fn graphs(src: &str, depth: Depth) -> Result<HashSet<String>, String> {
+    let fuel = crate::DEFAULT_STEPS;
+    let rows = decode(src, depth, Mode::Tree(24), true, fuel)?;
+    let mut graphs = HashSet::new();
+    let mut open = false;
+    for row in rows.split_inclusive('\n') {
+        let (bits, range) = row.split_once(" [").expect("expected a bounded interval");
+        let (_, proof) = range.split_once(") ").expect("expected a branch outcome");
+        assert_eq!(
+            decode(src, depth, Mode::Address(bits.into()), true, fuel)?,
+            row
+        );
+        if proof.trim() == "unresolved" {
+            open = true;
+            continue;
+        }
+        let graph = crate::lf_parse::compile_proof(&Default::default(), src, proof, fuel)?;
+        assert!(graphs.insert(graph), "duplicate proof at {row}");
+    }
+    assert!(open);
+    Ok(graphs)
+}
+
+#[test]
+fn unconstrained_erased_types_keep_an_open_remainder() -> Result<(), String> {
+    let src = "out : type\nrule : {0 t : type}. (t -o t) -o out\n%synth chosen : out";
+    let reached = graphs(src, Depth(1))?;
+    for ty in ["nat", "int", "out"] {
+        assert!(reached.contains(&checked(src, &format!("rule {{{ty}}} (v => v)"))?));
+    }
+    Ok(())
+}
+
+#[test]
+fn type_constructors_share_the_remaining_height() -> Result<(), String> {
+    let src = "out : type\nfactory : {0 t : type}. out\n%synth chosen : out";
+    assert!(graphs(src, Depth(0))?.is_empty());
+    let atoms = graphs(src, Depth(1))?;
+    let expanded = graphs(src, Depth(2))?;
+    assert!(atoms.is_subset(&expanded));
+    let n = atoms.len();
+    assert_eq!(expanded.len(), n + n + 3 * n * n);
+    for ty in ["not (nat)", "(nat & int)", "(int -o nat)", "(nat -> int)"] {
+        let proof = checked(src, &format!("factory {{{ty}}}"))?;
+        assert!(!atoms.contains(&proof) && expanded.contains(&proof));
+    }
+    // The remaining constructor can belong to either slot, never both.
+    let pair = src.replace("0 t :", "0 t u :");
+    let both = graphs(&pair, Depth(2))?;
+    assert_eq!(both.len(), n * n + 2 * n * (expanded.len() - n));
+    assert!(both.contains(&checked(&pair, "factory {not (nat)} {int}")?));
+    assert!(both.contains(&checked(&pair, "factory {nat} {not (int)}")?));
+    assert!(!both.contains(&checked(&pair, "factory {not (nat)} {not (int)}")?));
+    Ok(())
+}
+
+#[test]
+fn later_checks_choose_a_visible_type_at_the_original_scope() -> Result<(), String> {
+    let prefix = "out : type\nrule : {0 t : type}. (t -o t) -o out\n";
+    let fuel = crate::DEFAULT_STEPS;
+    for (ty, term) in [
+        ("out", "rule {int} (v => v)"),
+        ("(0 a : type) -> out", "b => rule {b} (v => v)"),
+    ] {
+        let src = format!(
+            "{prefix}%synth chosen : {ty}\nrequires : ({ty}) -> type\n\
+            ok : requires ({term})\nlater : requires chosen = ok"
+        );
+        let expected = checked(&src, term)?;
+        assert_eq!(checked(&src, &ordinary(&src, Depth(1), fuel)?.0)?, expected);
+        assert_eq!(graphs(&src, Depth(1))?, HashSet::from([expected]));
+    }
+    let forced = "out : type -> type\nrule : {0 t u : type}. out t\n%synth chosen : out int";
+    let answers = graphs(forced, Depth(1))?;
+    for ty in ["int", "nat"] {
+        assert!(answers.contains(&checked(forced, &format!("rule {{int}} {{{ty}}}"))?));
+    }
+    Ok(())
+}
+
+#[test]
+fn implicit_replay_requires_a_reachable_identical_graph() -> Result<(), String> {
+    // A later operand determines the first callback's parameter.
+    // Both callbacks are checked in reverse but emitted in order.
+    let src =
+        "p : type -> type\nz : type\nout : type\nl : z\nr : z\npLeft : p nat\npRight : p nat\n\
+        rule : {0 t : type}. (t -> z) -o (z -> p t) -o out\n%synth chosen : out";
+    let mut expected = HashSet::new();
+    for left in ["l", "r"] {
+        for right in ["pLeft", "pRight"] {
+            let inferred = checked(src, &format!("rule (a => {left}) (b => {right})"))?;
+            let explicit = checked(src, &format!("rule {{nat}} (i => {left}) (j => {right})"))?;
+            assert_eq!(inferred, explicit);
+            expected.insert(inferred);
+        }
+    }
+    assert_eq!(graphs(src, Depth(1))?, expected);
+    let other = "p : type -> type\nz : type\nout : type\nvalue : z\n\
+        rule : {0 t : type}. (p t -> z) -o out\n%synth chosen : out";
+    let reached = graphs(other, Depth(1))?;
+    for ty in ["nat", "int"] {
+        assert!(reached.contains(&checked(other, &format!("rule {{{ty}}} (v => value)"))?));
+    }
+    Ok(())
+}
+
+#[test]
+fn later_free_slot_retains_the_required_earlier_argument() -> Result<(), String> {
+    let src = "item : type\ntoken : type -> type\nx : token item\n\
+        read : {0 a b : type}. token a -o nat\n%synth use : nat";
+    let fuel = crate::DEFAULT_STEPS;
+    let answer = ordinary(src, Depth(1), fuel)?.0;
+    assert!(answer.starts_with("read {item} {"));
+    assert_eq!(
+        replay(&Default::default(), src, &format!("use = {answer}\n"), fuel)?,
+        1
+    );
     Ok(())
 }

@@ -2701,6 +2701,12 @@ pub enum Premises {
     // A carrier or index is still open in the domain of an operand.
     // Checking the complete application may determine it.
     NeedsOperands(Vec<Option<Id>>),
+    // A leading erased type has no rigid source of information. The
+    // operand probes can still discover inferable short applications.
+    OpenType {
+        prefix: Vec<Id>,
+        operands: Vec<Option<Id>>,
+    },
 }
 
 // Work backwards from the conclusion of a potential proof constructor.
@@ -2717,6 +2723,7 @@ pub fn premises(
     let mut e = Elab::new(k, &written, locals.domains, None);
     let d = locals.domains.len();
     let mut implicit = Vec::new();
+    let mut leading_types = Vec::new();
     let mut t = ty;
     let mut pos = 0;
     let mut needs = Vec::new();
@@ -2727,6 +2734,9 @@ pub fn premises(
         let arg = match vis {
             Binder::Implicit => {
                 let hole = e.fresh(head, pos);
+                if pos == leading_types.len() + 1 && q == Qty::Zero && a == TYPE {
+                    leading_types.push(hole);
+                }
                 if scope.is_some() && q == Qty::Many && e.k.has_classes() {
                     implicit.push((hole, a));
                 }
@@ -2752,13 +2762,27 @@ pub fn premises(
         };
         t = e.k.subst(b, arg)?;
     }
-    if needs.is_empty() {
+    if needs.is_empty() && leading_types.is_empty() {
         return Err("no premises".to_string());
     }
     e.constrain(t, goal, d)?;
     let result = e.copy(t, d, d, None, true)?;
     if !e.k.equal_at(result, goal, d)? {
         return Err("different conclusion".to_string());
+    }
+    // An implicit dictionary constrains its carrier even when matching
+    // has postponed the actual lookup until an operand is available.
+    let mut open: HashSet<_> = leading_types
+        .iter()
+        .copied()
+        .filter(|m| e.holes[m].solution.is_none())
+        .collect();
+    if !open.is_empty() {
+        for &(_, domain) in &implicit {
+            if e.k.class_goal(domain)?.is_some() {
+                remove_forced(e.k, domain, &mut open)?;
+            }
+        }
     }
     // The final elaborator can insert a widening or project a different
     // result at these targets. Defer lookup where that can change inference.
@@ -2770,6 +2794,38 @@ pub fn premises(
         e.check_dictionaries()?;
     }
     let arity = needs.len();
+    if !open.is_empty() {
+        let mut heads = Vec::new();
+        for p in &needs {
+            let domain = e.normal(p.domain, d)?;
+            remove_forced(e.k, domain, &mut open)?;
+            if open.is_empty() {
+                break;
+            }
+            if arity <= 2 {
+                heads.push(e.k.rigid_head(domain));
+            }
+        }
+        if !open.is_empty() {
+            // Braces are positional. Preserve a forced prefix, and
+            // expose the first missing argument even if the genuinely
+            // free field comes after another operand-dependent field.
+            let mut prefix = Vec::new();
+            for m in leading_types {
+                if e.holes[&m].solution.is_none() {
+                    break;
+                }
+                prefix.push(e.copy(m, d, d, None, true)?);
+            }
+            return Ok(Premises::OpenType {
+                prefix,
+                operands: heads,
+            });
+        }
+    }
+    if needs.is_empty() {
+        return Err("no premises".to_string());
+    }
     for step in &mut needs {
         // Earlier named witnesses have already left the hole table.
         // Only a remaining inference hole can require operand matching.
@@ -2812,6 +2868,18 @@ pub fn premises(
         }
     }
     Ok(Premises::Ready(needs))
+}
+
+// A rigid operand can determine its parameters directly. A function
+// may ignore its input entirely. Its type alone cannot establish this.
+fn remove_forced(k: &mut Kernel, domain: Id, open: &mut HashSet<Id>) -> Result<(), String> {
+    if k.rigid_head(domain).is_some() {
+        any_symbol(k, domain, &mut |id| {
+            open.remove(&id);
+            open.is_empty()
+        })?;
+    }
+    Ok(())
 }
 
 fn mentions(k: &mut Kernel, t: Id, m: Id) -> Result<bool, String> {

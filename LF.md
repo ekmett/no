@@ -1187,7 +1187,8 @@ command supplies only a name and type.
   vec n (vec m a) -o vec m (vec n a)
 ```
 
-The [search procedure](src/synth.rs) constructs the following term.
+Run `no --proof examples/transpose.no` to see the term found by the
+[search procedure](src/synth.rs).
 
 ```
 n m a x =>
@@ -1195,6 +1196,11 @@ n m a x =>
     (replicate m nil)
     (k => zipWith cons)
 ```
+
+Try `no --bit-depth 3 examples/transpose.no`. Alongside this term,
+search finds a step with one more explicit argument,
+`k x' => zipWith cons x'`. Another branch reports `unresolved`.
+The two successful derivations remain available for replay.
 
 The result family describes the accumulated columns after processing
 `i` rows. The base produces `m` empty columns. The step prepends each
@@ -1268,9 +1274,10 @@ Applying a backward rule costs one level along each path through its
 premises. Introducing a lambda or pair costs no levels.
 
 Ordinary and [addressed search](#addressing-synthesis-choices) use the
-same depth bound. Even at zero, search can try a head applied to up to
-two atomic arguments. The [shared substitution search](#shared-unknowns-in-higher-order-judgments)
-for eligible higher-order judgments has its own reconstruction limit.
+same depth bound. At zero, search can still try a head alone or
+applied to one or two atomic arguments. A nested premise inherits
+the remaining depth. This holds even if another rule for the same
+goal uses [higher-order LF resolution](#shared-unknowns-in-higher-order-judgments).
 
 To reach `slot 6` from `slot 0`, apply `next` six times.
 
@@ -1355,9 +1362,13 @@ For a family with higher-order parameters or premises, `%synth` can use
 [LF resolution](src/relational.rs). The premises share the unknowns in
 a constructor instance. After filling them, the checker validates the
 whole term and its linear usage. A failed branch restores the previous
-substitution. On a synthesis path the resolver can work up to the LF
-reconstruction limit. Its choices contribute to the same address and
-its work counts against the same step budget.
+substitution.
+
+Only a shared resolution step selected at the root of a `%synth`
+request can use the independent LF reconstruction limit. A rule
+whose premises can be planned directly still spends backward depth.
+So does a nested call to the resolver. All these choices contribute
+to the same address and share the step budget.
 
 In a file without synthesis, ordinary search can try LF resolution
 before first-order search for a single-answer typed query. It can
@@ -1594,7 +1605,8 @@ depth cutoff can give `unresolved`. None of these rules out a proof at
 another address or depth.
 
 `--draw` samples paths until one succeeds or the search stops.
-`--bit-depth` lists the successes it reaches within the address bound.
+`--bit-depth` lists the successes it reaches within the address bound
+and can report `unresolved` for other branches in the same run.
 With `%query all`, `--draw` continues after each success. Distinct
 derivations keep separate intervals even when they print the same
 query answer. [`--draw-answers`](RELATIONS.md#drawing-distinct-scalar-answers)
@@ -1631,6 +1643,45 @@ Use [weighted draws and Luby restarts](RELATIONS.md#weighted-choices-and-restart
 to change the search distribution. In `exchange`, `--weight y=3` gives
 `f y x` three quarters of the interval for the fully expanded callers.
 The two shorter callers keep their original intervals.
+
+### Choosing an implicit type
+
+A result type, an operand or a class constraint can determine an
+implicit argument. When that leaves a leading erased type parameter
+open, search can also choose a type explicitly. The printed braces
+record the choice for replay. If a later parameter needs braces,
+the term also supplies earlier implicit arguments in order.
+
+```sh
+d=$(mktemp -d)
+cat > "$d/implicit.no" <<'NO'
+out : type
+rule : {0 t : type}. (t -o t) -o out
+%synth chosen : out
+requires : out -> type
+ok : requires (rule {int} (x => x))
+later : requires chosen = ok
+NO
+no --synth-depth 1 --proof "$d/implicit.no"
+no --synth-depth 1 --bit-depth 9 "$d/implicit.no"
+```
+
+The identity function works at many types. Without the last three
+declarations, the first command chooses `rule {nat} (x => x)`.
+The check of `later` rejects that choice. Search continues and returns
+`chosen = rule {int} (x => x)`.
+
+Applying `rule` spends one backward step. At size zero, type choices
+include `nat`, `int`, visible type names that take no arguments, and
+local type parameters. Each `not`, `&`, linear arrow or unrestricted
+arrow costs one more step. The remaining depth is shared across the
+type arguments and the parts of each compound type.
+
+Search can try the current size or move to the next. Going beyond
+the remaining depth leaves an `unresolved` branch, even if another
+branch succeeded. This finite choice of types does not generate
+dependent products or applications of indexed families. Such types
+can still be inferred or supplied in a handwritten term.
 
 ## Refutations
 

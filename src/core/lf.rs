@@ -587,6 +587,15 @@ pub struct SpineSet {
     roots: HashSet<usize>,
 }
 
+impl SpineSet {
+    pub fn checked(scope: &crate::scope::Scope) -> Self {
+        Self {
+            table: Some(evidence::Graph::new(scope)),
+            roots: HashSet::new(),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Kernel {
     #[cfg(all(test, feature = "bench"))]
@@ -637,6 +646,27 @@ pub struct Kernel {
     pub(crate) uses: Uses,
 }
 impl Kernel {
+    // Use declaration order, independently of scope hash-table order.
+    // Public aliases and primitive names must resolve to this declaration
+    // in the exact scope in which the proposal will be replayed.
+    pub fn visible_types(&mut self, scope: &crate::scope::Scope) -> Result<Vec<Id>, String> {
+        let mut types = Vec::new();
+        for i in 0..self.decls.len() {
+            self.tick()?;
+            let d = &self.decls[i];
+            if d.ty == TYPE
+                && self.spelling(d.id).is_some_and(|name| {
+                    !name.starts_with('@')
+                        && crate::scope::visible(scope, name)
+                        && self.global(name) == Some(d.id)
+                })
+            {
+                types.push(d.id);
+            }
+        }
+        Ok(types)
+    }
+
     // The primitive signature contains the number sorts, their operations,
     // and two checked Church encodings. The surface layer installs all
     // remaining declarations before publishing the kernel to a caller.
@@ -2126,7 +2156,9 @@ impl Kernel {
         let result = self.try_open(raw, expected, locals, grades, live, scope);
         self.context.clear();
         let fresh = match (&result, seen, scope) {
-            (Ok((_, _, term)), Some(set), Some(names)) if !self.projections.is_empty() => {
+            (Ok((_, _, term)), Some(set), Some(names))
+                if set.table.is_some() || !self.projections.is_empty() =>
+            {
                 let table = set.table.get_or_insert_with(|| evidence::Graph::new(names));
                 table.spine(self, *term).map(|i| set.roots.insert(i))
             }

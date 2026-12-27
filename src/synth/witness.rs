@@ -35,14 +35,16 @@ impl Search<'_> {
                     }
                     let mut atoms = Self::values(self.k, &goal.grades, self.source.objects);
                     self.projections(&mut atoms)?;
-                    let mut plans = self.plans(Target::Witness(&goal), &atoms, goal.depth)?;
+                    let mut plans =
+                        self.plans(Target::Witness(&goal), &atoms, goal.depth, false)?;
                     let shape = self.k.whnf(goal.ty)?;
                     let intro = self.introduction(shape);
                     let Some(i) = self.select(&plans, &[], intro.as_ref()) else {
                         break;
                     };
                     if i < plans.len() {
-                        let Some(plan) = self.pick(plans.swap_remove(i)) else {
+                        let Some(plan) = self.pick(plans.swap_remove(i), Target::Witness(&goal))?
+                        else {
                             break;
                         };
                         Step::Apply(goal, plan)
@@ -75,6 +77,9 @@ impl Search<'_> {
                         branch.push((goal, Resume::Apply(plan)));
                         Step::Choose(child)
                     } else {
+                        if self.duplicate(Target::Witness(&goal), &plan)? {
+                            break;
+                        }
                         Step::Check(goal, plan.head)
                     }
                 }
