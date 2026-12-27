@@ -11652,10 +11652,13 @@ with the same budgets and charges as `Stream.audited`.
 `Dispatch.release_of_job` takes a successful preparation as evidence
 that this public source admits an eligible request.
 
-For eligible requests with full tapes and reliable handles,
-[observations_by](SeriesStream.lean) rules out these preparation,
-read and missing-tape failures and preserves every outcome with its
-multiplicity. The [transfer](SeriesStreamRelease.lean) adds no error.
+For commands whose successful jobs certify input readiness,
+[`Stream.allowed_iff`](SeriesStream.lean) equates eligibility at
+reached histories with the absence of outer errors in the actual
+stream population. `Dispatch.disclosed_iff` proves this for LF
+including public data and plan bytes. Under that condition
+`observations_by` preserves every outcome and its multiplicity.
+The [transfer](SeriesStreamRelease.lean) adds no error.
 Each writer may read less than its tape allowance. The public log
 records verifier traffic, excluding entropy reads and file read sizes.
 

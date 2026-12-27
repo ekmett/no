@@ -190,6 +190,33 @@ theorem populated (n : Nat) (hit : c.Eligible q) :
     rw [List.replicate_succ,List.replicate_succ]
     exact .cons ((ready c).mpr hit) ih
 
+-- Every reached request must prepare. The policy may still choose
+-- invalid requests on histories absent from this finite population.
+theorem allowed_iff (n : Nat) (pre : Program B) (caller : Caller B A)
+    (support : NativeRaw.Support) (horizon : Nat) :
+    Allowed (List.replicate n (link c)) pre caller support horizon (pack ∘ request) ↔
+      none ∉ observations (List.replicate n (command c request entropy file))
+        pre caller support horizon := by
+  apply Stream.allowed_iff (repeated c request entropy file n)
+  intro cmd mem
+  obtain ⟨_,rfl⟩ := List.mem_replicate.mp mem
+  exact fun past h job ok => (command_ready_iff c request entropy file past h).mpr ⟨job,ok⟩
+
+-- Including the public source and plan in every delivered view
+-- neither hides an execution error nor turns a refusal into one.
+theorem disclosed_iff (n : Nat) (pre : Program B) (caller : Caller B A)
+    (support : NativeRaw.Support) (horizon : Nat) :
+    let cs := List.replicate n (link c)
+    Allowed cs pre caller support horizon (pack ∘ request) ↔
+      none ∉ (observations (List.replicate n (command c request entropy file))
+        pre caller support horizon).map (Option.map (disclose cs)) := by
+  intro cs
+  rw [allowed_iff c request entropy file]
+  simp [List.mem_map]
+
+#print axioms allowed_iff
+#print axioms disclosed_iff
+
 -- The same simulator compares all eligible graph and search policies,
 -- including different reliable fragmentations of the two handle streams.
 abbrev Guarantee (n : Nat) (pre : Program B) (caller : Caller B A)
@@ -203,11 +230,10 @@ abbrev Guarantee (n : Nat) (pre : Program B) (caller : Caller B A)
       let actual := fun request entropy file =>
         (observations (List.replicate n (command c request entropy file))
           pre caller support horizon).map (Option.map visible)
-      let eligible := fun r : Policy B => Allowed cs pre caller support horizon (pack ∘ r)
-      (∀ r entropy file, eligible r →
+      (∀ r entropy file, none ∉ actual r entropy file →
         LateMask.Close 1 (Adaptive.charge n Q after old.length 256)
           (actual r entropy file) ((sim.map visible).map some)) ∧
-      ∀ l r le lf re rf, eligible l → eligible r →
+      ∀ l r le lf re rf, none ∉ actual l le lf → none ∉ actual r re rf →
         LateMask.Close 1 (2 * Adaptive.error n Q after old.length)
           (actual l le lf) (actual r re rf)
 
@@ -229,9 +255,12 @@ theorem release (n : Nat) (pre : Program B) (caller : Caller B A)
   rw [len] at comparisons
   obtain ⟨one,two⟩ := comparisons
   constructor
-  · exact fun r e f ok => one _ (pack ∘ r) (repeated c r e f n) ok
+  · exact fun r e f ok => one _ (pack ∘ r) (repeated c r e f n)
+      ((disclosed_iff c r e f n pre caller support horizon).mpr ok)
   · exact fun l r le lf re rf lo ro => two _ _ (pack ∘ l) (pack ∘ r)
-      (repeated c l le lf n) (repeated c r re rf n) lo ro
+      (repeated c l le lf n) (repeated c r re rf n)
+      ((disclosed_iff c l le lf n pre caller support horizon).mpr lo)
+      ((disclosed_iff c r re rf n pre caller support horizon).mpr ro)
 
 -- A job on the actual dispatch suffices to fix one case for the entire
 -- schedule. All later requests may differ from the one witnessing this.

@@ -2076,6 +2076,14 @@ plans offer no job. A rejected graph or failed search is a preparation
 error. A sampling refusal consumes its position and contributes a
 false verdict.
 
+For each fixed finite ideal suite and tape population,
+[`Dispatch.allowed_iff`](formal/SeriesSequence.lean) makes this
+eligibility condition equivalent to every prepared handle run
+returning a transcript. The comparison checks this condition over
+the entire population, without removing failed runs or conditioning
+on success. A sampler refusal remains in the transcript. Stopping
+or reaching the attempt cap requires no further job.
+
 The reader checks the same source-only claim as `--verify-gold-spine`.
 The comparison concerns the private requests, including the choice
 of graph or search. It uses the adaptive bounds above with `Qpre`
