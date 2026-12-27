@@ -190,7 +190,8 @@ pub fn publish(
     signature: &str,
 ) -> Result<String, String> {
     let Some(request) = input.publication(&mut k, verifier, signature)? else {
-        return Ok(input.certificates);
+        let (_, _, certificates) = input.into_program();
+        return Ok(certificates);
     };
     let budget = request.remaining();
     let graph = Output::Proof(crate::cli::ProofFormat::Graph);
@@ -485,7 +486,7 @@ impl Verifier {
         run(&mut source, &mut kernel, false, None)?;
         Ok(Self {
             kernel,
-            scope: source.scope,
+            scope: source.scope.clone(),
         })
     }
 
