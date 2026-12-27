@@ -1265,7 +1265,7 @@ clear checker.
 the checked product and operand derivation at every application in
 the concrete query. This permits a residual function type when the
 instantiated domain accepts it. A missing implicit field cannot be
-inserted to make the prefix fit. The [source planner](LFSequenceRows.lean)
+inserted to make the prefix fit. The [source planner](LFSequenceBuilder.lean)
 uses the same query reader and retains its finite set of proof terms.
 
 An open query may put an uppercase variable or `_` in an operand
@@ -1365,7 +1365,14 @@ declared sorts, and nondependent products of supported types. The
 [terminal ground query example](../proof/lean/README.md#terminal-ground-queries)
 shows two queries constraining a single choice.
 
-For bindings and ground queries, the initial [row](LFSequenceRows.lean) can
+The [builder](LFSequenceBuilder.lean) uses an [operand index](LFSequenceIndex.lean)
+to find candidates within the work allowance. The [row checks](LFSequenceRows.lean)
+validate the final table against the original sites, including any
+conditional constraints and mandatory checks. The [typing proof](LFSequenceRowsSound.lean)
+uses these checks independently of the order in which the builder
+offers candidates.
+
+For bindings and ground queries, the initial row can
 offer a visible name or one application of a visible name to another.
 A binding can also use a one-binder eta expansion of a visible name.
 Applications and eta expansions require a nondependent arrow with a
@@ -1551,7 +1558,7 @@ A direct ground query such as `%query lt n 3` can also supply `0`, `1`
 and `2` for that binding. [`Numerals.admitted_iff`](LFSequenceLiteralSource.lean)
 requires an upper bound and intersects all direct strict bounds with
 literal endpoints on that same slot. The planner [appends missing
-values](LFSequenceRows.lean) within the work and layout limits. It
+values](LFSequenceBuilder.lean) within the work and layout limits. It
 keeps existing choices and still checks each query proof.
 
 A [fixed source check](LFSequenceFixed.lean) after one binding can

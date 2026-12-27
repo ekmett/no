@@ -1,4 +1,4 @@
-import LFSequenceRows
+import LFSequenceIndex
 
 /- The reverse index stores original addresses in increasing order.
    A typed lookup may include candidates requiring later checks, but
