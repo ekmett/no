@@ -69,7 +69,7 @@ theorem Target.displayed_query {source path out : String} {ws : List Nat} {i : N
       (∀ j, σ.globals (j+3) = s.decls[j]?.map LFRelative.Entry.ty) ∧
       (∀ j, σ.env.body (j+3) =
         if start ≤ j ∧ j < start+s.targets.length then ts[j-start]? else none) ∧
-      Realizes σ q goal ∧ σ.formed goal = some .object ∧
+      Realizes σ q goal ∧ LFRelative.FormedObject σ goal ∧
       EventText.Subject.Replay.Has σ t goal u ∧ Usage.run u [] = some [] := by
   obtain ⟨gs,ts,pair,read,valid⟩ := p.displayed_answers shown
   obtain ⟨line,goal,t,site,hg,ht,_,parsed⟩ := query_at read hit

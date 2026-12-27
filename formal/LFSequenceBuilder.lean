@@ -1398,6 +1398,7 @@ private inductive Stage where
 private structure Reserve (start : Nat) where
   first : Option (Layout start) := none
   fixed : Option (Layout start) := none
+  unspent : Nat := 0
 
 -- Preserve the already covered sites first. Empty sites share the
 -- next allowance before any optional products can spend it.
@@ -1530,11 +1531,11 @@ private def augment (frame : Nat) (ds : Array Entry) (queries : List Query)
   let sampled := offers.bind fun (rows,more) =>
     more.bind (sampledLayout frame start) <|> sampledLayout frame start rows
   let prior := sampled <|> selected.table
-  if !transfer then return (← prior, backup)
+  if !transfer then return (← prior, {backup with unspent := left})
   let current := (prior.map Layout.rows).getD selected.rows
   let work := Numerals.comparisons ds start count sites queries pins current (!needed)
-  let some (some rows,fuel) := work.run left
-    | return (← prior, backup)
+  let some (more,fuel) := work.run left | return (← prior, backup)
+  let some rows := more | return (← prior, {backup with unspent := fuel})
   if let some previous := sampled then
     -- This widening appends only whole naturals. Reserve a fresh
     -- placement of every enabled observation against the new table.
@@ -1543,9 +1544,9 @@ private def augment (frame : Nat) (ds : Array Entry) (queries : List Query)
     let fee := previous.tier.observers.foldl (fun n d =>
       n + 2*(1 + observedCost * widths[d.row]?.getD 0)) packed
     if fee > fuel then return (previous,backup)
-    return (← sampledLayout frame start rows <|> some previous,backup)
+    return (← sampledLayout frame start rows <|> some previous,{backup with unspent := fuel-fee})
   let some (next,_) := install frame start selected (some rows) fuel | return (← prior, backup)
-  return (← next.table, backup)
+  return (← next.table, {backup with unspent := next.fuel})
 
 -- Spend a spare public grant on a possible enlargement. Charge the
 -- inventory and bound scans twice, including independent registration.
@@ -1581,6 +1582,71 @@ private def widenPairs (s : Schedule) (frame start fuel : Nat)
   let plan ← if prior.observers.isEmpty then portWide frame start rows
     else sampledLayout frame start rows
   let next ← enforce s frame start fuel plan
+  guard (next.val.2 != .stalled)
+  unite frame old next
+
+-- Append only earlier names. Choosing such a name checks its usual
+-- type obligations and also demands the original opaque endpoint.
+private def redirectRows (s : Schedule) (ds : Array Entry)
+    (start : Nat) (sites : List Site)
+    (pins : Schema.Pins) (rows : List Row) : Applications.Work (List Row) := do
+  Applications.pay (pins.size + rows.length)
+  guard (pins.any Option.isSome)
+  Applications.pay (ds.size + rows.length)
+  let count := s.targets.length
+  let mut used := rows.foldl (fun n r => n + r.length) 0
+  let mut changed := false
+  let mut extras := []
+  for g in sites, i in [:count] do
+    let mut rev := []
+    if let some j := pins[i]?.join then
+      let some before := LFRelative.Meter.reserve g.ty (← get) | failure
+      set before.val
+      let cost := price g.ty
+      for k in [:i] do
+        let some d := ds[start+k]? | failure
+        let some left := LFRelative.Meter.reserve d.ty (← get) | failure
+        set left.val
+        Applications.pay (2*(1 + cost + weight d.ty))
+        let some c := g.candidate ds start count (.atom (start+3+k)) | continue
+        guard (used < 4095)
+        used := used+1
+        rev := {c with redirect := some (k,j)}::rev
+        changed := true
+    extras := rev.reverse::extras
+  guard changed
+  Applications.pay (3*used + 4*rows.length)
+  for q in s.queries do
+    Applications.pay 1
+    if q.arity != 0 then continue
+    let some credit := LFRelative.Meter.reserve q.goal (← get) | failure
+    set credit.val
+    Applications.pay (8*weight q.goal)
+    if let some (i,_) := LFRelative.Object.head q.goal then
+      let some d := ds[i]? | failure
+      let some left := LFRelative.Meter.reserve d.ty (← get) | failure
+      set left.val
+      Applications.pay (4*weight d.ty)
+    guard (transportable ds q.goal)
+  return Applications.append rows extras.reverse
+
+-- Use only unspent work. Rebuild changed selector rows, retaining
+-- every earlier checked position even if a new replay is inconclusive.
+private def widenPins (s : Schedule) (ds : Array Entry) (frame start fuel : Nat) (sites : List Site)
+    (pins : Schema.Pins) (old : Audited s start) : Option (Audited s start) := do
+  guard (1 < pins.size ∧ 0 < fuel)
+  let (rows,left) ← (redirectRows s ds start sites pins old.original.rows).run fuel
+  let widths := (rows.map List.length).toArray
+  let fee := old.original.tier.observers.foldl (fun n d =>
+    n + 2*(1 + observedCost * widths[d.row]?.getD 0)) (if hasPorts rows then checkCost rows else 0)
+  let merge := match old.val.1.tier with
+    | .joint _ sizes bits => 3*rows.length + (2*sizes.length+3)*bits.length
+    | _ => 0
+  guard (fee + merge ≤ left)
+  let place ← if old.original.tier.observers.isEmpty then portWide frame start rows
+    else sampledLayout frame start rows
+  let next ← enforce s frame start (left-fee-merge) place
+  if s.checks.isEmpty then return next
   guard (next.val.2 != .stalled)
   unite frame old next
 
@@ -1631,7 +1697,7 @@ def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
     let finish := fun (r : Audited s start) => do
       let ⟨_,⟨⟨tier,rs,p,ok,active,sampled⟩,status⟩,_,tested⟩ := r
       if h : rs.length = count + s.queries.length then
-        if c : Numerals.fused s start rs ∧ pins.size ≤ count ∧ pinned pins rs then
+        if c : Numerals.fused s start rs ∧ pins.size ≤ count ∧ checkedPins s start pins rs then
           have ⟨registered,observed⟩ := (Numerals.fused_iff s start rs).mp c.1
           if extra : confirmed s start rs ∧ compatible rs p then
             if same : probes s start rs = tests ∧ covered tier rs then
@@ -1641,6 +1707,10 @@ def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
                 ⟨grant,available,by rw [same.1]; exact Option.isSome_iff_exists.mpr ⟨_,validated⟩⟩,
                 p,tier,ok,extra.2,paired.1,paired.2,status,tested⟩
       failure
+    let publish := fun spare old => do
+      if let some wider := widenPins s ds frame start spare goals pins old then
+        if let some p := finish wider then return p
+      finish old
     match initial with
     | some (layout,backup) =>
       let broad := check layout
@@ -1648,10 +1718,10 @@ def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
       -- result is known, or no visible columns changed, the two
       -- unused grants can still fund an optional endpoint expansion.
       if let some old := broad then
-        if !multi then return ← finish old
+        if !multi then return ← publish backup.unspent old
         unless backup.first.any (reconsider old) || backup.fixed.any (reconsider old) do
           let chosen := (widenPairs s frame start reserve goals pins old).getD old
-          return ← finish chosen
+          return ← publish backup.unspent chosen
       -- Use the saved menus' grants, then combine their checked
       -- positions. A failed merge keeps the earlier table.
       let fixed := backup.fixed.bind fun x =>
@@ -1664,14 +1734,14 @@ def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
         | none => best := some next
         | some old => best := unite frame old next <|> best
       let chosen ← best <|> sparse s frame start reserve layout
-      return ← finish chosen
+      return ← publish backup.unspent chosen
     | none =>
       -- There was no prior layout. Seed missing slots, then rerun
       -- ordinary placement and replay with the remaining two grants.
       guard multi
       let (seed,_) ← (pairOffers s start goals pins rs).run reserve
-      let (layout,_) ← augment frame ds s.queries s.checks start count idx goals pins seed reserve (wide frame start seed)
-      return ← finish (← check layout)
+      let (layout,backup) ← augment frame ds s.queries s.checks start count idx goals pins seed reserve (wide frame start seed)
+      return ← publish backup.unspent (← check layout)
   else failure
 
 #print axioms compile

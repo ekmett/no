@@ -45,13 +45,16 @@ structure Candidate where
   literals : Requests := []
   guards : List Condition := []
   samples : List Sample := []
+  -- An indirect pinned binding must reach an earlier opaque name.
+  redirect : Option (Nat × Nat) := none
 
 def Candidate.key (c : Candidate) := (c.actual,c.term)
-def Candidate.direct (c : Candidate) := c.immediate && c.captures.isNone && c.guards.isEmpty && c.samples.isEmpty
+def Candidate.direct (c : Candidate) :=
+  c.immediate && c.captures.isNone && c.guards.isEmpty && c.samples.isEmpty && c.redirect.isNone
 def Candidate.requirements (c : Candidate) := c.needs ++ (c.captures.getD {}).names
 def Candidate.numbers (c : Candidate) := c.literals ++ (c.captures.getD {}).literals
 def Candidate.base (c : Candidate) :=
-  {c with captures := none, template := none, templateFuel := 0}
+  {c with captures := none, template := none, templateFuel := 0, redirect := none}
 
 def Candidate.form (c : Candidate) := c.template.getD (Template.fixed c.term)
 
@@ -73,8 +76,9 @@ def Candidate.label (c : Candidate) : Nat :=
   | _ => 0
 
 def Candidate.links (c : Candidate) :=
-  c.requirements.map (fun (k,v) => (k,Label.name v)) ++
-  c.numbers.map (fun (k,n) => (k,Label.number n))
+  c.redirect.toList.map (fun (k,v) => (k,Label.name v)) ++
+    (c.requirements.map (fun (k,v) => (k,Label.name v)) ++
+     c.numbers.map (fun (k,n) => (k,Label.number n)))
 
 abbrev Row := List Candidate
 
@@ -172,7 +176,7 @@ def assemble (start stop : Nat) (goal t : Raw) (binding : Bool)
   let (asks,nums) ← matchResult start stop (!binding) mixed goal ty
   let direct := spineFuel.isNone && domain.isEmpty && forwardOnly start goal ty &&
     asks.all (fun (i,j) => asks.lookup i == some j)
-  return ⟨t,goal,domain ++ asks,direct,binding,none,spineFuel,none,0,literals ++ nums,guards,[]⟩
+  return ⟨t,goal,domain ++ asks,direct,binding,none,spineFuel,none,0,literals ++ nums,guards,[],none⟩
 
 def offer (rows : Array Entry) (start stop : Nat) (goal t : Raw) (binding : Bool)
     (spineFuel : Option Nat) (test : Nat → Bool := fun _ => true) : Option Candidate := do
@@ -221,12 +225,12 @@ def Site.numeral (g : Site) (rows : Array Entry) (start count : Nat) : Raw → O
   | .decide => do
     guard g.pattern.isNone
     let gs ← decisionGuards rows start g.stop g.ty
-    let c : Candidate := ⟨.decide,g.ty,[],false,g.binding,none,none,none,0,[],gs,[]⟩
+    let c : Candidate := ⟨.decide,g.ty,[],false,g.binding,none,none,none,0,[],gs,[],none⟩
     guard (admissible start count g c)
     return c
   | .num n => do
     guard (g.binding ∧ g.ty = .nat ∧ n < 2^256)
-    return ⟨.num n,.nat,[],false,true,none,none,none,0,[],[],[]⟩
+    return ⟨.num n,.nat,[],false,true,none,none,none,0,[],[],[],none⟩
   | .atom j => do
     guard (LFRelative.inScope g.stop (.atom j))
     let ty ← Schema.prior rows g.stop j
@@ -234,7 +238,7 @@ def Site.numeral (g : Site) (rows : Array Entry) (start count : Nat) : Raw → O
     guard (!ls.isEmpty)
     guard (xs.all fun (k,v) => decide (k < count ∧ v < start+3+count))
     guard (ls.all fun (k,_) => decide (k < count))
-    return ⟨.atom j,g.ty,xs,false,g.binding,none,none,none,0,ls,[],[]⟩
+    return ⟨.atom j,g.ty,xs,false,g.binding,none,none,none,0,ls,[],[],none⟩
   | _ => none
 
 -- A whole scalar function and a named proof using one of its
@@ -242,13 +246,13 @@ def Site.numeral (g : Site) (rows : Array Entry) (start count : Nat) : Raw → O
 def Site.sampled (g : Site) (rows : Array Entry) (start count : Nat) : Raw → Option Candidate
   | .lam b => do
     guard (g.binding && Scalar.accepts g.ty (.lam b) && LFRelative.inScope g.stop (.lam b))
-    return ⟨.lam b,g.ty,[],false,true,none,none,none,0,[],[],[]⟩
+    return ⟨.lam b,g.ty,[],false,true,none,none,none,0,[],[],[],none⟩
   | .atom j => do
     guard (!g.binding && g.pattern.isNone && LFRelative.inScope g.stop (.atom j))
     let ty ← Schema.prior rows g.stop j
     let xs ← observe start count g.ty ty
     guard (!xs.isEmpty)
-    return ⟨.atom j,g.ty,[],false,false,none,none,none,0,[],[],xs⟩
+    return ⟨.atom j,g.ty,[],false,false,none,none,none,0,[],[],xs,none⟩
   | _ => none
 
 def Site.registeredCandidate (g : Site) (rows : Array Entry) (start count : Nat)
@@ -348,6 +352,29 @@ def pinned (pins : Schema.Pins) (rows : List Row) : Bool :=
     match pins[i]?.join with
     | none => true
     | some j => row.all fun c => decide (c.term = .atom j)
+
+-- A pin denotes an opaque name. A candidate using an earlier
+-- binding must itself carry a request for exactly that endpoint.
+def redirects (start : Nat) (pins : Schema.Pins) (rows : List Row) : Bool :=
+  rows.zipIdx.all fun (row,i) =>
+    row.all fun c =>
+      match pins[i]?.join,c.redirect with
+      | none,none => true
+      | some j,none => decide (c.term = .atom j)
+      | some j,some (k,v) => decide (k < i ∧ c.term = .atom (start+3+k) ∧ v = j)
+      | _,_ => false
+
+def transportable (ds : Array Entry) (t : Raw) : Bool :=
+  Schema.formed ds ds.size t || (LFRelative.Object.supported t &&
+    match LFRelative.Object.head t with
+    | some (i,n+1) => ds[i]?.any fun d =>
+      decide ((Eliminators.telescope d.ty).1.length = n+1 ∧ (Eliminators.telescope d.ty).2 = .universe)
+    | _ => false)
+
+def checkedPins (s : Schedule) (start : Nat) (pins : Schema.Pins) (rows : List Row) :=
+  pinned pins rows || (redirects start pins rows &&
+    let ds := s.decls.toArray
+    s.queries.all fun q => q.arity != 0 || transportable ds q.goal)
 
 structure Demand where
   site : Nat
@@ -677,7 +704,7 @@ structure Problem (s : Schedule) where
   size : rows.length = s.targets.length + s.queries.length
   ready : ∃ fuel init rem pins,
     validate s.decls.toArray start (remaining s (start+s.targets.length)) fuel init = some (rem,pins) ∧
-    pins.size ≤ s.targets.length ∧ pinned pins rows
+    pins.size ≤ s.targets.length ∧ checkedPins s start pins rows
   formed : (LFRelative.formation s.decls.toArray s.decls 0 LFRelative.allowance).isSome
   checked : registered s start rows
   observed : Numerals.Verified s start rows

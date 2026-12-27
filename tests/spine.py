@@ -488,6 +488,33 @@ with tempfile.TemporaryDirectory() as tmp:
                 full.write_text(row)
                 run(lean, "--link-spine", source, plan, full, dag, reject=row != own)
 
+    # Each position before item may stand for y. A candidate that
+    # actually picks it must also pay for the path to y.
+    family = ("a : type\nx : a\ny : a\np : a -> type\npx : p x\npy : p y\n"
+              "%synth first : a\n%synth middle : a\n%synth item : a\n"
+              "r : (0 i : a) -> p i -> type\nfx : r x px\nfy : r y py\n")
+    query = "%query r item py\n"
+    for assertion in ("", "%check py : p first\n"):
+        plan_for(family + assertion + query)
+        choices = [selected_graph(f"first = y\nmiddle = {middle}\nitem = {item}\n"
+                                  "%check fy : (r item py)\n")
+                   for middle, item in (("x", "y"), ("x", "first"),
+                                        ("y", "middle"), ("first", "middle"))]
+        check_openings(choices)
+        for graph, row in choices:
+            readback(row, relative=True, expected_graph=graph)
+    source.write_text(family + query + "%query r item px\n")
+    run(lean, "--spine-values", source, reject=True)
+
+    # A broad alias menu can exceed capacity. The smaller plan must
+    # still represent direct choices and unrelated earlier aliases.
+    prefix = "".join(f"%synth earlier{i} : a\n" for i in range(24))
+    plan_for(family.replace("%synth first : a\n", prefix) + query)
+    earlier = "earlier0 = x\n" + "".join(
+        f"earlier{i+1} = earlier{i}\n" for i in range(23))
+    graph, row = selected_graph(earlier + "middle = earlier23\nitem = y\n%check fy : (r item py)\n")
+    readback(row, relative=True, expected_graph=graph)
+
     # Many declarations, but only one possible input per arrow.
     # Check all heads across bindings, ground queries and an open query.
     plan_for("a : type\nx : a\nb : type\nunused : type\np : a -> type\ninput : b\n" +

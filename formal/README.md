@@ -1704,6 +1704,20 @@ disjoint selector keys. The plan retains the original goal and
 term. These checks do not search an integer interval or solve
 arithmetic equations.
 
+Checking the type of a ground query can require one binding to
+equal an opaque name. For example, given `r : (0 i : a) -> p i -> type`
+and `py : p y`, the goal `r item py` requires `item` to resolve to `y`.
+The planner keeps the direct choice. With room and work left, it can
+also offer an earlier binding as the body of `item`. Selecting that
+candidate adds an equality on the earlier binding's resolved value.
+
+[The formation proof](LFSequencePins.lean) replaces each direct
+unfolding used to check the query with a path through the actual
+selected bodies. The term, grades and operands remain unchanged.
+This extension checks the original saturated family application at
+`type`. Opaque declarations and binding goals in this plan still
+use strict formation.
+
 The plan stores local equalities and their auxiliary positions,
 without a table of complete answers. Only the binding block supplies
 definitions for index conversion. Publication runs no witness search.

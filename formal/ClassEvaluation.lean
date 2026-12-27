@@ -39,12 +39,13 @@ theorem elim_above (r : Registration) {i : Nat} (h : hiddenKey r < i) :
     (environment r).elim i = none := by
   simp [environment,Nat.ne_of_gt h,Nat.not_lt.mpr (Nat.le_of_lt h)]
 
-theorem forward_extend {base ext : Prefix}
-    (bodies : ∀ i b, base.body i = some b → ext.body i = some b)
+-- The target may need several steps to expose a source body.
+theorem forward_simulation {base ext : Prefix}
+    (bodies : ∀ i b, base.body i = some b → Forward ext (.atom i) b)
     (elims : ∀ i f m, base.elim i = some (f,m) → ext.elim i = some (f,m))
     (quo : base.quotient = ext.quotient) {t u} (h : Forward base t u) : Forward ext t u := by
   induction h with
-  | delta hit => exact .delta (bodies _ _ hit)
+  | delta hit => exact bodies _ _ hit
   | data hit moved => exact .data (elims _ _ _ hit) moved
   | quotient hit => exact .quotient (quo.symm.trans hit)
   | refl => exact .refl
@@ -71,6 +72,12 @@ theorem forward_extend {base ext : Prefix}
   | counter _ _ a b => exact .counter a b
   | unpack _ _ a b => exact .unpack a b
   | cases _ _ _ a b c => exact .cases a b c
+
+theorem forward_extend {base ext : Prefix}
+    (bodies : ∀ i b, base.body i = some b → ext.body i = some b)
+    (elims : ∀ i f m, base.elim i = some (f,m) → ext.elim i = some (f,m))
+    (quo : base.quotient = ext.quotient) {t u} (h : Forward base t u) : Forward ext t u :=
+  forward_simulation (fun i b eq => .delta (bodies i b eq)) elims quo h
 
 -- Stop on the first exhausted budget, even when the expression shares
 -- both children at every level. Computing dimensions on that input first
@@ -640,6 +647,7 @@ theorem toward_sound {p : Prefix} {n fuel cost : Nat} {t target u : Raw}
 
 #print axioms body_above
 #print axioms elim_above
+#print axioms forward_simulation
 #print axioms forward_extend
 #print axioms forward
 #print axioms body_source

@@ -460,6 +460,7 @@ roots = [
   "LFSequenceUnion",
   "LFSequenceUnionSound",
   "LFSequenceRows",
+  "LFSequencePins",
   "LFSequenceRowsSound",
   "LFSequenceIndex",
   "LFSequenceOptions",

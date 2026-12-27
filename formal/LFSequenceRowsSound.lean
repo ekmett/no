@@ -1,3 +1,4 @@
+import LFSequencePins
 import ChoiceJointSound
 import LFSequenceRows
 import LFSequenceFixedSound
@@ -765,7 +766,7 @@ theorem requested (p : Problem s)
       (.atom (p.start+3+k)) (.atom v) := by
   obtain ⟨keys,good⟩ := valid
   have encoded : (k,Label.name v) ∈ c.links :=
-    List.mem_append_left _ (List.mem_map.mpr ⟨_,mem,rfl⟩)
+    List.mem_append_right _ (List.mem_append_left _ (List.mem_map.mpr ⟨_,mem,rfl⟩))
   exact ⟨_,selected_key p ok atRow digit read limit endPos good encoded bounds.1,
     (resolves p ok good limit endPos bounds.2).2⟩
 
@@ -780,7 +781,7 @@ theorem requested_literal (p : Problem s)
       (.atom (p.start+3+k)) (.num n) := by
   obtain ⟨keys,good⟩ := valid
   have encoded : (k,Label.number n) ∈ c.links :=
-    List.mem_append_right _ (List.mem_map.mpr ⟨_,mem,rfl⟩)
+    List.mem_append_right _ (List.mem_append_right _ (List.mem_map.mpr ⟨_,mem,rfl⟩))
   have path := selected_key p ok atRow digit read limit endPos good encoded lt
   rwa [Label.literal _ _ small,Label.number_decode small] at path
 
@@ -1062,8 +1063,8 @@ theorem can_open (ok : ChoiceTape.Within (rows.map List.length) js) :
       obtain ⟨_,rest⟩ := ih more
       simp [choose,List.getElem?_eq_getElem lt,rest]
 
--- Formation uses a single alias step. A resolved equality can pass
--- through several definitions, so it cannot supply this premise.
+-- The original placement meets each one-step formation constraint
+-- directly. It needs no extension of the sort judgment.
 private theorem pinned_ok {pins : Schema.Pins} (p : Problem s)
     (opened : choose p.rows js = some ts) (live : s.targets.length ≤ ts.length)
     (cells : pins.size ≤ s.targets.length) (matching : pinned pins p.rows)
@@ -1091,11 +1092,65 @@ private theorem pinned_ok {pins : Schema.Pins} (p : Problem s)
   change Eliminators.aliases σ.env 1 (.atom (p.start+3+i)) = Eliminators.aliases σ.env 1 (.atom j)
   simp [Eliminators.aliases,Eliminators.expose,Eliminators.spine,Eliminators.apps,body,fixed]
 
+private theorem reached {pins : Schema.Pins} (p : Problem s)
+    (opened : choose p.rows js = some ts) (live : s.targets.length ≤ ts.length)
+    (cells : pins.size ≤ s.targets.length) (matching : redirects p.start pins p.rows)
+    (valid : Resolved.Valid (Label.base p.start) (factors p.rows) js) (endPos : Nat) :
+    Reached (scope s.decls.toArray (history p.start ts s.targets.length endPos))
+      p.start pins := by
+  intro i j request lo hi
+  have inside := (Array.getElem?_eq_some_iff.mp request).choose
+  have before : i < s.targets.length := by omega
+  have row := List.getElem?_eq_getElem (l:=p.rows) (i:=i) (by rw [p.size]; omega)
+  obtain ⟨k,c,digit,found,term⟩ := pick opened row
+  have all := List.all_eq_true.mp matching (_,i) (List.mem_zipIdx_iff_getElem?.mpr row)
+  have link := List.all_eq_true.mp all c (List.mem_of_getElem? found)
+  have body : (scope s.decls.toArray (history p.start ts s.targets.length endPos)).env.body
+      (p.start+3+i) = some c.term := by
+    rw [show p.start+3+i=p.start+i+3 by omega]
+    rw [(LFRelative.Sequence.scope_at ..).2,history_body live]
+    simp [before,term]
+  cases test : c.redirect with
+  | none =>
+    simp [request,test] at link
+    exact .delta (link ▸ body)
+  | some pair =>
+    obtain ⟨m,v⟩ := pair
+    simp [request,test] at link
+    obtain ⟨lt,termEq,rfl⟩ := link
+    obtain ⟨keys,good⟩ := valid
+    have mem : (m,Label.name v) ∈ c.links := by simp [Candidate.links,test]
+    have path := selected_key p opened row digit found (Nat.le_refl _) endPos good mem (by omega)
+    rw [Label.prior hi,Label.name_decode] at path
+    exact .trans (.delta (termEq ▸ body)) path
+
+private theorem pin_view {pins : Schema.Pins} (p : Problem s)
+    (opened : choose p.rows js = some ts) (live : s.targets.length ≤ ts.length)
+    (cells : pins.size ≤ s.targets.length) (matching : checkedPins s p.start pins p.rows)
+    (valid : Resolved.Valid (Label.base p.start) (factors p.rows) js) (endPos : Nat) :
+    let past := history p.start ts s.targets.length endPos
+    let σ := scope s.decls.toArray past
+    ∃ env, Schema.Holds {σ with env} p.start pins ∧
+      ∀ q ∈ s.queries, q.arity = 0 → past.size = s.decls.length →
+        ({σ with env} : Eliminators.Signature).formed q.goal = some .object →
+          LFRelative.FormedObject σ q.goal := by
+  dsimp only
+  rcases Bool.or_eq_true_iff.mp matching with direct|extra
+  · exact ⟨_,pinned_ok p opened live cells direct endPos,fun _ _ _ _ h => .strict h⟩
+  obtain ⟨allowed,ready⟩ := Bool.and_eq_true_iff.mp extra
+  let σ := scope s.decls.toArray (history p.start ts s.targets.length endPos)
+  refine ⟨(shortcuts σ p.start pins).env,shortcut_pins (σ:=σ) rfl,?_⟩
+  intro q mem ground size hit
+  have goal := List.all_eq_true.mp ready q mem
+  simp only [ground,bne_self_eq_false,Bool.false_or] at goal
+  exact (reached p opened live cells allowed valid endPos).formed (by simpa using size) goal hit
+
 private theorem validate_ok {gs : List Site} {fuel rem : Nat} {init out : Schema.Pins}
     (hit : validate ds start gs fuel init = some (rem,out)) (past : History)
-    (ok : Schema.Holds (scope ds past) start out) :
-    Schema.Holds (scope ds past) start init ∧ ∀ g ∈ gs, past.size = g.stop →
-      InScope g.stop g.ty ∧ ∃ k, (scope ds past).formed g.ty = some k ∧
+    {env : Eliminators.Prefix} (ok : Schema.Holds {scope ds past with env} start out) :
+    Schema.Holds {scope ds past with env} start init ∧ ∀ g ∈ gs, past.size = g.stop →
+      InScope g.stop g.ty ∧ ∃ k,
+        (if g.binding then scope ds past else {scope ds past with env}).formed g.ty = some k ∧
         (g.binding = false → k = .object) := by
   induction gs generalizing fuel init with
   | nil => cases hit; exact ⟨ok,by simp⟩
@@ -1107,20 +1162,26 @@ private theorem validate_ok {gs : List Site} {fuel rem : Nat} {init out : Schema
     rw [List.forall_mem_cons]
     unfold inspectSite at checked
     split at checked
-    · obtain ⟨⟨c,l⟩,done,same⟩ := Option.bind_eq_some_iff.mp checked
+    case isTrue yes =>
+      rw [if_pos yes]
+      obtain ⟨⟨c,l⟩,done,same⟩ := Option.bind_eq_some_iff.mp checked
       cases same
       exact ⟨after,fun size => ⟨Schema.classify_scope done,k,Schema.classify_ok done past size,more.1⟩,tail⟩
-    · obtain ⟨inside,formed,_,before⟩ := Schema.classifyWith_ok checked after
+    case isFalse no =>
+      rw [if_neg no]
+      obtain ⟨inside,formed,_,before⟩ := Schema.classifyWith_ok checked after
       refine ⟨before,fun size => ⟨inside,k,?_,more.1⟩,tail⟩
       rw [← size] at formed
       exact formed
 
--- Only installed bindings enter the history. A query shares the
--- completed signature with every other query.
+-- Bindings retain strict formation. Only query goals at the
+-- completed signature can use the proof through resolved pins.
 def Proven (s : Schedule) (start : Nat) (ts : List Raw) (count stop : Nat)
-    (goal term : Raw) : Prop :=
+    (goal term : Raw) (query := false) : Prop :=
   let σ := scope s.decls.toArray (history start ts count stop)
-  InScope stop goal ∧ σ.formed goal = some .object ∧ InScope stop term ∧
+  InScope stop goal ∧
+    (if query then LFRelative.FormedObject σ goal else σ.formed goal = some .object) ∧
+    InScope stop term ∧
     ∃ u, Derives σ term goal u ∧ Usage.run u [] = some []
 
 -- Original binding ordinals determine the exact terms installed
@@ -1209,7 +1270,7 @@ structure Answers (s : Schedule) (start : Nat) (ts gs : List Raw) : Prop where
     gs[s.targets.length+j]? = some a ∧ ts[s.targets.length+j]? = some t ∧
     LFRelative.Sequence.Realizes
       (scope s.decls.toArray (history start ts s.targets.length s.decls.length)) q a ∧
-    Proven s start ts s.targets.length s.decls.length a t
+    Proven s start ts s.targets.length s.decls.length a t true
 
 def Established (s : Schedule) : Prop := ∃ start ts gs, Answers s start ts gs
 
@@ -1223,7 +1284,7 @@ theorem Problem.answers (p : Problem s)
   have total := len.trans p.size
   have live : s.targets.length ≤ ts.length := by omega
   obtain ⟨_,_,_,_,ready,cells,matching⟩ := p.ready
-  have selected := pinned_ok p opened live cells matching
+  have selected := pin_view p opened live cells matching (Tier.valid valid)
   refine ⟨p.order,p.bound,total,?_,?_,?_,p.cleared valid opened,?_⟩
   · intro j d _ hit
     obtain ⟨_,formation⟩ := Option.isSome_iff_exists.mp p.formed
@@ -1246,7 +1307,8 @@ theorem Problem.answers (p : Problem s)
       apply List.mem_map.mpr
       refine ⟨(d,j),List.mem_iff_getElem?.mpr ⟨j-finish,?_⟩,rfl⟩
       simp [List.getElem?_zipIdx,List.getElem?_drop,Nat.add_sub_of_le (show finish ≤ j from later),slot]
-    obtain ⟨inside,k,formed,_⟩ := (validate_ok ready _ (selected j)).2 _ mem (history_size live later)
+    obtain ⟨_,ok,_⟩ := selected j
+    obtain ⟨inside,k,formed,_⟩ := (validate_ok ready _ ok).2 _ mem (history_size live later)
     exact ⟨inside,k,formed⟩
   · intro j q slot
     have lt := (List.getElem?_eq_some_iff.mp slot).choose
@@ -1264,19 +1326,20 @@ theorem Problem.answers (p : Problem s)
     · have mem : Site.mk s.decls.length q.goal false none ∈ remaining s (p.start+s.targets.length) :=
         List.mem_append_right _ (List.mem_map.mpr ⟨q,List.mem_filter.mpr
           ⟨List.mem_of_getElem? slot,by simp [closed]⟩,rfl⟩)
+      obtain ⟨_,ok,finish⟩ := selected s.decls.length
       obtain ⟨inside,k,formed,sort⟩ :=
-        (validate_ok ready _ (selected s.decls.length)).2 _ mem size
+        (validate_ok ready _ ok).2 _ mem size
       have eq : k = .object := sort rfl
       subst k
       have same : c.actual = q.goal := by simp [localCheck,closed] at auth; exact auth.1
       exact ⟨by simp [LFRelative.Sequence.Realizes,closed,same],
-        same.symm ▸ inside,same.symm ▸ formed,typed⟩
+        same.symm ▸ inside,same.symm ▸ finish q (List.mem_of_getElem? slot) closed size formed,typed⟩
     · cases ck : c.captures with
       | none =>
         obtain ⟨_,matched⟩ := p.tested slotRow (List.mem_of_getElem? read) ck (q:=q)
           (by simp [siteAt,slot,Nat.not_lt_of_ge (Nat.le_add_right s.targets.length j),closed])
         obtain ⟨inside,formed,real⟩ := fitsQuery_ok matched _ (by simpa using size)
-        exact ⟨real,by simpa using inside,formed,typed⟩
+        exact ⟨real,by simpa using inside,LFRelative.FormedObject.strict formed,typed⟩
       | some extras =>
         have matched : aliasNeeds s.decls.toArray p.start s.targets.length q c.actual =
             some extras := by simpa [localCheck,closed,ck] using auth
@@ -1297,16 +1360,16 @@ theorem Problem.answers (p : Problem s)
             (by rw [Candidate.numbers,ck]; exact List.mem_append_right c.literals need)
             earlier small,.refl⟩
         obtain ⟨inside,formed,real⟩ := aliasNeeds_ok matched _ (by simpa using size) joins nums
-        exact ⟨real,by simpa using inside,formed,typed⟩
+        exact ⟨real,by simpa using inside,LFRelative.FormedObject.strict formed,typed⟩
 
-theorem Proven.meaning {count : Nat} (h : Proven s start ts count stop goal t)
+theorem Proven.meaning {count : Nat} {query : Bool} (h : Proven s start ts count stop goal t query)
     (lim : count ≤ ts.length) (room : start+count ≤ stop) :
     let σ := scope s.decls.toArray (history start ts count stop)
     ∃ u, (∀ j, σ.globals (j+3) =
         if j < stop then s.decls[j]?.map Entry.ty else none) ∧
       (∀ j, σ.env.body (j+3) =
         if start ≤ j ∧ j < start+count then ts[j-start]? else none) ∧
-      σ.formed goal = some .object ∧ EventText.Subject.Replay.Has σ t goal u ∧
+      (if query then LFRelative.FormedObject σ goal else σ.formed goal = some .object) ∧ EventText.Subject.Replay.Has σ t goal u ∧
       Usage.run u [] = some [] := by
   obtain ⟨_,formed,_,u,typed,usage⟩ := h
   refine ⟨_,?_,?_,formed,typed.has,usage⟩
@@ -1341,7 +1404,7 @@ theorem Answers.query (ok : Answers s start ts gs) {q : LFRelative.Sequence.Quer
       (∀ j, σ.globals (j+3) = s.decls[j]?.map Entry.ty) ∧
       (∀ j, σ.env.body (j+3) =
         if start ≤ j ∧ j < start+s.targets.length then ts[j-start]? else none) ∧
-      LFRelative.Sequence.Realizes σ q a ∧ σ.formed a = some .object ∧
+      LFRelative.Sequence.Realizes σ q a ∧ LFRelative.FormedObject σ a ∧
       EventText.Subject.Replay.Has σ t a u ∧ Usage.run u [] = some [] := by
   obtain ⟨a,t,actual,term,real,typed⟩ := ok.queries i q hit
   obtain ⟨u,visible,body,checked⟩ := typed.meaning (by rw [ok.size]; omega) ok.bound

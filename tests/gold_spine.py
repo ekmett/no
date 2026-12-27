@@ -1771,7 +1771,15 @@ fact : r y py
     read_caller(source)
     choose_item("y", "middle")
     run(lean, "--link-spine", source, plan, record, dag, reject=True)
+    record.write_bytes(run(lean, "--spine-values", dag, source))
+    run(lean, "--link-spine", source, plan, record, dag)
+    read_caller(source)
     record.unlink()
+    issue(source, "plain")
+    dag.unlink()
+    verify(source, "plain", claim=claim)
+    proof.unlink()
+    plan.write_bytes(run(lean, "--spine-plan", source))
 
     # Both projections have type a, but only the first makes py an
     # inhabitant of p item. A supplied failure cannot trigger search.
