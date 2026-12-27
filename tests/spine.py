@@ -790,6 +790,24 @@ with tempfile.TemporaryDirectory() as tmp:
     plan_for(marks + "%check decide : lt m n\n")
     run(lean, "--spine-values", dag, source, reject=True)
 
+    # Each late check uses just one of two broad rows. The other
+    # body stays selectable at its original ordinal.
+    broad = ("a : type\nb : type\n" +
+             "".join(f"x{i} : a\ny{i} : b\n" for i in range(80)) +
+             "p : a -> type\nq : b -> type\npx : p x7\nqy : q y11\n"
+             "%synth u : a\n%synth v : b\n")
+    for assertion, pairs in (("px : p u", [(7, 0), (7, 79)]),
+                             ("qy : q v", [(0, 11), (79, 11)])):
+        plan_for(broad + f"%check {assertion}\n")
+        choices = [selected_graph(f"u = x{x}\nv = y{y}\n") for x, y in pairs]
+        check_openings(choices)
+        for graph, row in choices:
+            readback(row, relative=True, expected_graph=graph)
+        readback(relative=True)
+    # The earlier graph has no evidence for the other late check.
+    source.write_text(broad + "%check px : p u\n")
+    run(lean, "--spine-values", dag, source, reject=True)
+
     # Each assertion sees exactly the preceding declarations. The
     # second one can use ticket, and only the final query adds a root.
     plan_for("mark : nat -> type\ntwo : mark 2\n" + natural +

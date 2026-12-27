@@ -1283,7 +1283,46 @@ private def enforce (s : Schedule) (frame start fuel : Nat) (layout : Layout sta
     have enough : sizes.length ≤ (factors layout.rows).length := by simp [sizes,factors]; omega
     simp [tier,Tier.lower,layout.lowered,enough,guard,h]
   return ⟨(⟨tier,layout.rows,q,placed,layout.active,layout.sampled⟩,result.coverage),
-    .inr ⟨layout.tier,left,rfl,rfl⟩⟩
+    .inr (.inl ⟨layout.tier,left,rfl,rfl⟩)⟩
+
+-- This path uses only an unspent replay grant. A failed public width
+-- check precedes all joint replay and none of the usual layouts worked.
+-- Pay for the prefix scan, row ordinals and mask construction before
+-- distributing the remaining allowance over individual candidates.
+private def sparse (s : Schedule) (frame start fuel : Nat) (layout : Layout start) :
+    Option {r : Layout start × Fixed.Coverage // Tested s start r.1.rows r.1.tier r.2} := do
+  let k := min (Fixed.span s start) s.targets.length
+  let visible := layout.rows.take k
+  let sizes := visible.map List.length
+  guard ((ChoiceRelation.Joint.width sizes 1).isNone)
+  let total := sizes.sum
+  let fee := s.decls.length + s.checks.length + 4*k + 3*total
+  guard (1 < k ∧ 0 < total ∧ fee < fuel)
+  let grant := (fuel-fee)/total
+  let ds := s.decls.toArray
+  for item in visible.zipIdx.attach do
+    let i := item.val.2
+    let row := item.val.1
+    let mask := Fixed.oneMask ds s.checks start i grant row
+    unless mask.any id do continue
+    let ⟨q,h⟩ ← (ChoiceRelation.Joint.atRow layout.reduced i mask).attach
+    let slots ← ChoiceRelation.Port.checkedLayout (dimensions layout.rows)
+    guard (Tier.fits frame slots q)
+    let tier := Tier.unary layout.tier i mask
+    have inPrefix : visible[i]? = some row := List.mem_zipIdx_iff_getElem?.mp item.property
+    have lt := (List.getElem?_eq_some_iff.mp inPrefix).choose
+    have seen : i < k ∧ i < layout.rows.length := by
+      simp [visible] at lt
+      omega
+    have valid : i < s.targets.length := Nat.lt_of_lt_of_le seen.1 (Nat.min_le_right ..)
+    have placed : tier.lower (Label.base start) (factors layout.rows) = some q := by
+      have enough : i < (factors layout.rows).length := by simpa [factors] using seen.2
+      simp [tier,Tier.lower,layout.lowered,enough,guard,h]
+    have slot : layout.rows[i]? = some row := by
+      simpa [visible,List.getElem?_take,seen.1] using inPrefix
+    return ⟨(⟨tier,layout.rows,q,placed,layout.active,layout.sampled⟩,.incomplete),
+      .inr (.inr ⟨layout.tier,i,row,grant,valid,slot,rfl,rfl⟩)⟩
+  failure
 
 private inductive Stage where
   | names
@@ -1481,7 +1520,8 @@ def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
       <|> previous.map (·,{})
     let check := enforce s frame start reserve
     let ⟨⟨⟨tier,rs,p,ok,active,sampled⟩,status⟩,tested⟩ ←
-      check layout <|> backup.fixed.bind check <|> backup.first.bind check
+      check layout <|> backup.fixed.bind check <|> backup.first.bind check <|>
+        sparse s frame start reserve layout
     if h : rs.length = count + s.queries.length then
       if c : Numerals.fused s start rs ∧ pins.size ≤ count ∧ pinned pins rs then
         have ⟨registered,observed⟩ := (Numerals.fused_iff s start rs).mp c.1

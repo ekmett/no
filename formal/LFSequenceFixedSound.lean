@@ -1,3 +1,4 @@
+import LFSequenceHistory
 import LFSequenceFixed
 import LFRelativeChainSound
 import ChoiceExact
@@ -31,6 +32,38 @@ theorem run_ok (hit : run ds start count terms checks fuel = some true) :
       generalize LFRelative.Sequence.fixedAt .. = r at typed ⊢
       cases r <;> cases typed; rfl
     exact ⟨⟨inc.1,inc.2.1,(LFRelative.Sequence.fixedAt_ok accepted).2⟩, ih rest⟩
+
+theorem runOne_ok {slot left : Nat} {term : Raw}
+    (hit : runOne ds start slot term checks fuel = some left) :
+    ∀ c ∈ checks, start < c.stop ∧ c.stop ≤ ds.size ∧
+      ∀ full : LFRelative.Sequence.History, full.size = c.stop →
+        (slot < c.stop → full[slot]?.join = some term) → FixedAt ds full c := by
+  induction checks generalizing fuel with
+  | nil => simp
+  | cons c cs ih =>
+    rw [runOne] at hit
+    obtain ⟨_,inc,hit⟩ := Option.bind_eq_some_iff.mp hit
+    obtain ⟨_,atomic,hit⟩ := Option.bind_eq_some_iff.mp hit
+    obtain ⟨_,typed,rest⟩ := Option.bind_eq_some_iff.mp hit
+    split at rest <;> try contradiction
+    rename_i after
+    obtain ⟨n,passed,more⟩ := Option.bind_eq_some_iff.mp rest
+    simp [guard] at inc
+    rw [List.forall_mem_cons]
+    refine ⟨⟨inc.1,inc.2.1,?_⟩,ih more⟩
+    intro full size chosen
+    have accepted : LFRelative.Sequence.fixedAt ds
+        ((Array.replicate c.stop none).setIfInBounds slot (some term)) c after = .ok n := by
+      generalize LFRelative.Sequence.fixedAt .. = r at passed ⊢
+      cases r <;> cases passed; rfl
+    have head : c.atomic := by
+      unfold LFRelative.Sequence.Check.atomic
+      simp [guard] at atomic
+      split at atomic <;> grind
+    exact (LFRelative.Sequence.fixedAt_ok accepted).2.extend_classified head
+      (LFRelative.Sequence.AddsBodies.singletonIf size chosen) typed
+
+#print axioms runOne_ok
 
 -- One original ordinal per report bit. Unknown never counts as a
 -- checked failure and never receives a bit that can verify a proof.

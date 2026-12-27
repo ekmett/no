@@ -362,6 +362,8 @@ def Tier.Wide (rows : List Row) (keep : Candidate → Bool) (js : List Nat) : Ti
   | .immediate => False
   | .joint prior ns mask => prior.Wide rows keep js ∧
       ∃ ks, Fixed.original keep rows js = some ks ∧ Joint.Accepted ns mask ks
+  | .unary prior i mask => prior.Wide rows keep js ∧
+      ∃ ks, Fixed.original keep rows js = some ks ∧ Joint.AtRow i mask ks
   | _ => True
 
 -- With just one binding the previous filtered flag and the joint
@@ -401,8 +403,12 @@ private theorem restore_tier {tier : Tier} {ks q} {keep : Candidate → Bool}
   | observed =>
     obtain ⟨_,_,lower,_⟩ := Tier.observed_lower ordered
     exact ⟨kept,guarded (Resolved.pairLower_earlier lower),seen⟩
-  | joint prior ns mask ih =>
-    obtain ⟨_,lower,_⟩ := Tier.joint_lower ordered
+  | joint prior _ _ ih | unary prior _ _ ih =>
+    have ok : ∃ p, prior.lower base (factors rows) = some p := by
+      first
+      | exact (Tier.joint_lower ordered).imp fun _ h => h.1
+      | exact (Tier.unary_lower ordered).2.imp fun _ h => h.1
+    obtain ⟨_,lower⟩ := ok
     obtain ⟨_,same,accepted⟩ := wide.2
     cases Option.some.inj (original.symm.trans same)
     exact ⟨ih wide.1 lower guarded seen,accepted⟩

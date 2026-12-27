@@ -66,6 +66,7 @@ def Tier.Valid (tier : Tier) (base : Nat) (rows : List Resolved.Data) (js : List
       Active checks js (Resolved.computed base rows js) ∧ Observe.Holds ds js
 
   | .joint prior ns mask => prior.Valid base rows js ∧ Joint.Accepted ns mask js
+  | .unary prior i mask => prior.Valid base rows js ∧ Joint.AtRow i mask js
 
 namespace Tier
 variable {base : Nat} {rs : List Resolved.Data} {js full : List Nat}
@@ -86,6 +87,11 @@ theorem joint_lower {prior ns mask}
   simp [Tier.lower,Option.bind_eq_some_iff,guard] at hit
   exact hit.2
 
+theorem unary_lower {prior i mask}
+    (hit : (Tier.unary prior i mask).lower base rs = some q) :
+    i < rs.length ∧ ∃ p, prior.lower base rs = some p ∧ Joint.atRow p i mask = some q := by
+  simpa [Tier.lower,Option.bind_eq_some_iff,guard] using hit
+
 private theorem fitsPrefix {prior ns mask}
     (hit : (Tier.joint prior ns mask).lower base rs = some q) :
     ns.length ≤ rs.length := by
@@ -98,7 +104,7 @@ private theorem keep {ns : List Nat} {mask n} (le : ns.length ≤ n) :
 
 theorem samples (h : tier.Valid base rs js) : Observe.Holds tier.observers js := by
   induction tier with
-  | joint _ _ _ ih => exact ih h.1
+  | joint _ _ _ ih | unary _ _ _ ih => exact ih h.1
   | observed => exact h.2.2
   | _ => simp [observers,Observe.Holds]
 
@@ -108,6 +114,7 @@ theorem valid (h : tier.Valid base rs js) : Resolved.Valid base rs js := by
   · exact h
   · exact h.1
   · exact h.1
+  · rename_i ih; exact ih h.1
   · rename_i ih; exact ih h.1
 
 theorem holds (hit : tier.lower base rs = some q) (h : tier.Valid base rs js)
@@ -129,6 +136,9 @@ theorem holds (hit : tier.lower base rs = some q) (h : tier.Valid base rs js)
   | joint _ _ _ ih =>
     obtain ⟨_,prev,_⟩ := joint_lower hit
     exact ih prev h.1
+  | unary _ _ _ ih =>
+    obtain ⟨_,_,prev,_⟩ := unary_lower hit
+    exact ih prev h.1
 
 theorem lower_complete (hit : tier.lower base rs = some q) (ok : tier.Valid base rs js) :
     ChoiceRelation.Valid q.sizes q.tests (q.lift js) ∧ (q.lift js).take rs.length = js := by
@@ -148,6 +158,14 @@ theorem lower_complete (hit : tier.lower base rs = some q) (ok : tier.Valid base
       (by simpa [Resolved.widths] using (valid ok.1).choose_spec.within.length_eq)⟩
     rw [Joint.lower_lift last]
     exact (Joint.lower_complete last good passed).1
+
+  · rename_i prior i mask ih
+    obtain ⟨before,p,prev,last⟩ := unary_lower hit
+    obtain ⟨good,same⟩ := ih prev ok.1
+    have passed := (Joint.atRow_take (js:=p.lift js) (mask:=mask) before).mp (by rw [same]; exact ok.2)
+    refine ⟨?_,Joint.atRow_prefix last same⟩
+    rw [Joint.atRow_lift last]
+    exact Joint.atRow_complete last good passed
 
 theorem lower_exact (hit : tier.lower base rs = some q) :
     ChoiceRelation.Valid q.sizes q.tests full ↔
@@ -181,6 +199,17 @@ theorem lower_exact (hit : tier.lower base rs = some q) :
       rw [←same]
       exact (lower_complete hit ok).1
 
+  · rename_i ih
+    obtain ⟨before,p,prev,last⟩ := unary_lower hit
+    constructor
+    · intro checked
+      obtain ⟨pre,met⟩ := (Joint.atRow_exact last).mp checked
+      obtain ⟨old,eq⟩ := (ih prev).mp pre
+      exact ⟨⟨old,(Joint.atRow_take before).mpr met⟩,by rw [Joint.atRow_lift last,eq]⟩
+    · rintro ⟨ok,same⟩
+      rw [←same]
+      exact (lower_complete hit ok).1
+
 theorem lower_prefix (hit : tier.lower base rs = some q) (len : js.length = rs.length) :
     (q.lift js).take rs.length = js := by
   induction tier generalizing q
@@ -192,6 +221,9 @@ theorem lower_prefix (hit : tier.lower base rs = some q) (len : js.length = rs.l
   · rename_i ih
     obtain ⟨p,prev,last⟩ := joint_lower hit
     exact Joint.lower_prefix last (ih prev) len
+  · rename_i ih
+    obtain ⟨_,_,prev,last⟩ := unary_lower hit
+    exact Joint.atRow_prefix last (ih prev)
 end Tier
 
 variable {s : Schedule} {ds : Array Entry} {rows : List Row} {ts : List Raw}
@@ -1121,20 +1153,41 @@ private theorem Fixed.selection (opened : choose rows js = some ts) (k : Nat) :
 theorem Problem.cleared (p : Problem s)
     (valid : p.tier.Valid (Label.base p.start) (factors p.rows) js)
     (opened : choose p.rows js = some ts) : Fixed.Cleared s p.start ts := by
-  rcases p.testing with ⟨empty,_⟩ | ⟨prior,fuel,tier,_⟩
+  rcases p.testing with ⟨empty,_⟩ | ⟨prior,fuel,tier,_⟩ | ⟨prior,i,row,grant,visible,atRow,tier,_⟩
   · simp [Fixed.Cleared,empty]
-  rw [tier,Tier.Valid] at valid
-  have used := valid.2
-  have room : Fixed.span s p.start ≤ p.rows.length := by
-    rw [p.size]
-    exact Nat.le_trans Fixed.span_le (Nat.le_add_right ..)
-  unfold Joint.Accepted at used
-  rw [List.length_map,List.length_take,Nat.min_eq_left room] at used
-  obtain ⟨bounded,read⟩ := Fixed.selection opened (Fixed.span s p.start)
-  intro c mem
-  obtain ⟨before,after,ok⟩ := Fixed.mask_ok used bounded read c mem
-  refine ⟨before,after,?_⟩
-  rwa [history,List.take_take,Nat.min_eq_left (Fixed.visible_le mem)] at ok
+  · rw [tier,Tier.Valid] at valid
+    have used := valid.2
+    have room : Fixed.span s p.start ≤ p.rows.length := by
+      rw [p.size]
+      exact Nat.le_trans Fixed.span_le (Nat.le_add_right ..)
+    unfold Joint.Accepted at used
+    rw [List.length_map,List.length_take,Nat.min_eq_left room] at used
+    obtain ⟨bounded,read⟩ := Fixed.selection opened (Fixed.span s p.start)
+    intro c mem
+    obtain ⟨before,after,ok⟩ := Fixed.mask_ok used bounded read c mem
+    refine ⟨before,after,?_⟩
+    rwa [history,List.take_take,Nat.min_eq_left (Fixed.visible_le mem)] at ok
+  · rw [tier,Tier.Valid] at valid
+    obtain ⟨j,c,digit,chosen,term⟩ := pick opened atRow
+    obtain ⟨k,slot,pass⟩ := valid.2
+    cases Option.some.inj (slot.symm.trans digit)
+    rw [Fixed.oneMask,List.getElem?_map,chosen] at pass
+    obtain ⟨_,ok⟩ := Option.isSome_iff_exists.mp (Option.some.inj pass)
+    intro a mem
+    obtain ⟨before,after,typed⟩ := Fixed.runOne_ok ok a mem
+    refine ⟨before,by simpa using after,typed _ ?_ ?_⟩
+    · have len := (chosen_size opened).1
+      rw [p.size] at len
+      apply history_size <;> unfold Fixed.visible <;> omega
+    · intro present
+      have len := (chosen_size opened).1
+      rw [p.size] at len
+      have amount : Fixed.visible p.start s.targets.length a ≤ ts.length := by
+        unfold Fixed.visible
+        omega
+      rw [history_body amount]
+      rw [if_pos (by unfold Fixed.visible; omega), Nat.add_sub_cancel_left]
+      exact term
 
 #print axioms Problem.cleared
 

@@ -447,6 +447,7 @@ roots = [
   "LFSequencePropagation",
   "LFSequencePropagationSound",
   "LFSequenceFixed",
+  "LFSequenceHistory",
   "LFSequenceFixedSound",
   "LFSequenceScalar",
   "LFSequenceScalarSound",

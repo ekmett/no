@@ -402,15 +402,16 @@ inductive Tier where
       (ds : List ChoiceRelation.Observe.Demand)
 
   | joint (prior : Tier) (sizes : List Nat) (mask : List Bool)
+  | unary (prior : Tier) (slot : Nat) (mask : List Bool)
 
 def Tier.observers : Tier → List ChoiceRelation.Observe.Demand
   | .observed _ _ _ ds => ds
-  | .joint prior _ _ => prior.observers
+  | .joint prior _ _ | .unary prior _ _ => prior.observers
   | _ => []
 
 def Tier.checks : Tier → List Demand
   | .guarded cs _ _ | .observed cs _ _ _ => cs
-  | .joint prior _ _ => prior.checks
+  | .joint prior _ _ | .unary prior _ _ => prior.checks
   | _ => []
 
 def Tier.lower : Tier → Nat → List ChoiceRelation.Resolved.Data →
@@ -429,6 +430,9 @@ def Tier.lower : Tier → Nat → List ChoiceRelation.Resolved.Data →
   | .joint prior sizes mask => fun base data => do
     guard (sizes.length ≤ data.length)
     ChoiceRelation.Joint.lower (← prior.lower base data) sizes mask
+  | .unary prior i mask => fun base data => do
+    guard (i < data.length)
+    ChoiceRelation.Joint.atRow (← prior.lower base data) i mask
 
 def directRows (rs : List Row) : List Row := rs.map (List.filter Candidate.direct)
 
@@ -646,13 +650,20 @@ end Numerals
 def Fixed.columns (rows : List Row) (k : Nat) : Fixed.Columns :=
   (rows.take k).map (fun row => (row.map Candidate.term).toArray)
 
+def Fixed.oneMask (ds : Array Entry) (checks : List LFRelative.Sequence.Check)
+    (start i grant : Nat) (row : Row) :=
+  row.map fun c => (Fixed.runOne ds start (start+i) c.term checks grant).isSome
+
 def Tested (s : Schedule) (start : Nat) (rows : List Row) (tier : Tier)
     (status : Fixed.Coverage) : Prop :=
-  (s.checks = [] ∧ status = .full) ∨ ∃ prior fuel,
+  (s.checks = [] ∧ status = .full) ∨ (∃ prior fuel,
     let k := Fixed.span s start
     let sizes := (rows.take k).map List.length
     let results := Fixed.audit s start fuel (Fixed.columns rows k) sizes
-    tier = .joint prior sizes results.bits ∧ status = results.coverage
+    tier = .joint prior sizes results.bits ∧ status = results.coverage) ∨
+    ∃ prior i row grant, i < s.targets.length ∧ rows[i]? = some row ∧
+      tier = .unary prior i (Fixed.oneMask s.decls.toArray s.checks start i grant row) ∧
+      status = .incomplete
 
 structure Problem (s : Schedule) where
   start : Nat

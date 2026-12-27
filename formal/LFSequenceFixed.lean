@@ -1,4 +1,5 @@
 import LFRelativeChain
+import LFSequenceSchema
 import ChoicePartial
 import ChoiceRelation
 
@@ -90,6 +91,22 @@ def run (ds : Array Entry) (start count : Nat) (terms : List Raw) :
     let past := history start terms (visible start count c) c.stop
     let left ← (fixedAt ds past c (fuel-(c.stop+2))).toOption
     run ds start count terms cs left
+
+-- The wider fallback has no negative verdict. Successful checks
+-- in a history with one body survive every completion of that slot.
+-- An earlier assertion sees the unchanged, shorter declaration prefix.
+def runOne (ds : Array Entry) (start slot : Nat) (term : Raw) :
+    List Check → Nat → Option Nat
+  | [],fuel => some fuel
+  | c::cs,fuel => do
+    guard (start < c.stop ∧ c.stop ≤ ds.size ∧ c.stop+2 ≤ fuel)
+    guard (c.term matches .atom _ | .decide)
+    let (.object,after) ← Schema.classify ds c.stop c.goal (fuel-(c.stop+2)) | failure
+    let past := (Array.replicate c.stop none).setIfInBounds slot (some term)
+    let left ← (fixedAt ds past c after).toOption
+    runOne ds start slot term cs left
+
+#print axioms runOne
 
 -- Keep unknown outcomes distinct from checked mismatches. Every
 -- ordinal receives the same share it had before any exclusions.
