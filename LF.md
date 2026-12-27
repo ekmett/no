@@ -2819,12 +2819,14 @@ Search has a work budget. A miss leaves other callers open. Supply a graph with
 `--spine-values DAG SOURCE` to check that caller. A supplied graph or
 record never triggers a search for a replacement.
 
-An indexed caller also preserves its erased arguments. Recover a
-particular [push](examples/push.no) from the graph that chose it.
+An indexed caller also preserves its erased arguments. For
+[push](examples/push.no), the bare `cons` and its lambda expansions
+all check. The spine plan needs all four arguments. Select that
+derivation at `1111` and recover it from the graph.
 
 ```sh
 s=examples/push.no
-target/release/no --proof-graph "$s" > "$d/push.graph"
+target/release/no --synth-depth 0 --bits 1111 --proof-graph "$s" > "$d/push.graph"
 "$lean" --spine-values "$d/push.graph" "$s" > "$d/push.values"
 "$lean" --spine-proof "$d/push.values" "$s" > "$d/push.term"
 target/release/no-check --compile-proof "$d/push.term" "$s" | cmp - "$d/push.graph"

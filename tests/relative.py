@@ -166,12 +166,13 @@ elim : {0 n : idx} -> token n -o (0 p : idx -> type) -> int -o p n
                 "short : {0 k : key} -> stamp k -o " + "alpha -o " * (n - 1) + beta + "wrapped -o done k\n"
                 "post : {0 k : key} -> stamp k -o " + alpha + beta + "done k\n"
                 "%synth use : (0 k : key) -> stamp k -o ")
-    # At depth zero the key can be followed by zero, one or two
-    # ordinary operands. The next application reaches the cutoff.
+    # The expected product can accept post with its key still
+    # implicit. After binding the key, zero, one or two ordinary
+    # arguments fit the short application bound at depth zero.
     unchanged = header + alpha + beta + "done k\n"
     prefixes = {compile_graph(unchanged, body) for body in
-                ("k => post {k}", "k t => post {k} t", "k t x => post {k} t x")}
-    assert len(prefixes) == 3
+                ("post", "k => post {k}", "k t => post {k} t", "k t x => post {k} t x")}
+    assert len(prefixes) == 4
     assert run(no, "--synth-depth", "0", "--proof-graph", source) in prefixes
     addressed(unchanged, 0, prefixes, cutoff=True)
     # Move one alpha after the betas to force a permutation.

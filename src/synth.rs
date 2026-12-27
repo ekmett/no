@@ -789,6 +789,13 @@ impl Search<'_> {
                 Pi(q, dom, b, Binder::Implicit)
                     if arity != 0 || !matches!(want, Pi(_, _, _, Binder::Implicit)) =>
                 {
+                    // Once all written arguments are consumed, the expected
+                    // product can reserve this implicit slot. Visibility of
+                    // an ordinary binder need not match for LF conversion.
+                    // Let the full probe decide insertion and dictionaries.
+                    if arity == 0 && matches!(want, Pi(..)) && self.product_fits(ty, goal)? {
+                        return Ok(true);
+                    }
                     if q == Qty::Many {
                         if let Some(i) = self.carrier_var(dom) {
                             carrier = depth.checked_sub(i);

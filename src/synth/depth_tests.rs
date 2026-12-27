@@ -616,3 +616,55 @@ fn rigid_domains_distinguish_fixed_and_polymorphic_producers() -> Result<(), Str
     }
     Ok(())
 }
+
+#[test]
+fn product_goals_keep_implicit_slots_in_unapplied_results() -> Result<(), String> {
+    let base = "key : type\ndone : key -> type\n";
+    let implicit = "{0 k : key} -> done k";
+    let explicit = "(0 k : key) -> done k";
+    for (head, goal, term) in [
+        (implicit, explicit, "k => post {k}"),
+        (explicit, implicit, "k => post k"),
+    ] {
+        let src = format!("{base}post : {head}\n%synth chosen : {goal}");
+        let bare = checked(&src, "post")?;
+        let expanded = checked(&src, term)?;
+        assert_ne!(bare, expanded);
+        for depth in [Depth(0), Depth::default()] {
+            let (paths, _) = graph_rows(&src, depth)?;
+            assert!(paths.contains(&bare));
+            let winner = ordinary(&src, depth, crate::DEFAULT_STEPS)?.0;
+            assert!(paths.contains(&checked(&src, &winner)?));
+            if depth != Depth(0) || head == implicit {
+                assert!(paths.contains(&expanded));
+            }
+        }
+    }
+
+    // A preceding argument may have been written or inferred.
+    let partial = format!(
+        "{base}prefix : type\nv : prefix\npost : prefix -o {implicit}\n%synth chosen : {explicit}"
+    );
+    let inferred = "t : type -> type\nentry : {0 a : type, 0 i : a} -> t a\n\
+        %synth chosen : (0 i : nat) -> t nat";
+    for (src, body) in [(partial.as_str(), "post v"), (inferred, "entry {nat}")] {
+        let graph = checked(src, body)?;
+        assert!(graph_rows(src, Depth(0))?.0.contains(&graph));
+    }
+    let found = ordinary(inferred, Depth(0), crate::DEFAULT_STEPS)?.0;
+    assert_eq!(
+        checked(inferred, &found)?,
+        checked(inferred, "entry {nat}")?
+    );
+
+    let reject = "a : type\nb : type\nr : type\npost : {0 x : a} -> r\n";
+    for ty in ["(0 x : b) -> r", "(1 x : a) -> r"] {
+        let source = format!("{reject}%synth chosen : {ty}");
+        assert!(checked(&source, "post").is_err());
+        assert_eq!(
+            paid(&source, Depth(0), "-", crate::DEFAULT_STEPS)?,
+            "- [0/1, 1/1) no_answer\n"
+        );
+    }
+    Ok(())
+}
