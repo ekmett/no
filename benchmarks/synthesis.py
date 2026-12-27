@@ -19,6 +19,7 @@ from solve import ResourceLimit, pinned
 
 
 GENERATED = ("pairs", "easy", "scarce")
+ROSTERS = ("roster", "roster-early")
 SHIPPED = {"ledger": "ledger.lno", "relays": "relays.lno",
            "evidence": "evidence.no", "transpose": "transpose.no"}
 
@@ -32,7 +33,38 @@ def depth(value):
     return n
 
 
+def roster(n, early):
+    """The same dispatch needs three compatible choices and four certificates."""
+    declarations = []
+    for role in ("technician", "van", "instrument"):
+        declarations.append(f"{role} : type")
+        declarations.extend(f"{role}{i} : {role}" for i in range(n))
+    last = n - 1
+    declarations.extend(["working : technician -> type",
+                         f"available{last} : working technician{last}"])
+    for relation, a, b in (("licensed", "technician", "van"),
+                           ("equipped", "van", "instrument")):
+        declarations.append(f"{relation} : {a} -> {b} -> type")
+        declarations.extend(f"{relation}{i} : {relation} {a}{i} {b}{i}" for i in range(n))
+    declarations.extend(["ready : instrument -> type",
+                         f"serviceable{last} : ready instrument{last}"])
+    lead = "%synth lead : technician"
+    van = "%synth transport : van"
+    device = "%synth device : instrument"
+    permit = "%synth edge1 : licensed lead transport"
+    kit = "%synth edge2 : equipped transport device"
+    duty = "%synth duty : working lead"
+    status = "%synth status : ready device"
+    if early:
+        goals = [lead, duty, van, permit, device, kit, status]
+    else:
+        goals = [lead, van, device, permit, kit, duty, status]
+    return "\n".join(declarations + goals) + "\n"
+
+
 def program(kind, n):
+    if kind in ROSTERS:
+        return roster(n, kind == "roster-early")
     if kind == "pairs":
         return ("ledger : type\n"
                 f"subtotal : {'int -o ' * (n - 1)}ledger\n"
@@ -141,7 +173,7 @@ def main():
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--no-check", type=Path, default=os.getenv("NO_CHECK", ROOT / "target/release/no-check"))
     parser.add_argument("--lean", type=Path, help="also require this no-lean's relative check")
-    parser.add_argument("--case", choices=(*SHIPPED, *GENERATED), action="append")
+    parser.add_argument("--case", choices=(*SHIPPED, *GENERATED, *ROSTERS), action="append")
     parser.add_argument("--size", type=int, action="append", help="generated widths (default 6 and 16)")
     parser.add_argument("--samples", type=int, default=5)
     parser.add_argument("--steps", type=int, default=1_000_000)

@@ -22,13 +22,36 @@ class Synthesis(unittest.TestCase):
         self.assertEqual(finish.count("rare -o"), 3)
         self.assertEqual(bench.program("pairs", 5).count("(nat -o nat)"), 5)
 
+    def test_roster(self):
+        checker = os.getenv("NO_CHECK", bench.ROOT / "target/release/no-check")
+        with tempfile.TemporaryDirectory() as tmp:
+            source, text, dag = (Path(tmp) / name for name in ("service.no", "proof", "proof.dag"))
+            for kind in ("roster", "roster-early"):
+                program = bench.program(kind, 3)
+                source.write_text(program)
+                # Check a known witness in each declaration order independently
+                # of which proof the search happens to produce.
+                choices = dict(lead="technician2", transport="van2", device="instrument2",
+                               duty="available2", edge1="licensed2", edge2="equipped2",
+                               status="serviceable2")
+                order = [line.split()[1] for line in program.splitlines() if line.startswith("%synth ")]
+                self.assertCountEqual(order, choices.keys())
+                text.write_text("".join(f"{name} = {choices[name]}\n" for name in order))
+                proof = bench.invoke([checker, "--compile-proof", text, source], 30)
+                dag.write_bytes(proof)
+                bench.invoke([checker, "--verify-proof", dag, source], 30,
+                             f"verified {len(order)} LF obligations\n".encode())
+                source.write_text(program.replace("ready instrument2", "ready instrument0"))
+                with self.assertRaises(RuntimeError):
+                    bench.invoke([checker, "--compile-proof", text, source], 30)
+
     def test_real_graphs(self):
         binary = os.getenv("NO", bench.ROOT / "target/release/no")
         checker = os.getenv("NO_CHECK", bench.ROOT / "target/release/no-check")
         args = SimpleNamespace(no_check=checker, steps=1_000_000, synth_depth=4, lean=None, timeout=30)
         with tempfile.TemporaryDirectory() as tmp:
             source, dag = Path(tmp) / "case.no", Path(tmp) / "out.dag"
-            for kind in ("pairs", "easy", "scarce"):
+            for kind in ("roster", "roster-early", "pairs", "easy", "scarce"):
                 source.write_text(bench.program(kind, 2))
                 row = bench.observe(args, binary, source, dag)
                 self.assertEqual(row["graph_sha256"], bench.digest(dag))

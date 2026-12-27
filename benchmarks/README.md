@@ -85,6 +85,20 @@ ports can use either kind. Only the order of adapters changes, plain first
 in `easy` and rare first in `scarce`. Repeat `--size` and `--case` to select
 widths and families.
 
+The optional `roster` and `roster-early` pair has the same service
+requests and facts. Only the on-duty technician's van carries the
+serviceable instrument. `roster` chooses all three resources before
+checking the certificates. `roster-early` checks each condition as
+soon as its operands are available. Both use `--size` candidates per
+resource and support independent Lean replay. The delayed order can
+exceed the default budget. For a larger allowance, run the pair together.
+
+```sh
+python3 benchmarks/synthesis.py --synth-depth ordinary --steps 100000000 \
+  --case roster --case roster-early --size 4 --size 8 --size 16 \
+  --lean formal/.lake/build/bin/no-lean --json roster.json
+```
+
 To compare each binary's ordinary search, pass `--synth-depth ordinary`
 to the Python driver. It omits the depth flag on both producer commands
 and records `"ordinary"` in `options.synth_depth`. Numeric depths from
