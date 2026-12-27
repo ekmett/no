@@ -565,6 +565,20 @@ impl Query {
         nodes
     }
 
+    /// The search heap replaces a closed nullary scalar with its value.
+    /// Read its spelling only at the original occurrence, before following
+    /// any substitution, and keep arithmetic setup on its own reader.
+    pub fn folded_operand(&self, slot: Id) -> Option<&Term> {
+        if !self.setup.is_empty() || self.computed.constants.is_empty() {
+            return None;
+        }
+        let term @ Term::Call(name, args) = self.nodes.get(slot)? else {
+            return None;
+        };
+        (args.is_empty() && self.computed.constants.contains_key(&slot) && self.in_scope(name))
+            .then_some(term)
+    }
+
     pub fn application_indices(&self) -> &[(Id, HeadIndex)] {
         &self.computed.indices
     }

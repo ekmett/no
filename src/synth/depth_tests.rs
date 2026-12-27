@@ -1098,3 +1098,120 @@ fn an_index_motive_shifts_both_outer_and_inner_locals() -> Result<(), String> {
     assert!(graph_rows(src, depth)?.0.contains(&expected));
     Ok(())
 }
+
+#[test]
+fn literal_support_distinguishes_values_and_proofs() -> Result<(), String> {
+    // Both arguments are checked in declaration order. A repeated wide
+    // number and different spellings of 37 still contribute one leaf each.
+    let wide = format!("1{}", "0".repeat(90));
+    let prefix = format!("p : nat -> nat -> type\nf : p 37 {wide}\ng : p {wide} 037\n");
+    let src = format!("{prefix}%synth chosen : nat");
+    assert_eq!(ordinary(&src, Depth(0), crate::DEFAULT_STEPS)?.0, "37");
+    let src = format!("{prefix}alias : nat = add 30 7\n%synth chosen : int");
+    let expected = ["alias", "37", &wide]
+        .into_iter()
+        .map(|body| checked(&src, body))
+        .collect::<Result<HashSet<_>, _>>()?;
+    assert_eq!(expected.len(), 3);
+    assert_eq!(graph_rows(&src, Depth(0))?.0, expected);
+    Ok(())
+}
+
+#[test]
+fn literal_support_uses_the_whole_continuation() -> Result<(), String> {
+    let fuel = crate::DEFAULT_STEPS;
+    let facts = "p : nat -> type\na : p 9\nb : p 37\nc : p 37\nq : nat -> type\nonly : q 37\n";
+    for tail in [
+        "%query p n\n%query q n",
+        "%synth matched : p n\n%synth required : q n",
+    ] {
+        let src = format!("{facts}%synth n : nat\n{tail}");
+        use crate::cli::{Output, ProofFormat};
+        let prove = |output| -> Result<String, String> {
+            let mut parser = crate::discovery::parser(&src)?;
+            crate::discovery::entry(
+                &mut parser,
+                &mut Kernel::new(fuel),
+                &output,
+                true,
+                None,
+                Some(Depth(0)),
+                fuel,
+            )?
+            .ok_or_else(|| "expected a checked sequence".into())
+        };
+        let text = prove(Output::Proof(ProofFormat::Text))?;
+        assert!(text.starts_with("n = 37\n"), "{text}");
+        assert_eq!(replay(&Default::default(), &src, &text, fuel)?, 3);
+        // Two different proofs of p 37 remain after the q constraint.
+        let rows = decode(&src, Depth(0), Mode::Tree(8), true, fuel)?;
+        let mut accepted = HashSet::new();
+        for bits in rows
+            .lines()
+            .filter_map(|line| line.split_once(" [0b").map(|(b, _)| b))
+        {
+            let walk = Walk {
+                mode: Mode::Address(bits.into()),
+                finite: true,
+                ..Walk::ordinary()
+            };
+            let text = prove(Output::Decode {
+                walk,
+                proof: Some(ProofFormat::Text),
+            })?;
+            let graph = crate::lf_parse::compile_proof(&Default::default(), &src, &text, fuel)?;
+            assert!(accepted.insert(graph));
+        }
+        assert_eq!(accepted.len(), 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn literal_operands_share_the_checked_application_path() -> Result<(), String> {
+    let pre = "p : int -> type\npx : p 37\nout : type\nwrap : int -o out\n";
+    for (goal, term) in [("out", "wrap 37"), ("nat -o out", "x => wrap x")] {
+        let src = format!("{pre}%synth chosen : {goal}");
+        let graph = checked(&src, term)?;
+        for depth in [Depth(0), Depth(1)] {
+            assert_eq!(graph_rows(&src, depth)?.0, HashSet::from([graph.clone()]));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn literal_support_respects_the_checked_prefix() -> Result<(), String> {
+    let src = "%import shelf\n%open shelf\n%synth chosen : nat\nlate : p 17";
+    let modules = crate::lf_parse::Modules::resolve("entry", src, |name| {
+        let unit = match name {
+            "vault" => "hidden : nat -> type\nsecret : hidden 5\nfn : nat -> nat",
+            "shelf" => concat!(
+                "%import vault\np : nat -> type\npublicFact : p 37\n",
+                "privateFact : vault::hidden 11\nnested : p (vault::fn 13)\n",
+                "f : nat -> nat\nother : p (f 41)",
+            ),
+            _ => unreachable!(),
+        };
+        Ok(unit.into())
+    })?;
+    let mut k = Kernel::new(crate::DEFAULT_STEPS);
+    let mut parser = crate::discovery::parser(src)?;
+    modules.prepare(&mut parser, &mut k)?;
+    let mut req = parser.synthesis(&mut k, false)?.unwrap();
+    let mut left = req.remaining();
+    let mut atoms = Vec::new();
+    req.follow(&mut left, false, |k, goal| {
+        let crate::lf_parse::Obligation::Fill(source, _) = goal else {
+            panic!()
+        };
+        let mut written = HashSet::new();
+        let mut search = Search::new(k, source, &mut written);
+        for &a in search.naturals()?.iter() {
+            atoms.push(search.k.render(a, 1));
+        }
+        Ok(None)
+    })?;
+    assert_eq!(atoms, ["37", "41"]);
+    Ok(())
+}

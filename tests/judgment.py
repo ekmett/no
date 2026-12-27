@@ -244,13 +244,22 @@ with tempfile.TemporaryDirectory() as tmp:
     plan.write_text(run(no, "--air", "16", source))
     record.write_text(run(no, "--air-witness", "16", source))
     cert.write_text(run(no, "--proof", source))
+    assert cert.read_text() == "%check decide : (pair n 3)\n"
     run(lean, plan, record)
     run(lean, "--relation", source, plan, record, reject=True)
     assert "verified 1 LF obligation" in run(lf, "--verify-proof", cert, source)
     source.write_text(named.replace("add 2 1", "4"))
     run(lf, "--verify-proof", cert, source, reject=True)
     source.write_text(family + "%query pair 3 _")
-    assert run(lean, "--relation", source, plan, record) == cert.read_text()
+    # Numeric lowering agrees. The literal source has no declaration
+    # of n, so independently reconstruct and check its own LF evidence.
+    assert run(no, "--air", "16", source) == plan.read_text()
+    assert run(no, "--air-witness", "16", source) == record.read_text()
+    run(lf, "--verify-proof", cert, source, reject=True)
+    literal = run(lean, "--relation", source, plan, record)
+    assert literal == run(no, "--proof", source) == "%check decide : (pair 3 3)\n"
+    cert.write_text(literal)
+    assert "verified 1 LF obligation" in run(lf, "--verify-proof", cert, source)
 
 
 exercise(examples / "overlap.no", [

@@ -3224,6 +3224,24 @@ guard : lt (double 1) 3 -o goal 11
     verify(index_source, claims, reject=True)
     verify(index_source, graph, reject=True)
 
+    # A numeric match can share a value with an output or another
+    # name. Only the output takes its spelling from the selected fact.
+    index_source.write_text("n : nat = 1\nm : nat = 1\np : {0 a : nat}. nat -> nat -> type\n"
+                            "ok : p {1} 1 1\n%query p {n} X m\n")
+    exact = compile_proof(index_source, "%check ok : p {n} 1 m\n")
+    for mode in ((), ("--draw",)):
+        assert compile_proof(index_source, run(no, *mode, "--proof", index_source)) == exact
+        assert run(no, *mode, "--proof-graph", index_source) == exact
+
+    # An earlier fill can constrain the query. Its checked goal and
+    # its pattern must still name the same declaration in the graph.
+    index_source.write_text("p : nat -> nat -> type\nok : p 1 2\n%synth n : nat\n%query p n X\n")
+    exact = compile_proof(index_source, "n = 1\n%check ok : p n 2\n")
+    assert compile_proof(index_source, run(no, "--proof", index_source)) == exact
+    assert run(no, "--proof-graph", index_source) == exact
+    cert.write_text(exact)
+    assert run(checker, "--events", cert, index_source).startswith("NO-EVENTS-3\n")
+
     # Even at equal values, an explicit application names its input.
     index_source.write_text("p : nat -> type\nok : p 16\nf : nat -> nat = x => 16\n%query p (f 8)")
     verify(index_source, "%check ok : p (f 8)")

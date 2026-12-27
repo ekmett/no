@@ -205,6 +205,14 @@ impl<'a> Level<'a> {
     }
 }
 
+// Only a hidden computation needs its full source pattern. A
+// branch-specific alignment may already have changed other fields.
+#[derive(Clone, Copy)]
+enum ClaimFields<'a> {
+    Pattern(&'a Query),
+    Names(&'a Query),
+}
+
 // An unsupported source operation cannot expose a data witness.
 // Only a speculative candidate may also decline a depth cutoff.
 enum ReadbackError {
@@ -1787,18 +1795,32 @@ impl State {
         depth: Level<'_>,
         prog: &Program,
         integer: bool,
-        source: Option<&Query>,
+        fields: Option<ClaimFields<'_>>,
     ) -> Result<String, ReadbackError> {
         // Read only original application slots from the source. Once a
         // variable is reached its value belongs to this search branch.
+        let source = match fields {
+            Some(ClaimFields::Pattern(q)) => Some(q),
+            _ => None,
+        };
         let expressed = source.and_then(|q| q.exhibited_operand(id));
         if matches!(expressed,Some(Term::Call(f,_)) if !matches!(f.as_str(), "+" | "*" | "int_add" | "int_mul" | "sub"))
         {
             return Err(ReadbackError::Missing);
         }
         let slot = id;
-        let original = expressed.or_else(|| source.and_then(|q| q.pattern().get(id)));
-        let source = source.filter(|_| !matches!(original, Some(Term::Free)));
+        let original = expressed.or_else(|| match fields? {
+            ClaimFields::Pattern(q) => q.pattern().get(slot),
+            ClaimFields::Names(q) => q.folded_operand(slot),
+        });
+        let fields = fields.filter(|f| {
+            let term = match f {
+                ClaimFields::Pattern(_) => original,
+                ClaimFields::Names(q) => q.pattern().get(slot),
+            };
+            !matches!(term, Some(Term::Free))
+        });
+        let source = source.filter(|_| fields.is_some());
         let id = self.presentation(id);
         let child = depth
             .visit()
@@ -1822,12 +1844,12 @@ impl State {
             };
             let mut parts = Vec::new();
             for item in items {
-                parts.push(self.lf_value(item, p, child, prog, integer, source)?);
+                parts.push(self.lf_value(item, p, child, prog, integer, fields)?);
             }
             let mut text = parts.join(", ");
             if let Some(t) = tail {
                 text.push_str(" | ");
-                text.push_str(&self.lf_value(t, p, child, prog, false, source)?);
+                text.push_str(&self.lf_value(t, p, child, prog, false, fields)?);
             }
             return Ok(format!("[{text}]"));
         }
@@ -1858,7 +1880,7 @@ impl State {
             });
         }
         if integer && prog.returns_nat(f, args.len()) {
-            let item = self.lf_value(slot, p, child, prog, false, source)?;
+            let item = self.lf_value(slot, p, child, prog, false, fields)?;
             return Ok(format!("(of_nat {item})"));
         }
         let name = match f {
@@ -1877,8 +1899,8 @@ impl State {
             return Ok(name.to_owned());
         }
         if f == builtin::OFFER && args.len() == 2 {
-            let left = self.lf_value(args[0], p, child, prog, false, source)?;
-            let right = self.lf_value(args[1], p, child, prog, false, source)?;
+            let left = self.lf_value(args[0], p, child, prog, false, fields)?;
+            let right = self.lf_value(args[1], p, child, prog, false, fields)?;
             return Ok(format!("<{}, {}>", left, right));
         }
         let mut out = format!("({}", name);
@@ -1904,7 +1926,7 @@ impl State {
             out.push(' ');
             let signed = self.integer_list(prog, f, i, arg, |j| args.get(j).copied())
                 || expressed.is_some() && source.is_some_and(|q| q.integer_field(arg));
-            let term = self.lf_value(arg, p, child, prog, signed, source)?;
+            let term = self.lf_value(arg, p, child, prog, signed, fields)?;
             if implicit {
                 out.push('{');
                 out.push_str(&term);
@@ -2100,8 +2122,12 @@ impl State {
         let root = Level::root(&visits);
         let mut render = || -> Result<String, ReadbackError> {
             let proof = self.evidence(index, query.root, p, root, prog)?;
-            let source = self.hidden_values(query).next().map(|_| query);
-            let goal = self.lf_value(query.root, p, root, prog, false, source)?;
+            let fields = if self.hidden_values(query).next().is_some() {
+                ClaimFields::Pattern(query)
+            } else {
+                ClaimFields::Names(query)
+            };
+            let goal = self.lf_value(query.root, p, root, prog, false, Some(fields))?;
             Ok(format!("%check {proof} : {goal}\n"))
         };
         let mut cert = match render() {

@@ -49,6 +49,7 @@ fn label(k: &Kernel, names: &[String], mut t: Id) -> String {
     match k.node(t) {
         Var(i) => names[names.len() - 1 - i].clone(),
         Const => k.spelling(t).unwrap().to_string(),
+        Num(n) => k.pool().show(n),
         Proj(left, _) => if left { "fst" } else { "snd" }.to_string(),
         _ => String::new(),
     }
@@ -270,6 +271,7 @@ struct Boundary {
 
 #[derive(Default)]
 struct Limits {
+    naturals: Option<Rc<[Id]>>,
     // Raw type choices carrying omitted parameters, and their checked
     // versions for substitution into the remaining premise domains.
     indices: std::collections::HashMap<Id, Id>,
@@ -674,6 +676,54 @@ impl Search<'_> {
         atoms.extend_from_slice(objects);
         atoms
     }
+    // Reuse natural operands of checked facts already in this lexical
+    // prefix. Keep original declaration and operand order, independent
+    // of the address being drawn. IDs stay in the current search only.
+    fn naturals(&mut self) -> Result<Rc<[Id]>, String> {
+        if let Some(ready) = &self.limits.naturals {
+            return Ok(ready.clone());
+        }
+        let mut unique = HashSet::new();
+        let mut values = Vec::new();
+        let mut found = Vec::new();
+        let mut pending = Vec::new();
+        'fact: for &object in self.source.objects {
+            self.k.tick()?;
+            let ty = self.k.constant_type(object);
+            if !matches!(self.k.node(ty), App(..)) || !self.source.visible_name(self.k, object) {
+                continue;
+            }
+            // Inspect only application syntax. No telescope, binder,
+            // definition body, private name or computed reduct is a source.
+            found.clear();
+            pending.clear();
+            let mut seen = HashSet::new();
+            pending.push(ty);
+            while let Some(id) = pending.pop() {
+                self.k.tick()?;
+                if !seen.insert(id) {
+                    continue;
+                }
+                match self.k.node(id) {
+                    App(f, x) => pending.extend([x, f]),
+                    Num(n) => found.push((n, id)),
+                    Const if self.source.visible_name(self.k, id) => (),
+                    Integer(_) => (),
+                    _ => continue 'fact,
+                }
+            }
+            for (n, id) in found.drain(..) {
+                self.k.tick()?;
+                if unique.insert(n) {
+                    values.push(id);
+                }
+            }
+        }
+        let ready: Rc<[Id]> = values.into();
+        self.limits.naturals = Some(ready.clone());
+        Ok(ready)
+    }
+
     // Projection paths are neutral heads. The checker charges the
     // original hypothesis when one is selected. Introducing alternatives
     // can reuse that hypothesis in each arm with the same residual.
@@ -766,6 +816,7 @@ impl Search<'_> {
         match self.k.node(head) {
             Var(i) => Some(self.domains[self.domains.len() - 1 - i]),
             Const => Some(self.k.constant_type(head)),
+            Num(_) => Some(NAT),
             _ => None,
         }
     }
@@ -1115,12 +1166,30 @@ impl Search<'_> {
             }
         }
         if goal == self.k.void() {
+            let mut cut = |s: &mut Self, x, y| -> Result<(), String> {
+                let t = s.k.push(Cut(x, y));
+                if Target(goal).probe(s, t)?.is_some() {
+                    rules.push(Evidence::Ready("cut", t));
+                }
+                Ok(())
+            };
             for &x in atoms {
                 for &y in atoms {
-                    let t = self.k.push(Cut(x, y));
-                    if Target(goal).probe(self, t)?.is_some() {
-                        rules.push(Evidence::Ready("cut", t));
-                    }
+                    cut(self, x, y)?;
+                }
+            }
+            // A literal can only meet a negative premise. Leave the
+            // orientation and any widening to the usual whole-term probe.
+            for &x in atoms {
+                if self
+                    .atom_type(x)
+                    .is_some_and(|ty| self.k.rigid_head(ty).is_some())
+                {
+                    continue;
+                }
+                for &n in self.naturals()?.iter() {
+                    cut(self, x, n)?;
+                    cut(self, n, x)?;
                 }
             }
         }
@@ -1174,7 +1243,13 @@ impl Search<'_> {
         expected: Option<Id>,
     ) -> Result<std::borrow::Cow<'b, [Id]>, String> {
         let Some(want) = expected else {
-            return Ok(atoms.into());
+            let nums = self.naturals()?;
+            if nums.is_empty() {
+                return Ok(atoms.into());
+            }
+            self.k.charge(nums.len() + atoms.len());
+            self.k.check_budget()?;
+            return Ok([atoms, &nums].concat().into());
         };
         let mut out = Vec::new();
         for &atom in atoms {
@@ -1203,6 +1278,12 @@ impl Search<'_> {
                 out.push(atom);
             }
         }
+        if matches!(want, NAT | INT) {
+            let nums = self.naturals()?;
+            self.k.charge(nums.len());
+            self.k.check_budget()?;
+            out.extend_from_slice(&nums);
+        }
         Ok(out.into())
     }
 
@@ -1223,7 +1304,11 @@ impl Search<'_> {
         let mut complete = true;
         let first = self.operands(atoms, first)?;
         if !first.is_empty() {
-            let second = self.operands(atoms, operands.get(1).copied().flatten())?;
+            let second = if operands.len() > 1 {
+                self.operands(atoms, operands[1])?
+            } else {
+                std::borrow::Cow::Borrowed(&[][..])
+            };
             self.spines(head, operands.len(), [&first, &second], |s, t, _, _| {
                 s.k.tick()?;
                 if target.probe_once(s, t, Some(seen))?.is_some() {
@@ -1419,7 +1504,11 @@ impl Search<'_> {
             if first.is_empty() {
                 continue;
             }
-            let second = self.operands(atoms, if size == 2 { domains[1] } else { None })?;
+            let second = if size == 2 {
+                self.operands(atoms, domains[1])?
+            } else {
+                std::borrow::Cow::Borrowed(&[][..])
+            };
             let independent = match prior {
                 Coverage::Rule(plan)
                     if plan.needs.len() == size
@@ -1515,6 +1604,13 @@ impl Search<'_> {
             }
             if target.probe_once(self, head, Some(&mut seen))?.is_some() {
                 choices.push(Choice::Rule(Plan::new(head, Vec::new(), Vec::new(), None)));
+            }
+        }
+        if matches!(goal, NAT | INT) && !self.grades[self.request.limit..].contains(&Qty::One) {
+            for &n in self.naturals()?.iter() {
+                if target.probe_once(self, n, Some(&mut seen))?.is_some() {
+                    choices.push(Choice::Rule(Plan::new(n, Vec::new(), Vec::new(), None)));
+                }
             }
         }
         let want = self.k.rigid_head(goal);

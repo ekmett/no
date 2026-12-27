@@ -1218,6 +1218,25 @@ additive offers in the context and signature. For example,
 Using both projections as arguments of one application would consume
 the offer twice.
 
+Natural literals in the types of earlier visible facts can supply
+atomic arguments or a `nat` result. Here the fact supplies `37`
+before the query runs.
+
+```no
+p : nat -> type
+known : p 37
+%synth n : nat
+%query p n
+```
+
+Search reads application trees in types of local and explicitly
+opened objects. It visits declarations in order and arguments from
+left to right. It skips private names and binders, leaves definition
+bodies closed and never generates an arbitrary range of numbers.
+Each value contributes one literal choice. Two different proofs at
+that value still have separate paths. A new literal can subdivide a
+previously forced address.
+
 An indexed eliminator can also supply a premise. Search applies a
 visible constant to an available local input and an erased family.
 It forms the family by abstracting a local index from a first-order

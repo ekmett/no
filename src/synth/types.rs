@@ -301,6 +301,10 @@ impl Search<'_> {
                     objects.push((id, self.k.constant_type(id)));
                 }
             }
+            for &n in self.naturals()?.iter() {
+                self.k.tick()?;
+                objects.push((n, crate::lf::NAT));
+            }
             // Reject absent rigid domains without testing a product of
             // families and operands. Check the actual domain after selection.
             let mut present = std::collections::HashSet::new();

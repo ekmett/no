@@ -8,6 +8,7 @@ struct Graph<'a, 'b> {
     state: &'a State,
     index: &'a ProofIndex<'a>,
     prog: &'a Program,
+    query: &'a Query,
     pool: &'a Pool,
     parts: &'a mut Proposal<'b>,
     values: HashMap<(Id, usize, bool), (Id, usize)>,
@@ -42,6 +43,7 @@ impl State {
                     state: self,
                     index: &index,
                     prog,
+                    query: q,
                     pool,
                     parts,
                     values: HashMap::new(),
@@ -113,6 +115,11 @@ impl Graph<'_, '_> {
         // Equal numbers can inhabit distinct search slots. Share their
         // syntax by value, keeping explicit widening separate.
         if let Term::Num(w) = self.state.heap[id] {
+            // A named operand must be reconstructed from the query
+            // before numeric sharing, including any required widening.
+            if self.query.folded_operand(x).is_some() {
+                return None;
+            }
             let value = self.pool.small_integer(w)?;
             let widen = signed && value >= 0;
             if let Some(&n) = self.literals.get(&(value, widen)) {
