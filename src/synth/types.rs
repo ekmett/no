@@ -18,6 +18,7 @@ pub(super) struct Overlap {
 }
 
 pub(super) struct Open {
+    pub direct: bool,
     pub carriers: Option<Vec<Id>>,
     pub origin: Option<Origin>,
     pub ty: Id,
@@ -25,6 +26,54 @@ pub(super) struct Open {
     pub available: Vec<Qty>,
     pub prefix: Vec<Id>,
     pub remaining: usize,
+}
+
+// An open slot is redundant only when the checked short tuples cover
+// every possible producer. Compute this index once per lexical atom set.
+// A missing family is empty. A producer with premises, hidden binders,
+// or a flexible head prevents the corresponding proof of coverage.
+#[derive(Default)]
+pub(super) struct Producers {
+    indexed: bool,
+    unknown: bool,
+    rules: std::collections::HashSet<Id>,
+}
+
+impl Producers {
+    pub(super) fn covered(
+        &mut self,
+        s: &mut Search<'_>,
+        atoms: &[Id],
+        fields: &[Option<Id>],
+    ) -> Result<bool, String> {
+        if !self.indexed {
+            self.indexed = true;
+            for &atom in atoms {
+                s.k.tick()?;
+                let Some(ty) = s.atom_type(atom) else {
+                    self.unknown = true;
+                    break;
+                };
+                let mut out = s.k.whnf(ty)?;
+                let mut applied = false;
+                while let Pi(_, _, body, _) = s.k.node(out) {
+                    applied = true;
+                    out = s.k.whnf(body)?;
+                }
+                let Some(family) = s.k.rigid_head(out) else {
+                    self.unknown = true;
+                    break;
+                };
+                if applied {
+                    self.rules.insert(family);
+                }
+            }
+        }
+        Ok(!self.unknown
+            && fields
+                .iter()
+                .all(|f| f.is_some_and(|id| !self.rules.contains(&id))))
+    }
 }
 
 enum Build {
@@ -113,7 +162,7 @@ impl Search<'_> {
         &mut self,
         mut head: Id,
         mut open: Open,
-        short: Vec<Id>,
+        mut short: Vec<Id>,
         target: Target<'_>,
     ) -> Result<Option<Plan>, String> {
         let needs = loop {
@@ -160,36 +209,54 @@ impl Search<'_> {
             );
             self.k.check_budget()?;
             match needs {
-                Ok(Premises::Ready(fields)) => break fields,
-                Ok(Premises::OpenType {
-                    prefix, carriers, ..
-                }) => {
-                    open.prefix = prefix;
-                    open.carriers = carriers;
-                }
-                Ok(Premises::NeedsOperands(operands)) => {
-                    // A free prefix may precede a determined parameter.
-                    // Explicitly supply the former, then infer the latter
-                    // from exactly the same checked operands as usual.
+                Ok(next) => {
+                    let (operands, has_choice, direct) = match next {
+                        Premises::Ready(fields) => break fields,
+                        Premises::OpenType {
+                            prefix,
+                            carriers,
+                            operands,
+                            direct,
+                        } => {
+                            open.prefix = prefix;
+                            open.carriers = carriers;
+                            (operands, true, direct)
+                        }
+                        Premises::NeedsOperands(operands) => (operands, false, false),
+                    };
+                    if has_choice && operands.is_empty() {
+                        continue;
+                    }
+                    // A free prefix may precede an operand-determined
+                    // field. Preserve both the short spelling and any
+                    // remaining specializations on the same address.
                     let mut atoms = Self::values(self.k, &open.available, self.source.objects);
                     self.projections(&mut atoms)?;
-                    let terms = self.checked_spines(
+                    let (terms, complete) = self.checked_spines(
                         target,
                         head,
                         &atoms,
                         &operands,
                         &mut SpineSet::default(),
                     )?;
-                    if terms.is_empty() {
+                    let another = has_choice
+                        && !(direct
+                            && complete
+                            && Producers::default().covered(self, &atoms, &operands)?);
+                    let count = terms.len() + usize::from(another);
+                    if count == 0 {
                         self.blocked = true;
                         return Ok(None);
                     }
                     let (d, pool) = self.address.as_mut().unwrap();
-                    let Some(i) = d.uniform(terms.len(), pool) else {
+                    let Some(i) = d.uniform(count, pool) else {
                         return Ok(None);
                     };
-                    head = terms[i];
-                    break Vec::new();
+                    if let Some(&raw) = terms.get(i) {
+                        head = raw;
+                        break Vec::new();
+                    }
+                    short.extend(terms);
                 }
                 // Only implicit dictionaries may remain. In that case
                 // there is no backwards premise, but a complete LF

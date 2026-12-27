@@ -426,15 +426,21 @@ both a b = <step, step>
     text = "result : type\n" + inspect + "%synth use : " + goal
     # Compare whole graphs. An inferred short call and the same
     # specialized application must not occupy two successful leaves.
-    def alternatives(text, terms, *flags):
+    def alternatives(text, terms, *flags, allow_cutoffs=False):
         expected = {compile_proof(text, "use = " + term) for term in terms}
         assert len(expected) == len(terms)
         if len(expected) > 1:
             assert "need_bit" in run(text, *flags, "--bits", "-")
-        rows = run(text, *flags, "--bit-depth", "8").splitlines()
+        rows = run(text, *flags, "--bit-depth", "16" if allow_cutoffs else "8").splitlines()
         reached = []
         for row in rows:
             args = (*flags, "--range", "--bits", row.split()[0])
+            assert run(text, *args).strip() == row
+            if row.endswith(" unresolved"):
+                assert allow_cutoffs
+                for flag in ("--proof", "--proof-graph"):
+                    run(text, *args, flag, reject=True)
+                continue
             graph = run(text, *args, "--proof-graph")
             assert graph == compile_proof(text, row.partition(") ")[2])
             reached.append(graph)
@@ -504,11 +510,12 @@ v : token item
 read : {0 a : type}. token a -o token a -o nat
 %synth use : nat
 """
-    paths = run(deferred, "--bit-depth", "5").splitlines()
-    assert {line.split("use = ")[1] for line in paths} == {"read first v", "read v first", "read v v"}
-    for line in paths:
-        term = "use = " + line.split("use = ")[1]
-        assert run(deferred, "--range", "--bits", line.split()[0], "--proof-graph") == compile_proof(deferred, term)
+    # Either occurrence of v fixes the carrier. When both arguments are polymorphic,
+    # search must supply item explicitly. Limit type choices to atoms
+    # and check any cutoff for larger types without enumerating them.
+    reject_proof(deferred, "use = read first first")
+    alternatives(deferred, ["read first v", "read v first", "read v v", "read {item} first first"],
+                 "--synth-depth", "1", allow_cutoffs=True)
 
     # A witness can occur inside a later dependent premise.
     text = "%use foundation\n" + make + "%synth use : " + given + "refine a (y => eq a seed y)"

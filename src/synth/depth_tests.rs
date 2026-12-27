@@ -241,26 +241,17 @@ fn shared_operands_and_short_spines_have_disjoint_addresses() -> Result<(), Stri
         witness : token a\nsource : type\nstart : source\nmore : source -o token a\n\
         higher : (a -o a) -o nat\n%synth chosen : nat\n";
     let fuel = crate::DEFAULT_STEPS;
-    for (bits, interval, term) in [
-        ("00", "[0/4, 1/4)", "pack witness"),
-        ("01", "[1/4, 2/4)", "pack (more start)"),
-        ("1", "[1/2, 2/2)", "higher (x => x)"),
-    ] {
+    let reached = graphs(prefix, Depth(1))?;
+    assert_eq!(reached.len(), 3);
+    for term in ["pack witness", "pack (more start)", "higher (x => x)"] {
         let text =
             format!("{prefix}valid : nat -> type\nok : valid ({term})\ncheck : valid chosen = ok");
-        let answer = format!("{bits} {interval} chosen = {term}\n");
-        for src in [prefix, &text] {
-            assert_eq!(paid(src, Depth::default(), bits, fuel)?, answer);
-        }
-        assert_eq!(ordinary(&text, Depth::default(), fuel)?.0, term);
+        assert!(reached.contains(&checked(prefix, term)?));
+        let expected = checked(&text, term)?;
+        assert_eq!(graphs(&text, Depth(1))?, HashSet::from([expected.clone()]));
         assert_eq!(
-            replay(
-                &Default::default(),
-                &text,
-                &format!("chosen = {term}\n"),
-                fuel
-            )?,
-            1
+            checked(&text, &ordinary(&text, Depth(1), fuel)?.0)?,
+            expected
         );
     }
     Ok(())
@@ -305,13 +296,12 @@ fn resolution_survives_aliases_and_open_premises() -> Result<(), String> {
             "{prefix}{signature}\n%synth chosen : {ty}\n\
             valid : ({ty}) -> type\nok : valid ({term})\nuse : valid chosen = ok"
         );
-        let proof = format!("chosen = {term}\n");
-        assert_eq!(replay(&Default::default(), &text, &proof, fuel)?, 1);
-        assert_eq!(ordinary(&text, Depth::default(), fuel)?.0, term);
+        let expected = checked(&text, term)?;
         assert_eq!(
-            paid(&text, Depth::default(), "0", fuel)?,
-            format!("0 [0/2, 1/2) {proof}")
+            checked(&text, &ordinary(&text, Depth(2), fuel)?.0)?,
+            expected
         );
+        assert_eq!(graphs(&text, Depth(2))?, HashSet::from([expected]));
     }
     Ok(())
 }
@@ -322,25 +312,26 @@ fn later_operands_determine_earlier_binders() -> Result<(), String> {
     let fuel = crate::DEFAULT_STEPS;
     // A raw type marker cannot be a searchable local. The last field
     // determines the first binder, which then consumes its argument.
-    let text = format!("{prefix}rule : {{0 t : type}}. (t -o a) -o token t -o out\n%synth r : out");
-    let answer = ordinary(&text, Depth::default(), fuel)?.0;
-    let proof = format!("r = {answer}\n");
-    assert_eq!(replay(&Default::default(), &text, &proof, fuel)?, 1);
+    let text =
+        format!("{prefix}rule : {{0 t : type}}. (t -o a) -o token t -o out\n%synth chosen : out");
+    let answer = ordinary(&text, Depth(1), fuel)?.0;
     assert_eq!(
-        paid(&text, Depth::default(), "-", fuel)?,
-        format!("- [0/1, 1/1) {proof}")
+        graphs(&text, Depth(1))?,
+        HashSet::from([checked(&text, &answer)?])
     );
     // The same permutation must apply when checking for overlap with a
     // short call, otherwise the first proof would appear twice.
     let text = format!(
         "{prefix}x : a\nrule : {{0 t : type}}. t -o token t -o out\n\
-        higher : (a -o a) -o out\n%synth r : out"
+         higher : (a -o a) -o out\n%synth chosen : out"
     );
     assert_eq!(
-        paid(&text, Depth::default(), "0", fuel)?,
-        "0 [0/2, 1/2) r = rule x tag\n"
+        graphs(&text, Depth(1))?,
+        HashSet::from([
+            checked(&text, "rule x tag")?,
+            checked(&text, "higher (x => x)")?
+        ])
     );
-    assert!(paid(&text, Depth::default(), "1", fuel)?.contains("r = higher "));
     Ok(())
 }
 
@@ -375,30 +366,37 @@ fn nested_resolution_spends_the_parent_height() -> Result<(), String> {
         "- [0/1, 1/1) unresolved\n"
     );
     let term = "x => wrap (pack (more x))";
-    assert_eq!(ordinary(text, Depth(2), fuel)?.0, term);
-    assert_eq!(
-        paid(text, Depth(2), "0", fuel)?,
-        format!("0 [0/2, 1/2) chosen = {term}\n")
-    );
+    let expected = checked(text, term)?;
+    assert_eq!(checked(text, &ordinary(text, Depth(2), fuel)?.0)?, expected);
+    assert_eq!(graphs(text, Depth(2))?, HashSet::from([expected]));
     Ok(())
 }
 
 #[test]
 fn unavailable_heads_do_not_split_a_depth_cutoff() -> Result<(), String> {
-    let text = "a : type\ntoken : type -> type\nsource : type\n\
-        r : source -> source -> source -> token a\n\
-        s : source -> source -> source -> token a\n\
-        pack : {0 t : type}. token t -> nat\nhigher : (a -o a) -o nat\n\
-        %synth chosen : source -> nat";
-    let fuel = crate::DEFAULT_STEPS;
-    for (bits, head) in [("00", "r"), ("01", "s")] {
-        assert_eq!(
-            paid(text, Depth(1), bits, fuel)?,
-            "0 [0/2, 1/2) unresolved\n"
+    for (sort, index) in [("nat", "0"), ("type", "a")] {
+        let rule = format!("source -> source -> source -> token {index}");
+        let with_one = format!(
+            "a : type\ntoken : {sort} -> type\nsource : type\nr : {rule}\n\
+            pack : {{0 t : {sort}}}. token t -> nat\nhigher : (a -o a) -o nat\n\
+            %synth chosen : source -> nat"
         );
-        let proof = format!("chosen = x => pack ({head} x x x)\n");
-        assert!(paid(text, Depth(2), bits, fuel)?.ends_with(&proof));
-        assert_eq!(replay(&Default::default(), text, &proof, fuel)?, 1);
+        let with_two = with_one.replace("pack :", &format!("s : {rule}\npack :"));
+        let other = "x => higher (y => y)";
+        let (one, one_open) = graph_rows(&with_one, Depth(1))?;
+        let (two, two_open) = graph_rows(&with_two, Depth(1))?;
+        // Adding an over-height producer neither creates a proof nor
+        // subdivides a cutoff. The type case also has an open size tail.
+        assert!(one_open > 0);
+        assert_eq!(one_open, two_open);
+        assert_eq!(one, HashSet::from([checked(&with_one, other)?]));
+        assert_eq!(two, HashSet::from([checked(&with_two, other)?]));
+        let (deeper, _) = graph_rows(&with_two, Depth(2))?;
+        let mut expected = two;
+        for head in ["r", "s"] {
+            expected.insert(checked(&with_two, &format!("x => pack ({head} x x x)"))?);
+        }
+        assert_eq!(deeper, expected);
     }
     Ok(())
 }
@@ -466,11 +464,11 @@ fn checked(src: &str, rhs: &str) -> Result<String, String> {
 // The discovery order, local binder names and concrete addresses can
 // change. The measured obligations are distinct replayable proof graphs
 // and a nonempty remainder for unsupported types.
-fn graphs(src: &str, depth: Depth) -> Result<HashSet<String>, String> {
+fn graph_rows(src: &str, depth: Depth) -> Result<(HashSet<String>, usize), String> {
     let fuel = crate::DEFAULT_STEPS;
     let rows = decode(src, depth, Mode::Tree(24), true, fuel)?;
     let mut graphs = HashSet::new();
-    let mut open = false;
+    let mut open = 0;
     for row in rows.split_inclusive('\n') {
         let (bits, range) = row.split_once(" [").expect("expected a bounded interval");
         let (_, proof) = range.split_once(") ").expect("expected a branch outcome");
@@ -479,13 +477,18 @@ fn graphs(src: &str, depth: Depth) -> Result<HashSet<String>, String> {
             row
         );
         if proof.trim() == "unresolved" {
-            open = true;
+            open += 1;
             continue;
         }
         let graph = crate::lf_parse::compile_proof(&Default::default(), src, proof, fuel)?;
         assert!(graphs.insert(graph), "duplicate proof at {row}");
     }
-    assert!(open);
+    Ok((graphs, open))
+}
+
+fn graphs(src: &str, depth: Depth) -> Result<HashSet<String>, String> {
+    let (graphs, open) = graph_rows(src, depth)?;
+    assert!(open > 0);
     Ok(graphs)
 }
 
@@ -583,5 +586,33 @@ fn later_free_slot_retains_the_required_earlier_argument() -> Result<(), String>
         replay(&Default::default(), src, &format!("use = {answer}\n"), fuel)?,
         1
     );
+    Ok(())
+}
+
+// The domain tag t says where an index can come from. It is the
+// producer, not the occurrence of t, that determines the actual index.
+#[test]
+fn rigid_domains_distinguish_fixed_and_polymorphic_producers() -> Result<(), String> {
+    let prefix = "a : type\ntag : type -> type\nout : type\n";
+    let goal = "rule : {0 t : type}. tag t -o out\n%synth chosen : out";
+    let fuel = crate::DEFAULT_STEPS;
+    for fixed in ["w : tag a", "alias : type = tag a\nw : alias"] {
+        let text = format!("{prefix}{fixed}\n{goal}");
+        assert_eq!(
+            paid(&text, Depth(1), "-", fuel)?,
+            "- [0/1, 1/1) chosen = rule w\n"
+        );
+    }
+    for phantom in [
+        "w : {0 s : type}. tag s",
+        "wrap : type -> type = s => tag s\nw : {0 s : type}. wrap s",
+    ] {
+        let text = format!("{prefix}{phantom}\nfixed : tag a\n{goal}");
+        let reached = graphs(&text, Depth(1))?;
+        assert!(reached.contains(&checked(&text, "rule fixed")?));
+        for t in ["nat", "int", "a"] {
+            assert!(reached.contains(&checked(&text, &format!("rule {{{t}}} w"))?));
+        }
+    }
     Ok(())
 }

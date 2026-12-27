@@ -2701,9 +2701,10 @@ pub enum Premises {
     // A carrier or index is still open in the domain of an operand.
     // Checking the complete application may determine it.
     NeedsOperands(Vec<Option<Id>>),
-    // A leading erased type has no rigid source of information. The
-    // operand probes can still discover inferable short applications.
+    // A leading erased type is still open. A rigid field can
+    // determine it only if the actual operand also supplies its type.
     OpenType {
+        direct: bool,
         // A class constrains the next brace to a finite set. The
         // dictionary itself is still inferred at the final application.
         carriers: Option<Vec<Id>>,
@@ -2809,48 +2810,61 @@ pub fn premises(
     let arity = needs.len();
     if !open.is_empty() {
         let mut heads = Vec::new();
-        for p in &needs {
+        let mut missing = open.clone();
+        let mut direct = (1..=2).contains(&arity);
+        for p in needs.iter().take(2) {
             let domain = e.normal(p.domain, d)?;
-            remove_forced(e.k, domain, &mut open)?;
-            if open.is_empty() {
+            let family = e.k.rigid_head(domain);
+            let mut found = false;
+            let mut spine = domain;
+            while let App(f, arg) = e.k.node(spine) {
+                e.k.tick()?;
+                if open.contains(&arg) {
+                    missing.remove(&arg);
+                    found = true;
+                }
+                spine = f;
+            }
+            direct &= family.is_some()
+                && found
+                && p.grade != Qty::Zero
+                && matches!(p.argument, Argument::Search);
+            if arity <= 2 {
+                heads.push(family);
+            }
+        }
+        let direct = direct && missing.is_empty();
+        // Braces are positional. Preserve a forced prefix, and
+        // expose the first missing argument even if the genuinely
+        // free field comes after another operand-dependent field.
+        let mut prefix = Vec::new();
+        for &m in &leading_types {
+            if e.holes[&m].solution.is_none() {
                 break;
             }
-            if arity <= 2 {
-                heads.push(e.k.rigid_head(domain));
-            }
+            prefix.push(e.copy(m, d, d, None, true)?);
         }
-        if !open.is_empty() {
-            // Braces are positional. Preserve a forced prefix, and
-            // expose the first missing argument even if the genuinely
-            // free field comes after another operand-dependent field.
-            let mut prefix = Vec::new();
-            for &m in &leading_types {
-                if e.holes[&m].solution.is_none() {
-                    break;
-                }
-                prefix.push(e.copy(m, d, d, None, true)?);
+        let next = leading_types[prefix.len()];
+        let required: Vec<_> = classes
+            .into_iter()
+            .filter_map(|(m, c)| (m == next).then_some(c))
+            .collect();
+        let carriers = if required.is_empty() {
+            None
+        } else {
+            let choices = e.carriers(&required, d)?;
+            if choices.is_empty() {
+                // A public operand can still infer a private carrier.
+                return Ok(Premises::NeedsOperands(heads));
             }
-            let next = leading_types[prefix.len()];
-            let required: Vec<_> = classes
-                .into_iter()
-                .filter_map(|(m, c)| (m == next).then_some(c))
-                .collect();
-            let carriers = if required.is_empty() {
-                None
-            } else {
-                let choices = e.carriers(&required, d)?;
-                if choices.is_empty() {
-                    // A public operand can still infer a private carrier.
-                    return Ok(Premises::NeedsOperands(heads));
-                }
-                Some(choices)
-            };
-            return Ok(Premises::OpenType {
-                carriers,
-                prefix,
-                operands: heads,
-            });
-        }
+            Some(choices)
+        };
+        return Ok(Premises::OpenType {
+            direct,
+            carriers,
+            prefix,
+            operands: heads,
+        });
     }
     if needs.is_empty() {
         return Err("no premises".to_string());

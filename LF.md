@@ -1678,6 +1678,14 @@ declarations, the first command chooses `rule {nat} (x => x)`.
 The check of `later` rejects that choice. Search continues and returns
 `chosen = rule {int} (x => x)`.
 
+Inference determines a type up to conversion. Search does not try
+every equivalent spelling of a determined type. A fixed operand
+`x : tag nat` supplies the type in `read x` when
+`read : {0 t : type}. tag t -o out`. An operand
+`w : {0 s : type}. tag s` leaves both parameters open, so search
+can choose `read {nat} w` or `read {int} w`. When the two routes
+produce the same checked graph, the inferred spelling owns that proof.
+
 Applying `rule` spends one backward step. At size zero, type choices
 include `nat`, `int`, visible type names that take no arguments, and
 local type parameters. Each `not`, `&`, linear arrow or unrestricted

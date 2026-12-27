@@ -1101,11 +1101,14 @@ impl Search<'_> {
         atoms: &[Id],
         operands: &[Option<Id>],
         seen: &mut SpineSet,
-    ) -> Result<Vec<Id>, String> {
+    ) -> Result<(Vec<Id>, bool), String> {
         let mut terms = Vec::new();
         let Some(&first) = operands.first() else {
-            return Ok(terms);
+            return Ok((terms, false));
         };
+        // Visit each candidate tuple once. A successful extra tuple
+        // can never compensate for a rejected or ambiguous one.
+        let mut complete = true;
         let first = self.operands(atoms, first)?;
         if !first.is_empty() {
             let second = self.operands(atoms, operands.get(1).copied().flatten())?;
@@ -1113,11 +1116,13 @@ impl Search<'_> {
                 s.k.tick()?;
                 if target.probe_once(s, t, Some(seen))?.is_some() {
                     terms.push(t);
+                } else {
+                    complete = false;
                 }
                 Ok(false)
             })?;
         }
-        Ok(terms)
+        Ok((terms, complete))
     }
 
     // A short application can check even when a backwards match cannot
@@ -1215,6 +1220,7 @@ impl Search<'_> {
         // A closed family has its own reconstruction policy. During
         // ordinary backward search the reduced family of a premise can
         // also use shared matching, within its remaining height.
+        let mut producers = types::Producers::default();
         let mut resolve_family = root && self.limits.resolution;
         if !resolve_family && depth != 0 {
             if let (Some(family), Target::Proof(goal)) = (want, target) {
@@ -1260,8 +1266,15 @@ impl Search<'_> {
                     operands: (operands, slot),
                     ..
                 }) => {
-                    open = slot;
-                    self.checked_spines(target, head, atoms, &operands, &mut seen)?
+                    let (terms, complete) =
+                        self.checked_spines(target, head, atoms, &operands, &mut seen)?;
+                    let covered = complete
+                        && slot.as_ref().is_some_and(|s| s.direct)
+                        && producers.covered(self, atoms, &operands)?;
+                    if !covered {
+                        open = slot;
+                    }
+                    terms
                 }
                 None => match target {
                     Target::Proof(goal) => {
@@ -1378,11 +1391,13 @@ impl Search<'_> {
         let needs = match needs {
             Ok(Premises::Ready(needs)) => needs,
             Ok(Premises::OpenType {
+                direct,
                 prefix,
                 operands,
                 carriers,
             }) => {
                 let open = types::Open {
+                    direct,
                     carriers,
                     origin: None,
                     ty,
