@@ -1302,6 +1302,30 @@ refusals without conditioning on success. It excludes private files,
 timing, repeated attempts and concrete hash or operating-system
 guarantees.
 
+### LF typing for a public graph
+
+For `--verify-gold-events (plain|padded) DAG SOURCE PROOF`, fix the graph,
+source including syntax choice, mode and observer before sampling the
+ideal oracle. The [reader](formal/GoldEvents.lean) regenerates the
+[event plan](formal/EventProof.lean). Its public constants include the
+graph and, for reached case operators, the declaration manifest.
+Different files can give the same statement, for example when only
+literate prose changes.
+
+[`GoldEvents.sound`](formal/GoldEventsSound.lean) bounds acceptance
+without a valid quantitative reading of this graph under the supplied
+declarations. It uses the [same observer bound](formal/GoldSpineSound.lean)
+on the effective plan. Assignment existence reflects through any
+padded lowering. A canonical full record then satisfies the integer
+link, so `linked_manifest` gives the original graph reading, declaration
+checks and `Judgment.valid`. An indexed judgment assumes valid
+interpretations of the globals for its semantic conclusion.
+
+The writer's `prepared_rows` additionally proves direct replay of its
+actual rows. A received proof does not attest to a particular event
+serialization. The graph is public and its integer record is
+reconstructible, so neither is secret.
+
 ### LF inhabitation from the source alone
 
 For `--verify-gold-spine (plain|padded) SOURCE PROOF`, fix the public

@@ -149,6 +149,35 @@ preparations after the input bytes or snapshot are available. The
 assumes independent uniform entropy and excludes filesystem failures,
 diagnostics and timing.
 
+### Checking a public LF graph
+
+Use this when the verifier needs to check **this caller**. The writer
+takes the event rows for the supplied graph. The verifier takes the
+graph, source and proof. Both derive the same event plan in memory.
+
+```sh
+d=$(mktemp -d)
+s=examples/push.no
+k=proof/lean/.lake/build/bin/no-lean-projection
+target/release/no --proof-graph "$s" > "$d/graph"
+target/release/no-check --events "$d/graph" "$s" > "$d/rows"
+for mode in plain padded; do
+  "$k" --prove-gold-events "$mode" "$d/graph" "$s" "$d/rows" "$d/$mode.gold"
+  "$k" --verify-gold-events "$mode" "$d/graph" "$s" "$d/$mode.gold"
+done
+```
+
+Source and graph are each limited to 256 KiB. Rows are limited to
+4 MiB. Only the source path selects literate syntax. The usual plan
+and mode limits apply. A failed row check stops issuance. To check a
+particular event table directly, use `no-lean --verify-events ROWS DAG SOURCE`.
+
+Under the [Gold assumptions](../../SOUNDNESS.md#lf-typing-for-a-public-graph),
+acceptance supports typing and linear usage relative to the declared
+globals. The public [event plan](../../BACKEND.md#proving-typing-and-linear-usage)
+determines its integer assignment. Omitting the record from verification
+does not hide the caller or the assignment.
+
 ### LF proofs from public sources
 
 For a supported `%synth` application goal, the [writer](../../formal/GoldLFAdmission.lean)

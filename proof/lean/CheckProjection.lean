@@ -1,4 +1,5 @@
 import GoldAdmission
+import GoldEvents
 import PublicAdmission
 import GoldSpineDispatch
 import ModuleFiles
@@ -22,6 +23,7 @@ private def usage :=
   "no-lean-projection --specialize signed BITS SOURCE PLAN CASE [NEW_PLAN [VALUES NEW_VALUES]]\n" ++
   "  CASE uses one-based ARG=VALUE or natural NAME=VALUE. Omit outputs when no equations remain.\n" ++
   "no-lean-projection --prove-gold (plain|padded) PLAN VALUES NEW_PROOF\n" ++
+  "no-lean-projection --prove-gold-events (plain|padded) DAG SOURCE ROWS NEW_PROOF\n" ++
   "no-lean-projection --prove-gold-spine (plain|padded) SOURCE [DAG] NEW_PROOF\n" ++
   "  Omit DAG for supported LF search, dispatch, refinement or open equations.\n" ++
   "no-lean-projection --prove-gold-public (plain|padded) natural SOURCE PLAN VALUES NEW_PROOF\n" ++
@@ -29,6 +31,7 @@ private def usage :=
   "  Print the --publish line only after storing the proof for the marked case.\n" ++
   "  Experimental proofs can disclose witness data.\n" ++
   "no-lean-projection --verify-gold (plain|padded) PLAN PROOF\n" ++
+  "no-lean-projection --verify-gold-events (plain|padded) DAG SOURCE PROOF\n" ++
   "no-lean-projection --verify-gold-spine (plain|padded) SOURCE PROOF\n" ++
   "no-lean-projection --verify-gold-relation (plain|padded) SOURCE PLAN [--public CASE] PROOF\n" ++
   "no-lean-projection --verify-gold-signed (plain|padded) BITS SOURCE PLAN [--public CASE] PROOF"
@@ -255,6 +258,24 @@ private def verifyGold (profile proof : String)
   IO.println s!"accepted experimental {profile} {claim} under hash binding and sampling assumptions"
   return 0
 
+private def eventFiles (dag source : String) : IO GoldEvents.Files := do
+  let graph ← readLimited dag GoldWriterInput.planLimit
+  let text ← readLimited source GoldWriterInput.planLimit
+  return ⟨graph,text,source⟩
+
+private def proveEvents (profile dag source rows output : String) : IO UInt32 := do
+  let some mode := goldMode profile | reject "expected plain or padded"
+  writeGold mode output do
+    let files ← eventFiles dag source
+    let trace ← readLimited rows GoldEvents.rowsLimit
+    return (GoldEvents.writer files trace hashes mode).map (none, ·)
+
+private def checkEvents (profile dag source proof : String) : IO UInt32 :=
+  verifyGold profile proof fun mode => do
+    let files ← eventFiles dag source
+    let claim := "proof of typing and linear usage of the supplied LF graph relative to the declared globals"
+    return (GoldEvents.prepare files hashes mode).map (claim, ·)
+
 private def checkGold (relation : Option Relation) (profile plan proof : String)
     (publicCase : Option String := none) : IO UInt32 :=
   let claim := if publicCase.isSome then
@@ -310,6 +331,9 @@ def main (args : List String) : IO UInt32 := do
   | ["--prove-gold", "padded", plan, values, output] =>
     try proveGold .padded plan values output
     catch e => reject e.toString
+  | ["--prove-gold-events", profile, graph, source, rows, output] =>
+    try proveEvents profile graph source rows output
+    catch e => reject e.toString
   | ["--prove-gold-spine", "plain", source, graph, output] =>
     try proveSpine .plain source graph output
     catch e => reject e.toString
@@ -327,6 +351,9 @@ def main (args : List String) : IO UInt32 := do
     catch e => reject e.toString
   | ["--verify-gold", profile, plan, proof] =>
     try checkGold none profile plan proof
+    catch e => reject e.toString
+  | ["--verify-gold-events", profile, graph, source, proof] =>
+    try checkEvents profile graph source proof
     catch e => reject e.toString
   | ["--verify-gold-spine", profile, source, proof] =>
     try checkSpine profile source proof

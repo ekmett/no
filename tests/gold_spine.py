@@ -1,4 +1,4 @@
-"""Check LF inhabitation from a source and Gold proof alone."""
+"""Check LF inhabitation and typing of public graphs with Gold proofs."""
 import os
 from pathlib import Path
 import subprocess
@@ -15,7 +15,8 @@ examples = Path(__file__).resolve().parents[1] / "examples"
 
 def run(tool, *args, reject=False, reason=None):
     p = subprocess.run([tool, *args], cwd=root, env={"PATH": ""}, stdin=subprocess.DEVNULL,
-                       capture_output=True, timeout=120, umask=0 if args[0] == "--prove-gold-spine" else -1)
+                       capture_output=True, timeout=120,
+                       umask=0 if args[0] in ("--prove-gold-spine", "--prove-gold-events") else -1)
     assert p.returncode == (1 if reject else 0), (args, p.stdout[:120], p.stderr[:300])
     if reject:
         assert p.stderr and not p.stdout, args
@@ -1262,6 +1263,79 @@ def wide_choice(directory):
     dag.unlink()
     verify(source, "padded")
     refuse("padded", "changed.no", changed.encode())
+
+
+def event_proofs():
+    source = root / "take.no"
+    rows = root / "events"
+    text = """a : type
+b : type
+c : type
+combine : a -> b -o c
+%synth take : a -> a -> b -o c
+"""
+    source.write_text(text)
+
+    def trace(slot):
+        compile_graph(source, f"x y z => combine {slot} z")
+        events = run(check, "--events", dag, source)
+        rows.write_bytes(events)
+        words = run(lean, "--event-values", rows, dag, source)
+        return dag.read_bytes(), events, words, run(lean, "--event-plan", dag, source)
+
+    # The two unrestricted lookups have identical arithmetic openings.
+    # Each proof must still bind the exact public graph.
+    other, crossed, same, alternate = trace("y")
+    graph, events, words, public = trace("x")
+    assert words == same and graph != other and events != crossed and public != alternate
+
+    # Make the linear binder unrestricted in the rows alone.
+    fields = [line.split() for line in events.splitlines()]
+    live = next(row for row in fields if row[0] == b"bind" and row[5] == b"1")
+    live[5] = b"2"
+    edited = b"".join(b" ".join(row) + b"\n" for row in fields)
+    for invalid in (crossed, edited):
+        rows.write_bytes(invalid)
+        run(projection, "--prove-gold-events", "plain", dag, source, rows, proof,
+            reject=True, reason=b"LF event assignment")
+        assert not proof.exists()
+
+    rows.write_bytes(events)
+    proof.write_bytes(b"occupied")
+    run(projection, "--prove-gold-events", "plain", dag, source, rows, proof,
+        reject=True, reason=b"already exists")
+    assert proof.read_bytes() == b"occupied"
+    proof.unlink()
+
+    claim = b"typing and linear usage of the supplied LF graph relative to the declared globals"
+    for mode, wrong in (("plain", "padded"), ("padded", "plain")):
+        rows.write_bytes(events)
+        status = run(projection, "--prove-gold-events", mode, dag, source, rows, proof)
+        assert b"$values" not in status and b"NO-EVENTS-2" not in status, status
+        if os.name == "posix":
+            assert proof.stat().st_mode & 0o777 == 0o600
+        rows.unlink()
+        plan.write_bytes(public)
+        run(gold, "verify", mode, plan, proof)
+        plan.unlink()
+        assert set(root.iterdir()) == {source, dag, proof}
+        verify_args = (dag, source, proof)
+        status = run(projection, "--verify-gold-events", mode, *verify_args)
+        assert claim in status and b"$values" not in status and b"NO-EVENTS-2" not in status, status
+        run(projection, "--verify-gold-events", wrong, *verify_args, reject=True)
+        dag.write_bytes(other)
+        run(projection, "--verify-gold-events", mode, *verify_args, reject=True)
+        dag.write_bytes(graph)
+        source.write_text(text.replace("a -> a -> b -o c", "a -> a -> b -> c"))
+        run(projection, "--verify-gold-events", mode, *verify_args, reject=True)
+        source.write_text(text)
+        proof.unlink()
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    plan, term, dag, proof = (root / name for name in ("plan", "term", "graph", "proof"))
+    event_proofs()
 
 
 def permutation_law(source):

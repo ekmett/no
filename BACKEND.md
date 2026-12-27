@@ -479,6 +479,14 @@ over many outside challenges and authenticated query paths. One successful
 assumes the opening and transcript are correctly linked. This experiment
 reveals the assignment and the integer linker performs full replay.
 
+The [Gold event verifier](proof/lean/README.md#checking-a-public-lf-graph)
+checks the same public graph without receiving the record. Its writer
+takes the original rows directly. The commands also interoperate with
+`--prove-gold` on the exact event plan and full values, and with
+`--verify-gold` on that plan. Only `--verify-gold-events` regenerates the
+plan from the graph and source and reports the graph-specific LF claim.
+Both modes retain the [sampling and binding assumptions](SOUNDNESS.md#lf-typing-for-a-public-graph).
+
 ### Linear applications from the source alone
 
 The verifier can build a plan before the prover chooses a term.

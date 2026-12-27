@@ -3495,6 +3495,16 @@ or usage equations are inconsistent. The source reader and annotation
 pass can still reject malformed graphs or unsupported syntax before
 generating equations.
 
+For a fixed public event graph and source,
+[EventAssignment.lean](EventAssignment.lean) computes the only possible
+integer input list from the annotated usage flow. `plan_assignment`
+proves that every accepted assignment equals this candidate, including
+the intermediate doubles for binders. `checked_unique` extends the
+result to the expanded cells. Omitting the assignment from verifier
+inputs therefore does not hide these integers from someone with the
+public graph and source. The result does not require a unique spelling
+of the record or a unique producer event table.
+
 ### Linear applications from the source alone
 
 The [spine commands](../BACKEND.md#linear-applications-from-the-source-alone)
