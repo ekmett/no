@@ -171,21 +171,51 @@ private structure Layout (start : Nat) where
   rows : List Row
   reduced : ChoiceRelation.Partial.Reduction
   lowered : tier.lower (Label.base start) (factors rows) = some reduced
+  active : tier.checks = demands rows
+  sampled : tier.observers ≠ [] → tier.observers = observations rows
+
+private theorem forget_index {α : Type} (xs : List α) (f : α → Prop) :
+    (∀ x i, (x,i) ∈ xs.zipIdx → f x) ↔ ∀ x ∈ xs, f x := by
+  simp only [List.mk_mem_zipIdx_iff_getElem?]
+  simp only [List.mem_iff_getElem?,forall_exists_index]
+
+private theorem direct_checks (rs : List Row) : demands (directRows rs) = [] := by
+  simp [demands,directRows,List.flatMap_eq_nil_iff,forget_index,Candidate.direct]
+  grind
+
+private theorem no_observations (rs : List Row) :
+    observations rs = [] ↔ ∀ r ∈ rs, ∀ c ∈ r, c.samples = [] := by
+  simp [observations,List.flatMap_eq_nil_iff,forget_index]
+
+-- A nonempty observer list was built from these exact rows. When
+-- no such list was installed, check that no candidate asks for one.
+private def covered (tier : Tier) (rs : List Row) :=
+  !tier.observers.isEmpty || rs.all fun r => r.all (·.samples.isEmpty)
+
+private theorem covered_iff {tier : Tier} {rs : List Row}
+    (exactChecks : tier.checks = demands rs)
+    (exactSamples : tier.observers ≠ [] → tier.observers = observations rs) :
+    covered tier rs ↔ tier.checks = demands rs ∧ tier.observers = observations rs := by
+  by_cases empty : tier.observers = []
+  · simp [covered,empty,exactChecks,eq_comm (a:=[]),no_observations]
+  · simpa [covered,empty,exactChecks] using exactSamples empty
+
+#print axioms covered_iff
 
 -- Placement depends only on public dimensions. Keep the complete
 -- table if possible, otherwise retain the entire direct sublanguage.
 -- No choice of inputs, proof search or graph replay enters here.
 private def wide (frame start : Nat) (rs : List Row)
     (slots : List ChoiceRelation.Port.Slot := []) : Option (Layout start) := do
-  match demands rs with
+  match active : demands rs with
   | [] =>
     let ⟨p,h⟩ ← (Tier.resolved.lower (Label.base start) (factors rs)).attach
     guard (Tier.fits frame slots p)
-    return ⟨.resolved,rs,p,h⟩
+    return ⟨.resolved,rs,p,h,active.symm,by simp [Tier.observers]⟩
   | cs =>
     let tier := Tier.guarded cs frame slots
     let ⟨p,h⟩ ← (tier.lower (Label.base start) (factors rs)).attach
-    return ⟨tier,rs,p,h⟩
+    return ⟨tier,rs,p,h,active.symm,by simp [tier,Tier.observers]⟩
 
 private def place (frame start : Nat) (expanded : Bool) (all : List Row) : Option (Layout start) := do
   if expanded then
@@ -195,7 +225,7 @@ private def place (frame start : Nat) (expanded : Bool) (all : List Row) : Optio
       if let some p := wide frame start exactRows then return p
   let direct := directRows all
   let ⟨p,h⟩ ← (Tier.immediate.lower (Label.base start) (factors direct)).attach
-  return ⟨.immediate,direct,p,h⟩
+  return ⟨.immediate,direct,p,h,(direct_checks all).symm,by simp [Tier.observers]⟩
 
 namespace Applications
 
@@ -1153,8 +1183,8 @@ private def sampledRows (ds : Array Entry) (start count : Nat)
   if rows.any List.isEmpty then return none
   let widths := (rows.map List.length).toArray
   let mut extra := 2*sites.length + (4095-room) + 2*48*repeated.size
-  -- Prepay every application before materializing any labels, once
-  -- for placement and again for registration against the source.
+  -- Preserve the allowance for both placement and registration.
+  -- The layout now carries the evidence for the second pass.
   for r in rows do
     for c in r do
       for s in c.samples do
@@ -1186,7 +1216,7 @@ private def sampledLayout (frame start : Nat) (rows : List Row) : Option (Layout
   let tier := Tier.observed (demands rows) frame slots (observations rows)
   let ⟨p,h⟩ ← (tier.lower (Label.base start) (factors rows)).attach
   guard (compatible rows p)
-  return ⟨tier,rows,p,h⟩
+  return ⟨tier,rows,p,h,rfl,fun _ => rfl⟩
 
 -- Earlier positions keep their candidate order. Only the first row
 -- can acquire a whole number from a mandatory source operation.
@@ -1228,7 +1258,7 @@ private def enforce (s : Schedule) (start fuel : Nat) (layout : Layout start) :
       have placed : tier.lower (Label.base start) (factors layout.rows) = some q := by
         have nonempty : (factors layout.rows).isEmpty = false := by simp [eq,factors]
         simp [tier,Tier.lower,nonempty,layout.lowered,guard,h]
-      return ⟨(⟨tier,layout.rows,q,placed⟩,results.coverage),
+      return ⟨(⟨tier,layout.rows,q,placed,layout.active,layout.sampled⟩,results.coverage),
         .inr ⟨one,layout.tier,left,first,rest,eq,rfl,rfl⟩⟩
   failure
 
@@ -1376,17 +1406,17 @@ def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
     -- mandatory replay. Ordinary schedules keep the whole budget.
     let reserve := if s.checks.isEmpty then 0 else left/2
     let layout ← augment frame ds s.queries s.checks start count idx goals pins rs (left-reserve) previous <|> previous
-    let ⟨⟨⟨tier,rs,p,ok⟩,status⟩,tested⟩ ← enforce s start reserve layout
+    let ⟨⟨⟨tier,rs,p,ok,active,sampled⟩,status⟩,tested⟩ ← enforce s start reserve layout
     if h : rs.length = count + s.queries.length then
       if c : Numerals.fused s start rs ∧ pins.size ≤ count ∧ pinned pins rs then
         have ⟨registered,observed⟩ := (Numerals.fused_iff s start rs).mp c.1
         if extra : confirmed s start rs ∧ compatible rs p then
-          if same : probes s start rs = tests ∧ tier.checks = demands rs ∧
-            tier.observers = observations rs then
+          if same : probes s start rs = tests ∧ covered tier rs then
+            have paired := (covered_iff active sampled).mp same.2
             return ⟨_,rs,order.1,order.2,h,⟨_,_,_,_,ready,c.2⟩,
               Option.isSome_iff_exists.mpr ⟨_,formed⟩,registered,observed,extra.1,
               ⟨grant,available,by rw [same.1]; exact Option.isSome_iff_exists.mpr ⟨_,validated⟩⟩,
-              p,tier,ok,extra.2,same.2.1,same.2.2,status,tested⟩
+              p,tier,ok,extra.2,paired.1,paired.2,status,tested⟩
     failure
   else failure
 
