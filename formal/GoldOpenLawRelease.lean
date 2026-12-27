@@ -220,9 +220,9 @@ open NativeCalls (Program Entry)
 open Encoding (Bytes)
 
 variable {source path : String} {input : ByteArray}
-    (t : LFSequencePlan.Target source path) (raw : GoldSpine.decode input = some source)
+    (t : LFSequencePlan.Dispatch.Selected source path) (raw : GoldSpine.decode input = some source)
 
-abbrev link := (statementCase t.decoded (selected_native (native t .padded))).source.link
+abbrev link := (statementCase t.decoded (admitted t .padded)).source.link
 
 include raw
 
@@ -230,7 +230,7 @@ theorem prepared {request : Option ByteArray} {ws : List Nat}
     (ok : sequenceAssignment t request = .ok ws) :
     Prepared (link t) (GoldValues.encode ws) (writeSource (.file path input) request)
       (readSource (.file path input)) := by
-  apply prepared_record t.decoded (selected_native (native t .padded)) (checked t ok)
+  apply prepared_record t.decoded (admitted t .padded) (checked t ok)
   · exact fun h => writer_eq t raw ok h .padded
   · intro h
     rw [readSource,reader t raw]

@@ -18,7 +18,7 @@ open LinkedBatch (Link)
 inductive Case where
   | previous (d : GoldLFAdaptive.Case) (old : Previous d.source)
   | sequence {source path : String} {input : ByteArray}
-      (t : LFSequencePlan.Target source path) (raw : GoldSpine.decode input = some source)
+      (t : LFSequencePlan.Dispatch.Selected source path) (raw : GoldSpine.decode input = some source)
   | laws {snap : Snapshot} (p : GoldOpenLaw.Plan snap)
   | comparison {snap : Snapshot} (p : Comparison snap)
   | permutation {snap : Snapshot} (p : PermutationPlan snap) (supported : p.Supported .padded)
@@ -141,7 +141,7 @@ theorem report (h : Suite) :
   | sequence t raw =>
     rw [source,GoldSpineDispatch.Sequence.reader t raw]
     exact congrArg (fun r => Except.ok (Claim.sequence,r))
-      (admitted h ⟨_,(GoldSpineDispatch.Sequence.native t .padded).choose_spec.1⟩)
+      (admitted h (GoldSpineDispatch.Sequence.admitted t .padded))
   | laws p =>
     rw [source,(GoldSpineDispatch.picked h .padded p none).1]
     exact congrArg (fun r => Except.ok (Claim.openLaws,r))
@@ -190,7 +190,7 @@ private theorem of_job {s : Source} {h : Suite} {j}
     cases raw : GoldSpine.decode input with
     | none => exact (old (by simp [Previous,raw])).elim
     | some src =>
-      cases choice : LFSequencePlan.select src path with
+      cases choice : LFSequencePlan.Dispatch.select src path with
       | none => exact (old (by simp [Previous,raw,choice])).elim
       | some plan =>
         cases plan with

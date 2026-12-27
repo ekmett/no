@@ -1,6 +1,6 @@
 import GoldOpenLaw
 import GoldLFSearch
-import LFSequencePlan
+import LFSequenceDispatch
 import OpenLawCaller
 import OpenLawComparison
 
@@ -29,7 +29,7 @@ inductive Route where
   | invalidFile
   | inspected {source path : String} (result : LFRelativeRoute.Inspection path source)
       (chosen : LFRelativeRoute.inspect path source = result)
-  | sequence {source path : String} (t : LFSequencePlan.Target source path)
+  | sequence {source path : String} (t : LFSequencePlan.Dispatch.Selected source path)
   | unsupportedSequence (reason : String)
   | prior {snap : Snapshot} (t : ModuleApplications.Target snap)
       (built : ModuleApplications.target snap = some t)
@@ -59,10 +59,10 @@ def chooseFile (path : String) (bytes : ByteArray) : Route :=
   match GoldSpine.decode bytes with
   | none => .invalidFile
   | some source =>
-    match LFSequencePlan.chooseFile source path with
+    match LFSequencePlan.Dispatch.chooseFile source path with
     | .prior result chosen => .inspected result chosen
-    | .sequence (some (.ready t)) => .sequence t
-    | f@(.sequence _) => .unsupportedSequence (f.diagnostic unsupported)
+    | .sequence (some t) _ => .sequence t
+    | f@(.sequence ..) => .unsupportedSequence (f.diagnostic unsupported)
 
 def choose : Source → Route
   | .file path bytes => chooseFile path bytes
@@ -126,7 +126,7 @@ def Comparison.assignment {snap : Snapshot} (p : Comparison snap) :=
 def PermutationPlan.assignment {snap : Snapshot} (p : PermutationPlan snap) :=
   GoldSpineDispatch.assignment p.target.project (fun _ => p.target.solve)
 
-def sequenceAssignment {source path : String} (t : LFSequencePlan.Target source path) :=
+def sequenceAssignment {source path : String} (t : LFSequencePlan.Dispatch.Selected source path) :=
   assignment t.project (fun _ => t.solve)
 
 private def writeRecord (hash : Suite) (mode : Mode) (text : String) :

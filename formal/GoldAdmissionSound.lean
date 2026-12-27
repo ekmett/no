@@ -336,6 +336,13 @@ private theorem fits_packed {m : Nat} {source : String}
   change widths.sum + 192 + 2048 < 2^18
   omega
 
+theorem fits_256 (parsed : TextRecord.decodePlan text = some p)
+    (ok : Compare.supported p) (width : p.width ≤ 256) : fits p := by
+  apply fits_packed (m:=1) parsed ok width
+  simp only [Nat.mul_one]
+  exact Nat.le_trans (List.count_le_length ..)
+    (of_decide_eq_true (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).1).1)
+
 theorem fits_target (parsed : TextRecord.decodePlan text = some p)
     (t : LimbCompiler.Target text p)
     (decoded : TextRecord.decodePlan (Compare.render t.plan) = some t.plan) : fits t.plan := by

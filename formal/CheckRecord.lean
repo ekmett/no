@@ -5,7 +5,7 @@ import ClosedDispatch
 import ModuleFiles
 import SubjectTagSource
 import LFRelativeDiagnostic
-import LFSequenceCaller
+import LFSequenceDispatchCaller
 import ModuleProof
 import ModuleSearch
 import Literate
@@ -387,11 +387,11 @@ private def lawValues (v : ServiceCommands) (dag : Option String) : IO UInt32 :=
 private def fileSpine (path raw : String)
     (single : ∀ (r : No.LFRelativeRoute.Inspection path raw),
       No.LFRelativeRoute.inspect path raw = r → IO UInt32)
-    (many : No.LFSequencePlan.Target raw path → IO UInt32) : IO UInt32 :=
-  match No.LFSequencePlan.chooseFile raw path with
+    (many : No.LFSequencePlan.Dispatch.Selected raw path → IO UInt32) : IO UInt32 :=
+  match No.LFSequencePlan.Dispatch.chooseFile raw path with
   | .prior r eq => single r eq
-  | .sequence (some (.ready t)) => many t
-  | f@(.sequence _) => reject (f.diagnostic "unsupported LF sequence source or plan limit exceeded")
+  | .sequence (some t) _ => many t
+  | f@(.sequence ..) => reject (f.diagnostic "unsupported LF sequence source or plan limit exceeded")
 
 -- A supplied graph must project the actual caller, even when a
 -- different caller would satisfy the same observations.

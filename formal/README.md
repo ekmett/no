@@ -1825,7 +1825,23 @@ a checked physical record with feasibility of the logical table.
 Only discovery searches that table. Publication and verification
 do not run the choice solver.
 
-A successfully published target already meets the search preflight.
+For eligible comparisons, the [dispatcher](LFSequenceDispatch.lean)
+can instead publish natural values directly as 256-bit words. The
+[layout](LFSequencePayload.lean) requires consecutive natural bindings,
+each mentioned in a ground `lt` or `ne` query or fixed check. It excludes
+source definitions, opaque naturals and functions producing naturals or
+comparison proofs. [Readback](LFSequenceAssignment.lean) preserves the
+choice of a numeral or an earlier name and the exact proof of each query.
+The same numeric value can have several such callers.
+
+[`supported_iff`](GoldSequenceAdmission.lean) proves that, at this width,
+the public preflight agrees with padded admission on the decoded plan.
+If publication fails, the original compiler runs on the same parsed
+schedule. Once published, only that plan can accept a graph.
+The graph-free writer can propose values from a finite menu or try
+a direct assignment. A failed proposal leaves feasibility open.
+
+A successfully published finite choice table meets the search preflight.
 If the default selector finishes within its fuel limit,
 [`Target.solve_iff`](GoldSequenceSearch.lean) shows that the solver
 returns an encoded record exactly when the framed plan has a checked

@@ -1941,6 +1941,41 @@ with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as t
     binding_sequence(Path(public) / "bindings.no")
 
 
+def comparison_words():
+    # Values near the word limit need no corresponding public literal.
+    # Keep the source fixed while the graph supplies both operands.
+    source = root / "comparison.no"
+    code = ("mark : nat -> type\none : mark 1\ntwo : mark 2\n"
+            "%synth n : nat\n%synth m : nat\n%check decide : lt n m\n")
+    source.write_text(code)
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    compile_graph(source, f"2\nm = {2**256 - 1}", name="n")
+    graph = dag.read_bytes()
+    issue(source, "padded")
+    dag.unlink()
+    run(gold, "verify", "padded", plan, proof)
+    plan.unlink()
+    args = ("--verify-gold-spine", "padded", source, proof)
+    assert b"each fixed %check" in run(projection, *args)
+    run(projection, "--verify-gold-spine", "plain", source, proof, reject=True)
+
+    # The same graph satisfies a different comparison. Its old proof
+    # belongs to the original public source only.
+    source.write_text(code.replace("lt n m", "ne n m"))
+    dag.write_bytes(graph)
+    run(check, "--verify-proof", dag, source)
+    run(lean, "--spine-values", dag, source)
+    run(projection, *args, reject=True)
+    proof.unlink()
+
+    # A reversed comparison has other solutions. A failed projection
+    # must still stop without launching a replacement search.
+    source.write_text(code.replace("lt n m", "lt m n"))
+    run(lean, "--spine-values", source)
+    issue(source, "padded", reject=True)
+    assert not proof.exists()
+
+
 def fixed_checks():
     source = root / "fixed.no"
     rows = root / "events"
@@ -2031,6 +2066,7 @@ with tempfile.TemporaryDirectory() as tmp:
     plan, term, dag, proof = (
         root / path for path in ("plan", "term", "graph.lno", "proof.lno"))
     fixed_checks()
+    comparison_words()
 
 
 def linked_events():

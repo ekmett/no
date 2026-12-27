@@ -751,8 +751,7 @@ with tempfile.TemporaryDirectory() as tmp:
     readback(row, relative=True, expected_graph=graph)
 
     def numeric_search():
-        # The default can use a fresh literal outside the source plan.
-        # Verify it separately, then locate the public callers by name.
+        # Verify the default separately, then locate the callers by name.
         dag.write_text(run(no, "--proof-graph", source))
         run(check, "--verify-proof", dag, source)
         run(lean, "--verify-relative", source, dag)
@@ -803,7 +802,37 @@ with tempfile.TemporaryDirectory() as tmp:
             assert at(i, f"m = {j}") == graph
             readback(row, relative=True, expected_graph=graph)
             choices.append((graph, row))
+    # The public comparison also accepts literal values beyond the
+    # proposal menu. Both use exactly the plan of the preceding pairs.
+    for upper in (5, 2**256 - 1):
+        graph, row = selected_graph(f"n = 2\nm = {upper}\n")
+        readback(row, relative=True, expected_graph=graph)
+        choices.append((graph, row))
     check_openings(choices)
+
+    # Equal numeric values cannot identify an alias or a proof name.
+    # The strict inequality here has only the declared proofs.
+    plan_for(pair + "given : lt n m\nother : lt n m\n%query lt n m\n")
+    choices = []
+    for rhs, proof in (("n", "given"), ("n", "other"), ("8", "given")):
+        text = f"n = 8\nm = {rhs}\n%check {proof} : (lt n m)\n"
+        graph, row = selected_graph(text)
+        assert readback(row, relative=True, expected_graph=graph) == text
+        choices.append((graph, row))
+    check_openings(choices)
+
+    # Repoint only the definition of the alias to the literal body.
+    # It still has the same value, but disagrees with the binding.
+    graph = choices[0][0]
+    rows = graph.splitlines()
+    binding, = (r.split() for r in rows if r.startswith("bind n "))
+    definition, = (r for r in rows if r.startswith("def m "))
+    reject_graph(graph.replace(definition, definition.rsplit(" ", 1)[0] + " " + binding[-1]))
+
+    # Three pairwise unequal cells need three values. Validate the
+    # produced proof and graph without prescribing a particular tuple.
+    plan_for(pair + "%synth k : nat\n%query ne n m\n%query ne m k\n%query ne n k\n")
+    readback(relative=True)
 
     # An old alias and the value it names are different callers.
     plan_for(facts + pair + "%synth k : nat\n%check decide : lt n k\n")
@@ -832,13 +861,11 @@ with tempfile.TemporaryDirectory() as tmp:
         run(lean, "--spine-plan", source, reject=True)
         run(lean, "--spine-values", dag, source, reject=True)
 
-    # A lone lower bound proposes its successor. Another valid graph
-    # outside that finite plan cannot be replaced by the default.
+    # A lone lower bound proposes its successor. A different valid
+    # value must round-trip through the same published comparison.
     plan_for(lower)
-    term.write_text("n = 38\n")
-    dag.write_text(run(check, "--compile-proof", term, source))
-    run(lean, "--verify-relative", source, dag)
-    run(lean, "--spine-values", dag, source, reject=True)
+    graph, row = selected_graph("n = 38\n")
+    assert readback(row, relative=True, expected_graph=graph) == "n = 38\n"
 
     # A fixed assumption and an arithmetic decision have different
     # obligations, even when they state the same comparison.

@@ -465,6 +465,30 @@ give distinct records. If the extra alternatives exceed the work
 or layout limit, the direct plan remains available. A graph can
 still pass `--verify-relative` outside that plan.
 
+### Natural bindings in comparisons
+
+Here each binding can take any natural below the word limit that satisfies the check.
+
+```text
+%synth n : nat
+%synth m : nat
+%check decide : lt n m
+```
+
+A supplied graph may choose `n = 2` and `m = 5` even when neither numeral
+appears in the source. The [comparison plan](../../formal/LFSequenceDispatch.lean)
+can represent values below `2^256`. It keeps the spelling of an earlier
+alias and the identity of a named comparison proof. Graph-free discovery
+is bounded and can miss an assignment.
+
+`--spine-plan` prints the original public plan. Plain proofs use that
+plan. When its cap is positive, padded proofs use the checked limb
+plan selected by [Gold admission](../../formal/GoldAdmission.lean).
+The writer and verifier derive it from the same source and mode.
+If the comparison plan cannot be admitted, selection tries the
+finite planner before reading any graph. Regenerate
+records and proofs when the public plan changes.
+
 ### A comparison and a function argument
 
 Here `join` takes a proof of `lt 1 2` and a token. The term

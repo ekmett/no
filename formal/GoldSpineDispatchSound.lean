@@ -1,4 +1,5 @@
 import GoldSpineDispatch
+import LFSequenceDispatchSound
 import GoldOpenLawSound
 
 /- A singleton may use the sequence route only after the previous
@@ -40,7 +41,7 @@ theorem direct (v : OpenLawRoute.Selected snap) (no : v.target = none) :
 -- before. Once the source selects a sequence, even refusal is final.
 def Previous : Source → Prop
   | .file path input =>
-    ∀ source, GoldSpine.decode input = some source → LFSequencePlan.select source path = none
+    ∀ source, GoldSpine.decode input = some source → LFSequencePlan.Dispatch.select source path = none
   | .modules snap => OpenLawRoute.decide snap = none ∨ (ModuleApplications.target snap).isSome
 
 theorem previous_iff {path source : String} {input : ByteArray}
@@ -49,7 +50,7 @@ theorem previous_iff {path source : String} {input : ByteArray}
       (¬∃ code sch, Literate.source path source = .ok code ∧
         LFRelative.Sequence.parse code = some sch) ∧ LFSequencePlan.target source path = none := by
   simp only [Previous,raw,Option.some.injEq,forall_eq']
-  exact LFSequencePlan.select_none
+  exact LFSequencePlan.Dispatch.select_none.trans LFSequencePlan.select_none
 
 -- A file previously handled as a single judgment keeps the exact
 -- compiler selected from its public source, even on a graph failure.
@@ -60,7 +61,7 @@ theorem previous_selected {path source : String} {input : ByteArray}
       LFRelative.Sequence.parse code = some sch)
     (chosen : LFRelativeRoute.select path source = some x) : Previous (.file path input) := by
   simp only [Previous,raw,Option.some.injEq,forall_eq']
-  exact LFSequencePlan.select_old single chosen
+  exact LFSequencePlan.Dispatch.select_none.mpr <| LFSequencePlan.select_old single chosen
 
 -- This is the former single-file selection, retaining the inspected
 -- source so its projection and source-only solver share one decision.
@@ -74,21 +75,18 @@ theorem chooseFile_eq (path : String) (bytes : ByteArray) :
       match GoldSpine.decode bytes with
       | none => .file path bytes
       | some source =>
-        match LFSequencePlan.select source path with
+        match LFSequencePlan.Dispatch.select source path with
         | none => .file path bytes
-        | some none => .unsupportedSequence ((LFSequencePlan.chooseFile source path).diagnostic unsupported)
+        | some none => .unsupportedSequence ((LFSequencePlan.Dispatch.chooseFile source path).diagnostic unsupported)
         | some (some t) => .sequence t := by
   unfold chooseFile Route.file
   cases GoldSpine.decode bytes with
   | none => rfl
   | some source =>
-    simp only [LFSequencePlan.select]
-    cases LFSequencePlan.chooseFile source path with
+    simp only [LFSequencePlan.Dispatch.select]
+    cases LFSequencePlan.Dispatch.chooseFile source path with
     | prior result chosen => subst result; rfl
-    | sequence t =>
-      cases t with
-      | none => rfl
-      | some p => cases p <;> rfl
+    | sequence t _ => cases t <;> rfl
 
 #print axioms chooseFile_eq
 
@@ -101,10 +99,10 @@ theorem previous_file {path : String} {input : ByteArray} (old : Previous (.file
   | some source => simp only [old source hit]
 
 theorem sequence_refused {source path : String} {input : ByteArray}
-    (raw : GoldSpine.decode input = some source) (miss : LFSequencePlan.select source path = some none)
+    (raw : GoldSpine.decode input = some source) (miss : LFSequencePlan.Dispatch.select source path = some none)
     (request : Option ByteArray) :
     let r := choose (.file path input)
-    let reason := (LFSequencePlan.chooseFile source path).diagnostic unsupported
+    let reason := (LFSequencePlan.Dispatch.chooseFile source path).diagnostic unsupported
     r.stop = some reason ∧ r.prepare hash mode = .error reason ∧
       r.writer hash mode request = .error reason := by
   simp only [choose,chooseFile_eq,raw,miss]
@@ -312,7 +310,7 @@ theorem report_iff {reader : GoldVerifierInput.Read} :
       cases raw : GoldSpine.decode bytes with
       | none => exact (old (by simp [Previous,raw])).elim
       | some source =>
-        cases hit : LFSequencePlan.select source path with
+        cases hit : LFSequencePlan.Dispatch.select source path with
         | none => exact (old (by simp [Previous,raw,hit])).elim
         | some result =>
           simp only [choose,chooseFile_eq,raw,hit] at ready

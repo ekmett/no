@@ -80,23 +80,36 @@ def File.diagnostic (fallback : String) : File source path → String
 -- The multi-binding and query grammar keeps priority, even when its
 -- layout is too large. Only a terminal singleton can ask for a new
 -- layout after the three older single-file compilers have declined.
-def chooseFile (source path : String) : File source path :=
+set_option genInjectivity false in
+structure Header (source path : String) where
+  code : String
+  s : Schedule
+  loaded : Literate.source path source = .ok code
+  parsed : LFRelative.Sequence.parseAny code = some s
+
+def header (source path : String) : Option (Header source path) :=
   match loaded : Literate.source path source with
-  | .error _ => .prior _ rfl
+  | .error _ => none
   | .ok code =>
     match parsed : LFRelative.Sequence.parseAny code with
-    | none => .prior _ rfl
-    | some s =>
-      if many : s.multiple then .sequence (publish loaded parsed (.inl many))
-      else
-        match prior : LFRelativeRoute.inspect path source with
-        | .ok a => .prior (.ok a) prior
-        | .error reason =>
-          have missing : LFRelativeRoute.select path source = none := by
-            rw [LFRelativeRoute.select,prior]; rfl
-          match publish loaded parsed (.inr missing) with
-          | none => .prior (.error reason) prior
-          | some t => .sequence (some t)
+    | none => none
+    | some s => some ⟨code,s,loaded,parsed⟩
+
+def chooseAt : Option (Header source path) → File source path
+  | none => .prior _ rfl
+  | some ⟨_,s,loaded,parsed⟩ =>
+    if many : s.multiple then .sequence (publish loaded parsed (.inl many))
+    else
+      match prior : LFRelativeRoute.inspect path source with
+      | .ok a => .prior (.ok a) prior
+      | .error reason =>
+        have missing : LFRelativeRoute.select path source = none := by
+          rw [LFRelativeRoute.select,prior]; rfl
+        match publish loaded parsed (.inr missing) with
+        | none => .prior (.error reason) prior
+        | some t => .sequence (some t)
+
+def chooseFile (source path : String) := chooseAt (header source path)
 
 def select (source path : String) := (chooseFile source path).result
 
@@ -105,20 +118,22 @@ def target (source path : String) := (select source path).join
 theorem select_none : select source path = none ↔
     (¬∃ code s, Literate.source path source = .ok code ∧ LFRelative.Sequence.parse code = some s)
       ∧ target source path = none := by
-  unfold target select chooseFile
+  unfold target select chooseFile header
   split
-  · rename_i failed; simp [File.result,failed]
+  · rename_i failed; simp [chooseAt,File.result,failed]
   rename_i code loaded
   simp only [loaded,Except.ok.injEq,LFRelative.Sequence.parse]
   split
-  · rename_i bad; simp [File.result,bad]
+  · rename_i bad; simp [chooseAt,File.result,bad]
   rename_i s parsed
+  rw [chooseAt]
   split
   · rename_i many; simp [File.result,parsed,many]
   rename_i one
   split
   · simp [File.result,parsed,one]
-  · split
+  · dsimp only
+    split
     · simp [File.result,parsed,one]
     · rename_i pub eq
       cases pub with
@@ -129,13 +144,14 @@ theorem select_old {x : LFRelativeRoute.Selection path source}
     (single : ¬∃ code s, Literate.source path source = .ok code ∧
       LFRelative.Sequence.parse code = some s)
     (chosen : LFRelativeRoute.select path source = some x) : select source path = none := by
-  unfold select chooseFile
+  unfold select chooseFile header
   split
   · rfl
   rename_i code loaded
   split
   · rfl
   rename_i s parsed
+  rw [chooseAt]
   split
   · rename_i many
     exact False.elim (single ⟨_,_,loaded,Option.filter_eq_some_iff.mpr ⟨parsed,many⟩⟩)

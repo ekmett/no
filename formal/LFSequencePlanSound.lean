@@ -240,7 +240,7 @@ theorem chosen : target source path = some t := by
     refine ⟨_,out,?_⟩
     obtain ⟨_,_,_,_,_,_,_,_,_,_,_,rfl,_,rfl,_⟩ := t
     rfl
-  unfold target select chooseFile
+  unfold target select chooseFile header
   split
   · rename_i err
     rw [t.loaded] at err; contradiction
@@ -250,6 +250,7 @@ theorem chosen : target source path = some t := by
   · rename_i miss; rw [t.parsed] at miss; contradiction
   rename_i s parsed
   cases Option.some.inj (t.parsed.symm.trans parsed)
+  rw [chooseAt]
   split
   · rw [built]; rfl
   rename_i one

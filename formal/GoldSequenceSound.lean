@@ -1,6 +1,6 @@
 import GoldSpineDispatchSound
-import LFSequencePlanSound
-import ChoiceReady
+import LFSequenceAssignment
+import GoldSequenceAdmission
 
 /- A single public file fixes the ordered obligations and the arithmetic
    plan. A graph can supply the assignment only to the proof writer. -/
@@ -14,14 +14,14 @@ open NativeWorld (hashes)
 open GoldWriterInput (Job)
 
 variable {source path : String} {input graph : ByteArray}
-    (t : LFSequencePlan.Target source path) (raw : GoldSpine.decode input = some source)
+    (t : LFSequencePlan.Dispatch.Selected source path) (raw : GoldSpine.decode input = some source)
     {request : Option ByteArray} {ws : List Nat}
     {mode : Mode} {hash : Suite} {job : Job} {tape proof : Bytes}
 
 theorem sequence_file {source path : String} {input : ByteArray}
-    (t : LFSequencePlan.Target source path) (raw : GoldSpine.decode input = some source) :
+    (t : LFSequencePlan.Dispatch.Selected source path) (raw : GoldSpine.decode input = some source) :
     choose (.file path input) = .sequence t := by
-  have selected : LFSequencePlan.select source path = some (some t) :=
+  have selected : LFSequencePlan.Dispatch.select source path = some (some t) :=
     Option.join_eq_some_iff.mp t.chosen
   simp only [choose,chooseFile_eq,raw,selected]
 
@@ -30,7 +30,12 @@ theorem sequence_file {source path : String} {input : ByteArray}
 include raw in
 theorem singleton_previous_none (single : t.s.multiple = false) :
     GoldLFAdmission.compile (.file path input) = none := by
-  have miss := t.eligible.resolve_left (by simp [single])
+  have miss : LFRelativeRoute.select path source = none := by
+    cases t with
+    | finite p _ => exact p.eligible.resolve_left (by simpa using single)
+    | payload p _ =>
+      have many := (Option.filter_eq_some_iff.mp p.parsed).2
+      exact False.elim (Bool.noConfusion (many.symm.trans single))
   simp [GoldLFAdmission.compile,GoldRelative.plan,raw,LFRelativeRoute.planFile,miss]
 
 #print axioms sequence_file
@@ -44,17 +49,17 @@ theorem fixed_route {code : String} {sch : LFRelative.Sequence.Schedule}
     (parsed : LFRelative.Sequence.parseAny code = some sch)
     (fixed : sch.checks ≠ []) :
     choose (.file path input) =
-      match LFSequencePlan.target source path with
-      | none => .unsupportedSequence ((LFSequencePlan.chooseFile source path).diagnostic unsupported)
+      match LFSequencePlan.Dispatch.target source path with
+      | none => .unsupportedSequence ((LFSequencePlan.Dispatch.chooseFile source path).diagnostic unsupported)
       | some t => .sequence t := by
   have selected : LFRelative.Sequence.parse code = some sch := by
     simp [LFRelative.Sequence.parse,parsed,LFRelative.Sequence.Schedule.multiple,fixed]
-  have chosen : LFSequencePlan.select source path ≠ none := fun missing =>
-    (LFSequencePlan.select_none.mp missing).1 ⟨code,sch,loaded,selected⟩
+  have chosen : LFSequencePlan.Dispatch.select source path ≠ none := fun missing =>
+    (LFSequencePlan.select_none.mp (LFSequencePlan.Dispatch.select_none.mp missing)).1 ⟨code,sch,loaded,selected⟩
   rw [choose,chooseFile_eq,raw]
-  cases hit : LFSequencePlan.select source path with
+  cases hit : LFSequencePlan.Dispatch.select source path with
   | none => exact (chosen hit).elim
-  | some result => cases result <;> simp [LFSequencePlan.target,hit]
+  | some result => cases result <;> simp [LFSequencePlan.Dispatch.target,hit]
 
 #print axioms fixed_route
 
@@ -80,7 +85,7 @@ theorem checked (ok : sequenceAssignment t request = .ok ws) :
 -- choice of goals and terms. Even proofs of one answer can differ.
 theorem answers (ok : sequenceAssignment t request = .ok ws) :
     ∃ ts gs, t.decode ws = some ts ∧ t.actuals ws = some gs ∧
-      LFSequencePlan.Answers t.s t.problem.start ts gs :=
+      LFSequencePlan.Answers t.s t.start ts gs :=
   t.answers (checked t ok)
 
 theorem same_record_iff {other : Option ByteArray} {ys : List Nat}
@@ -92,25 +97,58 @@ theorem same_record_iff {other : Option ByteArray} {ys : List Nat}
     exact ⟨rfl,rfl⟩
   · exact fun same => t.unique (checked t left) (checked t right) same
 
-theorem native (mode : Mode) :
+theorem native (t : LFSequencePlan.Target source path) (mode : Mode) :
     ∃ r, GoldAdmission.select mode t.text = some r ∧ r.lowered = false := by
   obtain ⟨_,_,built,layout⟩ := t.physical
   have decoded := t.decoded
   rw [t.rendered,layout] at decoded ⊢
   exact ChoiceRelation.native built decoded mode
 
--- Equal public sequence plans retain the full source, even when
--- only an assertion changes and both private terms are identical.
-theorem same_source {other file : String} (u : LFSequencePlan.Target other file)
-    (same : t.text = u.text) :
-    source = other ∧ path.endsWith ".lno" = file.endsWith ".lno" := by
-  have decoded := t.decoded
-  rw [same,u.decoded] at decoded
-  have slots := congrArg Record.Plan.slots (Option.some.inj decoded.symm)
-  rw [t.layout,u.layout] at slots
-  exact LFRelative.Tagged.injective 13 (xs:=t.block.plan.slots) (ys:=u.block.plan.slots) slots
+theorem admitted (mode : Mode) :
+    ∃ r, GoldAdmission.select mode t.text = some r := by
+  cases t with
+  | finite p _ =>
+    obtain ⟨r,selected,_⟩ := native p mode
+    exact ⟨_,selected⟩
+  | payload p _ => exact p.admitted mode
 
-#print axioms same_source
+-- Only the selected arithmetic route determines the observer's plan.
+def statement (mode : Mode) :=
+  (GoldAdmission.select mode t.text).map (·.text)
+
+theorem finite_statement (p : LFSequencePlan.Target source path)
+    (miss : (LFSequencePlan.Dispatch.inspect source path).1 = none) (mode : Mode) :
+    statement (.finite p miss) mode = some p.text := by
+  obtain ⟨r,hit,old⟩ := native p mode
+  simp [statement,LFSequencePlan.Dispatch.Selected.text,hit,r.native old]
+
+theorem same_source {other file : String} (u : LFSequencePlan.Dispatch.Selected other file)
+    (same : t.text = u.text) :
+    source = other ∧ path.endsWith ".lno" = file.endsWith ".lno" :=
+  t.same_source u same
+
+private theorem original (r : GoldAdmission.Route mode t.text) :
+    (LimbSuffix.recover r.plan.slots).getD r.text = t.text := by
+  cases flag : r.lowered with
+  | true => rw [r.identity flag]; rfl
+  | false =>
+    have same := r.native flag
+    have eq := r.decoded
+    rw [same,t.decoded] at eq
+    rw [← Option.some.inj eq,t.no_limb,same]; rfl
+
+theorem statement_injective {other file : String} (u : LFSequencePlan.Dispatch.Selected other file)
+    (same : statement t mode = statement u mode) :
+    source = other ∧ path.endsWith ".lno" = file.endsWith ".lno" := by
+  obtain ⟨r,first⟩ := admitted t mode
+  obtain ⟨q,second⟩ := admitted u mode
+  simp only [statement,first,second,Option.map_some,Option.some.injEq] at same
+  have plan := r.decoded
+  rw [same,q.decoded] at plan
+  apply same_source t u
+  exact (original t r).symm.trans (by rw [same,←Option.some.inj plan,original u q])
+
+#print axioms statement_injective
 
 -- Infeasibility here concerns the compiled choices. An LF term
 -- outside those choices may still inhabit the same declared goal.
@@ -122,14 +160,15 @@ theorem admitted_iff (r : GoldAdmission.Route mode t.text) :
 
 theorem meaning (valid : Feasible t) : LFSequencePlan.Established t.s := by
   obtain ⟨_,ok⟩ := valid
-  exact t.sound ok
+  obtain ⟨_,_,_,_,typed⟩ := t.answers ok
+  exact ⟨_,_,_,typed⟩
 
 -- A sequence verdict identifies the exact bounded source. The private
 -- assignment and the proof bytes play no role in selecting the claim.
 theorem report_iff {s : GoldLFAdmission.Source} {file : GoldVerifierInput.Read}
     (hash : Suite) (mode : Mode) :
     (choose s).prepare hash mode = .ok (.sequence,file) ↔
-      ∃ source path input, ∃ t : LFSequencePlan.Target source path,
+      ∃ source path input, ∃ t : LFSequencePlan.Dispatch.Selected source path,
         s = .file path input ∧ GoldSpine.Original input source ∧
           file = GoldAdmission.prepareReader hash 256 mode t.text := by
   constructor
@@ -145,7 +184,7 @@ theorem report_iff {s : GoldLFAdmission.Source} {file : GoldVerifierInput.Read}
       cases got : GoldSpine.decode bytes with
       | none => exact (old (by simp [Previous,got])).elim
       | some source =>
-        cases selected : LFSequencePlan.select source path with
+        cases selected : LFSequencePlan.Dispatch.select source path with
         | none => exact (old (by simp [Previous,got,selected])).elim
         | some result =>
           simp only [choose,chooseFile_eq,got,selected] at ok
@@ -187,12 +226,17 @@ theorem ready_iff (hash : Suite) (mode : Mode) (request : Option ByteArray) :
   | error why => rw [refusal t raw hit]; simp
   | ok xs =>
     rw [writer_eq t raw hit]
-    obtain ⟨_,_,built,layout⟩ := t.physical
-    have decoded := t.decoded
+    apply iff_of_true _ ⟨_,rfl⟩
     have valid := checked t hit
-    rw [t.rendered,layout] at decoded ⊢
-    rw [layout] at valid
-    exact iff_of_true (ChoiceRelation.ready built decoded valid hash mode) ⟨_,rfl⟩
+    cases t with
+    | payload p _ => exact (GoldLFSearch.admitted_iff p.decoded valid hash mode).mpr (p.available mode)
+    | finite p _ =>
+      obtain ⟨_,_,built,layout⟩ := p.physical
+      have decoded := p.decoded
+      rw [LFSequencePlan.Dispatch.Selected.text,p.rendered,layout]
+      rw [p.rendered,layout] at decoded
+      rw [LFSequencePlan.Dispatch.Selected.tape,layout] at valid
+      exact ChoiceRelation.ready built decoded valid hash mode
 
 theorem graph_ready (hash : Suite) (mode : Mode) (graph : ByteArray) :
     (∃ j, (choose (.file path input)).writer hash mode (some graph) = .ok j) ↔
@@ -231,6 +275,8 @@ theorem verified (law : NativeJoint.Xof hash)
 #print axioms answers
 #print axioms same_record_iff
 #print axioms native
+#print axioms admitted
+#print axioms finite_statement
 #print axioms admitted_iff
 #print axioms meaning
 #print axioms reader
@@ -242,24 +288,22 @@ theorem verified (law : NativeJoint.Xof hash)
 
 theorem reports {claim : Prop} (valid : Feasible t → claim)
     (mode : Mode) (obs : Observer) :
-    GoldSpine.ObserverBound (GoldSpine.monitorPlan (some t.text) mode obs) (fun ω =>
+    GoldSpine.ObserverBound (GoldSpine.monitorPlan (statement t mode) mode obs) (fun ω =>
       ∃ b ∈ obs.value (hashes ω), ∃ c r,
         (choose (.file path input)).prepare (hashes ω) mode = .ok (c,r) ∧
           r.run b = true ∧ ¬ (c = .sequence ∧ claim)) := by
-  obtain ⟨route,hit,unchanged⟩ := native t mode
-  have bound := GoldSpine.soundPlan (some t.text) mode obs (claim:=claim)
+  obtain ⟨route,hit⟩ := admitted t mode
+  have bound := GoldSpine.soundPlan (statement t mode) mode obs (claim:=claim)
     (fun h b => (GoldAdmission.prepareReader h 256 mode t.text).run b) (by
       intro h b pass
       dsimp only at pass
-      rw [GoldAdmission.reader_eq hit,route.native unchanged] at pass
-      exact ⟨_,rfl,pass⟩)
+      rw [GoldAdmission.reader_eq hit] at pass
+      exact ⟨_,by rw [statement,hit]; rfl,pass⟩)
     (by
       intro text e
+      simp only [statement,hit,Option.map_some,Option.some.injEq] at e
       cases e
-      refine ⟨route.plan,?_,fun ok => valid ((admitted_iff t route).mp ok)⟩
-      have decoded := route.decoded
-      rw [route.native unchanged] at decoded
-      exact decoded)
+      exact ⟨route.plan,route.decoded,fun ok => valid ((admitted_iff t route).mp ok)⟩)
   refine ⟨bound.1,Nat.le_trans (Nat.mul_le_mul_left _ (Distance.mono ?_)) bound.2⟩
   rintro ω _ ⟨b,issued,c,r,ready,pass,bad⟩
   rw [reader t raw] at ready
@@ -267,7 +311,7 @@ theorem reports {claim : Prop} (valid : Feasible t → claim)
   exact ⟨⟨b,issued,pass⟩,fun ok => bad ⟨rfl,ok⟩⟩
 
 theorem accepted (mode : Mode) (obs : Observer) :
-    GoldSpine.ObserverBound (GoldSpine.monitorPlan (some t.text) mode obs) (fun ω =>
+    GoldSpine.ObserverBound (GoldSpine.monitorPlan (statement t mode) mode obs) (fun ω =>
       ∃ b ∈ obs.value (hashes ω), ∃ c r,
         (choose (.file path input)).prepare (hashes ω) mode = .ok (c,r) ∧
           r.run b = true ∧ ¬ (c = .sequence ∧ LFSequencePlan.Established t.s)) :=
@@ -276,15 +320,15 @@ theorem accepted (mode : Mode) (obs : Observer) :
 -- The same binding terms support every written assertion at its
 -- lexical stop. The observer bound concerns existence for this plan.
 theorem accepted_fixed (mode : Mode) (obs : Observer) :
-    GoldSpine.ObserverBound (GoldSpine.monitorPlan (some t.text) mode obs) (fun ω =>
+    GoldSpine.ObserverBound (GoldSpine.monitorPlan (statement t mode) mode obs) (fun ω =>
       ∃ b ∈ obs.value (hashes ω), ∃ c r,
         (choose (.file path input)).prepare (hashes ω) mode = .ok (c,r) ∧ r.run b = true ∧
-          ¬(c = .sequence ∧ ∃ ts gs, LFSequencePlan.Answers t.s t.problem.start ts gs ∧
+          ¬(c = .sequence ∧ ∃ ts gs, LFSequencePlan.Answers t.s t.start ts gs ∧
             ∀ a ∈ t.s.checks, ∃ u,
               EventText.Subject.Replay.Has
                 (LFRelative.Sequence.scope t.s.decls.toArray
-                  (LFSequencePlan.history t.problem.start ts
-                    (LFSequencePlan.Fixed.visible t.problem.start t.s.targets.length a) a.stop))
+                  (LFSequencePlan.history t.start ts
+                    (LFSequencePlan.Fixed.visible t.start t.s.targets.length a) a.stop))
                 a.term a.goal u ∧ Usage.run u [] = some [])) := by
   apply reports t raw _ mode obs
   rintro ⟨words,valid⟩
@@ -297,7 +341,7 @@ theorem accepted_fixed (mode : Mode) (obs : Observer) :
 #print axioms accepted_fixed
 
 theorem unsatisfiable (no : ¬Feasible t) (mode : Mode) (obs : Observer) :
-    GoldSpine.ObserverBound (GoldSpine.monitorPlan (some t.text) mode obs) (fun ω =>
+    GoldSpine.ObserverBound (GoldSpine.monitorPlan (statement t mode) mode obs) (fun ω =>
       ∃ b ∈ obs.value (hashes ω), ∃ c r,
         (choose (.file path input)).prepare (hashes ω) mode = .ok (c,r) ∧ r.run b = true) := by
   simpa using reports t raw (claim:=False) no mode obs

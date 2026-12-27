@@ -118,11 +118,13 @@ set_option autoImplicit false
 -- This is a graph-free job preparation result. Running the job also
 -- needs a successful sampler, which is not a premise of preparation.
 theorem search_complete {source path : String} {input : ByteArray}
-    (t : LFSequencePlan.Target source path) (raw : GoldSpine.decode input = some source)
+    (t : LFSequencePlan.Target source path)
+    (finite : (LFSequencePlan.Dispatch.inspect source path).1 = none)
+    (raw : GoldSpine.decode input = some source)
     (finished : ChoiceRelation.search t.problem.sizes t.problem.tests ≠ .exhausted)
     (hash : NativeFri.Suite) (mode : GoldProtocol.Mode) :
-    (∃ job, (choose (.file path input)).writer hash mode none = .ok job) ↔ Feasible t :=
-  (search_ready t raw hash mode).trans (t.solve_iff finished)
+    (∃ job, (choose (.file path input)).writer hash mode none = .ok job) ↔ Feasible (.finite t finite) :=
+  (search_ready (.finite t finite) raw hash mode).trans (t.solve_iff finished)
 
 #print axioms search_complete
 end No.GoldSpineDispatch.Sequence

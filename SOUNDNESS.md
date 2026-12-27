@@ -1394,9 +1394,16 @@ search on a selected plan cannot change the route.
 The sequence plan retains the original UTF-8 source, including prose,
 and a syntax marker. [`Sequence.same_source`](formal/GoldSequenceSound.lean)
 recovers both from equality of the original plan texts.
-The compiler checks formation of the declarations
-and registers a finite set of candidates for each goal before seeing
-any graph or proof.
+[`Sequence.statement_injective`](formal/GoldSequenceSound.lean)
+recovers them from equality of the effective texts for a fixed mode,
+including when padding uses a limb plan.
+Before seeing a graph or proof, the compiler checks declaration
+formation and fixes the allowed terms for each goal. The
+[comparison route](formal/LFSequenceDispatch.lean) uses markers 15 and
+16 for ordinary and literate files. It represents natural bindings
+by 256-bit values plus the choice of a literal or earlier alias.
+A named comparison proof checks agreement with its declared type.
+Only `decide` requires the arithmetic assertion itself to hold.
 
 The [sequence bound](formal/GoldSequenceSound.lean) concerns simultaneous
 inhabitation under the declared assumptions. One checked assignment
@@ -1424,9 +1431,18 @@ If the plan has no satisfying assignment, the observer bound applies
 to acceptance itself. An empty finite search space need not rule out
 an LF term outside the plan.
 
-Both modes use the original [choice plan](formal/ChoiceReady.lean),
-which meets the padded size limits with cap zero. For issuance, a
-supplied graph must check in full. Its ordered goals and terms must
+Both modes use the original [finite choice plan](formal/ChoiceReady.lean)
+when that route is selected. Its cap is zero. A 256-bit comparison plan
+can have positive cap. Its [public preflight](formal/GoldSequenceAdmission.lean)
+requires support in both modes, including successful lowering and decoding
+when needed for padding. Otherwise selection retains the finite compiler.
+The [observer bound](formal/GoldSequenceSound.lean) uses the actual plan
+text selected for the mode. For a lowered plan, `GoldAdmission.Route.exact`
+transfers existence of a checked assignment back to the original plan.
+The [padded release proof](formal/GoldOpenLawRelease.lean) uses the same
+selected route. An assignment failure cannot change it.
+
+For issuance, a supplied graph must check in full. Its ordered goals and terms must
 both match the selected candidates exactly. A repeated variable can
 require earlier bindings to agree. [Conditional matching](formal/LFSequenceAliasSound.lean)
 checks a common reduct for the selected operands in the actual history.
@@ -1435,7 +1451,7 @@ A convertible instance can pass public graph replay and still fail
 projection. Failure never triggers search for a replacement.
 Without a graph, the bounded solver must supply a checked assignment.
 Exhausting its budget leaves feasibility open. When caller display
-succeeds, [`Target.displayed_answers`](formal/LFSequenceCallerSound.lean)
+succeeds, [`Selected.displayed_answers`](formal/LFSequenceAssignment.lean)
 shows that Lean reads back exactly the goals and terms decoded from
 that record.
 

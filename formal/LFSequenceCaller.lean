@@ -431,45 +431,61 @@ theorem query_at {s : Schedule} {out : String} {goals terms : List Raw} {i : Nat
   let some (hs,us) := answer "{x}" | return false
   return gs != hs && ts == us && (answer "x").isNone && (answer "{X}").isNone
 
+def renderPair (s : Schedule) (sourceBytes : Nat) (goals terms : List Raw) : Option String := do
+  guard (terms.length = s.slots.length ∧ goals.length = terms.length)
+  guard (terms.length * sourceBytes ≤ LFRelative.allowance)
+  let mut rev := []
+  let mut left := 262144
+  for row in requests s, goal in goals, term in terms do
+    let line ← emit s goal term row
+    guard (line.utf8ByteSize ≤ left)
+    left := left - line.utf8ByteSize
+    rev := line :: rev
+  let out := String.join rev.reverse
+  guard (interpretPair s out = some (goals,terms))
+  return out
+
+theorem renderPair_ok {s : Schedule} {n : Nat} {gs ts : List Raw} {out : String}
+    (ok : renderPair s n gs ts = some out) : interpretPair s out = some (gs,ts) := by
+  simp [renderPair,guard,Option.bind_eq_some_iff] at ok
+  grind
+
+#print axioms renderPair_ok
+
+def writeValues (tape : Record.Plan) (solve : Unit → Except String (List Nat))
+    (project : String → Option (List Nat)) (dag : Option String) : Except String String := do
+  let ws ← match dag with
+    | none => solve ()
+    | some graph =>
+      (project graph).elim (.error "LF sequence graph is invalid or outside this plan") .ok
+  let out := Compare.words ws ++ "\n"
+  unless Boundary.record tape out = some ws do throw "invalid LF sequence record"
+  return out
+
+def writeProof (tape : Record.Plan) (solve : Unit → Except String (List Nat))
+    (display : List Nat → Option String) (record : Option String) : Except String String := do
+  let ws ← match record with
+    | none => solve ()
+    | some text => (Boundary.record tape text).elim (.error "invalid LF sequence record") .ok
+  display ws |>.elim (.error "invalid LF sequence assignment or unsupported caller display") .ok
+
 namespace Target
 variable {source path : String} (t : Target source path)
 
 def display (words : List Nat) : Option String := do
   guard (Record.check t.tape words)
   let (goals,terms) ← t.decodePair words
-  guard (terms.length = t.s.slots.length ∧ goals.length = terms.length)
-  guard (terms.length * source.utf8ByteSize ≤ LFRelative.allowance)
-  let mut rev := []
-  let mut left := 262144
-  for row in requests t.s, goal in goals, term in terms do
-    let line ← emit t.s goal term row
-    guard (line.utf8ByteSize ≤ left)
-    left := left - line.utf8ByteSize
-    rev := line :: rev
-  let out := String.join rev.reverse
-  guard (interpretPair t.s out = some (goals,terms))
-  return out
+  renderPair t.s source.utf8ByteSize goals terms
 
-def values (dag : Option String) : Except String String := do
-  let ws ← match dag with
-    | none => t.solve
-    | some graph =>
-      (t.project graph).elim (.error "LF sequence graph is invalid or outside this plan") .ok
-  let out := Compare.words ws ++ "\n"
-  unless Boundary.record t.tape out = some ws do throw "invalid LF sequence record"
-  return out
-
-def proof (record : Option String) : Except String String := do
-  let ws ← match record with
-    | none => t.solve
-    | some text => (Boundary.record t.tape text).elim (.error "invalid LF sequence record") .ok
-  t.display ws |>.elim (.error "invalid LF sequence assignment or unsupported caller display") .ok
+def values := writeValues t.tape (fun _ => t.solve) t.project
+def proof := writeProof t.tape (fun _ => t.solve) t.display
 
 theorem displayed {ws : List Nat} {out : String} (shown : t.display ws = some out) :
     Record.check t.tape ws = true ∧ ∃ gs ts,
       t.decodePair ws = some (gs,ts) ∧ interpretPair t.s out = some (gs,ts) := by
   simp [display,Option.bind_eq_some_iff,guard] at shown
-  grind
+  obtain ⟨checked,gs,ts,decoded,shown⟩ := shown
+  exact ⟨checked,gs,ts,decoded,renderPair_ok shown⟩
 
 #print axioms displayed
 #print axioms proof
