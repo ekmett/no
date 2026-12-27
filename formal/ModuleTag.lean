@@ -87,17 +87,8 @@ private theorem empty (s : String) (h : s.utf8ByteSize = 0) : s = "" := by
   exact (Option.some.inj good).symm
 
 -- Even a literate file must have at least one byte to supply its target.
-open EventText (readSegment)
-
-private theorem emptyHeader : EventText.header "" = none := by
-  change Option.map Prod.fst (do
-    let result ← (do
-      let r ← readSegment false false false []
-      let some (name,goal) := r.target | failure
-      return ((r.state.header name goal,r.marks,r.defs),r.names,r.state.budget))
-    return result.1) = none
-  rw [EventText.readSegment_empty]
-  rfl
+private theorem emptyHeader : EventText.header "" = none :=
+  EventText.header_empty
 
 theorem target_last {source path} (t : Applications.Target source path) :
     ∃ x, t.program.tape.slots.getLast? = some (some x) ∧ 256 ≤ x := by

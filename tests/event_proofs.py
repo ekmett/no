@@ -179,6 +179,37 @@ with tempfile.TemporaryDirectory() as tmp:
     example = examples / "transpose.no"
     prove(example, run(no, "--proof", example), "transpose", both_layouts=True)
 
+    # Equal empty footprints do not make the erased values interchangeable.
+    # The public graph and lexical slot still fix the argument of f.
+    base = "a : type\nb : type\nc : type\nf : a -o c\n"
+    source.write_text(base + "take : (0 u : c) -> a -o b\n%synth use : (0 v : a) -> a -o b")
+    original = prove(source, "use = v x => take (f v) x", "erased-object")
+    rows.write_text(original)
+    compile_term(source, "use = v x => take (f x) x")
+    run(lean, "--event-values", rows, dag, source, reject=True)
+    run(lean, "--link-events", dag, source, plan, full, reject=True)
+
+    source.write_text(base + "take : (0 u v : c) -> a -o b\n%synth use : a -o b")
+    prove(source, "use = x => take (f x) (f x) x", "erased-shared")
+    source.write_text(base + "fan : (0 y : c) -> a -o c\n"
+                      "take : (0 y : c) -> a -o b\n%synth use : a -o b")
+    prove(source, "use = x => take (fan (f x) x) x", "erased-nested")
+    # An erased occurrence cannot discharge a live binder.
+    source.write_text("a : type\nb : type\ntake : (0 x : a) -> b\n%synth use : (a & a) -> b")
+    graph = compile_term(source, "use = p => take (fst p)")
+    source.write_text(source.read_text().replace("(a & a) ->", "(a & a) -o"))
+    refute(graph.replace("arrow w ", "arrow 1 "), "unused under erasure")
+
+    # Changing a hidden type creates a typing conflict even though all
+    # resource equations still hold.
+    source.write_text(base + "take : (1 x : a, 0 u v : c) -> b\n%synth use : (0 w : c) -> a -o b")
+    graph = compile_term(source, "use = w x => take x w (f x)")
+    header, *nodes = graph.splitlines()
+    head = next(i for i,r in enumerate(nodes) if r.startswith("const f "))
+    actual = next(i for i,r in enumerate(nodes) if r.startswith(f"app {head} "))
+    nodes[actual] = f"app {head} {nodes.index('var 1')}"
+    refute("\n".join([header, *nodes]) + "\n", "erased type", typing=True)
+
     # The explicit graph for cons records its type, position and count.
     # Changing the unused sibling's result leaves this proof unchanged.
     vec = re.search(r"^%data vec\b[^\n]*(?:\n[ \t]+[^\n]*)+", (examples / "data.no").read_text(), re.M)[0]

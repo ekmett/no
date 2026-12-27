@@ -182,6 +182,13 @@ theorem DataBlock.erased_child {d : DataBlock} {a : Form} (proof : a ≠ .atom 0
 private structure GlobalNames where
   names : List String
   resolve : String → Option String := some
+  allowErased : Bool
+
+-- Slots 0 and 1 are the built-in natural and integer types. An erased
+-- object slot cannot supply a family parameter or a natural index.
+private def objectAtom : Form → Bool
+  | .atom (_+2) => true
+  | _ => false
 
 mutual
 private def leaf (owner : Option (Form × Nat)) (atoms : GlobalNames) (families : Families) (names : Names) :
@@ -282,7 +289,7 @@ private def formCore (owner : Option (Form × Nat)) (atoms : GlobalNames) (famil
         return (names.foldl (fun v _ => bindKind false arity v) b,after)
       let (a,more) ← form none atoms families scope n fields
       let tail ← LFSyntax.binderTail stop more
-      guard (fieldAllowed owner q a)
+      guard (fieldAllowed owner q a || (atoms.allowErased && owner.isNone && objectAtom a))
       let role := if a = .atom 0 then NameRole.index else .proof
       let locals := names.reverse.map (·,role)
       let left ← remaining 256 a 32768
@@ -308,7 +315,7 @@ end
 def openForm (h : Header) (locals : List (String × Bool)) (tokens : List String) :
     Option (Form × List String) := do
   let names := locals.map fun (x,index) => (x,if index then NameRole.index else NameRole.proof)
-  let (result,_) ← (form none ⟨h.atoms,some⟩ h.families names 260 tokens).run none
+  let (result,_) ← (form none ⟨h.atoms,some,false⟩ h.families names 260 tokens).run none
   return result
 
 -- Only a declaration's leading {x y} -> groups prescribe an order.
@@ -413,7 +420,8 @@ private def NamedTarget (qualifier : String) (target : Option (String × Form)) 
   ∀ x t, target = some (x,t) → ∃ y, LFSyntax.constantName y = true ∧ x = qualifier ++ y
 
 private def scanSegment (subject definitions dataOnly : Bool) (tokens : List String)
-    (prior : SignaturePrefix) (qualifier : String) (resolve : String → Option String) :
+    (prior : SignaturePrefix) (qualifier : String) (resolve : String → Option String)
+    (allowErased : Bool := false) :
     Option {r : Segment // (∀ x ∈ r.names, LFSyntax.constantName x = true) ∧
       NamedTarget qualifier r.target} := do
   let mut target : {t : Option (String × Form) // NamedTarget qualifier t} := ⟨none,by simp [NamedTarget]⟩
@@ -455,7 +463,7 @@ private def scanSegment (subject definitions dataOnly : Bool) (tokens : List Str
           let ⟨ctorOK⟩ ← localName prior.count names ctor
           names := names.add ctor ctorOK
           let owner := if subject then some (head,params.length) else none
-          let (t,";" :: after,hidden) ← signatureForm ⟨atoms.reverse,resolve⟩ families.reverse true fields owner | failure
+          let (t,";" :: after,hidden) ← signatureForm ⟨atoms.reverse,resolve,false⟩ families.reverse true fields owner | failure
           if !hidden.isEmpty then
             marks := (registry.objects.length + ctors.length,hidden) :: marks
           budget ← remaining 256 t budget
@@ -468,7 +476,7 @@ private def scanSegment (subject definitions dataOnly : Bool) (tokens : List Str
         input := after
     else
       guard (!block)
-      let (a,tail,_) ← signatureForm ⟨atoms.reverse,resolve⟩ families.reverse (!goal && !definitions) ty
+      let (a,tail,_) ← signatureForm ⟨atoms.reverse,resolve,allowErased⟩ families.reverse (!goal && !definitions) ty
         (definitions:=definitions && !goal)
       budget ← remaining 256 a budget
       if goal then
@@ -508,18 +516,26 @@ theorem readSegment_names {subject definitions dataOnly tokens prior qualifier r
 
 #print axioms readSegment_names
 
-theorem readSegment_empty {subject definitions dataOnly : Bool} {prior : SignaturePrefix}
+private theorem scanSegment_empty {subject definitions dataOnly allowErased : Bool} {prior : SignaturePrefix}
     {qualifier : String} {resolve : String → Option String} :
-    readSegment subject definitions dataOnly [] prior qualifier resolve =
+    (scanSegment subject definitions dataOnly [] prior qualifier resolve allowErased).map Subtype.val =
       some ⟨prior,∅,[],[],none⟩ := by
-  unfold readSegment scanSegment
+  unfold scanSegment
   dsimp only
   rw [Std.Range.forIn_eq_forIn_range']
   rfl
 
+theorem readSegment_empty {subject definitions dataOnly : Bool} {prior : SignaturePrefix}
+    {qualifier : String} {resolve : String → Option String} :
+    readSegment subject definitions dataOnly [] prior qualifier resolve =
+      some ⟨prior,∅,[],[],none⟩ := scanSegment_empty
+
 private def declarations (subject definitions dataOnly : Bool) (tokens : List String) :
     Option ((Header × Marks × List SourceBody) × Std.HashSet String × Nat) := do
-  let r ← readSegment subject definitions dataOnly tokens
+  -- Keep all constructor and subject declarations on their existing
+  -- owner checks, including ordinary declarations in a mixed file.
+  let allowErased := !subject && !definitions && !dataOnly && !tokens.contains "%data"
+  let r ← (scanSegment subject definitions dataOnly tokens {} "" some allowErased).map Subtype.val
   let some (name,goal) := r.target | failure
   return ((r.state.header name goal,r.marks,r.defs),r.names,r.state.budget)
 
@@ -540,10 +556,17 @@ def classField (h : Header) (param : String) (tokens : List String)
     (resolve : String → Option String := some) :
     Option (Form × List String) := do
   let ((t,";" :: rest),_) ←
-    (form none ⟨h.atoms,resolve⟩ h.families [(param,.parameter 0)] 260 tokens).run none | failure
+    (form none ⟨h.atoms,resolve,false⟩ h.families [(param,.parameter 0)] 260 tokens).run none | failure
   return (t,rest)
 
 def header (src : String) : Option Header := (parseHeader false false src).map Prod.fst
+
+-- Scanning an empty file cannot supply a target, independently of
+-- which ordinary object binders the reader admits.
+theorem header_empty : header "" = none := by
+  have empty : LFSyntax.tokens "" = [] := rfl
+  simp only [header,parseHeader,empty,declarations,scanSegment_empty]
+  rfl
 
 def definedHeader (src : String) : Option (Header × List SourceBody) := do
   let (h,_,bodies) ← parseHeader false true src
@@ -781,7 +804,7 @@ private def dependentBinder (cells : Array Cell) (kind q : String) (a b : Cell) 
       | _,_,_ => failure
     return .product (.pi grade domain body) form
 
-private def ordinaryBinder (kind q : String) (a b : Cell) : Option Form := do
+private def ordinaryBinder (allowErased : Bool) (kind q : String) (a b : Cell) : Option Form := do
   match kind,q,a.decl with
   | "pi","0",.kind ps | "implicit","0",.kind ps =>
     guard (ps.all (· == .nat))
@@ -790,6 +813,9 @@ private def ordinaryBinder (kind q : String) (a b : Cell) : Option Form := do
     return .all (kind == "implicit") (← b.form)
   | "implicit","0",.ty (.atom 0) => return .implicitNat (← b.form)
   | "pi","0",.ty (.atom 0) => return .arr true .zero (.atom 0) (← b.form)
+  | "pi","0",.ty t => do
+    guard (allowErased && objectAtom t)
+    return .arr true .zero t (← b.form)
   | _,_,_ =>
     guard (kind == "arrow" || kind == "pi")
     return .arr (kind == "pi") (← quantity q) (← a.form) (← b.form)
@@ -887,13 +913,13 @@ def cell (s : Header) (metadata : Std.HashMap String (List String))
     let (i,a) ← get x
     let (j,b) ← get y
     if let some t := dependentBinder cells kind q a b then
-      return ⟨.piece t (ordinaryBinder kind q a b),[i,j],a.size+b.size+1,max a.depth b.depth+1⟩
+      return ⟨.piece t (ordinaryBinder s.data.isEmpty kind q a b),[i,j],a.size+b.size+1,max a.depth b.depth+1⟩
     let out ← match kind,q,a.decl,b.decl with
       | "arrow", "w", .ty (.atom 0), .universe => some (Decl.kind [.nat])
       | "arrow", "w", .ty (.atom 0), .kind ps => some (.kind (.nat::ps))
       | "arrow", "0", .universe, .universe => some (.kind [.ty])
       | "arrow", "0", .universe, .kind ps => some (.kind (.ty::ps))
-      | _,_,_,_ => do pure (.ty (← ordinaryBinder kind q a b))
+      | _,_,_,_ => do pure (.ty (← ordinaryBinder s.data.isEmpty kind q a b))
     return ⟨out,[i,j],a.size+b.size+1,max a.depth b.depth+1⟩
   | [kind,x,y] =>
     let (i,a) ← get x
@@ -1799,14 +1825,47 @@ private def row (line : String) : Option Row := do
     | _ => none
   return ⟨rule, ← number c, ← number e, ← number t, ← number l, ← number r, ← number u⟩
 
+deriving instance Hashable, BEq for Rule, Row
+
+-- Each occurrence has a separate row, including repeated uses of one
+-- graph node. A backwards pass derives the phase. Its hints confer no
+-- authority: typed replay checks the actual parent grade and requires
+-- an erased derivation only at the argument of a zero object arrow.
+private def phases (input : List Row) : Option (List Row) := do
+  let rows := input.toArray
+  let mut hidden : Std.HashSet Nat := ∅
+  let mut out := []
+  for offset in [:rows.size] do
+    let i := rows.size - offset
+    let r ← rows[i-1]?
+    let mut rule := r.rule
+    if hidden.contains i then
+      guard (r.uses = 0)
+      match r.rule with
+      | .var => rule := .erasedVar
+      | .global => rule := .erasedGlobal
+      | .proj side =>
+        rule := .erasedProj side
+        hidden := hidden.insert r.left
+      | .app =>
+        rule := .erasedApp
+        hidden := (hidden.insert r.left).insert r.right
+      | _ => failure
+    else if r.rule == .app then
+      let f ← rows[r.left-1]?
+      let ty ← rows[f.ty-1]?
+      if ty.rule == .arrow && ty.ty == 0 then
+        rule := .zeroApp
+        hidden := hidden.insert r.right
+    out := {r with rule} :: out
+  return out
+
 -- At this layer references are numbers only. IndexEvents resolves
 -- them after the framing and traversal checks below.
 def readRows (text : String) : Option (List Row) := do
   let lines ← tableBody "NO-EVENTS-2" text 4194304
   guard (lines.length ≤ 65536)
-  lines.mapM row
-
-deriving instance Hashable, BEq for Rule, Row
+  phases (← lines.mapM row)
 
 private def atRow (rows : Array Row) (i : Nat) : Option Row := do
   guard (i > 0)
@@ -1873,8 +1932,8 @@ def inspect (shapes : Array RowInfo) (r : Row) : Option RowInfo := do
       max l.height u.height + (if sum then 3 else 1),
       ⟨max l.needed.types u.needed.types, max l.needed.naturals u.needed.naturals,
         max l.needed.motives u.needed.motives⟩,false⟩
-  | .var | .global | .num => return { infer := true }
-  | .app | .napp | .cases | .inst | .minst | .proj _ =>
+  | .var | .global | .num | .erasedVar | .erasedGlobal => return { infer := true }
+  | .app | .erasedApp | .zeroApp | .napp | .cases | .inst | .minst | .proj _ | .erasedProj _ =>
     guard (← shapes[r.left]?).infer
     return { infer := r.rule != .cases }
   | .pair =>
@@ -1963,10 +2022,10 @@ private def frameStep (frame : Frame) (shapes : Array RowInfo) (r : Row) (shape 
   | .narg =>
     guard ((← shapes[r.left]?).fits depth)
     deps := [r.left] ++ (if r.uses == 0 then [] else [r.uses])
-  | .var =>
+  | .var | .erasedVar =>
     guard (r.right = 0)
     deps := [r.ty] ++ (if r.uses == 0 then [] else [r.uses])
-  | .global | .num =>
+  | .global | .num | .erasedGlobal =>
     guard (r.left + r.right + r.uses = 0)
     deps := [r.ty]
   | .lam | .intro | .nintro | .mintro =>
@@ -1988,7 +2047,7 @@ private def frameStep (frame : Frame) (shapes : Array RowInfo) (r : Row) (shape 
     else pure depth
     guard ((← shapes[r.right]?).fits inside)
     deps := [r.left,r.right,r.ty]
-  | .app | .napp | .cases =>
+  | .app | .erasedApp | .zeroApp | .napp | .cases =>
     let l ← atRow rows r.left
     let a ← atRow rows r.right
     if r.rule == .cases then
@@ -2008,7 +2067,7 @@ private def frameStep (frame : Frame) (shapes : Array RowInfo) (r : Row) (shape 
     deps := [r.left]
   | .pair =>
     deps := [r.left,r.right,r.ty]
-  | .proj _ =>
+  | .proj _ | .erasedProj _ =>
     guard (r.right = 0)
     deps := [r.left]
   if shape.size == 0 && r.ty != 0 && r.rule != .narg then guard ((← shapes[r.ty]?).fits depth)

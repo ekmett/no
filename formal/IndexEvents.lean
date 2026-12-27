@@ -59,8 +59,9 @@ def atom : Nat → Ty
   | 0 => .base .nat
   | n+1 => .base (.atom (n+1))
 
--- Erased object domains come only from the matching recursive
--- children of a checked induction product, including nullary data.
+-- The shape check also admits ordinary declared atoms. Recursive
+-- children must still match the exact family and indices supplied by
+-- the source-certified induction product.
 def recursiveDomain : Form → Bool
   | .atom (_+2) | .head _ => true
   | .natArg f _ => recursiveDomain f
@@ -425,6 +426,8 @@ inductive Entry where
   | merged
   | arg (cs : Scope) (code : Nat) (q : Grade) (x : Ix) (uses : UsesList)
   | term (cs : Scope) (out : Result)
+  -- Neither a live premise nor a proof root may read this occurrence.
+  | erased (cs : Scope) (code : Nat) (ty : Ty)
   | handler (cs : Scope) (out : Result)
   | arms (cs : Scope) (code : Nat) (left right : Result)
   | goal
@@ -466,6 +469,23 @@ def termAt (db : Table) (cs : Scope) (i : Nat) : Option Result := do
   let .term d out ← get db i | failure
   guard (d = cs)
   return out
+
+-- These are the terms for which a zero object operand has a row
+-- derivation. Natural and motive applications have separate rules.
+def erasedNeutral : Proof → Bool
+  | .localVar _ => true
+  | .fst _ p | .snd _ p => erasedNeutral p
+  | .app _ a f x => a != .base .nat && erasedNeutral f && erasedNeutral x
+  | _ => false
+
+def erasedAt (db : Table) (cs : Scope) (i : Nat) : Option (Nat × Ty) := do
+  let .erased d code t ← get db i | failure
+  guard (d = cs)
+  return (code,t)
+
+def saveErased (db : Table) (r : Row) (cs : Scope) (a : Ty) : Option Entry := do
+  guard ((← typeAt db r.ty) = a ∧ r.uses = 0)
+  return .erased cs r.code a
 
 private def grade : Nat → Option Grade
   | 0 => some .zero
@@ -605,6 +625,29 @@ def step (s : Statement) (db : Table) (r : Row) : Option Entry := do
     let y ← useAt db r.right
     guard (CheckEvents.union x y = some (← useAt db r.uses))
     return .merged
+  | .erasedVar =>
+    let .var i ← g.code r.code | failure
+    let b ← cs[i]?
+    guard (b.id = r.left ∧ b.role = .proof)
+    saveErased db r cs (← b.ty)
+  | .erasedGlobal =>
+    let .global i ← g.code r.code | failure
+    saveErased db r cs (← s.declarations[i]?)
+  | .erasedApp =>
+    let (i,.arr _ a b) ← erasedAt db cs r.left | failure
+    let (j,t) ← erasedAt db cs r.right
+    guard (g.code r.code = some (.app i j) ∧ normal t = normal a ∧ normal a ≠ .base .nat)
+    saveErased db r cs b
+  | .erasedProj side =>
+    let (i,.both a b) ← erasedAt db cs r.left | failure
+    guard (g.code r.code = some (.proj side i))
+    saveErased db r cs (if side then a else b)
+  | .zeroApp =>
+    let f ← termAt db cs r.left
+    let .arr .zero a b := f.ty | failure
+    let (j,t) ← erasedAt db cs r.right
+    guard (g.code r.code = some (.app f.code j) ∧ normal t = normal a)
+    save db r cs b f.uses
   | .var =>
     let .var i ← g.code r.code | failure
     let b ← cs[i]?
@@ -632,7 +675,7 @@ def step (s : Statement) (db : Table) (r : Row) : Option Entry := do
         guard (q ≠ .zero ∧ (g.index x.code).isNone)
         pure (q,.base .nat,← strengthen? body)
       | _ => none
-    guard (x.accepts a = true ∧ (q = .one ∨ x.uses = []))
+    guard (q ≠ .zero ∧ x.accepts a = true ∧ (q = .one ∨ x.uses = []))
     save db r cs b (← CheckEvents.union f.uses x.uses)
   | .napp =>
     let f ← termAt db cs r.left
@@ -724,6 +767,8 @@ private def emit (r : Row) (e : Entry) (inputs : List Nat) :=
   | .arms cs _ l _ => collect cs l.uses false inputs
   | .term cs out =>
     match r.rule,out.ty with
+    -- The entire erased operand is one empty pair of flow cells.
+    | .zeroApp,_ => collect cs out.uses false (0 :: 0 :: inputs)
     | .lam,.arr .one .. | .nintro,.pi .one _ => collect cs out.uses true inputs
     | .lam,_ | .nintro,_ | .intro,_ | .inst,_ | .mintro,_ | .minst,_
     | .inj _,_ | .proj _,_ => inputs

@@ -204,8 +204,8 @@ reduces the generated result to the predicate at that same subject.
 The subject reader accepts a named or braced quantity-zero constructor
 field when its type is the same family at all its natural indices.
 The [header guard](EventText.lean) still excludes erased proof fields
-in ordinary event input, even in an unused constructor. An unrelated
-object type cannot stand in for a direct child.
+in ordinary event input containing data declarations, even in an unused
+constructor. An unrelated object type cannot stand in for a direct child.
 
 A braced child can have exactly the same raw type as a named one.
 `SubjectHeader.at_slot` validates each hidden position against its
@@ -3338,6 +3338,16 @@ object. At the root, `witness_typed` gives a reading that checks at the
 decoded goal, with zero footprint and an empty residual. `witness_holds`
 derives the goal under the declared assumptions. These proofs require
 only the decoded statement and successful replay.
+
+For an [erased object argument](../BACKEND.md#fixed-width-events),
+`erased_typed` recovers a scoped reading that checks at the normalized
+row type. Its neutral terms use object variables, globals, applications
+and projections. The footprint is zero for the entire erased flow.
+A backwards pass over the rows identifies the erased occurrences.
+Replay checks each phase against the typed parent and separates erased
+results from live ones. A shared graph node can occur in both phases.
+The arithmetic plan derives the same boundary from the annotated term,
+independently of the row stream.
 
 [EventOrder.lean](EventOrder.lean) derives two more facts from successful
 framing. The recorded dimensions bound the actual raw types reconstructed

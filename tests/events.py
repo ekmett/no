@@ -106,6 +106,60 @@ def sum_tree(x, depth):
     return x
 
 
+def erased_objects(source):
+    # One graph address can occur in two erased calls and a live use.
+    base = "a : type\nb : type\nc : type\nf : a -o c\n"
+    source.write_text(base + "take : (0 u v : c) -> a -o b\n%synth use : a -o b")
+    rows = trace(source, "use = x => take (f x) (f x) x")
+    first, second, live = [r.split() for r in rows.splitlines() if r.startswith("var ")]
+    assert first == second and first[1] == live[1] and first[6] == "0" != live[6]
+    reject(change(rows, "app", 5, lambda row: row[4]))
+    reject(rows.replace("var ", "erasedVar ", 1))
+    # A live proof cannot pass a linear operand twice, even if the
+    # hidden row reports zero. A different statement also invalidates it.
+    source.write_text(source.read_text().replace("0 u v", "1 u v"))
+    reject(rows)
+    graph = dag.read_text()
+    dag.write_text(graph.replace("pi 0 ", "pi 1 "))
+    run(checker, "--verify-proof", dag, source, reject=True)
+    run(checker, "--events", dag, source, reject=True)
+    reject(rows.replace("arrow 0 0 0 ", "arrow 0 0 1 "))
+
+    # Switching the order permits the hidden occurrence to reference
+    # an existing nonempty use list. It still cannot charge that list.
+    source.write_text(base + "take : (1 x : a, 0 u : c) -> b\n%synth use : a -o b")
+    rows = trace(source, "use = x => take x (f x)")
+    active, erased = [r.split() for r in rows.splitlines() if r.startswith("var ")]
+    assert active[1] == erased[1] and erased[6] == "0" != active[6]
+    reject(rows.replace(" ".join(erased), " ".join(active)))
+    # A zero binder is available under erasure, never as a live input.
+    source.write_text(base + "take : (0 u : c) -> a -o b\n%synth use : (0 v : a) -> a -o b")
+    outer = trace(source, "use = v x => take (f v) x")
+    first, last = [r.split() for r in outer.splitlines() if r.startswith("var ")]
+    reject(change(outer, "var", 4, lambda _: last[4]))
+    reject(change(outer, "var", 1, lambda _: last[1]))
+    inner = trace(source, "use = v x => take (f x) x")
+    assert outer != inner
+    reject(outer)
+
+    source.write_text(base + "take : (0 u : c) -> a -o b\n"
+                      "fan : (0 u : c) -> a -o c\n%synth use : a -o b")
+    trace(source, "use = x => take (fan (f x) x) x")
+    source.write_text("a : type\nb : type\np : a & a\ntake : (0 x : a) -> b\n%synth use : b")
+    projected = trace(source, "use = take (fst p)")
+    trace(source, "use = take (snd p)")
+    reject(projected)
+    # Erased object slots cannot supply indices or extend constructor
+    # privilege to unrelated user declarations. Decline unsupported terms.
+    source.write_text("a : type\np : a -> type\n%synth use : (0 x : a) -> p x -o p x")
+    outside_fragment("use = x y => y")
+    source.write_text("%data a : type where\n  seed : a\n"
+                      "take : (0 x : a) -> a\n%synth use : a")
+    outside_fragment("use = take seed")
+    source.write_text(base + "take : (0 u : c) -> b\nwrap : (a -o a) -o c\n%synth use : b")
+    outside_fragment("use = take (wrap (x => x))")
+
+
 def ordinary_motives(source):
     # One binder for the entire family, one lambda per argument. Reverse
     # the vector to expose both order and lifting errors at larger arities.
@@ -1031,7 +1085,8 @@ lam 7 0 2 4 9 0
     for unsupported in ("not b", "{1 x : b} -> b", "{x : b} -> b", "type -> b"):
         outside_fragment(f"use = k ({unsupported})")
     source.write_text("a : type\n%synth ident : (0 i : a) -> a -o a")
-    outside_fragment("ident = i x => x")
+    trace(source, "ident = i x => x")
+    erased_objects(source)
 
 tools = "Rust and Lean" if lean else "Rust"
 print(f"LF events ({tools}): mixed binders, type substitution, additive branches and wide resource sets")

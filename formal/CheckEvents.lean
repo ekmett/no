@@ -32,6 +32,9 @@ inductive Rule where
   | nvar | nlit | fiber | npi | nbind | narg | napp | nintro
   | var | global | lam | app | pair | proj (first : Bool)
   | inj (first : Bool) | arms | cases
+  -- Internal phases derived from the parent's argument grade. These
+  -- alternatives have no spelling in the external row format.
+  | erasedVar | erasedGlobal | erasedApp | zeroApp | erasedProj (first : Bool)
 
 structure Row where
   rule : Rule

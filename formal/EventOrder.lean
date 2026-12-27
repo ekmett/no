@@ -13,7 +13,7 @@ def Ready (can : Nat → Bool) (i : Nat) (r : Row) :=
   | .lam | .nintro | .intro | .mintro | .inj _ => can i = false
   | .pair => can i = (can r.left && can r.right)
   | .cases => can r.left = true ∧ can i = false
-  | .app | .napp | .inst | .minst | .proj _ => can r.left = true
+  | .app | .erasedApp | .zeroApp | .napp | .inst | .minst | .proj _ | .erasedProj _ => can r.left = true
   | _ => True
 
 -- Partial families carry arguments in reverse order. Keep the dimensions
@@ -146,6 +146,12 @@ private theorem measured_save {cs ys p dim} (ok : save db r cs a ys p = some e) 
   obtain ⟨_,_,_,_,_,rfl⟩ := ok
   trivial
 
+private theorem measured_erased {cs dim} (ok : saveErased db r cs a = some e) :
+    Measures dim e := by
+  simp [saveErased,guard, Option.bind_eq_some_iff] at ok
+  obtain ⟨_,_,_,_,rfl⟩ := ok
+  trivial
+
 private theorem measured_arg {g cs dim} (ok : argRow g db r cs = some e) :
     Measures dim e := by
   simp [argRow,guard,Option.bind_eq_some_iff] at ok
@@ -241,6 +247,7 @@ private theorem Aligned.measured (ok : Aligned xs db)
   all_goals
     repeat' first
       | exact measured_save okStep
+      | exact measured_erased okStep
       | (obtain ⟨_,_,okStep⟩ := okStep)
       | (split at okStep)
       | (simp only [Option.bind_eq_some_iff,Option.some.injEq] at okStep)

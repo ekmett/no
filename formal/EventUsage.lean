@@ -36,9 +36,16 @@ private def Fresh (cs : Scope) (n : Nat) :=
   (slots cs).Nodup ∧ (∀ k ∈ slots cs, k ≤ n) ∧ Sorted cs
 
 private def Recorded (s : Statement) (cs : Scope) (k : Nat) (a : Ty) (xs : UsesList)
-    (p : Proof → Prop) :=
+    (p : Proof → Prop) (phase : Grade := .one) :=
   ∃ e, Reads s.graph (roles cs) k e ∧ check (context s cs) (normal a) e = true ∧
-    Uses (e.flow (grades s cs)) (budget (slots cs) xs) ∧ p e
+    Uses (Quantitative.arg phase (e.flow (grades s cs))) (budget (slots cs) xs) ∧ p e
+
+-- A neutral checked under erasure has the same graph and typing
+-- obligations. Its entire flow occupies the erased argument position.
+private def Erased (s : Statement) (v : Schedule s.graph) (cs : Scope) (k : Nat) (a : Ty) :=
+  Recorded s cs k a [] (fun e => erasedNeutral e = true ∧
+    Agrees v true (roles cs) (widths cs) (rawContext s cs) k a e
+      (fun b => normal a == normal b)) .zero
 
 private def Term (s : Statement) (v : Schedule s.graph) (n : Nat) (cs : Scope)
     (k : Nat) (a : Ty) (xs : UsesList) (accept : Ty → Bool) :=
@@ -55,6 +62,7 @@ private def Matches (a : Ty) (accept : Ty → Bool) :=
 private def Valid (s : Statement) (v : Schedule s.graph) (n : Nat) : Entry → Prop
   | .bind cs => Fresh cs n
   | .ty (.arr _ a _) => a ≠ .base .nat
+  | .erased cs k a => Erased s v cs k a
   | .term cs o => Term s v n cs o.code o.ty o.uses o.accepts ∧ Matches o.ty o.accepts
   | .handler cs o => Handler s v cs o.code o.ty o.uses
   | .arms cs _ l r => Handler s v cs l.code l.ty l.uses ∧ Handler s v cs r.code r.ty l.uses
@@ -77,6 +85,26 @@ private theorem Good.term (good : Good s v db) (read : termAt db cs i = some o) 
   simp [Option.bind_eq_some_iff] at h
   obtain ⟨rfl,rfl⟩ := h
   exact good hit
+
+private theorem Good.erased {a} (good : Good s v db)
+    (read : erasedAt db cs i = some (k,a)) : Erased s v cs k a := by
+  simp [erasedAt,guard,Option.bind_eq_some_iff] at read
+  obtain ⟨d,hit,h⟩ := read
+  cases d <;> try contradiction
+  simp [Option.bind_eq_some_iff] at h
+  obtain ⟨rfl,rfl,rfl⟩ := h
+  exact good hit
+
+private theorem saved_erased {a} (ok : saveErased db r cs a = some e)
+    (fact : Erased s v cs r.code a) : Valid s v (db.size+1) e := by
+  simp [saveErased,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨_,_,_,_,rfl⟩ := ok
+  exact fact
+
+private theorem erased_use {flow : Usage.Flow} {ks : List Nat} :
+    Uses (Quantitative.arg .zero flow) (budget ks []) := by
+  rw [CheckEvents.empty]
+  exact .erased
 
 private theorem Good.env (good : Good s v db) (read : envAt db i = some cs) :
     Fresh cs db.size := by
@@ -501,6 +529,60 @@ private theorem step_valid (graph : Public s) (good : Good s v db)
     simp [Option.bind_eq_some_iff] at out
     repeat' obtain ⟨_,out⟩ := out
     first | exact fresh.extend _ _ _ rfl | trivial
+  case erasedVar =>
+    obtain ⟨_,node,out⟩ := next
+    split at out <;> try contradiction
+    rename_i i
+    simp [Option.bind_eq_some_iff] at out
+    obtain ⟨b,hit,⟨_,role⟩,_,type,ok⟩ := out
+    have pos := object_type (s:=s) fresh.2.2 hit type
+    have proof : (roles cs)[i]? = some .proof := by simp [roles,hit,role]
+    exact saved_erased ok ⟨_,.var node proof,by simp [check,context,pos],erased_use,rfl,
+      Agrees.var node proof pos⟩
+  case erasedGlobal =>
+    obtain ⟨_,node,out⟩ := next
+    split at out <;> try contradiction
+    obtain ⟨_,hit,save⟩ := Option.bind_eq_some_iff.mp out
+    refine saved_erased save ⟨_,.global node,?_,erased_use,rfl,Agrees.global node ?_⟩
+    · simp [check,context,rawContext,index_count fresh.2.2,List.getElem?_append_right,hit]
+    · simp [rawContext,index_count fresh.2.2,List.getElem?_append_right,hit]
+  case erasedApp =>
+    obtain ⟨i,ty,fn,out⟩ := next
+    cases ty <;> try contradiction
+    rename_i q a b
+    simp [Option.bind_eq_some_iff] at out
+    obtain ⟨j,t,arg,⟨src,eq,domain⟩,save⟩ := out
+    obtain ⟨f,sf,tf,_,nf,af⟩ := good.erased fn
+    obtain ⟨x,sx,tx,_,nx,ax⟩ := good.erased arg
+    rw [eq] at tx
+    exact saved_erased save ⟨.app q (normal a) f x,.app src sf sx,
+      Bool.and_eq_true_iff.mpr ⟨tf,tx⟩,erased_use,by simp [erasedNeutral,domain,nf,nx],
+      Agrees.application src af (.app (ax.checks (by simp [eq]))) (fun _ => rfl)⟩
+  case erasedProj side =>
+    obtain ⟨i,ty,fn,out⟩ := next
+    cases ty <;> try contradiction
+    rename_i a b
+    simp [Option.bind_eq_some_iff] at out
+    obtain ⟨src,save⟩ := out
+    obtain ⟨p,read,typed,_,neutral,ap⟩ := good.erased fn
+    cases side
+    · exact saved_erased save ⟨.snd (normal a) p,.snd src read,typed,erased_use,neutral,
+        Agrees.proj src ap (fun _ => rfl)⟩
+    · exact saved_erased save ⟨.fst (normal b) p,.fst src read,typed,erased_use,neutral,
+        Agrees.proj src ap (fun _ => rfl)⟩
+  case zeroApp =>
+    obtain ⟨_,fn,out⟩ := next
+    obtain ⟨⟨f,sf,tf,uf,af⟩,_⟩ := good.term fn
+    split at out <;> try contradiction
+    rename_i a b h
+    simp [Option.bind_eq_some_iff] at out
+    obtain ⟨j,t,arg,⟨src,eq⟩,save⟩ := out
+    obtain ⟨x,sx,tx,_,_,ax⟩ := good.erased arg
+    rw [h] at tf af
+    rw [eq] at tx
+    exact saved save ⟨.app .zero (normal a) f x,.app src sf sx,
+      Bool.and_eq_true_iff.mpr ⟨tf,tx⟩,.seq uf .erased (fun _ => .inr rfl),
+      Agrees.application src af (.app (ax.checks (by simp [eq]))) flags⟩
   case var =>
     obtain ⟨_,node,out⟩ := next
     split at out <;> try contradiction
@@ -542,7 +624,7 @@ private theorem step_valid (graph : Public s) (good : Good s v db)
     obtain ⟨⟨x,sx,tx,ux,ax⟩,eqTy⟩ := good.term arg
     split at out <;> simp [Option.bind_eq_some_iff] at out
     · rename_i q a b eq
-      obtain ⟨⟨demand,allowed⟩,_,join,save⟩ := out
+      obtain ⟨⟨_,demand,allowed⟩,_,join,save⟩ := out
       rw [eq] at tf af
       rw [eqTy _ demand] at tx
       exact saved save ⟨.app q (normal a) f x,.app src sf sx,
@@ -550,7 +632,7 @@ private theorem step_valid (graph : Public s) (good : Good s v db)
         Agrees.application src af (.app (ax.checks demand)) flags⟩
     · rename_i q b eq
       rw [eq] at af
-      obtain ⟨⟨nz,absent⟩,_,indep,⟨demand,allowed⟩,_,join,save⟩ := out
+      obtain ⟨⟨nz,absent⟩,_,indep,⟨_,demand,allowed⟩,_,join,save⟩ := out
       rw [eq,(strengthen_iff _ _).mp indep,normal,weaken,normal_ren] at tf
       rw [eqTy _ demand] at tx
       exact saved save ⟨.app q (.base .nat) f x,.app src sf sx,
@@ -710,18 +792,44 @@ private theorem decoded {h dag} (stmt : statement h dag = some s) : readGraph h 
   obtain ⟨_,read,_,_,_,rfl⟩ := stmt
   exact read
 
-private theorem term_fact {h dag rs inputs}
+private theorem checked_prefix {h dag rs inputs}
     (stmt : statement h dag = some s)
     (done : List.foldlM (advance s) (#[],[]) rs = some (db,inputs))
-    (hit : termAt db cs i = some o) (ordered : Framed s v (#[],[]) rs) :
-    Term s v i cs o.code o.ty o.uses o.accepts ∧ Matches o.ty o.accepts := by
+    (ordered : Framed s v (#[],[]) rs) : Good s v db := by
   have read := decoded stmt
   have graph : Public s := ⟨index_var read,index_lit read,literal_code read,raw_fixed stmt⟩
   have start : Good s v #[] := by
     intro i e hit
     cases i <;> simp [get] at hit
-  have good : Good s v db := replay graph start done ordered
+  exact fun {_ _} hit => replay graph start done ordered hit
+
+private theorem term_fact {h dag rs inputs}
+    (stmt : statement h dag = some s)
+    (done : List.foldlM (advance s) (#[],[]) rs = some (db,inputs))
+    (hit : termAt db cs i = some o) (ordered : Framed s v (#[],[]) rs) :
+    Term s v i cs o.code o.ty o.uses o.accepts ∧ Matches o.ty o.accepts := by
+  have good : Good s v db := checked_prefix stmt done ordered
   exact good.term hit
+
+-- Erasure leaves the graph, scope and typing obligations intact.
+-- The zero footprint belongs to the erased operand as a whole.
+theorem erased_typed {h dag rs inputs a}
+    (stmt : statement h dag = some s)
+    (done : List.foldlM (advance s) (#[],[]) rs = some (db,inputs))
+    (hit : erasedAt db cs i = some (k,a)) :
+    ∃ e, Reads s.graph (cs.map Binding.role) k e ∧
+      check (context s cs) (normal a) e = true ∧ erasedNeutral e = true ∧
+      Uses (Quantitative.arg .zero (e.flow (cs.map (fun b => (b.role,b.grade)) ++
+        Index.signature s.globals))) Footprint.zero := by
+  obtain ⟨d,bounds,small⟩ := graph_depth (decoded stmt)
+  let v : Schedule s.graph := ⟨none,d,bounds,small⟩
+  have unframed : Framed s v (#[],[]) rs := by
+    intro _ _ _ _ _ _ _ _ _ enabled
+    contradiction
+  have good : Good s v db := checked_prefix stmt done unframed
+  obtain ⟨p,source,typed,used,neutral,_⟩ := good.erased hit
+  rw [CheckEvents.empty] at used
+  exact ⟨p,source,typed,neutral,used⟩
 
 -- The prefix need only replay from the empty table. Its last row need
 -- not be the root, and its term can have open linear resources.
@@ -851,6 +959,7 @@ theorem validate_eq (rows dag source : String) :
 #print axioms canonical_reading
 #print axioms witness_agrees
 #print axioms replay_verified
+#print axioms erased_typed
 #print axioms term_typed
 #print axioms term_usage
 #print axioms witness_typed

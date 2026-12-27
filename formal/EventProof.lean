@@ -319,9 +319,26 @@ theorem Judgment.sound {dag inputs} (j : Judgment)
     have pass := IndexEvents.verified p tags used
     exact ⟨p.source,pass,Index.verifiedIn pass⟩
 
+-- Derive operand phases from the annotated proof even when compiling
+-- a plan without an event table. The row checker proves precisely the
+-- erased neutral grammar at every such application.
+private def operands : Index.Proof → Bool
+  | .localVar _ | .natural _ => true
+  | .app .zero _ f x => operands f && IndexEvents.erasedNeutral x
+  | .app _ _ f x | .pair f x => operands f && operands x
+  | .lam _ t | .intro _ t | .introTy t | .introMotive t
+  | .atTy _ _ t | .atMotive _ _ _ t | .atNat _ _ t _
+  | .fst _ t | .snd _ t | .inl t | .inr t => operands t
+  | .cases _ _ x l r => operands x && operands l && operands r
+  | _ => false
+
+private def Judgment.operandsAllowed : Judgment → Bool
+  | .core .. => true
+  | .indexed p _ => operands p.term
+
 def obligation (dag source : String) : Option (Judgment × Plan) := do
   let j ← interpret (← EventText.header source) dag
-  guard (cells j.flow ≤ 4096)
+  guard (cells j.flow ≤ 4096 ∧ j.operandsAllowed = true)
   return (j,j.tape dag)
 
 def planText (dag source : String) : Option String := do
@@ -359,14 +376,48 @@ theorem interpreted {h dag j} (ok : interpret h dag = some j) :
 theorem statement_eq {h dag j} (ok : interpret h dag = some j) :
     j.statement = IndexEvents.statement h dag := (interpreted ok).1
 
-def valuesText (rows dag source : String) : Option String := do
-  let (s,p) ← obligation dag source
-  guard (TextRecord.decodePlan (Compare.render p) = some p)
+-- A proof writer and the CLI can reuse the same checked obligations.
+-- Only this final stage of the producer receives an event table.
+def fromRows (s : Judgment) (p : Plan) (rows : String) : Option String := do
   let inputs ← IndexEvents.witness (← s.statement) rows
   guard (Record.check p inputs)
   let record := Compare.words inputs ++ "\n"
   guard (Boundary.record p record = some inputs)
   return record
+
+def valuesText (rows dag source : String) : Option String := do
+  let (s,p) ← obligation dag source
+  guard (TextRecord.decodePlan (Compare.render p) = some p)
+  fromRows s p rows
+
+def stage (dag source : String) : Option (String × (String → Option String)) := do
+  let (s,p) ← obligation dag source
+  let text := Compare.render p
+  guard (TextRecord.decodePlan text = some p)
+  return (text,fromRows s p)
+
+theorem stage_plan (dag source : String) :
+    (stage dag source).map Prod.fst = planText dag source := by
+  unfold stage planText
+  cases obligation dag source with
+  | none => rfl
+  | some pair =>
+    obtain ⟨j,p⟩ := pair
+    simp [guard]
+    split <;> rfl
+
+theorem stage_values (dag source rows : String) :
+    (stage dag source).bind (fun prepared => prepared.2 rows) = valuesText rows dag source := by
+  unfold stage valuesText
+  cases obligation dag source with
+  | none => rfl
+  | some pair =>
+    obtain ⟨j,p⟩ := pair
+    simp [guard]
+    split <;> rfl
+
+#print axioms stage_plan
+#print axioms stage_values
 
 def linkText (dag source tape record : String) : Bool :=
   let result : Option Bool := do
@@ -379,7 +430,7 @@ def linkText (dag source tape record : String) : Bool :=
 
 theorem produced {rows dag source record} (ok : valuesText rows dag source = some record) :
     ∃ tape, planText dag source = some tape ∧ linkText dag source tape record = true := by
-  simp [valuesText,guard,Option.bind_eq_some_iff] at ok
+  simp [valuesText,fromRows,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨s,p,ho,decode,_,_,inputs,_,valid,read,rfl⟩ := ok
   exact ⟨Compare.render p,by simp [planText,ho,decode,guard],
     by simp [linkText,ho,decode,read,valid,guard]⟩
@@ -392,7 +443,7 @@ theorem values_evidence {rows dag source record} (ok : valuesText rows dag sourc
       interpret h dag = some j ∧ IndexEvents.witness s rows = some inputs ∧
       Boundary.record (j.tape dag) record = some inputs ∧
       Record.check (j.tape dag) inputs = true ∧ j.valid := by
-  simp [valuesText,guard,Option.bind_eq_some_iff] at ok
+  simp [valuesText,fromRows,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨j,p,ho,_,s,stmt,inputs,got,valid,read,rfl⟩ := ok
   simp [obligation,guard,Option.bind_eq_some_iff] at ho
   obtain ⟨h,hs,j,hj,_,rfl,rfl⟩ := ho

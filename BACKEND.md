@@ -83,13 +83,13 @@ and trailing rows. Both commands charge the ordinary `--steps` budget.
 | --- | --- |
 | `goal` | The type field points to the public goal. This row occurs once before the first term or binder. All other fields are zero. |
 | `atom`, `tvar`, `all` | An atom's code identifies its declaration. A type variable's left field counts intervening type binders, starting at zero. A quantifier's left field points to its body type. |
-| `arrow`, `with`, `sum` | The binary constructors use two type addresses. An arrow carries its grade in the type field, 1 for linear and 2 for unrestricted. |
+| `arrow`, `with`, `sum` | The binary constructors use two type addresses. An arrow carries its grade in the type field, 0 for erased, 1 for linear and 2 for unrestricted. |
 | `bind` | Extend the parent environment with the domain and grade of the expected arrow, recorded in left and right. The row address is the binder identity. |
 | `tbind`, `intro` | Extend the environment with a type variable, lifting the types of outer objects. Check the body in that environment. The abstraction preserves its footprint. |
 | `inst` | Specialize the polymorphic function on the left at the type on the right. Check the argument against the graph and the result by capture-avoiding substitution. Keep the function's footprint. |
-| `var`, `const` | Resolve the code at this use. A variable's left address must be the binder selected by the de Bruijn index in this environment. A linear read consumes its singleton footprint. |
+| `var`, `const` | Resolve the code at this use. A variable's left address must be the binder selected by the de Bruijn index in this environment. A live linear read consumes its singleton footprint. |
 | `use`, `merge` | A use cell links a linear binder to a tail of smaller binder addresses. Each merge step combines two disjoint ordered lists. Interning cells gives equal sets the same address, independent of consumption order. |
-| `app` | The left premise has arrow type and the right premise has its domain type. Combine disjoint footprints. An unrestricted argument must capture no linear inputs. |
+| `app` | The left premise has arrow type and the right premise has its domain type. Combine disjoint footprints. An erased argument contributes no reads. An unrestricted argument must capture no linear inputs. |
 | `pair`, `fst`, `snd` | Both alternatives require identical footprints. A projection preserves the footprint of the pair. |
 | `inl`, `inr` | Check the payload at the selected summand of the expected sum. Keep its footprint. |
 | `handler` | Check the left premise against the required handler type, preserving its code, environment and footprint. For example, `A -o p (add 3 4)` checks against `A -o p 7`. |
@@ -102,6 +102,34 @@ handlers consume the outer `x` and their own payload. After discharging
 `u` and `v`, the common footprint is just `x`. The final row combines
 it with `s`. Dropping `x` in one arm or reading `s` again in both arms
 fails. These steps keep the event width fixed for a three-child term.
+
+In a self-contained opaque signature without `%data`, an ordinary
+named binder at grade zero may have a user-declared atomic type.
+Its value cannot occur in the result type. For example,
+
+```no
+a : type
+b : type
+c : type
+f : a -o c
+take : (0 u v : c) -> a -o b
+%synth use : a -o b
+```
+
+For `use = x => take (f x) (f x) x`, the first two occurrences of
+`x` are erased. Only the last consumes the linear input. The graph
+can share `f x`, but the event table checks each occurrence at its
+own position. Both checkers derive erasure from the enclosing
+application. No extra tag or field is supplied.
+
+Erased object operands can use object variables, constants,
+projections and ordinary object applications recursively. An erased
+occurrence still requires the correct lexical binder, type and graph
+node. [The replay theorem](formal/EventUsage.lean)
+`No.IndexEvents.erased_typed` states these obligations. The whole
+operand contributes one zero weight and count pair to the arithmetic
+record. Natural indices, type arguments, motives and recursive
+constructor fields retain their separate rules.
 
 The graph indexes type and term binders together. In
 `0 a : type, 1 x : a, 0 b : type. a`, the body of

@@ -9,7 +9,7 @@
 //! A shared piece of syntax still produces one derivation per occurrence.
 
 use super::{evidence, Binder, Id, Kernel, Modules, Node, Parser, Qty, Signature, TYPE};
-use crate::lf::NAT;
+use crate::lf::{INT, NAT};
 use crate::number::Word;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write};
@@ -145,6 +145,7 @@ struct Trace<'a> {
 struct Machine<'a> {
     k: &'a mut Kernel,
     trace: Option<Trace<'a>>,
+    plain: bool,
     // Builtins have dedicated index syntax. A qualified declaration
     // with the same short name has a different kernel identity.
     add: Id,
@@ -160,12 +161,13 @@ struct Machine<'a> {
 }
 
 impl<'a> Machine<'a> {
-    fn new(k: &'a mut Kernel, trace: Option<Trace<'a>>) -> Result<Self, String> {
+    fn new(k: &'a mut Kernel, trace: Option<Trace<'a>>, plain: bool) -> Result<Self, String> {
         Ok(Self {
             add: k.lookup("add")?,
             mul: k.lookup("mul")?,
             k,
             trace,
+            plain,
             rows: vec![Row::default()],
             shared: HashMap::new(),
             types: HashMap::new(),
@@ -517,7 +519,16 @@ impl<'a> Machine<'a> {
                         (Role::Motive(arity), 0)
                     }
                     _ => {
+                        // The two builtins occupy reserved slots. Only
+                        // a source-declared, named object domain in an
+                        // ordinary signature can use this separate rule.
                         if q == Qty::Zero
+                            && !(self.plain
+                                && matches!(visibility, Binder::Named(_))
+                                && a != INT
+                                && matches!(self.k.node(a), Node::Const)
+                                && self.k.rigid_head(a) == Some(a)
+                                && self.k.constant_type(a) == TYPE)
                             && !matches!(
                                 (scope.first(), visibility),
                                 (Some(Role::CaseMotive { family, .. }), Binder::Named(_))
@@ -813,7 +824,21 @@ impl<'a> Machine<'a> {
     }
 
     fn term(&mut self, id: Id, want: Option<usize>) -> Result<usize, String> {
+        self.occurrence(id, want, true)
+    }
+
+    // An erased neutral retains its entire typed derivation at the
+    // original lexical scope, including erased and reused variables.
+    fn occurrence(&mut self, id: Id, want: Option<usize>, live: bool) -> Result<usize, String> {
         self.k.tick()?;
+        if !live
+            && !matches!(
+                self.k.node(id),
+                Node::Const | Node::Var(_) | Node::App(..) | Node::Proj(..)
+            )
+        {
+            return Err("expected a neutral erased object argument".into());
+        }
         let code = self.code(id)?;
         let env = self.stack.last().copied().unwrap_or(0);
         let expected = self.rows[want.unwrap_or(0)];
@@ -835,8 +860,8 @@ impl<'a> Machine<'a> {
                 let (&binder, inner) = lookup(&self.stack, i)?;
                 let b = self.rows[binder];
                 let ty = match self.role(binder) {
-                    Role::Natural if b.right != 0 => self.ty(NAT)?,
-                    Role::Object if b.right != 0 => {
+                    Role::Natural if live && b.right != 0 => self.ty(NAT)?,
+                    Role::Object if !live || b.right != 0 => {
                         let mut lift = inner
                             .iter()
                             .filter_map(|&i| self.role(i).sort())
@@ -846,7 +871,7 @@ impl<'a> Machine<'a> {
                     }
                     _ => return Err("erased binder used as an object".into()),
                 };
-                let uses = if b.right == LINEAR {
+                let uses = if live && b.right == LINEAR {
                     self.cons(binder, 0)?
                 } else {
                     0
@@ -899,9 +924,12 @@ impl<'a> Machine<'a> {
                         ..Row::default()
                     })?
                 } else {
-                    self.term(f, None)?
+                    self.occurrence(f, None, live)?
                 };
                 let arrow = self.rows[self.rows[left].ty];
+                if !live && arrow.rule != "arrow" {
+                    return Err("expected an ordinary application in erased evidence".into());
+                }
                 if matches!(arrow.rule, "all" | "mall") {
                     let (rule, role, right) = if arrow.rule == "all" {
                         ("inst", Sort::Type, self.ty(x)?)
@@ -933,7 +961,10 @@ impl<'a> Machine<'a> {
                     // function argument if its result type is independent
                     // of the missing index. Remove checks this condition.
                     let (right, result) = match arrow.rule {
-                        "arrow" => (self.term(x, Some(arrow.left))?, arrow.right),
+                        "arrow" => (
+                            self.occurrence(x, Some(arrow.left), live && arrow.ty != 0)?,
+                            arrow.right,
+                        ),
                         "npi" => {
                             let nat = self.ty(NAT)?;
                             let arg = self.term(x, Some(nat))?;
@@ -969,7 +1000,7 @@ impl<'a> Machine<'a> {
                 )
             }
             Node::Proj(first, pair) => {
-                let left = self.term(pair, None)?;
+                let left = self.occurrence(pair, None, live)?;
                 let x = self.rows[left];
                 let product = self.rows[x.ty];
                 if product.rule != "with" {
@@ -1070,7 +1101,7 @@ pub fn run(
     // type rules as a reached declaration, without adding evidence roots.
     let mut index_cases = HashSet::new();
     if data {
-        let mut signature = Machine::new(&mut k, None)?;
+        let mut signature = Machine::new(&mut k, None, false)?;
         for id in declarations {
             signature.declaration(id)?;
         }
@@ -1098,6 +1129,7 @@ pub fn run(
             index_cases,
             stream: &mut stream,
         }),
+        !data && !parser.tokens[0].is_module_directive(),
     )?;
     let target = machine.ty(goal)?;
     machine.step(Row {
