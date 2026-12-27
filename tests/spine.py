@@ -595,6 +595,19 @@ with tempfile.TemporaryDirectory() as tmp:
     graph, row = selected_graph("n = 95\n%check (accept n n decide) : (q n)\n")
     readback(row, relative=True, expected_graph=graph)
 
+    # Each side can use its name or its numeral. Check that the solver
+    # finds a witness and that all four original callers still round-trip.
+    plan_for(numbers + "pair : nat -> nat -> type\n"
+             "order : (0 i : nat) -> (0 j : nat) -> lt i j -> pair i j\n"
+             "%synth n : nat\n%synth m : nat\n%query pair n m\n")
+    readback(relative=True)
+    choices = []
+    for a, b in product(("n", "1"), ("m", "2")):
+        graph, row = selected_graph(f"n = 1\nm = 2\n%check (order {a} {b} decide) : (pair n m)\n")
+        readback(row, relative=True, expected_graph=graph)
+        choices.append((graph, row))
+    check_openings(choices)
+
     # Neither comparison appears in the declarations. The second
     # binding can name the first one or spell out the same value.
     plan_for(numbers + "%synth x : nat\n%synth alias : nat\n%synth y : nat\n"

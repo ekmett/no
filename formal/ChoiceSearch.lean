@@ -37,14 +37,25 @@ theorem once {n a b : Nat} (ha : a < n) (hb : b < n) :
   · rintro rfl i _
     cases e : a.testBit i <;> simp [contributes,e]
 
--- A label with no occurrence on the other side cannot participate
--- in any agreement. Mark its original position, never its value alone.
+-- Traverse each side at its original ordinals without allocating
+-- an indexed copy of either label list.
+@[specialize] def foldPositions {α : Type} (step : α → Nat → Nat → α) :
+    List Nat → Nat → α → α
+  | [],_,acc => acc
+  | k::ks,j,acc => foldPositions step ks (j+1) (step acc k j)
+
 abbrev Blocked := Std.HashSet (Nat × Nat)
 
+-- Only still-live positions can support a later observation. Any
+-- surviving occurrence of the label suffices, including a duplicate.
+def liveKeys (e : Endpoint) (bad : Blocked) : Std.HashSet Nat :=
+  foldPositions (fun keys k j =>
+    if bad.contains (e.row,j) then keys else keys.insert k) e.labels 0 ∅
+
 def exclude (e f : Endpoint) (bad : Blocked) : Blocked :=
-  let keys := Std.HashSet.ofList f.labels
-  e.labels.zipIdx.foldl (fun acc x =>
-    if keys.contains x.1 then acc else acc.insert (e.row,x.2)) bad
+  let keys := liveKeys f bad
+  foldPositions (fun acc k j =>
+    if keys.contains k then acc else acc.insert (e.row,j)) e.labels 0 bad
 
 def blocked (ts : List Observation) : Blocked :=
   ts.foldl (fun acc t => exclude t.right t.left (exclude t.left t.right acc)) ∅
@@ -57,8 +68,8 @@ def supported (n : Nat) (ps : Ports) (ts : List Observation) : Board :=
 
 -- Reserve for indexing the labels and visiting each bit of each
 -- endpoint occurrence. Count both ends even on a self observation.
--- Each occurrence also pays for support indexing, position, lookup
--- and a possible exclusion. Reserve two units per cell for filtering
+-- Each occurrence pays for a mask lookup, possible key insertion,
+-- support lookup and possible exclusion. Reserve two units per cell for filtering
 -- the initial board. The solver separately charges for the full matrix.
 def preparation (ns : List Nat) (ts : List Observation) :=
   let sizes := ns.toArray

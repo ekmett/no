@@ -415,51 +415,67 @@ private theorem approved {ps : ExactCover.Ports} (ok : WellFormed ns ts)
   rw [exact_iff ok,builtAt]
   exact ⟨_,cover,rfl⟩
 
-private theorem exclude_keeps {e f : Endpoint} {bad : Blocked} {k : Nat}
-    (left : e.lookup js = some k) (right : f.lookup js = some k)
-    (chosen : js[i]? = some j) (safe : (i,j) ∉ bad) : (i,j) ∉ exclude e f bad := by
-  simp only [Endpoint.lookup,Option.bind_eq_bind,Option.bind_eq_some_iff] at left right
-  obtain ⟨a,row,cell⟩ := left
-  obtain ⟨b,_,mate⟩ := right
-  have support (v : Nat × Nat) (mem : v ∈ e.labels.zipIdx)
-      (same : (e.row,v.2) = (i,j)) : v.1 ∈ f.labels := by
-    rcases v with ⟨label,pos⟩
-    obtain ⟨rfl,rfl⟩ := Prod.mk.inj same
-    have := Option.some.inj (chosen.symm.trans row)
-    subst a
-    have val : e.labels[pos]? = some label := by
-      simpa [List.mk_mem_zipIdx_iff_getElem?] using mem
-    rw [Option.some.inj (val.symm.trans cell)]
-    exact List.mem_of_getElem? mate
-  unfold exclude
-  generalize e.labels.zipIdx = entries at *
-  induction entries generalizing bad with
-  | nil => exact safe
-  | cons x xs ih =>
-    rw [List.foldl_cons]
-    refine ih ?_ (fun v mem => support v (List.mem_cons_of_mem _ mem))
+private theorem positions_eq {α : Type} (step : α → Nat → Nat → α)
+    (ks : List Nat) (pos : Nat) (acc : α) :
+    foldPositions step ks pos acc =
+      (ks.zipIdx pos).foldl (fun a x => step a x.1 x.2) acc := by
+  induction ks generalizing pos acc with
+  | nil => rfl
+  | cons k ks ih => rw [foldPositions,List.zipIdx_cons,List.foldl_cons,ih]
+
+-- Protect the entire selection. Each chosen position supplies
+-- the matching label when it is consulted from the other side.
+private def Keeps (js : List Nat) (bad : Blocked) :=
+  ∀ {i j}, js[i]? = some j → (i,j) ∉ bad
+
+private theorem live {e : Endpoint} {bad : Blocked}
+    (hit : e.lookup js = some k) (safe : Keeps js bad) : k ∈ liveKeys e bad := by
+  simp only [Endpoint.lookup,Option.bind_eq_bind,Option.bind_eq_some_iff] at hit
+  obtain ⟨j,row,cell⟩ := hit
+  obtain ⟨pre,post,split⟩ := List.append_of_mem (List.mk_mem_zipIdx_iff_getElem?.mpr cell)
+  rw [liveKeys,positions_eq,split,List.foldl_append,List.foldl_cons]
+  apply List.foldlRecOn (motive := fun keys => k ∈ keys)
+  · simp [Std.HashSet.contains_iff_mem,safe row,Std.HashSet.mem_insert]
+  · intro keys mem x _
     split
-    · exact safe
-    · rename_i missed
-      intro added
-      rcases Std.HashSet.mem_insert.mp added with same|old
-      · apply missed
-        rw [Std.HashSet.contains_iff_mem,Std.HashSet.mem_ofList,List.contains_iff_mem]
-        exact support x List.mem_cons_self (eq_of_beq same)
-      · exact safe old
+    · exact mem
+    · exact Std.HashSet.mem_insert.mpr (.inr mem)
+
+private theorem exclude_keeps {e f : Endpoint} {bad : Blocked}
+    (left : e.lookup js = some k) (right : f.lookup js = some k)
+    (safe : Keeps js bad) : Keeps js (exclude e f bad) := by
+  have mate := live right safe
+  simp only [Endpoint.lookup,Option.bind_eq_bind,Option.bind_eq_some_iff] at left
+  obtain ⟨a,row,cell⟩ := left
+  intro i j chosen
+  rw [exclude,positions_eq]
+  apply List.foldlRecOn (motive := fun acc => (i,j) ∉ acc) _ _ (safe chosen)
+  rintro acc before ⟨label,pos⟩ mem
+  split
+  · exact before
+  · rename_i missed
+    intro added
+    rcases Std.HashSet.mem_insert.mp added with same|old
+    · obtain ⟨rfl,rfl⟩ := Prod.mk.inj (eq_of_beq same)
+      have := Option.some.inj (chosen.symm.trans row)
+      subst a
+      have val := List.mk_mem_zipIdx_iff_getElem?.mp mem
+      apply missed
+      rw [Std.HashSet.contains_iff_mem]
+      exact Option.some.inj (cell.symm.trans val) ▸ mate
+    · exact before old
 
 theorem supported_at (ok : Valid ns ts js) (chosen : js[i]? = some j) :
     (i,j) ∉ blocked ts := by
-  suffices ∀ bad : Blocked, (i,j) ∉ bad →
-      (i,j) ∉ ts.foldl (fun acc t => exclude t.right t.left (exclude t.left t.right acc)) bad from
-    this ∅ (by simp)
-  induction ts with
-  | nil => exact fun _ h => h
-  | cons t ts ih =>
-    intro bad safe
-    obtain ⟨k,left,right⟩ := ok.2 _ List.mem_cons_self
-    exact ih ⟨ok.1,fun u mem => ok.2 _ (List.mem_cons_of_mem _ mem)⟩ _
-      (exclude_keeps right left chosen (exclude_keeps left right chosen safe))
+  unfold blocked
+  suffices Keeps js (ts.foldl (fun acc t =>
+      exclude t.right t.left (exclude t.left t.right acc)) ∅) from this chosen
+  apply List.foldlRecOn (motive := Keeps js)
+  · intro i j _
+    simp
+  · intro bad safe t mem
+    obtain ⟨k,left,right⟩ := ok.2 t mem
+    exact exclude_keeps right left (exclude_keeps left right safe)
 
 -- The mask applies to the initial search board only. Every full
 -- cover of the unchanged source matrix is still present verbatim.

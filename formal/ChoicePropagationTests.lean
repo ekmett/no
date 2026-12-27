@@ -90,6 +90,14 @@ private def exhausted : Outcome ns ts → Bool
   let b := Cover.supported n ps ts
   b.rows.map (fun r => (r.port,r.choice)) == [(0,1),(0,2),(1,1)]
 
+-- A pin removes two positions in the middle row. The last position
+-- still supports label 7 on the next edge, while label 8 disappears.
+#guard
+  let ts := [edge 0 1 [1] [0,0,1], edge 1 2 [7,8,7] [8,7,7]]
+  let (n,ps) := Cover.matrix [1,3,3] ts
+  let b := Cover.supported n ps ts
+  b.rows.map (fun r => (r.port,r.choice)) == [(0,0),(1,2),(2,1),(2,2)]
+
 -- An equality on a different endpoint requires the later duplicate.
 #guard picks (search [4,2,1] [edge 0 1 [9,5,5,11] [7,5],
   edge 0 2 [8,8,6,8] [6]]) == some [2,1,0]
