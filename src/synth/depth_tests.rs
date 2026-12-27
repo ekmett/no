@@ -729,12 +729,24 @@ fn product_goals_keep_implicit_slots_in_unapplied_results() -> Result<(), String
         checked(inferred, "entry {nat}")?
     );
 
+    // A braced callback needs its inferred prefix. Here the prefix
+    // itself contains an application with an inferred implicit type.
+    let nested = "u : type\nx : u\np : {0 a : type}. a -> type\ntag : type -> type\n\
+        lift : {0 a : type}, {0 r : a -o a}. tag a\n%synth chosen : tag (p x)";
+    let proof = checked(nested, "lift {p x} {i => i}")?;
+    assert!(graph_rows(nested, Depth(1))?.0.contains(&proof));
+
     let reject = "a : type\nb : type\nr : type\npost : {0 x : a} -> r\n";
     for ty in ["(0 x : b) -> r", "(1 x : a) -> r"] {
         let source = format!("{reject}%synth chosen : {ty}");
         assert!(checked(&source, "post").is_err());
+        // A braced operand may need one backward step to reject.
+        assert!(matches!(
+            paid(&source, Depth(0), "-", crate::DEFAULT_STEPS)?.as_str(),
+            "- [0/1, 1/1) no_answer\n" | "- [0/1, 1/1) unresolved\n"
+        ));
         assert_eq!(
-            paid(&source, Depth(0), "-", crate::DEFAULT_STEPS)?,
+            paid(&source, Depth(1), "-", crate::DEFAULT_STEPS)?,
             "- [0/1, 1/1) no_answer\n"
         );
     }

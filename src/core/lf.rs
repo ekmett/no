@@ -1484,10 +1484,25 @@ impl Kernel {
         if self.uses_index(body, 0, true)? {
             return Ok(false);
         }
-        let mut ty = self.whnf(dom)?;
+        let ty = self.whnf(dom)?;
         if matches!(ty, TYPE | NAT | INT) || self.list_element(ty).is_some() {
             return Ok(false);
         }
+        self.object_domain(ty)
+    }
+
+    pub(crate) fn free_object(&mut self, domain: Id, body: Id) -> Result<bool, String> {
+        if domain == TYPE
+            || (!self.fixed_under(body, 0) && self.fixed_under(body, 1))
+            || self.uses_index(body, 0, true)?
+        {
+            return Ok(false);
+        }
+        let ty = self.whnf(domain)?;
+        self.object_domain(ty)
+    }
+
+    fn object_domain(&mut self, mut ty: Id) -> Result<bool, String> {
         while let Pi(_, _, rest, _) = self.node(ty) {
             self.tick()?;
             ty = self.whnf(rest)?;

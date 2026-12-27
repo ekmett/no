@@ -1497,45 +1497,55 @@ fn written_types(k: &mut Kernel, raw: Id, solved: Id) -> Result<HashSet<Id>, Str
         match (k.node(before), k.node(after)) {
             (App(f, x), App(g, y)) => todo.extend([(f, g), (x, y)]),
             (Lam(_, b), Lam(_, c)) => todo.push((b, c)),
-            (Symbol(_), _) => {
-                let mut types = vec![after];
-                let mut spine = Vec::new();
-                while let Some(mut node) = types.pop() {
-                    k.tick()?;
-                    match k.node(node) {
-                        App(..) => {
-                            while let App(f, x) = k.node(node) {
-                                k.tick()?;
-                                spine.push((node, x));
-                                types.push(x);
-                                node = f;
-                            }
-                            if !matches!(k.node(node), Const) {
-                                spine.clear();
-                                continue;
-                            }
-                            let mut ty = k.constant_type(node);
-                            for (app, arg) in spine.drain(..).rev() {
-                                let wh = k.whnf(ty)?;
-                                let Pi(_, _, body, binder) = k.node(wh) else {
-                                    return Err("invalid inferred type spine".into());
-                                };
-                                if binder == Binder::Implicit {
-                                    written.insert(app);
-                                }
-                                ty = k.subst(body, arg)?;
-                            }
-                        }
-                        Pi(_, a, b, _) | With(a, b) => types.extend([a, b]),
-                        Not(a) | Lam(_, a) => types.push(a),
-                        _ => (),
-                    }
-                }
-            }
+            (Symbol(_), _) => mark_inferred(k, after, &mut written)?,
             _ => (),
         }
     }
     Ok(written)
+}
+
+// An inferred prefix can itself contain checked applications. Restore
+// their implicit positions before asking the elaborator to replay them.
+pub(super) fn mark_inferred(
+    k: &mut Kernel,
+    after: Id,
+    written: &mut HashSet<Id>,
+) -> Result<(), String> {
+    let mut types = vec![after];
+    let mut spine = Vec::new();
+    while let Some(mut node) = types.pop() {
+        k.tick()?;
+        match k.node(node) {
+            App(..) => {
+                while let App(f, x) = k.node(node) {
+                    k.tick()?;
+                    spine.push((node, x));
+                    types.push(x);
+                    node = f;
+                }
+                if !matches!(k.node(node), Const) {
+                    spine.clear();
+                    continue;
+                }
+                let mut ty = k.constant_type(node);
+                for (app, arg) in spine.drain(..).rev() {
+                    let wh = k.whnf(ty)?;
+                    let Pi(_, _, body, binder) = k.node(wh) else {
+                        return Err("invalid inferred type spine".into());
+                    };
+                    if binder == Binder::Implicit {
+                        written.insert(app);
+                    }
+                    ty = k.subst(body, arg)?;
+                }
+            }
+            Pi(_, a, b, _) | With(a, b) => types.extend([a, b]),
+            Not(a) | Lam(_, a) => types.push(a),
+            _ => (),
+        }
+    }
+
+    Ok(())
 }
 
 fn complete(

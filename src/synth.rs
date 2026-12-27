@@ -275,6 +275,9 @@ struct Limits {
     // Raw type choices carrying omitted parameters, and their checked
     // versions for substitution into the remaining premise domains.
     indices: std::collections::HashMap<Id, Id>,
+    // Object proposals use raw syntax, including inner braces and
+    // lambda binders. A checked type has its own surface printer.
+    object_braces: HashSet<Id>,
     eliminators: Option<Rc<[Id]>>,
     resolution: bool,
     families: std::collections::HashMap<Id, bool>,
@@ -420,15 +423,26 @@ pub(super) fn display_written(
     t: Id,
     written: &mut HashSet<Id>,
 ) -> Result<String, String> {
-    Search::new(
+    display_objects(k, t, written, HashSet::new())
+}
+
+pub(super) fn display_objects(
+    k: &mut Kernel,
+    t: Id,
+    written: &mut HashSet<Id>,
+    objects: HashSet<Id>,
+) -> Result<String, String> {
+    let scope = Default::default();
+    let mut search = Search::new(
         k,
         Candidates {
             objects: &[],
-            scope: &Default::default(),
+            scope: &scope,
         },
         written,
-    )
-    .display(t)
+    );
+    search.limits.object_braces = objects;
+    search.display(t)
 }
 
 impl Search<'_> {
@@ -585,6 +599,9 @@ impl Search<'_> {
                             out.push_str("=> ");
                         }
                         pending.extend([Leave(start), Term(body)]);
+                    }
+                    App(f, x) if self.limits.object_braces.contains(&t) => {
+                        pending.extend([Text("}"), Term(x), Text(" {"), Term(f)]);
                     }
                     App(f, x) if self.written.contains(&t) => {
                         pending.extend([Text("}"), Part::Explicit(x), Text(" {"), Term(f)]);
@@ -1144,15 +1161,19 @@ impl Search<'_> {
         while let Some(Premise {
             grade,
             domain,
-            argument: Argument::Fixed(arg),
+            argument: Argument::Fixed(arg) | Argument::Prefix(arg),
         }) = plan.current()
         {
             self.k.tick()?;
             // A fixed value can still lack a visible spelling. Leave it
             // to witness enumeration. The complete application must check
             // against the original goal, including any fixed arguments.
+            let prefix = matches!(plan.needs[plan.next].argument, Argument::Prefix(_));
             if !self.source.visible(self.k, arg)? {
                 self.blocked = true;
+                if prefix {
+                    return Ok(false);
+                }
                 break;
             }
             if live && grade == Qty::One {
@@ -1163,6 +1184,13 @@ impl Search<'_> {
                 rest.restrict(&mut plan.available);
             }
             plan.head = self.k.push(App(plan.head, arg));
+            if prefix {
+                crate::relational::mark_inferred(self.k, arg, self.written)?;
+                self.written.insert(plan.head);
+                if domain != TYPE {
+                    self.limits.object_braces.insert(plan.head);
+                }
+            }
             plan.next += 1;
         }
         Ok(true)
@@ -1189,6 +1217,10 @@ impl Search<'_> {
             plan.next = 0;
         }
         plan.head = self.k.push(App(plan.head, arg));
+        if matches!(need.argument, Argument::Braced) {
+            self.written.insert(plan.head);
+            self.limits.object_braces.insert(plan.head);
+        }
         Ok(())
     }
 
@@ -1370,7 +1402,7 @@ impl Search<'_> {
         let mut used = 0;
         let mut fixed = false;
         while let Some(need) = p.current() {
-            if matches!(need.argument, Argument::Fixed(_)) {
+            if matches!(need.argument, Argument::Fixed(_) | Argument::Prefix(_)) {
                 let start = p.next;
                 if !self.fixed(&mut p, !self.request.erased)? {
                     return Ok(false);

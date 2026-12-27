@@ -2744,6 +2744,9 @@ pub enum Argument {
     Search,
     Fixed(Id),
     Choose(Id),
+    Braced,
+    // Inferred argument preceding a later written brace.
+    Prefix(Id),
 }
 
 #[derive(Clone, Copy)]
@@ -2785,18 +2788,40 @@ pub fn premises(
     let d = locals.domains.len();
     let mut implicit = Vec::new();
     let mut leading_types = Vec::new();
+    let mut keep = 0;
     let mut t = ty;
     let mut pos = 0;
     let mut needs = Vec::new();
     loop {
         t = e.k.whnf(t)?;
         let Pi(q, a, b, vis) = e.k.node(t) else { break };
+        if vis != Binder::Implicit {
+            needs.truncate(keep);
+        }
         pos += 1;
         let arg = match vis {
             Binder::Implicit => {
                 let hole = e.fresh(head, pos);
                 if pos == leading_types.len() + 1 && q == Qty::Zero && a == TYPE {
                     leading_types.push(hole);
+                }
+                // A brace must account for preceding user arguments
+                // in its run. Keep the prefix only through the last
+                // independent object. Dictionaries remain automatic.
+                if scope.is_some() && e.k.class_goal(a)?.is_none() {
+                    let free = e.k.free_object(a, b)?;
+                    needs.push(Premise {
+                        grade: q,
+                        domain: a,
+                        argument: if free {
+                            Argument::Braced
+                        } else {
+                            Argument::Prefix(hole)
+                        },
+                    });
+                    if free {
+                        keep = needs.len();
+                    }
                 }
                 if scope.is_some() && q == Qty::Many && e.k.has_classes() {
                     implicit.push((hole, a));
@@ -2821,8 +2846,12 @@ pub fn premises(
                 m
             }
         };
+        if vis != Binder::Implicit {
+            keep = needs.len();
+        }
         t = e.k.subst(b, arg)?;
     }
+    needs.truncate(keep);
     if needs.is_empty() && leading_types.is_empty() {
         return Err("no premises".to_string());
     }
@@ -2875,8 +2904,11 @@ pub fn premises(
         }
         e.check_dictionaries()?;
     }
-    let arity = needs.len();
     if !open.is_empty() {
+        // Specialization revisits the suffix after choosing the
+        // leading type. Only explicit fields count as short operands.
+        needs.retain(|p| !matches!(p.argument, Argument::Braced | Argument::Prefix(_)));
+        let arity = needs.len();
         let mut heads = Vec::new();
         let mut missing = open.clone();
         let mut direct = (1..=2).contains(&arity);
@@ -2937,6 +2969,7 @@ pub fn premises(
     if needs.is_empty() {
         return Err("no premises".to_string());
     }
+    let arity = needs.len();
     for step in &mut needs {
         // Earlier named witnesses have already left the hole table.
         // Only a remaining inference hole can require operand matching.
@@ -2953,6 +2986,9 @@ pub fn premises(
             Err(err @ CopyError::Unsolved(_)) => return Err(err.message(e.k)),
             Err(CopyError::Other(error)) => return Err(error),
         };
+        if let Argument::Prefix(hole) = step.argument {
+            step.argument = Argument::Prefix(e.copy(hole, d, d, None, true)?);
+        }
         if let Argument::Choose(m) = step.argument {
             if e.holes[&m].solution.is_some() {
                 step.argument = Argument::Fixed(e.copy(m, d, d, None, true)?);

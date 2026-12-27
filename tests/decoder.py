@@ -2502,6 +2502,52 @@ forward : branch -> leaf
     tied=transpose.replace("zipWith :",duplicate+"zipWith :")
     assert set(callers(tied, "--synth-depth", "1", allow_cutoffs=True)) == set(transposed) | {
         text.replace("zipWith", "alternate") for text in transposed}
+    def implicit_objects():
+        shallow = ("--synth-depth", "1")
+        checker = Path(sys.argv[2]).resolve() if len(sys.argv)>2 else binary
+        proof = Path(directory)/"braced.proof"
+        base = "u : type\ntoken : type\n"
+        def exact(src, *terms):
+            paths = callers(base+src, *shallow)
+            def graph(term):
+                proof.write_text("t = "+term+"\n")
+                return subprocess.check_output([checker, "--compile-proof", proof, file],
+                                               text=True, timeout=15).splitlines()
+            assert sorted(run(base+src, *shallow, "--range", "--bits", bits, "--proof-graph")
+                          for bits, _ in paths.values()) == sorted(map(graph,terms))
+            return paths
+
+        # Erasure extends to the body of a braced callback. A live
+        # callback has to use its linear parameter even inside braces.
+        callback = "x : u\nlift : {0 r : u -o u}. token\n%synth t : token"
+        identity = "lift {i => i}"
+        exact(callback, identity, "lift {i => x}")
+        for grade in ("1 ", ""):
+            exact(callback.replace("0 ", grade), identity)
+        assert "unresolved" in run(base+callback, "--synth-depth", "0", "--proof", error=True)
+        exact("lift : {1 r : u}. token\n%synth t : u -o token", "lift", "i => lift {i}")
+
+        # An inferred prefix occupies its old position, with no second
+        # choice for the same graph. Local evidence never takes a brace.
+        exact("x : u\np : u -> type\nlift : {0 i : u}, {0 f : u -o u}. p i\n%synth t : p x",
+              "lift {x} {i => i}", "lift {x} {i => x}")
+        given = ("%class action a where\n  invoke : a -> a\n"
+                 "lift : {0 a : type}, [action a], {0 f : a -o a}. token\n")
+        exact(given+"%synth t : {0 s : type}, [action s]. token",
+              "s => lift {s} {i => i}", "s => lift {s} {i => invoke i}")
+        assert "unresolved" in run(base+given+"%synth t : token", *shallow, "--proof", error=True)
+        items = "x : u\ny : u\n"
+        exact(items+"p : u -> type\nkey : p y\nlift : {0 i : u}. p i -> token\n%synth t : token",
+              "lift key")
+
+        src = items+"lift : {0 i : u}. token\n%synth t : token"
+        paths = exact(src, "lift {x}", "lift {y}")
+        for item in "xy":
+            term = "lift {"+item+"}"
+            later = src+"\nok : token -> type\nkey : ok ("+term+")\nrequire : ok t = key"
+            assert exact(later, term) == {"t = "+term: paths["t = "+term]}
+            assert run(base+later, "--proof") == ["t = "+term]
+    implicit_objects()
     def inferred_spines():
         # A missing implicit is solved by one or two checked operands.
         # Two acceptable arguments share a single head weight.

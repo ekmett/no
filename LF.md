@@ -1897,6 +1897,25 @@ second choice. An implicit `%apply` projection and the same explicit
 projection count once. Checking pairs can take quadratic work in the
 number of available atoms and uses the LF step budget.
 
+For an implicit object that occurs in no later domain or result,
+`%synth` can search for an argument just as it would for an explicit
+premise. For example,
+
+```no
+u : type
+token : type
+lift : {0 r : u -o u} -> token
+%synth t : token
+```
+
+At depth one this gives `t = lift {x => x}`. The brace records the
+argument and the declared quantity governs its use. Earlier user
+arguments in the same implicit group must also be supplied in order.
+An earlier argument fixed by the result is written without another
+choice. Class constraints still use automatic evidence. A parameter
+referenced by a later argument or by the result remains subject to
+inference.
+
 Search also follows `fst` and `snd` when a pair appears after implicit
 arguments. For example, save this as `controls.no`.
 
