@@ -367,7 +367,7 @@ fn drive(
                         && !d.incomplete
                     {
                         if let Request::Synthesize(ty) = request {
-                            hints.rejected(k, budget, source, ty, slot);
+                            hints.rejected(k, budget, source, hints::Demand::Fill(ty), slot);
                         }
                     }
                     slot += 1;
@@ -384,7 +384,25 @@ fn drive(
                         table.check(k, program)?;
                         bound = table.bound(k, program, objects)?;
                     }
-                    let result = queries::path(k, program, objects, d, p, output, None)?;
+                    let result = match queries::path(k, program, objects, d, p, output, None)? {
+                        queries::Path::Answer(text) => Some(text),
+                        queries::Path::Miss(n) => {
+                            if enabled
+                                && !d.deferred
+                                && d.pending == 0
+                                && !d.incomplete
+                                && hints.contiguous(slot, objects.len())
+                            {
+                                let source = Candidates {
+                                    objects,
+                                    scope: &program.scope,
+                                };
+                                let reached = hints::Demand::Queries(&program.queries[..n]);
+                                hints.rejected(k, budget, source, reached, slot);
+                            }
+                            None
+                        }
+                    };
                     if let (Some(table), Some(claim)) = (&census, &result) {
                         key = Some(table.key(k, &program.queries[0], claim)?);
                     }

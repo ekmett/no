@@ -27,14 +27,12 @@ pub(crate) fn probe(
         if d.census && d.incomplete && d.pending == 0 {
             return Err("unresolved branch in answer enumeration".into());
         }
-        d.answered = result.is_some();
-        Ok(result.unwrap_or_else(|| {
-            if d.incomplete {
-                "unresolved\n".into()
-            } else {
-                "no_answer\n".into()
-            }
-        }))
+        d.answered = matches!(result, Path::Answer(_));
+        Ok(match result {
+            Path::Answer(text) => text,
+            Path::Miss(_) if d.incomplete => "unresolved\n".into(),
+            Path::Miss(_) => "no_answer\n".into(),
+        })
     });
     *left = d.available(*left);
     if *left == 0 {
@@ -42,6 +40,12 @@ pub(crate) fn probe(
         return Ok("budget_exhausted\n".into());
     }
     answer
+}
+
+pub(super) enum Path {
+    Answer(String),
+    // Number of checked goals actually attempted, including this failure.
+    Miss(usize),
 }
 
 pub(super) fn path(
@@ -52,7 +56,7 @@ pub(super) fn path(
     p: &mut Pool,
     output: &Output,
     prepared: Option<(&Query, &relational::Route)>,
-) -> Result<Option<String>, String> {
+) -> Result<Path, String> {
     let proof = match output {
         Output::Proof(format) => Some(*format),
         Output::Decode { proof, .. } => *proof,
@@ -70,7 +74,7 @@ pub(super) fn path(
         Some((q, _)) => std::slice::from_ref(q),
         None => &program.queries,
     };
-    for q in queries {
+    for (i, q) in queries.iter().enumerate() {
         if (proof.is_some() || certify) && q.all {
             return Err("proof output expects a single answer per query".into());
         }
@@ -151,7 +155,7 @@ pub(super) fn path(
                     witness,
                 )?
                 else {
-                    return Ok(None);
+                    return Ok(Path::Miss(i + 1));
                 };
                 text = retained;
                 left = k.remaining_steps();
@@ -164,9 +168,9 @@ pub(super) fn path(
             text
         };
         if answer.is_empty() || left == 0 {
-            return Ok(None);
+            return Ok(Path::Miss(i + 1));
         }
         result.push_str(&answer);
     }
-    Ok(Some(result))
+    Ok(Path::Answer(result))
 }

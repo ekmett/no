@@ -1,5 +1,6 @@
 //! Read only the typed requests reached on a rejected ordinary walk.
 //! No suffix parser, Cartesian enumeration or negative verdict.
+use crate::frontend::{Query, Term};
 use crate::lf::{Id, Kernel, Node};
 use crate::lf_parse::Candidates;
 use crate::matching::Work;
@@ -10,7 +11,13 @@ use std::collections::HashMap;
 type Pin = (usize, usize);
 type Row = Vec<Vec<Pin>>;
 
+pub(super) enum Demand<'a> {
+    Fill(Id),
+    Queries(&'a [Query]),
+}
+
 struct Problem {
+    reached: usize,
     slots: usize,
     rows: Vec<Row>,
 }
@@ -19,6 +26,7 @@ struct Problem {
 pub(super) struct Hints {
     base: Option<usize>,
     picks: Vec<Option<usize>>,
+    reached: usize,
     pending: Option<Problem>,
     active: Option<Problem>,
     spent: usize,
@@ -82,19 +90,25 @@ impl Hints {
         k: &mut Kernel,
         budget: usize,
         source: Candidates<'_>,
-        ty: Id,
+        demand: Demand<'_>,
         slot: usize,
     ) {
         let credit = self.credit(k, budget);
         let mut work = Work::new(credit, credit);
         // A later trial might fail earlier. A solved prefix needs no
         // revision until we reach another dependent request.
-        if slot > self.picks.len()
-            && self.pending.as_ref().is_none_or(|p| slot > p.slots)
-            && matches!(k.node(ty), Node::App(..))
+        let (fill, queries) = match demand {
+            Demand::Fill(ty) if matches!(k.node(ty), Node::App(..)) => (Some(ty), &[][..]),
+            Demand::Queries(queries) => (None, queries),
+            _ => (None, &[][..]),
+        };
+        let reached = slot + queries.len();
+        if (fill.is_some() || !queries.is_empty())
+            && reached > self.reached
+            && self.pending.as_ref().is_none_or(|p| reached > p.reached)
             && credit >= self.retry.max(source.objects.len())
         {
-            if let Some(problem) = collect(k, source, slot, ty, &mut work) {
+            if let Some(problem) = collect(k, source, slot, fill, queries, &mut work) {
                 self.pending = Some(problem);
                 self.retry = 0;
             } else {
@@ -106,6 +120,7 @@ impl Hints {
         if let Some(problem) = self.pending.as_mut() {
             match problem.solve(&mut work) {
                 Some(Ok(picks)) => {
+                    self.reached = problem.reached;
                     self.picks = picks;
                     self.active = self.pending.take().filter(|p| !p.rows.is_empty());
                 }
@@ -135,11 +150,36 @@ fn spine(k: &Kernel, mut t: Id, work: &mut Work) -> Option<(Id, Vec<Id>)> {
     Some((t, args))
 }
 
+// Read the already checked, saturated LF pattern. Unresolved operands,
+// setup constraints and nested expressions provide no direct pins.
+fn query(k: &Kernel, q: &Query) -> Option<(Id, Vec<Id>)> {
+    if !q.setup.is_empty() || q.plans().is_some() || !q.typed(k) {
+        return None;
+    }
+    let terms = q.pattern();
+    let Term::Call(name, args) = &terms[q.root] else {
+        return None;
+    };
+    let head = k.lookup(name).ok()?;
+    let mut out = Vec::new();
+    for &i in args.iter().rev() {
+        let Term::Call(name, nested) = &terms[i] else {
+            return None;
+        };
+        if !nested.is_empty() {
+            return None;
+        }
+        out.push(k.lookup(name).ok()?);
+    }
+    Some((head, out))
+}
+
 fn collect(
     k: &Kernel,
     source: Candidates<'_>,
     slot: usize,
-    ty: Id,
+    fill: Option<Id>,
+    queries: &[Query],
     work: &mut Work,
 ) -> Option<Problem> {
     let (catalog, earlier) = source.objects.split_at(source.objects.len() - slot);
@@ -149,7 +189,7 @@ fn collect(
     let scoped = !source.scope.is_empty();
     if scoped {
         // Check one spelling per catalog entry and goal head.
-        work.take(source.objects.len() + 1)?;
+        work.take(source.objects.len() + 1 + queries.len())?;
     }
     let visible = |id| !scoped || source.visible_name(k, id);
     let ids: HashMap<_, _> = catalog
@@ -168,20 +208,14 @@ fn collect(
     let mut requests = HashMap::new();
     let mut rows = Vec::new();
     let mut linked = vec![false; earlier.len() + 1];
-    for (i, goal) in earlier
-        .iter()
-        .map(|&x| k.constant_type(x))
-        .chain([ty])
-        .enumerate()
-    {
-        let (head, args) = spine(k, goal, work)?;
+    let mut add = |i: usize, (head, args): (Id, Vec<Id>), work: &mut Work| {
         if !matches!(k.node(head), Node::Const) || !visible(head) {
             return None;
         }
         // A nullary goal contributes a slot but no relation. Its type
         // can have a public alias. Never inspect that alias's body.
         if args.is_empty() {
-            continue;
+            return Some(());
         }
         k.rigid_head(head)?;
         if scoped {
@@ -199,6 +233,29 @@ fn collect(
             .or_insert_with(Vec::new)
             .push((rows.len(), i, args));
         rows.push(Row::new());
+        Some(())
+    };
+    for (i, goal) in earlier
+        .iter()
+        .map(|&x| k.constant_type(x))
+        .chain(fill)
+        .enumerate()
+    {
+        add(i, spine(k, goal, work)?, work)?;
+    }
+    for q in queries {
+        work.take(1)?;
+        if let Term::Call(_, args) = &q.pattern()[q.root] {
+            work.take(args.len())?;
+            if let Some(goal) = query(k, q) {
+                // A query supplies no later binding. Use the same unlinked
+                // position as the rejected fill at the end of a prefix.
+                add(earlier.len(), goal, work)?;
+            }
+        }
+    }
+    if requests.is_empty() {
+        return None;
     }
     for (j, &id) in catalog.iter().enumerate() {
         if scoped && !ids.contains_key(&id) {
@@ -235,6 +292,7 @@ fn collect(
         }
     }
     Some(Problem {
+        reached: slot + queries.len(),
         slots: earlier.len(),
         rows,
     })
@@ -314,6 +372,97 @@ mod tests {
     use crate::DEFAULT_STEPS;
 
     #[test]
+    fn a_ternary_query_can_guide_all_three_fills() -> Result<(), String> {
+        let mut source = String::from("a : type\n");
+        for i in 0..18 {
+            source.push_str(&format!("i{i} : a\n"));
+        }
+        source.push_str(
+            "p : a -> a -> a -> type\nyes : p i17 i17 i17\n\
+                         %synth first : a\n%synth second : a\n%synth third : a\n\
+                         %query p first second third",
+        );
+        // The second and third may also use earlier assignments.
+        // Require any checked path, independent of that scheduling choice.
+        let text = entry(
+            &mut parser(&source)?,
+            &mut Kernel::new(DEFAULT_STEPS),
+            &crate::cli::Output::Proof(crate::cli::ProofFormat::Text),
+            false,
+            None,
+            None,
+            DEFAULT_STEPS,
+        )?
+        .unwrap();
+        assert_eq!(
+            crate::lf_parse::replay(&Modules::default(), &source, &text, DEFAULT_STEPS)?,
+            4
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn queries_extend_only_the_reached_prefix() -> Result<(), String> {
+        let source = "a : type\nx : a\ny : a\nz : a\np : a -> type\npy : p y\npz : p z\n\
+                      q : a -> type\nqy : q y\n%synth pick : a\n%query p pick\n%query q pick";
+        let mut input = parser(source)?;
+        let mut kernel = Kernel::new(DEFAULT_STEPS);
+        let mut request = input.synthesis(&mut kernel, false)?.unwrap();
+        let mut hints = Hints::default();
+        let mut left = request.remaining() / 2;
+        // The first query permits either y or z. Only after reaching
+        // the second query can its direct fact suggest y.
+        for (n, pick, expected) in [(1, "x", None), (2, "z", Some("y"))] {
+            request.follow(&mut left, false, |k, goal| match goal {
+                Obligation::Fill(src, _) => {
+                    assert!(hints.contiguous(0, src.objects.len()));
+                    Ok(Some(pick.into()))
+                }
+                Obligation::Queries(program, objects) => {
+                    assert!(hints.contiguous(1, objects.len()));
+                    let src = Candidates {
+                        objects,
+                        scope: &program.scope,
+                    };
+                    let demand = Demand::Queries(&program.queries[..n]);
+                    let before = k.remaining_steps();
+                    hints.rejected(k, DEFAULT_STEPS, src, demand, 1);
+                    assert!(k.remaining_steps() < before);
+                    assert_eq!(
+                        hints.picks[0].and_then(|i| k.spelling(objects[i])),
+                        expected
+                    );
+                    Ok(None)
+                }
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_query_hint_cannot_rule_out_an_application() -> Result<(), String> {
+        let source = "a : type\nx : a\ny : a\nz : a\np : a -> type\npy : p y\n\
+                      b : type\nw : b\nalt : b -o p z\nq : a -> type\nqz : q z\n\
+                      %synth pick : a\n%query p pick\n%query q pick";
+        let text = entry(
+            &mut parser(source)?,
+            &mut Kernel::new(DEFAULT_STEPS),
+            &crate::cli::Output::Proof(crate::cli::ProofFormat::Text),
+            false,
+            None,
+            None,
+            DEFAULT_STEPS,
+        )?
+        .unwrap();
+        assert_eq!(
+            crate::lf_parse::replay(&Modules::default(), source, &text, DEFAULT_STEPS)?,
+            3
+        );
+        assert!(text.contains("pick = z"));
+        Ok(())
+    }
+
+    #[test]
     fn checked_offsets_follow_the_current_trial() -> Result<(), String> {
         let source = "a : type\nx : a\ny : a\nf : a -> a\np : a -> a -> type\n\
                       left : p x y\nright : p y x\n\
@@ -354,7 +503,8 @@ mod tests {
                                 k,
                                 src,
                                 slot - 1,
-                                ty,
+                                Some(ty),
+                                &[],
                                 &mut Work::new(DEFAULT_STEPS, DEFAULT_STEPS),
                             )
                             .unwrap();
@@ -365,7 +515,7 @@ mod tests {
                                 objects: &src.objects[..hints.base.unwrap()],
                                 ..src
                             };
-                            hints.rejected(k, DEFAULT_STEPS, catalog, ty, 0);
+                            hints.rejected(k, DEFAULT_STEPS, catalog, Demand::Fill(ty), 0);
                             assert!(hints.active.is_some());
                         }
                         Ok(None)
@@ -401,7 +551,7 @@ mod tests {
                 assert!(hints.contiguous(0, src.objects.len()));
                 return Ok(Some("x".into()));
             }
-            hints.rejected(k, DEFAULT_STEPS, src, ty, 1);
+            hints.rejected(k, DEFAULT_STEPS, src, Demand::Fill(ty), 1);
             let suggested = hints.picks[0].unwrap();
             assert_eq!(k.spelling(src.objects[suggested]), Some("y"));
             Ok(None)
@@ -470,7 +620,7 @@ mod tests {
                 let original = k.lookup("vault::x")?;
                 assert_eq!(src.visible_name(k, original), direct);
                 assert!(!src.objects.contains(&original));
-                hints.rejected(k, DEFAULT_STEPS, src, ty, 1);
+                hints.rejected(k, DEFAULT_STEPS, src, Demand::Fill(ty), 1);
                 Ok(None)
             })?;
             request.follow(&mut left, false, |k, goal| {

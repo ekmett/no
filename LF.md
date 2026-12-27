@@ -1802,13 +1802,16 @@ checks the prefix up to the first request. The walk then starts with
 the full search allowance. Increasing `--steps` can fund more retries
 without raising the limits for proof replay.
 
-After a dependent `%synth` request fails, ordinary first-answer search
-can [suggest earlier choices](src/discovery/hints.rs) on a retry. The
-default command, `--proof`, `--proof-graph` and `--witness` can use these
-hints for a run of `%synth` requests with no intervening object
-declarations or registered classes. Search matches the goals it
-reached against direct facts in the original local and opened
-declarations. A qualified name in a type can identify a family.
+After a dependent `%synth` request or typed query fails, ordinary
+first-answer search can [suggest earlier choices](src/discovery/hints.rs)
+on a retry. The default command, `--proof`, `--proof-graph` and
+`--witness` can use these hints for a run of `%synth` requests with
+no intervening object declarations or registered classes. Search
+matches the goals it reached against direct facts in the original local
+and opened declarations. For queries it considers only calls through
+the failed one. A call can contribute direct hints when its operands
+are names and it has no setup constraints or pending alternatives.
+A qualified name in a type can identify a family.
 Only local objects and objects from explicitly opened modules can
 be suggested. Two objects with the same short name in different
 modules remain distinct. For example, knowing which van carries an
