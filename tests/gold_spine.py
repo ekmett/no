@@ -1564,6 +1564,37 @@ qy : q y
         proof.unlink()
         return graph
 
+    # One binding needs both a hidden index and an erased callback.
+    # The two keys agree in type and usage, but the public graphs differ.
+    single = ("u : type\nx : u\np : u -> type\nkey : p x\nalt : p x\ntoken : type\n"
+              "lift : {0 i : u}, {0 f : u -o u}. p i -> token\n%synth t : token\n")
+    graph_and_search(single, single.replace("alt :", "spare :"))
+    compile_graph(source, "lift {x} {z => z} key", name="t")
+    graph = dag.read_bytes()
+    events = run(check, "--events", dag, source)
+    compile_graph(source, "lift {x} {z => z} alt", name="t")
+    assert graph != dag.read_bytes() and events == run(check, "--events", dag, source)
+    rows = root / "events"
+    rows.write_bytes(events)
+    run(projection, "--prove-gold-events", "plain", dag, source, rows, proof)
+    args = ("--verify-gold-events", "plain", dag, source, proof)
+    run(projection, *args)
+    dag.write_bytes(graph)
+    run(lean, "--verify-events", rows, dag, source)
+    rows.unlink()
+    run(projection, *args, reject=True)
+    proof.unlink()
+
+    # A direct inhabitant gives the existing planner priority. The
+    # old graph must keep its original single-goal proof statement.
+    source.write_text(single.replace("%synth t", "ok : token\n%synth t"))
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    compile_graph(source, "ok", name="t")
+    issue(source, "plain")
+    dag.unlink()
+    verify(source, "plain", claim=b"proof of inhabitation relative to the declared globals")
+    proof.unlink()
+
     # The identity callback and its tag must agree on the hidden type.
     # Changing the result to u admits ku instead of kv on a different plan.
     callback = """u : type

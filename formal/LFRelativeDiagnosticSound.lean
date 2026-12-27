@@ -27,12 +27,15 @@ theorem refuted_iff :
         LFRelative.Horn.refute p.s = true := by
   have iff : solve path source = .error .refuted ↔
       ∃ p, inspect path source = .error (some p) ∧ LFRelative.Horn.refute p.s = true := by
-    unfold solve
-    split
-    · split <;> simp_all [Option.any_eq_true]
-    · split
-      · simp_all
-      · simp only [Except.mapError]; split <;> simp_all
+    cases got : inspect path source with
+    | error pending =>
+      rw [← solveAt_eq _ got]
+      simp only [solveAt]
+      split <;> simp_all [Option.any_eq_true]
+    | ok a =>
+      rw [← solveAt_eq _ got]
+      simp only [solveAt,Except.mapError]
+      split <;> simp
   simp only [iff,pending_iff]
   grind
 
@@ -42,7 +45,7 @@ theorem values_iff :
 
 theorem proof_iff :
     proof path source = .error .refuted ↔ solve path source = .error .refuted := by
-  unfold proof
+  unfold proof render
   split <;> simp_all [Except.mapError]
   split <;> simp
 
@@ -53,28 +56,15 @@ def Failure.erase {ε : Type} (unsupported : ε) : Failure ε → ε
 theorem solve_eq :
     (solve path source).mapError (Failure.erase .unsupported) =
       LFRelativeSearch.solve path source := by
-  unfold solve
-  split
-  · rename_i pending hit
-    have old : LFRelativeSearch.lookup path source = .error .unsupported := by
-      rw [LFRelativeSearch.lookup,select,hit]
-      rfl
-    unfold LFRelativeSearch.solve
-    split <;> split <;> simp_all [Except.mapError,Failure.erase]
-  · rename_i a hit
-    split
-    · rename_i off
-      have old : LFRelativeSearch.lookup path source = .error .legacy := by
-        simp [LFRelativeSearch.lookup,select,hit,Except.toOption,off]
-      unfold LFRelativeSearch.solve
-      split <;> simp_all [Except.mapError,Failure.erase]
-    · rename_i t found
-      have ok : select path source = some t.selection := by
-        rw [select,hit,← LFRelativeSearch.available_iff.mp found]
-        rfl
-      dsimp only
-      rw [← LFRelativeSearch.solve_at ok]
-      cases LFRelativeSearch.solve path source <;> rfl
+  cases got : inspect path source with
+  | error pending =>
+    rw [← solveAt_eq _ got,← LFRelativeSearch.solveAt_eq _ got]
+    simp only [solveAt]
+    split <;> rfl
+  | ok a =>
+    rw [← solveAt_eq _ got,← LFRelativeSearch.solveAt_eq _ got]
+    simp only [solveAt]
+    cases LFRelativeSearch.solveAt (.ok a) got <;> rfl
 
 theorem values_eq :
     (values path source).mapError (Failure.erase .unsupported) =
@@ -88,7 +78,7 @@ theorem proof_eq :
   rw [proof,LFRelativeProof.fromSource,← solve_eq]
   cases solve path source with
   | error why => cases why <;> rfl
-  | ok s => cases done : LFRelativeProof.showWords s.t s.words <;> simp [Except.mapError,done,Failure.erase]
+  | ok s => cases done : LFRelativeProof.showWords s.t s.words <;> simp [render,Except.mapError,done,Failure.erase]
 
 -- Both source-only commands use the very same assignment. Rendering
 -- can still report a display failure, just as for an explicit record.
@@ -122,10 +112,10 @@ theorem search_verdict (reason : LFRelativeSearch.Failure) (recognized : reason 
       LFRelativeSearch.solve path source = .error reason) := by
   rw [← solve_eq,values,proof]
   cases solve path source with
-  | error why => cases why <;> simp [Except.map,Except.mapError,Failure.erase,Ne.symm recognized]
+  | error why => cases why <;> simp [render,Except.map,Except.mapError,Failure.erase,Ne.symm recognized]
   | ok s =>
     cases showResult : s.t.display s.words <;>
-      simp [LFRelativeProof.showWords,showResult,Except.mapError,Except.map]
+      simp [render,LFRelativeProof.showWords,showResult,Except.mapError,Except.map]
 
 -- Only exact search can decide feasibility. In particular, missing
 -- the legacy projection says nothing about other assignments.

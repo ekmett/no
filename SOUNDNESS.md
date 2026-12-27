@@ -1307,25 +1307,37 @@ guarantees.
 For `--verify-gold-events (plain|padded) DAG SOURCE PROOF`, fix the graph,
 source including syntax choice, mode and observer before sampling the
 ideal oracle. The [reader](formal/GoldEvents.lean) regenerates the
-[event plan](formal/LFRelativeJoint.lean). For a single binding without
-queries, the public constants include the graph and, for reached case
-operators, the declaration manifest. A sequence, including one with
-only queries, binds the graph and the complete extracted LF source as
-separate length-delimited fields.
-Different files can give the same statement, for example when only
-literate prose changes.
+[event plan](formal/LFRelativeJoint.lean). The extracted LF source
+alone selects the event format. A recognized schedule with several
+bindings or any typed query uses `NO-EVENTS-3`. So does a schedule
+with one final binding and no queries if any declaration, including
+the goal or an unused declaration, contains one of these binders.
+
+* An implicit object parameter, except an erased `nat`.
+* A named, explicit, erased object parameter with a function type.
+* An object parameter other than `nat` in a family ending in `type`,
+  as in `p : a -> type` for a declared `a : type`.
+
+The test visits nested binders and treats a domain ending syntactically
+in `type` as a kind. The sequence plan binds the graph and the complete
+extracted LF source as separate length-delimited fields. The remaining
+sources go to the `NO-EVENTS-2` reader, whose plan binds the graph and,
+for reached case operators, the declaration manifest. Failure on the
+selected route ends the request. Different files can give the same
+statement, for example when only literate prose changes.
 
 [`GoldEvents.sound`](formal/GoldEventsSound.lean) bounds acceptance
 without a valid quantitative reading of this graph under the supplied
 declarations. It uses the [same observer bound](formal/GoldSpineSound.lean)
 on the effective plan. Assignment existence reflects through any
 padded lowering. A canonical full record then satisfies the integer
-link. For one binding without queries, `linked_manifest` gives the graph
-reading, declaration checks and `Judgment.valid`. An indexed judgment
-assumes valid interpretations of the globals for its semantic conclusion.
+link. On the `NO-EVENTS-2` route, [`linked_manifest`](formal/EventProof.lean)
+gives the graph reading, declaration checks and `Judgment.valid`.
+An indexed judgment assumes valid interpretations of the globals
+for its semantic conclusion.
 
-For several bindings or any supported typed query,
-`GoldEvents.joint_sound` uses that bound for the whole sequence.
+On the `NO-EVENTS-3` route, `GoldEvents.joint_sound` uses that bound
+for the whole schedule, including the single-binding case.
 The [sequence certificate](formal/LFRelativeChainSound.lean)
 authenticates the original graph roots. Lean checks each binding
 under the preceding declarations and earlier bodies in this graph.
@@ -1358,13 +1370,18 @@ enters verification. Compilation or selection failure stops the reader
 before it requests proof bytes.
 
 For a single file, the [sequence selector](formal/LFSequencePlan.lean)
-recognizes several binding goals or a sequence ending in one or more
-typed queries. A query can stand alone. Once the source selects
-this route, a planning failure ends that request. Other files keep the
-earlier routes. The sequence plan includes the original
-UTF-8 source, including prose, and a syntax marker. The compiler checks
-formation of the declarations and registers a finite set of candidates
-for each goal before seeing any graph or proof.
+takes priority for a recognized schedule with several bindings or any
+typed query. A query can stand alone. Failure to build this plan ends
+the request. For one final binding without queries, the
+[earlier single-file plans](formal/LFRelativeRoute.lean) keep priority.
+The sequence route applies when all three earlier compilers decline
+and `LFSequencePlan.publish` succeeds. A failed graph projection or
+search on a selected plan cannot change the route.
+
+The sequence plan includes the original UTF-8 source, including prose,
+and a syntax marker. The compiler checks formation of the declarations
+and registers a finite set of candidates for each goal before seeing
+any graph or proof.
 
 The [sequence bound](formal/GoldSequenceSound.lean) concerns simultaneous
 inhabitation under the declared assumptions. One checked assignment
@@ -1389,7 +1406,10 @@ Different goals with the same proof require different records.
 A convertible instance can pass public graph replay and still fail
 projection. Failure never triggers search for a replacement.
 Without a graph, the bounded solver must supply a checked assignment.
-Exhausting its budget leaves feasibility open.
+Exhausting its budget leaves feasibility open. When caller display
+succeeds, [`Target.displayed_answers`](formal/LFSequenceCallerSound.lean)
+shows that Lean reads back exactly the goals and terms decoded from
+that record.
 
 For imports, ordinary definitions or classes, fix the entire
 [snapshot](formal/ModuleSnapshot.lean). It contains the entry and at

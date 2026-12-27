@@ -149,14 +149,21 @@ def erased_objects(source):
     projected = trace(source, "use = take (fst p)")
     trace(source, "use = take (snd p)")
     reject(projected)
-    # Erased object slots cannot supply indices or extend constructor
-    # privilege to unrelated user declarations. Decline unsupported terms.
-    source.write_text("a : type\np : a -> type\n%synth use : (0 x : a) -> p x -o p x")
-    outside_fragment("use = x y => y")
+    # A named erased object leaves the ordinary grammar in place.
+    # Even a signature with no additives can use an internal pair.
+    source.write_text("a : type\nx : a\nwrap : (a -o a) -o a\n"
+                      "take : (0 u : a) -> a\n%synth use : a")
+    trace(source, "use = fst <take x,x>")
+    trace(source, "use = wrap (i => fst <i,i>)")
+    source.write_text("a : type\nwrap : (a -> a) -o a\ntake : (0 z : a) -> a\n%synth use : a -o a")
+    trace(source, "use = i => wrap (j => fst <i,i>)")
+    # Erased slots do not extend constructor privileges.
     source.write_text("%data a : type where\n  seed : a\n"
                       "take : (0 x : a) -> a\n%synth use : a")
     outside_fragment("use = take seed")
-    source.write_text(base + "take : (0 u : c) -> b\nwrap : (a -o a) -o c\n%synth use : b")
+    source.write_text(base + "take : (0 u : c) -> b\nwrap : (a -o a) -o c\n"
+                      "identity : a -o a\n%synth use : b")
+    trace(source, "use = take (wrap identity)")
     outside_fragment("use = take (wrap (x => x))")
 
 
@@ -375,6 +382,60 @@ def terminal_queries():
         assert rows.startswith("NO-EVENTS-3\n") and rows == run(no, "--events", dag, source)
         verify(source, rows)
         return graph, rows
+
+    # A braced object belongs to the sequence grammar even with one
+    # binding. Both arguments retain their actual erased proof trees.
+    objects = "u : type\nx : u\np : u -> type\nkey : p x\ntoken : type\n"
+    source.write_text(objects + "lift : {0 i : u}, {0 f : u -o u}. p i -> token\n%synth t : token")
+    graph, rows = replay("t = lift {x} {i => i} key")
+    assert rows.count("\nroot ") == 1 and rows.count("\narg 0 ") == 2
+    reject(rows.replace("arg 0 ", "arg 2 ", 1))
+    reject_graph(rows, graph.replace("implicit 0 ", "pi 0 ", 1))
+    reject(rows.replace("NO-EVENTS-3", "NO-EVENTS-2"))
+    run(checker, "--events", dag, "--steps", "1", source, reject=True)
+
+    # A named erased callback has the same argument flow. Retain the
+    # difference between erased, linear and reusable braced objects.
+    for slot, term, wrapper in (("(0 f : a -o a)", "(i => i)", "arg 0 "),
+                                ("{1 f : a -o a}", "{i => i}", None),
+                                ("{f : a -o a}", "{i => i}", "arg 2 ")):
+        source.write_text(f"a : type\nb : type\ntake : {slot} -> b\n%synth use : b")
+        _, rows = replay("use = take " + term)
+        if wrapper is None:
+            assert "\narg " not in rows
+        else:
+            assert "\n" + wrapper in rows
+
+    # A declaration alone selects the grammar. The same reachable
+    # graph has its original v2 derivation without that declaration.
+    unused = "u : type\nunused : {0 f : u -o u} -> u\n"
+    ordinary = "a : type\nx : a\n%synth use : a"
+    source.write_text(ordinary)
+    old = trace(source, "use = x")
+    original = dag.read_text()
+    source.write_text(unused + ordinary)
+    unchanged, linked = replay("use = x")
+    assert unchanged == original
+    reject(old)
+    source.write_text(ordinary)
+    reject(linked)
+
+    # The full LF judgment can check an erased index and a nested
+    # erased proof. It still checks lexical positions and linear usage.
+    dependent = "a : type\np : a -> type\n%synth use : (0 x : a) -> p x -o p x"
+    for prefix in ("", unused):
+        source.write_text(prefix + dependent)
+        graph, rows = replay("use = x y => y")
+        older = graph.splitlines()[1:].index("var 1")
+        reject_graph(rows, change(graph, "lam", 1, lambda _: older))
+    source.write_text("a : type\nx : a\np : nat -> a -> type\ny : p 1 x\n%synth use : p 1 x")
+    replay("use = y")
+    source.write_text(unused + "a : type\nb : type\nc : type\ntake : (0 x : c) -> b\n"
+                      "wrap : (a -o a) -o c\n%synth use : b")
+    _, rows = replay("use = take (wrap (i => i))")
+    reject(rows.replace("bind 1 ", "arg 0 ", 1))
+    source.write_text(unused + "p : nat -> type\nk : (0 n : nat) -> p n\n%synth use : p 3")
+    outside_fragment("use = k (add 1 2)")
 
     # Query slots follow every declaration. Each terminal uses a fresh
     # grade scope even for one shared lambda or a repeated proof root.

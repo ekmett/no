@@ -12,10 +12,12 @@ inductive Selection (path source : String) where
   | relative (t : LFRelative.Target source path)
   | ground (t : LFRelative.Ground.Target source path)
 
+abbrev Inspection (path source : String) :=
+  Except (Option (LFRelative.Preflight source path)) (Selection path source)
+
 -- Only a validated relative source whose plan could not be built
 -- is eligible for further explanation. Legacy always takes priority.
-def inspect (path source : String) :
-    Except (Option (LFRelative.Preflight source path)) (Selection path source) :=
+def inspect (path source : String) : Inspection path source :=
   match Applications.target source path with
   | some t => .ok (.legacy t)
   | none =>

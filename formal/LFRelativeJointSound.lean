@@ -18,12 +18,12 @@ theorem frame_injective {dag code dag' code'} (same : frame dag code = frame dag
 variable {s : Schedule} {dag code rows record : String}
     {r : Reading s dag} {t : Target s dag code} {words : List Nat}
 
-theorem Reading.certificate (view : Reading s dag) (src : parse code = some s)
+theorem Reading.certificate (view : Reading s dag) (src : parseAny code = some s)
     (ok : paid view.flows) : Certificate code dag s view.roots view.flows :=
-  ⟨parse_iff.mp src,view.inspected,authenticated view.inspected,(derive_ok view.typed).2,by
+  ⟨parseAny_iff.mp src,view.inspected,authenticated view.inspected,(derive_ok view.typed).2,by
     simpa [paid,List.all_eq_true] using ok⟩
 
-theorem validate_sound (src : parse code = some s) (ok : validate s rows dag = true) :
+theorem validate_sound (src : parseAny code = some s) (ok : validate s rows dag = true) :
     ∃ rs us, Certificate code dag s rs us ∧ Events.render rs us = some rows := by
   unfold validate at ok
   split at ok <;> try contradiction
@@ -57,13 +57,13 @@ set_option autoImplicit false
 open LFRelative.Sequence (target Schedule)
 variable {s : Schedule} {dag code rows text record : String} {p : Record.Plan}
 
-theorem planned (parsed : LFRelative.Sequence.parse code = some s) :
+theorem planned (parsed : select code = some s) :
     planText dag code = some text ↔ ∃ t, target s dag code = some t ∧ t.text = text := by
   simp [planText,stage,parsed,Option.map_eq_some_iff]
 
 theorem emitted (ok : planText dag code = some text) :
     ∃ p, TextRecord.decodePlan text = some p := by
-  cases parsed : LFRelative.Sequence.parse code with
+  cases parsed : select code with
   | none =>
     rw [planText,stage_single parsed,EventProof.stage_plan] at ok
     obtain ⟨_,_,_,_,_,decoded⟩ := EventProof.emitted ok
@@ -75,7 +75,7 @@ theorem emitted (ok : planText dag code = some text) :
 theorem link_iff (hit : planText dag code = some text) (decoded : TextRecord.decodePlan text = some p) :
     linkText dag code text record = true ↔
       ∃ xs, Boundary.record p record = some xs ∧ Record.check p xs = true := by
-  cases parsed : LFRelative.Sequence.parse code with
+  cases parsed : select code with
   | none =>
     rw [planText,stage_single parsed,EventProof.stage_plan] at hit
     simp [EventProof.planText,guard,Option.bind_eq_some_iff] at hit
@@ -88,14 +88,14 @@ theorem link_iff (hit : planText dag code = some text) (decoded : TextRecord.dec
     simp [linkText,parsed,guard,found,Option.bind_eq_some_iff]
 
 def Holds (dag code : String) :=
-  match LFRelative.Sequence.parse code with
+  match select code with
   | some s => ∃ rs us, LFRelative.Sequence.Certificate code dag s rs us
   | none => ∃ h g j, EventText.header code = some h ∧ EventText.readGraph h dag = some g ∧
       EventProof.interpret h dag = some j ∧ EventText.manifest h g = some j.payload ∧ j.valid
 
 theorem sound (ok : linkText dag code text record = true) : Holds dag code := by
   unfold Holds
-  cases parsed : LFRelative.Sequence.parse code with
+  cases parsed : select code with
   | none =>
     rw [linkText,parsed] at ok
     obtain ⟨h,g,j,src,graph,read,manifest,_,_,valid⟩ := EventProof.linked_manifest ok
@@ -103,13 +103,13 @@ theorem sound (ok : linkText dag code text record = true) : Holds dag code := by
   | some s =>
     simp [linkText,parsed,guard,Option.bind_eq_some_iff] at ok
     obtain ⟨t,_,_,_,_,pass⟩ := ok
-    exact ⟨_,_,t.block.reading.certificate parsed (LFRelative.Sequence.Target.paid pass)⟩
+    exact ⟨_,_,t.block.reading.certificate (selected parsed) (LFRelative.Sequence.Target.paid pass)⟩
 
 theorem produced (ok : valuesText rows dag code = some record) :
     validate rows dag code = true ∧ ∃ text p xs, planText dag code = some text ∧
       linkText dag code text record = true ∧ TextRecord.decodePlan text = some p ∧
       Record.check p xs = true ∧ record = Compare.words xs ++ "\n" := by
-  cases parsed : LFRelative.Sequence.parse code with
+  cases parsed : select code with
   | none =>
     rw [valuesText,stage_single parsed,EventProof.stage_values] at ok
     obtain ⟨t,seen,linked⟩ := EventProof.produced ok
@@ -223,7 +223,7 @@ private theorem layout (dag : String) (f : Usage.Flow) (tags : EventTyping.Tags)
   rw [eq,end_of]
   exact List.forall_mem_append.mpr ⟨by simp [Compare.publicWords],all _⟩
 
-theorem framed (chosen : LFRelative.Sequence.parse code = some s)
+theorem framed (chosen : select code = some s)
     (ok : planText dag code = some text) (decoded : TextRecord.decodePlan text = some p) :
     frameWords p.slots = Compare.publicWords (LFRelative.Sequence.frame dag code) := by
   obtain ⟨t,_,rfl⟩ := (planned chosen).mp ok
@@ -233,14 +233,14 @@ theorem framed (chosen : LFRelative.Sequence.parse code = some s)
     simp [EventTyping.ordered]
   rw [t.block.layout,layout,empty,EventTyping.literals,List.append_nil]
 
-theorem bound (chosen : LFRelative.Sequence.parse code = some s)
+theorem bound (chosen : select code = some s)
     (ok : planText dag code = some text) (decoded : TextRecord.decodePlan text = some p) :
     ∃ front, p.slots = front ++ Compare.publicWords (LFRelative.Sequence.frame dag code) := by
   rw [← framed chosen ok decoded]
   exact ⟨(p.slots.reverse.dropWhile Option.isSome).reverse, by
     rw [frameWords,←List.reverse_append,List.takeWhile_append_dropWhile,List.reverse_reverse]⟩
 
-theorem recover (chosen : LFRelative.Sequence.parse code = some s)
+theorem recover (chosen : select code = some s)
     (ok : planText dag code = some text) (decoded : TextRecord.decodePlan text = some p) :
     ModuleFrame.readWords (frameWords p.slots) = some (LFRelative.Sequence.frame dag code) := by
   rw [framed chosen ok decoded,ModuleFrame.words_roundtrip]
@@ -248,11 +248,11 @@ theorem recover (chosen : LFRelative.Sequence.parse code = some s)
 -- Compare just the original public slots. Equality forces the other
 -- selection to be a sequence as well, with the exact DAG and code.
 theorem same {dag' code' text' : String} {q : Record.Plan}
-    (chosen : LFRelative.Sequence.parse code = some s)
+    (chosen : select code = some s)
     (one : planText dag code = some text) (left : TextRecord.decodePlan text = some p)
     (two : planText dag' code' = some text') (right : TextRecord.decodePlan text' = some q)
     (eq : p.slots = q.slots) : dag = dag' ∧ code = code' := by
-  cases other : LFRelative.Sequence.parse code' with
+  cases other : select code' with
   | some _ =>
     have src := recover chosen one left
     rw [eq,recover other two right] at src
@@ -268,7 +268,7 @@ theorem same {dag' code' text' : String} {q : Record.Plan}
 
 theorem unique {xs ys} (hit : planText dag code = some text) (decoded : TextRecord.decodePlan text = some p)
     (left : Record.check p xs) (right : Record.check p ys) : xs = ys := by
-  cases src : LFRelative.Sequence.parse code with
+  cases src : select code with
   | none =>
     rw [planText,stage_single src,EventProof.stage_plan] at hit
     exact EventProof.plan_unique hit decoded left right

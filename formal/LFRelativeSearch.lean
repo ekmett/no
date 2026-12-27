@@ -160,13 +160,21 @@ theorem available_iff {a : Selection path source} :
       · rename_i _ eq; cases prior.symm.trans eq
       · rw [dif_neg off,dif_pos mixed]
 
-def lookup (path source : String) : Except Failure (Target source path) :=
-  match select path source with
+def lookupAt (result : LFRelativeRoute.Inspection path source) :
+    Except Failure (Target source path) :=
+  match result.toOption with
   | none => .error .unsupported
   | some a => (available a).elim (.error .legacy) .ok
 
+def lookup (path source : String) := lookupAt (LFRelativeRoute.inspect path source)
+
+theorem lookup_eq : lookup path source =
+    match select path source with
+    | none => .error .unsupported
+    | some a => (available a).elim (.error .legacy) .ok := rfl
+
 theorem lookup_iff : lookup path source = .ok t ↔ select path source = some t.selection := by
-  unfold lookup
+  rw [lookup_eq]
   cases select path source with
   | none => simp
   | some a =>
@@ -188,17 +196,32 @@ def answer (target : Target source path)
   | .error reason => .error reason
   | .ok words => .ok ⟨target,selected,words,hit⟩
 
-def solve (path source : String) :
-    Except Failure (Solution path source) :=
-  match selected : lookup path source with
+def solveAt (result : LFRelativeRoute.Inspection path source)
+    (eq : LFRelativeRoute.inspect path source = result) : Except Failure (Solution path source) :=
+  match selected : lookupAt result with
   | .error reason => .error reason
-  | .ok target => answer target (lookup_iff.mp selected)
+  | .ok target => answer target (lookup_iff.mp (by rwa [lookup,eq]))
+
+def solve (path source : String) := solveAt (LFRelativeRoute.inspect path source) rfl
+
+theorem solveAt_eq (result : LFRelativeRoute.Inspection path source)
+    (eq : LFRelativeRoute.inspect path source = result) :
+    solveAt result eq = solve path source := by
+  subst result
+  rfl
+
+theorem solve_eq : solve path source =
+    match selected : lookup path source with
+    | .error reason => .error reason
+    | .ok target => answer target (lookup_iff.mp selected) := rfl
+
+#print axioms solveAt_eq
 
 -- Once selected, even a failed search is final for this target.
 theorem solve_at (selected : select path source = some t.selection) :
     solve path source = answer t selected := by
   have hit := lookup_iff.mpr selected
-  unfold solve
+  rw [solve_eq]
   split
   · simp_all
   · next chosen =>

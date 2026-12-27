@@ -62,14 +62,18 @@ def fromSource (path source : String) : Except Failure String :=
 
 -- Resolve the source before opening the record, preserving the old
 -- refusal for an application plan that requires a graph.
-def prepare (path source : String) : Except Failure (String → Except Failure String) :=
-  match LFRelativeSearch.lookup path source with
+def prepareAt {source path : String}
+    (search : Except LFRelativeSearch.Failure (LFRelativeSearch.Target source path)) :
+    Except Failure (String → Except Failure String) :=
+  match search with
   | .error .legacy => .error .unavailable
   | .error reason => .error (.source reason)
   | .ok t => .ok fun record => do
     let some words := Boundary.record t.tape record | throw .invalid
     unless Record.check t.tape words do throw .invalid
     showWords t words
+
+def prepare (path source : String) := prepareAt (LFRelativeSearch.lookup path source)
 
 def fromRecord (path source record : String) : Except Failure String := do
   (← prepare path source) record

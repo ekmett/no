@@ -1068,6 +1068,50 @@ impl<'a> Machine<'a> {
     }
 }
 
+// A singleton uses the linked grammar if any source product needs a
+// braced object, an erased callback or a family indexed by an object.
+// Only type and nat parameters have ordinary first-order family roles.
+// Selection never inspects the supplied graph, rows or chosen proof.
+fn linked_roles(k: &mut Kernel, declarations: &[Id], goal: Id) -> Result<bool, String> {
+    let mut todo = vec![goal];
+    for &id in declarations {
+        todo.push(k.constant_type(id));
+    }
+    while let Some(mut node) = todo.pop() {
+        let mut object_index = false;
+        k.tick()?;
+        while let Node::Pi(q, a, b, vis) = k.node(node) {
+            k.tick()?;
+            let hidden = vis == Binder::Implicit && !(q == Qty::Zero && a == NAT);
+            let callback = matches!(vis, Binder::Named(_))
+                && q == Qty::Zero
+                && matches!(k.node(a), Node::Pi(..));
+            // Follow each domain's result once. A type parameter or a
+            // motive ends in type and is not an object argument.
+            let mut end = a;
+            while let Node::Pi(_, _, rest, _) = k.node(end) {
+                k.tick()?;
+                end = rest;
+            }
+            if end != TYPE {
+                if hidden || callback {
+                    return Ok(true);
+                }
+                object_index |= a != NAT;
+            }
+            todo.push(a);
+            node = b;
+        }
+        match k.node(node) {
+            Node::Type if object_index => return Ok(true),
+            Node::App(f, x) => todo.extend([f, x]),
+            Node::Lam(_, body) => todo.push(body),
+            _ => (),
+        }
+    }
+    Ok(false)
+}
+
 pub fn run(
     modules: &Modules,
     source: &str,
@@ -1092,9 +1136,25 @@ pub fn run(
     }
     let mut k = Kernel::new(budget);
     modules.prepare(&mut parser, &mut k)?;
+    let plain = !data && !parser.tokens[0].is_module_directive();
     let mut declarations = Vec::new();
-    let (name, goal) =
-        parser.read_synthesis_goal(&mut k, Signature::Opaque, data.then_some(&mut declarations))?;
+    let (name, goal) = parser.read_synthesis_goal(
+        &mut k,
+        Signature::Opaque,
+        (data || plain).then_some(&mut declarations),
+    )?;
+    if plain && linked_roles(&mut k, &declarations, goal)? {
+        // Re-read the explicit source with the unspent allowance. This
+        // also checks unused declarations and forbids hidden insertion.
+        return linked::run(
+            modules,
+            Parser::new(source)?,
+            source,
+            dag,
+            events,
+            k.remaining_steps(),
+        );
+    }
     let body = dag
         .strip_prefix(evidence::HEADER)
         .ok_or("expected LF evidence graph")?;
@@ -1143,7 +1203,7 @@ pub fn run(
             index_cases,
             stream: &mut stream,
         }),
-        !data && !parser.tokens[0].is_module_directive(),
+        plain,
     )?;
     let target = machine.ty(goal)?;
     machine.step(Row {

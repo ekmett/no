@@ -1,8 +1,9 @@
 import GoldSpineDispatch
 import GoldOpenLawSound
 
-/- The new route is disjoint from all previously compiled sources.
-   Ordinary compiler results, errors and sampled jobs are unchanged. -/
+/- A singleton may use the sequence route only after the previous
+   compiler declined. Once selected, a plan controls both writers
+   and the public reader, including failures. -/
 namespace No.GoldSpineDispatch
 set_option autoImplicit false
 open GoldLFAdmission (Source)
@@ -45,15 +46,53 @@ def Previous : Source → Prop
 theorem previous_iff {path source : String} {input : ByteArray}
     (raw : GoldSpine.decode input = some source) :
     Previous (.file path input) ↔
-      ¬∃ code sch, Literate.source path source = .ok code ∧
-        LFRelative.Sequence.parse code = some sch := by
+      (¬∃ code sch, Literate.source path source = .ok code ∧
+        LFRelative.Sequence.parse code = some sch) ∧ LFSequencePlan.target source path = none := by
   simp only [Previous,raw,Option.some.injEq,forall_eq']
   exact LFSequencePlan.select_none
+
+-- A file previously handled as a single judgment keeps the exact
+-- compiler selected from its public source, even on a graph failure.
+theorem previous_selected {path source : String} {input : ByteArray}
+    {x : LFRelativeRoute.Selection path source}
+    (raw : GoldSpine.decode input = some source)
+    (single : ¬∃ code sch, Literate.source path source = .ok code ∧
+      LFRelative.Sequence.parse code = some sch)
+    (chosen : LFRelativeRoute.select path source = some x) : Previous (.file path input) := by
+  simp only [Previous,raw,Option.some.injEq,forall_eq']
+  exact LFSequencePlan.select_old single chosen
+
+-- This is the former single-file selection, retaining the inspected
+-- source so its projection and source-only solver share one decision.
+def Route.file (path : String) (bytes : ByteArray) : Route :=
+  match GoldSpine.decode bytes with
+  | none => .invalidFile
+  | some source => .inspected (LFRelativeRoute.inspect path source) rfl
+
+theorem chooseFile_eq (path : String) (bytes : ByteArray) :
+    chooseFile path bytes =
+      match GoldSpine.decode bytes with
+      | none => .file path bytes
+      | some source =>
+        match LFSequencePlan.select source path with
+        | none => .file path bytes
+        | some none => .unsupportedSequence
+        | some (some t) => .sequence t := by
+  unfold chooseFile Route.file
+  cases GoldSpine.decode bytes with
+  | none => rfl
+  | some source =>
+    simp only [LFSequencePlan.select]
+    cases LFSequencePlan.chooseFile source path with
+    | prior result chosen => subst result; rfl
+    | sequence t => cases t <;> rfl
+
+#print axioms chooseFile_eq
 
 theorem previous_file {path : String} {input : ByteArray} (old : Previous (.file path input)) :
     choose (.file path input) = .file path input := by
   rw [Previous] at old
-  rw [choose,chooseFile]
+  rw [choose,chooseFile_eq]
   cases hit : GoldSpine.decode input with
   | none => rfl
   | some source => simp only [old source hit]
@@ -64,10 +103,11 @@ theorem sequence_refused {source path : String} {input : ByteArray}
     let r := choose (.file path input)
     r.stop = some unsupported ∧ r.prepare hash mode = .error unsupported ∧
       r.writer hash mode request = .error unsupported := by
-  simp only [choose,chooseFile,raw,miss]
+  simp only [choose,chooseFile_eq,raw,miss]
   exact ⟨rfl,rfl,rfl⟩
 
 #print axioms previous_iff
+#print axioms previous_selected
 #print axioms previous_file
 #print axioms sequence_refused
 
@@ -85,11 +125,42 @@ private theorem missing (no : Previous (.modules snap))
   split <;> rename_i h <;> cases h.symm.trans empty
   rfl
 
+private theorem reader_at {path source : String} {input : ByteArray}
+    (raw : GoldSpine.decode input = some source)
+    (result : LFRelativeRoute.Inspection path source) (chosen : LFRelativeRoute.inspect path source = result) :
+    (Route.inspected result chosen).prepare hash mode =
+      (GoldLFAdmission.prepare hash 256 mode (.file path input)).map fun (c,r) => (.existing c,r) := by
+  simp only [GoldLFAdmission.prepare,GoldLFAdmission.compile,GoldRelative.plan,raw,
+    Option.bind_eq_bind,Option.bind_some,LFRelativeRoute.planFile,LFRelativeRoute.select,chosen]
+  cases result <;> rfl
+
+private theorem graph_at {path source : String} {input : ByteArray}
+    (raw : GoldSpine.decode input = some source)
+    (result : LFRelativeRoute.Inspection path source) (chosen : LFRelativeRoute.inspect path source = result)
+    (graph : ByteArray) :
+    (Route.inspected result chosen).writer hash mode (some graph) =
+      GoldLFAdmission.writer hash 256 mode (.file path input) graph := by
+  simp only [GoldLFAdmission.writer,GoldLFAdmission.project,GoldRelative.project,raw,
+    Option.bind_eq_bind,Option.bind_some,LFRelativeRoute.select,chosen]
+  cases result with
+  | error => cases GoldSpine.decode graph <;> rfl
+  | ok t =>
+    cases h : GoldSpine.decode graph with
+    | none => simp [Route.writer.eq_def,h]; rfl
+    | some dag =>
+      simp only [Route.writer.eq_def,h]
+      simp only [Option.bind_some,Except.toOption]
+      cases t.record dag <;> rfl
+
 theorem reader_unchanged (old : Previous s) :
     (choose s).prepare hash mode =
       (GoldLFAdmission.prepare hash 256 mode s).map fun (c,r) => (.existing c,r) := by
   cases s with
-  | file => rw [previous_file old]; rfl
+  | file path input =>
+    rw [previous_file old,Route.file]
+    cases h : GoldSpine.decode input with
+    | none => simp [GoldLFAdmission.prepare,GoldLFAdmission.compile,GoldRelative.plan,h]; rfl
+    | some source => exact reader_at hash mode h _ rfl
   | modules snap =>
     cases built : ModuleApplications.target snap with
     | none => rw [missing old built,GoldLFAdmission.prepare,GoldLFAdmission.compile,built]; rfl
@@ -98,7 +169,11 @@ theorem reader_unchanged (old : Previous s) :
 theorem graph_unchanged (old : Previous s) (graph : ByteArray) :
     (choose s).writer hash mode (some graph) = GoldLFAdmission.writer hash 256 mode s graph := by
   cases s with
-  | file => rw [previous_file old]; rfl
+  | file path input =>
+    rw [previous_file old,Route.file]
+    cases h : GoldSpine.decode input with
+    | none => simp [GoldLFAdmission.writer,GoldLFAdmission.project,GoldRelative.project,h]; rfl
+    | some source => exact graph_at hash mode h _ rfl graph
   | modules snap =>
     rw [GoldLFAdmission.writer,GoldLFAdmission.project,GoldModulesWriter.project]
     cases built : ModuleApplications.target snap with
@@ -116,7 +191,13 @@ theorem graph_unchanged (old : Previous s) (graph : ByteArray) :
 theorem search_unchanged (old : Previous s) :
     (choose s).writer hash mode none = GoldLFSearch.writer hash mode s := by
   cases s with
-  | file => rw [previous_file old]; rfl
+  | file path input =>
+    rw [previous_file old,Route.file,GoldLFSearch.writer]
+    cases GoldSpine.decode input with
+    | none => rfl
+    | some source =>
+      simp only [Route.writer,LFRelativeSearch.solveAt_eq]
+      cases LFRelativeSearch.solve path source <;> rfl
   | modules snap =>
     cases built : ModuleApplications.target snap with
     | none => rw [missing old built,GoldLFSearch.writer,ModuleSearch.solve,Option.attach_eq_none_iff.mpr built]; rfl
@@ -124,7 +205,9 @@ theorem search_unchanged (old : Previous s) :
 
 theorem notice_unchanged (old : Previous s) : (choose s).notice mode = none := by
   cases s with
-  | file => rw [previous_file old]; rfl
+  | file path input =>
+    rw [previous_file old,Route.file]
+    cases GoldSpine.decode input <;> rfl
   | modules snap =>
     cases built : ModuleApplications.target snap with
     | none => rw [missing old built]; rfl
@@ -228,7 +311,7 @@ theorem report_iff {reader : GoldVerifierInput.Read} :
         cases hit : LFSequencePlan.select source path with
         | none => exact (old (by simp [Previous,raw,hit])).elim
         | some result =>
-          simp only [choose,chooseFile,raw,hit] at ready
+          simp only [choose,chooseFile_eq,raw,hit] at ready
           cases result <;> simp [Route.prepare] at ready
     | modules snap =>
       refine ⟨snap,rfl,?_⟩

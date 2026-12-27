@@ -63,8 +63,8 @@ theorem gold {input : ByteArray} (raw : GoldSpine.Original input source)
   obtain ⟨_,_,_,_,_,_,noneSelected⟩ := sound miss
   have noSearch : LFRelativeSearch.solve path source = .error .unsupported := by
     have noLookup : LFRelativeSearch.lookup path source = .error .unsupported := by
-      rw [LFRelativeSearch.lookup,noneSelected]
-    rw [LFRelativeSearch.solve]
+      rw [LFRelativeSearch.lookup_eq,noneSelected]
+    rw [LFRelativeSearch.solve_eq]
     split
     · next h => cases Except.error.inj (h.symm.trans noLookup); rfl
     · next h => rw [noLookup] at h; cases h

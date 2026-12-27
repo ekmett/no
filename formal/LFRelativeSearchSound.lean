@@ -18,9 +18,9 @@ theorem legacy {a : Applications.Target source path}
     (old : Applications.target source path = some a) (off : available (.legacy a) = none) :
     lookup path source = .error .legacy ∧ solve path source = .error .legacy := by
   have no : lookup path source = .error .legacy := by
-    simp [lookup,LFRelativeRoute.legacy_iff.mpr old,off]
+    simp [lookup_eq,LFRelativeRoute.legacy_iff.mpr old,off]
   refine ⟨no,?_⟩
-  unfold solve
+  rw [solve_eq]
   split <;> simp_all
 
 -- Report only the search belonging to the selected public target.
@@ -30,11 +30,11 @@ theorem failure_iff {message : Failure} (legacy : message ≠ .legacy)
     ∃ t : Target source path, select path source = some t.selection ∧
       t.solve = .error message := by
   simp only [← lookup_iff]
-  unfold solve
+  rw [solve_eq]
   split
   · rename_i why fail
     have diff : why ≠ message := by
-      unfold lookup at fail
+      rw [lookup_eq] at fail
       split at fail
       · cases fail; exact Ne.symm supported
       · next a _ =>

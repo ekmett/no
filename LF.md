@@ -3066,6 +3066,11 @@ or include opaque declarations after the binding block. See the
 [ground example](proof/lean/README.md#terminal-ground-queries) and
 [open query patterns](proof/lean/README.md#open-query-patterns).
 
+A single final `%synth` with no queries keeps its existing plan when
+one is available. Otherwise the sequence planner can offer one row.
+An invalid graph, an invalid record or a failed search never changes
+the selected plan.
+
 For example, replace the two goals in `pick.no` above with these lines.
 
 ```no
@@ -3145,6 +3150,21 @@ can also propose bodies that use only the bound names. The
 [callback example](proof/lean/README.md#passing-a-function) shows how a
 hidden type argument affects that choice.
 
+A function argument can itself be hidden. Save this example as
+`lift.no` and run `no-lean --spine-proof lift.no`.
+
+```no
+u : type
+x : u
+token : type
+lift : {0 f : u -o u}. token
+%synth result : token
+```
+
+Both `result = lift {i => i}` and `result = lift {i => x}` are
+available. The outer grade zero permits the second callback to ignore
+its parameter. Their graphs and records remain distinct.
+
 A later fact can constrain several earlier choices. For example, `hallPort`
 requires both `venue = hall` and `plug = hdmi`. A graph can pass
 `--verify-relative` yet use a term outside these finite lists.
@@ -3172,8 +3192,10 @@ Lean compares the two arguments to `observe` by reducing `step v` to
 `v` under the lambda. Write an ordinary lambda argument in parentheses
 and a hidden one in braces. The reader requires every hidden argument
 explicitly. A lambda parameter has no written type here, so it can be
-passed as a value but cannot head an application. The single-goal
-reader still excludes lambdas in source types.
+passed as a value but cannot head an application. For a single
+binding, `--verify-relative` keeps the original checker whenever its
+source grammar applies. A lambda in a source type selects the
+sequence reader even for one binding.
 
 #### One plan for both receipt proofs
 

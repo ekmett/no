@@ -151,7 +151,7 @@ def splitQuery (fields : List String) : Option (List String × List String) := d
 -- that it uses. A declaration or binding still sees only its prefix.
 private def steps : Nat → Context → List Nat → List (List String) → List String → Option Schedule
   | _,c,ids,pending,[] => do
-    guard (pending ≠ [] ∨ (2 ≤ ids.length ∧ ids.head? = some (c.decls.size - 1)))
+    guard (pending ≠ [] ∨ (1 ≤ ids.length ∧ ids.head? = some (c.decls.size - 1)))
     return ⟨c.decls.toList,ids.reverse,← requests c pending.reverse c.budget⟩
   | n+1,c,ids,pending,command::fields =>
     if command = "%query" then do
@@ -167,11 +167,17 @@ private def steps : Nat → Context → List Nat → List (List String) → List
       steps n (c.add command t) ids pending tail
   | _,_,_,_,_ => failure
 
-def parse (src : String) : Option Schedule := do
+def parseAny (src : String) : Option Schedule := do
   guard (src.utf8ByteSize ≤ 262144)
   steps 4097 {} [] [] (LFSyntax.tokens src)
 
--- Graph-free finite selectors currently cover binding goals alone.
+-- Query schedules and multiple bindings keep the original priority.
+-- A final singleton uses the same grammar, with separate routing.
+def Schedule.multiple (s : Schedule) : Bool :=
+  !s.queries.isEmpty || decide (2 ≤ s.targets.length)
+
+def parse (src : String) := (parseAny src).filter Schedule.multiple
+
 def bindings (src : String) := (parse src).filter (·.queries.isEmpty)
 
 theorem bindings_iff {src s} : bindings src = some s ↔ parse src = some s ∧ s.queries = [] := by
@@ -236,7 +242,7 @@ theorem requested_iff {c : Context} {xs : List (List String)} {left : Nat} {qs :
 
 inductive Ordered : Nat → Context → List Nat → List (List String) → List String → Schedule → Prop where
   | done {n} {c : Context} {ids : List Nat} {pending : List (List String)} {qs}
-      (last : pending ≠ [] ∨ (2 ≤ ids.length ∧ ids.head? = some (c.decls.size - 1)))
+      (last : pending ≠ [] ∨ (1 ≤ ids.length ∧ ids.head? = some (c.decls.size - 1)))
       (answers : Requested c pending.reverse c.budget qs) :
       Ordered n c ids pending [] ⟨c.decls.toList,ids.reverse,qs⟩
   | query {n c ids pending fields body tail s} (split : splitQuery fields = some (body,tail))
@@ -310,9 +316,14 @@ private theorem ordered_iff :
       rw [steps.eq_def]
       simp [a,b,row_iff.mpr ⟨_,rfl,w⟩,ih]
 
-theorem parse_iff {src} : parse src = some s ↔ Parsed src s := by
-  simp [parse,guard,Option.bind_eq_some_iff,ordered_iff]
+theorem parseAny_iff {src} : parseAny src = some s ↔ Parsed src s := by
+  simp [parseAny,guard,Option.bind_eq_some_iff,ordered_iff]
   exact ⟨fun h => ⟨h.1,h.2⟩,fun h => ⟨h.bounded,h.rows⟩⟩
+
+theorem parse_iff {src} : parse src = some s ↔ Parsed src s ∧ s.multiple := by
+  rw [parse,Option.filter_eq_some_iff,parseAny_iff]
+
+#print axioms parseAny_iff
 
 -- A comparison in a declaration has no declaration key of its own.
 -- The two erased operands remain explicit in the written type.

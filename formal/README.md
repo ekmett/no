@@ -1204,7 +1204,7 @@ Rust's `--steps`. Exceeding it leaves the judgment open.
 
 A [sequence](LFRelativeSequence.lean) shares a single chronological
 namespace for declarations and synthesis goals. Without queries it
-requires at least two bindings and ends in one. With queries it can
+requires at least one binding and ends in one. With queries it can
 have any number of bindings, including zero. Count all declarations,
 bindings and queries toward the 4,097-entry limit. The [reader](LFRelativeRoots.lean)
 checks every `bind` against its own original addresses. The same term
@@ -1232,8 +1232,12 @@ canonical unsigned decimal with a value below `2^256`. The
 [source reader](LFRelativeSource.lean) checks the length before
 decoding. [`Syntax.natural_graph`](LFRelativeSlots.lean) proves exact
 agreement with a `num` leaf in the public graph. A literal occupies no
-query variable slot and contributes no live use. This extension is
-confined to sequences and leaves the single-goal reader unchanged.
+query variable slot and contributes no live use. For one binding the
+[clear checker](LFRelativeChain.lean) keeps its original judgment
+whenever the original source parser succeeds. Otherwise it reads the
+whole schedule with `parseAny`. [`projected_file`](LFSequencePlanSound.lean)
+shows that every graph projected in this second case also passes the
+clear checker.
 
 [`Certificate.query_operands`](LFRelativeChainSound.lean) recovers
 the checked product and operand derivation at every application in
@@ -1318,9 +1322,17 @@ to the bindings.
 
 The bindings must occupy consecutive declaration slots. A query takes
 no declaration slot, so it can appear between bindings. Without queries,
-the sequence planner requires at least two bindings at the end of the
-file. With queries, the file may have no bindings at all, or it may
-have opaque declarations before and after the binding block.
+the binding block must end the file. With queries, the file may have
+no bindings at all, or it may have opaque declarations before and after
+the binding block.
+
+For one final binding and no query, [selection](LFSequencePlan.lean)
+first checks for an [existing single-file plan](LFRelativeRoute.lean).
+`select_old` preserves every successful selection there. Otherwise the
+sequence compiler may publish a one-row plan. If publication fails, the
+original diagnostic still applies. The file selector shares the result
+of inspecting the source with the chosen reader or writer. Search,
+record checks and graph projection cannot switch layouts.
 
 Each binding sees only the declarations before it. Each query sees the
 completed signature, including any trailing declarations. A query proof
@@ -1585,8 +1597,7 @@ says nothing about other callers. Exhaustion leaves feasibility unresolved.
 Even inconsistency of the finite plan only excludes its
 represented choices. A source or forced row may already determine a witness.
 
-A single `%synth` goal without queries keeps its original interpretation,
-including refusals. The following absence and model tests apply to that
+The following absence and model tests apply to the original
 single-goal judgment.
 
 #### When no relative proof can check
@@ -2129,8 +2140,12 @@ formal/.lake/build/bin/no-lean --verify-events "$d/rows" "$d/dag" "$p"
 The [event selector](LFRelativeJoint.lean) uses the source before
 interpreting the graph. For [several bindings or typed queries](#several-bindings-in-one-graph),
 the same commands use [`NO-EVENTS-3`](../BACKEND.md#event-rows-for-several-bindings).
-A failed sequence check cannot fall back to a single goal. The host
-checks each term under the preceding definitions. `--verify-events`
+For a single explicit binding the selector also checks every product
+in the source, including unused declarations. Braced object parameters,
+named erased functions and families with object indices select the
+sequence format. A family over only naturals and types keeps its
+original index rules. A failed check cannot change the selected format.
+The host checks each term under the preceding definitions. `--verify-events`
 checks the canonical rows and an empty-to-empty usage run for every
 binding and query. The planner derives the [joint flow](LFRelativeJointFlow.lean)
 from the graph and source without reading rows.

@@ -17,6 +17,32 @@ theorem Target.displayed_answers {source path out : String} {ws : List Nat}
   cases eq
   exact ⟨_,_,pair,read,valid⟩
 
+-- This includes a lone final binding. The term read from its line
+-- is the term checked under just the preceding declarations.
+theorem Target.displayed_binding {source path out : String} {ws : List Nat} {i slot : Nat}
+    (p : Target source path) (shown : p.display ws = some out)
+    (hit : p.s.targets[i]? = some slot) :
+    let s := p.s
+    let start := p.problem.start
+    ∃ gs ts, p.decodePair ws = some (gs,ts) ∧
+    ∃ σ : Eliminators.Signature, ∃ line d t u,
+      (out.splitOn "\n")[i]? = some line ∧ s.decls[slot]? = some d ∧
+      readBinding ⟨s.decls.take slot,d.name,d.ty,d.binders⟩ (line ++ "\n") = some t ∧
+      gs[i]? = some d.ty ∧ ts[i]? = some t ∧
+      (∀ j, σ.globals (j+3) = if j < slot then s.decls[j]?.map LFRelative.Entry.ty else none) ∧
+      (∀ j, σ.env.body (j+3) =
+        if start ≤ j ∧ j < slot then ts[j-start]? else none) ∧
+      σ.formed d.ty = some .object ∧
+      EventText.Subject.Replay.Has σ t d.ty u ∧ Usage.run u [] = some [] := by
+  obtain ⟨gs,ts,pair,read,valid⟩ := p.displayed_answers shown
+  obtain ⟨line,t,d,site,term,decl,goal,parsed⟩ := binding_at read hit
+  obtain ⟨σ,d',u,slotEq,row,_,rest⟩ := valid.binding (List.getElem?_eq_some_iff.mp hit).choose term
+  cases Option.some.inj (hit.symm.trans slotEq)
+  cases Option.some.inj (decl.symm.trans row)
+  exact ⟨gs,ts,pair,σ,line,d,t,u,site,decl,parsed,goal,term,rest⟩
+
+#print axioms Target.displayed_binding
+
 theorem Target.displayed_query {source path out : String} {ws : List Nat} {i : Nat}
     {q : Query} (p : Target source path) (shown : p.display ws = some out)
     (hit : p.s.queries[i]? = some q) :

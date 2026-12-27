@@ -62,7 +62,7 @@ def derive (s : Schedule) (roots : List Root) :=
 def paid (us : List Flow) := us.all fun u => decide (Usage.run u [] = some [])
 
 def assess (src dag : String) : Except Failure Nat := do
-  let some s := parse src | throw .source
+  let some s := parseAny src | throw .source
   let some roots := read s dag | throw .graph
   let (us,left) ← derive s roots
   unless paid us do throw .usage

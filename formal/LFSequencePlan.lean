@@ -1,3 +1,4 @@
+import LFRelativeRoute
 import LFSequencePort
 import LFRelativeFrame
 import BoundaryText
@@ -18,7 +19,8 @@ structure Target (source path : String) where
   code : String
   loaded : Literate.source path source = .ok code
   s : Schedule
-  parsed : LFRelative.Sequence.parse code = some s
+  parsed : LFRelative.Sequence.parseAny code = some s
+  eligible : s.multiple = true ∨ LFRelativeRoute.select path source = none
   problem : Problem s
   compiled : compile s ((source.utf8ByteSize+30)/31 + 2) = some problem
   block : ChoiceRelation.Tape
@@ -32,7 +34,8 @@ structure Target (source path : String) where
 variable {source path code : String} {s : Schedule}
 
 def publish (loaded : Literate.source path source = .ok code)
-    (parsed : LFRelative.Sequence.parse code = some s) : Option (Target source path) := do
+    (parsed : LFRelative.Sequence.parseAny code = some s)
+    (eligible : s.multiple = true ∨ LFRelativeRoute.select path source = none) : Option (Target source path) := do
   if small : source.utf8ByteSize ≤ 262144 then
     let frame := (source.utf8ByteSize+30)/31 + 2
     guard (frame ≤ 4096)
@@ -42,24 +45,82 @@ def publish (loaded : Literate.source path source = .ok code)
     let tape := ChoiceRelation.framed b (LFRelative.Tagged.frameData 13 source path)
     let text := Compare.render tape
     if decoded : TextRecord.decodePlan text = some tape then
-      return ⟨small,code,loaded,s,parsed,p,done,b,built,tape,rfl,text,rfl,decoded⟩
+      return ⟨small,code,loaded,s,parsed,eligible,p,done,b,built,tape,rfl,text,rfl,decoded⟩
   failure
 
-def select (source path : String) : Option (Option (Target source path)) :=
+-- Keep the selected program or the exact failed preflight. A caller
+-- asking for the earlier route never needs to compile it again.
+inductive File (source path : String) where
+  | prior (inspected : LFRelativeRoute.Inspection path source)
+      (eq : LFRelativeRoute.inspect path source = inspected)
+  | sequence (t : Option (Target source path))
+
+def File.result : File source path → Option (Option (Target source path))
+  | .prior .. => none
+  | .sequence t => some t
+
+-- The multi-binding and query grammar keeps priority, even when its
+-- layout is too large. Only a terminal singleton can ask for a new
+-- layout after the three older single-file compilers have declined.
+def chooseFile (source path : String) : File source path :=
   match loaded : Literate.source path source with
-  | .error _ => none
+  | .error _ => .prior _ rfl
   | .ok code =>
-    match parsed : LFRelative.Sequence.parse code with
-    | none => none
-    | some _ => some (publish loaded parsed)
+    match parsed : LFRelative.Sequence.parseAny code with
+    | none => .prior _ rfl
+    | some s =>
+      if many : s.multiple then .sequence (publish loaded parsed (.inl many))
+      else
+        match prior : LFRelativeRoute.inspect path source with
+        | .ok a => .prior (.ok a) prior
+        | .error reason =>
+          have missing : LFRelativeRoute.select path source = none := by
+            rw [LFRelativeRoute.select,prior]; rfl
+          match publish loaded parsed (.inr missing) with
+          | none => .prior (.error reason) prior
+          | some t => .sequence (some t)
+
+def select (source path : String) := (chooseFile source path).result
 
 def target (source path : String) := (select source path).join
 
 theorem select_none : select source path = none ↔
-    ¬∃ code s, Literate.source path source = .ok code ∧ LFRelative.Sequence.parse code = some s := by
-  unfold select
-  split <;> simp_all
-  split <;> simp_all
+    (¬∃ code s, Literate.source path source = .ok code ∧ LFRelative.Sequence.parse code = some s)
+      ∧ target source path = none := by
+  unfold target select chooseFile
+  split
+  · rename_i failed; simp [File.result,failed]
+  rename_i code loaded
+  simp only [loaded,Except.ok.injEq,LFRelative.Sequence.parse]
+  split
+  · rename_i bad; simp [File.result,bad]
+  rename_i s parsed
+  split
+  · rename_i many; simp [File.result,parsed,many]
+  rename_i one
+  split
+  · simp [File.result,parsed,one]
+  · split <;> simp [File.result,parsed,one]
+
+theorem select_old {x : LFRelativeRoute.Selection path source}
+    (single : ¬∃ code s, Literate.source path source = .ok code ∧
+      LFRelative.Sequence.parse code = some s)
+    (chosen : LFRelativeRoute.select path source = some x) : select source path = none := by
+  unfold select chooseFile
+  split
+  · rfl
+  rename_i code loaded
+  split
+  · rfl
+  rename_i s parsed
+  split
+  · rename_i many
+    exact False.elim (single ⟨_,_,loaded,Option.filter_eq_some_iff.mpr ⟨parsed,many⟩⟩)
+  split
+  · rfl
+  · rename_i _ miss
+    rw [LFRelativeRoute.select,miss] at chosen
+    exact False.elim (Option.some_ne_none _ chosen.symm)
 
 def authenticate (s : Schedule) (dag : String) : Option (List Root) := do
   let roots ← LFRelative.Sequence.read s dag
@@ -103,6 +164,7 @@ def link (plan record : String) (dag : Option String) : Bool :=
 end Target
 
 #print axioms select_none
+#print axioms select_old
 #print axioms Target.project
 #print axioms Target.solve
 #print axioms Target.link

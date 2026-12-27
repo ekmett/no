@@ -25,7 +25,7 @@ private theorem read_at (selected : select path source = some t.selection) :
       | some words =>
         if Record.check t.tape words then showWords t words else .error .invalid
       | none => .error .invalid := by
-  rw [fromRecord,prepare,lookup_iff.mpr selected]
+  rw [fromRecord,prepare,lookup_iff.mpr selected,prepareAt]
   cases parsed : Boundary.record t.tape record
   · simp [bind,Except.bind,parsed]; rfl
   · rename_i words

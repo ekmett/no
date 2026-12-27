@@ -1363,11 +1363,23 @@ with tempfile.TemporaryDirectory() as tmp:
              "c : a -o nat\n%synth use : a -o p nat")
     encode("x => k nat (c x)")
 
-    # A constant result leaves the index unresolved even when LF
-    # accepts a concrete witness.
-    source.write_text(families + "k : (0 n : nat) -> p 3 -o q 0\n%synth use : p 3 -o q 0")
-    compile_term("x => k 3 x")
-    run(lean, "--spine-plan", source, reject=True)
+    # The result leaves the erased index open. Both literals in the
+    # type yield partial applications, each with its own exact graph.
+    plan_for(families + "k : (0 n : nat) -> p 3 -o q 0\n%synth use : p 3 -o q 0")
+    choices = [encode(body) for body in ("k 0", "k 3")]
+    check_openings(choices)
+    for graph, row in choices:
+        readback(row, relative=True, expected_graph=graph)
+    readback(relative=True)
+    # A fresh numeral and an expanded function each give a valid LF
+    # proof outside this plan. Neither may link to a different caller.
+    for body in ("k 1", "x => k 3 x"):
+        compile_term(body)
+        run(lean, "--verify-relative", source, dag)
+        run(lean, "--spine-values", dag, source, reject=True)
+        for _, row in choices:
+            full.write_text(row)
+            run(lean, "--link-spine", source, plan, full, dag, reject=True)
 
     # A choice can fill the entire proof, with no linear inputs. Both
     # openings link to the plan. Only the first opens its commitment.

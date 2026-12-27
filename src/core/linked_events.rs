@@ -613,7 +613,7 @@ pub(super) fn run(
         };
         globals.insert(id, value);
     }
-    if parser.pending_search.is_empty() && (proof.total < 2 || !last) {
+    if parser.pending_search.is_empty() && (proof.total == 0 || !last) {
         return Err("expected linked LF bindings".into());
     }
     // As in whole-source replay, names in queries resolve after all

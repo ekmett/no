@@ -127,10 +127,55 @@ namespace No.EventRoute
 set_option autoImplicit false
 open LFRelative.Sequence (target)
 
+open Explicit (Raw)
+
+-- Read the product tags in their original preorder. The second flag
+-- distinguishes kinds ending in type, including motive parameters.
+-- Each domain and codomain is visited once.
+private def roles : Raw → List String → Option (Bool × Bool × List String)
+  | .pi q a b, tag::ts => do
+    let (left,kind,ts) ← roles a ts
+    let (right,result,ts) ← roles b ts
+    let hidden := tag == "implicit" && !(q == .zero && a == .nat)
+    let callback := tag == "pi" && q == .zero && (a matches .pi ..)
+    -- In a family ending in type, ordinary index parameters are
+    -- naturals. A type parameter or a motive is itself a kind.
+    let indexed := result && a != .nat
+    return (left || right || (!kind && (hidden || callback || indexed)),result,ts)
+  | .pi .., [] => none
+  | .app f x,ts => do
+    let (left,_,ts) ← roles f ts
+    let (right,_,ts) ← roles x ts
+    return (left || right,false,ts)
+  | .lam x,ts => do
+    let (nested,_,ts) ← roles x ts
+    return (nested,false,ts)
+  | x,ts => some (false,x == .universe,ts)
+
+private def linked (d : LFRelative.Entry) :=
+  (roles d.ty d.binders).any fun (required,_,rest) => required && rest.isEmpty
+
+-- A single checked source can require an object binder unavailable
+-- in the index grammar, even in a declaration unused by the proof.
+def select (code : String) :=
+  (LFRelative.Sequence.parseAny code).filter fun s => s.multiple || s.decls.any linked
+
+theorem selected {code : String} {s : LFRelative.Sequence.Schedule}
+    (h : select code = some s) : LFRelative.Sequence.parseAny code = some s :=
+  (Option.filter_eq_some_iff.mp h).1
+
+theorem multiple {code : String} {s : LFRelative.Sequence.Schedule}
+    (h : LFRelative.Sequence.parse code = some s) : select code = some s := by
+  obtain ⟨ok,many⟩ := Option.filter_eq_some_iff.mp h
+  exact Option.filter_eq_some_iff.mpr ⟨ok,by simp [many]⟩
+
+#print axioms selected
+#print axioms multiple
+
 -- Only the public source selects an interpretation. In particular
 -- there is no retry on a different graph, row format or assignment.
 def stage (dag code : String) : Option (String × (String → Option String)) :=
-  match LFRelative.Sequence.parse code with
+  match select code with
   | none => EventProof.stage dag code
   | some s => (target s dag code).map fun t => (t.text,t.values)
 
@@ -139,12 +184,12 @@ def planText (dag code : String) := (stage dag code).map Prod.fst
 def valuesText (rows dag code : String) := (stage dag code).bind fun t => t.2 rows
 
 def validate (rows dag code : String) :=
-  match LFRelative.Sequence.parse code with
+  match select code with
   | none => IndexEvents.validate rows dag code
   | some s => LFRelative.Sequence.validate s rows dag
 
 def linkText (dag code text record : String) :=
-  match LFRelative.Sequence.parse code with
+  match select code with
   | none => EventProof.linkText dag code text record
   | some s =>
     let result : Option Bool := do
@@ -159,10 +204,10 @@ theorem stage_values (dag code rows : String) :
 
 variable {dag code rows text record : String}
 
-theorem stage_single (h : LFRelative.Sequence.parse code = none) :
+theorem stage_single (h : select code = none) :
     stage dag code = EventProof.stage dag code := by simp [stage,h]
 
-theorem single (h : LFRelative.Sequence.parse code = none) :
+theorem single (h : select code = none) :
     planText dag code = EventProof.planText dag code ∧
     valuesText rows dag code = EventProof.valuesText rows dag code ∧
     validate rows dag code = IndexEvents.validate rows dag code ∧

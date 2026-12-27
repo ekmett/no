@@ -67,13 +67,14 @@ theorem writer_eq (hit : assignment s input = .ok (text,record)) :
       GoldAdmission.prepareWriter hash 256 mode text.toUTF8 record.toUTF8 := by
   rw [writer,hit]; rfl
 
--- Single sources retain the original statement and writer input.
-theorem compile_single (files : load s = some (dag,code)) (single : LFRelative.Sequence.parse code = none) :
+-- A source left to the original event reader retains its statement
+-- and writer input. The source alone determines this routing choice.
+theorem compile_single (files : load s = some (dag,code)) (single : EventRoute.select code = none) :
     compile s = EventProof.stage dag code := by
   rw [compile,files]
   exact EventRoute.stage_single single
 
-theorem single_reader (files : load s = some (dag,code)) (single : LFRelative.Sequence.parse code = none) :
+theorem single_reader (files : load s = some (dag,code)) (single : EventRoute.select code = none) :
     prepare s hash mode =
       match EventProof.planText dag code with
       | none => .error badPlan
@@ -82,7 +83,7 @@ theorem single_reader (files : load s = some (dag,code)) (single : LFRelative.Se
   cases EventProof.planText dag code <;> rfl
 
 theorem single_writer {rows : String}
-    (files : load s = some (dag,code)) (single : LFRelative.Sequence.parse code = none)
+    (files : load s = some (dag,code)) (single : EventRoute.select code = none)
     (table : rowsText input = some rows)
     (oldPlan : EventProof.planText dag code = some text)
     (oldValues : EventProof.valuesText rows dag code = some record) :
@@ -193,20 +194,22 @@ theorem holds_iff (files : load s = some (dag,code)) :
     obtain ⟨graph,raw,source,lit⟩ := load_iff.mp files
     exact ⟨raw,dag,code,graph,source,lit,ok⟩
 
-theorem single_iff (files : load s = some (dag,code)) (single : LFRelative.Sequence.parse code = none) :
+theorem single_iff (files : load s = some (dag,code)) (single : EventRoute.select code = none) :
     Holds s ↔ ∃ h g j, EventText.header code = some h ∧ EventText.readGraph h dag = some g ∧
       EventProof.interpret h dag = some j ∧ EventText.manifest h g = some j.payload ∧ j.valid := by
   rw [holds_iff files,EventRoute.Holds,single]
 
+-- This case includes every multiple schedule by EventRoute.multiple
+-- and any singleton selected for the same certificate check.
 theorem joint_iff {sch : LFRelative.Sequence.Schedule} (files : load s = some (dag,code))
-    (joint : LFRelative.Sequence.parse code = some sch) :
+    (joint : EventRoute.select code = some sch) :
     Holds s ↔ ∃ rs us, LFRelative.Sequence.Certificate code dag sch rs us := by
   rw [holds_iff files,EventRoute.Holds,joint]
 
 -- The original public plan commits to the source and the supplied DAG
 -- before any mode-specific lowering of its arithmetic.
 theorem joint_frame {sch : LFRelative.Sequence.Schedule} {p : Record.Plan}
-    (files : load s = some (dag,code)) (joint : LFRelative.Sequence.parse code = some sch)
+    (files : load s = some (dag,code)) (joint : EventRoute.select code = some sch)
     (compiled : plan s = some text) (decoded : TextRecord.decodePlan text = some p) :
     ∃ front, p.slots = front ++ Compare.publicWords (LFRelative.Sequence.frame dag code) := by
   obtain ⟨d,c,input,built⟩ := plan_iff.mp compiled
@@ -274,7 +277,7 @@ theorem sound (s : Files) (mode : Mode) (obs : Observer) :
   reports s mode obs Established.holds
 
 theorem joint_sound {sch : LFRelative.Sequence.Schedule} (files : load s = some (dag,code))
-    (joint : LFRelative.Sequence.parse code = some sch) (mode : Mode) (obs : Observer) :
+    (joint : EventRoute.select code = some sch) (mode : Mode) (obs : Observer) :
     GoldSpine.ObserverBound (GoldSpine.monitorPlan (statement s mode) mode obs)
       (fun ω => (∃ b ∈ obs.value (hashes ω), read s mode (hashes ω) b = true) ∧
         ¬∃ rs us, LFRelative.Sequence.Certificate code dag sch rs us) := by

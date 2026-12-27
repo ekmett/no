@@ -66,9 +66,18 @@ nondependent linear or unrestricted arrows, products `A & B`, sums
 function can take a quantified type or an [indexed type](#natural-indices)
 such as `vec n a` as its argument.
 
-For [several bindings or typed queries](#event-rows-for-several-bindings), the same commands use `NO-EVENTS-3`.
-Regenerate older tables with `--events`. Each line after
-`NO-EVENTS-2` has seven fields.
+For [several bindings or typed queries](#event-rows-for-several-bindings),
+the same commands use `NO-EVENTS-3`. A single explicit LF binding
+also uses that format if the signature or goal has a braced object
+parameter such as `{0 x : a}`, a named erased function such as
+`(0 f : a -o a)`, or a family indexed by an object such as
+`p : a -> type` for a declared type `a`. An unused declaration counts.
+Regenerate tables for such sources with `--events`, even when the
+proof graph is unchanged.
+
+A named erased object such as `(0 x : a)`, an erased `nat` index,
+a type parameter or a natural-indexed motive alone keeps the original
+format. Each line after `NO-EVENTS-2` has seven fields.
 
 ```
 rule code environment type left right footprint

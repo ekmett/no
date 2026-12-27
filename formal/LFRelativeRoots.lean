@@ -207,7 +207,7 @@ def readState (s : Schedule) (dag : String) : Option Buffer := do
   let lines ← EventText.tableBody "NO-LF-1" dag 262144
   let pending := s.slots
   let stop := s.decls.length
-  guard (lines.length ≤ 16384 ∧ (2 ≤ pending.length ∨ 0 < s.queries.length) ∧
+  guard (lines.length ≤ 16384 ∧ pending ≠ [] ∧
     increasing 0 pending ∧ s.targets.all (fun i => decide (i < stop)))
   let events ← items lines []
   let symbols ← dictionary (source s)

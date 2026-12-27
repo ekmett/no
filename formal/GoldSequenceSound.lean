@@ -23,9 +23,18 @@ theorem sequence_file {source path : String} {input : ByteArray}
     choose (.file path input) = .sequence t := by
   have selected : LFSequencePlan.select source path = some (some t) :=
     Option.join_eq_some_iff.mp t.chosen
-  simp only [choose,chooseFile,raw,selected]
+  simp only [choose,chooseFile_eq,raw,selected]
+
+-- A singleton sequence verdict is possible only where the previous
+-- file compiler returned no statement, independently of any proof.
+include raw in
+theorem singleton_previous_none (single : t.s.multiple = false) :
+    GoldLFAdmission.compile (.file path input) = none := by
+  have miss := t.eligible.resolve_left (by simp [single])
+  simp [GoldLFAdmission.compile,GoldRelative.plan,raw,LFRelativeRoute.planFile,miss]
 
 #print axioms sequence_file
+#print axioms singleton_previous_none
 
 theorem graph_iff :
     sequenceAssignment t (some graph) = .ok ws ↔
@@ -103,7 +112,7 @@ theorem report_iff {s : GoldLFAdmission.Source} {file : GoldVerifierInput.Read}
         cases selected : LFSequencePlan.select source path with
         | none => exact (old (by simp [Previous,got,selected])).elim
         | some result =>
-          simp only [choose,chooseFile,got,selected] at ok
+          simp only [choose,chooseFile_eq,got,selected] at ok
           cases result with
           | none => simp [Route.prepare] at ok
           | some t =>

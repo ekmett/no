@@ -26,7 +26,9 @@ structure PermutationPlan (snap : Snapshot) where
   active : service.target = some target
 
 inductive Route where
-  | file (path : String) (bytes : ByteArray)
+  | invalidFile
+  | inspected {source path : String} (result : LFRelativeRoute.Inspection path source)
+      (chosen : LFRelativeRoute.inspect path source = result)
   | sequence {source path : String} (t : LFSequencePlan.Target source path)
   | unsupportedSequence
   | prior {snap : Snapshot} (t : ModuleApplications.Target snap)
@@ -43,16 +45,17 @@ def sequenceClaim :=
 
 def unsupported := "unsupported or oversized LF binding sequence"
 
--- A recognized sequence owns both outcomes. Its compilation failure
--- cannot turn into a request to solve just the last binding.
+-- Retain the public inspection. A successful singleton keeps its
+-- original plan without a second compiler call by either writer.
+-- Failure on a recognized multi-binding sequence remains final.
 def chooseFile (path : String) (bytes : ByteArray) : Route :=
   match GoldSpine.decode bytes with
-  | none => .file path bytes
+  | none => .invalidFile
   | some source =>
-    match LFSequencePlan.select source path with
-    | none => .file path bytes
-    | some none => .unsupportedSequence
-    | some (some t) => .sequence t
+    match LFSequencePlan.chooseFile source path with
+    | .prior result chosen => .inspected result chosen
+    | .sequence none => .unsupportedSequence
+    | .sequence (some t) => .sequence t
 
 def choose : Source → Route
   | .file path bytes => chooseFile path bytes
@@ -79,10 +82,16 @@ inductive Claim where
   | openLaws
   | sequence
 
+private def invalidSource := "invalid, unsupported or oversized application source"
+private def invalidProof := "invalid or unsupported LF source or proof graph"
+
 def Route.prepare (hash : Suite) (mode : Mode) :
     Route → Except String (Claim × GoldVerifierInput.Read)
-  | .file path bytes =>
-    (GoldLFAdmission.prepare hash 256 mode (.file path bytes)).map fun (c,r) => (.existing c,r)
+  | .invalidFile => .error invalidSource
+  | .inspected result _ =>
+    match result with
+    | .error _ => .error invalidSource
+    | .ok t => .ok (.existing .relative,GoldAdmission.prepareReader hash 256 mode t.text)
   | .sequence t => .ok (.sequence,GoldAdmission.prepareReader hash 256 mode t.text)
   | .unsupportedSequence => .error unsupported
   | .prior t _ => .ok (.existing (GoldModules.classify t),GoldAdmission.prepareReader hash 256 mode t.text)
@@ -120,8 +129,19 @@ private def writeRecord (hash : Suite) (mode : Mode) (text : String) :
 
 def Route.writer (hash : Suite) (mode : Mode) :
     Route → Option ByteArray → Except String Job
-  | .file path bytes,none => GoldLFSearch.writer hash mode (.file path bytes)
-  | .file path bytes,some graph => GoldLFAdmission.writer hash 256 mode (.file path bytes) graph
+  | .invalidFile,none => .error LFRelativeSearch.Failure.unsupported.message
+  | .inspected result chosen,none =>
+    match LFRelativeSearch.solveAt result chosen with
+    | .error reason => .error reason.message
+    | .ok s => GoldAdmission.prepareWriter hash 256 mode s.t.text.toUTF8 s.text.toUTF8
+  | .invalidFile,some _ => .error invalidProof
+  | .inspected result _,some graph =>
+    match result,GoldSpine.decode graph with
+    | .ok t,some dag =>
+      match t.record dag with
+      | some full => GoldAdmission.prepareWriter hash 256 mode t.text.toUTF8 full.toUTF8
+      | none => .error invalidProof
+    | _,_ => .error invalidProof
   | .sequence t,graph => writeRecord hash mode t.text (sequenceAssignment t graph)
   | .unsupportedSequence,_ => .error unsupported
   | .prior t built,none =>

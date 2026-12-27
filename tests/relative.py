@@ -201,7 +201,7 @@ ok : valid (rule {p x} (z => z))
                                      graph.replace("pi w ", "pi 1 "), reject=True)
 
     # An implicit argument can be inferred by Rust, but this reader
-    # still requires it. Single judgments retain their narrower syntax.
+    # still requires it, even with a single terminal binding.
     explicit = ("a : type\nx : a\np : a -> type\nobserve : {0 t : type}. t -o (t -o t) -o a\n"
                 "ok : p (observe {a} x (z => z))\n%synth first : a\n")
     graph = bindings(explicit + "%synth second : a\n", "first = x\nsecond = x\n")
@@ -210,10 +210,9 @@ ok : valid (rule {p x} (z => z))
     run(check, "--verify-proof", dag, source)
     run(lean, "--verify-relative", source, dag, reject=True)
     run(check, "--events", dag, source, reject=True)
-    source.write_text(explicit)
-    term.write_text("first = x\n")
-    dag.write_text(run(check, "--compile-proof", term, source))
-    term.unlink()
+    bindings(explicit, "first = x\n")
+    source.write_text(explicit.replace("observe {a}", "observe"))
+    run(check, "--verify-proof", dag, source)
     run(lean, "--verify-relative", source, dag, reject=True)
 
     # A parameter with no declared visibility cannot head a call.

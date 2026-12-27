@@ -384,12 +384,14 @@ private def lawValues (v : ServiceCommands) (dag : Option String) : IO UInt32 :=
   writeSpine id (v.values (← dag.mapM read))
 
 -- Choose the public statement before reading a private input.
-private def fileSpine (path raw : String) (single : Unit → IO UInt32)
+private def fileSpine (path raw : String)
+    (single : ∀ (r : No.LFRelativeRoute.Inspection path raw),
+      No.LFRelativeRoute.inspect path raw = r → IO UInt32)
     (many : No.LFSequencePlan.Target raw path → IO UInt32) : IO UInt32 :=
-  match No.LFSequencePlan.select raw path with
-  | none => single ()
-  | some none => reject "unsupported LF sequence source or plan limit exceeded"
-  | some (some t) => many t
+  match No.LFSequencePlan.chooseFile raw path with
+  | .prior r eq => single r eq
+  | .sequence none => reject "unsupported LF sequence source or plan limit exceeded"
+  | .sequence (some t) => many t
 
 -- A supplied graph must project the actual caller, even when a
 -- different caller would satisfy the same observations.
@@ -398,8 +400,8 @@ private def spineValues : List String → IO UInt32
     match ← No.EventText.ModuleFiles.readSpine source with
     | .inl raw =>
       fileSpine source raw
-        (fun _ => writeSpine (No.LFRelativeDiagnostic.Failure.message No.LFRelativeSearch.Failure.message)
-          (No.LFRelativeDiagnostic.values source raw))
+        (fun r eq => writeSpine (No.LFRelativeDiagnostic.Failure.message No.LFRelativeSearch.Failure.message)
+          ((No.LFRelativeDiagnostic.solveAt r eq).map No.LFRelativeSearch.Solution.text))
         (fun t => writeSpine id (t.values none))
     | .inr snap =>
       moduleSpine snap No.RefinedSourceSolve.Failure.unsupported.message
@@ -411,7 +413,9 @@ private def spineValues : List String → IO UInt32
     match ← No.EventText.ModuleFiles.readSpine source with
     | .inl raw =>
       fileSpine source raw
-        (fun _ => do output (No.LFRelativeRoute.valuesFile (← read dag) source raw) miss IO.print)
+        (fun r _ => do
+          let graph ← read dag
+          output (r.toOption.bind (·.record graph)) miss IO.print)
         (fun t => do writeSpine id (t.values (some (← read dag))))
     | .inr snap =>
       moduleSpine snap miss
@@ -429,13 +433,13 @@ private def spineProof (args : List String) : IO UInt32 := do
   match ← No.EventText.ModuleFiles.readSpine source with
   | .inl raw =>
     fileSpine source raw
-      (fun _ =>
+      (fun r eq =>
         match record with
         | none =>
           writeSpine (No.LFRelativeDiagnostic.Failure.message No.LFRelativeProof.Failure.message)
-            (No.LFRelativeDiagnostic.proof source raw)
+            (No.LFRelativeDiagnostic.render (No.LFRelativeDiagnostic.solveAt r eq))
         | some file =>
-          match No.LFRelativeProof.prepare source raw with
+          match No.LFRelativeProof.prepareAt (No.LFRelativeSearch.lookupAt r) with
           | .error reason => reject reason.message
           | .ok showRecord => do writeSpine No.LFRelativeProof.Failure.message (showRecord (← load file)))
       (fun t => do writeSpine id (t.proof (← record.mapM load)))
@@ -463,7 +467,7 @@ private def linkSpine (args : List String) : IO UInt32 := do
   match ← No.EventText.ModuleFiles.readSpine source with
   | .inl raw =>
     fileSpine source raw
-      (fun _ => verify fun p r g => No.LFRelativeRoute.linkFile source raw p r g)
+      (fun checked _ => verify fun p r g => checked.toOption.any (·.link p r g))
       (fun t => verify t.link)
   | .inr snap =>
     moduleSpine snap miss
@@ -548,7 +552,7 @@ private def commands : List Command := [
     match ← No.EventText.ModuleFiles.readSpine source with
     | .inl raw =>
       fileSpine source raw
-        (fun _ => output (No.LFRelativeRoute.planFile source raw) miss IO.print)
+        (fun r _ => output (r.toOption.map No.LFRelativeRoute.Selection.text) miss IO.print)
         (fun t => do IO.print t.text; return 0)
     | .inr snap =>
       moduleSpine snap miss

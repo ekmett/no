@@ -356,11 +356,7 @@ theorem authenticated {roots : List Root} (ok : read s dag = some roots) :
   refine ⟨slots,?_,raw,lines,table,v,input,size,paired,by simpa using original paired,
     known,hit,rfl,empty,?_,schedule,fun _ => bound_at hit,fun _ => registered_at hit⟩
   · intro absent
-    rw [absent] at slots
-    rcases many with count | queries
-    · simp [←slots] at count
-    · simp [Schedule.slots] at slots
-      simp_all
+    exact many (by simpa [absent] using slots.symm)
   · simpa using (prefix_scan hit).2
 
 -- A terminal query is checked in place. Recover the exact adjacent

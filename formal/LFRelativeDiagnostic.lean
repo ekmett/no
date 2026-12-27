@@ -17,30 +17,37 @@ def Failure.message {ε : Type} (render : ε → String) : Failure ε → String
   | .refuted => "no inhabitant in the relative LF checker"
   | .original reason => render reason
 
-def solve (path source : String) :
+variable {path source : String}
+
+def solveAt (result : LFRelativeRoute.Inspection path source)
+    (eq : inspect path source = result) :
     Except (Failure LFRelativeSearch.Failure) (Solution path source) :=
-  match inspected : inspect path source with
+  match result with
   | .error pending =>
     if pending.any (fun p => LFRelative.Horn.refute p.s) then .error .refuted
     else .error (.original .unsupported)
-  | .ok a =>
-    match found : LFRelativeSearch.available a with
-    | none => .error (.original .legacy)
-    | some t =>
-      have chosen : select path source = some t.selection := by
-        rw [select,inspected,← LFRelativeSearch.available_iff.mp found]
-        rfl
-      (LFRelativeSearch.answer t chosen).mapError .original
+  | .ok a => (LFRelativeSearch.solveAt (.ok a) eq).mapError .original
+
+def solve (path source : String) := solveAt (inspect path source) rfl
+
+theorem solveAt_eq (result : LFRelativeRoute.Inspection path source)
+    (eq : inspect path source = result) : solveAt result eq = solve path source := by
+  subst result
+  rfl
 
 def values (path source : String) : Except (Failure LFRelativeSearch.Failure) String :=
   (solve path source).map Solution.text
 
-def proof (path source : String) : Except (Failure LFRelativeProof.Failure) String :=
-  match solve path source with
+def render (result : Except (Failure LFRelativeSearch.Failure) (Solution path source)) :
+    Except (Failure LFRelativeProof.Failure) String :=
+  match result with
   | .error .refuted => .error .refuted
   | .error (.original why) => .error (.original (.source why))
   | .ok s => (LFRelativeProof.showWords s.t s.words).mapError .original
 
+def proof (path source : String) := render (solve path source)
+
+#print axioms solveAt_eq
 #print axioms values
 #print axioms proof
 end No.LFRelativeDiagnostic

@@ -15,9 +15,10 @@ open Explicit (Raw)
 variable {source path code dag : String} {s : Schedule}
     {words js cells : List Nat} {roots : List Root} {ts gs : List Raw}
 
-theorem authenticate_ok (ok : authenticate s dag = some roots)
-    (parsed : LFRelative.Sequence.parse code = some s) :
-    ∃ us, LFRelative.Sequence.Certificate code dag s roots us := by
+private theorem authenticated (ok : authenticate s dag = some roots)
+    (parsed : LFRelative.Sequence.parseAny code = some s) :
+    (∃ us, LFRelative.Sequence.Certificate code dag s roots us) ∧
+    (∃ n, LFRelative.Sequence.assess code dag = .ok n) := by
   unfold authenticate at ok
   obtain ⟨rs,read,rest⟩ := Option.bind_eq_some_iff.mp ok
   cases hit : LFRelative.Sequence.derive s rs with
@@ -26,8 +27,14 @@ theorem authenticate_ok (ok : authenticate s dag = some roots)
     obtain ⟨us,n⟩ := result
     simp [hit,Except.toOption,guard,Option.bind_eq_some_iff] at rest
     obtain ⟨paid,rfl⟩ := rest
-    exact ⟨us,LFRelative.Sequence.parse_iff.mp parsed,read,LFRelative.Sequence.authenticated read,
-      (LFRelative.Sequence.derive_ok hit).2,by simpa [LFRelative.Sequence.paid,List.all_eq_true] using paid⟩
+    refine ⟨⟨us,LFRelative.Sequence.parseAny_iff.mp parsed,read,LFRelative.Sequence.authenticated read,
+      (LFRelative.Sequence.derive_ok hit).2,by simpa [LFRelative.Sequence.paid,List.all_eq_true] using paid⟩,n,?_⟩
+    simp [LFRelative.Sequence.assess,parsed,read,hit,paid,bind,Except.bind,pure,Except.pure]
+
+theorem authenticate_ok (ok : authenticate s dag = some roots)
+    (parsed : LFRelative.Sequence.parseAny code = some s) :
+    ∃ us, LFRelative.Sequence.Certificate code dag s roots us :=
+  (authenticated ok parsed).1
 
 namespace Target
 variable (t : Target source path)
@@ -160,6 +167,18 @@ theorem supplied (ok : t.project dag = some words) :
   obtain ⟨us,auth⟩ := authenticate_ok hit t.parsed
   exact ⟨_,_,auth,same⟩
 
+-- When the old source grammar does not apply, the clear checker
+-- and projection read precisely the same supplied graph.
+theorem projected_file (ok : t.project dag = some words) (miss : LFRelative.parse t.code = none) :
+    ∃ left, LFRelative.Sequence.file path source dag = .ok left := by
+  obtain ⟨rs,hit,_⟩ := t.project_iff.mp ok
+  obtain ⟨n,accepted⟩ := (authenticated hit t.parsed).2
+  refine ⟨n,?_⟩
+  simp [LFRelative.Sequence.file,t.loaded,LFRelative.Sequence.checkSource,miss,accepted,
+    bind,Except.bind,Except.mapError]
+
+#print axioms projected_file
+
 theorem chosen : target source path = some t := by
   obtain ⟨_,_,_,_,limit,_⟩ := TextRecord.decoded_layout t.decoded
   have room : t.block.plan.slots.length + ((source.utf8ByteSize+30)/31 + 2) ≤ 4096 := by
@@ -168,7 +187,15 @@ theorem chosen : target source path = some t := by
     rwa [List.length_append,LFRelative.Tagged.frame_length] at limit
   have frame : (source.utf8ByteSize+30)/31 + 2 ≤ 4096 :=
     Nat.le_trans (Nat.le_add_left ..) room
-  unfold target select
+  have built : publish t.loaded t.parsed t.eligible = some t := by
+    simp [publish,t.sourceSize,guard,frame,Option.bind_eq_some_iff]
+    refine ⟨t.problem,t.compiled,t.block,t.built,room,t.built,?_⟩
+    have decoded := t.decoded
+    rw [t.rendered,t.layout] at decoded
+    rw [dif_pos decoded]
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,_,rfl,_,rfl,_⟩ := t
+    rfl
+  unfold target select chooseFile
   split
   · rename_i err
     rw [t.loaded] at err; contradiction
@@ -178,13 +205,17 @@ theorem chosen : target source path = some t := by
   · rename_i miss; rw [t.parsed] at miss; contradiction
   rename_i s parsed
   cases Option.some.inj (t.parsed.symm.trans parsed)
-  simp [publish,t.sourceSize,guard,frame,Option.bind_eq_some_iff]
-  refine ⟨t.problem,t.compiled,t.block,t.built,room,t.built,?_⟩
-  have decoded := t.decoded
-  rw [t.rendered,t.layout] at decoded
-  rw [dif_pos decoded]
-  obtain ⟨_,_,_,_,_,_,_,_,_,_,rfl,_,rfl,_⟩ := t
-  rfl
+  split
+  · exact built
+  rename_i one
+  split
+  · rename_i prior
+    have miss := t.eligible.resolve_left one
+    rw [LFRelativeRoute.select,prior] at miss
+    exact False.elim (Option.some_ne_none _ miss)
+  · dsimp only
+    rw [built]
+    rfl
 
 theorem linked {plan record : String} {graph : Option String} :
     t.link plan record graph = true ↔ plan = t.text ∧ ∃ ws,

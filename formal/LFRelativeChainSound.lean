@@ -365,7 +365,7 @@ theorem accepted (ok : assess src dag = .ok left) :
   rename_i paidAll
   cases ok
   obtain ⟨le,checked⟩ := derive_ok hit
-  exact ⟨le,s,rs,flows,parse_iff.mp parsed,found,authenticated found,checked,by
+  exact ⟨le,s,rs,flows,parseAny_iff.mp parsed,found,authenticated found,checked,by
     simpa [paid,List.all_eq_true] using paidAll⟩
 
 #print axioms Certificate.binding
