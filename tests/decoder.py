@@ -2233,6 +2233,13 @@ via : branch -> leaf -> alias h
         assert run(one, "--bits", "-", "--proof") == ["%check ok : (p 1)"]
         assert run(start + one, "--bits", "-", "--proof")[-1] == "%check ok : (p 1)"
 
+        # The first callback has a flexible parameter. A later premise
+        # determines it, but only one of its two facts admits the callback.
+        shape = ("u : type\nv : type\ntoken : type\ntag : type -> type\n"
+                 "lift : {0 a : type}. (a -o v) -> tag a -> token\n")
+        for facts in ("ku : tag u\nkv : tag v\n", "kv : tag v\nku : tag u\n"):
+            calls(shape + facts, "token", ["lift (i => i) kv"], "")
+
         # An independent named object is a premise. A genuinely
         # erased argument can supply a constant even at a linear type.
         obj = "u : type\nfallback : u\ntoken : type\n"

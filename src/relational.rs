@@ -876,9 +876,9 @@ fn drive<T>(
     let mut choices = Vec::new();
     loop {
         while let Some(mut task) = todo.pop() {
-            if guided {
-                schedule(m, &mut task, &mut todo)?;
-            }
+            // Even a walk with local backtracking may need a later
+            // rigid premise to fix the type of an earlier binder.
+            schedule(m, &mut task, &mut todo)?;
             if !matches!(&task, Work::Select(g) if matches!(g.probe, Probe::Paid(_))) {
                 m.kernel().tick()?;
             }
