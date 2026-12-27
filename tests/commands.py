@@ -59,6 +59,30 @@ with tempfile.TemporaryDirectory() as d:
     assert "unknown option" in run("--verfy-unique", reject=True)
     run("--cold", "--draw", goal, reject=True)
     assert "cannot read" not in run("--steps", "1", "--verify-unique", "absent", clues, reject=True)
+    # Certify each proposal before committing to it. The verifier only
+    # sees its signature, and a later failure cannot print a valid prefix.
+    signature = root / "signature.no"
+    signature.write_text("a : type\n")
+    producer = root / "producer.no"
+    certify = ("--certify", signature, producer)
+    query = "%query test _ _\n"
+    valid = "%rule pass : test nat 7\n"
+    for value, reason in [("(-1)", "type mismatch"), ("[1]", "ground LF"),
+                          ("private", "unknown LF name private")]:
+        invalid = f"private : nat\n%rule try : test nat {value}\n"
+        producer.write_text(invalid + query)
+        assert reason in run(*certify, reject=True)
+        producer.write_text(invalid + valid + query)
+        assert run(*certify) == "%check 7 : nat\n"
+    producer.write_text(valid + query + query)
+    assert run(*certify) == "%check 7 : nat\n" * 2
+    producer.write_text(valid + query + "%query test nat 8\n")
+    assert "no ground certificate" in run(*certify, reject=True)
+    producer.write_text(valid + "%rule invalid : test nat (-1)\n" + query + "%query test nat (-1)\n")
+    assert "type mismatch" in run(*certify, reject=True)
+    signature.write_text("a : missing\n")
+    assert "unknown LF name missing" in run(*certify, reject=True)
+
     # Flag order preserves both the function and its eta expansion.
     forms = {}
     for row in run("--bit-depth", "4", goal).splitlines():

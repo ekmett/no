@@ -621,8 +621,9 @@ pub fn short_problem(input: &mut Parser, k: &mut Kernel, mode: Export) -> Result
     }
 }
 
-// A mixed entry can generate several candidate claims. Only their text
-// enters this separate signature. Failed checks spend the walk's fuel.
+// Only candidate text enters this separate signature. Mixed entries
+// check a sequence against the walk's remaining budget. Independent
+// queries can check one proposal at a time against a shared allowance.
 struct Verifier {
     kernel: Kernel,
     scope: crate::lf_parse::Scope,
@@ -652,17 +653,54 @@ impl Verifier {
         }
         Ok(())
     }
+
+    // Query-only proposals share one recipient allowance. A failed
+    // check rolls back all temporary terms but never refunds its steps.
+    fn review(&mut self, claim: String) -> Result<Attempt, String> {
+        let start = self.kernel.remaining_steps();
+        let mut left = start;
+        let result = self.check(&claim, &mut left);
+        self.kernel.charge(start - left);
+        self.kernel.check_budget()?;
+        Ok(match result {
+            Ok(()) => Attempt::Accepted(claim),
+            Err(reason) => Attempt::Rejected(reason),
+        })
+    }
 }
 
-pub fn certify(
-    modules: &crate::lf_parse::Modules,
-    signature: &str,
-    claims: &str,
+pub fn certifier(
+    path: &str,
     fuel: usize,
-) -> Result<(), String> {
-    let mut verifier = Verifier::new(modules, signature, fuel)?;
-    let mut left = verifier.kernel.remaining_steps();
-    verifier.check(claims, &mut left)
+) -> Result<impl FnMut(String) -> Result<Attempt, String>, String> {
+    let signature = Modules::read_source(path)?;
+    let mut verifier = Verifier::new(&Modules::load(path, &signature)?, &signature, fuel)?;
+    Ok(move |claim| verifier.review(claim))
+}
+
+#[test]
+fn certificate_trials_share_only_the_signature_and_the_budget() -> Result<(), String> {
+    let mut verifier = Verifier::new(&Modules::default(), "a : type", 10_000)?;
+    let start = verifier.kernel.remaining_steps();
+    let bad = "temporary : a\n%check 1 : a\n";
+    let result = verifier.review(bad.into())?;
+    assert!(matches!(result, Attempt::Rejected(_)));
+    assert!(!verifier.kernel.declared("temporary"));
+    let remaining = verifier.kernel.remaining_steps();
+    assert!(remaining < start);
+    let mut short = Verifier::new(&Modules::default(), "a : type", 10_000)?;
+    let cost = start - remaining;
+    short.kernel.charge(remaining - cost);
+    assert!(matches!(short.review(bad.into())?, Attempt::Rejected(_)));
+    let err = short.review(bad.into()).unwrap_err();
+    assert!(err.contains("budget exhausted"));
+    assert!(!short.kernel.declared("temporary"));
+    let stop = crate::lf::Interrupt::default();
+    verifier.kernel.set_interrupt(&stop);
+    stop.cancel();
+    let err = verifier.review("%check 1 : nat\n".into()).unwrap_err();
+    assert!(err.contains("cancelled"));
+    Ok(())
 }
 
 // Structural refutation is only a proposal. The checker validates it

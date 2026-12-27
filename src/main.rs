@@ -334,7 +334,11 @@ fn program(
         }
         return Ok(());
     }
-    let certify = reconstruct || matches!(output, Output::Certify(_));
+    let mut certifier = match &output {
+        Output::Certify(path) => Some(discovery::certifier(path, budget)?),
+        _ => None,
+    };
+    let certify = reconstruct || certifier.is_some();
     for q in &program.queries {
         if certify && q.all {
             return Err("proof output expects a single answer per query".to_string());
@@ -370,13 +374,13 @@ fn program(
             }
             answer
         } else {
-            let target = match output {
-                Output::Proof(ProofFormat::Graph) => match &mut graph {
+            let target = match (&output, certifier.as_mut()) {
+                (_, Some(check)) => solver::Output::Certify(&mut kernel, Some(check)),
+                (Output::Proof(ProofFormat::Graph), _) => match &mut graph {
                     Some(g) => solver::Output::Graph(&mut kernel, g),
                     None => solver::Output::Proof(&mut kernel),
                 },
-                Output::Proof(ProofFormat::Text) => solver::Output::Proof(&mut kernel),
-                Output::Certify(_) => solver::Output::Certify(&mut kernel),
+                (Output::Proof(ProofFormat::Text), _) => solver::Output::Proof(&mut kernel),
                 _ if typed => solver::Output::Checked(&mut kernel),
                 _ => solver::Output::Search(&mut kernel),
             };
@@ -399,14 +403,7 @@ fn program(
     if let Some(imports) = replay {
         publish(imports, &certificates, graph)?;
     }
-    if let Output::Certify(path) = output {
-        let sig = lf_parse::Modules::read_source(&path)?;
-        discovery::certify(
-            &lf_parse::Modules::load(&path, &sig)?,
-            &sig,
-            &certificates,
-            budget,
-        )?;
+    if certifier.is_some() {
         print!("{}", certificates);
     }
     Ok(())

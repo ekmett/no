@@ -74,7 +74,7 @@ pub(super) fn path(
             let target = if reconstruct {
                 solver::Output::Proof(k)
             } else if certify {
-                solver::Output::Certify(k)
+                solver::Output::Certify(k, None)
             } else if typed {
                 solver::Output::Checked(k)
             } else {

@@ -3472,17 +3472,25 @@ EOF
 no-check --verify-proof "$d/claims.no" "$d/expected.no"
 ```
 
-The checker validates the supplied signature and checks every generated
-claim before printing any. This mode requests one ground answer per query.
-A rejected term ends the run with exit status 2. Use the same trusted
-signature when replaying the printed claims. The verifier supplies the
-source trees independently and leaves the code and observations open.
+The checker validates the supplied signature once. Each query needs a
+ground answer that passes this independent check. When the solver cannot
+print a candidate or the checker rejects it, search continues with the
+remaining choices. The command prints claims only after all queries
+succeed. Use the same trusted signature when replaying the printed claims.
+The verifier supplies the source trees independently and leaves the code
+and observations open.
+
+For a query-only producer, `--steps N` gives each query its own search
+allowance. The independent checker has a separate allowance of `N` steps
+for preparing the signature and checking every proposal, including those
+it rejects. Exhausting either allowance stops the run.
 
 The solver checks that the whole search call is ground, including any
 arguments before the goal and evidence. Only the last two arguments are
 printed. Each has its own depth limit of 128, counting the term root at
-zero. If either exceeds that limit the command reports
-`certificate too deep` and prints no claims.
+zero. If search finishes without a checked answer, the command reports
+the first rejection, such as `certificate too deep`, or
+`no ground certificate found` if there was no proposal.
 
 [The proof producer](examples/certify.no) defines local syntax for
 trees, instructions, values and read histories. Running `no --proof`

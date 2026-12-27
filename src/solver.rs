@@ -36,6 +36,7 @@ use crate::frontend::{
     ListIndex, Program, Query, Term,
 };
 use crate::lf::{Decision, Kernel};
+use crate::lf_parse::Attempt;
 use crate::number::{one, zero, Pool, Word};
 use crate::scalar::{Equation, Op, RankedRuns, Sort};
 pub(crate) use affine::View;
@@ -2078,16 +2079,34 @@ impl State {
         Ok(Some(cert))
     }
 
-    fn certificate(&self, root: Id, p: &mut Pool, prog: &Program) -> Result<String, String> {
+    fn certificate(
+        &self,
+        root: Id,
+        p: &mut Pool,
+        prog: &Program,
+        check: &mut Option<&mut Certifier<'_>>,
+    ) -> Result<Attempt, String> {
         let Term::Call(_, args) = &self.heap[self.get(root)] else {
             return Err("certificate requires a query call".to_string());
         };
-        if args.len() < 2 {
+        let [.., goal, proof] = args.as_slice() else {
             return Err("expected final goal and evidence arguments".to_string());
+        };
+        // The query fixes the slots. Only the selected branch determines
+        // whether their contents can be printed and independently checked.
+        let mut render = || -> Result<String, ReadbackError> {
+            let goal = self.lf_term(*goal, p, 0, prog)?;
+            let proof = self.lf_term(*proof, p, 0, prog)?;
+            Ok(format!("%check {proof} : {goal}\n"))
+        };
+        match check {
+            Some(accept) => match render() {
+                Ok(claim) => accept(claim),
+                Err(reason) => Ok(Attempt::Rejected(reason.into())),
+            },
+            // The enclosing decoder checks the entire sequence together.
+            None => Ok(Attempt::Accepted(render()?)),
         }
-        let goal = self.lf_term(args[args.len() - 2], p, 0, prog)?;
-        let proof = self.lf_term(args[args.len() - 1], p, 0, prog)?;
-        Ok(format!("%check {} : {}\n", proof, goal))
     }
     fn value(&self, id: Id, p: &mut Pool) -> Option<Value<'_>> {
         let id = self.presentation(id);
@@ -3153,6 +3172,8 @@ pub struct AssignmentSearch<'a> {
     first: bool,
 }
 
+type Certifier<'a> = dyn FnMut(String) -> Result<Attempt, String> + 'a;
+
 pub enum Output<'a> {
     Census(
         &'a mut Kernel,
@@ -3163,7 +3184,7 @@ pub enum Output<'a> {
     Checked(&'a mut Kernel),
     Graph(&'a mut Kernel, &'a mut crate::lf_parse::QueryGraph),
     Proof(&'a mut Kernel),
-    Certify(&'a mut Kernel),
+    Certify(&'a mut Kernel, Option<&'a mut Certifier<'a>>),
 }
 
 impl Output<'_> {
@@ -3174,7 +3195,7 @@ impl Output<'_> {
             | Self::Search(k)
             | Self::Checked(k)
             | Self::Proof(k)
-            | Self::Certify(k) => k,
+            | Self::Certify(k, _) => k,
             Self::Assignment(_) => unreachable!("scalar assignment has no LF definitions"),
         }
     }
@@ -3315,7 +3336,8 @@ fn drive(
     mut decoder: Option<(&mut Decoder, &mut Cache)>,
     budget: &mut usize,
 ) -> Result<String, String> {
-    let certify = matches!(output, Output::Certify(_) | Output::Proof(_));
+    let certify = matches!(output, Output::Certify(..) | Output::Proof(_));
+    let mut rejected = None;
     // Offer only the first split of the root or of a requested block.
     let mut probe = matches!(output, Output::Assignment(_));
     let mut rows = None;
@@ -3397,7 +3419,7 @@ fn drive(
         && decoder.is_none()
         && !matches!(
             output,
-            Output::Census(..) | Output::Assignment(_) | Output::Certify(_)
+            Output::Census(..) | Output::Assignment(_) | Output::Certify(..)
         );
     let complete = try_cover && reconstruct && !run.incomplete;
     let first_row = matches!(
@@ -3776,8 +3798,14 @@ fn drive(
                             break None;
                         }
                         return Ok(cert);
-                    } else if certify {
-                        return s.certificate(query.root, p, prog);
+                    } else if let Output::Certify(_, check) = &mut output {
+                        match s.certificate(query.root, p, prog, check)? {
+                            Attempt::Accepted(text) => return Ok(text),
+                            Attempt::Rejected(reason) => {
+                                rejected.get_or_insert(reason);
+                                break None;
+                            }
+                        }
                     }
                     let Some(answer) = displayed(s.answer(query, p, prog), || s.ground(query, p))?
                     else {
@@ -4165,7 +4193,7 @@ fn drive(
         };
     }
     if certify && decoder.is_none() {
-        return Err("no ground certificate found".to_string());
+        return Err(rejected.unwrap_or_else(|| "no ground certificate found".to_string()));
     }
     // An enclosing derivation consumes just the answer text. A
     // nullary proposition can itself be named no_answer or unresolved.
