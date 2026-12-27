@@ -124,16 +124,22 @@ private theorem splitAll (n : Nat) (r : Replay) (b : Board) :
 
 -- No well-formedness or success hypothesis is needed. The trace is
 -- finite even for an empty matrix, a dead column, or total rejection.
-theorem replay_billed (n : Nat) (ps : Ports) (r : Replay) :
-    ∃ trace out, Visited n r [.split (initial n ps)] trace out ∧
-      ∀ fuel, walk n fuel fuel [.split (initial n ps)] (some r) =
+theorem board_billed (n : Nat) (b : Board) (r : Replay) :
+    ∃ trace out, Visited n r [.split b] trace out ∧
+      ∀ fuel, walk n fuel fuel [.split b] (some r) =
         if charge r trace ≤ fuel then some (out,fuel - charge r trace) else none := by
-  obtain ⟨trace,out,seen⟩ := splitAll n r (initial n ps) [] ⟨[],none,.empty⟩
+  obtain ⟨trace,out,seen⟩ := splitAll n r b [] ⟨[],none,.empty⟩
   refine ⟨trace,out,seen,fun fuel => ?_⟩
   rw [seen.exact]
   by_cases enough : charge r trace ≤ fuel
   · simp [enough,Nat.le_trans (length_le_charge r trace) enough]
   · simp [enough]
+
+theorem replay_billed (n : Nat) (ps : Ports) (r : Replay) :
+    ∃ trace out, Visited n r [.split (initial n ps)] trace out ∧
+      ∀ fuel, walk n fuel fuel [.split (initial n ps)] (some r) =
+        if charge r trace ≤ fuel then some (out,fuel - charge r trace) else none := by
+  exact board_billed n (initial n ps) r
 
 -- A test on recovered choices may reject arbitrarily many complete
 -- covers. Any one passing tuple suffices for eventual success. The

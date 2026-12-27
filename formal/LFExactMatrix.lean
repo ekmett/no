@@ -67,6 +67,23 @@ private theorem sorted_ports {k : Nat} (hit : (xs.map Row.port).Perm (List.range
   exact (List.sorted_mergeSort (le:=fun a b : Row => decide (a.port ≤ b.port))
     (by simp; intros; omega) (by simp; intros; omega) xs).imp (by simp)
 
+-- A particular row in a cover keeps its own ordinal even when
+-- another row of the same port has identical incidence columns.
+theorem recover_at {r : Row}
+    (inside : ∀ p ∈ ports, ∀ rs ∈ p, ∀ i ∈ rs, i < n)
+    (h : Covers n (List.range (n+ports.length)) (matrix ports) xs)
+    (mem : r ∈ xs) : (recover xs)[r.port]? = some r.choice := by
+  have ord := sorted_ports (separate inside h).2
+  have perm : (ordered xs).Perm xs := List.mergeSort_perm ..
+  obtain ⟨i,hit⟩ := List.mem_iff_getElem?.mp (perm.mem_iff.mpr mem)
+  have lt := (List.getElem?_eq_some_iff.mp hit).choose
+  have len : (ordered xs).length = ports.length := by
+    simpa using congrArg List.length ord
+  have atPort := congrArg (fun ys : List Nat => ys[i]?) ord
+  simp only [List.getElem?_map,hit,Option.map_some,List.getElem?_range (by omega : i < ports.length),
+    Option.some.injEq] at atPort
+  simp [recover,atPort,hit]
+
 -- Restore the original caller order even if search chose another
 -- column first. Every selected row retains its own alternative index.
 private theorem read_ordered (length : xs.length = ports.length)

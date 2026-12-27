@@ -2950,6 +2950,13 @@ Each selected pair contributes one read per bit precisely when both
 labels agree. The [matrix proof](ChoiceCoverSound.lean) counts both
 writes even on a single row. `Cover.exact_iff` preserves each vector
 of original ordinals, including alternatives with identical read lists.
+Before search, one pass marks a position if its observed label occurs
+nowhere on the other endpoint. The producer filters the initial board
+by those positions without renumbering rows. `Cover.preserved` proves
+that every complete cover of the original matrix survives. The pass
+can change which cover appears first. Preparation pays for the label
+sets and row filter even if every position survives.
+
 `Cover.complete` proves that on well-formed input, when the producer
 finishes within its allowance, it returns a checked vector exactly
 when a valid one exists. `Cover.billed` supplies a finite charge

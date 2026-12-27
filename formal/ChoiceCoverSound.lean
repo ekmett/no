@@ -400,7 +400,7 @@ theorem exact_iff (ok : WellFormed ns ts) :
 #print axioms selected
 #print axioms exact_iff
 
-open ExactCover (Covers recover Replay walk initial replay_ok)
+open ExactCover (Covers recover Replay walk initial replay_subset)
 
 private theorem checked (ok : Valid ns ts js) :
     Propagation.checked ns ts js = .found js ok := by
@@ -415,7 +415,74 @@ private theorem approved {ps : ExactCover.Ports} (ok : WellFormed ns ts)
   rw [exact_iff ok,builtAt]
   exact ⟨_,cover,rfl⟩
 
-open ExactCover (Visited charge setup replay_billed)
+private theorem exclude_keeps {e f : Endpoint} {bad : Blocked} {k : Nat}
+    (left : e.lookup js = some k) (right : f.lookup js = some k)
+    (chosen : js[i]? = some j) (safe : (i,j) ∉ bad) : (i,j) ∉ exclude e f bad := by
+  simp only [Endpoint.lookup,Option.bind_eq_bind,Option.bind_eq_some_iff] at left right
+  obtain ⟨a,row,cell⟩ := left
+  obtain ⟨b,_,mate⟩ := right
+  have support (v : Nat × Nat) (mem : v ∈ e.labels.zipIdx)
+      (same : (e.row,v.2) = (i,j)) : v.1 ∈ f.labels := by
+    rcases v with ⟨label,pos⟩
+    obtain ⟨rfl,rfl⟩ := Prod.mk.inj same
+    have := Option.some.inj (chosen.symm.trans row)
+    subst a
+    have val : e.labels[pos]? = some label := by
+      simpa [List.mk_mem_zipIdx_iff_getElem?] using mem
+    rw [Option.some.inj (val.symm.trans cell)]
+    exact List.mem_of_getElem? mate
+  unfold exclude
+  generalize e.labels.zipIdx = entries at *
+  induction entries generalizing bad with
+  | nil => exact safe
+  | cons x xs ih =>
+    rw [List.foldl_cons]
+    refine ih ?_ (fun v mem => support v (List.mem_cons_of_mem _ mem))
+    split
+    · exact safe
+    · rename_i missed
+      intro added
+      rcases Std.HashSet.mem_insert.mp added with same|old
+      · apply missed
+        rw [Std.HashSet.contains_iff_mem,Std.HashSet.mem_ofList,List.contains_iff_mem]
+        exact support x List.mem_cons_self (eq_of_beq same)
+      · exact safe old
+
+theorem supported_at (ok : Valid ns ts js) (chosen : js[i]? = some j) :
+    (i,j) ∉ blocked ts := by
+  suffices ∀ bad : Blocked, (i,j) ∉ bad →
+      (i,j) ∉ ts.foldl (fun acc t => exclude t.right t.left (exclude t.left t.right acc)) bad from
+    this ∅ (by simp)
+  induction ts with
+  | nil => exact fun _ h => h
+  | cons t ts ih =>
+    intro bad safe
+    obtain ⟨k,left,right⟩ := ok.2 _ List.mem_cons_self
+    exact ih ⟨ok.1,fun u mem => ok.2 _ (List.mem_cons_of_mem _ mem)⟩ _
+      (exclude_keeps right left chosen (exclude_keeps left right chosen safe))
+
+-- The mask applies to the initial search board only. Every full
+-- cover of the unchanged source matrix is still present verbatim.
+theorem preserved {ps : ExactCover.Ports} (ok : WellFormed ns ts)
+    (builtAt : matrix ns ts = (n,ps)) {xs}
+    (cover : Covers n (List.range (n+ps.length)) (ExactCover.matrix ps) xs) :
+    xs ⊆ (supported n ps ts).rows := by
+  have live := in_range ok
+  rw [builtAt] at live
+  have bound : ∀ p ∈ ps, ∀ rs ∈ p, ∀ i ∈ rs, i < n := by
+    simpa [ExactCover.inside,List.all_eq_true] using live
+  intro r mem
+  have clean := ExactCover.initial_includes cover mem
+  have hit := ExactCover.recover_at bound cover mem
+  have safe := supported_at (approved ok builtAt cover) hit
+  simp only [supported]
+  split
+  · exact clean
+  · exact List.mem_filter.mpr ⟨clean,by simpa [Bool.eq_false_iff,Std.HashSet.contains_iff_mem] using safe⟩
+
+#print axioms preserved
+
+open ExactCover (Visited charge setup board_billed)
 
 -- The outer two charges pay for the producer and its single branch.
 -- The trace then counts every visited task and every terminal replay.
@@ -423,7 +490,7 @@ open ExactCover (Visited charge setup replay_billed)
 theorem billed (ok : WellFormed ns ts) :
     let (n,ps) := matrix ns ts
     let r := review ns ts
-    ∃ trace out, Visited n r [.split (initial n ps)] trace out ∧
+    ∃ trace out, Visited n r [.split (supported n ps ts)] trace out ∧
       (match out with
        | some xs => Covers n (List.range (n+ps.length)) (ExactCover.matrix ps) xs ∧
            Valid ns ts (recover xs)
@@ -437,14 +504,19 @@ theorem billed (ok : WellFormed ns ts) :
   cases eq : matrix ns ts with
   | mk n ps =>
     let r := review ns ts
-    obtain ⟨trace,out,seen,run⟩ := replay_billed n ps r
+    obtain ⟨trace,out,seen,run⟩ := board_billed n (supported n ps ts) r
+    have sub : (supported n ps ts).rows ⊆ (initial n ps).rows := by
+      simp only [supported]
+      split
+      · exact List.Subset.refl _
+      · exact fun _ h => (List.mem_filter.mp h).1
     have accepts (xs) (cover : Covers n (List.range (n+ps.length)) (ExactCover.matrix ps) xs) :
         r.accept xs := by
       simp [r,review,checked (approved ok eq cover)]
     refine ⟨trace,out,seen,?_,?_⟩
     · have funded := run (charge r trace)
       rw [if_pos (Nat.le_refl _)] at funded
-      have correct := (replay_ok r accepts funded).2
+      have correct := (replay_subset r _ sub (fun _ h => preserved ok eq h) accepts funded).2
       cases out with
       | some xs => exact ⟨correct,approved ok eq correct⟩
       | none =>

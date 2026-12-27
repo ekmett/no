@@ -1,0 +1,52 @@
+Catching a connection
+=====================
+
+You change trains at Central. Times are minutes past noon. Which
+inbound train can you take, and which train can you catch next?
+
+> inbound : nat -> type
+> express : inbound 42
+> local : inbound 12
+> shuttle : inbound 27
+>
+> outbound : nat -> type
+> coast : outbound 20
+> valley : outbound 35
+
+Try the express first. It arrives seven minutes after the last
+departure. To make a connection, No must go back and choose an
+earlier arrival.
+
+> %synth arriving : nat
+> %synth departing : nat
+> %synth transfer : lt arriving departing
+> %query inbound arriving
+> %query outbound departing
+
+The comparison requires a strictly later departure. The two queries
+require services at the chosen times. You can take the local to
+the coast train or the shuttle to the valley train.
+
+From the checkout root, see one connection and check that exact graph.
+
+```sh
+s=examples/connection.lno
+d=$(mktemp -d)
+target/release/no --proof "$s"
+target/release/no --proof-graph "$s" > "$d/trip"
+target/release/no-check --verify-proof "$d/trip" "$s"
+```
+
+The Gold writer can search the timetable directly or use your graph.
+
+```sh
+k=proof/lean/.lake/build/bin/no-lean-projection
+"$k" --prove-gold-spine plain "$s" "$d/exists.gold"
+"$k" --prove-gold-spine plain "$s" "$d/trip" "$d/chosen.gold"
+"$k" --verify-gold-spine plain "$s" "$d/exists.gold"
+"$k" --verify-gold-spine plain "$s" "$d/chosen.gold"
+```
+
+Under the experimental Gold assumptions, both proofs establish that
+some connection exists given this timetable. The verifier needs only
+the source and proof. Proofs can disclose the chosen trains.

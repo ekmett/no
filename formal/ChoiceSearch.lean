@@ -37,15 +37,35 @@ theorem once {n a b : Nat} (ha : a < n) (hb : b < n) :
   · rintro rfl i _
     cases e : a.testBit i <;> simp [contributes,e]
 
+-- A label with no occurrence on the other side cannot participate
+-- in any agreement. Mark its original position, never its value alone.
+abbrev Blocked := Std.HashSet (Nat × Nat)
+
+def exclude (e f : Endpoint) (bad : Blocked) : Blocked :=
+  let keys := Std.HashSet.ofList f.labels
+  e.labels.zipIdx.foldl (fun acc x =>
+    if keys.contains x.1 then acc else acc.insert (e.row,x.2)) bad
+
+def blocked (ts : List Observation) : Blocked :=
+  ts.foldl (fun acc t => exclude t.right t.left (exclude t.left t.right acc)) ∅
+
+def supported (n : Nat) (ps : Ports) (ts : List Observation) : Board :=
+  let b := initial n ps
+  let bad := blocked ts
+  {b with rows := if bad.isEmpty then b.rows
+                  else b.rows.filter fun r => !bad.contains (r.port,r.choice)}
+
 -- Reserve for indexing the labels and visiting each bit of each
 -- endpoint occurrence. Count both ends even on a self observation.
--- The exact-cover solver separately charges for its actual matrix.
+-- Each occurrence also pays for support indexing, position, lookup
+-- and a possible exclusion. Reserve two units per cell for filtering
+-- the initial board. The solver separately charges for the full matrix.
 def preparation (ns : List Nat) (ts : List Observation) :=
   let sizes := ns.toArray
   ts.foldl (fun work t =>
     let occurrences := t.width sizes
     let bits := width occurrences
-    work + 1 + bits + occurrences * (4 + 3*bits)) (3*ns.length + 3*ns.sum)
+    work + 1 + bits + occurrences * (8 + 3*bits)) (3*ns.length + 5*ns.sum)
 
 abbrev Reads := Array (List Nat)
 
@@ -99,7 +119,7 @@ def propose (ns : List Nat) (ts : List Observation) (fuel : Nat) : Outcome ns ts
   if work ≤ fuel then
     let (n,ps) := matrix ns ts
     let replay := review ns ts
-    let branch := fun n ports left => walk n left left [.split (initial n ports)] (some replay)
+    let branch := fun n ports left => walk n left left [.split (supported n ports ts)] (some replay)
     match searchWith branch n [ps] 0 (fuel-work) with
     | .found p => Propagation.checked ns ts p.choices
     | .exhausted => .exhausted

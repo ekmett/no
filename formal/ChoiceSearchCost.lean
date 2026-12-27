@@ -7,7 +7,7 @@ import ChoiceMergeCost
 namespace No.ChoiceRelation
 set_option autoImplicit false
 open Propagation (graph seedCost graph_ok)
-open LFRelative.ExactCover (Visited initial setup charge length_le_charge)
+open LFRelative.ExactCover (Visited setup charge length_le_charge)
 
 def initialCost (ns : List Nat) (ts : List Observation) :=
   3 * ns.length + ns.sum + 2 * ts.length + 6 * budget ns ts
@@ -18,7 +18,7 @@ def allowance (ns : List Nat) (ts : List Observation) (work : Nat) : Prop :=
   | none =>
     let (n,ps) := Cover.matrix ns ts
     let r := Cover.review ns ts
-    ∃ trace out, Visited n r [.split (initial n ps)] trace out ∧
+    ∃ trace out, Visited n r [.split (Cover.supported n ps ts)] trace out ∧
       work = Cover.preparation ns ts + setup n ps + charge r trace
 
 variable {ns : List Nat} {ts : List Observation} {work fuel : Nat}

@@ -247,6 +247,10 @@ The attic needs a VGA adapter the speaker left at home. No can
 revisit the room choice. The [walkthrough](proof/lean/README.md#an-adapter-for-the-talk)
 shows how the hall and studio both satisfy one public plan.
 
+In [Catching a connection](examples/connection.lno), the express
+arrives too late. Try `no --proof examples/connection.lno` to find
+two trains that run in the right order.
+
 For [transpose](examples/transpose.no), the plan depends
 on **the term No found**. Lean checks its dimensions and linear matrix
 use. [Element order](LF.md#element-order-in-transpose) also requires

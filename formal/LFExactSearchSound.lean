@@ -289,6 +289,40 @@ theorem replay_ok {ps : Ports} {steps fuel out left} (r : Replay)
     exact accept ys ⟨fun _ m => yes.1 (perm.subset m),
       (perm.flatMap_right (Row.cols n)).trans yes.2⟩
 
+theorem initial_includes {ps : Ports} {xs : List Row}
+    (full : Covers n (List.range (n+ps.length)) (matrix ps) xs) :
+    xs ⊆ (initial n ps).rows := by
+  exact fun _ h => (clean_mem n).mpr ⟨full.1 h,usable List.nodup_range full.2 h⟩
+
+-- Additional row filters may use facts about the source problem.
+-- The caller must show that *every* complete cover survives.
+theorem replay_subset {ps : Ports} {steps fuel out left} (r : Replay)
+    (rows : List Row) (sub : rows ⊆ (initial n ps).rows)
+    (keep : ∀ xs, Covers n (List.range (n+ps.length)) (matrix ps) xs → xs ⊆ rows)
+    (accept : ∀ xs, Covers n (List.range (n+ps.length)) (matrix ps) xs → r.accept xs)
+    (hit : walk n steps fuel [.split {initial n ps with rows}] (some r) = some (out,left)) :
+    left ≤ fuel ∧ match out with
+      | some xs => Covers n (List.range (n+ps.length)) (matrix ps) xs
+      | none => ¬ ∃ xs, Covers n (List.range (n+ps.length)) (matrix ps) xs := by
+  have old := init_good n ps
+  have ready : ∀ t ∈ [Task.split {initial n ps with rows}],
+      Ready n (List.range (n+ps.length)) (matrix ps) t :=
+    List.forall_mem_singleton.mpr
+      ⟨old.distinct,fun q h => old.choices q (sub h),old.marked,old.exactOnce⟩
+  obtain ⟨bound,result⟩ := walk_ok (some r) ready hit
+  refine ⟨bound,?_⟩
+  cases out with
+  | some => exact result
+  | none =>
+    rintro ⟨xs,yes⟩
+    apply result _ List.mem_cons_self
+    refine ⟨xs,⟨keep xs yes,yes.2⟩,?_⟩
+    intro ys perm
+    change ys.Perm (xs ++ []) at perm
+    rw [List.append_nil] at perm
+    exact accept ys ⟨fun _ m => yes.1 (perm.subset m),
+      (perm.flatMap_right (Row.cols n)).trans yes.2⟩
+
 #print axioms replay_ok
 
 variable {layout : Select.Layout} {base fuel : Nat} {p : Select.Pick}

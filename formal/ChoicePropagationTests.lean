@@ -82,6 +82,18 @@ private def exhausted : Outcome ns ts → Bool
 #guard picks (search [3,2,1]
   [edge 0 1 [2^200,2^200,4] [4,2^200],edge 2 0 [7] [8,7,8]]) == some [1,1,0]
 
+-- Only positions with no possible matching label disappear from the
+-- initial board. Equal surviving labels retain both original ordinals.
+#guard
+  let ts := [edge 0 1 [9,5,5,11] [7,5]]
+  let (n,ps) := Cover.matrix [4,2] ts
+  let b := Cover.supported n ps ts
+  b.rows.map (fun r => (r.port,r.choice)) == [(0,1),(0,2),(1,1)]
+
+-- An equality on a different endpoint requires the later duplicate.
+#guard picks (search [4,2,1] [edge 0 1 [9,5,5,11] [7,5],
+  edge 0 2 [8,8,6,8] [6]]) == some [2,1,0]
+
 -- A mismatch on one self row can double a column or leave it empty.
 #guard picks (search [4] [edge 0 0 [0,1,1,2] [1,0,1,0]]) == some [2]
 #guard checked (search [3,3,4] [edge 0 1 [0,1,0] [1,1,0],
