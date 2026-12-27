@@ -1,3 +1,4 @@
+import ChoiceFramed
 import OpenLawTape
 import OpenLawPlanSound
 
@@ -26,47 +27,16 @@ theorem Target.marker :
 theorem Target.readback (ready : Record.prepare t.tape words = some cells)
     (ok : Record.check t.tape words = true) :
     Within p.menu.bases (t.block.choices (values cells)) ∧
-      t.block.inputs (t.block.choices (values cells)) = some words := by
-  have bind := (Record.prepare_iff.mp ready).1
-  obtain ⟨ys,also,_,pass⟩ := Record.check_iff.mp ok
-  cases also.unique bind
-  rw [t.layout] at bind pass
-  have pinned : ∀ j k, t.block.slots[j]? = some (some k) → values cells (0+j) = k := by
-    intro j k hit
-    rw [Nat.zero_add]
-    apply Scalar.constant bind
-    change (t.block.slots ++ trailer snap)[j]? = some (some k)
-    rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hit).choose,hit]
-  have exactWords := PermutationTape.bound_words (v:=values cells) (start:=0) bind
-    (fun j x hit => by simp [values,hit])
-  simp only [PermutationTape.payload_append,trailer,Tagged.frame,PermutationTape.public_payload,
-    List.append_nil] at exactWords
-  exact ⟨ChoiceTape.sound t.built pinned pass,
-    (ChoiceTape.canonical t.built pinned pass).trans (congrArg some exactWords)⟩
+      t.block.inputs (t.block.choices (values cells)) = some words :=
+  ChoiceTape.readback (post:=Tagged.frameData 7 (ModuleFrame.frame snap) snap.entry.path)
+    t.built t.layout ready ok
 
 -- Conversely every legal tuple produces the same ordinals after
 -- appending the source frame and checking all physical slots and gates.
 theorem Target.realize (picked : Within p.menu.bases js) :
     ∃ ws xs, t.block.inputs js = some ws ∧ Record.prepare t.tape ws = some xs ∧
-      Record.check t.tape ws = true ∧ t.block.choices (values xs) = js := by
-  obtain ⟨ws,xs,enc,binding,limits,accept⟩ := ChoiceTape.complete t.built picked
-  let ds := Tagged.frameData 7 (ModuleFrame.frame snap) snap.entry.path
-  have bound : Record.Binds t.tape.slots ws (xs ++ ds) := by
-    rw [t.layout]
-    simpa only [List.append_nil] using
-      PermutationTape.bind_append binding (PermutationTape.public_bind ds)
-  have range : Record.InRange t.tape (xs ++ ds) := by
-    rw [t.layout]
-    refine ⟨List.forall_mem_append.mpr ⟨limits,Tagged.frame_bound 7 (by decide) t.size _⟩,?_⟩
-    intro g mem j read
-    have := (ChoiceTape.local_addresses t.built g mem j read).2
-    rw [List.length_append,binding.width]
-    omega
-  obtain ⟨ok,same⟩ := accept _ (PermutationTape.stored [] xs ds)
-  refine ⟨ws,_,enc,Record.prepare_iff.mpr ⟨bound,range⟩,
-    Record.check_iff.mpr ⟨_,bound,range,?_⟩,same⟩
-  rw [t.layout]
-  exact ok
+      Record.check t.tape ws = true ∧ t.block.choices (values xs) = js :=
+  ChoiceTape.framed_complete t.built t.layout (Tagged.frame_bound 7 (by decide) t.size _) picked
 
 #print axioms Target.marker
 #print axioms Target.realize

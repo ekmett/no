@@ -38,11 +38,8 @@ theorem source (hash : Suite) (mode : Mode) :
 
 theorem graph_iff :
     p.assignment (some graph) = .ok words ↔
-    ∃ dag, GoldSpine.Original graph dag ∧ p.target.project dag = some words := by
-  rw [assignment]
-  generalize done : (GoldSpine.decode graph).bind p.target.project = work
-  simp only [← GoldSpine.decode_iff,← Option.bind_eq_some_iff,done]
-  cases work <;> simp
+    ∃ dag, GoldSpine.Original graph dag ∧ p.target.project dag = some words :=
+  assignment_graph_iff p.target.project (fun _ => p.target.solve)
 
 theorem assigned (ok : p.assignment request = .ok words) :
     Record.check p.target.tape words = true := by
@@ -57,11 +54,13 @@ theorem writer_eq (ok : p.assignment request = .ok words) (hash : Suite) (mode :
     (choose (.modules snap)).writer hash mode request =
       GoldAdmission.prepareWriter hash 256 mode p.target.text.toUTF8 (GoldValues.encode words) := by
   rw [comparison p,Route.writer,ok]
+  rfl
 
 theorem refusal {reason : String} (miss : p.assignment request = .error reason)
     (hash : Suite) (mode : Mode) :
     (choose (.modules snap)).writer hash mode request = .error reason := by
   rw [comparison p,Route.writer,miss]
+  rfl
 
 theorem verified (law : NativeJoint.Xof hash) (choice : p.assignment request = .ok words)
     (ready : (choose (.modules snap)).writer hash mode request = .ok job)

@@ -20,10 +20,21 @@ def Writes (p : Plan) (f : Nat → Nat) : Gate → Prop
 
 variable {p : Plan} {f : Nat → Nat}
 
+-- A zero test x + x = x is always residual. It can never install
+-- a replay definition because its output is also an operand.
+private theorem not_self {ds : List AffineTape.Def} (ordered : AffineTape.Ordered ds)
+    {d : AffineTape.Def} (mem : d ∈ ds) : d.x ≠ d.z := by
+  induction ds with
+  | nil => contradiction
+  | cons x xs ih =>
+    rcases List.mem_cons.mp mem with rfl | tail
+    · exact fun eq => ordered.2.1 (by rw [eq]; simp)
+    exact ih ordered.2.2.2 tail
+
 open AffineWidth in
 private theorem sweep {cap : Nat → Nat} (seeds : ∀ i, cap i ≤ f i)
     (fixed : ∀ i k, p.slots[i]? = some (some k) → FirstFailure.bitlen k ≤ f i)
-    (writes : ∀ g ∈ p.gates, Writes p f g) :
+    (writes : ∀ g ∈ p.gates, Writes p f g ∨ ∃ j, g = .add j j j) :
     ∀ i, propagated p cap i ≤ f i := by
   have scan_ok (ds : List AffineTape.Def) (subset : ds ⊆ Boundary.definitions .affine p)
       (t : Table) (small : ∀ i, width p.width cap t i ≤ f i) :
@@ -43,7 +54,12 @@ private theorem sweep {cap : Nat → Nat} (seeds : ∀ i, cap i ≤ f i)
           · have mem := subset List.mem_cons_self
             have gate := Boundary.included .affine p d.gate (List.mem_map_of_mem mem)
             have priv : free p d.z := Boundary.private_slot .affine p d.z (List.mem_map_of_mem mem)
-            have rule := writes _ gate
+            have rule : Writes p f d.gate := by
+              rcases writes _ gate with rule | ⟨j,eq⟩
+              · exact rule
+              have ne := not_self (Boundary.ordered .affine p) mem
+              cases op : d.op <;> simp [AffineTape.Def.gate,op] at eq
+              exact False.elim (ne (eq.1.trans eq.2.2.symm))
             cases op : d.op <;> simp only [AffineTape.Def.gate,op,Writes] at rule
             · change estimate p.width cap t d ≤ f d.z
               apply Nat.le_trans _ (rule priv)
@@ -88,10 +104,10 @@ private theorem price {r : FirstFailure.Widths} (small : ∀ i, FirstFailure.get
     omega
   | _ => contradiction
 
-theorem envelope {p : Plan} (f : Nat → Nat)
+theorem envelope_residual {p : Plan} (f : Nat → Nat)
     (seeds : ∀ i, i < p.slots.length → 8 * HonestWidths.bytes p i ≤ f i)
     (fixed : ∀ i k, p.slots[i]? = some (some k) → FirstFailure.bitlen k ≤ f i)
-    (paid : ∀ g ∈ p.gates, Affordable f g ∧ Writes p f g) :
+    (paid : ∀ g ∈ p.gates, Affordable f g ∧ (Writes p f g ∨ ∃ j, g = .add j j j)) :
     GoldTrial.cap p = 0 := by
   have same : Compare.compile p = p := by
     apply Compare.compile_ring
@@ -125,5 +141,13 @@ theorem envelope {p : Plan} (f : Nat → Nat)
       exact price small (paid _ (residual_subset (AffinePartition.partition p c.allow) mem)).1
   exact zero_cap (bound _ _ same rfl)
 
+theorem envelope {p : Plan} (f : Nat → Nat)
+    (seeds : ∀ i, i < p.slots.length → 8 * HonestWidths.bytes p i ≤ f i)
+    (fixed : ∀ i k, p.slots[i]? = some (some k) → FirstFailure.bitlen k ≤ f i)
+    (paid : ∀ g ∈ p.gates, Affordable f g ∧ Writes p f g) :
+    GoldTrial.cap p = 0 :=
+  envelope_residual f seeds fixed fun g h => ⟨(paid _ h).1,.inl (paid g h).2⟩
+
+#print axioms envelope_residual
 #print axioms envelope
 end No.FlowBound

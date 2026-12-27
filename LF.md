@@ -2840,6 +2840,26 @@ for a caller without a graph. Only an explicit conflict rules out every
 choice in this plan. If search runs out of work or cannot propagate a
 comparison, you can still supply a graph.
 
+For larger comparisons, Lean can describe a caller by the positions
+of its linear inputs. Seven interchangeable samples already give 5,040
+orders at a single output. If the public slot count for those orders
+exceeds the limit, Lean can represent the order directly. This applies
+when each free output has one checked expression up to those exchanges.
+The same commands work for nested calls and projected functions.
+
+Only inputs with exactly the same type in the original scope can
+exchange places. Erased arguments stay fixed. An argument that changes
+the result type of its application cannot vary. If several projection
+paths remain possible, this larger representation can decline the source.
+An equation fixing one output can determine all the linked outputs.
+When the plan has no private inputs left, use `--spine-proof SOURCE`.
+
+For an emitted permutation plan, the solver behind
+`--spine-values SOURCE` finds a checked record or establishes that
+no order in the represented family works.
+This guarantee begins after plan construction. It does not cover every
+LF caller, and printing a term still requires a supported spelling.
+
 ### Checking a closed proof across modules
 
 Pass the entry file to both checkers. Lean follows its [imports](#modules)

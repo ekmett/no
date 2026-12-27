@@ -1,3 +1,4 @@
+import OpenLawTemplateTarget
 import OpenLawRelated
 import OpenLawCaller
 import ChoiceFrame
@@ -61,25 +62,18 @@ def publish (resolved : resolve snap = some src) (p : Problem src) :
     let frame := ModuleFrame.frame snap
     if small : frame.utf8ByteSize ≤ 262144 then
       let ⟨b,h⟩ ← (ChoiceRelation.build p.menu.widths p.tests).attach
-      guard (b.plan.slots.length + (frame.utf8ByteSize+30)/31 + 2 ≤ 4096)
-      let tape := ChoiceRelation.framed b (LFRelative.Tagged.frameData 9 frame snap.entry.path)
-      let text := Compare.render tape
-      if ok : TextRecord.decodePlan text = some tape then
-        return .choices ⟨resolved,small,fixed,b,h,tape,rfl,text,rfl,ok⟩
+      let out ← RecordIO.publish b.plan 9 frame snap.entry.path
+      return .choices ⟨resolved,small,fixed,b,h,out.tape,out.layout,out.text,out.rendered,out.decoded⟩
     failure
 
 def Target.encode (t : Target snap p) (caller : Raw) : Option (List Nat) := do
   let body ← strip p.frame.binders.length caller
   t.block.encode (← p.menu.choices body)
 
-def Target.decode (t : Target snap p) (words : List Nat) : Option Raw := do
-  let xs ← Record.checkedValues t.tape words
-  let body ← p.menu.construct (t.block.decode fun i => xs[i]?.getD 0)
-  return closeLams p.frame.binders.length body
+def Target.decode (t : Target snap p) :=
+  RecordIO.decode t.tape p.frame.binders.length fun cells => p.menu.construct (t.block.decode cells)
 
-def Target.project (t : Target snap p) (dag : String) : Option (List Nat) := do
-  let r ← OpenLaw.read p.request dag
-  t.encode r.raw.term
+def Target.project (t : Target snap p) := RecordIO.project p.request t.encode
 
 def inconsistent := "no caller in this plan satisfies all the equations"
 
@@ -119,6 +113,7 @@ structure Selected (snap : Snapshot) where
   different : ∃ q, parse src = some q ∧ ∃ s, service q = some s ∧ ¬s.pins
   problem : Problem src
   built : compile src = some problem
+  policy : ¬ Template.large (ModuleApplications.size snap + 2) problem.batch
   result : Publication snap problem
   issued : publish resolved problem = some result
 
@@ -150,6 +145,21 @@ open OpenLaw
 inductive Decision (snap : Snapshot) where
   | previous (front : Front snap)
   | comparison (v : Related.Selected snap)
+  | permutation (v : Template.Selected snap)
+
+-- A batch carries all original source laws, checked once. There is
+-- exactly one choice of representation before any branch discovery.
+private theorem same_policy {src q} {s : Service q}
+    (parsed : parse src = some q) (ready : service q = some s) {b : Related.Batch s}
+    (seen : q.claims.foldlM (Related.accept s) {} = some b)
+    {q' : Request} {s' : Service q'}
+    (parsed' : parse src = some q') (ready' : service q' = some s') {b' : Related.Batch s'}
+    (seen' : q'.claims.foldlM (Related.accept s') {} = some b')
+    (n : Nat) : Template.large n b = Template.large n b' := by
+  cases Option.some.inj (parsed.symm.trans parsed')
+  cases Option.some.inj (ready.symm.trans ready')
+  cases Option.some.inj (seen.symm.trans seen')
+  rfl
 
 def decide (snap : Snapshot) : Option (Decision snap) := do
   match prior : ModuleApplications.target snap with
@@ -164,10 +174,19 @@ def decide (snap : Snapshot) : Option (Decision snap) := do
         let v ← finish prior one resolved c ((constraints_at s parsed prepared).trans checked)
         return .previous (.laws v)
       else
-        let ⟨p,built⟩ ← (Related.compileAt parsed prepared).attach
-        let ⟨out,issued⟩ ← (Related.publish resolved p).attach
-        return .comparison ⟨prior,one,src,resolved,⟨q,parsed,s,prepared,pins⟩,
-          p,(Related.compile_at parsed prepared).trans built,out,issued⟩
+        let ⟨b,seen⟩ ← (q.claims.foldlM (Related.accept s) {}).attach
+        if large : Template.large (ModuleApplications.size snap + 2) b then
+          let ⟨p,built⟩ ← (Template.compileAt parsed prepared b seen).attach
+          let ⟨out,issued⟩ ← (Template.publish resolved p).attach
+          return .permutation ⟨prior,one,src,resolved,⟨q,parsed,s,prepared,pins⟩,
+            p,(Template.compile_at parsed prepared b seen).trans built,
+            (same_policy parsed prepared seen p.parsed p.prepared p.checked (ModuleApplications.size snap + 2)) ▸ large,out,issued⟩
+        else
+          let ⟨p,built⟩ ← (Related.compileBatch parsed prepared b seen).attach
+          let ⟨out,issued⟩ ← (Related.publish resolved p).attach
+          return .comparison ⟨prior,one,src,resolved,⟨q,parsed,s,prepared,pins⟩,
+            p,(Related.compile_batch parsed prepared b seen).trans built,
+            (same_policy parsed prepared seen p.parsed p.prepared p.checked (ModuleApplications.size snap + 2)) ▸ large,out,issued⟩
     failure
 
 variable {snap : Snapshot}
@@ -210,8 +229,14 @@ theorem decide_previous_iff {f : Front snap} :
         obtain ⟨⟨_,_⟩,_,h⟩ := Option.bind_eq_some_iff.mp h
         obtain ⟨⟨_,_⟩,_,h⟩ := Option.bind_eq_some_iff.mp h
         dsimp only at h
-        split at h <;> obtain ⟨⟨_,_⟩,_,h⟩ := Option.bind_eq_some_iff.mp h <;>
-          obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h <;> cases h
+        split at h
+        · obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+          obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+          cases h
+        · obtain ⟨⟨_,_⟩,_,h⟩ := Option.bind_eq_some_iff.mp h
+          dsimp only at h
+          split at h <;> obtain ⟨⟨_,_⟩,_,h⟩ := Option.bind_eq_some_iff.mp h <;>
+            obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h <;> cases h
       · cases h
     · intro h; cases h
 
@@ -223,13 +248,19 @@ variable {snap : EventText.ModuleSnapshot.Snapshot} (v : Selected snap)
 
 theorem Selected.chosen : OpenLawRoute.decide snap = some (.comparison v) := by
   obtain ⟨q,parsed,s,ready,pins⟩ := v.different
-  have built := (compile_at parsed ready).symm.trans v.built
+  have notPinned : ¬ v.problem.frame.pins := by
+    cases Option.some.inj (parsed.symm.trans v.problem.parsed)
+    cases Option.some.inj (ready.symm.trans v.problem.prepared)
+    exact pins
+  have built := (compile_batch v.problem.parsed v.problem.prepared v.problem.batch
+    v.problem.checked).symm.trans v.built
   unfold OpenLawRoute.decide
   split
   · rename_i _ ok; rw [v.modules] at ok; contradiction
   simp only [dif_pos v.single,Option.attach_eq_some _ ⟨_,v.resolved⟩,Option.bind_eq_bind,
-    Option.bind_some,Option.attach_eq_some _ ⟨_,parsed⟩,
-    Option.attach_eq_some _ ⟨_,ready⟩,dif_neg pins,
+    Option.bind_some,Option.attach_eq_some _ ⟨_,v.problem.parsed⟩,
+    Option.attach_eq_some _ ⟨_,v.problem.prepared⟩,dif_neg notPinned,
+    Option.attach_eq_some _ ⟨_,v.problem.checked⟩,dif_neg v.policy,
     Option.attach_eq_some _ ⟨_,built⟩,Option.attach_eq_some _ ⟨_,v.issued⟩]
   rfl
 
@@ -249,3 +280,41 @@ theorem Selected.unique (w : Selected snap) : v = w := by
 #print axioms Selected.prior
 #print axioms Selected.unique
 end No.OpenLaw.Related
+
+namespace No.OpenLaw.Template
+variable {snap : EventText.ModuleSnapshot.Snapshot} (v : Selected snap)
+
+theorem Selected.chosen : OpenLawRoute.decide snap = some (.permutation v) := by
+  obtain ⟨q,parsed,s,ready,pins⟩ := v.different
+  have notPinned : ¬ v.problem.frame.pins := by
+    cases Option.some.inj (parsed.symm.trans v.problem.parsed)
+    cases Option.some.inj (ready.symm.trans v.problem.prepared)
+    exact pins
+  have built := (compile_at v.problem.parsed v.problem.prepared v.problem.batch
+    v.problem.checked).symm.trans v.built
+  unfold OpenLawRoute.decide
+  split
+  · rename_i _ ok; rw [v.modules] at ok; contradiction
+  simp only [dif_pos v.single,Option.attach_eq_some _ ⟨_,v.resolved⟩,Option.bind_eq_bind,
+    Option.bind_some,Option.attach_eq_some _ ⟨_,v.problem.parsed⟩,
+    Option.attach_eq_some _ ⟨_,v.problem.prepared⟩,dif_neg notPinned,
+    Option.attach_eq_some _ ⟨_,v.problem.checked⟩,dif_pos v.policy,
+    Option.attach_eq_some _ ⟨_,built⟩,Option.attach_eq_some _ ⟨_,v.issued⟩]
+  rfl
+
+include v in
+theorem Selected.prior : OpenLawRoute.dispatch snap = none := by
+  cases h : OpenLawRoute.dispatch snap with
+  | none => rfl
+  | some f =>
+    have same := v.chosen.symm.trans (OpenLawRoute.decide_previous_iff.mpr h)
+    cases same
+
+theorem Selected.unique (w : Selected snap) : v = w := by
+  have same := v.chosen.symm.trans w.chosen
+  cases same
+  rfl
+
+#print axioms Selected.prior
+#print axioms Selected.unique
+end No.OpenLaw.Template

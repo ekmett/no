@@ -29,15 +29,20 @@ structure Problem (src : Source) where
   bounded : menu.bound.1 + frame.binders.length ≤ 32768 ∧ menu.bound.2 + frame.binders.length ≤ 256
   conditions : Conditions menu batch
 
-def compileAt {q : Request} {s : Service q} (parsed : parse src = some q)
-    (prepared : service q = some s) : Option (Problem src) := do
-  let ⟨b,checked⟩ ← (q.claims.foldlM (accept s) {}).attach
+def compileBatch {q : Request} {s : Service q} (parsed : parse src = some q)
+    (prepared : service q = some s) (b : Batch s)
+    (checked : q.claims.foldlM (accept s) {} = some b) : Option (Problem src) := do
   let ⟨(m,left),formed⟩ ← (schedule (supply s) 256 b.guide.val s.result
     Eliminators.Signature.revealLimit).attach
   let limit := m.bound
   if ok : limit.1 + s.binders.length ≤ 32768 ∧ limit.2 + s.binders.length ≤ 256 then
     return ⟨q,parsed,s,prepared,b,checked,m,left,formed,ok,← conditions m b left⟩
   failure
+
+def compileAt {q : Request} {s : Service q} (parsed : parse src = some q)
+    (prepared : service q = some s) : Option (Problem src) := do
+  let ⟨b,checked⟩ ← (q.claims.foldlM (accept s) {}).attach
+  compileBatch parsed prepared b checked
 
 def compile (src : Source) : Option (Problem src) := do
   let ⟨q,parsed⟩ ← (parse src).attach
@@ -48,6 +53,13 @@ theorem compile_at {q : Request} {s : Service q} (parsed : parse src = some q)
     (prepared : service q = some s) : compile src = compileAt parsed prepared := by
   simp only [compile,Option.attach_eq_some _ ⟨_,parsed⟩,
     Option.attach_eq_some _ ⟨_,prepared⟩,Option.bind_eq_bind,Option.bind_some]
+
+theorem compile_batch {q : Request} {s : Service q} (parsed : parse src = some q)
+    (prepared : service q = some s) (b : Batch s)
+    (checked : q.claims.foldlM (accept s) {} = some b) :
+    compile src = compileBatch parsed prepared b checked := by
+  rw [compile_at parsed prepared]
+  simp only [compileAt,Option.attach_eq_some _ ⟨_,checked⟩,Option.bind_eq_bind,Option.bind_some]
 
 #print axioms compile_at
 

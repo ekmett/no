@@ -2884,6 +2884,50 @@ reader : type = sample -o sample -o reading
     run(lean, "--spine-values", source, reject=True, reason="no caller in this plan")
     reject_graph(choices[0][0])
 
+    # Each index appears once under erasure and once live. Rotate the
+    # samples while exchanging i and j. Both positions of the erased
+    # argument must follow the original binder names under substitution.
+    source = root / "probe.no"
+    samples = [f"x{k}" for k in range(7)]
+    xs = " ".join(samples)
+    shifted = " ".join(samples[1:] + samples[:1])
+    inverse = " ".join(samples[-1:] + samples[:-1])
+    probe = "0 k : nat. nat -o nat -o " + "sample -o " * len(samples)
+    domains = f"0 d : probe, 0 i j : nat, 0 {xs} : sample"
+    args = f"d i j {xs}"
+    left = f"(fst (meter {args}))"
+    right = f"(snd (meter d j i {shifted}))"
+    rotating = f"""%use foundation
+sample : type
+voltage : nat -> type
+fault : nat -> type
+probe : type = ({probe}voltage k) & ({probe}fault k)
+%synth meter : 1 d : probe, 1 i j : nat, 1 {xs} : sample. voltage i & voltage j
+rotation : {domains}.
+  eq (voltage i) {left} {right} = {args} => refl (voltage i) {right}
+"""
+    plan_for(rotating)
+    choices = [encode(f"{args} => <fst d i {a} {xs}, fst d j {b} {inverse}>", "meter")
+               for a, b in permutations(("i j", "j i"))]
+    assert choices[0][1] != choices[1][1]
+    for graph, row in choices:
+        readback(row, expected_graph=graph)
+    dag.write_text(choices[0][0])
+    full.write_text(choices[1][1])
+    run(lean, "--link-spine", source, plan, full, dag, reject=True)
+    assert readback() == readback(run(lean, "--spine-values", source))
+
+    # A pin on one projection fixes the whole connected component.
+    source.write_text(rotating + f"""fixed : {domains}.
+  eq (voltage i) (fst d i i j {xs}) {left} = {args} => refl (voltage i) {left}
+""")
+    term.write_text(run(lean, "--spine-proof", source))
+    assert run(check, "--compile-proof", term, source) == choices[0][0]
+    run(lean, "--spine-plan", source, reject=True, reason="no private choice")
+    run(lean, "--verify-closed", source, dag)
+    dag.write_text(choices[1][0])
+    run(lean, "--verify-closed", source, dag, reject=True)
+
     # A recursive operand may run before its sibling spends a token.
     # Both concrete addresses remain eligible in either argument order.
     for ty, nested in [("a -o token -o a", "f (f u {x}) {y}"),

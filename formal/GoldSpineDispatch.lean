@@ -19,12 +19,18 @@ structure Comparison (snap : Snapshot) where
   target : OpenLaw.Related.Target snap service.problem
   active : service.target = some target
 
+structure PermutationPlan (snap : Snapshot) where
+  service : OpenLaw.Template.Selected snap
+  target : OpenLaw.Template.Target snap service.problem
+  active : service.target = some target
+
 inductive Route where
   | file (path : String) (bytes : ByteArray)
   | prior {snap : Snapshot} (t : ModuleApplications.Target snap)
       (built : ModuleApplications.target snap = some t)
   | laws {snap : Snapshot} (p : GoldOpenLaw.Plan snap)
   | comparison {snap : Snapshot} (p : Comparison snap)
+  | permutation {snap : Snapshot} (p : PermutationPlan snap)
   | conflict
   | direct
   | missing
@@ -44,6 +50,10 @@ def choose : Source → Route
       match built : v.target with
       | none => if v.publicCaller.isSome then .direct else .conflict
       | some t => .comparison ⟨v,t,built⟩
+    | some (.permutation v) =>
+      match built : v.target with
+      | none => if v.publicCaller.isSome then .direct else .conflict
+      | some t => .permutation ⟨v,t,built⟩
 
 inductive Claim where
   | existing (claim : GoldModules.Claim)
@@ -56,6 +66,7 @@ def Route.prepare (hash : Suite) (mode : Mode) :
   | .prior t _ => .ok (.existing (GoldModules.classify t),GoldAdmission.prepareReader hash 256 mode t.text)
   | .laws p => .ok (.openLaws,p.reader hash mode)
   | .comparison p => .ok (.openLaws,GoldAdmission.prepareReader hash 256 mode p.target.text)
+  | .permutation p => .ok (.openLaws,GoldAdmission.prepareReader hash 256 mode p.target.text)
   | .conflict => .error OpenLaw.Related.inconsistent
   | .direct => .error OpenLawRoute.determined
   | .missing => .error "invalid, unsupported or oversized application modules"
@@ -63,13 +74,24 @@ def Route.prepare (hash : Suite) (mode : Mode) :
 private def invalidGraph := "invalid or unsupported LF module snapshot or proof graph"
 
 -- The solver is consulted only on a request without a graph.
-def Comparison.assignment {snap : Snapshot} (p : Comparison snap) :
+def assignment (project : String → Option (List Nat)) (solve : Unit → Except String (List Nat)) :
     Option ByteArray → Except String (List Nat)
-  | none => p.target.solve
+  | none => solve ()
   | some graph =>
-    match (GoldSpine.decode graph).bind p.target.project with
+    match (GoldSpine.decode graph).bind project with
     | none => .error invalidGraph
     | some words => .ok words
+
+def Comparison.assignment {snap : Snapshot} (p : Comparison snap) :=
+  GoldSpineDispatch.assignment p.target.project (fun _ => p.target.solve)
+
+def PermutationPlan.assignment {snap : Snapshot} (p : PermutationPlan snap) :=
+  GoldSpineDispatch.assignment p.target.project (fun _ => p.target.solve)
+
+private def writeRecord (hash : Suite) (mode : Mode) (text : String) :
+    Except String (List Nat) → Except String Job
+  | .error reason => .error reason
+  | .ok words => GoldAdmission.prepareWriter hash 256 mode text.toUTF8 (GoldValues.encode words)
 
 def Route.writer (hash : Suite) (mode : Mode) :
     Route → Option ByteArray → Except String Job
@@ -84,17 +106,15 @@ def Route.writer (hash : Suite) (mode : Mode) :
     | none => .error invalidGraph
     | some full => GoldAdmission.prepareWriter hash 256 mode t.text.toUTF8 full.toUTF8
   | .laws p,graph => p.writer hash mode graph
-  | .comparison p,graph =>
-    match p.assignment graph with
-    | .error reason => .error reason
-    | .ok words => GoldAdmission.prepareWriter hash 256 mode p.target.text.toUTF8 (GoldValues.encode words)
+  | .comparison p,graph => writeRecord hash mode p.target.text (p.assignment graph)
+  | .permutation p,graph => writeRecord hash mode p.target.text (p.assignment graph)
   | .conflict,_ => .error OpenLaw.Related.inconsistent
   | .direct,_ => .error OpenLawRoute.determined
   | .missing,none => .error RefinedSourceSolve.Failure.unsupported.message
   | .missing,some _ => .error invalidGraph
 
 def Route.notice (mode : Mode) : Route → Option String
-  | .laws _ | .comparison _ =>
+  | .laws _ | .comparison _ | .permutation _ =>
     let label := match mode with | .plain => "plain" | .padded => "padded"
     some s!"wrote experimental {label} {GoldOpenLaw.claim}. Proofs can disclose witness data.\n"
   | _ => none

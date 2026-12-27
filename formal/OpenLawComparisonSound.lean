@@ -12,21 +12,16 @@ open ChoiceRelation (Valid)
 variable {src : EventText.ModuleSource.Source} {p : Problem src} {snap : Snapshot}
     (t : Target snap p) {words cells js : List Nat} {caller body : Raw}
 
-def recoverSource (slots : Record.Slots) : Option Snapshot := do
-  let (text,lit) ← Tagged.recover 9 slots
-  let snap ← ModuleFrame.decode text
-  guard (snap.entry.path.endsWith ".lno" = lit)
-  return snap
+abbrev recoverSource := RecordIO.recover 9
 
 theorem Target.source : recoverSource t.tape.slots = some snap := by
   rw [t.layout]
-  change recoverSource (t.block.plan.slots ++ Tagged.frame 9 (ModuleFrame.frame snap) snap.entry.path) = _
-  simp [recoverSource,Tagged.roundtrip,ModuleFrame.roundtrip,guard]
+  exact RecordIO.source snap 9 t.block.plan
 
 theorem Target.marker :
     ∃ j, t.tape.slots.getLast? = some (some j) ∧ (j = 9 ∨ j = 10) := by
   rw [t.layout]
-  exact Tagged.marker 9 (Tagged.roundtrip 9 t.block.plan.slots _ _)
+  exact RecordIO.marker t.block.plan 9 (ModuleFrame.frame snap) snap.entry.path
 
 theorem Target.separate :
     OpenLawRoute.OutsidePriorFrames t.tape.slots ∧
@@ -64,19 +59,14 @@ theorem Target.binding :
   exact ChoiceRelation.framed_exact_iff t.built (Tagged.frame_bound 9 (by decide) t.size _)
 
 theorem Target.decode_checked (ok : t.decode words = some caller) :
-    Record.check t.tape words = true := by
-  obtain ⟨_,read,_⟩ := Option.bind_eq_some_iff.mp ok
-  obtain ⟨_,_,valid,_⟩ := Record.checkedValues_iff.mp read
-  exact valid
+    Record.check t.tape words = true :=
+  RecordIO.checked ok
 
 private theorem Target.decodedAt (ready : Record.prepare t.tape words = some cells)
     (ok : Record.check t.tape words = true)
     (found : p.menu.construct (t.block.decode (values cells)) = some body) :
-    t.decode words = some (closeLams p.frame.binders.length body) := by
-  have read := Record.checkedValues_iff.mpr ⟨_,ready,ok,rfl⟩
-  simp [decode,read,values] at found ⊢
-  rw [found]
-  rfl
+    t.decode words = some (closeLams p.frame.binders.length body) :=
+  RecordIO.decoded ready ok found
 
 theorem Target.sound (ok : Record.check t.tape words = true) :
     ∃ body, p.menu.Allows body ∧
@@ -116,8 +106,8 @@ theorem Target.complete (picked : p.menu.choices body = some js)
 
 theorem Target.project_iff {dag : String} : t.project dag = some words ↔
     ∃ r : Reading p.request dag, OpenLaw.read p.request dag = some r ∧
-      t.decode words = some r.raw.term := by
-  simp only [project,Option.bind_eq_bind,Option.bind_eq_some_iff,t.inverse]
+      t.decode words = some r.raw.term :=
+  RecordIO.project_iff t.inverse
 
 theorem Target.projected {dag : String} (ok : t.project dag = some words) :
     ∃ r : Reading p.request dag, OpenLaw.read p.request dag = some r ∧

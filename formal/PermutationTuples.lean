@@ -114,6 +114,33 @@ private theorem columns_iff (fit : ∀ c ∈ cs, c.Fits n) (perm : xs.Perm (List
     simpa only [List.getElem?_eq_getElem u,List.getElem?_eq_getElem v,List.getElem_map,
       Option.some.injEq] using hit
 
+-- The same columns feed the arithmetic plan. No move is selected at
+-- this stage, even when every supply position has a different type.
+abbrev Column (α : Type) := List (Option α × Option Nat)
+
+def supplies (n : Nat) (cs : List (Aligned α)) : List (Column α) :=
+  (List.range n).map (supplyColumn cs)
+
+def demands (n : Nat) (cs : List (Aligned α)) : List (Column α) :=
+  (List.range n).map (demandColumn cs)
+
+theorem assigned_iff (fit : ∀ c ∈ cs, c.Fits n) :
+    Assigned (supplies n cs) (demands n cs) xs ↔ Solution n cs xs := by
+  simp only [Assigned,supplies,demands,List.length_map,List.length_range,matches_iff]
+  have read (perm : xs.Perm (List.range n)) :
+      xs.map (fun j => ((List.range n).map (supplyColumn cs))[j]?) =
+        (xs.map (supplyColumn cs)).map some := by
+    rw [List.map_map]
+    refine List.map_congr_left (fun j h => ?_)
+    have lt := List.mem_range.mp (perm.subset h)
+    simp [List.getElem?_range lt]
+  refine ⟨fun h => (columns_iff fit h.2).mp ?_,fun sol => ⟨?_,sol.1⟩⟩
+  · rw [read h.2] at h
+    simpa [List.filterMap_map,Function.comp_def] using congrArg (List.filterMap id) h.1
+  · rw [read sol.1,(columns_iff fit sol.1).mpr sol]
+
+#print axioms assigned_iff
+
 variable [DecidableEq α]
 
 def propose (n : Nat) (cs : List (Aligned α)) : Option (List Nat) := do

@@ -45,6 +45,7 @@ private structure Seed where
   grade : Grade
   ty : Raw
   nodes : Nat
+  earlier : Nat
 
 private structure Context where
   heads : Array Seed
@@ -53,18 +54,27 @@ private structure Context where
 
 -- A binder's domain is relative to the older part of the telescope.
 -- Lift it once to the whole scope before making any projections.
-private def context (bs : Eliminators.Telescope) : Work Context := do
+private def context (bs : Eliminators.Telescope) (grouped : Bool) : Work Context := do
   let n := bs.length
   guard (n < 256)
   spend n
-  let mut heads := #[]
+  let mut heads : Array Seed := #[]
   let mut live := 0
   for ((q,a),j) in bs.zipIdx do
     let i := n-1-j
     let some left := visit a 32768 | failure
     let nodes := 32768-left
     spend nodes
-    heads := heads.push ⟨i,q,lift (i+1) 0 a,nodes⟩
+    let ty := lift (i+1) 0 a
+    -- A representative takes the earliest still available member
+    -- of each exact linear domain. The ordinary collector keeps
+    -- every original position, in the same order and at the same cost.
+    let mut earlier := 0
+    if grouped && q == .one then
+      spend ((nodes+1)*(heads.size+1))
+      for v in heads do
+        if v.grade == .one && v.ty == ty then earlier := earlier + 2^v.id
+    heads := heads.push ⟨i,q,ty,nodes,earlier⟩
     if q == .one then live := live + 2^i
   return ⟨heads,live,256-n⟩
 
@@ -150,6 +160,9 @@ private def collect (ctx : Context) :
     let mut out := out
     for v in ctx.heads do
       let some left := take v.grade v.id stock | continue
+      -- Erased arguments have no live stock and preserve every
+      -- possible address. They are fixed syntax in a template.
+      if v.earlier != 0 && (v.earlier &&& stock.getD 0) != 0 then continue
       let t := Term.mk (.var v.id) v.ty left 1 1 v.nodes (1+ctx.heads.size+v.nodes)
       out ← collect ctx d g stock (some t) out
     return out
@@ -181,9 +194,9 @@ variable {q : Request}
 
 -- Hashing is used only to check distinctness after validation. Branch
 -- ordinals follow source and projection order, never hash iteration.
-def verified (s : Service q) (a : Raw) : Work (List {t : Raw // s.Branch a t}) := do
+private def checked (grouped : Bool) (s : Service q) (a : Raw) : Work (List {t : Raw // s.Branch a t}) := do
   let some left := visit a 32768 | failure
-  let ctx ← context s.binders
+  let ctx ← context s.binders grouped
   let active := some ctx.live
   let root ← request a (32768-left) active [] 0
   let terms ← collect ctx (2*ctx.depth) root active none #[]
@@ -195,6 +208,21 @@ def verified (s : Service q) (a : Raw) : Work (List {t : Raw // s.Branch a t}) :
     let some ⟨proof⟩ := s.branch a t.raw | continue
     checked := (⟨t.raw,proof⟩ : {x : Raw // s.Branch a x}) :: checked
   return checked.reverse
+
+def verified (s : Service q) (a : Raw) : Work (List {t : Raw // s.Branch a t}) :=
+  checked false s a
+
+-- A second checked skeleton makes this leaf ineligible. In particular,
+-- never discard distinct projections from one reusable or linear head.
+def representative (s : Service q) (a : Raw) (fuel : Nat) :
+    Option ({t : Raw // s.Branch a t} × Nat) := do
+  let ([x],used) ← ((checked true s a).run fuel).run 0 | failure
+  return (x,fuel-used)
+
+theorem representative_left {s : Service q} {a fuel left} {x : {t : Raw // s.Branch a t}}
+    (ok : representative s a fuel = some (x,left)) : left ≤ fuel := by
+  obtain ⟨⟨_ | ⟨_,_ | _⟩,_⟩,_,hit⟩ := Option.bind_eq_some_iff.mp ok <;> cases hit
+  exact Nat.sub_le ..
 
 -- Retained terms are paid for by the existing replay charge.
 -- Use the loop invariant directly without another pass at runtime.
@@ -223,7 +251,7 @@ private theorem accumulated {α : Type} (fuel : Nat) {used spent : Nat}
 private theorem verified_bound {s : Service q} {a fuel terms used}
     (hit : ((verified s a).run fuel).run 0 = some (terms,used)) :
     terms.length ≤ fuel := by
-  unfold verified at hit
+  unfold verified checked at hit
   split at hit <;> try contradiction
   simp only [ReaderT.run_bind,StateT.run_bind,Option.bind_eq_bind,Option.bind_eq_some_iff] at hit
   obtain ⟨⟨ctx,_⟩,_,⟨root,_⟩,_,⟨ts,n⟩,_,⟨ys,spent⟩,ok,eq⟩ := hit
@@ -280,4 +308,5 @@ theorem catalog_bounded {s : Service q} {a : Raw} {fuel left : Nat} {c : Catalog
 #print axioms catalog_bounded
 #print axioms catalog
 #print axioms catalog_left
+#print axioms Branches.representative
 end No.OpenLaw

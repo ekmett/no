@@ -40,11 +40,11 @@ private theorem variable_slot (slot : free p i) : capacity p i = 8 * HonestWidth
   unfold free at slot
   simp [capacity,slot,FirstFailure.bitlen]
 
-private structure Slice (p : Plan) (i : Nat) (ss : Slots) (gs : List Gate) : Prop where
+structure Slice (p : Plan) (i : Nat) (ss : Slots) (gs : List Gate) : Prop where
   slot : ∀ j k, ss[j]? = some k → p.slots[i+j]? = some k
   gates : gs ⊆ p.gates
 
-private theorem Slice.split (h : Slice p i (ss ++ ts) (gs ++ hs)) :
+theorem Slice.split (h : Slice p i (ss ++ ts) (gs ++ hs)) :
     Slice p i ss gs ∧ Slice p (i+ss.length) ts hs := by
   constructor
   · refine ⟨fun j k hit => h.slot j k ?_,fun _ mem => h.gates (List.mem_append_left _ mem)⟩
@@ -58,22 +58,23 @@ private theorem Slice.split (h : Slice p i (ss ++ ts) (gs ++ hs)) :
 private def Paid (p : Plan) (f : Nat → Nat) (gs : List Gate) :=
   ∀ g ∈ gs, Affordable f g ∧ Writes p f g
 
-private def Covers (p : Plan) (i : Nat) (ss : Slots) (gs : List Gate) :=
-  ∃ f : Nat → Nat, (∀ j, i ≤ j → j < i+ss.length → capacity p j ≤ f j) ∧
+def Covers (p : Plan) (i : Nat) (ss : Slots) (gs : List Gate) :=
+  ∃ f : Nat → Nat, (∀ j, i ≤ j → j < i+ss.length → capacity p j ≤ f j ∧ f j ≤ 248) ∧
     ∀ r, (∀ j, i ≤ j → j < i+ss.length → r j = f j) → Paid p r gs
 
 private theorem locally {f : Nat → Nat}
     (inside : PermutationTape.Inside i (i+ss.length) gs)
     (cap : ∀ j, i ≤ j → j < i+ss.length → capacity p j ≤ f j)
+    (small : ∀ j, i ≤ j → j < i+ss.length → f j ≤ 248)
     (ok : Paid p f gs) : Covers p i ss gs := by
-  refine ⟨f,cap,?_⟩
+  refine ⟨f,fun j l r => ⟨cap j l r,small j l r⟩,?_⟩
   intro r agrees g hit
   have same : ∀ j ∈ g.reads, r j = f j := fun j mem =>
     agrees j (inside _ hit j mem).1 (inside _ hit j mem).2
   have h := ok g hit
   cases g <;> simp [Gate.reads] at same <;> simp_all [Affordable,Writes]
 
-private theorem Covers.append (l : Covers p i ss gs) (r : Covers p (i+ss.length) ts hs) :
+theorem Covers.append (l : Covers p i ss gs) (r : Covers p (i+ss.length) ts hs) :
     Covers p i (ss ++ ts) (gs ++ hs) := by
   obtain ⟨f,lf,lg⟩ := l
   obtain ⟨g,rf,rg⟩ := r
@@ -99,7 +100,7 @@ private theorem choice {ns : List Nat} {b : ChoiceTape.Block} {ws xs : List Nat}
     have pin := h.slot _ _ slot
     rw [Nat.add_sub_of_le le] at pin
     exact ⟨pin,narrow _ (h.gates row) k pin⟩
-  refine locally (f:=fun _ => 248) (ChoiceTape.local_addresses emitted) ?_ ?_
+  refine locally (f:=fun _ => 248) (ChoiceTape.local_addresses emitted) ?_ (fun _ _ _ => Nat.le_refl _) ?_
   · intro j lo hi
     obtain ⟨k,m,_,_,before,row,slot,atJ⟩ := (ChoiceTape.row_shape emitted).2 (j-i) (by omega)
     obtain ⟨pin,small⟩ := fact _ _ before row slot
@@ -231,12 +232,13 @@ private theorem sums (shape : PermutationTape.Sums i n j ss gs)
     · exact limits _ (by omega) splitAt
     exact after _ (by omega) (by omega)
 
-private theorem permutation {b : PermutationTape.Block} {supply demand : List PlanTree.Label}
+theorem permutation {α : Type} [DecidableEq α] {b : PermutationTape.Block}
+    {supply demand : List α}
     (emitted : PermutationTape.build supply demand i = some b)
-    (h : Slice p i b.slots b.gates) (narrow : Narrow p) : Covers p i b.slots b.gates := by
+    (h : Slice p i b.slots b.gates) (narrow : demand.length ≤ 120 ∨ Narrow p) : Covers p i b.slots b.gates := by
   rcases PermutationTape.shape emitted with ⟨ss,gg⟩|⟨ss,gs,pos,slots,gates,shape,room⟩
   · rw [ss,gg]
-    exact ⟨capacity p,fun _ _ _ => Nat.le_refl _,fun _ _ _ mem => nomatch mem⟩
+    exact ⟨capacity p,by simp; intros; omega,fun _ _ _ mem => nomatch mem⟩
   let n := demand.length
   let base := i+1+2*n
   have pin : p.slots[i]? = some (some (2^(n-1))) := by
@@ -246,7 +248,10 @@ private theorem permutation {b : PermutationTape.Block} {supply demand : List Pl
     apply h.gates
     rw [gates]
     exact List.mem_append_left _ (List.mem_map.mpr ⟨k,List.mem_range.mpr hk,rfl⟩)
-  have bound : 2^(n-1) < 2^120 := narrow _ (row 0 pos) _ pin
+  have bound : 2^(n-1) < 2^120 := by
+    rcases narrow with limit | small
+    · exact Nat.pow_lt_pow_right (by decide) (show demand.length - 1 < 120 by omega)
+    exact small _ (row 0 pos) _ pin
   have small : n ≤ 120 := by
     by_cases ok : n ≤ 120
     · exact ok
@@ -274,7 +279,7 @@ private theorem permutation {b : PermutationTape.Block} {supply demand : List Pl
   simp only [List.length_cons,List.length_replicate] at tail
   rw [Nat.add_comm _ 1,← Nat.add_assoc] at tail
   obtain ⟨caps,paid⟩ := sums shape small tail input (Nat.le_refl _) (by omega)
-  refine locally (f:=step base) (PermutationTape.local_addresses emitted) ?_ ?_
+  refine locally (f:=step base) (PermutationTape.local_addresses emitted) ?_ ?_ ?_
   · intro j lo hi
     rw [slots,List.length_cons,List.length_append,List.length_replicate] at hi
     unfold step
@@ -287,6 +292,10 @@ private theorem permutation {b : PermutationTape.Block} {supply demand : List Pl
       have done := caps j (by omega) (by omega)
       change capacity p j ≤ step base j at done
       rwa [step,if_neg later] at done
+  · intro z _ hi
+    rw [slots,List.length_cons,List.length_append,List.length_replicate] at hi
+    unfold step base n
+    split <;> omega
   rw [gates,Paid,List.forall_mem_append]
   refine ⟨?_,paid⟩
   intro g mem
@@ -302,22 +311,37 @@ private theorem cover {ws xs term draft} (placed : PlanTree.Placement i ss gs te
   induction placed with
   | leaf _ heads ports =>
     obtain ⟨l,r⟩ := h.split
-    exact (choice heads l small binding valid).append (permutation ports r small)
+    exact (choice heads l small binding valid).append (permutation ports r (.inr small))
   | both _ _ left right =>
     obtain ⟨l,r⟩ := h.split
     exact (left l).append (right r)
   | bind _ _ ih => exact ih h
 
-private theorem ends (gates : p.gates = gs)
+theorem Covers.literals {ks : List Nat} (h : Slice p i (ks.map some) [])
+    (small : ∀ k ∈ ks, k < 2^248) : Covers p i (ks.map some) [] := by
+  refine ⟨fun _ => 248,?_,fun _ _ _ mem => nomatch mem⟩
+  intro j lo hi
+  rw [List.length_map] at hi
+  have lt : j-i < ks.length := by omega
+  have pin := h.slot (j-i) _ (by simp [List.getElem?_eq_getElem lt] :
+    (ks.map some)[j-i]? = some (some ks[j-i]))
+  rw [Nat.add_sub_of_le lo] at pin
+  exact ⟨literal (w:=31) pin (small _ (List.getElem_mem lt)),Nat.le_refl _⟩
+
+-- Additional comparisons read only the covered slots and do not
+-- introduce any new replay definitions.
+theorem Covers.ends {more : List Gate} (gates : p.gates = gs ++ more)
+    (insideMore : ∀ g ∈ more, ∀ j ∈ g.reads, j < ss.length)
+    (compare : ∀ g ∈ more, (∃ x y, g = .eq x y) ∨ ∃ k, g = .add k k k)
     (cover : Covers p 0 ss gs) : GoldTrial.cap p = 0 := by
   obtain ⟨f,inside,valid⟩ := cover
   let bound := fun j => if j < ss.length then f j else capacity p j
   have size (j : Nat) : capacity p j ≤ bound j := by
     unfold bound
     split
-    · exact inside j (Nat.zero_le _) (by omega)
+    · exact (inside j (Nat.zero_le _) (by omega)).1
     exact Nat.le_refl _
-  apply envelope bound
+  apply envelope_residual bound
   · intro j _
     exact Nat.le_trans (Nat.le_max_left ..) (size j)
   · intro j k pin
@@ -325,7 +349,20 @@ private theorem ends (gates : p.gates = gs)
     simp only [capacity,pin,Option.join_some,Option.getD_some,Nat.max_le] at h
     exact h.2
   rw [gates]
-  exact valid bound (by intro j _ hi; exact if_pos (by omega))
+  intro g hg
+  rcases List.mem_append.mp hg with old | extra
+  · have h := valid bound (by intro j _ hi; exact if_pos (by omega)) g old
+    exact ⟨h.1,.inl h.2⟩
+  have small (j) (atJ : j ∈ g.reads) : bound j ≤ 248 := by
+    have lt := insideMore g extra j atJ
+    rw [show bound j = f j from if_pos lt]
+    exact (inside _ (Nat.zero_le _) (by omega)).2
+  rcases compare g extra with ⟨x,y,rfl⟩ | ⟨k,rfl⟩
+  · have left := small x (by simp [Gate.reads])
+    have right := small y (by simp [Gate.reads])
+    exact ⟨⟨by omega,by omega⟩,.inl trivial⟩
+  · have low := small k (by simp [Gate.reads])
+    exact ⟨⟨by omega,by omega,by omega⟩,.inr ⟨_,rfl⟩⟩
 
 variable {path src : String} {t : Applications.Target src path} {q : PlanTree.Program t.header}
 
@@ -344,13 +381,16 @@ theorem zero (mixed : t.program = .mixed q) (small : Narrow t.program.tape) :
       rwa [slots,Nat.zero_add,List.getElem?_append_left (List.getElem?_eq_some_iff.mp hit).choose]
     · rw [gates]
       exact List.Subset.refl _
-  exact ends gates (cover shape here small bind pass)
+  exact (cover shape here small bind pass).ends (more:=[]) (by simpa using gates)
+    (by simp) (by simp)
 
 theorem padded (built : Applications.target src path = some t) (mixed : t.program = .mixed q)
     (small : Narrow t.program.tape) (hash : NativeFri.Suite) :
     Prepared path src hash .padded :=
   prepared built mixed hash (.inr (.inl (zero mixed small)))
 
+#print axioms permutation
+#print axioms Covers.ends
 #print axioms zero
 #print axioms padded
 end No.IndexedAdmission

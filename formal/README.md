@@ -2436,6 +2436,46 @@ conflict result entails that no record exists. [Graph projection and
 text replay](OpenLawComparisonCallerSound.lean) preserve the supplied
 caller independently of source search.
 
+For larger comparisons, the [capacity test](OpenLawOrbit.lean) counts
+the full set of type-preserving permutations before collecting any
+branches. The product of the factorials of the linear type multiplicities
+gives the number `w` of distinct checked terms per free template by
+`Example.support` and the [order count](PermutationOrbit.lean). This
+counts terms before the equations apply. It makes no assumption that
+bounded search could enumerate them all. The explicit layout needs
+at least `w + max(0, w - 2)` slots per free leaf for selectors and
+partial sums, plus fixed leaves, the shared one and the source frame.
+When there is a free leaf, `w > 1`, the count exceeds 4,096 and the
+linear operand types pass the independence check, the compiler selects
+the permutation representation.
+
+The [collector](OpenLawBranches.lean) tries the first available linear
+address in each exact lifted domain, including at function heads.
+[Extraction](OpenLawGeneralize.lean) requires one representative per
+free leaf. [Filling](OpenLawTemplateTyping.lean) preserves ordered
+reads in the original mixed telescope. A varying operand must have
+grade one and a result type independent of its value. Fixed operands
+may contain erased reads. [Comparison](OpenLawTemplateLabels.lean)
+applies the actual substitution to those reads too. The transformed
+expression shapes must agree before comparing addresses.
+
+[Assembly](OpenLawGrid.lean) uses one order per output leaf. A literal
+in an [equation](OpenLawOrder.lean) supplies its own pinned order.
+[Sharing](PermutationShared.lean) can make a connected component
+entirely public. [Publication](OpenLawTemplateTarget.lean) checks
+the empty assignment directly if there are no private slots.
+Otherwise the framed plan uses tags 11 and 12 and preserves exact
+caller readback independently of [search](PermutationProposal.lean).
+
+[Permutation preflight](PermutationLayout.lean) allows up to 4,096 rows,
+4,096 supply positions in total, 256 per row and 16,384 observations.
+Repeated endpoint references count against a total width of 32,768.
+For every emitted permutation target, [`Target.total`](OpenLawTemplateTargetSound.lean)
+proves the default 50,000,000-unit proposal budget suffices to produce a
+checked assignment or establish inconsistency. This concerns the compiled
+family of orders only. It does not turn a failure to form a plan into an
+LF nonexistence result.
+
 #### Equality constraints between finite choices
 
 The [finite relation](ChoiceRows.lean) selects one original position per
@@ -3494,6 +3534,37 @@ the same public trailer. The bounds are 256 positions per row, 4,096 rows,
 counting repetitions, plus the physical slot and gate limits. The caller
 must reserve space for the trailer. [A conflicting cycle](PermutationExamples.lean)
 compiles and rejects every record without consulting a search procedure.
+
+[PermutationShared.lean](PermutationShared.lean) first tries to represent
+each connected set of rows by one order. It aligns the supply addresses,
+checks coverage in source order, and checks every observation in the
+common coordinates. Each address then carries a column of types, one per
+row, including the position required by any pin. Only equal column
+multiplicities permit this representation. If the structural checks
+fail, the original power comparisons above still apply.
+
+[PermutationDigits.lean](PermutationDigits.lean) numbers the remaining
+matching addresses in original order. A class of size `n` contributes
+successive bases `n` through `1` at its demand positions. Base one costs
+nothing. Each other digit needs three slots and one addition. Constructing
+and reading these digits take at most quadratically many column comparisons
+per component. No table of permutations or factorial-sized ordinal is needed.
+
+[PermutationSharedSound.lean](PermutationSharedSound.lean) proves that
+both representations recover the original orders and the exact record.
+Successful compression already establishes existence by taking each first
+available address. The public source need not determine which valid order
+was used. With no private slots, the empty record decides existence and
+the result is unique. [The controls](PermutationSharedCases.lean) include
+independent components, pins and incompatible joint types.
+
+[PermutationAdmission.lean](PermutationAdmission.lean) proves native
+padded admission for the digit layout with a bounded trailer.
+[PermutationNarrow.lean](PermutationNarrow.lean) proves the same cap
+bound for power comparisons with at most 120 positions per row. The
+actual text must still pass decoding. At positive cap the lowered
+layout, including its public binding, must itself round-trip within
+the ordinary limits. Admission does not guarantee a successful draw.
 
 [Spine.lean](Spine.lean) turns the selected order into a closed
 application of the fixed function. `Spine.projected` proves that

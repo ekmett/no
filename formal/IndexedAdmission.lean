@@ -14,7 +14,7 @@ open Applications (Target target)
 
 def Ring (gs : List Gate) := ∀ g ∈ gs, Compare.Ring g
 
-private theorem Ring.append {gs hs} (l : Ring gs) (r : Ring hs) : Ring (gs ++ hs) :=
+theorem Ring.append {gs hs} (l : Ring gs) (r : Ring hs) : Ring (gs ++ hs) :=
   List.forall_mem_append.mpr ⟨l,r⟩
 
 private theorem chain_ring (target i x : Nat) (xs : List Nat) :
@@ -34,7 +34,7 @@ private theorem sums_ring {i n j ss gs} (shape : PermutationTape.Sums i n j ss g
   | done => simp [Ring]
   | group _ _ _ ih => exact Ring.append (chain_ring _ _ _ _) ih
 
-private theorem perm_ring {α} [DecidableEq α] {xs ys : List α} {i b}
+theorem perm_ring {α} [DecidableEq α] {xs ys : List α} {i b}
     (hit : PermutationTape.build xs ys i = some b) : Ring b.gates := by
   rcases PermutationTape.shape hit with ⟨_,e⟩|⟨_,_,_,_,e,shape,_⟩
   · simp [Ring,e]
@@ -44,7 +44,7 @@ private theorem perm_ring {α} [DecidableEq α] {xs ys : List α} {i b}
   obtain ⟨_,_,rfl⟩ := List.mem_map.mp mem
   trivial
 
-private theorem choice_ring {ns i b} (hit : ChoiceTape.build ns i = some b) : Ring b.gates := by
+theorem choice_ring {ns i b} (hit : ChoiceTape.build ns i = some b) : Ring b.gates := by
   intro g mem
   obtain ⟨_,_,_,_,rfl,_⟩ := (ChoiceTape.row_shape hit).1 g mem
   trivial
@@ -92,21 +92,31 @@ def Ready (t : Target src path) (mode : Mode) : Prop :=
     let q := LimbCompiler.layout t.text t.program.tape
     TextRecord.decodePlan (Compare.render q) = some q
 
+theorem available_tape {text : String} {tape : Plan}
+    (decoded : TextRecord.decodePlan text = some tape)
+    (ok : Compare.supported tape) (size : ProtectedSetup.Limits tape)
+    (same : Compare.compile tape = tape) (mode : Mode) :
+    GoldLFSearch.Available mode text ↔
+      mode = .plain ∨ GoldTrial.cap tape = 0 ∨
+        let q := LimbCompiler.layout text tape
+        TextRecord.decodePlan (Compare.render q) = some q := by
+  cases mode with
+  | plain =>
+    obtain ⟨_,eq⟩ := GoldLFSearch.plain_source decoded ok size
+    simp [GoldLFSearch.Available,eq]
+  | padded =>
+    rw [GoldLFSearch.Available,Option.isSome_iff_exists]
+    by_cases zero : GoldTrial.cap tape = 0
+    · obtain ⟨r,found,_⟩ := GoldRelative.native_route decoded
+        ⟨ok,size,zero⟩ .padded
+      exact iff_of_true ⟨r,found⟩ (.inr (.inl zero))
+    rw [GoldAdmission.select_positive_iff decoded (Nat.pos_of_ne_zero zero)]
+    simp [ok,same,zero]
+
 theorem available (mixed : t.program = .mixed p) (mode : Mode) :
     GoldLFSearch.Available mode t.text ↔ Ready t mode := by
   have b := bounds mixed
-  cases mode with
-  | plain =>
-    obtain ⟨_,eq⟩ := GoldLFSearch.plain_source t.decoded b.supported b.limits
-    simp [GoldLFSearch.Available,eq,Ready]
-  | padded =>
-    rw [GoldLFSearch.Available,Option.isSome_iff_exists]
-    by_cases zero : GoldTrial.cap t.program.tape = 0
-    · obtain ⟨r,found,_⟩ := GoldRelative.native_route t.decoded
-        ⟨b.supported,b.limits,zero⟩ .padded
-      exact iff_of_true ⟨r,found⟩ (.inr (.inl zero))
-    rw [GoldAdmission.select_positive_iff t.decoded (Nat.pos_of_ne_zero zero)]
-    simp [b.supported,b.unchanged,Ready,zero]
+  exact available_tape t.decoded b.supported b.limits b.unchanged mode
 
 variable (built : target src path = some t) (mixed : t.program = .mixed p)
 include built mixed

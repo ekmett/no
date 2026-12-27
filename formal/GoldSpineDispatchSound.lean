@@ -140,13 +140,50 @@ theorem incompatible (v : OpenLaw.Related.Selected snap) (no : v.target = none)
 
 #print axioms incompatible
 
--- The same public verdict has exactly two origins, both requiring
--- the source-selected arithmetic statement. No graph enters this test.
+theorem permutation (p : PermutationPlan snap) : choose (.modules snap) = .permutation p := by
+  have chosen := p.service.chosen
+  rw [choose]
+  split <;> rename_i h <;> cases h.symm.trans chosen
+  split <;> rename_i hit <;> cases hit.symm.trans p.active
+  rfl
+
+theorem permutation_public (v : OpenLaw.Template.Selected snap) (no : v.target = none) :
+    choose (.modules snap) = if v.publicCaller.isSome then .direct else .conflict := by
+  have chosen := v.chosen
+  rw [choose]
+  split <;> rename_i h <;> cases h.symm.trans chosen
+  split <;> rename_i hit <;> cases hit.symm.trans no
+  rfl
+
+theorem permutation_refused (v : OpenLaw.Template.Selected snap) (no : v.target = none)
+    (graph : Option ByteArray) :
+    let r := choose (.modules snap)
+    let reason := if v.publicCaller.isSome then OpenLawRoute.determined else OpenLaw.Template.inconsistent
+    r.stop = some reason ∧ r.prepare hash mode = .error reason ∧
+      r.writer hash mode graph = .error reason := by
+  rw [permutation_public v no]
+  split <;> exact ⟨rfl,rfl,rfl⟩
+
+theorem assignment_graph_iff (project : String → Option (List Nat))
+    (solve : Unit → Except String (List Nat)) {graph : ByteArray} {words : List Nat} :
+    assignment project solve (some graph) = .ok words ↔
+    ∃ dag, GoldSpine.Original graph dag ∧ project dag = some words := by
+  rw [assignment]
+  generalize done : (GoldSpine.decode graph).bind project = work
+  simp only [← GoldSpine.decode_iff,← Option.bind_eq_some_iff,done]
+  cases work <;> simp
+
+#print axioms permutation
+#print axioms permutation_refused
+#print axioms assignment_graph_iff
+
+-- Every open verdict requires a source-selected statement.
 theorem report_iff {reader : GoldVerifierInput.Read} :
     (choose s).prepare hash mode = .ok (.openLaws,reader) ↔
       ∃ snap, s = .modules snap ∧
         ((∃ p : GoldOpenLaw.Plan snap, reader = p.reader hash mode) ∨
-          ∃ p : Comparison snap, reader = GoldAdmission.prepareReader hash 256 mode p.target.text) := by
+          (∃ p : Comparison snap, reader = GoldAdmission.prepareReader hash 256 mode p.target.text) ∨
+          ∃ p : PermutationPlan snap, reader = GoldAdmission.prepareReader hash 256 mode p.target.text) := by
   constructor
   · intro ready
     by_cases old : Previous s
@@ -182,10 +219,20 @@ theorem report_iff {reader : GoldVerifierInput.Read} :
           | some t =>
             let p : Comparison snap := ⟨v,t,out⟩
             rw [comparison p,Route.prepare] at ready
-            exact .inr ⟨p,(Prod.mk.inj (Except.ok.inj ready)).2.symm⟩
-  · rintro ⟨snap,rfl,⟨p,rfl⟩|⟨p,rfl⟩⟩
+            exact .inr (.inl ⟨p,(Prod.mk.inj (Except.ok.inj ready)).2.symm⟩)
+        | permutation v =>
+          cases out : v.target with
+          | none =>
+            rw [permutation_public v out] at ready
+            split at ready <;> contradiction
+          | some t =>
+            let p : PermutationPlan snap := ⟨v,t,out⟩
+            rw [permutation p,Route.prepare] at ready
+            exact .inr (.inr ⟨p,(Prod.mk.inj (Except.ok.inj ready)).2.symm⟩)
+  · rintro ⟨snap,rfl,⟨p,rfl⟩|⟨p,rfl⟩|⟨p,rfl⟩⟩
     · exact (picked hash mode p none).1
     · rw [comparison p]; rfl
+    · rw [permutation p]; rfl
 
 open GoldFinish (Observer)
 open NativeWorld (hashes)
