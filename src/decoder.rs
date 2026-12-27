@@ -143,7 +143,22 @@ pub(crate) fn allowance(prefix: usize) -> (usize, usize) {
     (unit.saturating_mul(2), unit.saturating_mul(CEILING / FIRST))
 }
 
+pub(crate) struct PathPrefix {
+    choices: Box<[(usize, usize)]>,
+    prelude: usize,
+    effort: usize,
+    height: usize,
+    incomplete: bool,
+}
+impl PathPrefix {
+    pub(crate) fn len(&self) -> usize {
+        self.choices.len()
+    }
+}
+
 pub struct Decoder {
+    prefix: Vec<(usize, usize)>,
+    recording: bool,
     range: Option<crate::range::Range>,
     weights: HashMap<String, u32>,
     random: Option<(Tape, Draw)>,
@@ -188,6 +203,8 @@ impl Decoder {
             return Err("expected a binary prefix".to_string());
         }
         Ok(Self {
+            prefix: Vec::new(),
+            recording: false,
             range: (walk.finite || !matches!(walk.mode, Mode::Address(_)))
                 .then(crate::range::Range::new),
             limit: if let Mode::Tree(n) = walk.mode {
@@ -229,6 +246,112 @@ impl Decoder {
             #[cfg(all(test, feature = "bench"))]
             requests: range_law::requests(),
         })
+    }
+
+    // A bounded log is enough to qualify a reusable prefix. Longer
+    // paths remain ordinary cold probes, with all choices intact.
+    fn record(&mut self, n: usize, i: usize) {
+        if self.recording {
+            if self.prefix.len() < crate::lf::MAX_CHECK_DEPTH {
+                self.prefix.push((n, i));
+            } else {
+                self.recording = false;
+            }
+        }
+    }
+
+    pub(crate) fn begin_prefix(&mut self) {
+        self.recording = true;
+    }
+
+    pub(crate) fn path_prefix(
+        &mut self,
+        k: &crate::lf::Kernel,
+        previous: &mut Option<Vec<(usize, usize)>>,
+    ) -> Option<PathPrefix> {
+        if !std::mem::take(&mut self.recording)
+            || self.pending != 0
+            || self.deferred
+            || self.rejected.is_some()
+        {
+            return None;
+        }
+        // Alternate the same two bounded buffers through misses. Once
+        // the semantic prefix repeats, move it into the checkpoint.
+        if previous.as_ref() != Some(&self.prefix) {
+            std::mem::swap(&mut self.prefix, previous.get_or_insert_with(Vec::new));
+            return None;
+        }
+        let choices = previous.take()?.into_boxed_slice();
+        let effort = match self.origin {
+            Some(start) => start.checked_sub(k.available_steps())?,
+            None => 0,
+        };
+        let prelude = self
+            .start
+            .checked_sub(k.remaining_steps())?
+            .checked_sub(effort)?;
+        Some(PathPrefix {
+            choices,
+            prelude,
+            effort,
+            height: self.height,
+            incomplete: self.incomplete,
+        })
+    }
+
+    // Reconstruct the *current* cylinder. Cached preferences are never
+    // used to resolve a fresh decision.
+    pub(crate) fn seek(
+        &mut self,
+        prefix: &PathPrefix,
+        k: &mut crate::lf::Kernel,
+        charge: usize,
+    ) -> bool {
+        if !self.ordinary
+            || self.used != 0
+            || self.origin.is_some()
+            || (self.progressive && self.height < prefix.height)
+        {
+            return false;
+        }
+        let mut range = crate::range::Range::new();
+        let mut bits = self.bits.iter();
+        // A range selection takes at most 32 input bits and each
+        // boundary search needs at most 30 comparisons. Charge the
+        // decisions inspected even on a miss. No stale choice can
+        // move the real decoder until the entire replay succeeds.
+        if k.available_steps() <= prefix.len() {
+            return false;
+        }
+        for (step, &(n, i)) in prefix.choices.iter().enumerate() {
+            if range.select(n, &[], || bits.next().map(|&b| b == b'1')) != Some(i) {
+                k.charge(step + 1);
+                return false;
+            }
+        }
+        let used = self.bits.len() - bits.len();
+        // Charge actual work against the shared balance. The active
+        // watchdog also sees the cost of the original prefix, including
+        // the allowance earned before its first split.
+        k.charge(charge);
+        if !prefix.choices.is_empty() {
+            let (first, ceiling) = allowance(prefix.prelude);
+            self.quantum = self.quantum.max(first.min(self.ceiling));
+            self.ceiling = self.ceiling.min(ceiling);
+            for _ in 1..prefix.choices.len() {
+                self.advance();
+            }
+            let mut left = k.remaining_steps();
+            self.resume(&mut left, prefix.effort);
+            self.restore_slice(k);
+        } else {
+            self.start = k.remaining_steps().saturating_add(prefix.prelude);
+        }
+        self.used = used;
+        self.range = Some(range);
+        self.incomplete = prefix.incomplete;
+        true
     }
 
     // Reward actual decisions, regardless of how many bits encode
@@ -401,11 +524,13 @@ impl Decoder {
                         self.used += 1;
                         Some(bit == b'1')
                     }) {
+                        self.record(n, i);
                         return Some(i);
                     }
                 }
                 let i = range.prefer(n, preferred, &mut self.bits);
                 self.used = self.bits.len();
+                self.record(n, i);
                 return Some(i);
             }
             let mut w = Vec::new();
@@ -830,6 +955,7 @@ fn scheduled(
             let mut grow = false;
             let mut parked: Option<Parked> = None;
             let mut out = String::new();
+            let mut log = Vec::new();
             let mut shot = 0;
             let mut incomplete = false;
             loop {
@@ -907,7 +1033,10 @@ fn scheduled(
                 }
                 d.start = budget;
                 let mut left = budget;
+                d.prefix = log;
                 let answer = checked(&mut d, p, &mut left)?;
+                log = std::mem::take(&mut d.prefix);
+                log.clear();
                 let spent = (budget - left - d.reserve).max(1);
                 budget -= spent;
                 if let Some(item) = &mut parked {
@@ -1168,5 +1297,74 @@ fn progressive_retries_keep_the_live_interval() -> Result<(), String> {
     assert!(prepaid > 0);
     assert_eq!(visited.len(), 45);
     assert_eq!(attempts, deferred + visited.len());
+    Ok(())
+}
+
+#[test]
+fn seek_replays_the_current_cylinder_and_grant() -> Result<(), String> {
+    use crate::lf::Kernel;
+    let mut pool = Pool::new();
+    let start = |bits: &str, grant, height| -> Result<_, String> {
+        let mut d = Decoder::new(bits, &Walk::ordinary())?;
+        d.progressive = true;
+        d.start = CEILING;
+        d.quantum = grant;
+        d.height = height;
+        Ok((d, Kernel::new(CEILING)))
+    };
+    let mut follow = |d: &mut Decoder, k: &mut Kernel, hints: [usize; 2]| {
+        k.charge(13);
+        [(3, hints[0]), (1, 0), (5, hints[1])].map(|(n, hint)| {
+            d.prefer(hint);
+            let i = d.lf_uniform(k, n, &mut pool).unwrap();
+            k.charge(3);
+            i
+        })
+    };
+    let (mut first, mut k) = start("", FIRST, 5)?;
+    first.begin_prefix();
+    let target = follow(&mut first, &mut k, [1, 3]);
+    let mut prior = None;
+    assert!(first.path_prefix(&k, &mut prior).is_none());
+    let (mut again, mut k) = start("", FIRST, 5)?;
+    again.begin_prefix();
+    assert_eq!(target, follow(&mut again, &mut k, [1, 3]));
+    let saved = again.path_prefix(&k, &mut prior).unwrap();
+    // A compatible but undecided address must still use the fresh hint.
+    let (mut partial, mut k) = start("1", FIRST, 5)?;
+    assert!(!partial.seek(&saved, &mut k, 1));
+    assert_eq!(k.remaining_steps(), CEILING - 1);
+    assert_eq!(partial.used, 0);
+
+    // A sibling disagrees only at the second split. Both inspections
+    // cost work, while the original cylinder remains available.
+    let (mut sibling, mut k) = start("0110000", FIRST, 5)?;
+    assert!(!sibling.seek(&saved, &mut k, 2));
+    assert_eq!(k.remaining_steps(), CEILING - 2);
+    assert_eq!(sibling.used, 0);
+    assert_ne!(follow(&mut sibling, &mut k, [1, 3]), target);
+    let (mut scarce, _) = start("0110000", FIRST, 5)?;
+    let mut left = Kernel::new(2);
+    assert!(!scarce.seek(&saved, &mut left, 2));
+    assert_eq!(left.remaining_steps(), 2);
+
+    // This cylinder forces both splits and leaves one bit for a later choice.
+    let key = "100100";
+    let grant = 4 * FIRST;
+    let (mut warm, mut k) = start(key, grant, 4)?;
+    assert!(!warm.seek(&saved, &mut k, 2));
+    warm.height = 6;
+    assert!(warm.seek(&saved, &mut k, 2));
+    let (mut cold, mut other) = start(key, grant, 6)?;
+    assert_eq!(follow(&mut cold, &mut other, [0, 0]), target);
+    assert_eq!(warm.quantum, cold.quantum);
+    assert_eq!(k.available_steps(), other.available_steps());
+    let receipt = |d: &Decoder| {
+        let r = d.range.as_ref().unwrap();
+        (d.used, [false, true].map(|upper| r.bound(&d.bits, upper)))
+    };
+    assert_eq!(receipt(&warm), receipt(&cold));
+    assert_eq!(warm.uniform(7, &mut pool), cold.uniform(7, &mut pool));
+    assert_eq!(receipt(&warm), receipt(&cold));
     Ok(())
 }

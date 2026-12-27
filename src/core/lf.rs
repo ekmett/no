@@ -553,6 +553,74 @@ struct Bundle {
     aliases: Arc<HashMap<String, Id>>,
 }
 
+// A proposal adds syntax to one immutable declaration prefix. The
+// enclosing parser can roll that syntax back after every attempt.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ProposalMark {
+    nodes: usize,
+    names: usize,
+    values: usize,
+}
+
+// Clones are independent kernels. Even equal arena sizes and names
+// cannot authorize resumption across their proposal boundaries.
+#[derive(Default)]
+struct ProposalOwner(Option<Arc<()>>);
+impl Clone for ProposalOwner {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+pub struct Proposal {
+    owner: Arc<()>,
+    mark: ProposalMark,
+    terms: Vec<Node>,
+    loose: Vec<usize>,
+    names: Vec<BinderName>,
+}
+
+impl Proposal {
+    pub fn matches(&self, k: &Kernel) -> bool {
+        k.proposal_owner
+            .0
+            .as_ref()
+            .is_some_and(|id| Arc::ptr_eq(id, &self.owner))
+            && self.terms.len() >= self.mark.nodes
+            && k.proposal_mark() == self.mark
+    }
+    fn swap(&mut self, k: &mut Kernel) {
+        std::mem::swap(&mut k.nodes, &mut self.terms);
+        std::mem::swap(&mut k.loose, &mut self.loose);
+        std::mem::swap(&mut k.names, &mut self.names);
+    }
+
+    // Only an owned proposal crosses this boundary. Restore both
+    // arenas, including failed and exhausted attempts.
+    pub fn with(
+        &mut self,
+        k: &mut Kernel,
+        run: impl FnOnce(&mut Kernel) -> Result<Option<String>, String>,
+    ) -> Result<Option<String>, String> {
+        assert!(self.matches(k));
+        self.swap(k);
+        let answer = k.branch_proposal(run);
+        self.swap(k);
+        // A child may reserve more space than the retained prefix.
+        // Release such an entry rather than pinning an unbounded tail.
+        if self.terms.capacity() * size_of::<Node>()
+            + self.names.capacity() * size_of::<BinderName>()
+            + self.loose.capacity() * size_of::<usize>()
+            > 1 << 21
+        {
+            self.terms = Vec::new();
+            self.names = Vec::new();
+            self.loose = Vec::new();
+        }
+        answer
+    }
+}
+
 // Only at a declaration boundary in the same kernel. Snapshots refer
 // to immutable prefixes of the arenas and do not clone the signature.
 #[derive(Clone, Copy)]
@@ -666,6 +734,7 @@ pub struct Kernel {
     fuel: usize,
     reserve: usize,
     interrupt: Option<Interrupt>,
+    proposal_owner: ProposalOwner,
     add: Id,
     mul: Id,
     lt: Id,
@@ -771,6 +840,7 @@ impl Kernel {
             fuel: 100_000,
             reserve: 0,
             interrupt: None,
+            proposal_owner: ProposalOwner::default(),
             add: 0,
             mul: 0,
             lt: 0,
@@ -879,6 +949,16 @@ impl Kernel {
 
     // Addressed discovery starts at a declaration boundary. Only owned
     // output (no arena addresses) can survive the proposal, even on success.
+    pub(crate) fn in_proposal<T>(
+        &mut self,
+        owner: Option<Arc<()>>,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let old = std::mem::replace(&mut self.proposal_owner.0, owner);
+        let result = self.branch_proposal(run);
+        self.proposal_owner.0 = old;
+        result
+    }
     pub(crate) fn branch_proposal<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
         let mark = self.mark();
         let stop = self.interrupt.clone();
@@ -911,6 +991,36 @@ impl Kernel {
             fuel: self.fuel + projection,
             ..self.mark()
         }
+    }
+
+    pub fn proposal_mark(&self) -> ProposalMark {
+        ProposalMark {
+            nodes: self.nodes.len(),
+            names: self.names.len(),
+            values: self.pool.mark(),
+        }
+    }
+
+    // A new wide-number word would also require a pool snapshot. Fall
+    // back to the original traversal in this case.
+    pub fn proposal(&self, mark: ProposalMark, room: &mut usize) -> Option<Proposal> {
+        if self.pool.mark() != mark.values || !self.context.is_empty() {
+            return None;
+        }
+        *room = room
+            .checked_sub(std::mem::size_of_val(&self.nodes[..]))?
+            .checked_sub(std::mem::size_of_val(&self.loose[..]))?
+            .checked_sub(std::mem::size_of_val(&self.names[..]))?;
+        for n in &self.names {
+            *room = room.checked_sub(n.hint().len())?;
+        }
+        Some(Proposal {
+            owner: self.proposal_owner.0.clone()?,
+            mark,
+            terms: self.nodes.clone(),
+            loose: self.loose.clone(),
+            names: self.names.clone(),
+        })
     }
 
     pub(crate) fn mark(&self) -> Mark {
@@ -994,6 +1104,7 @@ impl Kernel {
             fuel: m.fuel,
             reserve: 0,
             interrupt: stop.cloned(),
+            proposal_owner: ProposalOwner::default(),
             add: self.add,
             mul: self.mul,
             lt: self.lt,
@@ -4094,6 +4205,48 @@ fn branch_commits_only_a_paid_success() -> Result<(), String> {
     assert!(!k.declared("late"));
     assert_eq!(left, 0);
     assert_eq!(k.remaining_steps(), 2);
+    Ok(())
+}
+
+#[test]
+fn proposal_ownership_and_cleanup() -> Result<(), String> {
+    let mut k = Kernel::new(10_000);
+    let owner = Arc::new(());
+    let mark = k.proposal_mark();
+    let (mut entry, value) = k.in_proposal(Some(owner.clone()), |k| {
+        let body = k.push(Var(0));
+        let id = k.lambda("first".into(), body);
+        assert!(k.proposal(mark, &mut 0).is_none());
+        (k.proposal(mark, &mut (1 << 20)).unwrap(), id)
+    });
+    assert!(!entry.matches(&k));
+    k.in_proposal(Some(Arc::new(())), |other| {
+        assert!(!entry.matches(other));
+        let body = other.push(Var(0));
+        assert_eq!(other.lambda("second".into(), body), value);
+    });
+    k.in_proposal(Some(owner), |k| {
+        assert!(entry.matches(k));
+        assert!(!entry.matches(&k.clone()));
+        let before = k.remaining_steps();
+        let rejected = entry.with(k, |k| {
+            assert!(matches!(k.node(value), Lam(..)));
+            k.tick()?;
+            k.declare("temporary", NAT, None)?;
+            Err("failed continuation".into())
+        });
+        assert_eq!(rejected, Err("failed continuation".into()));
+        assert!(entry.matches(k));
+        assert!(!k.declared("temporary"));
+        assert!(k.remaining_steps() < before);
+        let again = entry.with(k, |k| {
+            assert!(matches!(k.node(value), Lam(..)));
+            assert!(!k.declared("temporary"));
+            Ok(Some("accepted".into()))
+        });
+        assert_eq!(again, Ok(Some("accepted".into())));
+    });
+    assert!(!entry.matches(&k));
     Ok(())
 }
 

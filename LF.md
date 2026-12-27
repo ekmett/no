@@ -1859,6 +1859,15 @@ Such a retry may explore deeper immediately, within its earned
 step allowance. This gives an expensive proof another chance even
 if its sibling has many alternatives.
 
+For an ordinary first answer, a retry can resume just before LF
+resolution in the first binding. This [checkpoint](src/synth/driver/continuation.rs)
+belongs to that declaration and can be reused only when the live
+address already determines every saved choice. A resumed proof still
+has to pass all later declarations and queries. The walk charges for
+restoring the checkpoint and keeps the original work in the path's
+step allowance. If there is no usable checkpoint, it retries from
+the declaration boundary.
+
 The limit is cooperative. Work before the first choice can use the
 whole budget. Projection and individual operations can run until their
 next step check. Separate limits on memory, reconstruction and replay

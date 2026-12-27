@@ -10,6 +10,7 @@ enum Step {
     Return(Option<Id>),
 }
 
+#[derive(Clone)]
 struct PairGoal {
     left: Id,
     right: Id,
@@ -20,6 +21,7 @@ struct PairGoal {
 
 // A continuation consumes the actual checked proof, not just the
 // resources it left behind. Substitution can change the next goal.
+#[derive(Clone)]
 enum Consumer {
     Apply(Plan, Id),
     Counter {
@@ -30,6 +32,7 @@ enum Consumer {
     },
 }
 
+#[derive(Clone)]
 struct ArgumentGoal {
     consumer: Consumer,
     domain: Id,
@@ -37,6 +40,7 @@ struct ArgumentGoal {
     saved: Vec<Qty>,
 }
 
+#[derive(Clone)]
 enum Frame {
     Close(BinderName),
     Right(Box<PairGoal>),
@@ -47,6 +51,10 @@ enum Frame {
     Cases(Id, usize, Id),
     Counter(Id, Id, Vec<Qty>),
 }
+
+mod continuation;
+pub(crate) use continuation::Cache;
+pub(super) use continuation::Start;
 
 impl Frame {
     fn type_budget(&mut self) -> Option<&mut usize> {
@@ -72,9 +80,23 @@ impl Search<'_> {
         intro: bool,
         elim: bool,
         depth: usize,
+        start: Start<'_>,
     ) -> Result<Option<Id>, String> {
         let mut step = Step::Solve(ty, intro, elim, depth);
         let mut stack = Vec::new();
+        let mark = self.k.proposal_mark();
+        let mut cache = match start {
+            Start::Cold(_, cache) => {
+                if cache.as_ref().is_some_and(|c| !c.attempted) {
+                    self.address.as_mut().unwrap().0.begin_prefix();
+                }
+                cache
+            }
+            Start::Resume(saved) => {
+                (step, stack) = saved.restore(self)?;
+                None
+            }
+        };
         loop {
             if self.limits.deeper && stack.len() > 3 * crate::lf::MAX_CHECK_DEPTH {
                 self.blocked = true;
@@ -84,7 +106,14 @@ impl Search<'_> {
                 Step::Solve(ty, intro, elim, depth) => {
                     self.goal(&mut stack, ty, intro, elim, depth)?
                 }
-                Step::Apply(plan, goal) => self.premise(&mut stack, plan, goal)?,
+                Step::Apply(plan, goal) => {
+                    if plan.resolve.is_some() {
+                        if let Some(cache) = cache.take() {
+                            cache.record(self, mark, &stack, &plan, goal);
+                        }
+                    }
+                    self.premise(&mut stack, plan, goal)?
+                }
                 Step::Return(result) => {
                     let Some(frame) = stack.pop() else {
                         return Ok(result);

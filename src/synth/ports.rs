@@ -9,6 +9,7 @@ use std::{
     rc::Rc,
 };
 
+#[derive(Clone)]
 struct Rows {
     // Store only family identities. The same support serves every
     // occurrence, including goals at different concrete indices.
@@ -16,6 +17,7 @@ struct Rows {
     choices: HashMap<Id, [Vec<usize>; 2]>,
 }
 
+#[derive(Clone)]
 pub(super) struct Support {
     needs: Rc<[Premise]>,
     rows: Option<Rows>,
@@ -134,8 +136,13 @@ fn options(heads: &[Head], goal: Id, work: &mut Work) -> Option<[Vec<usize>; 2]>
 
 // Only complete classifications of the fixed object list survive to
 // another head of this search. Locals and substitutions are per rule.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Globals(Option<Vec<Head>>);
+impl Globals {
+    pub(super) fn empty(&self) -> bool {
+        self.0.is_none()
+    }
+}
 
 fn prepare(
     k: &Kernel,
@@ -189,13 +196,19 @@ fn prepare(
 
 // Only prior ordinary work funds this optimization. Budget spent on
 // pruning cannot earn fresh credit for further pruning.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Credit {
     initial: usize,
     spent: usize,
 }
 
 impl Credit {
+    pub(super) fn spent_since_start(&self, left: usize) -> usize {
+        self.initial.saturating_sub(left)
+    }
+    pub(super) fn rebase(&mut self, before: usize, after: usize) {
+        self.initial = after.saturating_add(self.spent_since_start(before));
+    }
     pub(super) fn new(k: &Kernel) -> Self {
         Self {
             initial: k.remaining_steps(),

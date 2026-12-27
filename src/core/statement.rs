@@ -77,6 +77,7 @@ pub struct Synthesis<'a> {
     input: &'a mut Parser,
     kernel: &'a mut Kernel,
     first: Option<Binding>,
+    proposal_owner: Option<std::sync::Arc<()>>,
     prefix: cursor::Checkpoint,
     verbose: bool,
     queries: bool,
@@ -199,6 +200,7 @@ impl Parser {
             return Ok(None);
         }
         Ok(Some(Synthesis {
+            proposal_owner: None,
             prefix: cursor::Checkpoint::capture(self, k),
             input: self,
             kernel: k,
@@ -234,6 +236,12 @@ impl Synthesis<'_> {
     // explicit diagnostic. Lowering pending source rows already ran.
     pub fn project(self) -> Result<(), String> {
         self.input.finish_program(self.kernel)
+    }
+
+    // Only the first suspended binding starts at a fixed declaration
+    // boundary on every retry. Later fills have branch-specific inputs.
+    pub fn enable_resume(&mut self) {
+        self.proposal_owner = Some(std::sync::Arc::new(()));
     }
 
     pub fn has_tail(&self) -> bool {
@@ -284,10 +292,13 @@ impl Synthesis<'_> {
                 k.reserve_steps(reserve);
             }
             let mut next;
+            let mut owner = self.proposal_owner.clone();
             let mut pending = self.first.as_ref();
             while let Some(b) = pending {
                 let text = k
-                    .branch_proposal(|k| step(k, Obligation::Fill(input.candidates(), b.request)))
+                    .in_proposal(owner.take(), |k| {
+                        step(k, Obligation::Fill(input.candidates(), b.request))
+                    })
                     .map_err(|e| input.failure(b.line, e))?;
                 let Some(text) = text else { return Ok(None) };
                 let (term, text) = input
@@ -419,6 +430,7 @@ impl Prefix {
                         ..Recording::default()
                     };
                     let result = search(Synthesis {
+                        proposal_owner: None,
                         prefix: cursor::Checkpoint::capture(input, k),
                         input,
                         kernel: k,

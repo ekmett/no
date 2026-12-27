@@ -12,6 +12,7 @@ use std::rc::Rc;
 #[cfg(test)]
 mod depth_tests;
 mod driver;
+pub(crate) use driver::Cache;
 mod ports;
 mod types;
 
@@ -261,6 +262,7 @@ impl Depth {
 // Capture only terms already live at the goal boundary. A nested probe
 // discards just its own newer nodes. These contexts are consumed before
 // the enclosing matcher attempt or decoder trial can rewind its arena.
+#[derive(Clone)]
 struct Boundary {
     domains: Vec<Id>,
     givens: Vec<usize>,
@@ -269,7 +271,7 @@ struct Boundary {
     request: Request,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Limits {
     naturals: Option<Rc<[Id]>>,
     // Raw type choices carrying omitted parameters, and their checked
@@ -334,14 +336,46 @@ pub(crate) fn path(
     depth: Depth,
     d: &mut Decoder,
     p: &mut Pool,
-    preferred: Option<Id>,
+    (preferred, cache): (Option<Id>, Option<&mut Cache>),
+) -> Result<Option<String>, String> {
+    let depth = depth.for_path(d);
+    let mut cache = cache;
+    if let Some((terms, state)) = cache.as_mut().and_then(|c| c.resume(k, d)) {
+        return terms.with(k, |k| {
+            trial(k, source, ty, depth, d, p, driver::Start::Resume(state))
+        });
+    }
+    trial(
+        k,
+        source,
+        ty,
+        depth,
+        d,
+        p,
+        driver::Start::Cold(preferred, cache),
+    )
+}
+
+fn trial(
+    k: &mut Kernel,
+    source: Candidates<'_>,
+    ty: Id,
+    depth: Depth,
+    d: &mut Decoder,
+    p: &mut Pool,
+    cache: driver::Start<'_>,
 ) -> Result<Option<String>, String> {
     let census = d.census;
-    let depth = depth.for_path(d);
+    let (resolution, preferred) = match cache {
+        driver::Start::Resume(_) => (false, None),
+        driver::Start::Cold(preferred, _) => {
+            (crate::relational::eligible(k, source, ty)?, preferred)
+        }
+    };
     let mut written = HashSet::new();
     let mut s = Search {
         limits: Limits {
-            resolution: crate::relational::eligible(k, source, ty)?,
+            resolution,
             preferred,
             watch: census || depth != Depth::default(),
             deeper: depth.0 > DEFAULT_DEPTH,
@@ -351,7 +385,7 @@ pub(crate) fn path(
         address: Some((d, p)),
         ..Search::new(k, source, &mut written)
     };
-    let Some(raw) = s.solve(ty, true, true, depth.0)? else {
+    let Some(raw) = s.solve(ty, true, true, depth.0, cache)? else {
         let waiting = s
             .address
             .as_ref()
@@ -378,7 +412,7 @@ pub fn short_trace(k: &mut Kernel, source: Candidates<'_>, ty: Id) -> Result<Str
     let mut s = Search::new(k, source, &mut written);
     s.trace = Some(String::new());
     let raw = s
-        .solve(ty, true, false, 0)?
+        .solve(ty, true, false, 0, driver::Start::Cold(None, None))?
         .ok_or("no winner in short synthesis".to_string())?;
     let term = s.elaborate(raw, ty)?;
     s.k.check_closed(term, ty, true)?;
@@ -2297,7 +2331,13 @@ pub fn fill(
         grades: goal.grades,
         names: goal.names,
     };
-    match s.solve(goal.ty, true, true, depth.0)? {
+    match s.solve(
+        goal.ty,
+        true,
+        true,
+        depth.0,
+        driver::Start::Cold(None, None),
+    )? {
         Some(term) => Ok(Some(Suggestion {
             term,
             text: s.display(term)?,

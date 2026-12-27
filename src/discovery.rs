@@ -30,7 +30,7 @@ fn fill(
     k: &mut Kernel,
     source: Candidates<'_>,
     request: Request,
-    hint: Option<crate::lf::Id>,
+    hint: (Option<crate::lf::Id>, Option<&mut crate::synth::Cache>),
     depth: Depth,
     d: &mut Decoder,
     p: &mut Pool,
@@ -127,7 +127,7 @@ pub fn parser(src: &str) -> Result<Parser, String> {
     Ok(Parser::new(src)?.with_discovery(Discovery {
         produce: |k, source, request| {
             preview(k, |k, d, p| {
-                fill(k, source, request, None, Depth::default(), d, p)
+                fill(k, source, request, (None, None), Depth::default(), d, p)
             })?
             .ok_or_else(|| "unresolved: no inhabitant found within the synthesis bound".into())
         },
@@ -332,6 +332,10 @@ fn drive(
     let mut answers = None;
     let mut queried = false;
     let mut supplied = false;
+    let mut cache = crate::synth::Cache::default();
+    if ordinary && !all {
+        request.enable_resume();
+    }
     let mut incomplete = false;
     let bounded = !proof && matches!(walk.mode, Mode::Tree(_));
     let (result, completion) = crate::decoder::explore(
@@ -359,7 +363,18 @@ fn drive(
                     let hint = enabled
                         .then(|| hints.hint(k, budget, source, slot))
                         .flatten();
-                    let proposal = fill(k, source, request, hint, depth.unwrap_or_default(), d, p)?;
+                    let continuation =
+                        (ordinary && !all && slot == 0 && synthesis && !k.has_classes())
+                            .then_some(&mut cache);
+                    let proposal = fill(
+                        k,
+                        source,
+                        request,
+                        (hint, continuation),
+                        depth.unwrap_or_default(),
+                        d,
+                        p,
+                    )?;
                     if enabled
                         && proposal.is_none()
                         && !d.deferred
@@ -756,7 +771,7 @@ impl Receiver<'_> {
                     claims,
                     |k, source, request| {
                         d.progressive = matches!(request, Request::Synthesize(_));
-                        fill(k, source, request, None, Depth::default(), d, p)
+                        fill(k, source, request, (None, None), Depth::default(), d, p)
                     },
                 );
                 d.restore_slice(k);

@@ -1167,7 +1167,7 @@ def missing_witness(src):
 # paths. Check the shallow failure and the full depth independently.
 erased_width = transpose.replace(", m : nat,", ", 0 m : nat,")
 run(erased_width, "unresolved", flags=("--synth-depth", "1"))
-run(erased_width, "unresolved", flags=("--synth-depth", "4", "--steps", "4000000"))
+run(erased_width, "unresolved", flags=("--synth-depth", "4"))
 for flags in [(), ("--synth-depth", "4")]:
     assert not run(erased_width, ("unresolved", "LF step budget exhausted"),
                    flags=("--proof", *flags))
@@ -2232,6 +2232,27 @@ for alias in [
         assert run(source, flags=("--witness",))[0] == "p a"
         claim, = run(source, flags=("--proof",))
         assert run(sig + claim)[-1] == "ok %check"
+
+# A successful application still has a continuation. Only the final
+# tag works here, and the next binding sees the actual chosen callback.
+choices = "".join(f"u{i} : type\nk{i} : tag u{i}\n" for i in range(5))
+late_family = ("tag : type -> type\nt : type\n" + choices +
+               "lift : {0 a : type}. (a -o a) -> tag a -> t\n")
+later = late_family + ("%synth chosen : t\naccept : t -> type\n"
+                       "ok : accept (lift (x => x) k4)\n%check ok : accept chosen\n"
+                       "%synth next : accept chosen")
+# The outer plan also carries an inferred index and a written callback.
+braced = late_family + ("u : type\nx : u\np : u -> type\nkey : p x\nout : type\n"
+                        "wrap : {0 i : u}, {1 f : u -o u}. p i -> t -> out\n"
+                        "%synth chosen : out\naccept : out -> type\n"
+                        "ok : accept (wrap {x} {z => z} key (lift (v => v) k4))\n"
+                        "%check ok : accept chosen\n%synth next : accept chosen")
+with tempfile.TemporaryDirectory() as d:
+    evidence = Path(d) / "choice.graph"
+    for src, mode in [(later, ()), (later, ("--synth-depth", "1")), (braced, ())]:
+        graph = run(src, flags=(*mode, "--proof-graph"))
+        evidence.write_text("\n".join(graph) + "\n")
+        assert run(src, flags=("--verify-proof", evidence)) == ["verified 2 LF obligations"]
 
 # A missing projection alone cannot justify either undefined or no_answer.
 miss = "bad : (tm -o tm) -> p b\n"
