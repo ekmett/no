@@ -1241,6 +1241,19 @@ from the declarations and the goal's outer binder types.
 whenever this criterion can succeed. Unsupported input or exhaustion
 alone proves nothing. Supplying a graph or record skips the diagnostic.
 
+[LFRelativeProductivity.lean](LFRelativeProductivity.lean) checks a
+weaker family test for [ordinary synthesis](../src/synth/ports.rs).
+Every declaration and outer hypothesis participates. Rigid explicit
+arrows keep their nonprimitive premises. Hidden, erased or higher-order
+arguments can instead make the result a fact. Indices and linear use
+are ignored, numeric types are always available, and extra seeds can
+represent comparisons. An unknown result prevents a negative answer.
+`productive` places every successful relative LF spine check in the
+projected closure. `refuted` excludes every graph in that checker.
+Applying this to the Rust search assumes matching rigid heads, producer
+coverage, eligibility and complete propagation. Class synthesis and
+arbitrary LF proofs are outside this result.
+
 #### What follows in a model
 
 [LFRelative.relative](LFRelativeMeaning.lean) proves that if
@@ -6242,6 +6255,33 @@ the bounded probes. They exclude unbounded work before a watchdog,
 unsupported fanout and external cutoffs. `first_answer` allows an
 earlier checked success. `targeted` needs a selector distinguishing
 the requested witness.
+
+[RangeHeight.lean](RangeHeight.lean) extends this one-witness result
+to ordinary first-answer search with no explicit depth. The tree stays
+fixed at maximum height `M`. After a genuine fork, an ordinary attempt
+can yield above the current height. Such a yield sets a flag to double
+the height at the next restart, capped at `M`. A work timeout instead
+offers a doubled work grant, capped at the host limit. If a round loses
+the witness from its active frontier, the saved retry advances at least
+one allowance. A bonus can use a smaller grant and cannot postpone that
+advance.
+
+Choose `w` with `FIRST * 2^w` covering the witness cost and `h` with
+`initialHeight * 2^h ≥ M`. Under the same precision and charge bounds,
+`first_answer` gives a checked first success within `w+h` restarts if
+`2 * (w+h+1) * 2^D * B` steps are available. For `ordinary_first`, six
+height doublings suffice from 5 to 256. This mathematical budget may
+exceed a host word. `accounting` bounds the debit of `n` probes between
+`n` and `n*B`, including bonuses and replay before a fork.
+
+The result assumes responsive, metered probes with accurate fork,
+height and interval reports. An ordinary work timeout overlapping the
+witness must satisfy the strict expiry bound. Bonus spacing suffices
+without modeling the debt counter. `retained` and `refusal` preserve
+the witness in the persistent frontier through legal prefixes even
+without funding. A cutoff or refusal cannot certify absence. The proof
+does not verify Rust execution, predict runtime or establish that LF
+search can construct a particular witness.
 
 That reachability proof uses bonus spacing alone. Exact-once reporting
 also needs a live persistent hit. [RangeParked.lean](RangeParked.lean)

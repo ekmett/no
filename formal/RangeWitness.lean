@@ -143,7 +143,7 @@ def Legal (g : Goal α) (s : State α) : Reply α → Prop
 
 -- Ordered probes can increase their own grant. Retain the largest
 -- saturated double for the next round, never charging it in advance.
-private def activeAfter (s : State α) (e : Observation α) (bonus : Bool) :=
+def activeAfter (s : State α) (e : Observation α) (bonus : Bool) :=
   if bonus then s.watch.active else debit s.watch.active e
 
 def finish (s : State α) (m : Meter) (e : Observation α) (bonus : Bool) : State α :=
@@ -173,13 +173,13 @@ inductive Run (g : Goal α) (fuel : Nat) (probe : State α → Reply α) :
 def Resident (g : Goal α) (ks : Leaves) :=
   ∀ i, owns i g.target → 0 < visits (encode g.depth i) ks
 
-private theorem Resident.outside (here : Resident g ks)
+theorem Resident.outside (here : Resident g ks)
     (size : digits e ≤ g.depth) (skip : ¬ touches g e) : Resident g (debit ks e) := by
   intro i cell
   rw [Witness.outside size (bound g.precision cell) (fun yes => skip ⟨i,cell,yes⟩)]
   exact here i cell
 
-private theorem Resident.positive (here : Resident g ks) : 0 < remaining g.depth ks :=
+theorem Resident.positive (here : Resident g ks) : 0 < remaining g.depth ks :=
   List.countP_pos_iff.mpr ⟨_,List.mem_range.mpr (bound g.precision g.nonempty),
     decide_eq_true (here _ g.nonempty)⟩
 
@@ -243,7 +243,7 @@ private theorem Safe.retry (safe : Safe g s k) (empty : s.watch.active = []) {ne
   exact ⟨pos,safe.retained,fun _ => safe.retained,fun _ => safe.retained,
     safe.restart next saved pos,by simp [Witness.restart,Retry.restart]⟩
 
-private def left (g : Goal α) (s : State α) (k : Nat) :=
+def left (g : Goal α) (s : State α) (k : Nat) :=
   2*(k * 2^g.depth + remaining g.depth s.watch.active) + s.credit.toNat
 
 private theorem enough (safe : Safe g s k) (paid : left g s k * g.perProbe ≤ s.budget) :
@@ -256,12 +256,12 @@ private theorem monotone (d : Nat) (ks : Leaves) (e : Observation α) :
   intro j _ hit
   exact decide_eq_true (Nat.lt_of_lt_of_le (of_decide_eq_true hit) (removed_le ..))
 
-private theorem spend {s' : State α} (p : Probe g s m e bonus)
+theorem spend {s' : State α} {limit : Nat} (p : Probe g s m e bonus)
     (debit : s'.budget = s.budget - Retry.charge s.budget m)
     (active : s'.watch.active = FrontierCut.debit s.watch.active e ∨ s'.watch.active = activeAfter s e bonus)
     (credit : s'.credit = !bonus)
-    (used : n + left g s k ≤ g.limit) (paid : left g s k * g.perProbe ≤ s.budget) :
-    n+1 + left g s' k ≤ g.limit ∧ left g s' k * g.perProbe ≤ s'.budget := by
+    (used : n + left g s k ≤ limit) (paid : left g s k * g.perProbe ≤ s.budget) :
+    n+1 + left g s' k ≤ limit ∧ left g s' k * g.perProbe ≤ s'.budget := by
   have drop : left g s' k + 1 ≤ left g s k := by
     unfold left
     rw [credit]
@@ -283,11 +283,11 @@ private theorem spend {s' : State α} (p : Probe g s m e bonus)
   omega
 
 
-private theorem initial_live (g : Goal α) : Resident g [[]] := by
+theorem initial_live (g : Goal α) : Resident g [[]] := by
   intro i _
   simp [visits]
 
-private theorem maximum (d : Nat) (ks : Leaves) : remaining d ks ≤ 2^d :=
+theorem maximum (d : Nat) (ks : Leaves) : remaining d ks ≤ 2^d :=
   Nat.le_trans List.countP_le_length (Nat.le_of_eq List.length_range)
 
 private theorem invariant (funded : g.limit*g.perProbe ≤ fuel)
