@@ -88,6 +88,44 @@ def Packet.check (p : Packet) (P : Nat) (r : Roots) (mix : Mix) : Bool :=
   every (paired (depth P+1) p.fri.draws) fun i =>
     (p.atRow P r mix i).any fun value => decide (p.fri.mixed.lookup i = some value)
 
+-- Several draws and rotations can read the same row. Insert from
+-- right to left so even duplicate keys follow List.lookup exactly.
+private def index {A : Type} (rows : CheckedPaths.Rows A) : Std.HashMap Nat A :=
+  rows.foldr (fun (i,v) m => m.insert i v) {}
+
+private theorem index_eq {A : Type} (rows : CheckedPaths.Rows A) (i : Nat) :
+    (index rows)[i]? = rows.lookup i := by
+  induction rows with
+  | nil => simp [index]
+  | cons pair rest ih =>
+    obtain ⟨j,x⟩ := pair
+    simp only [index,List.foldr_cons,Std.HashMap.getElem?_insert,List.lookup_cons]
+    by_cases same : j = i
+    · simp [same]
+    · simpa [beq_eq_false_iff_ne.mpr (Ne.symm same),same,index] using ih
+
+private def indexed (p : Packet) (P : Nat) (r : Roots) (mix : Mix) : Bool :=
+  let first := index p.first.rows
+  let last := index p.last.rows
+  let mask := index p.mask.rows
+  let mixed := index p.fri.mixed
+  every (paired (depth P+1) p.fri.draws) fun i =>
+    let j := rotate (depth P) i
+    let row : Option E := do
+      let a ← first[i]?
+      let b ← last[i]?
+      let c ← first[j]?
+      let d ← last[j]?
+      let m ← if r.mask.isSome then mask[i]? else some 0
+      return mix i (point P i) a b c d m
+    row.any fun value => decide (mixed[i]? = some value)
+
+@[csimp] theorem check_indexed : Packet.check = indexed := by
+  funext p P r mix
+  cases h : r.mask.isSome <;> simp [Packet.check,indexed,Packet.atRow,Packet.cell,index_eq,h]
+
+#print axioms check_indexed
+
 def composition (mix : Eval) (g : E) (first : E → First) (last : E → Last)
     (mask : E → E) (x : E) :=
   mix x (first x) (last x) (first (g*x)) (last (g*x)) (mask x)
