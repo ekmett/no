@@ -51,28 +51,63 @@ private def decisionSite (decls : Array LFRelative.Entry) (a : Raw) : Bool :=
   LFRelative.comparison a && LFRelative.Syntax.closedComparisons decls decls.size a &&
     (!LFRelative.closedComparison a || LFRelative.affirmative a)
 
--- A declared spine carries the remaining written telescope beside
--- its visibility. Only a direct nat domain admits a literal. This
--- check never substitutes terms or unfolds aliases. The checked
--- selection supplies typing, including any dependent conversion.
+-- Store each declared domain beside its exact operand, newest first.
+-- Read only the two fields of a comparison. No earlier term is reduced.
+private def decisionField (args : List (Raw × Raw)) : Raw → Option Raw
+  | .var i => do
+    let (.nat,x) ← args[i]? | failure
+    return x
+  | .atom i => some (.atom i)
+  | .num n => some (.num n)
+  | _ => none
+
+private def decisionDomain (args : List (Raw × Raw)) : Raw → Option Raw
+  | .app (.app .lt a) b => return .app (.app .lt (← decisionField args a)) (← decisionField args b)
+  | .app (.app .ne a) b => return .app (.app .ne (← decisionField args a)) (← decisionField args b)
+  | _ => none
+
+-- The lexical operation agrees with the ordinary LF substitution.
+private theorem decisionField_ok {args a x} (ok : decisionField args a = some x) :
+    Eliminators.instantiate (args.map Prod.snd) 0 a = x := by
+  cases a <;> try contradiction
+  case var i =>
+    rw [decisionField] at ok
+    obtain ⟨pair,found,ok⟩ := Option.bind_eq_some_iff.mp ok
+    split at ok <;> try contradiction
+    cases ok
+    simp [Eliminators.instantiate,Eliminators.read,found]
+  all_goals cases ok; rfl
+
+private theorem decisionDomain_ok {args a x} (ok : decisionDomain args a = some x) :
+    Eliminators.instantiate (args.map Prod.snd) 0 a = x := by
+  unfold decisionDomain at ok
+  split at ok <;> try contradiction
+  all_goals
+    simp [Option.bind_eq_some_iff] at ok
+    obtain ⟨_,first,_,second,rfl⟩ := ok
+    simp [Eliminators.instantiate,decisionField_ok first,decisionField_ok second]
+
+#print axioms decisionDomain_ok
+
 private def spellSpine (rows : Array Global) (decls : Array LFRelative.Entry) :
-    Nat → Nat → Option (Shape × Raw) → Raw → Option (Part × Raw)
+    Nat → Nat → Option (Shape × Raw) → Raw → Option (Part × Raw × List (Raw × Raw))
   | 0,_,_,_ | _,0,_,_ => none
   | _+1,n+1,some (.rigid,.nat),.num value => do
-    return (⟨.name (← decimal value),.rigid,n⟩,.nat)
+    return (⟨.name (← decimal value),.rigid,n⟩,.nat,[])
   | _+1,n+1,some (.rigid,a),.decide => do
     guard (decisionSite decls a)
-    return (⟨.name "decide",.rigid,n⟩,a)
+    return (⟨.name "decide",.rigid,n⟩,a,[])
   | d+1,n+1,some (form,a),.lam body => do
-    return (← spell rows (d+1) (n+1) [] (some form) (.lam body),a)
+    return (← spell rows (d+1) (n+1) [] (some form) (.lam body),a,[])
   | d+1,n+1,want,.app f x => do
-    let (a,.pi _ domain body) ← spellSpine rows decls d n none f | failure
+    let (a,.pi _ domain body,args) ← spellSpine rows decls d n none f | failure
     let .pi hidden dom cod := a.form | failure
-    let (b,_) ← spellSpine rows decls d a.left (some (dom,domain)) x
-    return (← finish (want.map Prod.fst) (.app hidden a.expr b.expr) cod b.left,body)
+    let expected ← if x == .decide then decisionDomain args domain else some domain
+    let (b,_) ← spellSpine rows decls d a.left (some (dom,expected)) x
+    return (← finish (want.map Prod.fst) (.app hidden a.expr b.expr) cod b.left,body,(domain,x)::args)
   | _+1,n+1,want,.atom (i+3) => do
     let (name,form) ← reference rows [] (.atom (i+3))
-    return (← finish (want.map Prod.fst) (.name name) form n,(← decls[i]?).ty)
+    return (← finish (want.map Prod.fst) (.name name) form n,(← decls[i]?).ty,[])
   | _,_,_,_ => none
 
 -- Primitive heads are reserved for saturated query goals. Their two

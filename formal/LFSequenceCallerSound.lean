@@ -244,6 +244,19 @@ end
     ["ne m n","lt n m","ne n m m","ne {n} m","ne n 2"].all fun wrong =>
       (readCheck s both ("%check decide : (" ++ wrong ++ ")\n")).isNone
 
+-- The two decisions use the same hidden and visible naturals in
+-- different orders. The intervening premise shifts both indices.
+#guard Id.run do
+  let some s := LFRelative.Sequence.parse
+    "win : type\ntake : {0 a : nat}. (0 b : nat) -> ne a b -> lt b a -> win\n%query win"
+    | return false
+  let [q] := s.queries | return false
+  let line := fun args => "%check (take " ++ args ++ " decide decide) : win\n"
+  let good := line "{3} 2"
+  let some (goal,t) := readCheck s q good | return false
+  return renderCheck s q goal t == some good &&
+    ["{2} 3","{2} 2","3 2","{3} {2}"].all fun args => (readCheck s q (line args)).isNone
+
 -- A hole cannot make a numeral inhabit an unrelated opaque type.
 #guard ((target "a : type\np : a -> type\nyes : p 1\n%query p _" "domain.no").bind
   fun p => (p.proof none).toOption).isNone

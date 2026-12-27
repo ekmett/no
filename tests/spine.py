@@ -574,6 +574,27 @@ with tempfile.TemporaryDirectory() as tmp:
     readback(row, relative=True, expected_graph=ordinary)
     readback(relative=True, expected_graph=ordinary)
 
+    # Substitute the first argument before checking decide. Preserve
+    # both spellings even when a nested call supplies the last proof.
+    for domain, rest in (("", ""), (" -> token", " (lift (x => x))")):
+        code = numbers + nested + f"accept : (0 i : nat) -> lt 1 i{domain} -> q i\n"
+        plan_for(code + "%synth n : nat\n%query q n\n")
+        choices = []
+        for arg in ("n", "2"):
+            graph, row = selected_graph(f"n = 2\n%check (accept {arg} decide{rest}) : (q n)\n")
+            readback(row, relative=True, expected_graph=graph)
+            choices.append((graph, row))
+        check_openings(choices)
+        readback(relative=True)
+        source.write_text(source.read_text().replace("lt 1 i", "lt 2 i"))
+        run(lean, "--spine-values", source, reject=True)
+
+    # A large product of literal operands must not displace the named call.
+    plan_for(numbers + "".join(f"m{i} : mark {i}\n" for i in range(96)) +
+             "accept : (0 i : nat) -> (0 j : nat) -> lt 0 i -> q i\n%synth n : nat\n%query q n\n")
+    graph, row = selected_graph("n = 95\n%check (accept n n decide) : (q n)\n")
+    readback(row, relative=True, expected_graph=graph)
+
     # Neither comparison appears in the declarations. The second
     # binding can name the first one or spell out the same value.
     plan_for(numbers + "%synth x : nat\n%synth alias : nat\n%synth y : nat\n"

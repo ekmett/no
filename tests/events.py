@@ -555,6 +555,39 @@ def terminal_queries():
     source.write_text("win : type\nn : nat\nhyp : lt 1 n\ntake : lt 1 n -> win\n%query win")
     replay("%check take hyp : win")
 
+    # An earlier binding supplies a known value for a decision.
+    # An opaque name instead requires the supplied hypothesis.
+    source.write_text("q : nat -> type\naccept : (0 i : nat) -> lt 1 i -> q i\n"
+                      "%synth n : nat\n%query q n")
+    graph, rows = replay("n = 2\n%check accept n decide : q n")
+    reject_graph(rows, graph.replace("num 2\n", "num 0\n"))
+    source.write_text("win : type\nn : nat\nhyp : lt 1 n\n"
+                      "take : (0 i : nat) -> lt 1 i -> win\n%query win")
+    replay("%check take n hyp : win")
+
+    # The same decide occurs under four comparisons. Changing 3 to
+    # 0 preserves both disequalities but falsifies the first ordering.
+    source.write_text("win : type\ntake : (1 a : nat) -> (b : nat) -> ne a b -> lt b a -> win\n"
+                      "join : win -> win -> win\n%query win")
+    graph, rows = replay("%check join (take 3 2 decide decide) (take 2 1 decide decide) : win")
+    assert graph.count("\ndecide\n") == 1
+    reject_graph(rows, graph.replace("num 3\n", "num 0\n"))
+
+    # The inner a shadows both the hidden argument and the global.
+    source.write_text("win : type\na : nat\ntake : {0 a : nat} -> (0 a : nat) -> ne 1 a -> win\n"
+                      "%query win")
+    graph, rows = replay("%check take {1} 2 decide : win")
+    reject_graph(rows, graph.replace("var 0\n", "var 1\n"))
+    source.write_text("win : type\na : nat\nunused : (0 a : int) -> ne 1 a -> win\n"
+                      "ok : win\n%query win")
+    outside_fragment("%check ok : win")
+
+    # An erased product in a proof also declares its binder's domain.
+    # A lambda with only an inferred domain cannot supply one.
+    source.write_text("win : type\ntake : (0 a : type) -> win\ncall : (nat -> win) -> win\n%query win")
+    replay("%check take ((0 n : nat) -> lt 0 n) : win")
+    outside_fragment("%check call (i => take (lt i 2)) : win")
+
     # A comparison can itself be a terminal goal. Its annotation uses
     # the actual name even before the binding appears in the source.
     mixed = ("%query lt 1 n\nmark : nat -> type\ntwo : mark 2\n%synth n : nat\n"

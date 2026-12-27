@@ -191,20 +191,33 @@ theorem comparisonInput_iff {rows stop x} :
 
 #print axioms comparisonInput_iff
 
--- Check a completed expression, so parentheses can enclose an
--- application prefix. The same restriction applies to graph roots.
-def closedComparisons (rows : Array Entry) (stop : Nat) : Raw → Bool
-  | .lt | .ne => false
-  | .app (.app (.app .lt _) _) _ | .app (.app (.app .ne _) _) _ => false
-  | .app (.app .lt a) b | .app (.app .ne a) b =>
-    comparisonInput rows stop a && comparisonInput rows stop b
-  | .lam t | .neg t | .inj _ t | .proj _ t => closedComparisons rows stop t
-  | .pi _ a b | .app a b | .both a b | .pair a b | .ann a b
-  | .cut a b | .counter a b | .unpack a b =>
-    closedComparisons rows stop a && closedComparisons rows stop b
-  | .cases t a b =>
-    closedComparisons rows stop t && closedComparisons rows stop a && closedComparisons rows stop b
-  | _ => true
+-- Each product binds one mixed de Bruijn slot, even when anonymous.
+-- A lambda also shifts the scope but gives no written domain.
+private def inputAt (rows : Array Entry) (stop : Nat) (locals : List Bool) : Raw → Bool
+  | .var i => locals[i]?.getD false
+  | x => comparisonInput rows stop x
+
+private def scopedComparisons (rows : Array Entry) (stop : Nat) : List Bool → Raw → Bool
+  | _,.lt | _,.ne => false
+  | _,.app (.app (.app .lt _) _) _ | _,.app (.app (.app .ne _) _) _ => false
+  | ls,.app (.app .lt a) b | ls,.app (.app .ne a) b =>
+    inputAt rows stop ls a && inputAt rows stop ls b
+  | ls,.pi _ a b =>
+    scopedComparisons rows stop ls a && scopedComparisons rows stop ((a == .nat)::ls) b
+  | ls,.lam t => scopedComparisons rows stop (false::ls) t
+  | ls,.neg t | ls,.inj _ t | ls,.proj _ t => scopedComparisons rows stop ls t
+  | ls,.app a b | ls,.both a b | ls,.pair a b | ls,.ann a b
+  | ls,.cut a b | ls,.counter a b | ls,.unpack a b =>
+    scopedComparisons rows stop ls a && scopedComparisons rows stop ls b
+  | ls,.cases t a b =>
+    scopedComparisons rows stop ls t && scopedComparisons rows stop ls a &&
+      scopedComparisons rows stop ls b
+  | _,_ => true
+
+-- Check complete written types and graph roots. A comparison at
+-- the root can still contain only declared naturals and literals.
+def closedComparisons (rows : Array Entry) (stop : Nat) : Raw → Bool :=
+  scopedComparisons rows stop []
 
 def expression (rows : Array Entry) (g : Globals) (locals : Locals) (depth : Nat) (tokens : List String)
     (lambdas : Bool := false) : Option (Term × List String) := do

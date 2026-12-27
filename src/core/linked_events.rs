@@ -36,12 +36,14 @@ type Globals = HashMap<Id, Option<Word>>;
 enum InputNat {
     Literal(Word),
     Name(Id),
+    Local(usize),
 }
 
 impl InputNat {
-    fn read(k: &Kernel, globals: &Globals, t: Id) -> Option<Self> {
+    fn read(k: &Kernel, globals: &Globals, locals: &[Option<Id>], t: Id) -> Option<Self> {
         match k.node(t) {
             Node::Num(n) if natural(k, n) => Some(Self::Literal(n)),
+            Node::Var(i) if *lookup(locals, i).ok()?.0 == Some(NAT) => Some(Self::Local(i)),
             Node::Const if globals.contains_key(&t) && k.constant_type(t) == NAT => {
                 Some(Self::Name(t))
             }
@@ -53,6 +55,7 @@ impl InputNat {
         match self {
             Self::Literal(n) => Some(n),
             Self::Name(t) => globals.get(&t).copied().flatten(),
+            Self::Local(_) => None,
         }
     }
 }
@@ -63,7 +66,12 @@ fn natural_comparison(k: &Kernel, op: Id) -> bool {
 
 // Compare the primitive and original operand identities before consulting
 // any binding values. A hypothesis needs only a well-typed comparison.
-fn comparison(k: &Kernel, globals: &Globals, t: Id) -> Option<(Id, InputNat, InputNat)> {
+fn comparison(
+    k: &Kernel,
+    globals: &Globals,
+    locals: &[Option<Id>],
+    t: Id,
+) -> Option<(Id, InputNat, InputNat)> {
     let Node::App(f, y) = k.node(t) else {
         return None;
     };
@@ -75,8 +83,8 @@ fn comparison(k: &Kernel, globals: &Globals, t: Id) -> Option<(Id, InputNat, Inp
     }
     Some((
         op,
-        InputNat::read(k, globals, x)?,
-        InputNat::read(k, globals, y)?,
+        InputNat::read(k, globals, locals, x)?,
+        InputNat::read(k, globals, locals, y)?,
     ))
 }
 
@@ -146,7 +154,7 @@ impl Tape<'_> {
                 k.charge(2);
                 k.check_budget()?;
                 let (op, a, b) =
-                    comparison(k, globals, ty).ok_or("expected a natural comparison")?;
+                    comparison(k, globals, &[], ty).ok_or("expected a natural comparison")?;
                 let (Some(x), Some(y)) = (a.value(globals), b.value(globals)) else {
                     return Err("comparison needs two known natural values".into());
                 };
@@ -275,7 +283,7 @@ impl Surface<'_> {
         if primitive
             && (depth != 1
                 || goal
-                    .and_then(|id| comparison(k, self.globals, id))
+                    .and_then(|id| comparison(k, self.globals, &[], id))
                     .is_none())
         {
             return Err("expected a ground linked comparison query".into());
@@ -360,11 +368,11 @@ impl Surface<'_> {
                 Ok(None)
             }
             (Node::App(f, x), Node::App(g, y)) => {
-                if let Some(cmp) = comparison(k, self.globals, ty) {
+                if let Some(cmp) = comparison(k, self.globals, &self.locals, ty) {
                     if depth + 2 > MAX_CHECK_DEPTH
                         || self.written.contains(&raw)
                         || self.written.contains(&f)
-                        || comparison(k, self.globals, raw) != Some(cmp)
+                        || comparison(k, self.globals, &self.locals, raw) != Some(cmp)
                     {
                         return Err("expected an explicit natural comparison".into());
                     }
@@ -415,7 +423,7 @@ fn answer(
 ) -> Result<(), String> {
     // The fixed goal has already matched its canonical syntax. Only
     // this outer operator may be a primitive during the name check.
-    let primitive = comparison(k, globals, goal).map(|cmp| cmp.0);
+    let primitive = comparison(k, globals, &[], goal).map(|cmp| cmp.0);
     let mut stack = vec![(Some(raw), goal)];
     let mut remaining = NODES;
     while let Some((expected, t)) = stack.pop() {
@@ -460,16 +468,29 @@ fn answer(
 // A shared subexpression contributes at every use, including syntax
 // under an erased product which will yield just a single skip row.
 fn bounded(k: &mut Kernel, term: Id, globals: &Globals) -> Result<(), String> {
-    let mut stack = vec![(term, false)];
+    // A product written inside a proof (e.g. an erased type argument)
+    // introduces the same lexical slots as a declaration. A lambda
+    // shifts the indices without declaring a domain.
+    let mut locals = Vec::new();
+    let mut stack = vec![(term, false, 0)];
     let mut remaining = NODES;
-    while let Some((i, under_product)) = stack.pop() {
+    while let Some((i, under_product, depth)) = stack.pop() {
+        locals.truncate(depth);
         k.tick()?;
         remaining = remaining.checked_sub(1).ok_or("linked LF term too large")?;
         match k.node(i) {
-            Node::Lam(_, x) => stack.push((x, under_product)),
-            Node::App(..) if comparison(k, globals, i).is_some() => operands(k, &mut remaining)?,
-            Node::App(f, x) => stack.extend([(f, under_product), (x, under_product)]),
-            Node::Pi(_, f, x, _) => stack.extend([(f, true), (x, true)]),
+            Node::Lam(_, x) => {
+                locals.push(None);
+                stack.push((x, under_product, depth + 1));
+            }
+            Node::App(..) if comparison(k, globals, &locals, i).is_some() => {
+                operands(k, &mut remaining)?
+            }
+            Node::App(f, x) => stack.extend([(f, under_product, depth), (x, under_product, depth)]),
+            Node::Pi(_, f, x, _) => {
+                locals.push(Some(f));
+                stack.extend([(f, true, depth), (x, true, depth + 1)]);
+            }
             // An erased product has one skip row, so its interior cannot
             // supply an occurrence at which to validate a decision.
             Node::Decide if !under_product => (),
@@ -585,7 +606,7 @@ pub(super) fn run(
         let value = if last && ty == NAT {
             k.tick()?;
             k.definition(id)
-                .and_then(|t| InputNat::read(&k, &globals, t))
+                .and_then(|t| InputNat::read(&k, &globals, &[], t))
                 .and_then(|n| n.value(&globals))
         } else {
             None

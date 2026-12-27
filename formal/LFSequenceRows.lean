@@ -680,13 +680,20 @@ private def rows (ds : Array Entry) (start count : Nat) (m : Index) (sites : Lis
 -- the cost of replaying its argument steps. Never rebuild the prefix
 -- when advancing to its next domain.
 -- Widen the same traversal only after funding earlier alternatives.
--- This shape schedules work only. Every decision still has to
--- register its checked earlier addresses at the exact domain.
-private def paired (a : Raw) :=
-  LFRelative.comparison a && (a matches .app (.app _ (.atom _)) (.atom _))
+-- A later domain may mention earlier binders. Schedule the head
+-- before substitution, but offer decide only on the actual domain.
+private def decisionDomain : Raw → Bool
+  | .app (.app .lt _) _ | .app (.app .ne _) _ => true
+  | _ => false
+
+private def paired : Raw → Bool
+  | .app (.app .lt x) y | .app (.app .ne x) y =>
+    (x matches .atom _ | .var _) && (y matches .atom _ | .var _)
+  | _ => false
 
 private structure Closed where
   pairs : Bool := false
+  literals : Option (List Raw) := none
   types : List Nat := []
   hypotheses : Std.HashMap Raw (List Nat) := {}
   producers : Std.HashMap Raw Nat := {}
@@ -700,9 +707,12 @@ private inductive Supplies where
   | functions (types : List Nat)
   | closed (m : Closed) (compose : Bool)
 
-private def Supplies.mixed : Supplies → Bool
-  | .numbers _ => true
-  | _ => false
+private def Supplies.literals : Supplies → Option (List Raw)
+  | .numbers ns => some ns
+  | .closed m _ => m.literals
+  | _ => none
+
+private def Supplies.mixed (s : Supplies) := s.literals.isSome
 
 private def Supplies.higher : Supplies → Bool
   | .functions _ | .closed .. => true
@@ -735,7 +745,7 @@ private def higherTerm (ds : Array Entry) (stop : Nat) (s : Supplies) : Raw → 
 private def Supplies.dynamic (s : Supplies) (stop : Nat) (a : Raw) : Bool :=
   match s with
   | .closed m true => m.available stop a || !keyable a
-  | .closed _ false => LFRelative.comparison a
+  | .closed _ false => decisionDomain a
   | .functions _ => (a matches .pi .. | .universe)
   | _ => false
 
@@ -772,14 +782,14 @@ private def generate (f : Nat → Option (List Raw × Nat)) : Work (List Raw) :=
 
 private def fixedOperands (ds : Array Entry) (stop : Nat) (supply : Supplies)
     (q : Kernel.Grade) (a : Raw) (m : Menu) : Work (List Raw × Menu) := do
-  if let (.numbers ns,.nat) := (supply,a) then return (ns,m)
-  unless supply.higher do return ([],m)
+  let literals := if a == .nat then supply.literals.getD [] else []
+  unless supply.higher do return (literals,m)
   let lambda := a matches .pi ..
-  unless lambda || supply.dynamic stop a do return ([],m)
+  unless lambda || supply.dynamic stop a do return (literals,m)
   pay (weight a)
   let key := (decide (q = .zero),a)
   if let some terms := m.cache[key]? then return (terms,m)
-  let mut terms := []
+  let mut terms := literals
   if lambda then terms ← generate (callbacks ds stop q a)
   if let .closed extra compose := supply then
     -- The ordinary operand check tests the decision. The comparison
@@ -914,7 +924,7 @@ private def dimensions (idx : Index) (start count stop : Nat)
     if supply.dynamic stop a || (supply.higher && (a matches .pi .. | .universe)) then return none
     unless keyable a do return none
     let mut size := 0
-    if let (.numbers ns,.nat) := (supply,a) then
+    if let (some ns,.nat) := (supply.literals,a) then
       size := ns.length
       pay size
     for bucket in options idx start count a do
@@ -952,7 +962,7 @@ private def visit (ds : Array Entry) (start count : Nat) (idx : Index)
   pay (weight g.ty)
   let mut out := Menu.mk room [] [] {}
   if let .closed extra false := supply then
-    if g.pattern.isNone && LFRelative.comparison g.ty && paired g.ty == extra.pairs then
+    if !supply.mixed && g.pattern.isNone && LFRelative.comparison g.ty && paired g.ty == extra.pairs then
       pay (2*price g.ty)
       if let some c := g.numeral ds start count .decide then
         guard (room > 0)
@@ -972,7 +982,8 @@ private def visit (ds : Array Entry) (start count : Nat) (idx : Index)
     -- one-step application. Do not add a second copy of its key.
     if supply.higher then
       if supply matches .closed .. then pay (weight s.ty)
-      unless (args.take n).any (fun d => supply.dynamic g.stop d.2) do continue
+      let relevant := if supply.mixed then decisionDomain else supply.dynamic g.stop
+      unless (args.take n).any (fun d => relevant d.2) do continue
     else if supply.mixed then
       pay (weight s.ty)
       unless numeric start count s.ty do continue
@@ -1457,7 +1468,8 @@ private def extendRows (frame : Nat) (ds : Array Entry) (start count : Nat)
 
 -- Reuse the same prefix and operand index. Only the declaration
 -- inventory and this site's written goal can supply literals.
-private def numbers (ds : Array Entry) (sites : List Site) (entries : List (Nat × Nat)) :
+private def numbers (ds : Array Entry) (sites : List Site) (entries : List (Nat × Nat))
+    (make : List Raw → Applications.Supplies := .numbers) :
     Applications.Work (Array Applications.Supplies) := do
   let mut supply := #[]
   let extent := entries.length
@@ -1467,12 +1479,12 @@ private def numbers (ds : Array Entry) (sites : List Site) (entries : List (Nat 
     Applications.pay (1 + 2*weight g.ty)
     let fixed := Numerals.goalNumbers g.ty
     if g.stop = ds.size && fixed.isEmpty then
-      supply := supply.push (.numbers all)
+      supply := supply.push (make all)
     else
       Applications.pay (4*(extent + fixed.length))
       let choices := Numerals.before g.stop entries ++ fixed
       let keys := (FreshFrontier.collectWith ∅ (choices.map (·,()))).2.map fun p => Raw.num p.1
-      supply := supply.push (.numbers keys)
+      supply := supply.push (make keys)
   return supply
 
 private def functions (ds : Array Entry) (sites : List Site) :
@@ -1511,7 +1523,7 @@ private def closed (ds : Array Entry) : Applications.Work (Bool × Applications.
       Applications.pay (2*weight d.ty)
       let (args,result) := Eliminators.telescope d.ty
       if result == .universe then continue
-      if args.any (fun d => LFRelative.comparison d.2) then relevant := true
+      if args.any (fun d => Applications.decisionDomain d.2) then relevant := true
       m := {m with
         producers := m.producers.insert b i
         pairs := m.pairs || args.any (fun d => Applications.paired d.2)}
@@ -1578,16 +1590,25 @@ private def augment (frame : Nat) (ds : Array Entry) (start count : Nat)
       -- get a placement before optional nested applications.
       -- A query goal has no declaration of its own in the index.
       let paired := index.pairs || sites.any (fun g => g.pattern.isNone && Applications.paired g.ty)
-      for pairs in (if paired then [false,true] else [false]) do
-        let index := {index with pairs}
-        for compose in [false,true] do
-          if (if compose then index.producers.isEmpty else !decisions) then continue
-          let offers := do
-            Applications.pay sites.length
-            pure (Array.replicate sites.length (.closed index compose : Applications.Supplies))
-          let some full := moreCalls frame ds start count sites pins idx offers selected
-            | return ← selected.table
-          selected := full
+      -- Fund named and nested calls before combining them with the
+      -- same site-local literal choices used by ordinary applications.
+      for mixed in (if idx.natural && decisions then [false,true] else [false]) do
+        if mixed && !wideTried && selected.table.isSome then
+          let some next := extend selected false | return ← selected.table
+          selected := next
+          wideTried := true
+        for pairs in (if paired then [false,true] else [false]) do
+          let index := {index with pairs}
+          for compose in [false,true] do
+            if (if compose then index.producers.isEmpty else !decisions) then continue
+            let offers := if mixed then
+                numbers ds sites (entries.getD []) fun ns => .closed {index with literals := some ns} compose
+              else do
+                Applications.pay sites.length
+                pure (Array.replicate sites.length (.closed index compose : Applications.Supplies))
+            let some full := moreCalls frame ds start count sites pins idx offers selected
+              | return ← selected.table
+            selected := full
       continue
     if !binding && !idx.natural then continue
     if entries.isNone then

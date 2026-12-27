@@ -216,12 +216,18 @@ integer inputs remain outside this format.
 In a [sequence proof](LF.md#checking-a-proof-relative-to-declarations),
 `decide` contributes a `skip` only after checking its expected
 proposition. Each use of a shared node must establish the indicated
-`lt m n` or `ne m n` independently. Each operand is a literal in
-the range above or a name declared with type `nat`. To check
-`decide`, the reader follows each name through earlier checked
-bindings to a literal. It preserves the original graph references
-even when two names have equal values. No truth flag is read from
-the table.
+`lt m n` or `ne m n` independently. A comparison can refer to a
+literal in the range above, a declared natural or a parameter bound
+with domain `nat`. The reader substitutes earlier arguments in their
+binder positions, then follows checked natural bindings to literals.
+The table supplies no truth flag.
+
+In the [dependent comparison example](LF.md#checking-a-proof-relative-to-declarations),
+`accept n decide` and `accept 2 decide` give identical usage rows when
+`n = 2`. The graphs differ at the erased argument. The first points
+to the definition of `n` and the second to the numeral. A Gold event
+proof for one graph fails on the other. The two calls also give
+distinct records on the same source-only plan.
 
 A direct query such as `%query lt 1 n` has the annotation
 `query (lt 1 (n))`. The graph declares the primitive with two

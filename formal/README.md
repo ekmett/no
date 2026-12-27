@@ -1219,7 +1219,8 @@ allowance.
 The reader collects `%query` fields in source order and resolves them
 against the completed signature. A query can refer to a later name.
 A synthesis binding still cannot. [`Requested.root_arity`](LFRelativeSequence.lean)
-requires the outer query head to consume its full declared telescope.
+requires a fully applied declared head or a ground `lt` or `ne` with two
+explicit natural operands. Only declared heads admit query variables.
 A named operand can stop at an earlier prefix. Every argument actually
 supplied must match its parameter's visibility, including braces for
 hidden positions. The graph must give the exact pattern immediately
@@ -1279,7 +1280,9 @@ query uses the same completed signature. Its answers add no names
 or assumptions.
 
 In sequence types, each operand of `lt m n` or `ne m n` may be a bounded
-natural literal or an earlier name declared exactly `nat`. The
+natural literal, a declared name of type `nat` or a variable bound by
+an enclosing product with domain `nat`. The [reader](LFRelativeSource.lean)
+tracks the binder position across shadowing and anonymous arrows. The
 [primitive products](RawSpine.lean) erase both indices. A comparison is
 well formed even when false. An opaque declaration can assume `lt 2 1`,
 but `decide` cannot supply that premise.

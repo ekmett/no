@@ -336,7 +336,7 @@ theorem parse_iff {src} : parse src = some s ↔ Parsed src s := by
   let [_,_,goal] := s.decls | return false
   return goal.ty == .app (.app .lt (.atom 3)) (.atom 4) &&
     (parse (start ++ "ne 0 n")).isSome &&
-    (parse (start ++ "(0 n : nat) -> lt n k")).isNone &&
+    (parse (start ++ "(0 n : int) -> lt n k")).isNone &&
     (parse (start ++ "lt n later\nlater : nat\n%query result\nresult : type")).isNone
 
 -- A direct comparison names the completed declaration, even when
@@ -349,6 +349,18 @@ theorem parse_iff {src} : parse src = some s ↔ Parsed src s := by
     b.pattern == "query (ne (n) 0)" &&
     ["lt","ne 1","lt 1 n 3","ne {n} 0","lt 1 _","lt N n","lt 1 (of_nat n)"].all
       (fun bad => (parse ("%query " ++ bad ++ later)).isNone)
+
+-- Repeated occurrences keep their exact slot across the anonymous
+-- arrow. Renaming a binder does not change that reference.
+#guard Id.run do
+  let goal := fun name => do
+    let src := "%synth seed : nat\n%synth test : (0 " ++ name ++
+      " : nat) -> ne " ++ name ++ " 0 -> lt " ++ name ++ " " ++ name
+    let [_,d] := (← parse src).decls | failure
+    return d.ty
+  let some ty := goal "seed" | return false
+  return ty == .pi .zero .nat (.pi .many (.app (.app .ne (.var 0)) (.num 0))
+    (.app (.app .lt (.var 1)) (.var 1))) && goal "fresh" == some ty
 
 #print axioms parse_iff
 end No.LFRelative.Sequence

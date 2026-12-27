@@ -2905,13 +2905,36 @@ cannot be dropped to verify just the bindings. See
 [checking two claims together](#checking-two-claims-together).
 
 A supplied sequence graph can use `lt m n` or `ne m n` in a
-declaration type or as an explicit type argument. Each operand is
-either a literal in the range above or an earlier name declared
-with type `nat`. For `lt 1 n`, a checked binding `n = 2` lets
-`decide` prove the comparison. The public reader follows earlier
-names to a literal, without evaluating function applications.
-If `n` has no known value, a hypothesis `given : lt 1 n` can
-still supply evidence relative to that declaration.
+declaration type or as an explicit type argument. An operand can be
+a literal in the range above, a declared name of type `nat` or a
+parameter bound by an enclosing product with domain `nat`.
+To check `decide`, the reader substitutes the supplied arguments
+and follows earlier checked bindings to literals. It does not evaluate
+function applications. If `n` has no known value, a hypothesis
+`given : lt 1 n` can still supply evidence relative to that declaration.
+
+The parameter `a` below occurs both in the comparison and in the
+result of `accept`. The types of `one` and `two` offer the planner
+two candidates for `n`.
+
+```no
+mark : nat -> type
+one : mark 1
+two : mark 2
+q : nat -> type
+accept : (0 a : nat) -> lt 1 a -> q a
+%synth n : nat
+%query q n
+```
+
+Save this as `guard.no` and run `no-lean --spine-proof guard.no`.
+With `n = 2`, both `%check (accept n decide) : (q n)` and
+`%check (accept 2 decide) : (q n)` work. The argument has grade zero,
+but the [graph keeps the argument you supplied](BACKEND.md#event-rows-for-several-bindings).
+Change the binding to `n = 1` and the two calls fail for different
+reasons. The first asks `decide` to prove `lt 1 1`. In the second,
+`decide` proves `lt 1 2`, but `accept` returns `q 2` where the query
+requires `q 1`.
 
 A proof of `win` can combine a comparison with a linear function.
 
