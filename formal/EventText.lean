@@ -116,22 +116,31 @@ private def chain (next : List String → Parse (Form × List String))
 
 -- Only first-order, saturated family applications are object types.
 -- A natural parameter has grade w in a kind and a type parameter grade 0.
+-- Parentheses may group a single parameter or a complete kind.
+-- The only products here are still anonymous arrows.
+private def field : List String → Option (Parameter × List String)
+  | "nat" :: rest => some (.nat,rest)
+  | "type" :: rest => some (.ty,rest)
+  | _ => none
+
 private def kind : Nat → List String → Option (List Parameter × List String)
-  | n+1, dom :: "->" :: rest => do
-    let p ← match dom with
-      | "nat" => some Parameter.nat
-      | "type" => some Parameter.ty
-      | _ => none
-    let (ps,tail) ← kind n rest
-    return (p::ps,tail)
-  | _+1, "type" :: tail => some ([],tail)
-  | _,_ => none
+  | 0,_ => none
+  | n+1,xs => do
+    match LFSyntax.grouped field (n+1) xs with
+    | some (p,"->"::rest) =>
+      let (ps,tail) ← kind n rest
+      return (p::ps,tail)
+    | some (.ty,tail) => return ([],tail)
+    | _ =>
+      let "("::more := xs | failure
+      let (ps,")"::tail) ← kind n more | failure
+      return (ps,tail)
 
 -- Ordinary local families take only natural arguments. A motive
 -- inferred from its uses would make a missing argument undetectable.
 private def erasedDomain (xs : List String) :
     Option (Nat × List String) := do
-  let (params,tail) ← LFSyntax.grouped (kind 256) 256 xs
+  let (params,tail) ← LFSyntax.grouped (kind 256) 256 xs <|> kind 256 xs
   guard (params.all (· == .nat))
   return (params.length,tail)
 

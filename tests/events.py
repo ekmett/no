@@ -406,6 +406,26 @@ def terminal_queries():
         else:
             assert "\n" + wrapper in rows
 
+    # Grouping can wrap a parameter, a suffix or the entire kind. The
+    # same arity, tags and literal indices must replay without changes.
+    def grouped_kind(kind):
+        return f"a : type\np : {kind}\nkey : p a 1\n%synth use : p a 1"
+    source.write_text(grouped_kind("type -> nat -> type"))
+    rows = trace(source, "use = key")
+    original = dag.read_text()
+    for kind in ("(type) -> (nat) -> type", "type -> (nat -> (type))", "((type -> nat -> type))"):
+        source.write_text(grouped_kind(kind))
+        assert trace(source, "use = key") == rows and dag.read_text() == original
+    for kind in ("(type -> type)", "type -> (nat -> nat -> type)"):
+        source.write_text(grouped_kind(kind))
+        reject_judgment(rows)
+    source.write_text("p : (nat) -> (type)\n%synth use : (0 n : nat) -> p n -o p n")
+    rows = trace(source, "use = n i => i")
+    source.write_text("p : (nat) -> (type)\n%synth use : (0 p : nat) -> p p -o p p")
+    reject_judgment(rows)
+    source.write_text("k : (0 f : (nat) -> type) -> nat\n%synth use : (0 f : (nat -> (type))) -> nat")
+    trace(source, "use = f => k (i => f i)")
+
     # A family parameter retains its grade and visibility. The plain
     # arrows have v2 parameter codes, but an erased pi is a distinct kind.
     for kind, field in (("nat -> type", "1"), ("type -> nat -> type", "a 1")):
