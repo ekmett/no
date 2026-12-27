@@ -2860,26 +2860,44 @@ Search has a work budget. A miss leaves other callers open. Supply a graph with
 `--spine-values DAG SOURCE` to check that caller. A supplied graph or
 record never triggers a search for a replacement.
 
-An indexed caller also preserves its erased arguments. For
-[push](examples/push.no), the bare `cons` and its lambda expansions
-all check. The spine plan needs all four arguments. Select that
-derivation at `1111` and recover it from the graph.
+An indexed caller preserves the number of leading lambdas and the
+arguments already applied, including erased ones. The [push example](examples/push.no)
+admits five distinct callers under one plan. Identify each by its
+search address, open that graph and verify its spelling.
 
 ```sh
 s=examples/push.no
-target/release/no --synth-depth 0 --bits 1111 --proof-graph "$s" > "$d/push.graph"
-"$lean" --spine-values "$d/push.graph" "$s" > "$d/push.values"
-"$lean" --spine-proof "$d/push.values" "$s" > "$d/push.term"
-target/release/no-check --compile-proof "$d/push.term" "$s" | cmp - "$d/push.graph"
+"$lean" --spine-plan "$s" > "$d/push.plan"
+for bits in 0 10 110 1110 1111; do
+  target/release/no --synth-depth 0 --bits "$bits" --proof-graph "$s" > "$d/$bits.graph"
+  "$lean" --spine-values "$d/$bits.graph" "$s" > "$d/$bits.values"
+  "$lean" --link-spine "$s" "$d/push.plan" "$d/$bits.values" "$d/$bits.graph"
+  "$lean" --spine-proof "$d/$bits.values" "$s" | tee "$d/$bits.term"
+  target/release/no-check --compile-proof "$d/$bits.term" "$s" | cmp - "$d/$bits.graph"
+done
 ```
 
-The caller writes `cons {X0} {X1} X2 X3`. The first two arguments supply
+The first caller is `push = cons`. The second is `push = X0 => cons {X0}`.
+The fully applied caller writes `cons {X0} {X1} X2 X3`. Its first two arguments supply
 the length and element type. Braces follow the declaration of `cons`.
 An explicit argument of grade zero stays visible. A type argument can
 be a local type variable, `nat`, `int` or a declared type name. For
 example, given `fruit : type` and a function `h : {0 b : type}. b -o b`,
 the caller writes `h {fruit} x`. With `h : 0 b : type. b -o b`, it writes
 `h fruit x`.
+
+This extension covers ordinary indexed signatures without data blocks.
+A declaration must have the same complete normalized type as the goal.
+Each shorter caller forwards the leading binders in order. The plan
+also retains the earlier fully introduced callers, including any other
+permitted argument orders. If the combined choices exceed one 256-bit
+ordinal or the [prefix checks](formal/PlanPrefix.lean) exceed their work
+allowance, the earlier layout remains available.
+
+Rebuild a plan and its records together. A plan with new alternatives
+can encode the old callers differently. Numeric words alone can have
+different meanings in two plans. A link checks the selected plan and,
+when supplied, the exact graph.
 
 Natural indices can also contain numerals, `add` and `mul`. The printer follows the expression
 in the chosen plan. If the plan stored `2` for a closed subexpression

@@ -1,4 +1,4 @@
-import PlanOrbit
+import PlanPrefix
 import PlanNeutral
 import PlanCapacity
 import CompareText
@@ -948,9 +948,84 @@ inductive Placement : Nat → Slots → List Gate → (Values → Proof) → Dra
   | bind {i slots gates term d f} : Introduction f → Placement i slots gates term d →
       Placement i slots gates (fun v => f (term v)) d
 
+-- All occurrences of a proof are fixed by one private opening, even
+-- if the enclosing plan supplies additional slots outside this block.
+def Block.Realizes {s : Scope} {a i} (b : Block s a i) (e : Proof) :=
+  ∃ ws xs, Binds b.slots ws xs ∧ (∀ x ∈ xs, x < 2^256) ∧
+    ∀ v, Compare.Stores v i xs → Accept b.gates v ∧ b.term v = e
+
 private structure PlacedBlock (s : Scope) (goal : Ty) (i : Nat) extends Block s goal i where
   draft : Draft
   valid : Placement i slots gates term draft
+  packed : Unit → Packed s goal
+  realizes : ∀ {e}, (packed ()).Member e → toBlock.Realizes e
+  covers : ∀ {v}, Pinned v i slots → Accept gates v → (packed ()).Member (term v)
+
+private def placed {s : Scope} {goal i} {h : ChoiceTape.Block} {b}
+    (t : Route s goal)
+    (heads : ChoiceTape.build t.bases i = some h)
+    (ports : PermutationTape.build s.supply t.demand (i+h.slots.length) = some b) :
+    PlacedBlock s goal i :=
+  ⟨assemble t heads ports,firstLeaf s.supply t.demand h b,.leaf t heads ports,
+    fun _ => Packed.leaf t (PermutationTape.build_perm ports),by
+      intro e mem
+      obtain ⟨js,es,reads,picks,rfl⟩ := Packed.leaf_iff.mp mem
+      obtain ⟨ws,xs,_,ok⟩ := complete t heads ports reads picks
+      exact ⟨ws,xs,ok⟩,by
+      intro v pins ok
+      obtain ⟨ls,rs⟩ := PermutationTape.split_fixed pins
+      obtain ⟨l,r⟩ := (independent v).mp ok
+      exact Packed.leaf_iff.mpr ⟨_,_,PermutationTape.sound ports rs r,
+        ChoiceTape.sound heads ls l,rfl⟩⟩
+
+-- Each introduction acts identically on the arithmetic decoder and
+-- on the optional ordinal view. Keep the sort, grade and lexical order.
+private def lifted {s inner : Scope} {a b i} (child : PlacedBlock inner b i)
+    (wrap : Proof → Proof) (unwrap : Proof → Option Proof)
+    (back : ∀ x, unwrap (wrap x) = some x)
+    (deeper : ∀ x, introCount (wrap x) = introCount x + 1)
+    (tag : Introduction wrap)
+    (close : ∀ {x}, Complete inner b x → Complete s a (wrap x)) :
+    PlacedBlock s a i :=
+  ⟨⟨child.slots,child.gates,fun v => wrap (child.term v),
+    fun e => (unwrap e).bind child.inputs,by
+      intro v pins ok
+      have cert := child.sound pins ok
+      exact ⟨close cert.1,by simp [back,cert.2]⟩⟩,
+    child.draft,.bind tag child.valid,
+    fun _ => Packed.bind (child.packed ()) wrap unwrap back deeper close,by
+      intro e mem
+      obtain ⟨x,next,rfl⟩ := Packed.bind_iff.mp mem
+      obtain ⟨ws,xs,inside,range,ok⟩ := child.realizes next
+      exact ⟨ws,xs,inside,range,fun v atV => ⟨(ok v atV).1,congrArg wrap (ok v atV).2⟩⟩,by
+      intro v pins ok
+      exact Packed.bind_iff.mpr ⟨_,child.covers pins ok,rfl⟩⟩
+
+private def together {s : Scope} {a b i} (l : PlacedBlock s a i)
+    (r : PlacedBlock s b (i+l.slots.length)) : PlacedBlock s (.both a b) i :=
+  ⟨pair l.toBlock r.toBlock,firstPair l.draft r.draft,.both l.valid r.valid,
+    fun _ => Packed.pair (l.packed ()) (r.packed ()),by
+      intro e mem
+      obtain ⟨x,y,u,w,rfl⟩ := Packed.pair_iff.mp mem
+      obtain ⟨a,xs,bx,rx,lx⟩ := l.realizes u
+      obtain ⟨b,ys,by',ry,ly⟩ := r.realizes w
+      refine ⟨a++b,xs++ys,PermutationTape.bind_append bx by',
+        List.forall_mem_append.mpr ⟨rx,ry⟩,?_⟩
+      intro v held
+      obtain ⟨left,right⟩ := (Compare.stores_append ..).mp held
+      rw [bx.width] at right
+      exact ⟨(independent v).mpr ⟨(lx v left).1,(ly v right).1⟩,
+        by simp [pair,(lx v left).2,(ly v right).2]⟩,by
+      intro v pins ok
+      obtain ⟨ls,rs⟩ := PermutationTape.split_fixed pins
+      obtain ⟨x,y⟩ := (independent v).mp ok
+      exact Packed.pair_iff.mpr ⟨_,_,l.covers ls x,r.covers rs y,rfl⟩⟩
+
+private def precision {s : Scope} {a i mask} (b : PlacedBlock {s with precise := mask} a i) :
+    PlacedBlock s a i :=
+  ⟨⟨b.slots,b.gates,b.term,b.inputs,b.sound⟩,b.draft,b.valid,fun _ =>
+    let c := b.packed ()
+    ⟨c.depth,c.bases,c.fill,c.read,c.valid⟩,b.realizes,b.covers⟩
 
 private def planBody (s : Scope) (goal : Ty) (i : Nat) : Work (PlacedBlock s goal i) := do
   guard (s.locals.length ≤ 256)
@@ -964,7 +1039,7 @@ private def planBody (s : Scope) (goal : Ty) (i : Nat) : Work (PlacedBlock s goa
     let supply := s.supply
     match ports : PermutationTape.build supply t.demand (i+h.slots.length) with
     | none => failure
-    | some b => return ⟨assemble t heads ports,firstLeaf supply t.demand h b,.leaf t heads ports⟩
+    | some b => return placed (b:=b) t heads ports
 
 -- A more precise label changes the permutation supply, but neither
 -- the lexical context nor the meaning of a complete proof. Each retry
@@ -975,7 +1050,7 @@ private def body (s : Scope) (goal : Ty) (i : Nat) : Work (PlacedBlock s goal i)
     | fuel+1,precise =>
       tryCatchThe Refine (do
         let b ← planBody {s with precise} goal i
-        return ⟨⟨b.slots,b.gates,b.term,b.inputs,b.sound⟩,b.draft,b.valid⟩) (fun more => do
+        return precision b) (fun more => do
         guard (precise < more.levels)
         attempt fuel more.levels)
   attempt ((← get).remaining+1) s.precise
@@ -986,56 +1061,30 @@ private def body (s : Scope) (goal : Ty) (i : Nat) : Work (PlacedBlock s goal i)
 private def build : Nat → (s : Scope) → (goal : Ty) → (i : Nat) → Work (PlacedBlock s goal i)
   | 0,_,_,_ => failure
   | n+1,s,.arr .one a b,i => do
-    let child ← build n (s.obj a) b i
-    return ⟨⟨child.slots,child.gates,fun v => .lam .one (child.term v),
-      fun e => match e with
-        | .lam .one t => child.inputs t
-        | _ => none,
-      fun pins ok =>
-        let cert := child.sound pins ok
-        ⟨closeObject cert.1,cert.2⟩⟩,child.draft,.bind (.lam .one) child.valid⟩
+    return lifted (← build n (s.obj a) b i) (.lam .one)
+      (fun | .lam .one t => some t | _ => none)
+      (fun _ => rfl) (fun _ => rfl) (.lam .one) closeObject
   | n+1,s,.arr q a b,i => do
     if hq : q ≠ .one then
-      let child ← build n (s.underObject q a hq) b i
-      return ⟨⟨child.slots,child.gates,fun v => .lam q (child.term v),
-        fun e => match e with
-          | .lam r t => if r = q then child.inputs t else none
-          | _ => none,
-        fun pins ok =>
-          let cert := child.sound pins ok
-          ⟨closeUntracked hq cert.1,by simp [cert.2]⟩⟩,child.draft,.bind (.lam q) child.valid⟩
+      return lifted (← build n (s.underObject q a hq) b i) (.lam q)
+        (fun | .lam r t => if r = q then some t else none | _ => none)
+        (by simp) (fun _ => rfl) (.lam q) (closeUntracked hq)
     else failure
   | n+1,s,.allTy b,i => do
-    let child ← build n s.underType b i
-    return ⟨⟨child.slots,child.gates,fun v => .introTy (child.term v),
-      fun e => match e with
-        | .introTy t => child.inputs t
-        | _ => none,
-      fun pins ok =>
-        let cert := child.sound pins ok
-        ⟨closeType cert.1,cert.2⟩⟩,child.draft,.bind .typeVar child.valid⟩
+    return lifted (← build n s.underType b i) .introTy
+      (fun | .introTy t => some t | _ => none)
+      (fun _ => rfl) (fun _ => rfl) .typeVar closeType
   | n+1,s,.allMotive k b,i => do
-    let child ← build n s.underMotive b i
-    return ⟨⟨child.slots,child.gates,fun v => .introMotive (child.term v),
-      fun e => match e with
-        | .introMotive t => child.inputs t
-        | _ => none,
-      fun pins ok =>
-        let cert := child.sound pins ok
-        ⟨closeMotive (k:=k) cert.1,cert.2⟩⟩,child.draft,.bind .motive child.valid⟩
+    return lifted (← build n s.underMotive b i) .introMotive
+      (fun | .introMotive t => some t | _ => none)
+      (fun _ => rfl) (fun _ => rfl) .motive (closeMotive (k:=k))
   | n+1,s,.pi q b,i => do
-    let child ← build n (s.underIndex q) b i
-    return ⟨⟨child.slots,child.gates,fun v => .intro q (child.term v),
-      fun e => match e with
-        | .intro r t => if r = q then child.inputs t else none
-        | _ => none,
-      fun pins ok =>
-        let cert := child.sound pins ok
-        ⟨closeIndex cert.1,by simp [cert.2]⟩⟩,child.draft,.bind (.index q) child.valid⟩
+    return lifted (← build n (s.underIndex q) b i) (.intro q)
+      (fun | .intro r t => if r = q then some t else none | _ => none)
+      (by simp) (fun _ => rfl) (.index q) closeIndex
   | n+1,s,.both a b,i => do
     let l ← build n s a i
-    let r ← build n s b (i+l.slots.length)
-    return ⟨pair l.toBlock r.toBlock,firstPair l.draft r.draft,.both l.valid r.valid⟩
+    return together l (← build n s b (i+l.slots.length))
   | _+1,s,a,i => body s a i
 
 structure Program (h : EventText.Header) where
@@ -1055,6 +1104,76 @@ private structure Offered (h : EventText.Header) where
   program : Program h
   pick : Picker
   origin : Origin program pick
+
+-- Readback of a successful old block and realization of a code go
+-- in opposite directions. Neither implication needs to enumerate the
+-- orders, or to evaluate the source-only picker.
+private theorem PlacedBlock.exact {s : Scope} {a i} {e : Proof} (t : PlacedBlock s a i) :
+    (t.packed ()).Member e ↔ t.toBlock.Realizes e := by
+  refine ⟨t.realizes,?_⟩
+  rintro ⟨ws,xs,bind,_,ok⟩
+  let v := fun j => xs[j-i]?.getD 0
+  have stored : Compare.Stores v i xs := by
+    rw [Compare.stores_values]
+    intro j lt
+    simp [v,List.getElem?_eq_getElem lt]
+  have fixed : Pinned v i t.slots := by
+    intro j k hit
+    have actual := Scalar.constant bind hit
+    simpa [v,values] using actual
+  obtain ⟨accept,rfl⟩ := ok v stored
+  exact t.covers fixed accept
+
+private structure Extension {s : Scope} {a} (old : PlacedBlock s a 0)
+    (short : List Proof) where
+  next : PlacedBlock s a 0
+  exact : ∀ e, next.toBlock.Realizes e ↔ old.toBlock.Realizes e ∨ e ∈ short
+
+private def augment {h : EventText.Header} {Γ : List Ty} {a}
+    (t : PlacedBlock (outer (Γ.map normal) h.objects.length) (normal a) 0) :
+    Option (Extension t (Prefix.options h Γ a (t.packed ()).depth)) := do
+  let b := t.packed ()
+  guard (Pattern.boundedProduct b.bases 1).isSome
+  let ⟨xs,found⟩ ← (Prefix.collect h Γ a b.depth).attach
+  let ⟨both,joined⟩ ← ((Prefix.original b).union (Prefix.forwarded xs)).attach
+  let ⟨c,heads⟩ ← (ChoiceTape.build both.bases 0).attach
+  let ⟨d,ports⟩ ← (PermutationTape.build (outer (Γ.map normal) h.objects.length).supply
+    both.demand (0+c.slots.length)).attach
+  let next := placed (b:=d) both.toRow heads ports
+  return ⟨next,by
+    intro e
+    rw [← next.exact,← t.exact]
+    change (Packed.leaf both.toRow (PermutationTape.build_perm ports)).Member e ↔ b.Member e ∨ _
+    rw [Packed.leaf_iff,Prefix.union_iff joined,Prefix.collected found]⟩
+
+-- Public description of the representation change. Both programs
+-- expose exactly the same declaration slots and target. The only new
+-- inhabitants of the second block are explicitly annotated prefixes.
+structure Program.Extension {h : EventText.Header} (old next : Program h) : Prop where
+  same : old.declarations = next.declarations ∧ old.target = next.target ∧
+    old.expanded = false ∧ next.expanded = false
+  oldOrigin : ∃ pick, Origin old pick
+  newOrigin : ∃ pick, Origin next pick
+  previous : ∀ {v}, Pinned v 0 old.tree.slots → Accept old.tree.gates v →
+    old.tree.Realizes (old.tree.term v)
+  current : ∀ {v}, Pinned v 0 next.tree.slots → Accept next.tree.gates v →
+    next.tree.Realizes (next.tree.term v)
+  exact : ∃ n, ∀ e, next.tree.Realizes e ↔ old.tree.Realizes e ∨
+    e ∈ Prefix.options h old.declarations old.target n
+
+private structure Found (h : EventText.Header) where
+  original : Offered h
+  more : Unit → Option {next : Offered h // original.program.Extension next.program}
+
+private def offer {h : EventText.Header} {Γ : List Ty} {a} {expanded : Bool}
+    (source : IndexEvents.profile h (if expanded then h.projections else []) = some (Γ,a))
+    (ok : (Γ.map normal).all (Ty.fits 0) && (normal a).fits 0)
+    (t : PlacedBlock (outer (Γ.map normal) h.objects.length) (normal a) 0) : Offered h :=
+  ⟨⟨Γ,a,expanded,source,ok,t.toBlock⟩,fun _ => t.draft [],t.draft,t.valid,rfl⟩
+
+private def forwardable : Ty → Bool
+  | .arr .. | .allTy .. | .pi .. => true
+  | _ => false
 
 private def formals : Args → Option (List Nat)
   | .nil => some []
@@ -1080,22 +1199,32 @@ private def watch (h : EventText.Header) : List Ty → Bool := Id.run do
     | _ => false
 
 private def attempt (h : EventText.Header) (expanded : Bool) (budget : Budget) :
-    Option (Offered h) × Budget :=
+    Option (Found h) × Budget :=
   match source : IndexEvents.profile h (if expanded then h.projections else []) with
   | none => (none,budget)
   | some (Γ,a) =>
     if ok : (Γ.map normal).all (Ty.fits 0) && (normal a).fits 0 then
       let job := build 256 (outer (Γ.map normal) h.objects.length) (normal a) 0
       let (tree,done) := Pattern.run job budget
-      (tree.map (fun t => ⟨⟨Γ,a,expanded,source,ok,t.toBlock⟩,fun _ => t.draft [],
-        t.draft,t.valid,rfl⟩),done)
+      (tree.map (fun t => ⟨offer (expanded:=expanded) source ok t,fun _ => do
+        if ordinary : expanded = false then
+          guard h.data.isEmpty
+          guard (forwardable a)
+          guard ((Γ.map normal).contains (normal a))
+          let enlarged ← augment (h:=h) (Γ:=Γ) (a:=a) t
+          let next := offer (expanded:=expanded) source ok enlarged.next
+          return ⟨next,⟨⟨rfl,rfl,ordinary,ordinary⟩,⟨_,t.draft,t.valid,rfl⟩,
+            ⟨_,next.origin⟩,fun pins pass => t.realizes (t.covers pins pass),
+            fun pins pass => enlarged.next.realizes (enlarged.next.covers pins pass),
+            ⟨_,enlarged.exact⟩⟩⟩
+        failure⟩),done)
     else (none,budget)
 
 -- Form both subject policies in their existing order. Carry all
 -- unused work and any live expression request to the end of the pass.
 private def form (h : EventText.Header) (remaining : Nat) (mode : Computed)
     (completion : Completion := .idle) :
-    Option (Offered h) × Option (Offered h) × Budget :=
+    Option (Found h) × Option (Found h) × Budget :=
   let (ordinary,first) := attempt h false ⟨remaining,watch h,false,mode,completion⟩
   if first.observed && first.remaining > 0 then
     let (combined,last) := attempt h true {first with watch := fun _ => false, observed := false}
@@ -1105,7 +1234,7 @@ private def form (h : EventText.Header) (remaining : Nat) (mode : Computed)
 -- Enable live arithmetic only when no previous program was formed.
 -- This decision precedes serialization and cannot observe an opening.
 private def previous (h : EventText.Header) :
-    Option (Offered h) × Option (Offered h) × Budget :=
+    Option (Found h) × Option (Found h) × Budget :=
   let (combined,ordinary,last) := form h 16384 .scan
   match combined,ordinary,last.computed with
   | none,none,.needed =>
@@ -1116,7 +1245,7 @@ private def previous (h : EventText.Header) :
 -- Complete a missing ordinary plan once, retaining the residual
 -- budget and computed-index support. No emission or opening failure
 -- can activate this rule group.
-private def offers (h : EventText.Header) : Option (Offered h) × Option (Offered h) :=
+private def priorOffers (h : EventText.Header) : Option (Found h) × Option (Found h) :=
   let (combined,ordinary,last) := previous h
   match combined,ordinary,last.completion with
   | none,none,.requested =>
@@ -1132,9 +1261,18 @@ private def offers (h : EventText.Header) : Option (Offered h) × Option (Offere
 private theorem formed {h : EventText.Header} {combined ordinary last}
     (old : previous h = (combined,ordinary,last))
     (available : combined.isSome ∨ ordinary.isSome) :
-    offers h = (combined,ordinary) := by
-  rw [offers,old]
+    priorOffers h = (combined,ordinary) := by
+  rw [priorOffers,old]
   cases combined <;> cases ordinary <;> first | rfl | simp at available
+
+-- An available combined program keeps its original priority. Only
+-- an ordinary placement can add a prefix family. If the enlarged
+-- family cannot be emitted, the original plan is still available at
+-- this same source-only boundary, before any opening is supplied.
+private def offers (h : EventText.Header) : Option (Offered h) × Option (Offered h) :=
+  match priorOffers h with
+  | (none,some t) => ((t.more ()).map Subtype.val,some t.original)
+  | (both,prior) => (both.map Found.original,prior.map Found.original)
 
 def compileWith {α : Type} (h : EventText.Header)
     (finish : (p : Program h) → (pick : Picker) → Origin p pick → Option α) : Option α := do
@@ -1167,6 +1305,44 @@ theorem compile_map {α β : Type} {h : EventText.Header}
     have no := Option.eq_none_iff_forall_not_mem.mpr fail
     rw [no]
     rfl
+
+-- Compare selection at the same publication boundary. In particular
+-- the original second offer still wins if the first fails to emit.
+def prior (h : EventText.Header) (finish : Program h → Option (Program h)) : Option (Program h) := do
+  let (combined,ordinary) := priorOffers h
+  if let some p := combined.bind (fun o => finish o.original.program) then return p
+  ordinary.bind (fun o => finish o.original.program)
+
+theorem retained {h : EventText.Header} {finish : Program h → Option (Program h)}
+    (identity : ∀ p q, finish p = some q → p = q) {p}
+    (hit : prior h finish = some p) :
+    ∃ q, compile h finish = some q ∧ (p = q ∨ p.Extension q) := by
+  unfold prior at hit
+  unfold compile compileWith offers
+  cases eq : priorOffers h with
+  | mk l r =>
+    rw [eq] at hit
+    cases l with
+    | some left =>
+      refine ⟨p,?_,.inl rfl⟩
+      cases k : finish left.original.program <;> cases r <;> simp [k] at hit ⊢ <;> exact hit
+    | none =>
+      cases r with
+      | none => contradiction
+      | some right =>
+        change finish right.original.program = some p at hit
+        have same := identity _ _ hit
+        subst p
+        cases new : right.more () with
+        | none => exact ⟨_,by simp [new,hit],.inl rfl⟩
+        | some enriched =>
+          cases found : finish enriched.val.program with
+          | none => exact ⟨_,by simp [new,found,hit],.inl rfl⟩
+          | some q =>
+            cases identity _ _ found
+            exact ⟨_,by simp [new,found],.inr enriched.property⟩
+
+#print axioms retained
 
 #print axioms formed
 #print axioms compile_map

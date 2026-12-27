@@ -222,6 +222,24 @@ with tempfile.TemporaryDirectory() as tmp:
     original = plan.read_bytes()
     reference = encode("n a x xs => cons x xs", "push")
     assert readback(opaque=True) == readback(reference[1], expected_graph=reference[0], opaque=True)
+    # Stop after any proper prefix, including one that still has
+    # implicit parameters. Inference and explicit braces must produce
+    # the very same caller at that depth.
+    prefixes = [encode(body, "push") for body in
+                ("cons", "n => cons", "n a => cons", "n a x => cons x")]
+    assert encode("n => cons {n}", "push") == prefixes[1]
+    assert encode("n a => cons {n} {a}", "push") == prefixes[2]
+    callers = prefixes + [reference]
+    assert len({words for _, words in callers}) == len(callers)
+    for graph, words in callers:
+        readback(words, expected_graph=graph, opaque=True)
+        dag.write_text(graph)
+        trace = root / "prefix.events"
+        trace.write_text(run(check, "--events", dag, source))
+        run(lean, "--verify-events", trace, dag, source)
+        for other, row in callers:
+            full.write_text(row)
+            run(lean, "--link-spine", source, plan, full, dag, reject=other != graph)
     for sep in (".", " ->"):
         plan_for(push.replace("{0 n : nat} -> {0 a : type} ->", "{0 n : nat, 0 a : type}" + sep))
         graph, row = encode("n a x xs => cons {n} {a} x xs", "push")
@@ -238,6 +256,22 @@ with tempfile.TemporaryDirectory() as tmp:
     readback(reference[1], expected_graph=reference[0], opaque=True)
     plan_for(mixed.replace("type}, {0 b", "type, 0 b"))
     assert encode("n a b x xs => cons n {a} {b} x xs", "push") == reference
+
+    # Each head contributes three shorter callers. At full depth both
+    # orders remain available, with the two original lexical addresses.
+    plan_for("v : nat -> type\n"
+             "take : 0 n : nat. v n -o v n -o v n\n"
+             "put : {0 n : nat}. v n -o v n -o v n\n"
+             "%synth use : 0 n : nat. v n -o v n -o v n")
+    orders = set()
+    for head, index in (("take", "n"), ("put", "{n}")):
+        start = f"{head} {index}"
+        for body in (head, f"n => {start}", f"n x => {start} x",
+                     f"n x y => {start} x y", f"n x y => {start} y x"):
+            graph, row = encode(body)
+            readback(row, expected_graph=graph, opaque=True)
+            assert row not in orders
+            orders.add(row)
 
     goal = ("a : type\nb : type\n%synth use : "
             "(1 f : a -o b -o a -o b, 1 x : a, 1 y : b, 1 z : a) -> b")
@@ -1894,11 +1928,13 @@ with tempfile.TemporaryDirectory() as tmp:
                          for order in permutations("xuv"))]
     assert len({tuple(boundary(body)) for body in ways}) == len(ways)
 
+    # The result fixes the erased argument of f, so the public
+    # declaration has no matching direct prefix.
     # Two direct heads or two consumers of two constructors. The
     # constructor tree visits y before x; its ordinal moves those
     # addresses back to the same two typed ports as the direct tree.
     alternatives = (families + "d : nat -> type\n"
-                    "f : p 1 -o p 2 -o q 3\n"
+                    "f : {0 n : nat}. p 1 -o p 2 -o q n\n"
                     "g : (0 n : nat) -> d n -o q n\n"
                     "direct : p 2 -o p 1 -o q 3\n"
                     "make : p 2 -o p 1 -o d 3\n"
@@ -2261,8 +2297,12 @@ with tempfile.TemporaryDirectory() as tmp:
     dependent = Path(__file__).resolve().parents[1] / "examples" / "dependent.no"
     plan_for(dependent.read_text())
     graph, short, _ = prove("dependent", "n p q => build n p q", "intro")
-    assert short.read_text() == record("npq", (4, 2, 1), compact=True)
-    assert readback(relative=True) == readback(full.read_text(), relative=True, expected_graph=graph)
+    first = full.read_text()
+    shown = readback(first, relative=True, expected_graph=graph)
+    assert shown == run(lean, "--spine-proof", short, source)
+    prefixes = [encode(body, "intro")[1] for body in ("build", "n => build n", "n p => build n p")]
+    assert len(set([first, *prefixes])) == 4
+    assert readback(relative=True) == shown
     dag.write_text(graph)
     trace.write_text(run(check, "--events", dag, source))
     run(lean, "--verify-events", trace, dag, source)
@@ -2312,7 +2352,7 @@ with tempfile.TemporaryDirectory() as tmp:
              "%synth use : (1 i j : nat, 1 x : p i, 1 y : p j) -> r i j")
     plan_for(twice)
     graph, vals = encode("i j x y => f i j x y")
-    assert vals == record("ijxy", (8, 4, 2, 1))
+    assert vals != encode("f")[1]
     reject_graph(swap_arguments(graph, 0, 1))
     source.write_text(twice.replace("r i j", "r i i"))
     run(lean, "--spine-plan", source, reject=True)
@@ -2473,8 +2513,10 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Unrelated dependent declarations do not separate the ordinary
     # nat permutation. Only the actually selected level is distinguished.
-    tail = "nat -o " * 24
-    names = [f"x{i}" for i in range(24)]
+    # 64! exceeds a single ordinal. The original permutation layout
+    # must remain available when adding prefixes cannot fit.
+    tail = "nat -o " * 64
+    names = [f"x{i}" for i in range(64)]
     inputs = " ".join(names)
     reverse = " ".join(reversed(names))
     ordinary = f"f : {tail}q 3\n%synth use : {tail}q 3"

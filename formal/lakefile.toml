@@ -389,6 +389,7 @@ roots = [
   "PlanApplication",
   "PlanNeutral",
   "PlanOrbit",
+  "PlanPrefix",
   "PlanTree",
   "PlanTreeFrame",
   "PlanTreeAssignment",

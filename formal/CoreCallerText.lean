@@ -154,12 +154,32 @@ private def sides (indexed : Bool) (ty : Option Form) : Option (Option Form × O
   | some (.both a b) => some (some a,some b)
   | _ => none
 
--- A partial application ending before another implicit could cause
--- elaboration to insert it. Require the same hidden binder in the goal.
+-- Rust reserves the products still demanded by the expected type
+-- before inserting trailing implicit arguments. Only a rigid head
+-- guarantees that specializing the supplied prefix cannot reveal
+-- additional products in the result.
+private def rigid : Form → Bool
+  | .atom _ | .head _ => true
+  | .natArg f _ | .tyArg f _ => rigid f
+  | _ => false
+
+private def shape : Form → Nat × Bool
+  | .arr _ _ _ b | .all _ b | .implicitNat b =>
+    let (n,fixed) := shape b
+    (n+1,fixed)
+  | t => (0,rigid t)
+
+private def reserved (actual : Form) (want : Option Form) : Bool :=
+  match want with
+  | none => false
+  | some w =>
+    let (n,fixed) := shape actual
+    fixed && n == (shape w).1
+
 private def stops (actual want : Option Form) : Bool :=
   match actual,want with
   | some (.all true _), some (.all true _) | some (.implicitNat _), some (.implicitNat _) => true
-  | some (.all true _), _ | some (.implicitNat _), _ => false
+  | some (t@(.all true _)), _ | some (t@(.implicitNat _)), _ => reserved t want
   | _,_ => true
 
 -- Share both budgets between children and charge a repeated occurrence

@@ -107,4 +107,49 @@ theorem Origin.replayed (made : Origin p pick) (frame : String) {ws}
 #print axioms Placement.selected
 #print axioms Origin.checked
 #print axioms Origin.replayed
+
+-- Existence here refers to the caller reconstructed by this particular
+-- decoder and frame. Numeric words alone do not identify a caller.
+def Program.Represents (p : Program header) (source : String) (e : Proof) :=
+  ∃ ws xs, prepare (p.plan source) ws = some xs ∧ Record.check (p.plan source) ws = true ∧
+    p.evidence (values xs) = e ∧ p.tree.inputs e = some ws
+
+private theorem framed_iff (made : ∃ pick, Origin p pick)
+    (realized : ∀ {v}, Pinned v 0 p.tree.slots → Accept p.tree.gates v →
+      p.tree.Realizes (p.tree.term v)) (frame : String) (e : Proof) :
+    p.Represents frame e ↔ p.tree.Realizes e := by
+  constructor
+  · rintro ⟨ws,xs,ready,ok,rfl,_⟩
+    have bind := (prepare_iff.mp ready).1
+    obtain ⟨ys,also,_,pass⟩ := check_iff.mp ok
+    cases also.unique bind
+    apply realized _ pass
+    intro j k hit
+    rw [Nat.zero_add]
+    apply Scalar.constant bind
+    change (p.tree.slots ++ Compare.publicWords frame)[j]? = some (some k)
+    rwa [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hit).choose]
+  · rintro ⟨ws,xs,bind,le,valid⟩
+    obtain ⟨_,_,trace,_⟩ := made
+    obtain ⟨_,_,_,_,_,_,inside,_⟩ := trace.selected
+    obtain ⟨ready,ok⟩ := frame_ok p bind le
+      (fun g hg j hj => by simpa using (inside g hg j hj).2)
+      (fun v atV => (valid v atV).1) frame
+    have stored : Compare.Stores (values (xs ++ Compare.publicData frame)) 0 xs := by
+      rw [Compare.stores_values]
+      intro j lt
+      simp [values,List.getElem?_append_left lt,lt]
+    have term := (valid _ stored).2
+    refine ⟨_,_,ready,ok,term,?_⟩
+    rw [← term]
+    exact (replay p ready ok).2
+
+theorem Program.Extension.represented {next : Program header} (h : p.Extension next) :
+    ∃ n, ∀ frame e, next.Represents frame e ↔
+      p.Represents frame e ∨ e ∈ Prefix.options header p.declarations p.target n := by
+  obtain ⟨n,all⟩ := h.exact
+  exact ⟨n,fun frame e => by
+    rw [framed_iff h.oldOrigin h.previous,framed_iff h.newOrigin h.current,all]⟩
+
+#print axioms Program.Extension.represented
 end No.PlanTree

@@ -992,11 +992,27 @@ twice : [motion A]. A ⊸ A = x => toggle (toggle x)
     record.write_bytes(mixed)
     run(lean, "--link-spine", source, plan, record, dag, reject=True)
 
-    # Pass the actual solver output directly to the writer, without
-    # constraining which function or proof introductions search picks.
-    dag.write_bytes(run(no, "--proof-graph", source))
+    # Ordinary LF also admits the empty path. Discover the decoder's
+    # callers independently of which one it happens to return first.
+    reachable = {run(no, "--range", "--bits", row.split()[0], "--proof-graph", source)
+                 for row in run(no, "--bit-depth", "13", source).splitlines()
+                 if b") restore = " in row}
+    compile_graph(source, "b k => k (x => x) <p h => h, p h => h>")
+    assert dag.read_bytes() in reachable
+    run(lean, "--spine-values", dag, source, reject=True)
+    run(lean, "--link-spine", source, plan, record, dag, reject=True)
+    issue(source, "plain", reject=True)
+    assert not proof.exists()
+
+    # The source-only search chooses a nonempty path. Require its exact
+    # rendered graph to be reachable and issue from that graph.
+    record.write_bytes(run(lean, "--spine-values", source))
+    term.write_bytes(run(lean, "--spine-proof", source))
+    dag.write_bytes(run(check, "--compile-proof", term, source))
+    term.unlink()
+    assert dag.read_bytes() in reachable
     run(check, "--verify-proof", dag, source)
-    record.write_bytes(run(lean, "--spine-values", dag, source))
+    assert run(lean, "--spine-values", dag, source) == record.read_bytes()
     run(lean, "--link-spine", source, plan, record, dag)
     record.unlink()
     plan.unlink()
@@ -1408,6 +1424,8 @@ pay : {0 s : station} -> ticket s -o int -o receipt s
          b"receipt s", b"receipt (s)"),
         (pair, "padded", "x y => <f x y, f x y>", "x y => <f y x, f x y>",
          b"b & b", b"b"),
+        (examples / "push.no", "plain", "n a x xs => cons x xs", "cons",
+         b"vec (add n 1) a", b"vec (add n 1) (a)"),
         (examples / "route.no", "plain",
          "n a x y z => <finish (pack x y) z, finish (pack z y) x>",
          "n a x y z => <finish (pack y x) z, finish (pack z y) x>",

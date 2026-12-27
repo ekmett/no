@@ -1513,6 +1513,35 @@ rigid type in the original atom table. Its first slot denotes `nat`,
 so an embedded Core atom zero cannot occupy it. Family applications
 and compound types as erased type arguments remain outside this reader.
 
+On a data-free indexed header, a declaration with the goal's complete
+normalized type can also stand for the bare head or a forwarding
+prefix. [PlanPrefix](PlanPrefix.lean) constructs the actual mixed
+variables in source order. It checks each prefix through the graph
+annotator, the indexed type checker and quantitative replay. The
+printer preserves explicitly supplied arguments. With a rigid result
+and the same remaining product count, it can stop before an implicit
+binder that the expected type reserves.
+
+The original [placement](PlanTree.lean) supplies a lazy second view
+of the same choices. [Permutation digits](PermutationDigits.lean)
+rank the remaining matching addresses at each occurrence, independently
+in both arms of an additive pair. The existing [tagged sum](PlanRow.lean)
+separates the old family from proper prefixes by introduction count.
+[`retained`](PlanTree.lean) preserves publication or selects an extension.
+[`Program.Extension.represented`](PlanTreeAssignment.lean) characterizes
+the checked records of that extension exactly by the old proofs and the
+newly checked prefixes. It does not require the two layouts to encode
+any caller with the same words.
+
+Each prefix of length `k` has graph depth `2*k + 1`, at most 256.
+[Preflight](PlanPrefix.lean) budgets the signature and operand stacks
+across all matching declarations and includes duplicate checks, with
+an aggregate allowance of `32768 * 256`. A packed sum must fit one
+256-bit ordinal. For example, 57 identical inputs can have all `57!`
+orders and the direct prefixes in one row. At 58 inputs, the orders
+alone exceed that radix. The planner can still use the original
+permutation block without enumerating the orders.
+
 `natural_exact` and `atNat_exact` recover the
 ordered variable, numeral, addition and multiplication trees through
 `IndexEvents.readIx`. Each occurrence includes both applications of a
