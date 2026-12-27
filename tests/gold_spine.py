@@ -1502,6 +1502,16 @@ qy : q y
 """
     claim = b"simultaneous LF inhabitation in source order relative to the declared globals"
 
+    # No numeric name is available. A solution must bind n to the
+    # numeral in the fact, and changing it changes the public statement.
+    literal = "p : nat -> type\npy : p 1\n%synth n : nat\n%query p n\n"
+    source.write_text(literal)
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    run(projection, "--prove-gold-spine", "plain", source, proof)
+    verify(source, "plain", claim=claim)
+    refuse("plain", source.name, literal.replace("p 1", "p 2").encode())
+    proof.unlink()
+
     # Both the captured operand and the fixed query literal belong
     # to the statement. Exercise the largest supported natural.
     def numerals(value):

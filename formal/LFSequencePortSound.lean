@@ -35,7 +35,7 @@ private theorem fits :
     simp [dimensions,Template.tableShape,table]]
   rw [List.take_of_length_le (by simp)]
 
-private theorem within (valid : p.tier.Valid (p.start+3) (factors p.rows) js) :
+private theorem within (valid : p.tier.Valid (Label.base p.start) (factors p.rows) js) :
     ChoiceTape.Within (p.rows.map List.length) js := by
   simpa [Resolved.widths,factors,Function.comp_def] using (Tier.valid valid).choose_spec.within
 
@@ -48,7 +48,7 @@ private theorem prefixBound : p.rows.length ≤ p.reduced.sizes.length := by
 -- Recovering and packing the latter fixes every padding entry as well.
 private theorem decompose (valid : Valid p.sizes p.tests full) :
     let js := full.take p.rows.length
-    p.tier.Valid (p.start+3) (factors p.rows) js ∧
+    p.tier.Valid (Label.base p.start) (factors p.rows) js ∧
       ∃ ds, Port.Rows (dimensions p.rows) js ds ∧ p.combine js ds = full := by
   obtain ⟨front,back,rfl,base,_⟩ := ChoiceTape.Within.append_iff.mp valid.1
   have len := base.length_eq
@@ -66,7 +66,7 @@ private theorem decompose (valid : Valid p.sizes p.tests full) :
   exact ⟨chosen,_,read,by rw [combine,backwards,round,lift]⟩
 
 theorem selected (valid : Valid p.sizes p.tests full) :
-    p.tier.Valid (p.start+3) (factors p.rows) (full.take p.rows.length) :=
+    p.tier.Valid (Label.base p.start) (factors p.rows) (full.take p.rows.length) :=
   (p.decompose valid).1
 
 private theorem reverse (rendered : Template.draw (table p.rows) js ds = some (gs,ts))
@@ -91,7 +91,7 @@ theorem index_ok (hit : p.index gs ts = some full) (_ : Valid p.sizes p.tests fu
   obtain ⟨js,ds,located,len,rfl⟩ := hit
   exact p.reverse ((Template.find_iff p.checkedShape.2.1).mp located) len
 
-private theorem complete (valid : p.tier.Valid (p.start+3) (factors p.rows) js)
+private theorem complete (valid : p.tier.Valid (Label.base p.start) (factors p.rows) js)
     (digits : Port.Rows (dimensions p.rows) js ds) :
     Valid p.sizes p.tests (p.combine js ds) := by
   obtain ⟨main,first⟩ := Tier.lower_complete p.lowered valid
@@ -109,7 +109,7 @@ private theorem complete (valid : p.tier.Valid (p.start+3) (factors p.rows) js)
   exact ⟨ok,rfl⟩
 
 -- Every selected operand vector has its own checked completion.
-theorem complete_draw (valid : p.tier.Valid (p.start+3) (factors p.rows) js)
+theorem complete_draw (valid : p.tier.Valid (Label.base p.start) (factors p.rows) js)
     (rendered : Template.draw (table p.rows) js ds = some (gs,ts)) :
     Valid p.sizes p.tests (p.combine js ds) ∧
       p.opening (p.combine js ds) = some (gs,ts) ∧ p.index gs ts = some (p.combine js ds) := by
@@ -127,7 +127,7 @@ theorem decoded (valid : Valid p.sizes p.tests full) :
   rw [eq] at hit inv
   exact ⟨_,_,hit,inv,p.draw_answers (Tier.valid base) rendered⟩
 
-theorem anchor (valid : p.tier.Valid (p.start+3) (factors p.rows) js) :
+theorem anchor (valid : p.tier.Valid (Label.base p.start) (factors p.rows) js) :
     ∃ full gs ts, Valid p.sizes p.tests full ∧ p.opening full = some (gs,ts) ∧
       choose p.rows js = some ts ∧ goals p.rows js = some gs := by
   obtain ⟨ds,gs,ts,rendered,chosen,goals⟩ := p.draw_anchor (Tier.valid valid)

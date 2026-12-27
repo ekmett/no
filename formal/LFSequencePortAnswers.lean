@@ -34,7 +34,7 @@ private theorem representatives (drawn : Template.draw (table rows) js ds = some
         obtain ⟨sz,go,vs,ok⟩ := ih rest
         exact ⟨congrArg Nat.succ sz,by simp [goals,get,go],c.term::vs,by simp [choose,get,ok]⟩
 
-private theorem drawn_at (p : Problem s)
+theorem drawn_at (p : Problem s)
     (drawn : Template.draw (table p.rows) js ds = some (gs,ts))
     (atRow : p.rows[i]? = some row) :
     ∃ j c term d, js[i]? = some j ∧ row[j]? = some c ∧ gs[i]? = some c.actual ∧
@@ -106,7 +106,7 @@ private theorem certified {rows : Array Entry} {start count : Nat} {ty : Raw} {n
   · split at app <;> grind
 
 private theorem query_term (p : Problem s)
-    (valid : Resolved.Valid (p.start+3) (factors p.rows) js)
+    (valid : Resolved.Valid (Label.base p.start) (factors p.rows) js)
     (opened : choose p.rows js = some reps)
     (atRow : p.rows[i]? = some row) (digit : js[i]? = some j) (slot : row[j]? = some c)
     (confirmed : c.confirm s.decls.toArray p.start s.targets.length i)
@@ -142,7 +142,7 @@ private theorem query_term (p : Problem s)
 -- Original declaration scope, history and all query judgments for the
 -- exact terms recovered from the selector rows and their operand digits.
 theorem Problem.draw_answers (p : Problem s)
-    (valid : Resolved.Valid (p.start+3) (factors p.rows) js)
+    (valid : Resolved.Valid (Label.base p.start) (factors p.rows) js)
     (drawn : Template.draw (table p.rows) js ds = some (gs,ts)) :
     Answers s p.start ts gs := by
   obtain ⟨length,goals,reps,opened⟩ := representatives drawn
@@ -181,8 +181,15 @@ theorem Problem.draw_answers (p : Problem s)
       simp [siteAt,before,Nat.not_lt_of_ge (Nat.le_add_right s.targets.length i)] at site
       subst g
       have offered := (checked c (List.mem_of_getElem? slot)).2
+      have app : ∃ f x, c.term = .app f x := by
+        simp only [Candidate.confirm,changed,Bool.and_eq_true,Option.any_eq_true] at confirmed
+        obtain ⟨_,⟨spine,_⟩,_,_,kind⟩ := confirmed
+        split at kind
+        · exact ⟨_,_,by assumption⟩
+        · contradiction
       rw [Candidate.form,changed] at render
-      exact ⟨proof.1,proof.2.1,query_term p valid opened atRow digit slot confirmed changed render offered⟩
+      exact ⟨proof.1,proof.2.1,query_term p valid opened atRow digit slot confirmed changed render
+        (registered_app offered app)⟩
 
 #print axioms Problem.draw_answers
 end No.LFSequencePlan

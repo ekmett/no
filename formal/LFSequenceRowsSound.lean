@@ -1,4 +1,5 @@
 import LFSequenceRows
+import LFSequenceNumeralSound
 import LFSequenceAliasSound
 import LFSequenceSpineSound
 import ChoiceResolvedSound
@@ -324,18 +325,80 @@ theorem preserves {base : Nat} {tier : Tier} (extra : List Row)
     obtain ⟨row,atRow,rfl⟩ := Option.map_eq_some_iff.mp (List.getElem?_map ▸ slot)
     obtain ⟨c,pick,rfl⟩ := Option.map_eq_some_iff.mp (List.getElem?_map ▸ asks)
     obtain ⟨_,prev,read⟩ := old i row k c atRow digit pick
-    exact good.requests i _ k c.requirements (by unfold factors; rw [List.getElem?_map,prev]; rfl)
+    exact good.requests i _ k c.links (by unfold factors; rw [List.getElem?_map,prev]; rfl)
       digit (by simp [read])
 
 #print axioms preserves
 end Applications
+
+namespace Label
+
+-- Only positive selector keys are decoded by resolves. In particular
+-- the absence marker never certifies the literal zero.
+def decode (k : Nat) : Raw :=
+  if k < offset then .num (k-1) else .atom (k-offset)
+
+theorem name_pos (i : Nat) : 0 < name i := by unfold name offset; omega
+theorem name_decode (i : Nat) : decode (name i) = .atom i := by
+  simp [decode,name,Nat.not_lt.mpr (Nat.le_add_right offset i)]
+
+theorem number_decode {n : Nat} (small : n < 2^256) : decode (number n) = .num n := by
+  rw [decode,if_pos (by unfold offset number; omega)]
+  simp [number]
+
+theorem slot (start k : Nat) : base start + k = name (start+3+k) := by
+  simp [base,name,Nat.add_assoc]
+
+theorem prior {start v : Nat} {keys : List Nat} (less : v < start+3) :
+    Resolved.key (base start) keys (name v) = name v := by
+  rw [Resolved.key,if_pos (by unfold base name; omega)]
+
+theorem current (start i : Nat) (keys : List Nat) :
+    Resolved.key (base start) keys (name (start+3+i)) = keys[i]?.getD 0 := by
+  rw [←slot,Resolved.key,if_neg (Nat.not_lt.mpr (Nat.le_add_right _ _)),Nat.add_sub_cancel_left]
+
+theorem literal (start : Nat) (keys : List Nat) {n : Nat} (small : n < 2^256) :
+    Resolved.key (base start) keys (number n) = number n := by
+  rw [Resolved.key,if_pos (by unfold base name offset number; omega)]
+
+-- Lexical aliases move by their original address difference. A
+-- non-atomic body stops at its own slot, distinct from every numeral.
+theorem own (start i : Nat) (keys : List Nat) :
+    Resolved.result (base start) keys i 0 = name (start+3+i) := by
+  simp [Resolved.result,slot]
+
+#print axioms name_decode
+#print axioms number_decode
+#print axioms own
+end Label
+
+theorem registered_or {g : Site} {count : Nat}
+    (hit : g.registeredCandidate ds start count c.term c.spineFuel = some c.base) :
+    g.candidate ds start count c.term c.spineFuel = some c.base ∨
+    g.numeral ds start count c.term = some c.base := by
+  unfold Site.registeredCandidate at hit
+  cases h : g.candidate ds start count c.term c.spineFuel with
+  | none => exact .inr (by rw [h] at hit; exact hit)
+  | some a =>
+    rw [h] at hit
+    exact .inl hit
+
+theorem registered_app {g : Site} {count : Nat}
+    (typed : g.registeredCandidate ds start count c.term c.spineFuel = some c.base)
+    (app : ∃ f x, c.term = .app f x) :
+    g.candidate ds start count c.term c.spineFuel = some c.base := by
+  rcases registered_or typed with hit | hit
+  · exact hit
+  obtain ⟨f,x,eq⟩ := app
+  rw [eq] at hit
+  contradiction
 
 theorem registered_at (p : Problem s) (atRow : p.rows[i]? = some row) :
     (row.map Candidate.key).Nodup ∧ ∃ g,
     siteAt s.decls.toArray s.queries.toArray p.start s.targets.length i = some g ∧
     (!g.binding || Schema.formed s.decls.toArray g.stop g.ty) ∧
     ∀ c ∈ row, localCheck s.decls.toArray p.start s.targets.length g c ∧
-      ({g with ty := c.actual} : Site).candidate s.decls.toArray p.start s.targets.length c.term c.spineFuel = some c.base := by
+      ({g with ty := c.actual} : Site).registeredCandidate s.decls.toArray p.start s.targets.length c.term c.spineFuel = some c.base := by
   have h := List.all_eq_true.mp p.checked (row,i) (List.mem_zipIdx_iff_getElem?.mpr atRow)
   dsimp only at h
   split at h <;> try contradiction
@@ -347,7 +410,7 @@ theorem registered_bind (p : Problem s) (atRow : p.rows[i]? = some row)
     (before : i < s.targets.length) :
     ∃ d, s.decls[p.start+i]? = some d ∧
       Schema.formed s.decls.toArray (p.start+i) d.ty ∧
-      ∀ c ∈ row, c.actual = d.ty ∧ (Site.mk (p.start+i) d.ty true none).candidate
+      ∀ c ∈ row, c.actual = d.ty ∧ (Site.mk (p.start+i) d.ty true none).registeredCandidate
         s.decls.toArray p.start s.targets.length c.term c.spineFuel = some c.base := by
   obtain ⟨_,g,site,formed,checked⟩ := registered_at p atRow
   simp [siteAt,before,Option.bind_eq_some_iff] at site
@@ -365,13 +428,28 @@ theorem position_lt (p : Problem s) (before : i < s.targets.length)
     (read : p.rows[i]? = some row) (mem : c ∈ row) (eq : c.term = .atom j) :
     c.binding ∧ 3 ≤ j ∧ j < p.start+3+i := by
   obtain ⟨d,_,_,possible⟩ := registered_bind p read before
-  have ok := (possible c mem).2
-  simp [Site.candidate,admissible,offer,assemble,inferred,guard,Option.bind_eq_some_iff,eq,result] at ok
-  obtain ⟨actual,domain,⟨_,reg,_⟩,inside,asks,_,eq⟩ := ok
-  unfold Schema.prior at reg
-  split at reg <;> try contradiction
-  simp [LFRelative.inScope,Eliminators.refs] at inside
-  exact ⟨(congrArg Candidate.binding eq).symm,by omega,by omega⟩
+  rcases registered_or (possible c mem).2 with ok | ok
+  · simp [Site.candidate,admissible,offer,assemble,inferred,guard,Option.bind_eq_some_iff,eq,result] at ok
+    obtain ⟨actual,domain,⟨_,reg,_⟩,inside,asks,_,eq⟩ := ok
+    unfold Schema.prior at reg
+    split at reg <;> try contradiction
+    simp [LFRelative.inScope,Eliminators.refs] at inside
+    exact ⟨(congrArg Candidate.binding eq).symm,by omega,by omega⟩
+  · simp [eq,Site.numeral,guard,Option.bind_eq_some_iff] at ok
+    obtain ⟨inside,ty,reg,xs,ls,_,_,_,_,same⟩ := ok
+    unfold Schema.prior at reg
+    split at reg <;> try contradiction
+    simp [LFRelative.inScope,Eliminators.refs] at inside
+    exact ⟨(congrArg Candidate.binding same).symm,by omega,by omega⟩
+
+private theorem literal_position (p : Problem s) (before : i < s.targets.length)
+    (read : p.rows[i]? = some row) (mem : c ∈ row) (eq : c.term = .num j) :
+    c.binding ∧ j < 2^256 := by
+  obtain ⟨d,_,_,possible⟩ := registered_bind p read before
+  rcases registered_or (possible c mem).2 with ok | ok
+  · simp [eq,Site.candidate,offer,inferred,result] at ok
+  · simp [eq,Site.numeral,guard,Option.bind_eq_some_iff] at ok
+    exact ⟨(congrArg Candidate.binding ok.2).symm,ok.1.2⟩
 
 -- The trailing opaque declarations are visible to queries but carry
 -- no bodies. Query answers are absent even when the same goal repeats.
@@ -393,19 +471,21 @@ theorem history_body {endPos : Nat} (lim : i ≤ ts.length) (k : Nat) :
     cases ts[k-start]? <;> rfl
   · simp [now]; split <;> rfl
 
--- A synthesized alias is represented by the actual earlier term.
--- Only a lexical reference moves to a smaller slot. An application
--- or a lambda ends the chain with its own name, not a common zero.
+-- The installed body justifies a step to the selected name or
+-- literal. Only a real earlier reference calls the induction hypothesis.
 theorem resolves (p : Problem s)
     (ok : choose p.rows js = some ts)
-    (good : Resolved.Realizes (p.start+3) (factors p.rows) js keys)
+    (good : Resolved.Realizes (Label.base p.start) (factors p.rows) js keys)
     (lim : i ≤ s.targets.length) (endPos : Nat) {v : Nat} (lt : v < p.start+3+i) :
-    Forward (scope s.decls.toArray (history p.start ts i endPos)).env (.atom v)
-      (.atom (Resolved.key (p.start+3) keys v)) := by
+    let key := Resolved.key (Label.base p.start) keys (Label.name v)
+    0 < key ∧ Forward (scope s.decls.toArray (history p.start ts i endPos)).env
+      (.atom v) (Label.decode key) := by
   induction v using Nat.strongRecOn with
   | ind v ih =>
+    dsimp only
     by_cases opaqueKey : v < p.start+3
-    · simp [Resolved.key,opaqueKey]; exact .refl
+    · rw [Label.prior opaqueKey,Label.name_decode]
+      exact ⟨Label.name_pos _,.refl⟩
     let k := v-(p.start+3)
     have before : k < i := by unfold k; omega
     have addr : p.start+3+k = v := by unfold k; omega
@@ -414,23 +494,48 @@ theorem resolves (p : Problem s)
     have current := good.values k _ j c.label
       (by unfold factors; rw [List.getElem?_map,read]; rfl) digit
       (by simp [found])
-    have norm : Resolved.key (p.start+3) keys v =
-        Resolved.result (p.start+3) keys k c.label := by
-      unfold Resolved.key
-      rw [if_neg opaqueKey]
-      change keys[k]?.getD 0 = _
-      rw [current]; rfl
-    rw [norm]
-    cases ec : c.term with
-    | atom u =>
-      obtain ⟨named,lo,hi⟩ := position_lt p (by omega) read (List.mem_of_getElem? found) ec
-      simp [Resolved.result,Candidate.label,named,ec,show u ≠ 0 by omega]
-      refine .trans (.delta ?_) (ih u (by omega) (by omega))
+    have body : (scope s.decls.toArray (history p.start ts i endPos)).env.body v =
+        some c.term := by
       rw [←addr,show p.start+3+k=p.start+k+3 by omega,(LFRelative.Sequence.scope_at ..).2]
       have bound : i ≤ ts.length := by rw [(chosen_size ok).1,p.size]; omega
       rw [history_body bound]
-      simp [before,term,ec]
-    | _ => simp [Resolved.result,Candidate.label,ec,addr]; exact .refl
+      simp [before,term]
+    have norm : Resolved.key (Label.base p.start) keys (Label.name v) =
+        Resolved.result (Label.base p.start) keys k c.label := by
+      rw [←addr,Label.current,current]; rfl
+    rw [norm]
+    cases ec : c.term with
+    | atom u =>
+      obtain ⟨named,_,hi⟩ := position_lt p (by omega) read (List.mem_of_getElem? found) ec
+      simp [Resolved.result,Candidate.label,named,ec,Nat.ne_of_gt (Label.name_pos u)]
+      obtain ⟨pos,path⟩ := ih u (by omega) (by omega)
+      exact ⟨pos,.trans (.delta (ec ▸ body)) path⟩
+    | num n =>
+      obtain ⟨named,small⟩ := literal_position p (by omega) read (List.mem_of_getElem? found) ec
+      have pos : 0 < Label.number n := Nat.succ_pos _
+      simp [Resolved.result,Candidate.label,named,ec,Nat.ne_of_gt pos,
+        Label.literal _ _ small,Label.number_decode small]
+      exact ⟨pos,.delta (ec ▸ body)⟩
+    | _ =>
+      simp [Candidate.label,ec,Label.own,addr,Label.name_decode]
+      exact ⟨Label.name_pos _,.refl⟩
+
+private theorem selected_key (p : Problem s)
+    (ok : choose p.rows js = some ts)
+    (atRow : p.rows[i]? = some row) (digit : js[i]? = some j)
+    (read : row[j]? = some c)
+    {count : Nat} (limit : count ≤ s.targets.length) (endPos : Nat)
+    (good : Resolved.Realizes (Label.base p.start) (factors p.rows) js keys)
+    {k v : Nat} (mem : (k,v) ∈ c.links) (lt : k < count) :
+    Forward (scope s.decls.toArray (history p.start ts count endPos)).env
+      (.atom (p.start+3+k)) (Label.decode (Resolved.key (Label.base p.start) keys v)) := by
+  have hit := good.requests i _ j c.links
+    (by unfold factors; rw [List.getElem?_map,atRow]; rfl) digit
+    (by simp [read]) (k,v) mem
+  have left := (resolves p ok good limit endPos (v:=p.start+3+k) (by omega)).2
+  dsimp at hit
+  rw [Label.current,hit] at left
+  exact left
 
 -- Both the declaration and the logical pattern constrain the
 -- same binding history, even when their demands mention one name.
@@ -439,34 +544,96 @@ theorem requested (p : Problem s)
     (atRow : p.rows[i]? = some row) (digit : js[i]? = some j)
     (read : row[j]? = some c)
     {count : Nat} (limit : count ≤ s.targets.length) (endPos : Nat)
-    (valid : Resolved.Valid (p.start+3) (factors p.rows) js)
+    (valid : Resolved.Valid (Label.base p.start) (factors p.rows) js)
     {k v : Nat} (mem : (k,v) ∈ c.requirements) (bounds : k < count ∧ v < p.start+3+count) :
     EventText.Join (scope s.decls.toArray (history p.start ts count endPos)).env
       (.atom (p.start+3+k)) (.atom v) := by
   obtain ⟨keys,good⟩ := valid
-  have hit := good.requests i _ j c.requirements
-    (by unfold factors; rw [List.getElem?_map,atRow]; rfl) digit
-    (by simp [read]) (k,v) mem
-  have left := resolves p ok good limit endPos (v:=p.start+3+k) (by omega)
-  have same : Resolved.key (p.start+3) keys (p.start+3+k) = Resolved.key (p.start+3) keys v := by
-    dsimp at hit
-    simp [Resolved.key,Nat.not_lt_of_ge (Nat.le_add_right (p.start+3) k),hit]
-  rw [same] at left
-  exact ⟨_,left,resolves p ok good limit endPos bounds.2⟩
+  have encoded : (k,Label.name v) ∈ c.links :=
+    List.mem_append_left _ (List.mem_map.mpr ⟨_,mem,rfl⟩)
+  exact ⟨_,selected_key p ok atRow digit read limit endPos good encoded bounds.1,
+    (resolves p ok good limit endPos bounds.2).2⟩
+
+theorem requested_literal (p : Problem s)
+    (ok : choose p.rows js = some ts)
+    (atRow : p.rows[i]? = some row) (digit : js[i]? = some j)
+    (read : row[j]? = some c)
+    {count : Nat} (limit : count ≤ s.targets.length) (endPos : Nat)
+    (valid : Resolved.Valid (Label.base p.start) (factors p.rows) js)
+    {k n : Nat} (mem : (k,n) ∈ c.literals) (lt : k < count) (small : n < 2^256) :
+    Forward (scope s.decls.toArray (history p.start ts count endPos)).env
+      (.atom (p.start+3+k)) (.num n) := by
+  obtain ⟨keys,good⟩ := valid
+  have encoded : (k,Label.number n) ∈ c.links :=
+    List.mem_append_right _ (List.mem_map.mpr ⟨_,mem,rfl⟩)
+  have path := selected_key p ok atRow digit read limit endPos good encoded lt
+  rwa [Label.literal _ _ small,Label.number_decode small] at path
+
+#print axioms requested_literal
+
+private theorem numeral_offered (p : Problem s)
+    (ok : choose p.rows js = some ts)
+    (atRow : p.rows[i]? = some row) (digit : js[i]? = some j)
+    (read : row[j]? = some c)
+    {g : Site} {count : Nat}
+    (proposed : g.numeral s.decls.toArray p.start s.targets.length c.term = some c.base)
+    (limit : count ≤ s.targets.length) (live : count ≤ ts.length)
+    (stop : p.start+count ≤ g.stop)
+    (visibility : if g.binding then g.stop = p.start+count else count = s.targets.length)
+    (valid : Resolved.Valid (Label.base p.start) (factors p.rows) js) :
+    InScope g.stop c.term ∧ ∃ u,
+      Derives (scope s.decls.toArray (history p.start ts count g.stop)) c.term g.ty u ∧
+        Usage.run u [] = some [] := by
+  cases h : c.term <;> rw [h] at proposed <;> try contradiction
+  case num n =>
+    simp [Site.numeral,guard,Option.bind_eq_some_iff] at proposed
+    rw [proposed.1.2.1]
+    exact ⟨by simp [InScope,Eliminators.refs],_,.numeral,rfl⟩
+  case atom v =>
+    simp [Site.numeral,guard,Option.bind_eq_some_iff,List.all_eq_true] at proposed
+    obtain ⟨⟨_,inside⟩,ty,get,xs,ls,check,_,names,literals,same⟩ := proposed
+    have eq : xs = c.needs := congrArg Candidate.needs same
+    have nums : ls = c.literals := congrArg Candidate.literals same
+    let past := history p.start ts count g.stop
+    have ordinary : Satisfied s.decls.toArray past p.start g.stop xs := by
+      rintro ⟨k,u⟩ mem earlier smaller
+      have bounds : k < count ∧ u < p.start+3+count := by
+        dsimp at earlier smaller
+        split at visibility
+        · omega
+        · rw [visibility]; exact names k u mem
+      exact requested p ok atRow digit read limit g.stop valid
+        (List.mem_append_left (c.captures.getD []) (eq ▸ mem)) bounds
+    have digits : Literals s.decls.toArray past p.start g.stop ls := by
+      rintro ⟨k,n⟩ mem earlier small
+      have lt : k < count := by
+        dsimp at earlier
+        split at visibility
+        · omega
+        · rw [visibility]; exact literals k n mem
+      exact ⟨_,requested_literal p ok atRow digit read limit g.stop valid (nums ▸ mem) lt small,.refl⟩
+    obtain ⟨_,l,r⟩ := numeralMatch_ok past check ordinary digits
+    have declared : (scope s.decls.toArray past).globals v = some ty := by
+      have size : past.size = g.stop := history_size live stop
+      rw [←size] at get
+      exact Schema.prior_ok get
+    exact ⟨LFRelative.inScope_iff.mp inside,_,.convert (.global declared) ⟨_,r,l⟩,rfl⟩
 
 theorem offered (p : Problem s)
     (ok : choose p.rows js = some ts)
     (atRow : p.rows[i]? = some row) (digit : js[i]? = some j)
     (read : row[j]? = some c)
     {g : Site} {count : Nat}
-    (proposed : g.candidate s.decls.toArray p.start s.targets.length c.term c.spineFuel = some c.base)
+    (proposed : g.registeredCandidate s.decls.toArray p.start s.targets.length c.term c.spineFuel = some c.base)
     (limit : count ≤ s.targets.length) (live : count ≤ ts.length)
     (stop : p.start+count ≤ g.stop)
     (visibility : if g.binding then g.stop = p.start+count else count = s.targets.length)
-    (valid : Resolved.Valid (p.start+3) (factors p.rows) js) :
+    (valid : Resolved.Valid (Label.base p.start) (factors p.rows) js) :
     InScope g.stop c.term ∧ ∃ u,
       Derives (scope s.decls.toArray (history p.start ts count g.stop)) c.term g.ty u ∧
         Usage.run u [] = some [] := by
+  rcases registered_or proposed with proposed|numeric
+  case inr => exact numeral_offered p ok atRow digit read numeric limit live stop visibility valid
   simp [Site.candidate,guard,Option.bind_eq_some_iff] at proposed
   obtain ⟨offered,admit⟩ := proposed
   simp [offer,assemble,guard,Option.bind_eq_some_iff] at offered
@@ -618,7 +785,7 @@ def Established (s : Schedule) : Prop := ∃ start ts gs, Answers s start ts gs
 variable {gs : List Raw}
 
 theorem Problem.answers (p : Problem s)
-    (valid : Resolved.Valid (p.start+3) (factors p.rows) js)
+    (valid : Resolved.Valid (Label.base p.start) (factors p.rows) js)
     (opened : choose p.rows js = some ts) (actuals : goals p.rows js = some gs) :
     Answers s p.start ts gs := by
   have len := (chosen_size opened).1

@@ -75,7 +75,7 @@ private theorem found_iff :
 -- graph linkage keep the complete vector and the original arguments.
 theorem represented_iff :
     (∃ words, Record.check t.tape words = true) ↔
-      ∃ js, t.problem.tier.Valid (t.problem.start+3) (factors t.problem.rows) js := by
+      ∃ js, t.problem.tier.Valid (Label.base t.problem.start) (factors t.problem.rows) js := by
   constructor
   · rintro ⟨_,ok⟩
     obtain ⟨_,valid,_⟩ := t.received ok

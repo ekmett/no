@@ -1,7 +1,9 @@
+import FreshFrontier
 import LFSequencePortTyping
 import LFSequenceTable
 import LFSequenceAlias
 import LFSequenceSpine
+import LFSequenceNumeral
 import ChoiceResolvedLower
 import RawDistinct
 import ChoiceImmediate
@@ -27,6 +29,7 @@ structure Candidate where
   spineFuel : Option Nat
   template : Option Template := none
   templateFuel : Nat := 0
+  literals : Requests := []
 
 def Candidate.key (c : Candidate) := (c.actual,c.term)
 def Candidate.direct (c : Candidate) := c.immediate && c.captures.isNone
@@ -36,10 +39,26 @@ def Candidate.base (c : Candidate) :=
 
 def Candidate.form (c : Candidate) := c.template.getD (Template.fixed c.term)
 
+-- These labels are selector keys only. No interval is enumerated and
+-- no label becomes a tape word. Zero marks the row's own stopping key.
+-- The bounded numeral block precedes every global, so moving the base
+-- by the same offset preserves lexical row indices and order.
+namespace Label
+def offset := 2^256 + 1
+def number (n : Nat) := n + 1
+def name (i : Nat) := offset + i
+def base (start : Nat) := name (start+3)
+end Label
+
 def Candidate.label (c : Candidate) : Nat :=
   if !c.binding then 0 else match c.term with
-  | .atom k => k
+  | .atom k => Label.name k
+  | .num n => Label.number n
   | _ => 0
+
+def Candidate.links (c : Candidate) :=
+  c.requirements.map (fun (k,v) => (k,Label.name v)) ++
+  c.literals.map (fun (k,n) => (k,Label.number n))
 
 abbrev Row := List Candidate
 
@@ -92,7 +111,7 @@ def assemble (start stop : Nat) (goal t : Raw) (binding : Bool)
   let asks ← matchSpines start stop (!binding) goal ty
   let direct := spineFuel.isNone && domain.isEmpty && forwardOnly start goal ty &&
     asks.all (fun (i,j) => asks.lookup i == some j)
-  return ⟨t,goal,domain ++ asks,direct,binding,none,spineFuel,none,0⟩
+  return ⟨t,goal,domain ++ asks,direct,binding,none,spineFuel,none,0,[]⟩
 
 def offer (rows : Array Entry) (start stop : Nat) (goal t : Raw) (binding : Bool)
     (spineFuel : Option Nat) : Option Candidate := do
@@ -123,6 +142,26 @@ def Site.candidate (g : Site) (rows : Array Entry) (start count : Nat)
   let c ← offer rows start g.stop g.ty t g.binding spineFuel
   guard (admissible start count g c)
   return c
+
+-- Additional positions are checked at the same site as their
+-- ordinary peers. Only a binding can install a literal as a body.
+def Site.numeral (g : Site) (rows : Array Entry) (start count : Nat) : Raw → Option Candidate
+  | .num n => do
+    guard (g.binding ∧ g.ty = .nat ∧ n < 2^256)
+    return ⟨.num n,.nat,[],false,true,none,none,none,0,[]⟩
+  | .atom j => do
+    guard (g.pattern.isNone ∧ LFRelative.inScope g.stop (.atom j))
+    let ty ← Schema.prior rows g.stop j
+    let (xs,ls) ← numeralMatch start g.stop g.ty ty
+    guard (!ls.isEmpty)
+    guard (xs.all fun (k,v) => decide (k < count ∧ v < start+3+count))
+    guard (ls.all fun (k,_) => decide (k < count))
+    return ⟨.atom j,g.ty,xs,false,g.binding,none,none,none,0,ls⟩
+  | _ => none
+
+def Site.registeredCandidate (g : Site) (rows : Array Entry) (start count : Nat)
+    (t : Raw) (spineFuel : Option Nat) : Option Candidate :=
+  g.candidate rows start count t spineFuel <|> g.numeral rows start count t
 
 -- Keep the occurrence as written in the declaration and the
 -- first occurrence of its variable. These are two simultaneous
@@ -273,7 +312,7 @@ deriving instance DecidableEq for Candidate
 -- Selecting an earlier definition and selecting its body are
 -- different alternatives, even when both resolve alike.
 def factors (rows : List Row) : List ChoiceRelation.Resolved.Data :=
-  rows.map fun r => ⟨r.map Candidate.label,r.map Candidate.requirements⟩
+  rows.map fun r => ⟨r.map Candidate.label,r.map Candidate.links⟩
 
 -- Reserve the same per-goal allowance as the original table. Return
 -- only work left by both formation and the successful pattern check.
@@ -321,7 +360,7 @@ def registered (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
     | some g => (!g.binding || Schema.formed ds g.stop g.ty) &&
       RawDistinct.fresh (row.map Candidate.key) {} &&
       row.all (fun c => localCheck ds start count g c &&
-        decide (({g with ty := c.actual} : Site).candidate ds start count c.term c.spineFuel = some c.base))
+        decide (({g with ty := c.actual} : Site).registeredCandidate ds start count c.term c.spineFuel = some c.base))
 
 -- Ground queries constrain the binding choices once, before any
 -- candidate is offered. Open queries are checked per concrete goal.
@@ -366,7 +405,7 @@ structure Layout (start : Nat) where
   tier : Tier
   rows : List Row
   reduced : ChoiceRelation.Partial.Reduction
-  lowered : tier.lower (start+3) (factors rows) = some reduced
+  lowered : tier.lower (Label.base start) (factors rows) = some reduced
 
 def Layout.room (frame : Nat) (p : ChoiceRelation.Partial.Reduction) : Bool :=
   ChoiceRelation.preflight p.sizes p.tests &&
@@ -379,7 +418,7 @@ def directRows (rs : List Row) : List Row := rs.map (List.filter Candidate.direc
 -- table if possible, otherwise retain the entire direct sublanguage.
 -- No choice of inputs, proof search or graph replay enters here.
 private def wide (frame start : Nat) (rs : List Row) : Option (Layout start) := do
-  let ⟨p,h⟩ ← (Tier.resolved.lower (start+3) (factors rs)).attach
+  let ⟨p,h⟩ ← (Tier.resolved.lower (Label.base start) (factors rs)).attach
   guard (Layout.room frame p)
   return ⟨.resolved,rs,p,h⟩
 
@@ -390,7 +429,7 @@ def place (frame start : Nat) (expanded : Bool) (all : List Row) : Option (Layou
       let exactRows := all.map (List.filter (·.captures.isNone))
       if let some p := wide frame start exactRows then return p
   let direct := directRows all
-  let ⟨p,h⟩ ← (Tier.immediate.lower (start+3) (factors direct)).attach
+  let ⟨p,h⟩ ← (Tier.immediate.lower (Label.base start) (factors direct)).attach
   return ⟨.immediate,direct,p,h⟩
 
 namespace Applications
@@ -771,7 +810,7 @@ private def checkCost (rows : List Row) : Nat := Id.run do
   return cost
 
 private def portWide (frame start : Nat) (rows : List Row) : Option (Layout start) := do
-  let ⟨p,h⟩ ← (Tier.resolved.lower (start+3) (factors rows)).attach
+  let ⟨p,h⟩ ← (Tier.resolved.lower (Label.base start) (factors rows)).attach
   guard (compatible rows p)
   let slots := ports rows
   guard (Layout.room frame {p with
@@ -779,25 +818,125 @@ private def portWide (frame start : Nat) (rows : List Row) : Option (Layout star
     tests := p.tests ++ ChoiceRelation.Port.tests p.sizes.length slots})
   return ⟨.resolved,rows,p,h⟩
 
--- Compare a factored proposal against the actual public limits,
--- including inactive operand digits. Only a failed placement with
--- budget left may try the ordinary flat representation.
+namespace Numerals
+open Applications (Work pay)
+
+-- Inspect only a complete application of visible names and natural
+-- literals. An unsupported operand disqualifies this entire fact.
+def operands : Raw → List Nat → Option (List Nat)
+  | .atom (_+3),tail => some tail
+  | .num n,tail => if n < 2^256 then some (n::tail) else none
+  | .app f x,tail => do operands f (← operands x tail)
+  | _,_ => none
+
+def facts (ds : Array Entry) : List (Nat × Nat) :=
+  ds.toList.zipIdx.flatMap fun (d,i) =>
+    match d.ty with
+    | .app .. => ((operands d.ty []).getD []).map (fun n => (n,i))
+    | _ => []
+
+def inventory (ds : Array Entry) := (FreshFrontier.collectWith ∅ (facts ds)).2
+
+def before (stop : Nat) (entries : List (Nat × Nat)) :=
+  entries.filterMap fun (n,i) => if i < stop then some n else none
+
+-- Check the source of every installed numeral independently of the
+-- candidate builder. A lookup retains the first declaration position.
+def index (xs : List (Nat × Nat)) (m : Std.HashMap Nat Nat := {}) :=
+  xs.foldl (fun table p => table.insertIfNew p.1 p.2) m
+
+def Verified (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
+  let needed := rows.any fun row => row.any fun c => c.term matches .num _
+  let seen := if needed then index (facts s.decls.toArray) else {}
+  rows.zipIdx.all fun (row,i) => row.all fun c =>
+    match c.term with
+    | .num n => decide (i < s.targets.length) && seen[n]?.any (· < start+i)
+    | _ => true
+
+private def scan (ds : Array Entry) : Work (List (Nat × Nat)) := do
+  pay (2*ds.size)
+  for d in ds do
+    if d.ty matches .app .. then
+      let some left := LFRelative.Meter.reserve d.ty (← get) | failure
+      set left.val
+      pay (5 * weight d.ty)
+  return inventory ds
+
+private def collect (ds : Array Entry) (start count : Nat) (sites : List Site)
+    (pins : Schema.Pins) (old : List Row) : Work (List Row) := do
+  pay (sites.length + old.length)
+  let used := old.foldl (fun n row => n + row.length) 0
+  guard (used < 4095)
+  let entries ← scan ds
+  let mut room := 4095 - used
+  let mut rev := []
+  for g in sites, i in [:sites.length] do
+    let mut row := []
+    if g.pattern.isNone && pins[i]?.join.isNone then
+      if g.binding && g.ty == .nat then
+        pay entries.length
+        for n in before g.stop entries do
+          pay 2
+          let some c := g.numeral ds start count (.num n) | failure
+          guard (0 < room)
+          room := room-1
+          row := c::row
+      else if g.ty matches .app .. then
+        let scanCost := 1 + weight g.ty
+        for j in [:g.stop] do
+          pay scanCost
+          let some d := ds[j]? | failure
+          unless sameHead g.ty d.ty do continue
+          pay (2*(price g.ty + weight d.ty))
+          let some c := g.numeral ds start count (.atom (j+3)) | continue
+          guard (0 < room)
+          room := room-1
+          row := c::row
+    rev := row.reverse::rev
+  guard (room < 4095 - used)
+  pay (2*(4095-room))
+  return Applications.append old rev.reverse
+
+end Numerals
+
+private def positioned (frame start : Nat) (rows : List Row) (fuel : Nat) :
+    Option (Option (Layout start) × Nat) := do
+  if rows.any (fun row => row.any (·.template.isSome)) then
+    let fee := checkCost rows
+    guard (fee ≤ fuel)
+    return (portWide frame start rows,fuel-fee)
+  return (wide frame start rows,fuel)
+
+private def withNumerals (frame : Nat) (ds : Array Entry) (start count : Nat)
+    (sites : List Site) (pins : Schema.Pins) (old : List Row) (fuel : Nat) :
+    Option (Layout start × Nat) := do
+  guard (sites.any fun g => g.binding && g.ty == .nat)
+  let (rows,left) ← (Numerals.collect ds start count sites pins old).run fuel
+  let (some p,rest) ← positioned frame start rows left | failure
+  return (p,rest)
+
+-- Empty mandatory rows can need literals. Otherwise spend the old
+-- application allowance first and try numerals only with the balance.
 private def extendRows (frame : Nat) (ds : Array Entry) (start count : Nat)
+    (sites : List Site) (pins : Schema.Pins)
     (idx : Applications.Index) (todo : List (Site × Applications.Pending))
-    (initial old : List Row) (required : Bool) (fuel : Nat) : Option (Layout start × Nat) := do
+    (initial old : List Row) (required : Bool) (fuel : Nat) :
+    Option (Option (Layout start) × Nat × Bool) := do
   let mut left := fuel
   for pack in [true,false] do
-    let (some rows,remaining) ← (Applications.products ds start count idx todo initial old
-      required pack).run left | failure
+    let (attempt,remaining) ← (Applications.products ds start count idx todo initial old
+      required pack).run left
     left := remaining
-    if rows.any (fun row => row.any (·.template.isSome)) then
-      let fee := checkCost rows
-      if fee ≤ left then
-        left := left-fee
-        if let some chosen := portWide frame start rows then return (chosen,left)
-    else
-      return (← wide frame start rows,left)
-  failure
+    let rows := attempt.getD old
+    if required && rows.any List.isEmpty then
+      let (plan,rem) ← withNumerals frame ds start count sites pins rows left
+      return (some plan,rem,true)
+    if attempt.isNone then return (none,left,false)
+    let (chosen,rem) ← positioned frame start rows left
+    left := rem
+    if chosen.isSome then return (chosen,left,false)
+    unless rows.any (fun row => row.any (·.template.isSome)) do break
+  return (none,left,false)
 
 -- Preserve the already covered sites first. Empty sites share the
 -- next allowance before any optional products can spend it.
@@ -811,12 +950,17 @@ private def augment (frame : Nat) (ds : Array Entry) (start count : Nat)
     | prior
   let preferred := (indexed.bind (wide frame start)) <|> prior
   let initial := (preferred.map Layout.rows).getD (indexed.getD seed)
-  let (covered,rest) ← match preferred with
-    | some plan => some (plan,rem)
-    | none => extendRows frame ds start count idx todo initial initial true rem
-  match extendRows frame ds start count idx todo initial covered.rows false rest with
-  | some (p,_) => return p
-  | none => return covered
+  let extend := extendRows frame ds start count sites pins idx todo initial
+  let (choice,rest,used) ← match preferred with
+    | some plan => some (some plan,rem,false)
+    | none => extend initial true rem
+  let some covered := choice | failure
+  let some (choice,left,_) := extend covered.rows false rest | return covered
+  let retained := choice.getD covered
+  unless used do
+    if let some (p,_) := withNumerals frame ds start count sites pins retained.rows left then
+      return p
+  return retained
 
 structure Problem (s : Schedule) where
   start : Nat
@@ -829,12 +973,13 @@ structure Problem (s : Schedule) where
     pins.size ≤ s.targets.length ∧ pinned pins rows
   formed : (LFRelative.formation s.decls.toArray s.decls 0 LFRelative.allowance).isSome
   checked : registered s start rows
+  observed : Numerals.Verified s start rows
   templateCheck : confirmed s start rows
   matched : ∃ grant fuel, (replay s.decls.toArray s.queries.toArray start s.targets.length
     grant (probes s start rows) fuel).isSome
   reduced : ChoiceRelation.Partial.Reduction
   tier : Tier
-  lowered : tier.lower (start+3) (factors rows) = some reduced
+  lowered : tier.lower (Label.base start) (factors rows) = some reduced
   shape : compatible rows reduced
 
 def Problem.sizes {s : Schedule} (p : Problem s) :=
@@ -869,12 +1014,12 @@ def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
     let ⟨tier,rs,p,ok⟩ ← augment frame ds start count goals pins rs left previous <|> previous
     if h : rs.length = count + s.queries.length then
       if c : registered s start rs ∧ pins.size ≤ count ∧ pinned pins rs then
-        if extra : confirmed s start rs ∧ compatible rs p then
+        if extra : confirmed s start rs ∧ compatible rs p ∧ Numerals.Verified s start rs then
           if same : probes s start rs = tests then
             return ⟨_,rs,order.1,order.2,h,⟨_,_,_,_,ready,c.2⟩,
-              Option.isSome_iff_exists.mpr ⟨_,formed⟩,c.1,extra.1,
+              Option.isSome_iff_exists.mpr ⟨_,formed⟩,c.1,extra.2.2,extra.1,
               ⟨grant,available,by rw [same]; exact Option.isSome_iff_exists.mpr ⟨_,validated⟩⟩,
-              p,tier,ok,extra.2⟩
+              p,tier,ok,extra.2.1⟩
     failure
   else failure
 

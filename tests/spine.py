@@ -469,6 +469,14 @@ with tempfile.TemporaryDirectory() as tmp:
         row = run(lean, "--spine-values", dag, source)
         return graph, row
 
+    def check_openings(choices):
+        assert len(set(row for _, row in choices)) == len(choices)
+        for graph, own in choices:
+            dag.write_text(graph)
+            for _, row in choices:
+                full.write_text(row)
+                run(lean, "--link-spine", source, plan, full, dag, reject=row != own)
+
     def packet(body):
         graph, row = selected_graph(f"item = red\n%check {body} : (packet item)\n")
         readback(row, relative=True, expected_graph=graph)
@@ -478,12 +486,7 @@ with tempfile.TemporaryDirectory() as tmp:
     plan_for(packets(96) + goals)
     readback(relative=True)
     choices = [packet(f"(send red s{i} k{j})") for i, j in [(0, 0), (95, 0), (95, 95)]]
-    assert len(set(row for _, row in choices)) == len(choices)
-    for graph, own in choices:
-        dag.write_text(graph)
-        for _, row in choices:
-            full.write_text(row)
-            run(lean, "--link-spine", source, plan, full, dag, reject=row != own)
+    check_openings(choices)
 
     # Selecting a direct fact leaves no operand choices. Identify the
     # varying inputs from two actual calls, without assuming a layout.
@@ -523,6 +526,28 @@ with tempfile.TemporaryDirectory() as tmp:
     inputs = " ".join(f"t{i % 8}" for i in range(40))
     graph, row = selected_graph(f"%check (pack {inputs}) : packet\n")
     readback(row, relative=True, expected_graph=graph)
+
+    # A literal from a visible fact can fill a natural binding. Require
+    # readback to recover the same binding and the original query goal.
+    plan_for("p : nat -> type\npy : p 1\n%synth n : nat\n%query p n\n")
+    readback(relative=True, expected_graph=run(no, "--proof-graph", source))
+
+    # The chosen index and the independent arguments of a later call
+    # must both survive projection, including the distinction between
+    # an opaque natural and the numeral itself.
+    plan_for("arg : type\nout : type\n" +
+             "".join(f"a{i} : arg\n" for i in range(8)) +
+             "pair : " + "arg -o " * 6 + "out\n" +
+             "x : nat\np : nat -> type\nnamed : p x\nliteral : p 1\n"
+             "%synth n : nat\n%query p n\n%query out\n")
+    variants = []
+    for (index, fact), arg in product((("x", "named"), ("1", "literal")), ("a0", "a7")):
+        inputs = " ".join([arg] * 6)
+        graph, row = selected_graph(
+            f"n = {index}\n%check {fact} : (p n)\n%check (pair {inputs}) : out\n")
+        readback(row, relative=True, expected_graph=graph)
+        variants.append((graph, row))
+    check_openings(variants)
 
     # A comma inside braces preserves implicit visibility. Reusing the
     # graph should not let a plan cross a change of source bytes.

@@ -77,7 +77,7 @@ theorem sound (ok : Record.check t.tape words = true) : Established t.s :=
 -- Every valid choice of individual operands has its own record.
 -- No enumeration of the combinations is needed to open that record.
 theorem complete_draw {ds : List (List Nat)}
-    (valid : t.problem.tier.Valid (t.problem.start+3) (factors t.problem.rows) js)
+    (valid : t.problem.tier.Valid (Label.base t.problem.start) (factors t.problem.rows) js)
     (rendered : Template.draw (table t.problem.rows) js ds = some (gs,ts)) :
     ∃ ws, Record.check t.tape ws = true ∧ t.decodePair ws = some (gs,ts) := by
   obtain ⟨all,read,_⟩ := t.problem.complete_draw valid rendered
@@ -85,7 +85,7 @@ theorem complete_draw {ds : List (List Nat)}
   exact ⟨ws,(t.exact_record.mp hit).choose_spec.2.1,(t.read_encoded hit).trans read⟩
 
 theorem complete_ports {ds : List (List Nat)}
-    (valid : t.problem.tier.Valid (t.problem.start+3) (factors t.problem.rows) js)
+    (valid : t.problem.tier.Valid (Label.base t.problem.start) (factors t.problem.rows) js)
     (ports : ChoiceRelation.Port.Rows (dimensions t.problem.rows) js ds) :
     ∃ gs ts ws, Template.draw (table t.problem.rows) js ds = some (gs,ts) ∧
       Record.check t.tape ws = true ∧ t.decodePair ws = some (gs,ts) := by
@@ -95,7 +95,7 @@ theorem complete_ports {ds : List (List Nat)}
 
 -- Every previously represented tuple still opens to the exact goals
 -- and terms selected by its original rows.
-theorem completeAt (valid : t.problem.tier.Valid (t.problem.start+3) (factors t.problem.rows) js) :
+theorem completeAt (valid : t.problem.tier.Valid (Label.base t.problem.start) (factors t.problem.rows) js) :
     ∃ ws, Record.check t.tape ws = true ∧ t.decode ws = choose t.problem.rows js ∧
       t.actuals ws = goals t.problem.rows js := by
   obtain ⟨full,gs,ts,valid,opened,chosen,actual⟩ := t.problem.anchor valid
@@ -104,7 +104,7 @@ theorem completeAt (valid : t.problem.tier.Valid (t.problem.start+3) (factors t.
   exact ⟨ws,(t.exact_record.mp hit).choose_spec.2.1,
     by simp [decode,read,chosen],by simp [actuals,read,actual]⟩
 
-theorem complete (valid : t.problem.tier.Valid (t.problem.start+3) (factors t.problem.rows) js)
+theorem complete (valid : t.problem.tier.Valid (Label.base t.problem.start) (factors t.problem.rows) js)
     (opened : choose t.problem.rows js = some ts) :
     ∃ ws, Record.check t.tape ws = true ∧ t.decode ws = some ts := by
   obtain ⟨ws,ok,read,_⟩ := t.completeAt valid
@@ -266,7 +266,7 @@ private theorem transport (keep : Candidate → Bool) {ks}
     obtain ⟨row,atRow,rfl⟩ := Option.map_eq_some_iff.mp (List.getElem?_map ▸ slot)
     obtain ⟨c,pick,rfl⟩ := Option.map_eq_some_iff.mp (List.getElem?_map ▸ asks)
     obtain ⟨j,old,read⟩ := located i row k c atRow digit pick
-    exact good.requests i _ j c.requirements
+    exact good.requests i _ j c.links
       (by unfold factors; rw [List.getElem?_map,List.getElem?_map,atRow]; rfl)
       old (by simp [read])
 
@@ -328,7 +328,7 @@ theorem extend_draw (keep : Candidate → Bool) {gs ds}
 
 theorem Target.restricted_ports {source path : String} (t : Target source path)
     (keep : Candidate → Bool) (wide : t.problem.tier = .resolved) {gs ds}
-    (valid : Resolved.Valid (t.problem.start+3) (factors (t.problem.rows.map (List.filter keep))) js)
+    (valid : Resolved.Valid (Label.base t.problem.start) (factors (t.problem.rows.map (List.filter keep))) js)
     (drawn : Template.draw (table (t.problem.rows.map (List.filter keep))) js ds = some (gs,ts)) :
     ∃ words, Record.check t.tape words = true ∧ t.decodePair words = some (gs,ts) := by
   obtain ⟨ks,kept,shown⟩ := extend_draw keep valid drawn
@@ -336,7 +336,7 @@ theorem Target.restricted_ports {source path : String} (t : Target source path)
 
 theorem Target.restricted_port_graph {source path dag : String} (t : Target source path)
     (keep : Candidate → Bool) (wide : t.problem.tier = .resolved) {ds}
-    (valid : Resolved.Valid (t.problem.start+3) (factors (t.problem.rows.map (List.filter keep))) js)
+    (valid : Resolved.Valid (Label.base t.problem.start) (factors (t.problem.rows.map (List.filter keep))) js)
     {roots : List LFRelative.Sequence.Root}
     (auth : authenticate t.s dag = some roots)
     (drawn : Template.draw (table (t.problem.rows.map (List.filter keep))) js ds =
@@ -357,7 +357,7 @@ theorem immediate_preserved
 
 theorem Target.direct_complete {source path : String} (t : Target source path)
     (wide : t.problem.tier = .resolved)
-    (valid : Immediate.Valid (t.problem.start+3) (factors (directRows t.problem.rows)) js)
+    (valid : Immediate.Valid (Label.base t.problem.start) (factors (directRows t.problem.rows)) js)
     (hit : choose (directRows t.problem.rows) js = some ts) :
     ∃ words, Record.check t.tape words = true ∧ t.decode words = some ts := by
   obtain ⟨_,kept,found,_⟩ := immediate_preserved valid hit
@@ -365,7 +365,7 @@ theorem Target.direct_complete {source path : String} (t : Target source path)
 
 theorem Target.restricted_graph {source path dag : String} (t : Target source path)
     (keep : Candidate → Bool) (wide : t.problem.tier = .resolved)
-    (valid : Resolved.Valid (t.problem.start+3) (factors (t.problem.rows.map (List.filter keep))) js)
+    (valid : Resolved.Valid (Label.base t.problem.start) (factors (t.problem.rows.map (List.filter keep))) js)
     {roots : List LFRelative.Sequence.Root}
     (auth : authenticate t.s dag = some roots)
     (hit : choose (t.problem.rows.map (List.filter keep)) js = some (roots.map LFRelative.Sequence.Root.term))
@@ -377,7 +377,7 @@ theorem Target.restricted_graph {source path dag : String} (t : Target source pa
 
 theorem Target.direct_graph {source path dag : String} (t : Target source path)
     (wide : t.problem.tier = .resolved)
-    (valid : Immediate.Valid (t.problem.start+3) (factors (directRows t.problem.rows)) js)
+    (valid : Immediate.Valid (Label.base t.problem.start) (factors (directRows t.problem.rows)) js)
     {roots : List LFRelative.Sequence.Root}
     (auth : authenticate t.s dag = some roots)
     (hit : choose (directRows t.problem.rows) js = some (roots.map LFRelative.Sequence.Root.term))

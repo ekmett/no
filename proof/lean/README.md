@@ -447,6 +447,53 @@ requires it to have type `p item`. The plan can require `item` to
 unfold directly to `y`. An indirect choice through another binding
 that also unfolds to `y` exceeds this one-step formation check.
 
+### Choosing a natural index
+
+The only numeral available for `n` here is the `1` in the type of
+`one`. Check the graph produced by Rust and read back its assignment.
+
+```sh
+d=$(mktemp -d)
+s="$d/index.lno"
+cat > "$s" <<'NO'
+Pick an index supported by a fact.
+
+> p : nat -> type
+> one : p 1
+> %synth n : nat
+> %query p n
+NO
+target/release/no --proof-graph "$s" > "$d/index.graph"
+target/release/no-check --verify-proof "$d/index.graph" "$s"
+lean=formal/.lake/build/bin/no-lean
+"$lean" --verify-relative "$s" "$d/index.graph"
+"$lean" --spine-values "$d/index.graph" "$s" > "$d/index.values"
+"$lean" --spine-proof "$d/index.values" "$s"
+```
+
+The result keeps the name in the query.
+
+```
+n = 1
+%check one : (p n)
+```
+
+The Gold writer can find an assignment independently. Keep the graph
+and record on the producer's side. Only the source uses literate
+syntax, and changing even its prose changes the public plan.
+
+```sh
+k=proof/lean/.lake/build/bin/no-lean-projection
+"$k" --prove-gold-spine padded "$s" "$d/index.gold"
+"$k" --verify-gold-spine padded "$s" "$d/index.gold"
+```
+
+Under the [Gold assumptions](../../SOUNDNESS.md#lf-inhabitation-from-the-source-alone),
+acceptance supports the existence of a binding and a proof at that
+binding, relative to the declarations. It does not identify the Rust
+graph. The source already reveals the only choice here. Real proofs
+can disclose witness data even with padding.
+
 ### Open query patterns
 
 A repeated variable asks for the same operand in both positions.

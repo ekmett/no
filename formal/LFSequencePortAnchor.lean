@@ -47,7 +47,7 @@ private theorem draw_fixed {rows : List Row} {js : List Nat}
       · simp [goals,hit,actual]
 
 theorem Problem.draw_anchor {s : Schedule} (p : Problem s) {js : List Nat}
-    (valid : Resolved.Valid (p.start+3) (factors p.rows) js) :
+    (valid : Resolved.Valid (Label.base p.start) (factors p.rows) js) :
     ∃ digits gs ts, Template.draw (table p.rows) js digits = some (gs,ts) ∧
       choose p.rows js = some ts ∧ goals p.rows js = some gs := by
   apply draw_fixed (fun _ row _ candidate => confirmed_anchor p row candidate)

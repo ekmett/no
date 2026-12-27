@@ -1,0 +1,94 @@
+import LFSequencePlanSound
+import LFSequenceLiteralSource
+
+/- A selected whole numeral can come only from a fixed binding.
+   Changing a template operand preserves the application structure,
+   so a generated query cannot impersonate a numeric declaration. -/
+namespace No.LFSequencePlan
+set_option autoImplicit false
+open Explicit (Raw)
+open LFRelative (InScope arrayPrefix)
+open LFRelative.Sequence (Schedule Root)
+variable {s : Schedule} {gs ts : List Raw} {i n : Nat}
+    {source path dag : String} {words : List Nat}
+
+private theorem literal_candidate (p : Problem s)
+    {js : List Nat} {ds : List (List Nat)}
+    (drawn : Template.draw (table p.rows) js ds = some (gs,ts))
+    (lt : i < p.rows.length) (hit : ts[i]? = some (.num n)) :
+    ∃ row c, p.rows[i]? = some row ∧ c ∈ row ∧ c.term = .num n ∧ gs[i]? = some c.actual := by
+  have atRow := List.getElem?_eq_getElem lt
+  obtain ⟨j,c,t,d,_,slot,goal,term,render,valid⟩ := drawn_at p drawn atRow
+  cases Option.some.inj (hit.symm.trans term)
+  refine ⟨_,c,atRow,List.mem_of_getElem? slot,?_,goal⟩
+  cases eq : c.template with
+  | none =>
+    rw [Candidate.form,eq] at render
+    cases d with
+    | nil => exact Option.some.inj render
+    | cons => contradiction
+  | some x =>
+    rw [Candidate.form,eq] at render
+    simp only [Candidate.confirm,eq,Bool.and_eq_true,Option.any_eq_true,Prod.exists] at valid
+    obtain ⟨_,_,_,checked,_⟩ := valid
+    cases validTemplate_path checked render
+
+private theorem literal_goal (p : Problem s)
+    {row : Row} {c : Candidate}
+    (atRow : p.rows[i]? = some row) (mem : c ∈ row) (eq : c.term = .num n)
+    (bound : i < s.targets.length) : c.actual = .nat ∧ n < 2^256 := by
+  obtain ⟨_,_,_,checked⟩ := registered_bind p atRow bound
+  rcases registered_or (checked c mem).2 with ok | ok
+  · simp [eq,Site.candidate,offer,inferred,result] at ok
+  · simp [eq,Site.numeral,guard,Option.bind_eq_some_iff] at ok
+    exact ⟨(congrArg Candidate.actual ok.2).symm,ok.1.2⟩
+
+-- A literal binding is bounded, occupies its real synthesis slot,
+-- and is justified by a visible occurrence in an earlier checked type.
+def FromSource (s : Schedule) (start : Nat) (gs : List Raw) (i n : Nat) :=
+  s.targets[i]? = some (start+i) ∧ gs[i]? = some .nat ∧ n < 2^256 ∧
+    ∃ j d, j < start+i ∧ s.decls[j]? = some d ∧ InScope j d.ty ∧
+      (∃ k, (arrayPrefix s.decls.toArray j).formed d.ty = some k) ∧
+      Numerals.Observed d.ty n
+
+theorem Problem.draw_literal (p : Problem s)
+    {js : List Nat} {ds : List (List Nat)}
+    (drawn : Template.draw (table p.rows) js ds = some (gs,ts))
+    (count : ts.length = p.rows.length) (hit : ts[i]? = some (.num n)) :
+    FromSource s p.start gs i n := by
+  have lt : i < p.rows.length := count ▸ (List.getElem?_eq_some_iff.mp hit).choose
+  obtain ⟨r,c,atRow,mem,eq,goal⟩ := literal_candidate p drawn lt hit
+  obtain ⟨bound,origin⟩ := p.prior_num atRow mem eq
+  obtain ⟨ty,small⟩ := literal_goal p atRow mem eq bound
+  refine ⟨?_,by rw [goal,ty],small,origin⟩
+  rw [p.order,List.getElem?_range' bound,Nat.one_mul]
+
+namespace Target
+variable (t : Target source path)
+
+theorem literal_source (check : Record.check t.tape words = true)
+    (opened : t.decodePair words = some (gs,ts)) (hit : ts[i]? = some (.num n)) :
+    FromSource t.s t.problem.start gs i n := by
+  obtain ⟨as_,bs,decoded,answers⟩ := t.opened check
+  cases Option.some.inj (opened.symm.trans decoded)
+  obtain ⟨cells,_,draw⟩ := Option.bind_eq_some_iff.mp opened
+  exact t.problem.draw_literal draw (answers.size.trans t.problem.size.symm) hit
+
+theorem projected_literals (ok : t.project dag = some words) :
+    ∃ roots us, LFRelative.Sequence.Certificate t.code dag t.s roots us ∧
+      t.decodePair words = some (roots.map Root.actual,roots.map Root.term) ∧
+      ∀ (i : Nat) r n, roots[i]? = some r → r.term = .num n →
+        FromSource t.s t.problem.start (roots.map Root.actual) i n := by
+  obtain ⟨roots,us,cert,terms,goals⟩ := t.supplied ok
+  have check := t.projected ok
+  obtain ⟨gs,ts,opened,_⟩ := t.opened check
+  simp only [decode,actuals,opened,Option.map_some,Option.some.injEq] at terms goals
+  subst gs ts
+  refine ⟨roots,us,cert,opened,?_⟩
+  intro i r n slot num
+  exact t.literal_source check opened (by simp [slot,num])
+
+#print axioms literal_source
+#print axioms projected_literals
+end Target
+end No.LFSequencePlan

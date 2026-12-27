@@ -1229,6 +1229,10 @@ known : p 37
 %query p n
 ```
 
+`n = 37` lets `known` prove `p n`. The
+[Gold walkthrough](proof/lean/README.md#choosing-a-natural-index)
+checks this kind of binding from the source alone.
+
 Search reads application trees in types of local and explicitly
 opened objects. It visits declarations in order and arguments from
 left to right. It skips private names and binders, leaves definition
@@ -2860,10 +2864,13 @@ operands of the selected check exactly, even when a different name
 would unfold to the same value.
 
 The planner fills open positions from the result types of visible
-names and their applications.
-A natural literal in the goal must match the same number at that
-position. This route does not search for a number to instantiate an
-earlier binding or evaluate arithmetic expressions.
+names and their applications. For `%synth n : nat`, the sequence
+planner can also offer numerals from earlier visible fact types.
+A named proof of `p 1` can satisfy `%query p n` when the selected
+binding makes `n` unfold to `1`. The written goal remains `p n`.
+A later declaration or the query itself cannot supply a new number
+for that binding. The planner does not enumerate a range or evaluate
+arithmetic expressions.
 
 A name of type `nat` can be an index in its own right. Here `send`
 preserves that name in both positions.

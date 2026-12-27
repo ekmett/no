@@ -1438,11 +1438,23 @@ positions. The ordinary flat expansion still skips products above
 already covered ones. A widening that exceeds the work or layout
 limits leaves the previous table intact.
 
-Natural literals match by exact value. For `fact : p 1 2`, the
-pattern `%query p 1 X` can select `%check fact : (p 1 2)`. A written
-literal must match the corresponding numeral in the offered type.
-The planner introduces no fresh numeral candidates and generates no
-arithmetic constraints or equations between literals and aliases.
+Two natural literals match by exact value. For `fact : p 1 2`, the
+pattern `%query p 1 X` can select `%check fact : (p 1 2)`. For a
+[binding of type `nat`](../proof/lean/README.md#choosing-a-natural-index),
+the planner can offer a numeral from an earlier fact type.
+[`Problem.prior_num`](LFSequenceLiteralSource.lean) locates that
+checked declaration and the literal in its application tree of
+user names and bounded naturals. The scan skips products and
+definition bodies. A later fact or query cannot introduce a numeral
+for an earlier binding.
+
+A [flat family comparison](LFSequenceNumeral.lean) can require a
+selected binding to resolve to the numeral at the corresponding
+operand of a named proof's type. For example, `one : p 1` can
+discharge `%query p n` if `n` resolves to `1`. Names and numbers have
+disjoint selector keys. The plan retains the original goal and
+term. These checks do not search an integer interval or solve
+arithmetic equations.
 
 The plan stores local equalities and their auxiliary positions,
 without a table of complete answers. Only the binding block supplies

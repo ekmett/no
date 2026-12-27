@@ -39,6 +39,69 @@ theorem Target.displayed_query {source path out : String} {ws : List Nat} {i : N
   cases Option.some.inj (ht.symm.trans e)
   exact ⟨gs,ts,pair,σ,line,goal,t,u,site,parsed,hg,ht,rest⟩
 
+section
+open LFRelative (Source)
+open LFRelative.Readback
+open Explicit (Raw)
+
+-- Named readback can recover a variable, a declared global, a lambda
+-- or an application. Literal evidence must therefore have passed the
+-- sequence's decimal check.
+private theorem named_not_literal {s : Source} {line : String} {n : Nat}
+    (ok : readProof s line = some (.num n)) : False := by
+  unfold readProof at ok
+  split at ok <;> try contradiction
+  obtain ⟨_,_,more⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨tree,_,more⟩ := Option.bind_eq_some_iff.mp more
+  obtain ⟨goal,_,more⟩ := Option.bind_eq_some_iff.mp more
+  obtain ⟨⟨t,ty⟩,parsed,eq⟩ := Option.bind_eq_some_iff.mp more
+  change some t = some (.num n) at eq
+  cases eq
+  cases tree with
+  | name k =>
+    simp [Surface.interpret,lookup,Option.bind_eq_some_iff,asTerm] at parsed
+    obtain ⟨_,_,⟨sym,found,_,rfl⟩,_,bad,_⟩ := parsed
+    obtain ⟨l,r,parts,_⟩ := List.lookup_eq_some_iff.mp found
+    have mem : (k,sym) ∈ s.symbols := by rw [parts]; simp
+    rcases List.mem_append.mp mem with builtin | glob
+    · simp [LFRelative.builtinSymbols] at builtin
+      rcases builtin with ⟨_,rfl⟩ | ⟨_,rfl⟩ | ⟨_,rfl⟩ | ⟨_,rfl⟩ <;> contradiction
+    · obtain ⟨⟨d,i⟩,_,eq⟩ := List.mem_map.mp glob
+      cases eq
+      contradiction
+  | app =>
+    simp [Surface.interpret,Option.bind_eq_some_iff,asTerm] at parsed
+    obtain ⟨_,shape,_,bad⟩ := parsed
+    cases shape <;> simp [Option.bind_eq_some_iff] at bad
+  | lam =>
+    cases goal <;> simp [Surface.interpret,Option.bind_eq_some_iff] at parsed
+
+-- The exact selected ordinal determines both the declaration and
+-- the decimal spelling in the emitted caller.
+theorem Target.displayed_natural {source path out : String} {ws : List Nat}
+    {gs ts : List Raw} {i slot n : Nat} (t : Target source path)
+    (shown : t.display ws = some out) (decoded : t.decodePair ws = some (gs,ts))
+    (bind : t.s.targets[i]? = some slot) (selected : ts[i]? = some (.num n)) :
+    ∃ d, t.s.decls[slot]? = some d ∧ d.ty = .nat ∧ gs[i]? = some .nat ∧
+      n < 2^256 ∧ (toString n).length ≤ 78 ∧
+      (out.splitOn "\n")[i]? = some (d.name ++ " = " ++ toString n) := by
+  obtain ⟨_,_,_,found,read⟩ := t.displayed shown
+  cases Option.some.inj (found.symm.trans decoded)
+  obtain ⟨line,_,d,here,term,decl,goal,bound⟩ := binding_at read bind
+  cases Option.some.inj (term.symm.trans selected)
+  rcases readBinding_cases bound with old | ⟨m,same,kind,_,size,len,spelling⟩
+  · exact False.elim (named_not_literal old)
+  cases same
+  change d.ty = .nat at kind
+  change line ++ "\n" = d.name ++ " = " ++ toString n ++ "\n" at spelling
+  have literal : line = d.name ++ " = " ++ toString n := by
+    apply String.ext
+    exact List.append_cancel_right (congrArg String.data spelling)
+  exact ⟨d,decl,kind,kind ▸ goal,size,len,literal ▸ here⟩
+
+#print axioms Target.displayed_natural
+end
+
 -- Exercise every proof selection without assuming the table order.
 #guard Id.run do
   let source := "a : type\nx : a\ny : a\np : a -> type\npx : p x\npy : p y\n%query p X"
@@ -56,6 +119,28 @@ theorem Target.displayed_query {source path out : String} {ws : List Nat} {i : N
   let some p := target source "nested.no" | return false
   let .ok out := p.proof none | return false
   return out == "pick = x\n%check yes : (p {pick} (f y))\n"
+
+-- Exercise the binding reader without fixing a search order. A name
+-- and a literal remain different terms at the same binding site.
+#guard Id.run do
+  let some s := LFRelative.Sequence.parse
+    "x : nat\np : nat -> type\npy : p 1\n%synth n : nat\n%synth token : p 1\n%query p n"
+    | return false
+  let [slot,next] := s.targets | return false
+  let some scope := site s slot | return false
+  let some other := site s next | return false
+  let some (.atom x) := readBinding scope "n = x\n" | return false
+  let some ([.nat,_,_],[.num 1,_,_]) := interpretPair s "n = 1\ntoken = py\n%check token : (p n)\n"
+    | return false
+  return renderBinding scope (.atom x) == some "n = x\n" &&
+    [0,1,2^256-1].all (fun n =>
+      let line := "n = " ++ toString n ++ "\n"
+      renderBinding scope (.num n) == some line && readBinding scope line == some (.num n)) &&
+    ["01","-1","1_",toString (2^256 : Nat)].all
+      (fun t => (readBinding scope ("n = " ++ t ++ "\n")).isNone) &&
+    (renderBinding scope (.num (2^256))).isNone &&
+    (readBinding other "token = 1\n").isNone &&
+    (readBinding scope "m = 1\n").isNone
 
 -- Read and reprint a supplied instance, independently of proof search
 -- order. A hidden zero and a full-width numeral occupy distinct slots.

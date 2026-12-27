@@ -39,7 +39,7 @@ private def readOperand (s : Source) (want : Option Shape) (ts : List String) :
 
 -- A concrete query is a spine of declared names, possibly with bounded
 -- natural operands. Share the proof's remaining node budget. The
--- assignment and proof readers still have their original grammar.
+-- query proof itself uses the ordinary proof grammar.
 private def spellGoal (rows : Array Global) :
     Nat → Nat → Option Shape → Raw → Option Part
   | 0,_,_,_ | _,0,_,_ => none
@@ -101,10 +101,58 @@ def renderCheck (s : Schedule) (q : Query) (goal term : Raw) : Option String := 
 
 end
 
+-- Literal evidence has one spelling at a direct nat binding. Check
+-- the magnitude before allocating decimal text and preserve the same
+-- per-line allowance as the ordinary assignment writer.
+private def literalLine (s : Source) (n : Nat) : Option String := do
+  guard (s.goal = .nat ∧ s.binders = [] ∧ n < 2^256)
+  let token := toString n
+  let ts := [s.name,"=",token]
+  guard (token.length ≤ 78 ∧ (ts.map String.utf8ByteSize).sum + ts.length + 1 ≤ 262144)
+  return s.name ++ " = " ++ token ++ "\n"
+
+def renderBinding (s : Source) (term : Raw) : Option String :=
+  match term with
+  | .num n => literalLine s n
+  | _ => LFRelative.Readback.render s term
+
+private def readLiteral (s : Source) (line : String) : Option Nat := do
+  guard (s.goal = .nat ∧ line.utf8ByteSize ≤ 262144)
+  let [_, "=", token, ";"] := LFSyntax.tokens line | failure
+  let n ← LFRelative.Syntax.natural token
+  guard (literalLine s n = some line)
+  return n
+
+def readBinding (s : Source) (line : String) : Option Raw :=
+  match readLiteral s line with
+  | some n => some (.num n)
+  | none => LFRelative.Readback.readProof s line
+
+theorem readBinding_cases {s : Source} {line : String} {t : Raw}
+    (ok : readBinding s line = some t) :
+    LFRelative.Readback.readProof s line = some t ∨
+    ∃ n, t = .num n ∧ s.goal = .nat ∧ s.binders = [] ∧ n < 2^256 ∧
+      (toString n).length ≤ 78 ∧ line = s.name ++ " = " ++ toString n ++ "\n" := by
+  unfold readBinding at ok
+  cases hit : readLiteral s line with
+  | none => rw [hit] at ok; exact .inl ok
+  | some n =>
+    rw [hit] at ok
+    cases ok
+    right
+    refine ⟨n,rfl,?_⟩
+    unfold readLiteral at hit
+    obtain ⟨_,_,hit⟩ := Option.bind_eq_some_iff.mp hit
+    split at hit <;> try contradiction
+    simp [guard,literalLine,Option.bind_eq_some_iff] at hit
+    grind
+
+#print axioms readBinding_cases
+
 private def readLine (s : Schedule) : Sum Nat Query × String → Option (Raw × Raw)
   | (.inl slot,line) => do
     let scope ← site s slot
-    return (scope.goal,← LFRelative.Readback.readProof scope (line ++ "\n"))
+    return (scope.goal,← readBinding scope (line ++ "\n"))
   | (.inr q,line) => readCheck s q (line ++ "\n")
 
 -- The reader recovers both operands independently of the record.
@@ -117,7 +165,7 @@ def interpretPair (s : Schedule) (out : String) : Option (List Raw × List Raw) 
   return pairs.unzip
 
 private def emit (s : Schedule) (goal term : Raw) : Sum Nat Query → Option String
-  | .inl slot => do LFRelative.Readback.render (← site s slot) term
+  | .inl slot => do renderBinding (← site s slot) term
   | .inr q => renderCheck s q goal term
 
 private theorem at_line {s : Schedule} {xs : List (Sum Nat Query)} {ls : List String}
@@ -145,7 +193,7 @@ private theorem at_line {s : Schedule} {xs : List (Sum Nat Query)} {ls : List St
 theorem binding_at {s : Schedule} {out : String} {goals terms : List Raw} {i slot : Nat}
     (ok : interpretPair s out = some (goals,terms)) (hit : s.targets[i]? = some slot) :
     ∃ line t d, (out.splitOn "\n")[i]? = some line ∧ terms[i]? = some t ∧
-      s.decls[slot]? = some d ∧ goals[i]? = some d.ty ∧ LFRelative.Readback.readProof
+      s.decls[slot]? = some d ∧ goals[i]? = some d.ty ∧ readBinding
         ⟨s.decls.take slot,d.name,d.ty,d.binders⟩ (line ++ "\n") = some t := by
   simp [interpretPair,guard,Option.bind_eq_some_iff,List.unzip_eq_map] at ok
   obtain ⟨_,⟨_,size⟩,pairs,read,rfl,rfl⟩ := ok
