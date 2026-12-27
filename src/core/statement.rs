@@ -594,10 +594,10 @@ impl Synthesis<'_> {
         left: &mut usize,
         reserve: usize,
         claims: &str,
-        mut step: impl FnMut(&mut Kernel, Candidates<'_>, Request) -> Result<Option<String>, String>,
+        mut step: impl FnMut(&mut Kernel, Pending<'_>, Request) -> Result<Option<String>, String>,
     ) -> Result<Option<Attempt>, String> {
         self.follow_inner(left, false, Some((reserve, claims)), |k, goal| match goal {
-            Obligation::Fill(src, request) => step(k, src.candidates(), request),
+            Obligation::Fill(pending, request) => step(k, pending, request),
             Obligation::Queries(..) => unreachable!(),
         })
     }

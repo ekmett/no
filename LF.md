@@ -4236,8 +4236,14 @@ queries you intend to verify.
 If the signature contains a request such as `%synth pick : a`, the
 output includes its assignment before the claims. They must all
 agree on [the same binding](#checking-two-claims-together).
-The recipient uses its own imports and declarations. Bindings private
-to the producer do not appear in the result.
+The recipient uses its own imports and declarations. Its fixed
+`%check` statements and expected queries can
+[propose values for numeric bindings](src/solver/offer.rs).
+For example, a recipient with `%synth n : int` can use
+`%query lt (-4) n` and `%query lt n (-2)` to try `n = -3`.
+Each proposed claim still has to check under that same assignment.
+Producer declarations supply no numbers to this search, and bindings
+private to the producer do not appear in the result.
 
 When the producer only asks queries and the recipient has no requests,
 `--steps N` gives each query its own search allowance. The independent

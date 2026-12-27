@@ -2910,6 +2910,60 @@ a : p [0,1,1] [-0,of_nat 1,of_nat 1] [-1,-1,-1]
         producer.write_text("private : nat\n%rule bad : test (p pick) private\n%query test _ _\n")
         run(no, *emit, reject=True)
 
+        # Only recipient declarations can supply a number. A later
+        # fact has a valid manual witness but need not expose a search
+        # choice. The fixed assertion supplies one without a query.
+        opaque = "%synth n : nat\nmark : nat -> type\nlater : mark 37\n"
+        producer.write_text("%rule offer : send (mark n) later\n%query send _ _\n")
+        expected.write_text(opaque + "%query mark n\n")
+        manual = "n = 37\n%check later : mark n"
+        exact = compile_proof(expected, manual)
+        signature.write_text(expected.read_text())
+        attempt = invoke(no, *emit)
+        if attempt.returncode:
+            assert attempt.returncode == 2 and not attempt.stdout and "unresolved" in attempt.stderr
+        else:
+            assert compile_proof(signature, attempt.stdout) == exact
+        signature.write_text(opaque + "%check later : mark n\n")
+        expected.write_text(signature.read_text() + "%query mark n\n")
+        assert compile_proof(expected, run(no, *emit)) == compile_proof(expected, manual)
+
+        # The receiver supplies its own scalar bounds. The first
+        # assignment passes both comparisons, but not the final claim.
+        signature.write_text("%synth n : nat\np : nat -> type\nkey : p 38\n"
+                             "%query lt 36 n\n%query lt n 40\n%query p n\n")
+        producer.write_text("%rule lower : small (lt 36 n) decide\n"
+                            "%rule upper : high (lt n 40) decide\n"
+                            "%rule named : exact (p n) key\n"
+                            "%query small _ _\n%query high _ _\n%query exact _ _\n")
+        wanted = "n = 38\n%check decide : lt 36 n\n%check decide : lt n 40\n%check key : p n"
+        assert compile_proof(signature, run(no, *emit)) == compile_proof(signature, wanted)
+
+        # Retry both sides. The first fixed check pins n, then a
+        # fresh trial sees the signed check on m. The producer's own
+        # n has a different type and cannot enter either trial.
+        signature.write_text("%synth n : nat\n%synth m : int\n"
+                             "mark : nat -> type\nstamp : mark 37\n%check stamp : mark n\n"
+                             "%check decide : int_lt m (-2)\nr : nat -> int -> type\n"
+                             "wrong : r 37 1\nright : r 37 (-3)\n%query r n m\n")
+        private = ("kind : type\nblue : kind\n%synth n : kind\n"
+                   "%rule bad : send (r n m) wrong\n")
+        call = "%query send _ _\n"
+        producer.write_text(private + call)
+        run(no, *emit, reject=True)
+        producer.write_text(private + "%rule good : send (r n m) right\n" + call)
+        run(no, "--steps", "1", *emit, reject=True)
+        wanted = "n = 37\nm = -3\n%check right : r n m"
+        assert compile_proof(signature, run(no, *emit)) == compile_proof(signature, wanted)
+
+        # A comparison can also have named evidence. Preserve that
+        # receiver choice even when arithmetic suggests another value.
+        signature.write_text("three : int = 3\n%synth n : int\nonly : int_lt 3 (-2)\n"
+                             "%query int_lt n (-2)\n")
+        producer.write_text("%rule witness : send (int_lt n (-2)) only\n" + call)
+        wanted = "n = three\n%check only : int_lt n (-2)"
+        assert compile_proof(signature, run(no, *emit)) == compile_proof(signature, wanted)
+
         # A producer binding of the same name has its own constraints.
         # Neither it nor its declarations can enter the recipient proof.
         (root / "offered.no").write_text(library)

@@ -290,6 +290,71 @@ pub fn publish(
     .ok_or_else(|| "missing publication graph".into())
 }
 
+// Only the first declaration prefix is stable across attempts. Each
+// side of a certification has its own checked prefix and owned values.
+struct ScalarOffers {
+    first: crate::solver::OfferRun,
+    covered: usize,
+}
+
+impl ScalarOffers {
+    fn prepare(
+        request: &mut crate::lf_parse::Synthesis<'_>,
+        budget: &mut usize,
+        retain: bool,
+    ) -> Result<Self, String> {
+        let mut first = crate::solver::OfferRun::default();
+        let covered = if request.has_tail() {
+            request.trial_scalars(budget, retain, |k, source, tests| {
+                first = crate::solver::OfferRun::prepare(k, source, tests)?;
+                Ok(())
+            })?
+        } else {
+            usize::MAX
+        };
+        Ok(Self { first, covered })
+    }
+
+    fn cursor(&mut self) -> ScalarCursor<'_> {
+        ScalarCursor {
+            first: &mut self.first,
+            next: self.covered,
+            later: None,
+            start: 0,
+        }
+    }
+}
+
+struct ScalarCursor<'a> {
+    first: &'a mut crate::solver::OfferRun,
+    next: usize,
+    later: Option<crate::solver::OfferRun>,
+    start: usize,
+}
+
+impl ScalarCursor<'_> {
+    // Reach later comparisons only in this trial's checked signature.
+    // Resolve each offer against the lexical inventory at its own fill.
+    fn advance(
+        &mut self,
+        k: &mut Kernel,
+        pending: &mut crate::lf_parse::Pending<'_>,
+        slot: usize,
+    ) -> Result<(&mut crate::solver::OfferRun, usize), String> {
+        if slot == self.next {
+            let mut run = crate::solver::OfferRun::default();
+            let span = pending.trial_scalars(k, |k, source, tests| {
+                run = crate::solver::OfferRun::prepare(k, source, tests)?;
+                Ok(())
+            })?;
+            self.later = Some(run);
+            self.start = slot;
+            self.next += span;
+        }
+        Ok((self.later.as_mut().unwrap_or(self.first), slot - self.start))
+    }
+}
+
 enum Budget {
     Shared(usize),
     Search(usize),
@@ -337,14 +402,13 @@ fn drive(
         request.proof_header()
     };
     let tail = request.has_tail();
-    let mut offers = crate::solver::OfferRun::default();
-    let covered = if tail && census.is_none() {
-        request.trial_scalars(&mut budget, retain, |k, source, limits| {
-            offers = crate::solver::OfferRun::prepare(k, source, limits)?;
-            Ok(())
-        })?
+    let mut offers = if census.is_none() {
+        ScalarOffers::prepare(&mut request, &mut budget, retain)?
     } else {
-        usize::MAX
+        ScalarOffers {
+            first: crate::solver::OfferRun::default(),
+            covered: usize::MAX,
+        }
     };
     let mut hints = hints::Hints::default();
     let advise = ordinary && tail && advise;
@@ -374,21 +438,10 @@ fn drive(
             let mut bound = None;
             let mut enabled = advise;
             let mut slot = 0;
-            let mut next_trial = covered;
-            let mut later = None;
-            let mut start = 0;
+            let mut scalars = offers.cursor();
             let attempt = request.follow(left, retain, |k, goal| match goal {
                 Obligation::Fill(mut pending, request) => {
-                    if slot == next_trial {
-                        let mut run = crate::solver::OfferRun::default();
-                        let span = pending.trial_scalars(k, |k, source, tests| {
-                            run = crate::solver::OfferRun::prepare(k, source, tests)?;
-                            Ok(())
-                        })?;
-                        later = Some(run);
-                        start = slot;
-                        next_trial += span;
-                    }
+                    let (current, index) = scalars.advance(k, &mut pending, slot)?;
                     let source = pending.candidates();
                     let synthesis = matches!(request, Request::Synthesize { .. });
                     requested |= synthesis;
@@ -404,8 +457,7 @@ fn drive(
                         (ordinary && !all && slot == 0 && synthesis && !k.has_classes())
                             .then_some(&mut cache);
                     let mut local = None;
-                    let current = later.as_mut().unwrap_or(&mut offers);
-                    let extra = current.at(k, source, request, slot - start, &mut local)?;
+                    let extra = current.at(k, source, request, index, &mut local)?;
                     let proposal = fill(
                         k,
                         source,
@@ -778,9 +830,14 @@ pub struct Verifier {
     source: Parser,
 }
 
+struct OpenReceiver<'a> {
+    cursor: crate::lf_parse::Synthesis<'a>,
+    offers: ScalarOffers,
+}
+
 enum Receiver<'a> {
     Fixed(&'a mut Verifier),
-    Open(Box<crate::lf_parse::Synthesis<'a>>),
+    Open(Box<OpenReceiver<'a>>),
 }
 
 impl Receiver<'_> {
@@ -800,7 +857,10 @@ impl Receiver<'_> {
                 checked?;
                 Ok(Some(claims.to_owned()))
             }
-            Self::Open(cursor) => {
+            Self::Open(receiver) => {
+                let OpenReceiver { cursor, offers } = receiver.as_mut();
+                let mut scalars = offers.cursor();
+                let mut slot = 0;
                 // Transfer the gross balance. A receiver choice can change
                 // the watchdog reserve, including on a rejected trial.
                 let start = k.remaining_steps();
@@ -809,13 +869,18 @@ impl Receiver<'_> {
                     &mut left,
                     start - k.available_steps(),
                     claims,
-                    |k, source, request| {
+                    |k, mut pending, request| {
+                        let (current, index) = scalars.advance(k, &mut pending, slot)?;
+                        let source = pending.candidates();
+                        let mut local = None;
+                        let extra = current.at(k, source, request, index, &mut local)?;
+                        slot += 1;
                         d.progressive = matches!(request, Request::Synthesize { .. });
                         fill(
                             k,
                             source,
                             request,
-                            (None, None, None),
+                            (None, None, extra),
                             Depth::default(),
                             d,
                             p,
@@ -867,9 +932,13 @@ impl Verifier {
             return Ok(None);
         };
         let (receiver, budget) = match receiver {
-            Some(cursor) => {
-                let budget = budget.min(cursor.remaining());
-                (Receiver::Open(Box::new(cursor)), budget)
+            Some(mut cursor) => {
+                let mut budget = budget.min(cursor.remaining()).min(producer.remaining());
+                let offers = ScalarOffers::prepare(&mut cursor, &mut budget, false)?;
+                (
+                    Receiver::Open(Box::new(OpenReceiver { cursor, offers })),
+                    budget,
+                )
             }
             None => (Receiver::Fixed(self), budget),
         };
