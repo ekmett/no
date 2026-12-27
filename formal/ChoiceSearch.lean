@@ -60,23 +60,32 @@ def exclude (e f : Endpoint) (bad : Blocked) : Blocked :=
 def blocked (ts : List Observation) : Blocked :=
   ts.foldl (fun acc t => exclude t.right t.left (exclude t.left t.right acc)) ∅
 
-def supported (n : Nat) (ps : Ports) (ts : List Observation) : Board :=
+def filtered (n : Nat) (ps : Ports) (bad : Blocked) : Board :=
   let b := initial n ps
-  let bad := blocked ts
   {b with rows := if bad.isEmpty then b.rows
                   else b.rows.filter fun r => !bad.contains (r.port,r.choice)}
+
+def supported (n : Nat) (ps : Ports) (ts : List Observation) := filtered n ps (blocked ts)
 
 -- Reserve for indexing the labels and visiting each bit of each
 -- endpoint occurrence. Count both ends even on a self observation.
 -- Each occurrence pays for a mask lookup, possible key insertion,
 -- support lookup and possible exclusion. Reserve two units per cell for filtering
 -- the initial board. The solver separately charges for the full matrix.
-def preparation (ns : List Nat) (ts : List Observation) :=
+structure Estimate where
+  cost : Nat
+  columns : Nat
+  scan : Nat
+
+def estimate (ns : List Nat) (ts : List Observation) : Estimate :=
   let sizes := ns.toArray
-  ts.foldl (fun work t =>
+  ts.foldl (fun e t =>
     let occurrences := t.width sizes
     let bits := width occurrences
-    work + 1 + bits + occurrences * (8 + 3*bits)) (3*ns.length + 5*ns.sum)
+    ⟨e.cost + 1 + bits + occurrences * (8 + 3*bits),
+     e.columns + bits,e.scan + 1 + occurrences⟩) ⟨3*ns.length + 5*ns.sum,0,0⟩
+
+def preparation (ns : List Nat) (ts : List Observation) := (estimate ns ts).cost
 
 abbrev Reads := Array (List Nat)
 
@@ -123,18 +132,61 @@ def review (ns : List Nat) (ts : List Observation) : Replay :=
     | .found .. => true
     | _ => false⟩
 
+-- Try one tuple in original row order. Each observation is considered
+-- when its last endpoint is reached, independently of the label order.
+-- The speculative restrictions never enter the board's support mask.
+def forward (ns : List Nat) (ts : List Observation) (bad : Blocked) :
+    Option (List Nat) := do
+  let mut incoming : Array (List (Endpoint × Endpoint)) := Array.replicate ns.length []
+  for t in ts do
+    let (a,b) := if t.left.row ≤ t.right.row then (t.left,t.right) else (t.right,t.left)
+    incoming := incoming.modify b.row ((a,b)::·)
+  let mut js : Array Nat := #[]
+  for n in ns do
+    let mut live := List.replicate n true
+    for (a,b) in incoming[js.size]?.getD [] do
+      if a.row = b.row then
+        live := live.zipWith (· && ·) (a.labels.zipWith (· == ·) b.labels)
+      else
+        let j ← js[a.row]?
+        let k ← a.labels[j]?
+        live := live.zipWith (fun ok label => ok && label == k) b.labels
+    let j ← live.zipIdx.find? (fun (ok,j) => ok && !bad.contains (js.size,j))
+    js := js.push j.2
+  return js.toList
+
 -- Reserve the sort, tuple scan and original label lookups on every
 -- complete trial. A rejected proposal resumes the pending alternatives.
+def resume (ns : List Nat) (ts : List Observation) (n : Nat) (ps : Ports)
+    (bad : Blocked) (left : Nat) : Outcome ns ts :=
+  let replay := review ns ts
+  let branch := fun n ports fuel => walk n fuel fuel [.split (filtered n ports bad)] (some replay)
+  match searchWith branch n [ps] 0 left with
+  | .found p => Propagation.checked ns ts p.choices
+  | .exhausted => .exhausted
+  | .absent => .failed
+
 def propose (ns : List Nat) (ts : List Observation) (fuel : Nat) : Outcome ns ts :=
   let work := preparation ns ts
   if work ≤ fuel then
     let (n,ps) := matrix ns ts
-    let replay := review ns ts
-    let branch := fun n ports left => walk n left left [.split (supported n ports ts)] (some replay)
-    match searchWith branch n [ps] 0 (fuel-work) with
-    | .found p => Propagation.checked ns ts p.choices
-    | .exhausted => .exhausted
-    | .absent => .failed
+    resume ns ts n ps (blocked ts) (fuel-work)
+  else .exhausted
+
+-- Only used after graph construction declines. Its unused row, seed
+-- and replay reserves cover choosing and checking one tuple. Each
+-- unneeded bit column reserved one unit plus three per occurrence
+-- (at least two). Spend that margin on one extra observation scan,
+-- or skip it. Failure retains every unit for the original cover walk.
+def fallback (ns : List Nat) (ts : List Observation) (fuel : Nat) : Outcome ns ts :=
+  let e := estimate ns ts
+  if e.cost ≤ fuel then
+    let (n,ps) := matrix ns ts
+    let bad := blocked ts
+    let trial := if e.scan ≤ 7*(e.columns-n) then forward ns ts bad else none
+    match trial.map (Propagation.checked ns ts) with
+    | some (.found xs ok) => .found xs ok
+    | _ => resume ns ts n ps bad (fuel-e.cost)
   else .exhausted
 
 end Cover
@@ -142,7 +194,7 @@ end Cover
 -- Only certified propagation can refute a public instance. The producer
 -- extension reports a missing proposal without claiming impossibility.
 def search (ns : List Nat) (ts : List Observation) (fuel : Nat := 1000000) : Outcome ns ts :=
-  solveWith ns ts fuel (Cover.propose ns ts)
+  solveWith ns ts fuel (Cover.fallback ns ts)
 
 #print axioms Cover.once
 #print axioms search

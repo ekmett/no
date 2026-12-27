@@ -91,6 +91,23 @@ end Propagation
 open Propagation (graph solveWith_graph)
 variable {ns : List Nat} {ts : List Observation}
 
+-- The only way to differ from the original billed walk is to deliver
+-- a complete, checked assignment. In particular, the failed fast path
+-- cannot lose a solution or cause a new exhaustion at any allowance.
+theorem Cover.fallback_eq {fuel : Nat} :
+    fallback ns ts fuel = propose ns ts fuel ∨
+      ∃ js h, fallback ns ts fuel = .found js h := by
+  by_cases fit : (estimate ns ts).cost ≤ fuel
+  · cases built : matrix ns ts
+    simp only [fallback,propose,preparation,if_pos fit,built]
+    split
+    · rename_i xs ok _
+      exact .inr ⟨xs,ok,rfl⟩
+    · exact .inl rfl
+  · simp [fallback,propose,preparation,fit]
+
+#print axioms Cover.fallback_eq
+
 -- The fallback handles precisely the observations for which graph
 -- construction returned none. Failure can only come from a completed
 -- cover search. A preflight refusal or exhausted budget is distinct.
@@ -108,11 +125,15 @@ theorem search_complete {fuel : Nat} (admit : preflight ns ts)
     split at finished <;> try contradiction
     rename_i room
     rw [if_pos room]
-    exact (Cover.complete (preflight_iff.mp admit).1 finished).mpr yes
+    generalize fuel - _ = left at finished ⊢
+    rcases Cover.fallback_eq (ns:=ns) (ts:=ts) (fuel:=left) with same|hit
+    · rw [same] at finished ⊢
+      exact (Cover.complete (preflight_iff.mp admit).1 finished).mpr yes
+    · exact hit
   | some g =>
     have outcome : search ns ts fuel ≠ .failed ∧
         search ns ts fuel ≠ .unsupported :=
-      solveWith_graph (fuel:=fuel) admit built (Cover.propose ns ts)
+      solveWith_graph (fuel:=fuel) admit built (Cover.fallback ns ts)
     cases answer : search ns ts fuel with
     | found js h => exact ⟨js,h,rfl⟩
     | impossible no => exact False.elim (no yes.choose yes.choose_spec)

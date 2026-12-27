@@ -3191,7 +3191,16 @@ of the original matrix survives. The pass can change which cover
 appears first. Preparation pays for the label sets and row filter
 even if every position survives.
 
-`Cover.complete` proves that on well-formed input, when the producer
+When repeated labels save enough bit columns, the producer first tries
+one tuple in row order. At each row it takes the first surviving ordinal
+consistent with the endpoints chosen so far. The whole tuple must pass
+the original range and observation checks. [`Cover.scan_paid`](ChoiceCoverSound.lean)
+accounts for the extra label scan within preparation. The unused seed
+and replay allowances cover selection and checking. A dead end leaves
+the support mask and the full search allowance unchanged, as captured
+by [`Cover.fallback_eq`](ChoiceSearchSound.lean).
+
+`Cover.complete` proves that on well-formed input, when the cover walk
 finishes within its allowance, it returns a checked vector exactly
 when a valid one exists. `Cover.billed` supplies a finite charge
 threshold for each such input. It adds preparation and matrix setup
@@ -3219,7 +3228,8 @@ cost and the allowance for the selected procedure. A [seed walk](ChoiceWalkCost.
 starts with one assignment and can visit each row once, scheduling
 at most two further jobs per outgoing edge. [All components](ChoiceMergeCost.lean)
 therefore fit the sum of row widths times this bound on a single
-seed. The exact-cover branch uses the finite trace charge above.
+seed. The finite trace charge above still suffices for the exact-cover
+branch, even when the first tuple fails.
 This guarantees a decision for the admitted finite relation. It does
 not bound the cost of later proof checks or guarantee that the default
 allowance suffices.

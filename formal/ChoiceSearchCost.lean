@@ -2,8 +2,8 @@ import ChoiceSearchSound
 import ChoiceMergeCost
 
 /- An input selects one search procedure. The graph admits a fixed
-   upper bound. When no graph is available, the exact finite trace
-   determines the cost of the fallback on that same input. -/
+   upper bound. When no graph is available, the finite trace
+   bounds the fallback even if a forward pass finishes earlier. -/
 namespace No.ChoiceRelation
 set_option autoImplicit false
 open Propagation (graph seedCost graph_ok)
@@ -52,7 +52,8 @@ private theorem fallback_paid (ok : WellFormed ns ts) (no : graph ns ts = none)
     unfold left at hit
     have live := Cover.in_range ok
     rw [eq] at live
-    simp only [Cover.propose,eq,if_pos room,LFRelative.ExactCover.searchWith,
+    unfold Cover.supported at hit
+    simp only [Cover.propose,Cover.resume,eq,if_pos room,LFRelative.ExactCover.searchWith,
       live,Bool.and_true,decide_eq_true_eq,if_pos fits,hit]
     cases out with
     | none => simp
@@ -77,7 +78,13 @@ theorem search_funded (admit : preflight ns ts) (budgeted : allowance ns ts work
   unfold initialCost at enough left
   simp only [if_pos admit,if_pos enough]
   cases built : graph ns ts with
-  | none => exact fallback_paid wf built budgeted left
+  | none =>
+    dsimp only
+    generalize fuel - _ = rest at left ⊢
+    rcases Cover.fallback_eq (ns:=ns) (ts:=ts) (fuel:=rest) with same|⟨_,_,hit⟩
+    · rw [same]
+      exact fallback_paid wf built budgeted left
+    · simp [hit]
   | some g =>
     unfold allowance at budgeted
     rw [built] at budgeted

@@ -112,6 +112,22 @@ private def exhausted : Outcome ns ts → Bool
   | .failed => true
   | _ => false
 
+-- Pick a later ordinal from a reversed observation using only the
+-- preparation reserve. Its first position has the wrong label.
+#guard
+  let ns := [3,2]
+  let ts := [edge 1 0 [4,9] [9,9,4]]
+  checked (Cover.fallback ns ts (Cover.preparation ns ts))
+
+-- The second observation pins the later row after the earlier row
+-- was scanned. Its earliest surviving choice leads to a dead end.
+-- The full search must still reach the unique consistent assignment.
+#guard
+  let ns := [3,2]
+  let ts := [edge 0 1 [9,9,4] [9,4], edge 1 0 [0,1] [1,1,1]]
+  (Cover.forward ns ts (Cover.blocked ts)).isNone &&
+    picks (search ns ts) == some [2,1]
+
 -- Test the replay hook itself. Equal incidence sets must retain both
 -- original ordinals and each terminal check needs its own allowance.
 open LFRelative.ExactCover (walk initial recover Replay)

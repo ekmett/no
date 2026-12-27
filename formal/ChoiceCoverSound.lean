@@ -302,6 +302,67 @@ private theorem matrix_eq (ns : List Nat) (ts : List Observation) :
   simp [matrix,-Array.toList_extract]
   exact ⟨rfl,rfl⟩
 
+-- The estimate reserves bits for all occurrences, whereas the matrix
+-- needs bits for distinct labels only. Price the same emit loops at
+-- their actual widths, keeping the same support and cell allowances.
+def rankedCost (ns : List Nat) (ts : List Observation) :=
+  ts.foldl (fun cost t =>
+    let bits := width (ranks (t.left.labels ++ t.right.labels)).size
+    cost + 1 + bits + t.width ns.toArray * (8 + 3*bits)) (3*ns.length + 5*ns.sum)
+
+private theorem rank_width (xs : List Nat) : width (ranks xs).size ≤ width xs.length := by
+  have le : (ranks xs).size ≤ xs.length := by
+    suffices ∀ ys : List Nat, (ranks ys.reverse).size ≤ ys.length by simpa using this xs.reverse
+    intro ys
+    induction ys with
+    | nil => simp [ranks]
+    | cons k ys ih =>
+      simp only [ranks,List.reverse_cons,List.foldl_append,List.foldl_cons,List.foldl_nil,
+        TreeMap.size_insertIfNew,List.length_cons] at *
+      split <;> omega
+  unfold width
+  split
+  · omega
+  rw [if_neg (by omega)]
+  exact Nat.add_le_add_right ((Nat.le_log2 (by omega)).mpr
+    (Nat.le_trans (Nat.log2_self_le (by omega)) (Nat.sub_le_sub_right le 1))) 1
+
+theorem scan_paid (ok : WellFormed ns ts)
+    (room : (estimate ns ts).scan ≤ 7*((estimate ns ts).columns - (matrix ns ts).1)) :
+    rankedCost ns ts + (ts.length + budget ns ts) ≤ preparation ns ts := by
+  have aux (xs : List Observation) (valid : WellFormed ns xs.reverse) :
+      let e := estimate ns xs.reverse
+      e.scan = xs.length + budget ns xs.reverse ∧
+      (built ns xs.reverse).fst ≤ e.columns ∧
+      rankedCost ns xs.reverse + 7*e.columns ≤ e.cost + 7*(built ns xs.reverse).fst := by
+    induction xs with
+    | nil => simp [estimate,rankedCost,built,budget]
+    | cons t xs ih =>
+      rw [List.reverse_cons] at valid ⊢
+      have prev := ih ⟨valid.1,fun u hu => valid.2 u (List.mem_append_left _ hu)⟩
+      obtain ⟨a,b⟩ := valid.2 t (by simp)
+      have two : 2 ≤ t.left.labels.length + t.right.labels.length :=
+        Nat.add_le_add (valid.1 _ (List.mem_of_getElem? a)) (valid.1 _ (List.mem_of_getElem? b))
+      have occ : t.width ns.toArray = t.left.labels.length + t.right.labels.length := by
+        simp [Observation.width,Endpoint.Fits] at a b ⊢
+        rw [a,b]; rfl
+      have bits := rank_width (t.left.labels ++ t.right.labels)
+      rw [List.length_append,← occ] at bits
+      rw [← occ] at two
+      have enough := Nat.mul_le_mul_left (t.width ns.toArray - 2) (Nat.mul_le_mul_left 3 bits)
+      have high := Nat.mul_le_mul_right (3*width (t.width ns.toArray)) two
+      rw [Nat.sub_mul,Nat.sub_mul] at enough
+      simp only [estimate,budget,built,add,rankedCost,List.foldl_append,List.foldl_cons,
+        List.foldl_nil,List.length_cons,Nat.mul_add] at prev ⊢
+      omega
+  have priced := aux ts.reverse (by simpa)
+  simp only [List.reverse_reverse,List.length_reverse] at priced
+  rw [matrix_eq] at room
+  unfold preparation
+  omega
+
+#print axioms scan_paid
+
 private theorem cell {rs : List Nat} (room : base+n ≤ a.size) :
     (a.extract base (base+n)).toList[j]? = some rs ↔
       j < n ∧ a[base+j]?.getD [] = rs := by
@@ -491,7 +552,7 @@ theorem preserved {ps : ExactCover.Ports} (ok : WellFormed ns ts)
   have clean := ExactCover.initial_includes cover mem
   have hit := ExactCover.recover_at bound cover mem
   have safe := supported_at (approved ok builtAt cover) hit
-  simp only [supported]
+  simp only [supported,filtered]
   split
   · exact clean
   · exact List.mem_filter.mpr ⟨clean,by simpa [Bool.eq_false_iff,Std.HashSet.contains_iff_mem] using safe⟩
@@ -522,7 +583,7 @@ theorem billed (ok : WellFormed ns ts) :
     let r := review ns ts
     obtain ⟨trace,out,seen,run⟩ := board_billed n (supported n ps ts) r
     have sub : (supported n ps ts).rows ⊆ (initial n ps).rows := by
-      simp only [supported]
+      simp only [supported,filtered]
       split
       · exact List.Subset.refl _
       · exact fun _ h => (List.mem_filter.mp h).1
@@ -543,7 +604,8 @@ theorem billed (ok : WellFormed ns ts) :
     · intro fuel
       have live := in_range ok
       rw [eq] at live
-      simp only [propose,eq,ExactCover.searchWith,live,Bool.and_true,decide_eq_true_eq]
+      unfold supported at run
+      simp only [propose,resume,eq,ExactCover.searchWith,live,Bool.and_true,decide_eq_true_eq]
       by_cases prepared : preparation ns ts ≤ fuel
       · rw [if_pos prepared]
         by_cases ready : setup n ps ≤ fuel - preparation ns ts
