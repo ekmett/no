@@ -594,6 +594,26 @@ with tempfile.TemporaryDirectory() as d:
     assert proof.read_text().startswith(f"x = {-large-2}\ny = {-large-1}\n")
     run("--verify-proof", proof, sample)
 
+    # A free signed component has no least point. Both strict and
+    # unequal slots can use one translated assignment without claiming
+    # to have exhausted the integers.
+    free = pair.replace("nat", "int")
+    for op in ("int_lt", "int_ne"):
+        sample.write_text(free + f"%query {op} x y")
+        proof.write_text(run("--proof-graph", sample))
+        run("--verify-proof", proof, sample)
+        assert run("--bit-depth", "5", sample).splitlines()[-1] == "unresolved"
+
+    # The shared descendants must follow both predecessors. The
+    # exclusions rule out three successive starting points.
+    slots = "".join(f"%synth {x} : int\n" for x in "abcd")
+    links = ["int_lt a c", "int_lt a d", "int_lt b c", "int_lt b d",
+             "int_ne a b", "int_ne c d", "int_ne a (-2)", "int_ne b 0", "int_ne c 2"]
+    for order in (links, reversed(links)):
+        sample.write_text(slots + "".join(f"%query {q}\n" for q in order))
+        proof.write_text(run("--proof-graph", sample))
+        run("--verify-proof", proof, sample)
+
     # Two fills give three derivations of p 1, one of p 2 and two
     # failed intervals. The public draw agrees with two direct facts.
     sample = root / "answers.no"

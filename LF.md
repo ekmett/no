@@ -1275,6 +1275,12 @@ fixed by the other request's literal bounds. Cycles may block these
 suggestions. The solver retains earlier choices because a named proof
 can establish a comparison even when `decide` would fail.
 
+When a connected group of integer requests has no numeric bounds,
+the solver can put the names in an order that respects every strict
+comparison and give them distinct consecutive values. It shifts the
+group together to avoid excluded values. This supplies one assignment
+for a query such as `int_lt x y`, leaving other integers unresolved.
+
 The trial uses the resolved types of `lt` and `ne`, including their
 signed forms `int_lt` and `int_ne`. It stops at a different request type
 or a failed check. A failing `%check` can itself supply a bound through

@@ -88,11 +88,23 @@ pub(super) fn project(
             }
         }
         tests.retain(|t| !matches!(t, LessThan(_) | Apart(_)));
+        // Signed free components use topological positions as literal
+        // proposals. Keep equal-priority successors in source order.
+        let degree = vertex.outgoing.len();
+        if vertex.domain.limits() == (None, None) && degree > 1 {
+            k.charge(degree.saturating_mul(degree.ilog2() as usize + 2));
+            k.check_budget()?;
+            vertex.outgoing.sort_unstable();
+        }
     }
     // A grounded singleton can contribute one exclusion to its peer.
     // Snapshot first, so disequalities never trigger iterative closure.
     let mut extra = vec![Vec::new(); nodes.len()];
-    for (a, b) in unequal {
+    for &(a, b) in &unequal {
+        if nodes[a].domain.limits() == (None, None) && nodes[b].domain.limits() == (None, None) {
+            nodes[a].linked = true;
+            nodes[b].linked = true;
+        }
         for (i, j) in [(a, b), (b, a)] {
             if let Some((lo, hi)) = nodes[i].domain.endpoints() {
                 if lo == hi && !nodes[i].holes.contains(&lo) {
@@ -137,7 +149,7 @@ pub(super) fn project(
     // Reverse: x.high <= y.high-1. Ignore edges into components
     // that could not be processed. Never infer a proof of failure.
     let mut result: Vec<_> = (0..nodes.len()).map(|_| None).collect();
-    for i in order.into_iter().rev() {
+    for &i in order.iter().rev() {
         for m in 0..nodes[i].outgoing.len() {
             let j = nodes[i].outgoing[m];
             if nodes[j].incoming == 0 {
@@ -156,5 +168,113 @@ pub(super) fn project(
             });
         }
     }
+    if order
+        .iter()
+        .any(|&i| nodes[i].domain.limits() == (None, None))
+    {
+        translate(k, pool, &nodes, &order, &unequal, &mut result)?;
+    }
     Ok(result)
+}
+
+// For a free signed component, assigning distinct topological positions
+// satisfies every strict edge and every non-reflexive disequality. Each
+// literal hole rules out at most one common shift of those positions.
+fn translate(
+    k: &mut Kernel,
+    pool: &mut Pool,
+    nodes: &[Vertex],
+    order: &[usize],
+    unequal: &[(usize, usize)],
+    result: &mut [Option<Window>],
+) -> Result<(), String> {
+    let size = nodes
+        .len()
+        .saturating_add(unequal.len())
+        .saturating_add(nodes.iter().map(|v| v.outgoing.len()).sum::<usize>());
+    k.charge(size.saturating_mul(5));
+    k.check_budget()?;
+    let mut adjacent = vec![Vec::new(); nodes.len()];
+    for (i, v) in nodes.iter().enumerate() {
+        for &j in &v.outgoing {
+            adjacent[j].push(i);
+        }
+    }
+    for &(i, j) in unequal {
+        adjacent[i].push(j);
+        adjacent[j].push(i);
+    }
+    // Group by weak connectivity, then retain the order of the
+    // existing forward pass. Anchored or cyclic groups stay untouched.
+    let mut owner = vec![None; nodes.len()];
+    let mut groups: Vec<Option<Vec<usize>>> = vec![None; nodes.len()];
+    let mut todo = Vec::new();
+    for &root in order {
+        if owner[root].is_some() || nodes[root].domain.limits() != (None, None) {
+            continue;
+        }
+        owner[root] = Some(root);
+        groups[root] = Some(Vec::new());
+        todo.push(root);
+        while let Some(i) = todo.pop() {
+            let v = &nodes[i];
+            if v.incoming != 0 || v.domain.limits() != (None, None) {
+                groups[root] = None;
+            }
+            for &j in v.outgoing.iter().chain(&adjacent[i]) {
+                if i == j {
+                    groups[root] = None;
+                }
+                if owner[j].is_none() {
+                    owner[j] = Some(root);
+                    todo.push(j);
+                }
+            }
+        }
+    }
+    for &i in order {
+        if let Some(group) = owner[i].and_then(|root| groups[root].as_mut()) {
+            group.push(i);
+        }
+    }
+    for group in groups.into_iter().flatten() {
+        let count = group.iter().map(|&i| nodes[i].holes.len()).sum::<usize>();
+        k.charge(count.saturating_mul(count.max(1).ilog2() as usize + 4));
+        k.check_budget()?;
+        let mut start = zero();
+        pool.sub(&mut start, Word::small(group.len() / 2));
+        let mut end = start;
+        pool.add(&mut end, Word::small(count));
+        let mut cuts = Vec::with_capacity(count);
+        for (pos, &i) in group.iter().enumerate() {
+            // Clip to the small shift window before subtracting an
+            // offset from a potentially large signed exclusion.
+            let offset = Word::small(pos);
+            let mut lo = start;
+            let mut hi = end;
+            pool.add(&mut lo, offset);
+            pool.add(&mut hi, offset);
+            for &n in &nodes[i].holes {
+                charge(k, pool, n)?;
+                if !pool.less(n, lo) && !pool.less(hi, n) {
+                    let mut hole = n;
+                    pool.sub(&mut hole, offset);
+                    cuts.push((hole, hole));
+                }
+            }
+        }
+        let Some(mut value) = RankedRuns::first_excluding(pool, (start, end), cuts.into_iter())
+        else {
+            continue;
+        };
+        for i in group {
+            // Emit one extra proposal only after all bound propagation.
+            result[i] = Some(Window {
+                bounds: (Some(value), Some(value)),
+                exclusions: Vec::new(),
+            });
+            pool.add(&mut value, one());
+        }
+    }
+    Ok(())
 }
