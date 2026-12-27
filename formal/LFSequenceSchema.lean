@@ -12,8 +12,17 @@ open LFRelative (Entry arrayPrefix inScope)
 def prior (rows : Array Entry) (stop i : Nat) : Option Raw :=
   if i < 3 then none else (arrayPrefix rows stop).globals i
 
--- Consume an exact nominal global or a bounded natural literal.
--- A literal can consume only a syntactic nat domain.
+-- A named operand keeps its declaration address. Its field can
+-- be natural or a declared nominal sort, with no coercion.
+def indexSort (rows : Array Entry) (stop : Nat) : Raw → Bool
+  | .nat => true
+  | .atom k => decide (prior rows stop k = some .universe)
+  | _ => false
+
+def namedField (rows : Array Entry) (stop : Nat) (dom : Raw) (i : Nat) :=
+  indexSort rows stop dom && decide (prior rows stop i = some dom)
+
+-- Numerals remain a separate case and have no declaration address.
 def residual (rows : Array Entry) (stop : Nat) : Raw → Option Raw
   | .nat => some .universe
   | .atom i => prior rows stop i
@@ -22,9 +31,8 @@ def residual (rows : Array Entry) (stop : Nat) : Raw → Option Raw
     guard (n < 2^256)
     return body
   | .app f (.atom i) => do
-    let .pi _ (.atom k) body ← residual rows stop f | failure
-    guard (prior rows stop k = some .universe)
-    guard (prior rows stop i = some (.atom k))
+    let .pi _ dom body ← residual rows stop f | failure
+    guard (namedField rows stop dom i)
     return body
   | _ => none
 

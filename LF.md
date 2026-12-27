@@ -2826,10 +2826,26 @@ For example, replace the two goals in the original `pick.no` with
 operands of the selected check exactly, even when a different name
 would unfold to the same value.
 
-The planner fills open positions from the types of visible names.
+The planner fills open positions from the result types of visible
+names and their applications.
 A natural literal in the goal must match the same number at that
 position. This route does not search for a number to instantiate an
 earlier binding or evaluate arithmetic expressions.
+
+A name of type `nat` can be an index in its own right. Here `send`
+preserves that name in both positions.
+
+```no
+n : nat
+p : nat -> type
+q : nat -> nat -> type
+one : p n
+send : p n -o q n n
+%query q X X
+```
+
+The answer `%check (send one) : (q n n)` uses `n` in both positions.
+The planner does not need a numeric value for `n`.
 
 Suppose `%synth pick : a` precedes `fact : p pick y`. Then
 `%query p X X` can use `fact` if the choice of `pick` makes it agree
@@ -2837,11 +2853,15 @@ with `y`. When the wider table fits, it can retain two answers for
 that proof, `%check fact : (p pick y)` and `%check fact : (p pick pick)`.
 Their records are distinct.
 
-Bindings and ground queries can also use single applications such as
-`f x`. For [open queries](proof/lean/README.md#open-query-patterns),
-a visible function can consume one named argument when its arrow is
-nondependent. A binding can use a function of the form `x => f x`. A later
-fact can constrain several earlier choices. For example, `hallPort`
+For bindings, ground queries and open queries, the planner can apply a
+visible function to several named arguments. An earlier argument can fix
+the type required for a later one. In the [dependent rule example](proof/lean/README.md#applying-a-dependent-rule),
+`send {x} px` uses `x` for a hidden index and `px` for the resulting
+premise `p x`.
+A binding can stop at `send {x}` if the remaining function type matches
+its goal. A binding can also use a function of the form `x => f x`.
+
+A later fact can constrain several earlier choices. For example, `hallPort`
 requires both `venue = hall` and `plug = hdmi`. A graph can pass
 `--verify-relative` yet use a term outside these finite lists.
 

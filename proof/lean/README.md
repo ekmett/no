@@ -487,20 +487,45 @@ same fact at `pair pick x` and `pair pick pick`. Both alternatives
 carry the equality condition. An unrelated fact carries no such
 obligation.
 
-The writer can also use a visible function applied to a named argument.
-For example, `send : p x -o q x` and `px : p x` offer `send px` for
-`%query q X`, with `X` set to `x`. The call must consume one
-nondependent arrow. A proof of `p y` cannot supply this argument
-unless the indices agree. The planner keeps the earlier choices
-if adding the applications exceeds its limits. When new choices
-change the plan, regenerate proofs against that plan.
-
 A supplied graph must match both the chosen goal and the proof term
 exactly. For example, `both` and `again` prove the same goal but yield
 distinct records. If a fact has type `p pick` and the pattern is `p X`,
 a graph using that fact at `p x` also fails projection, even when those
 types are convertible. Use [public graph verification](#checking-a-public-lf-graph)
 to check a specific answer.
+
+#### Applying a dependent rule
+
+The planner can apply a visible function to several named arguments.
+Try a rule whose first argument fixes both the next premise and the
+result of the query.
+
+```sh
+d=$(mktemp -d)
+s="$d/send.no"
+cat > "$s" <<'NO'
+a : type
+x : a
+p : a -> type
+q : a -> type
+px : p x
+send : {0 k : a} -> p k -o q k
+%query q X
+NO
+formal/.lake/build/bin/no-lean --spine-proof "$s" > "$d/answer"
+cat "$d/answer"
+target/release/no-check --verify-proof "$d/answer" "$s"
+```
+
+The writer prints `%check (send {x} px) : (q x)`. The braces supply
+the hidden argument `k`. Choosing `x` makes the next premise `p x`,
+so `px` completes the proof and `X` receives `x`. A ground query
+`%query q x` can use the same proof. For a binding with goal
+`p x -o q x`, the planner can stop at `send {x}`.
+
+If adding applications exceeds the work or size limits, the planner
+keeps the earlier choices. When new choices change the plan, regenerate
+proofs against that plan.
 
 ### One caller satisfying open equations
 

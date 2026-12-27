@@ -22,13 +22,13 @@ def compare (base count i j : Nat) (xs : Needs) : Option Needs := do
   guard (base ≤ j)
   return (j-base,i)::xs
 
-def field (base count k i : Nat) (b : Bank) (xs : Needs) : Raw → Option (Bank × Needs)
+def field (base count : Nat) (dom : Raw) (i : Nat) (b : Bank) (xs : Needs) : Raw → Option (Bank × Needs)
   | .atom j => if i = j then some (b,xs) else none
   | .var h => do
     match ← b[h]? with
-    | none => return (b.setIfInBounds h (some (.atom k,.atom i)),xs)
-    | some (.atom d,.atom j) =>
-      guard (d = k)
+    | none => return (b.setIfInBounds h (some (dom,.atom i)),xs)
+    | some (d,.atom j) =>
+      guard (d = dom)
       return (b,← compare base count j i xs)
     | _ => failure
   | _ => none
@@ -50,9 +50,9 @@ def spine (ds : Array Entry) (base count : Nat) (b : Bank) :
     guard (i = j)
     return (← Schema.prior ds ds.size (i+3),b,[])
   | .app f x,.app g (.atom (i+3)) => do
-    let (.pi _ (.atom k) body,c,xs) ← spine ds base count b f g | failure
-    guard (Schema.prior ds ds.size (i+3) = some (.atom k))
-    let (d,ys) ← field base count k (i+3) c xs x
+    let (.pi _ dom body,c,xs) ← spine ds base count b f g | failure
+    guard (Schema.namedField ds ds.size dom (i+3))
+    let (d,ys) ← field base count dom (i+3) c xs x
     return (body,d,ys)
   | .app f x,.app g (.num i) => do
     let (.pi _ .nat body,c,xs) ← spine ds base count b f g | failure

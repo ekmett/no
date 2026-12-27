@@ -1,5 +1,6 @@
 import LFSequenceRows
 import LFSequenceAliasSound
+import LFSequenceSpineSound
 import ChoiceResolvedSound
 import ChoiceImmediateSound
 
@@ -50,10 +51,6 @@ end Tier
 
 variable {s : Schedule} {ds : Array Entry} {rows : List Row} {ts : List Raw}
     {xs : Requests} {goal ty t : Raw} {i j start stop : Nat} {c : Candidate}
-
-abbrev Satisfied (ds : Array Entry) (past : History) (start stop : Nat) (xs : Requests) :=
-  ∀ p ∈ xs, start+p.1 < stop → p.2 < stop+3 →
-    EventText.Join (scope ds past).env (.atom (start+3+p.1)) (.atom p.2)
 
 -- The extended comparison preserves each earlier request in order.
 theorem flat_preserved (hit : matchType start stop goal ty = some xs) :
@@ -114,63 +111,6 @@ theorem requests_le {nested : Bool} (hit : matchSpines start stop nested goal ty
     omega
   | case8 t x n m a u p c => rw [matchSpines.eq_7 _ _ _ _ _ n m a u p c] at hit; contradiction
 
-theorem matches_goal (past : History) {nested : Bool}
-    (ok : matchSpines start stop nested goal ty = some xs)
-    (satisfied : Satisfied ds past start stop xs) :
-    EventText.Join (scope ds past).env goal ty := by
-  induction goal,ty using matchSpines.induct generalizing xs with
-  | case1 | case7 => exact ⟨_,.refl,.refl⟩
-  | case2 i j ne => simp [matchSpines,ne] at ok
-  | case3 f i g j ih =>
-    rw [matchSpines] at ok
-    obtain ⟨ys,hit,r⟩ := Option.bind_eq_some_iff.mp ok
-    split at r
-    · subst j; cases r
-      obtain ⟨m,x,y⟩ := ih hit satisfied
-      exact ⟨_,.app x .refl,.app y .refl⟩
-    obtain ⟨_,bounds,r⟩ := Option.bind_eq_some_iff.mp r
-    simp [guard] at bounds
-    split at r
-    · cases r
-      rw [Satisfied,List.forall_mem_cons] at satisfied
-      obtain ⟨m,x,y⟩ := ih hit satisfied.2
-      have ends := satisfied.1 (by dsimp; omega) (by dsimp; omega)
-      dsimp only at ends
-      rw [show start+3+(i-(start+3))=i by omega] at ends
-      obtain ⟨_,a,b⟩ := ends
-      exact ⟨_,.app x a,.app y b⟩
-    simp [guard,Option.bind_eq_some_iff] at r
-    obtain ⟨_,rfl⟩ := r
-    rw [Satisfied,List.forall_mem_cons] at satisfied
-    obtain ⟨m,x,y⟩ := ih hit satisfied.2
-    have ends := satisfied.1 (by dsimp; omega) (by dsimp; omega)
-    dsimp only at ends
-    rw [show start+3+(j-(start+3))=j by omega] at ends
-    obtain ⟨_,b,a⟩ := ends
-    exact ⟨_,.app x a,.app y b⟩
-  | case4 f h x g k y head arg =>
-    simp [matchSpines,guard,Option.bind_eq_some_iff] at ok
-    obtain ⟨_,fs,hf,as,ha,rfl⟩ := ok
-    rw [Satisfied,List.forall_mem_append] at satisfied
-    obtain ⟨_,l,r⟩ := head hf satisfied.2
-    obtain ⟨_,a,b⟩ := arg ha satisfied.1
-    exact ⟨_,.app l a,.app r b⟩
-  | case5 f i g j ih =>
-    rw [matchSpines] at ok
-    obtain ⟨_,same,rest⟩ := Option.bind_eq_some_iff.mp ok
-    have eq : i = j ∧ i < 2^256 := by simpa [guard] using same
-    obtain ⟨rfl,_⟩ := eq
-    obtain ⟨_,l,r⟩ := ih rest satisfied
-    exact ⟨_,.app l .refl,.app r .refl⟩
-  | case6 q a b r x y l k =>
-    simp [matchSpines,guard,Option.bind_eq_some_iff] at ok
-    obtain ⟨rfl,as,first,bs,second,rfl⟩ := ok
-    rw [Satisfied,List.forall_mem_append] at satisfied
-    obtain ⟨_,l₁,l₂⟩ := l first satisfied.1
-    obtain ⟨_,r₁,r₂⟩ := k second satisfied.2
-    exact ⟨_,.pi l₁ r₁,.pi l₂ r₂⟩
-  | case8 t x n m a u p c => rw [matchSpines.eq_7 _ _ _ _ _ n m a u p c] at ok; contradiction
-
 theorem result_typed (past : History) (sz : past.size = stop)
     (hit : result ds start stop t = some (ty,xs))
     (satisfied : Satisfied ds past start stop xs) :
@@ -195,6 +135,21 @@ theorem result_typed (past : History) (sz : past.size = stop)
     obtain ⟨⟨_,l,r⟩,rfl,rfl⟩ := rest
     exact Schema.eta (registered known) (Schema.object_closed l) (Schema.object_closed r)
   · contradiction
+
+theorem inferred_typed {spineFuel : Option Nat} (past : History) (sz : past.size = stop)
+    (hit : inferred ds start stop t spineFuel = some (ty,xs))
+    (satisfied : Satisfied ds past start stop xs) :
+    ∃ u, Derives (scope ds past) t ty u ∧ Usage.run u [] = some [] := by
+  unfold inferred at hit
+  split at hit
+  · split at hit
+    · exact result_typed past sz hit satisfied
+    obtain ⟨⟨s,n⟩,typed,rest⟩ := Option.bind_eq_some_iff.mp hit
+    cases rest
+    exact inferSpine_typed past sz typed satisfied
+  · exact result_typed past sz hit satisfied
+
+#print axioms inferred_typed
 
 variable {js : List Nat} {row : Row}
 
@@ -380,7 +335,7 @@ theorem registered_at (p : Problem s) (atRow : p.rows[i]? = some row) :
     siteAt s.decls.toArray s.queries.toArray p.start s.targets.length i = some g ∧
     (!g.binding || Schema.formed s.decls.toArray g.stop g.ty) ∧
     ∀ c ∈ row, localCheck s.decls.toArray p.start s.targets.length g c ∧
-      ({g with ty := c.actual} : Site).candidate s.decls.toArray p.start s.targets.length c.term = some c.base := by
+      ({g with ty := c.actual} : Site).candidate s.decls.toArray p.start s.targets.length c.term c.spineFuel = some c.base := by
   have h := List.all_eq_true.mp p.checked (row,i) (List.mem_zipIdx_iff_getElem?.mpr atRow)
   dsimp only at h
   split at h <;> try contradiction
@@ -393,7 +348,7 @@ theorem registered_bind (p : Problem s) (atRow : p.rows[i]? = some row)
     ∃ d, s.decls[p.start+i]? = some d ∧
       Schema.formed s.decls.toArray (p.start+i) d.ty ∧
       ∀ c ∈ row, c.actual = d.ty ∧ (Site.mk (p.start+i) d.ty true none).candidate
-        s.decls.toArray p.start s.targets.length c.term = some c.base := by
+        s.decls.toArray p.start s.targets.length c.term c.spineFuel = some c.base := by
   obtain ⟨_,g,site,formed,checked⟩ := registered_at p atRow
   simp [siteAt,before,Option.bind_eq_some_iff] at site
   obtain ⟨d,hit,rfl⟩ := site
@@ -411,8 +366,8 @@ theorem position_lt (p : Problem s) (before : i < s.targets.length)
     c.binding ∧ 3 ≤ j ∧ j < p.start+3+i := by
   obtain ⟨d,_,_,possible⟩ := registered_bind p read before
   have ok := (possible c mem).2
-  simp [Site.candidate,admissible,offer,guard,Option.bind_eq_some_iff,eq,result] at ok
-  obtain ⟨inside,actual,domain,⟨_,reg,_⟩,asks,_,eq⟩ := ok
+  simp [Site.candidate,admissible,offer,assemble,inferred,guard,Option.bind_eq_some_iff,eq,result] at ok
+  obtain ⟨actual,domain,⟨_,reg,_⟩,inside,asks,_,eq⟩ := ok
   unfold Schema.prior at reg
   split at reg <;> try contradiction
   simp [LFRelative.inScope,Eliminators.refs] at inside
@@ -504,7 +459,7 @@ theorem offered (p : Problem s)
     (atRow : p.rows[i]? = some row) (digit : js[i]? = some j)
     (read : row[j]? = some c)
     {g : Site} {count : Nat}
-    (proposed : g.candidate s.decls.toArray p.start s.targets.length c.term = some c.base)
+    (proposed : g.candidate s.decls.toArray p.start s.targets.length c.term c.spineFuel = some c.base)
     (limit : count ≤ s.targets.length) (live : count ≤ ts.length)
     (stop : p.start+count ≤ g.stop)
     (visibility : if g.binding then g.stop = p.start+count else count = s.targets.length)
@@ -514,12 +469,12 @@ theorem offered (p : Problem s)
         Usage.run u [] = some [] := by
   simp [Site.candidate,guard,Option.bind_eq_some_iff] at proposed
   obtain ⟨offered,admit⟩ := proposed
-  simp [offer,guard,Option.bind_eq_some_iff] at offered
-  obtain ⟨inside,actual,domain,get,needs,asks,eq⟩ := offered
+  simp [offer,assemble,guard,Option.bind_eq_some_iff] at offered
+  obtain ⟨actual,domain,get,inside,needs,asks,eq⟩ := offered
   suffices h : Satisfied s.decls.toArray (history p.start ts count g.stop) p.start g.stop
       (domain ++ needs) by
     rw [Satisfied,List.forall_mem_append] at h
-    obtain ⟨u,typed,usage⟩ := result_typed _ (history_size live stop) get h.1
+    obtain ⟨u,typed,usage⟩ := inferred_typed _ (history_size live stop) get h.1
     obtain ⟨_,l,r⟩ := matches_goal (ds:=s.decls.toArray) (history p.start ts count g.stop) asks h.2
     exact ⟨LFRelative.inScope_iff.mp inside,u,.convert typed ⟨_,r,l⟩,usage⟩
   rintro ⟨k,v⟩ mem smaller older
@@ -798,7 +753,6 @@ theorem Answers.query (ok : Answers s start ts gs) {q : LFRelative.Sequence.Quer
 #print axioms resolves
 #print axioms flat_preserved
 #print axioms requests_le
-#print axioms matches_goal
 #print axioms result_typed
 #print axioms Problem.position
 #print axioms Problem.answers

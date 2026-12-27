@@ -316,6 +316,34 @@ with tempfile.TemporaryDirectory() as tmp:
         dag.write_text(graph)
         readback(run(lean, "--spine-values", dag, source), relative=True, expected_graph=graph)
 
+    # An opaque natural keeps its name at both ends of a call.
+    named = ("n : nat\nm : nat\np : nat -> type\nq : nat -> nat -> type\n"
+             "one : p n\nsend : p n -o q n n\n")
+    for query in ("n n", "X Y", "X X"):
+        plan_for(named + f"%query q {query}\n")
+        graph = run(no, "--proof-graph", source)
+        dag.write_text(graph)
+        readback(run(lean, "--spine-values", dag, source), relative=True, expected_graph=graph)
+    for different in ("m n", "1 n"):
+        source.write_text(named.replace("q n n", f"q {different}") + "%query q X X\n")
+        run(lean, "--spine-values", source, reject=True)
+
+    # A selected natural can match an opaque name. The nominal and
+    # literal fields remain distinct from that repeated capture.
+    mixed_named = ("tag : type\nkey : tag\nm : nat\nn : nat\np : nat -> type\n"
+                   "q : tag -> nat -> nat -> nat -> type\none : p n\n%synth pick : nat\n"
+                   "send : p n -o q key pick n 1\n")
+    plan_for(mixed_named + "%query q T N N 1\n")
+    assert readback(relative=True).splitlines()[0] == "pick = n"
+    for value in ("n", "pick"):
+        term.write_text(f"pick = n\n%check (send one) : q key pick {value} 1\n")
+        graph = run(check, "--compile-proof", term, source)
+        dag.write_text(graph)
+        readback(run(lean, "--spine-values", dag, source), relative=True, expected_graph=graph)
+    for unlike in ("N N N 1", "T N N N"):
+        source.write_text(mixed_named + f"%query q {unlike}\n")
+        run(lean, "--spine-values", source, reject=True)
+
     # The rigid middle numeral leaves the earlier name constraint intact.
     mixed = ("a : type\nx : a\ny : a\nr : a -> nat -> a -> type\n"
              "%synth pick : a\nfact : r pick 7 x\n")
@@ -377,6 +405,54 @@ with tempfile.TemporaryDirectory() as tmp:
         graph = run(check, "--compile-proof", term, source)
         dag.write_text(graph)
         readback(run(lean, "--spine-values", dag, source), relative=True, expected_graph=graph)
+
+    # Each lexical argument instantiates the next domain. The same
+    # rule supports ground results, open answers and partial products.
+    send = ("a : type\nx : a\ny : a\np : a -> type\nq : a -> type\n"
+            "px : p x\npy : p y\nsend : (0 k : a) -> p k -o q k\n")
+    for goals, proofs in [
+        ("%query q X\n", ("%check (send x px) : (q x)", "%check (send y py) : (q y)")),
+        ("%query q y\n", ("%check (send y py) : (q y)",)),
+        ("%synth run : p x -o q x\n%synth use : q y\n", ("run = send x\nuse = send y py",)),
+        ("%synth pick : a\n%synth t : p pick\n%query q X\n",
+         ("pick = y\nt = py\n%check (send pick t) : (q pick)",)),
+    ]:
+        plan_for(send + goals)
+        readback(relative=True)
+        for proof in proofs:
+            term.write_text(proof + "\n")
+            graph = run(check, "--compile-proof", term, source)
+            dag.write_text(graph)
+            readback(run(lean, "--spine-values", dag, source), relative=True, expected_graph=graph)
+    # The hidden binder still consumes its actual named operand.
+    plan_for(send.replace("(0 k : a)", "{0 k : a}") + "%query q X\n")
+    term.write_text("%check (send {x} px) : (q x)\n")
+    graph = run(check, "--compile-proof", term, source)
+    dag.write_text(graph)
+    shown = readback(run(lean, "--spine-values", dag, source), relative=True, expected_graph=graph)
+    assert "{x}" in shown
+    source.write_text(send.replace("py : p y\n", "") + "%query q y\n")
+    run(lean, "--spine-proof", source, reject=True)
+
+    # Filling an empty site takes priority over a competing optional
+    # product. Keep all four proofs of the small independent query.
+    choices = ("a : type\nb : type\nbx : b\nby : b\np : a -> type\nq : a -> type\ns : b -> type\n" +
+               "".join(f"x{i} : a\n" for i in range(48)) +
+               "px : p x0\nsend : (0 i : a) -> p i -o q i\nlarge : a -> a -> q x0\n"
+               "small : b -> b -> s bx\n")
+    for order in ((0, 1), (1, 0)):
+        queries = ("%query s _\n", "%query q X\n")
+        plan_for(choices + "".join(queries[i] for i in order))
+        variants = set()
+        for i, j in product(("bx", "by"), repeat=2):
+            lines = (f"%check (small {i} {j}) : (s bx)\n", "%check (send x0 px) : (q x0)\n")
+            term.write_text("".join(lines[k] for k in order))
+            dag.write_text(run(check, "--compile-proof", term, source))
+            words = run(lean, "--spine-values", dag, source)
+            assert words not in variants
+            variants.add(words)
+            full.write_text(words)
+            run(lean, "--link-spine", source, plan, full, dag)
 
     # A comma inside braces preserves implicit visibility. Reusing the
     # graph should not let a plan cross a change of source bytes.

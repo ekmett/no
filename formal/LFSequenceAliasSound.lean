@@ -49,10 +49,10 @@ private theorem compare_ok (hit : compare base count i j xs = some ys) :
   obtain ⟨v,l,r⟩ := eq
   exact ⟨rest,v,r,l⟩
 
-private theorem field_ok (hit : field base count k (i+3) b xs m = some (c,ys)) :
+private theorem field_ok (hit : field base count a (i+3) b xs m = some (c,ys)) :
     (Bounded base count xs → Bounded base count ys) ∧ Extends b c ∧
-    ∀ σ : Signature, σ.globals (i+3) = some (.atom k) → Holds σ base ys →
-      Holds σ base xs ∧ Matches σ c m (.atom (i+3)) (.atom k) := by
+    ∀ σ : Signature, σ.globals (i+3) = some a → Holds σ base ys →
+      Holds σ base xs ∧ Matches σ c m (.atom (i+3)) a := by
   cases m <;> try contradiction
   case atom j =>
     rw [field] at hit
@@ -132,18 +132,20 @@ private theorem spine_ok (hit : spine ds base count b m t = some (a,c,xs)) :
     rw [spine] at hit
     obtain ⟨_,earlier,more⟩ := Option.bind_eq_some_iff.mp hit
     split at more <;> try contradiction
-    rename_i grade k body bank asks
+    rename_i grade dom body bank asks
     simp [guard,Option.bind_eq_some_iff] at more
-    obtain ⟨decl,d,ys,arg,rfl,rfl,rfl⟩ := more
+    obtain ⟨valid,d,ys,arg,rfl,rfl,rfl⟩ := more
+    obtain ⟨decl,sort⟩ := Schema.namedField_ok valid
     obtain ⟨before,head⟩ := ih earlier
     obtain ⟨bounded,moreSlots,ok⟩ := field_ok arg
     refine ⟨bounded before,?_⟩
     intro σ globals closed all
-    obtain ⟨prev,hx⟩ := ok σ (globals.symm ▸ Schema.prior_ok decl) all
-    have whole : Scoped 0 (.pi grade (.atom k) body) := by
+    obtain ⟨prev,hx⟩ := ok σ (globals.symm ▸ decl) all
+    have whole : Scoped 0 (.pi grade dom body) := by
       intro j mem
-      simp [Eliminators.refs] at mem
-      exact False.elim ((closed.mono (Nat.zero_le 1)).no_bound _ mem)
+      rcases sort with rfl|⟨k,rfl,_⟩ <;>
+        simp [Eliminators.refs] at mem <;>
+        exact False.elim ((closed.mono (Nat.zero_le 1)).no_bound _ mem)
     have proof := Matches.push ((head σ globals whole prev).extend moreSlots) .refl hx
     rwa [closed.instantiate_fixed] at proof
   | case3 f x g i ih =>

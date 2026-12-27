@@ -422,6 +422,8 @@ roots = [
   "LFSequenceOpenSound",
   "LFSequenceAlias",
   "LFSequenceAliasSound",
+  "LFSequenceSpine",
+  "LFSequenceSpineSound",
   "LFSequenceRows",
   "LFSequenceRowsSound",
   "LFSequencePlan",

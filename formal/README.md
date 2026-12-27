@@ -1307,7 +1307,7 @@ Each binding sees only the declarations before it. Each query sees the
 completed signature, including any trailing declarations. A query proof
 adds no name or body. The planner checks formation even for unused
 declarations. Supported binding types include `nat`, nominal sorts,
-saturated families with nominal arguments or natural literals of the
+saturated families with named arguments or natural literals of the
 declared sorts, and nondependent products of supported types. The
 [terminal ground query example](../proof/lean/README.md#terminal-ground-queries)
 shows two queries constraining a single choice.
@@ -1354,8 +1354,10 @@ the [typed pattern check](LFSequenceOpen.lean) compares instantiated
 domains. Each such candidate gets a share of the remaining work
 allowance. A failed check prevents publication of that plan.
 
-For a [flat fact](LFSequenceAlias.lean) over nominal sorts, repeated
-occurrences can instead name different globals of the same sort.
+For a [flat fact](LFSequenceAlias.lean) over nominal sorts or `nat`,
+repeated occurrences can instead name different globals of the same
+sort. [`Schema.namedField_ok`](LFSequenceSchemaSound.lean) recovers
+the exact declared type at each name's original address.
 The planner can offer both the declared operands and the spelling
 that uses each variable's first capture throughout. Wildcards keep
 their own operands in both forms. Each spelling must pass its own
@@ -1383,7 +1385,38 @@ table intact if the work or dimensions exceed the public limits.
 `Applications.preserves` shows that appending alternatives keeps
 every old tuple's ordinals, concrete goals, terms and obligations.
 
-Natural indices match by exact value. For `fact : p 1 2`, the
+Longer [application spines](LFSequenceSpine.lean) can supply bindings,
+ground queries and open queries. Each step checks a named argument at
+the current domain and substitutes it into the codomain. For example,
+the two admitted applications here are `send x px` and `send y py`.
+
+```no
+a : type
+x : a
+y : a
+p : a -> type
+q : a -> type
+px : p x
+py : p y
+send : (0 k : a) -> p k -o q k
+%query q X
+```
+
+The first argument fixes both the next domain and the result index.
+At a binding of type `p x -o q x`, the same head can stop at `send x`.
+Partial applications also check the visibility of the remaining
+product. The [replay proof](LFSequenceSpineSound.lean) retains the
+lexical argument and uses the grade of the original binder.
+
+A later dependent domain can narrow earlier choices. The planner
+charges such spines as they advance and reserves the replay cost of
+each proposed term. With independent domains it checks the product of
+the candidate counts before expanding a head, skipping products above
+4,095. It covers otherwise empty sites before widening sites that
+already have candidates. Failure to fit that widening leaves the
+previous table intact.
+
+Natural literals match by exact value. For `fact : p 1 2`, the
 pattern `%query p 1 X` can select `%check fact : (p 1 2)`. A written
 literal must match the corresponding numeral in the offered type.
 The planner introduces no fresh numeral candidates and generates no

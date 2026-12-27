@@ -18,6 +18,16 @@ theorem prior_ok {k : Nat} (hit : prior rows stop k = some ty) :
   unfold prior at hit
   split at hit <;> first | contradiction | exact hit
 
+theorem namedField_ok {i : Nat} (ok : namedField rows stop ty i) :
+    (arrayPrefix rows stop).globals i = some ty ∧
+      (ty = .nat ∨ ∃ k, ty = .atom k ∧ prior rows stop k = some .universe) := by
+  obtain ⟨sort,decl⟩ := Bool.and_eq_true_iff.mp ok
+  refine ⟨prior_ok (of_decide_eq_true decl),?_⟩
+  cases ty <;> simp [indexSort] at sort ⊢
+  exact sort
+
+#print axioms namedField_ok
+
 private theorem inferred (same : σ.globals = (arrayPrefix rows stop).globals)
     (hit : residual rows stop t = some ty) :
     ∃ args flow, σ.infer t = some ⟨ty,args,flow⟩ := by
@@ -48,15 +58,16 @@ private theorem inferred (same : σ.globals = (arrayPrefix rows stop).globals)
     obtain ⟨a,got,more⟩ := Option.bind_eq_some_iff.mp hit
     obtain ⟨args,u,known⟩ := ih got
     split at more <;> try contradiction
-    rename_i q k b
+    rename_i q dom b
     simp [guard,Option.bind_eq_some_iff] at more
-    obtain ⟨_,decl,rfl⟩ := more
-    have read : σ.check (.atom k) (.atom i) = some .skip := by
-      have atI : σ.globals i = some (.atom k) := same.symm ▸ prior_ok decl
-      simp [Signature.check,Signature.infer,Signature.fit,Signature.agrees,Spine.ty,instantiate,atI]
+    obtain ⟨valid,rfl⟩ := more
+    obtain ⟨atI,sort⟩ := namedField_ok valid
+    rw [← same] at atI
     refine ⟨.atom i::args,.seq u (Quantitative.arg q .skip),?_⟩
     rw [Signature.infer,known]
-    simp [Signature.view,Signature.push,instantiate,read]
+    rcases sort with rfl|⟨k,rfl,_⟩ <;>
+      simp [Signature.push,instantiate,Signature.check,Signature.infer,Signature.fit,
+        Signature.agrees,Spine.ty,atI]
   | _ => contradiction
 
 private theorem object_ok (same : σ.globals = (arrayPrefix rows stop).globals)
