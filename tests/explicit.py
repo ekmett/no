@@ -169,6 +169,26 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "deep" in run(no, "--proof", source)
     assert run(no, "--proof-graph", source) == compile_proof(source, "%check tiny (x => x) : p 2\n")
 
+    # Each claim needs its own check, including the last one. Closed
+    # applications can coincide structurally across independent parses.
+    chain = "f (" * 100 + "x" + ")" * 100
+    common = "b : type\nx : b\ny : b\nf : b -> b\n"
+    for indexed in [False, True]:
+        if indexed:
+            decl = f"p : nat -> b -> type\ndeep : (0 i : nat) -> p i ({chain})\n"
+            queries = "".join(f"%query p {i} _\n" for i in range(900))
+        else:
+            decl = f"p : b -> type\ndeep : p ({chain})\n"
+            queries = "%query p _\n" * 900
+        source.write_text(common + decl + queries)
+        text = run(no, "--proof", source)
+        assert len(text.splitlines()) == 900
+        assert len(set(text.splitlines())) == (900 if indexed else 1)
+        assert run(no, "--proof-graph", source) == compile_proof(source, text)
+        prefix, leaf, suffix = text.rpartition("x")
+        assert leaf
+        verify(source, prefix + "y" + suffix, reject=True)
+
     # Extend an independently compiled application by its own constructor.
     # Only graph replay sees the deep syntax, so no textual parse limit can
     # account for a refusal.

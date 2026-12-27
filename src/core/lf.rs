@@ -1921,6 +1921,45 @@ impl Kernel {
         self.equal_using(a, b, depth, None)
     }
 
+    // Compare a closed spine with a unary chain in its final argument.
+    // Keep scalar replay on its usual conversion path. In particular,
+    // negative literals and explicit widenings must take the same route
+    // here so the signed replay traces still embed.
+    fn same_spine(&mut self, mut f: Id, mut g: Id, x: Id, y: Id) -> Result<bool, String> {
+        let child = |k: &Kernel, a, b| match (k.node(a), k.node(b)) {
+            (App(h, u), App(i, v)) if h == i && k.inert_constant(h) => Some((u, v)),
+            _ => None,
+        };
+        let atom = |k: &Kernel, a, b| {
+            a == b || matches!((k.node(a), k.node(b)), (Num(m), Num(n)) if m.same(n))
+        };
+        let Some(mut args) = child(self, x, y) else {
+            return Ok(false);
+        };
+        // Never recursively compare both arms of a shared DAG.
+        while let (App(h, u), App(i, v)) = (self.node(f), self.node(g)) {
+            if !atom(self, u, v) {
+                return Ok(false);
+            }
+            self.tick()?;
+            (f, g) = (h, i);
+        }
+        if f != g || !self.inert_constant(f) {
+            return Ok(false);
+        }
+        self.tick()?;
+        loop {
+            self.tick()?;
+            if atom(self, args.0, args.1) {
+                return Ok(true);
+            }
+            let Some(pair) = child(self, args.0, args.1) else {
+                return Ok(false);
+            };
+            args = pair;
+        }
+    }
+
     fn equal_using(
         &mut self,
         a: Id,
@@ -1932,14 +1971,17 @@ impl Kernel {
             return Ok(true);
         }
         match (self.node(a), self.node(b)) {
-            // A rigid unary application forces neither its argument nor a
-            // definition. Compare the closed child identities before
-            // allocating a conversion environment. All other forms retain
-            // ordinary reduction, including explicit integer widening.
             (App(f, x), App(g, y))
                 if f == g && x == y && self.fixed_under(x, 0) && self.inert_constant(f) =>
             {
                 self.tick()?;
+                return Ok(true);
+            }
+            (App(f, x), App(g, y))
+                if self.fixed_under(a, 0)
+                    && self.fixed_under(b, 0)
+                    && self.same_spine(f, g, x, y)? =>
+            {
                 return Ok(true);
             }
             (Var(i), Var(j)) => return Ok(i == j),
@@ -3616,6 +3658,44 @@ fn rigid_application_comparison_preserves_scopes_and_reduction() -> Result<(), S
     k.set_interrupt(&interrupt);
     interrupt.cancel();
     assert!(k.equal(left, right).unwrap_err().contains("cancelled"));
+    Ok(())
+}
+
+#[test]
+fn closed_spine_checks_are_metered_and_defer_to_conversion() -> Result<(), String> {
+    let mut k = Kernel::new(10_000);
+    let ty = k.arrow(NAT, NAT)?;
+    let f = k.declare("f", ty, None)?;
+    let v = k.push(Var(0));
+    let id = k.lambda("x".into(), v);
+    let beta = k.declare("beta", ty, Some(id))?;
+    let zero = k.push(Num(Word::small(0)));
+    let fresh = k.push(Num(Word::small(0)));
+    let one = k.push(Num(Word::small(1)));
+    let reduced = k.push(App(beta, zero));
+    let wrong = k.push(App(beta, one));
+    let depth = 100;
+    let chain = |k: &mut Kernel, leaf| (0..depth).fold(leaf, |t, _| k.push(App(f, t)));
+    let a = chain(&mut k, zero);
+    for (leaf, expected) in [(fresh, true), (reduced, true), (wrong, false)] {
+        let b = chain(&mut k, leaf);
+        let budget = 10_000;
+        let mut actual = budget;
+        let mut reference = budget;
+        assert_eq!(
+            k.isolated(&mut reference, |k| nbe::convert(k, a, b, 0))?,
+            expected
+        );
+        assert_eq!(k.isolated(&mut actual, |k| k.equal(a, b))?, expected);
+        if leaf == fresh {
+            assert!(reference < actual && actual < budget);
+            let mut short = budget - actual - 1;
+            assert!(k.isolated(&mut short, |k| k.equal(a, b)).is_err());
+        } else {
+            // Even an innermost mismatch costs at most one extra scan.
+            assert!(actual + depth >= reference);
+        }
+    }
     Ok(())
 }
 

@@ -214,6 +214,20 @@ fn private_and_repeated() {
     assert_eq!(failed.phases.last().unwrap().0, Match);
 }
 
+// Keep the public scalar fixed. Conversion inside q alone must
+// preserve the embedding when the private argument widens.
+#[test]
+fn nested_signed_argument() {
+    let mut state = prepare(
+        "f : nat -> nat\nq : int -> nat -> type\np : nat -> type\n\
+        mk : (0 y : int) -> q y (f 0)\n\
+        use : (0 x : int) -> q x (f 0) -> p 0\n\
+        %query p _",
+    );
+    let mut trial = |x| accepted(&mut state, &format!("%check (use {x} (mk {x})) : (p 0)"));
+    trial(-1).embeds(&trial(0));
+}
+
 // Measure the actual cost of a complete replay, including the key.
 // Keep the statement fixed while varying only the trial allowance.
 #[test]
