@@ -255,7 +255,8 @@ enum Build {
 }
 
 impl Search<'_> {
-    fn type_names(&mut self, indexed: bool) -> Result<TypeNames, String> {
+    fn type_names(&mut self, size: usize, local_heads: bool) -> Result<TypeNames, String> {
+        let indexed = size > 0;
         let (mut atoms, heads) = self.k.visible_type_heads(self.source.scope, indexed)?;
         let mut families: Vec<_> = heads
             .into_iter()
@@ -270,14 +271,20 @@ impl Search<'_> {
             if name.is_empty() || name == "_" || !bound.insert(name.as_str()) {
                 continue;
             }
+            // Ordinary explicit operands already cover local heads.
+            // Under a connective or as an index they are new choices.
             if dom == TYPE {
-                atoms.push(self.k.push(Var(i)));
+                if local_heads || size != 0 {
+                    atoms.push(self.k.push(Var(i)));
+                }
             } else if indexed {
                 // A type can mention erased and already consumed locals.
                 // Their domains live immediately before their binders.
                 let entry = (self.k.push(Var(i)), self.k.weaken(dom, i + 1)?);
                 if self.k.index_family(dom)? {
-                    families.push(entry);
+                    if local_heads || size != 1 {
+                        families.push(entry);
+                    }
                     if !matches!(self.k.node(dom), Pi(_, _, _, Binder::Implicit)) {
                         continue;
                     }
@@ -406,8 +413,14 @@ impl Search<'_> {
         })
     }
 
-    fn type_choice(&mut self, remaining: &mut usize) -> Result<Option<Id>, String> {
-        let (d, pool) = self.address.as_mut().unwrap();
+    pub(super) fn type_choice(
+        &mut self,
+        remaining: &mut usize,
+        local_heads: bool,
+    ) -> Result<Option<Id>, String> {
+        let Some((d, pool)) = self.address.as_mut() else {
+            return Ok(None);
+        };
         let mut size = 0;
         loop {
             self.k.tick()?;
@@ -429,7 +442,7 @@ impl Search<'_> {
             }
         }
         *remaining -= size;
-        let indices = self.type_names(size > 0)?;
+        let indices = self.type_names(size, local_heads)?;
         let atoms = &indices.atoms;
         let mut omitted = false;
         let mut todo = vec![Build::Draw(size)];
@@ -515,7 +528,7 @@ impl Search<'_> {
                 };
                 choices[i]
             } else {
-                let Some(ty) = self.type_choice(&mut open.remaining)? else {
+                let Some(ty) = self.type_choice(&mut open.remaining, true)? else {
                     return Ok(None);
                 };
                 ty

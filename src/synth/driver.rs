@@ -48,6 +48,23 @@ enum Frame {
     Counter(Id, Id, Vec<Qty>),
 }
 
+impl Frame {
+    fn type_budget(&mut self) -> Option<&mut usize> {
+        let Self::Argument(ArgumentGoal {
+            consumer: Consumer::Apply(plan, _),
+            ..
+        }) = self
+        else {
+            return None;
+        };
+        let field = plan.current()?;
+        if field.grade != Qty::Zero || matches!(field.argument, super::Argument::Fixed(_)) {
+            return None;
+        }
+        plan.depth.as_mut()
+    }
+}
+
 impl Search<'_> {
     pub(super) fn solve(
         &mut self,
@@ -121,6 +138,21 @@ impl Search<'_> {
                 if !elim && depth == 0 {
                     self.blocked |= choices.len() != regular;
                     choices.truncate(regular);
+                }
+            }
+            if goal == super::TYPE {
+                if let Some(left) = stack.last_mut().and_then(Frame::type_budget) {
+                    let local = !choices.is_empty() || !evidence.is_empty();
+                    let Some((d, pool)) = self.address.as_mut() else {
+                        return Ok(Step::Return(None));
+                    };
+                    // Keep the old local producers together. A type drawn
+                    // here returns through the same checked supply step.
+                    match d.lf_uniform(self.k, 1 + usize::from(local), pool) {
+                        Some(0) if local => (),
+                        Some(_) => return Ok(Step::Return(self.type_choice(left, !local)?)),
+                        None => return Ok(Step::Return(None)),
+                    }
                 }
             }
             if self.ordinary()

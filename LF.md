@@ -1903,6 +1903,13 @@ declarations, the first command chooses `rule {nat} (x => x)`.
 The check of `later` rejects that choice. Search continues and returns
 `chosen = rule {int} (x => x)`.
 
+An explicit erased argument can also ask for a type. For
+`lift : (0 a : type) -> (a -o a) -> out`, synthesis can choose
+`lift int (x => x)`. It checks the chosen type and substitutes it
+into all later argument types before searching for their proofs.
+A type fixed by the result needs no extra choice. Local types and
+local family applications remain available alongside constructed types.
+
 Inference determines a type up to conversion. Search does not try
 every equivalent spelling of a determined type. A fixed operand
 `x : tag nat` supplies the type in `read x` when

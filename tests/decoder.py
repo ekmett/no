@@ -2465,15 +2465,52 @@ later : requires chosen = ok
             assert run(src, *shorter)[0].endswith(" unresolved")
             run(src, *shorter, "--proof-graph", error=True)
 
-        def forced(prefix, index, ty="out", binders=""):
-            term = f"{binders}rule {{{index}}} (z => z)"
+        def forced(prefix, index, ty="out", binders="", *, explicit=False):
+            domain = "(0 t : type) ->" if explicit else "{0 t : type}."
+            arg = f"({index})" if explicit else f"{{{index}}}"
+            term = f"{binders}rule {arg} (z => z)"
             return prefix + f"""out : type
-rule : {{0 t : type}}. (t -o t) -o out
+rule : {domain} (t -o t) -o out
 %synth chosen : {ty}
 requires : ({ty}) -> type
 ok : requires ({term})
 later : requires chosen = ok
 """, term
+
+        # The same type grammar can fill an explicit erased field.
+        # A later check rejects the default choice. Both occurrences
+        # of the witness in the following domains must change together.
+        explicit = ("u : type\nout : type\n"
+                    "lift : (0 a : type) -> (a -o a) -> (a -o a) -> out\n"
+                    "%synth chosen : out\n")
+        rows = run(explicit, "--synth-depth", "1", "--bit-depth", "9")
+        assert any(row.endswith(" unresolved") for row in rows)
+        first, = run(explicit, "--synth-depth", "1", "--proof")
+        for ty in ("nat", "u"):
+            term = f"lift {ty} (x => x) (y => y)"
+            suffix = ("needs : out -> type\n" + f"ok : needs ({term})\n"
+                      "later : needs chosen = ok\n")
+            select(explicit + suffix, term, 1)
+            if not first.startswith(f"chosen = lift {ty} "):
+                rejected, = [bounded(row)[0] for row in rows if row.endswith(first)]
+                run(explicit + suffix, "--range", "--bits", rejected, "--synth-depth", "1",
+                    "--proof-graph", error=True)
+
+        # Distinct type slots are paid separately on the same address.
+        pair = explicit.replace("(0 a :", "(0 a b :").replace(" -> (a -o a) -> out", " -> (b -o b) -> out")
+        term = "lift int u (x => x) (y => y)"
+        select(pair + f"needs : out -> type\nok : needs ({term})\nlater : needs chosen = ok\n", term, 1)
+        select(*forced("u : type\n", "not s", "(0 s : type) -> out", "s => ", explicit=True), 2)
+
+        # A local family already has a producer. Its omitted parameter
+        # and two operands must still lead to one checked application.
+        prefix = "u : type\nx : u\ny : u\n"
+        ty = "(0 p : {0 a : type}. a -> u -> type) -> out"
+        select(*forced(prefix, "p x y", ty, "p => ", explicit=True), 1)
+        select(*forced("u : type\np : u -> type\n", "p x", "(0 x : u) -> out",
+                       "x => ", explicit=True), 2)
+        select(*forced("u : type\nx : u\ntag : {0 t : type}. t -> type\n",
+                       "tag {u} x", explicit=True), 3)
 
         base = "a : type\nx : a\ny : a\np : a -> type\n"
         select(*forced(base, "p y"), 2)
