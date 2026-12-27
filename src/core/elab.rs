@@ -174,6 +174,11 @@ enum Layer {
     Lambda(usize),
 }
 
+enum RebaseFrame {
+    Bind(Layer),
+    Apply(Id, Id),
+}
+
 impl Layer {
     fn open(k: &Kernel, t: Id) -> Option<(Self, Id)> {
         match k.node(t) {
@@ -537,6 +542,7 @@ struct Elab<'a> {
     hole_depth: usize,
     trail: Option<Vec<(Id, Option<Hole>)>>,
     pending: DeferredQueue,
+    rebase_frames: Vec<RebaseFrame>,
     solved: usize,
     parameters: HashMap<Id, Id>,
 }
@@ -559,6 +565,7 @@ impl<'a> Elab<'a> {
             hole_depth: 0,
             trail: None,
             pending: DeferredQueue::default(),
+            rebase_frames: Vec::new(),
             solved: 0,
             parameters: HashMap::new(),
             scope: Vec::new(),
@@ -935,12 +942,22 @@ impl<'a> Elab<'a> {
         self.rebase(t, under, map)
     }
 
-    fn rebase(&mut self, mut t: Id, mut under: usize, map: &Rebase<'_>) -> Result<Id, CopyError> {
-        enum Frame {
-            Bind(Layer),
-            Apply(Id, Id),
-        }
-        let mut frames = Vec::new();
+    fn rebase(&mut self, t: Id, under: usize, map: &Rebase<'_>) -> Result<Id, CopyError> {
+        // Nested copies suspend their own applications above the parent
+        // frames. Discard only this call's frames on any failed copy.
+        let base = self.rebase_frames.len();
+        let result = self.rebase_from(t, under, map, base);
+        self.rebase_frames.truncate(base);
+        result
+    }
+
+    fn rebase_from(
+        &mut self,
+        mut t: Id,
+        mut under: usize,
+        map: &Rebase<'_>,
+        base: usize,
+    ) -> Result<Id, CopyError> {
         let mut out = loop {
             self.k.tick()?;
             if Some(t) == map.avoid {
@@ -982,7 +999,7 @@ impl<'a> Elab<'a> {
                 if let Layer::Product(_, a, _) = &mut layer {
                     *a = self.copy_at(*a, under, map)?;
                 }
-                frames.push(Frame::Bind(layer));
+                self.rebase_frames.push(RebaseFrame::Bind(layer));
                 under += 1;
                 t = body;
                 continue;
@@ -1021,7 +1038,7 @@ impl<'a> Elab<'a> {
                     App(f, self.copy_at(x, under, map)?)
                 }
                 App(f, x) => {
-                    frames.push(Frame::Apply(f, x));
+                    self.rebase_frames.push(RebaseFrame::Apply(f, x));
                     t = f;
                     continue;
                 }
@@ -1044,13 +1061,13 @@ impl<'a> Elab<'a> {
             };
             break self.k.push(n);
         };
-        while let Some(frame) = frames.pop() {
-            match frame {
-                Frame::Bind(layer) => {
+        while self.rebase_frames.len() > base {
+            match self.rebase_frames.pop().unwrap() {
+                RebaseFrame::Bind(layer) => {
                     under -= 1;
                     out = layer.close(self.k, out);
                 }
-                Frame::Apply(f, x) => {
+                RebaseFrame::Apply(f, x) => {
                     let arg = self.copy_at(x, under, map)?;
                     // A newly filled family can expose a beta redex. Keep
                     // the original head for the flexibility test, so an
