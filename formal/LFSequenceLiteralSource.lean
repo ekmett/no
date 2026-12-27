@@ -418,10 +418,11 @@ theorem Problem.literal_goal (p : Problem s)
     (bound : i < s.targets.length) :
     ∃ d, s.decls[p.start+i]? = some d ∧ d.ty = .nat ∧ c.actual = .nat ∧ n < 2^256 := by
   obtain ⟨d,slot,_,checked⟩ := registered_bind p atRow bound
-  rcases registered_or (checked c mem).2 with ok | ok
+  rcases registered_or (checked c mem).2 with ok | ok | ok
   · simp [eq,Site.candidate,offer,inferred,result] at ok
   · simp [eq,Site.numeral,guard,Option.bind_eq_some_iff] at ok
     exact ⟨d,slot,ok.1.1,(checked c mem).1.trans ok.1.1,ok.1.2⟩
+  · rw [eq] at ok; contradiction
 
 private theorem Problem.checked_literal (p : Problem s)
     (atRow : p.rows[i]? = some row) (mem : c ∈ row)

@@ -329,6 +329,27 @@ end
     ["X0 => head 3 X0","X1 => head 3 {X1}","X0 => head 3 {X1}"].all fun wrong =>
       (readBinding scope ("use = " ++ wrong ++ "\n")).isNone
 
+-- Read back the exact syntax, even when swapping the operands
+-- preserves every observed value. Erasure does not activate a local.
+#guard Id.run do
+  let scope := fun q => (⟨[],"f",.pi q .nat .nat,["pi"]⟩ : LFRelative.Source)
+  let linear := scope .one
+  let line := fun body => "f = X0 => " ++ body ++ "\n"
+  let some l := readBinding linear (line "mul X0 0") | return false
+  let some r := readBinding linear (line "mul 0 X0") | return false
+  unless l != r && renderBinding linear l == some (line "mul X0 0") &&
+    renderBinding linear r == some (line "mul 0 X0") do return false
+  for q in [Kernel.Grade.one,.many,.zero] do
+    for t in Scalar.terms q [0,2^256-1] ++ Scalar.repeats q do
+      let some text := renderBinding (scope q) t | return false
+      unless readBinding (scope q) text == some t do return false
+  unless (readBinding (scope .many) (line "add X0 X0")) ==
+    some (.lam (.app (.app .add (.var 0)) (.var 0))) do return false
+  return (readBinding (scope .zero) (line "mul X0 X0")).isNone &&
+    (readBinding (scope .zero) (line "add X0 0")).isNone &&
+    ["0","mul X0 X0","add 01 X0","mul {0} X0","add X1 0","mul X0 " ++ toString (2^256 : Nat)].all
+      fun body => (readBinding linear (line body)).isNone
+
 -- A hole cannot make a numeral inhabit an unrelated opaque type.
 #guard ((target "a : type\np : a -> type\nyes : p 1\n%query p _" "domain.no").bind
   fun p => (p.proof none).toOption).isNone

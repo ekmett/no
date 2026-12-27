@@ -1,4 +1,7 @@
 import LFSequenceRows
+import ChoiceObserveSound
+import LFSequenceObserveSound
+import LFSequenceScalarSound
 import LFSequenceNumeralSound
 import LFSequenceAliasSound
 import LFSequenceSpineSound
@@ -57,15 +60,32 @@ def Tier.Valid (tier : Tier) (base : Nat) (rows : List Resolved.Data) (js : List
   | .resolved => Resolved.Valid base rows js
   | .guarded checks _ _ => Resolved.Valid base rows js ∧
       Active checks js (Resolved.computed base rows js)
+  | .observed checks _ _ ds => Resolved.Valid base rows js ∧
+      Active checks js (Resolved.computed base rows js) ∧ Observe.Holds ds js
 
 namespace Tier
 variable {base : Nat} {rs : List Resolved.Data} {js full : List Nat}
     {q : Partial.Reduction} {tier : Tier}
 
+theorem observed_lower {cs frame slots ds}
+    (hit : (Tier.observed cs frame slots ds).lower base rs = some q) :
+    ∃ room p, Resolved.pairLower base rs (cs.filterMap Demand.single)
+      (cs.filterMap Demand.pair) room = some p ∧
+      Observe.lower p rs.length ds = some q := by
+  simp [Tier.lower,Option.bind_eq_some_iff,guard] at hit
+  obtain ⟨p,first,placed,_⟩ := hit
+  exact ⟨_,_,first,placed⟩
+
+theorem samples (h : tier.Valid base rs js) : Observe.Holds tier.observers js := by
+  cases tier with
+  | observed => exact h.2.2
+  | _ => simp [observers,Observe.Holds]
+
 theorem valid (h : tier.Valid base rs js) : Resolved.Valid base rs js := by
   cases tier
   · exact Immediate.valid h
   · exact h
+  · exact h.1
   · exact h.1
 
 theorem holds (hit : tier.lower base rs = some q) (h : tier.Valid base rs js)
@@ -78,6 +98,23 @@ theorem holds (hit : tier.lower base rs = some q) (h : tier.Valid base rs js)
       good.within ⟨good.length,good.values⟩
     rw [←same]
     exact h.2
+  | observed cs _ _ _ =>
+    obtain ⟨_,p,placed,_⟩ := observed_lower hit
+    have same := Resolved.unique (Resolved.pairLower_earlier placed)
+      good.within ⟨good.length,good.values⟩
+    rw [←same]
+    exact h.2.1
+
+theorem lower_complete (hit : tier.lower base rs = some q) (ok : tier.Valid base rs js) :
+    ChoiceRelation.Valid q.sizes q.tests (q.lift js) ∧ (q.lift js).take rs.length = js := by
+  cases tier
+  · exact Immediate.lower_complete hit ok
+  · exact Resolved.lower_complete hit ok
+  · exact Resolved.pairLower_complete hit ⟨ok.1,active_iff.mp ok.2⟩
+  · obtain ⟨_,p,placed,last⟩ := observed_lower hit
+    obtain ⟨good,same⟩ := Resolved.pairLower_complete placed
+      ⟨ok.1,active_iff.mp ok.2.1⟩
+    exact Observe.lower_complete last good same ok.2.2
 
 theorem lower_exact (hit : tier.lower base rs = some q) :
     ChoiceRelation.Valid q.sizes q.tests full ↔
@@ -86,13 +123,16 @@ theorem lower_exact (hit : tier.lower base rs = some q) :
   · exact Immediate.lower_exact hit
   · exact Resolved.lower_exact hit
   · simpa only [Tier.Valid,active_iff] using Resolved.pairLower_exact hit
-
-theorem lower_complete (hit : tier.lower base rs = some q) (ok : tier.Valid base rs js) :
-    ChoiceRelation.Valid q.sizes q.tests (q.lift js) ∧ (q.lift js).take rs.length = js := by
-  cases tier
-  · exact Immediate.lower_complete hit ok
-  · exact Resolved.lower_complete hit ok
-  · exact Resolved.pairLower_complete hit ⟨ok.1,active_iff.mp ok.2⟩
+  · obtain ⟨_,p,placed,last⟩ := observed_lower hit
+    constructor
+    · intro valid
+      obtain ⟨orig,met,eq⟩ := (Observe.lower_exact last).mp valid
+      obtain ⟨⟨baseOK,keys⟩,same⟩ := (Resolved.pairLower_exact placed).mp orig
+      rw [List.take_take,Nat.min_eq_left (Observe.lower_count last)] at baseOK keys same
+      exact ⟨⟨baseOK,active_iff.mpr keys,met⟩,by rw [Observe.lower_lift last,same]; exact eq⟩
+    · rintro ⟨ok,same⟩
+      rw [←same]
+      exact (lower_complete hit ok).1
 
 theorem lower_prefix (hit : tier.lower base rs = some q) (len : js.length = rs.length) :
     (q.lift js).take rs.length = js := by
@@ -100,6 +140,8 @@ theorem lower_prefix (hit : tier.lower base rs = some q) (len : js.length = rs.l
   · exact Immediate.lower_prefix hit len
   · exact Resolved.lower_prefix hit len
   · exact Resolved.pairLower_prefix hit len
+  · obtain ⟨_,p,placed,last⟩ := observed_lower hit
+    exact Observe.lower_prefix last (Resolved.pairLower_prefix placed len) len
 end Tier
 
 variable {s : Schedule} {ds : Array Entry} {rows : List Row} {ts : List Raw}
@@ -456,10 +498,18 @@ end Label
 theorem registered_or {g : Site} {count : Nat}
     (hit : g.registeredCandidate ds start count c.term c.spineFuel = some c.base) :
     g.candidate ds start count c.term c.spineFuel = some c.base ∨
-    g.numeral ds start count c.term = some c.base := by
+    g.numeral ds start count c.term = some c.base ∨
+    g.sampled ds start count c.term = some c.base := by
   unfold Site.registeredCandidate at hit
   cases h : g.candidate ds start count c.term c.spineFuel with
-  | none => exact .inr (by rw [h] at hit; exact hit)
+  | none =>
+    cases hn : g.numeral ds start count c.term with
+    | none =>
+      rw [h,hn] at hit
+      exact .inr (.inr hit)
+    | some a =>
+      rw [h,hn] at hit
+      exact .inr (.inl hit)
   | some a =>
     rw [h] at hit
     exact .inl hit
@@ -471,8 +521,7 @@ theorem registered_app {g : Site} {count : Nat}
   rcases registered_or typed with hit | hit
   · exact hit
   obtain ⟨f,x,eq⟩ := app
-  rw [eq] at hit
-  contradiction
+  rcases hit with hit|hit <;> rw [eq] at hit <;> contradiction
 
 theorem registered_at (p : Problem s) (atRow : p.rows[i]? = some row) :
     (row.map Candidate.key).Nodup ∧ ∃ g,
@@ -509,7 +558,7 @@ theorem position_lt (p : Problem s) (before : i < s.targets.length)
     (read : p.rows[i]? = some row) (mem : c ∈ row) (eq : c.term = .atom j) :
     c.binding ∧ 3 ≤ j ∧ j < p.start+3+i := by
   obtain ⟨d,_,_,possible⟩ := registered_bind p read before
-  rcases registered_or (possible c mem).2 with ok | ok
+  rcases registered_or (possible c mem).2 with ok | ok | ok
   · simp [Site.candidate,admissible,offer,assemble,inferred,guard,Option.bind_eq_some_iff,eq,result] at ok
     obtain ⟨_,_,_,_,⟨_,reg,_⟩,inside,_,_,_,eq⟩ := ok.1
     unfold Schema.prior at reg
@@ -522,15 +571,17 @@ theorem position_lt (p : Problem s) (before : i < s.targets.length)
     split at reg <;> try contradiction
     simp [LFRelative.inScope,Eliminators.refs] at inside
     exact ⟨(congrArg Candidate.binding same).symm,by omega,by omega⟩
+  · simp [eq,Site.sampled,guard,Option.bind_eq_some_iff] at ok
 
 private theorem literal_position (p : Problem s) (before : i < s.targets.length)
     (read : p.rows[i]? = some row) (mem : c ∈ row) (eq : c.term = .num j) :
     c.binding ∧ j < 2^256 := by
   obtain ⟨d,_,_,possible⟩ := registered_bind p read before
-  rcases registered_or (possible c mem).2 with ok | ok
+  rcases registered_or (possible c mem).2 with ok | ok | ok
   · simp [eq,Site.candidate,offer,inferred,result] at ok
   · simp [eq,Site.numeral,guard,Option.bind_eq_some_iff] at ok
     exact ⟨(congrArg Candidate.binding ok.2).symm,ok.1.2⟩
+  · rw [eq] at ok; contradiction
 
 -- The trailing opaque declarations are visible to queries but carry
 -- no bodies. Query answers are absent even when the same goal repeats.
@@ -811,6 +862,58 @@ theorem offered_conditions (p : Problem s)
 
 #print axioms offered_conditions
 
+private theorem sampled_offered (p : Problem s)
+    (ok : choose p.rows js = some ts)
+    (atRow : p.rows[i]? = some row) (digit : js[i]? = some j)
+    (read : row[j]? = some c)
+    {g : Site} {count : Nat}
+    (proposed : g.sampled s.decls.toArray p.start s.targets.length c.term = some c.base)
+    (live : count ≤ ts.length) (stop : p.start+count ≤ g.stop)
+    (visibility : if g.binding then g.stop = p.start+count else count = s.targets.length)
+    (valid : p.tier.Valid (Label.base p.start) (factors p.rows) js) :
+    InScope g.stop c.term ∧ ∃ u,
+      Derives (scope s.decls.toArray (history p.start ts count g.stop)) c.term g.ty u ∧
+        Usage.run u [] = some [] := by
+  cases h : c.term <;> rw [h] at proposed <;> try contradiction
+  case lam =>
+    simp [Site.sampled,guard,Option.bind_eq_some_iff] at proposed
+    exact ⟨LFRelative.inScope_iff.mp proposed.1.2.2,Scalar.accepts_ok proposed.1.2.1⟩
+  case atom v =>
+    simp [Site.sampled,guard,Option.bind_eq_some_iff] at proposed
+    obtain ⟨⟨query,_,inside⟩,ty,known,xs,seen,_,same⟩ := proposed
+    simp [query] at visibility
+    subst count
+    let past := history p.start ts s.targets.length g.stop
+    have declared : (scope s.decls.toArray past).globals v = some ty := by
+      have size : past.size = g.stop := history_size live stop
+      rw [←size] at known
+      exact Schema.prior_ok known
+    have met := Tier.samples valid
+    rw [p.watching] at met
+    refine ⟨LFRelative.inScope_iff.mp inside,_,.convert (.global declared) ?_,rfl⟩
+    suffices EventText.Join (scope s.decls.toArray past).env g.ty ty by
+      obtain ⟨_,a,b⟩ := this
+      exact ⟨_,b,a⟩
+    apply observe_ok seen
+    intro z member
+    have bound := (observe_bounds seen z member).1
+    have loc := List.getElem?_eq_getElem (l:=p.rows) (i:=z.row) (by rw [p.size]; omega)
+    obtain ⟨k,a,pos,cell,term⟩ := pick ok loc
+    have chosen : z ∈ c.samples := by
+      have eq : xs = c.samples := congrArg Candidate.samples same
+      rwa [←eq]
+    have check := met _ (List.mem_flatMap.mpr
+      ⟨(row,i),List.mem_zipIdx_iff_getElem?.mpr atRow,List.mem_flatMap.mpr
+        ⟨(c,j),List.mem_zipIdx_iff_getElem?.mpr read,List.mem_map.mpr ⟨z,chosen,rfl⟩⟩⟩) digit
+    obtain ⟨atIndex,found,value⟩ := check
+    simp only [List.getElem?_toArray,loc,Option.getD_some] at value
+    change js[z.row]? = some atIndex at found
+    cases Option.some.inj (found.symm.trans pos)
+    simp [cell] at value
+    apply observedKey_ok value
+    rw [show p.start+3+z.row=p.start+z.row+3 by omega,(LFRelative.Sequence.scope_at ..).2]
+    simp [past,history_body live,bound,term]
+
 theorem offered (p : Problem s)
     (ok : choose p.rows js = some ts)
     (atRow : p.rows[i]? = some row) (digit : js[i]? = some j)
@@ -824,8 +927,9 @@ theorem offered (p : Problem s)
     InScope g.stop c.term ∧ ∃ u,
       Derives (scope s.decls.toArray (history p.start ts count g.stop)) c.term g.ty u ∧
         Usage.run u [] = some [] := by
-  rcases registered_or proposed with proposed|numeric
-  case inr => exact numeral_offered p ok atRow digit read numeric limit live stop visibility valid
+  rcases registered_or proposed with proposed|numeric|sampled
+  case inr.inl => exact numeral_offered p ok atRow digit read numeric limit live stop visibility valid
+  case inr.inr => exact sampled_offered p ok atRow digit read sampled live stop visibility valid
   obtain ⟨_,_,_,_,get,inside,domain,nums,active,_,l,r⟩ :=
     offered_conditions p ok atRow digit read proposed limit visibility valid
   obtain ⟨u,typed,usage⟩ := inferred_typed _ (history_size live stop) get domain nums active

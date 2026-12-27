@@ -14,6 +14,8 @@ import ChoiceResolvedPair
 import RawDistinct
 import ChoiceImmediate
 import ChoiceLower
+import ChoiceObserve
+import LFSequenceObserve
 
 /- One finite row per synthesized name and terminal query. Positions follow
    the source schedule. The right endpoint of an equation refers to an earlier
@@ -38,9 +40,10 @@ structure Candidate where
   templateFuel : Nat := 0
   literals : Requests := []
   guards : List Condition := []
+  samples : List Sample := []
 
 def Candidate.key (c : Candidate) := (c.actual,c.term)
-def Candidate.direct (c : Candidate) := c.immediate && c.captures.isNone && c.guards.isEmpty
+def Candidate.direct (c : Candidate) := c.immediate && c.captures.isNone && c.guards.isEmpty && c.samples.isEmpty
 def Candidate.requirements (c : Candidate) := c.needs ++ (c.captures.getD {}).names
 def Candidate.numbers (c : Candidate) := c.literals ++ (c.captures.getD {}).literals
 def Candidate.base (c : Candidate) :=
@@ -165,7 +168,7 @@ def assemble (start stop : Nat) (goal t : Raw) (binding : Bool)
   let (asks,nums) ← matchResult start stop (!binding) mixed goal ty
   let direct := spineFuel.isNone && domain.isEmpty && forwardOnly start goal ty &&
     asks.all (fun (i,j) => asks.lookup i == some j)
-  return ⟨t,goal,domain ++ asks,direct,binding,none,spineFuel,none,0,literals ++ nums,guards⟩
+  return ⟨t,goal,domain ++ asks,direct,binding,none,spineFuel,none,0,literals ++ nums,guards,[]⟩
 
 def offer (rows : Array Entry) (start stop : Nat) (goal t : Raw) (binding : Bool)
     (spineFuel : Option Nat) (test : Nat → Bool := fun _ => true) : Option Candidate := do
@@ -214,12 +217,12 @@ def Site.numeral (g : Site) (rows : Array Entry) (start count : Nat) : Raw → O
   | .decide => do
     guard g.pattern.isNone
     let gs ← decisionGuards rows start g.stop g.ty
-    let c : Candidate := ⟨.decide,g.ty,[],false,g.binding,none,none,none,0,[],gs⟩
+    let c : Candidate := ⟨.decide,g.ty,[],false,g.binding,none,none,none,0,[],gs,[]⟩
     guard (admissible start count g c)
     return c
   | .num n => do
     guard (g.binding ∧ g.ty = .nat ∧ n < 2^256)
-    return ⟨.num n,.nat,[],false,true,none,none,none,0,[],[]⟩
+    return ⟨.num n,.nat,[],false,true,none,none,none,0,[],[],[]⟩
   | .atom j => do
     guard (LFRelative.inScope g.stop (.atom j))
     let ty ← Schema.prior rows g.stop j
@@ -227,12 +230,27 @@ def Site.numeral (g : Site) (rows : Array Entry) (start count : Nat) : Raw → O
     guard (!ls.isEmpty)
     guard (xs.all fun (k,v) => decide (k < count ∧ v < start+3+count))
     guard (ls.all fun (k,_) => decide (k < count))
-    return ⟨.atom j,g.ty,xs,false,g.binding,none,none,none,0,ls,[]⟩
+    return ⟨.atom j,g.ty,xs,false,g.binding,none,none,none,0,ls,[],[]⟩
+  | _ => none
+
+-- A whole scalar function and a named proof using one of its
+-- observations are separate offers. Neither introduces a new LF name.
+def Site.sampled (g : Site) (rows : Array Entry) (start count : Nat) : Raw → Option Candidate
+  | .lam b => do
+    guard (g.binding && Scalar.accepts g.ty (.lam b) && LFRelative.inScope g.stop (.lam b))
+    return ⟨.lam b,g.ty,[],false,true,none,none,none,0,[],[],[]⟩
+  | .atom j => do
+    guard (!g.binding && g.pattern.isNone && LFRelative.inScope g.stop (.atom j))
+    let ty ← Schema.prior rows g.stop j
+    let xs ← observe start count g.ty ty
+    guard (!xs.isEmpty)
+    return ⟨.atom j,g.ty,[],false,false,none,none,none,0,[],[],xs⟩
   | _ => none
 
 def Site.registeredCandidate (g : Site) (rows : Array Entry) (start count : Nat)
     (t : Raw) (spineFuel : Option Nat) : Option Candidate :=
-  g.candidate rows start count t spineFuel <|> g.numeral rows start count t
+  g.candidate rows start count t spineFuel <|> g.numeral rows start count t <|>
+    g.sampled rows start count t
 
 -- Keep the occurrence as written in the declaration and the
 -- first occurrence of its variable. These are two simultaneous
@@ -578,6 +596,15 @@ def demands (rows : List Row) : List Demand :=
     row.zipIdx.flatMap fun (c,j) =>
       c.guards.map fun t => ⟨i,j,t⟩
 
+-- Give each active field a separate link. The labels describe the
+-- function at each original ordinal, even when several results agree.
+def observations (rows : List Row) : List ChoiceRelation.Observe.Demand :=
+  let all := rows.toArray
+  rows.zipIdx.flatMap fun (row,i) =>
+    row.zipIdx.flatMap fun (c,j) =>
+      c.samples.map fun s =>
+        ⟨i,j,s.row,s.expected+1,(all[s.row]?.getD []).map (fun a => observedKey a.term s.input)⟩
+
 def Layout.room (frame : Nat) (p : ChoiceRelation.Partial.Reduction) : Bool :=
   ChoiceRelation.preflight p.sizes p.tests &&
     let cost := ChoiceRelation.price p.sizes (ChoiceRelation.clauses p.sizes p.tests)
@@ -597,9 +624,15 @@ inductive Tier where
   | immediate
   | resolved
   | guarded (checks : List Demand) (frame : Nat) (slots : List ChoiceRelation.Port.Slot)
+  | observed (checks : List Demand) (frame : Nat) (slots : List ChoiceRelation.Port.Slot)
+      (ds : List ChoiceRelation.Observe.Demand)
+
+def Tier.observers : Tier → List ChoiceRelation.Observe.Demand
+  | .observed _ _ _ ds => ds
+  | _ => []
 
 def Tier.checks : Tier → List Demand
-  | .guarded cs _ _ => cs
+  | .guarded cs _ _ | .observed cs _ _ _ => cs
   | _ => []
 
 def Tier.lower : Tier → Nat → List ChoiceRelation.Resolved.Data →
@@ -608,6 +641,12 @@ def Tier.lower : Tier → Nat → List ChoiceRelation.Resolved.Data →
   | .resolved => ChoiceRelation.Resolved.lower
   | .guarded cs frame slots => fun base data => ChoiceRelation.Resolved.pairLower base data
       (cs.filterMap Demand.single) (cs.filterMap Demand.pair) (fits frame slots)
+  | .observed cs frame slots ds => fun base data => do
+    let p ← ChoiceRelation.Resolved.pairLower base data
+      (cs.filterMap Demand.single) (cs.filterMap Demand.pair) (fits frame slots)
+    let q ← ChoiceRelation.Observe.lower p data.length ds
+    guard (fits frame slots q)
+    return q
 
 structure Layout (start : Nat) where
   tier : Tier
@@ -1328,7 +1367,7 @@ private theorem checked_eq (g : Site) (ds : Array Entry) (start count : Nat)
   unfold checked
   split
   · rename_i f x hit
-    simp only [Site.registeredCandidate,hit,Site.numeral]
+    simp only [Site.registeredCandidate,hit,Site.numeral,Site.sampled]
     by_cases h : everyLiteral test (.app f x)
     · have paid : allowTerm g.stop test (.app f x) = LFRelative.inScope g.stop (.app f x) := by
         rw [allowTerm_eq,h,Bool.and_true]
@@ -1710,6 +1749,105 @@ private def expansions (ds : Array Entry) (start count : Nat)
   if room = 4095-used then return none
   return some (Applications.append old rev.reverse)
 
+-- Only a ground goal that applies an earlier function to a literal
+-- can request this widening. A slot index is never a stored value.
+private def applies (start count : Nat) : Raw → Bool
+  | .app f (.app (.atom i) (.num _)) =>
+    decide (start+3 ≤ i ∧ i < start+3+count) || applies start count f
+  | .app f _ => applies start count f
+  | _ => false
+
+-- Collect the actual proof alternatives first. Unobserved bindings
+-- gain no extra offers, even when their types are identical.
+private def sampledRows (ds : Array Entry) (start count : Nat)
+    (sites : List Site) (pins : Schema.Pins) (old : List Row) :
+    Applications.Work (Option (List Row × Option (List Row))) := do
+  Applications.pay (2*sites.length + old.length)
+  let used := old.foldl (fun n row => n + row.length) 0
+  guard (used < 4095)
+  let mut room := 4095-used
+  let mut active : Std.HashSet Nat := {}
+  let mut added : Array Row := Array.replicate sites.length []
+  for g in sites, i in [:sites.length] do
+    if g.binding || g.pattern.isSome then continue
+    Applications.pay (weight g.ty)
+    unless applies start count g.ty do continue
+    let mut rev := []
+    for j in [:g.stop] do
+      Applications.pay (1 + weight g.ty)
+      let some d := ds[j]? | failure
+      unless sameHead g.ty d.ty do continue
+      Applications.pay (2*(price g.ty + price d.ty))
+      let some c := g.sampled ds start count (.atom (j+3)) | continue
+      guard (room > 0)
+      room := room-1
+      for s in c.samples do active := active.insert s.row
+      rev := c::rev
+    added := added.setIfInBounds i rev.reverse
+  if active.isEmpty then return none
+  let inventory ← Numerals.scan ds
+  let mut repeated := #[]
+  for g in sites, i in [:count] do
+    unless active.contains i && pins[i]?.join.isNone do continue
+    let .pi q .nat .nat := g.ty | continue
+    Applications.pay inventory.length
+    if q = .many then repeated := repeated.push (g,i)
+    let ns := Numerals.before g.stop inventory
+    -- A unary body uses at most six syntax nodes. Include both
+    -- operand orders and the replay of each independent judgment.
+    let width := match q with
+      | .zero => ns.length
+      | .one => 1 + 4*ns.length
+      | .many => 1 + 5*ns.length
+    guard (width ≤ room)
+    Applications.pay (48*(1 + 5*ns.length))
+    let mut rev := []
+    for t in Scalar.terms q ns do
+      let some c := g.sampled ds start count t | failure
+      guard (room > 0)
+      room := room-1
+      rev := c::rev
+    added := added.setIfInBounds i rev.reverse
+  Applications.pay (2*(4095-room) + 3*sites.length)
+  let rows := Applications.append old added.toList
+  if rows.any List.isEmpty then return none
+  let widths := (rows.map List.length).toArray
+  let mut extra := 2*sites.length + (4095-room) + 2*48*repeated.size
+  -- Prepay every application before materializing any labels, once
+  -- for placement and again for registration against the source.
+  for r in rows do
+    for c in r do
+      for s in c.samples do
+        let some n := widths[s.row]? | failure
+        Applications.pay (2*(1 + observedCost*n))
+        extra := extra + 2*(1 + observedCost*(n+2))
+  let packed := rows.any (fun row => row.any (·.template.isSome))
+  if packed then Applications.pay (checkCost rows)
+  -- Reuse the funded sites and inventory. A repeated input is
+  -- available only at a reusable binder and adds no new literals.
+  -- Reserve for both layouts so the shorter one is still available.
+  let prior := some (rows,none)
+  if repeated.isEmpty || 2*repeated.size > room || extra > (← get) then return prior
+  Applications.pay extra
+  let mut expanded := rows.toArray
+  for (g,i) in repeated do
+    let some row := expanded[i]? | return prior
+    let some more := (Scalar.repeats .many).mapM (g.sampled ds start count) | return prior
+    expanded := expanded.setIfInBounds i (row ++ more)
+  let more := expanded.toList
+  if packed then
+    let fee := checkCost more
+    if fee > (← get) then return prior
+    Applications.pay fee
+  return some (rows,some more)
+
+private def sampledLayout (frame start : Nat) (rows : List Row) : Option (Layout start) := do
+  let slots ← ChoiceRelation.Port.checkedLayout (dimensions rows)
+  let tier := Tier.observed (demands rows) frame slots (observations rows)
+  let ⟨p,h⟩ ← (tier.lower (Label.base start) (factors rows)).attach
+  guard (compatible rows p)
+  return ⟨tier,rows,p,h⟩
+
 private inductive Stage where
   | names
   | patterns
@@ -1818,7 +1956,10 @@ private def augment (frame : Nat) (ds : Array Entry) (queries : List Query) (sta
     let some (more,left) := work.run selected.fuel | return ← selected.table
     let some (next,_) := install frame start selected more left | return ← selected.table
     selected := next
-  selected.table
+  if queries.isEmpty then return ← selected.table
+  let some (some (rows,more),_) := (sampledRows ds start count sites pins selected.rows).run selected.fuel
+    | return ← selected.table
+  more.bind (sampledLayout frame start) <|> sampledLayout frame start rows <|> selected.table
 
 structure Problem (s : Schedule) where
   start : Nat
@@ -1840,6 +1981,7 @@ structure Problem (s : Schedule) where
   lowered : tier.lower (Label.base start) (factors rows) = some reduced
   shape : compatible rows reduced
   activation : tier.checks = demands rows
+  watching : tier.observers = observations rows
 
 def Problem.sizes {s : Schedule} (p : Problem s) :=
   p.reduced.sizes ++ ChoiceRelation.Port.sizes (ports p.rows)
@@ -1875,11 +2017,12 @@ def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
       if c : Numerals.fused s start rs ∧ pins.size ≤ count ∧ pinned pins rs then
         have ⟨registered,observed⟩ := (Numerals.fused_iff s start rs).mp c.1
         if extra : confirmed s start rs ∧ compatible rs p then
-          if same : probes s start rs = tests ∧ tier.checks = demands rs then
+          if same : probes s start rs = tests ∧ tier.checks = demands rs ∧
+            tier.observers = observations rs then
             return ⟨_,rs,order.1,order.2,h,⟨_,_,_,_,ready,c.2⟩,
               Option.isSome_iff_exists.mpr ⟨_,formed⟩,registered,observed,extra.1,
               ⟨grant,available,by rw [same.1]; exact Option.isSome_iff_exists.mpr ⟨_,validated⟩⟩,
-              p,tier,ok,extra.2,same.2⟩
+              p,tier,ok,extra.2,same.2.1,same.2.2⟩
     failure
   else failure
 

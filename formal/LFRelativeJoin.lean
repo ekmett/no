@@ -171,6 +171,61 @@ theorem indexHead_ok {σ : Signature} {once : σ.fuel = 1} {t u : Raw} {fuel n :
 #print axioms indexHead
 #print axioms indexHead_ok
 
+-- A client prepaying a finite class of calls can prove its grant
+-- sufficient with the very same scans and substitution as indexHead.
+namespace indexHead
+variable {start body x out : Raw} {initial rounds fuel k m n : Nat} {answer : Raw × Nat}
+
+theorem beta {le : fuel ≤ initial} {path : Forward p start (.app (.lam body) x)}
+    (scan : (Meter.reserve (.app (.lam body) x) fuel).map Subtype.val = some k)
+    (subst : (Meter.subst [x] body k).map Subtype.val = some (out,m))
+    (after : ∀ paid proof, (go p start initial rounds out m paid proof).map Subtype.val = some answer) :
+    (go p start initial (rounds+1) (.app (.lam body) x) fuel le path).map Subtype.val =
+      some answer := by
+  obtain ⟨⟨_,lower⟩,read,eq⟩ := Option.map_eq_some_iff.mp scan
+  cases eq
+  obtain ⟨⟨_,less,eqn⟩,made,eq⟩ := Option.map_eq_some_iff.mp subst
+  cases eq
+  simp only [go,step,read,made,Option.bind_eq_bind,Option.bind_some,Option.pure_def]
+  with_unfolding_all apply after
+
+theorem number {le : fuel ≤ initial} {path : Forward p start (.num n)}
+    (scan : (Meter.reserve (.num n) fuel).map Subtype.val = some k) :
+    (go p start initial (rounds+1) (.num n) fuel le path).map Subtype.val =
+      some (.num n,k) := by
+  obtain ⟨⟨_,_⟩,read,eq⟩ := Option.map_eq_some_iff.mp scan
+  cases eq
+  rw [go,read]
+  simp only [step,Option.bind_eq_bind,Option.bind_some]
+  rfl'
+
+theorem op {f : Raw} {a b : Nat} {le : fuel ≤ initial}
+    {path : Forward p start (.app (.app f (.num a)) (.num b))}
+    (scan : (Meter.reserve (.app (.app f (.num a)) (.num b)) fuel).map Subtype.val = some (k+1))
+    (operation : (f = .add ∧ n = a+b) ∨ (f = .mul ∧ n = a*b))
+    (small : a < 2^256 ∧ b < 2^256 ∧ n < 2^256)
+    (last : (Meter.reserve (.num n) k).map Subtype.val = some m) :
+    (go p start initial (rounds+2) (.app (.app f (.num a)) (.num b)) fuel le path).map Subtype.val =
+      some (.num n,m) := by
+  obtain ⟨⟨_,lower⟩,read,eq⟩ := Option.map_eq_some_iff.mp scan
+  cases eq
+  have left : k ≤ initial := Nat.le_trans (Nat.le_of_lt (Nat.lt_of_succ_lt lower)) le
+  rcases operation with ⟨rfl,rfl⟩ | ⟨rfl,rfl⟩
+  all_goals
+    rw [go,read]
+    simp only [step,arithmetic,if_pos (And.intro small.1 small.2.1),Option.bind_eq_bind,
+      Option.bind_some,Option.pure_def]
+    split
+    case isFalse => exact False.elim (by rename_i h; exact h small.2.2)
+    with_unfolding_all apply number (le:=left)
+    · exact last
+    · first | exact .trans path .add | exact .trans path .mul
+
+#print axioms beta
+#print axioms number
+#print axioms op
+end indexHead
+
 -- An exact subtree is already a common reduct. Otherwise expose just
 -- the two heads, and pass the residual budget to their children.
 def meet (σ : Signature) (once : σ.fuel = 1) : Nat → Test σ.env

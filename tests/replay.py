@@ -266,14 +266,23 @@ with tempfile.TemporaryDirectory() as d:
     run(ho+"_","--draw-answers","--proof",reject=True)
     assert "unresolved" in run(ho+"_","--draw-answers","--proof-graph",reject=True)
 
-    # A later call can rule out the identity. Supplied arithmetic still
-    # checks when the bounded producer leaves this continuation open.
+    # A later call can rule out the identity. A prior literal supplies
+    # a working multiplier without closing the arithmetic search.
     later = "p : nat -> type\nhit : p 1\n%synth f : nat -o nat\n%query p (f 1)"
     verify(later, run(later,"--proof"))
     zero = later.replace("hit : p 1", "hit : p 0")
+    verify(zero, run(zero, "--proof"))
     verify(zero, "f = i => mul i 0\n%check hit : p (f 1)")
     verify(zero, "f = i => i\n%check hit : p (f 1)", reject=True)
-    assert "unresolved" in run(zero, "--bit-depth", "8")
+    # A longer hand-written proof checks on the same observation.
+    verify(zero, "f = i => mul (add i 0) 0\n%check hit : p (f 1)")
+    longer = run(zero, "--compile-proof", proof, tool=checker or binary)
+    verify(zero, longer)
+    paths = run(zero, "--bit-depth", "8").splitlines()
+    assert "unresolved" in paths
+    reached = {run(zero, "--range", "--bits", line.split()[0], "--proof-graph")
+               for line in paths if ") f = " in line}
+    assert run(zero, "--proof-graph") in reached
     assert "unresolved" in run(zero, "--draw-answers", reject=True)
     assert run("one = 1\n%rule a : p one\n%query p 1").strip()=="no_answer"
     collision="pair : nat -> int -> type\nzero : pair 0 0\n%query pair (X+0) (int_add X 0)"

@@ -3090,10 +3090,20 @@ An opaque name or a stopped application cannot satisfy a numeric guard.
 [`guardedLower_exact`](ChoiceResolvedGuardSound.lean) proves both
 directions for the original ordinals and their canonical auxiliary
 choices. The existing partial links implement activation, without
-enumerating pairs of operands. [`Target.guarded_graph`](LFSequencePlanSound.lean)
-preserves an authenticated graph when a filtered selection already
-satisfies its own guards and is reindexed into a wider resolved or
-guarded table. Its operand digits remain unchanged.
+enumerating pairs of operands.
+
+A [function observation](ChoiceObserve.lean) is conditional on the
+ordinal of the selected proof. For example, proving `p (f 1)` with a
+fact of type `p 0` requires the chosen body of `f` to give zero at one.
+A fact already at `p (f 1)` imposes no such test.
+
+[`Target.guarded_graph`](LFSequencePlanSound.lean) preserves an
+authenticated graph when a selection from filtered rows satisfies
+its links, active guards and observations and recovers the submitted
+goals and terms. Restoring alternatives in a wider resolved, guarded
+or observed table can move both the proof ordinal and the function
+ordinal. The selected bodies, aliases and other choices stay the
+same, including the operand digits within each branch.
 
 For [two selected endpoints](ChoiceCompare.lean), the compiler
 [ranks](ChoiceCompareRanks.lean) only the numeric labels present

@@ -3272,6 +3272,28 @@ introduce any initial segment of them, keeping their grades and order.
 Each form has its own record and proof graph. If the extra forms
 exceed the work or layout limits, the original choices remain.
 
+A ground query can constrain a function by applying it to a natural
+literal. For example, both `i => mul i 0` and `i => mul 0 i` pass
+the observation here. Their graphs and records remain distinct.
+
+```no
+p : nat -> type
+zero : p 0
+%synth f : nat -o nat
+%query p (f 1)
+```
+
+The [sequence planner](formal/LFSequenceScalar.lean) can offer the
+identity or one addition or multiplication using the argument once
+and a numeral from an earlier fact, in either order. A reusable
+argument also permits `i => add i i` and `i => mul i i`, which need
+no earlier numeral. A reusable or erased argument permits a constant
+body. An erased argument cannot be read.
+Each [observation](formal/LFSequenceObserve.lean)
+belongs to the selected proof and uses the original function position.
+An alternative proof of the same goal can impose different conditions.
+The planner retains the earlier menu if the extra offers do not fit.
+
 A function argument can itself bind local names. For example, given
 `adapt : a -o b` and `lift : (a -o b) -> t`, the calls `lift adapt` and
 `lift (x => adapt x)` have distinct records when both fit. The planner

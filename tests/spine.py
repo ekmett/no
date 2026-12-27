@@ -687,6 +687,72 @@ with tempfile.TemporaryDirectory() as tmp:
         source.write_text(natural + tail)
         run(lean, "--spine-plan", source, reject=True)
 
+    # The observation rules out identity. Opposite operand orders must
+    # keep distinct graphs, even though they agree on every input.
+    forced = "p : nat -> type\nzero : p 0\n%synth f : nat -o nat\n%query p (f 1)\n"
+    plan_for(forced)
+    choices = [selected_graph(f"f = x => mul {args}\n%check zero : p (f 1)\n")
+               for args in ("x 0", "0 x")]
+    for graph, row in choices:
+        readback(row, relative=True, expected_graph=graph)
+    check_openings(choices)
+    readback(relative=True)
+    ordinary = run(no, "--proof-graph", source)
+    dag.write_text(ordinary)
+    readback(run(lean, "--spine-values", dag, source), relative=True, expected_graph=ordinary)
+
+    # The two arguments of the selected fact constrain one function.
+    # Choosing the other fact must switch off both of its demands.
+    paired = ("p : nat -> nat -> type\nmark : nat -> type\ntwo : mark 2\n"
+              "same : p 1 2\nlater : p 3 4\n%synth f : nat -o nat\n%query p (f 1) (f 2)\n")
+    plan_for(paired)
+    choices = []
+    for body, fact in (("x", "same"), ("add x 2", "later"), ("add 2 x", "later")):
+        graph, row = selected_graph(f"f = x => {body}\n%check {fact} : p (f 1) (f 2)\n")
+        readback(row, relative=True, expected_graph=graph)
+        choices.append((graph, row))
+    check_openings(choices)
+    readback(relative=True)
+
+    # A reusable or erased input can be dropped.
+    for domain in ("nat -> nat", "(0 i : nat) -> nat"):
+        plan_for(forced.replace("nat -o nat", domain))
+        graph, row = selected_graph("f = x => 0\n%check zero : p (f 1)\n")
+        readback(row, relative=True, expected_graph=graph)
+
+    # A matching declaration may instead use the same application
+    # literally. That proof leaves the earlier function unconstrained.
+    plan_for("p : nat -> type\nzero : p 0\nop : nat -o nat\n%synth f : nat -o nat\n"
+             "given : p (f 1)\n%query p (f 1)\n")
+    choices = []
+    for body, fact in (("op", "given"), ("x => mul 0 x", "given"), ("x => mul 0 x", "zero")):
+        graph, row = selected_graph(f"f = {body}\n%check {fact} : p (f 1)\n")
+        readback(row, relative=True, expected_graph=graph)
+        choices.append((graph, row))
+    check_openings(choices)
+
+    # One function cannot yield two different outputs at one input.
+    plan_for(paired.replace("(f 2)", "(f 1)"))
+    run(lean, "--spine-values", source, reject=True)
+
+    # The two observations share one reusable argument. The facts
+    # follow the binding, so they cannot supply earlier literal operands.
+    repeated = ("p : nat -> nat -> type\n%synth f : (i : nat) -> nat\n"
+                "twice : p 4 6\nsquare : p 4 9\n%query p (f 2) (f 3)\n")
+    plan_for(repeated)
+    choices = []
+    for op, fact in (("add", "twice"), ("mul", "square")):
+        graph, row = selected_graph(f"f = i => {op} i i\n%check {fact} : p (f 2) (f 3)\n")
+        readback(row, relative=True, expected_graph=graph)
+        choices.append((graph, row))
+    check_openings(choices)
+    readback(relative=True)
+    # Keep the two live reads, changing only the actual binder grade.
+    for grade in ("0", "1"):
+        source.write_text(repeated.replace("(i : nat)", f"({grade} i : nat)"))
+        reject_graph(graph.replace("\npi w ", f"\npi {grade} "))
+        run(lean, "--verify-relative", source, dag, reject=True, reason="invalid linear usage")
+
     # The terminal comparison tests the selected name. Recompile the
     # actual ordinary proof and recover its original check target.
     numbers = "mark : nat -> type\none : mark 1\ntwo : mark 2\nq : nat -> type\n"
