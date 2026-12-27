@@ -37,7 +37,13 @@ synthesized transpose graph. The [signed square](examples/signed-square.no)
 demo checks which of two roots No used for the displayed answer.
 `./demo.sh --gold` adds both assignment proof modes for the triangle.
 With [both Lean tools](README.md#independent-verification), it also
-checks a padded proof of exchange from the source and proof file alone.
+checks a padded proof of exchange with
+[`--verify-gold-spine`](SOUNDNESS.md#lf-inhabitation-from-the-source-alone).
+The source fixes the goal and leaves the term open. To check a specific
+caller under the [Gold assumptions](SOUNDNESS.md#lf-typing-for-a-public-graph),
+[`--verify-gold-events`](proof/lean/README.md#checking-a-public-lf-graph)
+takes the public graph as well. Anyone can reconstruct its integer record.
+
 `./demo.sh --comparison` adds the fixed-field STARKs.
 [Proofs](PROOFS.md) specifies each claim. All current proof examples use
 public data. The code is experimental and has no security audit.

@@ -233,10 +233,16 @@ to publish `seats=72`. Six rows of twelve chairs and eight rows of nine
 both work. The proof establishes that a layout fits under the stated
 assumptions. The case gives only the total. Proofs can reveal more.
 
-What determines the [statement being proved](PROOFS.md)? For
-[exchange](examples/exchange.no), the source alone determines a plan
-for proving that **some term** inhabits the type. Either argument
-order works. For [transpose](examples/transpose.no), the plan depends
+What determines the [statement being proved](PROOFS.md)? Under the
+[Gold assumptions](SOUNDNESS.md#lf-typing-for-a-public-graph),
+[`--verify-gold-events`](proof/lean/README.md#checking-a-public-lf-graph)
+checks typing and linear usage for **the supplied LF graph**. Its public
+plan determines the integer record even when you omit the record file.
+For [exchange](examples/exchange.no), `--verify-gold-spine` uses the
+source and proof alone to check that **some term** inhabits the type.
+Either argument order works.
+
+For [transpose](examples/transpose.no), the plan depends
 on **the term No found**. Lean checks its dimensions and linear matrix
 use. [Element order](LF.md#element-order-in-transpose) also requires
 the recognized fold and the vector library laws.
