@@ -1,4 +1,4 @@
-import LFSequenceOpen
+import LFSequenceAlias
 import ChoiceResolvedLower
 import RawDistinct
 import ChoiceImmediate
@@ -46,8 +46,14 @@ structure Candidate where
   term : Raw
   actual : Raw
   needs : Requests
-  direct : Bool
+  immediate : Bool
   binding : Bool
+  captures : Option Requests
+
+def Candidate.key (c : Candidate) := (c.actual,c.term)
+def Candidate.direct (c : Candidate) := c.immediate && c.captures.isNone
+def Candidate.requirements (c : Candidate) := c.needs ++ c.captures.getD []
+def Candidate.base (c : Candidate) := {c with captures := none}
 
 def Candidate.label (c : Candidate) : Nat :=
   if !c.binding then 0 else match c.term with
@@ -91,7 +97,7 @@ def offer (rows : Array Entry) (start stop : Nat) (goal t : Raw) (binding : Bool
   let asks ← matchSpines start stop (!binding) goal ty
   let direct := domain.isEmpty && forwardOnly start goal ty &&
     asks.all (fun (i,j) => asks.lookup i == some j)
-  return ⟨t,goal,domain ++ asks,direct,binding⟩
+  return ⟨t,goal,domain ++ asks,direct,binding,none⟩
 
 -- A proof position is not a new declaration. All queries have the
 -- same visibility stop and none can be used as a premise.
@@ -118,22 +124,22 @@ def Site.candidate (g : Site) (rows : Array Entry) (start count : Nat)
   guard (admissible start count g c)
   return c
 
--- Keep written operands. A variable can receive one entire named
--- operand of the declared type. Require identical syntax on repeats.
--- The typed pattern check also compares their instantiated domains.
+-- Keep the occurrence as written in the declaration and the
+-- first occurrence of its variable. These are two simultaneous
+-- readings of the full spine, never a product of substitutions.
 private abbrev Captures := Array (Option Raw)
 
-private def fill : Raw → Raw → Captures → Option (Raw × Captures)
-  | .atom i, .atom _,b => some (.atom i,b)
+private def fill : Raw → Raw → Captures → Option (Raw × Raw × Captures)
+  | .atom i, .atom _,b => some (.atom i,.atom i,b)
   | .app f x, .app g y,b => do
-    let (head,b) ← fill f g b
-    let (arg,b) ← fill x y b
-    return (.app head arg,b)
+    let (head,left,b) ← fill f g b
+    let (arg,right,b) ← fill x y b
+    return (.app head arg,.app left right,b)
   | .var i,t,b => do
     guard (LFRelative.Sequence.named t)
     match ← b[i]? with
-    | none => return (t,b.setIfInBounds i (some t))
-    | some u => guard (u = t); return (t,b)
+    | none => return (t,t,b.setIfInBounds i (some t))
+    | some u => return (t,u,b)
   | _,_,_ => none
 
 private def sameHead : Raw → Raw → Bool
@@ -141,10 +147,10 @@ private def sameHead : Raw → Raw → Bool
   | .app f _,.app g _ => sameHead f g
   | _,_ => false
 
-private def instanceOf (g : Site) (q : Query) (ty : Raw) : Option Site := do
+private def instanceOf (g : Site) (q : Query) (ty : Raw) : Option (Site × Site) := do
   guard (sameHead q.goal ty)
-  let (a,_) ← fill q.goal ty (Array.replicate q.arity none)
-  return {g with ty := a}
+  let (a,b,_) ← fill q.goal ty (Array.replicate q.arity none)
+  return ({g with ty := a},{g with ty := b})
 
 -- Reserve comparisons before testing a head or scanning its arguments.
 -- Every incoming declaration tree was already checked by formation.
@@ -193,6 +199,7 @@ def reserve (rows : Array Entry) (start : Nat) (goals : List Site) (fuel : Nat) 
 structure Batch where
   direct : Nat := 0
   count : Nat := 0
+  aliases : Nat := 0
   current : Row := []
   earlier : List Row := []
 
@@ -205,10 +212,28 @@ def Batch.add (b : Batch) (choice : Option Candidate) : Option Batch := do
   guard (direct ≤ 4095)
   return { b with direct, count := b.count + 1, current := c::b.current }
 
+-- Test the literal operands before walking the first-occurrence
+-- form, which can refer to one captured subtree many times.
+private def flat : Raw → Bool
+  | .atom _ => true
+  | .app f (.atom _) => flat f
+  | _ => false
+
+-- A different repeated spelling is eligible only with a checked
+-- nominal schema. Reserve the direct table's entire capacity even
+-- when optional terms arrive first. An overflowing wider table
+-- carries one extra occurrence to force a public size refusal.
+private def Batch.conditional (b : Batch) (rows : Array Entry) (start count : Nat)
+    (q : Query) (g : Site) (head : Raw) : Option Batch := do
+  if b.aliases > 4095 then return b
+  let some c := g.candidate rows start count head | return b
+  let some keys := aliasNeeds rows start count q c.actual | return b
+  return {b with current := {c with captures := some keys}::b.current, aliases := b.aliases+1}
+
 def propose (rows : Array Entry) (start count : Nat) (goals : List Site) (expanded : Bool)
     (pins : Schema.Pins) :
     Option (List Row) := do
-  let mut acc := Batch.mk 0 0 [] []
+  let mut acc := ({} : Batch)
   for g in goals, i in [:goals.length] do
     if let some j := pins[i]?.join then
       acc ← acc.add (g.candidate rows start count (.atom j))
@@ -218,8 +243,12 @@ def propose (rows : Array Entry) (start count : Nat) (goals : List Site) (expand
         let head := Raw.atom (i+3)
         let ty := (← rows[i]?).ty
         if let some q := g.pattern then
-          if let some actual := instanceOf g q ty then
-            acc ← acc.add (actual.candidate rows start count head)
+          if let some (literal,first) := instanceOf g q ty then
+            if literal.ty = first.ty then
+              acc ← acc.add (literal.candidate rows start count head)
+            else if expanded && flat literal.ty then
+              acc ← acc.conditional rows start count q first head
+              acc ← acc.conditional rows start count q literal head
           continue
         acc ← acc.add (g.candidate rows start count head)
         if let .pi _ a b := ty then
@@ -241,19 +270,22 @@ deriving instance DecidableEq for Candidate
 -- Selecting an earlier definition and selecting its body are
 -- different alternatives, even when both resolve alike.
 def factors (rows : List Row) : List ChoiceRelation.Resolved.Data :=
-  rows.map fun r => ⟨r.map Candidate.label,r.map Candidate.needs⟩
+  rows.map fun r => ⟨r.map Candidate.label,r.map Candidate.requirements⟩
 
 -- Open goals are certified on the published rows. Every such candidate
--- gets a share of the remaining allowance. A failed check, including
--- exhaustion, rejects publication instead of removing an alternative.
-def certifies (ds : Array Entry) (g : Site) (actual : Raw) (fuel : Nat) :=
+-- checked by the general matcher gets a share of the remaining
+-- allowance. The bounded flat comparison is covered by fillCost,
+-- including its repeated check here. No failed replay drops a term.
+def certifies (ds : Array Entry) (start count : Nat) (g : Site) (c : Candidate) (fuel : Nat) :=
   match g.pattern with
-  | none => decide (actual = g.ty)
-  | some q => fitsQuery ds q actual fuel
+  | none => decide (c.actual = g.ty ∧ c.captures = none)
+  | some q =>
+    if c.captures.isNone then fitsQuery ds q c.actual fuel
+    else decide (aliasNeeds ds start count q c.actual = c.captures)
 
 def attempts (s : Schedule) (rows : List Row) :=
   let pairs := s.queries.zip (rows.drop s.targets.length)
-  pairs.foldl (fun n p => if p.1.arity = 0 then n else n + p.2.length) 0
+  pairs.foldl (fun n p => if p.1.arity = 0 then n else n + p.2.countP (·.captures.isNone)) 0
 
 def share (s : Schedule) (rows : List Row) (fuel : Nat) := fuel / attempts s rows
 
@@ -269,9 +301,9 @@ def registered (s : Schedule) (start fuel : Nat) (rows : List Row) : Bool :=
     match siteAt ds qs start count i with
     | none => false
     | some g => (!g.binding || Schema.formed ds g.stop g.ty) &&
-      RawDistinct.fresh (row.map Candidate.term) {} &&
-      row.all (fun c => certifies ds g c.actual fuel &&
-        decide (({g with ty := c.actual} : Site).candidate ds start count c.term = some c))
+      RawDistinct.fresh (row.map Candidate.key) {} &&
+      row.all (fun c => certifies ds start count g c fuel &&
+        decide (({g with ty := c.actual} : Site).candidate ds start count c.term = some c.base))
 
 -- Ground queries constrain the binding choices once, before any
 -- candidate is offered. Open queries are checked per concrete goal.
@@ -328,11 +360,18 @@ def directRows (rs : List Row) : List Row := rs.map (List.filter Candidate.direc
 -- Placement depends only on public dimensions. Keep the complete
 -- table if possible, otherwise retain the entire direct sublanguage.
 -- No choice of inputs, proof search or graph replay enters here.
-def place (frame start : Nat) (expanded : Bool) (rs : List Row) : Option (Layout start) := do
+private def wide (frame start : Nat) (rs : List Row) : Option (Layout start) := do
+  let ⟨p,h⟩ ← (Tier.resolved.lower (start+3) (factors rs)).attach
+  guard (Layout.room frame p)
+  return ⟨.resolved,rs,p,h⟩
+
+def place (frame start : Nat) (expanded : Bool) (all : List Row) : Option (Layout start) := do
   if expanded then
-    if let some ⟨p,h⟩ := (Tier.resolved.lower (start+3) (factors rs)).attach then
-      if Layout.room frame p then return ⟨.resolved,rs,p,h⟩
-  let direct := directRows rs
+    if let some p := wide frame start all then return p
+    if all.any (fun row => row.any (fun c => !c.captures.isNone)) then
+      let exactRows := all.map (List.filter (·.captures.isNone))
+      if let some p := wide frame start exactRows then return p
+  let direct := directRows all
   let ⟨p,h⟩ ← (Tier.immediate.lower (start+3) (factors direct)).attach
   return ⟨.immediate,direct,p,h⟩
 
@@ -387,10 +426,11 @@ def goals : List Row → List Nat → Option (List Raw)
   | r::rs,j::js => do return (← r[j]?).actual :: (← goals rs js)
   | _,_ => none
 
-def positions : List Row → List Raw → Option (List Nat)
-  | [],[] => some []
-  | r::rs,t::ts => do return (← (r.map Candidate.term).idxOf? t) :: (← positions rs ts)
-  | _,_ => none
+def positions : List Row → List Raw → List Raw → Option (List Nat)
+  | [],[],[] => some []
+  | r::rs,a::gs,t::ts => do
+    return (← (r.map Candidate.key).idxOf? (a,t)) :: (← positions rs gs ts)
+  | _,_,_ => none
 
 -- Only real declaration slots enter history. Prefix and trailing
 -- opaque declarations have no installed body.

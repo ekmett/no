@@ -171,7 +171,10 @@ impl Surface<'_> {
             }
         }
         let (goal, ty) = self.spine(k, t, depth, names)?;
-        if matches!(k.node(ty), Node::Pi(..)) {
+        // The outer goal must be saturated. A prefix in an operand
+        // keeps its residual function type. Certificate::query checks
+        // that type at the actual domain and we compare the exact spine.
+        if depth == 1 && matches!(k.node(ty), Node::Pi(..)) {
             return Err("expected a saturated linked query head".into());
         }
         Ok(goal)

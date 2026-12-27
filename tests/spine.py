@@ -280,6 +280,37 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(facts + "%query pair X X\n")
     run(lean, "--spine-proof", source, reject=True)
 
+    # The first capture of X can be a binding that must later agree
+    # with y. Its two written forms keep distinct goals for one proof.
+    plan_for("a : type\nx : a\ny : a\np : a -> a -> a -> a -> a -> type\n"
+             "%synth pick : a\nfact : p pick x y y y\n%query p X _ X _ X\n")
+    ordinary = run(no, "--proof-graph", source)
+    answers = []
+    for actual in ("pick x y y y", "pick x pick y pick"):
+        term.write_text(f"pick = y\n%check fact : (p {actual})\n")
+        graph = run(check, "--compile-proof", term, source)
+        dag.write_text(graph)
+        words = run(lean, "--spine-values", dag, source)
+        readback(words, relative=True, expected_graph=graph)
+        answers.append((graph, words))
+    assert ordinary in {g for g, _ in answers}
+    for graph, words in answers:
+        dag.write_text(graph)
+        for other, values in answers:
+            full.write_text(values)
+            run(lean, "--link-spine", source, plan, full, dag, reject=other != graph)
+
+    # Conversion does not transfer a record to another submitted
+    # check, even if that check is valid in the very same signature.
+    plan_for(facts + "both : pair x x\n%synth pick : a\n%query pair X X\n")
+    term.write_text("pick = x\n%check both : pair x x\n")
+    dag.write_text(run(check, "--compile-proof", term, source))
+    full.write_text(run(lean, "--spine-values", dag, source))
+    term.write_text("pick = x\n%check both : pair pick x\n")
+    dag.write_text(run(check, "--compile-proof", term, source))
+    run(lean, "--verify-relative", source, dag)
+    run(lean, "--link-spine", source, plan, full, dag, reject=True)
+
     # A comma inside braces preserves implicit visibility. Reusing the
     # graph should not let a plan cross a change of source bytes.
     push = ("vec : nat -> type -> type\n"

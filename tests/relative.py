@@ -111,6 +111,24 @@ with tempfile.TemporaryDirectory() as tmp:
 
     final_queries()
 
+    # A named partial application can mention a later binding in a
+    # query. That same reference cannot appear in an earlier declaration.
+    def function_argument():
+        base = "a : type\nx : a\ny : a\nf : a -> a -> a\np : (a -> a) -> type\n"
+        query = "%query p (f chosen)\n"
+        text = base + "ok : p (f y)\n" + query + "%synth chosen : a\n"
+        source.write_text(text)
+        graph = run(no, "--proof-graph", source)
+        verify(text, graph)
+        proof = run(lean, "--spine-proof", source)
+        assert bindings(text, proof) == graph
+        verify(text, graph.replace("const y ", "const x "), reject=True)
+        verify(text.replace("ok : p (f y)", "ok : p (f chosen)"), graph, reject=True)
+        verify(text.replace("p (f chosen)", "p (f {chosen})"), graph, reject=True)
+        verify(text.replace(query, "%query p\n"), graph, reject=True)
+
+    function_argument()
+
     # A lambda in a source index is checked at the product exposed
     # by the preceding arguments. Its application tags remain exact.
     indexed = """a : type

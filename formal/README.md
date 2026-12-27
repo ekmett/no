@@ -1218,10 +1218,19 @@ allowance.
 
 The reader collects `%query` fields in source order and resolves them
 against the completed signature. A query can refer to a later name.
-A synthesis binding still cannot. In the pattern, apply declared
-names fully and write every implicit argument in braces. The graph
-must give the exact pattern immediately before the corresponding
-`check` roots.
+A synthesis binding still cannot. [`Requested.root_arity`](LFRelativeSequence.lean)
+requires the outer query head to consume its full declared telescope.
+A named operand can stop at an earlier prefix. Every argument actually
+supplied must match its parameter's visibility, including braces for
+hidden positions. The graph must give the exact pattern immediately
+before the corresponding `check` roots.
+
+[`Certificate.query_operands`](LFRelativeChainSound.lean) recovers
+the checked product and operand derivation at every application in
+the concrete query. This permits a residual function type when the
+instantiated domain accepts it. A missing implicit field cannot be
+inserted to make the prefix fit. The [source planner](LFSequenceRows.lean)
+uses the same query reader and retains its finite set of proof terms.
 
 An open query may put an uppercase variable or `_` in an operand
 position. [`Requested.slots`](LFRelativeSlots.lean) recovers the
@@ -1331,11 +1340,20 @@ the planner takes each candidate proof from the names visible in the
 completed signature. With `%query p (f X)` in the example above,
 `step` supplies `x` for `X`. With `%query p X`, it supplies the whole
 application `f x`. Fixed operands retain their original names. Each
-`_` is independent. Repeated occurrences of a variable must capture
-identical syntax before the [typed pattern check](LFSequenceOpen.lean)
-compares the instantiated domains. Each retained open candidate gets
-a share of the remaining work allowance. A failed check prevents
-publication of that plan.
+`_` is independent. When repeated occurrences have identical syntax,
+the [typed pattern check](LFSequenceOpen.lean) compares instantiated
+domains. Each such candidate gets a share of the remaining work
+allowance. A failed check prevents publication of that plan.
+
+For a [flat fact](LFSequenceAlias.lean) over nominal sorts, repeated
+occurrences can instead name different globals of the same sort.
+The planner can offer both the declared operands and the spelling
+that uses each variable's first capture throughout. Wildcards keep
+their own operands in both forms. Each spelling must pass its own
+type and pattern checks. At most two forms per fact are considered,
+regardless of arity. No intermediate combinations are enumerated.
+The [checked requirements](LFSequenceAliasSound.lean) constrain
+earlier bindings only when the corresponding candidate is selected.
 
 The plan stores local equalities and their auxiliary positions,
 without a table of complete answers. Only the binding block supplies
@@ -1346,10 +1364,11 @@ arithmetic and the public source frame all have to fit the final limits
 of 4,096 slots and 16,384 gates.
 
 The compiler selects the wider table when public capacity permits.
-Otherwise it retains the direct choices, which require exact argument
-types and match an earlier name in the goal against the immediate
-body selected for it. Neither mode retries a failed assignment or
-graph with a different table. [`Target.direct_graph`](LFSequencePlanSound.lean)
+If the additional repeated-variable forms do not fit, it keeps the
+original alternatives. The direct table remains available at its
+previous limits. It requires exact argument types and matches an
+earlier name in the goal against the immediate body selected for it.
+A failed assignment or graph cannot trigger a different table. [`Target.direct_graph`](LFSequencePlanSound.lean)
 shows how the wider table preserves a direct graph, even if inserted
 choices move its ordinals. Regenerate records and proofs if the
 public plan changes.

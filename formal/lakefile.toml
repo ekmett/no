@@ -420,6 +420,8 @@ roots = [
   "LFSequenceSchemaSound",
   "LFSequenceOpen",
   "LFSequenceOpenSound",
+  "LFSequenceAlias",
+  "LFSequenceAliasSound",
   "LFSequenceRows",
   "LFSequenceRowsSound",
   "LFSequencePlan",

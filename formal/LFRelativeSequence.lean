@@ -57,15 +57,41 @@ def allocate (names : List String) : Raw → Numbering → Option (Raw × Number
 -- The ANF pattern has a pair of parentheses at every
 -- global call, including nullary names. Resolve all spellings in
 -- the same checked source table as the explicit application.
-def pattern (c : Context) : Raw → List String → Option String
-  | .atom (i+3),args => do
+-- The outer head states a judgment. A named operand can have
+-- products left to consume, provided its type fits the actual domain.
+private def render (c : Context) : Raw → List String → Bool → Option String
+  | .atom (i+3),args,root => do
     let name := (← c.decls[i]?).name
     let (j,params) ← c.names[name]?
-    guard (j = i ∧ args.length = params.length)
+    guard (j = i ∧ if root then args.length = params.length else args.length ≤ params.length)
     return "(" ++ String.intercalate " " (name :: args) ++ ")"
-  | .var i,[] => some s!"%{i}"
-  | .app f x,args => do pattern c f ((← pattern c x [])::args)
-  | _,_ => none
+  | .var i,[],false => some s!"%{i}"
+  | .app f x,args,root => do render c f ((← render c x [] false)::args) root
+  | _,_,_ => none
+
+def pattern (c : Context) (t : Raw) (args : List String) := render c t args true
+
+theorem pattern_arity {c : Context} {t : Raw} {args : List String} {row : String}
+    (written : pattern c t args = some row) :
+    ∃ i d ps, (Eliminators.spine t).1 = .atom (i+3) ∧ c.decls[i]? = some d ∧
+      c.names[d.name]? = some (i,ps) ∧
+      (Eliminators.spine t).2.length + args.length = ps.length := by
+  unfold pattern at written
+  induction t generalizing args with
+  | atom i =>
+    rcases i with _|_|_|i <;> try contradiction
+    simp [render,guard,Option.bind_eq_some_iff] at written
+    obtain ⟨d,decl,_,ps,found,⟨rfl,same⟩,_⟩ := written
+    exact ⟨_,_,_,rfl,decl,found,by simpa [Eliminators.spine] using same⟩
+  | app f x ih _ =>
+    rw [render] at written
+    obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp written
+    obtain ⟨i,d,ps,head,decl,found,len⟩ := ih rest
+    exact ⟨i,d,ps,head,decl,found,by simp [Eliminators.spine] at *; omega⟩
+  | var => cases args <;> contradiction
+  | _ => contradiction
+
+#print axioms pattern_arity
 
 def rigidHead (t : Raw) : Bool := !(t matches .var _)
 
@@ -135,6 +161,19 @@ inductive Requested (c : Context) : List (List String) → Nat → List Query �
       (raw : pattern c goal [] = some row)
       (tail : Requested c more (left-t.nodes) qs) :
       Requested c (fields::more) left (⟨goal,"query " ++ row,slots.next⟩::qs)
+
+theorem Requested.root_arity {c : Context} {xs : List (List String)} {left j : Nat}
+    {qs : List Query} {q : Query} (h : Requested c xs left qs) (atQuery : qs[j]? = some q) :
+    ∃ i d ps, (Eliminators.spine q.goal).1 = .atom (i+3) ∧ c.decls[i]? = some d ∧
+      c.names[d.name]? = some (i,ps) ∧ (Eliminators.spine q.goal).2.length = ps.length := by
+  induction h generalizing j with
+  | done => contradiction
+  | ask _ _ _ _ _ _ raw _ ih =>
+    cases j with
+    | succ k => exact ih (j:=k) atQuery
+    | zero => cases atQuery; exact pattern_arity raw
+
+#print axioms Requested.root_arity
 
 theorem requested_iff {c : Context} {xs : List (List String)} {left : Nat} {qs : List Query} :
     requests c xs left = some qs ↔ Requested c xs left qs := by

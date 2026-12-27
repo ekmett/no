@@ -472,10 +472,12 @@ and also allows `cross`. Each query has its own variables.
 
 The [planner](../../formal/LFSequenceRows.lean) tries named proofs
 visible in the completed signature. It fills variable positions from
-the declared result type and keeps fixed operands as written. Before
-checking the types, it requires identical syntax at repeated variable
-positions. A fact of type `pair pick x` cannot supply `pair X X`
-through this route, even when `pick` unfolds to `x`.
+the declared result type and keeps fixed operands as written.
+A fact of type `pair pick x` can supply `pair X X` when the selected
+earlier binding `pick` agrees with `x`. The wider table can offer the
+same fact at `pair pick x` and `pair pick pick`. Both alternatives
+carry the equality condition. An unrelated fact carries no such
+obligation.
 
 A supplied graph must match both the chosen goal and the proof term
 exactly. For example, `both` and `again` prove the same goal but yield

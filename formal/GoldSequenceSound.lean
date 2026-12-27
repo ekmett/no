@@ -59,7 +59,7 @@ theorem same_record_iff {other : Option ByteArray} {ys : List Nat}
   constructor
   · rintro rfl
     exact ⟨rfl,rfl⟩
-  · exact fun same => t.unique (checked t left) (checked t right) same.2
+  · exact fun same => t.unique (checked t left) (checked t right) same
 
 theorem native (mode : Mode) :
     ∃ r, GoldAdmission.select mode t.text = some r ∧ r.lowered = false := by

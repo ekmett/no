@@ -1382,10 +1382,12 @@ an LF term outside the plan.
 Both modes use the original [choice plan](formal/ChoiceReady.lean),
 which meets the padded size limits with cap zero. For issuance, a
 supplied graph must check in full. Its ordered goals and terms must
-both match the selected candidates exactly. Repeated variable positions
-in an offered fact must agree syntactically before the typed pattern
-check. A convertible instance can pass public graph replay and still
-fail projection. Failure never triggers search for a replacement.
+both match the selected candidates exactly. A repeated variable can
+require earlier bindings to agree. [Conditional matching](formal/LFSequenceAliasSound.lean)
+checks a common reduct for the selected operands in the actual history.
+Different goals with the same proof require different records.
+A convertible instance can pass public graph replay and still fail
+projection. Failure never triggers search for a replacement.
 Without a graph, the bounded solver must supply a checked assignment.
 Exhausting its budget leaves feasibility open.
 

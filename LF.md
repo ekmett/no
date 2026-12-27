@@ -2729,8 +2729,17 @@ data blocks and classes are outside this fragment.
 Bindings see only preceding declarations. Queries see the completed
 signature, even when they occur earlier in the file. The graph must
 answer every query in encounter order, including repetitions.
-Write each global application in full, including braces at hidden
-arguments. A query argument can be an uppercase variable or `_`.
+Apply the outer query head in full. A query argument can be a named
+function or a partial application. For example, if `p : (a -> a) -> type`
+and `f : a -> a -> a`, then `%query p (f x)` passes a function when
+`x : a`. If `f : a -> a`, write `%query p f`.
+
+Write every supplied hidden argument in braces. A function value can
+still have hidden parameters, but the explicit checker cannot fill in
+a missing index to make the operand fit. The remaining type must match
+the expected domain, including its grades.
+
+A query argument can also be an uppercase variable or `_`.
 For instance, `%query edge X X` requires both arguments to agree in
 type and value up to conversion. In `%query edge _ _` the positions
 are independent. Names start fresh in the next query.
@@ -2803,7 +2812,12 @@ operands of the selected check exactly, even when a different name
 would unfold to the same value.
 
 The planner fills open positions from the types of visible names.
-Repeated variables require identical expressions at those positions.
+Suppose `%synth pick : a` precedes `fact : p pick y`. Then
+`%query p X X` can use `fact` if the choice of `pick` makes it agree
+with `y`. When the wider table fits, it can retain two answers for
+that proof, `%check fact : (p pick y)` and `%check fact : (p pick pick)`.
+Their records are distinct.
+
 Bindings and ground queries can also use single applications such as
 `f x`. A binding can use a function of the form `x => f x`. A later
 fact can constrain several earlier choices. For example, `hallPort`

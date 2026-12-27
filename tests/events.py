@@ -461,8 +461,27 @@ def terminal_queries():
     source.write_text(domains + "%query p X X")
     dag.write_text(dag.read_text().replace("query (p %0 %1)", "query (p %0 %0)"))
     run(checker, "--verify-proof", dag, source, reject=True)
+
+    # Named function values retain their exact prefixes. A hidden field
+    # can be supplied explicitly or belong to the remaining function.
     source.write_text("a : type\nf : a -> a\np : (a -> a) -> type\npf : p f\n%query p f")
-    outside_fragment("%check pf : p f")
+    replay("%check pf : p f")
+    source.write_text(atoms + "f : {0 i : a}. a -o a\np : (a -o a) -> type\n"
+                      "pf : p (f {x})\n%query p (f {I})")
+    replay("%check pf : p (f {x})")
+    source.write_text(atoms + "f : a -> {0 i : a}. a\np : ({0 i : a}. a) -> type\n"
+                      "pf : p (f x)\n%query p (f x)")
+    replay("%check pf : p (f x)")
+
+    # Here the expected domain needs the argument applied. Ordinary
+    # replay can infer it. The explicit projection requires braces.
+    for x in ("x", "X"):
+        source.write_text(atoms + "w : a -> type\nf : a -> {0 i : a}. w i\n"
+                          "p : w x -> type\npf : p (f x {x})\n%query p (f " + x + ")")
+        outside_fragment("%check pf : p (f x {x})")
+        if lean:
+            run(lean, "--verify-relative", source, dag, reject=True)
+            run(lean, "--spine-plan", source, reject=True)
 
     # Terminal replay permits a long spine of checked proof arguments.
     # Occurrence projection still requires ordinary syntax depth.

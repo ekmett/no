@@ -1377,23 +1377,50 @@ other : pair y y
     run(lean, "--link-spine", source, plan, record, dag)
     graph("pick = x\n%check both : (pair pick pick)\n")
     run(lean, "--link-spine", source, plan, record, dag, reject=True)
-    issue(source, "padded", reject=True)
-    assert not proof.exists()
     dag.unlink()
     record.unlink()
     run(projection, "--prove-gold-spine", "padded", source, proof)
     verify(source, "padded", claim=claim)
     proof.unlink()
 
-    # The repeated positions are convertible but differ syntactically.
-    source.write_text("""a : type
+    # One proof can witness either goal when first = x. The exact
+    # goal still matters for linking, even after LF conversion.
+    subject = """a : type
 x : a
+y : a
 p : a -> a -> type
 %synth first : a
 w : p first x
 %query p X X
-""")
-    graph("first = x\n%check w : (p first x)\n")
+"""
+    source.write_text(subject)
+    public = run(lean, "--spine-plan", source)
+    choices = []
+    for actual in ("p first x", "p first first"):
+        graph(f"first = x\n%check w : ({actual})\n")
+        choices.append((dag.read_bytes(), run(lean, "--spine-values", dag, source)))
+        plan.write_bytes(public)
+        issue(source, "plain")
+        dag.unlink()
+        verify(source, "plain", claim=claim)
+        proof.unlink()
+    assert choices[0][1] != choices[1][1]
+    plan.write_bytes(public)
+    for submitted, values in choices:
+        dag.write_bytes(submitted)
+        for _, candidate in choices:
+            record.write_bytes(candidate)
+            run(lean, "--link-spine", source, plan, record, dag, reject=candidate != values)
+
+    # The same declaration admits first = y with independent holes.
+    # The equality fails for y even though choosing x would succeed.
+    source.write_text(subject.replace("X X", "_ _"))
+    graph("first = y\n%check w : (p first x)\n")
+    bad = dag.read_bytes()
+    assert bad.count(b"query (p %0 %1)") == 1
+    dag.write_bytes(bad.replace(b"query (p %0 %1)", b"query (p %0 %0)"))
+    source.write_text(subject)
+    run(lean, "--verify-relative", source, dag, reject=True)
     issue(source, "plain", reject=True)
     assert not proof.exists()
 

@@ -299,6 +299,57 @@ theorem Certificate.query (cert : Certificate src dag s roots us)
 
 #print axioms Certificate.query
 
+-- Formation checks every written application, even inside a partial
+-- operand. At each edge the function's actual product supplies both
+-- the operand's grade and the type at which it was checked.
+def TypedOperands (σ : Eliminators.Signature) : Raw → Prop
+  | .app f x =>
+    (∃ q a b u v, Derives σ f (.pi q a b) u ∧ Derives σ x a v) ∧
+    TypedOperands σ f ∧ TypedOperands σ x
+  | _ => True
+
+private theorem inferredOperands {σ : Eliminators.Signature} {t : Raw} {p : Eliminators.Spine}
+    (hit : σ.infer t = some p) : TypedOperands σ t := by
+  induction t generalizing p with
+  | app f x hf hx =>
+    rw [Eliminators.Signature.infer] at hit
+    obtain ⟨⟨rest,args,u⟩,fn,step⟩ := Option.bind_eq_some_iff.mp hit
+    simp only [Eliminators.Signature.view_strict,Eliminators.Signature.push,
+      Eliminators.Signature.argument_strict] at step
+    split at step <;> try contradiction
+    obtain ⟨v,checked,_⟩ := Option.bind_eq_some_iff.mp step
+    have head := inferred fn
+    simp only [Eliminators.Spine.ty,Eliminators.instantiate] at head
+    refine ⟨⟨_,_,_,_,_,head,LFRelative.derive checked⟩,hf fn,?_⟩
+    by_cases lam : ∃ b, x = .lam b
+    · obtain ⟨b,rfl⟩ := lam
+      trivial
+    rw [Eliminators.Signature.check.eq_2 _ _ _ _ (by simpa using lam)] at checked
+    exact hx (Option.bind_eq_some_iff.mp checked).choose_spec.1
+  | _ => trivial
+
+theorem typedOperands {σ : Eliminators.Signature} {t : Raw}
+    (ok : σ.formed t = some .object) : TypedOperands σ t := by
+  cases t with
+  | app f x =>
+    simp [Eliminators.Signature.formed,Eliminators.Signature.shape,
+      Option.bind_eq_some_iff] at ok
+    obtain ⟨_,⟨⟨_,typed⟩,_⟩,_⟩ := ok
+    rw [Eliminators.Signature.check.eq_2 _ _ _ _ (by simp)] at typed
+    exact inferredOperands (Option.bind_eq_some_iff.mp typed).choose_spec.1
+  | _ => trivial
+
+#print axioms typedOperands
+
+theorem Certificate.query_operands (cert : Certificate src dag s roots us)
+    {j : Nat} {q : Query} (pos : s.queries[j]? = some q) :
+    ∃ r σ, roots[s.targets.length+j]? = some r ∧ Realizes σ q r.actual ∧
+      TypedOperands σ r.actual := by
+  obtain ⟨r,_,σ,term,_,_,_,_,matched,formed,_⟩ := cert.query pos
+  exact ⟨r,σ,term,matched,typedOperands formed⟩
+
+#print axioms Certificate.query_operands
+
 theorem accepted (ok : assess src dag = .ok left) :
     left ≤ allowance ∧ ∃ s roots us, Certificate src dag s roots us := by
   simp only [assess,bind,Except.bind,pure,Except.pure,throw] at ok
