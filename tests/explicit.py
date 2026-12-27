@@ -411,18 +411,28 @@ with tempfile.TemporaryDirectory() as tmp:
         source.write_text(source.read_text().replace("p 2", "p 3"))
         verify(source, graph, reject=True)
 
-    # A higher-order rule with a projected suspension still owns its
-    # original interval. The same result under an unprojected alias
-    # cannot be accounted for by a different pending rule.
+    # A suspended rule still owns its interval. Forwarding an alias
+    # must retain a separate address for each proof of the same answer.
     facts = "token : type\ntick : token\nhigher : (token -o token) -> token\n"
     ask = "p : nat -> type\nhidden : (0 x : token) -> p 2\n%query p _"
-    source.write_text(facts + ask)
-    verify(source, "%check (hidden (higher (x => x))) : (p 2)")
-    assert run(no, "--bits", "0", "--proof", source).strip() == "%check (hidden tick) : (p 2)"
-    assert run(no, "--bits", "1", source).endswith(" unresolved\n")
-    run(no, "--draw-answers", source, reject=True)
-    source.write_text(facts + "alias : type = token\nother : (token -o token) -> alias\n" + ask)
-    assert run(no, "--bits", "-", source).endswith(" unresolved\n")
+    for extra in ("", "alias : type = token\nother : (token -o token) -> alias\n"):
+        source.write_text(facts + extra + ask)
+        opts = ("--weight", "tick=2") if extra else ()
+        branches = {"0": "tick", "10" if extra else "1": "(higher (x => x))"}
+        if extra:
+            branches["11"] = "(other (x => x))"
+        suspended = False
+        for bits, term in branches.items():
+            graph = compile_proof(source, f"%check (hidden {term}) : (p 2)")
+            flags = (*opts, "--bits", bits)
+            row = run(no, *flags, source)
+            assert row.startswith(bits + " ")
+            if row.endswith(" unresolved\n"):
+                assert term != "tick"
+                suspended = True
+            else:
+                assert run(no, *flags, "--proof-graph", source) == graph
+        run(no, "--draw-answers", source, reject=suspended)
 
     # Projections on the owner and inside a proof value use the same
     # source convention, including arguments before and after a selector.

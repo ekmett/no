@@ -497,8 +497,17 @@ impl Program {
                 first_order &= !matches!(t, Term::Pending | Term::Apply(..));
             }
             if !first_order {
-                // Retain the original owner and its higher-order coverage obligation.
-                continue;
+                // A suspended premise is still an alternative under the
+                // reduced family. Forward its head but retain the LF owner.
+                // If the projection cannot express the missing branch,
+                // propagate incomplete coverage through the caller graph.
+                let Some(view) = view else { continue };
+                k.charge(c.body.len());
+                k.check_budget()?;
+                if !c.body.iter().any(|&i| matches!(c.nodes[i], Term::Pending)) {
+                    self.blocked.insert(view.family.clone());
+                    continue;
+                }
             }
             if let Some(view) = view {
                 for _ in 0..view.cost {
@@ -507,7 +516,7 @@ impl Program {
                 c.head = view.apply(&c.head, &mut c.nodes);
                 c.name = view.family.clone();
             }
-            if selection.is_none_or(|p| p.steps.is_empty()) {
+            if first_order && selection.is_none_or(|p| p.steps.is_empty()) {
                 covered.insert(id);
             }
         }

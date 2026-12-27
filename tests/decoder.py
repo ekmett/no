@@ -629,6 +629,26 @@ computed : choice X (hue_ind motive X methods) 1
         assert run(nested) == ["p 2", "unresolved"]
         assert run(nested, "--bits", "1")[0].endswith(" unresolved")
         assert "unresolved" in run(nested, "--draw-answers", error=True)
+    # A suspended alternative belongs to its result family even through
+    # aliases. A separate proof of the same answer cannot cover its mass.
+    for fill in ("", "%synth id : u -o u\n"):
+        sig = ("u : type\n" + fill + "p : nat -> type\none : p 1\nt : type\n"
+               "dead : lt 2 1 -> t\ns : type = t\nr : type = s\nb : (u -o u) -> r\n")
+        closed = sig + "c : t -> p 2\n%query p 2"
+        evidence.write_text("\n".join(run(closed, "--proof")) + "\n")
+        assert run(closed, "--verify-proof", evidence)
+        for sibling in ("", "plain : t\n"):
+            query = sig + sibling + "c : t -> p 2\n%query all p _"
+            answers = run(query)
+            assert "p 1" in answers and ("p 2" in answers or "unresolved" in answers)
+            paths = run(query, "--bit-depth", "12")
+            if any(row.endswith(" unresolved") for row in paths):
+                message = run(query, "--draw-answers", error=True)
+                assert "unresolved" in message or "incomplete" in message
+            else:
+                selected, counts, _ = classes(query)
+                assert set(selected) == {"p 1", "p 2"}
+                assert counts["p 2"][0] >= 1 + bool(sibling)
     # A stuck case facing a rigid head must see a constructor. A named
     # alias gives another spelling, not another constructor position.
     colors = """%data color : type where

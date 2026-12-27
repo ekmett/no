@@ -2038,14 +2038,27 @@ fn uncovered_result_alias_only_blocks_complete_coverage() -> Result<(), String> 
             hidden : nat -> type = x => p x\n\
             ok : p 1\n\
             {first}\n\
-            {last}\n%query p 1"
+            {last}\n%query p 1\n%query p 0"
         ))?;
         parser.run(&mut k, false)?;
-        let program = parser.into_program().0;
-        let q = &program.queries[0];
-        let direct = route(&mut k, &program, q, &mut 10_000, false)?;
-        assert!(direct.active && !direct.partial);
-        assert!(needs_resolution(&mut k, &program, q, &mut 10_000)?);
+        let mut program = parser.into_program().0;
+        for q in &program.queries {
+            assert!(!needs_resolution(&mut k, &program, q, &mut 10_000)?);
+        }
+        // Both owners now have a pending clause under p. Removing just the
+        // forwarded one leaves a direct search, but cannot cover hidden 0.
+        let slot = program
+            .clauses
+            .iter()
+            .position(|c| c.name == "p" && c.constructor.as_deref() == Some("alias"))
+            .unwrap();
+        program.clauses.remove(slot);
+        for q in &program.queries {
+            let direct = route(&mut k, &program, q, &mut 10_000, false)?;
+            assert!(direct.active && !direct.partial);
+        }
+        let matching = &program.queries[1];
+        assert!(needs_resolution(&mut k, &program, matching, &mut 10_000)?);
     }
     Ok(())
 }
