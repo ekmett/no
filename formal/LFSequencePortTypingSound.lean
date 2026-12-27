@@ -3,16 +3,16 @@ import LFSequenceSpineSound
 
 /- Substituting any permitted name in the independent suffix keeps
    every later domain and obligation. Only the application term varies.
-   The prefix may already apply a fixed literal or depend on an earlier
-   numeric binding. Its exact term and both request lists are retained. -/
+   A fixed literal may occur at any position. It retains its exact
+   value and cannot vary with the selection of a different name. -/
 namespace No.LFSequencePlan
 set_option autoImplicit false
 open Explicit (Raw)
 open LFRelative (Entry Derives InScope)
 open LFRelative.Sequence (History scope)
 
-variable {ds : Array Entry} {start stop fuel left j k : Nat}
-    {s a b : Spine} {raw : Raw} {t : Template} {ids js : List Nat}
+variable {ds : Array Entry} {start stop fuel left : Nat} {j k : Raw}
+    {s a b : Spine} {raw : Raw} {t : Template} {ids : List Raw} {js : List Nat}
 
 namespace Spine
 
@@ -41,10 +41,10 @@ theorem Path.unique (p : Path ds start stop raw a) (q : Path ds start stop raw b
 
 -- Tags for the codomain are determined by the source product. The
 -- check compares residual types and requests, without comparing names.
-private theorem Progress.same (l : Progress ds start stop s (.atom j) a)
-    (r : Progress ds start stop s (.atom k) b) (ty : a.ty = b.ty) (req : a.needs = b.needs)
+private theorem Progress.same (l : Progress ds start stop s j a)
+    (r : Progress ds start stop s k b) (ty : a.ty = b.ty) (req : a.needs = b.needs)
     (nums : a.literals = b.literals) :
-    a = {b with term := .app s.term (.atom j)} := by
+    a = {b with term := .app s.term j} := by
   obtain ⟨_,_,_,_,_,_,_,_,_,_,prod,tags,_,split,_,_,rfl,_⟩ := l
   obtain ⟨_,_,_,_,_,_,_,_,_,_,p,q,_,v,_,_,rfl,_⟩ := r
   cases prod.symm.trans p
@@ -53,8 +53,8 @@ private theorem Progress.same (l : Progress ds start stop s (.atom j) a)
   dsimp only at ty req nums ⊢
   rw [ty,req,nums]
 
-private theorem Progress.replace (l : Progress ds start stop s (.atom j) a) (term : Raw) :
-    Progress ds start stop {s with term} (.atom j) {a with term := .app term (.atom j)} := by
+private theorem Progress.replace (l : Progress ds start stop s j a) (term : Raw) :
+    Progress ds start stop {s with term} j {a with term := .app term j} := by
   obtain ⟨q,d,c,tag,tail,shape,tags,u,xs,ls,prod,binders,visible,view,get,asks,rfl,bounds⟩ := l
   exact ⟨q,d,c,tag,tail,shape,tags,u,xs,ls,prod,binders,visible,view,get,asks,rfl,bounds⟩
 
@@ -81,13 +81,13 @@ private theorem sameNeeds_ok {xs ys : Requests} {same : Bool}
           exact ⟨Nat.le.step less,fun h => by rw [eq h]⟩
         · cases hit; simp
 
-private theorem verify_ok (initial : Spine.Progress ds start stop s (.atom k) b)
+private theorem verify_ok (initial : Spine.Progress ds start stop s k b)
     (hit : verify ds start stop s b ids fuel = some (true,left)) :
-    left ≤ fuel ∧ ∀ j ∈ ids,
-      Spine.Progress ds start stop s (.atom j) {b with term := .app s.term (.atom j)} := by
-  induction ids generalizing fuel with
-  | nil => cases hit; simp
-  | cons j js ih =>
+    left ≤ fuel ∧ (∀ x ∈ ids, ∃ j, x = Raw.atom j) ∧
+      ∀ j ∈ ids, Spine.Progress ds start stop s j {b with term := .app s.term j} := by
+  induction ids,fuel using verify.induct with
+  | case1 => cases hit; simp
+  | case2 j js n ih =>
     rw [verify] at hit
     obtain ⟨⟨choice,n⟩,read,rest⟩ := Option.bind_eq_some_iff.mp hit
     obtain ⟨lt,push⟩ := Spine.pushOperand_ok read
@@ -107,22 +107,30 @@ private theorem verify_ok (initial : Spine.Progress ds start stop s (.atom k) b)
         cases sameNums with
         | false => cases rest
         | true =>
-          obtain ⟨le,tail⟩ := ih rest
+          obtain ⟨le,atomic,tail⟩ := ih _ rest
           obtain ⟨less,eq⟩ := sameNeeds_ok needs
           obtain ⟨paidNums,sameLits⟩ := sameNeeds_ok numbers
           have step := push a rfl
           rw [step.same initial (Classical.byContradiction ty) (eq rfl) (sameLits rfl)] at step
-          exact ⟨by omega,List.forall_mem_cons.mpr ⟨step,tail⟩⟩
+          exact ⟨by omega,List.forall_mem_cons.mpr ⟨⟨j,rfl⟩,atomic⟩,
+            List.forall_mem_cons.mpr ⟨step,tail⟩⟩
+  | case3 _ _ _ no => rw [verify.eq_3 _ _ _ _ _ _ _ _ no] at hit; cases hit
+  | case4 _ _ no => rw [verify.eq_4 _ _ _ _ _ _ _ no] at hit; contradiction
 
 end Ports
 
 theorem validateGroup_ok (hit : validateGroup ds start stop s ids fuel = some (some b,left)) :
-    left < fuel ∧ (∃ j, ids.head? = some j ∧ b.term = .app s.term (.atom j)) ∧
-    ∀ j ∈ ids, Spine.Progress ds start stop s (.atom j) {b with term := .app s.term (.atom j)} := by
+    left < fuel ∧ ((∀ x ∈ ids, ∃ i, x = Raw.atom i) ∨ ∃ n, ids = [Raw.num n]) ∧
+    (∃ j, ids.head? = some j ∧ b.term = .app s.term j) ∧
+    ∀ j ∈ ids, Spine.Progress ds start stop s j {b with term := .app s.term j} := by
   unfold validateGroup at hit
   split at hit <;> try contradiction
   split at hit <;> try cases hit
   rename_i j js
+  dsimp only at hit
+  split at hit <;> try cases hit
+  rename_i permitted
+  simp only [pure_bind] at hit
   obtain ⟨⟨first,n⟩,read,rest⟩ := Option.bind_eq_some_iff.mp hit
   obtain ⟨lt,step⟩ := Spine.pushOperand_ok read
   cases first with
@@ -131,33 +139,39 @@ theorem validateGroup_ok (hit : validateGroup ds start stop s ids fuel = some (s
     obtain ⟨⟨same,r⟩,more,done⟩ := Option.bind_eq_some_iff.mp rest
     cases same <;> cases done
     have push := step _ rfl
-    obtain ⟨le,tail⟩ := Ports.verify_ok push more
-    have term : b.term = .app s.term (.atom j) := by
+    obtain ⟨le,atomic,tail⟩ := Ports.verify_ok push more
+    have legal : (∀ x ∈ j :: js, ∃ i, x = Raw.atom i) ∨ ∃ n, j :: js = [Raw.num n] := by
+      unfold Ports.admissible at permitted
+      split at permitted <;> try contradiction
+      · exact .inl (List.forall_mem_cons.mpr ⟨⟨_,rfl⟩,atomic⟩)
+      · exact .inr ⟨_,rfl⟩
+    have term : b.term = .app s.term j := by
       obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,rfl,_⟩ := push
       rfl
-    refine ⟨by omega,⟨_,rfl,term⟩,List.forall_mem_cons.mpr ⟨?_,tail⟩⟩
+    refine ⟨by omega,legal,⟨_,rfl,term⟩,List.forall_mem_cons.mpr ⟨?_,tail⟩⟩
     rw [←term]
     exact push
 
-private theorem render_step (h : Raw) (i : Nat) (args : List (List Nat)) :
+private theorem render_step (h : Raw) (i : Nat) (args : List (List Raw)) :
     (Template.mk h (ids::args)).render (i::js) =
-      ids[i]?.bind fun k => (Template.mk (.app h (.atom k)) args).render js := by
+      ids[i]?.bind fun k => (Template.mk (.app h k) args).render js := by
   simp only [Template.render,Template.select]
   cases ids[i]? with
   | none => rfl
   | some k => cases Template.select args js <;> rfl
 
 -- Induct on positions, never on the product of their choice sets.
-private theorem advance_ok {args : List (List Nat)}
+private theorem advance_ok {args : List (List Raw)}
     (hit : Ports.advance ds start stop args s fuel = some (b,left)) :
     left ≤ fuel ∧ (Template.mk s.term args).anchor = some b.term ∧
+    (∀ xs ∈ args, (∀ x ∈ xs, ∃ i, x = Raw.atom i) ∨ ∃ n, xs = [Raw.num n]) ∧
     ∀ term, Spine.Path ds start stop term {s with term} → ∀ choices output,
       (Template.mk term args).render choices = some output →
       Spine.Path ds start stop output {b with term := output} := by
   induction args generalizing s fuel with
   | nil =>
     cases hit
-    refine ⟨Nat.le_refl _,rfl,?_⟩
+    refine ⟨Nat.le_refl _,rfl,by simp,?_⟩
     intro term earlier choices output read
     cases choices with
     | nil => cases read; exact earlier
@@ -167,9 +181,9 @@ private theorem advance_ok {args : List (List Nat)}
     obtain ⟨_,step,rest⟩ := Option.bind_eq_some_iff.mp hit
     split at rest <;> try contradiction
     rename_i next n
-    obtain ⟨paid,⟨first,head,eq⟩,progress⟩ := validateGroup_ok step
-    obtain ⟨less,tail,all⟩ := ih rest
-    refine ⟨Nat.le_trans less (Nat.le_of_lt paid),?_,?_⟩
+    obtain ⟨paid,legal,⟨first,head,eq⟩,progress⟩ := validateGroup_ok step
+    obtain ⟨less,tail,shapes,all⟩ := ih rest
+    refine ⟨Nat.le_trans less (Nat.le_of_lt paid),?_,List.forall_mem_cons.mpr ⟨legal,shapes⟩,?_⟩
     · rw [Template.anchor,List.length_cons,List.replicate_succ,render_step]
       rw [List.head?_eq_getElem?] at head
       rw [head,Option.bind_some,←eq]
@@ -190,10 +204,17 @@ private theorem validTemplate_ok (hit : validTemplate ds start stop t fuel = som
   unfold validTemplate at hit
   obtain ⟨⟨prev,n⟩,first,rest⟩ := Option.bind_eq_some_iff.mp hit
   obtain ⟨paid,path⟩ := inferSpine_path first
-  obtain ⟨less,zero,all⟩ := advance_ok rest
+  obtain ⟨less,zero,_,all⟩ := advance_ok rest
   rw [path.checked.1] at zero
   have same := path.checked.1
   exact ⟨Nat.lt_of_le_of_lt less paid,zero,all t.head (by rw [←same] at path ⊢; exact path)⟩
+
+theorem validTemplate_literals (hit : validTemplate ds start stop t fuel = some (s,left)) :
+    ∀ xs ∈ t.args, (∀ x ∈ xs, ∃ i, x = Raw.atom i) ∨ ∃ n, xs = [Raw.num n] := by
+  obtain ⟨⟨_,_⟩,_,rest⟩ := Option.bind_eq_some_iff.mp hit
+  exact (advance_ok rest).2.2.1
+
+#print axioms validTemplate_literals
 
 theorem validTemplate_lt (valid : validTemplate ds start stop t fuel = some (s,left)) :
     left < fuel := (validTemplate_ok valid).1

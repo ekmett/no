@@ -1,17 +1,17 @@
 import LFSequenceTemplate
 import ChoiceTape
 
-/- A global address fixes the position in a port even when different
+/- Each distinct operand fixes the position in a port even when different
    declarations have identical labels. Peeling the exact number of
    applications preserves every fixed operand of the head. -/
 namespace No.LFSequencePlan.Template
 set_option autoImplicit false
 open Explicit (Raw)
 
-variable {t u : Template} {term head : Raw} {args : List (List Nat)}
-  {js ks xs : List Nat} {i j n : Nat}
+variable {t u : Template} {term head : Raw} {args : List (List Raw)}
+  {js ks : List Nat} {xs : List Raw} {i : Raw} {j n : Nat}
 
-private theorem fresh {seen : Std.HashSet Nat} (nd : xs.Nodup)
+private theorem fresh {seen : Std.HashSet Raw} (nd : xs.Nodup)
     (absent : ∀ x ∈ xs, x ∉ seen) : RawDistinct.fresh xs seen := by
   induction xs generalizing seen with
   | nil => rfl
@@ -111,16 +111,16 @@ theorem anchor_some (ok : t.Valid) : ∃ term, t.anchor = some term := by
 @[simp] theorem fixed_render (term : Raw) : (fixed term).render [] = some term := rfl
 @[simp] theorem fixed_valid (term : Raw) : (fixed term).Valid := by simp [Valid,fixed]
 
-theorem peel_plug (head : Raw) (xs tail : List Nat) (n : Nat) :
+theorem peel_plug (head : Raw) (xs tail : List Raw) (n : Nat) :
     peel (xs.length+n) (plug head xs) tail = peel n head (xs ++ tail) := by
   induction xs generalizing head n with
   | nil => simp [plug]
   | cons x xs ih =>
-    have eq : plug head (x::xs) = plug (.app head (.atom x)) xs := rfl
+    have eq : plug head (x::xs) = plug (.app head x) xs := rfl
     rw [List.length_cons,Nat.succ_add,← Nat.add_succ,eq]
     exact ih _ (n+1)
 
-private theorem peeled (tail : List Nat) (hit : peel n term tail = some (head,xs)) :
+private theorem peeled (tail : List Raw) (hit : peel n term tail = some (head,xs)) :
     ∃ args, args.length = n ∧ term = plug head args ∧ xs = args ++ tail := by
   induction n,term,tail using peel.induct with
   | case1 t acc =>
@@ -158,19 +158,19 @@ theorem unique (ok : t.Valid) (a : t.render js = some term) (b : t.render ks = s
     js = ks :=
   Option.some.inj (((locate_iff ok).mpr a).symm.trans ((locate_iff ok).mpr b))
 
-private theorem split_append (head : Raw) (first rest : List Nat) :
+private theorem split_append (head : Raw) (first rest : List Raw) :
     split head (first ++ rest) = ((split head first).1, (split head first).2 ++ rest) := by
   induction head,first using split.induct with
   | case1 f i xs ih => exact ih
   | case2 h xs blocked => simp [split.eq_2 _ _ blocked]
 
-private theorem split_plug (head : Raw) (xs rest : List Nat) :
+private theorem split_plug (head : Raw) (xs rest : List Raw) :
     split (plug head xs) rest = split head (xs ++ rest) := by
   induction xs generalizing head with
   | nil => rfl
-  | cons x xs ih => exact ih (.app head (.atom x))
+  | cons x xs ih => exact ih (.app head x)
 
-private theorem prepend (first : List Nat) (picked : select args js = some xs) :
+private theorem prepend (first : List Raw) (picked : select args js = some xs) :
     select (first.map (fun i => [i]) ++ args) (List.replicate first.length 0 ++ js) =
       some (first ++ xs) := by
   induction first with
@@ -187,7 +187,7 @@ private theorem split_render (hit : t.render js = some term) :
   rw [h]
   exact ⟨rfl,_,prepend _ picked⟩
 
-private theorem not_apart {bs : List (List Nat)}
+private theorem not_apart {bs : List (List Raw)}
     (left : select args js = some xs) (right : select bs ks = some xs) :
     apart args bs = false := by
   induction args generalizing xs bs js ks with

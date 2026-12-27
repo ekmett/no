@@ -22,42 +22,46 @@ def compare (base count i j : Nat) (xs : Needs) : Option Needs := do
   guard (base ≤ j)
   return (j-base,i)::xs
 
-def field (base count : Nat) (dom : Raw) (i : Nat) (b : Bank) (xs : Needs) : Raw → Option (Bank × Needs)
-  | .atom j => if i = j then some (b,xs) else none
-  | .var h => do
-    match ← b[h]? with
-    | none => return (b.setIfInBounds h (some (dom,.atom i)),xs)
-    | some (d,.atom j) =>
-      guard (d = dom)
-      return (b,← compare base count j i xs)
-    | _ => failure
-  | _ => none
+-- Names and literals can have the same numeric representation. They
+-- use separate selector labels and preserve their original syntax.
+structure Claims where
+  names : Needs := []
+  literals : Needs := []
+  deriving DecidableEq
 
--- Literals introduce no selector equations. Repeated captures require
--- the same value in the same natural domain as the first occurrence.
-def literal (i : Nat) (b : Bank) : Raw → Option Bank
-  | .num j => if i = j then some b else none
+def agree (base count : Nat) (dom : Raw) (xs : Claims) : Raw → Raw → Option Claims
+  | .atom i,.atom j => do return {xs with names := ← compare base count i j xs.names}
+  | .num i,.num j => if i = j then some xs else none
+  | .atom i,.num n | .num n,.atom i => do
+    guard (dom = .nat ∧ base ≤ i ∧ i < base+count ∧ n < 2^256)
+    return {xs with literals := (i-base,n)::xs.literals}
+  | _,_ => none
+
+def field (base count : Nat) (dom value : Raw) (b : Bank) (xs : Claims) :
+    Raw → Option (Bank × Claims)
   | .var h => do
     match ← b[h]? with
-    | none => return b.setIfInBounds h (some (.nat,.num i))
-    | some (.nat,.num j) => if i = j then some b else none
-    | _ => failure
-  | _ => none
+    | none => return (b.setIfInBounds h (some (dom,value)),xs)
+    | some (d,prev) =>
+      guard (d = dom)
+      return (b,← agree base count dom xs prev value)
+  | fixed => if fixed = value then some (b,xs) else none
 
 def spine (ds : Array Entry) (base count : Nat) (b : Bank) :
-    Raw → Raw → Option (Raw × Bank × Needs)
+    Raw → Raw → Option (Raw × Bank × Claims)
   | .atom (i+3),.atom (j+3) => do
     guard (i = j)
-    return (← Schema.prior ds ds.size (i+3),b,[])
+    return (← Schema.prior ds ds.size (i+3),b,{})
   | .app f x,.app g (.atom (i+3)) => do
     let (.pi _ dom body,c,xs) ← spine ds base count b f g | failure
     guard (Schema.namedField ds ds.size dom (i+3))
-    let (d,ys) ← field base count dom (i+3) c xs x
+    let (d,ys) ← field base count dom (.atom (i+3)) c xs x
     return (body,d,ys)
   | .app f x,.app g (.num i) => do
     let (.pi _ .nat body,c,xs) ← spine ds base count b f g | failure
     guard (i < 2^256)
-    return (body,← literal i c x,xs)
+    let (d,ys) ← field base count .nat (.num i) c xs x
+    return (body,d,ys)
   | _,_ => none
 
 def width : Raw → Nat
@@ -66,7 +70,7 @@ def width : Raw → Nat
 end Alias
 
 def aliasNeeds (ds : Array Entry) (start count : Nat) (q : Query)
-    (actual : Raw) : Option (List (Nat × Nat)) := do
+    (actual : Raw) : Option Alias.Claims := do
   guard (q.arity ≠ 0 ∧ q.arity ≤ Alias.width q.goal ∧ start+count ≤ ds.size)
   guard (Schema.formed ds ds.size actual)
   let (.universe,b,xs) ← Alias.spine ds (start+3) count

@@ -2,15 +2,15 @@ import LFSequenceSpine
 import RawDistinct
 
 /- A template retains its complete fixed term, including any dependent
-   prefix. Each additional application selects one visible global by
-   ordinal. Equality of labels or bodies never identifies names. -/
+   prefix. Each additional application selects one exact operand by
+   ordinal. A literal and a global retain distinct constructors. -/
 namespace No.LFSequencePlan
 set_option autoImplicit false
 open Explicit (Raw)
 
 structure Template where
   head : Raw
-  args : List (List Nat)
+  args : List (List Raw)
 
 namespace Template
 
@@ -23,10 +23,10 @@ def Valid (t : Template) : Prop := ∀ xs ∈ t.args, xs ≠ [] ∧ xs.Nodup
 def valid (t : Template) : Bool :=
   t.args.all fun xs => !xs.isEmpty && RawDistinct.fresh xs {}
 
-def plug (head : Raw) (args : List Nat) : Raw :=
-  args.foldl (fun f j => .app f (.atom j)) head
+def plug (head : Raw) (args : List Raw) : Raw :=
+  args.foldl Raw.app head
 
-def select : List (List Nat) → List Nat → Option (List Nat)
+def select : List (List Raw) → List Nat → Option (List Raw)
   | [],[] => some []
   | xs::rest,j::js => do return (← xs[j]?) :: (← select rest js)
   | _,_ => none
@@ -38,12 +38,12 @@ def anchor (t : Template) := t.render (List.replicate t.args.length 0)
 
 -- Remove exactly the selected suffix. The remaining term must be
 -- syntactically identical to the declared head and its fixed operands.
-def peel : Nat → Raw → List Nat → Option (Raw × List Nat)
+def peel : Nat → Raw → List Raw → Option (Raw × List Raw)
   | 0,t,acc => some (t,acc)
-  | n+1,.app f (.atom i),acc => peel n f (i::acc)
+  | n+1,.app f i,acc => peel n f (i::acc)
   | _,_,_ => none
 
-def indices : List (List Nat) → List Nat → Option (List Nat)
+def indices : List (List Raw) → List Raw → Option (List Nat)
   | [],[] => some []
   | xs::rest,i::is => do return (← xs.idxOf? i) :: (← indices rest is)
   | _,_ => none
@@ -53,17 +53,17 @@ def locate (t : Template) (term : Raw) : Option (List Nat) := do
   guard (f = t.head)
   indices t.args args
 
--- For comparison only, expose any fixed trailing globals as singleton
+-- For comparison only, expose any fixed trailing operands as singleton
 -- domains. This catches overlaps between templates with different cuts.
-def split : Raw → List Nat → Raw × List Nat
-  | .app f (.atom i),acc => split f (i::acc)
+def split : Raw → List Raw → Raw × List Raw
+  | .app f i,acc => split f (i::acc)
   | h,acc => (h,acc)
 
-def domains (t : Template) : Raw × List (List Nat) :=
+def domains (t : Template) : Raw × List (List Raw) :=
   let (head,fixed) := split t.head []
   (head,fixed.map (fun i => [i]) ++ t.args)
 
-def apart : List (List Nat) → List (List Nat) → Bool
+def apart : List (List Raw) → List (List Raw) → Bool
   | [],[] => false
   | xs::as,ys::bs =>
     let keys := Std.HashSet.ofList ys

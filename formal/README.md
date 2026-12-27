@@ -1414,10 +1414,18 @@ each proposed term. At a terminal query, the planner can also
 factor a suffix of independent operands. For example, after choosing
 `red` in `send : (0 t : tag) -> stamp t -o seal t -o packet t`,
 96 proofs of `stamp red` and 96 of `seal red` give 9,216 possible
-calls. Two lists of 96 positions suffice for that branch. The planner
-tries factoring when the estimated product of the argument counts,
-capped at 4,096, exceeds one plus their sum. The final capacity test
-includes all padding positions, the source frame and the actual gates.
+calls. Two lists of 96 positions suffice for that branch. For static
+counts, the planner compares their product, capped at 4,096, with
+an estimate for grouped choices. For an open query, each argument
+in the result can multiply the number of branches. For a ground
+query, the planner estimates one such branch. Each remaining
+argument adds its choices to each branch. The actual number of
+feasible calls can be smaller.
+
+When a later argument determines a subsequent domain, the planner
+can group earlier choices before their count is known. The final
+capacity test includes all padding positions, the source frame and
+the actual gates.
 
 The [typed replay](LFSequencePortTypingSound.lean) checks every
 offered name at its own address. Alternatives share the remaining
@@ -1432,9 +1440,9 @@ ties the selected range to the branch's original ordinal. A branch
 without that operand has just one padding position. [`Problem.complete_draw`](LFSequencePortSound.lean)
 and [`Target.complete_ports`](LFSequencePlanSound.lean) recover a
 checked record for every represented combination. Projection checks
-the exact goal, fixed prefix and operand names, including non-first
-positions. The ordinary flat expansion still skips products above
-4,095. The planner covers otherwise empty sites before widening
+the exact goal, fixed prefix and operands, including non-first
+positions. The flat expansion skips known products above 4,095.
+The planner covers otherwise empty sites before widening
 already covered ones. A widening that exceeds the work or layout
 limits leaves the previous table intact.
 
@@ -1454,9 +1462,13 @@ allows a second source, the goal written at that very site. Thus
 an earlier occurrence of `37`. The planner reads the source pattern
 before filling its variables. [`Target.projected_operands`](LFSequenceLiteralOpening.lean)
 gives the same guarantee for the exact terms in a supplied graph.
-A literal stays in the fixed prefix when the planner factors a
-suffix of named arguments. If `n` unfolds to `37`, `mk n` and `mk 37`
-still give different records.
+
+A [template](LFSequenceTemplate.lean) can keep a literal fixed between
+varying arguments. For `send : a -> (0 k : nat) -> b k -> p k` at
+`%query p 37`, a call `send x 37 y` can vary both `x : a` and
+`y : b 37`. The middle position has a single choice. Changing the
+names preserves [every literal](LFSequencePortAnswers.lean). If
+`n` unfolds to `37`, `mk n` and `mk 37` still give different records.
 
 A [flat family comparison](LFSequenceNumeral.lean) can require a
 selected binding to resolve to the numeral at the corresponding

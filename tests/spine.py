@@ -559,6 +559,32 @@ with tempfile.TemporaryDirectory() as tmp:
         variants.append((graph, row))
     check_openings(variants)
 
+    # The same proof can be checked at the original mixed goal or at
+    # the form that repeats the first operand. Keep both spellings.
+    observed = "p : nat -> type\nknown : p 37\nr : nat -> nat -> type\n"
+    for indices, actuals in (("i 37", ("n 37", "n n")), ("37 i", ("37 n", "37 37"))):
+        plan_for(observed + f"mk : (0 i : nat) -> r {indices}\n%synth n : nat\n%query r X X\n")
+        choices = []
+        for args in actuals:
+            graph, row = selected_graph(f"n = 37\n%check (mk n) : (r {args})\n")
+            readback(row, relative=True, expected_graph=graph)
+            choices.append((graph, row))
+        check_openings(choices)
+
+    # One capture can simultaneously require a name equality and a
+    # numeral equality, both under the same two checked definitions.
+    plan_for(observed + "t : nat -> nat -> nat -> type\n%synth n : nat\n%synth m : nat\n"
+             "fact : t n m 37\n%query t X X X\n")
+    graph, row = selected_graph("n = 37\nm = n\n%check fact : (t n m 37)\n")
+    readback(row, relative=True, expected_graph=graph)
+
+    # The later fact cannot supply its numeral to the earlier binding.
+    constrained = observed.replace("p 37", "p 41") + "%synth n : nat\nfact : r n 37\n"
+    plan_for(constrained + "%query r X X\n")
+    run(lean, "--spine-values", source, reject=True)
+    plan_for(constrained + "%query r X _\n")
+    readback(relative=True)
+
     # These four calls check by conversion. Projection must retain
     # both arguments exactly, including the erased natural.
     predicates = ("p : nat -> type\nq : nat -> type\nr : nat -> nat -> type\n"
@@ -597,6 +623,30 @@ with tempfile.TemporaryDirectory() as tmp:
              "%synth n : nat\n%query p 37\n")
     graph, _ = selected_graph("n = 1\n%check (mk 37) : (p 37)\n")
     readback(relative=True, expected_graph=graph)
+
+    # Both argument choices must survive a later hidden index.
+    def interior(width, sort="nat", key="37"):
+        return (f"a : type\nb : type\nc : {sort} -> type\nz : c {key}\np : {sort} -> type\n" +
+                "".join(f"x{i} : a\ny{i} : b\n" for i in range(width)) +
+                f"mk : (0 k : {sort}) -> p k\n"
+                f"send : a -o b -o {{0 k : {sort}}} -> c k -o p k\n%query p {key}\n")
+
+    plan_for("tag : type\nred : tag\n" + interior(96, "tag", "red"))
+    graph, row = selected_graph("%check (send x95 y0 {red} z) : (p red)\n")
+    readback(row, relative=True, expected_graph=graph)
+
+    plan_for(interior(96))
+    choices = []
+    for i, j in product((0, 95), repeat=2):
+        graph, row = selected_graph(f"%check (send x{i} y{j} {{37}} z) : (p 37)\n")
+        readback(row, relative=True, expected_graph=graph)
+        choices.append((graph, row))
+    check_openings(choices)
+
+    # A large optional extension must leave the small caller available.
+    plan_for(interior(1024))
+    graph, row = selected_graph("%check (mk 37) : (p 37)\n")
+    readback(row, relative=True, expected_graph=graph)
 
     # A comma inside braces preserves implicit visibility. Reusing the
     # graph should not let a plan cross a change of source bytes.

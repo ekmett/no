@@ -24,7 +24,7 @@ structure Candidate where
   needs : Requests
   immediate : Bool
   binding : Bool
-  captures : Option Requests
+  captures : Option Alias.Claims
   -- None retains the original derivation. Some reserves a spine replay.
   spineFuel : Option Nat
   template : Option Template := none
@@ -33,7 +33,8 @@ structure Candidate where
 
 def Candidate.key (c : Candidate) := (c.actual,c.term)
 def Candidate.direct (c : Candidate) := c.immediate && c.captures.isNone
-def Candidate.requirements (c : Candidate) := c.needs ++ c.captures.getD []
+def Candidate.requirements (c : Candidate) := c.needs ++ (c.captures.getD {}).names
+def Candidate.numbers (c : Candidate) := c.literals ++ (c.captures.getD {}).literals
 def Candidate.base (c : Candidate) :=
   {c with captures := none, template := none, templateFuel := 0}
 
@@ -58,7 +59,7 @@ def Candidate.label (c : Candidate) : Nat :=
 
 def Candidate.links (c : Candidate) :=
   c.requirements.map (fun (k,v) => (k,Label.name v)) ++
-  c.literals.map (fun (k,n) => (k,Label.number n))
+  c.numbers.map (fun (k,n) => (k,Label.number n))
 
 abbrev Row := List Candidate
 
@@ -110,19 +111,49 @@ def matchResult (start stop : Nat) (nested mixed : Bool) (goal ty : Raw) :
   | some xs => some (xs,[])
   | none => if mixed then numeralMatch start stop goal ty else none
 
+namespace Numerals
+def everyLiteral (accept : Nat → Bool) : Raw → Bool
+  | .num n => accept n
+  | .app f x | .pi _ f x => everyLiteral accept f && everyLiteral accept x
+  | _ => true
+
+-- Traverse each concrete application once, including its head. A
+-- numeral is visited at its original position in the argument list.
+def allowTerm (stop : Nat) (test : Nat → Bool) : Raw → Bool
+  | .app f x => allowTerm stop test f && allowTerm stop test x
+  | .atom i => decide (i < stop+3)
+  | .num n => test n
+  | t => LFRelative.inScope stop t && everyLiteral test t
+
+theorem allowTerm_eq (stop : Nat) (test : Nat → Bool) (t : Raw) :
+    allowTerm stop test t = (LFRelative.inScope stop t && everyLiteral test t) := by
+  induction t using allowTerm.induct with
+  | case1 f x l r =>
+    simp only [allowTerm,l,r,LFRelative.inScope,Eliminators.refs,List.all_append,everyLiteral]
+    ac_rfl
+  | case2 | case3 => simp [allowTerm,LFRelative.inScope,Eliminators.refs,everyLiteral]
+  | case4 t no atom num => rw [allowTerm.eq_4 _ _ _ no atom num]
+
+@[simp] theorem unrestricted (stop : Nat) (t : Raw) :
+    allowTerm stop (fun _ => true) t = LFRelative.inScope stop t := by
+  have plain : everyLiteral (fun _ => true) t = true := by induction t <;> simp_all [everyLiteral]
+  simp [allowTerm_eq,plain]
+end Numerals
+
 def assemble (start stop : Nat) (goal t : Raw) (binding : Bool)
     (ty : Raw) (domain : Requests) (spineFuel : Option Nat)
-    (literals : Requests := []) (mixed : Bool := false) : Option Candidate := do
-  guard (LFRelative.inScope stop t)
+    (literals : Requests := []) (mixed : Bool := false)
+    (test : Nat → Bool := fun _ => true) : Option Candidate := do
+  guard (Numerals.allowTerm stop test t)
   let (asks,nums) ← matchResult start stop (!binding) mixed goal ty
   let direct := spineFuel.isNone && domain.isEmpty && forwardOnly start goal ty &&
     asks.all (fun (i,j) => asks.lookup i == some j)
   return ⟨t,goal,domain ++ asks,direct,binding,none,spineFuel,none,0,literals ++ nums⟩
 
 def offer (rows : Array Entry) (start stop : Nat) (goal t : Raw) (binding : Bool)
-    (spineFuel : Option Nat) : Option Candidate := do
+    (spineFuel : Option Nat) (test : Nat → Bool := fun _ => true) : Option Candidate := do
   let (ty,domain,nums) ← inferred rows start stop t spineFuel
-  assemble start stop goal t binding ty domain spineFuel nums spineFuel.isSome
+  assemble start stop goal t binding ty domain spineFuel nums spineFuel.isSome test
 
 -- A proof position is not a new declaration. All queries have the
 -- same visibility stop and none can be used as a premise.
@@ -145,8 +176,8 @@ def admissible (start count : Nat) (g : Site) (c : Candidate) : Bool :=
     c.literals.all fun (k,_) => decide (k < count))
 
 def Site.candidate (g : Site) (rows : Array Entry) (start count : Nat)
-    (t : Raw) (spineFuel : Option Nat := none) : Option Candidate := do
-  let c ← offer rows start g.stop g.ty t g.binding spineFuel
+    (t : Raw) (spineFuel : Option Nat := none) (test : Nat → Bool := fun _ => true) : Option Candidate := do
+  let c ← offer rows start g.stop g.ty t g.binding spineFuel test
   guard (admissible start count g c)
   return c
 
@@ -278,6 +309,7 @@ private def Batch.conditional (b : Batch) (rows : Array Entry) (start count : Na
   if b.aliases > 4095 then return b
   let some c := g.candidate rows start count head | return b
   let some keys := aliasNeeds rows start count q c.actual | return b
+  unless keys.literals.isEmpty do return b
   return {b with current := {c with captures := some keys}::b.current, aliases := b.aliases+1}
 
 def propose (rows : Array Entry) (start count : Nat) (goals : List Site) (expanded : Bool)
@@ -522,6 +554,7 @@ private def extra (ds : Array Entry) (start count : Nat) (m : Index)
     let args := options m start count a
     for actual in choices do
       let some needs := aliasNeeds ds start count q actual.ty | continue
+      unless needs.literals.isEmpty do continue
       -- Allow both construction and the final registration check.
       let cost := 2*(price a + price b + price actual.ty + 1)
       for bucket in args do
@@ -584,13 +617,14 @@ private structure Menu where
   deferred : Pending := []
 
 private def Menu.emit (m : Menu) (g : Site) (s : Spine) (start count replayFuel : Nat)
-    (captures : Option Requests) (mixed : Bool) : Work Menu := do
+    (captures : Option Alias.Claims) (mixed : Bool) : Work Menu := do
   -- Pay for assembling this candidate and replaying it at registration.
   pay (replayFuel + 2*(price g.ty + weight s.ty + s.needs.length + s.depth))
   if mixed then pay (2*(price g.ty + s.literals.length + weight s.term*(1 + weight g.ty)))
   let some c := assemble start g.stop g.ty s.term g.binding s.ty s.needs (some replayFuel)
     s.literals mixed | return m
-  if mixed && c.literals.isEmpty && !supplied s.term then return m
+  if mixed && c.literals.isEmpty && (captures.getD {}).literals.isEmpty &&
+      !supplied s.term then return m
   unless admissible start count g c do return m
   guard (0 < m.room)
   return {m with room := m.room-1,rev := {c with captures} :: m.rev}
@@ -611,6 +645,7 @@ private def finish (ds : Array Entry) (start count : Nat) (g : Site)
   let mut out := m
   for actual in choices do
     let some needs := aliasNeeds ds start count q actual.ty | continue
+    if !mixed && !needs.literals.isEmpty then continue
     out ← out.emit actual s start count replayFuel (some needs) mixed
   return out
 
@@ -625,6 +660,20 @@ private def advance (ds : Array Entry) (start stop : Nat) (s : Spine) (arg : Raw
   set left
   return (trial,fuel-left)
 
+-- Check which of the next n binders still occur in the residual.
+-- A referenced operand can change the residual on every choice.
+-- The actual sharing test also compares the conversion requests.
+private def referenced (ty : Raw) (n : Nat) : Work (Array Bool) := do
+  let mut body := ty
+  for _ in [:n] do
+    let .pi _ _ b := body | failure
+    body := b
+  pay (n + price body)
+  let mut used := Array.replicate n false
+  for r in Eliminators.refs 0 body do
+    if let .bound i := r then used := used.setIfInBounds i true
+  return used
+
 private def progress (ds : Array Entry) (start count : Nat) (idx : Index)
     (g : Site) (delay : Bool) (lits : Supplies) : Nat → Spine → Nat → Menu → Work Menu
   | 0,s,spent,m => finish ds start count g s spent m lits.isSome
@@ -632,10 +681,11 @@ private def progress (ds : Array Entry) (start count : Nat) (idx : Index)
     let .pi _ a _ := s.ty | return m
     if delay && !g.binding && n > 0 then
       pay (1 + weight s.ty)
-      if keyable s.ty then
+      let shared ← if keyable s.ty then pure true
+        else (referenced s.ty 1).map (·.contains false)
+      if shared then
         let inputs := (Eliminators.telescope s.ty).1
-        unless lits.any (fun xs => !xs.isEmpty) && inputs.any (fun d => d.2 == .nat) do
-          return {m with deferred := (s,spent,inputs,lits)::m.deferred}
+        return {m with deferred := (s,spent,inputs,lits)::m.deferred}
     pay (1 + 3*weight a)
     unless keyable a do return m
     let mut out := m
@@ -662,21 +712,45 @@ private def independent (inputs : Eliminators.Telescope) : Work Bool := do
   return true
 
 private def dimensions (idx : Index) (start count stop : Nat)
-    (inputs : Eliminators.Telescope) : Work (Nat × Nat) := do
+    (inputs : Eliminators.Telescope) (lits : Supplies) : Work (Option (Nat × Nat × List Nat)) := do
+  let mut widths := []
   let mut fan := 1
   let mut mass := 1
   for (_,a) in inputs do
     pay (1 + 3*weight a)
+    -- A domain depending on a prior argument has no static count.
+    unless keyable a do return none
     let mut size := 0
+    if a == .nat then
+      size := (lits.getD []).length
+      pay size
     for bucket in options idx start count a do
       for j in bucket do
         pay 1
         if stop+3 ≤ j then break
         size := size+1
-    if size = 0 then return (0,0)
+    if size = 0 then return some (0,0,[])
     fan := min 4096 (fan * size)
     mass := mass + size
-  return (fan,mass)
+    widths := size::widths
+  return some (fan,mass,widths)
+
+-- The count list and the de Bruijn references both start at the
+-- innermost binder. A referenced input can split a continuation.
+-- An unused one adds a column. This estimate limits the menu only.
+-- For a ground query, treat result arguments as already fixed.
+-- The subsequent grouping and placement checks are authoritative.
+private def smaller (openGoal : Bool) (ty : Raw) (fan mass : Nat) (widths : List Nat) : Work Bool := do
+  if fan ≤ mass then return false
+  if keyable ty then return true
+  let used ← referenced ty widths.length
+  let mut branches := 1
+  let mut columns := 1
+  for size in widths, split in used do
+    if split then
+      if openGoal then branches := min fan (branches * size)
+    else columns := columns + size
+  return columns > 1 && branches * columns < fan
 
 -- Aim at the residual telescope of the actual goal, including a
 -- possible product. The result head must already be rigid.
@@ -704,39 +778,45 @@ private def visit (ds : Array Entry) (start count : Nat) (idx : Index)
       pay (weight dom + weight cod)
       if Schema.object ds g.stop dom && Schema.object ds g.stop cod then continue
     let inputs := args.take n
-    if n > 1 && (← independent inputs) && !(lits.any (fun xs => !xs.isEmpty) && inputs.any (fun d => d.2 == .nat)) then
+    if n > 1 && (← independent inputs) then
       out := {out with deferred := (s,0,inputs,lits)::out.deferred}
     else
       out ← progress ds start count idx g true lits n s 0 out
   return (out.rev.reverse,out.deferred.reverse)
 
--- A group is provisional until validateGroup replays every lexical ID.
+-- A group is provisional until validateGroup replays every operand.
 -- The key separates distinct obligations even at the same result type.
 private def alternatives (ds : Array Entry) (start count : Nat) (idx : Index)
-    (s : Spine) (a : Raw) (mixed : Bool) : Work (List (List Nat)) := do
-  let mut table : Std.HashMap (Raw × Requests × Requests) (List Nat) := {}
+    (s : Spine) (a : Raw) (lits : Supplies) : Work (List (List Raw)) := do
+  let mut table : Std.HashMap (Raw × Requests × Requests) (List Raw) := {}
   let mut order := []
   for bucket in options idx start count a do
     for j in bucket do
       pay 1
-      let (trial,_) ← advance ds start ds.size s (.atom j) mixed
+      let (trial,_) ← advance ds start ds.size s (.atom j) lits.isSome
       let some next := trial | continue
       let key := (next.ty,next.needs,next.literals)
       pay (2*(1 + weight next.ty + next.needs.length + next.literals.length))
       let old := table.getD key []
       if old.isEmpty then order := key::order
-      table := table.insert key (j::old)
-  return order.reverse.map fun key => (table.getD key []).reverse
+      table := table.insert key (.atom j::old)
+  let names := order.reverse.map fun key => (table.getD key []).reverse
+  unless a == .nat && lits.isSome do return names
+  -- Keep each numeral fixed, even when a name unfolds to it.
+  let values := lits.getD []
+  pay (names.length + values.length)
+  return names ++ values.map fun n => [.num n]
 
 -- Keep only a representative on the shared continuation, charging
 -- every sibling now and reserving the same checks for registration.
 private def factor (ds : Array Entry) (start count : Nat) (idx : Index)
-    (g : Site) (root : Spine) (headCost : Nat) (mixed : Bool) :
-    Nat → Spine → Nat → List (List Nat) → Menu → Work Menu
+    (g : Site) (root : Spine) (headCost : Nat) (lits : Supplies) :
+    Nat → Spine → Nat → List (List Raw) → Menu → Work Menu
   | 0,s,spent,rev,m => do
+    if rev.isEmpty then return ← finish ds start count g s headCost m lits.isSome
     let t : Template := ⟨root.term,rev.reverse⟩
     let fuel := headCost + spent + 2*(2*root.depth-1)
-    let found ← finish ds start count g s (headCost+spent) ⟨m.room,[],[]⟩ mixed
+    let found ← finish ds start count g s (headCost+spent) ⟨m.room,[],[]⟩ lits.isSome
     let mut out := m
     for c in found.rev.reverse do
       pay (fuel + t.args.length)
@@ -746,13 +826,19 @@ private def factor (ds : Array Entry) (start count : Nat) (idx : Index)
   | n+1,s,spent,rev,m => do
     let .pi _ a _ := s.ty | return m
     pay (1 + 3*weight a)
+    unless keyable a do return m
     let mut out := m
-    for ids in ← alternatives ds start count idx s a mixed do
+    for ids in ← alternatives ds start count idx s a lits do
       let fuel ← get
-      let some (some rep,left) := validateGroup ds start ds.size s ids fuel | failure
+      let some (trial,left) := validateGroup ds start ds.size s ids fuel | failure
       guard (left < fuel)
       set left
-      out ← factor ds start count idx g root headCost mixed n rep (spent+(fuel-left)) (ids::rev) out
+      let some rep := trial | continue
+      -- Leading singletons stay in the fixed head.
+      if rev.isEmpty && ids.tail.isEmpty then
+        out ← factor ds start count idx g rep (headCost+(fuel-left)) lits n rep 0 [] out
+      else
+        out ← factor ds start count idx g root headCost lits n rep (spent+(fuel-left)) (ids::rev) out
     return out
 
 private def consume (ds : Array Entry) (start count : Nat) (idx : Index)
@@ -760,14 +846,18 @@ private def consume (ds : Array Entry) (start count : Nat) (idx : Index)
   let mut out := Menu.mk room [] []
   for (s,spent,inputs,lits) in jobs do
     pay (1 + inputs.length)
-    let (fan,mass) ← dimensions idx start count g.stop inputs
-    if fan == 0 then continue
-    -- This is an estimate. The full public placement checks all
-    -- branch-dependent inactive positions, frame and gate costs.
-    if pack && !g.binding && keyable s.ty && fan > mass then
-      out ← factor ds start count idx g s spent lits.isSome inputs.length s 0 [] out
-    else if fan ≤ 4095 then
-      pay fan
+    let estimate ← dimensions idx start count g.stop inputs lits
+    -- A dependent domain has no static count. Share choices exactly
+    -- when their checked residual types and requests agree.
+    let mut group := pack && !g.binding
+    if group then
+      if let some (fan,mass,widths) := estimate then group ← smaller g.pattern.isSome s.ty fan mass widths
+    if group then
+      out ← factor ds start count idx g s spent lits inputs.length s 0 [] out
+    else
+      if let some (fan,_,_) := estimate then
+        if fan == 0 || fan > 4095 then continue
+        pay fan
       out ← progress ds start count idx g false lits inputs.length s spent out
   return out.rev.reverse
 
@@ -893,11 +983,6 @@ def before (stop : Nat) (entries : List (Nat × Nat)) :=
 def index (xs : List (Nat × Nat)) (m : Std.HashMap Nat Nat := {}) :=
   xs.foldl (fun table p => table.insertIfNew p.1 p.2) m
 
-def everyLiteral (accept : Nat → Bool) : Raw → Bool
-  | .num n => accept n
-  | .app f x | .pi _ f x => everyLiteral accept f && everyLiteral accept x
-  | _ => true
-
 -- Only syntactically fixed arguments of this goal can contribute.
 -- In particular a logical variable cannot donate its eventual value.
 def scanGoal : Raw → List Nat → List Nat
@@ -931,6 +1016,104 @@ def Verified (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
       let whole := wholeLiteral c.term
       (!whole || decide (i < s.targets.length)) &&
         everyLiteral (available seen stop (if whole then [] else goal)) c.term
+
+private def checked (g : Site) (ds : Array Entry) (start count : Nat)
+    (c : Candidate) (test : Nat → Bool) : Bool :=
+  match c.term with
+  | .app .. => decide (g.candidate ds start count c.term c.spineFuel test = some c.base)
+  | _ => decide (g.registeredCandidate ds start count c.term c.spineFuel = some c.base) &&
+    everyLiteral test c.term
+
+private theorem checked_eq (g : Site) (ds : Array Entry) (start count : Nat)
+    (c : Candidate) (test : Nat → Bool) :
+    checked g ds start count c test =
+      (decide (g.registeredCandidate ds start count c.term c.spineFuel = some c.base) &&
+        everyLiteral test c.term) := by
+  unfold checked
+  split
+  · rename_i f x hit
+    simp only [Site.registeredCandidate,hit,Site.numeral]
+    by_cases h : everyLiteral test (.app f x)
+    · have paid : allowTerm g.stop test (.app f x) = LFRelative.inScope g.stop (.app f x) := by
+        rw [allowTerm_eq,h,Bool.and_true]
+      simp [Site.candidate,offer,assemble,paid,h]
+    · simp [Site.candidate,offer,assemble,allowTerm_eq,h,guard,Option.bind_eq_some_iff]
+  · rfl
+
+-- These two indices are shared and lazy. A schedule of purely named
+-- applications forces neither the fact scan nor any goal index.
+private def accepts (seen : Thunk (Std.HashMap Nat Nat)) (stop : Nat)
+    (goal : Thunk (Std.HashSet Nat)) (whole : Bool) (n : Nat) :=
+  decide (n < 2^256) && (seen.get[n]?.any (· < stop) || (!whole && goal.get.contains n))
+
+def fused (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
+  let ds := s.decls.toArray
+  let qs := s.queries.toArray
+  let count := s.targets.length
+  let seen := Thunk.mk fun _ => index (facts ds)
+  rows.zipIdx.all fun (row,i) =>
+    match siteAt ds qs start count i with
+    | none => false
+    | some g =>
+      let stop := if i < count then start+i else ds.size
+      let goal := Thunk.mk fun _ => Std.HashSet.ofList (goalNumbers g.ty)
+      (!g.binding || Schema.formed ds g.stop g.ty) &&
+        RawDistinct.fresh (row.map Candidate.key) {} &&
+        row.all fun c =>
+          let whole := wholeLiteral c.term
+          localCheck ds start count g c && (!whole || decide (i < count)) &&
+            checked {g with ty := c.actual} ds start count c (accepts seen stop goal whole)
+
+private theorem no_literals {t : Raw} (plain : everyLiteral (fun _ => false) t)
+    (test : Nat → Bool) : everyLiteral test t := by
+  induction t <;> simp_all [everyLiteral]
+
+private theorem lazy_eq {rows : List Row} {row : Row} {c : Candidate}
+    (mem : row ∈ rows) (chosen : c ∈ row) (seen : Std.HashMap Nat Nat) (stop : Nat)
+    (ls : List Nat) (whole : Bool) :
+    let hasNum := fun x : Candidate => !everyLiteral (fun _ => false) x.term
+    everyLiteral (accepts (Thunk.mk fun _ => seen) stop
+      (Thunk.mk fun _ => Std.HashSet.ofList ls) whole) c.term =
+    everyLiteral (available (if rows.any (·.any hasNum) then seen else {}) stop
+      (if whole then [] else if row.any hasNum then ls else [])) c.term := by
+  intro hasNum
+  by_cases plain : everyLiteral (fun _ => false) c.term
+  · rw [no_literals plain,no_literals plain]
+  have used : row.any hasNum := List.any_eq_true.mpr ⟨c,chosen,by simp [hasNum,plain]⟩
+  have needed : rows.any (·.any hasNum) := List.any_eq_true.mpr ⟨row,mem,used⟩
+  rw [if_pos used,if_pos needed]
+  congr 1
+  funext n
+  apply Bool.eq_iff_iff.mpr
+  cases whole <;> simp [available,accepts,Thunk.get]
+
+theorem fused_iff (s : Schedule) (start : Nat) (rows : List Row) :
+    fused s start rows ↔ registered s start rows ∧ Verified s start rows := by
+  unfold fused registered Verified
+  simp only [List.all_eq_true,Prod.forall,← forall_and]
+  apply forall_congr'
+  intro row
+  apply forall_congr'
+  intro i
+  apply forall_congr'
+  intro member
+  cases site : siteAt s.decls.toArray s.queries.toArray start s.targets.length i with
+  | none => simp
+  | some g =>
+    simp only [Bool.and_eq_true,List.all_eq_true,checked_eq,Option.map_some,Option.getD_some]
+    conv => rhs; rw [and_assoc]
+    apply and_congr_right
+    intro _
+    simp only [← forall_and]
+    apply forall_congr'
+    intro c
+    apply forall_congr'
+    intro chosen
+    have rowMem : row ∈ rows := List.mem_of_getElem? (List.mem_zipIdx_iff_getElem?.mp member)
+    rw [lazy_eq rowMem chosen]
+    exact ⟨fun ⟨⟨x,y⟩,z,w⟩ => ⟨⟨x,z⟩,y,w⟩,fun ⟨⟨x,z⟩,y,w⟩ => ⟨⟨x,y⟩,z,w⟩⟩
+
+#print axioms fused_iff
 
 private def scan (ds : Array Entry) : Work (List (Nat × Nat)) := do
   pay (2*ds.size)
@@ -975,15 +1158,15 @@ private def collect (ds : Array Entry) (start count : Nat) (sites : List Site)
   pay (2*(4095-room))
   return some (Applications.append old rev.reverse)
 
--- A fixed name or numeral may demand a comparison with a literal
--- or name in the fact. A variable alone never creates such a demand.
-private def demand (ds : Array Entry) (start count : Nat) : Raw → Bool
-  | .app f (.atom i) =>
+-- More variable occurrences than slots imply a repeat. It can link
+-- an earlier name to a literal even when neither was fixed in the query.
+private def demand (ds : Array Entry) (start count : Nat) : Nat → Raw → Bool
+  | left,.app f (.atom i) =>
     (decide (start+3 ≤ i ∧ i < start+3+count) && Schema.prior ds ds.size i == some .nat) ||
-      demand ds start count f
-  | .app _ (.num _) => true
-  | .app f (.var _) => demand ds start count f
-  | _ => false
+      demand ds start count left f
+  | _,.app _ (.num _) | 0,.app _ (.var _) => true
+  | left+1,.app f (.var _) => demand ds start count left f
+  | _,_ => false
 
 private def patterns (ds : Array Entry) (start count : Nat) (sites : List Site)
     (old : List Row) : Work (Option (List Row)) := do
@@ -996,7 +1179,7 @@ private def patterns (ds : Array Entry) (start count : Nat) (sites : List Site)
     let mut row := []
     if let some q := g.pattern then
       pay (weight q.goal)
-      if demand ds start count q.goal then
+      if demand ds start count q.arity q.goal then
         let scanCost := 1 + weight q.goal
         for d in ds, i in [:ds.size] do
           pay scanCost
@@ -1009,8 +1192,12 @@ private def patterns (ds : Array Entry) (start count : Nat) (sites : List Site)
           for a in choices do
             -- Pay for both local checks and their registration.
             pay (2*(price a.ty + weight d.ty))
-            let some c := a.numeral ds start count (.atom (i+3)) | continue
-            let some captures := aliasNeeds ds start count q c.actual | continue
+            let some captures := aliasNeeds ds start count q a.ty | continue
+            let term := Raw.atom (i+3)
+            -- A mixed capture can also require an ordinary result check.
+            unless captures.literals.isEmpty do pay (2*(price a.ty + weight d.ty))
+            let some c := if captures.literals.isEmpty then a.numeral ds start count term
+              else a.registeredCandidate ds start count term none | continue
             guard (room > 0)
             room := room - 1
             row := {c with captures := some captures} :: row
@@ -1060,8 +1247,8 @@ private def extendRows (frame : Nat) (ds : Array Entry) (start count : Nat)
     left := next.fuel
   return {old with fuel := left}
 
--- Reuse the same prefix and operand index. A literal is always fixed
--- before any variable suffix, whose digits are still declaration IDs.
+-- Reuse the same prefix and operand index. Only the declaration
+-- inventory and this site's written goal can supply literals.
 private def numericCalls (frame : Nat) (ds : Array Entry) (start count : Nat)
     (sites : List Site) (pins : Schema.Pins) (idx : Applications.Index)
     (entries : List (Nat × Nat)) (old : Selection start) : Option (Selection start) := do
@@ -1188,13 +1375,14 @@ def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
       (replay ds s.queries.toArray start count grant tests available).attach
     let ⟨tier,rs,p,ok⟩ ← augment frame ds start count goals pins rs left previous <|> previous
     if h : rs.length = count + s.queries.length then
-      if c : registered s start rs ∧ pins.size ≤ count ∧ pinned pins rs then
-        if extra : confirmed s start rs ∧ compatible rs p ∧ Numerals.Verified s start rs then
+      if c : Numerals.fused s start rs ∧ pins.size ≤ count ∧ pinned pins rs then
+        have ⟨registered,observed⟩ := (Numerals.fused_iff s start rs).mp c.1
+        if extra : confirmed s start rs ∧ compatible rs p then
           if same : probes s start rs = tests then
             return ⟨_,rs,order.1,order.2,h,⟨_,_,_,_,ready,c.2⟩,
-              Option.isSome_iff_exists.mpr ⟨_,formed⟩,c.1,extra.2.2,extra.1,
+              Option.isSome_iff_exists.mpr ⟨_,formed⟩,registered,observed,extra.1,
               ⟨grant,available,by rw [same]; exact Option.isSome_iff_exists.mpr ⟨_,validated⟩⟩,
-              p,tier,ok,extra.2.1⟩
+              p,tier,ok,extra.2⟩
     failure
   else failure
 

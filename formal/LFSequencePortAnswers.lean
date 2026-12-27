@@ -48,20 +48,50 @@ theorem drawn_at (p : Problem s)
   have good := List.all_eq_true.mp p.templateCheck (row,i) (List.mem_zipIdx_iff_getElem?.mpr atRow)
   exact ⟨j,c,raw,d,digit,hit,g,body,render,List.all_eq_true.mp good c (List.mem_of_getElem? hit)⟩
 
--- The fixed application prefix owns all literal occurrences. Changing
--- an independent operand can only append the name of a declaration.
-theorem Template.render_literals {digits : List Nat} (hit : t.render digits = some term)
+-- A suffix may contain fixed numeric arguments between independent
+-- name choices. A test of its literals is invariant across any two
+-- successful renders, even if neither term is the representative.
+private theorem Template.select_literals {args : List (List Raw)} {left right : List Raw}
+    {is js : List Nat} (fixed : ∀ xs ∈ args,
+      (∀ x ∈ xs, ∃ j, x = Raw.atom j) ∨ ∃ n, xs = [Raw.num n])
+    (x : Template.select args is = some left) (y : Template.select args js = some right)
     (accept : Nat → Bool) :
-    Numerals.everyLiteral accept term = Numerals.everyLiteral accept t.head := by
-  obtain ⟨names,selection,rfl⟩ := Option.map_eq_some_iff.mp hit
-  clear selection hit
-  suffices ∀ head, Numerals.everyLiteral accept (Template.plug head names) =
-      Numerals.everyLiteral accept head from this t.head
-  induction names with
-  | nil => exact fun _ => rfl
-  | cons j names ih =>
-    intro head
-    exact (ih (.app head (.atom j))).trans (by simp [Numerals.everyLiteral])
+    left.all (Numerals.everyLiteral accept) = right.all (Numerals.everyLiteral accept) := by
+  induction args generalizing is js left right with
+  | nil => cases is <;> cases js <;> cases x <;> cases y; rfl
+  | cons xs args ih =>
+    cases is <;> cases js <;> try contradiction
+    simp [Template.select,Option.bind_eq_some_iff] at x y
+    obtain ⟨a,ha,ls,l,rfl⟩ := x
+    obtain ⟨b,hb,rs,r,rfl⟩ := y
+    obtain ⟨kind,tail⟩ := List.forall_mem_cons.mp fixed
+    rw [List.all_cons,List.all_cons,ih tail l r]
+    have ma := List.mem_of_getElem? ha
+    have mb := List.mem_of_getElem? hb
+    rcases kind with names | ⟨n,rfl⟩
+    · obtain ⟨_,rfl⟩ := names _ ma
+      obtain ⟨_,rfl⟩ := names _ mb
+      rfl
+    · rw [List.mem_singleton.mp ma,List.mem_singleton.mp mb]
+
+private theorem Template.plug_literals (args : List Raw) (head : Raw) (accept : Nat → Bool) :
+    Numerals.everyLiteral accept (Template.plug head args) =
+      (Numerals.everyLiteral accept head && args.all (Numerals.everyLiteral accept)) := by
+  induction args generalizing head with
+  | nil => simp [Template.plug]
+  | cons x xs ih =>
+    rw [show Template.plug head (x::xs) = Template.plug (.app head x) xs from rfl]
+    rw [ih,Numerals.everyLiteral,List.all_cons,Bool.and_assoc]
+
+theorem Template.render_literals {is js : List Nat} {other : Raw}
+    (fixed : ∀ xs ∈ t.args,
+      (∀ x ∈ xs, ∃ j, x = Raw.atom j) ∨ ∃ n, xs = [Raw.num n])
+    (hit : t.render is = some term) (also : t.render js = some other)
+    (accept : Nat → Bool) :
+    Numerals.everyLiteral accept term = Numerals.everyLiteral accept other := by
+  obtain ⟨_,x,rfl⟩ := Option.map_eq_some_iff.mp hit
+  obtain ⟨_,y,rfl⟩ := Option.map_eq_some_iff.mp also
+  rw [Template.plug_literals,Template.plug_literals,Template.select_literals fixed x y]
 
 theorem Problem.draw_literals (p : Problem s)
     (drawn : Template.draw (table p.rows) js ds = some (gs,ts))
@@ -69,13 +99,21 @@ theorem Problem.draw_literals (p : Problem s)
     ∃ row c, p.rows[i]? = some row ∧ c ∈ row ∧ gs[i]? = some c.actual ∧
       ∀ accept, Numerals.everyLiteral accept term = Numerals.everyLiteral accept c.term := by
   have atRow := List.getElem?_eq_getElem lt
-  obtain ⟨_,c,_,_,_,slot,goal,body,render,_⟩ := drawn_at p drawn atRow
+  obtain ⟨_,c,_,_,_,slot,goal,body,render,confirmed⟩ := drawn_at p drawn atRow
   cases Option.some.inj (body.symm.trans hit)
   have picked := List.mem_of_getElem? slot
   have anchor := p.confirmed_anchor (List.mem_of_getElem? atRow) picked
   rw [Template.anchor_eq] at anchor
-  exact ⟨_,c,atRow,picked,goal,fun accept =>
-    (Template.render_literals render accept).trans (Template.render_literals anchor accept).symm⟩
+  have stable : ∀ xs ∈ c.form.args,
+      (∀ x ∈ xs, ∃ j, x = Raw.atom j) ∨ ∃ n, xs = [Raw.num n] := by
+    cases eq : c.template with
+    | none => simp [Candidate.form,eq,Template.fixed]
+    | some t =>
+      simp only [Candidate.confirm,eq,Bool.and_eq_true,Option.any_eq_true,Prod.exists] at confirmed
+      obtain ⟨_,_,_,hit,_⟩ := confirmed
+      rw [Candidate.form,eq]
+      exact validTemplate_literals hit
+  exact ⟨_,c,atRow,picked,goal,Template.render_literals stable render anchor⟩
 
 #print axioms Template.render_literals
 #print axioms Problem.draw_literals

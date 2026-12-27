@@ -574,7 +574,7 @@ theorem requested_literal (p : Problem s)
     (read : row[j]? = some c)
     {count : Nat} (limit : count ≤ s.targets.length) (endPos : Nat)
     (valid : Resolved.Valid (Label.base p.start) (factors p.rows) js)
-    {k n : Nat} (mem : (k,n) ∈ c.literals) (lt : k < count) (small : n < 2^256) :
+    {k n : Nat} (mem : (k,n) ∈ c.numbers) (lt : k < count) (small : n < 2^256) :
     Forward (scope s.decls.toArray (history p.start ts count endPos)).env
       (.atom (p.start+3+k)) (.num n) := by
   obtain ⟨keys,good⟩ := valid
@@ -610,7 +610,7 @@ private theorem obligations (p : Problem s)
       · omega
       · rename_i q; rw [visibility]; exact names q k u mem
     exact requested p ok atRow digit read limit g.stop valid
-      (List.mem_append_left (c.captures.getD []) mem) bounds
+      (List.mem_append_left (c.captures.getD {}).names mem) bounds
 
   · rintro ⟨k,n⟩ mem earlier small
     have lt : k < count := by
@@ -618,7 +618,8 @@ private theorem obligations (p : Problem s)
       split at visibility
       · omega
       · rename_i q; rw [visibility]; exact literals q k n mem
-    exact ⟨_,requested_literal p ok atRow digit read limit g.stop valid mem lt small,.refl⟩
+    exact ⟨_,requested_literal p ok atRow digit read limit g.stop valid
+      (List.mem_append_left (c.captures.getD {}).literals mem) lt small,.refl⟩
 
 private theorem numeral_offered (p : Problem s)
     (ok : choose p.rows js = some ts)
@@ -897,14 +898,23 @@ theorem Problem.answers (p : Problem s)
       | some extras =>
         have matched : aliasNeeds s.decls.toArray p.start s.targets.length q c.actual =
             some extras := by simpa [localCheck,closed,ck] using auth
-        have joins : ∀ v ∈ extras, EventText.Join
+        have bounds := aliasNeeds_bounds matched
+        have joins : ∀ v ∈ extras.names, EventText.Join
             (scope s.decls.toArray (history p.start ts s.targets.length s.decls.length)).env
             (.atom (p.start+3+v.1)) (.atom v.2) := by
           rintro ⟨a,b⟩ need
           exact requested p opened slotRow digit read (Nat.le_refl _) s.decls.length valid
             (by rw [Candidate.requirements,ck]; exact List.mem_append_right c.needs need)
-            (aliasNeeds_bounds matched _ need)
-        obtain ⟨inside,formed,real⟩ := aliasNeeds_ok matched _ (by simpa using size) joins
+            (bounds.1 _ need)
+        have nums : ∀ v ∈ extras.literals, EventText.Join
+            (scope s.decls.toArray (history p.start ts s.targets.length s.decls.length)).env
+            (.atom (p.start+3+v.1)) (.num v.2) := by
+          rintro ⟨a,n⟩ need
+          obtain ⟨earlier,small⟩ := bounds.2 _ need
+          exact ⟨_,requested_literal p opened slotRow digit read (Nat.le_refl _) s.decls.length valid
+            (by rw [Candidate.numbers,ck]; exact List.mem_append_right c.literals need)
+            earlier small,.refl⟩
+        obtain ⟨inside,formed,real⟩ := aliasNeeds_ok matched _ (by simpa using size) joins nums
         exact ⟨real,by simpa using inside,formed,typed⟩
 
 theorem Proven.meaning {count : Nat} (h : Proven s start ts count stop goal t)

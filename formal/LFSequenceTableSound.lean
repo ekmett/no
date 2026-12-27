@@ -2,7 +2,7 @@ import LFSequenceTable
 import LFSequenceTemplateSound
 
 /- The selected site includes the written goal, the exact head and the
-   global used in each operand. Neither conversion nor an equality label
+   term used in each operand. Neither conversion nor an equality label
    can stand in for a match of this pair. -/
 namespace No.LFSequencePlan.Template
 set_option autoImplicit false
@@ -152,17 +152,17 @@ theorem draw_unique {ks : List Nat} {es : List (List Nat)}
 -- chooses the site, and all operands must match in order.
 #guard Id.run do
   let head := Raw.app (.atom 10) (.atom 4)
-  let t : Template := ⟨head,[[5,6],[5,6]]⟩
+  let t : Template := ⟨head,[[.atom 5,.atom 6],[.atom 5,.atom 6]]⟩
   let a := Raw.app (.atom 9) (.atom 4)
   let b := Raw.app (.atom 9) (.atom 5)
   let table := [[(a,t),(b,t)],[(a,fixed (.atom 8))]]
-  let terms := [plug head [6,5],.atom 8]
+  let terms := [plug head [.atom 6,.atom 5],.atom 8]
   let ds := [[1,0],[]]
   return clear table && draw table [1,0] ds == some ([b,a],terms) &&
     find table [b,a] terms == some ([1,0],ds) &&
     find table [a,a] terms == some ([0,0],ds) &&
-    (t.locate (plug (.atom 10) [5,6,5])).isNone &&
-    (t.locate (plug head [6])).isNone && (t.locate (plug head [6,5,5])).isNone &&
+    (t.locate (plug (.atom 10) [.atom 5,.atom 6,.atom 5])).isNone &&
+    (t.locate (plug head [.atom 6])).isNone && (t.locate (plug head [.atom 6,.atom 5,.atom 5])).isNone &&
     (t.locate (.app (.app head (.atom 6)) (.num 5))).isNone &&
     (t.render [0,2]).isNone && (t.render [0]).isNone
 
@@ -170,19 +170,35 @@ theorem draw_unique {ks : List Nat} {es : List (List Nat)}
 -- and selectable arguments. Different anchors alone do not suffice.
 #guard Id.run do
   let g := Raw.atom 9
-  let t : Template := ⟨.atom 10,[[4,5],[6,7]]⟩
+  let t : Template := ⟨.atom 10,[[.atom 4,.atom 5],[.atom 6,.atom 7]]⟩
   let base := Raw.app (.atom 10) (.atom 5)
   let pair := fun u => clear [[(g,t),(g,u)]]
-  return !pair ⟨base,[[8,7]]⟩ && pair ⟨base,[[8,9]]⟩ &&
+  return !pair ⟨base,[[.atom 8,.atom 7]]⟩ && pair ⟨base,[[.atom 8,.atom 9]]⟩ &&
     !pair (fixed (.app base (.atom 7))) && pair (fixed base) &&
-    !pair ⟨.atom 11,[[4,4]]⟩ && !pair ⟨.atom 11,[[]]⟩
+    !pair ⟨.atom 11,[[.atom 4,.atom 4]]⟩ && !pair ⟨.atom 11,[[]]⟩
+
+-- A literal may follow or separate independent choices. Its value
+-- cannot be confused with the address of a global. Compare against
+-- a differently factored row sharing a non-anchor term.
+#guard Id.run do
+  let g := Raw.app (.atom 3) (.num 37)
+  let head := Raw.atom 10
+  let t : Template := ⟨head,[[.atom 4,.atom 5],[.num 0],[.atom 6,.atom 7],[.num 37]]⟩
+  let base := plug head [.atom 5,.num 0]
+  let term := plug base [.atom 7,.num 37]
+  let table := [[(g,t)]]
+  let apart := fun x => clear [[(g,t),(g,⟨base,[[.atom 8,.atom 7],[x]]⟩)]]
+  return clear table && draw table [0] [[1,0,1,0]] == some ([g],[term]) &&
+    find table [g] [term] == some ([0],[[1,0,1,0]]) &&
+    (t.locate (plug base [.atom 7,.atom 37])).isNone &&
+    !apart (.num 37) && apart (.atom 37) && apart (.num 38)
 
 -- A large product needs one pass over its positions in either direction.
 #guard Id.run do
-  let t : Template := ⟨.atom 4,List.replicate 64 [5,6]⟩
+  let t : Template := ⟨.atom 4,List.replicate 64 [.atom 5,.atom 6]⟩
   let js := (List.range 64).map (· % 2)
   let some raw := t.render js | return false
-  return t.locate raw == some js && t.anchor == some (plug (.atom 4) (List.replicate 64 5))
+  return t.locate raw == some js && t.anchor == some (plug (.atom 4) (List.replicate 64 (.atom 5)))
 
 #print axioms draw_unique
 #print axioms position_iff
