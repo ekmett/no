@@ -817,6 +817,8 @@ roots = [
   "ChoiceCompareBits",
   "ChoiceCompareRanks",
   "ChoiceCompareCompose",
+  "ChoiceJoint",
+  "ChoiceJointSound",
   "ChoiceCompare",
   "ChoiceCompareSound",
   "ChoicePair",
