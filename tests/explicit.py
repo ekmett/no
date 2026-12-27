@@ -2928,6 +2928,16 @@ a : p [0,1,1] [-0,of_nat 1,of_nat 1] [-1,-1,-1]
         expected.write_text(signature.read_text() + "%query mark n\n")
         assert compile_proof(expected, run(no, *emit)) == compile_proof(expected, manual)
 
+        # The apparent two-value window is not exclusive. A named
+        # proof from an unopened import permits another assignment.
+        (root/"offgrid.no").write_text("contrary : lt 37 2\n")
+        imports = "%import offgrid\n"
+        signature.write_text(imports + opaque + "%query lt n 2\n%query mark n\n")
+        producer.write_text(imports + "%rule bound : guard (lt n 2) offgrid::contrary\n"
+                            "%rule offer : send (mark n) later\n%query guard _ _\n%query send _ _\n")
+        wanted = "n = 37\n%check offgrid::contrary : lt n 2\n%check later : mark n"
+        assert compile_proof(signature, run(no, *emit)) == compile_proof(signature, wanted)
+
         # The receiver supplies its own scalar bounds. The first
         # assignment passes both comparisons, but not the final claim.
         signature.write_text("%synth n : nat\np : nat -> type\nkey : p 38\n"

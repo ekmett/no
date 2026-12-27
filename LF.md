@@ -1290,6 +1290,22 @@ or a failed check. A failing `%check` can itself supply a bound through
 family. A later request can try again once the actual earlier bindings
 are available. These trials cost steps even when they add no choices.
 
+For example, the first check below suggests values for `n` and `m`.
+Once both are assigned, the next trial can check that assertion, read
+the actual value of `m`, and suggest a value for `k`.
+
+```no
+%synth n : nat
+%synth m : nat
+%synth k : nat
+%check decide : lt n m
+%check decide : lt m k
+```
+
+The same rule applies to a later direct query. Where a comparison
+already has arithmetic proposals, the solver can add a point using
+the earlier value without removing a choice backed by a named proof.
+
 For an interval spanning at most 100,000 increments, the solver offers
 the remaining literal values in increasing order, omitting excluded
 points and literals already offered at that request. A wider or
@@ -1298,6 +1314,26 @@ or starting at zero if only exclusions are known. Additional values
 from a narrower interval follow the original candidate. Named alternatives
 remain distinct. These proposals do not establish complete coverage,
 so enumeration can still report `unresolved` beside checked answers.
+
+A reached query or the next proof request can expose a literal from
+a later [checked fact](src/core/scalar_facts.rs). For example, run
+`no --proof` on this source.
+
+```no
+%synth n : nat
+mark : nat -> type
+later : mark 37
+%query mark n
+```
+
+Search tries `n = 37` and checks `later` at `mark n`. Replacing the query
+with `%synth proof : mark n` also works. The trial matches direct facts
+at the same opaque family and keeps their literal choices alongside
+existing proposals. For `%query p n X X`, the repeated `X` must have
+one value. Two `_` positions are independent. Matching can leave
+possible aliases for the checker to resolve. Numbers suggested for
+several bindings still have to work together in the original calls.
+For `--certify`, the recipient uses its own visible declarations.
 
 An application can also take a natural literal written in the current
 `%synth` goal. Search visits applications and function types from left

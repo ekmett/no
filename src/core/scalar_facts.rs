@@ -2,7 +2,7 @@
 //! or next fill still has to find and check its own proof.
 use super::{Candidates, HashMap, HashSet, Id, Kernel, Query, ScalarTest};
 use crate::frontend::Term;
-use crate::lf::{Node, INT, NAT, TYPE};
+use crate::lf::{Binder, Node, INT, NAT, TYPE};
 use crate::number::Word;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -10,6 +10,7 @@ enum Field {
     Name(Id),
     Number(Word),
     Slot(usize),
+    Variable(Id),
     Repeat(usize),
 }
 
@@ -17,6 +18,7 @@ enum Field {
 pub(super) struct Demands {
     families: HashMap<(Id, usize), Vec<Vec<Field>>>,
     indexed: HashSet<(Id, Vec<Field>)>,
+    provisional: HashSet<Id>,
 }
 
 fn field(k: &Kernel, id: Id) -> Option<Field> {
@@ -28,6 +30,17 @@ fn field(k: &Kernel, id: Id) -> Option<Field> {
 }
 
 impl Demands {
+    // A body, including a pending scalar definition, can make two
+    // different spellings convertible. Leave those comparisons open.
+    // Distinct opaque declarations stay distinct in Kernel::equal.
+    fn compatible(&self, k: &Kernel, a: Field, b: Field) -> bool {
+        let flexible = |x| match x {
+            Field::Name(id) => self.provisional.contains(&id) || k.definition(id).is_some(),
+            _ => false,
+        };
+        a == b || flexible(a) || flexible(b)
+    }
+
     fn observe(
         &mut self,
         k: &mut Kernel,
@@ -40,25 +53,45 @@ impl Demands {
         }
         let mut ty = k.constant_type(head);
         let mut positions = HashMap::new();
+        let mut used = false;
         for (at, field) in args.iter_mut().enumerate() {
             k.tick()?;
-            let Node::Pi(_, domain, body, _) = k.node(ty) else {
+            let Node::Pi(_, domain, body, binder) = k.node(ty) else {
                 return Ok(());
             };
             ty = body;
-            if let Field::Name(x) = *field {
-                if let Some(&slot) = slots.get(&x) {
+            match *field {
+                Field::Name(x) => {
+                    let Some(&slot) = slots.get(&x) else { continue };
                     if !matches!(domain, NAT | INT) || k.constant_type(x) != domain {
                         return Ok(());
                     }
-                    *field = match positions.insert(slot, at) {
-                        Some(prev) => Field::Repeat(prev),
-                        None => Field::Slot(slot),
-                    };
+                    *field = Field::Slot(slot);
+                    used = true;
                 }
+                Field::Variable(_) => {
+                    // Only a whole explicit query operand has this
+                    // identity. Leave inserted binders and nonrigid
+                    // domains to ordinary type-directed resolution.
+                    if binder == Binder::Implicit || !k.inert_constant(domain) {
+                        return Ok(());
+                    }
+                }
+                _ => continue,
+            }
+            if let Some((prev, sort)) = positions.insert(*field, (at, domain)) {
+                if domain != sort {
+                    return Ok(());
+                }
+                *field = Field::Repeat(prev);
             }
         }
-        if !positions.is_empty() && ty == TYPE {
+        if used && ty == TYPE {
+            if self.provisional.is_empty() {
+                k.charge(slots.len());
+                k.check_budget()?;
+                self.provisional.extend(slots.keys().copied());
+            }
             k.charge(args.len() * 2);
             k.check_budget()?;
             if !self.indexed.insert((head, args.clone())) {
@@ -123,6 +156,7 @@ impl Demands {
                     Field::Name(id)
                 }
                 Term::Integer(n) | Term::Num(n) => Field::Number(*n),
+                Term::Free => Field::Variable(i),
                 _ => return Ok(()),
             });
         }
@@ -162,11 +196,19 @@ impl Demands {
                 k.charge(1 + fields.len() * 3);
                 k.check_budget()?;
                 for (&want, &got) in fields.iter().zip(&values) {
-                    match (want, got) {
-                        (Field::Slot(_), Field::Number(_)) => (),
-                        (Field::Repeat(prev), _) if values[prev] == got => (),
-                        _ if want == got => (),
-                        _ => continue 'next,
+                    if let Field::Name(id) = got {
+                        if want != got && !source.visible_name(k, id) {
+                            continue 'next;
+                        }
+                    }
+                    let fits = match want {
+                        Field::Slot(_) => matches!(got, Field::Number(_)),
+                        Field::Variable(_) => true,
+                        Field::Repeat(prev) => self.compatible(k, values[prev], got),
+                        _ => self.compatible(k, want, got),
+                    };
+                    if !fits {
+                        continue 'next;
                     }
                 }
                 // One mark per distinct demand, not per proof of it.

@@ -486,6 +486,17 @@ with tempfile.TemporaryDirectory() as d:
     proof.write_text(witness)
     run("--verify-proof", proof, sample)
 
+    # A repeated variable must agree, while two anonymous positions
+    # are independent. Distinct names can still be convertible.
+    facts = ("tag : type\nx : tag\ny : tag\nalias : tag = x\n%synth n : nat\n"
+             "p : nat -> tag -> tag -> type\nwrong : p 31 x y\ngood : p 37 x alias\n")
+    for fields, values in [("X X", ["37"]), ("_ _", ["31", "37"])]:
+        sample.write_text(facts + "%query p n " + fields)
+        rows = run("--bit-depth", "6", sample).splitlines()
+        assert sorted(row.split()[-1] for row in rows if ") n = " in row) == values
+        proof.write_text(run("--proof-graph", sample))
+        run("--verify-proof", proof, sample)
+
     # Existing names and equal-valued literals are distinct checked
     # terms. A literal from a prior fact already has its own path.
     comparison = "%query lt 36 n\n%query lt n 38"
