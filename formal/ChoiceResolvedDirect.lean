@@ -18,15 +18,20 @@ def grouped (rows : List Data) :=
   let rs := rows.toArray
   rows.zipIdx.flatMap fun (r,i) => (axes r).map (link rs r i)
 
+-- Grouping by target is exact when every occurrence in a given
+-- choice names the same fixed key for that target.
+def fixedRequest (base : Nat) (xs : Requests) (x v : Nat) :=
+  decide (v < base) && xs.lookup x == some v
+
 private def plain (base : Nat) (rows : List Data) :=
   let targets := (rows.map fun r => r.values.all (fun v => decide (v < base))).toArray
   rows.all fun r => r.needs.all fun xs => xs.all fun (x,v) =>
-    decide (v < base) && xs.lookup x == some v && targets[x]?.getD false
+    fixedRequest base xs x v && targets[x]?.getD false
 
 -- The caller already checks row lengths and earlier addresses. Charge
 -- repeated lookups within each alternative, grouping and label scans,
 -- then count all endpoint occurrences before emitting any link.
-private def work (rows : List Data) :=
+def groupingWork (rows : List Data) :=
   let count := rows.length
   rows.foldl (fun n r =>
     let sizes := r.needs.map List.length
@@ -40,7 +45,7 @@ private def references (rows : List Data) :=
     (axes r).foldl (fun total x => total + width + sizes[x]?.getD 0) n) 0
 
 def directLinks (base : Nat) (rows : List Data) : Option (List Link) := do
-  guard (work rows ≤ Eliminators.Signature.revealLimit)
+  guard (groupingWork rows ≤ Eliminators.Signature.revealLimit)
   guard (plain base rows)
   guard (references rows ≤ 3 * 16384)
   return grouped rows
@@ -63,7 +68,7 @@ private theorem endpoint (cert : plain base rows) (valid : sane base rows)
   obtain ⟨lt,pos,_⟩ := (shape valid row).2 xs needs (x,v) ask
   have direct := List.all_eq_true.mp (List.all_eq_true.mp (List.all_eq_true.mp cert r
     (List.mem_of_getElem? row)) xs needs) (x,v) ask
-  simp only [Bool.and_eq_true,decide_eq_true_eq,beq_iff_eq,List.getElem?_toArray,
+  simp only [fixedRequest,Bool.and_eq_true,decide_eq_true_eq,beq_iff_eq,List.getElem?_toArray,
     List.getElem?_map] at direct
   obtain ⟨⟨lower,seen⟩,simple⟩ := direct
   refine ⟨seen,?_⟩

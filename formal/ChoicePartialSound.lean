@@ -72,6 +72,16 @@ private theorem pair_iff (ok : Within ns js) (fit : l.Fits ns) {more : List Nat}
       simp [eq]
     simp [same,show z ≠ l.right.labels.length+j by omega]
 
+-- Single masked row. Its source may be a previously checked
+-- auxiliary digit in a composition of partial links.
+theorem masked_iff (ok : Within ns js) (fit : l.Fits ns) {more : List Nat} {u z : Nat}
+    (here : (js ++ more)[u]? = some z) :
+    z < 2*l.right.labels.length ∧ (l.keys u).Agrees (js ++ more) ∧
+      (l.positions u).Agrees (js ++ more) ↔ l.Agrees js ∧ z = l.pick js.toArray := by
+  refine ⟨fun h => (pair_iff ok fit here h.1).mp h.2,fun h => ?_⟩
+  have small := h.2.symm ▸ pick_bound ok fit
+  exact ⟨small,(pair_iff ok fit here small).mpr h⟩
+
 private theorem expand_iff (ok : Within ns js)
     (fit : ∀ l ∈ links, l.Fits ns) (prior tail : List Nat) :
     Within (extras links) tail ∧
@@ -207,6 +217,7 @@ theorem lower_budget (hit : lower ns links = some r) :
   rw [List.sum_append_nat,len,exactCost]
   exact hit.2.2.2.2
 
+#print axioms masked_iff
 #print axioms lower_budget
 
 #print axioms lower_exact

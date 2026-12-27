@@ -3029,9 +3029,17 @@ imposes no condition on the original choices.
 
 The [resolved wrapper](ChoiceResolvedPair.lean) reads original
 selector positions directly when both operand rows have only terminal
-keys. If either may contain an alias, the wrapper reads the canonical
-key positions used to resolve earlier names. In both cases, only
-comparisons belonging to the selected candidate must hold.
+keys. When an operand can refer to an earlier name, the
+[local layout](ChoiceView.lean) follows [dependencies](ChoiceDemand.lean)
+backwards from comparison operands and both sides of name requests.
+A single alias reuses its earlier row. A mixed row records the
+original position and one of that position's reachable keys.
+A [conditional equality](ChoiceViewEquality.lean) between two names
+keeps the two selected positions separate. It uses two masks with
+`2*(x+y)` positions for endpoints of widths `x` and `y`. Only
+the active mask compares the keys. For dense references, the
+shared vocabulary layout remains available when the local layout
+exceeds its public limits.
 [`pairLower_exact`](ChoiceResolvedPairSound.lean) recovers the original
 vector and its unique extension, with unary and binary tests using
 the same computed keys. An empty list of binary tests takes the

@@ -54,7 +54,7 @@ def Tier.Valid (tier : Tier) (base : Nat) (rows : List Resolved.Data) (js : List
   match tier with
   | .immediate => Immediate.Valid base rows js
   | .resolved => Resolved.Valid base rows js
-  | .guarded checks => Resolved.Valid base rows js ∧
+  | .guarded checks _ _ => Resolved.Valid base rows js ∧
       Active checks js (Resolved.computed base rows js)
 
 namespace Tier
@@ -72,7 +72,7 @@ theorem holds (hit : tier.lower base rs = some q) (h : tier.Valid base rs js)
     Active tier.checks js keys := by
   cases tier with
   | immediate | resolved => simp [checks,Active]
-  | guarded cs =>
+  | guarded cs _ _ =>
     have same := Resolved.unique (Resolved.pairLower_earlier hit)
       good.within ⟨good.length,good.values⟩
     rw [←same]

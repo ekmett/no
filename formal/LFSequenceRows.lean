@@ -568,26 +568,36 @@ def demands (rows : List Row) : List Demand :=
     row.zipIdx.flatMap fun (c,j) =>
       c.guards.map fun t => ⟨i,j,t⟩
 
+def Layout.room (frame : Nat) (p : ChoiceRelation.Partial.Reduction) : Bool :=
+  ChoiceRelation.preflight p.sizes p.tests &&
+    let cost := ChoiceRelation.price p.sizes (ChoiceRelation.clauses p.sizes p.tests)
+    decide (cost.1 + frame ≤ 4096 ∧ cost.2 ≤ 16384)
+
+-- Check port widths before building their tests. Both representations
+-- of resolved keys face this same complete public layout test.
+private def fits (frame : Nat) (slots : List ChoiceRelation.Port.Slot)
+    (p : ChoiceRelation.Partial.Reduction) : Bool :=
+  if slots.isEmpty then Layout.room frame p else
+  let sizes := ChoiceRelation.Port.sizes slots
+  decide (p.sizes.sum + sizes.sum ≤ 4095) &&
+    Layout.room frame {p with sizes := p.sizes ++ sizes
+                              tests := p.tests ++ ChoiceRelation.Port.tests p.sizes.length slots}
+
 inductive Tier where
   | immediate
   | resolved
-  | guarded (checks : List Demand)
+  | guarded (checks : List Demand) (frame : Nat) (slots : List ChoiceRelation.Port.Slot)
 
 def Tier.checks : Tier → List Demand
-  | .guarded cs => cs
+  | .guarded cs _ _ => cs
   | _ => []
-
-private def resolvedTier (rows : List Row) : Tier :=
-  match demands rows with
-  | [] => .resolved
-  | cs => .guarded cs
 
 def Tier.lower : Tier → Nat → List ChoiceRelation.Resolved.Data →
     Option ChoiceRelation.Partial.Reduction
   | .immediate => ChoiceRelation.Immediate.lower
   | .resolved => ChoiceRelation.Resolved.lower
-  | .guarded cs => fun base data => ChoiceRelation.Resolved.pairLower base data
-      (cs.filterMap Demand.single) (cs.filterMap Demand.pair)
+  | .guarded cs frame slots => fun base data => ChoiceRelation.Resolved.pairLower base data
+      (cs.filterMap Demand.single) (cs.filterMap Demand.pair) (fits frame slots)
 
 structure Layout (start : Nat) where
   tier : Tier
@@ -595,21 +605,22 @@ structure Layout (start : Nat) where
   reduced : ChoiceRelation.Partial.Reduction
   lowered : tier.lower (Label.base start) (factors rows) = some reduced
 
-def Layout.room (frame : Nat) (p : ChoiceRelation.Partial.Reduction) : Bool :=
-  ChoiceRelation.preflight p.sizes p.tests &&
-    let cost := ChoiceRelation.price p.sizes (ChoiceRelation.clauses p.sizes p.tests)
-    decide (cost.1 + frame ≤ 4096 ∧ cost.2 ≤ 16384)
-
 def directRows (rs : List Row) : List Row := rs.map (List.filter Candidate.direct)
 
 -- Placement depends only on public dimensions. Keep the complete
 -- table if possible, otherwise retain the entire direct sublanguage.
 -- No choice of inputs, proof search or graph replay enters here.
-private def wide (frame start : Nat) (rs : List Row) : Option (Layout start) := do
-  let tier := resolvedTier rs
-  let ⟨p,h⟩ ← (tier.lower (Label.base start) (factors rs)).attach
-  guard (Layout.room frame p)
-  return ⟨tier,rs,p,h⟩
+private def wide (frame start : Nat) (rs : List Row)
+    (slots : List ChoiceRelation.Port.Slot := []) : Option (Layout start) := do
+  match demands rs with
+  | [] =>
+    let ⟨p,h⟩ ← (Tier.resolved.lower (Label.base start) (factors rs)).attach
+    guard (fits frame slots p)
+    return ⟨.resolved,rs,p,h⟩
+  | cs =>
+    let tier := Tier.guarded cs frame slots
+    let ⟨p,h⟩ ← (tier.lower (Label.base start) (factors rs)).attach
+    return ⟨tier,rs,p,h⟩
 
 def place (frame start : Nat) (expanded : Bool) (all : List Row) : Option (Layout start) := do
   if expanded then
@@ -1166,14 +1177,10 @@ private def checkCost (rows : List Row) : Nat := Id.run do
   return cost
 
 private def portWide (frame start : Nat) (rows : List Row) : Option (Layout start) := do
-  let tier := resolvedTier rows
-  let ⟨p,h⟩ ← (tier.lower (Label.base start) (factors rows)).attach
-  guard (compatible rows p)
-  let slots := ports rows
-  guard (Layout.room frame {p with
-    sizes := p.sizes ++ ChoiceRelation.Port.sizes slots
-    tests := p.tests ++ ChoiceRelation.Port.tests p.sizes.length slots})
-  return ⟨tier,rows,p,h⟩
+  let slots ← ChoiceRelation.Port.checkedLayout (dimensions rows)
+  let p ← wide frame start rows slots
+  guard (compatible rows p.reduced)
+  return p
 
 namespace Numerals
 open Applications (Work pay)

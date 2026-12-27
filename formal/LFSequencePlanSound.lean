@@ -379,7 +379,7 @@ theorem Target.guarded_ports {source path : String} (t : Target source path)
   cases kind : t.problem.tier with
   | immediate => contradiction
   | resolved => exact kept
-  | guarded checks =>
+  | guarded checks _ _ =>
     have ordered := t.problem.lowered
     have active := t.problem.activation
     rw [kind] at ordered active
