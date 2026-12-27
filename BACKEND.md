@@ -70,14 +70,19 @@ For [several bindings or typed queries](#event-rows-for-several-bindings),
 the same commands use `NO-EVENTS-3`. A single explicit LF binding
 also uses that format if the signature or goal has a braced object
 parameter such as `{0 x : a}`, a named erased function such as
-`(0 f : a -o a)`, or a family indexed by an object such as
-`p : a -> type` for a declared type `a`. An unused declaration counts.
-Regenerate tables for such sources with `--events`, even when the
-proof graph is unchanged.
+`(0 f : a -o a)`, or a family whose kind needs more than the two
+ordinary parameter forms. Version 2 represents only anonymous
+`nat ->` and `type ->` parameters on the way to `type`. A family
+such as `p : a -> type` for a declared type `a`, `p : (0 i : nat) -> type`
+or `p : {0 t : type} -> nat -> type` uses version 3.
 
-A named erased object such as `(0 x : a)`, an erased `nat` index,
-a type parameter or a natural-indexed motive alone keeps the original
-format. Each line after `NO-EVENTS-2` has seven fields.
+An unused declaration counts. Regenerate tables for such sources
+with `--events`, even when the proof graph is unchanged. In an
+ordinary object signature, a named erased object such as `(0 x : a)`,
+an erased natural, a type parameter or a natural-indexed motive
+alone keeps the original format.
+
+Each line after `NO-EVENTS-2` has seven fields.
 
 ```
 rule code environment type left right footprint
@@ -195,6 +200,7 @@ syntax pays for its own use.
 | `arg 0 child`, `arg 2 child` | Erased or unrestricted argument. |
 | `bind 1 child` | Discharge a linear binder. |
 | `seq left right` | Use the function and then its argument. |
+| `alt left right` | Check both arms of an additive pair in the same linear context. |
 | `root slot goal term flow` | Finish one binding or query at its original graph positions. |
 
 Rows start at one after the header, including every `root` row.
@@ -205,6 +211,11 @@ identify answers without adding globals. `goal` and `term` are the
 two graph offsets on the original `bind` or `check` line plus one. The table
 ends with a newline. `--verify-events` checks the exact rows against
 the source and graph.
+
+An internal `fst` or `snd` keeps the usage of both arms. Each arm
+of a live pair must spend the same linear inputs. The graph records
+the selector, so changing `fst` to `snd` can change the public plan
+even when the event rows are identical.
 
 For an [open query](LF.md#checking-a-proof-relative-to-declarations),
 the graph names both the pattern and the actual goal. For instance,

@@ -1915,6 +1915,37 @@ def linked_events():
         proof.unlink()
 
 
+def projected_events():
+    # A linear binding and a callback share one pair node. Each use
+    # checks its own binder, at a in the binding and b in the query.
+    source, rows = root / "shared.no", root / "shared.rows"
+    source.write_text("a : type\nb : type\ntoken : type\nwrap : (b -o b) -o token\n"
+                      "%synth identity : a -o a\n%query token\n")
+
+    def trace(left, right):
+        term.write_text(f"identity = i => {left} <i,i>\n"
+                        f"%check (wrap (j => {right} <j,j>)) : token\n")
+        graph = run(check, "--compile-proof", term, source)
+        assert graph.count(b"\npair ") == 1
+        dag.write_bytes(graph)
+        events = run(check, "--events", dag, source)
+        assert events.count(b"\nalt ") == 2
+        rows.write_bytes(events)
+        return graph, run(lean, "--event-values", rows, dag, source)
+
+    # Exchanging projections preserves usage but changes the public graph.
+    other, same = trace("snd", "fst")
+    graph, words = trace("fst", "snd")
+    assert graph != other and words == same
+    run(projection, "--prove-gold-events", "plain", dag, source, rows, proof)
+    rows.unlink()
+    args = ("--verify-gold-events", "plain", dag, source, proof)
+    run(projection, *args)
+    dag.write_bytes(other)
+    run(projection, *args, reject=True)
+    proof.unlink()
+
+
 def open_query_events():
     source, rows = root / "repeat.no", root / "repeat.rows"
     declarations = "a : type\nx : a\ny : a\np : a -> a -> type\n"
@@ -1997,6 +2028,7 @@ with tempfile.TemporaryDirectory() as tmp:
     plan, term, dag, proof = (root / name for name in ("plan", "term", "graph", "proof"))
     event_proofs()
     linked_events()
+    projected_events()
     open_query_events()
     certified_events()
 

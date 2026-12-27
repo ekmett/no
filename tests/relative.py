@@ -71,6 +71,18 @@ with tempfile.TemporaryDirectory() as tmp:
         lines[lines.index(row):lines.index(row)+1] = [replacement] if replacement else []
         return "\n".join(lines) + "\n"
 
+    # A projected pair is checked in the original single signature.
+    # Switching the side changes its type. Both arms must use the
+    # same linear variables, including the unselected arm.
+    atoms = "a : type\nb : type\nx : a\ny : b\n"
+    text = atoms + "%synth use : a\n"
+    graph = compile_graph(text, "fst <x,y>")
+    verify(text, graph.replace("\nfst ", "\nsnd "), reject=True)
+    linear = atoms + "%synth use : a -o a\n"
+    compile_graph(linear, "i => fst <i,i>")
+    graph = compile_graph(linear.replace("-o", "->"), "i => fst <i,x>")
+    verify(linear, graph.replace("arrow w ", "arrow 1 "), reject=True)
+
     # The written zero is a hidden operand. It creates no variable
     # slot, and both N positions must share one instantiated value.
     def natural_indices():

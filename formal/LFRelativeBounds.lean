@@ -668,11 +668,18 @@ def base (σ : Signature) (once : σ.fuel = 1) (t : Raw) (fuel : Nat) :
   let ⟨(some p,left),le,ok⟩ ← infer true σ σ.locals t n | failure
   return ⟨(p,left),Nat.le_trans le (Nat.le_of_lt paid),by rw [current σ once] at ok; exact ok⟩
 
+-- A failed preflight or substitution ends the trial. A completed
+-- classification, even a mismatch, preserves only its unspent fuel.
+def tryDomain (σ : Signature) (once : σ.fuel = 1) (t : Raw) (fuel : Nat) :
+    Option {z : Option Kernel.Class × Nat // z.2 ≤ fuel ∧ σ.formed t = z.1} := do
+  let ⟨n,paid⟩ ← reserve t fuel
+  let ⟨(c,left),le,ok⟩ ← classify σ σ.locals t n
+  return ⟨(c,left),Nat.le_trans le (Nat.le_of_lt paid),by rw [current σ once] at ok; exact ok⟩
+
 def domain (σ : Signature) (once : σ.fuel = 1) (t : Raw) (fuel : Nat) :
     Paid fuel (σ.formed t) := do
-  let ⟨n,paid⟩ ← reserve t fuel
-  let ⟨(c,left),le,ok⟩ ← formation σ σ.locals t n
-  return ⟨(c,left),Nat.le_trans le (Nat.le_of_lt paid),by rw [current σ once] at ok; exact ok⟩
+  let ⟨(some c,left),le,ok⟩ ← tryDomain σ once t fuel | failure
+  return ⟨(c,left),le,ok⟩
 
 -- Each head contraction consumes the current term scan and rechecks
 -- the rebuilt term. A substitution is measured before it is copied.

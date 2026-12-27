@@ -23,6 +23,10 @@ inductive Derives : Signature → Raw → Raw → Flow → Prop where
   | decision : EventText.Subject.Replay.Decided a → Derives σ .decide a .skip
   | add : Derives σ .add (.pi .one .nat (.pi .one .nat .nat)) .skip
   | mul : Derives σ .mul (.pi .one .nat (.pi .one .nat .nat)) .skip
+  | pair : Derives σ l a u → Derives σ r b v → σ.Small a → σ.Small b →
+      Derives σ (.pair l r) (.both a b) (.alt u v)
+  | project : Derives σ p (.both a b) u →
+      Derives σ (.proj side p) (if side then a else b) u
   | app : Derives σ f (.pi q a b) u → Derives σ x a v →
       Derives σ (.app f x) (instantiate [x] 0 b) (.seq u (Quantitative.arg q v))
   -- A literal product is checked by formation only in this erased
@@ -39,6 +43,8 @@ variable {σ : Signature} {a t : Raw} {u : Flow}
 theorem Derives.has (typed : Derives σ t a u) : Has σ t a u := by
   induction typed with
   | decision ok => exact .decision ok
+  | pair _ _ _ _ left right => exact .pair left right
+  | project _ pair => exact .project pair
   | app _ _ f x => exact .app f x
   | productArg _ formed f => exact .productArg f formed
   | lam _ b => exact .lam b
@@ -267,7 +273,7 @@ theorem accepted {left} (ok : assess src dag = .ok left) :
     obtain ⟨out,rem⟩ := pair
     cases ok
     have ok := checkedGraph
-    unfold checkGraph at ok
+    unfold checkGraph checkGraphWith at ok
     simp only [List.size_toArray] at ok
     split at ok <;> try contradiction
     rename_i g decoded

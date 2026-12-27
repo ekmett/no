@@ -1143,10 +1143,12 @@ cargo test --locked --release --features bench -p no --lib lf_parse::modules::te
 The [indexed example](../LF.md#checking-a-proof-relative-to-declarations)
 checks an ordinary graph and two addressed choices with
 `no-lean --verify-relative SOURCE DAG`. For an accepted pair,
-the [certificate](LFRelativeSound.lean) gives a derivation for the
-decoded term at the source goal under the declared signature.
-`Certificate.typed` gives `Subject.Replay.Has`, with the same usage
-flow `u` that satisfies `Usage.run u [] = some []`. Opaque globals
+the [ordinary certificate](LFRelativeSound.lean) or the
+[internal additive certificate](LFRelativeChainSound.lean) gives a
+derivation for the decoded term at the source goal under the declared
+signature. `Certificate.typed` and `Additive.typed` give
+`Subject.Replay.Has`, with the same usage flow `u` that satisfies
+`Usage.run u [] = some []`. Opaque globals
 remain assumptions. This judgment concerns the supplied graph and
 Lean's reading of the source. It makes no claim about search order
 or general agreement with Rust elaboration.
@@ -1166,6 +1168,15 @@ Grades and the distinction between `pi`, `implicit` and `arrow` must
 match, including inside domains. Of the [built-ins](LFRelativeBuiltins.lean)
 `nat`, `int`, `of_nat` and `void`, only `void` unfolds. A reference to it
 requires its exact definition with an erased result parameter.
+
+For a single judgment, [`Sequence.single`](LFRelativeChain.lean)
+preserves every original success and its exact remaining allowance.
+`singleTerm_unchanged` gives the same result on terms without
+internal pairs or projections. Only a completed typing mismatch can
+spend the remaining allowance on [conversion](LFRelativeConversion.lean).
+It must infer both arms at small object types in the same context.
+A projection keeps the usage of both arms, even though its type
+comes from the selected arm.
 
 When an [application](../LF.md#applying-a-proof-of-void) needs another
 binder, the checker first uses any explicit product still in the
@@ -1233,9 +1244,10 @@ canonical unsigned decimal with a value below `2^256`. The
 decoding. [`Syntax.natural_graph`](LFRelativeSlots.lean) proves exact
 agreement with a `num` leaf in the public graph. A literal occupies no
 query variable slot and contributes no live use. For one binding the
-[clear checker](LFRelativeChain.lean) keeps its original judgment
-whenever the original source parser succeeds. Otherwise it reads the
-whole schedule with `parseAny`. [`projected_file`](LFSequencePlanSound.lean)
+[clear checker](LFRelativeChain.lean) keeps the same source and graph
+readers whenever the original source parser succeeds. Otherwise it
+reads the whole schedule with `parseAny`.
+[`projected_file`](LFSequencePlanSound.lean)
 shows that every graph projected in this second case also passes the
 clear checker.
 
@@ -2154,9 +2166,13 @@ interpreting the graph. For [several bindings or typed queries](#several-binding
 the same commands use [`NO-EVENTS-3`](../BACKEND.md#event-rows-for-several-bindings).
 For a single explicit binding the selector also checks every product
 in the source, including unused declarations. Braced object parameters,
-named erased functions and families with object indices select the
-sequence format. A family over only naturals and types keeps its
-original index rules. A failed check cannot change the selected format.
+named erased functions and family parameters outside the index
+grammar select the sequence format. [`EventRoute.indexParameter_iff`](LFRelativeJoint.lean)
+identifies the anonymous arrows represented by the two existing
+family codes. Their domains and grades are `nat` with unrestricted
+use and `type` with zero use. Named and implicit parameters in a
+family kind retain their original tags in the sequence judgment.
+A failed check cannot change the selected format.
 The host checks each term under the preceding definitions. `--verify-events`
 checks the canonical rows and an empty-to-empty usage run for every
 binding and query. The planner derives the [joint flow](LFRelativeJointFlow.lean)

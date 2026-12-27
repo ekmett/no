@@ -371,8 +371,43 @@ theorem accepted (ok : assess src dag = .ok left) :
 #print axioms Certificate.binding
 #print axioms accepted
 
+-- The additional single-judgment case uses the same exact source,
+-- graph and source signature, including all unused declarations.
+structure Additive (src dag : String) (s : Source)
+    (g : EventText.Subject.Graph) (u : Flow) : Prop where
+  parsed : LFRelative.Parsed src s
+  valid : ValidSource s
+  decoded : LFRelative.read s dag = some g
+  graph : LFRelative.Authenticated s dag g
+  scope : InScope s.decls.length g.term
+  mismatch : s.signature.check s.goal g.term true = none
+  additive : usesAdditive g.term
+  derivation : Derives s.signature g.term s.goal u
+  usage : Usage.run u [] = some []
+
+theorem Additive.typed {s : Source} {g : EventText.Subject.Graph} {u : Flow}
+    (ok : Additive src dag s g u) : Has s.signature g.term g.goal u := by
+  rw [ok.graph.goal]
+  exact ok.derivation.has
+
+theorem singleTerm_ok {a t : Raw} {u : Flow}
+    (ok : singleTerm rows a t fuel = some (u,left)) :
+    let σ := arrayPrefix rows rows.size
+    left < fuel ∧ Derives σ t a u ∧
+      (σ.check a t true = some u ∨ (σ.check a t true = none ∧ usesAdditive t)) := by
+  obtain ⟨⟨⟨out,m⟩,attempt⟩,_,done⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_,_,typed,less⟩ := attemptAt_ok attempt
+  cases out with
+  | some flow => cases done; exact ⟨less,LFRelative.derive typed,.inl typed⟩
+  | none =>
+    obtain ⟨⟨n,cost⟩,_,rest⟩ := Option.bind_eq_some_iff.mp done
+    obtain ⟨_,visible,rest⟩ := Option.bind_eq_some_iff.mp rest
+    obtain ⟨⟨_,lt,proof⟩,_,eq⟩ := Option.bind_eq_some_iff.mp rest
+    cases eq
+    exact ⟨Nat.lt_trans lt (Nat.lt_trans cost less),proof,.inr ⟨typed,by simpa [guard] using visible⟩⟩
+
 def Evidence (src dag : String) :=
-  (∃ s g u, LFRelative.Certificate src dag s g u) ∨
+  (∃ s g u, LFRelative.Certificate src dag s g u ∨ Additive src dag s g u) ∨
     (LFRelative.parse src = none ∧ ∃ s rs us, Certificate src dag s rs us)
 
 theorem source_sound (ok : checkSource src dag = .ok left) : Evidence src dag := by
@@ -380,9 +415,34 @@ theorem source_sound (ok : checkSource src dag = .ok left) : Evidence src dag :=
   | none =>
     rw [checkSource,parsed] at ok
     exact .inr ⟨parsed,(accepted ok).2⟩
-  | some h =>
-    rw [single parsed] at ok
-    exact .inl (LFRelative.sound_left ok)
+  | some s =>
+    rw [checkSource,parsed] at ok
+    simp only [bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    rename_i n ready
+    split at ok <;> try contradiction
+    rename_i result graph
+    unfold checkGraphWith at graph
+    simp only [List.size_toArray] at graph
+    split at graph <;> try contradiction
+    rename_i g decoded
+    split at graph <;> try contradiction
+    rename_i localRefs
+    split at graph <;> try contradiction
+    rename_i u rest checked
+    split at graph <;> try contradiction
+    rename_i usage
+    have pass := singleTerm_ok checked
+    simp only [List.size_toArray,Source.array_eq] at pass
+    refine .inl ⟨s,g,u,?_⟩
+    rcases pass with ⟨_,typed,strict|⟨miss,add⟩⟩
+    · exact .inl ⟨LFRelative.parse_iff.mp parsed,validSource ready,decoded,
+        LFRelative.authenticated decoded,inScope_iff.mp localRefs,strict,typed,usage⟩
+    · exact .inr ⟨LFRelative.parse_iff.mp parsed,validSource ready,decoded,
+        LFRelative.authenticated decoded,inScope_iff.mp localRefs,miss,add,typed,usage⟩
+
+#print axioms Additive.typed
+#print axioms singleTerm_ok
 
 theorem file_sound {path raw : String} (ok : file path raw dag = .ok left) :
     ∃ code, Literate.source path raw = .ok code ∧ raw.utf8ByteSize = code.utf8ByteSize ∧

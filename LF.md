@@ -3212,9 +3212,14 @@ Lean compares the two arguments to `observe` by reducing `step v` to
 and a hidden one in braces. The reader requires every hidden argument
 explicitly. A lambda parameter has no written type here, so it can be
 passed as a value but cannot head an application. For a single
-binding, `--verify-relative` keeps the original checker whenever its
-source grammar applies. A lambda in a source type selects the
-sequence reader even for one binding.
+binding, `--verify-relative` keeps the original source and graph
+readers whenever that source grammar applies. A lambda in a source
+type selects the sequence reader even for one binding.
+
+In a submitted proof, `i => fst <i,i>` checks at `a -o a`. Both arms
+of the pair must account for the linear input, so `i => fst <i,x>`
+fails at that type even when `x : a` is available. The checker infers
+the types of both arms. This adds no pair types to the source grammar.
 
 #### One plan for both receipt proofs
 

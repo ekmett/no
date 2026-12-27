@@ -182,10 +182,87 @@ private def decision (σ : Signature) (goal : Raw) (fuel : Nat) :
     failure
   | _ => failure
 
+-- A checked argument can leave a redex inside an inferred index.
+-- Expose heads under the original binders. Each step pays for its
+-- input and substitutions. The final domain check reserves the result.
+private def domainReduct (σ : Signature) (once : σ.fuel = 1) :
+    Nat → (t : Raw) → (fuel : Nat) →
+      Option {z : Raw × Nat // z.2 ≤ fuel ∧ Eliminators.Forward σ.env t z.1}
+  | 0,_,_ => none
+  | depth+1,t,fuel => do
+    let ⟨(a,n),le,path⟩ ← indexHead σ once t fuel
+    match shape : a with
+    | .app f x =>
+      let ⟨(g,m),first,fn⟩ ← domainReduct σ once depth f n
+      let ⟨(y,k),rest,arg⟩ ← domainReduct σ once depth x m
+      return ⟨(.app g y,k),Nat.le_trans rest (Nat.le_trans first le),by
+        subst a; exact .trans path (.app fn arg)⟩
+    | .pi q x y =>
+      let ⟨(b,m),first,dom⟩ ← domainReduct σ once depth x n
+      let ⟨(c,k),rest,cod⟩ ← domainReduct σ once depth y m
+      return ⟨(.pi q b c,k),Nat.le_trans rest (Nat.le_trans first le),by
+        subst a; exact .trans path (.pi dom cod)⟩
+    | .lam b =>
+      let ⟨(c,m),less,body⟩ ← domainReduct σ once depth b n
+      return ⟨(.lam c,m),Nat.le_trans less le,by subst a; exact .trans path (.lam body)⟩
+    | other => return ⟨(other,n),le,path⟩
+
+-- The original pair type was prepaid. Keep a successful strict
+-- classification. Only a completed mismatch can use the residual
+-- allowance to prove smallness at a reduct.
+private def small (σ : Signature) (once : σ.fuel = 1) :
+    (t : Raw) → (fuel : Nat) →
+      Option {n : Nat // n ≤ fuel ∧ ∃ a, Eliminators.Forward σ.env t a ∧ σ.Small a}
+  | .both a b,fuel => do
+    let ⟨n,le,left⟩ ← small σ once a fuel
+    let ⟨m,lt,right⟩ ← small σ once b n
+    return ⟨m,Nat.le_trans lt le,by
+      obtain ⟨x,r,l⟩ := left
+      obtain ⟨y,s,h⟩ := right
+      exact ⟨_,.both r s,.both l h⟩⟩
+  | t,fuel => do
+    let ⟨(c,n),le,ok⟩ ← Meter.tryDomain σ once t fuel
+    match c with
+    | some .object => return ⟨n,le,t,.refl,.formed ok⟩
+    | some .kind => failure
+    | none =>
+      let ⟨(a,m),less,path⟩ ← domainReduct σ once 256 t n
+      let ⟨(.object,k),bound,valid⟩ ← Meter.domain σ once a m | failure
+      return ⟨k,Nat.le_trans bound (Nat.le_trans less le),a,path,.formed valid⟩
+
+-- The same index syntax can have a different type at the next
+-- occurrence. Verify the threshold on the original allowance.
+#guard Id.run do
+  let σ := arrayPrefix #[⟨"a",.universe,[]⟩,⟨"p",.pi .many (.atom 3) .universe,["arrow"]⟩] 2
+  let good := {σ with locals := [(.one,.atom 3)]}
+  let bad := {σ with locals := [(.one,.nat)]}
+  let x := Raw.proj true (.pair (.var 0) (.num 1))
+  let t := Raw.app (.atom 4) (.app (.lam (.var 0)) x)
+  let some done := small good rfl t 2048 | return false
+  let used := 2048 - done.val
+  return (small good rfl t used).isSome && (small good rfl t (used-1)).isNone &&
+    (small bad rfl t 2048).isNone
+
 mutual
 private def synth (σ : Signature) (once : σ.fuel = 1) (t : Raw) (fuel : Nat) :
     Typed σ t fuel :=
   match t with
+  | .pair l r => do
+    let ⟨((a,u),n),lcost,left⟩ ← synth σ once l fuel
+    let ⟨((b,v),m),rcost,right⟩ ← synth σ once r n
+    let ⟨k,bound⟩ ← Meter.reserve (.both a b) m
+    let ⟨j,lc,la⟩ ← small σ once a k
+    let ⟨i,rc,rb⟩ ← small σ once b j
+    return ⟨((.both a b,.alt u v),i),by omega,by
+      obtain ⟨x,ax,sx⟩ := la
+      obtain ⟨y,by',sy⟩ := rb
+      exact .convert (.pair (.convert left ⟨x,ax,.refl⟩) (.convert right ⟨y,by',.refl⟩) sx sy)
+        ⟨_,.refl,.both ax by'⟩⟩
+  | .proj side p => do
+    let ⟨((ty,u),left),le,typed⟩ ← synth σ once p fuel
+    match shape : ty with
+    | .both a b => return ⟨((if side then a else b,u),left),le,by subst ty; exact .project typed⟩
+    | _ => failure
   | .app f x => do
     let ⟨((ty,u),n),a,fn⟩ ← synth σ once f fuel
     let ⟨(q,dom,cod,m),b,path⟩ ← product σ once ty n

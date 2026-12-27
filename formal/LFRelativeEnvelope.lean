@@ -172,7 +172,7 @@ theorem readback {source path : String} (t : Target source path)
 private theorem prechecked {s : Source} {dag : String} {left rest : Nat}
     {g : EventText.Subject.Graph} (ok : checkGraph s dag left = .ok (g,rest)) :
     Fits g.term := by
-  unfold checkGraph at ok
+  unfold checkGraph checkGraphWith at ok
   simp only [List.size_toArray] at ok
   split at ok <;> try contradiction
   split at ok <;> try contradiction

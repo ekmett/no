@@ -98,6 +98,27 @@ fn operands(k: &mut Kernel, left: &mut usize) -> Result<(), String> {
     k.check_budget()
 }
 
+// The evidence bound does not bound its inferred types. Count the
+// implicit With node and both expanded operands before building it.
+fn pair_type(k: &mut Kernel, a: Id, b: Id) -> Result<Id, String> {
+    let mut todo = vec![(a, 2), (b, 2)];
+    let mut remaining = NODES - 1;
+    while let Some((id, depth)) = todo.pop() {
+        if depth > MAX_CHECK_DEPTH || remaining == 0 {
+            return Err("expanded linked pair type too large".into());
+        }
+        remaining -= 1;
+        k.tick()?;
+        let mut node = k.node(id);
+        let mut i = 0;
+        while let Some((child, _)) = node.child(i) {
+            todo.push((*child, depth + 1));
+            i += 1;
+        }
+    }
+    Ok(k.push(Node::With(a, b)))
+}
+
 struct Tape<'a> {
     stream: Stream<'a>,
     rows: usize,
@@ -201,6 +222,25 @@ impl Tape<'_> {
                     child
                 };
                 Ok((row, ty))
+            }
+            // The certificate check has already required equal usage
+            // in the two branches. Both infer their types and visit
+            // the same lexical context, even for a shared graph edge.
+            Node::Pair(x, y) => {
+                let (left, a) = self.occurrence(k, globals, x, None, locals)?;
+                let (right, b) = self.occurrence(k, globals, y, None, locals)?;
+                let ty = pair_type(k, a, b)?;
+                let row = self.row(k, format_args!("alt {left} {right}"))?;
+                Ok((row, ty))
+            }
+            Node::Proj(first, pair) => {
+                let (row, ty) = self.occurrence(k, globals, pair, None, locals)?;
+                let Node::With(a, b) = k.node(ty) else {
+                    return Err("expected an additive pair in linked event".into());
+                };
+                // The graph retains the selector. The event still pays
+                // for both branches of the operand.
+                Ok((row, if first { a } else { b }))
             }
             Node::App(f, x) => {
                 let (left, ty) = self.occurrence(k, globals, f, None, locals)?;
@@ -491,8 +531,12 @@ fn bounded(k: &mut Kernel, term: Id, globals: &Globals) -> Result<(), String> {
                 locals.push(Some(f));
                 stack.extend([(f, true, depth), (x, true, depth + 1)]);
             }
-            // An erased product has one skip row, so its interior cannot
-            // supply an occurrence at which to validate a decision.
+            // An erased product has one skip row. Its type syntax
+            // cannot introduce proof-only alternatives or decisions.
+            Node::Pair(x, y) if !under_product => {
+                stack.extend([(x, false, depth), (y, false, depth)])
+            }
+            Node::Proj(_, x) if !under_product => stack.push((x, false, depth)),
             Node::Decide if !under_product => (),
             Node::Var(_) | Node::Type => (),
             Node::Const if globals.contains_key(&i) => (),

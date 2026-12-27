@@ -70,19 +70,75 @@ def assess (src dag : String) : Except Failure Nat := do
 
 def verify (src dag : String) := (assess src dag).isOk
 
--- The public source selects a single judgment before a graph is
--- opened. It keeps the original checker, including failure behavior.
+-- A strict success keeps its original cost. Only a completed mismatch
+-- may spend the remainder checking a graph with internal additives.
+def usesAdditive : Raw → Bool
+  | .pair .. | .proj .. => true
+  | .app f x => usesAdditive f || usesAdditive x
+  | .lam b => usesAdditive b
+  | _ => false
+
+def singleTerm (rows : Array Entry) (a t : Raw) (fuel : Nat) : Option (Flow × Nat) := do
+  let σ := arrayPrefix rows rows.size
+  let ⟨(out,left),attempt⟩ ← (attemptAt σ a t fuel).attach
+  match out with
+  | some u => return (u,left)
+  | none =>
+    let ⟨n,_⟩ ← Meter.reserve t left
+    guard (usesAdditive t)
+    return (← Conversion.check σ (attemptAt_ok attempt).1 a t n).val
+
+theorem singleTerm_exact {rows : Array Entry} {a t : Raw} {fuel left : Nat} {u : Flow}
+    (ok : check rows a t fuel true = some (u,left)) : singleTerm rows a t fuel = some (u,left) := by
+  rw [← checkAt_array,← attemptAt_exact] at ok
+  simp [singleTerm,ok,Option.attach]
+
+theorem singleTerm_unchanged {rows : Array Entry} {a t : Raw} {fuel : Nat}
+    (plain : usesAdditive t = false) : singleTerm rows a t fuel = check rows a t fuel true := by
+  rw [← checkAt_array]
+  cases hit : attemptAt (arrayPrefix rows rows.size) a t fuel with
+  | none => simp [singleTerm,checkAt,Option.attach,hit]
+  | some result =>
+    obtain ⟨out,n⟩ := result
+    cases out <;> simp [singleTerm,checkAt,Option.attach,hit,plain,guard]
+    cases Meter.reserve t n <;> rfl
+
+#print axioms singleTerm_unchanged
+
+-- Source selection, declaration formation and graph decoding are fixed
+-- before any term is checked. Never retry with another source reader.
 def checkSource (src dag : String) :=
   match LFRelative.parse src with
   | none => assess src dag
   | some s => do
     let left ← sourceMeter s
-    let (_,rest) ← checkGraph s dag left
+    let (_,rest) ← checkGraphWith singleTerm s dag left
     return rest
 
-theorem single {src dag : String} {s : Source} (parsed : LFRelative.parse src = some s) :
-    checkSource src dag = LFRelative.assess src dag := by
-  rw [checkSource,LFRelative.assess,parsed]
+theorem single {src dag : String} {s : Source} {left : Nat}
+    (parsed : LFRelative.parse src = some s)
+    (ok : LFRelative.assess src dag = .ok left) :
+    checkSource src dag = .ok left := by
+  simp only [checkSource,LFRelative.assess,parsed,bind,Except.bind] at ok ⊢
+  split at ok <;> try contradiction
+  rename_i m _
+  split at ok <;> try contradiction
+  rename_i out old
+  obtain ⟨g,n⟩ := out
+  cases ok
+  have keep : checkGraphWith singleTerm s dag m = .ok (g,n) := by
+    unfold checkGraph checkGraphWith at old
+    unfold checkGraphWith
+    simp only [List.size_toArray] at old ⊢
+    split at old <;> try contradiction
+    rename_i graph found
+    split at old <;> try contradiction
+    rename_i references
+    split at old <;> try contradiction
+    rename_i u rest checked
+    simpa only [found,references,singleTerm_exact checked] using old
+  rw [keep]
+  rfl
 
 #print axioms single
 

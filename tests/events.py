@@ -406,6 +406,24 @@ def terminal_queries():
         else:
             assert "\n" + wrapper in rows
 
+    # A family parameter retains its grade and visibility. The plain
+    # arrows have v2 parameter codes, but an erased pi is a distinct kind.
+    for kind, field in (("nat -> type", "1"), ("type -> nat -> type", "a 1")):
+        source.write_text(f"a : type\np : {kind}\nkey : p {field}\n%synth use : p {field}")
+        trace(source, "use = key")
+
+    for kind, field, tag in (("(0 i : nat) -> type", "1", "pi"),
+                             ("{0 i : nat} -> type", "{1}", "implicit"),
+                             ("{0 t : type} -> nat -> type", "{a} 1", "implicit")):
+        sig = f"a : type\nx : a\np : {kind}\n"
+        source.write_text(sig + f"key : p {field}\n%synth use : p {field}")
+        graph, rows = replay("use = key")
+        other = "pi" if tag == "implicit" else "implicit"
+        reject_graph(rows, graph.replace(f"{tag} 0 ", f"{other} 0 ", 1))
+        reject_graph(rows, graph.replace(f"{tag} 0 ", f"{tag} 1 ", 1))
+        source.write_text(sig + "%synth use : a")
+        replay("use = fst <x,x>")
+
     # A declaration alone selects the grammar. The same reachable
     # graph has its original v2 derivation without that declaration.
     unused = "u : type\nunused : {0 f : u -o u} -> u\n"
@@ -436,6 +454,50 @@ def terminal_queries():
     reject(rows.replace("bind 1 ", "arg 0 ", 1))
     source.write_text(unused + "p : nat -> type\nk : (0 n : nat) -> p n\n%synth use : p 3")
     outside_fragment("use = k (add 1 2)")
+
+    # Projections keep the usage of the entire pair. The same rows
+    # can describe two selectors, but each plan binds its own graph.
+    atoms = "a : type\nx : a\ny : a\n"
+    source.write_text(atoms + "%query a")
+    first, rows = replay("%check fst <x,y> : a")
+    if lean:
+        public = root / "first.plan"
+        values = root / "first.values"
+        public.write_text(run(lean, "--event-plan", dag, source))
+        values.write_text(run(lean, "--event-values", table, dag, source))
+        run(lean, "--link-events", dag, source, public, values)
+    second, same = replay("%check snd <x,y> : a")
+    assert first != second and rows == same
+    if lean:
+        run(lean, "--link-events", dag, source, public, values, reject=True)
+    replay("%check snd <y,fst <x,x>> : a")
+
+    # One shared variable is read in both arms at the same linear
+    # rank, crossing a reusable binder. Both branches must spend it.
+    source.write_text(atoms + "wrap : (a -> a) -o a\n%synth use : a -o a\n%query a")
+    graph, rows = replay("use = i => wrap (j => fst <i,i>)\n%check x : a")
+    assert graph.count("\nvar 1\n") == 1 and rows.splitlines().count("read 0") == 2
+    reject(change(rows, "alt", 2, lambda arm: arm[1]))
+    reject(rows.replace("alt ", "seq ", 1))
+
+    source.write_text(atoms + "take : (0 z : a) -> a\n%synth use : (0 i : a) -> a\n%query a")
+    _, rows = replay("use = i => take (snd <i,i>)\n%check x : a")
+    assert "\nblocked\nblocked\nalt " in rows and "\narg 0 " in rows
+    reject(rows.replace("blocked", "skip", 1))
+
+    # Selecting the arm that uses i does not excuse the other arm.
+    source.write_text(atoms + "%synth use : a -> a\n%query a")
+    graph, rows = replay("use = i => fst <i,x>\n%check x : a")
+    source.write_text(atoms + "%synth use : a -o a\n%query a")
+    dag.write_text(graph.replace("arrow w ", "arrow 1 ", 1))
+    run(checker, "--verify-proof", dag, source, reject=True)
+    run(checker, "--events", dag, source, reject=True)
+    # Match the new syntax exactly, including both unequal footprints.
+    rows = rows.replace("skip\n", "read 0\n", 1).replace("alt 1 2\n", "alt 1 2\nbind 1 3\n")
+    rows = re.sub(r"(root \d+ \d+ \d+ )([0-9]+)", lambda m: m[1] + str(int(m[2])+1), rows)
+    reject(rows)
+    if lean:
+        run(lean, "--event-values", table, dag, source, reject=True)
 
     # Query slots follow every declaration. Each terminal uses a fresh
     # grade scope even for one shared lambda or a repeated proof root.
@@ -553,6 +615,14 @@ def terminal_queries():
         tag, actual, child = flow[int(arg)].split()
         assert tag == "arg" and int(actual) == grade
         return int(fn), int(child)
+
+    # Even an unselected pair member must have an object type.
+    # Here substitution puts a projection or beta redex in its index.
+    source.write_text("a : type\nx : a\np : a -> type\nmake : (0 i : a) -> p i\n"
+                      "apply : (0 f : a -o a) -> p (f x)\n%query a")
+    graph, rows = replay("%check fst <x,make (fst <x,1>)> : a")
+    reject_graph(rows, graph.replace("fst ", "snd ", 1))
+    replay("%check fst <x,apply (i => i)> : a")
 
     # A comparison premise and a checked function can occur together.
     # Even a reused decide node must check at each expected proposition.

@@ -382,8 +382,8 @@ impl<'a> Machine<'a> {
 
     // A kind has only first-order parameters. In a data signature,
     // check even an unused family or object against the event fragment.
-    fn parameter(&self, kind: Id) -> Option<(Id, Id)> {
-        match self.k.node(kind) {
+    fn parameter(k: &Kernel, kind: Id) -> Option<(Id, Id)> {
+        match k.node(kind) {
             Node::Pi(Qty::Many, NAT, body, Binder::Arrow) => Some((NAT, body)),
             Node::Pi(Qty::Zero, TYPE, body, Binder::Arrow) => Some((TYPE, body)),
             _ => None,
@@ -393,7 +393,7 @@ impl<'a> Machine<'a> {
     fn declaration(&mut self, id: Id) -> Result<(), String> {
         let ty = self.k.constant_type(id);
         let mut kind = ty;
-        while let Some((_, body)) = self.parameter(kind) {
+        while let Some((_, body)) = Self::parameter(self.k, kind) {
             self.k.tick()?;
             kind = body;
         }
@@ -445,7 +445,7 @@ impl<'a> Machine<'a> {
         let mut kind = self.k.constant_type(id);
         let mut prefix = 0;
         for arg in args.into_iter().rev() {
-            let (dom, cod) = self.parameter(kind).ok_or("unsupported family parameter")?;
+            let (dom, cod) = Self::parameter(self.k, kind).ok_or("unsupported family parameter")?;
             let actual = if dom == NAT {
                 self.natural(arg, scope)?
             } else {
@@ -1069,8 +1069,8 @@ impl<'a> Machine<'a> {
 }
 
 // A singleton uses the linked grammar if any source product needs a
-// braced object, an erased callback or a family indexed by an object.
-// Only type and nat parameters have ordinary first-order family roles.
+// braced object, an erased callback or a family outside the v2 grammar.
+// Even a natural or type slot must have the exact v2 grade and visibility.
 // Selection never inspects the supplied graph, rows or chosen proof.
 fn linked_roles(k: &mut Kernel, declarations: &[Id], goal: Id) -> Result<bool, String> {
     let mut todo = vec![goal];
@@ -1078,7 +1078,7 @@ fn linked_roles(k: &mut Kernel, declarations: &[Id], goal: Id) -> Result<bool, S
         todo.push(k.constant_type(id));
     }
     while let Some(mut node) = todo.pop() {
-        let mut object_index = false;
+        let mut ordinary_kind = true;
         k.tick()?;
         while let Node::Pi(q, a, b, vis) = k.node(node) {
             k.tick()?;
@@ -1093,17 +1093,15 @@ fn linked_roles(k: &mut Kernel, declarations: &[Id], goal: Id) -> Result<bool, S
                 k.tick()?;
                 end = rest;
             }
-            if end != TYPE {
-                if hidden || callback {
-                    return Ok(true);
-                }
-                object_index |= a != NAT;
+            if end != TYPE && (hidden || callback) {
+                return Ok(true);
             }
+            ordinary_kind &= Machine::parameter(k, node).is_some();
             todo.push(a);
             node = b;
         }
         match k.node(node) {
-            Node::Type if object_index => return Ok(true),
+            Node::Type if !ordinary_kind => return Ok(true),
             Node::App(f, x) => todo.extend([f, x]),
             Node::Lam(_, body) => todo.push(body),
             _ => (),

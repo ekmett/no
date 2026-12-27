@@ -62,14 +62,17 @@ def sourceMeter (s : Source) : Except Failure Nat := do
 
 -- Retain the exact graph for callers that project an assignment.
 -- A failing check never supplies a graph or a fresh allowance.
-def checkGraph (s : Source) (dag : String) (left : Nat) :
+def checkGraphWith (judge : Array Entry → Raw → Raw → Nat → Option (Usage.Flow × Nat))
+    (s : Source) (dag : String) (left : Nat) :
     Except Failure (EventText.Subject.Graph × Nat) := do
   let rows := s.decls.toArray
   let some g := read s dag | throw .graph
   unless inScope rows.size g.term do throw .graph
-  let some (u,rest) := check rows s.goal g.term left (expand := true) | throw .proof
+  let some (u,rest) := judge rows s.goal g.term left | throw .proof
   unless Usage.run u [] = some [] do throw .usage
   return (g,rest)
+
+def checkGraph := checkGraphWith (fun rows goal term left => check rows goal term left true)
 
 def assess (src dag : String) : Except Failure Nat := do
   let some s := parse src | throw .source
@@ -87,7 +90,7 @@ variable {src dag : String} {s : Source} {left rest : Nat} {g : EventText.Subjec
 
 theorem checkGraph_read (pass : checkGraph s dag left = .ok (g,rest)) :
     read s dag = some g := by
-  unfold checkGraph at pass
+  unfold checkGraph checkGraphWith at pass
   simp only [List.size_toArray] at pass
   repeat' (split at pass <;> try contradiction)
   cases pass

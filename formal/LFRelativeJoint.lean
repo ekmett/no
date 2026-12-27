@@ -31,7 +31,10 @@ private def visit : Flow → Emit Nat
     let a ← visit x
     let b ← visit y
     row s!"seq {a} {b}"
-  | .alt .. => failure
+  | .alt x y => do
+    let a ← visit x
+    let b ← visit y
+    row s!"alt {a} {b}"
 
 private def output : List Root → List Flow → Emit Unit
   | [],[] => pure ()
@@ -129,6 +132,36 @@ open LFRelative.Sequence (target)
 
 open Explicit (Raw)
 
+-- A v2 family records an ordered list of natural and type parameters.
+-- Its graph rebuilds every one as an anonymous arrow at a fixed grade.
+def indexParameter (tag : String) (q : Kernel.Grade) (a : Raw) : Bool :=
+  tag == "arrow" && ((q == .many && a == .nat) || (q == .zero && a == .universe))
+
+theorem indexParameter_iff (tag : String) (q : Kernel.Grade) (a : Raw)
+    (i : Nat) (ps : List EventText.Parameter) :
+    indexParameter tag q a ↔ tag = "arrow" ∧ ∃ p,
+      Raw.pi q a (EventText.dataFamily i ps []).kind =
+        (EventText.dataFamily i (p::ps) []).kind := by
+  simp only [indexParameter,Bool.and_eq_true,Bool.or_eq_true,beq_iff_eq]
+  apply and_congr_right
+  intro _
+  constructor
+  · rintro (⟨rfl,rfl⟩|⟨rfl,rfl⟩)
+    · exact ⟨.nat,rfl⟩
+    · exact ⟨.ty,rfl⟩
+  · rintro ⟨p,eq⟩
+    cases p with
+    | nat =>
+      change Raw.pi q a _ = .pi .many .nat _ at eq
+      cases eq
+      exact .inl ⟨rfl,rfl⟩
+    | ty =>
+      change Raw.pi q a _ = .pi .zero .universe _ at eq
+      cases eq
+      exact .inr ⟨rfl,rfl⟩
+
+#print axioms indexParameter_iff
+
 -- Read the product tags in their original preorder. The second flag
 -- distinguishes kinds ending in type, including motive parameters.
 -- Each domain and codomain is visited once.
@@ -138,10 +171,8 @@ private def roles : Raw → List String → Option (Bool × Bool × List String)
     let (right,result,ts) ← roles b ts
     let hidden := tag == "implicit" && !(q == .zero && a == .nat)
     let callback := tag == "pi" && q == .zero && (a matches .pi ..)
-    -- In a family ending in type, ordinary index parameters are
-    -- naturals. A type parameter or a motive is itself a kind.
-    let indexed := result && a != .nat
-    return (left || right || (!kind && (hidden || callback || indexed)),result,ts)
+    let family := result && !indexParameter tag q a
+    return (left || right || family || (!kind && (hidden || callback)),result,ts)
   | .pi .., [] => none
   | .app f x,ts => do
     let (left,_,ts) ← roles f ts
@@ -155,7 +186,7 @@ private def roles : Raw → List String → Option (Bool × Bool × List String)
 private def linked (d : LFRelative.Entry) :=
   (roles d.ty d.binders).any fun (required,_,rest) => required && rest.isEmpty
 
--- A single checked source can require an object binder unavailable
+-- A single checked source can require a product unavailable
 -- in the index grammar, even in a declaration unused by the proof.
 def select (code : String) :=
   (LFRelative.Sequence.parseAny code).filter fun s => s.multiple || s.decls.any linked
