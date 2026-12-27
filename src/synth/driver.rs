@@ -160,6 +160,29 @@ impl Search<'_> {
                     self.prefer_rigid(goal, &choices)?;
                 }
             }
+            if stack.is_empty()
+                && introduction.is_none()
+                && evidence.is_empty()
+                && choices.len() > 1
+            {
+                if let Some(head) = self.limits.preferred.take() {
+                    // Resolve at this root in the actual choice order.
+                    // Never reinterpret a source ordinal as a branch rank.
+                    let direct = |c: &super::Choice| match c {
+                        super::Choice::Rule(p) => {
+                            p.head == head && p.current().is_none() && p.resolve.is_none()
+                        }
+                        _ => false,
+                    };
+                    if let Some(i) = choices
+                        .iter()
+                        .take(self.source.objects.len())
+                        .position(direct)
+                    {
+                        self.address.as_mut().unwrap().0.prefer(i);
+                    }
+                }
+            }
             let Some(i) = self.select(&choices, &evidence, introduction.as_ref()) else {
                 return Ok(Step::Return(None));
             };

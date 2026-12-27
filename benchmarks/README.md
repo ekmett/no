@@ -90,8 +90,10 @@ requests and facts. Only the on-duty technician's van carries the
 serviceable instrument. `roster` chooses all three resources before
 checking the certificates. `roster-early` checks each condition as
 soon as its operands are available. Both use `--size` candidates per
-resource and support independent Lean replay. The delayed order can
-exceed the default budget. For a larger allowance, run the pair together.
+resource and support independent Lean replay. Ordinary search can
+[use earlier failures](../LF.md#following-a-path) to suggest compatible
+choices. A baseline without those hints can exhaust the default budget
+on the delayed order. For a larger allowance, run the pair together.
 
 ```sh
 python3 benchmarks/synthesis.py --synth-depth ordinary --steps 100000000 \

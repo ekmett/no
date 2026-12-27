@@ -8,6 +8,7 @@ use crate::lf_parse::{
 };
 use crate::number::{Pool, Word};
 use crate::synth::Depth;
+mod hints;
 mod queries;
 
 pub enum Export {
@@ -29,12 +30,13 @@ fn fill(
     k: &mut Kernel,
     source: Candidates<'_>,
     request: Request,
+    hint: Option<crate::lf::Id>,
     depth: Depth,
     d: &mut Decoder,
     p: &mut Pool,
 ) -> Result<Option<String>, String> {
     match request {
-        Request::Synthesize(ty) => crate::synth::path(k, source, ty, depth, d, p),
+        Request::Synthesize(ty) => crate::synth::path(k, source, ty, depth, d, p, hint),
         Request::Contrapose(f) => {
             let term = refutation::derive(k, f)?;
             crate::synth::display(k, term).map(Some)
@@ -125,7 +127,7 @@ pub fn parser(src: &str) -> Result<Parser, String> {
     Ok(Parser::new(src)?.with_discovery(Discovery {
         produce: |k, source, request| {
             preview(k, |k, d, p| {
-                fill(k, source, request, Depth::default(), d, p)
+                fill(k, source, request, None, Depth::default(), d, p)
             })?
             .ok_or_else(|| "unresolved: no inhabitant found within the synthesis bound".into())
         },
@@ -147,6 +149,9 @@ pub fn run(
 }
 
 struct Evaluation<'a> {
+    // Public first-answer discovery may prioritize a live continuation.
+    // Publication and receiver checks keep their own search policy.
+    advise: bool,
     receiver: Option<Receiver<'a>>,
     output: &'a Output,
     graph: Option<&'a mut dyn FnMut() -> Result<crate::lf_parse::CheckedStatement, String>>,
@@ -170,6 +175,7 @@ pub fn entry<'a>(
         input,
         k,
         Some(Evaluation {
+            advise: matches!(output, Output::Normal | Output::Proof(_) | Output::Witness),
             output,
             graph,
             receiver: None,
@@ -239,6 +245,7 @@ pub fn publish(
     drive(
         request,
         Some(Evaluation {
+            advise: false,
             output: &graph,
             receiver: None,
             graph: None,
@@ -261,6 +268,7 @@ fn drive(
     project: bool,
     all_queries: bool,
 ) -> Result<Option<String>, String> {
+    let advise = !all_queries && task.as_ref().is_some_and(|t| t.advise);
     let answers_for = task.as_ref().map(|t| t.output);
     let mut verifier = task.as_mut().and_then(|task| task.receiver.take());
     let mut graph = task
@@ -290,6 +298,8 @@ fn drive(
         request.proof_header()
     };
     let tail = request.has_tail();
+    let mut hints = hints::Hints::default();
+    let advise = ordinary && tail && advise;
     let mut rejected = None;
     let mut export_error = None;
     let mut accepted = false;
@@ -310,12 +320,33 @@ fn drive(
             let mut key = None;
             let mut bound = None;
             let retain = ordinary && !all && graph.is_none();
+            let mut enabled = advise;
+            let mut slot = 0;
             let attempt = request.follow(left, retain, |k, goal| match goal {
                 Obligation::Fill(source, request) => {
                     let synthesis = matches!(request, Request::Synthesize(_));
                     requested |= synthesis;
                     d.progressive = synthesis && ordinary && !all && depth.is_none();
-                    let proposal = fill(k, source, request, depth.unwrap_or_default(), d, p)?;
+                    enabled = enabled
+                        && synthesis
+                        && source.scope.is_empty()
+                        && !k.has_classes()
+                        && hints.contiguous(slot, source.objects.len());
+                    let hint = enabled
+                        .then(|| hints.hint(k, budget, source, slot))
+                        .flatten();
+                    let proposal = fill(k, source, request, hint, depth.unwrap_or_default(), d, p)?;
+                    if enabled
+                        && proposal.is_none()
+                        && !d.deferred
+                        && d.pending == 0
+                        && !d.incomplete
+                    {
+                        if let Request::Synthesize(ty) = request {
+                            hints.rejected(k, budget, source.objects, ty, slot);
+                        }
+                    }
+                    slot += 1;
                     supplied |= proposal.is_some();
                     Ok(proposal)
                 }
@@ -669,7 +700,7 @@ impl Receiver<'_> {
                     claims,
                     |k, source, request| {
                         d.progressive = matches!(request, Request::Synthesize(_));
-                        fill(k, source, request, Depth::default(), d, p)
+                        fill(k, source, request, None, Depth::default(), d, p)
                     },
                 );
                 d.restore_slice(k);
@@ -724,6 +755,7 @@ impl Verifier {
             None => (Receiver::Fixed(self), budget),
         };
         let task = Evaluation {
+            advise: false,
             output,
             graph: None,
             receiver: Some(receiver),

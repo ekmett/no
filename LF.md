@@ -1690,6 +1690,21 @@ and `%contra` also belong to the path. Queries use the completed
 signature. A failed attempt leaves no bindings behind. All attempts,
 including later checks and query work, share the walk's `--steps` budget.
 
+After a dependent `%synth` request fails, ordinary first-answer search
+can [suggest earlier choices](src/discovery/hints.rs) on a retry. The
+default command, `--proof`, `--proof-graph` and `--witness` can use these
+hints for a run of `%synth` requests with no intervening object
+declarations, opened names or registered classes. Search matches only
+the goals it reached against direct facts visible before the first
+request. For example, knowing which van carries an instrument can
+suggest a technician licensed for that van.
+
+Hints cost at most one eighth of the other work already done and at
+most one thirty-second of the walk's initial budget. They can change
+which witness wins after a failure. They preserve every alternative
+and its address, and the checker still validates the whole path.
+Explicit addresses, draws and exhaustive search skip these hints.
+
 After the first genuine choice, ordinary search gives each path a
 limited share of that budget. If a fill leads to a recursive query
 that keeps asking for the same premise, the path can yield and a

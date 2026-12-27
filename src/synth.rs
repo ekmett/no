@@ -277,6 +277,7 @@ struct Limits {
     resolution: bool,
     families: std::collections::HashMap<Id, bool>,
     support: Option<ports::Support>,
+    preferred: Option<Id>,
     credit: ports::Credit,
     globals: ports::Globals,
     watch: bool,
@@ -328,6 +329,7 @@ pub(crate) fn path(
     depth: Depth,
     d: &mut Decoder,
     p: &mut Pool,
+    preferred: Option<Id>,
 ) -> Result<Option<String>, String> {
     let census = d.census;
     let depth = depth.for_path(d);
@@ -335,6 +337,7 @@ pub(crate) fn path(
     let mut s = Search {
         limits: Limits {
             resolution: crate::relational::eligible(k, source, ty)?,
+            preferred,
             watch: census || depth != Depth::default(),
             deeper: depth.0 > DEFAULT_DEPTH,
             credit: ports::Credit::new(k),

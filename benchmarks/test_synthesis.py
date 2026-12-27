@@ -45,6 +45,30 @@ class Synthesis(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     bench.invoke([checker, "--compile-proof", text, source], 30)
 
+    def test_roster_backup(self):
+        # Rotate licenses so the technician with a direct duty certificate
+        # cannot reach the serviceable instrument. The backup needs a rule.
+        data = bench.program("roster", 3)
+        for i in range(3):
+            data = data.replace(f"licensed technician{i} van{i}",
+                                f"licensed technician{i} van{(i + 1) % 3}")
+        data = data.replace("working technician2", "working technician2\npermit : type\n"
+                            "voucher : permit\nbackup : permit -o working technician1")
+        binary = os.getenv("NO", bench.ROOT / "target/release/no")
+        checker = os.getenv("NO_CHECK", bench.ROOT / "target/release/no-check")
+        with tempfile.TemporaryDirectory() as tmp:
+            source, proof = Path(tmp) / "service.no", Path(tmp) / "backup.proof"
+            source.write_text(data)
+            self.assertIn(b"ok %synth lead = technician1",
+                          subprocess.check_output([binary, source], timeout=30).splitlines())
+            for flag in ("--proof", "--proof-graph"):
+                proof.write_bytes(subprocess.check_output([binary, flag, source], timeout=30))
+                bench.invoke([checker, "--verify-proof", proof, source], 30,
+                             b"verified 7 LF obligations\n")
+            source.write_text(data + "%query ready device\n")
+            result = subprocess.check_output([binary, "--witness", source], timeout=30)
+            self.assertEqual(result.splitlines()[0], b"ready device")
+
     def test_real_graphs(self):
         binary = os.getenv("NO", bench.ROOT / "target/release/no")
         checker = os.getenv("NO_CHECK", bench.ROOT / "target/release/no-check")

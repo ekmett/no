@@ -57,6 +57,17 @@ pub struct Candidates<'a> {
 }
 
 impl Candidates<'_> {
+    // One declaration identity comparison. A checked binding can
+    // mention an earlier object directly, without resolving its text
+    // again or normalizing arbitrary terms during a proposal.
+    pub fn binds(self, k: &Kernel, slot: usize, earlier: usize) -> bool {
+        earlier < slot
+            && self
+                .objects
+                .get(slot)
+                .is_some_and(|&id| k.definition(id) == Some(self.objects[earlier]))
+    }
+
     // A fixed operand or an abstracted motive may have been exposed by
     // unfolding a public definition. Inspect only its written syntax.
     pub fn visible(self, k: &mut Kernel, term: Id) -> Result<bool, String> {
