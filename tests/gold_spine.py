@@ -1744,8 +1744,8 @@ join : lt 1 2 -> token -> win
     run(projection, "--prove-gold-spine", "plain", source, proof, reject=True)
     assert not proof.exists()
 
-    # Forming r item py requires item to unfold directly to y. The LF
-    # query checker cannot use a chain through middle in this position.
+    # Relative replay can follow item through middle to y. A record
+    # for item = y must still open to that exact proof term.
     source.write_text("""a : type
 x : a
 y : a
@@ -1758,16 +1758,29 @@ fact : r y py
 %query r item py
 """)
     plan.write_bytes(run(lean, "--spine-plan", source))
-    for choice in ("middle", "y"):
-        term.write_text(f"middle = y\nitem = {choice}\n%check fact : (r item py)\n")
+
+    def choose_item(middle, item):
+        term.write_text(f"middle = {middle}\nitem = {item}\n%check fact : (r item py)\n")
         dag.write_bytes(run(check, "--compile-proof", term, source))
         term.unlink()
-        indirect = choice == "middle"
-        run(lean, "--verify-relative", source, dag, reject=indirect)
-        run(lean, "--spine-values", dag, source, reject=indirect)
-        if indirect:
-            issue(source, "plain", reject=True)
-            assert not proof.exists()
+        run(lean, "--verify-relative", source, dag)
+
+    choose_item("y", "y")
+    record.write_bytes(run(lean, "--spine-values", dag, source))
+    run(lean, "--link-spine", source, plan, record, dag)
+    read_caller(source)
+    choose_item("y", "middle")
+    run(lean, "--link-spine", source, plan, record, dag, reject=True)
+    record.unlink()
+
+    # Both projections have type a, but only the first makes py an
+    # inhabitant of p item. A supplied failure cannot trigger search.
+    choose_item("fst <y,x>", "middle")
+    dag.write_bytes(dag.read_bytes().replace(b"\nfst ", b"\nsnd "))
+    run(lean, "--verify-relative", source, dag, reject=True)
+    run(lean, "--spine-values", dag, source, reject=True)
+    issue(source, "plain", reject=True)
+    assert not proof.exists()
     dag.unlink()
     run(projection, "--prove-gold-spine", "plain", source, proof)
     verify(source, "plain", claim=claim)

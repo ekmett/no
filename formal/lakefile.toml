@@ -412,6 +412,7 @@ roots = [
   "LFRelativeRootsSound",
   "LFRelativeJoin",
   "LFRelativeConversion",
+  "LFRelativeObject",
   "LFRelativeCapture",
   "LFRelativePattern",
   "LFRelativeChain",

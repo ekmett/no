@@ -777,6 +777,16 @@ with tempfile.TemporaryDirectory() as tmp:
     run(lean, "--spine-values", dag, source, reject=True)
     readback(relative=True)
 
+    # A fixed dependent application can cross more alias steps on one
+    # side than on the other. The direct and indirect graphs stay distinct.
+    plan_for("a : type\nbase : a\n%synth y : a\n%synth x : a\n"
+             "p : a -> type\nr : (0 i : a) -> p i -> type\nz : p y\n"
+             "yes : r y z\n%check yes : r x z\n")
+    choices = [selected_graph(f"y = base\nx = {v}\n") for v in ("base", "y")]
+    for graph, row in choices:
+        readback(row, relative=True, expected_graph=graph)
+    check_openings(choices)
+
     # A later check can force an earlier index through an intervening
     # proof. The two witnesses at that index retain distinct records.
     marks = ("mark : nat -> type\none : mark 1\ntwo : mark 2\nagain : mark 1\n"

@@ -14,7 +14,7 @@ open EventText.Subject.Replay (Has)
 structure Checked (rows : Array Entry) (past : History)
     (goal : Raw) (r : Root) (u : Flow) : Prop where
   target : InScope past.size goal
-  formed : (scope rows past).formed goal = some .object
+  formed : FormedObject (scope rows past) goal
   localRefs : InScope past.size r.term
   derived : Derives (scope rows past) r.term goal u
 
@@ -36,7 +36,7 @@ inductive Readings (rows : Array Entry) (qs : List Query) :
     History → List Entry → List Root → List Flow → Prop where
   | done {past rs us} : Replies rows past 0 qs rs us → Readings rows qs past [] rs us
   | decl {past : History} {d : Entry} {ds roots us sortClass} :
-      InScope past.size d.ty → (scope rows past).formed d.ty = some sortClass →
+      InScope past.size d.ty → Classified (scope rows past) d.ty sortClass →
       Readings rows qs (past.push none) ds roots us →
       Readings rows qs past (d::ds) roots us
   | bind {past : History} {d ds r roots u us} : BoundTerm rows past d r u →
@@ -47,16 +47,16 @@ variable {s : Schedule} {roots : List Root} {past : History} {us rev : List Flow
     {rows : Array Entry} {ds : List Entry} {qs : List Query} {fuel left i : Nat}
 
 private theorem inspectedTerm {goal term : Raw} {u : Flow}
-    (hit : inspectTerm rows past goal term fuel = .ok (u,left)) :
+    (hit : inspectTerm .extended rows past goal term fuel = .ok (u,left)) :
     left < fuel ∧ InScope past.size goal ∧
-      (scope rows past).formed goal = some .object ∧ InScope past.size term ∧
+      FormedObject (scope rows past) goal ∧ InScope past.size term ∧
       Derives (scope rows past) term goal u := by
-  simp only [inspectTerm,bind,Except.bind,pure,Except.pure,throw] at hit
+  simp only [inspectTerm,Formation.classify,bind,Except.bind,pure,Except.pure,throw] at hit
   split at hit <;> try contradiction
   rename_i inc
   split at hit <;> try contradiction
   rename_i ty n got
-  obtain ⟨formation,lower⟩ := formedAt_ok got
+  obtain ⟨formation,lower⟩ := Object.classified got
   split at hit <;> try contradiction
   rename_i sort
   split at hit <;> try contradiction
@@ -65,10 +65,10 @@ private theorem inspectedTerm {goal term : Raw} {u : Flow}
   rename_i flow remaining check
   obtain ⟨typed,decrease⟩ := converted_ok check
   cases hit
-  exact ⟨by omega,inScope_iff.mp inc,by simpa [sort] using formation,inScope_iff.mp inside,typed⟩
+  exact ⟨by omega,inScope_iff.mp inc,by subst ty; exact formation,inScope_iff.mp inside,typed⟩
 
 private theorem inspected {goal : Raw} {r : Root} {u : Flow}
-    (hit : inspect rows past goal r fuel = .ok (u,left)) :
+    (hit : inspect .extended rows past goal r fuel = .ok (u,left)) :
     left < fuel ∧ Checked rows past goal r u := by
   obtain ⟨le,inc,formed,inside,typed⟩ := inspectedTerm hit
   exact ⟨le,inc,formed,inside,typed⟩
@@ -76,13 +76,13 @@ private theorem inspected {goal : Raw} {r : Root} {u : Flow}
 structure FixedAt (rows : Array Entry) (past : History) (c : Check) : Prop where
   stop : c.stop = past.size
   target : InScope past.size c.goal
-  formed : (scope rows past).formed c.goal = some .object
+  formed : FormedObject (scope rows past) c.goal
   localRefs : InScope past.size c.term
   proof : ∃ u, Derives (scope rows past) c.term c.goal u ∧ Usage.run u [] = some []
 
 theorem fixedAt_ok {c : Check} (hit : fixedAt rows past c fuel = .ok left) :
     left < fuel ∧ FixedAt rows past c := by
-  simp only [fixedAt,bind,Except.bind,pure,Except.pure] at hit
+  simp only [fixedAt,checkFixed,bind,Except.bind,pure,Except.pure] at hit
   split at hit <;> try contradiction
   rename_i pos
   split at hit <;> try contradiction
@@ -94,10 +94,48 @@ theorem fixedAt_ok {c : Check} (hit : fixedAt rows past c fuel = .ok left) :
   cases hit
   exact ⟨le,pos,inc,formed,inside,u,typed,paid⟩
 
+-- The strict judgment embeds with the same term and exact cost.
+theorem inspectTerm_exact {goal term : Raw} {u : Flow}
+    (prior : inspectTerm .strict rows past goal term fuel = .ok (u,left)) :
+    inspectTerm .extended rows past goal term fuel = .ok (u,left) := by
+  simp only [inspectTerm,Formation.classify,bind,Except.bind,pure,Except.pure,throw] at prior ⊢
+  split at prior <;> try contradiction
+  rename_i inc
+  split at prior <;> try contradiction
+  rename_i sort n formed
+  rw [if_pos inc,Object.exact (once:=rfl) (empty:=rfl) formed]
+  exact prior
+
+theorem fixedAt_exact {c : Check} {u : Flow} (pos : c.stop = past.size)
+    (prior : inspectTerm .strict rows past c.goal c.term fuel = .ok (u,left))
+    (paid : Usage.run u [] = some []) : fixedAt rows past c fuel = .ok left := by
+  simp [fixedAt,checkFixed,bind,Except.bind,pure,Except.pure,pos,inspectTerm_exact prior,paid]
+
+#print axioms fixedAt_exact
+
 #print axioms fixedAt_ok
 
+-- Expose different numbers of earlier definitions on the two sides
+-- of the same argument. A completed strict mismatch alone neither
+-- rejects the assertion nor buys a fresh checking allowance.
+#guard Id.run do
+  let source := "%synth y : nat\n%synth x : nat\nr : (0 i : nat) -> lt i 1 -> type\n" ++
+    "z : lt y 1\nyes : r y z\n%check yes : r x z"
+  let some schedule := parseAny source | return false
+  let [c] := schedule.checks | return false
+  let ds := schedule.decls.toArray
+  let h : History := #[some (.num 0),some (.atom 3),none,none,none]
+  let σ := scope ds h
+  let fuel := 10000
+  let some ⟨(none,left),_,_⟩ := Meter.tryDomain σ rfl c.goal fuel | return false
+  let .ok remaining := fixedAt ds h c fuel | return false
+  let cost := fuel-remaining
+  return (Object.classify σ rfl rfl c.goal (fuel-left)).isNone &&
+    (fixedAt ds h c cost).isOk && !(fixedAt ds h c (cost-1)).isOk
+
+
 private theorem checksAt_ok {cs later : List Check}
-    (hit : checksAt rows past cs fuel = .ok (later,left)) :
+    (hit : checksAt .extended rows past cs fuel = .ok (later,left)) :
     left ≤ fuel ∧ ∀ c ∈ cs, FixedAt rows past c ∨ c ∈ later := by
   induction cs generalizing fuel with
   | nil =>
@@ -115,7 +153,7 @@ private theorem checksAt_ok {cs later : List Check}
     · cases hit
       exact ⟨Nat.le_refl _,fun _ h => .inr h⟩
 
-private theorem answered (hit : replies rows past i qs roots rev fuel = .ok (us,left)) :
+private theorem answered (hit : replies .extended rows past i qs roots rev fuel = .ok (us,left)) :
     left ≤ fuel ∧ ∃ rest, us = rev.reverse ++ rest ∧ Replies rows past i qs roots rest := by
   induction qs generalizing roots i fuel rev with
   | nil =>
@@ -205,7 +243,7 @@ private theorem Replay.prepend {cs later : List Check}
   exact h.fixed c remain pre history
 
 private theorem checked {cs : List Check}
-    (hit : loop rows qs ds roots past rev cs fuel = .ok (us,left)) :
+    (hit : loop .extended rows qs ds roots past rev cs fuel = .ok (us,left)) :
     left ≤ fuel ∧ ∃ rest, us = rev.reverse ++ rest ∧ Replay rows qs past ds roots rest cs := by
   induction ds generalizing roots past fuel rev cs with
   | nil =>
@@ -228,11 +266,11 @@ private theorem checked {cs : List Check}
     obtain ⟨later,f⟩ := result
     obtain ⟨le,checks⟩ := checksAt_ok step
     have opaqueDecl (inc : inScope past.size d.ty)
-        {k n} (got : formedAt (scope rows past) d.ty f = some (k,n))
-        (done : loop rows qs ds roots (past.push none) rev later n = .ok (us,left)) :
+        {k n} (got : Object.classify (scope rows past) rfl rfl d.ty f = some (k,n))
+        (done : loop .extended rows qs ds roots (past.push none) rev later n = .ok (us,left)) :
         left ≤ fuel ∧ ∃ rest, us = rev.reverse ++ rest ∧
           Replay rows qs past (d::ds) roots rest cs := by
-      obtain ⟨formation,lower⟩ := formedAt_ok got
+      obtain ⟨formation,lower⟩ := Object.classified got
       obtain ⟨after,rest,same,tail,more⟩ := ih done
       exact ⟨by omega,_,same,.prepend ⟨.decl (inScope_iff.mp inc) formation tail,
         fun c mem pre history => more c mem pre history.opaqueEntry⟩ checks⟩
@@ -260,6 +298,106 @@ private theorem checked {cs : List Check}
       · split at hit <;> try contradiction
         split at hit <;> try contradiction
         exact opaqueDecl (by assumption) (by assumption) hit
+
+private theorem checksAt_exact {cs later : List Check}
+    (hit : checksAt .strict rows past cs fuel = .ok (later,left)) :
+    checksAt .extended rows past cs fuel = .ok (later,left) := by
+  induction cs generalizing fuel with
+  | nil => exact hit
+  | cons c cs ih =>
+    by_cases atStop : c.stop = past.size
+    · simp only [checksAt,atStop,↓reduceIte,bind,Except.bind] at hit ⊢
+      split at hit <;> try contradiction
+      rename_i next passed
+      have same : checkFixed .extended rows past c fuel = .ok next := by
+        simp only [checkFixed,atStop,↓reduceIte,bind,Except.bind,pure,Except.pure] at passed
+        split at passed <;> try contradiction
+        rename_i result step
+        obtain ⟨u,n⟩ := result
+        split at passed <;> try contradiction
+        rename_i used
+        cases passed
+        exact fixedAt_exact atStop step used
+      rw [same]
+      exact ih hit
+    · simpa only [checksAt,atStop,↓reduceIte] using hit
+
+private theorem replies_exact
+    (hit : replies .strict rows past i qs roots rev fuel = .ok (us,left)) :
+    replies .extended rows past i qs roots rev fuel = .ok (us,left) := by
+  induction qs generalizing roots i fuel rev with
+  | nil => cases roots <;> exact hit
+  | cons q qs ih =>
+    cases roots with
+    | nil => contradiction
+    | cons r rs =>
+      simp only [replies,bind,Except.bind,pure,Except.pure,inspect] at hit ⊢
+      split at hit <;> try contradiction
+      rename_i pos
+      rw [if_pos pos]
+      split at hit <;> try contradiction
+      split at hit <;> try contradiction
+      rename_i result step
+      obtain ⟨u,n⟩ := result
+      rw [inspectTerm_exact step]
+      exact ih hit
+
+private theorem loop_exact {cs : List Check}
+    (hit : loop .strict rows qs ds roots past rev cs fuel = .ok (us,left)) :
+    loop .extended rows qs ds roots past rev cs fuel = .ok (us,left) := by
+  induction ds generalizing roots past fuel rev cs with
+  | nil =>
+    rw [loop] at hit ⊢
+    simp only [bind,Except.bind,pure,Except.pure] at hit ⊢
+    split at hit <;> try contradiction
+    rename_i result step
+    rw [checksAt_exact step]
+    obtain ⟨later,n⟩ := result
+    cases later with
+    | cons => contradiction
+    | nil => exact replies_exact hit
+  | cons d ds ih =>
+    rw [loop] at hit ⊢
+    simp only [bind,Except.bind,pure,Except.pure,throw,inspect,Formation.classify] at hit ⊢
+    split at hit <;> try contradiction
+    rename_i result step
+    rw [checksAt_exact step]
+    obtain ⟨later,n⟩ := result
+    cases roots with
+    | nil =>
+      dsimp only at hit ⊢
+      split at hit <;> try contradiction
+      rename_i inside
+      split at hit <;> try contradiction
+      rename_i k rem ready
+      rw [if_pos inside,Object.exact (once:=rfl) (empty:=rfl) ready]
+      exact ih hit
+    | cons r rs =>
+      dsimp only at hit ⊢
+      split at hit
+      · rename_i pos
+        split at hit <;> try contradiction
+        rename_i result step
+        obtain ⟨u,left⟩ := result
+        rw [if_pos pos,inspectTerm_exact step]
+        split at hit <;> try contradiction
+        rename_i rest next
+        cases hit
+        rw [ih next]
+      · rename_i pos
+        split at hit <;> try contradiction
+        rename_i inside
+        split at hit <;> try contradiction
+        rename_i k rem ready
+        rw [if_neg pos,if_pos inside,Object.exact (once:=rfl) (empty:=rfl) ready]
+        exact ih hit
+
+-- Every complete replay with strict formation of declarations,
+-- bindings, assertions and answers keeps the exact same roots, flows and cost.
+theorem derive_exact (hit : loop .strict s.decls.toArray s.queries s.decls roots #[] [] s.checks
+    allowance = .ok (us,left)) : derive s roots = .ok (us,left) := loop_exact hit
+
+#print axioms derive_exact
 
 theorem derive_ok (ok : derive s roots = .ok (us,left)) :
     left ≤ allowance ∧ Replay s.decls.toArray s.queries #[] s.decls roots us s.checks := by
@@ -349,7 +487,7 @@ theorem Certificate.binding (cert : Certificate src dag s roots us) {r : Root} (
       s.decls[r.ordinal]? = some d ∧
       (∀ i, σ.globals (i+3) = if i < r.ordinal then s.decls[i]?.map Entry.ty else none) ∧
       (∀ i t, σ.env.body (i+3) = some t ↔ ∃ x ∈ before, x.ordinal = i ∧ x.term = t) ∧
-      σ.formed d.ty = some .object ∧ Has σ r.term d.ty u ∧ Usage.run u [] = some [] := by
+      FormedObject σ d.ty ∧ Has σ r.term d.ty u ∧ Usage.run u [] = some [] := by
   obtain ⟨earlier,later,past,d,u,order,slot,installed,present,proof⟩ :=
     cert.checked.readings.previous (before:=[]) (by simp) (by simp [Installed]) mem (by simpa using slot)
   refine ⟨earlier,later,past,scope s.decls.toArray past,d,u,rfl,proof.position.symm,order,by simpa using slot,?_,
@@ -366,7 +504,7 @@ theorem Certificate.fixed (cert : Certificate src dag s roots us)
       (∀ i, σ.globals (i+3) = if i < c.stop then s.decls[i]?.map Entry.ty else none) ∧
       (∀ i t, σ.env.body (i+3) = some t ↔
         i < c.stop ∧ ∃ r ∈ roots, r.ordinal = i ∧ r.term = t) ∧
-      σ.formed c.goal = some .object ∧ Has σ c.term c.goal u ∧ Usage.run u [] = some [] := by
+      FormedObject σ c.goal ∧ Has σ c.term c.goal u ∧ Usage.run u [] = some [] := by
   obtain ⟨earlier,later,st,order,installed,after,ok⟩ :=
     cert.checked.fixed c mem [] (by simp [Installed])
   obtain ⟨u,typed,closed⟩ := ok.proof
@@ -403,7 +541,7 @@ theorem Certificate.query (cert : Certificate src dag s roots us)
       (∀ i, σ.globals (i+3) = s.decls[i]?.map Entry.ty) ∧
       (∀ i t, σ.env.body (i+3) = some t ↔
         ∃ x ∈ roots.take s.targets.length, x.ordinal = i ∧ x.term = t) ∧
-      Realizes σ q r.actual ∧ σ.formed r.actual = some .object ∧
+      Realizes σ q r.actual ∧ FormedObject σ r.actual ∧
       Has σ r.term r.actual u ∧ Usage.run u [] = some [] := by
   obtain ⟨st,bs,rs,vs,ws,size,installed,terms,flows,width,tail⟩ :=
     cert.checked.readings.complete (before:=[]) (by simp) (by simp [Installed])
@@ -475,6 +613,24 @@ theorem typedOperands {σ : Eliminators.Signature} {t : Raw}
     exact inferredOperands (Option.bind_eq_some_iff.mp typed).choose_spec.1
   | _ => trivial
 
+private theorem derivedOperands {σ : Eliminators.Signature} {t a : Raw} {u : Flow}
+    (typed : Derives σ t a u) (form : Object.supported t) : TypedOperands σ t := by
+  induction typed with
+  | app fn arg f x =>
+    rw [Object.supported,Bool.and_eq_true] at form
+    exact ⟨⟨_,_,_,_,_,fn,arg⟩,f form.1,x form.2⟩
+  | convert _ _ ih => exact ih form
+  | productArg => simp [Object.supported] at form
+  | _ => trivial
+
+theorem fixedOperands {σ : Eliminators.Signature} {t : Raw}
+    (valid : FormedObject σ t) : TypedOperands σ t := by
+  cases valid with
+  | strict hit => exact typedOperands hit
+  | application _ _ form _ _ _ _ typed => exact derivedOperands typed form
+
+#print axioms fixedOperands
+
 #print axioms typedOperands
 
 theorem Certificate.query_operands (cert : Certificate src dag s roots us)
@@ -482,7 +638,7 @@ theorem Certificate.query_operands (cert : Certificate src dag s roots us)
     ∃ r σ, roots[s.targets.length+j]? = some r ∧ Realizes σ q r.actual ∧
       TypedOperands σ r.actual := by
   obtain ⟨r,_,σ,term,_,_,_,_,matched,formed,_⟩ := cert.query pos
-  exact ⟨r,σ,term,matched,typedOperands formed⟩
+  exact ⟨r,σ,term,matched,fixedOperands formed⟩
 
 #print axioms Certificate.query_operands
 

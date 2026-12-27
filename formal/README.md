@@ -1292,7 +1292,7 @@ binds names in reverse de Bruijn order. The body inherits the enclosing
 scope. A new parameter cannot head an application because it has no
 declared product tags. The ordinary visibility check on the function
 still requires parentheses for a lambda operand or braces at a hidden
-slot. Each binder consumes one node and one level of depth. Strict
+slot. Each binder consumes one node and one level of depth. Type
 formation checks even unused declarations using the expected product
 for each lambda. Occurrences in an index consume no live resources.
 
@@ -1304,6 +1304,22 @@ exactly at the earlier checked goals. [`Certificate.query`](LFRelativeChainSound
 recovers the root, flow and typed proof at each query position. Every
 query uses the same completed signature. Its answers add no names
 or assumptions.
+
+Each declaration, binding, fixed `%check` and query first uses the
+ordinary sort checker. If `x` is bound to `y` and `y` to `base`,
+one unfolding on each side of `p x` and `p y` gives `p y` and `p base`.
+A later goal `r x z` may need those types to agree when `z : p y`
+and `r : (0 i : a) -> p i -> type`.
+
+After a completed mismatch, [object formation](LFRelativeObject.lean)
+can spend the remaining work checking a fully applied declared family
+at `type` in the same signature. It checks each operand and compares
+dependent indices by a [common reduct](LFRelativeJoin.lean). The
+type is erased. The supplied proof must still close its own live usage.
+Exhaustion cannot trigger another attempt. [`Classified.existing`](LFRelativeObject.lean)
+preserves every successful strict sort. [`derive_exact`](LFRelativeChainSound.lean)
+and `fixedAt_exact` preserve successful strict replays with their
+original flows and remaining work.
 
 In sequence types, each operand of `lt m n` or `ne m n` may be a bounded
 natural literal, a declared name of type `nat` or a variable bound by
@@ -1331,8 +1347,8 @@ the head. It compares operands, lambda bodies and matching products
 recursively, retaining the original binder grades. Each comparison
 path has depth at most 256. Substitution and scans share the same work
 budget, including when several references unfold the same definition.
-An exhausted attempt stops. Declaration formation and literal product
-arguments still use the original formation check.
+An exhausted attempt stops. Products and kinds still require strict
+formation, including the domains and codomains of written products.
 
 #### One source plan for several goals
 
@@ -1603,6 +1619,16 @@ ordinal. If an optional widening exceeds capacity the builder can
 use a smaller funded table. Unresolved tuples never count as
 checked failures. When none pass and one remains unresolved,
 publication stops with an incomplete result.
+
+If the visible product exceeds 4,095 and the usual layouts fail,
+the builder can spend the unused replay grant on individual choices.
+[`Fixed.runOne`](LFSequenceFixed.lean) installs one body wherever its
+declaration is in scope. It pays for the original prefix, independent
+goal formation and replay at each check. [`FixedAt.extend_classified`](LFSequenceHistory.lean)
+preserves the same proof and usage when other bodies become available.
+The first row with a successful choice can constrain its original
+ordinals. Coverage stays incomplete. If every row needs help from
+another binding, this pass cannot publish a plan.
 
 For a literal in an application, [`Target.operand_source`](LFSequenceLiteralOpening.lean)
 also allows the goal written at that very site. Thus

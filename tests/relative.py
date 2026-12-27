@@ -157,6 +157,92 @@ with tempfile.TemporaryDirectory() as tmp:
 
     fixed_checks()
 
+    # A dependent operand compares its declared type with the domain
+    # after substitution. Unfolding one name on each side need not put
+    # the two indices at the same point in the installed chain.
+    def alias_checks():
+        prefix = ("a : type\nbase : a\nother : a\n"
+                  "%synth y : a\n%synth x : a\n")
+        choices = "y = base\nx = y\n"
+        family = "p : a -> type\nr : (0 i : a) -> p i -> type\n"
+        for actual, expected in (("x", "y"), ("y", "x")):
+            text = (prefix + family + f"z : p {actual}\nyes : r {actual} z\n"
+                    f"%check yes : r {expected} z\n")
+            graph = bindings(text, choices)
+            for bad in ("r other z", "r x base", "p x", "r x", "r x z z", "type", "a"):
+                verify(text.partition("%check")[0] + "%check yes : " + bad + "\n",
+                       graph, reject=True)
+
+        # The same proof remains valid through a longer chain inside
+        # a nested index. Do not depend on the number of alias steps.
+        links = ["y"] + [f"x{i}" for i in range(12)]
+        text = ("a : type\nbase : a\nf : a -> a\n" +
+                "".join(f"%synth {v} : a\n" for v in links) +
+                "p : a -> type\nr : (0 i : a) -> p (f (f i)) -> type\n"
+                "z : p (f (f y))\nyes : r y z\n" +
+                f"%check yes : r {links[-1]} z\n")
+        bindings(text, "".join(f"{v} = {t}\n" for v, t in zip(links, ["base"] + links)))
+
+        # Type indices are erased, including the unused linear variable.
+        # Its spelling must not escape or hide an incompatible result.
+        text = (prefix + "p : a -> type\nr : (0 i : a) -> p i -> (a -o a) -> type\n"
+                "z : p y\nyes : r y z (j => base)\n%check yes : r x z (j => base)\n")
+        graph = bindings(text, choices)
+        for body in ("other", "missing", "r", "j"):
+            verify(text.replace("r x z (j => base)", f"r x z (j => {body})"), graph, reject=True)
+    alias_checks()
+
+    # Formation at an opaque declaration, binding or answer sees the
+    # same earlier definitions. Only the first two extend the signature.
+    def formation_sites():
+        prefix = ("a : type\nbase : a\nother : a\n%synth y : a\n%synth x : a\n"
+                  "p : a -> type\nr : (0 i : a) -> p i -> type\n")
+        choices = "y = base\nx = y\n"
+        head = prefix + "z : p y\n"
+        text = head + "yes : r x z\n%query a\n"
+        graph = bindings(text, choices + "%check base : a\n")
+        for bad in ("r other z", "r x base", "r x", "r x z z"):
+            verify(text.replace("r x z", bad), graph, reject=True)
+        verify(prefix + "yes : r x z\nz : p y\n%query a\n", graph, reject=True)
+        verify(text.replace("yes :", "bad : (1 t : type) -> a\nyes :"), graph, reject=True)
+
+        # A local in a type index is weakened under the next binder.
+        # This unused assumption has no row in the supplied graph.
+        nested = (head.replace("p i -> type", "p i -> (a -o nat -o a) -> type") +
+                  "given : r x z (i j => i)\n%query a\n")
+        graph = bindings(nested, choices + "%check base : a\n")
+        verify(nested.replace("i j => i", "i j => j"), graph, reject=True)
+
+        header = head + "yes : r y z\n"
+        for goal in ("r x z", "r X z", "r x Z"):
+            text = header + f"%query {goal}\n"
+            graph = bindings(text, choices + "%check yes : r x z\n")
+            rows = run(check, "--events", dag, source)
+            table = root / "formation.events"
+            table.write_text(rows)
+            run(lean, "--verify-events", table, dag, source)
+            verify(text.replace("p y", "p other"), graph, reject=True)
+
+        # The same two valid pair projections spend identical resources.
+        # Only the first installs an x that makes the later goal well formed.
+        text = header + "%query r x z\n"
+        graph = bindings(text, "y = base\nx = fst <y,other>\n%check yes : r x z\n")
+        table.write_text(run(check, "--events", dag, source))
+        run(lean, "--verify-events", table, dag, source)
+        verify(text, graph.replace("\nfst ", "\nsnd "), reject=True)
+        run(lean, "--verify-events", table, dag, source, reject=True)
+
+        # A linear input in the type's lambda can be ignored. The
+        # lambda in a live binding still has to use its own input.
+        header = (prefix.replace("p i -> type", "p i -> (a -o a) -> type") +
+                  "z : p y\nyes : r y z (j => base)\n")
+        text = header + "%synth answer : r x z (j => x)\n%synth spare : (i : a) -> a\n"
+        graph = bindings(text, choices + "answer = yes\nspare = i => base\n")
+        for value in ("j", "other", "missing"):
+            verify(text.replace("j => x", "j => " + value), graph, reject=True)
+        verify(text.replace("(i : a)", "(1 i : a)"), graph.replace("pi w ", "pi 1 "), reject=True)
+    formation_sites()
+
     # Queries see the completed signature, even when written before
     # the bindings they mention. Moving them preserves encounter order.
     def final_queries():

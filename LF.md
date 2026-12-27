@@ -3272,6 +3272,14 @@ adds no query answer. A check between bindings can use only the
 preceding declarations and chosen terms. The planner bounds the
 product of choices visible to the last check before replaying them.
 
+If the choices are too numerous for joint replay and no smaller
+plan fits, the planner can try one binding at a time. For example,
+a late `%check px : p u` may need only the value of `u`. A choice
+that passes while all other bindings are opaque leaves their
+choices open, subject to the other obligations. This fallback has
+partial coverage. If no single binding suffices, it supplies no plan
+and leaves the existence of a solution open.
+
 For a direct strict comparison against a literal, the planner can
 propose the least satisfying natural below `2^256`. Existing
 candidates remain available for checking. A valid graph may still

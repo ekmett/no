@@ -676,6 +676,30 @@ def tryDomain (σ : Signature) (once : σ.fuel = 1) (t : Raw) (fuel : Nat) :
   let ⟨(c,left),le,ok⟩ ← classify σ σ.locals t n
   return ⟨(c,left),Nat.le_trans le (Nat.le_of_lt paid),by rw [current σ once] at ok; exact ok⟩
 
+theorem tryDomain_exact {once : σ.fuel = 1} (empty : σ.locals = [])
+    (hit : formedAt σ ty fuel = some (c,left)) :
+    (tryDomain σ once ty fuel).map Subtype.val = some (some c,left) := by
+  obtain ⟨env,globals,ls,amount⟩ := σ
+  change ls = [] at empty
+  subst ls
+  change amount = 1 at once
+  subst amount
+  simp [formedAt,guard] at hit
+  obtain ⟨n,scan,paid⟩ := Option.bind_eq_some_iff.mp hit
+  obtain ⟨_,seen,eq⟩ := Option.bind_eq_some_iff.mp paid
+  obtain ⟨⟨⟨cl,m⟩,le,correct⟩,checked,last⟩ := Option.bind_eq_some_iff.mp seen
+  cases cl with
+  | none => contradiction
+  | some =>
+    cases last
+    cases eq
+    unfold tryDomain
+    rw [scan,Option.bind_eq_bind,Option.bind_some]
+    simp only [checked]
+    rfl
+
+#print axioms tryDomain_exact
+
 def domain (σ : Signature) (once : σ.fuel = 1) (t : Raw) (fuel : Nat) :
     Paid fuel (σ.formed t) := do
   let ⟨(some c,left),le,ok⟩ ← tryDomain σ once t fuel | failure

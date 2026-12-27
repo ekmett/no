@@ -49,7 +49,7 @@ theorem FixedAt.extend (checked : FixedAt rows past c) (head : c.atomic)
   obtain ⟨u,typed,closed⟩ := checked.proof
   have same : (scope rows past).globals = (scope rows full).globals := by
     simp only [scope,more.size]
-  exact ⟨checked.stop.trans more.size,more.size ▸ checked.target,formed,
+  exact ⟨checked.stop.trans more.size,more.size ▸ checked.target,.strict formed,
     more.size ▸ checked.localRefs,u,transport same more.forward typed head,closed⟩
 
 theorem FixedAt.extend_formed (checked : FixedAt rows past c) (head : c.atomic)

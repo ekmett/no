@@ -457,9 +457,11 @@ and implicit integer widening are outside this literal fragment.
 
 Forming a query can itself constrain a choice. For example, if
 `r : (0 u : a) -> p u -> type`, using `py` in `%query r item py`
-requires it to have type `p item`. The plan can require `item` to
-unfold directly to `y`. An indirect choice through another binding
-that also unfolds to `y` exceeds this one-step formation check.
+requires it to have type `p item`. If `py : p y`, the source-only
+planner can require `item = y` directly. With `middle = y` and
+`item = middle`, `--verify-relative` can check the same goal by
+following both bindings. The direct record still opens only its own
+graph. A valid graph can fall outside the candidate list of a plan.
 
 ### A comparison and a function argument
 
