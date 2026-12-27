@@ -166,11 +166,15 @@ elim : {0 n : idx} -> token n -o (0 p : idx -> type) -> int -o p n
                 "short : {0 k : key} -> stamp k -o " + "alpha -o " * (n - 1) + beta + "wrapped -o done k\n"
                 "post : {0 k : key} -> stamp k -o " + alpha + beta + "done k\n"
                 "%synth use : (0 k : key) -> stamp k -o ")
-    # The original order admits a partial application even at depth
-    # zero. Move one alpha after the betas to force a permutation.
+    # At depth zero the key can be followed by zero, one or two
+    # ordinary operands. The next application reaches the cutoff.
     unchanged = header + alpha + beta + "done k\n"
-    direct = compile_graph(unchanged, "k => post {k}")
-    assert run(no, "--synth-depth", "0", "--proof-graph", source) == direct
+    prefixes = {compile_graph(unchanged, body) for body in
+                ("k => post {k}", "k t => post {k} t", "k t x => post {k} t x")}
+    assert len(prefixes) == 3
+    assert run(no, "--synth-depth", "0", "--proof-graph", source) in prefixes
+    addressed(unchanged, 0, prefixes, cutoff=True)
+    # Move one alpha after the betas to force a permutation.
     shortage = header + "alpha -o " * (n - 1) + beta + "alpha -o done k\n"
 
     # Each successful operand here consumes a function and an amount.

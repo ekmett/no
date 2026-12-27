@@ -663,6 +663,7 @@ pub struct Kernel {
     context: Vec<Local>,
     pub(crate) pool: Pool,
     fuel: usize,
+    reserve: usize,
     interrupt: Option<Interrupt>,
     add: Id,
     mul: Id,
@@ -735,6 +736,7 @@ impl Kernel {
             context: Vec::new(),
             pool: Pool::new(),
             fuel: 100_000,
+            reserve: 0,
             interrupt: None,
             add: 0,
             mul: 0,
@@ -957,6 +959,7 @@ impl Kernel {
             context: Vec::new(),
             pool: self.pool.prefix(m.values),
             fuel: m.fuel,
+            reserve: 0,
             interrupt: stop.cloned(),
             add: self.add,
             mul: self.mul,
@@ -1112,9 +1115,18 @@ impl Kernel {
     pub fn remaining_steps(&self) -> usize {
         self.fuel
     }
+    // A discovery slice can park part of the caller's balance. Keep the
+    // total visible to the meter, including on failure or on rollback.
+    pub fn reserve_steps(&mut self, reserve: usize) {
+        self.reserve = reserve.min(self.fuel);
+    }
+    /// Spendable balance for an operation delegated to another meter.
+    pub fn available_steps(&self) -> usize {
+        self.fuel.saturating_sub(self.reserve)
+    }
     // Solver work performed outside the kernel draws on the same budget.
     pub fn charge(&mut self, spent: usize) {
-        self.fuel = self.fuel.saturating_sub(spent);
+        self.fuel -= spent.min(self.available_steps());
     }
     pub(crate) fn contains_node(&self, id: Id) -> bool {
         id < self.nodes.len()
@@ -1123,7 +1135,7 @@ impl Kernel {
         if self.interrupt.as_ref().is_some_and(Interrupt::cancelled) {
             return Err("LF check cancelled".to_string());
         }
-        if self.fuel == 0 {
+        if self.fuel <= self.reserve {
             return Err("LF step budget exhausted".to_string());
         }
         Ok(())
@@ -2082,9 +2094,12 @@ impl Kernel {
     // pooled words. Interrupts are shared and survive the rewind.
     pub(crate) fn isolated<T>(&mut self, left: &mut usize, run: impl FnOnce(&mut Self) -> T) -> T {
         let mark = self.mark();
+        // An independent meter (e.g. replay) has its own entire balance.
+        let reserve = std::mem::take(&mut self.reserve);
         self.fuel = *left;
         let answer = run(self);
         *left = self.fuel;
+        self.reserve = reserve;
         self.rewind(mark);
         answer
     }
@@ -2098,13 +2113,16 @@ impl Kernel {
         run: impl FnOnce(&mut Self) -> Result<Option<T>, String>,
     ) -> Result<Option<T>, String> {
         let mark = self.mark();
+        let reserve = self.reserve;
         self.fuel = *left;
         let answer = run(self);
         *left = self.fuel;
-        if *left == 0 || !matches!(answer, Ok(Some(_))) {
+        let stopped = *left <= self.reserve;
+        self.reserve = reserve;
+        if stopped || !matches!(answer, Ok(Some(_))) {
             self.rewind(mark);
         }
-        if *left == 0 {
+        if stopped {
             Ok(None)
         } else {
             answer
@@ -2118,7 +2136,11 @@ impl Kernel {
         left: &mut usize,
         run: impl FnOnce(&mut Self) -> Result<String, String>,
     ) -> Result<String, String> {
-        let answer = self.isolated(left, run);
+        let reserve = self.reserve;
+        let answer = self.isolated(left, |k| {
+            k.reserve_steps(reserve);
+            run(k)
+        });
         if *left == 0 {
             return Ok("budget_exhausted\n".to_string());
         }
@@ -2293,7 +2315,7 @@ impl Kernel {
                     // For live lambdas retain the original charge. With
                     // insufficient fuel repeat the check to its exact error.
                     self.check_budget()?;
-                    if self.fuel >= cost {
+                    if self.available_steps() >= cost {
                         self.fuel -= cost;
                         return Ok(Argument::Cached(env));
                     }

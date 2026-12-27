@@ -52,7 +52,7 @@ fn fill(
                     continue;
                 }
                 if i < bound {
-                    match d.uniform(2, p) {
+                    match d.lf_uniform(k, 2, p) {
                         Some(0) => (),
                         Some(_) => continue,
                         None => return Ok(None),
@@ -84,6 +84,7 @@ fn preview<T>(
         |d, p, left| {
             let start = *left;
             let mut proposal = None;
+            let mut rejected = None;
             let result = k.trial(left, |k| {
                 match path(k, d, p) {
                     Ok(Some(value)) => {
@@ -92,13 +93,19 @@ fn preview<T>(
                     }
                     Ok(None) => (),
                     Err(error) => {
-                        failure.get_or_insert(error);
+                        rejected = Some(error);
                     }
                 }
                 Ok("no_answer\n".to_string())
             });
             k.charge(start - *left);
             k.check_budget()?;
+            if d.available(*left) == 0 {
+                return Ok("budget_exhausted\n".into());
+            }
+            if failure.is_none() {
+                failure = rejected;
+            }
             solution = proposal;
             result
         },
@@ -286,7 +293,7 @@ fn drive(
                         key = Some(table.key(k, &program.queries[0], claim)?);
                     }
                     if let (Some(checker), Some(claims)) = (&mut verifier, &result) {
-                        let start = k.remaining_steps();
+                        let start = k.available_steps();
                         let mut left = start;
                         let checked = checker.check(claims, &mut left);
                         k.charge(start - left);
@@ -298,11 +305,11 @@ fn drive(
                     Ok(result)
                 }
             });
-            if *left == 0 {
-                return Ok("budget_exhausted\n".into());
-            }
             if attempt.is_err() {
                 request.check_budget()?;
+            }
+            if d.available(*left) == 0 {
+                return Ok("budget_exhausted\n".into());
             }
             let attempt = match attempt {
                 Ok(Some(Attempt::Rejected(reason))) if census.is_some() => {
@@ -735,5 +742,33 @@ fn publication_retries_the_whole_entry() -> Result<(), String> {
     );
     assert!(publish("a : type\n%synth y : a\npublic %synth pick : a", signature).is_err());
     assert!(publish(source, "a : type\n%synth pick : a").is_err());
+    Ok(())
+}
+
+#[test]
+fn preview_charges_executed_steps_and_retries_parked_work() -> Result<(), String> {
+    let fuel = crate::DEFAULT_STEPS;
+    let effort = fuel / 16;
+    for alternatives in [1, 2] {
+        let mut k = Kernel::new(fuel);
+        let mut paid = 0;
+        let answer = preview(&mut k, |k, d, p| {
+            let child = d.lf_uniform(k, alternatives, p).unwrap();
+            // Only the expensive child succeeds. A singleton has no
+            // sibling to yield to, so it should execute exactly once.
+            for _ in 0..if child == 0 { effort } else { 1 } {
+                k.tick()?;
+                paid += 1;
+            }
+            Ok((child == 0).then_some(child))
+        })?;
+        assert_eq!(answer, Some(0));
+        assert_eq!(k.remaining_steps(), fuel - paid);
+        if alternatives == 1 {
+            assert_eq!(paid, effort);
+        } else {
+            assert!(paid > effort);
+        }
+    }
     Ok(())
 }

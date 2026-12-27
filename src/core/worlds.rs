@@ -88,9 +88,7 @@ impl Kernel {
                         &locals,
                     );
                     self.discard_failed(mark);
-                    if self.fuel == 0 {
-                        return Err("LF step budget exhausted".into());
-                    }
+                    self.check_budget()?;
                     reached[end] = result.is_ok();
                 }
             }

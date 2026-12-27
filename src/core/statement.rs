@@ -552,7 +552,7 @@ impl CheckedStatement {
         graph: &str,
         producer: &mut Kernel,
     ) -> Result<(), String> {
-        let start = producer.remaining_steps();
+        let start = producer.available_steps();
         let mut left = start;
         let result = self.check_with(graph, false, &mut left);
         producer.charge(start - left);

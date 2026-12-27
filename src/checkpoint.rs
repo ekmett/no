@@ -227,8 +227,12 @@ impl Cache {
     ) -> bool {
         let selected = choice.select(prog, d, p);
         // A singleton subject can only resume deterministically.
-        if matches!(&choice, Choice::Constructor {rules,..} | Choice::Evidence {rules,..} if rules.len()==1)
-        {
+        let forced = match &choice {
+            Choice::Constructor { rules, .. } | Choice::Evidence { rules, .. } => rules.len() == 1,
+            Choice::Clause { rules, .. } => d.ordinary() && rules.len() == 1,
+            Choice::Value { values, .. } => d.ordinary() && values.len() == 1,
+        };
+        if forced {
             choice.resume(prog, p, state, 0);
             return true;
         }

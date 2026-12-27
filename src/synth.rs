@@ -902,6 +902,7 @@ impl Search<'_> {
         {
             decoder.prefer(count - 1);
         }
+        decoder.split(self.k, count);
         decoder.select(count, pool, |i, _| {
             if let Some(plan) = plans.get(i) {
                 return label(self.k, &self.names, plan.head());
@@ -922,7 +923,7 @@ impl Search<'_> {
                 let count = operands.short.len()
                     + usize::from(operands.resolve.is_some())
                     + usize::from(operands.open.is_some());
-                let Some(i) = decoder.uniform(count, pool) else {
+                let Some(i) = decoder.lf_uniform(self.k, count, pool) else {
                     return Ok(None);
                 };
                 if let Some(&raw) = operands.short.get(i) {

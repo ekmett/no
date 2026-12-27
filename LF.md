@@ -1493,8 +1493,8 @@ bindings and answers the queries. A term can have the right type and
 still fail a later equation or leave a query with no answer. Ordinary
 and addressed search use the same tree of choices.
 
-Ordinary search can revisit any earlier choice. It starts each attempt
-at the shortest available bit prefix, breaking ties from the left.
+Ordinary search can revisit any earlier choice. It starts fresh attempts
+at the shortest active bit prefix, breaking ties from the left.
 Once that prefix runs out, [linear resource checks](#retrying-linear-premises)
 can guide the next choice within the remaining interval. For single-answer
 requests, search stops at the first complete success.
@@ -1597,6 +1597,25 @@ including unused ones, then continues to the next request. `%find`
 and `%contra` also belong to the path. Queries use the completed
 signature. A failed attempt leaves no bindings behind. All attempts,
 including later checks and query work, share the walk's `--steps` budget.
+
+After the first genuine choice, ordinary search gives each path a
+limited share of that budget. If a fill leads to a recursive query
+that keeps asking for the same premise, the path can yield and a
+different fill can answer the query. Yielding preserves the interval.
+A retry can spend more steps on it without changing any choice's
+address or the `--synth-depth` bound.
+
+Once the active paths finish or yield, the next round increases the
+allowance for unfinished paths. Work spent on siblings can also earn
+an earlier retry while the round continues. This gives an expensive
+proof another chance even if its sibling has many alternatives.
+
+The limit is cooperative. Work before the first choice can use the
+whole budget. Projection and individual operations can run until their
+next step check. Separate limits on memory, reconstruction and replay
+still apply. Every retry pays for repeated work. Exhausting `--steps`
+leaves the search inconclusive, including after partial output from
+`%query all`.
 
 `--bits` follows only the supplied address. A failed premise can give
 `no_answer`, a missing decision gives `need_bit`, and a rejected LF

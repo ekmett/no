@@ -54,7 +54,9 @@ pub(super) fn path(
         } else {
             Ok(relational::Resolution::FirstOrder)
         };
+        d.restore_slice(k);
         k.charge(before - left);
+        k.check_budget()?;
         let resolved = resolved?;
         if census && matches!(resolved, relational::Resolution::Incomplete) {
             return Err("unresolved branch in answer enumeration".into());
@@ -66,6 +68,9 @@ pub(super) fn path(
                 witness,
                 incomplete: matches!(resolved, relational::Resolution::Incomplete),
             };
+            let before = left;
+            left = d.available(left);
+            k.reserve_steps(0);
             let target = if reconstruct {
                 solver::Output::Proof(k)
             } else if certify {
@@ -75,10 +80,11 @@ pub(super) fn path(
             } else {
                 solver::Output::Search(k)
             };
-            let before = left;
             d.transfer(p, &mut search_pool);
             let answer = run.path(program, q, &mut search_pool, d, target, &mut left);
             d.transfer(&search_pool, p);
+            left = d.total(left);
+            d.restore_slice(k);
             k.charge(before - left);
             let text = answer?;
             // A failed reconstruction rejects this candidate while

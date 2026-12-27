@@ -89,7 +89,7 @@ impl Search<'_> {
         let mut size = 0;
         loop {
             self.k.tick()?;
-            match d.uniform(2, pool) {
+            match d.lf_uniform(self.k, 2, pool) {
                 Some(0) => break,
                 Some(_) if size < *remaining => size += 1,
                 Some(_) => {
@@ -115,15 +115,15 @@ impl Search<'_> {
             self.k.tick()?;
             match step {
                 Build::Draw(0) => {
-                    let Some(i) = d.uniform(atoms.len(), pool) else {
+                    let Some(i) = d.lf_uniform(self.k, atoms.len(), pool) else {
                         return Ok(None);
                     };
                     terms.push(atoms[i]);
                 }
-                Build::Draw(n) => match d.uniform(4, pool) {
+                Build::Draw(n) => match d.lf_uniform(self.k, 4, pool) {
                     Some(0) => todo.extend([Build::Negate, Build::Draw(n - 1)]),
                     Some(i) => {
-                        let Some(left) = d.uniform(n, pool) else {
+                        let Some(left) = d.lf_uniform(self.k, n, pool) else {
                             return Ok(None);
                         };
                         let op = match i {
@@ -168,7 +168,7 @@ impl Search<'_> {
         let needs = loop {
             let arg = if let Some(choices) = open.carriers.take() {
                 let (d, pool) = self.address.as_mut().unwrap();
-                let Some(i) = d.uniform(choices.len(), pool) else {
+                let Some(i) = d.lf_uniform(self.k, choices.len(), pool) else {
                     return Ok(None);
                 };
                 choices[i]
@@ -249,7 +249,7 @@ impl Search<'_> {
                         return Ok(None);
                     }
                     let (d, pool) = self.address.as_mut().unwrap();
-                    let Some(i) = d.uniform(count, pool) else {
+                    let Some(i) = d.lf_uniform(self.k, count, pool) else {
                         return Ok(None);
                     };
                     if let Some(&raw) = terms.get(i) {

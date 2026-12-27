@@ -120,19 +120,65 @@ with tempfile.TemporaryDirectory() as d:
         proof.write_text(evidence)
         assert run("--verify-proof", proof, chain).startswith("verified 1 ")
 
-    # The earlier head wins as soon as the bound admits it. The
-    # shorter proof keeps its address even after the winner changes.
+    # A longer proof can yield to its sibling. Both keep their addresses,
+    # and a later law can require either one on an ordinary walk.
     shorter = "src : type\ndst : type\nx : src\nf : src -o dst\nfinish : dst -o t6\n"
     chain.write_text(text.replace("%synth", shorter + "%synth"))
     short = "found = finish (f x)\n"
     assert run("--proof", chain) == run("--proof", "--bits", "1", chain) == short
     run("--proof", "--bits", "0", chain, reject=True)
-    assert run("--proof", "--synth-depth", "5", chain) == run(*depth, "--proof", chain) == term
+    for limit in ("5", "6"):
+        assert run("--proof", "--synth-depth", limit, chain) in (term, short)
+        leaves = run("--bit-depth", "1", "--synth-depth", limit, chain).splitlines()
+        assert sorted(row.split(") ", 1)[1] + "\n" for row in leaves) == sorted([short, term])
+    required = root / "required.no"
     for bit, expected in [("0", term), ("1", short)]:
         evidence = run("--proof", "--bits", bit, "--synth-depth", "5", chain)
         assert evidence == run(*depth, "--proof", "--bits", bit, chain) == expected
         proof.write_text(evidence)
         assert run("--verify-proof", proof, chain).startswith("verified 1 ")
+        graph = run(*depth, "--proof-graph", "--bits", bit, chain)
+        assert graph == run("--compile-proof", proof, chain)
+        rhs = evidence.split(" = ", 1)[1].strip()
+        required.write_text("%use foundation\n" + chain.read_text() +
+                            f"law : eq t6 found ({rhs}) = refl t6 ({rhs})\n")
+        assert run(*depth, "--proof", required) == expected
+
+    # One fill can run a deterministic recursive premise forever. Yield
+    # its address and let the same continuation try other fills.
+    branch = root / "branch.no"
+    prefix = ("state : type\nleft : state\nright : state\np : state -> type\n"
+              "spin : type\nagain : spin -> spin\nstuck : spin -> p left\ndone : p right\n")
+    limited = ("--steps", "8192")
+    query = "%query p pick\n"
+    for request in ["%synth pick : state\n",
+                    "token : type\nu : token\n%synth f : token -> state\npick : state = f u\n",
+                    "%synth pair : state & state\npick : state = fst pair\n"]:
+        branch.write_text(prefix + request + query)
+        answer = run(*limited, "--proof", branch)
+        assert answer.endswith("%check done : (p pick)\n")
+        proof.write_text(answer)
+        assert run("--compile-proof", proof, branch) == run(*limited, "--proof-graph", branch)
+
+    # The successful fill exposes two query witnesses. Retrying the
+    # still-live recursive branch cannot emit a witnessed answer twice.
+    partial = (prefix.replace("p : state -> type", "p : state -> nat -> type")
+                     .replace("spin -> p left", "spin -> p left 2")
+                     .replace("done : p right", "yes : p right 0\nmore : p right 1"))
+    branch.write_text(partial + "%synth pick : state\n%query all p pick _\n")
+    first, second, status = run(*limited, branch).splitlines()
+    assert sorted([first, second]) == ["p pick 0", "p pick 1"]
+    assert status == "budget_exhausted"
+
+    # A costly ordinary declaration can also run out of its slice.
+    # Here the doubled computation is forced only on the left branch.
+    slow = ("%data state : type where\n  left : state\n  right : state\nv0 : nat = 1\n"
+            + "".join(f"v{i+1} : nat = add v{i} v{i}\n" for i in range(16))
+            + "choose : state -> nat = s => case s of\n  left => v16\n  right => 0\n"
+            + "%synth pick : state\n%check decide : lt (choose pick) 1\n")
+    branch.write_text(slow)
+    assert "budget_exhausted" in run(*limited, "--bits", "0", branch)
+    assert run(*limited, "--proof", branch) == "pick = right\n"
 
     # A source may contain several obligations. Only actual synthesis
     # requests consume this option, including those before a query.

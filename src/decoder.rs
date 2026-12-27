@@ -132,8 +132,16 @@ pub(crate) fn indices(seed: u64) -> impl FnMut(usize) -> usize {
 
 // The initial slice can grow at each decision up to this ceiling.
 // Later rounds can exceed it. Neither depends on the total allowance.
-const FIRST: usize = 256;
-const CEILING: usize = 65_536;
+pub(crate) const FIRST: usize = 256;
+pub(crate) const CEILING: usize = 65_536;
+
+// Charge an ordinary path in units no smaller than its deterministic
+// prefix. The first fork earns a doubling, and the same finite number of
+// doublings is available on cheap and expensive entries.
+pub(crate) fn allowance(prefix: usize) -> (usize, usize) {
+    let unit = FIRST.max(prefix);
+    (unit.saturating_mul(2), unit.saturating_mul(CEILING / FIRST))
+}
 
 pub struct Decoder {
     range: Option<crate::range::Range>,
@@ -159,6 +167,8 @@ pub struct Decoder {
     // Global steps outside this probe's current watchdog slice stay
     // available to subsequent draws. A direct address has no watchdog.
     quantum: usize,
+    ceiling: usize,
+    start: usize,
     reserve: usize,
     origin: Option<usize>,
     #[cfg(all(test, feature = "bench"))]
@@ -196,6 +206,12 @@ impl Decoder {
             incomplete: false,
             combined: false,
             quantum: usize::MAX,
+            ceiling: if matches!(walk.mode, Mode::Ordinary) {
+                usize::MAX
+            } else {
+                CEILING
+            },
+            start: 0,
             reserve: 0,
             origin: None,
             #[cfg(all(test, feature = "bench"))]
@@ -206,8 +222,8 @@ impl Decoder {
     // Reward actual decisions, regardless of how many bits encode
     // them. A branch can never earn an unlimited slice by branching.
     pub(crate) fn advance(&mut self) {
-        if self.quantum < CEILING {
-            self.quantum = (2 * self.quantum).min(CEILING);
+        if self.quantum < self.ceiling {
+            self.quantum = self.quantum.saturating_mul(2).min(self.ceiling);
         }
     }
 
@@ -221,18 +237,70 @@ impl Decoder {
     }
 
     pub(crate) fn checkpoint(&mut self, left: &mut usize) -> usize {
-        if self.combined {
+        if self.combined && !self.ordinary {
             return 0;
         }
         let cost = if let Some(start) = self.origin {
             self.advance();
             start - *left
         } else {
+            if self.ordinary {
+                let prefix = self.start - *left;
+                let (first, ceiling) = allowance(prefix);
+                self.quantum = self.quantum.max(first.min(self.ceiling));
+                self.ceiling = self.ceiling.min(ceiling);
+            }
             // Until the first split no other interval can make progress.
             0
         };
         self.resume(left, cost);
         cost
+    }
+
+    // No competing path exists before a real decision. LF code keeps
+    // the total balance, whereas the scalar solver sees the current slice.
+    pub(crate) fn split(&mut self, k: &mut crate::lf::Kernel, n: usize) {
+        self.split_at(k, k.remaining_steps(), n)
+    }
+
+    pub(crate) fn split_at(&mut self, k: &mut crate::lf::Kernel, total: usize, n: usize) {
+        if self.ordinary && n > 1 && total > self.reserve {
+            let mut left = total - self.reserve;
+            self.checkpoint(&mut left);
+            k.reserve_steps(self.reserve);
+        }
+    }
+
+    pub(crate) fn available(&self, total: usize) -> usize {
+        if self.ordinary {
+            total - self.reserve
+        } else {
+            total
+        }
+    }
+
+    pub(crate) fn total(&self, left: usize) -> usize {
+        if self.ordinary {
+            left + self.reserve
+        } else {
+            left
+        }
+    }
+
+    pub(crate) fn restore_slice(&self, k: &mut crate::lf::Kernel) {
+        if self.ordinary {
+            k.reserve_steps(self.reserve);
+        }
+    }
+
+    pub(crate) fn lf_uniform(
+        &mut self,
+        k: &mut crate::lf::Kernel,
+        n: usize,
+        p: &mut Pool,
+    ) -> Option<usize> {
+        self.split(k, n);
+        self.uniform(n, p)
     }
 
     // A hint for the next choice can only influence the unprovided
@@ -547,12 +615,26 @@ pub fn explore(
     certificate: Option<&str>,
     mut probe: impl FnMut(&mut Decoder, &mut Pool, &mut usize) -> Result<String, String>,
 ) -> Result<(String, Completion), String> {
-    // LF synthesis runs as an isolated trial. Its slice starts at the
-    // root. Relational search starts its own slice at the first choice.
+    // Explicit LF probes start at the root. An ordinary probe borrows
+    // the full balance up to its first genuine choice. Exclude its
+    // parked reserve only when returning to the scalar scheduler.
     scheduled(mode, p, budget, all, certificate, |d, p, left| {
-        d.resume(left, 0);
-        probe(d, p, left)
+        if !d.ordinary {
+            d.resume(left, 0);
+        }
+        let result = probe(d, p, left);
+        *left = d.available(*left);
+        result
     })
+}
+
+// One previously parked ordinary interval can earn a larger probe while
+// its siblings are still active. Only work on the active set pays its
+// debt. No retry, even one that yields again, can earn its own next turn.
+struct Parked {
+    prefix: Vec<u8>,
+    grant: usize,
+    debt: usize,
 }
 
 fn scheduled(
@@ -599,8 +681,9 @@ fn scheduled(
                 Frontier::new()
             };
             let mut active = frontier.clone();
-            let mut quantum = if ordered { usize::MAX } else { FIRST };
+            let mut quantum = FIRST;
             let mut retry = None;
+            let mut parked: Option<Parked> = None;
             let mut out = String::new();
             let mut shot = 0;
             loop {
@@ -619,6 +702,7 @@ fn scheduled(
                         return Ok((out, Completion::Cutoff));
                     };
                     quantum = next;
+                    parked = None;
                     active = frontier.clone();
                     keep.clear();
                     keep_probability = 1.0;
@@ -644,18 +728,39 @@ fn scheduled(
                     Tape::new()
                 };
                 let changed = input.restart(&mut rng);
-                let prefix = if ordered {
-                    active.first()
+                let extra = parked.as_ref().is_some_and(|item| item.debt == 0);
+                let (prefix, grant) = if extra {
+                    let Parked { prefix, grant, .. } = parked.take().unwrap();
+                    (prefix, grant)
+                } else if ordered {
+                    (active.first(), quantum)
                 } else {
-                    active.draw(&keep, &mut input, &mut rng)
+                    (active.draw(&keep, &mut input, &mut rng), quantum)
                 };
                 let mut d = Decoder::new("", mode)?;
+                let supplied = prefix.len();
                 d.bits = prefix;
                 d.random = Some((input, rng));
-                d.quantum = quantum;
+                d.quantum = grant;
+                if extra {
+                    // The extra service was prepaid. Its cost, including
+                    // repeated work, must not exceed what siblings paid.
+                    d.ceiling = grant;
+                }
+                d.start = budget;
                 let mut left = budget;
                 let answer = checked(&mut d, p, &mut left)?;
-                budget -= (budget - left - d.reserve).max(1);
+                let spent = (budget - left - d.reserve).max(1);
+                budget -= spent;
+                if let Some(item) = &mut parked {
+                    item.debt = item.debt.saturating_sub(spent);
+                }
+                let retry_prefix = if ordered && answer == "budget_exhausted\n" && parked.is_none()
+                {
+                    Some(d.bits[..supplied].to_vec())
+                } else {
+                    None
+                };
                 // Use the consumed address as the ordered lookup key.
                 // Unused randomness lives on the separate draw tape.
                 d.bits.truncate(d.used);
@@ -677,13 +782,33 @@ fn scheduled(
                     }
                     // A watchdog yield is not a failure. Park this subtree
                     // for the current round only, retaining its live mass.
-                    active.remove(&lo, hi.as_deref());
-                    // Give the next sibling more room immediately, up to
-                    // the ceiling. Every parked interval gets a full
-                    // doubling on the next pass, even past the ceiling.
+                    if !extra {
+                        active.remove(&lo, hi.as_deref());
+                    }
+                    // Ordinary siblings receive the same starting slice.
+                    // The next round covers a full doubling for every
+                    // parked path. Draws retain their immediate boost.
                     let next = d.quantum.saturating_mul(2);
-                    quantum = quantum.max(next.min(CEILING));
-                    retry = Some(next);
+                    if ordered {
+                        retry = Some(retry.unwrap_or_default().max(next));
+                        if let Some(live) = retry_prefix {
+                            // The path intersects its supplied live cylinder.
+                            // At the common dyadic precision, one unit from
+                            // the larger lower endpoint fits inside both.
+                            // No active sibling can consume it while parked.
+                            let width = range.mass().1.max(live.len());
+                            let mut prefix = lo.max(live);
+                            prefix.resize(width, b'0');
+                            parked = Some(Parked {
+                                prefix,
+                                grant: next,
+                                debt: spent.saturating_add(d.quantum),
+                            });
+                        }
+                    } else {
+                        quantum = quantum.max(next.min(CEILING));
+                        retry = Some(next);
+                    }
                     keep.clear();
                     keep_probability = 1.0;
                     continue;

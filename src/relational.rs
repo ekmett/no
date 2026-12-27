@@ -683,6 +683,7 @@ fn select_clause(
     // exact list offered to the decoder after all admission checks.
     let selected = match path {
         ApplicationPath::Draw(decoder, pool) => {
+            decoder.split(k, choices.len());
             decoder.select(choices.len(), pool, |i, _| match choices[i] {
                 Candidate::Local(j, _) => format!("hyp{}", goal.locals.len() - 1 - j),
                 Candidate::Object(id) => k.spelling(id).unwrap().to_string(),
@@ -1669,6 +1670,7 @@ pub(crate) fn answer_with(
             return Ok(Resolution::Incomplete);
         }
         if projected() {
+            d.split_at(k, *left, 2);
             match d.uniform(2, pool) {
                 Some(0) => (),
                 Some(_) => return Ok(Resolution::FirstOrder),
