@@ -185,6 +185,9 @@ pub struct Decoder {
     // checked proposition can itself be named no_answer or unresolved.
     pub(crate) answered: bool,
     pub(crate) incomplete: bool,
+    // An uncovered sibling affects exhaustive reports even when this
+    // particular address has a decisive success or failure.
+    pub(crate) uncovered: bool,
     pub(crate) rejected: Option<String>,
     // Global steps outside this probe's current watchdog slice stay
     // available to subsequent draws. A direct address has no watchdog.
@@ -232,6 +235,7 @@ impl Decoder {
             preferred: None,
             answered: false,
             incomplete: false,
+            uncovered: false,
             rejected: None,
             combined: false,
             quantum: usize::MAX,
@@ -1160,7 +1164,7 @@ fn scheduled(
                 }
                 // An unavailable sibling can share an unsplit prefix with
                 // a checked answer. Finish the walk before reporting it.
-                incomplete |= all && d.incomplete && d.answered;
+                incomplete |= all && (d.uncovered || d.incomplete && d.answered);
                 if report {
                     if ordered && d.incomplete && !d.answered {
                         incomplete = true;

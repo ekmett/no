@@ -2858,6 +2858,7 @@ forward : branch -> leaf
             src = data+body+ask
             opts = ("--weight", "read=3")
             rows = run(src, *opts, "--bit-depth", "4")
+            assert rows.pop() == "unresolved"
             partition(rows)
             choices = sorted(map(bounded, rows), key=lambda row: row[1])
             assert [term for _,_,_,term in choices] == ["use = "+v for v in order]
@@ -2885,6 +2886,7 @@ forward : branch -> leaf
         expected = {f"use = read {{{ty}}} {x}" for ty in ("nat", "int", "item") for x in "xy"}
         assert expected | {"use = known z"} <= branches.keys()
         rows = run(missing, *shallow, "--bit-depth", "16")
+        assert rows.pop() == "unresolved"
         partition(rows)
         pending = [bits for bits, _, _, term in map(bounded, rows) if term == "unresolved"]
         assert any(" need_bit " in run(missing, "--synth-depth", "2", "--range", "--bits", bits)[0]

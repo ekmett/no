@@ -3489,12 +3489,26 @@ a draw, even if another path has already yielded a key. Exhaustion
 with a checked query and no successful paths gives `no_answer`. If no
 assignment reaches the query, the checker reports a diagnostic.
 
-```
-one : nat = 1
-other : nat = 2
-%synth pick : nat
+A few available numerals cannot bound a `nat` or `int` binding.
+For example, with `%synth pick : nat` and `via : p pick`, choosing
+`pick = 37` can prove `p 37` even when the only earlier names stand
+for 1 and 2. The census reports `unresolved` for a numeric binding.
+This includes cases where a later check might bound its value.
+A bounded listing or `%query all` can show checked answers followed
+by `unresolved`. A request for one address still reports the result
+of that particular choice, including a failed check.
+
+To draw from two alternatives, make the choice type finite and
+compute its numeric value by cases.
+
+```no
+%data choice : type where
+  one : choice
+  other : choice
+%synth pick : choice
+digit : nat = choice_case {nat} pick <1, 2>
 p : nat -> type
-via : p pick
+via : p digit
 fixed : p 1
 bad : lt 1 0 -> p 3
 %query all p _

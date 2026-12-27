@@ -449,7 +449,7 @@ fn drive(
             }
             // A successful continuation can still leave an earlier query
             // incomplete. Only finished probes own a coverage result.
-            if d.pending == 0 && d.incomplete {
+            if d.pending == 0 && (d.incomplete || d.uncovered && (all || census.is_some())) {
                 if census.is_some() {
                     return Err("unresolved branch in answer enumeration".into());
                 }

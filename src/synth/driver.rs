@@ -142,6 +142,14 @@ impl Search<'_> {
         // fields still follow the checked application constraints.
         if matches!(goal, super::NAT | super::INT) {
             let open = match stack.last() {
+                // A finite catalogue of terms does not bound a numeric
+                // binding. Later checks can expose a fresh answer key.
+                None if self.limits.site.is_some() => {
+                    if let Some((d, _)) = &mut self.address {
+                        d.uncovered = true;
+                    }
+                    false
+                }
                 Some(Frame::Close(_)) => true,
                 Some(Frame::Argument(ArgumentGoal {
                     consumer: Consumer::Apply(plan, _),

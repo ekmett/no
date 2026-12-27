@@ -384,9 +384,47 @@ with tempfile.TemporaryDirectory() as d:
     # Two fills give three derivations of p 1, one of p 2 and two
     # failed intervals. The public draw agrees with two direct facts.
     sample = root / "answers.no"
-    prefix = "one : nat = 1\nother : nat = 2\n%synth pick : nat\n"
-    problem = prefix + "p : nat -> type\nvia : p pick\nfixed : p 1\nbad : lt 1 0 -> p 3\n"
     draw = ("--draw-answers", "--weight", "via=2")
+    # Two earlier names do not bound the binding. Verify an absent
+    # third key independently, including through a transparent sort.
+    for sort, ty in [("nat", "nat"), ("int", "number")]:
+        unbounded = (("number : type = int\n" if ty == "number" else "") +
+                     f"one : {ty} = 1\nother : {ty} = 2\n"
+                     f"%synth pick : {ty}\np : {sort} -> type\nvia : p pick\n"
+                     "fixed : p 1\nbad : lt 1 0 -> p 3\n%query p _")
+        sample.write_text(unbounded)
+        proof.write_text("pick = 37\n%check via : p 37\n")
+        proof.write_text(run("--compile-proof", proof, sample))
+        assert run("--verify-proof", proof, sample) == "verified 2 LF obligations\n"
+        for mode in [(), ("--proof",), ("--proof-graph",)]:
+            assert "unresolved" in run(*draw, *mode, sample, reject=True)
+        for mode in [(), ("--draw",)]:
+            proof.write_text(run(*mode, "--proof-graph", sample))
+            assert run("--verify-proof", proof, sample) == "verified 2 LF obligations\n"
+
+        sample.write_text(unbounded.replace("%query p _", "%query all p _"))
+        for mode in [(), ("--draw",), ("--bit-depth", "8")]:
+            answers = run(*mode, sample).splitlines()
+            assert answers[-1] == "unresolved" and "p 1" in answers[:-1]
+
+    # The uncovered values do not change a decision on a fixed input.
+    values = "one : nat = 1\nother : nat = 2\n%synth pick : nat\n"
+    sample.write_text(values + "%check decide : lt pick 2")
+    rows = run("--bit-depth", "4", sample).splitlines()
+    assert rows[-1] == "unresolved"
+    picked = next(line.split()[0] for line in rows if line.endswith(") pick = one"))
+    sample.write_text(values + "%check decide : lt 1 pick")
+    assert "wrong polarity" in run("--bits", picked, sample, reject=True)
+
+    prefix = "%data choice : type where\n  one : choice\n  other : choice\n%synth pick : choice\n"
+    problem = prefix + ("digit : nat = choice_case {nat} pick <1, 2>\np : nat -> type\n"
+                        "via : p digit\nfixed : p 1\nbad : lt 1 0 -> p 3\n")
+    sample.write_text(problem + "%query all p _")
+    classes = subprocess.run([no, *draw, "--trace-draws", sample], cwd=root,
+                             text=True, capture_output=True, check=True, timeout=10)
+    assert "support=2 failed=2 failed_mass=0b0.01" in classes.stderr
+    assert "class paths=3 mass=0b0.1 p 1" in classes.stderr
+    assert "class paths=1 mass=0b0.01 p 2" in classes.stderr
     for seed in ("1", "3"):
         sample.write_text("p : nat -> type\na : p 1\nb : p 2\n%query all p _")
         reference = run("--draw-answers", "--seed", seed, sample)
@@ -489,11 +527,14 @@ with tempfile.TemporaryDirectory() as d:
 
     # A closed false decision rejects one assignment. The sole
     # surviving address must supply the very proof the census retains.
-    natural = ("one : nat = 1\ntwo : nat = 2\n%synth chosen : nat\n"
-               "%check decide : lt 1 chosen\np : nat -> type\nfact : p chosen\n%query p _")
-    signed = ("neg : int = -3\npos : int = 2\n%synth chosen : int\n"
-              "guard : int_lt chosen (-1) & not (int_ne chosen (-3)) = decide\n"
-              "p : int -> type\nfact : p chosen\n%query p _")
+    finite_choice = "%data choice : type where\n  left : choice\n  right : choice\n"
+    natural = finite_choice + ("one : nat = 1\ntwo : nat = 2\n%synth chosen : choice\n"
+                         "value : nat = choice_case {nat} chosen <one, two>\n"
+                         "%check decide : lt 1 value\np : nat -> type\nfact : p value\n%query p _")
+    signed = finite_choice + ("neg : int = -3\npos : int = 2\n%synth chosen : choice\n"
+                        "value : int = choice_case {int} chosen <neg, pos>\n"
+                        "guard : int_lt value (-1) & not (int_ne value (-3)) = decide\n"
+                        "p : int -> type\nfact : p value\n%query p _")
     for problem, answer in [(natural, "p 2\n"), (signed, "p (-3)\n")]:
         sample.write_text(problem)
         row, _ = run("--bit-depth", "1", sample).splitlines()
@@ -510,9 +551,9 @@ with tempfile.TemporaryDirectory() as d:
     # assignment works or a separate conjunct is already false.
     stuck = natural.replace("one : nat = 1", "one : nat")
     sample.write_text(stuck)
-    assert run("--proof", sample).startswith("chosen = two\n")
-    for condition in ("lt 1 chosen", "lt 1 0 & ne chosen 0"):
-        sample.write_text(stuck.replace("lt 1 chosen", condition))
+    assert run("--proof", sample).startswith("chosen = right\n")
+    for condition in ("lt 1 value", "lt 1 0 & ne value 0"):
+        sample.write_text(stuck.replace("lt 1 value", condition))
         assert "decide requires a closed" in run("--draw-answers", "--proof", sample, reject=True)
 
     # Active open results can be ruled out for this demand only when

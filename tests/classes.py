@@ -426,14 +426,20 @@ both a b = <step, step>
     text = "result : type\n" + inspect + "%synth use : " + goal
     # Compare whole graphs. An inferred short call and the same
     # specialized application must not occupy two successful leaves.
-    def alternatives(text, terms, *flags, allow_cutoffs=False):
+    def alternatives(text, terms, *flags, allow_cutoffs=False, open_scalar=False):
         expected = {compile_proof(text, "use = " + term) for term in terms}
         assert len(expected) == len(terms)
         if len(expected) > 1:
             assert "need_bit" in run(text, *flags, "--bits", "-")
         rows = run(text, *flags, "--bit-depth", "16" if allow_cutoffs else "8").splitlines()
+        # The final status covers the whole search. A suspended
+        # address still has an interval and must replay independently.
+        assert (rows[-1] == "unresolved") == open_scalar
+        if open_scalar:
+            rows.pop()
         reached = []
         for row in rows:
+            assert ") " in row, row
             args = (*flags, "--range", "--bits", row.split()[0])
             assert run(text, *args).strip() == row
             if row.endswith(" unresolved"):
@@ -566,8 +572,10 @@ read : {0 a : type}. token a -o token a -o nat
     # search must supply item explicitly. Limit type choices to atoms
     # and check any cutoff for larger types without enumerating them.
     reject_proof(deferred, "use = read first first")
+    # The four checked spines cannot exhaust a natural result.
+    compile_proof(deferred, "use = 129")
     alternatives(deferred, ["read first v", "read v first", "read v v", "read {item} first first"],
-                 "--synth-depth", "1", allow_cutoffs=True)
+                 "--synth-depth", "1", allow_cutoffs=True, open_scalar=True)
 
     # A witness can occur inside a later dependent premise.
     text = "%use foundation\n" + make + "%synth use : " + given + "refine a (y => eq a seed y)"
