@@ -1248,6 +1248,38 @@ def wide_choice(directory):
     refuse("padded", "changed.no", changed.encode())
 
 
+def permutation_law(source):
+    # Seven interchangeable operands put the full caller table beyond
+    # the slot limit. Both projections must use the same order after
+    # renaming the arguments of the second call.
+    names = [f"x{i}" for i in range(7)]
+    args = " ".join(names)
+    reverse = " ".join(reversed(names))
+    op = "a -o " * len(names) + "b"
+    text = f"""%use foundation
+a : type
+b : type
+%synth report : 1 f : {op}, 1 {args} : a. b & b
+rel : 0 f : {op}, 0 {args} : a.
+  eq b (fst (report f {args})) (snd (report f {reverse})) =
+    f {args} => refl b (fst (report f {args}))
+"""
+    source.write_text(text)
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    compile_graph(source, f"f {args} => <f {args}, f {reverse}>")
+    issue(source, "plain")
+    dag.unlink()
+    verify(source, "plain", claim=b"proof that some LF caller satisfies all supported equations")
+    refuse("plain", source.name, text.replace(reverse, args).encode())
+
+
+with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    plan, term, dag, record, proof = (
+        root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
+    permutation_law(Path(public) / "report.no")
+
+
 def correlated(source):
     claim = b"proof that some LF caller satisfies all supported equations"
     original = source.read_bytes()
