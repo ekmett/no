@@ -849,14 +849,10 @@ with tempfile.TemporaryDirectory() as d:
     else:
         assert result.returncode == 2 and not result.stdout and "unresolved" in result.stderr, result
 
-    # A named scalar lets a pair reach a query. Its one visible key
-    # cannot certify a census when another literal gives a second key.
-    for ty, body, key in [
-        ("nat & token", "<1, yes>", "fst f"),
-        ("token & nat", "<yes, 1>", "snd f"),
-        ("token -> (token & (nat & token))", "x => <x, <1, x>>", "fst (snd (f yes))"),
-    ]:
-        sample.write_text("token : type\nyes : token\nn : nat = 0\n"
+    # A name at 0 lets each form reach the query. The separately
+    # checked term at 1 proves that the first key is not a full census.
+    def open_argument(signature, ty, body, key):
+        sample.write_text("seed : nat = 0\n" + signature +
                           f"%synth f : {ty}\np : nat -> type\nk : nat = {key}\n"
                           "via : p k\n%query p _")
         proof.write_text(f"f = {body}\n%check via : p 1\n")
@@ -866,6 +862,25 @@ with tempfile.TemporaryDirectory() as d:
         rows = run("--bit-depth", "6", sample).splitlines()
         assert rows[-1] in ("unresolved", "depth_exhausted")
         assert "unresolved" in run("--draw-answers", sample, reject=True)
+
+    token = "token : type\nyes : token\n"
+    open_argument(token, "nat & token", "<1, yes>", "fst f")
+    open_argument(token, "token & nat", "<yes, 1>", "snd f")
+    open_argument(token, "token -> (token & (nat & token))", "x => <x, <1, x>>", "fst (snd (f yes))")
+    arm = "a : type\nread : a -o nat\n"
+    open_argument(arm, "nat + a", "inl 1", "cases f (x => x) read")
+    open_argument(arm, "a + nat", "inr 1", "cases f read (x => x)")
+    open_argument(token, "token -> (nat + nat)", "x => inr 1", "cases (f yes) (x => x) (x => x)")
+    open_argument("id : type = (0 a : type) -> a -o a\n", "not ((1 n : nat) -> not id)",
+                  "counter 1 (a x => x)", "unpack f (n x => x nat n)")
+    open_argument(token, "not ((0 t : token) -> not nat)", "counter yes 1", "unpack f (t x => x)")
+    open_argument("%data box : type where\n  mk : (n : nat) -> (0 h : lt n 2) -> box\n",
+                  "box", "mk 1 decide", "box_case {nat} f (n h => n)")
+
+    # Matching the conclusion actually determines the index here.
+    sample.write_text("at : nat -> type\npin : (0 n : nat) -> at n\n%synth f : at 0\n"
+                      "p : nat -> type\none : p 1\n%query p _")
+    assert run("--draw-answers", sample).strip() == "p 1"
 
     sample.write_text("%synth f : nat & nat")
     assert any("unresolved" in line or "f = " in line

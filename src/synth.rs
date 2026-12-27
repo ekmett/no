@@ -1794,6 +1794,90 @@ impl Search<'_> {
         Ok(operands)
     }
 
+    fn fact_family(&mut self, f: Id, atoms: &[Id]) -> Result<bool, String> {
+        let mut facts = true;
+        for &atom in atoms {
+            self.k.tick()?;
+            let Some(mut ty) = self.atom_type(atom) else {
+                facts = false;
+                break;
+            };
+            let mut rule = false;
+            loop {
+                ty = self.k.whnf(ty)?;
+                let Pi(_, _, b, _) = self.k.node(ty) else {
+                    break;
+                };
+                rule = true;
+                ty = b;
+            }
+            if self.k.rigid_head(ty).is_none_or(|key| key == f && rule) {
+                facts = false;
+                break;
+            }
+        }
+        Ok(facts)
+    }
+    // Before filtering applications, a direct rigid result index fixes
+    // a scalar. A computed occurrence or a later proof does not by itself.
+    fn open_indices(&mut self, head: Id, goal: Id, atoms: &[Id]) -> Result<bool, String> {
+        let Some(want) = self.k.rigid_head(goal) else {
+            return Ok(false);
+        };
+        let Some(mut t) = self.atom_type(head) else {
+            return Ok(false);
+        };
+        let mut fields = Vec::new();
+        loop {
+            t = self.k.whnf(t)?;
+            let Pi(_, domain, body, _) = self.k.node(t) else {
+                break;
+            };
+            fields.push(domain);
+            t = body;
+        }
+        if self.k.rigid_head(t) != Some(want) {
+            return Ok(false);
+        }
+        for (i, &domain) in fields.iter().enumerate() {
+            if !matches!(self.k.whnf(domain)?, NAT | INT) {
+                continue;
+            }
+            let mut result = t;
+            let mut fixed = false;
+            while let App(f, x) = self.k.node(result) {
+                self.k.tick()?;
+                fixed |= self.k.node(x) == Var(fields.len() - 1 - i);
+                result = f;
+            }
+            if fixed {
+                continue;
+            }
+            // A unary rigid premise can supply an index from a closed
+            // fact list. A decision or another rule can escape that list.
+            for (index, &later) in fields[i + 1..].iter().enumerate() {
+                self.k.tick()?;
+                let App(f, x) = self.k.node(later) else {
+                    continue;
+                };
+                if self.k.node(x) != Var(index)
+                    || self.k.rigid_head(f) != Some(f)
+                    || self.k.comparison_head(f)
+                {
+                    continue;
+                }
+                if self.fact_family(f, atoms)? {
+                    fixed = true;
+                    break;
+                }
+            }
+            if !fixed {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     // Ordinary backward rules own their premises. When those premises
     // need an implicit argument from a short application, stream checked
     // tuples under one label. An empty group contributes no interval.
@@ -1817,6 +1901,15 @@ impl Search<'_> {
         // same projection as a later explicit fst or snd.
         let mut seen = SpineSet::default();
         for &head in atoms {
+            if !matches!(goal, NAT | INT | TYPE)
+                && self
+                    .address
+                    .as_ref()
+                    .is_some_and(|(d, _)| d.census && !d.incomplete)
+                && self.open_indices(head, goal, atoms)?
+            {
+                self.address.as_mut().unwrap().0.mark_uncovered();
+            }
             if goal != self.k.void() && !self.possible(head, 0, goal)? {
                 continue;
             }

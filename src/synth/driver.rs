@@ -57,6 +57,32 @@ pub(crate) use continuation::Cache;
 pub(super) use continuation::Start;
 
 impl Frame {
+    // Elaboration can fix an application operand before its proof
+    // is searched. A marker occurring only in a later premise is still
+    // a choice here. Resource constraints alone never select a number.
+    fn fixed_argument(&self) -> bool {
+        use super::Argument;
+        match self {
+            Self::Argument(arg) => match &arg.consumer {
+                Consumer::Apply(plan, _) => plan.current().is_some_and(|p| match p.argument {
+                    Argument::Fixed(_) | Argument::Prefix(_) | Argument::Supplied(_) => true,
+                    Argument::Search
+                    | Argument::Braced
+                    | Argument::Choose(_)
+                    | Argument::Pending(_) => false,
+                }),
+                Consumer::Counter { .. } => false,
+            },
+            Self::Close(_)
+            | Self::Right(_)
+            | Self::Join(..)
+            | Self::Inject(..)
+            | Self::Unpack(..)
+            | Self::Cases(..)
+            | Self::Counter(..) => false,
+        }
+    }
+
     fn type_budget(&mut self) -> Option<&mut usize> {
         let Self::Argument(ArgumentGoal {
             consumer: Consumer::Apply(plan, _),
@@ -220,27 +246,32 @@ impl Search<'_> {
         } else {
             self.k.whnf(ty)?
         };
-        // A scalar body can use a linear input and still vary, for
-        // example by adding a fresh literal to the result. Dependent
-        // fields still follow the checked application constraints.
-        let open_scalar = matches!(goal, super::NAT | super::INT)
-            && match stack.last() {
-                None => self.limits.site.is_some(),
-                // Both components of a pair can admit unrepresented
-                // numbers. Equal linear usage does not fix their values.
-                Some(Frame::Close(_) | Frame::Right(_) | Frame::Join(..)) => true,
-                Some(Frame::Argument(ArgumentGoal {
-                    consumer: Consumer::Apply(plan, _),
-                    ..
-                })) => plan.current().is_some_and(|need| {
-                    matches!(
-                        need.argument,
-                        super::Argument::Braced | super::Argument::Search
-                    )
-                }),
-                _ => false,
-            };
         let mut atoms = Self::values(self.k, &self.grades, self.source.objects);
+        let mut open_scalar = matches!(goal, super::NAT | super::INT)
+            && !stack.last().is_some_and(Frame::fixed_argument);
+        if open_scalar {
+            if let Some(Frame::Argument(ArgumentGoal {
+                consumer: Consumer::Apply(plan, _),
+                ..
+            })) = stack.last()
+            {
+                if let Some(super::Argument::Choose(marker)) = plan.current().map(|p| p.argument) {
+                    for field in &plan.needs[plan.next + 1..] {
+                        self.k.tick()?;
+                        if let App(f, x) = self.k.node(field.domain) {
+                            if x == marker
+                                && self.k.rigid_head(f) == Some(f)
+                                && !self.k.comparison_head(f)
+                                && self.fact_family(f, &atoms)?
+                            {
+                                open_scalar = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let introduction = self.introduction(goal);
         // A product admits a neutral or an introduction. Introducing a
         // lambda strictly descends its telescope. No eta expansion follows
