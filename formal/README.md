@@ -2343,6 +2343,14 @@ share 32,768 nodes. Each side can use up to 256 evaluation steps,
 including the endpoint check, with 16,384 steps across all equations.
 An exhausted check yields no certificate.
 
+A definition normally unfolds one step at a time, so even a reducible
+intermediate witness remains visible. When unfolding a fully applied
+definition would exceed the depth bound, replay can substitute its
+arguments simultaneously. The entire definition must fit on its own,
+and replay checks the substituted result in its enclosing context
+before copying any argument. The charge still includes one unfolding,
+one beta step per argument and the endpoint test.
+
 For equations that project one result of a service applied to all its
 original variables, [source observations](OpenLawObservation.lean)
 can fix that branch before a caller is chosen. The right-hand side and its

@@ -91,7 +91,7 @@ theorem Checks.spent (h : Checks a xs fuel left) : xs.length + left ≤ fuel := 
       apply Nat.lt_of_not_ge
       intro missing
       have zero := (exactCost 0).mpr missing
-      cases zero
+      simp [ClassEvaluation.reduce_zero] at zero
     rw [List.length_cons]
     omega
 

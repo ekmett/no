@@ -1,5 +1,5 @@
 import ModuleClassDeclarations
-import RawBounds
+import AppliedDefinition
 
 /- Directed LF computation over an installed source registration.
    The evaluator uses exact constructor indices and no quotient steps.
@@ -7,7 +7,7 @@ import RawBounds
 namespace No.ClassEvaluation
 set_option autoImplicit false
 open Explicit (Raw)
-open Eliminators (Prefix Forward Family Rule instantiate step spine telescope)
+open Eliminators (Prefix Forward Family Rule instantiate step spine telescope apps)
 open EventText (objectKey)
 open EventText.Classes (Registration hiddenKey unpackBody)
 open EventText.CoreReduct (fitsFields)
@@ -109,33 +109,139 @@ private def safeCase (s : Family) (m : Rule) (t : Raw) (rest : List Raw) : Bool 
     guard (fitsFields handler [] (List.replicate (index+1) .nat ++ xs ++ rest))
   ready.isSome
 
-private def contract (p : Prefix) (t : Raw) (rest : List Raw) : Option {u // Forward p t u} := do
-  let .atom key := (spine t).1 | failure
-  let ⟨(s,m),found⟩ ← (p.elim key).attach
-  guard (safeCase s m t rest)
-  let ⟨u,hit⟩ ← (step s m key t).attach
-  return ⟨u,.data found hit⟩
+-- The first reduction is paid by runUntil. Defer a simultaneous
+-- substitution until fuel for every additional beta step is reserved.
+private structure Move (p : Prefix) (t : Raw) where
+  extra : Nat
+  perform : Unit → Option {u // Forward p t u}
+
+private def Move.one {p : Prefix} {t : Raw} (u : Raw) (hit : Forward p t u) : Move p t :=
+  ⟨0,fun _ => some ⟨u,hit⟩⟩
+
+private def Move.under {p : Prefix} {t : Raw} (m : Move p t) (f : Raw → Raw)
+    (congr : ∀ {u}, Forward p t u → Forward p (f t) (f u)) : Move p (f t) :=
+  ⟨m.extra,fun _ => do
+    let ⟨u,h⟩ ← m.perform ()
+    return ⟨f u,congr h⟩⟩
+
+private theorem applied {p : Prefix} {t u : Raw} (h : Forward p t u) (xs : List Raw) :
+    Forward p (apps t xs) (apps u xs) := by
+  induction xs generalizing t u with
+  | nil => exact h
+  | cons _ _ ih => exact ih (.app h .refl)
+
+private theorem spend_more {depth left after : Nat} {t : Raw}
+    (ok : spend depth left t = some after) (n : Nat) :
+    after ≤ left ∧ spend depth (left+n) t = some (after+n) := by
+  induction depth generalizing left after t with
+  | zero => simp [spend] at ok
+  | succ d ih =>
+    cases left with
+    | zero => simp [spend] at ok
+    | succ k =>
+      rw [Nat.succ_add]
+      cases t <;> simp only [spend,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.some.injEq] at ok
+      all_goals first
+        | subst after; exact ⟨Nat.le_succ _,rfl⟩
+        | exact ⟨Nat.le_succ_of_le (ih ok).1,(ih ok).2⟩
+        | obtain ⟨a,l,r⟩ := ok
+          exact ⟨by have := (ih l).1; have := (ih r).1; omega,
+            by simp [spend,(ih l).2,(ih r).2]⟩
+        | obtain ⟨a,l,b,m,r⟩ := ok
+          exact ⟨by have := (ih l).1; have := (ih m).1; have := (ih r).1; omega,
+            by simp [spend,(ih l).2,(ih m).2,(ih r).2]⟩
+
+-- The three recursive contexts of next. A projection occupies one
+-- frame, irrespective of the dummy operand charged by fitsFields.
+private inductive Inside (root : Raw) : List Raw → Raw → Prop where
+  | here : Inside root [] root
+  | left {rest f x} : Inside root rest (.app f x) → Inside root (x::rest) f
+  | right {rest f x} : Inside root rest (.app f x) → Inside root (f::rest) x
+  | proj {rest side t} : Inside root rest (.proj side t) → Inside root (.nat::rest) t
+
+private theorem Inside.spent {root rest t} (path : Inside root rest t) (ok : fits root) :
+    ∃ left after, left ≤ 32768 ∧ spend (256-rest.length) left t = some after := by
+  induction path with
+  | here =>
+    obtain ⟨after,hit⟩ := Option.isSome_iff_exists.mp ok
+    exact ⟨_,_,Nat.le_refl _,hit⟩
+  | left h ih | right h ih | proj h ih =>
+    rename_i rest _ _
+    obtain ⟨left,after,bound,hit⟩ := ih
+    rw [List.length_cons,← Nat.sub_sub]
+    cases depth : 256 - rest.length <;> cases left <;> simp [depth,spend,Option.bind_eq_some_iff] at hit
+    all_goals first
+      | obtain ⟨_,f,x⟩ := hit
+        first
+          | exact ⟨_,_,Nat.le_of_succ_le bound,f⟩
+          | exact ⟨_,_,Nat.le_trans (spend_more f 0).1 (Nat.le_of_succ_le bound),x⟩
+      | exact ⟨_,_,Nat.le_of_succ_le bound,hit⟩
+
+-- A fitting delta target always takes the single-step branch.
+private theorem delta_visible {root defn : Raw} {rest args : List Raw}
+    (path : Inside root rest (apps defn args)) (ok : fits root) :
+    (spend (256-rest.length-args.length) 32768 defn).isSome := by
+  have inside : Inside root (args ++ rest) defn := by
+    induction args generalizing defn with
+    | nil => exact path
+    | cons x xs ih => exact .left (ih (defn := .app defn x) path)
+  obtain ⟨left,_,le,hit⟩ := inside.spent ok
+  have larger := (spend_more hit (32768-left)).2
+  rw [Nat.add_sub_of_le le,List.length_append,Nat.add_comm args.length,← Nat.sub_sub] at larger
+  exact Option.isSome_iff_exists.mpr ⟨_,larger⟩
+
+#print axioms delta_visible
+
+-- Each descent in next adds exactly one frame to rest, including
+-- projections and either child of an application. Each argument in
+-- the spine adds one more. If the unfolded head fits at that depth,
+-- keep the delta step visible even when its target is reducible.
+private def contract (p : Prefix) (t : Raw) (rest : List Raw) : Option (Move p t) := do
+  match splitHead : spine t with
+  | (.atom key,args) =>
+    if let some ⟨(s,m),found⟩ := (p.elim key).attach then
+      guard (safeCase s m t rest)
+      let ⟨u,hit⟩ ← (step s m key t).attach
+      return .one u (.data found hit)
+    let ⟨defn,found⟩ ← (p.body key).attach
+    have head : apps (.atom key) args = t := by
+      have eq := Eliminators.spine_eq t
+      simpa only [splitHead] using eq
+    if (spend (256-rest.length-args.length) 32768 defn).isSome then
+      return .one (apps defn args) (head ▸ applied (.delta found) args)
+    -- No successful replay can pass the oversized delta. Check the
+    -- original body separately, then reserve the entire substituted
+    -- result in its context. A failed check blocks the chosen redex.
+    return ⟨args.length,fun _ => do
+      guard (fits defn)
+      let ⟨b,hit⟩ ← (EventText.strip args.length defn).attach
+      if let .lam _ := b then failure
+      guard (fitsFields b args rest)
+      have defined := found.trans (congrArg some (EventText.strip_exact hit))
+      return ⟨instantiate args.reverse 0 b,head ▸ OpenLaw.call_applied defined rfl⟩⟩
+  | _ => failure
 
 -- Reserve the surrounding context before substituting. Swapping the
 -- children of an application preserves its dimensions. Charge a
 -- projection as an application to a leaf, a conservative extra node.
-private def next (p : Prefix) (rest : List Raw) : (t : Raw) → Option {u // Forward p t u}
+private def next (p : Prefix) (rest : List Raw) : (t : Raw) → Option (Move p t)
   | .atom i => do
     let ⟨u,hit⟩ ← (p.body i).attach
-    return ⟨u,.delta hit⟩
+    return .one u (.delta hit)
   | .app (.lam b) x => do
     guard (fitsFields b [x] rest)
-    return ⟨instantiate [x] 0 b,.beta⟩
+    return .one (instantiate [x] 0 b) .beta
   | .app f x => do
     if let some result := contract p (.app f x) rest then return result
-    if let some ⟨u,moved⟩ := next p (x::rest) f then return ⟨.app u x,.app moved .refl⟩
-    let ⟨u,moved⟩ ← next p (f::rest) x
-    return ⟨.app f u,.app .refl moved⟩
-  | .proj true (.pair x _) => some ⟨x,.left⟩
-  | .proj false (.pair _ y) => some ⟨y,.right⟩
+    if let some moved := next p (x::rest) f then
+      return moved.under (.app · x) fun h => .app h .refl
+    let moved ← next p (f::rest) x
+    return moved.under (.app f ·) fun h => .app .refl h
+  | .proj true (.pair x _) => some (.one x .left)
+  | .proj false (.pair _ y) => some (.one y .right)
   | .proj side t => do
-    let ⟨u,moved⟩ ← next p (.nat::rest) t
-    return ⟨.proj side u,.proj moved⟩
+    let moved ← next p (.nat::rest) t
+    return moved.under (.proj side) fun h => .proj h
   | _ => none
 
 private def terminal (p : Prefix) : Raw → Bool
@@ -149,9 +255,13 @@ private def runUntil (p : Prefix) (stop : Raw → Bool) : Nat → (t : Raw) → 
   | fuel+1,t => do
     guard (fits t)
     if stop t then return ⟨(t,1),.refl⟩
-    let ⟨u,first⟩ ← next p [] t
-    let ⟨v,more⟩ ← runUntil p stop fuel u
-    return ⟨(v.1,v.2+1),.trans first more⟩
+    let move ← next p [] t
+    guard (move.extra ≤ fuel)
+    let ⟨u,first⟩ ← move.perform ()
+    let ⟨v,more⟩ ← runUntil p stop (fuel-move.extra) u
+    return ⟨(v.1,v.2+move.extra+1),.trans first more⟩
+termination_by fuel _ => fuel
+decreasing_by omega
 
 def measure (p : Prefix) (fuel : Nat) (t : Raw) : Option (Raw × Nat) :=
   (runUntil p (terminal p) fuel t).map Subtype.val
@@ -159,13 +269,18 @@ def measure (p : Prefix) (fuel : Nat) (t : Raw) : Option (Raw × Nat) :=
 def reduce (p : Prefix) (fuel : Nat) (t : Raw) : Option Raw :=
   (runUntil p (terminal p) fuel t).map fun x => x.val.1
 
+theorem reduce_zero (p : Prefix) (t : Raw) : reduce p 0 t = none := by
+  simp [reduce,runUntil]
+
+#print axioms reduce_zero
+
 -- Fuel limits the number of steps. Neither the next redex nor the
 -- stopping test depends on how many steps remain.
 private theorem run_mono {p : Prefix} {stop : Raw → Bool} {fuel more : Nat} {t : Raw} {x}
     (ok : runUntil p stop fuel t = some x) (le : fuel ≤ more) : runUntil p stop more t = some x := by
-  induction fuel generalizing more t with
-  | zero => contradiction
-  | succ n ih =>
+  induction fuel,t using runUntil.induct p generalizing more with
+  | case1 => simp [runUntil] at ok
+  | case2 n t ih =>
     cases more with
     | zero => contradiction
     | succ m =>
@@ -175,8 +290,9 @@ private theorem run_mono {p : Prefix} {stop : Raw → Bool} {fuel more : Nat} {t
       split at hit
       · simpa only [if_pos ‹stop t = true›] using hit
       · simp only [if_neg ‹¬stop t = true›,Option.bind_eq_some_iff] at hit ⊢
-        obtain ⟨first,move,rest,done,result⟩ := hit
-        exact ⟨first,move,rest,ih done (Nat.le_of_succ_le_succ le),result⟩
+        obtain ⟨move,step,_,paid,u,first,rest,done,result⟩ := hit
+        have enough : move.extra ≤ m := Nat.le_trans (by simpa using paid) (Nat.le_of_succ_le_succ le)
+        exact ⟨move,step,(),by simp [enough],u,first,rest,ih move u.val done (by omega),result⟩
 
 theorem reduce_mono {p : Prefix} {fuel more : Nat} {t u : Raw}
     (ok : reduce p fuel t = some u) (le : fuel ≤ more) : reduce p more t = some u := by
@@ -188,9 +304,9 @@ theorem reduce_mono {p : Prefix} {fuel more : Nat} {t u : Raw}
 private theorem consumed {p : Prefix} {stop : Raw → Bool} {fuel : Nat} {t : Raw} {x}
     (ok : runUntil p stop fuel t = some x) :
     x.val.2 ≤ fuel ∧ runUntil p stop x.val.2 t = some x := by
-  induction fuel generalizing t with
-  | zero => contradiction
-  | succ n ih =>
+  induction fuel,t using runUntil.induct p with
+  | case1 => simp [runUntil] at ok
+  | case2 n t ih =>
     simp [runUntil,guard,Option.bind_eq_some_iff] at ok
     obtain ⟨size,hit⟩ := ok
     split at hit
@@ -199,10 +315,11 @@ private theorem consumed {p : Prefix} {stop : Raw → Bool} {fuel : Nat} {t : Ra
       exact ⟨by simp,by simp [runUntil,guard,size,stopped]⟩
     · rename_i step
       simp only [Option.bind_eq_some_iff,Option.some.injEq] at hit
-      obtain ⟨u,moved,v,done,rfl⟩ := hit
-      obtain ⟨bound,paid⟩ := ih done
-      refine ⟨Nat.succ_le_succ bound,?_⟩
-      simp [runUntil,guard,size,step,moved,paid]
+      obtain ⟨move,moved,_,enough,u,first,v,done,rfl⟩ := hit
+      obtain ⟨bound,paid⟩ := ih move u.val done
+      have le : move.extra ≤ n := by simpa using enough
+      refine ⟨Nat.succ_le_succ (by omega),?_⟩
+      simp [runUntil,guard,size,step,moved,first,paid]
 
 theorem measured {p : Prefix} {fuel used : Nat} {t u : Raw}
     (hit : measure p fuel t = some (u,used)) :
@@ -339,17 +456,16 @@ theorem unpack_installed (c : Certificate probe) :
 
 private theorem stopped {p : Prefix} {stop : Raw → Bool} {fuel : Nat} {t : Raw} {x}
     (hit : runUntil p stop fuel t = some x) : stop x.val.1 = true := by
-  induction fuel generalizing t with
-  | zero => contradiction
-  | succ n ih =>
+  induction fuel,t using runUntil.induct p with
+  | case1 => simp [runUntil] at hit
+  | case2 n t ih =>
     simp [runUntil,guard,Option.bind_eq_some_iff] at hit
     obtain ⟨_,hit⟩ := hit
     split at hit
     · cases hit; assumption
-    simp [Option.bind_eq_some_iff] at hit
-    obtain ⟨_,_,_,_,_,_,done,rfl⟩ := hit
-    have arrived := ih done
-    exact arrived
+    simp only [Option.bind_eq_some_iff,Option.some.injEq] at hit
+    obtain ⟨move,_,_,_,u,_,_,done,rfl⟩ := hit
+    exact ih move u.val done
 
 theorem finished {p : Prefix} {fuel : Nat} {t u : Raw}
     (ok : reduce p fuel t = some u) : ∃ i, u = .atom i ∧ p.body i = none := by
@@ -377,8 +493,7 @@ theorem reached {p : Prefix} {fuel cost : Nat} {t target : Raw}
   have last : x.val.1 = target := of_decide_eq_true (stopped ok)
   refine ⟨last ▸ x.property,Nat.pos_of_ne_zero ?_,bound⟩
   intro zero
-  rw [zero] at exactCost
-  contradiction
+  simp [zero,runUntil] at exactCost
 
 theorem reach_mono {p : Prefix} {fuel more cost : Nat} {t target : Raw}
     (hit : reach p fuel t target = some cost) (le : fuel ≤ more) :
@@ -424,8 +539,8 @@ private theorem neutral_stuck {n : Nat} {t : Raw} (ok : neutral n t) (p : Prefix
     have absent : contract p (.app f x) rest = none := by
       unfold contract
       split
-      · rename_i i step
-        exact (neutral_head ok i step).elim
+      · rename_i i args step
+        exact (neutral_head ok i (congrArg Prod.fst step)).elim
       · rfl
     obtain ⟨hf,hx⟩ := Bool.and_eq_true_iff.mp ok
     rw [next.eq_3 _ _ _ _ (by rintro _ rfl; contradiction)]
@@ -436,9 +551,9 @@ private theorem neutral_stuck {n : Nat} {t : Raw} (ok : neutral n t) (p : Prefix
 private theorem also_neutral {p : Prefix} {stop : Raw → Bool} {fuel n : Nat} {t : Raw} {x}
     (ok : runUntil p stop fuel t = some x) :
     runUntil p (fun u => stop u || neutral n u) fuel t = some x := by
-  induction fuel generalizing t with
-  | zero => contradiction
-  | succ k ih =>
+  induction fuel,t using runUntil.induct p with
+  | case1 => simp [runUntil] at ok
+  | case2 k t ih =>
     simp [runUntil,guard,Option.bind_eq_some_iff] at ok ⊢
     obtain ⟨valid,hit⟩ := ok
     refine ⟨valid,?_⟩
@@ -447,11 +562,11 @@ private theorem also_neutral {p : Prefix} {stop : Raw → Bool} {fuel n : Nat} {
       simpa only [yes,true_or,↓reduceIte] using hit
     · rename_i no
       simp only [Option.bind_eq_some_iff] at hit
-      obtain ⟨first,step,more,done,eq⟩ := hit
+      obtain ⟨move,step,token,paid,u,first,more,done,eq⟩ := hit
       have stuck : ¬ neutral n t := fun h => by rw [neutral_stuck h] at step; contradiction
       rw [if_neg (not_or_intro no stuck)]
       simp only [Option.bind_eq_some_iff]
-      exact ⟨first,step,more,ih done,eq⟩
+      exact ⟨move,step,token,paid,u,first,more,ih move u.val done,eq⟩
 
 def toward (p : Prefix) (n fuel : Nat) (t target : Raw) : Option (Raw × Nat) := do
   guard (fits target)
@@ -492,6 +607,24 @@ theorem toward_sound {p : Prefix} {n fuel cost : Nat} {t target u : Raw}
     (reach p 16 call (.app (.proj false (.var 1)) (.var 0))).isNone &&
     reach p 1 call call == some 1 && (reach p 0 call call).isNone &&
     (reach p 1 large large).isNone
+
+-- A reducible witness at depth 256 must still be visible. One more
+-- lambda in the unused branch puts only the unfolded call over the
+-- depth bound. Both callers must pay for the same two beta steps.
+#guard Id.run do
+  let body := fun n => EventText.closeLams 2 (.pair (.var 1) (EventText.closeLams n .nat))
+  let env := fun b => (⟨id,fun i => if i = 0 then some b else none,fun _ => none,none⟩ : Prefix)
+  let call := fun f => Raw.proj true (.app (.app f (.var 0)) (.var 1))
+  let t := call (.atom 0)
+  let atLimit := env (body 249)
+  let beyond := env (body 250)
+  let some cost := reach atLimit 256 t (.var 0) | return false
+  return (reach atLimit 256 t (call (body 249))).isSome &&
+    (reach beyond 256 t (call (body 250))).isNone &&
+    reach beyond cost t (.var 0) == some cost &&
+    (reach beyond (cost-1) t (.var 0)).isNone &&
+    (reach beyond 256 t (.var 1)).isNone &&
+    (reach (env (body 253)) 256 t (.var 0)).isNone
 
 -- The discarded argument is still charged. A shared binary expression
 -- has few distinct nodes but represents a much larger substitution.

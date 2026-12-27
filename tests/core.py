@@ -192,6 +192,32 @@ b : type
                     assert checked.returncode == (0 if same else 2), checked
                     verify(source, same)
 
+    # The caller and both projected calls fit separately. Unfolding
+    # under the application spine would exceed the replay depth limit.
+    # Reversing the arguments compensates for the second branch's order.
+    names = [f"x{i}" for i in range(100)]
+    args = " ".join(names)
+    reverse = " ".join(reversed(names))
+    reader = "a -o " * len(names) + "b"
+    wide = f"""%use foundation
+a : type
+b : type
+%synth use : 1 f : {reader}, 1 {args} : a. b & b
+"""
+    graph.write_bytes(emit(wide, f"f {args} => <f {args}, f {reverse}>"))
+    lhs = f"(fst (use f {args}))"
+    rhs = f"(snd (use f {reverse}))"
+    # Keep the graph and both sides fixed. Switching the witness to the
+    # other projection without reversing its operands changes the result.
+    for witness, good in [(lhs, True), (f"(snd (use f {args}))", False)]:
+        source.write_text(wide + f"""agree : 0 f : {reader}, 0 {args} : a.
+  eq b {lhs} {rhs} = f {args} => refl b {witness}
+""")
+        checked = subprocess.run([no, "--verify-proof", graph, source],
+                                 capture_output=True, timeout=10)
+        assert checked.returncode == (0 if good else 2), checked
+        verify(source, good)
+
     # All three expressions reduce independently under the binders.
     nested = """%use foundation
 a : type
