@@ -1,4 +1,4 @@
-import ChoiceCompareCompose
+import ChoiceBlocks
 
 /- Link a fixed test of the visible prefix to the original row
    ordinals. Neither later rows nor auxiliary choices enter its rank. -/
@@ -65,21 +65,29 @@ def factorFee (ns : List Nat) (w : Nat) :=
 
 -- Project successive digits of the bounded ranks. A forced position
 -- consumes neither a column nor a pass over the ranks.
-def links (aux : Nat) : List Nat → Nat → List Nat → List Observation
-  | [],_,_ => []
-  | n::ns,i,rs =>
-    if n = 1 then links aux ns (i+1) rs
-    else ⟨⟨i,List.range n⟩,⟨aux,rs.map (· % n)⟩⟩ ::
-      links aux ns (i+1) (rs.map (· / n))
+abbrev links := Blocks.links #[]
 
 def segment (aux : Nat) (ns : List Nat) (mask : List Bool) : Ordered.Segment :=
   ⟨[mask.length],test aux mask :: links aux ns 0 (List.range mask.length),
     fun js => [ChoiceTape.pack ns (js.toList.take ns.length)]⟩
 
-def extend (_p : Partial.Reduction) (ns : List Nat) (mask : List Bool) (old : List Nat) :=
+-- Keep the original auxiliary rank whenever it fits. Use sharing
+-- only if the unframed rank table itself exceeds public capacity.
+def expansion (p : Partial.Reduction) (ns : List Nat) (mask : List Bool) :
+    Option Ordered.Segment := do
+  let varying := ns.filter (· != 1)
+  let refs := (2 + varying.length)*mask.length + varying.sum
+  if p.sizes.sum + mask.length ≤ 4095 ∧ budget p.sizes p.tests + refs ≤ 3 * 16384 then
+    let dense := segment p.sizes.length ns mask
+    let q := Ordered.join p [dense]
+    let cost := price q.sizes (clauses q.sizes q.tests)
+    if cost.1 ≤ 4096 ∧ cost.2 ≤ 16384 then return dense
+  Blocks.compact p ns mask
+
+def extend (p : Partial.Reduction) (ns : List Nat) (mask : List Bool) (old : List Nat) :=
   match filters ns mask with
   | some _ => old
-  | none => old ++ [ChoiceTape.pack ns (old.take ns.length)]
+  | none => Ordered.finish (expansion p ns mask).toList old
 
 def lower (p : Partial.Reduction) (ns : List Nat) (mask : List Bool) :
     Option Partial.Reduction := do
@@ -88,10 +96,8 @@ def lower (p : Partial.Reduction) (ns : List Nat) (mask : List Bool) :
   let q ← match filters ns mask with
     | some ts => pure {p with tests := ts ++ p.tests}
     | none => do
-      let varying := ns.filter (· != 1)
-      let refs := (2 + varying.length)*mask.length + varying.sum
-      guard (p.sizes.sum + mask.length ≤ 4095 ∧ budget p.sizes p.tests + refs ≤ 3 * 16384)
-      pure (Ordered.join p [segment p.sizes.length ns mask])
+      let e ← expansion p ns mask
+      pure (Ordered.join p [e])
   guard (preflight q.sizes q.tests)
   return q
 

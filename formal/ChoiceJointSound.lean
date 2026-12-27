@@ -1,4 +1,5 @@
 import ChoiceJoint
+import ChoiceBlocksSound
 
 namespace No.ChoiceRelation.Joint
 set_option autoImplicit false
@@ -78,21 +79,8 @@ private theorem links_at {rs : List Nat} {t : Nat} (ok : Within ns js)
     (seen : ∀ j < js.length, full[i+j]? = js[j]?) (last : full[aux]? = some k)
     (rank : rs[k]? = some t) :
     (∀ e ∈ links aux ns i rs, e.Agrees full) ↔ unpack ns t = js := by
-  induction ok generalizing i rs t with
-  | nil => simp [links,unpack]
-  | @cons j n ns js lt bounds ih =>
-    have head : full[i]? = some j := by simpa using seen 0 (by simp)
-    have tail (r : Nat) (h : r < js.length) : full[i+1+r]? = js[r]? := by
-      rw [show i+1+r = i+(r+1) by omega]
-      exact seen (r+1) (by simpa using h)
-    rw [links,unpack]
-    split
-    · subst n
-      have zero : j = 0 := by omega
-      simp [ih tail rank,zero,Nat.mod_one]
-    · have next : (rs.map (· / n))[k]? = some (t / n) := by simp [rank]
-      rw [List.forall_mem_cons,ih tail next]
-      simp [Observation.Agrees,Endpoint.lookup,head,last,rank,List.getElem?_range lt,eq_comm]
+  simpa only [Blocks.digits_empty ok] using
+    (Blocks.links_at (cs := #[]) ok seen last rank)
 
 private theorem exact_segment {sizes : List Nat} (pre : sizes.take ns.length = ns)
     (size : mask.length = count ns) :
@@ -235,18 +223,38 @@ private theorem tested {sizes : List Nat} {ts : List Observation}
   exact ⟨fun ⟨fit,tests,rest⟩ => ⟨⟨fit,rest⟩,(iff fit).mp tests⟩,
     fun ⟨⟨fit,rest⟩,yes⟩ => ⟨fit,(iff fit).mpr yes,rest⟩⟩
 
+private theorem expanded {e : Ordered.Segment}
+    (pre : p.sizes.take ns.length = ns) (size : mask.length = count ns)
+    (hit : expansion p ns mask = some e) :
+    e.Exact p.sizes p.sizes.length (Accepted ns mask) := by
+  have fallback : Blocks.compact p ns mask = some e →
+      e.Exact p.sizes p.sizes.length (Accepted ns mask) :=
+    Blocks.compact_exact (fun _ => prefix_bounds pre) size
+  simp only [expansion] at hit
+  split at hit
+  · split at hit
+    · cases hit
+      exact exact_segment pre size
+    · exact fallback hit
+  · exact fallback hit
+
 private theorem lowered (hit : lower p ns mask = some q) :
     preflight p.sizes p.tests ∧ p.sizes.take ns.length = ns ∧
     mask.length = count ns ∧ preflight q.sizes q.tests ∧
+    (filters ns mask = none → (expansion p ns mask).isSome) ∧
     q = (match filters ns mask with
       | some ts => {p with tests := ts ++ p.tests}
-      | none => Ordered.join p [segment p.sizes.length ns mask]) := by
+      | none => Ordered.join p (expansion p ns mask).toList) := by
   unfold lower at hit
   obtain ⟨_,a,hit⟩ := Option.bind_eq_some_iff.mp hit
   obtain ⟨_,b,hit⟩ := Option.bind_eq_some_iff.mp hit
   simp [guard] at a b
   refine ⟨a,b.1,width_eq b.2,?_⟩
-  cases e : filters ns mask <;> simp [e,guard,Option.bind_eq_some_iff] at hit ⊢ <;> grind
+  cases e : filters ns mask with
+  | some ts => simp [e,guard,Option.bind_eq_some_iff] at hit ⊢; grind
+  | none =>
+    cases x : expansion p ns mask <;>
+      simp [x,e,guard,Option.bind_eq_some_iff] at hit ⊢ <;> grind
 
 theorem lower_count (hit : lower p ns mask = some q) : ns.length ≤ p.sizes.length := by
   have eq := congrArg List.length (lowered hit).2.1
@@ -258,7 +266,7 @@ theorem lower_preflight (hit : lower p ns mask = some q) : preflight q.sizes q.t
 
 theorem lower_lift (hit : lower p ns mask = some q) (js : List Nat) :
     q.lift js = extend p ns mask (p.lift js) := by
-  rw [(lowered hit).2.2.2.2,extend]
+  rw [(lowered hit).2.2.2.2.2,extend]
   cases filters ns mask <;> rfl
 
 theorem lower_prefix (hit : lower p ns mask = some q) {n : Nat}
@@ -268,13 +276,13 @@ theorem lower_prefix (hit : lower p ns mask = some q) {n : Nat}
   · exact same
   · have bound := congrArg List.length same
     rw [List.length_take,len] at bound
-    rw [List.take_append_of_le_length (by omega),same]
+    rw [Ordered.finish,List.take_append_of_le_length (by omega),same]
 
 theorem lower_exact (hit : lower p ns mask = some q) :
     Valid q.sizes q.tests full ↔
       let old := full.take p.sizes.length
       Valid p.sizes p.tests old ∧ Accepted ns mask old ∧ extend p ns mask old = full := by
-  obtain ⟨paid,pre,size,_,rfl⟩ := lowered hit
+  obtain ⟨paid,pre,size,_,found,rfl⟩ := lowered hit
   cases e : filters ns mask with
   | some i =>
     simp only [extend,e]
@@ -286,11 +294,10 @@ theorem lower_exact (hit : lower p ns mask = some q) :
     · rintro ⟨valid,yes,eq⟩
       exact eq ▸ And.intro valid yes
   | none =>
-    have batch : Ordered.Batch p.sizes p.sizes.length
-        [segment p.sizes.length ns mask] [Accepted ns mask] :=
-      .cons (exact_segment pre size) .nil
-    simpa [extend,e,Ordered.finish,segment] using
-      (Ordered.join_exact (full:=full) paid batch)
+    obtain ⟨part,ok⟩ := Option.isSome_iff_exists.mp (found e)
+    have batch : Ordered.Batch p.sizes p.sizes.length [part] [Accepted ns mask] :=
+      .cons (expanded pre size ok) .nil
+    simpa [extend,e,ok] using (Ordered.join_exact (full:=full) paid batch)
 
 theorem lower_complete (hit : lower p ns mask = some q)
     (ok : Valid p.sizes p.tests old) (met : Accepted ns mask old) :
@@ -326,6 +333,26 @@ theorem lower_complete (hit : lower p ns mask = some q)
   return q.sizes == p.sizes && (t.encode [0,1,0,0]).isSome && (t.encode [0,0,0,0]).isNone &&
     (u.encode (r.lift [0,1,0,0])).isNone && (lower p [1,2] [true,true]).isNone &&
     (lower p [1,3] [true,true]).isNone && (width [7,0] 1).isNone && (width [64,64] 1).isNone
+
+-- The first and last rows both have repeated slices. A forced
+-- intermediate row remains in place. Equal signatures may reuse the
+-- auxiliary digit, but the two original records must stay distinct.
+#guard Id.run do
+  let ns := [8,1,8,16]
+  let mask := (List.range 1024).map fun j => (j + j/8 + j/64) % 2 == 0
+  let p : Partial.Reduction := ⟨ns,[],id⟩
+  let some q := lower p ns mask | return false
+  let some t := build q.sizes q.tests | return false
+  let a := q.lift [0,0,1,1]
+  let b := q.lift [2,0,3,5]
+  let c := q.lift [1,0,0,1]
+  let some x := t.encode a | return false
+  let some y := t.encode b | return false
+  return x != y && a.drop 4 == b.drop 4 && (t.encode c).isSome &&
+    (t.encode (a.take 4 ++ c.drop 4)).isNone && (t.encode (q.lift [0,0,1,0])).isNone
+
+-- Merging positions with unequal sections would change the mask.
+#guard !Blocks.verify #[#[0,0],#[]] [2,2] [true,false,false,true] [true,false,false,false]
 
 #print axioms width_iff
 #print axioms width_eq

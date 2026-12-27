@@ -1630,8 +1630,13 @@ links each rank to replay at the original declaration stops.
 and closed usage with exactly the bodies in scope at each check.
 
 The [joint selector](ChoiceJoint.lean) checks whether the accepted
-tuples factor into independent row tests. Otherwise one auxiliary
-row retains the rank of the full tuple. In both cases the
+tuples factor into independent row tests. Otherwise an auxiliary
+row normally selects the rank of the full tuple. If that table
+alone exceeds capacity, the [fallback](ChoiceBlocks.lean) groups
+positions in each row by their outcomes across all other digits.
+The [checker](ChoiceBlocksSound.lean) compares the compressed answer
+with every bit of the funded mask. Each accepted group combination
+gets one auxiliary position. In all three cases the
 [exactness proof](ChoiceJointSound.lean) preserves every original
 ordinal. If an optional widening exceeds capacity the builder can
 use a smaller funded table. Widening also leaves less replay work
