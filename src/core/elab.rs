@@ -610,6 +610,8 @@ pub fn in_context(
 pub struct Hypotheses<'a> {
     pub domains: &'a [Id],
     pub givens: &'a [usize],
+    // Raw application nodes written with braces, as in the source reader.
+    pub written: Option<&'a HashSet<Id>>,
 }
 
 impl<'a> Elab<'a> {
@@ -628,8 +630,8 @@ impl<'a> Elab<'a> {
     }
 }
 
-// Synthesis proposes ordinary unbraced syntax at the current lexical
-// depth. Dictionary resolution must use the same imports as the parser.
+// Candidate syntax has the same explicit-argument marks, lexical
+// context and dictionary scope as the eventual parser replay.
 pub fn candidate(
     k: &mut Kernel,
     term: Id,
@@ -638,7 +640,7 @@ pub fn candidate(
     names: Option<&Scope>,
 ) -> Result<Id, String> {
     let written = HashSet::new();
-    let mut e = Elab::new(k, &written, locals.domains, None);
+    let mut e = Elab::new(k, locals.written.unwrap_or(&written), locals.domains, None);
     e.candidate_scope(names, locals.givens)?;
     e.elaborate(term, expected).map(|(v, _)| v)
 }
@@ -688,14 +690,9 @@ pub fn filled(
     k: &mut Kernel,
     input: &crate::lf_parse::Incomplete<'_>,
     slots: &[(Id, Option<Id>)],
+    written: &HashSet<Id>,
 ) -> Result<(), String> {
-    let mut e = Elab::source(
-        k,
-        input.written,
-        input.candidates.scope,
-        input.bindings,
-        None,
-    );
+    let mut e = Elab::source(k, written, input.candidates.scope, input.bindings, None);
     e.slots = slots;
     let (v, _) = e.term(input.raw, Some(input.ty))?;
     e.resolve_dictionaries(0, true)?;
@@ -711,10 +708,11 @@ pub fn inspect(
     input: &crate::lf_parse::Incomplete<'_>,
     marker: Id,
     slots: &[(Id, Option<Id>)],
+    written: &HashSet<Id>,
 ) -> Result<Goal, String> {
     let mut e = Elab::source(
         k,
-        input.written,
+        written,
         input.candidates.scope,
         input.bindings,
         Some(marker),

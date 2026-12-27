@@ -396,3 +396,34 @@ fn unavailable_heads_do_not_split_a_depth_cutoff() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn probe_and_replay_the_same_explicit_argument() -> Result<(), String> {
+    let text = "out : type\nrule : {0 t : type}. (t -o t) -o out\n%synth chosen : out";
+    let fuel = crate::DEFAULT_STEPS;
+    let mut k = Kernel::new(fuel);
+    let mut parser = crate::discovery::parser(text)?;
+    let (_, goal) = parser.synthesis_goal(&mut k, crate::lf_parse::Signature::General)?;
+    let rule = k.lookup("rule")?;
+    let var = k.push(Var(0));
+    let identity = k.lambda("x".into(), var);
+    let pair = k.push(With(NAT, INT));
+    let mut graphs = HashSet::new();
+    for (ty, spelling) in [(NAT, "nat"), (INT, "int"), (pair, "(nat & int)")] {
+        let head = k.push(App(rule, ty));
+        let raw = k.push(App(head, identity));
+        let mut written = HashSet::new();
+        let mut s = Search::new(&mut k, parser.candidates(), &mut written);
+        assert!(Target::Proof(goal).probe(&mut s, raw)?.is_none());
+        s.written.insert(head);
+        assert!(Target::Proof(goal).probe(&mut s, raw)?.is_some());
+        let term = s.elaborate(raw, goal)?;
+        s.k.check_closed(term, goal, true)?;
+        let proof = format!("chosen = {}\n", s.display(raw)?);
+        assert_eq!(proof, format!("chosen = rule {{{spelling}}} (x => x)\n"));
+        let graph = crate::lf_parse::compile_proof(&Default::default(), text, &proof, fuel)?;
+        assert_eq!(replay(&Default::default(), text, &graph, fuel)?, 1);
+        assert!(graphs.insert(graph));
+    }
+    Ok(())
+}

@@ -2093,7 +2093,7 @@ impl Kernel {
             expected,
             crate::elab::Hypotheses {
                 domains,
-                givens: &[],
+                ..Default::default()
             },
             grades,
             live,

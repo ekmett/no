@@ -7,6 +7,7 @@ use crate::lf::{Binder, BinderName, Id, Kernel, Node::*, Residual, SpineSet, INT
 use crate::lf_parse::Candidates;
 use crate::number::Pool;
 use crate::usage::Qty;
+use std::collections::HashSet;
 use std::rc::Rc;
 #[cfg(test)]
 mod depth_tests;
@@ -231,6 +232,7 @@ impl Target<'_> {
             Hypotheses {
                 domains: &s.domains,
                 givens: &s.givens,
+                written: Some(s.written),
             },
             (grades.unwrap_or(&s.grades), self.live()),
             Some(s.source.scope),
@@ -293,6 +295,7 @@ struct Limits {
 }
 
 struct Search<'a> {
+    written: &'a mut HashSet<Id>,
     limits: Limits,
     address: Option<(&'a mut Decoder, &'a mut Pool)>,
     request: Request,
@@ -306,6 +309,25 @@ struct Search<'a> {
     blocked: bool,
 }
 
+impl<'a> Search<'a> {
+    fn new(k: &'a mut Kernel, source: Candidates<'a>, written: &'a mut HashSet<Id>) -> Self {
+        Self {
+            written,
+            limits: Limits::default(),
+            address: None,
+            request: Request::default(),
+            k,
+            source,
+            domains: Vec::new(),
+            givens: Vec::new(),
+            grades: Vec::new(),
+            names: Vec::new(),
+            blocked: false,
+            trace: None,
+        }
+    }
+}
+
 // A path returns only an owned spelling. The decoder and its pool belong
 // to the caller, so subsequent obligations subdivide the selected interval.
 pub(crate) fn path(
@@ -316,6 +338,7 @@ pub(crate) fn path(
     d: &mut Decoder,
     p: &mut Pool,
 ) -> Result<Option<String>, String> {
+    let mut written = HashSet::new();
     let mut s = Search {
         limits: Limits {
             resolution: crate::relational::eligible(k, source, ty)?,
@@ -325,15 +348,7 @@ pub(crate) fn path(
             ..Limits::default()
         },
         address: Some((d, p)),
-        request: Request::default(),
-        k,
-        source,
-        domains: Vec::new(),
-        givens: Vec::new(),
-        grades: Vec::new(),
-        names: Vec::new(),
-        blocked: false,
-        trace: None,
+        ..Search::new(k, source, &mut written)
     };
     let Some(raw) = s.solve(ty, true, true, depth.0)? else {
         let waiting = s.address.as_ref().is_some_and(|(d, _)| d.pending != 0);
@@ -348,19 +363,9 @@ pub(crate) fn path(
 }
 
 pub fn short_trace(k: &mut Kernel, source: Candidates<'_>, ty: Id) -> Result<String, String> {
-    let mut s = Search {
-        limits: Limits::default(),
-        address: None,
-        request: Request::default(),
-        k,
-        source,
-        domains: Vec::new(),
-        givens: Vec::new(),
-        grades: Vec::new(),
-        names: Vec::new(),
-        blocked: false,
-        trace: Some(String::new()),
-    };
+    let mut written = HashSet::new();
+    let mut s = Search::new(k, source, &mut written);
+    s.trace = Some(String::new());
     let raw = s
         .solve(ty, true, false, 0)?
         .ok_or("no winner in short synthesis".to_string())?;
@@ -370,22 +375,14 @@ pub fn short_trace(k: &mut Kernel, source: Candidates<'_>, ty: Id) -> Result<Str
 }
 
 pub fn display(k: &mut Kernel, t: Id) -> Result<String, String> {
-    Search {
-        limits: Limits::default(),
-        address: None,
-        request: Request::default(),
+    Search::new(
         k,
-        source: Candidates {
+        Candidates {
             objects: &[],
             scope: &Default::default(),
         },
-        blocked: false,
-        trace: None,
-        names: Vec::new(),
-        domains: Vec::new(),
-        givens: Vec::new(),
-        grades: Vec::new(),
-    }
+        &mut HashSet::new(),
+    )
     .display(t)
 }
 
@@ -478,6 +475,7 @@ impl Search<'_> {
             Hypotheses {
                 domains: &self.domains,
                 givens: &self.givens,
+                written: Some(self.written),
             },
             grades.unwrap_or(&self.grades),
             live,
@@ -493,6 +491,7 @@ impl Search<'_> {
             Hypotheses {
                 domains: &self.domains,
                 givens: &self.givens,
+                written: Some(self.written),
             },
             Some(self.source.scope),
         )
@@ -503,6 +502,7 @@ impl Search<'_> {
         // height. Keep punctuation and binder scope on the same stack.
         enum Part {
             Term(Id),
+            Explicit(Id),
             Text(&'static str),
             Leave(usize),
         }
@@ -513,6 +513,11 @@ impl Search<'_> {
         while let Some(part) = pending.pop() {
             match part {
                 Text(text) => out.push_str(text),
+                Part::Explicit(ty) => out.push_str(&self.k.pretty(
+                    ty,
+                    &mut self.names,
+                    crate::lf::MAX_CHECK_DEPTH,
+                )),
                 Leave(level) => self.names.truncate(level),
                 Term(t) => match self.k.node(t) {
                     Lam(..) => {
@@ -539,6 +544,9 @@ impl Search<'_> {
                             out.push_str("=> ");
                         }
                         pending.extend([Leave(start), Term(body)]);
+                    }
+                    App(f, x) if self.written.contains(&t) => {
+                        pending.extend([Text("}"), Part::Explicit(x), Text(" {"), Term(f)]);
                     }
                     App(f, x) => {
                         if matches!(self.k.node(x), App(..) | Lam(..)) {
@@ -1082,6 +1090,7 @@ impl Search<'_> {
                 let locals = Hypotheses {
                     domains: &self.domains,
                     givens: &self.givens,
+                    written: Some(self.written),
                 };
                 if let Some(mut ty) = ty {
                     // At positive depth an explicit projected head already
@@ -1293,6 +1302,7 @@ impl Search<'_> {
             Hypotheses {
                 domains: &self.domains,
                 givens: &self.givens,
+                written: Some(self.written),
             },
             scope,
         );
@@ -1303,6 +1313,7 @@ impl Search<'_> {
                 let locals = Hypotheses {
                     domains: &self.domains,
                     givens: &self.givens,
+                    written: Some(self.written),
                 };
                 if !self.k.possible_instances(ty, locals, self.source.scope)? {
                     return Ok(None);
@@ -1565,8 +1576,10 @@ pub fn fill(
     goal: crate::elab::Goal,
     address: (&mut Decoder, &mut Pool),
     partial: bool,
+    written: &mut HashSet<Id>,
 ) -> Result<Option<Suggestion>, String> {
     let mut s = Search {
+        written,
         limits: Limits {
             resolution: crate::relational::eligible(k, source, goal.ty)?,
             credit: ports::Credit::new(k),

@@ -416,18 +416,27 @@ fn suggest(
      -> Result<Option<HoleEdits>, String> {
         let mut slots: Vec<_> = markers.iter().map(|&(_, m)| (m, None)).collect();
         let mut terms = Vec::new();
+        // Source and proposed applications share one raw term arena.
+        // Reconstruct the brace marks afresh for each trial.
+        let mut written = input.written.clone();
         for (i, &(token, m)) in markers.iter().enumerate() {
-            let goal = crate::elab::inspect(k, &input, m, &slots)?;
+            let goal = crate::elab::inspect(k, &input, m, &slots, &written)?;
             let draw = (&mut *d, &mut *p);
-            let Some(solution) =
-                crate::synth::fill(k, input.candidates, goal, draw, i + 1 < markers.len())?
+            let Some(solution) = crate::synth::fill(
+                k,
+                input.candidates,
+                goal,
+                draw,
+                i + 1 < markers.len(),
+                &mut written,
+            )?
             else {
                 return Ok(None);
             };
             slots[i].1 = Some(solution.term);
             terms.push((token, solution.text));
         }
-        crate::elab::filled(k, &input, &slots)?;
+        crate::elab::filled(k, &input, &slots, &written)?;
         Ok(Some(HoleEdits {
             terms,
             end: input.end,
