@@ -1,9 +1,9 @@
-import LFSequenceEndpointsSound
+import LFSequenceQueryEndpointSound
 import LFSequencePropagationSound
 import LFSequenceRowsSound
 
 /- A whole numeral can use a strictly earlier declaration or a
-   public query bound or mandatory source check on its own slot.
+   public bound, comparison branch or source check on its own slot.
    An operand may also use its own written goal or an applied
    comparison bound in the type of its visible head. -/
 namespace No.LFSequencePlan
@@ -406,7 +406,7 @@ theorem admitted_upper {qs : List Query} {slot n : Nat}
 #print axioms admitted_iff
 #print axioms admitted_upper
 
--- The lower bound alone supplies no values. A bound on the next
+-- The lower bound alone supplies no finite interval. A bound on the next
 -- declaration or a query with open positions cannot close this one.
 #guard Id.run do
   let lt := fun x y => Raw.app (.app .lt x) y
@@ -458,9 +458,24 @@ def Gap (s : Schedule) (start i n : Nat) :=
     lo ≤ n ∧ n < 2^256 ∧ (∀ j < start+i, (n,j) ∉ facts s.decls.toArray) ∧
     ∀ k, lo ≤ k → k < n → Earlier s (start+i) k
 
+-- A query guard comes from a registered proof at a terminal site.
+-- It can suggest a literal even if a different proof is selected.
+def QueryGap (s : Schedule) (start i n : Nat) :=
+  let ds := s.decls.toArray
+  let count := s.targets.length
+  s.targets = List.range' start count ∧ s.targets[i]? = some (start+i) ∧
+  (∃ d, s.decls[start+i]? = some d ∧ d.ty = .nat) ∧
+  ∃ j g c t lo test,
+    siteAt ds s.queries.toArray start count (count+j) = some g ∧
+    localCheck ds start count g c ∧
+    ({g with ty := c.actual} : Site).registeredCandidate ds start count c.term c.spineFuel = some c.base ∧
+    t ∈ c.guards ∧ Endpoints.QueryOrigin ds start count s.queries (start+i) lo t test ∧
+    lo ≤ n ∧ n < 2^256 ∧ (∀ k < start+i, (n,k) ∉ facts ds) ∧
+    ∀ k, lo ≤ k → k < n → Earlier s (start+i) k ∨ Endpoints.Excluded s.queries (start+i) test k
+
 def Offered (s : Schedule) (start i n : Nat) :=
   (∃ j, QueryBound s start i n j) ∨ (s.targets[i]? = some (start+i) ∧ Fixed.Proposed s (start+i) n) ∨
-    DerivedBound s start i n ∨ Gap s start i n
+    DerivedBound s start i n ∨ Gap s start i n ∨ QueryGap s start i n
 
 private theorem derived {start : Nat}
     (target : s.targets[i]? = some (start+i))
@@ -503,6 +518,25 @@ theorem Problem.literal_goal (p : Problem s)
   · simp [eq,Site.numeral,guard,Option.bind_eq_some_iff] at ok
     exact ⟨d,slot,ok.1.1,(checked c mem).1.trans ok.1.1,ok.1.2⟩
   · rw [eq] at ok; contradiction
+
+private theorem Numerals.unseen {slot : Nat}
+    (fresh : ¬(Numerals.index (Numerals.facts s.decls.toArray))[n]?.any (· < slot)) :
+    ∀ j < slot, (n,j) ∉ Numerals.facts s.decls.toArray := by
+  intro j before present
+  obtain ⟨k,found,le⟩ := Numerals.first_fact present
+  exact fresh (by simp [found, Nat.lt_of_le_of_lt le before])
+
+private theorem Problem.earlier_num (p : Problem s) {slot : Nat}
+    (hit : ∃ j, (Numerals.index (Numerals.facts s.decls.toArray))[n]? = some j ∧ j < slot) :
+    Earlier s slot n := by
+  obtain ⟨j,lookup,before⟩ := hit
+  have seen := (Numerals.indexed lookup).resolve_right (by simp)
+  obtain ⟨decl,atDecl,observed⟩ := Numerals.source seen
+  rw [List.getElem?_toArray] at atDecl
+  obtain ⟨_,formed⟩ := Option.isSome_iff_exists.mp p.formed
+  have checked := LFRelative.all_formed formed atDecl
+  rw [Nat.zero_add] at checked
+  exact ⟨j,decl,before,atDecl,checked.1,checked.2,observed⟩
 
 private theorem Problem.checked_literal (p : Problem s)
     (atRow : p.rows[i]? = some row) (mem : c ∈ row)
@@ -562,24 +596,26 @@ private theorem Problem.checked_literal (p : Problem s)
             lt,smallH,Schema.formed_scope formed,Schema.formed_ok formed⟩
         right
         simp only [Bool.or_eq_true] at guardHit
-        rcases guardHit with ((old | suggested) | linked) | gap
+        rcases guardHit with (((old | suggested) | linked) | gap) | queryGap
         · contradiction
         · exact .inl ⟨here,Fixed.offered (List.contains_iff_mem.mp suggested)⟩
         · exact .inr (.inl (Numerals.derived here ⟨d,slot,ty⟩ linked direct))
         · obtain ⟨lo,origin,le,hi,fresh,skipped⟩ := Endpoints.offered (List.contains_iff_mem.mp gap)
-          refine .inr (.inr ⟨p.order,here,⟨d,slot,ty⟩,lo,origin,le,hi,?_,?_⟩)
-          · intro j before present
-            obtain ⟨k,found,le⟩ := Numerals.first_fact present
-            exact fresh (by simp [found, Nat.lt_of_le_of_lt le before])
+          refine .inr (.inr (.inl ⟨p.order,here,⟨d,slot,ty⟩,lo,origin,le,hi,Numerals.unseen fresh,?_⟩))
           intro k low high
-          obtain ⟨j,lookup,before⟩ := skipped k low high
-          have seen := (Numerals.indexed lookup).resolve_right (by simp)
-          obtain ⟨decl,atDecl,observed⟩ := Numerals.source seen
-          rw [List.getElem?_toArray] at atDecl
-          obtain ⟨_,formed⟩ := Option.isSome_iff_exists.mp p.formed
-          have checked := LFRelative.all_formed formed atDecl
-          rw [Nat.zero_add] at checked
-          exact ⟨j,decl,before,atDecl,checked.1,checked.2,observed⟩
+          exact p.earlier_num (skipped k low high)
+        · obtain ⟨t,member,lo,test,origin,le,hi,fresh,skipped⟩ :=
+            Endpoints.query_offered (List.contains_iff_mem.mp queryGap)
+          obtain ⟨r,atRows,found⟩ := List.mem_flatMap.mp member
+          obtain ⟨j,get⟩ := List.mem_iff_getElem?.mp atRows
+          rw [List.getElem?_drop] at get
+          obtain ⟨candidate,inRow,inTests⟩ := List.mem_flatMap.mp found
+          obtain ⟨_,g,atSite,_,checked⟩ := registered_at p get
+          obtain ⟨localOk,reg⟩ := checked candidate inRow
+          refine .inr (.inr (.inr ⟨p.order,here,⟨d,slot,ty⟩,j,g,candidate,t,lo,test,
+            atSite,localOk,reg,inTests,origin,le,hi,Numerals.unseen fresh,?_⟩))
+          intro k low high
+          exact (skipped k low high).imp_left p.earlier_num
       exact ⟨⟨small,.inr (.inl ⟨actual,offer⟩)⟩,fun _ => ⟨bound,.inr offer⟩⟩
     rename_i app
     obtain ⟨j,d,xs,lt,slot,head,has,all⟩ := Numerals.guarded_ok guardHit

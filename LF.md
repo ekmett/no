@@ -3400,8 +3400,14 @@ For instance, `accept : lt 1 n -> q n` needs `n` above `1` when
 the selected proof is `accept decide`. A separate `direct : q n`
 has no such condition. The planner can check `lt` and `ne` with one
 earlier `nat` binding and one literal, in either order. The chosen
-binding must resolve to a bounded numeral. A comparison inside an
-application does not add values to an earlier binding.
+binding must resolve to a bounded numeral.
+
+A terminal query can suggest a new value even without an upper bound.
+With earlier facts for `1` and `2`, both `%query lt 1 n` and the call
+`accept decide` can add `3` alongside `2`. The planner tries the
+first gap above `1`, skipping earlier facts and explicit exclusions.
+For `%query lt n m` it can offer `0` and `1` with no earlier facts.
+These offers do not cover all possible proofs.
 
 An application can also use a numeral written in its own goal.
 For example, `mk : (0 i : nat) -> p i` can prove `%query p 37` with

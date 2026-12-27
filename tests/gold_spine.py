@@ -1547,9 +1547,17 @@ qy : q y
         dag.write_bytes(graph)
         run(check, "--verify-proof", dag, source)
         if chosen:
-            # The ordinary search may pick a fresh number. Exercise
-            # the specific public caller at its actual paid address.
+            # Reopen the ordinary graph, including fresh endpoints.
+            # The marked caller must still issue on the same plan.
             run(lean, "--verify-relative", source, dag)
+            record.write_bytes(run(lean, "--spine-values", dag, source))
+            read_caller(source)
+            record.unlink()
+            issue(source, "plain")
+            dag.unlink()
+            plan.write_bytes(public)
+            verify(source, "plain", claim=claim)
+            proof.unlink()
             rows = run(no, "--bit-depth", "8", source).splitlines()
             bits, = [row.split()[0] for i, row in enumerate(rows)
                      if row.endswith(b") " + chosen[0]) and

@@ -10,6 +10,7 @@ import LFSequenceBounds
 import LFSequenceWindow
 import LFSequencePropagation
 import LFSequenceEndpoints
+import LFSequenceQueryEndpoint
 import LFSequenceFixed
 import LFSequenceUnion
 import ChoiceJoint
@@ -547,6 +548,11 @@ def wholeLiteral : Raw → Bool
   | .num _ => true
   | _ => false
 
+-- A proposal may use a comparison of a registered query candidate.
+-- The candidate still owns its proof obligation at the original site.
+def queryTests (count : Nat) (rows : List Row) :=
+  (rows.drop count).flatMap fun row => row.flatMap Candidate.guards
+
 def Verified (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
   let ds := s.decls.toArray
   let qs := s.queries.toArray
@@ -564,7 +570,9 @@ def Verified (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
           (if whole then fun n => admitted (windows s.queries) (start+i) n ||
              (Fixed.offers ds s.checks).contains (start+i,n) ||
              admitted (propagate ds start s.targets.length s.queries) (start+i) n ||
-             (Endpoints.offers ds start s.targets.length s.checks (index (facts ds))).contains (start+i,n)
+             (Endpoints.offers ds start s.targets.length s.checks (index (facts ds))).contains (start+i,n) ||
+             (Endpoints.queryOffers ds start s.targets.length s.queries
+               (queryTests s.targets.length rows) (index (facts ds))).contains (start+i,n)
            else guarded ds stop (Eta.core c.term))) c.term
 
 private def checked (g : Site) (ds : Array Entry) (start count : Nat)
@@ -601,6 +609,8 @@ def fused (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
   let qs := s.queries.toArray
   let count := s.targets.length
   let seen := Thunk.mk fun _ => index (facts ds)
+  let points := Thunk.mk fun _ => Std.HashSet.ofList (Endpoints.queryOffers ds start count
+    s.queries (queryTests count rows) seen.get)
   let gaps := Thunk.mk fun _ => Std.HashSet.ofList (Endpoints.offers ds start count s.checks seen.get)
   let bounds := Thunk.mk fun _ => windows s.queries
   let paths := Thunk.mk fun _ => propagate ds start count s.queries
@@ -619,7 +629,7 @@ def fused (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
             checked {g with ty := c.actual} ds start count c (accepts seen stop goal whole
               (if whole then fun n => admitted bounds.get (start+i) n ||
                   fixed.get.contains (start+i,n) || admitted paths.get (start+i) n ||
-                  gaps.get.contains (start+i,n)
+                  gaps.get.contains (start+i,n) || points.get.contains (start+i,n)
                else guarded ds stop (Eta.core c.term)))
 
 private theorem no_literals {t : Raw} (plain : everyLiteral (fun _ => false) t)

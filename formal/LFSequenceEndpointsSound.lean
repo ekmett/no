@@ -37,20 +37,19 @@ private theorem active {q : Query} {c : Check}
   simp only [Edge,NaturalSlot]
   grind
 
-private theorem skipped {lo steps : Nat} (hit : gap facts slot lo steps = some n) :
-    lo ≤ n ∧ ¬ facts[n]?.any (· < slot) ∧
-      ∀ k, lo ≤ k → k < n → ∃ j, facts[k]? = some j ∧ j < slot := by
+theorem skipped {taken : Nat → Bool} {lo steps : Nat} (hit : first taken lo steps = some n) :
+    lo ≤ n ∧ ¬taken n ∧ ∀ k, lo ≤ k → k < n → taken k := by
   induction steps generalizing lo with
   | zero => contradiction
   | succ steps ih =>
-    rw [gap] at hit
+    rw [first] at hit
     split at hit
     · rename_i known
       obtain ⟨le,miss,prior⟩ := ih hit
       refine ⟨by omega,miss,?_⟩
       intro k low high
       by_cases eq : k = lo
-      · subst k; simpa [Option.any_eq_true] using known
+      · subst k; exact known
       exact prior k (by omega) high
     · cases hit
       exact ⟨Nat.le_refl _,by assumption,by intros; omega⟩
@@ -73,7 +72,9 @@ theorem offered (hit : (slot,n) ∈ offers ds start count cs facts) :
   obtain ⟨i,_,mem⟩ := List.mem_filterMap.mp hit
   simp [guard,Option.bind_eq_some_iff] at mem
   obtain ⟨involved,_,gapHit,⟨small,_⟩,rfl,rfl⟩ := mem
+  unfold gap at gapHit
   obtain ⟨le,miss,filled⟩ := skipped gapHit
+  simp only [Option.any_eq_true,decide_eq_true_eq] at filled
   refine ⟨_,⟨?_,Numerals.lower_origin ..⟩,le,small,miss,filled⟩
   obtain ⟨q,c,has,got,endpoint⟩ := involved
   exact ⟨c,has,active got endpoint⟩

@@ -1621,6 +1621,18 @@ preserves previously admitted tuples at their new ranks.
 An unsuccessful widening keeps the original layout. These
 proposals establish no completeness claim about natural numbers.
 
+A [terminal query decision](LFSequenceQueryEndpoint.lean), including
+one inside an application, can suggest one gap per operand even
+without a finite upper bound. [`Numerals.QueryGap`](LFSequenceLiteralSource.lean)
+ties the guard to a registered proof candidate at that query site.
+[`Endpoints.query_offered`](LFSequenceQueryEndpointSound.lean) traces
+the floor to public bounds and the guard. Each skipped value has
+an earlier fact or an explicit exclusion. The scan allows one probe
+per distinct indexed literal and query plus one, capped at 4,096.
+A binary comparison can also probe the first operand to set the
+second operand’s bound or exclusion. The guard applies only to
+the proof branch that uses it.
+
 Fixed checks add no graph roots. The builder uses the binding prefix
 visible to the last check. Later bindings and query rows add no digits.
 It bounds the product of the row widths at 4,095 before replay and

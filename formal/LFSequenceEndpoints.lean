@@ -29,13 +29,14 @@ def ends (q : Query) : List Nat :=
 
 abbrev Index := Std.HashMap Nat Nat
 
+def first (taken : Nat → Bool) : Nat → Nat → Option Nat
+  | _,0 => none
+  | lo,k+1 => if taken lo then first taken (lo+1) k else some lo
+
 -- The input index maps a literal to its earliest source occurrence.
 -- Each probe moves one step or stops. A later fact occupies no value.
-def gap (facts : Index) (slot : Nat) : Nat → Nat → Option Nat
-  | _,0 => none
-  | n,k+1 =>
-    if facts[n]?.any (· < slot) then gap facts slot (n+1) k
-    else some n
+def gap (facts : Index) (slot : Nat) :=
+  first (fun n => facts[n]?.any (· < slot))
 
 def probes (facts : Index) := min 4096 (facts.size+1)
 

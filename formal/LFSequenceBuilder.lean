@@ -1260,6 +1260,32 @@ private def appendOffers (ds : Array Entry) (start count : Nat)
   if !grew then return none
   return some (Applications.append rows appended.reverse)
 
+-- Preserve an existing proof and every alias. Only a missing whole
+-- numeral can extend a binding row. Bound each guard visit before
+-- collecting the requests and pay twice for the inventory and scans,
+-- including the independent source check in Numerals.fused.
+private def queryPoints (ds : Array Entry) (start count : Nat)
+    (sites : List Site) (queries : List Query) (pins : Schema.Pins) (rows : List Row) :
+    Applications.Work (Option (List Row)) := do
+  guard (count > 0 && !queries.isEmpty)
+  Applications.pay (2*rows.length)
+  let mut size := 0
+  for row in rows.drop count do
+    Applications.pay (2*row.length)
+    for c in row do
+      Applications.pay (2*c.guards.length)
+      size := size+c.guards.length
+  if size == 0 then return none
+  let before ← get
+  let _ ← Numerals.scan ds
+  Applications.pay (2*(before-(← get)))
+  let seen := Numerals.index (Numerals.facts ds)
+  let steps := Endpoints.probesFor seen queries
+  -- One peer probe and at most two endpoint probes per guard.
+  Applications.pay (2*(4*ds.size + 8*count + 56*queries.length + size*(20 + 8*steps)))
+  let offers := Endpoints.queryOffers ds start count queries (Numerals.queryTests count rows) seen
+  appendOffers ds start count offers sites pins rows
+
 private def addFixed (ds : Array Entry) (start count : Nat)
     (checks : List LFRelative.Sequence.Check) (sites : List Site) (pins : Schema.Pins)
     (rows : List Row) : Applications.Work (Option (List Row)) := do
@@ -1526,6 +1552,13 @@ private def augment (frame : Nat) (ds : Array Entry) (queries : List Query)
     let some next := grow frame selected (extend selected.rows) | return (← selected.table, backup)
     selected := next
   if multi && backup.first.isNone then backup := {backup with first := selected.table}
+  -- Before dropping an incomplete menu, resolve any still-empty
+  -- natural slot needed by a checked query decision.
+  if selected.table.isNone && (sites.zip selected.rows).any
+      (fun (g,r) => g.binding && g.ty == .nat && r.isEmpty) then
+    let points := queryPoints ds start count sites queries pins selected.rows
+    let some next := grow frame selected points | return (← selected.table, backup)
+    selected := next
   let some (offers,left) := (sampledRows ds start count sites pins selected.rows).run selected.fuel
     | return (← selected.table, backup)
   let sampled := offers.bind fun (rows,more) =>
@@ -1590,9 +1623,8 @@ private def widenPairs (s : Schedule) (frame start fuel : Nat)
 private def redirectRows (s : Schedule) (ds : Array Entry)
     (start : Nat) (sites : List Site)
     (pins : Schema.Pins) (rows : List Row) : Applications.Work (List Row) := do
-  Applications.pay (pins.size + rows.length)
-  guard (pins.any Option.isSome)
-  Applications.pay (ds.size + rows.length)
+  guard (1 < pins.size)
+  Applications.pay (ds.size + 2*rows.length)
   let count := s.targets.length
   let mut used := rows.foldl (fun n r => n + r.length) 0
   let mut changed := false
@@ -1632,10 +1664,16 @@ private def redirectRows (s : Schedule) (ds : Array Entry)
 
 -- Use only unspent work. Rebuild changed selector rows, retaining
 -- every earlier checked position even if a new replay is inconclusive.
-private def widenPins (s : Schedule) (ds : Array Entry) (frame start fuel : Nat) (sites : List Site)
+private def widenBindings (s : Schedule) (ds : Array Entry) (frame start fuel : Nat) (sites : List Site)
     (pins : Schema.Pins) (old : Audited s start) : Option (Audited s start) := do
-  guard (1 < pins.size ∧ 0 < fuel)
-  let (rows,left) ← (redirectRows s ds start sites pins old.original.rows).run fuel
+  guard (pins.size < fuel)
+  let growth := if pins.any Option.isSome then
+      redirectRows s ds start sites pins old.original.rows
+    else do
+      let some rows ← queryPoints ds start s.targets.length sites s.queries pins old.original.rows
+        | failure
+      return rows
+  let (rows,left) ← growth.run (fuel-pins.size)
   let widths := (rows.map List.length).toArray
   let fee := old.original.tier.observers.foldl (fun n d =>
     n + 2*(1 + observedCost * widths[d.row]?.getD 0)) (if hasPorts rows then checkCost rows else 0)
@@ -1708,7 +1746,7 @@ def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
                 p,tier,ok,extra.2,paired.1,paired.2,status,tested⟩
       failure
     let publish := fun spare old => do
-      if let some wider := widenPins s ds frame start spare goals pins old then
+      if let some wider := widenBindings s ds frame start spare goals pins old then
         if let some p := finish wider then return p
       finish old
     match initial with

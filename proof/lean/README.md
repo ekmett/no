@@ -600,8 +600,9 @@ natural binding. Save this source as `chain.no` and run
 ```
 
 The result binds `x` to `0` and `y` to `1` and checks both comparisons.
-A lower bound or disequality in a query alone supplies no finite
-list. The planner keeps prior choices if the extra values do not fit.
+Even without an upper bound, a query can suggest a single fresh
+value for each operand. For example, `%query ne x 0` can supply
+`x = 1`. The planner keeps prior choices if the additions do not fit.
 
 For a different example, add `known : p 37` before the binding and
 change the query to `%query p n`. With `n = 37`, the graphs for
@@ -611,7 +612,8 @@ records. Reading each record back preserves the argument as supplied.
 ### A comparison can constrain an earlier choice
 
 The types of `one` and `two` supply the candidates `1` and `2` for `n`.
-Only `2` lets `accept decide` prove the query.
+The comparison in `accept decide` can also supply `3`, the first
+value above `1` missing from those facts.
 
 ```sh
 d=$(mktemp -d)
@@ -653,9 +655,8 @@ target/release/no-check --compile-proof "$d/direct" "$s" > "$d/graph"
 Under the [Gold assumptions](../../SOUNDNESS.md#lf-inhabitation-from-the-source-alone),
 a source-only proof supports a consistent binding and query proof
 relative to the declarations. The claim leaves the caller unspecified,
-though the proof bytes can disclose it. The first request forces `2`
-among the offered values. The modified source requires a new plan
-and proof.
+though the proof bytes can disclose it. Both `2` and `3` work in the
+first request. The modified source requires a new plan and proof.
 
 ### Open query patterns
 

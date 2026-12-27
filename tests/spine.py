@@ -719,8 +719,10 @@ with tempfile.TemporaryDirectory() as tmp:
     graph, row = selected_graph("x = 0\ny = 1\na = x\nb = a\n" + pair +
                                 "%check ab : lt a b\n%check ba : lt b a\n")
     readback(row, relative=True, expected_graph=graph)
+    # A finite menu can still be proposed, but the two opposing
+    # decisions have no joint solution.
     source.write_text(xy + edge + "%query lt y x\n")
-    run(lean, "--spine-plan", source, reject=True)
+    run(lean, "--spine-proof", source, reject=True)
 
     # An opaque name is not a synthesis position. Even with both
     # hypotheses available it cannot donate its apparent bound.
@@ -945,9 +947,18 @@ with tempfile.TemporaryDirectory() as tmp:
         f"n = {large-1}\n%check decide : lt n {large}\n%check decide : lt {large-2} n\n")
     readback(row, relative=True, expected_graph=graph)
 
-    # An incidental literal, a different binding, or a lower bound
-    # without any upper bound cannot supply the missing value.
-    for tail in ("%query lt 0 2\n", "%query lt 1 n\n", "%query ne n 3\n",
+    # The first new literal need not have an upper bound. A later
+    # fact cannot occupy 2 at the earlier binding. A second decision
+    # can exclude a point even when neither row has any earlier fact.
+    plan_for("mark : nat -> type\n" + natural + "later : mark 2\n%query lt 1 n\n")
+    graph, row = selected_graph("n = 2\n%check decide : lt 1 n\n")
+    readback(row, relative=True, expected_graph=graph)
+    plan_for(natural + "%synth m : nat\n%query lt n m\n%query ne n 0\n")
+    graph, row = selected_graph("n = 1\nm = 2\n%check decide : lt n m\n%check decide : ne n 0\n")
+    readback(row, relative=True, expected_graph=graph)
+
+    # An incidental literal or a different binding cannot supply n.
+    for tail in ("%query lt 0 2\n",
                  "%synth m : nat\n%query lt m 2\n",
                  "p : nat -> type\nknown : p 3\n%query p n\n"):
         source.write_text(natural + tail)
@@ -1024,16 +1035,13 @@ with tempfile.TemporaryDirectory() as tmp:
     numbers = "mark : nat -> type\none : mark 1\ntwo : mark 2\nq : nat -> type\n"
     plan_for(numbers + "%synth n : nat\n%query lt 1 n\n")
     at = numeric_search()
+    choices = []
     for value in (2, 3):
-        term.write_text(f"n = {value}\n%check decide : lt 1 n\n")
-        graph = run(check, "--compile-proof", term, source)
+        graph, row = selected_graph(f"n = {value}\n%check decide : lt 1 n\n")
         assert at(value) == graph
-        dag.write_text(graph)
-        run(check, "--verify-proof", dag, source)
-        run(lean, "--verify-relative", source, dag)
-        if value == 2:
-            row = run(lean, "--spine-values", dag, source)
-            readback(row, relative=True, expected_graph=graph)
+        readback(row, relative=True, expected_graph=graph)
+        choices.append((graph, row))
+    check_openings(choices)
     readback(relative=True)
 
     # Substitute the first argument before checking decide. Preserve
@@ -1048,8 +1056,10 @@ with tempfile.TemporaryDirectory() as tmp:
             choices.append((graph, row))
         check_openings(choices)
         readback(relative=True)
-        source.write_text(source.read_text().replace("lt 1 i", "lt 2 i"))
-        run(lean, "--spine-values", source, reject=True)
+        plan_for(source.read_text().replace("lt 1 i", "lt 2 i"))
+        reject_graph(graph)
+        graph, row = selected_graph(f"n = 3\n%check (accept n decide{rest}) : (q n)\n")
+        readback(row, relative=True, expected_graph=graph)
 
     # A large product of literal operands must not displace the named call.
     plan_for(numbers + "".join(f"m{i} : mark {i}\n" for i in range(96)) +
@@ -1092,9 +1102,9 @@ with tempfile.TemporaryDirectory() as tmp:
         choices.append((graph, row))
     check_openings(choices)
 
-    # Later query fields cannot introduce a name or supply a numeral.
+    # An open operand or unrelated literal cannot supply a binding.
     for rejected in ("%query lt 2 1\n", numbers + "%query lt X 2\n%query mark X\n",
-                     "%synth n : nat\n%query lt 0 n\n%query ne 0 1\n"):
+                     "%synth n : nat\n%query lt 0 1\n%query ne 0 1\n"):
         source.write_text(rejected)
         run(lean, "--spine-values", source, reject=True)
 
