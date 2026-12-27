@@ -434,12 +434,22 @@ both a b = <step, step>
         rows = run(text, *flags, "--bit-depth", "16" if allow_cutoffs else "8").splitlines()
         # The final status covers the whole search. A suspended
         # address still has an interval and must replay independently.
-        assert (rows[-1] == "unresolved") == open_scalar
         if open_scalar:
-            rows.pop()
+            assert rows.pop() == "depth_exhausted"
+            # Replay all class terms and a small set of literal peers,
+            # crossing the seven-bit boundary as well as the supplied 129.
+            sample = {"use = " + str(n) for n in (0, 127, 128, 129)}
+            winner = run(text, *flags, "--proof").strip()
+            if winner.removeprefix("use = ").isdigit():
+                sample.add(winner)
+            expected.update(compile_proof(text, term) for term in sample)
+            assert len(expected) == len(terms) + len(sample)
         reached = []
         for row in rows:
             assert ") " in row, row
+            term = row.partition(") ")[2]
+            if open_scalar and term.removeprefix("use = ").isdigit() and term not in sample:
+                continue
             args = (*flags, "--range", "--bits", row.split()[0])
             assert run(text, *args).strip() == row
             if row.endswith(" unresolved"):
@@ -448,7 +458,7 @@ both a b = <step, step>
                     run(text, *args, flag, reject=True)
                 continue
             graph = run(text, *args, "--proof-graph")
-            assert graph == compile_proof(text, row.partition(") ")[2])
+            assert graph == compile_proof(text, term)
             reached.append(graph)
         assert len(reached) == len(expected) and set(reached) == expected
         assert run(text, *flags, "--proof-graph") in expected
@@ -573,7 +583,6 @@ read : {0 a : type}. token a -o token a -o nat
     # and check any cutoff for larger types without enumerating them.
     reject_proof(deferred, "use = read first first")
     # The four checked spines cannot exhaust a natural result.
-    compile_proof(deferred, "use = 129")
     alternatives(deferred, ["read first v", "read v first", "read v v", "read {item} first first"],
                  "--synth-depth", "1", allow_cutoffs=True, open_scalar=True)
 

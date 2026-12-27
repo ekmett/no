@@ -1236,7 +1236,7 @@ checks this kind of binding from the source alone.
 Search reads application trees in types of local and explicitly
 opened objects. It visits declarations in order and arguments from
 left to right. It skips private names and binders, leaves definition
-bodies closed and never generates an arbitrary range of numbers.
+bodies closed and collects just the numbers in those types.
 Each value contributes one literal choice. Two different proofs at
 that value still have separate paths. A new literal can subdivide a
 previously forced address.
@@ -1281,7 +1281,7 @@ integers in an order that respects the strict comparisons. The solver
 shifts the group together to fit the bounds and skip excluded values.
 If no single shift fits, it moves each outlying value to the nearest
 allowed endpoint of its interval. This can make two values equal, so
-the concrete checks still matter. Other integers remain unresolved.
+the concrete checks still matter. The trial only supplies proposals.
 
 The trial uses the resolved types of `lt` and `ne`, including their
 signed forms `int_lt` and `int_ne`. It stops at a different request type
@@ -1312,8 +1312,27 @@ points and literals already offered at that request. A wider or
 unbounded interval can supply one candidate near a known endpoint,
 or starting at zero if only exclusions are known. Additional values
 from a narrower interval follow the original candidate. Named alternatives
-remain distinct. These proposals do not establish complete coverage,
-so enumeration can still report `unresolved` beside checked answers.
+remain distinct.
+
+At a `%synth` binding whose result reduces to `nat` or `int`, the Rust
+solver offers one final alternative for all remaining literals. This
+includes a type alias for either result. It adds no new operands under
+a function or inside a premise. Each previous alternative keeps its
+position and weight. The new alternative has unit weight, so earlier
+addresses and draw probabilities can change. Even a formerly forced
+binding may now require a bit.
+
+The [literal branch](src/synth/literals.rs) skips the literal values
+already offered at this binding, including whole intervals. A named
+definition equal to a numeral keeps its own proof. Ranks start at zero
+among the remaining magnitudes. A stop selects rank zero. Continuing
+with digit 0 or 1 and then selecting rank `n` gives `2n + 1` or
+`2n + 2`. These are ordinary binary choices in the same decoder. For
+`%synth n : nat` alone, `--bits 0` selects 0, `--bits 100` selects 1
+and `--bits 110` selects 2. An `int` first chooses a sign. Bare `0`
+widens from `nat`, while `-0` is an integer literal with a different
+proof graph. Every finite literal has a finite address. Finding and
+checking its proof still costs steps.
 
 A reached query or the next proof request can expose a literal from
 a later [checked fact](src/core/scalar_facts.rs). For example, run
@@ -2070,12 +2089,27 @@ groups complete paths by the values of one direct typed scalar query.
 The same key can arise under different bindings. A proof contains the
 selected path's bindings, query claim and any private inputs.
 
+All numeric bindings on a trial share one allowance for continuing
+a literal. Ordinary search starts with one continuation and doubles
+the allowance with the round's step slice. A paused continuation
+retains its interval for a later round. Explicit addresses and
+`--bit-depth` use their own bit limits. A partial code needs another
+bit. A bounded listing with live prefixes ends in `depth_exhausted`.
+
+For `%query all`, ordinary and sampled listings stop after a complete
+round at the requested width, or earlier if they exhaust their steps.
+The width is one at the default million steps and doubles at two,
+four, eight million and so on. A remaining literal branch gives
+`unresolved` after any answers. Running out of work can instead give
+`budget_exhausted`. A distinct-answer draw declines a census reaching
+an open numeric binding, even if all observed values were equal.
+
 If a later declaration or `%check` requires two terms to convert and
 the kernel decides they differ, the census rejects that assignment
 and continues. The same rule applies when `decide` computes false.
-For example, after choosing 1 or 2 for `n`, the check
-`%check decide : lt 1 n` leaves only 2. An opaque `n` can leave the
-comparison stuck, which prevents a draw. A blocked branch or a
+For example, `%check decide : lt 1 n` rejects an assignment of 1 to
+`n` and accepts 2. An opaque `n` can leave the comparison stuck,
+which prevents a draw. A blocked branch or a
 detected depth cutoff also prevents a draw.
 
 ### Repeating an address

@@ -178,6 +178,9 @@ pub struct Decoder {
     pub(crate) progressive: bool,
     height: usize,
     pub(crate) deferred: bool,
+    literals: usize,
+    literal_pause: bool,
+    literal_cap: usize,
     ordinary: bool,
     pub(crate) census: bool,
     preferred: Option<usize>,
@@ -236,6 +239,9 @@ impl Decoder {
             progressive: false,
             height: crate::lf::MAX_CHECK_DEPTH,
             deferred: false,
+            literals: usize::MAX,
+            literal_pause: false,
+            literal_cap: usize::MAX,
             ordinary: matches!(walk.mode, Mode::Ordinary),
             census: matches!(walk.mode, Mode::Answers),
             preferred: None,
@@ -487,6 +493,25 @@ impl Decoder {
             self.deferred = true;
         }
         self.deferred
+    }
+
+    // Enumerate complete doubling rounds. More steps can buy the
+    // next round, never a different first menu or stopping code.
+    pub(crate) fn bound_literals(&mut self, budget: usize) {
+        let rounds = (budget / crate::DEFAULT_STEPS).max(1).ilog2();
+        self.literal_cap = 1usize << rounds;
+        self.literals = self.literals.min(self.literal_cap);
+    }
+
+    pub(crate) fn literal_step(&mut self) -> bool {
+        if self.literals == 0 {
+            self.literal_pause = true;
+            self.deferred = true;
+            false
+        } else {
+            self.literals -= 1;
+            true
+        }
     }
 
     pub(crate) fn weighted(&self) -> bool {
@@ -934,6 +959,7 @@ pub(crate) fn prepared<'a>(
 #[derive(Debug, PartialEq, Eq)]
 pub enum Completion {
     Reported,
+    Open,
     Empty,
     Cutoff,
 }
@@ -1064,6 +1090,7 @@ fn scheduled(
             let mut log = Vec::new();
             let mut shot = 0;
             let mut incomplete = false;
+            let mut open = false;
             loop {
                 if frontier.empty() {
                     if incomplete {
@@ -1079,6 +1106,10 @@ fn scheduled(
                 }
                 if active.empty() {
                     let Some(next) = retry.take() else {
+                        if open {
+                            out.push_str("unresolved\n");
+                            return Ok((out, Completion::Open));
+                        }
                         out.push_str("depth_exhausted\n");
                         return Ok((out, Completion::Cutoff));
                     };
@@ -1130,6 +1161,11 @@ fn scheduled(
                 d.bits = prefix;
                 d.random = Some((input, rng));
                 d.quantum = grant;
+                // This allowance belongs to the whole probe, including
+                // all later scalar bindings. Only restarts grow it.
+                if ordered || (all && matches!(mode.mode, Mode::Draw | Mode::Luby(_))) {
+                    d.literals = quantum / FIRST;
+                }
                 // Only the parked retry can go deeper immediately.
                 if ordered && !extra {
                     d.height = height;
@@ -1192,6 +1228,18 @@ fn scheduled(
                     // A watchdog yield doubles the next round's slice.
                     // A height yield doubles its depth allowance instead.
                     // Draws retain their immediate boost.
+                    if d.literal_pause {
+                        keep.clear();
+                        keep_probability = 1.0;
+                        // This is a live scalar continuation, never a
+                        // verdict or an LF depth yield.
+                        if quantum / FIRST >= d.literal_cap {
+                            open = true;
+                        } else {
+                            retry = Some(retry.unwrap_or_default().max(quantum.saturating_mul(2)));
+                        }
+                        continue;
+                    }
                     let next = d.quantum.saturating_mul(2);
                     if ordered {
                         let (next, grant, debt) = if exhausted {

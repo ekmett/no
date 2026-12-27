@@ -290,7 +290,14 @@ impl Search<'_> {
                     self.address.as_mut().unwrap().0.prefer(prior + rank);
                 }
             }
-            if open_scalar {
+            let literal = stack.is_empty()
+                && self.limits.site.is_some()
+                && matches!(goal, super::NAT | super::INT);
+            if literal && self.address.as_ref().unwrap().0.census {
+                self.address.as_mut().unwrap().0.unresolved();
+                return Ok(Step::Return(None));
+            }
+            if open_scalar && !literal {
                 let (d, _) = self.address.as_mut().unwrap();
                 if choices.is_empty()
                     && evidence.is_empty()
@@ -398,10 +405,25 @@ impl Search<'_> {
                 &evidence,
                 introduction.as_ref(),
                 extra.as_deref_mut(),
+                literal,
             ) else {
                 return Ok(Step::Return(None));
             };
 
+            if literal
+                && i == choices.len()
+                    + evidence.len()
+                    + usize::from(introduction.is_some())
+                    + extra.as_ref().map_or(0, |m| m.len())
+            {
+                let (d, p) = self.address.as_mut().unwrap();
+                let Some(term) =
+                    super::literals::select(d, self.k, p, goal == super::INT, &choices, extra)?
+                else {
+                    return Ok(Step::Return(None));
+                };
+                return self.finish(goal, term);
+            }
             if let Some(m) = extra {
                 let prior = choices.len() + evidence.len() + usize::from(introduction.is_some());
                 if i >= prior {

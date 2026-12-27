@@ -83,6 +83,21 @@ with tempfile.TemporaryDirectory() as d:
     signature.write_text("a : missing\n")
     assert "unknown LF name missing" in run(*certify, reject=True)
 
+    # The receiver reaches the check only after selecting its binding.
+    # A missing name in a proposed proof invalidates just that proposal.
+    # The same name in the source is a diagnostic for the whole request.
+    receiver = ("%synth n : nat\nmark : nat -> type\nlater : mark 37\n"
+                "%check later : mark n\n")
+    signature.write_text(receiver + "%query mark n\n")
+    producer.write_text("%rule bad : send (mark n) missing\n"
+                        "%rule good : send (mark n) later\n%query send _ _\n")
+    claim = root / "claim.proof"
+    claim.write_text(run(*certify))
+    assert claim.read_text() == "n = 37\n%check later : (mark n)\n"
+    assert run("--verify-proof", claim, signature) == "verified 2 LF obligations\n"
+    signature.write_text(receiver + "bad : missing\n%query mark n\n")
+    assert "unknown LF name missing" in run(*certify, reject=True)
+
     # Flag order preserves both the function and its eta expansion.
     forms = {}
     for row in run("--bit-depth", "4", goal).splitlines():
@@ -402,9 +417,11 @@ with tempfile.TemporaryDirectory() as d:
     # Ranks retain the sign across zero. Replay the actual weighted
     # intervals with the hole removed.
     sample.write_text(integer + "%query lt (-3) n\n%query int_lt n 2\n%query ne n 0")
-    weights = ("--weight", "-1=2")
+    # Unit weights for -2, 1 and the open literal branch leave five
+    # eighths for the middle value.
+    weights = ("--weight", "-1=5")
     rows = run("--bit-depth", "6", *weights, sample).splitlines()
-    assert rows[-1] == "unresolved" and "[0b0.01, 0b0.11) n = -1" in "\n".join(rows)
+    assert rows[-1] == "depth_exhausted" and "[0b0.001, 0b0.11) n = -1" in "\n".join(rows)
     paths = {row.split()[-1]: row.split()[0] for row in rows if ") n = " in row}
     assert set(paths) == {"-2", "-1", "1"}
     for value, bits in paths.items():
@@ -441,7 +458,10 @@ with tempfile.TemporaryDirectory() as d:
         "%check decide : lt 36 n",
     ]:
         sample.write_text(late + suffix)
-        for flags in [(), ("--bits", "-"), ("--draw",)]:
+        assert "need_bit" in run("--bits", "-", "--proof", sample, reject=True)
+        bits, = [row.split()[0] for row in run("--bit-depth", "1", sample).splitlines()
+                 if ") n = 37" in row]
+        for flags in [(), ("--bits", bits), ("--draw",)]:
             text = run(*flags, "--proof", sample)
             assert text.splitlines()[0] == "n = 37"
             proof.write_text(text)
@@ -449,7 +469,7 @@ with tempfile.TemporaryDirectory() as d:
             assert graph == run(*flags, "--proof-graph", sample)
             proof.write_text(graph)
             run("--verify-proof", proof, sample)
-        assert run("--bit-depth", "0", sample).splitlines()[-1] == "unresolved"
+        assert run("--bit-depth", "0", sample) == "depth_exhausted\n"
         run("--steps", "1", "--proof-graph", sample, reject=True)
 
     # A rejection stops the symbolic trial. The next declaration or
@@ -459,9 +479,46 @@ with tempfile.TemporaryDirectory() as d:
         run("--proof", sample, reject=True)
         run("--proof-graph", sample, reject=True)
 
+    # Empty source expressions and repeated declaration names cannot
+    # become valid under another assignment. Check both entry points.
+    for tail, reason in [
+        ("%check decide :", "expected name, found end of declaration"),
+        ("bad : nat =", "expected name, found end of declaration"),
+        ("bad : nat\nbad =", "expected name, found end of declaration"),
+        ("n : type", "duplicate LF name n"),
+        ("%synth n : nat", "duplicate LF name n"),
+        ("%rule n : p", "duplicate LF name n"),
+    ]:
+        sample.write_text(late + tail)
+        for flags in [(), ("--proof",), ("--proof-graph",), ("--bits", "0")]:
+            assert reason in run(*flags, sample, reject=True)
+
+    # A counterexample must install its written name. An unsuccessful
+    # search never installs it, even when it would have been a duplicate.
+    sample.write_text(late)
+    ranks = {row.split()[-1]: row.split()[0] for row in
+             run("--bit-depth", "3", sample).splitlines() if ") n = " in row}
+    sample.write_text(late + "%find n through 0 : not ((i : nat) -> lt i n)")
+    assert "need_bit" in run("--bits", "-", sample)
+    assert "duplicate LF name n" in run("--proof", sample, reject=True)
+    assert "duplicate LF name n" in run("--range", "--bits", ranks["0"], sample, reject=True)
+    assert run("--range", "--bits", ranks["1"], sample).endswith(" no_answer\n")
+
+    # A dependent definition can fail on one branch and check on another.
+    family = "p : nat -> type\nonly : p 2\n"
+    for tail in ["%check only : p (add n 0)", "ok : p (add n 0) = only"]:
+        sample.write_text(late + family + tail)
+        assert "type mismatch" in run("--bits", "0", sample, reject=True)
+        proof.write_text(run("--proof-graph", sample))
+        run("--verify-proof", proof, sample)
+        assert run("--proof", sample) == "n = 2\n"
+
     # An unrelated comparison never asks for the later fact.
     sample.write_text(late + "p : nat -> type\nlater : p 37\n%query lt 5 10")
-    run("--proof", sample, reject=True)
+    rows = run("--bit-depth", "1", sample).splitlines()
+    assert rows[0].endswith(") n = 0") and rows[-1] == "depth_exhausted"
+    proof.write_text(run("--bits", rows[0].split()[0], "--proof", sample))
+    run("--verify-proof", proof, sample)
     # The same two numeric slots occur under several direct facts.
     # The fixed tag and repeated index must match; sharing a value
     # still leaves both proofs of it available.
@@ -479,7 +536,7 @@ with tempfile.TemporaryDirectory() as d:
     bits = [row.split()[0] for row in rows if ") n = " in row]
     actual = [run("--range", "--bits", b, "--proof-graph", sample) for b in bits]
     assert sorted(actual) == sorted(expected)
-    assert run("--proof-graph", sample) in expected and rows[-1] == "unresolved"
+    assert run("--proof-graph", sample) in expected and rows[-1] == "depth_exhausted"
     sample.write_text(sig+"q : nat -> type\nonly : q 38\n%query "+goal+"\n%query q n")
     witness = run("--proof", sample)
     assert witness.startswith("n = 38\nm = -2\n")
@@ -509,21 +566,23 @@ with tempfile.TemporaryDirectory() as d:
         rows = run("--bit-depth", "8", sample).splitlines()
         assert sorted(line.split(") ")[1] for line in rows if ") n = " in line) == expected
     sample.write_text("other : nat = 3\n" + late + "t : type\nok : t\n%query t")
-    assert run("--bits", "-", "--proof", sample).startswith("n = other\n")
+    bit, = [row.split()[0] for row in run("--bit-depth", "1", sample).splitlines()
+            if row.endswith(") n = other")]
+    assert run("--bits", bit, "--proof", sample).startswith("n = other\n")
 
     # Intersect both strict bounds and a hole. Check the actual
     # addresses, including the non-uniform mass of the middle value.
     sample.write_text(late + "%query lt 36 n\n%query lt n 41\n%query ne n 38")
-    rows = run("--bit-depth", "4", "--weight", "39=2", sample).splitlines()
-    assert rows[-1] == "unresolved"
+    rows = run("--bit-depth", "4", "--weight", "39=5", sample).splitlines()
+    assert rows[-1] == "depth_exhausted"
     paths = {row.split()[-1]: row.split()[0] for row in rows if ") n = " in row}
     assert set(paths) == {"37", "39", "40"}
     for n, bits in paths.items():
-        result = run("--range", "--bits", bits, "--weight", "39=2", "--proof", sample)
+        result = run("--range", "--bits", bits, "--weight", "39=5", "--proof", sample)
         assert result.startswith(f"n = {n}\n")
         proof.write_text(result)
         assert run("--verify-proof", proof, sample) == "verified 4 LF obligations\n"
-    assert "[0b0.01, 0b0.11) n = 39" in "\n".join(rows)
+    assert "[0b0.001, 0b0.11) n = 39" in "\n".join(rows)
 
     # Values above the inline width must survive rollback of the
     # opaque trial and allocation in the real proposal's number pool.
@@ -550,7 +609,7 @@ with tempfile.TemporaryDirectory() as d:
     proof.write_text(answer)
     graph = run("--compile-proof", proof, sample)
     rows = run("--bit-depth", "6", sample).splitlines()
-    assert rows[-1] == "unresolved"
+    assert rows[-1] == "depth_exhausted"
     bits, = [line.split()[0] for line in rows if ") x = " in line]
     assert run("--range", "--bits", bits, "--proof-graph", sample) == graph
     proof.write_text(graph)
@@ -607,7 +666,7 @@ with tempfile.TemporaryDirectory() as d:
     sample.write_text(pair + "exception : lt 20 4\n%query lt 19 x\n"
                       "%query lt 3 y\n%query lt x y")
     rows = run("--bit-depth", "8", sample).splitlines()
-    assert rows[-1] == "unresolved"
+    assert rows[-1] == "depth_exhausted"
     for y, evidence in [(4, "exception"), (21, "decide")]:
         bits = next(line.split()[0] for i, line in enumerate(rows)
                     if ") x = 20" in line and rows[i+1] == f"y = {y}")
@@ -637,7 +696,7 @@ with tempfile.TemporaryDirectory() as d:
         sample.write_text(free + f"%query {op} x y")
         proof.write_text(run("--proof-graph", sample))
         run("--verify-proof", proof, sample)
-        assert run("--bit-depth", "5", sample).splitlines()[-1] == "unresolved"
+        assert run("--bit-depth", "5", sample).splitlines()[-1] == "depth_exhausted"
 
     # The shared descendants must follow both predecessors. The
     # exclusions rule out three successive starting points.
@@ -701,7 +760,7 @@ with tempfile.TemporaryDirectory() as d:
         proof.write_text(graph)
         run("--verify-proof", proof, sample)
         rows = run("--bit-depth", "6", sample).splitlines()
-        assert rows[-1] == "unresolved"
+        assert rows[-1] == "depth_exhausted"
         bits = next(row.split()[0] for row in rows if ") n = " in row)
         assert run("--bits", bits, "--proof-graph", sample) == graph
         run("--steps", "32", "--proof", sample, reject=True)
@@ -712,7 +771,7 @@ with tempfile.TemporaryDirectory() as d:
     rows = run("--bit-depth", "6", sample).splitlines()
     good = next(row.split()[0] for row in rows if ") n = 0" in row)
     sample.write_text(chain + "%check decide : lt k k\n")
-    assert "unresolved" in run("--proof", sample, reject=True)
+    assert "budget exhausted" in run("--proof", sample, reject=True)
     assert "wrong polarity" in run("--bits", good, "--proof", sample, reject=True)
     sample.write_text(chain + "%check missing : nat\n")
     assert "unknown LF name missing" in run("--proof", sample, reject=True)
@@ -731,7 +790,7 @@ with tempfile.TemporaryDirectory() as d:
     # proposal cannot displace a literal or alias backed by a named rule.
     sample.write_text(first + "exception : lt 1 0\n%query lt m k\n%query ne 9 k")
     rows = run("--bit-depth", "8", sample).splitlines()
-    assert rows[-1] == "unresolved"
+    assert rows[-1] == "depth_exhausted"
     for k, why in [("n", "exception"), ("0", "exception"), ("2", "decide")]:
         bits = next(line.split()[0] for i, line in enumerate(rows)
                     if ") n = 0" in line and rows[i+1:i+3] == ["m = 1", f"k = {k}"])
@@ -789,13 +848,14 @@ with tempfile.TemporaryDirectory() as d:
         sample.write_text(unbounded.replace("%query p _", "%query all p _"))
         for mode in [(), ("--draw",), ("--bit-depth", "8")]:
             answers = run(*mode, sample).splitlines()
-            assert answers[-1] == "unresolved" and "p 1" in answers[:-1]
+            end = "depth_exhausted" if "--bit-depth" in mode else "unresolved"
+            assert answers[-1] == end and "p 1" in answers[:-1]
 
     # The uncovered values do not change a decision on a fixed input.
     values = "one : nat = 1\nother : nat = 2\n%synth pick : nat\n"
     sample.write_text(values + "%check decide : lt pick 2")
     rows = run("--bit-depth", "4", sample).splitlines()
-    assert rows[-1] == "unresolved"
+    assert rows[-1] == "depth_exhausted"
     picked = next(line.split()[0] for line in rows if line.endswith(") pick = one"))
     sample.write_text(values + "%check decide : lt 1 pick")
     assert "wrong polarity" in run("--bits", picked, sample, reject=True)

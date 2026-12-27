@@ -402,6 +402,7 @@ fn drive(
         request.proof_header()
     };
     let tail = request.has_tail();
+    let literal_budget = budget;
     let mut offers = if census.is_none() {
         ScalarOffers::prepare(&mut request, &mut budget, retain)?
     } else {
@@ -434,7 +435,11 @@ fn drive(
         (census.is_none() && (proof || ordinary && !all)).then_some(header.as_str()),
         |d, p, left| {
             d.combined = true;
+            if all && matches!(walk.mode, Mode::Ordinary | Mode::Draw | Mode::Luby(_)) {
+                d.bound_literals(literal_budget);
+            }
             let mut reply = None;
+            let mut source_error = None;
             let mut key = None;
             let mut bound = None;
             let mut enabled = advise;
@@ -524,9 +529,14 @@ fn drive(
                     if let (Output::Certify(_), Some(claims)) = (output, &result) {
                         let receiver =
                             verifier.as_mut().ok_or("missing certification signature")?;
-                        reply = receiver.verify(k, claims, d, p)?;
-                        if reply.is_none() {
-                            return Ok(None);
+                        match receiver.verify(k, claims, d, p)? {
+                            Some(Attempt::Accepted(text)) => reply = Some(text),
+                            Some(Attempt::Rejected(reason)) => return Err(reason),
+                            Some(Attempt::Malformed(reason)) => {
+                                source_error = Some(reason);
+                                return Ok(None);
+                            }
+                            None => return Ok(None),
                         }
                     } else if ordinary && !matches!(output, Output::Proof(_)) {
                         reply = result.clone();
@@ -534,6 +544,9 @@ fn drive(
                     Ok(result)
                 }
             });
+            if let Some(reason) = source_error {
+                return Err(reason);
+            }
             if attempt.is_err() {
                 request.check_budget()?;
             }
@@ -585,6 +598,7 @@ fn drive(
                 (_, result) => result,
             };
             let attempt = match attempt {
+                Ok(Some(Attempt::Malformed(reason))) => return Err(reason),
                 Ok(Some(Attempt::Rejected(reason))) if census.is_some() => {
                     rejected.get_or_insert(reason);
                     Ok(None)
@@ -651,6 +665,7 @@ fn drive(
             }
         },
     )?;
+    incomplete |= completion == Completion::Open;
     // A census reaches the query after all declarations, even when it
     // produces no keys. It does not set the first-answer flag.
     if depth.is_some() && !requested && (accepted || census.is_some() && queried) {
@@ -864,7 +879,7 @@ impl Receiver<'_> {
         claims: &str,
         d: &mut Decoder,
         p: &mut Pool,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<Attempt>, String> {
         match self {
             Self::Fixed(verifier) => {
                 let start = k.available_steps();
@@ -872,7 +887,7 @@ impl Receiver<'_> {
                 let checked = verifier.check(claims, &mut left);
                 k.charge(start - left);
                 checked?;
-                Ok(Some(claims.to_owned()))
+                Ok(Some(Attempt::Accepted(claims.to_owned())))
             }
             Self::Open(receiver) => {
                 let OpenReceiver { cursor, offers } = receiver.as_mut();
@@ -906,11 +921,7 @@ impl Receiver<'_> {
                 );
                 d.restore_slice(k);
                 k.charge(start - left);
-                match result? {
-                    Some(Attempt::Accepted(text)) => Ok(Some(text)),
-                    Some(Attempt::Rejected(reason)) => Err(reason),
-                    None => Ok(None),
-                }
+                result
             }
         }
     }

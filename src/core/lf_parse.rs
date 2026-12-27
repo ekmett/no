@@ -1027,7 +1027,7 @@ impl Parser {
         self.at += 1;
         Ok(s)
     }
-    fn leaf(&mut self, k: &mut Kernel) -> Result<Id, String> {
+    fn leaf(&mut self, k: &mut Kernel) -> Result<Id, CheckError> {
         if let Some(markers) = &mut self.markers {
             if self.tokens[self.at].text == "_" && !self.locals.iter().any(|(n, _)| n == "_") {
                 let id = k.symbol("_".to_string());
@@ -1081,7 +1081,9 @@ impl Parser {
         }
         if !self.search && self.eat("-") {
             if self.peek().is_empty() || !self.peek().bytes().all(|c| c.is_ascii_digit()) {
-                return Err("expected digits in a negative integer".into());
+                return Err(CheckError::Source(
+                    "expected digits in a negative integer".into(),
+                ));
             }
             let n = k.pool.integer(&format!("-{}", self.peek()));
             self.at += 1;
@@ -1093,7 +1095,7 @@ impl Parser {
             self.at += 1;
             return Ok(k.push(Node::Num(n)));
         }
-        let name = self.reference()?;
+        let name = self.reference().map_err(CheckError::Source)?;
         if let Some((site, key)) = self.alias(&name) {
             self.tokens[self.at - 1].local = Some(site);
             return Ok(key);
@@ -1112,7 +1114,7 @@ impl Parser {
                 return Ok(m);
             }
         }
-        let resolved = self.resolved(name)?;
+        let resolved = self.resolved(name).map_err(CheckError::Source)?;
         if let Ok(id) = k.lookup(&resolved) {
             // Preserve the fast path for files with no omitted arguments.
             k.signed |= k.integer_head(id);
@@ -1131,7 +1133,7 @@ impl Parser {
                 return Ok(m);
             }
         }
-        Err(format!("unknown LF name {}", resolved))
+        Err(CheckError::Source(format!("unknown LF name {}", resolved)))
     }
     fn op(k: &mut Kernel, op: &str, x: Id, y: Id) -> Id {
         let f = k.symbol(op.to_string());
@@ -1361,11 +1363,13 @@ impl Parser {
         Ok(format!("%data {}", name))
     }
     fn signature(&mut self, k: &mut Kernel) -> Result<Id, String> {
-        self.signature_site(k).map(|(ty, _)| ty)
+        self.signature_site(k)
+            .map(|(ty, _)| ty)
+            .map_err(String::from)
     }
     // Keep the syntax before generalization and implicit insertion.
     // It can supply literal operands only after the full goal checks.
-    fn signature_site(&mut self, k: &mut Kernel) -> Result<(Id, Id), String> {
+    fn signature_site(&mut self, k: &mut Kernel) -> Result<(Id, Id), CheckError> {
         // A leading {X Y} -> fixes the order of erased implicit
         // parameters. Elaborate their domains from occurrences in the
         // signature, just as for free uppercase names.
@@ -1383,7 +1387,7 @@ impl Parser {
                     return Err("inferred pi binder needs a name".into());
                 }
                 if !seen.insert(name.clone()) {
-                    return Err(format!("duplicate inferred pi parameter {}", name));
+                    return Err(format!("duplicate inferred pi parameter {}", name).into());
                 }
                 self.tokens[site].local = Some(site);
                 listed.push((k.symbol(name), site));
@@ -1393,7 +1397,7 @@ impl Parser {
         }
         let ordered = listed.len();
         self.free = Some(listed);
-        let raw = self.expr(k);
+        let raw = self.source_expr(k, Comma::Free);
         let free = self.free.take().unwrap();
         let t = raw?;
         if free.is_empty() {
@@ -1668,7 +1672,7 @@ impl Parser {
             Declaration::Checked(msg) => Ok(msg),
             Declaration::Await(binding) => {
                 let (term, text) = self.discover(k, &binding, producer)?;
-                self.finish(k, &binding, term, &text)
+                self.finish(k, &binding, term, &text).map_err(String::from)
             }
         }
     }
@@ -1688,7 +1692,7 @@ impl Parser {
         b: &Binding,
         term: Id,
         text: &str,
-    ) -> Result<String, String> {
+    ) -> Result<String, CheckError> {
         let name = &b.name;
         let report = match b.request {
             Request::Contrapose(goal) => {
@@ -1698,17 +1702,17 @@ impl Parser {
             Request::Synthesize { .. } => format!("%synth {} = {}", name, text),
             Request::Find { bound, .. } => {
                 let Node::Counter(n, _) = k.node(term) else {
-                    return Err("expected a counterexample".to_string());
+                    return Err("expected a counterexample".into());
                 };
                 let raw = k.whnf(n)?;
                 if !matches!(k.node(raw),Node::Num(w) if w.index_value().is_some_and(|x|x<=bound)) {
-                    return Err("counterexample outside search bound".to_string());
+                    return Err("counterexample outside search bound".into());
                 }
                 k.check_closed(term, b.ty, true)?;
                 format!("%find {} = {}", name, k.render(term, 8))
             }
         };
-        let id = k.declare(name, b.ty, Some(term))?;
+        let id = k.declare_source(name, b.ty, Some(term))?;
         if !matches!(b.request, Request::Find { .. }) {
             self.register(k, name, b.ty, id, b.line)?;
         }
@@ -1748,7 +1752,7 @@ impl Parser {
                 || self.rules.contains(&name)
                 || (!find && k.lookup(&name).is_ok())
             {
-                return Err(format!("duplicate LF name {}", name).into());
+                return Err(CheckError::Source(format!("duplicate LF name {}", name)));
             }
             let (ty, request) = match self.tokens[directive].text.as_str() {
                 "%contra" => {
@@ -1760,10 +1764,9 @@ impl Parser {
                 }
                 "%find" => {
                     self.expect("through")?;
-                    let bound = self
-                        .peek()
-                        .parse::<usize>()
-                        .map_err(|_| "expected a natural search bound".to_string())?;
+                    let bound = self.peek().parse::<usize>().map_err(|_| {
+                        CheckError::Source("expected a natural search bound".into())
+                    })?;
                     self.at += 1;
                     self.expect(":")?;
                     let a = self.expr(k)?;
@@ -1794,8 +1797,7 @@ impl Parser {
                     self.expect(".")?;
                     return self
                         .finish(k, &b, term, "checked")
-                        .map(Declaration::Checked)
-                        .map_err(CheckError::from);
+                        .map(Declaration::Checked);
                 }
                 self.expect(".")?;
             }
@@ -1920,6 +1922,19 @@ impl Parser {
         k.order(&patterns)?;
         let names = patterns.into_iter().map(|p| p.name).collect::<Vec<_>>();
         Ok(format!("%terminates {}", names.join(" ")))
+    }
+
+    // The layout token ends this declaration for every assignment.
+    // Let ordinary expression checking handle every nonempty body.
+    fn require_expression(&self) -> Result<(), CheckError> {
+        let t = &self.tokens[self.at];
+        if t.ends_declaration() {
+            return Err(CheckError::Source(format!(
+                "expected name, found {}",
+                t.describe()
+            )));
+        }
+        Ok(())
     }
 
     fn declaration_body(
@@ -2057,7 +2072,7 @@ impl Parser {
                 || self.rules.contains(&name)
                 || (!self.prelude && k.declared(&name))
             {
-                return Err(format!("duplicate LF name {}", name).into());
+                return Err(CheckError::Source(format!("duplicate LF name {}", name)));
             }
             self.expect(":")?;
             self.search = true;
@@ -2097,8 +2112,9 @@ impl Parser {
         }
         let normalize = self.eat("%norm");
         if normalize || self.eat("%check") {
-            let v = self.expr(k)?;
+            let v = self.source_expr(k, Comma::Free)?;
             self.expect(":")?;
+            self.require_expression()?;
             let a = self.expr(k)?;
             self.expect(".")?;
             let a = self.elaborate(k, a, None)?;
@@ -2123,12 +2139,13 @@ impl Parser {
         let site = self.at;
         let name = self.constant_name()?;
         if self.scope.contains_key(&name) || self.rules.contains(&name) {
-            return Err(format!("duplicate LF name {}", name).into());
+            return Err(CheckError::Source(format!("duplicate LF name {}", name)));
         }
         let (a, sort, value) = if self.eat(":") {
-            let a = self.signature(k)?;
+            let a = self.signature_site(k)?.0;
             let sort = k.classify_written(a)?;
             let value = if let Some(args) = self.equation(site)? {
+                self.require_expression()?;
                 let v = self.rhs(k, args, true)?;
                 let v = self.elaborate(k, v, Some(a))?;
                 k.check_written(v, a, sort != KIND)?;
@@ -2139,6 +2156,7 @@ impl Parser {
             (a, sort, value)
         } else {
             self.expect("=")?;
+            self.require_expression()?;
             let v = self.equation_body(k, true)?;
             let (v, family) = self.elaborate_with_kind(k, v, None)?;
             let (a, sort) = if let Some(kind) = family {
@@ -2157,7 +2175,7 @@ impl Parser {
             name
         } else {
             if k.lookup(&name).is_ok() {
-                return Err(format!("duplicate LF name {}", name).into());
+                return Err(CheckError::Source(format!("duplicate LF name {}", name)));
             }
             let full = format!("{}{}", self.prefix, name);
             Arc::make_mut(&mut self.scope).insert(name, full.clone());
@@ -2169,7 +2187,7 @@ impl Parser {
         if !self.bindings.public.is_empty() && sort != KIND {
             return Err("public local requires a type family".into());
         }
-        let id = k.declare(&name, a, value)?;
+        let id = k.declare_source(&name, a, value)?;
         if !self.bindings.public.is_empty() {
             let mut locals: Vec<_> = self
                 .bindings

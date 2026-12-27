@@ -486,3 +486,50 @@ impl Offers {
         Ok(id)
     }
 }
+
+impl Offers {
+    pub(crate) fn literal_spans(
+        &mut self,
+        k: &mut Kernel,
+        p: &mut Pool,
+        cuts: &mut Vec<(Word, Word)>,
+        negative: bool,
+        width: &mut usize,
+    ) -> Result<(), String> {
+        *width = (*width).max(self.width + 1);
+        for run in &self.menu.0 {
+            k.charge(run.cost().saturating_mul(*width));
+            k.check_budget()?;
+            let mark = self.pool.mark();
+            let mut i = 0;
+            while let Some((lo, hi)) = run.span(&mut self.pool, i, false) {
+                i += 1;
+                if negative {
+                    if !self.pool.negative(lo) {
+                        continue;
+                    }
+                    let mut upper = zero();
+                    let a = p.import(&self.pool, lo);
+                    p.sub(&mut upper, a);
+                    let mut lower = zero();
+                    if self.pool.negative(hi) {
+                        let b = p.import(&self.pool, hi);
+                        p.sub(&mut lower, b);
+                    } else {
+                        lower = crate::number::one();
+                    }
+                    cuts.push((lower, upper));
+                } else if !self.pool.negative(hi) {
+                    let lower = if self.pool.negative(lo) {
+                        zero()
+                    } else {
+                        p.import(&self.pool, lo)
+                    };
+                    cuts.push((lower, p.import(&self.pool, hi)));
+                }
+            }
+            self.pool.rewind(mark);
+        }
+        Ok(())
+    }
+}

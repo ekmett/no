@@ -12,6 +12,7 @@ use std::rc::Rc;
 #[cfg(test)]
 mod depth_tests;
 mod driver;
+mod literals;
 pub(crate) use driver::Cache;
 mod ports;
 mod types;
@@ -762,6 +763,7 @@ impl Search<'_> {
                         pending.extend([Text(">"), Term(b), Text(", "), Term(a)]);
                     }
                     Var(i) => out.push_str(&self.names[self.names.len() - 1 - i]),
+                    Integer(n) if n.same(crate::number::zero()) => out.push_str("-0"),
                     Num(_) | Integer(_) | Const | Type => out.push_str(&self.k.render(t, 1)),
                     Pi(..) | Not(..) | With(..) => {
                         // A fixed explicit operand can itself be a type,
@@ -1136,9 +1138,11 @@ impl Search<'_> {
         evidence: &[Evidence],
         intro: Option<&Intro>,
         mut extra: Option<&mut crate::solver::Offers>,
+        tail: bool,
     ) -> Option<usize> {
         let prior = plans.len() + evidence.len() + usize::from(intro.is_some());
-        let count = prior + extra.as_ref().map_or(0, |x| x.len());
+        let fixed = prior + extra.as_ref().map_or(0, |x| x.len());
+        let count = fixed + usize::from(tail);
         if count == 0 {
             return None;
         }
@@ -1161,6 +1165,9 @@ impl Search<'_> {
         }
         decoder.split(self.k, count);
         decoder.select(count, pool, |i, _| {
+            if tail && i == fixed {
+                return String::new();
+            }
             if i >= prior {
                 return extra.as_mut().unwrap().label(i - prior);
             }

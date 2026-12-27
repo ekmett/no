@@ -401,6 +401,7 @@ struct Target {
 // answer. A stuck computation or failed check cannot. Written source
 // judgments preserve this distinction through their nested operands.
 pub(crate) enum CheckError {
+    Source(String),
     Mismatch(String),
     Other(String),
 }
@@ -420,7 +421,9 @@ impl From<String> for CheckError {
 impl From<CheckError> for String {
     fn from(error: CheckError) -> Self {
         match error {
-            CheckError::Mismatch(message) | CheckError::Other(message) => message,
+            CheckError::Source(message)
+            | CheckError::Mismatch(message)
+            | CheckError::Other(message) => message,
         }
     }
 }
@@ -1515,8 +1518,17 @@ impl Kernel {
     }
 
     pub(crate) fn declare(&mut self, name: &str, ty: Id, value: Option<Id>) -> Result<Id, String> {
+        self.declare_source(name, ty, value).map_err(String::from)
+    }
+
+    pub(crate) fn declare_source(
+        &mut self,
+        name: &str,
+        ty: Id,
+        value: Option<Id>,
+    ) -> Result<Id, CheckError> {
         if self.declared(name) {
-            return Err(format!("duplicate LF name {}", name));
+            return Err(CheckError::Source(format!("duplicate LF name {}", name)));
         }
         if value.is_none() {
             self.check_frozen(name, ty)?;

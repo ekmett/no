@@ -1540,14 +1540,26 @@ qy : q y
         term.unlink()
         return shown
 
-    def graph_and_search(text, changed, *, binding=None, search_mode="plain"):
+    def graph_and_search(text, changed, *, binding=None, chosen=(), search_mode="plain"):
         source.write_text(text)
         public = run(lean, "--spine-plan", source)
         graph = run(no, "--proof-graph", source)
         dag.write_bytes(graph)
         run(check, "--verify-proof", dag, source)
+        if chosen:
+            # The ordinary search may pick a fresh number. Exercise
+            # the specific public caller at its actual paid address.
+            run(lean, "--verify-relative", source, dag)
+            rows = run(no, "--bit-depth", "8", source).splitlines()
+            bits, = [row.split()[0] for i, row in enumerate(rows)
+                     if row.endswith(b") " + chosen[0]) and
+                     tuple(rows[i+1:i+len(chosen)]) == chosen[1:]]
+            graph = run(no, "--range", "--bits", bits, "--proof-graph", source)
+            dag.write_bytes(graph)
+            run(check, "--verify-proof", dag, source)
         record.write_bytes(run(lean, "--spine-values", dag, source))
         projected = read_caller(source)
+        assert tuple(projected.splitlines()[:len(chosen)]) == chosen
         record.unlink()
         issue(source, "plain")
         dag.unlink()
@@ -1649,21 +1661,23 @@ join : lt 1 2 -> token -> win
     bound = natural + "%synth test : lt 1 n\n%query mark n\n"
     applied = natural + "accept : lt 1 n -> q n\n%query q n\n"
     graph_and_search(bound, bound.replace("lt 1 n", "lt 0 n"), binding=b"n = 2")
-    graph_and_search(applied, applied.replace("%query q n", "%query mark n"))
+    graph_and_search(applied, applied.replace("%query q n", "%query mark n"), chosen=(b"n = 2",))
 
     # Both inputs are earlier choices. The reversed inequality is
     # solvable too, but exchanging the values invalidates this decision.
     paired = natural + "%synth m : nat\naccept : lt n m -> q m\n%query q m\n"
-    graph = graph_and_search(paired, paired.replace("lt n m", "lt m n"), search_mode="padded")
+    graph = graph_and_search(paired, paired.replace("lt n m", "lt m n"),
+                             chosen=(b"n = 1", b"m = 2"), search_mode="padded")
     swap = {b"num 1\n": b"num 2\n", b"num 2\n": b"num 1\n"}
     dag.write_bytes(b"".join(swap.get(line, line) for line in graph.splitlines(True)))
     issue(source, "plain", reject=True)
     assert not proof.exists()
     dag.unlink()
 
-    # Here decide is itself the terminal proof. Only 2 exceeds 1.
+    # Here decide is itself the terminal proof. Of the two marked
+    # values, only 2 exceeds 1.
     direct = natural + "%query lt 1 n\n"
-    graph_and_search(direct, direct.replace("lt 1 n", "lt n 2"), binding=b"n = 2")
+    graph_and_search(direct, direct.replace("lt 1 n", "lt n 2"), chosen=(b"n = 2",))
 
     # The comparison constrains only the branch that uses accept.
     # The record for skip must fail against the graph for accept.

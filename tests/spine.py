@@ -748,13 +748,28 @@ with tempfile.TemporaryDirectory() as tmp:
     graph, row = selected_graph("n = 9\n%check assumed : lt n 0\n")
     readback(row, relative=True, expected_graph=graph)
 
+    def numeric_search():
+        # The default can use a fresh literal outside the source plan.
+        # Verify it separately, then locate the public callers by name.
+        dag.write_text(run(no, "--proof-graph", source))
+        run(check, "--verify-proof", dag, source)
+        run(lean, "--verify-relative", source, dag)
+        rows = run(no, "--bit-depth", "8", source).splitlines()
+
+        def at(n, *rest):
+            bits, = [row.split()[0] for i, row in enumerate(rows)
+                     if row.endswith(f") n = {n}") and tuple(rows[i+1:i+1+len(rest)]) == rest]
+            return run(no, "--range", "--bits", bits, "--proof-graph", source)
+        return at
+
     # Fixed checks stay in the source. Two different reasons for 37
     # give the same graph, but the public plans cannot be swapped.
     lower = natural + "%check decide : lt 36 n\n"
     late = natural + "mark : nat -> type\nlater : mark 37\n%check later : mark n\n"
     plan_for(lower)
+    at = numeric_search()
     graph, row = selected_graph("n = 37\n")
-    assert run(no, "--proof-graph", source) == graph
+    assert at(37) == graph
     readback(row, relative=True, expected_graph=graph)
     assert readback(relative=True) == "n = 37\n"
     source.write_text(late)
@@ -778,10 +793,14 @@ with tempfile.TemporaryDirectory() as tmp:
     # the two endpoints are 0 and 3. Keep all six strict pairs.
     facts = "mark : nat -> type\none : mark 1\ntwo : mark 2\n"
     plan_for(facts + pair + order)
-    choices = [selected_graph(f"n = {i}\nm = {j}\n") for i in range(3) for j in range(i+1, 4)]
-    assert run(no, "--proof-graph", source) in (graph for graph, _ in choices)
-    for graph, row in choices:
-        readback(row, relative=True, expected_graph=graph)
+    at = numeric_search()
+    choices = []
+    for j in range(1, 4):
+        for i in range(j):
+            graph, row = selected_graph(f"n = {i}\nm = {j}\n")
+            assert at(i, f"m = {j}") == graph
+            readback(row, relative=True, expected_graph=graph)
+            choices.append((graph, row))
     check_openings(choices)
 
     # An old alias and the value it names are different callers.
@@ -1000,15 +1019,22 @@ with tempfile.TemporaryDirectory() as tmp:
         reject_graph(graph.replace("\npi w ", f"\npi {grade} "))
         run(lean, "--verify-relative", source, dag, reject=True, reason="invalid linear usage")
 
-    # The terminal comparison tests the selected name. Recompile the
-    # actual ordinary proof and recover its original check target.
+    # The terminal comparison tests the selected name. Search can
+    # also choose a fresh literal beyond the plan's visible facts.
     numbers = "mark : nat -> type\none : mark 1\ntwo : mark 2\nq : nat -> type\n"
     plan_for(numbers + "%synth n : nat\n%query lt 1 n\n")
-    ordinary = run(no, "--proof-graph", source)
-    dag.write_text(ordinary)
-    row = run(lean, "--spine-values", dag, source)
-    readback(row, relative=True, expected_graph=ordinary)
-    readback(relative=True, expected_graph=ordinary)
+    at = numeric_search()
+    for value in (2, 3):
+        term.write_text(f"n = {value}\n%check decide : lt 1 n\n")
+        graph = run(check, "--compile-proof", term, source)
+        assert at(value) == graph
+        dag.write_text(graph)
+        run(check, "--verify-proof", dag, source)
+        run(lean, "--verify-relative", source, dag)
+        if value == 2:
+            row = run(lean, "--spine-values", dag, source)
+            readback(row, relative=True, expected_graph=graph)
+    readback(relative=True)
 
     # Substitute the first argument before checking decide. Preserve
     # both spellings even when a nested call supplies the last proof.

@@ -69,6 +69,7 @@ pub enum Obligation<'a> {
 /// declaration rejects this assignment. Other errors remain errors.
 #[derive(Debug)]
 pub enum Attempt {
+    Malformed(String),
     Accepted(String),
     Rejected(String),
 }
@@ -102,6 +103,7 @@ impl Parser {
                 k.check_budget()?;
             }
             let declaration = self.checked_start(k).map_err(|e| match e {
+                CheckError::Source(reason) => CheckError::Source(self.failure(line, reason)),
                 CheckError::Mismatch(reason) => CheckError::Mismatch(self.failure(line, reason)),
                 CheckError::Other(reason) => CheckError::Other(self.failure(line, reason)),
             })?;
@@ -726,9 +728,16 @@ impl Synthesis<'_> {
                 let (term, text) = input
                     .accept(k, b, text)
                     .map_err(|e| input.failure(b.line, e))?;
-                let msg = input
-                    .finish(k, b, term, &text)
-                    .map_err(|e| input.failure(b.line, e))?;
+                // A %find name is installed only after a checked
+                // counterexample. Every success must install that name.
+                let msg = match input.finish(k, b, term, &text) {
+                    Ok(msg) => msg,
+                    Err(CheckError::Source(reason)) => {
+                        answer = Some(Attempt::Malformed(input.failure(b.line, reason)));
+                        return Ok(None);
+                    }
+                    Err(e) => return Err(input.failure(b.line, e.into())),
+                };
                 if self.verbose {
                     input.reports.push((b.line, msg));
                 } else if let Some(record) = self.record.as_deref_mut() {
@@ -743,6 +752,10 @@ impl Synthesis<'_> {
                 ) {
                     Ok(Some(binding)) => binding,
                     Ok(None) => break,
+                    Err(CheckError::Source(reason)) => {
+                        answer = Some(Attempt::Malformed(reason));
+                        return Ok(None);
+                    }
                     Err(CheckError::Mismatch(reason)) => {
                         answer = Some(Attempt::Rejected(reason));
                         return Ok(None);
@@ -930,7 +943,7 @@ impl Parser {
                 GraphError::Other(e) => GraphError::Other(at(b.line, e)),
             })?;
         self.finish(k, b, term, "replayed")
-            .map_err(|e| at(b.line, e))?;
+            .map_err(|e| at(b.line, e.into()))?;
         Ok(())
     }
 }

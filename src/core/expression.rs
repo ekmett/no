@@ -1,8 +1,8 @@
 //! Expression parser. Grouping, arguments and binders suspend only the
 //! enclosing production. A flat application uses no continuation frames.
 use super::{
-    ident, precedence, search_symbol, zero, AtomOp, Binder, Comma, Id, Kernel, Node, Parser, Qty,
-    Telescope, TYPE,
+    ident, precedence, search_symbol, zero, AtomOp, Binder, CheckError, Comma, Id, Kernel, Node,
+    Parser, Qty, Telescope, TYPE,
 };
 
 // One entry per local in the current right-associated expression.
@@ -130,6 +130,15 @@ impl Parser {
     }
 
     pub(super) fn expr_until(&mut self, k: &mut Kernel, enclosing: Comma) -> Result<Id, String> {
+        self.source_expr(k, enclosing).map_err(String::from)
+    }
+
+    pub(super) fn source_expr(
+        &mut self,
+        k: &mut Kernel,
+        enclosing: Comma,
+    ) -> Result<Id, CheckError> {
+        let first = self.at;
         let mut state = State {
             enclosing,
             here: Context {
@@ -143,7 +152,19 @@ impl Parser {
         loop {
             step = match step {
                 Step::Head => self.expression_head(k, &mut state)?,
-                Step::Atom => self.atom(k, &mut state)?,
+                Step::Atom => {
+                    // Only the first written atom of a source signature
+                    // or assertion can report an unconditional failure.
+                    // Nested, local and class-sensitive reads remain local.
+                    let fixed = self.at == first
+                        && self.locals.is_empty()
+                        && !self.search
+                        && !k.has_classes();
+                    self.atom(k, &mut state).map_err(|err| match err {
+                        CheckError::Source(reason) if !fixed => CheckError::Other(reason),
+                        other => other,
+                    })?
+                }
                 Step::Value(x) => self.after_atom(k, &mut state, x)?,
                 Step::Done(mut body) => {
                     if let Part::Expr(base) = state.here.part {
@@ -459,12 +480,12 @@ impl Parser {
         Step::Head
     }
 
-    fn atom(&mut self, k: &mut Kernel, state: &mut State) -> Result<Step, String> {
+    fn atom(&mut self, k: &mut Kernel, state: &mut State) -> Result<Step, CheckError> {
         if self.tokens[self.at].is_virtual() {
-            return Err(format!(
+            return Err(CheckError::Source(format!(
                 "expected name, found {}",
                 self.tokens[self.at].describe()
-            ));
+            )));
         }
         if self.eat("(") {
             if self.eat(")") {

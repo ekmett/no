@@ -3494,9 +3494,12 @@ For example, with `%synth pick : nat` and `via : p pick`, choosing
 `pick = 37` can prove `p 37` even when the only earlier names stand
 for 1 and 2. The census reports `unresolved` for a numeric binding.
 This includes cases where a later check might bound its value.
-A bounded listing or `%query all` can show checked answers followed
-by `unresolved`. A request for one address still reports the result
-of that particular choice, including a failed check.
+The [literal branch](LF.md#addressing-synthesis-choices) assigns a
+finite path to each remaining literal. With live numeric paths,
+`%query all` can show checked answers followed by `unresolved`.
+An explicit `--bit-depth` limit gives `depth_exhausted` when it blocks
+a path. A request for one address still reports its own result,
+including a failed check or a request for another bit.
 
 To draw from two alternatives, make the choice type finite and
 compute its numeric value by cases.
@@ -4029,10 +4032,13 @@ Weights are local to a choice. Each surviving child starts at weight one.
 Repeat `--weight NAME=N` to set positive 32-bit weights by rule label,
 constructor name, local name in synthesis, or decimal value in a finite
 domain. For example, `--weight -1=3` gives the value `-1` weight three
-wherever it occurs. A name applies at every matching choice. Other names have no
-effect. Additive introduction uses `pair-intro`. Projection heads use `fst` and `snd`. In the first command
-the constructor weights are 1, 2, 1. The premise of `middle` admits
-20 and 21, so that half splits equally and all four results have
+at each matching finite choice. The alternative for remaining literals
+has weight one. Its sign, stop and digit choices use equal weights.
+Additive introduction uses `pair-intro`. Projection heads use `fst`
+and `snd`. A name applies at every matching choice. Other names have
+no effect. In the first command the constructor weights are 1, 2, 1.
+The premise of `middle` admits 20 and 21, so that half splits equally
+and all four results have
 probability 1/4 under fair input bits. These are
 probabilities of reaching branches. Failure and time limits can affect
 the distribution of returned proofs.
@@ -4073,10 +4079,14 @@ no --luby 1 --adaptive --mutate --seed 42 --trace-draws examples/bits.no
   removed mass, the removed share under that prefix, active mass, live
   prefix count, fair-bit count and mutation site to stderr. The share is a
   geometric quantity. With reused bits it need not equal proposal probability.
+  A paused literal prefix stays live. The trace counts completed draws
+  and skips pauses. After a pause the next draw retains no prefix.
 
 The default seed is 0. A draw normally stops at the first complete success.
-A query marked `all` continues until coverage or exhaustion. To replay
-a draw, pass the printed address to `--range --bits` with the same weights.
+A query marked `all` continues until coverage, exhaustion or the
+[limit on literal continuations](LF.md#addressing-synthesis-choices).
+To replay a draw, pass the printed address to `--range --bits` with
+the same weights.
 Both `--proof` and `--proof-graph` export only verified evidence.
 
 ## Arithmetic sharing

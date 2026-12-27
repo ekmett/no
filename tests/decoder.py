@@ -1932,11 +1932,13 @@ later : (0 x y : int) ->
     assert "cases" in run("alpha : type\nbeta : type\n%synth swap : alpha + beta -o beta + alpha","--proof","--bit-depth","5")[0]
     # Replay each syntactically distinct caller at its reported address.
     # The graph must retain the exact number of supplied lambdas.
-    def callers(src, *flags, allow_cutoffs=False, address_depth=8):
+    def callers(src, *flags, allow_cutoffs=False, address_depth=8, open_literals=False):
         proof = Path(directory) / "caller.proof"
         checker = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else binary
         rows = run(src, *flags, "--bit-depth", str(address_depth))
-        if allow_cutoffs and rows[-1] == "unresolved":
+        if open_literals:
+            assert rows.pop() == "depth_exhausted"
+        elif allow_cutoffs and rows[-1] == "unresolved":
             rows.pop()
         spans = sorted((l, r) for _, l, r, _ in map(bounded, rows))
         assert all(r <= l for (_, r), (l, _) in zip(spans, spans[1:]))
@@ -2088,8 +2090,10 @@ later : (0 x y : int) ->
     assert run(limited,"--bit-depth","1","--steps",shared)==["budget_exhausted"]
     failed=prefix+"unused : missing"
     assert "missing" in run(failed,"--bit-depth","1",error=True)
+    # An unknown name at the start of a signature is an input error,
+    # independent of the selected binding. No interval was rejected.
     trace=run(failed,"--draw","--trace-draws","--proof",error=True)
-    assert "draw=" in trace and "unknown LF name missing" in trace
+    assert "draw=" not in trace and "unknown LF name missing" in trace
     # The walk can spend more than the fixed LF preparation allowance.
     # Only one first choice works. Each later fill can also reference
     # any earlier binding, even when the visible answer stays the same.
@@ -2900,6 +2904,77 @@ forward : branch -> leaf
             assert exact(later, term) == {"t = "+term: paths["t = "+term]}
             assert run(base+later, "--proof") == ["t = "+term]
     implicit_objects()
+    def literal_roots():
+        checker = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else binary
+        proof = Path(directory) / "literal.proof"
+
+        def replay(src, bits, value, *flags, checks=""):
+            graph = run(src, "--range", "--bits", bits, *flags, "--proof-graph")
+            proof.write_text(f"n = {value}\n" + checks)
+            expected = subprocess.check_output([checker, "--compile-proof", proof, file],
+                                               text=True, timeout=15)
+            assert graph == expected.splitlines()
+            return expected
+
+        # A transparent sort has the same literal roots as its body.
+        # Low bits of rank+1 precede the stop bit. A prior fact supplies
+        # one existing branch, so the remaining ranks skip that literal.
+        wide = 2**300 + 13
+        for ty in ("nat", "int"):
+            src = f"scalar : type = {ty}\np : {ty} -> type\nseen : p {wide}\n%synth n : scalar"
+            prior, stop = run(src, "--bit-depth", "1")
+            path, left, right, text = bounded(prior)
+            assert (left, right, text) == (0, Fraction(1,2), f"n = {wide}")
+            assert stop == "depth_exhausted"
+            replay(src, path, wide)
+            tail = str(1-int(path)) + ("0" if ty == "int" else "")
+            for rank, value in [(wide-1, wide-1), (wide, wide+1)]:
+                bits = tail + "".join("1"+b for b in reversed(bin(rank+1)[3:])) + "0"
+                assert "need_bit" in run(src, "--range", "--bits", bits[:-1])[0]
+                replay(src, bits, value)
+                error = run(src, "--range", "--bits", bits, "--steps", "1",
+                            "--proof-graph", error=True)
+                assert "budget_exhausted" in error
+
+        # Integer zero has two distinct LF graphs. A weighted finite
+        # window must not claim both addresses for the same constructor.
+        src = "%synth n : int\n"
+        guard = "%query int_lt (-3) n\n%query int_lt n 3"
+        checks = "%check decide : int_lt (-3) n\n%check decide : int_lt n 3\n"
+        graphs = set()
+        for flags in [(), ("--weight", "0=4", "--weight", "-1=3")]:
+            rows = run(src+guard, "--bit-depth", "12", *flags)
+            assert rows.pop() == "depth_exhausted"
+            current = set()
+            expected = {"-2", "-1", "0", "-0", "1", "2"}
+            for bits, _, _, text in map(bounded, (r for r in rows if ") n = " in r)):
+                value = text.removeprefix("n = ")
+                expected.remove(value)
+                current.add(replay(src+guard, bits, value, *flags, checks=checks))
+            assert not expected and len(current) == 6
+            if graphs:
+                assert current == graphs
+            graphs = current
+
+        # A paused literal prefix must not leak into the next retained
+        # prefix. Surviving draws always have positive proposal mass.
+        src += "rem : int -> type\na : rem n\n%query all rem n"
+        file.write_text(src)
+        for seed in range(12):
+            p = subprocess.run([binary, "--luby", "12", "--trace-draws",
+                                "--seed", str(seed), file], check=True,
+                               text=True, capture_output=True, timeout=15)
+            assert p.stdout.endswith("unresolved\n")
+            draws = re.findall(r"^draw=.*?keep=(\d+) .*?share=(\S+).*? ([01]+) \[", p.stderr, re.M)
+            assert draws
+            previous = ""
+            for keep, share, bits in draws:
+                k = int(keep)
+                assert k <= min(len(previous), len(bits)) and bits[:k] == previous[:k]
+                assert float(share) > 0
+                previous = bits
+    literal_roots()
+
     def inferred_spines():
         # A missing implicit is solved by one or two checked operands.
         # Two acceptable arguments share a single head weight.
@@ -2911,14 +2986,18 @@ forward : branch -> leaf
         for body, order in [(read+known, ["read x", "read y", "known z"]),
                             (known+read, ["known z", "read x", "read y"])]:
             src = data+body+ask
-            opts = ("--weight", "read=3")
+            # A single unit for all remaining literals. The two
+            # arguments split the read head's five units equally.
+            opts = ("--weight", "read=5", "--weight", "known=2")
             rows = run(src, *opts, "--bit-depth", "4")
-            assert rows.pop() == "unresolved"
-            partition(rows)
+            assert rows.pop() == "depth_exhausted"
             choices = sorted(map(bounded, rows), key=lambda row: row[1])
-            assert [term for _,_,_,term in choices] == ["use = "+v for v in order]
+            assert [term for _,_,_,term in choices] == ["use = "+v for v in order+["0"]]
+            left = 0
             for bits,l,r,term in choices:
-                assert r-l == (Fraction(1,4) if term.endswith("known z") else Fraction(3,8))
+                assert l == left
+                left = r
+                assert r-l == Fraction(5 if "read " in term else 4 if "known " in term else 1, 16)
                 spine_proof.write_text(term)
                 assert run(src, *opts, "--range", "--bits", bits, "--proof-graph") == run(
                     src, "--compile-proof", spine_proof)
@@ -2933,18 +3012,34 @@ forward : branch -> leaf
         shallow = ("--synth-depth", "1")
 
         def atomic(src):
-            return callers(src, *shallow, allow_cutoffs=True, address_depth=16)
+            # Ten bits already expose every named branch here. Further
+            # bits enumerate more and more unrelated literal ranks.
+            scalar = ask in src
+            return callers(src, *shallow, allow_cutoffs=True, address_depth=10 if scalar else 16,
+                           open_literals=scalar)
+
+        def sole_name(src, name, *flags):
+            rows = run(src, *flags, "--bit-depth", "1")
+            assert rows.pop() == "depth_exhausted"
+            (address, left, right, result), = map(bounded, rows)
+            assert (left, right, result) == (0, Fraction(1, 2), name)
+            assert run(src, *flags, "--bits", address, "--proof") == [name]
 
         missing = data+read.replace("0 a :", "0 b a :")+known+ask
-        assert run(missing, "--synth-depth", "0", "--bits", "-", "--proof") == ["use = known z"]
+        sole_name(missing, "use = known z", "--synth-depth", "0")
         branches = atomic(missing)
         expected = {f"use = read {{{ty}}} {x}" for ty in ("nat", "int", "item") for x in "xy"}
         assert expected | {"use = known z"} <= branches.keys()
-        rows = run(missing, *shallow, "--bit-depth", "16")
-        assert rows.pop() == "unresolved"
-        partition(rows)
+        # The first three quarters cover the finite choices, including
+        # the cutoff for compound implicit types. Literal ranks follow.
+        weight = ("--weight", "known=2")
+        rows = run(missing, *shallow, *weight, "--bit-depth", "16")
+        assert rows.pop() == "depth_exhausted"
+        earlier = sorted((l,r) for _,l,r,_ in map(bounded,rows) if l < Fraction(3,4))
+        assert earlier[0][0] == 0 and earlier[-1][1] == Fraction(3,4)
+        assert all(a[1] == b[0] for a,b in zip(earlier,earlier[1:]))
         pending = [bits for bits, _, _, term in map(bounded, rows) if term == "unresolved"]
-        assert any(" need_bit " in run(missing, "--synth-depth", "2", "--range", "--bits", bits)[0]
+        assert any(" need_bit " in run(missing, *weight, "--synth-depth", "2", "--range", "--bits", bits)[0]
                    for bits in pending)
         larger = "use = read {nat & int} y"
         spine_proof.write_text(larger)
@@ -2980,11 +3075,11 @@ later : requires chosen = ok
         wide = "item : type\ntoken : type -> type\nknown : nat\n" + \
             "".join(f"v{i} : item\n" for i in range(120)) + \
             "dead : {0 a : type}. token a -o token a -o nat\n" + ask
-        assert run(wide,"--bits","-","--proof") == ["use = known"]
+        sole_name(wide, "use = known")
         assert run(wide,"--bit-depth","4","--steps","1") == ["budget_exhausted"]
         no_instance = wide.replace("dead : {0 a : type}. ", "%class select a where\n  dead : ").replace(
             ": item\n", ": token item\n")
-        assert run(no_instance,"--bits","-","--proof") == ["use = known"]
+        sole_name(no_instance, "use = known")
         # An implicit projection and the same explicit one produce one
         # checked graph. An unconstrained consumer distinguishes all three.
         defs = Path(directory)/"offers.no"

@@ -134,11 +134,23 @@ copied : list nat = common::empty""")
     numeric_proof = root / "numbers.graph"
     for scope in ("", "%open numbers\n"):
         goal = "%import numbers\n" + scope + late + "%query lt 36 n\n%query lt n 38"
-        graph = run(goal, "--bits", "-", "--proof-graph")
+        rows = run(goal, "--bit-depth", "4").splitlines()
+        assert rows[-1] == "depth_exhausted"
+        bits, = [line.split()[0] for line in rows if line.endswith(") n = 37")]
+        graph = run(goal, "--range", "--bits", bits, "--proof-graph")
         numeric_proof.write_text(graph)
         run(goal, "--verify-proof", numeric_proof)
         assert run(goal, "--proof").startswith("n = 37\n")
-    run("%import numbers\n" + late + "%query lt 1 2", "--proof", reject="unresolved")
+        assert run(goal, "--proof-graph") == graph
+
+        # With no bound on n, only the opened fact contributes a
+        # short path for 37. The later list contributes none for 41.
+        free = "%import numbers\n" + scope + late + "%query lt 1 2"
+        rows = run(free, "--bit-depth", "4").splitlines()
+        assert rows[-1] == "depth_exhausted"
+        values = [line.split()[-1] for line in rows if ") n = " in line]
+        assert "0" in values and "41" not in values
+        assert values.count("37") == bool(scope)
 
     # Qualified names admit explicit proof terms without activating the
     # defining module's search clauses. Only %open does the latter.

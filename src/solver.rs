@@ -2250,6 +2250,7 @@ impl State {
         match accept(text).map_err(QueryReadError::Fatal)? {
             Attempt::Accepted(checked) => Ok(checked),
             Attempt::Rejected(reason) => Err(rejected(reason)),
+            Attempt::Malformed(reason) => Err(QueryReadError::Fatal(reason)),
         }
     }
     fn value(&self, id: Id, p: &mut Pool) -> Option<Value<'_>> {

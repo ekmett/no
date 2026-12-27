@@ -262,14 +262,24 @@ fn shared_operands_and_short_spines_have_disjoint_addresses() -> Result<(), Stri
         witness : token a\nsource : type\nstart : source\nmore : source -o token a\n\
         higher : (a -o a) -o nat\n%synth chosen : nat\n";
     let fuel = crate::DEFAULT_STEPS;
-    let reached = graphs(prefix, Depth(1))?;
+    let (reached, open) = replay_bodies(prefix, Depth(1), Some(12))?;
+    assert!(open > 0);
+    assert!(reached.contains_key(&checked(prefix, "0")?));
+    let reached: HashSet<_> = reached
+        .into_iter()
+        .filter(|(_, rhs)| !rhs.bytes().all(|b| b.is_ascii_digit()))
+        .map(|(graph, _)| graph)
+        .collect();
     assert_eq!(reached.len(), 3);
     for term in ["pack witness", "pack (more start)", "higher (x => x)"] {
         let text =
             format!("{prefix}valid : nat -> type\nok : valid ({term})\ncheck : valid chosen = ok");
         assert!(reached.contains(&checked(prefix, term)?));
         let expected = checked(&text, term)?;
-        assert_eq!(graphs(&text, Depth(1))?, HashSet::from([expected.clone()]));
+        assert_eq!(
+            replay_rows(&text, Depth(1), Some(12))?.0,
+            HashSet::from([expected.clone()])
+        );
         assert_eq!(
             checked(&text, &ordinary(&text, Depth(1), fuel)?.0)?,
             expected
@@ -322,7 +332,9 @@ fn resolution_survives_aliases_and_open_premises() -> Result<(), String> {
             checked(&text, &ordinary(&text, Depth(2), fuel)?.0)?,
             expected
         );
-        assert_eq!(graphs(&text, Depth(2))?, HashSet::from([expected]));
+        let (reached, open) = replay_rows(&text, Depth(2), (ty == "alias").then_some(12))?;
+        assert!(open > 0);
+        assert_eq!(reached, HashSet::from([expected]));
     }
     Ok(())
 }
@@ -515,9 +527,34 @@ fn checked(src: &str, rhs: &str) -> Result<String, String> {
 // change. The measured obligations are distinct replayable proof graphs
 // and a nonempty remainder for unsupported types.
 fn graph_rows(src: &str, depth: Depth) -> Result<(HashSet<String>, usize), String> {
+    replay_rows(src, depth, None)
+}
+
+fn replay_rows(
+    src: &str,
+    depth: Depth,
+    bits: Option<usize>,
+) -> Result<(HashSet<String>, usize), String> {
+    let (bodies, open) = replay_bodies(src, depth, bits)?;
+    Ok((bodies.into_keys().collect(), open))
+}
+
+// At a root scalar site there are infinitely many literals. Demand an
+// explicit cutoff while checking every reached interval as before.
+fn replay_bodies(
+    src: &str,
+    depth: Depth,
+    bits: Option<usize>,
+) -> Result<(std::collections::HashMap<String, String>, usize), String> {
     let fuel = crate::DEFAULT_STEPS;
-    let rows = decode(src, depth, Mode::Tree(24), true, fuel)?;
-    let mut graphs = HashSet::new();
+    let rows = decode(src, depth, Mode::Tree(bits.unwrap_or(24)), true, fuel)?;
+    let rows = if bits.is_some() {
+        rows.strip_suffix("depth_exhausted\n")
+            .expect("expected a live literal continuation")
+    } else {
+        &rows
+    };
+    let mut graphs = std::collections::HashMap::new();
     let mut open = 0;
     for row in rows.split_inclusive('\n') {
         if row.trim() == "unresolved" {
@@ -535,7 +572,11 @@ fn graph_rows(src: &str, depth: Depth) -> Result<(HashSet<String>, usize), Strin
             continue;
         }
         let graph = crate::lf_parse::compile_proof(&Default::default(), src, proof, fuel)?;
-        assert!(graphs.insert(graph), "duplicate proof at {row}");
+        let (_, rhs) = proof.trim().split_once(" = ").expect("expected a binding");
+        assert!(
+            graphs.insert(graph, rhs.to_owned()).is_none(),
+            "duplicate proof at {row}"
+        );
     }
     Ok((graphs, open))
 }
@@ -657,7 +698,16 @@ fn later_free_slot_retains_the_required_earlier_argument() -> Result<(), String>
         read : {0 a b : type}. token a -o nat\n%synth use : nat";
     let fuel = crate::DEFAULT_STEPS;
     let answer = ordinary(src, Depth(1), fuel)?.0;
-    assert!(answer.starts_with("read {item} {"));
+    let (leaves, _) = replay_rows(src, Depth(1), Some(12))?;
+    for rhs in [answer.as_str(), "read {item} {int} x"] {
+        let graph = crate::lf_parse::compile_proof(
+            &Default::default(),
+            src,
+            &format!("use = {rhs}\n"),
+            fuel,
+        )?;
+        assert!(leaves.contains(&graph));
+    }
     assert_eq!(
         replay(&Default::default(), src, &format!("use = {answer}\n"), fuel)?,
         1
@@ -831,7 +881,7 @@ fn short_spines_survive_backward_matching() -> Result<(), String> {
     ] {
         let expected = checked(&src,term)?;
         for depth in at..=at+2 {
-            let (leaves,_) = graph_rows(&src,Depth(depth))?;
+            let (leaves,_) = replay_rows(&src,Depth(depth), src.ends_with("chosen : int").then_some(12))?;
             assert!(leaves.contains(&expected),"{term} at {depth}");
             let result = ordinary(&src,Depth(depth),fuel)?.0;
             assert!(leaves.contains(&checked(&src,&result)?));
@@ -1129,7 +1179,10 @@ fn literal_support_distinguishes_values_and_proofs() -> Result<(), String> {
         .map(|body| checked(&src, body))
         .collect::<Result<HashSet<_>, _>>()?;
     assert_eq!(expected.len(), 3);
-    assert_eq!(graph_rows(&src, Depth(0))?.0, expected);
+    let (leaves, _) = replay_rows(&src, Depth(0), Some(8))?;
+    assert!(expected.is_subset(&leaves));
+    assert!(leaves.contains(&checked(&src, "0")?));
+    assert!(leaves.contains(&checked(&src, "-0")?));
     Ok(())
 }
 
@@ -1291,10 +1344,6 @@ fn written_numbers_do_not_come_from_inference_or_reduction() -> Result<(), Strin
             "k 37",
         ),
         (
-            "digit : nat -> type = x => nat\n%synth chosen : digit 37",
-            "37",
-        ),
-        (
             "out : type\nk : nat -> out\n%synth chosen : out\nlater : p 37",
             "k 37",
         ),
@@ -1309,6 +1358,21 @@ fn written_numbers_do_not_come_from_inference_or_reduction() -> Result<(), Strin
             "{src}: {report}"
         );
     }
+    // Reduction exposes a numeric result. The written operand does
+    // not give 37 a short literal address.
+    let digit = format!("{prefix}digit : nat -> type = x => nat\n%synth chosen : digit 37");
+    let early = replay_rows(&digit, Depth(1), Some(4))?.0;
+    assert_eq!(
+        early,
+        HashSet::from([
+            checked(&digit, "0")?,
+            checked(&digit, "1")?,
+            checked(&digit, "2")?
+        ])
+    );
+    assert!(replay_rows(&digit, Depth(1), Some(12))?
+        .0
+        .contains(&checked(&digit, "37")?));
     let src = format!("{prefix}k : nat -> q 38\n%synth chosen : q (add 37 1)");
     assert_eq!(
         graphs(&src, Depth(1))?,
@@ -1335,5 +1399,44 @@ fn operand_numbers_append_to_distinct_prior_values() -> Result<(), String> {
             ["k 8", "k 3", "k 0"]
         );
     }
+    Ok(())
+}
+
+#[test]
+fn root_literals_skip_existing_values_but_retain_named_proofs() -> Result<(), String> {
+    let src =
+        "p : nat -> type\nzero : p 0\ntwo : p 2\nother : p 2\nalias : nat = 1\n%synth chosen : nat";
+    // Three finite alternatives and the literal branch. Seven bits
+    // leave five for the first seven ranks outside {0, 2}.
+    let (leaves, _) = replay_rows(src, Depth(0), Some(7))?;
+    let mut expected = HashSet::from([checked(src, "alias")?]);
+    for n in 0..=8 {
+        expected.insert(checked(src, &n.to_string())?);
+    }
+    assert_eq!(leaves, expected);
+    Ok(())
+}
+
+#[test]
+fn scalar_sites_share_the_allowance_across_a_checked_trial() -> Result<(), String> {
+    let src =
+        "%synth x : nat\n%synth y : nat\np : nat -> nat -> type\nopaque : p x y\n%query all p x y";
+    let explore = |steps| decode(src, Depth(0), Mode::Ordinary, true, steps);
+    let first = explore(crate::DEFAULT_STEPS)?;
+    let next = explore(2 * crate::DEFAULT_STEPS)?;
+    let before = first
+        .strip_suffix("unresolved\n")
+        .expect("open scalar support");
+    let after = next
+        .strip_suffix("unresolved\n")
+        .expect("open scalar support");
+    assert!(after.starts_with(before));
+    // Either slot can spend one continuation. Taking x by name
+    // also remains possible. Distinct nonzero literals require two.
+    for pair in ["p 0 1", "p 1 0", "p 1 1"] {
+        assert!(before.lines().any(|line| line == pair), "{before}");
+    }
+    assert!(!before.lines().any(|line| line == "p 1 2"));
+    assert!(after.lines().any(|line| line == "p 1 2"), "{after}");
     Ok(())
 }
