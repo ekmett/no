@@ -222,6 +222,13 @@ fn discover(
         }
         return Ok(None);
     };
+    let budget = match answers_for {
+        Some(Output::Decode { walk, .. }) if !matches!(walk.mode, Mode::Ordinary) => {
+            Budget::Search(budget)
+        }
+        Some(_) if queries => Budget::Search(budget),
+        _ => Budget::Shared(budget),
+    };
     drive(
         request,
         task,
@@ -236,7 +243,7 @@ fn discover(
 // Editor entries record checked marks and lower the source rows without
 // executing queries or projecting a program for a downstream consumer.
 pub fn editor(request: crate::lf_parse::Synthesis<'_>) -> Result<(), String> {
-    let budget = request.remaining();
+    let budget = Budget::Shared(request.remaining());
     drive(request, None, false, None, budget, false, false).map(|_| ())
 }
 
@@ -262,11 +269,16 @@ pub fn publish(
         }),
         false,
         None,
-        budget,
+        Budget::Shared(budget),
         false,
         false,
     )?
     .ok_or_else(|| "missing publication graph".into())
+}
+
+enum Budget {
+    Shared(usize),
+    Search(usize),
 }
 
 fn drive(
@@ -274,7 +286,7 @@ fn drive(
     mut task: Option<Evaluation<'_>>,
     jit: bool,
     depth: Option<Depth>,
-    budget: usize,
+    budget: Budget,
     project: bool,
     all_queries: bool,
 ) -> Result<Option<String>, String> {
@@ -297,10 +309,13 @@ fn drive(
     let all = !proof && all_queries;
     let mut census =
         matches!(walk.mode, Mode::Answers).then(|| crate::decoder::Mixed::new(proof, walk.log));
-    let budget = if ordinary {
-        request.remaining().min(budget)
-    } else {
-        budget
+    // Combined CLI search starts at a separately checked prefix.
+    // Debit the walk for every continuation, including failed trials.
+    // Return only owned answers so that no trial can change the prefix
+    // or transfer the search balance back to the LF checker.
+    let (budget, retain) = match budget {
+        Budget::Shared(n) => (request.remaining().min(n), !all && graph.is_none()),
+        Budget::Search(n) => (n, false),
     };
     let header = if graph.is_some() {
         crate::lf_parse::CheckedStatement::GRAPH_HEADER.to_owned()
@@ -330,7 +345,6 @@ fn drive(
             let mut reply = None;
             let mut key = None;
             let mut bound = None;
-            let retain = ordinary && !all && graph.is_none();
             let mut enabled = advise;
             let mut slot = 0;
             let attempt = request.follow(left, retain, |k, goal| match goal {
@@ -784,6 +798,7 @@ impl Verifier {
             graph: None,
             receiver: Some(receiver),
         };
+        let budget = Budget::Shared(budget);
         drive(producer, Some(task), jit, None, budget, false, false)
     }
 
@@ -813,6 +828,36 @@ impl Verifier {
             Err(reason) => Attempt::Rejected(reason),
         })
     }
+}
+
+#[test]
+fn combined_walk_leaves_the_prepared_prefix_intact() -> Result<(), String> {
+    let src = "a : type\nx : a\ny : a\n%synth pick : a\np : a -> type\nyes : p y\n%query p pick";
+    let fuel = 10_000;
+    let mut prefix = Kernel::new(fuel);
+    let mut input = parser(src)?;
+    let balance = input.synthesis(&mut prefix, false)?.unwrap().remaining();
+    for steps in [1, crate::DEFAULT_STEPS] {
+        let mut kernel = Kernel::new(fuel);
+        let found = entry(
+            &mut parser(src)?,
+            &mut kernel,
+            &Output::Normal,
+            true,
+            None,
+            None,
+            steps,
+        );
+        if steps == 1 {
+            assert!(found.unwrap_err().contains("budget exhausted"));
+        } else {
+            assert_eq!(found?.as_deref(), Some("p pick\n"));
+        }
+        assert_eq!(kernel.remaining_steps(), balance);
+        assert!(kernel.declared("y"));
+        assert!(!kernel.declared("pick"));
+    }
+    Ok(())
 }
 
 #[test]

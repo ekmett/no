@@ -2030,6 +2030,16 @@ later : (0 x y : int) ->
     assert "missing" in run(failed,"--bit-depth","1",error=True)
     trace=run(failed,"--draw","--trace-draws","--proof",error=True)
     assert "draw=" in trace and "unknown LF name missing" in trace
+    # The walk can spend more than the fixed LF preparation allowance.
+    # Only one first choice works. Each later fill can also reference
+    # any earlier binding, even when the visible answer stays the same.
+    width = 12
+    many = ("a : type\n" + "".join(f"i{i} : a\n" for i in range(width)) +
+            f"goal : a -> type\nyes : goal i{width-1}\n"
+            "%synth first : a\n%synth second : a\n%synth third : a\n"
+            "%query all goal first")
+    assert run(many, "--steps", "10000000") == ["goal first"] * ((width+1)*(width+2))
+
     # Build the oracle from supplied evidence, independently of search.
     # All four candidates for second have the same resource profile.
     # The first choice determines which two have the required type.

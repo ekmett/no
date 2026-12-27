@@ -1797,6 +1797,10 @@ including unused ones, then continues to the next request. `%find`
 and `%contra` also belong to the path. Queries use the completed
 signature. A failed attempt leaves no bindings behind. All attempts,
 including later checks and query work, share the walk's `--steps` budget.
+When synthesis and queries share a walk, the default LF allowance
+checks the prefix up to the first request. The walk then starts with
+the full search allowance. Increasing `--steps` can fund more retries
+without raising the limits for proof replay.
 
 After a dependent `%synth` request fails, ordinary first-answer search
 can [suggest earlier choices](src/discovery/hints.rs) on a retry. The
