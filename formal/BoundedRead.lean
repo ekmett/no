@@ -1,3 +1,4 @@
+import ReadLimit
 import GoldVerifierInput
 
 /- The driver supplies a handle read. Every positive short fragment is
@@ -9,23 +10,7 @@ open Encoding (Bytes)
 open GoldVerifierInput (Read reader packets)
 open GoldWriterInput (Job)
 
--- IO is EStateM IO.Error IO.RealWorld. This is the same loop for a
--- handle and for an instrumented cursor, including error propagation.
 variable {ε σ : Type}
-abbrev Pull (ε σ : Type) := USize → EStateM ε σ ByteArray
-
-def request (left : Nat) := (min 65536 left).toUSize
-
-private def fill (read : Pull ε σ) (left : Nat) (acc : ByteArray) : EStateM ε σ ByteArray := do
-  if _done : left = 0 then return acc
-  else
-    let chunk ← read (request left)
-    if _eof : chunk.size = 0 then return acc
-    else fill read (left - chunk.size) (acc ++ chunk)
-termination_by left
-decreasing_by omega
-
-def readUpTo (read : Pull ε σ) (n : Nat) := fill read n ByteArray.empty
 
 def stream (read : Pull ε σ) : Read → EStateM ε σ Bool
   | .done result => pure result

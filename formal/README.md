@@ -9211,8 +9211,9 @@ stream to a byte array. [GoldWire.replay](GoldTransport.lean) preserves
 the ordered observation list, including every refusal and the verifier
 decision, on the same padded product.
 
-[BoundedRead](BoundedRead.lean) implements the projection CLI’s handle
-loops. For primitive reads that return a prefix, advance by its length
+[ReadLimit](ReadLimit.lean) supplies the bounded read loop for LF source
+files and [projection streams](BoundedRead.lean). For primitive reads
+that return a prefix, advance by its length
 and report zero only at EOF, `readUpTo_ok` recovers the exact prefix
 and remaining cursor. `verifier` identifies the verdict with the CRT
 reader and `accepted_end` proves exhaustion on acceptance. `issue_ok`
@@ -11678,6 +11679,17 @@ successful preparation across earlier file and module plans, sequences,
 open equations, correlated comparisons and supported permutations.
 `Case.unique` fixes the case from its public source. `Case.report`
 retains the selected claim and exact reader even when no request works.
+
+[`SpineAcquire.dispatch`](SpineAcquireSound.lean) connects the
+[CLI inputs](SpineAcquire.lean) to those same padded jobs. Given a
+successful open and reliable finite reads, `selected` recovers the
+entry's original UTF-8 bytes and classifies them using the supplied
+path. An imported source uses the sibling list returned by the loader.
+A terminal public route stops before opening a graph. Otherwise a
+supplied graph needs its own successful open and reliable cursor.
+The writer prepares a job exactly for an eligible request, and the
+reader reports the selected claim. These statements leave file lookup,
+sibling discovery, storage and native execution outside the model.
 
 [`SeriesSequence`](SeriesSequence.lean) indexes requests by a private,
 reversible tag so even an empty graph stays distinct from search.

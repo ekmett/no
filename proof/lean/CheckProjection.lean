@@ -1,8 +1,7 @@
 import GoldAdmission
 import GoldEvents
 import PublicAdmission
-import GoldSpineDispatch
-import ModuleFiles
+import SpineAcquire
 import NativeExact
 import NativeRelation
 import RuntimeHash
@@ -40,11 +39,7 @@ private def reject (reason : String) : IO UInt32 := do
   IO.eprintln s!"rejected: {reason}"
   return 1
 
-private def readLimited (path : String) (limit : Nat) : IO ByteArray := do
-  IO.FS.withFile path .read fun h => do
-    let bytes ← BoundedRead.readUpTo h.read (limit + 1)
-    if bytes.size > limit then throw (IO.userError s!"input exceeds {limit} bytes")
-    return bytes
+open SpineAcquire (readLimited spineSource)
 
 private def readBytes (path : String) (limit : Nat) : IO Encoding.Bytes := do
   return (← readLimited path limit).data.toList
@@ -213,17 +208,9 @@ private def proveGold (mode : GoldProtocol.Mode) (plan values output : String) :
     let record ← readLimited values GoldWriterInput.recordLimit
     pure ((GoldAdmission.prepareWriter hashes 256 mode publicPlan record).map (none, ·))
 
-private def spineSource (source : String) : IO GoldSpineDispatch.Route := do
-  match ← EventText.ModuleFiles.readSpine source with
-  | .inl raw => return GoldSpineDispatch.choose (.file source raw.toUTF8)
-  | .inr snap => return GoldSpineDispatch.choose (.modules snap)
-
 private def proveSpine (mode : GoldProtocol.Mode) (source graph output : String) : IO UInt32 :=
-  writeGold mode output do
-    let input ← spineSource source
-    if let some reason := input.stop then return .error reason
-    let dag ← readLimited graph GoldWriterInput.planLimit
-    return (input.writer hashes mode (some dag)).map (input.notice mode, ·)
+  writeGold mode output <| SpineAcquire.writer hashes mode (spineSource source)
+    (some (fun _ => readLimited graph GoldWriterInput.planLimit))
 
 private def goldMode : String → Option GoldProtocol.Mode
   | "plain" => some .plain
@@ -232,9 +219,8 @@ private def goldMode : String → Option GoldProtocol.Mode
 
 private def solveSpine (profile source output : String) : IO UInt32 := do
   let some mode := goldMode profile | reject "expected plain or padded"
-  writeGold mode output (failure := some s!"experimental {profile} proof generation failed") do
-    let input ← spineSource source
-    return (input.writer hashes mode none).map (input.notice mode, ·)
+  writeGold mode output (failure := some s!"experimental {profile} proof generation failed")
+    (SpineAcquire.writer hashes mode (spineSource source) none)
 
 private def provePublic (profile : String) (query : Relation) (plan values output : String) :
     IO UInt32 := do
@@ -307,10 +293,8 @@ private def spineClaim (route : GoldSpineDispatch.Route) : GoldSpineDispatch.Cla
   | .sequence => route.sequenceReport
 
 private def checkSpine (profile source proof : String) : IO UInt32 :=
-  verifyGold profile proof fun mode => do
-    let input ← spineSource source
-    return (input.prepare hashes mode).map fun (claim,reader) =>
-      (spineClaim input claim,reader)
+  verifyGold profile proof fun mode =>
+    SpineAcquire.reader hashes mode spineClaim (spineSource source)
 
 def main (args : List String) : IO UInt32 := do
   match args with
