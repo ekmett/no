@@ -1213,6 +1213,16 @@ all the roots and limits visibility at each declaration. The graph
 budget counts up to 16,384 lines including the bindings. Repeated
 root inspections share a separate 32,768 × 256 allowance.
 
+Only sequence rows enable lambda operands in [source types](LFRelativeSource.lean).
+A group of identifiers followed by `=>`, optionally introduced by `λ`,
+binds names in reverse de Bruijn order. The body inherits the enclosing
+scope. A new parameter cannot head an application because it has no
+declared product tags. The ordinary visibility check on the function
+still requires parentheses for a lambda operand or braces at a hidden
+slot. Each binder consumes one node and one level of depth. Strict
+formation checks even unused declarations using the expected product
+for each lambda. Occurrences in an index consume no live resources.
+
 [Relative checking](LFRelativeChain.lean) shares the formation and
 application work allowance across the entire sequence. Each term
 starts and ends with empty linear resources. [`Certificate.binding`](LFRelativeChainSound.lean)

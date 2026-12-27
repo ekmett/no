@@ -16,10 +16,10 @@ private def steps : Nat → Context → List Nat → List String → Option Sche
     guard (2 ≤ ids.length ∧ ids.head? = some (c.decls.size - 1))
     return ⟨c.decls.toList,ids.reverse⟩
   | n+1,c,ids,"%synth"::name::":"::fields => do
-    let (t,rest) ← c.row name fields
+    let (t,rest) ← c.row name fields true
     steps n (c.add name t) (c.decls.size::ids) rest
   | n+1,c,ids,name::":"::fields => do
-    let (t,rest) ← c.row name fields
+    let (t,rest) ← c.row name fields true
     steps n (c.add name t) ids rest
   | _,_,_,_ => failure
 
@@ -31,10 +31,10 @@ inductive Ordered : Nat → Context → List Nat → List String → Schedule �
   | done {n} {c : Context} {ids : List Nat} (many : 2 ≤ ids.length)
       (last : ids.head? = some (c.decls.size - 1)) :
       Ordered n c ids [] ⟨c.decls.toList,ids.reverse⟩
-  | goal {n c ids name body t tail s} (w : Written c name body t)
+  | goal {n c ids name body t tail s} (w : Written c name body t true)
       (next : Ordered n (c.add name t) (c.decls.size::ids) tail s) :
       Ordered (n+1) c ids ("%synth"::name::":"::(body ++ ";"::tail)) s
-  | decl {n c ids name body t tail s} (w : Written c name body t)
+  | decl {n c ids name body t tail s} (w : Written c name body t true)
       (next : Ordered n (c.add name t) ids tail s) :
       Ordered (n+1) c ids (name::":"::(body ++ ";"::tail)) s
 

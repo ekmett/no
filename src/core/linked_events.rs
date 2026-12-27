@@ -2,7 +2,7 @@
 //! explicit synthesis bindings. The full LF checker establishes each
 //! judgment before its definition is available to the next declaration.
 use super::{evidence, grade, lookup, Id, Kernel, Modules, Node, Parser, Qty, Stream, TYPE};
-use crate::lf::{MAX_CHECK_DEPTH, NAT};
+use crate::lf::{Binder, MAX_CHECK_DEPTH, NAT};
 use crate::lf_parse::{Binding, Certificate, Input, Request};
 use std::collections::HashSet;
 use std::fmt::{self, Write};
@@ -109,35 +109,64 @@ impl Tape<'_> {
     }
 }
 
-// Relative sources spell out every argument. In particular, elaboration
-// cannot insert an implicit application or generalize a free variable.
-// Compare syntax, not definitional equality, under a shared size limit.
-fn explicit(
-    k: &mut Kernel,
-    raw: Id,
-    ty: Id,
-    globals: &HashSet<Id>,
-    left: &mut usize,
-    depth: usize,
-) -> Result<(), String> {
-    if depth > MAX_CHECK_DEPTH || *left == 0 {
-        return Err("linked LF type too large".into());
-    }
-    *left -= 1;
-    k.tick()?;
-    match (k.node(raw), k.node(ty)) {
-        (Node::Type, Node::Type) => Ok(()),
-        (Node::Const, Node::Const) if raw == ty && globals.contains(&ty) => Ok(()),
-        (Node::Var(i), Node::Var(j)) if i == j => Ok(()),
-        (Node::Pi(q, a, b, tag), Node::Pi(p, x, y, vis)) if q == p && tag == vis => {
-            explicit(k, a, x, globals, left, depth + 1)?;
-            explicit(k, b, y, globals, left, depth + 1)
+// Match source syntax before and after elaboration. An application can
+// consume only a written product of its head, with the original visibility.
+// Lambda parameters have no written domains and cannot supply such a head.
+struct Surface<'a> {
+    globals: &'a HashSet<Id>,
+    written: &'a HashSet<Id>,
+    locals: Vec<Option<Id>>,
+    left: &'a mut usize,
+}
+
+impl Surface<'_> {
+    fn explicit(
+        &mut self,
+        k: &mut Kernel,
+        raw: Id,
+        ty: Id,
+        depth: usize,
+        operand: bool,
+    ) -> Result<Option<Id>, String> {
+        if depth > MAX_CHECK_DEPTH || *self.left == 0 {
+            return Err("linked LF type too large".into());
         }
-        (Node::App(f, x), Node::App(g, y)) => {
-            explicit(k, f, g, globals, left, depth + 1)?;
-            explicit(k, x, y, globals, left, depth + 1)
+        *self.left -= 1;
+        k.tick()?;
+        match (k.node(raw), k.node(ty)) {
+            (Node::Type, Node::Type) => Ok(None),
+            (Node::Const, Node::Const) if raw == ty && self.globals.contains(&ty) => {
+                Ok(Some(k.constant_type(ty)))
+            }
+            (Node::Var(i), Node::Var(j)) if i == j => Ok(*lookup(&self.locals, i)?.0),
+            (Node::Pi(q, a, b, tag), Node::Pi(p, x, y, vis)) if q == p && tag == vis => {
+                self.explicit(k, a, x, depth + 1, false)?;
+                self.locals.push(Some(a));
+                self.explicit(k, b, y, depth + 1, false)?;
+                self.locals.pop();
+                Ok(None)
+            }
+            (Node::Lam(_, b), Node::Lam(_, y)) if operand => {
+                self.locals.push(None);
+                self.explicit(k, b, y, depth + 1, true)?;
+                self.locals.pop();
+                Ok(None)
+            }
+            (Node::App(f, x), Node::App(g, y)) => {
+                let Some(head) = self.explicit(k, f, g, depth + 1, false)? else {
+                    return Err("linked application needs an explicit function domain".into());
+                };
+                let Node::Pi(_, _, rest, binder) = k.node(head) else {
+                    return Err("linked application exceeds written parameters".into());
+                };
+                if self.written.contains(&raw) != (binder == Binder::Implicit) {
+                    return Err("linked argument visibility mismatch".into());
+                }
+                self.explicit(k, x, y, depth + 1, true)?;
+                Ok(Some(rest))
+            }
+            _ => Err("expected explicit linked LF type".into()),
         }
-        _ => Err("expected explicit linked LF type".into()),
     }
 }
 
@@ -218,7 +247,13 @@ pub(super) fn run(
         let raw = parser.expr(&mut k)?;
         parser.expect(".")?;
         let ty = parser.elaborate(&mut k, raw, None)?;
-        explicit(&mut k, raw, ty, &globals, &mut left, 1)?;
+        Surface {
+            globals: &globals,
+            written: &parser.written,
+            locals: Vec::new(),
+            left: &mut left,
+        }
+        .explicit(&mut k, raw, ty, 1, false)?;
         if last {
             k.check_closed(ty, TYPE, false)?;
             let b = Binding {

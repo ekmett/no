@@ -2732,6 +2732,25 @@ levels through the terms. Formation, unfolding and substitution share
 a budget of 32,768 × 256 work units across the file. When that budget
 runs out, the checker can reject a valid proof.
 
+In a sequence of bindings a source index can contain a lambda argument.
+For example, the following goals admit `step = x => x` and `done = ok`.
+
+```no
+a : type
+observe : (a -o a) -> a
+p : a -> type
+ok : p (observe (x => x))
+%synth step : a -o a
+%synth done : p (observe (v => step v))
+```
+
+Lean compares the two arguments to `observe` by reducing `step v` to
+`v` under the lambda. Write an ordinary lambda argument in parentheses
+and a hidden one in braces. The reader requires every hidden argument
+explicitly. A lambda parameter has no written type here, so it can be
+passed as a value but cannot head an application. The single-goal
+reader still excludes lambdas in source types.
+
 #### One plan for both receipt proofs
 
 Continue with `examples/purchase.no` in `$s` from the

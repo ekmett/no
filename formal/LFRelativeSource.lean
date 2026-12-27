@@ -62,7 +62,7 @@ private def atom (g : Globals) (locals : Locals)
   | [] => none
 
 private def application (g : Globals) (locals : Locals)
-    (nested : List String → Option (Term × List String)) (ts : List String) :
+    (nested arg : List String → Option (Term × List String)) (ts : List String) :
     Option (Term × List String) := do
   let (first,tail) ← atom g locals nested ts
   let mut current := first
@@ -70,12 +70,12 @@ private def application (g : Globals) (locals : Locals)
   for _ in [:256] do
     match rest with
     | "{" :: more =>
-      let (x,"}" :: after) ← nested more | failure
+      let (x,"}" :: after) ← arg more | failure
       current ← applyArg current x true
       rest := after
     | t :: _ =>
       if t != "(" && !LFSyntax.identifier t then break
-      let (x,after) ← atom g locals nested rest
+      let (x,after) ← atom g locals arg rest
       current ← applyArg current x false
       rest := after
     | [] => break
@@ -85,16 +85,44 @@ private def implicitEnd : List String → Option (List String)
   | "," :: q :: tokens => some ("{" :: q :: tokens)
   | tail => LFSyntax.implicitTail tail
 
-def expression (g : Globals) (locals : Locals) : Nat → List String → Option (Term × List String)
-  | 0,_ => failure
-  | n+1,tokens => do
+-- Only multi-binding sources admit lambdas, and only as operands.
+-- Parentheses preserve the position; an application always starts
+-- with a name whose visibility is known at the point of use.
+private inductive Position where
+  | plain
+  | sequence
+  | operand
+
+private def Position.argument : Position → Position
+  | .plain => .plain
+  | _ => .operand
+
+private def abstraction (names : List String) (body : Term) : Option Term := do
+  let depth := body.depth + names.length
+  let nodes := body.nodes + names.length
+  guard (depth ≤ 256 ∧ nodes ≤ 32768)
+  return {raw := names.foldr (fun _ b => Raw.lam b) body.raw,binders := body.binders,depth,nodes}
+
+private def readExpr (g : Globals) (locals : Locals) : Nat → Position → List String → Option (Term × List String)
+  | 0,_,_ => failure
+  | n+1,pos,tokens => do
+    if let .operand := pos then
+      let fields ← LFSyntax.lambdaBody tokens
+      if let (names,"=>" :: rest) := fields.span LFSyntax.identifier then
+        guard (!names.isEmpty && locals.length + names.length ≤ 256)
+        -- Formation gets each grade from the expected product. The
+        -- parameter itself has no written type, so it may be passed
+        -- as a value but cannot head a further application.
+        let scope := names.reverse.map (·,[])
+        let (body,tail) ← readExpr g (scope ++ locals) n .operand rest
+        return (← abstraction names body,tail)
     let bind (tag : String) (q : Grade) (names fields : List String)
         (finish : List String → Option (List String)) := do
       guard (!names.isEmpty && locals.length + names.length ≤ 256 && names.all LFSyntax.identifier)
-      let (domain,after) ← expression g locals n fields
+      let (domain,after) ← readExpr g locals n pos fields
       let tail ← finish after
       let scope := names.reverse.map (·,domain.params)
-      let (body,rest) ← expression g (scope ++ locals) n tail
+      let (body,rest) ← readExpr g (scope ++ locals) n pos tail
       return (← product tag q names.length domain body,rest)
     let tokens ← LFSyntax.telescope tokens
     if let "{" :: rest := tokens then
@@ -103,13 +131,18 @@ def expression (g : Globals) (locals : Locals) : Nat → List String → Option 
       return ← bind "implicit" q names fields implicitEnd
     if let some (stop,q,names,fields) := LFSyntax.namedBinder tokens then
       return ← bind "pi" q names fields (LFSyntax.binderTail stop)
-    let (dom,tail) ← application g locals (expression g locals n) tokens
+    let (dom,tail) ← application g locals (readExpr g locals n pos)
+      (readExpr g locals n pos.argument) tokens
     let op :: more := tail | failure
     if op != "->" && op != "-o" then return (dom,tail)
     let q := if op == "-o" then Grade.one else
       match dom.raw with | .universe => .zero | _ => .many
-    let (body,rest) ← expression g (("",dom.params)::locals) n more
+    let (body,rest) ← readExpr g (("",dom.params)::locals) n pos more
     return (← product "arrow" q 1 dom body,rest)
+
+def expression (g : Globals) (locals : Locals) (depth : Nat) (tokens : List String)
+    (lambdas : Bool := false) :=
+  readExpr g locals depth (if lambdas then .sequence else .plain) tokens
 
 end Syntax
 
@@ -124,11 +157,11 @@ def Context.add (c : Context) (name : String) (t : Syntax.Term) : Context :=
 
 -- Check one complete statement at a time. The terminal goal uses the
 -- same prefix checks as a declaration but never extends the signature.
-def Context.row (c : Context) (name : String) (tokens : List String) :
+def Context.row (c : Context) (name : String) (tokens : List String) (lambdas : Bool := false) :
     Option (Syntax.Term × List String) := do
   guard (LFSyntax.constantName name && c.names[name]?.isNone)
   let (fields,";" :: tail) := tokens.span (· != ";") | failure
-  let (t,[";"]) ← Syntax.expression c.names [] 257 (fields ++ [";"]) | failure
+  let (t,[";"]) ← Syntax.expression c.names [] 257 (fields ++ [";"]) lambdas | failure
   guard (t.nodes ≤ c.budget)
   return (t,tail)
 
@@ -147,11 +180,12 @@ def parse (src : String) : Option Source := do
 
 -- The row records the lexical context at its own colon. In particular
 -- a later declaration cannot fill a forward reference.
-structure Written (c : Context) (name : String) (fields : List String) (t : Syntax.Term) : Prop where
+structure Written (c : Context) (name : String) (fields : List String) (t : Syntax.Term)
+    (lambdas : Bool := false) : Prop where
   legal : LFSyntax.constantName name = true
   fresh : c.names[name]? = none
   line : ";" ∉ fields
-  syntaxRead : Syntax.expression c.names [] 257 (fields ++ [";"]) = some (t,[";"])
+  syntaxRead : Syntax.expression c.names [] 257 (fields ++ [";"]) lambdas = some (t,[";"])
   budget : t.nodes ≤ c.budget
 
 private theorem split_line (ts : List String) :
@@ -183,8 +217,8 @@ private theorem split_prefix (xs tail : List String) (h : ";" ∉ xs) :
 
 variable {c : Context} {name : String} {fields tail : List String} {t : Syntax.Term}
 
-theorem row_iff : c.row name fields = some (t,tail) ↔
-    ∃ body, fields = body ++ ";" :: tail ∧ Written c name body t := by
+theorem row_iff {lambdas : Bool} : c.row name fields lambdas = some (t,tail) ↔
+    ∃ body, fields = body ++ ";" :: tail ∧ Written c name body t lambdas := by
   constructor
   · intro ok
     unfold Context.row at ok

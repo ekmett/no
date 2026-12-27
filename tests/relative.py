@@ -71,6 +71,80 @@ with tempfile.TemporaryDirectory() as tmp:
         lines[lines.index(row):lines.index(row)+1] = [replacement] if replacement else []
         return "\n".join(lines) + "\n"
 
+    # A lambda in a source index is checked at the product exposed
+    # by the preceding arguments. Its application tags remain exact.
+    indexed = """a : type
+x : a
+p : a -> type
+out : type
+rule : {0 t : type}. (t -o t) -o out
+valid : out -> type
+ok : valid (rule {p x} (z => z))
+%synth chosen : out
+%synth done : valid chosen
+"""
+    graph = bindings(indexed, "chosen = rule {p x} (u => u)\ndone = ok\n")
+    table = root / "events"
+    rows = run(check, "--events", dag, source)
+    assert rows.startswith("NO-EVENTS-3\n") and rows == run(no, "--events", dag, source)
+    table.write_text(rows)
+    assert run(lean, "--verify-events", table, dag, source) == "accept events\n"
+    run(check, "--verify-events", table, dag, source)
+    verify(indexed.replace("(z => z)", "((λ v => v))"), graph)
+    verify(indexed.replace("z => z", "z => x"), graph, reject=True)
+    # The declaration is unused. Its body can capture a linear
+    # variable under erasure, but the result must still be well typed.
+    audit = "inspect : (a -o a) -> a\nunused : (1 x : a) -> p (inspect (v => x))\n"
+    audited = indexed.replace("%synth chosen", audit + "%synth chosen")
+    verify(audited, graph)
+    verify(audited.replace("v => x", "v => ok"), graph, reject=True)
+    verify(audited.replace("v => x", "v => chosen"), graph, reject=True)
+
+    # A braced argument keeps its visibility, including a lambda
+    # introduced in a declaration which the graph does not mention.
+    hidden = "invoke : {0 f : a -o a}. a\nextra : p (invoke {u => u})\n"
+    verify(indexed.replace("%synth chosen", hidden + "%synth chosen"), graph)
+
+    # Unfold step and contract the redex inside the second index.
+    beta = ("a : type\nobserve : (a -o a) -> a\np : a -> type\nok : p (observe (x => x))\n"
+            "%synth step : a -o a\n%synth done : p (observe (v => step v))\n")
+    bindings(beta, "step = x => x\ndone = ok\n")
+
+    # One shared lambda can ignore a linear argument in the type
+    # index. The live proof must still respect its own grade.
+    live = ("a : type\nvalue : a\np : (a -o a) -> type\nok : p (z => value)\n"
+            "%synth first : (t : a) -> a\n%synth done : p (z => value)\n")
+    graph = bindings(live, "first = z => value\ndone = ok\n")
+    assert "linear usage" in verify(live.replace("(t : a)", "(1 t : a)"),
+                                     graph.replace("pi w ", "pi 1 "), reject=True)
+
+    # An implicit argument can be inferred by Rust, but this reader
+    # still requires it. Single judgments retain their narrower syntax.
+    explicit = ("a : type\nx : a\np : a -> type\nobserve : {0 t : type}. t -o (t -o t) -o a\n"
+                "ok : p (observe {a} x (z => z))\n%synth first : a\n")
+    graph = bindings(explicit + "%synth second : a\n", "first = x\nsecond = x\n")
+    dag.write_text(graph)
+    source.write_text(explicit.replace("observe {a}", "observe") + "%synth second : a\n")
+    run(check, "--verify-proof", dag, source)
+    run(lean, "--verify-relative", source, dag, reject=True)
+    run(check, "--events", dag, source, reject=True)
+    source.write_text(explicit)
+    term.write_text("first = x\n")
+    dag.write_text(run(check, "--compile-proof", term, source))
+    term.unlink()
+    run(lean, "--verify-relative", source, dag, reject=True)
+
+    # A parameter with no declared visibility cannot head a call.
+    dag.write_text(graph)
+    source.write_text("a : type\nx : a\nobserve : ((a -o a) -o a) -> type\n"
+                      "unused : observe (f => f x)\n%synth first : a\n%synth second : a\n")
+    run(check, "--verify-proof", dag, source)
+    run(lean, "--verify-relative", source, dag, reject=True)
+
+    # Even unused declarations must meet the event fragment's visibility rules.
+    for tool in (no, check):
+        run(tool, "--events", dag, source, reject=True)
+
     # The first choice determines whether the second goal can use py.
     assumptions = "a : type\nx : a\ny : a\np : a -> type\npy : p y\n"
     dependent = assumptions + "%synth first : a\n%synth second : p first\n"
