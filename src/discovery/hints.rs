@@ -29,6 +29,8 @@ pub(super) struct Hints {
     reached: usize,
     pending: Option<Problem>,
     active: Option<Problem>,
+    tried: usize,
+    grant: usize,
     spent: usize,
     retry: usize,
 }
@@ -73,19 +75,48 @@ impl Hints {
                 offer?
             }
         };
-        // Prepay the bounded scan for this declaration in the actual
-        // plan order. An inapplicable proposal buys no rejection.
-        let cost = objects.len() + usize::from(!source.scope.is_empty());
-        if cost > self.credit(k, budget) {
+        // Only the offset lookup and optional scope check are new.
+        // The paid root pass records the actual rank as it emits plans.
+        let cost = 1 + usize::from(!source.scope.is_empty());
+        if !self.pay(k, budget, cost) {
             return None;
         }
-        self.spent += cost;
-        k.charge(cost);
         let id = *objects[..base].get(index)?;
         (source.scope.is_empty() || source.visible_name(k, id)).then_some(id)
     }
 
-    pub(super) fn rejected(
+    fn pay(&mut self, k: &mut Kernel, budget: usize, cost: usize) -> bool {
+        if cost > self.credit(k, budget) {
+            return false;
+        }
+        self.spent += cost;
+        k.charge(cost);
+        true
+    }
+
+    pub(super) fn miss(
+        &mut self,
+        k: &mut Kernel,
+        budget: usize,
+        source: Candidates<'_>,
+        demand: Demand<'_>,
+        slot: usize,
+        decoder: &mut crate::decoder::Decoder,
+    ) {
+        let before = self.reached;
+        self.rejected(k, budget, source, demand, slot);
+        if self.reached > before || self.picks.is_empty() {
+            // A new solution may have changed earlier recommendations.
+            // Its grant sets a target, never a transfer of spent work.
+            self.tried = 0;
+            self.grant = decoder.revise_hints();
+        } else {
+            self.tried =
+                decoder.follow_hint(self.grant, self.tried, |cost| self.pay(k, budget, cost));
+        }
+    }
+
+    fn rejected(
         &mut self,
         k: &mut Kernel,
         budget: usize,

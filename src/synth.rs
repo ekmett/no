@@ -595,6 +595,7 @@ impl Search<'_> {
             }
             if self
                 .plans(goal, &atoms, 1, false, false)?
+                .0
                 .iter()
                 .any(|choice| match choice {
                     Candidate::Rule(plan) => plan.depth.is_some(),
@@ -1777,7 +1778,13 @@ impl Search<'_> {
         depth: usize,
         root: bool,
         operand: bool,
-    ) -> Result<Vec<Choice>, String> {
+    ) -> Result<(Vec<Choice>, Option<usize>), String> {
+        let mut rank = None;
+        let preferred = if root {
+            self.limits.preferred.take()
+        } else {
+            None
+        };
         let Target(goal) = target;
         let mut choices = Vec::new();
         // %apply can make a bare neutral elaborate to exactly the
@@ -1788,6 +1795,11 @@ impl Search<'_> {
                 continue;
             }
             if target.probe_once(self, head, Some(&mut seen))?.is_some() {
+                // This is the actual direct plan, after checking and
+                // deduplication. No declaration ordinal names a branch.
+                if rank.is_none() && preferred == Some(head) {
+                    rank = Some(choices.len());
+                }
                 choices.push(Choice::Rule(Plan::new(head, Vec::new(), Vec::new(), None)));
             }
         }
@@ -1930,7 +1942,7 @@ impl Search<'_> {
                 });
             }
         }
-        Ok(choices)
+        Ok((choices, rank))
     }
 
     // A matched head consumes its own resources before exposing any arguments.

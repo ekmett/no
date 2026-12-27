@@ -5,6 +5,7 @@ const FULL: u64 = 1 << 32;
 const HALF: u64 = FULL / 2;
 const QUARTER: u64 = HALF / 2;
 
+#[derive(Clone)]
 pub struct Range {
     low: u64,
     high: u64,
@@ -23,6 +24,25 @@ impl Range {
             b: FULL,
             emitted: 0,
             deferred: 0,
+        }
+    }
+
+    fn boundary(&self, n: usize, i: usize) -> u64 {
+        self.low + (self.high - self.low) * i as u64 / n as u64
+    }
+
+    // Project the original child before the supplied prefix resolves it.
+    // The endpoints are still in the parent's scale.
+    pub fn child(&self, n: usize, index: usize) -> Self {
+        debug_assert!(index < n && n <= 1 << 30);
+        let low = self.boundary(n, index);
+        let high = self.boundary(n, index + 1);
+        Self {
+            low,
+            high,
+            a: low,
+            b: high,
+            ..self.clone()
         }
     }
 
@@ -91,7 +111,7 @@ impl Range {
     pub fn prefer(&mut self, n: usize, preferred: usize, bits: &mut Vec<u8>) -> usize {
         debug_assert!(preferred < n && n <= 1 << 30);
         let width = self.high - self.low;
-        let boundary = |i: usize| self.low + width * i as u64 / n as u64;
+        let boundary = |i: usize| self.boundary(n, i);
         let choice = if boundary(preferred) < self.b && self.a < boundary(preferred + 1) {
             preferred
         } else {

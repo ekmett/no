@@ -1793,7 +1793,7 @@ bindings and answers the queries. A term can have the right type and
 still fail a later equation or leave a query with no answer. Ordinary
 and addressed search use the same tree of choices.
 
-Ordinary search can revisit any earlier choice. It starts fresh attempts
+Ordinary search can revisit any earlier choice. By default it starts
 at the shortest active bit prefix, breaking ties from the left.
 Once that prefix runs out, [linear resource checks](#retrying-linear-premises)
 can guide the next choice within the remaining interval. For single-answer
@@ -1942,6 +1942,19 @@ most one thirty-second of the walk's initial budget. They can change
 which witness wins after a failure. They preserve every alternative
 and its address, and the checker still validates the whole path.
 Explicit addresses, draws and exhaustive search skip these hints.
+
+A supplied prefix can force a different choice from the one suggested.
+After a completed rejection, search can favor the first such missed
+choice on a later attempt. It looks up the actual ordinal in the
+checked menu and retains its arithmetic interval. A deeper miss can
+replace the suggestion. Each replacement needs new funding from work
+on active paths. The scheduler checks for a live address again before
+use. New evidence, retirement of any part of the interval, a parked
+retry or a round restart discards the pending suggestion.
+
+This preference never reopens a parked branch or skips checking a
+binding. A watchdog can still park a useful prefix before the next
+choice. Its normal retry may come too late for the remaining budget.
 
 After the first genuine choice, ordinary search gives each path a
 limited share of that budget. If a fill leads to a recursive query

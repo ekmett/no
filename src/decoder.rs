@@ -180,6 +180,11 @@ pub struct Decoder {
     ordinary: bool,
     pub(crate) census: bool,
     preferred: Option<usize>,
+    advised: Option<usize>,
+    hint_depth: usize,
+    blocked: Option<crate::range::Range>,
+    revised: bool,
+    follow: Option<usize>,
     pub(crate) combined: bool,
     // Coverage is independent of a successful answer. In particular a
     // checked proposition can itself be named no_answer or unresolved.
@@ -233,6 +238,11 @@ impl Decoder {
             ordinary: matches!(walk.mode, Mode::Ordinary),
             census: matches!(walk.mode, Mode::Answers),
             preferred: None,
+            advised: None,
+            hint_depth: 0,
+            blocked: None,
+            revised: false,
+            follow: None,
             answered: false,
             incomplete: false,
             uncovered: false,
@@ -479,6 +489,35 @@ impl Decoder {
     pub(crate) fn weighted(&self) -> bool {
         !self.weights.is_empty()
     }
+
+    // The root pass has already resolved the suggested declaration in
+    // this trial's real menu, including all earlier checked choices.
+    pub(crate) fn prefer_root(&mut self, index: usize) {
+        self.advised = Some(index);
+        self.prefer(index);
+    }
+
+    pub(crate) fn revise_hints(&mut self) -> usize {
+        self.revised = true;
+        self.quantum
+    }
+
+    pub(crate) fn follow_hint(
+        &mut self,
+        grant: usize,
+        tried: usize,
+        fund: impl FnOnce(usize) -> bool,
+    ) -> usize {
+        // One turn per advance along the advised choices. Prepay both
+        // bounded endpoints, two edge scans and one copied leaf.
+        if self.blocked.is_some() && self.hint_depth > tried && fund(3 * PRECISION + 2 * EDGE) {
+            self.follow = Some(grant);
+            self.hint_depth
+        } else {
+            tried
+        }
+    }
+
     pub(crate) fn ordinary(&self) -> bool {
         self.ordinary
     }
@@ -519,6 +558,7 @@ impl Decoder {
         label: Option<impl FnMut(usize, &mut Pool) -> String>,
     ) -> Option<usize> {
         let preferred = self.preferred.take().unwrap_or(0);
+        let advised = self.advised.take() == Some(preferred) && self.blocked.is_none();
         if n == 1 {
             #[cfg(all(test, feature = "bench"))]
             if let Some(requests) = &mut self.requests {
@@ -532,21 +572,32 @@ impl Decoder {
                 return None;
             }
             if self.ordinary {
-                // Read the supplied live cylinder normally. Once it runs
-                // out, choose inside the remaining range. Delay emitting
-                // bits until they are common to the entire chosen range.
-                if self.used < self.bits.len() {
-                    if let Some(i) = range.select(n, &[], || {
+                // The first missed root is the only proposed sibling.
+                // Below a mismatch later ranks describe another path.
+                let sibling =
+                    (advised && range.mass().1 <= PRECISION).then(|| range.child(n, preferred));
+                // Consume supplied bits first. Only choose freely
+                // inside their intersection with the live window.
+                let fixed = if self.used < self.bits.len() {
+                    range.select(n, &[], || {
                         let bit = *self.bits.get(self.used)?;
                         self.used += 1;
                         Some(bit == b'1')
-                    }) {
-                        self.record(n, i);
-                        return Some(i);
+                    })
+                } else {
+                    None
+                };
+                let i = fixed.unwrap_or_else(|| {
+                    let i = range.prefer(n, preferred, &mut self.bits);
+                    self.used = self.bits.len();
+                    i
+                });
+                if advised {
+                    self.hint_depth += 1;
+                    if i != preferred {
+                        self.blocked = sibling;
                     }
                 }
-                let i = range.prefer(n, preferred, &mut self.bits);
-                self.used = self.bits.len();
                 self.record(n, i);
                 return Some(i);
             }
@@ -907,6 +958,40 @@ pub fn explore(
     })
 }
 
+// The range coder uses 32-bit cuts. Only retain a short interval for
+// a one-shot preference. Missing or longer keys fall back to first().
+const EDGE: usize = u32::BITS as usize;
+const PRECISION: usize = 2 * EDGE;
+
+struct Follow {
+    lo: Vec<u8>,
+    hi: Option<Vec<u8>>,
+    grant: usize,
+    debt: usize,
+}
+
+impl Follow {
+    fn next(
+        pending: &mut Option<Self>,
+        active: &Frontier,
+        quantum: usize,
+        parked: bool,
+    ) -> Option<(Vec<u8>, usize)> {
+        if parked {
+            *pending = None;
+            return None;
+        }
+        if pending.as_ref()?.debt != 0 {
+            return None;
+        }
+        let offer = pending.take()?;
+        if offer.grant < quantum {
+            return None;
+        }
+        Some((active.nearby(offer.lo, offer.hi)?, offer.grant))
+    }
+}
+
 // One previously parked ordinary interval can earn a larger probe while
 // its siblings are still active. Only work on the active set pays its
 // debt. No retry, even one that yields again, can earn its own next turn.
@@ -971,6 +1056,7 @@ fn scheduled(
             let mut height = crate::synth::DEFAULT_DEPTH + 1;
             let mut grow = false;
             let mut parked: Option<Parked> = None;
+            let mut follow = None;
             let mut out = String::new();
             let mut log = Vec::new();
             let mut shot = 0;
@@ -999,6 +1085,7 @@ fn scheduled(
                         grow = false;
                     }
                     parked = None;
+                    follow = None;
                     active = frontier.clone();
                     keep.clear();
                     keep_probability = 1.0;
@@ -1025,11 +1112,13 @@ fn scheduled(
                 };
                 let changed = input.restart(&mut rng);
                 let extra = parked.as_ref().is_some_and(|item| item.debt == 0);
+                let local = Follow::next(&mut follow, &active, quantum, parked.is_some());
+                let funded = local.is_some();
                 let (prefix, grant) = if extra {
                     let Parked { prefix, grant, .. } = parked.take().unwrap();
                     (prefix, grant)
                 } else if ordered {
-                    (active.first(), quantum)
+                    local.unwrap_or_else(|| (active.first(), quantum))
                 } else {
                     (active.draw(&keep, &mut input, &mut rng), quantum)
                 };
@@ -1038,25 +1127,32 @@ fn scheduled(
                 d.bits = prefix;
                 d.random = Some((input, rng));
                 d.quantum = grant;
-                // An earned retry can go deeper straight away. Its
-                // prepaid watchdog still bounds the whole attempt.
+                // Only the parked retry can go deeper immediately.
                 if ordered && !extra {
                     d.height = height;
                 }
-                if extra {
-                    // The extra service was prepaid. Its cost, including
-                    // repeated work, must not exceed what siblings paid.
+                if extra || funded {
+                    // Cap the watchdog from the first genuine split.
+                    // Work before that split uses the shared budget.
                     d.ceiling = grant;
                 }
                 d.start = budget;
                 let mut left = budget;
                 d.prefix = log;
                 let answer = checked(&mut d, p, &mut left)?;
+                if d.revised {
+                    follow = None;
+                }
                 log = std::mem::take(&mut d.prefix);
                 log.clear();
                 let spent = (budget - left - d.reserve).max(1);
                 budget -= spent;
                 if let Some(item) = &mut parked {
+                    item.debt = item.debt.saturating_sub(spent);
+                }
+                if let Some(item) = &mut follow {
+                    // A live preference cannot pay for itself or a
+                    // parked retry. Either takes this entry first.
                     item.debt = item.debt.saturating_sub(spent);
                 }
                 let exhausted = !d.answered && answer == "budget_exhausted\n";
@@ -1103,8 +1199,8 @@ fn scheduled(
                             // twice the actual cost of reaching the yield.
                             grow = true;
                             let earned = spent.saturating_mul(2);
-                            // Pay also for replay before the first fork.
-                            // That prefix is bounded by this attempt.
+                            // Include the previous attempt's cost in the
+                            // debt. Replay still pays for its own prefix.
                             (quantum, earned, spent.saturating_add(earned))
                         };
                         retry = Some(retry.unwrap_or_default().max(next));
@@ -1155,6 +1251,28 @@ fn scheduled(
                 };
                 active.remove(&lo, hi.as_deref());
                 frontier.remove(&lo, hi.as_deref());
+                // Retiring even a part of the proposed child cancels
+                // the donation. A new request starts with fresh debt.
+                if follow.as_ref().is_some_and(|f| {
+                    f.hi.as_ref().is_none_or(|end| lo < *end)
+                        && hi.as_ref().is_none_or(|end| f.lo < *end)
+                }) {
+                    follow = None;
+                }
+                // A deeper blocked choice can buy a preference.
+                // Its service still uses the ordinary height, debits
+                // the active frontier and cannot preempt a parked path.
+                if !done && ordered && parked.is_none() && !extra {
+                    if let (Some(anchor), Some(prior_grant)) = (&d.blocked, d.follow) {
+                        let grant = d.quantum.max(prior_grant).saturating_mul(2).min(CEILING);
+                        follow = Some(Follow {
+                            lo: anchor.bound(bits, false).unwrap(),
+                            hi: anchor.bound(bits, true),
+                            grant,
+                            debt: spent.saturating_add(grant),
+                        });
+                    }
+                }
                 #[cfg(all(test, feature = "bench"))]
                 if let Some(requests) = d.requests.take() {
                     range_law::commit(requests, bits, &lo, hi.as_deref(), range.mass(), &answer);
@@ -1383,5 +1501,212 @@ fn seek_replays_the_current_cylinder_and_grant() -> Result<(), String> {
     assert_eq!(receipt(&warm), receipt(&cold));
     assert_eq!(warm.uniform(7, &mut pool), cold.uniform(7, &mut pool));
     assert_eq!(receipt(&warm), receipt(&cold));
+    Ok(())
+}
+
+#[test]
+fn paid_follow_keeps_the_actual_witness_intervals() -> Result<(), String> {
+    // The same visible result at every leaf. Only the actual two
+    // decisions and their interval identify the witness.
+    let mut seen = std::collections::BTreeSet::new();
+    let (_, end) = explore(
+        &Walk::ordinary(),
+        &mut Pool::new(),
+        4096,
+        true,
+        None,
+        |d, p, left| {
+            let ordinal = seen.len();
+            if ordinal == 1 {
+                d.prefer_root(0);
+            }
+            let a = d.uniform(4, p).unwrap();
+            let b = d.uniform(4, p).unwrap();
+            if ordinal == 1 {
+                assert_eq!(a, 2);
+                assert_eq!(d.follow_hint(FIRST, 0, |_| true), 1);
+            }
+            if ordinal == 2 {
+                assert_eq!(a, 1);
+                *left -= 3 * FIRST;
+            }
+            if ordinal == 3 {
+                assert_eq!((a, b), (0, 2));
+                assert_eq!(d.quantum, 2 * FIRST);
+            }
+            assert!(seen.insert((a, b)));
+            let bits = format!("{a:02b}{b:02b}");
+            let mut address = Walk::ordinary();
+            address.mode = Mode::Address(bits.clone());
+            let mut replay = Decoder::new(&bits, &address)?;
+            assert_eq!(replay.uniform(4, p), Some(a));
+            assert_eq!(replay.uniform(4, p), Some(b));
+            for high in [false, true] {
+                assert_eq!(
+                    d.range.as_ref().unwrap().bound(&d.bits, high),
+                    replay.range.as_ref().unwrap().bound(&replay.bits, high)
+                );
+            }
+            Ok("same\n".into())
+        },
+    )?;
+    assert_eq!(end, Completion::Reported);
+    assert_eq!(seen.len(), 16);
+    Ok(())
+}
+
+#[test]
+fn follow_expires_on_miss_or_park() {
+    let request = || {
+        Some(Follow {
+            lo: b"11".to_vec(),
+            hi: None,
+            grant: 2 * FIRST,
+            debt: 0,
+        })
+    };
+    let mut active = Frontier::ordered();
+    active.remove(b"10", Some(b"11"));
+    let first = active.first();
+    let mut pending = request();
+    assert_eq!(
+        Follow::next(&mut pending, &active, FIRST, false),
+        Some((b"11".to_vec(), 2 * FIRST))
+    );
+    assert!(pending.is_none());
+    for (parked, quantum) in [(true, FIRST), (false, 4 * FIRST)] {
+        let mut pending = request();
+        assert_eq!(Follow::next(&mut pending, &active, quantum, parked), None);
+        assert!(pending.is_none());
+    }
+    active.remove(b"11", None);
+    let mut pending = request();
+    assert_eq!(Follow::next(&mut pending, &active, FIRST, false), None);
+    assert!(pending.is_none());
+    assert_eq!(first, active.first());
+}
+
+#[test]
+fn a_paid_retry_preempts_new_advice() -> Result<(), String> {
+    let mut trial = 0;
+    let mut f = None;
+    let (_, end) = explore(
+        &Walk::ordinary(),
+        &mut Pool::new(),
+        4096,
+        false,
+        None,
+        |d, p, left| {
+            trial += 1;
+            if trial == 2 {
+                d.prefer_root(0);
+            }
+            let a = d.uniform(4, p).unwrap();
+            let b = d.uniform(4, p).unwrap();
+            match trial {
+                1 => (),
+                2 => assert_eq!(d.follow_hint(FIRST, 0, |_| true), 1),
+                3 => {
+                    f = Some((a, b));
+                    d.resume(left, 0);
+                    *left = d.total(0);
+                    return Ok("budget_exhausted\n".into());
+                }
+                4 => {
+                    *left -= 3 * FIRST;
+                }
+                5 => {
+                    assert_eq!(Some((a, b)), f);
+                    assert_eq!(d.height, crate::lf::MAX_CHECK_DEPTH);
+                    return Ok("same\n".into());
+                }
+                _ => unreachable!(),
+            }
+            Ok("no_answer\n".into())
+        },
+    )?;
+    assert_eq!(end, Completion::Reported);
+    assert_eq!(trial, 5);
+    Ok(())
+}
+
+#[test]
+fn blocked_root_uses_the_paid_boundaries() -> Result<(), String> {
+    // The middle third defers renormalization. The hint must name
+    // the missing fifth of that third even after a later split.
+    let mut pool = Pool::new();
+    for target in 0..5 {
+        let mut wanted = Decoder::new("", &Walk::ordinary())?;
+        wanted.prefer(1);
+        assert_eq!(wanted.uniform(3, &mut pool), Some(1));
+        wanted.prefer(target);
+        assert_eq!(wanted.uniform(5, &mut pool), Some(target));
+        let mut other = Decoder::new("", &Walk::ordinary())?;
+        other.prefer(1);
+        assert_eq!(other.uniform(3, &mut pool), Some(1));
+        other.prefer((target + 1) % 5);
+        other.uniform(5, &mut pool).unwrap();
+        let region = other.range.as_ref().unwrap();
+        let mut prefix = String::from_utf8(region.bound(&other.bits, false).unwrap()).unwrap();
+        prefix.extend(std::iter::repeat_n('0', region.mass().1 - prefix.len()));
+        let mut forced = Decoder::new(&prefix, &Walk::ordinary())?;
+        forced.prefer_root(1);
+        assert_eq!(forced.uniform(3, &mut pool), Some(1));
+        forced.prefer_root(target);
+        assert_eq!(forced.uniform(5, &mut pool), Some((target + 1) % 5));
+        forced.prefer_root(2);
+        forced.uniform(7, &mut pool).unwrap();
+        assert_eq!(forced.follow_hint(FIRST, 1, |_| false), 1);
+        assert!(forced.follow.is_none());
+        assert_eq!(forced.follow_hint(FIRST, 1, |_| true), 2);
+        for upper in [false, true] {
+            assert_eq!(
+                forced.blocked.as_ref().unwrap().bound(&forced.bits, upper),
+                wanted.range.as_ref().unwrap().bound(&wanted.bits, upper)
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn intervening_work_can_cancel_a_funded_hint() -> Result<(), String> {
+    for revised in [false, true] {
+        let mut turn = 0;
+        explore(
+            &Walk::ordinary(),
+            &mut Pool::new(),
+            4096,
+            false,
+            None,
+            |d, p, left| {
+                turn += 1;
+                // Turn three either advances the hints or retires a
+                // strict subinterval of the proposed child.
+                if turn == 2 {
+                    d.prefer_root(if revised { 0 } else { 1 });
+                }
+                let a = d.uniform(4, p).unwrap();
+                d.uniform(4, p).unwrap();
+                match turn {
+                    2 => assert_eq!(d.follow_hint(FIRST, 0, |_| true), 1),
+                    3 => {
+                        assert_eq!(a, 1);
+                        if revised {
+                            d.revise_hints();
+                        }
+                        *left -= 3 * FIRST;
+                    }
+                    4 => {
+                        assert_eq!((a, d.quantum), (3, FIRST));
+                        return Ok("same\n".into());
+                    }
+                    _ => (),
+                }
+                Ok("no_answer\n".into())
+            },
+        )?;
+        assert_eq!(turn, 4);
+    }
     Ok(())
 }

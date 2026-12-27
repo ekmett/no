@@ -254,7 +254,7 @@ impl Search<'_> {
             } else {
                 self.evidence(goal, &atoms, depth)?
             };
-            let mut choices = self.plans(
+            let (mut choices, preferred) = self.plans(
                 Target(goal),
                 &atoms,
                 if short { 0 } else { depth },
@@ -348,28 +348,10 @@ impl Search<'_> {
                     self.prefer_rigid(goal, &choices)?;
                 }
             }
-            if stack.is_empty()
-                && introduction.is_none()
-                && evidence.is_empty()
-                && choices.len() > 1
-            {
-                if let Some(head) = self.limits.preferred.take() {
-                    // Resolve at this root in the actual choice order.
-                    // Never reinterpret a source ordinal as a branch rank.
-                    let direct = |c: &super::Choice| match c {
-                        super::Choice::Rule(p) => {
-                            p.head == head && p.current().is_none() && p.resolve.is_none()
-                        }
-                        _ => false,
-                    };
-                    if let Some(i) = choices
-                        .iter()
-                        .take(self.source.objects.len())
-                        .position(direct)
-                    {
-                        self.address.as_mut().unwrap().0.prefer(i);
-                    }
-                }
+            let preferred = preferred
+                .filter(|_| introduction.is_none() && evidence.is_empty() && choices.len() > 1);
+            if let Some(i) = preferred {
+                self.address.as_mut().unwrap().0.prefer_root(i);
             }
             // Try a head with a plausible shallow cover before
             // relying on arithmetic. Keep every paid interval.
@@ -410,6 +392,7 @@ impl Search<'_> {
             ) else {
                 return Ok(Step::Return(None));
             };
+
             if let Some(m) = extra {
                 let prior = choices.len() + evidence.len() + usize::from(introduction.is_some());
                 if i >= prior {

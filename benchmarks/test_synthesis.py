@@ -45,6 +45,31 @@ class Synthesis(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     bench.invoke([checker, "--compile-proof", text, source], 30)
 
+    def test_reached_roster(self):
+        binary = os.getenv("NO", bench.ROOT / "target/release/no")
+        checker = os.getenv("NO_CHECK", bench.ROOT / "target/release/no-check")
+        with tempfile.TemporaryDirectory() as tmp:
+            source, dag = Path(tmp) / "roster.no", Path(tmp) / "proof.dag"
+            for size, wanted in ((64, 63), (127, 126), (128, 42)):
+                for kind in ("roster", "roster-early"):
+                    data = bench.program(kind, size)
+                    # Exercise a middle rank as well as both dyadic
+                    # and non-dyadic end positions.
+                    data = data.replace(f"working technician{size-1}", f"working technician{wanted}")
+                    data = data.replace(f"ready instrument{size-1}", f"ready instrument{wanted}")
+                    source.write_text(data)
+                    for limits in (["--steps", "10000"], []):
+                        try:
+                            proof = bench.invoke([binary, "--proof-graph", *limits, source], 30)
+                        except bench.ResourceLimit as exc:
+                            if not limits:
+                                raise
+                            self.assertEqual(str(exc), "LF step budget exhausted")
+                            continue
+                        dag.write_bytes(proof)
+                        bench.invoke([checker, "--verify-proof", dag, source], 30,
+                                     b"verified 7 LF obligations\n")
+
     def test_opened_roster(self):
         binary = os.getenv("NO", bench.ROOT / "target/release/no")
         checker = os.getenv("NO_CHECK", bench.ROOT / "target/release/no-check")

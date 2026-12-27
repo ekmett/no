@@ -422,7 +422,7 @@ fn drive(
                         && !d.incomplete
                     {
                         if let Request::Synthesize { ty, .. } = request {
-                            hints.rejected(k, budget, source, hints::Demand::Fill(ty), slot);
+                            hints.miss(k, budget, source, hints::Demand::Fill(ty), slot, d);
                         }
                     }
                     slot += 1;
@@ -453,7 +453,7 @@ fn drive(
                                     scope: &program.scope,
                                 };
                                 let reached = hints::Demand::Queries(&program.queries[..n]);
-                                hints.rejected(k, budget, source, reached, slot);
+                                hints.miss(k, budget, source, reached, slot, d);
                             }
                             None
                         }

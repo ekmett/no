@@ -71,6 +71,28 @@ impl Frontier {
         self.priority.as_ref().unwrap().first().unwrap().1.clone()
     }
 
+    // Recheck the active tree at dispatch. A paid interval is only a
+    // search key. Take an actual leaf, never manufacture its suffix.
+    // Inspect both edges because a non-dyadic cut can leave many fine
+    // leaves between the previous choice and its broadest sibling.
+    pub fn nearby(&self, lo: Vec<u8>, hi: Option<Vec<u8>>) -> Option<Vec<u8>> {
+        use std::ops::Bound::{Excluded, Included, Unbounded};
+        if let Some((key, _)) = self.live.range::<Vec<u8>, _>(..=&lo).next_back() {
+            if lo.starts_with(key) {
+                return Some(key.clone());
+            }
+        }
+        let rows = self
+            .live
+            .range((Included(lo), hi.map_or(Unbounded, Excluded)));
+        rows.clone()
+            .take(super::EDGE)
+            .chain(rows.rev().take(super::EDGE))
+            .filter(|(bits, _)| bits.len() <= super::PRECISION)
+            .min_by_key(|(bits, _)| bits.len())
+            .map(|(bits, _)| bits.clone())
+    }
+
     pub fn len(&self) -> usize {
         self.live.len()
     }
