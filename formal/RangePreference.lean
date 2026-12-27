@@ -95,7 +95,7 @@ def Same (w v : Window) :=
 private theorem Same.trans {u : Window} (l : Same w v) (r : Same v u) : Same w u :=
   ⟨l.1.trans r.1,l.2.1.trans r.2.1,l.2.2.1.trans r.2.2.1,l.2.2.2.trans r.2.2.2⟩
 
-private theorem scan_same (n : Nat) (cut : Nat → Nat) (w : Window) (data : Bits) :
+theorem scan_same (n : Nat) (cut : Nat → Nat) (w : Window) (data : Bits) :
     Same w (scan n cut w data).known := by
   induction data generalizing w with
   | nil => rw [scan.eq_def]; cases w.offer n cut <;> exact ⟨rfl,rfl,rfl,rfl⟩

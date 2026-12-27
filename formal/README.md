@@ -6063,8 +6063,18 @@ whole intersection with the hinted child, falling back to the first
 overlapping child. Even when this intersection has no single binary
 prefix, `completion` gives every retained slot a replay address extending
 the supplied bits. `siblings` proves that witnesses for distinct children
-cannot extend one another. These results concern the arithmetic choices
-and replay, leaving the decoder's writes of deferred bits separate.
+cannot extend one another.
+
+[RangeEmission.lean](RangeEmission.lean) models the writes in
+[`Range::prefer`](../src/range.rs). A half shift appends only the
+missing part of a bit and its deferred complements. The buffer can
+still be too short to force the branch. `Stored.display` proves that
+every exact replay extending the supplied key through those choices
+agrees with the stored bounds. [RangeFrontier.lean](RangeFrontier.lean)
+uses these bounds in the frontier removal model. At sufficient depth,
+`selected_removed` deletes the selected replay addresses and
+`pending_survives` preserves the visit count of every address replaying
+another live child, even after further preferred choices.
 
 [PathMass.lean](PathMass.lean) models the carry in
 [`Mass::add`](../src/decoder/answers.rs) using a 64-bit word.

@@ -1211,6 +1211,8 @@ roots = [
   "RangeReplay",
   "RangeRefinement",
   "RangePreference",
+  "RangeEmission",
+  "RangeFrontier",
   "SlotBits",
   "AnswerKey",
   "EvidenceDraw",
