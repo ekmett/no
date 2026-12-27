@@ -1241,32 +1241,39 @@ Each value contributes one literal choice. Two different proofs at
 that value still have separate paths. A new literal can subdivide a
 previously forced address.
 
-When the first request is `%synth n : nat`, the Rust solver can
-also [propose values from later obligations](src/solver/offer.rs).
+For requests of type `nat` or `int`, the Rust solver can also
+[propose values from later obligations](src/solver/offer.rs).
 
 ```no
 %synth n : nat
+%synth offset : int
 %query lt 36 n
 %query lt n 38
+%query lt (-4) offset
+%query int_lt offset (-2)
 ```
 
-Search temporarily treats `n` as an opaque natural. The two direct
-comparisons give `37`. Search then restores the original declarations,
-tries `n = 37` and checks both queries again. This trial costs steps
-even when it adds no new choice.
+Run `no --proof` to get `n = 37`, `offset = -3` and the four checked
+answers. A trial temporarily treats the requested names as opaque.
+Each direct comparison with a literal constrains one name. The solver
+then restores the original declarations and checks the whole continuation
+with the proposed values. A comparison between two names still runs
+there but supplies no bound during the trial.
 
-This works for direct `lt` and `ne` queries against natural literals.
-At a failing `%check`, the trial stops. An explicit `decide` comparison
-or a named fact at the same opaque family can suggest a bound or an
-exact index there. The trial never passes a failed check or a second
-request. Existing proposals remain available, including named evidence
-that can establish a comparison independently of arithmetic.
+The trial uses the resolved types of `lt` and `ne`, including their
+signed forms `int_lt` and `int_ne`. It stops at a different request type
+or a failed check. A failing `%check` can itself supply a bound through
+`decide`, or an exact index through a named fact at the same opaque
+family. A later request can try again once the actual earlier bindings
+are available. These trials cost steps even when they add no choices.
 
 For an interval spanning at most 100,000 increments, the solver offers
-the remaining literal values in order. For a larger or unbounded interval
-it can offer the least remaining value. Neither case proves that every
-possible answer has been found, so enumeration still reports incomplete
-coverage.
+the remaining literal values in increasing order, omitting excluded
+points and literals already offered at that request. A wider or
+unbounded interval can supply one candidate near a known endpoint,
+or starting at zero if only exclusions are known. Named alternatives
+remain distinct. These proposals do not establish complete coverage,
+so enumeration can still report `unresolved` beside checked answers.
 
 An application can also take a natural literal written in the current
 `%synth` goal. Search visits applications and function types from left

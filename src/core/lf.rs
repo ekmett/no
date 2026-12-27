@@ -951,9 +951,15 @@ impl Kernel {
 
     // Re-home the proposed numeral in the current term arena before
     // the checker sees it. A pooled word is local to its own pool.
-    pub fn import_natural(&mut self, from: &Pool, n: Word) -> Id {
+    // Preserve the same syntax as a parsed numeral. A nonnegative
+    // literal at int gets its ordinary widening during elaboration.
+    pub fn import_literal(&mut self, from: &Pool, n: Word) -> Id {
         let n = self.pool.import(from, n);
-        self.push(Num(n))
+        self.push(if self.pool.negative(n) {
+            Integer(n)
+        } else {
+            Num(n)
+        })
     }
 
     pub fn pool(&self) -> &Pool {

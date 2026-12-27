@@ -415,6 +415,7 @@ mod tests {
         for (n, pick, expected) in [(1, "x", None), (2, "z", Some("y"))] {
             request.follow(&mut left, false, |k, goal| match goal {
                 Obligation::Fill(src, _) => {
+                    let src = src.candidates();
                     assert!(hints.contiguous(0, src.objects.len()));
                     Ok(Some(pick.into()))
                 }
@@ -486,6 +487,7 @@ mod tests {
                 let Obligation::Fill(src, Request::Synthesize { ty, .. }) = goal else {
                     panic!()
                 };
+                let src = src.candidates();
                 assert!(hints.contiguous(slot, src.objects.len()));
                 slot += 1;
                 match slot {
@@ -546,6 +548,7 @@ mod tests {
             let Obligation::Fill(src, Request::Synthesize { ty, .. }) = goal else {
                 panic!()
             };
+            let src = src.candidates();
             if first {
                 first = false;
                 assert!(hints.contiguous(0, src.objects.len()));
@@ -611,6 +614,7 @@ mod tests {
                 let Obligation::Fill(src, Request::Synthesize { ty, .. }) = goal else {
                     panic!()
                 };
+                let src = src.candidates();
                 if hints.base.is_none() {
                     assert!(hints.contiguous(0, src.objects.len()));
                     return Ok(Some("shelf::z".into()));
@@ -627,6 +631,7 @@ mod tests {
                 let Obligation::Fill(src, _) = goal else {
                     panic!()
                 };
+                let src = src.candidates();
                 assert_eq!(
                     hints.hint(k, DEFAULT_STEPS, src, 0),
                     Some(k.lookup("shelf::y")?)

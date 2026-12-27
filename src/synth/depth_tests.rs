@@ -1221,6 +1221,7 @@ fn literal_support_respects_the_checked_prefix() -> Result<(), String> {
         let crate::lf_parse::Obligation::Fill(source, _) = goal else {
             panic!()
         };
+        let source = source.candidates();
         let mut written = HashSet::new();
         let mut search = Search::new(k, source, &mut written);
         for &a in search.naturals()?.iter() {

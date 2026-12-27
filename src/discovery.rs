@@ -337,13 +337,15 @@ fn drive(
         request.proof_header()
     };
     let tail = request.has_tail();
-    let mut offers = None;
-    if tail && census.is_none() {
-        request.trial_natural(&mut budget, retain, |k, source, limits| {
-            offers = crate::solver::Offers::prepare(k, source, limits)?;
+    let mut offers = crate::solver::OfferRun::default();
+    let covered = if tail && census.is_none() {
+        request.trial_scalars(&mut budget, retain, |k, source, limits| {
+            offers = crate::solver::OfferRun::prepare(k, source, limits)?;
             Ok(())
-        })?;
-    }
+        })?
+    } else {
+        usize::MAX
+    };
     let mut hints = hints::Hints::default();
     let advise = ordinary && tail && advise;
     let mut rejected = None;
@@ -372,8 +374,22 @@ fn drive(
             let mut bound = None;
             let mut enabled = advise;
             let mut slot = 0;
+            let mut next_trial = covered;
+            let mut later = None;
+            let mut start = 0;
             let attempt = request.follow(left, retain, |k, goal| match goal {
-                Obligation::Fill(source, request) => {
+                Obligation::Fill(mut pending, request) => {
+                    if slot == next_trial {
+                        let mut run = crate::solver::OfferRun::default();
+                        let span = pending.trial_scalars(k, |k, source, tests| {
+                            run = crate::solver::OfferRun::prepare(k, source, tests)?;
+                            Ok(())
+                        })?;
+                        later = Some(run);
+                        start = slot;
+                        next_trial += span;
+                    }
+                    let source = pending.candidates();
                     let synthesis = matches!(request, Request::Synthesize { .. });
                     requested |= synthesis;
                     d.progressive = synthesis && ordinary && !all && depth.is_none();
@@ -387,15 +403,14 @@ fn drive(
                     let continuation =
                         (ordinary && !all && slot == 0 && synthesis && !k.has_classes())
                             .then_some(&mut cache);
+                    let mut local = None;
+                    let current = later.as_mut().unwrap_or(&mut offers);
+                    let extra = current.at(k, source, request, slot - start, &mut local)?;
                     let proposal = fill(
                         k,
                         source,
                         request,
-                        (
-                            hint,
-                            continuation,
-                            if slot == 0 { offers.as_mut() } else { None },
-                        ),
+                        (hint, continuation, extra),
                         depth.unwrap_or_default(),
                         d,
                         p,

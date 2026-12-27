@@ -59,7 +59,7 @@ impl Tail {
 /// Discovery follows one path through every outstanding obligation.
 /// Only text crosses the proposal boundary, including for dependent goals.
 pub enum Obligation<'a> {
-    Fill(Candidates<'a>, Request),
+    Fill(Pending<'a>, Request),
     Queries(&'a mut crate::frontend::Program, &'a [Id]),
 }
 
@@ -215,28 +215,45 @@ impl Parser {
 
 // An observation is only a proposal. No deferred comparison or
 // equation can certify a declaration, query, or missing answer.
-pub enum NaturalTest {
+#[derive(Clone, Copy)]
+pub enum ScalarTest {
     Below(crate::number::Word),
     Above(crate::number::Word),
     Different(crate::number::Word),
     Equal(crate::number::Word),
 }
-impl NaturalTest {
-    fn comparison(k: &Kernel, op: Id, first: bool, n: crate::number::Word) -> Option<Self> {
-        if k.declaration_is(op, "lt") {
-            Some(if first {
-                Self::Below(n)
-            } else {
-                Self::Above(n)
-            })
-        } else if k.declaration_is(op, "ne") {
-            Some(Self::Different(n))
+impl ScalarTest {
+    // Query lowering and %check elaboration have already resolved
+    // overloading. Match the registered primitive at the slot's sort.
+    fn comparison(
+        k: &Kernel,
+        op: Id,
+        slot: Id,
+        first: bool,
+        n: crate::number::Word,
+    ) -> Option<(Id, Self)> {
+        let (lt, ne) = match k.constant_type(slot) {
+            crate::lf::NAT if !k.pool().negative(n) => ("lt", "ne"),
+            crate::lf::INT => ("int_lt", "int_ne"),
+            _ => return None,
+        };
+        if k.declaration_is(op, lt) {
+            Some((
+                slot,
+                if first {
+                    Self::Below(n)
+                } else {
+                    Self::Above(n)
+                },
+            ))
+        } else if k.declaration_is(op, ne) {
+            Some((slot, Self::Different(n)))
         } else {
             None
         }
     }
 
-    fn reached(k: &Kernel, slot: Id, q: &Query) -> Option<Self> {
+    fn reached(k: &Kernel, q: &Query) -> Option<(Id, Self)> {
         use crate::frontend::Term;
         if !q.setup.is_empty() || !q.typed(k) {
             return None;
@@ -248,126 +265,232 @@ impl NaturalTest {
         let &[x, y] = args.as_slice() else {
             return None;
         };
-        let arg = |id: usize| matches!(&ts[id],Term::Call(f,xs) if xs.is_empty() && k.lookup(f)==Ok(slot));
-        let (first, n) = match (&ts[x], &ts[y]) {
-            (_, Term::Num(n)) if arg(x) => (true, *n),
-            (Term::Num(n), _) if arg(y) => (false, *n),
+        let arg = |id: usize| match &ts[id] {
+            Term::Call(f, xs) if xs.is_empty() => k.lookup(f).ok(),
+            _ => None,
+        };
+        let (slot, first, value) = if let Some(slot) = arg(x) {
+            (slot, true, y)
+        } else {
+            (arg(y)?, false, x)
+        };
+        let n = match &ts[value] {
+            Term::Num(n) | Term::Integer(n) => *n,
+            Term::Call(f, xs) if k.declaration_is(k.lookup(f).ok()?, "of_nat") => {
+                let &[x] = xs.as_slice() else { return None };
+                let Term::Num(n) = ts[x] else { return None };
+                n
+            }
             _ => return None,
         };
-        Self::comparison(k, k.lookup(name).ok()?, first, n)
+        Self::comparison(k, k.lookup(name).ok()?, slot, first, n)
     }
 
-    fn blocked(k: &Kernel, slot: Id, proof: Id, goal: Id) -> Option<Self> {
+    // A nonnegative numeral checked at int has an explicit
+    // of_nat node. Never remove a cast from the unknown itself.
+    fn literal(k: &Kernel, id: Id) -> Option<crate::number::Word> {
+        use crate::lf::Node::*;
+        match k.node(id) {
+            Num(n) | Integer(n) => Some(n),
+            App(f, x) if k.declaration_is(f, "of_nat") => match k.node(x) {
+                Num(n) => Some(n),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    fn blocked(k: &Kernel, proof: Id, goal: Id) -> Option<(Id, Self)> {
         use crate::lf::Node::*;
         let App(f, y) = k.node(goal) else { return None };
         match k.node(proof) {
             Decide => {
                 let App(op, x) = k.node(f) else { return None };
-                let (first, n) = match (k.node(x), k.node(y)) {
-                    (_, Num(n)) if x == slot => (true, n),
-                    (Num(n), _) if y == slot => (false, n),
+                let (slot, first, value) = match (k.node(x), k.node(y)) {
+                    (Const, _) => (x, true, y),
+                    (_, Const) => (y, false, x),
                     _ => return None,
                 };
-                Self::comparison(k, op, first, n)
+                Self::comparison(k, op, slot, first, Self::literal(k, value)?)
             }
-            Const if y == slot && matches!(k.node(f), Const) && k.inert_constant(f) => {
+            Const if matches!(k.node(f), Const) && k.inert_constant(f) => {
                 let App(g, z) = k.node(k.constant_type(proof)) else {
                     return None;
                 };
                 if f != g {
                     return None;
                 }
-                let Num(n) = k.node(z) else { return None };
-                Some(Self::Equal(n))
+                Some((y, Self::Equal(Self::literal(k, z)?)))
             }
             _ => None,
         }
     }
 }
 
+impl Binding {
+    fn scalar(&self) -> bool {
+        matches!(
+            self.request,
+            Request::Synthesize {
+                ty: crate::lf::NAT | crate::lf::INT,
+                ..
+            }
+        )
+    }
+}
+
+/// A typed request at the current declaration boundary. A late probe
+/// has to finish and restore the cursor before borrowing its candidates.
+pub struct Pending<'a> {
+    input: &'a mut Parser,
+    binding: &'a Binding,
+}
+impl Pending<'_> {
+    pub fn candidates(&self) -> Candidates<'_> {
+        self.input.candidates()
+    }
+
+    pub fn trial_scalars(
+        &mut self,
+        k: &mut Kernel,
+        propose: impl FnOnce(
+            &mut Kernel,
+            Candidates<'_>,
+            Vec<(Id, Vec<ScalarTest>)>,
+        ) -> Result<(), String>,
+    ) -> Result<usize, String> {
+        if !self.binding.scalar()
+            || (self.input.peek().is_empty() && self.input.pending_search.is_empty())
+        {
+            return Ok(1);
+        }
+        let at = cursor::Checkpoint::capture(self.input, k);
+        let result = self.input.observe_run(k, self.binding, propose);
+        at.restore(self.input, k);
+        k.check_budget()?;
+        result
+    }
+}
+
+impl Parser {
+    // Install one run of independent scalar requests in source order.
+    // Temporary constant IDs identify the exact owners of comparisons.
+    // Only the immutable primitive sort and owned values may escape.
+    // The returned span excludes requests whose obligations could
+    // become available after an earlier concrete assignment.
+    fn observe_run(
+        &mut self,
+        k: &mut Kernel,
+        b: &Binding,
+        propose: impl FnOnce(
+            &mut Kernel,
+            Candidates<'_>,
+            Vec<(Id, Vec<ScalarTest>)>,
+        ) -> Result<(), String>,
+    ) -> Result<usize, String> {
+        let input = self;
+        let mut limits = Vec::new();
+        let mut slots = std::collections::HashMap::new();
+        let scope = input.scope.clone();
+        let before = input.objects.len();
+        let mut install = |input: &mut Parser, k: &mut Kernel, b: &Binding| -> Result<(), String> {
+            let id = k.declare(&b.name, b.ty, None)?;
+            input.register(k, &b.name, b.ty, id, b.line)?;
+            input.check_heads(k)?;
+            slots.insert(id, limits.len());
+            limits.push((b.ty, Vec::new()));
+            Ok(())
+        };
+        install(input, k, b)?;
+        let mut blocked = None;
+        while !input.peek().is_empty() {
+            k.tick()?;
+            let mut failed = None;
+            match input.observed_start(k, Some(&mut failed)) {
+                Ok(Declaration::Checked(_)) => (),
+                Ok(Declaration::Await(next)) if next.scalar() => {
+                    if install(input, k, &next).is_err() {
+                        k.check_budget()?;
+                        return Ok(1);
+                    }
+                }
+                Ok(Declaration::Await(_)) => return Ok(limits.len()),
+                Err(_) => {
+                    k.check_budget()?;
+                    let Some((term, ty)) = failed else {
+                        return Ok(1);
+                    };
+                    let Some((id, limit)) = ScalarTest::blocked(k, term, ty) else {
+                        return Ok(1);
+                    };
+                    let Some(&slot) = slots.get(&id) else {
+                        return Ok(1);
+                    };
+                    limits[slot].1.push(limit);
+                    // Another trial may cross this assertion only after
+                    // assigning its subject in the real continuation.
+                    blocked = Some(slot + 1);
+                    break;
+                }
+            }
+        }
+        if blocked.is_none() {
+            // A projection can require a concrete definition.
+            // An unavailable view here cannot reject existing
+            // candidates or authorize an answer.
+            let lowered = cursor::finalize(input, k, |input, k| {
+                input.finish_program(k)?;
+                for q in &input.program.queries {
+                    k.tick()?;
+                    if let Some((id, limit)) = ScalarTest::reached(k, q) {
+                        if let Some(&slot) = slots.get(&id) {
+                            limits[slot].1.push(limit);
+                        }
+                    }
+                }
+                Ok(None::<()>)
+            });
+            if lowered.is_err() {
+                k.check_budget()?;
+                return Ok(1);
+            }
+        }
+        let covered = blocked.unwrap_or(limits.len());
+        if limits.iter().any(|(_, tests)| !tests.is_empty()) {
+            // The inventory ends before the neutral declaration;
+            // later facts cannot masquerade as old proposals.
+            let source = Candidates {
+                objects: &input.objects[..before],
+                scope: &scope,
+            };
+            propose(k, source, limits)?;
+        }
+        Ok(covered)
+    }
+}
+
 impl Synthesis<'_> {
-    // Inspect only the first suspended request. The callback may
-    // retain owned values in its own pool, never trial terms or words.
-    pub fn trial_natural(
+    pub fn trial_scalars(
         &mut self,
         left: &mut usize,
         retain: bool,
-        propose: impl FnOnce(&mut Kernel, Candidates<'_>, Vec<NaturalTest>) -> Result<(), String>,
-    ) -> Result<(), String> {
+        propose: impl FnOnce(
+            &mut Kernel,
+            Candidates<'_>,
+            Vec<(Id, Vec<ScalarTest>)>,
+        ) -> Result<(), String>,
+    ) -> Result<usize, String> {
         let Some(b) = self.first.as_ref() else {
-            return Ok(());
+            return Ok(1);
         };
-        if !matches!(
-            b.request,
-            Request::Synthesize {
-                ty: crate::lf::NAT,
-                ..
-            }
-        ) {
-            return Ok(());
+        if !b.scalar() {
+            return Ok(1);
         }
         let input = &mut *self.input;
         let start = *left;
 
+        let mut covered = 1;
         let checked = self.kernel.trying(left, |k| {
-            let mut limits = Vec::new();
-            let scope = input.scope.clone();
-            let before = input.objects.len();
-            // Opaque only inside this speculative continuation. No body
-            // has been authorized here and no declaration can escape.
-            let id = k.declare(&b.name, b.ty, None)?;
-            input.register(k, &b.name, b.ty, id, b.line)?;
-            input.check_heads(k)?;
-            let mut blocked = false;
-            while !input.peek().is_empty() {
-                k.tick()?;
-                let mut failed = None;
-                match input.observed_start(k, Some(&mut failed)) {
-                    Ok(Declaration::Checked(_)) => (),
-                    Ok(Declaration::Await(_)) => return Ok(None),
-                    Err(_) => {
-                        k.check_budget()?;
-                        let Some((term, ty)) = failed else {
-                            return Ok(None);
-                        };
-                        if let Some(limit) = NaturalTest::blocked(k, id, term, ty) {
-                            limits.push(limit);
-                        }
-                        // This declaration failed. Nothing beyond it is
-                        // available to the experiment.
-                        blocked = true;
-                        break;
-                    }
-                }
-            }
-            if !blocked {
-                // A projection can require a concrete definition.
-                // An unavailable view here cannot reject existing
-                // candidates or authorize an answer.
-                let lowered = cursor::finalize(input, k, |input, k| {
-                    input.finish_program(k)?;
-                    for q in &input.program.queries {
-                        k.tick()?;
-                        if let Some(limit) = NaturalTest::reached(k, id, q) {
-                            limits.push(limit);
-                        }
-                    }
-                    Ok(None::<()>)
-                });
-                if lowered.is_err() {
-                    k.check_budget()?;
-                    return Ok(None);
-                }
-            }
-            if !limits.is_empty() {
-                // The inventory ends before the neutral declaration;
-                // later facts cannot masquerade as old proposals.
-                let source = Candidates {
-                    objects: &input.objects[..before],
-                    scope: &scope,
-                };
-                propose(k, source, limits)?;
-            }
+            covered = input.observe_run(k, b, propose)?;
             Ok(None::<()>)
         });
         // Every outcome, including a rejection or an interrupted
@@ -376,12 +499,11 @@ impl Synthesis<'_> {
         if retain {
             self.kernel.charge(start - *left)
         }
-        if *left == 0 {
-            return Ok(());
+        if *left != 0 {
+            self.kernel.check_budget()?;
+            checked?;
         }
-        self.kernel.check_budget()?;
-        checked?;
-        Ok(())
+        Ok(covered)
     }
 }
 
@@ -443,7 +565,7 @@ impl Synthesis<'_> {
         mut step: impl FnMut(&mut Kernel, Candidates<'_>, Request) -> Result<Option<String>, String>,
     ) -> Result<Option<Attempt>, String> {
         self.follow_inner(left, false, Some((reserve, claims)), |k, goal| match goal {
-            Obligation::Fill(src, request) => step(k, src, request),
+            Obligation::Fill(src, request) => step(k, src.candidates(), request),
             Obligation::Queries(..) => unreachable!(),
         })
     }
@@ -469,7 +591,10 @@ impl Synthesis<'_> {
             while let Some(b) = pending {
                 let text = k
                     .in_proposal(owner.take(), |k| {
-                        step(k, Obligation::Fill(input.candidates(), b.request))
+                        step(
+                            k,
+                            Obligation::Fill(Pending { input, binding: b }, b.request),
+                        )
                     })
                     .map_err(|e| input.failure(b.line, e))?;
                 let Some(text) = text else { return Ok(None) };
@@ -1020,8 +1145,8 @@ mod tests {
     }
 
     #[test]
-    fn natural_probe_restores_the_original_cursor() -> Result<(), String> {
-        use crate::lf_parse::{Discovery, NaturalTest};
+    fn scalar_probe_restores_the_original_cursor() -> Result<(), String> {
+        use crate::lf_parse::{Discovery, ScalarTest};
         let text = "p : nat -> type\nseen : p 3\n%synth n : nat\n\
                     late : p 37\n%check late : p n\nnot_reached : missing";
         let mut k = Kernel::new(50_000);
@@ -1036,13 +1161,16 @@ mod tests {
         for budget in [1, start, start] {
             let mut left = budget;
             let mut visited = false;
-            walk.trial_natural(&mut left, false, |k, src, tests| {
+            walk.trial_scalars(&mut left, false, |k, src, tests| {
                 visited = true;
                 assert_eq!(src.objects, prior);
                 assert!(k.definition(k.lookup("n")?).is_none());
                 assert!(k.declared("late"));
                 assert!(!k.declared("not_reached"));
-                let [NaturalTest::Equal(word)] = tests.as_slice() else {
+                let [(crate::lf::NAT, tests)] = tests.as_slice() else {
+                    panic!("expected one natural slot")
+                };
+                let [ScalarTest::Equal(word)] = tests.as_slice() else {
                     panic!("expected one direct equation")
                 };
                 assert_eq!(k.pool().show(*word), "37");
@@ -1055,6 +1183,65 @@ mod tests {
             assert_eq!(walk.input.objects, prior);
             assert!(!walk.kernel.declared("n"));
             assert!(!walk.kernel.declared("late"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn later_probe_checks_the_actual_prefix() -> Result<(), String> {
+        use crate::lf_parse::Discovery;
+        let text = "%synth n : nat\n%synth m : nat\n%check decide : lt 36 n\n\
+                    %check decide : lt 39 m\nnot_reached : missing";
+        let mut k = Kernel::new(50_000);
+        let mut p = Parser::new(text)?.with_discovery(Discovery {
+            produce: |_, _, _| unreachable!(),
+            lower: |_, _, _, _, _, _| (),
+        });
+        let mut walk = p.synthesis(&mut k, false)?.unwrap();
+        let mut left = walk.remaining();
+        let span = walk.trial_scalars(&mut left, false, |_, _, tests| {
+            assert!(matches!(tests[0].1.as_slice(), [ScalarTest::Above(_)]));
+            assert!(tests[1].1.is_empty());
+            Ok(())
+        })?;
+        assert_eq!(span, 1);
+        for (first, limited) in [("37", false), ("36", false), ("37", true), ("37", false)] {
+            left = walk.remaining();
+            let mut visited = false;
+            let mut seen = false;
+            walk.follow(&mut left, false, |k, goal| {
+                let Obligation::Fill(mut p, _) = goal else {
+                    unreachable!()
+                };
+                if !k.declared("n") {
+                    return Ok(Some(first.into()));
+                }
+                visited = true;
+                let prior = k.lookup("n")?;
+                let body = k.definition(prior).unwrap();
+                if limited {
+                    k.charge(k.available_steps() - 1);
+                }
+                let result = p.trial_scalars(k, |k, src, tests| {
+                    assert_eq!(src.objects.last(), Some(&prior));
+                    let [ScalarTest::Above(word)] = tests[0].1.as_slice() else {
+                        panic!()
+                    };
+                    assert_eq!(k.pool().show(*word), "39");
+                    assert!(!k.declared("not_reached"));
+                    seen = true;
+                    Ok(())
+                });
+                assert_eq!(result.is_err(), limited);
+                assert_eq!(k.definition(prior), Some(body));
+                assert!(!k.declared("m"));
+                assert_eq!(p.candidates().objects.last(), Some(&prior));
+                Ok(None)
+            })?;
+            assert!(visited);
+            assert_eq!(seen, first == "37" && !limited);
+            assert!(!walk.kernel.declared("n"));
+            assert!(!walk.kernel.declared("m"));
         }
         Ok(())
     }

@@ -23,7 +23,7 @@ mod integer_domain;
 mod matching;
 mod natural;
 mod offer;
-pub(crate) use offer::Offers;
+pub(crate) use offer::{OfferRun, Offers};
 mod occurrence;
 mod operands;
 mod progression;

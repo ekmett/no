@@ -3072,7 +3072,7 @@ fn write_query(
 
 #[path = "statement.rs"]
 mod statement;
-pub use statement::{Attempt, CheckedStatement, NaturalTest, Obligation, Synthesis};
+pub use statement::{Attempt, CheckedStatement, Obligation, ScalarTest, Synthesis};
 
 pub fn replay(
     modules: &Modules,

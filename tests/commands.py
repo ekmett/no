@@ -381,6 +381,56 @@ with tempfile.TemporaryDirectory() as d:
     assert run(routes) == "p 2\n"
     assert run("--bits", "-", routes) == "- [0/1, 1/1) pick = x\np 2\n"
 
+    # Signed comparison operands use their checked primitive, whether
+    # written explicitly or selected during ordinary elaboration.
+    sample = root / "signed.no"
+    integer = "%synth n : int\n"
+    for goal in ["lt", "int_lt"]:
+        sample.write_text(integer + f"%query {goal} (-4) n\n%query {goal} n (-2)")
+        text = run("--proof", sample)
+        assert text.startswith("n = -3\n")
+        proof.write_text(text)
+        graph = run("--compile-proof", proof, sample)
+        assert graph == run("--proof-graph", sample)
+        proof.write_text(graph)
+        run("--verify-proof", proof, sample)
+        run("--draw-answers", sample, reject=True)
+        sample.write_text(sample.read_text().replace("(-2)", "(-3)"))
+        run("--verify-proof", proof, sample, reject=True)
+        run("--proof", sample, reject=True)
+
+    # Ranks retain the sign across zero. Replay the actual weighted
+    # intervals with the hole removed.
+    sample.write_text(integer + "%query lt (-3) n\n%query int_lt n 2\n%query ne n 0")
+    weights = ("--weight", "-1=2")
+    rows = run("--bit-depth", "6", *weights, sample).splitlines()
+    assert rows[-1] == "unresolved" and "[0b0.01, 0b0.11) n = -1" in "\n".join(rows)
+    paths = {row.split()[-1]: row.split()[0] for row in rows if ") n = " in row}
+    assert set(paths) == {"-2", "-1", "1"}
+    for value, bits in paths.items():
+        args = ("--range", "--bits", bits, *weights)
+        text = run(*args, "--proof", sample)
+        assert text.startswith(f"n = {value}\n")
+        proof.write_text(text)
+        assert run("--compile-proof", proof, sample) == run(*args, "--proof-graph", sample)
+
+    # Escaped signed values must survive the opaque trial and a
+    # different earlier fill. A fixed check can also select a value.
+    below = -(2**300 + 7)
+    sample.write_text("%synth x : nat\n" + integer + "%query lt 36 x\n%query lt x 38\n"
+                      + f"%query int_lt ({below-1}) n\n%query lt n ({below+1})")
+    proof.write_text(run("--proof", sample))
+    assert proof.read_text().startswith(f"x = 37\nn = {below}\n")
+    run("--verify-proof", proof, sample)
+    sample.write_text(integer+"p : int -> type\nonly : p (-7)\n%check only : p n")
+    assert run("--proof", sample).strip() == "n = -7"
+    sample.write_text(integer+"%check decide : lt n (-4)")
+    proof.write_text(run("--proof", sample))
+    run("--verify-proof", proof, sample)
+    sample.write_text(sample.read_text().replace("n : int", "n : nat"))
+    run("--verify-proof", proof, sample, reject=True)
+    run("--proof", sample, reject=True)
+
     # A natural may be proposed from the checked continuation. The
     # original checks and queries still run on its selected value.
     sample = root / "natural.no"
@@ -452,6 +502,60 @@ with tempfile.TemporaryDirectory() as d:
     run("--proof", sample, reject=True)
     sample.write_text(late + "%query lt 36 n")
     assert "unresolved" in run("--draw-answers", sample, reject=True)
+
+    # A single trial can expose separate windows for two requests.
+    # Cross comparisons still run on the concrete terms. An earlier
+    # name is a distinct path, even at an equal numeral.
+    pair = "%synth x : nat\n%synth y : nat\n"
+    bounds = ("%query lt 36 x\n%query lt y 41\n%query lt x 38\n"
+              "%query lt 39 y\n%query lt x y\n")
+    sample.write_text(pair + bounds)
+    answer = run("--proof", sample)
+    assert answer.startswith("x = 37\ny = 40\n")
+    proof.write_text(answer)
+    graph = run("--compile-proof", proof, sample)
+    rows = run("--bit-depth", "6", sample).splitlines()
+    assert rows[-1] == "unresolved"
+    bits, = [line.split()[0] for line in rows if ") x = " in line]
+    assert run("--range", "--bits", bits, "--proof-graph", sample) == graph
+    proof.write_text(graph)
+    run("--verify-proof", proof, sample)
+    run("--draw-answers", sample, reject=True)
+    sample.write_text(pair + bounds.replace("lt x y", "lt y x"))
+    run("--proof", sample, reject=True)
+    sample.write_text(pair + bounds.split("%query lt x y")[0]
+                      .replace("y 41", "y 38").replace("39 y", "36 y"))
+    rows = run("--bit-depth", "6", sample).splitlines()
+    assert sorted(row for row in rows if row.startswith("y = ")) == ["y = 37", "y = x"]
+
+    # A fact inserted before y already owns its literal. Pooled bounds
+    # for y must survive the opaque rollback and the checked x binding.
+    text = pair.replace("%synth y", "tag : nat -> type\nseen : tag 40\n%synth y")
+    sample.write_text(text + bounds)
+    assert run("--bit-depth", "6", sample).splitlines().count("y = 40") == 1
+    sample.write_text(pair + bounds.replace("39 y", f"{large-1} y").replace("y 41", f"y {large+1}"))
+    proof.write_text(run("--proof", sample))
+    assert proof.read_text().startswith(f"x = 37\ny = {large}\n")
+    run("--verify-proof", proof, sample)
+
+    # The first check can be passed only on one earlier branch. The
+    # trial that sees k's bound must also replay n's check concretely.
+    text = ("kind : type\nred : kind\nblue : kind\n%synth pick : kind\n"
+            "%synth n : nat\n%synth k : nat\np : kind -> type\nok : p blue\n"
+            "%check ok : p pick\n%check decide : lt 36 n\n"
+            "%check decide : lt 39 k\n%check decide : lt n k\n")
+    sample.write_text(text)
+    graph = run("--proof-graph", sample)
+    proof.write_text(graph)
+    run("--verify-proof", proof, sample)
+    rows = run("--bit-depth", "6", sample).splitlines()
+    bits = next(line.split()[0] for i, line in enumerate(rows)
+                if ") pick = blue" in line and rows[i+1:i+3] == ["n = 37", "k = 40"])
+    proof.write_text(run("--bits", bits, "--proof-graph", sample))
+    run("--verify-proof", proof, sample)
+    run("--steps", "64", "--proof", sample, reject=True)
+    sample.write_text(text.replace("lt n k", "lt k k"))
+    run("--proof", sample, reject=True)
 
     # Two fills give three derivations of p 1, one of p 2 and two
     # failed intervals. The public draw agrees with two direct facts.
