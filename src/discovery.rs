@@ -506,6 +506,10 @@ fn drive(
                     }
                     let result = match queries::path(k, program, objects, d, p, output, None)? {
                         queries::Path::Answer(text) => Some(text),
+                        queries::Path::Malformed(reason) => {
+                            source_error = Some(reason);
+                            return Ok(None);
+                        }
                         queries::Path::Miss(n) => {
                             if enabled
                                 && !d.deferred

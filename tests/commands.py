@@ -98,6 +98,31 @@ with tempfile.TemporaryDirectory() as d:
     signature.write_text(receiver + "bad : missing\n%query mark n\n")
     assert "unknown LF name missing" in run(*certify, reject=True)
 
+    # A missing source head cannot be repaired by another number.
+    # An explicit address still reports the selected path's failure.
+    direct = root / "direct.no"
+    request = "%synth n : nat\n%query missing n\n"
+    direct.write_text(request)
+    for flags in ((), ("--no-jit",)):
+        for mode in ((), ("--proof",)):
+            assert "undefined relation missing/1" in run(*flags, *mode, direct, reject=True)
+        assert "rejected: undefined relation missing/1" in run(*flags, "--bits", "0", direct, reject=True)
+    assert "requires typed queries" in run("--proof-graph", direct, reject=True)
+
+    # The final program owns the query. Later declarations can supply
+    # an ordinary rule or a typed proof. A failed callback is local.
+    for flags in ((), ("--no-jit",)):
+        direct.write_text(request + "%rule late : missing X\n")
+        assert run(*flags, direct) == "missing n\n"
+        direct.write_text(request + "missing : nat -> type\nyes : missing 37\n")
+        claim.write_text(run(*flags, "--proof-graph", direct))
+        run("--verify-proof", claim, direct)
+        direct.write_text("t : type\nx : t\n%synth pick : t\n"
+                          "%rule apply : F A -> try F A\n"
+                          "%rule bad : try missing pick -> out\n"
+                          "%rule good : out\n%query out\n")
+        assert run(*flags, direct) == "out\n"
+
     # Flag order preserves both the function and its eta expansion.
     forms = {}
     for row in run("--bit-depth", "4", goal).splitlines():

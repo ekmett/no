@@ -153,13 +153,17 @@ impl Parser {
             step = match step {
                 Step::Head => self.expression_head(k, &mut state)?,
                 Step::Atom => {
-                    // Only the first written atom of a source signature
-                    // or assertion can report an unconditional failure.
-                    // Nested, local and class-sensitive reads remain local.
+                    // Only the first source atom can report an
+                    // unconditional failure. A qualified query head
+                    // must already resolve in the fixed import scope.
+                    // Unqualified query heads can be declared later.
                     let fixed = self.at == first
                         && self.locals.is_empty()
-                        && !self.search
-                        && !k.has_classes();
+                        && !k.has_classes()
+                        && (!self.search
+                            || self.query.as_ref().is_some_and(|(head, _)| {
+                                *head == first && self.peek().contains("::")
+                            }));
                     self.atom(k, &mut state).map_err(|err| match err {
                         CheckError::Source(reason) if !fixed => CheckError::Other(reason),
                         other => other,

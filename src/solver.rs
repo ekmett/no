@@ -165,6 +165,7 @@ enum Step {
     Exhausted,
     Fail,
     Unprojected(Id, String),
+    UndefinedRoot(String),
     Cover(Vec<(Id, usize)>, bool),
     Complete(Word, Vec<Id>),
     Enumerate(Id, Candidates, Option<(Id, Vec<Id>)>),
@@ -1595,6 +1596,24 @@ impl State {
                 builtin::spelling(&name),
                 args.len()
             );
+            // Dispatch has already tried primitives, aliases and
+            // projected owners in the completed program. Only an
+            // unchanged source head can be missing independently
+            // of this path's scalar values.
+            if decoded
+                && crate::lf_parse::ident(&name)
+                && !program.has_lf_owner(&name, args.len())
+                && query.is_some_and(|q| {
+                    id == q.root
+                        && q.setup.is_empty()
+                        && q.plans().is_none()
+                        && q.family_route.is_none()
+                        && matches!(&q.nodes[q.root], Term::Call(original, fields)
+                            if original == &name && fields.len() == args.len())
+                })
+            {
+                return Step::UndefinedRoot(reason);
+            }
             return if decoded
                 && query.is_some_and(|q| id != q.root)
                 && program.has_lf_owner(&name, args.len())
@@ -3434,6 +3453,28 @@ pub struct Run {
     pub incomplete: bool,
 }
 
+pub(crate) enum PathError {
+    UndefinedRoot(String),
+    Other(String),
+}
+impl From<String> for PathError {
+    fn from(s: String) -> Self {
+        Self::Other(s)
+    }
+}
+impl From<&str> for PathError {
+    fn from(s: &str) -> Self {
+        Self::Other(s.into())
+    }
+}
+impl From<PathError> for String {
+    fn from(e: PathError) -> Self {
+        match e {
+            PathError::UndefinedRoot(s) | PathError::Other(s) => s,
+        }
+    }
+}
+
 impl Run {
     pub fn solve(
         self,
@@ -3443,7 +3484,7 @@ impl Run {
         output: Output<'_>,
         budget: &mut usize,
     ) -> Result<String, String> {
-        drive(prog, query, p, self, output, None, budget)
+        drive(prog, query, p, self, output, None, budget).map_err(String::from)
     }
 
     // The enclosing draw owns its LF signature. Even identical query
@@ -3456,7 +3497,7 @@ impl Run {
         d: &mut Decoder,
         output: Output<'_>,
         budget: &mut usize,
-    ) -> Result<String, String> {
+    ) -> Result<String, PathError> {
         drive(
             prog,
             query,
@@ -3487,6 +3528,7 @@ pub fn probe(
         Some((d, cache)),
         budget,
     )
+    .map_err(String::from)
 }
 fn within_limits(heap: usize, suspended: usize) -> bool {
     heap <= 2_000_000 && suspended <= 10_000
@@ -3545,7 +3587,7 @@ fn drive(
     mut output: Output<'_>,
     mut decoder: Option<(&mut Decoder, &mut Cache)>,
     budget: &mut usize,
-) -> Result<String, String> {
+) -> Result<String, PathError> {
     let certify = matches!(
         output,
         Output::Certify(..) | Output::Proof(_) | Output::Projected(..)
@@ -3694,7 +3736,7 @@ fn drive(
                     return Err("assignment budget exhausted".into());
                 }
                 if certify && decoder.is_none() {
-                    return Err("certificate search budget exhausted".to_string());
+                    return Err("certificate search budget exhausted".into());
                 }
                 if let Some((d, _)) = &mut decoder {
                     if d.combined {
@@ -3731,7 +3773,7 @@ fn drive(
                             break None;
                         }
                         Err(_) if *budget == 0 => continue,
-                        Err(e) => return Err(e),
+                        Err(e) => return Err(e.into()),
                     }
                 }
                 s.goals.push(saved);
@@ -3849,7 +3891,7 @@ fn drive(
                             if *budget == 0 {
                                 Step::Exhausted
                             } else {
-                                return Err(error);
+                                return Err(error.into());
                             }
                         }
                     }
@@ -3876,7 +3918,7 @@ fn drive(
                             }
                             Ok(None) => Step::Reduce(call, out),
                             Err(_) if *budget == 0 => Step::Exhausted,
-                            Err(e) => return Err(e),
+                            Err(e) => return Err(e.into()),
                         }
                     }
                 }
@@ -3909,7 +3951,7 @@ fn drive(
                             Ok(Some(false)) => Step::Fail,
                             Ok(None) => Step::Wait,
                             Err(_) if *budget == 0 => Step::Exhausted,
-                            Err(e) => return Err(e),
+                            Err(e) => return Err(e.into()),
                         }
                     }
                 }
@@ -3924,7 +3966,7 @@ fn drive(
                             }
                             Ok(None) => (),
                             Err(_) if *budget == 0 => continue,
-                            Err(e) => return Err(e),
+                            Err(e) => return Err(e.into()),
                         }
                     }
                     // A callback only acquires its family when call resolves
@@ -4074,7 +4116,7 @@ fn drive(
                             unresolved = true;
                             break None;
                         }
-                        Err(QueryReadError::Fatal(reason)) => return Err(reason),
+                        Err(QueryReadError::Fatal(reason)) => return Err(reason.into()),
                         Err(QueryReadError::Rejected { reason, cost }) => {
                             if let Some((d, _)) = &mut decoder {
                                 if d.combined {
@@ -4088,7 +4130,7 @@ fn drive(
                                 return Ok(String::new());
                             }
                             if query.all || matches!(output, Output::Census(..)) {
-                                return Err(reason);
+                                return Err(reason.into());
                             }
                             *budget = budget.saturating_sub(cost);
                             if *budget == 0 {
@@ -4241,7 +4283,7 @@ fn drive(
                             if *budget == 0 {
                                 continue;
                             }
-                            return Err(error);
+                            return Err(error.into());
                         }
                     }
                 }
@@ -4265,7 +4307,8 @@ fn drive(
                 Step::Done => (),
                 Step::Exhausted => continue, // Return via the shared budget boundary.
                 Step::Fail => break None,
-                Step::Error(msg) => return Err(msg),
+                Step::UndefinedRoot(reason) => return Err(PathError::UndefinedRoot(reason)),
+                Step::Error(msg) => return Err(msg.into()),
                 Step::Wait | Step::Unprojected(..) => {
                     if let Step::Unprojected(id, reason) = step {
                         // A missing rule is inconclusive only for a real
@@ -4276,7 +4319,7 @@ fn drive(
                             if *budget == 0 {
                                 continue;
                             }
-                            return Err(reason);
+                            return Err(reason.into());
                         }
                     }
                     if let (Some(Goal::Run(id)), Output::Projected(k, _)) = (job, &mut output) {
@@ -4505,10 +4548,10 @@ fn drive(
         };
     }
     if let Some(reason) = rejected {
-        return Err(reason);
+        return Err(reason.into());
     }
     if certify && decoder.is_none() {
-        return Err("no ground certificate found".to_string());
+        return Err("no ground certificate found".into());
     }
     // An enclosing derivation consumes just the answer text. A
     // nullary proposition can itself be named no_answer or unresolved.

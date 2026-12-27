@@ -29,6 +29,7 @@ pub(crate) fn probe(
         }
         d.answered = matches!(result, Path::Answer(_));
         Ok(match result {
+            Path::Malformed(reason) => return Err(reason),
             Path::Answer(text) => text,
             Path::Miss(_) if d.incomplete => "unresolved\n".into(),
             Path::Miss(_) => "no_answer\n".into(),
@@ -43,6 +44,7 @@ pub(crate) fn probe(
 }
 
 pub(super) enum Path {
+    Malformed(String),
     Answer(String),
     // Number of checked goals actually attempted, including this failure.
     Miss(usize),
@@ -80,7 +82,13 @@ pub(super) fn path(
         }
         let typed = q.typed(k);
         if matches!(proof, Some(ProofFormat::Graph)) && !typed {
-            return Err("--proof-graph requires typed queries".into());
+            let message = "--proof-graph requires typed queries".into();
+            return if d.ordinary() && d.pending == 0 && !d.deferred {
+                k.check_budget()?;
+                Ok(Path::Malformed(message))
+            } else {
+                Err(message)
+            };
         }
         let before = k.remaining_steps();
         let mut left = before;
@@ -139,7 +147,15 @@ pub(super) fn path(
             left = d.total(left);
             d.restore_slice(k);
             k.charge(before - left);
-            let mut text = answer?;
+            let mut text = match answer {
+                Err(solver::PathError::UndefinedRoot(reason))
+                    if !typed && d.ordinary() && d.pending == 0 && !d.deferred =>
+                {
+                    k.check_budget()?;
+                    return Ok(Path::Malformed(reason));
+                }
+                result => result?,
+            };
             if projected && !text.is_empty() {
                 let source = crate::lf_parse::Candidates {
                     objects,

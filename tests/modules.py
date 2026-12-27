@@ -157,6 +157,16 @@ copied : list nat = common::empty""")
     qualified="%import facts\n%query facts::p X"
     run(qualified,"--proof",reject="undefined relation")
     run(qualified,"--verify-proof",cert)
+    # A qualified head reads the import scope, even behind a fill.
+    # A bare prefix can still stop before the query is reached.
+    prefix = "%import facts\n%synth n : nat\n"
+    bad = prefix + "%query facts::missing n"
+    for flags in [(), ("--no-jit",), ("--proof",)]:
+        run(bad, *flags, reject="unknown LF name facts::missing")
+    assert "need_bit" in run(bad, "--bits", "-")
+    # A nested operand is outside this direct-head diagnostic.
+    run(prefix + "%query facts::p facts::missing", "--bits", "0", reject="rejected:")
+    run(prefix + "%query facts::p n", "--bits", "0", reject="undefined relation facts::p/1")
     # The alias is visible through a qualified name. Its target's LF
     # fact can participate only after opening the fact's own module.
     put("labels", "u : type\na : type\nlift : (u -o u) -> a\nx : a = lift (i => i)\n"

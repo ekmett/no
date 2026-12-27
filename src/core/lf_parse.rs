@@ -1069,7 +1069,7 @@ impl Parser {
                 return Ok(k.symbol(if variable(&name) {
                     name
                 } else {
-                    self.resolved(name)?
+                    self.resolved(name).map_err(CheckError::Source)?
                 }));
             }
         }
@@ -2056,7 +2056,7 @@ impl Parser {
             let all = self.eat("all");
             self.search = true;
             self.query = Some((self.at, Vec::new()));
-            let t = self.expr(k);
+            let t = self.source_expr(k, Comma::Free);
             let (_, marked) = self.query.take().unwrap();
             self.search = false;
             let t = t?;
