@@ -1992,6 +1992,90 @@ right : q y uy
         assert picks[0][:-1] == picks[1][:-1]
         assert {p[-1] for p in picks} == {"t64 = x64", "t64 = y64"}
 
+        # A checked function fixes the predicate only after synthesis.
+        # Compare each complete path with independently supplied proofs.
+        family = """a : type
+x : a
+y : a
+p : a -> type
+alias : (a -> a) -> type = f => p (f x)
+hit : p y
+%synth h : a -> a
+"""
+        def calls(src, goal, terms):
+            src += "%query " + goal + "\n"
+            file.write_text(src)
+            expected = []
+            for term in terms:
+                proof.write_text(f"h = z => y\n%check {term} : ({goal})\n")
+                expected.append(subprocess.check_output([checker, "--compile-proof", proof, file],
+                                                        text=True, timeout=15).splitlines())
+            assert run(src) == [goal]
+            assert run(src, "--proof-graph") in expected
+            proof.write_text("\n".join(run(src, "--proof")) + "\n")
+            run(src, "--verify-proof", proof)
+            assert goal in run(src, "--witness")
+            rows = run(src, "--bit-depth", "12")
+            assert "budget_exhausted" not in rows
+            paths = [bounded(row)[0] for row in rows if ") h = " in row]
+            actual = [run(src, "--range", "--bits", b, "--proof-graph") for b in paths]
+            assert sorted(actual) == sorted(expected)
+            assert run(src, "--draw", "--seed", "7", "--proof-graph") in expected
+
+        calls(family, "alias h", ["hit"])
+        calls(family, "p (h x)", ["hit"])
+        fixed = family.replace("%synth h : a -> a", "h : a -> a = z => y")
+        assert run(fixed + "%query alias h") == ["alias h"]
+        # The same named goal can succeed even with a different spelling
+        # of the function. An incompatible projected fact cannot cut hit.
+        same = "other : a -> a = z => y\nvia : alias other\n%check hit : alias h\n"
+        # A sibling can use a premise that never succeeds.
+        calls(family + same + "more : p x -o alias other\n", "alias h", ["hit", "via"])
+        calls(family + same.replace("z => y", "z => z"), "alias h", ["hit"])
+        # A shared premise is used twice. One producer is a direct fact,
+        # the other needs an LF derivation under a binder.
+        diamond = """u : type
+token : type
+base : token
+lift : (u -o u) -> token
+branch : type
+leaf : type
+expand : token -> branch
+forward : token -> leaf
+via : branch -> leaf -> alias h
+%check hit : alias h
+"""
+        # Replacing the direct fact with a comparison still admits
+        # both crossed pairs and both homogeneous pairs exactly once.
+        mixed = diamond.replace("base : token", "base : lt 1 2 -> token")
+        for prefix, token in [(diamond, "base"), (mixed, "(base decide)")]:
+            tokens = (token, "(lift (i => i))")
+            calls(family + prefix, "alias h", ["hit"] + [
+                f"via (expand {l}) (forward {r})" for l, r in itertools.product(tokens, repeat=2)])
+        simple = mixed.replace("via : branch -> leaf", "via : token")
+        calls(family + simple, "alias h", ["hit", "via (base decide)", "via (lift (i => i))"])
+        # A named proof stays available in either polarity. Only a
+        # true comparison can contribute the extra anonymous proof.
+        named = "fact : lt 1 2\nvia : lt 1 2 -> alias h\n%check hit : alias h\n"
+        calls(family + named, "alias h", ["hit", "via fact", "via decide"])
+        calls(family + named.replace("1 2", "2 1"), "alias h", ["hit", "via fact"])
+        # The erased field is fixed by the written query. Reduction
+        # discards it, so this projected proof must remain available.
+        hidden = family.replace("(a -> a) -> type = f => p (f x)",
+                                "(a -> a) -> a -> type = f z => p (f z)")
+        calls(hidden + "other : {0 z : a}. alias h z\n%check hit : alias h x\n",
+              "alias h x", ["hit", "other {x}"])
+        # When LF can recover that same field, it owns the graph once.
+        forced = hidden.replace("p (f z)", "p z")
+        calls(forced + "other : {0 z : a}. alias h z\n%check hit : p (h x)\n",
+              "alias h y", ["hit", "other {y}"])
+        absent = family.replace("hit : p y\n", "") + "%query alias h\n"
+        run(absent, "--proof-graph", error=True)
+        scalar = (family + "q : (a -> a) -> nat -> type\nview : nat -> type = n => q h n\n"
+                           "fact : q h 7\n%query view 7\n")
+        assert run(scalar) == ["view 7"]
+        assert "incomplete" in run(scalar, "--draw-answers", error=True)
+
     multiple_fills()
     assert run(exchange,"--steps","1","--bit-depth","4")==["budget_exhausted"]
     # The choice is between first-premise rules, before solving the second.

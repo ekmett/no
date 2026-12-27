@@ -1448,6 +1448,20 @@ It can report `unresolved` when a higher-order rule remains possible.
 On a path with synthesis, a typed query can use LF resolution even
 under `%query all`. Each successful path supplies one derivation.
 
+A transparent predicate can need a concrete input before it reduces.
+For example, with `test : (a -> a) -> type = f => p (f x)` and a
+checked definition of `h`, LF resolution can use a proof of `p (h x)`
+to answer `%query test h`. This also works when an earlier `%synth`
+supplies `h`. A failed query leaves other choices of `h` available.
+
+This applies to fully supplied LF calls without delayed argument
+alignment or arithmetic setup. When the written predicate also has
+clauses, the two routes share the address space. Search replays a
+projected proof through LF resolution and counts it once if both the
+checked goal and proof graphs match. This can change addresses.
+A successful proof does not establish exhaustive coverage for an
+open query or for `--draw-answers`.
+
 For a higher-order answer, `--witness` prints the answer and its checked
 `%check` derivation. The checker can reject an answer or exhaust its own
 budget independently of discovery. In either case the error is reported.

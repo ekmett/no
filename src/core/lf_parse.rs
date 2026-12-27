@@ -2705,6 +2705,47 @@ fn with_answer<T>(
     result.map(|value| (value, limit - left))
 }
 
+/// Compare a checked answer to a separately reconstructed spelling in
+/// the same signature. Only identical goal and proof graphs overlap.
+/// Failure to reconstruct the second spelling preserves the first.
+pub fn distinct_answer<T>(
+    k: &mut Kernel,
+    q: &crate::frontend::Query,
+    text: &str,
+    read: impl FnOnce(&mut Kernel, Id, Id) -> Result<(T, Option<String>), String>,
+) -> Result<Option<T>, String> {
+    let start = k.available_steps();
+    let mut left = start;
+    let result = isolated_answer(
+        k,
+        q,
+        text,
+        &mut left,
+        ClaimMode::Text,
+        |k, goal, term, inputs| {
+            let (value, other) = read(k, goal, term)?;
+            let Some(other) = other else {
+                return Ok(Some(value));
+            };
+            let same = (|| -> Result<bool, String> {
+                let mut source = Parser::new(&other)?;
+                source.scope = q.scope.clone();
+                let (ty, proof, values) = query_evidence(&mut source, ClaimMode::Text, k, q)?;
+                let mut graph = evidence::Graph::new(&q.scope);
+                Ok(source.peek().is_empty()
+                    && inputs.is_empty()
+                    && values.is_empty()
+                    && graph.root(k, goal)? == graph.root(k, ty)?
+                    && graph.proof(k, term)? == graph.proof(k, proof)?)
+            })();
+            k.check_budget()?;
+            Ok((same != Ok(true)).then_some(value))
+        },
+    );
+    k.charge(start - left);
+    result
+}
+
 /// A mixed census owns a single walk budget. Charge the current slice
 /// for numeric replay and readback even when the proposed claim fails.
 pub fn read_numeric<T>(

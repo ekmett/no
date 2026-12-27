@@ -375,6 +375,8 @@ struct Frontier {
     depth: usize,
     truncated: bool,
     unresolved: bool,
+    // Guide this trial with a checked proof, never a second address.
+    checked_proof: Option<Id>,
     // Number of saved alternatives already proved empty. After any
     // backtracking, resume ordinary ordered iterative deepening.
     forced: Option<usize>,
@@ -445,6 +447,7 @@ struct Goal {
     height: Height,
     wanted: Option<Id>,
     next: usize,
+    decision: bool,
     probe: Probe,
 }
 
@@ -457,6 +460,10 @@ enum Probe {
 // Index the visible declaration prefix once per search, in source order.
 // These IDs belong to the checked signature, never a mutable trial.
 struct Heads<'a> {
+    // Separate first-order facts do not account for every projected
+    // arithmetic derivation. Offer decide only where LF owns the
+    // search or a checked replay establishes each exact overlap.
+    decisions: bool,
     // The query's first-order route already owns these direct facts.
     // They remain available as premises of higher-order derivations.
     projected_facts: HashSet<Id>,
@@ -500,6 +507,7 @@ impl Heads<'_> {
 }
 
 enum Candidate {
+    Decide,
     Local(usize, Id),
     Object(Id),
 }
@@ -510,6 +518,19 @@ impl Goal {
         k: &mut Kernel,
         heads: &mut Heads<'_>,
     ) -> Result<Option<Candidate>, String> {
+        // A true closed comparison contributes one ordinary proof.
+        // A false or stuck decision says nothing about named evidence.
+        if std::mem::take(&mut self.decision) {
+            k.tick()?;
+            match k.decide(self.term) {
+                Ok(true) => return Ok(Some(Candidate::Decide)),
+                Ok(false) => (),
+                Err(_) => {
+                    k.check_budget()?;
+                    heads.uncertain = true;
+                }
+            }
+        }
         let d = self.locals.len();
         while self.next < d {
             k.tick()?;
@@ -629,6 +650,7 @@ impl Candidate {
         goal: &Goal,
     ) -> Result<Option<(Id, Vec<Id>)>, String> {
         let (head, ty) = match *self {
+            Candidate::Decide => return Ok(Some((m.kernel().push(Decide), Vec::new()))),
             Candidate::Local(idx, ty) => {
                 let k = m.kernel();
                 (k.push(Var(idx)), k.weaken(ty, idx + 1)?)
@@ -685,11 +707,13 @@ fn select_clause(
         ApplicationPath::Draw(decoder, pool) => {
             decoder.split(k, choices.len());
             decoder.select(choices.len(), pool, |i, _| match choices[i] {
+                Candidate::Decide => "decide".into(),
                 Candidate::Local(j, _) => format!("hyp{}", goal.locals.len() - 1 - j),
                 Candidate::Object(id) => k.spelling(id).unwrap().to_string(),
             })
         }
         ApplicationPath::Replay(id) => choices.iter().position(|c| match *c {
+            Candidate::Decide => matches!(k.node(id), Decide),
             Candidate::Object(t) => t == id,
             Candidate::Local(i, _) => k.node(id) == Var(i),
         }),
@@ -714,7 +738,7 @@ fn resolve<T>(
             Default::default(),
             1,
             Height::Family,
-            None,
+            search.checked_proof,
         )],
         search,
         address,
@@ -817,6 +841,30 @@ fn schedule(m: &mut Matcher<'_>, task: &mut Work, todo: &mut Vec<Work>) -> Resul
     Ok(())
 }
 
+// The supplied projection is already elaborated. Remove its implicit
+// fields from the guide only. The replay must infer them itself.
+fn proof_arguments(k: &mut Kernel, head: Id, args: &mut Vec<Id>) -> Result<(), String> {
+    if !matches!(k.node(head), Const) {
+        return Err("not a constructor application".into());
+    }
+    let mut ty = k.constant_type(head);
+    let mut explicit = Vec::new();
+    for x in args.drain(..).rev() {
+        k.tick()?;
+        let ty_head = k.whnf(ty)?;
+        let Pi(_, _, body, binder) = k.node(ty_head) else {
+            return Err("bad projected proof spine".into());
+        };
+        if binder != Binder::Implicit {
+            explicit.push(x);
+        }
+        ty = k.subst(body, x)?;
+    }
+    explicit.reverse();
+    *args = explicit;
+    Ok(())
+}
+
 fn drive<T>(
     m: &mut Matcher<'_>,
     heads: &mut Heads<'_>,
@@ -899,6 +947,10 @@ fn drive<T>(
                             height,
                             wanted,
                             next: 0,
+                            decision: depth > 1
+                                && heads.decisions
+                                && m.kernel().comparison_head(family)
+                                && m.kernel().fixed_under(goal, 0),
                             probe: Probe::Fresh,
                         }));
                     } else {
@@ -943,6 +995,11 @@ fn drive<T>(
                                     &mut choices,
                                 )? =>
                             {
+                                if search.checked_proof.is_some()
+                                    && domains.len() != arguments.len()
+                                {
+                                    proof_arguments(m.kernel(), head, &mut arguments)?;
+                                }
                                 if wanted.is_some() && domains.len() != arguments.len() {
                                     break;
                                 }
@@ -1040,13 +1097,13 @@ fn path_family<T>(
     m: &mut Matcher<'_>,
     source: Candidates<'_>,
     goal: Id,
-    projected_facts: HashSet<Id>,
-    d: &mut Decoder,
-    pool: &mut Pool,
+    projected_facts: Option<HashSet<Id>>,
+    path: ApplicationPath<'_>,
     mut accept: impl FnMut(&mut Kernel, Id, Suggestion) -> Result<Option<T>, String>,
 ) -> Result<Option<T>, String> {
     let mut heads = Heads {
-        projected_facts,
+        decisions: projected_facts.is_none(),
+        projected_facts: projected_facts.unwrap_or_default(),
         uncertain: false,
         source,
         rest: source.objects.iter(),
@@ -1055,6 +1112,13 @@ fn path_family<T>(
     let mut pass = Frontier {
         depth: crate::lf::MAX_CHECK_DEPTH,
         ..Frontier::default()
+    };
+    let (d, pool) = match path {
+        ApplicationPath::Draw(d, pool) => (d, pool),
+        ApplicationPath::Replay(id) => {
+            pass.checked_proof = Some(id);
+            return m.attempt(|m| resolve(m, &mut heads, goal, &mut pass, None, &mut accept));
+        }
     };
     let found =
         m.attempt(|m| resolve(m, &mut heads, goal, &mut pass, Some((d, pool)), &mut accept))?;
@@ -1072,6 +1136,7 @@ fn solve_family<T>(
     mut accept: impl FnMut(&mut Kernel, Id, Suggestion) -> Result<Option<T>, String>,
 ) -> Result<Option<T>, String> {
     let mut heads = Heads {
+        decisions: true,
         projected_facts: HashSet::new(),
         uncertain: false,
         source,
@@ -1275,6 +1340,7 @@ pub(super) fn application(
     matching(k, |m| {
         m.attempt(|m| {
             let mut heads = Heads {
+                decisions: true,
                 projected_facts: HashSet::new(),
                 uncertain: false,
                 source,
@@ -1407,6 +1473,7 @@ fn claim_text(
 }
 
 pub enum Resolution {
+    ProjectedAlias,
     Answer(String),
     Rejected(String),
     FirstOrder,
@@ -1633,6 +1700,50 @@ fn projected_facts(
     Ok(facts)
 }
 
+// Follow one checked projection through the same candidate lists as
+// the LF draw. A failed or uncertain replay preserves the projection.
+pub(super) fn distinct_projection(
+    k: &mut Kernel,
+    query: &Query,
+    source: Candidates<'_>,
+    text: String,
+    proof: bool,
+    witness: bool,
+) -> Result<Option<String>, String> {
+    let limit = crate::lf::MAX_CHECK_DEPTH;
+    crate::lf_parse::distinct_answer(k, query, &text, |k, given, wanted| {
+        let output = if proof {
+            text.clone()
+        } else {
+            let claim = claim_text(k, given, query, &mut false, limit)?
+                .ok_or("unprintable checked answer")?;
+            if witness {
+                format!("{claim}\n  {text}")
+            } else {
+                format!("{claim}\n")
+            }
+        };
+        let replay = matching(k, |m| {
+            let goal = pattern_goal(m, query, query.root, TYPE, &mut HashMap::new(), limit)?;
+            path_family(
+                m,
+                source,
+                goal,
+                None,
+                ApplicationPath::Replay(wanted),
+                |k, conclusion, term| {
+                    let Some(claim) = claim_text(k, conclusion, query, &mut false, limit)? else {
+                        return Ok(None);
+                    };
+                    Ok(Some(format!("%check {} : {claim}\n", term.text)))
+                },
+            )
+        });
+        k.check_budget()?;
+        Ok((output, replay.unwrap_or(None)))
+    })
+}
+
 pub(crate) fn answer_with(
     k: &mut Kernel,
     objects: &[Id],
@@ -1663,14 +1774,20 @@ pub(crate) fn answer_with(
     }
     let mut hidden = false;
     let mut rejected = None;
-    let mut incomplete = !route.active || skip;
+    // A concrete call to a blocked predicate can still reduce in LF.
+    let alias = q.closed_alias;
+    let mut incomplete = (!route.active && alias.is_none()) || skip;
     let (name, arity) = program.canonical(name, args.len());
     let projected = || {
+        if let Some(a) = alias {
+            return a == crate::frontend::AliasRoute::Mixed;
+        }
         program
             .clauses
             .iter()
             .any(|c| program.admits(name, arity, c))
     };
+    let mut shared = false;
     if let Some((d, pool)) = &mut draw {
         // A projected clause can compute an answer that the LF matcher
         // cannot construct. Keep both searches on the same frontier.
@@ -1680,7 +1797,8 @@ pub(crate) fn answer_with(
         if projected() {
             d.split_at(k, *left, 2);
             match d.uniform(2, pool) {
-                Some(0) => (),
+                Some(0) => shared = alias.is_none(),
+                Some(_) if alias.is_some() => return Ok(Resolution::ProjectedAlias),
                 Some(_) => return Ok(Resolution::FirstOrder),
                 None => return Ok(Resolution::Answer(String::new())),
             }
@@ -1755,8 +1873,19 @@ pub(crate) fn answer_with(
                 };
                 match &mut draw {
                     Some((d, pool)) => {
-                        let facts = projected_facts(m.kernel(), program, q, name, arity)?;
-                        path_family(m, source, goal, facts, d, pool, accept)
+                        let facts = if shared {
+                            Some(projected_facts(m.kernel(), program, q, name, arity)?)
+                        } else {
+                            None
+                        };
+                        path_family(
+                            m,
+                            source,
+                            goal,
+                            facts,
+                            ApplicationPath::Draw(d, pool),
+                            accept,
+                        )
                     }
                     None => solve_family(m, source, goal, &mut incomplete, accept),
                 }

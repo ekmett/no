@@ -373,9 +373,18 @@ struct Site {
 // slot and argument position, never references to a temporary LF arena.
 pub type Returned = Vec<(Id, usize)>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AliasRoute {
+    // No written clause can solve this call directly.
+    Lf,
+    // Both LF resolution and the original spelling can contribute.
+    Mixed,
+}
+
 pub struct Query {
     pub returned: Returned,
     checked_head: bool,
+    pub closed_alias: Option<AliasRoute>,
     pub bindings: Vec<(String, Id)>,
     pub setup: Vec<Id>,
     pub nodes: Vec<Term>,
@@ -1308,6 +1317,7 @@ impl Query {
             pattern: None,
             forced: Vec::new(),
             checked_head: false,
+            closed_alias: None,
             returned: Returned::default(),
             public: Vec::new(),
             lists: Vec::new(),

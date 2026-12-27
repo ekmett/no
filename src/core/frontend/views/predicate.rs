@@ -363,6 +363,39 @@ impl Program {
             }
             available
         });
+        // A failed neutral projection does not prevent a concrete
+        // checked call from reducing in LF. Preserve the coverage block.
+        if !unsupported.is_empty() {
+            for i in 0..self.queries.len() {
+                k.tick()?;
+                let q = &self.queries[i];
+                if !q.checked_head || !q.setup.is_empty() || q.delayed.is_some() {
+                    continue;
+                }
+                let Term::Call(name, args) = &q.pattern()[q.root] else {
+                    continue;
+                };
+                if !unsupported.contains_key(name) || self.decisions.contains_key(name) {
+                    continue;
+                }
+                k.charge(q.pattern().len());
+                k.check_budget()?;
+                if !q
+                    .pattern()
+                    .iter()
+                    .all(|t| matches!(t, Term::Call(..) | Term::Num(_) | Term::Integer(_)))
+                {
+                    continue;
+                }
+                let key = (name.as_str(), args.len());
+                use crate::frontend::AliasRoute;
+                self.queries[i].closed_alias = Some(if active.contains(&key) {
+                    AliasRoute::Mixed
+                } else {
+                    AliasRoute::Lf
+                });
+            }
+        }
         self.resolution.retain(|_, ids| {
             ids.retain(|id| !covered.contains(id));
             !ids.is_empty()

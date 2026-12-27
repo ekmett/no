@@ -71,7 +71,8 @@ pub(super) fn path(
             let before = left;
             left = d.available(left);
             k.reserve_steps(0);
-            let target = if reconstruct {
+            let alias = matches!(resolved, relational::Resolution::ProjectedAlias);
+            let target = if reconstruct || alias {
                 solver::Output::Proof(k)
             } else if certify {
                 solver::Output::Certify(k, None)
@@ -86,10 +87,23 @@ pub(super) fn path(
             left = d.total(left);
             d.restore_slice(k);
             k.charge(before - left);
-            let text = answer?;
+            let mut text = answer?;
+            if alias && !text.is_empty() {
+                let source = crate::lf_parse::Candidates {
+                    objects,
+                    scope: &program.scope,
+                };
+                let Some(retained) =
+                    relational::distinct_projection(k, q, source, text, proof.is_some(), witness)?
+                else {
+                    return Ok(None);
+                };
+                text = retained;
+                left = k.remaining_steps();
+            }
             // A failed reconstruction rejects this candidate while
             // earlier choices are still live, before publishing it.
-            if !census && proof.is_some() && typed && !text.is_empty() {
+            if !alias && !census && proof.is_some() && typed && !text.is_empty() {
                 crate::lf_parse::check_answer(k, q, &text)?;
             }
             text
