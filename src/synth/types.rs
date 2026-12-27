@@ -84,9 +84,27 @@ struct TypeNames {
     functions: Vec<(Id, Id)>,
 }
 
-// Each visible operand can be an atom or a single application spine.
-// Only the latter's own operands must be atomic. The incoming request
-// and all its operands share this decoder and depth allowance.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Arguments {
+    Any,
+    Atomic,
+    NeedsCall,
+}
+
+enum Operand {
+    Ready(Id, Id),
+    Apply(Id, Id, Option<Arguments>),
+}
+
+struct Call {
+    head: Id,
+    body: Id,
+    goal: Option<Id>,
+    args: Arguments,
+}
+
+// Every application, including those nested inside a computed
+// index, shares the same decoder and depth allowance.
 struct IndexDraw<'a> {
     names: &'a TypeNames,
     depth: usize,
@@ -106,18 +124,18 @@ impl IndexDraw<'_> {
         !self.d.defer(*self.remaining)
     }
 
-    fn operand(
+    fn choose(
         &mut self,
         k: &mut crate::lf::Kernel,
         domain: Option<Id>,
         allow_call: bool,
-    ) -> Result<Option<(Id, Id)>, String> {
+    ) -> Result<Option<Operand>, String> {
         if domain == Some(TYPE) {
             let atoms = &self.names.atoms;
             return Ok(self
                 .d
                 .lf_uniform(k, atoms.len(), self.pool)
-                .map(|i| (atoms[i], TYPE)));
+                .map(|i| Operand::Ready(atoms[i], TYPE)));
         }
         let args = if let Some(want) = domain {
             self.matching.clear();
@@ -138,46 +156,92 @@ impl IndexDraw<'_> {
         let Some(i) = self.d.lf_uniform(k, count, self.pool) else {
             return Ok(None);
         };
-        if let Some(&arg) = args.get(i) {
-            return Ok(Some(arg));
+        if let Some(&(term, ty)) = args.get(i) {
+            return Ok(Some(Operand::Ready(term, ty)));
         }
-        self.application(k, domain)
-    }
-
-    fn application(
-        &mut self,
-        k: &mut crate::lf::Kernel,
-        domain: Option<Id>,
-    ) -> Result<Option<(Id, Id)>, String> {
         let functions = &self.names.functions;
         let Some(i) = self.d.lf_uniform(k, functions.len(), self.pool) else {
             return Ok(None);
         };
-        let (mut term, mut ty) = functions[i];
-        while let Pi(_, dom, body, Binder::Named(_) | Binder::Arrow) = k.node(ty) {
-            k.tick()?;
-            if !self.spend() {
-                return Ok(None);
-            }
-            let Some((arg, _)) = self.operand(k, Some(dom), false)? else {
-                return Ok(None);
+        let (head, ty) = functions[i];
+        Ok(Some(Operand::Apply(head, ty, None)))
+    }
+
+    // A frame is one paid application awaiting its operand. The
+    // dependent result determines the next domain only on return.
+    fn operand(
+        &mut self,
+        k: &mut crate::lf::Kernel,
+        mut want: Option<Id>,
+    ) -> Result<Option<(Id, Id)>, String> {
+        let mut pending: Vec<Call> = Vec::new();
+        let mut next = self.choose(k, want, true)?;
+        while let Some(step) = next {
+            next = match step {
+                Operand::Apply(head, ty, args) => {
+                    let Pi(_, dom, body, Binder::Named(_) | Binder::Arrow) = k.node(ty) else {
+                        return Ok(None);
+                    };
+                    k.tick()?;
+                    if !self.spend() {
+                        return Ok(None);
+                    }
+                    // A multi-argument function gets one branch for
+                    // all atomic tuples, so their combined mass does
+                    // not shrink exponentially with arity. A nested
+                    // call discharges the other branch's requirement.
+                    let args = if let Some(args) = args {
+                        args
+                    } else {
+                        if let Some(parent) = pending.last_mut() {
+                            parent.args = Arguments::Any;
+                        }
+                        if matches!(k.node(body), Pi(_, _, _, Binder::Named(_) | Binder::Arrow)) {
+                            match self.d.lf_uniform(k, 2, self.pool) {
+                                Some(0) => Arguments::Atomic,
+                                Some(_) => Arguments::NeedsCall,
+                                None => return Ok(None),
+                            }
+                        } else {
+                            Arguments::Any
+                        }
+                    };
+                    pending.push(Call {
+                        head,
+                        body,
+                        goal: want,
+                        args,
+                    });
+                    want = Some(dom);
+                    self.choose(k, want, args != Arguments::Atomic)?
+                }
+                Operand::Ready(arg, ty) => {
+                    let Some(call) = pending.pop() else {
+                        return Ok(Some((arg, ty)));
+                    };
+                    let term = k.push(App(call.head, arg));
+                    let ty = k.subst(call.body, arg)?;
+                    want = call.goal;
+                    let fits = match want {
+                        Some(target) => k.equal_at(ty, target, self.depth)?,
+                        None => true,
+                    };
+                    let mut apply = !fits || call.args == Arguments::NeedsCall;
+                    // A partial function may itself be the requested index.
+                    if !apply && matches!(k.node(ty), Pi(_, _, _, Binder::Named(_) | Binder::Arrow))
+                    {
+                        let Some(i) = self.d.lf_uniform(k, 2, self.pool) else {
+                            return Ok(None);
+                        };
+                        apply = i != 0;
+                    }
+                    Some(if apply {
+                        Operand::Apply(term, ty, Some(call.args))
+                    } else {
+                        Operand::Ready(term, ty)
+                    })
+                }
             };
-            term = k.push(App(term, arg));
-            ty = k.subst(body, arg)?;
-            if let Some(want) = domain {
-                if !k.equal_at(ty, want, self.depth)? {
-                    continue;
-                }
-            }
-            // A partial function may itself be the requested index.
-            if matches!(k.node(ty), Pi(_, _, _, Binder::Named(_) | Binder::Arrow)) {
-                match self.d.lf_uniform(k, 2, self.pool) {
-                    Some(0) => (),
-                    Some(_) => continue,
-                    None => return Ok(None),
-                }
-            }
-            return Ok(Some((term, ty)));
         }
         Ok(None)
     }
@@ -324,8 +388,7 @@ impl Search<'_> {
                     domain
                 };
                 let open = infer && !m.kernel().fixed_under(domain, depth);
-                let Some((arg, ty)) = draw.operand(m.kernel(), (!open).then_some(domain), true)?
-                else {
+                let Some((arg, ty)) = draw.operand(m.kernel(), (!open).then_some(domain))? else {
                     return Ok(None);
                 };
                 if open && !matches!(m.constrain(domain, ty, depth), Ok(true)) {
@@ -354,7 +417,7 @@ impl Search<'_> {
                 }
                 Some(_) => {
                     // Larger terms and forms outside this grammar (e.g.
-                    // nested index applications) remain an open obligation.
+                    // dependent product types) remain an open obligation.
                     d.unresolved();
                     return Ok(None);
                 }

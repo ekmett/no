@@ -1854,8 +1854,9 @@ Size-zero choices keep their intervals.
 The arguments are chosen in order. They can be local variables, object
 names available to search, or nullary types at a `type` parameter.
 An object index can also apply a visible function to such arguments.
-For example, `tag (f x)` spends an extra step for `f x`. The function
-may take several explicit arguments, each costing a step. Search
+For example, `tag (f x)` spends an extra step for `f x`. Calls can
+nest, so `tag (f (g x))` spends three steps in all. A function may
+take several explicit arguments, each costing a step. Search
 follows this branch only after choosing to build an application.
 Introducing it can change the addresses of the atomic alternatives.
 In `family : (0 i : a) -> p i -> type`, selecting `x` for `i` makes the
@@ -1870,8 +1871,8 @@ choice to the address.
 
 Search can try the current size or move to the next. Going beyond
 the remaining depth leaves an `unresolved` branch, even if another
-branch succeeded. Dependent products and nested calls such as
-`tag (f (g x))` can still be inferred or supplied by hand.
+branch succeeded. Dependent products can still be inferred or
+supplied by hand.
 
 #### Choosing a class carrier
 

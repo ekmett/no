@@ -2175,6 +2175,40 @@ later : requires chosen = ok
         select(*forced(functions + tag, "tag (f x)"), 3)
         select(*forced(functions + "tag : {0 t : type}. t -> type\n", "tag (f x)"), 4)
         select(*forced(base, "p (g u)", "(0 g : a -> a, 0 u : a) -> out", "g u => "), 3)
+        # The index consumes one step per application, including inside
+        # the operand that determines a hidden type parameter.
+        select(*forced(functions + "g : a -> a\n" + tag, "tag (f (g x))"), 4)
+        select(*forced(functions + "tag : {0 t : type}. t -> type\n",
+                       "tag {a} (f (f x))"), 5)
+        select(*forced("a : type\nx : a\nf : a -> a -> a -> a\n" + tag, "tag (f x x x)"), 5)
+
+        # Three steps after make and tag admit exactly these indices.
+        # The binary function can nest a call on either side. Compare
+        # graph multisets so the flat tuple cannot appear twice.
+        mixed = """a : type
+x : a
+f : a -> a -> a
+g : a -> a
+tag : a -> type
+out : type
+make : {0 t : type}. out
+%synth chosen : out
+"""
+        rows = run(mixed, "--synth-depth", "5", "--bit-depth", "16", "--steps", "10000000")
+        assert "budget_exhausted" not in rows
+        wanted = []
+        for arg in ("x", "(g x)", "(g (g x))", "(g (g (g x)))", "(f x x)",
+                    "(f (g x) x)", "(f x (g x))", "(g (f x x))"):
+            proof.write_text(f"chosen = make {{tag {arg}}}\n")
+            wanted.append(subprocess.check_output([checker, "--compile-proof", proof, file],
+                                                  text=True, timeout=15).splitlines())
+        # A top-level tag here has only names and applications, with
+        # no type connective outside the index.
+        tagged = re.compile(r"\bmake\s*\{[\s(]*tag\b[\w\s()']+\}\s*$")
+        reached = [run(mixed, "--synth-depth", "5", "--range", "--bits", bounded(row)[0],
+                       "--proof-graph") for row in rows if tagged.search(row)]
+        assert sorted(reached) == sorted(wanted)
+
         # There is no atom of type b. The first operand fixes the
         # second domain and each operand costs one application.
         chain = ("a : type\nx : a\nb : type\nq : a -> type\nv : q x\n"
