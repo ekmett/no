@@ -743,6 +743,28 @@ with tempfile.TemporaryDirectory() as d:
     proof.write_text(run("--proof-graph", sample))
     run("--verify-proof", proof, sample)
 
+    # Both applications share a forced prefix. The doubling check
+    # can exhaust their first slices. A resumed rejection is still
+    # local to its address, since a scalar outside these choices works.
+    aliases = "b0 : type = a\n" + "".join(f"b{i+1} : type = b{i}\n" for i in range(3))
+    objects = "".join(f"z{i} : b3\n" for i in range(8))
+    sample.write_text("a : type\nelt : a\ntoken : a -> type\nalias : type = nat\n"
+                      "source : type\nmore : source -o token elt\n"
+                      "pack : {0 t : a}. token t -o alias\nstart0 : source\nstart1 : source\n"
+                      + aliases + objects + "%synth chosen : nat\n"
+                      "f : nat -> nat = i => add i i\n"
+                      "%check decide : lt (f (f (f (f (f (f 0)))))) 1\n"
+                      "mark : nat -> type\nzero : mark 0\n%check zero : mark (f chosen)\n")
+    proof.write_text("chosen = 0\n")
+    run("--verify-proof", proof, sample)
+    result = subprocess.run([no, "--proof", sample], text=True, capture_output=True,
+                            stdin=subprocess.DEVNULL, cwd=root, timeout=10)
+    if result.returncode == 0:
+        proof.write_text(result.stdout)
+        run("--verify-proof", proof, sample)
+    else:
+        assert result.returncode == 2 and not result.stdout and "unresolved" in result.stderr, result
+
     # Two fills give three derivations of p 1, one of p 2 and two
     # failed intervals. The public draw agrees with two direct facts.
     sample = root / "answers.no"

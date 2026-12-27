@@ -149,6 +149,7 @@ pub(crate) struct PathPrefix {
     effort: usize,
     height: usize,
     incomplete: bool,
+    uncovered: bool,
 }
 impl PathPrefix {
     pub(crate) fn len(&self) -> usize {
@@ -311,6 +312,7 @@ impl Decoder {
             effort,
             height: self.height,
             incomplete: self.incomplete,
+            uncovered: self.uncovered,
         })
     }
 
@@ -365,6 +367,7 @@ impl Decoder {
         self.used = used;
         self.range = Some(range);
         self.incomplete = prefix.incomplete;
+        self.uncovered = prefix.uncovered;
         true
     }
 
@@ -1464,12 +1467,16 @@ fn seek_replays_the_current_cylinder_and_grant() -> Result<(), String> {
     let (mut again, mut k) = start("", FIRST, 5)?;
     again.begin_prefix();
     assert_eq!(target, follow(&mut again, &mut k, [1, 3]));
+    // An unrepresented scalar sibling survives a yield. A failed
+    // seek must neither import nor consume this coverage fact.
+    again.mark_uncovered();
     let saved = again.path_prefix(&k, &mut prior).unwrap();
     // A compatible but undecided address must still use the fresh hint.
     let (mut partial, mut k) = start("1", FIRST, 5)?;
     assert!(!partial.seek(&saved, &mut k, 1));
     assert_eq!(k.remaining_steps(), CEILING - 1);
     assert_eq!(partial.used, 0);
+    assert!(!partial.uncovered);
 
     // A sibling disagrees only at the second split. Both inspections
     // cost work, while the original cylinder remains available.
@@ -1477,19 +1484,23 @@ fn seek_replays_the_current_cylinder_and_grant() -> Result<(), String> {
     assert!(!sibling.seek(&saved, &mut k, 2));
     assert_eq!(k.remaining_steps(), CEILING - 2);
     assert_eq!(sibling.used, 0);
+    assert!(!sibling.uncovered);
     assert_ne!(follow(&mut sibling, &mut k, [1, 3]), target);
     let (mut scarce, _) = start("0110000", FIRST, 5)?;
     let mut left = Kernel::new(2);
     assert!(!scarce.seek(&saved, &mut left, 2));
     assert_eq!(left.remaining_steps(), 2);
+    assert!(!scarce.uncovered);
 
     // This cylinder forces both splits and leaves one bit for a later choice.
     let key = "100100";
     let grant = 4 * FIRST;
     let (mut warm, mut k) = start(key, grant, 4)?;
     assert!(!warm.seek(&saved, &mut k, 2));
+    assert!(!warm.uncovered);
     warm.height = 6;
     assert!(warm.seek(&saved, &mut k, 2));
+    assert!(warm.uncovered && !warm.incomplete);
     let (mut cold, mut other) = start(key, grant, 6)?;
     assert_eq!(follow(&mut cold, &mut other, [0, 0]), target);
     assert_eq!(warm.quantum, cold.quantum);
