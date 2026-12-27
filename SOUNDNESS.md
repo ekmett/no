@@ -1359,7 +1359,7 @@ before it requests proof bytes.
 
 For a single file, the [sequence selector](formal/LFSequencePlan.lean)
 recognizes several binding goals or a sequence ending in one or more
-ground typed queries. A query can stand alone. Once the source selects
+typed queries. A query can stand alone. Once the source selects
 this route, a planning failure ends that request. Other files keep the
 earlier routes. The sequence plan includes the original
 UTF-8 source, including prose, and a syntax marker. The compiler checks
@@ -1368,21 +1368,26 @@ for each goal before seeing any graph or proof.
 
 The [sequence bound](formal/GoldSequenceSound.lean) concerns simultaneous
 inhabitation under the declared assumptions. One checked assignment
-determines the terms for all bindings and queries. Each binding checks
-in its declaration prefix. Each query checks in the completed signature
-with those same bodies available for conversion. Query proofs add no
-definitions. Every term starts and ends with empty linear resources.
-The verdict leaves the terms open.
+determines a term for each binding and a closed goal with its proof
+term for each query. Each binding checks in its declaration prefix.
+Every query uses the same completed signature. Its goal must realize
+the source pattern, including repeated variables, and its proof must
+check at that goal. Query proofs add no definitions. Every term starts
+and ends with empty linear resources. The verdict leaves the chosen
+instances and proofs open.
 If the plan has no satisfying assignment, the observer bound applies
 to acceptance itself. An empty finite search space need not rule out
 an LF term outside the plan.
 
 Both modes use the original [choice plan](formal/ChoiceReady.lean),
 which meets the padded size limits with cap zero. For issuance, a
-supplied graph must check in full and its ordered terms must match
-the selected candidates exactly. Failure never triggers search for a
-replacement. Without a graph, the bounded solver must supply a checked
-assignment. Exhausting its budget leaves feasibility open.
+supplied graph must check in full. Its ordered goals and terms must
+both match the selected candidates exactly. Repeated variable positions
+in an offered fact must agree syntactically before the typed pattern
+check. A convertible instance can pass public graph replay and still
+fail projection. Failure never triggers search for a replacement.
+Without a graph, the bounded solver must supply a checked assignment.
+Exhausting its budget leaves feasibility open.
 
 For imports, ordinary definitions or classes, fix the entire
 [snapshot](formal/ModuleSnapshot.lean). It contains the entry and at

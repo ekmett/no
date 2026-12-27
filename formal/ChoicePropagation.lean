@@ -17,10 +17,10 @@ inductive Outcome (ns : List Nat) (ts : List Observation) where
 namespace Propagation
 variable {ns js : List Nat} {ts : List Observation} {a b : Endpoint}
 
-private def EqualAt (ns : List Nat) (ts : List Observation) (a b : Endpoint) :=
+def EqualAt (ns : List Nat) (ts : List Observation) (a b : Endpoint) :=
   ∀ js, Valid ns ts js → ∃ k, a.lookup js = some k ∧ b.lookup js = some k
 
-private theorem EqualAt.symm (eq : EqualAt ns ts a b) : EqualAt ns ts b a := by
+theorem EqualAt.symm (eq : EqualAt ns ts a b) : EqualAt ns ts b a := by
   intro js ok
   obtain ⟨k,h,l⟩ := eq js ok
   exact ⟨k,l,h⟩
@@ -31,14 +31,14 @@ private theorem readLabel {k : Nat} (h : a.lookup js = some k) :
 
 -- Arcs carry their own justification. A dead end can refute a seed
 -- even if the graph builder has missed other constraints.
-private structure Arc (ns : List Nat) (ts : List Observation) where
+structure Arc (ns : List Nat) (ts : List Observation) where
   src : Nat
   dst : Nat
   next : Nat → Option Nat
   force : ∀ js, Valid ns ts js → ∀ j, js[src]? = some j →
     ∃ k, next j = some k ∧ js[dst]? = some k
 
-private def pin (eq : EqualAt ns ts a b) (c : Nat) (same : ∀ x ∈ a.labels, x = c) :
+def pin (eq : EqualAt ns ts a b) (c : Nat) (same : ∀ x ∈ a.labels, x = c) :
     Arc ns ts :=
   let labels := b.labels.toArray
   ⟨b.row,b.row,fun j => if labels[j]? = some c then some j else none,by
@@ -50,11 +50,11 @@ private def pin (eq : EqualAt ns ts a b) (c : Nat) (same : ∀ x ∈ a.labels, x
     cases same k (List.mem_of_getElem? u)
     exact ⟨j,by simp [labels,w],pick⟩⟩
 
-private inductive Kind (xs : List Nat) where
+inductive Kind (xs : List Nat) where
   | constant (c : Nat) (same : ∀ x ∈ xs, x = c)
   | unique (inv : TreeMap Nat Nat) (back : ∀ i k : Nat, xs[i]? = some k → inv[k]? = some i)
 
-private def classify (xs : List Nat) : Option (Kind xs) := do
+def classify (xs : List Nat) : Option (Kind xs) := do
   let c ← xs.head?
   if h : xs.all (· == c) then
     return .constant c (by simpa [List.all_eq_true] using h)
@@ -65,7 +65,7 @@ private def classify (xs : List Nat) : Option (Kind xs) := do
       beq_iff_eq.mp (List.all_eq_true.mp h (k,i) (List.mem_zipIdx_iff_getElem?.mpr hk)))
   none
 
-private def link (eq : EqualAt ns ts a b) (inv : TreeMap Nat Nat)
+def link (eq : EqualAt ns ts a b) (inv : TreeMap Nat Nat)
     (back : ∀ i k : Nat, b.labels[i]? = some k → inv[k]? = some i) : Arc ns ts :=
   let labels := a.labels.toArray
   ⟨a.row,b.row,fun j => labels[j]?.bind (fun k => inv[k]?),by
@@ -76,13 +76,13 @@ private def link (eq : EqualAt ns ts a b) (inv : TreeMap Nat Nat)
     cases Option.some.inj (pick.symm.trans u)
     exact ⟨q,by simp [labels,v,back q k x],w⟩⟩
 
-private abbrev Graph (ns : List Nat) (ts : List Observation) :=
+abbrev Graph (ns : List Nat) (ts : List Observation) :=
   TreeMap Nat (List (Arc ns ts))
 
-private def post (g : Graph ns ts) (e : Arc ns ts) :=
+def post (g : Graph ns ts) (e : Arc ns ts) :=
   g.insert e.src (e :: g[e.src]?.getD [])
 
-private def graph (ns : List Nat) (ts : List Observation) : Option (Graph ns ts) :=
+def graph (ns : List Nat) (ts : List Observation) : Option (Graph ns ts) :=
   ts.attach.foldlM (init := ∅) fun g ⟨t,mem⟩ => do
     have eq : EqualAt ns ts t.left t.right := fun _ ok => ok.2 t mem
     -- A constant side pins the opposite label, regardless of how many
@@ -96,19 +96,19 @@ private def graph (ns : List Nat) (ts : List Observation) : Option (Graph ns ts)
 
 -- Each trial is independent. In particular, an earlier component's
 -- chosen values are never hypotheses in a later refutation.
-private structure Fact (P : List Nat → Prop) where
+structure Fact (P : List Nat → Prop) where
   row : Nat
   digit : Nat
   holds : ∀ js, P js → js[row]? = some digit
 
-private inductive Stop (P : List Nat → Prop) where
+inductive Stop (P : List Nat → Prop) where
   | conflict (left : Nat) (no : ∀ js, ¬P js)
   | exhausted
   | failed
 
 variable {P : List Nat → Prop}
 
-private def follow (valid : ∀ js, P js → Valid ns ts js)
+def follow (valid : ∀ js, P js → Valid ns ts js)
     (x : Fact P) (e : Arc ns ts) (left : Nat) : Except (Stop P) (Fact P) :=
   if same : x.row = e.src then
     match h : e.next x.digit with
@@ -124,13 +124,13 @@ private def follow (valid : ∀ js, P js → Valid ns ts js)
         exact found⟩
   else .error .failed
 
-private inductive Job (ns : List Nat) (ts : List Observation) (P : List Nat → Prop) where
+inductive Job (ns : List Nat) (ts : List Observation) (P : List Nat → Prop) where
   | assign (x : Fact P)
   | visit (x : Fact P) (edges : List (Arc ns ts))
 
 -- One unit per job, including reassignments from cycles and parallel
 -- edges. Only a first assignment schedules the outgoing edges.
-private def walk (g : Graph ns ts) (valid : ∀ js, P js → Valid ns ts js)
+def walk (g : Graph ns ts) (valid : ∀ js, P js → Valid ns ts js)
     (seen : TreeMap Nat (Fact P)) (todo : List (Job ns ts P)) (fuel : Nat) :
     Except (Stop P) (TreeMap Nat (Fact P) × Nat) :=
   match todo,fuel with
@@ -152,7 +152,7 @@ private def walk (g : Graph ns ts) (valid : ∀ js, P js → Valid ns ts js)
     | .error stop => .error stop
     | .ok y => walk g valid seen (.assign y :: .visit x es :: jobs) n
 
-private theorem options (ok : ChoiceTape.Within ns js) {row width : Nat}
+theorem options (ok : ChoiceTape.Within ns js) {row width : Nat}
     (atRow : ns[row]? = some width) : ∃ j ∈ List.range width, js[row]? = some j := by
   induction ok generalizing row with
   | nil => contradiction
@@ -162,9 +162,9 @@ private theorem options (ok : ChoiceTape.Within ns js) {row width : Nat}
       exact ⟨_,List.mem_range.mpr lt,rfl⟩
     · exact ih atRow
 
-private abbrev Picks := TreeMap Nat Nat
+abbrev Picks := TreeMap Nat Nat
 
-private def component (g : Graph ns ts) (done : Picks) (row : Nat) (fuel : Nat)
+def component (g : Graph ns ts) (done : Picks) (row : Nat) (fuel : Nat)
     (digits : List Nat)
     (cover : ∀ js, Valid ns ts js → ∃ j ∈ digits, js[row]? = some j) :
     Except (Stop (Valid ns ts)) (Picks × Nat) :=
@@ -192,7 +192,7 @@ private def component (g : Graph ns ts) (done : Picks) (row : Nat) (fuel : Nat)
 -- row is expanded at most d times and each outgoing arc is visited
 -- at most d times. Charge d to that row's width and d per arc to its
 -- source label list, counted separately for every observation.
-private def search (g : Graph ns ts) (fuel : Nat) :
+def search (g : Graph ns ts) (fuel : Nat) :
     Except (Stop (Valid ns ts)) (Picks × Nat) :=
   let roots := ns.zipIdx.attach.mergeSort (fun x y => x.val.1 ≤ y.val.1)
   roots.foldlM (init := (∅,fuel)) fun state root =>
@@ -208,7 +208,7 @@ def checked (ns : List Nat) (ts : List Observation) (js : List Nat) : Outcome ns
     .found js (by simpa [Valid,picks,List.all_eq_true,range_iff,agrees_iff] using ok)
   else .failed
 
-private def finish (ns : List Nat) (ts : List Observation) (done : Picks) : Outcome ns ts :=
+def finish (ns : List Nat) (ts : List Observation) (done : Picks) : Outcome ns ts :=
   match (List.range ns.length).mapM (fun i => done[i]?) with
   | none => .failed
   | some js => checked ns ts js

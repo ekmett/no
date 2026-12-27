@@ -40,16 +40,16 @@ theorem once {n a b : Nat} (ha : a < n) (hb : b < n) :
 -- Reserve for indexing the labels and visiting each bit of each
 -- endpoint occurrence. Count both ends even on a self observation.
 -- The exact-cover solver separately charges for its actual matrix.
-private def preparation (ns : List Nat) (ts : List Observation) :=
+def preparation (ns : List Nat) (ts : List Observation) :=
   let sizes := ns.toArray
   ts.foldl (fun work t =>
     let occurrences := t.width sizes
     let bits := width occurrences
     work + 1 + bits + occurrences * (4 + 3*bits)) (3*ns.length + 3*ns.sum)
 
-private abbrev Reads := Array (List Nat)
+abbrev Reads := Array (List Nat)
 
-private def emit (ranks : TreeMap Nat Nat) (offsets : Array Nat) (start bits : Nat)
+def emit (ranks : TreeMap Nat Nat) (offsets : Array Nat) (start bits : Nat)
     (e : Endpoint) (flip : Bool) (reads : Reads) : Reads := Id.run do
   let mut out := reads
   let mut pos := offsets[e.row]?.getD 0
@@ -61,17 +61,19 @@ private def emit (ranks : TreeMap Nat Nat) (offsets : Array Nat) (start bits : N
     pos := pos + 1
   return out
 
+def ranks (labels : List Nat) : TreeMap Nat Nat :=
+  labels.foldl (fun (m : TreeMap Nat Nat) k => m.insertIfNew k m.size) ∅
+
 -- Rank only keys present in this observation. Its bit column is
 -- covered by the left endpoint on one and the right endpoint on zero.
 -- Unequal bits leave a hole or a double use. Keep duplicate reads so
 -- the same rule applies when the two endpoints select the same row.
-private def matrix (ns : List Nat) (ts : List Observation) : Nat × Ports := Id.run do
+def matrix (ns : List Nat) (ts : List Observation) : Nat × Ports := Id.run do
   let offsets := (starts 0 ns).toArray
   let mut reads : Reads := Array.replicate ns.sum []
   let mut cols := 0
   for t in ts do
-    let ranks := (t.left.labels ++ t.right.labels).foldl
-      (fun (m : TreeMap Nat Nat) k => m.insertIfNew k m.size) ∅
+    let ranks := ranks (t.left.labels ++ t.right.labels)
     let bits := width ranks.size
     reads := emit ranks offsets cols bits t.left false reads
     reads := emit ranks offsets cols bits t.right true reads
@@ -83,17 +85,20 @@ private def matrix (ns : List Nat) (ts : List Observation) : Nat × Ports := Id.
     start := start+n
   return (cols,ports.toList)
 
+def review (ns : List Nat) (ts : List Observation) : Replay :=
+  let k := ns.length
+  ⟨k*(4+k.log2) + ts.length + budget ns ts, fun cover =>
+    match Propagation.checked ns ts (recover cover) with
+    | .found .. => true
+    | _ => false⟩
+
 -- Reserve the sort, tuple scan and original label lookups on every
 -- complete trial. A rejected proposal resumes the pending alternatives.
-private def propose (ns : List Nat) (ts : List Observation) (fuel : Nat) : Outcome ns ts :=
+def propose (ns : List Nat) (ts : List Observation) (fuel : Nat) : Outcome ns ts :=
   let work := preparation ns ts
   if work ≤ fuel then
     let (n,ps) := matrix ns ts
-    let k := ns.length
-    let replay : Replay := ⟨k*(4+k.log2) + ts.length + budget ns ts, fun cover =>
-      match Propagation.checked ns ts (recover cover) with
-      | .found .. => true
-      | _ => false⟩
+    let replay := review ns ts
     let branch := fun n ports left => walk n left left [.split (initial n ports)] (some replay)
     match searchWith branch n [ps] 0 (fuel-work) with
     | .found p => Propagation.checked ns ts p.choices

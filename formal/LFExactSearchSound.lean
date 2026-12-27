@@ -59,8 +59,24 @@ private theorem usable {cols : List Nat} {xs : List Row} (nd : cols.Nodup)
   exact fun _ h => perm.subset
     (List.mem_append_right _ (List.mem_append_left _ h))
 
-private def Feasible (n : Nat) (b : Board) :=
-  ∃ xs, Covers n b.cols b.rows xs
+-- Selection can reorder rows. Track an actual completing multiset
+-- which passes the terminal test in every order, including the rows
+-- already picked. A replay may distinguish equal-column alternatives.
+private def Feasible (n : Nat) (b : Board) (test : Option Replay) :=
+  ∃ xs, Covers n b.cols b.rows xs ∧
+    ∀ ys, ys.Perm (xs ++ b.picked) → test.all (fun r => r.accept ys)
+
+private def alternatives (test : Option Replay) (n k : Nat) (rows : List Row) :=
+  if test.isSome then (candidates n k rows).map Prod.snd else options n k rows
+
+variable {test : Option Replay}
+
+private theorem available (hit : r ∈ alternatives test n k rows) : r ∈ rows := by
+  cases test with
+  | none => exact member hit
+  | some =>
+    obtain ⟨⟨_,_⟩,mem,rfl⟩ := List.mem_map.mp hit
+    exact (candidate.mp mem).1
 
 private structure Good (n : Nat) (cols : List Nat) (all : List Row) (b : Board) : Prop where
   distinct : b.cols.Nodup
@@ -99,60 +115,89 @@ private theorem init_good (n : Nat) (ps : Ports) :
 
 -- A solution must use the chosen column. After moving the row that
 -- supplies it to the front, all remaining rows survive the deletion.
-private theorem choose (h : Good n cols all b) (yes : Feasible n b) (hk : k ∈ b.cols) :
-    ∃ q ∈ options n k b.rows, Feasible n (b.take n q) := by
-  obtain ⟨xs,subset,perm⟩ := yes
+private theorem choose (h : Good n cols all b) (yes : Feasible n b test) (hk : k ∈ b.cols) :
+    ∃ q ∈ alternatives test n k b.rows, Feasible n (b.take n q) test := by
+  obtain ⟨xs,⟨subset,perm⟩,passes⟩ := yes
   obtain ⟨r,mem,has⟩ := List.mem_flatMap.mp (perm.mem_iff.mpr hk)
-  obtain ⟨q,hit,same⟩ := covers_pivot (subset mem) has
+  have pick : ∃ q ∈ alternatives test n k b.rows,
+      q.cols n = r.cols n ∧ (test.isSome → q = r) := by
+    cases test with
+    | some _ =>
+      exact ⟨r,List.mem_map.mpr ⟨_,candidate.mpr ⟨subset mem,has,rfl⟩,rfl⟩,rfl,fun _ => rfl⟩
+    | none =>
+      obtain ⟨q,hit,same⟩ := covers_pivot (subset mem) has
+      exact ⟨q,hit,same,by simp⟩
+  obtain ⟨q,hit,same,retained⟩ := pick
   obtain ⟨_,once,sub⟩ := h.choices r (subset mem)
   obtain ⟨before,after,rfl⟩ := List.append_of_mem mem
   have first : (r.cols n ++ (before ++ after).flatMap (Row.cols n)).Perm b.cols := by
     simp only [List.flatMap_append,List.flatMap_cons] at perm ⊢
     rw [← List.append_assoc] at perm ⊢
     exact (List.perm_append_comm.append_right _).trans perm
-  refine ⟨q,hit,before ++ after,?_⟩
-  simp only [Covers,Board.take,remove_eq,same]
-  constructor
-  · intro x hx
-    have part : x ∈ before ++ r::after := by
-      rcases List.mem_append.mp hx with l|z
-      · exact List.mem_append_left _ l
-      · exact List.mem_append_right _ (List.mem_cons_of_mem _ z)
-    refine List.mem_filter.mpr ⟨subset part,decide_eq_true ?_⟩
-    intro j hj clash
-    have disjoint := (List.nodup_append.mp (first.symm.nodup h.distinct)).2.2
-    exact disjoint _ clash _ (List.mem_flatMap.mpr ⟨x,hx,hj⟩) rfl
-  · exact (List.perm_append_left_iff _).mp
-      (first.trans (partition h.distinct once sub).symm)
+  refine ⟨q,hit,before ++ after,?_,?_⟩
+  · simp only [Covers,Board.take,remove_eq,same]
+    constructor
+    · intro x hx
+      have part : x ∈ before ++ r::after := by
+        rcases List.mem_append.mp hx with l|z
+        · exact List.mem_append_left _ l
+        · exact List.mem_append_right _ (List.mem_cons_of_mem _ z)
+      refine List.mem_filter.mpr ⟨subset part,decide_eq_true ?_⟩
+      intro j hj clash
+      have disjoint := (List.nodup_append.mp (first.symm.nodup h.distinct)).2.2
+      exact disjoint _ clash _ (List.mem_flatMap.mpr ⟨x,hx,hj⟩) rfl
+    · exact (List.perm_append_left_iff _).mp
+        (first.trans (partition h.distinct once sub).symm)
+  intro ys order
+  cases test with
+  | none => rfl
+  | some replay =>
+    cases retained rfl
+    apply passes
+    change ys.Perm (before ++ after ++ r::b.picked) at order
+    rw [List.append_assoc] at order ⊢
+    exact order.trans (List.Perm.append_left before List.perm_middle)
 
 private theorem init_possible {ps : Ports} {xs : List Row}
-    (full : Covers n (List.range (n+ps.length)) (matrix ps) xs) :
-    Feasible n (initial n ps) := by
+    (full : Covers n (List.range (n+ps.length)) (matrix ps) xs)
+    (passes : ∀ ys, ys.Perm xs → test.all (fun r => r.accept ys)) :
+    Feasible n (initial n ps) test := by
   obtain ⟨part,perm⟩ := full
-  exact ⟨xs,fun _ h => (clean_mem n).mpr ⟨part h,usable List.nodup_range perm h⟩,perm⟩
+  refine ⟨xs,⟨fun _ h => (clean_mem n).mpr ⟨part h,usable List.nodup_range perm h⟩,perm⟩,?_⟩
+  simpa [initial] using passes
 
 private def Ready (n : Nat) (cols : List Nat) (all : List Row) : Task → Prop
   | .split s => Good n cols all s
   | .choose s xs => Good n cols all s ∧ xs ⊆ s.rows
 
-private def Possible (n : Nat) : Task → Prop
-  | .split s => Feasible n s
-  | .choose s xs => ∃ r ∈ xs, Feasible n (s.take n r)
+private def Possible (n : Nat) (test : Option Replay) : Task → Prop
+  | .split s => Feasible n s test
+  | .choose s xs => ∃ r ∈ xs, Feasible n (s.take n r) test
 
-private theorem advance_ok {t : Task} (h : Ready n cols all t) :
-    match advance n t with
+private theorem advance_ok (test : Option Replay) {t : Task} (h : Ready n cols all t) :
+    match advance n t test with
     | .done xs => Covers n cols all xs
     | .next ts => (∀ j ∈ ts, Ready n cols all j) ∧
-        (Possible n t → ∃ j ∈ ts, Possible n j) := by
+        (Possible n test t → ∃ j ∈ ts, Possible n test j) := by
   cases t with
   | split b =>
     change Good n cols all b at h
     by_cases eq : b.cols = []
     · rw [advance,if_pos (by simp [eq])]
-      exact ⟨h.marked,by simpa only [eq,List.append_nil] using h.exactOnce⟩
+      by_cases checked : test.all (fun r => r.accept b.picked)
+      · rw [if_pos checked]
+        exact ⟨h.marked,by simpa only [eq,List.append_nil] using h.exactOnce⟩
+      · rw [if_neg checked]
+        refine ⟨by simp,?_⟩
+        rintro ⟨xs,cover,allOk⟩
+        have empty := cover.2
+        rw [eq] at empty
+        cases xs with
+        | cons => simp [Row.cols] at empty
+        | nil => exact False.elim (checked (allOk b.picked (.refl _)))
     · rw [advance,if_neg (by simp [eq])]
       simp only [List.mem_singleton,forall_eq,exists_eq_left,Ready,Possible]
-      exact ⟨⟨h,fun _ hit => member hit⟩,fun yes => choose h yes (pivot_mem n eq _)⟩
+      exact ⟨⟨h,fun _ hit => available (test:=test) (k:=pivot n b.cols b.rows) (n:=n) hit⟩,fun yes => choose h yes (pivot_mem n eq _)⟩
   | choose b xs =>
     obtain ⟨good,subset⟩ := (show Good n cols all b ∧ xs ⊆ b.rows from h)
     cases xs with
@@ -162,12 +207,12 @@ private theorem advance_ok {t : Task} (h : Ready n cols all t) :
       have tail : rs ⊆ b.rows := fun _ h => subset (List.mem_cons_of_mem _ h)
       cases rs <;> simp [advance,Possible,Ready,next,good,tail]
 
-private theorem walk_ok {steps fuel ts out left}
+private theorem walk_ok {steps fuel ts out left} (test : Option Replay)
     (ready : ∀ t ∈ ts, Ready n cols all t)
-    (hit : walk n steps fuel ts = some (out,left)) :
+    (hit : walk n steps fuel ts test = some (out,left)) :
     left ≤ fuel ∧ match out with
       | some xs => Covers n cols all xs
-      | none => ∀ t ∈ ts, ¬ Possible n t := by
+      | none => ∀ t ∈ ts, ¬ Possible n test t := by
   induction steps generalizing fuel ts with
   | zero =>
     cases ts with
@@ -180,8 +225,8 @@ private theorem walk_ok {steps fuel ts out left}
       simp only [walk] at hit
       split at hit <;> try contradiction
       obtain ⟨first,later⟩ := List.forall_mem_cons.mp ready
-      have valid := advance_ok first
-      cases eq : advance n t with
+      have valid := advance_ok test first
+      cases eq : advance n t test with
       | done xs =>
         rw [eq] at valid hit
         cases hit
@@ -199,21 +244,52 @@ private theorem walk_ok {steps fuel ts out left}
           obtain ⟨j,mem,yes⟩ := keep possible
           exact no j mem yes
 
+private theorem start_ok {ps : Ports} {steps fuel out left}
+    (hit : walk n steps fuel [.split (initial n ps)] test = some (out,left)) :
+    left ≤ fuel ∧ match out with
+      | some xs => Covers n (List.range (n+ps.length)) (matrix ps) xs
+      | none => ∀ xs, Covers n (List.range (n+ps.length)) (matrix ps) xs →
+          ¬∀ ys, ys.Perm xs → test.all (fun r => r.accept ys) := by
+  have init : ∀ t ∈ [Task.split (initial n ps)],
+      Ready n (List.range (n+ps.length)) (matrix ps) t :=
+    List.forall_mem_singleton.mpr (init_good n ps)
+  obtain ⟨bound,result⟩ := walk_ok test init hit
+  refine ⟨bound,?_⟩
+  cases out with
+  | some => exact result
+  | none => exact fun _ yes passes => result _ List.mem_cons_self (init_possible yes passes)
+
 theorem branch_ok {ps : Ports} {fuel out left}
     (hit : tryBranch n ps fuel = some (out,left)) :
     left ≤ fuel ∧ match out with
       | some xs => Covers n (List.range (n+ps.length)) (matrix ps) xs
       | none => ¬ ∃ xs, Covers n (List.range (n+ps.length)) (matrix ps) xs := by
-  have init : ∀ t ∈ [Task.split (initial n ps)],
-      Ready n (List.range (n+ps.length)) (matrix ps) t :=
-    List.forall_mem_singleton.mpr (init_good n ps)
-  obtain ⟨bound,result⟩ := walk_ok init (steps:=fuel) hit
+  obtain ⟨bound,result⟩ := start_ok (test:=none) (steps:=fuel) hit
+  refine ⟨bound,?_⟩
+  cases out with
+  | some => exact result
+  | none => rintro ⟨xs,yes⟩; exact result xs yes (by simp)
+
+-- If every cover is accepted, no extra scheduling or replay
+-- hypothesis is needed to exclude a completed negative answer.
+theorem replay_ok {ps : Ports} {steps fuel out left} (r : Replay)
+    (accept : ∀ xs, Covers n (List.range (n+ps.length)) (matrix ps) xs → r.accept xs)
+    (hit : walk n steps fuel [.split (initial n ps)] (some r) = some (out,left)) :
+    left ≤ fuel ∧ match out with
+      | some xs => Covers n (List.range (n+ps.length)) (matrix ps) xs
+      | none => ¬ ∃ xs, Covers n (List.range (n+ps.length)) (matrix ps) xs := by
+  obtain ⟨bound,result⟩ := start_ok hit
   refine ⟨bound,?_⟩
   cases out with
   | some => exact result
   | none =>
     rintro ⟨xs,yes⟩
-    exact result _ List.mem_cons_self (init_possible yes)
+    apply result xs yes
+    intro ys perm
+    exact accept ys ⟨fun _ m => yes.1 (perm.subset m),
+      (perm.flatMap_right (Row.cols n)).trans yes.2⟩
+
+#print axioms replay_ok
 
 variable {layout : Select.Layout} {base fuel : Nat} {p : Select.Pick}
 
@@ -400,6 +476,74 @@ theorem replayed {n steps fuel left : Nat} {ts : List Task} {xs : List Row} {r :
             · simp [advance,empty] at action
       · contradiction
 
+-- The port column occurs once in an exact cover. Sorting the chosen
+-- rows by port therefore removes every scheduling difference, while
+-- retaining the alternative ordinal even when two rows read alike.
+private theorem one_port {xs : List Row} (unique : (xs.flatMap (Row.cols n)).Nodup)
+    {a b : Row} (left : a ∈ xs) (right : b ∈ xs) (eq : a.port = b.port) : a = b := by
+  induction xs with
+  | nil => contradiction
+  | cons r xs ih =>
+    rw [List.flatMap_cons,List.nodup_append] at unique
+    have apart (s : Row) (mem : s ∈ xs) (same : r.port = s.port) : False :=
+      unique.2.2 _ (List.mem_cons_self (a:=n+r.port))
+        _ (List.mem_flatMap.mpr ⟨s,mem,show n+s.port ∈ s.cols n from List.mem_cons_self⟩)
+        (by rw [same])
+    rcases List.mem_cons.mp left with rfl|inL <;> rcases List.mem_cons.mp right with rfl|inR
+    · rfl
+    · exact False.elim (apart _ inR eq)
+    · exact False.elim (apart _ inL eq.symm)
+    exact ih unique.2.1 inL inR
+
+theorem Covers.recover_perm {ps : Ports} {xs ys : List Row}
+    (yes : Covers n (List.range (n+ps.length)) (matrix ps) xs) (perm : ys.Perm xs) :
+    recover ys = recover xs := by
+  let order := fun a b : Row => decide (a.port ≤ b.port)
+  have sorted (zs : List Row) :
+      (zs.mergeSort order).Pairwise (fun a b => a.port ≤ b.port) :=
+    (List.sorted_mergeSort (le:=order) (by simp [order]; intros; omega)
+      (by simp [order]; intros; omega) zs).imp (by simp [order])
+  have same : ys.mergeSort order = xs.mergeSort order := by
+    apply List.Perm.eq_of_sorted _ (sorted ys) (sorted xs)
+      ((List.mergeSort_perm ..).trans (perm.trans (List.mergeSort_perm ..).symm))
+    intro a b left right ab ba
+    exact one_port (yes.2.symm.nodup List.nodup_range)
+      (perm.subset (List.mem_mergeSort.mp left)) (List.mem_mergeSort.mp right)
+      (Nat.le_antisymm ab ba)
+  exact congrArg (List.map Row.choice) same
+
+theorem replay_found {ps : Ports} {steps left : Nat} {xs : List Row} {r : Replay}
+    (hit : walk n steps fuel [.split (initial n ps)] (some r) = some (some xs,left)) :
+    Covers n (List.range (n+ps.length)) (matrix ps) xs ∧
+    r.accept xs ∧ left + r.cost ≤ fuel :=
+  ⟨(start_ok hit).2,replayed hit⟩
+
+-- A bounded walk either exhausts its resources, finds a genuinely
+-- accepted cover, or excludes every accepting recovered tuple.
+theorem replay_complete {ps : Ports} {steps charge : Nat} (accept : List Nat → Bool)
+    (finished : walk n steps fuel [.split (initial n ps)]
+      (some ⟨charge,fun rows => accept (recover rows)⟩) ≠ none) :
+    (∃ xs left, walk n steps fuel [.split (initial n ps)]
+      (some ⟨charge,fun rows => accept (recover rows)⟩) = some (some xs,left)) ↔
+    ∃ xs, Covers n (List.range (n+ps.length)) (matrix ps) xs ∧ accept (recover xs) := by
+  constructor
+  · rintro ⟨xs,left,hit⟩
+    have ok := replay_found hit
+    exact ⟨xs,ok.1,ok.2.1⟩
+  · rintro ⟨xs,yes,checked⟩
+    obtain ⟨⟨out,left⟩,hit⟩ := Option.ne_none_iff_exists'.mp finished
+    cases out with
+    | some ys => exact ⟨ys,left,hit⟩
+    | none =>
+      apply False.elim
+      apply (start_ok hit).2 xs yes
+      intro ys perm
+      change accept (recover ys) = true
+      rwa [yes.recover_perm perm]
+
+#print axioms Covers.recover_perm
+#print axioms replay_found
+#print axioms replay_complete
 #print axioms replayed
 #print axioms inside_of_build
 #print axioms walk_more

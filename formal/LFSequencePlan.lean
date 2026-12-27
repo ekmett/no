@@ -74,9 +74,17 @@ def decode (ws : List Nat) : Option (List Raw) := do
   let xs ← Record.prepare t.tape ws
   choose t.problem.rows ((t.block.decode (Record.values xs)).take t.problem.rows.length)
 
+def actuals (ws : List Nat) : Option (List Raw) := do
+  let xs ← Record.prepare t.tape ws
+  goals t.problem.rows ((t.block.decode (Record.values xs)).take t.problem.rows.length)
+
+def decodePair (ws : List Nat) : Option (List Raw × List Raw) := do
+  return (← t.actuals ws, ← t.decode ws)
+
 def project (dag : String) : Option (List Nat) := do
   let roots ← authenticate t.s dag
   let js ← positions t.problem.rows (roots.map Root.term)
+  guard (goals t.problem.rows js = some (roots.map Root.actual))
   t.block.encode (t.problem.reduced.lift js)
 
 def solve : Except String (List Nat) :=

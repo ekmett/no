@@ -2776,10 +2776,10 @@ projects both working setups onto a single public plan.
 For source-only proofs, the [sequence planner](formal/LFSequenceRows.lean)
 requires the `%synth` bindings to occupy consecutive declaration slots.
 Queries can appear between them. Without queries, the sequence must
-end with the bindings. With
-[terminal ground queries](proof/lean/README.md#terminal-ground-queries),
-the file can have no bindings, or it can have further opaque declarations
-after the bindings.
+end with the bindings. A file with queries can omit bindings entirely
+or include opaque declarations after the binding block. See the
+[ground example](proof/lean/README.md#terminal-ground-queries) and
+[open query patterns](proof/lean/README.md#open-query-patterns).
 
 For example, replace the two goals in `pick.no` above with these lines.
 
@@ -2792,14 +2792,23 @@ also : p pick
 The query sees `also`, even though the binding cannot. One checked
 caller is `pick = x` followed by `%check also : (p pick)`. Another is
 `pick = y` followed by `%check py : (p pick)`. The caller prints all
-bindings first, then one `%check` per query in source order. Each check
-keeps the original goal. Its proof introduces no new name.
+bindings first, then one `%check` per query in source order. A check
+introduces no new name.
 
-The finite rows offer visible names, single applications such as `f x`
-and functions of the form `x => f x`. A later fact can constrain several
-earlier choices. For example, `hallPort` requires both `venue = hall`
-and `plug = hdmi`. A graph can pass `--verify-relative` yet use a term
-outside these finite lists.
+For an open query the plan selects both a concrete goal and its proof.
+For example, replace the two goals in the original `pick.no` with
+`px : p x` and `%query p X`. Both `%check px : (p x)` and
+`%check py : (p y)` are possible. A supplied graph must match both
+operands of the selected check exactly, even when a different name
+would unfold to the same value.
+
+The planner fills open positions from the types of visible names.
+Repeated variables require identical expressions at those positions.
+Bindings and ground queries can also use single applications such as
+`f x`. A binding can use a function of the form `x => f x`. A later
+fact can constrain several earlier choices. For example, `hallPort`
+requires both `venue = hall` and `plug = hdmi`. A graph can pass
+`--verify-relative` yet use a term outside these finite lists.
 
 For [several bindings](formal/README.md#several-bindings-in-one-graph),
 Lean can follow earlier definitions and reduce applications while

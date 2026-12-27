@@ -13,8 +13,8 @@ def site (s : Schedule) (slot : Nat) : Option Source := do
   let d ← s.decls[slot]?
   return ⟨s.decls.take slot,d.name,d.ty,d.binders⟩
 
--- The label is not a declaration. A ground query is a saturated
--- application of globals, with no product binders of its own.
+-- A query label never enters the symbol table. Each concrete goal
+-- uses the completed declarations and has no product tags of its own.
 def querySite (s : Schedule) (q : Query) : Source :=
   ⟨s.decls,"%check",q.goal,[]⟩
 
@@ -42,40 +42,48 @@ def readJudgment (scope : Source) (line : String) : Option (Raw × Raw) := do
   let (body,":" :: target) := rest.span (· != ":") | failure
   guard (target.getLast? = some ";" ∧ text ("%check" :: rest.dropLast) ++ "\n" = line)
   let goal ← readOperand scope none target.dropLast
-  return (goal,← readOperand scope (some (← goalShape scope)) body)
+  let actual := {scope with goal}
+  return (goal,← readOperand actual (some (← goalShape actual)) body)
 
-def readCheck (s : Schedule) (q : Query) (line : String) : Option Raw := do
+-- Keep the concrete goal even when several applications of the same
+-- rule share a proof term. Ground patterns still require exact identity.
+def readCheck (s : Schedule) (q : Query) (line : String) : Option (Raw × Raw) := do
   let (goal,term) ← readJudgment (querySite s q) line
-  guard (goal = q.goal)
-  return term
+  guard (q.arity = 0 → goal = q.goal)
+  return (goal,term)
 
-def renderCheck (s : Schedule) (q : Query) (term : Raw) : Option String := do
-  let scope := querySite s q
+def renderCheck (s : Schedule) (q : Query) (goal term : Raw) : Option String := do
+  let scope := {querySite s q with goal}
   let rows ← globals scope
   let proof ← spell rows 256 32768 [] (some (← goalShape scope)) term
-  let target ← spell rows 256 proof.left [] none q.goal
+  let target ← spell rows 256 proof.left [] none goal
   let ts := "%check" :: (operand proof.expr ++ ":" :: operand target.expr)
   guard ((ts.map String.utf8ByteSize).sum + ts.length + 1 ≤ 262144)
   return text ts ++ "\n"
 
 end
 
-private def readLine (s : Schedule) : Sum Nat Query × String → Option Raw
-  | (.inl slot,line) => do LFRelative.Readback.readProof (← site s slot) (line ++ "\n")
+private def readLine (s : Schedule) : Sum Nat Query × String → Option (Raw × Raw)
+  | (.inl slot,line) => do
+    let scope ← site s slot
+    return (scope.goal,← LFRelative.Readback.readProof scope (line ++ "\n"))
   | (.inr q,line) => readCheck s q (line ++ "\n")
 
-def interpret (s : Schedule) (out : String) : Option (List Raw) := do
+-- The reader recovers both operands independently of the record.
+-- Target.display compares both lists with the checked selection.
+def interpretPair (s : Schedule) (out : String) : Option (List Raw × List Raw) := do
   guard (out.utf8ByteSize ≤ 262144)
   let lines := out.splitOn "\n"
   guard (lines.getLast? = some "" ∧ lines.length = s.slots.length+1)
-  ((requests s).zip lines).mapM (readLine s)
+  let pairs ← ((requests s).zip lines).mapM (readLine s)
+  return pairs.unzip
 
-private def emit (s : Schedule) (term : Raw) : Sum Nat Query → Option String
+private def emit (s : Schedule) (goal term : Raw) : Sum Nat Query → Option String
   | .inl slot => do LFRelative.Readback.render (← site s slot) term
-  | .inr q => renderCheck s q term
+  | .inr q => renderCheck s q goal term
 
 private theorem at_line {s : Schedule} {xs : List (Sum Nat Query)} {ls : List String}
-    {terms : List Raw} {i : Nat} {row : Sum Nat Query}
+    {terms : List (Raw × Raw)} {i : Nat} {row : Sum Nat Query}
     (enough : xs.length < ls.length)
     (ok : (xs.zip ls).mapM (readLine s) = some terms) (hit : xs[i]? = some row) :
     ∃ line t, ls[i]? = some line ∧ terms[i]? = some t ∧ readLine s (row,line) = some t := by
@@ -86,49 +94,50 @@ private theorem at_line {s : Schedule} {xs : List (Sum Nat Query)} {ls : List St
     | nil => simp at enough
     | cons line ls =>
       simp [List.mapM_cons,Option.bind_eq_some_iff] at ok
-      obtain ⟨t,h,u,f,rfl⟩ := ok
+      obtain ⟨goal,t,h,u,f,rfl⟩ := ok
       cases i with
       | zero =>
         simp at hit
         subst row
-        exact ⟨line,t,rfl,rfl,h⟩
+        exact ⟨line,(goal,t),rfl,rfl,h⟩
       | succ i => exact ih (ls:=ls) (terms:=u) (i:=i) (by simpa using enough) f hit
 
 -- Unlike terminal queries, a binding cannot see its own declaration
 -- or one introduced later in the source.
-theorem binding_at {s : Schedule} {out : String} {terms : List Raw} {i slot : Nat}
-    (ok : interpret s out = some terms) (hit : s.targets[i]? = some slot) :
+theorem binding_at {s : Schedule} {out : String} {goals terms : List Raw} {i slot : Nat}
+    (ok : interpretPair s out = some (goals,terms)) (hit : s.targets[i]? = some slot) :
     ∃ line t d, (out.splitOn "\n")[i]? = some line ∧ terms[i]? = some t ∧
-      s.decls[slot]? = some d ∧ LFRelative.Readback.readProof
+      s.decls[slot]? = some d ∧ goals[i]? = some d.ty ∧ LFRelative.Readback.readProof
         ⟨s.decls.take slot,d.name,d.ty,d.binders⟩ (line ++ "\n") = some t := by
-  simp [interpret,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨_,⟨_,size⟩,read⟩ := ok
+  simp [interpretPair,guard,Option.bind_eq_some_iff,List.unzip_eq_map] at ok
+  obtain ⟨_,⟨_,size⟩,pairs,read,rfl,rfl⟩ := ok
   have pos : (requests s)[i]? = some (.inl slot) := by
     rw [requests,List.getElem?_append_left (by simpa using (List.getElem?_eq_some_iff.mp hit).choose)]
     simp [hit]
-  obtain ⟨line,t,h,g,f⟩ := at_line (by rw [request_count,size]; omega) read pos
+  obtain ⟨line,⟨goal,t⟩,h,g,f⟩ := at_line (by rw [request_count,size]; omega) read pos
   simp [readLine,site,Option.bind_eq_some_iff] at f
-  obtain ⟨scope,⟨d,ds,eq⟩,r⟩ := f
+  obtain ⟨scope,⟨d,ds,eq⟩,z,r,rfl,rfl⟩ := f
   subst scope
-  exact ⟨line,t,d,h,g,ds,r⟩
+  exact ⟨line,t,d,h,by simp [g],ds,by simp [g],z⟩
 
 #print axioms binding_at
 
 -- At the i-th terminal obligation both raw operands come from the
 -- same line. The goal retains the original references even when two
 -- earlier names have definitionally equal bodies.
-theorem query_at {s : Schedule} {out : String} {terms : List Raw} {i : Nat} {q : Query}
-    (ok : interpret s out = some terms) (hit : s.queries[i]? = some q) :
-    ∃ line t, (out.splitOn "\n")[s.targets.length+i]? = some line ∧
-      terms[s.targets.length+i]? = some t ∧
-      readJudgment (querySite s q) (line ++ "\n") = some (q.goal,t) := by
-  simp [interpret,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨_,⟨_,size⟩,read⟩ := ok
+theorem query_at {s : Schedule} {out : String} {goals terms : List Raw} {i : Nat} {q : Query}
+    (ok : interpretPair s out = some (goals,terms)) (hit : s.queries[i]? = some q) :
+    ∃ line goal t, (out.splitOn "\n")[s.targets.length+i]? = some line ∧
+      goals[s.targets.length+i]? = some goal ∧ terms[s.targets.length+i]? = some t ∧
+      (q.arity = 0 → goal = q.goal) ∧
+      readJudgment (querySite s q) (line ++ "\n") = some (goal,t) := by
+  simp [interpretPair,guard,Option.bind_eq_some_iff,List.unzip_eq_map] at ok
+  obtain ⟨_,⟨_,size⟩,pairs,read,rfl,rfl⟩ := ok
   have pos : (requests s)[s.targets.length+i]? = some (.inr q) := by
     rw [requests,List.getElem?_append_right (by simp)]
     simp [hit]
-  obtain ⟨line,t,h,g,f⟩ := at_line (by rw [request_count,size]; omega) read pos
-  refine ⟨line,t,h,g,?_⟩
+  obtain ⟨line,⟨goal,t⟩,h,g,f⟩ := at_line (by rw [request_count,size]; omega) read pos
+  refine ⟨line,goal,t,h,by simp [g],by simp [g],?_⟩
   simp [readLine,readCheck,guard,Option.bind_eq_some_iff] at f
   grind
 
@@ -141,28 +150,40 @@ theorem query_at {s : Schedule} {out : String} {terms : List Raw} {i : Nat} {q :
     "a : type\nx : a\n%synth pick : a\np : a -> type\n%query p pick\n%query a\npy : p pick\nlate : a"
     | return false
   let checks := "%check py : (p pick)\n%check late : a\n"
-  let some [_,_,_] := interpret s ("pick = x\n" ++ checks) | return false
-  return (interpret s ("pick = late\n" ++ checks)).isNone &&
-    (interpret s "pick = x\n%check py : (p x)\n%check late : a\n").isNone &&
-    (interpret s "pick = x\n%check late : a\n%check py : (p pick)\n").isNone
+  let some ([_,_,_],[_,_,_]) := interpretPair s ("pick = x\n" ++ checks) | return false
+  return (interpretPair s ("pick = late\n" ++ checks)).isNone &&
+    (interpretPair s "pick = x\n%check py : (p x)\n%check late : a\n").isNone &&
+    (interpretPair s "pick = x\n%check late : a\n%check py : (p pick)\n").isNone
+
+-- Two spellings can give the same proof term but distinct concrete
+-- goals. Comparing the proof list alone would lose the selected input.
+#guard Id.run do
+  let some s := LFRelative.Sequence.parse
+    "a : type\nx : a\ny : a\nf : a -> a\np : {0 i : a}. a -> type\n\
+     yes : p {x} (f y)\n%synth pick : a\n%query p {X} (f _)"
+    | return false
+  let answer := fun name => interpretPair s ("pick = x\n%check yes : (p " ++ name ++ " (f y))\n")
+  let some (gs,ts) := answer "{pick}" | return false
+  let some (hs,us) := answer "{x}" | return false
+  return gs != hs && ts == us && (answer "x").isNone && (answer "{X}").isNone
 
 namespace Target
 variable {source path : String} (t : Target source path)
 
 def display (words : List Nat) : Option String := do
   guard (Record.check t.tape words)
-  let terms ← t.decode words
-  guard (terms.length = t.s.slots.length)
+  let (goals,terms) ← t.decodePair words
+  guard (terms.length = t.s.slots.length ∧ goals.length = terms.length)
   guard (terms.length * source.utf8ByteSize ≤ LFRelative.allowance)
   let mut rev := []
   let mut left := 262144
-  for row in requests t.s, term in terms do
-    let line ← emit t.s term row
+  for row in requests t.s, goal in goals, term in terms do
+    let line ← emit t.s goal term row
     guard (line.utf8ByteSize ≤ left)
     left := left - line.utf8ByteSize
     rev := line :: rev
   let out := String.join rev.reverse
-  guard (interpret t.s out = some terms)
+  guard (interpretPair t.s out = some (goals,terms))
   return out
 
 def values (dag : Option String) : Except String String := do
@@ -181,7 +202,8 @@ def proof (record : Option String) : Except String String := do
   t.display ws |>.elim (.error "invalid LF sequence assignment or unsupported caller display") .ok
 
 theorem displayed {ws : List Nat} {out : String} (shown : t.display ws = some out) :
-    Record.check t.tape ws = true ∧ ∃ ts, t.decode ws = some ts ∧ interpret t.s out = some ts := by
+    Record.check t.tape ws = true ∧ ∃ gs ts,
+      t.decodePair ws = some (gs,ts) ∧ interpretPair t.s out = some (gs,ts) := by
   simp [display,Option.bind_eq_some_iff,guard] at shown
   grind
 

@@ -271,6 +271,15 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(index + "other : p (alt x x)\n" + ask)
     run(lean, "--spine-plan", source, reject=True)
 
+    # X belongs to one query. Nested captures use the actual declared
+    # operand. Two underscores in the same goal have independent slots.
+    facts = ("a : type\nx : a\ny : a\nf : a -> a\np : a -> type\n"
+             "pair : a -> a -> type\nstep : p (f x)\nyx : pair y x\n")
+    plan_for(facts + "%query p (f X)\n%query pair X _\n%query pair _ _\n")
+    readback(relative=True)
+    source.write_text(facts + "%query pair X X\n")
+    run(lean, "--spine-proof", source, reject=True)
+
     # A comma inside braces preserves implicit visibility. Reusing the
     # graph should not let a plan cross a change of source bytes.
     push = ("vec : nat -> type -> type\n"

@@ -28,7 +28,7 @@
 | `no-replay --verify-projection` | Plan, full or compact opening, nonce, root, FRI statement and proof | The opening matches the pinned root. The five outside evaluations match the projected rows and the sampled FRI checks pass. Side comparisons and omitted definitions are exact. Compact decoding checks every integer gate. |
 | [`no-gold verify`](#experimental-assignment-proofs-with-no-gold) or [`no-lean-projection --verify-gold`](proof/lean/README.md#experimental-goldilocks-proofs) | Public plan, mode and proof | Under the experimental binding and sampling assumptions, a bounded assignment satisfies the plan. |
 | [`no-lean-projection --verify-gold-events`](proof/lean/README.md#checking-a-public-lf-graph) | Mode, public LF graph, source and proof | Under the [Gold assumptions](SOUNDNESS.md#lf-typing-for-a-public-graph), the graph is well typed and respects linear usage relative to the declared globals. The proof covers the supplied bindings and each closed answer to a supported query, including repeated variable constraints. The public event plan determines the integer record. |
-| [`no-lean-projection --verify-gold-spine`](proof/lean/README.md#lf-proofs-from-public-sources) | Mode, LF source with its imports, and proof | Under the [Gold assumptions](SOUNDNESS.md#lf-inhabitation-from-the-source-alone), the supported goals have a solution. For a sequence, one list of terms satisfies all the binding goals and ground queries under the declared assumptions. The verdict leaves the terms open. |
+| [`no-lean-projection --verify-gold-spine`](proof/lean/README.md#lf-proofs-from-public-sources) | Mode, LF source with its imports, and proof | Under the [Gold assumptions](SOUNDNESS.md#lf-inhabitation-from-the-source-alone), the supported goals have a solution. For a sequence, one choice of terms and closed query answers satisfies every goal and pattern under the declared assumptions. The verdict leaves the terms and answers open. |
 | `prove-tiles` | Bundle of Winterfell proofs | The arithmetic relation holds with one public integer per shared variable. |
 | Ordered synthesis | Winterfell proof | Every earlier short candidate fails and the indicated candidate succeeds. |
 | Sudoku uniqueness | Exact-cover tree | All completions agree, all are impossible, or two explicit grids differ. |
@@ -1743,7 +1743,7 @@ first. That plan determines admission and packet count. When specialization
 leaves no equations, use the direct check. For an LF spine the original
 source or module snapshot determines the plan. A supplied graph fixes
 the assignment. For [single-file relative plans](LF.md#one-plan-for-both-receipt-proofs),
-[dependent bindings and terminal ground queries](proof/lean/README.md#terminal-ground-queries),
+[dependent bindings and typed query patterns](proof/lean/README.md#open-query-patterns),
 [checked class dispatch](proof/lean/README.md#checked-class-dispatch)
 and [class-function refinements](proof/lean/README.md#checking-one-function-on-several-inputs),
 the writer can also search for an assignment from the source alone.

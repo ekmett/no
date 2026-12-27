@@ -1332,6 +1332,79 @@ combine : a -> b -o c
         proof.unlink()
 
 
+def open_pattern(source):
+    facts = """a : type
+x : a
+y : a
+pair : a -> a -> type
+cross : pair x y
+both : pair x x
+again : pair x x
+other : pair y y
+"""
+    claim = b"simultaneous LF inhabitation in source order relative to the declared globals"
+
+    def graph(text):
+        term.write_text(text)
+        dag.write_bytes(run(check, "--compile-proof", term, source))
+        term.unlink()
+        run(lean, "--verify-relative", source, dag)
+
+    # Different answers and different proofs of one answer all matter.
+    source.write_text(facts + "%query pair X X\n")
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    choices = []
+    for name, x in (("both", "x"), ("again", "x"), ("other", "y")):
+        graph(f"%check {name} : (pair {x} {x})\n")
+        choices.append(run(lean, "--spine-values", dag, source))
+    assert len(set(choices)) == 3
+    record.write_bytes(choices[0])
+    run(lean, "--link-spine", source, plan, record)
+    run(lean, "--link-spine", source, plan, record, dag, reject=True)
+    record.unlink()
+    issue(source, "plain")
+    dag.unlink()
+    verify(source, "plain", claim=claim)
+    refuse("plain", source.name, (facts + "%query pair _ _\n").encode())
+    proof.unlink()
+
+    # Both graphs pass LF replay and have identical proof terms. The
+    # planner takes the captured operand from the type of the named fact.
+    source.write_text(facts + "%synth pick : a\n%query pair pick X\n")
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    graph("pick = x\n%check both : (pair pick x)\n")
+    record.write_bytes(run(lean, "--spine-values", dag, source))
+    run(lean, "--link-spine", source, plan, record, dag)
+    graph("pick = x\n%check both : (pair pick pick)\n")
+    run(lean, "--link-spine", source, plan, record, dag, reject=True)
+    issue(source, "padded", reject=True)
+    assert not proof.exists()
+    dag.unlink()
+    record.unlink()
+    run(projection, "--prove-gold-spine", "padded", source, proof)
+    verify(source, "padded", claim=claim)
+    proof.unlink()
+
+    # The repeated positions are convertible but differ syntactically.
+    source.write_text("""a : type
+x : a
+p : a -> a -> type
+%synth first : a
+w : p first x
+%query p X X
+""")
+    graph("first = x\n%check w : (p first x)\n")
+    issue(source, "plain", reject=True)
+    assert not proof.exists()
+
+
+with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    plan, term, dag, record, proof = (
+        root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
+    open_pattern(Path(public) / "pattern.no")
+
+
 def terminal_goals(source):
     facts = """a : type
 x : a
@@ -1589,16 +1662,8 @@ def open_query_events():
     run(projection, *args, reject=True)
     proof.unlink()
 
-    # An unsupported open query cannot fall back to proving just pick.
-    # If the source planner supports it, test an inconsistent pair instead.
-    source.write_text(declarations + facts + goals)
-    result = subprocess.run([lean, "--spine-plan", source], cwd=root, env={"PATH": ""},
-                            capture_output=True, stdin=subprocess.DEVNULL, timeout=15)
-    if result.returncode:
-        assert result.returncode == 1 and not result.stdout and b"unsupported" in result.stderr
-    else:
-        assert result.stdout
-        source.write_text(declarations + "xy : p x y\n" + goals)
+    # The inconsistent pair cannot fall back to proving just pick.
+    source.write_text(declarations + "xy : p x y\n" + goals)
     run(projection, "--prove-gold-spine", "plain", source, proof, reject=True)
     assert not proof.exists()
 

@@ -1,4 +1,4 @@
-import LFSequenceSchema
+import LFSequenceOpen
 import ChoiceResolvedLower
 import RawDistinct
 import ChoiceImmediate
@@ -44,6 +44,7 @@ abbrev matchType (start stop : Nat) := matchSpines start stop false
 
 structure Candidate where
   term : Raw
+  actual : Raw
   needs : Requests
   direct : Bool
   binding : Bool
@@ -90,7 +91,7 @@ def offer (rows : Array Entry) (start stop : Nat) (goal t : Raw) (binding : Bool
   let asks ← matchSpines start stop (!binding) goal ty
   let direct := domain.isEmpty && forwardOnly start goal ty &&
     asks.all (fun (i,j) => asks.lookup i == some j)
-  return ⟨t,domain ++ asks,direct,binding⟩
+  return ⟨t,goal,domain ++ asks,direct,binding⟩
 
 -- A proof position is not a new declaration. All queries have the
 -- same visibility stop and none can be used as a premise.
@@ -98,10 +99,13 @@ structure Site where
   stop : Nat
   ty : Raw
   binding : Bool
+  pattern : Option Query
 
 def siteAt (ds : Array Entry) (qs : Array Query) (start count i : Nat) : Option Site :=
-  if i < count then return ⟨start+i,(← ds[start+i]?).ty,true⟩
-  else return ⟨ds.size,(← qs[i-count]?).goal,false⟩
+  if i < count then return ⟨start+i,(← ds[start+i]?).ty,true,none⟩
+  else do
+    let q ← qs[i-count]?
+    return ⟨ds.size,q.goal,false,if q.arity = 0 then none else some q⟩
 
 -- Only the contiguous binding window provides conversion keys.
 -- Later opaque names can still be heads or arguments at a query.
@@ -113,6 +117,34 @@ def Site.candidate (g : Site) (rows : Array Entry) (start count : Nat)
   let c ← offer rows start g.stop g.ty t g.binding
   guard (admissible start count g c)
   return c
+
+-- Keep written operands. A variable can receive one entire named
+-- operand of the declared type. Require identical syntax on repeats.
+-- The typed pattern check also compares their instantiated domains.
+private abbrev Captures := Array (Option Raw)
+
+private def fill : Raw → Raw → Captures → Option (Raw × Captures)
+  | .atom i, .atom _,b => some (.atom i,b)
+  | .app f x, .app g y,b => do
+    let (head,b) ← fill f g b
+    let (arg,b) ← fill x y b
+    return (.app head arg,b)
+  | .var i,t,b => do
+    guard (LFRelative.Sequence.named t)
+    match ← b[i]? with
+    | none => return (t,b.setIfInBounds i (some t))
+    | some u => guard (u = t); return (t,b)
+  | _,_,_ => none
+
+private def sameHead : Raw → Raw → Bool
+  | .atom i,.atom j => i == j
+  | .app f _,.app g _ => sameHead f g
+  | _,_ => false
+
+private def instanceOf (g : Site) (q : Query) (ty : Raw) : Option Site := do
+  guard (sameHead q.goal ty)
+  let (a,_) ← fill q.goal ty (Array.replicate q.arity none)
+  return {g with ty := a}
 
 -- Reserve comparisons before testing a head or scanning its arguments.
 -- Every incoming declaration tree was already checked by formation.
@@ -126,10 +158,11 @@ def price (t : Raw) : Nat := let n := weight t; n * (n+1)
 -- argument scans still fit. Reserve those scans first and account
 -- separately for reverse matches and nonliteral domains.
 def reserve (rows : Array Entry) (start : Nat) (goals : List Site) (fuel : Nat) :
-    Option Bool := do
+    Option (Bool × Nat) := do
   let mut rem := fuel
   let mut extra := 0
   for g in goals do
+    if let some q := g.pattern then guard (q.arity ≤ weight q.goal)
     let stop := g.stop
     let cost := price g.ty
     guard (cost ≤ rem)
@@ -139,7 +172,15 @@ def reserve (rows : Array Entry) (start : Nat) (goals : List Site) (fuel : Nat) 
       let cost := cost + weight ty
       guard (cost ≤ rem)
       rem := rem - cost
-      if let .pi _ a b := ty then
+      if let some q := g.pattern then
+        -- Each captured subtree comes from the corresponding position
+        -- in this declaration. Unrelated heads pay only the scan cost.
+        if sameHead q.goal ty then
+          let n := weight q.goal + weight ty
+          let fillCost := n*(n+1)
+          guard (fillCost ≤ rem)
+          rem := rem - fillCost
+      else if let .pi _ a b := ty then
         if terminal g.ty && terminal b && (matchType start stop g.ty b).isSome then
           if forwardOnly start g.ty b then
             guard (cost * stop ≤ rem)
@@ -147,7 +188,7 @@ def reserve (rows : Array Entry) (start : Nat) (goals : List Site) (fuel : Nat) 
           else
             extra := extra + cost * stop
           extra := extra + price a * stop
-  return decide (extra ≤ rem)
+  return if extra ≤ rem then (true,rem-extra) else (false,rem)
 
 structure Batch where
   direct : Nat := 0
@@ -176,6 +217,10 @@ def propose (rows : Array Entry) (start count : Nat) (goals : List Site) (expand
       for i in [:stop] do
         let head := Raw.atom (i+3)
         let ty := (← rows[i]?).ty
+        if let some q := g.pattern then
+          if let some actual := instanceOf g q ty then
+            acc ← acc.add (actual.candidate rows start count head)
+          continue
         acc ← acc.add (g.candidate rows start count head)
         if let .pi _ a b := ty then
           if terminal g.ty then
@@ -198,7 +243,25 @@ deriving instance DecidableEq for Candidate
 def factors (rows : List Row) : List ChoiceRelation.Resolved.Data :=
   rows.map fun r => ⟨r.map Candidate.label,r.map Candidate.needs⟩
 
-def registered (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
+-- Open goals are certified on the published rows. Every such candidate
+-- gets a share of the remaining allowance. A failed check, including
+-- exhaustion, rejects publication instead of removing an alternative.
+def certifies (ds : Array Entry) (g : Site) (actual : Raw) (fuel : Nat) :=
+  match g.pattern with
+  | none => decide (actual = g.ty)
+  | some q => fitsQuery ds q actual fuel
+
+def attempts (s : Schedule) (rows : List Row) :=
+  let pairs := s.queries.zip (rows.drop s.targets.length)
+  pairs.foldl (fun n p => if p.1.arity = 0 then n else n + p.2.length) 0
+
+def share (s : Schedule) (rows : List Row) (fuel : Nat) := fuel / attempts s rows
+
+theorem shares_fit (s : Schedule) (rows : List Row) (fuel : Nat) :
+    attempts s rows * share s rows fuel ≤ fuel :=
+  Nat.mul_div_le fuel (attempts s rows)
+
+def registered (s : Schedule) (start fuel : Nat) (rows : List Row) : Bool :=
   let ds := s.decls.toArray
   let qs := s.queries.toArray
   let count := s.targets.length
@@ -207,13 +270,14 @@ def registered (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
     | none => false
     | some g => (!g.binding || Schema.formed ds g.stop g.ty) &&
       RawDistinct.fresh (row.map Candidate.term) {} &&
-      row.all (fun c => decide (g.candidate ds start count c.term = some c))
+      row.all (fun c => certifies ds g c.actual fuel &&
+        decide (({g with ty := c.actual} : Site).candidate ds start count c.term = some c))
 
--- Trailing declarations and queries are formed in their actual
--- prefixes. The schema check works uniformly for all legal histories.
+-- Ground queries constrain the binding choices once, before any
+-- candidate is offered. Open queries are checked per concrete goal.
 def remaining (s : Schedule) (finish : Nat) : List Site :=
-  ((s.decls.drop finish).zipIdx finish).map (fun (d,i) => ⟨i,d.ty,true⟩) ++
-    s.queries.map fun q => ⟨s.decls.length,q.goal,false⟩
+  ((s.decls.drop finish).zipIdx finish).map (fun (d,i) => ⟨i,d.ty,true,none⟩) ++
+    (s.queries.filter (fun q => q.arity == 0)).map fun q => ⟨s.decls.length,q.goal,false,none⟩
 
 -- Only query sites may add obligations. A trailing declaration
 -- must still pass formation independently of all selected bodies.
@@ -282,7 +346,7 @@ structure Problem (s : Schedule) where
     validate s.decls.toArray start (remaining s (start+s.targets.length)) fuel init = some (rem,pins) ∧
     pins.size ≤ s.targets.length ∧ pinned pins rows
   formed : (LFRelative.formation s.decls.toArray s.decls 0 LFRelative.allowance).isSome
-  checked : registered s start rows
+  checked : ∃ fuel, registered s start fuel rows
   reduced : ChoiceRelation.Partial.Reduction
   tier : Tier
   lowered : tier.lower (start+3) (factors rows) = some reduced
@@ -291,7 +355,6 @@ def Problem.sizes {s : Schedule} (p : Problem s) := p.reduced.sizes
 def Problem.tests {s : Schedule} (p : Problem s) := p.reduced.tests
 
 def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
-  guard (s.queries.all fun q => q.arity == 0)
   let start := s.targets.head?.getD s.decls.length
   let count := s.targets.length
   guard (count + s.queries.length ≤ 4095)
@@ -304,19 +367,24 @@ def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
       (validate ds start (remaining s (start+count)) (left-cells) (Array.replicate cells none)).attach
     let goals ← (List.range (count+s.queries.length)).mapM
       (siteAt ds s.queries.toArray start count)
-    let expanded ← reserve ds start goals rem
+    let (expanded,available) ← reserve ds start goals rem
     let all ← propose ds start count goals expanded pins
     let ⟨tier,rs,p,ok⟩ ← place frame start expanded all
     if h : rs.length = count + s.queries.length then
-      if c : registered s start rs ∧ pins.size ≤ count ∧ pinned pins rs then
+      if c : registered s start (share s rs available) rs ∧ pins.size ≤ count ∧ pinned pins rs then
         return ⟨_,rs,order.1,order.2,h,⟨_,_,_,_,ready,c.2⟩,
-          Option.isSome_iff_exists.mpr ⟨_,formed⟩,c.1,p,tier,ok⟩
+          Option.isSome_iff_exists.mpr ⟨_,formed⟩,⟨_,c.1⟩,p,tier,ok⟩
     failure
   else failure
 
 def choose : List Row → List Nat → Option (List Raw)
   | [],[] => some []
   | r::rs,j::js => do return (← r[j]?).term :: (← choose rs js)
+  | _,_ => none
+
+def goals : List Row → List Nat → Option (List Raw)
+  | [],[] => some []
+  | r::rs,j::js => do return (← r[j]?).actual :: (← goals rs js)
   | _,_ => none
 
 def positions : List Row → List Raw → Option (List Nat)
@@ -331,15 +399,7 @@ def history (start : Nat) (ts : List Raw) (i endPos : Nat) :
   (List.replicate start none ++ (ts.take i).map some ++
     List.replicate (endPos-(start+i)) none).toArray
 
--- The source-only table does not stand in for a submitted
--- instantiation of a logical query variable.
-theorem compile_ground {s : Schedule} {frame : Nat} {p : Problem s}
-    (hit : compile s frame = some p) : ∀ q ∈ s.queries, q.arity = 0 := by
-  unfold compile at hit
-  obtain ⟨_,valid,_⟩ := Option.bind_eq_some_iff.mp hit
-  simpa [guard,List.all_eq_true] using valid
-
-#print axioms compile_ground
+#print axioms shares_fit
 #print axioms compile
 #print axioms choose
 #print axioms positions

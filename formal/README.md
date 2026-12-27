@@ -1274,9 +1274,10 @@ arguments still use the original formation check.
 #### One source plan for several goals
 
 The [sequence planner](LFSequencePlan.lean) gives each `%synth` binding
-a row, followed by one row for each ground typed `%query` in encounter
-order. Repeated queries have separate rows. All rows use the same
-assignment to the bindings.
+a row, followed by one row for each supported typed `%query` in
+encounter order. Each query row selects a concrete goal and its proof.
+Repeated queries have separate rows. All rows use the same assignment
+to the bindings.
 
 The bindings must occupy consecutive declaration slots. A query takes
 no declaration slot, so it can appear between bindings. Without queries,
@@ -1293,16 +1294,16 @@ products of supported types. The
 [terminal ground query example](../proof/lean/README.md#terminal-ground-queries)
 shows two queries constraining a single choice.
 
-A [row](LFSequenceRows.lean) offers a visible name, a single
-application of one visible name to another, or a one-binder eta
-expansion of a visible name. The latter two forms require a
-nondependent arrow with a nonproduct result. Earlier answers are
-visible by name. The argument type and the result type may require
-equalities between indices. All such tests refer to the same selected
-bodies. A [resolved index](ChoiceResolved.lean) follows earlier names
-until it encounters an opaque declaration, an application or a
-lambda. That declaration identifies the index. The original term
-stays in its own row.
+For bindings and ground queries, a [row](LFSequenceRows.lean) can
+offer a visible name or one application of a visible name to another.
+A binding can also use a one-binder eta expansion of a visible name.
+Applications and eta expansions require a nondependent arrow with a
+nonproduct result. Earlier answers are visible by name. The argument
+type and the result type may require equalities between indices. All
+such tests refer to the same selected bodies. A
+[resolved index](ChoiceResolved.lean) follows earlier names until it
+encounters an opaque declaration, an application or a lambda. That
+declaration identifies the index. The original term stays in its row.
 
 A ground query can also compare nested applications under the same
 heads. For example, this plan admits `step` by choosing `x` for `pick`.
@@ -1325,6 +1326,17 @@ injective. Different application heads or shapes do not match, and
 the planner does not expand definitions to expose a matching shape.
 This comparison adds no new forms of candidate terms.
 
+For [open query patterns](../proof/lean/README.md#open-query-patterns),
+the planner takes each candidate proof from the names visible in the
+completed signature. With `%query p (f X)` in the example above,
+`step` supplies `x` for `X`. With `%query p X`, it supplies the whole
+application `f x`. Fixed operands retain their original names. Each
+`_` is independent. Repeated occurrences of a variable must capture
+identical syntax before the [typed pattern check](LFSequenceOpen.lean)
+compares the instantiated domains. Each retained open candidate gets
+a share of the remaining work allowance. A failed check prevents
+publication of that plan.
+
 The plan stores local equalities and their auxiliary positions,
 without a table of complete answers. Only the binding block supplies
 definitions for index conversion. Publication runs no witness search.
@@ -1342,25 +1354,27 @@ shows how the wider table preserves a direct graph, even if inserted
 choices move its ordinals. Regenerate records and proofs if the
 public plan changes.
 
-[`Target.answers`](LFSequencePlanSound.lean) recovers one ordered list
-of checked terms from any accepted record.
+[`Target.answers`](LFSequencePlanSound.lean) recovers the selected
+goals and proof terms in order from any accepted record.
 [`Answers.binding` and `Answers.query`](LFSequenceRowsSound.lean)
 give typing and empty residual usage at the corresponding declaration
 prefix or the completed signature. The [caller](LFSequenceCaller.lean)
-reads back each assignment in that prefix, then each `%check` with the
-original query goal and the selected proof.
+reads back both lists. [`Target.displayed_query`](LFSequenceCallerSound.lean)
+identifies the two operands on each emitted `%check` line with the
+selected judgment and proves that its goal realizes the source pattern.
 [`Target.supplied`](LFSequencePlanSound.lean) authenticates a projected
-graph and identifies **every** decoded term
-with its submitted root. Selecting `lift token` and selecting `mx px`
-remain distinct even if the former unfolds to the latter.
+graph and identifies every decoded goal and proof term with its submitted
+root. Selecting `lift token` and selecting `mx px` remain distinct even
+if the former unfolds to the latter.
 
-Completeness is relative to these rows and constraints. Open queries,
-arithmetic queries and `%query all` are outside this fragment. A graph
-can pass `--verify-relative` yet use a proof term that no row offers,
-such as a nested proof application. A projection refusal says nothing
-about other callers. A bounded search miss gives no proof of absence.
-Even inconsistency of the finite plan only excludes its represented
-choices. A source or forced row may already determine a witness.
+Completeness is relative to these rows and constraints. Arithmetic
+queries and `%query all` are outside this fragment. A graph can pass
+`--verify-relative` yet use a proof term or a concrete goal that no row
+offers. For example, conversion can justify a repeated variable in the
+graph when its two occurrences use different names. A projection refusal
+says nothing about other callers. A bounded search miss gives no proof
+of absence. Even inconsistency of the finite plan only excludes its
+represented choices. A source or forced row may already determine a witness.
 
 A single `%synth` goal without queries keeps its original interpretation,
 including refusals. The following absence and model tests apply to that
@@ -2722,6 +2736,46 @@ cycle](ChoiceExamples.lean) compiles and admits no record. Every
 [accepted record](ChoiceExact.lean) determines all positions and every
 intermediate sum. Adding [public literals](ChoiceFrame.lean) preserves
 that correspondence when they fit the plan width.
+
+If an observation has repeated labels that propagation cannot resolve,
+[the exact-cover producer](ChoiceSearch.lean) assigns a separate
+[rank](ChoiceRanks.lean) to each distinct label of that observation.
+Each selected pair contributes one read per bit precisely when both
+labels agree. The [matrix proof](ChoiceCoverSound.lean) counts both
+writes even on a single row. `Cover.exact_iff` preserves each vector
+of original ordinals, including alternatives with identical read lists.
+`Cover.complete` proves that on well-formed input, when the producer
+finishes within its allowance, it returns a checked vector exactly
+when a valid one exists. `Cover.billed` supplies a finite charge
+threshold for each such input. It adds preparation and matrix setup
+to the costs of all tasks and terminal replays on the actual search
+trace. Smaller allowances exhaust. At and above the threshold the same
+ordinals are returned on success, or the completed search reports
+failure if no valid tuple exists. This counts the producer's fuel
+and gives no time bound.
+
+For the propagation branch, [each arc](ChoiceGraph.lean) preserves
+the range of the assigned position. A [completed walk](ChoiceWalk.lean)
+satisfies every outgoing edge of every assigned row. Each edge has
+a reverse neighbor, so [merging a component](ChoiceMerge.lean)
+cannot break an earlier constraint across its boundary. The final
+assignment covers every row in source order. Together these facts
+rule out internal failure of that branch. [`search_complete`](ChoiceSearchSound.lean)
+covers both branches of the public search. If preflight accepts and
+the budget lasts, search returns a checked vector exactly when a
+valid one exists.
+
+For a preflight-admitted input, [`search_total`](ChoiceSearchCost.lean)
+gives a finite allowance above which the public search always finishes.
+[`search_funded`](ChoiceSearchCost.lean) includes the initial setup
+cost and the allowance for the selected procedure. A [seed walk](ChoiceWalkCost.lean)
+starts with one assignment and can visit each row once, scheduling
+at most two further jobs per outgoing edge. [All components](ChoiceMergeCost.lean)
+therefore fit the sum of row widths times this bound on a single
+seed. The exact-cover branch uses the finite trace charge above.
+This guarantees a decision for the admitted finite relation. It does
+not bound the cost of later proof checks or guarantee that the default
+allowance suffices.
 
 The [retained width bound](ChoiceWidth.lean) holds even for inconsistent
 observations. Once the complete framed plan round-trips through the plan

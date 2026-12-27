@@ -29,16 +29,37 @@ theorem sequence_file {source path : String} {input : ByteArray}
 
 theorem graph_iff :
     sequenceAssignment t (some graph) = .ok ws ↔
-      ∃ dag, GoldSpine.Original graph dag ∧ t.project dag = some ws :=
-  assignment_graph_iff t.project (fun _ => t.solve)
+      ∃ dag, GoldSpine.Original graph dag ∧ ∃ roots,
+        LFSequencePlan.authenticate t.s dag = some roots ∧ Record.check t.tape ws = true ∧
+          t.decode ws = some (roots.map LFRelative.Sequence.Root.term) ∧
+          t.actuals ws = some (roots.map LFRelative.Sequence.Root.actual) := by
+  unfold sequenceAssignment
+  rw [assignment_graph_iff]
+  simp only [t.project_iff]
 
 theorem checked (ok : sequenceAssignment t request = .ok ws) :
     Record.check t.tape ws = true := by
   cases request with
   | none => exact t.solved ok
   | some graph =>
-    obtain ⟨_,_,hit⟩ := (graph_iff t).mp ok
-    exact t.projected hit
+    obtain ⟨_,_,_,_,valid,_⟩ := (graph_iff t).mp ok
+    exact valid
+
+-- Source search and graph projection both keep a single checked
+-- choice of goals and terms. Even proofs of one answer can differ.
+theorem answers (ok : sequenceAssignment t request = .ok ws) :
+    ∃ ts gs, t.decode ws = some ts ∧ t.actuals ws = some gs ∧
+      LFSequencePlan.Answers t.s t.problem.start ts gs :=
+  t.answers (checked t ok)
+
+theorem same_record_iff {other : Option ByteArray} {ys : List Nat}
+    (left : sequenceAssignment t request = .ok ws)
+    (right : sequenceAssignment t other = .ok ys) :
+    ws = ys ↔ t.actuals ws = t.actuals ys ∧ t.decode ws = t.decode ys := by
+  constructor
+  · rintro rfl
+    exact ⟨rfl,rfl⟩
+  · exact fun same => t.unique (checked t left) (checked t right) same.2
 
 theorem native (mode : Mode) :
     ∃ r, GoldAdmission.select mode t.text = some r ∧ r.lowered = false := by
@@ -131,8 +152,9 @@ theorem graph_ready (hash : Suite) (mode : Mode) (graph : ByteArray) :
     (∃ j, (choose (.file path input)).writer hash mode (some graph) = .ok j) ↔
       ∃ xs dag, GoldSpine.Original graph dag ∧ ∃ roots,
         LFSequencePlan.authenticate t.s dag = some roots ∧ Record.check t.tape xs = true ∧
-          t.decode xs = some (roots.map LFRelative.Sequence.Root.term) := by
-  simp only [ready_iff t raw,graph_iff,t.project_iff]
+          t.decode xs = some (roots.map LFRelative.Sequence.Root.term) ∧
+          t.actuals xs = some (roots.map LFRelative.Sequence.Root.actual) := by
+  simp only [ready_iff t raw,graph_iff]
 
 theorem search_ready (hash : Suite) (mode : Mode) :
     (∃ j, (choose (.file path input)).writer hash mode none = .ok j) ↔
@@ -160,6 +182,8 @@ theorem verified (law : NativeJoint.Xof hash)
 
 #print axioms graph_iff
 #print axioms checked
+#print axioms answers
+#print axioms same_record_iff
 #print axioms native
 #print axioms admitted_iff
 #print axioms meaning

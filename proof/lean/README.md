@@ -204,8 +204,9 @@ pick = x
 The answer is public and closed. Both occurrences of `X` agree because
 `pick` unfolds to `x`. Repeated uses of a variable must agree in type
 and value within a query. Each `_` is fresh. The
-[source-only planner](#terminal-ground-queries) currently requires
-fully specified query goals.
+[source-only planner](#open-query-patterns) can use `xx` to answer
+`p x x`. Its graph input must spell that instance exactly, so it
+rejects the `p pick x` graph above.
 
 The writer checks a chronological `NO-EVENTS-3` table covering the
 bindings followed by every query answer in order. The public plan
@@ -239,7 +240,7 @@ causes rejection.
 
 You can omit the graph for [single-file relative LF plans](../../LF.md#one-plan-for-both-receipt-proofs),
 [dependent choices across several goals](#an-adapter-for-the-talk),
-[terminal ground queries](#terminal-ground-queries),
+[ground queries](#terminal-ground-queries), [open query patterns](#open-query-patterns),
 [checked class dispatch](#checked-class-dispatch)
 and [class-function refinements](#checking-one-function-on-several-inputs).
 In `--prove-gold-spine MODE SOURCE NEW_PROOF` the writer searches for
@@ -429,14 +430,59 @@ k=proof/lean/.lake/build/bin/no-lean-projection
 Under the [Gold assumptions](../../SOUNDNESS.md#lf-inhabitation-from-the-source-alone),
 acceptance supports a single choice of `item` and a proof for each
 query. It leaves open whether `py` or `alt` supplies the first proof.
-Query proofs introduce no new names. This route requires fully
-specified typed goals. It excludes answer variables and `%query all`.
+Query proofs introduce no new names. The sequence route requires
+typed queries and excludes `%query all`.
 
 Forming a query can itself constrain a choice. For example, if
 `r : (0 u : a) -> p u -> type`, using `py` in `%query r item py`
 requires it to have type `p item`. The plan can require `item` to
 unfold directly to `y`. An indirect choice through another binding
 that also unfolds to `y` exceeds this one-step formation check.
+
+### Open query patterns
+
+A repeated variable asks for the same operand in both positions.
+In this example `cross` proves a different judgment. The other three
+facts match, giving two possible answers.
+
+```sh
+d=$(mktemp -d)
+s="$d/pair.no"
+cat > "$s" <<'NO'
+a : type
+x : a
+y : a
+pair : a -> a -> type
+cross : pair x y
+both : pair x x
+again : pair x x
+other : pair y y
+%query pair X X
+NO
+k=proof/lean/.lake/build/bin/no-lean-projection
+"$k" --prove-gold-spine plain "$s" "$d/pair.gold"
+"$k" --verify-gold-spine plain "$s" "$d/pair.gold"
+```
+
+Under the [Gold assumptions](../../SOUNDNESS.md#lf-inhabitation-from-the-source-alone),
+acceptance supports the existence of a closed instance and a proof
+of it. The verdict leaves both choices open. The proof bytes can
+disclose them. Replacing `X X` with `_ _` gives two independent slots
+and also allows `cross`. Each query has its own variables.
+
+The [planner](../../formal/LFSequenceRows.lean) tries named proofs
+visible in the completed signature. It fills variable positions from
+the declared result type and keeps fixed operands as written. Before
+checking the types, it requires identical syntax at repeated variable
+positions. A fact of type `pair pick x` cannot supply `pair X X`
+through this route, even when `pick` unfolds to `x`.
+
+A supplied graph must match both the chosen goal and the proof term
+exactly. For example, `both` and `again` prove the same goal but yield
+distinct records. If a fact has type `p pick` and the pattern is `p X`,
+a graph using that fact at `p x` also fails projection, even when those
+types are convertible. Use [public graph verification](#checking-a-public-lf-graph)
+to check a specific answer.
 
 ### One caller satisfying open equations
 
