@@ -1377,8 +1377,13 @@ impl Search<'_> {
         self.k.check_budget()?;
         let needs = match needs {
             Ok(Premises::Ready(needs)) => needs,
-            Ok(Premises::OpenType { prefix, operands }) => {
+            Ok(Premises::OpenType {
+                prefix,
+                operands,
+                carriers,
+            }) => {
                 let open = types::Open {
+                    carriers,
                     origin: None,
                     ty,
                     goal,

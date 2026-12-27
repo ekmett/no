@@ -424,13 +424,76 @@ both a b = <step, step>
     inspect = "%class inspect a where\n  observe : a -o result\n"
     goal = "{0 a : type}, [inspect a]. a ⊸ result"
     text = "result : type\n" + inspect + "%synth use : " + goal
-    graph = compile_proof(text, "use = a x => observe x")
-    # The method can stand alone, take just the carrier, or take both
-    # explicit arguments. Replay each derivation independently.
-    assert run(text, "--bits", "-").strip().endswith(" need_bit 2")
-    for bits, rhs in [("0", "observe"), ("10", "a => observe")]:
-        assert run(text, "--bits", bits, "--proof-graph") == compile_proof(text, "use = " + rhs)
-    assert run(text, "--proof-graph") == run(text, "--bits", "11", "--proof-graph") == graph
+    # Compare whole graphs. An inferred short call and the same
+    # specialized application must not occupy two successful leaves.
+    def alternatives(text, terms, *flags):
+        expected = {compile_proof(text, "use = " + term) for term in terms}
+        assert len(expected) == len(terms)
+        if len(expected) > 1:
+            assert "need_bit" in run(text, *flags, "--bits", "-")
+        rows = run(text, *flags, "--bit-depth", "8").splitlines()
+        reached = []
+        for row in rows:
+            args = (*flags, "--range", "--bits", row.split()[0])
+            graph = run(text, *args, "--proof-graph")
+            assert graph == compile_proof(text, row.partition(") ")[2])
+            reached.append(graph)
+        assert len(reached) == len(expected) and set(reached) == expected
+        assert run(text, *flags, "--proof-graph") in expected
+
+    alternatives(text, ["observe", "a => observe", "a x => observe x"])
+
+    # The result alone cannot fix the hidden type. Discover the type
+    # through the shared address but always let replay insert evidence.
+    family = """lamp : type
+switch : type
+off : lamp
+down : switch
+result : type
+%class state a where
+  start : a -> nat
+"""
+    lamp = "%instance state lamp where\n  start x = 0\n"
+    switch = "%instance state switch where\n  start x = 1\n"
+    both = family + lamp + switch
+    rule = "rule : {0 a : type}, [state a]. result\n%synth use : result\n"
+    for suffix in ("", " (x => x)"):
+        declaration = rule if not suffix else rule.replace("]. result", "]. (a -o a) -o result")
+        requested = both + declaration
+        wanted = "rule {switch}" + suffix
+        alternatives(requested, ["rule {lamp}" + suffix, wanted])
+        reject_proof(requested, "use = rule" + suffix)
+        # A later check rejects one carrier and forces the other.
+        constrained = requested + ("requires : result -> type\n"
+                                   f"ok : requires ({wanted})\ncheck : requires use = ok\n")
+        alternatives(constrained, [wanted])
+        # A dictionary alone can complete the application. A census
+        # must not count that successful path as unresolved.
+        assert run(constrained + "p : nat -> type\nyes : p 4\n%query p _",
+                   "--draw-answers").splitlines() == ["p 4"]
+    alternatives(both + "relay : type = switch\n" + rule,
+                 ["rule {lamp}", "rule {switch}", "rule {relay}"])
+    # Even a unique instance cannot fill a missing handwritten type.
+    reject_proof(family + lamp + rule, "use = rule")
+    # A forced type precedes the carrier, so both braces are needed.
+    indexed = (both + "out : type -> type\n"
+               "make : {0 t a : type}, [state a]. out t\n%synth use : out result\n")
+    alternatives(indexed, ["make {result} {lamp}", "make {result} {switch}"])
+
+    # Each class has evidence, but the required carrier is shared.
+    extra = "%class stop a where\n  last : a -> nat\n%instance stop switch where\n  last x = 0\n"
+    common = extra + rule.replace("[state a]", "[state a, stop a]")
+    assert run(both + common, "--bits", "-", "--proof") == "use = rule {switch}\n"
+    for missing in (family + rule, family + lamp + common):
+        run(missing, "--proof", reject=True)
+        assert run(missing, "--bit-depth", "8") == "no_answer\n"
+
+    # Local evidence is selected at its own binder level. Two givens
+    # for the same carrier cannot supply a coherent implementation.
+    local = family + rule.replace("use : result", "use : {0 a b : type}, [state a, state b]. result")
+    alternatives(local, ["a b => rule {a}", "a b => rule {b}"])
+    run(local.replace("state b]", "state a]"), "--proof", reject=True)
+
     deferred = """item : type
 token : type -> type
 v : token item
@@ -607,6 +670,16 @@ red : color = shades::red
     hidden = synth.replace("%import paint\n", "")
     run(hidden, "--proof", reject=True)
     reject_proof(hidden, swatch)
+
+    # Reach an instance directly through an imported alias. A hidden
+    # nominal carrier also works when a visible operand can infer it.
+    query = imports + "output : type\nrule : {0 a : type}, [contracts::tint a]. output\n%synth use : output\n"
+    alternatives(query, ["rule {palette::color}"])
+    run(query.replace("%import paint\n", ""), "--proof", reject=True)
+    (root / "sample.no").write_text("%import shades\ninput : shades::hue = shades::red\n")
+    private = query.replace("%import palette\n", "%import sample\n%open sample\n")
+    run(private, "--proof", reject=True)
+    alternatives(private.replace("]. output", "]. a -o output"), ["rule sample::input"])
 
     # The chosen argument enters the equality premise under new binders.
     (root / "steps.no").write_text("""%class action a where

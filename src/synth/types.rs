@@ -18,6 +18,7 @@ pub(super) struct Overlap {
 }
 
 pub(super) struct Open {
+    pub carriers: Option<Vec<Id>>,
     pub origin: Option<Origin>,
     pub ty: Id,
     pub goal: Id,
@@ -116,8 +117,17 @@ impl Search<'_> {
         target: Target<'_>,
     ) -> Result<Option<Plan>, String> {
         let needs = loop {
-            let Some(arg) = self.type_choice(&mut open.remaining)? else {
-                return Ok(None);
+            let arg = if let Some(choices) = open.carriers.take() {
+                let (d, pool) = self.address.as_mut().unwrap();
+                let Some(i) = d.uniform(choices.len(), pool) else {
+                    return Ok(None);
+                };
+                choices[i]
+            } else {
+                let Some(ty) = self.type_choice(&mut open.remaining)? else {
+                    return Ok(None);
+                };
+                ty
             };
             for ty_arg in open.prefix.drain(..).chain(std::iter::once(arg)) {
                 let ty = self.k.whnf(open.ty)?;
@@ -151,7 +161,12 @@ impl Search<'_> {
             self.k.check_budget()?;
             match needs {
                 Ok(Premises::Ready(fields)) => break fields,
-                Ok(Premises::OpenType { prefix, .. }) => open.prefix = prefix,
+                Ok(Premises::OpenType {
+                    prefix, carriers, ..
+                }) => {
+                    open.prefix = prefix;
+                    open.carriers = carriers;
+                }
                 Ok(Premises::NeedsOperands(operands)) => {
                     // A free prefix may precede a determined parameter.
                     // Explicitly supply the former, then infer the latter
@@ -176,9 +191,13 @@ impl Search<'_> {
                     head = terms[i];
                     break Vec::new();
                 }
-                _ => {
+                // Only implicit dictionaries may remain. In that case
+                // there is no backwards premise, but a complete LF
+                // application can already be checked at this target.
+                Err(_) if target.probe(self, head)?.is_some() => break Vec::new(),
+                Err(_) => {
                     self.blocked = true;
-                    break Vec::new();
+                    return Ok(None);
                 }
             }
         };

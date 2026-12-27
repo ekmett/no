@@ -1690,6 +1690,39 @@ branch succeeded. This finite choice of types does not generate
 dependent products or applications of indexed families. Such types
 can still be inferred or supplied in a handwritten term.
 
+#### Choosing a class carrier
+
+When a leading erased type parameter is the carrier of one or more
+[type classes](#type-classes), search can try visible types that have
+evidence for every constraint. A local type parameter can use the
+givens in scope. Visible aliases share the same instance but can give
+distinct proof graphs. Braces supply only the type. The checker still requires
+unique evidence for each anonymous dictionary.
+
+For example, save this as `panel.no`.
+
+```no
+%class panel a where
+  start : a
+  show : a -> nat
+%instance panel nat where
+  start = 0
+  show x = x
+%instance panel int where
+  start = 1
+  show x = 7
+%synth display : nat
+requires : nat -> type
+ok : requires 7
+later : requires display = ok
+```
+
+Writing `display = show start` leaves the carrier unknown. The result
+of `show` is always `nat`. Running `no --synth-depth 1 --proof panel.no`
+returns `display = show {int} start`. The type argument also fixes the
+type of `start`. The later declaration requires 7, so it rules out both
+`start` at type `nat` and `show {nat} start`, which each give 0.
+
 ## Refutations
 
 [Evidence synthesis](examples/evidence.no) constructs refutations

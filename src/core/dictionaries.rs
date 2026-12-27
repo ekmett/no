@@ -127,6 +127,44 @@ impl Elab<'_> {
             })
     }
 
+    // Enumerate spellable carriers for discovery only. Local givens
+    // have exactly the same lexical levels and ambiguity rules as replay.
+    // Aliases share evidence but can yield distinct checked graphs.
+    pub(super) fn carriers(&mut self, classes: &[Id], depth: usize) -> Result<Vec<Id>, String> {
+        let scope = self.names.ok_or("missing class scope")?;
+        let mut types = self.k.visible_types(scope)?;
+        if self.dictionaries.current.is_some() {
+            for (i, &ty) in self.locals.iter().rev().enumerate() {
+                self.k.tick()?;
+                if ty == super::TYPE {
+                    types.push(self.k.push(Var(i)));
+                }
+            }
+        }
+        let mut choices = Vec::new();
+        'candidate: for ty in types {
+            self.k.tick()?;
+            let carrier = self.k.whnf(ty)?;
+            if !matches!(self.k.node(carrier), super::Const | Var(_)) {
+                continue;
+            }
+            for &class in classes {
+                self.k.tick()?;
+                let goal = Goal {
+                    class,
+                    carrier,
+                    outer: self.dictionaries.current,
+                };
+                if self.evidence(goal, depth, carrier).is_err() {
+                    self.k.check_budget()?;
+                    continue 'candidate;
+                }
+            }
+            choices.push(ty);
+        }
+        Ok(choices)
+    }
+
     // A missing instance for a fixed carrier rules out every completion
     // of the remaining premises. Never bind the holes here. An unresolved
     // carrier can still be determined by one of the explicit operands.

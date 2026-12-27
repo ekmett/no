@@ -2704,6 +2704,9 @@ pub enum Premises {
     // A leading erased type has no rigid source of information. The
     // operand probes can still discover inferable short applications.
     OpenType {
+        // A class constrains the next brace to a finite set. The
+        // dictionary itself is still inferred at the final application.
+        carriers: Option<Vec<Id>>,
         prefix: Vec<Id>,
         operands: Vec<Option<Id>>,
     },
@@ -2770,24 +2773,34 @@ pub fn premises(
     if !e.k.equal_at(result, goal, d)? {
         return Err("different conclusion".to_string());
     }
-    // An implicit dictionary constrains its carrier even when matching
-    // has postponed the actual lookup until an operand is available.
+    // A dictionary needs a carrier but cannot infer it. Keep a direct
+    // class parameter open until we have inspected the operands.
     let mut open: HashSet<_> = leading_types
         .iter()
         .copied()
         .filter(|m| e.holes[m].solution.is_none())
         .collect();
+    let mut classes = Vec::new();
     if !open.is_empty() {
         for &(_, domain) in &implicit {
-            if e.k.class_goal(domain)?.is_some() {
-                remove_forced(e.k, domain, &mut open)?;
+            if let Some((class, carrier)) = e.k.class_goal(domain)? {
+                let carrier = e.normal(carrier, d)?;
+                if open.contains(&carrier) {
+                    classes.push((carrier, class));
+                } else {
+                    remove_forced(e.k, domain, &mut open)?;
+                }
             }
         }
     }
     // The final elaborator can insert a widening or project a different
     // result at these targets. Defer lookup where that can change inference.
-    if !implicit.is_empty() && result != INT && !matches!(e.k.node(result), Pi(..) | With(..)) {
+    let check =
+        !implicit.is_empty() && result != INT && !matches!(e.k.node(result), Pi(..) | With(..));
+    if check || !classes.is_empty() {
         e.candidate_scope(scope, locals.givens)?;
+    }
+    if check {
         for (hole, dom) in implicit {
             e.request_dictionary(hole, Qty::Many, dom)?;
         }
@@ -2811,13 +2824,29 @@ pub fn premises(
             // expose the first missing argument even if the genuinely
             // free field comes after another operand-dependent field.
             let mut prefix = Vec::new();
-            for m in leading_types {
+            for &m in &leading_types {
                 if e.holes[&m].solution.is_none() {
                     break;
                 }
                 prefix.push(e.copy(m, d, d, None, true)?);
             }
+            let next = leading_types[prefix.len()];
+            let required: Vec<_> = classes
+                .into_iter()
+                .filter_map(|(m, c)| (m == next).then_some(c))
+                .collect();
+            let carriers = if required.is_empty() {
+                None
+            } else {
+                let choices = e.carriers(&required, d)?;
+                if choices.is_empty() {
+                    // A public operand can still infer a private carrier.
+                    return Ok(Premises::NeedsOperands(heads));
+                }
+                Some(choices)
+            };
             return Ok(Premises::OpenType {
+                carriers,
                 prefix,
                 operands: heads,
             });
