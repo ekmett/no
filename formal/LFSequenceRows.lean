@@ -9,6 +9,7 @@ import LFSequenceEta
 import LFSequenceNumeral
 import LFSequenceBounds
 import LFSequenceWindow
+import LFSequenceFixed
 import ChoiceResolvedLower
 import ChoiceResolvedPair
 import RawDistinct
@@ -627,12 +628,16 @@ inductive Tier where
   | observed (checks : List Demand) (frame : Nat) (slots : List ChoiceRelation.Port.Slot)
       (ds : List ChoiceRelation.Observe.Demand)
 
+  | checked (prior : Tier) (mask : List Bool)
+
 def Tier.observers : Tier → List ChoiceRelation.Observe.Demand
   | .observed _ _ _ ds => ds
+  | .checked prior _ => prior.observers
   | _ => []
 
 def Tier.checks : Tier → List Demand
   | .guarded cs _ _ | .observed cs _ _ _ => cs
+  | .checked prior _ => prior.checks
   | _ => []
 
 def Tier.lower : Tier → Nat → List ChoiceRelation.Resolved.Data →
@@ -647,6 +652,10 @@ def Tier.lower : Tier → Nat → List ChoiceRelation.Resolved.Data →
     let q ← ChoiceRelation.Observe.lower p data.length ds
     guard (fits frame slots q)
     return q
+
+  | .checked prior mask => fun base data => do
+    guard (!data.isEmpty)
+    Fixed.attach (← prior.lower base data) mask
 
 structure Layout (start : Nat) where
   tier : Tier
@@ -1349,7 +1358,8 @@ def Verified (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
       let whole := wholeLiteral c.term
       (!whole || decide (i < s.targets.length)) &&
         everyLiteral (available seen stop (if whole then [] else goal)
-          (if whole then admitted (windows s.queries) (start+i)
+          (if whole then fun n => admitted (windows s.queries) (start+i) n ||
+             (i == 0 && (Fixed.offers ds start s.checks).contains n)
            else guarded ds stop (Eta.core c.term))) c.term
 
 private def checked (g : Site) (ds : Array Entry) (start count : Nat)
@@ -1387,6 +1397,7 @@ def fused (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
   let count := s.targets.length
   let seen := Thunk.mk fun _ => index (facts ds)
   let bounds := Thunk.mk fun _ => windows s.queries
+  let fixed := Thunk.mk fun _ => Std.HashSet.ofList (Fixed.offers ds start s.checks)
   rows.zipIdx.all fun (row,i) =>
     match siteAt ds qs start count i with
     | none => false
@@ -1399,7 +1410,8 @@ def fused (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
           let whole := wholeLiteral c.term
           localCheck ds start count g c && (!whole || decide (i < count)) &&
             checked {g with ty := c.actual} ds start count c (accepts seen stop goal whole
-              (if whole then fun n => admitted bounds.get (start+i) n
+              (if whole then fun n => admitted bounds.get (start+i) n ||
+                  (i == 0 && fixed.get.contains n)
                else guarded ds stop (Eta.core c.term)))
 
 private theorem no_literals {t : Raw} (plain : everyLiteral (fun _ => false) t)
@@ -1448,6 +1460,10 @@ theorem fused_iff (s : Schedule) (start : Nat) (rows : List Row) :
     apply forall_congr'
     intro chosen
     have rowMem : row ∈ rows := List.mem_of_getElem? (List.mem_zipIdx_iff_getElem?.mp member)
+    have fixed_eq (n : Nat) : (Std.HashSet.ofList (Fixed.offers s.decls.toArray start s.checks)).contains n =
+        (Fixed.offers s.decls.toArray start s.checks).contains n := by
+      simp
+    simp only [Thunk.get,fixed_eq]
     rw [lazy_eq rowMem chosen]
     exact ⟨fun ⟨⟨x,y⟩,z,w⟩ => ⟨⟨x,z⟩,y,w⟩,fun ⟨⟨x,z⟩,y,w⟩ => ⟨⟨x,y⟩,z,w⟩⟩
 
@@ -1848,6 +1864,57 @@ private def sampledLayout (frame start : Nat) (rows : List Row) : Option (Layout
   guard (compatible rows p)
   return ⟨tier,rows,p,h⟩
 
+-- Earlier positions keep their candidate order. Only the first row
+-- can acquire a whole number from a mandatory source operation.
+private def addFixed (ds : Array Entry) (start : Nat)
+    (checks : List LFRelative.Sequence.Check) (sites : List Site) (pins : Schema.Pins)
+    (rows : List Row) : Applications.Work (Option (List Row)) := do
+  let g::_ := sites | failure
+  let first::more := rows | failure
+  unless g.binding && g.ty == .nat && pins[0]?.join.isNone do return none
+  Applications.pay (rows.length + 3*first.length + 12*checks.length)
+  let mut known := Std.HashSet.ofList (first.filterMap fun c => match c.term with
+    | .num n => some n
+    | _ => none)
+  let mut extra := []
+  for n in Fixed.offers ds start checks do
+    if known.contains n then continue
+    let some c := g.numeral ds start 1 (.num n) | failure
+    known := known.insert n
+    extra := c::extra
+  if extra.isEmpty then return none
+  let used := rows.foldl (fun n row => n + row.length) 0
+  guard (used + extra.length ≤ 4095)
+  return some ((first ++ extra.reverse)::more)
+
+def Tested (s : Schedule) (start : Nat) (rows : List Row) (tier : Tier)
+    (status : Fixed.Coverage) : Prop :=
+  (s.checks = [] ∧ status = .full) ∨ s.targets = [start] ∧ ∃ prior fuel, ∃ first : Row, ∃ rest,
+    let results := Fixed.audit s start fuel (first.map Candidate.term)
+    rows = first::rest ∧ tier = .checked prior results.bits ∧
+      status = results.coverage
+
+private def enforce (s : Schedule) (start fuel : Nat) (layout : Layout start) :
+    Option {r : Layout start × Fixed.Coverage // Tested s start r.1.rows r.1.tier r.2} := do
+  if clear : s.checks.isEmpty then
+    return ⟨(layout,.full),.inl ⟨List.isEmpty_iff.mp clear,rfl⟩⟩
+  if one : s.targets = [start] then
+    match eq : layout.rows with
+    | [] => failure
+    | first::rest =>
+      guard (first.length ≤ 4095 ∧ 3*first.length ≤ fuel)
+      let left := fuel - 3*first.length
+      let results := Fixed.audit s start left (first.map Candidate.term)
+      let mask := results.bits
+      let ⟨q,h⟩ ← (Fixed.attach layout.reduced mask).attach
+      let tier := Tier.checked layout.tier mask
+      have placed : tier.lower (Label.base start) (factors layout.rows) = some q := by
+        have nonempty : (factors layout.rows).isEmpty = false := by simp [eq,factors]
+        simp [tier,Tier.lower,nonempty,layout.lowered,guard,h]
+      return ⟨(⟨tier,layout.rows,q,placed⟩,results.coverage),
+        .inr ⟨one,layout.tier,left,first,rest,eq,rfl,rfl⟩⟩
+  failure
+
 private inductive Stage where
   | names
   | patterns
@@ -1858,7 +1925,8 @@ private inductive Stage where
 
 -- Preserve the already covered sites first. Empty sites share the
 -- next allowance before any optional products can spend it.
-private def augment (frame : Nat) (ds : Array Entry) (queries : List Query) (start count : Nat)
+private def augment (frame : Nat) (ds : Array Entry) (queries : List Query)
+    (checks : List LFRelative.Sequence.Check) (start count : Nat)
     (cached : Option Applications.Index) (sites : List Site) (pins : Schema.Pins) (old : List Row)
     (fuel : Nat) (previous : Option (Layout start)) : Option (Layout start) := do
   let (idx,fuel) ← (catalog ds start count cached).run fuel
@@ -1956,6 +2024,11 @@ private def augment (frame : Nat) (ds : Array Entry) (queries : List Query) (sta
     let some (more,left) := work.run selected.fuel | return ← selected.table
     let some (next,_) := install frame start selected more left | return ← selected.table
     selected := next
+  if !checks.isEmpty then
+    let some (more,left) := (addFixed ds start checks sites pins selected.rows).run selected.fuel
+      | return ← selected.table
+    let some (next,_) := install frame start selected more left | return ← selected.table
+    selected := next
   if queries.isEmpty then return ← selected.table
   let some (some (rows,more),_) := (sampledRows ds start count sites pins selected.rows).run selected.fuel
     | return ← selected.table
@@ -1982,6 +2055,8 @@ structure Problem (s : Schedule) where
   shape : compatible rows reduced
   activation : tier.checks = demands rows
   watching : tier.observers = observations rows
+  coverage : Fixed.Coverage
+  testing : Tested s start rows tier coverage
 
 def Problem.sizes {s : Schedule} (p : Problem s) :=
   p.reduced.sizes ++ ChoiceRelation.Port.sizes (ports p.rows)
@@ -1993,6 +2068,7 @@ def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
   let start := s.targets.head?.getD s.decls.length
   let count := s.targets.length
   guard (count + s.queries.length ≤ 4095)
+  guard (s.checks.isEmpty || count == 1)
   let ds := s.decls.toArray
   if order : s.targets = List.range' start count ∧ start + count ≤ s.decls.length then
     let ⟨left,formed⟩ ← (LFRelative.formation ds s.decls 0 LFRelative.allowance).attach
@@ -2012,7 +2088,11 @@ def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
     let grant := available / tests.length
     let ⟨left,validated⟩ ←
       (replay ds s.queries.toArray start count grant tests available).attach
-    let ⟨tier,rs,p,ok⟩ ← augment frame ds s.queries start count idx goals pins rs left previous <|> previous
+    -- Share the remaining allowance between menu expansion and
+    -- mandatory replay. Ordinary schedules keep the whole budget.
+    let reserve := if s.checks.isEmpty then 0 else left/2
+    let layout ← augment frame ds s.queries s.checks start count idx goals pins rs (left-reserve) previous <|> previous
+    let ⟨⟨⟨tier,rs,p,ok⟩,status⟩,tested⟩ ← enforce s start reserve layout
     if h : rs.length = count + s.queries.length then
       if c : Numerals.fused s start rs ∧ pins.size ≤ count ∧ pinned pins rs then
         have ⟨registered,observed⟩ := (Numerals.fused_iff s start rs).mp c.1
@@ -2022,7 +2102,7 @@ def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
             return ⟨_,rs,order.1,order.2,h,⟨_,_,_,_,ready,c.2⟩,
               Option.isSome_iff_exists.mpr ⟨_,formed⟩,registered,observed,extra.1,
               ⟨grant,available,by rw [same.1]; exact Option.isSome_iff_exists.mpr ⟨_,validated⟩⟩,
-              p,tier,ok,extra.2,same.2.1,same.2.2⟩
+              p,tier,ok,extra.2,same.2.1,same.2.2,status,tested⟩
     failure
   else failure
 
@@ -2041,13 +2121,6 @@ def positions : List Row → List Raw → List Raw → Option (List Nat)
   | r::rs,a::gs,t::ts => do
     return (← (r.map Candidate.key).idxOf? (a,t)) :: (← positions rs gs ts)
   | _,_,_ => none
-
--- Only real declaration slots enter history. Prefix and trailing
--- opaque declarations have no installed body.
-def history (start : Nat) (ts : List Raw) (i endPos : Nat) :
-    LFRelative.Sequence.History :=
-  (List.replicate start none ++ (ts.take i).map some ++
-    List.replicate (endPos-(start+i)) none).toArray
 
 #print axioms compile
 #print axioms choose

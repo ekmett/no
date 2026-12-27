@@ -192,6 +192,16 @@ typed query. Queries use the completed signature in encounter order,
 regardless of where they were written. Each occurrence of shared
 syntax pays for its own use.
 
+A fixed source `%check` after a binding also selects version 3.
+Write the goal in full and supply either an earlier proof name or
+`decide` for a supported natural comparison. For example, after
+`%synth n : nat`, `%check decide : lt 36 n` checks the supplied value
+of `n` at that point in the source. Later declarations cannot discharge
+it. A fixed check adds no declaration slot, graph root or event row.
+The `check` lines in a proof graph still belong to queries. Two
+sources can therefore share a graph and table while requiring
+different checks at replay.
+
 | Row | Meaning |
 | --- | --- |
 | `skip` | The occurrence uses no linear resource. |

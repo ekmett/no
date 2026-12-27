@@ -1,4 +1,5 @@
 import LFSequenceRows
+import LFSequenceFixedSound
 import ChoiceObserveSound
 import LFSequenceObserveSound
 import LFSequenceScalarSound
@@ -63,6 +64,8 @@ def Tier.Valid (tier : Tier) (base : Nat) (rows : List Resolved.Data) (js : List
   | .observed checks _ _ ds => Resolved.Valid base rows js ∧
       Active checks js (Resolved.computed base rows js) ∧ Observe.Holds ds js
 
+  | .checked prior mask => prior.Valid base rows js ∧ Fixed.Accepted mask js
+
 namespace Tier
 variable {base : Nat} {rs : List Resolved.Data} {js full : List Nat}
     {q : Partial.Reduction} {tier : Tier}
@@ -76,22 +79,35 @@ theorem observed_lower {cs frame slots ds}
   obtain ⟨p,first,placed,_⟩ := hit
   exact ⟨_,_,first,placed⟩
 
+theorem checked_lower {prior mask}
+    (hit : (Tier.checked prior mask).lower base rs = some q) :
+    ∃ p, prior.lower base rs = some p ∧ Fixed.attach p mask = some q := by
+  simp [Tier.lower,Option.bind_eq_some_iff,guard] at hit
+  exact hit.2
+
+private theorem checked_count {prior mask}
+    (hit : (Tier.checked prior mask).lower base rs = some q) : 0 < rs.length := by
+  simp [Tier.lower,Option.bind_eq_some_iff,guard] at hit
+  exact List.length_pos_iff.mpr hit.1
+
 theorem samples (h : tier.Valid base rs js) : Observe.Holds tier.observers js := by
-  cases tier with
+  induction tier with
+  | checked _ _ ih => exact ih h.1
   | observed => exact h.2.2
   | _ => simp [observers,Observe.Holds]
 
 theorem valid (h : tier.Valid base rs js) : Resolved.Valid base rs js := by
-  cases tier
+  induction tier
   · exact Immediate.valid h
   · exact h
   · exact h.1
   · exact h.1
+  · rename_i ih; exact ih h.1
 
 theorem holds (hit : tier.lower base rs = some q) (h : tier.Valid base rs js)
     {keys : List Nat} (good : Resolved.Realizes base rs js keys) :
     Active tier.checks js keys := by
-  cases tier with
+  induction tier generalizing q with
   | immediate | resolved => simp [checks,Active]
   | guarded cs _ _ =>
     have same := Resolved.unique (Resolved.pairLower_earlier hit)
@@ -104,10 +120,13 @@ theorem holds (hit : tier.lower base rs = some q) (h : tier.Valid base rs js)
       good.within ⟨good.length,good.values⟩
     rw [←same]
     exact h.2.1
+  | checked _ _ ih =>
+    obtain ⟨_,prev,_⟩ := checked_lower hit
+    exact ih prev h.1
 
 theorem lower_complete (hit : tier.lower base rs = some q) (ok : tier.Valid base rs js) :
     ChoiceRelation.Valid q.sizes q.tests (q.lift js) ∧ (q.lift js).take rs.length = js := by
-  cases tier
+  induction tier generalizing q
   · exact Immediate.lower_complete hit ok
   · exact Resolved.lower_complete hit ok
   · exact Resolved.pairLower_complete hit ⟨ok.1,active_iff.mp ok.2⟩
@@ -115,11 +134,17 @@ theorem lower_complete (hit : tier.lower base rs = some q) (ok : tier.Valid base
     obtain ⟨good,same⟩ := Resolved.pairLower_complete placed
       ⟨ok.1,active_iff.mp ok.2.1⟩
     exact Observe.lower_complete last good same ok.2.2
+  · rename_i ih
+    obtain ⟨_,prev,last⟩ := checked_lower hit
+    obtain ⟨good,same⟩ := ih prev ok.1
+    refine ⟨(Fixed.attached last).mpr ?_,by rw [Fixed.lifted last,same]⟩
+    rw [Fixed.lifted last]
+    exact ⟨good,(Fixed.accepted_take (checked_count hit)).mp (by rw [same]; exact ok.2)⟩
 
 theorem lower_exact (hit : tier.lower base rs = some q) :
     ChoiceRelation.Valid q.sizes q.tests full ↔
       tier.Valid base rs (full.take rs.length) ∧ q.lift (full.take rs.length) = full := by
-  cases tier
+  induction tier generalizing q
   · exact Immediate.lower_exact hit
   · exact Resolved.lower_exact hit
   · simpa only [Tier.Valid,active_iff] using Resolved.pairLower_exact hit
@@ -133,15 +158,23 @@ theorem lower_exact (hit : tier.lower base rs = some q) :
     · rintro ⟨ok,same⟩
       rw [←same]
       exact (lower_complete hit ok).1
+  · rename_i ih
+    obtain ⟨_,prev,last⟩ := checked_lower hit
+    rw [Fixed.attached last,ih prev,Fixed.lifted last,Valid,Fixed.accepted_take (checked_count hit)]
+    exact ⟨fun ⟨⟨x,y⟩,z⟩ => ⟨⟨x,z⟩,y⟩,fun ⟨⟨x,z⟩,y⟩ => ⟨⟨x,y⟩,z⟩⟩
 
 theorem lower_prefix (hit : tier.lower base rs = some q) (len : js.length = rs.length) :
     (q.lift js).take rs.length = js := by
-  cases tier
+  induction tier generalizing q
   · exact Immediate.lower_prefix hit len
   · exact Resolved.lower_prefix hit len
   · exact Resolved.pairLower_prefix hit len
   · obtain ⟨_,p,placed,last⟩ := observed_lower hit
     exact Observe.lower_prefix last (Resolved.pairLower_prefix placed len) len
+  · rename_i ih
+    obtain ⟨_,prev,last⟩ := checked_lower hit
+    rw [Fixed.lifted last]
+    exact ih prev
 end Tier
 
 variable {s : Schedule} {ds : Array Entry} {rows : List Row} {ts : List Raw}
@@ -1040,6 +1073,33 @@ def Proven (s : Schedule) (start : Nat) (ts : List Raw) (count stop : Nat)
   InScope stop goal ∧ σ.formed goal = some .object ∧ InScope stop term ∧
     ∃ u, Derives σ term goal u ∧ Usage.run u [] = some []
 
+-- A public assertion has no graph root or operand digits. Its history
+-- contains only the chosen binding, truncated at the original stop.
+def Fixed.Cleared (s : Schedule) (start : Nat) (ts : List Raw) :=
+  ∀ c ∈ s.checks, start + s.targets.length ≤ c.stop ∧ c.stop ≤ s.decls.length ∧
+    LFRelative.Sequence.FixedAt s.decls.toArray (history start ts s.targets.length c.stop) c
+
+theorem Problem.cleared (p : Problem s)
+    (valid : p.tier.Valid (Label.base p.start) (factors p.rows) js)
+    (opened : choose p.rows js = some ts) : Fixed.Cleared s p.start ts := by
+  rcases p.testing with ⟨empty,_⟩ | ⟨one,prior,fuel,first,rest,rows,tier,_⟩
+  · simp [Fixed.Cleared,empty]
+  rw [tier,Tier.Valid] at valid
+  obtain ⟨j,slot,used⟩ := valid.2
+  obtain ⟨k,c,atK,chosen,body⟩ := pick opened (show p.rows[0]? = some first by rw [rows]; rfl)
+  cases Option.some.inj (slot.symm.trans atK)
+  have kept := Fixed.mask_ok (t:=c.term) used (by simp [chosen])
+  have firstTerm : ts.take 1 = [c.term] := by
+    cases ts with
+    | nil => contradiction
+    | cons _ _ => simp at body; simp [body]
+  intro a mem
+  obtain ⟨before,after,ok⟩ := kept a mem
+  rw [one,List.length_singleton]
+  exact ⟨before,after,by simpa [history,firstTerm] using ok⟩
+
+#print axioms Problem.cleared
+
 structure Answers (s : Schedule) (start : Nat) (ts gs : List Raw) : Prop where
   order : s.targets = List.range' start s.targets.length
   bound : start + s.targets.length ≤ s.decls.length
@@ -1051,6 +1111,7 @@ structure Answers (s : Schedule) (start : Nat) (ts gs : List Raw) : Prop where
   trailing : ∀ j d, start + s.targets.length ≤ j → s.decls[j]? = some d →
     InScope j d.ty ∧ ∃ k,
       (scope s.decls.toArray (history start ts s.targets.length j)).formed d.ty = some k
+  fixed : Fixed.Cleared s start ts
   queries : ∀ j q, s.queries[j]? = some q → ∃ a t,
     gs[s.targets.length+j]? = some a ∧ ts[s.targets.length+j]? = some t ∧
     LFRelative.Sequence.Realizes
@@ -1070,7 +1131,7 @@ theorem Problem.answers (p : Problem s)
   have live : s.targets.length ≤ ts.length := by omega
   obtain ⟨_,_,_,_,ready,cells,matching⟩ := p.ready
   have selected := pinned_ok p opened live cells matching
-  refine ⟨p.order,p.bound,total,?_,?_,?_,?_⟩
+  refine ⟨p.order,p.bound,total,?_,?_,?_,p.cleared valid opened,?_⟩
   · intro j d _ hit
     obtain ⟨_,formation⟩ := Option.isSome_iff_exists.mp p.formed
     simpa using LFRelative.all_formed formation hit

@@ -187,9 +187,12 @@ theorem chosen : target source path = some t := by
     rwa [List.length_append,LFRelative.Tagged.frame_length] at limit
   have frame : (source.utf8ByteSize+30)/31 + 2 ≤ 4096 :=
     Nat.le_trans (Nat.le_add_left ..) room
-  have built : publish t.loaded t.parsed t.eligible = some t := by
+  have built : publish t.loaded t.parsed t.eligible = some (.ready t) := by
     simp [publish,t.sourceSize,guard,frame,Option.bind_eq_some_iff]
-    refine ⟨t.problem,t.compiled,t.block,t.built,room,t.built,?_⟩
+    refine ⟨t.problem,t.compiled,?_⟩
+    rw [dif_neg t.active]
+    simp [Option.bind_eq_some_iff]
+    refine ⟨t.block,t.built,room,t.built,?_⟩
     have decoded := t.decoded
     rw [t.rendered,t.layout] at decoded
     rw [dif_pos decoded]
@@ -206,7 +209,7 @@ theorem chosen : target source path = some t := by
   rename_i s parsed
   cases Option.some.inj (t.parsed.symm.trans parsed)
   split
-  · exact built
+  · rw [built]; rfl
   rename_i one
   split
   · rename_i prior
@@ -247,10 +250,25 @@ open ChoiceRelation
 
 variable {rows : List Row} {ts : List Raw} {js : List Nat} {base : Nat}
 
+-- Filter indexed rows so each retained position still refers to the
+-- exact occurrence on which a mandatory check was performed.
+private theorem recover {r : Row} {keep : Candidate → Bool} {j : Nat} {c : Candidate}
+    (hit : (r.filter keep)[j]? = some c) :
+    ∃ k, r[k]? = some c ∧ (r.zipIdx.filter (keep ∘ Prod.fst))[j]? = some (c,k) := by
+  have same : r.zipIdx.map Prod.fst = r := by
+    apply List.ext_getElem?
+    intro i
+    simp
+  rw [← same,List.filter_map,List.getElem?_map] at hit
+  obtain ⟨⟨x,k⟩,found,rfl⟩ := Option.map_eq_some_iff.mp hit
+  exact ⟨k,List.mk_mem_zipIdx_iff_getElem?.mp
+    (List.mem_filter.mp (List.mem_of_getElem? found)).1,found⟩
+
 private abbrev Located (keep : Candidate → Bool) (rows : List Row) (js ks : List Nat) :=
   ∀ (i : Nat) (r : Row) (k : Nat) (c : Candidate),
     rows[i]? = some r → ks[i]? = some k → r[k]? = some c →
-      ∃ j, js[i]? = some j ∧ (r.filter keep)[j]? = some c
+      ∃ j, js[i]? = some j ∧ (r.filter keep)[j]? = some c ∧
+        (r.zipIdx.filter (keep ∘ Prod.fst))[j]? = some (c,k)
 
 -- Adding alternatives can move a digit. Locate the original
 -- occurrence in its containing row and keep the entire candidate,
@@ -271,13 +289,13 @@ private theorem lift_digits (keep : Candidate → Bool) (hit : choose (rows.map 
       simp [Option.bind_eq_some_iff] at hit
       obtain ⟨c,read,rest,next,rfl⟩ := hit
       obtain ⟨ks,chooseTail,goalTail,small,located⟩ := ih next
-      obtain ⟨k,pos⟩ := List.mem_iff_getElem?.mp (List.mem_filter.mp (List.mem_of_getElem? read)).1
+      obtain ⟨k,pos,original⟩ := recover read
       refine ⟨k::ks,by simp [choose,pos,chooseTail],?_,
         .cons (List.getElem?_eq_some_iff.mp pos).choose small,?_⟩
       · simp [goals,pos,read,goalTail]
       rintro (_|i) row l d slot digit sel
       · cases slot; cases digit; cases Option.some.inj (pos.symm.trans sel)
-        exact ⟨j,rfl,read⟩
+        exact ⟨j,rfl,read,original⟩
       exact located i row l d slot digit sel
 
 private theorem guards_follow (keep : Candidate → Bool) {ks keys}
@@ -289,7 +307,7 @@ private theorem guards_follow (keep : Candidate → Bool) {ks keys}
   obtain ⟨⟨c,k⟩,inRow,gs⟩ := List.mem_flatMap.mp cs
   obtain ⟨g,guarded,rfl⟩ := List.mem_map.mp gs
   have site := List.mk_mem_zipIdx_iff_getElem?.mp inRows
-  obtain ⟨j,digit,pick⟩ := located i row k c site active (List.mk_mem_zipIdx_iff_getElem?.mp inRow)
+  obtain ⟨j,digit,pick,_⟩ := located i row k c site active (List.mk_mem_zipIdx_iff_getElem?.mp inRow)
   refine met ⟨i,j,g⟩ (List.mem_flatMap.mpr ⟨(row.filter keep,i),?_,?_⟩) digit
   · exact List.mk_mem_zipIdx_iff_getElem?.mpr (by simp [site])
   · exact List.mem_flatMap.mpr ⟨(c,j),List.mk_mem_zipIdx_iff_getElem?.mpr pick,
@@ -307,7 +325,7 @@ private theorem observations_follow (keep : Candidate → Bool) {ks}
   obtain ⟨⟨c,k⟩,inRow,ss⟩ := List.mem_flatMap.mp cs
   obtain ⟨s,sampled,rfl⟩ := List.mem_map.mp ss
   have site := List.mk_mem_zipIdx_iff_getElem?.mp inRows
-  obtain ⟨j,digit,candidate⟩ := located i row k c site active (List.mk_mem_zipIdx_iff_getElem?.mp inRow)
+  obtain ⟨j,digit,candidate,_⟩ := located i row k c site active (List.mk_mem_zipIdx_iff_getElem?.mp inRow)
   obtain ⟨_,was,answer⟩ := met _ (List.mem_flatMap.mpr ⟨(row.filter keep,i),
     List.mk_mem_zipIdx_iff_getElem?.mpr (by simp [site]),
     List.mem_flatMap.mpr ⟨(c,j),List.mk_mem_zipIdx_iff_getElem?.mpr candidate,
@@ -316,9 +334,58 @@ private theorem observations_follow (keep : Candidate → Bool) {ks}
   | none => simp [prev] at answer
   | some r =>
     obtain ⟨n,b,now,read,_⟩ := pick chosen prev
-    obtain ⟨_,old,selected⟩ := located s.row r n b prev now read
+    obtain ⟨_,old,selected,_⟩ := located s.row r n b prev now read
     cases Option.some.inj (was.symm.trans old)
     exact ⟨n,now,by simpa [prev,read,selected] using answer⟩
+
+-- Restrict a mask by its original ordinals. Recomputing the checks
+-- on a smaller row could change each body's share of the work budget.
+def Fixed.restrict (rows : List Row) (keep : Candidate → Bool) (mask : List Bool) :=
+  let flags := mask.toArray
+  ((rows[0]?.getD []).zipIdx.filter (keep ∘ Prod.fst)).map fun p =>
+    decide (flags[p.2]? = some true)
+
+private theorem fixed_follow (keep : Candidate → Bool) {ks mask}
+    (chosen : choose rows ks = some ts)
+    (located : Located keep rows js ks)
+    (met : Fixed.Accepted (Fixed.restrict rows keep mask) js) :
+    Fixed.Accepted mask ks := by
+  obtain ⟨j,digit,pass⟩ := met
+  cases slot : rows[0]? with
+  | none => simp [Fixed.restrict,slot] at pass
+  | some row =>
+    obtain ⟨k,c,atRow,read,_⟩ := pick chosen slot
+    obtain ⟨_,old,_,position⟩ := located 0 row k c slot atRow read
+    cases Option.some.inj (digit.symm.trans old)
+    exact ⟨k,atRow,by simpa [Fixed.restrict,slot,position] using pass⟩
+
+-- A filtered proof on a resolved table must also pass every
+-- mandatory test attached to that table.
+def Tier.Wide (rows : List Row) (keep : Candidate → Bool) (js : List Nat) : Tier → Prop
+  | .immediate => False
+  | .checked prior mask => prior.Wide rows keep js ∧ Fixed.Accepted (Fixed.restrict rows keep mask) js
+  | _ => True
+
+private theorem restore_tier {tier : Tier} {ks q} {keep : Candidate → Bool}
+    (wide : tier.Wide rows keep js)
+    (ordered : tier.lower base (factors rows) = some q)
+    (kept : Resolved.Valid base (factors rows) ks)
+    (guarded : Resolved.Earlier base (factors rows) →
+      Active tier.checks ks (Resolved.computed base (factors rows) ks))
+    (seen : Observe.Holds tier.observers ks)
+    (chosen : choose rows ks = some ts)
+    (located : Located keep rows js ks) :
+    tier.Valid base (factors rows) ks := by
+  induction tier generalizing q with
+  | immediate => exact False.elim wide
+  | resolved => exact kept
+  | guarded => exact ⟨kept,guarded (Resolved.pairLower_earlier ordered)⟩
+  | observed =>
+    obtain ⟨_,_,lower,_⟩ := Tier.observed_lower ordered
+    exact ⟨kept,guarded (Resolved.pairLower_earlier lower),seen⟩
+  | checked prior mask ih =>
+    obtain ⟨_,lower,_⟩ := Tier.checked_lower ordered
+    exact ⟨ih wide.1 lower guarded seen,fixed_follow keep chosen located wide.2⟩
 
 private theorem earlier_filter {keep : Candidate → Bool}
     (ordered : Resolved.Earlier base (factors rows)) :
@@ -350,14 +417,14 @@ private theorem transport (keep : Candidate → Bool) {ks}
   · intro i r k v slot digit value
     obtain ⟨row,atRow,rfl⟩ := Option.map_eq_some_iff.mp (List.getElem?_map ▸ slot)
     obtain ⟨c,pick,rfl⟩ := Option.map_eq_some_iff.mp (List.getElem?_map ▸ value)
-    obtain ⟨j,old,read⟩ := located i row k c atRow digit pick
+    obtain ⟨j,old,read,_⟩ := located i row k c atRow digit pick
     exact good.values i _ j c.label
       (by unfold factors; rw [List.getElem?_map,List.getElem?_map,atRow]; rfl)
       old (by simp [read])
   · intro i r k xs slot digit asks
     obtain ⟨row,atRow,rfl⟩ := Option.map_eq_some_iff.mp (List.getElem?_map ▸ slot)
     obtain ⟨c,pick,rfl⟩ := Option.map_eq_some_iff.mp (List.getElem?_map ▸ asks)
-    obtain ⟨j,old,read⟩ := located i row k c atRow digit pick
+    obtain ⟨j,old,read,_⟩ := located i row k c atRow digit pick
     exact good.requests i _ j c.links
       (by unfold factors; rw [List.getElem?_map,List.getElem?_map,atRow]; rfl)
       old (by simp [read])
@@ -393,7 +460,7 @@ private theorem redraw (keep : Candidate → Bool)
         cases small with
         | @cons k _ _ ks bound tail =>
           have chosen := List.getElem?_eq_getElem bound
-          obtain ⟨_,first,slot⟩ := located 0 r k _ rfl rfl chosen
+          obtain ⟨_,first,slot,_⟩ := located 0 r k _ rfl rfl chosen
           cases first
           rw [List.map_cons,table,List.map_cons,Template.draw,List.getElem?_map,slot] at shown
           simp only [Option.map_some,Option.bind_eq_bind,Option.bind_some,
@@ -419,7 +486,7 @@ theorem extend_draw (keep : Candidate → Bool) {gs ds}
 -- Keep the same goals and port digits. Only selected branches
 -- impose comparisons or observations in the larger rows.
 theorem Target.guarded_ports {source path : String} (t : Target source path)
-    (keep : Candidate → Bool) (wide : t.problem.tier ≠ .immediate) {gs ds}
+    (keep : Candidate → Bool) (wide : t.problem.tier.Wide t.problem.rows keep js) {gs ds}
     (valid : Resolved.Valid (Label.base t.problem.start) (factors (t.problem.rows.map (List.filter keep))) js)
     (met : Active (demands (t.problem.rows.map (List.filter keep))) js
       (Resolved.computed (Label.base t.problem.start) (factors (t.problem.rows.map (List.filter keep))) js))
@@ -431,29 +498,15 @@ theorem Target.guarded_ports {source path : String} (t : Target source path)
   obtain ⟨ks,chosen,_,small,located⟩ := lift_digits keep hit
   obtain ⟨kept,same⟩ := transport keep valid small located
   apply t.complete_draw (js:=ks) _ (redraw keep small located drawn)
-  have guarded (h : Resolved.Earlier (Label.base t.problem.start) (factors t.problem.rows)) :
-      Active t.problem.tier.checks ks
-        (Resolved.computed (Label.base t.problem.start) (factors t.problem.rows) ks) := by
-    rw [t.problem.activation,same h]
+  refine restore_tier wide t.problem.lowered kept ?_ ?_ chosen located
+  · intro prior
+    rw [t.problem.activation,same prior]
     exact guards_follow keep located met
-  have ordered := t.problem.lowered
-  cases kind : t.problem.tier with
-  | immediate => contradiction
-  | resolved => exact kept
-  | guarded checks _ _ =>
-    rw [kind] at ordered guarded
-    exact ⟨kept,guarded (Resolved.pairLower_earlier ordered)⟩
-  | observed checks _ _ samples =>
-    have watch := t.problem.watching
-    rw [kind] at ordered guarded watch
-    obtain ⟨_,_,lower,_⟩ := Tier.observed_lower ordered
-    refine ⟨kept,guarded (Resolved.pairLower_earlier lower),?_⟩
-    change samples = _ at watch
-    rw [watch]
+  · rw [t.problem.watching]
     exact observations_follow keep chosen located seen
 
 theorem Target.guarded_graph {source path dag : String} (t : Target source path)
-    (keep : Candidate → Bool) (wide : t.problem.tier ≠ .immediate) {ds}
+    (keep : Candidate → Bool) (wide : t.problem.tier.Wide t.problem.rows keep js) {ds}
     (valid : Resolved.Valid (Label.base t.problem.start) (factors (t.problem.rows.map (List.filter keep))) js)
     (met : Active (demands (t.problem.rows.map (List.filter keep))) js
       (Resolved.computed (Label.base t.problem.start) (factors (t.problem.rows.map (List.filter keep))) js))

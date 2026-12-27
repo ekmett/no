@@ -30,22 +30,33 @@ structure Target (source path : String) where
   text : String
   rendered : text = Compare.render tape
   decoded : TextRecord.decodePlan text = some tape
+  active : problem.coverage ≠ .stalled
+
+def incomplete := "incomplete LF sequence search due to unresolved fixed checks"
+
+inductive Publication (source path : String) where
+  | incomplete (owned : ∃ code sch, Literate.source path source = .ok code ∧
+      LFRelative.Sequence.parse code = some sch)
+  | ready (t : Target source path)
 
 variable {source path code : String} {s : Schedule}
 
 def publish (loaded : Literate.source path source = .ok code)
     (parsed : LFRelative.Sequence.parseAny code = some s)
-    (eligible : s.multiple = true ∨ LFRelativeRoute.select path source = none) : Option (Target source path) := do
+    (eligible : s.multiple = true ∨ LFRelativeRoute.select path source = none) : Option (Publication source path) := do
   if small : source.utf8ByteSize ≤ 262144 then
     let frame := (source.utf8ByteSize+30)/31 + 2
     guard (frame ≤ 4096)
     let ⟨p,done⟩ ← (compile s frame).attach
-    let ⟨b,built⟩ ← (ChoiceRelation.build p.sizes p.tests).attach
-    guard (b.plan.slots.length + frame ≤ 4096)
-    let tape := ChoiceRelation.framed b (LFRelative.Tagged.frameData 13 source path)
-    let text := Compare.render tape
-    if decoded : TextRecord.decodePlan text = some tape then
-      return ⟨small,code,loaded,s,parsed,eligible,p,done,b,built,tape,rfl,text,rfl,decoded⟩
+    if active : p.coverage ≠ .stalled then
+      let ⟨b,built⟩ ← (ChoiceRelation.build p.sizes p.tests).attach
+      guard (b.plan.slots.length + frame ≤ 4096)
+      let tape := ChoiceRelation.framed b (LFRelative.Tagged.frameData 13 source path)
+      let text := Compare.render tape
+      if decoded : TextRecord.decodePlan text = some tape then
+        return .ready ⟨small,code,loaded,s,parsed,eligible,p,done,b,built,tape,rfl,text,rfl,decoded,active⟩
+    else if many : s.multiple then
+      return .incomplete ⟨code,s,loaded,Option.filter_eq_some_iff.mpr ⟨parsed,many⟩⟩
   failure
 
 -- Keep the selected program or the exact failed preflight. A caller
@@ -53,11 +64,17 @@ def publish (loaded : Literate.source path source = .ok code)
 inductive File (source path : String) where
   | prior (inspected : LFRelativeRoute.Inspection path source)
       (eq : LFRelativeRoute.inspect path source = inspected)
-  | sequence (t : Option (Target source path))
+  | sequence (t : Option (Publication source path))
 
 def File.result : File source path → Option (Option (Target source path))
   | .prior .. => none
-  | .sequence t => some t
+  | .sequence t => some (t.bind fun
+    | .ready target => some target
+    | .incomplete _ => none)
+
+def File.diagnostic (fallback : String) : File source path → String
+  | .sequence (some (.incomplete _)) => incomplete
+  | _ => fallback
 
 -- The multi-binding and query grammar keeps priority, even when its
 -- layout is too large. Only a terminal singleton can ask for a new
@@ -100,7 +117,12 @@ theorem select_none : select source path = none ↔
   rename_i one
   split
   · simp [File.result,parsed,one]
-  · split <;> simp [File.result,parsed,one]
+  · split
+    · simp [File.result,parsed,one]
+    · rename_i pub eq
+      cases pub with
+      | ready => simp [File.result,parsed,one]
+      | incomplete owned => simp [loaded,LFRelative.Sequence.parse,parsed,one] at owned
 
 theorem select_old {x : LFRelativeRoute.Selection path source}
     (single : ¬∃ code s, Literate.source path source = .ok code ∧
@@ -146,14 +168,17 @@ def project (dag : String) : Option (List Nat) := do
   let js ← t.problem.index (roots.map Root.actual) (roots.map Root.term)
   t.block.encode js
 
+def missed (reason : String) :=
+  if t.problem.coverage = .full then reason else incomplete
+
 def solve : Except String (List Nat) :=
   match ChoiceRelation.search t.problem.sizes t.problem.tests with
   | .found js _ =>
     (t.block.encode js).elim (.error "failed to encode LF sequence assignment") .ok
-  | .impossible _ => .error "the finite LF sequence plan has no consistent assignment"
+  | .impossible _ => .error (t.missed "the finite LF sequence plan has no consistent assignment")
   | .unsupported => .error "search is unsupported for this LF sequence plan"
   | .exhausted => .error "LF sequence search exceeded its work limit"
-  | .failed => .error "search found no assignment for this LF sequence plan"
+  | .failed => .error (t.missed "search found no assignment for this LF sequence plan")
 
 def link (plan record : String) (dag : Option String) : Bool :=
   plan == t.text && (Boundary.record t.tape record).any fun ws =>

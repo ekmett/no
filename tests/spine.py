@@ -668,6 +668,62 @@ with tempfile.TemporaryDirectory() as tmp:
     graph, row = selected_graph("n = 9\n%check assumed : lt n 0\n")
     readback(row, relative=True, expected_graph=graph)
 
+    # Fixed checks stay in the source. Two different reasons for 37
+    # give the same graph, but the public plans cannot be swapped.
+    lower = natural + "%check decide : lt 36 n\n"
+    late = natural + "mark : nat -> type\nlater : mark 37\n%check later : mark n\n"
+    plan_for(lower)
+    graph, row = selected_graph("n = 37\n")
+    assert run(no, "--proof-graph", source) == graph
+    readback(row, relative=True, expected_graph=graph)
+    assert readback(relative=True) == "n = 37\n"
+    source.write_text(late)
+    assert run(no, "--proof-graph", source) == graph
+    full.write_text(run(lean, "--spine-values", dag, source))
+    run(lean, "--link-spine", source, plan, full, dag, reject=True)
+    plan_for(late)
+    readback(relative=True, expected_graph=graph)
+
+    # The opaque name cannot decide the comparison. The literal still
+    # has its own checked graph and original ordinal in the same row.
+    opaque = "opaque : nat\n" + lower
+    plan_for(opaque)
+    graph, row = selected_graph("n = 37\n")
+    readback(row, relative=True, expected_graph=graph)
+    readback(relative=True, expected_graph=graph)
+
+    # No positive check remains. A pending case cannot certify absence.
+    source.write_text(opaque + "%check decide : lt n 37\n")
+    run(lean, "--spine-plan", source, reject=True, reason="incomplete LF sequence")
+    run(lean, "--spine-values", dag, source, reject=True, reason="incomplete LF sequence")
+    plan_for(opaque + "%query lt n 10\n")
+    run(lean, "--spine-proof", source, reject=True, reason="incomplete LF sequence")
+
+    # The later fact needs a visible, explicit use at the right goal.
+    for bad in (late.replace("later : mark 37\n", "") + "later : mark 37\n%check decide : lt 36 n\n",
+                late.replace("%check later : mark n", "%check later : mark 37")):
+        source.write_text(bad)
+        run(lean, "--spine-plan", source, reject=True)
+        run(lean, "--spine-values", dag, source, reject=True)
+
+    # A lone lower bound proposes its successor. Another valid graph
+    # outside that finite plan cannot be replaced by the default.
+    plan_for(lower)
+    term.write_text("n = 38\n")
+    dag.write_text(run(check, "--compile-proof", term, source))
+    run(lean, "--verify-relative", source, dag)
+    run(lean, "--spine-values", dag, source, reject=True)
+
+    # A fixed assumption and an arithmetic decision have different
+    # obligations, even when they state the same comparison.
+    code = known + "given : lt n 2\n%check given : lt n 2\n"
+    plan_for(code)
+    graph, row = selected_graph("n = 9\n")
+    readback(row, relative=True, expected_graph=graph)
+    plan_for(code.replace("%check given", "%check decide"))
+    run(lean, "--spine-values", dag, source, reject=True)
+    readback(relative=True)
+
     # Width is measured before any enumeration. The original inventory
     # survives an enormous interval, and a narrow high interval works.
     large = 2**256 - 1

@@ -301,16 +301,16 @@ private def moduleClaim : GoldModules.Claim → String
   | .refined => "proof of an LF function satisfying the checked input/output constraint"
   | .mixed => "proof that one linear LF function satisfies every listed observation"
 
-private def spineClaim : GoldSpineDispatch.Claim → String
+private def spineClaim (route : GoldSpineDispatch.Route) : GoldSpineDispatch.Claim → String
   | .existing c => moduleClaim c
   | .openLaws => GoldOpenLaw.claim
-  | .sequence => GoldSpineDispatch.sequenceClaim
+  | .sequence => route.sequenceReport
 
 private def checkSpine (profile source proof : String) : IO UInt32 :=
   verifyGold profile proof fun mode => do
     let input ← spineSource source
     return (input.prepare hashes mode).map fun (claim,reader) =>
-      (spineClaim claim,reader)
+      (spineClaim input claim,reader)
 
 def main (args : List String) : IO UInt32 := do
   match args with

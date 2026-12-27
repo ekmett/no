@@ -1344,9 +1344,9 @@ to the bindings.
 
 The bindings must occupy consecutive declaration slots. A query takes
 no declaration slot, so it can appear between bindings. Without queries,
-the binding block must end the file. With queries, the file may have
-no bindings at all, or it may have opaque declarations before and after
-the binding block.
+the file ends with the binding block or a fixed check after one binding.
+With queries, the file may have no bindings at all, or it may have
+opaque declarations before and after the binding block.
 
 For one final binding and no query, [selection](LFSequencePlan.lean)
 first checks for an [existing single-file plan](LFRelativeRoute.lean).
@@ -1554,11 +1554,27 @@ literal endpoints on that same slot. The planner [appends missing
 values](LFSequenceRows.lean) within the work and layout limits. It
 keeps existing choices and still checks each query proof.
 
-[`Problem.prior_num`](LFSequenceLiteralSource.lean) locates either the
-earlier checked fact or the typed comparison on the exact declaration.
-In the second case, [`Target.literal_source`](LFSequenceLiteralOpening.lean)
-recovers that comparison at its original position in the opened goals.
-A query bound supplies only a whole numeral for the named binding.
+A [fixed source check](LFSequenceFixed.lean) after one binding can
+propose the least natural satisfying a direct `lt` decision, or the
+exact index from the named proof of a unary family application.
+[`Problem.prior_num`](LFSequenceLiteralSource.lean) distinguishes this
+source from an earlier fact or a public query bound. For the latter,
+[`Target.literal_source`](LFSequenceLiteralOpening.lean) recovers the
+comparison at its original query position in the opened goals.
+
+Fixed checks have no graph roots. The planner splits its remaining
+work between expansion and replay. Each first-row candidate gets a
+share of the replay budget. [`Fixed.mask_at`](LFSequenceFixedSound.lean)
+ties its original ordinal to replay under the exact declaration prefix.
+Only a concrete numeric mismatch counts as false. Unresolved
+positions keep their ordinals and contribute no accepted records.
+[`Fixed.preserved`](LFSequenceFixedSound.lean) shows that a complete
+replay keeps the original mask. If any check is unresolved and no
+position passed, publication stops with an incomplete result. Otherwise
+a single observation enforces the mask. Even an exhaustive search of
+that partial table can establish absence only within it.
+[`Problem.cleared`](LFSequenceRowsSound.lean) proves formation, typing
+and closed usage for every mandatory operation on the selected term.
 
 For a literal in an application, [`Target.operand_source`](LFSequenceLiteralOpening.lean)
 also allows the goal written at that very site. Thus
@@ -3112,12 +3128,14 @@ fact of type `p 0` requires the chosen body of `f` to give zero at one.
 A fact already at `p (f 1)` imposes no such test.
 
 [`Target.guarded_graph`](LFSequencePlanSound.lean) preserves an
-authenticated graph when a selection from filtered rows satisfies
-its links, active guards and observations and recovers the submitted
-goals and terms. Restoring alternatives in a wider resolved, guarded
-or observed table can move both the proof ordinal and the function
-ordinal. The selected bodies, aliases and other choices stay the
-same, including the operand digits within each branch.
+authenticated graph when the filtered selection recovers the
+submitted goals and terms and satisfies its links, active guards,
+observations and mandatory source checks. Each surviving candidate
+retains the result of those checks at its original ordinal, so
+filtering cannot change its share of the checking budget. Restoring
+alternatives in a wider resolved, guarded or observed table can move
+both the proof ordinal and the function ordinal. The selected bodies,
+aliases and operand digits stay the same.
 
 For [two selected endpoints](ChoiceCompare.lean), the compiler
 [ranks](ChoiceCompareRanks.lean) only the numeric labels present

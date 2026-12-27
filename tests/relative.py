@@ -132,6 +132,31 @@ with tempfile.TemporaryDirectory() as tmp:
 
     natural_indices()
 
+    # A fixed check has no graph slot. The same binding must satisfy
+    # both the named assumption and the decision at that source prefix.
+    def fixed_checks():
+        first = "%synth n : nat\n"
+        named = "mark : nat -> type\nlater : mark 37\n%check later : mark n\n"
+        decision = "%check decide : lt 36 n\n"
+        for assertion in (named, decision):
+            source.write_text(first + assertion)
+            verify(first + assertion, run(no, "--proof-graph", source))
+
+        last = "%synth m : nat\n%check decide : lt n m\n"
+        text = first + named + decision + last
+        graph = bindings(text, "n = 37\nm = 38\n")
+        verify(text.replace("mark 37", "mark 36"), graph, reject=True)
+        verify(text.replace("lt 36 n", "lt 37 n"), graph, reject=True)
+        verify(text.replace("lt 36 n", "lt n m"), graph, reject=True)
+
+        # An explicitly assumed proof is available even when the
+        # decision procedure cannot establish its proposition.
+        given = first + "given : lt 37 n\n%check given : lt 37 n\n" + last
+        verify(given, graph)
+        verify(given.replace("%check given", "%check decide"), graph, reject=True)
+
+    fixed_checks()
+
     # Queries see the completed signature, even when written before
     # the bindings they mention. Moving them preserves encounter order.
     def final_queries():

@@ -1,7 +1,7 @@
 import LFSequenceRowsSound
 
 /- A whole numeral can use a strictly earlier declaration or a
-   public bound on its own slot.
+   public query bound or mandatory source check on its own slot.
    An operand may also use its own written goal or an applied
    comparison bound in the type of its visible head. -/
 namespace No.LFSequencePlan
@@ -406,7 +406,8 @@ private theorem SameSpine.whole {a b : Raw} (same : SameSpine a b)
 
 def SourceAt (s : Schedule) (start i n : Nat) (term : Raw) :=
   let stop := if i < s.targets.length then start+i else s.decls.length
-  n < 2^256 ∧ (Earlier s stop n ∨ (term = .num n ∧ ∃ j, QueryBound s start i n j) ∨
+  n < 2^256 ∧ (Earlier s stop n ∨ (term = .num n ∧
+    ((∃ j, QueryBound s start i n j) ∨ (i = 0 ∧ Fixed.Proposed s start n))) ∨
     Written s start i n ∨ EarlierGuard s stop n term)
 end Numerals
 
@@ -430,7 +431,8 @@ private theorem Problem.checked_literal (p : Problem s)
     (same : Numerals.SameSpine term c.term) (occ : Occurs n term) :
     SourceAt s p.start i n term ∧
       (Numerals.wholeLiteral c.term → i < s.targets.length ∧
-        (Earlier s (p.start+i) n ∨ ∃ j, Numerals.QueryBound s p.start i n j)) := by
+        (Earlier s (p.start+i) n ∨ (∃ j, Numerals.QueryBound s p.start i n j) ∨
+        (i = 0 ∧ Fixed.Proposed s p.start n))) := by
   have observed := List.all_eq_true.mp (List.all_eq_true.mp p.observed (row,i)
     (List.mem_zipIdx_iff_getElem?.mpr atRow)) c mem
   obtain ⟨bounded,read⟩ := Bool.and_eq_true_iff.mp observed
@@ -469,16 +471,20 @@ private theorem Problem.checked_literal (p : Problem s)
       have bound : i < s.targets.length := by simpa [whole] using bounded
       obtain ⟨actual,original⟩ := same.whole whole occ
       obtain ⟨d,slot,ty,_⟩ := p.literal_goal atRow mem original bound
-      obtain ⟨q,qmem,ground,h,eq,lt,smallH⟩ := Numerals.admitted_upper guardHit
-      obtain ⟨j,get⟩ := List.mem_iff_getElem?.mp qmem
-      have formed : Schema.formed s.decls.toArray s.decls.length q.goal := by
-        rw [eq]
-        exact Numerals.typed slot ty smallH
-      have origin : Numerals.QueryBound s p.start i n j := by
-        refine ⟨?_,⟨d,slot,ty⟩,(Numerals.admitted_iff.mp guardHit).2,q,h,get,ground,eq,lt,smallH,
-          Schema.formed_scope formed,Schema.formed_ok formed⟩
-        rw [p.order,List.getElem?_range' bound,Nat.one_mul]
-      exact ⟨⟨small,.inr (.inl ⟨actual,j,origin⟩)⟩,fun _ => ⟨bound,.inr ⟨j,origin⟩⟩⟩
+      rcases Bool.or_eq_true_iff.mp guardHit with guardHit | suggested
+      · obtain ⟨q,qmem,ground,h,eq,lt,smallH⟩ := Numerals.admitted_upper guardHit
+        obtain ⟨j,get⟩ := List.mem_iff_getElem?.mp qmem
+        have formed : Schema.formed s.decls.toArray s.decls.length q.goal := by
+          rw [eq]
+          exact Numerals.typed slot ty smallH
+        have origin : Numerals.QueryBound s p.start i n j := by
+          refine ⟨?_,⟨d,slot,ty⟩,(Numerals.admitted_iff.mp guardHit).2,q,h,get,ground,eq,lt,smallH,
+            Schema.formed_scope formed,Schema.formed_ok formed⟩
+          rw [p.order,List.getElem?_range' bound,Nat.one_mul]
+        exact ⟨⟨small,.inr (.inl ⟨actual,.inl ⟨j,origin⟩⟩)⟩,fun _ => ⟨bound,.inr (.inl ⟨j,origin⟩)⟩⟩
+      have ⟨zero,mem⟩ := Bool.and_eq_true_iff.mp suggested
+      have origin := And.intro (eq_of_beq zero) (Fixed.offered (List.contains_iff_mem.mp mem))
+      exact ⟨⟨small,.inr (.inl ⟨actual,.inr origin⟩)⟩,fun _ => ⟨bound,.inr (.inr origin)⟩⟩
     rename_i app
     obtain ⟨j,d,xs,lt,slot,head,has,all⟩ := Numerals.guarded_ok guardHit
     rw [List.getElem?_toArray] at slot
@@ -506,7 +512,8 @@ theorem Problem.operand_source (p : Problem s)
 theorem Problem.prior_num (p : Problem s)
     (atRow : p.rows[i]? = some row) (mem : c ∈ row) (eq : c.term = .num n) :
     i < s.targets.length ∧
-      (Earlier s (p.start+i) n ∨ ∃ j, Numerals.QueryBound s p.start i n j) :=
+      (Earlier s (p.start+i) n ∨ (∃ j, Numerals.QueryBound s p.start i n j) ∨
+        (i = 0 ∧ Fixed.Proposed s p.start n)) :=
   (p.checked_literal atRow mem (term:=.num n) (by rw [eq]; exact fun _ => rfl)
     (by rw [eq]; exact ⟨rfl,rfl,fun _ _ _ => Iff.rfl⟩) .here).2
     (by rw [eq]; rfl)

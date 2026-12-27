@@ -24,15 +24,35 @@ theorem scope_at (rows : Array Entry) (past : History) (i : Nat) :
 
 -- A query is checked exactly like a binding at the completed
 -- signature, but never contributes a transparent body of its own.
-def inspect (rows : Array Entry) (past : History) (goal : Raw) (r : Root) (fuel : Nat) :
+def inspectTerm (rows : Array Entry) (past : History) (goal term : Raw) (fuel : Nat) :
     Except Failure (Flow × Nat) := do
   unless inScope past.size goal do throw .declarations
   let σ := scope rows past
   let some (sort,left) := formedAt σ goal fuel | throw .declarations
   unless sort = .object do throw .kind
-  unless inScope past.size r.term do throw .graph
-  let some (u,more) := converted σ goal r.term left | throw .proof
+  unless inScope past.size term do throw .graph
+  let some (u,more) := converted σ goal term left | throw .proof
   return (u,more)
+
+def inspect (rows : Array Entry) (past : History) (goal : Raw) (r : Root) (fuel : Nat) :=
+  inspectTerm rows past goal r.term fuel
+
+-- A fixed assertion has a source term and a lexical stop, never a
+-- selectable graph root. Close its own usage before leaving this scope.
+def fixedAt (rows : Array Entry) (past : History) (c : Check) (fuel : Nat) :
+    Except Failure Nat := do
+  unless c.stop = past.size do throw .declarations
+  let (u,left) ← inspectTerm rows past c.goal c.term fuel
+  unless Usage.run u [] = some [] do throw .usage
+  return left
+
+def checksAt (rows : Array Entry) (past : History) :
+    List Check → Nat → Except Failure (List Check × Nat)
+  | [],fuel => .ok ([],fuel)
+  | c::cs,fuel => do
+    if c.stop = past.size then
+      checksAt rows past cs (← fixedAt rows past c fuel)
+    else return (c::cs,fuel)
 
 def replies (rows : Array Entry) (past : History) :
     Nat → List Query → List Root → List Flow → Nat → Except Failure (List Flow × Nat)
@@ -44,20 +64,28 @@ def replies (rows : Array Entry) (past : History) :
     replies rows past (i+1) qs rs (u::rev) left
   | _,_,_,_,_ => .error .graph
 
+-- Consume checks before extending the prefix. The final guard also
+-- rejects an out-of-order or out-of-range stop in a supplied schedule.
 def loop (rows : Array Entry) (queries : List Query) :
-    List Entry → List Root → History → List Flow → Nat → Except Failure (List Flow × Nat)
-  | [],rs,past,rev,left => replies rows past 0 queries rs rev left
-  | d::ds,rs,past,rev,fuel => do
-    if let r::roots := rs then
-      if r.ordinal = past.size then
-        let (u,left) ← inspect rows past d.ty r fuel
-        return ← loop rows queries ds roots (past.push (some r.term)) (u::rev) left
-    unless inScope past.size d.ty do throw .declarations
-    let some (_,left) := formedAt (scope rows past) d.ty fuel | throw .declarations
-    loop rows queries ds rs (past.push none) rev left
+    List Entry → List Root → History → List Flow → List Check → Nat →
+      Except Failure (List Flow × Nat)
+  | ds,rs,past,rev,pending,fuel => do
+    let (later,n) ← checksAt rows past pending fuel
+    match ds with
+    | [] =>
+      unless later.isEmpty do throw .declarations
+      replies rows past 0 queries rs rev n
+    | d::ds =>
+      if let r::roots := rs then
+        if r.ordinal = past.size then
+          let (u,left) ← inspect rows past d.ty r n
+          return ← loop rows queries ds roots (past.push (some r.term)) (u::rev) later left
+      unless inScope past.size d.ty do throw .declarations
+      let some (_,left) := formedAt (scope rows past) d.ty n | throw .declarations
+      loop rows queries ds rs (past.push none) rev later left
 
 def derive (s : Schedule) (roots : List Root) :=
-  loop s.decls.toArray s.queries s.decls roots #[] [] allowance
+  loop s.decls.toArray s.queries s.decls roots #[] [] s.checks allowance
 
 def paid (us : List Flow) := us.all fun u => decide (Usage.run u [] = some [])
 

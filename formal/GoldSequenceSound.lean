@@ -36,6 +36,28 @@ theorem singleton_previous_none (single : t.s.multiple = false) :
 #print axioms sequence_file
 #print axioms singleton_previous_none
 
+-- A parsed fixed check requires the sequence route. Failure to
+-- compile every obligation cannot fall back to a singleton claim.
+include raw in
+theorem fixed_route {code : String} {sch : LFRelative.Sequence.Schedule}
+    (loaded : Literate.source path source = .ok code)
+    (parsed : LFRelative.Sequence.parseAny code = some sch)
+    (fixed : sch.checks ≠ []) :
+    choose (.file path input) =
+      match LFSequencePlan.target source path with
+      | none => .unsupportedSequence ((LFSequencePlan.chooseFile source path).diagnostic unsupported)
+      | some t => .sequence t := by
+  have selected : LFRelative.Sequence.parse code = some sch := by
+    simp [LFRelative.Sequence.parse,parsed,LFRelative.Sequence.Schedule.multiple,fixed]
+  have chosen : LFSequencePlan.select source path ≠ none := fun missing =>
+    (LFSequencePlan.select_none.mp missing).1 ⟨code,sch,loaded,selected⟩
+  rw [choose,chooseFile_eq,raw]
+  cases hit : LFSequencePlan.select source path with
+  | none => exact (chosen hit).elim
+  | some result => cases result <;> simp [LFSequencePlan.target,hit]
+
+#print axioms fixed_route
+
 theorem graph_iff :
     sequenceAssignment t (some graph) = .ok ws ↔
       ∃ dag, GoldSpine.Original graph dag ∧ ∃ roots,
@@ -75,6 +97,19 @@ theorem native (mode : Mode) :
   have decoded := t.decoded
   rw [t.rendered,t.layout] at decoded ⊢
   exact ChoiceRelation.native t.built decoded mode
+
+-- Equal public sequence plans retain the full source, even when
+-- only an assertion changes and both private terms are identical.
+theorem same_source {other file : String} (u : LFSequencePlan.Target other file)
+    (same : t.text = u.text) :
+    source = other ∧ path.endsWith ".lno" = file.endsWith ".lno" := by
+  have decoded := t.decoded
+  rw [same,u.decoded] at decoded
+  have slots := congrArg Record.Plan.slots (Option.some.inj decoded.symm)
+  rw [t.layout,u.layout] at slots
+  exact LFRelative.Tagged.injective 13 (xs:=t.block.plan.slots) (ys:=u.block.plan.slots) slots
+
+#print axioms same_source
 
 -- Infeasibility here concerns the compiled choices. An LF term
 -- outside those choices may still inhabit the same declared goal.
@@ -235,6 +270,28 @@ theorem accepted (mode : Mode) (obs : Observer) :
         (choose (.file path input)).prepare (hashes ω) mode = .ok (c,r) ∧
           r.run b = true ∧ ¬ (c = .sequence ∧ LFSequencePlan.Established t.s)) :=
   reports t raw (meaning t) mode obs
+
+-- The same binding terms support every written assertion at its
+-- lexical stop. The observer bound concerns existence for this plan.
+theorem accepted_fixed (mode : Mode) (obs : Observer) :
+    GoldSpine.ObserverBound (GoldSpine.monitorPlan (some t.text) mode obs) (fun ω =>
+      ∃ b ∈ obs.value (hashes ω), ∃ c r,
+        (choose (.file path input)).prepare (hashes ω) mode = .ok (c,r) ∧ r.run b = true ∧
+          ¬(c = .sequence ∧ ∃ ts gs, LFSequencePlan.Answers t.s t.problem.start ts gs ∧
+            ∀ a ∈ t.s.checks, ∃ u,
+              EventText.Subject.Replay.Has
+                (LFRelative.Sequence.scope t.s.decls.toArray
+                  (LFSequencePlan.history t.problem.start ts t.s.targets.length a.stop))
+                a.term a.goal u ∧ Usage.run u [] = some [])) := by
+  apply reports t raw _ mode obs
+  rintro ⟨words,valid⟩
+  obtain ⟨ts,gs,_,_,ok⟩ := t.answers valid
+  refine ⟨ts,gs,ok,?_⟩
+  intro a mem
+  obtain ⟨u,typed,used⟩ := (ok.fixed a mem).2.2.proof
+  exact ⟨u,typed.has,used⟩
+
+#print axioms accepted_fixed
 
 theorem unsatisfiable (no : ¬Feasible t) (mode : Mode) (obs : Observer) :
     GoldSpine.ObserverBound (GoldSpine.monitorPlan (some t.text) mode obs) (fun ω =>

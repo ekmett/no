@@ -192,6 +192,13 @@ The final function must use its input once. Lean checks the types
 using the earlier definitions in the public graph. The integer plan
 checks usage for those derivations.
 
+A fixed source `%check` after a binding uses only the declarations
+and definitions available at its position. It adds no proof row.
+For example, `%synth n : nat` followed by `%check decide : lt 36 n`
+accepts the binding `n = 37`. Changing the bound to 35 leaves the
+same graph and usage rows valid. The public event plan changes, so
+issue a new proof for the edited source.
+
 A public graph can also answer a query with variables. For example,
 suppose `x : a`, `p : a -> a -> type` and `xx : p x x`. The request
 `%synth pick : a` followed by `%query p X X` admits
@@ -432,6 +439,13 @@ acceptance supports a single choice of `item` and a proof for each
 query. It leaves open whether `py` or `alt` supplies the first proof.
 Query proofs introduce no new names. The sequence route requires
 typed queries and excludes `%query all`.
+
+With one binding, the same commands can prove that one assignment
+satisfies all [fixed source checks](../../LF.md#checking-a-proof-relative-to-declarations).
+Each written proof must work at its original position. For example,
+`%check later : mark n` can use an earlier assumption `later : mark 37`.
+This establishes a judgment relative to that assumption. The verifier
+does not need the graph or a separate answer for the check.
 
 This route also accepts natural literals in declaration types and
 query operands. For example, given `cell : nat -> nat -> type` and

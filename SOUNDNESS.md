@@ -1309,8 +1309,9 @@ source including syntax choice, mode and observer before sampling the
 ideal oracle. The [reader](formal/GoldEvents.lean) regenerates the
 [event plan](formal/LFRelativeJoint.lean). The extracted LF source
 alone selects the event format. A recognized schedule with several
-bindings or any typed query uses `NO-EVENTS-3`. So does a schedule
-with one final binding and no queries if any declaration, including
+bindings, a typed query or a fixed source `%check` uses `NO-EVENTS-3`.
+So does a schedule with one final binding and no queries if any
+declaration, including
 the goal or an unused declaration, contains one of these binders.
 
 * An implicit object parameter, except an erased `nat`.
@@ -1344,6 +1345,17 @@ under the preceding declarations and earlier bodies in this graph.
 It checks every query in encounter order under the completed
 signature. Query answers add no definitions.
 
+A fixed `%check` supplies its own proof and goal in the source. It adds
+no graph root, event row or definition.
+[`GoldEvents.prepared_fixed`](formal/GoldEventsSound.lean) shows that
+the reader checks every such assertion while regenerating
+the plan, before reading the proof. It uses only the declarations
+and submitted bindings preceding that assertion. Both the term and
+its goal must be in scope, and the term must check with empty initial
+and final linear resources. Even when two files give identical roots
+and rows, `GoldEvents.joint_same` shows that identical event plans
+require identical extracted code and public graphs.
+
 For an open query the graph supplies a closed goal and its proof.
 The [pattern check](formal/LFRelativePattern.lean) assigns variables
 separately in each query. Repeated variables must agree with the first
@@ -1370,16 +1382,19 @@ enters verification. Compilation or selection failure stops the reader
 before it requests proof bytes.
 
 For a single file, the [sequence selector](formal/LFSequencePlan.lean)
-takes priority for a recognized schedule with several bindings or any
-typed query. A query can stand alone. Failure to build this plan ends
-the request. For one final binding without queries, the
+takes priority for a recognized schedule with several bindings, any
+typed query or a fixed source `%check`. A query can stand alone.
+Failure to build this plan ends the request. For one final binding
+without queries or fixed checks, the
 [earlier single-file plans](formal/LFRelativeRoute.lean) keep priority.
 The sequence route applies when all three earlier compilers decline
 and `LFSequencePlan.publish` succeeds. A failed graph projection or
 search on a selected plan cannot change the route.
 
-The sequence plan includes the original UTF-8 source, including prose,
-and a syntax marker. The compiler checks formation of the declarations
+The sequence plan retains the original UTF-8 source, including prose,
+and a syntax marker. [`Sequence.same_source`](formal/GoldSequenceSound.lean)
+recovers both from equality of the original plan texts.
+The compiler checks formation of the declarations
 and registers a finite set of candidates for each goal before seeing
 any graph or proof.
 
@@ -1392,6 +1407,17 @@ the source pattern, including repeated variables, and its proof must
 check at that goal. Query proofs add no definitions. Every term starts
 and ends with empty linear resources. The verdict leaves the chosen
 instances and proofs open.
+
+For fixed checks the sequence planner currently requires one binding.
+[`Sequence.accepted_fixed`](formal/GoldSequenceSound.lean) applies the
+same observer bound to acceptance without a single choice of terms
+supporting all those checks together. At each check, the stated proof
+must establish its stated goal using the chosen binding and only
+declarations already in scope. The proof can name an earlier assumption,
+so this claim remains relative to the declared globals. The bound
+concerns existence and provides no extraction of the chosen terms
+from a received packet.
+
 If the plan has no satisfying assignment, the observer bound applies
 to acceptance itself. An empty finite search space need not rule out
 an LF term outside the plan.

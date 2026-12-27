@@ -220,6 +220,31 @@ theorem joint_iff {sch : LFRelative.Sequence.Schedule} (files : load s = some (d
     Holds s ↔ ∃ rs us, LFRelative.Sequence.Certificate code dag sch rs us := by
   rw [holds_iff files,EventRoute.Holds,joint]
 
+-- The public event reader checks fixed assertions while rebuilding the
+-- plan. Even before the proof is read, their histories contain exactly
+-- the graph roots installed before each assertion.
+open LFRelative.Sequence in
+theorem prepared_fixed {sch : Schedule} {reader : GoldVerifierInput.Read}
+    (files : load s = some (dag,code)) (joint : EventRoute.select code = some sch)
+    (ready : prepare s hash mode = .ok reader) :
+    ∃ roots, LFRelative.Sequence.read sch dag = some roots ∧
+      ∀ c ∈ sch.checks, ∃ earlier later past,
+        roots = earlier ++ later ∧ Installed past earlier ∧
+        (∀ r ∈ later, c.stop ≤ r.ordinal) ∧ FixedAt sch.decls.toArray past c := by
+  cases compiled : plan s with
+  | none => rw [prepare,compiled] at ready; contradiction
+  | some text =>
+    obtain ⟨d,src,loaded,built⟩ := plan_iff.mp compiled
+    cases Option.some.inj (loaded.symm.trans files)
+    obtain ⟨t,_,_⟩ := (EventRoute.planned joint).mp built
+    let view := t.block.reading
+    refine ⟨view.roots,view.inspected,?_⟩
+    intro c mem
+    simpa only [List.nil_append] using
+      (derive_ok view.typed).2.fixed c mem [] (by simp [Installed])
+
+#print axioms prepared_fixed
+
 -- The original public plan commits to the source and the supplied DAG
 -- before any mode-specific lowering of its arithmetic.
 theorem joint_frame {sch : LFRelative.Sequence.Schedule} {p : Record.Plan}
@@ -229,6 +254,21 @@ theorem joint_frame {sch : LFRelative.Sequence.Schedule} {p : Record.Plan}
   obtain ⟨d,c,input,built⟩ := plan_iff.mp compiled
   cases Option.some.inj (input.symm.trans files)
   exact EventRoute.bound joint built decoded
+
+-- Equality of the regenerated event plans fixes the entire extracted
+-- source, including checks that leave both roots and rows unchanged.
+theorem joint_same {sch : LFRelative.Sequence.Schedule} {other : Files}
+    (files : load s = some (dag,code)) (joint : EventRoute.select code = some sch)
+    (left : plan s = some text) (right : plan other = some text) :
+    load other = some (dag,code) := by
+  obtain ⟨d,c,loaded,built⟩ := plan_iff.mp left
+  cases Option.some.inj (loaded.symm.trans files)
+  obtain ⟨x,y,input,also⟩ := plan_iff.mp right
+  obtain ⟨_,decoded⟩ := EventRoute.emitted built
+  obtain ⟨rfl,rfl⟩ := EventRoute.same joint built decoded also decoded rfl
+  exact input
+
+#print axioms joint_same
 
 #print axioms single_iff
 #print axioms joint_iff

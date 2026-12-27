@@ -429,6 +429,52 @@ def terminal_queries():
         verify(source, rows)
         return graph, rows
 
+    # Fixed source checks add no roots. Both readers still check
+    # each one against the supplied earlier assignment.
+    request = "%synth n : nat\n"
+    term = "n = 37"
+    source.write_text(request)
+    plain = trace(source, term)
+    original = dag.read_text()
+    guard = "%check decide : lt 36 n\n"
+    source.write_text(request + guard)
+    graph, rows = replay(term)
+    assert graph == original
+    reject(plain)
+    source.write_text(request)
+    reject(rows)
+
+    family = "mark : nat -> type\nlater : mark 37\n"
+    check = "%check later : mark n\n"
+    source.write_text(request + family + check)
+    assert replay(term) == (graph, rows)
+    source.write_text(request + family.replace("37", "38") + check)
+    reject_judgment(rows)
+    source.write_text(request + guard.replace("36", "37"))
+    reject_judgment(rows)
+
+    # Queries see the completed signature, while the fixed proof
+    # cannot refer forward. Checks consume no slot between bindings.
+    before = request + "%query mark n\n"
+    after = family + "%synth copy : nat\n"
+    proof = term + "\ncopy = n\n%check later : mark n"
+    source.write_text(before + after)
+    expected = replay(proof)
+    source.write_text(before + guard + after + check)
+    assert replay(proof) == expected
+    source.write_text(before + check + after)
+    reject_judgment(expected[1])
+    source.write_text(before + guard.replace("36 n", "36 copy") + after)
+    reject_judgment(expected[1])
+
+    # A named hypothesis can supply a false comparison. The same
+    # written claim with decide must fail on this assignment.
+    assumed = request + "given : lt n 36\n%check given : lt n 36"
+    source.write_text(assumed)
+    assert replay(term) == (graph, rows)
+    source.write_text(assumed.replace("%check given", "%check decide"))
+    reject_judgment(rows)
+
     # A braced object belongs to the sequence grammar even with one
     # binding. Both arguments retain their actual erased proof trees.
     objects = "u : type\nx : u\np : u -> type\nkey : p x\ntoken : type\n"

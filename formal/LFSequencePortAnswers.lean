@@ -262,7 +262,7 @@ theorem Problem.draw_answers (p : Problem s)
   obtain ⟨length,goals,reps,opened⟩ := representatives drawn
   have old := p.answers valid opened goals
   have installed := sameHistory p drawn opened (Nat.le_refl _)
-  refine ⟨p.order,p.bound,length.trans p.size,old.assumed,?_,?_,?_⟩
+  refine ⟨p.order,p.bound,length.trans p.size,old.assumed,?_,?_,?_,?_⟩
   · intro i term before slot
     rw [unchanged p drawn opened before] at slot
     obtain ⟨d,decl,goal,proof⟩ := old.typed i term before slot
@@ -272,6 +272,9 @@ theorem Problem.draw_answers (p : Problem s)
   · intro j d later slot
     rw [installed]
     exact old.trailing j d later slot
+  · intro c mem
+    rw [installed]
+    exact old.fixed c mem
   · intro i q before
     have within := (List.getElem?_eq_some_iff.mp before).choose
     have atRow := List.getElem?_eq_getElem (l:=p.rows) (i:=s.targets.length+i)

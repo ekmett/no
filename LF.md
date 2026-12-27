@@ -3149,9 +3149,10 @@ projects both working setups onto a single public plan.
 
 For source-only proofs, the [sequence planner](formal/LFSequenceRows.lean)
 requires the `%synth` bindings to occupy consecutive declaration slots.
-Queries can appear between them. Without queries, the sequence must
-end with the bindings. A file with queries can omit bindings entirely
-or include opaque declarations after the binding block. See the
+Queries can appear between them. A file without queries normally
+ends with the bindings. The planner also accepts fixed checks after
+one binding. A file with queries can omit bindings entirely or
+include opaque declarations after the binding block. See the
 [ground example](proof/lean/README.md#terminal-ground-queries) and
 [open query patterns](proof/lean/README.md#open-query-patterns).
 
@@ -3186,8 +3187,38 @@ names and their applications. For `%synth n : nat`, the sequence
 planner can also offer numerals from earlier visible fact types.
 A named proof of `p 1` can satisfy `%query p n` when the selected
 binding makes `n` unfold to `1`. The written goal remains `p n`.
-A literal in a later fact or in an unrelated query cannot supply a
-new number for that binding.
+A later fact alone or a literal in an unrelated query cannot supply
+a new number for that binding.
+
+A fixed `%check` in the source states which proof must work. Try
+`no-lean --spine-proof` on either file.
+
+```no
+%synth n : nat
+%check decide : lt 36 n
+```
+
+```no
+%synth n : nat
+mark : nat -> type
+later : mark 37
+%check later : mark n
+```
+
+Both give `n = 37` and the same binding graph. The first proposes
+the least value above 36. The second takes the exact index from the
+type of `later`. The public plans differ. Each checks the written
+proof at its own source position. Moving `later` past its use fails.
+
+The planner supports these checks after one binding. A fixed check
+adds no query answer. For each strict comparison with a literal it
+can propose the least satisfying natural below `2^256`. Existing
+candidates remain available for checking. A valid graph may still
+lie outside the finite proposal list. If the checker runs out of work or
+cannot resolve a candidate, the plan can still keep the candidates
+that passed. For example, adding `opaque : nat` before the first
+binding still permits `n = 37`. If no proof succeeds while a check
+remains unresolved, search reports an incomplete result.
 
 A direct comparison query can bound the binding it names. Here
 the public goals leave one natural number between the bounds.

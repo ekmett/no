@@ -30,7 +30,7 @@ inductive Route where
   | inspected {source path : String} (result : LFRelativeRoute.Inspection path source)
       (chosen : LFRelativeRoute.inspect path source = result)
   | sequence {source path : String} (t : LFSequencePlan.Target source path)
-  | unsupportedSequence
+  | unsupportedSequence (reason : String)
   | prior {snap : Snapshot} (t : ModuleApplications.Target snap)
       (built : ModuleApplications.target snap = some t)
   | laws {snap : Snapshot} (p : GoldOpenLaw.Plan snap)
@@ -43,6 +43,13 @@ inductive Route where
 def sequenceClaim :=
   "proof of simultaneous LF inhabitation in source order relative to the declared globals"
 
+def Route.sequenceReport (r : Route) : String :=
+  match r with
+  | .sequence t =>
+    if t.s.checks.isEmpty then sequenceClaim
+    else sequenceClaim ++ ", with each fixed %check in its original scope"
+  | _ => sequenceClaim
+
 def unsupported := "unsupported or oversized LF binding sequence"
 
 -- Retain the public inspection. A successful singleton keeps its
@@ -54,8 +61,8 @@ def chooseFile (path : String) (bytes : ByteArray) : Route :=
   | some source =>
     match LFSequencePlan.chooseFile source path with
     | .prior result chosen => .inspected result chosen
-    | .sequence none => .unsupportedSequence
-    | .sequence (some t) => .sequence t
+    | .sequence (some (.ready t)) => .sequence t
+    | f@(.sequence _) => .unsupportedSequence (f.diagnostic unsupported)
 
 def choose : Source → Route
   | .file path bytes => chooseFile path bytes
@@ -93,7 +100,7 @@ def Route.prepare (hash : Suite) (mode : Mode) :
     | .error _ => .error invalidSource
     | .ok t => .ok (.existing .relative,GoldAdmission.prepareReader hash 256 mode t.text)
   | .sequence t => .ok (.sequence,GoldAdmission.prepareReader hash 256 mode t.text)
-  | .unsupportedSequence => .error unsupported
+  | .unsupportedSequence reason => .error reason
   | .prior t _ => .ok (.existing (GoldModules.classify t),GoldAdmission.prepareReader hash 256 mode t.text)
   | .laws p => .ok (.openLaws,p.reader hash mode)
   | .comparison p => .ok (.openLaws,GoldAdmission.prepareReader hash 256 mode p.target.text)
@@ -143,7 +150,7 @@ def Route.writer (hash : Suite) (mode : Mode) :
       | none => .error invalidProof
     | _,_ => .error invalidProof
   | .sequence t,graph => writeRecord hash mode t.text (sequenceAssignment t graph)
-  | .unsupportedSequence,_ => .error unsupported
+  | .unsupportedSequence reason,_ => .error reason
   | .prior t built,none =>
     match ModuleSearch.solveAt t built with
     | .error reason => .error reason.message
@@ -166,11 +173,11 @@ private def noticeFor (mode : Mode) (claim : String) :=
 
 def Route.notice (mode : Mode) : Route → Option String
   | .laws _ | .comparison _ | .permutation _ => noticeFor mode GoldOpenLaw.claim
-  | .sequence _ => noticeFor mode sequenceClaim
+  | r@(.sequence _) => noticeFor mode r.sequenceReport
   | _ => none
 
 def Route.stop : Route → Option String
-  | .unsupportedSequence => some unsupported
+  | .unsupportedSequence reason => some reason
   | .direct => some OpenLawRoute.determined
   | .conflict => some OpenLaw.Related.inconsistent
   | _ => none

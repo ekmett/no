@@ -1118,7 +1118,10 @@ pub fn run(
     budget: usize,
 ) -> Result<String, String> {
     let mut parser = Parser::new(source)?;
-    if parser.has_queries()
+    if parser
+        .tokens
+        .iter()
+        .any(|t| matches!(t.text.as_str(), "%query" | "%check"))
         || parser
             .tokens
             .iter()

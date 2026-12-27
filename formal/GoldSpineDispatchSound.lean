@@ -76,7 +76,7 @@ theorem chooseFile_eq (path : String) (bytes : ByteArray) :
       | some source =>
         match LFSequencePlan.select source path with
         | none => .file path bytes
-        | some none => .unsupportedSequence
+        | some none => .unsupportedSequence ((LFSequencePlan.chooseFile source path).diagnostic unsupported)
         | some (some t) => .sequence t := by
   unfold chooseFile Route.file
   cases GoldSpine.decode bytes with
@@ -85,7 +85,10 @@ theorem chooseFile_eq (path : String) (bytes : ByteArray) :
     simp only [LFSequencePlan.select]
     cases LFSequencePlan.chooseFile source path with
     | prior result chosen => subst result; rfl
-    | sequence t => cases t <;> rfl
+    | sequence t =>
+      cases t with
+      | none => rfl
+      | some p => cases p <;> rfl
 
 #print axioms chooseFile_eq
 
@@ -101,8 +104,9 @@ theorem sequence_refused {source path : String} {input : ByteArray}
     (raw : GoldSpine.decode input = some source) (miss : LFSequencePlan.select source path = some none)
     (request : Option ByteArray) :
     let r := choose (.file path input)
-    r.stop = some unsupported ∧ r.prepare hash mode = .error unsupported ∧
-      r.writer hash mode request = .error unsupported := by
+    let reason := (LFSequencePlan.chooseFile source path).diagnostic unsupported
+    r.stop = some reason ∧ r.prepare hash mode = .error reason ∧
+      r.writer hash mode request = .error reason := by
   simp only [choose,chooseFile_eq,raw,miss]
   exact ⟨rfl,rfl,rfl⟩
 

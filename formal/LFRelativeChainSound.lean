@@ -46,10 +46,12 @@ inductive Readings (rows : Array Entry) (qs : List Query) :
 variable {s : Schedule} {roots : List Root} {past : History} {us rev : List Flow}
     {rows : Array Entry} {ds : List Entry} {qs : List Query} {fuel left i : Nat}
 
-private theorem inspected {goal : Raw} {r : Root} {u : Flow}
-    (hit : inspect rows past goal r fuel = .ok (u,left)) :
-    left < fuel ∧ Checked rows past goal r u := by
-  simp only [inspect,bind,Except.bind,pure,Except.pure,throw] at hit
+private theorem inspectedTerm {goal term : Raw} {u : Flow}
+    (hit : inspectTerm rows past goal term fuel = .ok (u,left)) :
+    left < fuel ∧ InScope past.size goal ∧
+      (scope rows past).formed goal = some .object ∧ InScope past.size term ∧
+      Derives (scope rows past) term goal u := by
+  simp only [inspectTerm,bind,Except.bind,pure,Except.pure,throw] at hit
   split at hit <;> try contradiction
   rename_i inc
   split at hit <;> try contradiction
@@ -64,6 +66,54 @@ private theorem inspected {goal : Raw} {r : Root} {u : Flow}
   obtain ⟨typed,decrease⟩ := converted_ok check
   cases hit
   exact ⟨by omega,inScope_iff.mp inc,by simpa [sort] using formation,inScope_iff.mp inside,typed⟩
+
+private theorem inspected {goal : Raw} {r : Root} {u : Flow}
+    (hit : inspect rows past goal r fuel = .ok (u,left)) :
+    left < fuel ∧ Checked rows past goal r u := by
+  obtain ⟨le,inc,formed,inside,typed⟩ := inspectedTerm hit
+  exact ⟨le,inc,formed,inside,typed⟩
+
+structure FixedAt (rows : Array Entry) (past : History) (c : Check) : Prop where
+  stop : c.stop = past.size
+  target : InScope past.size c.goal
+  formed : (scope rows past).formed c.goal = some .object
+  localRefs : InScope past.size c.term
+  proof : ∃ u, Derives (scope rows past) c.term c.goal u ∧ Usage.run u [] = some []
+
+theorem fixedAt_ok {c : Check} (hit : fixedAt rows past c fuel = .ok left) :
+    left < fuel ∧ FixedAt rows past c := by
+  simp only [fixedAt,bind,Except.bind,pure,Except.pure] at hit
+  split at hit <;> try contradiction
+  rename_i pos
+  split at hit <;> try contradiction
+  rename_i result step
+  obtain ⟨u,n⟩ := result
+  obtain ⟨le,inc,formed,inside,typed⟩ := inspectedTerm step
+  split at hit <;> try contradiction
+  rename_i paid
+  cases hit
+  exact ⟨le,pos,inc,formed,inside,u,typed,paid⟩
+
+#print axioms fixedAt_ok
+
+private theorem checksAt_ok {cs later : List Check}
+    (hit : checksAt rows past cs fuel = .ok (later,left)) :
+    left ≤ fuel ∧ ∀ c ∈ cs, FixedAt rows past c ∨ c ∈ later := by
+  induction cs generalizing fuel with
+  | nil =>
+    cases hit
+    simp
+  | cons c cs ih =>
+    simp only [checksAt,bind,Except.bind,pure,Except.pure] at hit
+    split at hit
+    · split at hit <;> try contradiction
+      rename_i n step
+      obtain ⟨lt,ok⟩ := fixedAt_ok step
+      obtain ⟨le,tail⟩ := ih hit
+      exact ⟨by omega,fun d mem => (List.mem_cons.mp mem).elim
+        (fun eq => .inl (eq.symm ▸ ok)) (tail d)⟩
+    · cases hit
+      exact ⟨Nat.le_refl _,fun _ h => .inr h⟩
 
 private theorem answered (hit : replies rows past i qs roots rev fuel = .ok (us,left)) :
     left ≤ fuel ∧ ∃ rest, us = rev.reverse ++ rest ∧ Replies rows past i qs roots rest := by
@@ -88,50 +138,6 @@ private theorem answered (hit : replies rows past i qs roots rev fuel = .ok (us,
       obtain ⟨after,rest,same,tail⟩ := ih hit
       exact ⟨Nat.le_trans after (Nat.le_trans (Nat.le_of_lt le) reserved),u::rest,
         by simpa using same,.check pos matched bound tail⟩
-
-private theorem checked (hit : loop rows qs ds roots past rev fuel = .ok (us,left)) :
-    left ≤ fuel ∧ ∃ rest, us = rev.reverse ++ rest ∧ Readings rows qs past ds roots rest := by
-  induction ds generalizing roots past fuel rev with
-  | nil =>
-    obtain ⟨le,rest,same,tail⟩ := answered hit
-    exact ⟨le,rest,same,.done tail⟩
-  | cons d ds ih =>
-    have opaqueDecl (inc : inScope past.size d.ty)
-        {k n} (got : formedAt (scope rows past) d.ty fuel = some (k,n))
-        (done : loop rows qs ds roots (past.push none) rev n = .ok (us,left)) :
-        left ≤ fuel ∧ ∃ rest, us = rev.reverse ++ rest ∧
-          Readings rows qs past (d::ds) roots rest := by
-      obtain ⟨formation,lower⟩ := formedAt_ok got
-      obtain ⟨le,rest,same,tail⟩ := ih done
-      exact ⟨Nat.le_trans le (Nat.le_of_lt lower),_,same,.decl (inScope_iff.mp inc) formation tail⟩
-    cases roots with
-    | nil =>
-      simp only [loop,bind,Except.bind,pure,Except.pure,throw] at hit
-      split at hit <;> try contradiction
-      split at hit <;> try contradiction
-      exact opaqueDecl (by assumption) (by assumption) hit
-    | cons r rs =>
-      simp only [loop,bind,Except.bind,pure,Except.pure,throw] at hit
-      split at hit
-      · rename_i pos
-        split at hit <;> try contradiction
-        rename_i result step
-        obtain ⟨u,n⟩ := result
-        obtain ⟨le,bound⟩ := inspected step
-        split at hit <;> try contradiction
-        rename_i more
-        cases hit
-        obtain ⟨after,rest,same,tail⟩ := ih more
-        exact ⟨Nat.le_trans after (Nat.le_of_lt le),u::rest,
-          by simpa using same,.bind ⟨bound,pos⟩ tail⟩
-      · split at hit <;> try contradiction
-        split at hit <;> try contradiction
-        exact opaqueDecl (by assumption) (by assumption) hit
-
-theorem derive_ok (ok : derive s roots = .ok (us,left)) :
-    left ≤ allowance ∧ Readings s.decls.toArray s.queries #[] s.decls roots us := by
-  obtain ⟨le,tail,rfl,h⟩ := checked ok
-  exact ⟨le,h⟩
 
 -- The complete history, including gaps at opaque declarations.
 def Installed (past : History) (before : List Root) :=
@@ -165,6 +171,100 @@ theorem Replies.after (h : Replies rows past i qs roots us) {r : Root} (mem : r 
     rcases List.mem_cons.mp mem with rfl|later
     · omega
     exact ih later
+
+theorem Readings.after (h : Readings rows qs past ds roots us) {r : Root} (mem : r ∈ roots) :
+    past.size ≤ r.ordinal := by
+  induction h with
+  | done tail => exact tail.after mem
+  | decl _ _ _ ih => exact Nat.le_of_succ_le (by simpa using ih mem)
+  | bind bound _ ih =>
+    rcases List.mem_cons.mp mem with rfl|later
+    · exact Nat.le_of_eq bound.position.symm
+    exact Nat.le_of_succ_le (by simpa using ih later)
+
+-- The installed prefix contains precisely the earlier roots. No root
+-- of the remaining suffix can have a position before the check.
+def Covered (rows : Array Entry) (past : History) (roots : List Root) (cs : List Check) :=
+  ∀ c ∈ cs, ∀ before, Installed past before →
+    ∃ earlier later st, before ++ roots = earlier ++ later ∧ Installed st earlier ∧
+      (∀ r ∈ later, c.stop ≤ r.ordinal) ∧ FixedAt rows st c
+
+structure Replay (rows : Array Entry) (qs : List Query) (past : History) (ds : List Entry)
+    (roots : List Root) (us : List Flow) (cs : List Check) : Prop where
+  readings : Readings rows qs past ds roots us
+  fixed : Covered rows past roots cs
+
+private theorem Replay.prepend {cs later : List Check}
+    (h : Replay rows qs past ds roots us later)
+    (checks : ∀ c ∈ cs, FixedAt rows past c ∨ c ∈ later) :
+    Replay rows qs past ds roots us cs := by
+  refine ⟨h.readings,?_⟩
+  intro c mem pre history
+  rcases checks c mem with ok|remain
+  · exact ⟨pre,roots,past,rfl,history,fun _ h' => ok.stop ▸ h.readings.after h',ok⟩
+  exact h.fixed c remain pre history
+
+private theorem checked {cs : List Check}
+    (hit : loop rows qs ds roots past rev cs fuel = .ok (us,left)) :
+    left ≤ fuel ∧ ∃ rest, us = rev.reverse ++ rest ∧ Replay rows qs past ds roots rest cs := by
+  induction ds generalizing roots past fuel rev cs with
+  | nil =>
+    rw [loop] at hit
+    simp only [bind,Except.bind,pure,Except.pure] at hit
+    split at hit <;> try contradiction
+    rename_i result step
+    obtain ⟨later,n⟩ := result
+    obtain ⟨le,checks⟩ := checksAt_ok step
+    cases later with
+    | cons => contradiction
+    | nil =>
+      obtain ⟨after,rest,same,tail⟩ := answered hit
+      exact ⟨by omega,rest,same,.prepend ⟨.done tail,by simp [Covered]⟩ checks⟩
+  | cons d ds ih =>
+    rw [loop] at hit
+    simp only [bind,Except.bind,pure,Except.pure,throw] at hit
+    split at hit <;> try contradiction
+    rename_i result step
+    obtain ⟨later,f⟩ := result
+    obtain ⟨le,checks⟩ := checksAt_ok step
+    have opaqueDecl (inc : inScope past.size d.ty)
+        {k n} (got : formedAt (scope rows past) d.ty f = some (k,n))
+        (done : loop rows qs ds roots (past.push none) rev later n = .ok (us,left)) :
+        left ≤ fuel ∧ ∃ rest, us = rev.reverse ++ rest ∧
+          Replay rows qs past (d::ds) roots rest cs := by
+      obtain ⟨formation,lower⟩ := formedAt_ok got
+      obtain ⟨after,rest,same,tail,more⟩ := ih done
+      exact ⟨by omega,_,same,.prepend ⟨.decl (inScope_iff.mp inc) formation tail,
+        fun c mem pre history => more c mem pre history.opaqueEntry⟩ checks⟩
+    cases roots with
+    | nil =>
+      dsimp only at hit
+      split at hit <;> try contradiction
+      split at hit <;> try contradiction
+      exact opaqueDecl (by assumption) (by assumption) hit
+    | cons r rs =>
+      dsimp only at hit
+      split at hit
+      · rename_i pos
+        split at hit <;> try contradiction
+        rename_i result step
+        obtain ⟨u,n⟩ := result
+        obtain ⟨lt,bound⟩ := inspected step
+        split at hit <;> try contradiction
+        rename_i done
+        cases hit
+        obtain ⟨after,rest,same,tail,more⟩ := ih done
+        refine ⟨by omega,u::rest,by simpa using same,.prepend ⟨.bind ⟨bound,pos⟩ tail,?_⟩ checks⟩
+        intro c mem pre history
+        simpa using more c mem _ (history.definition pos)
+      · split at hit <;> try contradiction
+        split at hit <;> try contradiction
+        exact opaqueDecl (by assumption) (by assumption) hit
+
+theorem derive_ok (ok : derive s roots = .ok (us,left)) :
+    left ≤ allowance ∧ Replay s.decls.toArray s.queries #[] s.decls roots us s.checks := by
+  obtain ⟨le,tail,rfl,h⟩ := checked ok
+  exact ⟨le,h⟩
 
 theorem Readings.previous (h : Readings rows qs past ds roots us)
     (rest : rows.toList.drop past.size = ds) (history : Installed past before)
@@ -236,7 +336,7 @@ structure Certificate (src dag : String) (s : Schedule)
   parsed : Parsed src s
   graph : read s dag = some roots
   origin : Authenticated s dag roots
-  checked : Readings s.decls.toArray s.queries #[] s.decls roots us
+  checked : Replay s.decls.toArray s.queries #[] s.decls roots us s.checks
   uses : ∀ u ∈ us, Usage.run u [] = some []
 
 -- An interpretation for a particular original binding under exactly
@@ -251,11 +351,47 @@ theorem Certificate.binding (cert : Certificate src dag s roots us) {r : Root} (
       (∀ i t, σ.env.body (i+3) = some t ↔ ∃ x ∈ before, x.ordinal = i ∧ x.term = t) ∧
       σ.formed d.ty = some .object ∧ Has σ r.term d.ty u ∧ Usage.run u [] = some [] := by
   obtain ⟨earlier,later,past,d,u,order,slot,installed,present,proof⟩ :=
-    cert.checked.previous (before:=[]) (by simp) (by simp [Installed]) mem (by simpa using slot)
+    cert.checked.readings.previous (before:=[]) (by simp) (by simp [Installed]) mem (by simpa using slot)
   refine ⟨earlier,later,past,scope s.decls.toArray past,d,u,rfl,proof.position.symm,order,by simpa using slot,?_,
     fun i t => installed i t,proof.formed,proof.derived.has,cert.uses _ present⟩
   intro i
   rw [proof.position,(scope_at ..).1, List.getElem?_toArray]
+
+-- Each assertion is compulsory at the prefix where it was written.
+-- The proof and goal both come from the source.
+theorem Certificate.fixed (cert : Certificate src dag s roots us)
+    {c : Check} (mem : c ∈ s.checks) :
+    ∃ past, ∃ σ : Eliminators.Signature, ∃ u, σ = scope s.decls.toArray past ∧
+      past.size = c.stop ∧
+      (∀ i, σ.globals (i+3) = if i < c.stop then s.decls[i]?.map Entry.ty else none) ∧
+      (∀ i t, σ.env.body (i+3) = some t ↔
+        i < c.stop ∧ ∃ r ∈ roots, r.ordinal = i ∧ r.term = t) ∧
+      σ.formed c.goal = some .object ∧ Has σ c.term c.goal u ∧ Usage.run u [] = some [] := by
+  obtain ⟨earlier,later,st,order,installed,after,ok⟩ :=
+    cert.checked.fixed c mem [] (by simp [Installed])
+  obtain ⟨u,typed,closed⟩ := ok.proof
+  refine ⟨st,scope s.decls.toArray st,u,rfl,ok.stop.symm,?_,?_,ok.formed,typed.has,closed⟩
+  · intro i
+    rw [ok.stop,(scope_at ..).1,List.getElem?_toArray]
+  · intro i t
+    rw [(scope_at ..).2]
+    simp only [List.nil_append] at order
+    rw [order]
+    constructor
+    · intro h
+      obtain ⟨r,mem,pos,term⟩ := (installed i t).mp h
+      refine ⟨?_,r,List.mem_append_left _ mem,pos,term⟩
+      rw [ok.stop]
+      by_cases outside : i < st.size
+      · exact outside
+      simp [Array.getElem?_eq_none (Nat.le_of_not_gt outside)] at h
+    · rintro ⟨lt,r,mem,pos,term⟩
+      rcases List.mem_append.mp mem with pre|post
+      · exact (installed i t).mpr ⟨r,pre,pos,term⟩
+      have := after r post
+      omega
+
+#print axioms Certificate.fixed
 
 -- All queries use the same completed environment. Earlier answers
 -- in this suffix contribute no declarations and no delta steps.
@@ -270,7 +406,7 @@ theorem Certificate.query (cert : Certificate src dag s roots us)
       Realizes σ q r.actual ∧ σ.formed r.actual = some .object ∧
       Has σ r.term r.actual u ∧ Usage.run u [] = some [] := by
   obtain ⟨st,bs,rs,vs,ws,size,installed,terms,flows,width,tail⟩ :=
-    cert.checked.complete (before:=[]) (by simp) (by simp [Installed])
+    cert.checked.readings.complete (before:=[]) (by simp) (by simp [Installed])
   simp only [List.nil_append,List.length_nil,Nat.zero_add,List.size_toArray] at terms width size
   have count := congrArg List.length cert.origin.slots
   simp [terms,Schedule.slots,tail.length] at count

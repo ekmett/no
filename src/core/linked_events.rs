@@ -1,6 +1,7 @@
 //! Chronological usage occurrences for a self-contained sequence of
-//! explicit bindings and query patterns. Bindings enter the signature
-//! only after checking. Queries use the completed signature.
+//! explicit bindings and query patterns. A fixed check uses its lexical
+//! prefix but introduces no name or graph root. Queries use the completed
+//! signature.
 use super::{evidence, grade, lookup, Id, Kernel, Modules, Node, Parser, Qty, Stream, TYPE};
 use crate::lf::{Binder, Decision, MAX_CHECK_DEPTH, NAT};
 use crate::lf_parse::{variable, Binding, Certificate, Input, Request};
@@ -89,6 +90,22 @@ fn comparison(
     ))
 }
 
+fn checked_decision(k: &mut Kernel, globals: &Globals, ty: Id) -> Result<(), String> {
+    k.charge(2);
+    k.check_budget()?;
+    let (op, a, b) = comparison(k, globals, &[], ty).ok_or("expected a natural comparison")?;
+    let (Some(x), Some(y)) = (a.value(globals), b.value(globals)) else {
+        return Err("comparison needs two known natural values".into());
+    };
+    if !matches!(
+        Decision::compare(k.declaration_is(op, "lt"), &k.pool, x, y),
+        Decision::Truth(true)
+    ) {
+        return Err("expected a true natural comparison in linked event".into());
+    }
+    Ok(())
+}
+
 // A comparison matched as a unit still occupies five syntax nodes.
 // The caller has already charged the outer application.
 fn operands(k: &mut Kernel, left: &mut usize) -> Result<(), String> {
@@ -173,19 +190,7 @@ impl Tape<'_> {
             Node::Num(_) => Ok((self.row(k, format_args!("skip"))?, NAT)),
             Node::Decide => {
                 let ty = expected.ok_or("decide needs a checked comparison")?;
-                k.charge(2);
-                k.check_budget()?;
-                let (op, a, b) =
-                    comparison(k, globals, &[], ty).ok_or("expected a natural comparison")?;
-                let (Some(x), Some(y)) = (a.value(globals), b.value(globals)) else {
-                    return Err("comparison needs two known natural values".into());
-                };
-                if !matches!(
-                    Decision::compare(k.declaration_is(op, "lt"), &k.pool, x, y),
-                    Decision::Truth(true)
-                ) {
-                    return Err("expected a true natural comparison in linked event".into());
-                }
+                checked_decision(k, globals, ty)?;
                 Ok((self.row(k, format_args!("skip"))?, ty))
             }
             Node::Var(i) => {
@@ -550,6 +555,54 @@ fn bounded(k: &mut Kernel, term: Id, globals: &Globals) -> Result<(), String> {
     Ok(())
 }
 
+// Read the written type of a binding, declaration or fixed check
+// without implicit generalization or unwritten arguments.
+fn explicit_type(
+    k: &mut Kernel,
+    parser: &mut Parser,
+    globals: &Globals,
+    left: &mut usize,
+) -> Result<(Id, Id), String> {
+    parser.expect(":")?;
+    let raw = parser.expr(k)?;
+    parser.expect(".")?;
+    let ty = parser.elaborate(k, raw, None)?;
+    Surface {
+        globals,
+        written: &parser.written,
+        locals: Vec::new(),
+        left,
+    }
+    .explicit(k, raw, ty, 1, false)?;
+    Ok((raw, ty))
+}
+
+// Check the single written witness against this exact prefix.
+// A fixed check introduces neither a declaration nor an evidence root.
+fn fixed_check(
+    k: &mut Kernel,
+    parser: &mut Parser,
+    globals: &Globals,
+    left: &mut usize,
+) -> Result<(), String> {
+    *left = left.checked_sub(1).ok_or("linked LF check too large")?;
+    k.tick()?;
+    let first = parser.at;
+    let proof = parser.expr(k)?;
+    if parser.at != first + 1 {
+        return Err("expected an earlier proof name or decide".into());
+    }
+    let (_, goal) = explicit_type(k, parser, globals, left)?;
+    k.check_closed(goal, TYPE, false)?;
+    let term = parser.elaborate(k, proof, Some(goal))?;
+    match (k.node(proof), k.node(term)) {
+        (Node::Const, Node::Const) if proof == term && query_name(k, globals, term) => (),
+        (Node::Decide, Node::Decide) => checked_decision(k, globals, goal)?,
+        _ => return Err("expected an explicit proof name or decide".into()),
+    }
+    k.check_closed(term, goal, true)
+}
+
 pub(super) fn run(
     modules: &Modules,
     mut parser: Parser,
@@ -572,7 +625,8 @@ pub(super) fn run(
             t.public_marker
                 || matches!(t.text.as_str(), "=" | "<" | ">" | "!=" | "<=" | ">=")
                 || (t.text.len() > 1 && t.text.as_bytes()[0].is_ascii_digit() && !decimal(&t.text))
-                || (t.text.starts_with('%') && !matches!(t.text.as_str(), "%synth" | "%query"))
+                || (t.text.starts_with('%')
+                    && !matches!(t.text.as_str(), "%synth" | "%query" | "%check"))
         })
     {
         return Err("expected bounded explicit LF bindings or queries".into());
@@ -603,32 +657,32 @@ pub(super) fn run(
     let mut tape = Tape { stream, rows: 0 };
     let mut left = NODES;
     let mut slot = 0usize;
-    let mut last = false;
+    let mut checks = 0usize;
+    let mut terminal = false;
     while !parser.peek().is_empty() {
-        if slot + parser.pending_search.len() >= 4097 {
+        if slot + checks + parser.pending_search.len() >= 4097 {
             return Err("too many linked declarations".into());
         }
         if parser.peek() == "%query" {
             parser.declaration(&mut k, None)?;
             continue;
         }
+        if parser.eat("%check") {
+            if proof.total == 0 {
+                return Err("linked LF checks require an earlier binding".into());
+            }
+            fixed_check(&mut k, &mut parser, &globals, &mut left)?;
+            checks += 1;
+            terminal = true;
+            continue;
+        }
         slot += 1;
         let line = parser.tokens[parser.at].line;
-        last = parser.eat("%synth");
+        let binding = parser.eat("%synth");
+        terminal = binding;
         let name = parser.constant_name()?;
-        parser.expect(":")?;
-        // Use the written form, without signature() generalization.
-        let raw = parser.expr(&mut k)?;
-        parser.expect(".")?;
-        let ty = parser.elaborate(&mut k, raw, None)?;
-        Surface {
-            globals: &globals,
-            written: &parser.written,
-            locals: Vec::new(),
-            left: &mut left,
-        }
-        .explicit(&mut k, raw, ty, 1, false)?;
-        if last {
+        let (raw, ty) = explicit_type(&mut k, &mut parser, &globals, &mut left)?;
+        if binding {
             k.check_closed(ty, TYPE, false)?;
             let b = Binding {
                 name: name.clone(),
@@ -651,7 +705,7 @@ pub(super) fn run(
             k.declare(&name, ty, None)?;
         }
         let id = k.lookup(&name)?;
-        let value = if last && ty == NAT {
+        let value = if binding && ty == NAT {
             k.tick()?;
             k.definition(id)
                 .and_then(|t| InputNat::read(&k, &globals, &[], t))
@@ -661,7 +715,7 @@ pub(super) fn run(
         };
         globals.insert(id, value);
     }
-    if parser.pending_search.is_empty() && (proof.total == 0 || !last) {
+    if parser.pending_search.is_empty() && (proof.total == 0 || !terminal) {
         return Err("expected linked LF bindings".into());
     }
     // As in whole-source replay, names in queries resolve after all

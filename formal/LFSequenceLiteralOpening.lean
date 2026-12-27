@@ -50,12 +50,12 @@ private theorem ground_goal (p : Problem s)
   simp [localCheck,closed] at auth
   exact actual.trans (congrArg some auth.1)
 
--- A literal keeps its source slot. Its value either occurs in an
--- earlier checked type or is bounded by a direct, typed query on
--- the same slot, with the original query goal in the opening.
+-- A literal keeps its own slot. The evidence identifies the earlier
+-- fact, the original query goal, or the mandatory source operation.
 def FromSource (s : Schedule) (start : Nat) (gs : List Raw) (i n : Nat) :=
   s.targets[i]? = some (start+i) ∧ gs[i]? = some .nat ∧ n < 2^256 ∧
-    (Numerals.Earlier s (start+i) n ∨ ∃ j, Numerals.QueryBound s start i n j ∧
+    (Numerals.Earlier s (start+i) n ∨ (i = 0 ∧ Fixed.Proposed s start n) ∨
+      ∃ j, Numerals.QueryBound s start i n j ∧
       gs[s.targets.length+j]? = s.queries[j]?.map LFRelative.Sequence.Query.goal)
 
 theorem Problem.draw_literal (p : Problem s)
@@ -69,12 +69,14 @@ theorem Problem.draw_literal (p : Problem s)
   obtain ⟨_,_,_,ty,small⟩ := p.literal_goal atRow mem eq bound
   refine ⟨?_,by rw [goal,ty],small,?_⟩
   · rw [p.order,List.getElem?_range' bound,Nat.one_mul]
-  rcases origin with earlier | ⟨j,query⟩
+  rcases origin with earlier | ⟨j,query⟩ | check
   · exact .inl earlier
-  refine .inr ⟨j,query,?_⟩
-  obtain ⟨_,_,_,q,h,slot,closed,_⟩ := query
-  rw [ground_goal p drawn slot closed,slot]
-  rfl
+  · right; right
+    refine ⟨j,query,?_⟩
+    obtain ⟨_,_,_,q,h,slot,closed,_⟩ := query
+    rw [ground_goal p drawn slot closed,slot]
+    rfl
+  exact .inr (.inl check)
 
 #print axioms Problem.draw_literal
 

@@ -61,8 +61,8 @@ def refusals(source):
 
     other = root / "other.lno"
     original = source.read_bytes()
-    # A checked declaration after the goal is valid LF but outside the
-    # supported projection. The same graph still passes ordinary replay.
+    # A literal proof term is outside the fixed-check grammar.
+    # The same graph still passes ordinary LF replay.
     other.write_bytes(original + b">%check 0 : nat\n")
     run(check, "--verify-proof", dag, other)
     run(lean, "--spine-plan", other, reject=True)
@@ -1859,6 +1859,98 @@ with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as t
     plan, term, dag, record, proof = (
         root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
     binding_sequence(Path(public) / "bindings.no")
+
+
+def fixed_checks():
+    source = root / "fixed.no"
+    rows = root / "events"
+    request = "%synth n : nat\n"
+    named = request + "mark : nat -> type\nlater : mark 37\n%check later : mark n\n"
+    decided = request + "%check decide : lt 36 n\n"
+
+    # The assertions occupy no proof root or event slot. Only the
+    # source distinguishes these two public judgments.
+    def plans(code):
+        source.write_text(code)
+        compile_graph(source, "37", name="n")
+        events = run(check, "--events", dag, source)
+        assert events == run(no, "--events", dag, source)
+        assert events.startswith(b"NO-EVENTS-3\n") and events.count(b"\nroot ") == 1
+        return (dag.read_bytes(), events, run(lean, "--spine-plan", source),
+                run(lean, "--event-plan", dag, source))
+
+    graph, events, spine, usage = plans(named)
+    other, same, second, changed = plans(decided)
+    assert (graph, events) == (other, same)
+    assert spine != second and usage != changed
+
+    # The graph writer and source search both bind the checks. Verify
+    # without the graph and reject a different assertion at the same path.
+    for mode, code, alternate, supplied, public, linked in (
+            ("plain", named, decided, (dag,), spine, usage),
+            ("padded", decided, named, (), second, changed)):
+        source.write_text(code)
+        dag.write_bytes(graph)
+        run(projection, "--prove-gold-spine", mode, source, *supplied, proof)
+        dag.unlink()
+        plan.write_bytes(public)
+        run(gold, "verify", mode, plan, proof)
+        plan.unlink()
+        args = ("--verify-gold-spine", mode, source, proof)
+        assert b"each fixed %check" in run(projection, *args)
+        source.write_text(alternate)
+        run(projection, *args, reject=True)
+        source.write_text(code)
+        run(projection, *args)
+        proof.unlink()
+
+        dag.write_bytes(graph)
+        rows.write_bytes(events)
+        run(projection, "--prove-gold-events", mode, dag, source, rows, proof)
+        rows.unlink()
+        plan.write_bytes(linked)
+        run(gold, "verify", mode, plan, proof)
+        plan.unlink()
+        args = ("--verify-gold-events", mode, dag, source, proof)
+        run(projection, *args)
+        source.write_text(alternate)
+        run(projection, *args, reject=True)
+        source.write_text(code)
+        run(projection, *args)
+        proof.unlink()
+
+    # A different assignment would pass. Never silently replace the
+    # supplied one with a fresh search result.
+    source.write_text(named.replace("37", "38"))
+    assert run(lean, "--spine-proof", source).strip() == b"n = 38"
+    issue(source, "plain", reject=True)
+    assert not proof.exists()
+
+    # A later binding cannot repair an earlier failed check or
+    # retroactively put its name in scope.
+    middle = decided + "%synth j : nat\n%check decide : lt 36 j\n"
+    source.write_text(middle)
+    term.write_text("n = 37\nj = 38\n")
+    dag.write_bytes(run(check, "--compile-proof", term, source))
+    term.unlink()
+    rows.write_bytes(run(check, "--events", dag, source))
+    run(projection, "--prove-gold-events", "plain", dag, source, rows, proof)
+    args = ("--verify-gold-events", "plain", dag, source, proof)
+    run(projection, *args)
+    for bad in ("lt 37 n", "lt 36 j"):
+        source.write_text(middle.replace("lt 36 n", bad))
+        run(projection, *args, reject=True)
+        run(lean, "--event-plan", dag, source, reject=True)
+    source.write_text(middle)
+    run(projection, *args)
+    proof.unlink()
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    plan, term, dag, proof = (
+        root / path for path in ("plan", "term", "graph.lno", "proof.lno"))
+    fixed_checks()
 
 
 def linked_events():
