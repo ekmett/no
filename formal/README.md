@@ -6057,6 +6057,15 @@ by at most one local cell. `Cursor.Valid.refined` accounts for changes
 in precision between requests. A singleton consumes no bits. These
 widths measure branch choices, including branches that later fail.
 
+[RangePreference.lean](RangePreference.lean) follows an ordinary walk
+when the supplied address ends inside a choice. The decoder keeps the
+whole intersection with the hinted child, falling back to the first
+overlapping child. Even when this intersection has no single binary
+prefix, `completion` gives every retained slot a replay address extending
+the supplied bits. `siblings` proves that witnesses for distinct children
+cannot extend one another. These results concern the arithmetic choices
+and replay, leaving the decoder's writes of deferred bits separate.
+
 [PathMass.lean](PathMass.lean) models the carry in
 [`Mass::add`](../src/decoder/answers.rs) using a 64-bit word.
 Each addition starts at its own depth. A shallower charge leaves the

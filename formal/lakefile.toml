@@ -1210,6 +1210,7 @@ roots = [
   "RetainedDraw",
   "RangeReplay",
   "RangeRefinement",
+  "RangePreference",
   "SlotBits",
   "AnswerKey",
   "EvidenceDraw",

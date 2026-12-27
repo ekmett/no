@@ -151,7 +151,7 @@ theorem moved (ok : w.Valid bs) (step : w.shift = some base) :
 -- Each iteration doubles a positive width bounded by the 32-bit
 -- window. The structural limit below therefore cannot cut off a live
 -- normalization loop. It does not charge the decoder another bit.
-private def settle (w : Window) : Nat → Window
+def settle (w : Window) : Nat → Window
   | 0 => w
   | fuel+1 => match w.shift with
     | none => w
