@@ -1694,10 +1694,13 @@ After a dependent `%synth` request fails, ordinary first-answer search
 can [suggest earlier choices](src/discovery/hints.rs) on a retry. The
 default command, `--proof`, `--proof-graph` and `--witness` can use these
 hints for a run of `%synth` requests with no intervening object
-declarations, opened names or registered classes. Search matches only
-the goals it reached against direct facts visible before the first
-request. For example, knowing which van carries an instrument can
-suggest a technician licensed for that van.
+declarations or registered classes. Search matches the goals it
+reached against direct facts in the original local and opened
+declarations. A qualified name in a type can identify a family.
+Only local objects and objects from explicitly opened modules can
+be suggested. Two objects with the same short name in different
+modules remain distinct. For example, knowing which van carries an
+instrument can suggest a technician licensed for that van.
 
 Hints cost at most one eighth of the other work already done and at
 most one thirty-second of the walk's initial budget. They can change

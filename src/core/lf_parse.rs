@@ -68,6 +68,12 @@ impl Candidates<'_> {
                 .is_some_and(|&id| k.definition(id) == Some(self.objects[earlier]))
     }
 
+    // Test the spelling in this scope without unfolding a definition
+    // or traversing its private dependencies.
+    pub fn visible_name(self, k: &Kernel, id: Id) -> bool {
+        k.spelling(id).is_some_and(|name| visible(self.scope, name))
+    }
+
     // A fixed operand or an abstracted motive may have been exposed by
     // unfolding a public definition. Inspect only its written syntax.
     pub fn visible(self, k: &mut Kernel, term: Id) -> Result<bool, String> {
@@ -75,9 +81,7 @@ impl Candidates<'_> {
         while let Some(id) = pending.pop() {
             k.tick()?;
             let mut node = k.node(id);
-            if matches!(node, Node::Const)
-                && !k.spelling(id).is_some_and(|name| visible(self.scope, name))
-            {
+            if matches!(node, Node::Const) && !self.visible_name(k, id) {
                 return Ok(false);
             }
             let mut i = 0;

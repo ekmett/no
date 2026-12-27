@@ -45,6 +45,25 @@ class Synthesis(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     bench.invoke([checker, "--compile-proof", text, source], 30)
 
+    def test_opened_roster(self):
+        binary = os.getenv("NO", bench.ROOT / "target/release/no")
+        checker = os.getenv("NO_CHECK", bench.ROOT / "target/release/no-check")
+        # Delay all certificates until after the three choices. The
+        # technician sort and its values name private implementations.
+        declarations, goals = bench.program("roster", 16).split("%synth ", 1)
+        technicians, vans = declarations.split("van : type", 1)
+        aliases = "".join(f"{line} = vault::{line.split()[0]}\n"
+                          for line in technicians.splitlines())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "vault.no").write_text(technicians)
+            (root / "catalog.no").write_text("%import vault\n" + aliases + "van : type" + vans)
+            source, dag = root / "service.no", root / "result.dag"
+            source.write_text("%import catalog\n%open catalog\n%synth " + goals)
+            dag.write_bytes(bench.invoke([binary, "--proof-graph", source], 30))
+            bench.invoke([checker, "--verify-proof", dag, source], 30,
+                         b"verified 7 LF obligations\n")
+
     def test_roster_backup(self):
         # Rotate licenses so the technician with a direct duty certificate
         # cannot reach the serviceable instrument. The backup needs a rule.

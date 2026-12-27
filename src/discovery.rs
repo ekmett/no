@@ -329,7 +329,6 @@ fn drive(
                     d.progressive = synthesis && ordinary && !all && depth.is_none();
                     enabled = enabled
                         && synthesis
-                        && source.scope.is_empty()
                         && !k.has_classes()
                         && hints.contiguous(slot, source.objects.len());
                     let hint = enabled
@@ -343,7 +342,7 @@ fn drive(
                         && !d.incomplete
                     {
                         if let Request::Synthesize(ty) = request {
-                            hints.rejected(k, budget, source.objects, ty, slot);
+                            hints.rejected(k, budget, source, ty, slot);
                         }
                     }
                     slot += 1;

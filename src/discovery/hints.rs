@@ -1,6 +1,7 @@
 //! Read only the typed requests reached on a rejected ordinary walk.
 //! No suffix parser, Cartesian enumeration or negative verdict.
 use crate::lf::{Id, Kernel, Node};
+use crate::lf_parse::Candidates;
 use crate::matching::Work;
 use std::collections::HashMap;
 
@@ -47,7 +48,7 @@ impl Hints {
         &mut self,
         k: &mut Kernel,
         budget: usize,
-        source: crate::lf_parse::Candidates<'_>,
+        source: Candidates<'_>,
         slot: usize,
     ) -> Option<Id> {
         let objects = source.objects;
@@ -66,19 +67,21 @@ impl Hints {
         };
         // Prepay the bounded scan for this declaration in the actual
         // plan order. An inapplicable proposal buys no rejection.
-        if objects.len() > self.credit(k, budget) {
+        let cost = objects.len() + usize::from(!source.scope.is_empty());
+        if cost > self.credit(k, budget) {
             return None;
         }
-        self.spent += objects.len();
-        k.charge(objects.len());
-        objects[..base].get(index).copied()
+        self.spent += cost;
+        k.charge(cost);
+        let id = *objects[..base].get(index)?;
+        (source.scope.is_empty() || source.visible_name(k, id)).then_some(id)
     }
 
     pub(super) fn rejected(
         &mut self,
         k: &mut Kernel,
         budget: usize,
-        objects: &[Id],
+        source: Candidates<'_>,
         ty: Id,
         slot: usize,
     ) {
@@ -89,10 +92,9 @@ impl Hints {
         if slot > self.picks.len()
             && self.pending.as_ref().is_none_or(|p| slot > p.slots)
             && matches!(k.node(ty), Node::App(..))
-            && credit >= self.retry.max(objects.len())
+            && credit >= self.retry.max(source.objects.len())
         {
-            let (catalog, earlier) = objects.split_at(objects.len() - slot);
-            if let Some(problem) = collect(k, catalog, earlier, ty, &mut work) {
+            if let Some(problem) = collect(k, source, slot, ty, &mut work) {
                 self.pending = Some(problem);
                 self.retry = 0;
             } else {
@@ -133,12 +135,28 @@ fn spine(k: &Kernel, mut t: Id, work: &mut Work) -> Option<(Id, Vec<Id>)> {
     Some((t, args))
 }
 
-fn collect(k: &Kernel, catalog: &[Id], earlier: &[Id], ty: Id, work: &mut Work) -> Option<Problem> {
-    work.take(catalog.len() + earlier.len())?;
+fn collect(
+    k: &Kernel,
+    source: Candidates<'_>,
+    slot: usize,
+    ty: Id,
+    work: &mut Work,
+) -> Option<Problem> {
+    let (catalog, earlier) = source.objects.split_at(source.objects.len() - slot);
+    work.take(source.objects.len())?;
+    // Only the original local and explicitly opened objects can be
+    // proposed. A qualified name alone need not be a search candidate.
+    let scoped = !source.scope.is_empty();
+    if scoped {
+        // Check one spelling per catalog entry and goal head.
+        work.take(source.objects.len() + 1)?;
+    }
+    let visible = |id| !scoped || source.visible_name(k, id);
     let ids: HashMap<_, _> = catalog
         .iter()
         .copied()
         .enumerate()
+        .filter(|&(_, id)| visible(id))
         .map(|(i, id)| (id, i))
         .collect();
     let slots: HashMap<_, _> = earlier
@@ -157,21 +175,35 @@ fn collect(k: &Kernel, catalog: &[Id], earlier: &[Id], ty: Id, work: &mut Work) 
         .enumerate()
     {
         let (head, args) = spine(k, goal, work)?;
-        k.rigid_head(head)?;
-        if !args.is_empty() {
-            for x in &args {
-                if let Some(&slot) = slots.get(x) {
-                    linked[slot] = true;
-                }
-            }
-            requests
-                .entry((head, args.len()))
-                .or_insert_with(Vec::new)
-                .push((rows.len(), i, args));
-            rows.push(Row::new());
+        if !matches!(k.node(head), Node::Const) || !visible(head) {
+            return None;
         }
+        // A nullary goal contributes a slot but no relation. Its type
+        // can have a public alias. Never inspect that alias's body.
+        if args.is_empty() {
+            continue;
+        }
+        k.rigid_head(head)?;
+        if scoped {
+            work.take(args.len())?;
+        }
+        for x in &args {
+            if let Some(&slot) = slots.get(x) {
+                linked[slot] = true;
+            } else if !visible(*x) {
+                return None;
+            }
+        }
+        requests
+            .entry((head, args.len()))
+            .or_insert_with(Vec::new)
+            .push((rows.len(), i, args));
+        rows.push(Row::new());
     }
     for (j, &id) in catalog.iter().enumerate() {
+        if scoped && !ids.contains_key(&id) {
+            continue;
+        }
         let (head, values) = spine(k, k.constant_type(id), work)?;
         let Some(needs) = requests.get(&(head, values.len())) else {
             continue;
@@ -318,11 +350,10 @@ mod tests {
                     }
                     _ => {
                         if hints.picks.is_empty() {
-                            let (catalog, earlier) = src.objects.split_at(hints.base.unwrap());
                             let mut problem = collect(
                                 k,
-                                catalog,
-                                earlier,
+                                src,
+                                slot - 1,
                                 ty,
                                 &mut Work::new(DEFAULT_STEPS, DEFAULT_STEPS),
                             )
@@ -330,6 +361,10 @@ mod tests {
                             assert_eq!(problem.solve(&mut Work::new(0, 0)), None);
                             hints.pending = Some(problem);
                             // Retry on a shorter failed prefix.
+                            let catalog = Candidates {
+                                objects: &src.objects[..hints.base.unwrap()],
+                                ..src
+                            };
                             hints.rejected(k, DEFAULT_STEPS, catalog, ty, 0);
                             assert!(hints.active.is_some());
                         }
@@ -366,7 +401,7 @@ mod tests {
                 assert!(hints.contiguous(0, src.objects.len()));
                 return Ok(Some("x".into()));
             }
-            hints.rejected(k, DEFAULT_STEPS, src.objects, ty, 1);
+            hints.rejected(k, DEFAULT_STEPS, src, ty, 1);
             let suggested = hints.picks[0].unwrap();
             assert_eq!(k.spelling(src.objects[suggested]), Some("y"));
             Ok(None)
@@ -389,6 +424,85 @@ mod tests {
             3
         );
         assert!(text.contains("pick = z"));
+        Ok(())
+    }
+
+    #[test]
+    fn open_offers_preserve_declaration_identities() -> Result<(), String> {
+        for direct in [false, true] {
+            let import = if direct { "%import vault\n" } else { "" };
+            let source = format!(
+                "{import}%import shelf\n%open shelf\n%synth pick : token\n\
+                 %synth ticket : p pick\n%synth gate : q pick"
+            );
+            let modules = Modules::resolve("client", &source, |name| {
+                Ok(match name {
+                    "vault" => "token : type\nx : token",
+                    "shelf" => {
+                        "%import vault\ntoken : type = vault::token\n\
+                    z : token\nx : token = vault::x\ny : token\np : token -> type\n\
+                    px : p vault::x\npy : p y\nq : token -> type\nqx : q x"
+                    }
+                    _ => unreachable!(),
+                }
+                .into())
+            })?;
+            let setup = || -> Result<_, String> {
+                let mut input = parser(&source)?;
+                let mut k = Kernel::new(DEFAULT_STEPS);
+                modules.prepare(&mut input, &mut k)?;
+                Ok((input, k))
+            };
+            let (mut input, mut k) = setup()?;
+            let mut request = input.synthesis(&mut k, false)?.unwrap();
+            let mut left = request.remaining() / 2;
+            let mut hints = Hints::default();
+            request.follow(&mut left, false, |k, goal| {
+                let Obligation::Fill(src, Request::Synthesize(ty)) = goal else {
+                    panic!()
+                };
+                if hints.base.is_none() {
+                    assert!(hints.contiguous(0, src.objects.len()));
+                    return Ok(Some("shelf::z".into()));
+                }
+                // A direct import permits naming vault::x but never
+                // offers it. The open shelf::x is a different declaration.
+                let original = k.lookup("vault::x")?;
+                assert_eq!(src.visible_name(k, original), direct);
+                assert!(!src.objects.contains(&original));
+                hints.rejected(k, DEFAULT_STEPS, src, ty, 1);
+                Ok(None)
+            })?;
+            request.follow(&mut left, false, |k, goal| {
+                let Obligation::Fill(src, _) = goal else {
+                    panic!()
+                };
+                assert_eq!(
+                    hints.hint(k, DEFAULT_STEPS, src, 0),
+                    Some(k.lookup("shelf::y")?)
+                );
+                Ok(None)
+            })?;
+
+            // The advice cannot close the only successful alternative.
+            // Conversion through the public alias makes px usable there.
+            let (mut input, mut k) = setup()?;
+            let answer = entry(
+                &mut input,
+                &mut k,
+                &crate::cli::Output::Proof(crate::cli::ProofFormat::Text),
+                false,
+                None,
+                None,
+                DEFAULT_STEPS,
+            )?
+            .unwrap();
+            assert!(answer.contains("pick = shelf::x"));
+            assert_eq!(
+                crate::lf_parse::replay(&modules, &source, &answer, DEFAULT_STEPS)?,
+                3
+            );
+        }
         Ok(())
     }
 }
