@@ -566,10 +566,11 @@ impl Query {
     }
 
     /// The search heap replaces a closed nullary scalar with its value.
-    /// Read its spelling only at the original occurrence, before following
-    /// any substitution, and keep arithmetic setup on its own reader.
+    /// Recover only this source occurrence, before following a substitution.
+    /// ANF result slots are free nodes even when a sibling names a scalar
+    /// of the same value. They keep their arithmetic readback.
     pub fn folded_operand(&self, slot: Id) -> Option<&Term> {
-        if !self.setup.is_empty() || self.computed.constants.is_empty() {
+        if self.computed.constants.is_empty() {
             return None;
         }
         let term @ Term::Call(name, args) = self.nodes.get(slot)? else {

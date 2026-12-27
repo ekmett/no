@@ -3277,6 +3277,16 @@ go : (0 n : nat, 0 a : ix n) -> ix n -o p
     verify(index_source,concrete,reject=True)
     assert run(no,index_source).strip()=="unresolved"
 
+    # The fixed operand uses its public name. Equal-valued private
+    # operands cannot be recovered by following the output variable.
+    base.write_text("hidden : nat = 2")
+    lib.write_text("%import base\nexposed : nat = base::hidden\n"
+                   "p : nat -> nat -> nat -> type\na : p base::hidden 3 2")
+    index_source.write_text("%import lib\n%open lib\n%query p exposed (add 1 exposed) X")
+    exact = compile_proof(index_source, "%check lib::a : lib::p lib::exposed 3 2")
+    assert run(no, "--proof-graph", index_source) == exact
+    verify(index_source, "%check lib::a : lib::p base::hidden 3 2", reject=True)
+
     # The checked comparison and the computed index depend on the same
     # private integer. Its numeral can occur in the proof, its name cannot.
     base.write_text("hidden : int = sub 0 1")
@@ -3343,6 +3353,31 @@ guard : lt (double 1) 3 -o goal 11
     assert run(no, "--proof-graph", index_source) == exact
     cert.write_text(exact)
     assert run(checker, "--events", cert, index_source).startswith("NO-EVENTS-3\n")
+
+    # A calculation replaces only its own argument. The untouched
+    # occurrence still refers to the actual binding in the graph.
+    fact = "p : nat -> nat -> type\na : p 2 3\n"
+    request = "%synth n : nat\n"
+    for declarations in (fact + request, request + fact):
+        index_source.write_text(declarations + "%query p n (add 1 n)")
+        exact = compile_proof(index_source, "n = 2\n%check a : p n 3")
+        numeric = compile_proof(index_source, "n = 2\n%check a : p 2 3")
+        assert exact != numeric
+        assert run(no, "--proof-graph", index_source) == exact
+        assert compile_proof(index_source, run(no, "--proof", index_source)) == exact
+        rows = run(no, "--bit-depth", "8", index_source).splitlines()
+        bits = next(row.split()[0] for row in rows if ") n = 2" in row)
+        assert run(no, "--bits", bits, "--proof-graph", index_source) == exact
+        index_source.write_text(declarations + "%query p n (add 2 n)")
+        verify(index_source, exact, reject=True)
+
+    # All four values coincide. Only the written names can occupy
+    # the two fixed positions, including the hidden argument.
+    index_source.write_text("n : nat = 2\nm : nat = 2\n"
+                            "p : {0 i : nat}. nat -> nat -> nat -> type\na : p {2} 2 2 2\n"
+                            "%query p {n} X (mul X 1) m")
+    exact = compile_proof(index_source, "%check a : p {n} 2 2 m\n%inputs 2")
+    assert run(no, "--draw", "--proof-graph", index_source) == exact
 
     # Even at equal values, an explicit application names its input.
     index_source.write_text("p : nat -> type\nok : p 16\nf : nat -> nat = x => 16\n%query p (f 8)")

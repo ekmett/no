@@ -329,6 +329,12 @@ Search compares closed values in the checked signature. It can display
 a visible name for a free coordinate and supply a numeral in the proof.
 An opaque constant supplies no numeral.
 
+If a fixed argument names a visible scalar, the certificate keeps
+that name even when another argument uses it in a calculation. Given
+`n : nat = 2` and `a : p 2 3`, the query `%query p n (add 1 n)` produces
+`%check a : (p n 3)`. The earlier numeric claim `%check a : (p 2 3)`
+also checks, but records a different graph.
+
 When a public constructor refers directly to a private constant, only
 its checked type can supply that index. A closed scalar can be returned
 as a numeral. A private opaque index left in the answer makes it
