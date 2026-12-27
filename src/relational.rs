@@ -1408,6 +1408,7 @@ fn claim_text(
 
 pub enum Resolution {
     Answer(String),
+    Rejected(String),
     FirstOrder,
     Incomplete,
 }
@@ -1661,6 +1662,7 @@ pub(crate) fn answer_with(
         return Ok(Resolution::FirstOrder);
     }
     let mut hidden = false;
+    let mut rejected = None;
     let mut incomplete = !route.active || skip;
     let (name, arity) = program.canonical(name, args.len());
     let projected = || {
@@ -1725,7 +1727,17 @@ pub(crate) fn answer_with(
                     let text = format!("%check {} : {}\n", proposal.text, claim);
                     let same = match &mut output {
                         Output::Proof(Some(graph)) => {
-                            graph.record_resolved(k, q, &text, original)?
+                            use crate::lf_parse::QueryCheck;
+                            match graph.offer(k, q, &text, Some(original))? {
+                                QueryCheck::Accepted => true,
+                                QueryCheck::Missing => false,
+                                QueryCheck::Rejected { reason, cost } => {
+                                    k.charge(cost);
+                                    k.check_budget()?;
+                                    rejected.get_or_insert(reason);
+                                    false
+                                }
+                            }
                         }
                         _ => crate::lf_parse::read_answer(k, q, &text, |k, goal| {
                             k.equal(original, goal)
@@ -1758,6 +1770,15 @@ pub(crate) fn answer_with(
             d.unresolved();
         }
         return Ok(Resolution::Answer(result));
+    }
+    if result.is_empty() {
+        if let Some(reason) = rejected {
+            return if projected() {
+                Ok(Resolution::Rejected(reason))
+            } else {
+                Err(reason)
+            };
+        }
     }
     if result.is_empty() && !projected() {
         return if proof {

@@ -12,7 +12,7 @@ pub(crate) const HEADER: &str = "NO-LF-1\n";
 // A representation limit can depend on the selected term even when
 // its LF derivation is valid. Grammar, checker and canonicality errors
 // must never be mistaken for an alternative that search can discard.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum GraphError {
     Limit(String),
     Other(String),
@@ -328,10 +328,10 @@ impl Graph {
 
     // Each new structural key gets the next unused index. Successful
     // appends retain that numbering, never the trial's arena addresses.
-    pub(crate) fn append_query(
+    pub(crate) fn append_query<E>(
         &mut self,
-        write: impl FnOnce(&mut Self) -> Result<(), String>,
-    ) -> Result<(), String> {
+        write: impl FnOnce(&mut Self) -> Result<(), E>,
+    ) -> Result<(), E> {
         let bytes = self.text.len();
         let next = self.shared.len();
         let result = write(self);

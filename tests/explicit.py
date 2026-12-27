@@ -112,6 +112,63 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "budget" in graph_error("--steps", str(steps), "--proof-graph")
     assert run(no, "--proof-graph", source) == compile_proof(source, "pick = tiny\n%check ok : (p 1)\n")
 
+    # Graph rejection also resumes an ordinary query's own alternatives.
+    # A failed append in the middle cannot change prior node numbers.
+    (root / "facts.no").write_text(
+        "b : type\nx : b\nf : b -> b = t => t\np : nat -> type\nlift : b -> p 1\n"
+        f"deep : p 1 = lift ({body})\n")
+    header = "%import facts\np : nat -> type = facts::p\ndeep : p 1 = facts::deep\n"
+    siblings = header + "tiny : p 2\n"
+    query = "%query p _\n"
+    source.write_text(siblings + query)
+    expected = compile_proof(source, "%check tiny : p 2\n")
+    assert "deep" in run(no, "--proof", source)
+    assert run(no, "--proof-graph", source) == expected
+    # The two unweighted declarations split the address in half.
+    by_text = {run(no, "--proof", "--bits", bit, source): bit for bit in ("0", "1")}
+    assert len(by_text) == 2
+    good, = (bit for text, bit in by_text.items() if "tiny" in text)
+    bad, = (bit for text, bit in by_text.items() if "deep" in text)
+    assert "LF graph too deep" in graph_error("--proof-graph", "--bits", bad)
+    assert run(no, "--bits", good, "--proof-graph", source) == expected
+
+    # Find an allowance that reaches the first proof and suffices for
+    # the other graph in isolation. A failed append has a retry cost.
+    steps = 1
+    while (invoke(no, "--steps", str(steps), "--proof", source).returncode or
+           invoke(no, "--steps", str(steps), "--bits", good, "--proof-graph", source).returncode):
+        steps *= 2
+        assert steps <= 1_000_000
+    assert "budget" in graph_error("--steps", str(steps), "--proof-graph")
+
+    for mode in [("--draw",), ("--luby", "1"), ("--bit-depth", "1"), ("--draw-answers",)]:
+        seen = set()
+        for seed in range(32):
+            flags = (*mode, "--seed", str(seed), "--trace-draws")
+            first = run(no, "--proof", *flags, source)
+            assert first in by_text
+            seen.add(first)
+            if by_text[first] == good:
+                graph = run(no, "--proof-graph", *flags, source)
+                assert graph == compile_proof(source, first) == expected
+            elif mode == ("--draw-answers",):
+                # The selected key owns its first witness, even on refusal.
+                assert "LF graph too deep" in graph_error(*flags, "--proof-graph")
+            else:
+                assert run(no, "--proof-graph", *flags, source) == expected
+            if seen == by_text.keys():
+                break
+        assert seen == by_text.keys()
+    source.write_text(header + query)
+    for mode in [(), ("--draw",)]:
+        assert "LF graph too deep" in graph_error(*mode, "--proof-graph")
+    source.write_text(siblings + "%query p 2\n%query p (X+1)\n%query p 2\n")
+    claims = "%check tiny : p 2\n" * 2 + "%inputs 1\n%check tiny : p 2\n"
+    assert run(no, "--proof-graph", source) == compile_proof(source, claims)
+    source.write_text(header + "token : type\ntiny : (token -o token) -> p 2\n" + query)
+    assert "deep" in run(no, "--proof", source)
+    assert run(no, "--proof-graph", source) == compile_proof(source, "%check tiny (x => x) : p 2\n")
+
     # Extend an independently compiled application by its own constructor.
     # Only graph replay sees the deep syntax, so no textual parse limit can
     # account for a refusal.

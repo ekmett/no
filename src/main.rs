@@ -316,13 +316,23 @@ fn program(
         if typed && relational::needs_resolution(&mut kernel, &program, query, &mut budget)? {
             return Err("higher-order LF resolution is unavailable for decoded search".into());
         }
+        // Fixed addresses and selected census witnesses get exactly
+        // one read. Other graph walks can decline a candidate in place.
+        let retry = !matches!(
+            walk.mode,
+            decoder::Mode::Address(_) | decoder::Mode::Answers
+        );
+        let export = match &mut graph {
+            Some(g) if retry => decoder::Export::Graph(g),
+            _ => reconstruct.into(),
+        };
         let result = decoder::walk(
             &walk,
             &program,
             query,
             &mut search_pool,
             budget,
-            reconstruct,
+            export,
             &mut kernel,
         )?
         .unwrap_or_else(|| "no_answer\n".into());
@@ -333,7 +343,9 @@ fn program(
             // Replay only the retained claim. A new search at this
             // public key could choose different private inputs.
             if let Some(g) = &mut graph {
-                g.record_text(&mut kernel, query, &result)?;
+                if !retry {
+                    g.record_text(&mut kernel, query, &result)?;
+                }
             } else {
                 certificates.push_str(&result);
             }
@@ -385,7 +397,13 @@ fn program(
             let target = match (&output, certifier.as_mut()) {
                 (_, Some(check)) => solver::Output::Certify(&mut kernel, Some(check)),
                 (Output::Proof(ProofFormat::Graph), _) => match &mut graph {
-                    Some(g) => solver::Output::Graph(&mut kernel, g),
+                    Some(g) => {
+                        let prior = match &resolved {
+                            relational::Resolution::Rejected(reason) => Some(reason.clone()),
+                            _ => None,
+                        };
+                        solver::Output::Graph(&mut kernel, g, prior)
+                    }
                     None => solver::Output::Proof(&mut kernel),
                 },
                 (Output::Proof(ProofFormat::Text), _) => solver::Output::Proof(&mut kernel),

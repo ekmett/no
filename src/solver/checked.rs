@@ -23,7 +23,7 @@ impl State {
         p: &mut Pool,
         graph: Option<&mut crate::lf_parse::QueryGraph>,
         speculative: bool,
-    ) -> Result<bool, String> {
+    ) -> Result<crate::lf_parse::QueryCheck, String> {
         let index = self.proof_index();
         crate::lf_parse::check_proposal(
             k,
@@ -50,7 +50,10 @@ impl State {
                 let goal = graph.value(q.root, 0, 0, false)?;
                 Some((goal, graph.proof(q.root, 0)?))
             },
-            |p| self.claim(&index, q, p, prog, speculative),
+            |p| {
+                self.claim(&index, q, p, prog, speculative)
+                    .map_err(crate::lf_parse::QueryReadError::Fatal)
+            },
         )
     }
 }

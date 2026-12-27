@@ -2411,29 +2411,76 @@ impl<'a> Proposal<'a> {
     }
 }
 
+/// A representation limit can reject a candidate for this output.
+/// Missing evidence and a failed kernel check remain distinct.
+pub enum QueryCheck {
+    Accepted,
+    Missing,
+    Rejected { reason: String, cost: usize },
+}
+
+pub enum QueryReadError {
+    Rejected { reason: String, cost: usize },
+    Fatal(String),
+}
+
+impl From<GraphError> for QueryReadError {
+    fn from(error: GraphError) -> Self {
+        match error {
+            GraphError::Limit(reason) => Self::Rejected { reason, cost: 0 },
+            GraphError::Other(reason) => Self::Fatal(reason),
+        }
+    }
+}
+
+impl QueryCheck {
+    fn checked(
+        limit: usize,
+        attempt: impl FnOnce(&mut usize) -> Result<bool, QueryReadError>,
+    ) -> Result<Self, String> {
+        let mut left = limit;
+        match attempt(&mut left) {
+            Ok(true) => Ok(Self::Accepted),
+            Ok(false) => Ok(Self::Missing),
+            Err(QueryReadError::Rejected { reason, cost }) => Ok(Self::Rejected {
+                reason,
+                cost: cost.saturating_add(limit - left),
+            }),
+            Err(QueryReadError::Fatal(reason)) => Err(reason),
+        }
+    }
+}
+
 /// An unsupported spine can use the ordinary reader with the remaining
-/// allowance. A rejected proof is a hard error. False means no ground answer.
+/// allowance. A rejected proof is a hard error.
 pub fn check_proposal<S>(
     k: &mut Kernel,
     q: &crate::frontend::Query,
     mut graph: Option<&mut QueryGraph>,
     source: &mut S,
     build: impl FnOnce(&S, &mut Proposal<'_>) -> Option<(usize, usize)>,
-    text: impl FnOnce(&mut S) -> Result<Option<String>, String>,
-) -> Result<bool, String> {
-    let mut left = 1_000_000;
-    if q.inputs().is_empty()
-        && try_proposal(k, q, &mut left, graph.as_deref_mut(), |parts| {
-            build(source, parts)
-        })?
-    {
-        return Ok(true);
-    }
-    let Some(cert) = text(source)? else {
-        return Ok(false);
-    };
-    read_checked(k, q, &cert, left, graph, ClaimMode::Text, |_, _| Ok(()))?;
-    Ok(true)
+    text: impl FnOnce(&mut S) -> Result<Option<String>, QueryReadError>,
+) -> Result<QueryCheck, String> {
+    QueryCheck::checked(1_000_000, |left| {
+        if q.inputs().is_empty()
+            && try_proposal(k, q, left, graph.as_deref_mut(), |parts| {
+                build(source, parts)
+            })?
+        {
+            return Ok(true);
+        }
+        let Some(cert) = text(source)? else {
+            return Ok(false);
+        };
+        if let Some(g) = graph {
+            return g
+                .propose(k, q, &cert, None, left, &mut 0)
+                .map_err(Into::into);
+        }
+        read_checked(k, q, &cert, *left, None, ClaimMode::Text, |_, _| Ok(()))
+            .map_err(QueryReadError::Fatal)?;
+        Ok(true)
+    })
 }
 
 fn try_proposal(
@@ -2442,7 +2489,7 @@ fn try_proposal(
     left: &mut usize,
     graph: Option<&mut QueryGraph>,
     build: impl FnOnce(&mut Proposal<'_>) -> Option<(usize, usize)>,
-) -> Result<bool, String> {
+) -> Result<bool, GraphError> {
     let result = k.isolated(left, |k| {
         let mut proposal = Proposal::new(k, q);
         let Some((goal, term)) = build(&mut proposal) else {
@@ -2669,14 +2716,14 @@ pub fn read_numeric<T>(
     result
 }
 
-fn isolated_answer<T>(
+fn isolated_answer<T, E: From<String>>(
     k: &mut Kernel,
     q: &crate::frontend::Query,
     text: &str,
     left: &mut usize,
     mode: ClaimMode,
-    read: impl FnOnce(&mut Kernel, Id, Id, Vec<Word>) -> Result<T, String>,
-) -> Result<T, String> {
+    read: impl FnOnce(&mut Kernel, Id, Id, Vec<Word>) -> Result<T, E>,
+) -> Result<T, E> {
     let result = k.isolated(left, |k| {
         #[cfg(all(test, feature = "bench"))]
         k.answer_phase(Phase::Parse);
@@ -2686,12 +2733,12 @@ fn isolated_answer<T>(
         #[cfg(all(test, feature = "bench"))]
         k.answer_phase(Phase::Trailing);
         if !proof.peek().is_empty() {
-            return Err("extra answer material".into());
+            return Err("extra answer material".to_string().into());
         }
         read(k, goal, term, inputs)
     });
     if *left == 0 {
-        return Err("LF answer budget exhausted".into());
+        return Err("LF answer budget exhausted".to_string().into());
     }
     result
 }
@@ -2774,17 +2821,73 @@ impl QueryGraph {
         goal: Id,
         term: Id,
         inputs: Vec<Word>,
-    ) -> Result<(), String> {
+    ) -> Result<(), GraphError> {
         self.0.append_query(|g| {
             write_query(g, k, q, goal, term, inputs)?;
             // An isolated read rejects even a successful final tick
             // when no allowance remains. Commit only after that check.
-            k.check_budget()
+            k.check_budget().map_err(GraphError::from)
         })
     }
 
-    /// Check a textual resolution answer against the original claim and
-    /// record that very derivation. A mismatch leaves the graph untouched.
+    /// Check a textual answer while its original terms are still
+    /// live. A mismatch or a graph limit leaves the graph unchanged.
+    pub fn offer(
+        &mut self,
+        k: &mut Kernel,
+        q: &crate::frontend::Query,
+        text: &str,
+        original: Option<Id>,
+    ) -> Result<QueryCheck, String> {
+        let mut compared = 0;
+        let mut result = QueryCheck::checked(1_000_000, |left| {
+            self.propose(k, q, text, original, left, &mut compared)
+                .map_err(Into::into)
+        })?;
+        if let QueryCheck::Rejected { cost, .. } = &mut result {
+            *cost += compared;
+        }
+        Ok(result)
+    }
+
+    fn propose(
+        &mut self,
+        k: &mut Kernel,
+        q: &crate::frontend::Query,
+        text: &str,
+        original: Option<Id>,
+        left: &mut usize,
+        compared: &mut usize,
+    ) -> Result<bool, GraphError> {
+        isolated_answer(
+            k,
+            q,
+            text,
+            left,
+            ClaimMode::Text,
+            |k, goal, term, inputs| {
+                if let Some(original) = original {
+                    // Comparison and recording share the text prefix but
+                    // each gets its own remaining verifier allowance.
+                    let mark = k.mark();
+                    let before = k.remaining_steps();
+                    if !k.equal(original, goal)? {
+                        return Ok(false);
+                    }
+                    k.check_budget()?;
+                    *compared = before - k.remaining_steps();
+                    k.rewind(mark);
+                } else {
+                    #[cfg(all(test, feature = "bench"))]
+                    k.answer_phase(Phase::Key);
+                }
+                self.record(k, q, goal, term, inputs)?;
+                Ok(true)
+            },
+        )
+    }
+
+    /// Record a fixed answer without retrying a representation limit.
     pub fn record_resolved(
         &mut self,
         k: &mut Kernel,
@@ -2801,29 +2904,10 @@ impl QueryGraph {
         q: &crate::frontend::Query,
         text: &str,
         original: Id,
-        limit: usize,
+        mut limit: usize,
     ) -> Result<bool, String> {
-        with_answer(
-            k,
-            q,
-            text,
-            limit,
-            ClaimMode::Text,
-            |k, goal, term, inputs| {
-                // Both checks previously started from a fresh text read.
-                // Charge the common prefix to both, then give each suffix
-                // its own remaining allowance. Never rewind an exhaustion.
-                let mark = k.mark();
-                if !k.equal(original, goal)? {
-                    return Ok(false);
-                }
-                k.check_budget()?;
-                k.rewind(mark);
-                self.record(k, q, goal, term, inputs)?;
-                Ok(true)
-            },
-        )
-        .map(|(same, _)| same)
+        self.propose(k, q, text, Some(original), &mut limit, &mut 0)
+            .map_err(String::from)
     }
 
     pub fn record_text(
@@ -3718,7 +3802,7 @@ named : {0 a : type, x : a}, w : a. a = a x w => w";
             None
         });
         assert_eq!(fuel, 0);
-        assert!(exhausted.unwrap_err().contains("budget exhausted"));
+        assert!(String::from(exhausted.unwrap_err()).contains("budget exhausted"));
         assert_eq!(k.pool().mark(), pool);
         assert_eq!(k.push(Node::Decide), before + 1);
         assert!(k.declared("p") && k.declared("a") && k.declared("b"));
@@ -3729,6 +3813,7 @@ named : {0 a : type, x : a}, w : a. a = a x w => w";
             g.push(Part::Number(0))?;
             None
         })
+        .map_err(String::from)
         .unwrap_err()
         .contains("cancelled"));
     }
@@ -3851,7 +3936,7 @@ named : {0 a : type, x : a}, w : a. a = a x w => w";
         let before = retry.0.text.clone();
         for n in 0..=cost {
             let mut limit = n;
-            let err = proposal(&mut retry, &mut limit).unwrap_err();
+            let err = String::from(proposal(&mut retry, &mut limit).unwrap_err());
             assert!(err.contains("LF answer budget exhausted"));
             assert_eq!(limit, 0);
             assert_eq!(retry.0.text, before);

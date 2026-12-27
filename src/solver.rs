@@ -36,7 +36,7 @@ use crate::frontend::{
     ListIndex, Program, Query, Term,
 };
 use crate::lf::{Decision, Kernel};
-use crate::lf_parse::Attempt;
+use crate::lf_parse::{Attempt, QueryCheck};
 use crate::number::{one, zero, Pool, Word};
 use crate::scalar::{Equation, Op, RankedRuns, Sort};
 pub(crate) use affine::View;
@@ -3182,7 +3182,11 @@ pub enum Output<'a> {
     Assignment(AssignmentSearch<'a>),
     Search(&'a mut Kernel),
     Checked(&'a mut Kernel),
-    Graph(&'a mut Kernel, &'a mut crate::lf_parse::QueryGraph),
+    Graph(
+        &'a mut Kernel,
+        &'a mut crate::lf_parse::QueryGraph,
+        Option<String>,
+    ),
     Proof(&'a mut Kernel),
     Certify(&'a mut Kernel, Option<&'a mut Certifier<'a>>),
 }
@@ -3191,7 +3195,7 @@ impl Output<'_> {
     fn kernel(&mut self) -> &mut Kernel {
         match self {
             Self::Census(k, _)
-            | Self::Graph(k, _)
+            | Self::Graph(k, ..)
             | Self::Search(k)
             | Self::Checked(k)
             | Self::Proof(k)
@@ -3337,7 +3341,10 @@ fn drive(
     budget: &mut usize,
 ) -> Result<String, String> {
     let certify = matches!(output, Output::Certify(..) | Output::Proof(_));
-    let mut rejected = None;
+    let mut rejected = match &mut output {
+        Output::Graph(_, _, prior) => prior.take(),
+        _ => None,
+    };
     // Offer only the first split of the root or of a requested block.
     let mut probe = matches!(output, Output::Assignment(_));
     let mut rows = None;
@@ -3775,16 +3782,28 @@ fn drive(
                         }
                         break None;
                     }
-                    if let Output::Graph(k, g) = &mut output {
-                        if s.check_answer(k, query, prog, p, Some(g), trial.is_some())? {
-                            return Ok(String::new());
-                        }
-                        unresolved = true;
-                        break None;
-                    } else if let Output::Checked(k) = &mut output {
-                        if !s.check_answer(k, query, prog, p, None, trial.is_some())? {
-                            unresolved = true;
-                            break None;
+                    let check = match &mut output {
+                        Output::Graph(k, g, _) => Some((k, Some(&mut **g))),
+                        Output::Checked(k) => Some((k, None)),
+                        _ => None,
+                    };
+                    if let Some((k, graph)) = check {
+                        let recording = graph.is_some();
+                        match s.check_answer(k, query, prog, p, graph, trial.is_some())? {
+                            QueryCheck::Accepted if recording => return Ok(String::new()),
+                            QueryCheck::Accepted => (),
+                            QueryCheck::Missing => {
+                                unresolved = true;
+                                break None;
+                            }
+                            QueryCheck::Rejected { reason, cost } => {
+                                *budget = budget.saturating_sub(cost);
+                                if *budget == 0 {
+                                    return Err("certificate search budget exhausted".into());
+                                }
+                                rejected.get_or_insert(reason);
+                                break None;
+                            }
                         }
                     } else if reconstruct {
                         let Some(cert) =
@@ -4192,8 +4211,11 @@ fn drive(
             Ok(String::new())
         };
     }
+    if let Some(reason) = rejected {
+        return Err(reason);
+    }
     if certify && decoder.is_none() {
-        return Err(rejected.unwrap_or_else(|| "no ground certificate found".to_string()));
+        return Err("no ground certificate found".to_string());
     }
     // An enclosing derivation consumes just the answer text. A
     // nullary proposition can itself be named no_answer or unresolved.

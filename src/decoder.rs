@@ -167,6 +167,7 @@ pub struct Decoder {
     preferred: Option<usize>,
     pub(crate) combined: bool,
     pub(crate) incomplete: bool,
+    pub(crate) rejected: Option<String>,
     // Global steps outside this probe's current watchdog slice stay
     // available to subsequent draws. A direct address has no watchdog.
     quantum: usize,
@@ -210,6 +211,7 @@ impl Decoder {
             census: matches!(walk.mode, Mode::Answers),
             preferred: None,
             incomplete: false,
+            rejected: None,
             combined: false,
             quantum: usize::MAX,
             ceiling: if matches!(walk.mode, Mode::Ordinary) {
@@ -286,6 +288,11 @@ impl Decoder {
         }
         self.reserve = 0;
         *left = left.saturating_sub(spent);
+    }
+
+    pub(crate) fn reject(&mut self, reason: String, left: &mut usize, cost: usize) {
+        self.charge_rejection(left, cost);
+        self.rejected = Some(reason);
     }
 
     pub(crate) fn available(&self, total: usize) -> usize {
@@ -510,17 +517,36 @@ impl Luby {
     }
 }
 
+pub enum Export<'a> {
+    Answers,
+    Text,
+    Graph(&'a mut crate::lf_parse::QueryGraph),
+}
+
+impl From<bool> for Export<'_> {
+    fn from(proof: bool) -> Self {
+        if proof {
+            Self::Text
+        } else {
+            Self::Answers
+        }
+    }
+}
+
 /// Only a completed answer census with zero keys yields None. Other
 /// modes produce transcripts, including failures at individual paths.
-pub fn walk(
+pub fn walk<'a>(
     mode: &Walk,
     program: &Program,
     q: &Query,
     p: &mut Pool,
     budget: usize,
-    proof: bool,
+    output: impl Into<Export<'a>>,
     kernel: &mut crate::lf::Kernel,
 ) -> Result<Option<String>, String> {
+    let mut export = output.into();
+    let proof = !matches!(export, Export::Answers);
+    let mut rejected = None;
     if proof && q.all {
         return Err("bit proof expects a single-answer query".to_string());
     }
@@ -598,13 +624,40 @@ pub fn walk(
             let result = solver::probe(program, q, p, d, &mut cache, left, output);
             steps += before - *left - d.reserve;
             let path = result?;
+            if let Export::Graph(graph) = &mut export {
+                if path.starts_with("%check ") {
+                    match graph.offer(kernel, q, &path, None)? {
+                        crate::lf_parse::QueryCheck::Accepted => (),
+                        crate::lf_parse::QueryCheck::Rejected { reason, cost } => {
+                            d.reject(reason, left, cost)
+                        }
+                        crate::lf_parse::QueryCheck::Missing => {
+                            return Err("missing graph query".into())
+                        }
+                    }
+                }
+            }
+            if let Some(reason) = d.rejected.take() {
+                if q.all || census.is_some() || matches!(mode.mode, Mode::Address(_)) {
+                    return Err(reason);
+                }
+                rejected.get_or_insert(reason);
+                return Ok("no_answer\n".into());
+            }
             if let Some(table) = &mut census {
                 table.observe(d, kernel, q, &path)?;
             }
             Ok(path)
         },
     )
-    .map(|(output, _)| output);
+    .and_then(|(output, completion)| {
+        if completion == Completion::Empty {
+            if let Some(reason) = rejected {
+                return Err(reason);
+            }
+        }
+        Ok(output)
+    });
     if mode.log {
         let (support_hits, support_checked, backdated) = cache.counts();
         eprintln!(
